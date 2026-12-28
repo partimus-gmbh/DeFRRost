@@ -16,6 +16,7 @@
 #include "lib/vlan.h"  /* vlanid_t */
 #include "lib/vxlan.h" /* vni_t */
 #include "lib/ipaddr.h"
+#include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_endpoint.h"
 #include "zebra/zebra_evpn_inst.h"
@@ -127,6 +128,9 @@ struct zebra_evpn {
 
 	/* Peer routes and local neighbors refused, see zebra_evpn_rcv.h */
 	struct zebra_evpn_rcv rcv;
+
+	/* The addresses that wait for a look, see zebra_evpn_addr_look.h */
+	struct zaddr_notes addr_notes;
 
 	/*
 	 * Whether the learned hosts' IPv6 routes carry the ARP/ND community,

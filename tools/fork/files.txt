@@ -705,6 +705,7 @@ tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_load.c
 tests/zebra/test_dvni_src.c
+tests/zebra/test_evpn_addr_owner.c
 tests/zebra/test_evpn_fdb_answer.h
 tests/zebra/test_evpn_fdb_br.c
 tests/zebra/test_evpn_fdb_dev.c
@@ -881,6 +882,10 @@ zebra/zebra_dvni_src.h
 zebra/zebra_evpn_adapter.c
 zebra/zebra_evpn_adapter.h
 zebra/zebra_evpn_adapter_dev.h
+zebra/zebra_evpn_addr_look.c
+zebra/zebra_evpn_addr_look.h
+zebra/zebra_evpn_addr_owner.c
+zebra/zebra_evpn_addr_owner.h
 zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
 zebra/zebra_evpn_binding.c

@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The look at the IP address of a host: what the entry is now, and what bgpd is told
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/darr.h"
+#include "lib/frrevent.h"
+#include "lib/memory.h"
+
+#include "zebra/debug.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_addr_look.h"
+#include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
+#include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
+#include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_services.h"
+#include "zebra/zebra_vxlan_private.h"
+
+/* How long one instance looks at its noted addresses before others have their turn */
+#define ZADDR_TURN_USEC 10000
+
+DEFINE_MTYPE_STATIC(ZEBRA, ZADDR_NOTED, "EVPN address noted for a look");
+
+struct zaddr_noted {
+	struct zaddr_noted_item item;
+	struct ipaddr ip;
+};
+
+static int zaddr_noted_cmp(const struct zaddr_noted *a, const struct zaddr_noted *b)
+{
+	return ipaddr_cmp(&a->ip, &b->ip);
+}
+
+DECLARE_RBTREE_UNIQ(zaddr_noted, struct zaddr_noted, item, zaddr_noted_cmp);
+
+/* The segments that bgpd got or lost since the last turn */
+static struct {
+	esi_t *esis; /* darr */
+	struct event *turn;
+} segments;
+
+/* ---- the door to bgpd ---- */
+
+/*
+ * The ARP/ND community of a local neighbor's route (RFC 9047 3.1): an IRB
+ * address's as frr-services decided it for its set. A learned host's
+ * IPv6 routes carry one with evpn/arp-nd-community/send always: R as its
+ * neighbor advertisements say (the kernel's router flag, or the ES
+ * peer's for a proxy route), O 1, I 0. Its IPv4 routes carry none, an
+ * IPv4 binding has no R or O. The proxy flag of a proxy route is bgpd's
+ * to add.
+ */
+static uint8_t arp_nd_of(const struct zebra_neigh *n)
+{
+	uint8_t arp_nd;
+
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+		return n->irb_arp_nd;
+	if (!IS_IPADDR_V6(&n->ip) || !zsvc_vni_arp_nd_hosts(n->zevpn->vni))
+		return 0;
+	arp_nd = ZEBRA_MACIP_ARP_ND_SEND | ZEBRA_MACIP_ARP_ND_OVERRIDE;
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG))
+		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
+	return arp_nd;
+}
+
+/* What bgpd is to have of n */
+static struct zaddr_told wanted(struct zebra_neigh *n)
+{
+	struct zaddr_told want = {};
+
+	/* bgpd takes no host before its VNI, whose announcement replays the hosts */
+	if (!zebra_evpn_send_to_client_ok(n->zevpn) || !zsvc_vni_mac_ip_advertise(n->zevpn->vni))
+		return want;
+	/* the freeze keeps a duplicate out of BGP, whichever update wants it there */
+	if (!n->said || !n->mac || zebra_evpn_neigh_frozen(n))
+		return want;
+	/* held, not exported: the node owns the address, BGP does not get it */
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB_HELD))
+		return want;
+
+	want.there = true;
+	want.session = zebra_evpn_bgpd_session();
+	want.publication = n->zevpn->publication;
+	want.mac = n->emac;
+	if (n->mac->es)
+		want.esi = n->mac->es->esi;
+	/* the peers of its segment hear the host, this node does not */
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
+		SET_FLAG(want.flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+	/*
+	 * An IRB address is configured: advertised with the static flag, and
+	 * bgpd reports the peers' paths for its MAC (bgp_evpn_irb.h).
+	 */
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+		SET_FLAG(want.flags, ZEBRA_MACIP_TYPE_STICKY | ZEBRA_MACIP_TYPE_IRB);
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_SVI_IP))
+		SET_FLAG(want.flags, ZEBRA_MACIP_TYPE_SVI_IP);
+	want.arp_nd = arp_nd_of(n);
+	want.seq = n->loc_seq;
+	return want;
+}
+
+static bool told_is_of_now(const struct zebra_neigh *n)
+{
+	return n->told.there && zebra_evpn_send_to_client_ok(n->zevpn) &&
+	       n->told.session == zebra_evpn_bgpd_session() &&
+	       n->told.publication == n->zevpn->publication;
+}
+
+static bool told_same(const struct zaddr_told *a, const struct zaddr_told *b)
+{
+	return !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
+	       !memcmp(&a->esi, &b->esi, sizeof(a->esi)) && a->flags == b->flags &&
+	       a->arp_nd == b->arp_nd && a->seq == b->seq;
+}
+
+static void withdraw(struct zebra_neigh *n)
+{
+	const bool taken = CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
+	const struct ethaddr mac = n->told.mac;
+	const bool there = told_is_of_now(n);
+
+	n->told = (struct zaddr_told){};
+	if (there)
+		zebra_evpn_macip_send_msg_to_client(n->zevpn, &mac, &n->ip, 0, 0, 0,
+						    taken ? ZEBRA_NEIGH_TAKEN : ZEBRA_NEIGH_ACTIVE,
+						    NULL, ZEBRA_MACIP_DEL);
+}
+
+void zaddr_tell(struct zebra_neigh *n)
+{
+	const struct zaddr_told want = wanted(n);
+
+	/* another MAC is another route */
+	if (!want.there || memcmp(&want.mac, &n->told.mac, sizeof(want.mac)))
+		withdraw(n);
+	if (!want.there || (told_is_of_now(n) && told_same(&want, &n->told)))
+		return;
+	/* one that is not there hears of it at the replay */
+	if (!zserv_find_client(ZEBRA_ROUTE_BGP, 0))
+		return;
+	n->told = want;
+	zebra_evpn_macip_send_msg_to_client(n->zevpn, &want.mac, &n->ip, want.flags, want.arp_nd,
+					    want.seq, ZEBRA_NEIGH_ACTIVE, n->mac->es,
+					    ZEBRA_MACIP_ADD);
+}
+
+/* ---- the facts ---- */
+
+/* The segments that the words on one address name, numbered as they are met. 0 is none */
+struct numbers {
+	const esi_t *esis[4];
+	uint32_t count;
+};
+
+/* The last number that a stay, a word or a question got */
+static uint64_t last_number;
+
+static struct zaddr_stay stay_now(const struct zebra_mac *mac)
+{
+	struct zaddr_stay stay = {};
+	const struct interface *port;
+
+	if (mac->own.gateway) {
+		stay.at = ZADDR_AT_A_SET;
+		stay.port_up = true;
+	} else if (!zevpn_mac_at_node(&mac->own)) {
+		if (mac->own.remote != ZEVPN_MAC_REMOTE_NONE)
+			stay.at = ZADDR_AT_ANOTHER_NODE;
+	} else if (mac->es && CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_LOCAL)) {
+		stay.at = ZADDR_AT_SEGMENT;
+		stay.esi = mac->es->esi;
+		stay.port_up = CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_OPER_UP);
+		/* its row says when the host is silent, also one that a peer has a part in */
+		stay.heard = stay.port_up && mac->own.host == ZEVPN_MAC_HOST_HEARD;
+	} else if (!mac->es && mac->fwd_info.local.ifindex) {
+		stay.at = ZADDR_AT_PORT;
+		stay.ifindex = mac->fwd_info.local.ifindex;
+		stay.vid = mac->fwd_info.local.vid;
+		port = if_lookup_by_index_per_ns(zebra_ns_get(), stay.ifindex);
+		stay.port_up = port && if_is_operative(port);
+	}
+	return stay;
+}
+
+void zaddr_mac_placed(struct zebra_mac *mac)
+{
+	struct zaddr_stay now = stay_now(mac);
+	const struct zaddr_stay *was = &mac->stay;
+
+	if (now.at == was->at && now.ifindex == was->ifindex && now.vid == was->vid &&
+	    now.port_up == was->port_up && !memcmp(&now.esi, &was->esi, sizeof(now.esi))) {
+		if (now.at != ZADDR_AT_SEGMENT || now.heard == was->heard)
+			return;
+		mac->stay.heard = now.heard;
+		if (zevpn_hosts_alone(mac))
+			zaddr_mac_changed(mac);
+		return;
+	}
+	now.since = ++last_number;
+	now.words_since = now.since;
+	if (now.at == ZADDR_AT_PORT && now.port_up && was->at == ZADDR_AT_NOWHERE)
+		now.words_since = was->since;
+	mac->stay = now;
+	/* one that is made or ends has no neighbors */
+	if (mac->neigh_list)
+		zaddr_mac_changed(mac);
+}
+
+void zaddr_mac_heard(struct zebra_mac *mac)
+{
+	if (mac->stay.at != ZADDR_AT_PORT || !mac->stay.port_up || mac->stay.heard)
+		return;
+	mac->stay.heard = true;
+	zaddr_mac_changed(mac);
+}
+
+void zaddr_host_spoke(struct zebra_neigh *n)
+{
+	const struct zaddr_stay stay = n->mac ? stay_now(n->mac) : (struct zaddr_stay){};
+
+	/* one that is heard while its port is away has spoken by the network */
+	n->spoken = stay.port_up || stay.at == ZADDR_AT_NOWHERE ? ++last_number : 0;
+}
+
+/* Its last word is of the place where its MAC is */
+static bool spoke_there(const struct zebra_neigh *n)
+{
+	return n->mac && (n->host_permanent || n->spoken > n->mac->stay.words_since);
+}
+
+bool zaddr_host_answers(const struct zebra_neigh *n)
+{
+	return n->host == ZADDR_HOST_ANSWERED && spoke_there(n);
+}
+
+bool zaddr_host_in_reach(const struct zebra_neigh *n)
+{
+	const struct zaddr_stay stay = n->mac ? stay_now(n->mac) : (struct zaddr_stay){};
+
+	return stay.port_up;
+}
+
+/* For what it said last, and at the place where it is */
+static bool host_asked(const struct zebra_neigh *n)
+{
+	return n->mac && n->asked > n->spoken && n->asked > n->mac->stay.since;
+}
+
+bool zaddr_host_unheard(const struct zebra_neigh *n)
+{
+	return host_asked(n) && (!spoke_there(n) || n->mac->stay.at == ZADDR_AT_NOWHERE);
+}
+
+static uint32_t number_of(struct numbers *numbers, const esi_t *esi)
+{
+	for (uint32_t i = 0; i < numbers->count; i++)
+		if (!memcmp(numbers->esis[i], esi, sizeof(*esi)))
+			return i + 1;
+	numbers->esis[numbers->count++] = esi;
+	return numbers->count;
+}
+
+static struct zaddr_place place_of(const struct zebra_mac *mac, struct numbers *numbers)
+{
+	const struct zaddr_stay stay = mac ? stay_now(mac) : (struct zaddr_stay){};
+	struct zaddr_place at = {
+		.nowhere = stay.at == ZADDR_AT_NOWHERE,
+		.at_node = stay.at != ZADDR_AT_NOWHERE && stay.at != ZADDR_AT_ANOTHER_NODE,
+		.port_up = stay.port_up,
+		.heard = mac && mac->stay.heard,
+	};
+
+	/* where this node alone can speak for the hosts the port is as an ordinary one */
+	if (stay.at == ZADDR_AT_SEGMENT && !zevpn_hosts_alone(mac)) {
+		at.segment = number_of(numbers, &mac->es->esi);
+		at.segment_ready = CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_READY_FOR_BGP) &&
+				   !zebra_evpn_es_dp_closed(mac->es);
+	}
+	return at;
+}
+
+/*
+ * Of two that want the address the newer one has the higher number: that of a host is
+ * above that of the one it took the address from
+ */
+static bool route_wins(const struct zebra_neigh *n, const struct zebra_evpn_rcv_route *r)
+{
+	/* a host whose MAC nobody knows has to answer, as one that has only claimed */
+	const bool nowhere = !n->mac || stay_now(n->mac).at == ZADDR_AT_NOWHERE;
+	const struct zneigh_facts facts = {
+		.kind = ZNEIGH_KIND_LOCAL,
+		.mac = n->emac,
+		.announced = nowhere || n->host == ZADDR_HOST_CLAIMED ||
+			     n->host == ZADDR_HOST_CONTESTS,
+		.at_segment = nowhere || zebra_evpn_mac_is_es_local(n->mac),
+	};
+
+	/* a peer's static address beats a host whatever the number, as in bgpd (RFC 7432 15.2) */
+	if (r->applied == ZEBRA_EVPN_RCV_REMOTE && zebra_evpn_rcv_flags_static(n->zevpn, r->flags))
+		return true;
+	/* the numbers are of one MAC's moves, the address is bound to the other */
+	if (memcmp(&n->emac, &r->mac, ETH_ALEN) && zebra_evpn_rcv_immutable(&n->ip, r->arp_nd))
+		return true;
+	return zneigh_route_takes(&facts, n->loc_seq, true, &r->mac, r->seq);
+}
+
+/* n: NULL without an entry, r: NULL without a route for the address */
+static struct zaddr_verdict judge(struct zebra_evpn *zevpn, const struct zebra_neigh *n,
+				  const struct zebra_evpn_rcv_route *r)
+{
+	struct zaddr_facts facts = {};
+	struct numbers numbers = {};
+	const struct zebra_mac *mac;
+
+	if (n) {
+		facts.host = n->host;
+		facts.host_since = spoke_there(n);
+		facts.host_near = !!n->spoken;
+		facts.host_asked = host_asked(n);
+		facts.host_at = place_of(n->mac, &numbers);
+		facts.held = n->held;
+		if (n->held) {
+			facts.held_hosts_mac = true;
+			facts.held_segment = number_of(&numbers, &n->held_esi);
+			facts.held_at = facts.host_at;
+		}
+	}
+	if (r && r->applied != ZEBRA_EVPN_RCV_NONE) {
+		const bool same = n && !memcmp(&n->emac, &r->mac, ETH_ALEN);
+
+		facts.route = r->applied == ZEBRA_EVPN_RCV_SYNC ? ZADDR_ROUTE_PEER
+								: ZADDR_ROUTE_REMOTE;
+		facts.proxy = CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+		facts.route_hosts_mac = same;
+		facts.route_helds_mac = same;
+		facts.route_wins = !n || route_wins(n, r);
+		if (facts.route == ZADDR_ROUTE_PEER) {
+			facts.route_segment = number_of(&numbers, &r->esi);
+			mac = same ? n->mac : zebra_evpn_mac_lookup(zevpn, &r->mac);
+			facts.route_at = place_of(mac, &numbers);
+		}
+	}
+	return zaddr_judge(&facts);
+}
+
+bool zaddr_is_judged(const struct zebra_neigh *n)
+{
+	return CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && !CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB);
+}
+
+bool zaddr_remote_takes(const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_of_address(n->zevpn, &n->ip);
+
+	return judge(n->zevpn, n, r).who == ZADDR_REMOTE;
+}
+
+/* ---- the held word ---- */
+
+void zaddr_hold_ends(struct zebra_neigh *n)
+{
+	if (n->held && IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
+		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x hold stop", n->zevpn->vni,
+			   &n->ip, &n->emac, n->flags);
+	n->held = false;
+	event_cancel(&n->hold_timer);
+}
+
+static void hold_expired(struct event *event)
+{
+	struct zebra_neigh *n = EVENT_ARG(event);
+	struct zebra_evpn *zevpn = n->zevpn;
+	const struct ipaddr ip = n->ip;
+
+	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
+		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x hold expired", zevpn->vni, &ip,
+			   &n->emac, n->flags);
+	zaddr_take_turn(zevpn, &ip);
+	n = zebra_evpn_neigh_lookup(zevpn, &ip);
+	if (!n || !n->held)
+		return;
+	n->held = false;
+	zaddr_look(zevpn, &ip);
+}
+
+void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route *was)
+{
+	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &was->ip);
+	const struct zebra_evpn_es *es;
+
+	if (!n || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) ||
+	    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE) || n->held ||
+	    was->applied != ZEBRA_EVPN_RCV_SYNC ||
+	    CHECK_FLAG(was->flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT) ||
+	    memcmp(&n->emac, &was->mac, ETH_ALEN))
+		return;
+	/* the MAC can have left the segment since the last look */
+	es = n->mac && zevpn_mac_at_node(&n->mac->own) ? n->mac->es : NULL;
+	if (!es || memcmp(&es->esi, &was->esi, sizeof(es->esi)) ||
+	    !CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+		return;
+	n->held = true;
+	n->held_esi = was->esi;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
+		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x hold start", zevpn->vni,
+			   &n->ip, &n->emac, n->flags);
+	event_cancel(&n->hold_timer);
+	event_add_timer(zrouter.master, hold_expired, n, zmh_info->neigh_hold_time, &n->hold_timer);
+}
+
+/* ---- the look ---- */
+
+/* Nobody wants the address any more */
+static void entry_ends(struct zebra_neigh *n)
+{
+	struct zebra_evpn *zevpn = n->zevpn;
+	struct zebra_mac *mac = n->mac;
+
+	if (zebra_evpn_neigh_frozen(n))
+		zaddr_ask_for_route(n);
+	zebra_evpn_neigh_del(zevpn, n);
+	/* a MAC held for its neighbors alone goes with the last, and its rows with it */
+	if (mac)
+		zebra_evpn_deref_ip2mac(zevpn, mac);
+}
+
+/*
+ * What the entry has of the peer's route, and the R of the neighbor (RFC 9047 3.1). A host
+ * that is heard here has its own R. One that this node has from the peer alone takes the
+ * peer's, as its route is sent as a proxy then.
+ */
+static void take_route(struct zebra_neigh *n, const struct zaddr_verdict *verdict,
+		       const struct zebra_evpn_rcv_route *r)
+{
+	bool router = n->host_router;
+
+	if (verdict->peer_proxy || (verdict->peer_active && !verdict->held)) {
+		n->loc_seq = MAX(n->loc_seq, r->seq);
+		n->rem_arp_nd = r->arp_nd;
+		COND_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER,
+			  zebra_evpn_rcv_router(n->zevpn, &n->ip, r->flags, r->arp_nd));
+	} else if (!verdict->held) {
+		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
+	}
+	if (!verdict->active && zebra_evpn_neigh_is_static(n))
+		router = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
+	COND_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG, router);
+}
+
+/*
+ * A host that has the address against a route is newer than that one, and gets the higher
+ * number for the time when it has answered: with an equal one the route would take the
+ * address from it then
+ */
+static void number_above(struct zebra_neigh *n, const struct zebra_evpn_rcv_route *r)
+{
+	struct zebra_mac *mac = n->mac;
+
+	if (r->seq < n->loc_seq)
+		return;
+	n->loc_seq = zebra_evpn_neigh_seq_above(r->seq);
+	if (!mac || mac->own.seq >= n->loc_seq)
+		return;
+	zebra_evpn_mac_seq_set(mac, n->loc_seq);
+	if (!zevpn_mac_at_node(&mac->own))
+		return;
+	zebra_evpn_mac_send_add_to_client(mac);
+	zebra_evpn_process_neigh_on_local_mac_change(n->zevpn, mac, true, false);
+}
+
+/* n is a local neighbor with the MAC of the word that has the address */
+static void take_verdict(struct zebra_neigh *n, const struct zaddr_verdict *verdict,
+			 const struct zebra_evpn_rcv_route *r)
+{
+	const uint32_t old_flags = n->flags;
+	const bool was_static = zebra_evpn_neigh_is_static(n);
+
+	COND_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE, !verdict->active);
+	COND_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE, verdict->peer_active);
+	COND_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY, verdict->peer_proxy);
+	take_route(n, verdict, r);
+	if (verdict->who == ZADDR_HOST && r && r->applied != ZEBRA_EVPN_RCV_NONE &&
+	    memcmp(&n->emac, &r->mac, ETH_ALEN))
+		number_above(n, r);
+	if (!verdict->held)
+		zaddr_hold_ends(n);
+	/* that an active peer has heard the host is as good as an answer to its claim */
+	if (verdict->peer_active &&
+	    (n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS))
+		n->host = ZADDR_HOST_OLD;
+	n->said = verdict->said;
+	if (verdict->ask)
+		n->asked = ++last_number;
+	zebra_evpn_sync_neigh_static_chg(n, was_static, zebra_evpn_neigh_is_static(n), __func__);
+	/* that the host has answered or has not lately is no reason to write its row */
+	if (CHECK_FLAG(n->flags ^ old_flags, ~ZEBRA_NEIGH_LOCAL_INACTIVE) ||
+	    (verdict->ask && ((n->host != ZADDR_HOST_CLAIMED && n->host != ZADDR_HOST_CONTESTS) ||
+			      n->mac->stay.at == ZADDR_AT_NOWHERE)) ||
+	    (!verdict->active && zebra_evpn_neigh_is_static(n) && n->host == ZADDR_HOST_ANSWERED))
+		zneigh_kick(n->zevpn->binding, &n->ip);
+	if (n->flags != old_flags && IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
+		zlog_debug("neigh vni %u ip %pIA mac %pEA old_f 0x%x new_f 0x%x seq %u%s",
+			   n->zevpn->vni, &n->ip, &n->emac, old_flags, n->flags, n->loc_seq,
+			   verdict->held ? " held" : "");
+	zaddr_tell(n);
+	/* a host that was learned here is static now, its port may be away since */
+	if (!was_static && zebra_evpn_neigh_is_static(n))
+		zebra_evpn_mac_not_here(n->mac);
+}
+
+static bool drop_note(struct zebra_evpn *zevpn, const struct ipaddr *ip)
+{
+	struct zaddr_noted ref = { .ip = *ip }, *noted;
+
+	noted = zaddr_noted_find(&zevpn->addr_notes.addresses, &ref);
+	if (!noted)
+		return false;
+	zaddr_noted_del(&zevpn->addr_notes.addresses, noted);
+	XFREE(MTYPE_ZADDR_NOTED, noted);
+	return true;
+}
+
+void zaddr_look(struct zebra_evpn *zevpn, const struct ipaddr *addr)
+{
+	const struct ipaddr ip = *addr;
+	const struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_of_address(zevpn, &ip);
+	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &ip);
+	struct zaddr_verdict verdict;
+
+	drop_note(zevpn, &ip);
+	if (!n && !r)
+		return;
+	/* a set's entry is the set's, and a remote one its route's */
+	if (n && !zaddr_is_judged(n)) {
+		zaddr_tell(n);
+		return;
+	}
+	verdict = judge(zevpn, n, r);
+	switch (verdict.who) {
+	case ZADDR_NOBODY:
+		if (n)
+			entry_ends(n);
+		return;
+	case ZADDR_REMOTE:
+		/* with no host here there is none that moves away, the route begins anew */
+		if (n && n->host == ZADDR_HOST_NONE)
+			entry_ends(n);
+		zebra_evpn_rcv_in_force(zevpn, r);
+		/* while the VXLAN device is away no route goes in */
+		n = zebra_evpn_neigh_lookup(zevpn, &ip);
+		if (n && zaddr_is_judged(n))
+			take_verdict(n, &verdict, r);
+		return;
+	case ZADDR_PEER:
+		n = zebra_evpn_neigh_of_peer(zevpn, n, r);
+		break;
+	case ZADDR_GATEWAY:
+	case ZADDR_HOST:
+	case ZADDR_HELD:
+		break;
+	}
+	take_verdict(n, &verdict, r);
+}
+
+/* ---- the turns ---- */
+
+void zaddr_notes_init(struct zaddr_notes *notes)
+{
+	zaddr_noted_init(&notes->addresses);
+}
+
+void zaddr_notes_fini(struct zaddr_notes *notes)
+{
+	struct zaddr_noted *noted;
+
+	notes->over = true;
+	event_cancel(&notes->turn);
+	while ((noted = zaddr_noted_pop(&notes->addresses)))
+		XFREE(MTYPE_ZADDR_NOTED, noted);
+	zaddr_noted_fini(&notes->addresses);
+}
+
+static bool take_first(struct zebra_evpn *zevpn)
+{
+	struct zaddr_noted *noted = zaddr_noted_pop(&zevpn->addr_notes.addresses);
+	struct ipaddr ip;
+
+	if (!noted)
+		return false;
+	ip = noted->ip;
+	XFREE(MTYPE_ZADDR_NOTED, noted);
+	zaddr_look(zevpn, &ip);
+	return true;
+}
+
+void zaddr_take_all_turns(struct zebra_evpn *zevpn)
+{
+	while (take_first(zevpn))
+		;
+}
+
+static void take_turns(struct event *event)
+{
+	struct zebra_evpn *zevpn = EVENT_ARG(event);
+	struct timeval began;
+
+	monotime(&began);
+	while (take_first(zevpn))
+		if (monotime_since(&began, NULL) > ZADDR_TURN_USEC)
+			break;
+	if (zaddr_waits(zevpn))
+		event_add_event(zrouter.master, take_turns, zevpn, 0, &zevpn->addr_notes.turn);
+	else
+		zevpn_hosts_addresses_looked(zevpn);
+}
+
+bool zaddr_waits(const struct zebra_evpn *zevpn)
+{
+	return zaddr_noted_count(&zevpn->addr_notes.addresses) != 0;
+}
+
+void zaddr_note(struct zebra_evpn *zevpn, const struct ipaddr *ip)
+{
+	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
+	struct zaddr_noted ref = { .ip = *ip }, *noted;
+	struct numbers numbers = {};
+	struct zaddr_place at;
+
+	if (zevpn->addr_notes.over)
+		return;
+	/* the MAC can be back before the turn, and that is a new stay */
+	if (n && n->held) {
+		at = place_of(n->mac, &numbers);
+		if (zaddr_held_ends(&at, number_of(&numbers, &n->held_esi)))
+			zaddr_hold_ends(n);
+	}
+	if (zaddr_noted_find(&zevpn->addr_notes.addresses, &ref))
+		return;
+	noted = XCALLOC(MTYPE_ZADDR_NOTED, sizeof(*noted));
+	noted->ip = *ip;
+	zaddr_noted_add(&zevpn->addr_notes.addresses, noted);
+	event_add_event(zrouter.master, take_turns, zevpn, 0, &zevpn->addr_notes.turn);
+}
+
+void zaddr_take_turn(struct zebra_evpn *zevpn, const struct ipaddr *ip)
+{
+	if (drop_note(zevpn, ip))
+		zaddr_look(zevpn, ip);
+}
+
+void zaddr_mac_changed(const struct zebra_mac *mac)
+{
+	struct listnode *node;
+	struct zebra_neigh *n;
+
+	for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n))
+		if (zaddr_is_judged(n))
+			zaddr_note(mac->zevpn, &n->ip);
+	/* a route can have lost its entry to another place of the MAC, and gets it again */
+	zebra_evpn_rcv_note_addresses(mac->zevpn, &mac->macaddr);
+}
+
+static void segments_turn(struct event *event)
+{
+	esi_t *esis = segments.esis, *esi;
+
+	segments.esis = NULL;
+	darr_foreach_p (esis, esi)
+		zebra_evpn_rcv_segment_changed(esi);
+	darr_free(esis);
+}
+
+void zaddr_segment_changed(const struct zebra_evpn_es *es)
+{
+	const struct zebra_mac *mac;
+	struct listnode *node;
+
+	/* an address can be held for the segment without a route */
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		zaddr_mac_changed(mac);
+	*darr_append(segments.esis) = es->esi;
+	event_add_event(zrouter.master, segments_turn, NULL, 0, &segments.turn);
+}
+
+void zaddr_terminate(void)
+{
+	event_cancel(&segments.turn);
+	darr_free(segments.esis);
+}
+
+/* ---- all addresses of an instance ---- */
+
+void zaddr_ends(struct zebra_neigh *n)
+{
+	withdraw(n);
+}
+
+void zaddr_replay(struct zebra_evpn *zevpn)
+{
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, zevpn->neigh_table, n) {
+		/* bgpd asks for what it may have too */
+		n->told = (struct zaddr_told){};
+		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+			zaddr_tell(n);
+	}
+}
+
+void zaddr_withdraw_all(struct zebra_evpn *zevpn)
+{
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
+		withdraw(n);
+}
+
+void zaddr_ask_for_route(const struct zebra_neigh *n)
+{
+	if (zebra_evpn_send_to_client_ok(n->zevpn))
+		zebra_evpn_macip_send_msg_to_client(n->zevpn, &n->emac, &n->ip, 0, 0, 0,
+						    ZEBRA_NEIGH_INACTIVE, NULL, ZEBRA_MACIP_DEL);
+}

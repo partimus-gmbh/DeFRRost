@@ -65,6 +65,13 @@ extern void zevpn_hosts_end(struct zebra_evpn_es_evi *es_evi);
 /* Who has the MAC, or its segment, is another one now: it is in the list of its ES-EVI */
 extern void zevpn_hosts_link(struct zebra_mac *mac);
 
+/*
+ * No other node can speak for the hosts of the MAC's VLAN at its segment: the form of the
+ * port is closed, and this node is the one that forwards there. Behind a change of either
+ * the addresses of the MACs are looked at.
+ */
+extern bool zevpn_hosts_alone(const struct zebra_mac *mac);
+
 /* The word for the VLAN, its number or the form of the port can be another one */
 extern void zevpn_hosts_changed(struct zebra_evpn_es_evi *es_evi);
 
@@ -86,6 +93,9 @@ extern bool zevpn_hosts_refuses(const struct zfdb_br_about *about, struct interf
 
 /* The last row that had to go from the port in this VLAN has gone */
 extern void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan);
+
+/* No address of the instance waits for a look any more: bgpd has what they say (zaddr_waits()) */
+extern void zevpn_hosts_addresses_looked(struct zebra_evpn *zevpn);
 
 /* A read of a bridge's rows has ended */
 extern void zevpn_hosts_read(void);

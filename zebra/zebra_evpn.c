@@ -446,6 +446,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 
 	zebra_evpn_adv_init(zevpn);
 	zebra_evpn_rcv_init(zevpn);
+	zaddr_notes_init(&zevpn->addr_notes);
 	zevpn->arp_nd_hosts = zsvc_vni_arp_nd_hosts(vni);
 	zebra_evpn_es_evi_init(zevpn);
 	zebra_evpn_es_words_begin(zevpn);
@@ -486,6 +487,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	/* Drop the advertisement cache and any pending reconcile. */
 	zebra_evpn_adv_cleanup(zevpn);
 	zebra_evpn_rcv_cleanup(zevpn);
+	zaddr_notes_fini(&zevpn->addr_notes);
 
 	/* the MACs that are left are asked for their way */
 	zebra_evpn_es_words_finish(zevpn);
@@ -604,7 +606,7 @@ void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked)
 
 	if (hosts) {
 		zebra_evpn_send_mac_list_to_client(zevpn);
-		zebra_evpn_send_neigh_to_client(zevpn);
+		zaddr_replay(zevpn);
 		/* and the IRB routes, which those lists skip */
 		zebra_evpn_adv_schedule(zevpn, true /* replay */);
 	}
@@ -628,7 +630,7 @@ void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked)
 		zebra_evpn_adv_schedule(zevpn, true /* replay */);
 		zebra_evpn_adv_mac_ip_changed(zevpn);
 		zebra_evpn_send_mac_list_to_client(zevpn);
-		zebra_evpn_send_neigh_to_client(zevpn);
+		zaddr_replay(zevpn);
 	}
 }
 
@@ -832,7 +834,6 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 	char ipbuf[INET6_ADDRSTRLEN];
 	bool sticky;
 	bool remote_gw;
-	struct zebra_neigh *n = NULL;
 	struct zebra_mac *mac = NULL;
 
 	sticky = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
@@ -863,15 +864,7 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 			mac = zebra_evpn_proc_sync_mac_update(zevpn, macaddr,
 							      ipa_len, ipaddr, flags, seq, esi);
 		}
-		if (!mac)
-			return;
-
-		n = zebra_evpn_neigh_lookup(zevpn, ipaddr);
-		if (n && !zebra_evpn_neigh_is_bgp_seq_ok(zevpn, n, macaddr, seq, arp_nd, true))
-			return;
-
-		zebra_evpn_proc_sync_neigh_update(zevpn, n, ipa_len, ipaddr, flags, arp_nd, seq,
-						  esi, mac);
+		/* the neighbor follows with the look at the address (zebra_evpn_addr_look.h) */
 	}
 	/* a host that was learned here is static now, its port may be away since */
 	if (mac)
@@ -1117,7 +1110,7 @@ void zebra_evpn_remote_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *
 	/* first the routes kept: the entries made of one go as at its withdrawal */
 	zebra_evpn_rcv_routes_end(zevpn, cut, left);
 	/* then the entries without a route: from the kernel, or left while the device was down */
-	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, &wctx);
+	zebra_evpn_neigh_del_all(zevpn, 1, DEL_REMOTE_NEIGH, &wctx);
 	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, &wctx);
 	zebra_evpn_vtep_del_all(zevpn, &wctx);
 	/* behind the hosts: those that go are not asked for another way first */
@@ -1160,11 +1153,8 @@ static int mac_on_index_ends(struct hash_bucket *bucket, void *arg)
 static void hosts_on_index_end(struct zebra_evpn *zevpn, void *arg)
 {
 	const ifindex_t *ifindex = arg;
-	struct zebra_neigh *n;
 
-	frr_each_safe (zebra_neigh_db, zevpn->neigh_table, n)
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && n->ifindex == *ifindex)
-			zebra_evpn_neigh_del_ip(zevpn, &n->ip);
+	zebra_evpn_neigh_hosts_end(zevpn, *ifindex);
 	if (zevpn->mac_table)
 		hash_walk(zevpn->mac_table, mac_on_index_ends, arg);
 }

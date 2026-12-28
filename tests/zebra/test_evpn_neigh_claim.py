@@ -24,6 +24,18 @@ EVENTS = [
     "a read in front of the result",
     "two claims, a read in place of a message",
     "a read in place of a message, a message in front of the result",
+    "a MAC goes to another port",
+    "a MAC goes to another port, a read in front of the result",
+    "a MAC goes to another port, a host dies and a packet is sent",
+    "a MAC goes to another port, a row grows old and a hold time ends",
+    "a MAC goes to another port, a daemon starts again",
+    "a claim and a MAC that goes to another port, a read in place of a message",
+    "a MAC goes to another port of a leaf that is alone",
+]
+# with a host that has the address already these are part of the long walk alone
+LONG = [
+    "a MAC comes behind its claim, a host dies and a packet is sent",
+    "a MAC comes behind its claim, a daemon starts again",
 ]
 FAULTS = [
     "nobody asks",
@@ -40,11 +52,24 @@ FAULTS = [
     "the row of a read is taken for a message",
     "a read is old news with nothing under way",
     "a row that is old news is noted",
+    "a host whose MAC has moved is not asked",
+    "a row from another place is an answer",
+    "the word of a host that is gone stays",
 ]
 
 for start in STARTS:
     for event in EVENTS:
-        TestEvpnNeighClaim.okfail("every order: %s, %s" % (start, event))
+        if start == STARTS[0] or event not in LONG:
+            TestEvpnNeighClaim.okfail("every order: %s, %s" % (start, event))
 TestEvpnNeighClaim.okfail("the second question was among it")
+TestEvpnNeighClaim.okfail("the gap: both leaves ask")
+TestEvpnNeighClaim.okfail("the gap: the host that is gone has the address")
+TestEvpnNeighClaim.okfail("the gap: until the other one speaks again")
+TestEvpnNeighClaim.okfail("an answer in front of a write stays one")
+TestEvpnNeighClaim.okfail("a silent host stays the peer's, asked once")
+TestEvpnNeighClaim.okfail(
+    "a host that answers the other leaf stays the peer's, asked once"
+)
 for fault in FAULTS:
     TestEvpnNeighClaim.okfail("found: " + fault)
+TestEvpnNeighClaim.okfail("found: an answer in front of a write grows old")

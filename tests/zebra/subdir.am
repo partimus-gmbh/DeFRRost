@@ -942,6 +942,20 @@ tests_zebra_test_evpn_mac_owner_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_mac_owner.py \
 	# end
+# who has the IP address of a host, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_addr_owner
+endif
+tests_zebra_test_evpn_addr_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_addr_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_addr_owner_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_addr_owner_SOURCES = \
+	tests/zebra/test_evpn_addr_owner.c \
+	zebra/zebra_evpn_addr_owner.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_addr_owner.py \
+	# end
 # what a gateway set asks of the bridge's row, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_gw
@@ -1447,7 +1461,9 @@ tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port
 	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=zebra_evpn_es_conf_find \
 	-Wl,--wrap=evpn_lease_reader_ask -Wl,--wrap=zfdb_br_owed \
 	-Wl,--wrap=zebra_evpn_es_evi_left -Wl,--wrap=zevpn_dp_picture_closed \
-	-Wl,--wrap=zebra_if_bond_lacp
+	-Wl,--wrap=zebra_if_bond_lacp \
+	-Wl,--wrap=zebra_evpn_mh_dp_es_of -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=zebra_evpn_hosts_read_ahead
 tests_zebra_test_zebra_evpn_mh_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1533,7 +1549,7 @@ tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane
 	-Wl,--wrap=dplane_provider_enqueue_to_zebra \
 	-Wl,--wrap=dplane_local_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=hash_iterate -Wl,--wrap=dplane_neigh_read_for_vlan \
-	-Wl,--wrap=zebra_evpn_full_read_ahead \
+	-Wl,--wrap=zebra_evpn_full_read_ahead -Wl,--wrap=zebra_if_bond_lacp \
 	-Wl,--wrap=zsvc_vni_default_gateway_as_static
 tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \

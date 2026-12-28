@@ -14,16 +14,20 @@
  * answer, that comes to the leaf that asked or always to the same one, no answer, the
  * routes between the leaves, rows that grow old, a packet, the end of a hold time, a
  * daemon that starts again, the port of the segment at one leaf, a MAC that a leaf knows
- * before the claim or behind it, a look that does not find a row that is there. States
- * that were seen are not entered twice.
+ * before the claim or behind it, a MAC that goes to another port of a leaf, a look that does
+ * not find a row that is there. States that were seen are not entered twice.
  *
  * Promises:
  * - at rest the host that claimed last and answers is advertised, and no other one. For
  *   a claim that the kernel of one leaf alone tells of this holds if all was at rest
  *   before it, and nothing but claims happens
  * - no route names a MAC that has never answered
- * - a leaf asks at most once for each claim that it hears, and once more for each question
- *   that is not about a claim and has ended without an answer
+ * - what a host has answered counts where its MAC was then. One whose MAC has gone to another
+ *   place is asked there
+ * - a leaf asks at most once for each claim that it hears and for each place that the MAC of
+ *   a host comes to, once more if a peer's word on it ends before its answer is read or the
+ *   answer is read from the table, and once more for each question that is not about a claim
+ *   and has ended without an answer
  * - a route with another MAC and a lower number takes no address from a claim
  * - it ends: without an event from outside no state comes again
  *
@@ -93,6 +97,14 @@ enum fault {
 	FAULT_READ_IS_OLD,
 	/* the row of a read that is old news is what zebra compares the next word with */
 	FAULT_OLD_IS_NOTED,
+	/* a host whose MAC has gone to another place is asked by nobody */
+	FAULT_MOVED_NOT_ASKED,
+	/* a row that is read counts for an answer, wherever its host has given it */
+	FAULT_ELSEWHERE_COUNTS,
+	/* what the host has said stays when the kernel says that the address is gone */
+	FAULT_WORD_STAYS,
+	/* a row whose answer zebra did not know when it sent the operation is written as stale */
+	FAULT_ANSWER_GROWS_OLD,
 };
 
 enum promise {
@@ -104,6 +116,8 @@ enum promise {
 	BROKEN_UNDONE,
 	BROKEN_NO_END,
 	BROKEN_DEAF,
+	BROKEN_OLD_ANSWER,
+	BROKEN_MOVED,
 	/* the queue of the model is too short, or its table */
 	BROKEN_MODEL,
 };
@@ -116,6 +130,8 @@ static const char *const promises[] = {
 	[BROKEN_UNDONE] = "a lower number has undone a claim",
 	[BROKEN_NO_END] = "it does not end",
 	[BROKEN_DEAF] = "nothing comes of a claim behind a read with the same MAC",
+	[BROKEN_OLD_ANSWER] = "what a host has answered at another place counts",
+	[BROKEN_MOVED] = "a host whose MAC has moved has not answered since, and nobody asks it",
 	[BROKEN_MODEL] = "the model is too small",
 };
 
@@ -144,6 +160,8 @@ struct leaf {
 	bool may_use;
 	/* the table was read while zebra ran */
 	bool was_read;
+	/* the judge's: the host has answered since its MAC came to the place where it is */
+	bool answer_is_new;
 	/* the MAC of a row from before the entry, which a read has shown as the last word */
 	uint8_t old_read;
 
@@ -154,12 +172,15 @@ struct leaf {
 	uint8_t mac;
 	/* its MAC was known when it was told: bgpd can hear of it */
 	bool placed;
+	/* enum zaddr_host */
+	uint8_t host;
+	/* its last word is of the place where its MAC is now */
+	bool spoke_there;
 	bool active;
 	bool peer_active;
 	bool peer_proxy;
 	/* the word of the peer has gone, and stands until its time is over */
 	bool held;
-	bool announced;
 	uint8_t seq;
 	uint8_t mac_seq[MACS];
 	struct zneigh_row heard;
@@ -182,6 +203,12 @@ struct leaf {
 	uint8_t claims;
 	/* the MACs that have answered here, a bit for each, since they claimed last */
 	uint8_t answered;
+	/* the host of the entry has, since its MAC came to the place where it is */
+	bool vouched;
+	/* an answer was read while the question of the host whose MAC has moved was out */
+	bool crossed;
+	/* the kernel asks such a host */
+	bool asked_there;
 };
 
 /* How a walk is set up */
@@ -199,11 +226,13 @@ struct setup {
 	 * that wrote it
 	 */
 	bool late_result;
+	/* no route comes from the other leaf */
+	bool alone;
 	/*
 	 * What comes from outside, at most. A read of the kernel's table alone shows what zebra
 	 * itself has written: no message tells of it. A read can come in place of a message
 	 */
-	uint8_t claims, deaths, ages, packets, holds, restarts, ports, misses, reads, losses;
+	uint8_t claims, deaths, ages, packets, holds, restarts, ports, misses, reads, losses, moves;
 };
 
 struct world {
@@ -230,6 +259,7 @@ struct world {
 	 */
 	bool restarted;
 
+	/* how it came here: what is above is the state, see key_of() */
 	uint8_t path[PATH_MAX_LEN];
 	unsigned int steps;
 };
@@ -273,7 +303,7 @@ static void table_read(struct leaf *l)
 {
 	unsigned int at = l->n;
 
-	tell(l, CHECK_FLAG(l->row.state, NUD_REACHABLE) ? ANSWER : KERNELS);
+	tell(l, CHECK_FLAG(l->row.state, NUD_REACHABLE) && l->answer_is_new ? ANSWER : KERNELS);
 	if (l->n > at && l->queue[at].row.whose != ZNEIGH_NOBODYS)
 		l->queue[at].row.of_read = fault != FAULT_READ_IS_MESSAGE;
 }
@@ -281,6 +311,8 @@ static void table_read(struct leaf *l)
 /* false: the MAC is in the row already, and the kernel says nothing */
 static bool kernel_hears(struct leaf *l, uint8_t mac, uint16_t state, enum word word)
 {
+	if (word == ANSWER || mac_in(&l->row) != mac)
+		l->answer_is_new = word == ANSWER;
 	if (l->row.there && mac_in(&l->row) == mac && (state == NUD_STALE || l->row.state == state))
 		return false;
 	if (l->row.whose == ZNEIGH_NOBODYS)
@@ -310,6 +342,18 @@ static uint8_t host_with_address(const struct world *w)
 	return w->alive[other] && w->has_ip[other] ? other : NO_MAC;
 }
 
+static bool is_asked(const struct leaf *l)
+{
+	return l->row.there && CHECK_FLAG(l->row.state, NUD_PROBE | NUD_INCOMPLETE);
+}
+
+/* What is under way here for a host that answers is done in milliseconds */
+static bool is_faster(const struct world *w, const struct leaf *l)
+{
+	return l->n || l->obj.state == ZFDB_DUE || (l->obj.state == ZFDB_OUT && !l->landed) ||
+	       (is_asked(l) && host_with_address(w) != NO_MAC);
+}
+
 /* The question of the kernel at leaf i ends */
 static bool probe_ends(struct world *w, unsigned int i)
 {
@@ -321,6 +365,13 @@ static bool probe_ends(struct world *w, unsigned int i)
 
 	if (!l->row.there || (!probe && l->row.state != NUD_INCOMPLETE))
 		return false;
+	/*
+	 * The question to a host at its new place takes three seconds without an answer. What
+	 * comes in the milliseconds around its end is not walked, see known_gap()
+	 */
+	if (l->asked_there && !(w->alive[mac] && w->has_ip[mac]) && is_faster(w, &w->l[!i]))
+		return false;
+	l->asked_there = false;
 	if (!w->l[to].port)
 		to = !to;
 	if (w->alive[mac] && w->has_ip[mac] && w->l[to].port) {
@@ -391,12 +442,32 @@ static bool obj_known(const struct leaf *l)
 	return l->obj.state != ZFDB_NONE;
 }
 
+static bool claims_it(const struct leaf *l)
+{
+	return l->host == ZADDR_HOST_CLAIMED || l->host == ZADDR_HOST_CONTESTS;
+}
+
+/*
+ * No peer says anything of the host: it is asked once its MAC has come to another place, and
+ * before anybody knows where its MAC is if a peer has the address with another one
+ */
+static bool asks_there(const struct leaf *l)
+{
+	if (l->host <= ZADDR_HOST_WRITTEN)
+		return false;
+	if (l->here[l->mac])
+		return l->port && !l->spoke_there;
+	return l->kept.mac != NO_MAC && l->kept.mac != l->mac &&
+	       !(l->host == ZADDR_HOST_ANSWERED && l->spoke_there);
+}
+
 static struct zneigh_facts facts_of(const struct leaf *l, uint8_t row_mac)
 {
 	uint8_t left = l->mac != NO_MAC ? NO_MAC
 		       : row_mac	? row_mac
 		       : obj_known(l)	? l->obj.shown.octet[5]
 					: NO_MAC;
+	const bool peers = l->peer_active || l->peer_proxy;
 	struct zneigh_facts facts = {
 		.has_l2 = true,
 		.service = 1,
@@ -414,8 +485,16 @@ static struct zneigh_facts facts_of(const struct leaf *l, uint8_t row_mac)
 
 	if (l->mac == NO_MAC)
 		return facts;
+	facts.asks = !peers && asks_there(l);
+	facts.unheard = peers && !l->active;
+	facts.in_reach = l->here[l->mac] && l->port;
+	facts.elsewhere = l->host == ZADDR_HOST_ANSWERED && !l->spoke_there;
 	facts.before = l->heard;
-	facts.announced = l->announced && mac_in(&l->heard) == l->mac;
+	facts.announced = claims_it(l);
+	if (fault == FAULT_MOVED_NOT_ASKED)
+		facts.asks = false;
+	if (fault == FAULT_ELSEWHERE_COUNTS)
+		facts.elsewhere = false;
 	if (fault == FAULT_NOT_ASKED)
 		facts.announced = false;
 	if (fault == FAULT_SILENT_ASKED)
@@ -444,7 +523,7 @@ static void row_step(struct leaf *l, enum zfdb_event_kind kind, const struct tol
 		return;
 	ev.kind = ZFDB_EV_QUEUED;
 	zneigh_step(&l->obj, &ev);
-	l->landed = false;
+	l->landed = l->crossed = false;
 }
 
 /* What is due is sent in a turn of its own */
@@ -462,7 +541,7 @@ static void row_changed(struct leaf *l)
 	const struct zneigh_facts facts = facts_of(l, NO_MAC);
 	const struct zneigh_wish wish = zneigh_wish(&facts);
 
-	if (obj_known(l) || wish.want == ZNEIGH_WANT_SYNC || wish.ask_once)
+	if (obj_known(l) || wish.want == ZNEIGH_WANT_SYNC || (wish.ask && !is_zero_mac(&wish.mac)))
 		row_step(l, ZFDB_EV_KICK, NULL);
 }
 
@@ -490,19 +569,27 @@ static bool operation(struct leaf *l, bool misses, bool late)
 	struct zneigh_operation op = { .wish = l->obj.sent };
 	enum zfdb_dev_msg msg;
 	struct zneigh_answer answer;
-	bool missed = misses;
+	bool missed = misses, crossed;
 
 	if (l->obj.state != ZFDB_OUT || l->landed || (misses && !l->row.there))
 		return false;
+	/* the answer of the host at its new place was not read when this was sent */
+	crossed = l->crossed;
+	for (unsigned int i = 0; i < l->n; i++)
+		crossed |= !l->queue[i].result && l->queue[i].word == ANSWER;
 	for (msg = zneigh_next(&op, NULL); msg != ZFDB_DEV_MSG_END;
 	     msg = zneigh_next(&op, &answer)) {
 		if (op.phase == ZNEIGH_PHASE_UNMARK && op.wish.ask_once &&
 		    op.found.state != NUD_PROBE) {
+			l->asked_there = op.wish.moved;
 			if (l->may_ask)
 				l->may_ask--;
-			else if (!l->was_read)
+			else if (!l->was_read && !(op.wish.moved && crossed))
 				breaks(BROKEN_ASKED_TWICE);
 		}
+		if (fault == FAULT_ANSWER_GROWS_OLD && op.wish.stale &&
+		    op.write.state == NUD_PROBE && op.found.state == NUD_REACHABLE)
+			op.write.state = NUD_STALE;
 		kernel_takes(l, msg, &op.write, &answer);
 		if (!misses || msg != ZFDB_DEV_MSG_LOOK)
 			continue;
@@ -538,13 +625,15 @@ static struct route own_route(const struct leaf *l)
 static void entry_ends(struct leaf *l)
 {
 	l->mac = NO_MAC;
-	l->active = l->peer_active = l->peer_proxy = l->held = l->announced = false;
+	l->host = ZADDR_HOST_NONE;
+	l->active = l->peer_active = l->peer_proxy = l->held = false;
+	l->spoke_there = l->vouched = false;
 	l->seq = 0;
 	l->heard = (struct zneigh_row){};
 	row_changed(l);
 }
 
-static void host_heard(struct leaf *l, uint8_t mac, bool active)
+static void host_heard(struct leaf *l, uint8_t mac, bool active, enum zaddr_host host, bool spoke)
 {
 	bool moves = l->mac != mac;
 
@@ -555,6 +644,12 @@ static void host_heard(struct leaf *l, uint8_t mac, bool active)
 		l->seq = l->mac_seq[mac];
 		l->peer_active = l->peer_proxy = l->held = false;
 	}
+	if (moves)
+		l->vouched = false;
+	/* one that is heard while its port is away has spoken by the network */
+	if (moves || spoke || l->host <= ZADDR_HOST_WRITTEN)
+		l->spoke_there = l->port || !l->here[mac];
+	l->host = host;
 	l->mac = mac;
 	l->active = active;
 	l->placed = l->here[mac];
@@ -564,25 +659,30 @@ static void host_heard(struct leaf *l, uint8_t mac, bool active)
 		row_changed(l);
 }
 
+/* The MAC of the entry has come to another place: zaddr_mac_placed() */
+static void place_changes(struct leaf *l)
+{
+	l->answer_is_new = false;
+	if (l->mac == NO_MAC)
+		return;
+	l->spoke_there = l->vouched = false;
+	if (l->port && l->host > ZADDR_HOST_WRITTEN)
+		l->may_ask++;
+	row_changed(l);
+}
+
 /* The bridge tells of the MAC, or the peer's route: zebra_evpn_process_neigh_on_local_mac_change() */
 static void mac_comes(struct leaf *l, uint8_t mac)
 {
-	struct zneigh_facts facts;
-	enum zneigh_news news;
-
 	l->here[mac] = true;
 	if (l->mac != mac)
 		return;
-	if (mac_in(&l->heard) == mac && fault != FAULT_MAC_IS_ANSWER) {
-		facts = facts_of(l, mac);
-		news = zneigh_news(&facts, &l->heard, NULL);
-		if (news == ZNEIGH_NEWS_ANSWERED || news == ZNEIGH_NEWS_NOT_ACTIVE)
-			l->active = news == ZNEIGH_NEWS_ANSWERED;
-	}
-	if (fault != FAULT_MAC_ASKS_NOBODY)
-		row_changed(l);
 	l->placed = true;
 	l->seq = l->mac_seq[mac];
+	/* one that had answered is said on while it is asked */
+	l->active = l->host == ZADDR_HOST_ANSWERED || fault == FAULT_MAC_IS_ANSWER;
+	if (fault != FAULT_MAC_ASKS_NOBODY)
+		place_changes(l);
 }
 
 static unsigned int unread_claims(const struct leaf *l)
@@ -621,6 +721,8 @@ static void route_installed(struct leaf *l, const struct route *r)
 	l->placed = true;
 	if (l->mac == NO_MAC || other) {
 		l->active = l->peer_active = l->peer_proxy = l->held = false;
+		l->host = ZADDR_HOST_WRITTEN;
+		l->spoke_there = l->vouched = false;
 		l->seq = 0;
 	}
 	l->mac = r->mac;
@@ -630,8 +732,8 @@ static void route_installed(struct leaf *l, const struct route *r)
 	} else {
 		l->peer_active = true;
 		l->held = false;
-		if (fault != FAULT_PEER_ENDS_NOTHING)
-			l->announced = false;
+		if (claims_it(l) && fault != FAULT_PEER_ENDS_NOTHING)
+			l->host = ZADDR_HOST_OLD;
 		if (l->claims == r->mac) {
 			l->claims = NO_MAC;
 			/* what is left to ask for are the claims that zebra has not read */
@@ -647,13 +749,21 @@ static void route_installed(struct leaf *l, const struct route *r)
 	row_changed(l);
 }
 
+/* The host is asked again if its answer was not read before a peer spoke of it */
+static void peers_word_ends(struct leaf *l)
+{
+	if (!l->peer_active && !l->peer_proxy && asks_there(l))
+		l->may_ask++;
+	row_changed(l);
+}
+
 static void route_uninstalled(struct leaf *l, uint8_t mac)
 {
 	if (l->mac != mac)
 		return;
 	l->peer_proxy = false;
 	l->held |= l->peer_active;
-	row_changed(l);
+	peers_word_ends(l);
 }
 
 static bool hold_ends(struct leaf *l)
@@ -661,7 +771,7 @@ static bool hold_ends(struct leaf *l)
 	if (!l->held)
 		return false;
 	l->held = l->peer_active = false;
-	row_changed(l);
+	peers_word_ends(l);
 	return true;
 }
 
@@ -669,6 +779,11 @@ static void host_gone(struct leaf *l)
 {
 	if (l->mac == NO_MAC)
 		return;
+	l->vouched = false;
+	if (fault != FAULT_WORD_STAYS) {
+		l->host = ZADDR_HOST_NONE;
+		l->spoke_there = false;
+	}
 	if (l->peer_active || l->peer_proxy) {
 		l->active = false;
 		return;
@@ -684,12 +799,13 @@ static bool reads(struct leaf *l)
 	const struct told first = l->queue[0];
 	const uint8_t mac = mac_in(&first.row);
 	const bool known = obj_known(l);
+	const bool spoke = zneigh_row_spoke(&first.row) != ZADDR_SPOKE_NOT;
 	const struct zneigh_obj *obj = known ? &l->obj : NULL;
 	struct zneigh_facts facts;
 	struct zneigh_wish wish;
 	enum zneigh_news news;
+	enum zaddr_host host;
 	uint8_t behind;
-	bool announced;
 
 	if (!l->n)
 		return false;
@@ -714,27 +830,31 @@ static bool reads(struct leaf *l)
 		return true;
 	}
 	news = zneigh_news(&facts, &first.row, obj);
-	announced = zneigh_announced(&facts, &first.row, obj);
-	if (fault == FAULT_CLAIM_IS_ANSWER && news == ZNEIGH_NEWS_NOT_ACTIVE && announced)
-		news = ZNEIGH_NEWS_ANSWERED;
 	if (fault == FAULT_READ_IS_OLD && first.row.of_read && known && l->mac != NO_MAC &&
-	    mac != l->mac) {
+	    mac != l->mac)
 		news = ZNEIGH_NEWS_NONE;
-		announced = false;
+	host = zneigh_host_word(&facts, &first.row, obj, news, l->host);
+	/* an answer of the peer that is read in front of a claim is one to it */
+	if (l->peer_active && l->mac == mac && host == ZADDR_HOST_CLAIMED &&
+	    fault != FAULT_PEER_ENDS_NOTHING)
+		host = ZADDR_HOST_OLD;
+	if (fault == FAULT_CLAIM_IS_ANSWER && host == ZADDR_HOST_CLAIMED) {
+		news = ZNEIGH_NEWS_ANSWERED;
+		host = ZADDR_HOST_ANSWERED;
 	}
 	if (first.word == CLAIM && news == ZNEIGH_NEWS_NONE && l->mac != NO_MAC && l->mac != mac &&
 	    behind == mac)
 		breaks(BROKEN_DEAF);
-	if (fault == FAULT_UNKNOWN_NOT_ASKED && l->mac == NO_MAC)
-		announced = false;
-	if (l->mac != NO_MAC) {
+	if (fault == FAULT_UNKNOWN_NOT_ASKED && l->mac == NO_MAC && host == ZADDR_HOST_CLAIMED)
+		host = ZADDR_HOST_OLD;
+	if (l->mac != NO_MAC)
 		l->heard = first.row;
-		l->announced = announced;
-	}
 	if (first.word == ANSWER || first.row.whose == ZNEIGH_NOBODYS)
 		l->claims = NO_MAC;
-	if (first.word == ANSWER)
+	if (first.word == ANSWER) {
 		l->answered |= 1 << mac;
+		l->crossed |= l->obj.state == ZFDB_OUT && l->obj.sent.moved;
+	}
 	if (first.word == CLAIM)
 		l->answered &= ~(1 << mac);
 
@@ -742,23 +862,24 @@ static bool reads(struct leaf *l)
 	case ZNEIGH_NEWS_NONE:
 		break;
 	case ZNEIGH_NEWS_ANSWERED:
-		host_heard(l, mac, true);
+		host_heard(l, mac, true, host, spoke);
 		if (first.word == CLAIM && !l->here[mac])
 			l->claims = mac;
 		break;
 	case ZNEIGH_NEWS_NOT_ACTIVE:
-		host_heard(l, mac, false);
-		if (first.word == CLAIM)
+		host_heard(l, mac, false, host, spoke);
+		/* that a peer hears the host is an answer to it */
+		if (first.word == CLAIM && !l->peer_active)
 			l->claims = mac;
 		break;
 	case ZNEIGH_NEWS_GONE:
 		host_gone(l);
 		break;
 	}
-	if (l->mac != NO_MAC) {
+	if (l->mac != NO_MAC)
 		l->heard = first.row;
-		l->announced = announced;
-	}
+	if (l->mac == mac && first.word == ANSWER)
+		l->vouched = true;
 
 	if (obj_known(l))
 		zneigh_shown(&l->obj, &first.row);
@@ -826,6 +947,8 @@ static bool route_travels(struct world *w, unsigned int i)
 	const struct route own = own_route(&w->l[i]);
 	struct route *there = w->l[!i].from_peer;
 
+	if (w->left.alone)
+		return false;
 	for (uint8_t mac = OLD; mac < MACS; mac++) {
 		if (own.mac == mac || !there[mac].mac)
 			continue;
@@ -866,7 +989,8 @@ enum happens {
 	LOOK_MISSES = PORT_GOES + LEAVES,
 	TABLE_READ = LOOK_MISSES + LEAVES,
 	MESSAGE_LOST = TABLE_READ + LEAVES,
-	HAPPENS_MAX = MESSAGE_LOST + LEAVES,
+	MAC_MOVES = MESSAGE_LOST + LEAVES,
+	HAPPENS_MAX = MAC_MOVES + LEAVES,
 };
 
 static bool happen(struct world *w, unsigned int what);
@@ -924,13 +1048,26 @@ static bool zebra_restarts(struct world *w, unsigned int i)
 	if (!w->left.restarts || !macs_known(w))
 		return false;
 	w->left.restarts--;
-	*l = (struct leaf){ .row = was.row, .port = was.port, .answered = was.answered };
+	*l = (struct leaf){
+		.row = was.row,
+		.port = was.port,
+		.answered = was.answered,
+		/* zebra has seen no other place of the MAC */
+		.answer_is_new = CHECK_FLAG(was.row.state, NUD_REACHABLE),
+	};
 	memcpy(l->here, was.here, sizeof(l->here));
 	memcpy(l->from_peer, was.from_peer, sizeof(l->from_peer));
 	w->restarted = true;
 	/* it has not asked yet: by the mark of the row nobody can tell that this is a claim */
 	if (was.row.whose == ZNEIGH_SYNC && mac_in(&was.row) == w->last &&
 	    !CHECK_FLAG(was.answered, 1 << w->last))
+		w->excused = true;
+	/*
+	 * It was asking the host at its new place, and what the row says now is no answer. An
+	 * older route of the peer can have the address until the host speaks again
+	 */
+	if (was.mac == w->last &&
+	    (!was.spoke_there || (was.asked_there && was.row.state == NUD_PROBE)))
 		w->excused = true;
 	/* whose row it is nobody knows any more: it can be a claim */
 	l->may_ask = 1;
@@ -1005,6 +1142,15 @@ static bool happen(struct world *w, unsigned int what)
 
 	if (what < HOST_DIES)
 		return host_claims(w, (what - HOST_CLAIMS) / 3 + OLD, (what - HOST_CLAIMS) % 3 + 1);
+	if (what >= MAC_MOVES) {
+		/* to another port of this leaf, and at once back to its segment */
+		if (!w->left.moves || l->mac == NO_MAC || !l->here[l->mac] || !l->port)
+			return false;
+		w->left.moves--;
+		w->disturbed = true;
+		place_changes(l);
+		return true;
+	}
 	if (what >= MESSAGE_LOST) {
 		/*
 		 * Of a host that has spoken or answered, with nothing under way for the row. zebra
@@ -1016,6 +1162,9 @@ static bool happen(struct world *w, unsigned int what)
 		    l->obj.state == ZFDB_DUE)
 			return false;
 		w->left.losses--;
+		/* the read does not say where the host has answered, so it is asked again */
+		if (l->host == ZADDR_HOST_ANSWERED && !l->spoke_there)
+			l->may_ask++;
 		l->n = 0;
 		table_read(l);
 		return reads(l);
@@ -1086,6 +1235,7 @@ static bool happen(struct world *w, unsigned int what)
 		return false;
 	w->left.ports--;
 	l->port = false;
+	place_changes(l);
 	return true;
 }
 
@@ -1108,67 +1258,31 @@ static void mix(struct key *key, uint64_t value)
 	key->b ^= key->b >> 31;
 }
 
-static uint64_t row_value(const struct zneigh_row *row)
-{
-	return row->whose | row->there << 4 | row->synced << 5 | (uint64_t)row->state << 8 |
-	       (uint64_t)mac_in(row) << 32;
-}
-
-static uint64_t route_value(const struct route *r)
-{
-	return r->mac | r->seq << 8 | r->proxy << 16;
-}
-
+/*
+ * All of a state, so a field that is new in one of the structures is part of the key at once:
+ * two states with one key count as one, and what lies behind the second is not looked at.
+ * Left out are the way to the state and what is named here, nobody reads that
+ */
 static struct key key_of(const struct world *w)
 {
 	struct key key = { 1, 2 };
+	struct world state;
+	uint64_t part;
 
+	memcpy(&state, w, offsetof(struct world, path));
+	__builtin_clear_padding(&state);
 	for (unsigned int i = 0; i < LEAVES; i++) {
-		const struct leaf *l = &w->l[i];
-		const struct zneigh_obj *obj = &l->obj;
-
-		mix(&key, row_value(&l->row));
-		mix(&key, l->n | l->port << 8 | l->mac << 9 | l->active << 12 |
-				  l->peer_active << 13 | l->peer_proxy << 14 | l->held << 15 |
-				  l->announced << 16 | l->landed << 17 | l->start_over << 18 |
-				  l->claims << 19 | l->answered << 22 | (uint64_t)l->seq << 32 |
-				  (uint64_t)l->may_ask << 40 | (uint64_t)l->placed << 48 |
-				  (uint64_t)l->here[OLD] << 49 | (uint64_t)l->here[NEW] << 50 |
-				  (uint64_t)l->may_use << 51 | (uint64_t)l->holds_result << 52 |
-				  (uint64_t)l->was_read << 60 | (uint64_t)l->old_read << 61 |
-				  (uint64_t)l->result.outcome << 53 |
-				  (uint64_t)l->result.asked << 58 |
-				  (uint64_t)l->result.replaced << 59);
-		for (unsigned int q = 0; q < l->n; q++) {
-			mix(&key, row_value(&l->queue[q].row));
-			mix(&key, l->queue[q].result | l->queue[q].word << 1 |
-					  l->queue[q].row.of_read << 18 |
-					  l->queue[q].outcome.outcome << 8 |
-					  l->queue[q].outcome.replaced << 16 |
-					  l->queue[q].outcome.asked << 17);
-		}
-		mix(&key, row_value(&l->heard));
-		mix(&key, route_value(&l->kept));
-		mix(&key, route_value(&l->from_peer[OLD]) | route_value(&l->from_peer[NEW]) << 32);
-		mix(&key, l->mac_seq[OLD] | l->mac_seq[NEW] << 8);
-		mix(&key, obj->state | obj->changed << 4 | obj->asleep << 5 | obj->stands << 6 |
-				  obj->sent_one << 7 | obj->told << 8 | (obj->next_try > 1) << 9 |
-				  obj->shown_whose << 12 | obj->shown.octet[5] << 16 |
-				  obj->wrote[0].octet[5] << 20 | obj->wrote[1].octet[5] << 24 |
-				  (uint64_t)obj->service << 32 | (uint64_t)obj->last.outcome << 40);
-		mix(&key, obj->sent.want | obj->sent.ask << 4 | obj->sent.router_stays << 5 |
-				  obj->sent.mac.octet[5] << 8 | obj->sent.ask_once << 12 |
-				  obj->sent.seen.octet[5] << 16 | obj->asked << 20 |
-				  obj->again << 21 | obj->sent.again << 22 |
-				  obj->sent.there << 23 | obj->ended << 24);
+		state.l[i].heard.of_read = false;
+		state.l[i].obj.last.asked = state.l[i].obj.last.replaced = false;
+		/* the judge asks for it at a row that is reachable */
+		state.l[i].answer_is_new &= CHECK_FLAG(state.l[i].row.state, NUD_REACHABLE);
 	}
-	mix(&key, w->alive[OLD] | w->alive[NEW] << 1 | w->has_ip[OLD] << 2 | w->has_ip[NEW] << 3 |
-			  w->ever_answered[OLD] << 4 | w->ever_answered[NEW] << 5 |
-			  w->excused << 6 | w->last << 8 | w->one_leaf << 10 | w->disturbed << 11 |
-			  w->restarted << 12 | w->spoke[OLD] << 13 | w->spoke[NEW] << 14);
-	mix(&key, w->left.claims | w->left.deaths << 3 | w->left.ages << 6 | w->left.packets << 9 |
-			  w->left.holds << 12 | w->left.restarts << 15 | w->left.ports << 18 |
-			  w->left.misses << 21 | w->left.reads << 24 | w->left.losses << 26);
+	for (size_t at = 0; at < offsetof(struct world, path); at += sizeof(part)) {
+		part = 0;
+		memcpy(&part, (const uint8_t *)&state + at,
+		       MIN(sizeof(part), offsetof(struct world, path) - at));
+		mix(&key, part);
+	}
 	return key;
 }
 
@@ -1223,6 +1337,19 @@ static void judge_rest(const struct world *w)
 	bool said = false;
 
 	rests++;
+	/*
+	 * An entry that has gone to another host and has come back by a route does not know that
+	 * the MAC has moved, and takes a row that is read for an answer. The end of the question
+	 * is told behind that read, so this is asked at rest
+	 */
+	for (unsigned int i = 0; i < LEAVES; i++)
+		if (w->l[i].host == ZADDR_HOST_ANSWERED && w->l[i].spoke_there && !w->l[i].vouched)
+			breaks(BROKEN_OLD_ANSWER);
+	/* the kernel asks the host of a synchronized row by itself, when that has grown old */
+	for (unsigned int i = 0; i < LEAVES; i++)
+		if (w->l[i].port && w->l[i].active && !w->l[i].spoke_there &&
+		    !w->l[i].peer_active && !w->l[i].peer_proxy)
+			breaks(BROKEN_MOVED);
 	if (w->excused || (w->one_leaf && w->disturbed) || !w->last || !w->alive[w->last] ||
 	    !w->has_ip[w->last] || (!w->l[0].port && !w->l[1].port))
 		return;
@@ -1254,7 +1381,7 @@ static void show(const struct world *w)
 		       i + 1, l->row.whose, l->row.state, mac_in(&l->row), l->mac, l->seq,
 		       l->active ? " active" : "", l->peer_active ? " peer-active" : "",
 		       l->peer_proxy ? " peer-proxy" : "", l->held ? " held" : "",
-		       l->announced ? " announced" : "", l->kept.mac, l->kept.seq,
+		       claims_it(l) ? " claimed" : "", l->kept.mac, l->kept.seq,
 		       l->kept.proxy ? " proxy" : "", l->obj.wrote[0].octet[5],
 		       l->obj.wrote[1].octet[5], l->obj.shown.octet[5]);
 	}
@@ -1323,10 +1450,37 @@ static const char *const starts[] = {
 	[START_ONE_HEARS] = "one leaf hears a host",
 };
 
+static void rest(struct world *w)
+{
+	for (bool more = true; more;) {
+		more = false;
+		for (unsigned int what = 0; what < BY_ITSELF; what++)
+			more |= happen(w, what);
+	}
+}
+
+static void begins(struct world *w, enum start how, const struct setup *setup)
+{
+	*w = (struct world){ .left = *setup };
+	w->alive[OLD] = w->alive[NEW] = true;
+	for (unsigned int i = 0; i < LEAVES; i++) {
+		w->l[i].port = true;
+		w->l[i].start_over = true;
+		w->l[i].here[OLD] = how != START_NOBODY || !setup->new_mac;
+		w->l[i].here[NEW] = !setup->new_mac;
+		if (how == START_NOBODY || (i && how == START_ONE_HEARS))
+			continue;
+		w->has_ip[OLD] = true;
+		w->last = OLD;
+		w->ever_answered[OLD] = true;
+		kernel_hears(&w->l[i], OLD, NUD_REACHABLE, ANSWER);
+	}
+	rest(w);
+}
+
 static enum promise walked(enum start start, const struct setup *setup)
 {
-	struct world w = { .left = *setup };
-	bool more = true;
+	struct world w;
 
 	broken = KEPT;
 	seen_count = 0;
@@ -1334,27 +1488,120 @@ static enum promise walked(enum start start, const struct setup *setup)
 	XFREE(MTYPE_TEST_SEEN, on_path);
 	seen_size = 0;
 	seen_new(1 << 16);
-
-	w.alive[OLD] = w.alive[NEW] = true;
-	for (unsigned int i = 0; i < LEAVES; i++) {
-		w.l[i].port = true;
-		w.l[i].start_over = true;
-		w.l[i].here[OLD] = start != START_NOBODY || !setup->new_mac;
-		w.l[i].here[NEW] = !setup->new_mac;
-		if (start == START_NOBODY || (i && start == START_ONE_HEARS))
-			continue;
-		w.has_ip[OLD] = true;
-		w.last = OLD;
-		w.ever_answered[OLD] = true;
-		kernel_hears(&w.l[i], OLD, NUD_REACHABLE, ANSWER);
-	}
-	while (more) {
-		more = false;
-		for (unsigned int what = 0; what < BY_ITSELF; what++)
-			more |= happen(&w, what);
-	}
+	begins(&w, start, setup);
 	walk(&w);
 	return broken;
+}
+
+/* ---- a gap that is known ---- */
+
+static bool is_said(const struct world *w, uint8_t mac)
+{
+	const struct route a = own_route(&w->l[0]), b = own_route(&w->l[1]);
+
+	return (a.mac == mac || b.mac == mac) && (a.mac == mac || a.mac == NO_MAC) &&
+	       (b.mac == mac || b.mac == NO_MAC);
+}
+
+/*
+ * The first leaf asks a host at its new place and says it on meanwhile. The other leaf asks
+ * another host, that has claimed the address there, and its answer is lost: so the route of
+ * the first leaf counts again and is given back by proxy. The question at the first leaf
+ * ends, and the number of the address with it. If the other host claims the address there
+ * before that proxy route has come, some milliseconds, its number is too low, and the
+ * address stays with the host that is gone until the other one speaks again.
+ */
+static void known_gap(void)
+{
+	/* NEW claims and answers at the first leaf, its MAC comes, OLD claims at the other one */
+	static const uint8_t before[] = {
+		HOST_CLAIMS + 3,   READ,       TURN,	      OPERATION,      READ,
+		PROBE_ENDS,	   READ,       ROUTE_TRAVELS, BGPD_TELLS + 1, TURN + 1,
+		OPERATION + 1,	   READ + 1,   MAC_COMES,     BGPD_TELLS,     ROUTE_TRAVELS,
+		BGPD_TELLS + 1,	   TURN + 1,   OPERATION + 1, READ + 1,	      ROUTE_TRAVELS + 1,
+		ROUTE_TRAVELS + 1, BGPD_TELLS, TURN,	      OPERATION,      READ,
+		HOST_CLAIMS + 1,   READ + 1,   TURN + 1,      OPERATION + 1,  READ + 1,
+		ROUTE_TRAVELS + 1, BGPD_TELLS, TURN,	      OPERATION,      READ,
+	};
+	struct world w;
+	bool ok = true;
+
+	begins(&w, START_ONE_HEARS,
+	       &(struct setup){ .answers_to = LEAVES, .claims = 4, .new_mac = true });
+	for (unsigned int i = 0; i < array_size(before); i++)
+		ok &= happen(&w, before[i]);
+	check("the gap: both leaves ask", ok && is_asked(&w.l[0]) && is_asked(&w.l[1]));
+
+	w.has_ip[OLD] = false;
+	ok = happen(&w, PROBE_ENDS + 1) && happen(&w, READ + 1) && happen(&w, TURN + 1) &&
+	     happen(&w, OPERATION + 1) && happen(&w, READ + 1);
+	/* the proxy route of the other leaf is on its way */
+	ok = ok && happen(&w, PROBE_ENDS) && happen(&w, READ) && happen(&w, HOST_CLAIMS);
+	rest(&w);
+	check("the gap: the host that is gone has the address", ok && is_said(&w, NEW));
+	ok = happen(&w, HOST_CLAIMS);
+	rest(&w);
+	check("the gap: until the other one speaks again", ok && is_said(&w, OLD));
+}
+
+/* ---- an answer in front of zebra's own write ---- */
+
+/*
+ * The second leaf writes the row for the word of its peer, and the host answers there before
+ * the write is done. zebra has read the answer, and the kernel tells nobody of the write. So
+ * a look at the table behind it still has to say that the host answers.
+ */
+static bool answer_in_front(struct world *w)
+{
+	begins(w, START_ONE_HEARS,
+	       &(struct setup){ .answers_to = 1, .packets = 1, .restarts = 1, .reads = 1 });
+	return happen(w, BGPD_RESTARTS + 1) && happen(w, TURN + 1) && happen(w, PACKET + 1) &&
+	       happen(w, PROBE_ENDS + 1) && happen(w, READ + 1) && happen(w, READ + 1) &&
+	       w->l[1].active && happen(w, OPERATION + 1);
+}
+
+static bool answer_stays(void)
+{
+	struct world w;
+	bool ok = answer_in_front(&w);
+
+	rest(&w);
+	ok = ok && happen(&w, TABLE_READ + 1);
+	rest(&w);
+	return ok && w.l[1].active;
+}
+
+/*
+ * The write asks the host again, and nobody answers this leaf: the host is silent, or its
+ * answer goes to the other leaf. The peer has the address as before and this leaf goes on
+ * with it by proxy. One operation writes the row again, one more looks at it because the host
+ * is not active any more, and nobody is asked behind that
+ */
+static bool no_answer_leaves_the_peers(bool elsewhere)
+{
+	unsigned int sent = 0;
+	struct world w;
+	bool ok = answer_in_front(&w) && w.l[1].row.state == NUD_PROBE;
+
+	if (elsewhere)
+		w.left.answers_to = 0;
+	else
+		w.has_ip[OLD] = false;
+	ok = ok && happen(&w, PROBE_ENDS + 1);
+	for (bool more = true; more;) {
+		more = false;
+		for (unsigned int what = 0; what < BY_ITSELF; what++) {
+			bool did = happen(&w, what);
+
+			sent += did && what == OPERATION + 1;
+			more |= did;
+			/* the address is never without one that says it */
+			ok = ok && is_said(&w, OLD) && w.l[0].active &&
+			     w.l[1].row.state != NUD_PROBE;
+		}
+	}
+	return ok && sent == 2 && !w.l[1].active && own_route(&w.l[1]).proxy &&
+	       w.l[1].row.whose == ZNEIGH_SYNC && w.l[1].row.state == NUD_STALE;
 }
 
 /* ---- the walks ---- */
@@ -1385,6 +1632,14 @@ static const struct setup setups[] = {
 	{ .claims = 1, .late_result = true, .reads = 2, .ages = 1, .holds = 1 },
 	{ .claims = 1, .late_result = true, .reads = 2, .deaths = 1, .packets = 1 },
 	{ .claims = 2, .reads = 1 },
+	{ .claims = 1, .moves = 1 },
+	{ .moves = 1, .late_result = true, .reads = 1 },
+	{ .moves = 1, .deaths = 1, .packets = 1 },
+	{ .moves = 1, .ages = 1, .holds = 1 },
+	{ .moves = 1, .restarts = 1 },
+	{ .claims = 1, .moves = 1, .late_result = true, .reads = 1 },
+	{ .claims = 1, .moves = 1, .losses = 1 },
+	{ .moves = 1, .alone = true, .deaths = 1, .packets = 1 },
 };
 
 /* From here on the program without an argument takes one way to answer, and one claim */
@@ -1392,9 +1647,19 @@ static const struct setup setups[] = {
 /* and these are walked with an argument alone: tens of millions of states each */
 #define SETUPS_LONG 13
 
+/* A MAC behind its claim with a host that has the address already has up to 50 million states */
+static bool in_short(enum start how, unsigned int which)
+{
+	if (setups[which].new_mac && setups[which].claims == 1 && how != START_NOBODY)
+		return false;
+	if (setups[which].moves && setups[which].claims && setups[which].late_result)
+		return false;
+	return which < SETUPS_LONG || setups[which].moves;
+}
+
 /*
- * The program with an argument walks all that there is, some 220 million states. Without
- * one it takes two of the twelve ways to answer, and one claim if a host has the address.
+ * The program with an argument walks all that there is, billions of states. Without one it
+ * takes two of the twelve ways to answer, and one claim if a host has the address.
  */
 static bool walk_all;
 
@@ -1422,6 +1687,14 @@ static const char *const setup_names[] = {
 	"two reads in front of the result, a row grows old and a hold time ends",
 	"two reads in front of the result, a host dies and a packet is sent",
 	"two claims, a read",
+	"a MAC goes to another port",
+	"a MAC goes to another port, a read in front of the result",
+	"a MAC goes to another port, a host dies and a packet is sent",
+	"a MAC goes to another port, a row grows old and a hold time ends",
+	"a MAC goes to another port, a daemon starts again",
+	"a claim and a MAC that goes to another port, a read in front of the result",
+	"a claim and a MAC that goes to another port, a read in place of a message",
+	"a MAC goes to another port of a leaf that is alone",
 };
 
 static size_t states;
@@ -1448,7 +1721,7 @@ static enum promise walked_all(enum start start, unsigned int which)
 		if (!walk_all && fault == FAULT_NONE &&
 		    (start != START_NOBODY ||
 		     (which >= SETUPS_SHORT && !setup.misses && !setup.losses)))
-			setup.claims = 1;
+			setup.claims = MIN(setup.claims, 1);
 		setup.answers_to = kind % 3;
 		setup.both_answer = kind / 3 % 2;
 		setup.keeps = kind / 6;
@@ -1487,6 +1760,12 @@ static const struct {
 	{ FAULT_READ_IS_OLD, "a read is old news with nothing under way", START_BOTH_HEAR, 11,
 	  BROKEN_REST },
 	{ FAULT_OLD_IS_NOTED, "a row that is old news is noted", START_BOTH_HEAR, 22, BROKEN_DEAF },
+	{ FAULT_MOVED_NOT_ASKED, "a host whose MAC has moved is not asked", START_ONE_HEARS, 30,
+	  BROKEN_MOVED },
+	{ FAULT_ELSEWHERE_COUNTS, "a row from another place is an answer", START_ONE_HEARS, 24,
+	  BROKEN_OLD_ANSWER },
+	{ FAULT_WORD_STAYS, "the word of a host that is gone stays", START_BOTH_HEAR, 1,
+	  BROKEN_OLD_ANSWER },
 };
 
 int main(int argc, char **argv)
@@ -1496,7 +1775,9 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	walk_all = argc > 1;
 	for (enum start start = 0; start < START_MAX; start++)
-		for (unsigned int i = 0; i < (walk_all ? array_size(setups) : SETUPS_LONG); i++) {
+		for (unsigned int i = 0; i < array_size(setups); i++) {
+			if (!walk_all && !in_short(start, i))
+				continue;
 			snprintfrr(name, sizeof(name), "every order: %s, %s", starts[start],
 				   setup_names[i]);
 			check(name, walked_all(start, i) == KEPT);
@@ -1504,12 +1785,19 @@ int main(int argc, char **argv)
 	printf("states: %zu, at rest: %u, longest: %u, second questions: %u\n", states, rests,
 	       longest, asked_again);
 	check("the second question was among it", asked_again || argc > 2);
+	known_gap();
+	check("an answer in front of a write stays one", answer_stays());
+	check("a silent host stays the peer's, asked once", no_answer_leaves_the_peers(false));
+	check("a host that answers the other leaf stays the peer's, asked once",
+	      no_answer_leaves_the_peers(true));
 
 	for (unsigned int i = 0; i < array_size(faults); i++) {
 		fault = faults[i].fault;
 		snprintfrr(name, sizeof(name), "found: %s", faults[i].name);
 		check(name, walked_all(faults[i].start, faults[i].setup) == faults[i].breaks);
 	}
+	fault = FAULT_ANSWER_GROWS_OLD;
+	check("found: an answer in front of a write grows old", !answer_stays());
 	XFREE(MTYPE_TEST_SEEN, seen);
 	XFREE(MTYPE_TEST_SEEN, on_path);
 	return failed;

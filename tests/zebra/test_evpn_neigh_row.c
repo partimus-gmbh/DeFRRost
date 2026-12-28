@@ -100,6 +100,7 @@ enum fault {
 	FAULT_MISS_IS_THE_END,
 	FAULT_ASKED_ONCE_ALONE,
 	FAULT_END_BEFORE_THE_RESULT,
+	FAULT_ANSWER_GROWS_OLD,
 };
 
 static enum fault fault;
@@ -3340,6 +3341,101 @@ static bool seq_pause(void)
 	return row_right(&w.row, W_REMOTE_B);
 }
 
+/*
+ * The host of a peer's row that says NUD_REACHABLE is asked, and nobody here heard it. One
+ * question, whatever comes of it: unless the host answers here the row is written once more
+ * and stays the peer's, and nothing is sent behind that, also when the table is read
+ */
+enum asked_ends { ASKED_SILENT, ASKED_ANSWERS_ELSEWHERE, ASKED_ANSWERS_HERE, ASKED_ENDS };
+
+static bool peers_host_asked(enum asked_ends ends)
+{
+	struct zneigh_facts facts = {
+		.has_l2 = true,
+		.known = true,
+		.kind = ZNEIGH_KIND_LOCAL,
+		.mac = mac_of(A),
+		.at_segment = true,
+		.peer_proxy = true,
+		.unheard = true,
+		.in_reach = true,
+	};
+	const struct path plain = {};
+	struct krow k = found_rows[10];
+	struct zneigh_obj obj = {};
+	unsigned int sent = 0, questions = 0, gone = 0;
+	struct zneigh_wish wish;
+	/* the entry has it by the peer's word now */
+	bool kicked = true;
+
+	/* behind the last write each turn is a read of the table */
+	for (unsigned int n = 0; n < 12; n++) {
+		struct zneigh_event ev = { .kind = ZFDB_EV_KICK,
+					   .device_lives = true,
+					   .waits = true,
+					   .start_over = true,
+					   .now = n };
+		struct zneigh_row row;
+
+		if (k.state == NUD_PROBE) {
+			/* the answer at the other leaf is in the peer's next word */
+			facts.peer_active = ends == ASKED_ANSWERS_ELSEWHERE;
+			facts.peer_proxy = !facts.peer_active;
+			k.state = ends == ASKED_ANSWERS_HERE ? NUD_REACHABLE : NUD_FAILED;
+			kicked = ends != ASKED_SILENT;
+			row = read_row(&k);
+			switch (zneigh_news(&facts, &row, &obj)) {
+			case ZNEIGH_NEWS_GONE:
+				gone++;
+				break;
+			case ZNEIGH_NEWS_ANSWERED:
+				facts.unheard = false;
+				facts.active = true;
+				break;
+			case ZNEIGH_NEWS_NONE:
+			case ZNEIGH_NEWS_NOT_ACTIVE:
+				return false;
+			}
+		}
+		row = read_row(&k);
+		wish = zneigh_wish(&facts);
+		if (n) {
+			facts.before = row;
+			zneigh_shown(&obj, &row);
+		}
+		if (!kicked && zneigh_as_wished(&row, &wish))
+			continue;
+		kicked = false;
+		zneigh_step(&obj, &ev);
+		ev.kind = ZFDB_EV_SEND;
+		ev.wish = wish;
+		zneigh_wish_seen(&ev.wish, &facts, &obj);
+		if (!zneigh_step(&obj, &ev).send)
+			continue;
+		ev.kind = ZFDB_EV_QUEUED;
+		ev.request = ++sent;
+		zneigh_step(&obj, &ev);
+		ev.result = operate_wish(&k, wish, &plain).result;
+		questions += k.state == NUD_PROBE;
+		ev.kind = ZFDB_EV_ANSWER;
+		zneigh_step(&obj, &ev);
+	}
+	if (!quiet && (questions != 1 || sent != 2))
+		printf("  %d: %u sent, %u questions, state 0x%x\n", ends, sent, questions, k.state);
+	return questions == 1 && sent == 2 && gone == (ends != ASKED_ANSWERS_HERE) &&
+	       obj.state == ZFDB_SETTLED && k.synced && k.mac == A &&
+	       k.state == (ends == ASKED_ANSWERS_HERE ? NUD_REACHABLE : NUD_STALE);
+}
+
+static bool seq_peers_host_asked(void)
+{
+	bool right = true;
+
+	for (int ends = 0; ends < ASKED_ENDS; ends++)
+		right &= peers_host_asked(ends);
+	return right;
+}
+
 static bool seq_probes(void)
 {
 	static const uint16_t probes[] = { NUD_REACHABLE, NUD_STALE, NUD_DELAY, NUD_PROBE,
@@ -3563,6 +3659,152 @@ static bool seq_wrote(void)
 	return wrote_are(&w, B, NO_MAC);
 }
 
+/* What a message says of the host in the row, with what the entry had of its own before */
+static bool words_right(void)
+{
+	static const struct {
+		uint16_t state;
+		enum zneigh_news what;
+		enum zneigh_kind kind;
+		/* the row has the MAC of the entry, and nobody had it in the row before */
+		bool same, first;
+		enum zaddr_host was, want;
+	} list[] = {
+#define SAYS(state, what, kind, same, first, was, want)                                           \
+	{ NUD_##state, ZNEIGH_NEWS_##what, ZNEIGH_KIND_##kind, same,                              \
+	  first,       ZADDR_HOST_##was,   ZADDR_HOST_##want }
+		/* no news leave it as it is */
+		SAYS(STALE, NONE, LOCAL, false, true, ANSWERED, ANSWERED),
+		SAYS(REACHABLE, NONE, REMOTE, false, true, NONE, NONE),
+		/* an answer is one, whatever was there */
+		SAYS(REACHABLE, ANSWERED, NONE, false, true, NONE, ANSWERED),
+		SAYS(REACHABLE, ANSWERED, LOCAL, true, false, WRITTEN, ANSWERED),
+		SAYS(REACHABLE, ANSWERED, LOCAL, true, false, CLAIMED, ANSWERED),
+		SAYS(REACHABLE, ANSWERED, REMOTE, false, true, NONE, ANSWERED),
+		SAYS(PERMANENT, ANSWERED, LOCAL, true, false, CONTESTS, ANSWERED),
+		/* it grows old, and a question says nothing yet */
+		SAYS(STALE, NOT_ACTIVE, LOCAL, true, false, ANSWERED, OLD),
+		SAYS(STALE, ANSWERED, LOCAL, true, false, ANSWERED, OLD),
+		SAYS(PROBE, ANSWERED, LOCAL, true, false, ANSWERED, ANSWERED),
+		SAYS(PROBE, NOT_ACTIVE, LOCAL, true, false, OLD, OLD),
+		SAYS(PROBE, NOT_ACTIVE, LOCAL, false, true, ANSWERED, OLD),
+		SAYS(DELAY, ANSWERED, NONE, false, true, NONE, OLD),
+		/* a MAC that comes as STALE is a claim until it is answered */
+		SAYS(STALE, NOT_ACTIVE, NONE, false, true, NONE, CLAIMED),
+		SAYS(STALE, ANSWERED, NONE, false, true, NONE, CLAIMED),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, false, true, ANSWERED, CLAIMED),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, true, false, CLAIMED, CLAIMED),
+		SAYS(PROBE, NOT_ACTIVE, LOCAL, true, false, CLAIMED, CLAIMED),
+		/* one to an address of a host elsewhere stays such a one, also for a third MAC */
+		SAYS(STALE, NOT_ACTIVE, REMOTE, false, true, NONE, CONTESTS),
+		SAYS(REACHABLE, NOT_ACTIVE, REMOTE, false, true, NONE, CONTESTS),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, true, false, CONTESTS, CONTESTS),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, false, true, CONTESTS, CONTESTS),
+		/* the host that is elsewhere had this MAC: that is no claim of another one */
+		SAYS(STALE, NOT_ACTIVE, REMOTE, true, false, NONE, OLD),
+#undef SAYS
+	};
+	const struct ethaddr one = { { 2, 0, 0, 0, 0, 1 } }, two = { { 2, 0, 0, 0, 0, 2 } };
+	bool right = true;
+
+	for (unsigned int i = 0; i < array_size(list); i++) {
+		const struct zneigh_row row = { .whose = ZNEIGH_HOSTS,
+						.state = list[i].state,
+						.mac = one };
+		const struct zneigh_facts facts = {
+			.has_l2 = true,
+			.kind = list[i].kind,
+			.mac = list[i].kind == ZNEIGH_KIND_NONE ? (struct ethaddr){}
+			       : list[i].same			? one
+								: two,
+			.before = { .there = !list[i].first,
+				    .whose = list[i].first ? ZNEIGH_NOBODYS : ZNEIGH_HOSTS,
+				    .mac = list[i].first ? (struct ethaddr){} : one },
+			.announced = list[i].was == ZADDR_HOST_CLAIMED ||
+				     list[i].was == ZADDR_HOST_CONTESTS,
+		};
+
+		if (zneigh_host_word(&facts, &row, NULL, list[i].what, list[i].was) !=
+		    list[i].want) {
+			printf("  word %u is wrong\n", i);
+			right = false;
+		}
+	}
+	return right;
+}
+
+/*
+ * What a host has answered at another place is no answer where it is now, and its row is
+ * asked, also one that a peer has too: the answer that the row says can be one from here that
+ * zebra has read since it sent the operation, or will. Written as stale it would be lost.
+ * away: the port is, and then no answer counts and nobody is asked
+ */
+static bool places_right(void)
+{
+	static const struct {
+		uint16_t state;
+		bool peer, asks, unheard, away;
+		/* in which it is written, 0 for a row that stays as it is */
+		uint16_t want;
+	} list[] = {
+		{ NUD_REACHABLE, false, true, false, false, NUD_PROBE },
+		{ NUD_STALE, false, true, false, false, NUD_PROBE },
+		{ NUD_REACHABLE, false, false, false, false, 0 },
+		{ NUD_STALE, false, false, false, false, 0 },
+		{ NUD_REACHABLE, true, false, true, false, NUD_PROBE },
+		{ NUD_REACHABLE, true, false, true, true, NUD_STALE },
+		{ NUD_STALE, true, false, true, false, 0 },
+		{ NUD_PROBE, true, false, true, false, 0 },
+		{ NUD_REACHABLE, true, false, false, false, 0 },
+	};
+	const struct ethaddr mac = { { 2, 0, 0, 0, 0, 1 } };
+	bool right = true;
+
+	for (unsigned int i = 0; i < array_size(list); i++) {
+		const struct zneigh_facts facts = {
+			.has_l2 = true,
+			.known = true,
+			.kind = ZNEIGH_KIND_LOCAL,
+			.mac = mac,
+			.at_segment = true,
+			.peer_active = list[i].peer,
+			.asks = list[i].asks,
+			.unheard = list[i].unheard,
+			.in_reach = !list[i].away,
+		};
+		const struct zneigh_answer taken = { .kind = ZFDB_DEV_ANSWER_TAKEN };
+		const struct zneigh_answer row = {
+			.kind = ZFDB_DEV_ANSWER_ROW,
+			.row = { .there = true,
+				 .whose = list[i].peer ? ZNEIGH_SYNC : ZNEIGH_HOSTS,
+				 .state = list[i].state,
+				 .mac = mac },
+		};
+		const struct zneigh_answer exists = { .kind = ZFDB_DEV_ANSWER_ERROR,
+						      .err = EEXIST };
+		struct zneigh_operation op = { .wish = zneigh_wish(&facts) };
+		const bool stands = zneigh_as_wished(&row.row, &op.wish);
+		enum zfdb_dev_msg msg = zneigh_next(&op, NULL);
+		uint16_t written = 0;
+
+		for (unsigned int n = 0; msg != ZFDB_DEV_MSG_END && n < 8; n++) {
+			if (msg == ZFDB_DEV_MSG_PUT)
+				written = op.write.state;
+			if (fault == FAULT_ANSWER_GROWS_OLD && op.wish.stale &&
+			    written == NUD_PROBE && list[i].state == NUD_REACHABLE)
+				written = NUD_STALE;
+			msg = zneigh_next(&op, msg == ZFDB_DEV_MSG_LOOK	    ? &row
+					       : msg == ZFDB_DEV_MSG_CREATE ? &exists
+									    : &taken);
+		}
+		if (written != list[i].want || stands == !!list[i].want) {
+			printf("  place %u: written 0x%x, stands %d\n", i, written, stands);
+			right = false;
+		}
+	}
+	return right;
+}
+
 /* ---- the checks and the faults ---- */
 
 /*
@@ -3631,6 +3873,7 @@ static const struct {
 	{ "object: a refused row is tried again behind a pause, whatever the kernel tells",
 	  seq_pause },
 	{ "object: the kernel asks a synchronized host, nothing is sent", seq_probes },
+	{ "object: a peer's host is asked once, whoever answers", seq_peers_host_asked },
 	{ "object: whether a MAC is refused is asked when the operation is sent",
 	  seq_refused_later },
 	{ "object: the row of a host goes with a route that ends before it is written",
@@ -3647,6 +3890,8 @@ static const struct {
 	{ "object: a MAC that was written is known until the row has it", seq_wrote },
 	{ "object: a new one hears a claim in front of its first result",
 	  new_object_hears_a_claim },
+	{ "news: each message has the word of the host that the list has", words_right },
+	{ "operation: what a host has answered at another place is no answer", places_right },
 	{ "news: every order of a host, the peer, the row and a restart", sayings_right },
 	{ "news: every order of a host that comes, the peers' route and the row", claims_right },
 	{ "news: every order of a host that comes back with its MAC, the route and the row",
@@ -3714,6 +3959,8 @@ static const struct {
 	  late_backs_right },
 	{ FAULT_END_BEFORE_THE_RESULT, "an end that is read in front of the result is forgotten",
 	  late_backs_right },
+	{ FAULT_ANSWER_GROWS_OLD, "an answer that zebra does not know of is written as stale",
+	  places_right },
 	{ FAULT_WISH_AT_THE_KICK, "the wish is the one of the kick", seq_changed_while_due },
 	{ FAULT_BELL_ENDS_THE_PAUSE, "a message ends the pause", seq_pause },
 	{ FAULT_STATE_COMPARED, "the state of a synchronized row is compared", seq_probes },

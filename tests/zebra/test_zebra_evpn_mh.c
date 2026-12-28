@@ -1352,6 +1352,14 @@ void __wrap_zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_
 }
 
 __typeof__(zevpn_dp_picture_closed) __wrap_zevpn_dp_picture_closed;
+__typeof__(zebra_evpn_mh_dp_es_of) __wrap_zebra_evpn_mh_dp_es_of, __real_zebra_evpn_mh_dp_es_of;
+__typeof__(zebra_evpn_hosts_read_ahead) __wrap_zebra_evpn_hosts_read_ahead,
+	__real_zebra_evpn_hosts_read_ahead;
+__typeof__(zserv_send_message) __wrap_zserv_send_message;
+
+/* what bgpd hears of the hosts is told too, and a look has the segment */
+static bool hosts_too;
+static void events_run(void);
 
 /* whether the kernel lets no frame of any VLAN pass */
 static bool seen_closed;
@@ -1490,6 +1498,95 @@ static void left_rows(void)
 }
 
 /* Two bgpd that are there at once count alike */
+/* What bgpd is sent, in its order: the end of a host, of an address, and the word that a VLAN is closed */
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	struct zmsghdr hdr;
+
+	if (!zapi_parse_header(msg, &hdr))
+		assert(!"a message without a header");
+	if (hosts_too && (hdr.command == ZEBRA_MACIP_DEL || hdr.command == ZEBRA_EVPN_ES_CLOSED))
+		snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%s",
+			   told[0] ? " | " : "",
+			   hdr.command == ZEBRA_MACIP_DEL ? "goes" : "closed");
+	stream_free(msg);
+	return 0;
+}
+
+const struct zevpn_dp_es *__wrap_zebra_evpn_mh_dp_es_of(const struct zevpn_dp_facts *facts,
+							const struct zebra_evpn_es *es)
+{
+	static const struct zevpn_dp_es fact;
+
+	return hosts_too ? &fact : __real_zebra_evpn_mh_dp_es_of(facts, es);
+}
+
+/* nobody answers the reads that zebra asks for here */
+bool __wrap_zebra_evpn_hosts_read_ahead(void)
+{
+	return !hosts_too && __real_zebra_evpn_hosts_read_ahead();
+}
+
+/* A host with two addresses is at the port, and bgpd has it */
+static void host_is_here(struct zebra_evpn *zevpn)
+{
+	static const struct ethaddr mac = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x0a } };
+	static const char *const addresses[] = { "198.51.100.1", "2001:db8::1" };
+	struct interface *bridge = port->brslave_info.br_if;
+	struct ipaddr ip;
+
+	zebra_evpn_add_update_local_mac(zevpn, port->ifp, &mac, 10, false, false, false,
+					zebra_evpn_mac_lookup(zevpn, &mac));
+	for (unsigned int i = 0; i < array_size(addresses); i++) {
+		assert(!str2ipaddr(addresses[i], &ip));
+		zebra_evpn_local_neigh_update(zevpn, bridge, &ip, &mac, false, ZADDR_HOST_ANSWERED,
+					      ZADDR_SPOKE);
+	}
+	events_run();
+	settle();
+	told[0] = '\0';
+}
+
+/* bgpd hears that a VLAN is closed, or has left, when it has lost each address of the hosts there */
+static void hosts_told_rows(void)
+{
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+	struct interface *bridge = port->brslave_info.br_if;
+	struct zserv client = bgpd_new(session);
+
+	zserv_client_list_add_tail(&zrouter.client_list, &client);
+	configure(true, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	settle();
+	host_is_here(evpn_10);
+	hosts_too = true;
+	zebra_evpn_es_role_said(VNI_10, &esi, life(VNI_10), EVPN_DF_WORD_NOT, 1, session);
+	settle();
+	told[0] = '\0';
+	look_ends(true, true);
+	for (unsigned int i = 0; i < 4; i++)
+		events_run();
+	check("hosts: the VLAN closes, bgpd loses them in front of the word on it",
+	      "goes | goes | goes | closed");
+
+	zebra_evpn_es_role_said(VNI_10, &esi, life(VNI_10), EVPN_DF_WORD_OPEN, 2, session);
+	settle();
+	host_is_here(evpn_10);
+	zebra_evpn_acc_bd_follow(evpn_10, NULL, 0);
+	look_ends(true, true);
+	for (unsigned int i = 0; i < 4; i++)
+		events_run();
+	check("hosts: the VLAN leaves, bgpd loses them in front of the word on it",
+	      "goes | goes | goes | closed, 0 peers | 1010 left, closed");
+	hosts_too = false;
+
+	zebra_evpn_acc_bd_follow(evpn_10, bridge, 10);
+	configure(false, false);
+	settle();
+	zserv_client_list_del(&zrouter.client_list, &client);
+	told[0] = '\0';
+}
+
 static void counted_words_rows(void)
 {
 	const struct zebra_evpn_es *es = port->es_info.es;
@@ -2110,6 +2207,7 @@ int main(int argc, char **argv)
 	one_domain_rows();
 	replaced_domain_rows();
 	left_rows();
+	hosts_told_rows();
 	counted_words_rows();
 	member_rows();
 	word_of_before_rows();

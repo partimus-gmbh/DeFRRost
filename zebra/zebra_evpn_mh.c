@@ -40,6 +40,7 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
@@ -2283,6 +2284,7 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 	if (old_ready == new_ready)
 		return;
 
+	zaddr_segment_changed(es);
 	if (new_ready) {
 		es->df_told = zebra_evpn_es_number_draw(es);
 		zebra_evpn_es_send_add_to_client(es);
@@ -2672,6 +2674,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	zebra_evpn_es_flush_local_macs(es, zif->ifp, "local ES del");
 
 	es->flags &= ~(ZEBRA_EVPNES_LOCAL | ZEBRA_EVPNES_READY_FOR_BGP);
+	zaddr_segment_changed(es);
 	/* a peer can hold the segment, for which this node is none of its nodes from here on */
 	zebra_evpn_es_told_ends(es);
 

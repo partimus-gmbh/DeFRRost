@@ -753,11 +753,19 @@ static void peer_has_mac(uint8_t flags)
 
 static void peer_has_address(uint8_t last, uint8_t flags)
 {
-	struct ipaddr ip = host(last);
+	struct ipaddr ip = host(last), peer = vtep(7), none = {};
+	const struct zebra_if *zif = bond->info;
 
-	zebra_evpn_proc_sync_neigh_update(evpn, neighbor(last), IPADDRSZ(&ip), &ip,
-					  ZEBRA_MACIP_TYPE_SYNC_PATH | flags, 0, ++sequence, &own,
-					  mac());
+	SET_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	zebra_evpn_rcv_remote_add(evpn, &addr, &ip, ZEBRA_MACIP_TYPE_SYNC_PATH | flags, 0,
+				  ++sequence, &none, &own, &peer, 1);
+}
+
+static void peer_address_ends(uint8_t last)
+{
+	struct ipaddr ip = host(last), none = {};
+
+	zebra_evpn_rcv_remote_del(evpn, &addr, &ip, &none, 1);
 }
 
 /* The MAC of a host on the own segment, whose port is in no bridge: static by a peer or not */
@@ -790,7 +798,7 @@ static void static_by_a_peer(void)
 
 	peer_has_address(1, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	check("a peer has an address of it", "dev group, br net", "group", "settled");
-	zebra_evpn_sync_neigh_del(neighbor(1));
+	peer_address_ends(1);
 	check("the address is not the peer's any more", "br host bond1 inactive, dev none", "none",
 	      "none");
 	peer_has_address(1, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
@@ -802,9 +810,9 @@ static void static_by_a_peer(void)
 	peer_has_address(1, 0);
 	check("a peer has the MAC with an address", "dev group, br net", "group", "settled");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
+	/* a peer's word on an address is about the segment, and the MAC has left that */
 	check("the host is not here any more", "br none, dev none", "none", "none");
-	zebra_evpn_neigh_del(evpn, neighbor(1));
-	zebra_evpn_mac_del(evpn, mac());
+	peer_address_ends(1);
 	check("its neighbor goes", "", "none", "none");
 	peer_has_mac(0);
 	check("the peer has the MAC again", "dev group, br net", "group", "settled");
@@ -973,7 +981,8 @@ static void kept_by_a_neighbor(void)
 	struct ipaddr near_ip = host(1), far_ip = host(2), ip = vtep(7);
 
 	route(7, 0, zero_esi);
-	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, false);
+	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, ZADDR_HOST_ANSWERED,
+				      ZADDR_SPOKE);
 	check("a neighbor here has the MAC of a VTEP", "dev .7, br net", ".7", "settled");
 	route_goes();
 	check("its route goes, the MAC stays", "br none, dev none", "none", "none");
@@ -1557,7 +1566,8 @@ static void row_told(struct interface *port, const char *marks)
 	const struct zebra_if *zif = port->info;
 	const struct dplane_fdb_row of = { .bridge = zif->brslave_info.bridge_ifindex };
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-	bool is_static = strstr(marks, "static");
+	/* "bare": without the watch that zebra's static rows have */
+	bool bare = strstr(marks, "bare"), is_static = strstr(marks, "static");
 
 	dplane_ctx_set_op(ctx, strstr(marks, "gone") ? DPLANE_OP_NEIGH_DELETE
 						     : DPLANE_OP_NEIGH_INSTALL);
@@ -1569,8 +1579,9 @@ static void row_told(struct interface *port, const char *marks)
 	dplane_ctx_mac_set_dp_watched(ctx, is_static || strstr(marks, "watched"));
 	dplane_ctx_mac_set_local_inactive(ctx, strstr(marks, "inactive"));
 	dplane_ctx_mac_set_of_read(ctx, strstr(marks, "read"));
-	if (strstr(marks, "permanent"))
-		dplane_ctx_mac_set_ndm_state(ctx, NUD_PERMANENT);
+	dplane_ctx_mac_set_ndm_state(ctx, strstr(marks, "permanent") ? NUD_PERMANENT
+					  : is_static || bare	     ? NUD_NOARP | NUD_REACHABLE
+								     : NUD_REACHABLE);
 	if (strstr(marks, "self"))
 		dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF);
 	dplane_ctx_mac_set_row(ctx, &of);
@@ -1756,6 +1767,21 @@ static void br_out(void)
 	work();
 	row_told(access_port, "watched");
 	check_br("its own write is told", "br host p1", "p1", "none");
+	br_ends();
+}
+
+/* The host ends while its row is written, and the kernel tells of the write without the watch */
+static void br_segment_out(void)
+{
+	peer_has_mac(0);
+	check_br("a peer of the segment has a host", "br access bond1 inactive",
+		 "bond1 static inactive", "settled");
+	row_told(bond, "static");
+	work();
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	row_told(bond, "bare");
+	check_br("a write without the watch is told, and its host has gone",
+		 "br access bond1, br release, read", "none", "none");
 	br_ends();
 }
 
@@ -2005,6 +2031,10 @@ static void route_told(const struct ipaddr *ip, uint8_t flags)
 {
 	struct ipaddr from = vtep(7);
 
+	if (ip) {
+		peer_has_address(1, flags);
+		return;
+	}
 	zebra_evpn_rem_macip_install(evpn, &addr, ip ? IPADDRSZ(ip) : 0, ip,
 				     ZEBRA_MACIP_TYPE_SYNC_PATH | flags, 0, ++sequence, &from,
 				     &from, &own, 1);
@@ -2141,10 +2171,14 @@ static void no_port_no_activity(void)
 		check_told(bgpd, name,
 			   ways[i].ends ? "proxy for the address" : "proxy for the address, no MAC",
 			   "bond1 static inactive");
+		snprintfrr(want, sizeof(want), "no address%s%s", ways[i].back[0] ? ", " : "",
+			   ways[i].back);
+		/* it is believed for a while */
+		peer_address_ends(1);
 		zebra_evpn_neigh_del(evpn, neighbor(1));
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 		ways[i].port(true);
-		check_told(bgpd, "the host is forgotten", ways[i].back, "none");
+		check_told(bgpd, "the host is forgotten", want, "none");
 
 		zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, false, false, mac());
 		snprintfrr(name, sizeof(name), "%s: an operator's row", ways[i].name);
@@ -2932,16 +2966,13 @@ static void each_takes_its_own(void)
 	told(6, &ip, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
 	check_told(bgpd, "a peer of the segment says an address of what is left", "", "remote");
 	session_ends();
-	zebra_evpn_neigh_del(evpn, neighbor(1));
-	zebra_evpn_deref_ip2mac(evpn, mac());
+	/* the MAC is not there, so nobody has the address and the MAC goes */
 	check_told(bgpd, "all of it ends", "", "none");
 	row_told(access_port, "learned");
 	check_told(bgpd, "a host at a port of no segment", "MAC", "p1");
 	told(6, &ip, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
-	check_told(bgpd, "a peer of a segment says an address of it", "proxy for the address",
-		   "p1 static");
+	check_told(bgpd, "a peer of a segment says an address of it", "", "p1");
 	session_ends();
-	zebra_evpn_neigh_del(evpn, neighbor(1));
 	row_told(access_port, "gone");
 	check_told(bgpd, "that host is gone", "no MAC", "none");
 	row_told(bond, "learned");
@@ -2954,7 +2985,7 @@ static void each_takes_its_own(void)
 	session_ends();
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_del_local_mac(evpn, mac(), true);
-	check_told(bgpd, "that host is gone too", "no MAC", "none");
+	check_told(bgpd, "that host is gone too", "no address, no MAC", "none");
 
 	UNSET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
 	UNSET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
@@ -3321,6 +3352,7 @@ static void br_stopping(void)
 static void br_router_mac(void)
 {
 	struct zebra_l3vni *zl3vni;
+	struct ipaddr near_ip;
 
 	vx3 = vxlan_new("vx3", 300);
 	zl3vni = l3_new(300, vx3);
@@ -3341,7 +3373,9 @@ static void br_router_mac(void)
 	check_br("the L2 instance has no device", "br net", "p1", "of a VLAN alone");
 	l2_on_vxlan(evpn, vx);
 	check_br("the L2 instance has one again", "br host p1", "p1", "settled");
-	peer_has_address(1, 0);
+	near_ip = host(1);
+	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, ZADDR_HOST_ANSWERED,
+				      ZADDR_SPOKE);
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check_br("a neighbor alone keeps its MAC", "br net", "auto", "settled");
 	zebra_evpn_neigh_del(evpn, neighbor(1));
@@ -4433,6 +4467,7 @@ static void bridge_rows(void)
 	br_places();
 	br_passed();
 	br_out();
+	br_segment_out();
 	br_segment();
 	no_port_no_activity();
 	order_of_rows();

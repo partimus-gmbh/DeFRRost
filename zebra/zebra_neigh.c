@@ -589,7 +589,7 @@ static void zebra_neigh_bridge_row(const struct zebra_dplane_ctx *ctx, struct in
 	const struct zfdb_br_word word = {
 		.read = dplane_ctx_mac_get_of_read(ctx),
 		.port = dplane_ctx_get_ifindex(ctx),
-		.is_static = dplane_ctx_mac_get_dp_static(ctx),
+		.is_static = dplane_ctx_mac_get_ndm_state(ctx) & ZEBRA_NUD_NOARP,
 		.watched = dplane_ctx_mac_get_dp_watched(ctx),
 		.inactive = dplane_ctx_mac_get_local_inactive(ctx),
 	};
@@ -619,7 +619,7 @@ static void zebra_neigh_bridge_row(const struct zebra_dplane_ctx *ctx, struct in
 		return;
 	}
 	zebra_vxlan_local_mac_add_update(&about, port, dplane_ctx_mac_is_sticky(ctx),
-					 word.inactive, word.is_static);
+					 word.inactive, dplane_ctx_mac_get_dp_static(ctx));
 }
 
 /*

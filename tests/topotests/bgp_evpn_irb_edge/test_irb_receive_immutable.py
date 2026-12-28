@@ -383,10 +383,11 @@ def check_peer_route_only(leaf2, ip):
 
 
 def same_mac_learn(leaf2, ip):
-    """The kernel learns ip on the peer's MAC1, which moves nothing: zebra
-    has a local neighbor and BGP keeps the peer's route selected."""
+    """The kernel learns ip on the peer's MAC1, which moves nothing: the MAC
+    is behind the peer, so the neighbor stays the peer's, the kernel gets
+    its row back, and BGP keeps the peer's route selected."""
     kernel_learns(leaf2, 200, ip, MAC1)
-    expect(check_neigh, leaf2, 200, ip, "local", MAC1)
+    expect(check_binding, leaf2, 200, ip, MAC1)
     expect(check_peer_route_only, leaf2, ip)
 
 
@@ -406,13 +407,11 @@ def other_mac_learn(leaf2, ip, honor):
 
 
 def test_same_mac_learn_keeps_immutable_binding():
-    """A learn of a peer's I 1 binding on the peer's own MAC moves nothing,
-    so zebra takes it as a local neighbor while BGP keeps the peer's
-    route. The binding still belongs to the peer's route: a later learn
-    of the address on MAC2 is refused (counted, the kernel gets MAC1 back
-    from the route zebra keeps). A change to ignore (bridge domain 200)
-    after the same-MAC learn makes the neighbor the peer's again, as each
-    update of its route does, and MAC2 is then the host's."""
+    """A learn of a peer's I 1 binding on the peer's own MAC moves nothing:
+    the neighbor stays the peer's and BGP keeps the peer's route. A later
+    learn of the address on MAC2 is refused (counted, the kernel gets MAC1
+    back from the route zebra keeps). After a change to ignore (bridge
+    domain 200) MAC2 is the host's."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     h4, h6 = "10.0.200.96", "2001:db8:200::96"
@@ -669,15 +668,15 @@ def address_moves(tgen, ip, honor):
     (MAC2, one move) and on to a peer's binding with I 1 (MAC3): a second
     move unless it does not count. Returns whether the address ended up a
     duplicate. The last binding has the higher sequence number of a real
-    move: with an equal one the lower MAC, MAC1, holds the address until
-    its route is withdrawn."""
+    move, above the host's, which is above MAC1's: with an equal one the
+    host is asked first."""
     leaf2 = tgen.gears["leaf2"]
     reload_injector(tgen, [imm_route(MAC1, ip, flags=[])])
     expect(check_binding, leaf2, 200, ip, MAC1)
     kernel_learns(leaf2, 200, ip, MAC2)
     expect(check_neigh, leaf2, 200, ip, "local", MAC2)
     assert zebra_neigh(leaf2, 200, ip).get("detectionCount") == 1
-    reload_injector(tgen, [imm_route(MAC3, ip, seq=1)])
+    reload_injector(tgen, [imm_route(MAC3, ip, seq=2)])
     expect(check_dad, leaf2, 200, ip, MAC3, not honor)
 
 

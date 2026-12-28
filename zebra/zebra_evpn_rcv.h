@@ -234,13 +234,6 @@ extern void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct e
 					bool remote_alone);
 
 /*
- * The form of the segment's port is another one: a closed one shares no hosts. What the
- * routes of its peers have made goes, or comes, in every instance.
- */
-struct zebra_evpn_es;
-extern void zebra_evpn_rcv_segment_changed(const struct zebra_evpn_es *es);
-
-/*
  * The number that a host heard at the port of the segment esi has by all routes that are
  * kept for the MAC, with an address or without (zevpn_hosts_seq())
  */
@@ -321,12 +314,21 @@ extern bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct i
  */
 extern bool zebra_evpn_rcv_immutable(const struct ipaddr *ip, uint8_t arp_nd);
 
+/* The route that is kept for the address, NULL for none */
+extern const struct zebra_evpn_rcv_route *zebra_evpn_rcv_of_address(struct zebra_evpn *zevpn,
+								    const struct ipaddr *ip);
 /*
- * No host here has the address any more, and its neighbor has gone: the route
- * that is kept for the address has it again. bgpd still has that route selected if
- * the host never answered, since then it was not told of the host, and says nothing.
+ * The route from another node has its address: it goes in, whatever refused it when it came
  */
-extern void zebra_evpn_rcv_address_let_go(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+extern void zebra_evpn_rcv_in_force(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route *r);
+/* zaddr_note() for each address that a peer's route says for the MAC */
+extern void zebra_evpn_rcv_note_addresses(struct zebra_evpn *zevpn, const struct ethaddr *mac);
+/*
+ * bgpd has got the segment or has lost it, or the form of its port is another one: a route of
+ * its peers that was not applied goes in now, or one that was goes out, in every instance.
+ * That of a MAC goes out where the form is closed alone, which shares no hosts.
+ */
+extern void zebra_evpn_rcv_segment_changed(const esi_t *esi);
 
 /*
  * Whether a host here has only claimed the address of the local neighbor: it has

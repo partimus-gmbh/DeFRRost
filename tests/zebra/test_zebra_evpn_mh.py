@@ -223,6 +223,8 @@ for case in [
     "left: the port is in no bridge any more",
     "left: the segment is all-active by then",
     "left: it is back before a look",
+    "hosts: the VLAN closes, bgpd loses them in front of the word on it",
+    "hosts: the VLAN leaves, bgpd loses them in front of the word on it",
     "counted words: the hosts are looked at for the word of the new bgpd",
     "member: bgpd has said nothing",
     "member: its ES route is out",
