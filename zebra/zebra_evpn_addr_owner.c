@@ -105,6 +105,13 @@ struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 	bool active = host_active(facts), host = host_word(facts), held, moves;
 	struct zaddr_verdict verdict = {};
 
+	/*
+	 * A host that had answered goes with its MAC: it is said on while it is asked at its
+	 * new place. With no word for that time the network would go on to the old one
+	 */
+	moves = host && !active && facts->host == ZADDR_HOST_ANSWERED && facts->host_near &&
+		facts->host_at.segment && facts->host_at.port_up;
+
 	if (facts->gateway) {
 		verdict.who = ZADDR_GATEWAY;
 		verdict.said = true;
@@ -114,20 +121,16 @@ struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 	/* what is older than a claim says nothing against it, nor that its host was heard */
 	if (claim && !facts->route_wins)
 		peer = false;
-	/* against another MAC a host has to be heard, and to have the higher number */
-	if (peer && host && !facts->route_hosts_mac && (!(active || claim) || facts->route_wins))
-		host = active = false;
+	/* against another MAC a host has to be heard or asked, and to have the higher number */
+	if (peer && host && !facts->route_hosts_mac &&
+	    (!(active || claim || moves) || facts->route_wins))
+		host = active = moves = false;
 	held = held_stands(facts, host);
 
-	/*
-	 * A host that had answered goes with its MAC: it is said on while it is asked at its
-	 * new place. With no word for that time the network would go on to the old one. An
-	 * active peer says it for that time, and then this node does not
-	 */
-	moves = host && !active && facts->host == ZADDR_HOST_ANSWERED && facts->host_near &&
-		facts->host_at.segment && facts->host_at.port_up &&
-		!(held && peer_counts(&facts->held_at, facts->held_segment)) &&
-		!(peer && facts->route_hosts_mac && !facts->proxy);
+	/* an active peer says it for that time, and then this node does not */
+	if ((held && peer_counts(&facts->held_at, facts->held_segment)) ||
+	    (peer && facts->route_hosts_mac && !facts->proxy))
+		moves = false;
 	active |= moves;
 
 	/* a route with another MAC, or one that says that the host is elsewhere */
