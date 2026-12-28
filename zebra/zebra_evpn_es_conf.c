@@ -84,8 +84,7 @@ static struct zebra_es_plan_port es_conf_port(const struct interface *ifp)
 	port.vxlan = zif->zif_type == ZEBRA_IF_VXLAN;
 	port.bridged = !port.bond && es_conf_bridged(ifp, ES_CONF_LEVELS);
 	port.closed_by_bond = es_conf_closes(zif->bondslave_info.bond_if);
-	port.bond_unjudged = !zebra_evpn_is_es_bond_member(ifp) ||
-			     zebra_evpn_mh_member_unjudged(ifp);
+	port.bond_unjudged = !zebra_evpn_link_es(ifp) || zebra_evpn_link_unjudged(ifp);
 	port.ifindex = ifp->ifindex;
 	return port;
 }
@@ -128,8 +127,7 @@ static void es_conf_hold(struct interface *ifp, const struct zebra_es_conf *entr
 static void es_conf_hold_all(const struct zebra_es_conf *confs, enum zebra_es_plan_turn turn)
 {
 	const struct zebra_es_conf *entry;
-	const struct listnode *node;
-	const struct zebra_if *zif, *member;
+	const struct zebra_if *link;
 	struct interface *ifp;
 
 	darr_foreach_p (confs, entry) {
@@ -139,17 +137,17 @@ static void es_conf_hold_all(const struct zebra_es_conf *confs, enum zebra_es_pl
 		if (!ifp || !ifp->info)
 			continue;
 		es_conf_hold(ifp, zebra_evpn_es_conf_at(ifp->name), turn);
-		zif = ifp->info;
-		if (!zif->bond_info.mbr_zifs)
-			continue;
-		for (ALL_LIST_ELEMENTS_RO(zif->bond_info.mbr_zifs, node, member))
-			es_conf_hold(member->ifp, zebra_evpn_es_conf_at(member->ifp->name), turn);
+		link = NULL;
+		while ((link = zebra_evpn_port_link_next(ifp->info, link)))
+			if (link->ifp != ifp)
+				es_conf_hold(link->ifp, zebra_evpn_es_conf_at(link->ifp->name),
+					     turn);
 	}
 }
 
-void zebra_evpn_es_conf_judged(struct interface *member)
+void zebra_evpn_es_conf_judged(struct interface *link)
 {
-	es_conf_hold(member, zebra_evpn_es_conf_at(member->name), ZEBRA_ES_PLAN_OPENS);
+	es_conf_hold(link, zebra_evpn_es_conf_at(link->name), ZEBRA_ES_PLAN_OPENS);
 }
 
 struct es_conf_walk {

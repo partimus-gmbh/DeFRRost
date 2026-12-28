@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 struct interface;
+struct zebra_if;
 struct json_object;
 struct vty;
 
@@ -49,27 +50,26 @@ extern void zebra_if_admin_fini(struct interface *ifp);
 extern bool zebra_if_bond_can_pass(const struct interface *ifp, bool members);
 
 /*
- * By what the kernel says now: whether the bond speaks LACP, and whether it hears a
- * partner on one of its members. False both if there is no answer.
+ * By what the kernel says now: whether the port is a bond that speaks LACP, and whether it
+ * hears a partner on one of its members. False both if there is no answer.
  */
-extern void zebra_if_bond_lacp(const struct interface *ifp, const struct list *members, bool *lacp,
-			       bool *partner);
+extern void zebra_if_bond_lacp(const struct zebra_if *port, bool *lacp, bool *partner);
 
 /*
- * By what the kernel says now: whether each member is set down, and whether none has a
- * link. False both if one of them brings no answer.
+ * By what the kernel says now: whether each link of the port is set down, and whether none
+ * has a carrier. False both if one of them brings no answer.
  */
-extern void zebra_if_links_down(const struct list *members, bool *down, bool *no_link);
+extern void zebra_if_links_down(const struct zebra_if *port, bool *down, bool *no_link);
 
 /*
- * The mark in the kernel that the port of a segment, a bond, has served: asked of
+ * The mark in the kernel that the port of a segment has served: asked of
  * the kernel now, false also if there is no answer, and put or taken off.
  */
 extern bool zebra_if_served(const struct interface *ifp);
 /* 0, or the errno: the kernel refused it, or gave no answer. */
 extern int zebra_if_served_set(const struct interface *ifp, bool on);
-/* No member is held for the start of the node or its uplinks, or has to be set up behind that. */
-extern bool zebra_if_links_released(const struct list *members);
+/* No link of the port is held for the start of the node or its uplinks, or has to be set up behind that. */
+extern bool zebra_if_links_released(const struct zebra_if *port);
 
 /* What holds the link of ifp down beside the operator, nothing if nothing does. */
 extern void zebra_if_admin_show(struct vty *vty, const struct interface *ifp);

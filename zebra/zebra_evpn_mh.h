@@ -560,21 +560,30 @@ extern int zebra_evpn_mh_startup_delay_update(struct vty *vty,
 extern void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif);
 /* now, and not behind the configuration or the message that runs: the start is over */
 extern void zebra_evpn_mh_uplinks_judge(void);
-extern bool zebra_evpn_is_es_bond(struct interface *ifp);
-extern bool zebra_evpn_is_es_bond_member(const struct interface *ifp);
+
+/*
+ * A link of a port is a device whose link the hosts there see: each member of a bond, and
+ * of a port that is no bond the port itself.
+ */
+/* the segment whose hosts see the link of ifp, NULL: none */
+extern struct zebra_evpn_es *zebra_evpn_link_es(const struct interface *ifp);
+/* the link of the port behind this one, the first one behind NULL. NULL: there is none */
+extern struct zebra_if *zebra_evpn_port_link_next(const struct zebra_if *port,
+						  const struct zebra_if *link);
+/* The link is one of its bond now, and before it is one no longer. */
+extern void zebra_evpn_link_joined(struct zebra_if *zif);
+extern void zebra_evpn_link_leaves(struct zebra_if *zif);
 /*
  * A member of the bond has another link, or is one from now on or no longer: is
  * its segment up? The bond can have no word of its own for it.
  */
 extern void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif);
 /* What else holds the link beside the sign to the host has begun, or is over. */
-extern void zebra_evpn_mh_member_held(struct interface *ifp);
-/* What holds the links of the bond down by its segment is another reason now, or none. */
-extern void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif);
-/* the same for one, which joins its bond */
-extern void zebra_evpn_mh_member_hold(struct zebra_if *zif);
-/* a member of a segment's bond, and nobody knows yet whether its link can be up */
-extern bool zebra_evpn_mh_member_unjudged(const struct interface *ifp);
+extern void zebra_evpn_link_held(struct interface *ifp);
+/* What holds the links of the port down by its segment is another reason now, or none. */
+extern void zebra_evpn_port_links_hold(struct zebra_if *port);
+/* a link of a segment, and nobody knows yet whether it can be up */
+extern bool zebra_evpn_link_unjudged(const struct interface *ifp);
 extern void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_covered now);
 extern void zebra_evpn_mh_print(struct vty *vty);
 extern void zebra_evpn_mh_json(json_object *json);

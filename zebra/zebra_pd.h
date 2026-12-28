@@ -144,7 +144,7 @@ struct zebra_pd_event {
 /* what is around the record when the event comes */
 struct zebra_pd_env {
 	bool open;     /* zebra's start is over and its end has not begun */
-	bool port;     /* in the bond of an Ethernet segment: the segment's code writes */
+	bool port;     /* a link of an Ethernet segment: the segment's code writes */
 	bool macvlan;  /* its carrier follows its protodown */
 	bool pass_due; /* a pass over the sets is about to run */
 	/* the number a look gets: never 0, never one that was used in this run */

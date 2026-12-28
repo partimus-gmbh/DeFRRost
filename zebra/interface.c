@@ -1395,7 +1395,7 @@ static void if_pd_event(struct interface *ifp, const struct zebra_pd_event *ev)
 	struct zebra_pd_env env = {
 		.open = pd_links_known && pd_config_known && !zebra_router_in_shutdown(),
 		.macvlan = IS_ZEBRA_IF_MACVLAN(ifp),
-		.port = zebra_evpn_is_es_bond_member(ifp),
+		.port = !!zebra_evpn_link_es(ifp),
 		.pass_due = zebra_services_pass_due(),
 		/* 0 is no number: past the last one it starts anew */
 		.next_look = look_last + 1 ?: 1,
@@ -1525,7 +1525,7 @@ static void if_pd_wish(struct interface *ifp, const struct zebra_pd_event *ev)
 		if (pd->client[ZEBRA_PD_SHARP].ask == ZEBRA_PD_ASK_DOWN)
 			rc |= ZEBRA_PROTODOWN_SHARP;
 	}
-	if (zebra_evpn_is_es_bond_member(ifp))
+	if (zebra_evpn_link_es(ifp))
 		(void)zebra_if_update_protodown_rc(ifp, rc != 0, rc);
 	else
 		zif->protodown_rc = rc;
@@ -2183,11 +2183,11 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 	/* Set protodown, respectively */
 	COND_FLAG(zif->flags, ZIF_FLAG_PROTODOWN, protodown);
 
-	if (zebra_evpn_is_es_bond_member(ifp)) {
+	if (zebra_evpn_link_es(ifp)) {
 		/* the kernel did what zebra's last request asks for */
 		if (zif->pd_req.outstanding && protodown == zif->pd_req.down) {
 			if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug("bond mbr %s protodown %s recv'd but already sent protodown %s to the dplane",
+				zlog_debug("link %s protodown %s recv'd but already sent protodown %s to the dplane",
 					   ifp->name, protodown ? "on" : "off",
 					   protodown ? "on" : "off");
 
@@ -2199,7 +2199,7 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 
 		if (!protodown && reason_extern) {
 			if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug("bond member %s has protodown reason external and clear the reason, skip reinstall.",
+				zlog_debug("link %s has protodown reason external and clear the reason, skip reinstall.",
 					   ifp->name);
 
 			frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, zif->protodown_rc,
@@ -2209,9 +2209,8 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 		}
 
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug(
-				"bond mbr %s reinstate protodown %s in the dplane",
-				ifp->name, old_protodown ? "on" : "off");
+			zlog_debug("link %s reinstate protodown %s in the dplane", ifp->name,
+				   old_protodown ? "on" : "off");
 
 		frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0, 8);
 

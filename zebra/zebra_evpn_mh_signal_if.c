@@ -64,16 +64,16 @@ void zebra_evpn_es_signal_end(struct zebra_evpn_es *es)
 }
 
 /* What the links are held by beside the sign, once the members have heard of it. */
-static bool signal_held_beside(const struct zebra_if *bond_zif)
+static bool signal_held_beside(const struct zebra_if *port)
 {
-	const struct zebra_if *member;
-	const struct listnode *node;
+	const struct zebra_if *link = zebra_evpn_port_link_next(port, NULL);
 
-	if (!if_is_up(bond_zif->ifp) || !bond_zif->bond_info.mbr_zifs)
+	/* a bond is down by itself, a port that is its own link can be by the sign */
+	if (link != port && !if_is_up(port->ifp))
 		return true;
-	for (ALL_LIST_ELEMENTS_RO(bond_zif->bond_info.mbr_zifs, node, member))
-		if (!ZEBRA_IF_IS_PROTODOWN(member) &&
-		    !zebra_admin_holds_beside(&member->admin, ZEBRA_ADMIN_SIGNAL))
+	for (; link; link = zebra_evpn_port_link_next(port, link))
+		if (!ZEBRA_IF_IS_PROTODOWN(link) &&
+		    !zebra_admin_holds_beside(&link->admin, ZEBRA_ADMIN_SIGNAL))
 			return false;
 	return true;
 }
@@ -82,15 +82,15 @@ static bool signal_held_beside(const struct zebra_if *bond_zif)
  * A new zebra finds the links of the port held, by whichever reason. On a node that is held
  * for its start that was the reason: the sign is given anew when the links are up.
  */
-static bool signal_found_held(const struct zebra_if *bond_zif)
+static bool signal_found_held(const struct zebra_if *port)
 {
-	const struct zebra_if *member;
-	const struct listnode *node;
+	const struct zebra_if *link = NULL;
 
-	if (bond_zif->bond_info.mbr_zifs && !zebra_evpn_mh_start_holds())
-		for (ALL_LIST_ELEMENTS_RO(bond_zif->bond_info.mbr_zifs, node, member))
-			if (member->admin.found && !if_is_up(member->ifp))
-				return true;
+	if (zebra_evpn_mh_start_holds())
+		return false;
+	while ((link = zebra_evpn_port_link_next(port, link)))
+		if (link->admin.found && !if_is_up(link->ifp))
+			return true;
 	return false;
 }
 
@@ -126,8 +126,7 @@ static void signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 		s->seen_closed = false;
 	facts.all_closed = s->seen_closed;
 	if (facts.whole_here)
-		zebra_if_bond_lacp(es->zif->ifp, es->zif->bond_info.mbr_zifs, &facts.lacp,
-				   &facts.partner);
+		zebra_if_bond_lacp(es->zif, &facts.lacp, &facts.partner);
 	s->wish = zevpn_signal_step(&s->signal, &facts, now);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES &&
@@ -140,7 +139,7 @@ static void signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 	    was.known != s->wish.known)
 		zebra_evpn_mh_dp_es_changed(es);
 	if (was.down != s->wish.down)
-		zebra_evpn_mh_members_hold(es->zif);
+		zebra_evpn_port_links_hold(es->zif);
 }
 
 bool zebra_evpn_es_signal_look(struct zebra_evpn_es *es)
@@ -243,7 +242,7 @@ bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, 
 		if (!es->signal.whole_here || es->signal.there != ZEVPN_SIGNAL_THERE_WHOLE)
 			return true;
 		seen.rows = zevpn_dp_sign_seen(view, port, now);
-		zebra_if_links_down(es->zif->bond_info.mbr_zifs, &seen.down, &seen.no_link);
+		zebra_if_links_down(es->zif, &seen.down, &seen.no_link);
 		return zevpn_signal_out(&es->signal.signal, &es->signal.wish, &seen);
 	}
 	return true;
