@@ -257,6 +257,7 @@ static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlan
 	struct zevpn_binding *at = (struct zevpn_binding *)zevpn->binding;
 
 	at->bridge_if = bridge;
+	at->bridge_ifindex = bridge->ifindex;
 	at->filters = true;
 	at->vid = vid;
 	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
@@ -1262,12 +1263,20 @@ static void instance_look(vni_t vni, bool filters)
 
 static void one_domain_rows(void)
 {
+	struct zevpn_binding *at = (struct zevpn_binding *)zebra_evpn_lookup(VNI_10)->binding;
 	struct interface *bridge = port->brslave_info.br_if;
 
 	configure(true, false);
 	word(VNI_10, EVPN_DF_WORD_OPEN);
 	check_form("one domain: the bridge filters, the VLAN of the EVI is open",
 		   "closed, locked, 10");
+	at->vid = 30;
+	check_form("one domain: the VNI has another VLAN, the word was for the one before",
+		   "closed, locked");
+	at->vid = 10;
+	at->bridge_incarnation = 7;
+	check_form("one domain: the bridge is another one with the same number", "closed, locked");
+	at->bridge_incarnation = 0;
 	bridge_filters(false);
 	check_form("one domain: the bridge filters no more, the word was for a VLAN",
 		   "closed, locked");
