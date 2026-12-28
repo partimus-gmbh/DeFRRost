@@ -3699,7 +3699,12 @@ node with the better preference comes back.
 both for a moment, which is a loop for that time.** Nobody waits 3 seconds then. The new
 forwarder opens when its bgpd has the news, the one before closes when its own has it, and
 neither asks the other. So it goes by who hears first: if the new one does, the VLAN is
-open on both, else on none. These changes move a VLAN that way:
+open on both, else on none.
+
+A host of another node that sends in that moment can be taken for one at the segment. What
+goes to it is lost then, until it sends again.
+
+These changes move a VLAN that way:
 
 - **A preference**, also one of an ``evi-range``, and a node with ``non-revertive`` that
   says its own preference again.
