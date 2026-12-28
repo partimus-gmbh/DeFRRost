@@ -1160,7 +1160,8 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 
 	memset(rd_str, 0, RD_ADDRSTRLEN);
 
-	bgp = bgp_get_evpn();
+	/* a neighbor's routes are in the table of its own instance */
+	bgp = type == bgp_show_type_neighbor ? ((struct peer *)output_arg)->bgp : bgp_get_evpn();
 	if (bgp == NULL) {
 		if (!use_json)
 			vty_out(vty, "No BGP process is configured\n");
@@ -1459,6 +1460,41 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_tags,
 				     false);
 }
 
+/* Whether bgp has a neighbor of that address, interface or host name with EVPN. */
+static bool evpn_has_neighbor(struct bgp *bgp, const char *peerstr)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	if (str2sockunion(peerstr, &su) == 0) {
+		peer = peer_lookup(bgp, &su);
+	} else {
+		peer = peer_lookup_by_conf_if(bgp, peerstr);
+		if (!peer)
+			peer = peer_lookup_by_hostname(bgp, peerstr);
+	}
+	return peer && peer->afc[AFI_L2VPN][SAFI_EVPN];
+}
+
+/*
+ * The instance whose neighbor a show of received routes names. The command names
+ * no VRF: the neighbors are in the instance of the underlay, whichever VRF that is
+ * of, and stay there while no domain runs over it. The EVPN instance comes first.
+ */
+static struct bgp *evpn_show_neighbor_instance(const char *peerstr)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn(), *bgp;
+	struct listnode *node;
+
+	if (bgp_evpn && evpn_has_neighbor(bgp_evpn, peerstr))
+		return bgp_evpn;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (evpn_has_neighbor(bgp, peerstr))
+			return bgp;
+	/* the one that answers that it has none */
+	return bgp_evpn ? bgp_evpn : bgp_get_default();
+}
+
 /*
  * The neighbor named by an EVPN show command, or NULL once the command has
  * answered that there is no such neighbor or that it has no EVPN address
@@ -1505,17 +1541,7 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_routes,
 	char *peerstr = NULL;
 	struct prefix_rd prd = {};
 	bool uj = use_json(argc, argv);
-	afi_t afi = AFI_L2VPN;
-	safi_t safi = SAFI_EVPN;
-	struct bgp *bgp = NULL;
 	int rd_all = 0;
-
-	bgp_vty_find_and_parse_afi_safi_bgp(vty, argv, argc, &idx, &afi, &safi, &bgp, uj);
-	if (!idx) {
-		if (!uj)
-			vty_out(vty, "No index\n");
-		return CMD_WARNING;
-	}
 
 	if (!argv_find(argv, argc, "all", &rd_all)) {
 		argv_find(argv, argc, "ASN:NN_OR_IP-ADDRESS:NN",
@@ -1529,7 +1555,7 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_routes,
 	argv_find(argv, argc, "neighbors", &idx);
 	peerstr = argv[++idx]->arg;
 
-	peer = evpn_show_peer(vty, bgp, peerstr, uj);
+	peer = evpn_show_peer(vty, evpn_show_neighbor_instance(peerstr), peerstr, uj);
 	if (!peer)
 		return CMD_WARNING;
 
@@ -3126,21 +3152,9 @@ DEFPY(show_ip_bgp_l2vpn_evpn_neighbor_routes,
       JSON_STR
       "Brief information on EVPN routes\n")
 {
-	int idx = 0;
 	struct peer *peer;
-	afi_t afi = AFI_L2VPN;
-	safi_t safi = SAFI_EVPN;
-	struct bgp *bgp = NULL;
 
-	/* the JSON form is answered by the parse itself */
-	bgp_vty_find_and_parse_afi_safi_bgp(vty, argv, argc, &idx, &afi, &safi, &bgp, uj);
-	if (!idx) {
-		if (!uj)
-			vty_out(vty, "No index\n");
-		return CMD_WARNING;
-	}
-
-	peer = peer_lookup_in_view(vty, bgp, neighbor, uj);
+	peer = peer_lookup_in_view(vty, evpn_show_neighbor_instance(neighbor), neighbor, uj);
 	if (!peer)
 		return CMD_WARNING;
 
