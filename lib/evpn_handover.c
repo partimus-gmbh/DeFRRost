@@ -356,9 +356,12 @@ static void evpn_ho_loses(struct evpn_ho_state *state, const struct evpn_ho_fact
 
 	if (state->where == EVPN_HO_ASKING)
 		evpn_ho_stop_asking(state);
+	if (state->where != EVPN_HO_OPEN)
+		return;
 	/* one that will ask is waited for, so that nobody is in the dark meanwhile */
-	if (state->where == EVPN_HO_OPEN && (!winner->mark || winner->question || winner->p ||
-					     evpn_ho_gives_way(facts, facts->winner)))
+	out->gives_way = winner->mark && !winner->question && !winner->p &&
+			 evpn_ho_gives_way(facts, facts->winner);
+	if (!winner->mark || winner->question || winner->p || out->gives_way)
 		evpn_ho_close(state, facts, out);
 }
 
@@ -388,8 +391,10 @@ static void evpn_ho_wins(struct evpn_ho_state *state, const struct evpn_ho_facts
 	const int64_t unseen_at = state->said_at + EVPN_HO_WAIT_MS;
 	int64_t from = facts->own_since + EVPN_HO_WAIT_MS;
 
-	if (state->where == EVPN_HO_OPEN && evpn_ho_gives_way(facts, EVPN_HO_NOBODY))
+	if (state->where == EVPN_HO_OPEN && evpn_ho_gives_way(facts, EVPN_HO_NOBODY)) {
+		out->gives_way = true;
 		evpn_ho_close(state, facts, out);
+	}
 	if (state->where == EVPN_HO_CLOSING)
 		from = MAX(from, unseen_at);
 	if (state->where != EVPN_HO_OPEN && facts->now < from) {
@@ -450,6 +455,17 @@ void evpn_ho_step(struct evpn_ho_state *state, const struct evpn_ho_facts *facts
 	out->p = state->where == EVPN_HO_CLOSING || state->where == EVPN_HO_OPEN || state->unseen;
 	/* beside an answer it is the last one, and asks nothing */
 	out->question = evpn_ho_asks(out->answer) ? state->last : state->question;
+}
+
+void evpn_ho_renumber(struct evpn_ho_state *state, uint32_t v)
+{
+	if (state->where == EVPN_HO_ASKING)
+		evpn_ho_stop_asking(state);
+	if (state->question)
+		state->question = evpn_ho_number(v, state->question);
+	if (state->last)
+		state->last = evpn_ho_number(v, state->last);
+	state->answer = 0;
 }
 
 void evpn_ho_es_step(struct evpn_ho_es *es, const struct evpn_ho_es_facts *facts,

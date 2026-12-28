@@ -287,6 +287,11 @@ struct evpn_ho_out {
 	int64_t wake;
 	/* EVPN_HO_ASKING: a member it waits for, else EVPN_HO_NOBODY */
 	int waits_for;
+	/*
+	 * It closes for a member that was open already and is not the winner by the election
+	 * here: the two did not hear each other, or do not elect alike
+	 */
+	bool gives_way;
 };
 
 /* Why this node needs not wait for a member. */
@@ -313,6 +318,31 @@ extern void evpn_ho_start(struct evpn_ho_state *state, int64_t now);
 
 extern void evpn_ho_step(struct evpn_ho_state *state, const struct evpn_ho_facts *facts,
 			 struct evpn_ho_out *out);
+
+/*
+ * The EVI has the number v in the election from now on. A question that is out is for the
+ * EVI of before, and so is an answer: it asks anew. The counts go on.
+ */
+extern void evpn_ho_renumber(struct evpn_ho_state *state, uint32_t v);
+
+/*
+ * Whether the first route of the EVI waits, whose state began at since: with the first report
+ * it says that this node is closed. One that said "open" would close the port of a member
+ * that waits for this node's question.
+ */
+static inline bool evpn_ho_first_waits(const struct evpn_ho_state *state, int64_t since,
+				       int64_t now)
+{
+	return state->where == EVPN_HO_CLOSING && now < since + EVPN_HO_WAIT_MS;
+}
+
+/* An operator is told of an EVI that asks for longer than that. */
+#define EVPN_HO_LONG_MS 10000
+
+static inline bool evpn_ho_asks_long(const struct evpn_ho_state *state, int64_t now)
+{
+	return state->where == EVPN_HO_ASKING && now >= state->asked_at + EVPN_HO_LONG_MS;
+}
 
 /* ------------------------------------------------------------------ */
 /* what a segment gives up                                            */
