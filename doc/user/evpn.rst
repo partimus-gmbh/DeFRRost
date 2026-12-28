@@ -1165,7 +1165,7 @@ out. It stays in the EVPN table and is passed on as any other.
 An IP prefix route with a gateway IP is not asked for ``notVxlan`` or any of
 those from ``noSecondLabel`` to ``groupRouterMac``. The
 communities are those the inbound policy left: a policy that takes the Router's
-MAC from a route takes the route from the IP-VRFs.
+MAC from a route without a gateway IP takes the route from the IP-VRFs.
 
 The detail of a route in ``show bgp l2vpn evpn route rd <RD> mac <MAC> ip <IP>``
 and ``... prefix <PREFIX>`` says for each IP-VRF that keeps it out why. In JSON

@@ -1774,7 +1774,9 @@ BGP Extended Communities in Route Map
    (``extcommunity-evpn-rmac``). It is applied to EVPN type-5 (IP Prefix) and
    type-2 (MAC/IP Advertisement) routes. On type-2 routes it applies whether or
    not the route carries an IP address or an MPLS Label2 (L3VNI). All other
-   route types are left unchanged.
+   route types are left unchanged. A type-5 route with a gateway IP has no
+   Router's MAC, and one that this action gives it is sent beside the gateway IP:
+   some receivers do not install such a route.
 
 ``frr-bgp-route-map:set-evpn-l2vni``
    This set action sets the L2VNI (``evpn-l2vni``), the MPLS Label1 field of
@@ -2465,6 +2467,20 @@ The VTEP itself needs a way for the packets that arrive: a default route in the
 tenant, to the router in the WAN where FRR is the firewall, and to the floating
 address where the firewalls are hosts behind the VTEP.
 
+A route with a gateway IP goes out without the Router's MAC extended community, a
+route without one has it: the overlay index of an IP prefix route is the one or the
+other (RFC 9136 Table 1). A receiver finds the gateway by the MAC/IP route of the
+floating address, in the bridge domain of the firewalls. So a VTEP of another vendor
+needs
+
+- that bridge domain with a routed interface in the tenant, as each FRR VTEP that uses
+  the route. The L3VNI of the tenant alone is not enough,
+- the import route targets of both: the default route has those of the tenant, the
+  MAC/IP route has those of the bridge domain.
+
+This was tried with Nokia SR OS, where the bridge domain is an R-VPLS bound to the VPRN
+of the tenant. It does not install a route that has a gateway IP and a Router's MAC.
+
 .. _bgp-evpn-overlay-index-gateway-ip:
 
 EVPN Overlay Index Gateway IP
@@ -2545,6 +2561,8 @@ route with gateway IP.
 
 3. A route-map that sets the EVPN gateway IP, applied as outbound policy in
    BGP, sets the gateway-ip in the EVPN type-5 NLRI that this neighbor gets.
+
+Each of them takes the Router's MAC from the route (RFC 9136 Table 1).
 
 Which routes of a VRF lead to a gateway IP is the ``mode`` of
 ``gateway-ip-resolution``. It is set for a domain, and for one tenant in the
