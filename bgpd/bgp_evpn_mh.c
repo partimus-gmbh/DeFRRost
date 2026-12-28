@@ -1218,6 +1218,11 @@ static bool es_evi_may_come(const struct bgp_evpn_es_evi *es_evi)
 		bgp_evpn_df_es_use(es, true) == EVPN_HO_USE_KEPT);
 }
 
+bool bgp_evpn_es_evi_misses(const struct bgp_evpn_es_evi *es_evi)
+{
+	return CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_HELD_BACK) && es_evi_may_come(es_evi);
+}
+
 /*
  * The EAD per EVI route of es_evi. stays: its local half does not end. closed:
  * nobody can have a frame for it here, and zebra saw that. A remote
@@ -1237,7 +1242,7 @@ static void bgp_evpn_es_evi_settle_as(struct bgp_evpn_es_evi *es_evi, bool stays
 	};
 	enum bgp_evpn_es_act act;
 	struct prefix_evpn p;
-	bool there;
+	bool there, wanted, held;
 	uint64_t last;
 
 	stays = stays && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
@@ -1256,9 +1261,11 @@ static void bgp_evpn_es_evi_settle_as(struct bgp_evpn_es_evi *es_evi, bool stays
 	bgp_evpn_handover_settle(es_evi, stays);
 	if (bgp_evpn_farewell_owns(es_evi, stays))
 		return;
+	wanted = bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn));
+	held = wanted && !there && !es_evi_may_come(es_evi);
+	COND_FLAG(es_evi->flags, BGP_EVPNES_EVI_HELD_BACK, held);
 	act = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn),
-				    bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn)) &&
-					    (there || es_evi_may_come(es_evi)));
+				    wanted && !held);
 	if (act == BGP_EVPN_ES_ACT_ORIGINATE)
 		bgp_evpn_type1_route_update(bgp, es, vpn, NULL, &p);
 	else if (act == BGP_EVPN_ES_ACT_WITHDRAW)

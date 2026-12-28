@@ -1393,6 +1393,39 @@ static void hosts_case(void)
 	settled();
 }
 
+/* The ES route of another node, which takes over by its preference. */
+static void es_route(int node, bool there)
+{
+	struct prefix_rd prd = rd_of(7 + node);
+	struct ipaddr itself = {};
+	struct attr attr = {};
+	struct prefix_evpn p;
+	uint8_t values[16] = { ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ES_IMPORT_RT };
+	const uint8_t df[] = {
+		ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, 2, 0, 0, 0, 1, 44
+	};
+
+	str2ipaddr(nodes[node], &itself);
+	build_evpn_type4_prefix(&p, &segment, itself);
+	if (there) {
+		memcpy(values + 2, &segment.val[1], ETH_ALEN);
+		memcpy(values + 8, df, sizeof(df));
+		bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
+		attr.nexthop.s_addr = inet_addr(nodes[node]);
+		attr.mp_nexthop_global_in = attr.nexthop;
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+		bgp_attr_set_ecommunity(&attr, ecommunity_parse(values, sizeof(values), false));
+		bgp_update(from[node], (const struct prefix *)&p, 0, &attr, AFI_L2VPN, SAFI_EVPN,
+			   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, NULL, 0, 0, NULL, NULL);
+		bgp_attr_unintern_sub(&attr);
+	} else {
+		bgp_withdraw(from[node], (const struct prefix *)&p, 0, AFI_L2VPN, SAFI_EVPN,
+			     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, NULL, 0);
+	}
+	settled();
+}
+
 /* ---- what this node gives up ---- */
 
 static void other_event(enum other_event event)
@@ -1498,6 +1531,46 @@ static void unknown_port_cases(void)
 	check("a port that is down with the next zebra too leaves the goodbye", says_goodbye(0));
 	seconds_pass(1);
 	check("and it goes behind its second", is_gone(0));
+
+	one_closes();
+	seconds_pass(1);
+	given("the ES route is out, and one is gone", is_gone(0) && !is_gone(1));
+	stays_open = 0;
+	other_event(PORT_UP);
+	check("a port that is back brings a route that went behind its goodbye", all_right());
+
+	/* neither elected nor the backup any more: its word is the one that went */
+	one_closes();
+	seconds_pass(1);
+	es_route(0, true);
+	es_route(1, true);
+	given("the ES route is out, and one is gone", is_gone(0) && !is_gone(1));
+	stays_open = 0;
+	other_event(PORT_UP);
+	check("and of a node that has nothing new to say", own_right(0) && !own_of(0).wire.said.b);
+
+	other_event(SECOND_LEAVES);
+	zebra_ends();
+	zebra_starts();
+	here.second = true;
+	zebra_tells(true);
+	given("a VLAN that is new waits for all that zebra has", is_gone(1));
+	zebra_has_told();
+	for (int i = 0; i < 3; i++)
+		waits_end();
+	check("and of a VLAN that is new with a zebra", own_right(0) && own_right(1));
+	es_route(1, false);
+	es_route(0, false);
+
+	one_closes();
+	other_event(ROUTER_ID_NODE);
+	given("another RD ended the goodbye", is_gone(0) && !is_gone(1));
+	seconds_pass(0);
+	es_route(1, true);
+	stays_open = 0;
+	other_event(PORT_UP);
+	check("and of one whose goodbye another RD ended", own_right(0));
+	es_route(1, false);
 	start_over();
 }
 
@@ -1648,39 +1721,6 @@ static void text_case(void)
 /* the cost                                                           */
 /* ------------------------------------------------------------------ */
 
-/* The ES route of another node, which takes over by its preference. */
-static void es_route(bool there)
-{
-	struct prefix_rd prd = rd_of(7);
-	struct ipaddr itself = {};
-	struct attr attr = {};
-	struct prefix_evpn p;
-	uint8_t values[16] = { ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ES_IMPORT_RT };
-	const uint8_t df[] = {
-		ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, 2, 0, 0, 0, 1, 44
-	};
-
-	str2ipaddr(nodes[0], &itself);
-	build_evpn_type4_prefix(&p, &segment, itself);
-	if (there) {
-		memcpy(values + 2, &segment.val[1], ETH_ALEN);
-		memcpy(values + 8, df, sizeof(df));
-		bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
-		attr.nexthop.s_addr = inet_addr(nodes[0]);
-		attr.mp_nexthop_global_in = attr.nexthop;
-		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
-		bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
-		bgp_attr_set_ecommunity(&attr, ecommunity_parse(values, sizeof(values), false));
-		bgp_update(from[0], (const struct prefix *)&p, 0, &attr, AFI_L2VPN, SAFI_EVPN,
-			   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, NULL, 0, 0, NULL, NULL);
-		bgp_attr_unintern_sub(&attr);
-	} else {
-		bgp_withdraw(from[0], (const struct prefix *)&p, 0, AFI_L2VPN, SAFI_EVPN,
-			     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, NULL, 0);
-	}
-	settled();
-}
-
 /* The time of this machine in ms, not that of bgpd */
 static double real_ms(void)
 {
@@ -1731,12 +1771,12 @@ static void many_case(void)
 	printf("4000 EVIs open: %u routes\n", count);
 	right = count == MANY;
 	own_sent = 0;
-	es_route(true);
+	es_route(0, true);
 	count = own_sent;
 	printf("4000 EVIs are given up, and this node is the backup: %u routes\n", count);
 	right &= count == MANY;
 	check("each of 4000 EVIs says a change once", right);
-	es_route(false);
+	es_route(0, false);
 
 	with = many_routes(true);
 	printf("16000 routes of two nodes with records: %.0f ms\n", with);

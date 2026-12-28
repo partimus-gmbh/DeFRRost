@@ -979,8 +979,9 @@ void bgp_evpn_handover_step(struct bgp_evpn_es_evi *es_evi,
 	record->asks_long = evpn_ho_asks_long(&record->state, look->now);
 	record->segment->asks_long += record->asks_long;
 	record_says(record, look, &out);
-	/* it is given up and closed by now, or is not given up any more */
-	if (bgp_evpn_farewell_due(es_evi, evpn_ho_is_closed(&record->state)))
+	/* it is given up and closed by now, or is not given up any more, or is back behind that */
+	if (bgp_evpn_farewell_due(es_evi, evpn_ho_is_closed(&record->state)) ||
+	    bgp_evpn_es_evi_misses(es_evi))
 		record_say(record);
 	record->wake = record_wake(record, look, &out);
 
