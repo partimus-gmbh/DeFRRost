@@ -367,6 +367,21 @@ void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct ethaddr 
 	zebra_evpn_rcv_route_apply(zevpn, r, NULL);
 }
 
+/* The entry says nothing of what has changed from old to r, and its row is looked at for it */
+static bool zebra_evpn_rcv_row_follows(struct zebra_evpn *zevpn,
+				       const struct zebra_evpn_rcv_route *old,
+				       const struct zebra_evpn_rcv_route *r)
+{
+	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &r->ip);
+
+	if (zebra_evpn_rcv_flags_static(zevpn, old->flags) !=
+	    zebra_evpn_rcv_flags_static(zevpn, r->flags))
+		return true;
+	return n && zebra_evpn_neigh_is_static(n) &&
+	       zebra_evpn_rcv_router(zevpn, &r->ip, old->flags, old->arp_nd) !=
+		       zebra_evpn_rcv_router(zevpn, &r->ip, r->flags, r->arp_nd);
+}
+
 void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 			       const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
 			       uint32_t seq, const struct ipaddr *vtep, const esi_t *esi,
@@ -419,10 +434,7 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 		}
 	}
 	zebra_evpn_rcv_route_apply(zevpn, r, had ? &old : NULL);
-	/* the entry says nothing of it, the row of the address follows from it */
-	if (ip && had &&
-	    zebra_evpn_rcv_flags_static(zevpn, old.flags) !=
-		    zebra_evpn_rcv_flags_static(zevpn, flags))
+	if (ip && had && zebra_evpn_rcv_row_follows(zevpn, &old, r))
 		zneigh_kick(zevpn->binding, ip);
 }
 
@@ -844,13 +856,19 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 static void zebra_evpn_rcv_default_router_apply(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_rcv_route **rs = NULL, **rp, *r;
+	const struct zebra_neigh *n;
 
 	frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r)
 		if (IS_IPADDR_V6(&r->ip) && !CHECK_FLAG(r->arp_nd, ZEBRA_MACIP_ARP_ND_SEND) &&
 		    !CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_GW))
 			*darr_append(rs) = r;
-	darr_foreach_p (rs, rp)
+	darr_foreach_p (rs, rp) {
 		zebra_evpn_rcv_route_apply(zevpn, *rp, NULL);
+		/* its peer gives it another R now */
+		n = zebra_evpn_neigh_lookup(zevpn, &(*rp)->ip);
+		if (n && zebra_evpn_neigh_is_static(n))
+			zneigh_kick(zevpn->binding, &n->ip);
+	}
 	darr_free(rs);
 }
 

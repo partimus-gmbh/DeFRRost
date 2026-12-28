@@ -154,6 +154,9 @@ extern void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rc
 /* No peer is believed any more for the address of n */
 extern void zaddr_hold_ends(struct zebra_neigh *n);
 
+/* ZEBRA_MACIP_ARP_ND_* of the peer's route that n is of, or of the word that is held of one */
+extern uint8_t zaddr_peers_arp_nd(const struct zebra_neigh *n);
+
 /* A local neighbor that is no set's: the words on it say what it is */
 extern bool zaddr_is_judged(const struct zebra_neigh *n);
 

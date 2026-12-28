@@ -96,7 +96,7 @@ static struct zaddr_told wanted(struct zebra_neigh *n)
 	if (n->mac->es)
 		want.esi = n->mac->es->esi;
 	/* the peers of its segment hear the host, this node does not */
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
+	if (zebra_evpn_neigh_is_silent(n))
 		SET_FLAG(want.flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	/*
 	 * An IRB address is configured: advertised with the static flag, and
@@ -127,7 +127,7 @@ static bool told_same(const struct zaddr_told *a, const struct zaddr_told *b)
 
 static void withdraw(struct zebra_neigh *n)
 {
-	const bool taken = CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
+	const bool taken = zebra_evpn_neigh_is_remote(n);
 	const struct ethaddr mac = n->told.mac;
 	const bool there = told_is_of_now(n);
 
@@ -357,7 +357,7 @@ static struct zaddr_verdict judge(struct zebra_evpn *zevpn, const struct zebra_n
 
 bool zaddr_is_judged(const struct zebra_neigh *n)
 {
-	return CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && !CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB);
+	return zebra_evpn_neigh_is_local(n) && n->now.who != ZADDR_GATEWAY;
 }
 
 bool zaddr_remote_takes(const struct zebra_neigh *n)
@@ -395,14 +395,34 @@ static void hold_expired(struct event *event)
 	zaddr_look(zevpn, &ip);
 }
 
+/* What a peer of the segment says of the neighbor itself, for the time when its route is gone */
+static void hold_marks(struct zebra_neigh *n, const struct zebra_evpn_rcv_route *r)
+{
+	n->held_arp_nd = r->arp_nd;
+	n->held_router = zebra_evpn_rcv_router(n->zevpn, &n->ip, r->flags, r->arp_nd);
+}
+
+/* The route of a peer of the segment counts for n, else it is a held word that does */
+static bool route_counts(const struct zaddr_verdict *verdict)
+{
+	return verdict->peer_proxy || (verdict->peer_active && !verdict->held);
+}
+
+uint8_t zaddr_peers_arp_nd(const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_of_neigh(n);
+
+	if (zebra_evpn_neigh_is_remote(n) || route_counts(&n->now))
+		return r ? r->arp_nd : 0;
+	return zebra_evpn_neigh_is_static(n) ? n->held_arp_nd : 0;
+}
+
 void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route *was)
 {
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &was->ip);
 	const struct zebra_evpn_es *es;
 
-	if (!n || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) ||
-	    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE) || n->held ||
-	    was->applied != ZEBRA_EVPN_RCV_SYNC ||
+	if (!n || !n->now.peer_active || n->held || was->applied != ZEBRA_EVPN_RCV_SYNC ||
 	    CHECK_FLAG(was->flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT) ||
 	    memcmp(&n->emac, &was->mac, ETH_ALEN))
 		return;
@@ -413,6 +433,7 @@ void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route
 		return;
 	n->held = true;
 	n->held_esi = was->esi;
+	hold_marks(n, was);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x hold start", zevpn->vni,
 			   &n->ip, &n->emac, n->flags);
@@ -437,7 +458,7 @@ static void entry_ends(struct zebra_neigh *n)
 }
 
 /*
- * What the entry has of the peer's route, and the R of the neighbor (RFC 9047 3.1). A host
+ * The number of the peer's route, and the R of the neighbor (RFC 9047 3.1). A host
  * that is heard here has its own R. One that this node has from the peer alone takes the
  * peer's, as its route is sent as a proxy then.
  */
@@ -446,16 +467,15 @@ static void take_route(struct zebra_neigh *n, const struct zaddr_verdict *verdic
 {
 	bool router = n->host_router;
 
-	if (verdict->peer_proxy || (verdict->peer_active && !verdict->held)) {
+	if (route_counts(verdict)) {
 		n->loc_seq = MAX(n->loc_seq, r->seq);
-		n->rem_arp_nd = r->arp_nd;
-		COND_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER,
-			  zebra_evpn_rcv_router(n->zevpn, &n->ip, r->flags, r->arp_nd));
-	} else if (!verdict->held) {
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
+		if (n->held)
+			hold_marks(n, r);
+		if (!verdict->active)
+			router = zebra_evpn_rcv_router(n->zevpn, &n->ip, r->flags, r->arp_nd);
+	} else if (!verdict->active && zebra_evpn_neigh_is_static(n)) {
+		router = n->held_router;
 	}
-	if (!verdict->active && zebra_evpn_neigh_is_static(n))
-		router = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
 	COND_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG, router);
 }
 

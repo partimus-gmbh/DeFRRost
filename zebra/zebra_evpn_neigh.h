@@ -103,12 +103,6 @@ struct zebra_neigh {
 #define ZEBRA_NEIGH_LOCAL_INACTIVE 0x200
 /* an IRB address this node holds but its set does not export */
 #define ZEBRA_NEIGH_IRB_HELD 0x400
-/*
- * The R of the ES peer's route of a sync neighbor (zebra_evpn_rcv_router()),
- * kept for when the host is not locally active, see
- * zebra_evpn_local_neigh_router()
- */
-#define ZEBRA_NEIGH_ES_PEER_ROUTER 0x800
 #define ZEBRA_NEIGH_ALL_LOCAL_FLAGS                                            \
 	(ZEBRA_NEIGH_LOCAL | ZEBRA_NEIGH_LOCAL_INACTIVE)
 #define ZEBRA_NEIGH_ALL_PEER_FLAGS                                             \
@@ -177,6 +171,9 @@ struct zebra_neigh {
 	/* an active peer of the segment said this MAC, and is believed until the timer ends */
 	bool held;
 	esi_t held_esi;
+	/* the ARP/ND community of its route, ZEBRA_MACIP_ARP_ND_*, and the R that it gave */
+	uint8_t held_arp_nd;
+	bool held_router;
 	struct event *hold_timer;
 
 	/*

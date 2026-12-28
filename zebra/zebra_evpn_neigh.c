@@ -295,8 +295,7 @@ static void zebra_evpn_neigh_words_end(struct zebra_neigh *n)
 	n->asked = 0;
 	n->now = (struct zaddr_verdict){};
 	zaddr_hold_ends(n);
-	UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER |
-				     ZEBRA_NEIGH_LOCAL_INACTIVE);
+	UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_LOCAL_INACTIVE);
 	zebra_evpn_sync_neigh_static_chg(n, was_static, false, __func__);
 }
 
@@ -1045,9 +1044,10 @@ static void zebra_evpn_neigh_json_arp_nd(const struct zebra_neigh *n, json_objec
 {
 	json_object_boolean_add(json, "routerFlag",
 				!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG));
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE | ZEBRA_NEIGH_ALL_PEER_FLAGS))
+	if (zebra_evpn_neigh_is_remote(n) || zebra_evpn_neigh_is_static(n))
 		json_object_boolean_add(json, "arpNdCommunity",
-					!!CHECK_FLAG(n->rem_arp_nd, ZEBRA_MACIP_ARP_ND_SEND));
+					!!CHECK_FLAG(zaddr_peers_arp_nd(n),
+						     ZEBRA_MACIP_ARP_ND_SEND));
 }
 
 void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object *json)
