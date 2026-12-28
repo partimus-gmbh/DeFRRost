@@ -255,6 +255,9 @@ def test_settings_wait(tgen):
         ],
     )
     expect(shows(r1, off(no_bgp)), "the settings without the BGP")
+    text = r1.vtysh_cmd(SHOW)
+    missing = [p for p in paths if "    %s: %s" % (p, no_bgp) not in text]
+    assert not missing, "the text does not name %s: %s" % (missing, text)
     edits_ok(r1, [vrf_edit("default", **bgp("10.0.0.1"))])
     on = {"dc": domain("on", instance="default", links=links)}
     expect(shows(r1, on), "the settings with the BGP")
