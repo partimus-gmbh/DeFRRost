@@ -3863,8 +3863,8 @@ Measured on idle nodes with two route reflectors, and a frame every 5 ms in each
 - A third node that comes back with ``modulo``: dark for up to 0.44 s, the VLANs that move.
 - All 3,970 VLANs of a segment at once: dark for 0.6 s in the middle, and 0.7 s at most.
 - The port of the node that has the VLAN goes down: dark for 0.23 to 0.33 s with two nodes, and
-  0.43 to 0.54 s with three. All 3,970 VLANs of a segment at once: 1.1 to 1.2 s in the middle,
-  and 1.4 s at most. Without the goodbye it is 3.2 to 3.5 s.
+  0.43 to 0.54 s with three. With 3,970 VLANs that move at once, by a look at every 100th of
+  them: 1.1 to 1.3 s in the middle, and 1.5 s at most. Without the goodbye it is 3.2 to 3.6 s.
 - The same with reflectors that pass each route on 200 ms late: dark for 1.1 to 1.4 s.
 
 These are no bounds: a node that is busy answers later, and the VLAN is dark until then.
