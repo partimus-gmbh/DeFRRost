@@ -190,6 +190,8 @@ enum bgp_evpn_publisher_kind {
 	BGP_EVPN_PUBLISHER_ES,
 	/* a VRF instance (struct bgp), numbered by its generation */
 	BGP_EVPN_PUBLISHER_TENANT,
+	/* what is left of an EVI that this node gave up (bgp_evpn_farewell.h) */
+	BGP_EVPN_PUBLISHER_FAREWELL,
 };
 
 /*

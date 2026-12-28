@@ -43,6 +43,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_farewell.h"
 #include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -769,6 +770,9 @@ struct own {
 	struct evpn_ho_wire wire;
 	bool ignored;
 	unsigned int communities;
+	enum bgp_evpn_publisher_kind kind;
+	struct in_addr next_hop;
+	struct prefix_rd rd;
 };
 
 static void own_look(struct bgp_path_info *pi, void *arg)
@@ -780,6 +784,9 @@ static void own_look(struct bgp_path_info *pi, void *arg)
 		return;
 	own->routes++;
 	own->communities = ecom->size;
+	own->kind = pi->extra->evpn->publisher.kind;
+	own->next_hop = pi->attr->nexthop;
+	own->rd = bgp_dest_table(pi->net)->rd;
 	own->wire = evpn_ho_wire_decode(ecom->val, ecom->size * ECOMMUNITY_SIZE, &own->ignored);
 }
 
@@ -791,9 +798,25 @@ static struct own own_of(unsigned int i)
 	return own;
 }
 
+/* The last event was the end of all waits: a goodbye is over by then too. */
+static bool time_passed;
+
+/* A goodbye, with the address and the RD of now, that no withdrawal of the VNI's would find. */
+static bool goodbye_right(const struct own *own, unsigned int i)
+{
+	const struct evpn_bd *bd = evpn_bd_lookup(base, vni_of(i));
+
+	return own->routes == 1 && own->wire.bye && own->wire.mark && !own->wire.said.p &&
+	       !own->wire.said.b && !own->wire.answer && !own->ignored && own->communities == 5 &&
+	       own->kind == BGP_EVPN_PUBLISHER_FAREWELL &&
+	       own->next_hop.s_addr == inet_addr(itself_at()) &&
+	       !memcmp(own->rd.val, bd->evi->prd.val, sizeof(own->rd.val)) && !time_passed;
+}
+
 /*
  * This node's route says where it is with the EVI, or none of it: whether it is open, who the
- * backup is unless it is, and the question it asks or asked last.
+ * backup is unless it is, and the question it asks or asked last. One that this node has given
+ * up says goodbye or is gone.
  */
 static bool own_right(unsigned int i)
 {
@@ -806,9 +829,10 @@ static bool own_right(unsigned int i)
 	bool backup, right;
 
 	if (!is_attached(i) || here.mode == DISABLED || (here.mode == SINGLE_ACTIVE && !here.up))
-		right = !own.routes;
+		right = !own.routes || goodbye_right(&own, i);
 	else if (here.mode == ALL_ACTIVE)
-		right = own.routes == 1 && own.communities == 2;
+		right = (own.routes == 1 && own.communities == 2) ||
+			(!here.up && goodbye_right(&own, i));
 	else {
 		json = shown_of(vni_of(i), false);
 		election = member_of(json_object_array_get_idx(json, 0), "election");
@@ -819,7 +843,8 @@ static bool own_right(unsigned int i)
 		right = strmatch(state, "open") || strmatch(state, "asking") ||
 			strmatch(state, "closed");
 		right &= own.routes == 1 && own.communities == 4 + !!own.wire.answer &&
-			 !own.ignored && own.wire.mark &&
+			 !own.ignored && own.wire.mark && !own.wire.bye &&
+			 own.kind == BGP_EVPN_PUBLISHER_BD &&
 			 evpn_ho_names(own.wire.question) == number_of(i) &&
 			 (!own.wire.answer || strmatch(state, "closed")) &&
 			 (evpn_ho_asks(own.wire.question) || strmatch(state, "closed")) &&
@@ -886,7 +911,9 @@ enum other_event {
 	EVI_UNSET,
 	SHARES,
 	SHARES_NOT,
+	/* its port can be open, or was seen closed */
 	SECOND_LEAVES,
+	SECOND_HAS_LEFT,
 	SECOND_IS_BACK,
 	/* this node has the address of the first of the others, none, its own */
 	TOLD_NODE,
@@ -917,10 +944,22 @@ static void way(int node, bool there)
 	routes_each(way_moves, &node);
 }
 
+/* The timer of the farewells goes by the clock of the machine: it is rung here. */
+static void seconds_pass(int seconds)
+{
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+
+	clock_now += seconds;
+	if (es)
+		bgp_evpn_farewells_follow(es);
+	settled();
+}
+
 static void happens(unsigned int event)
 {
 	unsigned int slot = event / OF_ROUTE, what = event % OF_ROUTE;
 
+	time_passed = event == SLOTS * OF_ROUTE + WAITS_END;
 	if (event < SLOTS * OF_ROUTE) {
 		route(slot & 1, 1 + (slot >> 1), what & 1,
 		      what / 2 < array_size(contents) ? &contents[what / 2] : NULL);
@@ -941,6 +980,11 @@ static void happens(unsigned int event)
 	case SECOND_LEAVES:
 		if (here.second)
 			bgp_evpn_local_es_evi_del(base, &segment, vni_of(1));
+		here.second = false;
+		break;
+	case SECOND_HAS_LEFT:
+		if (here.second)
+			bgp_evpn_local_es_evi_left(base, &segment, vni_of(1));
 		here.second = false;
 		break;
 	case SECOND_IS_BACK:
@@ -991,6 +1035,7 @@ static void happens(unsigned int event)
 		break;
 	case WAITS_END:
 		waits_end();
+		seconds_pass(0);
 		break;
 	case OTHER_EVENTS:
 		break;
@@ -1338,6 +1383,145 @@ static void hosts_case(void)
 	settled();
 }
 
+/* ---- what this node gives up ---- */
+
+static void other_event(enum other_event event)
+{
+	happens(SLOTS * OF_ROUTE + event);
+}
+
+/* This node is alone and has each VLAN open. */
+static void open_here(void)
+{
+	start_over();
+	for (int i = 0; i < 3; i++)
+		waits_end();
+	for (unsigned int i = 0; i < 2; i++)
+		given("it is open here", own_of(i).wire.said.p);
+	time_passed = false;
+}
+
+static bool says_goodbye(unsigned int i)
+{
+	const struct own own = own_of(i);
+
+	return goodbye_right(&own, i);
+}
+
+static bool is_gone(unsigned int i)
+{
+	return !own_of(i).routes;
+}
+
+static void goodbye_cases(void)
+{
+	uint64_t asked;
+
+	open_here();
+	asked = own_of(0).wire.question;
+	other_event(PORT_DOWN);
+	check("a port that goes down says goodbye, with the question it opened with",
+	      says_goodbye(0) && says_goodbye(1) && own_of(0).wire.question == asked);
+	seconds_pass(1);
+	check("a second later its routes are gone", is_gone(0) && is_gone(1));
+
+	other_event(PORT_UP);
+	for (int i = 0; i < 3; i++)
+		waits_end();
+	asked = own_of(0).wire.question;
+	other_event(IS_DISABLED);
+	check("so does a disabled segment",
+	      says_goodbye(0) && says_goodbye(1) && own_of(0).wire.question == asked);
+	other_event(PORT_DOWN);
+	other_event(PORT_UP);
+	check("a port that is back says nothing of a segment that stays disabled",
+	      says_goodbye(0) && says_goodbye(1));
+	seconds_pass(1);
+	check("and nothing is there behind that second", is_gone(0) && is_gone(1));
+
+	open_here();
+	asked = own_of(0).wire.question;
+	other_event(PORT_DOWN);
+	other_event(PORT_UP);
+	check("a port that is back within the second takes the goodbye's place",
+	      all_right() && !own_of(0).wire.bye && !own_of(0).wire.said.p);
+	seconds_pass(1);
+	check("and stays when the second is over", all_right());
+	for (int i = 0; i < 3; i++)
+		waits_end();
+	check("it asks with a later number",
+	      own_of(0).wire.said.p && evpn_ho_later(own_of(0).wire.question, asked));
+
+	open_here();
+	asked = own_of(1).wire.question;
+	other_event(SECOND_HAS_LEFT);
+	check("a VLAN that left and was seen closed says goodbye, the other one nothing",
+	      says_goodbye(1) && own_of(1).wire.question == asked && own_of(0).wire.said.p);
+	other_event(SECOND_IS_BACK);
+	check("it is back within the second", all_right() && !own_of(1).wire.said.p);
+	for (int i = 0; i < 3; i++)
+		waits_end();
+	check("its numbers go on",
+	      own_of(1).wire.said.p && evpn_ho_later(own_of(1).wire.question, asked));
+	other_event(SECOND_LEAVES);
+	check("one that nobody saw closed goes without a goodbye", is_gone(1));
+
+	open_here();
+	other_event(SECOND_HAS_LEFT);
+	other_event(PORT_DOWN);
+	other_event(PORT_UP);
+	check("a VLAN that left is not back with the port", says_goodbye(1));
+	seconds_pass(1);
+	check("and goes behind its second", is_gone(1));
+
+	open_here();
+	zebra_reports = false;
+	other_event(PORT_DOWN);
+	check("a VLAN that is not seen closed says that it is open",
+	      own_of(0).wire.said.p && !own_of(0).wire.bye);
+	waits_end();
+	check("and goes without a goodbye when the port was down for 3 s",
+	      is_gone(0) && is_gone(1));
+	zebra_reports = true;
+	settled();
+	check("a report behind that brings none", is_gone(0) && is_gone(1));
+
+	/* what takes the key of the route away, or opens the port, ends the goodbye at once */
+	open_here();
+	other_event(PORT_DOWN);
+	other_event(ROUTER_ID_NODE);
+	check("another RD ends the goodbye", is_gone(0) && is_gone(1));
+	open_here();
+	other_event(PORT_DOWN);
+	other_event(TOLD_NODE);
+	check("another address of this node ends it", is_gone(0) && is_gone(1));
+	open_here();
+	other_event(PORT_DOWN);
+	other_event(SECOND_LEAVES);
+	check("the end of an EVI whose port can be open ends its own alone",
+	      says_goodbye(0) && is_gone(1));
+	open_here();
+	other_event(SECOND_HAS_LEFT);
+	other_event(PORT_DOWN);
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	check("the end of the segment ends all, of a VLAN that left before too",
+	      is_gone(0) && is_gone(1));
+	port();
+	for (unsigned int i = 0; i < here.evis; i++)
+		attach(i);
+	here.second = true;
+	settled();
+	open_here();
+	other_event(SECOND_HAS_LEFT);
+	bgp_evpn_local_vni_del(base, vni_of(1));
+	settled();
+	check("the end of the VNI ends it", is_gone(1));
+	vni_comes(1);
+	settled();
+	start_over();
+}
+
 /* A node that said goodbye is not waited for, and one that can be back is. */
 static void left_case(void)
 {
@@ -1571,6 +1755,7 @@ int main(int argc, char **argv)
 	numbers_case("another number for the EVI, with a range of them", SINGLE_ACTIVE,
 		     PREFERENCE ",\"evi-range\":[{\"start\":4000,\"end\":4001}]", true);
 	hosts_case();
+	goodbye_cases();
 	left_case();
 	text_case();
 	start_over();

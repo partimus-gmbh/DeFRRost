@@ -21,6 +21,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_first_routes.h"
+#include "bgpd/bgp_evpn_farewell.h"
 #include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -1409,6 +1410,22 @@ static enum evpn_ho_port df_es_port(const struct bgp_evpn_es *es)
 		       : EVPN_HO_PORT_DOWN;
 }
 
+bool bgp_evpn_df_es_ended(const struct bgp_evpn_es *es)
+{
+	return !CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) ||
+	       CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) || !bgp_evpn_df_conf_find(&es->esi);
+}
+
+bool bgp_evpn_df_es_leaves(const struct bgp_evpn_es *es)
+{
+	const struct evpn_ho_es_facts facts = {
+		.port = df_es_port(es),
+		.disabled = bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_DISABLED,
+	};
+
+	return evpn_ho_es_leaves(&facts);
+}
+
 /* An EVI at the port that is not known to be closed, NULL: there is none. */
 static const struct bgp_evpn_es_evi *df_es_not_closed(const struct bgp_evpn_es *es)
 {
@@ -1464,8 +1481,7 @@ enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
 	bool away;
 
 	/* what is left of it is a port as any other, so nobody waits for its EVIs */
-	if (!CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) || CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) ||
-	    !bgp_evpn_df_conf_find(&es->esi)) {
+	if (bgp_evpn_df_es_ended(es)) {
 		es->out = (struct evpn_ho_es){};
 		es->out_step = (struct evpn_ho_es_out){};
 		es->df_says = false;
@@ -1591,7 +1607,7 @@ static void df_evi_hand_over(struct df_look *look, struct bgp_evpn_es_evi *es_ev
 		.self = found->elected,
 		.other = found->other,
 		.backup = found->backup,
-		.may = found->may && look->connected && !stale,
+		.may = found->may && look->connected && !stale && !bgp_evpn_farewell_is_out(es_evi),
 		.by_number = found->by_number,
 		.changes = found->changes,
 	};

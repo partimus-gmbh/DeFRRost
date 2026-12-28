@@ -25,6 +25,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
+#include "bgpd/bgp_evpn_farewell.h"
 #include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -867,12 +868,36 @@ static int64_t record_wake(const struct bgp_evpn_handover *record,
 	return wake;
 }
 
+/* The question that asks nothing and names the EVI. */
+static uint64_t question_or_none(const struct bgp_evpn_handover *record, uint64_t question)
+{
+	return evpn_ho_asks(question) ? question : evpn_ho_number(record->number, 0);
+}
+
+static struct evpn_ho_wire goodbye(const struct bgp_evpn_handover *record)
+{
+	return (struct evpn_ho_wire){
+		.said = { .l2 = EVPN_HO_L2_ONE },
+		.mark = true,
+		.question = question_or_none(record, record->state.last),
+		.bye = true,
+	};
+}
+
+uint64_t bgp_evpn_handover_goodbye(struct bgp_evpn_es_evi *es_evi)
+{
+	struct bgp_evpn_handover *record = es_evi->handover;
+
+	record->says = goodbye(record);
+	return record->state.last;
+}
+
 /* The route by what the step left. */
 static void record_says(struct bgp_evpn_handover *record,
 			const struct bgp_evpn_handover_look *look, const struct evpn_ho_out *out)
 {
 	const bool waited = record->first_waits;
-	const struct evpn_ho_wire says = {
+	struct evpn_ho_wire says = {
 		.said = {
 			.l2 = EVPN_HO_L2_ONE,
 			.p = out->p,
@@ -881,10 +906,12 @@ static void record_says(struct bgp_evpn_handover *record,
 			     !out->p,
 		},
 		.mark = true,
-		.question = evpn_ho_asks(out->question) ? out->question
-							: evpn_ho_number(record->number, 0),
+		.question = question_or_none(record, out->question),
 		.answer = out->answer,
 	};
+
+	if (bgp_evpn_farewell_is_out(record->es_evi))
+		says = goodbye(record);
 
 	record->first_waits = waited &&
 			      evpn_ho_first_waits(&record->state, record->since, look->now);
@@ -952,6 +979,9 @@ void bgp_evpn_handover_step(struct bgp_evpn_es_evi *es_evi,
 	record->asks_long = evpn_ho_asks_long(&record->state, look->now);
 	record->segment->asks_long += record->asks_long;
 	record_says(record, look, &out);
+	/* it is given up and closed by now, or is not given up any more */
+	if (bgp_evpn_farewell_due(es_evi, evpn_ho_is_closed(&record->state)))
+		record_say(record);
 	record->wake = record_wake(record, look, &out);
 
 	if (out.gives_way)
@@ -1143,6 +1173,7 @@ static struct handover_segment *segment_get(struct bgp_evpn_es *es)
 static void record_begin(struct bgp_evpn_es_evi *es_evi)
 {
 	struct bgp_evpn_handover *record = XCALLOC(MTYPE_EVPN_HANDOVER, sizeof(*record));
+	uint64_t last;
 
 	record->es_evi = es_evi;
 	record->segment = segment_get(es_evi->es);
@@ -1151,6 +1182,10 @@ static void record_begin(struct bgp_evpn_es_evi *es_evi)
 	evpn_ho_start(&record->state, record->since);
 	record->first_waits = true;
 	record->number = bgp_evpn_df_evi_number(es_evi);
+	/* it is back while its goodbye is out: the counts go on */
+	last = bgp_evpn_farewell_last(es_evi);
+	if (evpn_ho_asks(last))
+		record->state.last = evpn_ho_number(record->number, last);
 	/* a question that asks nothing: the mark, with the name of the EVI */
 	record->says = (struct evpn_ho_wire){
 		.said = { .l2 = EVPN_HO_L2_ONE, .p = true },
@@ -1373,7 +1408,8 @@ void bgp_evpn_handover_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
 		vty_out(vty, " Handover: this node says primary %s, backup %s",
 			record->says.said.p ? "yes" : "no", record->says.said.b ? "yes" : "no");
 		numbers_show(vty, record->says.mark, record->says.question, record->says.answer);
-		vty_out(vty, "%s\n   %s for %" PRId64 " s%s\n",
+		vty_out(vty, "%s%s\n   %s for %" PRId64 " s%s\n",
+			record->says.bye ? ", goodbye" : "",
 			record->first_waits ? ", not sent before it is seen closed" : "",
 			where_text(record->state.where), (now_ms() - record->state.said_at) / 1000,
 			record->state.due ? ", zebra has not seen it closed" : "");
@@ -1410,6 +1446,7 @@ void bgp_evpn_handover_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
 	json_object_boolean_add(json_says, "primary", record->says.said.p);
 	json_object_boolean_add(json_says, "backup", record->says.said.b);
 	numbers_json(json_says, record->says.mark, record->says.question, record->says.answer);
+	json_object_boolean_add(json_says, "goodbye", record->says.bye);
 	json_object_object_add(json_handover, "says", json_says);
 	json_members = json_object_new_array();
 	frr_each (members_const, &record->members, member)
@@ -1429,7 +1466,14 @@ void bgp_evpn_handover_es_show(struct vty *vty, struct bgp_evpn_es *es, json_obj
 	struct sharing sharing;
 	json_object *json_waits;
 	char waits[32];
+	unsigned int goodbyes = bgp_evpn_farewells_count(es);
 
+	/* a disabled segment has them still and no handover any more */
+	if (json)
+		json_object_int_add(json, "goodbyes", goodbyes);
+	else if (goodbyes)
+		vty_out(vty, " Goodbye: the routes of %u VNIs say it, and go within a second\n",
+			goodbyes);
 	ask_now();
 	segment = segment_of(es);
 	if (!segment)

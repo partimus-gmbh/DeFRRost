@@ -617,10 +617,15 @@ extern int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr orig
 extern int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi);
 extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
 				     const struct zapi_evpn_es_evi *told);
+/* The EVI ends at the segment, and its port can be open. */
 extern int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni);
+/* It has left the port, and zebra saw that none of its frames passes there any more. */
+extern int bgp_evpn_local_es_evi_left(struct bgp *bgp, esi_t *esi, vni_t vni);
 struct zapi_evpn_es_closed;
 extern void bgp_evpn_local_es_evi_closed(struct bgp *bgp, const esi_t *esi,
 					 const struct zapi_evpn_es_closed *closed);
+/* The A-D per EVI route of a local EVI is there, and it is the VNI's: no goodbye. */
+extern bool bgp_evpn_es_evi_is_out(const struct bgp_evpn_es_evi *es_evi);
 /* The A-D per EVI route of a local EVI is out as it is now, if it is out at all. */
 extern void bgp_evpn_es_evi_say(struct bgp_evpn_es_evi *es_evi);
 extern enum zclient_send_status bgp_evpn_remote_es_evi_add(struct bgp *bgp, struct evpn_bd *vpn,

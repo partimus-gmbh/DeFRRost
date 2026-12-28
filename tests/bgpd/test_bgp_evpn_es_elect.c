@@ -45,6 +45,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_farewell.h"
 #include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -1444,6 +1445,10 @@ static bool time_passes(int i)
 	func = es->t_df_wait->func;
 	event_cancel(&es->t_df_wait);
 	func(&over);
+	/* a second is over with that too: the timer of the farewells goes by another clock */
+	es = bgp_evpn_es_find(&segment);
+	if (es)
+		bgp_evpn_farewells_follow(es);
 	settled();
 	return true;
 }
