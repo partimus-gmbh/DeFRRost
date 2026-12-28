@@ -171,6 +171,14 @@ static int link_read(struct dev_link *dev, const char *name)
 	return err == ENODEV ? 0 : err;
 }
 
+static bool link_gone(ifindex_t ifindex)
+{
+	struct dev_msg msg = link_msg(ifindex);
+	struct dev_link dev;
+
+	return dev_talk(&msg, RTM_GETLINK, 0, link_answer, &dev) == ENODEV;
+}
+
 static struct zevpn_pair_event dev_look(void)
 {
 	struct zevpn_pair_event ev = { .type = ZEVPN_PAIR_EV_SEEN };
@@ -331,9 +339,12 @@ static int filters_empty(void)
 	if (!put_text(&qdisc, TCA_KIND, "clsact"))
 		return EMSGSIZE;
 	err = dev_talk(&qdisc, RTM_NEWQDISC, NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL, NULL, NULL);
-	/* it is there: without a number for the filter all of them go */
-	if (err == EEXIST)
+	/* it is there: without a number for the filter all of them go, or there is none */
+	if (err == EEXIST) {
 		err = dev_talk(&old, RTM_DELTFILTER, NLM_F_ACK, NULL, NULL);
+		if (err == ENOENT)
+			err = 0;
+	}
 	if (err)
 		return err;
 
@@ -513,16 +524,19 @@ const struct ethaddr *zevpn_teach_dev_mac(void)
 
 /* ---- what goes through it ---- */
 
-bool zevpn_teach_dev_port(ifindex_t port)
+enum zevpn_teach_port zevpn_teach_dev_port(ifindex_t port)
 {
 	const int err = filter_put(port);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && err)
 		zlog_debug("%s: no filter for device %d: %s", DEV_INTO, port, safe_strerror(err));
-	/* the port itself is gone: that is no fault of the pair */
-	if (err && err != ENODEV)
-		dev_lost(err);
-	return !err;
+	if (!err)
+		return ZEVPN_TEACH_PORT_READY;
+	/* the kernel says the same of a port that is gone and of a far end that is */
+	if (err == ENODEV && link_gone(port))
+		return ZEVPN_TEACH_PORT_GONE;
+	dev_lost(err);
+	return ZEVPN_TEACH_PORT_PAIR;
 }
 
 void zevpn_teach_dev_port_gone(ifindex_t port)

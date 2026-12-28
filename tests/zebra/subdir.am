@@ -1243,6 +1243,18 @@ tests_zebra_test_evpn_teach_pair_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_teach_pair.py \
 	# end
+# the same pair and the kernel, in a network namespace of the program
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_teach_kernel
+endif
+tests_zebra_test_evpn_teach_kernel_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_teach_kernel_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_teach_kernel_LDADD = \
+	$(filter-out zebra/zebra_evpn_teach_dev.$(OBJEXT),$(tests_zebra_test_zebra_tc_ident_LDADD))
+tests_zebra_test_evpn_teach_kernel_SOURCES = tests/zebra/test_evpn_teach_kernel.c
+EXTRA_DIST += \
+	tests/zebra/test_evpn_teach_kernel.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device

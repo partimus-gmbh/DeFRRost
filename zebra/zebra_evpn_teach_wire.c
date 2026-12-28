@@ -389,17 +389,29 @@ static void frames_send(const struct teach_vlan *vlan, const struct zevpn_teach_
 	zevpn_teach_sent(job, &tw.pace, sent < count ? at[sent] : job->count, sent, now);
 }
 
-/* The port has a filter at the pair as it is now. False: the pair was looked at again */
+/*
+ * The port has a filter at the pair as it is now. False: the job waits for the pair. Or it
+ * has ended with the port, and a pass that sees the VLAN open begins it anew.
+ */
 static bool port_filter(struct teach_port *port)
 {
 	const uint32_t pair = zevpn_teach_dev_ready();
 
 	if (port->filter == pair)
 		return true;
-	if (!zevpn_teach_dev_port(port->ifindex) && zevpn_teach_dev_ready() != pair)
-		return false;
-	port->filter = pair;
-	return true;
+	switch (zevpn_teach_dev_port(port->ifindex)) {
+	case ZEVPN_TEACH_PORT_READY:
+		port->filter = pair;
+		return true;
+	case ZEVPN_TEACH_PORT_PAIR:
+		break;
+	case ZEVPN_TEACH_PORT_GONE:
+		for (unsigned int i = 0; i < darr_len(tw.running); i++)
+			if (vlan_of(tw.running[i])->port == port->ifindex)
+				zevpn_teach_closed(tw.running[i]);
+		break;
+	}
+	return false;
 }
 
 /* A job that zevpn_teach_next() gave a moment ago: port, segment and instance are there */

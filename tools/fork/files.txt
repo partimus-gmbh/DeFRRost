@@ -725,6 +725,7 @@ tests/zebra/test_evpn_own_ask.c
 tests/zebra/test_evpn_place.c
 tests/zebra/test_evpn_svi_wait.c
 tests/zebra/test_evpn_teach.c
+tests/zebra/test_evpn_teach_kernel.c
 tests/zebra/test_evpn_teach_pair.c
 tests/zebra/test_evpn_vlan.c
 tests/zebra/test_fec_label.c

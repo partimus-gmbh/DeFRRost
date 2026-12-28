@@ -49,8 +49,15 @@ extern const char *zevpn_teach_dev_reason(char *buf, size_t size);
 /* The MAC of the end that is sent into. It never moves */
 extern const struct ethaddr *zevpn_teach_dev_mac(void);
 
-/* What is sent for the port leaves by it. False: the pair was looked at again, see ready() */
-extern bool zevpn_teach_dev_port(ifindex_t port);
+enum zevpn_teach_port {
+	/* what is sent for the port leaves by it */
+	ZEVPN_TEACH_PORT_READY,
+	/* it has no filter: the pair was looked at again, see ready() */
+	ZEVPN_TEACH_PORT_PAIR,
+	/* the kernel has no such device */
+	ZEVPN_TEACH_PORT_GONE,
+};
+extern enum zevpn_teach_port zevpn_teach_dev_port(ifindex_t port);
 extern void zevpn_teach_dev_port_gone(ifindex_t port);
 
 /*
