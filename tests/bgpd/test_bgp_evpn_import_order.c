@@ -127,7 +127,7 @@ static void ask(struct domain *domain)
 
 static void leave(struct domain *domain)
 {
-	evpn_import_leave(&now.import[instance_of(domain)], &domain->member);
+	evpn_import_leave(&domain->member);
 }
 
 /* A step of one route, as the event of bgpd that has no time left. */

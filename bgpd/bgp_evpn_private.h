@@ -534,7 +534,7 @@ struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
 
-	/* the bridge domains that need the routes that came before them */
+	/* the bridge domains and tenants that need the routes that came before them */
 	struct evpn_import import;
 	/* the next step of the walk that brings them, and where it goes on */
 	struct event *t_import;
@@ -574,8 +574,10 @@ struct bgp_evpn_info {
 	 * and bgp_evpn_consumer_end() write it (bgp_evpn_consumer.h).
 	 */
 	bool consumer;
-	/* a tenant: the walk that is on its way is for it (evpn_vrfs_import()), else false */
+	/* a tenant: the walk of a commit's end is for it (bgp_evpn_vrfs_import()), else false */
 	bool import_marked;
+	/* a tenant: whether it still needs the routes that came before it */
+	struct evpn_import_member tenant_import;
 
 	/* PIP feature knob */
 	bool advertise_pip;
@@ -1155,9 +1157,10 @@ extern void bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int 
 void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 					      struct ecommunity *new_soo);
 /*
- * The routes that came before a bridge domain went live come to it later, by a
- * walk over the EVPN table: whether it still waits for them, how many of the
- * instance do, and how many walks there were.
+ * The routes that came before a bridge domain went live or a tenant got its L3VNI
+ * come to them later, by a walk over the EVPN table: whether the bridge domain still
+ * waits for them, how many bridge domains and tenants wait for those of the instance,
+ * and how many walks there were.
  */
 extern bool bgp_evpn_import_waits(const struct evpn_bd *vpn);
 extern size_t bgp_evpn_import_open(const struct bgp *bgp);
