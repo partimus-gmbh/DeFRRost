@@ -236,19 +236,28 @@ void zevpn_hosts_changed(struct zebra_evpn_es_evi *es_evi)
 
 /* ---- the VLANs that left ---- */
 
+/* The port is the one of another EVI now, for the VLAN or as a whole. */
+static bool left_is_replaced(const struct hosts_left *left, struct interface *br_if)
+{
+	const struct zebra_if *br_zif = br_if->info;
+	const struct zebra_evpn_access_bd *acc_bd;
+
+	if (!left->vid || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
+		return listcount(left->es->es_evi_list) != 0;
+	acc_bd = zebra_evpn_acc_vl_find(left->vid, br_if);
+	return acc_bd && acc_bd->zevpn && acc_bd->zevpn != left->zevpn &&
+	       zebra_evpn_es_evi_find(left->es, acc_bd->zevpn);
+}
+
 static bool left_is_over(const struct hosts_left *left)
 {
 	struct interface *ifp = left->es->zif ? left->es->zif->ifp : NULL;
-	const struct interface *br_if = ifp ? left->es->zif->brslave_info.br_if : NULL;
-	const struct zebra_evpn_access_bd *acc_bd = NULL;
+	struct interface *br_if = ifp ? left->es->zif->brslave_info.br_if : NULL;
 	struct zevpn_left_now now = { .shut_seen = left->shut_seen };
 
-	if (br_if && left->vid)
-		acc_bd = zebra_evpn_acc_vl_find(left->vid, (struct interface *)br_if);
 	/* a port without filters shows nothing closed */
 	now.elsewhere = !br_if || left->es->entry == EVPN_ES_ENTRY_ALL_ACTIVE ||
-			(acc_bd && acc_bd->zevpn && acc_bd->zevpn != left->zevpn &&
-			 zebra_evpn_es_evi_find(left->es, acc_bd->zevpn));
+			left_is_replaced(left, br_if);
 	now.rows = !now.elsewhere && zfdb_br_owed(ifp, left->vid);
 	return zevpn_left_is_over(&now);
 }
@@ -484,8 +493,9 @@ void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan)
 	}
 	if (es_evi && es_evi->hosts.state == ZEVPN_HOSTS_WALK)
 		hosts_queue(es_evi);
-	if (es_evi || !hosts.made)
+	if (!hosts.made)
 		return;
+	/* also where the EVI that is there now is another one */
 	frr_each_safe (hosts_lefts, &hosts.lefts, left)
 		if (left->es == es && left->vid == vlan && left_is_over(left))
 			left_tell(left);
