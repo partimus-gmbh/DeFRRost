@@ -4080,52 +4080,6 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 }
 
 /*
- * Handle remote vtep delete by kernel; re-add the vtep if we have it
- */
-int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr *vtep_ip)
-{
-	struct zebra_if *zif;
-	struct zebra_vrf *zvrf = NULL;
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_vtep *zvtep = NULL;
-	struct zebra_vxlan_vni *vnip;
-
-	zif = ifp->info;
-	assert(zif);
-
-	/* If EVPN is not enabled, nothing to do. */
-	if (!zebra_evpn_on())
-		return 0;
-
-	/* Locate VRF corresponding to interface. */
-	zvrf = ifp->vrf->info;
-	if (!zvrf)
-		return -1;
-
-	vnip = zebra_vxlan_if_vni_find(zif, vni);
-	if (!vnip)
-		return 0;
-
-	/* Locate hash entry; it is expected to exist. */
-	zevpn = zebra_evpn_lookup(vni);
-	/* a device the EVPN is not bound to is not the EVPN's */
-	if (!zevpn || zevpn->binding->vxlan_if != ifp)
-		return 0;
-
-	/* If the remote vtep entry doesn't exists nothing to do */
-	zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip);
-	if (!zvtep || !zvtep->said)
-		return 0;
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Del MAC for remote VTEP %pIA intf %s(%u) VNI %u - readd", vtep_ip,
-			   ifp->name, ifp->ifindex, vni);
-
-	zflood_kick(zevpn, vtep_ip);
-	return 0;
-}
-
-/*
  * An IRB device has the MAC (zebra_evpn_adv): an entry of a port, a host
  * sending with the MAC or one zebra wrote for a peer before, does not make
  * it a host's, nor does the entry going.
@@ -5679,39 +5633,11 @@ static struct {
 	struct event *turn;
 } zevpn_sweep = { .up_to = RIB_CUT_NONE };
 
-/*
- * zebra takes rows in for as long as it runs after a graceful start: a device,
- * a bridge domain or bgpd can come after the grace, whose sweep is over then.
- * What came later is swept a second after its first row. That needs no word
- * from the reads: no row waits for another one, and what a read brings behind
- * the sweep starts the second again. What a sweep left over then waits with it:
- * its next turn would not know such a row from an old one.
- */
-#define ZEVPN_LATE_SWEEP_SEC 1
-static struct event *zevpn_late_sweep_timer;
-
-/* The second is over, or a sweep goes on */
-static void zebra_evpn_late_sweep(struct event *event)
+/* A sweep goes on */
+static void zebra_evpn_sweep_turn(struct event *event)
 {
 	if (!zebra_router_in_shutdown())
 		zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
-}
-
-/*
- * An entry read from the kernel at a graceful start is nobody's until its
- * owner says it: older than any sweep. The kernel's row can go unnoticed
- * before that, so the first word on it writes the row, changed or not.
- */
-static void zebra_evpn_row_restored(void)
-{
-	if (zebra_router_in_shutdown())
-		return;
-	/* the sweep of the grace is still to come and takes it, unless one is under way */
-	if (!zrouter.rib_sweep_time && !event_is_scheduled(zevpn_sweep.turn))
-		return;
-	event_cancel(&zevpn_sweep.turn);
-	event_add_timer(zrouter.master, zebra_evpn_late_sweep, NULL, ZEVPN_LATE_SWEEP_SEC,
-			&zevpn_late_sweep_timer);
 }
 
 /*
@@ -5749,7 +5675,7 @@ void zebra_evpn_stale_entries_cleanup(int64_t stale_up_to)
 	zebra_evpn_remote_es_cleanup(stale_up_to, &left);
 
 	if (zebra_evpn_sweep_turn_over(&left)) {
-		event_add_event(zrouter.master, zebra_evpn_late_sweep, NULL, 0, &zevpn_sweep.turn);
+		event_add_event(zrouter.master, zebra_evpn_sweep_turn, NULL, 0, &zevpn_sweep.turn);
 		return;
 	}
 	event_cancel(&zevpn_sweep.turn);
@@ -5888,79 +5814,4 @@ void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx)
 			   dplane_ctx_tunnel_notify_get_family(ctx),
 			   dplane_ctx_tunnel_notify_get_vni_start(ctx),
 			   dplane_ctx_tunnel_notify_get_vni_end(ctx), dplane_ctx_get_startup(ctx));
-}
-
-/*********************** EVPN graceful restart *******************/
-/*
- * A flood entry zebra wrote on the VXLAN device ifp for vni, found by a
- * graceful restart while several devices carry vni: the VNI is down as
- * ambiguous, no object takes the entry, and the stale sweep, which walks the
- * objects, would never see it. It leaves the kernel now. Only for a VNI the
- * model admits: zebra writes no entry of any other, such an entry is
- * configured outside EVPN.
- */
-static void stale_flood_ambiguous(const struct interface *ifp, vni_t vni,
-				  const struct ipaddr *vtep_ip)
-{
-	struct zebra_vni_carriers c;
-
-	if (!zebra_evpn_vni_admitted(vni) && !zebra_evpn_l3vni_admitted(vni))
-		return;
-	zebra_vxlan_vni_carriers(vni, NULL, &c);
-	if (c.count < 2)
-		return;
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("EVPN-GR: VNI %u is ambiguous, remove the flood entry to VTEP %pIA from %s",
-			   vni, vtep_ip, ifp->name);
-	zflood_kick_on(ifp, vni, vtep_ip);
-}
-
-void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip, vni_t vni)
-{
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_vtep *zvtep = NULL;
-
-	zevpn = zebra_evpn_lookup(vni);
-	if (!zevpn || !zevpn->binding->vxlan_if || zevpn->binding->vxlan_if != ifp) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN-GR: Add HREP %pIA, VNI %u,could not find EVPN inst/intf (%p)",
-				   &vtep_ip, vni, zevpn);
-		stale_flood_ambiguous(ifp, vni, &vtep_ip);
-		return;
-	}
-
-	zvtep = zebra_evpn_vtep_find(zevpn, &vtep_ip);
-	if (zvtep) {
-		/* a row the settings or bgpd's choice do not want */
-		if (!zebra_evpn_flooding_head_end(zevpn) ||
-		    (zvtep->said && zvtep->flood_control != VXLAN_FLOOD_HEAD_END_REPL)) {
-			zflood_kick(zevpn, &vtep_ip);
-			return;
-		}
-		if (zvtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL)
-			return;
-		/* only a MAC route has named the VTEP: the row still waits for its owner's word */
-		zvtep->flood_control = VXLAN_FLOOD_HEAD_END_REPL;
-	} else {
-		/* Remote VTEP will be installed in kernel only if
-		 * flood_control type is VXLAN_FLOOD_HEAD_END_REPL. So
-		 * if we found the remote neigh with 0 MAC, then it's
-		 * safe to set the flood_control type to
-		 * VXLAN_FLOOD_HEAD_END_REPL
-		 */
-		zvtep = zebra_evpn_vtep_add(zevpn, &vtep_ip, VXLAN_FLOOD_HEAD_END_REPL,
-					    RIB_SESSION_KERNEL);
-		if (!zvtep) {
-			zlog_debug("EVPN-GR: Failed to add HREP entry for %pIA, vni %u)", &vtep_ip,
-				   vni);
-			return;
-		}
-		zvtep->said = false;
-
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN-GR: Added stale HREP entry for %pIA, vni %u", &vtep_ip,
-				   vni);
-	}
-	zvtep->session = RIB_SESSION_KERNEL;
-	zebra_evpn_row_restored();
 }

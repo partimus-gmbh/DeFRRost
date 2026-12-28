@@ -498,9 +498,16 @@ This has limits:
   ``bridge fdb del``.
 - A FIB behind the FPM is not told that an entry from before zebra's start goes.
 
-Do not write flood entries (MAC ``00:00:00:00:00:00``) on the device by hand or
-with another program: after a graceful start (``zebra -K``) zebra cannot tell
-them from its own and removes those bgpd does not announce.
+Do not write flood entries (MAC ``00:00:00:00:00:00``) for a VNI that zebra serves
+by hand or with another program: zebra removes those that no type-3 route asks
+for. During its start (120 seconds, or the time given with ``zebra -K``) it waits
+for bgpd with that. zebra's own have the flags ``sticky`` and ``router``, both
+together. By them it knows the entries of a zebra before it, and removes them at
+the end of its start also where the VNI has left the configuration or its device,
+and with EVPN off. The kernel has one set of flags for all flood entries of a VNI
+on a device, so an entry added by hand takes them from the others or gets them.
+Flood entries without these flags on a VNI that zebra does not serve stay. An FRR that does not write the
+flags can have left some there: remove them with ``bridge fdb del``.
 
 The next hops and nexthop groups that such entries name have numbers of zebra's
 own: 268435457 to 268451839 for a next hop and 536870913 to 536887295 for a group,
@@ -4839,6 +4846,13 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    L2VNI: the SVI is up in a VRF that is neither that of its vpls nor the default
    one, or for longer than 10 seconds in the default one while the VRF of its
    vpls is there. bgpd has an L2VNI exactly while it is ``Up``.
+
+   ``floodRow`` of a VTEP in ``remoteVteps`` says what became of the flood entry that
+   sends the VNI's broadcast to it: ``stands``, ``waiting``, ``refused`` with ``errno``
+   and ``error``, or ``none`` if zebra wants none, because the VTEP's type-3 route or
+   the VNI's ``flooding`` asks for none or a MAC route alone names the VTEP. A refused
+   one is tried again as in ``show evpn arp-cache``, for example until a device with a
+   limit of entries has room.
 
    ``ownedMacs`` of an L2VNI has the MACs that are this node's in its bridge
    domain, each with the ``interface`` that has it: the bridge, its ports, the

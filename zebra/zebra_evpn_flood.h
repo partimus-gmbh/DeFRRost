@@ -62,7 +62,7 @@ struct zflood_heard {
 	/* permanent, to one address, as zebra writes it */
 	bool like_ours;
 	bool marked;
-	/* the instance of the VNI has the device */
+	/* the instance of the VNI has the device, and zebra may use it */
 	bool serves;
 	/* it had the device in this run, and the look is not over (struct zfdb_left) */
 	bool left;

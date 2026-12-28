@@ -53,8 +53,7 @@ struct zebra_vtep {
 
 	/*
 	 * The session that told the type-3 route last (rib_session_is_stale()),
-	 * RIB_SESSION_KERNEL for flood_control read from the kernel at a graceful
-	 * start that nobody has said yet, and the one that told a MAC route last.
+	 * and the one that told a MAC route last.
 	 */
 	uint32_t session;
 	uint32_t named_session;

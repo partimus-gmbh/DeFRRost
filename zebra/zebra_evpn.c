@@ -740,7 +740,7 @@ int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
 static bool vtep_words_end(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep, int64_t cut)
 {
 	const struct ipaddr vtep_ip = zvtep->vtep_ip;
-	const bool said = zvtep->said || zvtep->flood_control != VXLAN_FLOOD_DISABLED;
+	const bool said = zvtep->said;
 	const bool said_on = said && !rib_session_is_stale(zvtep->session, cut);
 	const bool named_on = zvtep->named && !rib_session_is_stale(zvtep->named_session, cut);
 

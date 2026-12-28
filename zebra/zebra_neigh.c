@@ -34,6 +34,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_services.h"
 
@@ -52,6 +53,8 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_ENT, "Zebra neigh entry");
 #define ZEBRA_NUD_NONE	      0x00
 /* the kernel's ndm_flags of a row of a device's own table (NTF_SELF) */
 #define ZEBRA_NTF_SELF 0x02
+/* NTF_STICKY and NTF_ROUTER: zebra's mark on a flood entry, see zebra_evpn_flood.h */
+#define ZEBRA_NTF_FLOOD_MARK (0x40 | 0x80)
 
 #define ZEBRA_NTF_EXT_LEARNED 0x10
 
@@ -622,8 +625,8 @@ static void zebra_neigh_bridge_row(const struct zebra_dplane_ctx *ctx, struct in
 /*
  * A row of a VXLAN device's own table that is about no station: the group of a
  * VNI, or a flood row to one address. The group is the device's, in a bridge or
- * not. A flood row is an L2 instance's, which ends when its device leaves the
- * bridge: outside of one nobody asks for it.
+ * not, and EVPN asks for it. Whose a flood row is its mark says, with EVPN or
+ * without, see zebra_evpn_flood.h.
  */
 static void zebra_neigh_flood_row(const struct zebra_dplane_ctx *ctx, struct interface *vxlan_if)
 {
@@ -632,8 +635,12 @@ static void zebra_neigh_flood_row(const struct zebra_dplane_ctx *ctx, struct int
 	const struct zebra_if *zif = vxlan_if->info;
 	const struct zebra_vxlan_vni *vnip;
 	vni_t vni = dplane_ctx_mac_get_vni(ctx);
-	const struct zebra_evpn *zevpn;
-	struct ipaddr vtep;
+	const uint8_t flags = dplane_ctx_mac_get_ndm_flags(ctx);
+	const struct zflood_row row = {
+		.permanent = dplane_ctx_mac_get_ndm_state(ctx) & ZEBRA_NUD_PERMANENT,
+		.marked = (flags & ZEBRA_NTF_FLOOD_MARK) == ZEBRA_NTF_FLOOD_MARK,
+		.read = dplane_ctx_mac_get_of_read(ctx),
+	};
 
 	if (!dplane_ctx_mac_get_dst_present(ctx) || !is_zero_mac(dplane_ctx_mac_get_addr(ctx)))
 		return;
@@ -646,6 +653,8 @@ static void zebra_neigh_flood_row(const struct zebra_dplane_ctx *ctx, struct int
 		return;
 
 	if (ipaddr_is_mcast(to)) {
+		if (!is_evpn_enabled())
+			return;
 		if (!IS_IPADDR_V4(to)) {
 			if (IS_ZEBRA_DEBUG_KERNEL)
 				zlog_debug("%s ifp %s vni %u IPv6 address %pIA is not supported",
@@ -656,24 +665,7 @@ static void zebra_neigh_flood_row(const struct zebra_dplane_ctx *ctx, struct int
 		return;
 	}
 
-	if (!zif->brslave_info.br_if)
-		return;
-	vtep = *to;
-	if (!there) {
-		/* the row of an address that is still wanted comes back */
-		zebra_vxlan_check_readd_vtep(vxlan_if, vni, &vtep);
-	} else if (zrouter.graceful_restart &&
-		   (dplane_ctx_mac_get_ndm_state(ctx) & ZEBRA_NUD_PERMANENT)) {
-		/*
-		 * One of the zebra before this one, that has started gracefully. No zebra
-		 * writes one on a device that it may not use: there a read alone finds it,
-		 * and what the kernel tells of is somebody else's.
-		 */
-		zevpn = zebra_evpn_lookup(vni);
-		if (dplane_ctx_mac_get_of_read(ctx) || !zevpn ||
-		    !zevpn_place_refuses(zevpn->held.word))
-			zebra_vxlan_stale_hrep_add(vxlan_if, vtep, vni);
-	}
+	zflood_row_heard(vxlan_if, vni, to, there ? &row : NULL);
 }
 
 static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
@@ -682,7 +674,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 							  dplane_ctx_get_ifindex(ctx));
 	const struct ethaddr *mac = dplane_ctx_mac_get_addr(ctx);
 	bool there = dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_INSTALL;
-	bool station;
+	bool station, flood;
 
 	if (ifp && !ifp->info)
 		return;
@@ -705,8 +697,9 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	}
 
 	station = ifp && IS_ZEBRA_IF_VXLAN(ifp) && !is_zero_mac(mac) && !is_mcast_mac(mac);
+	flood = ifp && IS_ZEBRA_IF_VXLAN(ifp) && !station;
 	/* the rest is EVPN's, or was until a moment ago */
-	if (!is_evpn_enabled() && !(station && zfdb_look_left()))
+	if (!is_evpn_enabled() && !flood && !(station && zfdb_look_left()))
 		return;
 
 	/*
@@ -715,7 +708,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	 */
 	if (!ifp || !IS_ZEBRA_IF_VXLAN(ifp))
 		zebra_neigh_bridge_row(ctx, ifp);
-	else if (!station)
+	else if (flood)
 		zebra_neigh_flood_row(ctx, ifp);
 	else
 		zfdb_row_heard(ifp, dplane_ctx_mac_get_vni(ctx), dplane_ctx_mac_get_vlan(ctx), mac,

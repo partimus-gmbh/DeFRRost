@@ -41,6 +41,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_place.h"
@@ -2182,81 +2183,78 @@ static void away_before_the_link(void)
 
 #define OLD_VTEP "192.0.2.7"
 
-/* what zebra writes of them: + and - */
+enum { GONE = 0, THERE = 1, PERMANENT = 2, MARKED = 4, READ = 8 };
+
+#define ZEBRAS (THERE | PERMANENT | MARKED)
+
 /* A flood entry of vx to OLD_VTEP, of a read or as the kernel tells it */
-static void flood_entry(bool there, bool read, bool permanent)
+static void flood_entry(unsigned int how)
 {
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 	const struct ethaddr zero = {};
 	struct ipaddr vtep;
 
 	assert(str2ipaddr(OLD_VTEP, &vtep) == 0);
-	dplane_ctx_set_op(ctx, there ? DPLANE_OP_NEIGH_INSTALL : DPLANE_OP_NEIGH_DELETE);
+	dplane_ctx_set_op(ctx, how & THERE ? DPLANE_OP_NEIGH_INSTALL : DPLANE_OP_NEIGH_DELETE);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 	dplane_ctx_set_ifindex(ctx, VX);
+	dplane_ctx_mac_set_vni(ctx, L2VNI);
 	dplane_ctx_mac_set_addr(ctx, &zero);
-	dplane_ctx_mac_set_ndm_state(ctx, permanent ? NUD_PERMANENT : 0);
-	dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF);
+	dplane_ctx_mac_set_ndm_state(ctx, how & PERMANENT ? NUD_PERMANENT : 0);
+	dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF | (how & MARKED ? NTF_STICKY | NTF_ROUTER : 0));
 	dplane_ctx_mac_set_dst_present(ctx, true);
 	dplane_ctx_mac_set_vtep_ip(ctx, &vtep);
-	dplane_ctx_mac_set_of_read(ctx, read);
+	dplane_ctx_mac_set_of_read(ctx, how & READ);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
 
-static const char *flood_known(void)
+/* bgpd names no VTEP here: what zebra does with the entry follows from the entry alone */
+static void check_flood(const char *form, const char *text, unsigned int how, const char *want)
 {
-	struct zebra_evpn *zevpn = zebra_evpn_lookup(L2VNI);
+	const struct zebra_evpn *zevpn = zebra_evpn_lookup(L2VNI);
 	struct ipaddr vtep;
-
-	assert(str2ipaddr(OLD_VTEP, &vtep) == 0);
-	return !zevpn ? "no instance" : zebra_evpn_vtep_find(zevpn, &vtep) ? "taken" : "not taken";
-}
-
-/* The entry comes, and the stale sweep runs */
-static void check_flood(const char *form, const char *text, const char *known, const char *swept)
-{
 	char name[160];
 
+	settle();
+	floods[0] = '\0';
+	flood_entry(how);
+	settle();
 	snprintfrr(name, sizeof(name), "flood, %s: %s", form, text);
-	check(name, flood_known(), known);
-	settle();
-	floods[0] = '\0';
-	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
-	settle();
-	snprintfrr(name, sizeof(name), "flood, %s: %s: what the sweep does", form, text);
-	check(name, floods, swept);
+	check(name, floods, want);
+	assert(str2ipaddr(OLD_VTEP, &vtep) == 0);
+	snprintfrr(name, sizeof(name), "flood, %s: %s: no word is made of it", form, text);
+	check(name, zevpn && zebra_evpn_vtep_find(zevpn, &vtep) ? "a VTEP" : "none", "none");
 }
 
-/*
- * zebra started gracefully, with a device that it may use or not. refused: how the
- * device is refused, NULL: it is not
- */
-static void flood_of(const char *form, void (*refuse)(void))
+static void flood_start_over(void)
 {
-	char name[160];
+	zflood_configured();
+	zflood_start_time_over();
+	settle();
+}
 
+/* unmarked: what becomes of an entry without zebra's mark */
+static void flood_of(const char *form, const char *unmarked)
+{
+	check_flood(form, "one with the mark, in zebra's start", ZEBRAS | READ, "");
+	check_flood(form, "one without it, in zebra's start", THERE | PERMANENT | READ, "");
+	flood_start_over();
+	check_flood(form, "one of a read, with the mark", ZEBRAS | READ, "-" OLD_VTEP);
+	check_flood(form, "one that the kernel tells of, with the mark", ZEBRAS, "-" OLD_VTEP);
+	check_flood(form, "one of a read, without the mark", THERE | PERMANENT | READ, unmarked);
+	check_flood(form, "one that the kernel tells of, without the mark", THERE | PERMANENT,
+		    unmarked);
+	check_flood(form, "one that is not permanent", THERE | MARKED | READ, "");
+	check_flood(form, "one goes", GONE, "");
+}
+
+/* zebra had the device in this run, and may use it no more. refuse: how it is refused */
+static void flood_refused(const char *form, void (*refuse)(void))
+{
 	l2_is_up(false);
-	if (refuse)
-		refuse();
-	settle();
-	flood_entry(true, true, true);
-	check_flood(form, "one of a read, without a graceful start", "not taken", "");
-	zrouter.graceful_restart = true;
-	flood_entry(true, true, false);
-	check_flood(form, "one of a read that is not permanent", "not taken", "");
-	flood_entry(true, true, true);
-	floods[0] = '\0';
-	flood_entry(false, false, true);
-	settle();
-	snprintfrr(name, sizeof(name), "flood, %s: one of a read goes", form);
-	/* bgpd has not named the VTEP: nobody asks for it */
-	check(name, floods, "");
-	check_flood(form, "one of a read", "taken", "-" OLD_VTEP);
-	/* zebra writes none where it may not use the device: this one is somebody else's */
-	flood_entry(true, false, true);
-	check_flood(form, "one that the kernel tells of", refuse ? "not taken" : "taken",
-		    refuse ? "" : "-" OLD_VTEP);
+	refuse();
+	flood_of(form, "");
 }
 
 static void refuse_away(void)
@@ -2272,17 +2270,38 @@ static void refuse_endpoint(void)
 
 static void flood_serves(void)
 {
-	flood_of("it serves", NULL);
+	l2_is_up(false);
+	flood_of("it serves", "-" OLD_VTEP);
 }
 
 static void flood_away(void)
 {
-	flood_of("away", refuse_away);
+	flood_refused("away", refuse_away);
 }
 
 static void flood_endpoint(void)
 {
-	flood_of("not the endpoint's", refuse_endpoint);
+	flood_refused("not the endpoint's", refuse_endpoint);
+}
+
+/* The VNI is in no configuration: the mark alone says whose the entry is */
+static void flood_no_domain(void)
+{
+	bds_declared();
+	vx.vni = 4444;
+	says(&br);
+	says(&vx);
+	flood_of("no domain", "");
+}
+
+static void flood_evpn_off(void)
+{
+	declared("{\"frr-vrf:vrf\":[" DEFAULT_JSON "]}");
+	vx.vni = L2VNI;
+	says(&br);
+	says(&vx);
+	check("flood: without a bridge domain", is_evpn_enabled() ? "EVPN is on" : "off", "off");
+	flood_of("EVPN is off", "");
 }
 
 /* The rows of the hosts and of the next hops go with the endpoint, those of a route come back */
@@ -4571,6 +4590,8 @@ int main(int argc, char **argv)
 	in_child("flood, it serves: the case ran to its end", flood_serves);
 	in_child("flood, away: the case ran to its end", flood_away);
 	in_child("flood, not the endpoint's: the case ran to its end", flood_endpoint);
+	in_child("flood, no domain: the case ran to its end", flood_no_domain);
+	in_child("flood, EVPN is off: the case ran to its end", flood_evpn_off);
 	in_child("endpoint rows: the case ran to its end", endpoint_rows);
 	in_child("endpoint rows, L2: the case ran to its end", endpoint_rows_l2);
 	in_child("endpoint and bridge: the case ran to its end", endpoint_and_bridge);

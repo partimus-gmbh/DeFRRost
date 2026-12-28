@@ -23,12 +23,32 @@ struct json_object;
 struct vty;
 struct zebra_evpn;
 
+/* What the kernel tells of an entry of the zero MAC to one address */
+struct zflood_row {
+	bool permanent;
+	bool marked;
+	/* of a read, not a message */
+	bool read;
+};
+
 /* What the flood entry of the VTEP follows from has changed */
 extern void zflood_kick(const struct zebra_evpn *zevpn, const struct ipaddr *vtep);
 /* The same where it is no instance's, of a device that carries the VNI */
 extern void zflood_kick_on(const struct interface *vxlan_if, vni_t vni, const struct ipaddr *vtep);
 /* The same for each VTEP of which bgpd has a type-3 route */
 extern void zflood_kick_instance(const struct zebra_evpn *zevpn);
+
+/* The kernel tells of an entry on the device, or it is read. NULL: it is gone */
+extern void zflood_row_heard(const struct interface *vxlan_if, vni_t vni,
+			     const struct ipaddr *vtep, const struct zflood_row *row);
+
+/* The time of zebra's start begins, it is over in so many seconds: zflood_start_time_over() */
+extern void zflood_start(unsigned int seconds);
+extern void zflood_start_time_over(void);
+/* zebra has read its configuration */
+extern void zflood_configured(void);
+/* There is a device that can have flood entries, with EVPN or without */
+extern bool zflood_look_needed(void);
 
 /*
  * The entry of the VTEP for the show, as zfdb_row_show(): as text a line of its

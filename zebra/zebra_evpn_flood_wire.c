@@ -33,6 +33,10 @@ static struct {
 	struct event *turn;
 	/* the time turn is planned for */
 	int64_t turn_at;
+	enum zflood_start_state start;
+	/* how long it takes, and its end where it began once more */
+	unsigned int start_seconds;
+	struct event *start_timer;
 } flood;
 
 /* ---- the facts ---- */
@@ -187,6 +191,118 @@ void zflood_kick_instance(const struct zebra_evpn *zevpn)
 			zflood_kick(zevpn, &vtep->vtep_ip);
 }
 
+/* ---- the messages ---- */
+
+/* The flags of all entries of the VNI are those of one: whichever is wished puts them back */
+static void mark_again(const struct zebra_evpn *zevpn)
+{
+	const struct zebra_vtep *vtep = NULL;
+	struct zfdb_key key;
+
+	while ((vtep = zebra_evpn_vtep_next(zevpn, vtep))) {
+		key = key_on(zevpn->binding->vxlan_if, zevpn->vni, &vtep->vtep_ip);
+		if (!call_wish(NULL, &key))
+			continue;
+		zflood_kick(zevpn, &vtep->vtep_ip);
+		return;
+	}
+}
+
+void zflood_row_heard(const struct interface *vxlan_if, vni_t vni, const struct ipaddr *vtep,
+		      const struct zflood_row *row)
+{
+	const struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	const struct zfdb_key key = key_on(vxlan_if, vni, vtep);
+	struct zfdb_table *table = zflood_table();
+	const struct zebra_vtep *word = NULL;
+	struct zflood_heard heard = {
+		.there = row,
+		.like_ours = row && row->permanent,
+		.marked = row && row->marked,
+		.left = zfdb_device_was_left(vxlan_if, vni),
+		.started = zflood_start_over(flood.start),
+	};
+	bool wished;
+
+	if (!table || !key.incarnation)
+		return;
+	/* on a device that zebra may not use an entry without the mark is somebody else's */
+	if (zevpn && zevpn->binding->vxlan_if == vxlan_if &&
+	    !zevpn_place_refuses(zevpn->held.word)) {
+		heard.serves = true;
+		word = zebra_evpn_vtep_find(zevpn, vtep);
+		heard.known = word && word->said;
+	}
+	wished = call_wish(NULL, &key);
+	switch (zflood_heard(&heard, wished)) {
+	case ZFLOOD_NOTHING:
+	case ZFLOOD_UNKNOWN:
+		break;
+	case ZFLOOD_KICK:
+		zfdb_table_kick(table, &key);
+		break;
+	}
+	/* one that is wished puts the mark back itself */
+	if (!wished && zflood_mark_lost(&heard))
+		mark_again(zevpn);
+}
+
+/* ---- the start ---- */
+
+static void start_step(enum zflood_start_event event);
+
+static void start_ends(struct event *event)
+{
+	start_step(ZFLOOD_START_EV_TIME_OVER);
+}
+
+static void start_step(enum zflood_start_event event)
+{
+	switch (zflood_start_step(&flood.start, event)) {
+	case ZFLOOD_START_DO_NOTHING:
+		break;
+	case ZFLOOD_START_DO_TIME:
+		event_add_timer(zrouter.master, start_ends, NULL, flood.start_seconds,
+				&flood.start_timer);
+		break;
+	case ZFLOOD_START_DO_LOOK:
+		/* the look of the MACs that is about to begin is this one */
+		zfdb_look_ask();
+		break;
+	}
+}
+
+void zflood_start(unsigned int seconds)
+{
+	flood.start_seconds = seconds;
+}
+
+void zflood_start_time_over(void)
+{
+	start_step(ZFLOOD_START_EV_TIME_OVER);
+}
+
+void zflood_configured(void)
+{
+	start_step(ZFLOOD_START_EV_CONFIGURED);
+}
+
+static int device_find(struct interface *ifp, void *arg)
+{
+	if (!ifp->info || !IS_ZEBRA_IF_VXLAN(ifp))
+		return ZNS_WALK_CONTINUE;
+	*(bool *)arg = true;
+	return ZNS_WALK_STOP;
+}
+
+bool zflood_look_needed(void)
+{
+	bool found = false;
+
+	zebra_ns_ifp_walk_all(device_find, &found);
+	return found;
+}
+
 /* ---- the show ---- */
 
 void zflood_show(struct vty *vty, struct json_object *json, const struct zebra_evpn *zevpn,
@@ -232,11 +348,13 @@ void zflood_stop(void)
 	if (table)
 		zfdb_table_stop(table);
 	event_cancel(&flood.turn);
+	event_cancel(&flood.start_timer);
 }
 
 void zflood_terminate(void)
 {
 	event_cancel(&flood.turn);
+	event_cancel(&flood.start_timer);
 	if (flood.made)
 		zfdb_table_fini(&flood.table);
 	flood.made = false;

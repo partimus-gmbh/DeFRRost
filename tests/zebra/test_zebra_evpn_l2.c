@@ -56,6 +56,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
@@ -1029,9 +1030,10 @@ static void flood_row_set(const struct zebra_dplane_ctx *ctx)
 	floods_gone_101 += dplane_ctx_neigh_get_vni(ctx) == 101;
 }
 
-/* A flood row that zebra found at its start: only an instance that is told has it put back. */
+/* A flood entry that somebody deletes: only an instance that bgpd told of it has it put back. */
 static void flood_row_rows(void)
 {
+	const struct zflood_row row = { .permanent = true, .marked = true, .read = true };
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 	struct interface *vx;
 
@@ -1039,11 +1041,12 @@ static void flood_row_rows(void)
 	both_told(true);
 	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
 	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
-	zebra_vxlan_stale_hrep_add(vx, vtep, 101);
-	check_held("flood row: the kernel has one of an instance that does not serve",
-		   "101 0 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs");
 	floods = 0;
-	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
+	zflood_row_heard(vx, 101, &vtep, &row);
+	mac_rows_settle();
+	check_held("flood row: the kernel has one of an instance that does not serve",
+		   "101 0 MACs, 0 VTEPs; 102 1 MACs, 1 VTEPs");
+	zflood_row_heard(vx, 101, &vtep, NULL);
 	mac_rows_settle();
 	check("flood row: it goes, it is not put back", floods ? "put back" : "not", "not");
 	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
@@ -1052,7 +1055,7 @@ static void flood_row_rows(void)
 	queue_settle();
 	mac_rows_settle();
 	floods = 0;
-	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
+	zflood_row_heard(vx, 101, &vtep, NULL);
 	mac_rows_settle();
 	check("flood row: it serves, a row that goes is put back",
 	      floods == 1 ? "put back" : "not", "put back");

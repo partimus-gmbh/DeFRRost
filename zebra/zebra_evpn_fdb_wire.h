@@ -233,6 +233,8 @@ extern void zfdb_vlan_left(const struct interface *br_if, vlanid_t vlan);
 extern bool zfdb_look_starts(void);
 /* There are such places: rows are heard also while there is no domain */
 extern bool zfdb_look_left(void);
+/* An instance of the VNI had the device, and the look for what was left there is not over */
+extern bool zfdb_device_was_left(const struct interface *vxlan_if, vni_t vni);
 /* What came of it, "leftoverRows" */
 extern void zfdb_look_show(struct vty *vty, struct json_object *json);
 

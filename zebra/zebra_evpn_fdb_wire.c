@@ -590,6 +590,8 @@ static void look_pause_ends(struct event *event)
 
 static void look_start_ends(struct event *event)
 {
+	/* first, so that the read of all rows is for the flood entries too */
+	zflood_start_time_over();
 	look_does(ZFDB_LOOK_EV_STARTED);
 	zneigh_start_ends();
 }
@@ -599,8 +601,11 @@ static void look_does(enum zfdb_look_event event)
 	enum zfdb_look_do todo = zfdb_look_step(&looking.look, event);
 
 	if (todo == ZFDB_LOOK_DO_READ) {
-		/* without EVPN no key is its, but for what was, and who becomes it asks */
-		if (!is_evpn_enabled() && !zfdb_look_left())
+		/*
+		 * Without EVPN no key is its, but for what was, and who becomes it
+		 * asks. A flood entry says by itself that zebra wrote it
+		 */
+		if (!is_evpn_enabled() && !zfdb_look_left() && !zflood_look_needed())
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ);
 		else if (dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_FAILURE)
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ_FAILED);
@@ -631,6 +636,13 @@ static struct zfdb_place_key place_of(const struct interface *ifp, vni_t vni, vl
 	};
 }
 
+bool zfdb_device_was_left(const struct interface *vxlan_if, vni_t vni)
+{
+	const struct zfdb_place_key place = place_of(vxlan_if, vni, 0);
+
+	return zfdb_left_has(&looking.left, &place);
+}
+
 void zfdb_device_left(const struct interface *vxlan_if, vni_t vni)
 {
 	const struct zfdb_place_key place = place_of(vxlan_if, vni, 0);
@@ -647,6 +659,7 @@ void zfdb_vlan_left(const struct interface *br_if, vlanid_t vlan)
 
 void zfdb_look_start(unsigned int seconds)
 {
+	zflood_start(seconds);
 	event_add_timer(zrouter.master, look_start_ends, NULL, seconds, &looking.timer);
 }
 
