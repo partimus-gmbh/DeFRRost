@@ -1216,6 +1216,19 @@ tests_zebra_test_evpn_vlan_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_vlan.py \
 	# end
+# what the switch below a segment is taught, and when, without I/O: the program has the file in it
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_teach
+endif
+tests_zebra_test_evpn_teach_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_teach_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_teach_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_teach_SOURCES = \
+	tests/zebra/test_evpn_teach.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_teach.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device
