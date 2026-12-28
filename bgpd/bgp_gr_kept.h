@@ -16,6 +16,11 @@
 
 #include <stdbool.h>
 
+#include "zclient.h"
+
+struct bgp;
+struct peer;
+
 /* How long a session waits for the word of zebra, from the start of bgpd on. */
 #define BGP_GR_KEPT_WAIT_MS 2000
 
@@ -104,5 +109,28 @@ extern bool bgp_gr_kept_nothing(const struct bgp_gr_kept_facts *facts);
  * forwarding goes on over it.
  */
 extern bool bgp_gr_forwarding_kept(bool restarts, bool configured, bool kept_nothing);
+
+/* ---- the word as it is now ---- */
+
+/* bgpd starts, in front of its first connection to zebra. And it ends. */
+extern void bgp_gr_kept_start(void);
+extern void bgp_gr_kept_finish(void);
+/* ZEBRA_GR_KEPT, ZEBRA_VRF_INVENTORY_DONE, and the end of the connection */
+extern int bgp_gr_kept_message(ZAPI_CALLBACK_ARGS);
+extern int bgp_gr_kept_inventory_over(ZAPI_CALLBACK_ARGS);
+extern void bgp_gr_kept_zebra_lost(void);
+
+/*
+ * Whether a table has nothing that this start of bgpd could take from anybody: it
+ * waits for no neighbor then (bgp_gr_awaited()).
+ */
+extern bool bgp_gr_table_kept_nothing(const struct bgp *bgp, afi_t afi, safi_t safi);
+/* The Forwarding State bit that a neighbor gets for a family. */
+extern bool bgp_gr_says_forwarding(const struct bgp *bgp, afi_t afi, safi_t safi);
+/*
+ * Whether the session of a neighbor, to which that bit would go, waits for the word:
+ * for BGP_GR_KEPT_WAIT_MS from the start of bgpd on at most. Declared in bgpd.h, for
+ * BGP_PEER_START_SUPPRESSED().
+ */
 
 #endif /* _FRR_BGP_GR_KEPT_H */

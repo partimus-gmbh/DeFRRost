@@ -21,6 +21,7 @@
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_kept.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
@@ -1138,6 +1139,7 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, const struct bgp_gr_ope
 							? work_open_for(bgp, afi, safi, open)
 							: NULL;
 		const char *neighbors = word_state_str(gr_info->neighbor_word.state);
+		const bool nothing = restarter && bgp_gr_table_kept_nothing(bgp, afi, safi);
 		/* of an EVPN table that is not the EVPN instance's nobody is owed a word */
 		const char *zebra = zebra_has_table(bgp, afi, safi) &&
 						    (zebra_knows_table(bgp, afi) ||
@@ -1157,6 +1159,8 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, const struct bgp_gr_ope
 			if (zebra)
 				json_object_string_add(json_table, "zebraWord", zebra);
 			json_object_string_add(json_table, "neighborWord", neighbors);
+			if (nothing)
+				json_object_boolean_true_add(json_table, "nothingKept");
 			if (wait.bgp) {
 				json_wait = json_object_new_object();
 				json_object_string_add(json_wait, "vrf", instance_name(wait.bgp));
@@ -1173,6 +1177,9 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, const struct bgp_gr_ope
 		if (zebra)
 			vty_out(vty, " end for zebra %s,", zebra);
 		vty_out(vty, " End-of-RIB %s", neighbors);
+		if (nothing)
+			vty_out(vty,
+				", waited for no neighbor: zebra had nothing left when bgpd started");
 		if (wait.bgp)
 			vty_out(vty, ", waits for %s of VRF %s",
 				get_afi_safi_str(wait.afi, wait.safi, false),
