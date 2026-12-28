@@ -234,6 +234,13 @@ extern void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct e
 					bool remote_alone);
 
 /*
+ * The number that a host heard at the port of the segment esi has by all routes that are
+ * kept for the MAC, with an address or without (zevpn_hosts_seq())
+ */
+extern uint32_t zebra_evpn_rcv_mac_seq(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				       const esi_t *esi);
+
+/*
  * This node took or gave up mac (ip NULL) or ip (mac NULL): take out the
  * routes kept it refuses now, install those it does not refuse any more.
  */

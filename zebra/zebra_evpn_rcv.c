@@ -425,6 +425,25 @@ static struct zebra_evpn_rcv_route **zebra_evpn_rcv_routes_of(struct zebra_evpn 
 	return rs;
 }
 
+uint32_t zebra_evpn_rcv_mac_seq(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				const esi_t *esi)
+{
+	struct zebra_evpn_rcv_route **routes = zebra_evpn_rcv_routes_of(zevpn, mac, NULL), **i;
+	uint32_t seq = 0;
+
+	darr_foreach_p (routes, i) {
+		const struct zevpn_hosts_route r = {
+			.seq = (*i)->seq,
+			.same_segment = !memcmp(&(*i)->esi, esi, sizeof(*esi)),
+		};
+
+		if (!(*i)->refused)
+			seq = zevpn_hosts_seq(seq, &r, 1);
+	}
+	darr_free(routes);
+	return seq;
+}
+
 bool zebra_evpn_rcv_names(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 			  const struct ipaddr *ip, int64_t cut)
 {
