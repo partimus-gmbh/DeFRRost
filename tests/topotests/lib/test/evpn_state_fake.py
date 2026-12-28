@@ -15,7 +15,9 @@ its ES and MAC tests. edge_leaf1 is leaf1 of bgp_evpn_irb_edge after its
 symmetric hosts tests: one VXLAN device in external mode for all VNIs.
 The three routers with a VXLAN device per VNI were recorded before the
 reader asked "show evpn next-hops svd json": their file of it holds the
-answer of a router without a single VXLAN device, "{}".
+answer of a router without a single VXLAN device, "{}". All four were
+recorded before it asked "show bgp copies detail json": their file of it
+holds the answer of a bgpd without a copy.
 """
 
 import json

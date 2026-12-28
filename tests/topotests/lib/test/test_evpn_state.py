@@ -10,6 +10,7 @@ missing or does not parse failing the read. No topology: a stand-in router
 answers from lib/test/evpn_state_data/.
 """
 
+import json
 import os
 import sys
 
@@ -20,6 +21,7 @@ sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
 from lib import evpn_state, evpn_state_zebra
+from lib.evpn_state_bgpd import COPIES, COPY
 from lib.evpn_state import KERNEL, BGPD, MAC, MACIP, NH, RMAC, VTEP, ZEBRA
 from lib.test.evpn_state_fake import Router
 
@@ -168,6 +170,49 @@ def test_ignored_fields_are_dropped_and_nothing_else():
     instance = _read()[ZEBRA]["instances"][BD]
     assert "vxlanIfindex" not in instance and "sviIfindex" not in instance
     assert instance["vxlanInterface"] == "vxlan100"
+
+
+def _copy(vrf, prefix, peer, **place):
+    "A copy of peer's EVPN route of prefix in vrf, as bgpd shows it."
+    source = {"vrf": "VRF default", "table": "l2VpnEvpn", "rd": "10.0.0.2:3"}
+    return {
+        "copy": dict(place, vrf="VRF " + vrf, prefix=prefix),
+        "kind": "evpnImport",
+        "source": dict(source, prefix="[5]:[0]:[24]:[10.1.0.0]"),
+        "sourcePeer": peer,
+    }
+
+
+def test_a_copy_belongs_to_the_instance_of_its_vrf():
+    "Two copies of one prefix are one entry with two sources, in any order."
+    here = {"table": "ipv4Unicast"}
+    rows = [_copy("vrf-blue", "10.1.0.0/24", R2, **here)]
+    rows.append(_copy("vrf-blue", "10.1.0.0/24", "10.100.0.9", **here))
+    rows.append(_copy("other", "10.1.0.0/24", R2, **here))
+    states = []
+    for copies in (rows, rows[::-1]):
+        router = Router("irb_r3")
+        router.outputs[COPIES] = json.dumps({"copies": copies})
+        entries = evpn_state.read(router)[BGPD]["entries"]
+        states.append({k: v for k, v in entries.items() if k[1] == COPY})
+    assert states[0] == states[1]
+    source = "evpnImport of VRF default l2VpnEvpn 10.0.0.2:3 [5]:[0]:[24]:[10.1.0.0]"
+    both = states[0].pop((TENANT, COPY, "ipv4Unicast 10.1.0.0/24"))
+    assert both["owners"] == ("peer " + R2, "peer 10.100.0.9")
+    assert both["value"]["sources"] == [
+        "%s by %s" % (source, peer) for peer in (R2, "10.100.0.9")
+    ]
+    assert list(states[0]) == [(("", "vrf", "other"), COPY, "ipv4Unicast 10.1.0.0/24")]
+
+
+def test_a_copy_without_a_source_fails():
+    "A source that was freed while a copy held it is no state."
+    row = _copy("vrf-blue", "10.1.0.0/24", R2, table="ipv4Unicast")
+    del row["source"]
+    router = Router("irb_r3")
+    router.outputs[COPIES] = json.dumps({"copies": [row]})
+    with pytest.raises(evpn_state.InventoryError, match="without a source"):
+        evpn_state.read(router)
 
 
 def _commands():

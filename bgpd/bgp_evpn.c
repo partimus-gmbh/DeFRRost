@@ -1597,8 +1597,10 @@ static void add_mac_mobility_to_attr(uint32_t seq_num, struct attr *attr)
 
 /*
  * The ES peer's path a local path of dest on the ES esi takes its sync info
- * from: the best imported path (of mac, NULL for a MAC-only route), when
- * it is on the same ES. NULL if there is none.
+ * from: the best imported path (of mac, NULL for a MAC-only route) on the same
+ * ES. A path of another ES says nothing of this one, whichever is the better,
+ * and a peer that is down says nothing: its path waits to be cleared. NULL if
+ * there is none.
  */
 static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_t *esi,
 						     struct bgp_dest *dest,
@@ -1618,7 +1620,10 @@ static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_
 	/* find the best non-local path */
 	for (tmp_pi = bgp_dest_get_bgp_path_info(dest); tmp_pi; tmp_pi = tmp_pi->next) {
 		if (tmp_pi->sub_type != BGP_ROUTE_IMPORTED ||
-		    !CHECK_FLAG(tmp_pi->flags, BGP_PATH_VALID))
+		    !CHECK_FLAG(tmp_pi->flags, BGP_PATH_VALID) || bgp_path_peer_down(bgp, tmp_pi))
+			continue;
+
+		if (memcmp(esi, bgp_evpn_attr_get_esi(tmp_pi->attr), sizeof(esi_t)))
 			continue;
 
 		/* ignore paths that have a different mac */
@@ -1632,10 +1637,6 @@ static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_
 			second_best_path = tmp_pi;
 	}
 
-	/* if this has the same ES destination as the local path it is a sync path */
-	if (!second_best_path ||
-	    memcmp(esi, bgp_evpn_attr_get_esi(second_best_path->attr), sizeof(esi_t)))
-		return NULL;
 	return second_best_path;
 }
 
@@ -1663,7 +1664,7 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
 	struct ipaddr vtep_ip = { .ipa_type = IPADDR_V4, .ipaddr_v4 = { INADDR_ANY } };
 	struct ipaddr peer_vtep;
-	struct bgp_path_info *peer_pi;
+	struct bgp_path_info *peer_pi = NULL;
 	const struct ethaddr *mac;
 
 	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
@@ -1691,6 +1692,11 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 			}
 		} else {
 			if (!bgp_evpn_attr_is_sync(pi->attr))
+				return 0;
+			/* the peer went down since: the end of its word comes with its path's */
+			peer_pi = bgp_evpn_sync_peer_path(bgp, bgp_evpn_attr_get_esi(pi->attr),
+							  pi->net, mac);
+			if (!peer_pi)
 				return 0;
 
 			/* If local ES notify zebra that this is a sync path.
@@ -1740,12 +1746,8 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 		bgp_evpn_path_vtep(pi, &vtep_ip);
 		/* a local sync path reports the ES peer whose route it carries */
 		peer_vtep = vtep_ip;
-		if (pi->sub_type != BGP_ROUTE_IMPORTED) {
-			peer_pi = bgp_evpn_sync_peer_path(bgp, bgp_evpn_attr_get_esi(pi->attr),
-							  pi->net, mac);
-			if (peer_pi)
-				bgp_evpn_path_vtep(peer_pi, &peer_vtep);
-		}
+		if (peer_pi)
+			bgp_evpn_path_vtep(peer_pi, &peer_vtep);
 
 		ret = bgp_zebra_send_remote_macip(bgp, vpn, p, mac, &vtep_ip, 1, flags, arp_nd,
 						  seq, bgp_evpn_attr_get_esi(pi->attr), &peer_vtep);
@@ -2871,6 +2873,20 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
 	*max_sync_seq = MAX(loc_seq, bgp_attr_get_mm_seqnum(second_best_path->attr));
 }
 
+/*
+ * Leave out of attr what a peer on the segment says of the host. It is for
+ * zebra alone: the local path in the table of the bridge domain has it, the
+ * route that the neighbors get does not change with it.
+ */
+static void bgp_evpn_peer_word_clear(struct attr *attr)
+{
+	bgp_attr_set_mm_sync_seqnum(attr, 0);
+	bgp_attr_set_es_flags(attr, bgp_attr_get_es_flags(attr) &
+					    ~(ATTR_ES_PEER_ACTIVE | ATTR_ES_PEER_PROXY |
+					      ATTR_ES_PEER_ROUTER | ATTR_ES_PEER_STICKY |
+					      ATTR_ES_PEER_DEFAULT_GW | ATTR_ES_PEER_ARP_ND));
+}
+
 /* Bubble up sync-info from all paths (non-best) to the local-path.
  * This is need for MM sequence number syncing and proxy advertisement.
  * Note: The local path takes precedence over all sync paths but static ones.
@@ -2943,16 +2959,7 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp, struct bgp_dest *
 					   : "");
 		}
 	} else {
-		es_flags = bgp_attr_get_es_flags(attr);
-
-		bgp_attr_set_mm_sync_seqnum(attr, 0);
-		UNSET_FLAG(es_flags, ATTR_ES_PEER_ACTIVE);
-		UNSET_FLAG(es_flags, ATTR_ES_PEER_PROXY);
-		UNSET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
-		UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
-		UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
-		UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
-		bgp_attr_set_es_flags(attr, es_flags);
+		bgp_evpn_peer_word_clear(attr);
 	}
 }
 
@@ -3219,6 +3226,7 @@ static void bgp_evpn_own_settle(struct bgp *bgp, struct evpn_bd *vpn, struct bgp
 	struct bgp_evpn_own own;
 	struct prefix_evpn key;
 	struct prefix_rd *rd;
+	struct attr attr;
 
 	/* the global table of an instance that ends takes no route any more */
 	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE ||
@@ -3247,10 +3255,13 @@ static void bgp_evpn_own_settle(struct bgp *bgp, struct evpn_bd *vpn, struct bgp
 		if (!global_dest)
 			global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi,
 							       &key, rd, NULL);
-		if (update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, pi->attr,
+		bgp_attr_dup_into(&attr, pi->attr);
+		bgp_evpn_peer_word_clear(&attr);
+		if (update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, &attr,
 					    NULL /* mac */, NULL /* ip */, 1, &global_pi, 0,
 					    false /* vpn_rt */, NULL /* old_is_sync */))
 			bgp_process(bgp, global_dest, global_pi, afi, safi);
+		bgp_attr_extra_discard(&attr);
 		break;
 	case BGP_EVPN_OWN_WITHDRAW:
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
