@@ -83,7 +83,13 @@ for mode in MODES:
     ]
     CHECKS += ["%s: %s" % (mode, what) for what in IN_A_HOLD]
 CHECKS += [
-    "%s: the export map decides over a route without a path" % mode for mode in MODES
+    "%s: %s" % (mode, what)
+    for mode in MODES
+    for what in (
+        "the export map decides over a route without a path",
+        "the release of a start makes the route that the map gives",
+        "the release of a start makes no route that the map denies",
+    )
 ]
 CHECKS += [
     "routes without a path: %s%s" % (setting, when)

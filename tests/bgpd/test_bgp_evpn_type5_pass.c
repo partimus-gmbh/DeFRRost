@@ -1572,6 +1572,33 @@ static void unsourced_map_cases(void)
 		ok = metric_of(P_DEFAULT, 0) == 0 && live_is(P_DEFAULT, 1) && ok;
 		check_mode(mode, "the export map decides over a route without a path",
 			   ends_as_due("a map and the sources without a path") && ok);
+
+		/* as at a start: one commit has the L3VNI, the default route and its map */
+		for (int denied = 0; denied <= 1; denied++) {
+			restart(mode, false);
+			red_l3vni_del();
+			drain_all();
+			hold_take();
+			attrs_made = 0;
+			red_l3vni_add();
+			default_on();
+			zebra_comes();
+			if (denied)
+				map_deny_zero();
+			else
+				map_metric();
+			ok = live_is(P_DEFAULT, 0) && live_is(P_ZEBRA, 0) && !attrs_made;
+			hold_release();
+			ok = live_is(P_DEFAULT, !denied) && live_is(P_ZEBRA, !denied) && ok;
+			if (!denied)
+				ok = metric_of(P_DEFAULT, 0) == now.map_metric &&
+				     metric_of(P_DEFAULT, 1) == now.map_metric && ok;
+			drain_all();
+			check_mode(mode,
+				   denied ? "the release of a start makes no route that the map denies"
+					  : "the release of a start makes the route that the map gives",
+				   ends_as_due("a start with a map and a default route") && ok);
+		}
 	}
 }
 

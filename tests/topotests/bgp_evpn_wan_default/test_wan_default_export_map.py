@@ -13,6 +13,7 @@ fw1 is FRR as the firewall. No packets here.
 
 import os
 import sys
+import time
 
 import pytest
 
@@ -167,8 +168,9 @@ def fixture_fw1():
 #
 
 
-def _routes():
-    "{family: {prefix: gateway IP}} of fw1's IP prefix routes at the spine."
+def _routes(since=0):
+    """{family: {prefix: gateway IP}} of fw1's IP prefix routes at the spine, those
+    that it got after the time since."""
     spine = get_topogen().gears["spine"]
     table = spine.vtysh_cmd(
         "show bgp l2vpn evpn route detail type prefix json", isjson=True
@@ -184,20 +186,23 @@ def _routes():
             length, address = prefix[1:-1].split("]:[")[2:4]
             family = "ipv6" if ":" in address else "ipv4"
             for path in paths(route):
-                if path["nexthops"][0]["ip"] == VTEP["fw1"]:
+                if (
+                    path["nexthops"][0]["ip"] == VTEP["fw1"]
+                    and path["lastUpdate"]["epoch"] > since
+                ):
                     out[family]["%s/%s" % (address, length)] = path.get("gatewayIP")
     return out
 
 
-def _expect(default=None, subnet=None):
+def _expect(default=None, subnet=None, since=0):
     """fw1's IP prefix routes at the spine are its default routes, with the gateway IPs
     default ({family: address or None}), and the subnets, with those of subnet. None:
-    there is no such route."""
+    there is no such route. since: they came after that time."""
     wanted = {family: {} for family in FAMILIES}
     for prefixes, gateways in ((DEFAULT, default), (SUBNET, subnet)):
         for family in FAMILIES if gateways else ():
             wanted[family][prefixes[family]] = gateways[family]
-    ok, got = topotest.run_and_expect(_routes, wanted, count=30, wait=1)
+    ok, got = topotest.run_and_expect(lambda: _routes(since), wanted, count=60, wait=1)
     assert ok, "fw1's IP prefix routes are %s, not %s" % (got, wanted)
 
 
@@ -333,15 +338,12 @@ def test_map_denies(fw1):
 def test_default_route_alone(fw1, advertise):
     """The whole export of a firewall: the originated default route with the floating
     address as gateway IP. Its static default route stays in the tenant, and so do all
-    other routes of it. A restart of bgpd brings the same."""
+    other routes of it."""
     leaves = {"originate_default_route": "enable"}
     if advertise != "unset":
         leaves["advertise"] = advertise
     edits_ok(fw1, _advertises("GATEWAY", **leaves))
     _expect(default=FLOATING)
-    if advertise == "unset":
-        restart(get_topogen(), "fw1", "bgpd")
-        _expect(default=FLOATING)
     # on with every route, and off again: the map stays
     edits_ok(fw1, _advertises("GATEWAY", **dict(leaves, advertise="enable")))
     _expect(default=FLOATING)
@@ -349,6 +351,31 @@ def test_default_route_alone(fw1, advertise):
     _expect(default=FLOATING)
     edits_ok(fw1, _advertises(**leaves))
     _expect(default=NONE)
+
+
+@pytest.mark.parametrize("route_map", ["GATEWAY", "LIST"])
+def test_restart_of_bgpd(fw1, route_map):
+    """bgpd starts with the default route, the subnet and the map in its configuration.
+    What it advertises then is what the map gives, and what the map denies does not
+    come: the log tells it for the default route."""
+    leaves = {"originate_default_route": "enable"}
+    wanted = {"subnet": NONE}
+    if route_map == "GATEWAY":
+        wanted = {"default": FLOATING, "subnet": FLOATING}
+    edits_ok(fw1, _subnet("enable") + _advertises(route_map, **leaves))
+    _expect(**wanted)
+    before, since = _warnings(fw1), int(time.time())
+    restart(get_topogen(), "fw1", "bgpd")
+    _expect(since=since, **wanted)
+    after = _warnings(fw1)
+    for family in FAMILIES:
+        assert (after[family] > before[family]) == (
+            route_map == "LIST"
+        ), "the warnings about the %s default route: %s before, %s after" % (
+            family,
+            before,
+            after,
+        )
 
 
 def test_subnet_alone(fw1):
