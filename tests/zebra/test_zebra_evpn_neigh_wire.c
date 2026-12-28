@@ -2800,6 +2800,129 @@ static void question_ends_early(void)
 }
 
 /*
+ * The port of a segment goes and comes with a learned MAC and no peer. The bridge has the
+ * row of the MAC all the time
+ */
+static void port_goes_with_a_learned_mac(void)
+{
+	struct zebra_if *zif = bond->info;
+
+	ip = host(4);
+	zneigh_start_ends();
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	told_is("a learned MAC, its host answers at the segment", 4, true);
+	UNSET_FLAG(bond->flags, IFF_RUNNING | IFF_LOWER_UP);
+	zebra_evpn_es_if_oper_state_change(zif, false);
+	settle();
+	told_is("a learned MAC, the port of the segment goes", 4, false);
+	SET_FLAG(bond->flags, IFF_RUNNING | IFF_LOWER_UP);
+	zebra_evpn_es_if_oper_state_change(zif, true);
+	settle();
+	told_is("a learned MAC, the port is back", 4, true);
+	state_is("a learned MAC, the port is back, the kernel asks", NUD_PROBE);
+	question_ends(&ip);
+	told_is("a learned MAC, the port is back and nobody answers", 4, false);
+}
+
+static void row_is_read(enum zneigh_whose whose, const struct ethaddr *mac, uint16_t state)
+{
+	const struct zneigh_row row = {
+		.whose = whose,
+		.synced = whose == ZNEIGH_SYNC,
+		.state = state,
+		.mac = *mac,
+	};
+
+	rows_are_read = true;
+	row_told(svi10, &ip, &row, true);
+	rows_are_read = false;
+}
+
+/*
+ * A read of the table says how a row is, not since when. The kernel leaves the row as it is
+ * when the MAC moves, so an answer is only what it tells by a message
+ */
+static void old_answer_is_read(void)
+{
+	segment_peer_has(4, &mac_a);
+	ip = host(4);
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	check("a host that a peer hears too answers", "local a by the peer");
+	mac_learned(plain_port(), &mac_a);
+	mac_learned(bond, &mac_a);
+	row_is_read(ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	check("its MAC has moved, the row is read as it was", "local a by the peer not active");
+	settle();
+	check("its MAC has moved, the row is written", "local a by the peer not active");
+	state_is("its MAC has moved, the row is written", NUD_STALE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	check("it answers where its MAC is", "local a by the peer");
+	row_is_read(ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	check("the row of the answer is read", "local a by the peer");
+	state_is("the row of the answer is read", NUD_REACHABLE);
+}
+
+/* The same with a row of the host alone, which the kernel is to ask */
+static void old_answer_is_read_without_a_peer(void)
+{
+	ip = host(4);
+	zneigh_start_ends();
+	segment_in_vlan();
+	mac_learned(plain_port(), &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	mac_learned(bond, &mac_a);
+	row_is_read(ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	state_is("the row is read in front of the question, the kernel asks", NUD_PROBE);
+	question_ends(&ip);
+	told_is("the row is read in front of the question, nobody answers", 4, false);
+}
+
+/* A peer hears a host at one segment and then at another, and says so before the MAC moves */
+static void peer_says_another_segment(void)
+{
+	static const esi_t other = { { 0x00, 1, 1, 1, 1, 1, 1, 1, 1, 2 } };
+	const struct ipaddr addr = host(4);
+	struct zebra_if *zif = plain_port()->info;
+	struct ipaddr peer = vtep(7), none = {};
+	esi_t mine = other;
+
+	zebra_evpn_if_init(zif);
+	zebra_evpn_es_attach(zif, &mine);
+	zebra_evpn_remote_es_add(&other, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
+	SET_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	zebra_evpn_vl_mbr_ref(10, zif);
+	segment_peer_has(4, &mac_a);
+	mac_learned(bond, &mac_a);
+	zmh_info->neigh_hold_time = 1000;
+	settle();
+	host_is("a peer hears a host at a segment", 4, "local a by the peer not active");
+	zebra_evpn_rem_macip_add(evpn->vni, &mac_a, IPADDRSZ(&addr), &addr,
+				 ZEBRA_MACIP_TYPE_SYNC_PATH, 0, ++sequence, &none, &other, &peer,
+				 1);
+	settle();
+	host_is("it hears it at another one, the MAC is still here", 4,
+		"local a by the peer not active");
+	told_is("it hears it at another one", 4, true);
+	mac_learned(plain_port(), &mac_a);
+	settle();
+	host_is("the MAC is there too", 4, "local a by the peer not active");
+	told_is("the MAC is there too", 4, true);
+	segment_peer_ends(&addr, &mac_a);
+	settle();
+	told_is("the peer's word has ended, it is held", 4, true);
+}
+
+/*
  * What a host has said at another place says nothing here: a peer of the segment can hear
  * it now. It is asked once, and an answer is told
  */
@@ -4420,6 +4543,10 @@ int main(int argc, char **argv)
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);
 		alone(port_goes_and_comes);
+		alone(port_goes_with_a_learned_mac);
+		alone(old_answer_is_read);
+		alone(old_answer_is_read_without_a_peer);
+		alone(peer_says_another_segment);
 		alone(asked_where_it_is_now);
 		alone(address_stays_behind);
 		alone(a_permanent_row);
