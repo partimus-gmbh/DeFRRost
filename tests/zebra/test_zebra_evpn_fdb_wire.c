@@ -1566,7 +1566,8 @@ static void row_told(struct interface *port, const char *marks)
 	const struct zebra_if *zif = port->info;
 	const struct dplane_fdb_row of = { .bridge = zif->brslave_info.bridge_ifindex };
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-	bool is_static = strstr(marks, "static");
+	/* "bare": without the watch that zebra's static rows have */
+	bool bare = strstr(marks, "bare"), is_static = strstr(marks, "static");
 
 	dplane_ctx_set_op(ctx, strstr(marks, "gone") ? DPLANE_OP_NEIGH_DELETE
 						     : DPLANE_OP_NEIGH_INSTALL);
@@ -1578,8 +1579,9 @@ static void row_told(struct interface *port, const char *marks)
 	dplane_ctx_mac_set_dp_watched(ctx, is_static || strstr(marks, "watched"));
 	dplane_ctx_mac_set_local_inactive(ctx, strstr(marks, "inactive"));
 	dplane_ctx_mac_set_of_read(ctx, strstr(marks, "read"));
-	if (strstr(marks, "permanent"))
-		dplane_ctx_mac_set_ndm_state(ctx, NUD_PERMANENT);
+	dplane_ctx_mac_set_ndm_state(ctx, strstr(marks, "permanent") ? NUD_PERMANENT
+					  : is_static || bare	     ? NUD_NOARP | NUD_REACHABLE
+								     : NUD_REACHABLE);
 	if (strstr(marks, "self"))
 		dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF);
 	dplane_ctx_mac_set_row(ctx, &of);
@@ -1765,6 +1767,21 @@ static void br_out(void)
 	work();
 	row_told(access_port, "watched");
 	check_br("its own write is told", "br host p1", "p1", "none");
+	br_ends();
+}
+
+/* The host ends while its row is written, and the kernel tells of the write without the watch */
+static void br_segment_out(void)
+{
+	peer_has_mac(0);
+	check_br("a peer of the segment has a host", "br access bond1 inactive",
+		 "bond1 static inactive", "settled");
+	row_told(bond, "static");
+	work();
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	row_told(bond, "bare");
+	check_br("a write without the watch is told, and its host has gone",
+		 "br access bond1, br release, read", "none", "none");
 	br_ends();
 }
 
@@ -4450,6 +4467,7 @@ static void bridge_rows(void)
 	br_places();
 	br_passed();
 	br_out();
+	br_segment_out();
 	br_segment();
 	no_port_no_activity();
 	order_of_rows();

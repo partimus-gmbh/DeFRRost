@@ -80,8 +80,10 @@ enum fault {
 	FAULT_UNLEARN_IS_LOST,
 	FAULT_UNLEARN_HITS_ANY_PORT,
 	FAULT_NO_BIT,
+	FAULT_INACTIVE_IS_KEPT,
 	/* what a message says */
 	FAULT_ACTIVE_IS_AN_ECHO,
+	FAULT_BARE_ROW_IS_A_HOST,
 	FAULT_INACTIVE_MOVES,
 	FAULT_READ_MOVES_A_REMOTE_MAC,
 	FAULT_READ_COUNTS,
@@ -190,12 +192,11 @@ static void knl_put_one(struct knl *k, int vlan, const struct zfdb_br_row *put)
 {
 	struct zfdb_br_row now = *put, *old = &k->row[vlan];
 
-	/* what a put leaves of the row that is there */
+	/* what a put leaves of the row that is there: one without the watch ends that too */
 	if (k->there[vlan]) {
 		now.sticky |= old->sticky;
 		now.extern_learn |= old->extern_learn;
-		now.watched |= old->watched;
-		now.inactive |= old->inactive && old->watched;
+		now.inactive |= old->inactive && put->watched;
 		if (put->state == DYN && (old->state == LOC || put->extern_learn))
 			now.state = old->state;
 		if (!memcmp(&now, old, sizeof(now)) && now.state != STA)
@@ -292,6 +293,19 @@ static void knl_age(struct knl *k, ifindex_t port)
 			knl_remove(k, v, false);
 }
 
+/* The kernel ages no static row. It says once that nobody has spoken there for so long */
+static void knl_silent(struct knl *k)
+{
+	for (int v = 0; v < 2; v++) {
+		struct zfdb_br_row *row = &k->row[v];
+
+		if (!k->there[v] || row->state != STA || !row->watched || row->inactive)
+			continue;
+		row->inactive = true;
+		knl_tell(k, v, false, false);
+	}
+}
+
 /* ---- the functions, each with its planted faults ---- */
 
 static struct zfdb_br_wish the_wish(const struct zfdb_br_facts *facts, bool *asleep)
@@ -321,6 +335,8 @@ static enum zfdb_br_msg next_msg(struct zfdb_br_operation *op, const struct zfdb
 			got.row.port = op->wish.port;
 		if (fault == FAULT_ACTIVE_STANDS)
 			got.row.inactive = true;
+		if (fault == FAULT_INACTIVE_IS_KEPT && !op->wish.inactive)
+			got.row.inactive = false;
 	}
 	if (phase == ZFDB_BR_PHASE_DELETE_OWN && got.err == ENOENT &&
 	    fault == FAULT_NOT_ON_OWN_PORT_IS_NOT_KNOWN)
@@ -349,6 +365,8 @@ static enum zfdb_br_heard the_heard(const struct zfdb_br_word *word,
 	bool open = out || known->out_vlan0;
 
 	if (word->read && open && fault == FAULT_READ_COUNTS)
+		return ZFDB_BR_HEARD_HOST;
+	if (!word->read && !word->watched && fault == FAULT_BARE_ROW_IS_A_HOST)
 		return ZFDB_BR_HEARD_HOST;
 	if (word->read && word->watched && !open && !known->unsettled &&
 	    fault == FAULT_READ_MOVES_A_REMOTE_MAC)
@@ -460,6 +478,7 @@ static const char *op_result_wrong(const struct op_run *r)
 	bool there = r->k.there[1];
 	bool ages = want == ZFDB_BR_HOST || want == ZFDB_BR_RELEASE;
 	bool active = !op->wish.inactive || op->wish.unread;
+	bool silent = op->wish.inactive || op->wish.unread;
 	bool right = false;
 
 	switch (op->result.outcome) {
@@ -470,7 +489,8 @@ static const char *op_result_wrong(const struct op_run *r)
 				 row->sticky == op->wish.sticky &&
 				 row->extern_learn == !op->wish.sticky;
 		else if (want == ZFDB_BR_ACCESS)
-			right &= row->state == STA && row->watched && (row->inactive || active) &&
+			right &= row->state == STA && row->watched &&
+				 (row->inactive ? silent : active) &&
 				 op->result.inactive == row->inactive;
 		else
 			right &= want == ZFDB_BR_HOST && row->state == DYN && row->watched &&
@@ -553,6 +573,7 @@ static bool op_act(struct op_run *r, enum act act)
 		break;
 	case ACT_AGE:
 		knl_age(k, 0);
+		knl_silent(k);
 		break;
 	case ACT_PORT_DOWN:
 		k->down[PORT_A] = true;
@@ -827,10 +848,19 @@ static bool wish_writes(const struct zfdb_br_wish *wish, const struct zfdb_br_wo
 		return false;
 	if (wish->want == ZFDB_BR_RELEASE)
 		return !word->is_static;
-	/* a put takes "inactive" from no row */
-	return (wish->want == ZFDB_BR_ACCESS || wish->want == ZFDB_BR_HOST) &&
-	       word->port == wish->port && word->is_static == (wish->want == ZFDB_BR_ACCESS) &&
-	       (word->inactive || !wish->inactive || wish->unread);
+	if ((wish->want != ZFDB_BR_ACCESS && wish->want != ZFDB_BR_HOST) ||
+	    word->port != wish->port || word->is_static != (wish->want == ZFDB_BR_ACCESS))
+		return false;
+	/* a put of a row that ages takes "inactive" from none */
+	return wish->unread ||
+	       (word->inactive ? wish->inactive || wish->want == ZFDB_BR_HOST : !wish->inactive);
+}
+
+/* The write that takes "inactive" from a static row takes the watch with it */
+static bool wish_writes_bare(const struct zfdb_br_wish *wish, const struct zfdb_br_word *word)
+{
+	return wish && wish->want == ZFDB_BR_ACCESS && !wish->inactive && !word->watched &&
+	       word->is_static && word->port == wish->port;
 }
 
 static bool writes_either(const struct zfdb_br_wish *wish)
@@ -848,6 +878,7 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 	/* it leaves the row active or not, as it finds it */
 	bool either = (known->out && writes_either(known->out)) ||
 		      (known->out_vlan0 && writes_either(known->out_vlan0));
+	bool bare = wish_writes_bare(known->out, word) || wish_writes_bare(known->out_vlan0, word);
 
 	if (word->read) {
 		if (open || known->unsettled)
@@ -856,6 +887,9 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 			return heard == ZFDB_BR_HEARD_KICK ? NULL : "a read moves a remote MAC";
 		return heard == ZFDB_BR_HEARD_HOST ? NULL : "a read finds no host";
 	}
+	/* or somebody else has written it */
+	if (bare)
+		return heard == ZFDB_BR_HEARD_AGAIN ? NULL : "a row without the watch is a host's";
 	/* the operation does not say what it writes: the row tells once it is over */
 	if (heard == ZFDB_BR_HEARD_AGAIN)
 		return either && may_be_own && !at_home && !word->inactive
@@ -2090,6 +2124,7 @@ static bool event_outside(struct world *w, int event)
 		break;
 	case E_AGE:
 		knl_age(&w->k, 0);
+		knl_silent(&w->k);
 		break;
 	case E_LINK_A:
 	case E_LINK_B:
@@ -2267,6 +2302,10 @@ static void check_row(struct world *w, const struct zfdb_br_row *row)
 	}
 	if (w->local && w->inactive && learned && row->port == w->port && !row->inactive)
 		wrong(w, "a host has spoken and zebra does not know");
+	/* the kernel says it once: behind that the end of the host would not be told */
+	if (synced(w) && !away(w) && !w->inactive && learned && row->port == w->port &&
+	    row->inactive)
+		wrong(w, "a host is active and the kernel has it as silent");
 }
 
 static void check_rows(struct world *w)
@@ -2651,45 +2690,45 @@ static const struct walk_of {
 } walks[] = {
 	{ "all: three segments, a host and a flush",
 	  EVENTS | PORTS(E_ROUTE_A) | PORTS(E_HOST_A) | EVENT(E_AGE) | EVENT(E_FLUSH), 6, false,
-	  1061390 },
+	  1247523 },
 	{ "all: a port that goes down or leaves the bridge",
 	  EVENTS | PORTS(E_HOST_A) | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_FLUSH) |
 		  EVENT(E_AGE),
-	  6, false, 3365171 },
+	  6, false, 3681788 },
 	{ "all: a segment without its port, and without a group",
 	  EVENTS | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_GROUP) | EVENT(E_REFUSED), 6,
-	  false, 1038261 },
+	  false, 1025022 },
 	{ "all: a gateway and the stop",
 	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
-	  false, 518779 },
+	  false, 507008 },
 	{ "all: the MAC of a router, a sticky one and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_REFUSED) | EVENT(E_STOP),
-	  6, false, 1667394 },
+	  6, false, 1749038 },
 	{ "all: answers that do not come",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_HOST_B) | EVENT(E_FLUSH) | EVENT(E_ROUTER) |
 		  EVENT(E_LOST) | EVENT(E_LOST_DONE),
-	  6, false, 3233502 },
+	  6, false, 3164062 },
 	{ "all: bgpd is away, a VNI without a VLAN, a restart",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_BGPD) | EVENT(E_UNMAP) | EVENT(E_RESTART), 5, false,
-	  64442 },
+	  71369 },
 	{ "all: an instance that serves again, and a read that is refused",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_SERVE) | EVENT(E_READ_FAILS) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_BGPD),
-	  5, false, 655512 },
+	  5, false, 680599 },
 	/* an answer was lost, and the next try is behind the pause when all of that comes */
 	{ "all: the same while an operation waits for its next try",
 	  EVENTS | EVENT(E_SERVE) | EVENT(E_READ_FAILS) | EVENT(E_NO_MEMORY),
 	  5,
 	  false,
-	  2071651,
+	  1972114,
 	  { E_ROUTE_B + 1, E_SEND + 1, E_WORK + 1, E_READ_ONE + 1, E_READ_ONE + 1, E_ROUTE_A + 1,
 	    E_LOST + 1, E_SEND + 1, E_WORK + 1, E_READ_ONE + 1, E_HOST_A + 1, E_READ_ONE + 1 } },
 	/* two keys of the MAC, and copies */
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 2729305 },
+	  5, true, 2816741 },
 };
 
 static bool walk_all(const struct walk_of *of)
@@ -2810,6 +2849,11 @@ static const struct {
 	ORDER("a host's row that was put back, and a peer's route", FAULT_NO_BIT,
 	      "zebra took its own write for a host", E_ROUTE_REMOTE, E_SEND, E_HOST_A, E_READ_ONE,
 	      E_WORK, E_WORK, E_READ_ONE, E_SEND, DONE(E_ROUTE_B)),
+	ORDER("a host speaks in front of the write that has it as silent", FAULT_INACTIVE_IS_KEPT,
+	      "a host is active and the kernel has it as silent", E_ROUTE_REMOTE, E_SEND, E_WORK,
+	      E_WORK, E_READ_ONE, E_ROUTE_NONE, E_SEND, E_WORK, E_WORK, E_READ_ONE, E_ROUTE_REMOTE,
+	      E_SEND, E_ROUTE_A, E_SEND, E_WORK, E_WORK, E_WORK, E_READ_ONE, E_HOST_A, E_READ_ONE,
+	      E_WORK, E_READ_ONE, E_READ_ONE, E_SEND, E_WORK, E_WORK, DONE(E_READ_ONE)),
 	ORDER("a read is older than the peer's route", FAULT_READ_COUNTS,
 	      "an old row of a read claims the peer's MAC", DONE(E_ROUTE_A), E_ROUTE_NONE,
 	      DONE(E_ROUTE_REMOTE)),
@@ -2951,6 +2995,8 @@ static const struct {
 	  "the row of a host that nobody has read was deleted" },
 	{ FAULT_ACCESS_FOLLOWS_THE_HOST, check_operations, "a row is said to stand that does not" },
 	{ FAULT_ACTIVE_STANDS, check_operations, "a row is said to stand that does not" },
+	{ FAULT_INACTIVE_IS_KEPT, check_operations, "a row is said to stand that does not" },
+	{ FAULT_BARE_ROW_IS_A_HOST, check_heard, "a row without the watch is a host's" },
 	{ FAULT_NOT_ON_OWN_PORT_IS_NOT_KNOWN, check_operations,
 	  "not known though each answer came" },
 	{ FAULT_UNLEARN_HITS_ANY_PORT, check_operations, "the row of a host was deleted" },
