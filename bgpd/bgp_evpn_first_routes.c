@@ -26,10 +26,16 @@
 /* When the limit of a session is over. first: when the first one came up. */
 static uint64_t limit_end(const struct bgp_evpn_session *session, uint64_t first, uint64_t absent)
 {
+	uint64_t least, most;
+
 	if (session->up)
 		return session->since + (session->graceful ? BGP_EVPN_FIRST_ROUTES_OWED_MS
 							   : BGP_EVPN_FIRST_ROUTES_PLAIN_MS);
-	return MAX(first + absent, session->counted + BGP_EVPN_FIRST_ROUTES_DOWN_MS);
+	least = MAX(first, session->counted) + BGP_EVPN_FIRST_ROUTES_DOWN_MS;
+	most = MAX(least, first + absent);
+	if (!session->unreachable)
+		return most;
+	return MIN(most, MAX(least, session->unreachable + BGP_EVPN_FIRST_ROUTES_DOWN_MS));
 }
 
 /* It is up, and told what it had, or did not in its time. */
@@ -153,6 +159,15 @@ enum evpn_first_routes bgp_evpn_first_routes(enum bgp_evpn_absent wait)
 	return first_routes[wait].state;
 }
 
+static void word_look(struct event *event);
+
+static void word_mark(void)
+{
+	event_cancel(&t_word);
+	if (!bm->terminating)
+		event_add_event(bm->master, word_look, NULL, 0, &t_word);
+}
+
 /* The one place that moves them: whoever reads one looks again. */
 static void first_routes_move(const struct bgp_evpn_first_routes *now)
 {
@@ -164,7 +179,7 @@ static void first_routes_move(const struct bgp_evpn_first_routes *now)
 	}
 	if (moved)
 		bgp_evpn_df_mark_all();
-	bgp_evpn_first_routes_mark();
+	word_mark();
 }
 
 static bool neighbor_reachable(const struct bgp *bgp)
@@ -266,15 +281,14 @@ static void word_look(struct event *event)
 
 void bgp_evpn_first_routes_mark(void)
 {
-	event_cancel(&t_word);
-	if (!bm->terminating)
-		event_add_event(bm->master, word_look, NULL, 0, &t_word);
+	word_mark();
+	bgp_evpn_df_neighbors_ask();
 }
 
 void bgp_evpn_first_routes_table_look(bool waits)
 {
 	if (!waits && word_table_awaited)
-		bgp_evpn_first_routes_mark();
+		word_mark();
 }
 
 void bgp_evpn_first_routes_selected(struct bgp *bgp)
@@ -285,7 +299,7 @@ void bgp_evpn_first_routes_selected(struct bgp *bgp)
 	/* it has given the others what they import from it */
 	if (bgp == bgp_get_evpn())
 		word_take(bgp);
-	bgp_evpn_first_routes_mark();
+	word_mark();
 }
 
 void bgp_evpn_first_routes_why(enum bgp_evpn_absent wait, char *buf, size_t len)
@@ -364,6 +378,10 @@ static struct bgp_evpn_session *sessions_get(uint64_t now)
 			peer->evpn_counted = 0;
 			continue;
 		}
+		if (bgp_nht_peer_known(peer) != BGP_NHT_DOWN)
+			peer->evpn_unreachable = 0;
+		else if (!peer->evpn_unreachable)
+			peer->evpn_unreachable = now;
 		/* one from a range is made anew for each session, so it is not new */
 		if (!peer->evpn_counted)
 			peer->evpn_counted = peer_is_config_node(peer) ? now : 1;
@@ -377,6 +395,7 @@ static struct bgp_evpn_session *sessions_get(uint64_t now)
 			.passes_on = peer->evpn_passes_on,
 			.since = (uint64_t)peer->uptime * 1000,
 			.counted = peer->evpn_counted,
+			.unreachable = peer->evpn_unreachable,
 		};
 	}
 	return sessions;

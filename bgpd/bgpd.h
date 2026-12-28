@@ -2010,6 +2010,8 @@ struct peer {
 	struct evpn_df_read evpn_read;
 	/* since when it counts for the first routes of EVPN, in ms (bgp_evpn_first_routes.c) */
 	uint64_t evpn_counted;
+	/* and since when there is no route to it, 0: there is, or it is not known */
+	uint64_t evpn_unreachable;
 	/* it gave EVPN routes of other nodes in this session (bgp_evpn_first_routes_received()) */
 	bool evpn_passes_on;
 	/* Address families whose routes from the peer are ignored, or NULL */

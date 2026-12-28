@@ -8,8 +8,8 @@
  * for up to three neighbors with graceful restart and without: every sequence of
  * EVENTS events, each a session that comes up or goes down, an End-of-RIB, a neighbor
  * that is configured or removed, or time: a second, up to one step before the next
- * limit, and up to it. In shorter sequences a neighbor passes on routes of others too, and
- * zebra names another startup delay. Behind each the promises of the header are checked by
+ * limit, and up to it. In shorter sequences a neighbor passes on routes of others too, the
+ * route to it goes and comes, and zebra names another startup delay. Behind each the promises of the header are checked by
  * the history that the program keeps itself, for both waits.
  *
  * The program runs once more for each planted fault and has to find it.
@@ -48,6 +48,9 @@ enum fault {
 	PASSING_NOT_HEARD,
 	PASSING_COUNTS_AT_ONCE,
 	PASSING_OUTLIVES,
+	ROUTE_NOT_ASKED,
+	ROUTE_BACK_UNSEEN,
+	ROUTE_BREAK_UNSEEN,
 	FAULTS,
 };
 
@@ -67,6 +70,9 @@ static const char *const fault_text[] = {
 	[PASSING_NOT_HEARD] = "a neighbor passes on routes of others, and it does not count",
 	[PASSING_COUNTS_AT_ONCE] = "a neighbor that passes on counts before it gave its routes",
 	[PASSING_OUTLIVES] = "a neighbor that passed on counts behind its session",
+	[ROUTE_NOT_ASKED] = "a neighbor that can not be reached has the startup delay",
+	[ROUTE_BACK_UNSEEN] = "a route that comes back leaves the wait short",
+	[ROUTE_BREAK_UNSEEN] = "the ten seconds go on over a break of the route",
 };
 
 static enum fault fault;
@@ -81,6 +87,10 @@ struct neighbor {
 	/* it was there when all was in, and one that gave its own was up all the time since */
 	bool heard[WAITS];
 	uint64_t configured;
+	/* since when there is no route to it, 0: there is one */
+	uint64_t no_route;
+	/* for the faults: when the last one went, and the first one */
+	uint64_t route_went, route_went_first;
 };
 
 struct world {
@@ -127,6 +137,7 @@ static struct bgp_evpn_first_routes ask(const struct world *w, enum bgp_evpn_abs
 	struct bgp_evpn_first_routes answer;
 	unsigned int count = 0;
 	bool passes_on, gave = false;
+	uint64_t no_route;
 
 	looks++;
 	if (fault == DELAY_NOT_ASKED)
@@ -141,6 +152,10 @@ static struct bgp_evpn_first_routes ask(const struct world *w, enum bgp_evpn_abs
 		if (passes_on &&
 		    (fault == PASSING_COUNTS_AT_ONCE || (fault == PASSING_OUTLIVES && !n->up)))
 			absent = BGP_EVPN_FIRST_ROUTES_DOWN_MS;
+		no_route = fault == ROUTE_NOT_ASKED			? 0
+			   : fault == ROUTE_BACK_UNSEEN			? n->route_went
+			   : fault == ROUTE_BREAK_UNSEEN && n->no_route ? n->route_went_first
+									: n->no_route;
 		sessions[count++] = (struct bgp_evpn_session){
 			.up = n->up,
 			.end_of_rib = n->end_of_rib,
@@ -148,6 +163,7 @@ static struct bgp_evpn_first_routes ask(const struct world *w, enum bgp_evpn_abs
 			.passes_on = passes_on,
 			.since = n->since,
 			.counted = n->configured,
+			.unreachable = no_route,
 		};
 	}
 	if (fault == STARTS_OVER || (fault == ALL_BEGIN_AGAIN && !in(was)) ||
@@ -177,14 +193,18 @@ static void check_kept(const struct world *w, uint64_t now, const char *what)
  * When the time of a neighbor is over that has no session, by the promise: 10 seconds from
  * the first session or from its own beginning. Where one node may be open it is the startup
  * delay from the first session, but for a node that heard all once, and with a neighbor that
- * passes on what others say.
+ * passes on what others say. One without a route has 10 seconds from the time it went too,
+ * and never more than one that has a route.
  */
 static uint64_t absent_until(const struct world *w, const struct neighbor *n, uint64_t first,
 			     bool short_one)
 {
 	const uint64_t own = MAX(first, n->configured) + 10000;
+	const uint64_t all = MAX(own, first + w->delay);
 
-	return short_one ? own : MAX(own, first + w->delay);
+	if (short_one)
+		return own;
+	return n->no_route ? MIN(all, MAX(own, n->no_route + 10000)) : all;
 }
 
 /* Behind an event: the daemon looks, and the history says what may be answered. */
@@ -288,7 +308,9 @@ enum what_happens {
 	DELAY_OF_30_S,
 	DELAY_OF_180_S,
 	PASSES_ON,
-	ALL_WITH_THE_LONG = PASSES_ON + NEIGHBORS,
+	/* it goes, or it comes */
+	ROUTE_TURNS = PASSES_ON + NEIGHBORS,
+	ALL_WITH_THE_LONG = ROUTE_TURNS + NEIGHBORS,
 };
 
 static uint64_t delay_of(unsigned int event)
@@ -313,6 +335,18 @@ static bool happens(struct world *w, unsigned int event)
 
 	/* no two of them in one step */
 	time_goes(w, w->now + 1);
+	if (event >= ROUTE_TURNS) {
+		n = &w->neighbors[event - ROUTE_TURNS];
+		if (!n->there)
+			return false;
+		n->no_route = n->no_route ? 0 : w->now;
+		if (n->no_route)
+			n->route_went = w->now;
+		if (!n->route_went_first)
+			n->route_went_first = w->now;
+		look(w);
+		return true;
+	}
 	if (event >= PASSES_ON) {
 		n = &w->neighbors[event - PASSES_ON];
 		if (!n->up || n->passes_on)
@@ -356,6 +390,7 @@ static bool happens(struct world *w, unsigned int event)
 			return false;
 		n->there = true;
 		n->configured = w->now;
+		n->no_route = n->route_went = n->route_went_first = 0;
 		break;
 	case IS_REMOVED:
 		/* one that is up goes down first */

@@ -70,6 +70,8 @@ struct bgp_evpn_session {
 	uint64_t since;
 	/* of each one, by the same clock: when it was configured */
 	uint64_t counted;
+	/* the same: since when there is no route to its address. 0: there is one, or nobody knows */
+	uint64_t unreachable;
 };
 
 struct bgp_evpn_first_routes {
@@ -92,6 +94,10 @@ struct bgp_evpn_first_routes {
  * comes to the configuration in the wait moves the end by 10 seconds at most. It is 10 seconds
  * for a node that heard all before, where a new neighbor would hold back a takeover, and as
  * long as one that is up and gave its routes passes on those of others.
+ *
+ * A neighbor that is dead takes its address out of the underlay, and one that serves and is
+ * late does not. So one without a route has 10 seconds from the time it went, and with a new
+ * route the whole time again.
  *
  * heard: the answer of the look before with the same wait. The caller looks behind each
  * change, and in rest. What is in with the long wait is so with the short one too.
@@ -169,7 +175,10 @@ extern struct bgp_evpn_word_answer bgp_evpn_word_step(struct bgp_evpn_word *word
 						      const struct bgp_evpn_word_facts *facts,
 						      uint64_t now);
 
-/* A fact of the word can have changed: it is looked at behind the event that runs. */
+/*
+ * A fact of the word, or the route to a neighbor, can have changed: both are looked at behind
+ * the event that runs.
+ */
 extern void bgp_evpn_first_routes_mark(void);
 /* Whether the EVPN table waits, at each look at what a restart of bgpd still owes. */
 extern void bgp_evpn_first_routes_table_look(bool waits);
