@@ -389,7 +389,7 @@ evpn_ports_close() {
 	return $left
 }
 
-# 3: zebra is gone, and a port may still be open that it left open
+# 3: a port may still be open, zebra left it open or still runs with it
 daemon_stop() {
 	local dmninst daemon inst pidfile vtyfile pid began cnt fail closes killed closed left
 	daemon_inst "$1"
@@ -454,7 +454,12 @@ daemon_stop() {
 	if proc_runs "$pid" "$began"; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Failed to stop $dmninst, pid $pid still running"
 		still_running=1
-		return 1
+		if $closes && ! $closed && evpn_ports_open; then
+			log_failure_msg "zebra still runs, a port of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop"
+			left=3
+		fi
+		[ $left -eq 0 ] && return 1
+		return $left
 	else
 		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
 		rm -f "$pidfile"
@@ -499,7 +504,7 @@ all_start() {
 	vtysh_b
 }
 
-# 1: zebra is gone, and a port may still be open that it left open
+# 1: a port may still be open, zebra left it open or still runs with it
 all_stop() {
 	local pids reversed open=0
 
