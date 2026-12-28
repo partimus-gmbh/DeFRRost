@@ -99,7 +99,7 @@ struct bgp_evpn_es {
 #define BGP_EVPNES_LOCAL           (1 << 0)
 	/* created implicitly by a remote ES-EVI reference */
 #define BGP_EVPNES_REMOTE          (1 << 1)
-	/* local ES link is oper-up */
+	/* local ES link is oper-up: the ES route goes with it */
 #define BGP_EVPNES_OPER_UP         (1 << 2)
 	/*
 	 * The EAD-EVI routes of the local ES-EVIs are out, as a set. Written by
@@ -114,6 +114,8 @@ struct bgp_evpn_es {
 #define BGP_EVPNES_ZEBRA_STALE (1 << 6)
 	/* the local half ends: no route of its own is out or comes */
 #define BGP_EVPNES_ENDS (1 << 7)
+	/* its host takes no frame from the link yet: all but the ES route waits for that */
+#define BGP_EVPNES_WAITS (1 << 8)
 	/* bits needed for printing the flags + null */
 #define BGP_EVPN_FLAG_STR_SZ 7
 
@@ -579,8 +581,8 @@ static inline bool bgp_evpn_attr_is_proxy(struct attr *attr)
 
 static inline bool bgp_evpn_local_es_is_active(struct bgp_evpn_es *es)
 {
-	return (es->flags & BGP_EVPNES_OPER_UP)
-	       && !(es->flags & BGP_EVPNES_BYPASS);
+	return CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP) &&
+	       !CHECK_FLAG(es->flags, BGP_EVPNES_WAITS | BGP_EVPNES_BYPASS);
 }
 
 /****************************************************************************/

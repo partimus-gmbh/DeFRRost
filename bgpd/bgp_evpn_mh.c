@@ -1097,6 +1097,7 @@ static struct bgp_evpn_es_want bgp_evpn_es_wants(const struct bgp_evpn_es *es)
 		.local = CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
 			 !CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) && bgp_evpn_df_conf_find(&es->esi),
 		.out = es->out.out,
+		.waits = CHECK_FLAG(es->flags, BGP_EVPNES_WAITS),
 		.single_active = es->out.out ? es->out.single_active
 					     : entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
 		.disabled = entry == EVPN_ES_ENTRY_DISABLED,
@@ -2778,15 +2779,19 @@ static void bgp_evpn_local_es_port_set(struct bgp_evpn_es *es, enum zapi_evpn_es
 				       bool bypass)
 {
 	const bool was_active = bgp_evpn_local_es_is_active(es);
-	const bool up = link != ZAPI_EVPN_ES_DOWN;
+	const bool up = link != ZAPI_EVPN_ES_DOWN, waits = link == ZAPI_EVPN_ES_WAITS;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES)) {
 		if (up != !!CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP))
 			zlog_debug("local es %s %s", es->esi_str, up ? "up" : "down");
+		if (waits != !!CHECK_FLAG(es->flags, BGP_EVPNES_WAITS))
+			zlog_debug("local es %s %s for LACP", es->esi_str,
+				   waits ? "waits" : "no longer waits");
 		if (bypass != !!CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS))
 			zlog_debug("local es %s bypass %s", es->esi_str, bypass ? "set" : "clear");
 	}
 	COND_FLAG(es->flags, BGP_EVPNES_OPER_UP, up);
+	COND_FLAG(es->flags, BGP_EVPNES_WAITS, waits);
 	COND_FLAG(es->flags, BGP_EVPNES_BYPASS, bypass);
 
 	bgp_evpn_es_settle(es);
