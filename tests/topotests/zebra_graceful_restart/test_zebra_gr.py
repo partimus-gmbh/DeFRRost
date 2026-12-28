@@ -400,6 +400,24 @@ def check_reclaimed_nhg(r1, nhg_id, prefix_base, route_count):
     return None
 
 
+def routes_by_group(r1, nhg_config, install_cmd):
+    """Have sharpd install its routes by the ID of its group, which is returned. It
+    sends them by the nexthops until zebra has told it that the group is installed."""
+
+    def _installed():
+        with open(os.path.join(r1.gearlogdir, "sharpd.log")) as log:
+            return re.findall(r"Installed nhg (\d+)", log.read())
+
+    before = len(_installed())
+    r1.vtysh_cmd(nhg_config)
+    success, told = topotest.run_and_expect_type(
+        lambda: _installed()[before:] or None, list, count=30, wait=1
+    )
+    assert success, "sharpd was not told that its group is installed"
+    r1.vtysh_cmd(install_cmd)
+    return int(told[-1])
+
+
 def test_zebra_gr_proto_nhg_reclaim():
     """
     A protocol NHG read from the kernel during graceful restart is still used
@@ -426,8 +444,7 @@ def test_zebra_gr_proto_nhg_reclaim():
     )
 
     step("Install sharp routes via a nexthop group")
-    r1.vtysh_cmd(nhg_config)
-    r1.vtysh_cmd(install_cmd)
+    nhg_id = routes_by_group(r1, nhg_config, install_cmd)
 
     def _get_nhg_id():
         output = json.loads(r1.vtysh_cmd("show ip route 10.4.0.0/32 json"))
@@ -435,8 +452,10 @@ def test_zebra_gr_proto_nhg_reclaim():
             return None
         return output["10.4.0.0/32"][0].get("nexthopGroupId")
 
-    _, nhg_id = topotest.run_and_expect_type(_get_nhg_id, int, count=30, wait=1)
-    assert isinstance(nhg_id, int), "sharp route 10.4.0.0/32 not installed"
+    _, result = topotest.run_and_expect(_get_nhg_id, nhg_id, count=30, wait=1)
+    assert result == nhg_id, "sharp route 10.4.0.0/32 has NHG {}, not {}".format(
+        result, nhg_id
+    )
 
     check_nhg_and_routes = partial(
         check_reclaimed_nhg, r1, nhg_id, prefix_base, route_count
@@ -467,8 +486,10 @@ def test_zebra_gr_proto_nhg_reclaim():
     assert result is None, result
 
     step("Have sharpd reclaim the nexthop group and its routes")
-    r1.vtysh_cmd(nhg_config)
-    r1.vtysh_cmd(install_cmd)
+    reclaimed = routes_by_group(r1, nhg_config, install_cmd)
+    assert reclaimed == nhg_id, "sharpd has NHG {} now, not {}".format(
+        reclaimed, nhg_id
+    )
 
     # Wait until zebra has installed sharpd's routes.  sharpd sends the
     # nexthop group before the routes, so once the routes are installed,
