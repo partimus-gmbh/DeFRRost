@@ -266,13 +266,24 @@ zebra_is_another() {
 }
 
 # The file knows a port by its index, the name can be another one behind the end of zebra, or
-# that of another device: names[INDEX] is the name now. A device that is gone has none.
+# that of another device: names[INDEX] is the name now. A device that is gone has none, and
+# only one whole dump of the kernel tells that. It goes by the index, so a device that gets
+# another name meanwhile is in it. False, and unnamed=1: there is none. A warning of ip, as
+# that the dump was interrupted, is no line of a device.
 evpn_read_names() {
-	local link index
+	local shown line
 	names=()
-	for link in /sys/class/net/*; do
-		{ read -r index < "$link/ifindex"; } 2> /dev/null && names[$index]="${link##*/}"
-	done
+	unnamed=1
+	shown="$(ip -o link 2>&1)" || return 1
+	while read -r line; do
+		# 7: NAME: or 7: NAME@LOWER:
+		if ! [[ "$line" =~ ^([0-9]+):\ ([^:@]+)[:@] ]]; then
+			names=()
+			return 1
+		fi
+		names[${BASH_REMATCH[1]}]="${BASH_REMATCH[2]}"
+	done <<< "$shown"
+	unnamed=0
 }
 
 # The commands of the file for the ports that are there, or for the one with index $1
@@ -289,9 +300,11 @@ evpn_closing_commands() {
 	done < "$V_PATH/evpn-closed.tc"
 }
 
-# The kernel has each filter that the file puts at the port with index $1, and none that it deletes
+# The kernel has each filter that the file puts at the port with index $1, and none that it
+# deletes, or it has no such port any more
 evpn_port_closed() {
 	local words shown
+	[ -n "${names[$1]}" ] || return $unnamed
 	while read -r -a words; do
 		[ "${words[0]}" = "filter" ] || continue
 		# filter replace|del dev DEV HOOK chain CHAIN protocol PROTOCOL pref PREF [handle HANDLE ...]
@@ -306,8 +319,11 @@ evpn_port_closed() {
 	return 0
 }
 
+# False too if nobody can say it: the link can have another name by now
 evpn_link_is_down() {
-	[ $(( $(cat "/sys/class/net/$1/flags") & 1 )) -eq 0 ]
+	local flags
+	{ read -r flags < "/sys/class/net/$1/flags"; } 2> /dev/null || return 1
+	[ $(( flags & 1 )) -eq 0 ]
 }
 
 # As zebra holds the port of a segment down: the members of a bond, else the port
@@ -328,7 +344,7 @@ evpn_port_down() {
 
 # False if a port may still be open
 evpn_ports_close() {
-	local index dev ports open try left=0
+	local index dev ports open try left=0 unnamed
 	local -A names
 	evpn_ports_open || return 0
 	mapfile -t ports < <(sed -n 's/^# port \([0-9]*\) .*/\1/p' "$V_PATH/evpn-closed.tc")
@@ -357,11 +373,11 @@ evpn_ports_close() {
 	fi
 	for index in "${open[@]}"; do
 		dev="${names[$index]}"
-		[ -n "$dev" ] || continue
-		if evpn_port_down "$dev"; then
+		[ -n "$dev" ] || [ $unnamed -eq 1 ] || continue
+		if [ -n "$dev" ] && evpn_port_down "$dev"; then
 			log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
 		else
-			log_failure_msg "The port $dev of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop. Set its links down"
+			log_failure_msg "The port ${dev:-with index $index} of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop. Set its links down"
 			left=1
 		fi
 	done
