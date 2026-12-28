@@ -47,7 +47,6 @@ def test_preference_moves_the_vlans(tgen, driver):
         driver,
         lambda: driver.set("leaf2", preference=300),
         lambda: driver.set("leaf2", preference=None),
-        order=False,
     )
 
 

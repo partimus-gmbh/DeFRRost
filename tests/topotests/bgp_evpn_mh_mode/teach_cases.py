@@ -231,22 +231,21 @@ def moves(tgen, name, change):
     return began, took
 
 
-def is_taught(tgen, driver, change, back, order=True):
+def is_taught(tgen, driver, change, back):
     """The VLANs move to leaf2: what h1 sends to the gateway and to a far host comes
     through at once. Nothing behind the switch is taught, each host sees a few frames
-    and not one for each MAC. The same when they move back.
-    order: the leaf before has closed when leaf2 opens. Else both are open for a moment,
-    and what is flooded goes round."""
+    and not one for each MAC. The same when they move back."""
     begin(tgen, driver)
     try:
-        _is_taught(tgen, change, order)
+        _is_taught(tgen, change)
     finally:
         back()
     within(25, lambda: opened(tgen.gears["leaf2"]) or None, "leaf2 has closed")
     learned_at(tgen, "leaf1", 25)
+    none_moved(tgen, [])
 
 
-def _is_taught(tgen, change, order):
+def _is_taught(tgen, change):
     far = sorted(mac for mac, vlan in far_hosts() if vlan == VLANS[0])[0]
     with stream(tgen, (FAR, FAR + "-eth0"), far, 100000) as to_far:
         with stream(tgen, ("leaf2", "br0"), GATEWAY_MAC, 200000) as to_gateway:
@@ -264,8 +263,7 @@ def _is_taught(tgen, change, order):
                 # the second round is a second behind the first one
                 time.sleep(3)
                 frames = came()
-    if order:
-        rounds(frames)
+    rounds(frames)
     none_moved(tgen, frames)
     learned_at(tgen, "leaf2", 1)
 
