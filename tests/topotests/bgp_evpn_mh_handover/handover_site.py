@@ -37,9 +37,9 @@ ALGORITHMS = {
 }
 
 
-def lab_of_two(request):
+def lab_of_two(request, *daemons):
     "For a fixture tgen, see lab()."
-    for tgen in lab(request):
+    for tgen in lab(request, *daemons):
         run(tgen.gears["leaf3"], "ip link set leaf3-eth1 down")
         yield tgen
 
