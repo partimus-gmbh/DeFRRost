@@ -41,13 +41,16 @@ class Configured:
     # the lines of the log for a mismatch that begins and ends
     LINES = 2
 
-    def __init__(self, tgen):
+    def __init__(self, tgen, **always):
+        """always: settings each start has. A port that is no bond has no segment
+        without a mode that closes it."""
         self.tgen = tgen
+        self.always = always
         self.settings = {}
 
     def begin(self, **settings):
         "Both leaves get the segment, and nothing is waited for."
-        self.settings = {name: dict(settings) for name in BOTH}
+        self.settings = {name: {**self.always, **settings} for name in BOTH}
         for name in BOTH:
             self.write(name)
 
