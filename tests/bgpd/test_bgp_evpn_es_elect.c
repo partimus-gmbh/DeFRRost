@@ -358,7 +358,9 @@ static void settled(void)
 {
 	struct zapi_evpn_es_closed *reports, *closed;
 
-	turn();
+	/* a step can move a route, and that asks for another one */
+	for (int i = 0; i < 3; i++)
+		turn();
 	while (darr_len(seen_closed) && zebra_reports) {
 		reports = seen_closed;
 		seen_closed = NULL;
@@ -1667,6 +1669,8 @@ static bool single_active_says_ac_df(void)
 	const struct says says_not = { .alg = 2, .pref = 32767 };
 	bool right = true;
 
+	/* or a single-active one says no preference that takes a role */
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	for (int with = 0; with < 4; with++) {
 		leaves = "";
 		right &= configured("");
@@ -2190,6 +2194,139 @@ static bool single_active_named_again(void)
 	zebra_names_evi(1, 10, EVPN_DF_OLDER_NONE);
 	settled();
 	return right && zebra_heard("200 not 10 | 200 open 10");
+}
+
+/* What this node's route per ES says of the mode, in every EVI: 0 without the route. */
+static char mode_said(void)
+{
+	const struct bgp_path_info *pi;
+	const struct prefix_evpn *p;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	char said = 0;
+
+	for (dest = bgp_rib_first(&it, base->rib[AFI_L2VPN][SAFI_EVPN]); dest;
+	     dest = bgp_rib_next(&it)) {
+		p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+		if (p->prefix.route_type != BGP_EVPN_AD_ROUTE ||
+		    p->prefix.ead_addr.eth_tag != BGP_EVPN_AD_ES_ETH_TAG ||
+		    memcmp(&p->prefix.ead_addr.esi, &segment, sizeof(segment)))
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (pi->peer == base->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				said = bgp_attr_esi_single_active(pi->attr) ? 's' : 'a';
+	}
+	bgp_rib_iter_done(&it);
+	return said;
+}
+
+static const struct says says_default = { .alg = 2, .pref = 32767 };
+static const struct says says_worse = { .alg = 2, .pref = 5 };
+
+/* The segment has the mode, and both EVIs are open here or this node forwards for them. */
+static void in_charge(const char *mode)
+{
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	leaves = mode;
+	given("the mode", configured(""));
+	segment_comes(false);
+	given("the wait", wait_ends());
+	given("the routes", own_says(&says_default) && mode_said() == (mode[0] ? 's' : 'a'));
+	told_zebra[0] = '\0';
+}
+
+static void a_minute_passes(void)
+{
+	clock_ahead += 60000;
+	bgp_evpn_df_mark_all();
+	settled();
+}
+
+/* Others open some time behind the end of the routes, however long it takes here to close. */
+static bool disabled_behind_the_closing(void)
+{
+	bool right;
+
+	in_charge(SINGLE_ACTIVE);
+	zebra_reports = false;
+	leaves = DISABLED;
+	given("the state", configured(""));
+	right = zebra_heard("100 not 6, 200 not 7") && own_says(&says_default) &&
+		mode_said() == 's';
+	a_minute_passes();
+	right &= own_says(&says_default);
+	zebra_reports = true;
+	settled();
+	right &= own_says(NULL) && !mode_said();
+	/* enabled again before it is closed: nothing went, and it opens anew */
+	in_charge(SINGLE_ACTIVE);
+	zebra_reports = false;
+	leaves = DISABLED;
+	given("the state", configured(""));
+	leaves = SINGLE_ACTIVE;
+	given("the state", configured(""));
+	zebra_reports = true;
+	settled();
+	return right && own_says(&says_default) && mode_said() == 's';
+}
+
+static bool mode_behind_the_closing(void)
+{
+	bool right;
+
+	in_charge(SINGLE_ACTIVE);
+	zebra_reports = false;
+	leaves = "";
+	given("the mode", configured(""));
+	right = mode_said() == 's' && own_says(&says_default);
+	zebra_reports = true;
+	settled();
+	/* the time in which the others hear of it begins with the word */
+	right &= mode_said() == 'a' && own_says(&says_default) && waits();
+	in_charge("");
+	zebra_reports = false;
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	right &= mode_said() == 'a' && own_says(&says_default);
+	zebra_reports = true;
+	settled();
+	return right && mode_said() == 's' && own_says(&says_default) && waits();
+}
+
+/* ABOVE says no word of a handover: it opens when it has the route, and waits for nobody. */
+static bool preference_behind_the_closing(void)
+{
+	bool right;
+
+	in_charge(SINGLE_ACTIVE);
+	says_single_active = true;
+	node_says(ABOVE, &below_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	node_route(ABOVE, 1, true);
+	told_zebra[0] = '\0';
+	zebra_reports = false;
+	given("the preference", configured("\"preference\":5"));
+	right = words_heard("100 not 6, 200 not 7") && own_says(&says_default);
+	a_minute_passes();
+	right &= own_says(&says_default);
+	/* the one of before again: what waited goes, and nothing was said */
+	given("the preference", configured(""));
+	zebra_reports = true;
+	settled();
+	right &= own_says(&says_default);
+	(void)time_passes(-1);
+	right &= words_heard("100 open 6, 200 open 7");
+	given("the preference", configured("\"preference\":5"));
+	right &= words_heard("100 not 6, 200 not 7") && own_says(&says_worse);
+	/* a better one takes no role from this node: it goes out at once */
+	zebra_reports = false;
+	given("the preference", configured(""));
+	right &= own_says(&says_default);
+	zebra_reports = true;
+	settled();
+	says_single_active = false;
+	return right;
 }
 
 /* A single-active segment opens each EVI by its word, behind a wait each time. */
@@ -4332,6 +4469,10 @@ int main(int argc, char **argv)
 		{ "a disabled segment is shut and begins anew", disabled_is_shut },
 		{ "a port-active segment says port mode", port_active_is_said },
 		{ "the word for a port-active port says who goes by it", port_active_is_shared },
+		{ "the routes go behind the closing", disabled_behind_the_closing },
+		{ "the routes say another mode behind the closing", mode_behind_the_closing },
+		{ "a preference that gives an EVI away goes out behind the closing",
+		  preference_behind_the_closing },
 		{ "a number for the port ends with the zebra that drew it",
 		  number_ends_with_zebra },
 	};

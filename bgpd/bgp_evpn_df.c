@@ -94,7 +94,7 @@ const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi)
 	return bsearch(&key, df_confs, darr_len(df_confs), sizeof(key), df_conf_cmp);
 }
 
-static void df_own_look(struct bgp_evpn_es *es, bool conf_changed);
+static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed);
 
 enum evpn_es_entry bgp_evpn_df_entry(const esi_t *esi)
 {
@@ -127,7 +127,7 @@ static void df_conf_changed(const struct bgp_evpn_df_conf *was, const struct bgp
 		return;
 	if (now && (!was || was->entry != now->entry))
 		df_begins_anew(es);
-	df_own_look(es, !was || !now || !df_conf_same_say(was, now));
+	(void)df_own_look(es, !was || !now || !df_conf_same_say(was, now));
 	bgp_evpn_es_settle(es);
 	bgp_evpn_es_members_look(es);
 	/* a range changes no route */
@@ -224,7 +224,19 @@ static bool df_has_preference(const struct bgp_evpn_df_conf *conf)
 	return conf->alg == EVPN_DF_ALG_HIGHEST || conf->alg == EVPN_DF_ALG_LOWEST;
 }
 
-static struct evpn_df_own_conf df_own_conf(const struct bgp_evpn_df_conf *conf)
+static bool df_same_say(const struct evpn_df_say *one, const struct evpn_df_say *two)
+{
+	return one->alg == two->alg && one->pref == two->pref && one->caps == two->caps;
+}
+
+bool bgp_evpn_df_one_forwarder(const struct bgp_evpn_es *es)
+{
+	return bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE ||
+	       (es->out.out && es->out.single_active);
+}
+
+static struct evpn_df_own_conf df_own_conf(const struct bgp_evpn_es *es,
+					   const struct bgp_evpn_df_conf *conf)
 {
 	return (struct evpn_df_own_conf){
 		.alg = conf->alg,
@@ -234,10 +246,11 @@ static struct evpn_df_own_conf df_own_conf(const struct bgp_evpn_df_conf *conf)
 	};
 }
 
-struct evpn_df_say bgp_evpn_df_own_say(const struct bgp_evpn_es *es)
+/* What the ES route is to say by the settings and by what the others say. */
+static struct evpn_df_say df_wished(const struct bgp_evpn_es *es)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
-	const struct evpn_df_own_conf own_conf = df_own_conf(conf);
+	const struct evpn_df_own_conf own_conf = df_own_conf(es, conf);
 	struct evpn_df_say say = evpn_df_own_say(&es->df_own, &own_conf);
 
 	if (!df_ac_unsaid(conf))
@@ -284,6 +297,9 @@ struct df_members {
 	const struct attr **said_in;
 	/* it was asked for in each EVI */
 	bool asked_all;
+	/* this node's route is to say something else than it does */
+	bool changes;
+	struct evpn_df_say wished;
 };
 
 static bool df_table_waits(const struct bgp_evpn_es *es)
@@ -341,8 +357,13 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 	}
 	/* as evpn_df_elect() has it */
 	m.ac_df &= !port_mode;
-	if (m.own != EVPN_DF_NONE)
+	if (m.own != EVPN_DF_NONE) {
 		m.modes[m.own] = df_entry_mode(bgp_evpn_df_entry(&es->esi));
+		if (bgp_evpn_df_conf_find(&es->esi) && es->df_own.state != EVPN_DF_OWN_AWAY) {
+			m.wished = df_wished(es);
+			m.changes = !df_same_say(&m.wished, &es->df_said);
+		}
+	}
 	m.other = darr_len(m.members) > (m.own != EVPN_DF_NONE) || listcount(es->es_vtep_list);
 	return m;
 }
@@ -483,6 +504,34 @@ static struct evpn_df_answer df_elect(const struct bgp_evpn_es *es, const struct
 	if (conf && conf->non_revertive)
 		UNSET_FLAG(answer.caps_differ, EVPN_DF_CAP_DONT_PREEMPT);
 	return answer;
+}
+
+static int df_who(const struct df_members *m, const struct evpn_df_answer *answer)
+{
+	if (answer->forwarder == EVPN_DF_NONE)
+		return EVPN_HO_NOBODY;
+	return answer->forwarder == m->own ? EVPN_HO_SELF : (int)answer->forwarder;
+}
+
+/*
+ * Who counts as elected while this node's route does not say yet what it is to say
+ * (evpn_ho_winner()). wished: the answer is the one by what it is to say.
+ */
+static struct evpn_df_answer df_elect_both(const struct bgp_evpn_es *es, struct df_members *m,
+					   uint32_t v, bool lowest, bool *wished)
+{
+	struct evpn_df_answer said = df_elect(es, m, v, lowest), other;
+	struct evpn_df_say say;
+
+	*wished = false;
+	if (!m->changes)
+		return said;
+	say = m->members[m->own].say;
+	m->members[m->own].say = m->wished;
+	other = df_elect(es, m, v, lowest);
+	m->members[m->own].say = say;
+	*wished = evpn_ho_winner(df_who(m, &other), df_who(m, &said)) == df_who(m, &other);
+	return *wished ? other : said;
 }
 
 /* ------------------------------------------------------------------ */
@@ -965,6 +1014,8 @@ struct df_finding {
 	bool may;
 	/* its wait goes on while this node stands for the EVI */
 	bool stands;
+	/* elected and other are by what this node's route is to say, and it does not yet */
+	bool changes;
 	/* another node says the other mode */
 	bool differs;
 	/* the number of the EVI decides who is elected */
@@ -992,7 +1043,7 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 
 	facts.held = bgp_evpn_lease_may_open(facts.open);
 	own = df_members_look(m, es_evi);
-	answer = df_elect(es_evi->es, m, v, conf && df_conf_lowest(conf, v));
+	answer = df_elect_both(es_evi->es, m, v, conf && df_conf_lowest(conf, v), &found.changes);
 	/* a disabled segment closes by itself, whatever the others say */
 	facts.differs = facts.entry != EVPN_ES_ENTRY_DISABLED &&
 			evpn_df_modes_differ(m->members, darr_len(m->members), m->own,
@@ -1006,7 +1057,8 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 		found.other = &m->next_hops[answer.forwarder];
 	if (m->own != EVPN_DF_NONE) {
 		facts.elected = answer.forwarder == m->own;
-		found.may = facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && !facts.differs &&
+		found.may = es_evi->es->out_step.may &&
+			    facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && !facts.differs &&
 			    facts.held && evpn_port_evi_heard(&facts);
 		found.backup = answer.backup == m->own;
 		found.stands = m->members[m->own].routes;
@@ -1103,7 +1155,11 @@ void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi)
 /* what this node says of itself                                      */
 /* ------------------------------------------------------------------ */
 
-bool bgp_evpn_df_own_waits(const struct bgp_evpn_es *es)
+/*
+ * What the ES route is to say is not decided: this node is away, and does not know yet
+ * whether another one is in charge. The route waits for df_own_look().
+ */
+static bool df_own_waits(const struct bgp_evpn_es *es)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
 
@@ -1245,8 +1301,10 @@ static struct evpn_port_facts df_port_look(struct bgp_evpn_es *es, bool connecte
 			  facts.first_routes == EVPN_FIRST_ROUTES_IN && may_leave, &received->what,
 			  now);
 	*rest = evpn_df_wait_rest(&es->port_wait, now);
-	/* without an entry nobody can say that the port may open */
-	facts.waits = es->port_wait.wait != EVPN_DF_WAIT_OVER || !bgp_evpn_df_conf_find(&es->esi);
+	/* without an entry nobody can say that the port may open, nor while the routes say the other mode */
+	facts.waits = es->port_wait.wait != EVPN_DF_WAIT_OVER ||
+		      !bgp_evpn_df_conf_find(&es->esi) ||
+		      (bgp_evpn_df_one_forwarder(es) && !es->out_step.may);
 	return facts;
 }
 
@@ -1277,10 +1335,11 @@ static void df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool me
 }
 
 /*
- * The step of this node by what the others say. The settle asks for it where the ES route
- * comes back, and sends what it says.
+ * The step of this node by what the others say, for the route that the settle or the step of
+ * the segment sends behind it. The settle asks for it where the ES route comes back. Whether
+ * the state is another one.
  */
-static void df_own_look(struct bgp_evpn_es *es, bool conf_changed)
+static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
 	struct evpn_df_own_facts facts = {
@@ -1299,21 +1358,143 @@ static void df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 	/* one that is away and does not wait is not out, or goes out with what is configured */
 	if (!conf || (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back) ||
 	    (es->df_own.state == EVPN_DF_OWN_CONFIGURED && !conf_changed))
-		return;
+		return false;
 	m = df_members_get(es);
 	for (unsigned int i = 0; i < darr_len(m.members); i++)
 		if (i != m.own)
 			*darr_append(others) = m.members[i];
 	facts.others = others;
 	facts.count = darr_len(others);
-	own_conf = df_own_conf(conf);
+	own_conf = df_own_conf(es, conf);
 	own = evpn_df_own_step(&es->df_own, &own_conf, &facts);
 	darr_free(others);
 	df_members_free(&m);
 	if (own.state == es->df_own.state && own.pref == es->df_own.pref)
-		return;
+		return false;
 	es->df_own = own;
-	bgp_evpn_es_settle(es);
+	return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* what the routes of a segment say                                   */
+/* ------------------------------------------------------------------ */
+
+static enum evpn_ho_port df_es_port(const struct bgp_evpn_es *es)
+{
+	if (bgp_evpn_df_one_forwarder(es) &&
+	    (!bgp_zebra_evpn_connected() || bgp_model_evpn_replay_open() ||
+	     CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE)))
+		return EVPN_HO_PORT_UNKNOWN;
+	return CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP) &&
+			       !CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS)
+		       ? EVPN_HO_PORT_UP
+		       : EVPN_HO_PORT_DOWN;
+}
+
+/* An EVI at the port that is not known to be closed, NULL: there is none. */
+static const struct bgp_evpn_es_evi *df_es_not_closed(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) &&
+		    !bgp_evpn_handover_is_closed(es_evi))
+			return es_evi;
+	return NULL;
+}
+
+/* An EVI for which the ES route may not say yet what it is to say, NULL: there is none. */
+static const struct bgp_evpn_es_evi *df_es_holds(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (bgp_evpn_handover_holds(es_evi))
+			return es_evi;
+	return NULL;
+}
+
+enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
+{
+	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
+	const bool one = bgp_evpn_df_one_forwarder(es), may = es->out_step.may;
+	const struct evpn_ho_es was = es->out;
+	struct evpn_ho_es_facts facts = {
+		.now = df_now(),
+		.port = df_es_port(es),
+		.disabled = entry == EVPN_ES_ENTRY_DISABLED,
+		.single_active = entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
+	};
+	struct evpn_df_say wished;
+	bool away;
+
+	/* what is left of it is a port as any other, so nobody waits for its EVIs */
+	if (!CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) || CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) ||
+	    !bgp_evpn_df_conf_find(&es->esi)) {
+		es->out = (struct evpn_ho_es){};
+		es->out_step = (struct evpn_ho_es_out){};
+		es->df_says = false;
+		return was.out ? EVPN_HO_ES_WITHDRAWS : EVPN_HO_ES_KEEPS;
+	}
+	wished = df_wished(es);
+	away = df_own_waits(es);
+	facts.changed = !away && (!es->df_says || !df_same_say(&wished, &es->df_said));
+	/* with several forwarders no other node waits for this one, and it for none */
+	facts.closed = !one || ((evpn_ho_es_leaves(&facts) ||
+				 es->out.single_active != facts.single_active) &&
+				!df_es_not_closed(es));
+	/* one that was not elected by its route gives no role up with it */
+	facts.held = one && facts.changed && es->df_says &&
+		     es->df_own.state != EVPN_DF_OWN_WAITS &&
+		     (!df_same_say(&wished, &es->df_looked) || df_es_holds(es));
+	evpn_ho_es_step(&es->out, &facts, &es->out_step);
+
+	if (away || es->out_step.does == EVPN_HO_ES_WITHDRAWS)
+		es->df_says = false;
+	else if (es->out_step.does == EVPN_HO_ES_ANNOUNCES ||
+		 es->out_step.does == EVPN_HO_ES_CHANGES) {
+		es->df_says = true;
+		es->df_said = wished;
+	}
+	if (!one)
+		return es->out_step.does;
+	/* the others have to hear of the mode, and to close, before a port of this node opens */
+	if (es->out_step.does == EVPN_HO_ES_ANNOUNCES && was.out)
+		df_begins_anew(es);
+	if (es->out_step.does != EVPN_HO_ES_KEEPS || es->out_step.may != may)
+		bgp_evpn_df_mark(es);
+	es->df_waits |= !es->out_step.may;
+	return es->out_step.does;
+}
+
+const struct bgp_evpn_es_evi *bgp_evpn_df_es_waits(const struct bgp_evpn_es *es, char *why,
+						   size_t len)
+{
+	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
+	const struct bgp_evpn_es_evi *es_evi;
+	struct evpn_df_say wished;
+
+	snprintfrr(why, len, "%s", "");
+	if (!es->out_step.waits || !bgp_evpn_df_conf_find(&es->esi))
+		return NULL;
+	if (entry == EVPN_ES_ENTRY_DISABLED || df_es_port(es) == EVPN_HO_PORT_DOWN ||
+	    es->out.single_active != (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)) {
+		snprintfrr(why, len, "%s",
+			   entry == EVPN_ES_ENTRY_DISABLED	  ? "disable"
+			   : df_es_port(es) == EVPN_HO_PORT_DOWN  ? "port down"
+			   : entry == EVPN_ES_ENTRY_SINGLE_ACTIVE ? "single-active"
+								  : "all-active");
+		return df_es_not_closed(es);
+	}
+	es_evi = df_es_holds(es);
+	wished = df_wished(es);
+	if (df_has_preference(bgp_evpn_df_conf_find(&es->esi)))
+		snprintfrr(why, len, "preference %u", wished.pref);
+	else
+		snprintfrr(why, len, "%s", "df-election");
+	return es_evi;
 }
 
 /* One look at a segment, or at some of its EVIs. */
@@ -1368,6 +1549,7 @@ static void df_evi_hand_over(struct df_look *look, struct bgp_evpn_es_evi *es_ev
 		.backup = found->backup,
 		.may = found->may && look->connected && !stale,
 		.by_number = found->by_number,
+		.changes = found->changes,
 	};
 	bool waits;
 
@@ -1415,7 +1597,7 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 
 	df_evi_unmark(es_evi);
 	found = df_find(es_evi, look->m);
-	if (look->segment.single_active) {
+	if (es_evi->handover) {
 		df_evi_hand_over(look, es_evi, &found);
 		return;
 	}
@@ -1472,6 +1654,8 @@ static void df_look_through(struct df_look *look, bool all)
 	evpn_df_first_end(&es->df_first, evis, served,
 			  !look->segment.table_waits && !bgp_model_evpn_replay_open());
 	look->m->asked_all |= all;
+	if (all)
+		es->df_looked = look->m->changes ? look->m->wished : es->df_said;
 	es->df_waits |= es->df_first.wait == EVPN_DF_WAIT_RUNS;
 	/* the beginning ends by its time too, where no EVI waits and nothing asks for a pass */
 	df_wait_arm(es, df_sooner(look->rest, evpn_df_first_rest(&es->df_first, look->now)));
@@ -1528,10 +1712,13 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 	};
 	const bool may_leave = !bgp_evpn_local_es_bgp(es)->main_peers_update_hold;
 	const enum evpn_df_wait first = es->df_first.wait;
+	const int64_t wake = es->out_step.wake;
 	struct evpn_port_facts port = df_port_look(es, look.connected, may_leave, received,
 						   look.now, &look.rest);
 	enum evpn_port_word word;
 
+	if (wake)
+		look.rest = df_sooner(look.rest, wake > (int64_t)look.now ? wake - look.now : 1);
 	/* also where all words are said: who counts is another one behind the wait */
 	df_table_awaited |= look.segment.table_waits;
 	evpn_df_first_look(&es->df_first, m->own != EVPN_DF_NONE, may_leave, look.now);
@@ -1563,7 +1750,7 @@ static void df_pass(struct event *event)
 	struct bgp_evpn_es *es;
 	struct listnode *node;
 	struct df_members m;
-	bool held = false, all, retry, words_first, differed;
+	bool held = false, all, retry, words_first, differed, moved;
 	struct df_received received = { .what.until = UINT64_MAX };
 
 	bgp_evpn_handover_fill();
@@ -1585,11 +1772,15 @@ static void df_pass(struct event *event)
 		 * forward for as long as at each other change of the role.
 		 */
 		words_first = es->df_own.state == EVPN_DF_OWN_AWAY && df_es_unsaid(es);
-		if (!words_first)
-			df_own_look(es, false);
+		moved = !words_first && df_own_look(es, false);
+		/* with several forwarders no EVI has to close in front of the route */
+		if (moved && !bgp_evpn_df_one_forwarder(es)) {
+			bgp_evpn_es_settle(es);
+			moved = false;
+		}
 		m = df_members_get(es);
 		/* it is in the word of each EVI, whichever of them asked */
-		all |= m.other != es->df_other || df_neighbors_told != es->df_sure;
+		all |= moved || m.other != es->df_other || df_neighbors_told != es->df_sure;
 		es->df_other = m.other;
 		es->df_sure = df_neighbors_told;
 		df_received_look(&received, &es->df_first);
@@ -1600,7 +1791,11 @@ static void df_pass(struct event *event)
 		bgp_evpn_handover_stepped(es);
 		df_members_free(&m);
 		if (words_first)
-			df_own_look(es, false);
+			moved = df_own_look(es, false);
+		if (moved)
+			bgp_evpn_es_settle(es);
+		else
+			bgp_evpn_es_follow(es);
 		/* behind the words: a host goes by the port as it is from here on */
 		bgp_evpn_es_hosts_look(&es->esi);
 	}
@@ -1986,9 +2181,9 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 		return "LACP bypass";
 	if (!es->es_base_frag || !es->es_base_frag->rd_held)
 		return "no RD";
-	if (bgp_evpn_df_own_waits(es) && df_old_stands(es))
+	if (df_own_waits(es) && df_old_stands(es))
 		return "back, zebra still has roles from before the restart";
-	if (bgp_evpn_df_own_waits(es))
+	if (df_own_waits(es))
 		return bgp_evpn_first_routes_in()
 			       ? "back, and waits for the ES routes of the others"
 			       : "back, and waits for the first routes of the neighbors";

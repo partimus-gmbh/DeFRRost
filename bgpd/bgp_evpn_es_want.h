@@ -29,11 +29,12 @@
 struct bgp_evpn_es_facts {
 	/* the segment is one of this node, and does not end */
 	bool local;
-	bool up;
-	/* LACP bypass: the port forwards for the one device behind it alone */
-	bool bypass;
+	/* its routes are to be out: evpn_ho_es.out, by the port and the settings */
+	bool out;
+	/* the mode they say, or the one of the settings while they are not out */
+	bool single_active;
 	/* a disabled one has no route at all, its port is closed */
-	enum evpn_es_entry entry;
+	bool disabled;
 	/*
 	 * Of an all-active one alone. The routes of a single-active one say who can
 	 * serve an EVI, so they are out while this node can.

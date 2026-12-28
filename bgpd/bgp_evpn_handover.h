@@ -82,6 +82,8 @@ struct bgp_evpn_handover_look {
 	/* evpn_ho_facts.may and by_number */
 	bool may;
 	bool by_number;
+	/* the ES route is to say something else than it does, and the answer is by that */
+	bool changes;
 	/*
 	 * the others had their time to hear this node's routes and it has all that they sent
 	 * before. Without it nothing opens, and what is open stays
@@ -111,6 +113,10 @@ extern void bgp_evpn_handover_told(struct bgp_evpn_es_evi *es_evi, uint32_t coun
 extern bool bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t count);
 /* The ms until the next step if nothing happens before, 0: none is due by time. */
 extern unsigned int bgp_evpn_handover_rest(const struct bgp_evpn_es_evi *es_evi, int64_t now);
+/* Nobody can have a frame for the EVI here (evpn_ho_is_closed()). Without a record nobody knows. */
+extern bool bgp_evpn_handover_is_closed(const struct bgp_evpn_es_evi *es_evi);
+/* As of the last step: the EVI holds the ES route back (evpn_ho_holds()). */
+extern bool bgp_evpn_handover_holds(const struct bgp_evpn_es_evi *es_evi);
 /* That time has come. */
 extern bool bgp_evpn_handover_due(const struct bgp_evpn_es_evi *es_evi, int64_t now);
 

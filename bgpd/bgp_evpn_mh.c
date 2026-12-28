@@ -724,7 +724,7 @@ static struct prefix_rd *bgp_evpn_es_frag_rd(struct bgp_evpn_es_frag *es_frag)
 /* Build extended community for EVPN ES (type-4) route */
 static void bgp_evpn_type4_route_extcomm_build(struct bgp_evpn_es *es, struct attr *attr)
 {
-	const struct evpn_df_say say = bgp_evpn_df_own_say(es);
+	const struct evpn_df_say say = es->df_said;
 	struct ecommunity_val eval_tmp;
 	bgp_encap_types tnl_type;
 	struct ethaddr mac;
@@ -909,8 +909,7 @@ static void bgp_evpn_type1_es_route_extcomm_build(struct bgp_evpn_es_frag *es_fr
 	ecommunity_append_val_unchecked(ecom, &eval_tmp);
 
 	/* ESI label */
-	encode_esi_label_extcomm(&eval_tmp, bgp_evpn_df_entry(&es_frag->es->esi) ==
-						    EVPN_ES_ENTRY_SINGLE_ACTIVE);
+	encode_esi_label_extcomm(&eval_tmp, es_frag->es->out.single_active);
 	ecommunity_append_val_unchecked(ecom, &eval_tmp);
 
 	/* Add export RTs for all L2-VNIs associated with this ES */
@@ -1089,15 +1088,17 @@ static struct bgp_evpn_es_want bgp_evpn_es_wants(const struct bgp_evpn_es *es)
 	 * takes the entry away is here before or after zebra's word that the
 	 * segment ends.
 	 */
+	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
 	const struct bgp_evpn_es_facts facts = {
 		.local = CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
 			 !CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) && bgp_evpn_df_conf_find(&es->esi),
-		.up = CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP),
-		.bypass = CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
-		.entry = bgp_evpn_df_entry(&es->esi),
+		.out = es->out.out,
+		.single_active = es->out.out ? es->out.single_active
+					     : entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
+		.disabled = entry == EVPN_ES_ENTRY_DISABLED,
 		.evi_tx = bgp_mh_info->enable_ead_evi_tx,
 		.evi_down_links = bgp_mh_info->ead_evi_adv_for_down_links,
-		.say_waits = bgp_evpn_df_own_waits(es),
+		.say_waits = !es->df_says,
 	};
 
 	return bgp_evpn_es_want(&facts);
@@ -1136,7 +1137,7 @@ static void bgp_evpn_es_member_set(struct bgp *bgp, struct bgp_evpn_es *es, bool
 	/* bridge domains and tenants are there with the EVPN role alone */
 	if (!bgp_get_evpn() || bm->terminating)
 		return;
-	/* what the A-D per EVI routes say goes with the mode of this node's own entry */
+	/* a handover begins with the settings, and ends when no route says the mode any more */
 	if (bgp_evpn_handover_mode_moved(es))
 		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 			bgp_evpn_es_evi_say(es_evi);
@@ -1245,11 +1246,35 @@ static void bgp_evpn_es_settle_to(struct bgp_evpn_es *es, const struct bgp_evpn_
 		bgp_evpn_es_evi_settle(es_evi, true);
 }
 
-void bgp_evpn_es_settle(struct bgp_evpn_es *es)
+/* The routes by what the last step of es came to. */
+static void bgp_evpn_es_settle_behind(struct bgp_evpn_es *es, enum evpn_ho_es_does does)
 {
 	const struct bgp_evpn_es_want want = bgp_evpn_es_wants(es);
+	const bool were_out = CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI);
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
 
 	bgp_evpn_es_settle_to(es, &want);
+	/* another mode: those that stay out say something else now */
+	if (does != EVPN_HO_ES_ANNOUNCES || !were_out || !want.evis)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		bgp_evpn_es_evi_settle(es_evi, true);
+}
+
+void bgp_evpn_es_settle(struct bgp_evpn_es *es)
+{
+	const enum evpn_ho_es_does does = bgp_evpn_df_es_step(es);
+
+	bgp_evpn_es_settle_behind(es, does);
+}
+
+void bgp_evpn_es_follow(struct bgp_evpn_es *es)
+{
+	const enum evpn_ho_es_does does = bgp_evpn_df_es_step(es);
+
+	if (does != EVPN_HO_ES_KEEPS)
+		bgp_evpn_es_settle_behind(es, does);
 }
 
 /* A setting changed that every local segment asks. */

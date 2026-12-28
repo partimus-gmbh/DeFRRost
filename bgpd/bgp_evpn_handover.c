@@ -95,6 +95,8 @@ struct bgp_evpn_handover {
 	/* the last report, and whether a step had it */
 	uint32_t report;
 	bool reported;
+	/* evpn_ho_holds() for the ES route that is to go out */
+	bool holds;
 	/* when the next step is due, 0: it is not by time */
 	int64_t wake;
 	/* asking: it waits for this node */
@@ -186,11 +188,6 @@ static struct event *t_ask;
 static int64_t now_ms(void)
 {
 	return monotime_ns() / 1000000;
-}
-
-static bool is_single_active(const struct bgp_evpn_es *es)
-{
-	return bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE;
 }
 
 static struct handover_segment *segment_of(const struct bgp_evpn_es *es)
@@ -679,7 +676,11 @@ static void record_say(struct bgp_evpn_handover *record)
 size_t bgp_evpn_handover_said(const struct bgp_evpn_es_evi *es_evi,
 			      uint8_t out[EVPN_HO_WIRE_OCTETS])
 {
-	return es_evi->handover ? evpn_ho_wire_encode(&es_evi->handover->says, out) : 0;
+	const struct bgp_evpn_handover *record = es_evi->handover;
+
+	if (!record || !es_evi->es->out.single_active)
+		return 0;
+	return evpn_ho_wire_encode(&record->says, out);
 }
 
 /* ------------------------------------------------------------------ */
@@ -875,6 +876,8 @@ void bgp_evpn_handover_step(struct bgp_evpn_es_evi *es_evi,
 		record->differs_from = member->next_hop;
 		record->other_number = heard[out.differs].other;
 	}
+	record->holds = look->changes && facts.winner >= 0 &&
+			evpn_ho_holds(&record->state, facts.winner, heard[facts.winner].mark);
 	darr_free(heard);
 
 	member = member_at(record, out.waits_for);
@@ -933,6 +936,16 @@ bool bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t count)
 	record->reported = true;
 	bgp_evpn_df_evi_ask(es_evi);
 	return true;
+}
+
+bool bgp_evpn_handover_is_closed(const struct bgp_evpn_es_evi *es_evi)
+{
+	return es_evi->handover && evpn_ho_is_closed(&es_evi->handover->state);
+}
+
+bool bgp_evpn_handover_holds(const struct bgp_evpn_es_evi *es_evi)
+{
+	return es_evi->handover && es_evi->handover->holds;
 }
 
 unsigned int bgp_evpn_handover_rest(const struct bgp_evpn_es_evi *es_evi, int64_t now)
@@ -1120,7 +1133,7 @@ static void record_end(struct bgp_evpn_handover *record)
 void bgp_evpn_handover_settle(struct bgp_evpn_es_evi *es_evi, bool stays)
 {
 	const bool wanted = stays && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) &&
-			    is_single_active(es_evi->es);
+			    bgp_evpn_df_one_forwarder(es_evi->es);
 
 	if (wanted && !es_evi->handover)
 		record_begin(es_evi);
@@ -1136,7 +1149,7 @@ void bgp_evpn_handover_evi_ends(struct bgp_evpn_es_evi *es_evi)
 
 bool bgp_evpn_handover_mode_moved(const struct bgp_evpn_es *es)
 {
-	return !!segment_of(es) != is_single_active(es);
+	return !!segment_of(es) != bgp_evpn_df_one_forwarder(es);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1336,12 +1349,16 @@ void bgp_evpn_handover_es_show(struct vty *vty, struct bgp_evpn_es *es, json_obj
 	const struct bgp_evpn_handover *record;
 	struct handover_segment *segment;
 	unsigned int in[EVPN_HO_OPEN + 1] = {};
+	const struct bgp_evpn_es_evi *open;
 	struct sharing sharing;
+	json_object *json_waits;
+	char waits[32];
 
 	ask_now();
 	segment = segment_of(es);
 	if (!segment)
 		return;
+	open = bgp_evpn_df_es_waits(es, waits, sizeof(waits));
 	sharing = sharing_of(segment);
 	frr_each (records_const, &segment->records, record)
 		in[record->state.where]++;
@@ -1352,6 +1369,11 @@ void bgp_evpn_handover_es_show(struct vty *vty, struct bgp_evpn_es *es, json_obj
 			in[EVPN_HO_ASKING], segment->asks_long, EVPN_HO_LONG_MS / 1000);
 		vty_out(vty, "   %u routes with a question or an answer that does not count\n",
 			es->handover_ignored);
+		if (waits[0] && open)
+			vty_out(vty, "   Not announced yet: %s waits for VNI %u to close\n", waits,
+				open->vpn->vni);
+		else if (waits[0])
+			vty_out(vty, "   Not announced yet: %s\n", waits);
 		if (segment->differ)
 			vty_out(vty,
 				"   %u VNIs are kept closed, another node has a different number for the EVI\n",
@@ -1369,6 +1391,13 @@ void bgp_evpn_handover_es_show(struct vty *vty, struct bgp_evpn_es *es, json_obj
 		json_object_int_add(json_handover, where_text(where), in[where]);
 	json_object_int_add(json_handover, "waitsLong", segment->asks_long);
 	json_object_int_add(json_handover, "keptClosedByNumber", segment->differ);
+	if (waits[0]) {
+		json_waits = json_object_new_object();
+		json_object_string_add(json_waits, "for", waits);
+		if (open)
+			json_object_int_add(json_waits, "vni", open->vpn->vni);
+		json_object_object_add(json_handover, "waits", json_waits);
+	}
 	if (sharing.count) {
 		json_sharing = json_object_new_object();
 		json_vnis = json_object_new_array();
