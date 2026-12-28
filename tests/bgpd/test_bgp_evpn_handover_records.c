@@ -2039,7 +2039,7 @@ static void next_ends_replay(void)
 	next.all = true;
 	next.named[0] &= next.segment;
 	next.named[1] &= next.segment;
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 }
 
 static void next_happens(enum next_event event)
@@ -2497,7 +2497,7 @@ static void replay_ends(void)
 	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all))
 		return;
 	bgp_evpn_zebra_replay_done(base, true);
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 }
 
 static void process_stop(void)

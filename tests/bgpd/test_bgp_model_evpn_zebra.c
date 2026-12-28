@@ -609,7 +609,7 @@ static void echo(void)
 	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, id))
 		return;
 	bgp_evpn_zebra_replay_done(base, true);
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 }
 
 /* The DONE of the last full request, and the echo of its SYNC: is the replay open behind them? */
@@ -618,7 +618,7 @@ static bool open_behind(bool complete)
 	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, complete, last_id(0)))
 		return true;
 	bgp_evpn_zebra_replay_done(base, complete);
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 	return bgp_model_evpn_replay_open();
 }
 
@@ -900,7 +900,7 @@ static void zebra_answer_full(uint32_t id)
 	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, id))
 		return;
 	bgp_evpn_zebra_replay_done(base, true);
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 }
 
 /* zebra answers what bgpd asked, from its state now. */
@@ -1256,7 +1256,7 @@ static void segment_kind_cases(void)
 	add(100, RED_ID);
 	bgp_zclient->sock = -1;
 	check("zebra has bd100 again behind its DONE: zebra is told of its peer", ok && peers_told);
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 
 	/* bd100 went, the peer comes into bd200 behind the DONE, in front of the echo */
 	all_in_service();
@@ -1275,7 +1275,7 @@ static void segment_kind_cases(void)
 	bgp_zclient->sock = -1;
 	check("a peer that ended comes into bd200 behind the DONE: zebra is told of it",
 	      ok && peers_told);
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 	check("the peer stays active by bd200 behind the echo", ok && active_peer(SEGMENT1));
 
 	all_in_service();

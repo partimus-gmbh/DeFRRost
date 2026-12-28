@@ -798,7 +798,7 @@ static void vrf_gone_with_zebra(bool echo_out)
 	      replay_waited_for());
 	given("the replay is over", bgp_model_evpn_replay_all_done(UL_ID, 1, true, replay_asked));
 	bgp_evpn_zebra_replay_done(bgp, true);
-	bgp_evpn_zebra_replay_synced(bgp, bgp->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(bgp, bgp->evpn_attachment->zebra_sync_id);
 	check("the replay behind that is over with its echo", !replay_waited_for());
 }
 

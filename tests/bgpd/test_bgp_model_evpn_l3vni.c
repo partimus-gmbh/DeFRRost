@@ -473,7 +473,7 @@ static void done(void)
 /* The echo of the SYNC that done() sent. */
 static void echo(void)
 {
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 }
 
 /* lib deletes the VRF name; a hold it has on an instance is given back. */

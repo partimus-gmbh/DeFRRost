@@ -703,7 +703,7 @@ static void many_segments_case(void)
 	for (unsigned int i = 0; i < MANY; i++)
 		tell(telling.bgp, i);
 	bgp_evpn_zebra_replay_done(telling.bgp, true);
-	bgp_evpn_zebra_replay_synced(telling.bgp, telling.bgp->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(telling.bgp, telling.bgp->evpn_attachment->zebra_sync_id);
 	check("zebra's replay is at its end: each segment has its ES route",
 	      announced(telling.bgp) == MANY);
 	many_end(telling.bgp);

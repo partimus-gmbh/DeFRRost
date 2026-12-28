@@ -26,6 +26,8 @@
 #include "vxlan.h"
 
 #include "bgpd/bgp_evpn_attach_decide.h"
+#include "bgpd/bgp_evpn_import.h"
+#include "bgpd/bgp_rib_key.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,6 +81,23 @@ struct bgp_evpn_attachment {
 	/* what the domain has in it ends: nothing new is linked to a segment */
 	bool leaving;
 	struct bgp_evpn_settings settings;
+
+	/* the bridge domains and tenants that need the routes that came before them */
+	struct evpn_import import;
+	/* the next step of the walk that brings them, and where it goes on */
+	struct event *t_import;
+	struct bgp_rib_key import_key;
+	/* what its steps took so far, else those of the last one, and when the last step was */
+	uint64_t import_took_us;
+	struct timeval import_step;
+
+	/* zebra's replay read the kernel's tables completely */
+	bool zebra_reads_complete;
+	/*
+	 * The id of the EVPN_REPLAY_SYNC sent after zebra's replay and not
+	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
+	 */
+	uint32_t zebra_sync_id;
 };
 
 /* The settings of the domain that runs over bgp. The defaults where none does, or for no bgp. */

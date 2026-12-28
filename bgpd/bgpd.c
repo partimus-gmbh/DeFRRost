@@ -5090,7 +5090,6 @@ int bgp_delete(struct bgp *bgp)
 	struct peer_connection *connection;
 	uint32_t b_ann_cnt = 0;
 	uint32_t a_ann_cnt = 0;
-	size_t waiting;
 
 	assert(bgp);
 
@@ -5108,15 +5107,11 @@ int bgp_delete(struct bgp *bgp)
 		    zebra_announce_count(&bm->zebra_announce_early_head);
 	bgp_zebra_announce_drop(bgp, NULL);
 
-	/* its bridge domains get no routes any more */
-	waiting = bgp_evpn_import_open(bgp);
-	bgp_evpn_import_stop(bgp);
-
 	if (BGP_DEBUG(zebra, ZEBRA)) {
 		a_ann_cnt = zebra_announce_count(&bm->zebra_announce_head) +
 			    zebra_announce_count(&bm->zebra_announce_early_head);
-		zlog_debug("FIFO Cleanup Count during BGP %s deletion :: Zebra Announce - before %u after %u :: bridge domains that waited for routes %zu",
-			   bgp->name_pretty, b_ann_cnt, a_ann_cnt, waiting);
+		zlog_debug("FIFO Cleanup Count during BGP %s deletion :: Zebra Announce - before %u after %u",
+			   bgp->name_pretty, b_ann_cnt, a_ann_cnt);
 	}
 
 	/* Cleanup for peer connection batching */

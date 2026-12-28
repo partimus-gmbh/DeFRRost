@@ -3400,13 +3400,13 @@ bool bgp_model_evpn_replay_names(void)
 {
 	const struct bgp *base = mevpn_replay_base();
 
-	return base && (mevpn.replay_all || (base->evpn_info && base->evpn_info->zebra_sync_id));
+	return base && (mevpn.replay_all || base->evpn_attachment->zebra_sync_id);
 }
 
 bool bgp_model_evpn_replay_open(void)
 {
 	const struct bgp *base = mevpn_replay_base();
 
-	return base && (mevpn.replay_all || mevpn.replay_again_ms ||
-			(base->evpn_info && base->evpn_info->zebra_sync_id));
+	return base &&
+	       (mevpn.replay_all || mevpn.replay_again_ms || base->evpn_attachment->zebra_sync_id);
 }

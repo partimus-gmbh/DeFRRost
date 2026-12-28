@@ -5125,11 +5125,10 @@ void bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes)
  * between two events is the key of its place: the route there, its RD and every
  * other route may go or come.
  */
-static void evpn_members_import_walk(struct bgp *bgp, struct event *e)
+static void evpn_members_import_walk(struct bgp_evpn_attachment *att, struct event *e)
 {
 	static const struct evpn_import_scope walked = { .kind = EVPN_IMPORT_OF_WALK };
-	struct bgp_table *rib = bgp->rib[AFI_L2VPN][SAFI_EVPN];
-	struct bgp_evpn_info *info = bgp->evpn_info;
+	struct bgp_table *rib = att->transport->rib[AFI_L2VPN][SAFI_EVPN];
 	const struct prefix_evpn *evp;
 	struct bgp_dest *dest = NULL;
 	struct bgp_path_info *pi;
@@ -5138,19 +5137,19 @@ static void evpn_members_import_walk(struct bgp *bgp, struct event *e)
 	struct bgp_rib_iter it;
 
 	monotime(&begin);
-	switch (evpn_import_next(&info->import)) {
+	switch (evpn_import_next(&att->import)) {
 	case EVPN_IMPORT_REST:
 		return;
 	case EVPN_IMPORT_BEGIN:
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("A walk over the EVPN table for %zu bridge domains and tenants begins",
-				   evpn_import_open(&info->import));
-		evpn_import_begin(&info->import);
-		info->import_took_us = 0;
+				   evpn_import_open(&att->import));
+		evpn_import_begin(&att->import);
+		att->import_took_us = 0;
 		dest = bgp_rib_first(&it, rib);
 		break;
 	case EVPN_IMPORT_GO_ON:
-		dest = bgp_rib_resume(&it, rib, &info->import_key, BGP_RIB_RESUME_AFTER);
+		dest = bgp_rib_resume(&it, rib, &att->import_key, BGP_RIB_RESUME_AFTER);
 		break;
 	}
 	for (; dest; dest = bgp_rib_next(&it)) {
@@ -5164,45 +5163,43 @@ static void evpn_members_import_walk(struct bgp *bgp, struct event *e)
 		if (e && event_should_yield(e))
 			break;
 	}
-	bgp_rib_iter_save(&it, &info->import_key);
+	bgp_rib_iter_save(&it, &att->import_key);
 	bgp_rib_iter_done(&it);
 	if (!dest) {
-		evpn_import_end(&info->import);
+		evpn_import_end(&att->import);
 		bgp_evpn_df_ask();
 	}
 	bgp_path_dest_selections_check();
-	info->import_took_us += monotime_since(&begin, NULL);
-	monotime(&info->import_step);
+	att->import_took_us += monotime_since(&begin, NULL);
+	monotime(&att->import_step);
 }
 
 static void evpn_import_event(struct event *e);
 
-static void evpn_import_schedule(struct bgp *bgp)
+static void evpn_import_schedule(struct bgp_evpn_attachment *att)
 {
-	struct bgp_evpn_info *info = bgp->evpn_info;
-
-	switch (evpn_import_next(&info->import)) {
+	switch (evpn_import_next(&att->import)) {
 	case EVPN_IMPORT_REST:
-		event_cancel(&info->t_import);
+		event_cancel(&att->t_import);
 		break;
 	case EVPN_IMPORT_BEGIN:
-		event_add_timer_msec(bm->master, evpn_import_event, bgp,
-				     evpn_import_pause_ms(info->import_took_us,
-							  monotime_since(&info->import_step, NULL)),
-				     &info->t_import);
+		event_add_timer_msec(bm->master, evpn_import_event, att,
+				     evpn_import_pause_ms(att->import_took_us,
+							  monotime_since(&att->import_step, NULL)),
+				     &att->t_import);
 		break;
 	case EVPN_IMPORT_GO_ON:
-		event_add_event(bm->master, evpn_import_event, bgp, 0, &info->t_import);
+		event_add_event(bm->master, evpn_import_event, att, 0, &att->t_import);
 		break;
 	}
 }
 
 static void evpn_import_event(struct event *e)
 {
-	struct bgp *bgp = EVENT_ARG(e);
+	struct bgp_evpn_attachment *att = EVENT_ARG(e);
 
-	evpn_members_import_walk(bgp, e);
-	evpn_import_schedule(bgp);
+	evpn_members_import_walk(att, e);
+	evpn_import_schedule(att);
 }
 
 /*
@@ -5212,10 +5209,10 @@ static void evpn_import_event(struct event *e)
  */
 static void evpn_bd_import_ask(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+	if (!bgp_evpn_runs_over(bgp))
 		return;
-	evpn_import_ask(&bgp->evpn_info->import, &vpn->import);
-	evpn_import_schedule(bgp);
+	evpn_import_ask(&bgp->evpn_attachment->import, &vpn->import);
+	evpn_import_schedule(bgp->evpn_attachment);
 }
 
 /* The bridge domain is not live any more, or ends. */
@@ -5223,7 +5220,8 @@ static void evpn_bd_import_leave(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	evpn_import_leave(&vpn->import);
 	bgp_evpn_df_ask();
-	evpn_import_schedule(bgp);
+	if (bgp->evpn_attachment)
+		evpn_import_schedule(bgp->evpn_attachment);
 }
 
 /*
@@ -5239,16 +5237,14 @@ static void evpn_vrf_import_wait(struct bgp *bgp_vrf)
 		evpn_import_leave(&bgp_vrf->evpn_info->tenant_import);
 		return;
 	}
-	evpn_import_ask(&bgp_evpn->evpn_info->import, &bgp_vrf->evpn_info->tenant_import);
-	evpn_import_schedule(bgp_evpn);
+	evpn_import_ask(&bgp_evpn->evpn_attachment->import, &bgp_vrf->evpn_info->tenant_import);
+	evpn_import_schedule(bgp_evpn->evpn_attachment);
 }
 
-void bgp_evpn_import_stop(struct bgp *bgp)
+void bgp_evpn_import_stop(struct bgp_evpn_attachment *att)
 {
-	if (!bgp->evpn_info)
-		return;
-	evpn_import_leave_all(&bgp->evpn_info->import);
-	evpn_import_schedule(bgp);
+	evpn_import_leave_all(&att->import);
+	evpn_import_schedule(att);
 }
 
 /* The copies in table, one of the tables of target, by a pass over the route of each. */
@@ -5321,19 +5317,21 @@ bool bgp_evpn_import_waits(const struct evpn_bd *vpn)
 
 size_t bgp_evpn_import_open(const struct bgp *bgp)
 {
-	return bgp->evpn_info ? evpn_import_open(&bgp->evpn_info->import) : 0;
+	return bgp->evpn_attachment ? evpn_import_open(&bgp->evpn_attachment->import) : 0;
 }
 
 uint64_t bgp_evpn_import_walks(const struct bgp *bgp)
 {
-	return bgp->evpn_info ? bgp->evpn_info->import.walks : 0;
+	return bgp->evpn_attachment ? bgp->evpn_attachment->import.walks : 0;
 }
 
 void bgp_evpn_import_finish(struct bgp *bgp)
 {
+	if (!bgp->evpn_attachment)
+		return;
 	while (bgp_evpn_import_open(bgp))
-		evpn_members_import_walk(bgp, NULL);
-	evpn_import_schedule(bgp);
+		evpn_members_import_walk(bgp->evpn_attachment, NULL);
+	evpn_import_schedule(bgp->evpn_attachment);
 }
 
 static bool evpn_route_has_rmac(struct bgp_path_info *route, const void *event)
@@ -8920,11 +8918,10 @@ bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi, const st
 void bgp_evpn_zebra_connected(struct bgp *bgp)
 {
 	SET_FLAG(bgp->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
-	/* the SYNC of an earlier session is echoed to nobody */
-	if (bgp->evpn_info)
-		bgp->evpn_info->zebra_sync_id = 0;
 	if (!bgp->evpn_attachment)
 		return;
+	/* the SYNC of an earlier session is echoed to nobody */
+	bgp->evpn_attachment->zebra_sync_id = 0;
 	if (bgp->evpn_bd_hash)
 		hash_iterate(bgp->evpn_bd_hash, bgp_evpn_vni_zebra_lost, bgp);
 	bgp_evpn_mh_zebra_mark_stale();
@@ -8997,15 +8994,15 @@ void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
 {
 	static uint32_t sync_id;
 
-	if (!bgp->evpn_info)
+	if (!bgp->evpn_attachment)
 		return;
-	bgp->evpn_info->zebra_reads_complete = complete;
+	bgp->evpn_attachment->zebra_reads_complete = complete;
 	if (!complete)
 		zlog_warn(
 			"EVPN: zebra could not read all of the kernel's MACs and neighbors, keeping the local ones it did not replay");
 	if (++sync_id == 0)
 		sync_id = 1;
-	bgp->evpn_info->zebra_sync_id = sync_id;
+	bgp->evpn_attachment->zebra_sync_id = sync_id;
 	/*
 	 * zebra refuses the VTEPs of a segment while its EVPN is off, and the
 	 * connect can be before its configuration. It is on now. They go in
@@ -9020,8 +9017,8 @@ void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
 /* A full replay is asked again: the echo of the SYNC of the one before sweeps nothing. */
 void bgp_evpn_zebra_sync_forget(struct bgp *bgp)
 {
-	if (bgp->evpn_info)
-		bgp->evpn_info->zebra_sync_id = 0;
+	if (bgp->evpn_attachment)
+		bgp->evpn_attachment->zebra_sync_id = 0;
 }
 
 /*
@@ -9068,14 +9065,16 @@ static void bgp_evpn_zebra_sweep(struct bgp *bgp, bool complete)
  */
 void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 {
-	if (!bgp->evpn_info || !id || id != bgp->evpn_info->zebra_sync_id) {
+	struct bgp_evpn_attachment *att = bgp->evpn_attachment;
+
+	if (!att || !id || id != att->zebra_sync_id) {
 		if (bgp_debug_zebra(NULL))
 			zlog_debug("EVPN_REPLAY_SYNC id %u is no echo of the SYNC sent, ignored",
 				   id);
 		return;
 	}
-	bgp->evpn_info->zebra_sync_id = 0;
-	bgp_evpn_zebra_sweep(bgp, bgp->evpn_info->zebra_reads_complete);
+	att->zebra_sync_id = 0;
+	bgp_evpn_zebra_sweep(bgp, att->zebra_reads_complete);
 }
 
 void bgp_evpn_zebra_transport_away(struct bgp *bgp)
@@ -9105,7 +9104,7 @@ void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn)
 	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
 		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 	/* behind the DONE of the replay, which named every other VNI */
-	if (bgp->evpn_info && bgp->evpn_info->zebra_sync_id)
+	if (bgp->evpn_attachment && bgp->evpn_attachment->zebra_sync_id)
 		bgp_evpn_mh_zebra_vni_named(bgp, vpn);
 }
 
@@ -9307,10 +9306,6 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 	if (bgp->evpn_info) {
 		/* a tenant without its L3VNI's end, where the EVPN instance went first */
 		evpn_import_leave(&bgp->evpn_info->tenant_import);
-		/* every bridge domain left it above */
-		event_cancel(&bgp->evpn_info->t_import);
-		evpn_import_fini(&bgp->evpn_info->import);
-		bgp_rib_key_free(&bgp->evpn_info->import_key);
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
 
@@ -9345,8 +9340,6 @@ void bgp_evpn_init(struct bgp *bgp)
 	bgp->l2vnis->cmp = evpn_bd_list_cmp;
 	bgp->evpn_info = XCALLOC(MTYPE_BGP_EVPN_INFO, sizeof(struct bgp_evpn_info));
 	if (bgp->evpn_info) {
-		evpn_import_init(&bgp->evpn_info->import);
-
 		/*
 		 * The default of an IP-VRF's primary IP, the EVPN instance's
 		 * router ID as bgp_evpn_derive_pip() takes it. The default instance

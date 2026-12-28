@@ -1395,8 +1395,8 @@ static void segment_comes(bool held)
 	/* the start of this process is over: zebra told all, and its bridge domains have the routes */
 	bgp_evpn_import_finish(base);
 	bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all);
-	if (base->evpn_info->zebra_sync_id)
-		bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	if (base->evpn_attachment->zebra_sync_id)
+		bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 	bgp_evpn_local_es_del(base, &segment);
 	settled();
 	told_zebra[0] = '\0';
@@ -3234,7 +3234,7 @@ static bool old_route_stands_until_zebra_named_all(void)
 	bgp_evpn_local_es_del(base, &segment);
 	settled();
 	told_zebra[0] = '\0';
-	base->evpn_info->zebra_sync_id = 9;
+	base->evpn_attachment->zebra_sync_id = 9;
 	right = bgp_evpn_df_route_held();
 	zebra_names_segment(5, true);
 	settled();

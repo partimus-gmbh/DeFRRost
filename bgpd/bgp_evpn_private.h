@@ -531,23 +531,6 @@ extern int bgp_evpn_nlri_keyed_malformed(struct peer *peer, afi_t afi, safi_t sa
 					 struct evpn_nlri_error *err);
 
 struct bgp_evpn_info {
-	/* the bridge domains and tenants that need the routes that came before them */
-	struct evpn_import import;
-	/* the next step of the walk that brings them, and where it goes on */
-	struct event *t_import;
-	struct bgp_rib_key import_key;
-	/* what its steps took so far, else those of the last one, and when the last step was */
-	uint64_t import_took_us;
-	struct timeval import_step;
-
-	/* zebra's replay read the kernel's tables completely */
-	bool zebra_reads_complete;
-	/*
-	 * The id of the EVPN_REPLAY_SYNC sent after zebra's replay and not
-	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
-	 */
-	uint32_t zebra_sync_id;
-
 	/*
 	 * A tenant's import policy, beside its import route targets: no MAC/IP
 	 * route is imported (bgp_evpn_vrf_rt2_strip_symmetric_set())
@@ -1151,8 +1134,8 @@ extern size_t bgp_evpn_import_open(const struct bgp *bgp);
 extern uint64_t bgp_evpn_import_walks(const struct bgp *bgp);
 /* All that wait get their routes before it returns. */
 extern void bgp_evpn_import_finish(struct bgp *bgp);
-/* None waits any more: the instance ends. */
-extern void bgp_evpn_import_stop(struct bgp *bgp);
+/* None waits any more: the domain leaves its instance. */
+extern void bgp_evpn_import_stop(struct bgp_evpn_attachment *att);
 extern void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_map_vrf_to_its_rts(struct bgp *bgp_vrf);

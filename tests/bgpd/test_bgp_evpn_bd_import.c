@@ -662,10 +662,10 @@ static bool step(void)
 {
 	struct event ev;
 
-	if (!base->evpn_info->t_import)
+	if (!base->evpn_attachment->t_import)
 		return false;
-	ev = *base->evpn_info->t_import;
-	event_cancel(&base->evpn_info->t_import);
+	ev = *base->evpn_attachment->t_import;
+	event_cancel(&base->evpn_attachment->t_import);
 	memset(&ev.real, 0, sizeof(ev.real));
 	ev.yield = 0;
 	ev.func(&ev);
@@ -1080,7 +1080,7 @@ static void tenants_between_steps(void)
 
 static int64_t waits_ms(void)
 {
-	return event_timer_remain_msec(base->evpn_info->t_import);
+	return event_timer_remain_msec(base->evpn_attachment->t_import);
 }
 
 /*
@@ -1106,7 +1106,7 @@ static void walks_rest(void)
 	check("and not more than a second", waits_ms() <= 1000);
 	usleep(5000 * took);
 	tenant_set(TENANT, false);
-	event_cancel(&base->evpn_info->t_import);
+	event_cancel(&base->evpn_attachment->t_import);
 	tenant_set(TENANT, true);
 	check("one that comes a while behind a walk waits no longer than the first",
 	      waits_ms() <= 10);
