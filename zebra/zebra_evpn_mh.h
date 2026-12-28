@@ -317,9 +317,11 @@ struct zebra_evpn_access_bd {
 	vlanid_t vid;
 
 	ifindex_t bridge_ifindex;
-	struct zebra_if *bridge_zif; /* associated bridge */
 
-	/* the instances that claim the VLAN, each kind for itself, and which one has it */
+	/*
+	 * the bridge, until that ends, and the instances that claim the VLAN, each kind
+	 * for itself, and which one has it
+	 */
 	struct zevpn_vlan place;
 	/* list of members associated with the BD i.e. (potential) ESs */
 	struct list *mbr_zifs;
