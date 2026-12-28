@@ -89,7 +89,9 @@ static const afi_t afis[N_FAMILIES] = { AFI_IP, AFI_IP6 };
 enum mode { M_OFF, M_BEST, M_GATEWAY };
 static const char *const
 	mode_names[] = { [M_OFF] = "off", [M_BEST] = "best path", [M_GATEWAY] = "gateway IP" };
-enum map { MAP_NONE, MAP_METRIC, MAP_DENY, MAP_DENY_ZERO, MAP_NEXTHOP };
+enum map { MAP_NONE, MAP_METRIC, MAP_DENY, MAP_DENY_ZERO, MAP_NEXTHOP, MAP_GATEWAY };
+/* what the last one sets */
+static const char *const map_gateways[N_FAMILIES] = { "10.0.0.99", "2001:db8::99" };
 
 static struct bgp *base, *other, *red, *blue;
 static struct peer *first, *second, *leaf;
@@ -311,7 +313,10 @@ static const char *route_wrong(const struct bgp *tenant, const struct found *r, 
 		metric = r->source ? bgp_path_igp_metric(r->source) : 0;
 	if (r->attr->med != metric)
 		return "another metric";
-	if (gateway_due && f == 0 && r->source->attr->nexthop.s_addr)
+	if (tenant == red && now.map == MAP_GATEWAY) {
+		gateway_due = true;
+		str2ipaddr(map_gateways[f], &gateway);
+	} else if (gateway_due && f == 0 && r->source->attr->nexthop.s_addr)
 		ipaddr_set_v4(&gateway, r->source->attr->nexthop);
 	else if (gateway_due && f == 1 &&
 		 !IN6_IS_ADDR_UNSPECIFIED(&r->source->attr->mp_nexthop_global))
@@ -1022,6 +1027,11 @@ static void map_nexthop(void)
 	map_set("NEXTHOP", MAP_NEXTHOP);
 }
 
+static void map_gateway(void)
+{
+	map_set("GATEWAY", MAP_GATEWAY);
+}
+
 static void map_edited(void)
 {
 	now.map_metric = now.map_metric == 77 ? 78 : 77;
@@ -1034,10 +1044,8 @@ static void map_edited(void)
 static void map_goes_of(unsigned int f)
 {
 	static const char *const names[] = {
-		[MAP_METRIC] = "METRIC",
-		[MAP_DENY] = "DENY",
-		[MAP_DENY_ZERO] = "DENY0",
-		[MAP_NEXTHOP] = "NEXTHOP",
+		[MAP_METRIC] = "METRIC",   [MAP_DENY] = "DENY",	      [MAP_DENY_ZERO] = "DENY0",
+		[MAP_NEXTHOP] = "NEXTHOP", [MAP_GATEWAY] = "GATEWAY",
 	};
 
 	if (now.map != MAP_NONE)
@@ -1227,6 +1235,7 @@ static const struct happening events[] = {
 	{ "an export map that denies", map_deny },
 	{ "an export map that denies what has no metric", map_deny_zero },
 	{ "an export map that sets the metric of the next hop", map_nexthop },
+	{ "an export map that sets the gateway IP", map_gateway },
 	{ "the export map edited", map_edited },
 	{ "no export map", map_goes },
 	{ "imports of EVPN skipped", skip_on },
@@ -2372,6 +2381,12 @@ static void start(void)
 	rule = route_map_index_get(route_map_get("NEXTHOP"), RMAP_PERMIT, 10);
 	given("a map that reads the next hop",
 	      route_map_add_set(rule, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	rule = route_map_index_get(route_map_get("GATEWAY"), RMAP_PERMIT, 10);
+	given("a map that sets the gateway IP",
+	      route_map_add_set(rule, "evpn gateway-ip ipv4", map_gateways[0]) ==
+			      RMAP_COMPILE_SUCCESS &&
+		      route_map_add_set(rule, "evpn gateway-ip ipv6", map_gateways[1]) ==
+			      RMAP_COMPILE_SUCCESS);
 	rule = route_map_index_get(route_map_get("HOP6"), RMAP_PERMIT, 10);
 	given("a map that gives a next hop of IPv6",
 	      route_map_add_set(rule, "ipv6 next-hop global", "2001:db8::9") ==
@@ -2564,6 +2579,41 @@ static void no_gateway_cases(void)
 	      says(pi, "noNextHop") && ok);
 }
 
+/* The path descends from a received route with a gateway IP, which its attribute still names. */
+static void source_index(struct bgp_path_info *pi)
+{
+	struct bgp_route_evpn *index = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*index));
+	struct attr attr;
+
+	index->type = OVERLAY_INDEX_GATEWAY_IP;
+	str2ipaddr("192.0.2.77", &index->gw_ip);
+	bgp_attr_dup_into(&attr, pi->attr);
+	bgp_attr_set_evpn_overlay(&attr, index);
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+}
+
+/* The gateway IP of a route is none that its source came with. */
+static void source_index_cases(void)
+{
+	static void (*const maps[])(void) = { map_goes, map_metric, map_gateway };
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		ok = true;
+		for (unsigned int i = 0; i < array_size(maps); i++) {
+			struct bgp_path_info *pi;
+
+			restart(mode, false);
+			maps[i]();
+			pi = path_of(first, P_ONE, 0);
+			source_index(pi);
+			source_asked(pi);
+			ok = as_due("a source with a gateway IP") && ok;
+		}
+		check_mode(mode, "a route gives up the gateway IP that its source came with", ok);
+	}
+}
+
 /* A route is made again where something of it can have changed, and only there. */
 static void made_cases(void)
 {
@@ -2741,6 +2791,7 @@ int main(int argc, char **argv)
 	moved_host_cases();
 	tenant_end_case();
 	role_case();
+	source_index_cases();
 	made_cases();
 	pair_cases();
 	random_cases();

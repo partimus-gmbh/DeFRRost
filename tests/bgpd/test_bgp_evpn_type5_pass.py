@@ -59,6 +59,7 @@ EVENTS = [
     "an export map that denies",
     "an export map that denies what has no metric",
     "an export map that sets the metric of the next hop",
+    "an export map that sets the gateway IP",
     "the export map edited",
     "no export map",
     "imports of EVPN skipped",
@@ -145,6 +146,10 @@ CHECKS += [
     "%s: a commit moves the role and back%s" % (mode, deferred)
     for mode in MODES
     for deferred in ("", ", paths deferred")
+]
+CHECKS += [
+    "%s: a route gives up the gateway IP that its source came with" % mode
+    for mode in MODES
 ]
 CHECKS += [
     "%s: %s" % (mode, what)
