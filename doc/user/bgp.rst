@@ -3294,6 +3294,13 @@ incoming/outgoing directions.
 
    Display per-VNI EVPN routing table in bgp. Filter route-type, vtep, or VNI.
 
+   This node's own MAC/IP route of a host on an Ethernet segment says here what
+   the other nodes of the segment say of the host: ``peerActive`` or
+   ``peerProxy``, ``peerRouter`` and ``peerSeq`` in ``es_info`` of the JSON
+   output with ``detail``, ``peer-info`` in the text. The same route in ``show
+   bgp l2vpn evpn route`` is the one that goes to the neighbors. It has none of
+   that and shows ``localEs`` alone.
+
 .. clicmd:: show bgp [afi] [safi] [all] summary [json]
 
    Show a bgp peer summary for the specified address family, and subsequent
