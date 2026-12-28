@@ -1397,21 +1397,11 @@ route_set_evpn_gateway_ip(void *rule, const struct prefix *prefix, void *object)
 {
 	struct ipaddr *gw_ip = rule;
 	struct bgp_path_info *path = object;
-	struct bgp_route_evpn *old;
-	struct bgp_route_evpn *bre;
 
 	if (rmap_ip_prefix_route_family(prefix, path) != ipaddr_family(gw_ip))
 		return RMAP_OKAY;
 
-	/* Set gateway-ip value. */
-	bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(struct bgp_route_evpn));
-	bre->type = OVERLAY_INDEX_GATEWAY_IP;
-	bre->gw_ip = *gw_ip;
-	old = bgp_attr_get_evpn_overlay(path->attr);
-	bgp_attr_set_evpn_overlay(path->attr, bre);
-	/* a part that is not interned belongs to the attribute */
-	if (old && !old->refcnt)
-		evpn_overlay_free(old);
+	bgp_attr_evpn_gateway_set(path->attr, gw_ip);
 
 	return RMAP_OKAY;
 }

@@ -192,9 +192,9 @@ def _no_route_map(name):
     return ("delete", "/{}/route-map[name='{}']".format(ROUTE_MAPS, name), None)
 
 
-def _entry(sequence, matches=(), rmac=None, nexthop=None):
+def _entry(sequence, matches=(), rmac=None, nexthop=None, gateway=None):
     """A permit entry of a route-map: matches are (condition, leaf, value),
-    rmac and nexthop the set actions, None for none."""
+    rmac, nexthop and gateway the set actions, None for none."""
     entry = {"sequence": sequence, "action": "permit"}
     conditions = [
         policy_model.condition(condition, {leaf: value})
@@ -205,6 +205,8 @@ def _entry(sequence, matches=(), rmac=None, nexthop=None):
         actions.append(policy_model.action("set-extcommunity-evpn-rmac", rmac))
     if nexthop:
         actions.append(policy_model.action("ipv4-next-hop", nexthop))
+    if gateway:
+        actions.append(policy_model.action("set-evpn-gateway-ip-ipv4", gateway))
     if conditions:
         entry["match-condition"] = conditions
     if actions:
@@ -331,7 +333,9 @@ def _check_route_map_set(
     action for each given value. Check that r2 sees the given values on
     all RT-2 and RT-5 routes and the original values everywhere else.
     Then put route-map before back there, None for none, and check that the
-    original values are back. MAC-only RT-2 routes carry no RMAC unless the route-map sets one.
+    original values are back. MAC-only RT-2 routes carry no RMAC unless the route-map sets one,
+    and neither do the RT-5 routes while r1 sends them with route-map set-gw-ip: they have a
+    gateway IP (RFC 9136 Table 1).
     """
     tgen: Topogen = get_topogen()
     if tgen.routers_have_failure():
@@ -361,10 +365,11 @@ def _check_route_map_set(
                     ],
                 },
             )
-        _expect_paths(r2, rd_rt5, {rt5(p): [(nh5, [rmac5])] for p in RT5_PREFIXES})
+        rmacs5 = [rmac5] if rmac5 else []
+        _expect_paths(r2, rd_rt5, {rt5(p): [(nh5, rmacs5)] for p in RT5_PREFIXES})
 
     logger.info("Check the original next hop and RMAC")
-    expect(r1_rmac, r1_nh, None, r1_rmac, r1_nh)
+    expect(r1_rmac, r1_nh, None, None, r1_nh)
 
     logger.info("Apply route-map set-evpn on %s as %s", router.name, leaf)
     edits_ok(
@@ -385,13 +390,13 @@ def _check_route_map_set(
         rmac_rt2 or r1_rmac,
         nh_rt2 or r1_nh,
         rmac_rt2,
-        rmac_rt5 or r1_rmac,
+        rmac_rt5 or (r1_rmac if before == "set-gw-ip" else None),
         nh_rt5 or r1_nh,
     )
 
     logger.info("Remove route-map set-evpn on %s", router.name)
     edits_ok(router, [_binding(session, leaf, before), _no_route_map("set-evpn")])
-    expect(r1_rmac, r1_nh, None, r1_rmac, r1_nh)
+    expect(r1_rmac, r1_nh, None, None, r1_nh)
 
 
 # r1 already sends to r2 with route-map set-gw-ip. The outbound tests swap
@@ -418,6 +423,70 @@ def test_bgp_evpn_route_map_set_rmac_in():
         rmac_rt5="02:55:00:00:00:02",
         **IN_ON_R2
     )
+
+
+def _r2_rt5_overlay():
+    "{prefix: (gateway IP, Router's MAC)} of r1's RT-5 routes on r2, None for none."
+    r2 = get_topogen().gears["r2"]
+    out = r2.vtysh_cmd("show bgp l2vpn evpn all overlay json", isjson=True)
+    routes = out.get("10.0.0.2:1", {})
+    overlays = {
+        prefix: [
+            path.get("overlay", {})
+            for path in routes.get(rt5(prefix), {}).get("paths", [])
+        ]
+        for prefix in RT5_PREFIXES
+    }
+    return {
+        prefix: [(overlay.get("gw"), overlay.get("rmac")) for overlay in found]
+        for prefix, found in overlays.items()
+    }
+
+
+@pytest.mark.parametrize("first", ["both", "gateway", "rmac"])
+def test_bgp_evpn_route_map_set_gateway_ip_and_rmac(first):
+    """One entry of r1's outbound route-map sets a gateway IP and an RMAC. The gateway IP
+    takes r1's own RMAC from a route, the RMAC that the entry names goes with it,
+    whichever of the two was configured first."""
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1: TopoRouter = tgen.gears["r1"]
+    r1_rmac = r1.vtysh_cmd("show evpn vni 10 json", isjson=True)["routerMac"]
+    gateway, rmac = "192.168.40.7", "02:66:00:00:00:01"
+    values = {"gateway": gateway, "rmac": rmac}
+
+    def expect(want):
+        want = {prefix: [want] for prefix in RT5_PREFIXES}
+        _, result = topotest.run_and_expect(_r2_rt5_overlay, want, count=60, wait=1)
+        assert result == want, "r2 has the overlay indexes {}, not {}".format(
+            result, want
+        )
+
+    if first != "both":
+        edits_ok(
+            r1,
+            [
+                _route_map("gw-and-rmac", [_entry(10, **{first: values[first]})]),
+                _binding(R1_R2_EVPN, "export-route-map", "gw-and-rmac"),
+            ],
+        )
+        expect((gateway, None) if first == "gateway" else ("0.0.0.0", rmac))
+    edits_ok(
+        r1,
+        [
+            _route_map("gw-and-rmac", [_entry(10, **values)]),
+            _binding(R1_R2_EVPN, "export-route-map", "gw-and-rmac"),
+        ],
+    )
+    expect((gateway, rmac))
+
+    _r1_export_route_map(None)
+    expect(("0.0.0.0", r1_rmac))
+    _r1_export_route_map("set-gw-ip")
+    edits_ok(r1, [_no_route_map("gw-and-rmac")])
+    expect(("10.10.10.10", None))
 
 
 def test_bgp_evpn_route_map_set_nexthop_out():

@@ -97,7 +97,7 @@ static struct bgp *base, *other, *red, *blue;
 static struct peer *first, *second, *leaf;
 static struct route_map_index *metric_rule;
 static int failed;
-/* the attributes made for IP prefix routes: with a router MAC */
+/* the attributes made for IP prefix routes: with the encapsulation of a tenant's route */
 static unsigned int attrs_made;
 
 /* What the case did, and so what is due. */
@@ -138,7 +138,7 @@ void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 
 struct attr *__wrap_bgp_attr_intern(struct attr *attr)
 {
-	if (!is_zero_mac(bgp_attr_get_rmac(attr)))
+	if (attr->encap_tunneltype == BGP_ENCAP_TYPE_VXLAN)
 		attrs_made++;
 	return __real_bgp_attr_intern(attr);
 }
@@ -287,8 +287,32 @@ static bool path_due(const struct bgp *tenant, const struct bgp_path_info *pi, u
 	return !(tenant == red && map_denies(pi->attr->med));
 }
 
-/* The route has what is due: its place, its VNI, its metric and its gateway. */
-static const char *route_wrong(const struct bgp *tenant, const struct found *r, unsigned int f)
+/*
+ * RFC 9136 Table 1: a route leads to its gateway IP or to the router MAC of the
+ * tenant, never to both. The attribute and its communities say the same.
+ */
+static const char *router_mac_wrong(struct bgp *tenant, struct attr *attr, bool gateway)
+{
+	const bool shared = bgp_evpn_primary_not_used(tenant, &tenant->originator_ip);
+	const struct ethaddr own = shared ? bgp_evpn_vrf_rmac(tenant) : tenant->evpn_info->pip_rmac;
+	const struct ethaddr due = gateway ? (struct ethaddr){} : own;
+	const struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
+	struct ethaddr said = {};
+
+	given("the router MAC of the tenant", !is_zero_mac(&own));
+	bgp_attr_rmac(attr, &said);
+	if (memcmp(&said, &due, sizeof(due)))
+		return gateway ? "a router MAC beside the gateway IP" : "another router MAC";
+	if (memcmp(bgp_attr_get_rmac(attr), &due, sizeof(due)))
+		return "a router MAC in the attribute that its communities have not";
+	if (!ecom ||
+	    !ecommunity_lookup(ecom, ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP))
+		return "no encapsulation";
+	return NULL;
+}
+
+/* The route has what is due: its place, its VNI, its metric, its gateway and its MAC. */
+static const char *route_wrong(struct bgp *tenant, const struct found *r, unsigned int f)
 {
 	const struct bgp_route_evpn *index = bgp_attr_get_evpn_overlay(r->attr);
 	const struct prefix_rd *rd = tenant == red ? &now.rd : &tenant->vrf_prd;
@@ -327,7 +351,7 @@ static const char *route_wrong(const struct bgp *tenant, const struct found *r, 
 		return gateway_due ? "no gateway IP" : "a gateway IP";
 	if (gateway_due && ipaddr_cmp(&index->gw_ip, &gateway))
 		return "another gateway IP";
-	return NULL;
+	return router_mac_wrong(tenant, r->attr, gateway_due);
 }
 
 static bool unsourced_due(const struct bgp *tenant, enum prefix_name name)
@@ -2631,6 +2655,48 @@ static void source_index_cases(void)
 	}
 }
 
+/* The neighbor of the tenant sends a router MAC beside the prefix, as nothing keeps it from. */
+static void source_router_mac(struct bgp_path_info *pi)
+{
+	struct ecommunity_val said = { .val = { ECOMMUNITY_ENCODE_EVPN,
+						ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0, 0, 0,
+						9, 9 } };
+	struct ethaddr mac;
+	struct ecommunity *ecom;
+	struct attr attr;
+
+	memcpy(&mac, &said.val[2], sizeof(mac));
+	bgp_attr_dup_into(&attr, pi->attr);
+	ecom = bgp_attr_get_ecommunity(&attr);
+	ecom = ecom ? ecommunity_dup(ecom) : ecommunity_new();
+	ecommunity_add_val(ecom, &said, true, true);
+	bgp_attr_set_ecommunity(&attr, ecom);
+	bgp_attr_set_rmac(&attr, &mac);
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+}
+
+/* The router MAC of a route is the tenant's or none, never that of its source. */
+static void source_router_mac_cases(void)
+{
+	static void (*const maps[])(void) = { map_goes, map_metric, map_gateway };
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		ok = true;
+		for (unsigned int i = 0; i < array_size(maps); i++) {
+			struct bgp_path_info *pi;
+
+			restart(mode, false);
+			maps[i]();
+			pi = path_of(first, P_ONE, 0);
+			source_router_mac(pi);
+			source_asked(pi);
+			ok = as_due("a source with a router MAC") && ok;
+		}
+		check_mode(mode, "a route gives up the router MAC that its source came with", ok);
+	}
+}
+
 /* What a source says for this node alone, no neighbor of the route is told of it */
 enum local {
 	L_LINK,
@@ -2908,6 +2974,7 @@ int main(int argc, char **argv)
 	tenant_end_case();
 	role_case();
 	source_index_cases();
+	source_router_mac_cases();
 	source_local_cases();
 	made_cases();
 	pair_cases();

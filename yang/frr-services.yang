@@ -1189,19 +1189,21 @@ module frr-services {
          advertised (one advertised before is withdrawn), the set
          clauses change the attributes the IP prefix route carries. The
          next hop and the Router's MAC are this VTEP's whatever the map
-         sets. set-evpn-gateway-ip-ipv4 and set-evpn-gateway-ip-ipv6 of
-         the map give a route of their family its gateway IP and win
-         over gateway-ip, also where that is disable or unset. A next
-         hop the map sets is the gateway IP under gateway-ip enable. A
-         change of the map reaches the advertised routes. Needs one of
-         advertise, originate-default-route and a subnet to advertise.
-         Unset: every route is advertised as it is.";
+         sets, and a route with a gateway IP has no Router's MAC (RFC
+         9136 Table 1). set-evpn-gateway-ip-ipv4 and
+         set-evpn-gateway-ip-ipv6 of the map give a route of their
+         family its gateway IP and win over gateway-ip, also where that
+         is disable or unset. A next hop the map sets is the gateway IP
+         under gateway-ip enable. A change of the map reaches the
+         advertised routes. Needs one of advertise,
+         originate-default-route and a subnet to advertise. Unset:
+         every route is advertised as it is.";
     }
     leaf gateway-ip {
       type enable-disable;
       description
         "The routes carry their next hop as gateway IP overlay index
-         (RFC 9136 section 3.2) instead of only the Router's MAC: the
+         (RFC 9136 section 3.2) in place of the Router's MAC: the
          one that export-route-map sets, else the address that the
          packets of the route go to, also for a route imported from
          another VRF whose export has a next hop of its own. A gateway

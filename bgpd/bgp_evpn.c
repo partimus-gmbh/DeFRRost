@@ -1450,6 +1450,9 @@ static void build_evpn_type5_route_extcomm(struct bgp *bgp_vrf, struct attr *att
 	 * so it must see the fully built (non-empty) community.
 	 */
 	bgp_attr_set_ecommunity(attr, ecom);
+	/* a part that is not interned belongs to the attribute */
+	if (old_ecom && !old_ecom->refcnt)
+		ecommunity_free(&old_ecom);
 }
 
 /*
@@ -2407,15 +2410,10 @@ static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *e
 	bgp_evpn_fill_rmac_nh_to_attr(bgp_vrf, &attr, evp, &ask->vtep_ip);
 
 	ask->gateway = type5_gateway_ip(ask, &gateway);
-	if (ask->gateway == BGP_EVPN_TYPE5_HAS_GATEWAY) {
-		struct bgp_route_evpn *bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
+	if (ask->gateway == BGP_EVPN_TYPE5_HAS_GATEWAY)
+		bgp_attr_evpn_gateway_set(&attr, &gateway);
 
-		bre->type = OVERLAY_INDEX_GATEWAY_IP;
-		bre->gw_ip = gateway;
-		bgp_attr_set_evpn_overlay(&attr, bre);
-	}
-
-	/* Setup RT and encap extended community */
+	/* Setup RT and encap extended community, and the router MAC of a route that has one */
 	build_evpn_type5_route_extcomm(bgp_vrf, &attr);
 
 	/* the members built here go to the interned attribute */
