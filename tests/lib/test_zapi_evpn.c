@@ -734,15 +734,18 @@ static void test_es_port(void)
 	bool whole = true, refused = true;
 
 	for (unsigned int word = 0; word <= UINT8_MAX; word++)
-		for (unsigned int member = 0; member < 4; member++)
+		for (unsigned int bits = 0; bits < 16; bits++)
 			for (uint64_t newest = 0; newest < 3; newest++) {
 				struct stream *s = stream_new(16);
 				struct zapi_evpn_es_port back;
-				bool good = newest && member < 2 && word <= EVPN_PORT_FREE;
+				unsigned int member = bits % 4, shared = bits / 4;
+				bool good = newest && member < 2 && shared < 2 &&
+					    word <= EVPN_PORT_FREE;
 
 				stream_putq(s, newest << 40);
 				stream_putc(s, word);
 				stream_putc(s, member);
+				stream_putc(s, shared);
 				refused &= zapi_evpn_es_port_decode(s, &back) == good;
 				if (good) {
 					stream_reset(s);
@@ -750,9 +753,10 @@ static void test_es_port(void)
 					whole &= zapi_evpn_es_port_decode(s, &back) &&
 						 !STREAM_READABLE(s) &&
 						 back.newest == newest << 40 &&
-						 back.word == word && back.member == !!member;
+						 back.word == word && back.member == !!member &&
+						 back.shared == !!shared;
 				}
-				for (size_t cut = 0; cut < 10; cut++) {
+				for (size_t cut = 0; cut < 11; cut++) {
 					stream_set_getp(s, 0);
 					stream_set_endp(s, cut);
 					whole &= !zapi_evpn_es_port_decode(s, &back);
