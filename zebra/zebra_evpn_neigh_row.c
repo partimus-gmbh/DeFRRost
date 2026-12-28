@@ -333,9 +333,17 @@ bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_row *ro
  * MAC before, or if nothing is known of the row yet: then it is an earlier
  * zebra's, and the tables have what is newer.
  */
-static bool mac_is_new(const struct ethaddr *mac, const struct zneigh_obj *obj)
+static bool mac_is_new(const struct zneigh_facts *facts, const struct ethaddr *mac,
+		       const struct zneigh_obj *obj)
 {
-	return obj && !is_zero_mac(&obj->shown) && !mac_same(mac, &obj->shown);
+	const struct ethaddr *was = &facts->before.mac;
+
+	if (!obj)
+		return false;
+	/* the object can be younger than what the entry has heard of the row */
+	if (!is_zero_mac(&obj->shown))
+		was = &obj->shown;
+	return !is_zero_mac(was) && !mac_same(mac, was);
 }
 
 /*
@@ -345,7 +353,7 @@ static bool mac_is_new(const struct ethaddr *mac, const struct zneigh_obj *obj)
 static bool host_said(const struct zneigh_facts *facts, const struct zneigh_row *row,
 		      const struct zneigh_obj *obj)
 {
-	if (!mac_is_new(&row->mac, obj) || zebra_writes(row, obj))
+	if (!mac_is_new(facts, &row->mac, obj) || zebra_writes(row, obj))
 		return false;
 	return !zebra_wrote(&row->mac, obj) ||
 	       (CHECK_FLAG(row->state, NUD_STALE) && facts->before.there &&
@@ -366,7 +374,7 @@ static bool host_has_come(const struct zneigh_facts *facts, const struct zneigh_
 	if (obj && row->whose == ZNEIGH_REMOTE && mac_same(&row->mac, &obj->shown) &&
 	    obj->shown_whose != ZNEIGH_REMOTE)
 		return true;
-	return mac_is_new(&row->mac, obj);
+	return mac_is_new(facts, &row->mac, obj);
 }
 
 /*
@@ -518,7 +526,8 @@ bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row 
 		return false;
 	/* a claim is told as STALE, in any other state the kernel is asking already */
 	if (CHECK_FLAG(row->state, NUD_STALE) && !zebra_writes(row, obj) &&
-	    (row->whose == ZNEIGH_HOSTS ? row_is_new(facts, row, obj) : mac_is_new(&row->mac, obj)))
+	    (row->whose == ZNEIGH_HOSTS ? row_is_new(facts, row, obj)
+					: mac_is_new(facts, &row->mac, obj)))
 		return true;
 	return facts->announced && mac_same(&row->mac, &facts->mac);
 }
