@@ -322,6 +322,7 @@ static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_
 		     mac->own.route_gateway != own->route_gateway;
 
 	mac->own = *own;
+	zevpn_hosts_link(mac);
 	if (marks)
 		zebra_evpn_neigh_of_mac_changed(mac);
 

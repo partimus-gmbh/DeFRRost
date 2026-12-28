@@ -21,6 +21,7 @@
 
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_mac_owner.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -111,6 +112,9 @@ struct zebra_mac {
 	struct zebra_evpn_es *es;
 	/* memory used to link the mac to the es */
 	struct listnode es_listnode;
+	/* it is here, on the port of the es: the ES-EVI that has it in its list, or NULL */
+	struct zebra_evpn_es_evi *host_of;
+	struct zevpn_hosts_macs_item host_item;
 	/* remote and on a single-active ES: the way to it, one of es->fwd_list */
 	struct zebra_evpn_es_fwd *es_fwd;
 	/* access-port/bridge member. only relevant for local macs that

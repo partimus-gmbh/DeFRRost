@@ -4124,6 +4124,8 @@ int zebra_vxlan_local_mac_add_update(const struct zfdb_br_about *about, struct i
 		return 0;
 	if (zebra_vxlan_mac_is_irb(about, "ADD"))
 		return 0;
+	if (zevpn_hosts_refuses(about, ifp))
+		return 0;
 
 	return zebra_evpn_add_update_local_mac(about->zevpn, ifp, &about->mac, about->vlan, sticky,
 					       local_inactive, dp_static, about->zmac);
@@ -4746,6 +4748,7 @@ static void zevpn_full_next(void)
 static void zevpn_full_done(void)
 {
 	zevpn_book_end(&zevpn_full);
+	zevpn_hosts_read();
 	zevpn_dones_flush();
 	zevpn_full_next();
 }

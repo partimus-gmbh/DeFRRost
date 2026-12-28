@@ -497,6 +497,7 @@ static void dp_judge(const struct zevpn_dp_view *view)
 		fact = zebra_evpn_mh_dp_es_of(view->facts, es);
 		if (!fact)
 			continue;
+		zevpn_hosts_looked(es, &picture, fact);
 		zevpn_dp_picture_verdict(&verdict, &picture, fact);
 		if (zevpn_dp_lasting_step(&es->dp_lasting, &verdict, dp.loop.start_over))
 			zebra_evpn_mh_dp_es_log(es, &verdict);

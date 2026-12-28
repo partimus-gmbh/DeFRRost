@@ -19,6 +19,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_fdb_read.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
@@ -150,6 +151,7 @@ void zfdb_read_ended(const struct zebra_dplane_ctx *ctx)
 		return;
 	read_bridges_wake(zfdb_read_done(&bridge->read, number));
 	read_bridge_rests(bridge);
+	zevpn_hosts_read();
 }
 
 void zfdb_read_show(struct vty *vty, struct json_object *json)

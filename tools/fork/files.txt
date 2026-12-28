@@ -930,6 +930,8 @@ zebra/zebra_evpn_mh_dp_fsm.h
 zebra/zebra_evpn_mh_dp_show.c
 zebra/zebra_evpn_mh_hosts.c
 zebra/zebra_evpn_mh_hosts.h
+zebra/zebra_evpn_mh_hosts_wire.c
+zebra/zebra_evpn_mh_hosts_wire.h
 zebra/zebra_evpn_mh_rows.c
 zebra/zebra_evpn_mh_rows.h
 zebra/zebra_evpn_neigh_row.c
