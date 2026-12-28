@@ -19,12 +19,16 @@ enum event {
 	/* a tenant's next hop comes, and one goes */
 	USED,
 	LEFT,
-	/* the last one goes, and the kernel does not let its route go */
+	/* one goes, and the kernel does not let its route go */
 	LEFT_REFUSED,
 	/* the kernel has the row of an earlier zebra */
 	FOUND,
 	/* the keep-time is set to its other value, by the first configuration too */
 	OTHER_KEEP,
+	/* the first configuration is read. Tenants and routes can come before that is said */
+	CONFIG_READ,
+	/* zebra ends without a word, another one starts. What is in the kernel stays there */
+	RESTART,
 	DEVICE_DOWN,
 	DEVICE_UP,
 	/* time passes, and the timer looks */
@@ -35,8 +39,18 @@ enum event {
 };
 
 static const char *const event_names[EVENTS] = {
-	"used",	  "left", "left, route refused", "found", "other keep-time", "down", "up", "1 s",
-	"keep s", "10 s",
+	"used",
+	"left",
+	"left, route refused",
+	"found",
+	"other keep-time",
+	"configuration read",
+	"restart",
+	"down",
+	"up",
+	"1 s",
+	"keep s",
+	"10 s",
 };
 
 /* The faults that can be planted, and the function without one */
@@ -48,13 +62,19 @@ enum fault {
 	A_USER_IS_NOT_COUNTED,
 	THE_FIRST_THAT_LEAVES_STARTS_IT,
 	THE_NEW_KEEP_TIME_COUNTS,
+	THE_LAST_THAT_LEAVES_COUNTS_ALONE,
+	THE_DEVICE_CHANGES_NOTHING_FOR_ONE_IN_USE,
 	A_SECOND_EARLY,
 	A_SECOND_LATE,
 	NEVER_OVER,
 	FOUND_FROM_THE_LOOK_ON,
+	FOUND_FROM_THE_BOOT_ON,
 	FOUND_IS_NOT_KEPT,
 	FOUND_ENDS_A_USE,
 	FOUND_KEEPS_THE_FIRST_TIME,
+	THE_CONFIGURATION_TAKES_EACH,
+	THE_ORIGIN_OUTLIVES_A_USE,
+	THE_ORIGIN_IS_NOT_KEPT,
 	A_DEVICE_THAT_IS_DOWN_STARTS_IT,
 	THE_DEVICE_LEAVES_IT,
 	THE_DEVICE_TAKES_ONE_IN_USE,
@@ -71,13 +91,19 @@ static const char *const fault_names[FAULTS] = {
 	"a user is not counted",
 	"the first that leaves starts the time",
 	"a running time follows the keep-time",
+	"the last that leaves counts alone",
+	"the device changes nothing for one that is used",
 	"over a second early",
 	"over a second late",
 	"never over",
 	"a found one counts from the look on",
+	"a found one counts from the boot on",
 	"a found one goes at once",
 	"a found one that is used waits",
 	"a found one does not hear of the configuration",
+	"the configuration begins the time of one that was left anew",
+	"one that was used is a found one still",
+	"a found one is one that was left",
 	"a device that is down starts the time",
 	"the time outlives the device",
 	"the device takes one that is used",
@@ -97,6 +123,10 @@ static struct {
 	uint32_t users;
 	/* the promise: it is there until then, and no longer. 0: none runs */
 	int64_t until;
+	/* the latest time that one of those that left can need it for a route */
+	int64_t least;
+	/* nobody has used it since this zebra started */
+	bool inherited;
 	/* the kernel's route by it, that is no tenant's any more, and when its object goes */
 	int64_t route_until;
 	/* of the last call, for a fault */
@@ -121,13 +151,21 @@ static enum svd_nh_do step(enum fault fault, struct svd_nh_stay *stay,
 	case THE_FIRST_THAT_LEAVES_STARTS_IT:
 		if (ev.kind == SVD_NH_EV_LEFT && had.users > 1) {
 			stay->users--;
-			return waits_from(stay, &ev, ev.now);
+			return waits_until(stay, &ev, end_from(&ev, ev.now));
 		}
 		break;
 	case THE_NEW_KEEP_TIME_COUNTS:
 		if (stay->until)
 			stay->until += ((int64_t)ev.keep - is.keep_then) * SECOND;
 		is.keep_then = ev.keep;
+		break;
+	case THE_LAST_THAT_LEAVES_COUNTS_ALONE:
+		if (ev.kind == SVD_NH_EV_LEFT)
+			stay->least = 0;
+		break;
+	case THE_DEVICE_CHANGES_NOTHING_FOR_ONE_IN_USE:
+		if (ev.kind == SVD_NH_EV_DEVICE_ENDS && had.users)
+			return SVD_NH_DO_NOTHING;
 		break;
 	case A_SECOND_EARLY:
 		if (ev.kind == SVD_NH_EV_CLOCK)
@@ -144,17 +182,23 @@ static enum svd_nh_do step(enum fault fault, struct svd_nh_stay *stay,
 	case FOUND_FROM_THE_LOOK_ON:
 		ev.started = ev.now;
 		break;
+	case FOUND_FROM_THE_BOOT_ON:
+		ev.started = 0;
+		break;
 	case FOUND_IS_NOT_KEPT:
 		if (ev.kind == SVD_NH_EV_FOUND)
 			return SVD_NH_DO_END;
 		break;
 	case FOUND_ENDS_A_USE:
 		if (ev.kind == SVD_NH_EV_FOUND)
-			return waits_from(stay, &ev, ev.started);
+			return waits_until(stay, &ev, end_from(&ev, ev.started));
 		break;
 	case FOUND_KEEPS_THE_FIRST_TIME:
-		if (ev.kind == SVD_NH_EV_FOUND && had.until)
+		if (ev.kind == SVD_NH_EV_CONFIG_READ)
 			return SVD_NH_DO_NOTHING;
+		break;
+	case THE_CONFIGURATION_TAKES_EACH:
+		stay->inherited |= !!had.until;
 		break;
 	case A_DEVICE_THAT_IS_DOWN_STARTS_IT:
 		ev.device_up = true;
@@ -168,6 +212,8 @@ static enum svd_nh_do step(enum fault fault, struct svd_nh_stay *stay,
 			return SVD_NH_DO_END;
 		break;
 	case NONE:
+	case THE_ORIGIN_OUTLIVES_A_USE:
+	case THE_ORIGIN_IS_NOT_KEPT:
 	case A_USER_DOES_NOT_END_THE_TIME:
 	case A_USER_IS_NOT_COUNTED:
 	case THE_END_IS_NOT_SAID:
@@ -180,6 +226,10 @@ static enum svd_nh_do step(enum fault fault, struct svd_nh_stay *stay,
 		stay->until = had.until;
 		return SVD_NH_DO_NOTHING;
 	}
+	if (fault == THE_ORIGIN_OUTLIVES_A_USE && had.inherited && todo != SVD_NH_DO_END)
+		stay->inherited = true;
+	if (fault == THE_ORIGIN_IS_NOT_KEPT)
+		stay->inherited = false;
 	if (fault == A_USER_IS_NOT_COUNTED && ev.kind == SVD_NH_EV_USED && had.users)
 		stay->users = had.users;
 	if ((fault == THE_END_IS_NOT_SAID && todo == SVD_NH_DO_END) ||
@@ -215,8 +265,10 @@ static bool told(enum fault fault, enum svd_nh_event_kind kind)
 	struct svd_nh_stay fresh = {};
 	const bool had = is.there;
 
-	/* the timer and the device ask those alone that wait */
-	if ((kind == SVD_NH_EV_CLOCK || kind == SVD_NH_EV_DEVICE_ENDS) && !had)
+	/* they ask those that zebra has */
+	if ((kind == SVD_NH_EV_CLOCK || kind == SVD_NH_EV_DEVICE_ENDS ||
+	     kind == SVD_NH_EV_CONFIG_READ) &&
+	    !had)
 		return true;
 	if (!had)
 		is.stay = fresh;
@@ -247,38 +299,50 @@ static bool happens(enum fault fault, enum event event)
 	case USED:
 		is.users++;
 		is.until = 0;
+		is.inherited = false;
 		return told(fault, SVD_NH_EV_USED);
 	case LEFT:
 	case LEFT_REFUSED:
-		if (!--is.users && is.device_up) {
-			is.until = is.now + (is.keep + 10LL) * SECOND;
+		if (is.device_up) {
+			is.least = MAX(is.least, is.now + (is.keep + 10LL) * SECOND);
 			if (event == LEFT_REFUSED)
-				is.route_until = is.now + is.keep * SECOND;
+				is.route_until = MAX(is.route_until, is.now + is.keep * SECOND);
 		}
+		if (!--is.users && is.device_up)
+			is.until = is.least;
 		return told(fault, SVD_NH_EV_LEFT);
 	case FOUND:
-		/* one that waits is not new to it, and one that is used stays so */
+		/* one that zebra knows of is not found, and nothing changes if it is said */
 		if (is.there)
-			return !is.users || told(fault, SVD_NH_EV_FOUND);
+			return told(fault, SVD_NH_EV_FOUND);
+		is.inherited = true;
 		is.until = is.started + (is.keep + 10LL) * SECOND;
 		if (is.until <= is.now)
 			is.until = 0;
 		return told(fault, SVD_NH_EV_FOUND);
 	case OTHER_KEEP:
 		is.keep = is.keep == KEEP_LONG ? KEEP_SHORT : KEEP_LONG;
-		if (is.configured)
-			return true;
-		/* the first configuration: only what was found can wait */
+		return true;
+	case CONFIG_READ:
 		is.configured = true;
-		if (!is.until)
-			return true;
-		is.until = is.started + (is.keep + 10LL) * SECOND;
-		if (is.until <= is.now)
-			is.until = 0;
-		return told(fault, SVD_NH_EV_FOUND);
+		if (is.inherited && is.until) {
+			is.until = is.started + (is.keep + 10LL) * SECOND;
+			if (is.until <= is.now)
+				is.until = 0;
+		}
+		return told(fault, SVD_NH_EV_CONFIG_READ);
+	case RESTART:
+		is.stay = (struct svd_nh_stay){};
+		is.there = is.queued = is.configured = is.inherited = false;
+		is.users = 0;
+		/* zebra takes the routes and next hop objects of the one before away */
+		is.until = is.least = is.route_until = 0;
+		is.keep = KEEP_LONG;
+		is.started = is.now;
+		return true;
 	case DEVICE_DOWN:
 		is.device_up = false;
-		is.until = is.route_until = 0;
+		is.until = is.least = is.route_until = 0;
 		return told(fault, SVD_NH_EV_DEVICE_ENDS);
 	case DEVICE_UP:
 		is.device_up = true;
@@ -306,18 +370,20 @@ static bool can(enum event event)
 {
 	switch (event) {
 	case USED:
-		/* the tenants are read with the configuration */
-		return is.configured && is.users < 3;
+		return is.users < 3;
+	case CONFIG_READ:
+		return !is.configured;
 	case LEFT:
 		return is.users;
 	case LEFT_REFUSED:
-		return is.users == 1 && is.device_up;
+		return is.users && is.device_up;
 	case FOUND:
 	case DEVICE_DOWN:
 		return is.device_up;
 	case DEVICE_UP:
 		return !is.device_up;
 	case OTHER_KEEP:
+	case RESTART:
 	case A_SECOND:
 	case THE_KEEP_TIME:
 	case THE_SECONDS_BEHIND:

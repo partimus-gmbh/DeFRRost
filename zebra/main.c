@@ -325,7 +325,7 @@ static const char *const zebra_oper_xpaths[] = { ZEBRA_OPER_XPATHS };
 /* mgmtd applied the initial configuration: what depends on it is complete */
 static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t usr_data)
 {
-	/* what waits then has waited since the start */
+	/* it has the keep-time that inherited neighbors wait for */
 	if (!zrouter.mgmt_config_ready)
 		zebra_vxlan_svd_nh_config_read();
 	zrouter.mgmt_config_ready = true;

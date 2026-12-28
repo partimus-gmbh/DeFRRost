@@ -8,7 +8,8 @@
  * did not reach it. Such a route ends with its next hop object, which zebra
  * takes away one keep-time (nexthop-group keep-time) after its last use. So the
  * neighbor stays for the keep-time and some seconds behind its last user. A
- * neighbor of an earlier zebra stays as long from the start of this one on.
+ * neighbor of an earlier zebra is inherited: it stays as long from the start of
+ * this one on, until a next hop uses it.
  *
  * What is not promised: a route that has no next hop object of zebra (the kernel
  * has none, or zebra makes them for daemons alone) and that the kernel did not
@@ -36,17 +37,23 @@ struct svd_nh_stay {
 	uint32_t users;
 	/* of the monotonic clock, in microseconds: when it goes. 0: no time runs */
 	int64_t until;
+	/*
+	 * No earlier than this, for those that left: each can have left a route behind, and
+	 * the keep-time can have been another one then. 0: none has since the device came up
+	 */
+	int64_t least;
+	/* its time runs since zebra started, and the first configuration still has its say */
+	bool inherited;
 };
 
 enum svd_nh_event_kind {
 	/* a next hop begins to use it, or one of its users ends */
 	SVD_NH_EV_USED,
 	SVD_NH_EV_LEFT,
-	/*
-	 * The kernel has it from an earlier zebra. Said once more when the
-	 * configuration is read: the keep-time is the configured one from then on
-	 */
+	/* the kernel has it from an earlier zebra, and this one knows of no neighbor there */
 	SVD_NH_EV_FOUND,
+	/* the first configuration is read: the keep-time is the configured one from then on */
+	SVD_NH_EV_CONFIG_READ,
 	/* the time it waits for can be over */
 	SVD_NH_EV_CLOCK,
 	/* the device goes down or ends, and the kernel's neighbors and routes there with it */
@@ -57,7 +64,7 @@ struct svd_nh_event {
 	enum svd_nh_event_kind kind;
 	/* of the monotonic clock, in microseconds */
 	int64_t now;
-	/* SVD_NH_EV_FOUND: when zebra started, on the same clock */
+	/* when zebra started, on the same clock */
 	int64_t started;
 	/* the keep-time of next hop groups as it is set now, in seconds */
 	uint32_t keep;
