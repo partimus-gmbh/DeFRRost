@@ -3756,6 +3756,10 @@ more. If a segment closes the port from then on, its own or that of its bond, th
 down until zebra has seen the filters there, with the reason ``evpn-segment-not-closed-yet``.
 What :ref:`evpn-es-filters` says of a held link holds here too.
 
+A commit that moves a segment from a bond to one of its members sets the member down first. If
+the kernel refuses that, zebra goes on and asks again after 100 ms: for so long the member can
+be open without its filters.
+
 A port with a segment can go into a bond later. To make a bond of the port ``swp5``, in the
 bridge ``br0`` with the VLANs 10 and 20:
 
@@ -3834,6 +3838,8 @@ routes that say who is open are not read before. That is no matter where another
 meanwhile. In two cases the VLANs are dark for that long: a node that is alone at the
 segment, and with ``modulo`` and ``hrw`` each VLAN of the node that comes back, since the
 others keep its Ethernet Segment route of before and there is no preference to put in its place.
+Beside SR OS these are not dark for that time: it drops the routes with the session and serves
+the VLANs until this node is back.
 There are two ways to have it short: take a neighbor that is gone out of the configuration, or
 set a short startup delay, and a short ``select-defer-time`` with graceful restart. ``show bgp l2vpn evpn es <ESI>`` names those that are awaited
 (``awaitedNeighbors``).
@@ -3864,6 +3870,11 @@ in the time it waits (:ref:`evpn-mh-missing-neighbor`). A switch with a trunk to
 broadcasts of a third node twice then. While the two have no way to each other no frame goes
 round. When they have one again there is a loop at that switch until their session is up and one
 of them has closed: 1.4 to 1.5 seconds, measured at a start.
+
+**SR OS as the route reflector between the nodes of a segment needs** ``rapid-update evpn``. That
+is off by default, and SR OS then holds a change back for up to 30 seconds. A planned move left
+the VLANs dark for 7 to 28 seconds so, and for 0.06 seconds with the setting. The goodbye below
+is lost without it. ``min-route-advertisement 1`` is the second best, with about 1 second.
 
 **A node that gives a VLAN up says goodbye.** When its port goes down, with ``admin-state
 disable``, or when the VLAN leaves the port, the node closes the VLAN, looks at the filters of

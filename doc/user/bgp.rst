@@ -2496,6 +2496,9 @@ needs
 
 This was tried with Nokia SR OS, where the bridge domain is an R-VPLS bound to the VPRN
 of the tenant. It does not install a route that has a gateway IP and a Router's MAC.
+An SR OS that has the L3VNI of the tenant alone can not use such a route: set
+``gateway-ip disable`` for the tenant here, and ``ipv6-gateway-address mac`` on the SR OS
+for its IPv6 prefixes.
 
 .. _bgp-evpn-overlay-index-gateway-ip:
 
@@ -2819,6 +2822,10 @@ forward BUM traffic received via the overlay network. The settings are in
    beside a PE that cannot say it, as SR OS: then the settings of all PEs have to elect
    one PE for all VLANs, as ``preference`` without an ``evi-range`` does.
 
+   SR OS has a form of its own for the whole port, an operational group at its LAG, and
+   it needs a preference there too. A server with LACP was tried with this at both PEs.
+   With ``port-active`` at this PE alone it loses half of its traffic or more, for good.
+
 ``non-revertive``
    ``false`` by default: the PE with the best preference forwards, also when it has just
    come back. With ``true`` a PE that comes back leaves the role to the PE that is in
@@ -2893,6 +2900,8 @@ the moment its own routes for it are out: so the others have them, and it has th
 That is so at the beginning of a segment, until each EVI it has got had this wait, and
 for a minute at most. An EVI that is configured later, or whose port or VLAN comes back,
 is opened at once, and it can have two DFs for as long as the routes take to the others.
+So when a PE boots, the EVIs that it takes over get no broadcast at the segment for these
+3 seconds: the PE that was the DF closes with the routes. That is so beside SR OS as well.
 After a graceful restart of bgpd every port stays as it is until the
 routes of the neighbors are back. ``show bgp l2vpn evpn es ESI`` has both with the
 time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
