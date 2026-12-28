@@ -1122,6 +1122,10 @@ void zebra_evpn_vl_mbr_ref(uint16_t vid, struct zebra_if *zif)
 	if (!vid)
 		return;
 
+	/* each port of a bridge has VLANs: one that is no bond is a member with its segment */
+	if (!IS_ZEBRA_IF_BOND(zif->ifp) && !zif->es_info.es)
+		return;
+
 	br_if = zif->brslave_info.br_if;
 	if (!br_if)
 		return;
@@ -1412,7 +1416,8 @@ void zebra_evpn_acc_vl_show_vid(struct vty *vty, bool uj, vlanid_t vid,
 /* Initialize VLAN member bitmap on an interface. Although VLAN membership
  * is independent of EVPN we only process it if its of interest to EVPN-MH
  * i.e. on access ports that can be setup as Ethernet Segments. And that is
- * intended as an optimization.
+ * intended as an optimization. An entry can name the port long behind the
+ * kernel's word for its VLANs, so they are kept without one.
  */
 void zebra_evpn_if_init(struct zebra_if *zif)
 {
@@ -2330,6 +2335,7 @@ static void zebra_evpn_es_setup_evis(struct zebra_evpn_es *es)
 
 	if (!bf_is_inited(zif->vlan_bitmap))
 		return;
+	zebra_evpn_port_bridge_join(zif);
 
 	bf_for_each_set_bit(zif->vlan_bitmap, vid, IF_VLAN_BITMAP_MAX) {
 		if (zif->brslave_info.br_if) {
@@ -2619,6 +2625,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear the es from the parent interface */
 	zebra_evpn_es_signal_end(es);
 	zif->es_info.es = NULL;
+	if (!IS_ZEBRA_IF_BOND(zif->ifp))
+		zebra_evpn_port_bridge_leave(zif);
 	es->zif = NULL;
 	es->covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
 	zebra_evpn_port_links_hold(zif);
@@ -2695,7 +2703,7 @@ static void zebra_evpn_es_remote_info_re_eval(struct zebra_evpn_es **esp)
 	}
 }
 
-/* The entry of the segment names the bond of zif: the segment is local from now on */
+/* The entry of the segment names the port zif: the segment is local from now on */
 void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi)
 {
 	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
@@ -2706,7 +2714,7 @@ void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi)
 		zebra_evpn_es_local_info_set(es, zif);
 }
 
-/* The segment leaves its bond. It is freed unless a peer has it. */
+/* The segment leaves its port. It is freed unless a peer has it. */
 void zebra_evpn_es_detach(struct zebra_evpn_es *es)
 {
 	zebra_evpn_local_es_del(&es);
@@ -3092,10 +3100,26 @@ void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass)
 }
 
 
-/* Only certain types of access ports can be setup as an Ethernet Segment */
-bool zebra_evpn_is_if_es_capable(struct zebra_if *zif)
+bool zebra_evpn_is_if_es_capable(const struct zebra_if *zif)
 {
-	return zif->zif_type == ZEBRA_IF_BOND;
+	switch (zif->zif_type) {
+	case ZEBRA_IF_BOND:
+	case ZEBRA_IF_OTHER:
+	case ZEBRA_IF_VETH:
+	case ZEBRA_IF_DUMMY:
+		return true;
+	case ZEBRA_IF_BRIDGE:
+	case ZEBRA_IF_VRF:
+	case ZEBRA_IF_VLAN:
+	case ZEBRA_IF_VXLAN:
+	case ZEBRA_IF_MACVLAN:
+	case ZEBRA_IF_GRE:
+	case ZEBRA_IF_IP6GRE:
+	case ZEBRA_IF_GRETAP:
+	case ZEBRA_IF_IP6GRETAP:
+		break;
+	}
+	return false;
 }
 
 void zebra_evpn_if_es_print(struct vty *vty, json_object *json,
@@ -3298,12 +3322,14 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 		json_object_object_add(json, "forwarders", json_fwds);
 }
 
-/* The device of an entry that has no segment because it is no bond: its own link can be held */
+/* The device of an entry if it is no bond: its own link can be held */
 static const struct interface *zebra_evpn_es_conf_no_bond(const struct zebra_es_conf *entry)
 {
-	if (zebra_evpn_es_conf_state(entry) != ZEBRA_ES_NOT_A_BOND)
-		return NULL;
-	return zebra_ns_lookup_ifp_name(zebra_ns_get(), entry->ifname);
+	const struct interface *ifp = NULL;
+
+	if (entry->ifname[0])
+		ifp = zebra_ns_lookup_ifp_name(zebra_ns_get(), entry->ifname);
+	return ifp && ifp->info && !IS_ZEBRA_IF_BOND(ifp) ? ifp : NULL;
 }
 
 /* What the configuration says of a segment and why it is attached or is not */
@@ -4016,8 +4042,14 @@ void zebra_evpn_port_links_hold(struct zebra_if *port)
 
 void zebra_evpn_link_joined(struct zebra_if *zif)
 {
+	/*
+	 * Its own segment ends behind this message, and with it what closed the link: a hold
+	 * that has to follow comes in front of those that go.
+	 */
+	if (zif->es_info.es)
+		zebra_evpn_es_conf_closes(zif->ifp);
 	/* what holds the other links holds it too */
-	if (zebra_evpn_link_es(zif->ifp))
+	if (zif->es_info.es || zebra_evpn_link_es(zif->ifp))
 		zebra_evpn_link_hold(zif);
 }
 

@@ -21,7 +21,7 @@ extern "C" {
  * held down until bgpd says that the first routes are in, and for as long as the
  * operator allows at most ("evpn mh startup-delay"). Two things begin such a hold:
  *
- * - The node is new. A mark in the kernel, at the bonds of the segments, says that
+ * - The node is new. A mark in the kernel, at the ports of the segments, says that
  *   a zebra has let them serve. It lives as long as the device: it is gone behind a
  *   boot, or with the network namespace of a container, and it is there for a zebra
  *   that starts anew while the kernel goes on forwarding.
@@ -69,7 +69,7 @@ enum zevpn_start_marks {
 
 enum zevpn_start_op {
 	ZEVPN_START_NOTHING,
-	/* the bonds of all segments: DONE once each of them has it, or has it not */
+	/* the ports of all segments: DONE once each of them has it, or has it not */
 	ZEVPN_START_MARK_ON,
 	ZEVPN_START_MARK_OFF,
 	/* the ports hear of the hold and of the uplinks. A link can need longer to go up */
@@ -115,7 +115,7 @@ struct zevpn_start_facts {
 	/* what the operator set for limit is read, or there is nothing to read */
 	bool limit_known;
 	/*
-	 * A bond has the mark that has just become the port of a segment. The segments
+	 * A device has the mark that has just become the port of a segment. The segments
 	 * can come one by one, and one that is old is enough.
 	 */
 	bool marked;

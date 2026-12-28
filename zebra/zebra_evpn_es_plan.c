@@ -9,23 +9,41 @@
 
 #include "zebra/zebra_evpn_es_plan.h"
 
+/* The entry asks for a port that is closed unless this node forwards there */
+static bool es_plan_closes(const struct zebra_es_plan_entry *entry)
+{
+	return entry->names_interface && entry->kind != EVPN_ES_ENTRY_ALL_ACTIVE;
+}
+
 enum zebra_es_attachment_state zebra_es_plan_state(const struct zebra_es_plan_entry *entry)
 {
 	if (!entry->names_interface)
 		return ZEBRA_ES_NO_ATTACHMENT;
 	if (!entry->port.found)
 		return ZEBRA_ES_INTERFACE_MISSING;
-	if (!entry->port.bond)
+	if (entry->port.bond)
+		return ZEBRA_ES_ATTACHED;
+	if (!es_plan_closes(entry) || !entry->port.plain || entry->port.member)
 		return ZEBRA_ES_NOT_A_BOND;
-	return ZEBRA_ES_ATTACHED;
+	if (entry->port.in_bridge)
+		return ZEBRA_ES_ATTACHED;
+	/* the frames of a VLAN device on it pass, and no segment is there for them */
+	return entry->port.bridged ? ZEBRA_ES_NOT_A_BOND : ZEBRA_ES_NOT_BRIDGED;
 }
 
 /* A device whose frames get into no bridge is left alone: a slip of the pen can name an uplink */
 bool zebra_es_plan_holds(const struct zebra_es_plan_entry *entry)
 {
-	return zebra_es_plan_state(entry) == ZEBRA_ES_NOT_A_BOND &&
-	       entry->kind != EVPN_ES_ENTRY_ALL_ACTIVE && entry->port.bridged &&
-	       !entry->port.vxlan && !entry->port.closed_by_bond;
+	return zebra_es_plan_state(entry) == ZEBRA_ES_NOT_A_BOND && es_plan_closes(entry) &&
+	       entry->port.bridged && !entry->port.vxlan && !entry->port.closed_by_bond;
+}
+
+/* A segment closes the port, its own or that of its bond, and its filters are not seen yet */
+static bool es_plan_waits(const struct zebra_es_plan_entry *entry)
+{
+	const bool own = !entry->port.bond && zebra_es_plan_state(entry) == ZEBRA_ES_ATTACHED;
+
+	return entry->port.bridged && entry->port.unjudged && (own || entry->port.closed_by_bond);
 }
 
 bool zebra_es_plan_hold_turns(const struct zebra_es_plan_entry *entry, bool held,
@@ -33,10 +51,11 @@ bool zebra_es_plan_hold_turns(const struct zebra_es_plan_entry *entry, bool held
 {
 	const bool hold = zebra_es_plan_holds(entry);
 
-	if (turn == ZEBRA_ES_PLAN_CLOSES)
-		return hold && !held;
-	return held && !hold &&
-	       !(entry->port.bridged && entry->port.closed_by_bond && entry->port.bond_unjudged);
+	if (turn == ZEBRA_ES_PLAN_OPENS)
+		return held && !hold && !es_plan_waits(entry);
+	/* what closed the link goes with its own segment, now that it is a member */
+	return !held &&
+	       (hold || (entry->port.member && entry->port.has_segment && es_plan_waits(entry)));
 }
 
 /* The segment is where its entry wants it */

@@ -1690,7 +1690,8 @@ static void if_pd_gone(struct interface *ifp)
 	memset(&zif->pd_req, 0, sizeof(zif->pd_req));
 	zif->pd_seen_reasons = 0;
 	zif->pd_error = 0;
-	UNSET_FLAG(zif->protodown_rc, PD_DEVICE_REASONS);
+	/* also what its segment asked for: that is asked again of the next device */
+	zif->protodown_rc = 0;
 	UNSET_FLAG(zif->flags, PD_DEVICE_FLAGS);
 }
 
@@ -2385,6 +2386,7 @@ static void interface_bridge_handling(struct zebra_dplane_ctx *ctx,
 	 * device type is interested in the vlans
 	 */
 	zif = ifp->info;
+	zebra_evpn_if_init(zif);
 	if (bf_is_inited(zif->vlan_bitmap))
 		interface_bridge_vlan_update(ctx, ifp);
 }
@@ -2997,6 +2999,7 @@ static void if_kept_give(struct if_kept *kept, struct interface *ifp)
 	if_connected_fini(kept->addresses);
 
 	if (bf_is_inited(kept->vlans)) {
+		zebra_evpn_if_init(zif);
 		if (bf_is_inited(zif->vlan_bitmap)) {
 			none = zif->vlan_bitmap;
 			zif->vlan_bitmap = kept->vlans;

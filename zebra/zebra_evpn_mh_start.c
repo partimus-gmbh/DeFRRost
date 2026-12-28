@@ -121,7 +121,7 @@ struct zevpn_start_answer zevpn_start_step(struct zevpn_start *start, enum zevpn
 								: ZEVPN_START_MARKS_OFF;
 		start->mark_at = 0;
 	} else if (event == ZEVPN_START_EV_FAILED && mark) {
-		/* some bonds can have it now */
+		/* some ports can have it now */
 		start->marks = ZEVPN_START_MARKS_NOT_KNOWN;
 		start->refused = start->op;
 		start->mark_at = now + ZEVPN_START_MARK_AGAIN;

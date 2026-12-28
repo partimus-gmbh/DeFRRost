@@ -430,7 +430,8 @@ extern const struct ipaddr *zebra_evpn_es_fwd_to(const struct zebra_evpn_es_fwd 
 						 enum evpn_es_answer *answer);
 /* The group of the MAC's segment or way, NULL if it has none */
 extern struct zebra_evpn_es_group *zebra_evpn_mac_group(const struct zebra_mac *mac);
-extern bool zebra_evpn_is_if_es_capable(struct zebra_if *zif);
+/* a bond, or a device that can be the port of a segment that is not all-active */
+extern bool zebra_evpn_is_if_es_capable(const struct zebra_if *zif);
 extern void zebra_evpn_if_init(struct zebra_if *zif);
 extern void zebra_evpn_if_cleanup(struct zebra_if *zif);
 extern void zebra_evpn_if_renamed(struct zebra_if *zif);
