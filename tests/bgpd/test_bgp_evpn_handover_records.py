@@ -20,6 +20,8 @@ for case in [
     "another number for the EVI, by preference",
     "another number for the EVI, with modulo",
     "another number for the EVI, with hrw",
+    "another number for the EVI, one node for the port, with modulo",
+    "another number for the EVI, one node for the port, with hrw",
     "another number for the EVI, with a range of them",
     "a replay that is not complete takes no host",
     "nor does the report of an earlier word",

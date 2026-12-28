@@ -44,6 +44,7 @@ for case in [
     "the EVIs by modulo",
     "the EVIs in a range",
     "the EVIs without a number",
+    "one node for the port, and an EVI without a number",
     "the EVIs by their VLAN",
     "a preference without effect is shown as one",
     "zebra is told behind the wait",
