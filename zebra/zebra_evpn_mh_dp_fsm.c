@@ -2953,6 +2953,57 @@ enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind)
 	return ZEVPN_DP_NOT_ENFORCED;
 }
 
+static bool reason_hides_rows(enum zevpn_dp_reason_kind kind)
+{
+	switch (kind) {
+	case ZEVPN_DP_REASON_START:
+	case ZEVPN_DP_REASON_STALE:
+	case ZEVPN_DP_REASON_UNREADABLE:
+	case ZEVPN_DP_REASON_QDISCS:
+	case ZEVPN_DP_REASON_STRAY:
+	case ZEVPN_DP_REASON_VLANS_FAILED:
+	case ZEVPN_DP_REASON_NOT_KNOWN:
+	case ZEVPN_DP_REASON_VLANS_ASKED:
+	case ZEVPN_DP_REASON_MISSING:
+	case ZEVPN_DP_REASON_CHANGED:
+		return true;
+	case ZEVPN_DP_REASON_NOT_BRIDGED:
+	case ZEVPN_DP_REASON_NO_VXLAN:
+	case ZEVPN_DP_REASON_BYPASS:
+	case ZEVPN_DP_REASON_NO_BOND:
+	case ZEVPN_DP_REASON_PER_VNI:
+	case ZEVPN_DP_REASON_ON_TOP:
+	case ZEVPN_DP_REASON_TOO_MANY_PEERS:
+	case ZEVPN_DP_REASON_NO_INDEX:
+	case ZEVPN_DP_REASON_NO_CLEAR:
+	case ZEVPN_DP_REASON_FOREIGN:
+	case ZEVPN_DP_REASON_MANY_FOREIGN:
+	case ZEVPN_DP_REASON_SHARED_BLOCK:
+	case ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE:
+	case ZEVPN_DP_REASON_STAYS_CLOSED:
+	case ZEVPN_DP_REASON_MAX:
+		break;
+	}
+	return false;
+}
+
+bool zevpn_dp_rows_seen(const struct zevpn_dp_verdict *verdict)
+{
+	for (unsigned int i = 0; i < verdict->reason_count; i++)
+		if (reason_hides_rows(verdict->reasons[i].kind))
+			return false;
+	return true;
+}
+
+enum zebra_evpn_es_covered zevpn_dp_covered_entry(enum zebra_evpn_es_covered now,
+						  enum evpn_es_entry before,
+						  enum evpn_es_entry entry)
+{
+	return before == EVPN_ES_ENTRY_ALL_ACTIVE && entry != EVPN_ES_ENTRY_ALL_ACTIVE
+		       ? ZEBRA_EVPN_ES_COVERED_NOT_KNOWN
+		       : now;
+}
+
 /* A verdict in the making. */
 struct judge {
 	const struct zevpn_dp_view *view;
@@ -3672,6 +3723,31 @@ void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 	verdict->state = verdict->reason_count ? zevpn_dp_reason_state(verdict->reasons[0].kind)
 					       : ZEVPN_DP_ENFORCED;
 	judge_fini(&j);
+}
+
+/* Of a closed port: whatever is to keep its frames back was seen. */
+static bool port_is_closed(const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
+{
+	struct zevpn_dp_verdict verdict;
+
+	zevpn_dp_picture_verdict(&verdict, picture, es);
+	return zevpn_dp_rows_seen(&verdict);
+}
+
+enum zebra_evpn_es_covered zevpn_dp_covered_step(enum zebra_evpn_es_covered now,
+						 const struct zevpn_dp_verdict *verdict,
+						 const struct zevpn_dp_picture *picture,
+						 const struct zevpn_dp_es *es)
+{
+	if (verdict->uncovered.not_known)
+		return now;
+	if (now == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN && es->closed && !port_is_closed(picture, es))
+		return now;
+	/* a VLAN that stays closed lets no broadcast through to double */
+	return verdict->uncovered.kind == ZEVPN_DP_REASON_START ||
+			       verdict->uncovered.kind == ZEVPN_DP_REASON_STAYS_CLOSED
+		       ? ZEBRA_EVPN_ES_COVERED_BY_FILTERS
+		       : ZEBRA_EVPN_ES_COVERED_NOT;
 }
 
 bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now)

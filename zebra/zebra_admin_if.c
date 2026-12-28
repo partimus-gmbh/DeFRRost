@@ -418,11 +418,23 @@ void zebra_if_admin_fini(struct interface *ifp)
 	event_cancel(&zif->admin_timer);
 }
 
+/* A hold took the link down that is over, and the filters of the port's segment are not seen */
+static bool admin_waits(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return zif->admin.held && !zif->admin.reasons && zebra_evpn_mh_member_unjudged(ifp);
+}
+
+static const char admin_waits_str[] = "evpn-segment-not-closed-yet";
+
 void zebra_if_admin_show(struct vty *vty, const struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
 	const char *sep = "";
 
+	if (admin_waits(ifp))
+		vty_out(vty, "  link held down: %s\n", admin_waits_str);
 	if (!zebra_admin_holds(&zif->admin))
 		return;
 	vty_out(vty, "  link held down: ");
@@ -440,11 +452,14 @@ void zebra_if_admin_show(struct vty *vty, const struct interface *ifp)
 void zebra_if_admin_show_json(struct json_object *json, const struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
+	const bool waits = admin_waits(ifp);
 	struct json_object *reasons;
 
-	if (!zebra_admin_holds(&zif->admin))
+	if (!waits && !zebra_admin_holds(&zif->admin))
 		return;
 	reasons = json_object_new_array();
+	if (waits)
+		json_object_array_add(reasons, json_object_new_string(admin_waits_str));
 	for (enum zebra_admin_reason r = 0; r < ZEBRA_ADMIN_REASONS; r++)
 		if (CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(r)))
 			json_object_array_add(reasons, json_object_new_string(admin_reason_str(r)));

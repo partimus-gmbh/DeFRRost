@@ -31,9 +31,12 @@ bool zebra_es_plan_holds(const struct zebra_es_plan_entry *entry)
 bool zebra_es_plan_hold_turns(const struct zebra_es_plan_entry *entry, bool held,
 			      enum zebra_es_plan_turn turn)
 {
-	const bool hold = entry && zebra_es_plan_holds(entry);
+	const bool hold = zebra_es_plan_holds(entry);
 
-	return hold != held && hold == (turn == ZEBRA_ES_PLAN_CLOSES);
+	if (turn == ZEBRA_ES_PLAN_CLOSES)
+		return hold && !held;
+	return held && !hold &&
+	       !(entry->port.bridged && entry->port.closed_by_bond && entry->port.bond_unjudged);
 }
 
 /* The segment is where its entry wants it */

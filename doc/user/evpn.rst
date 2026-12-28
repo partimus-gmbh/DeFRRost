@@ -3666,7 +3666,9 @@ there, with the warning. If the bond has more members, the others stay up and th
 open. A device whose frames get into no bridge is left alone. The log has a
 warning, and ``show evpn es ESI`` and ``show interface`` say ``link held down`` with the
 reason ``evpn-segment-not-a-bond``. The link goes up again when the entry goes, is
-``all-active`` or names another device, and when the port leaves the bridge. What :ref:`evpn-es-filters` says of a held link holds here too.
+``all-active`` or names another device, and when the port leaves the bridge. If the segment of
+its bond closes the port from then on, the link stays down until zebra has seen the filters
+of that segment. What :ref:`evpn-es-filters` says of a held link holds here too.
 
 To make a bond of the port ``swp5``, in the bridge ``br0`` with the VLANs 10 and 20:
 
