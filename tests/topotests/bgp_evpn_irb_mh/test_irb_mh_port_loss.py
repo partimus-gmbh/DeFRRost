@@ -65,6 +65,7 @@ from irb_mh_common import (
     expect_answer,
     hm_announce,
     host_paths,
+    leaf_ping,
     mode1_dataplane,
     peer_of,
     ping,
@@ -427,6 +428,48 @@ def test_quiet_host_at_single_active():
         expect(kept)
         holds(kept, seconds=75)
     finally:
+        segment_mode(tgen, "all-active")
+    expect(check_es_both, tgen, count=60)
+
+
+def test_host_that_answers_nobody():
+    """leaf2 has hm by the word of leaf1 alone, as a remote host while the
+    segment is single-active and leaf2 is closed, and as a peer's host once it
+    is all-active again. It is asked by leaf2 and no answer comes there: hm
+    answers no ARP first, and all it says goes to leaf1 later. leaf2 keeps its
+    row, and nobody withdraws anything."""
+    tgen = _tgen()
+    leaf1, leaf2, hm = (tgen.gears[name] for name in ("leaf1", "leaf2", "hm"))
+
+    def stays(kind, said_by):
+        speak(tgen, "leaf1", HM_MAC)
+        leaf_ping(leaf2, HM_IP)
+        rows = json.loads(leaf2.cmd_raises("ip -j neigh show %s dev vlan100" % HM_IP))
+        if [r.get("lladdr") for r in rows] != [HM_MAC]:
+            return "leaf2: the kernel's row of %s is %s" % (HM_IP, rows)
+        for leaf in LEAVES:
+            wrong = check_host_route(tgen, leaf, 100, HM_IP, present=leaf in said_by)
+            if wrong:
+                return wrong
+        return check_zebra_host(leaf2, 100, HM_IP, kind=kind)
+
+    set_active(tgen, "leaf1")
+    hm_announce(tgen)
+    expect_answer(leaf1, 100, HM_IP)
+    segment_mode(tgen, "single-active")
+    try:
+        expect(stays, "remote", ["leaf1"])
+        hm.cmd_raises("sysctl -w net.ipv4.conf.all.arp_ignore=8")
+        holds(stays, "remote", ["leaf1"], seconds=20)
+        # with leaf2 open it is leaf1 that has to hear hm, or both let it go
+        hm.cmd_raises("sysctl -w net.ipv4.conf.all.arp_ignore=0")
+        segment_mode(tgen, "all-active")
+        expect(stays, "local", LEAVES)
+        expect(check_zebra_host, leaf2, 100, HM_IP, active=False)
+        # a question and its end take 8 s
+        holds(stays, "local", LEAVES, seconds=20)
+    finally:
+        hm.cmd_raises("sysctl -w net.ipv4.conf.all.arp_ignore=0")
         segment_mode(tgen, "all-active")
     expect(check_es_both, tgen, count=60)
 

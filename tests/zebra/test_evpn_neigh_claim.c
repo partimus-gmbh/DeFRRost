@@ -414,6 +414,7 @@ static struct zneigh_facts facts_of(const struct leaf *l, uint8_t row_mac)
 
 	if (l->mac == NO_MAC)
 		return facts;
+	facts.unheard = (l->peer_active || l->peer_proxy) && !l->active;
 	facts.before = l->heard;
 	facts.announced = l->announced && mac_in(&l->heard) == l->mac;
 	if (fault == FAULT_NOT_ASKED)

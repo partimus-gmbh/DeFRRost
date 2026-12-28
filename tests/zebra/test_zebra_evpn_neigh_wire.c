@@ -2887,6 +2887,32 @@ static void old_answer_is_read_without_a_peer(void)
 	told_is("the row is read in front of the question, nobody answers", 4, false);
 }
 
+/*
+ * The host was elsewhere and has answered there, over the network. Then a peer of the segment
+ * hears it. Whether it answers here says its next answer, and the kernel tells of that only if
+ * the row does not say yet that it does
+ */
+static void old_answer_from_elsewhere(void)
+{
+	zrouter.zav.neigh_mark = true;
+	segment_in_vlan();
+	ip = host(4);
+	route(&mac_a);
+	settle();
+	remote_row_told(4, &mac_a, NUD_REACHABLE);
+	check("a host elsewhere has answered", "remote a");
+	state_is("a host elsewhere has answered, its row", NUD_REACHABLE);
+	segment_peer_has(4, &mac_a);
+	check("then a peer hears it", "local a by the peer not active");
+	state_is("then a peer hears it, its row", NUD_STALE);
+	told_is("then a peer hears it", 4, true);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	check("then it answers here", "local a by the peer");
+	state_is("then it answers here, its row", NUD_REACHABLE);
+}
+
 /* A peer hears a host at one segment and then at another, and says so before the MAC moves */
 static void peer_says_another_segment(void)
 {
@@ -2938,6 +2964,41 @@ static void mac_is(const char *name, const struct ethaddr *mac, bool want)
 	printf("%s, %s, zebra %s: %s\n", ipv6 ? "IPv6" : "IPv4", name,
 	       want ? "has the MAC" : "does not have the MAC", there == want ? "OK" : "failed");
 	failed |= there != want;
+}
+
+/* A host that a peer hears is quiet: the kernel asks, the question ends, and the peer's word stands */
+static void nobody_answers_a_peers_row(void)
+{
+	unsigned int uses;
+
+	zrouter.zav.neigh_mark = true;
+	segment_in_vlan();
+	ip = host(4);
+	route(&mac_a);
+	settle();
+	remote_row_told(4, &mac_a, NUD_REACHABLE);
+	segment_peer_has(4, &mac_a);
+	uses = neigh_uses;
+	for (unsigned int i = 0; i < 3; i++) {
+		kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_DELAY);
+		kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
+		settle();
+		kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+		settle();
+	}
+	check("a peer hears a quiet host", "local a by the peer not active");
+	state_is("a peer hears a quiet host, its row", NUD_STALE);
+	told_is("a peer hears a quiet host", 4, true);
+	asked_again("a peer hears a quiet host, zebra asks", uses, 0);
+
+	/* where the port is closed the row is that of the route, and it is not asked */
+	form_is(true);
+	route(&mac_a);
+	settle();
+	remote_row_told(4, &mac_a, NUD_REACHABLE);
+	check("the port is closed", "remote a");
+	state_is("the port is closed, the row", NUD_REACHABLE);
+	told_is("the port is closed", 4, false);
 }
 
 /* The peer's word has ended and is believed for a time, which a closed port does not wait for */
@@ -4807,6 +4868,8 @@ int main(int argc, char **argv)
 		alone(port_goes_with_a_learned_mac);
 		alone(old_answer_is_read);
 		alone(old_answer_is_read_without_a_peer);
+		alone(old_answer_from_elsewhere);
+		alone(nobody_answers_a_peers_row);
 		alone(peer_says_another_segment);
 		alone(form_closes_over_a_held_word);
 		alone(form_closes_over_a_held_address);
