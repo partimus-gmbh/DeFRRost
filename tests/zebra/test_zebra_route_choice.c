@@ -3692,6 +3692,7 @@ int main(int argc, char **argv)
 	start_devices();
 	kernel_says(DPLANE_OP_INTF_INSTALL, "red", RED, ZEBRA_IF_VRF, RED, DEVICE_UP);
 	assert(rest());
+	rib_lost_check_set(true);
 
 	for (mode = 0; mode < array_size(modes); mode++) {
 		look_at(&modes[mode]);
@@ -3725,6 +3726,9 @@ int main(int argc, char **argv)
 	tenant_orders();
 	orders_with_leftovers();
 	tenant_orders();
+	says("over all of this", "what a walk over all routes finds is found from the device",
+	     rib_lost_check_get().looks && !rib_lost_check_get().missed);
+	says("over all of this", "each route is on the list of its group", !rib_lists_wrong());
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

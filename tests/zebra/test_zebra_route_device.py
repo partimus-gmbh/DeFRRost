@@ -28,3 +28,7 @@ for mode in ("next hops in the routes", "next hops as objects"):
         TestZebraRouteDevice.okfail("%s: %s" % (mode, promise))
 for walk in WALKS:
     TestZebraRouteDevice.okfail("a walk %s looks up each device once" % walk)
+TestZebraRouteDevice.okfail(
+    "what a walk over all routes finds is found from the device"
+)
+TestZebraRouteDevice.okfail("each route is on the list of its group")

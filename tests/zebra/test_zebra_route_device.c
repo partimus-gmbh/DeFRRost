@@ -570,12 +570,14 @@ static void setup(void)
 int main(int argc, char **argv)
 {
 	static const char *const modes[] = { "next hops in the routes", "next hops as objects" };
+	struct rib_lost_check check;
 	enum promise promise;
 	int failed = 0;
 	size_t mode;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	setup();
+	rib_lost_check_set(true);
 
 	for (mode = 0; mode < array_size(modes); mode++) {
 		every_order(mode);
@@ -586,6 +588,11 @@ int main(int argc, char **argv)
 		}
 	}
 	failed |= one_lookup_each();
+	check = rib_lost_check_get();
+	printf("what a walk over all routes finds is found from the device: %s\n",
+	       check.looks && !check.missed ? "OK" : "failed");
+	printf("each route is on the list of its group: %s\n", rib_lists_wrong() ? "failed" : "OK");
+	failed |= !check.looks || check.missed || rib_lists_wrong();
 	printf("end.\n");
 	return failed;
 }

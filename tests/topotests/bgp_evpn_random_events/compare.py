@@ -243,6 +243,20 @@ def _groups(router):
     return {"groups": sorted(vteps.values()), "rows": plain(rows)}
 
 
+def compare_lost_routes(router):
+    """Each look of this zebra for the routes that went with a device is compared
+    with a walk over all routes. A new zebra has to be told again."""
+    router.vtysh_cmd("zebra test lost-routes compare")
+
+
+def lost_routes(router):
+    """What the looks of this zebra missed, and how many routes are on a wrong
+    list: both have to be 0."""
+    shown = evpn_state.show(router, "show zebra test lost-routes json")
+    assert shown["compared"], "%s: zebra was not told to compare" % router.name
+    return {name: shown[name] for name in ("missed", "listedWrong")}
+
+
 def _sources_of_down_devices(instances, devices):
     "The source address of each instance whose VXLAN device is down says so."
     for value in instances:
@@ -276,6 +290,7 @@ def read(router):
     out["groups"] = _groups(router)
     out["settings"] = _settings(router)
     out["filters"] = _filters(router)
+    out["lost routes"] = lost_routes(router)
     out["devices"] = {
         row["ifname"]: {
             "up": "UP" in row["flags"],
@@ -342,6 +357,9 @@ def unlearned(state):
 def inconsistent(state):
     "What of a state contradicts itself: zebra against the kernel."
     lines = unlearned(state)
+    for name, count in state["lost routes"].items():
+        if count:
+            lines.append("lost routes: %s %d" % (name, count))
     for line in desired_actual(state["raw"]):
         # the reader leaves out the number of a row's next-hop group: the
         # rows with their groups are in "groups"

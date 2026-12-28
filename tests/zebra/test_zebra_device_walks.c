@@ -404,6 +404,64 @@ static unsigned int looked_at(struct route_node *rn)
 }
 
 /* A kernel's route is decided again at a device's message, whosever table it is in */
+/* The kernel has a route of tenant i over its bridge */
+static void route_over_bridge(unsigned int i)
+{
+	struct nexthop nh = { .type = NEXTHOP_TYPE_IFINDEX,
+			      .ifindex = BR_OF(i),
+			      .vrf_id = VRF_OF(i) };
+	struct prefix p;
+
+	assert(str2prefix("198.51.100.0/24", &p));
+	rib_add(AFI_IP, SAFI_UNICAST, VRF_OF(i), ZEBRA_ROUTE_KERNEL, 0, 0, &p, NULL, &nh, 0,
+		VRF_OF(i), 0, 0, 0, 0, false, false);
+	routes_decided();
+}
+
+/* Beside many others, with a walk over all of them that says what the looks miss */
+static void routes_lost(void)
+{
+	const unsigned int n = 100;
+	struct rib_lost_check before, after;
+	char got[64];
+
+	tenants(n);
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+	for (unsigned int i = 1; i <= n; i++)
+		route_over_bridge(i);
+	rib_lost_check_set(true);
+	check("lost: every route is on the list of its group", rib_lists_wrong() ? "no" : "yes",
+	      "yes");
+
+	before = rib_lost_check_get();
+	first_bridge_is_down();
+	after = rib_lost_check_get();
+	snprintfrr(got, sizeof(got), "%" PRIu64 " looked at, %" PRIu64 " missed",
+		   after.nodes - before.nodes, after.missed);
+	check("lost: a device goes down, and its one route of a hundred is looked at", got,
+	      "1 looked at, 0 missed");
+	routes_decided();
+	check("lost: the lists after that", rib_lists_wrong() ? "wrong" : "right", "right");
+
+	before = rib_lost_check_get();
+	first_bridge_is_down();
+	after = rib_lost_check_get();
+	snprintfrr(got, sizeof(got), "%" PRIu64 " looked at, %" PRIu64 " missed",
+		   after.nodes - before.nodes, after.missed);
+	check("lost: it says so again, and no route is over it any more", got,
+	      "0 looked at, 0 missed");
+
+	/* the bridge of the second tenant is up, its route stays */
+	before = rib_lost_check_get();
+	for (unsigned int i = 0; i < 3; i++)
+		rib_look_for_lost(zif_of(BR_OF(2))->ifp, RIB_UPDATE_INTERFACE_DOWN);
+	after = rib_lost_check_get();
+	snprintfrr(got, sizeof(got), "%" PRIu64 " looked at, %lu wrong",
+		   after.nodes - before.nodes, rib_lists_wrong());
+	check("lost: three looks see a route that stays three times and leave no mark", got,
+	      "3 looked at, 0 wrong");
+}
+
 static void routes_found(void)
 {
 	struct route_node *first, *third;
@@ -702,6 +760,7 @@ int main(int argc, char **argv)
 	check_work("a device goes down that no route is over", down_beside_routes);
 	check_work("a device that is down says so again", down_told_again);
 	in_child("routes: the case ran to its end", routes_found);
+	in_child("lost: the case ran to its end", routes_lost);
 	in_child("VRF ends: the kernel's case ran to its end", kernel_route_vrf_ends);
 	in_child("VRF ends: the static case ran to its end", static_route_vrf_ends);
 	in_child("VRF ends: the BGP case ran to its end", bgp_route_vrf_ends);

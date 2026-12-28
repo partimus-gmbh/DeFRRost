@@ -1222,6 +1222,7 @@ int main(int argc, char **argv)
 	dplane_set_in_queue_limit(UINT32_MAX, true);
 	zrouter.ribq->spec.hold = 0;
 
+	rib_lost_check_set(true);
 	ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(ifp, IFINDEX);
 	ifp->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
@@ -1232,6 +1233,8 @@ int main(int argc, char **argv)
 	SET_FLAG(another->status, ZEBRA_INTERFACE_ACTIVE);
 
 	for (size_t i = 0; i < array_size(families); i++) {
+		const char *name = families[i].name;
+
 		two_kernel_routes(&families[i]);
 		beside_an_address(&families[i]);
 		dropped_in_silence(&families[i]);
@@ -1246,6 +1249,9 @@ int main(int argc, char **argv)
 		every_loss(&families[i]);
 		if (families[i].af == AF_INET)
 			losses_in_a_row(&families[i]);
+		check(name, "what a walk over all routes finds is found from the device",
+		      rib_lost_check_get().looks && !rib_lost_check_get().missed);
+		check(name, "each route is on the list of its group", !rib_lists_wrong());
 	}
 
 	printf("end.\n");
