@@ -2189,6 +2189,8 @@ class Router(Node):
         # the pidfiles of the daemons that exited
         self.listDaemons()
 
+        # An operator's stop would hang on such a daemon too: it fails the case
+        killed = ""
         if running:
             logger.warning(
                 "%s: sending SIGXCPU to: %s",
@@ -2198,7 +2200,11 @@ class Router(Node):
             for name, proc in running:
                 pidfile = "/var/run/{}/{}.pid".format(self.routertype, name)
                 logger.info("%s: killing %s", self.name, name)
-                proc.signal(signal.SIGXCPU)
+                if proc.signal(signal.SIGXCPU):
+                    killed += "%s: %s did not end within 30 s of SIGTERM\n" % (
+                        self.name,
+                        name,
+                    )
                 self.cmd("rm -f -- " + pidfile)
 
             sleep(
@@ -2207,9 +2213,10 @@ class Router(Node):
                 % self.name,
             )
 
-        errors = self.checkRouterCores(reportOnce=True)
-        if assertOnError and (errors is not None) and len(errors) > 0:
-            assert "Errors found - details follow:" == 0, errors
+        errors = killed + (self.checkRouterCores(reportOnce=True) or "")
+        assert not (assertOnError and errors), (
+            "Errors found - details follow: %s" % errors
+        )
         return errors
 
     def removeIPs(self):

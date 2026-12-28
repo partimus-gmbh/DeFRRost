@@ -921,6 +921,52 @@ def scenario_stop_daemons():
         asyncio.run(unet.async_delete())
 
 
+def scenario_stop_kills_none_silently():
+    """stopRouter() names each daemon that did not end by itself, and says
+    nothing of the ones that did."""
+    # pylint: disable=import-outside-toplevel
+    from lib import topotest
+
+    # the waits between two looks
+    topotest.sleep = lambda amount, reason=None: time.sleep(0.02)
+    bins = bindir()
+    unet = topology()
+    r1 = unet.add_host("r1", cls=make_router_class(), private_mounts=[RUN])
+    r1.logdir = tempfile.mkdtemp(prefix="ownership-log-")
+    procs = []
+
+    def deaf(program):
+        "A daemon that SIGTERM does not end: what is ignored stays so in exec."
+        argv = [os.path.join(bins, program), "%s/%s.pid" % (RUN, program), "write"]
+        return start(r1, ["sh", "-c", "trap '' TERM; exec \"$@\"", "sh"] + argv)
+
+    try:
+        procs += [daemon(r1, bins, "zebra"), daemon(r1, bins, "bgpd")]
+        assert r1.stopRouter() == ""
+        assert [p.wait(10) for p in procs] == [-signal.SIGTERM] * 2
+
+        zebra, bgpd = deaf("zebra"), daemon(r1, bins, "bgpd")
+        procs += [zebra, bgpd]
+        errors = r1.stopRouter(False)
+        assert "r1: zebra did not end within 30 s of SIGTERM" in errors, errors
+        assert "bgpd" not in errors, errors
+        assert zebra.wait(10) == -signal.SIGXCPU
+        assert bgpd.wait(10) == -signal.SIGTERM
+
+        zebra = deaf("zebra")
+        procs.append(zebra)
+        try:
+            r1.stopRouter()
+        except AssertionError as error:
+            assert "r1: zebra did not end" in str(error), error
+        else:
+            assert False, "a daemon was killed, and no failure"
+        assert zebra.wait(10) == -signal.SIGXCPU
+    finally:
+        stop(*procs)
+        asyncio.run(unet.async_delete())
+
+
 SCENARIOS = {
     "daemon_instance": scenario_daemon_instance,
     "leader_replaced": scenario_leader_replaced,
@@ -929,6 +975,7 @@ SCENARIOS = {
     "list_daemons_pidfiles": scenario_list_daemons_pidfiles,
     "kill_daemons": scenario_kill_daemons,
     "stop_daemons": scenario_stop_daemons,
+    "stop_kills_none_silently": scenario_stop_kills_none_silently,
     "killed_daemons_restored": scenario_killed_daemons_restored,
     "commands_enter_held_namespaces": scenario_commands_enter_held_namespaces,
     "teardown_reaps_only_own": scenario_teardown_reaps_only_own,
