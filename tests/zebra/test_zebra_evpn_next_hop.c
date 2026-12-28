@@ -969,6 +969,21 @@ static void check_show(const char *device, const char *name, vni_t vni, const ch
 	XFREE(MTYPE_TMP, out);
 }
 
+#define UNUSED ", unused"
+
+/* Whether the neighbor VTEP on a single VXLAN device is there for its time alone */
+static const char *unused(const struct interface *vxlan)
+{
+	char *out = next_hop_show(0);
+	struct json_object *shown = json_tokener_parse(out), *device;
+	bool is = json_object_object_get_ex(shown, vxlan->name, &device) &&
+		  json_object_object_get_ex(device, "unusedStaysForSeconds", NULL);
+
+	json_object_put(shown);
+	XFREE(MTYPE_TMP, out);
+	return is ? UNUSED : "";
+}
+
 #define SHOWN(refs) "{\"ip\":\"" VTEP "\",\"routerMac\":\"" RMAC_A "\",\"refCount\":" refs
 
 static void check_next_hop(const char *device, const char *name, const char *want)
@@ -3026,7 +3041,8 @@ static void check_devices(const char *name, const struct interface *const vx[2],
 
 		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), i ? ", " : "");
 		if (row)
-			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%pEA", &row->mac);
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%pEA%s",
+				   &row->mac, unused(vx[i]));
 		else
 			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "none");
 	}
@@ -3072,9 +3088,9 @@ static void device_rows(const char *device)
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
 	check_devices("a route of the second too", vx, RMAC_A ", " RMAC_A);
 	route_del_in(RED_ID, RED_TABLE, P1);
-	check_devices("the first one's is gone", vx, "none, " RMAC_A);
+	check_devices("the first one's is gone", vx, RMAC_A UNUSED ", " RMAC_A);
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
-	check_devices("the second one's is gone too", vx, "none, none");
+	check_devices("the second one's is gone too", vx, RMAC_A UNUSED ", " RMAC_A UNUSED);
 
 	tenant_add(red_svi, RED_TABLE, RMAC_A);
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
@@ -3082,9 +3098,10 @@ static void device_rows(const char *device)
 	device_bounce(blue);
 	check_devices("both were down", vx, RMAC_A ", " RMAC_A);
 	route_del_in(RED_ID, RED_TABLE, P1);
-	check_devices("both were down, the first one's is gone", vx, "none, " RMAC_A);
+	check_devices("both were down, the first one's is gone", vx, RMAC_A UNUSED ", " RMAC_A);
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
-	check_devices("both were down, the second one's is gone too", vx, "none, none");
+	check_devices("both were down, the second one's is gone too", vx,
+		      RMAC_A UNUSED ", " RMAC_A UNUSED);
 
 	tenant_add(red_svi, RED_TABLE, RMAC_A);
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
@@ -3100,23 +3117,26 @@ static void device_rows(const char *device)
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
 	device_bounce(red);
-	check_devices("a router MAC of its own, the second one's is gone", vx, RMAC_A ", none");
+	check_devices("a router MAC of its own, the second one's is gone", vx,
+		      RMAC_A ", " RMAC_B UNUSED);
 
 	/* RED's L3VNI moves to BLUE's device, and with it what its route holds */
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
 	device_carries(red, false, false);
-	check_devices("the first tenant has no device", vx, "none, " RMAC_A);
+	check_devices("the first tenant has no device", vx, RMAC_A UNUSED ", " RMAC_A);
 	device_carries(blue, true, true);
 	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
-	check_devices("the first tenant is on the second device", vx, "none, " RMAC_A);
+	check_devices("the first tenant is on the second device", vx, RMAC_A UNUSED ", " RMAC_A);
 	device_carries(blue, false, true);
-	check_devices("the first tenant has left the second device", vx, "none, none");
+	check_devices("the first tenant has left the second device", vx,
+		      RMAC_A UNUSED ", " RMAC_A UNUSED);
 	device_carries(red, true, false);
 	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
-	check_devices("the first tenant is back", vx, RMAC_A ", none");
+	check_devices("the first tenant is back", vx, RMAC_A ", " RMAC_A UNUSED);
 	route_del_in(RED_ID, RED_TABLE, P1);
-	check_devices("the first tenant is back, its route is gone", vx, "none, none");
+	check_devices("the first tenant is back, its route is gone", vx,
+		      RMAC_A UNUSED ", " RMAC_A UNUSED);
 
 	/* both on RED's device: what RED names while it is down is not BLUE's */
 	device_carries(blue, false, false);
@@ -3124,19 +3144,21 @@ static void device_rows(const char *device)
 	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
 	svi_up(red_svi, false);
 	tenant_add(red_svi, RED_TABLE, RMAC_A);
-	check_devices("one device, a route of the first, which is down", vx, "none, none");
+	check_devices("one device, a route of the first, which is down", vx,
+		      RMAC_A UNUSED ", " RMAC_A UNUSED);
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
-	check_devices("one device, a route of the second too", vx, RMAC_A ", none");
+	check_devices("one device, a route of the second too", vx, RMAC_A ", " RMAC_A UNUSED);
 	tenant_add(red_svi, RED_TABLE, RMAC_B);
-	check_devices("one device, another router MAC while down", vx, RMAC_A ", none");
+	check_devices("one device, another router MAC while down", vx, RMAC_A ", " RMAC_A UNUSED);
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
-	check_devices("one device, the second one's changes too", vx, RMAC_B ", none");
+	check_devices("one device, the second one's changes too", vx, RMAC_B ", " RMAC_A UNUSED);
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
-	check_devices("one device, the second one's is gone", vx, "none, none");
+	check_devices("one device, the second one's is gone", vx, RMAC_B UNUSED ", " RMAC_A UNUSED);
 	svi_up(red_svi, true);
-	check_devices("one device, the first is up", vx, RMAC_B ", none");
+	check_devices("one device, the first is up", vx, RMAC_B ", " RMAC_A UNUSED);
 	route_del_in(RED_ID, RED_TABLE, P1);
-	check_devices("one device, the first one's is gone too", vx, "none, none");
+	check_devices("one device, the first one's is gone too", vx,
+		      RMAC_B UNUSED ", " RMAC_A UNUSED);
 }
 
 /* bgpd's route to P1 through VTEP in a table by its number, of vrf_id now: it comes or goes */
@@ -3362,7 +3384,7 @@ static void check_vtep(const char *name, const struct interface *vxlan, const ch
 	str2ipaddr(VTEP, &vtep);
 	mac = zebra_vxlan_svd_nh_mac(vxlan, &vtep);
 	if (mac)
-		snprintfrr(got, sizeof(got), "%pEA", mac);
+		snprintfrr(got, sizeof(got), "%pEA%s", mac, unused(vxlan));
 	snprintfrr(title, sizeof(title), "way out: %s", name);
 	check(title, got, want);
 }
@@ -3402,7 +3424,7 @@ static void way_consumer(const char *device)
 
 	vrf_disable(vrf_lookup_by_id(RED_ID));
 	zebra_settle();
-	check_vtep("its VRF goes", two, "none");
+	check_vtep("its VRF goes", two, RMAC_A UNUSED);
 	check_way("its VRF goes, the leaked route", BLUE_ID, BLUE_TABLE, WAY_PREFIX, "inactive");
 	zebra_vrf_device_table(vrf_lookup_by_id(RED_ID), RED_TABLE);
 	zebra_settle();
@@ -3413,7 +3435,7 @@ static void way_consumer(const char *device)
 	declare_tenants("{\"name\":\"RED\",\"type\":\"tenant\"}");
 	zebra_settle();
 	check_way("its entry goes", BLUE_ID, BLUE_TABLE, WAY_PREFIX, "inactive");
-	check_vtep("its entry goes, the VTEP too", two, "none");
+	check_vtep("its entry goes, the VTEP too", two, RMAC_A UNUSED);
 }
 
 /* An entry gets an L3VNI and loses it again. bgpd's next hops follow a little later */
@@ -3431,7 +3453,7 @@ static void way_consumer_l3vni(const char *device)
 	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
 	check_way("it has an L3VNI, the next hop does not know", RED_ID, RED_TABLE, WAY_PREFIX,
 		  "inactive");
-	check_vtep("it has an L3VNI, nobody holds the VTEP", vx, "none");
+	check_vtep("it has an L3VNI, nobody holds the VTEP", vx, RMAC_A UNUSED);
 	red_is_bare = false;
 	way_add(RED_ID, RED_TABLE, 0, RED_ID);
 	check_way("the next hop names the L3VNI", RED_ID, RED_TABLE, WAY_PREFIX, "by vx-red");
@@ -3439,7 +3461,7 @@ static void way_consumer_l3vni(const char *device)
 	declare_consumer(NULL);
 	check_way("the L3VNI is taken away, the next hop names it", RED_ID, RED_TABLE, WAY_PREFIX,
 		  "inactive");
-	check_vtep("the L3VNI is taken away, the VTEP goes", vx, "none");
+	check_vtep("the L3VNI is taken away, the VTEP goes", vx, RMAC_A UNUSED);
 	red_is_bare = true;
 	way_add(RED_ID, RED_TABLE, 0, RED_ID);
 	check_way("the next hop names none", RED_ID, RED_TABLE, WAY_PREFIX, "by vx-red");
