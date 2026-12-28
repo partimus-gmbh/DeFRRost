@@ -24,6 +24,7 @@ says it restarts.
 import os
 import re
 import sys
+import time
 
 import pytest
 
@@ -118,6 +119,20 @@ class Log:
             f.seek(self.start)
             return line in f.read()
 
+    def _text(self):
+        with open(self.path, errors="replace") as f:
+            f.seek(self.start)
+            return f.read()
+
+    def finds(self, pattern):
+        return re.search(pattern, self._text()) is not None
+
+    def order(self, wanted):
+        "The names of wanted by the place of their first line."
+        text = self._text()
+        found = {name: re.search(line, text) for name, line in wanted.items()}
+        return sorted((n for n in found if found[n]), key=lambda n: found[n].start())
+
 
 def _selected(r1, remote):
     "Whether bgpd of r1 has selected remote's network in red"
@@ -211,6 +226,10 @@ def test_bgpd_restarts(neighbor):
         # the time in which a table that does not wait for r3 is swept
         with pytest.raises(AssertionError):
             topotest.expect_within(lambda: _selected(r1, "r3"), True, 5)
+        # red waits for r3, and zebra does not wait for red
+        assert log.has(
+            "Tx first routes: in"
+        ), "the wait of red holds the word for zebra"
         _r3_admin(tgen, "enable")
         for remote in remotes:
             _expect(lambda: _selected(r1, remote), True, "%s selected" % remote)
@@ -227,6 +246,116 @@ def test_bgpd_restarts(neighbor):
         gone = [line for line in f if "Deleted" in line and "proto bgp" in line]
     assert not gone, "routes left the kernel, pings lost %s: %s" % (lost, gone)
     assert max(lost.values()) <= LOST, "pings lost: %s" % lost
+
+
+def _times(log, wanted, limit):
+    "When each of the lines came, in s from now on. One that did not is missing."
+    begin, came = time.monotonic(), {}
+    while len(came) < len(wanted) and time.monotonic() - begin < limit:
+        for name, line in wanted.items():
+            if name not in came and log.finds(line):
+                came[name] = round(time.monotonic() - begin, 1)
+        time.sleep(0.1)
+    return came
+
+
+# in s: what r1 waits for the End-of-RIBs of a restart, and for one that has no session
+DEFER = 25
+NO_SESSION = 10
+
+
+def _node_is_new(r1, record_property):
+    """zebra and bgpd of r1 start anew. When bgpd hears r2, when it tells zebra that
+    the first routes of EVPN are in, and when the route of red goes there."""
+    r1.net.killRouterDaemons(["zebra", "bgpd"])
+    log = Log(r1)
+    error = r1.net.startRouterDaemons(["zebra", "bgpd"])
+    assert not error, "starting zebra and bgpd: %s" % error
+    wanted = {
+        "end of rib": r"rcvd End-of-RIB for L2VPN EVPN from 10\.0\.0\.2",
+        "word": r"Tx first routes: in",
+        "route": r"announcing\s+route \(red:[^)]*\)10\.100\.2\.0/24",
+    }
+    came = _times(log, wanted, DEFER + 20)
+    order = log.order(wanted)
+    record_property("s", str(came))
+    record_property("order", " ".join(order))
+    assert set(came) == set(wanted), came
+    return came, order
+
+
+@pytest.fixture
+def r1_waits():
+    "r1 has r2 as its only neighbor, and a short wait for the End-of-RIBs."
+    r1 = get_topogen().gears["r1"]
+    of_red = RED_BGP + "/neighbor[address='%s']" % R3
+    far = DEFAULT_BGP + "/neighbor[address='10.0.0.9']"
+
+    def _set(mode):
+        # each start loads the mode of all instances again, not that of one
+        data = {"graceful-restart": {"mode": mode, "select-defer-time": DEFER}}
+        for path in (DEFAULT_BGP, RED_BGP):
+            edit_ok(r1, "merge", path, {"frr-bgp:bgp": data})
+
+    edit_ok(r1, "remove", of_red)
+    _set("restarter")
+    r1.waits_with = _set
+    yield r1
+    for path in (of_red, far):
+        edit_ok(r1, "remove", path)
+    for path in (DEFAULT_BGP, RED_BGP):
+        for leaf in ("mode", "select-defer-time"):
+            edit_ok(r1, "remove", "%s/graceful-restart/%s" % (path, leaf))
+
+
+def _far_neighbor(r1):
+    "An EVPN neighbor that is configured and never comes."
+    entry = {
+        "address": "10.0.0.9",
+        "remote-as": "internal",
+        "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+    }
+    edit_ok(r1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": {"neighbor": [entry]}})
+
+
+def test_the_word_goes_behind_a_tenant(r1_waits, record_property):
+    """The table of red is selected a second behind the one of EVPN, and zebra is told
+    behind that that the first routes are in."""
+    came, order = _node_is_new(r1_waits, record_property)
+    assert order.index("route") < order.index("word"), (order, came)
+    assert came["word"] < NO_SESSION, came
+
+
+def test_an_evpn_neighbor_is_gone(r1_waits, record_property):
+    """No route of EVPN is selected before the wait for all neighbors is over, so the
+    first routes are not in before."""
+    _far_neighbor(r1_waits)
+    came, order = _node_is_new(r1_waits, record_property)
+    assert order.index("route") < order.index("word"), (order, came)
+    assert DEFER - 5 < came["word"], came
+
+
+def test_an_evpn_neighbor_is_gone_for_a_helper(r1_waits, record_property):
+    "Without a restart of its own no table waits: the one neighbor has its 10 s."
+    r1_waits.waits_with("helper")
+    _far_neighbor(r1_waits)
+    came, order = _node_is_new(r1_waits, record_property)
+    assert order.index("route") < order.index("word"), (order, came)
+    assert NO_SESSION - 3 < came["word"] < NO_SESSION + 5, came
+
+
+def test_a_neighbor_of_the_tenant_is_gone(r1_waits, record_property):
+    """red waits for its own neighbor, which can be a host behind a port that waits for
+    the word: the word does not wait for red."""
+    _r3_admin(get_topogen(), "disable")
+    entry = {"address": R3, "remote-as": "internal"}
+    edit_ok(r1_waits, "merge", RED_BGP, {"frr-bgp:bgp": {"neighbor": [entry]}})
+    try:
+        came, order = _node_is_new(r1_waits, record_property)
+    finally:
+        _r3_admin(get_topogen(), "enable")
+    assert order.index("word") < order.index("route"), (order, came)
+    assert came["word"] < NO_SESSION, came
 
 
 def _kernel_has(router, prefix):

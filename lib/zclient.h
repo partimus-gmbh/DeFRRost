@@ -407,6 +407,12 @@ typedef enum {
 	 * zapi_evpn_es_closed_encode() in lib/zapi_evpn.h, header VRF: the EVPN underlay's).
 	 */
 	ZEBRA_EVPN_ES_CLOSED,
+	/*
+	 * bgpd's word whether it has the first routes of its EVPN neighbors (body:
+	 * zapi_evpn_first_routes_encode() in lib/zapi_evpn.h, header VRF_DEFAULT): at
+	 * each connect and with each change. The routes come in front of it.
+	 */
+	ZEBRA_EVPN_FIRST_ROUTES,
 } zebra_message_types_t;
 
 /*

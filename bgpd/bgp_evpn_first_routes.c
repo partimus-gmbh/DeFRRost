@@ -8,12 +8,18 @@
 #include "darr.h"
 #include "frrevent.h"
 #include "monotime.h"
+#include "workqueue.h"
 #include "printfrr.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn_df.h"
+#include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_zebra.h"
 
 /* The ms until the limit of a session is over, 0: it is. first: when the first one came up. */
 static unsigned int limit_rest(const struct bgp_evpn_session *session, uint64_t first, uint64_t now)
@@ -62,9 +68,71 @@ struct bgp_evpn_first_routes bgp_evpn_first_routes_look(const struct bgp_evpn_se
 	return answer;
 }
 
+/* the routes in front of the word are looked at so often */
+#define FIRST_ROUTES_QUEUE_MS 10
+/*
+ * An instance has EVPN without a neighbor for so long, then there is none: a commit that brings
+ * both does so one by one, and zebra has the segments of it at the same time.
+ */
+#define FIRST_ROUTES_NOBODY_MS 1000
+
+struct bgp_evpn_word_answer bgp_evpn_word_step(struct bgp_evpn_word *word,
+					       const struct bgp_evpn_word_facts *facts,
+					       uint64_t now)
+{
+	const bool in = facts->state == EVPN_FIRST_ROUTES_IN && facts->reachable &&
+			!facts->table_waits;
+	struct bgp_evpn_word_answer answer = { .word = ZAPI_EVPN_FIRST_ROUTES_AWAITED };
+
+	if (!facts->nobody || !facts->loaded)
+		word->nobody_since = 0;
+	else if (!word->nobody_since)
+		word->nobody_since = now;
+	if (!facts->conn || !in)
+		word->goes_conn = 0;
+	if (!facts->conn)
+		return answer;
+
+	if (word->nobody_since && now - word->nobody_since >= FIRST_ROUTES_NOBODY_MS)
+		answer.word = ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR;
+	else if (facts->nobody)
+		answer.rest = FIRST_ROUTES_NOBODY_MS;
+	else if (in)
+		answer.word = ZAPI_EVPN_FIRST_ROUTES_IN;
+	if (word->told_conn == facts->conn && word->told == answer.word) {
+		word->goes_conn = 0;
+		return answer;
+	}
+
+	if (answer.word == ZAPI_EVPN_FIRST_ROUTES_IN) {
+		/* what is queued later is not what it speaks of */
+		if (word->goes_conn != facts->conn) {
+			word->goes_conn = facts->conn;
+			answer.op = BGP_EVPN_WORD_TAKE;
+			return answer;
+		}
+		if (facts->selects)
+			return answer;
+		if (facts->sends) {
+			answer.rest = FIRST_ROUTES_QUEUE_MS;
+			return answer;
+		}
+	}
+	word->goes_conn = 0;
+	word->told = answer.word;
+	word->told_conn = facts->conn;
+	answer.op = BGP_EVPN_WORD_SEND;
+	return answer;
+}
+
 static struct bgp_evpn_first_routes first_routes;
 static unsigned int first_routes_sessions;
 static struct event *t_first_routes;
+static struct bgp_evpn_word first_routes_word;
+/* the one look at the word, behind the event that marked it or later */
+static struct event *t_word;
+/* the last look found that the EVPN table waits */
+static bool word_table_awaited;
 
 enum evpn_first_routes bgp_evpn_first_routes(void)
 {
@@ -79,6 +147,128 @@ static void first_routes_move(struct bgp_evpn_first_routes now)
 	first_routes = now;
 	if (moved)
 		bgp_evpn_df_mark_all();
+	bgp_evpn_first_routes_mark();
+}
+
+static bool neighbor_reachable(const struct bgp *bgp)
+{
+	const struct listnode *node;
+	const struct peer *peer;
+
+	if (!bgp)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (peer_established(peer->connection) && peer->afc_nego[AFI_L2VPN][SAFI_EVPN] &&
+		    bgp_nht_peer_known(peer) != BGP_NHT_DOWN)
+			return true;
+	return false;
+}
+
+/*
+ * bgp has a selection to make: in its queue, or in a table that deferred it for a
+ * graceful restart, once the wait of that table is over. The wait of a tenant for its
+ * own neighbors is none: one that is gone would hold the ports of all.
+ */
+static bool word_selection_due(const struct bgp *bgp)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return false;
+	return (bgp->process_queue && !work_queue_empty(bgp->process_queue)) ||
+	       event_is_scheduled(bgp->gr_info[AFI_L2VPN][SAFI_EVPN].t_route_select) ||
+	       event_is_scheduled(bgp->gr_info[AFI_IP][SAFI_UNICAST].t_route_select) ||
+	       event_is_scheduled(bgp->gr_info[AFI_IP6][SAFI_UNICAST].t_route_select);
+}
+
+/* The routes of the neighbors can become those of another instance. */
+static void word_take(const struct bgp *but)
+{
+	const struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (bgp != but)
+			bgp->evpn_word_waits |= word_selection_due(bgp);
+}
+
+static bool word_selects(void)
+{
+	const struct listnode *node;
+	const struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (bgp->evpn_word_waits)
+			return true;
+	return false;
+}
+
+static void word_send(enum zapi_evpn_first_routes word)
+{
+	struct stream *s = bgp_zclient->obuf;
+
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_FIRST_ROUTES, VRF_DEFAULT);
+	zapi_evpn_first_routes_encode(s, word);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+		zlog_debug("Tx first routes: %s", zapi_evpn_first_routes_text(word));
+	/* if it fails the connection is over, and the next one hears it */
+	(void)zclient_send_message(bgp_zclient);
+}
+
+static void word_look(struct event *event)
+{
+	struct bgp *bgp = bgp_get_evpn();
+	struct bgp_evpn_word_facts facts = {
+		.state = first_routes.state,
+		.reachable = neighbor_reachable(bgp),
+		.table_waits = bgp && bgp_gr_table_waits(bgp, AFI_L2VPN, SAFI_EVPN),
+		.nobody = bgp && !first_routes_sessions && !listcount(bgp->listen_ranges),
+		.loaded = bgp_gr_load_over(),
+		.conn = bgp_zebra_evpn_connected() ? bgp_zebra_num_connects() : 0,
+		.sends = zebra_announce_count(&bm->zebra_announce_early_head) ||
+			 zebra_announce_count(&bm->zebra_announce_head) ||
+			 bgp_model_evpn_replay_names(),
+	};
+	const uint64_t now = monotime_ns() / 1000000;
+	struct bgp_evpn_word_answer answer;
+
+	if (bm->terminating)
+		return;
+	word_table_awaited = facts.table_waits;
+	do {
+		facts.selects = word_selects();
+		answer = bgp_evpn_word_step(&first_routes_word, &facts, now);
+		if (answer.op == BGP_EVPN_WORD_TAKE)
+			word_take(NULL);
+		else if (answer.op == BGP_EVPN_WORD_SEND)
+			word_send(answer.word);
+	} while (answer.op != BGP_EVPN_WORD_NOTHING);
+	if (answer.rest)
+		event_add_timer_msec(bm->master, word_look, NULL, answer.rest, &t_word);
+}
+
+void bgp_evpn_first_routes_mark(void)
+{
+	event_cancel(&t_word);
+	if (!bm->terminating)
+		event_add_event(bm->master, word_look, NULL, 0, &t_word);
+}
+
+void bgp_evpn_first_routes_table_look(bool waits)
+{
+	if (!waits && word_table_awaited)
+		bgp_evpn_first_routes_mark();
+}
+
+void bgp_evpn_first_routes_selected(struct bgp *bgp)
+{
+	if (!bgp->evpn_word_waits || word_selection_due(bgp))
+		return;
+	bgp->evpn_word_waits = false;
+	/* it has given the others what they import from it */
+	if (bgp == bgp_get_evpn())
+		word_take(bgp);
+	bgp_evpn_first_routes_mark();
 }
 
 void bgp_evpn_first_routes_why(char *buf, size_t len)

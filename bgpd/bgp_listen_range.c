@@ -7,6 +7,7 @@
 
 #include "memory.h"
 
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_network.h"
 
@@ -89,6 +90,8 @@ int bgp_listen_range_add(struct bgp *bgp, const struct prefix *prefix, const cha
 	if (password)
 		range->password = XSTRDUP(MTYPE_BGP_LISTEN_RANGE, password);
 	listnode_add_sort(bgp->listen_ranges, range);
+	/* whether EVPN has somebody to hear anything from */
+	bgp_evpn_first_routes_mark();
 
 	if (range->password)
 		(void)bgp_md5_sync(bgp);
@@ -102,6 +105,7 @@ static void bgp_listen_range_remove(struct bgp *bgp, struct bgp_listen_range *ra
 
 	listnode_delete(bgp->listen_ranges, range);
 	bgp_listen_range_free(range);
+	bgp_evpn_first_routes_mark();
 	if (password)
 		(void)bgp_md5_sync(bgp);
 }

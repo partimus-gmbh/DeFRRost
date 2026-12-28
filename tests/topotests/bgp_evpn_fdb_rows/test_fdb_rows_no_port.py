@@ -52,8 +52,6 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # seconds in which the rows follow the port
 SOON = 10
-# seconds for which zebra holds the segments' ports down behind its start
-START_DELAY = 40
 
 
 @pytest.fixture(scope="module", params=["own", "svd"])
@@ -286,49 +284,45 @@ def test_the_vni_changes_its_vlan_without_the_link(leaves, device):
 
 
 @pytest.fixture
-def held_member(tgen, leaves):
-    """es1's member at leaf1 is one that can be held down: a macvlan, no veth
-    takes that. zebra waits for some seconds behind each start."""
+def no_uplink(leaves):
+    """The one uplink of leaf1 that counts, a device beside the real one, is down:
+    zebra holds es1's member. It is up again behind the test."""
     leaf1 = leaves[0]
-    conf = "sed -i 's/^evpn mh startup-delay .*/evpn mh startup-delay %d/' /etc/frr/frr.conf"
-    run(
-        leaf1,
-        conf % START_DELAY,
-        "ip link set es1m down",
-        "ip link set es1m nomaster",
-        "ip link add es1v link es1m type macvlan mode passthru",
-        "ip link set es1v master es1",
-        "ip link set es1m up",
-        "ip link set es1v up",
-    )
-    yield "es1v"
-    run(leaf1, conf % 0, "ip link del es1v", "ip link set es1m down")
-    run(leaf1, "ip link set es1m master es1", "ip link set es1m up")
-    leaf1.vtysh_cmd("configure terminal\nevpn mh startup-delay 0")
-    expect(link(leaf1, True), "es1 is up with its own member", 60)
+    run(leaf1, "ip link add upl0 type dummy")
+    leaf1.vtysh_cmd("configure terminal\ninterface upl0\n evpn mh uplink")
+    yield "upl0"
+    leaf1.vtysh_cmd("configure terminal\ninterface upl0\n no evpn mh uplink")
+    # the test has stored it, and the next start of a daemon reads the file
+    leaf1.vtysh_cmd("write memory")
+    run(leaf1, "ip link del upl0")
+    expect(link(leaf1, True), "es1 is up without an uplink that counts", 60)
 
 
-def test_the_start_delay(tgen, leaves, device, held_member):
-    """zebra holds the segment's port down itself behind its start, until its
-    routes are there. The host goes by the group for that time."""
+def test_zebra_starts_and_holds_the_port(tgen, leaves, device, no_uplink):
+    """zebra holds the segment's port down itself, before its start and behind it.
+    The host goes by the group for that time."""
     leaf1 = leaves[0]
     mac = "00:00:5e:00:53:6e"
-    expect(link(leaf1, True), "es1 is up with %s" % held_member)
+    run(leaf1, "ip link set %s up" % no_uplink)
+    expect(link(leaf1, True), "es1 is up with an uplink")
     on_the_port(leaves, mac, device)
-    kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
-    start_router_daemons(tgen, "leaf1", ["zebra"])
+    run(leaf1, "ip link set %s down" % no_uplink)
 
     def held():
-        entry = json.loads(leaf1.run("ip -j link show dev %s" % held_member))[0]
-        return None if entry.get("proto_down") else json.dumps(entry)
+        entry = json.loads(leaf1.run("ip -j link show dev es1m"))[0]
+        return json.dumps(entry) if "UP" in entry["flags"] else None
 
-    expect(held, "zebra holds %s down" % held_member)
-    expect(link(leaf1, False), "es1 is down")
+    expect(held, "zebra holds es1m down")
+    leaf1.vtysh_cmd("write memory")
+    kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
+    start_router_daemons(tgen, "leaf1", ["zebra"])
     segments_are_known(leaf1)
+    expect(link(leaf1, False), "es1 is down")
     expect(is_here(leaf1, mac, 100), "leaf1 knows %s again" % mac)
     by_the_group(leaf1, mac, device, "zebra has just started")
-    assert held() is None, "the delay was over before the look at the rows"
-    expect(link(leaf1, True), "the delay is over", START_DELAY + 30)
+    assert held() is None, "the port was up before the look at the rows"
+    run(leaf1, "ip link set %s up" % no_uplink)
+    expect(link(leaf1, True), "the uplink is good again")
     here(leaf1, mac, 100, device, "es1", static=True)
 
 

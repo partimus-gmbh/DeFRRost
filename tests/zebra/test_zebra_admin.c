@@ -60,6 +60,9 @@ struct world {
 	bool no_marks;	  /* the kernel takes none */
 	bool either;	  /* another writer raced a hold: with either end nothing is wrong */
 
+	/* the first look at the record brought something; it was down with the mark, and is since */
+	bool read, theirs;
+
 	uint8_t refuse; /* so many writes from now are refused */
 	uint8_t blind;	/* so many looks from now bring nothing */
 };
@@ -207,6 +210,14 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 
 	if (!w->running && !w->starting)
 		return;
+	/* a device that comes back, or has another name, is a new one for the record */
+	if (ev.type == ZEBRA_ADMIN_EV_GONE)
+		w->read = w->theirs = false;
+	/* what held it as a member is over */
+	if (ev.type == ZEBRA_ADMIN_EV_LEFT) {
+		w->read = true;
+		w->theirs = false;
+	}
 	op = zebra_admin_step(&w->adm, &ev, &env, now);
 	while (op != ZEBRA_ADMIN_NOTHING) {
 		if (++rounds > 12) {
@@ -225,6 +236,9 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				ev.reading.mark = w->mark && !w->hides_marks;
 				ev.reading.placed = w->placed;
 				ev.reading.loss = w->loss;
+				w->theirs = !ev.reading.up &&
+					    (w->read ? w->theirs : ev.reading.mark);
+				w->read = true;
 			}
 		} else {
 			if (op == ZEBRA_ADMIN_UP && holds(w))
@@ -255,6 +269,8 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				w->free_up = false;
 			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_DONE,
 							 .error = kernel_write(w, op) };
+			if (!ev.error && op != ZEBRA_ADMIN_MARK)
+				w->theirs = false;
 			/* a shutdown that is configured is what is left when a hold ends */
 			if (op == ZEBRA_ADMIN_DOWN && !ev.error && w->word == WORD_SHUT)
 				w->free_up = false;
@@ -271,7 +287,13 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 		if (op == ZEBRA_ADMIN_MARK)
 			w->lost_track = !!ev.error;
 		op = zebra_admin_step(&w->adm, &ev, &env, now);
+		/* over, also where the mark could not be taken off */
+		w->theirs = w->theirs && w->adm.held;
 	}
+	if (w->adm.found && !w->theirs)
+		say(w, "its own hold is taken for one of an earlier zebra");
+	if (w->theirs && w->adm.held && !w->adm.found)
+		say(w, "the hold of an earlier zebra is not known as one");
 }
 
 static void want(struct world *w, enum zebra_admin_reason reason, bool on)
@@ -427,6 +449,7 @@ static bool act(struct world *w, enum act a)
 		if (w->adm.old_mark && w->mark)
 			w->either = true;
 		memset(&w->adm, 0, sizeof(w->adm));
+		w->read = w->theirs = false;
 		w->hold[0] = w->hold[1] = w->judged = false;
 		return true;
 	case ACT_START:
@@ -485,6 +508,7 @@ static bool act(struct world *w, enum act a)
 		if (w->adm.pull || (w->adm.held && !w->mark) || (w->adm.old_mark && w->mark))
 			w->either = true;
 		memset(&w->adm, 0, sizeof(w->adm));
+		w->read = w->theirs = false;
 		w->device = false;
 		if (w->word == WORD_SHUT)
 			want(w, ZEBRA_ADMIN_OPERATOR, true);

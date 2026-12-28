@@ -47,6 +47,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_start_if.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
@@ -68,10 +69,6 @@ static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller
 static void zebra_evpn_es_member_look(struct zebra_evpn_es *es);
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi);
 static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi *es_evi);
-static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
-					      bool resync_dplane);
-static void zebra_evpn_mh_clear_protodown_es(struct zebra_evpn_es *es);
-static void zebra_evpn_mh_startup_delay_timer_start(const char *rc);
 static bool zebra_evpn_es_port_up(const struct zebra_if *zif);
 static void zebra_evpn_es_vtep_local_set(struct zebra_evpn_es_vtep *es_vtep);
 static void zebra_evpn_es_vtep_local_clear(struct zebra_evpn_es_vtep *es_vtep);
@@ -2589,8 +2586,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	 */
 	zebra_evpn_es_flush_local_macs(es, zif->ifp, "local ES add");
 
-	/* inherit EVPN protodown flags on the access port */
-	zebra_evpn_mh_update_protodown_es(es, true /*resync_dplane*/);
+	zebra_evpn_mh_start_attached(es);
 
 	/* Set the VTEPs as local ES peers (link existing es_vteps to mh_vtep_list) */
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, zvtep))
@@ -2624,8 +2620,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* a peer can hold the segment, for which this node is none of its nodes from here on */
 	zebra_evpn_es_told_ends(es);
 
-	/* clear EVPN protodown flags on the access port */
-	zebra_evpn_mh_clear_protodown_es(es);
+	zebra_evpn_mh_start_detaches(es);
 
 	/* remove the DF filter, the BUM filters and the backup NHG, while the port is known */
 	zebra_evpn_es_role_update(es, __func__);
@@ -3759,16 +3754,9 @@ void zebra_evpn_es_show_esi(struct vty *vty, bool uj, esi_t *esi)
 
 void zebra_evpn_mh_json(json_object *json)
 {
-	json_object *json_array;
-	char thread_buf[EVENT_TIMER_STRLEN];
-
 	json_object_int_add(json, "macHoldtime", zmh_info->mac_hold_time);
 	json_object_int_add(json, "neighHoldtime", zmh_info->neigh_hold_time);
-	json_object_int_add(json, "startupDelay", zmh_info->startup_delay_time);
-	json_object_string_add(
-		json, "startupDelayTimer",
-		event_timer_to_hhmmss(thread_buf, sizeof(thread_buf),
-				      zmh_info->startup_delay_timer));
+	zebra_evpn_mh_start_show_json(json);
 	json_object_int_add(json, "uplinkConfigCount", zmh_info->uplinks.configured);
 	json_object_int_add(json, "uplinkActiveCount", zmh_info->uplinks.good);
 	json_object_boolean_add(json, "uplinksDown", zmh_info->uplinks.down);
@@ -3776,35 +3764,17 @@ void zebra_evpn_mh_json(json_object *json)
 	if (zmh_info->es_base_evpn)
 		json_object_int_add(json, "esBaseVni", zmh_info->es_base_evpn->vni);
 	json_object_string_addf(json, "esOriginatorIp", "%pIA", &zmh_info->es_originator_ip);
-
-	if (zmh_info->protodown_rc) {
-		json_array = json_object_new_array();
-		if (CHECK_FLAG(zmh_info->protodown_rc,
-			       ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY))
-			json_object_array_add(json_array, json_object_new_string("startupDelay"));
-		json_object_object_add(json, "protodownReasons", json_array);
-	}
 }
 
 void zebra_evpn_mh_print(struct vty *vty)
 {
-	char pd_buf[ZEBRA_PROTODOWN_RC_STR_LEN];
-	char thread_buf[EVENT_TIMER_STRLEN];
-
 	vty_out(vty, "EVPN MH:\n");
 	vty_out(vty, "  mac-holdtime: %ds, neigh-holdtime: %ds\n",
 		zmh_info->mac_hold_time, zmh_info->neigh_hold_time);
-	vty_out(vty, "  startup-delay: %ds, start-delay-timer: %s\n",
-		zmh_info->startup_delay_time,
-		event_timer_to_hhmmss(thread_buf, sizeof(thread_buf),
-				      zmh_info->startup_delay_timer));
+	zebra_evpn_mh_start_show(vty);
 	vty_out(vty, "  uplink-cfg-cnt: %u, uplink-active-cnt: %u%s\n",
 		zmh_info->uplinks.configured, zmh_info->uplinks.good,
 		zmh_info->uplinks.down ? ", the ports of the segments are held down" : "");
-	if (zmh_info->protodown_rc)
-		vty_out(vty, "  protodown reasons: %s\n",
-			zebra_protodown_rc_str(zmh_info->protodown_rc, pd_buf,
-					       sizeof(pd_buf)));
 }
 
 /*****************************************************************************/
@@ -3999,25 +3969,32 @@ bool zebra_evpn_mh_member_unjudged(const struct interface *ifp)
 	if (!zebra_evpn_is_es_bond_member(ifp))
 		return false;
 	bond_zif = zif->bondslave_info.bond_if->info;
-	return bond_zif->es_info.es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
+	return bond_zif->es_info.es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN ||
+	       !zebra_evpn_mh_start_judged();
 }
 
 /*
- * The member is held down for as long as the segment's filters cannot cover it,
- * and while the node has no uplink.
+ * The member is held down for as long as the segment's filters cannot cover it, while
+ * the node has no uplink, and while it is new and has no routes of the others.
  */
-static void zebra_evpn_mh_member_hold(struct zebra_if *zif)
+void zebra_evpn_mh_member_hold(struct zebra_if *zif)
 {
 	const struct zebra_if *bond_zif = zif->bondslave_info.bond_if->info;
 	const struct zebra_evpn_es *es = bond_zif->es_info.es;
 	bool uplinks_down = es && zmh_info->uplinks.down;
+	bool start = es && zebra_evpn_mh_start_holds();
 	bool sign = es && es->signal.wish.down;
 
 	/* each word costs a look at the link. The sign first: with the last one a link goes up */
 	if (sign != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_SIGNAL)))
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_SIGNAL, sign);
+	/* it takes over from the uplinks when they return */
+	if (start && !CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)))
+		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY, true);
 	if (uplinks_down != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS)))
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS, uplinks_down);
+	if (!start && CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)))
+		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY, false);
 
 	if (!es)
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED, false);
@@ -4055,146 +4032,6 @@ void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_cover
 	zebra_evpn_mh_members_hold(es->zif);
 }
 
-void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif, bool clear,
-					     const char *caller)
-{
-	bool new_protodown;
-	uint32_t old_protodown_rc = 0;
-	uint32_t new_protodown_rc = 0;
-	uint32_t protodown_rc = 0;
-
-	if (!clear) {
-		struct zebra_if *bond_zif;
-
-		bond_zif = zif->bondslave_info.bond_if->info;
-		protodown_rc = bond_zif->protodown_rc;
-	}
-	zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY,
-			    !!(protodown_rc & ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY));
-	if (clear)
-		zebra_if_admin_event(zif->ifp, ZEBRA_ADMIN_EV_LEFT);
-	else
-		zebra_evpn_mh_member_hold(zif);
-
-	old_protodown_rc = zif->protodown_rc;
-	new_protodown_rc = (old_protodown_rc & ~ZEBRA_PROTODOWN_EVPN_ALL);
-	new_protodown_rc |= (protodown_rc & ZEBRA_PROTODOWN_EVPN_ALL);
-	new_protodown = !!new_protodown_rc;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && (new_protodown_rc != old_protodown_rc))
-		zlog_debug(
-			"%s bond mbr %s protodown_rc changed; old 0x%x new 0x%x",
-			caller, zif->ifp->name, old_protodown_rc,
-			new_protodown_rc);
-
-	if (zebra_if_update_protodown_rc(zif->ifp, new_protodown,
-					 new_protodown_rc) == 0) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug("%s protodown %s", zif->ifp->name,
-				   new_protodown ? "on" : "off");
-	}
-}
-
-/* The bond members inherit the protodown reason code from the bond */
-static void zebra_evpn_mh_update_protodown_bond(struct zebra_if *bond_zif)
-{
-	struct zebra_if *zif;
-	struct listnode *node;
-
-	if (!bond_zif->bond_info.mbr_zifs)
-		return;
-
-	for (ALL_LIST_ELEMENTS_RO(bond_zif->bond_info.mbr_zifs, node, zif)) {
-		zebra_evpn_mh_update_protodown_bond_mbr(zif, false /*clear*/,
-							__func__);
-	}
-}
-
-/* The global EVPN MH protodown rc is applied to all local ESs */
-static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
-					      bool resync_dplane)
-{
-	struct zebra_if *zif;
-	uint32_t old_protodown_rc;
-
-	zif = es->zif;
-	/* if the reason code is the same bail unless it is a new
-	 * ES bond in that case we would need to ensure that the
-	 * dplane is really in sync with zebra
-	 */
-	if (!resync_dplane
-	    && (zif->protodown_rc & ZEBRA_PROTODOWN_EVPN_ALL)
-		       == (zmh_info->protodown_rc & ZEBRA_PROTODOWN_EVPN_ALL))
-		return;
-
-	old_protodown_rc = zif->protodown_rc;
-	zif->protodown_rc &= ~ZEBRA_PROTODOWN_EVPN_ALL;
-	zif->protodown_rc |=
-		(zmh_info->protodown_rc & ZEBRA_PROTODOWN_EVPN_ALL);
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES
-	    && (old_protodown_rc != zif->protodown_rc))
-		zlog_debug(
-			"es %s ifp %s protodown_rc changed; old 0x%x new 0x%x",
-			es->esi_str, zif->ifp->name, old_protodown_rc,
-			zif->protodown_rc);
-
-	/* update dataplane with the new protodown setting */
-	zebra_evpn_mh_update_protodown_bond(zif);
-}
-
-static void zebra_evpn_mh_clear_protodown_es(struct zebra_evpn_es *es)
-{
-	struct zebra_if *zif;
-	uint32_t old_protodown_rc;
-
-	zif = es->zif;
-	if (!(zif->protodown_rc & ZEBRA_PROTODOWN_EVPN_ALL))
-		return;
-
-	old_protodown_rc = zif->protodown_rc;
-	zif->protodown_rc &= ~ZEBRA_PROTODOWN_EVPN_ALL;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug(
-			"clear: es %s ifp %s protodown_rc cleared; old 0x%x new 0x%x",
-			es->esi_str, zif->ifp->name, old_protodown_rc,
-			zif->protodown_rc);
-
-	/* update dataplane with the new protodown setting */
-	zebra_evpn_mh_update_protodown_bond(zif);
-}
-
-static void zebra_evpn_mh_update_protodown_es_all(void)
-{
-	struct listnode *node;
-	struct zebra_evpn_es *es;
-
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-		zebra_evpn_mh_update_protodown_es(es, false /*resync_dplane*/);
-}
-
-static void zebra_evpn_mh_update_protodown(uint32_t protodown_rc, bool set)
-{
-	uint32_t old_protodown_rc = zmh_info->protodown_rc;
-
-	if (set) {
-		if ((protodown_rc & zmh_info->protodown_rc) == protodown_rc)
-			return;
-
-		zmh_info->protodown_rc |= protodown_rc;
-	} else {
-		if (!(protodown_rc & zmh_info->protodown_rc))
-			return;
-		zmh_info->protodown_rc &= ~protodown_rc;
-	}
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("mh protodown_rc changed; old 0x%x new 0x%x",
-			   old_protodown_rc, zmh_info->protodown_rc);
-	zebra_evpn_mh_update_protodown_es_all();
-}
-
 /*
  * The verdict on the uplinks. While none of them has a link, what a host sends
  * into its segment's port here gets nowhere: the ports go down, and the host uses
@@ -4203,8 +4040,6 @@ static void zebra_evpn_mh_update_protodown(uint32_t protodown_rc, bool set)
 void zebra_evpn_mh_uplinks_judge(void)
 {
 	struct zebra_admin_uplinks *all = &zmh_info->uplinks;
-	struct zebra_evpn_es *es;
-	struct listnode *node;
 
 	event_cancel(&zmh_info->t_uplinks);
 	if (!zebra_admin_uplinks_judge(all, zebra_if_admin_started()))
@@ -4217,10 +4052,7 @@ void zebra_evpn_mh_uplinks_judge(void)
 			  all->good, all->configured);
 
 	/* the routes of the others come back only now, and ours get to them */
-	if (!all->down && all->good)
-		zebra_evpn_mh_startup_delay_timer_start("uplink-up");
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-		zebra_evpn_mh_members_hold(es->zif);
+	zebra_evpn_mh_start_look();
 }
 
 static void zebra_evpn_mh_uplinks_event(struct event *t)
@@ -4262,40 +4094,6 @@ void zebra_evpn_mh_uplink_cfg_update(struct zebra_if *zif, bool set)
 void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif)
 {
 	zebra_evpn_mh_uplink_update(zif, CHECK_FLAG(zif->flags, ZIF_FLAG_EVPN_MH_UPLINK));
-}
-
-static void zebra_evpn_mh_startup_delay_exp_cb(struct event *t)
-{
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("startup-delay expired");
-
-	zebra_evpn_mh_update_protodown(ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY,
-				       false /* set */);
-}
-
-static void zebra_evpn_mh_startup_delay_timer_start(const char *rc)
-{
-	if (event_is_scheduled(zmh_info->startup_delay_timer)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug("startup-delay timer cancelled");
-		event_cancel(&zmh_info->startup_delay_timer);
-	}
-
-	if (zmh_info->startup_delay_time) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug(
-				"startup-delay timer started for %d sec on %s",
-				zmh_info->startup_delay_time, rc);
-		event_add_timer(zrouter.master,
-				zebra_evpn_mh_startup_delay_exp_cb, NULL,
-				zmh_info->startup_delay_time,
-				&zmh_info->startup_delay_timer);
-		zebra_evpn_mh_update_protodown(
-			ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY, true /* set */);
-	} else {
-		zebra_evpn_mh_update_protodown(
-			ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY, false /* set */);
-	}
 }
 
 /*****************************************************************************
@@ -4390,11 +4188,7 @@ int zebra_evpn_mh_startup_delay_update(struct vty *vty, uint32_t duration,
 
 	zmh_info->startup_delay_time = duration;
 
-	/* if startup_delay_timer is running allow it to be adjusted
-	 * up or down
-	 */
-	if (event_is_scheduled(zmh_info->startup_delay_timer))
-		zebra_evpn_mh_startup_delay_timer_start("config");
+	zebra_evpn_mh_start_look();
 
 	return 0;
 }
@@ -4417,7 +4211,7 @@ void zebra_evpn_mh_init(void)
 			zebra_evpn_acc_vl_cmp, "access VLAN hash table");
 
 	zmh_info->startup_delay_time = ZEBRA_EVPN_MH_STARTUP_DELAY_DEF;
-	zebra_evpn_mh_startup_delay_timer_start("init");
+	zebra_evpn_mh_start_init();
 }
 
 void zebra_evpn_mh_terminate(void)
@@ -4427,6 +4221,7 @@ void zebra_evpn_mh_terminate(void)
 	event_cancel(&zmh_info->t_df_kept);
 	event_cancel(&zmh_info->t_uplinks);
 	zevpn_hosts_terminate();
+	zebra_evpn_mh_start_fini();
 	list_delete(&zmh_info->local_es_list);
 
 	frr_each_safe (mh_vtep_list, &zmh_info->mh_vtep_list, mh_vtep)

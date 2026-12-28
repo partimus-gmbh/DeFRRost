@@ -365,6 +365,19 @@ struct zapi_evpn_es_port {
 extern void zapi_evpn_es_port_encode(struct stream *s, const struct zapi_evpn_es_port *port);
 extern bool zapi_evpn_es_port_decode(struct stream *s, struct zapi_evpn_es_port *port);
 
+/* ZEBRA_EVPN_FIRST_ROUTES */
+enum zapi_evpn_first_routes {
+	ZAPI_EVPN_FIRST_ROUTES_AWAITED,
+	/* and at least one of the neighbors can be reached */
+	ZAPI_EVPN_FIRST_ROUTES_IN,
+	/* an instance has EVPN, and no neighbor to hear anything from */
+	ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR,
+};
+
+extern void zapi_evpn_first_routes_encode(struct stream *s, enum zapi_evpn_first_routes word);
+extern bool zapi_evpn_first_routes_decode(struct stream *s, enum zapi_evpn_first_routes *word);
+extern const char *zapi_evpn_first_routes_text(enum zapi_evpn_first_routes word);
+
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)
 

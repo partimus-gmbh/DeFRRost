@@ -21,6 +21,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_fsm.h"
@@ -253,6 +254,8 @@ void bgp_evpn_lease_session(struct peer *peer)
 	struct evpn_lease_session session;
 	bool counts;
 
+	/* zebra is told whether a neighbor can be reached, with or without a lease */
+	bgp_evpn_first_routes_mark();
 	if (!lease_wanted() || !CHECK_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE))
 		return;
 

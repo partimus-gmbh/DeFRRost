@@ -52,6 +52,7 @@
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_gateway_judge.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -3758,6 +3759,7 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	 * bgp_model_evpn_zebra_connected().
 	 */
 	bgp_model_evpn_zebra_connected();
+	bgp_evpn_first_routes_mark();
 
 	/*
 	 * Link-state: a registration that failed while zebra was away, or one
