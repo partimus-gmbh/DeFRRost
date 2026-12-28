@@ -3716,13 +3716,8 @@ To have the broadcast of an all-active segment filtered, and the link up:
   one VNI. The kernel does not have such a device up beside one without ``external``
   on the same UDP port: replace all of a node's devices together.
 
-- The filters are about broadcast and multicast by the group bit of the
-  destination MAC. Unknown unicast from the overlay passes on every node. A
-  switch below an all-active segment that has no bundle over its ports to the
-  nodes gets each such frame more than once, also those it sent itself. A server
-  with a bond gets those it sent itself too, by another node of the segment. An
-  address is unknown when its host has been silent for longer than the bridges
-  keep it.
+- The filters take broadcast and multicast by the group bit of the destination MAC,
+  and unknown unicast where the kernel tells of it (:ref:`evpn-unknown-unicast`).
 - A segment can have up to 10 other nodes, counted by their Ethernet segment
   routes (Type 4). With more, only the DF role is enforced, zebra logs a warning,
   and the nexthop group of the segment has the first 10 next hops.
@@ -3757,6 +3752,70 @@ filters for 10 other nodes in a segment, and for 127 on all segments of a node. 
 more such a port stays closed until some of them leave.
 
 ``show evpn es`` has the state of a segment and ``show evpn es-filter`` what was seen.
+
+.. _evpn-unknown-unicast:
+
+Unknown unicast on an all-active Ethernet segment
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A bridge floods a frame to an address it does not know, as it does with a broadcast. An
+address is unknown when its host has been silent for longer than the bridges keep it, or
+has gone, while the sender still has it in its ARP table. Without a filter each such frame
+of a host comes back to it by another node of the segment, and one from elsewhere comes
+once per node. For a server that is a lost frame. **A hypervisor with a bond stops to
+reach a virtual machine of its own:** its bridge sees the address of the virtual machine
+come in by the bond and moves it there, until the virtual machine sends again.
+
+zebra filters these frames as it does the broadcast, by the key ``l2_miss`` of the tc
+filter ``flower``. The kernel has it since Linux 6.5, and it needs
+``CONFIG_NET_TC_SKB_EXT``. **A kernel without that option takes the filter, shows it, and
+never matches it. The kernel of Debian 13 is built so.** An older kernel takes the filter
+without the key, and it would stop known unicast.
+
+So zebra tests the kernel once, when the node gets its first all-active segment: a process
+of its own sends some frames through a bridge in a network namespace of its own, which
+goes with it, and ends within 2 seconds. No port of the node is touched. The filter is
+written only where the test saw it work. ``show evpn es`` has the state in its first line,
+and in JSON at each all-active segment as ``unknownUnicastFilter``:
+
+- ``state``:
+
+  - ``checking``: the test has not ended. The filter of an earlier zebra stays until then.
+  - ``verified``: it works, and the filter is written.
+  - ``broken``: the kernel takes the filter and does not match the right frames, or the
+    test could not run and the configuration of the kernel says that the option is off.
+  - ``unsupported``: the kernel does not know the key.
+  - ``unverified``: the test could not run or did not answer. zebra tries again with
+    the next all-active segment that comes, and when it starts anew.
+
+- ``checkedBy``: ``frame`` for the test, ``kernelConfiguration`` for ``/proc/config.gz``
+  or the file of the running kernel in ``/boot``, or ``none``.
+- ``reason``: a sentence for the operator.
+- ``alarm``: ``true`` for ``broken``, ``unsupported`` and ``unverified``, for as long as
+  the node has an all-active segment. Have your monitoring read this field.
+- ``settled``: ``false`` for a moment behind such an answer, while the filter of an earlier
+  zebra is taken away.
+
+The log has an error for ``broken`` and ``unsupported`` and a warning for ``unverified``, at
+the answer and for each all-active segment that comes later. **The port goes on forwarding
+in every state.** What to do about the alarm:
+
+- Run a kernel of 6.5 or later with ``CONFIG_NET_TC_SKB_EXT=y``. ``grep SKB_EXT
+  /boot/config-$(uname -r)`` shows it.
+- At a hypervisor, switch learning off at the bond in its bridge: ``bridge link set dev
+  BOND learning off``. Its virtual machines are then found by their ports, and all else is
+  flooded to the bond. The alarm stays, for zebra cannot see the hypervisor.
+
+What the filter does not do:
+
+- A frame to an address that the sending node knows and the receiving one does not
+  comes to the host by the forwarder alone, and not by the node it was sent to. That is so
+  for the moment in which the address is new.
+- A frame that the sending node has flooded and the receiving ones know comes by each of
+  them: VXLAN does not tell that it was flooded (:rfc:`8365`, section 8.3.3).
+- ``show evpn es-filter`` has ``matchedFrames`` at the filter ``jump-miss``. These are
+  the flooded frames that went to the port, and not those that were dropped: a frame of a
+  host behind another port of the node is counted, and passes.
 
 .. _evpn-single-active-segments:
 
@@ -4822,8 +4881,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
 .. clicmd:: show evpn es [NAME|detail] [json]
 
-   Display the Ethernet segments. With an ESI or ``detail`` a segment of this
-   node has ``bumFilter``, what is known of its broadcast filters
+   Display the Ethernet segments. An all-active one of this node has
+   ``unknownUnicastFilter`` (:ref:`evpn-unknown-unicast`). With an ESI or ``detail`` a
+   segment of this node has ``bumFilter``, what is known of its broadcast filters
    (:ref:`evpn-es-filters`):
 
    - ``state``: ``enforced`` when the last look at each device of the segment
@@ -4974,7 +5034,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``devices``: each device it looks at. ``look`` is ``good``, ``no such
      device`` or an error, then with ``failedSince``. ``qdisc`` is ``clsact``,
      ``ingress`` or ``none``. ``filters`` are those at the places of zebra's, each
-     with its ``purpose`` and whether it is ``asWritten``. ``others`` are the first
+     with its ``purpose`` and whether it is ``asWritten``, and ``matchedFrames`` at that
+     for unknown unicast (:ref:`evpn-unknown-unicast`). ``others`` are the first
      16 filters of others, and ``othersCount`` is the number of all.
      ``sharedBlocks`` names the hooks with a shared block. ``heldUntil``: no write
      is tried before.
