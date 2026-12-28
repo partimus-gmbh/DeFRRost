@@ -1374,27 +1374,34 @@ static const struct route_map_rule_cmd route_match_extcommunity_limit_cmd = {
 	route_match_extcommunity_limit_compile, route_match_extcommunity_limit_free
 };
 
+/*
+ * The family of the prefix that an IP prefix route is about, AF_UNSPEC for any
+ * other route. The export map of a tenant gets the prefix as the tenant has it,
+ * and a path that says that such a route is made of it.
+ */
+static int rmap_ip_prefix_route_family(const struct prefix *prefix,
+				       const struct bgp_path_info *path)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)prefix;
+
+	if (prefix->family == AF_EVPN && evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE)
+		return is_evpn_prefix_ipaddr_v4(evp) ? AF_INET : AF_INET6;
+	if ((prefix->family == AF_INET || prefix->family == AF_INET6) && path->extra &&
+	    path->extra->evpn && path->extra->evpn->type5)
+		return prefix->family;
+	return AF_UNSPEC;
+}
+
 static enum route_map_cmd_result_t
 route_set_evpn_gateway_ip(void *rule, const struct prefix *prefix, void *object)
 {
 	struct ipaddr *gw_ip = rule;
-	struct bgp_path_info *path;
-	struct prefix_evpn *evp;
+	struct bgp_path_info *path = object;
 	struct bgp_route_evpn *old;
 	struct bgp_route_evpn *bre;
 
-	if (prefix->family != AF_EVPN)
+	if (rmap_ip_prefix_route_family(prefix, path) != ipaddr_family(gw_ip))
 		return RMAP_OKAY;
-
-	evp = (struct prefix_evpn *)prefix;
-	if (evp->prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE)
-		return RMAP_OKAY;
-
-	if ((is_evpn_prefix_ipaddr_v4(evp) && IPADDRSZ(gw_ip) != 4)
-	    || (is_evpn_prefix_ipaddr_v6(evp) && IPADDRSZ(gw_ip) != 16))
-		return RMAP_OKAY;
-
-	path = object;
 
 	/* Set gateway-ip value. */
 	bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(struct bgp_route_evpn));
