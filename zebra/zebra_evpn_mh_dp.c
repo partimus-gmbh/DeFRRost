@@ -611,9 +611,10 @@ static void dp_pass_end(void)
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
 		es->dp_changes.began = es->dp_changes.running;
 	dp.facts.stale = true;
-	zebra_tc_miss_probe_pass(dp.run_answers, zevpn_dp_pass_has_miss(&dp.pass));
 
 	view = dp_view();
+	zebra_tc_miss_probe_pass(dp.run_answers, zevpn_dp_pass_has_miss(&dp.pass),
+				 zevpn_dp_pass_whole(&view));
 	event.index_due = zevpn_dp_index_step(&dp.indexes, view.facts, &dp.evidence, &dp.pass);
 	zevpn_dp_decide(&plan, &view, dp.now);
 	darr_foreach_p (plan.writes, w) {

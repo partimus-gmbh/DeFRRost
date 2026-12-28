@@ -1038,12 +1038,14 @@ extern enum zebra_evpn_es_covered zevpn_dp_covered_step(enum zebra_evpn_es_cover
 extern enum zebra_evpn_es_covered zevpn_dp_covered_form(enum zebra_evpn_es_covered now,
 							bool was_closed, bool closed);
 
-/* The devices of the segment that its verdict is about, a darr the caller frees. */
 /* Unknown unicast of the overlay has to be filtered at its port as broadcast is. */
 extern bool zevpn_dp_picture_active(const struct zevpn_dp_picture *picture,
 				    const struct zevpn_dp_es *es);
 /* A port shows the jump for what the bridge floods. */
 extern bool zevpn_dp_pass_has_miss(const struct zevpn_dp_pass *pass);
+/* Each device that can have a filter, by the view of now, was read in the pass. */
+extern bool zevpn_dp_pass_whole(const struct zevpn_dp_view *view);
+/* The devices of the segment that its verdict is about, a darr the caller frees. */
 extern ifindex_t *zevpn_dp_es_devices(const struct zevpn_dp_view *view,
 				      const struct zevpn_dp_es *es);
 

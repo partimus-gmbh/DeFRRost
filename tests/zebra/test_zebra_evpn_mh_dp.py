@@ -35,6 +35,7 @@ for case in [
     "plan: the filters come in",
     "plan: what drops by a mark comes before what writes it",
     "plan: the jump for flooded frames, by what is known of the kernel",
+    "pass: every device that can have a filter was read",
     "plan: the jumps come behind the drops they lead to",
     "plan: the rows for LACP at a member of the bond",
     "plan: the rows for LACP beside a port whose VLANs are closed",

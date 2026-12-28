@@ -2339,6 +2339,52 @@ static bool plan_miss(void)
 	return ok;
 }
 
+/* Whether every device that can have a filter was read, by what went wrong. */
+static bool pass_whole(void)
+{
+	enum { RIGHT, FAILED, NOT_TOLD, ARRIVED, REMADE, NOT_ASKED, QDISCS, WRONGS };
+	bool ok = true;
+
+	for (unsigned int i = 0; i < WRONGS * DEVS; i++) {
+		const ifindex_t ifindex = BR + i % DEVS;
+		const unsigned int wrong = i / DEVS;
+		struct scene s = scene_right();
+		struct seen_by v;
+		bool whole;
+
+		/* one beside the segment is in the list until it was seen without a filter */
+		if (ifindex == ACC) {
+			show(&s, ACC, ZEBRA_TC_ROW_JUMP_MISS, OUT, 0, 0);
+			s.looked[ACC - BR] = false;
+		}
+		if (wrong == FAILED)
+			look_of(&s, ifindex)->error = EIO;
+		if (wrong == NOT_TOLD)
+			look_of(&s, ifindex)->place = ZEBRA_TC_PLACE_UNKNOWN;
+		if (wrong == ARRIVED)
+			s.arrived = ifindex;
+		if (wrong == REMADE)
+			s.remade = ifindex;
+		if (wrong == NOT_ASKED)
+			s.unasked = ifindex;
+		if (wrong == QDISCS)
+			s.evidence.qdiscs = ZEVPN_DP_QDISCS_ASKED;
+		scene_enter(&s);
+		view_make(&v, &s);
+		whole = zevpn_dp_pass_whole(&v.view);
+		/* nothing points to one that came during the pass and is no part of a segment */
+		if (whole != (wrong == RIGHT || (wrong == ARRIVED && ifindex == ACC))) {
+			if (fault == FAULT_NONE)
+				printf("  wrong %u at %s: %s\n", wrong, device_name(ifindex),
+				       whole ? "whole" : "not whole");
+			ok = false;
+		}
+		darr_free(v.evidence.devs);
+		scene_fini(&s);
+	}
+	return ok;
+}
+
 /* The jumps are put behind every drop, and only where the port has none of the rows. */
 static bool plan_miss_last(void)
 {
@@ -5811,6 +5857,7 @@ int main(void)
 	check("plan: the filters come in", plan_steps_in());
 	check("plan: what drops by a mark comes before what writes it", plan_drops_first());
 	check("plan: the jump for flooded frames, by what is known of the kernel", plan_miss());
+	check("pass: every device that can have a filter was read", pass_whole());
 	check("plan: the jumps come behind the drops they lead to", plan_miss_last());
 	check("plan: the rows for LACP at a member of the bond", plan_lacp());
 	check("plan: the rows for LACP beside a port whose VLANs are closed", plan_lacp_closed());

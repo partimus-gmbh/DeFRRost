@@ -72,7 +72,10 @@ unsigned int zebra_tc_miss_step(struct zebra_tc_miss *miss, const struct zebra_t
 		return ZEBRA_TC_MISS_DO_LOOK |
 		       (zebra_tc_miss_alarm(miss->state) ? ZEBRA_TC_MISS_DO_LOG : 0);
 	case ZEBRA_TC_MISS_PASS:
-		if (zebra_tc_miss_row_of(miss->state) == ZEBRA_TC_MISS_ROW_GOES)
+		if (zebra_tc_miss_row_of(miss->state) != ZEBRA_TC_MISS_ROW_GOES)
+			return 0;
+		/* a port that could not be read says neither */
+		if (event->left || event->whole)
 			miss->settled = !event->left;
 		return 0;
 	}

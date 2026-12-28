@@ -3973,6 +3973,21 @@ bool zevpn_dp_pass_has_miss(const struct zevpn_dp_pass *pass)
 	return false;
 }
 
+bool zevpn_dp_pass_whole(const struct zevpn_dp_view *view)
+{
+	/* before the qdiscs were read the list lacks what an earlier zebra left */
+	bool whole = view->pass->ended && view->evidence->qdiscs == ZEVPN_DP_QDISCS_READ;
+	ifindex_t *list = zevpn_dp_list(view->facts, view->evidence);
+
+	for (unsigned int i = 0; whole && i < darr_len(list); i++) {
+		const struct zebra_tc_look *look = pass_look(view->pass, list[i]);
+
+		whole = look && look_good(look) && look_of_dev(view->facts, view->pass, look);
+	}
+	darr_free(list);
+	return whole;
+}
+
 static bool port_is_closed(const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
 {
 	struct zevpn_dp_verdict verdict;

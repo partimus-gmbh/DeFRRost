@@ -574,9 +574,11 @@ void zebra_tc_miss_probe_segment(const char *esi)
 		miss_log(esi);
 }
 
-void zebra_tc_miss_probe_pass(unsigned int count, bool left)
+void zebra_tc_miss_probe_pass(unsigned int count, bool left, bool whole)
 {
-	const struct zebra_tc_miss_event pass = { .kind = ZEBRA_TC_MISS_PASS, .left = left };
+	const struct zebra_tc_miss_event pass = { .kind = ZEBRA_TC_MISS_PASS,
+						  .left = left,
+						  .whole = whole };
 
 	if (count == probe.count)
 		zebra_tc_miss_step(&probe.miss, &pass);
@@ -603,8 +605,9 @@ void zebra_tc_miss_probe_show(struct vty *vty, struct json_object *json, const c
 	if (!json) {
 		vty_out(vty, "%sUnknown unicast filter: %s%s (%s)%s\n", indent,
 			alarm ? "ALARM, " : "", zebra_tc_miss_state2str(miss->state), reason,
-			alarm && !miss->settled ? ", a filter of an earlier zebra is still there"
-						: "");
+			alarm && !miss->settled
+				? ", a filter of an earlier zebra can still be there"
+				: "");
 		return;
 	}
 	filter = json_object_new_object();

@@ -31,9 +31,10 @@ extern void zebra_tc_miss_probe_segment(const char *esi);
 
 /*
  * A pass over the ports has ended. count: what zebra_tc_miss_probe_count() said
- * when it began. left: a port shows a filter that the state does not want.
+ * when it began. left: a port shows a filter that the state does not want. whole:
+ * every port that can have one was read.
  */
-extern void zebra_tc_miss_probe_pass(unsigned int count, bool left);
+extern void zebra_tc_miss_probe_pass(unsigned int count, bool left, bool whole);
 /* Another number behind each answer. */
 extern unsigned int zebra_tc_miss_probe_count(void);
 

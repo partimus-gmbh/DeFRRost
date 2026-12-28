@@ -108,7 +108,7 @@ struct zebra_tc_miss {
 	bool testing;
 	/*
 	 * No port has a filter of an earlier zebra that this state does not want: a
-	 * pass that began behind the answer showed that.
+	 * pass that began behind the answer read every port and showed that.
 	 */
 	bool settled;
 };
@@ -118,7 +118,7 @@ enum zebra_tc_miss_event_kind {
 	ZEBRA_TC_MISS_SEGMENT,
 	/* the test has ended: said and config */
 	ZEBRA_TC_MISS_ENDED,
-	/* a pass over the ports that began behind the last answer has ended: left */
+	/* a pass over the ports that began behind the last answer has ended: left and whole */
 	ZEBRA_TC_MISS_PASS,
 };
 
@@ -128,6 +128,8 @@ struct zebra_tc_miss_event {
 	enum zebra_tc_miss_config config;
 	/* a port showed such a filter */
 	bool left;
+	/* every port that can have one was read */
+	bool whole;
 };
 
 /* What the caller does about an event, bits. */

@@ -126,7 +126,9 @@ static bool every_word(void)
 static const struct zebra_tc_miss_event happens[] = {
 	{ .kind = ZEBRA_TC_MISS_SEGMENT },
 	{ .kind = ZEBRA_TC_MISS_PASS, .left = true },
-	{ .kind = ZEBRA_TC_MISS_PASS, .left = false },
+	{ .kind = ZEBRA_TC_MISS_PASS, .left = true, .whole = true },
+	{ .kind = ZEBRA_TC_MISS_PASS },
+	{ .kind = ZEBRA_TC_MISS_PASS, .whole = true },
 	{ .kind = ZEBRA_TC_MISS_ENDED, .said = ZEBRA_TC_MISS_SAID_RIGHT },
 	{ .kind = ZEBRA_TC_MISS_ENDED, .said = ZEBRA_TC_MISS_SAID_NONE_TAKEN },
 	{ .kind = ZEBRA_TC_MISS_ENDED, .said = ZEBRA_TC_MISS_SAID_REFUSED },
@@ -180,8 +182,13 @@ static bool order_run(unsigned int order)
 			need(!todo && same, "step %u of order %u: %s", i, order,
 			     "a pass or a late answer does something");
 			if (event->kind == ZEBRA_TC_MISS_PASS && answered &&
-			    row == ZEBRA_TC_MISS_ROW_GOES)
-				clean = !event->left;
+			    row == ZEBRA_TC_MISS_ROW_GOES) {
+				/* one port that was not read, and nobody knows */
+				if (event->left)
+					clean = false;
+				else if (event->whole)
+					clean = true;
+			}
 		}
 		need(miss.testing == out, "step %u of order %u: %s", i, order,
 		     "whether a test is out");

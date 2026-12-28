@@ -3793,8 +3793,8 @@ and in JSON at each all-active segment as ``unknownUnicastFilter``:
 - ``reason``: a sentence for the operator.
 - ``alarm``: ``true`` for ``broken``, ``unsupported`` and ``unverified``, for as long as
   the node has an all-active segment. Have your monitoring read this field.
-- ``settled``: ``false`` for a moment behind such an answer, while the filter of an earlier
-  zebra is taken away.
+- ``settled``: ``false`` behind such an answer, until zebra has read every port and none
+  has the filter of an earlier zebra any more.
 
 The log has an error for ``broken`` and ``unsupported`` and a warning for ``unverified``, at
 the answer and for each all-active segment that comes later. **The port goes on forwarding
