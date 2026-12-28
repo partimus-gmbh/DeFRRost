@@ -1191,6 +1191,21 @@ tests_zebra_test_zebra_evpn_endpoint_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_endpoint.py \
 	# end
+# when a single-active port may be open, and what closes it for a dead zebra, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_lease
+endif
+tests_zebra_test_zebra_evpn_lease_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_lease_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_lease_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_lease_SOURCES = \
+	tests/zebra/test_zebra_evpn_lease.c \
+	zebra/zebra_evpn_lease_fsm.c \
+	zebra/zebra_tc_ident.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_lease.py \
+	# end
 # the role of a node on an Ethernet segment and what its port is told, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_dp
@@ -1297,7 +1312,8 @@ endif
 tests_zebra_test_zebra_evpn_mh_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_mh_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port_update \
-	-Wl,--wrap=dplane_tagged_enqueue
+	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=zebra_evpn_es_conf_find \
+	-Wl,--wrap=evpn_lease_reader_ask
 tests_zebra_test_zebra_evpn_mh_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

@@ -139,6 +139,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn_outdated.c \
 	bgpd/bgp_evpn_own.c \
 	bgpd/bgp_evpn_es_told.c \
+	bgpd/bgp_evpn_lease.c \
 	bgpd/bgp_evpn_es_want.c \
 	bgpd/bgp_evpn_es_word.c \
 	bgpd/bgp_evpn_df.c \
@@ -294,6 +295,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_outdated.h \
 	bgpd/bgp_evpn_own.h \
 	bgpd/bgp_evpn_es_told.h \
+	bgpd/bgp_evpn_lease.h \
 	bgpd/bgp_evpn_es_want.h \
 	bgpd/bgp_evpn_es_word.h \
 	bgpd/bgp_evpn_df.h \
@@ -338,6 +340,7 @@ clippy_scan += \
 	bgpd/bgp_bmp.c \
 	bgpd/bgp_copy.c \
 	bgpd/bgp_debug.c \
+	bgpd/bgp_evpn_lease.c \
 	bgpd/bgp_evpn_vty.c \
 	bgpd/bgp_labelpool.c \
 	bgpd/bgp_route.c \

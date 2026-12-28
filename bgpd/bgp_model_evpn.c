@@ -40,6 +40,7 @@
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_base_fate.h"
 #include "bgpd/bgp_evpn_bd_bind.h"
@@ -2207,6 +2208,9 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	struct mevpn_bd *bd;
 
 	mevpn_init();
+	/* before the first object ends, with what the neighbors have of it */
+	if (!keep && base && base->evpn_model_domain)
+		bgp_evpn_lease_instance_leaves();
 	/* one lookup per object: the declarations by VNI */
 	mevpn_decls_sort(decls);
 	/*
@@ -2234,6 +2238,7 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	if (!base || !base->evpn_model_domain)
 		return;
 	base->evpn_model_domain = false;
+	bgp_evpn_lease_instance_changed();
 	/*
 	 * It runs on: its segments have no RD any more, then the domain's
 	 * settings go back to their defaults. One that ends takes the routes of
@@ -2268,6 +2273,9 @@ static void mevpn_segments_apply(const struct lyd_node *new)
 								     "df-election/ac-influenced"),
 				.non_revertive = yang_dnode_get_bool(child,
 								     "df-election/non-revertive"),
+				.entry = evpn_es_entry(yang_dnode_get_enum(child, "mode"),
+						       bgp_model_value_is(child, "admin-state",
+									  "disable")),
 			};
 			str_to_esi(yang_dnode_get_string(child, "esi"), &conf->esi);
 			election = yang_dnode_get(child, "df-election");
@@ -2328,6 +2336,7 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	bgp_set_evpn(base);
 	if (!base->evpn_model_domain) {
 		base->evpn_model_domain = true;
+		bgp_evpn_lease_instance_changed();
 		mevpn.went_on = true;
 	}
 	mevpn.on = true;

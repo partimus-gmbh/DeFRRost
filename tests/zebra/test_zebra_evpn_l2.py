@@ -873,6 +873,8 @@ for case in [
     "segment shown: nobody has it",
     "segment shown: an entry without an interface",
     "segment shown: the same as JSON",
+    "segment shown: single-active and disabled",
+    "segment shown: these as JSON",
     "segment shown: its row",
     "segment shown: its row, a peer has the segment",
     "segment shown: its row, a peer has it and its interface is missing",

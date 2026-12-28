@@ -16,9 +16,11 @@
 
 #include "lib/command.h"
 #include "lib/debug.h"
+#include "lib/evpn_lease_file.h"
 #include "lib/frrevent.h"
 #include "lib/if.h"
 #include "lib/lib_vty.h"
+#include "lib/libfrr.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
@@ -34,7 +36,9 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -252,6 +256,7 @@ static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlan
 	/* where it stands is the plan's to write, and none runs here */
 	struct zevpn_binding *at = (struct zevpn_binding *)zevpn->binding;
 
+	at->bridge_if = bridge;
 	at->filters = true;
 	at->vid = vid;
 	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
@@ -289,17 +294,89 @@ static void word(vni_t vni, enum evpn_df_word word)
 /* The VLANs for which the segment's filters let the overlay's broadcast out, of those they ask for */
 static void check_vlans(const char *name, const char *want)
 {
-	struct zebra_tc_vlans answers, evis;
+	struct zevpn_dp_vlans vlans;
 	unsigned int vid;
 
-	zebra_evpn_es_dp_answers(port->es_info.es, &answers, &evis);
+	zebra_evpn_es_dp_answers(port->es_info.es, &vlans);
 	settle();
 	told[0] = '\0';
 	for (vid = 1; vid < VLANID_MAX; vid++)
-		if (zebra_tc_vlans_has(&evis, vid))
+		if (zebra_tc_vlans_has(&vlans.evis, vid))
 			snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%u %s",
 				   told[0] ? ", " : "", vid,
-				   zebra_tc_vlans_has(&answers, vid) ? "open" : "closed");
+				   zebra_tc_vlans_has(&vlans.answers, vid) ? "open" : "closed");
+	check(name, want);
+}
+
+/* The entry of the segment, as a commit has it. NULL: all-active and enabled. */
+static const struct zebra_es_conf *configured;
+
+__typeof__(zebra_evpn_es_conf_find) __wrap_zebra_evpn_es_conf_find;
+
+const struct zebra_es_conf *__wrap_zebra_evpn_es_conf_find(const esi_t *segment)
+{
+	return configured;
+}
+
+/* What bgpd says of the neighbors: one holds this node, until a case has it otherwise */
+static enum evpn_lease_answer sign = EVPN_LEASE_HOLDS;
+
+__typeof__(evpn_lease_reader_ask) __wrap_evpn_lease_reader_ask;
+
+enum evpn_lease_answer __wrap_evpn_lease_reader_ask(struct evpn_lease_reader *reader,
+						    const char *path, uint64_t now)
+{
+	const enum evpn_lease_answer answer = sign;
+
+	/* a break is told once */
+	if (sign == EVPN_LEASE_BROKEN)
+		sign = EVPN_LEASE_HOLDS;
+	reader->until = answer == EVPN_LEASE_HOLDS ? now + 9000 : 0;
+	return answer;
+}
+
+static void sign_is(enum evpn_lease_answer answer)
+{
+	sign = answer;
+	zebra_evpn_lease_look();
+}
+
+static void configure(bool single_active, bool disabled)
+{
+	static struct zebra_es_conf entry;
+
+	entry = (struct zebra_es_conf){
+		.name = "s1", .esi = esi, .single_active = single_active, .disabled = disabled
+	};
+	configured = &entry;
+	zebra_evpn_es_settings(port->es_info.es);
+}
+
+/* bgpd's word for the port, made age numbers before the last one that zebra told */
+static void port_word(enum evpn_port_word word, unsigned int age)
+{
+	const struct zapi_evpn_es_port said = {
+		.newest = port->es_info.es->df_newest - age,
+		.word = word,
+		.member = true,
+	};
+
+	zebra_evpn_es_port_said(&esi, &said, session);
+}
+
+/* The form of the port, the VLANs that bgpd's words open, and what the show says of VLAN 10 */
+static void check_form(const char *name, const char *want)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	struct zevpn_dp_vlans vlans;
+
+	zebra_evpn_es_dp_answers(es, &vlans);
+	snprintfrr(told, sizeof(told), "%s%s%s%s%s",
+		   zebra_evpn_es_dp_closed(es) ? "closed" : "open",
+		   es->port_lock.locked ? ", locked" : "",
+		   zebra_tc_vlans_has(&vlans.answers, 10) ? ", 10" : "",
+		   zebra_tc_vlans_has(&vlans.answers, 20) ? ", 20" : "",
+		   vlans.whole_open ? ", whole" : "");
 	check(name, want);
 }
 
@@ -919,9 +996,883 @@ static void line_rows(void)
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+/* The settings of the entry, and what locks and frees the port (lib/evpn_port_step.h) */
+static void mode_rows(void)
+{
+	struct interface *bridge = port->brslave_info.br_if;
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+	uint64_t number;
+
+	member_bypass(false);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: all-active, a forwarder", "open, 10");
+
+	number = port->es_info.es->df_newest;
+	configure(true, false);
+	check_form("mode: single-active, no word of before counts", "closed, locked");
+	check(port->es_info.es->df_newest > number ? "mode: the changed setting has a number"
+						   : "mode: no number for the changed setting",
+	      "");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: a word for all-active opens no VLAN", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("mode: the word for single-active opens its VLAN", "closed, locked, 10");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: nothing frees a single-active port", "closed, locked, 10");
+	member_bypass(true);
+	check_form("mode: LACP bypass opens nothing", "closed, locked, 10");
+	member_bypass(false);
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check_form("mode: another node serves the VLAN", "closed, locked");
+
+	configure(false, false);
+	check_form("mode: all-active again, the port waits for bgpd", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: a word for an EVI frees no port", "closed, locked");
+	port_word(EVPN_PORT_FREE, 1);
+	check_form("mode: an answer to what was before frees no port", "closed, locked");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_form("mode: bgpd still waits", "closed, locked");
+	instance_ready(evpn_10, false);
+	port_word(EVPN_PORT_FREE, 1);
+	check_form("mode: an EVI went, the answer is older", "closed, locked");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: bgpd has read that it went", "open");
+	instance_ready(evpn_10, true);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: the EVI is back", "open, 10");
+
+	port_word(EVPN_PORT_SHUT, 1);
+	check_form("mode: two modes on the segment, an old word locks too", "closed, locked");
+	zebra_evpn_es_if_oper_state_change(port, false);
+	zebra_evpn_es_if_oper_state_change(port, true);
+	check_form("mode: a port that flaps stays locked", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: the modes agree", "open, 10");
+	zebra_evpn_es_port_was_closed(port->es_info.es);
+	check_form("mode: rows of an earlier zebra behind the answer say nothing", "open, 10");
+
+	configure(false, true);
+	check_form("mode: disabled", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("mode: no word opens a disabled port", "closed, locked");
+	configure(false, false);
+	check_form("mode: enabled, the port waits for bgpd", "closed, locked");
+	zebra_evpn_remote_es_cleanup(session, NULL);
+	session++;
+	check_form("mode: the end of bgpd frees no port", "closed, locked");
+
+	zebra_evpn_es_detach(port->es_info.es);
+	configured = NULL;
+	segment_new();
+	bridge_set(bridge);
+	check_form("mode: attached anew, all-active", "open");
+	zebra_evpn_es_port_was_closed(port->es_info.es);
+	check_form("mode: an earlier zebra left it closed", "closed, locked");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: and bgpd frees it", "open");
+}
+
+/* A VLAN of a single-active segment is open while a neighbor holds this node */
+static void lease_rows(void)
+{
+	uint64_t number;
+
+	configure(true, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a neighbor holds this node", "closed, locked, 10");
+
+	number = port->es_info.es->df_newest;
+	sign_is(EVPN_LEASE_WAITS);
+	check_form("lease: bgpd does not renew it", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a word opens nothing then", "closed, locked");
+	sign_is(EVPN_LEASE_HOLDS);
+	check_form("lease: it goes on without a break, the word counts", "closed, locked, 10");
+	check(port->es_info.es->df_newest == number ? "lease: and bgpd was asked nothing"
+						    : "lease: bgpd was asked again",
+	      "");
+
+	sign_is(EVPN_LEASE_BROKEN);
+	check_form("lease: a break", "closed, locked");
+	check(port->es_info.es->df_newest > number ? "lease: bgpd is asked by a new number"
+						   : "lease: bgpd is not asked again",
+	      "");
+	sign_is(EVPN_LEASE_HOLDS);
+	check_form("lease: a neighbor holds again, the word of before is gone", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a new word", "closed, locked, 10");
+
+	sign = EVPN_LEASE_BROKEN;
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a word that was on its way in a break", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: the one behind it", "closed, locked, 10");
+
+	configure(false, false);
+	port_word(EVPN_PORT_FREE, 0);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	sign_is(EVPN_LEASE_WAITS);
+	check_form("lease: an all-active segment asks nobody", "open, 10");
+	sign = EVPN_LEASE_HOLDS;
+}
+
+/* No VLAN is open at a port that the file for the stop script does not name */
+static void closing_rows(void)
+{
+	const struct zevpn_dp_facts facts = {};
+	const struct zevpn_dp_evidence evidence = {};
+	const struct zevpn_dp_pass pass = {};
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
+	char dir[sizeof(frr_runstatedir)];
+
+	member_bypass(false);
+	strlcpy(dir, frr_runstatedir, sizeof(dir));
+	strlcpy(frr_runstatedir, "/nonexistent", sizeof(frr_runstatedir));
+	configure(true, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("file: it cannot be written", "closed, locked");
+	strlcpy(frr_runstatedir, dir, sizeof(frr_runstatedir));
+	/* the loop has ended a pass that saw nothing */
+	zebra_evpn_lease_pass(&view, 0);
+	check_form("file: it can", "closed, locked, 10");
+	configure(false, false);
+	port_word(EVPN_PORT_FREE, 0);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("file: the segment is all-active", "open, 10");
+}
+
+/* The files in the run directory that zebra cannot take for its own */
+enum old_file {
+	/* it cannot be opened */
+	OLD_LOOP,
+	/* somebody else's */
+	OLD_FOREIGN,
+	/* it ends in the middle of its text */
+	OLD_CUT,
+	/* one of its lines names no port */
+	OLD_LINE,
+	OLD_FILES,
+};
+
+#define OLD_HEAD "# zebra: closes the ports of single-active Ethernet segments\n"
+
+static void old_file_put(enum old_file kind)
+{
+	static const char *const texts[OLD_FILES] = {
+		[OLD_FOREIGN] = "# port 7 old1\n# end\n",
+		[OLD_CUT] = OLD_HEAD "# port 7 old1\nqdisc add dev",
+		[OLD_LINE] = OLD_HEAD "# port 7 old 1\n# end\n",
+	};
+	char path[MAXPATHLEN];
+	FILE *file;
+
+	snprintfrr(path, sizeof(path), "%s/evpn-closed.tc", frr_runstatedir);
+	unlink(path);
+	if (kind == OLD_LOOP) {
+		assert(!symlink("evpn-closed.tc", path));
+		return;
+	}
+	file = fopen(path, "w");
+	assert(file);
+	fputs(texts[kind], file);
+	fclose(file);
+}
+
+static bool old_file_there(enum old_file kind)
+{
+	char path[MAXPATHLEN], line[128] = "";
+	bool has = false;
+	struct stat st;
+	FILE *file;
+
+	snprintfrr(path, sizeof(path), "%s/evpn-closed.tc", frr_runstatedir);
+	if (kind == OLD_LOOP)
+		return !lstat(path, &st) && S_ISLNK(st.st_mode);
+	file = fopen(path, "r");
+	while (file && fgets(line, sizeof(line), file))
+		has = has || !strncmp(line, "# port 7 old", strlen("# port 7 old"));
+	if (file)
+		fclose(file);
+	return has;
+}
+
+/*
+ * An earlier zebra left a file that this one cannot read: ports can be open that only the
+ * file names. It stays, and no port of this zebra comes into another one, so none opens.
+ */
+static void old_file_rows(void)
+{
+	static const char *const kinds[OLD_FILES] = {
+		[OLD_LOOP] = "cannot be opened",
+		[OLD_FOREIGN] = "is not zebra's",
+		[OLD_CUT] = "is cut off",
+		[OLD_LINE] = "names no port",
+	};
+	const struct zevpn_dp_facts facts = {};
+	/* nobody has a filter */
+	const struct zevpn_dp_evidence evidence = { .qdiscs = ZEVPN_DP_QDISCS_READ };
+	const struct zevpn_dp_pass pass = { .ended = 1 };
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
+	char name[80], path[MAXPATHLEN];
+
+	configure(false, false);
+	zebra_evpn_lease_pass(&view, 0);
+	for (enum old_file kind = 0; kind < OLD_FILES; kind++) {
+		old_file_put(kind);
+		zebra_evpn_lease_init();
+		configure(true, false);
+		word(VNI_10, EVPN_DF_WORD_OPEN);
+		snprintfrr(name, sizeof(name), "old file: one that %s stays", kinds[kind]);
+		snprintfrr(told, sizeof(told), "%s", old_file_there(kind) ? "there" : "gone");
+		check(name, "there");
+		snprintfrr(name, sizeof(name), "old file: one that %s lets no VLAN open",
+			   kinds[kind]);
+		check_form(name, "closed, locked");
+		/* the operator has looked at its ports, and takes it away */
+		snprintfrr(path, sizeof(path), "%s/evpn-closed.tc", frr_runstatedir);
+		unlink(path);
+		zebra_evpn_lease_pass(&view, 0);
+		snprintfrr(name, sizeof(name), "old file: one that %s is gone", kinds[kind]);
+		check_form(name, "closed, locked, 10");
+		configure(false, false);
+		zebra_evpn_lease_pass(&view, 0);
+	}
+	port_word(EVPN_PORT_FREE, 0);
+}
+
+/* The kernel says whether the bridge filters VLANs. The look at the instance comes behind. */
+static void bridge_filters(bool filters)
+{
+	struct zebra_l2info_bridge said = {};
+
+	said.bridge.vlan_aware = filters;
+	zebra_l2_bridge_add_update(port->brslave_info.br_if, &said);
+}
+
+static void instance_look(vni_t vni, bool filters)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+
+	((struct zevpn_binding *)zevpn->binding)->filters = filters;
+	zebra_evpn_update_all_es(zevpn);
+}
+
+static void one_domain_rows(void)
+{
+	struct interface *bridge = port->brslave_info.br_if;
+
+	configure(true, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: the bridge filters, the VLAN of the EVI is open",
+		   "closed, locked, 10");
+	bridge_filters(false);
+	check_form("one domain: the bridge filters no more, the word was for a VLAN",
+		   "closed, locked");
+	instance_look(VNI_10, false);
+	check_form("one domain: the EVI has no word yet", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check_form("one domain: another node serves", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("one domain: a word for all-active opens nothing", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: the whole port is open", "closed, locked, whole");
+	word(VNI_10, EVPN_DF_WORD_NONE);
+	check_form("one domain: the word is taken back", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	instance_ready(zebra_evpn_lookup(VNI_10), false);
+	check_form("one domain: the EVI is announced no more", "closed, locked");
+	instance_ready(zebra_evpn_lookup(VNI_10), true);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: open again", "closed, locked, whole");
+
+	bridge_filters(true);
+	check_form("one domain: the bridge filters, the word was for the whole port",
+		   "closed, locked");
+	instance_look(VNI_10, true);
+	check_form("one domain: the VLAN has no word yet", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: its VLAN is open", "closed, locked, 10");
+
+	bridge_filters(false);
+	instance_look(VNI_10, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	port->brslave_info.br_if = NULL;
+	check_form("one domain: the port left the bridge, its EVI is there still",
+		   "closed, locked");
+	port->brslave_info.br_if = bridge;
+	configure(true, true);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: no word opens a disabled port", "closed, locked");
+	configure(false, false);
+	port_word(EVPN_PORT_FREE, 0);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("one domain: an all-active port is not closed", "open");
+}
+
+/* Whether this node is one of the segment's, and the mode that it says of it with that */
+static void check_member(const char *name, const char *want)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+
+	snprintfrr(told, sizeof(told), "%s, %u single-active", es->member ? "member" : "no member",
+		   es->single_active_cnt);
+	check(name, want);
+}
+
+static void member_rows(void)
+{
+	zebra_evpn_remote_es_cleanup(session, NULL);
+	session++;
+	configure(false, false);
+	check_member("member: bgpd has said nothing", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: its ES route is out", "member, 0 single-active");
+	configure(true, false);
+	check_member("member: said to the entry as it was", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: said to the entry of now", "member, 1 single-active");
+	instance_ready(zebra_evpn_lookup(VNI_10), false);
+	instance_ready(zebra_evpn_lookup(VNI_10), true);
+	port_word(EVPN_PORT_SHUT, 1);
+	check_member("member: said again with an older number", "member, 1 single-active");
+	zebra_evpn_es_if_oper_state_change(port, false);
+	check_member("member: the port is down", "no member, 0 single-active");
+	zebra_evpn_es_if_oper_state_change(port, true);
+	check_member("member: and up, bgpd has said nothing since", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 1);
+	check_member("member: a word from before it went down is read",
+		     "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: bgpd says it behind that", "member, 1 single-active");
+	configure(true, true);
+	check_member("member: disabled", "no member, 0 single-active");
+	configure(true, false);
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: enabled", "member, 1 single-active");
+	zebra_evpn_remote_es_cleanup(session, NULL);
+	session++;
+	check_member("member: the session of bgpd is over", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: the next one says it", "member, 1 single-active");
+	/* bgpd is told that the segment ends */
+	zmh_info->es_base_evpn = NULL;
+	zebra_evpn_es_base_seek();
+	check_member("member: no EVPN instance is left", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: said before bgpd heard of it", "no member, 0 single-active");
+	originator_set();
+	check_member("member: an instance is back", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: and bgpd says it anew", "member, 1 single-active");
+}
+
+/*
+ * The segment ends for bgpd and is back while a word of before still waits. A port that is
+ * locked, with no EVI that is ready: the word is about a segment that is over.
+ */
+static void word_of_before_rows(void)
+{
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+	uint64_t before;
+
+	configure(true, false);
+	instance_ready(evpn_10, false);
+	configure(false, false);
+	check_form("before: the port waits for bgpd", "closed, locked");
+	before = port->es_info.es->df_newest;
+	zmh_info->es_base_evpn = NULL;
+	zebra_evpn_es_base_seek();
+	originator_set();
+	port_word(EVPN_PORT_FREE, port->es_info.es->df_newest - before);
+	check_form("before: a word for the segment of before frees no port", "closed, locked");
+	check_member("before: nor does it make this node one of the segment",
+		     "no member, 0 single-active");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("before: what bgpd says of the one of now does", "open");
+	instance_ready(evpn_10, true);
+}
+
+/* ------------------------------------------------------------------ */
+/* words that arrive late                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * bgpd says one word for what it has read. Then one or two events happen in zebra, and the
+ * word is read behind them. Where what it is about has ended meanwhile it may change nothing:
+ * the port of a segment has a life from an attachment, or from the moment that bgpd is told
+ * of it, to its end, an EVI has one from each number that it was given. And a word that frees
+ * the port counts for the newest number alone.
+ */
+enum late_event {
+	L_PORT_DOWN,
+	L_PORT_UP,
+	L_PORT_FLAPS,
+	L_ATTACHED_ANEW,
+	L_OTHER_SEGMENT_AND_BACK,
+	L_EVI_GOES,
+	L_EVI_COMES,
+	L_INSTANCE_GOES,
+	L_INSTANCE_COMES,
+	L_INSTANCE_GOES_AND_COMES,
+	L_ALL_ACTIVE,
+	L_SINGLE_ACTIVE,
+	L_DISABLED,
+	L_BYPASS,
+	L_NO_BYPASS,
+	L_FOUND_CLOSED,
+	L_EVENTS,
+};
+
+static const char *const late_names[L_EVENTS] = {
+	[L_PORT_DOWN] = "the port goes down",
+	[L_PORT_UP] = "the port comes up",
+	[L_PORT_FLAPS] = "the port flaps",
+	[L_ATTACHED_ANEW] = "the segment is attached anew",
+	[L_OTHER_SEGMENT_AND_BACK] = "another segment is attached, then this one",
+	[L_EVI_GOES] = "the EVI goes",
+	[L_EVI_COMES] = "the EVI comes",
+	[L_INSTANCE_GOES] = "the last EVPN instance goes",
+	[L_INSTANCE_COMES] = "an EVPN instance comes",
+	[L_INSTANCE_GOES_AND_COMES] = "the last EVPN instance goes and returns",
+	[L_ALL_ACTIVE] = "commit: all-active",
+	[L_SINGLE_ACTIVE] = "commit: single-active",
+	[L_DISABLED] = "commit: disabled",
+	[L_BYPASS] = "LACP bypass begins",
+	[L_NO_BYPASS] = "LACP bypass ends",
+	[L_FOUND_CLOSED] = "rows of an earlier zebra are found",
+};
+
+enum late_start {
+	L_FROM_OPEN,
+	L_FROM_LOCKED,
+	L_FROM_LOCKED_NO_EVI,
+	L_FROM_SINGLE_ACTIVE,
+	L_STARTS,
+};
+
+static const char *const late_starts[L_STARTS] = {
+	[L_FROM_OPEN] = "all-active, free, forwarder",
+	[L_FROM_LOCKED] = "all-active, locked",
+	[L_FROM_LOCKED_NO_EVI] = "all-active, locked, no EVI is ready",
+	[L_FROM_SINGLE_ACTIVE] = "single-active, open",
+};
+
+static const struct late_word {
+	const char *name;
+	bool of_port, member;
+	enum evpn_port_word port;
+	enum evpn_df_word evi;
+} late_words[] = {
+	{ "port: free, a member", true, true, EVPN_PORT_FREE },
+	{ "port: free, no member", true, false, EVPN_PORT_FREE },
+	{ "port: wait, a member", true, true, EVPN_PORT_WAIT },
+	{ "port: wait, no member", true, false, EVPN_PORT_WAIT },
+	{ "port: shut, a member", true, true, EVPN_PORT_SHUT },
+	{ "EVI: forwarder", .evi = EVPN_DF_WORD_FORWARDER },
+	{ "EVI: alone", .evi = EVPN_DF_WORD_ALONE },
+	{ "EVI: open", .evi = EVPN_DF_WORD_OPEN },
+	{ "EVI: not", .evi = EVPN_DF_WORD_NOT },
+};
+
+/* the lives of the port and of the EVI, counted here and not in zebra */
+static unsigned int port_lives, evi_lives;
+/* the lives of the segment at the port, and the one that bgpd's last word for the port is of */
+static unsigned int es_lives, said_life;
+static bool up, there, bypass;
+static struct interface *late_bridge;
+
+static struct zebra_evpn *late_evpn(void)
+{
+	return zebra_evpn_lookup(VNI_10);
+}
+
+static void late_attach(const esi_t *segment)
+{
+	esi_t mine = *segment;
+
+	if (port->es_info.es)
+		zebra_evpn_es_detach(port->es_info.es);
+	zebra_evpn_es_attach(port, &mine);
+	bridge_set(late_bridge);
+	zebra_evpn_update_all_es(late_evpn());
+	/* zebra asks the device, which is up here */
+	up = true;
+	port_lives++;
+	evi_lives++;
+	es_lives++;
+}
+
+/* The segment is taken off the port. A peer has it still, so zebra keeps what it knows of it. */
+static void segment_leaves_rows(void)
+{
+	const struct zebra_evpn_es *es;
+
+	late_bridge = port->brslave_info.br_if;
+	configure(true, false);
+	port_word(EVPN_PORT_SHUT, 0);
+	peer(1, true);
+	settle();
+	told[0] = '\0';
+	check_member("leaves: this node is one of the segment", "member, 1 single-active");
+	zebra_evpn_es_detach(port->es_info.es);
+	es = zebra_evpn_es_find(&esi);
+	snprintfrr(told, sizeof(told), "%s, %u single-active, %s",
+		   !es		? "gone"
+		   : es->member ? "member"
+				: "no member",
+		   es ? es->single_active_cnt : 0,
+		   es && es->port_said.newest ? "said" : "not said");
+	check("leaves: and is none without the port", "no member, 0 single-active, not said");
+	peer(1, false);
+	late_attach(&esi);
+}
+
+static bool instance_there(bool now)
+{
+	if (there == now)
+		return false;
+	there = now;
+	if (now) {
+		originator_set();
+	} else {
+		zmh_info->es_base_evpn = NULL;
+		zebra_evpn_es_base_seek();
+	}
+	port_lives++;
+	evi_lives++;
+	return true;
+}
+
+static bool entry_now(bool single_active, bool disabled)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	const enum evpn_es_entry was = es->entry;
+
+	configure(single_active, disabled);
+	/* what was said to the entry as it was */
+	evi_lives += es->entry != was;
+	es_lives += es->entry != was;
+	return es->entry != was;
+}
+
+static bool late_does(enum late_event event)
+{
+	static const esi_t other = { { 0x00, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
+	const bool ready = CHECK_FLAG(late_evpn()->flags, ZEVPN_READY_FOR_BGP);
+
+	switch (event) {
+	case L_PORT_DOWN:
+	case L_PORT_UP:
+		if (up == (event == L_PORT_UP))
+			return false;
+		up = !up;
+		zebra_evpn_es_if_oper_state_change(port, up);
+		evi_lives++;
+		es_lives += !up;
+		return true;
+	case L_PORT_FLAPS:
+		if (!up)
+			return false;
+		zebra_evpn_es_if_oper_state_change(port, false);
+		zebra_evpn_es_if_oper_state_change(port, true);
+		evi_lives++;
+		es_lives++;
+		return true;
+	case L_ATTACHED_ANEW:
+		late_attach(&esi);
+		return true;
+	case L_OTHER_SEGMENT_AND_BACK:
+		late_attach(&other);
+		late_attach(&esi);
+		return true;
+	case L_EVI_GOES:
+	case L_EVI_COMES:
+		if (ready == (event == L_EVI_COMES))
+			return false;
+		instance_ready(late_evpn(), !ready);
+		evi_lives++;
+		return true;
+	case L_INSTANCE_GOES:
+		return instance_there(false);
+	case L_INSTANCE_COMES:
+		return instance_there(true);
+	case L_INSTANCE_GOES_AND_COMES:
+		return instance_there(false) && instance_there(true);
+	case L_ALL_ACTIVE:
+		return entry_now(false, false);
+	case L_SINGLE_ACTIVE:
+		return entry_now(true, false);
+	case L_DISABLED:
+		return entry_now(true, true);
+	case L_BYPASS:
+	case L_NO_BYPASS:
+		if (bypass == (event == L_BYPASS))
+			return false;
+		bypass = !bypass;
+		member_bypass(bypass);
+		return true;
+	case L_FOUND_CLOSED:
+		zebra_evpn_es_port_was_closed(port->es_info.es);
+		return true;
+	case L_EVENTS:
+		break;
+	}
+	return false;
+}
+
+static void late_begins(enum late_start start)
+{
+	const bool single = start == L_FROM_SINGLE_ACTIVE;
+
+	if (bypass)
+		late_does(L_NO_BYPASS);
+	instance_there(true);
+	if (!up)
+		late_does(L_PORT_UP);
+	if (!CHECK_FLAG(late_evpn()->flags, ZEVPN_READY_FOR_BGP))
+		instance_ready(late_evpn(), true);
+	configure(false, false);
+	late_attach(&esi);
+	if (single)
+		configure(true, false);
+	if (start == L_FROM_LOCKED || start == L_FROM_LOCKED_NO_EVI)
+		zebra_evpn_es_port_was_closed(port->es_info.es);
+	if (start == L_FROM_LOCKED_NO_EVI)
+		instance_ready(late_evpn(), false);
+	port_word(start == L_FROM_OPEN ? EVPN_PORT_FREE : EVPN_PORT_WAIT, 0);
+	if (start == L_FROM_OPEN)
+		word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	else if (single)
+		word(VNI_10, EVPN_DF_WORD_OPEN);
+	said_life = es_lives;
+}
+
+static const char *late_form(void)
+{
+	static char form[2][160];
+	static unsigned int at;
+	const struct zebra_evpn_es *es = port->es_info.es;
+	struct zevpn_dp_vlans vlans;
+
+	at = !at;
+	zebra_evpn_es_dp_answers(es, &vlans);
+	snprintfrr(form[at], sizeof(form[at]), "%s%s%s%s, %s, %u single-active",
+		   zebra_evpn_es_dp_closed(es) ? "closed" : "open",
+		   es->port_lock.locked ? ", locked" : ", free",
+		   zebra_tc_vlans_has(&vlans.answers, 10) ? ", 10" : "",
+		   vlans.whole_open ? ", whole" : "", es->member ? "member" : "no member",
+		   es->single_active_cnt);
+	return form[at];
+}
+
+static unsigned int late_red;
+
+#define red_line(...)                                                                             \
+	do {                                                                                      \
+		printfrr(__VA_ARGS__);                                                            \
+		late_red++;                                                                       \
+	} while (0)
+
+/* What zebra keeps of the port is what its parts say now */
+static void late_judge_parts(enum late_start start, const char *one, const char *two)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	/* LACP bypass is a thing of an all-active segment alone */
+	const bool in_bypass = bypass && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE;
+	const bool member = up && !in_bypass && es->entry != EVPN_ES_ENTRY_DISABLED &&
+			    es->port_said.member && said_life == es_lives;
+
+	if (es->member != member ||
+	    es->single_active_cnt != (member && es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE))
+		red_line("red|%s|%s|%s||the member is not what its parts say: %s\n",
+			 late_starts[start], one, two, late_form());
+	if (!there && (es->port_said.member || es->port_said.newest))
+		red_line("red|%s|%s|%s||a word stands without a segment at bgpd\n",
+			 late_starts[start], one, two);
+}
+
+static void late_run(enum late_start start, int one, int two, unsigned int more,
+		     const struct late_word *w)
+{
+	struct zapi_evpn_es_port said = { .word = w->port, .member = w->member };
+	unsigned int port_life, evi_life, es_life;
+	const char *before, *behind;
+	const struct zebra_evpn_es *es;
+	uint64_t evi;
+	bool counts;
+
+	late_begins(start);
+	port_life = port_lives;
+	evi_life = evi_lives;
+	es_life = es_lives;
+	said.newest = port->es_info.es->df_newest;
+	evi = life(VNI_10);
+	if (!late_does(one) || (two >= 0 && !late_does(two)))
+		return;
+	while (more--)
+		(void)late_does(random() % L_EVENTS);
+	es = port->es_info.es;
+	before = late_form();
+	late_judge_parts(start, late_names[one], two >= 0 ? late_names[two] : "");
+	if (w->of_port) {
+		counts = port_life == port_lives;
+		/* one that frees, with an older number, still says who is a member */
+		if (counts && w->port == EVPN_PORT_FREE && said.newest != es->df_newest &&
+		    es->port_lock.locked) {
+			zebra_evpn_es_port_said(&esi, &said, session);
+			if (!es->port_lock.locked)
+				red_line("red|%s|%s|%s|%s|an older number frees the port\n",
+					 late_starts[start], late_names[one],
+					 two >= 0 ? late_names[two] : "", w->name);
+			return;
+		}
+		zebra_evpn_es_port_said(&esi, &said, session);
+		if (counts)
+			said_life = es_life;
+	} else {
+		counts = evi_life == evi_lives;
+		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, session);
+	}
+	behind = late_form();
+	if (!counts && !strmatch(before, behind))
+		red_line("red|%s|%s|%s|%s|%s -> %s\n", late_starts[start], late_names[one],
+			 two >= 0 ? late_names[two] : "", w->name, before, behind);
+	late_judge_parts(start, late_names[one], w->name);
+}
+
+static void late_walk(void)
+{
+	unsigned int runs = 0;
+
+	late_bridge = port->brslave_info.br_if;
+	up = there = true;
+	for (int start = 0; start < L_STARTS; start++)
+		for (size_t w = 0; w < array_size(late_words); w++)
+			for (int one = 0; one < L_EVENTS; one++)
+				for (int two = -1; two < L_EVENTS; two++, runs++)
+					late_run(start, one, two, 0, &late_words[w]);
+	srandom(1);
+	for (runs = 0; runs < 20000; runs++)
+		late_run(random() % L_STARTS, random() % L_EVENTS, random() % L_EVENTS,
+			 random() % 8, &late_words[random() % array_size(late_words)]);
+	snprintfrr(told, sizeof(told), "%u red", late_red);
+	check("late: a word of before changes nothing that began since", "0 red");
+}
+
+static unsigned int ends_run;
+
+static void zebra_goes_on(void)
+{
+	ends_run++;
+}
+
+/* What the loop closes at a device */
+static const char *shut_fact(const struct interface *ifp)
+{
+	struct zevpn_dp_view view;
+	int64_t now;
+
+	zebra_evpn_mh_dp_view(&view, &now);
+	for (unsigned int i = 0; i < view.facts->es_count; i++)
+		if (view.facts->ess[i].port == ifp->ifindex)
+			return !view.facts->ess[i].closed ? "not closed"
+			       : view.facts->ess[i].vlans.port_seen
+				       ? "closed"
+				       : "closed, its VLANs are awaited";
+	return "no segment";
+}
+
+static void events_end(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+static void events_run(void)
+{
+	struct event event;
+	bool over = false;
+
+	event_add_event(zrouter.master, events_end, &over, 0, NULL);
+	while (!over && event_fetch(zrouter.master, &event))
+		event_call(&event);
+}
+
+static void end_rows(void)
+{
+	const struct zevpn_dp_facts facts = {};
+	const struct zevpn_dp_evidence evidence = { .qdiscs = ZEVPN_DP_QDISCS_READ };
+	const struct zevpn_dp_pass pass = { .ended = 1 };
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
+	struct interface *old = dev_new("old1", ZEBRA_IF_OTHER);
+	char file[MAXPATHLEN];
+	FILE *left;
+	bool waits;
+
+	late_begins(L_FROM_SINGLE_ACTIVE);
+	check_form("end: the port is open", "closed, locked, whole");
+	/*
+	 * An earlier zebra had a segment at another one, that has another name since then, and
+	 * nobody has read the configuration
+	 */
+	snprintfrr(file, sizeof(file), "%s/evpn-closed.tc", frr_runstatedir);
+	left = fopen(file, "w");
+	assert(left);
+	fprintf(left, OLD_HEAD "# port %d before\n# end\n", old->ifindex);
+	fclose(left);
+	zebra_evpn_lease_init();
+	snprintfrr(told, sizeof(told), "%s", shut_fact(old));
+	check("end: a port of an earlier zebra waits for the configuration", "no segment");
+	waits = zebra_evpn_lease_end(zebra_goes_on);
+	check("end: this node forwards for nobody", "closed, 0 peers");
+	/* the loop that looks at the ports has not begun */
+	check(waits ? "end: zebra waits" : "end: nothing looks at the port, the script closes it",
+	      "");
+	snprintfrr(told, sizeof(told), "%s", shut_fact(old));
+	check("end: the port of the earlier zebra is closed without the configuration", "closed");
+	zrouter.mgmt_config_ready = true;
+	zebra_evpn_mh_dp_start_bell();
+	snprintfrr(told, sizeof(told), "%s", shut_fact(old));
+	check("end: with the configuration it is one without a segment", "no segment");
+	check_form("end: no VLAN is asked for any more", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("end: and no word opens one", "closed, locked");
+
+	/* its ports are closed, and a segment comes before the loop goes on */
+	zebra_evpn_lease_pass(&view, 0);
+	configure(false, false);
+	configure(true, false);
+	events_run();
+	check(ends_run ? "end: zebra does not look at a port that came last"
+		       : "end: zebra looks again",
+	      "");
+	zebra_evpn_lease_pass(&view, 0);
+	zebra_evpn_lease_pass(&view, 0);
+	events_run();
+	snprintfrr(told, sizeof(told), "%u", ends_run);
+	check("end: all are closed, and zebra goes on once", "1");
+
+	/* the segments go last, one by one */
+	zebra_evpn_lease_fini();
+	unlink(file);
+	configure(false, false);
+	configure(true, false);
+	settle();
+	told[0] = '\0';
+	check(access(file, F_OK) ? "end: what goes with zebra leaves no file"
+				 : "end: there is a file again",
+	      "");
+}
+
 int main(int argc, char **argv)
 {
+	char dir[] = "/tmp/test_zebra_evpn_mh.XXXXXX";
 	struct vrf *vrf;
+
+	assert(mkdtemp(dir));
+	strlcpy(frr_runstatedir, dir, sizeof(frr_runstatedir));
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	zrouter.master = event_master_create("test");
@@ -954,7 +1905,19 @@ int main(int argc, char **argv)
 	alone_rows();
 	replaced_rows();
 	configured_first_rows();
+	closing_rows();
+	old_file_rows();
+	mode_rows();
+	lease_rows();
+	one_domain_rows();
+	member_rows();
+	word_of_before_rows();
+	segment_leaves_rows();
+	late_walk();
+	end_rows();
 	line_rows();
+	fflush(stdout);
+	rmdir(dir);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

@@ -2586,11 +2586,44 @@ entries with one ESI or with one interface are refused.
 ``attachment-state`` of the entry and ``show evpn es`` say whether the segment
 is attached: ``attached``, ``no-attachment`` (the entry names no interface),
 ``interface-missing`` or ``not-a-bond``. A segment that is not attached is not
-announced.
+announced. ``show evpn es`` has the configured ``mode`` and ``adminState`` too.
 
 When an entry is removed its port becomes an ordinary port: the routes of the
 segment and its filters go, and the port stays open. Shut the interface first if
 the host behind it must not reach the network through this PE alone.
+
+``mode`` says how many PEs forward at once. All PEs of the segment have to say the
+same:
+
+- ``all-active``, the default: all of them (RFC 7432 section 14.1.2). The device
+  below has one bundle to all PEs.
+- ``single-active``: one PE for each VLAN, the others drop each frame of the VLAN
+  in both directions (RFC 7432 section 14.1.1). For a switch, or a network of
+  switches, with a separate port to each PE. Never for a bundle: it would go on
+  sending a part of its flows to the PE that drops them.
+
+``admin-state disable`` closes the port for every VLAN and announces nothing of the
+segment, so the other PEs serve it. The link stays up. Where the device below has a
+bundle, shut its port first. To take a segment away for good, disable it, pull the
+cable and delete the entry.
+
+A port that was closed as single-active or disabled opens as all-active only when
+bgpd has heard the other PEs. A node without any EVPN session that is up never hears
+them: there one commit is enough to close the port, and it opens when a session is
+up or when the entry is deleted.
+
+While a PE hears another mode from another PE of the segment, an all-active one closes
+its whole port, and a single-active one the VLANs that both have. No VLAN opens before
+all say the same, so the site is dark between the two commits of a change. ``show bgp
+l2vpn evpn es`` names the PEs under ``Mismatch`` and lists the segment with the flag
+``M``, and the log has one warning.
+
+In a bridge that does not filter VLANs a single-active port opens and closes as a
+whole, for each tag: such a bridge is one bridge domain.
+
+LACP bypass has no effect on the port of a segment that is single-active or
+disabled. ``ead-evi-send`` and ``ead-evi-receive`` do not hold for a single-active
+segment of this PE: its EAD-per-EVI routes say who can serve a VLAN.
 
 Type-1 (EAD-per-ES and EAD-per-EVI) routes are used to advertise the locally
 attached ESs and to learn off remote ESs in the network. Local Type-2/MAC-IP
@@ -2685,10 +2718,11 @@ forward BUM traffic received via the overlay network. The settings are in
    of the neighbors are back. While the PEs say different algorithms nobody waits.
 
    A PE that is alone at the segment forwards nothing for that time. A graceful
-   restart of bgpd is the exception: it forwards on as long as it knows no other PE of
-   the segment. If there is one, a graceful restart of the DF moves the role once, and
-   nobody forwards for up to about half a second: the DF closes when it has the routes of
-   its neighbors again, and the other PE opens with its new ES route behind that.
+   restart of bgpd is the exception at an all-active segment: it forwards on as long as it
+   knows no other PE of the segment. If there is one, a graceful restart of the DF moves
+   the role once, and nobody forwards for up to about half a second: the DF closes when it
+   has the routes of its neighbors again, and the other PE opens with its new ES route
+   behind that.
 
    With an equal preference a PE with ``non-revertive`` wins against one without it.
    Where some PEs have it already, the first of them gets the role.

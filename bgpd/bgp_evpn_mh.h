@@ -174,11 +174,17 @@ struct bgp_evpn_es {
 	/*
 	 * The EAD-per-ES routes that the VNIs have imported, and those among them
 	 * that say single-active: the mode of the ES (evpn_es_mode()). Both counts
-	 * are of the entries in es_evi_vtep_list. An input of the words
+	 * are of the entries in es_evi_vtep_list, and see below. An input of the words
 	 * (bgp_evpn_es_word.h), as all that is const here.
 	 */
 	const unsigned int ead_es_cnt;
 	const unsigned int single_active_cnt;
+	/*
+	 * This node's ES route is out: it is one of the nodes. Then what its own entry
+	 * says of the mode counts too, in single_active_cnt alone.
+	 */
+	bool member;
+	const bool says_single_active;
 	/* one of these or a VTEP that is active changed */
 	struct bgp_evpn_es_words_segments_item word_mark;
 
@@ -211,9 +217,28 @@ struct bgp_evpn_es {
 	 * zebra, up to this mark (bgp_zebra_evpn_mark()). 0: none does
 	 */
 	uint64_t df_buffered;
+	/* or at the port alone */
+	bool df_port_marked;
+	/* its local EVIs with df_differs and with df_waits, kept with these */
+	unsigned int df_evis_differ, df_evis_wait;
 	struct bgp_evpn_df_told df_told;
 	/* of zebra's last add (evpn_df_life()) */
 	uint64_t df_number;
+	/* the last number of zebra that was read, of the segment or of one of its EVIs */
+	uint64_t df_newest;
+	/*
+	 * zebra's port of the segment is locked (lib/evpn_port_step.h), as zebra told it
+	 * last. That bgpd says it is free does not make it so: a newer number refuses it.
+	 */
+	bool port_locked;
+	/* what its hosts were asked with last (bgp_evpn_es_hosts_look()) */
+	bool hosts_local;
+	/* what the last pass said of the port, and how it came to that */
+	struct zapi_evpn_es_port port_told;
+	bool port_told_set;
+	struct evpn_port_facts port_facts;
+	/* the others hear of a changed mode, and of what this node heard first */
+	struct evpn_df_timer port_wait;
 	/* zebra gets the other nodes in front of its first word */
 	bool df_peers_due;
 	/* what the last pass knew of other nodes, which is of all EVIs */
@@ -367,10 +392,13 @@ struct bgp_evpn_es_evi {
 	struct evpn_df_teller df;
 	/* the pass has to look at it */
 	struct bgp_evpn_df_marks_item df_mark;
-	/* its word is due and held back */
+	/* the last pass: another node says the other mode, and its word is due and held back */
+	bool df_differs;
 	bool df_waits;
-	/* its wait for the routes of the other nodes */
+	/* its wait for the routes of the other nodes, and for the end of the one that forwarded */
 	struct evpn_df_timer df_wait;
+	/* the next hop of the node that forwards by the last pass, IPADDR_NONE: this one or none */
+	struct ipaddr df_other;
 	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */
 	vlanid_t df_vid;
 };
@@ -563,8 +591,10 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
 				 uint8_t *pfx, int psize, uint32_t addpath_id,
 				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err);
+/* All that one message of zebra says of a local segment: it is taken before anybody is asked. */
 extern int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip,
-				 bool oper_up, uint64_t number, bool bypass);
+				 bool oper_up, uint64_t number, bool bypass, bool locked,
+				 uint64_t newest);
 extern int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi);
 extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
 				     const struct zapi_evpn_es_evi *told);
@@ -631,6 +661,12 @@ extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
  * Asked where it is needed: no route holds the answer (bgp_evpn_es_answer.h).
  */
 extern bool bgp_evpn_es_answers_local(const esi_t *esi);
+/* Not all of the other nodes say the same mode. */
+extern bool bgp_evpn_es_mode_mismatch(const struct bgp_evpn_es *es);
+/* The last step of whatever can change that answer: its hosts are asked if it is another one. */
+extern void bgp_evpn_es_hosts_look(const esi_t *esi);
+/* Behind a change of what makes the nodes of es active. */
+extern void bgp_evpn_es_members_look(struct bgp_evpn_es *es);
 extern void bgp_evpn_es_vrf_deref(struct bgp_evpn_es_evi *es_evi);
 extern void bgp_evpn_es_vrf_ref(struct bgp_evpn_es_evi *es_evi,
 				struct bgp *bgp_vrf);

@@ -625,7 +625,7 @@ static void segment_local(void)
 	struct ipaddr vtep;
 
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_evpn_local_es_add(base, &segment, vtep, true, OWN_PREF, false);
+	bgp_evpn_local_es_add(base, &segment, vtep, true, OWN_PREF, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &segment, L2VNI, &(struct zapi_evpn_es_evi){ .number = 1 });
 	settle();
 }

@@ -202,7 +202,7 @@ def test_mode_shown(tgen, says):
         )
         have = {
             "mode": out.get("redundancyMode"),
-            "mismatch": out.get("redundancyModeMismatch"),
+            "mismatch": bool(out.get("mismatch")),
             "nodes": {
                 v["vtep_ip"]: v.get("singleActive") for v in out.get("vteps", [])
             },

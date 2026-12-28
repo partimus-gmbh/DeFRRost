@@ -952,7 +952,7 @@ static void party_look(struct scene *scene, unsigned int i, uint64_t now)
 	if (delivery_fault == WAIT_FROM_ES)
 		stands = party->out & 1U << ES;
 	evpn_df_first_look(&first, party->out & 1U << ES, true, now);
-	evpn_df_wait_look(&wait, &first, stands, &received, now);
+	evpn_df_wait_look(&wait, &first, false, stands, false, &received, now);
 	if (delivery_fault == NO_WAIT && stands)
 		wait.wait = EVPN_DF_WAIT_OVER;
 
@@ -1308,14 +1308,16 @@ static bool one_beginning(const struct beginning *b)
 			evpn_df_first_end(&first, 1, 1, started);
 		if (beginning_fault == IN_FRONT_OF_THE_LOOKS) {
 			for (unsigned int i = 0; i < was_evis; i++) {
-				evpn_df_wait_look(&wait[i], &first, i || !b->never, &received, now);
+				evpn_df_wait_look(&wait[i], &first, false, i || !b->never, false,
+						  &received, now);
 				served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			}
 			evpn_df_first_end(&first, was_evis, served, started);
 			served = 0;
 		}
 		for (unsigned int i = 0; i < BEGINNING_EVIS && now >= came[i]; i++) {
-			evpn_df_wait_look(&wait[i], &first, i || !b->never, &received, now);
+			evpn_df_wait_look(&wait[i], &first, false, i || !b->never, false,
+					  &received, now);
 			evis++;
 			served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			if ((wait[i].wait == EVPN_DF_WAIT_OVER) !=
@@ -1327,6 +1329,59 @@ static bool one_beginning(const struct beginning *b)
 		was_evis = evis;
 	}
 	return true;
+}
+
+/*
+ * Every order of eight events at the wait of one EVI behind the beginning of its segment. On
+ * a single-active segment it is over once this node stood for the EVI for 3 s in which nobody
+ * who forwarded left, and what was received counts, or did not for a minute. It is not begun
+ * by work that comes later. On an all-active one it is over at once.
+ */
+static bool waits_for_who_left(bool single_active)
+{
+	enum {
+		AT_NOTHING,
+		AT_LEFT,
+		AT_STANDS,
+		AT_STANDS_NOT,
+		AT_SECOND,
+		AT_MINUTE,
+		AT_WORK,
+		AT_EVENTS
+	};
+	const struct evpn_df_timer first = { .wait = EVPN_DF_WAIT_OVER };
+	bool right = true;
+
+	for (unsigned int order = 0; order < 5764801; order++) {
+		struct evpn_df_received received = { .until = UINT64_MAX };
+		struct evpn_df_timer wait = {};
+		uint64_t now = 1000, since = 0;
+		bool stands = false, over = false;
+
+		for (unsigned int i = 0, rest = order; i < 8; i++, rest /= AT_EVENTS) {
+			const unsigned int event = rest % AT_EVENTS;
+			const bool stood = stands;
+
+			stands = event == AT_STANDS || (stands && event != AT_STANDS_NOT);
+			now += event == AT_SECOND   ? 1000
+			       : event == AT_MINUTE ? EVPN_DF_FIRST_MS
+						    : 1;
+			if (event == AT_WORK)
+				received.owed = received.owed ? 0 : now;
+			if ((stands && !stood) || event == AT_LEFT) {
+				since = now;
+				over = false;
+			}
+			over |= now - since >= (received.owed ? EVPN_DF_FIRST_MS : EVPN_DF_WAIT_MS);
+			evpn_df_wait_look(&wait, &first, single_active, stands, event == AT_LEFT,
+					  &received, now);
+			if (single_active)
+				right &= (wait.wait == EVPN_DF_WAIT_OVER) == (stands && over);
+			else
+				right &= (wait.wait == EVPN_DF_WAIT_OVER) == stands;
+		}
+	}
+	return right;
 }
 
 static bool beginning_right(void)
@@ -1355,6 +1410,36 @@ static bool beginning_right(void)
 }
 
 /* No member, and one: nothing is divided by 0. */
+/* Up to four members, each with each of the three answers, this node at each place and nowhere. */
+static bool modes_right(void)
+{
+	struct evpn_df_member members[4] = {};
+	unsigned int others, all = 1;
+	bool ok = true;
+
+	for (unsigned int count = 0; count <= array_size(members); count++, all *= 3)
+		for (unsigned int modes = 0; modes < all; modes++)
+			for (unsigned int own = 0; own <= count; own++) {
+				unsigned int heard[EVPN_DF_MODE_SINGLE_ACTIVE + 1] = {};
+
+				others = modes;
+				for (unsigned int i = 0; i < count; i++, others /= 3) {
+					members[i].mode = others % 3;
+					heard[members[i].mode] += i != own;
+				}
+				/* who is last in the loop is no member */
+				ok &= evpn_df_modes_differ(members, count,
+							   own == count ? EVPN_DF_NONE : own,
+							   EVPN_DF_MODE_ALL_ACTIVE) ==
+				      !!heard[EVPN_DF_MODE_SINGLE_ACTIVE];
+				ok &= evpn_df_modes_differ(members, count,
+							   own == count ? EVPN_DF_NONE : own,
+							   EVPN_DF_MODE_SINGLE_ACTIVE) ==
+				      !!heard[EVPN_DF_MODE_ALL_ACTIVE];
+			}
+	return ok;
+}
+
 static bool few_members(void)
 {
 	struct evpn_df_member one = { .originator = addresses[0], .say = { .alg = 1 } };
@@ -1393,6 +1478,7 @@ int main(int argc, char **argv)
 	check("table hear", table_right(table, "hear", hear_row, NULL));
 	check("table say", table_right(table, "say", say_row, NULL));
 	check("no member, one member", few_members());
+	check("two modes differ, one that was not heard and this node's own do not", modes_right());
 	check("one to three members, every say",
 	      every_segment(evpn_df_elect, 1, &every, ALL_ROUTES) &&
 		      every_segment(evpn_df_elect, 2, &every, ALL_ROUTES) &&
@@ -1412,6 +1498,9 @@ int main(int argc, char **argv)
 	check("no two are open while each route arrives within the wait", delivery_right());
 	printf("at most %u states behind one start\n", scenes_most);
 	check("each EVI that comes at the beginning of a segment has its wait", beginning_right());
+	check("a single-active EVI waits for all 3 s behind the end of the one that forwarded",
+	      waits_for_who_left(true));
+	check("an all-active one does not", waits_for_who_left(false));
 
 	/* the text itself is right, and wrong with each fault */
 	given("the text", every_segment(by_the_text, 2, &every, EVERY_PATTERN) &&

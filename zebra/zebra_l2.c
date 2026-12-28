@@ -348,8 +348,10 @@ void zebra_l2_bridge_add_update(struct interface *ifp,
 
 	/* Link all slaves to this bridge */
 	map_slaves_to_bridge(ifp);
-	if (switched)
+	if (switched) {
 		zfdb_br_filtering_switched(ifp);
+		zebra_evpn_es_bridge_switched(ifp);
+	}
 }
 
 /*

@@ -393,6 +393,13 @@ typedef enum {
 	 * told and that is not in front of it is gone.
 	 */
 	ZEBRA_INTERFACE_INVENTORY_DONE,
+	/*
+	 * bgpd's word for the port of a local Ethernet segment, for all its EVIs at
+	 * once (lib/evpn_port_step.h, body: the ESI and zapi_evpn_es_port_encode() in
+	 * lib/zapi_evpn.h, header VRF: the EVPN underlay's). In the order of the words
+	 * for the EVIs.
+	 */
+	ZEBRA_EVPN_ES_PORT,
 } zebra_message_types_t;
 
 /*

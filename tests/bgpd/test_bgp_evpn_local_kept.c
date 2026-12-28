@@ -1086,7 +1086,7 @@ static void start(void)
 	bd100 = evpn_bd_lookup(bgp, VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100) && evpn_bd_held_rd(bd100));
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
-	bgp_evpn_local_es_add(bgp, &segment, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(bgp, &segment, vtep, true, 32767, false, false, 0);
 	given("a local segment", !!bgp_evpn_es_find(&segment));
 
 	str2sockunion("192.0.2.2", &su);

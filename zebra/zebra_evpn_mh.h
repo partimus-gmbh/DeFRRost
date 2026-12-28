@@ -16,6 +16,8 @@
 #include "bitfield.h"
 #include "lib/evpn_es_forward.h"
 #include "evpn_df_word.h"
+#include "lib/evpn_port_step.h"
+#include "lib/zapi_evpn.h"
 #include "typesafe.h"
 #include "zebra_vxlan.h"
 #include "zebra_vxlan_private.h"
@@ -92,7 +94,10 @@ struct zebra_evpn_es {
 		struct zebra_evpn_es_group group;
 	};
 
-	/* the VTEPs with single_active, written with evpn_es_say(): the ES's mode is evpn_es_mode() */
+	/* this node is one of its nodes, and what it says itself (zebra_evpn_es_member_look()) */
+	bool member;
+	bool says_single_active;
+	/* those and the VTEPs with single_active, written with evpn_es_say(): the ES's mode is evpn_es_mode() */
 	unsigned int single_active_cnt;
 	/* the zebra_evpn_es_fwd of a single-active ES */
 	struct list *fwd_list;
@@ -103,6 +108,22 @@ struct zebra_evpn_es {
 	 * goes down.
 	 */
 	uint64_t df_number;
+	/*
+	 * [EVPNES_LOCAL] the last number drawn for the segment or for one of its
+	 * EVIs. Each message to bgpd about either of them ends with it.
+	 */
+	uint64_t df_newest;
+	/*
+	 * [EVPNES_READY_FOR_BGP] the number drawn when bgpd was told of the segment, which
+	 * it did not have. 0: it does not have it (evpn_port_word_counts())
+	 */
+	uint64_t df_told;
+	/* [EVPNES_LOCAL] what its entry says, and whether the port is locked */
+	enum evpn_es_entry entry;
+	struct evpn_port_lock port_lock;
+	/* what bgpd said of the port last, newest 0: nothing, and its session */
+	struct zapi_evpn_es_port port_said;
+	uint32_t port_said_session;
 
 	/*
 	 * The EVIs at the port, those that bgpd was told of, those it has said a
@@ -447,19 +468,32 @@ extern void zebra_evpn_es_roles_session_ends(struct zserv *client, bool held);
  * session of now of an EVI says whether it holds one, so that comes behind them.
  */
 extern bool zebra_evpn_df_words_ahead(void);
+/* bgpd's word for the port of a segment: read, and applied */
+extern void zebra_evpn_es_port_zapi(ZAPI_HANDLER_ARGS);
+extern void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *port,
+				    uint32_t session);
 /*
- * For the filters of the segment's port, both written whole: the VLANs of its EVIs,
- * and those among them that this node forwards for. An EVI in a bridge without
- * VLANs is in neither, then the role of the segment is that of each EVI.
+ * In zebra's start the port has rows that only a closed one has: an earlier zebra
+ * closed it. Until bgpd frees it, it stays so.
  */
-extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es,
-				     struct zebra_tc_vlans *answers, struct zebra_tc_vlans *evis);
+extern void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es);
+/* zebra_evpn_lease_opens() has another answer. forget: the words that were said count no more */
+extern void zebra_evpn_es_lease_moved(bool forget);
+/*
+ * For the filters of the segment's port, evis, answers and whole_open of vlans are
+ * written: the VLANs of its EVIs, and those among them that this node forwards for.
+ * The EVI of a bridge without VLANs is in neither. At a closed port whole_open says
+ * that it is open, at another one the role of the segment is that of each EVI.
+ */
+extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans);
+/* br_if filters VLANs from here on, or filters no more: what was open at its ports was of the other form */
+extern void zebra_evpn_es_bridge_switched(const struct interface *br_if);
 /*
  * The session of bgpd that said each word for the EVIs of the segment and each ES route of
  * its peers. 0: there is none, or more than one.
  */
 extern uint32_t zebra_evpn_es_said_by(const struct zebra_evpn_es *es);
-/* Each VLAN of the port is closed both ways unless it is opened. No all-active segment asks. */
+/* Each VLAN of the port is closed both ways unless it is opened (evpn_port_closed()). */
 extern bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
@@ -535,6 +569,8 @@ extern struct zebra_evpn_es_evi *zebra_evpn_es_evi_find(struct zebra_evpn_es *es
 
 /* The steps of zebra_evpn_es_plan.h, taken by zebra_evpn_es_conf.c */
 void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi);
+/* The segment stays at its port, and its entry has another mode or administrative state */
+void zebra_evpn_es_settings(struct zebra_evpn_es *es);
 void zebra_evpn_es_detach(struct zebra_evpn_es *es);
 void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass);
 void zebra_evpn_mh_uplink_cfg_update(struct zebra_if *zif, bool set);

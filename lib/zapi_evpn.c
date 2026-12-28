@@ -264,7 +264,7 @@ bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role)
 	if (!zapi_evpn_name_decode(s, &role->name) || role->name.kind != ZAPI_EVPN_L2 ||
 	    !stream_getq2(s, &role->number) || !stream_getc2(s, &word))
 		return false;
-	if (!role->number || word > EVPN_DF_WORD_ALONE)
+	if (!role->number || word > EVPN_DF_WORD_OPEN)
 		return false;
 	role->word = word;
 	return true;
@@ -442,6 +442,25 @@ bool zapi_evpn_l3_said_decode(struct stream *s, struct zapi_evpn_l3_said *said)
 	read.has_shared = shared;
 	*said = read;
 	return true;
+}
+
+void zapi_evpn_es_port_encode(struct stream *s, const struct zapi_evpn_es_port *port)
+{
+	stream_putq(s, port->newest);
+	stream_putc(s, port->word);
+	stream_putc(s, port->member);
+}
+
+bool zapi_evpn_es_port_decode(struct stream *s, struct zapi_evpn_es_port *port)
+{
+	uint8_t word, member;
+
+	memset(port, 0, sizeof(*port));
+	if (!stream_getq2(s, &port->newest) || !stream_getc2(s, &word) || !stream_getc2(s, &member))
+		return false;
+	port->word = word;
+	port->member = member;
+	return port->newest && word <= EVPN_PORT_FREE && member <= 1;
 }
 
 const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)

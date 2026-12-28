@@ -38,6 +38,7 @@ frr_northbound*
 /bgpd/test_bgp_model_evpn_zebra
 /bgpd/test_bgp_model_evpn_bd_tenant
 /bgpd/test_bgp_model_evpn_l3vni
+/bgpd/test_bgp_model_evpn_lease
 /bgpd/test_bgp_model_evpn_underlay_end
 /bgpd/test_bgp_model_evpn_use
 /bgpd/test_bgp_model_evpn_waits
@@ -209,9 +210,17 @@ frr_northbound*
 /lib/test_evpn_df_election
 /lib/test_evpn_df_own
 /lib/test_evpn_df_word
+/lib/test_evpn_df_word_all_active
+/lib/test_evpn_df_word_all_active_returns
+/lib/test_evpn_df_word_single_active
+/lib/test_evpn_df_word_single_active_wins
+/lib/test_evpn_df_word_single_active_returns
+/lib/test_evpn_port_step
 /lib/test_evpn_es_forward
 /lib/test_evpn_es_word
 /lib/test_evpn_handover
+/lib/test_evpn_lease
+/lib/test_evpn_lease_file
 /lib/test_tmp_paths
 /lib/test_frrlua
 /lib/test_frrstr_xpath
@@ -338,6 +347,7 @@ frr_northbound*
 /zebra/test_zebra_services_addr
 /zebra/test_zebra_services_entry
 /zebra/test_zebra_services_step
+/zebra/test_zebra_evpn_lease
 /zebra/test_zebra_evpn_mh
 /zebra/test_zebra_evpn_mh_dp
 /zebra/test_zebra_evpn_mh_port

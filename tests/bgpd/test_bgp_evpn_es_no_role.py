@@ -59,6 +59,7 @@ for case in [
     "it comes back in ul2 as it was: its route is there",
     "its VRF and its instance end, a peer holds the segment: it is down",
     "it comes back in ul2 behind that: its route is there",
+    "a message about a segment is taken whole before anybody is asked",
 ]:
     TestBgpEvpnEsNoRole.okfail(case)
 TestBgpEvpnEsNoRole.exit_cleanly()

@@ -333,6 +333,7 @@ struct world {
 	enum form form;
 	uint8_t answers;
 	uint8_t evis;
+	/* closed: the bridge is one domain, and its EVI is open */
 	bool forwards;
 	uint8_t untagged;
 	/* a VLAN, or VLANS for none */
@@ -374,6 +375,10 @@ static void wished(const struct world *w, uint32_t *shut, uint32_t *open)
 			*open = FRAMES;
 		else if ((w->k.rows | w->k.changed) & CHAIN0)
 			*shut = FRAMES;
+		return;
+	}
+	if (w->form == CLOSED && w->forwards) {
+		*open = FRAMES;
 		return;
 	}
 	if (w->form == CLOSED) {
@@ -569,7 +574,8 @@ static void facts_make(struct zevpn_rows_facts *f, struct zevpn_rows_dev *dev,
 	f->start_over = w->start_over;
 	f->left = w->left || fault == FAULT_ALL_IS_LEFT;
 	f->closed = w->form == CLOSED;
-	f->forwards = w->forwards;
+	f->whole_open = w->form == CLOSED && w->forwards;
+	f->forwards = w->form == ALL_ACTIVE && w->forwards;
 	f->peers_hold = w->peers_hold && fault != FAULT_PEERS_NEVER_HOLD ? ZEVPN_ROWS_PEERS_EVERY
 									 : ZEVPN_ROWS_PEERS_CLOSED;
 	f->answers = vlans_of(w->answers);
@@ -788,7 +794,8 @@ static bool comes_to_rest(struct world w)
 {
 	/* a row somebody has changed goes at once, whatever it stopped */
 	uint32_t shut, open, passes, began = w.k.changed ? ~0u : passing(&w.k, w.untagged);
-	uint8_t all = 0, forward = w.answers & w.evis;
+	bool whole = w.form == CLOSED && w.forwards;
+	uint8_t all = 0, forward = whole ? BIT(VLANS) - 1 : w.answers & w.evis;
 	struct pass pass;
 	int n;
 
@@ -863,7 +870,12 @@ static bool next_facts(struct world *w, unsigned int *at)
 		/* what makes no difference is taken once */
 		if (!w->port_seen && (w->pvid || w->untagged))
 			continue;
-		if (form != ALL_ACTIVE && (w->forwards || w->peer || !w->evis))
+		if (form != ALL_ACTIVE && w->peer)
+			continue;
+		if (form == NO_SEGMENT && w->forwards)
+			continue;
+		/* a bridge that is one domain has no EVI of a VLAN */
+		if (form == CLOSED && (w->forwards ? w->evis || w->answers : !w->evis))
 			continue;
 		if (w->peers_hold && ((w->peer != PEER_INDEXED && w->peer != PEER_WAITS) ||
 				      (!w->evis && !w->forwards)))
@@ -1168,7 +1180,13 @@ static bool wish_make(struct world *w, unsigned int i)
 	w->evis = i % 2 ? 3 : 1, i /= 2;
 	w->form = i % 2 ? ALL_ACTIVE : CLOSED, i /= 2;
 	w->peer = i % 2 ? PEER_INDEXED : NO_PEER, i /= 2;
-	w->forwards = true;
+	w->forwards = w->form == ALL_ACTIVE;
+	/* a closed port tells no peer apart */
+	if (w->form == CLOSED && w->peer != NO_PEER) {
+		w->peer = NO_PEER;
+		w->answers = w->evis = 0;
+		w->forwards = true;
+	}
 	return !i;
 }
 

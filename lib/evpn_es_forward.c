@@ -186,7 +186,7 @@ enum evpn_es_answer evpn_es_forward(enum evpn_es_mode mode, const struct evpn_es
 	if (seen->then)
 		return EVPN_ES_TO_SECOND;
 	/* of several others nobody says which one forwards */
-	return seen->others == 1 ? EVPN_ES_TO_ONLY_OTHER : EVPN_ES_TO_NONE;
+	return seen->others == 1 && !seen->member ? EVPN_ES_TO_ONLY_OTHER : EVPN_ES_TO_NONE;
 }
 
 const struct ipaddr *evpn_es_forward_to(enum evpn_es_answer answer, const struct evpn_es_way *way,

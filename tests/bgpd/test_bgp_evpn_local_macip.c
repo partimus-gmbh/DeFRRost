@@ -486,7 +486,7 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &esi);
 	str2ipaddr("10.0.0.2", &b);
-	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
 	es = bgp_evpn_es_find(&esi);
@@ -501,7 +501,7 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	old_es.prefix.ead_addr.frag_id = es && es->es_base_frag ? es->es_base_frag->rd_id : 0;
 	build_evpn_type1_prefix(&old_evi, BGP_EVPN_AD_EVI_ETH_TAG, &esi, *vtep);
 
-	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false, false, 0);
 	check("after an originator change the segment's tables hold no path under the old one",
 	      es && valid_at(es->route_table, &old_es) == 0 &&
 		      valid_at(vpn->ip_table, &old_evi) == 0);
@@ -516,7 +516,7 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	check("nor a valid EAD per EVI publication of bd100 for it",
 	      evi_dest && valid_published(evi_dest, BGP_EVPN_PUBLISHER_BD, NULL) == 0);
 
-	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
 	es = bgp_evpn_es_find(&esi);
@@ -563,7 +563,7 @@ static void replay_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	esi_t esi;
 
 	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &esi);
-	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
 	build_evpn_type1_prefix(&ead, BGP_EVPN_AD_EVI_ETH_TAG, &esi, *vtep);

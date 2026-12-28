@@ -5250,10 +5250,20 @@ static void segment_shown_rows(void)
 	      "ESI " SHOWN_ESI " does not exist ");
 	segments_commit("{\"name\":\"s1\",\"esi\":\"" SHOWN_ESI "\"}");
 	check("segment shown: an entry without an interface", segments_shown(&esi, false),
-	      "ESI: " SHOWN_ESI " Name: s1 Attachment: no-attachment ");
+	      "ESI: " SHOWN_ESI " Name: s1 Attachment: no-attachment Mode: all-active ");
 	check("segment shown: the same as JSON", segments_shown(&esi, true),
 	      "{ \"esi\":\"" SHOWN_ESI "\", \"name\":\"s1\", "
-	      "\"attachmentState\":\"no-attachment\" } ");
+	      "\"attachmentState\":\"no-attachment\", \"mode\":\"all-active\", "
+	      "\"adminState\":\"enable\" } ");
+	segments_commit("{\"name\":\"s1\",\"esi\":\"" SHOWN_ESI
+			"\",\"mode\":\"single-active\",\"admin-state\":\"disable\"}");
+	check("segment shown: single-active and disabled", segments_shown(&esi, false),
+	      "ESI: " SHOWN_ESI
+	      " Name: s1 Attachment: no-attachment Mode: single-active, disabled ");
+	check("segment shown: these as JSON", segments_shown(&esi, true),
+	      "{ \"esi\":\"" SHOWN_ESI "\", \"name\":\"s1\", "
+	      "\"attachmentState\":\"no-attachment\", \"mode\":\"single-active\", "
+	      "\"adminState\":\"disable\" } ");
 	check("segment shown: its row", segment_row(), "- - no-attachment s1 ");
 
 	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);

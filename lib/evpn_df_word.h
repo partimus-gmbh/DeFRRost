@@ -32,6 +32,7 @@ enum evpn_df_word {
 	/* nothing is said. As a message: what was said is over */
 	EVPN_DF_WORD_NONE = 0,
 	EVPN_DF_WORD_NOT = 1,
+	/* of an all-active segment: broadcast may leave */
 	EVPN_DF_WORD_FORWARDER = 2,
 	/*
 	 * Forwarder, and bgpd is sure that no other node is at the segment. It is the only
@@ -39,11 +40,22 @@ enum evpn_df_word {
 	 * Never said of a single-active segment.
 	 */
 	EVPN_DF_WORD_ALONE = 3,
+	/* of a single-active segment: this node's port alone serves the VLAN */
+	EVPN_DF_WORD_OPEN = 4,
+};
+
+/* What the configuration says of a segment (lib/evpn_port_step.h). */
+enum evpn_es_entry {
+	EVPN_ES_ENTRY_ALL_ACTIVE = 0,
+	EVPN_ES_ENTRY_SINGLE_ACTIVE,
+	/* in either mode */
+	EVPN_ES_ENTRY_DISABLED,
 };
 
 static inline bool evpn_df_opens(enum evpn_df_word word)
 {
-	return word == EVPN_DF_WORD_FORWARDER || word == EVPN_DF_WORD_ALONE;
+	return word == EVPN_DF_WORD_FORWARDER || word == EVPN_DF_WORD_ALONE ||
+	       word == EVPN_DF_WORD_OPEN;
 }
 
 /*
@@ -72,8 +84,9 @@ struct evpn_df_said {
 /* Whether there is another word than before, for all three. */
 extern bool evpn_df_forget(struct evpn_df_said *said);
 /* of_segment: the number of the segment. number and word are the message's. */
+/* over: that session has ended, and what it said is read behind its end. */
 extern bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
-			 enum evpn_df_word word, uint32_t session);
+			 enum evpn_df_word word, uint32_t session, bool over);
 /*
  * stale: the session of the word was replaced, and said what it had to say again. A
  * kept word is not taken here, it has an end of its own.
@@ -83,7 +96,7 @@ extern bool evpn_df_sweep(struct evpn_df_said *said, bool stale);
 /* A session is over. */
 struct evpn_df_end {
 	uint32_t session;
-	/* it restarts gracefully, and what it said stands */
+	/* it restarts gracefully, and what it said stands, but for a word that opens a VLAN */
 	bool held;
 	/*
 	 * It knew another node at the segment, or may have: zebra was told of one, an EVI of
@@ -93,6 +106,9 @@ struct evpn_df_end {
 };
 
 /*
+ * EVPN_DF_WORD_OPEN always ends with its session. While nobody hears the other nodes, one
+ * of them can have forgotten this one and open too, which is a loop.
+ *
  * The word of a node that was alone is kept, if this very session said it. One that was
  * kept before goes, however this session ends: it did not get to say what it knew.
  */
@@ -123,7 +139,13 @@ enum evpn_df_role_reason {
 	EVPN_DF_ROLE_PORT_DOWN,
 	/* bgpd does not know of the EVI, so nobody sends to this node for it */
 	EVPN_DF_ROLE_NOT_ANNOUNCED,
+	/* the entry is disabled */
+	EVPN_DF_ROLE_DISABLED,
+	/* the port of an all-active segment is closed until bgpd frees it */
+	EVPN_DF_ROLE_LOCKED,
 	EVPN_DF_ROLE_NO_WORD,
+	/* bgpd's word opens the VLAN, and the lease of open ports does not hold (lib/evpn_lease.h) */
+	EVPN_DF_ROLE_NOT_HELD,
 	EVPN_DF_ROLE_KEPT,
 	EVPN_DF_ROLE_SAID,
 };
@@ -141,8 +163,13 @@ struct evpn_df_role_facts {
 	bool port_up;
 	/* bgpd was told of the EVI */
 	bool announced;
+	enum evpn_es_entry entry;
+	/* struct evpn_port_lock */
+	bool locked;
 	enum evpn_df_word word;
 	bool kept;
+	/* no VLAN of a single-active segment may be open now, whatever the word */
+	bool lapsed;
 };
 
 /* The first reason that applies decides, in the order of the enum. */
@@ -169,7 +196,13 @@ extern enum evpn_df_extent evpn_df_extent(bool bypass, unsigned int evis, unsign
  * the others have the routes by which this node stands for it. So no two nodes open
  * while each route arrives within that time.
  *
- * It does so only at the beginning of a segment, when the routes of all its EVIs
+ * On a single-active segment it does so each time this node comes to stand for it:
+ * two open ports are a loop there. What zebra has of an earlier session stays open
+ * meanwhile. And it does so behind the end of the node that forwarded: one that has
+ * lost its neighbors, or whose bgpd is dead, closes a moment behind the loss of its
+ * routes here, and not before it.
+ *
+ * On an all-active one it does so only at the beginning of a segment, when the routes of all its EVIs
  * are under way. The beginning is over when each EVI that is known has had its wait,
  * so EVIs that come one behind the other are all part of it, and 60 s behind the
  * first ES route at the latest: one that never gets its routes holds nobody up. An
@@ -255,19 +288,24 @@ struct evpn_df_received {
 
 /*
  * One look at the wait of an EVI, behind the one at its segment. stands: this node
- * stands for the EVI, by its own routes. One that does no more has no wait.
+ * stands for the EVI, by its own routes. One that does no more has no wait. left: the
+ * node that forwarded, another one, stands for it no more since the last look.
  *
  * The end of a time and an End-of-RIB say that a route was received, and not that the
  * election knows it. So behind its 3 s an EVI waits until what was read by then is parsed,
- * then until zebra has answered about the next hops that were asked for by then, and until
- * the beginning of the segment is over by its time at the latest. A route that asks behind
- * that look was not among those of the 3 s. received can be from before now: what was read
- * since is no reason to wait.
+ * then until zebra has answered about the next hops that were asked for by then. An all-active
+ * one waits so until the beginning of the segment is over by its time at the latest, a
+ * single-active one for the same time from its own beginning. A route that asks behind that
+ * look was not among those of the 3 s. received can be from before now: what was read since
+ * is no reason to wait.
  */
 extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool stands, const struct evpn_df_received *received, uint64_t now);
+			      bool single_active, bool stands, bool left,
+			      const struct evpn_df_received *received, uint64_t now);
 /* The ms until the next look at a wait that is not over, else 0. */
 extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
+/* evpn_df_wait_look() can take it a step on for the time alone */
+extern bool evpn_df_wait_due(const struct evpn_df_timer *wait, uint64_t now);
 /*
  * Whether a neighbor has told all it has, and the election knows it. told: the answer of
  * the look before in this session. marker: its End-of-RIB is parsed, and so is what came in
@@ -298,11 +336,15 @@ struct evpn_df_teller {
  * from this zebra. Otherwise all lives of before are over.
  */
 extern void evpn_df_teller_segment(struct evpn_df_teller *teller, bool same);
-/* zebra told of the EVI. known: bgpd had it from this zebra. */
+/*
+ * zebra told of the EVI. known: bgpd had it from this zebra. With the number bgpd had it is
+ * the same life, and zebra has what was said for it: told again nothing begins.
+ */
 extern void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number,
 			       enum evpn_df_older older, bool known);
 
 struct evpn_df_tell_facts {
+	bool single_active;
 	/* the segment or the EVI is one of an earlier zebra, not told again yet */
 	bool stale;
 	/* the segment has no RD, and the pass that gives them is due */
@@ -319,13 +361,15 @@ struct evpn_df_tell_facts {
 	bool sure;
 	/*
 	 * This node's ES route could be out, and waits until it is known who is in charge
-	 * (lib/evpn_df_own.h). So this node is not elected
+	 * (lib/evpn_df_own.h). So this node is not elected. The segment is all-active: a
+	 * single-active port stays closed until this node had its wait
 	 */
 	bool returns;
 };
 
 /*
- * The word that is due. forwarder: this node is elected by what it knows.
+ * The word that is due. word: by the election alone (evpn_port_evi_word()). Only
+ * EVPN_DF_WORD_FORWARDER becomes another one.
  *
  * A kept word opened the EVI for a node that was alone. Once another one is known it is
  * closed until this node has had its wait, as one that starts.
@@ -335,7 +379,8 @@ struct evpn_df_tell_facts {
  * is not EVPN_DF_WORD_ALONE before its route is out, for the others do not see it.
  */
 extern enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
-				     const struct evpn_df_tell_facts *facts, bool forwarder);
+				     const struct evpn_df_tell_facts *facts,
+				     enum evpn_df_word word);
 
 /* What keeps a word from being said */
 enum evpn_df_hold {
@@ -349,9 +394,12 @@ enum evpn_df_hold {
 };
 
 /*
- * What word waits for. EVPN_DF_WORD_NOT opens nothing and waits for no time. But
+ * What word waits for. At a single-active segment a word that opens nothing waits for
+ * nothing but a stale number. At an all-active one EVPN_DF_WORD_NOT waits for no time, but
  * where zebra holds a word, that one is right until bgpd knows as much as its
  * predecessor did.
+ *
+ * That a word was held frees the life from the wait on an all-active segment only.
  *
  * The import holds a life that was released too: new route targets bring a new walk,
  * and until its end this node may see nobody else.

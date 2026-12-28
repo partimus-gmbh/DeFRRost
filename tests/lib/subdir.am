@@ -675,6 +675,20 @@ tests_lib_test_evpn_handover_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_evpn_handover_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_evpn_handover_SOURCES = tests/lib/test_evpn_handover.c
 EXTRA_DIST += tests/lib/test_evpn_handover.py
+check_PROGRAMS += tests/lib/test_evpn_lease
+tests_lib_test_evpn_lease_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_lease_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_lease_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_lease_SOURCES = tests/lib/test_evpn_lease.c
+EXTRA_DIST += tests/lib/test_evpn_lease.py
+
+
+check_PROGRAMS += tests/lib/test_evpn_lease_file
+tests_lib_test_evpn_lease_file_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_lease_file_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_lease_file_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_lease_file_SOURCES = tests/lib/test_evpn_lease_file.c
+EXTRA_DIST += tests/lib/test_evpn_lease_file.py
 
 
 check_PROGRAMS += tests/lib/test_nhg_numbers
@@ -1246,3 +1260,46 @@ tests_lib_test_evpn_df_word_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_evpn_df_word_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_evpn_df_word_SOURCES = tests/lib/test_evpn_df_word.c
 EXTRA_DIST += tests/lib/test_evpn_df_word.py
+
+check_PROGRAMS += tests/lib/test_evpn_df_word_all_active
+tests_lib_test_evpn_df_word_all_active_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_df_word_all_active_CPPFLAGS = $(TESTS_CPPFLAGS) -DWALK_SINGLE_ACTIVE=false -DWALK_KINDS=0x7
+tests_lib_test_evpn_df_word_all_active_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_df_word_all_active_SOURCES = tests/lib/test_evpn_df_word.c
+EXTRA_DIST += tests/lib/test_evpn_df_word_all_active.py
+
+check_PROGRAMS += tests/lib/test_evpn_df_word_all_active_returns
+tests_lib_test_evpn_df_word_all_active_returns_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_df_word_all_active_returns_CPPFLAGS = $(TESTS_CPPFLAGS) -DWALK_SINGLE_ACTIVE=false -DWALK_KINDS=0x18
+tests_lib_test_evpn_df_word_all_active_returns_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_df_word_all_active_returns_SOURCES = tests/lib/test_evpn_df_word.c
+EXTRA_DIST += tests/lib/test_evpn_df_word_all_active_returns.py
+
+check_PROGRAMS += tests/lib/test_evpn_df_word_single_active
+tests_lib_test_evpn_df_word_single_active_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_df_word_single_active_CPPFLAGS = $(TESTS_CPPFLAGS) -DWALK_SINGLE_ACTIVE=true -DWALK_KINDS=0x5
+tests_lib_test_evpn_df_word_single_active_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_df_word_single_active_SOURCES = tests/lib/test_evpn_df_word.c
+EXTRA_DIST += tests/lib/test_evpn_df_word_single_active.py
+
+check_PROGRAMS += tests/lib/test_evpn_df_word_single_active_wins
+tests_lib_test_evpn_df_word_single_active_wins_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_df_word_single_active_wins_CPPFLAGS = $(TESTS_CPPFLAGS) -DWALK_SINGLE_ACTIVE=true -DWALK_KINDS=0x2
+tests_lib_test_evpn_df_word_single_active_wins_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_df_word_single_active_wins_SOURCES = tests/lib/test_evpn_df_word.c
+EXTRA_DIST += tests/lib/test_evpn_df_word_single_active_wins.py
+
+check_PROGRAMS += tests/lib/test_evpn_df_word_single_active_returns
+tests_lib_test_evpn_df_word_single_active_returns_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_df_word_single_active_returns_CPPFLAGS = $(TESTS_CPPFLAGS) -DWALK_SINGLE_ACTIVE=true -DWALK_KINDS=0x18
+tests_lib_test_evpn_df_word_single_active_returns_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_df_word_single_active_returns_SOURCES = tests/lib/test_evpn_df_word.c
+EXTRA_DIST += tests/lib/test_evpn_df_word_single_active_returns.py
+
+
+check_PROGRAMS += tests/lib/test_evpn_port_step
+tests_lib_test_evpn_port_step_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_port_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_port_step_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_port_step_SOURCES = tests/lib/test_evpn_port_step.c
+EXTRA_DIST += tests/lib/test_evpn_port_step.py

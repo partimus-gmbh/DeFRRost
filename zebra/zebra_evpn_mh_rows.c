@@ -106,7 +106,10 @@ static bool untagged_open(const struct zevpn_rows_facts *facts, const struct zeb
 	return any && !shut;
 }
 
-/* Each VLAN is closed but those with an EVI and the answer "forwarder". */
+/*
+ * Each VLAN is closed but those with an EVI and the answer "forwarder". Where the
+ * bridge is one domain that is each frame or none.
+ */
 static void wish_closed(struct wish *wish, const struct zevpn_rows_facts *facts)
 {
 	struct zevpn_rows *in = &wish->want[ZEBRA_TC_VLANS_IN];
@@ -118,6 +121,10 @@ static void wish_closed(struct wish *wish, const struct zevpn_rows_facts *facts)
 			open.w[i] = facts->answers.w[i] & facts->evis.w[i];
 
 	wish->closed = true;
+	if (facts->segment && facts->whole_open) {
+		wish->native = true;
+		return;
+	}
 	wish->native = facts->pvid && facts->doubt != ZEVPN_ROWS_DOUBT_FAILED &&
 		       zebra_tc_vlans_has(&open, facts->pvid);
 	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++)
@@ -480,7 +487,8 @@ static void plan_keep_trace(struct zevpn_rows_plan *plan, const struct zevpn_row
 
 /*
  * "Closed" only of a VLAN that is wished so: else its accept may be on its way.
- * "Open" not while a drop is: it can come in front of the accepts.
+ * "Open" not while a drop is: it can come in front of the accepts. And not where
+ * no row is wanted while an accept goes: a drop behind it can outlast it.
  */
 static void plan_words(struct zevpn_rows_plan *plan, const struct wish *wish,
 		       const struct standing *seen)
@@ -491,7 +499,8 @@ static void plan_words(struct zevpn_rows_plan *plan, const struct wish *wish,
 	if (!facts->segment || !wish->closed || !port_known(facts))
 		return;
 	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
-		drops = drops || plan->put[p].tagged || plan->put[p].all;
+		drops = drops || plan->put[p].tagged || plan->put[p].all ||
+			(facts->whole_open && !zebra_tc_vlans_none(&plan->del[p].accept));
 
 	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
 		struct fate all = walk_in(seen, UINT64_MAX, i);

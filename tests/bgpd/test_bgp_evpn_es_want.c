@@ -58,6 +58,8 @@ struct node {
 	/* the segment */
 	bool local, ends, up, bypass, evis_out;
 	uint8_t address, preference;
+	/* enum evpn_es_entry: the settings of its entry */
+	uint8_t entry;
 	struct frag frags[FRAGS];
 	struct evi evis[EVIS];
 	/* the settings */
@@ -86,6 +88,7 @@ enum leave_out {
 	THE_WAIT_FOR_THE_NEW_FRAGMENTS,
 	THE_NOTE_THAT_IT_IS_AWAY,
 	THE_NOTE_THAT_IT_IS_OUT,
+	THE_ENTRY,
 	LEFT_OUT_COUNT
 };
 
@@ -103,6 +106,7 @@ static const char *const left_out_names[LEFT_OUT_COUNT] = {
 	[THE_WAIT_FOR_THE_NEW_FRAGMENTS] = "the wait for all new fragments at another limit",
 	[THE_NOTE_THAT_IT_IS_AWAY] = "the note that the ES route went",
 	[THE_NOTE_THAT_IT_IS_OUT] = "the note that the ES route went out undecided",
+	[THE_ENTRY] = "all routes at a change of the mode or the administrative state",
 };
 
 static enum leave_out left_out;
@@ -140,6 +144,7 @@ static struct bgp_evpn_es_want wants(const struct node *n)
 		.local = n->local && !n->ends,
 		.up = n->up,
 		.bypass = n->bypass,
+		.entry = n->entry,
 		.evi_tx = n->evi_tx,
 		.evi_down_links = n->evi_down_links,
 		.say_waits = n->non_revertive && !n->decided,
@@ -148,10 +153,10 @@ static struct bgp_evpn_es_want wants(const struct node *n)
 	return bgp_evpn_es_want(&facts);
 }
 
-/* what the EAD per ES route of a fragment holds: the route targets of its EVIs */
+/* what the EAD per ES route of a fragment holds: the route targets of its EVIs, and the mode */
 static uint8_t targets_of(const struct node *n, uint8_t evis)
 {
-	uint8_t holds = 0;
+	uint8_t holds = n->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE ? 0x40 : 0;
 
 	for (int i = 0; i < EVIS; i++)
 		if (evis & 1 << i)
@@ -393,6 +398,7 @@ static const struct what {
 		TARGETS,
 		TX,
 		DOWN_LINKS,
+		ENTRY,
 		LIMIT,
 		RDS,
 		ROUTER,
@@ -420,6 +426,9 @@ static const struct what {
 	{ TARGETS, .value = 1 },
 	{ .kind = TX },
 	{ .kind = DOWN_LINKS },
+	{ ENTRY, .value = EVPN_ES_ENTRY_ALL_ACTIVE },
+	{ ENTRY, .value = EVPN_ES_ENTRY_SINGLE_ACTIVE },
+	{ ENTRY, .value = EVPN_ES_ENTRY_DISABLED },
 	{ LIMIT, .value = 1 },
 	{ LIMIT, .value = 2 },
 	{ RDS, .value = RDS_ALL },
@@ -459,6 +468,11 @@ static void happens(struct node *n, const struct what *what)
 		if (n->local)
 			es_settle(n);
 		break;
+	case ENTRY:
+		n->entry = what->value;
+		if (n->local && left_out != THE_ENTRY)
+			es_settle(n);
+		break;
 	case LIMIT:
 		limit_is(n, what->value);
 		break;
@@ -489,7 +503,9 @@ static void happens(struct node *n, const struct what *what)
 /* The promise: the table the facts of n make, from nothing. */
 static struct table table_of(const struct node *n)
 {
-	bool reachable = n->local && n->up && !n->bypass;
+	const bool disabled = n->entry == EVPN_ES_ENTRY_DISABLED;
+	const bool single = n->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE;
+	bool reachable = n->local && n->up && !n->bypass && !disabled;
 	struct table t = {};
 
 	for (int place = 0; place < FRAGS; place++) {
@@ -503,7 +519,8 @@ static struct table table_of(const struct node *n)
 			t.ead_es[n->address][f->router][place] = OUT | targets_of(n, f->evis);
 	}
 	for (int i = 0; i < EVIS; i++)
-		if (n->local && n->evis[i].local && n->evi_tx && (reachable || n->evi_down_links))
+		if (n->local && n->evis[i].local && !disabled &&
+		    (single ? reachable : n->evi_tx && (reachable || n->evi_down_links)))
 			t.ead_evi[n->address][i] = OUT | n->evis[i].targets;
 	return t;
 }
@@ -535,7 +552,8 @@ static bool preference_right(const struct node *n, const struct what *what)
 static bool note_right(const struct node *n)
 {
 	const struct table none = {};
-	const bool may = n->local && n->up && !n->bypass && n->frags[0].rd_held;
+	const bool may = n->local && n->up && !n->bypass && n->frags[0].rd_held &&
+			 n->entry != EVPN_ES_ENTRY_DISABLED;
 
 	return n->decided == !!memcmp(n->table.es, none.es, sizeof(none.es)) &&
 	       (n->decided || !may || n->non_revertive);
@@ -627,7 +645,8 @@ static bool answers_right(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 1 << 6; bits++) {
+	for (unsigned int bits = 0; bits < 3 << 6; bits++) {
+		const enum evpn_es_entry entry = bits >> 6;
 		const struct bgp_evpn_es_facts facts = {
 			.local = bits & 1,
 			.up = bits & 2,
@@ -635,12 +654,19 @@ static bool answers_right(void)
 			.evi_tx = bits & 8,
 			.evi_down_links = bits & 16,
 			.say_waits = bits & 32,
+			.entry = entry,
 		};
 		const struct bgp_evpn_es_want want = bgp_evpn_es_want(&facts);
 		/* local and up without bypass */
-		bool reach = (bits & 7) == 3;
+		bool reach = (bits & 7) == 3 && entry != EVPN_ES_ENTRY_DISABLED;
 		/* local, sent, and up without bypass or kept for down links */
 		bool evis = (bits & 9) == 9 && ((bits & 6) == 2 || (bits & 16));
+
+		/* who may open a port has these routes just as long, whatever the settings say */
+		if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
+			evis = reach;
+		else if (entry == EVPN_ES_ENTRY_DISABLED)
+			evis = false;
 
 		ok = ok && want.reach == reach && want.evis == evis;
 		for (int rd = 0; rd < 2; rd++) {

@@ -54,8 +54,11 @@ struct bgp_evpn_first_routes bgp_evpn_first_routes_look(const struct bgp_evpn_se
 		if (!answer.rest || rest < answer.rest)
 			answer.rest = rest;
 	}
-	answer.in = gave && !new_one;
-	answer.heard = answer.in ? now : gave ? heard : 0;
+	if (gave && !new_one)
+		answer.state = EVPN_FIRST_ROUTES_IN;
+	else if (gave && heard)
+		answer.state = EVPN_FIRST_ROUTES_HEARD;
+	answer.heard = answer.state == EVPN_FIRST_ROUTES_IN ? now : gave ? heard : 0;
 	return answer;
 }
 
@@ -63,14 +66,24 @@ static struct bgp_evpn_first_routes first_routes;
 static unsigned int first_routes_sessions;
 static struct event *t_first_routes;
 
-bool bgp_evpn_first_routes_in(void)
+enum evpn_first_routes bgp_evpn_first_routes(void)
 {
-	return first_routes.in;
+	return first_routes.state;
+}
+
+/* The one place that moves it: whoever reads it looks again. */
+static void first_routes_move(struct bgp_evpn_first_routes now)
+{
+	const bool moved = now.state != first_routes.state;
+
+	first_routes = now;
+	if (moved)
+		bgp_evpn_df_mark_all();
 }
 
 void bgp_evpn_first_routes_why(char *buf, size_t len)
 {
-	if (first_routes.in)
+	if (first_routes.state == EVPN_FIRST_ROUTES_IN)
 		snprintfrr(buf, len, "%s", "");
 	else if (!first_routes.rest)
 		snprintfrr(buf, len, "no EVPN session is up");
@@ -123,7 +136,6 @@ static void first_routes_over(struct event *event)
 void bgp_evpn_first_routes_heed(void)
 {
 	const uint64_t now = monotime_ns() / 1000000;
-	const bool was_in = first_routes.in;
 	struct bgp_evpn_session *sessions;
 
 	event_cancel(&t_first_routes);
@@ -131,18 +143,16 @@ void bgp_evpn_first_routes_heed(void)
 		return;
 	sessions = sessions_get(now);
 	first_routes_sessions = darr_len(sessions);
-	first_routes = bgp_evpn_first_routes_look(sessions, first_routes_sessions,
-						  first_routes.heard, now);
+	first_routes_move(bgp_evpn_first_routes_look(sessions, first_routes_sessions,
+						     first_routes.heard, now));
 	darr_free(sessions);
 	if (first_routes.rest)
 		event_add_timer_msec(bm->master, first_routes_over, NULL, first_routes.rest,
 				     &t_first_routes);
-	if (first_routes.in != was_in)
-		bgp_evpn_df_mark_all();
 }
 
 void bgp_evpn_first_routes_finish(void)
 {
 	event_cancel(&t_first_routes);
-	first_routes = (struct bgp_evpn_first_routes){};
+	first_routes_move((struct bgp_evpn_first_routes){});
 }

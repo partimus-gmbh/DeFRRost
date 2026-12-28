@@ -53,6 +53,7 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 
@@ -132,20 +133,12 @@ static void sighup(void)
 	;
 }
 
-/* SIGINT handler. */
-static void sigint(void)
+/* The end, once no port of a single-active Ethernet segment is open */
+static void zebra_ends(void)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
 	struct zserv *client;
-	static bool sigint_done;
-
-	if (sigint_done)
-		return;
-
-	sigint_done = true;
-
-	zlog_notice("Terminating on signal");
 
 	nb_oper_cancel_all_walks();
 	mgmt_be_daemon_client_destroy();
@@ -163,6 +156,7 @@ static void sigint(void)
 
 	/* the filters of the segments stay, whatever ends from here on */
 	zebra_evpn_mh_dp_stop();
+	zebra_evpn_lease_fini();
 
 	zebra_dplane_pre_finish();
 
@@ -226,6 +220,22 @@ static void sigint(void)
 
 	/* Clean up if any stale NHGs present */
 	zebra_nhg_sweep_table(zrouter.nhgs_id, true);
+}
+
+/* SIGINT handler. */
+static void sigint(void)
+{
+	static bool sigint_done;
+
+	if (sigint_done)
+		return;
+
+	sigint_done = true;
+
+	zlog_notice("Terminating on signal");
+
+	if (!zebra_evpn_lease_end(zebra_ends))
+		zebra_ends();
 }
 
 /*
@@ -532,6 +542,7 @@ int main(int argc, char **argv)
 
 	/* the first read of the kernel's qdiscs tells it of its devices */
 	zebra_evpn_mh_dp_init();
+	zebra_evpn_lease_init();
 
 	/*
 	 * Initialize the namespace (and implicitly the VRF module), and make

@@ -1539,6 +1539,45 @@ module frr-services {
            other.";
       }
 
+      leaf mode {
+        type enumeration {
+          enum all-active {
+            value 0;
+            description
+              "All nodes of the segment forward (RFC 7432 section
+               14.1.2). The device below has one bundle to all of them.";
+          }
+          enum single-active {
+            value 1;
+            description
+              "One node forwards for each VLAN, the others drop every
+               frame of it, in and out (RFC 7432 section 14.1.1). For a
+               device or a network below with a separate port to each
+               node, and never for a bundle.";
+          }
+        }
+        default "all-active";
+        description
+          "How many nodes of the segment forward at once. All of them
+           have to say the same. While a node hears the other mode its
+           port is closed for the VLANs that both have, and as a whole
+           if it is all-active itself. A port that was closed opens as
+           all-active once BGP has heard the other nodes: without any
+           EVPN session it stays closed.";
+      }
+
+      leaf admin-state {
+        type admin-state;
+        default "enable";
+        description
+          "disable: the port is closed for every VLAN in both directions
+           and no route of the segment is sent, so the other nodes serve
+           it. The link stays up: a device below with a bundle goes on
+           sending a part of its frames into the closed port. enable is
+           a new start of the segment, for which an all-active port
+           needs an EVPN session too.";
+      }
+
       choice attachment {
         description
           "Where the segment is attached. Without a case it is attached

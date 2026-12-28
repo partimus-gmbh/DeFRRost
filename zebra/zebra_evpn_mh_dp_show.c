@@ -229,6 +229,11 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 	case ZEVPN_DP_REASON_CHANGED:
 		bprintfrr(fb, "changed since %s", dp_time(at, verdict->seen_from));
 		break;
+	case ZEVPN_DP_REASON_STAYS_CLOSED:
+		bprintfrr(fb,
+			  "the VLAN of sub-interface %s stays closed, the segment has no EVI of %s",
+			  dev, dp_dev_name(other, reason->why_device));
+		break;
 	case ZEVPN_DP_REASON_MAX:
 		break;
 	}
@@ -263,12 +268,16 @@ struct dp_line {
 		DP_LINE_LASTS,
 		DP_LINE_CLOSED,
 		DP_LINE_PER_VNI,
+		DP_LINE_STAYS_CLOSED,
 		DP_LINE_ON_TOP,
 		DP_LINE_COVERED,
 	} kind;
 	char esi[ESI_STR_LEN];
 	char port[IFNAMSIZ];
-	/* LASTS: the state. CLOSED: of whom, since when. PER_VNI, ON_TOP: the device, its bridge */
+	/*
+	 * LASTS: the state. CLOSED: of whom, since when. PER_VNI, STAYS_CLOSED, ON_TOP: the
+	 * device, its bridge
+	 */
 	const char *state;
 	char whom[DP_WHOM_LEN];
 	char since[DP_TIME_LEN];
@@ -328,7 +337,9 @@ void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 	struct dp_line *line =
 		dp_line_add(es, uncovered->kind == ZEVPN_DP_REASON_START     ? DP_LINE_COVERED
 				: uncovered->kind == ZEVPN_DP_REASON_PER_VNI ? DP_LINE_PER_VNI
-									     : DP_LINE_ON_TOP);
+				: uncovered->kind == ZEVPN_DP_REASON_STAYS_CLOSED
+					? DP_LINE_STAYS_CLOSED
+					: DP_LINE_ON_TOP);
 
 	if (line->kind == DP_LINE_COVERED)
 		return;
@@ -353,6 +364,10 @@ static void dp_line_write(const struct dp_line *line)
 	case DP_LINE_PER_VNI:
 		zlog_warn("Ethernet segment %s on %s is NOT SUPPORTED: %s in bridge %s is a VXLAN device for one VNI. %s Use one device in external vnifilter mode",
 			  line->esi, line->port, line->dev, line->bridge, harm);
+		break;
+	case DP_LINE_STAYS_CLOSED:
+		zlog_warn("Ethernet segment %s on %s is NOT SUPPORTED: sub-interface %s of the port is in bridge %s. Its VLAN stays CLOSED at a single-active segment, which has no EVI of that bridge. Put %s itself into one bridge that filters by VLAN",
+			  line->esi, line->port, line->dev, line->bridge, line->port);
 		break;
 	case DP_LINE_ON_TOP:
 		zlog_warn("Ethernet segment %s on %s is NOT SUPPORTED: sub-interface %s of the port is in bridge %s. %s Put %s itself into a VLAN-aware bridge with one device in external vnifilter mode",

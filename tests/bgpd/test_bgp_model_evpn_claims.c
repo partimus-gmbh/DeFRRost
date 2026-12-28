@@ -223,7 +223,7 @@ static void number_cases(void)
 	      vni_is(100, 20, "not published") && vni_is(200, 10, "not published"));
 
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 100, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 100, false, false, 0);
 	bgp_model_evpn_rd_pass_due();
 	es = bgp_evpn_es_find(&esi);
 	number = es && es->es_base_frag ? es->es_base_frag->rd_id : 0;

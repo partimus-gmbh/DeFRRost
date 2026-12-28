@@ -1239,7 +1239,8 @@ static void segment_message(void)
 
 	str2ipaddr(ITSELF, &itself);
 	if (now.local)
-		bgp_evpn_local_es_add(base, &segment, itself, !now.port_down, 32767, now.bypass);
+		bgp_evpn_local_es_add(base, &segment, itself, !now.port_down, 32767, now.bypass,
+				      false, 0);
 }
 
 static void segment_evi_message(bool there)
@@ -2584,7 +2585,7 @@ static void process_start(void)
 		struct ipaddr itself;
 
 		str2ipaddr(ITSELF, &itself);
-		bgp_evpn_local_es_add(base, &local_segment, itself, true, 32767, false);
+		bgp_evpn_local_es_add(base, &local_segment, itself, true, 32767, false, false, 0);
 	}
 	domain_said();
 	l3vni_message();

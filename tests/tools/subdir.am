@@ -1,5 +1,6 @@
 # the decisions of tools/frr-reload.py: pytest runs them, no program
 EXTRA_DIST += \
 	tests/tools/test_frr_reload.py \
+	tests/tools/test_frrcommon_evpn.py \
 	tests/tools/test_vrf_migrate.py \
 	# end

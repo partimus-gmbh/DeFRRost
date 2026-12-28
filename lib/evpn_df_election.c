@@ -212,3 +212,12 @@ void evpn_df_elect(const struct evpn_df_member *members, unsigned int count, con
 		elect_ranked(members, count, esi, v,
 			     answer->alg == EVPN_DF_ALG_LOWEST || lowest_here, answer);
 }
+
+bool evpn_df_modes_differ(const struct evpn_df_member *members, unsigned int count,
+			  unsigned int own, enum evpn_df_mode mine)
+{
+	for (unsigned int i = 0; i < count; i++)
+		if (i != own && members[i].mode != EVPN_DF_MODE_UNHEARD && members[i].mode != mine)
+			return true;
+	return false;
+}

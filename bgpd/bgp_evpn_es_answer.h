@@ -41,9 +41,11 @@ enum bgp_evpn_es_group {
 
 /*
  * Whether a segment counts as local. known: bgpd has it. One in LACP bypass
- * does not count, its port forwards for the one device behind it alone.
+ * does not count, its port forwards for the one device behind it alone. closed
+ * (evpn_port_closed()): nor does one whose port another node may serve in its
+ * place. A host behind it is reached through that node, as from anywhere else.
  */
-extern bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass);
+extern bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool closed);
 
 /*
  * setting: host routes go by the groups of their segments. macip: the route is

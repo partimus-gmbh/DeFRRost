@@ -16,6 +16,7 @@ for line in (
     "the second name alone is no other member",
     "the second name alone: all of an all-active segment, else that one",
     "a third node beside the second name is the one other member",
+    "a member sends to no only other node that says nothing",
     "one that says single-active is enough, and the last one ends it",
     "the steps from one member to another",
     "single-active: no host names a group with two members",

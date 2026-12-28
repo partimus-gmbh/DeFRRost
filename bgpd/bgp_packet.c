@@ -45,6 +45,7 @@
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_updgrp.h"
@@ -416,21 +417,29 @@ static bool bgp_updates_held(const struct peer *peer, afi_t afi, safi_t safi)
 }
 
 /*
- * Whether End-of-RIB goes now, with no packet left. While the coalesce timer of
- * the subgroup runs, or the whole table is still to be announced to it, its
- * routes are not there yet. That announcement asks again, also when it finds
- * nothing to send.
+ * Whether all routes of the family are out, with no packet left. While the
+ * coalesce timer of the subgroup runs, or the whole table is still to be
+ * announced to it, its routes are not there yet. That announcement asks again,
+ * also when it finds nothing to send.
  */
+static bool bgp_routes_out(struct peer_af *paf)
+{
+	return !event_is_scheduled(PAF_SUBGRP(paf)->t_coalesce) &&
+	       !event_is_scheduled(paf->t_announce_route) &&
+	       paf->peer->afc_nego[paf->afi][paf->safi] && paf->peer->synctime &&
+	       advertise_list_is_empty(PAF_SUBGRP(paf));
+}
+
+/* Whether End-of-RIB goes now. */
 static bool bgp_eor_due(struct peer_af *paf)
 {
 	struct peer *peer = paf->peer;
 	afi_t afi = paf->afi;
 	safi_t safi = paf->safi;
 
-	return !event_is_scheduled(PAF_SUBGRP(paf)->t_coalesce) &&
-	       !event_is_scheduled(paf->t_announce_route) && peer->afc_nego[afi][safi] &&
-	       peer->synctime && !CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_SEND) &&
-	       advertise_list_is_empty(PAF_SUBGRP(paf)) && BGP_SEND_EOR(peer->bgp, afi, safi);
+	return bgp_routes_out(paf) &&
+	       !CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_SEND) &&
+	       BGP_SEND_EOR(peer->bgp, afi, safi);
 }
 
 /*
@@ -651,6 +660,8 @@ void bgp_generate_updgrp_packets(struct event *event)
 					BGP_UPDATE_EOR_PKT(peer, afi, safi, s);
 					bgp_process_pending_refresh(connection, afi, safi);
 				}
+				if (bgp_routes_out(paf))
+					bgp_evpn_lease_routes_out(paf);
 				continue;
 			}
 
@@ -1054,6 +1065,7 @@ static void bgp_notify_send_internal(struct peer_connection *connection,
 	if (connection->notify_sent)
 		return;
 	connection->notify_sent = true;
+	bgp_evpn_lease_socket_ended(connection);
 
 	/* Allocate new stream. */
 	s = stream_new(peer->max_packet_size);
