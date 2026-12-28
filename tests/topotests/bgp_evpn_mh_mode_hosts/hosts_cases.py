@@ -278,6 +278,9 @@ def mode_changes_with_hosts(tgen, driver, first):
         reported_by(tgen, some, *BOTH),
     )
     start(tgen, driver)
+    fixed = hosts(10, 1, 25)[0]
+    put_row(leaves[0], fixed, kind="static")
+    within(10, zebra_has(leaves[0], [fixed], "local", port=ES_PORT), "the static one")
     says_to(tgen, "leaf1", *one)
     says_to(tgen, "leaf2", *two)
     with talking(tgen, *both):
@@ -285,7 +288,8 @@ def mode_changes_with_hosts(tgen, driver, first):
     assert no_static_rows(leaves[1])() is not None, "leaf2 has not heard all of them"
     for name in (first, second):
         driver.set(name, mode="single-active")
-    within(10, ended(tgen, "leaf2", some), "the standby has none")
+    within(10, ended(tgen, "leaf2", some + [fixed]), "the standby has none")
+    within(10, ended(tgen, "leaf1", [fixed]), "nor has leaf1 the one put by hand")
     with talking(tgen, *some):
         alone = all_of(
             live_at(tgen, "leaf1", some),
