@@ -25,9 +25,12 @@
 
 #define COUNTERS (sizeof(struct bfd_state_counters) / sizeof(uint64_t))
 
+static bool all_ok = true;
+
 static void report(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	all_ok = all_ok && ok;
 }
 
 static bool text_is(const char *what, const char *got, const char *want)
@@ -458,5 +461,5 @@ int main(int argc, char **argv)
 	report("the negotiated receive interval and the detection time", negotiated());
 	report("the round trip time of the echo samples", round_trip());
 	report("the names of the schema", names());
-	return 0;
+	return all_ok ? 0 : 1;
 }

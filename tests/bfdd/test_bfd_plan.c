@@ -29,9 +29,12 @@
 
 #include "bfdd/bfd_plan.h"
 
+static bool all_ok = true;
+
 static void report(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	all_ok = all_ok && ok;
 }
 
 static int at(const struct bfd_plan *p, enum bfd_effect e)
@@ -770,5 +773,5 @@ int main(int argc, char **argv)
 	report("every fact", every_fact());
 	report("named commits", commits());
 	report("named sequences", sequences());
-	return 0;
+	return all_ok ? 0 : 1;
 }

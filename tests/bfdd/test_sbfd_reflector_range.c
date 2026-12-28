@@ -25,9 +25,12 @@ static uint32_t rnd(uint32_t bound)
 	return (uint32_t)(rnd_state % bound);
 }
 
+static bool all_ok = true;
+
 static void report(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	all_ok = all_ok && ok;
 }
 
 static void dump(const char *what, const struct sbfd_reflector_range *ranges)
@@ -80,5 +83,5 @@ static bool overlaps(void)
 int main(int argc, char **argv)
 {
 	report("the overlap check finds every overlap", overlaps());
-	return 0;
+	return all_ok ? 0 : 1;
 }
