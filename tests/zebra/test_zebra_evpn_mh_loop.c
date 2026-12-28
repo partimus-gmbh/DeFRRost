@@ -1773,7 +1773,8 @@ static bool row_fits_device(const struct sys *s, ifindex_t ifindex, enum mdl_row
 		return kind == MDL_VXLAN;
 	if (is_clear(which))
 		return kind == MDL_BRIDGE;
-	return kind == MDL_BOND;
+	/* any device that is neither can be a port, and none here is in a bond */
+	return kind != MDL_VXLAN && kind != MDL_BRIDGE;
 }
 
 /* a wanted filter of the device cannot come in while this one is there */

@@ -1697,12 +1697,15 @@ static void show_port(struct scene *s)
 	show(s, PORT, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
 }
 
+/* What the port of each scene is: a bond, or a device that is none */
+static enum zevpn_dp_kind port_kind = ZEVPN_DP_KIND_BOND;
+
 /* Every device has a clsact without a filter, and the start is over. */
 static struct scene scene_bare(void)
 {
 	struct scene s = {
 		.devs = { { BR, 1, ZEVPN_DP_KIND_BRIDGE, true },
-			  { PORT, 2, ZEVPN_DP_KIND_BOND, true, BR },
+			  { PORT, 2, port_kind, true, BR },
 			  { VX, 3, ZEVPN_DP_KIND_VXLAN_SINGLE, true, BR },
 			  { VX_2, 4, ZEVPN_DP_KIND_VXLAN_SINGLE, true, BR },
 			  { ACC, 5, ZEVPN_DP_KIND_OTHER, true, BR } },
@@ -2729,7 +2732,7 @@ static bool plan_start_closed(void)
 	       ok;
 }
 
-/* An accept is at home on a bond alone. Without a record nobody knows what the device is. */
+/* An accept is at home on a port alone. Without a record nobody knows what the device is. */
 static bool plan_accept_elsewhere(void)
 {
 	struct scene s = scene_right(), gone = scene_right();
@@ -2753,6 +2756,31 @@ static struct scene scene_closed(void)
 	show_open(&s, 10);
 	show_open(&s, 20);
 	return s;
+}
+
+/* What closed the port goes when it is a member of a bond, also in the start: the bond closes */
+static bool plan_closed_joins(void)
+{
+	static const char *const go =
+		"del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out, vlans port in -10,20 out -10,20";
+	struct scene s;
+	bool ok = true;
+
+	for (int start_over = 0; start_over < 2; start_over++) {
+		s = scene_closed();
+		s.devs[PORT - BR].kind = ZEVPN_DP_KIND_OTHER;
+		s.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+		s.devs[PORT - BR].bond = ACC;
+		s.es.port = IFINDEX_INTERNAL;
+		s.loop.start_over = start_over;
+		ok = plan_is(&s, go) && ok;
+	}
+	/* nobody can say yet what it is a port of: no drop goes */
+	s = scene_closed();
+	s.devs[PORT - BR].kind = ZEVPN_DP_KIND_OTHER;
+	s.devs[PORT - BR].bridge_known = false;
+	s.es.port = IFINDEX_INTERNAL;
+	return plan_is(&s, "vlans port in -10,20 out -10,20") && ok;
 }
 
 /* A member of a port whose VLANs are closed gets a row for LACP if it is asked for, and none else */
@@ -4827,7 +4855,7 @@ static void world_make(struct zevpn_dp_dev devs[W_DEVS], const unsigned int at[9
 
 	for (unsigned int i = 0; i < W_DEVS; i++)
 		devs[i] = (struct zevpn_dp_dev){ i + 1, i + 1, ZEVPN_DP_KIND_OTHER, true };
-	devs[W_PORT - 1].kind = ZEVPN_DP_KIND_BOND;
+	devs[W_PORT - 1].kind = port_kind;
 	devs[W_BR - 1].kind = devs[W_BR_2 - 1].kind = ZEVPN_DP_KIND_BRIDGE;
 	/* 0: in none, 1 and 2: in a bridge, 3: nobody knows */
 	for (unsigned int i = 0; i < array_size(placed); i++) {
@@ -4947,6 +4975,9 @@ static bool told_every_way(void)
 		for (int form = 0; form < 3; form++) {
 			right.es.closed = form == 1;
 			right.es.role.reason = form == 2 ? ZEVPN_ROLE_BYPASS : ZEVPN_ROLE_ELECTED;
+			/* no bond, no segment that is all-active */
+			if (port_kind != ZEVPN_DP_KIND_BOND && !right.es.closed)
+				continue;
 			if (world_told(&view, &right.es, &says))
 				continue;
 			ok = false;
@@ -5140,7 +5171,10 @@ static bool told_closed(void)
 	/* what the all-active port left goes when the drops were seen */
 	close_port(&path);
 	ok = told_as(&path, "not-enforced: stray port 20 stops, missing port 18 in-work") && ok;
+	/* the port is a member of a bond by now */
 	no_bond.devs[PORT - BR].kind = ZEVPN_DP_KIND_OTHER;
+	no_bond.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	no_bond.devs[PORT - BR].bond = ACC;
 	ok = told_as(&no_bond, "not-enforced: stray port 18 in-work, no-bond port") && ok;
 	look_of(&unread, PORT)->error = EIO;
 	ok = told_as(&unread, "unknown: unreadable port 5") && ok;
@@ -5722,6 +5756,7 @@ int main(void)
 	check("plan: a port that was closed waits for the path", plan_closed_waits());
 	check("plan: single VLANs of an all-active port", plan_split());
 	check("plan: a closed port of the run before, in the start", plan_start_closed());
+	check("plan: a closed port that joins a bond", plan_closed_joins());
 	check("plan: accepts where there is no port", plan_accept_elsewhere());
 	check("plan: what closes a port is held a second at most", plan_holds_vlans());
 	check("plan: a drop of an index nobody marks with", plan_unmarked_index());
@@ -5778,6 +5813,23 @@ int main(void)
 	check("shut: each VLAN of a closed port", port_vlans_closed());
 	check("seen: the rows of a closed port", port_rows_seen());
 	check("covered: a held port, at the start and as one that becomes closed", port_covered());
+
+	/* the same at a port that is no bond */
+	port_kind = ZEVPN_DP_KIND_OTHER;
+	check("no bond: a closed port, whatever the bridge has", plan_closes());
+	check("no bond: a VLAN closes, another one opens", plan_vlan_changes());
+	check("no bond: the whole port, where the bridge is one domain", plan_whole_open());
+	check("no bond: a closed port of the run before, in the start", plan_start_closed());
+	check("no bond: a closed port that somebody opens again and again", loop_rival_closed());
+	check("no bond: the verdict of a closed port", told_closed());
+	check("no bond: a sub-interface of a closed port in a bridge", told_stays_closed());
+	check("no bond: every way to a VXLAN device", told_every_way());
+	check("no bond: a VLAN opens without a peer's filter", closed_opens_without_filters());
+	check("no bond: all of the VLANs are closed", port_shut());
+	check("no bond: each VLAN of a closed port", port_vlans_closed());
+	check("no bond: the rows of a closed port are seen", port_rows_seen());
+	check("no bond: a held port is covered", port_covered());
+	port_kind = ZEVPN_DP_KIND_BOND;
 	printf("%lu inputs, %lu steps, %lu evidence events, %lu index passes, %lu loop events\n",
 	       inputs, steps, evidences, index_passes, orders);
 
