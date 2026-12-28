@@ -5721,7 +5721,7 @@ void bgp_evpn_es_evi_show(struct vty *vty, bool uj, bool detail)
 	wctx.json = json_array;
 	wctx.detail = detail;
 
-	bgp = bgp_get_evpn();
+	bgp = bgp_model_evpn_show_instance();
 
 	if (!json_array && !detail) {
 		vty_out(vty, "Flags: L local, R remote, I inconsistent\n");
@@ -5752,7 +5752,7 @@ void bgp_evpn_es_evi_show_vni(struct vty *vty, vni_t vni,
 		json_array = json_object_new_array();
 	}
 
-	bgp = bgp_get_evpn();
+	bgp = bgp_model_evpn_show_instance();
 	if (bgp)
 		vpn = evpn_bd_lookup(bgp, vni);
 

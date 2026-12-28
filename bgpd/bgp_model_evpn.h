@@ -379,6 +379,13 @@ extern void bgp_model_evpn_decl_walks(size_t *bds, size_t *ipvrfs);
 extern void bgp_model_evpn_vty_init(void);
 
 /*
+ * The instance that the shows of EVPN read: that of the VRF the domain names, also
+ * while its transport is disabled, since its neighbors and their routes stay
+ * there. The default instance without one.
+ */
+extern struct bgp *bgp_model_evpn_show_instance(void);
+
+/*
  * bgp ends outside of a commit, over which a domain runs (bgp->evpn_attachment):
  * the domain leaves it. The first step of bgp_delete().
  */

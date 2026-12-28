@@ -428,7 +428,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 					  ? "strip-symmetric"
 					  : "accept-symmetric";
 
-	bgp_evpn = bgp_get_evpn();
+	bgp_evpn = bgp_model_evpn_show_instance();
 
 	if (bgp_evpn && bgp_evpn->evpn_info)
 		soo_str = ecommunity_ecom2str(bgp_evpn->evpn_info->soo,
@@ -509,7 +509,7 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 	struct ethaddr rmac;
 	bool has_rmac = bgp_evpn_bd_rmac(vpn, &rmac, &elsewhere);
 
-	bgp_evpn = bgp_get_evpn();
+	bgp_evpn = bgp_model_evpn_show_instance();
 	asnotation = bgp_get_asnotation(bgp_evpn);
 
 	if (bgp_evpn && bgp_evpn->evpn_info)
@@ -667,7 +667,7 @@ static void bgp_evpn_show_routes_mac_ip_es(struct vty *vty, esi_t *esi,
 	struct listnode *node;
 	struct bgp_evpn_es *es;
 	struct bgp_path_es_info *es_info;
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp = bgp_model_evpn_show_instance();
 	json_object *json_paths = NULL;
 
 	if (!bgp)
@@ -1028,7 +1028,7 @@ show_vni_entry_rt_cols(struct vty *vty, json_object *json, json_object *json_vni
 	json_object *json_export_rtl = NULL;
 	char *soo_str = NULL;
 	bool have_export_rt;
-	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp *bgp_evpn = bgp_model_evpn_show_instance();
 
 	if (bgp_evpn && bgp_evpn->evpn_info)
 		soo_str = ecommunity_ecom2str(bgp_evpn->evpn_info->soo,
@@ -1108,7 +1108,7 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 	vty = args[0];
 	json = args[1];
 
-	bgp_evpn = bgp_get_evpn();
+	bgp_evpn = bgp_model_evpn_show_instance();
 	asnotation = bgp_get_asnotation(bgp_evpn);
 
 	if (json)
@@ -1161,7 +1161,8 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 	memset(rd_str, 0, RD_ADDRSTRLEN);
 
 	/* a neighbor's routes are in the table of its own instance */
-	bgp = type == bgp_show_type_neighbor ? ((struct peer *)output_arg)->bgp : bgp_get_evpn();
+	bgp = type == bgp_show_type_neighbor ? ((struct peer *)output_arg)->bgp
+					     : bgp_model_evpn_show_instance();
 	if (bgp == NULL) {
 		if (!use_json)
 			vty_out(vty, "No BGP process is configured\n");
@@ -1485,7 +1486,7 @@ static bool evpn_has_neighbor(struct bgp *bgp, const char *peerstr)
  */
 static struct bgp *evpn_show_neighbor_instance(struct vty *vty, const char *peerstr, bool uj)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn(), *bgp;
+	struct bgp *bgp_evpn = bgp_model_evpn_show_instance(), *bgp;
 	struct listnode *node;
 
 	if (bgp_evpn && evpn_has_neighbor(bgp_evpn, peerstr))
@@ -3125,7 +3126,7 @@ static void write_vni_config(struct vty *vty, struct evpn_bd *vpn)
  */
 static struct bgp *evpn_show_instance(struct vty *vty, bool uj)
 {
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp = bgp_model_evpn_show_instance();
 
 	if (!bgp && uj)
 		vty_json_empty(vty, NULL);
@@ -3353,8 +3354,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 		num_vnis = num_l2vnis + num_l3vnis;
 		if (uj) {
 			json_object_string_add(json, "advertiseAllVnis",
-					       is_evpn_enabled() ? "Enabled"
-								 : "Disabled");
+					       bgp_evpn->evpn_attachment ? "Enabled" : "Disabled");
 			/* the instance with the EVPN role, by its VRF */
 			json_object_string_add(json, "evpnInstance",
 					       bgp_evpn->inst_type == BGP_INSTANCE_TYPE_DEFAULT
@@ -3378,7 +3378,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 					    bgp_evpn_import_open(bgp_evpn));
 		} else {
 			vty_out(vty, "Advertise All VNI flag: %s\n",
-				is_evpn_enabled() ? "Enabled" : "Disabled");
+				bgp_evpn->evpn_attachment ? "Enabled" : "Disabled");
 			vty_out(vty, "BUM flooding: %s\n",
 				bgp_evpn->vxlan_flood_ctrl ==
 						VXLAN_FLOOD_HEAD_END_REPL

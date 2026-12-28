@@ -2013,6 +2013,14 @@ static void mevpn_registry_update(const struct lyd_node *new, struct mevpn_decl 
 	bgp_evpn_domain_update_end();
 }
 
+struct bgp *bgp_model_evpn_show_instance(void)
+{
+	const struct bgp_evpn_domain *dom = bgp_evpn_domain_first();
+	struct bgp *bgp = dom ? mevpn_instance_of_vrf(dom->underlay_vrf) : NULL;
+
+	return bgp ? bgp : bgp_get_default();
+}
+
 struct evpn_domain_status bgp_model_evpn_domain_status(const struct bgp_evpn_domain *dom,
 						       const struct bgp **instance)
 {
