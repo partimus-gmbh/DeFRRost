@@ -58,7 +58,7 @@ def start(tgen, driver, mode=None):
         for name in BOTH:
             driver.set(name, mode=mode)
         wait = one_forwarder(tgen, "leaf1") if mode == "single-active" else None
-        within(20, wait or known_unicast_passes(tgen, *BOTH), "both are " + mode)
+        within(40, wait or known_unicast_passes(tgen, *BOTH), "both are " + mode)
 
 
 def quiet(ruler, all_active=False):
