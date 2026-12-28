@@ -5963,6 +5963,36 @@ static void rib_early_routes_dropped(struct nhg_walk *walk)
 	}
 }
 
+/* The delete of the kernel's own route re waits in the queue since an earlier look */
+static bool rib_early_delete_waits(const struct route_entry *re)
+{
+	const struct zebra_early_route *ere;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node, ere))
+		if (ere->deletion && ere->of_given_at == re->given_at)
+			return true;
+	return false;
+}
+
+/* Whether the kernel dropped a route of the prefix, as rib_update_route_node() asks it */
+static bool rib_node_has_lost(struct nhg_walk *walk, struct route_node *rn,
+			      enum rib_update_event event)
+{
+	const bool down = event == RIB_UPDATE_INTERFACE_DOWN;
+	const struct route_entry *re;
+
+	if (down && rib_node_went_with_device(walk, rn))
+		return true;
+	RNODE_FOREACH_RE (rn, re)
+		if ((down && rib_route_went_with_device(walk, re)) ||
+		    (rib_route_is_kernels(re) &&
+		     !zebra_nhg_kernel_keeps_its_route(walk, re->nhe, rn->p.family, re->given_at) &&
+		     !rib_early_delete_waits(re)))
+			return true;
+	return false;
+}
+
 /* The prefixes that one loss concerns, each once */
 struct rib_look {
 	struct route_node **nodes; /* darr */
@@ -5990,6 +6020,90 @@ static void rib_look_at_users(struct nhg_hash_entry *nhe, void *arg)
 		rib_look_at_node(look, dest->rnode);
 }
 
+static struct rib_lost_check lost_check;
+
+/* What a walk over all routes finds, and the look does not */
+static void rib_look_compare(struct nhg_walk *walk, enum rib_update_event event)
+{
+	struct rib_table_info *info;
+	const rib_dest_t *dest;
+	struct route_node *rn;
+
+	frr_each (rib_routed_tables, &routed_tables, info) {
+		for (rn = route_top(info->table); rn; rn = srcdest_route_next(rn)) {
+			dest = rib_dest_from_rnode(rn);
+			if (!dest || CHECK_FLAG(dest->flags, RIB_DEST_LOOKED_AT) ||
+			    !rib_node_has_lost(walk, rn, event))
+				continue;
+			lost_check.missed++;
+			zlog_err("the look for lost routes misses %pRN in table %u", rn,
+				 info->table_id);
+		}
+	}
+}
+
+void rib_lost_check_set(bool on)
+{
+	lost_check = (struct rib_lost_check){ .on = on };
+}
+
+struct rib_lost_check rib_lost_check_get(void)
+{
+	return lost_check;
+}
+
+/* How many entries are on the lists, and what of all of that is wrong */
+struct rib_lists {
+	unsigned long entries, wrong;
+};
+
+static void rib_lists_of_nhe(struct hash_bucket *bucket, void *arg)
+{
+	struct nhg_hash_entry *nhe = bucket->data;
+	struct rib_lists *lists = arg;
+	const struct route_entry *re;
+	const rib_dest_t *dest;
+
+	lists->entries += nhg_entries_count(&nhe->entries);
+	frr_each (nhg_entries, &nhe->entries, re)
+		lists->wrong += re->nhe != nhe;
+	frr_each (nhg_prefixes, &nhe->prefixes, dest)
+		lists->wrong += dest->kernel_nhe_id != nhe->id;
+	lists->wrong += !zebra_nhg_over_is_right(nhe);
+}
+
+/* Each one on a list is right, and as many are on one as there have to be */
+unsigned long rib_lists_wrong(void)
+{
+	struct rib_lists lists = {};
+	unsigned long entries = 0;
+	const struct nhg_hash_entry *nhe;
+	const struct route_entry *re;
+	struct rib_table_info *info;
+	const rib_dest_t *dest;
+	struct route_node *rn;
+
+	hash_iterate(zrouter.nhgs_id, rib_lists_of_nhe, &lists);
+	frr_each (rib_routed_tables, &routed_tables, info) {
+		for (rn = route_top(info->table); rn; rn = srcdest_route_next(rn)) {
+			dest = rib_dest_from_rnode(rn);
+			if (!dest)
+				continue;
+			nhe = zebra_nhg_lookup_id(dest->kernel_nhe_id);
+			/* another group can have the number since */
+			lists.wrong += nhg_prefixes_anywhere(dest) !=
+				       (nhe && nhe->numbered_at < dest->kernel_seq);
+			/* the mark goes with the look */
+			lists.wrong += !!CHECK_FLAG(dest->flags, RIB_DEST_LOOKED_AT);
+			RNODE_FOREACH_RE (rn, re) {
+				entries += !!re->nhe;
+				lists.wrong += re->rn != rn;
+			}
+		}
+	}
+	return lists.wrong + (entries != lists.entries);
+}
+
 void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event)
 {
 	const ifindex_t ifindex = ifp ? ifp->ifindex : IFINDEX_INTERNAL;
@@ -6000,6 +6114,10 @@ void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event)
 	rib_early_routes_dropped(&walk);
 	/* first all of them, the lists change with what is done about a loss */
 	zebra_nhg_concerned(ifindex, event == RIB_UPDATE_INTERFACE_DOWN, rib_look_at_users, &look);
+	lost_check.looks++;
+	lost_check.nodes += darr_len(look.nodes);
+	if (lost_check.on)
+		rib_look_compare(&walk, event);
 	for (uint32_t i = 0; i < darr_len(look.nodes); i++) {
 		UNSET_FLAG(rib_dest_from_rnode(look.nodes[i])->flags, RIB_DEST_LOOKED_AT);
 		rib_update_route_node(&walk, look.nodes[i],

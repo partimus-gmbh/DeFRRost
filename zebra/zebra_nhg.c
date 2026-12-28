@@ -145,6 +145,24 @@ static void nhg_over_leave(struct nhg_hash_entry *nhe)
 	XFREE(MTYPE_NHG_OVER, nhe->over);
 }
 
+bool zebra_nhg_over_is_right(const struct nhg_hash_entry *nhe)
+{
+	const struct nexthop *nexthop;
+	bool named;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop))
+		if (nexthop->ifindex && !nhg_is_over(nhe, nexthop->ifindex))
+			return false;
+	for (uint32_t i = 0; i < nhe->over_count; i++) {
+		named = false;
+		for (ALL_NEXTHOPS(nhe->nhg, nexthop))
+			named = named || nexthop->ifindex == nhe->over[i].device->ifindex;
+		if (!named || nhe->over[i].nhe != nhe)
+			return false;
+	}
+	return true;
+}
+
 static void nhg_lost_wants_look(struct nhg_hash_entry *nhe)
 {
 	if (!nhg_lost_anywhere(nhe))

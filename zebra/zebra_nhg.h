@@ -567,6 +567,8 @@ struct nhg_walk {
  */
 extern void zebra_nhg_concerned(ifindex_t ifindex, bool lost,
 				void (*tell)(struct nhg_hash_entry *nhe, void *arg), void *arg);
+/* nhe is on the lists of just the devices that it names. */
+extern bool zebra_nhg_over_is_right(const struct nhg_hash_entry *nhe);
 
 extern void zebra_nhg_walk_start(struct nhg_walk *walk);
 extern void zebra_nhg_walk_end(struct nhg_walk *walk);

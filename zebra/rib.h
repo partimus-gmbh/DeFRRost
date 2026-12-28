@@ -513,6 +513,16 @@ extern void rib_update(enum rib_update_event event, int type);
  * concerned are looked at now, and no others. NULL: it dropped a group, and no device went.
  */
 extern void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event);
+
+/* For the tests: how much was looked at. on: a walk over all routes says what each look misses. */
+struct rib_lost_check {
+	bool on;
+	uint64_t looks, nodes, missed;
+};
+extern void rib_lost_check_set(bool on);
+extern struct rib_lost_check rib_lost_check_get(void);
+/* The entries and prefixes that are on a wrong list or on none */
+extern unsigned long rib_lists_wrong(void);
 extern void rib_update_table(struct route_table *table,
 			     enum rib_update_event event, int rtype);
 extern void rib_sweep_route(struct event *t);
