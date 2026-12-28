@@ -221,6 +221,8 @@ struct zfdb_dev_result {
 	enum zfdb_dev_outcome outcome : 8;
 	/* a row without a mark of zebra was taken away for the wish */
 	bool replaced;
+	/* a neighbor's row was left, and the kernel asks its host */
+	bool asked;
 	/* refused: the errno of the write. Not known: the last answer's or 0 */
 	int err;
 };

@@ -242,11 +242,11 @@ extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
 
 struct zneigh_obj;
 
-/* seen and there, for a wish that is sent now. obj is NULL if the address has none */
+/* seen, there and again, for a wish that is sent now. obj is NULL if the address has none */
 extern void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
 			     const struct zneigh_obj *obj);
 
-/* seen and there are no part of what is wished */
+/* seen, there and again are no part of what is wished */
 extern bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b);
 
 /* Whether an operation with this wish leaves the row, or its absence, as it is */
@@ -364,6 +364,15 @@ struct zneigh_obj {
 	bool told;
 	/* the MAC with which zebra refused or gave up a host here last, zero for none */
 	struct ethaddr noted;
+	/*
+	 * The kernel asks a host whose MAC is at a port here, for zebra. While it does, a
+	 * request of the host changes nothing in the row and is told to nobody. One that gets
+	 * its address behind the last question of the three stays unknown, so what ends
+	 * without an answer is asked once more
+	 */
+	bool asked;
+	/* it has ended so, and the one question more is to be sent */
+	bool again;
 };
 
 struct zneigh_event {
@@ -416,6 +425,8 @@ extern bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, b
 			       const struct ethaddr *mac, uint32_t seq);
 /* The message has been read: what zneigh_news() knows of the row from now on */
 extern void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row);
+/* The object was kept for the end of a question alone, and that has come */
+extern bool zneigh_is_over(const struct zneigh_obj *obj);
 
 /* A host with this MAC was refused, or let go for a gateway. The object has been kicked for it */
 extern void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac);

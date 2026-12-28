@@ -183,6 +183,13 @@ static bool wish_is_row(const struct zneigh_wish *wish)
 	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
 }
 
+/* The question of a wish that is asked once more if nobody has answered it */
+static bool wish_asks_again(const struct zneigh_wish *wish)
+{
+	return wish->want == ZNEIGH_WANT_KERNEL && wish->ask && !wish->ask_once &&
+	       !is_zero_mac(&wish->mac);
+}
+
 void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
 		      const struct zneigh_obj *obj)
 {
@@ -191,6 +198,7 @@ void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts
 
 	wish->seen = (struct ethaddr){};
 	wish->there = false;
+	wish->again = obj && obj->again && wish_asks_again(wish);
 	/* tried again: nothing was told meanwhile, and what the kernel has now is the row */
 	if (obj && zfdb_dev_failed(obj->last.outcome) && zneigh_wish_same(&obj->sent, wish))
 		return;
@@ -506,6 +514,10 @@ bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool tol
 void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row)
 {
 	obj->shown_whose = row->whose;
+	/* the end of zebra's question, or a word that makes it one of the past */
+	obj->again = obj->asked && row->whose == ZNEIGH_NOBODYS;
+	if (row->whose == ZNEIGH_NOBODYS || !CHECK_FLAG(row->state, NUD_PROBE))
+		obj->asked = false;
 	/* a row that nobody has any more says nothing about who had it */
 	if (row->whose == ZNEIGH_NOBODYS)
 		return;
@@ -573,6 +585,7 @@ static enum zfdb_dev_msg op_unmark(struct zneigh_operation *op)
 	bool answered = op->wish.ask_once && op->found.state == NUD_REACHABLE;
 	bool asks = to_host || (op->wish.ask && !answered);
 
+	op->result.asked = asks || op->found.state == NUD_PROBE;
 	op->write = (struct zneigh_write){
 		.router = op->found.router && mac_same(mac, &op->found.mac),
 		.state = asks ? NUD_PROBE : op_state(op, mac),
@@ -692,6 +705,7 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 			return op_unmark(op);
 		if (op->wish.again && op->found.there && op->found.state == NUD_FAILED)
 			return op_ask_again(op);
+		op->result.asked = op->found.whose == ZNEIGH_HOSTS && op->found.state == NUD_PROBE;
 		return op_end(op, ZFDB_DEV_LEFT, 0);
 
 	case ZNEIGH_PHASE_DELETE_UNWANTED:
@@ -764,6 +778,7 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 	bool queued = ev->kind == ZFDB_EV_QUEUED && obj->state == ZFDB_OUT && !obj->request;
 	struct zfdb_event base = ev->base;
 	struct zfdb_do todo;
+	bool asked = false;
 
 	switch (ev->kind) {
 	case ZFDB_EV_KICK:
@@ -778,8 +793,11 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		base.stands = ev->result.outcome == ZFDB_DEV_STANDS;
 		base.failed = zfdb_dev_failed(ev->result.outcome) ||
 			      ev->result.outcome == ZFDB_DEV_OUTCOME_NONE;
+		/* the object stays until the kernel tells what came of the question */
+		asked = ev->result.outcome == ZFDB_DEV_LEFT && (ev->result.asked || obj->asked) &&
+			wish_asks_again(&obj->sent) && !obj->sent.again;
 		base.ends = ev->result.outcome == ZFDB_DEV_NO_ROW ||
-			    ev->result.outcome == ZFDB_DEV_LEFT;
+			    (ev->result.outcome == ZFDB_DEV_LEFT && !asked);
 		break;
 	case ZFDB_EV_PASS:
 		/* the operations for one address wait for each other */
@@ -808,6 +826,10 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
 	if (todo.answered)
 		obj->last = ev->result;
+	if (todo.answered && !base.failed) {
+		obj->asked = asked;
+		obj->again = false;
+	}
 	/* what the kernel told in front of the write was read by now */
 	if (todo.answered && base.stands && !obj->told) {
 		obj->shown = obj->sent.mac;
@@ -987,12 +1009,20 @@ void zneigh_table_give_up(struct zfdb_table *table, const struct zfdb_key *key,
 	table->calls->wake(table->arg);
 }
 
+bool zneigh_is_over(const struct zneigh_obj *obj)
+{
+	return obj->state == ZFDB_SETTLED && !obj->stands && !obj->asleep && !obj->asked;
+}
+
 void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
 			const struct zneigh_row *row, const struct zneigh_facts *facts)
 {
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
 	const struct zneigh_obj *obj = entry ? obj_of(entry) : NULL;
+	/* nobody needs the object any more, as when its device ends */
+	struct zfdb_event over = { .kind = ZFDB_EV_DEVICE_ENDED };
 	struct zneigh_wish wish;
+	struct zfdb_do todo;
 
 	if (table->stopped || !neigh_is_key(key))
 		return;
@@ -1006,8 +1036,12 @@ void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
 	} else {
 		wish = wish_now(table, key, obj, NULL);
 	}
-	if (zneigh_as_wished(row, &wish) && (entry || !row_zebras(row)))
+	if (zneigh_as_wished(row, &wish) && !(obj && obj->again && wish_asks_again(&wish)) &&
+	    (entry || !row_zebras(row))) {
+		if (obj && zneigh_is_over(obj))
+			zfdb_table_step(table, entry, &over, &todo);
 		return;
+	}
 	zfdb_table_kick_found(table, key, entry);
 	if (entry)
 		return;
