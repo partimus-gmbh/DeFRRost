@@ -3251,6 +3251,94 @@ static bool sending_every_order(void)
 	return true;
 }
 
+/* What goes out for the view, up to a part or the end: the parts and the writes, as a text. */
+static bool turn_sends(struct zevpn_dp_sending *sending, const struct seen_by *v, int64_t now,
+		       char *buf, size_t len)
+{
+	struct zevpn_dp_send_next next;
+	size_t at = strlen(buf);
+
+	zevpn_dp_sending_ask(sending, &v->view, now);
+	for (;;) {
+		zevpn_dp_sending_next(sending, &v->facts, 2, &next);
+		switch (next.what) {
+		case ZEVPN_DP_SEND_NONE:
+			return false;
+		case ZEVPN_DP_SEND_PART:
+			at += snprintfrr(buf + at, len - at, "part");
+			accepts_text(buf + at, len - at, next.part);
+			return true;
+		case ZEVPN_DP_SEND_WRITE:
+			if (next.write.own.key.pref == 21 && !next.write.own.key.chain)
+				snprintfrr(buf + at, len - at, ", jump-miss");
+			at = strlen(buf);
+			break;
+		case ZEVPN_DP_SEND_DONE:
+			break;
+		}
+	}
+}
+
+/*
+ * Five accepts go in three parts, and the jump for flooded frames is behind them. At each
+ * turn the last accept and that jump are wanted or not, in every order: each goes out when
+ * it is wanted at its own turn, whatever was wanted before.
+ */
+static bool sending_asks_in_turn(void)
+{
+	bool ok = true;
+
+	for (unsigned int order = 0; order < 1U << 8; order++) {
+		char text[256] = "", want[256];
+		struct zevpn_dp_sending sending = {};
+		struct zevpn_dp_plan plan;
+		struct scene s = scene_right();
+		bool accept, jump, more = true;
+		struct seen_by v;
+
+		s.miss = ZEBRA_TC_MISS_ROW_WANTED;
+		s.es.role.role = ZEVPN_ROLE_DF;
+		s.es.vlans.port_seen = true;
+		/* the drop for broadcast is not there yet: the accepts go in front of it */
+		darr_setlen(look_of(&s, PORT)->own, 3);
+		for (vlanid_t vid = 10; vid <= 60; vid += 10)
+			zebra_tc_vlans_set(&s.es.vlans.evis, vid);
+		s.es.vlans.answers = s.es.vlans.evis;
+		zebra_tc_vlans_unset(&s.es.vlans.answers, 60);
+		scene_enter(&s);
+		view_make(&v, &s);
+		zevpn_dp_decide(&plan, &v.view, s.now);
+		zevpn_dp_sending_begin(&sending, &plan, &v.facts);
+		darr_free(v.evidence.devs);
+		for (unsigned int turn = 0; more && turn < 5; turn++) {
+			accept = !(order & 1U << turn % 4);
+			jump = !(order & 16U << turn % 4);
+			s.miss = jump ? ZEBRA_TC_MISS_ROW_WANTED : ZEBRA_TC_MISS_ROW_GOES;
+			zebra_tc_vlans_unset(&s.es.vlans.answers, 50);
+			if (accept)
+				zebra_tc_vlans_set(&s.es.vlans.answers, 50);
+			view_make(&v, &s);
+			more = turn_sends(&sending, &v, s.now, text, sizeof(text));
+			darr_free(v.evidence.devs);
+			if (more)
+				zevpn_dp_sending_answered(&sending, 0);
+		}
+		/* the third part is the turn of the fifth accept, and the jump comes behind */
+		accept = !(order & 4);
+		jump = !(order & (accept ? 16U << 3 : 16U << 2));
+		snprintfrr(want, sizeof(want), "part chain +10,20part chain +30,40%s%s",
+			   accept ? "part chain +50" : "", jump ? ", jump-miss" : "");
+		if (!strmatch(text, want)) {
+			if (ok)
+				printf("  order %u, want: %s\n  sent: %s\n", order, want, text);
+			ok = false;
+		}
+		zevpn_dp_sending_fini(&sending);
+		scene_fini(&s);
+	}
+	return ok;
+}
+
 /* ---- the loop ---- */
 
 /* A wrong step around the function: what it is told, or what it leaves. */
@@ -5891,6 +5979,7 @@ int main(void)
 	check("plan: a drop of an index nobody marks with", plan_unmarked_index());
 	check("index: none for the peers of a closed port", closed_no_index());
 	check("sending: parts, their answers and changes in between", sending_every_order());
+	check("sending: each write is asked at its own turn", sending_asks_in_turn());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
 	check("loop: a closed port that somebody opens again and again", loop_rival_closed());

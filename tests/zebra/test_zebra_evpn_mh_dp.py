@@ -69,6 +69,7 @@ for case in [
     "plan: a drop of an index nobody marks with",
     "index: none for the peers of a closed port",
     "sending: parts, their answers and changes in between",
+    "sending: each write is asked at its own turn",
     "loop: every order of eight events",
     "loop: a put that never holds",
     "loop: a closed port that somebody opens again and again",
