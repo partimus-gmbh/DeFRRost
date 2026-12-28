@@ -72,6 +72,12 @@ for case in [
     "one that comes a while behind a walk waits no longer than the first",
     "and has its routes",
     "a domain that leaves in a walk and is back has all its routes",
+    "each has its routes behind a domain that was away",
+    "each has those of the instance that the domain takes in its place",
+    "and those of the one before when it takes that again",
+    "each has its routes when the instance ends with the commit",
+    "and when it is deleted in front of the commit",
+    "a tenant whose own instance ended has its routes again",
     "a walk is on its way and two wait for the next",
 ]:
     TestBgpEvpnBdImport.okfail(case)

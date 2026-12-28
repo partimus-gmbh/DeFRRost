@@ -52,6 +52,9 @@
 #define TENANTS	  5
 #define L3VNI(i)  (4001 + (i))
 #define VRF_ID(i) (10 + (i))
+/* the tenant without an L3VNI */
+#define READER	 TENANTS
+#define SPINE_ID 9
 
 enum kind { AD, MAC, MACIP, IMET, PREFIX, KINDS };
 
@@ -133,7 +136,7 @@ static void drain_instance(struct bgp *bgp)
 static void drain(void)
 {
 	drain_instance(base);
-	for (int i = 0; i < TENANTS; i++)
+	for (int i = 0; i <= READER; i++)
 		if (tenant(i))
 			drain_instance(tenant(i));
 }
@@ -145,6 +148,8 @@ static void drain(void)
 static int tenant_targets;
 /* the tenant without a configuration, below 0: each has one */
 static int tenant_left_out = -1;
+/* One more tenant, which has no L3VNI and the route target of the first one. */
+static bool reader_there;
 
 static void configure_tenant(struct fbuf *fb, int i)
 {
@@ -163,8 +168,32 @@ static void configure_tenant(struct fbuf *fb, int i)
 	bprintfrr(fb, "}}]}}");
 }
 
+static void configure_reader(struct fbuf *fb)
+{
+	bprintfrr(fb,
+		  ",{\"name\":\"T%d\",\"linux-vrf\":\"T%d\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		  "\"autonomous-system\":65001},\"frr-services:l3vpn\":{\"domain\":[{"
+		  "\"name\":\"dc\",\"evpn\":{\"route-target\":{\"import\":{\"as2\":["
+		  "{\"global-admin\":65001,\"local-admin\":%d}]}}}}]}}",
+		  READER, READER, L3VNI(0));
+}
+
 /* The transport of dc is disabled: no domain runs. */
 static bool transport_off;
+/* What dc runs over, and whether the underlay spine is there beside vrf default. */
+static const char *underlay = VRF_DEFAULT_NAME;
+static bool spine_there;
+
+/* The neighbor has EVPN where the domain runs, the model takes it nowhere else. */
+static void configure_underlay(struct fbuf *fb, const char *name)
+{
+	bprintfrr(fb,
+		  "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\","
+		  "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001%s}]}}",
+		  strcmp(name, underlay) ? ""
+					 : ",\"address-family\":{\"l2vpn-evpn\":{"
+					   "\"admin-state\":\"enable\"}}");
+}
 
 /*
  * The configuration: count bridge domains, each with its own route target and
@@ -176,18 +205,22 @@ static void configure(int count, int more)
 	char target[192] = "";
 	struct fbuf fb = { .buf = tree, .pos = tree, .len = sizeof(tree) };
 
-	bprintfrr(&fb,
-		  "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
-		  "\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
-		  "\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
-		  "\"admin-state\":\"enable\"}}}]}}");
+	bprintfrr(&fb, "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",");
+	configure_underlay(&fb, VRF_DEFAULT_NAME);
+	if (spine_there) {
+		bprintfrr(&fb,
+			  ",{\"name\":\"spine\",\"linux-vrf\":\"spine\",\"type\":\"underlay\",");
+		configure_underlay(&fb, "spine");
+	}
 	for (int i = 0; i < TENANTS; i++)
 		if (i != tenant_left_out)
 			configure_tenant(&fb, i);
+	if (reader_there)
+		configure_reader(&fb);
 	bprintfrr(&fb,
 		  "],\"frr-services:services\":{\"domain\":[{"
-		  "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{%s}}}]",
-		  transport_off ? "\"admin-state\":\"disable\"" : "");
+		  "\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{\"vxlan\":{%s}}}]",
+		  underlay, transport_off ? "\"admin-state\":\"disable\"" : "");
 	for (int i = 0; i < count; i++) {
 		if (more > 0)
 			snprintfrr(target, sizeof(target),
@@ -211,7 +244,8 @@ static void configure(int count, int more)
 		printf("refused: %s\n", model_refusal());
 		given("the commit", false);
 	}
-	base = bgp_get_default();
+	base = strcmp(underlay, VRF_DEFAULT_NAME) ? bgp_lookup_by_name(underlay)
+						  : bgp_get_default();
 	given("the instance", base && model_evpn_instance() == (transport_off ? NULL : base));
 	drain();
 }
@@ -1153,23 +1187,189 @@ static void domain_leaves(void)
 	check("a domain that leaves in a walk and is back has all its routes", !bad);
 }
 
-static void start(void)
+/* The neighbor of base sends from now on. */
+static void neighbor_is_there(void)
 {
 	union sockunion su;
 
-	for (int i = 0; i < TENANTS; i++) {
-		char name[16];
-
-		snprintfrr(name, sizeof(name), "T%d", i);
-		vrf_enable(vrf_get(VRF_ID(i), name));
-	}
-	configure(DOMAINS, 0);
 	str2sockunion("192.0.2.2", &su);
 	from = peer_lookup(base, &su);
 	given("the neighbor", !!from);
 	/* what its session would have brought */
 	from->connection->status = Established;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
+}
+
+/* The copies of routes that another neighbor sent than that of the transport. */
+static unsigned int copies_of_others(void)
+{
+	const struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int count = 0;
+
+	for (int i = 0; i <= READER; i++) {
+		if (!tenant(i))
+			continue;
+		dest = bgp_table_top(tenant(i)->rib[AFI_IP][SAFI_UNICAST]);
+		for (; dest; dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				count += !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+					 pi->peer != from;
+	}
+	return count;
+}
+
+/* The reader has the routes of the first tenant, whose route target it names. */
+static struct content reader_as_received;
+
+static bool reader_whole(void)
+{
+	struct content content;
+
+	tenant_read(READER, &content);
+	if (content.count == TENANT_WHOLE && !strcmp(content.text, reader_as_received.text))
+		return true;
+	printf("T%d has\n%sand not\n%s", READER, content.text, reader_as_received.text);
+	return false;
+}
+
+/* What the domain runs over is another instance, whose neighbor sends the same routes. */
+static void instance_taken(const char *name)
+{
+	underlay = name;
+	configure(DOMAINS, 0);
+	neighbor_is_there();
+	neighbor_sends_all();
+	for (int i = 0; i < TENANTS; i++)
+		tenant_receives(i);
+}
+
+static void default_taken(void)
+{
+	instance_taken(VRF_DEFAULT_NAME);
+}
+
+static void spine_taken(void)
+{
+	spine_there = true;
+	instance_taken("spine");
+}
+
+/* One commit: the domain takes vrf default, and the instance it ran over ends. */
+static void spine_ends_in_the_commit(void)
+{
+	spine_there = false;
+	default_taken();
+	given("the instance has ended", !bgp_lookup_by_name("spine"));
+}
+
+/* The instance is deleted, and the next commit gives the domain another one. */
+static void spine_is_deleted(void)
+{
+	bgp_delete(base);
+	given("the domain runs over nothing", !model_evpn_instance());
+	for (int i = 0; i <= READER; i++)
+		given("no tenant waits",
+		      !tenant(i) || tenant(i)->evpn_info->tenant_import.state == EVPN_IMPORT_DONE);
+	spine_ends_in_the_commit();
+}
+
+static void tenant_instance_ends(void)
+{
+	tenant_left_out = TENANT;
+	configure(DOMAINS, 0);
+	given("the instance has ended", !tenant(TENANT));
+	tenant_left_out = -1;
+	configure(DOMAINS, 0);
+	tenant_set(TENANT, true);
+}
+
+/*
+ * before() says where the domain runs, act() moves it at each place of a walk, where
+ * tenants wait or are walked. zebra tells what it has anew where the domain runs then,
+ * and it has nothing to tell of the reader.
+ */
+static void domain_moves(const char *name, void (*before)(void), void (*act)(void))
+{
+	unsigned int bad = 0, places = 0;
+	bool done = false;
+
+	for (unsigned int place = 0; !done; place += 7, places++) {
+		before();
+		reader_there = true;
+		configure(DOMAINS, 0);
+		domains_set(true);
+		tenants_set(true);
+		for (unsigned int steps = 0; steps < place && step(); steps++)
+			;
+		/* some have passed the first walk and wait again */
+		if (place % 2)
+			tenant_comes_again();
+		done = !bgp_evpn_import_open(base);
+		act();
+		domains_set(true);
+		tenants_set(true);
+		while (step())
+			;
+		if (!all_whole() || !reader_whole() || copies_of_others() ||
+		    bgp_evpn_import_open(base)) {
+			printf("%s: not behind step %u\n", name, place);
+			bad++;
+		}
+		domains_set(false);
+		tenants_set(false);
+		reader_there = false;
+		configure(DOMAINS, 0);
+	}
+	given("a walk of many places", places > 10);
+	check(name, !bad);
+}
+
+static void domain_goes_back(void)
+{
+	transport_off = true;
+	configure(DOMAINS, 0);
+	transport_off = false;
+	configure(DOMAINS, 0);
+}
+
+static void domain_moves_cases(void)
+{
+	reader_there = true;
+	configure(DOMAINS, 0);
+	bgp_evpn_import_finish(base);
+	for (int i = 0; i < TENANTS; i++)
+		tenant_routes_go(i);
+	for (int i = 0; i < TENANTS; i++)
+		tenant_receives(i);
+	tenant_read(READER, &reader_as_received);
+	given("the reader has routes", reader_as_received.count == TENANT_WHOLE);
+
+	domain_moves("each has its routes behind a domain that was away", nothing,
+		     domain_goes_back);
+	domain_moves("each has those of the instance that the domain takes in its place",
+		     default_taken, spine_taken);
+	domain_moves("and those of the one before when it takes that again", spine_taken,
+		     default_taken);
+	domain_moves("each has its routes when the instance ends with the commit", spine_taken,
+		     spine_ends_in_the_commit);
+	domain_moves("and when it is deleted in front of the commit", spine_taken,
+		     spine_is_deleted);
+	domain_moves("a tenant whose own instance ended has its routes again", nothing,
+		     tenant_instance_ends);
+}
+
+static void start(void)
+{
+	vrf_enable(vrf_get(SPINE_ID, "spine"));
+	for (int i = 0; i <= READER; i++) {
+		char name[16];
+
+		snprintfrr(name, sizeof(name), "T%d", i);
+		vrf_enable(vrf_get(VRF_ID(i), name));
+	}
+	configure(DOMAINS, 0);
+	neighbor_is_there();
 }
 
 int main(int argc, char **argv)
@@ -1192,6 +1392,7 @@ int main(int argc, char **argv)
 	tenants_between_steps();
 	walks_rest();
 	domain_leaves();
+	domain_moves_cases();
 
 	/* the instance ends in the middle of a walk, two wait for the next */
 	domains_set(true);
@@ -1205,7 +1406,8 @@ int main(int argc, char **argv)
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
 	model_committed(NULL);
-	for (int i = 0; i < TENANTS; i++) {
+	vrf_delete(vrf_lookup_by_id(SPINE_ID));
+	for (int i = 0; i <= READER; i++) {
 		struct vrf *vrf = vrf_lookup_by_id(VRF_ID(i));
 		struct bgp *held = vrf->info;
 
