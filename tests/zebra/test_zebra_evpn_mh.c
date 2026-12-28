@@ -1335,10 +1335,24 @@ unsigned int __wrap_zfdb_br_owed(const struct interface *ifp, vlanid_t vlan)
 __typeof__(zebra_evpn_es_evi_left) __wrap_zebra_evpn_es_evi_left;
 
 /* bgpd is told that an EVI has left a segment */
-void __wrap_zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_evpn *zevpn)
+void __wrap_zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_evpn *zevpn,
+				   bool closed)
 {
-	snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%u left",
-		   told[0] ? " | " : "", zevpn->vni);
+	snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%u left%s",
+		   told[0] ? " | " : "", zevpn->vni, closed ? ", closed" : "");
+}
+
+__typeof__(zevpn_dp_picture_closed) __wrap_zevpn_dp_picture_closed;
+
+/* whether the kernel lets no frame of any VLAN pass */
+static bool seen_closed;
+
+bool __wrap_zevpn_dp_picture_closed(struct zebra_tc_vlans *closed,
+				    const struct zevpn_dp_picture *picture,
+				    const struct zevpn_dp_es *es)
+{
+	memset(closed, seen_closed ? 0xff : 0, sizeof(*closed));
+	return true;
 }
 
 /* The one domain of a bridge that does not filter gets another VNI, rows of its hosts are owed */
@@ -1370,6 +1384,97 @@ static void replaced_domain_rows(void)
 	zebra_evpn_acc_bd_follow(evpn_20, NULL, 0);
 	zebra_evpn_acc_bd_follow(evpn_10, bridge, 10);
 	zebra_evpn_del(evpn_20);
+	instance_look(VNI_10, false);
+	settle();
+	told[0] = '\0';
+}
+
+/* A look at the segment is complete. anew: it began behind all that has changed */
+static void look_ends(bool closed, bool anew)
+{
+	struct zebra_evpn_es *es = port->es_info.es;
+
+	seen_closed = closed;
+	if (anew)
+		es->dp_changes.began = es->dp_changes.now;
+	zevpn_hosts_looked(es, NULL, NULL);
+}
+
+/* The one domain of the bridge leaves the port, and one row of its hosts is owed or none */
+static void domain_leaves(unsigned int rows)
+{
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+
+	configure(true, false);
+	if (!zebra_evpn_es_evi_find(port->es_info.es, evpn_10))
+		zebra_evpn_acc_bd_follow(evpn_10, port->brslave_info.br_if, 10);
+	instance_look(VNI_10, false);
+	settle();
+	rows_owed = rows;
+	zebra_evpn_acc_bd_follow(evpn_10, NULL, 0);
+	settle();
+	told[0] = '\0';
+}
+
+/* Each way in which bgpd hears that an EVI has left, and whether it was seen closed then */
+static void left_rows(void)
+{
+	struct interface *bridge = port->brslave_info.br_if;
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+
+	bridge_filters(false);
+	domain_leaves(0);
+	look_ends(true, false);
+	check("left: a look from before its end shows nothing", "");
+	look_ends(false, true);
+	check("left: a look that shows it open", "");
+	look_ends(true, true);
+	check("left: a look shows it closed", "1010 left, closed");
+
+	domain_leaves(1);
+	look_ends(true, true);
+	check("left: seen closed, and a row is owed", "");
+	rows_owed = 0;
+	zevpn_hosts_rows_gone(port->ns_tree_link->ifindex, 0);
+	check("left: the last row went behind that look", "1010 left, closed");
+
+	domain_leaves(1);
+	rows_owed = 0;
+	zevpn_hosts_rows_gone(port->ns_tree_link->ifindex, 0);
+	check("left: the last row went and no look has ended", "");
+	zevpn_hosts_left_end(NULL, evpn_10);
+	check("left: its instance ends before a look", "1010 left");
+
+	domain_leaves(1);
+	look_ends(true, true);
+	zevpn_hosts_left_end(NULL, evpn_10);
+	check("left: its instance ends, seen closed and a row is owed", "1010 left");
+
+	domain_leaves(1);
+	look_ends(true, true);
+	zevpn_hosts_left_end(port->es_info.es, NULL);
+	check("left: the segment ends, seen closed and a row is owed", "1010 left");
+
+	domain_leaves(0);
+	port->brslave_info.br_if = NULL;
+	look_ends(true, true);
+	port->brslave_info.br_if = bridge;
+	check("left: the port is in no bridge any more", "1010 left");
+
+	domain_leaves(0);
+	configure(false, false);
+	told[0] = '\0';
+	look_ends(true, true);
+	check("left: the segment is all-active by then", "1010 left");
+
+	domain_leaves(0);
+	zebra_evpn_acc_bd_follow(evpn_10, bridge, 10);
+	settle();
+	told[0] = '\0';
+	look_ends(true, true);
+	check("left: it is back before a look", "");
+
+	configure(false, false);
 	instance_look(VNI_10, false);
 	settle();
 	told[0] = '\0';
@@ -1995,6 +2100,7 @@ int main(int argc, char **argv)
 	lease_rows();
 	one_domain_rows();
 	replaced_domain_rows();
+	left_rows();
 	counted_words_rows();
 	member_rows();
 	word_of_before_rows();

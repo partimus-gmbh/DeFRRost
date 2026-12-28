@@ -48,7 +48,12 @@ struct zevpn_hosts_do zevpn_hosts_step(enum zevpn_hosts_state state,
 
 bool zevpn_left_is_over(const struct zevpn_left_now *now)
 {
-	return now->elsewhere || (now->shut_seen && !now->rows);
+	return now->elsewhere || zevpn_left_is_closed(now);
+}
+
+bool zevpn_left_is_closed(const struct zevpn_left_now *now)
+{
+	return !now->elsewhere && now->shut_seen && !now->rows;
 }
 
 struct zevpn_hosts_gate zevpn_hosts_gate(enum zevpn_hosts_state state,

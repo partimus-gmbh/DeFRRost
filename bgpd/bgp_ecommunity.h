@@ -411,7 +411,7 @@ static inline void encode_color(uint32_t color_id, uint32_t flags, struct ecommu
  * as the other two and warns, bgp_update_rx_warn()). Otherwise it keeps
  * them all and reads the route by their number, the DF Election community
  * (RFC 8584 2.2: several mean the default algorithm), the Layer 2 Attributes,
- * and the question and the answer of a handover (lib/evpn_handover.h). The one
+ * and the words of a handover (lib/evpn_handover.h). The one
  * classification for the receive side (bgp_attr_ext_communities()) and for
  * an attribute built of several paths (ecommunity_once_from_selected()).
  */
@@ -423,6 +423,7 @@ enum ecommunity_evpn_once {
 	ECOMMUNITY_EVPN_ONCE_LAYER2_ATTR,
 	ECOMMUNITY_EVPN_ONCE_QUESTION,
 	ECOMMUNITY_EVPN_ONCE_ANSWER,
+	ECOMMUNITY_EVPN_ONCE_GOODBYE,
 	ECOMMUNITY_EVPN_ONCE_MAX, /* none of them */
 };
 

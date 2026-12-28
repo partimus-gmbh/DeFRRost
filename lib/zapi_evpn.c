@@ -249,6 +249,18 @@ bool zapi_evpn_es_evi_decode(struct stream *s, struct zapi_evpn_es_evi *evi)
 	return evi->number && evi->vid < VLANID_MAX && older <= EVPN_DF_OLDER_KEPT;
 }
 
+void zapi_evpn_es_evi_closed_encode(struct stream *s, bool closed)
+{
+	stream_putc(s, closed);
+}
+
+bool zapi_evpn_es_evi_closed_decode(struct stream *s)
+{
+	uint8_t closed;
+
+	return stream_getc2(s, &closed) && closed == 1;
+}
+
 void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *role)
 {
 	zapi_evpn_name_encode(s, &role->name);

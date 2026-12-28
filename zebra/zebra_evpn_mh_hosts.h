@@ -95,6 +95,11 @@ struct zevpn_left_now {
 };
 
 extern bool zevpn_left_is_over(const struct zevpn_left_now *now);
+/*
+ * It is over because no frame of the VLAN passes the port any more and nothing there can let
+ * one pass. An end for any other reason says nothing of that.
+ */
+extern bool zevpn_left_is_closed(const struct zevpn_left_now *now);
 
 /* Where zebra has the MAC that the bridge has learned at the port */
 enum zevpn_hosts_place {

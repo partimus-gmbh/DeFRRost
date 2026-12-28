@@ -1262,7 +1262,10 @@ per EVI route:
   ``0x01``, transitive, of the types that are kept for experiments (RFC 7153). Its last
   six octets are the number of the EVI in the election, three octets, and a count. With
   the count 0 it asks nothing. It only marks the node as one that knows these communities.
-  The sub-type ``0x02`` is the *answer* to the question of another node.
+  The sub-type ``0x02`` is the *answer* to the question of another node;
+- when it gives the VNI up, the *goodbye*, sub-type ``0x03`` with zeros in the last six octets.
+  The question beside it is then the last one of this node. One second later the route is
+  withdrawn.
 
 What they lead to is in :ref:`evpn-single-active-segments`. The routes of an all-active segment
 have none of this, and neither have those of the Ethernet A-D per ES. Other products pass
@@ -1279,16 +1282,20 @@ from and its RD. A node is there also while its next hop cannot be resolved. In 
   to zebra, ``reportAwaited`` while zebra has not seen it closed behind that, and
   ``routeAwaitsReport`` while the first route is held for it;
 - ``waitsFor`` and ``waitsForReason``: the node that one that asks waits for;
-- ``says``: ``primary``, ``backup``, ``mark``, ``question`` and ``answer`` of this node;
+- ``says``: ``primary``, ``backup``, ``mark``, ``question``, ``answer`` and ``goodbye`` of this
+  node;
 - ``members``: for each other node ``nextHop``, ``primary`` if one of its paths says so,
-  ``mark``, the last ``question``, an ``answer`` to this node, ``changedMsecsAgo``, and its
+  ``mark``, the last ``question``, an ``answer`` to this node, ``gaveUp`` if its goodbye
+  counts, ``changedMsecsAgo``, and its
   ``paths``: ``peer``, ``addpathId``, ``rd``, ``layer2Attributes``, ``primary``,
-  ``backup``, ``mark``, ``question`` and ``answer`` as they count, ``ignored``,
+  ``backup``, ``mark``, ``question``, ``answer`` and ``goodbye`` as they count, ``ignored``,
   ``nextHopResolved`` and ``stale``.
 
-A question or an answer does not count when the route has two of the same kind, when its
-Layer 2 Attributes are missing or contradict each other, and an answer also without a
-question beside it, without a count, or from a node that says it is the primary.
+A question, an answer or a goodbye does not count when the route has two of the same kind, when
+its Layer 2 Attributes are missing or contradict each other, an answer and a goodbye also
+without a question beside it or from a node that says it is the primary, and an answer
+without a count. ``show bgp l2vpn evpn es <ESI>`` has under ``goodbyes`` how many VNIs this
+node says goodbye for.
 ``show bgp l2vpn evpn es <ESI>`` counts the routes with one that does not count
 (``handover``, ``ignored``), and the VNIs in each state (``closing``, ``closed``, ``asking``,
 ``open``), with those that ask for more than 10 seconds (``waitsLong``). What this node was
@@ -3823,10 +3830,23 @@ Give the nodes of a segment the same route reflectors, or a session with each ot
 beside them. Two nodes that lose sight of each other while each still hears another
 neighbor both open.
 
-A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
-``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
-takes over waits that long, since the other one can still be open. It is the same when the
-node with the better preference comes back.
+**A node that gives a VLAN up says goodbye.** When its port goes down, with ``admin-state
+disable``, or when the VLAN leaves the port, the node closes the VLAN, looks at the filters of
+its kernel, and says in the route of each VLAN that it is closed and asks before it opens again.
+The next node does not wait for it then. A second later the route is withdrawn.
+
+Without a goodbye the VLAN is on no node for 3 seconds, since the one before can still be open:
+
+- when FRR is stopped, or the node dies;
+- when a VLAN of a port that is down could not be closed within 3 seconds, or a new zebra does
+  not know a VLAN that the one before had;
+- when BGP put the goodbye and the withdrawal into one, as to a neighbor that reads slowly;
+- when a route of that node by another way says something else that can be younger;
+- when the node that takes over, or the one that goes, does not know the goodbye;
+- when the two have different numbers for the EVI.
+
+A segment that is deleted, or that gets another ESI, says none: its port is open to everybody
+then.
 
 **When the election moves a VLAN between two nodes that are both there, the new one asks and
 the one before answers.** The new forwarder asks with its Ethernet A-D per EVI route. The one
@@ -3842,13 +3862,17 @@ Measured on idle nodes with two route reflectors, and a frame every 5 ms in each
 - The same with reflectors that pass each route on 200 ms late: dark for 0.3 to 0.6 s.
 - A third node that comes back with ``modulo``: dark for up to 0.44 s, the VLANs that move.
 - All 3,970 VLANs of a segment at once: dark for 0.6 s in the middle, and 0.7 s at most.
+- The port of the node that has the VLAN goes down: dark for 0.23 to 0.33 s with two nodes, and
+  0.43 to 0.54 s with three. With 3,970 VLANs that move at once, by a look at every 100th of
+  them: 1.1 to 1.3 s in the middle, and 1.5 s at most. Without the goodbye it is 3.2 to 3.6 s.
+- The same with reflectors that pass each route on 200 ms late: dark for 1.1 to 1.4 s.
 
 These are no bounds: a node that is busy answers later, and the VLAN is dark until then.
 
 There is no setting for it, and time decides only where a node says nothing:
 
-- A node whose routes are gone is waited for, for 3 seconds. So a VLAN is dark for that long
-  behind a port that goes down, an FRR that is stopped or a node that dies.
+- A node whose routes are gone without a goodbye is waited for, for 3 seconds. So a VLAN is dark
+  for that long behind an FRR that is stopped or a node that dies.
 - A node that does not know the question (an older FRR, SR OS) gets the VLAN at once when it
   is elected, and is waited for, for 3 seconds, when this node is.
 - It is the same with a node that has **another number for the EVI**, where the preference
@@ -3886,8 +3910,8 @@ In a planned maintenance:
 1. Give the node that forwards a worse ``preference`` than the other one's, or the other one
    a better one. Its VLANs move.
 2. Look that they have moved: ``show bgp l2vpn evpn es-evi detail`` has the forwarder of
-   each. Disable the segment on this node then (``admin-state disable``), or stop FRR. Done
-   without the first step, the VLANs are dark for 3 seconds.
+   each. Disable the segment on this node then (``admin-state disable``), or stop FRR. An FRR
+   that is stopped without the first step leaves the VLANs dark for 3 seconds.
 3. Bring the node back. With its preference of before it asks for its VLANs once it has heard
    its neighbors, and the other node serves them until then.
 
@@ -4791,7 +4815,7 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    Display how long a neighbor is certain to hold this node, for the ports of
    single-active Ethernet segments. Another node of a segment takes a VLAN 3 s
-   after its last path to this node is gone, so the port is open only while bgpd
+   after its last path to this node is gone without a goodbye, so the port is open only while bgpd
    knows that a neighbor has the routes of this node.
 
    - ``running``: a local segment is single-active. Else nothing is published.

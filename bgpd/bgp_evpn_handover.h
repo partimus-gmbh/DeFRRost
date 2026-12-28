@@ -69,6 +69,12 @@ extern size_t bgp_evpn_handover_said(const struct bgp_evpn_es_evi *es_evi,
  */
 extern bool bgp_evpn_handover_first_waits(const struct bgp_evpn_es_evi *es_evi);
 
+/*
+ * The EVI is given up, and its route is about to say goodbye (bgp_evpn_farewell.h) in place of
+ * what it said. Returns the last question of this node, evpn_ho_state.last.
+ */
+extern uint64_t bgp_evpn_handover_goodbye(struct bgp_evpn_es_evi *es_evi);
+
 /* What a step of the EVI stands on beside its record. */
 struct bgp_evpn_handover_look {
 	/* ms of monotime */
@@ -135,6 +141,13 @@ extern void bgp_evpn_handover_wants(struct bgp *bgp, const struct prefix_evpn *e
 				    void (*want)(void *arg, struct bgp_evpn_handover *record,
 						 const struct ipaddr *next_hop),
 				    void *arg);
+
+/*
+ * The other node with this address said goodbye, and nothing it said is younger or can be
+ * (evpn_ho_member.bye). It is closed, and asks before it opens.
+ */
+extern bool bgp_evpn_handover_has_left(const struct bgp_evpn_es_evi *es_evi,
+				       const struct ipaddr *next_hop);
 
 /* The path says something to the record, for the first time or anew. */
 extern void bgp_evpn_handover_write(struct bgp_evpn_handover *record, struct bgp_path_info *path,
