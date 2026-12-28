@@ -32,6 +32,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_kept.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_packet.h"
@@ -1552,11 +1553,9 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 							  &pkt_safi);
 				stream_putw(s, pkt_afi);
 				stream_putc(s, pkt_safi);
-				if (CHECK_FLAG(peer->bgp->flags,
-					       BGP_FLAG_GR_PRESERVE_FWD))
-					stream_putc(s, GRACEFUL_RESTART_F_BIT);
-				else
-					stream_putc(s, 0);
+				stream_putc(s, bgp_gr_says_forwarding(peer->bgp, afi, safi)
+						       ? GRACEFUL_RESTART_F_BIT
+						       : 0);
 			}
 		}
 
@@ -4143,10 +4142,8 @@ static void bgp_dynamic_capability_graceful_restart(uint8_t *pnt, int action,
 
 				SET_FLAG(peer->af_cap[afi][safi],
 					 PEER_CAP_RESTART_AF_RCV);
-				if (CHECK_FLAG(graf.flag,
-					       GRACEFUL_RESTART_F_BIT))
-					SET_FLAG(peer->af_cap[afi][safi],
-						 PEER_CAP_RESTART_AF_PRESERVE_RCV);
+				COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_RESTART_AF_PRESERVE_RCV,
+					  CHECK_FLAG(graf.flag, GRACEFUL_RESTART_F_BIT));
 			}
 
 			data += GRACEFUL_RESTART_CAPABILITY_PER_AFI_SAFI_SIZE;
