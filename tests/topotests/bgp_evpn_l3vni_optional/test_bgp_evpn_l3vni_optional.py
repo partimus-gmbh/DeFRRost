@@ -626,10 +626,21 @@ def _nhg_defaults(router, *names):
     edits_ok(router, [("remove", "%s/%s" % (NHG, name), None) for name in names])
 
 
+def _is_up(router, device):
+    output = router.vtysh_cmd("show interface %s json" % device, isjson=True)
+    return output[device]["administrativeStatus"] == "up"
+
+
 @pytest.fixture(name="short_keep")
 def fixture_short_keep(r3):
-    "Next hop groups that nobody uses stay for 3 s."
+    """Next hop groups that nobody uses stay for 3 s. A user of a neighbor that left before
+    that has the time it left with, and that ends with the device."""
     _nhg_settings(r3, keep_time=3)
+    r3.cmd_raises("ip link set dev vxlan48 down")
+    _expect(lambda: _is_up(r3, "vxlan48"), False, "zebra has vxlan48 down")
+    r3.cmd_raises("ip link set dev vxlan48 up")
+    _expect(lambda: _is_up(r3, "vxlan48"), True, "zebra has vxlan48 up")
+    _expect_sent(r3, "green", 2)
     yield 3
     _nhg_defaults(r3, "keep-time")
 
@@ -935,6 +946,62 @@ def test_neighbor_of_an_earlier_zebra(tgen, r3):
     finally:
         _nhg_defaults(r3, "keep-time")
     edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
+
+
+@pytest.mark.parametrize("options, keep", [("", 130), ("-K5", 3)], ids=["start", "GR"])
+def test_neighbor_of_an_earlier_zebra_alone(tgen, r3, options, keep):
+    """No bgpd is there to ask for anything. Zebra has the neighbor of one before it from
+    its first read of the kernel, crashes, and the next one has it from that too: the
+    time is that of the last start. A graceful start that is over ends nothing. The host
+    is up longer than any neighbor stays, so a time from its boot on would be over."""
+    _expect(lambda: time.monotonic() > 180 + BEHIND, True, "the host is up", 200)
+    router = r3.net
+    before = router.daemons_options.get("zebra", "")
+    _nhg_settings(r3, keep_time=keep)
+    try:
+        edits_ok(r3, _entry("meta", IMPORT_BOTH))
+        _expect_sent(r3, "meta", 1)
+        kill_router_daemons(tgen, "r3", ["bgpd", "zebra"])
+        router.daemons_options["zebra"] = " ".join((before, options)).strip()
+        start_router_daemons(tgen, "r3", ["zebra"])
+        kill_router_daemons(tgen, "r3", ["zebra"])
+        since = time.monotonic()
+        start_router_daemons(tgen, "r3", ["zebra"])
+        topotest.expect_within(
+            lambda: _neighbor(r3, 1), [], keep + BEHIND + 20, "the neighbor goes"
+        )
+        assert time.monotonic() - since >= keep + BEHIND, "the neighbor went early"
+    finally:
+        router.daemons_options["zebra"] = before
+        start_router_daemons(tgen, "r3", ["bgpd"])
+        _nhg_defaults(r3, "keep-time")
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _expect_arrives(tgen, "meta", 1)
+
+
+def test_neighbor_of_an_earlier_zebra_unconfigured(tgen, r3, short_keep):
+    """Zebra starts gracefully and has no configuration yet, so its first read of the
+    kernel is the only one. The neighbor outlives the graceful start, as no time that
+    zebra knows of is over. The configuration comes with a time that is."""
+    _expect(lambda: time.monotonic() > 180 + BEHIND, True, "the host is up", 200)
+    router = r3.net
+    before = router.daemons_options.get("zebra", "")
+    away = ["bgpd", "mgmtd"]
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    kill_router_daemons(tgen, "r3", ["zebra"] + away)
+    try:
+        router.daemons_options["zebra"] = (before + " -K5").strip()
+        start_router_daemons(tgen, "r3", ["zebra"])
+        _never(lambda: _neighbor(r3, 1), [], "the neighbor went early", count=20)
+        start_router_daemons(tgen, "r3", [away.pop()])
+        _expect(lambda: _neighbor(r3, 1), [], "the neighbor behind its time")
+    finally:
+        router.daemons_options["zebra"] = before
+        start_router_daemons(tgen, "r3", away)
     _expect_sent(r3, "meta", 1)
     _expect_arrives(tgen, "meta", 1)
 

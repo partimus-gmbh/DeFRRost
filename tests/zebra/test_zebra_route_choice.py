@@ -22,6 +22,7 @@ TENANT = tuple(
         else ()
     )
     + (
+        "its last route goes before the configuration is read",
         "its route goes and is back by the same VTEP before the kernel hears of it",
         "its route goes and is back by another VTEP before the kernel hears of it",
         "what a route forwards by has its neighbor, at every moment",

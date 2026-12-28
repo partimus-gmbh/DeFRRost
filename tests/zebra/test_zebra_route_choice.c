@@ -3614,6 +3614,22 @@ static bool last_delete_refused(bool says_so)
 	return good;
 }
 
+/* The first configuration can be said to be read when a route has come and gone already */
+static bool configured_behind_the_last_route(void)
+{
+	bool good;
+
+	tenant_starts();
+	/* zebra runs longer by now than a neighbor stays */
+	zebra_time.ahead += 1000 * 1000000LL;
+	tenant_does(ROUTE_GOES);
+	good = rest() && kernel.neighbors == WAY_BIT(SINGLE_X, VTEP_1);
+	zebra_vxlan_svd_nh_config_read();
+	good = rest() && good && kernel.neighbors == WAY_BIT(SINGLE_X, VTEP_1);
+	tenant_ends();
+	return good;
+}
+
 /* The device of a tenant is another one, and the kernel refuses the route over that. */
 static bool tenant_moves_and_is_refused(void)
 {
@@ -3772,6 +3788,8 @@ static void tenant_orders(void)
 			says(what[mode], "the kernel does not find its last route to delete it",
 			     last_delete_refused(false));
 		}
+		says(what[mode], "its last route goes before the configuration is read",
+		     configured_behind_the_last_route());
 		says(what[mode],
 		     "its route goes and is back by the same VTEP before the kernel hears of it",
 		     tenant_is_back(VIA_1));

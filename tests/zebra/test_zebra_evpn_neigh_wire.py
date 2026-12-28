@@ -358,6 +358,7 @@ for family in ("IPv4", "IPv6"):
         "somebody writes another MAC into it",
         "it is up again",
         "a next hop on a single VXLAN device",
+        "an earlier zebra's row is inherited",
         "rows of a single VXLAN device for no next hop",
         "without a segment a host counts that has not answered for a while",
         "without a segment, bgpd has it",
