@@ -6796,7 +6796,7 @@ static void neigh_messages(void)
 	const struct {
 		const struct zneigh_wish *wish;
 		const char *address;
-		struct neigh_word words[4];
+		struct neigh_word words[ZNEIGH_MSG_MAX];
 		const char *asked;
 		enum zfdb_dev_outcome outcome;
 		int err;
@@ -6841,8 +6841,31 @@ static void neigh_messages(void)
 		  EINVAL },
 		{ &remote,
 		  "10.0.0.8",
-		  { { EEXIST }, NEIGH_SYNCED(NUD_STALE, 0xb), { ENOBUFS }, { 0 } },
-		  "create 10.0.0.8 a noarp learned, look 10.0.0.8, put 10.0.0.8 a noarp learned, delete 10.0.0.8",
+		  { { EEXIST },
+		    NEIGH_SYNCED(NUD_STALE, 0xb),
+		    { ENOBUFS },
+		    NEIGH_SYNCED(NUD_STALE, 0xb),
+		    { 0 } },
+		  "create 10.0.0.8 a noarp learned, look 10.0.0.8, put 10.0.0.8 a noarp learned, look 10.0.0.8, delete 10.0.0.8",
+		  ZFDB_DEV_REFUSED,
+		  ENOBUFS },
+		/* the look has missed the row, or it went and another one came */
+		{ &remote,
+		  "10.0.0.8",
+		  { { EEXIST }, { ENOENT }, { EEXIST }, NEIGH_REMOTE(0xa) },
+		  "create 10.0.0.8 a noarp learned, look 10.0.0.8, create 10.0.0.8 a noarp learned, look 10.0.0.8",
+		  ZFDB_DEV_STANDS },
+		/* as many messages as an operation can have */
+		{ &remote,
+		  "10.0.0.8",
+		  { { EEXIST },
+		    { ENOENT },
+		    { EEXIST },
+		    NEIGH_SYNCED(NUD_STALE, 0xb),
+		    { ENOBUFS },
+		    NEIGH_SYNCED(NUD_STALE, 0xb),
+		    { 0 } },
+		  "create 10.0.0.8 a noarp learned, look 10.0.0.8, create 10.0.0.8 a noarp learned, look 10.0.0.8, put 10.0.0.8 a noarp learned, look 10.0.0.8, delete 10.0.0.8",
 		  ZFDB_DEV_REFUSED,
 		  ENOBUFS },
 		{ &none,
