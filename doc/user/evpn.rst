@@ -1484,6 +1484,31 @@ about one message in seven:
 The kernel then also notices that much later that a host of this node is gone.
 zebra does not change the setting.
 
+An address that a host of an Ethernet segment announces
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A gratuitous ARP or an unsolicited neighbor advertisement says that a host has
+an address, for instance when the other firewall of a pair takes over. The
+kernel takes the MAC and asks nobody. On an Ethernet segment a node advertises
+only a host that answers it, so zebra asks each announcement once, with up to
+three unicast messages, and advertises the address right after the answer.
+Without an answer the address goes back to who had it, after about three
+seconds.
+
+In the first 120 seconds after zebra has started, or for the time of a graceful
+restart, it asks for no announcement. It does so when that time is over. Until
+then such an address is advertised once this node sends to it.
+
+A host that gets its address behind its MAC
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When the MAC of a remote host comes to a port of this node, zebra asks for the
+addresses it had. A host with DHCP or SLAAC can have none for some seconds. If
+nobody answers and the MAC is still there, zebra asks once more after about
+three seconds, now with up to three broadcasts or multicasts for each address,
+and never a third time. An address that comes later is known with the host's
+first ARP message or neighbor solicitation.
+
 What is advertised
 ^^^^^^^^^^^^^^^^^^
 
