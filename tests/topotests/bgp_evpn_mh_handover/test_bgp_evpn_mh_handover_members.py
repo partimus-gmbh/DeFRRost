@@ -44,6 +44,7 @@ from handover_lab import (
     VLANS,
     announce,
     domain_path,
+    handover,
     lab,
     member,
     merge,
@@ -51,6 +52,7 @@ from handover_lab import (
     run,
     says,
     segment,
+    stays,
     way_to_node,
     within,
 )
@@ -161,28 +163,149 @@ def numbers_differ(leaf, v):
         edits_ok(leaf, [("replace", path, {"frr-services:evi": v})])
 
 
-def test_number_of_the_evi_differs(tgen):
-    """With modulo the number elects. 10 gives the VLAN to leaf2 of three nodes, the
-    number 1011 that leaf1 has gives it to leaf1."""
+def elects(tgen, **election):
+    "How the members elect, all alike."
+    for name in MEMBERS:
+        merge(tgen.gears[name], **{"df-election": election})
+
+
+def member_names(leaf, vni, name, number):
+    "A check: the EVI of the VNI has this number at the member name, as the leaf hears it."
+
+    def check():
+        found = member(leaf, vni, LO[name]) or {"paths": []}
+        got = {path.get("question", "").replace(".", "")[:6] for path in found["paths"]}
+        return None if got == {"%06x" % number} else "%s: %s" % (leaf.name, got)
+
+    return check
+
+
+def kept_closed(leaf, vni, name, number, own):
+    "A check: the leaf keeps the VNI closed, for name has this number and it has own."
+    want = {"nextHop": LO[name], "number": number, "ownNumber": own}
+
+    def check():
+        got = (handover(leaf, vni) or {}).get("keptClosedByNumber")
+        return None if got == want else "%s: %s, want %s" % (leaf.name, got, want)
+
+    return check
+
+
+def told_of_kept(leaf):
+    "How often bgpd of the leaf warned of VNIs that are kept closed, and said it is over."
+    log = leaf.net.getLog("log", "bgpd")
+    return [log.count(line) for line in ("VNIs are kept closed", "no VNI is kept")]
+
+
+@pytest.mark.parametrize("by", ("modulo", "range"))
+def test_number_of_the_evi_differs(tgen, by):
+    """leaf1 has another number for the EVI, and the number elects. With modulo 10 gives
+    the VLAN to leaf2 of three nodes, and 1011 to leaf1. With a range that has 10 alone
+    in it the lowest preference has it by 10, leaf3, and the highest by 1011, leaf1. So
+    two nodes elect themselves for as long as that is so: none opens."""
     leaf1 = tgen.gears["leaf1"]
     vlan = VLANS[0]
+    winner = "leaf2" if by == "modulo" else "leaf3"
     try:
         with Frames(tgen, vlans=(vlan,), every=4) as frames:
             within(20, frames.open_at("leaf1"), "leaf1 forwards")
             numbers_differ(leaf1, 1011)
             for name in MEMBERS:
-                merge(tgen.gears[name], **{"df-election": {"algorithm": "modulo"}})
-            time.sleep(LONG + 5)
+                if by == "modulo":
+                    merge(tgen.gears[name], **{"df-election": {"algorithm": by}})
+                else:
+                    lowest_wins(tgen.gears[name], True)
+            within(10, frames.open_at(None), "nobody forwards")
+            stays(LONG, frames.open_at(None), "nobody forwards")
+            within(5, kept_closed(leaf1, vlan, "leaf2", vlan, 1011), "leaf1")
+            for name in ("leaf2", "leaf3"):
+                leaf = tgen.gears[name]
+                within(5, kept_closed(leaf, vlan, "leaf1", 1011, vlan), name)
             numbers_differ(leaf1, None)
-            within(20, frames.open_at("leaf2"), "leaf2 forwards when all agree")
-        # nobody may be open while they differ: the time is no promise
-        assert not frames.two_open(), str(frames)
+            within(20, frames.open_at(winner), winner + " forwards when all agree")
+        both = frames.two_open()
+        assert not both, "two leaves were open: %s" % frames
     finally:
         for name in MEMBERS:
-            merge(tgen.gears[name], **{"df-election": {"algorithm": "preference"}})
+            lowest_wins(tgen.gears[name], False)
+        elects(tgen, algorithm="preference")
         # there to be removed, also when the block above has done it
         numbers_differ(leaf1, 1011)
         numbers_differ(leaf1, None)
+
+
+def bridged_in(leaf, vlans):
+    "The VLANs of the first two VNIs at the leaf, None: it has none."
+    for vlan in VLANS[:2]:
+        # there to be removed
+        run(
+            leaf,
+            "bridge vlan add vid %d dev vxlan0" % vlan,
+            "bridge vlan del vid %d dev vxlan0" % vlan,
+        )
+    for vni, vlan in zip(VLANS, vlans[:2]):
+        if vlan is None:
+            continue
+        run(
+            leaf,
+            "bridge vlan add vid %d dev vxlan0" % vlan,
+            "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vlan, vni),
+        )
+
+
+@pytest.mark.parametrize("vlans", ((11, None), (11, 10)), ids=("one", "swapped"))
+def test_vlan_of_the_vni_differs(tgen, vlans):
+    """Two nodes, no ``evi``. leaf1 has VNI 10 in VLAN 10 and leaf2 has it in VLAN 11, so
+    with modulo each of them elects itself. None opens, and the log has one line however
+    many VNIs there are."""
+    leaf1, leaf2, leaf3 = (tgen.gears[name] for name in MEMBERS)
+    vni = VLANS[0]
+    before = told_of_kept(leaf1)
+    try:
+        run(leaf3, "ip link set %s down" % ES_PORT)
+        bridged_in(leaf2, vlans)
+        within(
+            20, member_names(leaf1, vni, "leaf2", vlans[0]), "leaf1 hears of VLAN 11"
+        )
+        with Frames(tgen, vlans=(vni,), every=4) as frames:
+            within(20, frames.open_at("leaf1"), "leaf1 forwards by its preference")
+            for leaf in (leaf1, leaf2):
+                merge(leaf, **{"df-election": {"algorithm": "modulo"}})
+            within(10, frames.open_at(None), "nobody forwards")
+            stays(LONG, frames.open_at(None), "nobody forwards")
+            within(5, kept_closed(leaf1, vni, "leaf2", vlans[0], vni), "leaf1")
+            within(5, kept_closed(leaf2, vni, "leaf1", vni, vlans[0]), "leaf2")
+            bridged_in(leaf2, VLANS)
+            within(20, frames.open_at("leaf1"), "leaf1 forwards when both agree")
+        both = frames.two_open()
+        assert not both, "two leaves were open: %s" % frames
+        lines = [now - then for now, then in zip(told_of_kept(leaf1), before)]
+        assert lines == [1, 1], "the log has %s more" % lines
+    finally:
+        bridged_in(leaf2, VLANS)
+        elects(tgen, algorithm="preference")
+        run(leaf3, "ip link set %s up" % ES_PORT)
+
+
+def test_number_differs_and_the_election_agrees(tgen):
+    """The VLAN ID of a VNI is each leaf's own matter, and it numbers the EVI. leaf2 has
+    another number, and neither hears the question of the other. So the VLAN moves
+    behind the wait for a member that says nothing of a handover."""
+    leaf2 = tgen.gears["leaf2"]
+    vlan = VLANS[0]
+    try:
+        numbers_differ(leaf2, 1010)
+        with Frames(tgen, vlans=(vlan,), every=5) as frames:
+            within(20, frames.open_at("leaf1"), "leaf1 forwards")
+            prefer(leaf2, 400)
+            within(10, frames.open_at("leaf2"), "leaf2 forwards")
+            prefer(leaf2, 200)
+            within(10, frames.open_at("leaf1"), "leaf1 forwards again")
+        frames.one_forwarder(GONE + ONE_HANDOVER)
+    finally:
+        # there to be removed, also when the block above has done it
+        numbers_differ(leaf2, 1010)
+        numbers_differ(leaf2, None)
 
 
 #
