@@ -25,6 +25,7 @@
 #include <zebra.h>
 
 #include <fcntl.h>
+#include <sys/wait.h>
 
 #include "buffer.h"
 #include "frrevent.h"
@@ -398,11 +399,11 @@ static const char *neighbors = "";
 	",{\"address\":\"192.0.2.33\",\"remote-as\":65001,\"admin-state\":\"" admin               \
 	"\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"" family "\"}}}"
 
-static bool configured(const char *is)
+/* The configuration by the settings above, with is in df-election. */
+static void configuration(char *json, size_t len, const char *is)
 {
-	char bd[EVIS][256], number[32], entry[1024] = "", json[4096];
+	char bd[EVIS][256], number[32], entry[1024] = "";
 
-	df = is;
 	for (int i = 0; i < EVIS; i++) {
 		number[0] = '\0';
 		if (evi[i])
@@ -411,20 +412,32 @@ static bool configured(const char *is)
 			   "{\"name\":\"bd%u\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":%u%s}}]}",
 			   vnis[i], vnis[i], number);
 	}
-	if (df)
+	if (is)
 		snprintfrr(entry, sizeof(entry),
 			   ",\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"%s\"%s,\"df-election\":{%s%s%s}}%s]",
-			   entry_esi, leaves, ac_influenced, ac_influenced[0] && df[0] ? "," : "",
-			   df, beside);
-	snprintfrr(json, sizeof(json),
+			   entry_esi, leaves, ac_influenced, ac_influenced[0] && is[0] ? "," : "",
+			   is, beside);
+	snprintfrr(json, len,
 		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
 		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}%s]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
 		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry, neighbors);
+}
+
+/* what was committed last */
+static char committed[4096];
+
+static bool configured(const char *is)
+{
+	char json[sizeof(committed)];
+
+	df = is;
+	configuration(json, sizeof(json), is);
 	if (!model_committed(json)) {
 		printf("refused: %s\n", model_refusal());
 		return false;
 	}
+	strlcpy(committed, json, sizeof(committed));
 	if (base)
 		settled();
 	return true;
@@ -763,7 +776,8 @@ static void check(const char *name, bool ok)
 }
 
 /* The state each case starts from: the port is up, nobody else, all by default. */
-static void start_over(void)
+/* The other nodes have no route any more, and the settings of the last case are gone. */
+static void others_go(void)
 {
 	evi[0] = evi[1] = 0;
 	one_domain = says_single_active = false;
@@ -777,6 +791,11 @@ static void start_over(void)
 	}
 	node_route(ABOVE, PER_ES, false);
 	node_route(OTHER, PER_ES, false);
+}
+
+static void start_over(void)
+{
+	others_go();
 	given("the entry with the defaults", configured(""));
 	neighbor_told(false);
 	bgp_evpn_import_finish(base);
@@ -923,9 +942,26 @@ static bool entries_of(const unsigned int prefs[SEGMENTS])
 	return configured("");
 }
 
-static bool entries_of_several(void)
+/* the digits of set to the base of 3: no entry, preference 1, preference 2 */
+#define SETS 27
+
+static bool entries_say(const esi_t esis[SEGMENTS], unsigned int set)
 {
 	unsigned int prefs[SEGMENTS];
+	bool right;
+
+	for (int i = 0; i < SEGMENTS; i++, set /= 3)
+		prefs[i] = set % 3;
+	right = entries_of(prefs);
+	for (int i = 0; right && i < SEGMENTS; i++)
+		right = segment_says(&esis[i],
+				     prefs[i] ? &(struct says){ .alg = 2, .pref = prefs[i] }
+					      : NULL);
+	return right;
+}
+
+static bool entries_of_several(void)
+{
 	esi_t esis[SEGMENTS];
 	struct ipaddr itself;
 	bool right = true;
@@ -937,21 +973,10 @@ static bool entries_of_several(void)
 		str_to_esi(text, &esis[i]);
 		bgp_evpn_local_es_add(base, &esis[i], itself, true, 1, false, false, 0);
 	}
-	/* two digits to the base of 3: no entry, preference 1, preference 2 */
-	for (unsigned int step = 0; right && step < 27 * 27; step++) {
-		for (int half = 0; right && half < 2; half++) {
-			unsigned int set = half ? step % 27 : step / 27;
-
-			for (int i = 0; i < SEGMENTS; i++, set /= 3)
-				prefs[i] = set % 3;
-			right = entries_of(prefs);
-			for (int i = 0; right && i < SEGMENTS; i++)
-				right = segment_says(&esis[i],
-						     prefs[i] ? &(struct says){ .alg = 2,
-										.pref = prefs[i] }
-							      : NULL);
-		}
-	}
+	/* from each set to every later one and back, so each goes behind each once */
+	for (unsigned int one = 0; right && one < SETS; one++)
+		for (unsigned int two = one; right && two < SETS; two++)
+			right = entries_say(esis, two) && entries_say(esis, one);
 	for (int i = 0; i < SEGMENTS; i++)
 		bgp_evpn_local_es_del(base, &esis[i]);
 	beside[0] = '\0';
@@ -3944,13 +3969,21 @@ static bool session_told(struct peer *peer)
 }
 
 /* a commit of what the entry and the neighbors are now */
-static bool commits(void)
+/* The entry of the walk, in df-election. */
+static const char *walk_entry(void)
 {
 	static char now[256];
 
 	leaves = entry_mode;
 	snprintfrr(now, sizeof(now), "%s\"preference\":300",
 		   entry_stays ? "\"non-revertive\":true," : "");
+	return now;
+}
+
+static bool commits(void)
+{
+	const char *now = walk_entry();
+
 	/*
 	 * The first neighbor is shut down in each commit, so that it does not begin a session.
 	 * Between them it is an ordinary one: one that is shut down is not waited for
@@ -4290,6 +4323,7 @@ static const char *const walk_starts[WALK_STARTS] = {
 
 static void walk_begins(enum walk_start start)
 {
+	char json[sizeof(committed)];
 	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
 	const bool restarted = start == FROM_GRACEFUL_RESTART ||
 			       start == FROM_GRACEFUL_RESTART_SINGLE_ACTIVE;
@@ -4308,12 +4342,18 @@ static void walk_begins(enum walk_start start)
 		evi_routes(true, true);
 	port_locked = false;
 	bgp_evpn_mh_zebra_sweep_stale(base);
-	start_over();
-	bgp_evpn_local_es_del(base, &segment);
-	settled();
+	others_go();
 	entry_mode = single ? SINGLE_ACTIVE : "";
 	entry_stays = start == FROM_RETURN || start == FROM_GRACEFUL_RESTART;
-	commits();
+	/* a commit is most of the time of a pair, and most pairs leave the configuration as it is */
+	configuration(json, sizeof(json), walk_entry());
+	if (strcmp(json, committed))
+		commits();
+	UNSET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
+	neighbor_told(false);
+	bgp_evpn_import_finish(base);
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
 	neighbor_told(!restarted);
 	if (start == FROM_SINGLE_ACTIVE_CLOSED) {
 		walk_does(W_NODE_COMES);
@@ -4508,6 +4548,32 @@ static int walk_long(unsigned int seed, unsigned int orders)
 	return red != 0;
 }
 
+static int walk_pairs(void)
+{
+	return walk(16);
+}
+
+static int walk_orders(void)
+{
+	return walk_long(1, 60);
+}
+
+static void process_begins(void)
+{
+	model_process_startup();
+	capture.prio_min = LOG_DEBUG;
+	capture.logfn = capture_log;
+	zlog_target_replace(NULL, &capture);
+	process_start();
+}
+
+static void process_ends(void)
+{
+	process_stop();
+	zlog_target_replace(&capture, NULL);
+	model_process_shutdown();
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -4679,16 +4745,33 @@ int main(int argc, char **argv)
 		  number_ends_with_zebra },
 	};
 
-	model_process_startup();
-	capture.prio_min = LOG_DEBUG;
-	capture.logfn = capture_log;
-	zlog_target_replace(NULL, &capture);
-	process_start();
+	/* they take as long as all cases, so each runs beside them, in a process of its own */
+	static const struct {
+		const char *name;
+		int (*red)(void);
+	} walks[] = {
+		{ "every event by every second one, and one more look says nothing new",
+		  walk_pairs },
+		{ "long orders of events, and one more look says nothing new", walk_orders },
+	};
+	pid_t pids[array_size(walks)];
+	int status, red;
+
 	/* all pairs, or more of the long orders: a seed and their number */
-	if (argc > 2)
-		return walk_long(atoi(argv[1]), atoi(argv[2]));
-	if (argc > 1)
-		return walk(1);
+	if (argc > 1) {
+		process_begins();
+		return argc > 2 ? walk_long(atoi(argv[1]), atoi(argv[2])) : walk(1);
+	}
+	for (size_t i = 0; i < array_size(walks); i++) {
+		pids[i] = fork();
+		if (pids[i])
+			continue;
+		process_begins();
+		red = walks[i].red();
+		process_ends();
+		return red;
+	}
+	process_begins();
 	for (size_t i = 0; i < array_size(cases); i++) {
 		ac_influenced = "";
 		if (!cases[i].ac_df)
@@ -4697,11 +4780,10 @@ int main(int argc, char **argv)
 		start_over();
 		check(cases[i].name, cases[i].holds());
 	}
-	check("every event by every second one, and one more look says nothing new", !walk(16));
-	check("long orders of events, and one more look says nothing new", !walk_long(1, 60));
-	process_stop();
-	zlog_target_replace(&capture, NULL);
+	for (size_t i = 0; i < array_size(walks); i++)
+		check(walks[i].name, pids[i] > 0 && waitpid(pids[i], &status, 0) == pids[i] &&
+					     WIFEXITED(status) && !WEXITSTATUS(status));
+	process_ends();
 	printf("end.\n");
-	model_process_shutdown();
 	return failed;
 }
