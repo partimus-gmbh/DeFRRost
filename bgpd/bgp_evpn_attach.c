@@ -7,15 +7,53 @@
 
 #include <zebra.h>
 
+#include "linklist.h"
 #include "memory.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_commit_hold.h"
+#include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_domain.h"
+#include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_ATTACHMENT, "BGP EVPN domain attachment");
+
+static struct list no_route_targets;
+
+/* RFC 7432 section 15.1 has N = 5 moves in M = 180 s. A duplicate is warned of alone. */
+static const struct bgp_evpn_settings defaults = {
+	.flood = VXLAN_FLOOD_HEAD_END_REPL,
+	.dup_addr_detect = true,
+	.dad_time = EVPN_DAD_DEFAULT_TIME,
+	.dad_max_moves = EVPN_DAD_DEFAULT_MAX_MOVES,
+	.host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF,
+	.enable_ead_evi_rx = BGP_EVPN_MH_EAD_EVI_RX_DEF,
+	.enable_ead_evi_tx = BGP_EVPN_MH_EAD_EVI_TX_DEF,
+	.ead_es_export_rtl = &no_route_targets,
+	.evi_per_es_frag = BGP_EVPN_MAX_EVI_PER_ES_FRAG,
+};
+
+const struct bgp_evpn_settings *bgp_evpn_settings_of(const struct bgp *bgp)
+{
+	return bgp && bgp->evpn_attachment ? &bgp->evpn_attachment->settings : &defaults;
+}
+
+static void settings_init(struct bgp_evpn_settings *settings)
+{
+	*settings = defaults;
+	settings->ead_es_export_rtl = list_new();
+	settings->ead_es_export_rtl->cmp = (int (*)(void *, void *))bgp_evpn_route_target_cmp;
+	settings->ead_es_export_rtl->del = bgp_evpn_xxport_delete_ecomm;
+}
+
+static void settings_fini(struct bgp_evpn_settings *settings)
+{
+	list_delete(&settings->ead_es_export_rtl);
+	ecommunity_free(&settings->soo);
+}
 
 struct bgp_evpn_attachment *bgp_evpn_attachment_new(struct bgp_evpn_domain *dom,
 						    struct bgp *transport)
@@ -25,6 +63,7 @@ struct bgp_evpn_attachment *bgp_evpn_attachment_new(struct bgp_evpn_domain *dom,
 	assert(!dom->attachment && !transport->evpn_attachment);
 	att->domain = dom;
 	att->transport = bgp_lock(transport);
+	settings_init(&att->settings);
 	dom->attachment = att;
 	transport->evpn_attachment = att;
 	return att;
@@ -36,6 +75,7 @@ void bgp_evpn_attachment_free(struct bgp_evpn_attachment *att)
 
 	att->domain->attachment = NULL;
 	transport->evpn_attachment = NULL;
+	settings_fini(&att->settings);
 	XFREE(MTYPE_BGP_EVPN_ATTACHMENT, att);
 	bgp_unlock(transport);
 }

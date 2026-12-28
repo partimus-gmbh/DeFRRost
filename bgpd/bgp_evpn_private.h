@@ -531,9 +531,6 @@ extern int bgp_evpn_nlri_keyed_malformed(struct peer *peer, afi_t afi, safi_t sa
 					 struct evpn_nlri_error *err);
 
 struct bgp_evpn_info {
-	/* enable disable dup detect */
-	bool dup_addr_detect;
-
 	/* the bridge domains and tenants that need the routes that came before them */
 	struct evpn_import import;
 	/* the next step of the walk that brings them, and where it goes on */
@@ -550,22 +547,6 @@ struct bgp_evpn_info {
 	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
 	 */
 	uint32_t zebra_sync_id;
-
-	/* Detection time(M) */
-	int dad_time;
-	/* Detection max moves(N) */
-	uint32_t dad_max_moves;
-	/* Permanent freeze */
-	bool dad_freeze;
-	/* Recovery time */
-	uint32_t dad_freeze_time;
-
-	/* MAC-VRF Site-of-Origin
-	 * - added to all routes exported from L2VNI
-	 * - Type-2/3 routes with matching SoO not imported into L2VNI
-	 * - Type-2/5 routes with matching SoO not imported into L3VNI
-	 */
-	struct ecommunity *soo;
 
 	/*
 	 * A tenant's import policy, beside its import route targets: no MAC/IP

@@ -1222,7 +1222,7 @@ static void own_site_set(uint8_t to)
 static void no_groups_set(uint8_t to)
 {
 	now.no_groups = to;
-	bgp_evpn_mh_use_l3nhg_change(!to);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, !to);
 }
 
 static void mac_local_set(uint8_t to)
@@ -1404,7 +1404,7 @@ static void ended_set(uint8_t to)
 	}
 	if (now.one_tenant)
 		import_rt_set(blue, true);
-	now.own_site = now.own_site && base->evpn_info->soo;
+	now.own_site = now.own_site && bgp_evpn_settings_of(base)->soo;
 	for (size_t i = KINDS; i-- > 0;)
 		if (now.there[i] && !now.stale[i])
 			receive(i);
@@ -1539,7 +1539,7 @@ static void evpn_again(void)
 	/* the whole tree, with its settings, and RED's L3VNI */
 	now.ended = !ended;
 	ended_set(ended);
-	now.no_groups = !bgp_mh_info->host_routes_use_l3nhg;
+	now.no_groups = !bgp_evpn_settings_of(base)->host_routes_use_l3nhg;
 	now.own_tunnel = !now.own_tunnel;
 	own_tunnel_set(!now.own_tunnel);
 	local_segment_message();
@@ -2588,7 +2588,7 @@ static void process_start(void)
 	SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
 
 	/* off by default */
-	bgp_evpn_mh_use_l3nhg_change(true);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 	now.own_tunnel = true;
 	own_tunnel_set(false);
 	local_segment_message();

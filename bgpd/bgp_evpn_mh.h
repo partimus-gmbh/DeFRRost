@@ -507,34 +507,19 @@ struct bgp_evpn_mh_info {
 	bool ead_evi_adv_for_down_links;
 	/* Enable ES consistency checking */
 	bool consistency_checking;
-	/* Use L3 NHGs for host routes in symmetric IRB */
-	bool host_routes_use_l3nhg;
-	/* Some vendors are not generating the EAD-per-EVI route. This knob
-	 * can be turned off to activate a remote ES-PE when the EAD-per-ES
-	 * route is rxed i.e. not wait on the EAD-per-EVI route
-	 */
-	bool enable_ead_evi_rx;
-#define BGP_EVPN_MH_EAD_EVI_RX_DEF true
-	/* Skip EAD-EVI advertisements by turning off this knob */
-	bool enable_ead_evi_tx;
-#define BGP_EVPN_MH_EAD_EVI_TX_DEF true
 	/* If the Local ES is inactive we advertise the MAC-IP without the
 	 * L3 ecomm
 	 */
 	bool suppress_l3_ecomm_on_inactive_es;
 	/* Setup EVPN PE nexthops and their RMAC in bgpd */
 	bool bgp_evpn_nh_setup;
-
-	/* If global export-rts are configured that is used for sending
-	 * sending the ead-per-es route instead of the L2-VNI(s) RTs
-	 */
-	struct list *ead_es_export_rtl;
-
-	/* Number of EVIs in an ES fragment - used of EAD-per-ES route
-	 * construction
-	 */
-	uint32_t evi_per_es_frag;
 };
+
+#define BGP_EVPN_MH_EAD_EVI_RX_DEF true
+#define BGP_EVPN_MH_EAD_EVI_TX_DEF true
+
+/* The settings of the domain whose segment es is. */
+extern const struct bgp_evpn_settings *bgp_evpn_es_settings(const struct bgp_evpn_es *es);
 
 /****************************************************************************/
 static inline int bgp_evpn_is_es_local(struct bgp_evpn_es *es)
@@ -754,14 +739,13 @@ extern void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp, struct ecommunity 
 void bgp_evpn_vtep_ip_to_attr_nh(const struct ipaddr *vtep_ip, struct attr *attr);
 extern void bgp_evpn_switch_ead_evi_rx(void);
 extern void bgp_evpn_switch_ead_evi_tx(void);
-extern void bgp_evpn_mh_config_reset(void);
 
 /*
  * The writers of two multihoming settings of the process that re-evaluate
  * their readers: the L3 NHG use of the ES host routes, and the EVIs
  * per EAD-ES fragment. Equal to the setting: nothing.
  */
-extern void bgp_evpn_mh_use_l3nhg_change(bool use);
-extern void bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
+extern void bgp_evpn_mh_use_l3nhg_change(struct bgp_evpn_attachment *att, bool use);
+extern void bgp_evpn_mh_evi_per_es_frag_change(struct bgp_evpn_attachment *att, uint32_t limit);
 
 #endif /* _FRR_BGP_EVPN_MH_H */

@@ -894,9 +894,15 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
  */
 
 /* Extended communities associated with EAD-per-ES */
+const struct bgp_evpn_settings *bgp_evpn_es_settings(const struct bgp_evpn_es *es)
+{
+	return bgp_evpn_settings_of(es->route_table->bgp);
+}
+
 static void bgp_evpn_type1_es_route_extcomm_build(struct bgp_evpn_es_frag *es_frag,
 						  struct attr *attr)
 {
+	const struct list *export_rtl = bgp_evpn_es_settings(es_frag->es)->ead_es_export_rtl;
 	struct ecommunity_val eval_tmp;
 	bgp_encap_types tnl_type;
 	struct listnode *evi_node, *rt_node;
@@ -920,11 +926,11 @@ static void bgp_evpn_type1_es_route_extcomm_build(struct bgp_evpn_es_frag *es_fr
 	/* XXX - suppress EAD-ES advertisement if there are no EVIs associated
 	 * with it.
 	 */
-	if (listcount(bgp_mh_info->ead_es_export_rtl)) {
+	if (listcount(export_rtl)) {
 		/* TODO: convert to ecommunity_append_val_unchecked() once
 		 * uniqueness and ordering are guaranteed here, too.
 		 */
-		for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->ead_es_export_rtl, rt_node, export_rt))
+		for (ALL_LIST_ELEMENTS_RO(export_rtl, rt_node, export_rt))
 			ecommunity_merge(ecom, export_rt);
 	} else {
 		for (ALL_LIST_ELEMENTS_RO(es_frag->es_evi_frag_list, evi_node, es_evi)) {
@@ -1101,7 +1107,7 @@ static struct bgp_evpn_es_want bgp_evpn_es_wants(const struct bgp_evpn_es *es)
 		.single_active = es->out.out ? es->out.single_active
 					     : entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
 		.disabled = entry == EVPN_ES_ENTRY_DISABLED,
-		.evi_tx = bgp_mh_info->enable_ead_evi_tx,
+		.evi_tx = bgp_evpn_es_settings(es)->enable_ead_evi_tx,
 		.evi_down_links = bgp_mh_info->ead_evi_adv_for_down_links,
 		.say_waits = !es->df_says,
 	};
@@ -1432,17 +1438,16 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp,
 				      struct ecommunity *ecomcfg, bool del)
 {
+	struct list *export_rtl = bgp->evpn_attachment->settings.ead_es_export_rtl;
 	struct listnode *node, *nnode, *node_to_del;
 	struct ecommunity *ecom;
 
 	if (del) {
 		if (ecomcfg == NULL) {
 			/* Reset to default and process all routes. */
-			for (ALL_LIST_ELEMENTS(bgp_mh_info->ead_es_export_rtl,
-					       node, nnode, ecom)) {
+			for (ALL_LIST_ELEMENTS(export_rtl, node, nnode, ecom)) {
 				ecommunity_free(&ecom);
-				list_delete_node(bgp_mh_info->ead_es_export_rtl,
-						 node);
+				list_delete_node(export_rtl, node);
 			}
 		}
 
@@ -1450,8 +1455,7 @@ void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp,
 		else {
 			node_to_del = NULL;
 
-			for (ALL_LIST_ELEMENTS(bgp_mh_info->ead_es_export_rtl,
-					       node, nnode, ecom)) {
+			for (ALL_LIST_ELEMENTS(export_rtl, node, nnode, ecom)) {
 				if (ecommunity_match(ecom, ecomcfg)) {
 					ecommunity_free(&ecom);
 					node_to_del = node;
@@ -1460,11 +1464,10 @@ void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp,
 			}
 
 			assert(node_to_del);
-			list_delete_node(bgp_mh_info->ead_es_export_rtl,
-					 node_to_del);
+			list_delete_node(export_rtl, node_to_del);
 		}
 	} else {
-		listnode_add_sort(bgp_mh_info->ead_es_export_rtl, ecomcfg);
+		listnode_add_sort(export_rtl, ecomcfg);
 	}
 
 	bgp_evpn_local_es_settle_all();
@@ -2189,7 +2192,7 @@ bgp_evpn_es_find_frag_with_space(struct bgp_evpn_es *es)
 
 	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag)) {
 		if (listcount(es_frag->es_evi_frag_list) <
-		    bgp_mh_info->evi_per_es_frag)
+		    bgp_evpn_es_settings(es)->evi_per_es_frag)
 			return es_frag;
 	}
 
@@ -3623,8 +3626,9 @@ static enum bgp_evpn_es_group bgp_evpn_es_vrf_group(const struct bgp_evpn_es_vrf
 		tenant = CHECK_FLAG(es_vrf->flags, active) ? BGP_EVPN_ES_TENANT_ACTIVE
 							   : BGP_EVPN_ES_TENANT_WAITING;
 	/* without a number there is no group, now or later: not one that is not active */
-	return bgp_evpn_es_answer_group(bgp_mh_info->host_routes_use_l3nhg, macip, tenant,
-					es_vrf && es_vrf->nhg_id);
+	return bgp_evpn_es_answer_group(es_vrf && bgp_evpn_es_settings(es_vrf->es)
+							  ->host_routes_use_l3nhg,
+					macip, tenant, es_vrf && es_vrf->nhg_id);
 }
 
 /* Which group a tenant's copy of a host route uses: the one for IPv6 also behind an IPv6 VTEP. */
@@ -3857,7 +3861,7 @@ static void bgp_evpn_es_vrf_nhg_drawn(struct bgp_nhg_waiter *w)
 {
 	struct bgp_evpn_es_vrf *es_vrf = container_of(w, struct bgp_evpn_es_vrf, nhg_waiter);
 
-	if (!bgp_mh_info->host_routes_use_l3nhg)
+	if (!bgp_evpn_es_settings(es_vrf->es)->host_routes_use_l3nhg)
 		return;
 	bgp_evpn_l3nhg_zebra_send(es_vrf);
 	bgp_evpn_es_vrf_ask(es_vrf->es, es_vrf->bgp_vrf, BGP_EVPN_ES_VRF_GROUPS);
@@ -4207,7 +4211,8 @@ enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi, uin
 	nh_info = bgp_evpn_path_nh_info(pi);
 	fwd = nh_info && nh_info->fwd && nh_info->fwd->es_vrf == es_vrf ? nh_info->fwd : NULL;
 	member = fwd && !IS_IPADDR_NONE(v6 ? &fwd->v6_member : &fwd->member);
-	group = bgp_evpn_es_answer_group(bgp_mh_info->host_routes_use_l3nhg, macip,
+	group = bgp_evpn_es_answer_group(bgp_evpn_es_settings(es_vrf->es)->host_routes_use_l3nhg,
+					 macip,
 					 member ? BGP_EVPN_ES_TENANT_ACTIVE
 						: BGP_EVPN_ES_TENANT_WAITING,
 					 fwd && fwd->nhg_id);
@@ -4250,9 +4255,9 @@ static bool bgp_evpn_path_way(struct bgp_path_info *pi, struct bgp_evpn_es_vrf *
 	struct ipaddr reporter = {};
 	bool macip;
 
-	if (!bgp_mh_info->host_routes_use_l3nhg ||
-	    !bgp_evpn_path_es_vrf(pi, es_vrf, &macip, &reporter) || !macip || !*es_vrf ||
-	    !(*es_vrf)->nhg_id || !bgp_evpn_es_is_single_active((*es_vrf)->es))
+	if (!bgp_evpn_path_es_vrf(pi, es_vrf, &macip, &reporter) || !macip || !*es_vrf ||
+	    !bgp_evpn_es_settings((*es_vrf)->es)->host_routes_use_l3nhg || !(*es_vrf)->nhg_id ||
+	    !bgp_evpn_es_is_single_active((*es_vrf)->es))
 		return false;
 	*way = evpn_es_way(&reporter,
 			   bgp_evpn_host_word(get_route_parent_evpn(pi), (*es_vrf)->bgp_vrf));
@@ -4732,7 +4737,7 @@ struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es_evi *e
  */
 static bool bgp_evpn_es_evi_routes_used(const struct bgp_evpn_es *es)
 {
-	return bgp_mh_info->enable_ead_evi_rx ||
+	return bgp_evpn_es_settings(es)->enable_ead_evi_rx ||
 	       (CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
 		bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE);
 }
@@ -6602,20 +6607,11 @@ void bgp_evpn_mh_init(void)
 	listset_app_node_mem(bgp_mh_info->pend_es_list);
 	bgp_mh_info->pend_nh_list = list_new();
 
-	bgp_mh_info->enable_ead_evi_rx = BGP_EVPN_MH_EAD_EVI_RX_DEF;
-	bgp_mh_info->enable_ead_evi_tx = BGP_EVPN_MH_EAD_EVI_TX_DEF;
-	bgp_mh_info->ead_es_export_rtl = list_new();
-	bgp_mh_info->ead_es_export_rtl->cmp =
-		(int (*)(void *, void *))bgp_evpn_route_target_cmp;
-	bgp_mh_info->ead_es_export_rtl->del = bgp_evpn_xxport_delete_ecomm;
-
 	/* config knobs - XXX add cli to control it */
 	bgp_mh_info->ead_evi_adv_for_down_links = true;
 	bgp_mh_info->consistency_checking = true;
-	bgp_mh_info->host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF;
 	bgp_mh_info->suppress_l3_ecomm_on_inactive_es = true;
 	bgp_mh_info->bgp_evpn_nh_setup = true;
-	bgp_mh_info->evi_per_es_frag = BGP_EVPN_MAX_EVI_PER_ES_FRAG;
 
 	memset(&zero_esi_buf, 0, sizeof(esi_t));
 	bgp_evpn_es_words_ops_set(&bgp_evpn_es_words_ops);
@@ -6727,40 +6723,8 @@ void bgp_evpn_mh_finish(void)
 	list_delete(&bgp_mh_info->pend_es_list);
 	event_cancel(&bgp_mh_info->t_nh_settle);
 	list_delete(&bgp_mh_info->pend_nh_list);
-	list_delete(&bgp_mh_info->ead_es_export_rtl);
 
 	XFREE(MTYPE_BGP_EVPN_MH_INFO, bgp_mh_info);
-}
-
-/* The multihoming settings of the EVPN instance back to their defaults.
- * They are configured in the EVPN instance and held for the process: they
- * end when that instance stops being the EVPN instance, not with any
- * other; in a model bgpd also when the domain goes while the base stays,
- * and before a new domain's values are written. The local segments settle
- * on the defaults, and the EAD-EVI receive switch is re-evaluated for the
- * remote ES-EVIs that stay.
- */
-void bgp_evpn_mh_config_reset(void)
-{
-	bool rx_changed, settles;
-
-	if (!bgp_mh_info)
-		return;
-
-	settles = bgp_mh_info->enable_ead_evi_tx != BGP_EVPN_MH_EAD_EVI_TX_DEF ||
-		  listcount(bgp_mh_info->ead_es_export_rtl);
-	rx_changed = bgp_mh_info->enable_ead_evi_rx != BGP_EVPN_MH_EAD_EVI_RX_DEF;
-	bgp_mh_info->enable_ead_evi_rx = BGP_EVPN_MH_EAD_EVI_RX_DEF;
-	bgp_mh_info->enable_ead_evi_tx = BGP_EVPN_MH_EAD_EVI_TX_DEF;
-	bgp_mh_info->evi_per_es_frag = BGP_EVPN_MAX_EVI_PER_ES_FRAG;
-	bgp_mh_info->host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF;
-	list_delete_all_node(bgp_mh_info->ead_es_export_rtl);
-
-	/* the second one settles too */
-	if (rx_changed)
-		bgp_evpn_switch_ead_evi_rx();
-	else if (settles)
-		bgp_evpn_local_es_settle_all();
 }
 
 /* This function is called when disable-ead-evi-tx knob flaps */
@@ -6955,11 +6919,8 @@ void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
 }
 
 /*
- * A multihoming setting of the process tells the
- * state that reads it. The two functions below write host_routes_use_l3nhg
- * and evi_per_es_frag while EVPN runs; bgp_evpn_mh_config_reset() writes
- * their defaults without them when the EVPN instance ends (its routes go
- * with it).
+ * A multihoming setting of a domain tells the state that reads it: the two
+ * functions below write host_routes_use_l3nhg and evi_per_es_frag.
  */
 
 /*
@@ -6968,16 +6929,16 @@ void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
  * the VTEP its place in the group: on, the groups go to zebra behind the
  * routes' step here. Off, they end with it. Equal: nothing.
  */
-void bgp_evpn_mh_use_l3nhg_change(bool use)
+void bgp_evpn_mh_use_l3nhg_change(struct bgp_evpn_attachment *att, bool use)
 {
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es_vrf *es_vrf;
 	struct listnode *node;
 
-	if (bgp_mh_info->host_routes_use_l3nhg == use)
+	if (att->settings.host_routes_use_l3nhg == use)
 		return;
 
-	bgp_mh_info->host_routes_use_l3nhg = use;
+	att->settings.host_routes_use_l3nhg = use;
 	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
 		for (ALL_LIST_ELEMENTS_RO(es->es_vrf_list, node, es_vrf))
 			bgp_evpn_es_vrf_ask(es, es_vrf->bgp_vrf, BGP_EVPN_ES_VRF_GROUPS);
@@ -6989,15 +6950,15 @@ void bgp_evpn_mh_use_l3nhg_change(bool use)
  * EAD-ES routes, and linked again under the new limit. The base fragment keeps
  * its RD, and its route is changed once, behind all of it. Equal: nothing.
  */
-void bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
+void bgp_evpn_mh_evi_per_es_frag_change(struct bgp_evpn_attachment *att, uint32_t limit)
 {
 	struct bgp_evpn_es *es;
 	struct listnode *node;
 
-	if (bgp_mh_info->evi_per_es_frag == limit)
+	if (att->settings.evi_per_es_frag == limit)
 		return;
 
-	bgp_mh_info->evi_per_es_frag = limit;
+	att->settings.evi_per_es_frag = limit;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
 		bgp_evpn_es_frag_evi_update_all(es, false);

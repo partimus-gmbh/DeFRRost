@@ -204,8 +204,10 @@ static bool df_conf_lowest(const struct bgp_evpn_df_conf *conf, uint32_t v)
  * EVI, or was told that the others send none, does not ask them to go by these. These
  * two settings do not hold for a single-active segment (bgp_evpn_es_evi_routes_used()).
  */
-static const char *df_ac_unsaid(const struct bgp_evpn_df_conf *conf)
+static const char *df_ac_unsaid(const struct bgp_evpn_es *es, const struct bgp_evpn_df_conf *conf)
 {
+	const struct bgp_evpn_settings *settings = bgp_evpn_es_settings(es);
+
 	if (!conf->ac_influenced)
 		return "ac-influenced is off";
 	/* an EVI that goes at one node does not move the port (RFC 9786 section 3.5) */
@@ -213,9 +215,9 @@ static const char *df_ac_unsaid(const struct bgp_evpn_df_conf *conf)
 		return "mode port-active";
 	if (conf->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
 		return NULL;
-	if (!bgp_mh_info->enable_ead_evi_tx)
+	if (!settings->enable_ead_evi_tx)
 		return "ead-evi-send is off";
-	if (!bgp_mh_info->enable_ead_evi_rx)
+	if (!settings->enable_ead_evi_rx)
 		return "ead-evi-receive is off";
 	return NULL;
 }
@@ -255,7 +257,7 @@ static struct evpn_df_say df_wished(const struct bgp_evpn_es *es)
 	const struct evpn_df_own_conf own_conf = df_own_conf(es, conf);
 	struct evpn_df_say say = evpn_df_own_say(&es->df_own, &own_conf);
 
-	if (!df_ac_unsaid(conf))
+	if (!df_ac_unsaid(es, conf))
 		SET_FLAG(say.caps, EVPN_DF_CAP_AC_INFLUENCED);
 	if (conf->port_active && conf->port_mode)
 		SET_FLAG(say.caps, EVPN_DF_CAP_PORT_MODE);
@@ -2616,8 +2618,8 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 			json_object_array_add(json_list, json_one);
 		}
 		json_object_object_add(json_df, "lowestPreferenceRanges", json_list);
-		if (df_ac_unsaid(conf))
-			json_object_string_add(json_df, "acDfNotSaid", df_ac_unsaid(conf));
+		if (df_ac_unsaid(es, conf))
+			json_object_string_add(json_df, "acDfNotSaid", df_ac_unsaid(es, conf));
 	}
 	df_port_json(es, json_df);
 	json_object_boolean_add(json_df, "acDfInUse", m.ac_df);
@@ -2724,8 +2726,8 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 		answer.reason == EVPN_DF_NO_MEMBER ? "-" : bgp_evpn_df_alg_name(answer.alg, name),
 		df_reason_text(answer.reason));
 	vty_out(vty, " AC-DF: %s%s%s\n", m.ac_df ? "in use" : "not in use",
-		conf && df_ac_unsaid(conf) ? ", not said by this node: " : "",
-		conf && df_ac_unsaid(conf) ? df_ac_unsaid(conf) : "");
+		conf && df_ac_unsaid(es, conf) ? ", not said by this node: " : "",
+		conf && df_ac_unsaid(es, conf) ? df_ac_unsaid(es, conf) : "");
 	vty_out(vty, " Own ES route: %s\n", df_own_route(es, &m));
 	df_wait_show(vty, es);
 	df_port_show(vty, es);

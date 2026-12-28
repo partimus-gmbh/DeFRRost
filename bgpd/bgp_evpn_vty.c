@@ -430,9 +430,8 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 
 	bgp_evpn = bgp_model_evpn_show_instance();
 
-	if (bgp_evpn && bgp_evpn->evpn_info)
-		soo_str = ecommunity_ecom2str(bgp_evpn->evpn_info->soo,
-					      ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+	soo_str = ecommunity_ecom2str(bgp_evpn_settings_of(bgp_evpn)->soo,
+				      ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 
 	if (json) {
 		evpn_l3vni_fill_json(json, bgp_vrf);
@@ -512,9 +511,8 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 	bgp_evpn = bgp_model_evpn_show_instance();
 	asnotation = bgp_get_asnotation(bgp_evpn);
 
-	if (bgp_evpn && bgp_evpn->evpn_info)
-		soo_str = ecommunity_ecom2str(bgp_evpn->evpn_info->soo,
-					      ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+	soo_str = ecommunity_ecom2str(bgp_evpn_settings_of(bgp_evpn)->soo,
+				      ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 
 	if (json) {
 		evpn_l2vni_fill_json(json, vpn, asnotation);
@@ -1030,9 +1028,8 @@ show_vni_entry_rt_cols(struct vty *vty, json_object *json, json_object *json_vni
 	bool have_export_rt;
 	struct bgp *bgp_evpn = bgp_model_evpn_show_instance();
 
-	if (bgp_evpn && bgp_evpn->evpn_info)
-		soo_str = ecommunity_ecom2str(bgp_evpn->evpn_info->soo,
-					      ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+	soo_str = ecommunity_ecom2str(bgp_evpn_settings_of(bgp_evpn)->soo,
+				      ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 
 	if (json) {
 		json_import_rtl = json_object_new_array();
@@ -3360,14 +3357,13 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 					       bgp_evpn->inst_type == BGP_INSTANCE_TYPE_DEFAULT
 						       ? VRF_DEFAULT_NAME
 						       : bgp_evpn->name);
-			json_object_string_add(
-				json, "flooding",
-				bgp_evpn->vxlan_flood_ctrl ==
-						VXLAN_FLOOD_HEAD_END_REPL
-					? "Head-end replication"
-					: "Disabled");
+			json_object_string_add(json, "flooding",
+					       bgp_evpn_settings_of(bgp_evpn)->flood ==
+							       VXLAN_FLOOD_HEAD_END_REPL
+						       ? "Head-end replication"
+						       : "Disabled");
 			json_object_string_add(json, "vxlanFlooding",
-					       bgp_evpn->vxlan_flood_ctrl ==
+					       bgp_evpn_settings_of(bgp_evpn)->flood ==
 							       VXLAN_FLOOD_HEAD_END_REPL
 						       ? "Enabled"
 						       : "Disabled");
@@ -3380,12 +3376,11 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 			vty_out(vty, "Advertise All VNI flag: %s\n",
 				bgp_evpn->evpn_attachment ? "Enabled" : "Disabled");
 			vty_out(vty, "BUM flooding: %s\n",
-				bgp_evpn->vxlan_flood_ctrl ==
-						VXLAN_FLOOD_HEAD_END_REPL
+				bgp_evpn_settings_of(bgp_evpn)->flood == VXLAN_FLOOD_HEAD_END_REPL
 					? "Head-end replication"
 					: "Disabled");
 			vty_out(vty, "VXLAN flooding: %s\n",
-				bgp_evpn->vxlan_flood_ctrl == VXLAN_FLOOD_HEAD_END_REPL
+				bgp_evpn_settings_of(bgp_evpn)->flood == VXLAN_FLOOD_HEAD_END_REPL
 					? "Enabled"
 					: "Disabled");
 			vty_out(vty, "Number of L2 VNIs: %u\n", num_l2vnis);
@@ -5015,7 +5010,7 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
 	const char *autort_mode_str;
 	char rt_buf[RT_ADDRSTRLEN];
-	bool mh_owner = bgp->evpn_attachment;
+	const struct bgp_evpn_settings *settings = bgp_evpn_settings_of(bgp);
 
 	if (hashcount(bgp->evpn_bd_hash)) {
 		struct list *vnilist = hash_to_list(bgp->evpn_bd_hash);
@@ -5029,56 +5024,54 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		list_delete(&vnilist);
 	}
 
-	if (bgp->evpn_info->soo) {
+	if (settings->soo) {
 		char *ecom_str;
 
-		ecom_str = ecommunity_ecom2str(bgp->evpn_info->soo, ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+		ecom_str = ecommunity_ecom2str(settings->soo, ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 		vty_out(vty, "  mac-vrf soo %s\n", ecom_str);
 		ecommunity_strfree(&ecom_str);
 	}
 
-	/* the process's multihoming settings: the EVPN instance's only */
-	if (mh_owner && bgp_mh_info->evi_per_es_frag != BGP_EVPN_MAX_EVI_PER_ES_FRAG)
-		vty_out(vty, "  ead-es-frag evi-limit %u\n", bgp_mh_info->evi_per_es_frag);
+	if (settings->evi_per_es_frag != BGP_EVPN_MAX_EVI_PER_ES_FRAG)
+		vty_out(vty, "  ead-es-frag evi-limit %u\n", settings->evi_per_es_frag);
 
-	if (mh_owner && bgp_mh_info->host_routes_use_l3nhg != BGP_EVPN_MH_USE_ES_L3NHG_DEF) {
-		if (bgp_mh_info->host_routes_use_l3nhg)
+	if (settings->host_routes_use_l3nhg != BGP_EVPN_MH_USE_ES_L3NHG_DEF) {
+		if (settings->host_routes_use_l3nhg)
 			vty_out(vty, "  use-es-l3nhg\n");
 		else
 			vty_out(vty, "  no use-es-l3nhg\n");
 	}
 
-	if (mh_owner && bgp_mh_info->enable_ead_evi_rx != BGP_EVPN_MH_EAD_EVI_RX_DEF) {
-		if (bgp_mh_info->enable_ead_evi_rx)
+	if (settings->enable_ead_evi_rx != BGP_EVPN_MH_EAD_EVI_RX_DEF) {
+		if (settings->enable_ead_evi_rx)
 			vty_out(vty, "  no disable-ead-evi-rx\n");
 		else
 			vty_out(vty, "  disable-ead-evi-rx\n");
 	}
 
-	if (mh_owner && bgp_mh_info->enable_ead_evi_tx != BGP_EVPN_MH_EAD_EVI_TX_DEF) {
-		if (bgp_mh_info->enable_ead_evi_tx)
+	if (settings->enable_ead_evi_tx != BGP_EVPN_MH_EAD_EVI_TX_DEF) {
+		if (settings->enable_ead_evi_tx)
 			vty_out(vty, "  no disable-ead-evi-tx\n");
 		else
 			vty_out(vty, "  disable-ead-evi-tx\n");
 	}
 
-	if (!bgp->evpn_info->dup_addr_detect)
+	if (!settings->dup_addr_detect)
 		vty_out(vty, "  no dup-addr-detection\n");
 
-	if (bgp->evpn_info->dad_max_moves != EVPN_DAD_DEFAULT_MAX_MOVES ||
-	    bgp->evpn_info->dad_time != EVPN_DAD_DEFAULT_TIME)
+	if (settings->dad_max_moves != EVPN_DAD_DEFAULT_MAX_MOVES ||
+	    settings->dad_time != EVPN_DAD_DEFAULT_TIME)
 		vty_out(vty, "  dup-addr-detection max-moves %u time %u\n",
-			bgp->evpn_info->dad_max_moves, bgp->evpn_info->dad_time);
+			settings->dad_max_moves, settings->dad_time);
 
-	if (bgp->evpn_info->dad_freeze) {
-		if (bgp->evpn_info->dad_freeze_time)
-			vty_out(vty, "  dup-addr-detection freeze %u\n",
-				bgp->evpn_info->dad_freeze_time);
+	if (settings->dad_freeze) {
+		if (settings->dad_freeze_time)
+			vty_out(vty, "  dup-addr-detection freeze %u\n", settings->dad_freeze_time);
 		else
 			vty_out(vty, "  dup-addr-detection freeze permanent\n");
 	}
 
-	if (bgp->vxlan_flood_ctrl == VXLAN_FLOOD_DISABLED)
+	if (settings->flood == VXLAN_FLOOD_DISABLED)
 		vty_out(vty, "  flooding disable\n");
 
 	if (CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST) ||
@@ -5096,12 +5089,12 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	}
 
 	/* EAD ES export route-target */
-	if (mh_owner && listcount(bgp_mh_info->ead_es_export_rtl)) {
+	if (listcount(settings->ead_es_export_rtl)) {
 		struct ecommunity *ecom;
 		char *ecom_str;
 		struct listnode *node;
 
-		for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->ead_es_export_rtl, node, ecom)) {
+		for (ALL_LIST_ELEMENTS_RO(settings->ead_es_export_rtl, node, ecom)) {
 			ecom_str = ecommunity_ecom2str(ecom, ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 			vty_out(vty, "  ead-es-route-target export %s\n", ecom_str);
 			XFREE(MTYPE_ECOMMUNITY_STR, ecom_str);

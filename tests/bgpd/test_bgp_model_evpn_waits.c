@@ -148,9 +148,11 @@ static void put_domain(struct held *h, const struct bgp *bgp)
 	bgp_evpn_domain_want_get(bgp, &want);
 	put(h, "default: as %u on %d limit %u nhg %d ead %d %d", bgp->as, !!bgp->evpn_attachment,
 	    want.evi_per_es_frag, want.use_l3nhg, want.ead_evi_rx, want.ead_evi_tx);
-	put(h, " site %s", bgp->evpn_info->soo ? ecommunity_str(bgp->evpn_info->soo) : "none");
+	put(h, " site %s",
+	    bgp_evpn_settings_of(bgp)->soo ? ecommunity_str(bgp_evpn_settings_of(bgp)->soo)
+					   : "none");
 	put(h, " segments");
-	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->ead_es_export_rtl, node, ecom))
+	for (ALL_LIST_ELEMENTS_RO(bgp_evpn_settings_of(bgp)->ead_es_export_rtl, node, ecom))
 		put(h, " %s", ecommunity_str(ecom));
 	put(h, "\n");
 }

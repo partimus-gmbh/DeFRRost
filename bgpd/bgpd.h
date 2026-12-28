@@ -1157,11 +1157,6 @@ struct bgp {
 	bool autort_rfc8365_import;
 	bool autort_rfc8365_export;
 
-	/*
-	 * Flooding mechanism for BUM packets for VxLAN-EVPN.
-	 */
-	enum vxlan_flood_control vxlan_flood_ctrl;
-
 	/* Hash tables of fully qualified and wildcard import RTs to VNIs */
 	struct bgp_evpn_l2vni_fq_irt_head l2vni_fq_irt_nodes;
 	struct bgp_evpn_l2vni_wildcard_irt_head l2vni_wildcard_irt_nodes;

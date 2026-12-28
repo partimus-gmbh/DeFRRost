@@ -1700,17 +1700,17 @@ static bool route_says_ac_df(void)
 	right &= configured("") &&
 		 own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
 	/* one that sends or takes no A-D routes per EVI does not ask for them */
-	bgp_mh_info->enable_ead_evi_tx = false;
+	base->evpn_attachment->settings.enable_ead_evi_tx = false;
 	bgp_evpn_switch_ead_evi_tx();
 	settled();
 	right &= own_says(&(struct says){ .alg = 2, .pref = 32767 });
-	bgp_mh_info->enable_ead_evi_tx = true;
+	base->evpn_attachment->settings.enable_ead_evi_tx = true;
 	bgp_evpn_switch_ead_evi_tx();
-	bgp_mh_info->enable_ead_evi_rx = false;
+	base->evpn_attachment->settings.enable_ead_evi_rx = false;
 	bgp_evpn_switch_ead_evi_rx();
 	settled();
 	right &= own_says(&(struct says){ .alg = 2, .pref = 32767 });
-	bgp_mh_info->enable_ead_evi_rx = true;
+	base->evpn_attachment->settings.enable_ead_evi_rx = true;
 	bgp_evpn_switch_ead_evi_rx();
 	settled();
 	return right && own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
@@ -1719,8 +1719,8 @@ static bool route_says_ac_df(void)
 /* ead-evi-send and ead-evi-receive. A commit writes them anew, so this is behind it. */
 static void evi_routes(bool send, bool receive)
 {
-	bgp_mh_info->enable_ead_evi_tx = send;
-	bgp_mh_info->enable_ead_evi_rx = receive;
+	base->evpn_attachment->settings.enable_ead_evi_tx = send;
+	base->evpn_attachment->settings.enable_ead_evi_rx = receive;
 	bgp_evpn_switch_ead_evi_tx();
 	bgp_evpn_switch_ead_evi_rx();
 	settled();
@@ -1794,11 +1794,11 @@ static bool counts_with_our_routes(void)
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_zebra[0] = '\0';
-	bgp_mh_info->enable_ead_evi_tx = false;
+	base->evpn_attachment->settings.enable_ead_evi_tx = false;
 	bgp_evpn_switch_ead_evi_tx();
 	settled();
 	right = zebra_heard("100 not 6, 200 not 7");
-	bgp_mh_info->enable_ead_evi_tx = true;
+	base->evpn_attachment->settings.enable_ead_evi_tx = true;
 	bgp_evpn_switch_ead_evi_tx();
 	settled();
 	return right && zebra_heard("100 forwarder 6, 200 forwarder 7") && elected(0, US, NULL);
@@ -4535,10 +4535,12 @@ static bool walk_does(enum walk_event event)
 		ac_influenced = ac_influenced[0] ? "" : AC_OFF;
 		return commits();
 	case W_SEND_PER_EVI:
-		evi_routes(!bgp_mh_info->enable_ead_evi_tx, bgp_mh_info->enable_ead_evi_rx);
+		evi_routes(!base->evpn_attachment->settings.enable_ead_evi_tx,
+			   base->evpn_attachment->settings.enable_ead_evi_rx);
 		return true;
 	case W_RECEIVE_PER_EVI:
-		evi_routes(bgp_mh_info->enable_ead_evi_tx, !bgp_mh_info->enable_ead_evi_rx);
+		evi_routes(base->evpn_attachment->settings.enable_ead_evi_tx,
+			   !base->evpn_attachment->settings.enable_ead_evi_rx);
 		return true;
 	case W_WAIT_OVER:
 		return es && es->t_df_wait && waits() && wait_ends();
@@ -4599,7 +4601,8 @@ static void walk_begins(enum walk_start start)
 	ac_influenced = "";
 	SET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
 	session(from, true);
-	if (!bgp_mh_info->enable_ead_evi_tx || !bgp_mh_info->enable_ead_evi_rx)
+	if (!base->evpn_attachment->settings.enable_ead_evi_tx ||
+	    !base->evpn_attachment->settings.enable_ead_evi_rx)
 		evi_routes(true, true);
 	port_locked = false;
 	bgp_evpn_mh_zebra_sweep_stale(base);

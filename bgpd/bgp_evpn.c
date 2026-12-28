@@ -3493,8 +3493,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 						       ? bgp_attr_get_esi(&attr)
 						       : NULL);
 
-	if (bgp->evpn_info)
-		macvrf_soo = bgp->evpn_info->soo;
+	macvrf_soo = bgp_evpn_settings_of(bgp)->soo;
 
 	/* Set up extended community. */
 	build_evpn_route_extcomm(vpn, &attr, add_l3_attrs, macvrf_soo);
@@ -3765,8 +3764,7 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 						       ? bgp_attr_get_esi(&attr)
 						       : NULL);
 
-	if (bgp->evpn_info)
-		macvrf_soo = bgp->evpn_info->soo;
+	macvrf_soo = bgp_evpn_settings_of(bgp)->soo;
 
 	/* Set up extended community. */
 	build_evpn_route_extcomm(vpn, &attr, add_l3_attrs, macvrf_soo);
@@ -3993,19 +3991,19 @@ static int bgp_evpn_vni_flood_mode_get(struct bgp *bgp, struct evpn_bd *vpn)
 	if (bgp_debug_zebra(NULL))
 		zlog_debug("VRF %s vni %u flood mode %d (global flood mode %d)",
 			   vpn->bgp_vrf ? vrf_id_to_name(vpn->bgp_vrf->vrf_id) : "UNKNOWN",
-			   vpn->vni, vpn->vxlan_flood_ctrl, bgp->vxlan_flood_ctrl);
+			   vpn->vni, vpn->vxlan_flood_ctrl, bgp_evpn_settings_of(bgp)->flood);
 
 	/* If per-VNI flood mode is set and differs from global mode,
 	 * use per-VNI mode.
 	 */
 	if (vpn->vxlan_flood_ctrl != VXLAN_FLOOD_INHERIT_GLOBAL &&
-	    vpn->vxlan_flood_ctrl != bgp->vxlan_flood_ctrl)
+	    vpn->vxlan_flood_ctrl != bgp_evpn_settings_of(bgp)->flood)
 		return vpn->vxlan_flood_ctrl;
 
 	/* if flooding has been globally disabled per-vni mode is
 	 * not relevant
 	 */
-	if (bgp->vxlan_flood_ctrl == VXLAN_FLOOD_DISABLED)
+	if (bgp_evpn_settings_of(bgp)->flood == VXLAN_FLOOD_DISABLED)
 		return VXLAN_FLOOD_DISABLED;
 
 	/* if mcast group ip has been specified we use a PIM-SM MDT */
@@ -4353,8 +4351,7 @@ static void evpn_vrf_import_facts_get(const struct bgp *bgp_vrf, const struct pr
 	memset(facts, 0, sizeof(*facts));
 	facts->macip = evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE;
 	facts->strips = bgp_vrf->evpn_info->rt2_strip_symmetric;
-	facts->own_site = bgp_evpn && bgp_evpn->evpn_info &&
-			  evpn_route_of_macvrf_soo(pi, evp, bgp_evpn->evpn_info->soo);
+	facts->own_site = evpn_route_of_macvrf_soo(pi, evp, bgp_evpn_settings_of(bgp_evpn)->soo);
 	facts->local_segment = bgp_evpn_es_answers_local(bgp_dest_bgp(pi->net),
 							 bgp_evpn_attr_get_esi(pi->attr));
 	facts->vpn_route = bgp_evpn_type5_route_is_vpn(evp, pi);
@@ -5037,10 +5034,7 @@ bool bgp_evpn_route_matches_macvrf_soo(struct bgp_path_info *pi, const struct pr
 	struct ecommunity *macvrf_soo;
 	bool ret = false;
 
-	if (!bgp_evpn || !bgp_evpn->evpn_info)
-		return false;
-
-	macvrf_soo = bgp_evpn->evpn_info->soo;
+	macvrf_soo = bgp_evpn_settings_of(bgp_evpn)->soo;
 	ret = evpn_route_of_macvrf_soo(pi, evp, macvrf_soo);
 
 	if (ret && bgp_debug_zebra(NULL)) {
@@ -7050,7 +7044,8 @@ static bool evpn_soo_change_concerns(struct bgp_path_info *route, const void *ev
 void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 					      struct ecommunity *new_soo)
 {
-	struct ecommunity *old_soo = bgp->evpn_info->soo;
+	struct bgp_evpn_settings *settings = &bgp->evpn_attachment->settings;
+	struct ecommunity *old_soo = settings->soo;
 	const struct evpn_soo_change change = { .was = old_soo, .now = new_soo };
 	const struct evpn_import_routes routes = {
 		.types = EVPN_IMPORT_TYPE(BGP_EVPN_MAC_IP_ROUTE) |
@@ -7066,7 +7061,7 @@ void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 	}
 
 	/* set new_soo */
-	bgp->evpn_info->soo = new_soo;
+	settings->soo = new_soo;
 
 	/* the routes of the new site go, those of the old one come */
 	bgp_evpn_import_walk(bgp, EVPN_IMPORT_UPDATE, evpn_import_everywhere, &routes);
@@ -8090,9 +8085,6 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->evi->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->evi->effective_fq_export_rts);
 	/* the number of its auto RD comes from its object (mevpn_rd_leave()) */
-	/* a new VNI takes the format of its instance */
-	vpn->evi->autort_rfc8365_import = bgp->autort_rfc8365_import;
-	vpn->evi->autort_rfc8365_export = bgp->autort_rfc8365_export;
 	derive_rd_rt_for_vni(bgp, vpn);
 
 	/* Initialize EVPN route tables. */
@@ -9319,7 +9311,6 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 		event_cancel(&bgp->evpn_info->t_import);
 		evpn_import_fini(&bgp->evpn_info->import);
 		bgp_rib_key_free(&bgp->evpn_info->import_key);
-		ecommunity_free(&bgp->evpn_info->soo);
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
 
@@ -9353,19 +9344,8 @@ void bgp_evpn_init(struct bgp *bgp)
 	bgp->l2vnis = list_new();
 	bgp->l2vnis->cmp = evpn_bd_list_cmp;
 	bgp->evpn_info = XCALLOC(MTYPE_BGP_EVPN_INFO, sizeof(struct bgp_evpn_info));
-	/* By default Duplicate Address Detection is enabled.
-	 * Max-moves (N) 5, detection time (M) 180
-	 * default action is warning-only
-	 * freeze action permanently freezes address,
-	 * and freeze time (auto-recovery) is disabled.
-	 */
 	if (bgp->evpn_info) {
 		evpn_import_init(&bgp->evpn_info->import);
-		bgp->evpn_info->dup_addr_detect = true;
-		bgp->evpn_info->dad_time = EVPN_DAD_DEFAULT_TIME;
-		bgp->evpn_info->dad_max_moves = EVPN_DAD_DEFAULT_MAX_MOVES;
-		bgp->evpn_info->dad_freeze = false;
-		bgp->evpn_info->dad_freeze_time = 0;
 
 		/*
 		 * The default of an IP-VRF's primary IP, the EVPN instance's
@@ -9383,9 +9363,6 @@ void bgp_evpn_init(struct bgp *bgp)
 				ipaddr_set_v4(&bgp->evpn_info->pip_ip, bgp_evpn->router_id);
 		}
 	}
-
-	/* Default BUM handling is to do head-end replication. */
-	bgp->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 
 	bgp_evpn_nh_init(bgp);
 }

@@ -21,6 +21,9 @@
 #define _FRR_BGP_EVPN_ATTACH_H
 
 #include <stdbool.h>
+#include <stdint.h>
+
+#include "vxlan.h"
 
 #include "bgpd/bgp_evpn_attach_decide.h"
 
@@ -30,10 +33,44 @@ extern "C" {
 
 struct bgp;
 struct bgp_evpn_domain;
+struct ecommunity;
+struct list;
+
+/* What the configuration says of a domain. Its take starts from the defaults. */
+struct bgp_evpn_settings {
+	/* the flooding of a bridge domain that says nothing of its own */
+	enum vxlan_flood_control flood;
+
+	/* the detection of duplicate addresses: M is in seconds, N the moves */
+	bool dup_addr_detect;
+	uint32_t dad_time;
+	uint32_t dad_max_moves;
+	/* a duplicate is frozen, for so many seconds. 0: until somebody clears it */
+	bool dad_freeze;
+	uint32_t dad_freeze_time;
+
+	/*
+	 * The site of the MAC-VRFs, NULL: none. Each route of a bridge domain
+	 * says it. A MAC/IP or IMET route that says it is imported by no bridge
+	 * domain, a MAC/IP or prefix route by no tenant.
+	 */
+	struct ecommunity *soo;
+
+	/* host routes of tenants go by the next-hop group of their segment */
+	bool host_routes_use_l3nhg;
+	/* a node counts for an EVI with its A-D per EVI route alone */
+	bool enable_ead_evi_rx;
+	bool enable_ead_evi_tx;
+	/* the route targets of the A-D per ES routes. Empty: those of the EVIs */
+	struct list *ead_es_export_rtl;
+	/* so many EVIs go into one A-D per ES route */
+	uint32_t evi_per_es_frag;
+};
 
 /*
  * The domain (bgp_evpn_domain.attachment) and the instance
- * (bgp.evpn_attachment) point to it. bgp_evpn_attach.c alone writes any of it.
+ * (bgp.evpn_attachment) point to it. bgp_evpn_attach.c alone writes both and who
+ * the two are, the settings are those of the apply of a commit.
  */
 struct bgp_evpn_attachment {
 	struct bgp_evpn_domain *domain;
@@ -41,7 +78,11 @@ struct bgp_evpn_attachment {
 	struct bgp *transport;
 	/* what the domain has in it ends: nothing new is linked to a segment */
 	bool leaving;
+	struct bgp_evpn_settings settings;
 };
+
+/* The settings of the domain that runs over bgp. The defaults where none does, or for no bgp. */
+extern const struct bgp_evpn_settings *bgp_evpn_settings_of(const struct bgp *bgp);
 
 /*
  * The object alone, with all that it owns, whatever goes on beside it. bgpd takes

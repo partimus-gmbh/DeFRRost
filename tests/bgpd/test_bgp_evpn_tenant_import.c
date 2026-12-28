@@ -1894,14 +1894,14 @@ static void segment_group_cases(esi_t *esi, bool v6)
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the segment joins the tenant",
 		   family);
 	check(name, copy_uses_group(&r));
-	bgp_evpn_mh_use_l3nhg_change(false);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the groups off", family);
 	check(name, !copy_uses_group(&r));
 	snprintfrr(name, sizeof(name),
 		   "a segment's group, %s: the groups off, a host without a router MAC", family);
 	check(name, !copy_in(red, &bad));
-	bgp_evpn_mh_use_l3nhg_change(true);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the groups on", family);
 	check(name, copy_uses_group(&r));
@@ -2058,9 +2058,9 @@ static void segment_member_cases(void)
 		ad_route_set(&esi, &carrier, true);
 		MEMBER_CHECK("its Ethernet A-D route comes back",
 			     group_active(&esi, v6) && uses_active_group(&second));
-		bgp_evpn_mh_use_l3nhg_change(false);
+		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
 		MEMBER_CHECK("the groups off", !copy_uses_group(&second) && !paths_of_vtep(v6));
-		bgp_evpn_mh_use_l3nhg_change(true);
+		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 		MEMBER_CHECK("the groups on", group_active(&esi, v6) && uses_active_group(&second));
 		red_asks_again();
 		MEMBER_CHECK("the tenant asks again",
@@ -2180,7 +2180,7 @@ static void segment_told_cases(void)
 			   family);
 		check(name, uses_active_group(&host) && red_told[v6]);
 
-		bgp_evpn_mh_use_l3nhg_change(false);
+		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
 		drain_all();
 		red_told[v6] = 0;
 		es = bgp_evpn_es_find(&esi);
@@ -2194,7 +2194,7 @@ static void segment_told_cases(void)
 		snprintfrr(name, sizeof(name),
 			   "%s: the groups off, the segment joins the tenant: not a word", family);
 		check(name, copy_in(red, &host) && !red_told[v6]);
-		bgp_evpn_mh_use_l3nhg_change(true);
+		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 		withdraw(&host);
 		ad_route_set(&esi, &carrier, false);
 	}
@@ -2228,10 +2228,10 @@ static void default_tenant_cases(void)
 	given("the copy in the bridge domain", !!copy);
 	check("the default VRF a tenant: the copy in the bridge domain has no group",
 	      bgp_evpn_path_answers_group(copy, NULL) == BGP_EVPN_ES_GROUP_NONE);
-	bgp_evpn_mh_use_l3nhg_change(false);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
 	check("the default VRF a tenant, the groups off: nothing waits in the bridge domain",
 	      !bgp_path_dest_selections_pending());
-	bgp_evpn_mh_use_l3nhg_change(true);
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 	check("the default VRF a tenant, the groups on: nothing waits in the bridge domain",
 	      !bgp_path_dest_selections_pending());
 	withdraw(&host);

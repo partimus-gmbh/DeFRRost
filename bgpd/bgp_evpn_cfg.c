@@ -130,13 +130,11 @@ void bgp_evpn_vni_want_get(struct evpn_bd *vpn, struct bgp_evpn_vni_want *want)
 	want->ignore_immutable = vpn->ignore_immutable;
 }
 
-void bgp_evpn_vni_want_empty(const struct bgp *bgp, struct bgp_evpn_vni_want *want)
+void bgp_evpn_vni_want_empty(struct bgp_evpn_vni_want *want)
 {
 	vni_want_init(want);
 	want->rt.autort_cfgd_import = BGP_EVPN_AUTORT_NOT_CFGD;
 	want->rt.autort_cfgd_export = BGP_EVPN_AUTORT_NOT_CFGD;
-	want->rfc8365_import = bgp->autort_rfc8365_import;
-	want->rfc8365_export = bgp->autort_rfc8365_export;
 	want->flood = VXLAN_FLOOD_INHERIT_GLOBAL;
 }
 
@@ -401,56 +399,50 @@ void bgp_evpn_vrf_policy_apply(struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wa
 
 void bgp_evpn_domain_want_get(const struct bgp *bgp, struct bgp_evpn_domain_want *want)
 {
-	memset(want, 0, sizeof(*want));
-	if (bgp) {
-		want->flood = bgp->vxlan_flood_ctrl;
-		want->dad = bgp->evpn_info->dup_addr_detect;
-		want->dad_max_moves = bgp->evpn_info->dad_max_moves;
-		want->dad_time = bgp->evpn_info->dad_time;
-		want->dad_freeze = bgp->evpn_info->dad_freeze;
-		want->dad_freeze_time = bgp->evpn_info->dad_freeze_time;
-	}
-	want->use_l3nhg = bgp_mh_info->host_routes_use_l3nhg;
-	want->ead_evi_rx = bgp_mh_info->enable_ead_evi_rx;
-	want->ead_evi_tx = bgp_mh_info->enable_ead_evi_tx;
-	want->evi_per_es_frag = bgp_mh_info->evi_per_es_frag;
+	const struct bgp_evpn_settings *has = bgp_evpn_settings_of(bgp);
+
+	*want = (struct bgp_evpn_domain_want){
+		.flood = has->flood,
+		.dad = has->dup_addr_detect,
+		.dad_max_moves = has->dad_max_moves,
+		.dad_time = has->dad_time,
+		.dad_freeze = has->dad_freeze,
+		.dad_freeze_time = has->dad_freeze_time,
+		.use_l3nhg = has->host_routes_use_l3nhg,
+		.ead_evi_rx = has->enable_ead_evi_rx,
+		.ead_evi_tx = has->enable_ead_evi_tx,
+		.evi_per_es_frag = has->evi_per_es_frag,
+	};
 }
 
 void bgp_evpn_domain_apply(struct bgp *bgp, const struct bgp_evpn_domain_want *want)
 {
-	if (bgp) {
-		struct bgp_evpn_info *info = bgp->evpn_info;
+	struct bgp_evpn_attachment *att = bgp->evpn_attachment;
+	struct bgp_evpn_settings *has = &att->settings;
 
-		if (want->flood != bgp->vxlan_flood_ctrl) {
-			bgp->vxlan_flood_ctrl = want->flood;
-			bgp_evpn_flood_control_change(bgp);
-		}
-		if (want->dad != info->dup_addr_detect ||
-		    want->dad_max_moves != info->dad_max_moves ||
-		    want->dad_time != (uint32_t)info->dad_time ||
-		    want->dad_freeze != info->dad_freeze ||
-		    want->dad_freeze_time != info->dad_freeze_time) {
-			info->dup_addr_detect = want->dad;
-			info->dad_max_moves = want->dad_max_moves;
-			info->dad_time = want->dad_time;
-			info->dad_freeze = want->dad_freeze;
-			info->dad_freeze_time = want->dad_freeze_time;
-		}
+	if (want->flood != has->flood) {
+		has->flood = want->flood;
+		bgp_evpn_flood_control_change(bgp);
 	}
+	has->dup_addr_detect = want->dad;
+	has->dad_max_moves = want->dad_max_moves;
+	has->dad_time = want->dad_time;
+	has->dad_freeze = want->dad_freeze;
+	has->dad_freeze_time = want->dad_freeze_time;
 
-	/* the process's multihoming settings; each tells its readers */
-	if (want->use_l3nhg != bgp_mh_info->host_routes_use_l3nhg)
-		bgp_evpn_mh_use_l3nhg_change(want->use_l3nhg);
-	if (want->ead_evi_rx != bgp_mh_info->enable_ead_evi_rx) {
-		bgp_mh_info->enable_ead_evi_rx = want->ead_evi_rx;
+	/* the multihoming settings; each tells its readers */
+	if (want->use_l3nhg != has->host_routes_use_l3nhg)
+		bgp_evpn_mh_use_l3nhg_change(att, want->use_l3nhg);
+	if (want->ead_evi_rx != has->enable_ead_evi_rx) {
+		has->enable_ead_evi_rx = want->ead_evi_rx;
 		bgp_evpn_switch_ead_evi_rx();
 	}
-	if (want->ead_evi_tx != bgp_mh_info->enable_ead_evi_tx) {
-		bgp_mh_info->enable_ead_evi_tx = want->ead_evi_tx;
+	if (want->ead_evi_tx != has->enable_ead_evi_tx) {
+		has->enable_ead_evi_tx = want->ead_evi_tx;
 		bgp_evpn_switch_ead_evi_tx();
 	}
-	if (want->evi_per_es_frag != bgp_mh_info->evi_per_es_frag)
-		bgp_evpn_mh_evi_per_es_frag_change(want->evi_per_es_frag);
+	if (want->evi_per_es_frag != has->evi_per_es_frag)
+		bgp_evpn_mh_evi_per_es_frag_change(att, want->evi_per_es_frag);
 }
 
 /* Classic adapters and setters. */
@@ -529,7 +521,7 @@ enum bgp_cfg_result bgp_evpn_macvrf_soo_unset(struct bgp *bgp_evpn, const struct
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
 	/* a removal of another value than the one in place changes nothing */
-	if (named && !ecommunity_match(bgp_evpn->evpn_info->soo, named)) {
+	if (named && !ecommunity_match(bgp_evpn_settings_of(bgp_evpn)->soo, named)) {
 		bgp_cfg_out_add(out, BGP_EVPN_VALUE_MISMATCH);
 		return BGP_CFG_OK;
 	}
@@ -715,7 +707,7 @@ enum bgp_cfg_result bgp_evpn_ead_es_rt_set(struct bgp *bgp, struct ecommunity *r
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
 	/* Do nothing if we already have this export route-target */
-	if (!bgp_evpn_rt_matches_existing(bgp_mh_info->ead_es_export_rtl, rt))
+	if (!bgp_evpn_rt_matches_existing(bgp_evpn_settings_of(bgp)->ead_es_export_rtl, rt))
 		bgp_evpn_mh_config_ead_export_rt(bgp, rt, false);
 	else
 		ecommunity_free(&rt);
@@ -727,7 +719,7 @@ enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecommunity 
 					     struct bgp_cfg_out *out)
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
-	if (!bgp_evpn_rt_matches_existing(bgp_mh_info->ead_es_export_rtl, rt)) {
+	if (!bgp_evpn_rt_matches_existing(bgp_evpn_settings_of(bgp)->ead_es_export_rtl, rt)) {
 		bgp_cfg_out_add(out, "%% RT specified does not match EAD-ES RT configuration\n");
 		return BGP_CFG_WARNED;
 	}
