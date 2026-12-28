@@ -4556,14 +4556,6 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 				   name, bgp->as_pretty);
 	}
 
-	/* Default the EVPN VRF to the default one */
-	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT && !bgp_master.bgp_evpn) {
-		bgp_lock(bgp);
-		bm->bgp_evpn = bgp;
-		/* who counts the neighbors of EVPN looks once the instance is whole */
-		bgp_evpn_df_neighbors_ask();
-	}
-
 	bgp_lock(bgp);
 
 	bgp->allow_martian = false;
@@ -4848,52 +4840,6 @@ struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
 	if (!vrf)
 		return NULL;
 	return (vrf->info) ? (struct bgp *)vrf->info : NULL;
-}
-
-/*
- * Sets the BGP instance where EVPN is enabled. The multihoming settings of
- * the process (bgp_evpn_mh_config_reset()) are the EVPN instance's: only
- * it sets them (bgp_evpn_mh_settings_check()). They end with its role, at
- * every change of the role (to another instance, back to the default
- * instance, to none): the next instance with the role starts from their
- * defaults.
- */
-void bgp_set_evpn(struct bgp *bgp)
-{
-	struct bgp *was = bm->bgp_evpn, *tenant;
-	struct listnode *node;
-
-	if (was == bgp)
-		return;
-
-	if (was)
-		bgp_evpn_lease_instance_leaves();
-
-	/* First, release the reference count we hold on the instance */
-	if (was)
-		bgp_unlock(was);
-
-	bm->bgp_evpn = bgp;
-
-	/* Increase the reference count on this new VRF */
-	if (bm->bgp_evpn)
-		bgp_lock(bm->bgp_evpn);
-
-	if (was)
-		bgp_evpn_mh_config_reset();
-
-	bgp_evpn_df_instance_moved();
-
-	/* the IP prefix routes of each tenant move to the table of bgp, or go without one */
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, tenant))
-		bgp_evpn_type5_vrf_pass(tenant);
-	bgp_evpn_lease_instance_changed();
-}
-
-/* Returns the BGP instance where EVPN is enabled, if any */
-struct bgp *bgp_get_evpn(void)
-{
-	return bm->bgp_evpn;
 }
 
 /* handle socket creation or deletion, if necessary
@@ -5343,7 +5289,7 @@ int bgp_delete(struct bgp *bgp)
 	 *
 	 * Run for any teardown, not just daemon termination: the paths have to
 	 * be reaped for the bgp/peer refcounts to drop to zero. And for any
-	 * instance: one has its segments also when it lost the EVPN role.
+	 * instance: a peer can have made segments in it before a domain left.
 	 */
 	bgp_evpn_es_cleanup_routes(bgp);
 
@@ -5484,18 +5430,6 @@ int bgp_delete(struct bgp *bgp)
 	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
 	if (vrf)
 		bgp_vrf_unlink(bgp, vrf);
-
-	/*
-	 * Update EVPN VRF pointer: the role falls back, and the multihoming
-	 * settings of the instance go with it (bgp_set_evpn()). The end of
-	 * any other instance leaves them.
-	 */
-	if (bm->bgp_evpn == bgp) {
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-			bgp_set_evpn(NULL);
-		else
-			bgp_set_evpn(bgp_get_default());
-	}
 
 	/*
 	 * The work still queued goes with the queue, each item giving back

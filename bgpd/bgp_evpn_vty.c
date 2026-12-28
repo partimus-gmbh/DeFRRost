@@ -3355,7 +3355,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 		if (uj) {
 			json_object_string_add(json, "advertiseAllVnis",
 					       bgp_evpn->evpn_attachment ? "Enabled" : "Disabled");
-			/* the instance with the EVPN role, by its VRF */
+			/* by its VRF */
 			json_object_string_add(json, "evpnInstance",
 					       bgp_evpn->inst_type == BGP_INSTANCE_TYPE_DEFAULT
 						       ? VRF_DEFAULT_NAME

@@ -2050,7 +2050,7 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
 
 /*
  * The instance a local segment is in: the one zebra named, whose table it has.
- * It can run without the EVPN role. Its end is that of its segments
+ * The end of the domain in it is that of its segments
  * (bgp_evpn_es_instance_del_cleanup()).
  */
 struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
@@ -2523,8 +2523,8 @@ static bool bgp_evpn_is_bd_local_path(const struct bgp_path_info *pi)
  * can free a withdrawn path, and the segment goes with the last one. So a turn leaves
  * nothing to the next: the first host goes to the end of the list and has its
  * turn, as often as there were hosts. The instance of a host is that of its
- * bridge domain's table. The segment does not say it: one can be told while no
- * instance has the EVPN role, and then no bridge domain has a host on it.
+ * bridge domain's table. The segment does not say it: that of a peer has no
+ * bridge domain.
  */
 static void bgp_evpn_es_local_hosts_update(const esi_t *esi)
 {
@@ -2904,7 +2904,7 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
 		return -1;
 	}
 
-	/* its routes are where it is, whichever instance has the EVPN role now */
+	/* its routes are where it is */
 	bgp_evpn_local_es_do_del(bgp_evpn_local_es_bgp(es), es);
 	return 0;
 }
@@ -6635,7 +6635,7 @@ static struct bgp_evpn_es *bgp_evpn_es_of_instance(const struct bgp *bgp, const 
 	return es;
 }
 
-/* The routes of the segments of bgp, which ends, with the EVPN role or without it. */
+/* The routes of the segments of bgp, which ends. */
 void bgp_evpn_es_cleanup_routes(struct bgp *bgp)
 {
 	struct bgp_evpn_es *es;

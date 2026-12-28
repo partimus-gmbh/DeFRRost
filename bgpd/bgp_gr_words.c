@@ -915,7 +915,7 @@ void bgp_gr_words_ask(void)
 }
 
 /*
- * Whether bgp has the EVPN role and a neighbor of the configuration that its
+ * Whether bgp stands for EVPN (bgp_gr_evpn_instance()) and has a neighbor of the configuration that its
  * L2VPN EVPN table waits for after a restart. One of a listen range is none: it
  * comes and goes without a commit.
  */

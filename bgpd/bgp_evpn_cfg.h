@@ -79,8 +79,7 @@ extern enum bgp_cfg_result bgp_evpn_default_originate_unset(struct bgp *bgp_vrf,
  * CLI: mac-vrf soo ASN:NN_OR_IP-ADDRESS:NN$soo
  * CLI: no mac-vrf soo [ASN:NN_OR_IP-ADDRESS:NN$soo]
  *
- * The MAC-VRF Site-of-Origin of the EVPN instance of the process
- * (bgp_get_evpn()).
+ * The MAC-VRF Site-of-Origin of the instance that an EVPN domain runs over.
  *
  * Both setters are handed the EVPN instance and call
  * bgp_evpn_handle_global_macvrf_soo_change() for it: the set with soo,

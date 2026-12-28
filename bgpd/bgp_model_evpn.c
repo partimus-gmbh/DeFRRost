@@ -2184,15 +2184,17 @@ static void mevpn_leave_ends(struct bgp_evpn_attachment *att, enum bgp_evpn_atta
 	bgp_evpn_local_es_leave(transport);
 	bgp_evpn_es_evpn_changed(transport);
 	bgp_evpn_attach_left(att);
+	bgp_evpn_df_instance_moved();
 	bgp_evpn_lease_instance_changed();
 	/*
-	 * It runs on: its segments have no RD any more, then the domain's
-	 * settings go back to their defaults. One that ends takes the routes of
-	 * its segments with it (bgp_evpn_es_cleanup_routes()).
+	 * Its settings go back to their defaults, those of the process alone where
+	 * the instance ends with the others.
 	 */
 	if (act == BGP_EVPN_ATTACH_LEAVE_STAYING) {
 		mevpn_rd_pass();
 		mevpn_domain_apply(transport, NULL);
+	} else {
+		bgp_evpn_mh_config_reset();
 	}
 }
 
@@ -2365,19 +2367,12 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	if (act == BGP_EVPN_ATTACH_NONE) {
 		darr_free(decls);
 		darr_free(ipdecls);
-		/*
-		 * EVPN off: the role goes where bgpd keeps it without EVPN, to
-		 * the default instance (none without one), as at the end of
-		 * the instance that held it.
-		 */
-		bgp_set_evpn(bgp_get_default());
 		mevpn.applying = false;
 		return;
 	}
-	/* the instance of the underlay takes the role, its MH settings start from the defaults */
-	bgp_set_evpn(base);
 	if (act == BGP_EVPN_ATTACH_TAKE) {
 		bgp_evpn_attach_take(dom, base);
+		bgp_evpn_df_instance_moved();
 		bgp_evpn_lease_instance_changed();
 		bgp_evpn_es_evpn_changed(base);
 		mevpn.went_on = true;

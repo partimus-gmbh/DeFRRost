@@ -212,9 +212,6 @@ struct bgp_master {
 	/* dynamic mpls label allocation pool */
 	struct labelpool labelpool;
 
-	/* BGP-EVPN VRF ID. Defaults to default VRF (if any) */
-	struct bgp* bgp_evpn;
-
 	/* How big should we set the socket buffer size */
 	uint32_t socket_buffer;
 
@@ -950,7 +947,7 @@ struct bgp {
 	bool gr_multihop_peer_exists;
 
 	/*
-	 * at the last look it had the EVPN role and a written neighbor that a
+	 * at the last look it stood for EVPN and had a written neighbor that a
 	 * restart waits for (bgp_gr_commit_ends())
 	 */
 	bool gr_evpn_awaits;
@@ -3099,8 +3096,7 @@ extern unsigned int multipath_num;
 /* Prototypes. */
 extern void bgp_terminate(void);
 /*
- * Every instance ends with the process, once: the tenants first, then the one
- * that has the EVPN role, the default instance last.
+ * Every instance ends with the process, once, the default instance last.
  */
 extern void bgp_instances_end(void);
 extern void bgp_reset(void);
@@ -3119,8 +3115,6 @@ extern struct bgp *bgp_lookup_by_generation(uint64_t generation);
 /* The writers of bm->bgp: an instance that runs, it has its generation, and one that ended */
 extern void bgp_master_add(struct bgp *bgp);
 extern void bgp_master_del(struct bgp *bgp);
-extern struct bgp *bgp_get_evpn(void);
-extern void bgp_set_evpn(struct bgp *bgp);
 extern struct peer *peer_lookup(struct bgp *bgp, union sockunion *su);
 extern struct peer *peer_lookup_by_conf_if(struct bgp *bgp, const char *ifname);
 extern struct peer *peer_lookup_by_hostname(struct bgp *bgp, const char *hostname);

@@ -17,26 +17,10 @@
 #define EVPN_ROUTE_STRLEN 200 /* Must be >> MAC + IPv6 strings. */
 #define EVPN_AUTORT_VXLAN 0x10000000
 
-/* A domain is attached to bgp, also while it leaves. */
-static inline bool bgp_evpn_enabled(const struct bgp *bgp)
-{
-	return bgp->evpn_attachment;
-}
-
-#define EVPN_ENABLED(bgp) bgp_evpn_enabled(bgp)
-
 /* A domain runs over bgp: what comes for it now stays. One that leaves takes nothing more. */
 static inline bool bgp_evpn_runs_over(const struct bgp *bgp)
 {
 	return bgp && bgp->evpn_attachment && !bgp->evpn_attachment->leaving;
-}
-
-static inline int is_evpn_enabled(void)
-{
-	struct bgp *bgp = NULL;
-
-	bgp = bgp_get_evpn();
-	return bgp ? EVPN_ENABLED(bgp) : 0;
 }
 
 /*
