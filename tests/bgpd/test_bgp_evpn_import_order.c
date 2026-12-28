@@ -247,6 +247,7 @@ static void run(bool full, unsigned long number)
 int main(int argc, char **argv)
 {
 	unsigned long sequences = 1;
+	bool all_ok = true;
 
 	for (int i = 0; i < LENGTH; i++)
 		sequences *= EVENTS;
@@ -254,7 +255,9 @@ int main(int argc, char **argv)
 		run(true, number);
 		run(false, number);
 	}
-	for (int i = 0; i < RULES; i++)
+	for (int i = 0; i < RULES; i++) {
 		printf("%s: %s\n", rule_names[i], broken[i] ? "failed" : "OK");
-	return 0;
+		all_ok = all_ok && !broken[i];
+	}
+	return all_ok ? 0 : 1;
 }

@@ -29,6 +29,7 @@
 #include "zebra/zebra_evpn_inst.h"
 #include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_evpn_endpoint.h"
+#include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_evpn_port.h"
 
 #ifdef __cplusplus
@@ -49,17 +50,11 @@ extern const struct zevpn_binding *zevpn_binding_start_l2(struct zebra_evpn *zev
 extern const struct zevpn_binding *zevpn_binding_start_l3(struct zebra_l3vni *zl3vni);
 extern void zevpn_binding_end(const struct zevpn_binding **binding);
 
-/* The devices of an instance, NULL and 0 for none */
+/* Where an instance stands, and the same devices as interfaces: NULL where that has none */
 struct zevpn_devices {
+	struct zevpn_stand at;
 	struct interface *vxlan;
 	struct interface *bridge;
-	/* the bridge filters: its rows of the instance are at the VLAN, else at none */
-	bool filters;
-	vlanid_t vlan;
-	/* no other instance of its kind has that VLAN, or the bridge without filtering */
-	bool has;
-	/* the number of the VXLAN device's stay in the bridge: it left and came back with another */
-	uint32_t stay;
 	struct interface *svi;
 	/* of an L3 instance */
 	struct interface *macvlan;
@@ -75,6 +70,11 @@ struct zevpn_devices {
  */
 extern void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
 		       bool other_device);
+/*
+ * The word alone, the devices stay. Whether zebra may use the VXLAN device at all is
+ * a fact of the flood entries of an L2 instance: they are due if it is another one.
+ */
+extern void zevpn_word_set(const struct zevpn_binding *binding, enum zevpn_word word);
 
 /*
  * The one question of who writes a row of the kernel for an instance: the instance

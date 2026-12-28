@@ -217,7 +217,7 @@ unsigned int zevpn_vlan_vnis_show(const struct zevpn_vlan *vlan, vlanid_t vid, s
 	for (unsigned int i = 0; vlan && i < ZEVPN_VLAN_KINDS; i++)
 		for (b = zevpn_claims_const_first(&vlan->kinds[i].claims); b;
 		     b = zevpn_vlan_next(b)) {
-			if (!vlan->vid && b->vid != vid)
+			if (!vlan->vid && b->held.place.vlan != vid)
 				continue;
 			n++;
 			holds = vlan->kinds[i].state.holder == vni_of(b);

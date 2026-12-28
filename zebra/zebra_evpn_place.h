@@ -303,6 +303,8 @@ struct zevpn_stand {
 	struct ethaddr svi_mac;
 };
 
+extern bool zevpn_stand_same(const struct zevpn_stand *a, const struct zevpn_stand *b);
+
 /*
  * What a look has to do between held and now. It is asked with the word of
  * zevpn_place_decide() in front of the endpoint for what the place needs, and

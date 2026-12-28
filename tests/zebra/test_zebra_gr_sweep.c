@@ -1647,6 +1647,7 @@ static const char *const kind_names[NKINDS] = {
 static struct zebra_evpn *kinds_evpn;
 static struct zebra_l3vni *kinds_l3vni;
 static struct interface kinds_vxlan = { .name = "vxlan2" };
+static struct interface kinds_bridge = { .name = "br" };
 static const esi_t kinds_segment = { .val = { 0x03, 0, 0, 0x5e, 0, 0x53, 0xab, 0, 0, 1 } };
 
 static uint8_t kind_n(enum kind kind, unsigned int item)
@@ -1671,12 +1672,12 @@ static struct ethaddr kind_mac(enum kind kind, unsigned int item)
 static void kinds_instances(vni_t vni, vni_t l3vni)
 {
 	static struct zebra_if vxlan_info, bridge_info;
-	static struct interface bridge = { .name = "br", .info = &bridge_info };
 	static struct zevpn_binding bound;
 
+	kinds_bridge.info = &bridge_info;
 	kinds_vxlan.info = &vxlan_info;
 	kinds_vxlan.flags = IFF_UP | IFF_RUNNING;
-	vxlan_info.brslave_info.br_if = &bridge;
+	vxlan_info.brslave_info.br_if = &kinds_bridge;
 	vxlan_info.zif_type = ZEBRA_IF_VXLAN;
 	vxlan_info.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	kinds_evpn = zebra_evpn_add(vni);
@@ -1698,6 +1699,7 @@ static void says_flood_address(struct zserv *client, struct ipaddr *vtep)
 	struct zevpn_binding bound = *unbound;
 
 	bound.vxlan_if = &kinds_vxlan;
+	bound.bridge_if = &kinds_bridge;
 	kinds_evpn->binding = &bound;
 	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, kinds_evpn->vni, vtep, VXLAN_FLOOD_DISABLED,
 				    zserv_client_number(client));
@@ -1967,6 +1969,7 @@ static void evpn_queue_runs(void)
 	struct zevpn_binding bound = *unbound;
 
 	bound.vxlan_if = &kinds_vxlan;
+	bound.bridge_if = &kinds_bridge;
 	kinds_evpn->binding = &bound;
 	queue_runs();
 	kinds_evpn->binding = unbound;

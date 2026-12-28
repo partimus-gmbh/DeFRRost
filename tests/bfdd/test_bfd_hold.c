@@ -25,9 +25,12 @@ static const char *const event_names[] = {
 	[BFD_HOLD_SHUTDOWN] = "shutdown",
 };
 
+static bool all_ok = true;
+
 static void report(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	all_ok = all_ok && ok;
 }
 
 /* One cell: from hold, event gives action and the holders after it. */
@@ -304,5 +307,5 @@ int main(int argc, char **argv)
 	report("every commit applied, with clients between prepare and apply", commits(true));
 	report("every commit aborted, with clients between prepare and abort", commits(false));
 	report("a shutdown frees what is held", shutdowns());
-	return 0;
+	return all_ok ? 0 : 1;
 }

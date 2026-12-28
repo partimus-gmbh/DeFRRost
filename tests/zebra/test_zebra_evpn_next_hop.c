@@ -425,8 +425,7 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 	struct zebra_if *zif = vx->info;
 	struct hash *vnis;
 
-	SET_IPADDR_V4(&zif->l2info.vxl.vtep_ip);
-	inet_pton(AF_INET, "192.0.2.1", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
+	link_source_set(vx, "192.0.2.1");
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
 	zebra_l2_port_bridge_set(zif, bridge);

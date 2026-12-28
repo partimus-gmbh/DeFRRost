@@ -37,23 +37,19 @@ struct zevpn_binding {
 		struct zebra_l3vni *l3;
 	} inst;
 
+	/*
+	 * Where it stands and why it does not serve, as its look found it last: each
+	 * device by the number and the life that it had then, as zebra can have the same
+	 * interface for the one that comes after it (zevpn_on_bridge()). Between a change
+	 * and the look behind it this is what was before, and what bgpd has. Of an L2
+	 * instance the place alone.
+	 */
+	struct zevpn_stand held;
 	/* the VXLAN device that carries the VNI */
 	struct interface *vxlan_if;
-	/*
-	 * its bridge, the number and the life that had when it was written, as zebra
-	 * can have the same interface for the bridge that comes after it
-	 * (zevpn_on_bridge()), and the VLAN it maps the VNI to
-	 */
+	/* its bridge */
 	struct interface *bridge_if;
-	ifindex_t bridge_ifindex;
-	int64_t bridge_incarnation;
-	bool filters;
-	vlanid_t vid;
-	/* that VLAN is its own (zevpn_has_place()) */
-	bool has;
-	/* the device's stay in the bridge */
-	uint32_t stay;
-	/* the SVI of that VLAN on that bridge */
+	/* the SVI of the VLAN on that bridge */
 	struct interface *svi_if;
 	/* L3: the MAC-VLAN on the SVI that gives the router MAC */
 	struct interface *mac_vlan_if;
@@ -79,14 +75,26 @@ struct zevpn_binding {
 	uint64_t mark;
 };
 
+/* The place of the instance, and its word */
+static inline const struct zevpn_place *zevpn_place_of(const struct zevpn_binding *binding)
+{
+	return &binding->held.place;
+}
+
+/* The VLAN of its rows in the bridge, 0 while that does not filter */
+static inline vlanid_t zevpn_rows_vlan(const struct zevpn_binding *binding)
+{
+	return binding->held.place.filters ? binding->held.place.vlan : 0;
+}
+
 /* Whether the binding names the bridge br_if as it is now, NULL for none */
 static inline bool zevpn_on_bridge(const struct zevpn_binding *binding,
 				   const struct interface *br_if)
 {
 	return binding->bridge_if == br_if &&
-	       (!br_if ||
-		(binding->bridge_ifindex == br_if->ifindex &&
-		 binding->bridge_incarnation == zevpn_dev_live_incarnation(br_if->ifindex)));
+	       (!br_if || (binding->held.place.bridge.ifindex == br_if->ifindex &&
+			   binding->held.place.bridge.incarnation ==
+				   zevpn_dev_live_incarnation(br_if->ifindex)));
 }
 
 #ifdef __cplusplus

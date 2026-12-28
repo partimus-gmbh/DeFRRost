@@ -241,8 +241,10 @@ static uint64_t mark_of(vni_t vni)
 static void the_mark(void)
 {
 	struct devs d, d2;
-	const struct zevpn_devices there = {
-		.vxlan = &d.vx, .bridge = &d.br, .filters = true, .vlan = 20
+	struct zevpn_devices there = {
+		.at.place = { .filters = true, .vlan = 20 },
+		.vxlan = &d.vx,
+		.bridge = &d.br,
 	};
 	struct zevpn_devices to;
 	struct zebra_evpn *zevpn;
@@ -254,6 +256,8 @@ static void the_mark(void)
 	zevpn_domain_select(&zvrf_default);
 	devs_make(&d, 41, 42, 6001, 20, true);
 	devs_make(&d2, 43, 44, 6001, 20, true);
+	there.at.place.bridge.ifindex = d.br.ifindex;
+	there.at.place.bridge.incarnation = zevpn_dev_live_incarnation(d.br.ifindex);
 	zevpn = zebra_evpn_add(6001);
 	zevpn_bind(zevpn->binding, &there, false);
 
@@ -277,12 +281,12 @@ static void the_mark(void)
 	m = mark_of(6001);
 	ok = m > m0;
 	to = there;
-	to.vlan = 21;
+	to.at.place.vlan = 21;
 	zevpn_bind(zevpn->binding, &to, false);
 	zevpn_bind(zevpn->binding, &there, false);
 	ok = ok && mark_of(6001) > m;
 	m = mark_of(6001);
-	to.vlan = 0;
+	to.at.place.vlan = 0;
 	zevpn_bind(zevpn->binding, &to, false);
 	zevpn_bind(zevpn->binding, &there, false);
 	ok = ok && mark_of(6001) > m;

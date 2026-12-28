@@ -74,7 +74,7 @@ static bool call_wish(void *arg, const struct zfdb_key *key)
 		/* the objects of a device end with it, so the index is that of the key */
 		.bound = zevpn->binding->vxlan_if &&
 			 zevpn->binding->vxlan_if->ifindex == key->ifindex &&
-			 !zevpn_place_refuses(zevpn->held.word),
+			 !zevpn_place_refuses(zevpn_place_of(zevpn->binding)->word),
 		.said = vtep && vtep->said && vtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL,
 		.floods = zebra_evpn_flooding_head_end(zevpn),
 	};
@@ -295,7 +295,7 @@ void zflood_row_heard(const struct interface *vxlan_if, vni_t vni, const struct 
 	if (zevpn) {
 		/* on a device that zebra may not use one without the mark is somebody else's */
 		heard.serves = zevpn->binding->vxlan_if == vxlan_if &&
-			       !zevpn_place_refuses(zevpn->held.word);
+			       !zevpn_place_refuses(zevpn_place_of(zevpn->binding)->word);
 		/* bgpd's word is about the VNI, whichever device it had before */
 		word = zebra_evpn_vtep_find(zevpn, vtep);
 		heard.known = word && word->said;

@@ -353,6 +353,17 @@ static bool rows_move(const struct zevpn_place *h, const struct zevpn_place *n)
 	       h->has != n->has;
 }
 
+bool zevpn_stand_same(const struct zevpn_stand *a, const struct zevpn_stand *b)
+{
+	const struct zevpn_place *p = &a->place, *q = &b->place;
+
+	return !rows_move(p, q) && same_if(p->svi, q->svi) && p->svi_up == q->svi_up &&
+	       p->svi_outside == q->svi_outside && p->macvlan == q->macvlan &&
+	       p->word == q->word && a->single == b->single && a->svi_vrf == b->svi_vrf &&
+	       !memcmp(&a->vxlan_mac, &b->vxlan_mac, ETH_ALEN) &&
+	       !memcmp(&a->svi_mac, &b->svi_mac, ETH_ALEN);
+}
+
 struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held, const struct zevpn_stand *now)
 {
 	const struct zevpn_place *h = &held->place, *n = &now->place;

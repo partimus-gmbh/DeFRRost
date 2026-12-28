@@ -615,9 +615,24 @@ static void forget(void)
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+/* the domain of the bridge domains, as a commit declares it */
+static void domain_declare(void)
+{
+	const struct zsvc_settings settings = {};
+	struct lyd_node *tree = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx,
+			       "{\"frr-services:services\":{\"domain\":[{\"name\":\"fabric\"}]}}",
+			       LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0, &tree) ||
+	    lyd_new_implicit_all(&tree, NULL, LYD_IMPLICIT_NO_STATE, NULL))
+		exit(1);
+	zevpn_domain_declare(tree, yang_dnode_get(tree, "/frr-services:services/domain"), true,
+			     &settings);
+	yang_dnode_free(tree);
+}
+
 int main(int argc, char **argv)
 {
-	struct zsvc_domain *domain;
 	struct vrf *vrf;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -631,10 +646,7 @@ int main(int argc, char **argv)
 	zebra_if_init();
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	(void)zebra_vrf_alloc(vrf);
-	domain = XCALLOC(MTYPE_ZSVC_DOMAIN, sizeof(*domain));
-	strlcpy(domain->name, "fabric", sizeof(domain->name));
-	domain->enabled = true;
-	zsvc_domains_add(&zsvc_domains, domain);
+	domain_declare();
 	zsvc_vrrp_client = &client;
 	zrouter.mgmt_config_ready = true;
 

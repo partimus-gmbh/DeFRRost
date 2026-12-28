@@ -1087,16 +1087,15 @@ static void vlan_is(vlanid_t vlan)
 /* The instance gets the place on its device or loses it */
 static void place_is(const struct zevpn_binding *b, bool has)
 {
-	const struct zevpn_devices to = {
+	struct zevpn_devices to = {
+		.at = b->held,
 		.vxlan = b->vxlan_if,
 		.bridge = b->bridge_if,
-		.filters = b->filters,
-		.vlan = b->vid,
-		.has = has,
 		.svi = b->svi_if,
 		.macvlan = b->mac_vlan_if,
 	};
 
+	to.at.place.has = has;
 	zevpn_bind(b, &to, false);
 }
 

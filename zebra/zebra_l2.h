@@ -170,7 +170,7 @@ struct zebra_vxlan_vni_info {
 	};
 };
 
-/* zebra L2 interface information - VXLAN interface */
+/* What a link message says of a VXLAN device */
 struct zebra_l2info_vxlan {
 	struct zebra_vxlan_vni_info vni_info;
 	struct ipaddr vtep_ip;	/* Local tunnel IP */
@@ -185,10 +185,19 @@ struct zebra_l2info_bondslave {
 	struct interface *bond_if; /* Pointer to master */
 };
 
+/*
+ * zebra L2 interface information - VXLAN interface: the VNIs it carries. Its
+ * local address and its lower link are in the record of the device
+ * (zevpn_dev_record_of()).
+ */
+struct zebra_l2if_vxlan {
+	struct zebra_vxlan_vni_info vni_info;
+};
+
 union zebra_l2if_info {
 	struct zebra_l2info_bridge br;
 	struct zebra_l2info_vlan vl;
-	struct zebra_l2info_vxlan vxl;
+	struct zebra_l2if_vxlan vxl;
 	struct zebra_l2info_gre gre;
 	struct zebra_l2info_macvlan mvl;
 };

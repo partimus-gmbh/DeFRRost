@@ -70,10 +70,8 @@ static struct zevpn_devices instance_now(void)
 {
 	static struct zebra_evpn zevpn = { .vni = VNI };
 	const struct zevpn_binding binding = { .kind = ZEVPN_INST_L2, .inst.l2 = &zevpn };
-	struct zevpn_devices devs;
 
-	(void)zevpn_stand_now(&binding, &devs);
-	return devs;
+	return zevpn_stand_now(&binding);
 }
 
 /* ---- the devices ---- */
@@ -257,7 +255,8 @@ static void two_svis(void)
 		link = link && b->link_ifindex == link_due;
 		if (b->state == ZSVC_SVI_RESOLVED)
 			same = same && devs.svi && b->svi_ifindex == devs.svi->ifindex &&
-			       b->br_ifindex == devs.bridge->ifindex && b->vid == devs.vlan;
+			       b->br_ifindex == devs.bridge->ifindex &&
+			       b->vid == devs.at.place.vlan;
 		else
 			same = same &&
 			       (!devs.svi || !if_is_operative(devs.svi) || devs.svi->vrf != red);
