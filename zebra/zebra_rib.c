@@ -6332,6 +6332,8 @@ void rib_sweep_route(struct event *t)
 
 	zebra_router_sweep_route();
 	zebra_router_sweep_nhgs();
+	/* behind the last route that can go by them */
+	zebra_vxlan_svd_nh_swept();
 	zebra_evpn_nh_sweep();
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 

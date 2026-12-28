@@ -92,8 +92,8 @@ struct zebra_neigh_db_head svd_nh_table[1];
 /* Those that nobody uses, the first one to go is first. One timer for all */
 static struct svd_waiting_head svd_waiting = INIT_HEAP(svd_waiting);
 static struct event *svd_timer;
-/* When zebra started, of svd_nh_now(). Set with the table, before a row can be found */
-static int64_t svd_started;
+/* When the routes of an earlier zebra were swept, of svd_nh_now(). 0: not yet */
+static int64_t svd_swept;
 
 /* static function declarations */
 static void zevpn_print_neigh_all_evpn(struct zebra_evpn *zevpn, void *arg);
@@ -1508,14 +1508,13 @@ static void svd_nh_does(struct zebra_neigh *n, enum svd_nh_event_kind kind)
 	const struct svd_nh_event ev = {
 		.kind = kind,
 		.now = svd_nh_now(),
-		.started = svd_started,
+		.swept = svd_swept,
 		.keep = zrouter.nhg_keep,
 		/* a zebra that ends waits for nothing */
 		.device_up = if_is_operative(svd_if) && !zebra_router_in_shutdown(),
 	};
 	enum svd_nh_do todo;
 
-	assert(svd_started);
 	todo = svd_nh_step(&nh->stay, &ev);
 	if (todo == SVD_NH_DO_NOTHING)
 		return;
@@ -1557,6 +1556,12 @@ static void svd_nh_all_do(const struct interface *svd_if, enum svd_nh_event_kind
 void zebra_vxlan_svd_nh_device_ends(const struct interface *svd_if)
 {
 	svd_nh_all_do(svd_if, SVD_NH_EV_DEVICE_ENDS);
+}
+
+void zebra_vxlan_svd_nh_swept(void)
+{
+	svd_swept = svd_nh_now();
+	svd_nh_all_do(NULL, SVD_NH_EV_SWEPT);
 }
 
 void zebra_vxlan_svd_nh_config_read(void)
@@ -5385,7 +5390,6 @@ void zebra_vxlan_init(void)
 					  "Zebra VRF L3 VNI table");
 
 	zebra_neigh_db_init(svd_nh_table);
-	svd_started = svd_nh_now();
 
 	/* the pulls answer from "none, off" */
 	zevpn_source_settle();

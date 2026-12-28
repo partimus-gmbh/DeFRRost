@@ -282,11 +282,13 @@ extern int zebra_vxlan_if_del(struct interface *ifp);
 /*
  * The neighbors of tunnel endpoints on a single VXLAN device that nobody uses stay for a
  * time (zebra_evpn_nh_stay.h). They end with the device, when it goes down too. One of an
- * earlier zebra is found. The first configuration is read: it has the keep-time.
+ * earlier zebra is found, and its time begins when the routes of that one are swept. The
+ * first configuration is read: it has the keep-time.
  */
 extern void zebra_vxlan_svd_nh_device_ends(const struct interface *svd_if);
 extern void zebra_vxlan_svd_nh_found(struct interface *svd_if, const struct ipaddr *ip,
 				     const struct ethaddr *mac);
+extern void zebra_vxlan_svd_nh_swept(void);
 extern void zebra_vxlan_svd_nh_config_read(void);
 extern void zebra_vxlan_if_ref_cleanup(struct interface *ifp);
 extern void zebra_vxlan_init_tables(struct zebra_vrf *zvrf);

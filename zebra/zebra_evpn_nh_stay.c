@@ -32,6 +32,15 @@ static enum svd_nh_do waits_until(struct svd_nh_stay *stay, const struct svd_nh_
 	return stay->until > ev->now ? SVD_NH_DO_WAIT : ends(stay);
 }
 
+/* The routes of the earlier zebra go by it until the sweep, and one can outlive that */
+static enum svd_nh_do inherited_waits(struct svd_nh_stay *stay, const struct svd_nh_event *ev)
+{
+	if (!ev->swept)
+		return SVD_NH_DO_NOTHING;
+	stay->least = MAX(stay->least, end_from(ev, ev->swept));
+	return waits_until(stay, ev, stay->least);
+}
+
 enum svd_nh_do svd_nh_step(struct svd_nh_stay *stay, const struct svd_nh_event *ev)
 {
 	switch (ev->kind) {
@@ -49,20 +58,18 @@ enum svd_nh_do svd_nh_step(struct svd_nh_stay *stay, const struct svd_nh_event *
 			return SVD_NH_DO_NOTHING;
 		return ev->device_up ? waits_until(stay, ev, stay->least) : ends(stay);
 	case SVD_NH_EV_FOUND:
-		if (stay->users || stay->until)
+		if (stay->users || stay->until || stay->inherited)
 			return SVD_NH_DO_NOTHING;
 		stay->inherited = true;
-		return waits_until(stay, ev, end_from(ev, ev->started));
+		return inherited_waits(stay, ev);
+	case SVD_NH_EV_SWEPT:
 	case SVD_NH_EV_CONFIG_READ:
-		if (!stay->inherited)
-			return SVD_NH_DO_NOTHING;
-		stay->inherited = false;
-		return waits_until(stay, ev, end_from(ev, ev->started));
+		return stay->inherited ? inherited_waits(stay, ev) : SVD_NH_DO_NOTHING;
 	case SVD_NH_EV_CLOCK:
 		return stay->until && stay->until <= ev->now ? ends(stay) : SVD_NH_DO_NOTHING;
 	case SVD_NH_EV_DEVICE_ENDS:
 		stay->least = 0;
-		return stay->until ? ends(stay) : SVD_NH_DO_NOTHING;
+		return stay->users ? SVD_NH_DO_NOTHING : ends(stay);
 	}
 	assert(!"Reached end of function we should never hit");
 }
