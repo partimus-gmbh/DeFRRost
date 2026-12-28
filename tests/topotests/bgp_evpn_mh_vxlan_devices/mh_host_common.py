@@ -63,6 +63,55 @@ while True:
 """
 
 
+# FLOWS flows of UDP in turn, one frame each ms. The kernel picks the leaf of a flow by its
+# hash: the ports are in it, the addresses of a frame that is not IP are not.
+FLOWS = 16
+FLOW_PORT = 7777
+SEND_FLOWS = """
+import socket, struct, sys, time
+dev, count, flows, port = sys.argv[1], *map(int, sys.argv[2:])
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind((dev, 0))
+eth = bytes.fromhex("0200005e0100" "0200005e02aa" "0800")
+ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 48, 0, 0, 64, 17, 0, b"\\x0a\\1\\0\\x42", b"\\x0a\\1\\0\\x4d")
+total = sum(struct.unpack("!10H", ip))
+total = (total & 0xffff) + (total >> 16)
+ip = ip[:10] + struct.pack("!H", ~total & 0xffff) + ip[12:]
+begin = time.monotonic()
+for n in range(count):
+    try:
+        s.send(eth + ip + struct.pack("!HHHHI", 20000 + n % flows, port, 28, 0, n) + bytes(16))
+    except OSError:
+        pass
+    time.sleep(max(0, begin + (n + 1) / 1000 - time.monotonic()))
+"""
+# all protocols: a bridge takes a frame before a socket for one of them sees it
+HEAR_FLOWS = """
+import signal, socket, sys
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
+s.bind((sys.argv[1], 0))
+port = int(sys.argv[2]).to_bytes(2, "big")
+got = {}
+def end(*_):
+    print(sorted(got.items()), flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, end)
+print("ready", flush=True)
+while True:
+    try:
+        f, where = s.recvfrom(2048)
+    except OSError:
+        # the device went away, what was heard before counts
+        continue
+    if where[2] == socket.PACKET_OUTGOING or f[12:14] != b"\\x08\\0" or f[23] != 17:
+        continue
+    if f[36:38] == port:
+        n = int.from_bytes(f[42:46], "big")
+        got[n] = got.get(n, 0) + 1
+"""
+
+
 def bond(node, name, members, mode):
     "The bond anew in this mode, with its members and its place in a bridge."
     for port in members:
@@ -167,6 +216,66 @@ class _Flow:
         got = self.ear.communicate(timeout=10)[0]
         # {number: how often}
         return dict(eval(got))  # pylint: disable=eval-used
+
+
+def flows_to_host(seconds, during):
+    """h3 sends to the host for so long, during runs 3 s after the begin. First the leaves
+    of each flow before that, and for how many ms its frames were lost and came twice.
+    Then the broadcasts of the host's own that came back to it: it sends all the time, and
+    every second frame is one. The others go to h3, whose address ages out while it sends
+    with that of the flows. What nobody knows is flooded and passes on every node.
+    """
+    tgen = running()
+    hm, h3 = tgen.gears["hm"], tgen.gears["h3"]
+    count, vlan = seconds * 1000, "%s.100" % HOST_BOND
+    ears = {name: (tgen.gears[name], "vxlan100") for name in ES_LEAVES}
+    ears["hm"] = (hm, vlan)
+    for name, (node, dev) in ears.items():
+        args = ["python3", "-c", HEAR_FLOWS, dev, str(FLOW_PORT)]
+        ears[name] = node.popen(args, text=True)
+        assert ears[name].stdout.readline().strip() == "ready"
+    own = _Flow(("\\x88\\xb6", "0x88b6"), "0200005e01")
+    own.listen(hm, vlan)
+    # the leaves have the address of the host for as long as it speaks
+    address = json.loads(h3.cmd_raises("ip -j link show h3-eth0"))[0]["address"]
+    args = ["python3", "-c", SEND, vlan, address, str(count + 1000)]
+    host = hm.popen(args, text=True)
+    time.sleep(1)
+    args = [
+        "python3",
+        "-c",
+        SEND_FLOWS,
+        "h3-eth0",
+        str(count),
+        str(FLOWS),
+        str(FLOW_PORT),
+    ]
+    mouth = h3.popen(args, text=True)
+    time.sleep(3)
+    during()
+    assert mouth.wait(timeout=seconds + 60) == 0
+    assert host.wait(timeout=60) == 0
+    time.sleep(0.5)
+    heard = {}
+    for name, ear in ears.items():
+        ear.terminate()
+        got = ear.communicate(timeout=10)[0]
+        heard[name] = dict(eval(got))  # pylint: disable=eval-used
+    flows = {
+        flow: {
+            "by": [
+                n
+                for n in ES_LEAVES
+                if any(i in heard[n] for i in range(flow, 2500, FLOWS))
+            ],
+            "lost": FLOWS
+            * sum(1 for i in range(flow, count, FLOWS) if i not in heard["hm"]),
+            "twice": FLOWS
+            * sum(1 for i in range(flow, count, FLOWS) if heard["hm"].get(i, 0) > 1),
+        }
+        for flow in range(FLOWS)
+    }
+    return flows, sorted(n for n in own.heard() if n % 2 == 0)
 
 
 def traffic(seconds, during, leaves=ES_LEAVES, back=False):

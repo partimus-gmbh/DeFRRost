@@ -48,6 +48,7 @@ from mh_devices_common import (  # noqa: E402
 from mh_host_common import (  # noqa: E402
     HOST_BOND,
     bond,
+    flows_to_host,
     host_bond,
     told,
     traffic,
@@ -64,6 +65,7 @@ from mh_leaf_common import (  # noqa: E402
     host_uses_leaf2,
     kill,
     knows_h3,
+    leaf2_serves,
     says,
     set_delay,
     set_uplink,
@@ -81,6 +83,10 @@ from mh_port_down_common import (  # noqa: E402
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
+# of one flow, while its leaf or the link to it is away
+FLOW_LOST_MS = 500
+# an election waits for 3 s, and the first frame behind it is up to a second late
+DARK_MS = 4000
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='%s']"
 
@@ -237,6 +243,186 @@ def test_what_the_host_loses_at_a_boot(mode, leaf, record_property):
     for what in ("broadcast", "unicast"):
         assert got[what]["lost"] < 100, (what, got)
         assert got[what]["twice"] == 0, (what, got)
+
+
+@pytest.mark.parametrize("what", ["boot", "link"])
+def test_what_the_host_gets(mode, leaf, what, record_property):
+    """h3 behind leaf3 sends to the host while leaf2 boots, or its link to the host is
+    away and returns. A flow that went by leaf2 goes by leaf1 until the host takes frames
+    from leaf2 again: with LACP that is later than the link is up. The host can send by
+    leaf2 before that, and leaf1 gives none of these frames back to it."""
+    if mode != "802.3ad":
+        pytest.skip("a host with active-backup takes frames from one link alone")
+
+    def _anew():
+        if what == "boot":
+            _boots(leaf, mode)
+            set_uplink(leaf, "up")
+        else:
+            leaf.cmd_raises("ip link set %s down" % member(leaf))
+            topotest.sleep(3, "the flows go by leaf1")
+            leaf.cmd_raises("ip link set %s up" % member(leaf))
+        is_now(leaf, OPEN, 60)
+
+    got, own = flows_to_host(30 if what == "boot" else 15, _anew)
+    record_property("flows", str(got))
+    record_property("back", str(own))
+    moved = {n: flow for n, flow in got.items() if flow["by"] == ["leaf2"]}
+    assert moved, "no flow went by leaf2, so the case says nothing: %s" % got
+    late = {n: flow for n, flow in got.items() if flow["lost"] > FLOW_LOST_MS}
+    assert not late, "the flows that lost more than %d ms" % FLOW_LOST_MS
+    assert not own, "%d frames of the host came back to it" % len(own)
+
+
+@pytest.mark.parametrize("ends", ["time", "bypass", "mode"])
+def test_a_host_without_lacp(mode, leaf, ends):
+    """The bond of leaf2 speaks LACP and nobody answers. The segment is announced 10 s
+    after the link came up, and at once with bypass or in another mode."""
+    if mode != "802.3ad":
+        pytest.skip("the bond of leaf2 speaks no LACP")
+    hm = running().gears["hm"]
+    bypass = "configure terminal\ninterface %s\n %sevpn mh bypass\n"
+
+    def _up():
+        es = evpn_zebra_es(leaf, ESI)
+        return "operUp" in es.get("flags", []), es.get("waitsForLacp", False)
+
+    leaf.cmd_raises("ip link set %s down" % member(leaf))
+    hm.cmd_raises("ip link set hm-eth1 nomaster")
+    hm.cmd_raises("ip link set hm-eth1 up")
+    try:
+        topotest.expect_within(_up, (False, False), 10, "the port has no link")
+        leaf.cmd_raises("ip link set %s up" % member(leaf))
+        begin = time.monotonic()
+        topotest.expect_within(_up, (False, True), 3, "the port waits for LACP")
+        if ends == "time":
+            while time.monotonic() < begin + 8:
+                assert _up() == (False, True)
+                topotest.sleep(0.5, "nobody answers")
+            limit = 13
+        else:
+            limit = time.monotonic() - begin + 2
+            if ends == "bypass":
+                config(leaf, bypass % (ES_IF, ""))
+            else:
+                entry_mode(leaf.name, "single-active")
+        left = begin + limit - time.monotonic()
+        topotest.expect_within(_up, (True, False), left, "it counts as up")
+        # it stays so, whatever the host does
+        topotest.sleep(1, "nothing is looked at behind that")
+        assert _up() == (True, False)
+    finally:
+        config(leaf, bypass % (ES_IF, "no "))
+        entry_mode(leaf.name, "all-active")
+        hm.cmd_raises("ip link set hm-eth1 down")
+        hm.cmd_raises("ip link set hm-eth1 master %s" % HOST_BOND)
+        hm.cmd_raises("ip link set hm-eth1 up")
+
+
+def test_lacp_takes_longer_than_the_election(mode, leaf, record_property):
+    """The host answers with LACP 5 s after the link of leaf2 is back, and leaf2 is the
+    forwarder. The time that it gives leaf1 to close begins when it is announced and not
+    with the link: no broadcast gets to the host by both."""
+    if mode != "802.3ad":
+        pytest.skip("the bond of leaf2 speaks no LACP")
+    hm = running().gears["hm"]
+
+    def _late():
+        leaf.cmd_raises("ip link set %s up" % member(leaf))
+        topotest.expect_within(
+            lambda: evpn_zebra_es(leaf, ESI).get("waitsForLacp", False),
+            True,
+            3,
+            "the port waits for LACP",
+        )
+        topotest.sleep(5, "longer than an election waits")
+        assert "operUp" not in evpn_zebra_es(leaf, ESI).get("flags", [])
+        hm.cmd_raises("ip link set hm-eth1 down")
+        hm.cmd_raises("ip link set hm-eth1 master %s" % HOST_BOND)
+        hm.cmd_raises("ip link set hm-eth1 up")
+        leaf2_serves()
+
+    PREFERENCE.update(leaf1=30000)
+    try:
+        entry_mode("leaf1", "all-active")
+        leaf2_serves()
+        leaf.cmd_raises("ip link set %s down" % member(leaf))
+        hm.cmd_raises("ip link set hm-eth1 nomaster")
+        hm.cmd_raises("ip link set hm-eth1 up")
+        to, back = traffic(22, _late, ["leaf1"], back=True)
+    finally:
+        PREFERENCE.update(leaf1=50000)
+        entry_mode("leaf1", "all-active")
+        hm.cmd_raises("ip link set hm-eth1 down")
+        hm.cmd_raises("ip link set hm-eth1 master %s" % HOST_BOND)
+        hm.cmd_raises("ip link set hm-eth1 up")
+        leaf.cmd_raises("ip link set %s up" % member(leaf))
+    record_property("from the host, to it", "%s, %s" % (to, back))
+    assert back["broadcast"]["twice"] == 0, back
+    assert to["broadcast"]["twice"] == 0, to
+
+
+@pytest.mark.parametrize("ac_df", [True, False], ids=["ac-df", "no-ac-df"])
+def test_how_long_an_election_is_dark(mode, leaf, ac_df, record_property):
+    """The link of leaf2 returns, and leaf2 is the forwarder. Leaf1 closes when it hears of
+    leaf2, and leaf2 opens 3 s behind that. With AC-DF both go by the time that LACP
+    agrees. Without it the ES route alone elects, so both go by the link."""
+    if mode != "802.3ad":
+        pytest.skip("a host with active-backup takes frames from one link alone")
+    PREFERENCE.update(leaf1=30000)
+    try:
+        for name in ES_LEAVES:
+            entry_mode(name, "all-active", **{"ac-influenced": ac_df})
+        leaf2_serves()
+        leaf.cmd_raises("ip link set %s down" % member(leaf))
+
+        def _returns():
+            leaf.cmd_raises("ip link set %s up" % member(leaf))
+            leaf2_serves()
+
+        to, back = traffic(15, _returns, ["leaf1"], back=True)
+    finally:
+        PREFERENCE.update(leaf1=50000)
+        for name in ES_LEAVES:
+            entry_mode(name, "all-active")
+        leaf.cmd_raises("ip link set %s up" % member(leaf))
+    record_property("from the host, to it", "%s, %s" % (to, back))
+    # every second frame is a broadcast
+    assert 2 * back["broadcast"]["lost"] < DARK_MS, back
+    assert back["broadcast"]["twice"] == 0, back
+
+
+@pytest.mark.parametrize("what, limit", [("link", 4500), ("boot", 7500)])
+def test_a_host_with_one_leaf(mode, leaf, what, limit, record_property):
+    """The host has no link to leaf1. It takes frames from its only link before LACP has
+    agreed, and nobody else can send to it, so leaf2 waits for nothing: it is announced
+    with the link. The time that is lost has the 3 s of the link, or the boot, in it."""
+    if mode != "802.3ad":
+        pytest.skip("the bond of leaf2 speaks no LACP")
+    other = running().gears["leaf1"]
+
+    def _anew():
+        if what == "boot":
+            _boots(leaf, mode)
+            set_uplink(leaf, "up")
+        else:
+            leaf.cmd_raises("ip link set %s down" % member(leaf))
+            topotest.sleep(3, "the host is cut off")
+            leaf.cmd_raises("ip link set %s up" % member(leaf))
+        is_now(leaf, OPEN, 60)
+
+    other.cmd_raises("ip link set %s down" % member(other))
+    try:
+        topotest.expect_within(
+            functools.partial(_peers_at, "leaf2"), [], 60, "leaf1 is not announced"
+        )
+        to, back = traffic(25 if what == "boot" else 15, _anew, [leaf.name], back=True)
+    finally:
+        other.cmd_raises("ip link set %s up" % member(other))
+    record_property("from the host, to it", "%s, %s" % (to, back))
+    # every second frame is a broadcast
+    assert 2 * back["broadcast"]["lost"] < limit, back
+    assert 2 * back["unicast"]["lost"] < limit, back
 
 
 def test_no_word_until_the_limit(mode, leaf):

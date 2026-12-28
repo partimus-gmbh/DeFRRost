@@ -69,13 +69,13 @@ def host_uses_leaf2(mode):
         )
 
 
-def entry_mode(name, es_mode):
+def entry_mode(name, es_mode, **election):
     entry = {
         "name": ES_IF,
         "esi": ESI,
         "interface": ES_IF,
         "mode": es_mode,
-        "df-election": {"preference": PREFERENCE[name]},
+        "df-election": {"preference": PREFERENCE[name], **election},
     }
     data = {"frr-services:ethernet-segment": [entry]}
     edit_ok(running().gears[name], "replace", segment_path(ES_IF), data)
