@@ -4397,11 +4397,20 @@ static bool port_covered(void)
 {
 	enum zebra_evpn_es_covered covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
 	bool ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_NOT_KNOWN);
+	struct scene s;
 
 	ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_NOT_KNOWN) && ok;
 	ok = covered_is(scene_shut(), &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
 	/* it has been up since, and a row that is lost sets no link down */
 	ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
+
+	/* a row for LACP at a link of its bond is missing, which opens nothing */
+	s = scene_shut();
+	s.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	s.devs[ACC - BR].bond = PORT;
+	s.devs[ACC - BR].out_of_sync = true;
+	covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
+	ok = covered_is(s, &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
 
 	/* an open port is known at once, its frames are no reason to hold it */
 	covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
