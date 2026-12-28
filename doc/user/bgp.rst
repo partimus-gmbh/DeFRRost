@@ -2846,9 +2846,10 @@ forward BUM traffic received via the overlay network. The settings are in
    Everything that withdraws the ES route is such a return: the port that goes down, a
    new RD or router ID, and each restart of bgpd, graceful or not. Before the PE takes
    part in the election again it has to know who is in charge. It waits 3 seconds, and
-   until all EVPN neighbors have sent their End-of-RIB. A neighbor that is down, or that
-   has no graceful restart, is waited for 10 seconds at most, one that owes its
-   End-of-RIB 120 seconds.
+   until all EVPN neighbors have sent their End-of-RIB. One that has no graceful restart
+   is waited for 10 seconds at most, one that owes its End-of-RIB 120 seconds. One that is
+   down has 10 seconds at an all-active segment, and the startup delay at another one
+   (:ref:`evpn-mh-startup-delay`).
 
    Its ES route is out meanwhile, so that the other PEs know its frames and do not send
    the broadcasts of the site back to it. It says a preference that takes no role: 0, with
@@ -3060,8 +3061,10 @@ It ends with the first of these:
 
 - The first routes are in: each configured EVPN neighbor has sent its End-of-RIB, or
   had its time for it, and the address of at least one of them can be reached. A
-  neighbor whose session does not come up is waited for 10 seconds from the first
-  session on. With graceful restart in mode ``restarter`` it can be longer, see below.
+  neighbor whose session does not come up is waited for until the startup delay is over,
+  since it can be the one that serves. It is 10 seconds if a neighbor that is up passes on
+  routes of other nodes, or if there is no route to the missing one
+  (:ref:`evpn-mh-missing-neighbor`).
 - EVPN is configured without a single neighbor for it.
 - The startup delay is over. This is so too when bgpd does not run, when no session
   comes up, or when the only neighbors are those of a listen range and none comes.
@@ -3069,14 +3072,9 @@ It ends with the first of these:
 With graceful restart in mode ``restarter`` bgpd selects no EVPN route before all
 configured EVPN neighbors have sent their End-of-RIB, or ``select-defer-time`` is over,
 120 seconds unless set. A PE that boots does not wait for that, unless it is a route
-reflector too (:ref:`bgp-GR-preserve-forwarding-state`). While a neighbor that is
-configured is gone, the ports of a PE that waits open after that time, and the startup delay
-is the limit above it. ``show bgp l2vpn evpn es ESI`` says so, how long it still takes, and
-in ``awaitedNeighbors`` which neighbors are waited for.
-To have the ports sooner, set a shorter ``select-defer-time`` or startup delay, or shut
-down the neighbor that is gone. In the default mode, ``helper``, no table waits, and the
-10 seconds above are all. A tenant VRF that waits for a neighbor of its own does not hold
-the ports: its routes come when that wait is over.
+reflector too (:ref:`bgp-GR-preserve-forwarding-state`). The startup delay is the limit
+above it. A tenant VRF that waits for a neighbor of its own does not hold the ports: its
+routes come when that wait is over.
 
 Do not set ``preserve-forwarding-state`` on a PE that is a route reflector too and serves a
 segment that is not all-active. When it boots it says that it went on forwarding, so the others
@@ -3116,6 +3114,70 @@ This is for a port that comes up. One that is up stays announced until its link 
 also when the server ends its LACP. Nothing is waited for with LACP bypass, at a segment
 that is single-active or port-active, and while no other PE of the segment is announced:
 then the server has no other way, and it uses its only link before LACP agrees.
+
+.. _evpn-mh-missing-neighbor:
+
+A neighbor that is gone
+"""""""""""""""""""""""
+bgpd can not tell a neighbor that is dead from one that is late, and a late one can have the
+VLANs of a segment open. So the startup delay counts twice: zebra holds the ports of a PE
+that boots for as long, and bgpd opens no VLAN of a segment that is ``single-active`` or
+``port-active`` before, also behind a restart of the daemons alone. There it is 10 seconds at
+least, whatever the startup delay says, counted from the first EVPN session. The election has
+3 seconds more. An all-active segment whose port is in service does not wait: behind a restart
+of the daemons both PEs forward, and a host can have the broadcasts of the overlay twice until
+they hear each other.
+
+**10 seconds are enough when the neighbor has no route.** A PE that is dead takes its address
+out of the underlay, and one that serves does not. So a neighbor whose address next-hop
+tracking does not reach is waited for 10 seconds, from the first session or from the time its
+route went, and with a new route for the startup delay again. The same holds while another
+neighbor passes on what the PEs say, as a route reflector does: it would name one that serves.
+
+How long the segment is dark when no other PE serves it, with the delay of 180 seconds:
+
+- All neighbors are there: 3 seconds.
+- A neighbor is gone, and so is its route, or the others are route reflectors: 13 seconds.
+- A neighbor is gone and **its address can still be reached**: 183 seconds. If the PEs of a
+  segment start at the same time, behind a power cut, one such PE anywhere in a full mesh holds
+  all their segments for that long, whether it has them or not. An all-active one is held for
+  the 180 seconds.
+- A PE that runs, and gets a new neighbor that never comes: 10 seconds more for a VLAN that
+  it takes over.
+- A PE that has the role by its preference starts, with graceful restart in mode
+  ``restarter``, and is late to hear another one: the others keep its routes of before and leave
+  it the role, so the segment is dark until it has heard them or its wait is over. At an
+  all-active one the broadcasts of the overlay are missing for as long.
+
+bgpd takes the route of zebra for the answer, and that can say yes for a PE that is dead:
+
+- a default route, where ``next-hop-tracking ipv4-resolve-via-default`` or
+  ``ipv6-resolve-via-default`` is true (unset, the profile decides), or an aggregate over the
+  loopbacks of the PEs;
+- a static route, or a session to an address of a network that both are connected to: the
+  PEs in one subnet, a neighbor at an interface;
+- a routing protocol that has not seen yet that it is gone.
+
+And it can say no for one that serves, when its route comes late: over a link or a spine that
+is slower than the first one. Then two PEs that do not hear each other have the VLAN open from
+13 seconds on, see :ref:`there <evpn-nodes-that-do-not-hear-each-other>`. A host at an
+all-active segment has the broadcasts of the overlay twice, and no loop. With a route that came
+15, 30 and 60 seconds behind the first session that was so for 3.7, 19.4 and 49.0 seconds.
+
+A neighbor passes routes on when it sent one with an ORIGINATOR_ID or a CLUSTER_LIST, or
+with eBGP one that begins in another AS than its own, in this session. So a neighbor with
+``local-as`` counts as one, although its routes can be its own: its peers wait 10 seconds. A
+spine that replaces the AS of the leaves by its own (``as-override``) does not count, and the
+wait is the startup delay.
+
+The wait ends at once when the neighbor is shut down, taken out of the configuration, or has no
+EVPN any more, and with a startup delay that is over: a new value counts from the first
+session too. Take a PE that is out of service for long out of the configuration of the
+others. With a shorter delay a session that comes later than that opens a VLAN twice, and
+a switch with a trunk to each PE has a loop until it is there.
+
+``show bgp l2vpn evpn es ESI`` has the neighbors that are waited for in ``awaitedNeighbors``
+and the seconds until the wait is over in ``firstRoutesRemainingSec``.
 
 EAD-per-ES fragmentation
 """"""""""""""""""""""""
