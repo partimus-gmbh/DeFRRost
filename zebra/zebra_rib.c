@@ -5711,9 +5711,10 @@ static bool rib_route_is_kernels(const struct route_entry *re)
  * trigger events for them when they are implicitly
  * deleted. Since we are already looking at the routes
  * over the device on a down event let's look at
- * the few kernel routes we may have
+ * the few kernel routes we may have.
+ * true: the kernel keeps it, false: a delete is queued for it
  */
-static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *walk,
+static bool rib_update_handle_kernel_route_down_possibility(struct nhg_walk *walk,
 							    struct route_node *rn,
 							    struct route_entry *re)
 {
@@ -5722,10 +5723,11 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 	const struct prefix_ipv6 *src_p;
 
 	if (zebra_nhg_kernel_keeps_its_route(walk, re->nhe, rn->p.family, re->given_at))
-		return;
+		return true;
 
 	srcdest_rnode_prefixes(rn, &p, (const struct prefix **)&src_p);
 	rib_delete_dropped(rib_table->afi, rib_table->safi, p, src_p, re, re->nhe);
+	return false;
 }
 
 /* A route of zebra's, which the kernel has by an answer */
@@ -5853,11 +5855,16 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 		else if ((event == RIB_UPDATE_INTERFACE_DOWN ||
 			  event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
 			 rib_route_is_kernels(re) &&
-			 types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
-			rib_update_handle_kernel_route_down_possibility(walk, rn, re);
-		else if (rib_update_types_has(types, re->type) ||
-			 (rib_route_is_kernels(re) &&
-			  rib_update_types_has(types, ZEBRA_ROUTE_KERNEL))) {
+			 types == rib_update_types_of(ZEBRA_ROUTE_KERNEL)) {
+			/* one that stays may not be gone by while the link is without a carrier */
+			if (rib_update_handle_kernel_route_down_possibility(walk, rn, re) &&
+			    event == RIB_UPDATE_INTERFACE_DOWN) {
+				SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+				re_changed = true;
+			}
+		} else if (rib_update_types_has(types, re->type) ||
+			   (rib_route_is_kernels(re) &&
+			    rib_update_types_has(types, ZEBRA_ROUTE_KERNEL))) {
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 			re_changed = true;
 		}
