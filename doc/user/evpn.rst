@@ -3690,6 +3690,16 @@ Give the nodes of a segment the same route reflectors, or a session with each ot
 beside them. Two nodes that lose sight of each other while each still hears another
 neighbor both open.
 
+**Give a bridge domain the same** ``evi`` **on all nodes of the segment when the election
+goes by its number, and always when its VLAN IDs differ.** The algorithms ``modulo`` and
+``hrw`` and an ``evi-range`` go by the number. It is the ``evi`` in the ``evpn`` settings
+of the bridge domain. Where that is unset a node takes its own VLAN ID, and 0 when it has
+none, for example in a bridge without VLAN filtering. No node tells another its number. If
+they differ, each of two nodes can elect itself: both ports stay open, which is a loop
+that does not end by itself, and nothing warns of it. A preference without an
+``evi-range`` asks for no number, as long as all nodes of the segment say that algorithm:
+if they say different ones, all use ``modulo``.
+
 A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
 ``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
 takes over waits that long, since the other one can still be open. It is the same when the
