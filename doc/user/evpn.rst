@@ -1291,7 +1291,9 @@ Layer 2 Attributes are missing or contradict each other, and an answer also with
 question beside it, without a count, or from a node that says it is the primary.
 ``show bgp l2vpn evpn es <ESI>`` counts the routes with one that does not count
 (``handover``, ``ignored``), and the VNIs in each state (``closing``, ``closed``, ``asking``,
-``open``), with those that ask for more than 10 seconds (``waitsLong``).
+``open``), with those that ask for more than 10 seconds (``waitsLong``). What this node was
+told and does not say to the others yet is under ``waits``: ``for`` is ``disable``, ``port down``,
+the new mode or the new preference, and ``vni`` the first VNI that is not closed.
 
 Each VNI of the segment needs import route targets of its own. Two that take the same ones
 hear each other's nodes when these do not name the EVI in a question. The log warns of it
@@ -3769,7 +3771,8 @@ without a pause.** In either direction:
    ``show bgp l2vpn evpn es ESI`` has all nodes, and no ``mismatch``. Convert only
    then.
 2. Commit the mode on one node behind the other, without a pause. From the first commit
-   to the last one no traffic passes the segment.
+   to the last one no traffic passes the segment. Each node closes its VLANs before it says
+   the new mode.
 3. Behind the last commit each VLAN opens on its node after 3 s, and the ``mismatch``
    is gone on every node. If one still has it, a node has the old mode.
 
@@ -3783,7 +3786,27 @@ broadcast (:ref:`evpn-es-filters`), the links come back with the first commit, o
 nodes. Traffic passes with the last one.
 
 An open VLAN closes when bgpd ends, also with graceful restart, and opens again when the
-next bgpd has heard its neighbors.
+next bgpd has heard its neighbors. Until then this node takes no role from another one: its
+Ethernet Segment route says a preference of 0 (65535 with ``lowest-preference``), and with
+``modulo`` and ``hrw``, or beside a node with another algorithm, it is not sent. So another node
+serves the segment, also one that does not know the question below. It is the same for a node that
+had no EVPN session for a time.
+
+A neighbor that is configured and does not answer is waited for, for 10 seconds. Behind a
+graceful restart of this bgpd it is ``select-defer-time``, 120 seconds when unset: the routes
+that say who is open are not read before. That is no matter where another node serves
+meanwhile. In two cases the VLANs are dark for that long: a node that is alone at the
+segment, and with ``modulo`` and ``hrw`` each VLAN of the node that comes back, since the
+others keep its Ethernet Segment route of before and there is no preference to put in its place.
+There are two ways to have it short: take a neighbor that is gone out of the configuration, or
+set a short ``select-defer-time``. ``show bgp l2vpn evpn es <ESI>`` names those that are awaited
+(``awaitedNeighbors``).
+
+**What gives a VLAN away is said when it is closed.** With ``admin-state disable``, another
+``mode``, a port that goes down, or a preference by which a node wins that does not know the
+question, this node closes the VLANs first, looks at the filters of its kernel, and changes its
+routes then. That takes some 20 ms, and has no limit but for a port that is down (3 seconds): as long
+as a VLAN can not be closed the others are not told, and ``waits`` in the show names it.
 
 **The segment is dark for longer if a configured EVPN neighbor is down when bgpd comes
 back.** The new bgpd sends the route of the segment as soon as its sessions are up. Another
