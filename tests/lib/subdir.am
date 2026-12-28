@@ -960,6 +960,14 @@ tests_lib_test_if_names_SOURCES = tests/lib/test_if_names.c
 EXTRA_DIST += tests/lib/test_if_names.py
 
 
+check_PROGRAMS += tests/lib/test_if_numbers
+tests_lib_test_if_numbers_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_if_numbers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_if_numbers_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_test_if_numbers_SOURCES = tests/lib/test_if_numbers.c
+EXTRA_DIST += tests/lib/test_if_numbers.py
+
+
 check_PROGRAMS += tests/lib/test_hash_tables
 tests_lib_test_hash_tables_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_hash_tables_CPPFLAGS = $(TESTS_CPPFLAGS)
