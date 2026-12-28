@@ -199,7 +199,9 @@ def test_the_cable_is_pulled(leaf, request):
         assert _changes(leaf, seen) == ["down"]
     finally:
         hm.cmd_raises("ip link set %s up" % end)
-    topotest.expect_within(lambda: _segment(leaf), (True, BOTH), 10, "it is back")
+    # the end speaks no LACP: a bond that does waits 10 s for it
+    limit = 13 if "lacp" in request.node.name else 10
+    topotest.expect_within(lambda: _segment(leaf), (True, BOTH), limit, "it is back")
     topotest.expect_within(_to_host, BY_LEAF1, 60, "broadcast from leaf3")
     assert _changes(leaf, seen) == ["down", "up"]
 

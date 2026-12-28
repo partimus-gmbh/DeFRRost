@@ -110,7 +110,12 @@ static bool signal_judged(struct zebra_evpn_es *es)
 	return true;
 }
 
-static void signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
+/*
+ * Whether the kernel said what the bond does with LACP. If not the last answer counts, and
+ * before the first one that it speaks LACP: without that the links would go down for a
+ * question that got no answer.
+ */
+static bool signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 {
 	struct zebra_evpn_es_signal *s = &es->signal;
 	const struct zevpn_signal_wish was = s->wish;
@@ -120,13 +125,24 @@ static void signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 		.any_open = es->df_forwarding,
 		.link = link,
 	};
+	bool answered = true;
 
 	/* what was seen is over with the word that opens a VLAN */
 	if (facts.any_open)
 		s->seen_closed = false;
 	facts.all_closed = s->seen_closed;
-	if (facts.whole_here)
-		zebra_if_bond_lacp(es->zif, &facts.lacp, &facts.partner);
+	if (facts.whole_here) {
+		const struct zebra_if_lacp lacp = zebra_if_bond_lacp(es->zif);
+
+		answered = !lacp.unknown;
+		if (answered) {
+			s->lacp_known = true;
+			s->lacp_speaks = lacp.speaks;
+			s->lacp_partner = lacp.partner;
+		}
+		facts.lacp = s->lacp_speaks || !s->lacp_known;
+		facts.partner = s->lacp_partner;
+	}
 	s->wish = zevpn_signal_step(&s->signal, &facts, now);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES &&
@@ -140,6 +156,7 @@ static void signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 		zebra_evpn_mh_dp_es_changed(es);
 	if (was.down != s->wish.down)
 		zebra_evpn_port_links_hold(es->zif);
+	return answered;
 }
 
 bool zebra_evpn_es_signal_look(struct zebra_evpn_es *es)
@@ -154,8 +171,11 @@ bool zebra_evpn_es_signal_look(struct zebra_evpn_es *es)
 
 	/* at its end zebra leaves the links as they are */
 	if (signal_judged(es)) {
-		signal_step(es, link, now);
+		const bool answered = signal_step(es, link, now);
+
 		look_at = s->wish.look_at;
+		if (!answered && (!look_at || look_at > now + ZEVPN_RISE_ASK))
+			look_at = now + ZEVPN_RISE_ASK;
 		facts.down = s->wish.down;
 		facts.other = !link && signal_held_beside(es->zif);
 	} else {

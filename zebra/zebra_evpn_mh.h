@@ -25,6 +25,7 @@
 #include "zebra_nb.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_mh_rise.h"
 #include "zebra/zebra_evpn_mh_signal_if.h"
 #include "zebra/zebra_evpn_mh_start.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
@@ -160,6 +161,9 @@ struct zebra_evpn_es {
 	struct zevpn_es_port port_told;
 	/* [EVPNES_LOCAL] the sign to the host, written by zebra_evpn_mh_signal_if.c alone */
 	struct zebra_evpn_es_signal signal;
+	/* [EVPNES_LOCAL] when its port counts as up, written by zebra_evpn_es_port_up() alone */
+	struct zevpn_rise rise;
+	struct event *t_rise;
 };
 RB_HEAD(zebra_es_rb_head, zebra_evpn_es);
 RB_PROTOTYPE(zebra_es_rb_head, zebra_evpn_es, rb_node, zebra_es_rb_cmp);
