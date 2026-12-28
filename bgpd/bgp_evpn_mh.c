@@ -142,8 +142,6 @@ static void bgp_evpn_path_nh_link(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 static struct bgp_evpn_nh *bgp_evpn_nh_find(struct bgp *bgp_vrf, struct ipaddr *ip);
 static void bgp_evpn_es_vrf_delete(struct bgp_evpn_es_vrf *es_vrf);
 static void bgp_evpn_es_ask(const esi_t *esi);
-static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_evi *es_evi,
-							     bool force);
 static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free(struct bgp_evpn_es_evi *es_evi);
 static struct ipaddr bgp_evpn_es_peer_named(const struct bgp_dest *dest);
 static void bgp_evpn_es_peer_settle(struct bgp *bgp, struct bgp_evpn_es *es,
@@ -408,31 +406,6 @@ static void bgp_evpn_es_route_del_all(struct bgp *bgp, struct bgp_evpn_es *es)
 
 	/* The imported Type-4 routes were reaped, not uninstalled */
 	bgp_evpn_es_peers_settle(bgp, es);
-}
-
-/* Purge all path-info entries from the ES table during daemon shutdown.
- * The owning bgp instance may already have been deleted, so clear the
- * table->bgp backpointer to avoid node teardown dereferencing freed state.
- */
-static void bgp_evpn_es_route_table_purge(struct bgp_evpn_es *es)
-{
-	struct bgp_dest *dest;
-	struct bgp_path_info *pi, *nextpi;
-
-	if (!es->route_table)
-		return;
-
-	es->route_table->bgp = NULL;
-
-	for (dest = bgp_table_top(es->route_table); dest; dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (nextpi = pi->next, 1);
-		     pi = nextpi) {
-			bgp_path_info_mark_for_delete(dest, pi);
-			dest = bgp_path_info_reap(dest, pi);
-
-			assert(dest);
-		}
-	}
 }
 
 /*****************************************************************************
@@ -2053,8 +2026,7 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
 
 /*
  * The instance a local segment is in: the one zebra named, whose table it has.
- * The end of the domain in it is that of its segments
- * (bgp_evpn_es_instance_del_cleanup()).
+ * The end of the domain in it is that of its segments.
  */
 struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
 {
@@ -4946,20 +4918,19 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_new(struct bgp_evpn_es *es, struc
 /* remove the ES-EVI from the per-L2-VNI and per-ES tables and free
  * up the memory.
  */
-static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_evi *es_evi,
-							     bool force)
+static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free(struct bgp_evpn_es_evi *es_evi)
 {
 	struct bgp_evpn_es *es = es_evi->es;
 	struct evpn_bd *vpn = es_evi->vpn;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("Freeing ES-EVI for ES %s VNI %u flags 0x%x%s", es->esi_str, vpn->vni,
-			   es_evi->flags, force ? " (forced)" : "");
+		zlog_debug("Freeing ES-EVI for ES %s VNI %u flags 0x%x", es->esi_str, vpn->vni,
+			   es_evi->flags);
 
 	/* cannot free the element as long as there is a local or remote
-	 * reference (unless force is set during shutdown)
+	 * reference
 	 */
-	if (!force && CHECK_FLAG(es_evi->flags, (BGP_EVPNES_EVI_LOCAL | BGP_EVPNES_EVI_REMOTE)))
+	if (CHECK_FLAG(es_evi->flags, (BGP_EVPNES_EVI_LOCAL | BGP_EVPNES_EVI_REMOTE)))
 		return es_evi;
 	bgp_evpn_es_frag_evi_del(es_evi);
 	bgp_evpn_es_vrf_deref(es_evi);
@@ -4973,22 +4944,6 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 	/* remove from the VNI-ESI rb tree */
 	RB_REMOVE(bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi);
 
-	/* free the VTEP list with its members (node memory by app); only a
-	 * forced free finds any, and drops the EVI reference each one held on
-	 * its ES VTEP and what the ES counts of it. Nobody is told.
-	 */
-	{
-		struct listnode *node, *next;
-		struct bgp_evpn_es_evi_vtep *evi_vtep;
-
-		for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, node, next, evi_vtep)) {
-			if (evi_vtep->es_vtep && evi_vtep->es_vtep->evi_cnt)
-				--evi_vtep->es_vtep->evi_cnt;
-			bgp_evpn_es_evi_vtep_ead_count(evi_vtep, 0, false);
-			list_delete_node(es_evi->es_evi_vtep_list, &evi_vtep->es_evi_listnode);
-			XFREE(MTYPE_BGP_EVPN_ES_EVI_VTEP, evi_vtep);
-		}
-	}
 	list_delete(&es_evi->es_evi_vtep_list);
 
 	/* Set flags max value */
@@ -4998,12 +4953,6 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 	XFREE(MTYPE_BGP_EVPN_ES_EVI, es_evi);
 
 	return NULL;
-}
-
-/* Wrapper function for normal operation (non-forced cleanup) */
-static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free(struct bgp_evpn_es_evi *es_evi)
-{
-	return bgp_evpn_es_evi_free_internal(es_evi, false);
 }
 
 /* init local info associated with the ES-EVI */
@@ -6631,91 +6580,32 @@ static struct bgp_evpn_es *bgp_evpn_es_of_instance(const struct bgp *bgp, const 
 	return es;
 }
 
-/* The routes of the segments of bgp, which ends. */
-void bgp_evpn_es_cleanup_routes(struct bgp *bgp)
-{
-	struct bgp_evpn_es *es;
-	esi_t esi;
-
-	if (!bgp_mh_info)
-		return;
-
-	es = bgp_evpn_es_of_instance(bgp, NULL);
-	while (es) {
-		esi = es->esi;
-		bgp_evpn_es_route_del_all(bgp, es);
-		es = bgp_evpn_es_of_instance(bgp, &esi);
-	}
-}
-
-/* Release the local ES state owned by a BGP instance that is being deleted.
- * Must run after the instance's VNIs, and with them the local ES-EVIs,
- * have been freed. An ES kept alive by remote references has its route
- * table re-bound when it is made local again under a new instance.
+/*
+ * bgpd ends, and the domain that runs over bgp with it. Its bridge domains have, and
+ * the hosts have left the segments: each segment goes, with the routes it made. No
+ * host is asked, and nobody is there to be told.
  */
-void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
+void bgp_evpn_es_end(struct bgp *bgp)
 {
 	struct bgp_evpn_es *es;
-	esi_t esi;
 
-	if (!bgp_mh_info)
-		return;
-
-	es = bgp_evpn_es_of_instance(bgp, NULL);
-	while (es) {
-		esi = es->esi;
-		bgp_evpn_es_route_table_purge(es);
-
-		/* The ES table was reaped without route selection, so the
-		 * ESR references taken by the imported Type-4 routes remain.
-		 */
-		bgp_evpn_es_peers_settle(bgp, es);
-
-		bgp_evpn_es_local_info_clear(es, false);
-		es = bgp_evpn_es_of_instance(bgp, &esi);
+	while ((es = bgp_evpn_es_of_instance(bgp, NULL))) {
+		bgp_evpn_es_route_del_all(bgp, es);
+		bgp_evpn_farewells_es_end(es);
+		if (bgp_evpn_is_es_local(es))
+			bgp_evpn_es_local_info_clear(es, true);
+		else
+			bgp_evpn_es_free(es, __func__);
 	}
 }
 
 void bgp_evpn_mh_finish(void)
 {
-	struct bgp_evpn_es *es;
-	struct bgp_evpn_es *es_next;
-
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
 		zlog_debug("evpn mh finish");
 
-	/* Force cleanup of all ES structures including ES-EVI and ES-VRF.
-	 * During shutdown, normal cleanup may fail due to guard conditions
-	 * that prevent freeing structures with REMOTE flags set. We force
-	 * cleanup here to ensure no memory leaks.
-	 */
-	RB_FOREACH_SAFE (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es_next) {
-		/* Reap any remaining ES-table paths so table pi_hash is empty
-		 * before bgp_table_unlock() in bgp_evpn_es_free().
-		 */
-		bgp_evpn_es_route_table_purge(es);
-
-		/* Force cleanup of any remaining structures that couldn't be
-		 * freed due to REMOTE flags or other guard conditions
-		 */
-		if (es->es_evi_list && listcount(es->es_evi_list) > 0) {
-			struct listnode *node, *next;
-			struct bgp_evpn_es_evi *es_evi;
-
-			if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-				zlog_debug("evpn mh finish: force cleanup %d ES-EVIs for ES %s",
-					   listcount(es->es_evi_list), es->esi_str);
-
-			for (ALL_LIST_ELEMENTS(es->es_evi_list, node, next, es_evi)) {
-				/* Clear remote flag and force free */
-				UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_REMOTE);
-				bgp_evpn_es_evi_free_internal(es_evi, true);
-			}
-		}
-
-		/* Clear local info (attempts normal cleanup and may free es) */
-		bgp_evpn_es_local_info_clear(es, true);
-	}
+	/* each went with its domain */
+	assert(RB_EMPTY(bgp_es_rb_head, &bgp_mh_info->es_rb_tree));
 	bgp_evpn_df_finish();
 	bgp_evpn_farewells_finish();
 	event_cancel(&bgp_mh_info->t_cons_check);

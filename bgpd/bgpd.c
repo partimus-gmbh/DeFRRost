@@ -5276,18 +5276,6 @@ int bgp_delete(struct bgp *bgp)
 		} while (connection != NULL);
 	}
 
-	/*
-	 * Clean the route tables of the instance's segments before peer and
-	 * route teardown starts. This avoids ES-linked local MAC-IP updates
-	 * from running after clear-route/cleanup has already reaped the local
-	 * paths.
-	 *
-	 * Run for any teardown, not just daemon termination: the paths have to
-	 * be reaped for the bgp/peer refcounts to drop to zero. And for any
-	 * instance: a peer can have made segments in it before a domain left.
-	 */
-	bgp_evpn_es_cleanup_routes(bgp);
-
 	/* Free peers and peer-groups. */
 	for (ALL_LIST_ELEMENTS(bgp->group, node, next, group))
 		peer_group_delete(group);
@@ -5365,10 +5353,6 @@ int bgp_delete(struct bgp *bgp)
 		bgp_lp_release_instance_lu(bgp);
 
 	bgp_cleanup_routes(bgp);
-
-	/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
-	if (!bm->terminating)
-		bgp_evpn_es_instance_del_cleanup(bgp);
 
 	for (afi = 0; afi < AFI_MAX; ++afi) {
 		if (!bgp->vpn_policy[afi].import_redirect_rtlist)

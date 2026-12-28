@@ -659,8 +659,7 @@ extern struct bgp_evpn_es_frag **bgp_evpn_es_frags_rd_want(bool evpn_on, const s
  */
 extern void bgp_evpn_es_frags_rd_follow(struct bgp_evpn_es_frag *const *frags,
 					const struct bgp_rd_answer *answers);
-extern void bgp_evpn_es_cleanup_routes(struct bgp *bgp);
-extern void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp);
+extern void bgp_evpn_es_end(struct bgp *bgp);
 void bgp_evpn_vni_es_init(struct evpn_bd *vpn);
 void bgp_evpn_vni_es_cleanup(struct evpn_bd *vpn);
 extern void bgp_evpn_vni_es_evi_end(struct evpn_bd *vpn);

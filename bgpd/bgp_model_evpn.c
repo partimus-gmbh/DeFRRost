@@ -2583,6 +2583,7 @@ static void mevpn_stops(void)
 	bgp_evpn_attach_leaves(att, act);
 	bgp_evpn_bds_end(att->transport);
 	bgp_evpn_es_hosts_leave();
+	bgp_evpn_es_end(att->transport);
 	bgp_evpn_attach_left(att);
 }
 

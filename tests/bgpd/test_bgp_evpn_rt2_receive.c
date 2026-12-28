@@ -3868,8 +3868,8 @@ static void segment_tenant_cases(void)
 }
 
 /*
- * The process ends with a segment that still has its nodes: what the ES counts
- * of them goes with them. In a child, as nothing of bgpd's works behind it.
+ * bgpd ends with a segment that still has its nodes: all of them go with it. In a
+ * child, as nothing of bgpd's works behind it.
  */
 static void segment_forced_end_case(void)
 {
@@ -3883,12 +3883,12 @@ static void segment_forced_end_case(void)
 	child = fork();
 	given("a child", child >= 0);
 	if (!child) {
-		/* a segment of other nodes stays itself */
-		bgp_evpn_mh_finish();
-		_exit(es->ead_es_cnt || es->single_active_cnt ? 3 : 0);
+		bm->terminating = true;
+		bgp_model_evpn_terminate();
+		_exit(base->evpn_attachment ? 3 : 0);
 	}
 	waitpid(child, &status, 0);
-	check("the process ends: no node is left in the counts of a segment",
+	check("bgpd ends with a segment that has its nodes: nothing of it is left",
 	      WIFEXITED(status) && !WEXITSTATUS(status));
 }
 
