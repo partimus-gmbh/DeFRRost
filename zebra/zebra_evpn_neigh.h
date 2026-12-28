@@ -301,6 +301,12 @@ int zebra_evpn_neigh_del(struct zebra_evpn *zevpn, struct zebra_neigh *n);
  * The local neighbor of the peer's route r that has the address: n is made anew for its MAC
  * if it has another one, or NULL
  */
+/* The number of a host behind the one that had seq. The last one that there is does not wrap */
+static inline uint32_t zebra_evpn_neigh_seq_above(uint32_t seq)
+{
+	return seq == UINT32_MAX ? seq : seq + 1;
+}
+
 struct zebra_neigh *zebra_evpn_neigh_of_peer(struct zebra_evpn *zevpn, struct zebra_neigh *n,
 					     const struct zebra_evpn_rcv_route *r);
 void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, uint32_t flags,

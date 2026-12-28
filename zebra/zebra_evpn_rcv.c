@@ -624,7 +624,7 @@ bool zebra_evpn_rcv_neigh_claimed(struct zebra_evpn *zevpn, const struct zebra_n
 	const struct zebra_evpn_rcv_route *r;
 
 	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) ||
-	    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE) ||
+	    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE) || zaddr_host_answers(n) ||
 	    CHECK_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS))
 		return false;
 	r = zebra_evpn_rcv_route_find(zevpn, NULL, &n->ip);

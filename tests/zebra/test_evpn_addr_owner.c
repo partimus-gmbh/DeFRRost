@@ -47,6 +47,7 @@ enum fault {
 	UNAPPLIED_ROUTE_COUNTS,
 	CLAIM_OUTLIVES_THE_PEER,
 	PLACE_WITHOUT_A_NUMBER,
+	WORD_WITHOUT_A_PLACE_LOST,
 	N_FAULTS,
 };
 
@@ -68,6 +69,7 @@ static const char *const fault_names[N_FAULTS] = {
 	[UNAPPLIED_ROUTE_COUNTS] = "a route counts that is not applied",
 	[CLAIM_OUTLIVES_THE_PEER] = "a claim stays one when a peer has heard the host",
 	[PLACE_WITHOUT_A_NUMBER] = "a new place gives the MAC no number",
+	[WORD_WITHOUT_A_PLACE_LOST] = "a word in front of the MAC does not count at its port",
 };
 
 static enum fault fault;
@@ -79,7 +81,7 @@ struct world {
 	uint8_t ready;		      /* bgpd has segment 1 */
 
 	/* the words on the address */
-	uint8_t host, host_mac, since, asked;
+	uint8_t host, host_mac, since, near, asked;
 	uint8_t route, route_mac, route_seg, proxy, wins;
 	uint8_t refused, applied;
 	uint8_t held, held_mac, held_seg;
@@ -94,7 +96,7 @@ struct world {
 	/* the account */
 	uint8_t t_place[N_MACS], t_up[N_MACS], t_heard[N_MACS];
 	uint8_t t_bgpd; /* what bgpd has */
-	uint8_t t_answer, t_spoke, t_since, t_claim, t_contest, t_asks, t_idle, t_robbed;
+	uint8_t t_answer, t_spoke, t_since, t_near, t_claim, t_contest, t_asks, t_idle, t_robbed;
 	uint8_t t_held, t_held_mac, t_held_seg;
 };
 
@@ -151,6 +153,7 @@ static struct zaddr_verdict judge(void)
 		.gateway = w.gateway,
 		.host = w.host,
 		.host_since = w.since,
+		.host_near = w.near,
 		.host_asked = w.asked,
 		.host_at = place_of(w.host_mac),
 		.route = w.applied || fault == UNAPPLIED_ROUTE_COUNTS ? w.route : ZADDR_ROUTE_NONE,
@@ -172,7 +175,7 @@ static struct zaddr_verdict judge(void)
 static void no_host(void)
 {
 	w.host = ZADDR_HOST_NONE;
-	w.host_mac = w.since = w.asked = 0;
+	w.host_mac = w.since = w.near = w.asked = 0;
 }
 
 static void no_hold(void)
@@ -194,6 +197,23 @@ static bool is_contested(void)
 	       w.route_mac != w.host_mac;
 }
 
+/*
+ * A host has the address with a MAC that nobody knows a place of, and a route that is not
+ * newer says another one: nobody can tell who is right but the host
+ */
+static bool waits(void)
+{
+	return w.t_spoke && w.place[w.host_mac] == NOWHERE && w.route != ZADDR_ROUTE_NONE &&
+	       (w.route == ZADDR_ROUTE_REMOTE || (!w.refused && t_on(w.route_mac, w.route_seg))) &&
+	       w.route_mac != w.host_mac && !w.wins;
+}
+
+/* nobody knew where the MAC was, that is no other place than an ordinary port */
+static bool words_stay(uint8_t was, uint8_t place)
+{
+	return was == NOWHERE && is_plain(place) && port_up(place);
+}
+
 static void account(void)
 {
 	for (uint8_t mac = 0; mac < N_MACS; mac++) {
@@ -201,8 +221,10 @@ static void account(void)
 
 		if (w.t_place[mac] != w.place[mac] || (w.t_up[mac] && !up)) {
 			w.t_heard[mac] = 0;
-			if (w.host_mac == mac)
-				w.t_since = w.t_answer = w.t_asks = 0;
+			if (w.host_mac == mac) {
+				w.t_since &= words_stay(w.t_place[mac], w.place[mac]);
+				w.t_answer = w.t_asks = 0;
+			}
 		}
 		if (frame[mac])
 			w.t_heard[mac] = 1;
@@ -211,7 +233,7 @@ static void account(void)
 		w.t_up[mac] = up;
 	}
 	if (w.host == ZADDR_HOST_NONE || w.host == ZADDR_HOST_WRITTEN)
-		w.t_answer = w.t_spoke = w.t_since = w.t_claim = w.t_asks = 0;
+		w.t_answer = w.t_spoke = w.t_since = w.t_near = w.t_claim = w.t_asks = 0;
 	if (w.peer_active)
 		w.t_claim = 0;
 	if (!w.t_claim)
@@ -242,11 +264,17 @@ static const char *is_wrong(void)
 			  t_on(w.route_mac, w.route_seg);
 	const bool peer_active = peer && !w.proxy;
 	const bool remote = w.route == ZADDR_ROUTE_REMOTE;
-	const bool own = up && w.t_spoke && !is_contested() &&
-			 (is_plain(place) ? w.t_heard[w.host_mac] || w.t_since : w.t_answer);
 	const bool held = w.t_held && t_on(w.t_held_mac, w.t_held_seg);
+	/* it had answered, its MAC is at a segment since, and nobody hears it there for sure */
+	const bool moves = up && segment_of(place) && w.host == ZADDR_HOST_ANSWERED && w.t_near &&
+			   !w.t_answer && !(peer_active && w.route_mac == w.host_mac) &&
+			   !(held && w.t_held_mac == w.host_mac);
+	const bool own = up && w.t_spoke && !is_contested() &&
+			 (is_plain(place) ? w.t_heard[w.host_mac] || w.t_since
+					  : w.t_answer || moves);
 	/* a claim that nobody has answered, against an older route */
-	const bool claim = w.t_claim && up && (segment_of(place) || is_contested()) && !w.wins;
+	const bool claim = waits() ||
+			   (w.t_claim && up && (segment_of(place) || is_contested()) && !w.wins);
 	bool again;
 
 	/* what a turn that is ahead will change is no fault yet */
@@ -290,6 +318,11 @@ static const char *is_wrong(void)
 	if (w.who == ZADDR_HOST && !w.said && up && !w.t_asks &&
 	    ((w.t_claim && (segment_of(place) || is_contested())) || (!peer && !w.t_since)))
 		return "nobody knows whether the host answers, and it was not asked";
+	if (moves && w.who == ZADDR_HOST && !w.t_asks && !(peer && w.route_mac == w.host_mac))
+		return "a host is said on at its new place, and it was not asked";
+	if (waits() && w.who == ZADDR_HOST && !w.t_asks &&
+	    !(w.host == ZADDR_HOST_ANSWERED && w.t_since))
+		return "a host without a place holds the address, and it was not asked";
 
 	settle();
 	again = !!memcmp(&now, &w, sizeof(w));
@@ -309,11 +342,13 @@ static void noted(void)
 }
 
 /* the MAC gets a new number, the words before it have lower ones */
-static void numbered(uint8_t mac, bool heard)
+static void numbered(uint8_t mac, bool heard, bool words)
 {
 	w.heard[mac] = heard;
-	if (w.host_mac == mac && fault != PLACE_WITHOUT_A_NUMBER)
-		w.since = w.asked = 0;
+	if (w.host_mac != mac || fault == PLACE_WITHOUT_A_NUMBER)
+		return;
+	w.since &= words;
+	w.asked = 0;
 }
 
 static bool is_named(uint8_t mac)
@@ -334,7 +369,8 @@ static void mac_placed(uint8_t mac, uint8_t place, bool learned)
 	if (old != place) {
 		told = fault != MOVE_BETWEEN_PORTS_NOT_TOLD || !is_plain(old) || !is_plain(place);
 		if (told)
-			numbered(mac, heard && fault != FRAME_NOTED_TOO_EARLY);
+			numbered(mac, heard && fault != FRAME_NOTED_TOO_EARLY,
+				 words_stay(old, place) && fault != WORD_WITHOUT_A_PLACE_LOST);
 	} else if (heard) {
 		w.heard[mac] = 1;
 		told = fault != SAME_PORT_FRAME_NOT_TOLD;
@@ -373,8 +409,9 @@ static void settle(void)
 
 	verdict = judge();
 	/* an older route against a claim: it has to be seen here, the claim is gone behind it */
-	if (w.t_claim && port_up(w.place[w.host_mac]) &&
-	    (segment_of(w.place[w.host_mac]) || is_contested()) && !w.gateway && !w.wins &&
+	if ((waits() || (w.t_claim && port_up(w.place[w.host_mac]) &&
+			 (segment_of(w.place[w.host_mac]) || is_contested()))) &&
+	    !w.gateway && !w.wins &&
 	    (verdict.who == ZADDR_PEER || verdict.who == ZADDR_REMOTE ||
 	     (verdict.peer_active && !verdict.held)))
 		w.t_robbed = 1;
@@ -385,7 +422,7 @@ static void settle(void)
 		w.host = ZADDR_HOST_OLD;
 	if (verdict.ask) {
 		w.asked = fault != QUESTION_NOT_NOTED;
-		w.t_idle |= w.t_since && !w.t_claim;
+		w.t_idle |= w.t_since && !w.t_claim && !waits();
 		w.t_asks += w.t_asks < 2;
 	}
 	if (verdict.who != ZADDR_REMOTE)
@@ -468,13 +505,15 @@ static void route_comes(enum zaddr_route route, uint8_t mac, uint8_t segment, bo
 static void host_says(uint8_t mac, bool answer)
 {
 	const bool up = port_up(w.place[mac]);
+	/* by the network it is no word of here, and without a place it can be one */
+	const bool counts = up || w.place[mac] == NOWHERE;
 	/* the address is a host's elsewhere, and nobody here has answered for it */
 	const bool contests = w.who == ZADDR_REMOTE || w.host == ZADDR_HOST_CONTESTS;
 
 	if (w.gateway)
 		return;
 	/* the row of a host that is elsewhere: an answer or another MAC says something */
-	if (w.who == ZADDR_REMOTE && (answer ? !up : w.route_mac == mac))
+	if (w.who == ZADDR_REMOTE && (answer && up ? false : !counts || w.route_mac == mac))
 		return;
 	/* the word of a host with another MAC is newer than the route that is there */
 	if (w.host_mac != mac || w.who == ZADDR_REMOTE)
@@ -482,20 +521,22 @@ static void host_says(uint8_t mac, bool answer)
 	if (answer) {
 		w.host = ZADDR_HOST_ANSWERED;
 		w.asked = 0;
-		w.since = w.t_since = w.t_answer = up;
+		w.since = w.t_since = w.near = w.t_near = counts;
+		w.t_answer = up;
 		w.t_spoke = 1;
 		w.t_claim = w.t_asks = 0;
 	} else if (w.host == ZADDR_HOST_NONE || w.host_mac != mac) {
 		w.host = contests ? ZADDR_HOST_CONTESTS : ZADDR_HOST_CLAIMED;
 		w.asked = 0;
-		w.since = w.t_since = up;
+		w.since = w.t_since = counts;
+		w.near = w.t_near = 0;
 		w.t_spoke = w.t_claim = 1;
 		w.t_contest = w.who == ZADDR_REMOTE || w.t_contest;
 		w.t_answer = w.t_asks = 0;
 	} else if (w.host == ZADDR_HOST_ANSWERED) {
 		/* it ages, that is no word */
 		w.host = ZADDR_HOST_OLD;
-		w.t_answer = 0;
+		w.t_answer = w.near = w.t_near = 0;
 	}
 	w.host_mac = mac;
 	settle();
@@ -506,7 +547,7 @@ static void row_goes(void)
 	if (w.gateway || w.who == ZADDR_REMOTE)
 		return;
 	no_host();
-	w.t_answer = w.t_spoke = w.t_since = w.t_claim = 0;
+	w.t_answer = w.t_spoke = w.t_since = w.t_near = w.t_claim = 0;
 	if (fault == ROW_GOES_WITHOUT_A_LOOK && !w.held && w.route != ZADDR_ROUTE_PEER) {
 		w.who = w.mac = w.active = w.said = w.said_proxy = w.peer_active = 0;
 		return;
@@ -523,7 +564,7 @@ static void port_turns(uint8_t *up, uint8_t place)
 		if (w.place[mac] != place)
 			continue;
 		if (!*up)
-			numbered(mac, false);
+			numbered(mac, false, false);
 		if (is_named(mac))
 			noted();
 	}
@@ -537,17 +578,19 @@ static void zebra_restarts(void)
 	no_hold();
 	no_host();
 	w.t_held = 0;
-	w.t_answer = w.t_spoke = w.t_since = w.t_claim = w.t_contest = w.t_asks = 0;
+	w.t_answer = w.t_spoke = w.t_since = w.t_near = w.t_claim = w.t_contest = w.t_asks = 0;
 	w.told = w.t_bgpd = w.installed = w.peer_active = 0;
 	w.who = w.mac = w.active = w.said = w.said_proxy = 0;
 	if (old.host != ZADDR_HOST_NONE && old.host != ZADDR_HOST_WRITTEN) {
 		/* the row is read: a word of now. A claim cannot be told from one that aged */
 		w.host = old.host == ZADDR_HOST_ANSWERED ? ZADDR_HOST_ANSWERED : ZADDR_HOST_CLAIMED;
 		w.host_mac = old.host_mac;
-		w.since = w.t_since = port_up(w.place[w.host_mac]);
+		w.since = w.t_since = port_up(w.place[w.host_mac]) ||
+				      w.place[w.host_mac] == NOWHERE;
+		w.near = w.t_near = w.since && w.host == ZADDR_HOST_ANSWERED;
 		w.t_spoke = 1;
 		w.t_claim = w.host == ZADDR_HOST_CLAIMED;
-		w.t_answer = w.host == ZADDR_HOST_ANSWERED && w.t_since;
+		w.t_answer = w.host == ZADDR_HOST_ANSWERED && port_up(w.place[w.host_mac]);
 	}
 	settle();
 }
@@ -713,7 +756,7 @@ struct node {
 
 static struct node *nodes;
 static uint32_t *slots, n_nodes;
-#define N_SLOTS	  (1U << 21)
+#define N_SLOTS	  (1U << 22)
 #define MAX_NODES (N_SLOTS / 2)
 
 static bool is_new(uint32_t from, uint8_t ev)

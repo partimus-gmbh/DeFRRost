@@ -48,8 +48,12 @@ static bool host_active(const struct zaddr_facts *facts)
  * A host that has to answer has said that it has the address, and nobody has heard it
  * do so: it is asked, and what is older does not take the address from it meanwhile
  */
-static bool claim_stands(const struct zaddr_facts *facts)
+static bool claim_stands(const struct zaddr_facts *facts, bool peer)
 {
+	/* the news of its MAC can be on their way, and a bridge can learn none at the port */
+	if (facts->host_at.nowhere)
+		return host_word(facts) && !facts->route_hosts_mac &&
+		       (facts->route == ZADDR_ROUTE_REMOTE || peer);
 	if (facts->host != ZADDR_HOST_CLAIMED && facts->host != ZADDR_HOST_CONTESTS)
 		return false;
 	return facts->host_at.at_node && facts->host_at.port_up &&
@@ -94,10 +98,10 @@ static bool held_stands(const struct zaddr_facts *facts, bool host)
 struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 {
 	const bool remote = facts->route == ZADDR_ROUTE_REMOTE;
-	const bool claim = claim_stands(facts);
 	bool peer = facts->route == ZADDR_ROUTE_PEER &&
 		    peer_counts(&facts->route_at, facts->route_segment);
-	bool active = host_active(facts), host = host_word(facts), held;
+	const bool claim = claim_stands(facts, peer);
+	bool active = host_active(facts), host = host_word(facts), held, moves;
 	struct zaddr_verdict verdict = {};
 
 	if (facts->gateway) {
@@ -113,6 +117,17 @@ struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 	if (peer && host && !facts->route_hosts_mac && (!(active || claim) || facts->route_wins))
 		host = active = false;
 	held = held_stands(facts, host);
+
+	/*
+	 * A host that had answered goes with its MAC: it is said on while it is asked at its
+	 * new place. With no word for that time the network would go on to the old one. An
+	 * active peer says it for that time, and then this node does not
+	 */
+	moves = host && !active && facts->host == ZADDR_HOST_ANSWERED && facts->host_near &&
+		facts->host_at.segment && facts->host_at.port_up &&
+		!(held && peer_counts(&facts->held_at, facts->held_segment)) &&
+		!(peer && facts->route_hosts_mac && !facts->proxy);
+	active |= moves;
 
 	/* a route with another MAC, or one that says that the host is elsewhere */
 	if (remote && (!(active || claim) || facts->route_wins)) {
@@ -143,7 +158,12 @@ struct zaddr_verdict zaddr_judge(const struct zaddr_facts *facts)
 	 * Nobody knows whether the host is there: it has only claimed the address, or it
 	 * spoke at another place. There is no question to one that has only aged.
 	 */
-	verdict.ask = host && !verdict.said && facts->host_at.at_node && facts->host_at.port_up &&
-		      !facts->host_asked && (claim || (!peer && !facts->host_since));
+	if (host && (moves || !verdict.said) && !facts->host_asked) {
+		if (facts->host_at.nowhere)
+			verdict.ask = claim &&
+				      !(facts->host == ZADDR_HOST_ANSWERED && facts->host_since);
+		else if (facts->host_at.at_node && facts->host_at.port_up)
+			verdict.ask = claim || (!peer && !facts->host_since);
+	}
 	return verdict;
 }

@@ -537,10 +537,9 @@ void zebra_evpn_process_neigh_on_local_mac_del(struct zebra_evpn *zevpn,
 	 */
 	for (ALL_LIST_ELEMENTS_RO(zmac->neigh_list, node, n)) {
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
-			if (IS_ZEBRA_NEIGH_ACTIVE(n)) {
+			/* its number stays: a route is weighed against it */
+			if (IS_ZEBRA_NEIGH_ACTIVE(n))
 				ZEBRA_NEIGH_SET_INACTIVE(n);
-				n->loc_seq = 0;
-			}
 		}
 	}
 	zaddr_mac_changed(zmac);
@@ -780,12 +779,6 @@ static void zebra_evpn_dup_addr_detect_for_neigh(struct zebra_neigh *nbr, struct
 	}
 }
 
-/* The number of a host behind the one that had seq. The last one that there is does not wrap */
-static uint32_t zebra_evpn_neigh_seq_above(uint32_t seq)
-{
-	return seq == UINT32_MAX ? seq : seq + 1;
-}
-
 static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interface *ifp,
 					 const struct ipaddr *ip, const struct ethaddr *macaddr,
 					 bool is_router, enum zaddr_host host,
@@ -970,8 +963,9 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
 	if (!zevpn_mac_at_node(&zmac->own)) {
 		zebra_evpn_local_neigh_update_log(n, "auto-mac");
 		ZEBRA_NEIGH_SET_INACTIVE(n);
-		n->loc_seq = 0;
 		zebra_evpn_mac_seq_set(zmac, mac_new_seq);
+		/* a route is weighed against it until the MAC is known */
+		n->loc_seq = zmac->own.seq;
 		zaddr_look(zevpn, ip);
 		return;
 	}

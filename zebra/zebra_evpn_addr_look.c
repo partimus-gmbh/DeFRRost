@@ -200,6 +200,9 @@ void zaddr_mac_placed(struct zebra_mac *mac)
 	    now.port_up == was->port_up && !memcmp(&now.esi, &was->esi, sizeof(now.esi)))
 		return;
 	now.since = ++last_number;
+	now.words_since = now.since;
+	if (now.at == ZADDR_AT_PORT && now.port_up && was->at == ZADDR_AT_NOWHERE)
+		now.words_since = was->since;
 	mac->stay = now;
 	/* one that is made or ends has no neighbors */
 	if (mac->neigh_list)
@@ -216,8 +219,21 @@ void zaddr_mac_heard(struct zebra_mac *mac)
 
 void zaddr_host_spoke(struct zebra_neigh *n)
 {
+	const struct zaddr_stay stay = n->mac ? stay_now(n->mac) : (struct zaddr_stay){};
+
 	/* one that is heard while its port is away has spoken by the network */
-	n->spoken = n->mac && stay_now(n->mac).port_up ? ++last_number : 0;
+	n->spoken = stay.port_up || stay.at == ZADDR_AT_NOWHERE ? ++last_number : 0;
+}
+
+/* Its last word is of the place where its MAC is */
+static bool spoke_there(const struct zebra_neigh *n)
+{
+	return n->mac && (n->host_permanent || n->spoken > n->mac->stay.words_since);
+}
+
+bool zaddr_host_answers(const struct zebra_neigh *n)
+{
+	return n->host == ZADDR_HOST_ANSWERED && spoke_there(n);
 }
 
 /* For what it said last, and at the place where it is */
@@ -228,7 +244,7 @@ static bool host_asked(const struct zebra_neigh *n)
 
 bool zaddr_host_unheard(const struct zebra_neigh *n)
 {
-	return host_asked(n) && n->spoken <= n->mac->stay.since && !n->said;
+	return host_asked(n) && (!spoke_there(n) || n->mac->stay.at == ZADDR_AT_NOWHERE);
 }
 
 static uint32_t number_of(struct numbers *numbers, const esi_t *esi)
@@ -264,11 +280,14 @@ static struct zaddr_place place_of(const struct zebra_mac *mac, struct numbers *
  */
 static bool route_wins(const struct zebra_neigh *n, const struct zebra_evpn_rcv_route *r)
 {
+	/* a host whose MAC nobody knows has to answer, as one that has only claimed */
+	const bool nowhere = !n->mac || stay_now(n->mac).at == ZADDR_AT_NOWHERE;
 	const struct zneigh_facts facts = {
 		.kind = ZNEIGH_KIND_LOCAL,
 		.mac = n->emac,
-		.announced = n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS,
-		.at_segment = n->mac && zebra_evpn_mac_is_es_local(n->mac),
+		.announced = nowhere || n->host == ZADDR_HOST_CLAIMED ||
+			     n->host == ZADDR_HOST_CONTESTS,
+		.at_segment = nowhere || zebra_evpn_mac_is_es_local(n->mac),
 	};
 
 	/* a peer's static address beats a host whatever the number, as in bgpd (RFC 7432 15.2) */
@@ -290,7 +309,8 @@ static struct zaddr_verdict judge(struct zebra_evpn *zevpn, const struct zebra_n
 
 	if (n) {
 		facts.host = n->host;
-		facts.host_since = n->mac && (n->host_permanent || n->spoken > n->mac->stay.since);
+		facts.host_since = spoke_there(n);
+		facts.host_near = !!n->spoken;
 		facts.host_asked = host_asked(n);
 		facts.host_at = place_of(n->mac, &numbers);
 		facts.held = n->held;
@@ -422,6 +442,27 @@ static void take_route(struct zebra_neigh *n, const struct zaddr_verdict *verdic
 	COND_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG, router);
 }
 
+/*
+ * A host that has the address against a route is newer than that one, and gets the higher
+ * number for the time when it has answered: with an equal one the route would take the
+ * address from it then
+ */
+static void number_above(struct zebra_neigh *n, const struct zebra_evpn_rcv_route *r)
+{
+	struct zebra_mac *mac = n->mac;
+
+	if (r->seq < n->loc_seq)
+		return;
+	n->loc_seq = zebra_evpn_neigh_seq_above(r->seq);
+	if (!mac || mac->own.seq >= n->loc_seq)
+		return;
+	zebra_evpn_mac_seq_set(mac, n->loc_seq);
+	if (!zevpn_mac_at_node(&mac->own))
+		return;
+	zebra_evpn_mac_send_add_to_client(mac);
+	zebra_evpn_process_neigh_on_local_mac_change(n->zevpn, mac, true, false);
+}
+
 /* n is a local neighbor with the MAC of the word that has the address */
 static void take_verdict(struct zebra_neigh *n, const struct zaddr_verdict *verdict,
 			 const struct zebra_evpn_rcv_route *r)
@@ -433,6 +474,9 @@ static void take_verdict(struct zebra_neigh *n, const struct zaddr_verdict *verd
 	COND_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE, verdict->peer_active);
 	COND_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY, verdict->peer_proxy);
 	take_route(n, verdict, r);
+	if (verdict->who == ZADDR_HOST && r && r->applied != ZEBRA_EVPN_RCV_NONE &&
+	    memcmp(&n->emac, &r->mac, ETH_ALEN))
+		number_above(n, r);
 	if (!verdict->held)
 		zaddr_hold_ends(n);
 	/* that an active peer has heard the host is as good as an answer to its claim */
@@ -445,7 +489,8 @@ static void take_verdict(struct zebra_neigh *n, const struct zaddr_verdict *verd
 	zebra_evpn_sync_neigh_static_chg(n, was_static, zebra_evpn_neigh_is_static(n), __func__);
 	/* that the host has answered or has not lately is no reason to write its row */
 	if (CHECK_FLAG(n->flags ^ old_flags, ~ZEBRA_NEIGH_LOCAL_INACTIVE) ||
-	    (verdict->ask && n->host != ZADDR_HOST_CLAIMED && n->host != ZADDR_HOST_CONTESTS) ||
+	    (verdict->ask && ((n->host != ZADDR_HOST_CLAIMED && n->host != ZADDR_HOST_CONTESTS) ||
+			      n->mac->stay.at == ZADDR_AT_NOWHERE)) ||
 	    (!verdict->active && zebra_evpn_neigh_is_static(n) && n->host == ZADDR_HOST_ANSWERED))
 		zneigh_kick(n->zevpn->binding, &n->ip);
 	if (n->flags != old_flags && IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)

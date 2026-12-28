@@ -1083,7 +1083,8 @@ void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 		if (table->stopped || !neigh_is_key(key))
 			return;
 		wish = wish_now(table, key, NULL, NULL);
-		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY && !wish.ask_once)
+		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY &&
+		    !(wish.ask && !is_zero_mac(&wish.mac)))
 			return;
 	}
 	zfdb_table_kick_found(table, key, entry);

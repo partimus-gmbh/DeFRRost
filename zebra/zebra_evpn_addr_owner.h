@@ -76,8 +76,14 @@ struct zaddr_facts {
 	bool gateway;
 
 	enum zaddr_host host;
-	/* the host's last word is behind the last change of its MAC's place and port */
+	/*
+	 * the host's last word is behind the last change of its MAC's place and port. At an
+	 * ordinary port so is one that it said while nobody knew where the MAC is: that is no
+	 * word of another place, and nobody else can speak for the host there
+	 */
 	bool host_since;
+	/* it did not come by the network while the port was away */
+	bool host_near;
 	/* the kernel was told to ask it, for this word and at this place */
 	bool host_asked;
 	struct zaddr_place host_at;

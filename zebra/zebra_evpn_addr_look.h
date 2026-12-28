@@ -64,6 +64,8 @@ struct zaddr_stay {
 	/* and at an ordinary port a frame of it was */
 	bool heard;
 	uint64_t since;
+	/* a word behind this number counts there, see zaddr_facts.host_since */
+	uint64_t words_since;
 };
 
 PREDECL_RBTREE_UNIQ(zaddr_noted);
@@ -119,6 +121,9 @@ extern void zaddr_host_spoke(struct zebra_neigh *n);
  * nobody else speaks for it there
  */
 extern bool zaddr_host_unheard(const struct zebra_neigh *n);
+
+/* The host of n has answered, and its MAC has come to no other place since */
+extern bool zaddr_host_answers(const struct zebra_neigh *n);
 
 /* The MAC is said with another number, or its segment is another one for bgpd */
 extern void zaddr_mac_changed(const struct zebra_mac *mac);
