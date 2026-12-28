@@ -13,6 +13,7 @@
 
 #include "zebra/zserv.h"
 #include "zebra/rib.h"
+#include "zebra/zebra_redist_step.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,20 +39,14 @@ extern void zebra_redistribute_table_withdraw(struct route_table *table);
 extern void zebra_redistribute_table_announce(struct route_table *table);
 /* ----------------- */
 
-extern void redistribute_update(const struct route_node *rn,
-				const struct route_entry *re,
-				const struct route_entry *prev_re);
 /*
- * During a route delete, where 'new_re' is NULL, redist a delete to all
- * clients registered for the type of 'old_re'.
- * During a route update, redist a delete to any clients who will not see
- * an update when the new route is installed. There are cases when a client
- * may have seen a redist for 'old_re', but will not see
- * the redist for 'new_re'.
+ * What the clients have been told of a prefix is kept at its rib_dest_t
+ * (struct zebra_redist_told) and changed here alone. Each look at the routes of
+ * rn (ZEBRA_REDIST_DECIDED) and each answer of the kernel for the entry that has
+ * the place in the FIB comes here. fib is that entry, NULL for none.
  */
-void redistribute_delete(const struct route_node *rn,
-			 const struct route_entry *old_re,
-			 const struct route_entry *new_re);
+extern void zebra_redistribute_route(const struct route_node *rn, enum zebra_redist_event event,
+				     const struct route_entry *fib);
 
 extern void zebra_interface_state_update(struct interface *ifp);
 extern void zebra_interface_down_update(struct interface *ifp);

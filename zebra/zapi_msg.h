@@ -60,8 +60,12 @@ extern void nbr_connected_delete_ipv6(struct interface *ifp,
 				      struct in6_addr *address);
 extern int zsend_interface_update(int cmd, struct zserv *client,
 				  struct interface *ifp);
-extern int zsend_redistribute_route(int cmd, struct zserv *zclient, const struct route_node *rn,
-				    const struct route_entry *re, vrf_id_t *to_vrf);
+/* The client is given re. to_vrf: for its table-direct registration in that VRF. */
+extern int zsend_redistribute_route(struct zserv *client, const struct route_node *rn,
+				    const struct route_entry *re, const vrf_id_t *to_vrf);
+/* The route of type and instance that the client was given ends, which may be gone already. */
+extern int zsend_redistribute_withdraw(struct zserv *client, const struct route_node *rn,
+				       uint8_t type, unsigned short instance, vrf_id_t vrf_id);
 extern int zsend_redistribute_snapshot_done(struct zserv *client, vrf_id_t vrf_id, afi_t afi,
 					    int type, unsigned short instance);
 extern void zsend_redistribute_snapshot_ends_release(void);

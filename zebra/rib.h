@@ -276,6 +276,16 @@ struct zebra_rnh_node {
 };
 
 /*
+ * The route of a prefix that the clients which redistribute have been told of
+ * (redistribute.c). A client that takes routes of its type has it.
+ */
+struct zebra_redist_told {
+	uint8_t type; /* ZEBRA_ROUTE_SYSTEM, that is 0: they have none */
+	bool foreign; /* another VRF than the table's put it there */
+	uint16_t instance;
+};
+
+/*
  * Structure that represents a single destination (prefix).
  */
 typedef struct rib_dest_t_ {
@@ -312,6 +322,9 @@ typedef struct rib_dest_t_ {
 	uint32_t kernel_nhe_id; /* the group of the route that it took last */
 	uint64_t kernel_seq;	/* the request for that */
 	bool kernel_source;	/* that may lead to a gateway, said its owner */
+	uint8_t kernel_type;	/* of that route, ZEBRA_ROUTE_SYSTEM for none */
+	struct zebra_redist_told redist_told;
+	uint16_t kernel_instance;		  /* goes with kernel_type */
 	struct nhg_prefixes_item kernel_nhe_item; /* on the list of that group */
 } rib_dest_t;
 

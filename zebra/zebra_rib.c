@@ -1061,6 +1061,7 @@ int rib_gc_dest(struct route_node *rn)
 
 	zebra_rib_evaluate_rn_nexthops(rn, zebra_router_get_next_sequence(),
 				       true);
+	zebra_redistribute_route(rn, ZEBRA_REDIST_DECIDED, NULL);
 
 	rib_dest_free(rn);
 
@@ -1623,16 +1624,6 @@ static void rib_process(struct route_node *rn)
 			    RSYSTEM_ROUTE(old_selected->type))
 				SET_FLAG(old_selected->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
 
-			/*
-			 * If we're removing the old entry, we should tell
-			 * redist subscribers about that *if* they aren't
-			 * going to see a redist for the new entry.
-			 */
-			if (!new_selected || CHECK_FLAG(old_selected->status,
-							ROUTE_ENTRY_REMOVED))
-				redistribute_delete(rn, old_selected,
-						    new_selected);
-
 			if (old_selected != new_selected)
 				UNSET_FLAG(old_selected->flags,
 					   ZEBRA_FLAG_SELECTED);
@@ -1670,6 +1661,8 @@ static void rib_process(struct route_node *rn)
 		rib_process_del_fib(zvrf, rn, old_fib);
 	else if (old_fib && CHECK_FLAG(old_fib->status, ROUTE_ENTRY_REMOVED))
 		rib_process_import_table_del_kernel(rn, old_fib);
+
+	zebra_redistribute_route(rn, ZEBRA_REDIST_DECIDED, new_fib);
 
 	/* Remove all RE entries queued for removal */
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
@@ -1802,7 +1795,7 @@ static void zebra_rib_fixup_system(struct route_node *rn)
 }
 
 static bool rib_route_is_kernels(const struct route_entry *re);
-static void rib_answer_done(struct route_node *rn, const struct route_entry *dropped);
+static bool rib_answer_done(struct route_node *rn, const struct route_entry *dropped);
 
 /* Route comparison logic, with various special cases. */
 static bool rib_compare_routes(const struct route_entry *re1, const struct route_entry *re2,
@@ -2106,6 +2099,8 @@ static void rib_node_lost(struct route_node *rn)
 		dest->kernel = (struct zebra_rnh_node){ .lost = true };
 		zebra_nhg_prefix_goes_by(dest, 0, 0);
 		dest->kernel_source = false;
+		dest->kernel_type = ZEBRA_ROUTE_SYSTEM;
+		dest->kernel_instance = 0;
 	}
 }
 
@@ -2130,6 +2125,8 @@ static void rib_node_result(struct route_node *rn, const struct route_entry *re,
 		zebra_nhg_prefix_goes_by(dest, dplane_ctx_get_nhe_id(ctx), dplane_ctx_get_seq(ctx));
 		dest->kernel_source = CHECK_FLAG(dplane_ctx_get_flags(ctx),
 						 ZEBRA_FLAG_GATEWAY_SOURCE);
+		dest->kernel_type = dplane_ctx_get_type(ctx);
+		dest->kernel_instance = dplane_ctx_get_instance(ctx);
 	} else if (dest->kernel.refused)
 		zebra_nhg_route_kept(dest->kernel_nhe_id);
 }
@@ -2292,9 +2289,6 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 			 * context retrieval currently has no way to know
 			 * which was the old and which was the new.
 			 * So don't unset our flags that we just set.
-			 * We know redistribution is ok because the
-			 * old_re in this case is used for nothing
-			 * more than knowing whom to contact if necessary.
 			 */
 			if (old_re && old_re != re) {
 				UNSET_FLAG(old_re->status, ROUTE_ENTRY_FAILED);
@@ -2331,10 +2325,6 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 				re->nhe_installed_id = dplane_ctx_get_nhe_id(ctx);
 
 				rib_process_result_import_table_add(rn, re);
-
-				/* Redistribute if this is the selected re */
-				if (dest && re == dest->selected_fib)
-					redistribute_update(rn, re, old_re);
 			}
 
 			/*
@@ -2397,7 +2387,15 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 				  VRF_LOGNAME(vrf), dplane_ctx_get_vrf(ctx),
 				  dplane_ctx_get_table(ctx), rn);
 		}
-		rib_answer_done(rn, dropped ? re : NULL);
+		if (dest && re && re == dest->selected_fib && !dropped)
+			zebra_redistribute_route(rn,
+						 status == ZEBRA_DPLANE_REQUEST_SUCCESS
+							 ? ZEBRA_REDIST_TAKEN
+							 : ZEBRA_REDIST_REFUSED,
+						 re);
+		/* what is looked at again is decided then */
+		if (!rib_answer_done(rn, dropped ? re : NULL) && dropped)
+			zebra_redistribute_route(rn, ZEBRA_REDIST_DECIDED, dest->selected_fib);
 	} else if (op == DPLANE_OP_ROUTE_DELETE) {
 		rt_delete = true;
 		if (re)
@@ -5809,9 +5807,10 @@ static bool rib_route_is_missing(struct nhg_walk *walk, const struct route_node 
  * A request for the prefix is answered, and dropped is the entry it was for
  * when the kernel dropped it since (NULL: it did not). What was on its way when
  * a device came back or went was left out then, it is looked at now. A refused
- * entry waits for its nexthops, see zebra_nhg_route_refused().
+ * entry waits for its nexthops, see zebra_nhg_route_refused(). Returns whether
+ * the prefix is looked at again.
  */
-static void rib_answer_done(struct route_node *rn, const struct route_entry *dropped)
+static bool rib_answer_done(struct route_node *rn, const struct route_entry *dropped)
 {
 	const rib_dest_t *dest = rib_dest_from_rnode(rn);
 	struct route_entry *re;
@@ -5819,7 +5818,7 @@ static void rib_answer_done(struct route_node *rn, const struct route_entry *dro
 	bool missing = false;
 
 	if (!dest)
-		return;
+		return false;
 	zebra_nhg_walk_start(&walk);
 	RNODE_FOREACH_RE (rn, re)
 		if ((re == dropped || re != dest->selected_fib) &&
@@ -5828,6 +5827,7 @@ static void rib_answer_done(struct route_node *rn, const struct route_entry *dro
 	zebra_nhg_walk_end(&walk);
 	if (missing)
 		rib_queue_add(rn);
+	return missing;
 }
 
 /*
@@ -5912,6 +5912,9 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 
 	if (re_changed)
 		rib_queue_add(rn);
+	else if (went)
+		zebra_redistribute_route(rn, ZEBRA_REDIST_DECIDED,
+					 rib_dest_from_rnode(rn)->selected_fib);
 }
 
 /* Schedule routes of a particular table (address-family) based on event. */
