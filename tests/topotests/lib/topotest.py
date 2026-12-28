@@ -1757,16 +1757,18 @@ def neigh_gc_stale_time(node, seconds=3600, devs=None):
     unreferenced entry outside a timer state (STALE, NOARP, FAILED) that
     was not used for gc_stale_time, 60 s by default, and an unreferenced
     FAILED entry without waiting for gc_stale_time, once the table holds
-    gc_thresh1 (128) entries. The table, its count and the thresholds belong to the
-    initial namespace and cover every namespace of the machine, so
-    whether a neighbor a test learned survives a minute of silence
-    depends on what else runs. gc_stale_time is a setting of each device:
-    a namespace sets it for its own devices, and a device made later
-    starts with the default of the initial namespace, call this again
-    for it.
+    gc_thresh1 entries, 128 by default. fix_host_limits() raises the three
+    thresholds where pytest runs in the initial namespace (the topotest VM, a
+    bare host), not in the docker runner. The table, its count and the
+    thresholds belong to the initial namespace and cover every namespace of the
+    machine, so whether a neighbor a test learned survives a minute of silence
+    depends on what else runs where they are not raised. gc_stale_time is a
+    setting of each device: a namespace sets it for its own devices, and a
+    device made later starts with the default of the initial namespace, call
+    this again for it.
 
     The forced GC (neigh_forced_gc) can run when an entry is created
-    while the table holds gc_thresh2 (512) entries that the GC may take
+    while the table holds gc_thresh2 entries, 512 by default, that the GC may take
     (gc_entries: not permanent, not externally learned), at most once in
     5 s until the table reaches gc_thresh3. It ignores gc_stale_time: it
     deletes unreferenced entries not updated for 5 s. Only a fresh update
@@ -1840,11 +1842,12 @@ def fix_host_limits():
     sysctl_atleast(None, "net.core.rmem_max", 16 * 2**20)  # NSF
     sysctl_atleast(None, "net.core.wmem_max", 16 * 2**20)  # NSF
 
-    # Garbage Collection Settings for ARP and Neighbors
-    sysctl_atleast(None, "net.ipv4.neigh.default.gc_thresh2", 4 * 1024)  # NSF
-    sysctl_atleast(None, "net.ipv4.neigh.default.gc_thresh3", 8 * 1024)  # NSF
-    sysctl_atleast(None, "net.ipv6.neigh.default.gc_thresh2", 4 * 1024)  # NSF
-    sysctl_atleast(None, "net.ipv6.neigh.default.gc_thresh3", 8 * 1024)  # NSF
+    # Garbage Collection Settings for ARP and Neighbors. All suites that run at a
+    # time share one table: from gc_thresh1 on it loses hosts that are silent.
+    for family in ("ipv4", "ipv6"):
+        for number, entries in ((1, 4 * 1024), (2, 8 * 1024), (3, 16 * 1024)):
+            name = "net.%s.neigh.default.gc_thresh%d" % (family, number)
+            sysctl_atleast(None, name, entries)  # NSF
     # Hold entries for 10 minutes
     sysctl_assure(
         None, "net.ipv4.neigh.default.base_reachable_time_ms", 10 * 60 * 1000
