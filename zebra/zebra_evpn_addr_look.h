@@ -160,7 +160,7 @@ extern bool zaddr_is_judged(const struct zebra_neigh *n);
 /* Whether the route from another node that is kept for n, a local neighbor, takes the address */
 extern bool zaddr_remote_takes(const struct zebra_neigh *n);
 
-/* What was told to bgpd of n is brought in line with n->said and with what goes with it */
+/* What was told to bgpd of n is brought in line with n->now.said and with what goes with it */
 extern void zaddr_tell(struct zebra_neigh *n);
 
 /* The entry goes: bgpd loses the address, if it has it. In front of all else */

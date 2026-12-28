@@ -2050,7 +2050,7 @@ static void told_is(const char *name, uint8_t last, bool want)
 {
 	const struct ipaddr addr = host(last);
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn, &addr);
-	bool told = n && n->said;
+	bool told = n && n->now.said;
 
 	printf("%s, %s, bgpd %s: %s\n", ipv6 ? "IPv6" : "IPv4", name,
 	       want ? "has it" : "does not have it", told == want ? "OK" : "failed");
@@ -4127,7 +4127,7 @@ static unsigned int many_said(unsigned int many, bool question)
 	for (unsigned int i = 0; i < many; i++) {
 		addr = one_of_many(i);
 		n = zebra_evpn_neigh_lookup(evpn, &addr);
-		said += n && n->said && (!question || n->asked > n->mac->stay.since);
+		said += n && n->now.said && (!question || n->asked > n->mac->stay.since);
 	}
 	return said;
 }

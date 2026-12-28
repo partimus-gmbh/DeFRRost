@@ -83,7 +83,7 @@ static struct zaddr_told wanted(struct zebra_neigh *n)
 	if (!zebra_evpn_send_to_client_ok(n->zevpn) || !zsvc_vni_mac_ip_advertise(n->zevpn->vni))
 		return want;
 	/* the freeze keeps a duplicate out of BGP, whichever update wants it there */
-	if (!n->said || !n->mac || zebra_evpn_neigh_frozen(n))
+	if (!n->now.said || !n->mac || zebra_evpn_neigh_frozen(n))
 		return want;
 	/* held, not exported: the node owns the address, BGP does not get it */
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB_HELD))
@@ -486,6 +486,12 @@ static void take_verdict(struct zebra_neigh *n, const struct zaddr_verdict *verd
 {
 	const uint32_t old_flags = n->flags;
 	const bool was_static = zebra_evpn_neigh_is_static(n);
+	const enum zaddr_who who = n->now.who;
+
+	n->now = *verdict;
+	/* no route goes in while the VXLAN device is away: the entry is that of the one before */
+	if (verdict->who == ZADDR_REMOTE)
+		n->now.who = who;
 
 	COND_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE, !verdict->active);
 	COND_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE, verdict->peer_active);
@@ -500,7 +506,6 @@ static void take_verdict(struct zebra_neigh *n, const struct zaddr_verdict *verd
 	if (verdict->peer_active &&
 	    (n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS))
 		n->host = ZADDR_HOST_OLD;
-	n->said = verdict->said;
 	if (verdict->ask)
 		n->asked = ++last_number;
 	zebra_evpn_sync_neigh_static_chg(n, was_static, zebra_evpn_neigh_is_static(n), __func__);

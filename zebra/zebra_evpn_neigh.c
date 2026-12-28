@@ -293,7 +293,7 @@ static void zebra_evpn_neigh_words_end(struct zebra_neigh *n)
 	n->host_permanent = false;
 	n->spoken = 0;
 	n->asked = 0;
-	n->said = false;
+	n->now = (struct zaddr_verdict){};
 	zaddr_hold_ends(n);
 	UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER |
 				     ZEBRA_NEIGH_LOCAL_INACTIVE);
@@ -368,6 +368,7 @@ static struct zebra_neigh *zebra_evpn_neigh_add(struct zebra_evpn *zevpn,
 	n->zevpn = zevpn;
 	zebra_evpn_neigh_dad_clear(n);
 	n->flags = n_flags;
+	n->now = (struct zaddr_verdict){};
 	n->uptime = monotime(NULL);
 
 	if (!zmac)
@@ -419,6 +420,7 @@ struct zebra_neigh *zebra_evpn_neigh_of_peer(struct zebra_evpn *zevpn, struct ze
 	} else {
 		n = zebra_evpn_neigh_add(zevpn, &r->ip, &mac->macaddr, mac, ZEBRA_NEIGH_LOCAL);
 	}
+	n->now.who = ZADDR_PEER;
 	n->host = ZADDR_HOST_WRITTEN;
 	n->ifindex = svi ? svi->ifindex : 0;
 	ZEBRA_NEIGH_SET_ACTIVE(n);
@@ -932,6 +934,7 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
 		mac_new_seq = zmac->own.seq < MAX(seq1, seq2) ? MAX(seq1, seq2) : zmac->own.seq;
 	}
 
+	n->now.who = ZADDR_HOST;
 	n->host = host;
 	n->host_router = is_router;
 	n->host_permanent = spoke == ZADDR_SPOKE_PERMANENT;
@@ -1458,6 +1461,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_LOCAL_FLAGS);
 		n->r_vtep_ip = *vtep_ip;
 		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
+		n->now = (struct zaddr_verdict){ .who = ZADDR_REMOTE };
 		zaddr_tell(n);
 
 		/* Set router flag (R-bit) to this Neighbor entry */
@@ -1567,7 +1571,7 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 	ZEBRA_NEIGH_SET_ACTIVE(n);
 	n->ifindex = ifindex;
 	n->loc_seq = 0;
-	n->said = true;
+	n->now = (struct zaddr_verdict){ .who = ZADDR_GATEWAY, .said = true };
 	zebra_evpn_neigh_row_changed(n);
 	zaddr_tell(n);
 	return n;

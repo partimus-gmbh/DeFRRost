@@ -179,8 +179,12 @@ struct zebra_neigh {
 	esi_t held_esi;
 	struct event *hold_timer;
 
-	/* What the last look made of them: it is an address of this node for bgpd */
-	bool said;
+	/*
+	 * Who has the address, and what the last look made of the words on it: ask is of that
+	 * look alone. A set's entry and a remote one are nobody's guess, they say who and,
+	 * a set's, that it is an address of this node for bgpd
+	 */
+	struct zaddr_verdict now;
 	/* and what bgpd has of it */
 	struct zaddr_told told;
 
@@ -234,6 +238,24 @@ struct neigh_walk_ctx {
 };
 
 /**************************** SYNC neigh handling **************************/
+/* The route of another node has the address */
+static inline bool zebra_evpn_neigh_is_remote(const struct zebra_neigh *n)
+{
+	return n->now.who == ZADDR_REMOTE;
+}
+
+/* A host here, a peer of its segment or a set of this node has it */
+static inline bool zebra_evpn_neigh_is_local(const struct zebra_neigh *n)
+{
+	return n->now.who != ZADDR_NOBODY && n->now.who != ZADDR_REMOTE;
+}
+
+/* It is a host's at this node, or of a peer of its segment, and nobody hears it here */
+static inline bool zebra_evpn_neigh_is_silent(const struct zebra_neigh *n)
+{
+	return zebra_evpn_neigh_is_local(n) && n->now.who != ZADDR_GATEWAY && !n->now.active;
+}
+
 static inline bool zebra_evpn_neigh_is_static(struct zebra_neigh *neigh)
 {
 	return !!(neigh->flags & ZEBRA_NEIGH_ALL_PEER_FLAGS);
