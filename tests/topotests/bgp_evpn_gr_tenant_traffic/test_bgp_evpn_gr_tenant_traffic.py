@@ -248,13 +248,16 @@ def test_bgpd_restarts(neighbor):
     assert max(lost.values()) <= LOST, "pings lost: %s" % lost
 
 
-def _times(log, wanted, limit):
-    "When each of the lines came, in s from now on. One that did not is missing."
+def _times(log, wanted, limit, looks):
+    """When each of the lines came, in s from now on. One that did not is missing. looks
+    has the names of what was seen without its line: nobody waits for that line."""
     begin, came = time.monotonic(), {}
-    while len(came) < len(wanted) and time.monotonic() - begin < limit:
+    while time.monotonic() - begin < limit:
         for name, line in wanted.items():
             if name not in came and log.finds(line):
                 came[name] = round(time.monotonic() - begin, 1)
+        if set(came) | set(looks()) == set(wanted):
+            break
         time.sleep(0.1)
     return came
 
@@ -264,9 +267,20 @@ DEFER = 25
 NO_SESSION = 10
 
 
+def _red_is_there(r1):
+    "Whether bgpd of r1 has selected the route of red from r2, and zebra has it of bgpd."
+    if not _selected(r1, "r2"):
+        return False
+    out = r1.vtysh_cmd("show ip route vrf red 10.100.2.0/24 json", isjson=True)
+    entries = out.get("10.100.2.0/24", [])
+    return any(e.get("protocol") == "bgp" and e.get("installed") for e in entries)
+
+
 def _node_is_new(r1, record_property):
     """zebra and bgpd of r1 start anew. When bgpd hears r2, when it tells zebra that
-    the first routes of EVPN are in, and when the route of red goes there."""
+    the first routes of EVPN are in, and when the route of red goes there. Where nothing
+    waits that can be before bgpd has read that it logs it: then the route is there in
+    front of the word, without a line."""
     r1.net.killRouterDaemons(["zebra", "bgpd"])
     log = Log(r1)
     error = r1.net.startRouterDaemons(["zebra", "bgpd"])
@@ -276,8 +290,21 @@ def _node_is_new(r1, record_property):
         "word": r"Tx first routes: in",
         "route": r"announcing\s+route \(red:[^)]*\)10\.100\.2\.0/24",
     }
-    came = _times(log, wanted, DEFER + 20)
+    # the word is looked for behind the route, so a route that is found is in front of it
+    early = {}
+    begin = time.monotonic()
+
+    def _looks():
+        if not early and not log.finds(wanted["word"]) and _red_is_there(r1):
+            if not log.finds(wanted["word"]):
+                early["route"] = round(time.monotonic() - begin, 1)
+        return early
+
+    came = _times(log, wanted, DEFER + 20, _looks)
     order = log.order(wanted)
+    if "route" not in came and "word" in came:
+        came.update(early)
+        order[order.index("word") : order.index("word")] = list(early)
     record_property("s", str(came))
     record_property("order", " ".join(order))
     assert set(came) == set(wanted), came
