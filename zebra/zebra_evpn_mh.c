@@ -1806,16 +1806,16 @@ static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 
 /*
  * The EVI is that of its place in br_if as the bridge is now. Behind a change of
- * either the instance is looked at a moment later, and until then what was said of
- * the EVI is for another place.
+ * either, or of the VLAN of the VNI, the instance is looked at a moment later, and until
+ * then what was said of the EVI is for another place.
  */
 static bool zebra_evpn_es_evi_in_place(const struct zebra_evpn_es_evi *es_evi,
 				       const struct interface *br_if, bool filters)
 {
 	const struct zevpn_binding *b = es_evi->zevpn->binding;
 
-	return br_if && b->bridge_if == br_if && b->filters == filters &&
-	       !!es_evi->df_vid == filters;
+	return br_if && zevpn_on_bridge(b, br_if) && b->filters == filters &&
+	       es_evi->df_vid == zebra_evpn_fdb_vid(es_evi->zevpn) && !!es_evi->df_vid == filters;
 }
 
 void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans)
