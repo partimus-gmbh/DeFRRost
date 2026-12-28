@@ -1110,6 +1110,26 @@ static bool unread_word_stays(void)
 	return k.there && k.mac == B && t.result.outcome == ZFDB_DEV_NOT_KNOWN;
 }
 
+/* The same where a look misses the row, once or each time: nothing goes over what is there */
+static bool missed_word_stays(void)
+{
+	static const struct path once = { .fate = { FATE_ANSWERED, FATE_MISSED } };
+	static const struct path always = { .fate = { FATE_ANSWERED, FATE_MISSED, FATE_ANSWERED,
+						      FATE_MISSED } };
+	const struct krow there = { true, false, true, false, RTPROT_ZEBRA, B, NUD_STALE };
+	struct zneigh_wish wish = wish_of(W_SYNC_A);
+	struct krow k = there, also = there;
+	struct trace t;
+
+	wish.seen = mac_of(A);
+	t = operate_wish(&k, wish, &once);
+	if (!krow_same(&there, &k) || t.result.outcome != ZFDB_DEV_NOT_KNOWN)
+		return false;
+	t = operate_wish(&also, wish, &always);
+	return krow_same(&there, &also) && t.result.outcome == ZFDB_DEV_NOT_KNOWN &&
+	       t.result.err == EAGAIN;
+}
+
 /* The same for a wish that is no row, with a row that the kernel has told of */
 static bool known_rows_right(void)
 {
@@ -3541,6 +3561,7 @@ static const struct {
 	{ "operation: every found row, wish and fate of each message", operations_right },
 	{ "operation: a look that misses a row the kernel has told of", known_rows_right },
 	{ "operation: the unread word of a host stays when a write is refused", unread_word_stays },
+	{ "operation: the unread word of a host stays when a look misses it", missed_word_stays },
 	{ "operation: another writer in it, the next one brings the row there", writers_right },
 	{ "object: what is due is sent as it is then", seq_changed_while_due },
 	{ "object: a change while one is out is sent once, behind its answer",

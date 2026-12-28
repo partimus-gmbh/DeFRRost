@@ -1327,16 +1327,26 @@ static const char *const setup_names[] = {
 static size_t states;
 
 /* The way of the answers, one host or two that answer, and what the kernel keeps */
+/*
+ * What the program without an argument takes of the ways to answer. A look that misses a row
+ * breaks a promise only where one leaf gets all answers and two hosts claim the address
+ */
+static bool walked_short(unsigned int which, unsigned int kind)
+{
+	return kind == 2 || (kind == 6 && which < SETUPS_SHORT) ||
+	       (kind == 0 && setups[which].misses);
+}
+
 static enum promise walked_all(enum start start, unsigned int which)
 {
 	for (unsigned int kind = 0; kind < 3 * 2 * 2; kind++) {
 		struct setup setup = setups[which];
 		enum promise promise;
 
-		if (!walk_all && kind != 2 && (kind != 6 || which >= SETUPS_SHORT))
+		if (!walk_all && !walked_short(which, kind))
 			continue;
 		if (!walk_all && fault == FAULT_NONE &&
-		    (start != START_NOBODY || which >= SETUPS_SHORT))
+		    (start != START_NOBODY || which >= SETUPS_SHORT) && !setup.misses)
 			setup.claims = 1;
 		setup.answers_to = kind % 3;
 		setup.both_answer = kind / 3 % 2;
