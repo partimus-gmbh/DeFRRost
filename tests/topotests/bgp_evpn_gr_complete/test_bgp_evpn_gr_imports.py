@@ -347,6 +347,37 @@ def test_the_end_is_behind_the_imports(restart, table):
     SEEN[restart].end_is_behind(*table, routes)
 
 
+def test_vrf_device_behind_the_routes(tgen, relay, x):
+    """DST has no device when bgpd starts, and gets it when the waits are over and
+    every route is there. DST has all imports then."""
+    r1 = tgen.gears["r1"]
+    both_away(tgen, x)
+    r1.cmd_raises("ip link del DST")
+    heard = Heard(r1)
+    try:
+        start_bgpd(r1)
+        for side in WAIT:
+            comes(tgen, x, side)
+            expect(heard.ended(*WAIT[side]), "the wait for the %s" % side, count=40)
+    finally:
+        link(tgen.gears["r2"], True)
+        r1.cmd_raises("ip link add DST type vrf table 30")
+        r1.cmd_raises("ip link set DST up")
+    all_selected(r1)
+    due = {
+        ("route", vrf, net)
+        for (vrf, _), nets in IMPORTED.items()
+        for net in nets
+        if vrf == "DST"
+    }
+
+    def told():
+        missing = due - set(heard.events())
+        return "zebra has not heard of %s" % missing if missing else None
+
+    expect(told, "DST's routes at zebra")
+
+
 def test_memory_leaks(tgen):
     "Run the memory leak test and report results."
     if not tgen.is_memleak_enabled():
