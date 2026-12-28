@@ -81,7 +81,6 @@ struct zebra_neigh {
 	uint32_t flags;
 #define ZEBRA_NEIGH_LOCAL 0x01
 #define ZEBRA_NEIGH_REMOTE 0x02
-#define ZEBRA_NEIGH_REMOTE_NH 0x04 /* neigh entry for remote vtep */
 /* Address of an IRB set configured in frr-services, owned by
  * zebra_evpn_adv; advertised with the static flag.
  */

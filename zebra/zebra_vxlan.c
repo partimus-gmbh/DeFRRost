@@ -1443,8 +1443,6 @@ static void _nh_add(struct zebra_neigh_db_head *table, struct zebra_neigh *n,
 {
 	n->ip = *ip;
 	RB_INIT(host_rb_tree_entry, &n->host_rb);
-	SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
-	SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE_NH);
 	zebra_neigh_db_add(table, n);
 }
 
