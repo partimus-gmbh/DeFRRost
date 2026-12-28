@@ -53,6 +53,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
@@ -66,6 +67,7 @@
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
@@ -1645,6 +1647,233 @@ static void subnet_off_rows(void)
 		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI));
 	check("subnets off: it is gone", bgpd_sent_prefix(RED_ID, "10.1.0.0/24") ? "no" : "yes",
 	      "yes");
+}
+
+/* ------------------------------------------------------------------ */
+/* the settings of the domain                                         */
+/* ------------------------------------------------------------------ */
+
+/* RED's bridge domain and its Linux VRF, the domain and its arp-nd-community/send */
+#define SEND_JSON                                                                                 \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"},"                           \
+	"{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"%s\"}],"                           \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"%s\",\"underlay-vrf\":\"default\","   \
+	"\"transport\":{\"vxlan\":{}},\"evpn\":{\"arp-nd-community\":{\"send\":\"%s\"}}}],"       \
+	"\"vpls\":[{\"name\":\"bd1\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"%s\","               \
+	"\"evpn\":{\"vni\":101}}]}]}}"
+
+/* A whole commit through the lib: validated, each finish in its order, and its end */
+static void commit_json(const char *json)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI };
+	struct nb_config *candidate;
+	struct lyd_node *tree = NULL;
+	char errmsg[BUFSIZ] = {};
+	int ret;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &tree)) {
+		printf("libyang refuses %s: %s\n", json, ly_last_errmsg());
+		exit(1);
+	}
+	candidate = nb_config_new(tree);
+	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
+	if (ret != NB_OK && ret != NB_ERR_NO_CHANGES) {
+		printf("refused: %s %s\n", nb_err_name(ret), errmsg);
+		exit(1);
+	}
+	nb_config_free(candidate);
+}
+
+static void commit_send(const char *linux_vrf, const char *domain, const char *send)
+{
+	char json[1024];
+
+	snprintfrr(json, sizeof(json), SEND_JSON, linux_vrf, domain, send, domain);
+	commit_json(json);
+}
+
+/* The kernel tells the address 2001:db8::<host> of a host on svi. */
+static void neigh6_told(struct interface *svi, uint8_t host)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V6 };
+	struct ethaddr mac = host_mac(host);
+
+	inet_pton(AF_INET6, "2001:db8::", &ip.ipaddr_v6);
+	ip.ipaddr_v6.s6_addr[15] = host;
+	neigh_row_told(svi, &ip, ZNEIGH_HOSTS, &mac);
+}
+
+/*
+ * What bgpd was told from first on of VNI 101 and of the IPv6 addresses of its
+ * hosts: with the ARP/ND community or without it.
+ */
+static void check_sends(const char *name, unsigned int first, const char *want)
+{
+	const char *address;
+	const struct sent *m;
+	char got[1024] = "";
+
+	zebra_settle();
+	for (unsigned int i = first; i < sent_count(); i++) {
+		m = sent_at(i);
+		address = m->host[0] ? strstr(m->host, "2001:db8::") : NULL;
+		if (m->vni != 101 ||
+		    (!address && m->command != ZEBRA_VNI_ADD && m->command != ZEBRA_VNI_DEL))
+			continue;
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s%s",
+			   got[0] ? ", " : "",
+			   m->command == ZEBRA_VNI_ADD	 ? "VNI"
+			   : m->command == ZEBRA_VNI_DEL ? "VNI gone"
+			   : m->command == ZEBRA_MACIP_ADD
+				   ? CHECK_FLAG(m->arp_nd, ZEBRA_MACIP_ARP_ND_SEND) ? "+with "
+										    : "+without "
+				   : "-",
+			   address ? address + strlen("2001:db8") : "");
+	}
+	check(name, got, want);
+}
+
+/* What a reader of the settings gets, inside the commit, while bgpd is told of VNI 101 */
+static char read_then[128];
+
+static void read_at_vni(const struct sent *m)
+{
+	if (m->vni != 101 || (m->command != ZEBRA_VNI_ADD && m->command != ZEBRA_VNI_DEL))
+		return;
+	snprintfrr(read_then + strlen(read_then), sizeof(read_then) - strlen(read_then), "%s%s: %s",
+		   read_then[0] ? ", " : "", m->command == ZEBRA_VNI_ADD ? "VNI" : "VNI gone",
+		   zsvc_vni_arp_nd_hosts(101) ? "always" : "none");
+}
+
+/* commit_send(), and before anything else runs what was read in it */
+static void commit_send_read(const char *linux_vrf, const char *domain, const char *send)
+{
+	read_then[0] = '\0';
+	sent_hook = read_at_vni;
+	commit_send(linux_vrf, domain, send);
+	sent_hook = NULL;
+}
+
+static void hosts6_told(void)
+{
+	for (uint8_t host = 1; host <= 2; host++) {
+		mac_told(11, host);
+		neigh6_told(if_lookup_by_name("svi11", RED_ID), host);
+	}
+}
+
+static void domain_settings_make(const char *send)
+{
+	/* the end of a commit is a hook of the services */
+	zebra_services_init();
+	routed_devices(true);
+	host_port = port_new();
+	commit_send("RED", "dc", send);
+	kernel_reads_end();
+	hosts6_told();
+	zebra_settle();
+}
+
+static void domain_settings_rows(void)
+{
+	unsigned int first = sent_count();
+	char before[1024], after[1024];
+
+	domain_settings_make("always");
+	check_sends("settings: both hosts go with the community", first,
+		    "VNI, +with ::1, +with ::2");
+
+	first = sent_count();
+	commit_send("RED", "dc", "none");
+	check_sends("settings: changed alone, both are told once more", first,
+		    "+without ::1, +without ::2");
+	first = sent_count();
+	commit_send("RED", "dc", "none");
+	check_sends("settings: nothing changes, nothing is told", first, "");
+	commit_send("RED", "dc", "always");
+	zebra_settle();
+	bgpd_bd_text(101, before, sizeof(before));
+
+	/* the VNI is not announced while its SVI is in another VRF than its tenant */
+	first = sent_count();
+	commit_send("BLUE", "dc", "always");
+	check_sends("settings: the VRF of the tenant leaves", first, "VNI gone");
+	first = sent_count();
+	commit_send_read("RED", "dc", "none");
+	check("settings: changed as the VNI is announced, read then", read_then, "VNI: none");
+	/* the kernel answers the read */
+	hosts6_told();
+	check_sends("settings: changed as the VNI is announced, both are told once", first,
+		    "VNI, +without ::1, +without ::2");
+	bgpd_bd_text(101, after, sizeof(after));
+	check("settings: bgpd has what it had", after, before);
+	check("settings: the instance has the new one",
+	      zebra_evpn_lookup(101)->arp_nd_hosts ? "the old one" : "yes", "yes");
+}
+
+static void domain_settings_renamed_rows(void)
+{
+	unsigned int first;
+
+	domain_settings_make("always");
+	first = sent_count();
+	commit_send_read("RED", "dc2", "none");
+	check("settings, a domain for another: its own, read then", read_then,
+	      "VNI gone: none, VNI: none");
+	zebra_settle();
+	/* the instance is a new one, the kernel is read for it */
+	hosts6_told();
+	check_sends("settings, a domain for another: both are told once", first,
+		    "VNI gone, VNI, +without ::1, +without ::2");
+	check("settings, a domain for another: the instance has the new one",
+	      zebra_evpn_lookup(101)->arp_nd_hosts ? "the old one" : "yes", "yes");
+	first = sent_count();
+	commit_send("RED", "dc2", "always");
+	check_sends("settings, a domain for another: then the next one", first,
+		    "+with ::1, +with ::2");
+}
+
+static void domain_settings_gone_rows(void)
+{
+	unsigned int first;
+
+	/* not what is read without a domain */
+	domain_settings_make("none");
+	first = sent_count();
+	read_then[0] = '\0';
+	sent_hook = read_at_vni;
+	commit_json(NO_DOMAIN_JSON);
+	sent_hook = NULL;
+	check("settings, the domain goes: what ends has the domain's", read_then, "VNI gone: none");
+	check_sends("settings, the domain goes: the VNI is taken back", first, "VNI gone");
+	check("settings, the domain goes: none is left",
+	      zsvc_vni_arp_nd_hosts(101) ? "none" : "the domain's", "none");
+	check("settings, the domain goes: no instance", zebra_evpn_lookup(101) ? "one" : "none",
+	      "none");
+	first = sent_count();
+	commit_send("RED", "dc", "always");
+	zebra_settle();
+	hosts6_told();
+	check_sends("settings, the domain comes back: its new one", first,
+		    "VNI, +with ::1, +with ::2");
+}
+
+/* zebra ends while a bridge domain and a tenant are in the domain, in the order of main() */
+static void domain_settings_end_rows(void)
+{
+	domain_settings_make("none");
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	zebra_evpn_stop();
+	check("settings, zebra ends: no instance", zebra_evpn_lookup(101) ? "one" : "none", "none");
+	check("settings, zebra ends: the domain is there", zevpn_domain_declared() ? "yes" : "no",
+	      "yes");
+	zebra_evpn_adv_terminate();
+	zebra_services_terminate();
+	check("settings, zebra has ended: no domain", zevpn_domain_declared() ? "one" : "none",
+	      "none");
+	check("settings, zebra has ended: none is left",
+	      zsvc_vni_arp_nd_hosts(101) ? "none" : "the domain's", "none");
 }
 
 /* What one edit can change of a bridge domain with an SVI in RED, its tenant and its domain */
@@ -5988,6 +6217,10 @@ int main(int argc, char **argv)
 	in_child("VRF again: ran to the end", svi_vrf_again_rows);
 	in_child("SVI late: ran to the end", svi_late_rows);
 	in_child("subnets off: ran to the end", subnet_off_rows);
+	in_child("settings: ran to the end", domain_settings_rows);
+	in_child("settings, a domain for another: ran to the end", domain_settings_renamed_rows);
+	in_child("settings, the domain goes: ran to the end", domain_settings_gone_rows);
+	in_child("settings, zebra ends: ran to the end", domain_settings_end_rows);
 	in_child("edit: ran to the end", edit_rows);
 	in_child("VLAN: ran to the end", vlan_rows);
 	in_child("map: ran to the end", device_map_rows);

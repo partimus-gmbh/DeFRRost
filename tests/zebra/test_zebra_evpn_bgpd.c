@@ -506,8 +506,11 @@ static void host_text(struct stream *msg, struct sent *m, bool add)
 		ip.ipa_type = len == IPV4_MAX_BYTELEN ? IPADDR_V4 : IPADDR_V6;
 		STREAM_GET(&ip.ip.addr, msg, len);
 	}
-	if (add)
+	if (add) {
 		STREAM_GETC(msg, flags);
+		STREAM_FORWARD_GETP(msg, sizeof(uint32_t) + sizeof(esi_t));
+		STREAM_GETC(msg, m->arp_nd);
+	}
 	snprintfrr(m->host, sizeof(m->host), "%pEA", &mac);
 	if (len)
 		snprintfrr(m->host + strlen(m->host), sizeof(m->host) - strlen(m->host), " %pIA",

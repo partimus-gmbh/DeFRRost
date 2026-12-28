@@ -141,6 +141,8 @@ struct sent {
 	char text[256];
 	/* a host, "2:0:0:0:0:1[ 10.1.0.5][ sticky][ proxy]", of the messages about one */
 	char host[96];
+	/* ZEBRA_MACIP_ARP_ND_* of the host, 0 where it goes */
+	uint8_t arp_nd;
 };
 
 /* called for each message once it is recorded, NULL: nothing */
