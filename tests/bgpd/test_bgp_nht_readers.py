@@ -23,6 +23,8 @@ CASES = [
     "an import map that reads the metric, the route moves to an entry without an answer",
     "an import map that reads the metric, the route moves out of a lost next hop",
     "an import map that reads the metric, the route moves to a lost next hop",
+    "an import with a next hop for others, the VPN route goes elsewhere",
+    "an import with a next hop for others, the EVPN prefix route goes elsewhere",
 ]
 
 for case in CASES:

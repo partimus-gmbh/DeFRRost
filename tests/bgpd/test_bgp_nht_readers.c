@@ -18,6 +18,8 @@
  *   when that metric changes, also because a setting moves the route to
  *   another entry of its next hop. So it is for a labeled EVPN prefix route,
  *   which is imported from its copy in the VPN table.
+ * - An import that keeps its attribute while its route goes to another next hop
+ *   is marked as changed.
  *
  * The process is a model bgpd without zebra (test_bgp_model_process.h) with
  * the stand-ins of test_bgp_nht_paths.h. Routes come through bgp_update(),
@@ -61,10 +63,12 @@
 #define INTERNAL "198.51.100.2"
 #define EXTERNAL "198.51.100.3"
 #define HOP	 "10.9.9.9"
+#define HOP_NEXT "10.9.9.8"
 #define LABEL	 200
 
 #define ROUTE "10.1.0.0/24"
 #define OTHER "10.2.0.0/24"
+#define THIRD "10.3.0.0/24"
 
 /* two interfaces of the default VRF, and a gateway on each */
 #define ON_X  5
@@ -157,8 +161,8 @@ static void settle(void)
 #define WAY_Y	 (1 << 1)
 #define LABELLED (1 << 2)
 
-/* zebra's answer to the default instance's question about HOP: no way for no route */
-static void answer(bool connected, unsigned int ways, uint32_t metric)
+/* zebra's answer to the default instance's question about hop: no way for no route */
+static void answer_about(const char *about, bool connected, unsigned int ways, uint32_t metric)
 {
 	static uint32_t change;
 	struct zapi_nht_answer header = { .producer = ZAPI_NHT_PRODUCER_RIB, .change = ++change };
@@ -170,7 +174,7 @@ static void answer(bool connected, unsigned int ways, uint32_t metric)
 	} table[] = { { WAY_X, VIA_X, ON_X }, { WAY_Y, VIA_Y, ON_Y } };
 	struct prefix match;
 
-	assert(str2prefix(HOP "/32", &match));
+	assert(str2prefix(about, &match));
 	nhr.prefix = match;
 	nhr.type = ZEBRA_ROUTE_STATIC;
 	if (connected)
@@ -192,6 +196,11 @@ static void answer(bool connected, unsigned int ways, uint32_t metric)
 	}
 	bgp_nexthop_update(vrf_lookup_by_id(VRF_DEFAULT), &match, &nhr, &header);
 	settle();
+}
+
+static void answer(bool connected, unsigned int ways, uint32_t metric)
+{
+	answer_about(HOP, connected, ways, metric);
 }
 
 /* ------------------------------------------------------------------ */
@@ -263,8 +272,11 @@ static struct prefix key_of(const char *prefix, safi_t safi)
 	return key;
 }
 
-/* the route prefix of a neighbor through HOP, in the VPN and the EVPN table with the label LABEL */
-static void sent(const char *from, const char *prefix, safi_t safi)
+/*
+ * The route prefix of a neighbor through hop, in the VPN and the EVPN table with the
+ * label LABEL. The selections wait.
+ */
+static void received(const char *from, const char *prefix, safi_t safi, const char *hop)
 {
 	const afi_t afi = safi == SAFI_EVPN ? AFI_L2VPN : AFI_IP;
 	const struct prefix p = key_of(prefix, safi);
@@ -276,7 +288,7 @@ static void sent(const char *from, const char *prefix, safi_t safi)
 	mpls_label_t label;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
-	assert(inet_pton(AF_INET, HOP, &attr.nexthop) == 1);
+	assert(inet_pton(AF_INET, hop, &attr.nexthop) == 1);
 	attr.mp_nexthop_len = 0;
 	if (vpn) {
 		attr.mp_nexthop_global_in = attr.nexthop;
@@ -300,10 +312,16 @@ static void sent(const char *from, const char *prefix, safi_t safi)
 		   NULL);
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
+}
+
+static void sent(const char *from, const char *prefix, safi_t safi)
+{
+	received(from, prefix, safi, HOP);
 	settle();
 }
 
-static void withdrawn(const char *from, const char *prefix, safi_t safi)
+/* The same without the selections: the path is removed, and waits for its reap */
+static void taken_back(const char *from, const char *prefix, safi_t safi)
 {
 	const struct prefix p = key_of(prefix, safi);
 	struct prefix_rd rd;
@@ -311,6 +329,11 @@ static void withdrawn(const char *from, const char *prefix, safi_t safi)
 	assert(str2prefix_rd("65002:1", &rd));
 	bgp_withdraw(neighbor(from), &p, 0, safi == SAFI_EVPN ? AFI_L2VPN : AFI_IP, safi,
 		     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, safi == SAFI_UNICAST ? NULL : &rd, NULL, 0);
+}
+
+static void withdrawn(const char *from, const char *prefix, safi_t safi)
+{
+	taken_back(from, prefix, safi);
 	settle();
 }
 
@@ -585,6 +608,74 @@ static void import_map_move_case(void)
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
 }
 
+/* ------------------------------------------------------------------ */
+/* a route goes to another next hop                                   */
+/* ------------------------------------------------------------------ */
+
+/* RED's import of ROUTE goes to hop. Its attribute, which is for others, is had */
+static bool import_goes(const char *hop, const struct attr *had)
+{
+	const struct bgp_path_info *import = path_in(red, ROUTE);
+	struct bgp_path_way way;
+	struct prefix address;
+
+	if (!import || import->attr != had || !CHECK_FLAG(import->flags, BGP_PATH_VALID))
+		return false;
+	assert(str2prefix(hop, &address));
+	way = bgp_path_way(import);
+	return prefix_same(&way.address, &address);
+}
+
+/*
+ * The map of RED's import writes a next hop for others, so the import keeps its
+ * attribute when the route goes elsewhere: it is marked as changed all the same,
+ * for zebra. Of an EVPN prefix route that is the copy of a copy, and the one
+ * between can be removed and wait for its reap.
+ */
+static void import_moves_case(safi_t safi, const char *name)
+{
+	struct route_map *map = route_map_get("RED-HOP");
+	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
+	const struct bgp_path_info *import;
+	struct attr *had;
+
+	begin(name);
+	assert(route_map_add_set(permit, "ip next-hop", "192.0.2.77") == RMAP_COMPILE_SUCCESS);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	sent(INTERNAL, ROUTE, safi);
+	/* these two keep the entries of the next hops */
+	sent(INTERNAL, THIRD, safi);
+	received(INTERNAL, OTHER, safi, HOP_NEXT);
+	answer(false, WAY_X | LABELLED, 10);
+	answer_about(HOP_NEXT, false, WAY_Y | LABELLED, 10);
+	import = path_in(red, ROUTE);
+	assert(import);
+	/* held, so that its address is not another attribute's */
+	had = bgp_attr_intern(import->attr);
+	check("the import goes where the route goes", import_goes(HOP, had));
+	check("nothing waits", !CHECK_FLAG(import->flags, BGP_PATH_ATTR_CHANGED));
+
+	received(INTERNAL, ROUTE, safi, HOP_NEXT);
+	check("the import goes with the route", import_goes(HOP_NEXT, had));
+	check("it is marked as changed",
+	      CHECK_FLAG(path_in(red, ROUTE)->flags, BGP_PATH_ATTR_CHANGED));
+	settle();
+
+	taken_back(INTERNAL, ROUTE, safi);
+	check("no import of a withdrawn route", !path_in(red, ROUTE));
+	received(INTERNAL, ROUTE, safi, HOP);
+	check("the import is back with the route", import_goes(HOP, had));
+	settle();
+	check("and stays", import_goes(HOP, had));
+
+	bgp_attr_unintern(&had);
+	withdrawn(INTERNAL, ROUTE, safi);
+	withdrawn(INTERNAL, OTHER, safi);
+	withdrawn(INTERNAL, THIRD, safi);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	end();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -608,6 +699,10 @@ int main(void)
 	import_map_case(SAFI_EVPN, true,
 			"the IGP metric of an EVPN prefix route that an import map writes as the AIGP metric");
 	import_map_move_case();
+	import_moves_case(SAFI_MPLS_VPN,
+			  "an import with a next hop for others, the VPN route goes elsewhere");
+	import_moves_case(SAFI_EVPN,
+			  "an import with a next hop for others, the EVPN prefix route goes elsewhere");
 
 	session(INTERNAL, false);
 	session(EXTERNAL, false);
