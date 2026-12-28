@@ -902,16 +902,17 @@ void bgp_evpn_handover_told(struct bgp_evpn_es_evi *es_evi, uint32_t count)
 		es_evi->handover->told = count;
 }
 
-void bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t count)
+bool bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t count)
 {
 	struct bgp_evpn_handover *record = es_evi->handover;
 
 	/* an older one says nothing of the word of now */
 	if (!record || count != record->state.word)
-		return;
+		return false;
 	record->report = count;
 	record->reported = true;
 	bgp_evpn_df_evi_ask(es_evi);
+	return true;
 }
 
 unsigned int bgp_evpn_handover_rest(const struct bgp_evpn_es_evi *es_evi, int64_t now)

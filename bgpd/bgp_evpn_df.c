@@ -1072,10 +1072,10 @@ void bgp_evpn_df_evi_waits_anew(struct bgp_evpn_es_evi *es_evi)
 	bgp_evpn_df_evi_ask(es_evi);
 }
 
-void bgp_evpn_df_evi_closed(struct bgp_evpn_es_evi *es_evi, uint64_t number, uint32_t count)
+bool bgp_evpn_df_evi_closed(struct bgp_evpn_es_evi *es_evi, uint64_t number, uint32_t count)
 {
-	if (number == evpn_df_life(es_evi->es->df_number, es_evi->df.number))
-		bgp_evpn_handover_closed(es_evi, count);
+	return number == evpn_df_life(es_evi->es->df_number, es_evi->df.number) &&
+	       bgp_evpn_handover_closed(es_evi, count);
 }
 
 void bgp_evpn_df_es_new(struct bgp_evpn_es *es)

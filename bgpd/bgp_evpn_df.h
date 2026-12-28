@@ -140,8 +140,11 @@ extern void bgp_evpn_df_es_free(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_evi_ask(struct bgp_evpn_es_evi *es_evi);
 /* The same, and what this node heard may lack a node: its wait for the others begins anew. */
 extern void bgp_evpn_df_evi_waits_anew(struct bgp_evpn_es_evi *es_evi);
-/* zebra saw the EVI closed behind the word with this count, of the life with that number. */
-extern void bgp_evpn_df_evi_closed(struct bgp_evpn_es_evi *es_evi, uint64_t number, uint32_t count);
+/*
+ * zebra saw the EVI closed behind the word with this count, of the life with that number.
+ * False: that is not the word of now, and the report says nothing any more.
+ */
+extern bool bgp_evpn_df_evi_closed(struct bgp_evpn_es_evi *es_evi, uint64_t number, uint32_t count);
 extern void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi);
 
 /*

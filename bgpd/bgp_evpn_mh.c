@@ -4927,9 +4927,9 @@ void bgp_evpn_local_es_evi_closed(struct bgp *bgp, const esi_t *esi,
 
 	if (!es_evi || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 		return;
-	/* in front of the answer to another node: it takes hosts as its own from then on */
-	bgp_evpn_es_hosts_gone(bgp, vpn, esi);
-	bgp_evpn_df_evi_closed(es_evi, closed->number, closed->count);
+	/* the answer to another node comes in a later pass: it takes hosts as its own from then on */
+	if (bgp_evpn_df_evi_closed(es_evi, closed->number, closed->count))
+		bgp_evpn_es_hosts_gone(bgp, vpn, esi);
 }
 
 /*

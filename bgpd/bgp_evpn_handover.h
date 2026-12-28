@@ -106,8 +106,8 @@ extern enum evpn_df_word bgp_evpn_handover_word(const struct bgp_evpn_es_evi *es
 extern bool bgp_evpn_handover_unsaid(const struct bgp_evpn_es_evi *es_evi);
 /* The word with this count was. */
 extern void bgp_evpn_handover_told(struct bgp_evpn_es_evi *es_evi, uint32_t count);
-/* zebra saw the EVI closed behind the word with this count. */
-extern void bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t count);
+/* zebra saw the EVI closed behind the word with this count. False: that is not the word of now. */
+extern bool bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t count);
 /* The ms until the next step if nothing happens before, 0: none is due by time. */
 extern unsigned int bgp_evpn_handover_rest(const struct bgp_evpn_es_evi *es_evi, int64_t now);
 /* That time has come. */
