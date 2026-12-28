@@ -99,8 +99,13 @@ def fixture_leaves(tgen):
 
 
 def runs(leaf):
-    pid = leaf.cmd("cat %s" % ZEBRA_PID).strip()
-    return bool(pid) and leaf.cmd("kill -0 %s && echo yes" % pid).strip() == "yes"
+    zebra = leaf.claim_locked_pidfile(ZEBRA_PID)
+    if zebra is None:
+        return False
+    try:
+        return zebra.running()
+    finally:
+        zebra.close()
 
 
 def state(leaf, port=PORT, zebra=True):
