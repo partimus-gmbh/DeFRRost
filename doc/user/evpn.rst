@@ -3686,6 +3686,24 @@ nodes. Traffic passes with the last one.
 An open VLAN closes when bgpd ends, also with graceful restart, and opens again when the
 next bgpd has heard its neighbors.
 
+**The segment is dark for longer if a configured EVPN neighbor is down when bgpd comes
+back.** The new bgpd sends the route of the segment as soon as its sessions are up. Another
+node closes when it hears of this one, but this one opens only when it no longer waits for
+the neighbors. For one that is down it waits
+
+- up to 10 seconds, and 3 seconds more until the VLAN opens,
+- with graceful restart until ``select-defer-time`` is over, 120 seconds by default, and
+  the same 3 seconds.
+
+Measured beside SR OS, from its closing to the opening here: 3 seconds with all neighbors
+up, 11 seconds with one that is down, and with graceful restart 123 seconds, or 13 with a
+``select-defer-time`` of 10. No VLAN was open on both nodes. A node restarts gracefully
+only where the ``graceful-restart`` of its BGP has the ``mode`` ``restarter``. The default
+is ``helper``: it helps its neighbors and does not do it itself. To have it short on the
+nodes of such a segment, leave the mode at ``helper``, or set a short
+``select-defer-time``. In both cases take a neighbor out of the configuration that is gone
+for good.
+
 Give the nodes of a segment the same route reflectors, or a session with each other
 beside them. Two nodes that lose sight of each other while each still hears another
 neighbor both open.
