@@ -27,7 +27,6 @@ CASES = [
     "fault: the report is lost",
     "fault: no look is asked for",
     "fault: no turn is asked for",
-    "fault: a late question hears the state",
     "fault: a host is taken behind the word",
     "fault: a refused row stays",
     "fault: the same segment is a move",

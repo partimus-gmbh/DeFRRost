@@ -669,7 +669,7 @@ extern int zebra_rib_queue_evpn_remote_end(vni_t vni, uint64_t incarnation,
 					   const struct zserv *client);
 /* bgpd's word whether this node forwards for the EVI vni of a segment (zebra_evpn_es_role_said()) */
 extern int zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const esi_t *esi,
-					uint64_t number, enum evpn_df_word word,
+					uint64_t number, enum evpn_df_word word, uint32_t count,
 					const struct zserv *client);
 struct zapi_evpn_es_port;
 /* bgpd's word for the port of a segment (zebra_evpn_es_port_said()) */

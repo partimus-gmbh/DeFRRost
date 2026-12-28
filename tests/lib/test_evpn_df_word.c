@@ -356,7 +356,7 @@ static void z_hear(struct state *s, const struct msg *msg)
 	if (!s->told && fault != SAME_EVI_NOT_ASKED)
 		return;
 	evpn_df_hear(&said, s->es_number, fault == NUMBER_NOT_ASKED ? life : msg->number,
-		     msg->value, msg->session,
+		     msg->value, 0, msg->session,
 		     msg->session != s->session && fault != LATE_OPEN_COUNTS);
 	if (said.word == s->word && said.session == was)
 		return;

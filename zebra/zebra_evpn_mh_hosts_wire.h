@@ -30,12 +30,21 @@ struct zfdb_br_about;
 
 PREDECL_DLIST(zevpn_hosts_macs);
 PREDECL_DLIST(zevpn_hosts_turns);
+PREDECL_DLIST(zevpn_hosts_reports);
+
+/* A word of bgpd for a VLAN. The next bgpd counts anew, so its session is part of it */
+struct zevpn_hosts_word {
+	/* evpn_df_life() */
+	uint64_t number;
+	uint32_t count;
+	uint32_t session;
+};
 
 /* Of one ES-EVI. All zero is a VLAN that is open */
 struct zevpn_hosts {
 	enum zevpn_hosts_state state;
-	/* the number of the word that the state was made for */
-	uint64_t number;
+	/* the word that the state was made for */
+	struct zevpn_hosts_word word;
 	/* the changes of the segment that a pass has to have begun behind, for its look to count */
 	uint64_t look_from;
 	/* the MACs that zebra has at this port in this VLAN: zevpn_hosts_link() alone writes it */
@@ -43,6 +52,8 @@ struct zevpn_hosts {
 	/* the ES-EVIs that wait for a turn */
 	bool in_turns;
 	struct zevpn_hosts_turns_item turn;
+	/* the ES-EVIs that bgpd is told of at the end of this turn */
+	struct zevpn_hosts_reports_item report;
 	/* the rows that were not taken for hosts, since the VLAN came to the port */
 	uint64_t refused;
 };
@@ -78,9 +89,6 @@ extern void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan);
 
 /* A read of a bridge's rows has ended */
 extern void zevpn_hosts_read(void);
-
-/* The hosts of the VLAN are gone and it is closed, for the number of its word, and still so */
-extern bool zevpn_hosts_are_gone(const struct zebra_evpn_es_evi *es_evi, uint64_t *number);
 
 /* The hosts of the VLAN at the port, to json if there is one */
 extern void zevpn_hosts_show(struct vty *vty, const struct zebra_evpn_es_evi *es_evi,

@@ -463,7 +463,7 @@ extern void zebra_evpn_update_all_es(struct zebra_evpn *zevpn);
 /* bgpd's words whether this node forwards for the EVIs of a segment: read, and applied */
 extern void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS);
 extern void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number,
-				    enum evpn_df_word word, uint32_t session);
+				    enum evpn_df_word word, uint32_t count, uint32_t session);
 /*
  * The session of bgpd is over, and none of its queue is dropped yet. held: it restarts
  * gracefully, and its words stand. Otherwise they go, but where it said that this node is

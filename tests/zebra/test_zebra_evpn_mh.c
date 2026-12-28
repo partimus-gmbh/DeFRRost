@@ -289,7 +289,7 @@ static uint64_t life(vni_t vni)
 
 static void word(vni_t vni, enum evpn_df_word word)
 {
-	zebra_evpn_es_role_said(vni, &esi, life(vni), word, session);
+	zebra_evpn_es_role_said(vni, &esi, life(vni), word, 0, session);
 }
 
 /* The VLANs for which the segment's filters let the overlay's broadcast out, of those they ask for */
@@ -444,7 +444,7 @@ static void rows(void)
 	before = life(VNI_10);
 	zebra_evpn_es_if_oper_state_change(port, false);
 	check("the port goes down", "closed, 1 peers, group");
-	zebra_evpn_es_role_said(VNI_10, &esi, before, EVPN_DF_WORD_FORWARDER, session);
+	zebra_evpn_es_role_said(VNI_10, &esi, before, EVPN_DF_WORD_FORWARDER, 0, session);
 	zebra_evpn_es_if_oper_state_change(port, true);
 	check("the port comes up, bgpd's last word was for the time before", "");
 	word(VNI_10, EVPN_DF_WORD_FORWARDER);
@@ -483,7 +483,7 @@ static void rows(void)
 	check_vlans("the VLAN of the other one stays closed", "10 open, 20 closed");
 	word(VNI_10, EVPN_DF_WORD_NOT);
 	check("and for none again", "closed, 1 peers, group");
-	zebra_evpn_es_role_said(VNI_20, &esi, before, EVPN_DF_WORD_FORWARDER, session);
+	zebra_evpn_es_role_said(VNI_20, &esi, before, EVPN_DF_WORD_FORWARDER, 0, session);
 	instance_ready(second, true);
 	check("it is announced again, the last word was for the time before", "");
 	check_vlans("it waits for its word again", "10 closed, 20 closed");
@@ -1743,7 +1743,7 @@ static void late_run(enum late_start start, int one, int two, unsigned int more,
 			said_life = es_life;
 	} else {
 		counts = evi_life == evi_lives;
-		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, session);
+		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, 0, session);
 	}
 	behind = late_form();
 	if (!counts && !strmatch(before, behind))

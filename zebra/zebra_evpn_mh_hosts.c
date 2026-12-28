@@ -46,12 +46,6 @@ struct zevpn_hosts_do zevpn_hosts_step(enum zevpn_hosts_state state,
 	return todo;
 }
 
-bool zevpn_hosts_gone_now(enum zevpn_hosts_state state, const struct zevpn_hosts_now *now)
-{
-	return state == ZEVPN_HOSTS_DONE && now->empty && !now->rows && now->read &&
-	       hosts_shut_now(now);
-}
-
 struct zevpn_hosts_gate zevpn_hosts_gate(enum zevpn_hosts_state state,
 					 const struct zevpn_hosts_now *now, bool closed,
 					 enum zevpn_hosts_place place)

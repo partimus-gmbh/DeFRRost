@@ -252,7 +252,7 @@ void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS)
 		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &role.name, "EVPN_ES_ROLE");
 		if (incarnation)
 			zebra_rib_queue_evpn_es_role(role.name.wire.vni, incarnation, &esi,
-						     role.number, role.word, client);
+						     role.number, role.word, role.count, client);
 	}
 
 stream_failure:
@@ -260,7 +260,7 @@ stream_failure:
 }
 
 void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum evpn_df_word word,
-			     uint32_t session)
+			     uint32_t count, uint32_t session)
 {
 	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
 	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
@@ -274,11 +274,12 @@ void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum 
 	/* behind a break the segment has another number, and this word an old one */
 	if (word == EVPN_DF_WORD_OPEN)
 		zebra_evpn_lease_look();
-	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, session,
+	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, count, session,
 			     session <= zmh_info->df_ended);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es %s evi %u: word %u with number %" PRIu64 " %s", es->esi_str, vni,
-			   word, number, heard ? "is news" : "changes nothing");
+		zlog_debug("es %s evi %u: word %u, the %u. of bgpd, with number %" PRIu64 " %s",
+			   es->esi_str, vni, word, count, number,
+			   heard ? "is news" : "changes nothing");
 	if (heard && zebra_evpn_es_evi_count(es_evi))
 		zebra_evpn_es_role_eval(es, __func__);
 }

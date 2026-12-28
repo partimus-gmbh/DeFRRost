@@ -605,7 +605,7 @@ static void replay_goes_on_behind_a_closed_session(void)
 	bool waits;
 
 	for (size_t i = 0; i < array_size(words); i++)
-		zebra_rib_queue_evpn_es_role(100 + i, 1, &segment, 7, words[i], old);
+		zebra_rib_queue_evpn_es_role(100 + i, 1, &segment, 7, words[i], 0, old);
 	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	waits = zebra_evpn_df_words_ahead();
 	flushes = 0;
@@ -629,7 +629,7 @@ static void replay_ends_with_zebra(void)
 	bool waits;
 
 	default_vrf();
-	zebra_rib_queue_evpn_es_role(100, 1, &segment, 7, EVPN_DF_WORD_FORWARDER, old);
+	zebra_rib_queue_evpn_es_role(100, 1, &segment, 7, EVPN_DF_WORD_FORWARDER, 0, old);
 	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	waits = zebra_evpn_df_words_ahead();
 	flushes = 0;
@@ -815,12 +815,12 @@ __typeof__(zebra_rib_queue_evpn_es_role) __real_zebra_rib_queue_evpn_es_role,
 	__wrap_zebra_rib_queue_evpn_es_role;
 
 int __wrap_zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const esi_t *esi,
-					uint64_t number, enum evpn_df_word word,
+					uint64_t number, enum evpn_df_word word, uint32_t count,
 					const struct zserv *client)
 {
 	if (!listens)
 		return __real_zebra_rib_queue_evpn_es_role(vni, incarnation, esi, number, word,
-							   client);
+							   count, client);
 	words_read++;
 	return 0;
 }

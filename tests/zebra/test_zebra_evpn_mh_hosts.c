@@ -34,7 +34,6 @@ enum fault {
 	FAULT_REPORT_LOST,
 	FAULT_LOOK_NOT_ASKED,
 	FAULT_TURN_LOST,
-	FAULT_LATE_ANSWER_IS_THE_STATE,
 	FAULT_TAKEN_BY_THE_STATE,
 	FAULT_REFUSED_ROW_STAYS,
 	FAULT_SAME_SEGMENT_IS_A_MOVE,
@@ -93,15 +92,6 @@ static struct zevpn_hosts_do step(enum zevpn_hosts_state state, const struct zev
 	todo.look &= fault != FAULT_LOOK_NOT_ASKED;
 	todo.turn &= fault != FAULT_TURN_LOST;
 	return todo;
-}
-
-static bool gone_now(enum zevpn_hosts_state state, const struct zevpn_hosts_now *now)
-{
-	const struct zevpn_hosts_now f = hidden(now);
-
-	if (fault == FAULT_LATE_ANSWER_IS_THE_STATE)
-		return state == ZEVPN_HOSTS_DONE;
-	return zevpn_hosts_gone_now(state, &f);
 }
 
 static struct zevpn_hosts_gate gate_of(enum zevpn_hosts_state state,
@@ -173,9 +163,6 @@ static void one_step(enum zevpn_hosts_state state, const struct zevpn_hosts_now 
 	    event != ZEVPN_HOSTS_TURN || now == ZEVPN_HOSTS_DONE);
 	/* somebody opens the port behind the report: the loop closes it, it is not said anew */
 	ASK(state != ZEVPN_HOSTS_DONE || !closed || f->new_number || now == ZEVPN_HOSTS_DONE);
-	/* who asks later hears of now */
-	ASK(gone_now(state, f) ==
-	    (state == ZEVPN_HOSTS_DONE && shown && f->empty && !f->rows && f->read));
 }
 
 static void every_step(void)
@@ -303,7 +290,6 @@ int main(void)
 		{ "the report is lost", FAULT_REPORT_LOST },
 		{ "no look is asked for", FAULT_LOOK_NOT_ASKED },
 		{ "no turn is asked for", FAULT_TURN_LOST },
-		{ "a late question hears the state", FAULT_LATE_ANSWER_IS_THE_STATE },
 		{ "a host is taken behind the word", FAULT_TAKEN_BY_THE_STATE },
 		{ "a refused row stays", FAULT_REFUSED_ROW_STAYS },
 		{ "the same segment is a move", FAULT_SAME_SEGMENT_IS_A_MOVE },

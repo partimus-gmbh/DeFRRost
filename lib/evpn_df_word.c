@@ -14,23 +14,25 @@ bool evpn_df_forget(struct evpn_df_said *said)
 
 	said->word = EVPN_DF_WORD_NONE;
 	said->session = 0;
+	said->count = 0;
 	said->kept = false;
 	return had;
 }
 
 bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
-		  enum evpn_df_word word, uint32_t session, bool over)
+		  enum evpn_df_word word, uint32_t count, uint32_t session, bool over)
 {
-	const enum evpn_df_word was = said->word;
+	const bool same = said->word == word && said->count == count;
 
 	if (number != evpn_df_life(of_segment, said->number) || session < said->session)
 		return false;
 	if (word == EVPN_DF_WORD_NONE || (word == EVPN_DF_WORD_OPEN && over))
 		return evpn_df_forget(said);
 	said->word = word;
+	said->count = count;
 	said->session = session;
 	said->kept = false;
-	return word != was;
+	return !same;
 }
 
 bool evpn_df_sweep(struct evpn_df_said *said, bool stale)

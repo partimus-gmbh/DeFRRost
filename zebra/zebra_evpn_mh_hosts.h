@@ -79,9 +79,6 @@ extern struct zevpn_hosts_do zevpn_hosts_step(enum zevpn_hosts_state state,
 					      const struct zevpn_hosts_now *now,
 					      enum zevpn_hosts_event event);
 
-/* What was reported is still so, for who asks later */
-extern bool zevpn_hosts_gone_now(enum zevpn_hosts_state state, const struct zevpn_hosts_now *now);
-
 /* Where zebra has the MAC that the bridge has learned at the port */
 enum zevpn_hosts_place {
 	/* as remote, for its neighbors alone, or not at all */

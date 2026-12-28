@@ -77,16 +77,18 @@ struct evpn_df_said {
 	enum evpn_df_word word;
 	/* the session that said it, 0: no word */
 	uint32_t session;
+	/* bgpd's count of its words for the EVI, 0: it does not count */
+	uint32_t count;
 	/* that session is over and was not kept, and the word was EVPN_DF_WORD_ALONE */
 	bool kept;
 };
 
-/* Whether there is another word than before, for all three. */
+/* Whether there is another word than before, for all three. One with another count is another one. */
 extern bool evpn_df_forget(struct evpn_df_said *said);
 /* of_segment: the number of the segment. number and word are the message's. */
 /* over: that session has ended, and what it said is read behind its end. */
 extern bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
-			 enum evpn_df_word word, uint32_t session, bool over);
+			 enum evpn_df_word word, uint32_t count, uint32_t session, bool over);
 /*
  * stale: the session of the word was replaced, and said what it had to say again. A
  * kept word is not taken here, it has an end of its own.
