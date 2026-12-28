@@ -531,6 +531,10 @@ static void send_plan(struct world *w)
 		memcpy(r.vlans, next.part, sizeof(r.vlans));
 		if (next.what == ZEVPN_DP_SEND_NONE)
 			return;
+		/* in the start a port that an earlier zebra had closed stays so */
+		if (next.what == ZEVPN_DP_SEND_WRITE && next.write.op == ZEVPN_DP_PUT &&
+		    next.write.ifindex == PORT && w->loop.start_over && !facts_of(w)->es_count)
+			redden(w, "a filter goes out to a port that has left its segment");
 		if (next.what == ZEVPN_DP_SEND_DONE) {
 			written(w, &next.write, next.error);
 		} else if (w->next == UNQUEUED) {
