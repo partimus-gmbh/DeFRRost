@@ -2774,9 +2774,11 @@ void bgp_evpn_es_evpn_changed(struct bgp *bgp)
  * What zebra says of the port of a local segment. In LACP bypass a node cannot
  * advertise reachability to the segment, as with the port down.
  */
-static void bgp_evpn_local_es_port_set(struct bgp_evpn_es *es, bool up, bool bypass)
+static void bgp_evpn_local_es_port_set(struct bgp_evpn_es *es, enum zapi_evpn_es_link link,
+				       bool bypass)
 {
 	const bool was_active = bgp_evpn_local_es_is_active(es);
+	const bool up = link != ZAPI_EVPN_ES_DOWN;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES)) {
 		if (up != !!CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP))
@@ -2796,7 +2798,7 @@ static void bgp_evpn_local_es_port_set(struct bgp_evpn_es *es, bool up, bool byp
 static void bgp_evpn_local_es_end(struct bgp_evpn_es *es)
 {
 	SET_FLAG(es->flags, BGP_EVPNES_ENDS);
-	bgp_evpn_local_es_port_set(es, false, CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS));
+	bgp_evpn_local_es_port_set(es, ZAPI_EVPN_ES_DOWN, CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS));
 }
 
 /*
@@ -2883,8 +2885,9 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
 /* Handle device to ES id association. Results in the creation of a local
  * ES.
  */
-int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip, bool oper_up,
-			  uint64_t number, bool bypass, bool locked, uint64_t newest)
+int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip,
+			  enum zapi_evpn_es_link link, uint64_t number, bool bypass, bool locked,
+			  uint64_t newest)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	struct ipaddr endpoint;
@@ -2927,7 +2930,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 				     &(struct evpn_import_routes){
 					     .types = EVPN_IMPORT_TYPE(BGP_EVPN_ES_ROUTE) });
 
-	bgp_evpn_local_es_port_set(es, oper_up, bypass);
+	bgp_evpn_local_es_port_set(es, link, bypass);
 
 	/* last: the routes of a host say what the segment and its port are now */
 	bgp_evpn_es_hosts_look(esi);

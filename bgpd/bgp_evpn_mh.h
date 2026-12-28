@@ -614,8 +614,8 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err);
 /* All that one message of zebra says of a local segment: it is taken before anybody is asked. */
 extern int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip,
-				 bool oper_up, uint64_t number, bool bypass, bool locked,
-				 uint64_t newest);
+				 enum zapi_evpn_es_link link, uint64_t number, bool bypass,
+				 bool locked, uint64_t newest);
 extern int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi);
 extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
 				     const struct zapi_evpn_es_evi *told);

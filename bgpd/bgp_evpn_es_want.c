@@ -11,20 +11,22 @@
 
 struct bgp_evpn_es_want bgp_evpn_es_want(const struct bgp_evpn_es_facts *facts)
 {
+	/* a disabled one has none for its settings alone */
+	const bool kept = facts->evi_down_links && !facts->disabled;
 	struct bgp_evpn_es_want want = {};
 
 	if (!facts->local || (facts->disabled && !facts->out))
 		return want;
-	want.reach = facts->out;
-	want.say_waits = want.reach && facts->say_waits;
-	want.evis = facts->single_active ? want.reach
-					 : facts->evi_tx && (want.reach || facts->evi_down_links);
+	want.es = facts->out;
+	want.say_waits = want.es && facts->say_waits;
+	want.reach = want.es && !facts->waits;
+	want.evis = facts->single_active ? want.reach : facts->evi_tx && (want.reach || kept);
 	return want;
 }
 
 bool bgp_evpn_es_may_have_es(const struct bgp_evpn_es_want *want, bool rd)
 {
-	return want->reach && rd;
+	return want->es && rd;
 }
 
 bool bgp_evpn_es_want_es(const struct bgp_evpn_es_want *want, bool rd)

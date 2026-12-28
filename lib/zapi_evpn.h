@@ -352,6 +352,18 @@ static inline const struct ethaddr *zapi_evpn_l3_said_rmac(const struct zapi_evp
 	return said->has_shared ? &said->shared : &said->own;
 }
 
+/* The port of a segment of this node, as ZEBRA_LOCAL_ES_ADD says it */
+enum zapi_evpn_es_link {
+	ZAPI_EVPN_ES_DOWN = 0,
+	/* hosts are reached by it */
+	ZAPI_EVPN_ES_UP = 1,
+	/*
+	 * It has its link, and the host takes no frame from it yet: LACP has not agreed. The
+	 * host can send by it before zebra hears that.
+	 */
+	ZAPI_EVPN_ES_WAITS = 2,
+};
+
 /* What ZEBRA_EVPN_ES_PORT has behind the ESI. */
 struct zapi_evpn_es_port {
 	/*
