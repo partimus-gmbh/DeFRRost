@@ -26,7 +26,7 @@ import ipaddress
 import itertools
 
 MODULO, HRW, HIGHEST, LOWEST = range(4)
-DONT_PREEMPT, AC_DF = 0x8000, 0x4000
+DONT_PREEMPT, AC_DF, PORT_MODE = 0x8000, 0x4000, 0x0400
 
 
 #
@@ -85,8 +85,10 @@ def crc32(octets):
 
 
 def digest(esi, v):
-    "D(V, Es): 4 octets of V and the 10 of the ESI, without the highest bit."
-    return crc32(v.to_bytes(4, "big") + bytes.fromhex(esi.replace(":", ""))) % 2**31
+    """D(V, Es): 4 octets of V and the 10 of the ESI, without the highest bit. v None:
+    D(Es), the segment alone (RFC 9786 3.3)."""
+    tag = b"" if v is None else v.to_bytes(4, "big")
+    return crc32(tag + bytes.fromhex(esi.replace(":", ""))) % 2**31
 
 
 def weight(esi, v, address):
@@ -126,14 +128,24 @@ def bitmaps_differ(members):
     return len({heard(communities)[1] for _, communities in members}) > 1
 
 
+def port_mode(members):
+    "One node for the whole port: each route says so (RFC 9786 3.1)."
+    return all(heard(communities)[1] & PORT_MODE for _, communities in members)
+
+
 def elect(members, esi, v, lowest_here=False):
     """(algorithm in use, forwarder, backup). lowest_here: V is in a range that
-    has the lowest preference in place of the highest (RFC 9785 4.2)."""
+    has the lowest preference in place of the highest (RFC 9785 4.2). In port mode
+    V has no part: modulo takes the bytes 3 to 6 of the ESI (RFC 9786 3.2 to 3.4)."""
     alg = in_use(members)
+    number = v
+    if port_mode(members):
+        number = int(esi.replace(":", "")[6:14], 16)
+        v, lowest_here = None, False
     addresses = [address for address, _ in members]
     assert len(set(addresses)) == len(addresses), "an address twice"
     if alg == MODULO:
-        return (alg,) + by_modulo(addresses, v)
+        return (alg,) + by_modulo(addresses, number)
     if alg == HRW:
         return (alg,) + first_two(addresses, lambda a: weight(esi, v, a))
     says = {address: heard(communities) for address, communities in members}
@@ -164,6 +176,7 @@ HEAD = """\
 
 ESI_1 = "03:44:38:39:ff:ff:01:00:00:01"
 ESI_2 = "00:22:22:22:22:22:22:22:22:02"
+ESI_3 = "03:44:38:39:ff:ff:02:00:00:01"
 A1, A2, A3 = "192.0.2.1", "192.0.2.2", "192.0.2.10"
 LOW, LOW_TWIN = "10.0.0.1", "138.0.0.1"
 SIX, SIX_TWIN = "2001:db8:1::1", "2001:db8:2::1"
@@ -282,6 +295,19 @@ def elections():
     yield "# no community and one with algorithm 0 say the same"
     for v in (100, 101):
         yield row("8584-2.2", [(A2, [say(MODULO, AC_DF)]), (A1, [])], v)
+    yield "# port mode, said by all, by one of two, and beside other bits: V has no part"
+    for alg, bits, v, esi in itertools.product(
+        (MODULO, HRW, HIGHEST, LOWEST),
+        (PORT_MODE, PORT_MODE | DONT_PREEMPT, PORT_MODE | AC_DF),
+        (0, 1, 101),
+        (ESI_1, ESI_2, ESI_3),
+    ):
+        members = [(a, [say(alg, bits, 7)]) for a in (A3, A1, SIX)]
+        for some in (members, members[:2]):
+            yield row("9786-3", some, v, esi, lowest_here=v == 101)
+    for alg, v in itertools.product((MODULO, HRW, HIGHEST), (0, 1, 101)):
+        members = [(A1, [say(alg, PORT_MODE, 7)]), (A2, [say(alg, 0, 7)])]
+        yield row("9786-3.1", members, v, ESI_3, lowest_here=v == 101)
     yield "# the same algorithm 1 and two bitmaps"
     for v in (100, 101):
         yield row("8584-2.2", [(A1, [say(HRW)]), (A2, [say(HRW, AC_DF)])], v)
