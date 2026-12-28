@@ -2321,6 +2321,39 @@ static bool oracle_same(const struct oracle_snapshot *a, const struct oracle_sna
 	return true;
 }
 
+/*
+ * RED gets an SRv6 SID and loses it: its exports are told, and a walk over all
+ * instances behind that changes none of them.
+ */
+static void export_sid_told_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.12.0/24");
+	struct oracle_snapshot *told = XCALLOC(MTYPE_TMP, sizeof(*told));
+	struct oracle_snapshot *walked = XCALLOC(MTYPE_TMP, sizeof(*walked));
+
+	assert(pi);
+	SET_FLAG(red->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_SID_AUTO);
+	probe_call("RED gets an SRv6 SID, then loses it");
+	for (int set = 1; set >= 0; set--) {
+		red_sid(set);
+		vpn_leak_source_changed(red);
+		run_queues();
+		probe_due(set ? "with it" : "without it", "the SRv6 copy",
+			  copies_of(pi, "65001:7", true), set);
+		oracle_take(told);
+		vpn_leak_postchange_all();
+		run_queues();
+		oracle_take(walked);
+		probe_due(set ? "with it" : "without it", "the same behind a walk over all",
+			  oracle_same(told, walked), true);
+	}
+	probe_end_case("a source and its copies", "an SRv6 SID that comes and goes");
+	XFREE(MTYPE_TMP, told);
+	XFREE(MTYPE_TMP, walked);
+	red_end();
+	UNSET_FLAG(red->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_SID_AUTO);
+}
+
 /* After what: the copies of RED against a rebuild, and the audit. */
 static bool oracle_check(const char *after)
 {
@@ -8798,6 +8831,7 @@ int main(void)
 	export_rd_changed_case();
 	export_wait_no_default_case();
 	export_transport_kept_case();
+	export_sid_told_case();
 	export_history_label_case();
 	export_inherited_service_case();
 	export_refused_takeover_case();
