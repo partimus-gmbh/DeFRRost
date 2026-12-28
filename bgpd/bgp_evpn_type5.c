@@ -28,15 +28,37 @@ bool bgp_evpn_type5_attr_stands(const struct bgp_evpn_type5_changes *changes)
 	return !changes->setting && !changes->map && !changes->marked && !changes->mark_taken;
 }
 
+/* A zero address is none, for a receiver too: a gateway IP of zero is not used (RFC 9136 3.1). */
+static bool type5_no_hop(const struct prefix *hop)
+{
+	switch (hop->family) {
+	case AF_INET:
+		return hop->u.prefix4.s_addr == INADDR_ANY;
+	case AF_INET6:
+		return IN6_IS_ADDR_UNSPECIFIED(&hop->u.prefix6);
+	}
+	return true;
+}
+
 enum bgp_evpn_type5_gateway bgp_evpn_type5_gateway_ip(const struct bgp_evpn_type5_hops *hops,
 						      struct ipaddr *gateway)
 {
 	const struct prefix *hop = hops->map.family != AF_UNSPEC ? &hops->map : &hops->way;
 
+	if (hops->has_clause) {
+		if (ipaddr_is_zero(&hops->clause))
+			return BGP_EVPN_TYPE5_NO_NEXT_HOP;
+		if (IS_IPADDR_V6(&hops->clause) && IN6_IS_ADDR_LINKLOCAL(&hops->clause.ipaddr_v6))
+			return BGP_EVPN_TYPE5_ON_A_LINK;
+		*gateway = hops->clause;
+		return BGP_EVPN_TYPE5_HAS_GATEWAY;
+	}
+	if (!hops->next_hop_wanted)
+		return BGP_EVPN_TYPE5_NOT_ASKED_FOR;
 	if (hop->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&hop->u.prefix6) &&
 	    hops->global.family == AF_INET6)
 		hop = &hops->global;
-	if (hop->family == AF_UNSPEC)
+	if (type5_no_hop(hop))
 		return BGP_EVPN_TYPE5_NO_NEXT_HOP;
 	if (hop->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&hop->u.prefix6))
 		return BGP_EVPN_TYPE5_ON_A_LINK;

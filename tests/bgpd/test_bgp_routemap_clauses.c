@@ -466,13 +466,20 @@ static bool gateway_is(struct attr *attr, const char *address)
 	return bre && bre->type == OVERLAY_INDEX_GATEWAY_IP && !ipaddr_cmp(&bre->gw_ip, &gw);
 }
 
-/* Apply map to prefix with the attribute attr. */
-static void apply_map(struct route_map *map, const struct prefix *prefix, struct attr *attr)
+/* Apply map to prefix with the attribute attr and what the path has beside it. */
+static void apply_map_beside(struct route_map *map, const struct prefix *prefix, struct attr *attr,
+			     struct bgp_path_info_extra *extra)
 {
-	struct bgp_path_info path = {};
+	struct bgp_path_info path = { .extra = extra };
 
 	bgp_path_info_attr_init(&path, attr);
 	assert(route_map_apply(map, prefix, &path) == RMAP_PERMITMATCH);
+}
+
+/* Apply map to prefix with the attribute attr. */
+static void apply_map(struct route_map *map, const struct prefix *prefix, struct attr *attr)
+{
+	apply_map_beside(map, prefix, attr, NULL);
 }
 
 /* set evpn gateway-ip on the routes it acts on and on those it skips */
@@ -525,6 +532,32 @@ static void gateway_ip_cases(void)
 		before = MTYPE_BGP_EVPN_OVERLAY->n_alloc;
 	}
 	check("bgpd: set evpn gateway-ip allocates nothing for a route it skips", ok);
+
+	/*
+	 * the export map of a tenant gets the prefix of the tenant, and a path that
+	 * says that an IP prefix route is made of it
+	 */
+	{
+		struct bgp_path_info_extra_type5 made = {};
+		struct bgp_path_info_extra_evpn evpn = { .type5 = &made };
+		struct bgp_path_info_extra extra = { .evpn = &evpn };
+		struct attr attr = {}, other = {};
+		struct prefix ipv6;
+
+		assert(str2prefix("2001:db8:1::/64", &ipv6));
+		apply_map_beside(map, &unicast, &attr, &extra);
+		apply_map_beside(map, &ipv6, &other, &extra);
+		check("bgpd: set evpn gateway-ip acts on a prefix that is exported to EVPN",
+		      gateway_is(&attr, "192.0.2.10") && !bgp_attr_get_evpn_overlay(&other));
+		bgp_attr_flush(&attr);
+		bgp_attr_flush(&other);
+		evpn.type5 = NULL;
+		apply_map_beside(map, &unicast, &other, &extra);
+		check("bgpd: set evpn gateway-ip leaves a unicast route that comes from EVPN",
+		      !bgp_attr_get_evpn_overlay(&other));
+		bgp_attr_flush(&other);
+		before = MTYPE_BGP_EVPN_OVERLAY->n_alloc;
+	}
 
 	{
 		struct attr attr = {}, received = {}, *stored;

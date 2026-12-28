@@ -753,6 +753,7 @@ SETS = {
     "metric-type": (OSPF, "metric-type"),
     "set-community": (BGP, "community-string"),
     "set-evpn-gateway-ip-ipv4": (BGP, "evpn-gateway-ip-ipv4"),
+    "set-evpn-gateway-ip-ipv6": (BGP, "evpn-gateway-ip-ipv6"),
     "set-extcommunity-color": (BGP, "extcommunity-color"),
     "set-extcommunity-evpn-rmac": (BGP, "extcommunity-evpn-rmac"),
     "set-extcommunity-lb": (BGP, "extcommunity-lb"),

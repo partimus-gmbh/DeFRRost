@@ -19,6 +19,7 @@ CASES = [
     "the IGP metric that an import map writes as the AIGP metric",
     "the IGP metric of an EVPN prefix route that an import map writes as the MED",
     "the IGP metric of an EVPN prefix route that an import map writes as the AIGP metric",
+    "an import map that reads the metric, an EVPN prefix route beside a VPN route",
     "an import map that reads the metric, the route moves to an entry with an answer",
     "an import map that reads the metric, the route moves to an entry without an answer",
     "an import map that reads the metric, the route moves out of a lost next hop",

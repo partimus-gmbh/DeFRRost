@@ -331,6 +331,7 @@ static enum bgp_evpn_type5_gateway type5_gateway(const struct gateway_facts *fac
 	const bool as_told = fault == GATEWAY_AS_TOLD && facts->told.family && !facts->map.family;
 	const struct bgp_evpn_type5_hops hops = {
 		.family = facts->v6_prefix ? AF_INET6 : AF_INET,
+		.next_hop_wanted = true,
 		.map = prefix_of(as_told ? &facts->told : &facts->map),
 		.way = prefix_of(&facts->way),
 		.global = prefix_of(fault == GLOBAL_ADDRESS_NOT_SEEN ? &nothing : &facts->global),

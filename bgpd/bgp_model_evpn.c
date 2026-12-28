@@ -1705,11 +1705,9 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 	bool gw = adv && bgp_model_value_is(fam, "gateway-ip", "enable");
 	bool skip = adv && bgp_model_value_is(fam, "readvertise-evpn-routes", "disable");
 	bool dflt = fam && bgp_model_value_is(fam, "originate-default-route", "enable");
-	/* the rules refuse export-route-map without advertise */
-	const char *rmap = adv && yang_dnode_exists(fam, "export-route-map")
+	const char *rmap = fam && yang_dnode_exists(fam, "export-route-map")
 				   ? yang_dnode_get_string(fam, "export-route-map")
 				   : NULL;
-	const char *held = bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST].name;
 	bool has_adv = CHECK_FLAG(flags, oi_none | oi_gw);
 
 	if (!adv) {
@@ -1724,17 +1722,12 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 		if (!skip && CHECK_FLAG(flags, skip_flag))
 			bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, false, NULL,
 						       true);
-		/* the map removed: its own unset, the routes go out without it */
-		if (!rmap && held)
-			bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, false, held,
-						       false);
 	}
-	/*
-	 * On, to the gateway IP, skip-evpn-imported, a new or changed map: the
-	 * setter does nothing where equal.
-	 */
+	/* the setters do nothing where equal */
 	if (adv)
-		bgp_evpn_advertise_type5_set(bgp_vrf, afi, SAFI_UNICAST, gw, rmap, skip);
+		bgp_evpn_advertise_type5_set(bgp_vrf, afi, SAFI_UNICAST, gw, NULL, skip);
+	/* also without advertise: it judges a default route and the subnets too */
+	bgp_evpn_export_map_set(bgp_vrf, afi, SAFI_UNICAST, rmap);
 	if (!dflt && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
 		bgp_evpn_default_originate_unset(bgp_vrf, afi);
 	if (dflt && !evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))

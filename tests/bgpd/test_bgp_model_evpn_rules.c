@@ -144,6 +144,15 @@ static void refused(const char *name, const char *json, const char *want)
 	"{\"name\":\"" name                                                                       \
 	"\",\"vrf\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":" vni evpn "}}]}"
 #define VPLS(list) ",\"vpls\":[" list "]"
+/* the IP-VRF of t1 with the map rm1 for IPv4, other leaves of it and the family IPv6 */
+#define MAP_IPVRF(leaves, ipv6)                                                                   \
+	IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{" leaves                           \
+	       "\"export-route-map\":\"rm1\"}" ipv6 "}")
+/* the text of the refusal of an export map that has nothing to judge */
+#define MAP_NO_ROUTE                                                                              \
+	"the map has no IP prefix route to judge: write enable for advertise or "                 \
+	"originate-default-route in the family, or for advertise-subnet-prefix-route in a "       \
+	"bridge domain of the vrf"
 
 #define RD_AS2(admin, number)                                                                     \
 	",\"rd\":{\"as2\":{\"administrator\":" admin ",\"assigned-number\":" number "}}"
@@ -440,15 +449,13 @@ static void advertise_cases(void)
 		TREE(RM1 "," SVC() BT1L(BASE(""),
 					IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
 					       "\"export-route-map\":\"rm1\"}}"))),
-		X_IPVRF
-		"/evpn/ip-prefix-routes/ipv4/export-route-map: " BGP_MODEL_EVPN_NO_ADVERTISE);
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
 	refused("advertise: export-route-map with advertise disable",
 		TREE(RM1 "," SVC() BT1L(BASE(""),
 					IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv6\":{"
 					       "\"advertise\":\"disable\","
 					       "\"export-route-map\":\"rm1\"}}"))),
-		X_IPVRF
-		"/evpn/ip-prefix-routes/ipv6/export-route-map: " BGP_MODEL_EVPN_NO_ADVERTISE);
+		X_IPVRF "/evpn/ip-prefix-routes/ipv6/export-route-map: " MAP_NO_ROUTE);
 	accepted("advertise: export-route-map with advertise enable, with and without gateway-ip",
 		 TREE(RM1 "," SVC()
 			      BT1L(BASE(""),
@@ -456,6 +463,40 @@ static void advertise_cases(void)
 					  "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"},"
 					  "\"ipv6\":{\"advertise\":\"enable\",\"gateway-ip\":\"enable\","
 					  "\"export-route-map\":\"rm1\"}}"))));
+	accepted("advertise: export-route-map with originate-default-route alone",
+		 TREE(RM1 "," SVC() BT1L(BASE(""), MAP_IPVRF("\"originate-default-route\":"
+							     "\"enable\",",
+							     ""))));
+	refused("advertise: export-route-map, the default route is of the other family",
+		TREE(RM1 "," SVC() BT1L(BASE(""), MAP_IPVRF("", ",\"ipv6\":{\"originate-default-"
+								"route\":\"enable\"}"))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
+	accepted("advertise: export-route-map with the subnet of a bridge domain alone",
+		 TREE(RM1 "," SVC(VPLS(BD("bd100", "100",
+					  ",\"advertise-subnet-prefix-route\":"
+					  "\"enable\"")))
+			      BT1L(BASE(""), MAP_IPVRF("", ",\"ipv6\":{\"export-route-map\":"
+							   "\"rm1\"}"))));
+	refused("advertise: export-route-map with a bridge domain that keeps its subnet",
+		TREE(RM1 "," SVC(VPLS(BD("bd100", "100",
+					 ",\"advertise-subnet-prefix-route\":"
+					 "\"disable\""))) BT1L(BASE(""), MAP_IPVRF("", ""))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
+	refused("advertise: export-route-map with the subnet of another tenant",
+		TREE(RM1 "," SVC(VPLS("{\"name\":\"bd100\",\"vrf\":\"default\",\"domain\":[{"
+				      "\"name\":\"dc\",\"evpn\":{\"vni\":100,"
+				      "\"advertise-subnet-prefix-route\":\"enable\"}}]}"))
+			     VRFS("{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
+				  "\"autonomous-system\":65001},\"frr-services:l3vpn\":{" IPVRF_(
+					  "\"l3vni\":4000") "}}," TENANT1
+							    ",\"frr-services:l3vpn\":{" MAP_IPVRF(
+								    "", "") "}}")),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
+	refused("advertise: gateway-ip with originate-default-route and an export-route-map",
+		TREE(RM1 "," SVC() BT1L(BASE(""), MAP_IPVRF("\"originate-default-route\":\"enable\","
+							    "\"gateway-ip\":\"enable\",",
+							    ""))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/gateway-ip: " BGP_MODEL_EVPN_NO_ADVERTISE);
 }
 
 /* a bridge domain of t1 with the ipv4 RD admin:7 */

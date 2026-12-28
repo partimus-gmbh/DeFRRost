@@ -1,0 +1,435 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+The export-route-map of a tenant judges each IP prefix route that the tenant
+originates: those of its own routes, the default route of originate-default-route
+and the subnet of a bridge domain. "set evpn gateway-ip" gives such a route its
+gateway IP, whatever gateway-ip says. See wan_default_common.py for the topology,
+fw1 is FRR as the firewall. No packets here.
+"""
+
+import os
+import sys
+import time
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib import policy_model, topotest
+from lib.mgmt_edit import SERVICES, edits_ok, edits_refused, vrf_xpath
+from lib.topogen import get_topogen
+
+from wan_default_common import (
+    DEFAULT,
+    FAMILIES,
+    FIREWALLS,
+    FLOATING,
+    VTEP,
+    firewall_vtep,
+    paths,
+    restart,
+    start,
+    stop,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
+
+DOMAIN = "/domain[name='dc']/evpn"
+EVPN = vrf_xpath("T10", "/frr-services:l3vpn" + DOMAIN)
+PREFIX_ROUTES = EVPN + "/ip-prefix-routes"
+STATIC = vrf_xpath("T10", "/frr-static:static-routes")
+BRIDGE_DOMAIN = SERVICES + "/vpls[name='bd100']" + DOMAIN
+SUBNET_FLAG = BRIDGE_DOMAIN + "/advertise-subnet-prefix-route"
+
+SUBNET = {"ipv4": "10.0.100.0/24", "ipv6": "2001:db8:100::/64"}
+OTHER = {"ipv4": "10.0.100.99", "ipv6": "2001:db8:100::99"}
+NONE = dict.fromkeys(FAMILIES)
+NEEDS = "the map has no IP prefix route to judge"
+
+
+def setup_module(mod):
+    "Sets up the pytest environment"
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = start(mod, FIREWALLS, firewall_vtep)
+    edits_ok(tgen.gears["fw1"], _maps())
+
+
+def teardown_module(_mod):
+    "Teardown the pytest environment"
+    stop()
+
+
+#
+# the configuration
+#
+
+
+def _gateway(family, address):
+    return policy_model.action("set-evpn-gateway-ip-" + family, address)
+
+
+def _named(name, family, *entries):
+    return policy_model.route_map(name + family[-1], *entries)
+
+
+def _permits(name, family, *prefixes):
+    "The entry of a map that permits what the prefix-list name has."
+    condition = policy_model.match(family + "-prefix-list", name + family[-1])
+    return policy_model.entry(10, "permit", matches=[condition])
+
+
+def _maps():
+    """The maps, one of each name for a family: GATEWAY sets the floating address as
+    gateway IP, HOP as next hop, WRONG has the gateway IP of the other family, LIST
+    permits the subnet of bd100 alone."""
+    maps, lists = [], []
+    for family in FAMILIES:
+        other = FAMILIES[1 - FAMILIES.index(family)]
+        hop = "ipv4-next-hop" if family == "ipv4" else "ipv6-nexthop-global"
+        for name, action in (
+            ("GATEWAY", _gateway(family, FLOATING[family])),
+            ("HOP", policy_model.action(hop, FLOATING[family])),
+            ("WRONG", _gateway(other, FLOATING[other])),
+        ):
+            entry = policy_model.entry(10, "permit", actions=[action])
+            maps.append(_named(name, family, entry))
+        maps.append(_named("LIST", family, _permits("LIST", family)))
+        lists.append(
+            policy_model.prefix_list(
+                family,
+                "LIST" + family[-1],
+                policy_model.prefix(10, "permit", SUBNET[family]),
+            )
+        )
+    return [
+        ("merge", policy_model.FILTERS, policy_model.filters(prefix_lists=lists)),
+        ("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps)),
+    ]
+
+
+def _advertises(route_map=None, **leaves):
+    """The edits that give ip-prefix-routes of T10 these leaves in both families and no
+    other, route_map with the number of the family behind it."""
+    data = {}
+    for family in FAMILIES:
+        data[family] = {name.replace("_", "-"): value for name, value in leaves.items()}
+        if route_map:
+            data[family]["export-route-map"] = route_map + family[-1]
+    return [
+        ("remove", PREFIX_ROUTES, None),
+        ("merge", PREFIX_ROUTES, {"frr-services:ip-prefix-routes": data}),
+    ]
+
+
+def _static_default(present):
+    "The edits for fw1's own default routes, to the router in the WAN."
+    if not present:
+        return [("remove", STATIC, None)]
+    routes = [
+        {"prefix": net, "gateway": [{"address": router}]}
+        for net, router in (("0.0.0.0/0", "203.0.113.1"), ("::/0", "2001:db8:113::1"))
+    ]
+    return [("merge", STATIC, {"frr-static:static-routes": {"route": routes}})]
+
+
+def _subnet(value):
+    "The edits for the subnet of bd100 as IP prefix routes."
+    if value is None:
+        return [("remove", SUBNET_FLAG, None)]
+    return [
+        ("merge", SUBNET_FLAG, {"frr-services:advertise-subnet-prefix-route": value})
+    ]
+
+
+@pytest.fixture(name="fw1")
+def fixture_fw1():
+    "fw1, afterwards with its static default routes and nothing advertised."
+    fw1 = get_topogen().gears["fw1"]
+    yield fw1
+    edits_ok(
+        fw1,
+        _advertises(originate_default_route="disable")
+        + _subnet(None)
+        + _static_default(True)
+        + _maps(),
+    )
+
+
+#
+# the routes
+#
+
+
+def _routes(since=0):
+    """{family: {prefix: gateway IP}} of fw1's IP prefix routes at the spine, those
+    that it got after the time since."""
+    spine = get_topogen().gears["spine"]
+    table = spine.vtysh_cmd(
+        "show bgp l2vpn evpn route detail type prefix json", isjson=True
+    )
+    out = {family: {} for family in FAMILIES}
+    for routes in table.values():
+        if not isinstance(routes, dict):
+            continue
+        for prefix, route in routes.items():
+            if not prefix.startswith("[5]"):
+                continue
+            # [5]:[tag]:[length]:[address]
+            length, address = prefix[1:-1].split("]:[")[2:4]
+            family = "ipv6" if ":" in address else "ipv4"
+            for path in paths(route):
+                if (
+                    path["nexthops"][0]["ip"] == VTEP["fw1"]
+                    and path["lastUpdate"]["epoch"] > since
+                ):
+                    out[family]["%s/%s" % (address, length)] = path.get("gatewayIP")
+    return out
+
+
+def _expect(default=None, subnet=None, since=0):
+    """fw1's IP prefix routes at the spine are its default routes, with the gateway IPs
+    default ({family: address or None}), and the subnets, with those of subnet. None:
+    there is no such route. since: they came after that time."""
+    wanted = {family: {} for family in FAMILIES}
+    for prefixes, gateways in ((DEFAULT, default), (SUBNET, subnet)):
+        for family in FAMILIES if gateways else ():
+            wanted[family][prefixes[family]] = gateways[family]
+    ok, got = topotest.run_and_expect(lambda: _routes(since), wanted, count=60, wait=1)
+    assert ok, "fw1's IP prefix routes are %s, not %s" % (got, wanted)
+
+
+#
+# the gateway IP
+#
+
+
+@pytest.mark.parametrize("gateway_ip", ["enable", "disable", "unset"])
+@pytest.mark.parametrize("route_map", ["GATEWAY", "HOP", "WRONG"])
+@pytest.mark.parametrize("source", ["static", "originated"])
+def test_gateway_ip_and_the_map(fw1, source, route_map, gateway_ip):
+    """The gateway IP that the map sets counts whatever gateway-ip says, the next hop
+    that it sets with gateway-ip enable alone. The address of the other family is none
+    for the route: with gateway-ip enable a static route has its own next hop, and an
+    originated one has none."""
+    leaves = {"advertise": "enable"}
+    if gateway_ip != "unset":
+        leaves["gateway_ip"] = gateway_ip
+    if source == "originated":
+        leaves["originate_default_route"] = "enable"
+    edits_ok(
+        fw1, _static_default(source == "static") + _advertises(route_map, **leaves)
+    )
+    wanted = NONE
+    if route_map == "GATEWAY" or (route_map == "HOP" and gateway_ip == "enable"):
+        wanted = FLOATING
+    elif route_map == "WRONG" and gateway_ip == "enable" and source == "static":
+        wanted = {"ipv4": "203.0.113.1", "ipv6": "2001:db8:113::1"}
+    _expect(default=wanted)
+
+
+def test_gateway_ip_edited(fw1):
+    "Another address in the map reaches the originated route, and so does its end."
+    edits_ok(
+        fw1,
+        _static_default(False)
+        + _advertises("GATEWAY", advertise="enable", originate_default_route="enable"),
+    )
+    _expect(default=FLOATING)
+    maps = [
+        _named(
+            "GATEWAY",
+            family,
+            policy_model.entry(10, actions=[_gateway(family, OTHER[family])]),
+        )
+        for family in FAMILIES
+    ]
+    edits_ok(fw1, [("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))])
+    _expect(default=OTHER)
+    edits_ok(
+        fw1,
+        [
+            (
+                "remove",
+                policy_model.at_action(
+                    "GATEWAY" + family[-1], 10, "set-evpn-gateway-ip-" + family
+                ),
+                None,
+            )
+            for family in FAMILIES
+        ],
+    )
+    _expect(default=NONE)
+
+
+#
+# permit and deny
+#
+
+
+def _warnings(fw1):
+    "How often bgpd told that the map takes the default route of each family away."
+    text = fw1.run("cat %s/bgpd.log" % fw1.gearlogdir)
+    return {
+        family: sum(
+            "originate-default-route is enabled" in line
+            and "LIST%s denies %s:" % (family[-1], DEFAULT[family]) in line
+            for line in text.splitlines()
+        )
+        for family in FAMILIES
+    }
+
+
+def test_map_denies(fw1):
+    """A map that permits a list takes the originated default route away, which the log
+    tells, and leaves the subnet. The default route comes with a new entry of the list,
+    and with the end of the map."""
+    leaves = {"advertise": "enable", "originate_default_route": "enable"}
+    edits_ok(fw1, _static_default(False) + _subnet("enable") + _advertises(**leaves))
+    _expect(default=NONE, subnet=NONE)
+    before = _warnings(fw1)
+    edits_ok(fw1, _advertises("LIST", **leaves))
+    _expect(subnet=NONE)
+    after = _warnings(fw1)
+    assert all(after[family] > before[family] for family in FAMILIES), (
+        "bgpd does not tell that the map takes the default route away: %s" % after
+    )
+
+    lists = [
+        policy_model.prefix_list(
+            family,
+            "LIST" + family[-1],
+            policy_model.prefix(20, "permit", DEFAULT[family]),
+        )
+        for family in FAMILIES
+    ]
+    listed = [("merge", policy_model.FILTERS, policy_model.filters(prefix_lists=lists))]
+    edits_ok(fw1, listed)
+    _expect(default=NONE, subnet=NONE)
+    edits_ok(
+        fw1,
+        [
+            (
+                "remove",
+                policy_model.at_prefix_list(family, "LIST" + family[-1], 20),
+                None,
+            )
+            for family in FAMILIES
+        ],
+    )
+    _expect(subnet=NONE)
+    edits_ok(fw1, _advertises(**leaves))
+    _expect(default=NONE, subnet=NONE)
+
+
+#
+# a map without "advertise"
+#
+
+
+@pytest.mark.parametrize("advertise", ["disable", "unset"])
+def test_default_route_alone(fw1, advertise):
+    """The whole export of a firewall: the originated default route with the floating
+    address as gateway IP. Its static default route stays in the tenant, and so do all
+    other routes of it."""
+    leaves = {"originate_default_route": "enable"}
+    if advertise != "unset":
+        leaves["advertise"] = advertise
+    edits_ok(fw1, _advertises("GATEWAY", **leaves))
+    _expect(default=FLOATING)
+    # on with every route, and off again: the map stays
+    edits_ok(fw1, _advertises("GATEWAY", **dict(leaves, advertise="enable")))
+    _expect(default=FLOATING)
+    edits_ok(fw1, _advertises("GATEWAY", **leaves))
+    _expect(default=FLOATING)
+    edits_ok(fw1, _advertises(**leaves))
+    _expect(default=NONE)
+
+
+@pytest.mark.parametrize("route_map", ["GATEWAY", "LIST"])
+def test_restart_of_bgpd(fw1, route_map):
+    """bgpd starts with the default route, the subnet and the map in its configuration.
+    What it advertises then is what the map gives, and what the map denies does not
+    come: the log tells it for the default route."""
+    leaves = {"originate_default_route": "enable"}
+    wanted = {"subnet": NONE}
+    if route_map == "GATEWAY":
+        wanted = {"default": FLOATING, "subnet": FLOATING}
+    edits_ok(fw1, _subnet("enable") + _advertises(route_map, **leaves))
+    _expect(**wanted)
+    before, since = _warnings(fw1), int(time.time())
+    restart(get_topogen(), "fw1", "bgpd")
+    _expect(since=since, **wanted)
+    after = _warnings(fw1)
+    for family in FAMILIES:
+        assert (after[family] > before[family]) == (
+            route_map == "LIST"
+        ), "the warnings about the %s default route: %s before, %s after" % (
+            family,
+            before,
+            after,
+        )
+
+
+def test_subnet_alone(fw1):
+    "The map has the subnet of the bridge domain alone to judge."
+    edits_ok(fw1, _subnet("enable") + _advertises("GATEWAY"))
+    _expect(subnet=FLOATING)
+    edits_ok(fw1, _advertises("LIST"))
+    _expect(subnet=NONE)
+    entry = policy_model.entry(5, "deny")
+    maps = [_named("LIST", family, entry) for family in FAMILIES]
+    edits_ok(fw1, [("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))])
+    _expect()
+    edits_ok(
+        fw1,
+        [
+            ("remove", policy_model.at_route_map("LIST" + family[-1], 5), None)
+            for family in FAMILIES
+        ],
+    )
+    _expect(subnet=NONE)
+
+
+def test_map_without_a_route_to_judge(fw1):
+    """export-route-map needs one of advertise, originate-default-route and a subnet of
+    a bridge domain of the tenant. The last one that goes is refused as the map is."""
+    roots = [EVPN, BRIDGE_DOMAIN]
+    edits_refused(fw1, _advertises("GATEWAY"), NEEDS, roots)
+    edits_ok(fw1, _subnet("enable") + _advertises("GATEWAY"))
+    edits_refused(fw1, _subnet("disable"), NEEDS, roots)
+    edits_refused(fw1, _subnet(None), NEEDS, roots)
+    edits_ok(
+        fw1, _subnet(None) + _advertises("GATEWAY", originate_default_route="enable")
+    )
+    edits_refused(
+        fw1, _advertises("GATEWAY", originate_default_route="disable"), NEEDS, roots
+    )
+    _expect(default=FLOATING)
+    # what shapes the tenant's own routes needs them
+    edits_refused(
+        fw1,
+        _advertises("GATEWAY", originate_default_route="enable", gateway_ip="enable"),
+        "write advertise enable in the family",
+        roots,
+    )
+
+
+def test_memory_leak():
+    "Run the memory leak test and report results."
+    tgen = get_topogen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
