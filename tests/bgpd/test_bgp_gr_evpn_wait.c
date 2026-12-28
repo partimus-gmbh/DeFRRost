@@ -1410,6 +1410,60 @@ static void the_domain_moves(void)
 	end();
 }
 
+/* a commit takes RED out of EVPN, whose wait goes on */
+static void red_leaves_evpn(void)
+{
+	red.l3vni = 0;
+	bgp_gr_commit_ends();
+	bgp_gr_evpn_wait_check();
+	words_go();
+	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), false);
+}
+
+/* RED and BLUE wait for the end of the EVPN wait alone, for no neighbor of their own. */
+static void a_tenant_leaves(void)
+{
+	reset();
+	blue.l3vni = RED_L3VNI + 1;
+	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	bgp_gr_peerless_start(&red);
+	bgp_gr_peerless_start(&blue);
+	bgp_gr_commit_ends();
+	bgp_gr_evpn_wait_check();
+	words_go();
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		due("RED complete in the wait", completed(&red, afi, SAFI_UNICAST), false);
+		due("BLUE complete in the wait", completed(&blue, afi, SAFI_UNICAST), false);
+	}
+	red_leaves_evpn();
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		due("RED complete behind the commit", completed(&red, afi, SAFI_UNICAST), true);
+		due("BLUE complete behind the commit", completed(&blue, afi, SAFI_UNICAST), false);
+	}
+	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	due("BLUE IPv4 complete at the end", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	blue.l3vni = 0;
+}
+
+/* The same with a deferred route in the table of RED: the commit has it selected. */
+static void a_tenant_with_a_route_leaves(void)
+{
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		struct graceful_restart_info *gr_info = &red.gr_info[afi][SAFI_UNICAST];
+
+		reset();
+		evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+		bgp_gr_start_all_deferral_timers(&red);
+		gr_info->gr_deferred = 1;
+		bgp_gr_check_path_select(&red, afi, SAFI_UNICAST);
+		bgp_gr_evpn_wait_check();
+		due("RED selected in the EVPN wait", !!gr_info->t_route_select, false);
+		red_leaves_evpn();
+		due("RED selected behind the commit", !!gr_info->t_route_select, true);
+	}
+}
+
 /*
  * The load is behind bgpd, default waits for EVPN and RED for its imports. BLUE
  * restarted for nobody, so none of its waits opened. A commit makes it a
@@ -2292,6 +2346,12 @@ static void one_table_and_its_waits(void)
 
 	the_domain_moves();
 
+	begin("a commit in the wait takes a tenant out of EVPN");
+	a_tenant_leaves();
+	end();
+	begin("a commit in the wait takes a tenant with a route out of EVPN");
+	a_tenant_with_a_route_leaves();
+	end();
 	begin("a commit gives the domain to an instance that opened no wait");
 	the_domain_moves_to_an_unopened(true);
 	end();
