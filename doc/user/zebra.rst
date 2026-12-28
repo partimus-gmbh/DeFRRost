@@ -404,10 +404,12 @@ more. The kernel may still have a route through it, one that it did not replace
 or delete when zebra asked for that, and such a route ends with its nexthop
 group. A VTEP that comes back within the time finds its neighbor in place. The
 neighbor of a VTEP that left before a restart of zebra stays as long from the
-start on, and at least until zebra has given the routing daemons their time to
-announce their routes again. All of them go with their device, also when that is
-set down. ``show evpn next-hops svd ip ADDRESS json`` says in
-``unusedStaysForSeconds`` how long a neighbor without a route still stays.
+moment on when zebra removes the routes of before the restart: at its start, or
+with the option ``-K`` when that time is over. A longer keep-time than the default
+counts for it if the configuration comes within 190 seconds behind that moment.
+All of them go with their device, also when that is set down. ``show evpn next-hops svd ip ADDRESS json`` says in
+``unusedStaysForSeconds`` how long a neighbor without a route still stays, once
+its time runs.
 Without nexthop groups of zebra in the kernel (``nexthop-group kernel-install
 false`` or ``nexthop-group protocol-only true``) a route that the kernel did
 not let go does not end by itself. It loses its neighbor after that time.
