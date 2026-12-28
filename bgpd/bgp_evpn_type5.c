@@ -33,6 +33,16 @@ enum bgp_evpn_type5_gateway bgp_evpn_type5_gateway_ip(const struct bgp_evpn_type
 {
 	const struct prefix *hop = hops->map.family != AF_UNSPEC ? &hops->map : &hops->way;
 
+	if (hops->has_clause) {
+		if (ipaddr_is_zero(&hops->clause))
+			return BGP_EVPN_TYPE5_NO_NEXT_HOP;
+		if (IS_IPADDR_V6(&hops->clause) && IN6_IS_ADDR_LINKLOCAL(&hops->clause.ipaddr_v6))
+			return BGP_EVPN_TYPE5_ON_A_LINK;
+		*gateway = hops->clause;
+		return BGP_EVPN_TYPE5_HAS_GATEWAY;
+	}
+	if (!hops->next_hop_wanted)
+		return BGP_EVPN_TYPE5_NOT_ASKED_FOR;
 	if (hop->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&hop->u.prefix6) &&
 	    hops->global.family == AF_INET6)
 		hop = &hops->global;

@@ -76,11 +76,23 @@ enum bgp_evpn_type5_gateway {
 	BGP_EVPN_TYPE5_ON_A_LINK,
 	/* RFC 9136 3.1: the gateway IP is of the family of the prefix */
 	BGP_EVPN_TYPE5_OTHER_FAMILY,
+	/* nobody asked for one: neither gateway-ip enable nor the export map */
+	BGP_EVPN_TYPE5_NOT_ASKED_FOR,
 };
 
+/* What decides over the gateway IP, the first that answers counts. */
 struct bgp_evpn_type5_hops {
 	/* of the prefix */
 	uint8_t family;
+	/*
+	 * The export map set the gateway IP itself, to clause, an address of the
+	 * family of the prefix. 0.0.0.0 and :: are none. It counts with
+	 * gateway-ip enable and without
+	 */
+	bool has_clause;
+	struct ipaddr clause;
+	/* gateway-ip enable: the next hop is the gateway IP */
+	bool next_hop_wanted;
 	/*
 	 * The next hop that the export map gave, where the packets of the source go,
 	 * and the global address it has beside a link-local one: each AF_UNSPEC for

@@ -2279,6 +2279,7 @@ static enum bgp_evpn_type5_gateway type5_gateway_ip(const struct bgp_path_info *
 	const struct bgp_path_way way = bgp_path_way(source);
 	struct bgp_evpn_type5_hops hops = {
 		.family = bgp_dest_get_prefix(source->net)->family,
+		.next_hop_wanted = true,
 		.way = way.address,
 	};
 
@@ -2305,6 +2306,7 @@ const char *bgp_evpn_type5_no_gateway(const struct bgp_path_info *route)
 		return NULL;
 	switch ((enum bgp_evpn_type5_gateway)type5->no_gateway) {
 	case BGP_EVPN_TYPE5_HAS_GATEWAY:
+	case BGP_EVPN_TYPE5_NOT_ASKED_FOR:
 		break;
 	case BGP_EVPN_TYPE5_NO_NEXT_HOP:
 		return "noNextHop";
