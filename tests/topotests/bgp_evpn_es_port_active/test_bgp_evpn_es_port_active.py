@@ -39,12 +39,14 @@ from port_active import (
     VNIS,
     VTEP,
     Stream,
+    as_before,
     configured,
     forwards,
     host_uses,
     lab,
     members,
     one_serves,
+    signalled,
     start_daemons,
     within,
     zebra_es,
@@ -52,7 +54,6 @@ from port_active import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
-RUN = "/var/run/frr/"
 # a new forwarder waits 3 s, a link has 10 s
 SOON = 30
 
@@ -67,22 +68,7 @@ def how(request):
 
 @pytest.fixture(name="quiet")
 def fixture_quiet(how):
-    "leaf1 serves in front of the case, and what the case changed is as before behind it."
-    within(90, lambda: one_serves("leaf1", how), "leaf1 serves the port")
-    yield how
-    for leaf in SEGMENT:
-        node = get_topogen().gears[leaf]
-        node.run("ip link set %s-eth0 up" % leaf)
-        get_topogen().net["hm"].cmd("ip link set %s up" % MEMBER[leaf])
-        gone = [d for d in ("zebra", "bgpd") if not signalled(leaf, d, signal.SIGCONT)]
-        if gone:
-            start_daemons(leaf, *gone)
-        configured(leaf)
-
-
-def signalled(leaf, daemon, sig):
-    node = get_topogen().gears[leaf]
-    return node.signal_locked_pidfile(RUN + daemon + ".pid", sig)
+    yield from as_before(how)
 
 
 def lacp_state(leaf):
