@@ -22,7 +22,8 @@
  *   a claim that the kernel of one leaf alone tells of this holds if all was at rest
  *   before it, and nothing but claims happens
  * - no route names a MAC that has never answered
- * - a leaf asks at most once for each claim that it hears
+ * - a leaf asks at most once for each claim that it hears, and once more for each question
+ *   that is not about a claim and has ended without an answer
  * - a route with another MAC and a lower number takes no address from a claim
  * - it ends: without an event from outside no state comes again
  *
@@ -84,6 +85,8 @@ enum fault {
 	FAULT_MAC_IS_ANSWER,
 	/* one look that finds no row is believed */
 	FAULT_MISS_IS_BELIEVED,
+	/* what nobody has answered is asked again without an end */
+	FAULT_ASKED_ON,
 };
 
 enum promise {
@@ -129,6 +132,8 @@ struct leaf {
 	struct told queue[QUEUE];
 	unsigned int n;
 	bool port;
+	/* a question for a MAC has ended without an answer */
+	bool may_use;
 
 	/* zebra knows the MAC, by the bridge or by the peer's route: it is at the segment */
 	bool here[MACS];
@@ -208,6 +213,7 @@ struct world {
 
 static enum fault fault;
 static enum promise broken;
+static unsigned int asked_again;
 
 static void breaks(enum promise promise)
 {
@@ -227,13 +233,17 @@ static uint8_t mac_in(const struct zneigh_row *row)
 
 /* ---- the kernel ---- */
 
+/* Of a row that has failed zebra reads no more than that it is nobody's */
 static void tell(struct leaf *l, enum word word)
 {
+	const struct zneigh_row none = {};
+	const struct zneigh_row *row = l->row.whose == ZNEIGH_NOBODYS ? &none : &l->row;
+
 	if (l->n == QUEUE) {
 		breaks(BROKEN_MODEL);
 		return;
 	}
-	l->queue[l->n++] = (struct told){ .row = l->row, .word = word };
+	l->queue[l->n++] = (struct told){ .row = *row, .word = word };
 }
 
 /* false: the MAC is in the row already, and the kernel says nothing */
@@ -241,7 +251,7 @@ static bool kernel_hears(struct leaf *l, uint8_t mac, uint16_t state, enum word 
 {
 	if (l->row.there && mac_in(&l->row) == mac && (state == NUD_STALE || l->row.state == state))
 		return false;
-	if (!l->row.there)
+	if (l->row.whose == ZNEIGH_NOBODYS)
 		l->row = (struct zneigh_row){ .whose = ZNEIGH_HOSTS, .there = true };
 	l->row.mac = mac_of(mac);
 	l->row.state = state;
@@ -258,15 +268,26 @@ static bool macs_known(const struct world *w)
 	return true;
 }
 
+/* The kernel asks for the address, not for a MAC: who answers that */
+static uint8_t host_with_address(const struct world *w)
+{
+	uint8_t other = w->last == OLD ? NEW : OLD;
+
+	if (w->last != NO_MAC && w->alive[w->last] && w->has_ip[w->last])
+		return w->last;
+	return w->alive[other] && w->has_ip[other] ? other : NO_MAC;
+}
+
 /* The question of the kernel at leaf i ends */
 static bool probe_ends(struct world *w, unsigned int i)
 {
 	struct leaf *l = &w->l[i];
-	uint8_t mac = mac_in(&l->row);
+	bool probe = l->row.state == NUD_PROBE;
+	uint8_t mac = probe ? mac_in(&l->row) : host_with_address(w);
 	unsigned int to = w->left.answers_to == LEAVES ? i : w->left.answers_to;
 	bool heard = false;
 
-	if (!l->row.there || l->row.state != NUD_PROBE)
+	if (!l->row.there || (!probe && l->row.state != NUD_INCOMPLETE))
 		return false;
 	if (!w->l[to].port)
 		to = !to;
@@ -285,10 +306,12 @@ static bool probe_ends(struct world *w, unsigned int i)
 	/* it takes three seconds */
 	if (!macs_known(w))
 		return false;
-	if (l->row.whose == ZNEIGH_SYNC && w->left.keeps)
+	if (l->row.whose == ZNEIGH_SYNC && w->left.keeps) {
 		l->row.state = NUD_STALE;
-	else
-		l->row = (struct zneigh_row){};
+	} else {
+		l->row = (struct zneigh_row){ .there = true, .state = NUD_FAILED };
+		l->may_use = probe;
+	}
 	tell(l, KERNELS);
 	return true;
 }
@@ -307,6 +330,15 @@ static void kernel_takes(struct leaf *l, enum zfdb_dev_msg msg, const struct zne
 	if (msg == ZFDB_DEV_MSG_DELETE) {
 		l->row = (struct zneigh_row){};
 		tell(l, KERNELS);
+		return;
+	}
+	/* the second question, one for each of zebra's that has ended without an answer */
+	if (write->use) {
+		if (!l->row.there || l->row.state != NUD_FAILED || !l->may_use)
+			breaks(BROKEN_ASKED_TWICE);
+		l->may_use = false;
+		asked_again++;
+		l->row.state = NUD_INCOMPLETE;
 		return;
 	}
 	l->row = (struct zneigh_row){
@@ -372,6 +404,8 @@ static void row_step(struct leaf *l, enum zfdb_event_kind kind, const struct tol
 	ev.request = 1;
 	ev.wish = zneigh_wish(&facts);
 	zneigh_wish_seen(&ev.wish, &facts, obj_known(l) ? &l->obj : NULL);
+	if (fault == FAULT_ASKED_ON)
+		ev.wish.again |= ev.wish.want == ZNEIGH_WANT_KERNEL && ev.wish.ask;
 	if (answer)
 		ev.result = answer->outcome;
 	if (!zneigh_step(&l->obj, &ev).send || kind != ZFDB_EV_SEND)
@@ -662,9 +696,13 @@ static bool reads(struct leaf *l)
 		zneigh_shown(&l->obj, &first.row);
 	facts = facts_of(l, NO_MAC);
 	wish = zneigh_wish(&facts);
-	if (zneigh_as_wished(&first.row, &wish) &&
-	    (obj_known(l) || first.row.whose == ZNEIGH_HOSTS || first.row.whose == ZNEIGH_NOBODYS))
+	zneigh_wish_seen(&wish, &facts, obj_known(l) ? &l->obj : NULL);
+	if (zneigh_as_wished(&first.row, &wish) && !wish.again &&
+	    (obj_known(l) || first.row.whose == ZNEIGH_HOSTS || first.row.whose == ZNEIGH_NOBODYS)) {
+		if (zneigh_is_over(&l->obj))
+			l->obj = (struct zneigh_obj){};
 		return true;
+	}
 	if (obj_known(l)) {
 		row_step(l, ZFDB_EV_KICK, NULL);
 		return true;
@@ -995,12 +1033,14 @@ static struct key key_of(const struct world *w)
 				  l->announced << 16 | l->landed << 17 | l->start_over << 18 |
 				  l->claims << 19 | l->answered << 22 | (uint64_t)l->seq << 32 |
 				  (uint64_t)l->may_ask << 40 | (uint64_t)l->placed << 48 |
-				  (uint64_t)l->here[OLD] << 49 | (uint64_t)l->here[NEW] << 50);
+				  (uint64_t)l->here[OLD] << 49 | (uint64_t)l->here[NEW] << 50 |
+				  (uint64_t)l->may_use << 51);
 		for (unsigned int q = 0; q < l->n; q++) {
 			mix(&key, row_value(&l->queue[q].row));
 			mix(&key, l->queue[q].result | l->queue[q].word << 1 |
 					  l->queue[q].outcome.outcome << 8 |
-					  l->queue[q].outcome.replaced << 16);
+					  l->queue[q].outcome.replaced << 16 |
+					  l->queue[q].outcome.asked << 17);
 		}
 		mix(&key, row_value(&l->heard));
 		mix(&key, route_value(&l->kept));
@@ -1013,7 +1053,8 @@ static struct key key_of(const struct world *w)
 				  (uint64_t)obj->service << 32 | (uint64_t)obj->last.outcome << 40);
 		mix(&key, obj->sent.want | obj->sent.ask << 4 | obj->sent.router_stays << 5 |
 				  obj->sent.mac.octet[5] << 8 | obj->sent.ask_once << 12 |
-				  obj->sent.seen.octet[5] << 16);
+				  obj->sent.seen.octet[5] << 16 | obj->asked << 20 |
+				  obj->again << 21 | obj->sent.again << 22 | obj->sent.there << 23);
 	}
 	mix(&key, w->alive[OLD] | w->alive[NEW] << 1 | w->has_ip[OLD] << 2 | w->has_ip[NEW] << 3 |
 			  w->ever_answered[OLD] << 4 | w->ever_answered[NEW] << 5 |
@@ -1293,6 +1334,7 @@ static const struct {
 	{ FAULT_MAC_ASKS_NOBODY, "a MAC that comes asks nobody", START_NOBODY, 5, BROKEN_REST },
 	{ FAULT_MAC_IS_ANSWER, "a MAC that comes is an answer", START_NOBODY, 5, BROKEN_UNHEARD },
 	{ FAULT_MISS_IS_BELIEVED, "a look that misses is believed", START_NOBODY, 8, BROKEN_REST },
+	{ FAULT_ASKED_ON, "asked without an end", START_BOTH_HEAR, 2, BROKEN_ASKED_TWICE },
 };
 
 int main(int argc, char **argv)
@@ -1307,7 +1349,9 @@ int main(int argc, char **argv)
 				   setup_names[i]);
 			check(name, walked_all(start, i) == KEPT);
 		}
-	printf("states: %zu, at rest: %u, longest: %u\n", states, rests, longest);
+	printf("states: %zu, at rest: %u, longest: %u, second questions: %u\n", states, rests,
+	       longest, asked_again);
+	check("the second question was among it", asked_again || argc > 2);
 
 	for (unsigned int i = 0; i < array_size(faults); i++) {
 		fault = faults[i].fault;

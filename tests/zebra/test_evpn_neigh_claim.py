@@ -32,10 +32,12 @@ FAULTS = [
     "a MAC that comes asks nobody",
     "a MAC that comes is an answer",
     "a look that misses is believed",
+    "asked without an end",
 ]
 
 for start in STARTS:
     for event in EVENTS:
         TestEvpnNeighClaim.okfail("every order: %s, %s" % (start, event))
+TestEvpnNeighClaim.okfail("the second question was among it")
 for fault in FAULTS:
     TestEvpnNeighClaim.okfail("found: " + fault)
