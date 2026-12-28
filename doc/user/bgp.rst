@@ -2697,6 +2697,9 @@ same:
   switches, with a separate port to each PE. Never for a bundle: it would go on
   sending a part of its flows to the PE that drops them. At the PE the port still has
   to be a bond, one with one member (:ref:`evpn-es-plain-port`).
+- ``port-active``: one PE for all VLANs of the port (RFC 9786). For a host with one
+  bond to all PEs, with LACP or in active-backup mode. The other PEs tell the host to
+  send nothing to them, see :ref:`evpn-port-active-segments`.
 
 ``admin-state disable`` closes the port for every VLAN and announces nothing of the
 segment, so the other PEs serve it. The link stays up. Where the device below has a
@@ -2774,6 +2777,12 @@ forward BUM traffic received via the overlay network. The settings are in
    of them lacks, and with ``modulo`` and three PEs two of them can forward it. Beside
    an SR OS with ``ac-df include`` leave ``ead-evi-send`` on: a PE that sends no A-D
    routes per EVI forwards nothing there.
+
+``port-mode-capability``
+   With ``mode port-active`` alone, ``true`` unless set. This PE says that one PE is
+   elected for the whole port, and asks the others to say it too. Set it to ``false``
+   beside a PE that cannot say it, as SR OS: then the settings of all PEs have to elect
+   one PE for all VLANs, as ``preference`` without an ``evi-range`` does.
 
 ``non-revertive``
    ``false`` by default: the PE with the best preference forwards, also when it has just

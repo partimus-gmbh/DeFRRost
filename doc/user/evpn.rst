@@ -3868,6 +3868,40 @@ missing: ``look``, ``hosts``, ``rows``, or ``read`` when the rows of the bridge 
 read yet, which is tried again each 30 seconds. ``rowsRefused`` counts the rows that were
 not taken for hosts since the VLAN came to the port.
 
+.. _evpn-port-active-segments:
+
+Port-active segments
+^^^^^^^^^^^^^^^^^^^^
+
+With the mode ``port-active`` one node serves all VLANs of the port (RFC 9786). It is a
+form of single-active: the ports of the others are closed, and all of the parts above and
+below hold. Beside that a node whose port is closed for every VLAN tells the host so,
+whatever closed it: another node serves, bgpd is gone or stands, no neighbor holds this
+node, or the segment is disabled.
+
+- The bond of the segment is set to LACP: the node says in its LACP frames that its links
+  are not in sync. They stay up, and the host sends all to the node that is in sync. All
+  nodes need one LACP system address (``ad_actor_system``). zebra does it with ``tc``
+  filters at the links of the bond, with the preferences 24 and 25, so the kernel needs
+  the action ``pedit``. It also has the host's frames ask for an answer each second, so a
+  host with the slow LACP rate changes as quickly.
+- The bond is in another mode, or nobody has answered with LACP for 10 s: zebra sets the
+  links down, as it does for the uplinks. They come up when the node is to serve. The host
+  needs link monitoring (``miimon``).
+
+A node whose links are down by this alone stays announced. When it is to serve, its link
+has 10 s to come up. Without one the node leaves the segment, another one serves, and it
+is announced again once it has seen a link. So a cable that breaks at such a node is not
+seen before it is needed: with LACP it is seen at once.
+
+While a node of the segment does not say the port mode, all of them share the VLANs as with
+``single-active`` and the host is told nothing. A part of its flows is lost then.
+``show bgp l2vpn evpn es detail`` names it.
+
+The filter for LACP sees all frames of the slow protocols (EtherType 0x8809) that leave by
+the links. A daemon on this node that speaks Ethernet OAM there, and a bridge port whose
+``group_fwd_mask`` lets such frames through, have a byte of them changed.
+
 .. _evpn-single-active-ports:
 
 When a VLAN of a single-active segment is open
@@ -4594,6 +4628,11 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    here, and ``mayNotOpenReason`` then (:ref:`evpn-single-active-ports`): ``no neighbor
    holds this node``, ``bgpd does not answer since 7 s``, ``bgpd is gone``, ``no sign of
    bgpd`` or ``evpn-closed.tc cannot be written`` or ``read``, each of the last ones with the error.
+
+   A port-active segment has ``portActive`` true, ``hostSignal``: ``none``,
+   ``lacp-out-of-sync`` or ``links-down``, ``canServe``: bgpd announces the segment by it,
+   and ``portShared``: a node of the segment does not say the port mode
+   (:ref:`evpn-port-active-segments`).
 
    ``vteps`` has the other nodes that bgpd knows from their Ethernet segment
    route (Type 4) or their Ethernet A-D routes (Type 1). One with ``esRoute``, or
