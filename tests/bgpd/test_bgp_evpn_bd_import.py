@@ -66,6 +66,11 @@ for case in [
     "the routes of a tenant come again during a walk",
     "the tenants' route targets change during a walk",
     "they change there and back during a walk",
+    "the first tenants wait for the others of their commit alone",
+    "a walk right behind another one leaves more time than that took",
+    "and not more than a second",
+    "one that comes a while behind a walk waits no longer than the first",
+    "and has its routes",
     "a domain that leaves in a walk and is back has all its routes",
     "a walk is on its way and two wait for the next",
 ]:

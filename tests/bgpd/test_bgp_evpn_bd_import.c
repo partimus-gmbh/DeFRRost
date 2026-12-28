@@ -69,8 +69,13 @@ bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 	return true;
 }
 
+/* what each new copy costs, in microseconds: to make a walk long */
+static unsigned int copy_takes;
+
 struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 {
+	if (copy_takes)
+		usleep(copy_takes);
 	return (struct bgp_path_nht_result){ .says = true, .valid = true };
 }
 
@@ -1073,6 +1078,45 @@ static void tenants_between_steps(void)
 		      nothing, 9);
 }
 
+static int64_t waits_ms(void)
+{
+	return event_timer_remain_msec(base->evpn_info->t_import);
+}
+
+/*
+ * Tenants that come one behind the other for as long as many walks take: the walks
+ * do not take all the time of bgpd, and one that comes alone does not wait for that.
+ */
+static void walks_rest(void)
+{
+	struct timeval begin;
+	int64_t took;
+
+	tenants_set(true);
+	check("the first tenants wait for the others of their commit alone", waits_ms() <= 10);
+	copy_takes = 5000;
+	monotime(&begin);
+	while (step())
+		;
+	took = monotime_since(&begin, NULL) / 1000;
+	copy_takes = 0;
+	given("a walk that takes its time", took >= 30);
+	tenant_comes_again();
+	check("a walk right behind another one leaves more time than that took", waits_ms() > took);
+	check("and not more than a second", waits_ms() <= 1000);
+	usleep(5000 * took);
+	tenant_set(TENANT, false);
+	event_cancel(&base->evpn_info->t_import);
+	tenant_set(TENANT, true);
+	check("one that comes a while behind a walk waits no longer than the first",
+	      waits_ms() <= 10);
+	bgp_evpn_import_finish(base);
+	drain();
+	check("and has its routes", tenants_whole());
+	tenants_set(false);
+	drain();
+}
+
 /*
  * The domain leaves the instance and is back, at each place of a walk. All that it has
  * there ends with it and comes anew.
@@ -1146,6 +1190,7 @@ int main(int argc, char **argv)
 	tenants_while_waiting();
 	tenants_other_targets();
 	tenants_between_steps();
+	walks_rest();
 	domain_leaves();
 
 	/* the instance ends in the middle of a walk, two wait for the next */
