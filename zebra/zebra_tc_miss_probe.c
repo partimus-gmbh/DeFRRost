@@ -215,8 +215,12 @@ static void miss_answer_read(struct event *event)
 
 static void miss_answer_late(struct event *event)
 {
-	miss_kill();
-	miss_ended(ZEBRA_TC_MISS_SAID_NOTHING);
+	uint8_t said = ZEBRA_TC_MISS_SAID_NOTHING;
+
+	/* zebra itself can be late, and the answer is there */
+	if (read(probe.answer, &said, sizeof(said)) != sizeof(said))
+		miss_kill();
+	miss_ended(said);
 }
 
 /* ---- the child ---- */
