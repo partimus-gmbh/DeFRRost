@@ -17,20 +17,35 @@
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_ATTACHMENT, "BGP EVPN domain attachment");
 
-void bgp_evpn_attach_take(struct bgp_evpn_domain *dom, struct bgp *transport)
+struct bgp_evpn_attachment *bgp_evpn_attachment_new(struct bgp_evpn_domain *dom,
+						    struct bgp *transport)
 {
-	struct bgp_evpn_attachment *att;
+	struct bgp_evpn_attachment *att = XCALLOC(MTYPE_BGP_EVPN_ATTACHMENT, sizeof(*att));
 
-	/* the apply of a commit alone */
-	assert(bgp_commit_held());
 	assert(!dom->attachment && !transport->evpn_attachment);
-	assert(!CHECK_FLAG(transport->flags, BGP_FLAG_DELETE_IN_PROGRESS));
-
-	att = XCALLOC(MTYPE_BGP_EVPN_ATTACHMENT, sizeof(*att));
 	att->domain = dom;
 	att->transport = bgp_lock(transport);
 	dom->attachment = att;
 	transport->evpn_attachment = att;
+	return att;
+}
+
+void bgp_evpn_attachment_free(struct bgp_evpn_attachment *att)
+{
+	struct bgp *transport = att->transport;
+
+	att->domain->attachment = NULL;
+	transport->evpn_attachment = NULL;
+	XFREE(MTYPE_BGP_EVPN_ATTACHMENT, att);
+	bgp_unlock(transport);
+}
+
+void bgp_evpn_attach_take(struct bgp_evpn_domain *dom, struct bgp *transport)
+{
+	/* the apply of a commit alone */
+	assert(bgp_commit_held());
+	assert(!CHECK_FLAG(transport->flags, BGP_FLAG_DELETE_IN_PROGRESS));
+	bgp_evpn_attachment_new(dom, transport);
 }
 
 void bgp_evpn_attach_leaves(struct bgp_evpn_attachment *att, enum bgp_evpn_attach_act act)
@@ -56,13 +71,8 @@ void bgp_evpn_attach_leaves(struct bgp_evpn_attachment *att, enum bgp_evpn_attac
 
 void bgp_evpn_attach_left(struct bgp_evpn_attachment *att)
 {
-	struct bgp *transport = att->transport;
-
 	assert(att->leaving);
-	att->domain->attachment = NULL;
-	transport->evpn_attachment = NULL;
-	XFREE(MTYPE_BGP_EVPN_ATTACHMENT, att);
-	bgp_unlock(transport);
+	bgp_evpn_attachment_free(att);
 }
 
 struct bgp *bgp_evpn_domain_transport(const struct bgp_evpn_domain *dom)

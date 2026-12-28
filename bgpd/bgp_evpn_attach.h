@@ -43,6 +43,14 @@ struct bgp_evpn_attachment {
 	bool leaving;
 };
 
+/*
+ * The object alone, with all that it owns, whatever goes on beside it. bgpd takes
+ * and leaves by the functions below.
+ */
+extern struct bgp_evpn_attachment *bgp_evpn_attachment_new(struct bgp_evpn_domain *dom,
+							   struct bgp *transport);
+extern void bgp_evpn_attachment_free(struct bgp_evpn_attachment *att);
+
 /* dom runs over transport from here on. Neither has an attachment. */
 extern void bgp_evpn_attach_take(struct bgp_evpn_domain *dom, struct bgp *transport);
 

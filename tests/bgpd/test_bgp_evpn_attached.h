@@ -17,15 +17,18 @@
 #include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_domain.h"
 
-static struct bgp_evpn_attachment test_attachment;
+static struct bgp_evpn_attachment *test_attachment;
 
 static inline void test_evpn_detached(void)
 {
-	if (!test_attachment.transport)
+	struct bgp *bgp = test_attachment ? test_attachment->transport : NULL;
+
+	if (!bgp)
 		return;
-	test_attachment.transport->evpn_attachment = NULL;
-	test_attachment.domain->attachment = NULL;
-	test_attachment.transport = NULL;
+	bgp_evpn_attachment_free(test_attachment);
+	test_attachment = NULL;
+	/* that of test_evpn_attached(): the instance is the test's to free */
+	bgp->lock--;
 }
 
 static inline void test_evpn_attached(struct bgp *bgp)
@@ -36,10 +39,9 @@ static inline void test_evpn_attached(struct bgp *bgp)
 		bgp_evpn_domain_declare("test", "test", "test", false);
 		bgp_evpn_domain_update_end();
 	}
-	test_attachment.domain = bgp_evpn_domain_find("test");
-	test_attachment.transport = bgp;
-	test_attachment.domain->attachment = &test_attachment;
-	bgp->evpn_attachment = &test_attachment;
+	/* a test made it, and it does not end with the last lock */
+	bgp_lock(bgp);
+	test_attachment = bgp_evpn_attachment_new(bgp_evpn_domain_find("test"), bgp);
 }
 
 #endif /* _TESTS_BGPD_EVPN_ATTACHED_H */
