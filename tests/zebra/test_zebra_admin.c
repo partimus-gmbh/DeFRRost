@@ -58,6 +58,7 @@ struct world {
 	bool lost_track;
 	bool hides_marks; /* and never shows one, by hand only */
 	bool no_marks;	  /* the kernel takes none */
+	bool no_cable;	  /* no link has a carrier, by hand only */
 	bool either;	  /* another writer raced a hold: with either end nothing is wrong */
 
 	/* the first look at the record brought something; it was down with the mark, and is since */
@@ -233,6 +234,7 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				w->looked = true;
 				w->missed = false;
 				ev.reading.up = w->up;
+				ev.reading.carrier = w->up && !w->no_cable;
 				ev.reading.mark = w->mark && !w->hides_marks;
 				ev.reading.placed = w->placed;
 				ev.reading.loss = w->loss;
@@ -290,6 +292,8 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 		/* over, also where the mark could not be taken off */
 		w->theirs = w->theirs && w->adm.held;
 	}
+	if (w->adm.had_link && (!w->adm.held || w->adm.found))
+		say(w, "a carrier is remembered that nobody took away");
 	if (w->adm.found && !w->theirs)
 		say(w, "its own hold is taken for one of an earlier zebra");
 	if (w->theirs && w->adm.held && !w->adm.found)
@@ -735,6 +739,27 @@ static void up_and_read(struct world *w)
 	act(w, ACT_DELIVER);
 }
 
+/* Whether a link that is held would come up with a carrier. */
+static void what_it_had(void)
+{
+	struct world w = start_of(true);
+
+	act(&w, ACT_HOLD);
+	check(!w.up && w.adm.had_link, "the link had a carrier when it was taken down");
+	act(&w, ACT_END);
+	act(&w, ACT_START);
+	act(&w, ACT_START_OVER);
+	check(!w.up && !w.adm.had_link, "the next zebra has not seen that");
+	w = start_of(true);
+	act(&w, ACT_HOLD);
+	act(&w, ACT_FREE);
+	check(w.up && !w.adm.had_link, "one that is up can be asked");
+	w = start_of(true);
+	w.no_cable = true;
+	act(&w, ACT_HOLD);
+	check(!w.up && !w.adm.had_link, "it had none");
+}
+
 /* A shutdown is configured, and the link is down or there is none. */
 static void shutdown_waits(void)
 {
@@ -1168,6 +1193,7 @@ int main(void)
 	search("a link", false, false);
 	search("a link without marks", true, false);
 	search("a member of a bond with LACP", false, true);
+	what_it_had();
 	printf("%lu failures\n", failures);
 	free(table);
 	free(states);

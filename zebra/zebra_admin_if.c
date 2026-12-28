@@ -200,6 +200,7 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 	link->reading.placed = admin_read_placed(link->ifp, tb, info);
 	link->reading.loss = admin_read_loss(info);
 	link->carrier = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP);
+	link->reading.carrier = link->carrier;
 	if (link->carrier)
 		admin_read_lacp(info, link);
 	return 0;
