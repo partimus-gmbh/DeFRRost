@@ -2026,6 +2026,8 @@ static bool port_active_is_said(void)
 	const struct says says_not = { .alg = 2, .pref = 32767 };
 	bool right;
 
+	/* before that it says no preference that takes the port */
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	leaves = PORT_ACTIVE;
 	/* AC-DF is not said beside it, whatever is configured */
 	right = configured("") && own_says(&says);
