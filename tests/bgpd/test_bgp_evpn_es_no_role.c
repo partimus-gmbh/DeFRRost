@@ -762,23 +762,19 @@ static void vrf_gone_with_zebra(bool echo_out)
 }
 
 /* A host's route of the peer with next hop and the segment, valid, in the EVPN table of bgp. */
-static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, bool proxy,
-					const char *communities)
+static struct bgp_path_info *peer_route(struct bgp *bgp, const struct prefix_evpn *evp,
+					const char *next_hop, bool proxy, const char *communities)
 {
 	struct prefix_rd rd = { .family = AF_UNSPEC, .prefixlen = 64 };
-	struct prefix_evpn evp = {};
-	struct ipaddr no_address = {};
 	struct attr attr, *interned;
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
-	struct ethaddr mac;
 
 	str2prefix_rd("10.0.0.9:2", &rd);
-	prefix_str2mac("00:00:5e:00:53:09", &mac);
-	build_evpn_type2_prefix(&evp, 0, &mac, &no_address);
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	bgp_attr_set_ecommunity(&attr, ecommunity_str2com(communities, 0, 1));
-	bgp_attr_set_esi(&attr, &esi);
+	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		bgp_attr_set_esi(&attr, &esi);
 	attr.nexthop.s_addr = inet_addr(next_hop);
 	attr.mp_nexthop_global_in = attr.nexthop;
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
@@ -787,7 +783,7 @@ static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, b
 	interned = bgp_attr_intern(&attr);
 	aspath_unintern(&attr.aspath);
 
-	dest = bgp_evpn_global_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, &evp,
+	dest = bgp_evpn_global_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, evp,
 					&rd, NULL);
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, interned, dest);
 	bgp_path_info_add(dest, pi);
@@ -795,6 +791,18 @@ static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, b
 	bgp_dest_unlock_node(dest);
 	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	return pi;
+}
+
+static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, bool proxy,
+					const char *communities)
+{
+	struct ipaddr no_address = {};
+	struct prefix_evpn evp = {};
+	struct ethaddr mac;
+
+	prefix_str2mac("00:00:5e:00:53:09", &mac);
+	build_evpn_type2_prefix(&evp, 0, &mac, &no_address);
+	return peer_route(bgp, &evp, next_hop, proxy, communities);
 }
 
 static void host_route_goes(struct bgp_path_info *pi)
@@ -917,6 +925,65 @@ static void routes_ahead_of_evpn(bool default_bgp)
 	given("nothing is left of the segment", !test_evpn_segment(&esi));
 }
 
+/* What the segment has of its peers: n nodes, each by its ES route. */
+static bool segment_peers_are(unsigned int n)
+{
+	const struct bgp_evpn_es *es = test_evpn_segment(&esi);
+	const struct bgp_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+
+	if (!es)
+		return n == 0;
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+		if (!CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
+			return false;
+	return listcount(es->es_vtep_list) == n;
+}
+
+/*
+ * A peer sends its ES route while the VXLAN transport is disabled, and never again.
+ * The route makes no segment: each time that zebra tells ours the peer is on it.
+ */
+static void es_route_ahead_of_evpn(bool default_bgp)
+{
+	const struct segment up = { .there = true, .up = true }, gone = {};
+	const char *beside = default_bgp ? "beside a default instance"
+					 : "without a default instance";
+	struct bgp_path_info *route;
+	struct prefix_evpn evp = {};
+	struct ipaddr originator;
+	char name[200];
+	bool ok;
+
+	given("the empty configuration", model_committed(NULL) && !test_evpn_segment(&esi));
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	str2ipaddr("10.0.0.9", &originator);
+	build_evpn_type4_prefix(&evp, &esi, originator);
+	route = peer_route(instance(UL_ID), &evp, "10.0.0.9", false, "rt 65009:100");
+	ok = !test_evpn_segment(&esi);
+	evpn_on(default_bgp);
+	ok &= !test_evpn_segment(&esi);
+	zebra_says(&up);
+	snprintfrr(name, sizeof(name), "an ES route ahead of EVPN, %s: its node is on the segment",
+		   beside);
+	check(name, ok && segment_peers_are(1));
+
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	ok = !test_evpn_segment(&esi);
+	evpn_on(default_bgp);
+	zebra_says(&up);
+	snprintfrr(name, sizeof(name), "EVPN goes and comes, %s: the node is on the segment again",
+		   beside);
+	check(name, ok && segment_peers_are(1));
+
+	host_route_goes(route);
+	snprintfrr(name, sizeof(name), "the ES route goes, %s: nobody else is on the segment",
+		   beside);
+	check(name, segment_peers_are(0));
+	zebra_says(&gone);
+	given("nothing is left of the segment", !test_evpn_segment(&esi));
+}
+
 /*
  * Two peers send the host, the one with the lower next hop as a proxy, while
  * EVPN runs. Then zebra tells the segment. Which path wins does not depend on
@@ -978,6 +1045,8 @@ int main(int argc, char **argv)
 	site_goes_with_evpn();
 	routes_ahead_of_evpn(true);
 	routes_ahead_of_evpn(false);
+	es_route_ahead_of_evpn(true);
+	es_route_ahead_of_evpn(false);
 	routes_by_who_takes_them("of another site", "rt 65009:100");
 	routes_by_who_takes_them("of the own site", "rt 65009:100 soo 65000:55");
 	routes_by_who_takes_them("without a route target", "soo 65000:56");

@@ -657,6 +657,54 @@ def test_a_node_without_a_domain(mode, leaf, without):
         leaf.cmd_raises("vtysh -b")
 
 
+def _segment_routes(node):
+    "The nodes whose ES route node has in its EVPN table."
+    shown = node.vtysh_cmd("show bgp l2vpn evpn route type es json")
+    return [n for n in ES_LEAVES if "[4]:[%s]:[32]:[%s]" % (ESI, vtep(n)) in shown]
+
+
+def _segment_at(node):
+    "What bgpd has of the segment: the other nodes on it and what each sent."
+    vteps = evpn_bgp_es(node, ESI).get("vteps", [])
+    return sorted(vteps, key=lambda entry: entry["vtep_ip"])
+
+
+def test_a_segment_is_announced_while_no_domain_runs(leaf):
+    """The transport of the node is disabled, and then its neighbors announce the segment
+    anew: their bgpd restarts. They send nothing more. Enabled again the node has all
+    that it had of the segment, and the host behind it."""
+    others = [name for name in ES_LEAVES if name != leaf.name]
+    before = _segment_at(leaf)
+    assert len(before) == len(others), before
+    _transport(leaf, "disable")
+    try:
+        for name in others:
+            node = running().gears[name]
+            kill(node, "bgpd")
+            topotest.expect_within(
+                lambda name=name: name in _segment_routes(leaf),
+                False,
+                60,
+                "the routes of %s are gone" % name,
+            )
+            start_again(node, "bgpd")
+        topotest.expect_within(
+            lambda: [n for n in _segment_routes(leaf) if n in others],
+            others,
+            60,
+            "the ES routes are there without a domain",
+        )
+        assert not _segment_at(leaf)
+    finally:
+        _transport(leaf, "enable")
+    topotest.expect_within(
+        lambda: _segment_at(leaf), before, 60, "the segment is as before"
+    )
+    topotest.expect_within(
+        lambda: knows_h3(leaf), True, 60, "the host of another node is known"
+    )
+
+
 def test_the_last_range_goes(mode, leaf):
     """The node has a range of neighbors alone, and none comes: the port waits. Then
     the range goes too, and there is nobody to wait for."""
