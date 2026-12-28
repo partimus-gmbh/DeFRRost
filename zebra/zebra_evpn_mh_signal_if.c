@@ -78,35 +78,48 @@ static bool signal_held_beside(const struct zebra_if *port)
 	return true;
 }
 
-/*
- * A new zebra finds the links of the port held, by whichever reason. On a node that is held
- * for its start that was the reason: the sign is given anew when the links are up.
- */
-static bool signal_found_held(const struct zebra_if *port)
+/* A hold took a link of the port down that had a carrier. */
+static bool signal_had_link(const struct zebra_if *port)
 {
 	const struct zebra_if *link = NULL;
 
-	if (zebra_evpn_mh_start_holds())
-		return false;
 	while ((link = zebra_evpn_port_link_next(port, link)))
-		if (link->admin.found && !if_is_up(link->ifp))
+		if (link->admin.had_link && !if_is_up(link->ifp))
 			return true;
 	return false;
 }
 
 /*
- * The reasons of the links are known once the start of zebra is over and the filters were
- * looked at. The sign has to be known before the links hear that: a link that no reason
+ * A new zebra finds the links of the port held, by whichever reason. On a node that is held
+ * for its start that was the reason.
+ */
+static enum zevpn_signal_hold signal_hold(const struct zebra_if *port)
+{
+	const struct zebra_if *link = NULL;
+
+	if (zebra_evpn_mh_start_holds())
+		return ZEVPN_SIGNAL_HOLD_START;
+	while ((link = zebra_evpn_port_link_next(port, link)))
+		if (link->admin.found && !if_is_up(link->ifp))
+			return ZEVPN_SIGNAL_HOLD_FOUND;
+	/* the hold for the start follows when the uplinks return */
+	return zmh_info->uplinks.down ? ZEVPN_SIGNAL_HOLD_START : ZEVPN_SIGNAL_HOLD_NONE;
+}
+
+/*
+ * The reasons of the links are known once the start of zebra is over, it is known whether
+ * the ports are held for the start of the node, and the filters were looked at. The sign has to be known before the links hear that: a link that no reason
  * holds any more goes up at once.
  */
 static bool signal_judged(struct zebra_evpn_es *es)
 {
 	if (es->signal.judged)
 		return true;
-	if (!zebra_if_admin_started() || es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN)
+	if (!zebra_if_admin_started() || !zebra_evpn_mh_start_judged() ||
+	    es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN)
 		return false;
 	es->signal.judged = true;
-	zevpn_signal_found(&es->signal.signal, signal_found_held(es->zif));
+	zevpn_signal_found(&es->signal.signal, signal_hold(es->zif));
 	return true;
 }
 
@@ -124,6 +137,7 @@ static bool signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 		.there = s->there,
 		.any_open = es->df_forwarding,
 		.link = link,
+		.had_link = signal_had_link(es->zif),
 	};
 	bool answered = true;
 

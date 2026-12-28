@@ -9,9 +9,13 @@
 
 #include "zebra/zebra_evpn_mh_signal.h"
 
-void zevpn_signal_found(struct zevpn_signal *signal, bool held)
+void zevpn_signal_found(struct zevpn_signal *signal, enum zevpn_signal_hold hold)
 {
-	*signal = (struct zevpn_signal){ .given = held, .down = held, .given_up = held };
+	const bool found = hold == ZEVPN_SIGNAL_HOLD_FOUND;
+
+	*signal = (struct zevpn_signal){ .given = hold != ZEVPN_SIGNAL_HOLD_NONE,
+					 .down = found,
+					 .given_up = found };
 }
 
 /*
@@ -53,7 +57,7 @@ struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 	}
 	if (!facts->lacp) {
 		signal->silent_since = 0;
-		signal->down |= facts->link;
+		signal->down |= facts->link || facts->had_link;
 		wish.down = signal->down;
 		return wish;
 	}

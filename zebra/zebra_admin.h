@@ -81,6 +81,7 @@ enum zebra_admin_loss {
 struct zebra_admin_reading {
 	bool ok; /* false: no reading, the rest says nothing */
 	bool up; /* set up, with or without a carrier */
+	bool carrier;
 	bool mark;
 	/* the kernel has it in the same bond or bridge as zebra, or both in none */
 	bool placed;
@@ -105,6 +106,8 @@ struct zebra_admin {
 	bool push, pull;
 	/* a hold took the link down, or keeps it from going up: without holds it is up */
 	bool held;
+	/* it had a carrier when this zebra was to take it down for the hold. Of use once it is down */
+	bool had_link;
 	/*
 	 * It was down with the mark before this zebra did anything: an earlier one held it,
 	 * for a reason that nobody knows. Over when the link goes up.
