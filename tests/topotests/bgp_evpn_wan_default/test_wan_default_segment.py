@@ -103,6 +103,12 @@ def teardown_module(_mod):
     stop()
 
 
+class SegmentPair(KeepalivedPair):
+    "The same, each firewall is a host of an Ethernet segment."
+
+    on_segments = True
+
+
 @pytest.fixture(name="pair", scope="module", params=["vmac", "own-mac"])
 def fixture_pair(request):
     "keepalived on both firewalls."
@@ -113,7 +119,7 @@ def fixture_pair(request):
             speakers[name] = keepalived(
                 tgen.gears[name], "bond0", request.param == "vmac"
             )
-        yield KeepalivedPair(tgen, LEAVES, WHERE, speakers)
+        yield SegmentPair(tgen, LEAVES, WHERE, speakers)
     finally:
         for speaker in speakers.values():
             speaker.stop()
@@ -122,7 +128,8 @@ def fixture_pair(request):
 def test_announced_address(pair):
     """The active firewall has announced the floating address by gratuitous ARP and by
     an unsolicited neighbor advertisement. Both leaves have the neighbor, and that is
-    enough to advertise it: nobody in the fabric can send to it before."""
+    enough to advertise it: nobody in the fabric can send to it before. In the first two
+    minutes of zebra it takes until they are over."""
     pair.settled()
 
 
