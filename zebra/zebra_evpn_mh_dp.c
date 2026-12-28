@@ -25,6 +25,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_teach_wire.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
 
@@ -502,6 +503,7 @@ static void dp_judge(const struct zevpn_dp_view *view)
 			continue;
 		zevpn_hosts_looked(es, &picture, fact);
 		zevpn_dp_picture_verdict(&verdict, &picture, fact);
+		zevpn_teach_looked(es, &picture, fact);
 		if (zevpn_dp_lasting_step(&es->dp_lasting, &verdict, dp.loop.start_over))
 			zebra_evpn_mh_dp_es_log(es, &verdict);
 		if (zevpn_dp_waited_step(&es->dp_waited, &verdict, dp.now))
@@ -583,6 +585,7 @@ static void dp_pass_end(void)
 		event_add_event(zrouter.master, dp_lines_due, NULL, 0, &dp.t_lines);
 	zebra_evpn_es_signal_pass(&view, dp.now);
 	zebra_evpn_lease_pass(&view, dp.now);
+	zevpn_teach_pass(dp.loop.start_over);
 	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
 	event.plan = &dp.sending.plan;
 	event.facts = view.facts;
@@ -875,6 +878,7 @@ void zebra_evpn_mh_dp_stop(void)
 	event_cancel(&dp.t_wake);
 	event_cancel(&dp.t_lines);
 	zebra_evpn_mh_dp_lines_write();
+	zevpn_teach_end();
 	if (dp.started)
 		zevpn_dp_loop_fini(&dp.loop);
 	dp_looks_free(&dp.run);

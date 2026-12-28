@@ -45,6 +45,10 @@ extern enum zown_owner zevpn_own_mac(struct zebra_evpn *zevpn, const struct etha
 /* The device that has the MAC at the place, 0 for nobody */
 extern ifindex_t zevpn_own_device(const struct zown_place *place, const struct ethaddr *mac);
 
+/* Each device whose MAC is this node's in the instance, by MAC, those in every VLAN first */
+extern void zevpn_own_walk(const struct zebra_evpn *zevpn,
+			   void (*fn)(const struct zown_dev *dev, void *arg), void *arg);
+
 struct json_object;
 struct vty;
 

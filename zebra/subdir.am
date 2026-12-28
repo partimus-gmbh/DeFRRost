@@ -82,6 +82,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_teach.c \
 	zebra/zebra_evpn_teach_dev.c \
 	zebra/zebra_evpn_teach_pair.c \
+	zebra/zebra_evpn_teach_wire.c \
 	zebra/zebra_evpn_vlan.c \
 	zebra/zebra_evpn_lease.c \
 	zebra/zebra_evpn_lease_fsm.c \
@@ -292,6 +293,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_teach.h \
 	zebra/zebra_evpn_teach_dev.h \
 	zebra/zebra_evpn_teach_pair.h \
+	zebra/zebra_evpn_teach_wire.h \
 	zebra/zebra_evpn_vlan.h \
 	zebra/zebra_evpn_vxlan.h \
 	zebra/zebra_gr_record.h \

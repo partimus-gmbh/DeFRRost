@@ -979,6 +979,8 @@ zebra/zebra_evpn_teach_dev.c
 zebra/zebra_evpn_teach_dev.h
 zebra/zebra_evpn_teach_pair.c
 zebra/zebra_evpn_teach_pair.h
+zebra/zebra_evpn_teach_wire.c
+zebra/zebra_evpn_teach_wire.h
 zebra/zebra_evpn_undeclared.c
 zebra/zebra_evpn_undeclared.h
 zebra/zebra_evpn_undeclared_wire.c

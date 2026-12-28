@@ -21,6 +21,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_teach_wire.h"
 
 /* A time of the day with milliseconds */
 #define DP_TIME_LEN 32
@@ -463,6 +464,7 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 			vty_out(vty, "\n Port closed until the filters for %s are there, since %s",
 				dp_whom(whom, &verdict), dp_time(from, verdict.closed_since));
 		vty_out(vty, "\n Redirect: not enforced\n");
+		zevpn_teach_es_show(vty, es, NULL);
 		return;
 	}
 
@@ -500,6 +502,7 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 	json_object_object_add(filter, "devices", devices);
 	json_object_object_add(json, "bumFilter", filter);
 	json_object_string_add(json, "redirect", "not enforced");
+	zevpn_teach_es_show(vty, es, json);
 }
 
 /* ---- what the last pass saw ---- */
