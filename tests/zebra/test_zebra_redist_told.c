@@ -460,11 +460,6 @@ enum happens {
 };
 
 static bool registered = true;
-/*
- * The route that the kernel had when the client of all began its registration, if
- * its source had let go of it: zebra has no entry to give the client.
- */
-static route_tag_t registered_behind;
 
 /* false: it can not happen now, or changes nothing */
 static bool happens(enum happens what)
@@ -512,8 +507,6 @@ static bool happens(enum happens what)
 	case REGISTERS:
 		registered = !registered;
 		registers(WANTS_ALL, registered);
-		registered_behind = kernel.tag && given[kernel.source] != kernel.tag ? kernel.tag
-										     : 0;
 		return true;
 	case HAPPENS:
 		break;
@@ -572,7 +565,7 @@ static bool all_have_it(void)
 }
 
 /*
- * One exception: the clients have nothing while the kernel has a route whose
+ * The one exception: the clients have nothing while the kernel has a route whose
  * number is gone. Its entry was in two requests at once, and the kernel took the
  * first and refused each one after that. Zebra has no entry for the kernel's route
  * then. That is one of two cases, and the next route that the kernel takes settles it.
@@ -602,20 +595,6 @@ static enum unknown is_unknown(void)
 	     dest->selected_fib->vrf_id != sources[kernel.source].vrf))
 		return REFUSED_ANOTHER;
 	return UNKNOWNS;
-}
-
-/*
- * The other one: the client of all has nothing because it registered when the source
- * had let go of the route that the kernel has. It gets the next one that is taken.
- */
-static bool registered_too_late(void)
-{
-	enum who who;
-
-	for (who = 0; who < CLIENTS; who++)
-		if (who != WANTS_ALL && !has_it(who))
-			return false;
-	return registered_behind && registered_behind == kernel.tag && !clients[WANTS_ALL].has;
 }
 
 /* BGP's route is in the kernel, and those who want it have it */
@@ -707,6 +686,9 @@ static const struct {
 	{ "a new route of the same protocol is refused, the next one is taken",
 	  { BGP_COMES, REFUSES, ZEBRA, BGP_COMES },
 	  4 },
+	{ "a new route of the same protocol is refused, then a client registers",
+	  { REGISTERS, BGP_COMES, REFUSES, ZEBRA, REGISTERS },
+	  5 },
 	{ "a new route of the same protocol is refused, then it goes",
 	  { BGP_COMES, REFUSES, ZEBRA, BGP_GOES },
 	  4 },
@@ -750,7 +732,7 @@ static void row_is_printed(const char *what, const enum happens *row, size_t cou
 /* Every row of up to LONG things that happen. A row that can not happen has no longer ones. */
 #define LONG 4
 
-static unsigned int every_row(size_t *tried, unsigned int *unknown, unsigned int *late)
+static unsigned int every_row(size_t *tried, unsigned int *unknown)
 {
 	unsigned int broken = 0;
 	enum unknown why;
@@ -769,10 +751,6 @@ static unsigned int every_row(size_t *tried, unsigned int *unknown, unsigned int
 			why = is_unknown();
 			if (why < UNKNOWNS) {
 				unknown[why]++;
-				continue;
-			}
-			if (registered_too_late()) {
-				(*late)++;
 				continue;
 			}
 			if (broken++ < 5)
@@ -869,7 +847,7 @@ static void setup(void)
 
 int main(int argc, char **argv)
 {
-	unsigned int broken, unknown[UNKNOWNS] = {}, late = 0;
+	unsigned int broken, unknown[UNKNOWNS] = {};
 	size_t i, tried = 0;
 	int failed = 0;
 	bool holds;
@@ -883,13 +861,12 @@ int main(int argc, char **argv)
 		printf("%s: %s\n", rows[i].name, holds ? "OK" : "failed");
 		failed |= !holds;
 	}
-	broken = every_row(&tried, unknown, &late);
+	broken = every_row(&tried, unknown);
 	by_groups = false;
-	broken += every_row(&tried, unknown, &late);
+	broken += every_row(&tried, unknown);
 	printf("%zu rows, %u broken\n", tried, broken);
 	printf("told of none while the kernel has a route whose number is gone: %u rows where they had none of its kind, %u where one of another kind was refused\n",
 	       unknown[TOLD_NO_SUCH], unknown[REFUSED_ANOTHER]);
-	printf("registered behind the route that the kernel has, and has nothing: %u rows\n", late);
 	printf("at rest each client has what the router forwards by, in every other row: %s\n",
 	       broken ? "failed" : "OK");
 	failed |= !!broken;

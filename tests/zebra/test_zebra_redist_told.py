@@ -36,6 +36,7 @@ for case in (
     "two new routes of the same protocol, the request for the second one fails at once",
     "two new routes of the same protocol, the second one is refused",
     "a new route of the same protocol is refused, the next one is taken",
+    "a new route of the same protocol is refused, then a client registers",
     "a new route of the same protocol is refused, then it goes",
     "a new route of the same protocol is refused, the kernel had taken another one",
     "the request for the new route fails at once, the old one stays",
