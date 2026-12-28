@@ -91,6 +91,8 @@ enum fault {
 	FAULT_READ_IS_MESSAGE,
 	/* a read with another MAC than the entry is old news with nothing under way too */
 	FAULT_READ_IS_OLD,
+	/* the row of a read that is old news is what zebra compares the next word with */
+	FAULT_OLD_IS_NOTED,
 };
 
 enum promise {
@@ -704,6 +706,13 @@ static bool reads(struct leaf *l)
 				      l->mac != NO_MAC && l->mac != mac
 			      ? mac
 			      : NO_MAC;
+	if (zneigh_is_old(&facts, &first.row, obj)) {
+		if (fault == FAULT_OLD_IS_NOTED) {
+			l->heard = first.row;
+			zneigh_shown(&l->obj, &first.row);
+		}
+		return true;
+	}
 	news = zneigh_news(&facts, &first.row, obj);
 	announced = zneigh_announced(&facts, &first.row, obj);
 	if (fault == FAULT_CLAIM_IS_ANSWER && news == ZNEIGH_NEWS_NOT_ACTIVE && announced)
@@ -1477,6 +1486,7 @@ static const struct {
 	  BROKEN_REST },
 	{ FAULT_READ_IS_OLD, "a read is old news with nothing under way", START_BOTH_HEAR, 11,
 	  BROKEN_REST },
+	{ FAULT_OLD_IS_NOTED, "a row that is old news is noted", START_BOTH_HEAR, 22, BROKEN_DEAF },
 };
 
 int main(int argc, char **argv)

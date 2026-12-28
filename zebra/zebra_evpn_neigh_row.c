@@ -316,11 +316,14 @@ static bool zebra_writes(const struct zneigh_row *row, const struct zneigh_obj *
  * No word of a host is thrown away with it: the kernel has told of it by a message, and
  * zebra ends when it hears that messages were dropped, see read_events(). If that ever
  * changes, a read can be the only one to tell, and must not be dropped here.
+ *
+ * A row in FAILED is none of these: it comes without a MAC and without of_read, as the end
+ * of the row that it is.
  */
-static bool read_is_old(const struct zneigh_facts *facts, const struct zneigh_row *row,
-			const struct zneigh_obj *obj)
+bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		   const struct zneigh_obj *obj)
 {
-	return row->of_read && obj &&
+	return row->of_read && obj && zneigh_claim(facts) == ZNEIGH_OWNER_L2 &&
 	       (obj->state == ZFDB_DUE || obj->state == ZFDB_OUT || obj->state == ZFDB_HOLD) &&
 	       facts->kind != ZNEIGH_KIND_NONE && !mac_same(&row->mac, &facts->mac);
 }
@@ -478,7 +481,7 @@ static enum zneigh_news news_of_host(const struct zneigh_facts *facts,
 enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj)
 {
-	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2 || read_is_old(facts, row, obj))
+	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2)
 		return ZNEIGH_NEWS_NONE;
 
 	switch (row->whose) {
@@ -515,7 +518,6 @@ bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row 
 		return false;
 	/* a claim is told as STALE, in any other state the kernel is asking already */
 	if (CHECK_FLAG(row->state, NUD_STALE) && !zebra_writes(row, obj) &&
-	    !read_is_old(facts, row, obj) &&
 	    (row->whose == ZNEIGH_HOSTS ? row_is_new(facts, row, obj) : mac_is_new(&row->mac, obj)))
 		return true;
 	return facts->announced && mac_same(&row->mac, &facts->mac);

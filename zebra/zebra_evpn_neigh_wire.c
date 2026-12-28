@@ -611,6 +611,8 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		    facts.kind == ZNEIGH_KIND_REMOTE && memcmp(&row->mac, &facts.mac, ETH_ALEN))
 			facts.said_here = mac_is_here(zevpn, &row->mac);
 		obj = zneigh_table_find(table, &key);
+		if (zneigh_is_old(&facts, row, obj))
+			return;
 		what = zneigh_news(&facts, row, obj);
 		announced = zneigh_announced(&facts, row, obj);
 		/* before the news, which can ask for it, and for an entry that they make */

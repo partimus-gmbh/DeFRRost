@@ -421,6 +421,12 @@ extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_ev
  */
 extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 				    const struct zneigh_obj *obj);
+/*
+ * The row of a read is from before what the tables have, and nothing is to know of it: no
+ * news, and nothing of it is noted, neither here nor at the entry
+ */
+extern bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			  const struct zneigh_obj *obj);
 /* zneigh_facts.announced from this message on, for the entry with the MAC of the row */
 extern bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj);

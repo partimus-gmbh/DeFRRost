@@ -39,6 +39,7 @@ FAULTS = [
     "asked without an end",
     "the row of a read is taken for a message",
     "a read is old news with nothing under way",
+    "a row that is old news is noted",
 ]
 
 for start in STARTS:
