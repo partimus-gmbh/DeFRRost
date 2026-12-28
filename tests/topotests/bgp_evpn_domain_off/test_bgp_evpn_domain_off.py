@@ -13,8 +13,9 @@ r1 runs the domain dc over the vrf entry fabric, whose Linux VRF is ul: bd100
 default without EVPN. r2 runs dc over vrf default with the tunnel address
 10.0.0.2. One session, 10.0.0.0/30, between r2 and the BGP of fabric.
 
-- the transport of dc is disabled: the session with r2 stays. Enabled again dc
-  serves;
+- the routes of the neighbor of fabric are shown by the commands that name no
+  VRF, also while the transport of dc is disabled: its session stays. Enabled
+  again dc serves;
 - another domain takes the place of dc over the same instance in one commit;
 - the Linux VRF goes and comes: dc serves again. It goes while zebra is away:
   bgpd ends what the zebra before had told it all the same;
@@ -180,6 +181,26 @@ def test_start(tgen):
     expect(serves(tgen), "dc at the start", count=90)
 
 
+def neighbor_has_the_route(r1):
+    "None once both shows of the routes of a neighbor have r2's route."
+
+    def check():
+        for rd in ("", "rd all "):
+            cmd = "show bgp l2vpn evpn %sneighbors 10.0.0.2 routes json" % rd
+            out = r1.vtysh_cmd(cmd)
+            if IMET["r2"] not in out:
+                return "%s: %s" % (cmd, out)
+        return None
+
+    return check
+
+
+def test_routes_of_a_neighbor(tgen):
+    "The shows of the routes of a neighbor find it in fabric."
+    r1 = tgen.gears["r1"]
+    expect(neighbor_has_the_route(r1), "r2's route by its neighbor", count=20)
+
+
 def test_another_domain_takes_the_place(tgen):
     """dc goes and dc2 comes over the same instance in one commit, bd100 with
     it. Then back."""
@@ -234,6 +255,7 @@ def test_transport_disabled_and_enabled(tgen):
     try:
         expect(r1_gone_at_r2(tgen), "r1's route with the transport disabled")
         expect(has_the_route, "r2's route in fabric")
+        expect(neighbor_has_the_route(r1), "r2's route by its neighbor")
     finally:
         admin_state("enable")
     expect(serves(tgen), "dc with the transport enabled", count=90)
