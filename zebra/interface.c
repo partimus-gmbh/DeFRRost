@@ -3634,24 +3634,28 @@ static void zebra_vxlan_if_vni_hash_dump_vty(struct hash_bucket *bucket,
 	zebra_vxlan_if_vni_dump_vty(ctx->vty, ctx->json_if, vni);
 }
 
+/* The name of the lower link that the record has, NULL: none, or one in another namespace */
+static const char *zebra_vxlan_if_link_name(const struct zevpn_dev_record *record)
+{
+	const struct interface *ifp;
+
+	if (!record || record->link_state != ZEVPN_LINK_INDEX)
+		return NULL;
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), record->link);
+	return ifp ? ifp->name : "Unknown";
+}
+
 static void zebra_vxlan_if_dump_vty(struct vty *vty, struct zebra_if *zebra_if)
 {
-	struct zebra_l2info_vxlan *vxlan_info;
-	struct zebra_vxlan_vni_info *vni_info;
+	const struct zevpn_dev_record *record = zevpn_dev_record_of(zebra_if->ifp->ifindex);
+	const char *link = zebra_vxlan_if_link_name(record);
+	struct zebra_vxlan_vni_info *vni_info = VNI_INFO_FROM_ZEBRA_IF(zebra_if);
 
-	vxlan_info = &zebra_if->l2info.vxl;
-	vni_info = &vxlan_info->vni_info;
+	if (record && record->facts.source_fact == ZEVPN_FACT_VALUE)
+		vty_out(vty, "  VTEP IP: %pIA", &record->facts.source);
 
-	if (!ipaddr_is_zero(&vxlan_info->vtep_ip))
-		vty_out(vty, "  VTEP IP: %pIA", &vxlan_info->vtep_ip);
-
-	if (vxlan_info->ifindex_link) {
-		struct interface *ifp;
-
-		ifp = if_lookup_by_index_per_ns(zebra_ns_get(), vxlan_info->ifindex_link);
-		vty_out(vty, " Link Interface %s",
-			ifp == NULL ? "Unknown" : ifp->name);
-	}
+	if (link)
+		vty_out(vty, " Link Interface %s", link);
 
 	if (IS_ZEBRA_VXLAN_IF_VNI(zebra_if)) {
 		zebra_vxlan_if_vni_dump_vty(vty, NULL, &vni_info->vni);
@@ -3975,23 +3979,16 @@ static void if_dump_vty(struct vty *vty, struct interface *ifp)
 static void zebra_vxlan_if_dump_vty_json(json_object *json_if,
 					 struct zebra_if *zebra_if)
 {
-	struct zebra_l2info_vxlan *vxlan_info;
-	struct zebra_vxlan_vni_info *vni_info;
+	const struct zevpn_dev_record *record = zevpn_dev_record_of(zebra_if->ifp->ifindex);
+	const char *link = zebra_vxlan_if_link_name(record);
+	struct zebra_vxlan_vni_info *vni_info = VNI_INFO_FROM_ZEBRA_IF(zebra_if);
 	json_object *json_vnis = NULL;
 
-	vxlan_info = &zebra_if->l2info.vxl;
-	vni_info = &vxlan_info->vni_info;
+	if (record && record->facts.source_fact == ZEVPN_FACT_VALUE)
+		json_object_string_addf(json_if, "vtepIp", "%pIA", &record->facts.source);
 
-	if (!ipaddr_is_zero(&vxlan_info->vtep_ip))
-		json_object_string_addf(json_if, "vtepIp", "%pIA", &vxlan_info->vtep_ip);
-
-	if (vxlan_info->ifindex_link) {
-		struct interface *ifp;
-
-		ifp = if_lookup_by_index_per_ns(zebra_ns_get(), vxlan_info->ifindex_link);
-		json_object_string_add(json_if, "linkInterface",
-				       ifp == NULL ? "Unknown" : ifp->name);
-	}
+	if (link)
+		json_object_string_add(json_if, "linkInterface", link);
 
 	json_vnis = json_object_new_object();
 	if (IS_ZEBRA_VXLAN_IF_VNI(zebra_if)) {

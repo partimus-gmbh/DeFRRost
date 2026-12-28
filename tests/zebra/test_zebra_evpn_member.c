@@ -479,8 +479,7 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 	struct zebra_if *zif = vx->info;
 	struct hash *vnis;
 
-	SET_IPADDR_V4(&zif->l2info.vxl.vtep_ip);
-	inet_pton(AF_INET, "192.0.2.1", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
+	link_source_set(vx, "192.0.2.1");
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
 	zebra_l2_port_bridge_set(zif, bridge);
@@ -1480,14 +1479,12 @@ static void red_add_text(const char *rmac, const char *ip, const char *vrr, char
 /* The bridge's MAC and the tunnel address change, a MAC-VLAN comes and goes. */
 static void readdressed_rows(void)
 {
-	struct zebra_l2info_vxlan *vxl;
 	struct interface *vrr;
 	struct zebra_if *zif;
 	char add[256], want[512];
 	unsigned int first;
 
 	red_devices();
-	vxl = &((struct zebra_if *)red_vx->info)->l2info.vxl;
 	declare_red(RED_L3_JSON("4001"), "");
 	first = sent_count();
 	red_l3svi->hw_addr[5] = 0x29;
@@ -1496,7 +1493,7 @@ static void readdressed_rows(void)
 	check_sent("readdressed: another MAC of the bridge", first, add);
 
 	first = sent_count();
-	inet_pton(AF_INET, "192.0.2.9", &vxl->vtep_ip.ipaddr_v4);
+	link_source_set(red_vx, "192.0.2.9");
 	vxlan_changed(red_vx);
 	red_add_text("02:00:00:00:00:29", "192.0.2.9", "02:00:00:00:00:29", add, sizeof(add));
 	snprintfrr(want, sizeof(want), "L3VNI_DEL vrf 10 vni 4001; %s", add);
@@ -1524,7 +1521,7 @@ static void readdressed_rows(void)
 	/* held: the values are those of the gain */
 	vrf_device_gone("RED");
 	first = sent_count();
-	inet_pton(AF_INET, "192.0.2.1", &vxl->vtep_ip.ipaddr_v4);
+	link_source_set(red_vx, "192.0.2.1");
 	vxlan_changed(red_vx);
 	vxlan_changed(red_vx);
 	check_sent("readdressed: a held instance sends nothing", first, "");
