@@ -4001,8 +4001,8 @@ static bool said_when_updates_leave(void)
 
 /*
  * The bridge domain of an EVI is not in the configuration that bgpd has, and zebra
- * names the EVI. A word needs the domain's name: none is said, and none counts as
- * said. The next commit brings the domain, and the word goes out.
+ * names the EVI. It is not taken, and the other EVI goes on. The next commit brings
+ * the domain, zebra names both again, and the word goes out: the segment had its wait.
  */
 static bool said_when_the_domain_is_there(void)
 {
@@ -4013,12 +4013,13 @@ static bool said_when_the_domain_is_there(void)
 	given("one bridge domain", configured(""));
 	zebra_names_evi(1, 8, EVPN_DF_OLDER_NONE);
 	told_zebra[0] = '\0';
-	right = wait_ends() && zebra_heard("100 forwarder 6") &&
-		evi_shows(1, true, true, "\"told\":\"nothing yet\"") &&
-		evi_shows(1, true, true, "\"waitsFor\":\"its bridge domain in the configuration\"");
+	right = wait_ends() && zebra_heard("100 forwarder 6");
 	one_domain = false;
 	given("both bridge domains", configured(""));
-	return right && zebra_heard("200 forwarder 8") && !waits();
+	domain_comes(1);
+	zebra_names_evi(1, 9, EVPN_DF_OLDER_NONE);
+	settled();
+	return right && zebra_heard("200 forwarder 9") && !waits();
 }
 
 /*

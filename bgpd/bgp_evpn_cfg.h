@@ -177,11 +177,8 @@ extern enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct e
 
 /* CLI: "no vni " CMD_VNI_RANGE */
 /*
- * vpn, a VNI of bgp: one that is not live is freed
- * (evpn_bd_free()). A live one keeps living as a VNI zebra announced: it
- * becomes the empty want (bgp_evpn_vni_want_empty(), not configured) in one
- * change, the subnet advertisement and its message to
- * zebra included.
+ * vpn, a VNI of bgp, ends and is freed. A live one withdraws its routes first
+ * (bgp_evpn_local_vni_del()).
  */
 extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct evpn_bd *vpn);
 

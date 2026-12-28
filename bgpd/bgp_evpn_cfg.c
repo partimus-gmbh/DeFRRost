@@ -779,25 +779,13 @@ static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 	return vpn;
 }
 
-/*
- * Delete VNI. If VNI does not exist in the system (i.e., just
- * configuration), all that is needed is to free it. Otherwise the VNI
- * becomes the empty want in one change, the subnet advertisement and the
- * mark of a configured VNI included; the VNI will continue to exist,
- * purely as a "learnt" entity.
- */
+/* The object of vpn ends, and with it what zebra said of its VNI. */
 static void evpn_delete_vni(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	struct bgp_evpn_vni_want want;
-
-	if (!evpn_bd_is_live(vpn)) {
-		evpn_bd_free(bgp, vpn);
-		return;
-	}
-
-	bgp_evpn_vni_want_empty(bgp, &want);
-	bgp_evpn_vni_policy_apply(bgp, vpn, &want);
-	bgp_evpn_vni_want_fini(&want);
+	/* a configured one stays behind the end of what zebra said of it */
+	if (evpn_bd_is_live(vpn))
+		bgp_evpn_local_vni_del(bgp, vpn->vni);
+	evpn_bd_free(bgp, vpn);
 }
 
 /* Classic adapters and setters of the VNI node. */
