@@ -168,6 +168,9 @@ enum hop {
 	HOP_NONE,
 	HOP_IPV4,
 	HOP_IPV6,
+	/* 0.0.0.0 and :: */
+	HOP_ZERO_IPV4,
+	HOP_ZERO_IPV6,
 	HOP_LINK_LOCAL,
 	HOP_COUNT,
 };
@@ -205,13 +208,17 @@ static const char *const gateway_line_names[GATEWAY_COUNT] = {
 static struct prefix hop_address(enum hop hop, uint8_t owner)
 {
 	struct prefix p = {};
-	const char *text = hop == HOP_IPV4   ? "192.0.2.0"
-			   : hop == HOP_IPV6 ? "2001:db8::"
-					     : "fe80::";
+	static const char *const texts[HOP_COUNT] = {
+		[HOP_IPV4] = "192.0.2.0",    [HOP_IPV6] = "2001:db8::",
+		[HOP_ZERO_IPV4] = "0.0.0.0", [HOP_ZERO_IPV6] = "::/128",
+		[HOP_LINK_LOCAL] = "fe80::",
+	};
 
 	if (hop == HOP_NONE)
 		return p;
-	str2prefix(text, &p);
+	str2prefix(texts[hop], &p);
+	if (hop == HOP_ZERO_IPV4 || hop == HOP_ZERO_IPV6)
+		return p;
 	if (p.family == AF_INET)
 		p.u.prefix4.s_addr |= htonl(owner);
 	else
@@ -256,7 +263,8 @@ static enum bgp_evpn_type5_gateway gateway_due(uint8_t family, enum clause claus
 		return of_clause[clause];
 	if (!wanted)
 		return BGP_EVPN_TYPE5_NOT_ASKED_FOR;
-	if (hop == HOP_NONE)
+	/* a receiver reads a gateway IP of zero as none (RFC 9136 3.1) */
+	if (hop == HOP_NONE || hop == HOP_ZERO_IPV4 || hop == HOP_ZERO_IPV6)
 		return BGP_EVPN_TYPE5_NO_NEXT_HOP;
 	if (hop == HOP_LINK_LOCAL) {
 		if (!global)
