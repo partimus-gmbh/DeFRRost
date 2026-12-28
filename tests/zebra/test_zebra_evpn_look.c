@@ -494,6 +494,13 @@ static void check_told(const char *name, const char *want)
  * "-" for none. A row without a VLAN is left out while the bridge filters: it
  * stays, and no frame finds it.
  */
+/* The next hops on a single device that nobody uses go, as behind their time */
+static void unused_hops_end(const char *device)
+{
+	settle();
+	zebra_vxlan_svd_nh_device_ends(if_lookup_by_name_per_ns(zebra_ns_get(), device));
+}
+
 static void check_rows(const char *name, const char *want)
 {
 	struct interface *ifp;
@@ -3305,6 +3312,8 @@ static void claim_l3(bool single)
 	time_passes(1);
 	snprintfrr(name, sizeof(name), "two L3, %s: then no row is left, without a bgpd",
 		   single ? "single" : "own");
+	if (single)
+		unused_hops_end("vx");
 	check_rows(name, "- -");
 	snprintfrr(name, sizeof(name), "two L3, %s: the first one says why",
 		   single ? "single" : "own");
@@ -3409,6 +3418,7 @@ static void l3_single_bridge_ends(void)
 	red_is_up(true);
 	bgpd_close(bgpd, true);
 	gone(&svi);
+	unused_hops_end("vx");
 	check_rows("L3 single, the bridge ends: the SVI went first, the next hop with it", "99 -");
 	gone(&br);
 	check_rows("L3 single, the bridge ends: no row is left", "- -");
@@ -4109,6 +4119,8 @@ static void vlan_goes_through_its_states(bool l3, bool single)
 		if (l3 && !served) {
 			snprintfrr(name, sizeof(name), "VLAN state, %s: %s: no row", of,
 				   events[i].what);
+			if (single)
+				unused_hops_end("vx");
 			check_rows(name, "- -");
 		}
 	}

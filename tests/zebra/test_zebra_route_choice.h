@@ -49,6 +49,14 @@ extern __typeof__(zevpn_dev_live_incarnation) __wrap_zevpn_dev_live_incarnation;
 extern __typeof__(zevpn_dev_record_of) __real_zevpn_dev_record_of;
 extern __typeof__(zevpn_dev_record_of) __wrap_zevpn_dev_record_of;
 extern __typeof__(zneigh_kick_on) __wrap_zneigh_kick_on;
+extern __typeof__(clock_gettime) __real_clock_gettime;
+extern __typeof__(clock_gettime) __wrap_clock_gettime;
+extern __typeof__(_event_add_timer) __real__event_add_timer;
+extern __typeof__(_event_add_timer) __wrap__event_add_timer;
+extern __typeof__(_event_add_timer_msec) __real__event_add_timer_msec;
+extern __typeof__(_event_add_timer_msec) __wrap__event_add_timer_msec;
+extern __typeof__(event_cancel) __real_event_cancel;
+extern __typeof__(event_cancel) __wrap_event_cancel;
 extern __typeof__(dplane_ctx_get_seq) __wrap_dplane_ctx_get_seq;
 extern __typeof__(dplane_ctx_get_old_seq) __wrap_dplane_ctx_get_old_seq;
 

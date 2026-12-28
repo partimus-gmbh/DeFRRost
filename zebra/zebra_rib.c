@@ -5895,15 +5895,16 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 		}
 	}
 
-	/*
-	 * Another entry can take its place, or it has another device itself. Where
-	 * nothing is sent to the kernel no answer has who tracks it looked at.
-	 */
-	if (went) {
+	/* where nothing is sent to the kernel no answer has who tracks it looked at */
+	if (went)
 		zebra_rib_queue_nht_look();
+	/*
+	 * Another entry can take the place of the one that went, or that has another
+	 * device itself. One that the kernel refused before is tried as well.
+	 */
+	if (event == RIB_UPDATE_INTERFACE_DOWN)
 		RNODE_FOREACH_RE (rn, re)
 			re_changed = re_changed || rib_route_is_missing(walk, rn, re);
-	}
 
 	if (re_changed)
 		rib_queue_add(rn);
@@ -6074,6 +6075,19 @@ static void rib_look_compare(struct nhg_walk *walk, enum rib_update_event event)
 	}
 }
 
+/* Behind the look a chosen route of the prefix is not in the kernel, and nobody will try it */
+static bool rib_node_is_left_out(struct nhg_walk *walk, const struct route_node *rn)
+{
+	const struct route_entry *re;
+
+	if (CHECK_FLAG(rib_dest_from_rnode(rn)->flags, MQ_BIT_MASK))
+		return false;
+	RNODE_FOREACH_RE (rn, re)
+		if (rib_route_is_missing(walk, rn, re))
+			return true;
+	return false;
+}
+
 void rib_lost_check_set(bool on)
 {
 	lost_check = (struct rib_lost_check){ .on = on };
@@ -6154,6 +6168,11 @@ void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event)
 		UNSET_FLAG(rib_dest_from_rnode(look.nodes[i])->flags, RIB_DEST_LOOKED_AT);
 		rib_update_route_node(&walk, look.nodes[i],
 				      rib_update_types_of(ZEBRA_ROUTE_KERNEL), event);
+		if (lost_check.on && event == RIB_UPDATE_INTERFACE_DOWN &&
+		    rib_node_is_left_out(&walk, look.nodes[i])) {
+			lost_check.missed++;
+			zlog_err("the look for lost routes does not try %pRN again", look.nodes[i]);
+		}
 	}
 	darr_free(look.nodes);
 	zebra_nhg_walk_end(&walk);
@@ -6332,6 +6351,8 @@ void rib_sweep_route(struct event *t)
 
 	zebra_router_sweep_route();
 	zebra_router_sweep_nhgs();
+	/* behind the last route that can go by them */
+	zebra_vxlan_svd_nh_swept();
 	zebra_evpn_nh_sweep();
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 

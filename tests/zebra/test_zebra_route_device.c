@@ -86,6 +86,7 @@ static struct {
 	bool has[ROUTES];
 	unsigned int writes[ROUTES];
 	bool early[ROUTES]; /* sent without its group */
+	bool refuses[ROUTES];
 	struct zebra_dplane_ctx *requests[REQUESTS];
 	size_t waiting;
 } kernel;
@@ -185,7 +186,7 @@ static enum zebra_dplane_result kernel_write(struct route_entry *re)
 		kernel.early[route] = true;
 		return ZEBRA_DPLANE_REQUEST_FAILURE;
 	}
-	kernel.has[route] = kernel_can_have(route);
+	kernel.has[route] = kernel_can_have(route) && !kernel.refuses[route];
 	COND_FLAG(re->status, ROUTE_ENTRY_INSTALLED, kernel.has[route]);
 	COND_FLAG(re->status, ROUTE_ENTRY_FAILED, !kernel.has[route]);
 	return ZEBRA_DPLANE_REQUEST_SUCCESS;
@@ -357,6 +358,7 @@ static void start(bool objects)
 		kernel.in_group[device] = true;
 	for (route = 0; route < ROUTES; route++) {
 		kernel.has[route] = true;
+		kernel.refuses[route] = false;
 		kernel.writes[route] = 0;
 		SET_FLAG(routes[route]->status, ROUTE_ENTRY_INSTALLED);
 		routes[route]->dplane_sequence = zebra_router_get_next_sequence();
@@ -455,6 +457,62 @@ static void every_order(bool objects)
 			order[i] = rest % array_size(changes);
 		one_order(objects, order, DEPTH);
 	}
+}
+
+/* The kernel refused the route, for a reason that can be over by now */
+static void refused_before(enum route route)
+{
+	kernel.has[route] = false;
+	kernel.writes[route] = 0;
+	UNSET_FLAG(routes[route]->status, ROUTE_ENTRY_INSTALLED);
+	SET_FLAG(routes[route]->status, ROUTE_ENTRY_FAILED);
+}
+
+static bool is_tried_once(enum route route, bool taken)
+{
+	return kernel.writes[route] == 1 && kernel.has[route] == taken &&
+	       !!CHECK_FLAG(routes[route]->status, ROUTE_ENTRY_INSTALLED) == taken;
+}
+
+static bool says(const char *mode, const char *name, bool good)
+{
+	printf("%s: %s: %s\n", mode, name, good ? "OK" : "failed");
+	return !good;
+}
+
+/* A route that the kernel refused is tried with each change of a device of its own */
+static bool refused_ones(bool objects, const char *mode)
+{
+	bool down = true, again = true, up = true, others = true;
+
+	for (size_t i = 0; i < array_size(changes); i++) {
+		const enum device device = changes[i].device;
+
+		if (changes[i].flags == DEVICE_UP)
+			continue;
+		for (int refuses = 0; refuses < 2; refuses++) {
+			start(objects);
+			refused_before(ROUTE_BOTH);
+			refused_before(device == DEVICE_A ? ROUTE_B : ROUTE_A);
+			kernel.refuses[ROUTE_BOTH] = refuses;
+			device_changes(device, changes[i].flags);
+			zebra_settles();
+			if (refuses)
+				again = again && is_tried_once(ROUTE_BOTH, false);
+			else
+				down = down && is_tried_once(ROUTE_BOTH, true);
+			others = others && !kernel.writes[device == DEVICE_A ? ROUTE_B : ROUTE_A];
+		}
+		refused_before(ROUTE_BOTH);
+		kernel.refuses[ROUTE_BOTH] = false;
+		device_changes(device, DEVICE_UP);
+		zebra_settles();
+		up = up && is_tried_once(ROUTE_BOTH, true);
+	}
+	return says(mode, "a refused route is tried when a device of its goes", down) |
+	       says(mode, "a refused route is refused again, and tried once", again) |
+	       says(mode, "a refused route is tried when a device of its comes", up) |
+	       says(mode, "a refused route is left alone when another device goes", others);
 }
 
 /* the most lookups of one device in a walk over the tables */
@@ -586,6 +644,7 @@ int main(int argc, char **argv)
 			       broken[mode][promise] ? "failed" : "OK");
 			failed |= broken[mode][promise];
 		}
+		failed |= refused_ones(mode, modes[mode]);
 	}
 	failed |= one_lookup_each();
 	check = rib_lost_check_get();

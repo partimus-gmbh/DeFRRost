@@ -134,7 +134,7 @@ extern void zebra_vxlan_hops_release(struct zebra_neigh_db_head *hops);
 extern void zebra_vxlan_hops_hold(struct zebra_neigh_db_head *hops, vrf_id_t tenant,
 				  struct interface *svd_if, bool write);
 extern void zebra_vxlan_hops_end(struct zebra_neigh_db_head *hops);
-/* The router MAC of the next hop ip there, NULL if no tenant has it on the device */
+/* The router MAC of the neighbor ip there, used or not. NULL: there is none to write */
 extern const struct ethaddr *zebra_vxlan_svd_nh_mac(const struct interface *svd_if,
 						    const struct ipaddr *ip);
 

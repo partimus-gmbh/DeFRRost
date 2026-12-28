@@ -61,9 +61,6 @@ struct zebra_neigh {
 
 	struct zebra_evpn *zevpn;
 
-	/* Refcnt - Only used by SVD neighs currently */
-	uint32_t refcnt;
-
 	/*
 	 * Of an SVD neighbor: the single VXLAN device it is on, a part of its
 	 * key. NULL for any other.
@@ -72,8 +69,8 @@ struct zebra_neigh {
 
 	/*
 	 * Of an L3VNI's next hop: the SVD neighbor of its address on the
-	 * L3VNI's device. It holds one reference to it as long as the next hop
-	 * is there, and the L3VNI gives up its next hops before its device.
+	 * L3VNI's device. It is one of its users as long as the next hop is
+	 * there, and the L3VNI gives up its next hops before its device.
 	 */
 	struct zebra_neigh *svd_nh;
 

@@ -232,51 +232,6 @@ static void nhg_kept_free(struct nhg_kept **kept)
 	XFREE(MTYPE_NHG_KEPT, *kept);
 }
 
-/*
- * The entry over a single VXLAN device has its neighbor there while the kernel
- * forwards through it, whatever the RIB and the tenants go by now.
- */
-static void nhg_neighbor_look(struct nhg_hash_entry *nhe)
-{
-	const struct nexthop *nh = nhe->nhg.nexthop;
-	struct ipaddr vtep;
-	const bool needs = nhe->forwards && nhe->ifp && IS_ZEBRA_IF_VXLAN(nhe->ifp) &&
-			   IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)nhe->ifp->info) &&
-			   CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN) && nexthop_leaf(nh, &vtep);
-
-	if (needs == !!nhe->neighbor)
-		return;
-	if (needs) {
-		nhe->neighbor = zebra_vxlan_svd_nh_hold(nhe->ifp, &vtep, &nh->rmac);
-	} else {
-		zebra_vxlan_svd_nh_release(nhe->neighbor);
-		nhe->neighbor = NULL;
-	}
-}
-
-/* One more, or one less, that the kernel forwards through the entry (struct nhg_hash_entry) */
-static void nhg_forwards(struct nhg_hash_entry *nhe, bool more)
-{
-	const bool did = nhe->forwards;
-	struct nhg_connected *dep;
-
-	nhe->forwards += more ? 1 : -1;
-	if (did == !!nhe->forwards)
-		return;
-	nhg_neighbor_look(nhe);
-	frr_each (nhg_connected_tree, &nhe->nhg_depends, dep)
-		nhg_forwards(dep->nhe, more);
-}
-
-/* The entry goes, and with it what the kernel had by it */
-static void nhg_forwards_end(struct nhg_hash_entry *nhe)
-{
-	if (!nhe->forwards)
-		return;
-	nhe->forwards = 1;
-	nhg_forwards(nhe, false);
-}
-
 /* The entries of the members are free to go, the kernel has no group with them */
 static void nhg_kept_let_go(struct nhg_kept *kept)
 {
@@ -284,10 +239,8 @@ static void nhg_kept_let_go(struct nhg_kept *kept)
 
 	for (uint16_t i = 0; kept && i < kept->count; i++) {
 		single = zebra_nhg_lookup_id(kept->id[i]);
-		if (!single)
-			continue;
-		nhg_forwards(single, false);
-		zebra_nhg_decrement_ref(single);
+		if (single)
+			zebra_nhg_decrement_ref(single);
 	}
 	nhg_kept_free(&kept);
 }
@@ -741,12 +694,6 @@ static void nhg_device_join(struct nhg_hash_entry *nhe)
 	frrtrace(1, frr_zebra, zebra_nhg_intf_lkup_failed, nhe);
 }
 
-void zebra_nhg_device_ends(struct nhg_hash_entry *nhe)
-{
-	nhe->ifp = NULL;
-	nhg_neighbor_look(nhe);
-}
-
 static void nhg_device_leave(struct nhg_hash_entry *nhe)
 {
 	struct zebra_if *zif;
@@ -755,7 +702,7 @@ static void nhg_device_leave(struct nhg_hash_entry *nhe)
 		return;
 	zif = nhe->ifp->info;
 	nhg_connected_tree_del_nhe(&zif->nhg_dependents, nhe);
-	zebra_nhg_device_ends(nhe);
+	nhe->ifp = NULL;
 }
 
 /* Allocation via hash handler */
@@ -1728,16 +1675,12 @@ static void nhg_exchange(struct nhg_hash_entry *nhe, const struct nexthop_group 
 			continue;
 		}
 		zebra_nhg_dependents_add(dep->nhe, nhe);
-		if (nhe->forwards)
-			nhg_forwards(dep->nhe, true);
 		nhg_member_refs_move(dep->nhe, 1, refs);
 	}
 	frr_each_safe (nhg_connected_tree, &had, dep) {
 		if (nhg_connected_tree_find(&nhe->nhg_depends, dep))
 			continue;
 		zebra_nhg_dependents_del(dep->nhe, nhe);
-		if (nhe->forwards)
-			nhg_forwards(dep->nhe, false);
 		nhg_member_refs_move(dep->nhe, refs, 0);
 	}
 	nhg_connected_tree_free(&had);
@@ -2282,7 +2225,6 @@ void zebra_nhg_free(struct nhg_hash_entry *nhe)
 	event_cancel(&nhe->timer);
 	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
 	nhg_kept_let_go(nhg_kept_take(nhe));
-	nhg_forwards_end(nhe);
 
 	if (nhe->id)
 		frrtrace(1, frr_zebra, zebra_nhg_free_nhe_refcount, nhe);
@@ -4494,7 +4436,6 @@ static void nhg_keep_member(struct nhg_kept *kept, uint32_t id)
 	if (!single)
 		return;
 	zebra_nhg_increment_ref(single);
-	nhg_forwards(single, true);
 	kept->id[kept->count++] = id;
 }
 
@@ -5217,20 +5158,11 @@ void zebra_nhg_prefix_goes_by(struct rib_dest_t_ *dest, uint32_t id, uint64_t se
 {
 	struct nhg_hash_entry *before = nhg_of_request(dest->kernel_nhe_id, dest->kernel_seq);
 	struct nhg_hash_entry *nhe = nhg_of_request(id, seq);
-	const bool held = dest->kernel_nhe_held;
 
 	if (before)
 		nhg_prefixes_del(&before->prefixes, dest);
-	dest->kernel_nhe_held = false;
-	if (nhe) {
+	if (nhe)
 		nhg_prefixes_add_tail(&nhe->prefixes, dest);
-		nhg_forwards(nhe, true);
-		/* the kernel's route goes with the object, without one the entry stays for it */
-		if (!zrouter.zav.supports_nhgs || !zebra_nhg_kernel_nexthops_enabled()) {
-			zebra_nhg_increment_ref(nhe);
-			dest->kernel_nhe_held = true;
-		}
-	}
 	dest->kernel_nhe_id = id;
 	dest->kernel_seq = seq;
 
@@ -5242,13 +5174,6 @@ void zebra_nhg_prefix_goes_by(struct rib_dest_t_ *dest, uint32_t id, uint64_t se
 		nhg_lost_wants_look(nhe);
 		rib_update(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
 	}
-
-	/* last, so that nothing ends which both have */
-	if (!before)
-		return;
-	nhg_forwards(before, false);
-	if (held)
-		zebra_nhg_decrement_ref(before);
 }
 
 void zebra_nhg_route_kept(uint32_t id)

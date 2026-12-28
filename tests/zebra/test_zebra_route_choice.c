@@ -165,6 +165,8 @@ static struct {
 	bool refuses_route; /* that of the subject */
 	bool refuses_group; /* the daemon's */
 	bool refuses_all;
+	/* it does not let the route go at a delete, and answers so, or as if it was gone */
+	bool keeps_route, says_so;
 	devices_t neighbors; /* the ways whose VTEP has its row on the device */
 	/* that row's delete was sent, the kernel gets it behind this request */
 	const struct request *row_behind[WAYS];
@@ -415,6 +417,8 @@ static bool takes_route(const struct zebra_dplane_ctx *ctx)
 	if (!prefix_same(dplane_ctx_get_dest(ctx), &subject))
 		return true;
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_ROUTE_DELETE) {
+		if (kernel.keeps_route)
+			return !kernel.says_so;
 		kernel.route.there = false;
 		return true;
 	}
@@ -582,6 +586,96 @@ static bool rest(void)
 		zebra_hears();
 		settle();
 	}
+	return true;
+}
+
+/*
+ * The clock of zebra, and the timers it has for things that nobody uses any more: the
+ * entries of next hop groups, and the neighbors on single VXLAN devices.
+ */
+struct planned {
+	struct event **ref;
+	int64_t at;
+};
+
+static struct {
+	/* in microseconds, before the clock of the machine */
+	int64_t ahead;
+	struct planned *planned;
+} zebra_time;
+
+int __wrap_clock_gettime(clockid_t which, struct timespec *now)
+{
+	const int ret = __real_clock_gettime(which, now);
+	const int64_t nsec = now->tv_nsec + zebra_time.ahead % 1000000 * 1000;
+
+	now->tv_sec += zebra_time.ahead / 1000000 + nsec / 1000000000;
+	now->tv_nsec = nsec % 1000000000;
+	return ret;
+}
+
+static int64_t zebra_now(void)
+{
+	struct timespec now;
+
+	__wrap_clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
+
+static void unplan(struct event **ref)
+{
+	for (unsigned int i = 0; i < darr_len(zebra_time.planned); i++)
+		if (zebra_time.planned[i].ref == ref) {
+			darr_remove(zebra_time.planned, i);
+			return;
+		}
+}
+
+static void plan(const struct xref_eventsched *xref, struct event **ref, int64_t usec)
+{
+	if (!usec || (strcmp(xref->funcname, "zebra_nhg_timer") != 0 &&
+		      strcmp(xref->funcname, "svd_nh_time") != 0))
+		return;
+	unplan(ref);
+	*darr_append(zebra_time.planned) = (struct planned){ .ref = ref, .at = zebra_now() + usec };
+}
+
+void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *master,
+			     void (*fn)(struct event *), void *arg, long t, struct event **ref)
+{
+	plan(xref, ref, t * 1000000LL);
+	__real__event_add_timer(xref, master, fn, arg, t, ref);
+}
+
+void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct event_loop *master,
+				  void (*fn)(struct event *), void *arg, long t, struct event **ref)
+{
+	plan(xref, ref, t * 1000LL);
+	__real__event_add_timer_msec(xref, master, fn, arg, t, ref);
+}
+
+void __wrap_event_cancel(struct event **ref)
+{
+	unplan(ref);
+	__real_event_cancel(ref);
+}
+
+/* The time of the next one of them comes. False: there is none */
+static bool time_passes(void)
+{
+	struct planned next = { .at = INT64_MAX };
+	const struct planned *one;
+
+	darr_foreach_p (zebra_time.planned, one)
+		if (one->at < next.at)
+			next = *one;
+	if (!next.ref)
+		return false;
+	unplan(next.ref);
+	if (!*next.ref)
+		return true;
+	zebra_time.ahead += MAX(next.at - zebra_now(), 0);
+	event_execute(zrouter.master, (*next.ref)->func, EVENT_ARG(*next.ref), 0, next.ref);
 	return true;
 }
 
@@ -3184,7 +3278,8 @@ void __wrap_zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip)
 /*
  * What becomes of the neighbors of the tenant's next hops, in every order: the route
  * gets other VTEPs, the tenant another device, a device goes or comes, the kernel
- * takes or refuses the next request, zebra hears an answer, the route goes.
+ * takes or refuses the next request, zebra hears an answer, the route goes, the time
+ * comes for something that nobody uses.
  */
 enum tenant_event {
 	VIA_1,
@@ -3197,11 +3292,12 @@ enum tenant_event {
 	REFUSES_ONE,
 	HEARS_ONE,
 	ROUTE_GOES,
+	TIME_PASSES,
 	TENANT_EVENTS,
 };
 
 static const char *const tenant_names[TENANT_EVENTS] = {
-	"1", "2", "12", "device", "flapX", "flapY", "takes", "refuses", "hears", "goes",
+	"1", "2", "12", "device", "flapX", "flapY", "takes", "refuses", "hears", "goes", "time",
 };
 
 enum tenant_promise {
@@ -3212,12 +3308,14 @@ enum tenant_promise {
 
 static const char *const tenant_promises[TENANT_PROMISES] = {
 	"what a route forwards by has its neighbor, at every moment",
-	"a neighbor that nobody needs goes",
+	"a neighbor that nobody needs goes in time",
 };
 
 static struct {
 	enum tenant_event row[ORDER_LONGEST];
 	unsigned int length;
+	/* what goes by a device that was down in this order */
+	devices_t flapped;
 	unsigned int broken[TENANT_PROMISES];
 	unsigned long orders, events;
 } walk;
@@ -3247,6 +3345,20 @@ static bool delete_waits(void)
 	return waits;
 }
 
+/* No request is out, and no route that zebra has let go stays for ever: it has no object */
+static bool time_can_pass(void)
+{
+	return kernel.objects || (kernel.first == kernel.end &&
+				  !(kernel_goes_by() & ~(tenant.to & WAYS_OF(tenant.on))));
+}
+
+/* All that waits for its time has had it, and zebra has done what follows */
+static void all_time_passes(void)
+{
+	while (time_passes())
+		assert(rest());
+}
+
 static void tenant_looks(bool at_rest)
 {
 	devices_t by = kernel_goes_by();
@@ -3258,9 +3370,21 @@ static void tenant_looks(bool at_rest)
 	const bool unknown = (kernel.first != kernel.end && kernel.request[kernel.first].taken) ||
 			     delete_waits();
 
+	/*
+	 * Without objects the kernel can take a route by a device that went down since zebra
+	 * asked for it, and is up again. It goes by that until it takes the next request.
+	 */
+	if (!kernel.objects && kernel.first != kernel.end)
+		by &= ~walk.flapped;
 	if (!unknown && (by & ~kernel.neighbors))
 		tenant_breaks(FORWARDS_WITH_A_NEIGHBOR);
-	if (at_rest && (kernel.neighbors & ~(by | (tenant.to & WAYS_OF(tenant.on)))))
+	if (!at_rest || !time_can_pass())
+		return;
+	all_time_passes();
+	by = kernel_goes_by();
+	if (by & ~kernel.neighbors)
+		tenant_breaks(FORWARDS_WITH_A_NEIGHBOR);
+	if (kernel.neighbors & ~(by | (tenant.to & WAYS_OF(tenant.on))))
 		tenant_breaks(NO_NEIGHBOR_FOR_NOBODY);
 }
 
@@ -3305,6 +3429,7 @@ static void single_changes(enum single single, bool up)
 		if_up(singles[single], true);
 	} else {
 		kernel_loses_ways(WAYS_OF(single));
+		SET_FLAG(walk.flapped, WAYS_OF(single));
 		UNSET_FLAG(singles[single]->flags, DEVICE_UP);
 		if_down(singles[single]);
 	}
@@ -3321,6 +3446,8 @@ static bool tenant_can(enum tenant_event event)
 		return kernel.first != kernel.end && kernel.request[kernel.first].taken;
 	case ROUTE_GOES:
 		return tenant.to;
+	case TIME_PASSES:
+		return time_can_pass();
 	case VIA_1:
 	case VIA_2:
 	case VIA_BOTH:
@@ -3373,6 +3500,9 @@ static void tenant_does(enum tenant_event event)
 			   SUBJECT_TABLE, 0, 0, false);
 		tenant.to = 0;
 		break;
+	case TIME_PASSES:
+		(void)time_passes();
+		break;
 	case TENANT_EVENTS:
 		assert(!"no event");
 	}
@@ -3415,6 +3545,7 @@ static void tenant_ends(void)
 	assert(rest() && !entry());
 	kernel.neighbors = 0;
 	walk.length = 0;
+	walk.flapped = 0;
 }
 
 static void tenant_every_order(unsigned int depth)
@@ -3458,6 +3589,47 @@ static void tenant_random_orders(unsigned int count, uint32_t seed)
 	}
 }
 
+/* The kernel does not let the last route go: that ends with its object, then the neighbor goes */
+static bool last_delete_refused(bool says_so)
+{
+	/* the object ends at once, or stays for the timer */
+	const devices_t stays = zrouter.nhg_keep ? WAY_BIT(SINGLE_X, VTEP_1) : 0;
+	bool good;
+
+	tenant_starts();
+	kernel.keeps_route = true;
+	kernel.says_so = says_so;
+	tenant_does(ROUTE_GOES);
+	good = rest() && kernel_goes_by() == stays && (kernel.neighbors & stays) == stays;
+	kernel.keeps_route = false;
+	while (time_passes()) {
+		assert(rest());
+		good = good && !(kernel_goes_by() & ~kernel.neighbors);
+	}
+	good = good && !kernel_goes_by() && !kernel.neighbors;
+	if (!good)
+		printf("  the kernel goes by %x, the neighbors are %x\n", kernel_goes_by(),
+		       kernel.neighbors);
+	tenant_ends();
+	return good;
+}
+
+/* The first configuration can be said to be read when a route has come and gone already */
+static bool configured_behind_the_last_route(void)
+{
+	bool good;
+
+	tenant_starts();
+	/* zebra runs longer by now than a neighbor stays */
+	zebra_time.ahead += 1000 * 1000000LL;
+	tenant_does(ROUTE_GOES);
+	good = rest() && kernel.neighbors == WAY_BIT(SINGLE_X, VTEP_1);
+	zebra_vxlan_svd_nh_config_read();
+	good = rest() && good && kernel.neighbors == WAY_BIT(SINGLE_X, VTEP_1);
+	tenant_ends();
+	return good;
+}
+
 /* The device of a tenant is another one, and the kernel refuses the route over that. */
 static bool tenant_moves_and_is_refused(void)
 {
@@ -3473,8 +3645,9 @@ static bool tenant_moves_and_is_refused(void)
 	good = rest() && good && kernel_goes_by() == stays && (kernel.neighbors & stays) == stays;
 	kernel.refuses_all = false;
 	tenant_sends(tenant.to);
-	good = rest() && good && kernel_goes_by() == WAY_BIT(SINGLE_Y, VTEP_1) &&
-	       kernel.neighbors == kernel_goes_by();
+	good = rest() && good && kernel_goes_by() == WAY_BIT(SINGLE_Y, VTEP_1);
+	all_time_passes();
+	good = good && kernel.neighbors == kernel_goes_by();
 	if (!good)
 		printf("  the kernel goes by %x, the neighbors are %x\n", kernel_goes_by(),
 		       kernel.neighbors);
@@ -3607,9 +3780,16 @@ static void tenant_orders(void)
 		look_at(&modes[2 * mode]);
 		tenant_is_looked_at();
 		assert(rest());
-		if (kernel.objects)
+		if (kernel.objects) {
 			says(what[mode], "the kernel refuses its route over another device",
 			     tenant_moves_and_is_refused());
+			says(what[mode], "the kernel refuses the delete of its last route",
+			     last_delete_refused(true));
+			says(what[mode], "the kernel does not find its last route to delete it",
+			     last_delete_refused(false));
+		}
+		says(what[mode], "its last route goes before the configuration is read",
+		     configured_behind_the_last_route());
 		says(what[mode],
 		     "its route goes and is back by the same VTEP before the kernel hears of it",
 		     tenant_is_back(VIA_1));
