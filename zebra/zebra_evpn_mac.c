@@ -1947,6 +1947,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 						       !memcmp(old_esi, esi, sizeof(esi_t)), false),
 			.seq = seq,
 		};
+		const struct interface *left = NULL;
 		struct zevpn_mac_owners own;
 		struct zevpn_mac_word was;
 		uint32_t todo;
@@ -2002,9 +2003,14 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 			}
 		}
 
+		/* the port may be closed, or its group empty: no row leads there any more */
+		if (CHECK_FLAG(todo, ZEVPN_MAC_MOVED_AWAY) && mac->es && mac->es->zif)
+			left = mac->es->zif->ifp;
 		zebra_evpn_es_mac_ref(mac, esi);
 		zebra_evpn_mac_clear_fwd_info(mac);
 		zebra_evpn_mac_owners_set(mac, &own, todo);
+		if (left)
+			zfdb_br_kick_mac(zevpn->binding, macaddr, left, true);
 		/* bgpd also has a MAC that was here by a peer's word alone */
 		zebra_evpn_mac_tell(mac, &was, false);
 		mac->fwd_info.r_vtep_ip = *vtep_ip;

@@ -1696,7 +1696,7 @@ static void br_segment(void)
 		 "bond1 static inactive", "settled");
 
 	route(7, 0, zero_esi);
-	check_br("a route takes it to a VTEP", "dev .7, br net", "remote", "settled");
+	check_br("a route takes it to a VTEP", "dev .7, br net not on bond1", "remote", "settled");
 	peer_has_mac(0);
 	check_br("and back to the segment", "br access bond1 inactive, dev none",
 		 "bond1 static inactive", "settled");
@@ -2924,7 +2924,7 @@ static void br_says(void)
 	route(7, 0, zero_esi);
 	row_told(bond, "static");
 	check_br("a route moves a MAC whose static row is on its way",
-		 "br access bond1, dev .7, br net", "remote", "settled");
+		 "br access bond1, dev .7, br net not on bond1", "remote", "settled");
 	br_ends();
 
 	/* the peer of the segment goes, then another one's route takes the MAC away */
@@ -2944,8 +2944,8 @@ static void br_says(void)
 	ops[0] = '\0';
 	route(7, 0, zero_esi);
 	row_told(bond, "watched");
-	check_br("a route moves it, then zebra's own write is told", "dev .7, br net", "remote",
-		 "settled");
+	check_br("a route moves it, then zebra's own write is told", "dev .7, br net not on bond1",
+		 "remote", "settled");
 	br_ends();
 
 	row_told(access_port, "learned");
