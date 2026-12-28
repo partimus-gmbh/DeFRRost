@@ -1047,7 +1047,7 @@ static void domain_cases(void)
 	commit();
 	check("a domain of another name takes the L3VNI of the IP-VRF that was published",
 	      !holds("RED", 4000));
-	check("a domain of another name asks the IP-VRF's replay", asked(ZAPI_EVPN_L3) == 1);
+	check("a domain of another name asks the full replay", asked(0) == 1);
 	del(4000, RED_ID);
 	add(4000, RED_ID);
 	check("zebra's delete and add after its own commit publish it", holds("RED", 4000));
