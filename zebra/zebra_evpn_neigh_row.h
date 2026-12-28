@@ -138,7 +138,7 @@ struct zneigh_facts {
 	bool announced;
 	/* local, no peer has it: it has said so at another place, and is asked where it is */
 	bool asks;
-	/* local, a peer has it: its row says that it answers, and that was at another place */
+	/* local, a peer has it: it has not answered here, whatever its row says */
 	bool unheard;
 	/* local: it has answered, and its MAC was at another place then */
 	bool elsewhere;
