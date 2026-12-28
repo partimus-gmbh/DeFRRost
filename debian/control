@@ -30,6 +30,7 @@ Build-Depends: bison,
                python3-pytest:native <!nocheck>,
                python3-sphinx:native,
                texinfo (>= 4.7),
+               zlib1g-dev,
                lua5.3 <pkg.frr.lua>,
                liblua5.3-dev <pkg.frr.lua>,
                libgoogle-perftools-dev <pkg.frr.tcmalloc>
