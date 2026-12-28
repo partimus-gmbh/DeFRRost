@@ -28,6 +28,7 @@
 #include "zebra/zebra_evpn_teach_wire.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zebra_tc_miss_probe.h"
 
 /* Unit programs shrink the sets, zebra's have every VLAN ID */
 _Static_assert(ZEBRA_TC_VLAN_WORDS * 64 == VLANID_MAX + 1, "a VLAN ID is in no word of the set");
@@ -85,6 +86,11 @@ static struct {
 	/* the last number a segment got for a change */
 	uint64_t changes;
 	bool echoed;
+
+	/* a darr: the all-active segments the test of the kernel was told of */
+	esi_t *actives;
+	/* the answers to that test when the pass began */
+	unsigned int run_answers;
 
 	/* what t_ring tells the loop, behind the handlers that ran */
 	bool ring_change;
@@ -235,6 +241,7 @@ static const struct zevpn_dp_facts *dp_facts(void)
 		.dev_count = darr_len(f->devs),
 		.ess = f->ess,
 		.es_count = darr_len(f->ess),
+		.miss = zebra_tc_miss_row_of(zebra_tc_miss_probe_state()->state),
 	};
 	f->stale = false;
 	return &f->facts;
@@ -305,6 +312,7 @@ static void dp_listed(ifindex_t ifindex)
 }
 
 static void dp_step(const struct zevpn_dp_loop_event *event);
+static void dp_bell(void);
 
 static void dp_looked(struct zebra_tc_look *look, int error)
 {
@@ -369,6 +377,7 @@ static void dp_pass_begin(void)
 	darr_foreach_p (list, i)
 		dp_listed(*i);
 	dp.run_began = dp.now;
+	dp.run_answers = zebra_tc_miss_probe_count();
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
 		es->dp_changes.running = es->dp_changes.now;
 	event.list = list;
@@ -486,6 +495,55 @@ static void dp_accepts_answered(ifindex_t ifindex, const struct zebra_tc_vlans_r
 	dp_send();
 }
 
+static int dp_active_at(const esi_t *esi)
+{
+	for (unsigned int i = 0; i < darr_len(dp.actives); i++)
+		if (!memcmp(&dp.actives[i], esi, sizeof(*esi)))
+			return i;
+	return -1;
+}
+
+/*
+ * An all-active segment is new once: it stays one while its port is in no bridge, or in
+ * bypass, and goes with its configuration.
+ */
+static void dp_actives(const struct zevpn_dp_facts *facts, const struct zevpn_dp_picture *picture)
+{
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+	unsigned int left = 0;
+
+	for (unsigned int i = 0; i < darr_len(dp.actives); i++)
+		for (unsigned int j = 0; j < facts->es_count; j++)
+			if (!facts->ess[j].closed &&
+			    !memcmp(&facts->ess[j].esi, &dp.actives[i], sizeof(esi_t))) {
+				dp.actives[left++] = dp.actives[i];
+				break;
+			}
+	darr_setlen(dp.actives, left);
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		const struct zevpn_dp_es *fact = zebra_evpn_mh_dp_es_of(facts, es);
+
+		if (!fact || dp_active_at(&es->esi) >= 0 || !zevpn_dp_picture_active(picture, fact))
+			continue;
+		darr_push(dp.actives, es->esi);
+		zebra_tc_miss_probe_segment(es->esi_str);
+	}
+}
+
+void zebra_evpn_mh_dp_miss_show(struct vty *vty, const struct zebra_evpn_es *es, json_object *json)
+{
+	if (es ? dp_active_at(&es->esi) >= 0 : darr_len(dp.actives) > 0)
+		zebra_tc_miss_probe_show(vty, json, es ? " " : "");
+}
+
+/* The kernel was tested: the rows wanted at the ports are others now. */
+static void dp_miss_answered(void)
+{
+	dp.facts.stale = true;
+	dp_bell();
+}
+
 /*
  * A state that is not in force and lasts gets a line in the log, one for each
  * reason. What the filters do not cover gets one at once, and one when it is over.
@@ -500,6 +558,7 @@ static void dp_judge(const struct zevpn_dp_view *view)
 	struct listnode *node;
 
 	zevpn_dp_picture_make(&picture, view, dp.now);
+	dp_actives(view->facts, &picture);
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		fact = zebra_evpn_mh_dp_es_of(view->facts, es);
 		if (!fact)
@@ -552,6 +611,7 @@ static void dp_pass_end(void)
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
 		es->dp_changes.began = es->dp_changes.running;
 	dp.facts.stale = true;
+	zebra_tc_miss_probe_pass(dp.run_answers, zevpn_dp_pass_has_miss(&dp.pass));
 
 	view = dp_view();
 	event.index_due = zevpn_dp_index_step(&dp.indexes, view.facts, &dp.evidence, &dp.pass);
@@ -854,6 +914,7 @@ void zebra_evpn_mh_dp_init(void)
 	hook_register(zebra_tc_ingress_deleted, dp_tc_place_changed);
 	hook_register(zebra_tc_ingress_added, dp_tc_place_changed);
 	hook_register(zebra_tc_result, dp_tc_result);
+	zebra_tc_miss_probe_init(dp_miss_answered);
 	dp.ready = true;
 }
 
@@ -881,6 +942,7 @@ void zebra_evpn_mh_dp_stop(void)
 	event_cancel(&dp.t_wake);
 	event_cancel(&dp.t_lines);
 	zebra_evpn_mh_dp_lines_write();
+	zebra_tc_miss_probe_stop();
 	zevpn_teach_end();
 	if (dp.started)
 		zevpn_dp_loop_fini(&dp.loop);
@@ -892,6 +954,7 @@ void zebra_evpn_mh_dp_stop(void)
 	darr_free(dp.evidence.devs);
 	darr_free(dp.facts.devs);
 	darr_free(dp.facts.ess);
+	darr_free(dp.actives);
 	memset(&dp.pass, 0, sizeof(dp.pass));
 	dp.ready = dp.started = false;
 }

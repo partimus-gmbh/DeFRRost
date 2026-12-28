@@ -74,6 +74,12 @@ extern void zebra_evpn_mh_dp_view(struct zevpn_dp_view *view, int64_t *now);
  */
 extern void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es,
 				     json_object *json);
+/*
+ * Whether unknown unicast is filtered at the ports of all-active segments, to json if there
+ * is one: at such a segment, or with es NULL a line for all of them. Nothing without one.
+ */
+extern void zebra_evpn_mh_dp_miss_show(struct vty *vty, const struct zebra_evpn_es *es,
+				       json_object *json);
 /* The segment as the loop has it, NULL: the loop has none for it */
 extern const struct zevpn_dp_es *zebra_evpn_mh_dp_es_of(const struct zevpn_dp_facts *facts,
 							const struct zebra_evpn_es *es);

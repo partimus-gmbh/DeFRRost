@@ -21,6 +21,7 @@
 
 #include "zebra/zebra_evpn_mh_rows.h"
 #include "zebra/zebra_tc_ident.h"
+#include "zebra/zebra_tc_miss.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -224,6 +225,8 @@ struct zevpn_dp_facts {
 	unsigned int dev_count;
 	const struct zevpn_dp_es *ess;
 	unsigned int es_count;
+	/* the jump for what the bridge floods, by what is known of the kernel */
+	enum zebra_tc_miss_row miss;
 };
 
 /* The last pass that ended: a look for each device of its list. */
@@ -1036,6 +1039,11 @@ extern enum zebra_evpn_es_covered zevpn_dp_covered_form(enum zebra_evpn_es_cover
 							bool was_closed, bool closed);
 
 /* The devices of the segment that its verdict is about, a darr the caller frees. */
+/* Unknown unicast of the overlay has to be filtered at its port as broadcast is. */
+extern bool zevpn_dp_picture_active(const struct zevpn_dp_picture *picture,
+				    const struct zevpn_dp_es *es);
+/* A port shows the jump for what the bridge floods. */
+extern bool zevpn_dp_pass_has_miss(const struct zevpn_dp_pass *pass);
 extern ifindex_t *zevpn_dp_es_devices(const struct zevpn_dp_view *view,
 				      const struct zevpn_dp_es *es);
 
