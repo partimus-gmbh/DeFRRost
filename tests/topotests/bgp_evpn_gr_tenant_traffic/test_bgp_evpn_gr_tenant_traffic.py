@@ -385,6 +385,79 @@ def test_a_neighbor_of_the_tenant_is_gone(r1_waits, record_property):
     assert came["word"] < NO_SESSION, came
 
 
+LATER = "10.100.4.0/24"
+
+
+def _waits(r1):
+    "Whether the selection of the route that r2 sends later waits in red: [] without it."
+    command = "show bgp vrf red ipv4 unicast %s json" % LATER
+    paths = r1.vtysh_cmd(command, isjson=True).get("paths", [])
+    return [
+        (bool(path.get("selectDefered")), "overall" in path.get("bestpath", {}))
+        for path in paths
+    ]
+
+
+def _evpn_waits(r1):
+    "Whether the table of EVPN waits for the End-of-RIB of a neighbor, or is to."
+    shown = r1.vtysh_cmd("show bgp vrfs json", isjson=True)
+    tables = shown["vrfs"]["default"]["gracefulRestartTables"]
+    itself = {"vrf": "default", "addressFamily": "l2VpnEvpn"}
+    (evpn,) = [one for one in tables if one["addressFamily"] == "l2VpnEvpn"]
+    return evpn.get("waitsFor") == itself
+
+
+def _load_that_brings_nothing(r1):
+    "Its end is the end of the start of bgpd."
+    lines = ("configure terminal", "XFRR_start_configuration")
+    lines += ("XFRR_end_configuration", "end")
+    said = "".join("%s\\n" % line for line in lines)
+    r1.cmd_raises("printf '%s' | vtysh -d bgpd" % said)
+
+
+@pytest.mark.parametrize("neighbor", ("comes", "goes"))
+def test_the_load_ends_behind_a_route_of_evpn(r1_waits, neighbor):
+    """The wait of red for its own neighbor opens at the end of the load. A route from
+    EVPN that comes before, when EVPN itself waits for nobody any more, waits for that
+    neighbor as well. When the neighbor goes before the load ends, no wait opens: the end
+    of the load selects the route."""
+    r1, r2 = r1_waits, get_topogen().gears["r2"]
+    network = {"address-family": {"ipv4-unicast": {"network": [{"prefix": LATER}]}}}
+    of_red = RED_BGP + "/neighbor[address='%s']" % R3
+    _r3_admin(get_topogen(), "disable")
+    entry = {"address": R3, "remote-as": "internal"}
+    edit_ok(r1, "merge", RED_BGP, {"frr-bgp:bgp": {"neighbor": [entry]}})
+    try:
+        r1.net.killRouterDaemons(["bgpd"])
+        log = Log(r1)
+        error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
+        assert not error, "starting bgpd: %s" % error
+        end_of_rib = "rcvd End-of-RIB for L2VPN EVPN from 10.0.0.2"
+        _expect(lambda: log.has(end_of_rib), True, "the End-of-RIB of r2")
+        _expect(lambda: _evpn_waits(r1), False, "whether EVPN waits")
+        # r1 has not read its file, which says so
+        r1.vtysh_cmd("debug bgp graceful-restart")
+        opened = "VRF red: Started path-select deferral timer for IPv4 Unicast"
+
+        edit_ok(r2, "merge", RED_BGP, {"frr-bgp:bgp": network})
+        _expect(lambda: bool(_waits(r1)), True, "the route came")
+        with pytest.raises(AssertionError):
+            topotest.expect_within(lambda: _waits(r1) == [(True, False)], False, 3)
+
+        if neighbor == "goes":
+            edit_ok(r1, "remove", of_red)
+        _load_that_brings_nothing(r1)
+        if neighbor == "comes":
+            _expect(lambda: log.has(opened), True, "the wait of red opens")
+            assert _waits(r1) == [(True, False)], "selected before the wait is over"
+            _r3_admin(get_topogen(), "enable")
+        _expect(lambda: _waits(r1), [(False, True)], "it is selected", count=15)
+    finally:
+        _r3_admin(get_topogen(), "enable")
+        path = "/address-family/ipv4-unicast/network[prefix='%s']" % LATER
+        edit_ok(r2, "remove", RED_BGP + path)
+
+
 def _kernel_has(router, prefix):
     return "proto bgp" in router.cmd("ip route show vrf red %s" % prefix)
 
