@@ -18,6 +18,7 @@ CASES = [
     "operation: the messages of each answer are those of the list",
     "operation: every found row, wish and fate of each message",
     "operation: a look that misses a row the kernel has told of",
+    "operation: the unread word of a host stays when a write is refused",
     "operation: another writer in it, the next one brings the row there",
     "object: what is due is sent as it is then",
     "object: a change while one is out is sent once, behind its answer",

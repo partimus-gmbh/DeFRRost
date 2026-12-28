@@ -1097,7 +1097,19 @@ static bool operations_right(void)
 	return true;
 }
 
-/* Somebody writes while the operation is under way. The next one, behind the bell, is right */
+/* A host has put its MAC into the row, zebra has not read it, and the kernel takes no write */
+static bool unread_word_stays(void)
+{
+	struct path path = { .fate = { FATE_REFUSED_FIRST } };
+	struct zneigh_wish wish = wish_of(W_SYNC_A);
+	struct krow k = { true, false, true, false, RTPROT_ZEBRA, B, NUD_STALE };
+	struct trace t;
+
+	wish.seen = mac_of(A);
+	t = operate_wish(&k, wish, &path);
+	return k.there && k.mac == B && t.result.outcome == ZFDB_DEV_NOT_KNOWN;
+}
+
 /* The same for a wish that is no row, with a row that the kernel has told of */
 static bool known_rows_right(void)
 {
@@ -1117,6 +1129,7 @@ static bool known_rows_right(void)
 	return right;
 }
 
+/* Somebody writes while the operation is under way. The next one, behind the bell, is right */
 static bool walk_writer(int found, enum wish_name name, struct path *path, unsigned int at)
 {
 	static const struct path plain;
@@ -3527,6 +3540,7 @@ static const struct {
 	{ "operation: the messages of each answer are those of the list", plains_right },
 	{ "operation: every found row, wish and fate of each message", operations_right },
 	{ "operation: a look that misses a row the kernel has told of", known_rows_right },
+	{ "operation: the unread word of a host stays when a write is refused", unread_word_stays },
 	{ "operation: another writer in it, the next one brings the row there", writers_right },
 	{ "object: what is due is sent as it is then", seq_changed_while_due },
 	{ "object: a change while one is out is sent once, behind its answer",
