@@ -154,6 +154,9 @@ struct leaf {
 	/* the row's object */
 	struct zneigh_obj obj;
 	bool landed;
+	/* the result of the operation that has landed, not on its way yet */
+	bool holds_result;
+	struct zfdb_dev_result result;
 	bool start_over;
 	/* the route that zebra keeps, bgpd has told it */
 	struct route kept;
@@ -179,6 +182,11 @@ struct setup {
 	bool keeps;
 	/* no leaf knows the MAC of the host that claims before the claim */
 	bool new_mac;
+	/*
+	 * zebra reads what the kernel says of a row in front of the result of the operation
+	 * that wrote it
+	 */
+	bool late_result;
 	/* what comes from outside, at most */
 	uint8_t claims, deaths, ages, packets, holds, restarts, ports, misses;
 };
@@ -434,8 +442,26 @@ static void row_changed(struct leaf *l)
 		row_step(l, ZFDB_EV_KICK, NULL);
 }
 
-/* misses: the first look finds no row, though there is one */
-static bool operation(struct leaf *l, bool misses)
+/* The result is on its way to zebra */
+static bool result_told(struct leaf *l)
+{
+	if (!l->holds_result)
+		return false;
+	if (l->n == QUEUE) {
+		breaks(BROKEN_MODEL);
+		return true;
+	}
+	l->queue[l->n++] = (struct told){ .result = true, .outcome = l->result };
+	l->holds_result = false;
+	l->result = (struct zfdb_dev_result){};
+	return true;
+}
+
+/*
+ * misses: the first look finds no row, though there is one.
+ * late: the result comes by an event of its own
+ */
+static bool operation(struct leaf *l, bool misses, bool late)
 {
 	struct zneigh_operation op = { .wish = l->obj.sent };
 	enum zfdb_dev_msg msg;
@@ -465,12 +491,9 @@ static bool operation(struct leaf *l, bool misses)
 	if (missed && fault == FAULT_MISS_IS_BELIEVED && !l->row.synced)
 		op.result = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NO_ROW };
 	l->landed = true;
-	if (l->n == QUEUE) {
-		breaks(BROKEN_MODEL);
-		return true;
-	}
-	l->queue[l->n++] = (struct told){ .result = true, .outcome = op.result };
-	return true;
+	l->holds_result = true;
+	l->result = op.result;
+	return late || result_told(l);
 }
 
 /* ---- zebra: the entry ---- */
@@ -783,7 +806,8 @@ enum happens {
 	START_IS_OVER = BGPD_TELLS + LEAVES,
 	ROUTE_TRAVELS = START_IS_OVER + LEAVES,
 	MAC_COMES = ROUTE_TRAVELS + LEAVES,
-	BY_ITSELF = MAC_COMES + LEAVES,
+	RESULT = MAC_COMES + LEAVES,
+	BY_ITSELF = RESULT + LEAVES,
 
 	/* what comes from outside: which leaves hear the claim is a mask */
 	HOST_CLAIMS = BY_ITSELF,
@@ -903,7 +927,7 @@ static bool happen(struct world *w, unsigned int what)
 		return true;
 	}
 	if (what < PROBE_ENDS)
-		return operation(l, false);
+		return operation(l, false, w->left.late_result);
 	if (what < BGPD_TELLS)
 		return probe_ends(w, i);
 	if (what < START_IS_OVER)
@@ -920,6 +944,8 @@ static bool happen(struct world *w, unsigned int what)
 	}
 	if (what < MAC_COMES)
 		return route_travels(w, i);
+	if (what >= RESULT && what < BY_ITSELF)
+		return result_told(l);
 	if (what < BY_ITSELF) {
 		for (uint8_t mac = OLD; mac < MACS; mac++) {
 			if (!w->spoke[mac] || l->here[mac])
@@ -933,7 +959,7 @@ static bool happen(struct world *w, unsigned int what)
 	if (what < HOST_DIES)
 		return host_claims(w, (what - HOST_CLAIMS) / 3 + OLD, (what - HOST_CLAIMS) % 3 + 1);
 	if (what >= LOOK_MISSES) {
-		if (!w->left.misses || !operation(l, true))
+		if (!w->left.misses || !operation(l, true, false))
 			return false;
 		w->left.misses--;
 		return true;
@@ -1034,7 +1060,10 @@ static struct key key_of(const struct world *w)
 				  l->claims << 19 | l->answered << 22 | (uint64_t)l->seq << 32 |
 				  (uint64_t)l->may_ask << 40 | (uint64_t)l->placed << 48 |
 				  (uint64_t)l->here[OLD] << 49 | (uint64_t)l->here[NEW] << 50 |
-				  (uint64_t)l->may_use << 51);
+				  (uint64_t)l->may_use << 51 | (uint64_t)l->holds_result << 52 |
+				  (uint64_t)l->result.outcome << 53 |
+				  (uint64_t)l->result.asked << 58 |
+				  (uint64_t)l->result.replaced << 59);
 		for (unsigned int q = 0; q < l->n; q++) {
 			mix(&key, row_value(&l->queue[q].row));
 			mix(&key, l->queue[q].result | l->queue[q].word << 1 |
@@ -1265,6 +1294,9 @@ static const struct setup setups[] = {
 	{ .claims = 1, .new_mac = true, .restarts = 1 },
 	/* the kernel's table doubles in milliseconds, a pause is longer */
 	{ .claims = 2, .misses = 1 },
+	{ .claims = 1, .late_result = true },
+	{ .claims = 1, .late_result = true, .ages = 1, .holds = 1 },
+	{ .claims = 1, .late_result = true, .deaths = 1, .packets = 1 },
 };
 
 /* From here on the program without an argument takes one way to answer, and one claim */
@@ -1286,6 +1318,9 @@ static const char *const setup_names[] = {
 	"a MAC comes behind its claim, a host dies and a packet is sent",
 	"a MAC comes behind its claim, a daemon starts again",
 	"two claims, a look that misses the row",
+	"a message in front of the result",
+	"a message in front of the result, a row grows old and a hold time ends",
+	"a message in front of the result, a host dies and a packet is sent",
 };
 
 static size_t states;

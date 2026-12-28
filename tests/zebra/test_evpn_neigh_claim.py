@@ -20,6 +20,9 @@ EVENTS = [
     "a MAC comes behind its claim, a host dies and a packet is sent",
     "a MAC comes behind its claim, a daemon starts again",
     "two claims, a look that misses the row",
+    "a message in front of the result",
+    "a message in front of the result, a row grows old and a hold time ends",
+    "a message in front of the result, a host dies and a packet is sent",
 ]
 FAULTS = [
     "nobody asks",

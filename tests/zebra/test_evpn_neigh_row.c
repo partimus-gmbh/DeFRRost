@@ -2968,9 +2968,6 @@ static bool back_event(struct back *w, enum back_event e)
 		if (!w->row.there || (w->row.state != NUD_PROBE && w->row.state != NUD_INCOMPLETE))
 			return false;
 		answered = w->at && w->answers && (!w->late || w->said) && e == BACK_ASKED;
-		/* the kernel takes three seconds for that, and the operation has its answer before */
-		if (w->late && !answered && w->out && w->done)
-			return false;
 		w->known |= answered;
 		w->behind = false;
 		if (answered) {
