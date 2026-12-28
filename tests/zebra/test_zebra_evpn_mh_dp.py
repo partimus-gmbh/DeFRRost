@@ -34,6 +34,8 @@ for case in [
     "index: the qdiscs are not read",
     "plan: the filters come in",
     "plan: what drops by a mark comes before what writes it",
+    "plan: the jump for flooded frames, by what is known of the kernel",
+    "plan: the jumps come behind the drops they lead to",
     "plan: the rows for LACP at a member of the bond",
     "plan: the rows for LACP beside a port whose VLANs are closed",
     "sending: a row for LACP that nobody wants any more",

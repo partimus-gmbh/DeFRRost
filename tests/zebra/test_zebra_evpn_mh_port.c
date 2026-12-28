@@ -22,7 +22,10 @@
  * What has to hold: no message of zebra's lets a frame begin to pass that is to
  * stay stopped by what zebra knew when it sent it, and none at all does while it
  * is in doubt about the VLANs of a closed port. A port that an earlier zebra had
- * closed lets nothing more through until bgpd frees it, whenever it is seen. A state that is told as
+ * closed lets nothing more through until bgpd frees it, whenever it is seen. The
+ * jump for frames that the bridge floods is put only where the test of the kernel
+ * saw it work, and one that is there goes when that says otherwise. No jump is in
+ * front of the drops it leads to, and none is behind them when they go. A state that is told as
  * enforced is that of the filters. When nothing happens any more each frame
  * comes to where it is wished, and zebra writes nothing any more.
  *
@@ -296,6 +299,8 @@ struct world {
 	struct zevpn_port_event answer;
 
 	struct wish wish;
+	/* what zebra knows of the kernel's word on flooded frames */
+	enum zebra_tc_miss_row miss;
 	/* the segment is not known yet */
 	bool unknown;
 	/* zebra locks the port by what it finds there, as its shell does */
@@ -470,6 +475,7 @@ static const struct zevpn_dp_facts *facts_of(struct world *w)
 		.dev_count = count,
 		.ess = es,
 		.es_count = w->wish.there && !w->unknown ? 1 : 0,
+		.miss = w->miss,
 	};
 	return &w->facts;
 }
@@ -516,13 +522,76 @@ static void request_port(const struct world *w, struct request *r)
 	}
 }
 
+/* What is planted into zebra's side, to see that this program finds it. */
+static enum fault {
+	FAULT_NONE,
+	/* a jump is put in front of the drops */
+	FAULT_JUMP_FIRST,
+	/* the jump for flooded frames is put before the kernel was tested */
+	FAULT_NO_ANSWER,
+	/* what waited is sent as it was decided */
+	FAULT_NOT_ASKED,
+	/* the jump for flooded frames is not deleted */
+	FAULT_NOT_DELETED,
+	/* a drop is deleted in front of the jumps that lead to it */
+	FAULT_DROP_FIRST,
+	FAULTS,
+} fault;
+
+static bool jumps(const struct zevpn_dp_write *write)
+{
+	return write->ifindex == PORT && write->own.key.parent == TC_FILTER_PARENT_CLSACT_EGRESS &&
+	       !write->own.key.chain && (write->own.key.pref == 20 || write->own.key.pref == 21);
+}
+
+static bool jumps_miss(const struct zevpn_dp_write *write)
+{
+	return jumps(write) && write->own.key.pref == 21;
+}
+
+static bool drops_behind(const struct zevpn_dp_write *write)
+{
+	return write->ifindex == PORT && write->op != ZEVPN_DP_VLANS &&
+	       write->own.key.chain == ZEBRA_TC_CHAIN_DROP;
+}
+
+static void judge_miss(struct world *w, const struct zevpn_dp_write *write)
+{
+	if (write->op == ZEVPN_DP_PUT && jumps_miss(write) && w->miss != ZEBRA_TC_MISS_ROW_WANTED)
+		redden(w, "a jump for flooded frames is put without the word of the kernel");
+}
+
+static void plant(struct zevpn_dp_plan *plan)
+{
+	const enum zevpn_dp_op op = fault == FAULT_JUMP_FIRST ? ZEVPN_DP_PUT : ZEVPN_DP_DELETE;
+	unsigned int i;
+
+	for (i = 0; i < darr_len(plan->writes); i++) {
+		const struct zevpn_dp_write write = plan->writes[i];
+
+		if (write.op != op)
+			continue;
+		if (fault == FAULT_NOT_DELETED && jumps_miss(&write)) {
+			darr_remove(plan->writes, i);
+			return;
+		}
+		if ((fault == FAULT_JUMP_FIRST && jumps(&write)) ||
+		    (fault == FAULT_DROP_FIRST && drops_behind(&write))) {
+			darr_remove(plan->writes, i);
+			*darr_insert(plan->writes, 0) = write;
+			return;
+		}
+	}
+}
+
 /* What goes out is on its way at once, in its order. */
 static void send_plan(struct world *w)
 {
 	struct zevpn_dp_view view = view_of(w);
 	struct zevpn_dp_send_next next;
 
-	zevpn_dp_sending_ask(&w->sending, &view, w->now);
+	if (fault != FAULT_NOT_ASKED)
+		zevpn_dp_sending_ask(&w->sending, &view, w->now);
 
 	for (;;) {
 		struct request r = {};
@@ -536,6 +605,8 @@ static void send_plan(struct world *w)
 		memcpy(r.vlans, next.part, sizeof(r.vlans));
 		if (next.what == ZEVPN_DP_SEND_NONE)
 			return;
+		if (next.what == ZEVPN_DP_SEND_WRITE)
+			judge_miss(w, &next.write);
 		/* in the start a port that an earlier zebra had closed stays so */
 		if (next.what == ZEVPN_DP_SEND_WRITE && next.write.op == ZEVPN_DP_PUT &&
 		    next.write.ifindex == PORT && w->loop.start_over && !facts_of(w)->es_count)
@@ -624,6 +695,11 @@ static void judge_plan(struct world *w, const struct zevpn_dp_plan *plan)
 				     ? a->op == b->op
 				     : key_same(&a->own.key, &b->own.key)))
 				redden(w, "two messages for one filter");
+			if (a->op == ZEVPN_DP_PUT && b->op == a->op && drops_behind(a) && jumps(b))
+				redden(w, "a jump is put in front of a drop");
+			if (a->op == ZEVPN_DP_DELETE && b->op == a->op && drops_behind(b) &&
+			    jumps(a))
+				redden(w, "a drop is deleted in front of a jump");
 		}
 }
 
@@ -652,7 +728,10 @@ static void pass_end(struct world *w)
 	w->changes_began = w->changes_run;
 	view = view_of(w);
 	event.index_due = zevpn_dp_index_step(&w->indexes, view.facts, &w->evidence, &w->pass);
+	if (fault == FAULT_NO_ANSWER && w->miss == ZEBRA_TC_MISS_ROW_KEPT)
+		w->facts.miss = ZEBRA_TC_MISS_ROW_WANTED;
 	zevpn_dp_decide(&plan, &view, w->now);
+	plant(&plan);
 	judge_plan(w, &plan);
 	w->writes = darr_len(plan.writes) + darr_len(plan.needing);
 	for (unsigned int i = 0; i < darr_len(plan.writes); i++) {
@@ -998,6 +1077,8 @@ enum happens {
 	OTHER_BRIDGE,
 	RETURNS,
 	QUESTION_FAILS,
+	KERNEL_TELLS,
+	KERNEL_TELLS_NOT,
 	HAPPENS,
 };
 
@@ -1025,6 +1106,8 @@ static const char *const happens_names[HAPPENS] = {
 	"another bridge",
 	"the segment leaves its bond and comes back",
 	"the question for the VLANs fails",
+	"the kernel was seen to tell of a flooded frame",
+	"the kernel does not tell of a flooded frame",
 };
 
 #define EVIS ((1u << VLANS) - 1)
@@ -1054,6 +1137,7 @@ static void zebra_begins(struct world *w)
 			evidence(w, ZEVPN_DP_EVIDENCE_LISTED, i);
 	evidence(w, ZEVPN_DP_EVIDENCE_QDISCS_READ, 0);
 	w->unknown = true;
+	w->miss = ZEBRA_TC_MISS_ROW_KEPT;
 	port_settle(w);
 	memset(&w->port_loop, 0, sizeof(w->port_loop));
 	w->next = RUNS;
@@ -1084,6 +1168,9 @@ static void configured(struct world *w)
 	tell(w, ZEVPN_DP_LOOP_CHANGE);
 }
 
+/* what is known of the kernel at first */
+static enum zebra_tc_miss_row miss_from;
+
 static void world_begin(struct world *w, enum happens from, bool per_vni)
 {
 	memset(w, 0, sizeof(*w));
@@ -1098,6 +1185,7 @@ static void world_begin(struct world *w, enum happens from, bool per_vni)
 	w->devs[PORT].kind = ZEVPN_DP_KIND_BOND;
 	w->devs[VX].kind = per_vni ? ZEVPN_DP_KIND_VXLAN_PER_VNI : ZEVPN_DP_KIND_VXLAN_SINGLE;
 	zebra_begins(w);
+	w->miss = miss_from;
 	configured(w);
 }
 
@@ -1109,6 +1197,25 @@ static void world_end(struct world *w)
 	darr_free(w->requests);
 	darr_free(w->tries);
 	zevpn_port_end(&w->part);
+}
+
+/* The jump for flooded frames is there beside the one for broadcast, if the kernel tells of them. */
+static void judge_miss_at_rest(struct world *w)
+{
+	bool jump = false, miss = false;
+
+	for (unsigned int i = 0; i < darr_len(w->devs[PORT].filters); i++) {
+		const struct zebra_tc_content *c = &w->devs[PORT].filters[i].content;
+
+		jump |= c->match == ZEBRA_TC_MATCH_GROUP;
+		miss |= c->match == ZEBRA_TC_MATCH_MISS;
+	}
+	if (miss && w->miss == ZEBRA_TC_MISS_ROW_GOES)
+		redden(w, "at rest a jump for flooded frames is left");
+	if (miss && !jump)
+		redden(w, "at rest a jump for flooded frames is there alone");
+	if (jump && !miss && w->miss == ZEBRA_TC_MISS_ROW_WANTED)
+		redden(w, "at rest the jump for flooded frames is missing");
 }
 
 /* Nothing happens any more: each frame where it is wished, told so, and no write. */
@@ -1129,6 +1236,7 @@ static void settles(struct world *w)
 		redden(w, "at rest zebra still writes");
 	if (w->passes - passes > 60)
 		redden(w, "the loop spins");
+	judge_miss_at_rest(w);
 	if (!w->wish.there) {
 		for (ifindex_t i = BR; i <= DEVS; i++)
 			if (darr_len(w->devs[i].filters))
@@ -1229,6 +1337,11 @@ static void happen(struct world *w, enum happens what)
 	case QUESTION_FAILS:
 		w->question_fails = true;
 		return;
+	case KERNEL_TELLS:
+	case KERNEL_TELLS_NOT:
+		w->miss = what == KERNEL_TELLS ? ZEBRA_TC_MISS_ROW_WANTED : ZEBRA_TC_MISS_ROW_GOES;
+		tell(w, ZEVPN_DP_LOOP_BELL);
+		return;
 	case REPLACED:
 		w->attachments++;
 		w->port = port_at_first;
@@ -1266,6 +1379,8 @@ static void happen(struct world *w, enum happens what)
 }
 
 static unsigned long runs;
+/* a red run is what is looked for */
+static bool quiet;
 
 /* From the wish at rest: one thing, some steps, another thing, and then nothing any more. */
 static bool run(enum happens from, enum happens first, enum happens second, unsigned int between,
@@ -1293,11 +1408,11 @@ static bool run(enum happens from, enum happens first, enum happens second, unsi
 	if (!known)
 		configured(&w);
 	settles(&w);
-	if (w.red)
+	if (w.red && !quiet)
 		printf("  %s: %s, %u steps, %s%s: %s\n", happens_names[from], happens_names[first],
 		       between, happens_names[second], per_vni ? ", a device for one VNI" : "",
 		       w.red);
-	if (w.red && w.red_frames)
+	if (w.red && !quiet && w.red_frames)
 		printf("    frames %05x, preference %u of chain %u, VLAN %u\n", w.red_frames,
 		       w.red_own.key.pref, w.red_own.key.chain, w.red_own.content.vid);
 	world_end(&w);
@@ -1321,6 +1436,52 @@ static bool every_two(enum happens from)
 }
 
 /* The first, a middle and the last word of a set: a part of the steps between two things. */
+/* The same where the kernel was tested before: the jump is there from the first pass on. */
+static bool kernel_told(void)
+{
+	bool ok;
+
+	miss_from = ZEBRA_TC_MISS_ROW_WANTED;
+	ok = every_two(SPLITS) & every_two(NOT_FORWARDER);
+	miss_from = ZEBRA_TC_MISS_ROW_GOES;
+	ok &= every_two(NOT_FORWARDER);
+	miss_from = ZEBRA_TC_MISS_ROW_KEPT;
+	return ok;
+}
+
+/* Each of them is found by some run. */
+static bool every_fault(void)
+{
+	static const enum happens firsts[] = { KERNEL_TELLS,	 KERNEL_TELLS_NOT, GOES,  SPLITS,
+					       SPLITS_OTHERWISE, NOT_FORWARDER,	   CLOSES };
+	bool ok = true;
+
+	quiet = true;
+	for (enum fault one = FAULT_NONE; one < FAULTS; one++) {
+		bool found = false;
+
+		fault = one;
+		for (unsigned int told = 0; told < 2; told++)
+			for (unsigned int i = 0; i < array_size(firsts); i++)
+				for (unsigned int j = 0; j < array_size(firsts); j++)
+					for (unsigned int b = 0; b < 40 && !found; b++) {
+						miss_from = told ? ZEBRA_TC_MISS_ROW_WANTED
+								 : ZEBRA_TC_MISS_ROW_KEPT;
+						found = !run(SPLITS, firsts[i], firsts[j], b,
+							     false);
+					}
+		if (found == (one != FAULT_NONE))
+			continue;
+		printf("  fault %u is %s\n", one,
+		       found ? "found, and none was planted" : "not found");
+		ok = false;
+	}
+	fault = FAULT_NONE;
+	miss_from = ZEBRA_TC_MISS_ROW_KEPT;
+	quiet = false;
+	return ok;
+}
+
 static bool words_far_apart(void)
 {
 	const unsigned int whole = stride;
@@ -1552,6 +1713,8 @@ int main(int argc, char **argv)
 	check("closed as a whole, every two things", every_two(NO_VLAN));
 	check("all-active with answers that differ, every two things", every_two(SPLITS));
 	check("all-active and not the forwarder, every two things", every_two(NOT_FORWARDER));
+	check("a kernel that was tested before, every two things", kernel_told());
+	check("each planted fault is found", every_fault());
 	check("VLANs 1, 2000 and 4094, every two things", words_far_apart());
 	check("the VLANs of the port change while zebra asks for them", while_asked());
 	check("closed beside a device for one VNI", per_vni());

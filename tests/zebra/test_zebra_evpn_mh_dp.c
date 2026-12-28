@@ -1663,6 +1663,8 @@ struct scene {
 	struct zevpn_dp_evidence evidence;
 	struct zevpn_dp_loop loop;
 	int64_t now;
+	/* what is known of the kernel's word on flooded frames */
+	enum zebra_tc_miss_row miss;
 };
 
 static struct zebra_tc_look *look_of(struct scene *s, ifindex_t ifindex)
@@ -1823,6 +1825,7 @@ static void view_make(struct seen_by *v, const struct scene *s)
 	v->ess[1] = s->other;
 	v->facts.ess = v->ess;
 	v->facts.es_count = s->other.port ? 2 : 1;
+	v->facts.miss = s->miss;
 	v->pass.began = s->now - 1000;
 	v->pass.ended = s->now;
 	v->pass.looks = v->looks;
@@ -2267,6 +2270,83 @@ static bool plan_start_unwanted(void)
 	return plan_is(&over,
 		       "del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop, " NO_MARKERS) &&
 	       ok;
+}
+
+/*
+ * The jump for what the bridge floods: at a port that needs the one for broadcast, that
+ * needs none, that has left its segment, and in the start. By what is known of the kernel,
+ * with the row not there, as zebra writes it, and with another content.
+ */
+static bool plan_miss(void)
+{
+	static const enum zebra_tc_miss_row known[] = {
+		ZEBRA_TC_MISS_ROW_KEPT,
+		ZEBRA_TC_MISS_ROW_WANTED,
+		ZEBRA_TC_MISS_ROW_GOES,
+	};
+	enum { NEEDED, ALONE, LEFT, START, AT_ALL };
+#define NO_PEERS                                                                                  \
+	"del vx peer-marker 1, del vx peer-marker 2, del vx2 peer-marker 1, del vx2 peer-marker 2"
+#define NO_DROPS "del port bias-drop 1, del port bias-drop 2, del port non-df-drop, "
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(known) * 3 * AT_ALL; i++) {
+		const enum zebra_tc_miss_row miss = known[i % array_size(known)];
+		const unsigned int there = i / array_size(known) % 3;
+		const unsigned int at = i / array_size(known) / 3;
+		const bool goes = there == 2 || (there && miss == ZEBRA_TC_MISS_ROW_GOES);
+		struct scene s = scene_right();
+		const char *want = "";
+
+		s.miss = miss;
+		if (there)
+			show(&s, PORT, ZEBRA_TC_ROW_JUMP_MISS, OUT, 0, 0);
+		if (there == 2)
+			look_of(&s, PORT)->own[darr_len(look_of(&s, PORT)->own) - 1].content.match =
+				ZEBRA_TC_MATCH_ALL;
+		switch (at) {
+		case NEEDED:
+			/* one with another content stands in the way of the put for one pass */
+			if (goes)
+				want = "del port jump-miss";
+			else if (!there && miss == ZEBRA_TC_MISS_ROW_WANTED)
+				want = "put port jump-miss";
+			break;
+		case ALONE:
+			s.es.role.role = ZEVPN_ROLE_DF;
+			s.es.role.peer_count = 0;
+			want = there ? "del port jump, del port jump-miss, " NO_DROPS NO_PEERS
+				     : "del port jump, " NO_DROPS NO_PEERS;
+			break;
+		case LEFT:
+			s.es.port = IFINDEX_INTERNAL;
+			want = there ? "del port jump, del port jump-miss, " NO_DROPS NO_MARKERS
+				     : "del port jump, " NO_DROPS NO_MARKERS;
+			break;
+		case START:
+			s.es.port = IFINDEX_INTERNAL;
+			s.loop.start_over = false;
+			s.looked[PORT - BR] = false;
+			want = goes ? "del port jump-miss" : "";
+			break;
+		}
+		if (plan_is(&s, want))
+			continue;
+		if (fault == FAULT_NONE)
+			printf("  known %u, there %u, at %u\n", miss, there, at);
+		ok = false;
+	}
+	return ok;
+}
+
+/* The jumps are put behind every drop, and only where the port has none of the rows. */
+static bool plan_miss_last(void)
+{
+	struct scene s = scene_bare();
+
+	s.miss = ZEBRA_TC_MISS_ROW_WANTED;
+	return plan_is(&s,
+		       "put br clear in, put br clear out, put port bias-drop 1, put port bias-drop 2, put port non-df-drop, put port jump, put port jump-miss");
 }
 
 /* No look at the bridge says nothing about its clears: the markers stay as they are. */
@@ -5730,6 +5810,8 @@ int main(void)
 	check("index: the qdiscs are not read", index_qdiscs_not_read());
 	check("plan: the filters come in", plan_steps_in());
 	check("plan: what drops by a mark comes before what writes it", plan_drops_first());
+	check("plan: the jump for flooded frames, by what is known of the kernel", plan_miss());
+	check("plan: the jumps come behind the drops they lead to", plan_miss_last());
 	check("plan: the rows for LACP at a member of the bond", plan_lacp());
 	check("plan: the rows for LACP beside a port whose VLANs are closed", plan_lacp_closed());
 	check("sending: a row for LACP that nobody wants any more", sending_lacp());
