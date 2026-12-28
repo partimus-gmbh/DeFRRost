@@ -16,6 +16,7 @@
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_import_plan.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -47,6 +48,7 @@ struct import_pass {
 };
 
 const struct evpn_import_scope evpn_import_everywhere = { .kind = EVPN_IMPORT_ALL };
+const struct evpn_import_scope evpn_import_members = { .kind = EVPN_IMPORT_MEMBERS };
 
 static bool scope_has_bd(const struct evpn_import_scope *scope, const struct evpn_bd *bd)
 {
@@ -56,6 +58,7 @@ static bool scope_has_bd(const struct evpn_import_scope *scope, const struct evp
 	case EVPN_IMPORT_TENANTS:
 	case EVPN_IMPORT_TENANTS_MARKED:
 	case EVPN_IMPORT_VPN_TABLE:
+	case EVPN_IMPORT_MEMBERS:
 		return false;
 	case EVPN_IMPORT_BDS_WALKED:
 		return bd->import.state == EVPN_IMPORT_WALKED;
@@ -65,7 +68,7 @@ static bool scope_has_bd(const struct evpn_import_scope *scope, const struct evp
 	assert(!"unknown scope");
 }
 
-/* Of a tenant or a segment. */
+/* Of a tenant, a segment or a record. */
 static bool scope_has(const struct evpn_import_scope *scope, enum evpn_import_part part,
 		      const void *target)
 {
@@ -82,6 +85,8 @@ static bool scope_has(const struct evpn_import_scope *scope, enum evpn_import_pa
 		return false;
 	case EVPN_IMPORT_ONE:
 		return scope->target == target;
+	case EVPN_IMPORT_MEMBERS:
+		return part == EVPN_IMPORT_MEMBER;
 	}
 	assert(!"unknown scope");
 }
@@ -164,6 +169,14 @@ static void want_by_route_targets(struct import_pass *pass, bool in_bds, bool in
 	}
 }
 
+static void want_in_record(void *arg, struct bgp_evpn_handover *record,
+			   const struct ipaddr *next_hop)
+{
+	struct import_pass *pass = arg;
+
+	want_add(pass, record, EVPN_IMPORT_MEMBER)->place.vtep = *next_hop;
+}
+
 /* The places that want the route now. */
 static void want_collect(struct import_pass *pass)
 {
@@ -175,10 +188,16 @@ static void want_collect(struct import_pass *pass)
 			    pass->scope.kind != EVPN_IMPORT_TENANTS_MARKED;
 	struct bgp_evpn_es *es;
 
-	if (!CHECK_FLAG(route->flags, BGP_PATH_VALID) ||
-	    CHECK_FLAG(route->flags, BGP_PATH_REMOVED) ||
+	if (CHECK_FLAG(route->flags, BGP_PATH_REMOVED) ||
 	    !evpn_attr_has_route_target(route->attr) ||
 	    bgp_evpn_route_matches_macvrf_soo(route, &pass->evp))
+		return;
+
+	/* whether a node says that it is open does not stand on the way to it */
+	if (scope_has(&pass->scope, EVPN_IMPORT_MEMBER, NULL))
+		bgp_evpn_handover_wants(pass->bgp, &pass->evp, route, want_in_record, pass);
+
+	if (!CHECK_FLAG(route->flags, BGP_PATH_VALID) || pass->scope.kind == EVPN_IMPORT_MEMBERS)
 		return;
 
 	if (type == BGP_EVPN_ES_ROUTE) {
@@ -242,22 +261,32 @@ static bool have_take(const struct import_pass *pass, const struct bgp_copy_link
 	return place->target != NULL;
 }
 
-/* The copies the record of the route names. */
+/* The copies the record of the route names, and what it says to the records of a segment. */
 static void have_collect(struct import_pass *pass)
 {
 	struct bgp_copy_source *record = pass->route->copies;
+	const struct bgp_evpn_handover_word *word = NULL;
 	struct bgp_copy_link *link;
 	size_t count;
 
 	pass->have = pass->few_have;
-	if (!record)
-		return;
-	count = bgp_copy_links_count(&record->links);
+	count = record ? bgp_copy_links_count(&record->links) : 0;
+	while ((word = bgp_evpn_handover_of_path(pass->route, word)))
+		count++;
 	if (count > PLACES_FEW)
 		pass->have = XCALLOC(MTYPE_EVPN_IMPORT_PLACES, count * sizeof(*pass->have));
-	frr_each (bgp_copy_links, &record->links, link)
-		if (have_take(pass, link, &pass->have[pass->n_have]))
-			pass->n_have++;
+	if (record)
+		frr_each (bgp_copy_links, &record->links, link)
+			if (have_take(pass, link, &pass->have[pass->n_have]))
+				pass->n_have++;
+	while ((word = bgp_evpn_handover_of_path(pass->route, word)))
+		pass->have[pass->n_have++] = (struct evpn_import_have){
+			.place = { .target = bgp_evpn_handover_word_record(word),
+				   .part = EVPN_IMPORT_MEMBER,
+				   .vtep = *bgp_evpn_handover_word_next_hop(word) },
+			.live = true,
+			.in_scope = scope_has(&pass->scope, EVPN_IMPORT_MEMBER, NULL),
+		};
 }
 
 static void copy_end(const struct evpn_import_have *have)
@@ -276,6 +305,9 @@ static void copy_end(const struct evpn_import_have *have)
 	case EVPN_IMPORT_SEGMENT:
 		bgp_evpn_es_copy_end(target, copy);
 		return;
+	case EVPN_IMPORT_MEMBER:
+		/* no copy, see copies_end() */
+		return;
 	}
 }
 
@@ -283,19 +315,28 @@ static void copy_end(const struct evpn_import_have *have)
  * The first n copies end. An end runs a selection, which can reap the copy, and
  * the reap gives back the lock that the copy had on its destination. So each
  * copy and its destination are held from before the first end until its own is
- * over, and one that another end took along is left out.
+ * over, and one that another end took along is left out. What the route says to
+ * a record is no copy, and is found by its place.
  */
-static void copies_end(struct evpn_import_have *have, size_t n)
+static void copies_end(const struct import_pass *pass, size_t n)
 {
+	const struct evpn_import_have *have = pass->have;
 	struct bgp_path_info *copy;
 	struct bgp_dest *dest;
 
 	for (size_t i = 0; i < n; i++) {
+		if (have[i].place.part == EVPN_IMPORT_MEMBER)
+			continue;
 		copy = have[i].copy;
 		bgp_path_info_lock(copy);
 		bgp_dest_lock_node(copy->net);
 	}
 	for (size_t i = 0; i < n; i++) {
+		if (have[i].place.part == EVPN_IMPORT_MEMBER) {
+			bgp_evpn_handover_end((void *)have[i].place.target, pass->route,
+					      &have[i].place.vtep);
+			continue;
+		}
 		copy = have[i].copy;
 		dest = copy->net;
 		if (!CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
@@ -319,6 +360,9 @@ static void place_step(struct import_pass *pass, const struct evpn_import_want *
 		return;
 	case EVPN_IMPORT_SEGMENT:
 		bgp_evpn_es_copy_write(target, &pass->evp, pass->route);
+		return;
+	case EVPN_IMPORT_MEMBER:
+		bgp_evpn_handover_write(target, pass->route, &want->place.vtep);
 		return;
 	}
 }
@@ -369,7 +413,8 @@ void bgp_evpn_import_pass(struct bgp_path_info *route, enum evpn_import_op op,
 		return;
 	}
 	/* the record alone says that there is nothing to do */
-	if (op == EVPN_IMPORT_END && scope.kind != EVPN_IMPORT_ALL && !route->copies)
+	if (op == EVPN_IMPORT_END && scope.kind != EVPN_IMPORT_ALL && !route->copies &&
+	    !bgp_evpn_handover_of_path(route, NULL))
 		return;
 
 	pass_begins();
@@ -385,7 +430,7 @@ void bgp_evpn_import_pass(struct bgp_path_info *route, enum evpn_import_op op,
 		want_collect(&pass);
 	have_collect(&pass);
 	plan = evpn_import_plan(pass.want, pass.n_want, pass.have, pass.n_have);
-	copies_end(pass.have, plan.ends);
+	copies_end(&pass, plan.ends);
 	for (size_t i = 0; i < plan.steps; i++)
 		place_step(&pass, &pass.want[i]);
 	/* the copy of an IP prefix route in the VPN table is no target's */

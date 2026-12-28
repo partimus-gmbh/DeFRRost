@@ -237,21 +237,29 @@ bool ecommunity_add_val_ipv6(struct ecommunity *ecom, struct ecommunity_val_ipv6
 
 /* See enum ecommunity_evpn_once. */
 static const struct {
+	uint8_t type;
 	uint8_t subtype;
 	bool first_only;
 } ecommunity_evpn_once_table[ECOMMUNITY_EVPN_ONCE_MAX] = {
-	[ECOMMUNITY_EVPN_ONCE_ND] = { ECOMMUNITY_EVPN_SUBTYPE_ND, true },
-	[ECOMMUNITY_EVPN_ONCE_ROUTERMAC] = { ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, true },
-	[ECOMMUNITY_EVPN_ONCE_MAC_MOBILITY] = { ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, true },
-	[ECOMMUNITY_EVPN_ONCE_DF_ELECTION] = { ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, false },
+	[ECOMMUNITY_EVPN_ONCE_ND] = { ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ND, true },
+	[ECOMMUNITY_EVPN_ONCE_ROUTERMAC] = { ECOMMUNITY_ENCODE_EVPN,
+					     ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, true },
+	[ECOMMUNITY_EVPN_ONCE_MAC_MOBILITY] = { ECOMMUNITY_ENCODE_EVPN,
+						ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, true },
+	[ECOMMUNITY_EVPN_ONCE_DF_ELECTION] = { ECOMMUNITY_ENCODE_EVPN,
+					       ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, false },
+	[ECOMMUNITY_EVPN_ONCE_LAYER2_ATTR] = { ECOMMUNITY_ENCODE_EVPN,
+					       ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR, false },
+	[ECOMMUNITY_EVPN_ONCE_QUESTION] = { EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_QUESTION,
+					    false },
+	[ECOMMUNITY_EVPN_ONCE_ANSWER] = { EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_ANSWER, false },
 };
 
 enum ecommunity_evpn_once ecommunity_evpn_once(const uint8_t *eval)
 {
-	if (eval[0] != ECOMMUNITY_ENCODE_EVPN)
-		return ECOMMUNITY_EVPN_ONCE_MAX;
 	for (size_t k = 0; k < ECOMMUNITY_EVPN_ONCE_MAX; k++)
-		if (eval[1] == ecommunity_evpn_once_table[k].subtype)
+		if (eval[0] == ecommunity_evpn_once_table[k].type &&
+		    eval[1] == ecommunity_evpn_once_table[k].subtype)
 			return k;
 	return ECOMMUNITY_EVPN_ONCE_MAX;
 }
@@ -265,7 +273,9 @@ bool ecommunity_evpn_once_first_only(enum ecommunity_evpn_once kind)
  * Whether the number of eval's extended community on a route is part of
  * its meaning, so equal values are kept: the DF Election community,
  * several of which read as the default algorithm (RFC 8584 2.2), equal
- * ones too. A route reflector must send them on as they came.
+ * ones too, and what a node of a segment says of an EVI: of two questions
+ * or answers neither counts (lib/evpn_handover.h). A route reflector must
+ * send them on as they came.
  */
 static bool ecommunity_val_counted(const uint8_t *eval, uint8_t eval_unit_size)
 {
@@ -348,9 +358,9 @@ struct ecommunity *ecommunity_uniq_sort(struct ecommunity *ecom)
  * replaced by those of selected, the selected path's attribute, as many as
  * selected has. A receiver reads the first ARP/ND, Router's MAC and MAC
  * Mobility community on the wire, so another path's next to the selected
- * one's would decide by its sort order. The number of DF Election
- * communities is part of their meaning, so neither the merge of equal ones
- * nor a sum across the paths keeps it. Every other community stays the
+ * one's would decide by its sort order. The number of the others is part
+ * of their meaning, so neither the merge of equal ones nor a sum across the
+ * paths keeps it. Every other community stays the
  * union of the paths'. Returns merged, or NULL when no value is left
  * (merged is freed then).
  */
@@ -1832,6 +1842,17 @@ static char *_ecommunity_ecom2str(struct ecommunity *ecom, int format, int filte
 				 ecom->unit_size == IPV6_ECOMMUNITY_SIZE)
 				ipv6_ecommunity_lb_str(encbuf, sizeof(encbuf),
 						       pnt, len);
+			else
+				unk_ecom = true;
+		} else if (type == EVPN_HO_COMMUNITY_TYPE) {
+			sub_type = *pnt++;
+			if (sub_type == EVPN_HO_COMMUNITY_QUESTION ||
+			    sub_type == EVPN_HO_COMMUNITY_ANSWER)
+				snprintfrr(encbuf, sizeof(encbuf),
+					   "handover-%s:%02x%02x.%02x%02x.%02x%02x",
+					   sub_type == EVPN_HO_COMMUNITY_QUESTION ? "question"
+										  : "answer",
+					   pnt[0], pnt[1], pnt[2], pnt[3], pnt[4], pnt[5]);
 			else
 				unk_ecom = true;
 		} else {

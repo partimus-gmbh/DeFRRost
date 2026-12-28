@@ -14,6 +14,8 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
 
+#include "lib/evpn_handover.h"
+
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master = NULL;
@@ -640,6 +642,103 @@ static void multipath_df_election_test(void)
 }
 
 /*
+ * A received attribute keeps two of these also when they are equal: a route with two says
+ * something else than one with one. Any other community is there once.
+ */
+#define QUESTION EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_QUESTION, 0, 0, 10, 0, 0, 7
+#define ANSWER	 EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_ANSWER, 0, 0, 10, 0, 0, 8
+#define L2_NONE	 ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR, 0, 0, 0, 0, 0, 0
+#define L2_P	 ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR, 0, 2, 0, 0, 0, 0
+
+static bool is_counted(uint8_t type, uint8_t sub_type)
+{
+	return (type == ECOMMUNITY_ENCODE_EVPN &&
+		(sub_type == ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION ||
+		 sub_type == ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR)) ||
+	       (type == EVPN_HO_COMMUNITY_TYPE &&
+		(sub_type == EVPN_HO_COMMUNITY_QUESTION || sub_type == EVPN_HO_COMMUNITY_ANSWER));
+}
+
+static void counted_result(const char *name, bool ok)
+{
+	printf("%s ... %s\n", name, ok ? "OK" : "failed");
+	failed += !ok;
+}
+
+/* What a show of the route names them. */
+static void handover_str_test(void)
+{
+	uint8_t data[] = { QUESTION, ANSWER, EVPN_HO_COMMUNITY_TYPE, 9, 0, 0, 0, 0, 0, 0 };
+	struct ecommunity *ecom = ecommunity_parse(data, sizeof(data), false);
+	char *str = ecommunity_ecom2str(ecom, ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+
+	printf("handover: %s\n", str);
+	counted_result("handover question and answer as text",
+		       !strcmp(str,
+			       "handover-question:0000.0a00.0007 handover-answer:0000.0a00.0008 UNK:141, 9"));
+	XFREE(MTYPE_ECOMMUNITY_STR, str);
+	ecommunity_unintern(&ecom);
+}
+
+static void counted_test(void)
+{
+	bool two = true, one = true;
+
+	for (unsigned int kind = 0; kind <= UINT16_MAX; kind++) {
+		uint8_t data[2 * ECOMMUNITY_SIZE] = { kind >> 8, kind & 0xff, 0, 0, 10, 0, 0, 7 };
+		struct ecommunity *ecom;
+
+		memcpy(data + ECOMMUNITY_SIZE, data, ECOMMUNITY_SIZE);
+		ecom = ecommunity_parse(data, sizeof(data), false);
+		if (is_counted(kind >> 8, kind & 0xff))
+			two &= ecom && ecom->size == 2;
+		else
+			one &= ecom && ecom->size == 1;
+		ecommunity_unintern(&ecom);
+	}
+	counted_result("two equal ones of what is counted stay two", two);
+	counted_result("two equal ones of any other type and sub-type are one", one);
+}
+
+/* The words of the selected path stay together, whatever the other path says. */
+static void multipath_handover_test(void)
+{
+	uint8_t asks[] = { RT_65000_100, L2_NONE, QUESTION };
+	uint8_t twice[] = { RT_65000_100, L2_NONE, QUESTION, QUESTION, ANSWER, ANSWER };
+	uint8_t open[] = { RT_65000_100, L2_P };
+	uint8_t none[] = { RT_65000_100 };
+	const struct {
+		const char *name;
+		uint8_t *selected, *other;
+		size_t selected_len, other_len;
+	} cases[] = {
+		{ "multipath handover asks beside open", asks, open, sizeof(asks), sizeof(open) },
+		{ "multipath handover open beside asks", open, asks, sizeof(open), sizeof(asks) },
+		{ "multipath handover pairs beside one", twice, asks, sizeof(twice), sizeof(asks) },
+		{ "multipath handover one beside pairs", asks, twice, sizeof(asks), sizeof(twice) },
+		{ "multipath handover nothing beside pairs", none, twice, sizeof(none),
+		  sizeof(twice) },
+	};
+
+	for (size_t c = 0; c < array_size(cases); c++) {
+		struct ecommunity *selected = ecommunity_parse(cases[c].selected,
+							       cases[c].selected_len, false);
+		struct ecommunity *other = ecommunity_parse(cases[c].other, cases[c].other_len,
+							    false);
+		struct ecommunity *merged, *mp;
+
+		merged = ecommunity_merge(ecommunity_dup(selected), other);
+		mp = ecommunity_uniq_sort(merged);
+		ecommunity_free(&merged);
+		mp = ecommunity_once_from_selected(mp, selected);
+		counted_result(cases[c].name, mp && ecommunity_cmp(mp, selected));
+		ecommunity_free(&mp);
+		ecommunity_unintern(&selected);
+		ecommunity_unintern(&other);
+	}
+}
+
+/*
  * The same for the communities a receiver reads the first of: the
  * multipath route's attribute has the selected path's ARP/ND, Router's MAC
  * and MAC Mobility community alone, whichever way the two paths' sort, and
@@ -926,6 +1025,9 @@ int main(void)
 	repeated_df_election_test();
 	multipath_df_election_test();
 	multipath_first_only_test();
+	counted_test();
+	multipath_handover_test();
+	handover_str_test();
 	for (size_t c = 0; c < array_size(merge_cases); c++)
 		merge_test(&merge_cases[c]);
 	merge_ipv6_test();

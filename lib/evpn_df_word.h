@@ -77,16 +77,21 @@ struct evpn_df_said {
 	enum evpn_df_word word;
 	/* the session that said it, 0: no word */
 	uint32_t session;
+	/* bgpd's count of its words for the EVI, 0: it does not count */
+	uint32_t count;
 	/* that session is over and was not kept, and the word was EVPN_DF_WORD_ALONE */
 	bool kept;
 };
 
-/* Whether there is another word than before, for all three. */
+/*
+ * Whether there is another word than before, for all three. One with another count is another
+ * one, and one of another session: a new bgpd counts anew, and waits for a report of its own.
+ */
 extern bool evpn_df_forget(struct evpn_df_said *said);
 /* of_segment: the number of the segment. number and word are the message's. */
 /* over: that session has ended, and what it said is read behind its end. */
 extern bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
-			 enum evpn_df_word word, uint32_t session, bool over);
+			 enum evpn_df_word word, uint32_t count, uint32_t session, bool over);
 /*
  * stale: the session of the word was replaced, and said what it had to say again. A
  * kept word is not taken here, it has an end of its own.
@@ -288,8 +293,7 @@ struct evpn_df_received {
 
 /*
  * One look at the wait of an EVI, behind the one at its segment. stands: this node
- * stands for the EVI, by its own routes. One that does no more has no wait. left: the
- * node that forwarded, another one, stands for it no more since the last look.
+ * stands for the EVI, by its own routes. One that does no more has no wait.
  *
  * The end of a time and an End-of-RIB say that a route was received, and not that the
  * election knows it. So behind its 3 s an EVI waits until what was read by then is parsed,
@@ -300,7 +304,7 @@ struct evpn_df_received {
  * is no reason to wait.
  */
 extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool single_active, bool stands, bool left,
+			      bool single_active, bool stands,
 			      const struct evpn_df_received *received, uint64_t now);
 /* The ms until the next look at a wait that is not over, else 0. */
 extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);

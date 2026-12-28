@@ -484,10 +484,51 @@ static void test_es_evi(void)
 	result("EVI of a segment: no number, no such VLAN, no such word before it", refused);
 }
 
+/* zebra saw an EVI of a segment closed. longest: a name with the most octets */
+static void test_es_closed(const struct zapi_evpn_name *longest)
+{
+	struct zapi_evpn_es_closed closed = { .number = 0x0102030405060708, .count = 0x090a0b0c };
+	const struct zapi_evpn_es_closed good = closed;
+	struct zapi_evpn_es_closed back;
+	bool whole, refused = true;
+	struct stream *s;
+	size_t end;
+
+	closed.name = *longest;
+	s = stream_new(ZAPI_EVPN_ES_CLOSED_MAX);
+	zapi_evpn_es_closed_encode(s, &closed);
+	end = stream_get_endp(s);
+	whole = zapi_evpn_es_closed_decode(s, &back) && !STREAM_READABLE(s) &&
+		back.number == good.number && back.count == good.count &&
+		zapi_evpn_name_same(&back.name, longest);
+	for (size_t cut = 0; cut < end; cut++) {
+		stream_set_getp(s, 0);
+		stream_set_endp(s, cut);
+		whole &= !zapi_evpn_es_closed_decode(s, &back);
+	}
+	/* no life, no word, no L2VNI */
+	for (unsigned int k = 0; k < 3; k++) {
+		closed = good;
+		closed.name = *longest;
+		if (k == 0)
+			closed.number = 0;
+		else if (k == 1)
+			closed.count = 0;
+		else
+			zapi_evpn_name_l3(&closed.name, "evpn1", "RED", 100);
+		stream_reset(s);
+		zapi_evpn_es_closed_encode(s, &closed);
+		refused &= !zapi_evpn_es_closed_decode(s, &back);
+	}
+	stream_free(s);
+	result("an EVI that is closed: it is whole or none, and fits", whole);
+	result("an EVI that is closed: no number, no word, the name of an L3VNI", refused);
+}
+
 /* bgpd's word for an EVI of a segment */
 static void test_es_role(void)
 {
-	struct zapi_evpn_es_role role = { .number = 0x0102030405060708 }, back;
+	struct zapi_evpn_es_role role = { .number = 0x0102030405060708, .count = 0x090a0b0c }, back;
 	bool whole = true, refused = true, room;
 	struct stream *s;
 	size_t end;
@@ -505,7 +546,7 @@ static void test_es_role(void)
 		end = stream_get_endp(s);
 		whole &= zapi_evpn_es_role_decode(s, &back) && !STREAM_READABLE(s) &&
 			 back.number == role.number && back.word == role.word &&
-			 zapi_evpn_name_same(&back.name, &role.name);
+			 back.count == role.count && zapi_evpn_name_same(&back.name, &role.name);
 		for (size_t cut = 0; cut < end; cut++) {
 			stream_set_getp(s, 0);
 			stream_set_endp(s, cut);
@@ -538,6 +579,7 @@ static void test_es_role(void)
 	result("word for an EVI: it is whole or none", whole);
 	result("word for an EVI: no number, no such word, the name of an L3VNI", refused);
 	result("word for an EVI: ZAPI_EVPN_ES_ROLE_MAX octets are enough", room);
+	test_es_closed(&role.name);
 }
 
 /* Where an address is that zebra answers about */

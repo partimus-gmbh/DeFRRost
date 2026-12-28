@@ -207,13 +207,31 @@ struct zapi_evpn_es_role {
 	/* evpn_df_life() of the two numbers that the word was made with */
 	uint64_t number;
 	enum evpn_df_word word;
+	/*
+	 * Of a single-active segment: bgpd counts its words for the EVI (struct evpn_ho_state),
+	 * and is told by it for which one the EVI was seen closed. 0: it does not count
+	 */
+	uint32_t count;
 };
 
 /* The most octets a record has. */
-#define ZAPI_EVPN_ES_ROLE_MAX (ZAPI_EVPN_NAME_MAX + 8 + 1)
+#define ZAPI_EVPN_ES_ROLE_MAX (ZAPI_EVPN_NAME_MAX + 8 + 1 + 4)
 
 extern void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *role);
 extern bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role);
+
+/* A record of ZEBRA_EVPN_ES_CLOSED: number and count of the word that the EVI was closed by. */
+struct zapi_evpn_es_closed {
+	struct zapi_evpn_name name;
+	uint64_t number;
+	uint32_t count;
+};
+
+/* The most octets a record has. */
+#define ZAPI_EVPN_ES_CLOSED_MAX (ZAPI_EVPN_NAME_MAX + 8 + 4)
+
+extern void zapi_evpn_es_closed_encode(struct stream *s, const struct zapi_evpn_es_closed *closed);
+extern bool zapi_evpn_es_closed_decode(struct stream *s, struct zapi_evpn_es_closed *closed);
 
 /*
  * Where an address is that zebra answers about: the bridge domain whose SVI its

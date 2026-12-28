@@ -80,6 +80,8 @@ bgpd/bgp_evpn_gateway_judge.c
 bgpd/bgp_evpn_gateway_judge.h
 bgpd/bgp_evpn_gateway_owner.c
 bgpd/bgp_evpn_gateway_owner.h
+bgpd/bgp_evpn_handover.c
+bgpd/bgp_evpn_handover.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_immutable.c
@@ -371,6 +373,8 @@ tests/bgpd/test_bgp_evpn_es_want.c
 tests/bgpd/test_bgp_evpn_es_word.c
 tests/bgpd/test_bgp_evpn_first_routes.c
 tests/bgpd/test_bgp_evpn_gateway_judge.c
+tests/bgpd/test_bgp_evpn_handover_records.c
+tests/bgpd/test_bgp_evpn_handover_records.h
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_immutable.c
 tests/bgpd/test_bgp_evpn_immutable.h
@@ -613,6 +617,8 @@ tests/lib/test_evpn_port_step.c
 tests/lib/test_evpn_es_forward.c
 tests/lib/test_evpn_es_word.c
 tests/lib/test_evpn_handover.c
+tests/lib/test_evpn_handover_step.c
+tests/lib/test_evpn_handover_walk.c
 tests/lib/test_evpn_lease.c
 tests/lib/test_evpn_lease_file.c
 tests/lib/test_filter_rules.c

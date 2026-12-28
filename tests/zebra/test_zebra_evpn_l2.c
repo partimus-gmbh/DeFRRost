@@ -2095,7 +2095,7 @@ static void segment_word(const struct zebra_evpn_es *es, vni_t vni)
 		if (es_evi->zevpn->vni == vni)
 			zebra_evpn_es_role_said(vni, &es->esi,
 						evpn_df_life(es->df_number, es_evi->df_said.number),
-						EVPN_DF_WORD_FORWARDER, client->generation);
+						EVPN_DF_WORD_FORWARDER, 0, client->generation);
 	zebra_settle();
 }
 

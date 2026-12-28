@@ -400,6 +400,13 @@ typedef enum {
 	 * for the EVIs.
 	 */
 	ZEBRA_EVPN_ES_PORT,
+	/*
+	 * zebra to bgpd: EVIs of a local Ethernet segment that are closed at its port, as a
+	 * look at the kernel's filters showed, and whose hosts are withdrawn, each for one
+	 * word of ZEBRA_EVPN_ES_ROLE (body: the ESI, a count of 16 bits and as many of
+	 * zapi_evpn_es_closed_encode() in lib/zapi_evpn.h, header VRF: the EVPN underlay's).
+	 */
+	ZEBRA_EVPN_ES_CLOSED,
 } zebra_message_types_t;
 
 /*

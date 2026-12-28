@@ -35,6 +35,7 @@
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
 #include "bgpd/bgp_evpn_es_want.h"
+#include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_nhg_member.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -947,6 +948,9 @@ static void bgp_evpn_type1_evi_route_extcomm_build(struct bgp_evpn_es *es, struc
 	bgp_encap_types tnl_type;
 	struct ecommunity *ecom;
 	struct bgp_evpn_effective_fq_rt *fq_rt;
+	const struct bgp_evpn_es_evi *es_evi = bgp_evpn_es_evi_find(es, vpn);
+	uint8_t said[EVPN_HO_WIRE_OCTETS];
+	size_t octets;
 
 	ecom = ecommunity_new();
 
@@ -958,6 +962,13 @@ static void bgp_evpn_type1_evi_route_extcomm_build(struct bgp_evpn_es *es, struc
 	/* Add export RTs for the L2-VNI. */
 	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->evi->effective_fq_export_rts, fq_rt)
 		ecommunity_append_val_unchecked(ecom, &fq_rt->ecom_val);
+
+	/* What this node says of the EVI, on a single-active segment alone. */
+	octets = es_evi ? bgp_evpn_handover_said(es_evi, said) : 0;
+	for (size_t i = 0; i < octets; i += ECOMMUNITY_SIZE) {
+		memcpy(eval_tmp.val, said + i, ECOMMUNITY_SIZE);
+		ecommunity_append_val_unchecked(ecom, &eval_tmp);
+	}
 
 	/* Attach the extended community last: bgp_attr_set_ecommunity()
 	 * derives the EXT_COMMUNITIES attribute flag from the community size,
@@ -1115,6 +1126,8 @@ static enum bgp_evpn_es_act bgp_evpn_es_route_act(struct bgp *bgp, struct bgp_ta
 static void bgp_evpn_es_member_set(struct bgp *bgp, struct bgp_evpn_es *es, bool member)
 {
 	const bool moved = member != es->member;
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
 	bool other_mode;
 
 	es->member = member;
@@ -1123,6 +1136,10 @@ static void bgp_evpn_es_member_set(struct bgp *bgp, struct bgp_evpn_es *es, bool
 	/* bridge domains and tenants are there with the EVPN role alone */
 	if (!bgp_get_evpn() || bm->terminating)
 		return;
+	/* what the A-D per EVI routes say goes with the mode of this node's own entry */
+	if (bgp_evpn_handover_mode_moved(es))
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+			bgp_evpn_es_evi_say(es_evi);
 	if (other_mode)
 		bgp_evpn_es_mode_tell(bgp, es);
 	if (moved)
@@ -1184,15 +1201,27 @@ static void bgp_evpn_es_evi_settle(struct bgp_evpn_es_evi *es_evi, bool stays)
 	};
 	enum bgp_evpn_es_act act;
 	struct prefix_evpn p;
+	bool there;
 
 	stays = stays && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
+	/* in front of the route, which has what the record says */
+	bgp_evpn_handover_settle(es_evi, stays);
 	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
+	/* one that is out goes on, a new one waits for what this node can say of itself */
+	there = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn), false) ==
+		BGP_EVPN_ES_ACT_WITHDRAW;
 	act = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn),
-				    bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn)));
+				    bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn)) &&
+					    (there || !bgp_evpn_handover_first_waits(es_evi)));
 	if (act == BGP_EVPN_ES_ACT_ORIGINATE)
 		bgp_evpn_type1_route_update(bgp, es, vpn, NULL, &p);
 	else if (act == BGP_EVPN_ES_ACT_WITHDRAW)
 		bgp_evpn_mh_route_delete(bgp, es, vpn, NULL, &p);
+}
+
+void bgp_evpn_es_evi_say(struct bgp_evpn_es_evi *es_evi)
+{
+	bgp_evpn_es_evi_settle(es_evi, true);
 }
 
 /*
@@ -2611,6 +2640,7 @@ static void bgp_evpn_local_es_address_set(struct bgp_evpn_es *es,
 			   &es->originator_ip, originator_ip);
 	bgp_evpn_es_settle_to(es, &bgp_evpn_es_want_nothing);
 	es->originator_ip = *originator_ip;
+	bgp_evpn_handover_address_changed(es);
 }
 
 static void bgp_evpn_local_es_do_del(struct bgp *bgp, struct bgp_evpn_es *es)
@@ -3035,6 +3065,7 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 		if (conf)
 			json_object_int_add(json, "localEsDfPreference", conf->pref);
 		bgp_evpn_df_es_json(es, json);
+		bgp_evpn_handover_es_show(vty, es, json);
 		if (listcount(es->es_vtep_list)) {
 			json_vteps = json_object_new_array();
 			for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node,
@@ -3077,6 +3108,7 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 		vty_out(vty, " RD: %s\n", rd);
 		vty_out(vty, " Originator-IP: %pIA\n", &es->originator_ip);
 		bgp_evpn_df_es_show(vty, es);
+		bgp_evpn_handover_es_show(vty, es, NULL);
 		if (CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS))
 			vty_out(vty, " LACP bypass: on\n");
 		vty_out(vty, " Redundancy mode of the peers: %s%s\n",
@@ -4717,6 +4749,7 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 	bgp_evpn_es_frag_evi_del(es_evi);
 	bgp_evpn_es_vrf_deref(es_evi);
 	bgp_evpn_es_word_evi_ends(es_evi);
+	bgp_evpn_handover_evi_ends(es_evi);
 	bgp_evpn_df_evi_free(es_evi);
 
 	/* remove from the ES's VNI list */
@@ -4878,8 +4911,25 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 		return -1;
 	}
 
+	/* its hosts ended in front of this at a closed port, those of an older zebra too */
+	if (bgp_evpn_df_entry(esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE)
+		bgp_evpn_es_hosts_gone(bgp, vpn, esi);
 	bgp_evpn_local_es_evi_do_del(es_evi);
 	return 0;
+}
+
+void bgp_evpn_local_es_evi_closed(struct bgp *bgp, const esi_t *esi,
+				  const struct zapi_evpn_es_closed *closed)
+{
+	struct evpn_bd *vpn = evpn_bd_lookup(bgp, closed->name.wire.vni);
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	struct bgp_evpn_es_evi *es_evi = es && vpn ? bgp_evpn_es_evi_find(es, vpn) : NULL;
+
+	if (!es_evi || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+		return;
+	/* the answer to another node comes in a later pass: it takes hosts as its own from then on */
+	if (bgp_evpn_df_evi_closed(es_evi, closed->number, closed->count))
+		bgp_evpn_es_hosts_gone(bgp, vpn, esi);
 }
 
 /*

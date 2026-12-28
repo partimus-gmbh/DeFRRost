@@ -254,6 +254,7 @@ void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *
 	zapi_evpn_name_encode(s, &role->name);
 	stream_putq(s, role->number);
 	stream_putc(s, role->word);
+	stream_putl(s, role->count);
 }
 
 bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role)
@@ -262,12 +263,28 @@ bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role)
 
 	memset(role, 0, sizeof(*role));
 	if (!zapi_evpn_name_decode(s, &role->name) || role->name.kind != ZAPI_EVPN_L2 ||
-	    !stream_getq2(s, &role->number) || !stream_getc2(s, &word))
+	    !stream_getq2(s, &role->number) || !stream_getc2(s, &word) ||
+	    !stream_getl2(s, &role->count))
 		return false;
 	if (!role->number || word > EVPN_DF_WORD_OPEN)
 		return false;
 	role->word = word;
 	return true;
+}
+
+void zapi_evpn_es_closed_encode(struct stream *s, const struct zapi_evpn_es_closed *closed)
+{
+	zapi_evpn_name_encode(s, &closed->name);
+	stream_putq(s, closed->number);
+	stream_putl(s, closed->count);
+}
+
+bool zapi_evpn_es_closed_decode(struct stream *s, struct zapi_evpn_es_closed *closed)
+{
+	memset(closed, 0, sizeof(*closed));
+	return zapi_evpn_name_decode(s, &closed->name) && closed->name.kind == ZAPI_EVPN_L2 &&
+	       stream_getq2(s, &closed->number) && stream_getl2(s, &closed->count) &&
+	       closed->number && closed->count;
 }
 
 bool zapi_nht_place_same(const struct zapi_nht_place *a, const struct zapi_nht_place *b)
