@@ -37,6 +37,7 @@ from wan_default_common import (
     case_default_route,
     case_handover,
     case_outage,
+    case_prefix_routes_stay,
     case_restart,
     default_hops,
     firewall_host,
@@ -99,6 +100,10 @@ def test_default_route(pair):
 
 def test_handover(pair, record_property):
     case_handover(pair, record_property, 1)
+
+
+def test_handover_keeps_the_prefix_routes(pair):
+    case_prefix_routes_stay(pair)
 
 
 def test_firewall_dies(pair, record_property):

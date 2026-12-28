@@ -158,6 +158,20 @@ CHECKS += [
     for mode in MODES
 ]
 CHECKS += [
+    "%s: %s of a source is not told" % (mode, what)
+    for mode in MODES
+    for what in (
+        "the link of the next hop",
+        "the link-local next hop",
+        "which of its two next hops is used",
+        "the next hop",
+        "the kind of next hop",
+        "the distance",
+        "the table of zebra",
+        "the label index",
+    )
+]
+CHECKS += [
     "%s: %s" % (mode, what)
     for mode in MODES
     for what in (
