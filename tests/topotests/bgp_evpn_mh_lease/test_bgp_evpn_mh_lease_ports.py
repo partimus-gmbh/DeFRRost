@@ -290,10 +290,11 @@ def test_zebra_cannot_close(tgen, driver):
     within(30, one_forwarder(tgen), "one forwards")
 
 
-@pytest.mark.parametrize("how", ["killed", "stands"])
+@pytest.mark.parametrize("how", ["killed", "stands", "renamed"])
 def test_script_closes(tgen, driver, how):
     """zebra is killed, or stands, and watchfrr has all daemons started anew. The
-    script closes the port by what zebra left, before leaf2 may take over."""
+    script closes the port by what zebra left, before leaf2 may take over, also a
+    port that somebody has renamed in between."""
     cases.start(tgen, driver, "single-active")
     leaf1 = tgen.gears["leaf1"]
     # an operator's own filter is no concern of the script
@@ -305,8 +306,12 @@ def test_script_closes(tgen, driver, how):
     leaf1.vtysh_cmd("write memory")
     with Ruler(tgen, VLANS) as ruler:
         ruler.passes("h3 hears h1", frames=100)
-        send(leaf1, "zebra", signal.SIGKILL if how == "killed" else signal.SIGSTOP)
+        send(leaf1, "zebra", signal.SIGSTOP if how == "stands" else signal.SIGKILL)
+        if how == "renamed":
+            run(leaf1, "ip link set dev %s name uplink" % ES_PORT)
         said = script(leaf1, "all_stop --reallyall")
+        if how == "renamed":
+            run(leaf1, "ip link set dev uplink name %s" % ES_PORT)
         assert "they are closed now" in said, said
         assert shut_in_kernel(leaf1) is None, rows(leaf1)
         assert (40, "all") in rows(leaf1)["ingress"], rows(leaf1)

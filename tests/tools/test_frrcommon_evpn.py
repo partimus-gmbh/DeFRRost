@@ -21,6 +21,7 @@ SCRIPT = os.path.join(HERE, "..", "..", "tools", "frrcommon.sh.in")
 
 # the file of zebra, for one port
 CLOSING = """# zebra: closes the ports of single-active Ethernet segments
+# process %d %d
 # port bond1
 qdisc add dev bond1 clsact
 filter replace dev bond1 ingress chain 0 protocol 802.1Q pref 18 handle 0x60030001 flower action drop
@@ -77,6 +78,9 @@ class Daemon:
         tool.write_text("#!/bin/bash\ncd %s\n%s" % (self.path, text))
         tool.chmod(0o755)
 
+    def rename_link(self, name, to):
+        (self.path / "net" / name).rename(self.path / "net" / to)
+
     def put_link(self, name, ifindex, members=()):
         link = self.path / "net" / name
         link.mkdir(parents=True)
@@ -89,7 +93,8 @@ class Daemon:
     def put_tc(self, *batches):
         """
         What each batch leaves in the kernel at the ingress and at the egress of the port, the
-        last one again and again. Of a batch it writes down the call, and whether zebra was gone.
+        last one again and again. Of a batch it writes down the call, what it was given, and
+        whether zebra was gone.
         """
         for hook in ("ingress", "egress"):
             self.kernel_has(hook, OPEN)
@@ -101,7 +106,8 @@ class Daemon:
             "tc",
             'if [ "$1 $2 $3" = "filter show dev" ]; then cat "rows.$5"; exit; fi\n'
             'kill -0 "$(cat started)" 2> /dev/null && echo alive >> tc.log\n'
-            'echo "$@" >> tc.log\n'
+            'echo "$1 $2" >> tc.log\n'
+            'cat -- "$3" > batch\n'
             "n=$(cat batches 2> /dev/null || echo 0)\n"
             "cp rows.$n.ingress rows.ingress\n"
             "cp rows.$n.egress rows.egress\n"
@@ -144,8 +150,15 @@ class Daemon:
         self.process.kill()
         self.process.wait()
 
-    def port_open(self):
-        (self.path / "evpn-closed.tc").write_text(CLOSING)
+    def began(self):
+        "When the process began, as the kernel counts it"
+        with open("/proc/%d/stat" % self.process.pid) as stat:
+            return int(stat.read().rpartition(")")[2].split()[19])
+
+    def port_open(self, began=None):
+        "The file of a zebra with the number of the process, that began then."
+        began = self.began() if began is None else began
+        (self.path / "evpn-closed.tc").write_text(CLOSING % (self.process.pid, began))
 
     def stop(self, *args):
         "The exit code of the script, what it said, and how long it took."
@@ -168,6 +181,11 @@ class Daemon:
     def tc_calls(self):
         return self.calls("tc")
 
+    def tc_ports(self):
+        "The devices that the last batch has commands for"
+        batch = (self.path / "batch").read_text().splitlines()
+        return {line.split()[3] for line in batch if not line.startswith("#")}
+
     def lives(self):
         return self.process.poll() is None
 
@@ -181,8 +199,18 @@ def daemon(tmp_path):
 
 
 def closed_once(daemon):
-    calls = ["-force -batch %s/evpn-closed.tc" % daemon.path]
-    return daemon.tc_calls() == calls and (daemon.path / "evpn-closed.tc").exists()
+    return (
+        daemon.tc_calls() == ["-force -batch"]
+        and daemon.tc_ports() == {"bond1"}
+        and (daemon.path / "evpn-closed.tc").exists()
+    )
+
+
+def closed_once_beside(daemon):
+    "The same, and a process with the number that zebra had lives."
+    return daemon.tc_calls() == ["alive", "-force -batch"] and daemon.tc_ports() == {
+        "bond1"
+    }
 
 
 def test_zebra_closes_its_ports(daemon):
@@ -267,7 +295,7 @@ def test_a_core_is_collected(daemon, dumps):
     daemon.start("zebra", "trap 'sleep 4; touch core; exit 0' ABRT")
     daemon.port_open()
     code, said, seconds = daemon.stop("zebra")
-    batch = "-force -batch %s/evpn-closed.tc" % daemon.path
+    batch = "-force -batch"
     assert (daemon.path / "core").exists() == dumps
     assert daemon.tc_calls() == (["alive", batch] if dumps else [batch])
     assert ("killing it" in said) != dumps
@@ -344,22 +372,109 @@ def test_a_port_that_stays_open_is_told(daemon, how):
     assert code == 3
 
 
-def test_the_stop_of_all_fails_with_an_open_port(daemon):
-    daemon.put_tc((OPEN, OPEN))
-    daemon.put_ip(works=False)
-    dead_with_an_open_port(daemon)
+@pytest.mark.parametrize("closes", [True, False], ids=["closed", "open"])
+@pytest.mark.parametrize("told", ["$?", "${still_running:-0}"], ids=["status", "word"])
+def test_the_stop_of_all_fails_with_an_open_port(daemon, closes, told):
+    "And only then: the status of the function and the word of it say the same."
+    if closes:
+        daemon.start("zebra", CLOSES)
+        daemon.port_open()
+    else:
+        daemon.put_tc((OPEN, OPEN))
+        daemon.put_ip(works=False)
+        dead_with_an_open_port(daemon)
     done = subprocess.run(
-        [
-            "bash",
-            "-c",
-            ". ./frrcommon.sh; all_stop --reallyall; exit ${still_running:-0}",
-        ],
+        ["bash", "-c", ". ./frrcommon.sh; all_stop --reallyall; exit %s" % told],
         cwd=daemon.path,
         env={"PATH": os.environ["PATH"], "FRR_NO_ROOT": "yes"},
         timeout=60,
         check=False,
     )
-    assert done.returncode == 1
+    assert done.returncode == (0 if closes else 1)
+
+
+def test_a_port_with_another_name(daemon):
+    "Somebody has given the port another name behind the end of zebra. It is the same one."
+    dead_with_an_open_port(daemon)
+    daemon.rename_link("bond1", "uplink")
+    _, said, _ = daemon.stop("zebra")
+    assert daemon.tc_calls() == ["-force -batch"]
+    assert daemon.tc_ports() == {"uplink"}
+    assert daemon.calls("ip") == []
+    assert "they are closed now" in said
+
+
+def test_a_port_with_another_name_stays_open(daemon):
+    daemon.put_tc((OPEN, OPEN))
+    dead_with_an_open_port(daemon)
+    daemon.rename_link("bond1", "uplink")
+    _, said, _ = daemon.stop("zebra")
+    assert "they are closed now" not in said
+    assert daemon.calls("ip") == [
+        "link property add dev uplink altname frr-held-7",
+        "link set dev uplink down",
+    ]
+
+
+def test_the_name_of_a_port_is_that_of_another_device(daemon):
+    "Nothing is done to a device that zebra has not opened."
+    dead_with_an_open_port(daemon)
+    daemon.rename_link("bond1", "uplink")
+    daemon.put_link("bond1", 9)
+    daemon.stop("zebra")
+    assert daemon.tc_ports() == {"uplink"}
+
+
+def test_a_port_is_gone_and_another_device_has_its_name(daemon):
+    daemon.put_tc((OPEN, OPEN))
+    dead_with_an_open_port(daemon)
+    shutil.rmtree(daemon.path / "net" / "bond1")
+    daemon.put_link("bond1", 9)
+    daemon.stop("zebra")
+    assert daemon.tc_ports() == set()
+    assert daemon.calls("ip") == []
+
+
+@pytest.mark.parametrize("how", [(), ("--quiet",), ("--reallyall",)])
+def test_another_process_has_the_number_of_a_dead_zebra(daemon, how):
+    "It gets no signal, and the ports close at once."
+    daemon.start("zebra", "trap 'touch signalled' INT")
+    daemon.port_open(began=daemon.began() - 1)
+    code, said, seconds = daemon.stop("zebra", *how)
+    assert daemon.lives()
+    assert not (daemon.path / "signalled").exists()
+    assert daemon.tc_ports() == {"bond1"}
+    assert ("is another process" in said) == (how != ("--quiet",))
+    assert code == 1
+    assert seconds < 2
+
+
+def test_the_next_zebra_has_the_number_of_the_one_before(daemon):
+    "It has not written its own file yet. In a container the numbers are the same each time."
+    daemon.start("zebra", CLOSES)
+    daemon.port_open(began=daemon.began() - 1)
+    os.utime(daemon.path / "evpn-closed.tc", (1, 1))
+    code, _, _ = daemon.stop("zebra")
+    assert not daemon.lives()
+    assert daemon.tc_calls() == []
+    assert code == 0
+
+
+def test_another_process_gets_the_number_while_the_script_waits(daemon):
+    "It is not killed, and nobody waits for its end."
+    common = daemon.path / "frrcommon.sh"
+    common.write_text(
+        common.read_text().replace("/proc/$1/stat", "%s/stat" % daemon.path)
+    )
+    (daemon.path / "stat").write_text("1 (a) b) S%s 41 0\n" % (" 0" * 18))
+    daemon.start("zebra", "trap 'echo \"1 (a) b) S%s 42 0\" > stat' INT" % (" 0" * 18))
+    daemon.port_open(began=41)
+    code, said, seconds = daemon.stop("zebra")
+    assert daemon.lives()
+    assert "killing" not in said
+    assert closed_once_beside(daemon)
+    assert code == 0
+    assert seconds < 2
 
 
 def test_a_port_that_is_gone(daemon):
