@@ -1999,6 +1999,7 @@ void bgp_evpn_df_bd_mark(struct evpn_bd *vpn)
 
 void bgp_evpn_df_table_look(bool waits)
 {
+	bgp_evpn_first_routes_table_look(waits);
 	if (waits || !df_table_awaited)
 		return;
 	df_table_awaited = false;

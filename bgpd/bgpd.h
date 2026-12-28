@@ -1252,6 +1252,8 @@ struct bgp {
 
 	/* Process Queue for handling routes */
 	struct work_queue *process_queue;
+	/* the word on the first EVPN routes goes behind what the queue has */
+	bool evpn_word_waits;
 
 #ifdef DEV_BUILD
 	/* Plugged by bgp_meta_queue_plug(), independent of update-delay */

@@ -4559,6 +4559,8 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT && !bgp_master.bgp_evpn) {
 		bgp_lock(bgp);
 		bm->bgp_evpn = bgp;
+		/* who counts the neighbors of EVPN looks once the instance is whole */
+		bgp_evpn_df_neighbors_ask();
 	}
 
 	bgp_lock(bgp);
