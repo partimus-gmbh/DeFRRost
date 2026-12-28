@@ -358,6 +358,9 @@ tests/bgpd/test_bgp_damp_end.c
 tests/bgpd/test_bgp_dial_both_ends.c
 tests/bgpd/test_bgp_eor_refresh.c
 tests/bgpd/test_bgp_eor_refresh.h
+tests/bgpd/test_bgp_evpn_attach_model.c
+tests/bgpd/test_bgp_evpn_attach_model.h
+tests/bgpd/test_bgp_evpn_attach_segment_model.c
 tests/bgpd/test_bgp_evpn_base_fate.c
 tests/bgpd/test_bgp_evpn_bd_bind.c
 tests/bgpd/test_bgp_evpn_bd_import.c

@@ -2640,6 +2640,32 @@ tests_bgpd_test_bgp_evpn_base_fate_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_base_fate_SOURCES = tests/bgpd/test_bgp_evpn_base_fate.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_base_fate.py
 
+# which instance a domain is attached to, in every state of a small world
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_attach_model
+endif
+tests_bgpd_test_bgp_evpn_attach_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_attach_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_attach_model_LDADD = $(ALL_TESTS_LDADD)
+tests_bgpd_test_bgp_evpn_attach_model_SOURCES = \
+	tests/bgpd/test_bgp_evpn_attach_model.c \
+	tests/bgpd/test_bgp_evpn_attach_model.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_attach_model.py
+
+# the segments and the paths of a host on one, while a domain comes and goes
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_attach_segment_model
+endif
+tests_bgpd_test_bgp_evpn_attach_segment_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_attach_segment_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_attach_segment_model_LDADD = $(ALL_TESTS_LDADD)
+tests_bgpd_test_bgp_evpn_attach_segment_model_SOURCES = \
+	tests/bgpd/test_bgp_evpn_attach_segment_model.c \
+	tests/bgpd/test_bgp_evpn_attach_model.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_attach_segment_model.py
+
 # the binding of a bridge domain to zebra, every state against every input
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_bd_bind
