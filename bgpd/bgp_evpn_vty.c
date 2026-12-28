@@ -1876,7 +1876,7 @@ static void evpn_show_routes_vni_all(struct vty *vty, struct bgp *bgp, int type,
 	uint32_t num_vnis;
 	struct vni_walk_ctx wctx;
 
-	num_vnis = hashcount(bgp->evpn_bd_hash);
+	num_vnis = bgp_evpn_bds_count(bgp);
 	if (!num_vnis)
 		return;
 	memset(&wctx, 0, sizeof(wctx));
@@ -1893,8 +1893,8 @@ static void evpn_show_routes_vni_all(struct vty *vty, struct bgp *bgp, int type,
 	}
 	wctx.json = json;
 	wctx.detail = detail;
-	hash_iterate(bgp->evpn_bd_hash,
-		     (void (*)(struct hash_bucket *, void *))show_vni_routes_hash, &wctx);
+	bgp_evpn_bds_iterate(bgp, (void (*)(struct hash_bucket *, void *))show_vni_routes_hash,
+			     &wctx);
 }
 
 /*
@@ -1907,7 +1907,7 @@ static void evpn_show_routes_vni_all_type_all(struct vty *vty, struct bgp *bgp,
 	uint32_t num_vnis;
 	struct vni_walk_ctx wctx;
 
-	num_vnis = hashcount(bgp->evpn_bd_hash);
+	num_vnis = bgp_evpn_bds_count(bgp);
 	if (!num_vnis)
 		return;
 
@@ -1923,8 +1923,8 @@ static void evpn_show_routes_vni_all_type_all(struct vty *vty, struct bgp *bgp,
 	}
 	wctx.json = json;
 	wctx.detail = detail;
-	hash_iterate(bgp->evpn_bd_hash,
-		     (void (*)(struct hash_bucket *, void *))show_vni_routes_all_hash, &wctx);
+	bgp_evpn_bds_iterate(bgp, (void (*)(struct hash_bucket *, void *))show_vni_routes_all_hash,
+			     &wctx);
 }
 
 /*
@@ -3050,8 +3050,7 @@ static void evpn_show_all_vnis(struct vty *vty, struct bgp *bgp, json_object *js
 	/* print all L2 VNIs */
 	args[0] = vty;
 	args[1] = json;
-	hash_iterate(bgp->evpn_bd_hash, (void (*)(struct hash_bucket *, void *))show_l2vni_entry,
-		     args);
+	bgp_evpn_bds_iterate(bgp, (void (*)(struct hash_bucket *, void *))show_l2vni_entry, args);
 }
 
 /* The add-mode keyword written back for an auto route-target setting, or
@@ -3348,7 +3347,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 		json = json_object_new_object();
 
 	if (!vni_str) {
-		num_l2vnis = hashcount(bgp_evpn->evpn_bd_hash);
+		num_l2vnis = bgp_evpn_bds_count(bgp_evpn);
 
 		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_temp)) {
 			if (bgp_temp->l3vni)
@@ -5018,8 +5017,8 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	char rt_buf[RT_ADDRSTRLEN];
 	const struct bgp_evpn_settings *settings = bgp_evpn_settings_of(bgp);
 
-	if (hashcount(bgp->evpn_bd_hash)) {
-		struct list *vnilist = hash_to_list(bgp->evpn_bd_hash);
+	if (bgp_evpn_bds_count(bgp)) {
+		struct list *vnilist = hash_to_list(bgp->evpn_attachment->bds);
 		struct listnode *ln;
 		struct evpn_bd *data;
 

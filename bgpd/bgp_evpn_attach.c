@@ -65,6 +65,7 @@ struct bgp_evpn_attachment *bgp_evpn_attachment_new(struct bgp_evpn_domain *dom,
 	att->transport = bgp_lock(transport);
 	settings_init(&att->settings);
 	evpn_import_init(&att->import);
+	bgp_evpn_bds_init(att);
 	bgp_evpn_import_rts_init(att);
 	dom->attachment = att;
 	transport->evpn_attachment = att;
@@ -75,6 +76,8 @@ void bgp_evpn_attachment_free(struct bgp_evpn_attachment *att)
 {
 	struct bgp *transport = att->transport;
 
+	/* what ends finds its domain until it has ended */
+	bgp_evpn_bds_fini(att);
 	att->domain->attachment = NULL;
 	transport->evpn_attachment = NULL;
 	settings_fini(&att->settings);

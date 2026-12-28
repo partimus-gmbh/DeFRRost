@@ -156,7 +156,7 @@ extern enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecom
 
 /*
  * The VNI node (BGP_EVPN_VNI_NODE) below the EVPN address family: one
- * L2VNI of an instance (struct evpn_bd in the instance's evpn_bd_hash), its
+ * L2VNI of an instance (struct evpn_bd, bgp_evpn_bds_iterate()), its
  * creation and removal, its RD, route targets, flooding mode and the
  * subnet advertisement.
  */

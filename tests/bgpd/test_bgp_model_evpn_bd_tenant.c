@@ -180,7 +180,7 @@ void __wrap_bgp_evpn_es_evi_vrf_deref(struct evpn_bd *vpn)
 
 void __wrap_hash_iterate(struct hash *hash, void (*func)(struct hash_bucket *, void *), void *arg)
 {
-	if (base && hash == base->evpn_bd_hash)
+	if (base && base->evpn_attachment && hash == base->evpn_attachment->bds)
 		visited += hashcount(hash);
 	__real_hash_iterate(hash, func, arg);
 }

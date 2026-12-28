@@ -5736,10 +5736,10 @@ void bgp_evpn_es_evi_show(struct vty *vty, bool uj, bool detail)
 	}
 
 	if (bgp)
-		hash_iterate(bgp->evpn_bd_hash,
-			     (void (*)(struct hash_bucket *,
-				       void *))bgp_evpn_es_evi_show_one_vni_hash_cb,
-			     &wctx);
+		bgp_evpn_bds_iterate(bgp,
+				     (void (*)(struct hash_bucket *,
+					       void *))bgp_evpn_es_evi_show_one_vni_hash_cb,
+				     &wctx);
 	if (uj)
 		vty_json(vty, json_array);
 }

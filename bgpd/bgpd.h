@@ -1132,9 +1132,6 @@ struct bgp {
 
 	/* EVPN related information */
 
-	/* EVI hash table */
-	struct hash *evpn_bd_hash;
-
 	/* the EVPN domain that runs over it, NULL: none (bgp_evpn_attach.h) */
 	struct bgp_evpn_attachment *evpn_attachment;
 

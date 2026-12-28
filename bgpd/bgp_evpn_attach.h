@@ -36,6 +36,7 @@ extern "C" {
 struct bgp;
 struct bgp_evpn_domain;
 struct ecommunity;
+struct hash;
 struct list;
 
 /* who imports the routes with a route target (bgp_evpn_private.h) */
@@ -104,6 +105,9 @@ struct bgp_evpn_attachment {
 	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
 	 */
 	uint32_t zebra_sync_id;
+
+	/* the bridge domains (struct evpn_bd) by their VNIs */
+	struct hash *bds;
 
 	/*
 	 * The bridge domains and the tenants by the route targets they import, whole

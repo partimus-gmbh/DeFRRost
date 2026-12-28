@@ -1134,6 +1134,16 @@ extern size_t bgp_evpn_import_open(const struct bgp *bgp);
 extern uint64_t bgp_evpn_import_walks(const struct bgp *bgp);
 /* All that wait get their routes before it returns. */
 extern void bgp_evpn_import_finish(struct bgp *bgp);
+/*
+ * The bridge domains of the domain that runs over bgp: none where no domain does. fn
+ * can free the one that it gets.
+ */
+extern void bgp_evpn_bds_iterate(struct bgp *bgp,
+				 void (*fn)(struct hash_bucket *bucket, void *arg), void *arg);
+extern unsigned long bgp_evpn_bds_count(const struct bgp *bgp);
+/* The table of them. fini: those that are there are freed, and nobody is told. */
+extern void bgp_evpn_bds_init(struct bgp_evpn_attachment *att);
+extern void bgp_evpn_bds_fini(struct bgp_evpn_attachment *att);
 /* The indexes of the import route targets of att. fini: nobody asks them any more. */
 extern void bgp_evpn_import_rts_init(struct bgp_evpn_attachment *att);
 extern void bgp_evpn_import_rts_fini(struct bgp_evpn_attachment *att);

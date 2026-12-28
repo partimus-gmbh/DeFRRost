@@ -257,20 +257,6 @@ void __wrap_bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const stru
 
 /* The fixture. */
 
-static unsigned int vni_key(const void *data)
-{
-	const struct evpn_bd *vpn = data;
-
-	return vpn->vni;
-}
-
-static bool vni_same(const void *a, const void *b)
-{
-	const struct evpn_bd *va = a, *vb = b;
-
-	return va->vni == vb->vni;
-}
-
 static void fixture_make(void)
 {
 	bm = &master;
@@ -280,11 +266,10 @@ static void fixture_make(void)
 
 	evpn.generation = 1;
 	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_rd_root_init(&evpn, AFI_L2VPN, SAFI_EVPN);
-	/* empty: a walk of the VNIs finds none */
-	evpn.evpn_bd_hash = hash_create(vni_key, vni_same, "test VNIs");
 	evpn_self.bgp = &evpn;
 	evpn.peer_self = &evpn_self;
 	bgp_master_add(&evpn);
+	/* no VNI is in it: a walk of them finds none */
 	test_evpn_attached(&evpn);
 
 	red.generation = 2;
@@ -306,7 +291,6 @@ static void fixture_make(void)
 static void fixture_free(void)
 {
 	bgp_table_finish(&evpn.rib[AFI_L2VPN][SAFI_EVPN]);
-	hash_clean_and_free(&evpn.evpn_bd_hash, NULL);
 	bgp_table_finish(&red.rib[AFI_IP][SAFI_UNICAST]);
 	list_delete(&master.bgp);
 	event_master_free(master.master);

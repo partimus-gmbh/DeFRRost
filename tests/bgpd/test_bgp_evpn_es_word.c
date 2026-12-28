@@ -37,6 +37,8 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_route.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
+
 #define BDS   2
 #define NODES 3
 
@@ -573,16 +575,6 @@ static void setters_check(void)
 
 /* The show. */
 
-static unsigned int shown_key(const void *vpn)
-{
-	return ((const struct evpn_bd *)vpn)->vni;
-}
-
-static bool shown_same(const void *a, const void *b)
-{
-	return shown_key(a) == shown_key(b);
-}
-
 /* The show of the first bridge domain says so of its one segment. */
 static bool shown(bool json, const char *says)
 {
@@ -607,12 +599,12 @@ static void show_check(void)
 	struct truth to = { .bd = { true, true }, .single = true };
 	bool ok;
 
-	bgp.evpn_bd_hash = hash_create(shown_key, shown_same, "Shown VNIs");
+	test_evpn_attached(&bgp);
 	to.says[0][0] = to.says[0][1] = PRIMARY;
 	to.says[1][0] = to.says[1][1] = PRIMARY;
 	truth_set(&to);
-	hash_get(bgp.evpn_bd_hash, bds[0], hash_alloc_intern);
-	/* the default instance, which the shows read without a domain */
+	hash_get(bgp.evpn_attachment->bds, bds[0], hash_alloc_intern);
+	/* the default instance, which the shows read where the domain names no other */
 	bgp.inst_type = BGP_INSTANCE_TYPE_DEFAULT;
 	bm->bgp = list_new();
 	listnode_add(bm->bgp, &bgp);
@@ -652,7 +644,8 @@ static void show_check(void)
 	      ok && shown(true, "\"reason\":\"primary\""));
 
 	list_delete(&bm->bgp);
-	hash_clean_and_free(&bgp.evpn_bd_hash, NULL);
+	hash_release(bgp.evpn_attachment->bds, bds[0]);
+	test_evpn_detached();
 }
 
 static void slices_check(void)
