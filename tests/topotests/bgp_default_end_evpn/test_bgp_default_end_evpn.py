@@ -76,7 +76,7 @@ def teardown_module(mod):
 
 
 def _evpn_served_by_default(router):
-    """bgp_get_evpn()==NULL makes the handler emit "{}"; a live EVPN default
+    """Without an instance to show the handler emits "{}"; the default one
     emits a dict containing the "numPrefix" key (even when the table is
     empty)."""
     output = router.vtysh_cmd("show bgp l2vpn evpn json", isjson=True)

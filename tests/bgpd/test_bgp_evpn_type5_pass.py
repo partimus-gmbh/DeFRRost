@@ -70,8 +70,8 @@ EVENTS = [
     "no prefix of zebra",
     "another export route target",
     "another primary IP",
-    "the role moves",
-    "the role is back",
+    "the domain moves",
+    "the domain is back",
 ]
 
 CHECKS = []
@@ -149,7 +149,7 @@ CHECKS += [
     for mode in MODES
 ]
 CHECKS += [
-    "%s: a commit moves the role and back%s" % (mode, deferred)
+    "%s: a commit moves the domain and back%s" % (mode, deferred)
     for mode in MODES
     for deferred in ("", ", paths deferred")
 ]

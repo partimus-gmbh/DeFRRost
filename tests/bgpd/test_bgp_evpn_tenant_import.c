@@ -2657,7 +2657,7 @@ static void start(const struct setup *setup)
 		printf("refused: %s\n", model_refusal());
 		exit(2);
 	}
-	base = bgp_get_evpn();
+	base = model_evpn_instance();
 	red = bgp_lookup_by_vrf_id(RED_ID);
 	blue = bgp_lookup_by_vrf_id(BLUE_ID);
 	given("the instances", base && red && blue);

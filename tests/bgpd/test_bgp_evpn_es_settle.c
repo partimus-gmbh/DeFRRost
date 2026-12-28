@@ -155,7 +155,7 @@ static void committed(const char *json)
 	exit(2);
 }
 
-/* The VRF of the domain's underlay. Another one than the default takes the EVPN role along. */
+/* The VRF of the domain's underlay. The domain runs over the instance of it. */
 static const char *underlay = "default";
 
 #define OTHER_VRF                                                                                 \
@@ -809,8 +809,8 @@ static void domain_goes(void)
 }
 
 /*
- * The domain goes in one commit and comes in another, and with it the EVPN role
- * and the settings, which were not the defaults. The segment goes with it, and
+ * The domain goes in one commit and comes in another, and with it the
+ * settings, which were not the defaults. The segment goes with it, and
  * zebra tells it again.
  */
 static bool domain_comes_back(void)
@@ -855,13 +855,13 @@ static bool limit_goes_with_the_domain(void)
 	now.limit = 128;
 	underlay = "OTHER";
 	configured();
-	given("another instance has the role", bgp_get_evpn() && bgp_get_evpn() != base);
+	given("another instance runs EVPN", model_evpn_instance() && model_evpn_instance() != base);
 	given("the segment went with the domain", !bgp_evpn_es_find(&segment));
 	now.local = now.evi[0] = now.evi[1] = false;
 
 	underlay = "default";
 	configured();
-	given("the role is back", bgp_get_evpn() == base);
+	given("the domain is back", model_evpn_instance() == base);
 	drain();
 	if (!runs(behind, array_size(behind)))
 		return false;
@@ -876,7 +876,7 @@ static void process_start(void)
 	str_to_esi(ESI, &segment);
 	configured();
 	base = bgp_get_default();
-	given("the instance has the EVPN role", base && base == bgp_get_evpn());
+	given("the instance runs EVPN", base && base == model_evpn_instance());
 	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
 	given("a zebra", bgp_zclient->sock >= 0);
 

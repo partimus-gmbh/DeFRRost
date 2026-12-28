@@ -11,7 +11,7 @@
  * call too many or in another order fails it.
  *
  * The fixture, made by hand, no command runs: bm with the instances EVPN
- * (the EVPN instance, bm->bgp_evpn, with an empty global EVPN table and an
+ * (the instance of the underlay, with an empty global EVPN table and an
  * empty VNI table) and RED (a VRF instance with L3VNI 4001 and an IPv4
  * unicast table), the VNI 100 of EVPN, live, and a second bridge domain of
  * VNI 100 with another incarnation, which evpn_bd_lookup() answers once

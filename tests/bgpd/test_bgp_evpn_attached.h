@@ -21,7 +21,6 @@ static struct bgp_evpn_attachment test_attachment;
 
 static inline void test_evpn_detached(void)
 {
-	bm->bgp_evpn = NULL;
 	if (!test_attachment.transport)
 		return;
 	test_attachment.transport->evpn_attachment = NULL;
@@ -41,7 +40,6 @@ static inline void test_evpn_attached(struct bgp *bgp)
 	test_attachment.transport = bgp;
 	test_attachment.domain->attachment = &test_attachment;
 	bgp->evpn_attachment = &test_attachment;
-	bm->bgp_evpn = bgp;
 }
 
 #endif /* _TESTS_BGPD_EVPN_ATTACHED_H */

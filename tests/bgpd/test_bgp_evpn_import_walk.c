@@ -639,8 +639,8 @@ static bool queued(const struct bgp *bgp)
 /* A bridge domain that is there again takes its routes by a walk of its own time. */
 static void domains_drain(void)
 {
-	if (bgp_get_evpn())
-		bgp_evpn_import_finish(bgp_get_evpn());
+	if (model_evpn_instance())
+		bgp_evpn_import_finish(model_evpn_instance());
 }
 
 /* The RDs of segments, the selections, the router MACs and the messages about routes, to their end. */

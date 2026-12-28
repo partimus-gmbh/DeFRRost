@@ -185,7 +185,7 @@ static void evpn_over_default(void)
 	struct peer *peer = neighbor();
 
 	commit("default", VPLS);
-	given("the default instance runs EVPN", bgp_get_evpn() == peer->bgp);
+	given("the default instance runs EVPN", model_evpn_instance() == peer->bgp);
 	bd100_add(peer->bgp);
 	peer->connection->evpn_routes_out = true;
 	bgp_evpn_lease_session(peer);
@@ -214,7 +214,7 @@ static void moves_cases(void)
 {
 	evpn_over_default();
 	commit("other", VPLS);
-	given("the instance of other runs EVPN", bgp_get_evpn() == bgp_lookup_by_name("ul"));
+	given("the instance of other runs EVPN", model_evpn_instance() == bgp_lookup_by_name("ul"));
 	given("the route of bd100 was withdrawn", withdrawn.routes);
 	check("EVPN moves to another instance: a break before the first route is withdrawn",
 	      !withdrawn.ahead_of_the_break);

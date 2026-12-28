@@ -285,7 +285,7 @@ static void cases(void)
 
 	commit(&on);
 	check("declared: one object with its values", count() == 1 && holds("dc", dc_vni_100));
-	check("declared: EVPN on", bgp_evpn_enabled(base));
+	check("declared: EVPN on", base->evpn_attachment);
 	dom = bgp_evpn_domain_find("dc");
 
 	t = on;
@@ -298,14 +298,14 @@ static void cases(void)
 	t.admin = "disable";
 	commit(&t);
 	check("its transport disabled: the same object with its values, EVPN off",
-	      bgp_evpn_domain_find("dc") == dom && !bgp_evpn_enabled(base) &&
+	      bgp_evpn_domain_find("dc") == dom && !base->evpn_attachment &&
 		      holds("dc", dc_disabled));
 
 	t = on;
 	t.underlay = "UL";
 	commit(&t);
 	check("its underlay without BGP: the same object with its values, EVPN off",
-	      bgp_evpn_domain_find("dc") == dom && !bgp_evpn_enabled(base) &&
+	      bgp_evpn_domain_find("dc") == dom && !base->evpn_attachment &&
 		      holds("dc", "dc underlay UL/UL enabled bds [100 bd100 '' default] links"));
 
 	commit(&on);
@@ -350,7 +350,7 @@ static void cases(void)
 	check("renamed: the old name freed, the new one made",
 	      count() == 1 && holds("dc", "none") && holds("dc2", dc2_vni_100));
 	check("renamed: the new one runs over the same instance",
-	      bgp_evpn_enabled(base) && state_is("dc2", true, EVPN_DOMAIN_REASON_NONE, base));
+	      base->evpn_attachment && state_is("dc2", true, EVPN_DOMAIN_REASON_NONE, base));
 
 	t = on;
 	t.domain = NULL;
@@ -362,14 +362,14 @@ static void cases(void)
 	t.linux_vrf = "vrf-t1";
 	t.l3vni = 1000;
 	check("EVPN on: the apply walks the tree once for each kind of declaration",
-	      walks_once(&t) && bgp_evpn_enabled(base) && holds("dc", dc_l3vni_1000));
+	      walks_once(&t) && base->evpn_attachment && holds("dc", dc_l3vni_1000));
 	t.admin = "disable";
 	check("its transport disabled: the apply walks the tree once for each kind",
-	      walks_once(&t) && !bgp_evpn_enabled(base));
+	      walks_once(&t) && !base->evpn_attachment);
 	t.admin = NULL;
 	t.underlay = "UL";
 	check("its underlay without BGP: the apply walks the tree once for each kind",
-	      walks_once(&t) && !bgp_evpn_enabled(base));
+	      walks_once(&t) && !base->evpn_attachment);
 
 	commit(&on);
 	check("its default underlay instance running: on, in it",

@@ -647,7 +647,7 @@ int main(void)
 	def = bgp_get_default();
 	red = bgp_lookup_by_name("RED");
 	assert(def && red);
-	assert(EVPN_ENABLED(def));
+	assert(def->evpn_attachment);
 	vni100 = evpn_bd_lookup(def, 100);
 	assert(vni100 && CHECK_FLAG(vni100->flags, EVPN_BD_FLAG_CFGD));
 	assert(vni100->svi == ZAPI_EVPN_SVI_NO_TENANT);

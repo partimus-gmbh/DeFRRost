@@ -18,7 +18,7 @@
  *   the commit, and with a spine that has its router ID from zebra;
  * - the BGP of vrf default removed while RED has an L3VNI in fabric: the
  *   default instance ends, alone and in one commit with fabric's end. The
- *   L3VNI holds it up only where it has the EVPN role;
+ *   L3VNI holds it up only where EVPN runs over it;
  * - two entries exchange their Linux VRFs: the settings of the domain are
  *   given to no instance that the commit ends. An instance that stays
  *   without the domain gets them back at their defaults.
@@ -294,7 +294,8 @@ static void evpn_over_fabric(bool with_bd100)
 	connected = true;
 	commit("fabric", DEFAULT_BGP, FABRIC("ul"));
 	given("fabric's instance runs EVPN beside the default instance",
-	      runs("ul", FABRIC_AS) && bgp_get_default() && bgp_get_evpn() == instance("ul"));
+	      runs("ul", FABRIC_AS) && bgp_get_default() &&
+		      model_evpn_instance() == instance("ul"));
 	if (with_bd100)
 		bd100_add(instance("ul"));
 	l3vni_add();
@@ -312,7 +313,8 @@ static void replaced_cases(void)
 	evpn_over_fabric(false);
 	commit("spine", DEFAULT_BGP, SPINE("ul"));
 	base = instance("ul");
-	given("the instance of spine runs EVPN", runs("ul", SPINE_AS) && bgp_get_evpn() == base);
+	given("the instance of spine runs EVPN",
+	      runs("ul", SPINE_AS) && model_evpn_instance() == base);
 	check("the underlay's entry replaced: one full replay is asked", full_requests == 1);
 	check("the underlay's entry replaced: RED has no L3VNI until zebra adds it",
 	      red_l3vni() == 0);
@@ -355,7 +357,8 @@ static void replaced_beside_cases(void)
 	declared_l3vni = OTHER_L3VNI;
 	commit("spine", DEFAULT_BGP, SPINE("ul"));
 	base = instance("ul");
-	given("the instance of spine runs EVPN", runs("ul", SPINE_AS) && bgp_get_evpn() == base);
+	given("the instance of spine runs EVPN",
+	      runs("ul", SPINE_AS) && model_evpn_instance() == base);
 	check("the entry replaced and another L3VNI for RED: one full replay is asked",
 	      full_requests == 1);
 	check("RED has neither L3VNI until zebra adds the new one",
@@ -375,7 +378,7 @@ static void replaced_beside_cases(void)
 	commit("spine", DEFAULT_BGP, SPINE_WITHOUT_ID("ul"));
 	base = instance("ul");
 	given("the instance of spine runs EVPN without a router ID",
-	      runs("ul", SPINE_AS) && bgp_get_evpn() == base &&
+	      runs("ul", SPINE_AS) && model_evpn_instance() == base &&
 		      base->router_id.s_addr == INADDR_ANY);
 	check("the entry replaced by one without a router ID: RED has no L3VNI", red_l3vni() == 0);
 	/* zebra answers for the router ID before it adds anything */
@@ -409,20 +412,20 @@ static void default_cases(void)
 		      users(base) == 2);
 	commit("fabric", DEFAULT_BGP, FABRIC("ul"));
 	check("the BGP of vrf default back, EVPN stays in fabric with RED's L3VNI",
-	      bgp_get_default() && bgp_get_evpn() == instance("ul") && red_l3vni() == L3VNI);
+	      bgp_get_default() && model_evpn_instance() == instance("ul") && red_l3vni() == L3VNI);
 
 	evpn_over_fabric(true);
 	commit("spine", "", SPINE("ul"));
 	check("the BGP of vrf default removed and fabric replaced: the default instance ends",
 	      !bgp_get_default());
 	check("the instance of spine runs EVPN then",
-	      runs("ul", SPINE_AS) && bgp_get_evpn() == instance("ul"));
+	      runs("ul", SPINE_AS) && model_evpn_instance() == instance("ul"));
 
 	given("the empty configuration", model_committed(NULL));
 	commit("default", DEFAULT_BGP, "");
 	l3vni_add();
 	given("RED has its L3VNI in the default instance",
-	      red_l3vni() == L3VNI && bgp_get_evpn() == bgp_get_default());
+	      red_l3vni() == L3VNI && model_evpn_instance() == bgp_get_default());
 	check("RED's L3VNI holds up a default instance that runs EVPN",
 	      bgp_global_instance_unset(bgp_get_default(), &out) == BGP_CFG_REFUSED &&
 		      bgp_get_default());

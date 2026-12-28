@@ -30,6 +30,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_dump.h"
+#include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_label.h"
@@ -194,4 +195,11 @@ bool model_committed(const char *json)
 const char *model_refusal(void)
 {
 	return refusal;
+}
+
+struct bgp *model_evpn_instance(void)
+{
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
+
+	return att ? att->transport : NULL;
 }
