@@ -244,10 +244,81 @@ def case_send():
     return res
 
 
+SO_MARK = 36
+
+
+def case_pair(ports=200, frames=10000):
+    """One pair of virtual devices for all ports of a leaf. A frame that is sent
+    into one end leaves by the port that its mark names, through the port's own
+    rows and without the mark."""
+    must(
+        "ip link set lo up",
+        "ip link add in0 type veth peer name in1",
+        "ip link set in0 up",
+        "ip link set in1 up",
+        "tc qdisc add dev in1 clsact",
+        "tc filter add dev in1 ingress pref 2 protocol all matchall action drop",
+    )
+    no6("in0", "in1")
+    far, number = {}, {}
+    for n in range(ports):
+        dev = "p%d" % n
+        must("ip link add %s type veth peer name q%d" % (dev, n))
+        no6(dev, "q%d" % n)
+        must("ip link set %s up" % dev, "ip link set q%d up" % n)
+        number[n] = socket.if_nametoindex(dev)
+        must(
+            "tc filter add dev in1 ingress pref 1 protocol all handle %d fw"
+            " action skbedit mark 0 pipe action mirred egress redirect dev %s"
+            % (number[n], dev)
+        )
+        if n < 3:
+            far[n] = Tap("q%d" % n)
+            must(
+                "tc qdisc add dev %s clsact" % dev,
+                "tc filter add dev %s egress pref 1 protocol all handle %d fw"
+                " action drop" % (dev, number[n]),
+            )
+            put_rows(dev, closed_rows("egress", [OPEN], False))
+    if not until(lambda: carrier("in1") and carrier("p%d" % (ports - 1))):
+        raise RuntimeError("setup: a device has no carrier")
+    into = Tap("in0")
+
+    def came(name, mark, vid):
+        into.s.setsockopt(socket.SOL_SOCKET, SO_MARK, mark)
+        into.put(frame(BCAST, mac(0), name, *([vid] if vid else [])))
+        until(lambda: any(name in tap.take() for tap in far.values()), 0.3)
+        return {
+            str(n): [t[1] for t in tap.got[name]]
+            for n, tap in far.items()
+            if name in tap.got
+        }
+
+    res = {}
+    for n in far:
+        res["open %d" % n] = came("open %d" % n, number[n], OPEN)
+        res["shut %d" % n] = came("shut %d" % n, number[n], SHUT)
+        res["bare %d" % n] = came("bare %d" % n, number[n], None)
+    res["no mark"] = came("no mark", 0, OPEN)
+    res["no filter"] = came("no filter", max(number.values()) + 100, OPEN)
+    must("ip link del p1")
+    del far[1]
+    res["port is gone"] = came("port is gone", number[1], OPEN)
+    res["another port"] = came("another port", number[2], OPEN)
+    into.s.setsockopt(socket.SOL_SOCKET, SO_MARK, number[ports - 1])
+    body = frame(BCAST, mac(0), "many", OPEN)
+    began = time.monotonic()
+    for _ in range(frames):
+        into.put(body)
+    res["ms"] = int((time.monotonic() - began) * 1000)
+    return res
+
+
 CASES = {
     "announce": case_announce,
     "signs": case_signs,
     "send": case_send,
+    "pair": case_pair,
 }
 
 

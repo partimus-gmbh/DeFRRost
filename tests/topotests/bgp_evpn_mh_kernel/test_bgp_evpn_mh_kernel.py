@@ -1218,6 +1218,17 @@ def test_frame_out_of_a_trunk_with_rows(logdir):
     }
 
 
+def test_one_pair_for_all_ports(logdir):
+    "The mark of a frame names its port, and the rows of the port still hold it."
+    res = run(logdir, "pair", "pair", script="mhswitch.py")
+    logger.info("10000 frames took %s ms", res.pop("ms"))
+    want = {name: {} for name in ("no mark", "no filter", "port is gone")}
+    for n in ("0", "1", "2"):
+        want.update({"open " + n: {n: [10]}, "shut " + n: {}, "bare " + n: {}})
+    want["another port"] = {"2": [10]}
+    assert res == want
+
+
 SIGNALS = {
     "sync-fast": {"signal": "sync", "rate": "fast"},
     "sync-slow-short": {"signal": "sync", "rate": "slow", "short": True},
