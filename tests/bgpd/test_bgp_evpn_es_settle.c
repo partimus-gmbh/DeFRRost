@@ -862,6 +862,8 @@ static bool limit_goes_with_the_domain(void)
 	underlay = "default";
 	configured();
 	given("the domain is back", model_evpn_instance() == base);
+	for (int i = 0; i < EVIS; i++)
+		vni_comes(i);
 	drain();
 	if (!runs(behind, array_size(behind)))
 		return false;

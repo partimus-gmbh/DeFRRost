@@ -414,6 +414,8 @@ static const char *leaves = "";
 #define DISABLED      ",\"admin-state\":\"disable\""
 /* the second bridge domain is not in the configuration */
 static bool one_domain;
+/* the VXLAN transport of dc is disabled: no domain runs */
+static bool transport_off;
 /* more entries behind the neighbor */
 static const char *neighbors = "";
 #define DOWN_AT(address, admin, family)                                                           \
@@ -441,10 +443,11 @@ static void configuration(char *json, size_t len, const char *is)
 			   entry_esi, leaves, ac_influenced, ac_influenced[0] && is[0] ? "," : "",
 			   is, beside);
 	snprintfrr(json, len,
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{%s}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
 		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}%s]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry, neighbors);
+		   transport_off ? "\"admin-state\":\"disable\"" : "", bd[0],
+		   one_domain ? "" : ",", one_domain ? "" : bd[1], entry, neighbors);
 }
 
 /* what was committed last */
@@ -1676,6 +1679,15 @@ static void domain_comes(int i)
 	given("the VNI",
 	      bgp_evpn_local_vni_add(base, vnis[i], &itself,
 				     l2_said(NULL, &itself, VRF_DEFAULT, no_group, 0)) == 0);
+}
+
+/* The transport of dc is disabled or enabled, and zebra names its VNIs again behind it. */
+static void domain_runs(bool on)
+{
+	transport_off = !on;
+	given("the transport", configured("") && !!base->evpn_attachment == on);
+	for (int i = 0; on && i < EVIS; i++)
+		domain_comes(i);
 }
 
 static bool route_says_ac_df(void)
@@ -3525,21 +3537,14 @@ static bool neighbor_that_told_goes(void)
 /* What was heard in one instance is nothing for another one. */
 static bool the_instance_moves(void)
 {
-	struct bgp_evpn_attachment *att = base->evpn_attachment;
-	struct bgp_evpn_domain *dom = att->domain;
 	bool right;
 
 	neighbor_told(true);
 	right = bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_commit_hold_take();
-	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
-	bgp_evpn_attach_left(att);
-	bgp_evpn_df_instance_moved();
+	domain_runs(false);
 	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_evpn_attach_take(dom, base);
-	bgp_evpn_df_instance_moved();
+	domain_runs(true);
 	right &= bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_commit_hold_release();
 	settled();
 	return right;
 }
@@ -3551,8 +3556,6 @@ static bool the_instance_moves(void)
  */
 static bool nobody_without_a_domain(void)
 {
-	struct bgp_evpn_attachment *att = base->evpn_attachment;
-	struct bgp_evpn_domain *dom = att->domain;
 	bool right;
 
 	neighbor_told(false);
@@ -3560,12 +3563,7 @@ static bool nobody_without_a_domain(void)
 	bgp_evpn_first_routes_mark();
 	settled();
 	given("zebra is to wait", told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED);
-	bgp_commit_hold_take();
-	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
-	bgp_evpn_attach_left(att);
-	bgp_evpn_df_instance_moved();
-	bgp_commit_hold_release();
-	settled();
+	domain_runs(false);
 	/* no load has ended: a domain can still come with it, however late it is */
 	clock_ahead += 60000;
 	bgp_evpn_first_routes_mark();
@@ -3582,10 +3580,7 @@ static bool nobody_without_a_domain(void)
 	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR;
 	/* its session is as new as the domain */
 	from->uptime = monotime(NULL);
-	bgp_commit_hold_take();
-	bgp_evpn_attach_take(dom, base);
-	bgp_evpn_df_instance_moved();
-	bgp_commit_hold_release();
+	domain_runs(true);
 	settled();
 	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
 	zebra_connection = 0;
