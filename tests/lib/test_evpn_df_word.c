@@ -245,7 +245,12 @@ static void z_say(struct state *s, struct msg msg)
 
 static struct evpn_df_said said_get(const struct state *s)
 {
-	return (struct evpn_df_said){ s->evi_number, s->word, s->word_session, s->kept };
+	return (struct evpn_df_said){
+		.number = s->evi_number,
+		.word = s->word,
+		.session = s->word_session,
+		.kept = s->kept,
+	};
 }
 
 static void said_put(struct state *s, const struct evpn_df_said *said)
