@@ -3791,7 +3791,8 @@ the neighbors.
   port itself. The next zebra sets them up again, by the additional name
   ``frr-held-INDEX`` that they have then. The script logs an error for each such port. If
   that fails too it logs that the port may still be open, and the stop fails with exit
-  status 1. Set the links down by hand then.
+  status 1. Set the links down by hand then. It fails the same way if zebra does not
+  even end when it is killed, and the file is still there: the port may be open then.
 - **A file that zebra cannot read stays.** If a zebra that starts cannot read
   ``evpn-closed.tc``, or it is not a whole file of zebra's, nobody knows which ports the
   one before left open. zebra logs an error and tries again. No VLAN of a single-active
