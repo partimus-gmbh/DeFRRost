@@ -513,8 +513,6 @@ static void places_left(const struct zevpn_binding *b, const struct zevpn_device
  */
 static void rows_kick(const struct zevpn_binding *b, bool device, bool place, bool svi)
 {
-	const struct zebra_if *br_zif = b->bridge_if ? b->bridge_if->info : NULL;
-
 	if (device && b->kind == ZEVPN_INST_L2)
 		zflood_kick_instance(b->inst.l2);
 	if (!place) {
@@ -522,10 +520,8 @@ static void rows_kick(const struct zevpn_binding *b, bool device, bool place, bo
 			zneigh_kick_instance(b);
 		return;
 	}
-	if (br_zif)
-		zfdb_br_kick_vlan_rows(b->bridge_if, IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif)
-							     ? b->held.place.vlan
-							     : 0);
+	if (b->bridge_if)
+		zfdb_br_kick_vlan_rows(b->bridge_if, zevpn_rows_vlan(b));
 	if (b->vxlan_if)
 		zfdb_dev_kick_instance(b, b->vxlan_if);
 	else

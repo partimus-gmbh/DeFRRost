@@ -879,6 +879,14 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 }
 
 /************************** remote mac-ip handling **************************/
+/* The instance can have hosts of peers: its VXLAN device works and is in a bridge */
+static bool zebra_evpn_takes_remote(const struct zebra_evpn *zevpn)
+{
+	const struct zevpn_binding *b = zevpn->binding;
+
+	return b->vxlan_if && b->bridge_if && if_is_operative(b->vxlan_if);
+}
+
 /* Process a remote MACIP add from BGP. */
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
@@ -886,8 +894,6 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 			      const struct ipaddr *peer_vtep, uint32_t session)
 {
 	struct zebra_evpn *zevpn;
-	struct interface *ifp = NULL;
-	struct zebra_if *zif = NULL;
 
 	/* Locate EVPN hash entry - expected to exist. */
 	zevpn = zebra_evpn_lookup(vni);
@@ -897,10 +903,7 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 		return;
 	}
 
-	ifp = zevpn->binding->vxlan_if;
-	if (ifp)
-		zif = ifp->info;
-	if (!ifp || !if_is_operative(ifp) || !zif || !zif->brslave_info.br_if) {
+	if (!zebra_evpn_takes_remote(zevpn)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug(
 				"Ignoring remote MACIP ADD VNI %u, invalid interface state or info",
@@ -933,12 +936,10 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 				  const struct ipaddr *peer, const esi_t *esi, uint32_t session)
 {
 	struct ipaddr vtep_copy = *vtep, *vtep_ip = &vtep_copy;
-	struct interface *ifp = zevpn->binding->vxlan_if;
-	struct zebra_if *zif = ifp ? ifp->info : NULL;
 	struct zebra_mac *mac = NULL;
 
 	/* a kept route installs only where it could come in */
-	if (!ifp || !if_is_operative(ifp) || !zif || !zif->brslave_info.br_if)
+	if (!zebra_evpn_takes_remote(zevpn))
 		return;
 
 	/* Type-2 routes from another PE can be interpreted as remote or
@@ -1022,27 +1023,13 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 	vni_t vni = zevpn->vni;
 	struct zebra_mac *mac = NULL;
 	struct zebra_neigh *n = NULL;
-	struct interface *ifp = NULL;
-	struct zebra_if *zif = NULL;
-	struct zebra_ns *zns;
-	struct zebra_vxlan_vni *vnip;
 	char buf1[INET6_ADDRSTRLEN];
 
-	ifp = zevpn->binding->vxlan_if;
-	if (ifp)
-		zif = ifp->info;
-	if (!ifp || !if_is_operative(ifp) || !zif || !zif->brslave_info.br_if) {
+	if (!zebra_evpn_takes_remote(zevpn)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug(
 				"Ignoring remote MACIP DEL VNI %u, invalid interface state or info",
 				vni);
-		return;
-	}
-	zns = zebra_ns_get();
-	vnip = zebra_vxlan_if_vni_find(zif, vni);
-	if (!vnip) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u not in interface upon remote MACIP DEL", vni);
 		return;
 	}
 
@@ -1097,8 +1084,8 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("%s: MAC %pEA is remote and duplicate, read kernel for local entry",
 				   __func__, macaddr);
-		dplane_fdb_read_specific_mac(zns, zif->brslave_info.br_if, macaddr,
-					     vnip->access_vlan);
+		dplane_fdb_read_specific_mac(zebra_ns_get(), zevpn->binding->bridge_if, macaddr,
+					     zevpn_rows_vlan(zevpn->binding));
 	}
 
 	if (zevpn_mac_at_node(&mac->own))
