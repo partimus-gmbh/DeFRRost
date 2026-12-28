@@ -4,10 +4,9 @@
  *
  * They have the route that the kernel forwards by, as long as its protocol has
  * it. A new route is given when the kernel took it. Up to then the one before
- * stays with them, and it goes when no answer is to come that would replace it:
- * no route is there any more, or both went with a device. When the kernel
- * refused the new one it has another route still, if any: the one before, or one
- * that was asked for in between.
+ * stays with them. When no answer is to come any more they have what the kernel
+ * has: the one before, one that was asked for in between, or none. A route stays
+ * also where its protocol has renewed it and the kernel refused the new one.
  *
  * Which client takes routes of which protocol is not known here
  * (redistribute.c): a client that takes the new one needs no withdrawal of the
@@ -34,23 +33,27 @@ enum zebra_redist_kernel {
 };
 
 enum zebra_redist_event {
-	/* the routes of the prefix were looked at, and the kernel asked where it had to be */
+	/*
+	 * the routes of the prefix were looked at, and the kernel asked where it had
+	 * to be, or a request was answered or failed
+	 */
 	ZEBRA_REDIST_DECIDED,
-	/* the kernel's answer for the entry that has the place in the FIB */
+	/* the kernel took the entry that has the place in the FIB */
 	ZEBRA_REDIST_TAKEN,
-	ZEBRA_REDIST_REFUSED,
 };
 
 struct zebra_redist_facts {
 	/* the clients have been told of a route */
 	bool told;
-	/* the entry that has the place in the FIB is one of the same protocol and instance */
-	bool same;
-	enum zebra_redist_kernel kernel;
 	/* an answer for the entry that has the place in the FIB is to come */
 	bool asked;
-	/* the kernel has the entry that has the place in the FIB */
-	bool installed;
+	enum zebra_redist_kernel kernel;
+	/*
+	 * The kernel has a route of the same protocol as the one told of, but its entry
+	 * is gone: the one that has the place in the FIB is a newer route of that
+	 * protocol.
+	 */
+	bool renewed;
 };
 
 enum zebra_redist_does {

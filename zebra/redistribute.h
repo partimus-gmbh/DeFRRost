@@ -42,11 +42,15 @@ extern void zebra_redistribute_table_announce(struct route_table *table);
 /*
  * What the clients have been told of a prefix is kept at its rib_dest_t
  * (struct zebra_redist_told) and changed here alone. Each look at the routes of
- * rn (ZEBRA_REDIST_DECIDED) and each answer of the kernel for the entry that has
- * the place in the FIB comes here. fib is that entry, NULL for none.
+ * rn and each answer of the kernel comes here. fib is the entry that has the
+ * place in the FIB, NULL for none.
  */
 extern void zebra_redistribute_route(const struct route_node *rn, enum zebra_redist_event event,
 				     const struct route_entry *fib);
+
+/* Whether a route of rn is of the kind that the clients have been told of */
+extern bool zebra_redistribute_is_as_told(const struct route_node *rn, int type, uint16_t instance,
+					  vrf_id_t vrf_id);
 
 extern void zebra_interface_state_update(struct interface *ifp);
 extern void zebra_interface_down_update(struct interface *ifp);

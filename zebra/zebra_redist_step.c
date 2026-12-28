@@ -12,19 +12,19 @@
 enum zebra_redist_does zebra_redist_step(enum zebra_redist_event event,
 					 const struct zebra_redist_facts *facts)
 {
-	bool stays = false;
-
-	switch (event) {
-	case ZEBRA_REDIST_TAKEN:
+	if (event == ZEBRA_REDIST_TAKEN)
 		return ZEBRA_REDIST_GIVE;
-	case ZEBRA_REDIST_DECIDED:
-		stays = facts->asked || (facts->same && facts->installed);
+	if (facts->asked)
+		return ZEBRA_REDIST_NOTHING;
+
+	switch (facts->kernel) {
+	case ZEBRA_REDIST_KERNEL_NONE:
+		return facts->told && !facts->renewed ? ZEBRA_REDIST_TAKE_BACK
+						      : ZEBRA_REDIST_NOTHING;
+	case ZEBRA_REDIST_KERNEL_TOLD:
 		break;
-	case ZEBRA_REDIST_REFUSED:
-		if (facts->kernel == ZEBRA_REDIST_KERNEL_OTHER)
-			return ZEBRA_REDIST_GIVE;
-		stays = facts->kernel == ZEBRA_REDIST_KERNEL_TOLD;
-		break;
+	case ZEBRA_REDIST_KERNEL_OTHER:
+		return ZEBRA_REDIST_GIVE;
 	}
-	return facts->told && !stays ? ZEBRA_REDIST_TAKE_BACK : ZEBRA_REDIST_NOTHING;
+	return ZEBRA_REDIST_NOTHING;
 }

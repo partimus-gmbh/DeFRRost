@@ -102,42 +102,41 @@ static struct zebra_redist_told redist_told_by(const struct route_node *rn,
 	};
 }
 
+bool zebra_redistribute_is_as_told(const struct route_node *rn, int type, uint16_t instance,
+				   vrf_id_t vrf_id)
+{
+	const struct zebra_redist_told *told = &rib_dest_from_rnode(rn)->redist_told;
+	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
+
+	return told->type == type && told->instance == instance &&
+	       told->foreign == (vrf_id != zvrf_id(info->zvrf));
+}
+
 static bool redist_told_any(const struct zebra_redist_told *told)
 {
 	return told->type != ZEBRA_ROUTE_SYSTEM;
 }
 
-static bool redist_told_is(const struct zebra_redist_told *told, const struct route_entry *re)
-{
-	return told->type == re->type && told->instance == re->instance;
-}
-
-/* The entry of rn that its protocol has still, NULL for none. type 0: none is asked for. */
-static const struct route_entry *redist_entry(const struct route_node *rn, uint8_t type,
-					      uint16_t instance)
-{
-	const rib_dest_t *dest = rib_dest_from_rnode(rn);
-	const struct route_entry *re, *found = NULL;
-
-	if (!dest || type == ZEBRA_ROUTE_SYSTEM)
-		return NULL;
-	RNODE_FOREACH_RE (rn, re) {
-		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) || re->type != type ||
-		    re->instance != instance)
-			continue;
-		if (re == dest->selected_fib || CHECK_FLAG(re->flags, ZEBRA_FLAG_SELECTED))
-			return re;
-		found = re;
-	}
-	return found;
-}
-
 /* The entry of rn that the clients have been told of, NULL: they have none, or it is gone */
 static const struct route_entry *redist_told_entry(const struct route_node *rn)
 {
-	const rib_dest_t *dest = rib_dest_from_rnode(rn);
+	const struct route_entry *re;
 
-	return dest ? redist_entry(rn, dest->redist_told.type, dest->redist_told.instance) : NULL;
+	RNODE_FOREACH_RE (rn, re)
+		if (re->redist_told && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			return re;
+	return NULL;
+}
+
+/* The entry of rn that the kernel took last, NULL: that is not known, or it is gone */
+static const struct route_entry *redist_kernel_last(const struct route_node *rn)
+{
+	const struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re)
+		if (re->kernel_last && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			return re;
+	return NULL;
 }
 
 static bool zebra_redistribute_check(const struct route_node *rn,
@@ -317,7 +316,7 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 }
 
 /* The clients that take re are told of it, the others lose what they have been told of */
-static void redist_tell(const struct route_node *rn, struct zebra_redist_told *told,
+static void redist_send(const struct route_node *rn, const struct zebra_redist_told *told,
 			const struct route_entry *re)
 {
 	const struct zebra_redist_told now = re ? redist_told_by(rn, re)
@@ -333,7 +332,18 @@ static void redist_tell(const struct route_node *rn, struct zebra_redist_told *t
 		else if (zebra_redistribute_check(rn, told, client))
 			zebra_redistribute_route_send(client, rn, NULL, told);
 	}
-	*told = now;
+}
+
+/* The same, and it is what they have been told of from now on */
+static void redist_tell(const struct route_node *rn, const struct route_entry *re)
+{
+	rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct route_entry *each;
+
+	redist_send(rn, &dest->redist_told, re);
+	dest->redist_told = re ? redist_told_by(rn, re) : (struct zebra_redist_told){};
+	RNODE_FOREACH_RE (rn, each)
+		each->redist_told = each == re;
 }
 
 static bool redist_entry_usable(const struct route_entry *re)
@@ -341,33 +351,49 @@ static bool redist_entry_usable(const struct route_entry *re)
 	return re && nexthop_group_active_nexthop_num(&re->nhe->nhg);
 }
 
+/* The entry that the kernel has, NULL for none, or none that zebra wants there */
+static const struct route_entry *redist_kernel_entry(const struct route_node *rn,
+						     const struct route_entry *fib)
+{
+	const struct route_entry *re;
+
+	if (!fib)
+		return NULL;
+	/* a connected one is there without a request */
+	re = CHECK_FLAG(fib->status, ROUTE_ENTRY_INSTALLED) ? fib : redist_kernel_last(rn);
+	return redist_entry_usable(re) ? re : NULL;
+}
+
+/*
+ * Whether the kernel has a route of the kind that the clients were told of, whose
+ * entry is gone, while fib is a newer one of that kind.
+ */
+static bool redist_told_renewed(const struct route_node *rn, const struct route_entry *fib)
+{
+	return fib && rib_dest_from_rnode(rn)->kernel_as_told && !redist_kernel_last(rn) &&
+	       zebra_redistribute_is_as_told(rn, fib->type, fib->instance, fib->vrf_id);
+}
+
 void zebra_redistribute_route(const struct route_node *rn, enum zebra_redist_event event,
 			      const struct route_entry *fib)
 {
-	rib_dest_t *dest = rib_dest_from_rnode(rn);
-	struct zebra_redist_told *told = &dest->redist_told;
-	struct zebra_redist_facts facts = {
+	const struct zebra_redist_told *told = &rib_dest_from_rnode(rn)->redist_told;
+	const struct route_entry *re = event == ZEBRA_REDIST_TAKEN ? fib
+								   : redist_kernel_entry(rn, fib);
+	const struct zebra_redist_facts facts = {
 		.told = redist_told_any(told),
+		.asked = fib && CHECK_FLAG(fib->status, ROUTE_ENTRY_QUEUED),
+		.kernel = !re		    ? ZEBRA_REDIST_KERNEL_NONE
+			  : re->redist_told ? ZEBRA_REDIST_KERNEL_TOLD
+					    : ZEBRA_REDIST_KERNEL_OTHER,
+		.renewed = redist_told_renewed(rn, fib),
 	};
-	const struct route_entry *kernel = fib;
 	enum zebra_redist_does does;
 
 	/* Skip invalid (e.g. linklocal) prefix */
 	if (!zebra_check_addr(&rn->p))
 		return;
 
-	if (event == ZEBRA_REDIST_REFUSED) {
-		kernel = redist_entry(rn, dest->kernel_type, dest->kernel_instance);
-		if (redist_entry_usable(kernel))
-			facts.kernel = redist_told_is(told, kernel) ? ZEBRA_REDIST_KERNEL_TOLD
-								    : ZEBRA_REDIST_KERNEL_OTHER;
-	}
-	if (fib) {
-		facts.same = redist_told_is(told, fib);
-		facts.asked = CHECK_FLAG(fib->status, ROUTE_ENTRY_QUEUED);
-		facts.installed = CHECK_FLAG(fib->status, ROUTE_ENTRY_INSTALLED) &&
-				  redist_entry_usable(fib);
-	}
 	does = zebra_redist_step(event, &facts);
 
 	if (IS_ZEBRA_DEBUG_RIB && does != ZEBRA_REDIST_NOTHING) {
@@ -376,10 +402,13 @@ void zebra_redistribute_route(const struct route_node *rn, enum zebra_redist_eve
 		zlog_debug("%s: (%s:%u:%u)%pRN: clients had %s, now %s", __func__,
 			   zvrf_name(info->zvrf), zvrf_id(info->zvrf), info->table_id, rn,
 			   facts.told ? zebra_route_string(told->type) : "none",
-			   does == ZEBRA_REDIST_GIVE ? zebra_route_string(kernel->type) : "none");
+			   does == ZEBRA_REDIST_GIVE ? zebra_route_string(re->type) : "none");
 	}
-	if (does != ZEBRA_REDIST_NOTHING)
-		redist_tell(rn, told, does == ZEBRA_REDIST_GIVE ? kernel : NULL);
+	if (does != ZEBRA_REDIST_NOTHING) {
+		redist_tell(rn, does == ZEBRA_REDIST_GIVE ? re : NULL);
+		/* what is given is what the kernel has */
+		rib_dest_from_rnode(rn)->kernel_as_told = does == ZEBRA_REDIST_GIVE;
+	}
 }
 
 /*
@@ -392,24 +421,21 @@ void zebra_redistribute_route(const struct route_node *rn, enum zebra_redist_eve
  */
 void zebra_redistribute_table_withdraw(struct route_table *table)
 {
-	struct zebra_redist_told told;
+	const rib_dest_t *dest;
 	struct route_node *rn;
-	rib_dest_t *dest;
 
 	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
 		dest = rib_dest_from_rnode(rn);
 		if (!dest || !redist_told_any(&dest->redist_told))
 			continue;
 		/* what it was is kept, for zebra_redistribute_table_announce() */
-		told = dest->redist_told;
-		redist_tell(rn, &told, NULL);
+		redist_send(rn, &dest->redist_told, NULL);
 	}
 }
 
 /* The table's owner changed: every registration that takes its routes gets them. */
 void zebra_redistribute_table_announce(struct route_table *table)
 {
-	const struct route_entry *re;
 	struct route_node *rn;
 
 	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
@@ -417,10 +443,9 @@ void zebra_redistribute_table_announce(struct route_table *table)
 
 		if (!dest || !redist_told_any(&dest->redist_told))
 			continue;
-		re = redist_told_entry(rn);
+		/* it was taken back */
 		dest->redist_told = (struct zebra_redist_told){};
-		if (re)
-			redist_tell(rn, &dest->redist_told, re);
+		redist_tell(rn, redist_told_entry(rn));
 	}
 }
 
