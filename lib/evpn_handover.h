@@ -182,6 +182,10 @@ struct evpn_ho_member {
 	bool here;
 	/* it was, and its record is not over: here, or EVPN_HO_WAIT_MS did not pass since */
 	bool heard;
+	/*
+	 * a path has the mark, with this node's number of the EVI. One that numbers it
+	 * differently, by its VLAN ID, does not hear the question, and is one without
+	 */
 	bool mark;
 	bool p;
 	/* it gave the EVI up, and nothing says that it may be back: it does not stand for it */

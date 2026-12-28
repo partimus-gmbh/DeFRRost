@@ -2528,7 +2528,7 @@ static bool paths_right(void)
 
 			any_open |= path[i].p;
 			open |= path[i].p && counts;
-			mark |= path[i].mark;
+			mark |= path[i].mark && evpn_ho_names(path[i].question) == 7;
 			answered |= at[i] >= 3 && at[i] <= 5;
 			if (evpn_ho_names(path[i].question) != 7 || path[i].answer || !counts ||
 			    !evpn_ho_asks(path[i].question))

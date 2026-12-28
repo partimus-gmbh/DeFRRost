@@ -233,7 +233,7 @@ void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *path
 	for (unsigned int i = 0; i < count; i++) {
 		const struct evpn_ho_path *path = &paths[i];
 
-		member->mark |= path->mark;
+		member->mark |= evpn_ho_is_named(path, v);
 		answered |= evpn_ho_is_named(path, v) && evpn_ho_asks(ours) && path->answer == ours;
 		if (member->bye || !evpn_ho_holds_back(path) ||
 		    evpn_ho_is_over(path, paths, count, v, ours))
