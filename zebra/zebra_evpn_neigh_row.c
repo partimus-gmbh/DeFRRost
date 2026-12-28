@@ -352,8 +352,9 @@ static bool host_answers(const struct zneigh_facts *facts, const struct zneigh_r
 		return false;
 	if (CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT))
 		return true;
+	/* one that has only said its address was taken to answer while its MAC was at no segment */
 	return CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && facts->kind == ZNEIGH_KIND_LOCAL &&
-	       facts->active && mac_same(&row->mac, &facts->mac);
+	       facts->active && !facts->announced && mac_same(&row->mac, &facts->mac);
 }
 
 /* The tables have the address elsewhere, or with a host that has another MAC */
