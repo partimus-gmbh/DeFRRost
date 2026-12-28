@@ -7,10 +7,13 @@
 
 #include <zebra.h>
 
+#include "lib/darr.h"
 #include "lib/frrevent.h"
 #include "lib/ipaddr.h"
+#include "lib/json.h"
 #include "lib/monotime.h"
 #include "lib/printfrr.h"
+#include "lib/vty.h"
 
 #include "zebra/debug.h"
 #include "zebra/interface.h"
@@ -38,6 +41,19 @@ static struct {
 	unsigned int start_seconds;
 	struct event *start_timer;
 } flood;
+
+/* The entries of a read of which zebra cannot know whose they are */
+struct unknown {
+	/* a darr, no more than ZFLOOD_UNKNOWN_MAX of them */
+	struct zfdb_key *rows;
+	unsigned int count;
+};
+
+static struct {
+	/* of the read that is out, and of the last whole one */
+	bool reads;
+	struct unknown next, last;
+} looked;
 
 /* ---- the facts ---- */
 
@@ -193,6 +209,42 @@ void zflood_kick_instance(const struct zebra_evpn *zevpn)
 
 /* ---- the messages ---- */
 
+static void unknown_note(const struct zfdb_key *key)
+{
+	const struct zfdb_key *row;
+
+	/* a device that is read for another reason tells the entry once more */
+	darr_foreach_p (looked.next.rows, row)
+		if (zfdb_key_same(row, key))
+			return;
+	looked.next.count++;
+	if (darr_len(looked.next.rows) < ZFLOOD_UNKNOWN_MAX)
+		*darr_append(looked.next.rows) = *key;
+}
+
+static void unknown_clear(struct unknown *unknown)
+{
+	darr_free(unknown->rows);
+	unknown->count = 0;
+}
+
+void zflood_look_begins(void)
+{
+	unknown_clear(&looked.next);
+	looked.reads = true;
+}
+
+void zflood_look_ends(bool whole)
+{
+	if (whole && looked.reads) {
+		unknown_clear(&looked.last);
+		looked.last = looked.next;
+		looked.next = (struct unknown){};
+	}
+	unknown_clear(&looked.next);
+	looked.reads = false;
+}
+
 /* The flags of all entries of the VNI are those of one: whichever is wished puts them back */
 static void mark_again(const struct zebra_evpn *zevpn)
 {
@@ -236,7 +288,10 @@ void zflood_row_heard(const struct interface *vxlan_if, vni_t vni, const struct 
 	wished = call_wish(NULL, &key);
 	switch (zflood_heard(&heard, wished)) {
 	case ZFLOOD_NOTHING:
+		break;
 	case ZFLOOD_UNKNOWN:
+		if (looked.reads && row->read)
+			unknown_note(&key);
 		break;
 	case ZFLOOD_KICK:
 		zfdb_table_kick(table, &key);
@@ -333,6 +388,47 @@ void zflood_show(struct vty *vty, struct json_object *json, const struct zebra_e
 	zfdb_row_show(vty, json, &row);
 }
 
+unsigned int zflood_unknown_count(void)
+{
+	return looked.last.count;
+}
+
+void zflood_unknown_show(struct vty *vty, struct json_object *json)
+{
+	struct json_object *json_unknown = NULL, *json_rows = NULL, *json_row;
+	const struct interface *ifp;
+	const struct zfdb_key *key;
+	char name[IFNAMSIZ];
+
+	if (json) {
+		json_unknown = json_object_new_object();
+		json_rows = json_object_new_array();
+		json_object_int_add(json_unknown, "count", looked.last.count);
+	} else if (looked.last.count) {
+		vty_out(vty, "Flood entries that no zebra is known to have written: %u\n",
+			looked.last.count);
+	}
+	darr_foreach_p (looked.last.rows, key) {
+		ifp = zevpn_dev_live_incarnation(key->ifindex) == key->incarnation
+			      ? if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex)
+			      : NULL;
+		strlcpy(name, ifp ? ifp->name : "-", sizeof(name));
+		if (!json) {
+			vty_out(vty, " VNI %u on %s to %pIA\n", key->vni, name, &key->ip);
+			continue;
+		}
+		json_row = json_object_new_object();
+		json_object_string_add(json_row, "interface", name);
+		json_object_int_add(json_row, "vni", key->vni);
+		json_object_string_addf(json_row, "vtep", "%pIA", &key->ip);
+		json_object_array_add(json_rows, json_row);
+	}
+	if (json) {
+		json_object_object_add(json_unknown, "rows", json_rows);
+		json_object_object_add(json, "floodUnknown", json_unknown);
+	}
+}
+
 /* ---- the ends ---- */
 
 void zflood_device_ended(ifindex_t ifindex, int64_t incarnation)
@@ -359,4 +455,6 @@ void zflood_terminate(void)
 		zfdb_table_fini(&flood.table);
 	flood.made = false;
 	flood.over = true;
+	unknown_clear(&looked.next);
+	unknown_clear(&looked.last);
 }

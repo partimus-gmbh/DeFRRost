@@ -506,7 +506,8 @@ together. By them it knows the entries of a zebra before it, and removes them at
 the end of its start also where the VNI has left the configuration or its device,
 and with EVPN off. The kernel has one set of flags for all flood entries of a VNI
 on a device, so an entry added by hand takes them from the others or gets them.
-Flood entries without these flags on a VNI that zebra does not serve stay. An FRR that does not write the
+Flood entries without these flags on a VNI that zebra does not serve stay, and
+``show evpn json`` names them in ``floodUnknown``. An FRR that does not write the
 flags can have left some there: remove them with ``bridge fdb del``.
 
 The next hops and nexthop groups that such entries name have numbers of zebra's
@@ -4903,6 +4904,12 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      found nothing new, or it was the fourth.
    - ``found``: the MACs with such entries since zebra started, also those whose
      host is at this node now. zebra deletes the entries.
+
+   - ``floodUnknown``: the flood entries to one address on VXLAN devices that no
+     zebra is known to have written, as the last whole read found them:
+     ``count``, and ``rows`` with ``interface``, ``vni`` and ``vtep`` of the first
+     100. zebra leaves them alone. While EVPN is off ``leftoverRows`` is shown only
+     if there are such entries.
 
    The search is for the VNIs that zebra serves, and for those that ended since
    it started. If a VNI leaves the configuration or gets another VLAN while

@@ -609,6 +609,8 @@ static void look_does(enum zfdb_look_event event)
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ);
 		else if (dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_FAILURE)
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ_FAILED);
+		else
+			zflood_look_begins();
 	}
 	if (todo == ZFDB_LOOK_DO_PAUSE)
 		event_add_timer(zrouter.master, look_pause_ends, NULL, looking.look.pause,
@@ -672,6 +674,7 @@ void zfdb_look_ask(void)
 
 void zfdb_look_read_done(bool whole)
 {
+	zflood_look_ends(whole);
 	look_does(whole ? ZFDB_LOOK_EV_READ : ZFDB_LOOK_EV_READ_FAILED);
 }
 
@@ -882,6 +885,7 @@ void zfdb_look_show(struct vty *vty, struct json_object *json)
 		json_object_string_add(json_look, "look", state);
 		json_object_int_add(json_look, "wholeReads", looking.look.reads);
 		json_object_int_add(json_look, "found", looking.found);
+		zflood_unknown_show(vty, json_look);
 		json_object_object_add(json, "leftoverRows", json_look);
 		return;
 	}
@@ -890,6 +894,7 @@ void zfdb_look_show(struct vty *vty, struct json_object *json)
 			looking.look.state == ZFDB_LOOK_OVER ? "is over" : state);
 	else
 		vty_out(vty, "Leftover forwarding rows: looked for in %lu seconds\n", left);
+	zflood_unknown_show(vty, NULL);
 }
 
 static void looking_ends(void)

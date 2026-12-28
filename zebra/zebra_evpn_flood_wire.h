@@ -47,6 +47,16 @@ extern void zflood_start(unsigned int seconds);
 extern void zflood_start_time_over(void);
 /* zebra has read its configuration */
 extern void zflood_configured(void);
+/*
+ * All entries are read, or it was tried. Those of which zebra cannot know whose they
+ * are stay, and are kept for the show until the next whole read.
+ */
+#define ZFLOOD_UNKNOWN_MAX 100
+extern void zflood_look_begins(void);
+extern void zflood_look_ends(bool whole);
+extern unsigned int zflood_unknown_count(void);
+extern void zflood_unknown_show(struct vty *vty, struct json_object *json);
+
 /* There is a device that can have flood entries, with EVPN or without */
 extern bool zflood_look_needed(void);
 

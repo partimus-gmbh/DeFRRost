@@ -3685,6 +3685,9 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 	}
 	if (!zebra_evpn_on()) {
 		zevpn_undeclared_show(vty, json);
+		/* what EVPN left here before, or an operator wrote */
+		if (zflood_unknown_count())
+			zfdb_look_show(vty, json);
 		if (uj)
 			vty_json(vty, json);
 		return;

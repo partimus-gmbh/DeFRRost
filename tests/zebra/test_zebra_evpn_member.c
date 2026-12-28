@@ -2828,6 +2828,9 @@ static struct interface *bd_vx(void)
 	return if_lookup_by_name("vx", VRF_DEFAULT);
 }
 
+/* The first of many more VTEPs */
+#define MORE_VTEPS 0xc0000264
+
 /* The kernel tells of the entry to the VTEP, or it is read. marked: an earlier zebra wrote it */
 static void flood_told(const struct ipaddr *vtep, bool marked, bool read)
 {
@@ -3676,6 +3679,61 @@ static void restored_unmarked_rows(void)
 	      "gone");
 }
 
+/* The whole reads of a look, each with nr entries without the mark of a VNI in no domain */
+static void look_finds(unsigned int nr)
+{
+	const struct zflood_row row = { .permanent = true, .read = true };
+	const struct zflood_row told = { .permanent = true };
+	struct ipaddr vtep = restored_vtep;
+
+	zfdb_look_ask();
+	zebra_settle();
+	assert(kernel_reads_out());
+	for (; kernel_reads_out(); zebra_settle()) {
+		for (unsigned int i = 0; i < nr; i++) {
+			vtep.ipaddr_v4.s_addr = htonl(MORE_VTEPS + i);
+			zflood_row_heard(bd_vx(), 4444, &vtep, &row);
+		}
+		if (nr) {
+			/* the device is read for another reason too, and somebody writes meanwhile */
+			vtep.ipaddr_v4.s_addr = htonl(MORE_VTEPS);
+			zflood_row_heard(bd_vx(), 4444, &vtep, &row);
+			zflood_row_heard(bd_vx(), 4445, &vtep, &told);
+		}
+		kernel_reads_end();
+	}
+}
+
+static void check_unknown(const char *name, const char *want)
+{
+	struct json_object *json = json_object_new_object(), *unknown, *count, *rows;
+	char got[64];
+
+	zflood_unknown_show(NULL, json);
+	assert(json_object_object_get_ex(json, "floodUnknown", &unknown));
+	assert(json_object_object_get_ex(unknown, "count", &count));
+	assert(json_object_object_get_ex(unknown, "rows", &rows));
+	snprintfrr(got, sizeof(got), "%d, %zu shown", json_object_get_int(count),
+		   json_object_array_length(rows));
+	check(name, got, want);
+	json_object_free(json);
+}
+
+/* Entries of which nobody knows whose they are stay, and are kept for the show */
+static void restored_unknown_rows(void)
+{
+	flood_start();
+	kernel.flood = false;
+	start_ends();
+	check_unknown("unknown entries: there is none", "0, 0 shown");
+	look_finds(3);
+	check_unknown("unknown entries: each one of a read, once", "3, 3 shown");
+	look_finds(ZFLOOD_UNKNOWN_MAX + 20);
+	check_unknown("unknown entries: the first ones of many", "120, 100 shown");
+	look_finds(0);
+	check_unknown("unknown entries: the next look finds none", "0, 0 shown");
+}
+
 /* What an instance finds that is made behind the start is judged at once */
 static void restored_late_said_rows(void)
 {
@@ -3697,9 +3755,6 @@ static void restored_late_said_rows(void)
 	device_rows_settle();
 	check("behind the start: nobody says it, it goes at once", flood_there(), "gone");
 }
-
-/* The first of the VTEPs below */
-#define MORE_VTEPS 0xc0000264
 
 /* VTEPs that a session said and the next one does not, more than one turn ends */
 static void say_vteps(unsigned int nr)
@@ -6092,6 +6147,7 @@ int main(int argc, char **argv)
 	in_child("a late configuration: the cases ran to their end", restored_late_rows);
 	in_child("without the mark: the cases ran to their end", restored_unmarked_rows);
 	in_child("behind the start: the cases ran to their end", restored_late_said_rows);
+	in_child("unknown entries: the cases ran to their end", restored_unknown_rows);
 	in_child("told: the cases ran to their end", told_end_rows);
 	in_child("told, queued: the cases ran to their end", told_end_queued_rows);
 	in_child("told, a sweep's turn: the cases ran to their end", told_sweep_turn_rows);
