@@ -3695,9 +3695,9 @@ static void look_finds(unsigned int nr)
 			zflood_row_heard(bd_vx(), 4444, &vtep, &row);
 		}
 		if (nr) {
-			/* the device is read for another reason too, and somebody writes meanwhile */
-			vtep.ipaddr_v4.s_addr = htonl(MORE_VTEPS);
+			/* the last one again, the device is read for another reason too */
 			zflood_row_heard(bd_vx(), 4444, &vtep, &row);
+			/* and somebody writes meanwhile */
 			zflood_row_heard(bd_vx(), 4445, &vtep, &told);
 		}
 		kernel_reads_end();
@@ -3732,6 +3732,11 @@ static void restored_unknown_rows(void)
 	check_unknown("unknown entries: the first ones of many", "120, 100 shown");
 	look_finds(0);
 	check_unknown("unknown entries: the next look finds none", "0, 0 shown");
+	look_finds(3);
+	zflood_device_ended(bd_vx()->ifindex + 1, 1);
+	check_unknown("unknown entries: another device ends", "3, 3 shown");
+	zflood_device_ended(bd_vx()->ifindex, zevpn_dev_live_incarnation(bd_vx()->ifindex));
+	check_unknown("unknown entries: they go with their device", "0, 0 shown");
 }
 
 /* The flood entries that zebra asks for since the last check, by their devices */

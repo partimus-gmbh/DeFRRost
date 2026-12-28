@@ -42,17 +42,13 @@ static struct {
 	struct event *start_timer;
 } flood;
 
-/* The entries of a read of which zebra cannot know whose they are */
-struct unknown {
-	/* a darr, no more than ZFLOOD_UNKNOWN_MAX of them */
-	struct zfdb_key *rows;
-	unsigned int count;
-};
-
+/* The entries of which zebra cannot know whose they are, each a darr */
 static struct {
-	/* of the read that is out, and of the last whole one */
 	bool reads;
-	struct unknown next, last;
+	/* of the read that is out, as they come, an entry can be told twice */
+	struct zfdb_key *next;
+	/* of the last whole one, each once, but for the devices that have ended since */
+	struct zfdb_key *last;
 } looked;
 
 /* ---- the facts ---- */
@@ -210,39 +206,56 @@ void zflood_kick_instance(const struct zebra_evpn *zevpn)
 
 /* ---- the messages ---- */
 
-static void unknown_note(const struct zfdb_key *key)
+static int unknown_cmp(const void *a, const void *b)
 {
-	const struct zfdb_key *row;
-
-	/* a device that is read for another reason tells the entry once more */
-	darr_foreach_p (looked.next.rows, row)
-		if (zfdb_key_same(row, key))
-			return;
-	looked.next.count++;
-	if (darr_len(looked.next.rows) < ZFLOOD_UNKNOWN_MAX)
-		*darr_append(looked.next.rows) = *key;
+	return zfdb_key_cmp(a, b);
 }
 
-static void unknown_clear(struct unknown *unknown)
+/* Those that keep says stay, in their order */
+static void unknown_filter(struct zfdb_key **rows,
+			   bool (*keep)(const struct zfdb_key *row, const struct zfdb_key *before,
+					const void *arg),
+			   const void *arg)
 {
-	darr_free(unknown->rows);
-	unknown->count = 0;
+	const struct zfdb_key *row;
+	unsigned int kept = 0;
+
+	darr_foreach_p (*rows, row)
+		if (keep(row, kept ? &(*rows)[kept - 1] : NULL, arg))
+			(*rows)[kept++] = *row;
+	darr_setlen(*rows, kept);
+}
+
+static bool is_first(const struct zfdb_key *row, const struct zfdb_key *before, const void *arg)
+{
+	return !before || !zfdb_key_same(row, before);
+}
+
+static bool is_elsewhere(const struct zfdb_key *row, const struct zfdb_key *before, const void *arg)
+{
+	const struct zfdb_key *device = arg;
+
+	return row->ifindex != device->ifindex || row->incarnation != device->incarnation;
 }
 
 void zflood_look_begins(void)
 {
-	unknown_clear(&looked.next);
+	darr_reset(looked.next);
 	looked.reads = true;
 }
 
 void zflood_look_ends(bool whole)
 {
 	if (whole && looked.reads) {
-		unknown_clear(&looked.last);
+		if (looked.next)
+			qsort(looked.next, darr_len(looked.next), sizeof(*looked.next),
+			      unknown_cmp);
+		unknown_filter(&looked.next, is_first, NULL);
+		darr_free(looked.last);
 		looked.last = looked.next;
-		looked.next = (struct unknown){};
+		looked.next = NULL;
 	}
-	unknown_clear(&looked.next);
+	darr_free(looked.next);
 	looked.reads = false;
 }
 
@@ -293,7 +306,7 @@ void zflood_row_heard(const struct interface *vxlan_if, vni_t vni, const struct 
 		break;
 	case ZFLOOD_UNKNOWN:
 		if (looked.reads && row->read)
-			unknown_note(&key);
+			*darr_append(looked.next) = key;
 		break;
 	case ZFLOOD_KICK:
 		zfdb_table_kick(table, &key);
@@ -392,7 +405,7 @@ void zflood_show(struct vty *vty, struct json_object *json, const struct zebra_e
 
 unsigned int zflood_unknown_count(void)
 {
-	return looked.last.count;
+	return darr_len(looked.last);
 }
 
 void zflood_unknown_show(struct vty *vty, struct json_object *json)
@@ -405,12 +418,14 @@ void zflood_unknown_show(struct vty *vty, struct json_object *json)
 	if (json) {
 		json_unknown = json_object_new_object();
 		json_rows = json_object_new_array();
-		json_object_int_add(json_unknown, "count", looked.last.count);
-	} else if (looked.last.count) {
+		json_object_int_add(json_unknown, "count", darr_len(looked.last));
+	} else if (darr_len(looked.last)) {
 		vty_out(vty, "Flood entries that no zebra is known to have written: %u\n",
-			looked.last.count);
+			darr_len(looked.last));
 	}
-	darr_foreach_p (looked.last.rows, key) {
+	darr_foreach_p (looked.last, key) {
+		if (key - looked.last >= ZFLOOD_UNKNOWN_MAX)
+			break;
 		ifp = zevpn_dev_live_incarnation(key->ifindex) == key->incarnation
 			      ? if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex)
 			      : NULL;
@@ -435,8 +450,13 @@ void zflood_unknown_show(struct vty *vty, struct json_object *json)
 
 void zflood_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
+	const struct zfdb_key device = { .ifindex = ifindex, .incarnation = incarnation };
+
 	if (flood.made)
 		zfdb_table_device_ended(&flood.table, ifindex, incarnation);
+	/* its entries went with it */
+	unknown_filter(&looked.next, is_elsewhere, &device);
+	unknown_filter(&looked.last, is_elsewhere, &device);
 }
 
 void zflood_stop(void)
@@ -457,6 +477,6 @@ void zflood_terminate(void)
 		zfdb_table_fini(&flood.table);
 	flood.made = false;
 	flood.over = true;
-	unknown_clear(&looked.next);
-	unknown_clear(&looked.last);
+	darr_free(looked.next);
+	darr_free(looked.last);
 }

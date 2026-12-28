@@ -57,6 +57,7 @@ struct zfdb_key {
 	struct ipaddr ip;
 };
 
+extern int zfdb_key_cmp(const struct zfdb_key *a, const struct zfdb_key *b);
 extern bool zfdb_key_same(const struct zfdb_key *a, const struct zfdb_key *b);
 /* The key of a MAC names a station, no flood entry and no group's */
 extern bool zfdb_key_of_station(const struct zfdb_key *key);

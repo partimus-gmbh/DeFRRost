@@ -49,7 +49,8 @@ extern void zflood_start_time_over(void);
 extern void zflood_configured(void);
 /*
  * All entries are read, or it was tried. Those of which zebra cannot know whose they
- * are stay, and are kept for the show until the next whole read.
+ * are stay, and are kept for the show until the next whole read or the end of their
+ * device. It names so many of them, and counts all.
  */
 #define ZFLOOD_UNKNOWN_MAX 100
 extern void zflood_look_begins(void);

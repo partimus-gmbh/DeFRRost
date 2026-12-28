@@ -448,6 +448,8 @@ for case in [
     "unknown entries: each one of a read, once",
     "unknown entries: the first ones of many",
     "unknown entries: the next look finds none",
+    "unknown entries: another device ends",
+    "unknown entries: they go with their device",
     "unknown entries: the cases ran to their end",
     "flood by the binding: bgpd says the VTEP",
     "flood by the binding: another VLAN is nothing to them",
