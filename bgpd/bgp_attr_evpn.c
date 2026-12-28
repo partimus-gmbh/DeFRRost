@@ -95,6 +95,41 @@ bool bgp_attr_rmac(struct attr *attr, struct ethaddr *rmac)
 	return false;
 }
 
+/* Take the router MAC from attr, the member and the communities that say it. */
+static void attr_evpn_router_mac_drop(struct attr *attr)
+{
+	struct ecommunity *old = bgp_attr_get_ecommunity(attr);
+	struct ecommunity *ecom;
+
+	bgp_attr_set_rmac(attr, NULL);
+	if (!old ||
+	    !ecommunity_lookup(old, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC))
+		return;
+	ecom = ecommunity_dup(old);
+	ecommunity_strip(ecom, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC);
+	if (!ecom->size)
+		ecommunity_free(&ecom);
+	bgp_attr_set_ecommunity(attr, ecom);
+	/* a part that is not interned belongs to the attribute */
+	if (!old->refcnt)
+		ecommunity_free(&old);
+}
+
+void bgp_attr_evpn_gateway_set(struct attr *attr, const struct ipaddr *gateway)
+{
+	struct bgp_route_evpn *old = bgp_attr_get_evpn_overlay(attr);
+	struct bgp_route_evpn *bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
+
+	bre->type = OVERLAY_INDEX_GATEWAY_IP;
+	bre->gw_ip = *gateway;
+	bgp_attr_set_evpn_overlay(attr, bre);
+	/* a part that is not interned belongs to the attribute */
+	if (old && !old->refcnt)
+		evpn_overlay_free(old);
+	if (!ipaddr_is_zero(gateway))
+		attr_evpn_router_mac_drop(attr);
+}
+
 void bgp_attr_evpn_encaps(const struct attr *attr, bool *named, bool *vxlan)
 {
 	struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
