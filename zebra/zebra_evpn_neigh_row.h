@@ -226,10 +226,12 @@ struct zneigh_wish {
 	 * mark is written in NUD_PROBE: the kernel asks the host, and without an
 	 * answer the row ends. Left as it is it could stay for good. The host that
 	 * gets a remote row is asked in any case: it has only claimed the address.
-	 * With a MAC: so is the host of a row of the kernel's own that is stale
+	 * With a MAC: so is the host of a row of the kernel's own that is stale.
+	 * Sync, with stale: an answer would count here, so the host of a row in NUD_REACHABLE
+	 * is asked. Where none counts each answer would only bring the next question
 	 */
 	bool ask;
-	/* sync: a row in NUD_REACHABLE is written as stale, the kernel tells of the next answer */
+	/* sync: the tables know of no answer here, a row in NUD_REACHABLE does not stay so */
 	bool stale;
 	/*
 	 * with ask: a row of the kernel's own in NUD_REACHABLE is not asked. The host has

@@ -127,6 +127,7 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 		wish.router = facts->router;
 		wish.router_stays = facts->active;
 		wish.stale = facts->unheard;
+		wish.ask = facts->unheard && facts->in_reach;
 	} else if (facts->kind == ZNEIGH_KIND_LOCAL ||
 		   (facts->kind == ZNEIGH_KIND_NONE && !facts->known)) {
 		wish.want = ZNEIGH_WANT_KERNEL;
@@ -627,15 +628,19 @@ static enum zfdb_dev_msg op_end(struct zneigh_operation *op, enum zfdb_dev_outco
 
 /*
  * zebra does not say of a host that it answers if the kernel did not, and takes
- * no question away that the kernel asks it
+ * no question away that the kernel asks it. The row does not say when an answer came that
+ * the wish does not know of, and nobody is told of what is written here: so the kernel is
+ * to ask, and tells what comes of it
  */
 static uint16_t op_state(const struct zneigh_operation *op, const struct ethaddr *mac)
 {
-	bool stays = op->found.whose != ZNEIGH_NOBODYS && mac_same(&op->found.mac, mac) &&
-		     ((op->found.state == NUD_REACHABLE && !op->wish.stale) ||
-		      op->found.state == NUD_PROBE);
+	bool same = op->found.whose != ZNEIGH_NOBODYS && mac_same(&op->found.mac, mac);
 
-	return stays ? op->found.state : NUD_STALE;
+	if (same && op->found.state == NUD_REACHABLE && !op->wish.stale)
+		return NUD_REACHABLE;
+	if (same && op->found.state == NUD_REACHABLE && op->wish.ask)
+		return NUD_PROBE;
+	return same && op->found.state == NUD_PROBE ? NUD_PROBE : NUD_STALE;
 }
 
 /* Write the wish, over what the last look showed if there was one */
