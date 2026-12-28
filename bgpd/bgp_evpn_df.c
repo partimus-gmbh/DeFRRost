@@ -42,6 +42,7 @@ static struct bgp_evpn_df_conf *df_confs;
 /* The last answer of bgp_evpn_df_route_held(): when it is yes, each pass asks for a new one. */
 static bool df_eor_held;
 static void df_pass_ask(void);
+static void df_evi_mark(struct bgp_evpn_es_evi *es_evi);
 
 static int df_conf_cmp(const void *a, const void *b)
 {
@@ -403,17 +404,20 @@ static struct df_routes df_routes_of(const struct bgp_evpn_es_evi *es_evi, struc
 
 /*
  * The members as they are for one EVI: the mode of each, and whether it stands. Without
- * AC-DF their routes do not count for that.
+ * AC-DF their routes do not count for that. Returns those of this node.
  */
-static void df_members_look(struct df_members *m, const struct bgp_evpn_es_evi *es_evi)
+static struct df_routes df_members_look(struct df_members *m, const struct bgp_evpn_es_evi *es_evi)
 {
-	struct df_routes routes;
+	struct df_routes routes, own = {};
 
 	for (unsigned int i = 0; i < darr_len(m->members); i++) {
 		routes = df_routes_of(es_evi, m, i);
 		m->members[i].mode = routes.mode;
 		m->members[i].routes = !m->ac_df || routes.seen != EVPN_DF_SEEN_NOT;
+		if (i == m->own)
+			own = routes;
 	}
+	return own;
 }
 
 /*
@@ -690,7 +694,9 @@ void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi, const struct zapi_evpn_
 {
 	evpn_df_teller_add(&es_evi->df, told->number, told->older, known);
 	es_evi->df_vid = told->vid;
-	bgp_evpn_df_mark(es_evi->es);
+	/* the others have nothing of it, and thousands can come one by one */
+	df_evi_mark(es_evi);
+	df_pass_ask();
 }
 
 static void df_pass_ask(void);
@@ -762,9 +768,13 @@ static uint64_t df_now(void)
 	return monotime_ns() / 1000000;
 }
 
+/* A look at those whose time it is. The others have waits of their own. */
 static void df_wait_over(struct event *event)
 {
-	bgp_evpn_df_mark(EVENT_ARG(event));
+	struct bgp_evpn_es *es = EVENT_ARG(event);
+
+	es->df_retry = true;
+	df_pass_ask();
 }
 
 /* The next look at es in rest ms, for the wait of an EVI or the end of the beginning. 0: none. */
@@ -949,10 +959,10 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 	};
 	struct df_finding found = {};
 	struct evpn_df_answer answer;
-	struct df_routes routes;
+	struct df_routes own;
 
 	facts.held = bgp_evpn_lease_may_open(facts.open);
-	df_members_look(m, es_evi);
+	own = df_members_look(m, es_evi);
 	answer = df_elect(es_evi->es, m, v, conf && df_conf_lowest(conf, v));
 	/* a disabled segment closes by itself, whatever the others say */
 	facts.differs = facts.entry != EVPN_ES_ENTRY_DISABLED &&
@@ -965,11 +975,9 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 		facts.elected = answer.forwarder == m->own;
 		found.stands = m->members[m->own].routes;
 		/* its wait begins with the last of what the others have to hear, and to say */
-		if (facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE) {
-			routes = df_routes_of(es_evi, m, m->own);
-			found.stands = routes.per_es && routes.per_evi && facts.held &&
+		if (facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
+			found.stands = own.per_es && own.per_evi && facts.held &&
 				       evpn_port_evi_heard(&facts);
-		}
 	}
 	found.word = evpn_port_evi_word(&facts);
 	return found;
@@ -1342,7 +1350,10 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 	look->es->df_waits |= es_evi->df_waits;
 }
 
-/* All EVIs, or those that are marked or wait. Whether the beginning is over needs each of them. */
+/*
+ * All EVIs, or those that are marked, wait, or had their time. Whether the beginning is over
+ * needs each of them.
+ */
 static void df_look_through(struct df_look *look, bool all)
 {
 	struct bgp_evpn_es *es = look->es;
@@ -1354,7 +1365,8 @@ static void df_look_through(struct df_look *look, bool all)
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
 		if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 			continue;
-		if (all || es_evi->df_waits || bgp_evpn_df_marks_anywhere(es_evi))
+		if (all || es_evi->df_waits || bgp_evpn_df_marks_anywhere(es_evi) ||
+		    evpn_df_wait_due(&es_evi->df_wait, look->now))
 			df_evi_look(look, es_evi);
 		look->rest = df_sooner(look->rest, evpn_df_wait_rest(&es_evi->df_wait, look->now));
 		evis++;

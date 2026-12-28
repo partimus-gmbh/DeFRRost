@@ -304,6 +304,8 @@ extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_t
 			      const struct evpn_df_received *received, uint64_t now);
 /* The ms until the next look at a wait that is not over, else 0. */
 extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
+/* evpn_df_wait_look() can take it a step on for the time alone */
+extern bool evpn_df_wait_due(const struct evpn_df_timer *wait, uint64_t now);
 /*
  * Whether a neighbor has told all it has, and the election knows it. told: the answer of
  * the look before in this session. marker: its End-of-RIB is parsed, and so is what came in

@@ -214,6 +214,12 @@ unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
 	return rest(wait, EVPN_DF_WAIT_MS, now);
 }
 
+bool evpn_df_wait_due(const struct evpn_df_timer *wait, uint64_t now)
+{
+	return wait->wait == EVPN_DF_WAIT_WORK ||
+	       (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now));
+}
+
 bool evpn_df_neighbor_told(bool told, bool marker, bool open)
 {
 	return marker && (told || !open);
