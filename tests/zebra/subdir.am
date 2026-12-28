@@ -869,6 +869,35 @@ tests_zebra_test_zebra_tc_ident_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_tc_ident.py \
 	# end
+# whether the kernel tells of a flooded frame: the state and the counts, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_tc_miss
+endif
+tests_zebra_test_zebra_tc_miss_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_tc_miss_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_tc_miss_LDADD = \
+	zebra/zebra_tc_miss.$(OBJEXT) zebra/zebra_tc_miss_child.$(OBJEXT) $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_tc_miss_SOURCES = tests/zebra/test_zebra_tc_miss.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_tc_miss.py \
+	# end
+# the test itself, on the kernel and with ends of its process that are planted
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_tc_miss_kernel
+endif
+tests_zebra_test_zebra_tc_miss_kernel_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_tc_miss_kernel_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_tc_miss_kernel_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
+tests_zebra_test_zebra_tc_miss_kernel_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=syscall -Wl,--wrap=fork -Wl,--wrap=fopen -Wl,--wrap=gzopen \
+	# end
+tests_zebra_test_zebra_tc_miss_kernel_SOURCES = \
+	tests/zebra/test_zebra_tc_miss_kernel.c \
+	tests/zebra/test_zebra_tc_miss_plant.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_tc_miss_kernel.py \
+	# end
 # the same filters and the kernel, in a network namespace of the program
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_tc_kernel
