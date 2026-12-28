@@ -30,6 +30,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.evpn_segment import no_segment_ok
 from lib.topogen import get_topogen
 from port_active import (
     HOW,
@@ -308,6 +309,23 @@ def test_a_segment_that_changes_its_mode(quiet):
     assert forwards("leaf1") == list(VNIS)
     for leaf in SEGMENT:
         configured(leaf)
+    within(SOON, lambda: one_serves("leaf1", quiet), "leaf1 serves the port")
+
+
+def test_the_segment_of_the_standby_goes_and_comes(quiet):
+    "The port is as any other without it, whatever the sign was, and has it again then."
+
+    def free():
+        if not link_is_up("leaf2"):
+            return "the link is held"
+        if quiet == "lacp" and lacp_state("leaf2") & 0x38 != 0x38:
+            return "LACP says %#x" % lacp_state("leaf2")
+        return None
+
+    assert free() is not None, "there is no sign in front of it"
+    assert no_segment_ok(get_topogen().gears["leaf2"], "es1")
+    within(SOON, free, "no sign without a segment")
+    configured("leaf2")
     within(SOON, lambda: one_serves("leaf1", quiet), "leaf1 serves the port")
 
 
