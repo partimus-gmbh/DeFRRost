@@ -2388,14 +2388,14 @@ static enum bgp_evpn_absent df_shown_wait(const struct bgp_evpn_es *es)
  */
 static const struct peer *df_awaited(const struct bgp_evpn_es *es, const struct listnode **node)
 {
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
 	const enum bgp_evpn_absent shown = df_shown_wait(es);
-	const struct bgp *bgp = bgp_get_evpn();
 	const bool table = df_table_waits(es);
 	const struct peer *peer;
 
-	if (!bgp || (bgp_evpn_first_routes_in(shown) && !table))
+	if (!att || (bgp_evpn_first_routes_in(shown) && !table))
 		return NULL;
-	for (*node = *node ? listnextnode(*node) : listhead(bgp->peer); *node;
+	for (*node = *node ? listnextnode(*node) : listhead(att->transport->peer); *node;
 	     *node = listnextnode(*node)) {
 		peer = listgetdata(*node);
 		if (!table && !CHECK_FLAG(peer->evpn_awaited, 1U << shown))

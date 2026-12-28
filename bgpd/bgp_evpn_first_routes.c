@@ -252,12 +252,13 @@ static void word_send(enum zapi_evpn_first_routes word)
 
 static void word_look(struct event *event)
 {
-	struct bgp *bgp = bgp_get_evpn();
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
+	struct bgp *bgp = att ? att->transport : NULL;
 	struct bgp_evpn_word_facts facts = {
 		.state = first_routes[BGP_EVPN_ABSENT_LONG].state,
 		.reachable = neighbor_reachable(bgp),
 		.table_waits = bgp && bgp_gr_table_waits(bgp, AFI_L2VPN, SAFI_EVPN),
-		.nobody = bgp && !first_routes_sessions && !listcount(bgp->listen_ranges),
+		.nobody = !bgp || (!first_routes_sessions && !listcount(bgp->listen_ranges)),
 		.loaded = bgp_gr_load_over(),
 		.conn = bgp_zebra_evpn_connected() ? bgp_zebra_num_connects() : 0,
 		.sends = zebra_announce_count(&bm->zebra_announce_early_head) ||
