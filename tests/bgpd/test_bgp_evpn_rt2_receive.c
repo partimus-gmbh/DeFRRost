@@ -2542,6 +2542,58 @@ static void segment_peer_behind_another_case(void)
 	segment_go(REMOTE);
 }
 
+static void changing_host_said_again(uint32_t seq)
+{
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+
+	key_of(&changing_host[0], &evp, &prd);
+	given("a host of this node said again",
+	      !bgp_evpn_local_macip_add(base, L2VNI, &evp.prefix.macip_addr.mac,
+					&evp.prefix.macip_addr.ip, 0, 0, seq, &changing_esi));
+}
+
+/*
+ * The neighbor of a peer's route is down, and the route is not cleared yet: it
+ * has no word. A restart that keeps the route keeps the word.
+ */
+static void segment_peer_down_case(void)
+{
+	const struct told *t = told_of(&changing_host[0]);
+
+	segment_go(PORT_UP);
+	changing_host_learn(OF_BOTH);
+	given("zebra hears of the peer", CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+
+	from->connection->status = Idle;
+	SET_FLAG(from->sflags, PEER_STATUS_NSF_WAIT);
+	changing_host_said_again(1);
+	drain_to_zebra();
+	check("a neighbor that restarts: its word of a host stays",
+	      t->command == ZEBRA_REMOTE_MACIP_ADD &&
+		      CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+
+	UNSET_FLAG(from->sflags, PEER_STATUS_NSF_WAIT);
+	changing_host_said_again(2);
+	drain_to_zebra();
+	check("a neighbor that is down: it has no word of a host",
+	      t->command == ZEBRA_REMOTE_MACIP_DEL);
+
+	from->connection->status = Established;
+	changing_host_forget(OF_BOTH);
+
+	changing_host_learn(OF_THIS_NODE);
+	beside_receive(&changing_host[0]);
+	memset(told, 0, sizeof(told));
+	from->connection->status = Idle;
+	drain_to_zebra();
+	check("a neighbor that went down before zebra heard its word: zebra hears none",
+	      !told_of(&changing_host[0])->sent);
+	from->connection->status = Established;
+	changing_host_forget(OF_BOTH);
+	segment_go(REMOTE);
+}
+
 /*
  * A local segment, its port down, whose only reference is a host of this node.
  * It ends, and the selection that brings takes the route of a peer elsewhere:
@@ -4951,6 +5003,7 @@ int main(int argc, char **argv)
 	segment_peer_withdraws_case();
 	segment_peer_word_case();
 	segment_peer_behind_another_case();
+	segment_peer_down_case();
 	segment_last_host_case();
 	circle_cases();
 	mac_alone_cases();
