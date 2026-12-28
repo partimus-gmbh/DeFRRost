@@ -41,6 +41,8 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_OPERATOR, /* "shutdown" */
 	/* the filters of an all-active segment cannot cover it as it is built */
 	ZEBRA_ADMIN_UNCOVERED,
+	/* an entry of a segment closes it, and it is no bond: no segment can be there */
+	ZEBRA_ADMIN_NO_BOND,
 	/* no uplink of the node has a link */
 	ZEBRA_ADMIN_UPLINKS,
 	/* protodown is what this one asks for, the link is left alone */
@@ -153,6 +155,12 @@ struct zebra_admin_env {
 	 * segment has no verdict. A link that is down is not set up.
 	 */
 	bool open_question;
+	/*
+	 * zebra starts or ends. An entry of a segment can name any link, and which ones do
+	 * is known behind the start: one with the mark of a hold is not set up before. A
+	 * link without it is not waited for.
+	 */
+	bool starts_or_ends;
 };
 
 /* some reason holds the link down */

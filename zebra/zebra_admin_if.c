@@ -294,12 +294,17 @@ static void admin_timer(struct event *t)
 	admin_event(EVENT_ARG(t), &ev);
 }
 
+static bool admin_starts_or_ends(void)
+{
+	return !admin_started || zebra_router_in_shutdown();
+}
+
 /* A port of a segment can have to stay down, and zebra may not know that yet. */
 static bool admin_open_question(struct interface *ifp, enum zebra_admin_event_type type)
 {
 	if (!IS_ZEBRA_IF_BOND_SLAVE(ifp) || type == ZEBRA_ADMIN_EV_LEFT)
 		return false;
-	return !admin_started || zebra_router_in_shutdown() || zebra_evpn_mh_member_unjudged(ifp);
+	return admin_starts_or_ends() || zebra_evpn_mh_member_unjudged(ifp);
 }
 
 /* One event of ifp's record: what follows from it is carried out. */
@@ -309,6 +314,7 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 	const struct zebra_admin_env env = {
 		.device = ifp->ifindex != IFINDEX_INTERNAL,
 		.open_question = admin_open_question(ifp, event->type),
+		.starts_or_ends = admin_starts_or_ends(),
 	};
 	struct zebra_admin_event ev = *event;
 	enum zebra_admin_op op;
@@ -350,6 +356,8 @@ static const char *admin_reason_str(enum zebra_admin_reason reason)
 		return "shutdown";
 	case ZEBRA_ADMIN_UNCOVERED:
 		return "evpn-segment-not-covered";
+	case ZEBRA_ADMIN_NO_BOND:
+		return "evpn-segment-not-a-bond";
 	case ZEBRA_ADMIN_START_DELAY:
 		return "startup-delay";
 	case ZEBRA_ADMIN_UPLINKS:

@@ -20,6 +20,22 @@ enum zebra_es_attachment_state zebra_es_plan_state(const struct zebra_es_plan_en
 	return ZEBRA_ES_ATTACHED;
 }
 
+/* A device whose frames get into no bridge is left alone: a slip of the pen can name an uplink */
+bool zebra_es_plan_holds(const struct zebra_es_plan_entry *entry)
+{
+	return zebra_es_plan_state(entry) == ZEBRA_ES_NOT_A_BOND &&
+	       entry->kind != EVPN_ES_ENTRY_ALL_ACTIVE && entry->port.bridged &&
+	       !entry->port.vxlan && !entry->port.closed_by_bond;
+}
+
+bool zebra_es_plan_hold_turns(const struct zebra_es_plan_entry *entry, bool held,
+			      enum zebra_es_plan_turn turn)
+{
+	const bool hold = entry && zebra_es_plan_holds(entry);
+
+	return hold != held && hold == (turn == ZEBRA_ES_PLAN_CLOSES);
+}
+
 /* The segment is where its entry wants it */
 static bool es_plan_in_place(const struct zebra_es_plan_entry *entry,
 			     const struct zebra_es_plan_attached *attached)

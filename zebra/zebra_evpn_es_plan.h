@@ -14,6 +14,10 @@
  *   can swap their segments, and no ESI is ever at two ports.
  * - Nothing is remembered between two runs. A step that did not take place is
  *   a step of the next run again.
+ * - An entry that is not all-active promises a port that is closed beside those of
+ *   the other nodes. At a device that is no bond no segment keeps that promise, so
+ *   the link of the device is held down where its frames get into a bridge. What
+ *   closes comes in front of the steps, what opens comes behind them.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -34,6 +38,11 @@ struct zebra_es_plan_port {
 	/* a device has the name, and zebra its index */
 	bool found;
 	bool bond;
+	bool vxlan;
+	/* it is a port of a bridge, or its bond, or a VLAN or MAC-VLAN device on it is one */
+	bool bridged;
+	/* it is a member of a bond that an entry closes: the segment there does it */
+	bool closed_by_bond;
 	ifindex_t ifindex;
 };
 
@@ -89,6 +98,23 @@ size_t zebra_es_plan(const struct zebra_es_plan_entry *entries, size_t n_entries
 
 /* The state of an entry, by the configuration and its port alone */
 enum zebra_es_attachment_state zebra_es_plan_state(const struct zebra_es_plan_entry *entry);
+
+/* The entry asks for a closed port, and to have the link of its device down is the one way */
+bool zebra_es_plan_holds(const struct zebra_es_plan_entry *entry);
+
+enum zebra_es_plan_turn {
+	/* in front of the steps of zebra_es_plan(), and of all else that can set a link up */
+	ZEBRA_ES_PLAN_CLOSES,
+	/* behind them */
+	ZEBRA_ES_PLAN_OPENS,
+};
+
+/*
+ * The link of a device is held or not, and is to be the other way from this turn on.
+ * entry: the one that names the device, or NULL.
+ */
+bool zebra_es_plan_hold_turns(const struct zebra_es_plan_entry *entry, bool held,
+			      enum zebra_es_plan_turn turn);
 
 #ifdef __cplusplus
 }
