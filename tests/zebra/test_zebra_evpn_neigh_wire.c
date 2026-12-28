@@ -2798,6 +2798,41 @@ static void question_ends_early(void)
 	}
 }
 
+/*
+ * What a host has said at another place says nothing here: a peer of the segment can hear
+ * it now. It is asked once, and an answer is told
+ */
+static void asked_where_it_is_now(void)
+{
+	const struct ipaddr addr = host(4);
+
+	ip = addr;
+	zneigh_start_ends();
+	segment_in_vlan();
+	mac_learned(plain_port(), &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	told_is("a host answers at an ordinary port", 4, true);
+	mac_learned(bond, &mac_a);
+	settle();
+	told_is("its MAC comes to the segment, nobody was heard there", 4, false);
+	state_is("its MAC comes to the segment, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	told_is("it answers there", 4, true);
+
+	zebra_evpn_del_local_mac(evpn, zebra_evpn_mac_lookup(evpn, &mac_a), true);
+	settle();
+	told_is("the bridge has forgotten the MAC", 4, false);
+	mac_learned(bond, &mac_a);
+	settle();
+	told_is("the bridge has learned the MAC again, nobody was heard since", 4, false);
+	state_is("the bridge has learned the MAC again, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	told_is("it answers once more", 4, true);
+}
+
 static void nobody_is_late(void)
 {
 	unsigned int uses = neigh_uses;
@@ -4049,6 +4084,7 @@ int main(int argc, char **argv)
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);
 		alone(port_goes_and_comes);
+		alone(asked_where_it_is_now);
 		alone(waits_for_the_segment);
 		alone(route_behind_a_belief);
 		alone(route_behind_a_held_one);
