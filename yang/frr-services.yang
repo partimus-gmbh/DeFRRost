@@ -1598,7 +1598,11 @@ module frr-services {
             description
               "The bond of the segment, by the name of its device. The
                device can come later. One that is no bond is not
-               attached.";
+               attached. If the segment is single-active or disabled,
+               such a device has to be closed all the same: its link is
+               held down while it is a port of a bridge, or its bond or a
+               VLAN device on it is one. A device below that has a separate
+               port to each node needs a bond with one member here.";
           }
         }
       }
@@ -1619,7 +1623,8 @@ module frr-services {
           }
           enum not-a-bond {
             description
-              "The device of that name is no bond.";
+              "The device of that name is no bond. Whether its link is
+               held down, the interface says.";
           }
         }
         config false;

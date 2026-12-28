@@ -25,6 +25,7 @@
 extern "C" {
 #endif
 
+struct interface;
 struct lyd_node;
 
 /* One entry of the configuration */
@@ -50,8 +51,14 @@ static inline enum evpn_es_entry zebra_es_conf_kind(const struct zebra_es_conf *
  */
 void zebra_evpn_es_conf_commit(const struct lyd_node *tree);
 
-/* The device of that name came, changed or has the name now */
+/* The device of that name came, changed, went or has the name now */
 void zebra_evpn_es_conf_device(const char *ifname);
+
+/*
+ * In front of an event that can set the link of ifp up: what the message says of the device
+ * is known, and an entry can close it.
+ */
+void zebra_evpn_es_conf_closes(struct interface *ifp);
 
 /* The entries in the order of their ESIs. Their number is returned. */
 size_t zebra_evpn_es_conf_entries(const struct zebra_es_conf **entries);

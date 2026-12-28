@@ -3650,6 +3650,45 @@ Single-active segments
 **That one node alone has a VLAN open is promised for a segment whose nodes all have the
 mode** ``single-active``.
 
+.. _evpn-es-plain-port:
+
+**The port to the device below has to be a bond on each node, also where it is one single
+port.** Make a bond with one member of it. LACP is not needed, the device below sees an
+ordinary port. The filters that close a VLAN are at the bond. A plain port has no segment,
+``show evpn es`` says ``not-a-bond``, and nothing could close it.
+
+So while an entry that is ``single-active``, or that has ``admin-state disable``, names a
+plain port, **zebra holds the link of the port down**. It does so for a port of a bridge,
+for one with a ``vlan`` sub-interface in a bridge, and for a member of a bond that is in
+one, unless another such entry names the bond: name the bond, not the member. The member is
+held also when the bond has an ``all-active`` segment, so a wrong name takes the link down
+there, with the warning. If the bond has more members, the others stay up and the bond stays
+open. A device whose frames get into no bridge is left alone. The log has a
+warning, and ``show evpn es ESI`` and ``show interface`` say ``link held down`` with the
+reason ``evpn-segment-not-a-bond``. The link goes up again when the entry goes, is
+``all-active`` or names another device, and when the port leaves the bridge. What :ref:`evpn-es-filters` says of a held link holds here too.
+
+To make a bond of the port ``swp5``, in the bridge ``br0`` with the VLANs 10 and 20:
+
+1. Take the port out of the bridge, and make the bond::
+
+      ip link set dev swp5 nomaster
+      ip link add bond5 type bond mode active-backup miimon 100
+      ip link set dev swp5 down
+      ip link set dev swp5 master bond5
+
+2. Commit ``bond5`` as the ``interface`` of the segment, before the bond is in the
+   bridge. It is closed from its first frame on then.
+3. Put the bond into the bridge::
+
+      ip link set dev bond5 master br0
+      bridge vlan add dev bond5 vid 10
+      bridge vlan add dev bond5 vid 20
+      ip link set dev bond5 up
+
+Write the same into the network configuration of the node, so that it is there after a
+start.
+
 While two nodes of a segment say different modes, each of them that has heard the other
 closes the port. That is no promise. Two ports can be open, which is a loop as long as it
 lasts:

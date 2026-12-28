@@ -501,7 +501,9 @@ static void every_pair_of_lists(void)
 				entries[n_entries++] = (struct zebra_es_plan_entry){
 					.esi = esi_of(esi),
 					.names_interface = true,
-					.port = { true, true, is == MOVED ? esi + 11 : esi + 1 },
+					.port = { .found = true,
+						  .bond = true,
+						  .ifindex = is == MOVED ? esi + 11 : esi + 1 },
 					.kind = EVPN_ES_ENTRY_ALL_ACTIVE,
 				};
 		}
@@ -517,6 +519,155 @@ static void every_pair_of_lists(void)
 	}
 	printf("lists: %lu runs\n", runs);
 	check("lists: five ESIs, each in either list or in both", runs == 3125 && !wrong);
+}
+
+/* ---- the link that is held down ---- */
+
+/*
+ * Each entry at each device. What is held is written down as the few that are, not as
+ * the condition: a plain port, or what a VLAN device in a bridge is on.
+ */
+static void every_hold(void)
+{
+	static const enum evpn_es_entry kinds[] = {
+		EVPN_ES_ENTRY_ALL_ACTIVE,
+		EVPN_ES_ENTRY_SINGLE_ACTIVE,
+		EVPN_ES_ENTRY_DISABLED,
+	};
+	unsigned int wrong = 0, held = 0, runs = 0;
+
+	for (unsigned int bits = 0; bits < 64; bits++)
+		for (size_t k = 0; k < array_size(kinds); k++) {
+			const struct zebra_es_plan_entry entry = {
+				.names_interface = bits & 1,
+				.port = { .found = bits & 2,
+					  .bond = bits & 4,
+					  .vxlan = bits & 8,
+					  .bridged = bits & 16,
+					  .closed_by_bond = bits & 32,
+					  .ifindex = 1 },
+				.kind = kinds[k],
+			};
+			bool want = bits == (1 | 2 | 16) && k > 0;
+
+			wrong += zebra_es_plan_holds(&entry) != want;
+			/* what has a segment is closed by the segment */
+			wrong += zebra_es_plan_holds(&entry) &&
+				 zebra_es_plan_state(&entry) == ZEBRA_ES_ATTACHED;
+			held += want;
+			runs++;
+		}
+	check("holds: a port in a bridge that is no bond, for an entry that closes it",
+	      runs == 192 && held == 2 && !wrong);
+}
+
+/* The entry names a member, and its bond is in a bridge */
+static void member_holds(void)
+{
+	struct zebra_es_plan_entry entry = {
+		.names_interface = true,
+		.port = { .found = true, .bridged = true, .ifindex = 1 },
+		.kind = EVPN_ES_ENTRY_SINGLE_ACTIVE,
+	};
+
+	check("holds: the member of a bond in a bridge", zebra_es_plan_holds(&entry));
+	entry.port.closed_by_bond = true;
+	check("holds: not one whose bond another entry closes", !zebra_es_plan_holds(&entry));
+}
+
+/*
+ * From each configuration of a bond and of its member, or of a plain port, to each other
+ * one: what an entry closes before and behind the commit is closed at each moment of it.
+ */
+enum { NO_ENTRY = -1, ENTRY_KINDS = EVPN_ES_ENTRY_DISABLED + 1 };
+
+struct port_world {
+	/* the kinds of the entries that name the bond and the port */
+	int bond, port;
+	bool member;
+	bool held;
+	/* the kind of the segment at the bond, or NO_ENTRY */
+	int segment;
+};
+
+static bool closes(int kind)
+{
+	return kind != NO_ENTRY && kind != EVPN_ES_ENTRY_ALL_ACTIVE;
+}
+
+static bool port_closed(const struct port_world *w)
+{
+	return w->held || (w->member && closes(w->segment));
+}
+
+static void port_turn(struct port_world *w, enum zebra_es_plan_turn turn)
+{
+	const struct zebra_es_plan_entry entry = {
+		.names_interface = true,
+		.port = { .found = true,
+			  .bridged = true,
+			  .closed_by_bond = w->member && closes(w->bond),
+			  .ifindex = 1 },
+		.kind = w->port,
+	};
+
+	w->held ^= zebra_es_plan_hold_turns(w->port == NO_ENTRY ? NULL : &entry, w->held, turn);
+}
+
+/* The steps of the plan for the bond, one by one. open: how often the port was open behind one */
+static void port_pass(struct port_world *w, bool stays, unsigned int *open)
+{
+	const struct zebra_es_plan_entry entry = {
+		.esi = esi_of(0),
+		.names_interface = true,
+		.port = { .found = true, .bond = true, .ifindex = 2 },
+		.kind = w->bond,
+	};
+	const struct zebra_es_plan_attached attached = { esi_of(0), 2, w->segment };
+	struct zebra_es_plan_step steps[2];
+	size_t n = zebra_es_plan(&entry, w->bond != NO_ENTRY, &attached, w->segment != NO_ENTRY,
+				 steps);
+
+	for (size_t i = 0; i < n; i++) {
+		w->segment = steps[i].op == ZEBRA_ES_PLAN_DETACH ? NO_ENTRY : w->bond;
+		*open += stays && !port_closed(w);
+	}
+}
+
+static void every_commit(void)
+{
+	unsigned int open = 0, late = 0, wrong = 0, runs = 0;
+
+	for (int way = 0; way < 2 * 4 * 4 * 4 * 4; way++) {
+		struct port_world w = { .member = way & 1, .segment = NO_ENTRY };
+		int from_bond = way / 2 % 4 - 1, from_port = way / 8 % 4 - 1;
+		bool stays;
+
+		if (!w.member && (from_bond != NO_ENTRY || way / 32 % 4))
+			continue;
+		w.bond = w.segment = from_bond;
+		w.port = from_port;
+		port_turn(&w, ZEBRA_ES_PLAN_CLOSES);
+		wrong += closes(from_port) && !port_closed(&w);
+
+		w.bond = way / 32 % 4 - 1;
+		w.port = way / 128 - 1;
+		stays = closes(from_port) && closes(w.port);
+		port_turn(&w, ZEBRA_ES_PLAN_CLOSES);
+		open += stays && !port_closed(&w);
+		late += closes(w.port) && !closes(w.bond) && !w.held;
+		port_pass(&w, stays, &open);
+		wrong += w.segment != w.bond;
+		port_turn(&w, ZEBRA_ES_PLAN_OPENS);
+		open += stays && !port_closed(&w);
+		wrong += closes(w.port) != port_closed(&w) && !(w.member && closes(w.bond));
+		wrong += w.held && w.member && closes(w.bond);
+		runs++;
+	}
+	check("a commit: a port that is closed before it and behind it is never open",
+	      runs == 272 && !open);
+	check("a commit: a new hold is there in front of the first step", !late);
+	check("a commit: a port is held for as long as nothing else closes it", !wrong);
 }
 
 /* ---- the cases that have a name ---- */
@@ -562,6 +713,9 @@ int main(int argc, char **argv)
 	printf("%zu configurations, %zu events\n", n_confs, n_events());
 	named_cases();
 	every_pair_of_lists();
+	every_hold();
+	member_holds();
+	every_commit();
 	every_state();
 	every_event();
 	return failures ? 1 : 0;
