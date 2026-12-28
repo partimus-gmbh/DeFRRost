@@ -31,6 +31,7 @@
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/table_manager.h"
+#include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
@@ -312,6 +313,14 @@ static void check_vlans(const char *name, const char *want)
 
 /* The entry of the segment, as a commit has it. NULL: all-active and enabled. */
 static const struct zebra_es_conf *configured;
+
+/* There is no kernel to ask for the bond: it speaks no LACP */
+__typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp;
+
+struct zebra_if_lacp __wrap_zebra_if_bond_lacp(const struct zebra_if *bond_port)
+{
+	return (struct zebra_if_lacp){};
+}
 
 __typeof__(zebra_evpn_es_conf_find) __wrap_zebra_evpn_es_conf_find;
 

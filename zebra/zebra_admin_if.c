@@ -40,6 +40,7 @@ struct admin_link {
 	struct zebra_admin_reading reading;
 	bool served;  /* it has SERVED_MARK */
 	bool partner; /* it is in a bond with LACP and hears one */
+	bool distributes; /* and the bond gives it frames */
 	bool carrier;
 };
 
@@ -159,18 +160,23 @@ static enum zebra_admin_loss admin_read_loss(struct rtattr *const *info)
 	return ZEBRA_ADMIN_LOSS_SEEN;
 }
 
-/* The bonding driver speaks for itself while it hears nobody, and says so with these. */
-static bool admin_read_partner(struct rtattr *const *info)
+/* The LACP state of a member that has a carrier. */
+static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 {
 	struct rtattr *slave[IFLA_BOND_SLAVE_MAX + 1] = {};
-	const struct rtattr *state;
+	const struct rtattr *a;
+	uint8_t state;
 
 	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond") || !info[IFLA_INFO_SLAVE_DATA])
-		return false;
+		return;
 	netlink_parse_rtattr_nested(slave, IFLA_BOND_SLAVE_MAX, info[IFLA_INFO_SLAVE_DATA]);
-	state = slave[IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE];
-	return state && RTA_PAYLOAD(state) >= sizeof(uint8_t) &&
-	       !CHECK_FLAG(*(uint8_t *)RTA_DATA(state), LACP_STATE_DEFAULTED | LACP_STATE_EXPIRED);
+	a = slave[IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE];
+	if (!a || RTA_PAYLOAD(a) < sizeof(state))
+		return;
+	state = *(uint8_t *)RTA_DATA(a);
+	/* the bonding driver speaks for itself while it hears nobody, and says so with these */
+	link->partner = !CHECK_FLAG(state, LACP_STATE_DEFAULTED | LACP_STATE_EXPIRED);
+	link->distributes = CHECK_FLAG(state, LACP_STATE_DISTRIBUTING);
 }
 
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
@@ -194,7 +200,8 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 	link->reading.placed = admin_read_placed(link->ifp, tb, info);
 	link->reading.loss = admin_read_loss(info);
 	link->carrier = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP);
-	link->partner = link->carrier && admin_read_partner(info);
+	if (link->carrier)
+		admin_read_lacp(info, link);
 	return 0;
 }
 
@@ -250,18 +257,24 @@ bool zebra_if_bond_can_pass(const struct interface *ifp, bool members)
 	return members ? bond.monitors : bond.carrier;
 }
 
-void zebra_if_bond_lacp(const struct zebra_if *port, bool *lacp, bool *partner)
+struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
 {
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
 	const struct zebra_if *link = NULL;
+	struct zebra_if_lacp lacp = {};
 	struct admin_bond bond = {};
+	struct admin_link now;
 
-	*lacp = *partner = false;
-	if (admin_talk(port->ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond) || !bond.lacp)
-		return;
-	*lacp = true;
-	while ((link = zebra_evpn_port_link_next(port, link)))
-		*partner |= admin_look(link->ifp).partner;
+	lacp.unknown = admin_talk(port->ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond);
+	if (lacp.unknown || !bond.lacp)
+		return lacp;
+	lacp.speaks = true;
+	while ((link = zebra_evpn_port_link_next(port, link))) {
+		now = admin_look(link->ifp);
+		lacp.partner |= now.partner;
+		lacp.distributes |= now.distributes;
+	}
+	return lacp;
 }
 
 void zebra_if_links_down(const struct zebra_if *port, bool *down, bool *no_link)

@@ -49,11 +49,16 @@ extern void zebra_if_admin_fini(struct interface *ifp);
  */
 extern bool zebra_if_bond_can_pass(const struct interface *ifp, bool members);
 
-/*
- * By what the kernel says now: whether the port is a bond that speaks LACP, and whether it
- * hears a partner on one of its members. False both if there is no answer.
- */
-extern void zebra_if_bond_lacp(const struct zebra_if *port, bool *lacp, bool *partner);
+/* By what the kernel says now */
+struct zebra_if_lacp {
+	/* it did not answer about the port: the others are false, and say nothing */
+	bool unknown;
+	bool speaks; /* the port is a bond with LACP */
+	/* of one of its members that has a carrier */
+	bool partner;	  /* it hears one */
+	bool distributes; /* the bond gives it frames */
+};
+extern struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port);
 
 /*
  * By what the kernel says now: whether each link of the port is set down, and whether none

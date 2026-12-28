@@ -32,5 +32,6 @@ for step in [
     "the note that the ES route went",
     "the note that the ES route went out undecided",
     "all routes at a change of the mode or the administrative state",
+    "the EAD per ES routes when the host takes frames",
 ]:
     TestBgpEvpnEsWant.okfail("found when left out: " + step)

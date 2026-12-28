@@ -32,6 +32,8 @@ struct zebra_evpn_es_signal {
 	enum zevpn_signal_there there;
 	/* the last look at the port showed each VLAN closed, and none was to be open since */
 	bool seen_closed;
+	/* the last answer of the kernel about LACP at the port, once there was one */
+	bool lacp_known, lacp_speaks, lacp_partner;
 	/* the links were asked for the hold of an earlier zebra */
 	bool judged;
 	struct zevpn_signal signal;
