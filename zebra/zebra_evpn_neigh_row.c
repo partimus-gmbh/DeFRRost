@@ -301,6 +301,31 @@ static bool zebra_wrote(const struct ethaddr *mac, const struct zneigh_obj *obj)
 }
 
 /*
+ * A read of the table shows what zebra itself has written too, in front of the result of
+ * the write. No message does: with the same MAC that is a host that has spoken
+ */
+static bool zebra_writes(const struct zneigh_row *row, const struct zneigh_obj *obj)
+{
+	return row->of_read && obj && obj->state == ZFDB_OUT && mac_same(&row->mac, &obj->sent.mac);
+}
+
+/*
+ * The entry has another MAC by now, and zebra has not written that yet: the row is from
+ * before. With nothing to be written the read is younger than all that zebra has done.
+ *
+ * No word of a host is thrown away with it: the kernel has told of it by a message, and
+ * zebra ends when it hears that messages were dropped, see read_events(). If that ever
+ * changes, a read can be the only one to tell, and must not be dropped here.
+ */
+static bool read_is_old(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			const struct zneigh_obj *obj)
+{
+	return row->of_read && obj &&
+	       (obj->state == ZFDB_DUE || obj->state == ZFDB_OUT || obj->state == ZFDB_HOLD) &&
+	       facts->kind != ZNEIGH_KIND_NONE && !mac_same(&row->mac, &facts->mac);
+}
+
+/*
  * Somebody has put this MAC into a row of zebra's. Nobody has if the row had the
  * MAC before, or if nothing is known of the row yet: then it is an earlier
  * zebra's, and the tables have what is newer.
@@ -317,7 +342,7 @@ static bool mac_is_new(const struct ethaddr *mac, const struct zneigh_obj *obj)
 static bool host_said(const struct zneigh_facts *facts, const struct zneigh_row *row,
 		      const struct zneigh_obj *obj)
 {
-	if (!mac_is_new(&row->mac, obj))
+	if (!mac_is_new(&row->mac, obj) || zebra_writes(row, obj))
 		return false;
 	return !zebra_wrote(&row->mac, obj) ||
 	       (CHECK_FLAG(row->state, NUD_STALE) && facts->before.there &&
@@ -453,7 +478,7 @@ static enum zneigh_news news_of_host(const struct zneigh_facts *facts,
 enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj)
 {
-	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2)
+	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2 || read_is_old(facts, row, obj))
 		return ZNEIGH_NEWS_NONE;
 
 	switch (row->whose) {
@@ -489,7 +514,8 @@ bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row 
 	    CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT))
 		return false;
 	/* a claim is told as STALE, in any other state the kernel is asking already */
-	if (CHECK_FLAG(row->state, NUD_STALE) &&
+	if (CHECK_FLAG(row->state, NUD_STALE) && !zebra_writes(row, obj) &&
+	    !read_is_old(facts, row, obj) &&
 	    (row->whose == ZNEIGH_HOSTS ? row_is_new(facts, row, obj) : mac_is_new(&row->mac, obj)))
 		return true;
 	return facts->announced && mac_same(&row->mac, &facts->mac);
