@@ -236,6 +236,8 @@ struct bgp_evpn_es {
 	/* what the last pass said of the port, and how it came to that */
 	struct zapi_evpn_es_port port_told;
 	bool port_told_set;
+	/* port-active, and another node does not say port mode: the VLANs are shared */
+	bool port_shared;
 	struct evpn_port_facts port_facts;
 	/* the others hear of a changed mode, and of what this node heard first */
 	struct evpn_df_timer port_wait;

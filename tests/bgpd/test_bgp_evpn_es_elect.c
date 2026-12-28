@@ -262,11 +262,12 @@ static void port_read(struct stream *s)
 		return;
 	given("the word for the port can be read", zapi_evpn_es_port_decode(s, &said));
 	snprintfrr(told_port + strlen(told_port), sizeof(told_port) - strlen(told_port),
-		   "%s%s %" PRIu64 "%s",
+		   "%s%s %" PRIu64 "%s%s",
 		   strpbrk(told_zebra, "0123456789") ? "| "
 		   : told_port[0]		     ? ", "
 						     : "",
-		   evpn_port_word_text(said.word), said.newest, said.member ? " member" : "");
+		   evpn_port_word_text(said.word), said.newest, said.member ? " member" : "",
+		   said.shared ? " shared" : "");
 }
 
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
@@ -358,6 +359,7 @@ static char beside[512];
 /* more leaves of the entry, each behind a comma */
 static const char *leaves = "";
 #define SINGLE_ACTIVE ",\"mode\":\"single-active\""
+#define PORT_ACTIVE   ",\"mode\":\"port-active\""
 #define DISABLED      ",\"admin-state\":\"disable\""
 /* the second bridge domain is not in the configuration */
 static bool one_domain;
@@ -1952,6 +1954,53 @@ static bool port_is_free(void)
  * Another node says the other mode: the whole port closes, and its hosts are elsewhere
  * while zebra has it locked, whatever bgpd has said since.
  */
+static bool port_active_is_said(void)
+{
+	const struct says says = { .alg = 2, .caps = EVPN_DF_CAP_PORT_MODE, .pref = 32767 };
+	const struct says says_not = { .alg = 2, .pref = 32767 };
+	bool right;
+
+	leaves = PORT_ACTIVE;
+	/* AC-DF is not said beside it, whatever is configured */
+	right = configured("") && own_says(&says);
+	right &= configured("\"port-mode-capability\":false") && own_says(&says_not);
+	/* a range divides the EVIs */
+	right &= !configured("\"evi-range\":[{\"start\":1,\"end\":2}]");
+	leaves = SINGLE_ACTIVE;
+	right &= !configured("\"port-mode-capability\":false");
+	return right;
+}
+
+/* The word for the port says whether the others go by the port too. */
+static bool port_active_is_shared(void)
+{
+	const struct says same = { .alg = 2, .caps = EVPN_DF_CAP_PORT_MODE, .pref = 1 };
+	const struct says not_same = { .alg = 2, .pref = 1 };
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	leaves = PORT_ACTIVE;
+	given("the entry", configured(""));
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_port[0] = told_zebra[0] = '\0';
+	node_says(OTHER, &same, 1, false);
+	right = port_heard("") && SHOWN("election", "\"portModeInUse\":true") &&
+		SHOWN("election", "\"portShared\":false");
+	node_says(OTHER, &not_same, 1, false);
+	right &= strstr(told_port, "shared") && SHOWN("election", "\"portModeInUse\":false") &&
+		 SHOWN("election", "\"portShared\":true");
+	told_port[0] = '\0';
+	/* this node vouches for the other one */
+	right &= configured("\"port-mode-capability\":false");
+	right &= told_port[0] && !strstr(told_port, "shared");
+	told_port[0] = '\0';
+	right &= configured("") && strstr(told_port, "shared");
+	told_port[0] = '\0';
+	node_says(OTHER, &same, 1, false);
+	return right && told_port[0] && !strstr(told_port, "shared");
+}
+
 static bool port_is_shut(void)
 {
 	bool right;
@@ -4208,6 +4257,8 @@ int main(int argc, char **argv)
 		{ "a single-active EVI waits for the table behind a restart",
 		  single_active_waits_for_the_table, true },
 		{ "a disabled segment is shut and begins anew", disabled_is_shut },
+		{ "a port-active segment says port mode", port_active_is_said },
+		{ "the word for a port-active port says who goes by it", port_active_is_shared },
 		{ "a number for the port ends with the zebra that drew it",
 		  number_ends_with_zebra },
 	};
