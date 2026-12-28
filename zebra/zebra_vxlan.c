@@ -454,6 +454,39 @@ static void zevpn_print_neigh_all_evpn_detail(struct zebra_evpn *zevpn, void *ar
 		json_object_object_add(json, vni_str, json_evpn);
 }
 
+/* The router MACs of tenants that the neighbor n of a single VXLAN device has no room for */
+static void svd_nh_print_losers(struct zebra_neigh *n, struct vty *vty, json_object *json)
+{
+	struct svd_neigh *nh = container_of(n, struct svd_neigh, neigh);
+	json_object *json_macs = NULL, *json_mac;
+	const struct svd_nh_claim *claim;
+
+	frr_each (svd_nh_claims_const, nh->claims, claim) {
+		if (!svd_nh_claim_loses(claim, &n->emac))
+			continue;
+		if (!json) {
+			vty_out(vty, "  Not in use: RMAC %pEA of VRF %s\n", &claim->mac,
+				vrf_id_to_name(claim->tenant));
+			continue;
+		}
+		if (!json_macs) {
+			json_macs = json_object_new_array();
+			json_object_object_add(json, "routerMacsNotInUse", json_macs);
+		}
+		json_mac = json_object_new_object();
+		json_object_string_add(json_mac, "vrf", vrf_id_to_name(claim->tenant));
+		json_object_string_addf(json_mac, "routerMac", "%pEA", &claim->mac);
+		json_object_array_add(json_macs, json_mac);
+	}
+}
+
+/* The next hop n of a tenant names a router MAC, and its single VXLAN device has another's */
+static bool hop_loses(const struct zebra_neigh *n)
+{
+	return n->svd_nh && svd_nh_claim_loses(&container_of(n, struct tenant_hop, neigh)->claim,
+					       &n->svd_nh->emac);
+}
+
 /* print a specific next hop for an l3vni, or of a single VXLAN device (zl3vni NULL) */
 static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
 			    struct vty *vty, json_object *json)
@@ -476,7 +509,11 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 			vty_out(vty, "  Refcount: %u\n", svd_nh_paths(n));
 			if (stays)
 				vty_out(vty, "  Not used, stays for: %us\n", stays);
+			svd_nh_print_losers(n, vty, NULL);
 		} else {
+			if (hop_loses(n))
+				vty_out(vty, "  Not in use on %s, which has RMAC %pEA\n",
+					n->svd_nh->svd_if->name, &n->svd_nh->emac);
 			vty_out(vty, "  Refcount: %u\n",
 				nh_prefix_count(zl3vni->vrf_id, n, &paths));
 			vty_out(vty, "  Prefixes:\n");
@@ -495,7 +532,11 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 			json_object_int_add(json, "refCount", svd_nh_paths(n));
 			if (stays)
 				json_object_int_add(json, "unusedStaysForSeconds", stays);
+			svd_nh_print_losers(n, vty, json);
 		} else {
+			if (hop_loses(n))
+				json_object_string_addf(json, "vxlanDeviceRouterMac", "%pEA",
+							&n->svd_nh->emac);
 			json_hosts = json_object_new_array();
 			json_object_int_add(json, "refCount",
 					    nh_prefix_count(zl3vni->vrf_id, n, &paths));
@@ -1631,12 +1672,31 @@ static bool zl3vni_nh_mac_settle(struct zebra_l3vni *zl3vni, struct zebra_neigh 
 }
 
 /*
+ * The kernel has room for one router MAC of the VTEP on the device. The log has each
+ * other one when it is new, and again when it was in use since.
+ */
+static void svd_nh_claim_judge(const struct svd_neigh *nh, struct svd_nh_claim *claim)
+{
+	const struct zebra_neigh *n = &nh->neigh;
+	const bool loses = svd_nh_claim_loses(claim, &n->emac);
+
+	if (loses && !claim->told)
+		flog_warn(EC_ZEBRA_EVPN_RMAC_CONFLICT,
+			  "%s: VTEP %pIA has conflicting RMACs, %pEA of VRF %s is not in use beside %pEA of another VRF: routes that leave through the device itself do not reach it. Use a single shared system MAC on the VTEP, or a VXLAN device for each VNI.",
+			  n->svd_if->name, &n->ip, &claim->mac, vrf_id_to_name(claim->tenant),
+			  &n->emac);
+	if (loses || !memcmp(&claim->mac, &n->emac, ETH_ALEN))
+		claim->told = loses;
+}
+
+/*
  * A claim on the neighbor nh has changed, come or gone: its MAC is that of the wish.
  * With the device all its tenants go down, one behind the other. That moves nothing.
  */
 static void svd_nh_mac_settle(struct svd_neigh *nh)
 {
 	struct ethaddr mac;
+	struct svd_nh_claim *claim;
 
 	if (!if_is_operative(nh->neigh.svd_if))
 		return;
@@ -1651,6 +1711,8 @@ static void svd_nh_mac_settle(struct svd_neigh *nh)
 		 nh->stay.users);
 	nh->neigh.emac = mac;
 	zneigh_kick_on(nh->neigh.svd_if, &nh->neigh.ip);
+	frr_each (svd_nh_claims, nh->claims, claim)
+		svd_nh_claim_judge(nh, claim);
 }
 
 /*
@@ -1697,6 +1759,7 @@ static void nh_svd_look(struct interface *svd_if, vrf_id_t tenant, vni_t vni, st
 		n->svd_nh = svd_nh_lookup(svd_if, &n->ip) ?: svd_nh_add(svd_if, &n->ip, &n->emac);
 		nh = container_of(n->svd_nh, struct svd_neigh, neigh);
 		svd_nh_claims_add_head(nh->claims, claim);
+		claim->told = false;
 		svd_nh_does(&nh->neigh, SVD_NH_EV_USED);
 		first = nh->stay.users == 1;
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -1708,10 +1771,12 @@ static void nh_svd_look(struct interface *svd_if, vrf_id_t tenant, vni_t vni, st
 		svd_nh_claims_del(nh->claims, claim);
 		svd_nh_claims_add_head(nh->claims, claim);
 	}
+	claim->told = claim->told && !memcmp(&claim->mac, &n->emac, ETH_ALEN);
 	claim->tenant = tenant;
 	claim->mac = n->emac;
 	claim->up = true;
 	svd_nh_mac_settle(nh);
+	svd_nh_claim_judge(nh, claim);
 	/* it is new, or the kernel can have dropped the row since the last user went */
 	if (first)
 		zneigh_kick_on(svd_if, &n->ip);
