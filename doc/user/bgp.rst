@@ -2994,9 +2994,9 @@ not look at routes, at BGP sessions or at the peers: an uplink that is up and
 leads nowhere is good. The ports go down when no uplink is good, and stay as
 they are while one of several is.
 
-With the first uplink that is good again the members are set up at once. The BGP
-sessions can need longer, and until they are back the server's traffic to this PE
-is lost. An uplink that flaps alone takes the ports with it each time.
+With the first uplink that is good again the ports wait for the routes of the
+neighbors, see :ref:`evpn-mh-startup-delay`. An uplink that flaps alone takes the
+ports with it each time.
 
 A member that was down before stays down afterwards, and so does one with
 ``shutdown``. ``show evpn`` and ``show interface`` say that the ports are held.
@@ -3016,14 +3016,55 @@ the host. This holdtime is configurable via the following zebra commands -
 
 .. clicmd:: evpn mh mac-holdtime (0-86400)
 
+.. _evpn-mh-startup-delay:
+
 Startup delay
 """""""""""""
-When a switch is rebooted we wait for a brief period to allow the underlay
-and EVPN network to converge before enabling the ESs. For this duration the
-ES bonds are held protodown. The startup delay is configurable via the
-following zebra command -
+A PE that boots has no routes yet, and what a server sends to it is lost while the
+other PEs of the segment would carry it. So zebra holds the members of the segments'
+bonds down until bgpd has the first routes of its EVPN neighbors, and the server uses
+its links to the other PEs. The startup delay is the longest such wait:
 
 .. clicmd:: evpn mh startup-delay (0-3600)
+
+In seconds, 180 unless set. 0: the ports are never held for this.
+
+The wait begins when
+
+- the PE is new: it was rebooted, its container has a new network, or the bonds were
+  made anew while FRR was stopped. zebra gives a bond that serves the altname
+  ``frr-served-INDEX``, INDEX is its own number, and a new zebra that finds one at a
+  bond of a segment lets all ports be. So the ports stay as they are when a daemon or
+  all of FRR is restarted.
+- an uplink is good again and none was before (``evpn mh uplink``).
+
+It ends with the first of these:
+
+- The first routes are in: each configured EVPN neighbor has sent its End-of-RIB, or
+  had its time for it, and the address of at least one of them can be reached. A
+  neighbor whose session does not come up is waited for 10 seconds from the first
+  session on. With graceful restart in mode ``restarter`` it can be longer, see below.
+- EVPN is configured without a single neighbor for it.
+- The startup delay is over. This is so too when bgpd does not run, when no session
+  comes up, or when the only neighbors are those of a listen range and none comes.
+
+With graceful restart in mode ``restarter`` bgpd selects no EVPN route before all
+configured EVPN neighbors have sent their End-of-RIB, or ``select-defer-time`` is over,
+120 seconds unless set. This is so on a PE that boots too. While a neighbor that is
+configured is gone, the ports of such a PE open after that time, and the startup delay is
+the limit above it. ``show bgp l2vpn evpn es ESI`` says so and how long it still takes.
+To have the ports sooner, set a shorter ``select-defer-time`` or startup delay, or shut
+down the neighbor that is gone. In the default mode, ``helper``, no table waits, and the
+10 seconds above are all. A tenant VRF that waits for a neighbor of its own does not hold
+the ports: its routes come when that wait is over.
+
+What happens later begins no new wait, also when bgpd ends or loses all its neighbors.
+The segments that are held are not announced. Between the boot and the start of zebra
+the ports are as the network configuration of the host has left them.
+
+``show evpn`` says whether the ports are held and whether the first routes are in,
+``show interface`` has ``startup-delay`` as the reason at a member. A member that was
+down before, or has ``shutdown``, stays down afterwards.
 
 EAD-per-ES fragmentation
 """"""""""""""""""""""""
