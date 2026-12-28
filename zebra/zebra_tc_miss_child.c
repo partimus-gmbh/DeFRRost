@@ -308,9 +308,9 @@ CHILD_CODE static void set_up(const struct child *c)
 
 		if (!error || (message->kind == ZEBRA_TC_MISS_MESSAGE_MAY && error > 0))
 			continue;
-		/* what it lacks for a moment is no word about the key */
-		if (message->kind == ZEBRA_TC_MISS_MESSAGE_KEY && error > 0 && error != ENOMEM &&
-		    error != ENOBUFS && error != EAGAIN)
+		/* so a kernel says that it does not know the key: any other error says nothing of it */
+		if (message->kind == ZEBRA_TC_MISS_MESSAGE_KEY &&
+		    (error == EINVAL || error == EOPNOTSUPP))
 			say(c, ZEBRA_TC_MISS_SAID_REFUSED);
 		fail(c, ZEBRA_TC_MISS_STEP_MESSAGE + i);
 	}

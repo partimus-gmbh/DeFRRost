@@ -56,7 +56,7 @@ enum zebra_tc_miss_message_kind {
 	ZEBRA_TC_MISS_MESSAGE_MUST,
 	/* a kernel without IPv6 refuses it */
 	ZEBRA_TC_MISS_MESSAGE_MAY,
-	/* the filter with the key: refused, that is the answer of the test */
+	/* the filter with the key: a kernel that says it does not know it has answered the test */
 	ZEBRA_TC_MISS_MESSAGE_KEY,
 };
 
