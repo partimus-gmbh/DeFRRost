@@ -18,7 +18,10 @@
  * the queues run dry, and zebra has to do then what the facts of the end want,
  * computed from nothing.
  *
- * The program runs once more for each planted fault and has to find it.
+ * All of that takes minutes, so each mode and each way the node came to its role is a
+ * program of its own of this source, with WALK_SINGLE_ACTIVE and a bit in WALK_KINDS for each
+ * kind of explore_from(). The program without them has the cases by hand and goes through
+ * the walks once for each planted fault, up to where it is found.
  */
 
 #include <zebra.h>
@@ -29,6 +32,11 @@
 #include "jhash.h"
 #include "memory.h"
 #include "printfrr.h"
+
+#ifndef WALK_KINDS
+#define WALK_SINGLE_ACTIVE false
+#define WALK_KINDS	   0
+#endif
 
 DEFINE_MGROUP(TEST_DF_WORD, "test of the word of the election");
 DEFINE_MTYPE_STATIC(TEST_DF_WORD, STATES, "states");
@@ -1421,7 +1429,22 @@ static void seen_put(struct seen *seen, struct state *s, uint8_t events)
 	seen->slots[at] = ++seen->count;
 }
 
-/* Those with fewer events are looked at first, so a state is met by its shortest way. */
+#define KINDS 5
+
+static const char *const kind_text[KINDS] = {
+	"the peer wins",
+	"this node wins",
+	"there is no peer",
+	"this node leaves the role to the peer in charge when it comes back",
+	"this node comes back and there is no peer",
+};
+
+/*
+ * kind: the peer wins the EVI, or this node does, or there is no peer. The last two once more
+ * for a node that leaves the role to who is in charge when it comes back.
+ *
+ * Those with fewer events are looked at first, so a state is met by its shortest way.
+ */
 static unsigned int explore_from(unsigned int kind, unsigned int events)
 {
 	struct seen now = { .mask = (1 << 24) - 1 }, next;
@@ -1436,6 +1459,7 @@ static unsigned int explore_from(unsigned int kind, unsigned int events)
 	unsigned int count = 0;
 	struct state s;
 
+	assert(kind < KINDS);
 	passed_walk++;
 	now.slots = XCALLOC(MTYPE_STATES, ((size_t)now.mask + 1) * sizeof(*now.slots));
 	s = node;
@@ -1487,24 +1511,19 @@ static unsigned int explore_from(unsigned int kind, unsigned int events)
 	return count;
 }
 
-/*
- * The peer wins the EVI, or this node does, or there is no peer. The last two once more
- * for a node that leaves the role to who is in charge when it comes back. Each is walked
- * by itself, and first of all the one that a planted fault is about.
- */
-static unsigned int explore(unsigned int events)
+/* Each kind is walked by itself, first of all the one that the planted fault is about. */
+static void explore_fault(unsigned int events)
 {
 	const unsigned int first = fault >= OPEN_OUTLIVES	  ? 1
 				   : fault >= RELEASED_FROM_WAIT  ? 0
 				   : fault == RETURNS_BESIDE_PEER ? 3
 				   : fault >= LONE_ONE_RETURNS	  ? 4
 				   : fault >= KEPT_BESIDE_PEER	  ? 2
+				   : fault == HOLD_WITHOUT_RD	  ? 2
 								  : 0;
-	unsigned int count = 0;
 
-	for (unsigned int i = 0; i < 5 && !found; i++)
-		count += explore_from((first + i) % 5, events);
-	return count;
+	for (unsigned int i = 0; i < KINDS && !found; i++)
+		explore_from((first + i) % KINDS, events);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1925,11 +1944,47 @@ static void test_told_again(void)
 	result("told again: another life has none", gone);
 }
 
-int main(int argc, char **argv)
+static void test_walk(void)
+{
+	single_active = WALK_SINGLE_ACTIVE;
+	for (unsigned int kind = 0; kind < KINDS; kind++) {
+		unsigned int states;
+		char line[128];
+
+		if (!CHECK_FLAG(WALK_KINDS, 1 << kind))
+			continue;
+		states = explore_from(kind, 2);
+		if (found)
+			printf("%s\n", found);
+		printf("%u states\n", states);
+		snprintfrr(line, sizeof(line), "%s: every event and every second event",
+			   kind_text[kind]);
+		result(line, !found && states > 10000);
+		found = NULL;
+	}
+}
+
+static void test_faults(void)
 {
 	char line[128];
-	unsigned int states;
 
+	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
+		single_active = fault >= RELEASED_FROM_WAIT;
+		found = NULL;
+		explore_fault(2);
+		printf("seen as: %s\n", found ? found : "nothing");
+		snprintfrr(line, sizeof(line), "planted: %s", fault_text[fault]);
+		result(line, found);
+	}
+}
+
+int main(int argc, char **argv)
+{
+	if (WALK_KINDS) {
+		test_walk();
+		XFREE(MTYPE_STATES, passed);
+		return all_ok ? 0 : 1;
+	}
 	test_role();
 	test_read();
 	test_work();
@@ -1937,28 +1992,7 @@ int main(int argc, char **argv)
 	test_closing();
 	test_told_again();
 
-	states = explore(2);
-	if (found)
-		printf("%s\n", found);
-	printf("%u states\n", states);
-	result("every event and every second event, in every order of the steps",
-	       !found && states > 10000);
-	single_active = true;
-	found = NULL;
-	states = explore(2);
-	if (found)
-		printf("%s\n", found);
-	printf("%u states\n", states);
-	result("single-active: every event and every second event", !found && states > 10000);
-
-	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
-		single_active = fault >= RELEASED_FROM_WAIT;
-		found = NULL;
-		explore(2);
-		printf("seen as: %s\n", found ? found : "nothing");
-		snprintfrr(line, sizeof(line), "planted: %s", fault_text[fault]);
-		result(line, found);
-	}
+	test_faults();
 	XFREE(MTYPE_STATES, passed);
 	return all_ok ? 0 : 1;
 }

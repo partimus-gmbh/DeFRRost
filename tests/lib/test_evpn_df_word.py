@@ -30,8 +30,6 @@ for line in (
     "single-active: nothing is said of what the new zebra has not told",
     "told again: the same life has the word that was said",
     "told again: another life has none",
-    "every event and every second event, in every order of the steps",
-    "single-active: every event and every second event",
     "planted: the number of a word is not asked for",
     "planted: a port that goes down keeps the words",
     "planted: an EVI that is ready again keeps its number",
