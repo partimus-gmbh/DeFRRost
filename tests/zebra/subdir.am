@@ -1945,6 +1945,20 @@ tests_zebra_test_zebra_evpn_mh_signal_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_mh_signal.py \
 	# end
+# when a node that is new gives its hosts their ports, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_start
+endif
+tests_zebra_test_zebra_evpn_mh_start_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_start_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_start_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_start_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_start.c \
+	zebra/zebra_evpn_mh_start.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_start.py \
+	# end
 # what zebra does about a device somebody wants protodown, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_pd
