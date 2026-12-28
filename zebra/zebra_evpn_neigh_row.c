@@ -489,10 +489,20 @@ static enum zneigh_news news_of_host(const struct zneigh_facts *facts,
 						       : ZNEIGH_NEWS_NOT_ACTIVE;
 }
 
+/*
+ * A read says how the row is, not since when, and the kernel leaves it as it is when the
+ * MAC moves. What the host answers at the new place is told by a message
+ */
+static bool answer_is_old(const struct zneigh_facts *facts, const struct zneigh_row *row)
+{
+	return row->of_read && facts->elsewhere && row->whose != ZNEIGH_NOBODYS &&
+	       CHECK_FLAG(row->state, NUD_REACHABLE) && mac_same(&row->mac, &facts->mac);
+}
+
 enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj)
 {
-	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2)
+	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2 || answer_is_old(facts, row))
 		return ZNEIGH_NEWS_NONE;
 
 	switch (row->whose) {

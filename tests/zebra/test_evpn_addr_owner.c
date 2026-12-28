@@ -48,6 +48,7 @@ enum fault {
 	CLAIM_OUTLIVES_THE_PEER,
 	PLACE_WITHOUT_A_NUMBER,
 	WORD_WITHOUT_A_PLACE_LOST,
+	READ_IS_AN_ANSWER,
 	N_FAULTS,
 };
 
@@ -70,6 +71,7 @@ static const char *const fault_names[N_FAULTS] = {
 	[CLAIM_OUTLIVES_THE_PEER] = "a claim stays one when a peer has heard the host",
 	[PLACE_WITHOUT_A_NUMBER] = "a new place gives the MAC no number",
 	[WORD_WITHOUT_A_PLACE_LOST] = "a word in front of the MAC does not count at its port",
+	[READ_IS_AN_ANSWER] = "the old row of a host whose MAC has moved is read as its answer",
 };
 
 static enum fault fault;
@@ -555,6 +557,18 @@ static void row_goes(void)
 	settle();
 }
 
+/* The kernel has the row of the last answer as it was, wherever the MAC is since */
+static void row_is_read(void)
+{
+	const uint8_t place = w.place[w.host_mac];
+
+	if (w.gateway || w.host != ZADDR_HOST_ANSWERED || (!w.since && fault != READ_IS_AN_ANSWER))
+		return;
+	w.since = w.near = port_up(place) || place == NOWHERE;
+	w.asked = 0;
+	settle();
+}
+
 static void port_turns(uint8_t *up, uint8_t place)
 {
 	*up = !*up;
@@ -601,6 +615,7 @@ enum {
 	EV_CLAIM,
 	EV_ANSWER = EV_CLAIM + N_MACS,
 	EV_ROW_GOES = EV_ANSWER + N_MACS,
+	EV_READ,
 	EV_PEER,
 	EV_PEER_REFUSED = EV_PEER + 16,
 	EV_REMOTE = EV_PEER_REFUSED + 4,
@@ -635,6 +650,8 @@ static void step(uint8_t ev)
 		host_says(ev - EV_ANSWER, true);
 	} else if (ev == EV_ROW_GOES) {
 		row_goes();
+	} else if (ev == EV_READ) {
+		row_is_read();
 	} else if (ev < EV_PEER_REFUSED) {
 		const uint8_t kind = ev - EV_PEER;
 
@@ -723,6 +740,8 @@ static void event_name(char *buf, size_t len, uint8_t ev)
 		snprintfrr(buf, len, "MAC %u answers", ev - EV_ANSWER);
 	else if (ev == EV_ROW_GOES)
 		snprintfrr(buf, len, "the row goes");
+	else if (ev == EV_READ)
+		snprintfrr(buf, len, "the row is read");
 	else if (ev < EV_PEER_REFUSED)
 		snprintfrr(buf, len, "a peer of segment %u says MAC %u%s%s",
 			   (ev - EV_PEER) & 2 ? 2 : 1, (ev - EV_PEER) & 1,

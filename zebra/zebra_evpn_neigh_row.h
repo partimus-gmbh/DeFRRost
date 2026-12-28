@@ -140,6 +140,8 @@ struct zneigh_facts {
 	bool asks;
 	/* local, a peer has it: its row says that it answers, and that was at another place */
 	bool unheard;
+	/* local: it has answered, and its MAC was at another place then */
+	bool elsewhere;
 	bool router;
 	/*
 	 * the host is at a segment of this node. A peer can hear it instead, so it is
