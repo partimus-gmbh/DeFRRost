@@ -537,6 +537,39 @@ static void import_map_case(safi_t safi, bool aigp, const char *name)
 	end();
 }
 
+/*
+ * One answer is about an EVPN prefix route and a VPN route, and the import of each
+ * reads the metric. The copy of the first goes with its route, a metric that comes
+ * then is for the route that comes after it.
+ */
+static void import_map_beside_case(void)
+{
+	struct route_map *map = route_map_get("RED-BESIDE");
+	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
+
+	begin("an import map that reads the metric, an EVPN prefix route beside a VPN route");
+	assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	sent(INTERNAL, ROUTE, SAFI_EVPN);
+	sent(INTERNAL, OTHER, SAFI_MPLS_VPN);
+	answer(false, WAY_X | LABELLED, 10);
+	check("both have the metric", written(ROUTE, false) == 10 && written(OTHER, false) == 10);
+	answer(false, WAY_X | LABELLED, 20);
+	check("both have the new one", written(ROUTE, false) == 20 && written(OTHER, false) == 20);
+	withdrawn(INTERNAL, ROUTE, SAFI_EVPN);
+	answer(false, WAY_X | LABELLED, 30);
+	check("the withdrawn route has no import, the other one the metric",
+	      !path_in(red, ROUTE) && written(OTHER, false) == 30);
+	sent(INTERNAL, ROUTE, SAFI_EVPN);
+	check("it comes back with the metric of now", written(ROUTE, false) == 30);
+	answer(false, WAY_X | LABELLED, 40);
+	check("and follows the next one", written(ROUTE, false) == 40);
+	withdrawn(INTERNAL, ROUTE, SAFI_EVPN);
+	withdrawn(INTERNAL, OTHER, SAFI_MPLS_VPN);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	end();
+}
+
 /* a route of EXTERNAL needs a connected next hop, or not: it goes to the other entry of HOP */
 static void connected_check(bool on)
 {
@@ -698,6 +731,7 @@ int main(void)
 			"the IGP metric of an EVPN prefix route that an import map writes as the MED");
 	import_map_case(SAFI_EVPN, true,
 			"the IGP metric of an EVPN prefix route that an import map writes as the AIGP metric");
+	import_map_beside_case();
 	import_map_move_case();
 	import_moves_case(SAFI_MPLS_VPN,
 			  "an import with a next hop for others, the VPN route goes elsewhere");
