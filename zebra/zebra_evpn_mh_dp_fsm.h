@@ -777,7 +777,7 @@ enum zevpn_dp_reason_kind {
 	/* not enforced, up to MISSING */
 	/* the port is in bypass, and its frames go on without a filter */
 	ZEVPN_DP_REASON_BYPASS,
-	/* device is no bond */
+	/* device is no bond, and cannot be the port of this segment */
 	ZEVPN_DP_REASON_NO_BOND,
 	/* device is a VXLAN device for one VNI */
 	ZEVPN_DP_REASON_PER_VNI,

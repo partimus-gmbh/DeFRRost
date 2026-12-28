@@ -857,7 +857,7 @@ struct dp_want {
 	struct zebra_tc_own own;
 };
 
-/* A bond, and what is decided of the rows that open and close VLANs there. */
+/* A device that can be a port, and what is decided of the rows that open and close VLANs there. */
 struct dp_port {
 	ifindex_t ifindex;
 	/* the bridge it is in, IFINDEX_INTERNAL: in none, or nobody knows */
@@ -1274,6 +1274,16 @@ static bool row_marks(enum zebra_tc_row row)
 	return row == ZEBRA_TC_ROW_MARKER || row == ZEBRA_TC_ROW_PEER_MARKER;
 }
 
+/*
+ * The device can be the port of a segment: a bond, or one that is in none. A member is
+ * none: a row that closes it is in front of its bond, whose segment says what passes.
+ */
+static bool dev_carries(const struct zevpn_dp_dev *dev)
+{
+	return dev->kind == ZEVPN_DP_KIND_BOND ||
+	       (dev->kind == ZEVPN_DP_KIND_OTHER && dev->bond == IFINDEX_INTERNAL);
+}
+
 /* The kind of device has such a row. */
 static bool row_of_kind(enum zebra_tc_row row, const struct zevpn_dp_dev *dev)
 {
@@ -1283,7 +1293,7 @@ static bool row_of_kind(enum zebra_tc_row row, const struct zevpn_dp_dev *dev)
 	if (row_of_lacp(row))
 		return dev->kind == ZEVPN_DP_KIND_OTHER &&
 		       (!dev->bridge_known || dev->bond != IFINDEX_INTERNAL);
-	return dev->kind == (row == ZEBRA_TC_ROW_CLEAR ? ZEVPN_DP_KIND_BRIDGE : ZEVPN_DP_KIND_BOND);
+	return row == ZEBRA_TC_ROW_CLEAR ? dev->kind == ZEVPN_DP_KIND_BRIDGE : dev_carries(dev);
 }
 
 /* This pass showed that a mark of the device is not taken out in its bridge. */
@@ -1512,7 +1522,7 @@ static bool es_one_answer(const struct zevpn_dp_es *es)
 }
 
 /*
- * es NULL: the bond is the port of no segment, or nobody knows yet of which. An
+ * es NULL: the device is the port of no segment, or nobody knows yet of which. An
  * all-active one that tells no broadcast apart forwards for all.
  */
 static void rows_facts(struct dp_rows_facts *f, const struct dp_ctx *ctx, const struct dp_dev *dev,
@@ -1688,7 +1698,7 @@ static void ctx_ports(struct dp_ctx *ctx)
 		/* a closed one needs no bridge, for the others nobody can say now what is wanted */
 		if (es && (!es->port_known || (!es->closed && dp_dev_unknown(dev))))
 			es = NULL;
-		if (dev->dev->kind != ZEVPN_DP_KIND_BOND ||
+		if (!dev_carries(dev->dev) ||
 		    (!es && !(dev->look && (darr_len(dev->look->own) || dev->look->vlans))))
 			continue;
 		rows_facts(&f, ctx, dev, es);
@@ -1709,7 +1719,7 @@ static void ctx_ports(struct dp_ctx *ctx)
 	}
 }
 
-/* NULL: no bond, or one without a segment and without a filter of zebra's. */
+/* NULL: it can be no port, or is one without a segment and without a filter of zebra's. */
 static const struct dp_port *ctx_port(const struct dp_ctx *ctx, ifindex_t ifindex)
 {
 	for (unsigned int i = 0; i < darr_len(ctx->ports); i++)
@@ -2129,8 +2139,8 @@ static void plan_vlans(struct zevpn_dp_write **writes, const struct dp_ctx *ctx,
 	const struct dp_dev *dev = ctx_dev(ctx, look->ifindex);
 	struct zevpn_dp_write write = { .ifindex = look->ifindex, .op = ZEVPN_DP_VLANS };
 
-	/* without a record nobody knows whether it is a bond */
-	if (!port && (!look->vlans || !dev || dev->dev->kind == ZEVPN_DP_KIND_BOND))
+	/* without a record nobody knows what it is */
+	if (!port && (!look->vlans || !dev || dev_carries(dev->dev)))
 		return;
 	if (first != (port && vlans_come_first(&port->rows)))
 		return;
@@ -3689,7 +3699,7 @@ static void judge_closed(struct judge *j)
 	if (!j->port || !look || (look_good(look) && look->place == ZEBRA_TC_PLACE_NO_DEVICE))
 		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->es->port);
 	judge_devs_known(j);
-	if (j->port && j->port->dev->kind != ZEVPN_DP_KIND_BOND)
+	if (j->port && !dev_carries(j->port->dev))
 		judge_say(j, ZEVPN_DP_REASON_NO_BOND, j->es->port);
 	judge_missing(j, false);
 	judge_accepts(j, false);
