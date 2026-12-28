@@ -5189,7 +5189,13 @@ static void evpn_import_event(struct event *e);
 
 static void evpn_import_schedule(struct bgp_evpn_attachment *att)
 {
-	switch (evpn_import_next(&att->import)) {
+	const enum evpn_import_next next = evpn_import_next(&att->import);
+
+	/* what is queued looks whether it is still due */
+	if (att->t_import && next != EVPN_IMPORT_REST)
+		return;
+	att->import_queued = next;
+	switch (next) {
 	case EVPN_IMPORT_REST:
 		event_cancel(&att->t_import);
 		break;
@@ -5209,7 +5215,9 @@ static void evpn_import_event(struct event *e)
 {
 	struct bgp_evpn_attachment *att = EVENT_ARG(e);
 
-	evpn_members_import_walk(att, e);
+	/* the walk to go on with is over when all that it served left it: the next one waits */
+	if (evpn_import_next(&att->import) == att->import_queued)
+		evpn_members_import_walk(att, e);
 	evpn_import_schedule(att);
 }
 

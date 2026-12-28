@@ -94,8 +94,9 @@ struct bgp_evpn_attachment {
 
 	/* the bridge domains and tenants that need the routes that came before them */
 	struct evpn_import import;
-	/* the next step of the walk that brings them, and where it goes on */
+	/* the next step of the walk that brings them, which one it is, and where it goes on */
 	struct event *t_import;
+	enum evpn_import_next import_queued;
 	struct bgp_rib_key import_key;
 	/* what its steps took so far, else those of the last one, and when the last step was */
 	uint64_t import_took_us;
