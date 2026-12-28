@@ -22,7 +22,7 @@ bool evpn_df_forget(struct evpn_df_said *said)
 bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
 		  enum evpn_df_word word, uint32_t count, uint32_t session, bool over)
 {
-	const bool same = said->word == word && said->count == count;
+	const bool same = said->word == word && said->count == count && said->session == session;
 
 	if (number != evpn_df_life(of_segment, said->number) || session < said->session)
 		return false;

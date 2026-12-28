@@ -83,7 +83,10 @@ struct evpn_df_said {
 	bool kept;
 };
 
-/* Whether there is another word than before, for all three. One with another count is another one. */
+/*
+ * Whether there is another word than before, for all three. One with another count is another
+ * one, and one of another session: a new bgpd counts anew, and waits for a report of its own.
+ */
 extern bool evpn_df_forget(struct evpn_df_said *said);
 /* of_segment: the number of the segment. number and word are the message's. */
 /* over: that session has ended, and what it said is read behind its end. */
