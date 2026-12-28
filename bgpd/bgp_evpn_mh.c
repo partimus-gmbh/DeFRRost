@@ -4911,6 +4911,9 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 		return -1;
 	}
 
+	/* its hosts ended in front of this at a closed port, those of an older zebra too */
+	if (bgp_evpn_df_entry(esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE)
+		bgp_evpn_es_hosts_gone(bgp, vpn, esi);
 	bgp_evpn_local_es_evi_do_del(es_evi);
 	return 0;
 }
@@ -4924,6 +4927,8 @@ void bgp_evpn_local_es_evi_closed(struct bgp *bgp, const esi_t *esi,
 
 	if (!es_evi || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 		return;
+	/* in front of the answer to another node: it takes hosts as its own from then on */
+	bgp_evpn_es_hosts_gone(bgp, vpn, esi);
 	bgp_evpn_df_evi_closed(es_evi, closed->number, closed->count);
 }
 

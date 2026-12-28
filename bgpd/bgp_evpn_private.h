@@ -129,14 +129,13 @@ struct evpn_bd {
 	uint32_t flags;
 #define EVPN_BD_FLAG_CFGD    0x1 /* VNI is user configured */
 #define EVPN_BD_FLAG_LIVE    0x2 /* VNI is "live" */
-/* Bit 0x4 is unused: whether the RD is configured is the EVI's. */
-/* Bits 0x8 and 0x10 are unused. They used to be the
- * VNI_FLAG_{IMPRT,EXPRT}_CFGD flags, which are superseded by the
- * rt_config structure.
- */
-	/* Bit 0x20 is unused: whether a MAC/IP route carries two labels is what
- * evpn_bd_macip_carries_l3vni() says.
- */
+/* type-2 routes can be there that are marked with BGP_EVPN_MACIP_ZEBRA_STALE */
+#define EVPN_BD_FLAG_ZEBRA_STALE 0x8
+	/*
+	 * Bits 0x4, 0x10 and 0x20 are unused: whether the RD is configured is the
+	 * EVI's, and whether a MAC/IP route carries two labels is what
+	 * evpn_bd_macip_carries_l3vni() says.
+	 */
 
 	struct bgp *bgp_vrf; /* back pointer to the vrf instance */
 
@@ -1246,6 +1245,11 @@ extern void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn);
  */
 extern void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete);
+/*
+ * zebra has no host of the segment in vpn: what an older one had told goes, also while the
+ * replay of this one is under way or was not complete.
+ */
+extern void bgp_evpn_es_hosts_gone(struct bgp *bgp, struct evpn_bd *vpn, const esi_t *esi);
 extern bool bgp_evpn_lookup_l3vni_l2vni_table(vni_t vni);
 extern int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 /*
