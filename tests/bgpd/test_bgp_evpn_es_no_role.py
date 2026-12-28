@@ -83,6 +83,7 @@ for case in [
     "hosts of another site: selected by their local segment",
     "hosts of the own site: selected by their local segment",
     "hosts without a route target: selected by their local segment",
+    "bgpd ends with a segment whose route is there: it comes to its end",
 ]:
     TestBgpEvpnEsNoRole.okfail(case)
 TestBgpEvpnEsNoRole.exit_cleanly()

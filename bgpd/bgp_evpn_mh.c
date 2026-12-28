@@ -1139,8 +1139,11 @@ static void bgp_evpn_es_member_set(struct bgp *bgp, struct bgp_evpn_es *es, bool
 	es->member = member;
 	other_mode = bgp_evpn_es_own_mode_set(es, member && bgp_evpn_df_entry(&es->esi) ==
 								    EVPN_ES_ENTRY_SINGLE_ACTIVE);
-	/* bridge domains and tenants are there with the EVPN role alone */
-	if (!bgp_get_evpn() || bm->terminating)
+	/*
+	 * Bridge domains and tenants are there with the domain alone. At the
+	 * end of bgpd the segments go last: no instance is left then.
+	 */
+	if (bm->terminating || !bgp->evpn_attachment)
 		return;
 	/* a handover begins with the settings, and ends when no route says the mode any more */
 	if (bgp_evpn_handover_mode_moved(es))

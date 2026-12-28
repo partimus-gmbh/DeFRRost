@@ -5015,7 +5015,7 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
 	const char *autort_mode_str;
 	char rt_buf[RT_ADDRSTRLEN];
-	bool mh_owner = bgp == bgp_get_evpn();
+	bool mh_owner = bgp->evpn_attachment;
 
 	if (hashcount(bgp->evpn_bd_hash)) {
 		struct list *vnilist = hash_to_list(bgp->evpn_bd_hash);

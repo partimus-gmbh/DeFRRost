@@ -1152,6 +1152,7 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_flags.c \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.c \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.c \
@@ -1684,6 +1685,7 @@ tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_commit_hold_SOURCES = \
 	tests/bgpd/test_bgp_commit_hold.c \
 	tests/bgpd/test_bgp_commit_hold.h \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_commit_hold.py
 

@@ -450,7 +450,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 		return 0;
 
 	/* EVPN uses router id in RD, withdraw them */
-	if (is_evpn_enabled())
+	if (bgp->evpn_attachment)
 		bgp_evpn_handle_router_id_update(bgp, true);
 
 	vpn_handle_router_id_update(bgp, true, is_config);
@@ -472,7 +472,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 	}
 
 	/* EVPN uses router id in RD, update them */
-	if (is_evpn_enabled())
+	if (bgp->evpn_attachment)
 		bgp_evpn_handle_router_id_update(bgp, false);
 
 	vpn_handle_router_id_update(bgp, false, is_config);

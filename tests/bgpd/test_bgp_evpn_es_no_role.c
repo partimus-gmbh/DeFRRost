@@ -995,6 +995,8 @@ static void routes_by_who_takes_them(const char *which, const char *communities)
 
 int main(int argc, char **argv)
 {
+	const struct segment up = { .there = true, .up = true };
+
 	model_process_startup();
 	vrf_enable(vrf_get(UL_ID, "ul"));
 	vrf_enable(vrf_get(UL2_ID, "ul2"));
@@ -1024,10 +1026,14 @@ int main(int argc, char **argv)
 	routes_by_who_takes_them("of the own site", "rt 65009:100 soo 65000:55");
 	routes_by_who_takes_them("without a route target", "soo 65000:56");
 
-	/* bgpd ends with a segment in an instance that lost the EVPN role */
+	/* bgpd ends behind an instance that the domain left, with a segment in the new one */
 	underlay_moves();
+	zebra_says_in(UL2_ID, &up);
+	given("the route of the segment is there",
+	      segment_is(&up) && segment_routes_are(instance(UL2_ID), 1));
 	printf("end.\n");
 	bm->terminating = true;
 	model_process_shutdown();
+	check("bgpd ends with a segment whose route is there: it comes to its end", true);
 	return failed;
 }

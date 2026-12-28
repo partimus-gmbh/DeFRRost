@@ -886,7 +886,7 @@ void bgp_evpn_df_keep_say(const struct bgp *bgp)
 	struct stream *s = bgp_zclient ? bgp_zclient->obuf : NULL;
 	const esi_t of_all = {};
 
-	if (!s || bm->terminating || bgp != bgp_get_evpn() || !bgp_zebra_evpn_connected())
+	if (!s || bm->terminating || !bgp->evpn_attachment || !bgp_zebra_evpn_connected())
 		return;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, bgp->vrf_id);

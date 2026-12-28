@@ -6748,7 +6748,7 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	struct listnode *node;
 	struct bgp *bgp_vrf;
 
-	if (bgp != bgp_get_evpn())
+	if (!bgp->evpn_attachment)
 		return;
 
 	if (withdraw) {
@@ -8873,7 +8873,7 @@ void bgp_evpn_zebra_connected(struct bgp *bgp)
 	/* the SYNC of an earlier session is echoed to nobody */
 	if (bgp->evpn_info)
 		bgp->evpn_info->zebra_sync_id = 0;
-	if (bgp != bgp_get_evpn())
+	if (!bgp->evpn_attachment)
 		return;
 	if (bgp->evpn_bd_hash)
 		hash_iterate(bgp->evpn_bd_hash, bgp_evpn_vni_zebra_lost, bgp);

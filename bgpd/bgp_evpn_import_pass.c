@@ -152,7 +152,7 @@ static void want_by_route_targets(struct import_pass *pass, bool in_bds, bool in
 	struct bgp *tenant;
 
 	/* the tenants hold their route targets in the instance they are of */
-	in_tenants = in_tenants && pass->bgp == bgp_get_evpn();
+	in_tenants = in_tenants && pass->bgp->evpn_attachment;
 	for (uint32_t i = 0; i < ecom->size; i++) {
 		if (in_bds) {
 			evpn_evis_of_rt(pass->bgp, ecom, i, evis);
