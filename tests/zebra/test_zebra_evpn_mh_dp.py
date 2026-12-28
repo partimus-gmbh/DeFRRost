@@ -107,6 +107,7 @@ for case in [
     "shut: a port whose VLANs are closed, all of them",
     "shut: a port that was closed before, none of its rows",
     "shut: a port that had no row, and that no pass asks",
+    "shut: each VLAN of a closed port",
     "seen: the rows of a closed port",
     "covered: a held port, at the start and as one that becomes closed",
     "fault: a peer that leaves is filtered",
