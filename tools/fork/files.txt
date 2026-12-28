@@ -120,6 +120,8 @@ bgpd/bgp_evpn_vrf_import.c
 bgpd/bgp_evpn_vrf_import.h
 bgpd/bgp_global_cfg.c
 bgpd/bgp_global_cfg.h
+bgpd/bgp_gr_kept.c
+bgpd/bgp_gr_kept.h
 bgpd/bgp_gr_table.c
 bgpd/bgp_gr_table.h
 bgpd/bgp_gr_words.c
@@ -420,6 +422,7 @@ tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_deferred.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
 tests/bgpd/test_bgp_gr_evpn_wait.h
+tests/bgpd/test_bgp_gr_kept.c
 tests/bgpd/test_bgp_gr_restart.c
 tests/bgpd/test_bgp_gr_retention.c
 tests/bgpd/test_bgp_gr_table.c
