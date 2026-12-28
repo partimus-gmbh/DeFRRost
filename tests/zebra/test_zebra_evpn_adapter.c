@@ -701,7 +701,7 @@ static void device_end_kernel(void)
 	vx = vxlan_new(7207, 27, br);
 	zevpn = zebra_evpn_add(7207);
 	bind_to(zevpn, vx);
-	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
+	zebra_evpn_vtep_say(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
 	mac = zebra_evpn_mac_add(zevpn, &addr);
 	mac->own.remote = ZEVPN_MAC_REMOTE_SAID;
 	mac->fwd_info.r_vtep_ip = vtep;
@@ -717,7 +717,7 @@ static void device_end_kernel(void)
 	svd_carry(vx, 7208, 28);
 	zevpn = zebra_evpn_add(7208);
 	bind_to(zevpn, vx);
-	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
+	zebra_evpn_vtep_say(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
 	queued = dplane_get_in_queue_len();
 	if_delete(&vx);
 	check("kernel: a single VXLAN device freed ends its instance before its VNI table, asking the kernel for nothing",

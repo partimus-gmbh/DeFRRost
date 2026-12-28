@@ -275,7 +275,6 @@ extern int zebra_vxlan_local_mac_add_update(const struct zfdb_br_about *about,
 					    struct interface *ifp, bool sticky,
 					    bool local_inactive, bool dp_static);
 extern int zebra_vxlan_local_mac_del(const struct zfdb_br_about *about);
-extern int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr *vtep_ip);
 extern void zebra_vxlan_if_up(struct interface *ifp);
 extern int zebra_vxlan_if_add(struct interface *ifp);
 extern int zebra_vxlan_if_del(struct interface *ifp);
@@ -331,14 +330,6 @@ extern int zebra_vxlan_clear_dup_detect_vni(struct zebra_vrf *zvrf, vni_t vni);
 extern void zebra_evpn_init(void);
 extern int vni_list_cmp(void *p1, void *p2);
 extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
-/*
- * Graceful restart: restore a flood entry zebra finds on the VXLAN device ifp
- * for vni into the object of vni that ifp is bound to, none if ifp is not the
- * VNI's device. One of an admitted VNI that several devices carry is removed
- * from the kernel.
- */
-extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip,
-				       vni_t vni);
 /* What no session behind the cut stale_up_to said goes (rib_session_is_stale()). */
 extern void zebra_evpn_stale_entries_cleanup(int64_t stale_up_to);
 /*

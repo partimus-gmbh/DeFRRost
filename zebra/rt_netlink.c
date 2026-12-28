@@ -3920,6 +3920,14 @@ netlink_vxlan_flood_update_ctx(const struct zebra_dplane_ctx *ctx, int cmd,
 {
 	struct ethaddr dst_mac = {.octet = {0}};
 	int proto = RTPROT_ZEBRA;
+	uint8_t flags = NTF_SELF;
+
+	/*
+	 * zebra's mark, see zebra_evpn_flood.h. The kernel keeps no protocol
+	 * here, and NTF_EXT_LEARNED cannot be put on an entry that is there.
+	 */
+	if (cmd == RTM_NEWNEIGH)
+		flags |= NTF_STICKY | NTF_ROUTER;
 
 	if (dplane_ctx_get_type(ctx) != 0)
 		proto = zebra2proto(dplane_ctx_get_type(ctx));
@@ -3931,12 +3939,11 @@ netlink_vxlan_flood_update_ctx(const struct zebra_dplane_ctx *ctx, int cmd,
 			   dplane_ctx_neigh_get_vni(ctx), &dst_mac,
 			   dplane_ctx_neigh_get_ipaddr(ctx), dplane_ctx_mac_get_vlan(ctx));
 
-	return netlink_neigh_update_msg_encode(
-		ctx, cmd, (const void *)&dst_mac, ETH_ALEN,
-		dplane_ctx_neigh_get_ipaddr(ctx), false, PF_BRIDGE, 0, NTF_SELF,
-		(NUD_NOARP | NUD_PERMANENT), 0 /*nhg*/, false /*nfy*/,
-		0 /*nfy_flags*/, false /*ext*/, 0 /*ext_flags*/, buf, buflen,
-		proto);
+	return netlink_neigh_update_msg_encode(ctx, cmd, (const void *)&dst_mac, ETH_ALEN,
+					       dplane_ctx_neigh_get_ipaddr(ctx), false, PF_BRIDGE,
+					       0, flags, (NUD_NOARP | NUD_PERMANENT), 0 /*nhg*/,
+					       false /*nfy*/, 0 /*nfy_flags*/, false /*ext*/,
+					       0 /*ext_flags*/, buf, buflen, proto);
 }
 
 #ifndef NDA_RTA

@@ -1397,6 +1397,16 @@ struct zebra_dplane_ctx *dplane_tagged_neigh_set_ctx(const struct zfdb_key *key,
 struct dplane_neigh_set *dplane_ctx_get_neigh_set(struct zebra_dplane_ctx *ctx);
 
 /*
+ * A tagged request for the flood entry of a VTEP on a VXLAN device. It is one
+ * message in the batch with those around it, and the kernel takes these in the
+ * order in which they were queued. The answer is in dplane_ctx_get_status() and
+ * dplane_ctx_get_errno().
+ */
+struct zebra_dplane_ctx *dplane_tagged_vtep_ctx(bool add, const struct interface *ifp, vni_t vni,
+						const struct ipaddr *vtep, uint8_t tag_class,
+						uint32_t tag_id);
+
+/*
  * The FDB next hop or group at a number of zebra and what it is to be, in the
  * same way: znh_next() says how. What is wished goes in front of the rows that
  * are queued with it, an end behind them. One that may delete waits for a read
@@ -1440,14 +1450,6 @@ enum zebra_dplane_result dplane_local_neigh_add(const struct interface *ifp,
 					  bool set_inactive);
 enum zebra_dplane_result dplane_rem_neigh_delete(const struct interface *ifp,
 					     const struct ipaddr *ip);
-
-/*
- * Enqueue evpn VTEP updates for the dataplane.
- */
-enum zebra_dplane_result dplane_vtep_add(const struct interface *ifp, const struct ipaddr *ip,
-					 vni_t vni);
-enum zebra_dplane_result dplane_vtep_delete(const struct interface *ifp, const struct ipaddr *ip,
-					    vni_t vni);
 
 /*
  * Enqueue a neighbour discovery request for the dataplane.

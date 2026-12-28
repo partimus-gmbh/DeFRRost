@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_fdb_look.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
@@ -249,7 +250,7 @@ static struct zfdb_table *table_get(void)
 
 static unsigned int sending_out(void *arg)
 {
-	return zevpn_req_held(dev_rows.req_class) + zfdb_br_out() + zneigh_out();
+	return zflood_out() + zevpn_req_held(dev_rows.req_class) + zfdb_br_out() + zneigh_out();
 }
 
 static void sending_turn(struct event *event)
@@ -271,14 +272,15 @@ static struct zfdb_turns *turns_get(void)
 	};
 	struct zfdb_table *device = table_get(), *bridge = zfdb_br_table();
 	struct znh_tables *things = zebra_evpn_nh_tables();
-	struct zfdb_table *neigh = zneigh_table();
+	struct zfdb_table *neigh = zneigh_table(), *flood = zflood_table();
 
-	if (!device || !bridge || !neigh || !things)
+	if (!flood || !device || !bridge || !neigh || !things)
 		return NULL;
 	if (!sending.turns.calls) {
 		sending.turns = (struct zfdb_turns){
 			.calls = &turns_calls,
 			.out_max = ZFDB_OUT_MAX,
+			.flood = flood,
 			.bridge = bridge,
 			.device = device,
 			.neigh = neigh,
@@ -483,7 +485,7 @@ const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 const char *zfdb_row_state(const struct zfdb_shown *row)
 {
 	if (!row->obj)
-		return "none";
+		return row->answer ? row->answer : "none";
 	if (row->obj->state == ZFDB_DUE || row->obj->state == ZFDB_OUT)
 		return "waiting";
 	if (row->obj->asleep)
@@ -560,6 +562,7 @@ unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni)
 
 void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
+	zflood_device_ended(ifindex, incarnation);
 	if (dev_rows.made)
 		zfdb_table_device_ended(&dev_rows.table, ifindex, incarnation);
 	zfdb_br_device_ended(ifindex, incarnation);
@@ -587,6 +590,8 @@ static void look_pause_ends(struct event *event)
 
 static void look_start_ends(struct event *event)
 {
+	/* first, so that the read of all rows is for the flood entries too */
+	zflood_start_time_over();
 	look_does(ZFDB_LOOK_EV_STARTED);
 	zneigh_start_ends();
 }
@@ -596,11 +601,16 @@ static void look_does(enum zfdb_look_event event)
 	enum zfdb_look_do todo = zfdb_look_step(&looking.look, event);
 
 	if (todo == ZFDB_LOOK_DO_READ) {
-		/* without EVPN no key is its, but for what was, and who becomes it asks */
-		if (!is_evpn_enabled() && !zfdb_look_left())
+		/*
+		 * Without EVPN no key is its, but for what was, and who becomes it
+		 * asks. A flood entry says by itself that zebra wrote it
+		 */
+		if (!is_evpn_enabled() && !zfdb_look_left() && !zflood_look_needed())
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ);
 		else if (dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_FAILURE)
 			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ_FAILED);
+		else
+			zflood_look_begins();
 	}
 	if (todo == ZFDB_LOOK_DO_PAUSE)
 		event_add_timer(zrouter.master, look_pause_ends, NULL, looking.look.pause,
@@ -628,6 +638,13 @@ static struct zfdb_place_key place_of(const struct interface *ifp, vni_t vni, vl
 	};
 }
 
+bool zfdb_device_was_left(const struct interface *vxlan_if, vni_t vni)
+{
+	const struct zfdb_place_key place = place_of(vxlan_if, vni, 0);
+
+	return zfdb_left_has(&looking.left, &place);
+}
+
 void zfdb_device_left(const struct interface *vxlan_if, vni_t vni)
 {
 	const struct zfdb_place_key place = place_of(vxlan_if, vni, 0);
@@ -644,6 +661,7 @@ void zfdb_vlan_left(const struct interface *br_if, vlanid_t vlan)
 
 void zfdb_look_start(unsigned int seconds)
 {
+	zflood_start(seconds);
 	event_add_timer(zrouter.master, look_start_ends, NULL, seconds, &looking.timer);
 }
 
@@ -656,6 +674,7 @@ void zfdb_look_ask(void)
 
 void zfdb_look_read_done(bool whole)
 {
+	zflood_look_ends(whole);
 	look_does(whole ? ZFDB_LOOK_EV_READ : ZFDB_LOOK_EV_READ_FAILED);
 }
 
@@ -866,6 +885,7 @@ void zfdb_look_show(struct vty *vty, struct json_object *json)
 		json_object_string_add(json_look, "look", state);
 		json_object_int_add(json_look, "wholeReads", looking.look.reads);
 		json_object_int_add(json_look, "found", looking.found);
+		zflood_unknown_show(vty, json_look);
 		json_object_object_add(json, "leftoverRows", json_look);
 		return;
 	}
@@ -874,6 +894,7 @@ void zfdb_look_show(struct vty *vty, struct json_object *json)
 			looking.look.state == ZFDB_LOOK_OVER ? "is over" : state);
 	else
 		vty_out(vty, "Leftover forwarding rows: looked for in %lu seconds\n", left);
+	zflood_unknown_show(vty, NULL);
 }
 
 static void looking_ends(void)
@@ -892,6 +913,7 @@ void zfdb_dev_stop(void)
 	 * and what the rows name are the last.
 	 */
 	looking_ends();
+	zflood_stop();
 	zfdb_br_stop();
 	if (table)
 		zfdb_table_stop(table);
@@ -910,6 +932,7 @@ void zfdb_dev_terminate(void)
 		zfdb_table_fini(&dev_rows.table);
 	dev_rows.made = false;
 	dev_rows.over = true;
+	zflood_terminate();
 	zfdb_br_terminate();
 	zneigh_terminate();
 	zebra_evpn_nh_terminate();

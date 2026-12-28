@@ -847,7 +847,7 @@ def test_graceful_start_removes_old_rows(vni, refused):
                 flood = refused is not None and vni == 100
                 if flood:
                     pe1.cmd_raises(
-                        "bridge fdb append %s dev %s dst %s self permanent"
+                        "bridge fdb append %s dev %s dst %s self permanent sticky router"
                         % (ZERO_MAC, name, OLD_VTEP)
                     )
                 assert _old_rows(pe1, name) == (flood, True, True)

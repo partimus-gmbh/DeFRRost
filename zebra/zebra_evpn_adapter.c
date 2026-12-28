@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_evpn_consumer_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_look.h"
@@ -504,12 +505,44 @@ static void places_left(const struct zevpn_binding *b, const struct zevpn_device
 		zfdb_vlan_left(b->bridge_if, vlan);
 }
 
+/*
+ * The rows of the instance where it is are due, by what changes: the flood entries
+ * hang on the device alone, the rows of MACs on the whole place, the neighbors on
+ * the SVI and on the MACs.
+ */
+static void rows_kick(const struct zevpn_binding *b, bool device, bool place, bool svi)
+{
+	const struct zebra_if *br_zif = b->bridge_if ? b->bridge_if->info : NULL;
+
+	if (device && b->kind == ZEVPN_INST_L2)
+		zflood_kick_instance(b->inst.l2);
+	if (!place) {
+		if (svi)
+			zneigh_kick_instance(b);
+		return;
+	}
+	if (br_zif)
+		zfdb_br_kick_vlan_rows(b->bridge_if,
+				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif) ? b->vid : 0);
+	if (b->vxlan_if)
+		zfdb_dev_kick_instance(b, b->vxlan_if);
+	else
+		zneigh_kick_instance(b);
+}
+
 void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
 		bool other_device)
 {
 	struct zevpn_binding *b = writable(binding);
 	const struct interface *before = b->vxlan_if;
+	const bool device = other_device || b->vxlan_if != to->vxlan;
+	const bool place = device || !zevpn_on_bridge(b, to->bridge) ||
+			   b->filters != to->filters || b->vid != to->vlan || b->has != to->has ||
+			   b->stay != to->stay;
+	const bool svi = b->svi_if != to->svi;
 
+	/* what is wished follows from the binding: the rows here go, and those there come */
+	rows_kick(b, device, place, svi);
 	places_left(b, to);
 	if (other_device) {
 		b->vxlan_if = NULL;
@@ -527,12 +560,14 @@ void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices 
 	b->filters = to->filters;
 	b->vid = to->vlan;
 	b->has = to->has;
+	b->stay = to->stay;
 	b->svi_if = to->svi;
 	b->mac_vlan_if = to->macvlan;
 	/* of a bridge that ends nobody claims anything any more */
 	if (!to->bridge)
 		zevpn_vlan_claim(b, NULL);
 	l2_settle(b);
+	rows_kick(b, device, place, svi);
 }
 
 bool zevpn_has_place(const struct zevpn_binding *binding)
@@ -991,7 +1026,7 @@ struct zevpn_l2_devices zevpn_l2_devices_now(vni_t vni, const char *tenant_vrf)
 /* ---- tagged requests: the router over zevpn_req_step() ---- */
 
 /* The most requester classes */
-#define REQ_CLASSES 5
+#define REQ_CLASSES 6
 
 PREDECL_HASH(req_ids);
 
@@ -1216,6 +1251,23 @@ uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key, const struct z
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_neigh_set_ctx(key, wish, cls, ans.id);
+	req_send(cls, ans.id, key->ifindex, key->incarnation, ctx);
+	return ans.id;
+}
+
+uint32_t zevpn_req_vtep(uint8_t cls, const struct zfdb_key *key, bool add)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
+	struct zevpn_req_answer ans;
+	struct zebra_dplane_ctx *ctx;
+
+	if (!ifp)
+		return 0;
+	ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	/* only class 0 is refused, and that has no id */
+	ctx = dplane_tagged_vtep_ctx(add, ifp, key->vni, &key->ip, cls, ans.id);
 	req_send(cls, ans.id, key->ifindex, key->incarnation, ctx);
 	return ans.id;
 }

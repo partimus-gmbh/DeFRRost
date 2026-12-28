@@ -945,7 +945,7 @@ static void vlan_is(vlanid_t vlan)
 	device_moved(vx);
 }
 
-/* The instance gets the place on its device or loses it, and no key is kicked for it */
+/* The instance gets the place on its device or loses it */
 static void place_is(const struct zevpn_binding *b, bool has)
 {
 	const struct zevpn_devices to = {
@@ -965,7 +965,6 @@ static void place_is(const struct zevpn_binding *b, bool has)
 static void vlan_shared(const struct zevpn_binding *b, bool shared)
 {
 	place_is(b, !shared);
-	zfdb_dev_kick_instance(b, b->vxlan_if);
 }
 
 static void device_changes(void)
@@ -3847,6 +3846,8 @@ static void look_ends(void)
 }
 
 /* What the operator sees of it */
+#define UNKNOWN_NONE "\"floodUnknown\":{\"count\":0,\"rows\":[]}"
+
 static void look_shown(const char *name, const char *want)
 {
 	struct json_object *json = json_object_new_object(), *look = NULL;
@@ -4059,7 +4060,7 @@ static void undecided_source_changes(void)
 	place_is(undecided->binding, false);
 	source_is(undecided, &source);
 	check_br("the look: another source, and rows of this zebra without a place",
-		 "dev none, br none", "none", "none");
+		 "br none, dev none, br none", "none", "none");
 	router_mac_at(undecided, &addr, &mapped, false);
 	source_is(undecided, &none);
 	vlan_shared(undecided->binding, false);
@@ -4164,7 +4165,7 @@ static void looks(void)
 	check_br("the look: the start has its time", "start 120", "none", "none");
 	look_shown("the look: shown in the start",
 		   "{\"startOver\":false,\"startEndsInSeconds\":0,\"look\":\"waits\","
-		   "\"wholeReads\":0,\"found\":2}");
+		   "\"wholeReads\":0,\"found\":2," UNKNOWN_NONE "}");
 	/* the start's time runs out with the next work, all of this is before it */
 	left_in_the_start();
 	has_domain = false;
@@ -4179,11 +4180,13 @@ static void looks(void)
 	read_ends(77, true);
 	check_br("the look: another read ends", "", "none", "none");
 	look_shown("the look: shown while it reads",
-		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":8}");
+		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":8," UNKNOWN_NONE
+		   "}");
 	read_ends(0, false);
 	check_br("the look: the read fails", "pause 1", "none", "none");
 	look_shown("the look: shown in a pause",
-		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":8}");
+		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":8," UNKNOWN_NONE
+		   "}");
 	time_is_over();
 	told_of(on_port(vx));
 	read_ends(0, true);
@@ -4208,7 +4211,8 @@ static void looks(void)
 	read_ends(0, true);
 	check_br("the look: it is over", "", "none", "none");
 	look_shown("the look: shown when it is over",
-		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":2,\"found\":10}");
+		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":2,\"found\":10," UNKNOWN_NONE
+		   "}");
 	left_is_over();
 	look_ends();
 

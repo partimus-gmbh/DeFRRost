@@ -57,6 +57,7 @@ struct zfdb_key {
 	struct ipaddr ip;
 };
 
+extern int zfdb_key_cmp(const struct zfdb_key *a, const struct zfdb_key *b);
 extern bool zfdb_key_same(const struct zfdb_key *a, const struct zfdb_key *b);
 /* The key of a MAC names a station, no flood entry and no group's */
 extern bool zfdb_key_of_station(const struct zfdb_key *key);
@@ -333,6 +334,8 @@ struct zfdb_turns {
 	const struct zfdb_turns_calls *calls;
 	void *arg;
 	unsigned int out_max;
+	/* or NULL */
+	struct zfdb_table *flood;
 	struct zfdb_table *bridge;
 	struct zfdb_table *device;
 	/* or NULL */
@@ -359,7 +362,8 @@ extern void zfdb_turns_things(struct zfdb_turns *turns, struct zfdb_table *hops,
  */
 extern void zfdb_turns_look(struct zfdb_turns *turns);
 /*
- * One turn. The bridge's rows go first: one that leads to a device takes the
+ * One turn. The flood entries go first: they are few, and a MAC that no row leads
+ * to is reached by them. Then the bridge's rows: one that leads to a device takes the
  * device's row along in front, by the caller's send. What is left of the
  * device's are rows that end. In front of one the caller sends the bridge's
  * once more if it is out and leads there: no bridge sends there any more.

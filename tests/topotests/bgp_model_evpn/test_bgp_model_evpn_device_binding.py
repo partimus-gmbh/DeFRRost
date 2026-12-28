@@ -986,12 +986,12 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
     200 on VLAN 20, the bridge has MAC_SVD on VLAN 20 of vxsvd. VNI 130,
     which the model does not declare, is carried by vxlan130 (in brs) and
     vxlan130b. vxlan110b makes the declared VNI 110 ambiguous. While zebra
-    is away the kernel gets a flood entry of 110 on vxlan110, one of 130 on
-    vxlan130, and vxsvd's own entry of MAC_SVD for VNI 110, which vxsvd
-    does not carry. zebra started gracefully removes the entries of 110: the
-    flood entry once it has read it, vxsvd's own one when its start is over
-    and not before. The bridge's entry of VNI 200 on
-    VLAN 20 stays, and so does the flood entry of 130."""
+    is away the kernel gets a flood entry of 110 on vxlan110 with zebra's mark,
+    one of 130 on vxlan130 without it, and vxsvd's own entry of MAC_SVD for
+    VNI 110, which vxsvd does not carry. zebra started gracefully removes the
+    entries of 110 when its start is over, vxsvd's own one not before. The
+    bridge's entry of VNI 200 on VLAN 20 stays, and so does the flood entry of
+    130."""
     r1 = tgen.gears["r1"]
     options = r1.net.daemons_options.get("zebra", "")
     expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
@@ -1024,10 +1024,10 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
             "bridge fdb add %s dev vxsvd dst %s src_vni 110 self dynamic extern_learn"
             % (MAC_SVD, VTEP_ROW)
         )
-        for dev in ("vxlan110", "vxlan130"):
+        for dev, mark in (("vxlan110", " sticky router"), ("vxlan130", "")):
             r1.cmd_raises(
-                "bridge fdb append 00:00:00:00:00:00 dev %s dst %s self permanent"
-                % (dev, VTEP_ROW)
+                "bridge fdb append 00:00:00:00:00:00 dev %s dst %s self permanent%s"
+                % (dev, VTEP_ROW, mark)
             )
         bridge, own = svd_rows(r1)
         assert bridge and own, "vxsvd's entries not made: %s %s" % (bridge, own)
@@ -1036,11 +1036,11 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
         assert error == "", "starting zebra: %s" % error
         # The removal of the entries of 110 shows that zebra has gone
         # through the kernel's FDB, the flood entry of 130 among it
-        expect(
-            lambda: flood_row(r1, "vxlan110") or None, "the flood entry of 110 removed"
-        )
         goes_with_the_start(
             r1, lambda: [svd_rows(r1)[1]], "vxsvd's own entry of VNI 110"
+        )
+        expect(
+            lambda: flood_row(r1, "vxlan110") or None, "the flood entry of 110 removed"
         )
         # a route zebra installs after the cleanup: the kernel has had
         # every request zebra made before it

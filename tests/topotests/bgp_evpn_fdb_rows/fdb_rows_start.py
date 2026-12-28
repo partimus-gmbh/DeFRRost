@@ -111,7 +111,9 @@ def test_rows_of_hosts_that_left_meanwhile(tgen, leaves, device):
     segments_are_known(leaf1)
     now = look(leaf1)
     assert 0 < now.pop("startEndsInSeconds") <= START, now
+    unknown = {"count": 0, "rows": []}
     waits = {"startOver": False, "look": "waits", "wholeReads": 0, "found": 0}
+    waits["floodUnknown"] = unknown
     assert now == waits, "the look in the start: %s" % now
 
     def left():
@@ -126,6 +128,7 @@ def test_rows_of_hosts_that_left_meanwhile(tgen, leaves, device):
         now = look(leaf1)
         reads = now.pop("wholeReads")
         over = {"startOver": True, "look": "over", "found": 2}
+        over["floodUnknown"] = unknown
         return None if now == over and 2 <= reads <= 4 else "%s, %s" % (now, reads)
 
     topotest.expect_within(ended, None, LOOK, "the look ends")

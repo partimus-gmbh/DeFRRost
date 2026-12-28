@@ -51,6 +51,8 @@ struct zevpn_binding {
 	vlanid_t vid;
 	/* that VLAN is its own (zevpn_has_place()) */
 	bool has;
+	/* the device's stay in the bridge */
+	uint32_t stay;
 	/* the SVI of that VLAN on that bridge */
 	struct interface *svi_if;
 	/* L3: the MAC-VLAN on the SVI that gives the router MAC */

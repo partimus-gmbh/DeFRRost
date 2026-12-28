@@ -58,6 +58,8 @@ struct zevpn_devices {
 	vlanid_t vlan;
 	/* no other instance of its kind has that VLAN, or the bridge without filtering */
 	bool has;
+	/* the number of the VXLAN device's stay in the bridge: it left and came back with another */
+	uint32_t stay;
 	struct interface *svi;
 	/* of an L3 instance */
 	struct interface *macvlan;
@@ -67,7 +69,9 @@ struct zevpn_devices {
  * zevpn_l3_look() decide them. other_device: the VXLAN device is another one, or
  * the same interface for another device of the kernel. An L3 instance gives back
  * the pair it has of the one before, and is withdrawn with that. An L2 one ends
- * with its device.
+ * with its device. What the instance wishes of the kernel follows from these fields:
+ * the rows at the place before and at the new one are due by this, no caller has to
+ * say it.
  */
 extern void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
 		       bool other_device);
@@ -439,6 +443,12 @@ extern uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
  */
 extern uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key,
 				const struct zneigh_wish *wish);
+
+/*
+ * The same for the flood entry of a VTEP. The answer is in dplane_ctx_get_status()
+ * and dplane_ctx_get_errno() of the result's context.
+ */
+extern uint32_t zevpn_req_vtep(uint8_t cls, const struct zfdb_key *key, bool add);
 
 /*
  * The same for the FDB next hop or group at a number. The answer is in
