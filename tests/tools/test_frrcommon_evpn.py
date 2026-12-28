@@ -134,6 +134,7 @@ class Daemon:
             'kill -0 "$(cat started)" 2> /dev/null && echo alive >> tc.log\n'
             'echo "$1 $2" >> tc.log\n'
             'cat -- "$3" > batch\n'
+            "[ -e meanwhile ] && . ./meanwhile && rm meanwhile\n"
             "n=$(cat batches 2> /dev/null || echo 0)\n"
             "cp rows.$n.ingress rows.ingress\n"
             "cp rows.$n.egress rows.egress\n"
@@ -511,12 +512,54 @@ def stop_all(daemon, told):
     ).returncode
 
 
-def test_the_name_of_a_port_cannot_be_read_from_its_files(daemon):
-    "As while somebody renames it: its directory is another one from one moment to the next."
+def test_no_name_is_confirmed_for_a_port(daemon):
+    "The kernel has the port, and it does not say that the name in its dump is that of it."
     dead_with_an_open_port(daemon)
     (daemon.path / "net" / "bond1" / "ifindex").unlink()
+    code, said, _ = daemon.stop("zebra")
+    assert "they are closed now" not in said
+    assert (
+        "port with index 7 of a single-active Ethernet segment may still be OPEN"
+        in said
+    )
+    assert code == 3
+
+
+def test_a_port_gets_another_name_behind_the_dump(daemon):
+    "And another device gets the one it had: the commands are not for that one."
+    dead_with_an_open_port(daemon)
+    (daemon.path / "before").write_text((daemon.path / "links").read_text())
+    daemon.put_ip(
+        dumps="if [ -e before ]; then cat before; rm before; else cat links; fi; exit"
+    )
+    daemon.rename_link("bond1", "uplink")
+    daemon.put_link("bond1", 9)
     _, said, _ = daemon.stop("zebra")
-    assert daemon.tc_ports() == {"bond1"}
+    assert daemon.tc_ports() == {"uplink"}
+    assert "they are closed now" in said
+
+
+def test_a_port_gets_another_name_in_front_of_tc(daemon):
+    "What tc shows then is of the device that has the name now."
+    dead_with_an_open_port(daemon)
+    daemon.put_link("other", 9)
+    (daemon.path / "meanwhile").write_text(
+        "mv net/bond1 net/uplink; mv net/other net/bond1\n"
+        "sed -i 's/bond1/uplink/; s/other/bond1/' links\n"
+    )
+    _, said, _ = daemon.stop("zebra")
+    assert len(daemon.tc_calls()) == 2
+    assert daemon.tc_ports() == {"uplink"}
+    assert "they are closed now" in said
+
+
+def test_the_name_of_a_port_reads_as_one_on_top_of_another_device(daemon):
+    "ip writes NAME@LOWER, and a name can have an @ itself. There is a device NAME too."
+    dead_with_an_open_port(daemon)
+    daemon.rename_link("bond1", "bond1@a")
+    daemon.put_link("bond1", 9)
+    _, said, _ = daemon.stop("zebra")
+    assert daemon.tc_ports() == {"bond1@a"}
     assert "they are closed now" in said
 
 
