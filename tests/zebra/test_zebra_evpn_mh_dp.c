@@ -1649,6 +1649,8 @@ struct scene {
 	ifindex_t arrived;
 	/* was made anew behind its look */
 	ifindex_t remade;
+	/* its look is one of an earlier pass, this one did not ask it */
+	ifindex_t unasked;
 	struct zevpn_dp_indexes indexes;
 	struct zevpn_dp_evidence evidence;
 	struct zevpn_dp_loop loop;
@@ -1797,7 +1799,7 @@ static void view_make(struct seen_by *v, const struct scene *s)
 			dev.record += 100;
 		if (dev.record && !(fault == FAULT_NEWCOMER_IGNORED && s->arrived == dev.ifindex))
 			v->devs[v->facts.dev_count++] = dev;
-		if (s->arrived == dev.ifindex)
+		if (s->arrived == dev.ifindex || s->unasked == dev.ifindex)
 			continue;
 		v->records[v->pass.look_count] = s->devs[i].record;
 		v->looks[v->pass.look_count] = s->looks[i];
@@ -4203,6 +4205,26 @@ static bool port_left(void)
 	return shut_is(&s, ACC + 100, true) && ok;
 }
 
+/* The pass asks no device at which an earlier one has seen nothing: there still is nothing. */
+static bool port_left_unasked(void)
+{
+	struct scene s = scene_right();
+	bool ok;
+
+	s.unasked = ACC;
+	ok = shut_is(&s, ACC, true);
+	s = scene_right();
+	s.unasked = ACC;
+	show_accept(&s, ACC, ZEBRA_TC_VLANS_IN, 10);
+	ok = shut_is(&s, ACC, false) && ok;
+	/* nobody has seen it yet */
+	s = scene_right();
+	s.unasked = ACC;
+	s.looked[ACC - BR] = false;
+	look_of(&s, ACC)->error = EIO;
+	return shut_is(&s, ACC, false) && ok;
+}
+
 /* The scene, which goes with it, is told as want. */
 static bool told_as(struct scene *s, const char *want)
 {
@@ -5355,6 +5377,7 @@ int main(void)
 	check("verdict: every set of reasons, in their order", told_in_order());
 	check("shut: a port whose VLANs are closed, all of them", port_shut());
 	check("shut: a port that was closed before, none of its rows", port_left());
+	check("shut: a port that had no row, and that no pass asks", port_left_unasked());
 	printf("%lu inputs, %lu steps, %lu evidence events, %lu index passes, %lu loop events\n",
 	       inputs, steps, evidences, index_passes, orders);
 
