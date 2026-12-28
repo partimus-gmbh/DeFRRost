@@ -2375,6 +2375,95 @@ Once the feature is disabled for a bgp vrf instance or MAC-VLAN interface is
 not configured, all the routes follow
 the same behavior of using same next-hop and RMAC values.
 
+.. _bgp-evpn-export-route-map:
+
+Export policy of a tenant's IP prefix routes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``export-route-map`` of a family in the ``ip-prefix-routes`` of a tenant judges
+every IP prefix route of the family that the tenant originates:
+
+- the routes of the tenant, with ``advertise enable``,
+- the default route of ``originate-default-route enable``,
+- the subnets of the tenant's bridge domains with
+  ``advertise-subnet-prefix-route enable``.
+
+The map needs one of the three, else the commit is refused. The match clauses see
+the prefix as the tenant has it. A default route and a subnet are routes of this
+node to them, as a ``network`` is: they have no next hop, no metric and an empty AS
+path. A route that no entry permits is not advertised, so a map that permits a
+list of prefixes has to name the default route and the subnets too. Where the map
+denies the default route of ``originate-default-route``, *bgpd* writes a warning
+into its log at each commit that touches one of the two.
+
+A gateway IP comes from the first of these that is there:
+
+1. the address that the map sets with ``set-evpn-gateway-ip-ipv4`` or
+   ``set-evpn-gateway-ip-ipv6``, whatever ``gateway-ip`` says. The one of the other
+   family does nothing. A link-local or an unspecified address gives the route
+   none,
+2. with ``gateway-ip enable`` the next hop that the map sets,
+3. with ``gateway-ip enable`` the next hop of the route. A default route of
+   ``originate-default-route`` and a subnet have none.
+
+This is a tenant with a pair of firewalls, one of them active. The active one has
+the floating address 10.0.100.1, and its VTEP advertises the MAC/IP route of it.
+Each of the two VTEPs originates a default route with that address as gateway IP,
+and advertises nothing else of the tenant. A failover moves the MAC/IP route, the
+default routes stay as they are:
+
+.. code-block:: json
+
+   {
+     "frr-route-map:lib": {
+       "route-map": [
+         {
+           "name": "FLOATING",
+           "entry": [
+             {
+               "sequence": 10,
+               "action": "permit",
+               "set-action": [
+                 {
+                   "action": "frr-bgp-route-map:set-evpn-gateway-ip-ipv4",
+                   "rmap-set-action": {
+                     "frr-bgp-route-map:evpn-gateway-ip-ipv4": "10.0.100.1"
+                   }
+                 }
+               ]
+             }
+           ]
+         }
+       ]
+     },
+     "frr-vrf:vrf": [
+       {
+         "name": "T10",
+         "type": "tenant",
+         "frr-services:l3vpn": {
+           "domain": [
+             {
+               "name": "dc",
+               "evpn": {
+                 "l3vni": 4001,
+                 "ip-prefix-routes": {
+                   "ipv4": {
+                     "originate-default-route": "enable",
+                     "export-route-map": "FLOATING"
+                   }
+                 }
+               }
+             }
+           ]
+         }
+       }
+     ]
+   }
+
+The VTEP itself needs a way for the packets that arrive: a default route in the
+tenant, to the router in the WAN where FRR is the firewall, and to the floating
+address where the firewalls are hosts behind the VTEP.
+
 .. _bgp-evpn-overlay-index-gateway-ip:
 
 EVPN Overlay Index Gateway IP
@@ -2423,7 +2512,7 @@ Topology requirements:
 4. L3VNI configuration is required to generate and import EVPN type-5 routes.
    L3VNI VxLAN and bridge interfaces also should be present.
 
-A PE can use one of the following two mechanisms to advertise an EVPN type-5
+A PE can use one of the following three mechanisms to advertise an EVPN type-5
 route with gateway IP.
 
 1. Generating EVPN type-5 routes from the BGP IPv4/IPv6 prefixes of a vrf with
@@ -2448,8 +2537,13 @@ route with gateway IP.
    attribute, the SRv6 SID is propagated to the EVPN type-5 route. The gateway
    IP overlay index is not supported for this export.
 
-2. A route-map that sets the EVPN gateway IP, applied as outbound policy in
-   BGP, sets the gateway-ip in the EVPN type-5 NLRI.
+2. A route-map that sets the EVPN gateway IP, as the ``export-route-map`` of the
+   family in the tenant's ``ip-prefix-routes``: see
+   :ref:`bgp-evpn-export-route-map`. It counts with the gateway IP option and
+   without it.
+
+3. A route-map that sets the EVPN gateway IP, applied as outbound policy in
+   BGP, sets the gateway-ip in the EVPN type-5 NLRI that this neighbor gets.
 
 Which routes of a VRF lead to a gateway IP is the ``mode`` of
 ``gateway-ip-resolution``. It is set for a domain, and for one tenant in the

@@ -951,7 +951,7 @@ target of an IP-VRF. A route map on export that sets one of these still does.
 Two things are left to the operator when the default VRF has an IP-VRF. FRR
 has no guard for either. In model mode an EVPN neighbor has no inbound
 route-map, the ``export-route-map`` of a family in ``ip-prefix-routes`` is
-the one policy place for them.
+the one policy place for them, see :ref:`bgp-evpn-export-route-map`.
 
 * IP prefix routes imported into the default VRF are installed in the same
   table that carries the underlay. An imported route that covers the address
