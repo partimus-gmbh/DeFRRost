@@ -21,42 +21,52 @@
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_zebra.h"
 
-/* The ms until the limit of a session is over, 0: it is. first: when the first one came up. */
-static unsigned int limit_rest(const struct bgp_evpn_session *session, uint64_t first, uint64_t now)
+/* When the limit of a session is over. first: when the first one came up. */
+static uint64_t limit_end(const struct bgp_evpn_session *session, uint64_t first, uint64_t absent)
 {
-	const uint64_t since = session->up ? session->since : MAX(first, session->counted);
-	const unsigned int limit = !session->up	       ? BGP_EVPN_FIRST_ROUTES_DOWN_MS
-				   : session->graceful ? BGP_EVPN_FIRST_ROUTES_OWED_MS
-						       : BGP_EVPN_FIRST_ROUTES_PLAIN_MS;
+	if (session->up)
+		return session->since + (session->graceful ? BGP_EVPN_FIRST_ROUTES_OWED_MS
+							   : BGP_EVPN_FIRST_ROUTES_PLAIN_MS);
+	return MAX(first + absent, session->counted + BGP_EVPN_FIRST_ROUTES_DOWN_MS);
+}
 
-	return now - since < limit ? limit - (now - since) : 0;
+/* It is up, and told what it had, or did not in its time. */
+static bool session_gave(const struct bgp_evpn_session *session, uint64_t now)
+{
+	return session->up && (session->end_of_rib || limit_end(session, 0, 0) <= now);
 }
 
 struct bgp_evpn_first_routes bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions,
-							unsigned int count, uint64_t heard,
-							uint64_t now)
+							unsigned int count, uint64_t absent,
+							uint64_t heard, uint64_t now)
 {
+	bool gave = false, passes_on = false, new_one = false;
 	struct bgp_evpn_first_routes answer = {};
-	uint64_t first = UINT64_MAX;
-	bool gave = false, new_one = false;
+	uint64_t first = UINT64_MAX, end;
+	unsigned int rest;
 
-	for (unsigned int i = 0; i < count; i++)
+	for (unsigned int i = 0; i < count; i++) {
 		if (sessions[i].up && sessions[i].since < first)
 			first = sessions[i].since;
+		if (!session_gave(&sessions[i], now))
+			continue;
+		gave = true;
+		passes_on |= sessions[i].passes_on;
+	}
 	/* nobody to hear anything from, and nothing whose time runs */
 	if (first == UINT64_MAX)
 		return (struct bgp_evpn_first_routes){ .awaited = count };
 
+	if (passes_on || (gave && heard))
+		absent = BGP_EVPN_FIRST_ROUTES_DOWN_MS;
 	for (unsigned int i = 0; i < count; i++) {
-		const unsigned int rest = sessions[i].up && sessions[i].end_of_rib
-						  ? 0
-						  : limit_rest(&sessions[i], first, now);
-
-		gave |= sessions[i].up && !rest;
-		if (!rest)
+		end = limit_end(&sessions[i], first, absent);
+		if (session_gave(&sessions[i], now) || end <= now)
 			continue;
 		answer.awaited++;
 		new_one |= sessions[i].counted >= heard;
+		answer.over = MAX(answer.over, end);
+		rest = MIN(end - now, (uint64_t)INT32_MAX);
 		if (!answer.rest || rest < answer.rest)
 			answer.rest = rest;
 	}
@@ -334,6 +344,7 @@ void bgp_evpn_first_routes_heed(void)
 	sessions = sessions_get(now);
 	first_routes_sessions = darr_len(sessions);
 	first_routes_move(bgp_evpn_first_routes_look(sessions, first_routes_sessions,
+						     BGP_EVPN_FIRST_ROUTES_DOWN_MS,
 						     first_routes.heard, now));
 	darr_free(sessions);
 	if (first_routes.rest)

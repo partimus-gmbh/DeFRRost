@@ -24,12 +24,34 @@
 
 struct bgp;
 
-/* from the start of the first session, for one that is not up */
+/* from the start of the first session, for one that is not up: at least */
 #define BGP_EVPN_FIRST_ROUTES_DOWN_MS 10000
 /* from its own start, for a neighbor without graceful restart: it may send none */
 #define BGP_EVPN_FIRST_ROUTES_PLAIN_MS 10000
 /* the same for one with it, which owes an End-of-RIB */
 #define BGP_EVPN_FIRST_ROUTES_OWED_MS 120000
+
+/*
+ * How long a neighbor without a session is waited for. The one that is missing can be the
+ * node that serves, and then nobody else may say so.
+ */
+enum bgp_evpn_absent {
+	/* 10 seconds: a port that all nodes may have open */
+	BGP_EVPN_ABSENT_SHORT,
+	/*
+	 * One open node alone, or a port that zebra holds while the others serve: the
+	 * startup delay, if it is longer
+	 */
+	BGP_EVPN_ABSENT_LONG,
+	BGP_EVPN_ABSENT_WAITS,
+};
+
+/* delay: zebra's startup delay in ms */
+static inline uint64_t bgp_evpn_absent_ms(enum bgp_evpn_absent wait, uint64_t delay)
+{
+	return wait == BGP_EVPN_ABSENT_LONG ? MAX(delay, BGP_EVPN_FIRST_ROUTES_DOWN_MS)
+					    : BGP_EVPN_FIRST_ROUTES_DOWN_MS;
+}
 
 /* An EVPN session that is configured and not shut down. */
 struct bgp_evpn_session {
@@ -38,6 +60,8 @@ struct bgp_evpn_session {
 	bool end_of_rib;
 	/* it is owed, or it is given and the routes in front of it do not count yet */
 	bool graceful;
+	/* it gave routes that it has from other nodes, so it would name one that serves */
+	bool passes_on;
 	/* in ms, of a clock that never goes back */
 	uint64_t since;
 	/* of each one, by the same clock: when it was configured */
@@ -50,6 +74,8 @@ struct bgp_evpn_first_routes {
 	unsigned int awaited;
 	/* the ms until one of their limits is over, 0: none runs */
 	unsigned int rest;
+	/* when the last one of them is, 0: none runs */
+	uint64_t over;
 	/*
 	 * When it was in last, 0 behind the end: who was configured before is waited for no
 	 * more, and a neighbor that is new has its time
@@ -57,10 +83,18 @@ struct bgp_evpn_first_routes {
 	uint64_t heard;
 };
 
-/* heard: the answer of the look before. The caller looks behind each change, and in rest. */
+/*
+ * absent: bgp_evpn_absent_ms(). It counts from the first session, so that a neighbor which
+ * comes to the configuration in the wait moves the end by 10 seconds at most. It is 10 seconds
+ * for a node that heard all before, where a new neighbor would hold back a takeover, and as
+ * long as one that is up and gave its routes passes on those of others.
+ *
+ * heard: the answer of the look before with the same wait. The caller looks behind each
+ * change, and in rest. What is in with the long wait is so with the short one too.
+ */
 extern struct bgp_evpn_first_routes
 bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions, unsigned int count,
-			   uint64_t heard, uint64_t now);
+			   uint64_t absent, uint64_t heard, uint64_t now);
 
 /*
  * The answer of the last look. It stays as it is within a pass of the election, and with
