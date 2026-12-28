@@ -43,6 +43,11 @@ CASES = [
     "nor does the EAD per EVI route",
     "the sweep takes the MAC and the host zebra did not send again",
     "and leaves the IMET and the EAD per EVI route",
+    "a host that this zebra told stays when the segment is closed",
+    "a replay that is not complete takes no host",
+    "a segment that is closed takes its own hosts of the zebra before",
+    "and no other ones",
+    "a complete one takes them",
 ]
 
 for case in CASES:

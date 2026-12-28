@@ -598,6 +598,49 @@ static void replay_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	bgp_evpn_local_es_del(base, &esi);
 }
 
+/*
+ * zebra goes and comes back, its read of the hosts fails, and it says that a segment has none in
+ * bd100: closed at the port, or that bd100 left it.
+ */
+static void segment_without_hosts_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
+{
+	struct zapi_evpn_es_closed closed = { .number = 1, .count = 1 };
+	struct ethaddr mac;
+	struct ipaddr ip;
+	esi_t esi, other;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &esi);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &other);
+	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false, false, 0);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
+	prefix_str2mac(M1, &mac);
+	str2ipaddr("10.1.1.7", &ip);
+	bgp_evpn_local_macip_add(base, vpn->vni, &mac, &ip, 0, 0, 0, &esi);
+	str2ipaddr("10.1.1.8", &ip);
+	bgp_evpn_local_macip_add(base, vpn->vni, &mac, &ip, 0, 0, 0, &other);
+	add(M1, "10.1.1.9", 0);
+	closed.name = (struct zapi_evpn_name){ .kind = ZAPI_EVPN_L2,
+					       .wire = evpn_wire_id_vni(vpn->vni) };
+
+	bgp_evpn_local_es_evi_closed(base, &esi, &closed);
+	check("a host that this zebra told stays when the segment is closed",
+	      vni_path(vpn, "10.1.1.7"));
+	bgp_evpn_zebra_connected(base);
+	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false, false, 0);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
+	bgp_evpn_vni_zebra_sweep(base, vpn, false);
+	check("a replay that is not complete takes no host",
+	      vni_path(vpn, "10.1.1.7") && vni_path(vpn, "10.1.1.8") && vni_path(vpn, "10.1.1.9"));
+	bgp_evpn_local_es_evi_closed(base, &esi, &closed);
+	check("a segment that is closed takes its own hosts of the zebra before",
+	      !vni_path(vpn, "10.1.1.7"));
+	check("and no other ones", vni_path(vpn, "10.1.1.8") && vni_path(vpn, "10.1.1.9"));
+	bgp_evpn_vni_zebra_sweep(base, vpn, true);
+	check("a complete one takes them",
+	      !vni_path(vpn, "10.1.1.8") && !vni_path(vpn, "10.1.1.9"));
+	bgp_evpn_local_es_del(base, &esi);
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -645,6 +688,7 @@ int main(int argc, char **argv)
 		publisher_cases(vpn);
 		es_cases(vpn, &vtep);
 		replay_cases(vpn, &vtep);
+		segment_without_hosts_cases(vpn, &vtep);
 	}
 
 	printf("end.\n");
