@@ -75,8 +75,6 @@ struct zebra_tc_miss_plan {
 	/* the end of the pipe that takes the answer */
 	int answer;
 	pid_t parent;
-	/* no descriptor from here on is open. Only asked where close_range() is missing */
-	unsigned int close_below;
 
 	struct zebra_tc_miss_message messages[ZEBRA_TC_MISS_MESSAGES];
 	unsigned int message_count;

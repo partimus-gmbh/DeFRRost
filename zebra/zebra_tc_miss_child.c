@@ -107,27 +107,26 @@ CHILD_CODE static void parent_watch(const struct child *c)
 		_exit(0);
 }
 
-CHILD_CODE static void close_from_to(const struct zebra_tc_miss_plan *plan, unsigned int from,
-				     unsigned int to)
+CHILD_CODE static bool close_from_to(unsigned int from, unsigned int to)
 {
-	if (from > to)
-		return;
 #ifdef SYS_close_range
-	if (!syscall(SYS_close_range, from, to, 0))
-		return;
+	return !syscall(SYS_close_range, from, to, 0);
+#else
+	return false;
 #endif
-	for (unsigned int fd = from; fd <= to && fd < plan->close_below; fd++)
-		syscall(SYS_close, fd);
 }
 
-/* zebra's sockets are its own: a client has to see that zebra has gone. */
-CHILD_CODE static void others_close(const struct zebra_tc_miss_plan *plan)
+/*
+ * zebra's sockets are its own: a client has to see that zebra has gone. Without
+ * close_range() nobody knows which are open, and there is no test. A kernel that knows
+ * the key has that call (Linux 5.9).
+ */
+CHILD_CODE static void others_close(const struct child *c)
 {
-	const unsigned int answer = plan->answer;
+	const unsigned int answer = c->plan->answer;
 
-	if (answer)
-		close_from_to(plan, 0, answer - 1);
-	close_from_to(plan, answer + 1, UINT_MAX);
+	if ((answer && !close_from_to(0, answer - 1)) || !close_from_to(answer + 1, UINT_MAX))
+		say(c, ZEBRA_TC_MISS_SAID_NOT_STARTED);
 }
 
 /* The answer to the message, NULL: none can be read. */
@@ -335,7 +334,7 @@ CHILD_CODE void zebra_tc_miss_child(const struct zebra_tc_miss_plan *plan)
 	syscall(SYS_setitimer, ITIMER_REAL, &end, NULL);
 	rights_raise();
 	parent_watch(&c);
-	others_close(plan);
+	others_close(&c);
 	if (syscall(SYS_unshare, CLONE_NEWNET)) {
 		if (errno == EPERM)
 			say(&c, ZEBRA_TC_MISS_SAID_NO_RIGHT);

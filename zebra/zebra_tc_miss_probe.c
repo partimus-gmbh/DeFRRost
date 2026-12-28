@@ -17,7 +17,6 @@
 #include <linux/rtnetlink.h>
 #include <linux/veth.h>
 #include <net/if.h>
-#include <sys/resource.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #ifdef HAVE_ZLIB
@@ -481,7 +480,6 @@ static bool miss_fork(void)
 {
 	static struct zebra_tc_miss_plan plan;
 	struct sigaction keep = { .sa_handler = SIG_DFL };
-	struct rlimit files;
 	sigset_t all, before;
 	int ends[2], error;
 	pid_t pid;
@@ -494,7 +492,6 @@ static bool miss_fork(void)
 		return false;
 	plan.answer = ends[1];
 	plan.parent = getpid();
-	plan.close_below = getrlimit(RLIMIT_NOFILE, &files) ? 1024 : MIN(files.rlim_cur, 65536U);
 
 	/*
 	 * A child that has ended keeps its number until miss_taken() has it. Not so with

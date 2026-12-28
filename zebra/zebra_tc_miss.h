@@ -43,7 +43,7 @@ enum zebra_tc_miss_said {
 	ZEBRA_TC_MISS_SAID_NOT_SHOWN,
 	/* no right to a network namespace */
 	ZEBRA_TC_MISS_SAID_NO_RIGHT,
-	/* zebra could not start it */
+	/* zebra could not start it, or its process has no way to close what is zebra's */
 	ZEBRA_TC_MISS_SAID_NOT_STARTED,
 	/* from here on: the step of the set-up that failed */
 	ZEBRA_TC_MISS_SAID_FAILED = 0x40,
