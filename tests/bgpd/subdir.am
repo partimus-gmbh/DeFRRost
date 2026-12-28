@@ -936,6 +936,9 @@ tests_bgpd_test_bgp_vpn_import_inputs_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=vpn_leak_policy_peer \
 	-Wl,--wrap=vrf_import_plan \
 	-Wl,--wrap=if_get_vrf_loopback \
+	-Wl,--wrap=bgp_rd_first \
+	-Wl,--wrap=bgp_rd_table_lookup \
+	-Wl,--wrap=bgp_vpn_label_zebra_reconcile \
 	-Wl,--wrap=zclient_send_vrf_label \
 	# end
 tests_bgpd_test_bgp_vpn_import_inputs_SOURCES = \
