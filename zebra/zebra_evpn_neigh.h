@@ -69,9 +69,9 @@ struct zebra_neigh {
 	struct interface *svd_if;
 
 	/*
-	 * Of an L3VNI's next hop: the SVD neighbor of its address on the
-	 * L3VNI's device. It is one of its users as long as the next hop is
-	 * there, and the L3VNI gives up its next hops before its device.
+	 * Of a tenant's next hop: the SVD neighbor of its address on the
+	 * tenant's device. It is one of its users as long as it names a router
+	 * MAC, and the tenant gives up its next hops before its device.
 	 */
 	struct zebra_neigh *svd_nh;
 
