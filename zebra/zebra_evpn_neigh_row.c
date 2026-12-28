@@ -732,8 +732,9 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 			return op_end_replaced(op, ZFDB_DEV_STANDS);
 		if (!error)
 			break;
+		/* a host can have written there since the look, and a delete asks for no MAC */
 		op->refused = answer->err;
-		return op_refused(op);
+		return op_send(op, ZNEIGH_PHASE_LOOK_REFUSED, ZFDB_DEV_MSG_LOOK);
 
 	case ZNEIGH_PHASE_DELETE_REFUSED:
 		if (taken || absent)

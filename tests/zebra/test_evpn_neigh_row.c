@@ -1248,9 +1248,9 @@ static const struct {
 	{ 25, W_REMOTE_A_HEARD, "", "CLP", ZFDB_DEV_STANDS },
 	{ 26, W_REMOTE_A_HEARD, "", "CLP", ZFDB_DEV_STANDS },
 	{ 23, W_REMOTE_A, "", "CLP", ZFDB_DEV_STANDS },
-	{ 25, W_REMOTE_A_HEARD, "..R", "CLPD", ZFDB_DEV_REFUSED },
-	{ 6, W_REMOTE_A, "..R", "CLPD", ZFDB_DEV_REFUSED },
-	{ 2, W_REMOTE_A, "..R", "CLP", ZFDB_DEV_REFUSED },
+	{ 25, W_REMOTE_A_HEARD, "..R", "CLPLD", ZFDB_DEV_REFUSED },
+	{ 6, W_REMOTE_A, "..R", "CLPLD", ZFDB_DEV_REFUSED },
+	{ 2, W_REMOTE_A, "..R", "CLPL", ZFDB_DEV_REFUSED },
 	{ 2, W_REMOTE_A, "..L", "CLP", ZFDB_DEV_NOT_KNOWN },
 	{ 6, W_REMOTE_A, "R.", "CLD", ZFDB_DEV_REFUSED, .goes_at = 2 },
 	{ 6, W_REMOTE_A, "R.R", "CLD", ZFDB_DEV_NOT_KNOWN },
@@ -3739,7 +3739,7 @@ int main(int argc, char **argv)
 	       walked_backs, walked_static_backs, walked_late_backs);
 	check("the walks have the size they were written for",
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
-		      walked_paths == 15414 && walked_writers == 519360 &&
+		      walked_paths == 20870 && walked_writers == 811748 &&
 		      walked_states == 595930 && walked_sayings == 111065 &&
 		      walked_claims == 333668 && walked_backs == 63693 &&
 		      walked_static_backs == 151843 && walked_late_backs == 64756 &&

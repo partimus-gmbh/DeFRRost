@@ -282,7 +282,7 @@ enum zneigh_phase {
 	ZNEIGH_PHASE_CREATE,
 	/* the address has a row */
 	ZNEIGH_PHASE_LOOK,
-	/* the create was refused for another reason */
+	/* the create was refused for another reason, or the put */
 	ZNEIGH_PHASE_LOOK_REFUSED,
 	/* the kernel had one for the create and none for the look: both once more */
 	ZNEIGH_PHASE_CREATE_AGAIN,
@@ -299,7 +299,7 @@ enum zneigh_phase {
 };
 
 /* The most messages one operation sends */
-#define ZNEIGH_MSG_MAX 6
+#define ZNEIGH_MSG_MAX 7
 
 struct zneigh_answer {
 	enum zfdb_dev_answer_kind kind;
