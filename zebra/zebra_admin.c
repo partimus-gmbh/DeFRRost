@@ -9,7 +9,7 @@
 
 #include "zebra/zebra_admin.h"
 
-#define ADMIN_HOLDS (~(ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR) | ZEBRA_ADMIN_BY_PROTODOWN))
+#define ADMIN_HOLDS (~ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR))
 
 bool zebra_admin_holds(const struct zebra_admin *adm)
 {
@@ -20,8 +20,7 @@ bool zebra_admin_holds_beside(const struct zebra_admin *adm, enum zebra_admin_re
 {
 	const uint32_t bit = ZEBRA_ADMIN_BIT(reason);
 
-	return CHECK_FLAG(adm->reasons, ~(bit | ZEBRA_ADMIN_BY_PROTODOWN)) ||
-	       (CHECK_FLAG(adm->reasons, bit) && !adm->held);
+	return CHECK_FLAG(adm->reasons, ~bit) || (CHECK_FLAG(adm->reasons, bit) && !adm->held);
 }
 
 static bool admin_shut(const struct zebra_admin *adm)
@@ -176,8 +175,6 @@ enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm, const struct zebra
 	switch (ev->type) {
 	case ZEBRA_ADMIN_EV_WANT:
 		admin_want(adm, ev->reason, ev->on, env->device);
-		if (ZEBRA_ADMIN_BIT(ev->reason) & ZEBRA_ADMIN_BY_PROTODOWN)
-			return ZEBRA_ADMIN_NOTHING;
 		break;
 	case ZEBRA_ADMIN_EV_LINK:
 		if (!admin_cares(adm))

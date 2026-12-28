@@ -18,6 +18,7 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_mh_signal_if.h"
+#include "zebra/zebra_evpn_mh_start_if.h"
 #include "zebra/zebra_router.h"
 
 static int64_t signal_now(void)
@@ -77,13 +78,16 @@ static bool signal_held_beside(const struct zebra_if *bond_zif)
 	return true;
 }
 
-/* A new zebra finds the links of the port held, by whichever reason. */
+/*
+ * A new zebra finds the links of the port held, by whichever reason. On a node that is held
+ * for its start that was the reason: the sign is given anew when the links are up.
+ */
 static bool signal_found_held(const struct zebra_if *bond_zif)
 {
 	const struct zebra_if *member;
 	const struct listnode *node;
 
-	if (bond_zif->bond_info.mbr_zifs)
+	if (bond_zif->bond_info.mbr_zifs && !zebra_evpn_mh_start_holds())
 		for (ALL_LIST_ELEMENTS_RO(bond_zif->bond_info.mbr_zifs, node, member))
 			if (member->admin.found && !if_is_up(member->ifp))
 				return true;

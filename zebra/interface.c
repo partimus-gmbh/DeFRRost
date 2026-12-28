@@ -1654,7 +1654,6 @@ static int if_pd_start(struct interface *ifp, void *arg)
 	/* which bit is FRR's is only known now */
 	if_protodown_external(zif, CHECK_FLAG(zif->flags, ZIF_FLAG_KERNEL_PROTODOWN_SET));
 	ev.old_reason = !!(zif->pd_seen_reasons & frr);
-	ev.evpn = !!(zif->protodown_rc & ZEBRA_PROTODOWN_EVPN_ALL);
 	if_pd_event(ifp, &ev);
 	return ZNS_WALK_CONTINUE;
 }
@@ -3519,9 +3518,6 @@ const char *zebra_protodown_rc_str(uint32_t protodown_rc, char *pd_buf,
 
 	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_EXTERNAL))
 		strlcat(pd_buf, "external,", pd_buf_len);
-
-	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY))
-		strlcat(pd_buf, "startup-delay,", pd_buf_len);
 
 	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_VRRP))
 		strlcat(pd_buf, "vrrp,", pd_buf_len);

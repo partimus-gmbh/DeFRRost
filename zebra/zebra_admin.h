@@ -47,13 +47,12 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_UPLINKS,
 	/* the host is to use another node of the segment, zebra_evpn_mh_signal.h */
 	ZEBRA_ADMIN_SIGNAL,
-	/* protodown is what this one asks for, the link is left alone */
+	/* the first routes of the other nodes are not in, zebra_evpn_mh_start.h */
 	ZEBRA_ADMIN_START_DELAY,
 	ZEBRA_ADMIN_REASONS,
 };
 
-#define ZEBRA_ADMIN_BIT(reason)	 (1u << (reason))
-#define ZEBRA_ADMIN_BY_PROTODOWN ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)
+#define ZEBRA_ADMIN_BIT(reason) (1u << (reason))
 
 /* the first write is done at once, the same again after 100 ms, doubled up to this */
 #define ZEBRA_ADMIN_PAUSE_MIN 100
@@ -172,11 +171,7 @@ struct zebra_admin_env {
 
 /* some reason holds the link down */
 extern bool zebra_admin_holds(const struct zebra_admin *adm);
-/*
- * Without the reason the link would be down all the same, as far as the record knows. A
- * reason that asks for protodown says nothing here: most links refuse it, and the kernel
- * says whether one has it.
- */
+/* without the reason the link would be down all the same, as far as the record knows */
 extern bool zebra_admin_holds_beside(const struct zebra_admin *adm, enum zebra_admin_reason reason);
 
 /* what ev and env at the time now ask for. adm->timer_at is when to come back */
