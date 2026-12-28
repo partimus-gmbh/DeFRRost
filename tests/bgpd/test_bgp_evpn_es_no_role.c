@@ -353,8 +353,8 @@ static bool run(const struct segment *start, enum segment_event first, enum segm
 	zebra_says(&then);
 	if (place == 2)
 		evpn_off(off, default_bgp);
-	/* the end of the instance ends its segments, and messages for it are dropped */
-	ok = segment_is(off == INSTANCE_GONE ? &gone : &then) && nobody_has_routes();
+	/* the segment ends with EVPN, and messages for an instance without it are dropped */
+	ok = segment_is(&gone) && nobody_has_routes();
 
 	evpn_on(default_bgp);
 	if (then.there)
@@ -415,7 +415,7 @@ static void instance_ends_later(bool default_bgp)
 	evpn_on(default_bgp);
 	zebra_says(&up);
 	evpn_off(TRANSPORT_DISABLED, default_bgp);
-	given("the segment stands without EVPN", segment_is(&up));
+	given("the segment went with EVPN", !bgp_evpn_es_find(&esi));
 	commit((struct config){
 		.underlay = "fabric",
 		.disabled = true,
@@ -433,8 +433,8 @@ static void instance_ends_later(bool default_bgp)
 	check(name, segment_is(&up) && segment_routes_are(bgp_get_evpn(), 1));
 }
 
-/* The segment in ul's instance, and a commit that moves the underlay to ul2 while zebra is away. */
-static void underlay_moves(void)
+/* The segment in ul's instance, beside one of ul2. */
+static void segment_in_ul(void)
 {
 	const struct segment up = { .there = true, .up = true };
 
@@ -443,9 +443,20 @@ static void underlay_moves(void)
 	zebra_says(&up);
 	given("ul's instance has the segment",
 	      segment_is(&up) && segment_routes_are(instance(UL_ID), 1));
+}
+
+/* A commit that moves the underlay from ul to ul2 while zebra is away. */
+static void underlay_goes(void)
+{
 	commit((struct config){ .underlay = "other", .fabric = true, .other = true });
 	given("the instance of ul2 has the EVPN role",
 	      bgp_get_evpn() && bgp_get_evpn() == instance(UL2_ID));
+}
+
+static void underlay_moves(void)
+{
+	segment_in_ul();
+	underlay_goes();
 }
 
 static void moved_cases(void)
@@ -456,7 +467,10 @@ static void moved_cases(void)
 	commit((struct config){ .underlay = "fabric", .fabric = true });
 	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
 	given("ul2 has no instance", !instance(UL2_ID));
-	check("the instance ends that had the role meanwhile: the segment of ul stays up",
+	check("the domain leaves ul and comes back: the segment is gone",
+	      !bgp_evpn_es_find(&esi) && nobody_has_routes());
+	zebra_says(&up);
+	check("zebra tells the segment again: it is there with its route",
 	      segment_is(&up) && segment_routes_are(instance(UL_ID), 1));
 	zebra_says(&gone);
 	check("the segment goes, and its routes with it",
@@ -484,6 +498,14 @@ static bool up_behind_other_id(void)
 	given("the router ID of ul has changed",
 	      instance(UL_ID)->router_id.s_addr == inet_addr("10.0.0.9"));
 	return segment_is(&up);
+}
+
+/* ul's instance has the other router ID, and nothing is there of the segment. */
+static bool gone_behind_other_id(void)
+{
+	given("the router ID of ul has changed",
+	      instance(UL_ID)->router_id.s_addr == inet_addr("10.0.0.9"));
+	return !bgp_evpn_es_find(&esi) && nobody_has_routes();
 }
 
 /* Its routes are in ul's instance, under this router ID. */
@@ -514,16 +536,17 @@ static void router_id_without_evpn(bool default_bgp)
 	zebra_says(&up);
 	evpn_off(TRANSPORT_DISABLED, default_bgp);
 	commit(to);
-	ok = up_behind_other_id() && nobody_has_routes();
+	ok = gone_behind_other_id();
 	to.default_id = default_bgp;
 	commit(to);
-	ok &= up_behind_other_id() && nobody_has_routes();
+	ok &= gone_behind_other_id();
 	snprintfrr(name, sizeof(name), "a router ID without EVPN, %s: no route of the segment",
 		   beside);
 	check(name, ok);
 	to.disabled = false;
 	commit(to);
 	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
+	zebra_says(&up);
 	snprintfrr(name, sizeof(name), "a router ID without EVPN, %s: the segment has it behind",
 		   beside);
 	check(name, in_ul_by_other_id());
@@ -547,21 +570,22 @@ static void router_id_without_evpn(bool default_bgp)
 /* The router IDs of both instances while the segment is in ul and the EVPN role with ul2. */
 static void router_id_behind_a_move(void)
 {
-	const struct segment gone = {};
+	const struct segment up = { .there = true, .up = true }, gone = {};
 	struct config to = { .underlay = "other", .fabric = true, .other = true, .fabric_id = true };
 
 	underlay_moves();
 	commit(to);
-	check("the router ID of the segment's instance changes, the role elsewhere: no route of it",
-	      up_behind_other_id() && nobody_has_routes());
+	check("the router ID of the instance that was left changes: nothing of its segment",
+	      gone_behind_other_id());
 	to.other_id = true;
 	commit(to);
-	check("the router ID of the instance with the role changes: no route of another's segment",
-	      up_behind_other_id() && nobody_has_routes());
+	check("the router ID of the instance with the role changes: nothing of another's segment",
+	      gone_behind_other_id());
 	to.underlay = "fabric";
 	commit(to);
 	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
-	check("the role comes back before the segment ends: its RD is right",
+	zebra_says(&up);
+	check("the role comes back and the segment is told again: its RD is right",
 	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
 	zebra_says(&gone);
 	check("the segment goes, and its routes under the new router ID with it",
@@ -571,19 +595,22 @@ static void router_id_behind_a_move(void)
 	to.fabric_id = true;
 	commit(to);
 	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
+	zebra_says(&up);
 	check("the role comes back with a new router ID: the RD is right",
 	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
 
 	underlay_moves();
 	commit((struct config){ .underlay = "fabric", .fabric = true, .other = true });
+	zebra_says(&up);
 	to.underlay = "other";
 	commit(to);
 	given("the instance of ul2 has the EVPN role", bgp_get_evpn() == instance(UL2_ID));
-	check("the role leaves together with the old router ID: no route of the segment is left",
-	      up_behind_other_id() && nobody_has_routes());
+	check("the role leaves together with the old router ID: nothing of the segment is left",
+	      gone_behind_other_id());
 	to.underlay = "fabric";
 	commit(to);
 	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
+	zebra_says(&up);
 	check("and it comes back: the RD is right",
 	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
 }
@@ -623,10 +650,11 @@ static void instance_ends_without_role(void)
 	      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
 
 	/* the first and the last of three are in ul, the one between them in ul2 */
-	underlay_moves();
+	segment_in_ul();
 	str_to_esi("03:00:00:5e:00:53:00:00:00:03", &last);
 	esi = last;
 	zebra_says(&up);
+	underlay_goes();
 	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &esi);
 	zebra_says_in(UL2_ID, &up);
 	commit(to);
@@ -649,9 +677,10 @@ static void segment_outlives_its_instance(void)
 	struct bgp *old;
 
 	for (int vrf_first = 0; vrf_first < 2; vrf_first++) {
-		underlay_moves();
+		segment_in_ul();
 		es = bgp_evpn_es_find(&esi);
 		SET_FLAG(es->flags, BGP_EVPNES_REMOTE);
+		underlay_goes();
 		if (vrf_first) {
 			old = instance(UL_ID);
 			bgp_instance_down(old);
@@ -885,8 +914,8 @@ static void site_goes_with_evpn(void)
 /*
  * Two peers send the host while the VXLAN transport is disabled, the one with
  * the lower next hop as a proxy. The transport is enabled and zebra tells the
- * segment. Then the transport goes and comes under a segment that zebra has all
- * the while. No peer sends anything again.
+ * segment. Then the transport goes and comes, and zebra tells the segment again.
+ * No peer sends anything again.
  */
 static void routes_ahead_of_evpn(bool default_bgp)
 {
@@ -920,6 +949,7 @@ static void routes_ahead_of_evpn(bool default_bgp)
 	check(name, bgp_path_is_selected(proxy));
 
 	evpn_on(default_bgp);
+	zebra_says(&up);
 	selected(ul);
 	snprintfrr(name, sizeof(name), "EVPN comes back, %s: the segment selects again", beside);
 	check(name, bgp_path_is_selected(plain) && !bgp_path_is_selected(proxy));

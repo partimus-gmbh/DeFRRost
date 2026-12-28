@@ -1243,6 +1243,15 @@ static void segment_message(void)
 				      false, 0);
 }
 
+/* the segment of the host behind this node */
+static void local_segment_message(void)
+{
+	struct ipaddr itself;
+
+	str2ipaddr(ITSELF, &itself);
+	bgp_evpn_local_es_add(base, &local_segment, itself, true, 32767, false, false, 0);
+}
+
 static void segment_evi_message(bool there)
 {
 	if (!now.local || !now.evi || now.no_domain || now.doubt_over)
@@ -1533,6 +1542,7 @@ static void evpn_again(void)
 	now.no_groups = !bgp_mh_info->host_routes_use_l3nhg;
 	now.own_tunnel = !now.own_tunnel;
 	own_tunnel_set(!now.own_tunnel);
+	local_segment_message();
 	segment_message();
 	if (!now.no_domain)
 		domain_said();
@@ -2581,12 +2591,7 @@ static void process_start(void)
 	bgp_evpn_mh_use_l3nhg_change(true);
 	now.own_tunnel = true;
 	own_tunnel_set(false);
-	{
-		struct ipaddr itself;
-
-		str2ipaddr(ITSELF, &itself);
-		bgp_evpn_local_es_add(base, &local_segment, itself, true, 32767, false, false, 0);
-	}
+	local_segment_message();
 	domain_said();
 	l3vni_message();
 	/* its queue is made once */
