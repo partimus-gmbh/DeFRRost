@@ -10,6 +10,7 @@ EVI routes, and what a leaf knows of it: each node with each path of its route, 
 two reflectors, whether the next hop resolves or not. Nothing decides by it here.
 """
 
+import json
 import os
 import sys
 
@@ -233,6 +234,30 @@ def test_next_hop_is_lost(tgen):
     want["nextHopResolved"] = False
     within(20, node_is(leaf2, 2, want), "the way is lost, the member is not")
     stays(10, node_is(leaf2, 2, want), "the member without a way to it")
+
+
+def test_route_without_communities(tgen):
+    "It is for nobody. The leaf has it in the table, and goes on."
+    leaf2 = tgen.gears["leaf2"]
+    bare = says(10)
+    del bare["ecom"]
+    table = "show bgp l2vpn evpn rd %s:10 json" % NODE
+    announce(tgen, "peer1", bare)
+    within(
+        20,
+        lambda: (
+            None
+            if bare["rd"] in json.dumps(leaf2.vtysh_cmd(table, isjson=True))
+            else "not in the table"
+        ),
+        "the route",
+    )
+    stays(2, node_is(leaf2, 0, {}), "a member by it")
+    announce(tgen, "peer1", says(10, wire.l2_attr_ec(CLOSED)))
+    within(20, node_is(leaf2, 1, {"mark": False}), "one with a route target behind it")
+    announce(tgen, "peer1", bare)
+    within(20, node_is(leaf2, 0, {}), "and without it again")
+    announce(tgen, "peer1")
 
 
 def test_two_reflectors_differ(tgen):

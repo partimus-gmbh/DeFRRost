@@ -142,8 +142,11 @@ enum evpn_first_routes __wrap_bgp_evpn_first_routes(void)
 	return EVPN_FIRST_ROUTES_IN;
 }
 
-/* What zebra saw closed and has not reported, a darr. */
+/* What zebra saw closed and has not reported, a darr. It waits for the case that asks for it. */
 static struct zapi_evpn_es_closed *seen_closed;
+static bool zebra_reports = true;
+/* the last report of the first EVI */
+static struct zapi_evpn_es_closed last_report;
 
 /* A word that closes is done at once here: the report is on its way. */
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
@@ -176,10 +179,15 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 static bool reported(void)
 {
 	struct zapi_evpn_es_closed *closed;
-	const bool any = darr_len(seen_closed);
+	const bool any = zebra_reports && darr_len(seen_closed);
 
-	darr_foreach_p (seen_closed, closed)
+	if (!any)
+		return false;
+	darr_foreach_p (seen_closed, closed) {
+		if (closed->name.wire.vni == 100)
+			last_report = *closed;
 		bgp_evpn_local_es_evi_closed(base, &segment, closed);
+	}
 	darr_free(seen_closed);
 	return any;
 }
@@ -231,17 +239,26 @@ static void check(const char *name, bool ok)
 }
 
 static struct zlog_target capture;
-static unsigned int warnings;
+static unsigned int warnings, waits_long, waits_over;
 
 static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
 {
-	static const char text_of[] = "take the same route targets";
+	static const struct {
+		const char *text;
+		unsigned int *count;
+	} lines[] = {
+		{ "take the same route targets", &warnings },
+		{ "wait to be opened here for more than", &waits_long },
+		{ "no VNI waits for another node any more", &waits_over },
+	};
 	const char *text;
 	size_t len;
 
 	for (size_t i = 0; i < nmsgs; i++) {
 		text = zlog_msg_text(msgs[i], &len);
-		warnings += !!memmem(text, len, text_of, strlen(text_of));
+		for (size_t j = 0; j < array_size(lines); j++)
+			*lines[j].count += !!memmem(text, len, lines[j].text,
+						    strlen(lines[j].text));
 	}
 }
 
@@ -442,6 +459,7 @@ static const struct content contents[] = {
 	{ "no attributes", -1, 10, false, { 100 } },
 	{ "two questions", 0, 10, true, { 100 } },
 	{ "for nobody", 2, 10, false, { 999 } },
+	{ "no community at all", -1, 0, false, {} },
 };
 
 static size_t communities(const struct content *is, uint8_t *out)
@@ -503,6 +521,7 @@ static void route(int neighbor, unsigned int rd, int node, const struct content 
 	mpls_label_t label = {};
 	uint8_t values[8 * 8];
 	struct attr attr = {};
+	size_t size;
 
 	if (!is) {
 		bgp_withdraw(from[neighbor], (const struct prefix *)&p, 0, AFI_L2VPN, SAFI_EVPN,
@@ -514,7 +533,9 @@ static void route(int neighbor, unsigned int rd, int node, const struct content 
 	attr.mp_nexthop_global_in = attr.nexthop;
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
 	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
-	bgp_attr_set_ecommunity(&attr, ecommunity_parse(values, communities(is, values), false));
+	size = communities(is, values);
+	if (size)
+		bgp_attr_set_ecommunity(&attr, ecommunity_parse(values, size, false));
 	bgp_update(from[neighbor], (const struct prefix *)&p, 0, &attr, AFI_L2VPN, SAFI_EVPN,
 		   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, &label, 1, 0, NULL, NULL);
 	bgp_attr_unintern_sub(&attr);
@@ -591,7 +612,7 @@ struct looked_for {
 
 static bool has_target(const struct ecommunity *ecom, vni_t vni)
 {
-	for (uint32_t i = 0; i < ecom->size; i++) {
+	for (uint32_t i = 0; ecom && i < ecom->size; i++) {
 		const uint8_t *val = ecom->val + i * ECOMMUNITY_SIZE;
 
 		if (val[0] == 0 && val[1] == 2 && (vni_t)(val[6] << 8 | val[7]) == vni)
@@ -1108,6 +1129,111 @@ static void warning_case(void)
 	check("one warning for the same route targets each time", right);
 }
 
+/* Another node has all EVIs open, and this one asks for them until the segment is another one. */
+static void waits_long_case(void)
+{
+	bool right;
+
+	start_over();
+	happens(SLOTS * OF_ROUTE + IS_ALL_ACTIVE);
+	route(0, 1, 0, &contents[0]);
+	happens(SLOTS * OF_ROUTE + IS_SINGLE_ACTIVE);
+	waits_long = waits_over = 0;
+	for (int i = 0; i < 5; i++)
+		waits_end();
+	right = waits_long == 1 && !waits_over;
+	happens(SLOTS * OF_ROUTE + IS_ALL_ACTIVE);
+	right &= waits_long == 1 && waits_over == 1;
+	check("the end of a long wait is told when the last EVI goes too", right);
+	happens(SLOTS * OF_ROUTE + IS_SINGLE_ACTIVE);
+}
+
+static void host(const char *ip_text, const esi_t *esi)
+{
+	esi_t at = *esi;
+	struct ethaddr mac;
+	struct ipaddr ip;
+
+	prefix_str2mac("00:00:5e:00:53:01", &mac);
+	str2ipaddr(ip_text, &ip);
+	bgp_evpn_local_macip_add(base, vni_of(0), &mac, &ip, 0, 0, 0, &at);
+}
+
+static bool host_there(const char *ip_text)
+{
+	struct evpn_bd *vpn = evpn_bd_lookup(base, vni_of(0));
+	const struct bgp_path_info *pi;
+	struct ethaddr mac = {};
+	struct prefix_evpn p;
+	struct bgp_dest *dest;
+	struct ipaddr ip;
+
+	str2ipaddr(ip_text, &ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
+	dest = evpn_bd_node_lookup(vpn, &p, NULL);
+	if (!dest)
+		return false;
+	pi = bgp_evpn_published_path(base, dest, bgp_evpn_publisher_bd(vpn));
+	bgp_dest_unlock_node(dest);
+	return pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+}
+
+/*
+ * zebra goes and comes back, and its read of the hosts is not complete. It has each EVI anew.
+ * Then it reports the ports as closed.
+ */
+static void hosts_case(void)
+{
+	struct evpn_bd *vpn = evpn_bd_lookup(base, vni_of(0));
+	struct zapi_evpn_es_closed before;
+	esi_t other, none = {};
+
+	start_over();
+	waits_end();
+	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &other);
+	host("10.1.1.6", &segment);
+	host("10.1.1.7", &segment);
+	host("10.1.1.8", &other);
+	host("10.1.1.9", &none);
+	before = last_report;
+	given("a report", before.count);
+
+	zebra_reports = false;
+	bgp_evpn_zebra_connected(base);
+	for (unsigned int i = 0; i < here.evis; i++)
+		vni_comes(i);
+	port();
+	for (unsigned int i = 0; i < here.evis; i++)
+		attach(i);
+	host("10.1.1.6", &segment);
+	bgp_evpn_vni_zebra_sweep(base, vpn, false);
+	settled();
+	check("a replay that is not complete takes no host",
+	      host_there("10.1.1.7") && host_there("10.1.1.8") && host_there("10.1.1.9"));
+	bgp_evpn_local_es_evi_closed(base, &segment, &before);
+	settled();
+	check("nor does the report of an earlier word", host_there("10.1.1.7"));
+	zebra_reports = true;
+	settled();
+	check("the one of now takes those of the segment that the zebra before had told",
+	      !host_there("10.1.1.7"));
+	check("and no other ones",
+	      host_there("10.1.1.6") && host_there("10.1.1.8") && host_there("10.1.1.9"));
+	bgp_evpn_vni_zebra_sweep(base, vpn, true);
+	check("a complete replay takes them",
+	      host_there("10.1.1.6") && !host_there("10.1.1.8") && !host_there("10.1.1.9"));
+	bgp_evpn_local_es_evi_del(base, &segment, vni_of(0));
+	bgp_evpn_zebra_connected(base);
+	bgp_evpn_vni_zebra_sweep(base, vpn, true);
+	given("no host", !host_there("10.1.1.6"));
+	for (unsigned int i = 0; i < here.evis; i++)
+		vni_comes(i);
+	port();
+	for (unsigned int i = 0; i < here.evis; i++)
+		attach(i);
+	settled();
+}
+
 static void text_case(void)
 {
 	start_over();
@@ -1289,7 +1415,7 @@ int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	model_process_startup();
-	capture.prio_min = LOG_WARNING;
+	capture.prio_min = LOG_NOTICE;
 	capture.logfn = capture_log;
 	zlog_target_replace(NULL, &capture);
 	process_start();
@@ -1298,6 +1424,8 @@ int main(int argc, char **argv)
 	addresses_case();
 	counter_case();
 	warning_case();
+	waits_long_case();
+	hosts_case();
 	text_case();
 	start_over();
 	pairs();

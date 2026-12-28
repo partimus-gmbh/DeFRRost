@@ -1949,6 +1949,25 @@ static void test_told_again(void)
 	result("told again: another life has none", gone);
 }
 
+/* What zebra takes for another word than before: all that a report to bgpd is made for. */
+static void test_hear(void)
+{
+	struct evpn_df_said said = { .number = 2 };
+	const uint64_t life = evpn_df_life(1, 2);
+	bool right;
+
+	right = evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 1, 5, false) &&
+		!evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 1, 5, false);
+	result("a word is another one once", right);
+	right = evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 2, 5, false) && said.count == 2;
+	result("the next count is another word", right);
+	/* the new bgpd counts anew, and the old session ends behind its first words */
+	right = evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 2, 6, false) && said.session == 6 &&
+		!evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 3, 5, true) &&
+		!evpn_df_sweep(&said, false) && said.count == 2 && said.session == 6;
+	result("the same count of another session is another word", right);
+}
+
 static void test_walk(void)
 {
 	single_active = WALK_SINGLE_ACTIVE;
@@ -1996,6 +2015,7 @@ int main(int argc, char **argv)
 	test_other_mode();
 	test_closing();
 	test_told_again();
+	test_hear();
 
 	test_faults();
 	XFREE(MTYPE_STATES, passed);
