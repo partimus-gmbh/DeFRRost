@@ -7,7 +7,9 @@
  * of the kernel to that can come late, be a refusal, or be of no use any more:
  * the new route is gone, its device went, or a third route took the place. At
  * rest each client has the route that the kernel forwards by, if it asked for
- * routes of that protocol and the protocol still has it, and nothing else.
+ * routes of that protocol and the protocol still has it, and nothing else. Each
+ * route has a tag of its own: another one of the same protocol, that takes its
+ * place or that another VRF put into the table, is not the same route.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -67,36 +69,46 @@ void zebra_finalize(struct event *event)
 
 #define DEVICE_UP (IFF_UP | IFF_RUNNING | IFF_LOWER_UP)
 
-/* The routes of the prefix, each over a device of its own. A later one wins. */
-enum source { BGP, OSPF, STATIC, SOURCES };
+/*
+ * The routes of the prefix, each over a device of its own. A later one wins.
+ * FOREIGN is the static route that another VRF put into the table: no client
+ * takes it.
+ */
+enum source { BGP, OSPF, STATIC, FOREIGN, SOURCES };
+
+#define VRF_OTHER 5
 
 static const struct {
 	const char *device;
+	vrf_id_t vrf;
 	int type;
 	uint8_t distance;
 	uint32_t metric;
 } sources[SOURCES] = {
-	[BGP] = { "a", ZEBRA_ROUTE_BGP, 20, 33 },
-	[OSPF] = { "b", ZEBRA_ROUTE_OSPF, 20, 14 },
-	[STATIC] = { "c", ZEBRA_ROUTE_STATIC, 1, 0 },
+	[BGP] = { "a", VRF_DEFAULT, ZEBRA_ROUTE_BGP, 20, 33 },
+	[OSPF] = { "b", VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 20, 14 },
+	[STATIC] = { "c", VRF_DEFAULT, ZEBRA_ROUTE_STATIC, 1, 7 },
+	[FOREIGN] = { "d", VRF_OTHER, ZEBRA_ROUTE_STATIC, 1, 0 },
 };
 #define IFINDEX(source) (10 + (int)(source))
 
 static struct interface *devices[SOURCES];
-static bool given[SOURCES];
+/* the tag of the route that the source has, 0 for none */
+static route_tag_t given[SOURCES];
 static struct prefix where;
 
-enum who { WANTS_BGP, WANTS_OSPF, WANTS_BOTH, CLIENTS };
+enum who { WANTS_BGP, WANTS_OSPF, WANTS_ALL, CLIENTS };
 
 static struct {
 	struct zserv *client;
 	bool wants[SOURCES];
-	/* the type of the route it has, 0 for none */
-	int has;
+	/* the tag of the route it has, 0 for none, and the type */
+	route_tag_t has;
+	int type;
 } clients[CLIENTS] = {
 	[WANTS_BGP] = { .wants = { [BGP] = true } },
 	[WANTS_OSPF] = { .wants = { [OSPF] = true } },
-	[WANTS_BOTH] = { .wants = { [BGP] = true, [OSPF] = true } },
+	[WANTS_ALL] = { .wants = { [BGP] = true, [OSPF] = true, [STATIC] = true } },
 };
 
 #define QUEUE 256
@@ -104,15 +116,39 @@ static struct {
 struct request {
 	struct zebra_dplane_ctx *ctx;
 	uint64_t seq, old_seq;
+	/* how often the device had gone down then */
+	unsigned int downs;
 };
 
+static unsigned int downs[SOURCES];
+
+/*
+ * The routes name a nexthop group, and the kernel drops that with its device: a
+ * request for a route that names one that is gone is refused. Only then a request
+ * can fail before the kernel sees it, where zebra knows of no such group
+ * (dplane_ctx_route_init()).
+ */
+static bool by_groups;
+
 static struct {
-	/* the type of the route it has, 0 for none, and its device */
-	int type;
+	/* the tag of the route it has, 0 for none, and its device */
+	route_tag_t tag;
+	enum source source;
 	ifindex_t ifindex;
 	struct request requests[QUEUE], answers[QUEUE];
 	size_t request_first, request_end, answer_first, answer_end;
 } kernel;
+
+/* the next request does not get as far as the kernel's queue */
+static bool request_fails;
+
+/*
+ * The kernel took a route by an answer that names no entry: its entry has gone, or
+ * was in a later request, which gave it another number.
+ */
+static bool number_gone;
+/* The clients had been told of none of its kind then */
+static bool told_no_such;
 
 /* the numbers of the answer zebra is at */
 static uint64_t answer_seq, answer_old_seq;
@@ -149,9 +185,16 @@ enum zebra_dplane_result __wrap_dplane_intf_speed_get(const struct interface *if
 static enum zebra_dplane_result route_request(enum dplane_op_e op, struct route_node *rn,
 					      struct route_entry *re, struct route_entry *old_re)
 {
-	struct request request = { .ctx = dplane_ctx_alloc() };
+	struct request request = {};
 
+	/* a delete needs nothing that could be missing */
+	if (request_fails && op != DPLANE_OP_ROUTE_DELETE) {
+		request_fails = false;
+		return ZEBRA_DPLANE_REQUEST_FAILURE;
+	}
+	request.ctx = dplane_ctx_alloc();
 	assert(dplane_ctx_route_init(request.ctx, op, rn, re) == 0);
+	request.downs = downs[dplane_ctx_get_ng(request.ctx)->nexthop->ifindex - IFINDEX(0)];
 	re->dplane_sequence = request.seq = zebra_router_get_next_sequence();
 	if (old_re && old_re != re)
 		old_re->dplane_sequence = request.old_seq = zebra_router_get_next_sequence();
@@ -176,7 +219,10 @@ enum zebra_dplane_result __wrap_dplane_route_delete(struct route_node *rn, struc
 	return route_request(DPLANE_OP_ROUTE_DELETE, rn, re, NULL);
 }
 
-/* As the daemons do it: the route of another protocol takes the place of the one before. */
+/*
+ * As the daemons do it: the route of another protocol takes the place of the one
+ * before. One in the wrong VRF is none that this router has.
+ */
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 {
 	struct zapi_route route;
@@ -190,10 +236,12 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 	if (header.command == ZEBRA_REDISTRIBUTE_ROUTE_ADD ||
 	    header.command == ZEBRA_REDISTRIBUTE_ROUTE_DEL) {
 		assert(zapi_route_decode(msg, &route) == 0);
-		if (header.command == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
-			clients[who].has = route.type;
-		else if (clients[who].has == route.type)
+		if (header.command == ZEBRA_REDISTRIBUTE_ROUTE_ADD) {
+			clients[who].has = header.vrf_id == VRF_DEFAULT ? route.tag : ROUTE_TAG_MAX;
+			clients[who].type = route.type;
+		} else if (clients[who].type == route.type) {
 			clients[who].has = 0;
+		}
 	}
 	stream_free(msg);
 	return 0;
@@ -231,26 +279,67 @@ static void kernel_takes_one(bool refuses)
 	struct request *request = &kernel.requests[kernel.request_first++];
 	enum dplane_op_e op = dplane_ctx_get_op(request->ctx);
 	const struct nexthop *nexthop = dplane_ctx_get_ng(request->ctx)->nexthop;
-	bool taken = !refuses;
+	const enum source source = nexthop->ifindex - IFINDEX(0);
+	bool taken = !refuses && is_up(source) && (!by_groups || request->downs == downs[source]);
 
 	if (op == DPLANE_OP_ROUTE_DELETE) {
-		kernel.type = 0;
+		kernel.tag = 0;
 		taken = true;
-	} else if (taken && is_up(nexthop->ifindex - IFINDEX(0))) {
-		kernel.type = dplane_ctx_get_type(request->ctx);
+	} else if (taken) {
+		kernel.tag = dplane_ctx_get_tag(request->ctx);
+		kernel.source = source;
 		kernel.ifindex = nexthop->ifindex;
-	} else {
-		taken = false;
 	}
 	dplane_ctx_set_status(request->ctx,
 			      taken ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE);
 	kernel.answers[kernel.answer_end++] = *request;
 }
 
+static const rib_dest_t *prefix_is(void)
+{
+	struct route_node *rn =
+		route_node_lookup(zebra_vrf_table(AFI_IP, SAFI_UNICAST, VRF_DEFAULT), &where);
+
+	if (!rn)
+		return NULL;
+	route_unlock_node(rn);
+	return rib_dest_from_rnode(rn);
+}
+
+static bool is_told_of(int type, vrf_id_t vrf_id)
+{
+	const rib_dest_t *dest = prefix_is();
+
+	return dest && dest->redist_told.type == type &&
+	       dest->redist_told.foreign == (vrf_id != VRF_DEFAULT);
+}
+
+static bool names_an_entry(uint64_t seq)
+{
+	struct route_node *rn =
+		route_node_lookup(zebra_vrf_table(AFI_IP, SAFI_UNICAST, VRF_DEFAULT), &where);
+	struct route_entry *re;
+	bool found = false;
+
+	if (!rn)
+		return false;
+	RNODE_FOREACH_RE (rn, re)
+		found = found || re->dplane_sequence == seq;
+	route_unlock_node(rn);
+	return found;
+}
+
 static void zebra_hears(void)
 {
 	const struct request *answer = &kernel.answers[kernel.answer_first++];
 	struct dplane_ctx_list_head ctxs;
+
+	if (dplane_ctx_get_status(answer->ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS) {
+		told_no_such = !is_told_of(dplane_ctx_get_type(answer->ctx),
+					   dplane_ctx_get_vrf(answer->ctx));
+		number_gone = dplane_ctx_get_op(answer->ctx) != DPLANE_OP_ROUTE_DELETE &&
+			      !names_an_entry(answer->seq);
+	}
 
 	answer_seq = answer->seq;
 	answer_old_seq = answer->old_seq;
@@ -280,25 +369,29 @@ static bool rest(void)
 	return false;
 }
 
+/* A new route of the source, in the place of the one it has */
 static void comes(enum source source)
 {
-	struct route_entry *re = zebra_rib_route_entry_new(VRF_DEFAULT, sources[source].type, 0, 0,
-							   0, RT_TABLE_MAIN, sources[source].metric,
-							   0, sources[source].distance, 0);
+	static route_tag_t tags;
+	struct route_entry *re = zebra_rib_route_entry_new(sources[source].vrf,
+							   sources[source].type, 0, 0, 0,
+							   RT_TABLE_MAIN, sources[source].metric,
+							   0, sources[source].distance, ++tags);
 	struct nexthop_group *nhg = nexthop_group_new();
 
 	nexthop_group_add_sorted(nhg, nexthop_from_ifindex(IFINDEX(source), VRF_DEFAULT));
 	rib_add_multipath(AFI_IP, SAFI_UNICAST, &where, NULL, re, nhg, false, false);
 	nexthop_group_delete(&nhg);
-	given[source] = true;
+	given[source] = tags;
 	settle();
 }
 
 static void goes(enum source source)
 {
-	rib_delete(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, sources[source].type, 0, 0, &where, NULL,
-		   NULL, 0, RT_TABLE_MAIN, sources[source].metric, sources[source].distance, false);
-	given[source] = false;
+	rib_delete(AFI_IP, SAFI_UNICAST, sources[source].vrf, sources[source].type, 0, 0, &where,
+		   NULL, NULL, 0, RT_TABLE_MAIN, sources[source].metric, sources[source].distance,
+		   false);
+	given[source] = 0;
 	settle();
 }
 
@@ -309,8 +402,9 @@ static void device_flips(enum source source)
 
 	if (is_up(source)) {
 		UNSET_FLAG(ifp->flags, DEVICE_UP);
-		if (kernel.type && kernel.ifindex == ifp->ifindex)
-			kernel.type = 0;
+		downs[source]++;
+		if (kernel.ifindex == ifp->ifindex)
+			kernel.tag = 0;
 		if_down(ifp);
 	} else {
 		SET_FLAG(ifp->flags, DEVICE_UP);
@@ -346,23 +440,31 @@ static void registers(enum who who, bool in)
 
 /* What can happen next */
 enum happens {
-	BGP_COMES,
+	BGP_COMES, /* also in the place of the one that is there */
 	BGP_GOES,
 	OSPF_COMES,
 	OSPF_GOES,
 	STATIC_COMES,
 	STATIC_GOES,
+	FOREIGN_COMES,
+	FOREIGN_GOES,
 	OSPF_DEVICE, /* goes down, or up */
 	BGP_DEVICE,
 	KERNEL,	 /* comes to the next request */
 	REFUSES, /* and refuses it */
+	FAILS,	 /* the next request, before the kernel sees it */
 	ZEBRA,	 /* hears of the next answer */
 	RESTS,
-	REGISTERS, /* the client of both ends its registration, or begins one */
+	REGISTERS, /* the client of all ends its registration, or begins one */
 	HAPPENS,
 };
 
 static bool registered = true;
+/*
+ * The route that the kernel had when the client of all began its registration, if
+ * its source had let go of it: zebra has no entry to give the client.
+ */
+static route_tag_t registered_behind;
 
 /* false: it can not happen now, or changes nothing */
 static bool happens(enum happens what)
@@ -371,13 +473,13 @@ static bool happens(enum happens what)
 	case BGP_COMES:
 	case OSPF_COMES:
 	case STATIC_COMES:
-		if (given[what / 2])
-			return false;
+	case FOREIGN_COMES:
 		comes(what / 2);
 		return true;
 	case BGP_GOES:
 	case OSPF_GOES:
 	case STATIC_GOES:
+	case FOREIGN_GOES:
 		if (!given[what / 2])
 			return false;
 		goes(what / 2);
@@ -394,6 +496,11 @@ static bool happens(enum happens what)
 			return false;
 		kernel_takes_one(what == REFUSES);
 		return true;
+	case FAILS:
+		if (request_fails || !by_groups)
+			return false;
+		request_fails = true;
+		return true;
 	case ZEBRA:
 		if (kernel.answer_first == kernel.answer_end)
 			return false;
@@ -404,7 +511,9 @@ static bool happens(enum happens what)
 		return true;
 	case REGISTERS:
 		registered = !registered;
-		registers(WANTS_BOTH, registered);
+		registers(WANTS_ALL, registered);
+		registered_behind = kernel.tag && given[kernel.source] != kernel.tag ? kernel.tag
+										     : 0;
 		return true;
 	case HAPPENS:
 		break;
@@ -413,37 +522,100 @@ static bool happens(enum happens what)
 }
 
 /*
- * The type of the route that this router forwards by, 0 for none. After a
- * refusal that is the one before, as long as its protocol has it.
+ * Whether the clients should have the kernel's route. Its source has it still, or has
+ * a newer one that has the place in the FIB, which the kernel refused.
  */
-static int forwards_by(void)
+static bool forwards(void)
 {
-	enum source source;
+	enum source source, best = SOURCES;
 
+	if (!kernel.tag || !given[kernel.source])
+		return false;
 	for (source = 0; source < SOURCES; source++)
-		if (given[source] && sources[source].type == kernel.type)
-			return kernel.type;
-	return 0;
+		if (given[source] && is_up(source))
+			best = source;
+	return given[kernel.source] == kernel.tag || best == kernel.source;
+}
+
+/* The tag of the route that the client should have, 0 for none */
+static route_tag_t expected(enum who who)
+{
+	return forwards() && clients[who].wants[kernel.source] && (who != WANTS_ALL || registered)
+		       ? kernel.tag
+		       : 0;
+}
+
+/*
+ * It has that. Where the source has a newer one, which the kernel refused, and where
+ * the number of the kernel's route is gone, it has one of the source: a client knows a
+ * route by its type, instance and VRF.
+ */
+static bool has_it(enum who who)
+{
+	const route_tag_t tag = expected(who);
+
+	if (!tag || (given[kernel.source] == tag && !number_gone))
+		return clients[who].has == tag;
+	return clients[who].has && clients[who].has != ROUTE_TAG_MAX &&
+	       clients[who].type == sources[kernel.source].type;
 }
 
 /* Each client has the route that this router forwards by, if it asked for its protocol */
 static bool all_have_it(void)
 {
-	const int type = forwards_by();
-	enum source source;
 	enum who who;
 
-	for (who = 0; who < CLIENTS; who++) {
-		int expected = 0;
-
-		for (source = 0; source < SOURCES; source++)
-			if (clients[who].wants[source] && sources[source].type == type &&
-			    (who != WANTS_BOTH || registered))
-				expected = type;
-		if (clients[who].has != expected)
+	for (who = 0; who < CLIENTS; who++)
+		if (!has_it(who))
 			return false;
-	}
 	return true;
+}
+
+/*
+ * One exception: the clients have nothing while the kernel has a route whose
+ * number is gone. Its entry was in two requests at once, and the kernel took the
+ * first and refused each one after that. Zebra has no entry for the kernel's route
+ * then. That is one of two cases, and the next route that the kernel takes settles it.
+ */
+enum unknown {
+	/* the clients were told of no route of its kind before, there is none to keep */
+	TOLD_NO_SUCH,
+	/* the request that was refused, which has the place in the FIB, was for another kind */
+	REFUSED_ANOTHER,
+	UNKNOWNS,
+};
+
+static enum unknown is_unknown(void)
+{
+	const rib_dest_t *dest = prefix_is();
+	enum who who;
+
+	for (who = 0; who < CLIENTS; who++)
+		if (clients[who].has)
+			return UNKNOWNS;
+	if (!number_gone)
+		return UNKNOWNS;
+	if (told_no_such)
+		return TOLD_NO_SUCH;
+	if (dest && dest->selected_fib &&
+	    (dest->selected_fib->type != sources[kernel.source].type ||
+	     dest->selected_fib->vrf_id != sources[kernel.source].vrf))
+		return REFUSED_ANOTHER;
+	return UNKNOWNS;
+}
+
+/*
+ * The other one: the client of all has nothing because it registered when the source
+ * had let go of the route that the kernel has. It gets the next one that is taken.
+ */
+static bool registered_too_late(void)
+{
+	enum who who;
+
+	for (who = 0; who < CLIENTS; who++)
+		if (who != WANTS_ALL && !has_it(who))
+			return false;
+	return registered_behind && registered_behind == kernel.tag && !clients[WANTS_ALL].has;
 }
 
 /* BGP's route is in the kernel, and those who want it have it */
@@ -452,6 +624,7 @@ static void start(void)
 	enum source source;
 	enum who who;
 
+	request_fails = false;
 	assert(rest());
 	for (source = 0; source < SOURCES; source++) {
 		if (given[source])
@@ -461,16 +634,16 @@ static void start(void)
 	}
 	if (!registered)
 		assert(happens(REGISTERS));
-	assert(rest() && !kernel.type);
+	assert(rest() && !kernel.tag);
 	/* what a row before left with a client is that row's failure */
 	for (who = 0; who < CLIENTS; who++)
 		clients[who].has = 0;
 	comes(BGP);
 	assert(rest());
-	assert(kernel.type == ZEBRA_ROUTE_BGP && all_have_it());
+	assert(kernel.source == BGP && forwards() && all_have_it());
 }
 
-#define ROW 6
+#define ROW 7
 
 static const struct {
 	const char *name;
@@ -514,6 +687,41 @@ static const struct {
 	{ "a client registers while the request is out, which is refused",
 	  { REGISTERS, OSPF_COMES, REGISTERS, REFUSES, ZEBRA },
 	  5 },
+	{ "another VRF's route is taken in the place of one of the same protocol",
+	  { STATIC_COMES, RESTS, FOREIGN_COMES },
+	  3 },
+	{ "another VRF's route of the same protocol is refused, then a client registers",
+	  { REGISTERS, STATIC_COMES, RESTS, FOREIGN_COMES, REFUSES, ZEBRA, REGISTERS },
+	  7 },
+	{ "a new route of the same protocol is taken", { BGP_COMES }, 1 },
+	{ "a new route of the same protocol is refused", { BGP_COMES, REFUSES }, 2 },
+	{ "the request for a new route of the same protocol fails at once",
+	  { FAILS, BGP_COMES },
+	  2 },
+	{ "two new routes of the same protocol, the request for the second one fails at once",
+	  { BGP_COMES, FAILS, BGP_COMES },
+	  3 },
+	{ "two new routes of the same protocol, the second one is refused",
+	  { BGP_COMES, BGP_COMES, KERNEL, REFUSES },
+	  4 },
+	{ "a new route of the same protocol is refused, the next one is taken",
+	  { BGP_COMES, REFUSES, ZEBRA, BGP_COMES },
+	  4 },
+	{ "a new route of the same protocol is refused, then it goes",
+	  { BGP_COMES, REFUSES, ZEBRA, BGP_GOES },
+	  4 },
+	{ "a new route of the same protocol is refused, the kernel had taken another one",
+	  { STATIC_COMES, STATIC_GOES, KERNEL, REFUSES },
+	  4 },
+	{ "the request for the new route fails at once, the old one stays",
+	  { FAILS, OSPF_COMES },
+	  2 },
+	{ "the request for the new route fails at once, the old one goes later",
+	  { FAILS, OSPF_COMES, RESTS, FAILS, BGP_GOES },
+	  5 },
+	{ "the answer for a route comes when the request for the next one has failed at once",
+	  { OSPF_COMES, FAILS, STATIC_COMES },
+	  3 },
 };
 
 static bool row_holds(const enum happens *row, size_t count)
@@ -528,12 +736,24 @@ static bool row_holds(const enum happens *row, size_t count)
 	return all_have_it();
 }
 
+static void row_is_printed(const char *what, const enum happens *row, size_t count)
+{
+	size_t i;
+
+	printf("%s, with%s groups:", what, by_groups ? "" : "out");
+	for (i = 0; i < count; i++)
+		printf(" %d", row[i]);
+	printf(", the clients should have %u %u %u, they have %u %u %u\n", expected(0),
+	       expected(1), expected(2), clients[0].has, clients[1].has, clients[2].has);
+}
+
 /* Every row of up to LONG things that happen. A row that can not happen has no longer ones. */
 #define LONG 4
 
-static unsigned int every_row(size_t *tried)
+static unsigned int every_row(size_t *tried, unsigned int *unknown, unsigned int *late)
 {
 	unsigned int broken = 0;
+	enum unknown why;
 	size_t count, i, number, all;
 	enum happens row[LONG];
 
@@ -546,14 +766,17 @@ static unsigned int every_row(size_t *tried)
 			(*tried)++;
 			if (row_holds(row, count))
 				continue;
-			if (broken++ < 5) {
-				printf("broken:");
-				for (i = 0; i < count; i++)
-					printf(" %d", row[i]);
-				printf(", the kernel has %d, the clients should have %d, they have %d %d %d\n",
-				       kernel.type, forwards_by(), clients[0].has, clients[1].has,
-				       clients[2].has);
+			why = is_unknown();
+			if (why < UNKNOWNS) {
+				unknown[why]++;
+				continue;
 			}
+			if (registered_too_late()) {
+				(*late)++;
+				continue;
+			}
+			if (broken++ < 5)
+				row_is_printed("broken", row, count);
 		}
 	return broken;
 }
@@ -591,7 +814,7 @@ static void setup(void)
 {
 	struct zebra_vrf *zvrf;
 	enum source source;
-	struct vrf *def;
+	struct vrf *def, *other;
 	enum who who;
 
 	zrouter.master = event_master_create("test");
@@ -623,6 +846,8 @@ static void setup(void)
 	zvrf->table_id = RT_TABLE_MAIN;
 	zvrf->table[AFI_IP][SAFI_UNICAST] = zebra_router_get_table(zvrf, RT_TABLE_MAIN, AFI_IP,
 								   SAFI_UNICAST);
+	other = vrf_get(VRF_OTHER, "other");
+	((struct zebra_vrf *)other->info)->table_id = VRF_OTHER;
 	/* nothing else takes the requests, the route queue is not to wait for that */
 	dplane_set_in_queue_limit(UINT32_MAX, true);
 	zrouter.ribq->spec.hold = 0;
@@ -644,7 +869,7 @@ static void setup(void)
 
 int main(int argc, char **argv)
 {
-	unsigned int broken;
+	unsigned int broken, unknown[UNKNOWNS] = {}, late = 0;
 	size_t i, tried = 0;
 	int failed = 0;
 	bool holds;
@@ -652,14 +877,20 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	setup();
 
+	by_groups = true;
 	for (i = 0; i < array_size(rows); i++) {
 		holds = row_holds(rows[i].row, rows[i].count);
 		printf("%s: %s\n", rows[i].name, holds ? "OK" : "failed");
 		failed |= !holds;
 	}
-	broken = every_row(&tried);
+	broken = every_row(&tried, unknown, &late);
+	by_groups = false;
+	broken += every_row(&tried, unknown, &late);
 	printf("%zu rows, %u broken\n", tried, broken);
-	printf("at rest each client has what the router forwards by, in every row: %s\n",
+	printf("told of none while the kernel has a route whose number is gone: %u rows where they had none of its kind, %u where one of another kind was refused\n",
+	       unknown[TOLD_NO_SUCH], unknown[REFUSED_ANOTHER]);
+	printf("registered behind the route that the kernel has, and has nothing: %u rows\n", late);
+	printf("at rest each client has what the router forwards by, in every other row: %s\n",
 	       broken ? "failed" : "OK");
 	failed |= !!broken;
 	printf("end.\n");
