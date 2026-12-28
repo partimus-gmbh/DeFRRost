@@ -78,9 +78,8 @@ struct zebra_neigh {
 	/* Of an L3VNI's next hop whose router MAC the L3VNI does not have: in nh_waiting */
 	struct zebra_neigh_wait_item wait_item;
 
+	/* Of a set's address, and the R. Who has the address is in now */
 	uint32_t flags;
-#define ZEBRA_NEIGH_LOCAL 0x01
-#define ZEBRA_NEIGH_REMOTE 0x02
 /* Address of an IRB set configured in frr-services, owned by
  * zebra_evpn_adv; advertised with the static flag.
  */
@@ -89,23 +88,8 @@ struct zebra_neigh {
 #define ZEBRA_NEIGH_ROUTER_FLAG 0x10
 /* 0x20 is free: a duplicate is no flag, see dad_duplicate */
 #define ZEBRA_NEIGH_SVI_IP 0x40
-/*
- * What the words on the address of a local neighbor come to, a copy of the verdict that
- * zebra_evpn_addr_look.c alone writes: a peer of the ES hears the host, or did lately
- */
-#define ZEBRA_NEIGH_ES_PEER_ACTIVE 0x80
-/* rxed from an ES peer as a proxy advertisement */
-#define ZEBRA_NEIGH_ES_PEER_PROXY 0x100
-/* We have not been able to independently establish that the host
- * is local connected
- */
-#define ZEBRA_NEIGH_LOCAL_INACTIVE 0x200
 /* an IRB address this node holds but its set does not export */
 #define ZEBRA_NEIGH_IRB_HELD 0x400
-#define ZEBRA_NEIGH_ALL_LOCAL_FLAGS                                            \
-	(ZEBRA_NEIGH_LOCAL | ZEBRA_NEIGH_LOCAL_INACTIVE)
-#define ZEBRA_NEIGH_ALL_PEER_FLAGS                                             \
-	(ZEBRA_NEIGH_ES_PEER_PROXY | ZEBRA_NEIGH_ES_PEER_ACTIVE)
 
 	/*
 	 * ZEBRA_MACIP_ARP_ND_* of the route of an IRB address

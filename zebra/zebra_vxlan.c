@@ -3504,8 +3504,8 @@ int zebra_vxlan_clear_dup_detect_vni_ip(struct zebra_vrf *zvrf, vni_t vni,
 	}
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("%s: clear neigh %s in dup state, flags 0x%x seq %u",
-			   __func__, buf, nbr->flags, nbr->loc_seq);
+		zlog_debug("%s: clear neigh %s in dup state, %s seq %u", __func__, buf,
+			   ZADDR_TEXT(nbr), nbr->loc_seq);
 
 	zebra_evpn_neigh_dad_release(zevpn, nbr);
 

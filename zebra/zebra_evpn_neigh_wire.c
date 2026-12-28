@@ -232,15 +232,15 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 		facts->here = !is_zero_mac(left) && mac_is_here(zevpn, left);
 		return;
 	}
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+	if (zebra_evpn_neigh_is_local(n))
 		facts->kind = ZNEIGH_KIND_LOCAL;
-	else if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+	else if (zebra_evpn_neigh_is_remote(n))
 		facts->kind = ZNEIGH_KIND_REMOTE;
-	facts->gateway = CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB);
+	facts->gateway = n->now.who == ZADDR_GATEWAY;
 	facts->frozen = zebra_evpn_neigh_frozen(n);
-	facts->peer_active = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE);
-	facts->peer_proxy = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY);
-	facts->active = !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+	facts->peer_active = n->now.peer_active;
+	facts->peer_proxy = n->now.peer_proxy;
+	facts->active = !zebra_evpn_neigh_is_silent(n);
 	facts->router = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	facts->mac = n->emac;
 	facts->before = n->heard;
@@ -251,8 +251,7 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->claimed = zebra_evpn_rcv_neigh_claimed(zevpn, n);
 	facts->at_segment = n->mac && zebra_evpn_mac_is_es_local(n->mac);
 	facts->asks = !zebra_evpn_neigh_is_static(n) && zaddr_host_unheard(n);
-	facts->unheard = zebra_evpn_neigh_is_static(n) &&
-			 CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+	facts->unheard = zebra_evpn_neigh_is_static(n) && zebra_evpn_neigh_is_silent(n);
 	facts->in_reach = zaddr_host_in_reach(n);
 	facts->elsewhere = n->host == ZADDR_HOST_ANSWERED && !zaddr_host_answers(n);
 	facts->announced = n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS;
