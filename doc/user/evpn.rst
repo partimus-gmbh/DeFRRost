@@ -3715,12 +3715,12 @@ port.** Make a bond with one member of it. LACP is not needed, the device below 
 ordinary port. The filters that close a VLAN are at the bond. A plain port has no segment,
 ``show evpn es`` says ``not-a-bond``, and nothing could close it.
 
-So while an entry that is ``single-active``, or that has ``admin-state disable``, names a
-plain port, **zebra holds the link of the port down**. It does so for a port of a bridge,
-for one with a ``vlan`` sub-interface in a bridge, and for a member of a bond that is in
-one, unless another such entry names the bond: name the bond, not the member. The member is
-held also when the bond has an ``all-active`` segment, so a wrong name takes the link down
-there, with the warning. If the bond has more members, the others stay up and the bond stays
+So while an entry that is ``single-active`` or ``port-active``, or that has ``admin-state
+disable``, names a plain port, **zebra holds the link of the port down**. It does so for a
+port of a bridge, for one with a ``vlan`` sub-interface in a bridge, and for a member of a
+bond that is in one, unless another such entry names the bond: name the bond, not the member.
+The member is held also when the bond has an ``all-active`` segment, so a wrong name takes the
+link down there, with the warning. If the bond has more members, the others stay up and the bond stays
 open. A device whose frames get into no bridge is left alone. The log has a
 warning, and ``show evpn es ESI`` and ``show interface`` say ``link held down`` with the
 reason ``evpn-segment-not-a-bond``. The link goes up again when the entry goes, is
@@ -3787,8 +3787,9 @@ next bgpd has heard its neighbors.
 
 **The segment is dark for longer if a configured EVPN neighbor is down when bgpd comes
 back.** The new bgpd sends the route of the segment as soon as its sessions are up. Another
-node closes when it hears of this one, but this one opens only when it no longer waits for
-the neighbors. For one that is down it waits
+node that does not know the question below (SR OS, an older FRR) closes when it hears of this
+one, but this one opens only when it no longer waits for the neighbors. For one that is down
+it waits
 
 - up to 10 seconds, and 3 seconds more until the VLAN opens,
 - with graceful restart until ``select-defer-time`` is over, 120 seconds by default, and
@@ -3796,7 +3797,10 @@ the neighbors. For one that is down it waits
 
 Measured beside SR OS, from its closing to the opening here: 3 seconds with all neighbors
 up, 11 seconds with one that is down, and with graceful restart 123 seconds, or 13 with a
-``select-defer-time`` of 10. No VLAN was open on both nodes. A node restarts gracefully
+``select-defer-time`` of 10. No VLAN was open on both nodes. Between two nodes that both know
+the question nothing was dark at the return without graceful restart, for the other one goes on
+until it is asked. With graceful restart it was 128 seconds: the last routes of the node stay
+at its neighbors meanwhile, and say that it has the VLAN open. A node restarts gracefully
 only where the ``graceful-restart`` of its BGP has the ``mode`` ``restarter``. The default
 is ``helper``: it helps its neighbors and does not do it itself. To have it short on the
 nodes of such a segment, leave the mode at ``helper``, or set a short
@@ -3806,16 +3810,6 @@ for good.
 Give the nodes of a segment the same route reflectors, or a session with each other
 beside them. Two nodes that lose sight of each other while each still hears another
 neighbor both open.
-
-**Give a bridge domain the same** ``evi`` **on all nodes of the segment when the election
-goes by its number, and always when its VLAN IDs differ.** The algorithms ``modulo`` and
-``hrw`` and an ``evi-range`` go by the number. It is the ``evi`` in the ``evpn`` settings
-of the bridge domain. Where that is unset a node takes its own VLAN ID, and 0 when it has
-none, for example in a bridge without VLAN filtering. No node tells another its number. If
-they differ, each of two nodes can elect itself: both ports stay open, which is a loop
-that does not end by itself, and nothing warns of it. A preference without an
-``evi-range`` asks for no number, as long as all nodes of the segment say that algorithm:
-if they say different ones, all use ``modulo``.
 
 A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
 ``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
@@ -3858,10 +3852,13 @@ There is no setting for it, and time decides only where a node says nothing:
 can each elect themselves, for good. A node that hears another number for a VNI than its own
 keeps the VLAN closed, until the numbers agree or the other node is gone. Then no node has the
 VLAN. ``show bgp l2vpn evpn es-evi vni <VNI> detail`` says ``kept closed`` with both numbers and
-the node, and bgpd writes one warning for the segment. Without an ``evi`` the number is the
-VLAN ID that the VNI has on that node, and 0 where the bridge does not filter VLANs. So set the
-same ``evi`` on all nodes where that differs. The number of a node that does not know the
-question is not known, and not compared.
+the node, and bgpd writes one warning for the segment. Without an ``evi`` in the ``evpn``
+settings of the bridge domain the number is the VLAN ID that the VNI has on that node, and 0
+where the bridge does not filter VLANs. So set the same ``evi`` on all nodes where that
+differs. Nodes that say different algorithms all use ``modulo``, which goes by the number too.
+With ``port-active`` one node is elected for the whole port, without a number. The number of a
+node that does not know the question is not known, and not compared: such a node and this one
+can both open, and nothing warns of it.
 
 ``show bgp l2vpn evpn es-evi vni <VNI> detail`` says under ``Handover`` where this node is
 with the VLAN (``open``, ``closing``, ``closed``, ``asking``), whom it waits for and why.
