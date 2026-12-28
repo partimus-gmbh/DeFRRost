@@ -441,6 +441,12 @@ extern uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key,
 				const struct zneigh_wish *wish);
 
 /*
+ * The same for the flood entry of a VTEP. The answer is in dplane_ctx_get_status()
+ * and dplane_ctx_get_errno() of the result's context.
+ */
+extern uint32_t zevpn_req_vtep(uint8_t cls, const struct zfdb_key *key, bool add);
+
+/*
  * The same for the FDB next hop or group at a number. The answer is in
  * dplane_ctx_get_nh_fdb_set() of the result's context.
  */

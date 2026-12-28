@@ -515,6 +515,8 @@ void zfdb_table_turn(struct zfdb_table *table)
 /* The table whose row goes next, NULL if nothing is due */
 static struct zfdb_table *turns_next(const struct zfdb_turns *turns)
 {
+	if (turns->flood && zfdb_due_count(&turns->flood->due))
+		return turns->flood;
 	if (zfdb_due_count(&turns->bridge->due))
 		return turns->bridge;
 	if (zfdb_due_count(&turns->device->due))
@@ -569,6 +571,8 @@ void zfdb_turns_take(struct zfdb_turns *turns)
 		/* a row that let go of a group can have made its end due */
 		zfdb_table_front(table);
 	}
+	if (turns->flood)
+		table_wake_at(turns->flood);
 	table_wake_at(turns->bridge);
 	table_wake_at(turns->device);
 	if (turns->neigh)

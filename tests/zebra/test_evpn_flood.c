@@ -1265,6 +1265,72 @@ static void table_device(void)
 	zfdb_table_fini(&t.table);
 }
 
+/* ---- the turns ---- */
+
+static char order[8];
+
+static uint32_t order_send(void *arg, const struct zfdb_key *key, bool add)
+{
+	strlcat(order, arg, sizeof(order));
+	return ++t.request;
+}
+
+static unsigned int order_out(void *arg)
+{
+	return 0;
+}
+
+static const struct zflood_calls order_calls = {
+	.base = {
+		.now = call_now,
+		.device_lives = call_lives,
+		.forget = call_forget,
+		.wake = call_wake,
+		.wake_at = call_wake_at,
+	},
+	.wish = call_wish,
+	.send = order_send,
+	.refused = call_refused,
+};
+
+static const struct zfdb_turns_calls turns_calls = {
+	.out = order_out,
+	.plan = call_wake,
+};
+
+/* Tables of the same kind stand for those of the MACs */
+static void turns_order(void)
+{
+	struct zfdb_table flood, bridge, device;
+	struct zfdb_turns turns = {
+		.calls = &turns_calls,
+		.out_max = 10,
+		.flood = &flood,
+		.bridge = &bridge,
+		.device = &device,
+	};
+	struct zfdb_key keys[2];
+
+	table_begin();
+	keys[0] = key_to("192.0.2.1");
+	keys[1] = key_to("192.0.2.2");
+	zflood_table_init(&device, &order_calls, (void *)"d");
+	zflood_table_init(&bridge, &order_calls, (void *)"b");
+	zflood_table_init(&flood, &order_calls, (void *)"f");
+	for (unsigned int i = 0; i < array_size(keys); i++) {
+		zfdb_table_kick(&device, &keys[i]);
+		zfdb_table_kick(&bridge, &keys[i]);
+		zfdb_table_kick(&flood, &keys[i]);
+	}
+	order[0] = '\0';
+	zfdb_turns_take(&turns);
+	check("turns: the flood entries go first", strmatch(order, "ffbbdd"));
+	zfdb_table_fini(&flood);
+	zfdb_table_fini(&bridge);
+	zfdb_table_fini(&device);
+	zfdb_table_fini(&t.table);
+}
+
 int main(int argc, char **argv)
 {
 	heard_cases();
@@ -1277,6 +1343,7 @@ int main(int argc, char **argv)
 	table_not_queued();
 	table_stop();
 	table_device();
+	turns_order();
 	walks();
 	printf("%d failures\n", failures);
 	return failures ? 1 : 0;

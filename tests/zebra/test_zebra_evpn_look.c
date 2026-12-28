@@ -212,6 +212,18 @@ static void row_set(struct row *rows, const struct row *row, bool there)
 	rows[at] = *row;
 }
 
+/* What was asked for of flood entries since the last check */
+static char floods[64];
+
+static void flood_write(const struct zebra_dplane_ctx *ctx)
+{
+	size_t len = strlen(floods);
+
+	snprintfrr(floods + len, sizeof(floods) - len, "%c%pIA",
+		   dplane_ctx_get_op(ctx) == DPLANE_OP_VTEP_ADD ? '+' : '-',
+		   dplane_ctx_neigh_get_ipaddr(ctx));
+}
+
 __typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 __typeof__(dplane_rem_neigh_delete) __wrap_dplane_rem_neigh_delete;
@@ -240,7 +252,9 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	struct row it;
 
 	memset(&it, 0, sizeof(it));
-	if (!fdb_asked(*ctx)) {
+	if (flood_asked(*ctx)) {
+		flood_write(*ctx);
+	} else if (!fdb_asked(*ctx)) {
 		__real_dplane_tagged_enqueue(ctx);
 		return;
 	}
@@ -2169,31 +2183,6 @@ static void away_before_the_link(void)
 #define OLD_VTEP "192.0.2.7"
 
 /* what zebra writes of them: + and - */
-static char floods[64];
-
-static enum zebra_dplane_result flood_write(char what, const struct ipaddr *vtep)
-{
-	size_t len = strlen(floods);
-
-	snprintfrr(floods + len, sizeof(floods) - len, "%c%pIA", what, vtep);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-__typeof__(dplane_vtep_add) __wrap_dplane_vtep_add;
-__typeof__(dplane_vtep_delete) __wrap_dplane_vtep_delete;
-
-enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
-						const struct ipaddr *ip, vni_t vni)
-{
-	return flood_write('+', ip);
-}
-
-enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
-						   const struct ipaddr *ip, vni_t vni)
-{
-	return flood_write('-', ip);
-}
-
 /* A flood entry of vx to OLD_VTEP, of a read or as the kernel tells it */
 static void flood_entry(bool there, bool read, bool permanent)
 {
@@ -2231,8 +2220,10 @@ static void check_flood(const char *form, const char *text, const char *known, c
 
 	snprintfrr(name, sizeof(name), "flood, %s: %s", form, text);
 	check(name, flood_known(), known);
+	settle();
 	floods[0] = '\0';
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
+	settle();
 	snprintfrr(name, sizeof(name), "flood, %s: %s: what the sweep does", form, text);
 	check(name, floods, swept);
 }
@@ -2257,8 +2248,10 @@ static void flood_of(const char *form, void (*refuse)(void))
 	flood_entry(true, true, true);
 	floods[0] = '\0';
 	flood_entry(false, false, true);
+	settle();
 	snprintfrr(name, sizeof(name), "flood, %s: one of a read goes", form);
-	check(name, floods, refuse ? "" : "+" OLD_VTEP);
+	/* bgpd has not named the VTEP: nobody asks for it */
+	check(name, floods, "");
 	check_flood(form, "one of a read", "taken", "-" OLD_VTEP);
 	/* zebra writes none where it may not use the device: this one is somebody else's */
 	flood_entry(true, false, true);

@@ -20,6 +20,7 @@ CASES = [
     "refused: one that is not queued is tried again too",
     "stop: the last word goes behind what is out, and nothing behind that",
     "device: its end takes the objects along, and none comes behind it",
+    "turns: the flood entries go first",
     "walk: every order of events",
     "walk: each planted fault is found",
 ]

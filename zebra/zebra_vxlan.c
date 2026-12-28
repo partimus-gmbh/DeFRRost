@@ -44,6 +44,7 @@
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
@@ -4113,14 +4114,14 @@ int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr
 
 	/* If the remote vtep entry doesn't exists nothing to do */
 	zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip);
-	if (!zvtep)
+	if (!zvtep || !zvtep->said)
 		return 0;
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Del MAC for remote VTEP %pIA intf %s(%u) VNI %u - readd", vtep_ip,
 			   ifp->name, ifp->ifindex, vni);
 
-	zebra_evpn_vtep_install(zevpn, zvtep);
+	zflood_kick(zevpn, vtep_ip);
 	return 0;
 }
 
@@ -4269,8 +4270,6 @@ void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 {
 	struct zebra_evpn *zevpn;
 	struct zebra_vtep *zvtep;
-	struct interface *ifp;
-	struct zebra_if *zif;
 	struct zebra_vrf *zvrf;
 
 	if (!zebra_evpn_on()) {
@@ -4299,30 +4298,11 @@ void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 		return;
 	}
 
-	ifp = zevpn->binding->vxlan_if;
-	if (!ifp) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u hash %p doesn't have intf upon remote VTEP DEL",
-				   zevpn->vni, zevpn);
-		return;
-	}
-	zif = ifp->info;
-
-	/* If down or not mapped to a bridge, we're done. */
-	if (!if_is_operative(ifp) || !zif->brslave_info.br_if)
-		return;
-
-	/* If the remote VTEP does not exist, there's nothing more to
-	 * do.
-	 * Otherwise, uninstall any remote MACs pointing to this VTEP
-	 * and then, the VTEP entry itself and remove it.
-	 */
 	zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip);
 	if (!zvtep)
 		return;
-
-	zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
 	zebra_evpn_vtep_del(zevpn, zvtep);
+	zflood_kick(zevpn, vtep_ip);
 }
 
 /*
@@ -4332,11 +4312,9 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 				 int flood_control, uint32_t session)
 {
 	struct zebra_evpn *zevpn;
-	struct interface *ifp;
-	struct zebra_if *zif;
 	struct zebra_vtep *zvtep;
 	struct zebra_vrf *zvrf;
-	bool restored;
+	bool changed;
 
 	if (!zebra_evpn_on()) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -4364,70 +4342,24 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 		return;
 	}
 
-	ifp = zevpn->binding->vxlan_if;
-	if (!ifp) {
-		flog_err(
-			EC_ZEBRA_VTEP_ADD_FAILED,
-			"VNI %u hash %p doesn't have intf upon remote VTEP ADD",
-			zevpn->vni, zevpn);
-		return;
-	}
-
-	zif = ifp->info;
-
-	/* If down or not mapped to a bridge, we're done. */
-	if (!if_is_operative(ifp) || !zif->brslave_info.br_if) {
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s VNI %u VTEP %pIA ifp %s oper %u br_if %u skipping update",
-				   __func__, zevpn->vni, vtep_ip, ifp->name, if_is_operative(ifp),
-				   !zif->brslave_info.br_if);
-		return;
-	}
-
 	zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip);
-	if (zvtep) {
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s: VTEP %pIA already exists for VNI %u flood_control %d (received flood_control %d)",
-				   __func__, vtep_ip, vni, zvtep->flood_control, flood_control);
-
-		if (session < zvtep->session)
-			return;
-		restored = zvtep->session == RIB_SESSION_KERNEL;
-		zvtep->session = session;
-		zvtep->said = true;
-
-		/* If the remote VTEP already exists check if
-		 * the flood mode has changed
-		 */
-		if (zvtep->flood_control != flood_control) {
-			if (zvtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL)
-				/* old mode was head-end-replication but
-				 * is no longer; get rid of the HER fdb
-				 * entry installed before
-				 */
-				zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
-			zvtep->flood_control = flood_control;
-			zebra_evpn_vtep_install(zevpn, zvtep);
-		} else if (restored) {
-			/* the kernel's row as the settings of now want it */
-			if (zebra_evpn_flooding_head_end(zevpn))
-				zebra_evpn_vtep_install(zevpn, zvtep);
-			else
-				zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
-		}
-	} else {
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s: VTEP %pIA does not exist for VNI %u flood_control %d, adding it",
-				   __func__, vtep_ip, vni, flood_control);
-
-		zvtep = zebra_evpn_vtep_add(zevpn, vtep_ip, flood_control, session);
-		if (zvtep) {
-			zebra_evpn_vtep_install(zevpn, zvtep);
-		} else {
-			flog_err(EC_ZEBRA_VTEP_ADD_FAILED,
-				 "Failed to add remote VTEP, VNI %u zevpn %p", vni, zevpn);
-		}
+	if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("%s: VTEP %pIA for VNI %u, flood_control %d (before %d)", __func__,
+			   vtep_ip, vni, flood_control, zvtep ? zvtep->flood_control : -1);
+	if (!zvtep) {
+		zebra_evpn_vtep_add(zevpn, vtep_ip, flood_control, session);
+		zflood_kick(zevpn, vtep_ip);
+		return;
 	}
+	if (session < zvtep->session)
+		return;
+	/* told again by another session it asks for nothing new */
+	changed = !zvtep->said || zvtep->flood_control != flood_control;
+	zvtep->session = session;
+	zvtep->said = true;
+	zvtep->flood_control = flood_control;
+	if (changed)
+		zflood_kick(zevpn, vtep_ip);
 }
 
 /*
@@ -5153,7 +5085,7 @@ static void zevpn_model_settings_one(struct zebra_evpn *zevpn, void *global_chan
 	/* its subnets */
 	zevpn_due(zevpn->binding);
 	if (*(bool *)global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
-		zebra_evpn_handle_flooding_remote_vteps(zevpn);
+		zflood_kick_instance(zevpn);
 }
 
 void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
@@ -5980,7 +5912,7 @@ static void stale_flood_ambiguous(const struct interface *ifp, vni_t vni,
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN-GR: VNI %u is ambiguous, remove the flood entry to VTEP %pIA from %s",
 			   vni, vtep_ip, ifp->name);
-	dplane_vtep_delete(ifp, vtep_ip, vni);
+	zflood_kick_on(ifp, vni, vtep_ip);
 }
 
 void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip, vni_t vni)
@@ -6002,7 +5934,7 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 		/* a row the settings or bgpd's choice do not want */
 		if (!zebra_evpn_flooding_head_end(zevpn) ||
 		    (zvtep->said && zvtep->flood_control != VXLAN_FLOOD_HEAD_END_REPL)) {
-			zebra_evpn_vtep_uninstall(zevpn, &vtep_ip);
+			zflood_kick(zevpn, &vtep_ip);
 			return;
 		}
 		if (zvtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL)

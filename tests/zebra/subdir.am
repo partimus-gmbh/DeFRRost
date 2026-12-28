@@ -1691,7 +1691,6 @@ tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_mes
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
 	-Wl,--wrap=dplane_br_port_update -Wl,--wrap=_event_add_timer_msec \
-	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
 	-Wl,--wrap=zevpn_stand_now -Wl,--wrap=clock_gettime
 tests_zebra_test_zebra_evpn_l2_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
@@ -1713,7 +1712,6 @@ tests_zebra_test_zebra_evpn_member_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_member_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=zevpn_port_blocked \
-	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
 	-Wl,--wrap=dplane_rem_mac_net_del -Wl,--wrap=_event_add_timer \
 	-Wl,--wrap=_event_add_event -Wl,--wrap=zebra_evpn_sweep_rows \
 	-Wl,--wrap=dplane_tagged_enqueue \
@@ -1743,7 +1741,6 @@ endif
 tests_zebra_test_zebra_evpn_look_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_look_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message -Wl,--wrap=zevpn_bind \
-	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
 	-Wl,--wrap=dplane_tagged_enqueue \

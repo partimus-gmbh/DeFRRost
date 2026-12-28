@@ -1016,23 +1016,17 @@ static void word_waits_made_again_rows(void)
 
 static unsigned int floods, floods_gone, floods_gone_101;
 
-__typeof__(dplane_vtep_add) __wrap_dplane_vtep_add;
+static void mac_rows_settle(void);
 
-enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
-						const struct ipaddr *ip, vni_t vni)
+/* The operation on a flood entry is sent */
+static void flood_row_set(const struct zebra_dplane_ctx *ctx)
 {
-	floods++;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-__typeof__(dplane_vtep_delete) __wrap_dplane_vtep_delete;
-
-enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
-						   const struct ipaddr *ip, vni_t vni)
-{
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_VTEP_ADD) {
+		floods++;
+		return;
+	}
 	floods_gone++;
-	floods_gone_101 += vni == 101;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	floods_gone_101 += dplane_ctx_neigh_get_vni(ctx) == 101;
 }
 
 /* A flood row that zebra found at its start: only an instance that is told has it put back. */
@@ -1050,18 +1044,22 @@ static void flood_row_rows(void)
 		   "101 0 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs");
 	floods = 0;
 	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
+	mac_rows_settle();
 	check("flood row: it goes, it is not put back", floods ? "put back" : "not", "not");
 	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
 	zebra_settle();
 	remote_told(101);
 	queue_settle();
+	mac_rows_settle();
 	floods = 0;
 	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
+	mac_rows_settle();
 	check("flood row: it serves, a row that goes is put back",
 	      floods == 1 ? "put back" : "not", "put back");
 	floods_gone = 0;
 	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
 	zebra_settle();
+	mac_rows_settle();
 	check("flood row: the instance has no VLAN any more, it goes",
 	      floods_gone == 1 ? "deleted" : "not", "deleted");
 }
@@ -1093,9 +1091,11 @@ static void flood_after_bgpd(bool again)
 	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &remote_mac, &no_ip, 0, 0, 0,
 					   &vtep, &no_esi, &vtep, client);
 	queue_settle();
+	mac_rows_settle();
 	floods_gone_101 = 0;
 	zebra_evpn_stale_entries_cleanup(before);
 	zebra_settle();
+	mac_rows_settle();
 	check(again ? "flood row, a new bgpd: its type-3 route is there, it stays"
 		    : "flood row, a new bgpd: a MAC route alone names the VTEP, it goes",
 	      floods_gone_101 ? "deleted" : "stays", again ? "stays" : "deleted");
@@ -4207,7 +4207,9 @@ static void neigh_row_set(const struct dplane_neigh_set *neigh)
 
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	if (!fdb_asked(*ctx)) {
+	if (flood_asked(*ctx)) {
+		flood_row_set(*ctx);
+	} else if (!fdb_asked(*ctx)) {
 		__real_dplane_tagged_enqueue(ctx);
 		return;
 	}
@@ -4226,7 +4228,7 @@ static void mac_rows_settle(void)
 			bridge_row_set(dplane_ctx_get_fdb_br(ctx));
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET)
 			neigh_row_set(dplane_ctx_get_neigh_set(ctx));
-		else
+		else if (!flood_asked(ctx))
 			device_row_set(dplane_ctx_get_fdb_dev(ctx));
 		fdb_answer(&ctx);
 		zfdb_rows_take();

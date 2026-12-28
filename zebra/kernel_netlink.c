@@ -1632,7 +1632,10 @@ int netlink_talk_together(struct nlsock *nl, void *buf, size_t len,
 static void nl_batch_reply(struct nl_batch *bth, struct nlsock *nl, struct nlmsghdr *h,
 			   const struct netlink_batch_msg *m)
 {
+	const struct nlmsghdr *req = (const struct nlmsghdr *)((char *)bth->buf + m->offset);
 	struct zebra_dplane_ctx *ctx = m->owner;
+	/* who sent a tagged request has the errno, tells of it and tries again */
+	const bool told = dplane_ctx_get_tag_class(ctx) != 0;
 	int nl_errno;
 	int err;
 
@@ -1644,8 +1647,10 @@ static void nl_batch_reply(struct nl_batch *bth, struct nlsock *nl, struct nlmsg
 		return;
 	}
 
-	err = netlink_parse_error(nl, h, (const struct nlmsghdr *)((char *)bth->buf + m->offset),
-				  bth->zns->is_cmd, false, false, &nl_errno);
+	err = netlink_parse_error(nl, h, req, bth->zns->is_cmd, told, false, &nl_errno);
+	if (told && nl_errno &&
+	    !netlink_error_is_expected(nl, req, req, -nl_errno, bth->zns->is_cmd, false))
+		err = -1;
 	if (!m->counts) {
 		/* still decoded, for the operator to understand what is going on */
 		zlog_debug("%s: netlink error message seq=%u %d, not counted", __func__,

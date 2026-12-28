@@ -183,11 +183,10 @@ struct zebra_vtep *zebra_evpn_vtep_find(const struct zebra_evpn *zevpn,
 struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip,
 				       int flood_control, uint32_t session);
 int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
-int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall,
-			    struct l2vni_walk_ctx *l2_wctx);
-int zebra_evpn_vtep_install(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
-int zebra_evpn_vtep_uninstall(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
-void zebra_evpn_handle_flooding_remote_vteps(struct zebra_evpn *zevpn);
+int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, struct l2vni_walk_ctx *l2_wctx);
+/* The one behind zvtep, or the first one behind NULL */
+const struct zebra_vtep *zebra_evpn_vtep_next(const struct zebra_evpn *zevpn,
+					      const struct zebra_vtep *zvtep);
 bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn);
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,

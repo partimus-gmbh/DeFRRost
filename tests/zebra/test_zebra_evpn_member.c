@@ -53,6 +53,7 @@
 #include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
@@ -3217,24 +3218,6 @@ static struct kernel_rows {
 	bool rmac, bridge_rmac, nh;
 } kernel;
 
-enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
-						const struct ipaddr *ip, vni_t vni)
-{
-	if (!kernel.on)
-		return __real_dplane_vtep_add(ifp, ip, vni);
-	kernel.flood = true;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
-						   const struct ipaddr *ip, vni_t vni)
-{
-	if (!kernel.on)
-		return __real_dplane_vtep_delete(ifp, ip, vni);
-	kernel.flood = false;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
 enum zebra_dplane_result __wrap_dplane_rem_mac_net_del(const struct interface *ifp,
 						       const struct interface *bridge_ifp,
 						       const struct ethaddr *mac, vni_t vni,
@@ -3254,7 +3237,7 @@ __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	if (!kernel.on || !fdb_asked(*ctx)) {
+	if (!kernel.on || !(fdb_asked(*ctx) || flood_asked(*ctx))) {
 		__real_dplane_tagged_enqueue(ctx);
 		return;
 	}
@@ -3295,6 +3278,8 @@ static void device_rows_settle(void)
 			bridge_row_set(dplane_ctx_get_fdb_br(ctx));
 		} else if (dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET) {
 			neigh_row_set(dplane_ctx_get_neigh_set(ctx));
+		} else if (flood_asked(ctx)) {
+			kernel.flood = dplane_ctx_get_op(ctx) == DPLANE_OP_VTEP_ADD;
 		} else {
 			op = dplane_ctx_get_fdb_dev(ctx);
 			if (op->key.ifindex == bd_vx()->ifindex && op->key.vni == BD_VNI)
@@ -3474,6 +3459,7 @@ static void restored_flood_refused_rows(void)
 	check("restored behind a type-3 route without copies: bgpd's choice stays",
 	      zvtep && zvtep->flood_control == VXLAN_FLOOD_PIM_SM ? "stays" : "overwritten",
 	      "stays");
+	device_rows_settle();
 	check("restored behind a type-3 route without copies: the kernel's row goes at once",
 	      kernel.flood ? "there" : "gone", "gone");
 	grace_ends();
@@ -3869,6 +3855,7 @@ static void restored_flood_unwanted_rows(void)
 	restore_flood();
 	zebra_evpn_lookup(BD_VNI)->flood_ctrl = VXLAN_FLOOD_DISABLED;
 	say_flood();
+	device_rows_settle();
 	check("restored, the settings flood by no copies: bgpd's word takes the row away",
 	      kernel.flood ? "there" : "gone", "gone");
 }
@@ -4444,7 +4431,7 @@ static void turn_flooding(void)
 
 	zevpn->flood_ctrl = zebra_evpn_flooding_head_end(zevpn) ? VXLAN_FLOOD_DISABLED
 								: VXLAN_FLOOD_HEAD_END_REPL;
-	zebra_evpn_handle_flooding_remote_vteps(zevpn);
+	zflood_kick_instance(zevpn);
 }
 
 static void order_say_prefix(void)
@@ -4562,7 +4549,7 @@ static void order_begin(void)
 	zl3vni_remote_flush(zl3vni_lookup(RED_L3VNI));
 	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
-	zebra_evpn_vtep_del_all(zevpn, 0, NULL);
+	zebra_evpn_vtep_del_all(zevpn, NULL);
 	zebra_evpn_rcv_flush(zevpn);
 	zevpn->flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 	if (late_due())

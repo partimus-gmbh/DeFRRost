@@ -904,6 +904,8 @@ zebra/zebra_evpn_fdb_wire.c
 zebra/zebra_evpn_fdb_wire.h
 zebra/zebra_evpn_flood.c
 zebra/zebra_evpn_flood.h
+zebra/zebra_evpn_flood_wire.c
+zebra/zebra_evpn_flood_wire.h
 zebra/zebra_evpn_full.c
 zebra/zebra_evpn_full.h
 zebra/zebra_evpn_inst.c

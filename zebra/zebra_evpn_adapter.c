@@ -991,7 +991,7 @@ struct zevpn_l2_devices zevpn_l2_devices_now(vni_t vni, const char *tenant_vrf)
 /* ---- tagged requests: the router over zevpn_req_step() ---- */
 
 /* The most requester classes */
-#define REQ_CLASSES 5
+#define REQ_CLASSES 6
 
 PREDECL_HASH(req_ids);
 
@@ -1216,6 +1216,23 @@ uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key, const struct z
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_neigh_set_ctx(key, wish, cls, ans.id);
+	req_send(cls, ans.id, key->ifindex, key->incarnation, ctx);
+	return ans.id;
+}
+
+uint32_t zevpn_req_vtep(uint8_t cls, const struct zfdb_key *key, bool add)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
+	struct zevpn_req_answer ans;
+	struct zebra_dplane_ctx *ctx;
+
+	if (!ifp)
+		return 0;
+	ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	/* only class 0 is refused, and that has no id */
+	ctx = dplane_tagged_vtep_ctx(add, ifp, key->vni, &key->ip, cls, ans.id);
 	req_send(cls, ans.id, key->ifindex, key->incarnation, ctx);
 	return ans.id;
 }

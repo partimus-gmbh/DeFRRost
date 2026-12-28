@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_fdb_look.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
@@ -249,7 +250,7 @@ static struct zfdb_table *table_get(void)
 
 static unsigned int sending_out(void *arg)
 {
-	return zevpn_req_held(dev_rows.req_class) + zfdb_br_out() + zneigh_out();
+	return zflood_out() + zevpn_req_held(dev_rows.req_class) + zfdb_br_out() + zneigh_out();
 }
 
 static void sending_turn(struct event *event)
@@ -271,14 +272,15 @@ static struct zfdb_turns *turns_get(void)
 	};
 	struct zfdb_table *device = table_get(), *bridge = zfdb_br_table();
 	struct znh_tables *things = zebra_evpn_nh_tables();
-	struct zfdb_table *neigh = zneigh_table();
+	struct zfdb_table *neigh = zneigh_table(), *flood = zflood_table();
 
-	if (!device || !bridge || !neigh || !things)
+	if (!flood || !device || !bridge || !neigh || !things)
 		return NULL;
 	if (!sending.turns.calls) {
 		sending.turns = (struct zfdb_turns){
 			.calls = &turns_calls,
 			.out_max = ZFDB_OUT_MAX,
+			.flood = flood,
 			.bridge = bridge,
 			.device = device,
 			.neigh = neigh,
@@ -483,7 +485,7 @@ const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 const char *zfdb_row_state(const struct zfdb_shown *row)
 {
 	if (!row->obj)
-		return "none";
+		return row->answer ? row->answer : "none";
 	if (row->obj->state == ZFDB_DUE || row->obj->state == ZFDB_OUT)
 		return "waiting";
 	if (row->obj->asleep)
@@ -560,6 +562,7 @@ unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni)
 
 void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
+	zflood_device_ended(ifindex, incarnation);
 	if (dev_rows.made)
 		zfdb_table_device_ended(&dev_rows.table, ifindex, incarnation);
 	zfdb_br_device_ended(ifindex, incarnation);
@@ -892,6 +895,7 @@ void zfdb_dev_stop(void)
 	 * and what the rows name are the last.
 	 */
 	looking_ends();
+	zflood_stop();
 	zfdb_br_stop();
 	if (table)
 		zfdb_table_stop(table);
@@ -910,6 +914,7 @@ void zfdb_dev_terminate(void)
 		zfdb_table_fini(&dev_rows.table);
 	dev_rows.made = false;
 	dev_rows.over = true;
+	zflood_terminate();
 	zfdb_br_terminate();
 	zneigh_terminate();
 	zebra_evpn_nh_terminate();

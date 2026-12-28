@@ -35,6 +35,7 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
@@ -163,10 +164,12 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 
 			if (json == NULL) {
 				vty_out(vty, "  %pIA flood: %s\n", &zvtep->vtep_ip, flood_str);
+				zflood_show(vty, NULL, zevpn, &zvtep->vtep_ip);
 			} else {
 				json_vtep = json_object_new_object();
 				json_object_string_addf(json_vtep, "ip", "%pIA", &zvtep->vtep_ip);
 				json_object_string_add(json_vtep, "flood", flood_str);
+				zflood_show(vty, json_vtep, zevpn, &zvtep->vtep_ip);
 				json_object_array_add(json_vtep_list, json_vtep);
 			}
 			num_vteps++;
@@ -734,32 +737,32 @@ int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
  * The words about the VTEP that no session behind the cut has said end, RIB_CUT_ALL:
  * all. The VTEP goes with the last one. Whether there was one to end.
  */
-static bool vtep_words_end(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep, int64_t cut,
-			   bool uninstall)
+static bool vtep_words_end(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep, int64_t cut)
 {
+	const struct ipaddr vtep_ip = zvtep->vtep_ip;
 	const bool said = zvtep->said || zvtep->flood_control != VXLAN_FLOOD_DISABLED;
 	const bool said_on = said && !rib_session_is_stale(zvtep->session, cut);
 	const bool named_on = zvtep->named && !rib_session_is_stale(zvtep->named_session, cut);
 
 	if (said_on == said && named_on == zvtep->named)
 		return false;
-	if (said && !said_on) {
-		if (uninstall)
-			zebra_evpn_vtep_uninstall(zevpn, &zvtep->vtep_ip);
+	if (!said_on) {
 		zvtep->said = false;
 		zvtep->flood_control = VXLAN_FLOOD_DISABLED;
 	}
 	zvtep->named = named_on;
 	if (!said_on && !named_on)
 		zebra_evpn_vtep_del(zevpn, zvtep);
+	if (said && !said_on)
+		zflood_kick(zevpn, &vtep_ip);
 	return true;
 }
 
 /*
- * Delete all remote VTEPs for this EVPN (upon VNI delete). Also
- * uninstall from kernel if asked to.
+ * Delete all remote VTEPs for this EVPN (upon VNI delete), their flood
+ * entries follow.
  */
-int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall, struct l2vni_walk_ctx *l2_wctx)
+int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, struct l2vni_walk_ctx *l2_wctx)
 {
 	const bool sweep = l2_wctx && l2_wctx->gr_stale_cleanup;
 	const int64_t cut = sweep ? l2_wctx->stale_up_to : RIB_CUT_ALL;
@@ -771,55 +774,9 @@ int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall, struct l2vn
 	frr_each_safe (zebra_vteps, &zevpn->vteps, zvtep) {
 		if (l2_wctx && zebra_evpn_sweep_turn_over(l2_wctx->left))
 			break;
-		if (vtep_words_end(zevpn, zvtep, cut, uninstall) && l2_wctx)
+		if (vtep_words_end(zevpn, zvtep, cut) && l2_wctx)
 			zebra_evpn_sweep_row_ends(l2_wctx->left);
 	}
-
-	return 0;
-}
-
-/*
- * Install remote VTEP into the kernel if the remote VTEP has asked
- * for head-end-replication.
- */
-int zebra_evpn_vtep_install(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
-{
-	if (!zevpn->binding->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u hash %p couldn't be installed - no intf", zevpn->vni,
-				   zevpn);
-		return -1;
-	}
-
-	/* it goes with the instance, and comes with what bgpd tells behind the next VNI_ADD */
-	if (!zebra_evpn_send_to_client_ok(zevpn))
-		return 0;
-
-	if (zebra_evpn_flooding_head_end(zevpn) &&
-	    (zvtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL)) {
-		if (ZEBRA_DPLANE_REQUEST_FAILURE ==
-		    dplane_vtep_add(zevpn->binding->vxlan_if, &zvtep->vtep_ip, zevpn->vni))
-			return -1;
-	}
-
-	return 0;
-}
-
-/*
- * Uninstall remote VTEP from the kernel.
- */
-int zebra_evpn_vtep_uninstall(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip)
-{
-	if (!zevpn->binding->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u hash %p couldn't be uninstalled - no intf",
-				   zevpn->vni, zevpn);
-		return -1;
-	}
-
-	if (ZEBRA_DPLANE_REQUEST_FAILURE ==
-	    dplane_vtep_delete(zevpn->binding->vxlan_if, vtep_ip, zevpn->vni))
-		return -1;
 
 	return 0;
 }
@@ -836,20 +793,11 @@ bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn)
 	return zevpn->flood_ctrl == VXLAN_FLOOD_HEAD_END_REPL;
 }
 
-/*
- * Install or uninstall flood entries in the kernel corresponding to
- * remote VTEPs. This is invoked upon change to BUM handling.
- */
-void zebra_evpn_handle_flooding_remote_vteps(struct zebra_evpn *zevpn)
+const struct zebra_vtep *zebra_evpn_vtep_next(const struct zebra_evpn *zevpn,
+					      const struct zebra_vtep *zvtep)
 {
-	struct zebra_vtep *zvtep;
-
-	frr_each (zebra_vteps, &zevpn->vteps, zvtep) {
-		if (zebra_evpn_flooding_head_end(zevpn))
-			zebra_evpn_vtep_install(zevpn, zvtep);
-		else
-			zebra_evpn_vtep_uninstall(zevpn, &zvtep->vtep_ip);
-	}
+	return zvtep ? zebra_vteps_const_next(&zevpn->vteps, zvtep)
+		     : zebra_vteps_const_first(&zevpn->vteps);
 }
 
 static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
@@ -1160,7 +1108,7 @@ void zebra_evpn_remote_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *
 	/* then the entries without a route: from the kernel, or left while the device was down */
 	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, &wctx);
 	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, &wctx);
-	zebra_evpn_vtep_del_all(zevpn, 1, &wctx);
+	zebra_evpn_vtep_del_all(zevpn, &wctx);
 	/* behind the hosts: those that go are not asked for another way first */
 	zebra_evpn_es_words_end(zevpn, cut, left);
 }

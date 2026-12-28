@@ -6591,6 +6591,37 @@ struct zebra_dplane_ctx *dplane_tagged_neigh_set_ctx(const struct zfdb_key *key,
 	return ctx;
 }
 
+struct zebra_dplane_ctx *dplane_tagged_vtep_ctx(bool add, const struct interface *ifp, vni_t vni,
+						const struct ipaddr *vtep, uint8_t tag_class,
+						uint32_t tag_id)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	if (tag_class == 0)
+		return NULL;
+
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("%s %pIA %s flood list for VNI %u intf %s(%u)",
+			   add ? "Install" : "Uninstall", vtep, add ? "into" : "from", vni,
+			   ifp->name, ifp->ifindex);
+	frrtrace(4, frr_zebra, dplane_vtep_add_del, ifp, vtep, vni, add ? 1 : 2);
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = add ? DPLANE_OP_VTEP_ADD : DPLANE_OP_VTEP_DELETE;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_vrf_id = ifp->vrf->vrf_id;
+	ctx->zd_tag_class = tag_class;
+	ctx->zd_tag_id = tag_id;
+	/* one message in the batch of the others */
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
+	ctx->zd_ifindex = ifp->ifindex;
+	ctx->u.neigh.ip_addr = *vtep;
+	ctx->u.neigh.vni = vni;
+	atomic_fetch_add_explicit(&zdplane_info.dg_neighs_in, 1, memory_order_relaxed);
+	return ctx;
+}
+
 struct zebra_dplane_ctx *dplane_nh_fdb_told_ctx(const struct dplane_nh_fdb_told *told)
 {
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
@@ -6816,48 +6847,6 @@ enum zebra_dplane_result dplane_rem_neigh_delete(const struct interface *ifp,
 	result = neigh_update_internal(DPLANE_OP_NEIGH_DELETE, ifp, NULL,
 				       AF_ETHERNET, ip, 0, 0, 0, update_flags,
 				       0);
-
-	return result;
-}
-
-/*
- * Enqueue evpn VTEP add for the dataplane.
- */
-enum zebra_dplane_result dplane_vtep_add(const struct interface *ifp, const struct ipaddr *ip,
-					 vni_t vni)
-{
-	enum zebra_dplane_result result;
-	struct ethaddr mac = { {0, 0, 0, 0, 0, 0} };
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Install %pIA into flood list for VNI %u intf %s(%u)", ip, vni,
-			   ifp->name, ifp->ifindex);
-
-	frrtrace(4, frr_zebra, dplane_vtep_add_del, ifp, ip, vni, 1);
-
-	result = neigh_update_internal(DPLANE_OP_VTEP_ADD, ifp, &mac, AF_ETHERNET, ip, vni, 0, 0, 0,
-				       0);
-
-	return result;
-}
-
-/*
- * Enqueue evpn VTEP add for the dataplane.
- */
-enum zebra_dplane_result dplane_vtep_delete(const struct interface *ifp, const struct ipaddr *ip,
-					    vni_t vni)
-{
-	enum zebra_dplane_result result;
-	struct ethaddr mac = { {0, 0, 0, 0, 0, 0} };
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Uninstall %pIA from flood list for VNI %u intf %s(%u)", ip, vni,
-			   ifp->name, ifp->ifindex);
-
-	frrtrace(4, frr_zebra, dplane_vtep_add_del, ifp, ip, vni, 2);
-
-	result = neigh_update_internal(DPLANE_OP_VTEP_DELETE, ifp, (const void *)&mac, AF_ETHERNET,
-				       ip, vni, 0, 0, 0, 0);
 
 	return result;
 }

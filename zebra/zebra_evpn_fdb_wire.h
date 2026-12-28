@@ -68,9 +68,12 @@ struct zfdb_shown {
 	/* the part of json, and whose row it is for the text */
 	const char *name;
 	const char *whose;
-	/* NULL: zebra has nothing to do with the row */
+	/* NULL: nothing is under way */
 	const struct zfdb_obj *obj;
-	/* what the last answer said, NULL if there was none, and its errno or 0 */
+	/*
+	 * what the last answer said, or without an object what the kernel has,
+	 * NULL if there was none or it has none, and its errno or 0
+	 */
 	const char *answer;
 	int err;
 };
