@@ -379,6 +379,8 @@ static void concat(test_, TYPE)(void)
 			gteq = list_find_gteq(&head, &dummy2);
 
 			assert(gteq == &itm[j] || gteq == &dummy);
+			/* of the equal ones the first: list_next() has to reach the others */
+			assert(gteq == (lt ? list_next(&head, lt) : list_first(&head)));
 			if (lt)
 				assert(list_next(&head, lt) == &itm[j] ||
 					list_next(&head, lt) == &dummy);
