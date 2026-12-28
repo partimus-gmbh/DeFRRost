@@ -3563,6 +3563,80 @@ static bool seq_wrote(void)
 	return wrote_are(&w, B, NO_MAC);
 }
 
+/* What a message says of the host in the row, with what the entry had of its own before */
+static bool words_right(void)
+{
+	static const struct {
+		uint16_t state;
+		enum zneigh_news what;
+		enum zneigh_kind kind;
+		/* the row has the MAC of the entry, and nobody had it in the row before */
+		bool same, first;
+		enum zaddr_host was, want;
+	} list[] = {
+#define SAYS(state, what, kind, same, first, was, want)                                           \
+	{ NUD_##state, ZNEIGH_NEWS_##what, ZNEIGH_KIND_##kind, same,                              \
+	  first,       ZADDR_HOST_##was,   ZADDR_HOST_##want }
+		/* no news leave it as it is */
+		SAYS(STALE, NONE, LOCAL, false, true, ANSWERED, ANSWERED),
+		SAYS(REACHABLE, NONE, REMOTE, false, true, NONE, NONE),
+		/* an answer is one, whatever was there */
+		SAYS(REACHABLE, ANSWERED, NONE, false, true, NONE, ANSWERED),
+		SAYS(REACHABLE, ANSWERED, LOCAL, true, false, WRITTEN, ANSWERED),
+		SAYS(REACHABLE, ANSWERED, LOCAL, true, false, CLAIMED, ANSWERED),
+		SAYS(REACHABLE, ANSWERED, REMOTE, false, true, NONE, ANSWERED),
+		SAYS(PERMANENT, ANSWERED, LOCAL, true, false, CONTESTS, ANSWERED),
+		/* it grows old, and a question says nothing yet */
+		SAYS(STALE, NOT_ACTIVE, LOCAL, true, false, ANSWERED, OLD),
+		SAYS(STALE, ANSWERED, LOCAL, true, false, ANSWERED, OLD),
+		SAYS(PROBE, ANSWERED, LOCAL, true, false, ANSWERED, ANSWERED),
+		SAYS(PROBE, NOT_ACTIVE, LOCAL, true, false, OLD, OLD),
+		SAYS(PROBE, NOT_ACTIVE, LOCAL, false, true, ANSWERED, OLD),
+		SAYS(DELAY, ANSWERED, NONE, false, true, NONE, OLD),
+		/* a MAC that comes as STALE is a claim until it is answered */
+		SAYS(STALE, NOT_ACTIVE, NONE, false, true, NONE, CLAIMED),
+		SAYS(STALE, ANSWERED, NONE, false, true, NONE, CLAIMED),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, false, true, ANSWERED, CLAIMED),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, true, false, CLAIMED, CLAIMED),
+		SAYS(PROBE, NOT_ACTIVE, LOCAL, true, false, CLAIMED, CLAIMED),
+		/* one to an address of a host elsewhere stays such a one, also for a third MAC */
+		SAYS(STALE, NOT_ACTIVE, REMOTE, false, true, NONE, CONTESTS),
+		SAYS(REACHABLE, NOT_ACTIVE, REMOTE, false, true, NONE, CONTESTS),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, true, false, CONTESTS, CONTESTS),
+		SAYS(STALE, NOT_ACTIVE, LOCAL, false, true, CONTESTS, CONTESTS),
+		/* the host that is elsewhere had this MAC: that is no claim of another one */
+		SAYS(STALE, NOT_ACTIVE, REMOTE, true, false, NONE, OLD),
+#undef SAYS
+	};
+	const struct ethaddr one = { { 2, 0, 0, 0, 0, 1 } }, two = { { 2, 0, 0, 0, 0, 2 } };
+	bool right = true;
+
+	for (unsigned int i = 0; i < array_size(list); i++) {
+		const struct zneigh_row row = { .whose = ZNEIGH_HOSTS,
+						.state = list[i].state,
+						.mac = one };
+		const struct zneigh_facts facts = {
+			.has_l2 = true,
+			.kind = list[i].kind,
+			.mac = list[i].kind == ZNEIGH_KIND_NONE ? (struct ethaddr){}
+			       : list[i].same			? one
+								: two,
+			.before = { .there = !list[i].first,
+				    .whose = list[i].first ? ZNEIGH_NOBODYS : ZNEIGH_HOSTS,
+				    .mac = list[i].first ? (struct ethaddr){} : one },
+			.announced = list[i].was == ZADDR_HOST_CLAIMED ||
+				     list[i].was == ZADDR_HOST_CONTESTS,
+		};
+
+		if (zneigh_host_word(&facts, &row, NULL, list[i].what, list[i].was) !=
+		    list[i].want) {
+			printf("  word %u is wrong\n", i);
+			right = false;
+		}
+	}
+	return right;
+}
+
 /* ---- the checks and the faults ---- */
 
 /*
@@ -3647,6 +3721,7 @@ static const struct {
 	{ "object: a MAC that was written is known until the row has it", seq_wrote },
 	{ "object: a new one hears a claim in front of its first result",
 	  new_object_hears_a_claim },
+	{ "news: each message has the word of the host that the list has", words_right },
 	{ "news: every order of a host, the peer, the row and a restart", sayings_right },
 	{ "news: every order of a host that comes, the peers' route and the row", claims_right },
 	{ "news: every order of a host that comes back with its MAC, the route and the row",

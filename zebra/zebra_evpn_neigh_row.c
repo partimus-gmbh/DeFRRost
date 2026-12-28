@@ -532,6 +532,27 @@ bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row 
 	return facts->announced && mac_same(&row->mac, &facts->mac);
 }
 
+enum zaddr_host zneigh_host_word(const struct zneigh_facts *facts, const struct zneigh_row *row,
+				 const struct zneigh_obj *obj, enum zneigh_news what,
+				 enum zaddr_host was)
+{
+	const bool same = mac_same(&row->mac, &facts->mac);
+	const bool heard = CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT);
+
+	if (what != ZNEIGH_NEWS_ANSWERED && what != ZNEIGH_NEWS_NOT_ACTIVE)
+		return was;
+	/* what the timer of the kernel can have said is asked for */
+	if (what == ZNEIGH_NEWS_ANSWERED && heard)
+		return ZADDR_HOST_ANSWERED;
+	/* the kernel asks the host, and until then it is what it was */
+	if (CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && facts->kind == ZNEIGH_KIND_LOCAL &&
+	    same && was == ZADDR_HOST_ANSWERED)
+		return ZADDR_HOST_ANSWERED;
+	if (facts->kind == ZNEIGH_KIND_REMOTE ? !same : was == ZADDR_HOST_CONTESTS)
+		return ZADDR_HOST_CONTESTS;
+	return zneigh_announced(facts, row, obj) ? ZADDR_HOST_CLAIMED : ZADDR_HOST_OLD;
+}
+
 bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool told,
 			const struct ethaddr *mac, uint32_t seq)
 {

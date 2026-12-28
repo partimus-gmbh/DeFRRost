@@ -38,6 +38,7 @@
 
 #include "lib/prefix.h"
 
+#include "zebra/zebra_evpn_addr_owner.h"
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_fdb_obj.h"
 
@@ -430,6 +431,13 @@ extern bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_
 /* zneigh_facts.announced from this message on, for the entry with the MAC of the row */
 extern bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj);
+/*
+ * What the news of the row say of the host in it, for the entry with that MAC. was: what
+ * the entry had of its host before, of whichever MAC
+ */
+extern enum zaddr_host zneigh_host_word(const struct zneigh_facts *facts,
+					const struct zneigh_row *row, const struct zneigh_obj *obj,
+					enum zneigh_news what, enum zaddr_host was);
 /*
  * Whether a route with this MAC and number takes the address from the entry with the
  * number has. told: BGP has the entry
