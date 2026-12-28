@@ -2779,6 +2779,7 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 	if (!client->synchronous) {
 		/* from here on zebra hears no older session about groups */
 		zsend_capabilities(client, zvrf, zebra_nhg_free_window(client->proto));
+		zebra_gr_kept_send(client);
 		zebra_vrf_update_all(client);
 		zsend_inventory_done(client, ZEBRA_VRF_INVENTORY_DONE);
 	}

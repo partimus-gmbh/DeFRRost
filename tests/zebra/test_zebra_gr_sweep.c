@@ -72,6 +72,37 @@ uint32_t __wrap_dplane_get_in_queue_len(void)
 	return 0;
 }
 
+__typeof__(zserv_send_message) __real_zserv_send_message;
+__typeof__(zserv_send_message) __wrap_zserv_send_message;
+
+/* the words of ZEBRA_GR_KEPT: how many, and the families that they name in any VRF */
+static struct {
+	unsigned int count;
+	uint8_t families;
+	vrf_id_t first_vrf;
+	uint8_t first_families;
+} kept_told;
+
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	struct zmsghdr hdr = {};
+	uint8_t families = 0;
+
+	if (!zapi_parse_header(msg, &hdr) || hdr.command != ZEBRA_GR_KEPT) {
+		stream_set_getp(msg, 0);
+		return __real_zserv_send_message(client, msg);
+	}
+	if (!zapi_gr_kept_decode(msg, &families) || STREAM_READABLE(msg))
+		families = UINT8_MAX;
+	if (!kept_told.count++) {
+		kept_told.first_vrf = hdr.vrf_id;
+		kept_told.first_families = families;
+	}
+	kept_told.families |= families;
+	stream_free(msg);
+	return 0;
+}
+
 static int failed;
 
 static void check(const char *name, bool ok)
@@ -2467,6 +2498,115 @@ static void restart_nobody_asks_for(void)
 	client_over(next);
 }
 
+/* What zebra answers to the hello of client: the families, UINT8_MAX for a bad word. */
+static uint8_t told_at_hello(struct zserv *client)
+{
+	memset(&kept_told, 0, sizeof(kept_told));
+	zebra_gr_kept_send(client);
+	/* the first one is always there, so that bgpd knows that zebra has the word */
+	if (!kept_told.count || kept_told.first_vrf != VRF_DEFAULT || kept_told.first_families)
+		return UINT8_MAX;
+	return kept_told.families;
+}
+
+/* The cases before this left sessions of the bgpd with EVPN, routes of the kernel, and a queue. */
+static void nothing_before(void)
+{
+	struct zserv *client;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client)
+		if (client->proto == ZEBRA_ROUTE_BGP && !client->instance)
+			gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+	rib_sweep_table(table());
+	meta_queue_free(zrouter.mq, &zvrf_default);
+}
+
+#define KEPT_ROUTES (ZAPI_GR_KEPT_IPV4 | ZAPI_GR_KEPT_IPV6)
+#define KEPT_ALL    (KEPT_ROUTES | ZAPI_GR_KEPT_EVPN)
+
+/* What zebra has of an earlier session, as it tells it at the next hello. */
+static void hello_behind_a_session(void)
+{
+	struct zserv *old, *next;
+
+	nothing_before();
+	old = plain_session(ZEBRA_ROUTE_BGP, 0);
+	check("the first session hears that nothing was kept", told_at_hello(old) == 0);
+	gr_capable(old);
+	session_ends(old);
+	next = plain_session(ZEBRA_ROUTE_BGP, 0);
+	zebra_gr_client_reconnect(next);
+	check("the next one hears of its routes and the EVPN state",
+	      told_at_hello(next) == KEPT_ALL);
+	check("a client of another protocol hears nothing of that",
+	      told_at_hello(plain_session(ZEBRA_ROUTE_OSPF, 0)) == 0);
+	stale_time_over(next);
+	check("nothing is left behind the stale time", told_at_hello(next) == 0);
+	client_over(next);
+
+	old = plain_session(ZEBRA_ROUTE_BGP, 40);
+	session_ends(old);
+	next = plain_session(ZEBRA_ROUTE_BGP, 40);
+	zebra_gr_client_reconnect(next);
+	check("nothing is kept of a session without graceful restart", told_at_hello(next) == 0);
+	client_over(next);
+
+	old = session(ZEBRA_ROUTE_BGP, 41);
+	session_ends(old);
+	next = plain_session(ZEBRA_ROUTE_BGP, 41);
+	zebra_gr_client_reconnect(next);
+	check("a bgpd that is not the one with EVPN hears of its routes alone",
+	      told_at_hello(next) == KEPT_ROUTES);
+	client_over(next);
+}
+
+/* The hello is read in front of the end of the session before it. */
+static void hello_beside_a_session(void)
+{
+	struct zserv *old, *next;
+
+	nothing_before();
+	old = session(ZEBRA_ROUTE_BGP, 0);
+	next = plain_session(ZEBRA_ROUTE_BGP, 0);
+	zebra_gr_client_reconnect(next);
+	check("a session whose end zebra has not seen counts", told_at_hello(next) == KEPT_ALL);
+	check("a later session is no earlier one",
+	      told_at_hello(old) == KEPT_ALL && kept_told.count == 2);
+	gr_says(old, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+	check("not when it gave graceful restart up", told_at_hello(next) == 0);
+}
+
+/* zebra is new, and was started to go on with the routes that the kernel had, or not. */
+static void hello_to_a_new_zebra(void)
+{
+	struct zserv *bgp;
+
+	nothing_before();
+	bgp = plain_session(ZEBRA_ROUTE_BGP, 0);
+	zrouter.rib_sweep_time = 0;
+	zrouter.graceful_restart = true;
+	check("a machine that boots: the kernel had no route, however zebra was started",
+	      told_at_hello(bgp) == ZAPI_GR_KEPT_EVPN);
+	kernel_names(ZEBRA_ROUTE_STATIC, 60, true, NOW);
+	check("a route of another protocol is none of bgpd's",
+	      told_at_hello(bgp) == ZAPI_GR_KEPT_EVPN);
+	kernel_names(ZEBRA_ROUTE_BGP, 61, true, NOW);
+	check("the routes that the kernel had are kept",
+	      told_at_hello(bgp) == (ZAPI_GR_KEPT_IPV4 | ZAPI_GR_KEPT_EVPN));
+	check("they are none of another instance's, as for the sweep",
+	      told_at_hello(plain_session(ZEBRA_ROUTE_BGP, 42)) == 0);
+	zrouter.graceful_restart = false;
+	check("not without the option", told_at_hello(bgp) == 0);
+	zrouter.graceful_restart = true;
+	zrouter.rib_sweep_time = NOW;
+	check("not behind the sweep", told_at_hello(bgp) == 0);
+	zrouter.rib_sweep_time = 0;
+	rib_sweep_table(table());
+	zrouter.mq->size++;
+	check("what waits in the queue counts as kept", told_at_hello(bgp) == KEPT_ALL);
+	zrouter.mq->size--;
+}
+
 static int gr_allocated(void *arg, struct memgroup *mg, struct memtype *mt)
 {
 	size_t *n = arg;
@@ -2628,6 +2768,9 @@ int main(int argc, char **argv)
 	restart_nobody_asks_for();
 	routes_by_their_vrf();
 	every_order_with_a_late_queue();
+	in_a_process(hello_behind_a_session);
+	in_a_process(hello_beside_a_session);
+	in_a_process(hello_to_a_new_zebra);
 	in_a_process(zebra_ends);
 	in_a_process(zebra_ends_with_a_vrf_retained);
 
