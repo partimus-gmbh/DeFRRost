@@ -64,9 +64,9 @@ void zevpn_lease_step(struct zevpn_lease *lease, const struct zevpn_lease_event 
 
 /* ---- the file that closes the ports of a dead zebra ---- */
 
-#define CLOSING_HEAD "# zebra: closes the ports of single-active Ethernet segments\n"
+#define CLOSING_HEAD	"# zebra: closes the ports of single-active Ethernet segments\n"
 #define CLOSING_PROCESS "# process "
-#define CLOSING_PORT "# port "
+#define CLOSING_PORT	"# port "
 /* without it the file is not whole */
 #define CLOSING_TAIL "# end\n"
 
