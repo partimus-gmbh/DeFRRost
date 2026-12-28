@@ -2369,6 +2369,90 @@ static bool no_role_before_it_can_open(void)
 	return right;
 }
 
+/* Another mode is a start: the role is decided by what is known now, not when it was taken. */
+static bool role_anew_with_the_mode(void)
+{
+	bool right;
+
+	in_charge("");
+	first_routes(EVPN_FIRST_ROUTES_HEARD);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	right = mode_said() == 's' && own_says(&says_no_role);
+	first_routes(EVPN_FIRST_ROUTES_IN);
+	right &= own_says(&says_default) && waits();
+	/* with all that it waits for in, it says the role with the mode: the 3 s are for that */
+	in_charge("");
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	return right && mode_said() == 's' && own_says(&says_default) && waits();
+}
+
+/* The RD of the segment goes, and the one that comes is a new key: nobody has that route. */
+static void another_rd(void)
+{
+	bgp_evpn_es_router_id_withdraw(base);
+	given("no route without an RD", own_says(NULL));
+	bgp_model_evpn_rd_pass_ask();
+	settled();
+}
+
+static bool role_anew_with_the_rd(void)
+{
+	bool right;
+
+	in_charge(SINGLE_ACTIVE);
+	first_routes(EVPN_FIRST_ROUTES_HEARD);
+	right = own_says(&says_default);
+	another_rd();
+	right &= own_says(&says_no_role);
+	first_routes(EVPN_FIRST_ROUTES_IN);
+	right &= own_says(&says_default);
+	another_rd();
+	right &= own_says(&says_default);
+	/* where the preferences do not count there is no route in place of the role */
+	given("modulo", configured("\"algorithm\":\"modulo\""));
+	first_routes(EVPN_FIRST_ROUTES_HEARD);
+	another_rd();
+	right &= own_says(NULL);
+	/* a node that does not preempt has to know who is in charge, in all-active too */
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	leaves = "";
+	given("the setting", configured("\"non-revertive\":true,\"preference\":300"));
+	settled();
+	if (bgp_evpn_es_find(&segment)->t_df_back)
+		(void)time_since_back();
+	right &= own_says(&(struct says){ .alg = 2, .caps = DP, .pref = 300 });
+	another_rd();
+	return right && own_says(&says_no_role);
+}
+
+/* A neighbor out of a range is awaited while its session is up, and is named then. */
+static bool awaited_are_named(void)
+{
+	const enum bgp_fsm_status was = from->connection->status;
+	const uint8_t had = from->afc_nego[AFI_L2VPN][SAFI_EVPN];
+	const bool told = from->evpn_told;
+	bool right;
+
+	in_charge(SINGLE_ACTIVE);
+	first_routes_are = EVPN_FIRST_ROUTES_HEARD;
+	from->connection->status = Established;
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
+	from->evpn_told = false;
+	UNSET_FLAG(from->flags, PEER_FLAG_CONFIG_NODE);
+	right = shown("election",
+		      (const char *const[]){ "awaitedNeighbors", "\"" NEIGHBOR "\"", NULL });
+	/* without its session it is no neighbor */
+	from->connection->status = Idle;
+	right &= !shown("election", (const char *const[]){ "awaitedNeighbors", NULL });
+	SET_FLAG(from->flags, PEER_FLAG_CONFIG_NODE);
+	from->connection->status = was;
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = had;
+	from->evpn_told = told;
+	return right;
+}
+
 static bool at_the_port(int i)
 {
 	const struct bgp_evpn_es_evi *es_evi = bgp_evpn_es_evi_find(bgp_evpn_es_find(&segment),
@@ -4568,6 +4652,10 @@ int main(int argc, char **argv)
 		{ "a preference that gives an EVI away goes out behind the closing",
 		  preference_behind_the_closing },
 		{ "a node takes no role before it can open", no_role_before_it_can_open },
+		{ "another mode is said with a role that is decided anew",
+		  role_anew_with_the_mode },
+		{ "so is another RD", role_anew_with_the_rd },
+		{ "each neighbor that is awaited is named", awaited_are_named },
 		{ "an EVI that a new zebra left out ends behind its look",
 		  left_out_behind_the_look },
 		{ "a number for the port ends with the zebra that drew it",

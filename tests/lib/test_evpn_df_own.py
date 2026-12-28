@@ -41,5 +41,8 @@ for line in (
     "planted: a node waits though the preferences do not count",
     "planted: a new route goes out while the roles of before stand",
     "planted: a node waits beside one that says the last preference too",
+    "planted: a node whose ports may not open yet takes a role",
+    "planted: the same where the preferences do not count",
+    "planted: a node that nobody heard for a time still has its role",
 ):
     TestEvpnDfOwn.okfail(line)
