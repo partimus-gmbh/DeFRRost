@@ -1152,6 +1152,62 @@ static void walks_rest(void)
 }
 
 /*
+ * The step that the last walk left in the queue runs and begins no walk: a timer does. The
+ * walks to their end then.
+ */
+static bool next_walk_is_timed(void)
+{
+	const uint64_t walks = bgp_evpn_import_walks(base);
+	bool timed;
+
+	given("a step is queued", step());
+	timed = base->evpn_attachment->t_import &&
+		base->evpn_attachment->t_import->type == EVENT_TIMER && waits_ms() > 0 &&
+		bgp_evpn_import_walks(base) == walks;
+	bgp_evpn_import_finish(base);
+	return timed;
+}
+
+/* Nobody is left whom a walk serves, between two of its steps, and others wait. */
+static void walk_ends_early(void)
+{
+	domains_set(true);
+	bgp_evpn_import_finish(base);
+	tenants_set(true);
+	given("the first step", step() && bgp_evpn_import_open(base) == TENANTS);
+	/* zebra tells them once more */
+	tenants_set(true);
+	check("a walk whose tenants all ask again leaves time in front of the next",
+	      next_walk_is_timed());
+	check("and the next brings their routes", all_whole());
+	tenants_set(false);
+
+	for (int i = 0; i < TENANTS; i++)
+		if (i != TENANT)
+			tenant_set(i, true);
+	given("the first step", step() && bgp_evpn_import_open(base) == TENANTS - 1);
+	tenant_set(TENANT, true);
+	for (int i = 0; i < TENANTS; i++)
+		if (i != TENANT)
+			tenant_set(i, false);
+	check("so does one whose tenants all end", next_walk_is_timed());
+	drain();
+	check("and the one that waits has its routes", tenant_whole(TENANT));
+	tenant_set(TENANT, false);
+	domains_set(false);
+
+	domain_set(ONE, true);
+	given("the first step", step() && bgp_evpn_import_open(base) == 1);
+	configure(DOMAINS, 9999);
+	check("so does one whose bridge domain asks again", next_walk_is_timed());
+	configure(DOMAINS, 0);
+	bgp_evpn_import_finish(base);
+	check("which has its routes too", domain_whole(ONE));
+	domain_set(ONE, false);
+	drain();
+}
+
+/*
  * The domain leaves the instance and is back, at each place of a walk. All that it has
  * there ends with it and comes anew.
  */
@@ -1391,6 +1447,7 @@ int main(int argc, char **argv)
 	tenants_other_targets();
 	tenants_between_steps();
 	walks_rest();
+	walk_ends_early();
 	domain_leaves();
 	domain_moves_cases();
 
