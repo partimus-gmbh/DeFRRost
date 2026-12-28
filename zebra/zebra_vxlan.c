@@ -897,7 +897,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		vty_out(vty, "VNI: %u\n", zl3vni->vni);
 		vty_out(vty, "  Type: %s\n", "L3");
 		vty_out(vty, "  Tenant VRF: %s\n", zl3vni_vrf_name(zl3vni));
-		vty_out(vty, "  Vlan: %u\n", zl3vni->binding->vid);
+		vty_out(vty, "  Vlan: %u\n", zl3vni->binding->held.place.vlan);
 		vty_out(vty, "  Bridge: %s\n",
 			zl3vni->binding->bridge_if ? zl3vni->binding->bridge_if->name : "-");
 		vty_out(vty, "  Local Vtep Ip: %pIA\n", &zl3vni->pair.source);
@@ -931,7 +931,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_string_add(json, "type", "L3");
 		json_object_string_add(json, "tenantVrf",
 				       zl3vni_vrf_name(zl3vni));
-		json_object_int_add(json, "vlan", zl3vni->binding->vid);
+		json_object_int_add(json, "vlan", zl3vni->binding->held.place.vlan);
 		json_object_string_add(json, "bridge",
 				       zl3vni->binding->bridge_if ? zl3vni->binding->bridge_if->name
 								  : "-");
@@ -966,13 +966,13 @@ static void zl3vni_print_one(struct zebra_l3vni *zl3vni, struct vty *vty, json_o
 		vty_out(vty, "%-10u %-4s %-21s %-8lu %-8zu %-15s %-15s %-10u %-37s %s\n",
 			zl3vni->vni, "L3", zl3vni_vxlan_if_name(zl3vni),
 			hashcount(zl3vni->rmac_table), zebra_neigh_db_count(zl3vni->nh_table),
-			"n/a", zl3vni_vrf_name(zl3vni), zl3vni->binding->vid, bridge,
+			"n/a", zl3vni_vrf_name(zl3vni), zl3vni->binding->held.place.vlan, bridge,
 			zevpn_word_name(zl3vni_down_reason(zl3vni)) ?: "Up");
 		return;
 	}
 	json_object_int_add(json, "vni", zl3vni->vni);
 	json_object_string_add(json, "vxlanIf", zl3vni_vxlan_if_name(zl3vni));
-	json_object_int_add(json, "vlan", zl3vni->binding->vid);
+	json_object_int_add(json, "vlan", zl3vni->binding->held.place.vlan);
 	json_object_string_add(json, "bridge", bridge);
 	json_object_int_add(json, "numMacs", hashcount(zl3vni->rmac_table));
 	json_object_int_add(json, "numArpNd", zebra_neigh_db_count(zl3vni->nh_table));
@@ -1204,7 +1204,7 @@ static void zl3vni_rmac_write(struct zebra_l3vni *zl3vni, const struct zebra_rma
 	const struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
 
 	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_add, &zrmac->macaddr, &row, zl3vni->vni,
-		 zl3vni->binding->vid, zl3vni->binding->vxlan_if);
+		 zl3vni->binding->held.place.vlan, zl3vni->binding->vxlan_if);
 	zfdb_dev_write(zl3vni->binding->vxlan_if, zl3vni->vni, &zrmac->macaddr);
 	zfdb_br_write(zl3vni->binding, &zrmac->macaddr);
 }
@@ -1839,7 +1839,7 @@ struct zebra_l3vni *zl3vni_add(const struct zevpn_inst_key *key, vni_t vni)
 
 	zl3vni->key = *key;
 	zl3vni->vrf_id = VRF_UNKNOWN;
-	zl3vni->held.place.word = ZEVPN_PLACE_NO_VRF;
+	zevpn_word_set(zl3vni->binding, ZEVPN_PLACE_NO_VRF);
 	zl3vni->misplaced_svi = IFINDEX_INTERNAL;
 	zl3vni->l2vnis = list_new();
 	zl3vni->l2vnis->cmp = zebra_evpn_list_cmp;
@@ -1976,7 +1976,7 @@ bool zl3vni_told(const struct zebra_l3vni *zl3vni)
 /* What bgpd is told of an L3VNI that is up, as it is now */
 static struct zevpn_content zl3vni_content(const struct zebra_l3vni *zl3vni)
 {
-	const struct zevpn_stand *held = &zl3vni->held;
+	const struct zevpn_stand *held = &zl3vni->binding->held;
 	const struct interface *macvlan = zl3vni->binding->mac_vlan_if;
 	const struct zevpn_inst_entry *e = zevpn_entry_applied(ZEVPN_INST_L3, zl3vni->vni);
 	struct zevpn_content content = {

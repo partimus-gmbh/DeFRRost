@@ -2286,19 +2286,19 @@ static void vlan_shown_rows(void)
 	declare_red(RED_L3_JSON("4001"), "");
 	declare_red(RED_JSON, RED_BD_JSON("bd-was-l3", "4001"));
 	zevpn = zebra_evpn_lookup(RED_L3VNI);
-	snprintfrr(got, sizeof(got), "%u", zevpn ? zevpn->binding->vid : 0);
+	snprintfrr(got, sizeof(got), "%u", zevpn ? zevpn->binding->held.place.vlan : 0);
 	check("the VLAN of a bridge domain without an SVI", got, "40");
 	vxlan_new("vx-late", false, 101, 11);
 	declare_red(RED_JSON, RED_BD_JSON("bd101", "101"));
 	vxlan_new("vx-later", false, 102, 12);
 	declare_red(RED_JSON, RED_BD_JSON("bd101", "101") "," RED_BD_JSON("bd102", "102"));
 	zevpn = zebra_evpn_lookup(102);
-	snprintfrr(got, sizeof(got), "%u", zevpn ? zevpn->binding->vid : 0);
+	snprintfrr(got, sizeof(got), "%u", zevpn ? zevpn->binding->held.place.vlan : 0);
 	check("the VLAN of a bridge domain made for a device that is there", got, "12");
 	declare_red(RED_JSON, RED_BD_JSON("bd101", "101") "," RED_BD_JSON("bd103", "103"));
 	vxlan_new("vx-last", false, 103, 13);
 	zevpn = zebra_evpn_lookup(103);
-	snprintfrr(got, sizeof(got), "%u", zevpn ? zevpn->binding->vid : 0);
+	snprintfrr(got, sizeof(got), "%u", zevpn ? zevpn->binding->held.place.vlan : 0);
 	check("the VLAN of a bridge domain whose device comes last", got, "13");
 }
 
@@ -3782,14 +3782,10 @@ static void flood_binding_rows(void)
 	other = other_vxlan_new();
 	say_flood();
 	check_floods("flood by the binding: bgpd says the VTEP", "vx+");
-	there = (struct zevpn_devices){ .vxlan = b->vxlan_if,
-					.bridge = b->bridge_if,
-					.filters = b->filters,
-					.vlan = b->vid,
-					.has = b->has,
-					.stay = b->stay,
-					.svi = b->svi_if };
-	there.vlan++;
+	there = (struct zevpn_devices){
+		.at = b->held, .vxlan = b->vxlan_if, .bridge = b->bridge_if, .svi = b->svi_if
+	};
+	there.at.place.vlan++;
 	zevpn_bind(b, &there, false);
 	check_floods("flood by the binding: another VLAN is nothing to them", "");
 	there.vxlan = other;

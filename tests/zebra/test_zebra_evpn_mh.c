@@ -223,7 +223,7 @@ static void originator_set(void)
 {
 	base_binding.kind = ZEVPN_INST_L2;
 	base_binding.inst.l2 = &base;
-	base.held.has = true;
+	base_binding.held.place.has = true;
 	SET_IPADDR_V4(&base.pair.source);
 	base.pair.source.ipaddr_v4.s_addr = htonl(0xc0000205);
 	zmh_info->es_base_evpn = &base;
@@ -258,9 +258,9 @@ static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlan
 	struct zevpn_binding *at = (struct zevpn_binding *)zevpn->binding;
 
 	at->bridge_if = bridge;
-	at->bridge_ifindex = bridge->ifindex;
-	at->filters = true;
-	at->vid = vid;
+	at->held.place.bridge.ifindex = bridge->ifindex;
+	at->held.place.filters = true;
+	at->held.place.vlan = vid;
 	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 	zebra_evpn_acc_bd_follow(zevpn, bridge, vid);
 	return zevpn;
@@ -1258,7 +1258,7 @@ static void instance_look(vni_t vni, bool filters)
 {
 	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
 
-	((struct zevpn_binding *)zevpn->binding)->filters = filters;
+	((struct zevpn_binding *)zevpn->binding)->held.place.filters = filters;
 	zebra_evpn_update_all_es(zevpn);
 }
 
@@ -1271,13 +1271,13 @@ static void one_domain_rows(void)
 	word(VNI_10, EVPN_DF_WORD_OPEN);
 	check_form("one domain: the bridge filters, the VLAN of the EVI is open",
 		   "closed, locked, 10");
-	at->vid = 30;
+	at->held.place.vlan = 30;
 	check_form("one domain: the VNI has another VLAN, the word was for the one before",
 		   "closed, locked");
-	at->vid = 10;
-	at->bridge_incarnation = 7;
+	at->held.place.vlan = 10;
+	at->held.place.bridge.incarnation = 7;
 	check_form("one domain: the bridge is another one with the same number", "closed, locked");
-	at->bridge_incarnation = 0;
+	at->held.place.bridge.incarnation = 0;
 	bridge_filters(false);
 	check_form("one domain: the bridge filters no more, the word was for a VLAN",
 		   "closed, locked");

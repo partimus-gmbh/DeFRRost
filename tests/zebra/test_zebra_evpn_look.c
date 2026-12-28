@@ -412,9 +412,11 @@ static void stands(char *text, size_t len)
 		l2 = zebra_evpn_lookup(vnis[i]);
 		l3 = zl3vni_lookup(vnis[i]);
 		if (l2)
-			place_text(text, len, vnis[i], &l2->held, &l2->told, &l2->pair);
+			place_text(text, len, vnis[i], zevpn_place_of(l2->binding), &l2->told,
+				   &l2->pair);
 		if (l3)
-			place_text(text, len, vnis[i], &l3->held.place, &l3->told, &l3->pair);
+			place_text(text, len, vnis[i], zevpn_place_of(l3->binding), &l3->told,
+				   &l3->pair);
 	}
 }
 
@@ -437,8 +439,8 @@ static void each_entry_stands(void)
 			l2 += look.l2 != NULL;
 			l3 += look.l3 != NULL;
 			if (look.word == ZEVPN_PLACE_NO_INSTANCE ||
-			    (look.l2 && look.word != look.l2->held.word) ||
-			    (look.l3 && look.word != look.l3->held.place.word)) {
+			    (look.l2 && look.word != zevpn_place_of(look.l2->binding)->word) ||
+			    (look.l3 && look.word != zevpn_place_of(look.l3->binding)->word)) {
 				failed = 1;
 				printf("VNI %u: %s\n", (*e)->vni, zevpn_word_name(look.word));
 			}
@@ -2018,7 +2020,7 @@ static const char *had_by(vni_t vni)
 	if (!b)
 		return "no instance";
 	snprintfrr(said, sizeof(said), "%s, %s pair%s", b->vxlan_if ? b->vxlan_if->name : "none",
-		   pair->held ? "a" : "no", b->has ? ", the VLAN" : "");
+		   pair->held ? "a" : "no", b->held.place.has ? ", the VLAN" : "");
 	return said;
 }
 
@@ -3961,7 +3963,7 @@ static void walk_settle(void)
 		snprintfrr(walk.told, sizeof(walk.told), "%.*s", (int)strcspn(last, ","),
 			   strncmp(last, "del", 3) ? last : "none");
 	start_over();
-	if (l2_ended && zebra_evpn_lookup(L2VNI)->held.word == ZEVPN_PLACE_UP) {
+	if (l2_ended && zevpn_place_of(zebra_evpn_lookup(L2VNI)->binding)->word == ZEVPN_PLACE_UP) {
 		/* bgpd sends its routes again */
 		l2_ended = false;
 		remote_host(L2VNI, FAR);

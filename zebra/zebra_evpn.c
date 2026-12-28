@@ -79,7 +79,7 @@ DECLARE_RBTREE_UNIQ(zebra_vteps, struct zebra_vtep, item, zebra_vtep_cmp);
  */
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 {
-	const char *down = zevpn_word_name(zevpn->held.word);
+	const char *down = zevpn_word_name(zevpn_place_of(zevpn->binding)->word);
 	const struct interface *svi = zebra_evpn_svi(zevpn);
 	struct vty *vty = NULL;
 	struct zebra_vtep *zvtep = NULL;
@@ -96,7 +96,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 	if (json == NULL) {
 		vty_out(vty, "VNI: %u\n", zevpn->vni);
 		vty_out(vty, " Type: %s\n", "L2");
-		vty_out(vty, " Vlan: %u\n", zevpn->binding->vid);
+		vty_out(vty, " Vlan: %u\n", zevpn->binding->held.place.vlan);
 		vty_out(vty, " Bridge: %s\n",
 			zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name : "-");
 		vty_out(vty, " Tenant VRF: %s\n", vrf_id_to_name(zevpn->vrf_id));
@@ -107,7 +107,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 	} else {
 		json_object_int_add(json, "vni", zevpn->vni);
 		json_object_string_add(json, "type", "L2");
-		json_object_int_add(json, "vlan", zevpn->binding->vid);
+		json_object_int_add(json, "vlan", zevpn->binding->held.place.vlan);
 		json_object_string_add(json, "bridge",
 				       zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name
 								 : "");
@@ -206,9 +206,9 @@ void zebra_evpn_print_one(struct zebra_evpn *zevpn, struct vty *vty, json_object
 		vty_out(vty, "%-10u %-4s %-21s %-8u %-8u %-15u %-15s %-10u %-37s %s\n", zevpn->vni,
 			"L2", zevpn->binding->vxlan_if ? zevpn->binding->vxlan_if->name : "unknown",
 			num_macs, num_neigh, num_vteps, vrf_id_to_name(zevpn->vrf_id),
-			zevpn->binding->vid,
+			zevpn->binding->held.place.vlan,
 			zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name : "-",
-			zevpn_word_name(zevpn->held.word) ?: "Up");
+			zevpn_word_name(zevpn_place_of(zevpn->binding)->word) ?: "Up");
 	else {
 		json_object_int_add(json, "vni", zevpn->vni);
 		json_object_string_add(json, "type", "L2");
@@ -219,7 +219,7 @@ void zebra_evpn_print_one(struct zebra_evpn *zevpn, struct vty *vty, json_object
 		json_object_int_add(json, "numArpNd", num_neigh);
 		json_object_int_add(json, "numRemoteVteps", num_vteps);
 		json_object_string_add(json, "tenantVrf", vrf_id_to_name(zevpn->vrf_id));
-		json_object_int_add(json, "vlan", zevpn->binding->vid);
+		json_object_int_add(json, "vlan", zevpn->binding->held.place.vlan);
 		json_object_string_add(json, "bridge",
 				       zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name
 								 : "-");
@@ -399,7 +399,8 @@ vrf_id_t zebra_evpn_svi_vrf_id(const struct zebra_evpn *zevpn)
 
 bool zebra_evpn_l3vni_member(const struct zebra_evpn *zevpn)
 {
-	return zevpn->held.word == ZEVPN_PLACE_UP && zebra_evpn_in_owner_vrf(zevpn);
+	return zevpn_place_of(zevpn->binding)->word == ZEVPN_PLACE_UP &&
+	       zebra_evpn_in_owner_vrf(zevpn);
 }
 
 void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn)
@@ -510,7 +511,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
  */
 vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn)
 {
-	return zevpn->binding->filters ? zevpn->binding->vid : 0;
+	return zevpn_rows_vlan(zevpn->binding);
 }
 
 static struct zevpn_content zebra_evpn_content(const struct zebra_evpn *zevpn)
@@ -587,7 +588,7 @@ void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked)
 	 * The full read tells each instance, as one that was asked for. A bgpd that is
 	 * new asks for all, and what a commit under way changes is known to all by then.
 	 */
-	if (zevpn->held.word != ZEVPN_PLACE_UP || !zebra_evpn_bgpd_asked() ||
+	if (zevpn_place_of(zevpn->binding)->word != ZEVPN_PLACE_UP || !zebra_evpn_bgpd_asked() ||
 	    zebra_evpn_full_read_ahead() ||
 	    zevpn_place_tell(ZEVPN_INST_L2, &zevpn->told, session, &now, true, asked) !=
 		    ZEVPN_TELL_ADD)

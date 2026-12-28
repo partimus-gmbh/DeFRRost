@@ -88,8 +88,7 @@ static const struct zevpn_binding *stands_at(const struct interface *br_if, vlan
 {
 	const struct zevpn_binding *b = zevpn_vlan_holder(zevpn_vlan_at(br_if, vlan), kind);
 
-	return b && zevpn_has_place(b) && zevpn_on_bridge(b, br_if) &&
-			       (b->filters ? b->vid : 0) == vlan
+	return b && zevpn_has_place(b) && zevpn_on_bridge(b, br_if) && zevpn_rows_vlan(b) == vlan
 		       ? b
 		       : NULL;
 }
@@ -98,7 +97,7 @@ struct zebra_evpn *zfdb_br_listener(const struct interface *br_if, vlanid_t vlan
 {
 	const struct zevpn_binding *b = stands_at(br_if, vlan, ZEVPN_INST_L2);
 
-	return b && b->inst.l2->held.word == ZEVPN_PLACE_UP ? b->inst.l2 : NULL;
+	return b && zevpn_place_of(b)->word == ZEVPN_PLACE_UP ? b->inst.l2 : NULL;
 }
 
 static struct zfdb_br_speakers speakers_find(const struct interface *br_if, vlanid_t vlan)
@@ -162,7 +161,7 @@ static struct zfdb_key key_at(const struct zevpn_binding *binding, const struct 
 		return (struct zfdb_key){};
 	key = key_of(facts.br_ifp, facts.fdb_vid, mac);
 	/* another bridge can have the interface already */
-	key.incarnation = binding->bridge_incarnation;
+	key.incarnation = binding->held.place.bridge.incarnation;
 	return key;
 }
 

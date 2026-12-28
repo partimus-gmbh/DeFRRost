@@ -120,7 +120,9 @@ static void l2_plan_all(struct zevpn_l2_world *world, const struct zevpn_l2_carr
 static void l2_tenant_follow(struct zebra_evpn *zevpn)
 {
 	const struct interface *svi = zebra_evpn_svi(zevpn);
-	const ifindex_t subnet_on = svi && zevpn->held.word == ZEVPN_PLACE_UP ? svi->ifindex : 0;
+	const ifindex_t subnet_on = svi && zevpn_place_of(zevpn->binding)->word == ZEVPN_PLACE_UP
+					    ? svi->ifindex
+					    : 0;
 	vrf_id_t vrf_id = zebra_evpn_svi_vrf_id(zevpn);
 	struct zebra_l3vni *before;
 
@@ -197,28 +199,14 @@ static void l2_hosts_end(struct zebra_evpn *zevpn, bool with_macs)
 	darr_free(macs);
 }
 
-/*
- * The one writer of the word. Whether zebra may use the device at all is a fact of
- * the flood entries, as the binding is.
- */
-static void l2_word_set(struct zebra_evpn *zevpn, enum zevpn_word word)
-{
-	const bool refused = zevpn_place_refuses(zevpn->held.word);
-
-	zevpn->held.word = word;
-	if (refused != zevpn_place_refuses(word))
-		zflood_kick_instance(zevpn);
-}
-
-/* It has these devices and is at that place. The hosts of the one before have ended. */
-static void l2_stand(struct zebra_evpn *zevpn, const struct zevpn_place *place,
-		     const struct zevpn_devices *devs, const struct zevpn_l2_moves *moves)
+/* It has these devices and is at their place. The hosts of the one before have ended. */
+static void l2_stand(struct zebra_evpn *zevpn, const struct zevpn_devices *devs,
+		     const struct zevpn_l2_moves *moves)
 {
 	const struct zevpn_binding *b = zevpn->binding;
 	struct zebra_neigh *n;
 
-	l2_word_set(zevpn, place->word);
-	zevpn->held = *place;
+	zevpn_word_set(b, devs->at.place.word);
 	zevpn_bind(b, devs, false);
 	if (!moves->svi)
 		return;
@@ -226,20 +214,21 @@ static void l2_stand(struct zebra_evpn *zevpn, const struct zevpn_place *place,
 	zneigh_kick_instance(b);
 	/* a neighbor behind a tunnel is active where an SVI can have it */
 	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
-		zebra_evpn_neigh_remote_settle(n, place->svi_up);
+		zebra_evpn_neigh_remote_settle(n, devs->at.place.svi_up);
 }
 
 static void l2_stand_log(const struct zebra_evpn *zevpn)
 {
 	const struct zevpn_binding *b = zevpn->binding;
-	const char *word = zevpn_word_name(zevpn->held.word);
+	const char *word = zevpn_word_name(zevpn_place_of(zevpn->binding)->word);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("L2-VNI %u: device %s, bridge %s, VLAN %u, SVI %s%s, %s", zevpn->vni,
 			   b->vxlan_if ? b->vxlan_if->name : "none",
-			   b->bridge_if ? b->bridge_if->name : "none", b->vid,
+			   b->bridge_if ? b->bridge_if->name : "none", b->held.place.vlan,
 			   b->svi_if ? b->svi_if->name : "none",
-			   b->svi_if && !zevpn->held.svi_up ? " (down)" : "", word ? word : "up");
+			   b->svi_if && !zevpn_place_of(zevpn->binding)->svi_up ? " (down)" : "",
+			   word ? word : "up");
 }
 
 /* While it has the VLAN it has the EVIs of the segments on the ports there, told or not */
@@ -247,8 +236,8 @@ static void l2_segments_follow(struct zebra_evpn *zevpn)
 {
 	const struct zevpn_binding *b = zevpn->binding;
 
-	if (zevpn->held.has)
-		zebra_evpn_acc_bd_follow(zevpn, b->bridge_if, b->vid);
+	if (zevpn_place_of(zevpn->binding)->has)
+		zebra_evpn_acc_bd_follow(zevpn, b->bridge_if, b->held.place.vlan);
 	else
 		zebra_evpn_acc_bd_follow(zevpn, NULL, 0);
 }
@@ -272,7 +261,7 @@ static void l2_read(struct zebra_evpn *zevpn, const struct zevpn_l2_moves *moves
 	if (zebra_evpn_hosts_read_ahead())
 		return;
 	if (moves->read_hosts) {
-		zfdb_read_hosts(b->bridge_if, b->filters ? b->vid : 0);
+		zfdb_read_hosts(b->bridge_if, zevpn_rows_vlan(b));
 		/* the row for flooded frames by multicast, if there is one */
 		dplane_fdb_read_mcast_for_vni(zns, b->vxlan_if, zevpn->vni);
 	}
@@ -348,7 +337,8 @@ static enum zevpn_word svi_wait_look(struct zebra_evpn *zevpn, const struct zevp
 
 	svi_wait_set(zevpn,
 		     zevpn_svi_wait_step(&zevpn->svi_wait, now->svi_outside,
-					 zevpn->held.word == ZEVPN_PLACE_UP, usec),
+					 zevpn_place_of(zevpn->binding)->word == ZEVPN_PLACE_UP,
+					 usec),
 		     usec);
 	if (ran && zevpn->svi_wait.over)
 		zlog_warn("L2-VNI %u of %s/%s is not served: its SVI is in the default VRF and not in that of its tenant",
@@ -359,25 +349,27 @@ static enum zevpn_word svi_wait_look(struct zebra_evpn *zevpn, const struct zevp
 void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 {
 	const struct zevpn_binding *b = zevpn->binding;
-	const struct zevpn_place held = zevpn->held;
+	const struct zevpn_place held = *zevpn_place_of(b);
 	bool was = held.word == ZEVPN_PLACE_UP || zebra_evpn_send_to_client_ok(zevpn);
-	struct zevpn_devices devs;
-	struct zevpn_place now = zevpn_stand_now(b, &devs).place;
+	struct zevpn_devices devs = zevpn_stand_now(b);
+	struct zevpn_place *now = &devs.at.place;
 	struct zevpn_l2_moves moves;
 
-	now.word = svi_wait_look(zevpn, &now);
-	moves = zevpn_l2_moves(&held, &now);
+	/* the rest is an L3 instance's */
+	devs.at = (struct zevpn_stand){ .place = *now };
+	now->word = svi_wait_look(zevpn, now);
+	moves = zevpn_l2_moves(&held, now);
 
 	/* first the end: what follows takes things away that bgpd counts on */
-	if (was && now.word != ZEVPN_PLACE_UP) {
-		l2_word_set(zevpn, now.word);
+	if (was && now->word != ZEVPN_PLACE_UP) {
+		zevpn_word_set(zevpn->binding, now->word);
 		l2_withdraw(zevpn, true);
 	}
 
 	/* the place. A move from one where it serves to another keeps what bgpd's routes hold */
 	if (moves.svi) {
 		l2_hosts_end(zevpn, moves.rows);
-		l2_stand(zevpn, &now, &devs, &moves);
+		l2_stand(zevpn, &devs, &moves);
 	}
 	/* rows of an earlier zebra on what became the instance's */
 	if (moves.leftovers)
@@ -385,14 +377,14 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 
 	/* serving needs the pair of the endpoint */
 	zevpn_ep_look(b);
-	l2_word_set(zevpn, now.word);
-	if (now.word == ZEVPN_PLACE_UP && !zevpn_pair_serves(b, &zevpn->pair)) {
-		l2_word_set(zevpn, ZEVPN_PLACE_BRIDGE_UNSETTLED);
+	zevpn_word_set(zevpn->binding, now->word);
+	if (now->word == ZEVPN_PLACE_UP && !zevpn_pair_serves(b, &zevpn->pair)) {
+		zevpn_word_set(zevpn->binding, ZEVPN_PLACE_BRIDGE_UNSETTLED);
 		if (was)
 			l2_withdraw(zevpn, true);
 	}
 	/* from here on what the endpoint left of it counts */
-	moves = zevpn_l2_moves(&held, &zevpn->held);
+	moves = zevpn_l2_moves(&held, zevpn_place_of(b));
 	if (moves.read_hosts)
 		l2_serves_anew(zevpn);
 	if (moves.write) {
@@ -416,30 +408,26 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 void zevpn_l2_let_go(struct zebra_evpn *zevpn, const struct interface *ifp)
 {
 	const struct zevpn_binding *b = zevpn->binding;
-	struct zevpn_place place = zevpn->held;
-	struct zevpn_devices left = { .vxlan = b->vxlan_if };
+	struct zevpn_devices left = { .at = b->held, .vxlan = b->vxlan_if };
+	struct zevpn_place *place = &left.at.place;
 	struct zevpn_l2_moves moves;
 
 	/* the word stays: if it served the look finds it so, and bgpd hears what comes of it */
-	place.svi = (struct zevpn_if_id){};
-	place.svi_up = false;
+	place->svi = (struct zevpn_if_id){};
+	place->svi_up = false;
 	if (b->bridge_if == ifp) {
-		place.bridge = (struct zevpn_if_id){};
-		place.filters = false;
-		place.stay = 0;
-		place.vlan = 0;
-		place.has = false;
+		place->bridge = (struct zevpn_if_id){};
+		place->filters = false;
+		place->stay = 0;
+		place->vlan = 0;
+		place->has = false;
 		zebra_evpn_acc_bd_follow(zevpn, NULL, 0);
 	} else {
 		left.bridge = b->bridge_if;
-		left.filters = b->filters;
-		left.vlan = b->vid;
-		left.has = b->has;
-		left.stay = b->stay;
 	}
-	moves = zevpn_l2_moves(&zevpn->held, &place);
+	moves = zevpn_l2_moves(zevpn_place_of(b), place);
 	l2_hosts_end(zevpn, moves.rows);
-	l2_stand(zevpn, &place, &left, &moves);
+	l2_stand(zevpn, &left, &moves);
 	l2_tenant_follow(zevpn);
 }
 
@@ -448,22 +436,23 @@ void zevpn_l2_let_go(struct zebra_evpn *zevpn, const struct interface *ifp)
 /* The one end of an instance */
 static void l2_end(struct zebra_evpn *zevpn, bool uninstall)
 {
-	static const struct zevpn_place nowhere = { .word = ZEVPN_PLACE_NO_VXLAN_DEVICE };
-	static const struct zevpn_devices none;
-	const struct zevpn_l2_moves moves = zevpn_l2_moves(&zevpn->held, &nowhere);
+	static const struct zevpn_devices nowhere = {
+		.at.place.word = ZEVPN_PLACE_NO_VXLAN_DEVICE,
+	};
+	const struct zevpn_l2_moves moves = zevpn_l2_moves(zevpn_place_of(zevpn->binding),
+							   &nowhere.at.place);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("L2-VNI %u of %s/%s ends", zevpn->vni, zevpn->key.domain,
 			   zevpn->key.entry);
-	l2_word_set(zevpn, ZEVPN_PLACE_NO_VXLAN_DEVICE);
+	zevpn_word_set(zevpn->binding, ZEVPN_PLACE_NO_VXLAN_DEVICE);
 	svi_wait_set(zevpn, (struct zevpn_svi_wait){}, now_usec());
 	/* the subnets go in front of the VNI */
 	zevpn->advertise_subnet = 0;
 	zebra_evpn_subnets_sync(zevpn);
 	l2_withdraw(zevpn, uninstall);
-	zevpn->held.has = false;
+	l2_stand(zevpn, &nowhere, &moves);
 	l2_segments_follow(zevpn);
-	l2_stand(zevpn, &nowhere, &none, &moves);
 	/* the group of its endpoint is given back */
 	zevpn_ep_look(zevpn->binding);
 	zebra_evpn_del(zevpn);
@@ -473,14 +462,16 @@ static void l2_end(struct zebra_evpn *zevpn, bool uninstall)
 static void l2_start(const struct zevpn_l2_elem *elem)
 {
 	/* a device of the walk this run made */
-	const struct zevpn_devices devs = { .vxlan = (struct interface *)elem->device };
+	const struct zevpn_devices devs = {
+		.at.place.word = ZEVPN_PLACE_NO_BRIDGE,
+		.vxlan = (struct interface *)elem->device,
+	};
 	struct zebra_evpn *zevpn = zebra_evpn_add(elem->vni);
 
 	zevpn->key = elem->key;
 	strlcpy(zevpn->tenant, elem->tenant, sizeof(zevpn->tenant));
 	zevpn->incarnation = elem->incarnation;
 	zevpn->selection = elem->selection;
-	l2_word_set(zevpn, ZEVPN_PLACE_NO_BRIDGE);
 	zevpn_bind(zevpn->binding, &devs, false);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)

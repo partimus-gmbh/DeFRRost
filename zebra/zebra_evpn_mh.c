@@ -1218,7 +1218,7 @@ zebra_evpn_acc_vl_holder(const struct zebra_evpn_access_bd *acc_bd, enum zevpn_i
 {
 	const struct zevpn_binding *b = zevpn_vlan_holder(zebra_evpn_acc_bd_place(acc_bd), kind);
 
-	return b && b->vid == acc_bd->vid ? b : NULL;
+	return b && b->held.place.vlan == acc_bd->vid ? b : NULL;
 }
 
 /* The VXLAN device of the one that has the VLAN, an L2 instance first */
@@ -1839,7 +1839,7 @@ static bool zebra_evpn_es_evi_in_place(const struct zebra_evpn_es_evi *es_evi,
 {
 	const struct zevpn_binding *b = es_evi->zevpn->binding;
 
-	return br_if && zevpn_on_bridge(b, br_if) && b->filters == filters &&
+	return br_if && zevpn_on_bridge(b, br_if) && b->held.place.filters == filters &&
 	       es_evi->df_vid == zebra_evpn_fdb_vid(es_evi->zevpn) && !!es_evi->df_vid == filters;
 }
 
@@ -3792,7 +3792,7 @@ static enum zevpn_ep_base_answer zebra_evpn_es_base_answer(struct zebra_evpn *ze
 	struct zevpn_ep_base_facts facts = {
 		.is_base = zmh_info->es_base_evpn == zevpn,
 		.other_base = zmh_info->es_base_evpn && zmh_info->es_base_evpn != zevpn,
-		.serves = zevpn->held.has,
+		.serves = zevpn_has_place(zevpn->binding),
 		.held = &zevpn->pair,
 	};
 
@@ -3841,7 +3841,7 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 	case ZEVPN_EP_BASE_RELEASE:
 		zebra_evpn_es_clear_base_evpn(zevpn);
 		/* it is where it was, without an address: bgpd hears that of the segments first */
-		if (zevpn->held.has)
+		if (zevpn_has_place(zevpn->binding))
 			zebra_evpn_es_base_seek();
 		return;
 	case ZEVPN_EP_BASE_IS:
@@ -3887,7 +3887,7 @@ void zebra_evpn_es_base_settle(void)
 
 static bool zebra_evpn_es_serves(struct zebra_evpn *zevpn, void *arg)
 {
-	return zevpn->held.has;
+	return zevpn_has_place(zevpn->binding);
 }
 
 /*

@@ -72,12 +72,6 @@ struct zebra_l3vni {
 	 * written for. zevpn_ep_look() alone writes it.
 	 */
 	struct zevpn_ep_pair pair;
-	/*
-	 * Where it stands and why it does not serve, as zevpn_l3_look() found it
-	 * last. The binding has the same devices as interfaces. Between a change
-	 * and the look behind it this is what was before, and what bgpd has.
-	 */
-	struct zevpn_stand held;
 	/* what next hops leave by, as it was when the routes were asked to look last */
 	struct evpn_way_offer offered;
 	/*
@@ -236,7 +230,7 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
  */
 static inline enum zevpn_word zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
 {
-	return zl3vni->held.place.word;
+	return zevpn_place_of(zl3vni->binding)->word;
 }
 
 static inline bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni)

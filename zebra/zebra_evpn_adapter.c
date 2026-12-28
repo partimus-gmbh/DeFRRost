@@ -287,7 +287,7 @@ bool zevpn_ep_bridge_settled(const struct zevpn_binding *binding)
 	bridges.number = zif->brslave_info.bridge_ifindex;
 	if (zif->brslave_info.br_if)
 		bridges.pointer = zif->brslave_info.br_if->ifindex;
-	bridges.bound = binding->bridge_ifindex;
+	bridges.bound = binding->held.place.bridge.ifindex;
 	return zevpn_ep_settled(&bridges);
 }
 
@@ -495,13 +495,14 @@ void zevpn_bindings_walk(const struct interface *ifp,
 /* The places that the binding has now and not with these devices */
 static void places_left(const struct zevpn_binding *b, const struct zevpn_devices *to)
 {
-	vlanid_t vlan = b->filters ? b->vid : 0;
+	vlanid_t vlan = zevpn_rows_vlan(b);
 
 	if (b->vxlan_if && b->vxlan_if != to->vxlan)
 		zfdb_device_left(b->vxlan_if,
 				 b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni);
-	if (b->bridge_if && (!b->filters || vlan) &&
-	    (!zevpn_on_bridge(b, to->bridge) || b->filters != to->filters || b->vid != to->vlan))
+	if (b->bridge_if && (!b->held.place.filters || vlan) &&
+	    (!zevpn_on_bridge(b, to->bridge) || b->held.place.filters != to->at.place.filters ||
+	     b->held.place.vlan != to->at.place.vlan))
 		zfdb_vlan_left(b->bridge_if, vlan);
 }
 
@@ -522,8 +523,9 @@ static void rows_kick(const struct zevpn_binding *b, bool device, bool place, bo
 		return;
 	}
 	if (br_zif)
-		zfdb_br_kick_vlan_rows(b->bridge_if,
-				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif) ? b->vid : 0);
+		zfdb_br_kick_vlan_rows(b->bridge_if, IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif)
+							     ? b->held.place.vlan
+							     : 0);
 	if (b->vxlan_if)
 		zfdb_dev_kick_instance(b, b->vxlan_if);
 	else
@@ -536,31 +538,29 @@ void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices 
 	struct zevpn_binding *b = writable(binding);
 	const struct interface *before = b->vxlan_if;
 	const bool device = other_device || b->vxlan_if != to->vxlan;
-	const bool place = device || !zevpn_on_bridge(b, to->bridge) ||
-			   b->filters != to->filters || b->vid != to->vlan || b->has != to->has ||
-			   b->stay != to->stay;
+	const struct zevpn_place *held = &b->held.place, *now = &to->at.place;
+	const bool bridge = !zevpn_on_bridge(b, to->bridge);
+	const bool vlan = held->vlan != now->vlan;
+	const bool place = device || bridge || held->filters != now->filters || vlan ||
+			   held->has != now->has || held->stay != now->stay;
 	const bool svi = b->svi_if != to->svi;
 
 	/* what is wished follows from the binding: the rows here go, and those there come */
 	rows_kick(b, device, place, svi);
 	places_left(b, to);
+	/* what the end of the pair tells is of an instance that stands there already */
+	b->held = to->at;
 	if (other_device) {
 		b->vxlan_if = NULL;
 		ep_look(b, before);
 	}
 	field_written(b, ZEVPN_FIELD_VXLAN, other_device || b->vxlan_if != to->vxlan);
-	field_written(b, ZEVPN_FIELD_BRIDGE, !zevpn_on_bridge(b, to->bridge));
-	field_written(b, ZEVPN_FIELD_VLAN, b->vid != to->vlan);
+	field_written(b, ZEVPN_FIELD_BRIDGE, bridge);
+	field_written(b, ZEVPN_FIELD_VLAN, vlan);
 	field_written(b, ZEVPN_FIELD_SVI, b->svi_if != to->svi);
 	field_written(b, ZEVPN_FIELD_MACVLAN, b->mac_vlan_if != to->macvlan);
 	b->vxlan_if = to->vxlan;
 	b->bridge_if = to->bridge;
-	b->bridge_ifindex = to->bridge ? to->bridge->ifindex : 0;
-	b->bridge_incarnation = to->bridge ? zevpn_dev_live_incarnation(to->bridge->ifindex) : 0;
-	b->filters = to->filters;
-	b->vid = to->vlan;
-	b->has = to->has;
-	b->stay = to->stay;
 	b->svi_if = to->svi;
 	b->mac_vlan_if = to->macvlan;
 	/* of a bridge that ends nobody claims anything any more */
@@ -570,9 +570,19 @@ void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices 
 	rows_kick(b, device, place, svi);
 }
 
+void zevpn_word_set(const struct zevpn_binding *binding, enum zevpn_word word)
+{
+	struct zevpn_binding *b = writable(binding);
+	const bool refused = zevpn_place_refuses(b->held.place.word);
+
+	b->held.place.word = word;
+	if (b->kind == ZEVPN_INST_L2 && refused != zevpn_place_refuses(word))
+		zflood_kick_instance(b->inst.l2);
+}
+
 bool zevpn_has_place(const struct zevpn_binding *binding)
 {
-	return binding->has;
+	return binding->held.place.has;
 }
 
 void zevpn_source_settle(void)
@@ -710,15 +720,17 @@ static bool stands_on(const struct zevpn_binding *b, const struct zevpn_if_facts
 	const ifindex_t ifindex = f->ifindex;
 
 	if ((b->vxlan_if && b->vxlan_if->ifindex == ifindex) || bridge == ifindex ||
-	    b->bridge_ifindex == ifindex || (b->svi_if && b->svi_if->ifindex == ifindex) ||
+	    b->held.place.bridge.ifindex == ifindex ||
+	    (b->svi_if && b->svi_if->ifindex == ifindex) ||
 	    (b->mac_vlan_if && b->mac_vlan_if->ifindex == ifindex) ||
 	    zevpn_ep_chain_has(&b->chain, ifindex))
 		return true;
 	if (!f->link_ifindex)
 		return false;
 	if (f->kind == ZEBRA_IF_VLAN)
-		return f->vlan == b->vid &&
-		       (f->link_ifindex == bridge || f->link_ifindex == b->bridge_ifindex);
+		return f->vlan == b->held.place.vlan &&
+		       (f->link_ifindex == bridge ||
+			f->link_ifindex == b->held.place.bridge.ifindex);
 	return f->kind == ZEBRA_IF_MACVLAN && b->svi_if && f->link_ifindex == b->svi_if->ifindex;
 }
 
@@ -877,8 +889,8 @@ struct zevpn_facts zevpn_binding_facts(const struct zevpn_binding *b)
 		.ifp = b->vxlan_if,
 		.zif = b->vxlan_if ? b->vxlan_if->info : NULL,
 		.br_ifp = b->bridge_if,
-		.fdb_vid = b->filters ? b->vid : 0,
-		.vlan_unmapped = b->filters && !b->vid,
+		.fdb_vid = zevpn_rows_vlan(b),
+		.vlan_unmapped = b->held.place.filters && !b->held.place.vlan,
 	};
 
 	if (!f.ifp)
@@ -891,7 +903,7 @@ struct zevpn_facts zevpn_binding_facts(const struct zevpn_binding *b)
 		f.gap = ZEVPN_GAP_VLAN_UNMAPPED;
 	else
 		f.tuple = (struct zevpn_tuple){
-			.bridge = b->bridge_ifindex,
+			.bridge = b->held.place.bridge.ifindex,
 			.vid = f.fdb_vid,
 			.vxlan = f.ifp->ifindex,
 			.vni = binding_vni(b),

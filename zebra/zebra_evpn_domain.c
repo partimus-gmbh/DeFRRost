@@ -349,7 +349,7 @@ struct zevpn_entry_look zevpn_entry_look(const struct zevpn_inst_entry *e)
 		if (l2 && l2->incarnation == e->incarnation &&
 		    !zevpn_inst_key_cmp(&l2->key, &e->key)) {
 			look.l2 = l2;
-			look.word = l2->held.word;
+			look.word = zevpn_place_of(l2->binding)->word;
 			return look;
 		}
 		break;

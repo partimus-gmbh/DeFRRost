@@ -1908,14 +1908,13 @@ static unsigned int l2_looks, l3_looks;
 
 __typeof__(zevpn_stand_now) __real_zevpn_stand_now, __wrap_zevpn_stand_now;
 
-struct zevpn_stand __wrap_zevpn_stand_now(const struct zevpn_binding *binding,
-					  struct zevpn_devices *devs)
+struct zevpn_devices __wrap_zevpn_stand_now(const struct zevpn_binding *binding)
 {
 	if (binding->kind == ZEVPN_INST_L2)
 		l2_looks++;
 	else
 		l3_looks++;
-	return __real_zevpn_stand_now(binding, devs);
+	return __real_zevpn_stand_now(binding);
 }
 
 /*
@@ -6007,7 +6006,7 @@ static void seconds_go_by(time_t seconds)
 
 static const char *word_101(void)
 {
-	return zevpn_word_name(zebra_evpn_lookup(101)->held.word) ?: "up";
+	return zevpn_word_name(zevpn_place_of(zebra_evpn_lookup(101)->binding)->word) ?: "up";
 }
 
 /*
