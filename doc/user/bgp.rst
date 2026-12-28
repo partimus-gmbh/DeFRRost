@@ -2129,8 +2129,21 @@ the use SRv6 backend for BGP VPNs and Global tables.
 
 Note: A VRF can have at most one L3 service enabled simultaneously.
 
+.. _bgp-srv6-sid-reachability:
+
 SRv6 SID reachability for L3 service
 ------------------------------------
+
+The packets of an imported route with an SRv6 SID go to the SID, so the import is
+valid only while the default VRF has a route to it (:rfc:`9252`, section 5). The
+next hop of the route, IPv4 or IPv6, says nothing about that. A route to the
+locator is enough. A default route is enough where
+``next-hop-tracking ipv6-resolve-via-default`` of the default VRF is true: unset
+it is true with the profile ``traditional`` and false with ``datacenter``.
+
+An import that waits for its SID is shown as ``invalid``, with the SID as
+``Remote SID`` in the detail show of the route. The SID is in the list of
+``show bgp nexthop`` then, as ``invalid``.
 
 In the context of IPv4 over SRv6 specific usecase, 2001:db8:12::2 is the peer
 IPv6 address of r2, and 2001:db8:2:2:: is the SRv6 SID advertised by router r2
