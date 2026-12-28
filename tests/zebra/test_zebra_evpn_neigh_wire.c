@@ -41,6 +41,7 @@
 #include "zebra/rib.h"
 #include "zebra/rt_netlink.h"
 #include "zebra/table_manager.h"
+#include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
@@ -108,6 +109,14 @@ static bool gateway_static;
 bool __wrap_zsvc_vni_default_gateway_as_static(vni_t vni)
 {
 	return gateway_static;
+}
+
+/* There is no kernel to ask for the bond: it speaks no LACP */
+__typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp;
+
+struct zebra_if_lacp __wrap_zebra_if_bond_lacp(const struct zebra_if *bond_port)
+{
+	return (struct zebra_if_lacp){};
 }
 
 /* What is asked for a row, until the kernel answers */
