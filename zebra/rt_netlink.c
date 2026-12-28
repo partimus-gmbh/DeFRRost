@@ -4514,7 +4514,8 @@ static struct zneigh_row netlink_neigh_row(const struct ndmsg *ndm, struct rtatt
 	return zneigh_row(protocol, ndm->ndm_flags, ext_flags, ndm->ndm_state, mac);
 }
 
-static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
+/* read: the row of a read of the table and no message */
+static int netlink_ipneigh_change(struct nlmsghdr *h, int len, bool read)
 {
 	struct ndmsg *ndm;
 	struct rtattr *tb[NDA_MAX + 1];
@@ -4625,6 +4626,7 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 			rtprot = *(__u8 *)RTA_DATA(tb[NDA_PROTOCOL]);
 
 		row = netlink_neigh_row(ndm, tb);
+		row.of_read = read;
 		is_router = !!(ndm->ndm_flags & NTF_ROUTER);
 
 		if (tb[NDA_EXT_FLAGS])
@@ -4660,10 +4662,11 @@ static int netlink_neigh_table(struct nlmsghdr *h, int startup, void *arg)
 
 	/* We are interested only in AF_INET or AF_INET6 notifications. */
 	ndm = NLMSG_DATA(h);
-	if (ndm->ndm_family != AF_INET && ndm->ndm_family != AF_INET6)
+	if ((ndm->ndm_family != AF_INET && ndm->ndm_family != AF_INET6) ||
+	    ndm->ndm_type != RTN_UNICAST)
 		return 0;
 
-	return netlink_neigh_change(h);
+	return netlink_ipneigh_change(h, len, true);
 }
 
 void kernel_read_rows_give(void)
@@ -4968,7 +4971,7 @@ int netlink_neigh_change(struct nlmsghdr *h)
 		return 0;
 
 	if (ndm->ndm_family == AF_INET || ndm->ndm_family == AF_INET6)
-		return netlink_ipneigh_change(h, len);
+		return netlink_ipneigh_change(h, len, false);
 	else {
 		flog_warn(
 			EC_ZEBRA_UNKNOWN_FAMILY,
@@ -5507,9 +5510,14 @@ static size_t netlink_neigh_set_encode(const struct dplane_neigh_set *set, enum 
 	}
 
 	req->n.nlmsg_type = RTM_NEWNEIGH;
+	ndm->ndm_type = RTN_UNICAST;
+	/* the kernel takes the row as it is, and asks: no state, no MAC and no new row */
+	if (row->use) {
+		ndm->ndm_flags = NTF_USE;
+		return req->n.nlmsg_len;
+	}
 	req->n.nlmsg_flags |= NLM_F_CREATE |
 			      (msg == ZFDB_DEV_MSG_CREATE ? NLM_F_EXCL : NLM_F_REPLACE);
-	ndm->ndm_type = RTN_UNICAST;
 	ndm->ndm_state = row->state;
 	ndm->ndm_flags = (row->learned ? NTF_EXT_LEARNED : 0) | (row->router ? NTF_ROUTER : 0);
 	if (!nl_attr_put8(&req->n, sizeof(*req), NDA_PROTOCOL, RTPROT_ZEBRA) ||
@@ -5847,9 +5855,9 @@ static void neigh_log(const struct fdb_run *run, const char *said)
 	const struct zfdb_key *key = &run->neigh->key;
 
 	if (run->msg == ZFDB_DEV_MSG_CREATE || run->msg == ZFDB_DEV_MSG_PUT)
-		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s MAC %pEA state 0x%x%s%s%s: %s",
+		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s MAC %pEA state 0x%x%s%s%s%s: %s",
 			   key->ifindex, &key->ip, run->seq, fdb_msg_names[run->msg], &put->mac,
-			   put->state, put->learned ? " extern_learn" : "",
+			   put->state, put->use ? " use" : "", put->learned ? " extern_learn" : "",
 			   put->synced ? " peer_sync" : "", put->router ? " router" : "", said);
 	else
 		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s: %s", key->ifindex, &key->ip,

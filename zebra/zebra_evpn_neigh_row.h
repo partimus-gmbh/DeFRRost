@@ -71,6 +71,8 @@ struct zneigh_row {
 	/* the mark of a synchronized row, one that is remote may have it too */
 	bool synced;
 	bool router;
+	/* it is of a read of the table: a message never tells what zebra itself has written */
+	bool of_read;
 	/* one of the kernel's NUD_ */
 	uint16_t state;
 	struct ethaddr mac;
@@ -128,6 +130,11 @@ struct zneigh_facts {
 	bool active;
 	/* local: it has not, and a route still has the address with another MAC */
 	bool claimed;
+	/*
+	 * local: the host has only said that it has the address, with a MAC that was new
+	 * in the row, and no answer of it was heard since, here or by a peer
+	 */
+	bool announced;
 	bool router;
 	/*
 	 * the host is at a segment of this node. A peer can hear it instead, so it is
@@ -213,10 +220,35 @@ struct zneigh_wish {
 	 * With a MAC: so is the host of a row of the kernel's own that is stale
 	 */
 	bool ask;
+	/*
+	 * with ask: a row of the kernel's own in NUD_REACHABLE is not asked. The host has
+	 * answered the question for its claim, and that is told
+	 */
+	bool ask_once;
+	/*
+	 * sync: the MAC that the row has as far as the tables know, zero if that is not
+	 * sure. A row with a third one has the word of a host that was not read yet
+	 */
+	struct ethaddr seen;
+	/*
+	 * none, kernel and empty: the tables know that the address has a row. A look can miss
+	 * it: while the kernel moves its rows into a larger table it finds some of them not,
+	 * for milliseconds. It tells of each row that ends
+	 */
+	bool there;
+	/* kernel, with ask: zebra's question has ended without an answer, one more is due */
+	bool again;
 };
 
 extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
 
+struct zneigh_obj;
+
+/* seen, there and again, for a wish that is sent now. obj is NULL if the address has none */
+extern void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
+			     const struct zneigh_obj *obj);
+
+/* seen, there and again are no part of what is wished */
 extern bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b);
 
 /* Whether an operation with this wish leaves the row, or its absence, as it is */
@@ -250,8 +282,11 @@ enum zneigh_phase {
 	ZNEIGH_PHASE_CREATE,
 	/* the address has a row */
 	ZNEIGH_PHASE_LOOK,
-	/* the create was refused for another reason */
+	/* the create was refused for another reason, or the put */
 	ZNEIGH_PHASE_LOOK_REFUSED,
+	/* the kernel had one for the create and none for the look: both once more */
+	ZNEIGH_PHASE_CREATE_AGAIN,
+	ZNEIGH_PHASE_LOOK_AGAIN,
 	ZNEIGH_PHASE_PUT,
 	/* a row of zebra that is not the wished one, behind a refusal */
 	ZNEIGH_PHASE_DELETE_REFUSED,
@@ -264,7 +299,7 @@ enum zneigh_phase {
 };
 
 /* The most messages one operation sends */
-#define ZNEIGH_MSG_MAX 4
+#define ZNEIGH_MSG_MAX 7
 
 struct zneigh_answer {
 	enum zfdb_dev_answer_kind kind;
@@ -281,6 +316,8 @@ struct zneigh_write {
 	bool router;
 	uint16_t state;
 	struct ethaddr mac;
+	/* no write: the kernel asks for the address of a row that it has, NTF_USE */
+	bool use;
 };
 
 struct zneigh_operation {
@@ -319,7 +356,10 @@ struct zneigh_obj {
 	struct zneigh_wish sent;
 	/* the service of the L2 instance that a row was last wished in, 0: none */
 	uint32_t service;
-	/* the MACs that were sent last, the last one first */
+	/*
+	 * the MACs that were sent last, the last one first, while the kernel can still tell
+	 * of a row with them: none once an operation has ended and nothing was told since
+	 */
 	struct ethaddr wrote[ZNEIGH_WROTE];
 	/* the MAC the row had last, by a message or an answer. Zero: nothing is known of it */
 	struct ethaddr shown;
@@ -329,6 +369,17 @@ struct zneigh_obj {
 	bool told;
 	/* the MAC with which zebra refused or gave up a host here last, zero for none */
 	struct ethaddr noted;
+	/*
+	 * The kernel asks a host whose MAC is at a port here, for zebra. While it does, a
+	 * request of the host changes nothing in the row and is told to nobody. One that gets
+	 * its address behind the last question of the three stays unknown, so what ends
+	 * without an answer is asked once more
+	 */
+	bool asked;
+	/* it has ended so, and the one question more is to be sent */
+	bool again;
+	/* the last message since the last operation was sent says that nobody has the row */
+	bool ended;
 };
 
 struct zneigh_event {
@@ -370,8 +421,25 @@ extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_ev
  */
 extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 				    const struct zneigh_obj *obj);
+/*
+ * The row of a read is from before what the tables have, and nothing is to know of it: no
+ * news, and nothing of it is noted, neither here nor at the entry
+ */
+extern bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			  const struct zneigh_obj *obj);
+/* zneigh_facts.announced from this message on, for the entry with the MAC of the row */
+extern bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			     const struct zneigh_obj *obj);
+/*
+ * Whether a route with this MAC and number takes the address from the entry with the
+ * number has. told: BGP has the entry
+ */
+extern bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool told,
+			       const struct ethaddr *mac, uint32_t seq);
 /* The message has been read: what zneigh_news() knows of the row from now on */
 extern void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row);
+/* The object was kept for the end of a question alone, and that has come */
+extern bool zneigh_is_over(const struct zneigh_obj *obj);
 
 /* A host with this MAC was refused, or let go for a gateway. The object has been kicked for it */
 extern void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac);
@@ -414,8 +482,9 @@ extern void zneigh_table_init(struct zfdb_table *table, const struct zneigh_call
 			      void *arg);
 /*
  * Something has changed that the wish follows from. An address without an
- * object gets one only if the wish of now is a row, or that there is none: a
- * row of zebra always has an object, so nothing can be left behind.
+ * object gets one only if the wish of now is a row, or that there is none, or a
+ * host is asked for its claim: a row of zebra always has an object, so nothing can
+ * be left behind.
  */
 extern void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key);
 /* The same, and a row with this MAC goes unless a host here may have it by then */

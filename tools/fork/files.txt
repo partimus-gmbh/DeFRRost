@@ -705,6 +705,7 @@ tests/zebra/test_evpn_fdb_look.c
 tests/zebra/test_evpn_fdb_turns.c
 tests/zebra/test_evpn_l3_place.h
 tests/zebra/test_evpn_mac_owner.c
+tests/zebra/test_evpn_neigh_claim.c
 tests/zebra/test_evpn_neigh_here.c
 tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
