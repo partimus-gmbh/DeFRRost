@@ -32,6 +32,7 @@ for line in (
     "a goodbye of a node that is open is ignored",
     "a goodbye without a question is ignored",
     "two goodbyes are none",
+    "a goodbye that has more than zeros is ignored",
     "every sequence of up to four communities",
     "a last one that is cut is no one, in each of them",
     "random octets of each length up to 80",

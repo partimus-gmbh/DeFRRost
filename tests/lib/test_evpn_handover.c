@@ -86,7 +86,7 @@ static struct evpn_ho_wire expected(const uint8_t *values, size_t octets, bool *
 	answers = wire.mark && !wire.said.p && n[1] == 1 && (number[1] & 0xffffff);
 	wire.question = wire.mark ? number[0] : 0;
 	wire.answer = answers ? number[1] : 0;
-	wire.bye = wire.mark && !wire.said.p && n[2] == 1;
+	wire.bye = wire.mark && !wire.said.p && n[2] == 1 && !number[2];
 	*ignored = (n[0] && !wire.mark) || (n[1] && !answers) || (n[2] && !wire.bye);
 	return wire;
 }
@@ -198,7 +198,7 @@ static struct evpn_ho_wire goodbye(int flags, bool question, bool twice, bool *i
 static void check_goodbye(void)
 {
 	struct evpn_ho_wire got;
-	bool ignored;
+	bool ignored, zeros = true;
 
 	got = goodbye(0, true, false, &ignored);
 	check("a goodbye beside the last question",
@@ -209,6 +209,16 @@ static void check_goodbye(void)
 	check("a goodbye without a question is ignored", !got.bye && !got.mark && ignored);
 	got = goodbye(0, true, true, &ignored);
 	check("two goodbyes are none", !got.bye && got.mark && ignored);
+	for (unsigned int octet = 0; octet < 6; octet++) {
+		uint8_t route[3 * 8];
+		size_t end = put_number(route, 3, 1ULL << 8 * octet);
+
+		end += put_number(route + end, 1, NUMBER_10_7);
+		end += put(route + end, 0, 0);
+		got = evpn_ho_wire_decode(route, end, &ignored);
+		zeros &= !got.bye && got.mark && ignored;
+	}
+	check("a goodbye that has more than zeros is ignored", zeros);
 }
 
 /* Every sequence of up to four communities of those that matter, and each cut of its end. */
