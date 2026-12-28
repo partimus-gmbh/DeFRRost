@@ -9,6 +9,7 @@ the VNI and wants its broadcast. test_* are the cases for both forms of the
 device.
 """
 
+import errno
 from contextlib import contextmanager
 
 from fdb_rows_cases import segments_are_known
@@ -17,6 +18,7 @@ from fdb_rows_common import (
     LO,
     VLAN,
     expect,
+    fdb,
     map_vni,
     rows,
     run,
@@ -40,8 +42,27 @@ def flooded_to(leaf, vni, device, wanted):
     want = sorted("%s %s permanent" % (device, LO[name]) for name in wanted)
 
     def check():
-        got = rows(leaf, ZERO, vni, device)["device"]
+        # by which flags zebra knows its own says marked()
+        found = rows(leaf, ZERO, vni, device)["device"]
+        got = [row.replace(" sticky", "") for row in found]
         return None if got == want else "flooded to %s, not %s" % (got, want)
+
+    return check
+
+
+def marked(leaf, device):
+    "A check: each flood entry on the device has the mark of zebra."
+
+    def check():
+        entries = [
+            row for row in fdb(leaf) if row["mac"] == ZERO and row["ifname"] == device
+        ]
+        bad = [
+            row
+            for row in entries
+            if not {"sticky", "router"} <= set(row.get("flags", []))
+        ]
+        return None if entries and not bad else "without the mark: %s" % (bad or "all")
 
     return check
 
@@ -54,6 +75,37 @@ def named(leaf, vni, wanted):
         out = leaf.vtysh_cmd("show evpn vni %d json" % vni, isjson=True) or {}
         got = sorted(v["ip"] for v in out.get("remoteVteps") or [])
         return None if got == want else "zebra has the VTEPs %s" % got
+
+    return check
+
+
+def flood_rows(leaf, vni, wanted):
+    "A check: what the show says of the VTEPs' flood entries, state and errno of each."
+    want = {LO[name]: state for name, state in wanted.items()}
+
+    def check():
+        out = leaf.vtysh_cmd("show evpn vni %d json" % vni, isjson=True) or {}
+        got = {}
+        for vtep in out.get("remoteVteps") or []:
+            row = vtep.get("floodRow") or {}
+            got[vtep["ip"]] = (row.get("state"), row.get("errno"))
+        return None if got == want else "the flood entries are %s" % got
+
+    return check
+
+
+def unknown_entries(leaf, wanted):
+    "A check: the entries of which zebra cannot know whose they are."
+
+    def check():
+        out = leaf.vtysh_cmd("show evpn json", isjson=True) or {}
+        left = (out.get("leftoverRows") or {}).get("floodUnknown") or {}
+        got = [
+            (row["interface"], row["vni"], row["vtep"])
+            for row in left.get("rows") or []
+        ]
+        right = got == wanted and left.get("count") == len(wanted)
+        return None if right else "unknown entries: %s" % left
 
     return check
 
@@ -99,10 +151,14 @@ def test_a_refused_entry(leaves):
         run(leaf1, *["bridge fdb append %s %s static" % (mac, row) for mac in macs])
         floods(leaf1, "head-end-replication")
         stays(flooded_to(leaf1, 300, "vxlan300", ()), "no room", 3)
+        full = ("refused", errno.ENOSPC)
+        expect(flood_rows(leaf1, 300, {n: full for n in names}), "the refusal shown")
     finally:
         run(leaf1, *["bridge fdb del %s %s" % (mac, row) for mac in macs])
     # zebra asks again every 10 s
     topotest.expect_within(both, None, 12, "the entries to both leaves, with room")
+    stand = {name: ("stands", None) for name in names}
+    expect(flood_rows(leaf1, 300, stand), "both stand")
 
 
 def test_flood_entries_over_a_start(tgen, leaves, device):
@@ -115,12 +171,18 @@ def test_flood_entries_over_a_start(tgen, leaves, device):
     with zebra_away(tgen):
         pass
     stays(both, "the entries to both leaves", 10)
+    # by another program's append the kernel takes the flags from all of the VNI
+    vni = source(leaf1, device, 100)
+    row = "dev %s dst %s%s self permanent" % (device, LO["leaf2"], vni)
+    run(leaf1, "bridge fdb append %s %s" % (ZERO, row))
+    expect(marked(leaf1, device), "the mark is put back")
     segments_are_known(leaf1)
 
 
 def test_a_leaf_that_left_meanwhile(tgen, leaves, device):
     """zebra is killed, leaf3 leaves, zebra starts without -K. Broadcast goes to
-    leaf3 no more when the start is over."""
+    leaf3 no more when the start is over. The VNI 300 has ceased to flood meanwhile, and
+    broadcast of it goes to nobody."""
     leaf1, _, _ = leaves
     names = ("leaf2", "leaf3")
     both = flooded_to(leaf1, 100, device, names)
@@ -137,6 +199,7 @@ def test_a_leaf_that_left_meanwhile(tgen, leaves, device):
         with zebra_away(tgen):
             kill_router_daemons(tgen, "leaf3", ["bgpd"], save_config=False)
             expect(no_route, "leaf1 without leaf3", 60)
+            floods(leaf1, "disable")
         expect(named(leaf1, 100, ("leaf2",)), "leaf2 alone has the VNI", 60)
         topotest.expect_within(
             flooded_to(leaf1, 100, device, ("leaf2",)),
@@ -144,9 +207,13 @@ def test_a_leaf_that_left_meanwhile(tgen, leaves, device):
             START + LOOK,
             "the entry to leaf3 goes",
         )
+        # leaf3 has it too, and nobody has named it since
+        expect(flooded_to(leaf1, 300, "vxlan300", ()), "no flooding of 300")
     finally:
+        floods(leaf1, "head-end-replication")
         start_router_daemons(tgen, "leaf3", ["bgpd"])
     expect(both, "the entries to both leaves again", 60)
+    expect(flooded_to(leaf1, 300, "vxlan300", names), "the entries of 300 again", 60)
 
 
 def device_of(device, vni):
@@ -190,12 +257,20 @@ def test_vnis_that_ended_meanwhile(tgen, leaves, device):
 
 def test_evpn_that_ended_meanwhile(tgen, leaves, device):
     """zebra is killed, the domain is shut down, zebra starts. EVPN is off, and the
-    flood entries that zebra has written go when the start is over."""
+    flood entries that zebra has written go when the start is over. One that an operator
+    wrote on a device of his own stays, and the show names it."""
     leaf1, _, _ = leaves
     names = ("leaf2", "leaf3")
     vxlan = "/frr-services:services/domain[name='dc']/transport/vxlan"
     expect(named(leaf1, 100, names), "zebra has both leaves", 60)
     expect(flooded_to(leaf1, 100, device, names), "the entries to both leaves", 60)
+    foreign = "00:00:00:00:00:00 dev vxlan999 dst 192.0.2.99"
+    run(
+        leaf1,
+        "ip link add vxlan999 type vxlan id 999 dstport 4790 local %s nolearning"
+        % LO["leaf1"],
+        "bridge fdb append %s self permanent" % foreign,
+    )
     try:
         off = {"name": "dc", "transport": {"vxlan": {"admin-state": "disable"}}}
         content = {"frr-services:services": {"domain": [off]}}
@@ -204,6 +279,10 @@ def test_evpn_that_ended_meanwhile(tgen, leaves, device):
         topotest.expect_within(
             flooded_to(leaf1, 100, device, ()), None, START + LOOK, "the entries go"
         )
+        unknown = [("vxlan999", 999, "192.0.2.99")]
+        expect(unknown_entries(leaf1, unknown), "the operator's entry shown", 60)
+        assert "192.0.2.99" in leaf1.cmd("bridge fdb show dev vxlan999")
     finally:
         edit_ok(leaf1, "remove", vxlan + "/admin-state")
+        run(leaf1, "ip link del vxlan999")
     expect(flooded_to(leaf1, 100, device, names), "the entries to both again", 60)
