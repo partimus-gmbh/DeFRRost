@@ -28,12 +28,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
-from lib.common_config import (  # noqa: E402
-    kill_router_daemons,
-    start_router_daemons,
-)
 from lib.evpn import evpn_bgp_es, evpn_zebra_es  # noqa: E402
-from lib.evpn_segment import segment_path  # noqa: E402
 from lib.mgmt_edit import config, config_loads_ok, edit_ok, vtysh_ok  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
@@ -57,6 +52,24 @@ from mh_host_common import (  # noqa: E402
     told,
     traffic,
 )
+from mh_leaf_common import (  # noqa: E402
+    CUT_OFF,
+    HELD,
+    LONG,
+    PREFERENCE,
+    SHORT,
+    START,
+    UPLINK,
+    entry_mode,
+    host_uses_leaf2,
+    kill,
+    knows_h3,
+    says,
+    set_delay,
+    set_uplink,
+    start_again,
+    stays,
+)
 from mh_port_down_common import (  # noqa: E402
     AT_ONCE_S,
     OPEN,
@@ -68,17 +81,8 @@ from mh_port_down_common import (  # noqa: E402
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
-START = "startup-delay"
-NO_UPLINK = "uplinks-down"
-HELD = ((False, 1), [START])
-CUT_OFF = ((False, 1), [NO_UPLINK])
-# far longer than the routes need, and one that a test can wait for
-LONG = 120
-SHORT = 15
-UPLINK = "leaf2-eth0"
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='%s']"
-PREFERENCE = {"leaf1": 50000, "leaf2": 40000}
 
 
 def setup_module(mod):
@@ -104,22 +108,18 @@ def mode(request):
 def leaf(mode):  # pylint: disable=unused-argument
     "leaf2 as it serves, with a long delay and without uplinks that count."
     node = running().gears["leaf2"]
-    _uplink(node, "up")
-    _delay(node, LONG)
+    set_uplink(node, "up")
+    set_delay(node, LONG)
     is_now(node, OPEN, 60)
     converged(running())
     yield node
-    _uplink(node, "up")
+    set_uplink(node, "up")
     _uplink_counts(node, False)
 
 
 #
 # what the tests do
 #
-
-
-def _uplink(node, state):
-    node.cmd_raises("ip link set %s %s" % (UPLINK, state))
 
 
 def _uplink_counts(node, on):
@@ -144,21 +144,6 @@ def _no_second_uplink(node):
     node.cmd_raises("ip link del uplink0 || true")
 
 
-def _delay(node, seconds):
-    config(node, "configure terminal\nevpn mh startup-delay %d\n" % seconds)
-
-
-def _kill(node, *daemons):
-    "What is configured now is in the file that a daemon reads at its start."
-    node.vtysh_cmd("write memory")
-    kill_router_daemons(get_topogen(), node.name, list(daemons), save_config=False)
-
-
-def _start(node, *daemons):
-    failed = start_router_daemons(get_topogen(), node.name, list(daemons))
-    assert not failed, failed
-
-
 def _devices_anew(node, mode):
     clear(node)
     node.cmd_raises("ip link del %s" % ES_IF)
@@ -169,18 +154,10 @@ def _devices_anew(node, mode):
 
 def _boots(node, mode, *daemons):
     "The node is new, and hears nobody until its link is up."
-    _kill(node, *{"zebra", "bgpd", *daemons})
-    _uplink(node, "down")
+    kill(node, *{"zebra", "bgpd", *daemons})
+    set_uplink(node, "down")
     _devices_anew(node, mode)
-    _start(node, *(daemons or ("zebra", "bgpd")))
-
-
-def _host_uses_leaf2(mode):
-    "An active-backup host sends by leaf2 alone, one with LACP by both."
-    if mode == "active-backup":
-        running().gears["hm"].cmd_raises(
-            "ip link set %s type bond active_slave hm-eth1" % HOST_BOND
-        )
+    start_again(node, *(daemons or ("zebra", "bgpd")))
 
 
 def _flags(leaf_name="leaf2"):
@@ -191,39 +168,6 @@ def _flags(leaf_name="leaf2"):
 def _peers_at(name):
     es = evpn_zebra_es(running().gears[name], ESI)
     return [v.get("vtep") for v in es.get("vteps", [])]
-
-
-def _entry_mode(name, es_mode):
-    entry = {
-        "name": ES_IF,
-        "esi": ESI,
-        "interface": ES_IF,
-        "mode": es_mode,
-        "df-election": {"preference": PREFERENCE[name]},
-    }
-    data = {"frr-services:ethernet-segment": [entry]}
-    edit_ok(running().gears[name], "replace", segment_path(ES_IF), data)
-
-
-def _says(node):
-    shown = json.loads(node.vtysh_cmd("show evpn json"))
-    return shown.get("startupHold"), shown.get("firstRoutes")
-
-
-def _knows_h3(node):
-    h3 = running().gears["h3"]
-    address = json.loads(h3.cmd_raises("ip -j link show h3-eth0"))[0]["address"]
-    fdb = json.loads(node.cmd_raises("bridge -j fdb show dev vxlan100"))
-    return any(r["mac"] == address and r.get("dst") for r in fdb)
-
-
-def _stays(node, want, seconds):
-    "It is so for as long, by the kernel and by zebra."
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        now = link(node), reasons(node)
-        assert now == want, now
-        topotest.sleep(0.5, "the port has to stay as it is")
 
 
 #
@@ -241,27 +185,27 @@ def test_a_node_that_boots(mode, leaf, daemons, record_property):
     _boots(leaf, mode, *daemons)
     is_now(leaf, HELD, 60)
     assert not _flags(), "a port that is held is announced"
-    assert _says(leaf) == (True, "awaited")
-    _stays(leaf, HELD, 5)
+    assert says(leaf) == (True, "awaited")
+    stays(leaf, HELD, 5)
     speaker = running().gears["h3"].popen(["ping", "-i", "0.2", "10.1.0.51"])
     seen = {}
 
     def _open():
         up = link(leaf)[0]
         if up and not seen:
-            seen["knows"] = _knows_h3(leaf)
+            seen["knows"] = knows_h3(leaf)
         return up
 
     try:
         begin = time.monotonic()
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         topotest.run_and_expect(_open, True, count=600, wait=0.1)
         record_property("the port opens behind the link, s", time.monotonic() - begin)
     finally:
         speaker.terminate()
     assert seen == {"knows": True}, "the port is open before the routes are there"
     is_now(leaf, OPEN, AT_ONCE_S)
-    assert _says(leaf) == (False, "in")
+    assert says(leaf) == (False, "in")
     converged(running())
 
 
@@ -273,7 +217,7 @@ def test_what_the_host_loses_at_a_boot(mode, leaf, record_property):
     is_now(leaf, HELD, 60)
 
     def _returns():
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         is_now(leaf, OPEN, 60)
         if mode == "active-backup":
             topotest.expect_within(
@@ -297,14 +241,14 @@ def test_what_the_host_loses_at_a_boot(mode, leaf, record_property):
 
 def test_no_word_until_the_limit(mode, leaf):
     "No session comes up: the port opens when the time is over, and not before."
-    _delay(leaf, SHORT)
+    set_delay(leaf, SHORT)
     _boots(leaf, mode)
     is_now(leaf, HELD, 60)
     begin = time.monotonic()
     is_now(leaf, OPEN, SHORT + 10)
     assert time.monotonic() - begin > SHORT - 8
     # and what comes later changes nothing
-    got = told(leaf, lambda: (_uplink(leaf, "up"), converged(running())))
+    got = told(leaf, lambda: (set_uplink(leaf, "up"), converged(running())))
     assert got == {"down": 0, "up": 0}
 
 
@@ -317,13 +261,13 @@ def test_an_evpn_neighbor_is_gone(mode, leaf, delay, defer, record_property):
     then, or when the delay is over."""
     restart = {"mode": "restarter", "select-defer-time": defer}
     gone = {"address": "192.0.2.9", "remote-as": 65000}
-    _delay(leaf, delay)
+    set_delay(leaf, delay)
     edit_ok(leaf, "merge", BGP, {"frr-bgp:bgp": {"graceful-restart": restart}})
     edit_ok(leaf, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [gone]}})
     try:
         _boots(leaf, mode)
         begin = time.monotonic()
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         is_now(leaf, HELD, 60)
         topotest.expect_within(
             lambda: evpn_bgp_es(leaf, ESI).get("election", {}).get("tableWaits"),
@@ -332,31 +276,31 @@ def test_an_evpn_neighbor_is_gone(mode, leaf, delay, defer, record_property):
             "bgpd says that its table waits",
         )
         # a neighbor without a session has 10 s where no table waits
-        _stays(leaf, HELD, 12 - (time.monotonic() - begin))
+        stays(leaf, HELD, 12 - (time.monotonic() - begin))
         is_now(leaf, OPEN, 60)
         opened = time.monotonic() - begin
         record_property("the port opens, s", opened)
         if delay == LONG:
             assert defer - 5 < opened < defer + 10
-            assert _says(leaf) == (False, "in")
+            assert says(leaf) == (False, "in")
             assert _knows_flood(leaf)
         else:
             assert opened < delay + 10
-            assert _says(leaf) == (False, "awaited")
+            assert says(leaf) == (False, "awaited")
     finally:
         edit_ok(leaf, "remove", BGP + "/graceful-restart")
         edit_ok(leaf, "remove", NEIGHBOR % gone["address"])
 
 
 def test_bgpd_never_starts(mode, leaf):
-    _delay(leaf, SHORT)
+    set_delay(leaf, SHORT)
     _boots(leaf, mode, "zebra")
     try:
         is_now(leaf, HELD, 60)
-        assert _says(leaf) == (True, "unknown")
+        assert says(leaf) == (True, "unknown")
         is_now(leaf, OPEN, SHORT + 10)
     finally:
-        _start(leaf, "bgpd")
+        start_again(leaf, "bgpd")
 
 
 def test_a_node_without_a_neighbor(mode, leaf):
@@ -367,7 +311,7 @@ def test_a_node_without_a_neighbor(mode, leaf):
     try:
         _boots(leaf, mode)
         is_now(leaf, OPEN, 60)
-        assert _says(leaf) == (False, "no-neighbor")
+        assert says(leaf) == (False, "no-neighbor")
     finally:
         for address in neighbors:
             entry = {"address": address, "remote-as": 65000}
@@ -392,11 +336,11 @@ def test_the_last_range_goes(mode, leaf):
         )
         _boots(leaf, mode)
         is_now(leaf, HELD, 60)
-        _stays(leaf, HELD, 5)
-        assert _says(leaf) == (True, "awaited")
+        stays(leaf, HELD, 5)
+        assert says(leaf) == (True, "awaited")
         edit_ok(leaf, "delete", BGP + "/dynamic-neighbors")
         is_now(leaf, OPEN, AT_ONCE_S)
-        assert _says(leaf) == (False, "no-neighbor")
+        assert says(leaf) == (False, "no-neighbor")
     finally:
         for path in ("/dynamic-neighbors", "/group[name='far']"):
             edit_ok(leaf, "remove", BGP + path)
@@ -407,12 +351,13 @@ def test_the_last_range_goes(mode, leaf):
 
 def test_without_a_delay(mode, leaf):
     "0: no port is ever held for the start."
-    _delay(leaf, 0)
-    _kill(leaf, "zebra", "bgpd")
-    _uplink(leaf, "down")
+    set_delay(leaf, 0)
+    kill(leaf, "zebra", "bgpd")
+    set_uplink(leaf, "down")
     _devices_anew(leaf, mode)
     got = told(
-        leaf, lambda: (_start(leaf, "zebra", "bgpd"), _stays_open_from_the_start(leaf))
+        leaf,
+        lambda: (start_again(leaf, "zebra", "bgpd"), _stays_open_from_the_start(leaf)),
     )
     assert got == {"down": 0, "up": 0}
 
@@ -421,29 +366,31 @@ def test_a_delay_that_comes_behind_the_segments(mode, leaf):
     """zebra alone starts on a node that is new. mgmtd has the segments for it at
     once, and the delay of 0 is a line of the stored file that comes later: the
     default does not hold the port meanwhile."""
-    _delay(leaf, 0)
-    _kill(leaf, "zebra")
-    _uplink(leaf, "down")
+    set_delay(leaf, 0)
+    kill(leaf, "zebra")
+    set_uplink(leaf, "down")
     _devices_anew(leaf, mode)
-    got = told(leaf, lambda: (_start(leaf, "zebra"), _stays_open_from_the_start(leaf)))
+    got = told(
+        leaf, lambda: (start_again(leaf, "zebra"), _stays_open_from_the_start(leaf))
+    )
     assert got == {"down": 0, "up": 0}
 
 
 def _stays_open_from_the_start(node):
     is_now(node, OPEN, 60)
     topotest.expect_within(
-        lambda: _says(node)[0], False, 60, "zebra has read its configuration"
+        lambda: says(node)[0], False, 60, "zebra has read its configuration"
     )
-    _stays(node, OPEN, 5)
+    stays(node, OPEN, 5)
 
 
 def test_the_delay_is_changed_meanwhile(mode, leaf):
     "It counts from the same moment, and 0 ends the hold at once."
     _boots(leaf, mode)
     is_now(leaf, HELD, 60)
-    _delay(leaf, LONG * 2)
-    _stays(leaf, HELD, 2)
-    _delay(leaf, 0)
+    set_delay(leaf, LONG * 2)
+    stays(leaf, HELD, 2)
+    set_delay(leaf, 0)
     is_now(leaf, OPEN, AT_ONCE_S)
 
 
@@ -462,16 +409,16 @@ def test_a_daemon_that_is_new(mode, leaf, daemons, record_property):
     neighbor is there to hear anything from."""
 
     def _anew():
-        _kill(leaf, *daemons)
-        _start(leaf, *daemons)
+        kill(leaf, *daemons)
+        start_again(leaf, *daemons)
         is_now(leaf, OPEN, 60)
 
-    _host_uses_leaf2(mode)
+    host_uses_leaf2(mode)
     got = told(leaf, lambda: record_property("lost", str(traffic(25, _anew))))
     assert got == {"down": 0, "up": 0}
 
-    _uplink(leaf, "down")
-    got = told(leaf, lambda: (_anew(), _stays(leaf, OPEN, 5)))
+    set_uplink(leaf, "down")
+    got = told(leaf, lambda: (_anew(), stays(leaf, OPEN, 5)))
     assert got == {"down": 0, "up": 0}
 
 
@@ -484,7 +431,7 @@ def test_an_end_in_order(mode, leaf, record_property):
         leaf.start()
         is_now(leaf, OPEN, 60)
 
-    _host_uses_leaf2(mode)
+    host_uses_leaf2(mode)
     record_property("lost", str(traffic(40, _anew)))
     converged(running())
 
@@ -496,25 +443,25 @@ def test_a_daemon_dies_in_the_hold(mode, leaf, daemon):
     is_now(leaf, HELD, 60)
 
     def _anew():
-        _kill(leaf, daemon)
-        _start(leaf, daemon)
+        kill(leaf, daemon)
+        start_again(leaf, daemon)
         is_now(leaf, HELD, 60)
-        _stays(leaf, HELD, 3)
+        stays(leaf, HELD, 3)
 
     got = told(leaf, _anew)
     assert got["up"] == 0, got
-    _uplink(leaf, "up")
+    set_uplink(leaf, "up")
     is_now(leaf, OPEN, 60)
-    assert _says(leaf) == (False, "in")
+    assert says(leaf) == (False, "in")
 
 
 def test_the_neighbors_go(leaf):
     "A node that serves goes on when bgpd loses its last session."
-    _uplink(leaf, "down")
+    set_uplink(leaf, "down")
     topotest.expect_within(
-        lambda: _says(leaf), (False, "awaited"), 60, "bgpd has no neighbor any more"
+        lambda: says(leaf), (False, "awaited"), 60, "bgpd has no neighbor any more"
     )
-    _stays(leaf, OPEN, 3)
+    stays(leaf, OPEN, 3)
 
 
 #
@@ -527,14 +474,14 @@ def test_the_uplinks_return(leaf, record_property):
     _uplink_counts(leaf, True)
     leaf.cmd_raises("ip link add uplink0 type veth peer name far0")
     try:
-        _uplink(leaf, "down")
+        set_uplink(leaf, "down")
         is_now(leaf, CUT_OFF, AT_ONCE_S)
         # one that leads nowhere
         _second_uplink(leaf)
         is_now(leaf, HELD, AT_ONCE_S)
-        _stays(leaf, HELD, 5)
+        stays(leaf, HELD, 5)
         begin = time.monotonic()
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         is_now(leaf, OPEN, 60)
         record_property("the port opens behind the uplink, s", time.monotonic() - begin)
         assert _knows_flood(leaf)
@@ -558,14 +505,14 @@ def test_the_word_goes_behind_the_routes(leaf, record_property):
 
     _uplink_counts(leaf, True)
     sessions = _sessions()
-    _uplink(leaf, "down")
+    set_uplink(leaf, "down")
     is_now(leaf, CUT_OFF, AT_ONCE_S)
     topotest.expect_within(
-        lambda: _says(leaf)[1], "awaited", 5, "no neighbor can be reached"
+        lambda: says(leaf)[1], "awaited", 5, "no neighbor can be reached"
     )
     with open(path, encoding="utf-8") as log:
         log.seek(0, os.SEEK_END)
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         is_now(leaf, OPEN, 60)
         lines = log.readlines()
     assert _sessions() == sessions, "a session is another one, so this shows nothing"
@@ -585,13 +532,13 @@ def _knows_flood(node):
 
 
 def test_the_time_begins_with_the_return(leaf):
-    _delay(leaf, SHORT)
+    set_delay(leaf, SHORT)
     _uplink_counts(leaf, True)
     leaf.cmd_raises("ip link add uplink0 type veth peer name far0")
     try:
-        _uplink(leaf, "down")
+        set_uplink(leaf, "down")
         is_now(leaf, CUT_OFF, AT_ONCE_S)
-        _stays(leaf, CUT_OFF, 5)
+        stays(leaf, CUT_OFF, 5)
         _second_uplink(leaf)
         is_now(leaf, HELD, AT_ONCE_S)
         begin = time.monotonic()
@@ -604,13 +551,13 @@ def test_the_time_begins_with_the_return(leaf):
 def test_what_the_host_loses_with_the_uplinks(mode, leaf, record_property):
     "The uplinks go and come back while the host sends."
     _uplink_counts(leaf, True)
-    _host_uses_leaf2(mode)
+    host_uses_leaf2(mode)
 
     def _flap():
-        _uplink(leaf, "down")
+        set_uplink(leaf, "down")
         is_now(leaf, CUT_OFF, AT_ONCE_S)
         topotest.sleep(12, "the sessions are over")
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         is_now(leaf, OPEN, 60)
 
     got = traffic(35, _flap)
@@ -633,7 +580,7 @@ def test_a_shutdown_meanwhile(mode, leaf):
     config(leaf, "configure terminal\ninterface %s\n shutdown\n" % name)
     try:
         is_now(leaf, ((False, 1), ["shutdown", START]), AT_ONCE_S)
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         is_now(leaf, ((False, 0), []), 60)
     finally:
         config(leaf, "configure terminal\ninterface %s\n no shutdown\n" % name)
@@ -647,7 +594,7 @@ def test_a_segment_with_one_open_node(mode, leaf, es_mode):
     PREFERENCE.update(leaf1=30000)
     try:
         for name in ES_LEAVES:
-            _entry_mode(name, es_mode)
+            entry_mode(name, es_mode)
         _boots(leaf, mode)
         topotest.expect_within(
             lambda: (link(leaf)[0], START in reasons(leaf)), (False, True), 60, "held"
@@ -655,7 +602,7 @@ def test_a_segment_with_one_open_node(mode, leaf, es_mode):
         topotest.expect_within(
             functools.partial(_peers_at, "leaf1"), [], 60, "leaf2 is not announced"
         )
-        _uplink(leaf, "up")
+        set_uplink(leaf, "up")
         topotest.expect_within(
             functools.partial(_peers_at, "leaf1"),
             [vtep("leaf2")],
@@ -667,7 +614,7 @@ def test_a_segment_with_one_open_node(mode, leaf, es_mode):
     finally:
         PREFERENCE.update(leaf1=50000)
         for name in ES_LEAVES:
-            _entry_mode(name, "all-active")
+            entry_mode(name, "all-active")
 
 
 def test_memory_leak():
