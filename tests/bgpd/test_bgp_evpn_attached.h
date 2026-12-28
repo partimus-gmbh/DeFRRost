@@ -16,6 +16,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_domain.h"
+#include "bgpd/bgp_evpn_mh.h"
 
 static struct bgp_evpn_attachment *test_attachment;
 
@@ -42,6 +43,17 @@ static inline void test_evpn_attached(struct bgp *bgp)
 	/* a test made it, and it does not end with the last lock */
 	bgp_lock(bgp);
 	test_attachment = bgp_evpn_attachment_new(bgp_evpn_domain_find("test"), bgp);
+}
+
+/* The segment esi in the domain that has it, NULL without one. */
+static inline struct bgp_evpn_es *test_evpn_segment(const esi_t *esi)
+{
+	struct bgp_evpn_attachment *att = NULL;
+	struct bgp_evpn_es *es = NULL;
+
+	while (!es && (att = bgp_evpn_attachment_next(att)))
+		es = bgp_evpn_es_find(att->transport, esi);
+	return es;
 }
 
 #endif /* _TESTS_BGPD_EVPN_ATTACHED_H */

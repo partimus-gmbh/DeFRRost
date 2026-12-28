@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "openbsd-tree.h"
 #include "vxlan.h"
 
 #include "bgpd/bgp_evpn_attach_decide.h"
@@ -35,11 +36,13 @@ extern "C" {
 
 struct bgp;
 struct bgp_evpn_domain;
+struct bgp_evpn_es;
 struct ecommunity;
 struct hash;
 struct list;
 
 /* who imports the routes with a route target (bgp_evpn_private.h) */
+RB_HEAD(bgp_es_rb_head, bgp_evpn_es);
 PREDECL_HASH(bgp_evpn_l2vni_fq_irt);
 PREDECL_HASH(bgp_evpn_l2vni_wildcard_irt);
 PREDECL_HASH(bgp_evpn_vrf_fq_irt);
@@ -108,6 +111,12 @@ struct bgp_evpn_attachment {
 
 	/* the bridge domains (struct evpn_bd) by their VNIs */
 	struct hash *bds;
+
+	/* the segments by their ESIs, of this node and of its peers alone */
+	struct bgp_es_rb_head es_rb_tree;
+	/* those of this node, and those that wait for the check of their consistency */
+	struct list *local_es_list;
+	struct list *pend_es_list;
 
 	/*
 	 * The bridge domains and the tenants by the route targets they import, whole

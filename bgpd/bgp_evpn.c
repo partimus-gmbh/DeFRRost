@@ -3106,7 +3106,8 @@ static inline bool bgp_evpn_is_macip_with_l3vni(struct evpn_bd *vpn, const struc
 static inline bool bgp_evpn_route_add_l3_attrs_ok(struct evpn_bd *vpn, const struct prefix_evpn *p,
 						  const esi_t *esi)
 {
-	return bgp_evpn_is_macip_with_l3vni(vpn, p) && bgp_evpn_es_add_l3_attrs_ok(esi);
+	return bgp_evpn_is_macip_with_l3vni(vpn, p) &&
+	       bgp_evpn_es_add_l3_attrs_ok(vpn->mac_table->bgp, esi);
 }
 
 /*
@@ -5538,7 +5539,7 @@ static void update_advertise_vni_route(struct bgp *bgp, struct evpn_bd *vpn, str
 	global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, evp,
 					       evpn_bd_held_rd(vpn), NULL);
 	assert(global_dest);
-	es = bgp_evpn_es_find(&evp->prefix.ead_addr.esi);
+	es = bgp_evpn_es_find(bgp, &evp->prefix.ead_addr.esi);
 	bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, global_dest, pi->attr, &global_pi,
 				 &route_changed);
 
@@ -8922,7 +8923,7 @@ void bgp_evpn_zebra_connected(struct bgp *bgp)
 	/* the SYNC of an earlier session is echoed to nobody */
 	bgp->evpn_attachment->zebra_sync_id = 0;
 	bgp_evpn_bds_iterate(bgp, bgp_evpn_vni_zebra_lost, bgp);
-	bgp_evpn_mh_zebra_mark_stale();
+	bgp_evpn_mh_zebra_mark_stale(bgp);
 	bgp_evpn_mh_zebra_replay_es(bgp, false);
 }
 

@@ -85,6 +85,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -1495,7 +1496,7 @@ static void evpn_ended_check(void)
 	if (listcount(bgp_mh_info->pend_nh_list) || bgp_mh_info->t_nh_settle)
 		fail("  without EVPN: a choice of a router MAC is pending");
 	for (size_t i = 0; i < array_size(segments); i++) {
-		es = bgp_evpn_es_find(segments[i]);
+		es = test_evpn_segment(segments[i]);
 		if (es && (listcount(es->es_vrf_list) || listcount(es->es_evi_list)))
 			fail("  without EVPN: a segment is in a tenant or a bridge domain");
 	}
@@ -1847,7 +1848,7 @@ static uint32_t linked_paths(void)
 	uint32_t n = 0;
 
 	for (size_t i = 0; !some_left_out() && i < array_size(segments); i++) {
-		es = bgp_evpn_es_find(segments[i]);
+		es = test_evpn_segment(segments[i]);
 		if (es)
 			n += listcount(es->macip_global_path_list) +
 			     listcount(es->macip_evi_path_list);

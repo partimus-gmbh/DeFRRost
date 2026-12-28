@@ -466,8 +466,8 @@ static struct handover_segment *segment_of_route(const struct bgp *bgp,
 	if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE ||
 	    evp->prefix.ead_addr.eth_tag != BGP_EVPN_AD_EVI_ETH_TAG || !segments_count(&segments))
 		return NULL;
-	es = bgp_evpn_es_find(&evp->prefix.ead_addr.esi);
-	return es && bgp_evpn_local_es_bgp(es) == bgp ? segment_of(es) : NULL;
+	es = bgp_evpn_es_find(bgp, &evp->prefix.ead_addr.esi);
+	return es ? segment_of(es) : NULL;
 }
 
 /*

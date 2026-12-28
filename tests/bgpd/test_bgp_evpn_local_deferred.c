@@ -68,6 +68,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_local_deferred.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -843,7 +844,7 @@ static void start(void)
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100) && evpn_bd_held_rd(bd100));
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
 	bgp_evpn_local_es_add(bgp, &segment, vtep, true, 32767, false, false, 0);
-	given("a local segment", !!bgp_evpn_es_find(&segment));
+	given("a local segment", !!test_evpn_segment(&segment));
 
 	str2sockunion("192.0.2.2", &su);
 	from = peer_lookup(bgp, &su);

@@ -73,8 +73,9 @@ struct bgp_evpn_es_frag {
 };
 
 /* Ethernet Segment entry -
- * - Local and remote ESs are maintained in a global RB tree,
- *   bgp_mh_info->es_rb_tree using ESI as key
+ * - Local and remote ESs are in the RB tree of the domain they belong to
+ *   (struct bgp_evpn_attachment), using ESI as key: two domains can have the
+ *   same one
  * - Local ESs are received from zebra (BGP_EVPNES_LOCAL)
  * - Remotes ESs are implicitly created (by reference) by a remote ES-EVI
  *   (BGP_EVPNES_REMOTE)
@@ -123,12 +124,12 @@ struct bgp_evpn_es {
 	RB_ENTRY(bgp_evpn_es) rb_node;
 
 	/* [EVPNES_LOCAL] memory used for linking the es to
-	 * bgp_mh_info->local_es_list
+	 * local_es_list of the attachment
 	 */
 	struct listnode es_listnode;
 
 	/* memory used for linking the es to "processing" pending list
-	 * bgp_mh_info->pend_es_list
+	 * pend_es_list of the attachment
 	 */
 	struct listnode pend_es_listnode;
 
@@ -279,7 +280,6 @@ struct bgp_evpn_es {
 	QOBJ_FIELDS;
 };
 DECLARE_QOBJ_TYPE(bgp_evpn_es);
-RB_HEAD(bgp_es_rb_head, bgp_evpn_es);
 RB_PROTOTYPE(bgp_es_rb_head, bgp_evpn_es, rb_node, bgp_es_rb_cmp);
 
 /* PE attached to an ES */
@@ -483,12 +483,6 @@ struct bgp_evpn_nh {
 /* multihoming information stored in bgp_master */
 #define bgp_mh_info (bm->mh_info)
 struct bgp_evpn_mh_info {
-	/* RB tree of Ethernet segments (used for EVPN-MH)  */
-	struct bgp_es_rb_head es_rb_tree;
-	/* List of local ESs */
-	struct list *local_es_list;
-	/* List of ESs with pending/periodic processing */
-	struct list *pend_es_list;
 	/* periodic timer for running background consistency checks */
 	struct event *t_cons_check;
 	/*
@@ -629,7 +623,7 @@ extern void bgp_evpn_mh_init(void);
 extern void bgp_evpn_mh_finish(void);
 extern void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named);
 extern void bgp_evpn_mh_zebra_vni_named(struct bgp *bgp, const struct evpn_bd *vpn);
-extern void bgp_evpn_mh_zebra_mark_stale(void);
+extern void bgp_evpn_mh_zebra_mark_stale(struct bgp *bgp);
 extern void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp);
 extern void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);
 /*
@@ -660,6 +654,9 @@ extern struct bgp_evpn_es_frag **bgp_evpn_es_frags_rd_want(bool evpn_on, const s
 extern void bgp_evpn_es_frags_rd_follow(struct bgp_evpn_es_frag *const *frags,
 					const struct bgp_rd_answer *answers);
 extern void bgp_evpn_es_end(struct bgp *bgp);
+/* The table of the segments of att. fini: each has ended. */
+extern void bgp_evpn_es_table_init(struct bgp_evpn_attachment *att);
+extern void bgp_evpn_es_table_fini(struct bgp_evpn_attachment *att);
 void bgp_evpn_vni_es_init(struct evpn_bd *vpn);
 void bgp_evpn_vni_es_cleanup(struct evpn_bd *vpn);
 extern void bgp_evpn_vni_es_evi_end(struct evpn_bd *vpn);
@@ -668,7 +665,11 @@ void bgp_evpn_es_show(struct vty *vty, bool uj, bool detail);
 void bgp_evpn_es_evi_show_vni(struct vty *vty, vni_t vni,
 		bool uj, bool detail);
 void bgp_evpn_es_evi_show(struct vty *vty, bool uj, bool detail);
-struct bgp_evpn_es *bgp_evpn_es_find(const esi_t *esi);
+/* The segment esi of the domain that runs over bgp. NULL: it has none, or there is no domain. */
+struct bgp_evpn_es *bgp_evpn_es_find(const struct bgp *bgp, const esi_t *esi);
+/* The segments of all domains, and those of them that are local: the one behind es, the first for NULL. */
+extern struct bgp_evpn_es *bgp_evpn_es_next(struct bgp_evpn_es *es);
+extern struct bgp_evpn_es *bgp_evpn_local_es_next(const struct bgp_evpn_es *es);
 extern struct bgp_evpn_es_evi *bgp_evpn_es_evi_find(struct bgp_evpn_es *es, struct evpn_bd *vpn);
 extern struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es_evi *es_evi,
 							      struct ipaddr vtep_ip);
@@ -687,7 +688,7 @@ extern bool bgp_evpn_es_answers_local(const struct bgp *bgp, const esi_t *esi);
 /* Not all of the other nodes say the same mode. */
 extern bool bgp_evpn_es_mode_mismatch(const struct bgp_evpn_es *es);
 /* The last step of whatever can change that answer: its hosts are asked if it is another one. */
-extern void bgp_evpn_es_hosts_look(const esi_t *esi);
+extern void bgp_evpn_es_hosts_look(const struct bgp *bgp, const esi_t *esi);
 /* Behind a change of what makes the nodes of es active. */
 extern void bgp_evpn_es_members_look(struct bgp_evpn_es *es);
 extern void bgp_evpn_es_vrf_deref(struct bgp_evpn_es_evi *es_evi);
@@ -710,7 +711,7 @@ extern void bgp_evpn_es_evpn_changed(struct bgp *bgp);
 /* The local segments of bgp end, as when zebra has them no more. The domain leaves it. */
 extern void bgp_evpn_local_es_leave(struct bgp *bgp);
 /* No received route is on a segment any more. Nothing is selected again. */
-extern void bgp_evpn_es_hosts_leave(void);
+extern void bgp_evpn_es_hosts_leave(struct bgp *bgp);
 /* pi is or comes from the route of a host on a single-active ES: it alone says where frames go. */
 extern bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi);
 extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,
@@ -718,8 +719,7 @@ extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,
 extern void bgp_evpn_es_vrf_show(struct vty *vty, bool uj,
 				 struct bgp_evpn_es *es);
 extern void bgp_evpn_es_vrf_show_esi(struct vty *vty, esi_t *esi, bool uj);
-extern void bgp_evpn_switch_ead_evi_rx(void);
-extern bool bgp_evpn_es_add_l3_attrs_ok(const esi_t *esi);
+extern bool bgp_evpn_es_add_l3_attrs_ok(const struct bgp *bgp, const esi_t *esi);
 extern enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi,
 							  uint32_t *nhg_id);
 extern void bgp_evpn_nh_init(struct bgp *bgp_vrf);
@@ -736,8 +736,8 @@ extern void bgp_evpn_nh_l3vni_changed(struct bgp *bgp_vrf);
 extern void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp, struct ecommunity *ecom, bool del);
 
 void bgp_evpn_vtep_ip_to_attr_nh(const struct ipaddr *vtep_ip, struct attr *attr);
-extern void bgp_evpn_switch_ead_evi_rx(void);
-extern void bgp_evpn_switch_ead_evi_tx(void);
+extern void bgp_evpn_switch_ead_evi_rx(struct bgp *bgp);
+extern void bgp_evpn_switch_ead_evi_tx(struct bgp *bgp);
 
 /*
  * The writers of two multihoming settings of the process that re-evaluate

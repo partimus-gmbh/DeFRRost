@@ -59,6 +59,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_handover_records.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
@@ -436,7 +437,7 @@ static void port(void)
 	str2ipaddr(here.told ? here.told : "0.0.0.0", &itself);
 	number++;
 	bgp_evpn_local_es_add(base, &segment, itself, here.up, number, false, false, number);
-	bgp_evpn_df_newest(&segment, number);
+	bgp_evpn_df_newest(base, &segment, number);
 }
 
 static void attach(unsigned int i)
@@ -460,7 +461,7 @@ static void vni_comes(unsigned int i)
 /* The waits of the election are over, if there are any. */
 static void waits_end(void)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct event over = { .arg = es };
 	void (*func)(struct event *event);
 
@@ -846,7 +847,7 @@ static bool goodbye_right(const struct own *own, unsigned int i)
  */
 static bool own_right(unsigned int i)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct evpn_bd *bd = evpn_bd_lookup(base, vni_of(i));
 	const struct bgp_evpn_es_evi *es_evi = es ? bgp_evpn_es_evi_find(es, bd) : NULL;
 	struct json_object *json, *election;
@@ -973,7 +974,7 @@ static void way(int node, bool there)
 /* The timer of the farewells goes by the clock of the machine: it is rung here. */
 static void seconds_pass(int seconds)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es *es = test_evpn_segment(&segment);
 
 	clock_now += seconds;
 	if (es)
@@ -1618,7 +1619,7 @@ static void transport_away_cases(void)
 	attach(1);
 	settled();
 	given("the one it left out is there as long as it says nothing more",
-	      !!bgp_evpn_es_evi_find(bgp_evpn_es_find(&segment), evpn_bd_lookup(base, vni_of(0))));
+	      !!bgp_evpn_es_evi_find(test_evpn_segment(&segment), evpn_bd_lookup(base, vni_of(0))));
 	bgp_evpn_local_es_evi_del(base, &segment, vni_of(1));
 	bgp_evpn_zebra_transport_away(base);
 	settled();
@@ -1983,7 +1984,7 @@ static void next_check(void)
 
 static bool next_has_segment(void)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 
 	return es && bgp_evpn_is_es_local(es);
 }

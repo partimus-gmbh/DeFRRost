@@ -676,7 +676,7 @@ static void bgp_evpn_show_routes_mac_ip_es(struct vty *vty, esi_t *esi,
 	if (json)
 		json_paths = json_object_new_array();
 
-	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree) {
+	for (es = bgp_evpn_es_next(NULL); es; es = bgp_evpn_es_next(es)) {
 		struct list *es_list;
 
 		if (esi && memcmp(esi, &es->esi, sizeof(*esi)))
@@ -2126,7 +2126,7 @@ static void evpn_show_routes_esi(struct vty *vty, struct bgp *bgp,
 	struct bgp_evpn_es *es = NULL;
 
 	/* locate the ES */
-	es = bgp_evpn_es_find(esi);
+	es = bgp_evpn_es_find(bgp, esi);
 	if (!es) {
 		if (!json)
 			vty_out(vty, "ESI not found\n");

@@ -556,9 +556,8 @@ void bgp_copy_audit(struct bgp_copy_audit *audit, bgp_copy_found_fn found, void 
 			copy_audit_table(&walk, bgp->rib[afi][safi]);
 		bgp_evpn_bds_iterate(bgp, copy_audit_bd, &walk);
 	}
-	if (bm->mh_info)
-		RB_FOREACH (es, bgp_es_rb_head, &bm->mh_info->es_rb_tree)
-			copy_audit_table(&walk, es->route_table);
+	for (es = bgp_evpn_es_next(NULL); es; es = bgp_evpn_es_next(es))
+		copy_audit_table(&walk, es->route_table);
 	bgp_copy_audit_end(audit);
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 		for (afi = AFI_IP; afi <= AFI_IP6; afi++)

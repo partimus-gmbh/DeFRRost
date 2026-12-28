@@ -435,11 +435,11 @@ void bgp_evpn_domain_apply(struct bgp *bgp, const struct bgp_evpn_domain_want *w
 		bgp_evpn_mh_use_l3nhg_change(att, want->use_l3nhg);
 	if (want->ead_evi_rx != has->enable_ead_evi_rx) {
 		has->enable_ead_evi_rx = want->ead_evi_rx;
-		bgp_evpn_switch_ead_evi_rx();
+		bgp_evpn_switch_ead_evi_rx(bgp);
 	}
 	if (want->ead_evi_tx != has->enable_ead_evi_tx) {
 		has->enable_ead_evi_tx = want->ead_evi_tx;
-		bgp_evpn_switch_ead_evi_tx();
+		bgp_evpn_switch_ead_evi_tx(bgp);
 	}
 	if (want->evi_per_es_frag != has->evi_per_es_frag)
 		bgp_evpn_mh_evi_per_es_frag_change(att, want->evi_per_es_frag);

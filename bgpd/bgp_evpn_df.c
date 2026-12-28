@@ -118,13 +118,27 @@ static void df_begins_anew(struct bgp_evpn_es *es)
 		es_evi->df_wait = (struct evpn_df_timer){};
 }
 
+/* The local segment esi, NULL without one. Its port has it in one domain at most. */
+static struct bgp_evpn_es *df_local_es(const esi_t *esi)
+{
+	struct bgp_evpn_attachment *att = NULL;
+	struct bgp_evpn_es *es;
+
+	while ((att = bgp_evpn_attachment_next(att))) {
+		es = bgp_evpn_es_find(att->transport, esi);
+		if (es && bgp_evpn_is_es_local(es))
+			return es;
+	}
+	return NULL;
+}
+
 /* was, now: the two entries of the segment, NULL without one */
 static void df_conf_changed(const struct bgp_evpn_df_conf *was, const struct bgp_evpn_df_conf *now)
 {
 	const esi_t *esi = now ? &now->esi : &was->esi;
-	struct bgp_evpn_es *es = bgp_mh_info ? bgp_evpn_es_find(esi) : NULL;
+	struct bgp_evpn_es *es = df_local_es(esi);
 
-	if (!es || !bgp_evpn_is_es_local(es))
+	if (!es)
 		return;
 	if (now && (!was || was->entry != now->entry))
 		df_begins_anew(es);
@@ -769,9 +783,9 @@ void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi, const struct zapi_evpn_
 
 static void df_pass_ask(void);
 
-void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest)
+void bgp_evpn_df_newest(const struct bgp *bgp, const esi_t *esi, uint64_t newest)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	struct bgp_evpn_es *es = bgp_evpn_es_find(bgp, esi);
 
 	if (!es || !bgp_evpn_is_es_local(es))
 		return;
@@ -948,12 +962,9 @@ static struct event *t_df_buffer;
 static void df_buffer_look(struct event *event)
 {
 	struct bgp_evpn_es *es;
-	struct listnode *node;
 	bool out = false;
 
-	if (!bgp_mh_info)
-		return;
-	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
+	for (es = bgp_evpn_local_es_next(NULL); es; es = bgp_evpn_local_es_next(es)) {
 		if (!es->df_buffered)
 			continue;
 		if (bgp_zebra_evpn_mark_out(es->df_buffered)) {
@@ -1843,13 +1854,12 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 static void df_pass(struct event *event)
 {
 	struct bgp_evpn_es *es;
-	struct listnode *node;
 	struct df_members m;
 	bool held = false, all, retry, words_first, differed, moved;
 	struct df_received received = { .what.until = UINT64_MAX };
 
 	bgp_evpn_handover_fill();
-	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
+	for (es = bgp_evpn_local_es_next(NULL); es; es = bgp_evpn_local_es_next(es)) {
 		if (!es->df_marked && !es->df_retry && !es->df_port_marked &&
 		    !bgp_evpn_df_marks_count(&es->df_marks))
 			continue;
@@ -1893,7 +1903,7 @@ static void df_pass(struct event *event)
 			bgp_evpn_es_follow(es);
 		bgp_evpn_es_left_out_look(es);
 		/* behind the words: a host goes by the port as it is from here on */
-		bgp_evpn_es_hosts_look(&es->esi);
+		bgp_evpn_es_hosts_look(es->route_table->bgp, &es->esi);
 	}
 	/* the end of the restart waits for these words, and the End-of-RIB for the ES routes */
 	if (held || df_eor_held)
@@ -1910,11 +1920,8 @@ static void df_pass_ask(void)
 void bgp_evpn_df_ask(void)
 {
 	struct bgp_evpn_es *es;
-	struct listnode *node;
 
-	if (!bgp_mh_info)
-		return;
-	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es))
+	for (es = bgp_evpn_local_es_next(NULL); es; es = bgp_evpn_local_es_next(es))
 		/* one that waits to be back can have no EVI that waits */
 		es->df_retry |= es->df_waits || es->df_back;
 	df_pass_ask();
@@ -1931,11 +1938,8 @@ void bgp_evpn_df_mark(struct bgp_evpn_es *es)
 void bgp_evpn_df_mark_all(void)
 {
 	struct bgp_evpn_es *es;
-	struct listnode *node;
 
-	if (!bgp_mh_info)
-		return;
-	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es))
+	for (es = bgp_evpn_local_es_next(NULL); es; es = bgp_evpn_local_es_next(es))
 		bgp_evpn_df_mark(es);
 }
 
@@ -2033,7 +2037,7 @@ void bgp_evpn_df_route_look(struct evpn_bd *vpn, const struct prefix_evpn *evp)
 
 	if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE)
 		return;
-	es = bgp_evpn_es_find(&evp->prefix.ead_addr.esi);
+	es = bgp_evpn_es_find(vpn->mac_table->bgp, &evp->prefix.ead_addr.esi);
 	if (!es || !bgp_evpn_is_es_local(es))
 		return;
 	es_evi = bgp_evpn_es_evi_find(es, vpn);
@@ -2072,8 +2076,8 @@ bool bgp_evpn_df_route_held(void)
 	darr_foreach_p (df_confs, conf) {
 		if (!conf->non_revertive)
 			continue;
-		es = bgp_mh_info ? bgp_evpn_es_find(&conf->esi) : NULL;
-		if (!es || !bgp_evpn_is_es_local(es))
+		es = df_local_es(&conf->esi);
+		if (!es)
 			/* zebra can still name it, with a word from before */
 			df_eor_held |= open;
 		else if (es->df_own.state == EVPN_DF_OWN_AWAY)
@@ -2086,11 +2090,8 @@ bool bgp_evpn_df_route_held(void)
 bool bgp_evpn_df_words_unsaid(void)
 {
 	const struct bgp_evpn_es *es;
-	struct listnode *node;
 
-	if (!bgp_mh_info)
-		return false;
-	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es))
+	for (es = bgp_evpn_local_es_next(NULL); es; es = bgp_evpn_local_es_next(es))
 		if (df_es_unsaid(es))
 			return true;
 	return false;

@@ -68,6 +68,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 
 #include "test_evpn_said.h"
@@ -699,7 +700,7 @@ static struct bgp_evpn_es *segment(const char *text)
 	esi_t esi;
 
 	str_to_esi(text, &esi);
-	return bgp_evpn_es_find(&esi);
+	return test_evpn_segment(&esi);
 }
 
 static void segment_add(const char *text)

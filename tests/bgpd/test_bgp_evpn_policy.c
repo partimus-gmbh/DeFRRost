@@ -141,12 +141,12 @@ int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	return 0;
 }
 
-void __wrap_bgp_evpn_switch_ead_evi_rx(void)
+void __wrap_bgp_evpn_switch_ead_evi_rx(struct bgp *bgp)
 {
 	count(C_EAD_RX, NULL);
 }
 
-void __wrap_bgp_evpn_switch_ead_evi_tx(void)
+void __wrap_bgp_evpn_switch_ead_evi_tx(struct bgp *bgp)
 {
 	count(C_EAD_TX, NULL);
 }

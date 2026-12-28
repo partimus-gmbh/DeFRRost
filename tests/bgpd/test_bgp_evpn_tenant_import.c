@@ -74,6 +74,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -1958,7 +1959,7 @@ static void segment_one_update_cases(const esi_t *esi, bool v6)
 /* The groups of the segment in RED that are in zebra: bit 0 for IPv4 hosts, bit 1 for IPv6. */
 static bool group_active(const esi_t *esi, bool v6)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	const struct bgp_evpn_es *es = test_evpn_segment(esi);
 	const struct bgp_evpn_es_vrf *es_vrf;
 	struct listnode *node;
 
@@ -2183,7 +2184,7 @@ static void segment_told_cases(void)
 		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
 		drain_all();
 		red_told[v6] = 0;
-		es = bgp_evpn_es_find(&esi);
+		es = test_evpn_segment(&esi);
 		ad_route_set(&esi, &carrier, false);
 		given("the segment out of the tenant", !listcount(es->es_vrf_list));
 		snprintfrr(name, sizeof(name),
@@ -2222,7 +2223,7 @@ static void default_tenant_cases(void)
 	ad_route_set(&esi, &carrier, true);
 	receive(&host);
 	drain_all();
-	es = bgp_evpn_es_find(&esi);
+	es = test_evpn_segment(&esi);
 	given("the segment in the default VRF", es && listcount(es->es_vrf_list) == 1);
 	copy = copy_in_domain(&host);
 	given("the copy in the bridge domain", !!copy);

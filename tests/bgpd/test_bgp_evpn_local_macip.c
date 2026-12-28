@@ -64,6 +64,8 @@
 
 #include "test_evpn_said.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
+
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
 
@@ -492,7 +494,7 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
-	es = bgp_evpn_es_find(&esi);
+	es = test_evpn_segment(&esi);
 	es_dest = ead_es_dest(es);
 	evi_dest = ead_evi_dest(vpn, es);
 	check("an Ethernet segment publishes its EAD per ES and EAD per EVI routes",
@@ -522,7 +524,7 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
-	es = bgp_evpn_es_find(&esi);
+	es = test_evpn_segment(&esi);
 	again_dest = ead_es_dest(es);
 	n = valid_published(again_dest, BGP_EVPN_PUBLISHER_ES, &pi);
 	if (es_dest != again_dest)

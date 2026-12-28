@@ -112,6 +112,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -1476,7 +1477,7 @@ static void local_segment_cases(void)
 	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
-	es = bgp_evpn_es_find(&local_esi);
+	es = test_evpn_segment(&local_esi);
 	given("a local segment linked to the tenant", es && listcount(es->es_vrf_list) == 1);
 
 	restart(false);
@@ -1533,7 +1534,7 @@ static void group_number_cases(void)
 	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
-	es = bgp_evpn_es_find(&local_esi);
+	es = test_evpn_segment(&local_esi);
 	given("a segment in the tenant", es && listcount(es->es_vrf_list) == 1);
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
 
@@ -1605,7 +1606,7 @@ static void segment_reference_cases(void)
 	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
-	es = bgp_evpn_es_find(&local_esi);
+	es = test_evpn_segment(&local_esi);
 	given("a segment linked to the tenant", es && listcount(es->es_vrf_list) == 1);
 	hosts_receive(&local_esi);
 	given("no copy of its hosts", host_copies("the start", 0));
@@ -2637,11 +2638,11 @@ static void segment_last_host_case(void)
 	drain_to_zebra();
 	t = told_of(&changing_host[0]);
 	check("a segment that ends, its last host is beaten",
-	      bgp_evpn_es_find(&changing_esi) && t->command == ZEBRA_REMOTE_MACIP_ADD &&
+	      test_evpn_segment(&changing_esi) && t->command == ZEBRA_REMOTE_MACIP_ADD &&
 		      !CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH) && t->seq == elsewhere.seq);
 	changing_host_forget(OF_THIS_NODE);
 	drain_to_zebra();
-	check("a segment that ends with its last host", !bgp_evpn_es_find(&changing_esi));
+	check("a segment that ends with its last host", !test_evpn_segment(&changing_esi));
 	beside_withdraw(&elsewhere);
 	drain_to_zebra();
 }
@@ -2940,16 +2941,16 @@ static void beaten_segment_case(void)
 	str_to_esi("03:00:00:5e:00:53:00:00:00:06", &held);
 	segment_go(PORT_UP);
 	contest_begin(&held, &changing_esi);
-	given("the segment of the host", !!bgp_evpn_es_find(&held));
-	bgp_evpn_mh_zebra_mark_stale();
+	given("the segment of the host", !!test_evpn_segment(&held));
+	bgp_evpn_mh_zebra_mark_stale(base);
 	bgp_evpn_mh_zebra_sweep_stale(base);
 	check("a segment of a host that is beaten when the one before it is swept",
-	      contest_lost("the sweep") && bgp_evpn_es_find(&held));
+	      contest_lost("the sweep") && test_evpn_segment(&held));
 	/* swept with its ES-EVI already */
 	segment_set(REMOTE);
 	contest_end();
 	check("a segment that ends when zebra takes its beaten host back",
-	      !bgp_evpn_es_find(&held));
+	      !test_evpn_segment(&held));
 }
 
 /* A value set while the instance has no L3VNI decides the first import of its add. */
@@ -3873,7 +3874,7 @@ static void segment_tenant_cases(void)
  */
 static void segment_forced_end_case(void)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&peer_esi);
+	struct bgp_evpn_es *es = test_evpn_segment(&peer_esi);
 	int status = -1;
 	pid_t child;
 
@@ -4585,9 +4586,9 @@ static void segment_end_case(bool in_front)
 		buffered = 0;
 		bgp_zclient->zebra_buffer_write_ready();
 		most = MAX(most, buffered);
-		there = !!bgp_evpn_es_find(&peer_esi);
+		there = !!test_evpn_segment(&peer_esi);
 	}
-	given("the segment ends with its last A-D route", !bgp_evpn_es_find(&peer_esi));
+	given("the segment ends with its last A-D route", !test_evpn_segment(&peer_esi));
 	given("zebra was slow", turns > 1);
 	check(in_front ? "a segment ends, zebra is slow: no message behind one that waits"
 		       : "a segment ends, zebra takes all: no message behind one that waits",
@@ -4641,7 +4642,7 @@ static void word_setting_cases(void)
 			   : "ead-evi-receive on: V is out in bd100, its hosts to the backup",
 		      ok);
 		base->evpn_attachment->settings.enable_ead_evi_rx = false;
-		bgp_evpn_switch_ead_evi_rx();
+		bgp_evpn_switch_ead_evi_rx(base);
 		drain_to_zebra();
 		ok = host_goes(NODE_V, 1U << NODE_V, true) &&
 		     host_goes(NODES + NODE_V, 1U << NODE_V, true);
@@ -4649,7 +4650,7 @@ static void word_setting_cases(void)
 			   : "ead-evi-receive off: V says nothing and keeps its hosts",
 		      ok);
 		base->evpn_attachment->settings.enable_ead_evi_rx = true;
-		bgp_evpn_switch_ead_evi_rx();
+		bgp_evpn_switch_ead_evi_rx(base);
 	}
 	receive(&sayers[NODE_V].per_evi[1]);
 	evi_primary(1, NODE_W);
@@ -4879,7 +4880,7 @@ static void segment_word_cases(void)
 			withdraw(&sayers[i].per_evi[evi]);
 	}
 	drain_to_zebra();
-	given("no segment is left", !bgp_evpn_es_find(&peer_esi));
+	given("no segment is left", !test_evpn_segment(&peer_esi));
 	check("the segment is gone: zebra has no word of it",
 	      !heard[0].there && !heard[1].there && !heard[2].there);
 	word_name(&name, 50, "BLUE");
