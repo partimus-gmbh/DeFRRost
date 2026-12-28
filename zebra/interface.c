@@ -217,7 +217,7 @@ static void if_nhg_dependents_release(const struct interface *ifp)
 
 	zebra_nhg_kept_lose_device(ifp);
 	frr_each(nhg_connected_tree, &zif->nhg_dependents, rb_node_dep) {
-		zebra_nhg_device_ends(rb_node_dep->nhe);
+		rb_node_dep->nhe->ifp = NULL; /* Null it out */
 		zebra_nhg_check_valid(rb_node_dep->nhe);
 		if (CHECK_FLAG(rb_node_dep->nhe->flags,
 			       NEXTHOP_GROUP_KEEP_AROUND) &&

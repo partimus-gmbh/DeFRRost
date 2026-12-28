@@ -349,6 +349,7 @@ for family in ("IPv4", "IPv6"):
         "the kernel refuses to delete the row",
         "the next try is taken",
         "a next hop on a single VXLAN device",
+        "the route is gone, the time of the row is not over",
         "the route is gone",
         "the kernel refuses the row",
         "the next try to write it is taken",
