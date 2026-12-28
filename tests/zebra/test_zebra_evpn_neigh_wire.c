@@ -2992,6 +2992,29 @@ static void neighbor_in_front_of_its_mac_beside_a_route(void)
 	told_is("its MAC has come and it answers", 4, true);
 }
 
+/*
+ * A host with its MAC and address comes from another node, and the neighbor is told in front
+ * of the MAC. Until then it is no word against the route, which says the same MAC
+ */
+static void whole_host_in_front_of_its_mac(void)
+{
+	zneigh_start_ends();
+	ip = host(4);
+	route(&mac_a);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	settle();
+	check("the MAC of the route in the row", "remote a");
+	rows("the MAC of the route in the row, the row is the route's", "svi10 4 remote a");
+	mac_learned(plain_port(), &mac_a);
+	settle();
+	state_is("the MAC comes too, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	check("the MAC has come too, and the host answers", "local a");
+	told_is("the MAC has come too, and the host answers", 4, true);
+}
+
 /* The bridge has forgotten the MAC, the kernel still has the neighbor */
 static void route_beside_an_aged_mac(void)
 {
@@ -4403,6 +4426,7 @@ int main(int argc, char **argv)
 		alone(neighbor_in_front_of_its_mac);
 		alone(neighbor_in_front_at_the_segment);
 		alone(neighbor_in_front_of_its_mac_beside_a_route);
+		alone(whole_host_in_front_of_its_mac);
 		alone(route_beside_an_aged_mac);
 		alone(old_route_beside_an_aged_mac);
 		alone(host_without_a_mac);
