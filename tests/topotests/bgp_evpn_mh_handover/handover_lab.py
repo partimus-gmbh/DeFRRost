@@ -137,8 +137,9 @@ def leaf_setup(leaf):
     trunk(leaf, ES_PORT)
 
 
-def lab(request):
-    "For a fixture tgen: everything up, the peers without a route."
+def lab(request, *daemons):
+    """For a fixture tgen: everything up, the peers without a route. daemons run on the
+    leaves and the reflectors beside those that have a configuration."""
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
     if not exabgp6_peer.installed():
@@ -147,11 +148,11 @@ def lab(request):
     tgen.start_topology()
     for name in LEAVES:
         leaf_setup(tgen.gears[name])
-        tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model"), *daemons])
     for name in REFLECTORS:
         node = tgen.gears[name]
         run(node, "ip route add %s/32 dev %s-eth0" % (NODE, name))
-        node.load_frr_config(extra_daemons=[("bgpd", "--model")])
+        node.load_frr_config(extra_daemons=[("bgpd", "--model"), *daemons])
     switch = tgen.gears["sw"]
     run(switch, "ip addr flush dev sw-eth0")
     add_bridge(switch)

@@ -1479,9 +1479,11 @@ static bool evpn_has_neighbor(struct bgp *bgp, const char *peerstr)
 /*
  * The instance whose neighbor a show of received routes names. The command names
  * no VRF: the neighbors are in the instance of the underlay, whichever VRF that is
- * of, and stay there while no domain runs over it. The EVPN instance comes first.
+ * of, and stay there while no domain runs over it. The EVPN instance comes first,
+ * and answers that it has none. NULL once the command has answered that there is
+ * no instance at all.
  */
-static struct bgp *evpn_show_neighbor_instance(const char *peerstr)
+static struct bgp *evpn_show_neighbor_instance(struct vty *vty, const char *peerstr, bool uj)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn(), *bgp;
 	struct listnode *node;
@@ -1491,8 +1493,9 @@ static struct bgp *evpn_show_neighbor_instance(const char *peerstr)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 		if (evpn_has_neighbor(bgp, peerstr))
 			return bgp;
-	/* the one that answers that it has none */
-	return bgp_evpn ? bgp_evpn : bgp_get_default();
+	if (!bgp_evpn)
+		vty_show_refuse(vty, uj, "Default BGP instance not found");
+	return bgp_evpn;
 }
 
 /*
@@ -1541,7 +1544,15 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_routes,
 	char *peerstr = NULL;
 	struct prefix_rd prd = {};
 	bool uj = use_json(argc, argv);
+	struct bgp *bgp;
 	int rd_all = 0;
+
+	/* neighbors <A.B.C.D|X:X::X:X|WORD> */
+	argv_find(argv, argc, "neighbors", &idx);
+	peerstr = argv[++idx]->arg;
+	bgp = evpn_show_neighbor_instance(vty, peerstr, uj);
+	if (!bgp)
+		return CMD_WARNING;
 
 	if (!argv_find(argv, argc, "all", &rd_all)) {
 		argv_find(argv, argc, "ASN:NN_OR_IP-ADDRESS:NN",
@@ -1551,11 +1562,7 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_routes,
 			return vty_show_refuse(vty, uj, "Malformed Route Distinguisher");
 	}
 
-	/* neighbors <A.B.C.D|X:X::X:X|WORD> */
-	argv_find(argv, argc, "neighbors", &idx);
-	peerstr = argv[++idx]->arg;
-
-	peer = evpn_show_peer(vty, evpn_show_neighbor_instance(peerstr), peerstr, uj);
+	peer = evpn_show_peer(vty, bgp, peerstr, uj);
 	if (!peer)
 		return CMD_WARNING;
 
@@ -3152,9 +3159,12 @@ DEFPY(show_ip_bgp_l2vpn_evpn_neighbor_routes,
       JSON_STR
       "Brief information on EVPN routes\n")
 {
+	struct bgp *bgp = evpn_show_neighbor_instance(vty, neighbor, uj);
 	struct peer *peer;
 
-	peer = peer_lookup_in_view(vty, evpn_show_neighbor_instance(neighbor), neighbor, uj);
+	if (!bgp)
+		return CMD_WARNING;
+	peer = peer_lookup_in_view(vty, bgp, neighbor, uj);
 	if (!peer)
 		return CMD_WARNING;
 
