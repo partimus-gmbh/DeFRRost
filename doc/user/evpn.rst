@@ -3845,6 +3845,8 @@ The next node does not wait for it then. A second later the route is withdrawn.
 Without a goodbye the VLAN is on no node for 3 seconds, since the one before can still be open:
 
 - when FRR is stopped, or the node dies;
+- when the node has lost its way to the others, then for the hold time too, see
+  :ref:`evpn-single-active-ports`;
 - when a VLAN of a port that is down could not be closed within 3 seconds, or a new zebra does
   not know a VLAN that the one before had;
 - when BGP put the goodbye and the withdrawal into one, as to a neighbor that reads slowly;
