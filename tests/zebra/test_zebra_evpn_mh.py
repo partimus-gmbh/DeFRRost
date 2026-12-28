@@ -192,6 +192,8 @@ for case in [
     "lease: the one behind it",
     "lease: an all-active segment asks nobody",
     "one domain: the bridge filters, the VLAN of the EVI is open",
+    "one domain: the VNI has another VLAN, the word was for the one before",
+    "one domain: the bridge is another one with the same number",
     "one domain: the bridge filters no more, the word was for a VLAN",
     "one domain: the EVI has no word yet",
     "one domain: another node serves",
