@@ -33,6 +33,8 @@
 #ifndef _ZEBRA_EVPN_FDB_BR_H
 #define _ZEBRA_EVPN_FDB_BR_H
 
+#include "lib/vlan.h"
+
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_fdb_gw.h"
 #include "zebra/zebra_evpn_fdb_obj.h"
@@ -541,6 +543,11 @@ struct zfdb_br_calls {
 	 * host's is not in the bridge: it is gone if zebra still has it there
 	 */
 	void (*host_ends)(void *arg, const struct zfdb_key *key, ifindex_t port);
+	/*
+	 * The last of the VLAN's rows that had to go from the place has gone, or nobody
+	 * waits for it any more. It comes in a step: nothing of the table is asked in it. Or NULL.
+	 */
+	void (*unlearned)(void *arg, const struct zfdb_br_place *place, vlanid_t vlan);
 	/* the first refusal with this errno in the table, of the row beneath or of an own entry */
 	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_br_wish *wish,
 			int err);
@@ -594,6 +601,9 @@ extern void zfdb_br_table_entry_heard(struct zfdb_table *table, const struct zfd
 				      bool there);
 /* The records there are */
 extern unsigned int zfdb_br_table_gateways(const struct zfdb_table *table);
+/* The rows of the VLAN that have to go from the place and may still be there */
+extern unsigned int zfdb_br_table_owed(const struct zfdb_table *table,
+				       const struct zfdb_br_place *place, vlanid_t vlan);
 extern const struct zfdb_br_obj *zfdb_br_table_find(struct zfdb_table *table,
 						    const struct zfdb_key *key);
 /* What the table knows of the key when a word of the kernel is heard */

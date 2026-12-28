@@ -175,6 +175,7 @@ PREDECL_DLIST(zfdb_due);
 PREDECL_RBTREE_UNIQ(zfdb_held);
 PREDECL_DLIST(zfdb_gws);
 PREDECL_RBTREE_UNIQ(zfdb_spoken);
+PREDECL_RBTREE_UNIQ(zfdb_owed);
 
 /* A kind's entry begins with this and has the kind's object behind it */
 struct zfdb_entry {
@@ -209,6 +210,8 @@ struct zfdb_kind {
 	 * here and have nothing behind them.
 	 */
 	void (*step)(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo);
+	/* the object is as the step has left it. Or NULL */
+	void (*stepped)(struct zfdb_table *table, struct zfdb_entry *entry);
 	/*
 	 * Somebody else may have written the row: it is not deleted before it
 	 * is looked at. NULL if zfdb_table_heard() is not for the kind.
@@ -263,6 +266,8 @@ struct zfdb_table {
 	struct zfdb_gws_head gws;
 	/* who told a remote FIB last of each device's row, of the bridge's kind alone */
 	struct zfdb_spoken_head spoken;
+	/* the rows that still have to go from a port, of the bridge's kind alone */
+	struct zfdb_owed_head owed;
 	uint64_t orders;
 	/* whose next hops and groups go in front of each operation, or NULL */
 	const struct zfdb_turns *turns;

@@ -241,6 +241,8 @@ bool zfdb_table_step(struct zfdb_table *table, struct zfdb_entry *entry, struct 
 
 	ev->now = table->calls->now(table->arg);
 	table->kind->step(entry, ev, todo);
+	if (table->kind->stepped)
+		table->kind->stepped(table, entry);
 	if (todo->forget)
 		table->calls->forget(table->arg, todo->forget);
 
