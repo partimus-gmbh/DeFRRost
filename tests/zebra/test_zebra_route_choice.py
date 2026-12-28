@@ -13,13 +13,19 @@ TENANT = tuple(
     "a tenant without an L3VNI%s: %s" % (mode, case)
     for mode, objects in (("", True), (", next hops in the routes", False))
     for case in (
-        ("the kernel refuses its route over another device",) if objects else ()
+        (
+            "the kernel refuses its route over another device",
+            "the kernel refuses the delete of its last route",
+            "the kernel does not find its last route to delete it",
+        )
+        if objects
+        else ()
     )
     + (
         "its route goes and is back by the same VTEP before the kernel hears of it",
         "its route goes and is back by another VTEP before the kernel hears of it",
         "what a route forwards by has its neighbor, at every moment",
-        "a neighbor that nobody needs goes",
+        "a neighbor that nobody needs goes in time",
     )
 )
 STAYS = tuple(case.replace(": ", ", entries that stay: ", 1) for case in TENANT)
