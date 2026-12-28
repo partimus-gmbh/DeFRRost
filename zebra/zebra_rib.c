@@ -533,10 +533,33 @@ int zebra_check_addr(const struct prefix *p)
 	return 1;
 }
 
+/*
+ * The one place that says which entry a route entry goes by. One that is in a table
+ * is on the list of that, so that whoever knows what is lost finds it.
+ */
+static void route_entry_goes_by(struct route_entry *re, struct nhg_hash_entry *nhe)
+{
+	if (re->rn && re->nhe)
+		nhg_entries_del(&re->nhe->entries, re);
+	re->nhe = nhe;
+	if (re->rn && nhe)
+		nhg_entries_add_tail(&nhe->entries, re);
+}
+
+/* The entry gets into the list of a node, or NULL: out of it */
+static void route_entry_is_in(struct route_entry *re, struct route_node *rn)
+{
+	struct nhg_hash_entry *nhe = re->nhe;
+
+	route_entry_goes_by(re, NULL);
+	re->rn = rn;
+	route_entry_goes_by(re, nhe);
+}
+
 static void route_entry_attach_ref(struct route_entry *re,
 				   struct nhg_hash_entry *new)
 {
-	re->nhe = new;
+	route_entry_goes_by(re, new);
 	re->nhe_id = new->id;
 	re->nhe_installed_id = 0;
 
@@ -572,7 +595,7 @@ int route_entry_update_nhe(struct route_entry *re,
 
 		re->nhe_id = 0;
 		re->nhe_installed_id = 0;
-		re->nhe = NULL;
+		route_entry_goes_by(re, NULL);
 		goto done;
 	}
 
@@ -984,18 +1007,16 @@ void zebra_rib_evaluate_rn_nexthops(struct route_node *rn, uint64_t seq, bool rt
 	}
 }
 
-/* What the kernel forwards the prefix by from here on, by which request. 0: by nothing of zebra */
-static void rib_dest_goes_by(rib_dest_t *dest, uint32_t nhe_id, uint64_t seq)
+/* The one place that frees a dest: nobody finds it any more, by its node or by a group. */
+static void rib_dest_free(struct route_node *rn)
 {
-	const uint32_t had = dest->kernel_nhe_id;
-	const uint64_t since = dest->kernel_seq;
-	const bool held = dest->kernel_nhe_held;
+	rib_dest_t *dest = rn->info;
 
-	/* first, so that nothing ends which both have */
-	dest->kernel_nhe_held = zebra_nhg_route_begins(nhe_id, seq);
-	dest->kernel_nhe_id = nhe_id;
-	dest->kernel_seq = seq;
-	zebra_nhg_route_ends(had, since, held);
+	zebra_nhg_prefix_goes_by(dest, 0, 0);
+	assert(!nhg_prefixes_anywhere(dest));
+	rnh_list_fini(&dest->nht);
+	rn->info = NULL;
+	XFREE(MTYPE_RIB_DEST, dest);
 }
 
 /*
@@ -1027,11 +1048,7 @@ int rib_gc_dest(struct route_node *rn)
 	zebra_rib_evaluate_rn_nexthops(rn, zebra_router_get_next_sequence(),
 				       true);
 
-	dest->rnode = NULL;
-	rib_dest_goes_by(dest, 0, 0);
-	rnh_list_fini(&dest->nht);
-	XFREE(MTYPE_RIB_DEST, dest);
-	rn->info = NULL;
+	rib_dest_free(rn);
 
 	/*
 	 * Release the one reference that we keep on the route node.
@@ -1054,13 +1071,8 @@ void zebra_rtable_node_cleanup(struct route_table *table,
 
 void zebra_node_info_cleanup(struct route_node *node)
 {
-	if (node->info) {
-		rib_dest_t *dest = node->info;
-
-		rib_dest_goes_by(dest, 0, 0);
-		rnh_list_fini(&dest->nht);
-		XFREE(MTYPE_RIB_DEST, node->info);
-	}
+	if (node->info)
+		rib_dest_free(node);
 }
 
 static void rib_process_add_fib(struct zebra_vrf *zvrf, struct route_node *rn,
@@ -2078,7 +2090,7 @@ static void rib_node_lost(struct route_node *rn)
 
 	if (dest) {
 		dest->kernel = (struct zebra_rnh_node){ .lost = true };
-		rib_dest_goes_by(dest, 0, 0);
+		zebra_nhg_prefix_goes_by(dest, 0, 0);
 		dest->kernel_source = false;
 	}
 }
@@ -2101,7 +2113,7 @@ static void rib_node_result(struct route_node *rn, const struct route_entry *re,
 	}
 	zebra_rnh_node_result(&dest->kernel, re && re == dest->selected_fib, taken);
 	if (taken) {
-		rib_dest_goes_by(dest, dplane_ctx_get_nhe_id(ctx), dplane_ctx_get_seq(ctx));
+		zebra_nhg_prefix_goes_by(dest, dplane_ctx_get_nhe_id(ctx), dplane_ctx_get_seq(ctx));
 		dest->kernel_source = CHECK_FLAG(dplane_ctx_get_flags(ctx),
 						 ZEBRA_FLAG_GATEWAY_SOURCE);
 	} else if (dest->kernel.refused)
@@ -4852,6 +4864,8 @@ rib_dest_t *zebra_rib_create_dest(struct route_node *rn)
 {
 	rib_dest_t *dest;
 
+	/* one that is there would stay on the list of its group */
+	assert(!rn->info);
 	dest = XCALLOC(MTYPE_RIB_DEST, sizeof(rib_dest_t));
 	rnh_list_init(&dest->nht);
 	re_list_init(&dest->routes);
@@ -4987,18 +5001,20 @@ static void evpn_looks_run(const struct evpn_looks_head *looks)
 		zebra_nhg_told();
 }
 
-void rib_table_entry_comes(const struct route_node *rn)
+void rib_table_entry_comes(struct route_node *rn, struct route_entry *re)
 {
 	struct rib_table_info *info = srcdest_rnode_table_info(rn);
 
+	route_entry_is_in(re, rn);
 	if (info && !info->entries++)
 		rib_routed_tables_add(&routed_tables, info);
 }
 
-static void rib_table_entry_goes(const struct route_node *rn)
+static void rib_table_entry_goes(const struct route_node *rn, struct route_entry *re)
 {
 	struct rib_table_info *info = srcdest_rnode_table_info(rn);
 
+	route_entry_is_in(re, NULL);
 	if (info && !--info->entries)
 		rib_routed_tables_del(&routed_tables, info);
 }
@@ -5019,7 +5035,7 @@ static void rib_link(struct route_node *rn, struct route_entry *re)
 	}
 
 	re_list_add_head(&dest->routes, re);
-	rib_table_entry_comes(rn);
+	rib_table_entry_comes(rn, re);
 
 	rib_queue_add(rn);
 }
@@ -5068,7 +5084,7 @@ void rib_unlink(struct route_node *rn, struct route_entry *re)
 	dest = rib_dest_from_rnode(rn);
 
 	re_list_del(&dest->routes, re);
-	rib_table_entry_goes(rn);
+	rib_table_entry_goes(rn, re);
 
 	if (dest->selected_fib == re)
 		dest->selected_fib = NULL;
@@ -5412,6 +5428,8 @@ struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_
 
 void zebra_rib_route_entry_free(struct route_entry *re)
 {
+	/* it left its table, and with that the list of its group */
+	assert(!re->rn && !nhg_entries_anywhere(re));
 	zapi_re_opaque_free(re);
 	XFREE(MTYPE_RE, re);
 }

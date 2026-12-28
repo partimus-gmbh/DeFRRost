@@ -110,6 +110,12 @@ struct route_entry {
 	 * provided by the owner of the route
 	 */
 	struct nhg_hash_entry *nhe;
+	/*
+	 * The node whose list the entry is in, NULL: it is in no table. With one it is on
+	 * the list of nhe too: rib_link(), rib_unlink() and route_entry_update_nhe().
+	 */
+	struct route_node *rn;
+	struct nhg_entries_item nhe_item;
 
 	struct nhg_hash_entry *nhe_received;
 
@@ -307,10 +313,13 @@ typedef struct rib_dest_t_ {
 	uint64_t kernel_seq;	/* the request for that */
 	bool kernel_source;	/* that may lead to a gateway, said its owner */
 	bool kernel_nhe_held;	/* with a reference on the group */
+	struct nhg_prefixes_item kernel_nhe_item; /* on the list of that group */
 } rib_dest_t;
 
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);
 DECLARE_LIST(re_list, struct route_entry, next);
+DECLARE_DLIST(nhg_entries, struct route_entry, nhe_item);
+DECLARE_DLIST(nhg_prefixes, struct rib_dest_t_, kernel_nhe_item);
 
 /* That it is in sub-queue x. One of MQ_BIT_MASK: in any */
 #define RIB_ROUTE_QUEUED(x) (1 << (x))
@@ -664,8 +673,11 @@ extern struct route_table *rib_table_ipv6;
 
 extern uint32_t zebra_rib_meta_queue_size(void);
 
-/* A route entry was added to the node: its table has one more. rib_unlink() takes it off again. */
-extern void rib_table_entry_comes(const struct route_node *rn);
+/*
+ * The route entry was added to the node: its table has one more, and the group it goes
+ * by. rib_unlink() takes it off again.
+ */
+extern void rib_table_entry_comes(struct route_node *rn, struct route_entry *re);
 extern void rib_unlink(struct route_node *rn, struct route_entry *re);
 extern int rib_gc_dest(struct route_node *rn);
 extern struct route_table *rib_tables_iter_next(rib_tables_iter_t *iter);

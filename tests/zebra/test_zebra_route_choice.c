@@ -2306,8 +2306,8 @@ static void pair(const struct shape *asked, const struct shape *other, size_t fi
 	second = entry_of(other, B);
 	re_list_add_head(&dest->routes, first);
 	re_list_add_tail(&dest->routes, second);
-	rib_table_entry_comes(rn);
-	rib_table_entry_comes(rn);
+	rib_table_entry_comes(rn, first);
+	rib_table_entry_comes(rn, second);
 	while (kernel.first != kernel.end) {
 		kernel_takes();
 		zebra_hears();
@@ -2359,6 +2359,12 @@ static void pair(const struct shape *asked, const struct shape *other, size_t fi
 	while ((dest = rib_dest_from_rnode(rn)) && (re = re_list_first(&dest->routes)))
 		rib_unlink(rn, re);
 	assert(rest());
+	/* the next pair makes one of its own, none may be left on the list of a group */
+	if (rn->info) {
+		zebra_node_info_cleanup(rn);
+		rn->info = NULL;
+		route_unlock_node(rn);
+	}
 	route_unlock_node(rn);
 }
 

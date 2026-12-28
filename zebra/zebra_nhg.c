@@ -52,6 +52,14 @@ DECLARE_DLIST(nhg_keepers, struct nhg_hash_entry, keepers_item);
 /* the entries with kept members */
 static struct nhg_keepers_head nhg_keepers = INIT_DLIST(nhg_keepers);
 
+/* The entry ends: no prefix is on its list any more. */
+static void nhg_concerns_nobody(struct nhg_hash_entry *nhe)
+{
+	assert(!nhg_entries_first(&nhe->entries));
+	while (nhg_prefixes_pop(&nhe->prefixes))
+		;
+}
+
 static struct nhg_kept *nhg_kept_take(struct nhg_hash_entry *nhe)
 {
 	struct nhg_kept *kept = nhe->kept;
@@ -502,6 +510,8 @@ struct nhg_hash_entry *zebra_nhg_alloc(void)
 	struct nhg_hash_entry *nhe;
 
 	nhe = XCALLOC(MTYPE_NHG, sizeof(struct nhg_hash_entry));
+	nhg_entries_init(&nhe->entries);
+	nhg_prefixes_init(&nhe->prefixes);
 
 	return nhe;
 }
@@ -1420,6 +1430,7 @@ static void zebra_nhg_release_all_deps(struct nhg_hash_entry *nhe)
 	zebra_nhg_depends_release(nhe);
 	zebra_nhg_dependents_release(nhe);
 	nhg_device_leave(nhe);
+	nhg_concerns_nobody(nhe);
 }
 
 static void zebra_nhg_release(struct nhg_hash_entry *nhe)
@@ -2147,6 +2158,7 @@ void zebra_nhg_hash_free(void *p)
 	nhg_kept_free(&kept);
 
 	nhg_named_leave(nhe);
+	nhg_concerns_nobody(nhe);
 	nexthops_free(nhe->nhg.nexthop);
 
 	XFREE(MTYPE_NHG, nhe);
@@ -5043,29 +5055,33 @@ static struct nhg_hash_entry *nhg_of_request(uint32_t id, uint64_t seq)
 	return nhe && nhe->numbered_at < seq ? nhe : NULL;
 }
 
-bool zebra_nhg_route_begins(uint32_t id, uint64_t seq)
+void zebra_nhg_prefix_goes_by(struct rib_dest_t_ *dest, uint32_t id, uint64_t seq)
 {
+	struct nhg_hash_entry *before = nhg_of_request(dest->kernel_nhe_id, dest->kernel_seq);
 	struct nhg_hash_entry *nhe = nhg_of_request(id, seq);
+	const bool held = dest->kernel_nhe_held;
 
-	if (!nhe)
-		return false;
-	nhg_forwards(nhe, true);
-	/* the kernel's route goes with the object, without one the entry stays for it */
-	if (zrouter.zav.supports_nhgs && zebra_nhg_kernel_nexthops_enabled())
-		return false;
-	zebra_nhg_increment_ref(nhe);
-	return true;
-}
+	if (before)
+		nhg_prefixes_del(&before->prefixes, dest);
+	dest->kernel_nhe_held = false;
+	if (nhe) {
+		nhg_prefixes_add_tail(&nhe->prefixes, dest);
+		nhg_forwards(nhe, true);
+		/* the kernel's route goes with the object, without one the entry stays for it */
+		if (!zrouter.zav.supports_nhgs || !zebra_nhg_kernel_nexthops_enabled()) {
+			zebra_nhg_increment_ref(nhe);
+			dest->kernel_nhe_held = true;
+		}
+	}
+	dest->kernel_nhe_id = id;
+	dest->kernel_seq = seq;
 
-void zebra_nhg_route_ends(uint32_t id, uint64_t seq, bool held)
-{
-	struct nhg_hash_entry *nhe = nhg_of_request(id, seq);
-
-	if (!nhe)
+	/* last, so that nothing ends which both have */
+	if (!before)
 		return;
-	nhg_forwards(nhe, false);
+	nhg_forwards(before, false);
 	if (held)
-		zebra_nhg_decrement_ref(nhe);
+		zebra_nhg_decrement_ref(before);
 }
 
 void zebra_nhg_route_kept(uint32_t id)
