@@ -250,36 +250,30 @@ bool zebra_if_bond_can_pass(const struct interface *ifp, bool members)
 	return members ? bond.monitors : bond.carrier;
 }
 
-void zebra_if_bond_lacp(const struct interface *ifp, const struct list *members, bool *lacp,
-			bool *partner)
+void zebra_if_bond_lacp(const struct zebra_if *port, bool *lacp, bool *partner)
 {
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
-	const struct listnode *node;
-	const struct zebra_if *member;
+	const struct zebra_if *link = NULL;
 	struct admin_bond bond = {};
 
 	*lacp = *partner = false;
-	if (admin_talk(ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond) || !bond.lacp)
+	if (admin_talk(port->ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond) || !bond.lacp)
 		return;
 	*lacp = true;
-	if (members)
-		for (ALL_LIST_ELEMENTS_RO(members, node, member))
-			*partner |= admin_look(member->ifp).partner;
+	while ((link = zebra_evpn_port_link_next(port, link)))
+		*partner |= admin_look(link->ifp).partner;
 }
 
-void zebra_if_links_down(const struct list *members, bool *down, bool *no_link)
+void zebra_if_links_down(const struct zebra_if *port, bool *down, bool *no_link)
 {
-	const struct listnode *node;
-	const struct zebra_if *member;
-	struct admin_link link;
+	const struct zebra_if *link = NULL;
+	struct admin_link now;
 
 	*down = *no_link = true;
-	if (!members)
-		return;
-	for (ALL_LIST_ELEMENTS_RO(members, node, member)) {
-		link = admin_look(member->ifp);
-		*down &= link.reading.ok && !link.reading.up;
-		*no_link &= link.reading.ok && !(link.reading.up && link.carrier);
+	while ((link = zebra_evpn_port_link_next(port, link))) {
+		now = admin_look(link->ifp);
+		*down &= now.reading.ok && !now.reading.up;
+		*no_link &= now.reading.ok && !(now.reading.up && now.carrier);
 	}
 }
 
@@ -383,15 +377,13 @@ static bool admin_released(const struct zebra_if *zif)
 	       (zebra_admin_holds(&zif->admin) || !zif->admin.held);
 }
 
-bool zebra_if_links_released(const struct list *members)
+bool zebra_if_links_released(const struct zebra_if *port)
 {
-	const struct listnode *node;
-	const struct zebra_if *member;
+	const struct zebra_if *link = NULL;
 
-	if (members)
-		for (ALL_LIST_ELEMENTS_RO(members, node, member))
-			if (!admin_released(member))
-				return false;
+	while ((link = zebra_evpn_port_link_next(port, link)))
+		if (!admin_released(link))
+			return false;
 	return admin_links_read;
 }
 
@@ -410,9 +402,10 @@ static bool admin_starts_or_ends(void)
 /* A port of a segment can have to stay down, and zebra may not know that yet. */
 static bool admin_open_question(struct interface *ifp, enum zebra_admin_event_type type)
 {
-	if (!IS_ZEBRA_IF_BOND_SLAVE(ifp) || type == ZEBRA_ADMIN_EV_LEFT)
+	if (type == ZEBRA_ADMIN_EV_LEFT)
 		return false;
-	return admin_starts_or_ends() || zebra_evpn_mh_member_unjudged(ifp);
+	return (IS_ZEBRA_IF_BOND_SLAVE(ifp) && admin_starts_or_ends()) ||
+	       zebra_evpn_link_unjudged(ifp);
 }
 
 /* One event of ifp's record: what follows from it is carried out. */
@@ -447,7 +440,7 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 				     MAX(zif->admin.timer_at - now, 0), &zif->admin_timer);
 	/* whether its segment can serve the port stands on that */
 	if (beside != zebra_admin_holds_beside(&zif->admin, ZEBRA_ADMIN_SIGNAL))
-		zebra_evpn_mh_member_held(ifp);
+		zebra_evpn_link_held(ifp);
 	if (!released && admin_released(zif))
 		zebra_evpn_mh_start_released();
 }
@@ -460,7 +453,7 @@ void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type typ
 	if (type == ZEBRA_ADMIN_EV_LINK) {
 		zebra_l2_bond_member_told(ifp);
 		/* protodown can have begun or ended */
-		zebra_evpn_mh_member_held(ifp);
+		zebra_evpn_link_held(ifp);
 	}
 	/* every link is looked at when the start is over */
 	if (type != ZEBRA_ADMIN_EV_FOUND || admin_started)
@@ -546,10 +539,18 @@ static bool admin_waits(const struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
 
-	return zif->admin.held && !zif->admin.reasons && zebra_evpn_mh_member_unjudged(ifp);
+	return zif->admin.held && !zif->admin.reasons && zebra_evpn_link_unjudged(ifp);
 }
 
 static const char admin_waits_str[] = "evpn-segment-not-closed-yet";
+
+/* A segment closes the port from now on, so the hold is one that waits for its filters */
+static const char *admin_reason_shown(const struct interface *ifp, enum zebra_admin_reason reason)
+{
+	return reason == ZEBRA_ADMIN_NO_BOND && zebra_evpn_link_unjudged(ifp)
+		       ? admin_waits_str
+		       : admin_reason_str(reason);
+}
 
 void zebra_if_admin_show(struct vty *vty, const struct interface *ifp)
 {
@@ -564,7 +565,7 @@ void zebra_if_admin_show(struct vty *vty, const struct interface *ifp)
 	for (enum zebra_admin_reason r = 0; r < ZEBRA_ADMIN_REASONS; r++) {
 		if (!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(r)))
 			continue;
-		vty_out(vty, "%s%s", sep, admin_reason_str(r));
+		vty_out(vty, "%s%s", sep, admin_reason_shown(ifp, r));
 		sep = ", ";
 	}
 	if (zif->admin.error)
@@ -585,7 +586,8 @@ void zebra_if_admin_show_json(struct json_object *json, const struct interface *
 		json_object_array_add(reasons, json_object_new_string(admin_waits_str));
 	for (enum zebra_admin_reason r = 0; r < ZEBRA_ADMIN_REASONS; r++)
 		if (CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(r)))
-			json_object_array_add(reasons, json_object_new_string(admin_reason_str(r)));
+			json_object_array_add(reasons,
+					      json_object_new_string(admin_reason_shown(ifp, r)));
 	json_object_object_add(json, "linkHeldDown", reasons);
 	if (zif->admin.error)
 		json_object_string_add(json, "linkHeldDownError", safe_strerror(zif->admin.error));

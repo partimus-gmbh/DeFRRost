@@ -10,12 +10,14 @@ serves the whole port.
 
      hm                   h3        VLAN 10 is VNI 100, untagged to the hosts, VLAN 21 is
     /  \                  |         VNI 200, tagged. One VXLAN device on each leaf.
- leaf1  leaf2           leaf3       es1 is the bond es1 of leaf1 and leaf2, port-active.
+ leaf1  leaf2           leaf3       es1 is the port es1 of leaf1 and leaf2, port-active.
    |      |               |         leaf1 has the better preference.
    +------+-------+-------+
               10.0.0.0/24, iBGP between all three
 
-The bond of the host speaks LACP, or is in active-backup mode with link monitoring.
+The bond of the host speaks LACP, or is in active-backup mode with link monitoring. The
+port of a leaf is a bond with one member of the same kind, or with "no-bond" the link
+itself, beside a host in active-backup mode.
 """
 
 import json
@@ -50,9 +52,14 @@ VNIS = (100, 200)
 HOW = {
     "lacp": "mode 802.3ad miimon 50 lacp_rate fast xmit_hash_policy layer3+4",
     "active-backup": "mode active-backup miimon 50",
+    "no-bond": "mode active-backup miimon 50",
 }
 # what a leaf that does not serve tells the host
-SIGN = {"lacp": "lacp-out-of-sync", "active-backup": "links-down"}
+SIGN = {
+    "lacp": "lacp-out-of-sync",
+    "active-backup": "links-down",
+    "no-bond": "links-down",
+}
 
 
 def other_of(leaf):
@@ -90,7 +97,13 @@ def leaf_dataplane(leaf, how, rate):
             "bridge vlan add dev vxlan0 vid %d" % vid,
             "bridge vlan add dev vxlan0 vid %d tunnel_info id %d" % (vid, vni),
         ]
-    if leaf in SEGMENT:
+    if leaf in SEGMENT and how == "no-bond":
+        commands += [
+            "ip link set %s down" % port,
+            "ip link set %s name es1" % port,
+        ]
+        port = "es1"
+    elif leaf in SEGMENT:
         # the host has to see one partner
         system = " ad_actor_system " + SYSTEM if how == "lacp" else ""
         commands += [

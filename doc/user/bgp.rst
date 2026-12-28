@@ -2693,13 +2693,14 @@ An Ethernet Segment is configured in ``frr-services``, in the MD-CLI -
 An entry of the list ``ethernet-segment`` is one Ethernet segment. Its name is
 free and means nothing to another node. ``esi`` is the 10-byte Ethernet Segment
 ID, the same at each PE of the segment, and it has to be there. ``interface`` is
-the bond, by the name of its device. The entry can come before the device. Two
+the bond, or of a segment that is not ``all-active`` a port of a bridge, by the name of
+its device. The entry can come before the device. Two
 entries with one ESI or with one interface are refused.
 
 ``attachment-state`` of the entry and ``show evpn es`` say whether the segment
 is attached: ``attached``, ``no-attachment`` (the entry names no interface),
-``interface-missing`` or ``not-a-bond``. A segment that is not attached is not
-announced. ``show evpn es`` has the configured ``mode`` and ``adminState`` too.
+``interface-missing``, ``not-a-bond`` or ``not-bridged`` (a port without a bond that is
+in no bridge). A segment that is not attached is not announced. ``show evpn es`` has the configured ``mode`` and ``adminState`` too.
 
 When an entry is removed its port becomes an ordinary port: the routes of the
 segment and its filters go, and the port stays open. Shut the interface first if
@@ -2984,8 +2985,8 @@ Uplink/Core tracking
 """"""""""""""""""""
 When all the underlay links go down the PE no longer has access to the VxLAN
 overlay. What a server sends to it would be lost, so zebra sets the members of
-the bonds of all ESs down in the kernel, and the server uses its links to the
-other PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
+the bonds of all ESs down in the kernel, and a port that is no bond itself, and the
+server uses its links to the other PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
 uplink with the following zebra configuration -
 
 .. clicmd:: evpn mh uplink
@@ -3023,8 +3024,8 @@ Startup delay
 """""""""""""
 A PE that boots has no routes yet, and what a server sends to it is lost while the
 other PEs of the segment would carry it. So zebra holds the members of the segments'
-bonds down until bgpd has the first routes of its EVPN neighbors, and the server uses
-its links to the other PEs. The startup delay is the longest such wait:
+bonds down, and a port that is no bond itself, until bgpd has the first routes of its
+EVPN neighbors, and the server uses its links to the other PEs. The startup delay is the longest such wait:
 
 .. clicmd:: evpn mh startup-delay (0-3600)
 
@@ -3032,10 +3033,10 @@ In seconds, 180 unless set. 0: the ports are never held for this.
 
 The wait begins when
 
-- the PE is new: it was rebooted, its container has a new network, or the bonds were
-  made anew while FRR was stopped. zebra gives a bond that serves the altname
+- the PE is new: it was rebooted, its container has a new network, or the ports were
+  made anew while FRR was stopped. zebra gives a port that serves the altname
   ``frr-served-INDEX``, INDEX is its own number, and a new zebra that finds one at a
-  bond of a segment lets all ports be. So the ports stay as they are when a daemon or
+  port of a segment lets all ports be. So the ports stay as they are when a daemon or
   all of FRR is restarted.
 - an uplink is good again and none was before (``evpn mh uplink``).
 
@@ -3070,7 +3071,7 @@ The segments that are held are not announced. Between the boot and the start of 
 the ports are as the network configuration of the host has left them.
 
 ``show evpn`` says whether the ports are held and whether the first routes are in,
-``show interface`` has ``startup-delay`` as the reason at a member. A member that was
+``show interface`` has ``startup-delay`` as the reason at the link. One that was
 down before, or has ``shutdown``, stays down afterwards.
 
 EAD-per-ES fragmentation

@@ -144,11 +144,11 @@ static bool start_do(enum zevpn_start_op op)
 			if (es->start_ports == mhs.start.ports)
 				break;
 			es->start_ports = mhs.start.ports;
-			zebra_evpn_mh_members_hold(es->zif);
+			zebra_evpn_port_links_hold(es->zif);
 			break;
 		case ZEVPN_START_ASK_RELEASED:
 			if (es->start_marks != ZEVPN_START_MARKS_ON &&
-			    !zebra_if_links_released(es->zif->bond_info.mbr_zifs))
+			    !zebra_if_links_released(es->zif))
 				return false;
 			break;
 		case ZEVPN_START_NOTHING:

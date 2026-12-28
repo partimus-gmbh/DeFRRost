@@ -41,7 +41,7 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_OPERATOR, /* "shutdown" */
 	/* the filters of an all-active segment cannot cover it as it is built */
 	ZEBRA_ADMIN_UNCOVERED,
-	/* an entry of a segment closes it, and it is no bond: no segment can be there */
+	/* an entry of a segment closes it, and there is no segment that does, zebra_evpn_es_plan.h */
 	ZEBRA_ADMIN_NO_BOND,
 	/* no uplink of the node has a link */
 	ZEBRA_ADMIN_UPLINKS,

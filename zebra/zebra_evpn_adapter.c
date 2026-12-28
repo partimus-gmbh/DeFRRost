@@ -1595,8 +1595,6 @@ static struct zebra_evpn_es *port_es(const struct zevpn_dev_record *rec)
 	struct interface *ifp;
 	struct zebra_if *zif;
 
-	if (rec->kind != ZEBRA_IF_BOND)
-		return NULL;
 	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), rec->ifindex);
 	zif = ifp ? ifp->info : NULL;
 	return zif ? zif->es_info.es : NULL;
