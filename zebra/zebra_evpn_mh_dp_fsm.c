@@ -3853,12 +3853,12 @@ void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 	picture_judge(verdict, picture, es, false);
 }
 
-/* Of a closed port: whatever is to keep its frames back was seen. */
+/* The rows that close the port were seen. One for LACP at a link of its bond closes nothing. */
 static bool port_is_closed(const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
 {
 	struct zevpn_dp_verdict verdict;
 
-	zevpn_dp_picture_verdict(&verdict, picture, es);
+	picture_judge(&verdict, picture, es, true);
 	return zevpn_dp_rows_seen(&verdict);
 }
 
