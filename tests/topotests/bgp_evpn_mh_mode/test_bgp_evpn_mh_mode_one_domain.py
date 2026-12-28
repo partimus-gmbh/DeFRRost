@@ -22,8 +22,9 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 import mode_cases as cases
-from mode_drivers import Configured
+from mode_drivers import BOTH, Configured
 from mode_lab import (
+    ES_PORT,
     VLANS,
     closed,
     is_closed,
@@ -41,6 +42,8 @@ from per_vni_cases import start
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 BGPD_PID = "/var/run/frr/bgpd.pid"
+# the ports that the stop script closes if zebra cannot
+CLOSING = "/var/run/frr/evpn-closed.tc"
 
 
 @pytest.fixture(scope="module")
@@ -117,3 +120,48 @@ def test_filtering_is_switched_without_bgpd(tgen, driver, value):
         assert leaf1.signal_locked_pidfile(BGPD_PID, signal.SIGCONT)
     vlans = VLANS[:1] if value else VLANS
     within(60, open_in(tgen, "leaf1", *vlans), "bgpd has answered")
+
+
+def test_segment_goes(tgen, driver):
+    """The segment is removed at both leaves. Both ports are ordinary ones then, the
+    one that was open too: zebra waits for none of them at its end, and the stop
+    script closes none."""
+    start(tgen, driver)
+    within(30, closed(tgen, "leaf2"), "the standby is closed")
+    leaves = {name: tgen.gears[name] for name in BOTH}
+
+    def named(name):
+        return leaves[name].cmd("test -e %s && echo yes" % CLOSING).strip() == "yes"
+
+    assert all(named(name) for name in BOTH), "no port to close"
+    cases.clean_up(tgen)
+    within(
+        10,
+        lambda: [name for name in BOTH if named(name)] or None,
+        "no port is to be closed at the end",
+    )
+
+
+def test_zebra_stops_behind_the_segment(tgen, driver):
+    """The stop script ends zebra after the segment of the open port was removed: it
+    has not to kill zebra, and leaves the port of an ordinary host as it is."""
+    start(tgen, driver)
+    within(30, closed(tgen, "leaf2"), "the standby is closed")
+    cases.clean_up(tgen)
+    leaf1 = tgen.gears["leaf1"]
+    # the init script does nothing without its configuration
+    run(leaf1, "test -r /etc/frr/daemons || echo zebra=yes > /etc/frr/daemons")
+    try:
+        said = leaf1.cmd(
+            "bash -c 'for i in success warning failure; do"
+            ' eval "log_${i}_msg() { echo \\"\\$@\\"; }"; done;'
+            " . /usr/lib/frr/frrcommon.sh; daemon_stop zebra'"
+        )
+        drops = [
+            leaf1.cmd_raises("tc filter show dev %s %s" % (ES_PORT, hook)).strip()
+            for hook in ("ingress", "egress")
+        ]
+        assert "Stopped zebra" in said and "killing" not in said, said
+        assert drops == ["", ""], drops
+    finally:
+        cases.start_daemons(tgen, "leaf1", ["zebra"])

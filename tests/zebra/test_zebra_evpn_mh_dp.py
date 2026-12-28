@@ -106,6 +106,7 @@ for case in [
     "verdict: every set of reasons, in their order",
     "shut: a port whose VLANs are closed, all of them",
     "shut: a port that was closed before, none of its rows",
+    "shut: a port that had no row, and that no pass asks",
     "fault: a peer that leaves is filtered",
     "fault: a peer without an ES route is filtered",
     "fault: bypass keeps the filters",

@@ -3694,8 +3694,13 @@ bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t 
 	/* the pass asks each device that can have a filter, once the qdiscs are read */
 	if (!view->pass->ended || view->evidence->qdiscs != ZEVPN_DP_QDISCS_READ)
 		return false;
-	if (!look)
-		return !zevpn_dp_evidence_find(view->evidence, ifindex);
+	if (!look) {
+		const struct zevpn_dp_evidence_dev *known = zevpn_dp_evidence_find(view->evidence,
+										   ifindex);
+
+		/* one that was seen without a filter is not asked again */
+		return !known || could_nothing(known);
+	}
 	return look_good(look) && !look_closes(look);
 }
 
