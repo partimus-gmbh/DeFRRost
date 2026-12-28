@@ -1707,6 +1707,7 @@ tests_bgpd_test_bgp_gr_evpn_wait_LDFLAGS = $(AM_LDFLAGS) \
 	# end
 tests_bgpd_test_bgp_gr_evpn_wait_SOURCES = \
 	tests/bgpd/test_bgp_gr_evpn_wait.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_gr_evpn_wait.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_evpn_wait.py
@@ -2258,6 +2259,7 @@ tests_bgpd_test_bgp_gr_words_LDFLAGS = $(AM_LDFLAGS) \
 	# end
 tests_bgpd_test_bgp_gr_words_SOURCES = \
 	tests/bgpd/test_bgp_gr_words.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_gr_words.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_words.py
@@ -2278,6 +2280,7 @@ tests_bgpd_test_bgp_gr_vrf_record_LDFLAGS = $(AM_LDFLAGS) \
 	# end
 tests_bgpd_test_bgp_gr_vrf_record_SOURCES = \
 	tests/bgpd/test_bgp_gr_vrf_record.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
 	tests/bgpd/test_bgp_gr_vrf_record.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_vrf_record.py
@@ -2982,7 +2985,10 @@ endif
 tests_bgpd_test_bgp_evpn_es_word_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_es_word_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_es_word_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_es_word_SOURCES = tests/bgpd/test_bgp_evpn_es_word.c
+tests_bgpd_test_bgp_evpn_es_word_SOURCES = \
+	tests/bgpd/test_bgp_evpn_es_word.c \
+	tests/bgpd/test_bgp_evpn_attached.h \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_word.py
 
 # what zebra says of a local Ethernet segment while bgpd runs no EVPN

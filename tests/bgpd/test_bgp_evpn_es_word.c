@@ -37,6 +37,8 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_route.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
+
 #define BDS   2
 #define NODES 3
 
@@ -612,7 +614,7 @@ static void show_check(void)
 	to.says[1][0] = to.says[1][1] = PRIMARY;
 	truth_set(&to);
 	hash_get(bgp.evpn_bd_hash, bds[0], hash_alloc_intern);
-	bm->bgp_evpn = &bgp;
+	test_evpn_attached(&bgp);
 	check("shown: the lowest of two that say they are primary",
 	      shown(true, "\"reason\":\"lowest-primary\"") &&
 		      shown(false, "192.0.2.11 (lowest of 2 that say they are primary)"));
@@ -648,7 +650,7 @@ static void show_check(void)
 	check("shown: the segment is single-active again",
 	      ok && shown(true, "\"reason\":\"primary\""));
 
-	bm->bgp_evpn = NULL;
+	test_evpn_detached();
 	hash_clean_and_free(&bgp.evpn_bd_hash, NULL);
 }
 

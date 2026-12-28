@@ -50,6 +50,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_gr_evpn_wait.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
@@ -152,7 +153,7 @@ static void reset(void)
 	}
 	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE | BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
-	bm->bgp_evpn = &evpn;
+	test_evpn_attached(&evpn);
 	red.l3vni = RED_L3VNI;
 }
 
@@ -1343,7 +1344,7 @@ static struct peer_connection blue_connection = { .peer = &blue_neighbor };
 static void domain_moves_to_blue(void)
 {
 	blue_neighbor.afc[AFI_L2VPN][SAFI_EVPN] = 1;
-	bm->bgp_evpn = &blue;
+	test_evpn_attached(&blue);
 	bgp_gr_commit_ends();
 	bgp_gr_evpn_wait_check();
 	words_go();
@@ -2056,7 +2057,7 @@ static void window_of_an_instance(void)
 	begin("no wait opens because the rest of bgpd restarts");
 	reset();
 	bgp_gr_start_all_deferral_timers(&red);
-	bm->bgp_evpn = &blue;
+	test_evpn_attached(&blue);
 	due("BLUE's wait can open in the load", bgp_gr_wait_can_open(&blue), true);
 	due("RED waits for it", bgp_gr_evpn_wait_ended(), false);
 	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
@@ -2078,7 +2079,7 @@ static void window_of_an_instance(void)
 	bgp_start_tier2_deferral_timer(&red, AFI_IP, SAFI_UNICAST);
 	due("a timer runs", !!red.gr_info[AFI_IP][SAFI_UNICAST].t_select_deferral_tier2, false);
 	reset();
-	bm->bgp_evpn = &evpn;
+	test_evpn_attached(&evpn);
 	end();
 }
 
@@ -2132,9 +2133,12 @@ static void one_table_and_its_waits(void)
 {
 	begin("no EVPN instance holds no table");
 	reset();
-	bm->bgp_evpn = NULL;
+	/* no domain runs, and there is no default instance */
+	test_evpn_detached();
+	evpn.inst_type = BGP_INSTANCE_TYPE_VRF;
 	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), true);
 	due("RED IPv4 waits", bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST), false);
+	evpn.inst_type = BGP_INSTANCE_TYPE_DEFAULT;
 	end();
 
 	begin("an EVPN instance that does not restart holds no table");
