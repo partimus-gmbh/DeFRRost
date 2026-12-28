@@ -29,6 +29,7 @@ CASES = [
     "answers: a message cut anywhere is an error or not zebra's content",
     "answers: another device, hook or type of message is an error",
     "answers: the drop of one unicast MAC is a gateway drop, of a group MAC not",
+    "answers: the frames an action counted, also more than 32 bits hold",
     "marks: a mask of the whole byte, of a part of it and of none",
     "marks: what cannot be read, two writes and a program are told as unreadable",
     "marks: the one action that writes the mark is told beside others",
