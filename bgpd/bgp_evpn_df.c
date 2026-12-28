@@ -967,6 +967,8 @@ struct df_finding {
 	bool stands;
 	/* another node says the other mode */
 	bool differs;
+	/* the number of the EVI decides who is elected */
+	bool by_number;
 	/* the next hop of another node that forwards, NULL without one */
 	const struct ipaddr *other;
 	/* the number it was elected by, and that this node is the backup */
@@ -996,6 +998,8 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 			evpn_df_modes_differ(m->members, darr_len(m->members), m->own,
 					     df_entry_mode(facts.entry));
 	found.differs = facts.differs;
+	found.by_number = answer.alg == EVPN_DF_ALG_MODULO || answer.alg == EVPN_DF_ALG_HRW ||
+			  (conf && darr_len(conf->ranges));
 	if (answer.forwarder != EVPN_DF_NONE && answer.forwarder != m->own)
 		found.other = &m->next_hops[answer.forwarder];
 	if (m->own != EVPN_DF_NONE) {
@@ -1361,6 +1365,7 @@ static void df_evi_hand_over(struct df_look *look, struct bgp_evpn_es_evi *es_ev
 		.other = found->other,
 		.backup = found->backup,
 		.may = found->may && look->connected && !stale,
+		.by_number = found->by_number,
 	};
 	bool waits;
 

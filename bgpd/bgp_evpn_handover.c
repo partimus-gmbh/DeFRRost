@@ -102,6 +102,10 @@ struct bgp_evpn_handover {
 	struct ipaddr waits_for;
 	/* evpn_ho_asks_long(), counted at the segment */
 	bool asks_long;
+	/* kept closed, for this node numbers the EVI differently and that elects. Counted too */
+	bool differs;
+	struct ipaddr differs_from;
+	uint32_t other_number;
 	/* the route may say something else */
 	struct records_due_item due;
 	/* within sharing_of(): another EVI with the same route targets */
@@ -121,6 +125,9 @@ struct handover_segment {
 	/* so many records ask for long, and the log knows of some */
 	unsigned int asks_long;
 	bool long_logged;
+	/* the same for the records that are kept closed by a number */
+	unsigned int differ;
+	bool differ_logged;
 };
 
 static int member_cmp(const struct handover_member *a, const struct handover_member *b)
@@ -433,7 +440,7 @@ void bgp_evpn_handover_wants(struct bgp *bgp, const struct prefix_evpn *evp,
 	struct evpn_ho_wire wire;
 	struct listnode *node;
 	struct evpn_evi *evi;
-	bool ignored;
+	bool ignored, named = false;
 
 	if (!segment || !ecom)
 		return;
@@ -444,13 +451,15 @@ void bgp_evpn_handover_wants(struct bgp *bgp, const struct prefix_evpn *evp,
 
 	wire = wire_of(path->attr, &ignored);
 	record = wire.mark ? record_numbered(segment, evpn_ho_names(wire.question)) : NULL;
-	if (record) {
-		for (; record && record->number == evpn_ho_names(wire.question);
-		     record = records_next(&segment->records, record))
-			if (record_takes(bgp, record, ecom))
-				want(arg, record, &next_hop);
-		return;
+	for (; record && record->number == evpn_ho_names(wire.question);
+	     record = records_next(&segment->records, record)) {
+		if (!record_takes(bgp, record, ecom))
+			continue;
+		want(arg, record, &next_hop);
+		named = true;
 	}
+	if (named)
+		return;
 	for (uint32_t i = 0; i < ecom->size; i++) {
 		evpn_evis_of_rt(bgp, ecom, i, evis);
 		for (size_t way = 0; way < array_size(evis); way++)
@@ -803,7 +812,8 @@ static void record_says(struct bgp_evpn_handover *record,
 			.l2 = EVPN_HO_L2_ONE,
 			.p = out->p,
 			/* with "closed", so that one route says both */
-			.b = look->backup && look->may && !out->p,
+			.b = look->backup && look->may && out->differs == EVPN_HO_NOBODY &&
+			     !out->p,
 		},
 		.mark = true,
 		.question = evpn_ho_asks(out->question) ? out->question
@@ -842,6 +852,7 @@ void bgp_evpn_handover_step(struct bgp_evpn_es_evi *es_evi,
 		.now = look->now,
 		.own_since = look->waited ? look->now - EVPN_HO_WAIT_MS : look->now,
 		.may = look->may,
+		.by_number = look->by_number,
 		/* zebra has the EVI in another life, and no word for that */
 		.forgot = record->told && es_evi->df.told == EVPN_DF_WORD_NONE,
 		.reported = record->reported,
@@ -855,6 +866,15 @@ void bgp_evpn_handover_step(struct bgp_evpn_es_evi *es_evi,
 		record->told = 0;
 	record->reported = false;
 	evpn_ho_step(&record->state, &facts, &out);
+
+	member = member_at(record, out.differs);
+	record->segment->differ -= record->differs;
+	record->differs = member;
+	record->segment->differ += record->differs;
+	if (record->differs) {
+		record->differs_from = member->next_hop;
+		record->other_number = heard[out.differs].other;
+	}
 	darr_free(heard);
 
 	member = member_at(record, out.waits_for);
@@ -952,9 +972,11 @@ static const char *waits_text(const struct bgp_evpn_handover *record, char *buf,
 		text = "it says it is open";
 	else if (heard.question)
 		text = "it asks too";
+	else if (heard.mark)
+		text = "it says it is closed and does not answer";
 	else
-		text = heard.mark ? "it says it is closed and does not answer"
-				  : "it says nothing of a handover";
+		text = heard.differs ? "it has another number for the EVI"
+				     : "it says nothing of a handover";
 	if (due)
 		snprintfrr(buf, len, "%s, %" PRId64 " ms left", text, due - facts.now);
 	else
@@ -971,6 +993,33 @@ static void long_ends(struct handover_segment *segment)
 	zlog_notice("ES %s: no VNI waits for another node any more", segment->es->esi_str);
 }
 
+/* The same for the records that are kept closed by a number. */
+static void differ_ends(struct handover_segment *segment)
+{
+	if (segment->differ || !segment->differ_logged)
+		return;
+	segment->differ_logged = false;
+	zlog_notice("ES %s: no VNI is kept closed for its number at another node any more",
+		    segment->es->esi_str);
+}
+
+static void differ_look(struct handover_segment *segment)
+{
+	const struct bgp_evpn_handover *record;
+
+	differ_ends(segment);
+	if (!segment->differ || segment->differ_logged)
+		return;
+	segment->differ_logged = true;
+	frr_each (records_const, &segment->records, record)
+		if (record->differs)
+			break;
+	if (record)
+		zlog_warn("ES %s: %u VNIs are kept closed, the number of an EVI elects and another node has a different one: %u for VNI %u here, %u at %pIA",
+			  segment->es->esi_str, segment->differ, record->number,
+			  record->es_evi->vpn->vni, record->other_number, &record->differs_from);
+}
+
 void bgp_evpn_handover_stepped(const struct bgp_evpn_es *es)
 {
 	struct handover_segment *segment = segment_of(es);
@@ -979,6 +1028,7 @@ void bgp_evpn_handover_stepped(const struct bgp_evpn_es *es)
 
 	if (!segment)
 		return;
+	differ_look(segment);
 	long_ends(segment);
 	if (!segment->asks_long || segment->long_logged)
 		return;
@@ -1042,6 +1092,8 @@ static void record_end(struct bgp_evpn_handover *record)
 	}
 	segment->asks_long -= record->asks_long;
 	long_ends(segment);
+	segment->differ -= record->differs;
+	differ_ends(segment);
 	members_fini(&record->members);
 	if (records_due_anywhere(record))
 		records_due_del(&to_say, record);
@@ -1222,7 +1274,7 @@ void bgp_evpn_handover_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
 {
 	const struct bgp_evpn_handover *record = es_evi->handover;
 	const struct handover_member *member;
-	json_object *json_handover, *json_says, *json_members;
+	json_object *json_handover, *json_says, *json_members, *json_differs;
 	char why[96];
 
 	if (!record)
@@ -1239,6 +1291,10 @@ void bgp_evpn_handover_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
 		if (record->waits)
 			vty_out(vty, "   waits for %pIA: %s\n", &record->waits_for,
 				waits_text(record, why, sizeof(why)));
+		if (record->differs)
+			vty_out(vty,
+				"   kept closed: the number of the EVI elects, it is %u here and %u at %pIA\n",
+				record->number, record->other_number, &record->differs_from);
 		frr_each (members_const, &record->members, member)
 			if (words_of_member_count(&member->words))
 				member_show(vty, member);
@@ -1253,6 +1309,13 @@ void bgp_evpn_handover_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
 		json_object_string_addf(json_handover, "waitsFor", "%pIA", &record->waits_for);
 		json_object_string_add(json_handover, "waitsForReason",
 				       waits_text(record, why, sizeof(why)));
+	}
+	if (record->differs) {
+		json_differs = json_object_new_object();
+		json_object_string_addf(json_differs, "nextHop", "%pIA", &record->differs_from);
+		json_object_int_add(json_differs, "number", record->other_number);
+		json_object_int_add(json_differs, "ownNumber", record->number);
+		json_object_object_add(json_handover, "keptClosedByNumber", json_differs);
 	}
 	json_says = json_object_new_object();
 	json_object_boolean_add(json_says, "primary", record->says.said.p);
@@ -1289,6 +1352,10 @@ void bgp_evpn_handover_es_show(struct vty *vty, struct bgp_evpn_es *es, json_obj
 			in[EVPN_HO_ASKING], segment->asks_long, EVPN_HO_LONG_MS / 1000);
 		vty_out(vty, "   %u routes with a question or an answer that does not count\n",
 			es->handover_ignored);
+		if (segment->differ)
+			vty_out(vty,
+				"   %u VNIs are kept closed, another node has a different number for the EVI\n",
+				segment->differ);
 		if (sharing.count)
 			vty_out(vty,
 				"   VNI %u and VNI %u of this segment take the same route targets, %u VNIs share theirs\n",
@@ -1301,6 +1368,7 @@ void bgp_evpn_handover_es_show(struct vty *vty, struct bgp_evpn_es *es, json_obj
 	for (enum evpn_ho_where where = EVPN_HO_CLOSING; where <= EVPN_HO_OPEN; where++)
 		json_object_int_add(json_handover, where_text(where), in[where]);
 	json_object_int_add(json_handover, "waitsLong", segment->asks_long);
+	json_object_int_add(json_handover, "keptClosedByNumber", segment->differ);
 	if (sharing.count) {
 		json_sharing = json_object_new_object();
 		json_vnis = json_object_new_array();

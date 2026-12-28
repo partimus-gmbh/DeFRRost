@@ -149,8 +149,8 @@ struct evpn_ho_path {
 
 /*
  * Whether path is a word about the EVI with the number v. other_here: the EVI it names is at
- * the same segment here. If it is not, the path counts for each EVI that takes it by its
- * route targets: it may be the same one, with another number there.
+ * the same segment here and takes the path too. If not, the path counts for each EVI that
+ * takes it by its route targets: it may be the same one, with another number there.
  */
 extern bool evpn_ho_wanted(const struct evpn_ho_path *path, uint32_t v, bool other_here);
 
@@ -187,6 +187,9 @@ struct evpn_ho_member {
 	 * differently, by its VLAN ID, does not hear the question, and is one without
 	 */
 	bool mark;
+	/* it has the mark with the number other of the EVI, and by no path with this node's */
+	bool differs;
+	uint32_t other;
 	bool p;
 	/* it gave the EVI up, and nothing says that it may be back: it does not stand for it */
 	bool bye;
@@ -201,7 +204,7 @@ struct evpn_ho_member {
 };
 
 /*
- * mark, p, question and answer of a member from all its paths, and whether it is here.
+ * What a member says by all its paths, and whether it is here.
  * One path can be behind another. So what holds a node back counts on any of them, but for
  * what an answer with the number this node asks with, ours, shows to be over. The answer
  * counts only if nothing holds back.
@@ -261,6 +264,11 @@ struct evpn_ho_facts {
 	 * the segment gives nothing up (evpn_ho_es_step())
 	 */
 	bool may;
+	/*
+	 * The number of the EVI decides who is elected. Beside a member with another number each
+	 * of the two can elect itself, for good: the EVI is kept closed
+	 */
+	bool by_number;
 	/* zebra dropped the word: it closed the EVI and waits for a new one */
 	bool forgot;
 	/* zebra saw the EVI closed behind the word with the number report */
@@ -291,6 +299,8 @@ struct evpn_ho_out {
 	int64_t wake;
 	/* EVPN_HO_ASKING: a member it waits for, else EVPN_HO_NOBODY */
 	int waits_for;
+	/* evpn_ho_facts.by_number: the first member with another number, else EVPN_HO_NOBODY */
+	int differs;
 	/*
 	 * It closes for a member that was open already and is not the winner by the election
 	 * here: the two did not hear each other, or do not elect alike

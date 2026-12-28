@@ -2519,6 +2519,7 @@ static bool paths_right(void)
 		struct evpn_ho_path path[3];
 		struct evpn_ho_member member = {};
 		bool open = false, any_open = false, answered = false, mark = false;
+		bool another = false;
 		uint64_t asks = 0;
 
 		for (unsigned int i = 0; i < paths; i++)
@@ -2529,6 +2530,7 @@ static bool paths_right(void)
 			any_open |= path[i].p;
 			open |= path[i].p && counts;
 			mark |= path[i].mark && evpn_ho_names(path[i].question) == 7;
+			another |= path[i].mark && evpn_ho_names(path[i].question) == 8;
 			answered |= at[i] >= 3 && at[i] <= 5;
 			if (evpn_ho_names(path[i].question) != 7 || path[i].answer || !counts ||
 			    !evpn_ho_asks(path[i].question))
@@ -2537,6 +2539,9 @@ static bool paths_right(void)
 				asks = path[i].question;
 		}
 		evpn_ho_hear(&member, path, paths, &nothing, 7, ours);
+		/* by one path it has this node's number: the other one is of another EVI, or late */
+		if (member.differs != (another && !mark) || (member.differs && member.other != 8))
+			return false;
 		if (!member.here || !member.heard || member.mark != mark || member.p != open ||
 		    member.question != asks ||
 		    member.answer != (answered && !open && !asks ? ours : 0))

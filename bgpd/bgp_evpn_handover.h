@@ -79,8 +79,9 @@ struct bgp_evpn_handover_look {
 	bool self;
 	const struct ipaddr *other;
 	bool backup;
-	/* evpn_ho_facts.may */
+	/* evpn_ho_facts.may and by_number */
 	bool may;
+	bool by_number;
 	/*
 	 * the others had their time to hear this node's routes and it has all that they sent
 	 * before. Without it nothing opens, and what is open stays
@@ -119,7 +120,7 @@ extern bool bgp_evpn_handover_due(const struct bgp_evpn_es_evi *es_evi, int64_t 
  * Calls want for each record of an EVI in bgp that the path, of a route with the key evp, is
  * a word for, some of them more than once. next_hop is the node that says it. A path speaks
  * for each EVI of the segment that takes it by its route targets, but for one that names an
- * EVI which is at the segment here: it speaks for that one alone.
+ * EVI among them: it speaks for that one alone.
  */
 extern void bgp_evpn_handover_wants(struct bgp *bgp, const struct prefix_evpn *evp,
 				    const struct bgp_path_info *path,

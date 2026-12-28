@@ -239,7 +239,7 @@ static void check(const char *name, bool ok)
 }
 
 static struct zlog_target capture;
-static unsigned int warnings, waits_long, waits_over;
+static unsigned int warnings, waits_long, waits_over, kept_closed, kept_over;
 
 static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
 {
@@ -250,6 +250,8 @@ static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t 
 		{ "take the same route targets", &warnings },
 		{ "wait to be opened here for more than", &waits_long },
 		{ "no VNI waits for another node any more", &waits_over },
+		{ "VNIs are kept closed, the number of an EVI elects", &kept_closed },
+		{ "no VNI is kept closed for its number", &kept_over },
 	};
 	const char *text;
 	size_t len;
@@ -302,6 +304,8 @@ static void settled(void)
 /* this node                                                          */
 /* ------------------------------------------------------------------ */
 
+#define PREFERENCE "\"preference\":200"
+
 enum mode { ALL_ACTIVE, SINGLE_ACTIVE, DISABLED };
 
 static struct {
@@ -318,7 +322,9 @@ static struct {
 	/* the address that zebra tells of the segment, NULL: none, it is the router ID */
 	const char *told;
 	const char *router_id;
-} here = { .told = US, .router_id = US };
+	/* the settings of its election */
+	const char *election;
+} here = { .told = US, .router_id = US, .election = PREFERENCE };
 
 /* The address of this node at the segment. */
 static const char *itself_at(void)
@@ -355,8 +361,8 @@ static void configured(void)
 
 	end += snprintfrr(end, room - (end - json),
 			  "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"" ESI
-			  "\"%s,\"df-election\":{\"ac-influenced\":false,\"preference\":200}}],\"vpls\":[",
-			  modes[here.mode]);
+			  "\"%s,\"df-election\":{\"ac-influenced\":false,%s}}],\"vpls\":[",
+			  modes[here.mode], here.election);
 	for (unsigned int i = 0; i < here.evis; i++) {
 		end += snprintfrr(end, room - (end - json),
 				  "%s{\"name\":\"bd%u\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":%u",
@@ -640,7 +646,8 @@ static void speaks_for(struct bgp_path_info *pi, void *arg)
 		return;
 	wire = evpn_ho_wire_decode(ecom->val, ecom->size * ECOMMUNITY_SIZE, &ignored);
 	for (unsigned int i = 0; wire.mark && i < here.evis; i++)
-		named_here |= is_attached(i) && number_of(i) == evpn_ho_names(wire.question);
+		named_here |= is_attached(i) && takes(i, ecom) &&
+			      number_of(i) == evpn_ho_names(wire.question);
 	if (named_here && number_of(look->i) != evpn_ho_names(wire.question))
 		return;
 	line_add(look->lines, "%pI4 by %pSU %d.%d: %d%d%d%d %" PRIx64, &pi->attr->nexthop,
@@ -1148,6 +1155,71 @@ static void waits_long_case(void)
 	happens(SLOTS * OF_ROUTE + IS_SINGLE_ACTIVE);
 }
 
+/* What VNI number i is, and whether it is kept closed for the number other, 0: it is not. */
+static bool is_kept(unsigned int i, const char *state, uint32_t other)
+{
+	struct json_object *json = shown_of(vni_of(i), false);
+	struct json_object *handover = member_of(json_object_array_get_idx(json, 0), "handover");
+	struct json_object *kept = member_of(handover, "keptClosedByNumber");
+	bool right = strmatch(string_of(handover, "state"), state);
+
+	if (other)
+		right &= strmatch(string_of(kept, "nextHop"), nodes[0]) &&
+			 json_object_get_int64(member_of(kept, "number")) == other &&
+			 json_object_get_int64(member_of(kept, "ownNumber")) == number_of(i);
+	else
+		right &= !kept;
+	if (!right)
+		printf("VNI %u: %s\n", vni_of(i), json_object_to_json_string(handover));
+	json_object_free(json);
+	return right;
+}
+
+/*
+ * Another node has other numbers for two EVIs, in turn those of each other. Each of two nodes
+ * can elect itself for good where the number decides that: both are kept closed.
+ */
+static void numbers_case(const char *name, const char *election, bool by_number)
+{
+	const struct content says[2][2] = {
+		{ { "", 0, 11, false, { 100 } }, { "", 0, 10, false, { 101 } } },
+		{ { "", 0, 10, false, { 100 } }, { "", 0, 11, false, { 101 } } },
+	};
+	bool right = true;
+
+	start_over();
+	here.election = election;
+	configured();
+	for (int i = 0; i < 3; i++)
+		waits_end();
+	given("the EVIs are open", is_kept(0, "open", 0) && is_kept(1, "open", 0));
+	kept_closed = kept_over = 0;
+	for (int i = 0; i < 2; i++) {
+		route(0, 1 + i, 0, &says[0][i]);
+		settled();
+	}
+	right &= is_kept(0, by_number ? "closed" : "open", by_number ? 11 : 0);
+	right &= is_kept(1, by_number ? "closed" : "open", by_number ? 10 : 0);
+	/* one line for the segment */
+	right &= kept_closed == by_number && !kept_over;
+	shown_of(vni_of(0), true);
+	shown_of(0, true);
+
+	route(0, 1, 0, &says[1][0]);
+	settled();
+	waits_end();
+	right &= is_kept(1, by_number ? "closed" : "open", by_number ? 10 : 0) && !kept_over;
+	/* and one that goes, in place of the number */
+	route(0, 2, 0, NULL);
+	settled();
+	for (int i = 0; i < 2; i++)
+		waits_end();
+	right &= is_kept(1, "open", 0) && kept_closed == by_number && kept_over == by_number;
+	check(name, right);
+	here.election = PREFERENCE;
+	configured();
+}
+
 static void host(const char *ip_text, const esi_t *esi)
 {
 	esi_t at = *esi;
@@ -1425,6 +1497,11 @@ int main(int argc, char **argv)
 	counter_case();
 	warning_case();
 	waits_long_case();
+	numbers_case("another number for the EVI, by preference", PREFERENCE, false);
+	numbers_case("another number for the EVI, with modulo", "\"algorithm\":\"modulo\"", true);
+	numbers_case("another number for the EVI, with hrw", "\"algorithm\":\"hrw\"", true);
+	numbers_case("another number for the EVI, with a range of them",
+		     PREFERENCE ",\"evi-range\":[{\"start\":4000,\"end\":4001}]", true);
 	hosts_case();
 	text_case();
 	start_over();

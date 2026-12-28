@@ -22,6 +22,7 @@ for line in (
     "planted: a word has the number of the one before",
     "planted: it answers before it is seen closed",
     "planted: it closes and tells nobody",
+    "planted: it opens beside another number that elects",
     "another number: no question and no answer names the old one",
     "another number: what was seen of the port stands",
     "the first route waits for the first report, 3 s at most",

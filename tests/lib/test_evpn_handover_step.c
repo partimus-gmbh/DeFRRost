@@ -56,6 +56,7 @@ enum fault {
 	ALL_WORDS_HAVE_ONE_NUMBER,
 	ANSWERS_WHILE_IT_CLOSES,
 	NO_WORD_AT_THE_END,
+	NUMBERS_ARE_NOT_COMPARED,
 	FAULTS,
 };
 
@@ -70,6 +71,7 @@ static const char *const planted[FAULTS] = {
 	[ALL_WORDS_HAVE_ONE_NUMBER] = "planted: a word has the number of the one before",
 	[ANSWERS_WHILE_IT_CLOSES] = "planted: it answers before it is seen closed",
 	[NO_WORD_AT_THE_END] = "planted: it closes and tells nobody",
+	[NUMBERS_ARE_NOT_COMPARED] = "planted: it opens beside another number that elects",
 };
 
 static enum fault fault;
@@ -98,6 +100,7 @@ static void step(struct evpn_ho_state *state, const struct evpn_ho_facts *facts,
 		wrong.own_since = 0;
 	wrong.may |= fault == IT_MAY_ALWAYS;
 	wrong.forgot &= fault != THE_WORD_IS_KEPT;
+	wrong.by_number &= fault != NUMBERS_ARE_NOT_COMPARED;
 	evpn_ho_step(state, &wrong, out);
 	if (fault == ALL_WORDS_HAVE_ONE_NUMBER)
 		state->word = word;
@@ -160,6 +163,7 @@ enum member {
 	SAYS_CLOSED_FOR_LONG,
 	NO_MARK,
 	NO_MARK_FOR_LONG,
+	ANOTHER_NUMBER,
 	MEMBERS,
 };
 
@@ -171,13 +175,15 @@ static struct evpn_ho_member member_make(enum member kind, bool lower,
 		.here = kind > WENT_BEFORE,
 		.lower = lower,
 		.mark = kind > WENT_BEFORE && kind < NO_MARK,
+		.differs = kind == ANOTHER_NUMBER,
+		.other = kind == ANOTHER_NUMBER ? V + 1 : 0,
 		.p = kind == SAYS_OPEN || kind == SAYS_OPEN_AND_ASKS,
 		.question = kind == ASKS || kind == SAYS_OPEN_AND_ASKS ? N(0x6001 + lower) : 0,
 		.answer = kind == ANSWERS ? state->question : 0,
 		.changed_at = NOW - 1,
 	};
 
-	if (kind == WENT_BEFORE || kind == NO_MARK_FOR_LONG)
+	if (kind == WENT_BEFORE || kind == NO_MARK_FOR_LONG || kind == ANOTHER_NUMBER)
 		member.changed_at = NOW - EVPN_HO_WAIT_MS;
 	if (kind == SAYS_CLOSED_FOR_LONG)
 		member.changed_at = NOW - EVPN_HO_SILENT_MS;
@@ -190,8 +196,8 @@ struct input {
 	enum member kinds[2];
 };
 
-/* may, forgot, the own wait, no report or one, right or wrong, and the four winners */
-#define FACTS  (2 * 2 * 2 * 3 * 4)
+/* may, forgot, the own wait, no report or one, right or wrong, the four winners, by number */
+#define FACTS  (2 * 2 * 2 * 3 * 4 * 2)
 #define INPUTS (FACTS * MEMBERS * MEMBERS)
 
 static void input_make(struct input *in, unsigned int n, const struct evpn_ho_state *state)
@@ -210,6 +216,7 @@ static void input_make(struct input *in, unsigned int n, const struct evpn_ho_st
 		.reported = report,
 		.report = state->word - (report == 2),
 		.winner = (int)(n / 24 % 4) - 2,
+		.by_number = n / 96 % 2,
 		.fresh = FRESH,
 		.members = in->members,
 		.count = 2,
@@ -246,6 +253,8 @@ static bool kind_is_clear(enum member kind, const struct evpn_ho_state *was,
 		/* it is the answer to the question that was out in front of the step */
 		return was->where == EVPN_HO_ASKING && is->last == was->question;
 	case NO_MARK_FOR_LONG:
+	/* where its number elects nobody opens beside it at all, see below */
+	case ANOTHER_NUMBER:
 		return was->won_at && NOW - was->won_at >= EVPN_HO_WAIT_MS;
 	case SAYS_CLOSED_FOR_LONG:
 	case WENT_NOW:
@@ -270,6 +279,9 @@ static void rules(const struct evpn_ho_state *was, const struct input *in,
 	const bool was_shut = was->where == EVPN_HO_CLOSED ||
 			      (was->where == EVPN_HO_ASKING && !was->unseen);
 	const bool lower_open = in->kinds[0] == SAYS_OPEN_AND_ASKS;
+	const bool differs = facts->by_number &&
+			     (in->kinds[0] == ANOTHER_NUMBER || in->kinds[1] == ANOTHER_NUMBER);
+	const bool may = facts->may && !differs;
 
 	rule((out->word == EVPN_HO_SAY_OPEN) == opens, "\"open\" is said when it opens", was, in,
 	     is);
@@ -280,16 +292,20 @@ static void rules(const struct evpn_ho_state *was, const struct input *in,
 	rule(out->word == EVPN_HO_SAY_NOTHING ? is->word == was->word : is->word > was->word,
 	     "each word has a number of its own", was, in, is);
 	if (opens || (is->where == EVPN_HO_OPEN && facts->forgot)) {
-		rule(facts->may && facts->winner == EVPN_HO_SELF,
-		     "it opens as the winner that may", was, in, is);
+		rule(may && facts->winner == EVPN_HO_SELF, "it opens as the winner that may", was,
+		     in, is);
 		rule(facts->own_since <= NOW - EVPN_HO_WAIT_MS, "3 s behind its own routes", was,
 		     in, is);
 		for (unsigned int i = 0; i < 2; i++)
 			rule(kind_is_clear(in->kinds[i], was, is), "beside members that are clear",
 			     was, in, is);
 	}
-	rule(facts->may || (is->where != EVPN_HO_OPEN && is->where != EVPN_HO_ASKING),
+	rule(may || (is->where != EVPN_HO_OPEN && is->where != EVPN_HO_ASKING),
 	     "one that may not neither asks nor is open", was, in, is);
+	rule(out->differs == (!differs			       ? EVPN_HO_NOBODY
+			      : in->kinds[0] == ANOTHER_NUMBER ? 0
+							       : 1),
+	     "it names the member with another number", was, in, is);
 	rule(out->p || (is->where != EVPN_HO_OPEN && (was_shut || told)),
 	     "\"closed\" is said of what was seen closed", was, in, is);
 	rule(!out->p || is->where != EVPN_HO_CLOSED, "one that was seen closed says so", was, in,
@@ -302,13 +318,12 @@ static void rules(const struct evpn_ho_state *was, const struct input *in,
 		     out->answer,
 	     "a closed one answers whoever asks", was, in, is);
 	/* the member with the lower address was open first */
-	rule(!out->gives_way ||
-		     (closes && facts->may && facts->winner != EVPN_HO_NOBODY && lower_open),
+	rule(!out->gives_way || (closes && may && facts->winner != EVPN_HO_NOBODY && lower_open),
 	     "it gives way to one that is open with a lower address", was, in, is);
-	rule(was->where != EVPN_HO_OPEN || !facts->may || facts->forgot || !lower_open ||
+	rule(was->where != EVPN_HO_OPEN || !may || facts->forgot || !lower_open ||
 		     is->where != EVPN_HO_OPEN,
 	     "of two that are open the higher address closes", was, in, is);
-	rule(was->where != EVPN_HO_OPEN || !facts->may || facts->forgot ||
+	rule(was->where != EVPN_HO_OPEN || !may || facts->forgot ||
 		     facts->winner != EVPN_HO_SELF || lower_open || is->where == EVPN_HO_OPEN,
 	     "a winner that is open stays it", was, in, is);
 }

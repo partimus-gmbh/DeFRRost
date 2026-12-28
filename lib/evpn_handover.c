@@ -226,14 +226,19 @@ void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *path
 
 	member->here = count;
 	member->heard |= member->here;
-	member->mark = member->p = false;
+	member->mark = member->differs = member->p = false;
 	member->question = member->answer = 0;
+	member->other = 0;
 	member->bye = evpn_ho_has_left(paths, count, left, v);
 
 	for (unsigned int i = 0; i < count; i++) {
 		const struct evpn_ho_path *path = &paths[i];
 
 		member->mark |= evpn_ho_is_named(path, v);
+		if (path->mark && !path->bye && evpn_ho_names(path->question) != v) {
+			member->differs = true;
+			member->other = evpn_ho_names(path->question);
+		}
 		answered |= evpn_ho_is_named(path, v) && evpn_ho_asks(ours) && path->answer == ours;
 		if (member->bye || !evpn_ho_holds_back(path) ||
 		    evpn_ho_is_over(path, paths, count, v, ours))
@@ -243,6 +248,7 @@ void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *path
 		    (!member->question || evpn_ho_later(path->question, member->question)))
 			member->question = path->question;
 	}
+	member->differs &= !member->mark;
 	if (answered && !member->p && !member->question)
 		member->answer = ours;
 }
@@ -418,9 +424,17 @@ static void evpn_ho_wins(struct evpn_ho_state *state, const struct evpn_ho_facts
 void evpn_ho_step(struct evpn_ho_state *state, const struct evpn_ho_facts *facts,
 		  struct evpn_ho_out *out)
 {
+	bool may = facts->may;
 	uint64_t asked;
 
-	*out = (struct evpn_ho_out){ .waits_for = EVPN_HO_NOBODY };
+	*out = (struct evpn_ho_out){ .waits_for = EVPN_HO_NOBODY, .differs = EVPN_HO_NOBODY };
+	for (unsigned int i = 0; facts->by_number && i < facts->count; i++) {
+		if (!facts->members[i].differs)
+			continue;
+		out->differs = i;
+		may = false;
+		break;
+	}
 
 	if (facts->forgot && state->where == EVPN_HO_OPEN)
 		evpn_ho_close(state, facts, out);
@@ -434,7 +448,7 @@ void evpn_ho_step(struct evpn_ho_state *state, const struct evpn_ho_facts *facts
 	else if (!state->won_at)
 		state->won_at = facts->now;
 
-	if (!facts->may || facts->winner == EVPN_HO_NOBODY) {
+	if (!may || facts->winner == EVPN_HO_NOBODY) {
 		if (state->where == EVPN_HO_ASKING)
 			evpn_ho_stop_asking(state);
 		else if (state->where == EVPN_HO_OPEN)
