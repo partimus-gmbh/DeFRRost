@@ -570,6 +570,16 @@ static bool type5_map_bind(struct bgp *bgp_vrf, afi_t afi, safi_t safi, const ch
 	return true;
 }
 
+enum bgp_cfg_result bgp_evpn_export_map_set(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+					    const char *name)
+{
+	bgp_commit_hold_scope(); /* one command, one transaction */
+
+	if (type5_map_bind(bgp_vrf, afi, safi, name))
+		bgp_evpn_type5_vrf_pass(bgp_vrf);
+	return BGP_CFG_OK;
+}
+
 enum bgp_cfg_result bgp_evpn_advertise_type5_set(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 						 bool gateway_ip, const char *rmap_name,
 						 bool skip_evpn_imported)
@@ -627,7 +637,7 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 	uint16_t suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
 	const char *bound = bgp_vrf->adv_cmd_rmap[afi][safi].name;
 	uint16_t flag_oi_none, flag_oi_gw_ip;
-	bool was_on, was_gateway, map_gone, changed = false;
+	bool was_on, was_gateway, changed = false;
 
 	if (afi == AFI_IP) {
 		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
@@ -659,17 +669,13 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 		return BGP_CFG_OK;
 	}
 
-	/* Off with every option of it. */
+	/* Off with every option of it. The map stays, for the routes without a path. */
 	UNSET_FLAG(*flags, flag_oi_none | flag_oi_gw_ip | suppress_flag);
-	map_gone = type5_map_bind(bgp_vrf, afi, safi, NULL);
 	if (was_gateway)
 		bgp_addpath_type_changed(bgp_vrf);
 	/* no peer keeps a route until a selection that waits has run */
 	if (was_on)
 		bgp_evpn_type5_sources_remove(bgp_vrf, afi);
-	/* the routes without a path stay, without the map that judged them */
-	if (map_gone)
-		bgp_evpn_type5_vrf_pass(bgp_vrf);
 
 	return BGP_CFG_OK;
 }

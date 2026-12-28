@@ -1007,9 +1007,14 @@ extern void bgp_model_evpn_waiting(const struct lyd_node *root,
 /* a bridge domain's subnet routes without the tenant's entry in its domain */
 #define BGP_MODEL_EVPN_SUBNET_NO_DOMAIN                                                           \
 	"subnet routes are IP prefix routes of the tenant's IP-VRF: write an entry of this domain in the l3vpn block of the vpls's vrf"
-/* gateway-ip, readvertise-evpn-routes or export-route-map written while advertise is not enable */
+/* gateway-ip or readvertise-evpn-routes written while advertise is not enable */
 #define BGP_MODEL_EVPN_NO_ADVERTISE                                                               \
 	"this setting shapes the advertised IP prefix routes: write advertise enable in the family"
+/* export-route-map written where the family has no route for it (evpn_maps_validate()) */
+#define BGP_MODEL_EVPN_MAP_NO_ROUTE                                                               \
+	"the map has no IP prefix route to judge: write enable for advertise or "                 \
+	"originate-default-route in the family, or for advertise-subnet-prefix-route in a "       \
+	"bridge domain of the vrf"
 /* behind "rd RD is in A and in B: " */
 #define BGP_MODEL_EVPN_SHARED_RD                                                                  \
 	"an RD names the routes of one EVPN instance (RFC 7432 section 7.9), so two cannot use it"

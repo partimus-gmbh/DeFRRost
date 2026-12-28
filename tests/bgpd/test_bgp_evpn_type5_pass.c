@@ -971,15 +971,13 @@ static void mode_set_of(struct bgp *tenant, enum mode mode)
 	}
 }
 
-/* An export that goes off takes its map and skip-evpn-imported along. */
+/* An export that goes off takes skip-evpn-imported along, its map stays. */
 static void mode_set(enum mode mode)
 {
 	mode_set_of(red, mode);
 	mode_set_of(blue, mode);
-	if (mode == M_OFF) {
-		now.map = MAP_NONE;
+	if (mode == M_OFF)
 		now.skip = false;
-	}
 	now.mode = mode;
 }
 
@@ -1000,10 +998,8 @@ static void mode_gateway(void)
 
 static void map_set(const char *name, enum map map)
 {
-	if (now.mode == M_OFF)
-		return;
 	for (unsigned int f = 0; f < N_FAMILIES; f++)
-		bgp_evpn_advertise_type5_set(red, afis[f], SAFI_UNICAST, false, name, false);
+		bgp_evpn_export_map_set(red, afis[f], SAFI_UNICAST, name);
 	now.map = map;
 }
 
@@ -1043,14 +1039,7 @@ static void map_edited(void)
 
 static void map_goes_of(unsigned int f)
 {
-	static const char *const names[] = {
-		[MAP_METRIC] = "METRIC",   [MAP_DENY] = "DENY",	      [MAP_DENY_ZERO] = "DENY0",
-		[MAP_NEXTHOP] = "NEXTHOP", [MAP_GATEWAY] = "GATEWAY",
-	};
-
-	if (now.map != MAP_NONE)
-		bgp_evpn_advertise_type5_unset(red, afis[f], SAFI_UNICAST, false, names[now.map],
-					       false);
+	bgp_evpn_export_map_set(red, afis[f], SAFI_UNICAST, NULL);
 }
 
 static void map_goes(void)
@@ -1311,6 +1300,7 @@ static void restart(enum mode mode, bool deferred)
 	defer_end();
 	role_back();
 	mode_off();
+	map_goes();
 	default_off();
 	zebra_goes();
 	summary_goes();
