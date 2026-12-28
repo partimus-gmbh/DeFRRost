@@ -1481,9 +1481,9 @@ static const char *neigh_kind(vni_t vni, uint8_t last)
 
 	if (!n)
 		return "none";
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+	if (zebra_evpn_neigh_is_local(n))
 		return "local";
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+	if (!zebra_evpn_neigh_is_remote(n))
 		return "neither";
 	return IS_ZEBRA_NEIGH_ACTIVE(n) ? "remote" : "remote, inactive";
 }

@@ -547,10 +547,10 @@ static const char *entry(void)
 	if (!n)
 		return "none";
 	snprintfrr(buf, sizeof(buf), "%s %c%s%s",
-		   CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) ? "remote" : "local",
+		   zebra_evpn_neigh_is_remote(n) ? "remote" : "local",
 		   'a' + n->emac.octet[5] - 0x0a,
 		   zebra_evpn_neigh_is_static(n) ? " by the peer" : "",
-		   CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE) ? " not active" : "");
+		   zebra_evpn_neigh_is_silent(n) ? " not active" : "");
 	return buf;
 }
 
@@ -1107,7 +1107,7 @@ static void other_has(const char *name, uint8_t last, bool want)
 {
 	const struct ipaddr addr = host(last);
 	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn2, &addr);
-	bool ok = (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) == want;
+	bool ok = (n && zebra_evpn_neigh_is_local(n)) == want;
 
 	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
 	failed |= !ok;
@@ -4109,8 +4109,7 @@ static void start_with_many_hosts(void)
 	for (unsigned int i = 0; i < MANY_HOSTS; i++) {
 		addr = one_of_many(i);
 		n = zebra_evpn_neigh_lookup(evpn, &addr);
-		here += n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
-			!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+		here += n && zebra_evpn_neigh_is_local(n) && !zebra_evpn_neigh_is_silent(n);
 	}
 	printf("%s, a start with many hosts, each is here: %s\n", ipv6 ? "IPv6" : "IPv4",
 	       here == MANY_HOSTS ? "OK" : "failed");

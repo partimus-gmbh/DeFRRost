@@ -4740,7 +4740,8 @@ static void order_state(char *buf, size_t size)
 				  mac->own.gateway_anycast, mac->own.gateway_route,
 				  mac->own.remote_seq, listcount(mac->neigh_list));
 	if (n)
-		len += snprintfrr(buf + len, size - len, " neighbor %x", n->flags);
+		len += snprintfrr(buf + len, size - len, " neighbor %d%d%d%d %x", n->now.who,
+				  n->now.active, n->now.peer_active, n->now.peer_proxy, n->flags);
 	if (vtep)
 		len += snprintfrr(buf + len, size - len, " vtep %d %d", vtep->flood_control,
 				  !vtep->session);
