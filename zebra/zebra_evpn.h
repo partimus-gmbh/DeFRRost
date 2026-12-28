@@ -46,9 +46,8 @@ struct zebra_vtep {
 	 */
 	bool flood_chosen;
 
-	/* Links. */
-	struct zebra_vtep *next;
-	struct zebra_vtep *prev;
+	/* Its place among those of the instance. */
+	struct zebra_vteps_item item;
 
 	/*
 	 * The session that said it last (rib_session_is_stale()),

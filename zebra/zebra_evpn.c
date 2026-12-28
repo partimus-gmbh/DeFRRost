@@ -66,6 +66,13 @@ static const struct message zvtep_flood_str[] = { { VXLAN_FLOOD_DISABLED, VXLAN_
 						  { VXLAN_FLOOD_INHERIT_GLOBAL, "Inherit Global" },
 						  { 0 } };
 
+static int zebra_vtep_cmp(const struct zebra_vtep *a, const struct zebra_vtep *b)
+{
+	return ipaddr_cmp(&a->vtep_ip, &b->vtep_ip);
+}
+
+DECLARE_RBTREE_UNIQ(zebra_vteps, struct zebra_vtep, item, zebra_vtep_cmp);
+
 /*
  * Print a specific EVPN entry. The state is not in json.
  */
@@ -140,7 +147,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 	}
 	zevpn_ep_show(zevpn->binding, NULL, vty, json);
 	zevpn_own_show(zevpn, vty, json);
-	if (!zevpn->vteps) {
+	if (!zebra_vteps_count(&zevpn->vteps)) {
 		if (json == NULL)
 			vty_out(vty, " No remote VTEPs known for this VNI\n");
 		else
@@ -150,7 +157,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 			vty_out(vty, " Remote VTEPs for this VNI:\n");
 		else
 			json_vtep_list = json_object_new_array();
-		for (zvtep = zevpn->vteps; zvtep; zvtep = zvtep->next) {
+		frr_each (zebra_vteps, &zevpn->vteps, zvtep) {
 			const char *flood_str = lookup_msg(
 				zvtep_flood_str, zvtep->flood_control, VXLAN_FLOOD_STR_DEFAULT);
 
@@ -183,18 +190,12 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 void zebra_evpn_print_one(struct zebra_evpn *zevpn, struct vty *vty, json_object *json)
 {
 	struct zebra_vtep *zvtep;
-	uint32_t num_vteps = 0;
+	const uint32_t num_vteps = zebra_vteps_count(&zevpn->vteps);
 	uint32_t num_macs = 0;
 	uint32_t num_neigh = 0;
 	json_object *json_ip_str = NULL;
 	json_object *json_vtep_list = NULL;
 	char buf[PREFIX_STRLEN];
-
-	zvtep = zevpn->vteps;
-	while (zvtep) {
-		num_vteps++;
-		zvtep = zvtep->next;
-	}
 
 	num_macs = num_valid_macs(zevpn);
 	num_neigh = zebra_neigh_db_count(zevpn->neigh_table);
@@ -221,7 +222,7 @@ void zebra_evpn_print_one(struct zebra_evpn *zevpn, struct vty *vty, json_object
 								 : "-");
 		if (num_vteps) {
 			json_vtep_list = json_object_new_array();
-			for (zvtep = zevpn->vteps; zvtep; zvtep = zvtep->next) {
+			frr_each (zebra_vteps, &zevpn->vteps, zvtep) {
 				json_ip_str = json_object_new_string(
 					ipaddr2str(&zvtep->vtep_ip, buf, sizeof(buf)));
 				json_object_array_add(json_vtep_list, json_ip_str);
@@ -451,6 +452,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 
 	/* Create hash table for neighbors */
 	zebra_neigh_db_init(zevpn->neigh_table);
+	zebra_vteps_init(&zevpn->vteps);
 
 	return zevpn;
 }
@@ -486,6 +488,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 
 	/* Free the neighbor hash table. */
 	zebra_neigh_db_fini(zevpn->neigh_table);
+	zebra_vteps_fini(&zevpn->vteps);
 
 	/* Free the MAC hash table. */
 	hash_clean_and_free(&zevpn->mac_table, NULL);
@@ -673,29 +676,13 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 }
 
 /*
- * See if remote VTEP matches with prefix.
- */
-static int zebra_evpn_vtep_match(struct ipaddr *vtep_ip, struct zebra_vtep *zvtep)
-{
-	return ipaddr_is_same(vtep_ip, &zvtep->vtep_ip);
-}
-
-/*
  * Locate remote VTEP in EVPN hash table.
  */
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip)
 {
-	struct zebra_vtep *zvtep;
+	struct zebra_vtep ref = { .vtep_ip = *vtep_ip };
 
-	if (!zevpn)
-		return NULL;
-
-	for (zvtep = zevpn->vteps; zvtep; zvtep = zvtep->next) {
-		if (zebra_evpn_vtep_match(vtep_ip, zvtep))
-			break;
-	}
-
-	return zvtep;
+	return zevpn ? zebra_vteps_find(&zevpn->vteps, &ref) : NULL;
 }
 
 /*
@@ -713,10 +700,7 @@ struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *
 	zvtep->flood_control = flood_control;
 	zvtep->session = session;
 
-	if (zevpn->vteps)
-		zevpn->vteps->prev = zvtep;
-	zvtep->next = zevpn->vteps;
-	zevpn->vteps = zvtep;
+	zebra_vteps_add(&zevpn->vteps, zvtep);
 
 	return zvtep;
 }
@@ -726,14 +710,7 @@ struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *
  */
 int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
 {
-	if (zvtep->next)
-		zvtep->next->prev = zvtep->prev;
-	if (zvtep->prev)
-		zvtep->prev->next = zvtep->next;
-	else
-		zevpn->vteps = zvtep->next;
-
-	zvtep->prev = zvtep->next = NULL;
+	zebra_vteps_del(&zevpn->vteps, zvtep);
 	XFREE(MTYPE_ZEVPN_VTEP, zvtep);
 
 	return 0;
@@ -745,15 +722,14 @@ int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
  */
 int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall, struct l2vni_walk_ctx *l2_wctx)
 {
-	struct zebra_vtep *zvtep, *zvtep_next;
+	struct zebra_vtep *zvtep;
 
 	if (!zevpn)
 		return -1;
 
-	for (zvtep = zevpn->vteps; zvtep; zvtep = zvtep_next) {
+	frr_each_safe (zebra_vteps, &zevpn->vteps, zvtep) {
 		if (l2_wctx && zebra_evpn_sweep_turn_over(l2_wctx->left))
 			break;
-		zvtep_next = zvtep->next;
 		/*
 		 * Skip if we are doing stale cleanup, but this entry is not
 		 * stale.
@@ -839,7 +815,7 @@ void zebra_evpn_handle_flooding_remote_vteps(struct zebra_evpn *zevpn)
 {
 	struct zebra_vtep *zvtep;
 
-	for (zvtep = zevpn->vteps; zvtep; zvtep = zvtep->next) {
+	frr_each (zebra_vteps, &zevpn->vteps, zvtep) {
 		if (zebra_evpn_flooding_head_end(zevpn))
 			zebra_evpn_vtep_install(zevpn, zvtep);
 		else

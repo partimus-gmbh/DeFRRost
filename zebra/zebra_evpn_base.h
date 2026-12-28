@@ -27,6 +27,7 @@ PREDECL_RBTREE_UNIQ(zebra_neigh_wait);
 PREDECL_RBTREE_UNIQ(zevpn_l2_set);
 PREDECL_DLIST(zevpn_svi_waits);
 PREDECL_RBTREE_UNIQ(zebra_evpn_es_words);
+PREDECL_RBTREE_UNIQ(zebra_vteps);
 
 struct zevpn_binding;
 
@@ -90,8 +91,8 @@ struct zebra_evpn {
 	struct prefix *subnets; /* darr */
 	vrf_id_t subnets_vrf_id;
 
-	/* List of remote VTEPs */
-	struct zebra_vtep *vteps;
+	/* Remote VTEPs, by address */
+	struct zebra_vteps_head vteps;
 
 	/*
 	 * The local address and the group of flooded frames that bgpd, PIM
