@@ -1868,6 +1868,57 @@ static bool single_active_looks_at_the_new_evi(void)
 	return zebra_heard("200 open 10") && right && !waits();
 }
 
+static struct bgp_evpn_es *segment_here(void);
+
+/*
+ * The routes of this node are gone with its port, or behind a disable, and those of the others
+ * go on. Nothing is to be decided for it, so each route costs a look at its own EVI.
+ */
+static bool looks_at_one_evi_without_its_routes(void)
+{
+	bool right;
+
+	settled();
+	given("its routes are gone", !segment_here()->out.out);
+	node_route(ABOVE, 1, true);
+	evis_looked_at = 0;
+	node_route(ABOVE, 0, true);
+	printf("it comes: %u EVIs looked at for a route of one\n", evis_looked_at);
+	right = evis_looked_at == 1;
+	evis_looked_at = 0;
+	node_route(ABOVE, 0, false);
+	printf("it goes: %u EVIs looked at for a route of one\n", evis_looked_at);
+	return right && evis_looked_at == 1;
+}
+
+/* A single-active segment with its routes out, and another node that is there */
+static void single_active_beside_another(void)
+{
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	node_says(ABOVE, &above_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	settled();
+	given("its routes are out", segment_here()->out.out);
+}
+
+static bool port_down_looks_at_one_evi(void)
+{
+	single_active_beside_another();
+	zebra_names_segment(9, false);
+	return looks_at_one_evi_without_its_routes();
+}
+
+static bool disabled_looks_at_one_evi(void)
+{
+	single_active_beside_another();
+	leaves = SINGLE_ACTIVE DISABLED;
+	given("it is disabled", configured(""));
+	return looks_at_one_evi_without_its_routes();
+}
+
 /*
  * In the beginning of an all-active segment both wait, and this node forwards for neither. An
  * EVI whose time is over is looked at all the same, else the beginning does not end with it.
@@ -4641,6 +4692,8 @@ int main(int argc, char **argv)
 		{ "an A-D route costs a look at one EVI", looks_at_one_evi, true },
 		{ "a new EVI costs a look at one EVI", all_active_looks_at_the_new_evi },
 		{ "and so at a single-active segment", single_active_looks_at_the_new_evi },
+		{ "a port that is down costs no more than that", port_down_looks_at_one_evi },
+		{ "nor does a disabled segment", disabled_looks_at_one_evi },
 		{ "the beginning ends where another node forwards",
 		  beginning_ends_where_another_forwards },
 		{ "a look asks once for what all EVIs have in common", looks_once_at_each, true },

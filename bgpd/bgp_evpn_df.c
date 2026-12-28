@@ -1342,6 +1342,29 @@ static void df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool me
 	es->df_marked |= !all || !said;
 }
 
+static enum evpn_ho_port df_es_port(const struct bgp_evpn_es *es)
+{
+	if (bgp_evpn_df_one_forwarder(es) &&
+	    (!bgp_zebra_evpn_connected() || bgp_model_evpn_replay_open() ||
+	     CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE)))
+		return EVPN_HO_PORT_UNKNOWN;
+	return CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP) &&
+			       !CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS)
+		       ? EVPN_HO_PORT_UP
+		       : EVPN_HO_PORT_DOWN;
+}
+
+/*
+ * The ES route is out or can come at once: the segment has an RD, its port is up and it is
+ * enabled. Without that there is no role to decide, whatever the others say.
+ */
+static bool df_es_can_come(const struct bgp_evpn_es *es)
+{
+	return es->es_base_frag && es->es_base_frag->rd_held &&
+	       df_es_port(es) == EVPN_HO_PORT_UP &&
+	       bgp_evpn_df_entry(&es->esi) != EVPN_ES_ENTRY_DISABLED;
+}
+
 /*
  * The step of this node by what the others say, for the route that the settle or the step of
  * the segment sends behind it. The settle asks for it where the ES route comes back. Whether
@@ -1371,7 +1394,8 @@ static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 	/* one that is away and does not wait is not out, or goes out with what is configured */
 	if (!conf ||
 	    (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back && conf->non_revertive) ||
-	    (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back && !one) ||
+	    (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back &&
+	     (!one || !df_es_can_come(es))) ||
 	    (es->df_own.state == EVPN_DF_OWN_CONFIGURED && !conf_changed && !facts.cut))
 		return false;
 	m = df_members_get(es);
@@ -1397,18 +1421,6 @@ static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 /* ------------------------------------------------------------------ */
 /* what the routes of a segment say                                   */
 /* ------------------------------------------------------------------ */
-
-static enum evpn_ho_port df_es_port(const struct bgp_evpn_es *es)
-{
-	if (bgp_evpn_df_one_forwarder(es) &&
-	    (!bgp_zebra_evpn_connected() || bgp_model_evpn_replay_open() ||
-	     CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE)))
-		return EVPN_HO_PORT_UNKNOWN;
-	return CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP) &&
-			       !CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS)
-		       ? EVPN_HO_PORT_UP
-		       : EVPN_HO_PORT_DOWN;
-}
 
 bool bgp_evpn_df_es_ended(const struct bgp_evpn_es *es)
 {
@@ -1488,8 +1500,7 @@ enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
 		return was.out ? EVPN_HO_ES_WITHDRAWS : EVPN_HO_ES_KEEPS;
 	}
 	/* no time to wait for the others: what it says goes out with its other routes */
-	if (one && keyed && facts.port == EVPN_HO_PORT_UP && !facts.disabled &&
-	    es->df_own.state == EVPN_DF_OWN_AWAY)
+	if (one && es->df_own.state == EVPN_DF_OWN_AWAY && df_es_can_come(es))
 		(void)df_own_look(es, false);
 	wished = df_wished(es);
 	away = !keyed || df_own_waits(es);

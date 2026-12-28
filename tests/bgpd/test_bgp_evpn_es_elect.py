@@ -62,6 +62,8 @@ for case in [
     "an A-D route costs a look at one EVI",
     "a new EVI costs a look at one EVI",
     "and so at a single-active segment",
+    "a port that is down costs no more than that",
+    "nor does a disabled segment",
     "the beginning ends where another node forwards",
     "a look asks once for what all EVIs have in common",
     "an EVI is not forgotten for the route of another",
