@@ -98,6 +98,7 @@ enum fault {
 	FAULT_MAC_SEEN_IS_MAC_HERE,
 	FAULT_QUESTION_IS_AN_ANSWER,
 	FAULT_MISS_IS_THE_END,
+	FAULT_ASKED_ONCE_ALONE,
 };
 
 static enum fault fault;
@@ -786,6 +787,10 @@ static struct zneigh_answer kernel_answer(struct krow *k, enum zfdb_dev_msg msg,
 		answer = (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ROW, .row = read_row(k) };
 	else if (msg == ZFDB_DEV_MSG_DELETE)
 		*k = (struct krow){};
+	else if (write->use && !k->there)
+		answer = error(ENOENT);
+	else if (write->use)
+		k->state = NUD_INCOMPLETE;
 	else
 		*k = (struct krow){ .there = true,
 				    .learned = write->learned,
@@ -2645,6 +2650,16 @@ struct back {
 	bool at, here;
 	/* the kernel knows the mark, and the host answers when it is asked */
 	bool vouches, answers;
+	/*
+	 * the host has no address until it asks for its gateway. A question of zebra's has
+	 * ended without an answer, and it may be asked once more
+	 */
+	bool late, may_ask;
+	/*
+	 * the kernel asks because zebra wrote the row so, not for a packet, and the host has
+	 * asked for its gateway behind the last question
+	 */
+	bool ours, behind;
 	/* it has asked for its gateway since it came, and it has ever said its address */
 	bool said, known;
 	int64_t now;
@@ -2671,6 +2686,8 @@ enum back_event {
 	BACK_USED,
 	/* what comes of the kernel's question */
 	BACK_ASKED,
+	/* a late host has its address behind the last question, and nobody has asked again */
+	BACK_ASKED_BEFORE,
 	/* the row is told while the kernel asks: the table is read, or a program has changed it */
 	BACK_HEARD_ASKED,
 	BACK_SEND,
@@ -2712,8 +2729,12 @@ static struct zneigh_facts back_facts(const struct back *w, const struct ethaddr
 static struct zneigh_wish back_wish(const struct back *w, const struct ethaddr *left)
 {
 	const struct zneigh_facts facts = back_facts(w, left);
+	struct zneigh_wish wish = zneigh_wish(&facts);
 
-	return zneigh_wish(&facts);
+	zneigh_wish_seen(&wish, &facts, w->obj.state != ZFDB_NONE ? &w->obj : NULL);
+	if (fault == FAULT_ASKED_ONCE_ALONE)
+		wish.again = false;
+	return wish;
 }
 
 static void back_step(struct back *w, enum zfdb_event_kind kind,
@@ -2777,8 +2798,18 @@ static void back_done(struct back *w, bool refused)
 {
 	const struct path path = { .no_writes = refused };
 	const bool marked = krow_marked(&w->row);
+	const uint16_t state = w->row.state;
 	struct trace t = operate_wish(&w->row, w->obj.sent, &path);
 
+	if (state != NUD_PROBE) {
+		w->ours = w->row.state == NUD_PROBE;
+		w->behind = false;
+	}
+	/* the kernel has resolved nothing by itself here */
+	if (w->late && w->row.state == NUD_INCOMPLETE && state != NUD_INCOMPLETE) {
+		w->broke = w->broke || !w->may_ask;
+		w->may_ask = false;
+	}
 	w->done = true;
 	w->result = t.result;
 	/* a row whose mark the kernel does not let go is not written by the operation */
@@ -2821,6 +2852,7 @@ static void back_read(struct back *w)
 	const struct zneigh_row row = read_row(&first.row);
 	const struct zneigh_facts facts = back_facts(w, &row.mac);
 	struct zneigh_wish wish;
+	bool known;
 
 	w->n--;
 	memmove(w->way, w->way + 1, w->n * sizeof(w->way[0]));
@@ -2845,13 +2877,18 @@ static void back_read(struct back *w)
 	case ZNEIGH_NEWS_NONE:
 		break;
 	}
-	if (w->obj.state != ZFDB_NONE)
+	known = w->obj.state != ZFDB_NONE;
+	if (known)
 		zneigh_shown(&w->obj, &row);
 	wish = back_wish(w, w->obj.state != ZFDB_NONE ? &w->obj.shown : &row.mac);
-	if (!zneigh_as_wished(&row, &wish) ||
-	    (w->obj.state == ZFDB_NONE && krow_marked(&first.row))) {
+	/* as zneigh_table_heard() */
+	if (zneigh_as_wished(&row, &wish) && !wish.again && zneigh_is_over(&w->obj)) {
+		back_step(w, ZFDB_EV_DEVICE_ENDED, NULL);
+	} else if (!zneigh_as_wished(&row, &wish) || wish.again ||
+		   (w->obj.state == ZFDB_NONE && krow_marked(&first.row))) {
 		back_step(w, ZFDB_EV_KICK, NULL);
-		zneigh_shown(&w->obj, &row);
+		if (!known)
+			zneigh_shown(&w->obj, &row);
 	}
 }
 
@@ -2862,6 +2899,7 @@ static bool walks_static;
 static bool back_event(struct back *w, enum back_event e)
 {
 	bool valid = w->row.there && state_has_mac(w->row.state);
+	bool answered;
 
 	/* an operation that is done can tell of a delete, and has an answer */
 	if (w->n + 2 > UNDER_WAY_MAX && e != BACK_READ && e != BACK_SEND && e != BACK_ANSWER)
@@ -2872,7 +2910,7 @@ static bool back_event(struct back *w, enum back_event e)
 		if (w->at == (e == BACK_COMES))
 			return false;
 		w->at = !w->at;
-		w->said = false;
+		w->said = w->behind = false;
 		w->way[w->n++] = (struct back_way){ .mac = true, .here = w->at };
 		return true;
 	case BACK_ROUTE_COMES:
@@ -2908,6 +2946,7 @@ static bool back_event(struct back *w, enum back_event e)
 			return false;
 		w->said = true;
 		w->known = true;
+		w->behind = valid && w->row.state == NUD_PROBE && w->ours;
 		if (valid)
 			return true;
 		w->row.there = true;
@@ -2919,18 +2958,31 @@ static bool back_event(struct back *w, enum back_event e)
 		if (!valid || w->row.state != NUD_STALE)
 			return false;
 		w->row.state = NUD_PROBE;
+		w->ours = false;
 		back_told(w);
 		return true;
 	case BACK_ASKED:
-		if (!valid || w->row.state != NUD_PROBE)
+	case BACK_ASKED_BEFORE:
+		if (e == BACK_ASKED_BEFORE && (!w->late || !w->behind || w->row.synced || !valid))
 			return false;
-		w->known |= w->at && w->answers;
-		if (w->at && w->answers)
+		if (!w->row.there || (w->row.state != NUD_PROBE && w->row.state != NUD_INCOMPLETE))
+			return false;
+		answered = w->at && w->answers && (!w->late || w->said) && e == BACK_ASKED;
+		/* the kernel takes three seconds for that, and the operation has its answer before */
+		if (w->late && !answered && w->out && w->done)
+			return false;
+		w->known |= answered;
+		w->behind = false;
+		if (answered) {
+			w->row.mac = A;
 			w->row.state = NUD_REACHABLE;
-		else if (w->row.synced)
+		} else if (w->row.synced) {
 			w->row.state = NUD_STALE;
-		else
-			w->row = (struct krow){};
+		} else {
+			w->may_ask = w->row.state == NUD_PROBE;
+			w->row = (struct krow){ .there = w->late,
+						.state = w->late ? NUD_FAILED : NUD_NONE };
+		}
 		back_told(w);
 		return true;
 	case BACK_HEARD_ASKED:
@@ -3080,8 +3132,11 @@ static uint64_t back_hash(const struct back *w)
 	c.obj[9] = w->obj.sent.ask;
 	c.obj[10] = w->obj.next_try > w->now;
 	c.obj[11] = w->obj.sent.heard;
-	c.obj[12] = w->blind | w->own << 1 | w->broke << 2 | w->known << 3;
-	c.obj[13] = w->obj.given_up;
+	c.obj[12] = w->blind | w->own << 1 | w->broke << 2 | w->known << 3 |
+		    (w->late && w->ours) << 4;
+	c.obj[13] = w->obj.given_up | w->obj.asked << 1 | w->obj.again << 2 | w->behind << 3 |
+		    w->may_ask << 4 | w->obj.sent.again << 5 | w->result.asked << 6 |
+		    w->obj.sent.there << 7;
 	c.macs[3] = mac_number(&w->obj.noted);
 	c.macs[0] = mac_number(&w->obj.shown);
 	c.macs[1] = mac_number(&w->obj.wrote[0]);
@@ -3091,7 +3146,7 @@ static uint64_t back_hash(const struct back *w)
 		c.way[i][0] = w->way[i].answer;
 		c.way[i][1] = w->way[i].mac;
 		c.way[i][2] = w->way[i].here;
-		c.way[i][3] = w->way[i].result.outcome;
+		c.way[i][3] = w->way[i].result.outcome | w->way[i].result.asked << 4;
 	}
 	return ((uint64_t)jhash(&c, sizeof(c), 1) << 32 | jhash(&c, sizeof(c), 2)) | 1;
 }
@@ -3119,7 +3174,7 @@ static bool walk_backs(const struct back *from, uint8_t left)
 	return true;
 }
 
-static unsigned int walk_every_back(bool with_static)
+static unsigned int walk_every_back(bool with_static, bool late)
 {
 	unsigned int walked = 0;
 	bool ok = true;
@@ -3128,6 +3183,7 @@ static unsigned int walk_every_back(bool with_static)
 	for (int n = 0; n < 4 && ok; n++) {
 		/* the route has come, and its row is to be written */
 		struct back w = {
+			.late = late,
 			.now = 1000000,
 			.kind = ZNEIGH_KIND_REMOTE,
 			.route = true,
@@ -3145,18 +3201,25 @@ static unsigned int walk_every_back(bool with_static)
 	return ok ? walked : 0;
 }
 
-static unsigned int walked_backs, walked_static_backs;
+static unsigned int walked_backs, walked_static_backs, walked_late_backs;
 
 static bool backs_right(void)
 {
-	walked_backs = walk_every_back(false);
+	walked_backs = walk_every_back(false, false);
 	return walked_backs;
 }
 
 static bool static_backs_right(void)
 {
-	walked_static_backs = walk_every_back(true);
+	walked_static_backs = walk_every_back(true, false);
 	return walked_static_backs;
+}
+
+/* As with DHCP or SLAAC: the MAC speaks first, and has the address some seconds later */
+static bool late_backs_right(void)
+{
+	walked_late_backs = walk_every_back(false, true);
+	return walked_late_backs;
 }
 
 static void turn(struct world *w)
@@ -3491,6 +3554,7 @@ static const struct {
 	  backs_right },
 	{ "news: every order of the same where a peer can call the MAC a static one",
 	  static_backs_right },
+	{ "news: every order of a host that gets its address behind its MAC", late_backs_right },
 	{ "object: every order of the events", objects_right },
 };
 
@@ -3547,6 +3611,8 @@ static const struct {
 	{ FAULT_LOST_IS_DONE, "a lost answer is taken for done", operations_right },
 	{ FAULT_LOST_IS_DONE, "a lost answer is not tried again", seq_lost },
 	{ FAULT_MISS_IS_THE_END, "one look that misses a row is believed", known_rows_right },
+	{ FAULT_ASKED_ONCE_ALONE, "a host that gets its address late is not asked again",
+	  late_backs_right },
 	{ FAULT_WISH_AT_THE_KICK, "the wish is the one of the kick", seq_changed_while_due },
 	{ FAULT_BELL_ENDS_THE_PAUSE, "a message ends the pause", seq_pause },
 	{ FAULT_STATE_COMPARED, "the state of a synchronized row is compared", seq_probes },
@@ -3612,16 +3678,17 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(checks); i++)
 		check(checks[i].name, checks[i].run());
 
-	printf("%u sets of facts, %u messages, %u starts, %u paths, %u of a known row, %u with a writer, %u orders, %u states, %u of who has said a MAC, %u of who comes, %u of who comes back, %u with a static MAC\n",
+	printf("%u sets of facts, %u messages, %u starts, %u paths, %u of a known row, %u with a writer, %u orders, %u states, %u of who has said a MAC, %u of who comes, %u of who comes back, %u with a static MAC, %u with a late address\n",
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_known,
 	       walked_writers, walked_orders, walked_states, walked_sayings, walked_claims,
-	       walked_backs, walked_static_backs);
+	       walked_backs, walked_static_backs, walked_late_backs);
 	check("the walks have the size they were written for",
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
 		      walked_states == 595930 && walked_sayings == 111065 &&
-		      walked_claims == 335452 && walked_backs == 60186 &&
-		      walked_static_backs == 145329);
+		      walked_claims == 333668 && walked_backs == 63703 &&
+		      walked_static_backs == 151851 && walked_late_backs == 57482 &&
+		      walked_known == 2116);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {

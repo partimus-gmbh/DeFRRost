@@ -38,6 +38,7 @@ CASES = [
     "news: every order of a host, the peer, the row and a restart",
     "news: every order of a host that comes back with its MAC, the route and the row",
     "news: every order of the same where a peer can call the MAC a static one",
+    "news: every order of a host that gets its address behind its MAC",
     "object: every order of the events",
     "the walks have the size they were written for",
 ]
@@ -69,6 +70,7 @@ FAULTS = [
     "a lost answer is taken for done",
     "a lost answer is not tried again",
     "one look that misses a row is believed",
+    "a host that gets its address late is not asked again",
     "the wish is the one of the kick",
     "a message ends the pause",
     "the state of a synchronized row is compared",
