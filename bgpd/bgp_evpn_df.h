@@ -136,6 +136,12 @@ extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
 /* The memory of a segment, or of an EVI of one, local or not. */
 extern void bgp_evpn_df_es_new(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_es_free(struct bgp_evpn_es *es);
+/* What the handover of the EVI stands on is another one (bgp_evpn_handover.h). */
+extern void bgp_evpn_df_evi_ask(struct bgp_evpn_es_evi *es_evi);
+/* The same, and what this node heard may lack a node: its wait for the others begins anew. */
+extern void bgp_evpn_df_evi_waits_anew(struct bgp_evpn_es_evi *es_evi);
+/* zebra saw the EVI closed behind the word with this count, of the life with that number. */
+extern void bgp_evpn_df_evi_closed(struct bgp_evpn_es_evi *es_evi, uint64_t number, uint32_t count);
 extern void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi);
 
 /*

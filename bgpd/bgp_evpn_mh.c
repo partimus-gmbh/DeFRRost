@@ -1201,13 +1201,18 @@ static void bgp_evpn_es_evi_settle(struct bgp_evpn_es_evi *es_evi, bool stays)
 	};
 	enum bgp_evpn_es_act act;
 	struct prefix_evpn p;
+	bool there;
 
 	stays = stays && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
 	/* in front of the route, which has what the record says */
 	bgp_evpn_handover_settle(es_evi, stays);
 	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
+	/* one that is out goes on, a new one waits for what this node can say of itself */
+	there = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn), false) ==
+		BGP_EVPN_ES_ACT_WITHDRAW;
 	act = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn),
-				    bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn)));
+				    bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn)) &&
+					    (there || !bgp_evpn_handover_first_waits(es_evi)));
 	if (act == BGP_EVPN_ES_ACT_ORIGINATE)
 		bgp_evpn_type1_route_update(bgp, es, vpn, NULL, &p);
 	else if (act == BGP_EVPN_ES_ACT_WITHDRAW)
@@ -4908,6 +4913,18 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 
 	bgp_evpn_local_es_evi_do_del(es_evi);
 	return 0;
+}
+
+void bgp_evpn_local_es_evi_closed(struct bgp *bgp, const esi_t *esi,
+				  const struct zapi_evpn_es_closed *closed)
+{
+	struct evpn_bd *vpn = evpn_bd_lookup(bgp, closed->name.wire.vni);
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	struct bgp_evpn_es_evi *es_evi = es && vpn ? bgp_evpn_es_evi_find(es, vpn) : NULL;
+
+	if (!es_evi || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+		return;
+	bgp_evpn_df_evi_closed(es_evi, closed->number, closed->count);
 }
 
 /*

@@ -25,6 +25,7 @@
 #include <fcntl.h>
 
 #include "buffer.h"
+#include "darr.h"
 #include "frrevent.h"
 #include "jhash.h"
 #include "json.h"
@@ -73,6 +74,15 @@ static struct bgp *base;
 static struct peer *from[2];
 static int failed;
 
+/* What a case stands on, not under test: without it the case says nothing. */
+static void given(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("setup failed: %s\n", what);
+	exit(1);
+}
+
 /* ------------------------------------------------------------------ */
 /* the stand-ins                                                      */
 /* ------------------------------------------------------------------ */
@@ -98,6 +108,12 @@ static int node_of(const struct attr *attr)
 	return -1;
 }
 
+/* The neighbors hold this node, and it hears them. */
+bool __wrap_bgp_evpn_lease_may_open(bool is_open)
+{
+	return true;
+}
+
 bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 {
 	return true;
@@ -110,14 +126,62 @@ struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 	return (struct bgp_path_nht_result){ .says = true, .valid = node < 0 || resolves[node] };
 }
 
+/* The seconds that passed for bgpd: no more than a case says, however slow this machine is. */
+static time_t clock_now = 1000;
+
+int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
+{
+	if (clock != CLOCK_MONOTONIC)
+		return __real_clock_gettime(clock, ts);
+	*ts = (struct timespec){ .tv_sec = clock_now };
+	return 0;
+}
+
 enum evpn_first_routes __wrap_bgp_evpn_first_routes(void)
 {
 	return EVPN_FIRST_ROUTES_IN;
 }
 
+/* What zebra saw closed and has not reported, a darr. */
+static struct zapi_evpn_es_closed *seen_closed;
+
+/* A word that closes is done at once here: the report is on its way. */
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
+	struct zapi_evpn_es_role role;
+	struct stream *s = zclient->obuf;
+	uint16_t count;
+	esi_t esi;
+
+	if (stream_getw_from(s, ZAPI_HEADER_CMD_LOCATION) != ZEBRA_EVPN_ES_ROLE)
+		return ZCLIENT_SEND_SUCCESS;
+	s = stream_dup(s);
+	stream_set_getp(s, ZEBRA_HEADER_SIZE);
+	stream_get(&esi, s, sizeof(esi));
+	stream_getw(s);
+	for (count = stream_getw(s); count; count--) {
+		given("a word can be read", zapi_evpn_es_role_decode(s, &role));
+		if (role.word == EVPN_DF_WORD_NOT && role.count)
+			*darr_append(seen_closed) = (struct zapi_evpn_es_closed){
+				.name = role.name,
+				.number = role.number,
+				.count = role.count,
+			};
+	}
+	stream_free(s);
 	return ZCLIENT_SEND_SUCCESS;
+}
+
+/* Whether there was one to report. */
+static bool reported(void)
+{
+	struct zapi_evpn_es_closed *closed;
+	const bool any = darr_len(seen_closed);
+
+	darr_foreach_p (seen_closed, closed)
+		bgp_evpn_local_es_evi_closed(base, &segment, closed);
+	darr_free(seen_closed);
+	return any;
 }
 
 static bool is_per_evi(const struct bgp_dest *dest)
@@ -158,15 +222,6 @@ void __wrap_bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_
 	    bgp_table_rd_child(bgp_dest_table(dest)))
 		own_look_at(pi);
 	__real_bgp_process(bgp, dest, pi, afi, safi);
-}
-
-/* What a case stands on, not under test: without it the case says nothing. */
-static void given(const char *what, bool holds)
-{
-	if (holds)
-		return;
-	printf("setup failed: %s\n", what);
-	exit(1);
 }
 
 static void check(const char *name, bool ok)
@@ -218,13 +273,12 @@ static void settled(void)
 {
 	unsigned int sent;
 
-	for (int i = 0; i < 4; i++)
-		turn();
-	/* thousands of routes take more than one turn */
+	/* thousands of routes take more than these turns, and so does what a report leads to */
 	do {
 		sent = own_sent;
-		turn();
-	} while (sent != own_sent);
+		for (int i = 0; i < 4; i++)
+			turn();
+	} while (reported() || sent != own_sent);
 }
 
 /* ------------------------------------------------------------------ */
@@ -350,14 +404,11 @@ static void waits_end(void)
 	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
 	struct event over = { .arg = es };
 	void (*func)(struct event *event);
-	struct bgp_evpn_es_evi *es_evi;
-	struct listnode *node;
 
+	/* and a moment more */
+	clock_now += EVPN_DF_WAIT_MS / 1000 + 1;
 	if (!es || !es->t_df_wait)
 		return;
-	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
-	es->port_wait.since -= EVPN_DF_WAIT_MS;
 	func = es->t_df_wait->func;
 	event_cancel(&es->t_df_wait);
 	func(&over);
@@ -682,7 +733,10 @@ static void own_look(struct bgp_path_info *pi, void *arg)
 	own->wire = evpn_ho_wire_decode(ecom->val, ecom->size * ECOMMUNITY_SIZE, &own->ignored);
 }
 
-/* This node's route says what the election and zebra's last word are, or none of it. */
+/*
+ * This node's route says where it is with the EVI, or none of it: whether it is open, who the
+ * backup is unless it is, and the question it asks or asked last.
+ */
 static bool own_right(unsigned int i)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
@@ -690,6 +744,7 @@ static bool own_right(unsigned int i)
 	const struct bgp_evpn_es_evi *es_evi = es ? bgp_evpn_es_evi_find(es, bd) : NULL;
 	struct json_object *json, *election;
 	struct own own = { .vni = vni_of(i) };
+	const char *state;
 	bool backup, right;
 
 	routes_each(own_look, &own);
@@ -701,11 +756,20 @@ static bool own_right(unsigned int i)
 		json = shown_of(vni_of(i), false);
 		election = member_of(json_object_array_get_idx(json, 0), "election");
 		backup = strmatch(string_of(election, "backup"), itself_at());
+		state = string_of(member_of(json_object_array_get_idx(json, 0), "handover"),
+				  "state");
+		/* zebra has closed all that it was told to close */
+		right = strmatch(state, "open") || strmatch(state, "asking") ||
+			strmatch(state, "closed");
+		right &= own.routes == 1 && own.communities == 4 + !!own.wire.answer &&
+			 !own.ignored && own.wire.mark &&
+			 evpn_ho_names(own.wire.question) == number_of(i) &&
+			 (!own.wire.answer || strmatch(state, "closed")) &&
+			 (evpn_ho_asks(own.wire.question) || strmatch(state, "closed")) &&
+			 own.wire.said.p == (es_evi->df.told == EVPN_DF_WORD_OPEN) &&
+			 own.wire.said.p == strmatch(state, "open") &&
+			 own.wire.said.b == (backup && !own.wire.said.p);
 		json_object_free(json);
-		right = own.routes == 1 && own.communities == 4 && !own.ignored && own.wire.mark &&
-			own.wire.question == evpn_ho_number(number_of(i), 0) && !own.wire.answer &&
-			own.wire.said.p == (es_evi->df.told == EVPN_DF_WORD_OPEN) &&
-			own.wire.said.b == backup;
 	}
 	if (!right)
 		printf("VNI %u: %u own routes, %u communities, p %d b %d question %" PRIx64
@@ -1092,17 +1156,20 @@ static void es_route(bool there)
 	settled();
 }
 
-static double since(const struct timeval *began)
+/* The time of this machine in ms, not that of bgpd */
+static double real_ms(void)
 {
-	return monotime_since(began, NULL) / 1000.0;
+	struct timespec ts;
+
+	__real_clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;
 }
 
 /* Both nodes have a route for each EVI, by both neighbors. */
 static double many_routes(bool there)
 {
-	struct timeval began;
+	const double began = real_ms();
 
-	monotime(&began);
 	for (unsigned int i = 0; i < here.evis; i++)
 		for (int node = 0; node < 2; node++) {
 			const struct content is = {
@@ -1113,13 +1180,13 @@ static double many_routes(bool there)
 				route(by, 1000 + i * 2 + node, node, there ? &is : NULL);
 		}
 	settled();
-	return since(&began);
+	return real_ms() - began;
 }
 
 static void many_case(void)
 {
 	double with, without, ask;
-	struct timeval began;
+	double began;
 	unsigned int count;
 	bool right;
 
@@ -1158,9 +1225,9 @@ static void many_case(void)
 	printf("16000 routes of two nodes without records: %.0f ms\n", without);
 
 	here.mode = SINGLE_ACTIVE;
-	monotime(&began);
+	began = real_ms();
 	configured();
-	ask = since(&began);
+	ask = real_ms() - began;
 	printf("4000 records begin beside 16000 routes, with the commit: %.0f ms\n", ask);
 	check("the routes of 4000 EVIs", right);
 	many_routes(false);

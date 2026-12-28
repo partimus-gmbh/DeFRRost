@@ -18,7 +18,10 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
+extern int __real_clock_gettime(clockid_t clock, struct timespec *ts);
+extern int __wrap_clock_gettime(clockid_t clock, struct timespec *ts);
 extern enum evpn_first_routes __wrap_bgp_evpn_first_routes(void);
+extern bool __wrap_bgp_evpn_lease_may_open(bool is_open);
 extern bool __wrap_bgp_nht_peer_ask(struct peer *asking);
 extern struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi);
 extern void __real_bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,

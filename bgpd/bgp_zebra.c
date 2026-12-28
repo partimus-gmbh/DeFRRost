@@ -3807,6 +3807,8 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 
 	/* zebra forgets the route notifications of this connection */
 	bm->route_notify_requested = false;
+	/* nothing can be opened or closed: the other nodes of the segments are not asked */
+	bgp_evpn_df_mark_all();
 	bgp_ra_zebra_lost();
 
 	/*
@@ -4038,6 +4040,30 @@ static int bgp_zebra_process_local_es_del(ZAPI_CALLBACK_ARGS)
 
 	bgp_evpn_local_es_del(bgp, &esi);
 
+	return 0;
+}
+
+/* EVIs of a segment that zebra saw closed at its port, and that have no host there any more. */
+static int bgp_zebra_process_es_closed(ZAPI_CALLBACK_ARGS)
+{
+	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
+	struct stream *s = zclient->ibuf;
+	struct zapi_evpn_es_closed closed;
+	uint16_t count;
+	esi_t esi;
+
+	if (!bgp)
+		return 0;
+	if (!stream_get2(&esi, s, sizeof(esi)) || !stream_getw2(s, &count))
+		return -1;
+	for (; count; count--) {
+		if (!zapi_evpn_es_closed_decode(s, &closed)) {
+			zlog_err("Rx closed EVIs from zebra: %u of them cannot be read", count);
+			return -1;
+		}
+		if (!bgp_zebra_evpn_dropped(&closed.name, "ES-EVI that is closed"))
+			bgp_evpn_local_es_evi_closed(bgp, &esi, &closed);
+	}
 	return 0;
 }
 
@@ -5008,6 +5034,7 @@ static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_VNI_ADD] = bgp_zebra_process_local_vni,
 	[ZEBRA_LOCAL_ES_EVI_ADD] = bgp_zebra_process_local_es_evi,
 	[ZEBRA_LOCAL_ES_EVI_DEL] = bgp_zebra_process_local_es_evi,
+	[ZEBRA_EVPN_ES_CLOSED] = bgp_zebra_process_es_closed,
 	[ZEBRA_VNI_DEL] = bgp_zebra_process_local_vni,
 	[ZEBRA_MACIP_ADD] = bgp_zebra_process_local_macip,
 	[ZEBRA_MACIP_DEL] = bgp_zebra_process_local_macip,

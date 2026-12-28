@@ -17,7 +17,9 @@
  *   or not. The import pass alone writes and ends contributions
  *   (EVPN_IMPORT_MEMBER).
  *
- * Nothing decides by a record yet. It is shown.
+ * - Where this node is with the EVI (struct evpn_ho_state). The pass of the
+ *   election makes the steps, and nothing else does: whoever changes what a step
+ *   stands on marks the EVI (bgp_evpn_df_evi_ask()).
  *
  * A contribution holds no lock on its path. It ends with it: the path leaves
  * the table by way of a pass that ends all it has (bgp_rib_remove(),
@@ -29,6 +31,7 @@
 #ifndef _FRR_BGP_EVPN_HANDOVER_H
 #define _FRR_BGP_EVPN_HANDOVER_H
 
+#include "lib/evpn_df_word.h"
 #include "lib/evpn_handover.h"
 #include "lib/ipaddr.h"
 #include "lib/json.h"
@@ -61,13 +64,54 @@ extern size_t bgp_evpn_handover_said(const struct bgp_evpn_es_evi *es_evi,
 				     uint8_t out[EVPN_HO_WIRE_OCTETS]);
 
 /*
- * From within the pass of the election. Both only mark: the routes go out in an event of
- * their own, one for each EVI however often it was marked.
+ * The first route of the EVI is held back: until zebra has seen the EVI closed, or shown for
+ * 3 s that it cannot. A route that is out already is not held.
  */
-/* zebra was told whether the EVI is open */
-extern void bgp_evpn_handover_told(struct bgp_evpn_es_evi *es_evi, bool open);
-/* the EVI has the number v, and this node is its backup or not */
-extern void bgp_evpn_handover_elected(struct bgp_evpn_es_evi *es_evi, uint32_t v, bool backup);
+extern bool bgp_evpn_handover_first_waits(const struct bgp_evpn_es_evi *es_evi);
+
+/* What a step of the EVI stands on beside its record. */
+struct bgp_evpn_handover_look {
+	/* ms of monotime */
+	int64_t now;
+	/* the number of the EVI in the election */
+	uint32_t number;
+	/* the answer of the election: this node, or the next hop of another one, NULL: nobody */
+	bool self;
+	const struct ipaddr *other;
+	bool backup;
+	/* evpn_ho_facts.may */
+	bool may;
+	/*
+	 * the others had their time to hear this node's routes and it has all that they sent
+	 * before. Without it nothing opens, and what is open stays
+	 */
+	bool waited;
+};
+
+/*
+ * From within the pass of the election. The word that is due then is bgp_evpn_handover_word().
+ * The routes go out in an event of their own, one for each EVI however often it steps.
+ */
+extern void bgp_evpn_handover_step(struct bgp_evpn_es_evi *es_evi,
+				   const struct bgp_evpn_handover_look *look);
+/* In front of the steps of a pass: each record has the paths that are there. */
+extern void bgp_evpn_handover_fill(void);
+/* Behind the steps of es: the log. */
+extern void bgp_evpn_handover_stepped(const struct bgp_evpn_es *es);
+
+/* The word for the EVI and its count. Without a record it is EVPN_DF_WORD_NOT, not counted. */
+extern enum evpn_df_word bgp_evpn_handover_word(const struct bgp_evpn_es_evi *es_evi,
+						uint32_t *count);
+/* That word was not given to zebra. */
+extern bool bgp_evpn_handover_unsaid(const struct bgp_evpn_es_evi *es_evi);
+/* The word with this count was. */
+extern void bgp_evpn_handover_told(struct bgp_evpn_es_evi *es_evi, uint32_t count);
+/* zebra saw the EVI closed behind the word with this count. */
+extern void bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t count);
+/* The ms until the next step if nothing happens before, 0: none is due by time. */
+extern unsigned int bgp_evpn_handover_rest(const struct bgp_evpn_es_evi *es_evi, int64_t now);
+/* That time has come. */
+extern bool bgp_evpn_handover_due(const struct bgp_evpn_es_evi *es_evi, int64_t now);
 
 /* What the others say. For the import pass. */
 

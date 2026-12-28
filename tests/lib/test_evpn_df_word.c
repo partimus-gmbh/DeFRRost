@@ -474,7 +474,7 @@ static void b_look(struct state *s, uint64_t now)
 			  s->evi && s->out &&
 				  (!single_active || s->first_routes ||
 				   fault == BEFORE_FIRST_ROUTES),
-			  false, &received, now);
+			  &received, now);
 	evpn_df_first_end(&first, s->evi, wait.wait == EVPN_DF_WAIT_OVER && !s->importing,
 			  !s->hold && !s->replay_open);
 	s->first = first.wait;
@@ -1731,7 +1731,7 @@ static void work_look(struct work_world *w)
 
 	if (w->now >= WORK_END && !left && !w->clear)
 		w->clear = w->now;
-	evpn_df_wait_look(&w->wait, &first, single_active, true, false, &received, w->now);
+	evpn_df_wait_look(&w->wait, &first, single_active, true, &received, w->now);
 	if (w->wait.wait == EVPN_DF_WAIT_OVER) {
 		for (unsigned int i = 0; i < w->came; i++)
 			if (w->at[i] < WORK_END && (i >= w->taken || !(w->answered & (1U << i))))
