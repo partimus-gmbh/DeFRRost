@@ -3672,6 +3672,20 @@ void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_vi
 	zevpn_dp_picture_fini(&picture);
 }
 
+bool zevpn_dp_picture_closed(struct zebra_tc_vlans *closed, const struct zevpn_dp_picture *picture,
+			     const struct zevpn_dp_es *es)
+{
+	const struct zevpn_dp_view *view = picture->ctx->view;
+	const struct zebra_tc_look *look = pass_look(view->pass, es->port);
+	const struct dp_port *port = ctx_port(picture->ctx, es->port);
+
+	if (!es->closed || !port || !look || !look_good(look) ||
+	    !look_of_dev(view->facts, view->pass, look))
+		return false;
+	*closed = port->rows.closed;
+	return true;
+}
+
 void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 			      const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
 {
