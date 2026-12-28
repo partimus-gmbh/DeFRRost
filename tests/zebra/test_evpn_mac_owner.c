@@ -608,6 +608,74 @@ static void explore(const struct world *from)
 	}
 }
 
+/*
+ * At the port of a segment whose form is closed: every owner, asked without a history. A
+ * host's number is counted by all routes that are kept, a route of the segment gives way
+ * to a host that was heard, and the peers' part ends without a hold.
+ */
+static void closed_form(void)
+{
+	static const uint32_t numbers[] = { 0, 3, UINT32_MAX };
+
+	for (unsigned int i = 0; i < 3 * 2 * 2 * 2 * 3 * 3 * 3 * 3 * 2 * 2; i++) {
+		unsigned int rest = i;
+		const uint8_t host = rest % 3, remote = (rest /= 3) % 3;
+		const uint32_t seq = numbers[(rest /= 3) % 3],
+			       remote_seq = numbers[(rest /= 3) % 3],
+			       said = numbers[(rest /= 3) % 3];
+		const bool mark = (rest /= 3) % 2, active = (rest /= 2) % 2,
+			   proxy = (rest /= 2) % 2, is_static = (rest /= 2) % 2,
+			   silent = (rest /= 2) % 2;
+		const struct zevpn_mac_facts none = {};
+		struct zevpn_mac_owners was = { .host = host, .seq = seq }, own;
+		uint32_t todo;
+		bool ready;
+
+		if (host != ZEVPN_MAC_HOST_NONE) {
+			was.host_static = mark;
+			was.peer_active = active;
+			was.peer_proxy = proxy;
+		} else if (remote != ZEVPN_MAC_REMOTE_NONE) {
+			was.remote = remote;
+			was.remote_seq = remote_seq;
+		}
+		ready = zevpn_mac_is_ready(&was);
+
+		event = "a route that gives way";
+		own = was;
+		todo = zevpn_mac_step(&own, &none,
+				      &(struct zevpn_mac_event){ .type = ZEVPN_MAC_REMOTE_SAYS,
+								 .gives_way = true,
+								 .is_static = is_static,
+								 .seq = said });
+		CHECK(!!(todo & ZEVPN_MAC_LOST) == (ready && !is_static),
+		      "a host that was heard is taken away, or a route is lost without one");
+		CHECK(!(todo & ZEVPN_MAC_LOST) || !memcmp(&own, &was, sizeof(own)),
+		      "a route that is lost changed the owner");
+
+		event = "a host whose number is counted";
+		own = was;
+		zevpn_mac_step(&own, &none,
+			       &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_SPEAKS,
+							  .counted = true,
+							  .silent = silent,
+							  .seq = said });
+		CHECK(own.seq == MAX(seq, said), "the route in force counts beside the others");
+		CHECK(own.remote == ZEVPN_MAC_REMOTE_NONE && zevpn_mac_is_here(&own),
+		      "a host speaks and has not the MAC");
+
+		event = "the peers' part ends";
+		own = was;
+		todo = zevpn_mac_step(&own, &none,
+				      &(struct zevpn_mac_event){ .type = ZEVPN_MAC_PEERS_END });
+		CHECK(todo == ZEVPN_MAC_UNHOLD && !own.peer_active && !own.peer_proxy,
+		      "something of a peer is left, or held");
+		CHECK(own.host == was.host && own.host_static == was.host_static &&
+			      own.seq == was.seq && own.remote == was.remote,
+		      "the end of the peers' part changed the host");
+	}
+}
+
 /* A number that cannot rise any more: it stays, and nothing starts again at 0 */
 static void last_number(void)
 {
@@ -691,6 +759,9 @@ int main(int argc, char **argv)
 	printf("%zu states, %zu events\n", count, steps);
 	if (!failures && count > 1000)
 		printf("every event in every state: OK\n");
+	closed_form();
+	if (!failures)
+		printf("the port of a segment whose form is closed: OK\n");
 	last_number();
 	if (!failures)
 		printf("the last number does not wrap: OK\n");
