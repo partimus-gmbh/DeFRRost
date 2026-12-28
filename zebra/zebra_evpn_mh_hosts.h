@@ -79,6 +79,23 @@ extern struct zevpn_hosts_do zevpn_hosts_step(enum zevpn_hosts_state state,
 					      const struct zevpn_hosts_now *now,
 					      enum zevpn_hosts_event event);
 
+/*
+ * A VLAN that has left the port of a single-active segment. The kernel lets none of its
+ * frames through there, but its row can still open it: a VLAN that is back before the row
+ * went is open though nobody said so. So bgpd hears of the end when that is over, and of
+ * nothing where the VLAN is back before.
+ */
+struct zevpn_left_now {
+	/* the port has the VLAN for another instance, is in no bridge, or has no filters */
+	bool elsewhere;
+	/* a look that began behind the end shows it closed */
+	bool shut_seen;
+	/* a row of the VLAN has still to go from the port */
+	bool rows;
+};
+
+extern bool zevpn_left_is_over(const struct zevpn_left_now *now);
+
 /* Where zebra has the MAC that the bridge has learned at the port */
 enum zevpn_hosts_place {
 	/* as remote, for its neighbors alone, or not at all */

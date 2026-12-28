@@ -90,6 +90,16 @@ extern void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan);
 /* A read of a bridge's rows has ended */
 extern void zevpn_hosts_read(void);
 
+/*
+ * The VLAN of es_evi leaves the port. True: bgpd is told of that once nothing can open it
+ * any more (zevpn_left_is_over()), or here again if its instance or the segment ends
+ * before. It is not told of a VLAN that is back by then.
+ */
+extern bool zevpn_hosts_leaves(struct zebra_evpn_es_evi *es_evi);
+extern void zevpn_hosts_is_back(const struct zebra_evpn_es_evi *es_evi);
+/* Of the segment, of the instance, or of all: NULL */
+extern void zevpn_hosts_left_end(const struct zebra_evpn_es *es, const struct zebra_evpn *zevpn);
+
 /* The hosts of the VLAN at the port, to json if there is one */
 extern void zevpn_hosts_show(struct vty *vty, const struct zebra_evpn_es_evi *es_evi,
 			     struct json_object *json);

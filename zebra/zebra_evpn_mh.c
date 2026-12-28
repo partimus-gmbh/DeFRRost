@@ -536,8 +536,9 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 		zlog_debug("local es %s evi %d del",
 				es_evi->es->esi_str, es_evi->zevpn->vni);
 
-	if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP) {
-		/* send a del only if add was sent for it earlier */
+	/* send a del only if add was sent for it earlier */
+	if (!zevpn_hosts_leaves(es_evi) &&
+	    CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP)) {
 		es_evi->df_said.number = zebra_evpn_es_number_draw(es);
 		zebra_evpn_es_evi_send_to_client(es_evi, false /* add */);
 	}
@@ -557,6 +558,18 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 			zebra_evpn_mac_fwd_changed(mac);
 		}
 }
+
+void zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_evpn *zevpn)
+{
+	const struct zebra_evpn_es_evi left = {
+		.es = es,
+		.zevpn = (struct zebra_evpn *)zevpn,
+		.df_said.number = zebra_evpn_es_number_draw(es),
+	};
+
+	zebra_evpn_es_evi_send_to_client(&left, false /* add */);
+}
+
 static void zebra_evpn_local_es_evi_del(struct zebra_evpn_es *es,
 					struct zebra_evpn *zevpn)
 {
@@ -615,6 +628,7 @@ static void zebra_evpn_local_es_evi_add(struct zebra_evpn_es *es,
 		listnode_init(&es_evi->l2vni_listnode, es_evi);
 		listnode_add(zevpn->local_es_evi_list, &es_evi->l2vni_listnode);
 
+		zevpn_hosts_is_back(es_evi);
 		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
 
 		zebra_evpn_es_evi_mac_install(es_evi);
@@ -828,6 +842,7 @@ void zebra_evpn_es_evi_cleanup(struct zebra_evpn *zevpn)
 			&zevpn->es_evi_rb_tree, es_evi_next) {
 		zebra_evpn_local_es_evi_do_del(es_evi);
 	}
+	zevpn_hosts_left_end(NULL, zevpn);
 
 	list_delete(&zevpn->local_es_evi_list);
 	zebra_evpn_es_clear_base_evpn(zevpn);
@@ -841,6 +856,9 @@ void zebra_evpn_update_all_es(struct zebra_evpn *zevpn)
 
 	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
 		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
+	/* bgpd is about to hear that the instance is gone */
+	if (!zebra_evpn_send_to_client_ok(zevpn))
+		zevpn_hosts_left_end(NULL, zevpn);
 }
 
 /*
@@ -2264,6 +2282,7 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 
 	if (new_ready)
 		return;
+	zevpn_hosts_left_end(es, NULL);
 	zebra_evpn_es_send_del_to_client(es);
 	zebra_evpn_es_told_ends(es);
 }
@@ -2642,6 +2661,7 @@ static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp)
 	/* remove all ES-EVIs associated with the ES */
 	for (ALL_LIST_ELEMENTS(es->es_evi_list, node, nnode, es_evi))
 		zebra_evpn_local_es_evi_do_del(es_evi);
+	zevpn_hosts_left_end(es, NULL);
 
 	/* send a del if the ES had been sent to BGP earlier */
 	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
