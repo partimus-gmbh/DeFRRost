@@ -1131,6 +1131,21 @@ static bool missed_word_stays(void)
 	       t.result.err == EAGAIN;
 }
 
+/* The same where the host writes behind the look, and the put is refused */
+static bool late_word_stays(void)
+{
+	struct path path = { .fate = { [2] = FATE_REFUSED_FIRST },
+			     .change = CHANGE_HOST_C,
+			     .change_at = 3 };
+	struct krow k = { true, false, true, false, RTPROT_ZEBRA, B, NUD_STALE };
+	struct zneigh_wish wish = wish_of(W_SYNC_A);
+	struct trace t;
+
+	wish.seen = mac_of(B);
+	t = operate_wish(&k, wish, &path);
+	return k.there && k.mac == C && t.result.outcome == ZFDB_DEV_NOT_KNOWN;
+}
+
 /* The same for a wish that is no row, with a row that the kernel has told of */
 static bool known_rows_right(void)
 {
@@ -3563,6 +3578,8 @@ static const struct {
 	{ "operation: a look that misses a row the kernel has told of", known_rows_right },
 	{ "operation: the unread word of a host stays when a write is refused", unread_word_stays },
 	{ "operation: the unread word of a host stays when a look misses it", missed_word_stays },
+	{ "operation: what a host writes behind the look stays when the put is refused",
+	  late_word_stays },
 	{ "operation: another writer in it, the next one brings the row there", writers_right },
 	{ "object: what is due is sent as it is then", seq_changed_while_due },
 	{ "object: a change while one is out is sent once, behind its answer",
