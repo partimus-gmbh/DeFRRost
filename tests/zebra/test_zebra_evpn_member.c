@@ -3933,7 +3933,7 @@ static void restored_flood_unwanted_rows(void)
 	kernel.flood = true;
 	restore_flood();
 	device_rows_settle();
-	zebra_evpn_lookup(BD_VNI)->flood_ctrl = VXLAN_FLOOD_DISABLED;
+	zebra_evpn_flooding_set(zebra_evpn_lookup(BD_VNI), VXLAN_FLOOD_DISABLED);
 	say_flood();
 	device_rows_settle();
 	check("restored, the settings flood by no copies: bgpd's word takes the row away",
@@ -4485,9 +4485,9 @@ static void turn_flooding(void)
 {
 	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
 
-	zevpn->flood_ctrl = zebra_evpn_flooding_head_end(zevpn) ? VXLAN_FLOOD_DISABLED
-								: VXLAN_FLOOD_HEAD_END_REPL;
-	zflood_kick_instance(zevpn);
+	zebra_evpn_flooding_set(zevpn, zebra_evpn_flooding_head_end(zevpn)
+					       ? VXLAN_FLOOD_DISABLED
+					       : VXLAN_FLOOD_HEAD_END_REPL);
 }
 
 static void order_say_prefix(void)
@@ -4606,7 +4606,7 @@ static void order_begin(void)
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
 	zebra_evpn_vtep_del_all(zevpn, NULL);
 	zebra_evpn_rcv_flush(zevpn);
-	zevpn->flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
+	zebra_evpn_flooding_set(zevpn, VXLAN_FLOOD_HEAD_END_REPL);
 	if (turn_due())
 		event_cancel(turn_event);
 	zrouter.rib_sweep_time = 0;

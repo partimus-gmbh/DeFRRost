@@ -4226,7 +4226,6 @@ void zebra_vxlan_remote_end_zapi(ZAPI_HANDLER_ARGS)
 void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip)
 {
 	struct zebra_evpn *zevpn;
-	struct zebra_vtep *zvtep;
 	struct zebra_vrf *zvrf;
 
 	if (!zebra_evpn_on()) {
@@ -4255,11 +4254,7 @@ void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 		return;
 	}
 
-	zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip);
-	if (!zvtep)
-		return;
-	zebra_evpn_vtep_del(zevpn, zvtep);
-	zflood_kick(zevpn, vtep_ip);
+	zebra_evpn_vtep_unsay(zevpn, vtep_ip);
 }
 
 /*
@@ -4269,9 +4264,8 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 				 int flood_control, uint32_t session)
 {
 	struct zebra_evpn *zevpn;
-	struct zebra_vtep *zvtep;
+	const struct zebra_vtep *zvtep;
 	struct zebra_vrf *zvrf;
-	bool changed;
 
 	if (!zebra_evpn_on()) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -4303,20 +4297,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 	if (IS_ZEBRA_DEBUG_KERNEL)
 		zlog_debug("%s: VTEP %pIA for VNI %u, flood_control %d (before %d)", __func__,
 			   vtep_ip, vni, flood_control, zvtep ? zvtep->flood_control : -1);
-	if (!zvtep) {
-		zebra_evpn_vtep_add(zevpn, vtep_ip, flood_control, session);
-		zflood_kick(zevpn, vtep_ip);
-		return;
-	}
-	if (session < zvtep->session)
-		return;
-	/* told again by another session it asks for nothing new */
-	changed = !zvtep->said || zvtep->flood_control != flood_control;
-	zvtep->session = session;
-	zvtep->said = true;
-	zvtep->flood_control = flood_control;
-	if (changed)
-		zflood_kick(zevpn, vtep_ip);
+	zebra_evpn_vtep_say(zevpn, vtep_ip, flood_control, session);
 }
 
 /*
@@ -5036,12 +5017,10 @@ static void zevpn_due_in(struct zebra_evpn *zevpn, void *arg)
 /* One zevpn's model settings; its flood entries follow a change, of the global flooding too. */
 static void zevpn_model_settings_one(struct zebra_evpn *zevpn, void *global_changed)
 {
-	bool head_end = zebra_evpn_flooding_head_end(zevpn);
-
 	zebra_evpn_model_vni_settings(zevpn);
 	/* its subnets */
 	zevpn_due(zevpn->binding);
-	if (*(bool *)global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
+	if (*(bool *)global_changed)
 		zflood_kick_instance(zevpn);
 }
 
@@ -5051,8 +5030,8 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 
 	if (!zevpn_started)
 		return;
-	zevpn->flood_ctrl = e && e->flood_disable ? VXLAN_FLOOD_DISABLED
-						  : VXLAN_FLOOD_INHERIT_GLOBAL;
+	zebra_evpn_flooding_set(zevpn, e && e->flood_disable ? VXLAN_FLOOD_DISABLED
+							     : VXLAN_FLOOD_INHERIT_GLOBAL);
 	zevpn->advertise_subnet = e && e->subnet;
 }
 

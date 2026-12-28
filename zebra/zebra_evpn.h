@@ -178,15 +178,17 @@ uint32_t zebra_evpn_publication(vni_t vni, uint64_t incarnation);
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(const struct zebra_evpn *zevpn,
 					const struct ipaddr *vtep_ip);
-/* A VTEP that is not there yet, by its type-3 route */
-struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip,
-				       int flood_control, uint32_t session);
-int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
+/* The two writers of bgpd's word by the VTEP's type-3 route: it comes, and it is withdrawn */
+void zebra_evpn_vtep_say(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip, int flood_control,
+			 uint32_t session);
+void zebra_evpn_vtep_unsay(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip);
 int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, struct l2vni_walk_ctx *l2_wctx);
 /* The one behind zvtep, or the first one behind NULL */
 const struct zebra_vtep *zebra_evpn_vtep_next(const struct zebra_evpn *zevpn,
 					      const struct zebra_vtep *zvtep);
 bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn);
+/* The one writer of its own mode while the instance runs */
+void zebra_evpn_flooding_set(struct zebra_evpn *zevpn, enum vxlan_flood_control flood_ctrl);
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
 			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,

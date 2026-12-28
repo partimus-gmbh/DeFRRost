@@ -702,15 +702,20 @@ static struct zebra_vtep *vtep_new(struct zebra_evpn *zevpn, const struct ipaddr
 	return zvtep;
 }
 
-struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip,
-				       int flood_control, uint32_t session)
+void zebra_evpn_vtep_say(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip, int flood_control,
+			 uint32_t session)
 {
-	struct zebra_vtep *zvtep = vtep_new(zevpn, vtep_ip);
+	struct zebra_vtep *zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip) ?: vtep_new(zevpn, vtep_ip);
+	/* told again by another session it asks for nothing new */
+	const bool changed = !zvtep->said || zvtep->flood_control != flood_control;
 
+	if (session < zvtep->session)
+		return;
+	zvtep->session = session;
 	zvtep->said = true;
 	zvtep->flood_control = flood_control;
-	zvtep->session = session;
-	return zvtep;
+	if (changed)
+		zflood_kick(zevpn, vtep_ip);
 }
 
 /* A MAC route names the VTEP, which can come in front of its type-3 route. For the show alone */
@@ -722,15 +727,24 @@ static void vtep_named(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip, u
 	zvtep->named = true;
 }
 
-/*
- * Remove remote VTEP from EVPN hash table.
- */
-int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
+static void vtep_free(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
 {
 	zebra_vteps_del(&zevpn->vteps, zvtep);
 	XFREE(MTYPE_ZEVPN_VTEP, zvtep);
+}
 
-	return 0;
+/*
+ * The VTEP leaves the shows with it, also one that a MAC route names: no withdrawal
+ * of a MAC route ends that word, only a session does.
+ */
+void zebra_evpn_vtep_unsay(struct zebra_evpn *zevpn, const struct ipaddr *vtep_ip)
+{
+	struct zebra_vtep *zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip);
+
+	if (!zvtep)
+		return;
+	vtep_free(zevpn, zvtep);
+	zflood_kick(zevpn, vtep_ip);
 }
 
 /*
@@ -752,7 +766,7 @@ static bool vtep_words_end(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep, i
 	}
 	zvtep->named = named_on;
 	if (!said_on && !named_on)
-		zebra_evpn_vtep_del(zevpn, zvtep);
+		vtep_free(zevpn, zvtep);
 	if (said && !said_on)
 		zflood_kick(zevpn, &vtep_ip);
 	return true;
@@ -791,6 +805,15 @@ bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn)
 		return is_vxlan_flooding_head_end();
 
 	return zevpn->flood_ctrl == VXLAN_FLOOD_HEAD_END_REPL;
+}
+
+void zebra_evpn_flooding_set(struct zebra_evpn *zevpn, enum vxlan_flood_control flood_ctrl)
+{
+	const bool head_end = zebra_evpn_flooding_head_end(zevpn);
+
+	zevpn->flood_ctrl = flood_ctrl;
+	if (head_end != zebra_evpn_flooding_head_end(zevpn))
+		zflood_kick_instance(zevpn);
 }
 
 const struct zebra_vtep *zebra_evpn_vtep_next(const struct zebra_evpn *zevpn,
@@ -1129,7 +1152,7 @@ void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 	if (!wctx->gr_stale_cleanup) {
 		zevpn->advertise_subnet = 0;
 		darr_free(zevpn->subnets);
-		zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
+		zebra_evpn_flooding_set(zevpn, VXLAN_FLOOD_INHERIT_GLOBAL);
 	}
 
 	zebra_evpn_remote_end(zevpn, cut, wctx->left);
