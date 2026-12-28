@@ -384,13 +384,12 @@ const struct rb_entry *typed_rb_find_gteq(const struct rbt_tree *rbt,
 
 	while (tmp != NULL) {
 		comp = cmpfn(key, tmp);
-		if (comp < 0) {
+		/* of several that are equal the first, which can be on the left of this one */
+		if (comp <= 0) {
 			best = tmp;
 			tmp = RBE_LEFT(tmp);
-		} else if (comp > 0)
+		} else
 			tmp = RBE_RIGHT(tmp);
-		else
-			return tmp;
 	}
 
 	return best;
