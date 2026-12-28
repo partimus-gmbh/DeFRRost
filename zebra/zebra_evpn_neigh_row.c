@@ -581,6 +581,16 @@ static enum zfdb_dev_msg op_unmark(struct zneigh_operation *op)
 	return op_send(op, ZNEIGH_PHASE_UNMARK, ZFDB_DEV_MSG_PUT);
 }
 
+/*
+ * Nobody has answered. The kernel asks as for an address that it knows nothing of: all
+ * of the subnet, and until it has an answer a host's own request is told
+ */
+static enum zfdb_dev_msg op_ask_again(struct zneigh_operation *op)
+{
+	op->write = (struct zneigh_write){ .use = true };
+	return op_send(op, ZNEIGH_PHASE_UNMARK, ZFDB_DEV_MSG_PUT);
+}
+
 static enum zfdb_dev_msg op_start(struct zneigh_operation *op)
 {
 	op->found = (struct zneigh_row){};
@@ -680,6 +690,8 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 			return op_send(op, ZNEIGH_PHASE_DELETE_UNWANTED, ZFDB_DEV_MSG_DELETE);
 		if (row_loses_mark(&op->found, &op->wish) || row_to_ask(&op->found, &op->wish))
 			return op_unmark(op);
+		if (op->wish.again && op->found.there && op->found.state == NUD_FAILED)
+			return op_ask_again(op);
 		return op_end(op, ZFDB_DEV_LEFT, 0);
 
 	case ZNEIGH_PHASE_DELETE_UNWANTED:
@@ -692,6 +704,9 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 	case ZNEIGH_PHASE_UNMARK:
 		if (taken)
 			return op_end(op, ZFDB_DEV_LEFT, 0);
+		/* a question makes no row */
+		if (absent)
+			return op_end_absent(op);
 		/* the row stays: with its mark it is better than none */
 		if (error)
 			return op_end(op, ZFDB_DEV_REFUSED, answer->err);

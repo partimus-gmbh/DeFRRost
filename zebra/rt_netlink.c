@@ -5507,9 +5507,14 @@ static size_t netlink_neigh_set_encode(const struct dplane_neigh_set *set, enum 
 	}
 
 	req->n.nlmsg_type = RTM_NEWNEIGH;
+	ndm->ndm_type = RTN_UNICAST;
+	/* the kernel takes the row as it is, and asks: no state, no MAC and no new row */
+	if (row->use) {
+		ndm->ndm_flags = NTF_USE;
+		return req->n.nlmsg_len;
+	}
 	req->n.nlmsg_flags |= NLM_F_CREATE |
 			      (msg == ZFDB_DEV_MSG_CREATE ? NLM_F_EXCL : NLM_F_REPLACE);
-	ndm->ndm_type = RTN_UNICAST;
 	ndm->ndm_state = row->state;
 	ndm->ndm_flags = (row->learned ? NTF_EXT_LEARNED : 0) | (row->router ? NTF_ROUTER : 0);
 	if (!nl_attr_put8(&req->n, sizeof(*req), NDA_PROTOCOL, RTPROT_ZEBRA) ||
@@ -5847,9 +5852,9 @@ static void neigh_log(const struct fdb_run *run, const char *said)
 	const struct zfdb_key *key = &run->neigh->key;
 
 	if (run->msg == ZFDB_DEV_MSG_CREATE || run->msg == ZFDB_DEV_MSG_PUT)
-		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s MAC %pEA state 0x%x%s%s%s: %s",
+		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s MAC %pEA state 0x%x%s%s%s%s: %s",
 			   key->ifindex, &key->ip, run->seq, fdb_msg_names[run->msg], &put->mac,
-			   put->state, put->learned ? " extern_learn" : "",
+			   put->state, put->use ? " use" : "", put->learned ? " extern_learn" : "",
 			   put->synced ? " peer_sync" : "", put->router ? " router" : "", said);
 	else
 		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s: %s", key->ifindex, &key->ip,

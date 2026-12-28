@@ -234,6 +234,8 @@ struct zneigh_wish {
 	 * for milliseconds. It tells of each row that ends
 	 */
 	bool there;
+	/* kernel, with ask: zebra's question has ended without an answer, one more is due */
+	bool again;
 };
 
 extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
@@ -309,6 +311,8 @@ struct zneigh_write {
 	bool router;
 	uint16_t state;
 	struct ethaddr mac;
+	/* no write: the kernel asks for the address of a row that it has, NTF_USE */
+	bool use;
 };
 
 struct zneigh_operation {
