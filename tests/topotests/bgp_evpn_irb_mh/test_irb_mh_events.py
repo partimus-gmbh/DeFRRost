@@ -15,6 +15,7 @@ holds exactly the IRB entries of mode 1, hm is advertised with the ESI,
 and the single-homed hosts reach hm.
 """
 
+import functools
 import os
 import sys
 
@@ -27,7 +28,8 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.evpn_segment import preference_ok
+from lib.evpn_segment import preference_ok, segment_path
+from lib.mgmt_edit import edit_ok
 from lib.topogen import get_topogen
 
 from irb_mh_common import (
@@ -47,6 +49,7 @@ from irb_mh_common import (
     diag,
     es_config,
     check_bgp_up,
+    check_claimed,
     check_es,
     check_es_both,
     check_host_route,
@@ -57,6 +60,7 @@ from irb_mh_common import (
     check_sets,
     check_zebra_host,
     expect,
+    expect_answer,
     hm_announce,
     irb_entries,
     mobility_seq,
@@ -279,6 +283,57 @@ def test_host_move_to_single_homed_port():
         diag(tgen, "hm back on the ES")
         raise
     case_reply_on_peer(tgen, MODE, "leaf1", "ipv4")
+
+
+def _mode(tgen, mode):
+    entry = {"name": ES_IF, "mode": mode}
+    for leaf in LEAVES:
+        edit_ok(
+            tgen.gears[leaf],
+            "merge",
+            segment_path(ES_IF),
+            {"frr-services:ethernet-segment": [entry]},
+        )
+
+
+def test_single_active_and_back():
+    """The segment becomes single-active under a host that both leaves
+    advertise, leaf2 by the word of leaf1. A port that is closed shares no
+    hosts, so leaf2 loses the addresses at once and not when the time for that
+    word is over, which is minutes. They stay leaf1's own. Then both have them
+    again."""
+    tgen = _tgen()
+    leaf1, leaf2 = (tgen.gears[leaf] for leaf in LEAVES)
+    _settled(tgen)
+    set_active(tgen, "leaf1")
+    hm_announce(tgen)
+    for ip in (HM_IP, HM_IP6):
+        expect_answer(leaf1, 100, ip)
+        for leaf in LEAVES:
+            expect(check_host_route, tgen, leaf, 100, ip)
+    _mode(tgen, "single-active")
+    try:
+        for ip in (HM_IP, HM_IP6):
+            topotest.expect_within(
+                functools.partial(
+                    check_host_route, tgen, "leaf2", 100, ip, present=False
+                ),
+                None,
+                15,
+                "leaf2 is closed, the route of %s" % ip,
+            )
+        hm_announce(tgen)
+        for ip in (HM_IP, HM_IP6):
+            expect(ping, tgen.gears["h1"], ip)
+            expect_answer(leaf1, 100, ip)
+            expect(check_claimed, tgen, "leaf1", ip, True)
+            expect(check_zebra_host, leaf2, 100, ip, kind="remote")
+            assert (
+                check_host_route(tgen, "leaf2", 100, ip, present=False) is None
+            ), "leaf2 has said a host of a closed port"
+    finally:
+        _mode(tgen, "all-active")
+    _settled(tgen)
 
 
 def test_report_duplicates():

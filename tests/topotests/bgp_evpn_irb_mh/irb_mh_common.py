@@ -656,6 +656,18 @@ def leaf_ping(leaf, target):
     return ping(leaf, target, vrf="t10")
 
 
+def expect_answer(leaf, vni, ip):
+    """leaf asks the host itself, so what it has is not only its peer's word.
+    zebra writes the row of a peer's host as stale, and the kernel asks 5 s
+    behind the first packet."""
+
+    def answers():
+        leaf_ping(leaf, ip)
+        return check_zebra_host(leaf, vni, ip, active=True)
+
+    expect(answers)
+
+
 def report_dups(what):
     "Turn the duplicates seen so far into a warning, do not fail."
     if DUPS:
