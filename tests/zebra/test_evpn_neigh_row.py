@@ -38,6 +38,7 @@ CASES = [
     "object: an answer for an SVI that has ended changes nothing",
     "object: a host the kernel has learned makes no object",
     "object: a MAC that was written is known until the row has it",
+    "object: a new one hears a claim in front of its first result",
     "news: every order of a host, the peer, the row and a restart",
     "news: every order of a host that comes back with its MAC, the route and the row",
     "news: every order of the same where a peer can call the MAC a static one",
