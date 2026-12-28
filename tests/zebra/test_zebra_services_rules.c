@@ -220,7 +220,9 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	    SEG_AT("bond1") ",\"mode\":\"single-active\",\"admin-state\":\"disable\","            \
 			    "\"df-election\":{\"preference\":5,\"algorithm\":\"preference\","     \
 			    "\"ac-influenced\":false,\"evi-range\":[{\"start\":1,\"end\":2}]}")   \
-	"," SEG("s2", "02", ",\"df-election\":{\"non-revertive\":true}")
+	"," SEG("s2", "02",                                                                       \
+		",\"mode\":\"port-active\","                                                      \
+		"\"df-election\":{\"non-revertive\":true,\"port-mode-capability\":false}")
 
 /*
  * The built rows, each with a value: the node's evpn with node, the
