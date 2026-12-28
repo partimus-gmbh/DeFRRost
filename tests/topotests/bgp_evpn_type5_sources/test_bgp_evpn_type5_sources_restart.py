@@ -178,12 +178,14 @@ def deferred(tgen, prefix):
     return [bool(path.get("selectDefered")) for path in tenant_paths(tgen, prefix)]
 
 
-def preserved(entry):
-    "The families that the neighbor preserves, of a session that is up."
+def restartable(entry):
+    """The families that the neighbor restarts gracefully, of a session that is up.
+    Whether it preserved them is another matter: at its first start it did not, since
+    zebra had nothing to keep."""
     families = entry.get("neighborCapabilities", {}).get("addressFamiliesByPeer")
     if entry.get("bgpState") != "Established" or not isinstance(families, dict):
         return []
-    return sorted(name for name, each in families.items() if each.get("preserved"))
+    return sorted(families)
 
 
 @pytest.fixture
@@ -202,7 +204,7 @@ def graceful(tgen):
     families = {"r2": ["l2VpnEvpn"], "c1": ["ipv4Unicast", "ipv6Unicast"]}
     for name, address in (("r2", "10.0.0.1"), ("c1", "10.0.1.1"), ("c2", "10.0.2.1")):
         poll(
-            lambda: preserved(neighbor(tgen.gears[name], "default", address)),
+            lambda: restartable(neighbor(tgen.gears[name], "default", address)),
             families.get(name, families["c1"]),
             "%s: the families whose routes it keeps over a restart of r1" % name,
             count=120,

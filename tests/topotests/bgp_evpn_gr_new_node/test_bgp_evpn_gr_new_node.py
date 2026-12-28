@@ -33,11 +33,13 @@ import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(os.path.join(CWD, "../bgp_evpn_gr_complete"))
 
 # pylint: disable=C0413
 from lib import topotest
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
+from gr_complete_lib import RELAY, Relay, zapi_commands
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -315,6 +317,59 @@ def test_a_boot_with_the_option_of_a_restart(record_property):
     said = _nothing_kept(r1)
     record_property("nothing kept", str(sorted(said)))
     assert said == {("red", "ipv4Unicast")}, said
+
+
+@pytest.fixture
+def relay():
+    "bgpd of r1 has its connection to zebra through it from its next start on."
+    r1 = get_topogen().gears["r1"]
+    options = r1.net.daemons_options
+    before = options.get("bgpd", "")
+    between = Relay(r1)
+    options["bgpd"] = "%s -z %s" % (before, RELAY)
+    yield between
+    options["bgpd"] = before
+    between.do("pass")
+    r1.net.killRouterDaemons(["bgpd"])
+    between.close()
+    error = r1.net.startRouterDaemons(["bgpd"])
+    assert not error, "starting bgpd: %s" % error
+    _ready()
+
+
+@pytest.mark.parametrize(
+    "held",
+    (("ZEBRA_GR_KEPT", "ZEBRA_VRF_INVENTORY_DONE"), ("ZEBRA_GR_KEPT",)),
+    ids=("no-end", "no-word"),
+)
+def test_a_boot_without_the_word_of_zebra(relay, held, record_property):
+    """The machine boots, and bgpd does not hear that zebra kept nothing: zebra does not
+    come to it, or is an older one that does not know the word. The sessions start all
+    the same, and bgpd goes by its configuration: r1 says that it went on forwarding, and
+    its tables wait."""
+    tgen = get_topogen()
+    r1, r4 = tgen.gears["r1"], tgen.gears["r4"]
+    data = {"graceful-restart": {"preserve-forwarding-state": True}}
+    edit_ok(r1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": data})
+    _ready()
+    relay.do("hold " + " ".join(map(str, zapi_commands(*held))))
+    _boots(r1)
+    begin = time.time()
+    topotest.run_and_expect(
+        lambda: _established(r1, "10.0.0.4"), True, count=300, wait=0.2
+    )
+    record_property("the session is there, s", round(time.time() - begin, 1))
+    assert _established(r1, "10.0.0.4"), "the session waits for the word for good"
+    assert _says_preserved(r4, "10.0.0.1"), "r1 says that nothing was kept"
+    assert not _nothing_kept(r1), "the show says that nothing was kept"
+    if len(held) == 1:
+        return
+    # it comes late: what still waits does not wait any longer
+    relay.do("pass")
+    _, said = topotest.run_and_expect(
+        lambda: _nothing_kept(r1), NOTHING, count=50, wait=0.2
+    )
+    assert said == NOTHING, "the late word does not count: %s" % said
 
 
 def test_memory_leak():

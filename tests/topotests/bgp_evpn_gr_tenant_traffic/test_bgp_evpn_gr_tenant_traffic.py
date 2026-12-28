@@ -353,13 +353,35 @@ def test_the_word_goes_behind_a_tenant(r1_waits, record_property):
     assert came["word"] < NO_SESSION, came
 
 
+def _far_client(r1):
+    """An EVPN neighbor that is configured and never comes, a client of the route
+    reflector r1. The tables of a route reflector wait also when its zebra is new."""
+    entry = {
+        "address": "10.0.0.9",
+        "remote-as": "internal",
+        "address-family": {
+            "l2vpn-evpn": {"admin-state": "enable", "route-reflector-client": True}
+        },
+    }
+    edit_ok(r1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": {"neighbor": [entry]}})
+
+
 def test_an_evpn_neighbor_is_gone(r1_waits, record_property):
     """No route of EVPN is selected before the wait for all neighbors is over, so the
     first routes are not in before."""
-    _far_neighbor(r1_waits)
+    _far_client(r1_waits)
     came, order = _node_is_new(r1_waits, record_property)
     assert order.index("route") < order.index("word"), (order, came)
     assert DEFER - 5 < came["word"], came
+
+
+def test_an_evpn_neighbor_is_gone_for_a_new_node(r1_waits, record_property):
+    """zebra is new and kept nothing, so no table waits: the one neighbor has the time
+    of one without a session."""
+    _far_neighbor(r1_waits)
+    came, order = _node_is_new(r1_waits, record_property)
+    assert order.index("route") < order.index("word"), (order, came)
+    assert NO_SESSION - 3 < came["word"] < NO_SESSION + 5, came
 
 
 def test_an_evpn_neighbor_is_gone_for_a_helper(r1_waits, record_property):
@@ -373,9 +395,14 @@ def test_an_evpn_neighbor_is_gone_for_a_helper(r1_waits, record_property):
 
 def test_a_neighbor_of_the_tenant_is_gone(r1_waits, record_property):
     """red waits for its own neighbor, which can be a host behind a port that waits for
-    the word: the word does not wait for red."""
+    the word: the word does not wait for red. The neighbor is a client of the route
+    reflector r1, so red waits also when zebra is new."""
     _r3_admin(get_topogen(), "disable")
-    entry = {"address": R3, "remote-as": "internal"}
+    entry = {
+        "address": R3,
+        "remote-as": "internal",
+        "address-family": {"ipv4-unicast": {"route-reflector-client": True}},
+    }
     edit_ok(r1_waits, "merge", RED_BGP, {"frr-bgp:bgp": {"neighbor": [entry]}})
     try:
         came, order = _node_is_new(r1_waits, record_property)
