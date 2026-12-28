@@ -1836,11 +1836,14 @@ static void evpn_show_vrf_import_rts(struct vty *vty, struct bgp *bgp_evpn, json
 	struct bgp_evpn_vrf_fq_irt_node *fq_irt;
 	struct bgp_evpn_vrf_wildcard_irt_node *wildcard_irt;
 
+	if (!bgp_evpn->evpn_attachment)
+		return;
 	/* Wildcard import RTs are shown before the fully-qualified ones. */
-	frr_each (bgp_evpn_vrf_wildcard_irt, &bgp_evpn->vrf_wildcard_irt_nodes, wildcard_irt)
+	frr_each (bgp_evpn_vrf_wildcard_irt, &bgp_evpn->evpn_attachment->vrf_wildcard_irt_nodes,
+		  wildcard_irt)
 		display_vrf_wildcard_import_rt(vty, wildcard_irt, json);
 
-	frr_each (bgp_evpn_vrf_fq_irt, &bgp_evpn->vrf_fq_irt_nodes, fq_irt)
+	frr_each (bgp_evpn_vrf_fq_irt, &bgp_evpn->evpn_attachment->vrf_fq_irt_nodes, fq_irt)
 		display_vrf_import_rt(vty, fq_irt, json);
 }
 
@@ -1852,11 +1855,14 @@ static void evpn_show_l2vni_import_rts(struct vty *vty, struct bgp *bgp, json_ob
 	struct bgp_evpn_l2vni_fq_irt_node *fq_irt;
 	struct bgp_evpn_l2vni_wildcard_irt_node *wildcard_irt;
 
+	if (!bgp->evpn_attachment)
+		return;
 	/* Wildcard import RTs are shown before the fully-qualified ones. */
-	frr_each (bgp_evpn_l2vni_wildcard_irt, &bgp->l2vni_wildcard_irt_nodes, wildcard_irt)
+	frr_each (bgp_evpn_l2vni_wildcard_irt, &bgp->evpn_attachment->l2vni_wildcard_irt_nodes,
+		  wildcard_irt)
 		display_l2vni_wildcard_import_rt(vty, wildcard_irt, json);
 
-	frr_each (bgp_evpn_l2vni_fq_irt, &bgp->l2vni_fq_irt_nodes, fq_irt)
+	frr_each (bgp_evpn_l2vni_fq_irt, &bgp->evpn_attachment->l2vni_fq_irt_nodes, fq_irt)
 		display_l2vni_import_rt(vty, fq_irt, json);
 }
 

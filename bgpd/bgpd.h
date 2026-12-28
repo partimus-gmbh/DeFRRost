@@ -648,12 +648,6 @@ struct bgp_evpn_rt_config;
 PREDECL_SORTLIST_UNIQ(bgp_evpn_effective_wildcard_rt_slu);
 PREDECL_SORTLIST_UNIQ(bgp_evpn_effective_fq_rt_slu);
 
-/* EVPN import route-target hash tables (see bgp_evpn_private.h) */
-PREDECL_HASH(bgp_evpn_l2vni_fq_irt);
-PREDECL_HASH(bgp_evpn_l2vni_wildcard_irt);
-PREDECL_HASH(bgp_evpn_vrf_fq_irt);
-PREDECL_HASH(bgp_evpn_vrf_wildcard_irt);
-
 /* An instance of bm->bgp under its generation. */
 struct bgp_by_generation {
 	struct bgp_generations_item item;
@@ -1156,16 +1150,6 @@ struct bgp {
 	/* EVPN - use RFC 8365 to auto-derive RT, per direction */
 	bool autort_rfc8365_import;
 	bool autort_rfc8365_export;
-
-	/* Hash tables of fully qualified and wildcard import RTs to VNIs */
-	struct bgp_evpn_l2vni_fq_irt_head l2vni_fq_irt_nodes;
-	struct bgp_evpn_l2vni_wildcard_irt_head l2vni_wildcard_irt_nodes;
-
-	/* Hash tables of fully qualified and wildcard VRF import RTs to
-	 * VRFs
-	 */
-	struct bgp_evpn_vrf_fq_irt_head vrf_fq_irt_nodes;
-	struct bgp_evpn_vrf_wildcard_irt_head vrf_wildcard_irt_nodes;
 
 	/*
 	 * L3-VNI corresponding to this vrf. For an instance with an IP-VRF

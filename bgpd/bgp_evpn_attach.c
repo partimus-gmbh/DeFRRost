@@ -65,6 +65,7 @@ struct bgp_evpn_attachment *bgp_evpn_attachment_new(struct bgp_evpn_domain *dom,
 	att->transport = bgp_lock(transport);
 	settings_init(&att->settings);
 	evpn_import_init(&att->import);
+	bgp_evpn_import_rts_init(att);
 	dom->attachment = att;
 	transport->evpn_attachment = att;
 	return att;
@@ -80,6 +81,7 @@ void bgp_evpn_attachment_free(struct bgp_evpn_attachment *att)
 	bgp_evpn_import_stop(att);
 	evpn_import_fini(&att->import);
 	bgp_rib_key_free(&att->import_key);
+	bgp_evpn_import_rts_fini(att);
 	XFREE(MTYPE_BGP_EVPN_ATTACHMENT, att);
 	bgp_unlock(transport);
 }

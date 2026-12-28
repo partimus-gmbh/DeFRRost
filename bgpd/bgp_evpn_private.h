@@ -1134,6 +1134,9 @@ extern size_t bgp_evpn_import_open(const struct bgp *bgp);
 extern uint64_t bgp_evpn_import_walks(const struct bgp *bgp);
 /* All that wait get their routes before it returns. */
 extern void bgp_evpn_import_finish(struct bgp *bgp);
+/* The indexes of the import route targets of att. fini: nobody asks them any more. */
+extern void bgp_evpn_import_rts_init(struct bgp_evpn_attachment *att);
+extern void bgp_evpn_import_rts_fini(struct bgp_evpn_attachment *att);
 /* None waits any more: the domain leaves its instance. */
 extern void bgp_evpn_import_stop(struct bgp_evpn_attachment *att);
 extern void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn);

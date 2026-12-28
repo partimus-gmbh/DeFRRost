@@ -574,7 +574,9 @@ static void shares_look(struct bgp_evpn_handover *record)
 			.local_admin_nbo = wildcard->local_admin_nbo,
 		};
 
-		node = bgp_evpn_l2vni_wildcard_irt_const_find(&bgp->l2vni_wildcard_irt_nodes, &key);
+		node = bgp_evpn_l2vni_wildcard_irt_const_find(&bgp->evpn_attachment
+								       ->l2vni_wildcard_irt_nodes,
+							      &key);
 		if (node)
 			shares_by(record, node->evis);
 	}

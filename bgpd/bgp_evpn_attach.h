@@ -38,6 +38,12 @@ struct bgp_evpn_domain;
 struct ecommunity;
 struct list;
 
+/* who imports the routes with a route target (bgp_evpn_private.h) */
+PREDECL_HASH(bgp_evpn_l2vni_fq_irt);
+PREDECL_HASH(bgp_evpn_l2vni_wildcard_irt);
+PREDECL_HASH(bgp_evpn_vrf_fq_irt);
+PREDECL_HASH(bgp_evpn_vrf_wildcard_irt);
+
 /* What the configuration says of a domain. Its take starts from the defaults. */
 struct bgp_evpn_settings {
 	/* the flooding of a bridge domain that says nothing of its own */
@@ -98,6 +104,15 @@ struct bgp_evpn_attachment {
 	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
 	 */
 	uint32_t zebra_sync_id;
+
+	/*
+	 * The bridge domains and the tenants by the route targets they import, whole
+	 * ones and those of which the local admin counts alone
+	 */
+	struct bgp_evpn_l2vni_fq_irt_head l2vni_fq_irt_nodes;
+	struct bgp_evpn_l2vni_wildcard_irt_head l2vni_wildcard_irt_nodes;
+	struct bgp_evpn_vrf_fq_irt_head vrf_fq_irt_nodes;
+	struct bgp_evpn_vrf_wildcard_irt_head vrf_wildcard_irt_nodes;
 };
 
 /* The settings of the domain that runs over bgp. The defaults where none does, or for no bgp. */
