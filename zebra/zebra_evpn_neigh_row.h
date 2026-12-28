@@ -71,6 +71,8 @@ struct zneigh_row {
 	/* the mark of a synchronized row, one that is remote may have it too */
 	bool synced;
 	bool router;
+	/* it is of a read of the table: a message never tells what zebra itself has written */
+	bool of_read;
 	/* one of the kernel's NUD_ */
 	uint16_t state;
 	struct ethaddr mac;

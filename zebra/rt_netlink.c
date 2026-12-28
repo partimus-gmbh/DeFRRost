@@ -4514,7 +4514,8 @@ static struct zneigh_row netlink_neigh_row(const struct ndmsg *ndm, struct rtatt
 	return zneigh_row(protocol, ndm->ndm_flags, ext_flags, ndm->ndm_state, mac);
 }
 
-static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
+/* read: the row of a read of the table and no message */
+static int netlink_ipneigh_change(struct nlmsghdr *h, int len, bool read)
 {
 	struct ndmsg *ndm;
 	struct rtattr *tb[NDA_MAX + 1];
@@ -4625,6 +4626,7 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 			rtprot = *(__u8 *)RTA_DATA(tb[NDA_PROTOCOL]);
 
 		row = netlink_neigh_row(ndm, tb);
+		row.of_read = read;
 		is_router = !!(ndm->ndm_flags & NTF_ROUTER);
 
 		if (tb[NDA_EXT_FLAGS])
@@ -4660,10 +4662,11 @@ static int netlink_neigh_table(struct nlmsghdr *h, int startup, void *arg)
 
 	/* We are interested only in AF_INET or AF_INET6 notifications. */
 	ndm = NLMSG_DATA(h);
-	if (ndm->ndm_family != AF_INET && ndm->ndm_family != AF_INET6)
+	if ((ndm->ndm_family != AF_INET && ndm->ndm_family != AF_INET6) ||
+	    ndm->ndm_type != RTN_UNICAST)
 		return 0;
 
-	return netlink_neigh_change(h);
+	return netlink_ipneigh_change(h, len, true);
 }
 
 void kernel_read_rows_give(void)
@@ -4968,7 +4971,7 @@ int netlink_neigh_change(struct nlmsghdr *h)
 		return 0;
 
 	if (ndm->ndm_family == AF_INET || ndm->ndm_family == AF_INET6)
-		return netlink_ipneigh_change(h, len);
+		return netlink_ipneigh_change(h, len, false);
 	else {
 		flog_warn(
 			EC_ZEBRA_UNKNOWN_FAMILY,
