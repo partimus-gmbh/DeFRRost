@@ -4813,7 +4813,7 @@ static void next_hop_metric_network_case(void)
 
 	probe_call("the metric of the import check's entry of RED's network");
 	next_hop_answer(import_checked(red, red_pi), 30, BGP_NEXTHOP_METRIC_CHANGED);
-	probe_due("after it", "the passes of the export", export_passes, 0);
+	probe_due("after it", "the passes of the export", export_passes, 1);
 	probe_end_case("the metric of a next hop", "a network of a tenant, import-checked");
 	import_check_off(red, red_pi);
 

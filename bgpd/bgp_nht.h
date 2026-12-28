@@ -274,6 +274,12 @@ extern void evaluate_paths(struct bgp_nexthop_cache *bnc);
 
 extern void bgp_nht_ifp_up(struct interface *ifp);
 extern void bgp_nht_ifp_down(struct interface *ifp);
+/*
+ * BGP may send labelled packets over ifp from now on, or no longer. The
+ * imports of labelled routes read it, zebra knows nothing of it: the paths of
+ * each next hop with a way over ifp are judged again, however many ways it has.
+ */
+extern void bgp_nht_ifp_forwarding_changed(struct interface *ifp);
 
 /* called when a path becomes valid or invalid, because of nexthop tracking */
 DECLARE_HOOK(bgp_nht_path_update, (struct bgp *bgp, struct bgp_path_info *pi, bool valid),

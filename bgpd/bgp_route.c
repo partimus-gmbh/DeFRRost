@@ -4683,9 +4683,8 @@ bgp_mplsvpn_handle_label_allocation(struct bgp *bgp, struct bgp_dest *dest,
  * The flag l3vpn-multi-domain-switching of ifp changed: every MPLS VPN
  * destination whose selected path resolves over ifp is processed again, so
  * bgp_mplsvpn_handle_label_allocation() binds or unbinds its local label and
- * the destination goes out with the label that follows. The walk of the next
- * hop cache for the interface (bgp_nht_ifp_up()) reaches only a next hop of
- * one path over ifp: a recursive or an ECMP next hop kept its binding.
+ * the destination goes out with the label that follows. The verdict on the path
+ * does not read the flag, so no entry of its next hop is evaluated for it.
  */
 void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp)
 {
@@ -6442,8 +6441,33 @@ void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 	bgp_process(bgp, dest, pi, afi, safi);
 }
 
-static void bgp_rib_withdraw(const struct prefix *p, struct bgp_dest *dest, struct bgp_path_info *pi,
-			     struct peer *peer, afi_t afi, safi_t safi, struct prefix_rd *prd)
+/*
+ * What was made of pi, a path of a neighbor, ends: its prefix in BGP-LS, its
+ * export to the VPN or its imports. The copies of an EVPN route end where it is
+ * removed (bgp_rib_remove()).
+ */
+static void bgp_received_path_made_end(struct bgp_path_info *pi)
+{
+	struct bgp_dest *dest = pi->net;
+	const struct bgp_table *table = bgp_dest_table(dest);
+
+	bgp_ls_withdraw_bgp_prefix(table->bgp, table->afi, table->safi, dest, pi);
+	if (table->safi == SAFI_UNICAST && table->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW)
+		vpn_leak_from_vrf_withdraw(bgp_get_default(), table->bgp, pi);
+	if (table->safi == SAFI_MPLS_VPN && table->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		vpn_leak_to_vrf_withdraw(pi);
+}
+
+void bgp_received_path_end(struct bgp_path_info *pi)
+{
+	const struct bgp_table *table = bgp_dest_table(pi->net);
+
+	bgp_received_path_made_end(pi);
+	bgp_rib_remove(pi->net, pi, pi->peer, table->afi, table->safi);
+}
+
+static void bgp_rib_withdraw(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *peer,
+			     afi_t afi, safi_t safi)
 {
 	/* apply dampening, if result is suppressed, we'll be retaining
 	 * the bgp_path_info in the RIB for historical reference.
@@ -6451,15 +6475,14 @@ static void bgp_rib_withdraw(const struct prefix *p, struct bgp_dest *dest, stru
 	if (peer->sort == BGP_PEER_EBGP) {
 		if (get_active_bdc_from_pi(pi, afi, safi)) {
 			if (bgp_damp_withdraw(pi, dest, afi, safi, 0) == BGP_DAMP_SUPPRESSED) {
-				/* kept as history: no source of a type-5 route */
+				/* kept as history: the source of nothing */
+				bgp_received_path_made_end(pi);
 				return;
 			}
 		}
 	}
 
-	bgp_ls_withdraw_bgp_prefix(peer->bgp, afi, safi, dest, pi);
-
-	bgp_rib_remove(dest, pi, peer, afi, safi);
+	bgp_received_path_end(pi);
 }
 
 struct bgp_path_info *info_make(int type, int sub_type, unsigned short instance,
@@ -7019,11 +7042,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	 * under the subtype decided now.
 	 */
 	if (pi && pi->sub_type != sub_type) {
-		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
-			if (safi == SAFI_MPLS_VPN && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-				vpn_leak_to_vrf_withdraw(pi);
-			bgp_rib_remove(dest, pi, peer, afi, safi);
-		}
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			bgp_received_path_end(pi);
 		/*
 		 * the path still stored under the
 		 * subtype of now (removed, not reaped yet) is restored below,
@@ -7671,23 +7691,8 @@ filtered:
 
 	hook_call(bgp_process, bgp, afi, safi, dest, peer, true);
 
-	if (pi) {
-		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-
-		if (SAFI_UNICAST == safi
-		    && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF
-			|| bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
-
-			vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp, pi);
-		}
-		if ((SAFI_MPLS_VPN == safi)
-		    && (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
-
-			vpn_leak_to_vrf_withdraw(pi);
-		}
-
-		bgp_rib_remove(dest, pi, peer, afi, safi);
-	}
+	if (pi)
+		bgp_received_path_end(pi);
 
 	bgp_dest_unlock_node(dest);
 
@@ -7766,13 +7771,7 @@ void bgp_withdraw(struct peer *peer, const struct prefix *p,
 
 	/* Withdraw specified route from routing table. */
 	if (pi && !CHECK_FLAG(pi->flags, BGP_PATH_HISTORY)) {
-		bgp_rib_withdraw(p, dest, pi, peer, afi, safi, prd);
-		if (SAFI_UNICAST == safi
-		    && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF
-			|| bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
-			vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp, pi);
-		} else if ((SAFI_MPLS_VPN == safi) && (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-			vpn_leak_to_vrf_withdraw(pi);
+		bgp_rib_withdraw(dest, pi, peer, afi, safi);
 	} else if (unlikely(bgp_debug_update(peer, p, NULL, 1))) {
 		bgp_debug_rdpfxpath2str(afi, safi, prd, p, label, num_labels,
 					addpath_id ? 1 : 0, addpath_id, NULL,
@@ -8238,20 +8237,7 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 		    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
 			bgp_path_stale_begin(dest, pi);
 		} else {
-			bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-			/* Handle withdraw for VRF route-leaking and L3VPN */
-			if (SAFI_UNICAST == safi
-			    && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-				bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
-				vpn_leak_from_vrf_withdraw(bgp_get_default(),
-							   bgp, pi);
-			}
-			if (SAFI_MPLS_VPN == safi &&
-			    bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-				vpn_leak_to_vrf_withdraw(pi);
-			}
-
-			bgp_rib_remove(dest, pi, peer, afi, safi);
+			bgp_received_path_end(pi);
 		}
 	}
 	return WQ_SUCCESS;
@@ -8512,20 +8498,7 @@ static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest
 	    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
 		bgp_path_stale_begin(dest, pi);
 	} else {
-		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-		/* Handle withdraw for VRF route-leaking and L3VPN */
-		if (SAFI_UNICAST == safi
-		    && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-			bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
-			vpn_leak_from_vrf_withdraw(bgp_get_default(),
-						   bgp, pi);
-		}
-		if (SAFI_MPLS_VPN == safi &&
-		    bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-			vpn_leak_to_vrf_withdraw(pi);
-		}
-
-		bgp_rib_remove(dest, pi, pi->peer, afi, safi);
+		bgp_received_path_end(pi);
 	}
 }
 
@@ -8822,15 +8795,7 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 							BGP_PATH_STALE))
 						continue;
 
-					/*
-					 * If this is VRF leaked route
-					 * process for withdraw.
-					 */
-					if (safi == SAFI_MPLS_VPN &&
-					    peer->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-						vpn_leak_to_vrf_withdraw(pi);
-
-					bgp_rib_remove(rm, pi, peer, afi, safi);
+					bgp_received_path_end(pi);
 				}
 			}
 		}
@@ -8855,15 +8820,7 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 					continue;
 				if (!CHECK_FLAG(pi->flags, BGP_PATH_STALE))
 					continue;
-				if (rib_safi == SAFI_UNICAST &&
-				    (peer->bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-				     peer->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-					vpn_leak_from_vrf_withdraw(bgp_get_default(), peer->bgp,
-								   pi);
-
-				bgp_ls_withdraw_bgp_prefix(peer->bgp, afi, rib_safi, dest, pi);
-
-				bgp_rib_remove(dest, pi, peer, afi, rib_safi);
+				bgp_received_path_end(pi);
 			}
 		}
 	}
