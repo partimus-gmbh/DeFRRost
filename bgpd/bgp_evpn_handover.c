@@ -962,19 +962,27 @@ static const char *waits_text(const struct bgp_evpn_handover *record, char *buf,
 	return buf;
 }
 
+/* Whether no record of the segment asks for long any more, and the log is told of that once. */
+static void long_ends(struct handover_segment *segment)
+{
+	if (segment->asks_long || !segment->long_logged)
+		return;
+	segment->long_logged = false;
+	zlog_notice("ES %s: no VNI waits for another node any more", segment->es->esi_str);
+}
+
 void bgp_evpn_handover_stepped(const struct bgp_evpn_es *es)
 {
 	struct handover_segment *segment = segment_of(es);
 	const struct bgp_evpn_handover *record;
 	char why[96];
 
-	if (!segment || !!segment->asks_long == segment->long_logged)
+	if (!segment)
 		return;
-	segment->long_logged = segment->asks_long;
-	if (!segment->asks_long) {
-		zlog_notice("ES %s: no VNI waits for another node any more", es->esi_str);
+	long_ends(segment);
+	if (!segment->asks_long || segment->long_logged)
 		return;
-	}
+	segment->long_logged = true;
 	frr_each (records_const, &segment->records, record)
 		if (record->asks_long && record->waits)
 			break;
@@ -1033,6 +1041,7 @@ static void record_end(struct bgp_evpn_handover *record)
 		member_end(member);
 	}
 	segment->asks_long -= record->asks_long;
+	long_ends(segment);
 	members_fini(&record->members);
 	if (records_due_anywhere(record))
 		records_due_del(&to_say, record);
