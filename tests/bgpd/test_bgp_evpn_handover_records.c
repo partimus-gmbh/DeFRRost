@@ -159,7 +159,7 @@ int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
 	return 0;
 }
 
-enum evpn_first_routes __wrap_bgp_evpn_first_routes(void)
+enum evpn_first_routes __wrap_bgp_evpn_first_routes(enum bgp_evpn_absent wait)
 {
 	return EVPN_FIRST_ROUTES_IN;
 }

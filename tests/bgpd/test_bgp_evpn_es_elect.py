@@ -125,6 +125,7 @@ for case in [
     "a single-active EVI waits behind the end of the node that forwarded",
     "a single-active EVI opens only while a neighbor holds this node",
     "a single-active EVI waits for the first routes",
+    "one open node waits longer for a missing neighbor",
     "an open single-active EVI stays open for a new neighbor",
     "an open single-active EVI stays open when zebra names it again",
     "a single-active EVI waits for the table behind a restart",

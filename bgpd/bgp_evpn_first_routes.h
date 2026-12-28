@@ -22,7 +22,9 @@
 #include "lib/evpn_port_step.h"
 #include "lib/zapi_evpn.h"
 
+struct attr;
 struct bgp;
+struct peer;
 
 /* from the start of the first session, for one that is not up: at least */
 #define BGP_EVPN_FIRST_ROUTES_DOWN_MS 10000
@@ -30,6 +32,8 @@ struct bgp;
 #define BGP_EVPN_FIRST_ROUTES_PLAIN_MS 10000
 /* the same for one with it, which owes an End-of-RIB */
 #define BGP_EVPN_FIRST_ROUTES_OWED_MS 120000
+/* zebra's startup delay as long as it has not said it, or does not know the message */
+#define BGP_EVPN_STARTUP_DELAY_MS 180000
 
 /*
  * How long a neighbor without a session is waited for. The one that is missing can be the
@@ -97,21 +101,21 @@ bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions, unsigned int
 			   uint64_t absent, uint64_t heard, uint64_t now);
 
 /*
- * The answer of the last look. It stays as it is within a pass of the election, and with
- * each move of it all local segments get one.
+ * The answer of the last look, by the time that a missing neighbor has. It stays as it is
+ * within a pass of the election, and with each move of one of them all local segments get one.
  */
-extern enum evpn_first_routes bgp_evpn_first_routes(void);
+extern enum evpn_first_routes bgp_evpn_first_routes(enum bgp_evpn_absent wait);
 
-static inline bool bgp_evpn_first_routes_in(void)
+static inline bool bgp_evpn_first_routes_in(enum bgp_evpn_absent wait)
 {
-	return bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_IN;
+	return bgp_evpn_first_routes(wait) == EVPN_FIRST_ROUTES_IN;
 }
 
 /*
  * What zebra is told of it. zebra holds the ports of a node that is new, or whose
- * uplinks return, until these routes are in. While no uplink is there a session can
- * stay up for its hold time, so what it gave counts again when its neighbor can be
- * reached.
+ * uplinks return, until these routes are in, by the long wait: others serve meanwhile.
+ * While no uplink is there a session can stay up for its hold time, so what it gave
+ * counts again when its neighbor can be reached.
  *
  * "In" is a promise about routes, so it goes behind them. One event can bring the
  * neighbor back and take up its routes, in any order, and these wait in two queues:
@@ -173,7 +177,13 @@ extern void bgp_evpn_first_routes_table_look(bool waits);
 extern void bgp_evpn_first_routes_selected(struct bgp *bgp);
 
 /* What is waited for, "" where nothing is. */
-extern void bgp_evpn_first_routes_why(char *buf, size_t len);
+extern void bgp_evpn_first_routes_why(enum bgp_evpn_absent wait, char *buf, size_t len);
+/* The seconds until the last limit is over, 0: none runs. */
+extern unsigned int bgp_evpn_first_routes_rest(enum bgp_evpn_absent wait);
+/* zebra says how long it holds the ports. */
+extern void bgp_evpn_first_routes_delay(uint32_t seconds);
+/* EVPN routes of peer with these attributes came. */
+extern void bgp_evpn_first_routes_received(struct peer *peer, const struct attr *attr);
 /* A session came up or went down, or gave its End-of-RIB, or a neighbor came or went. */
 extern void bgp_evpn_first_routes_heed(void);
 extern void bgp_evpn_first_routes_finish(void);

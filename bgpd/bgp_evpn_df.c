@@ -819,14 +819,25 @@ static bool df_table_awaited;
 static const struct evpn_df_timer df_begun = { .wait = EVPN_DF_WAIT_RUNS };
 
 /*
+ * A neighbor without a session can be the node that serves. Where one node alone may be open
+ * it is waited for as long as zebra holds the ports of a node that boots. A segment that all
+ * have open does not ask for it: zebra holds its port, if it is to wait.
+ */
+static enum bgp_evpn_absent df_absent_wait(const struct bgp_evpn_es *es)
+{
+	return bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_ALL_ACTIVE ? BGP_EVPN_ABSENT_SHORT
+								       : BGP_EVPN_ABSENT_LONG;
+}
+
+/*
  * The peers of this node have sent what they had when its sessions began, and that is
  * in the tables of the bridge domains. So a port that opens has heard of an open one:
  * a node with an ES route and no A-D routes there does not serve the EVI, instead of
  * not being seen yet. Behind a restart it is so once the table has ended its wait.
  */
-static enum evpn_first_routes df_first_routes(bool table_waits)
+static enum evpn_first_routes df_first_routes(const struct bgp_evpn_es *es, bool table_waits)
 {
-	const enum evpn_first_routes state = bgp_evpn_first_routes();
+	const enum evpn_first_routes state = bgp_evpn_first_routes(df_absent_wait(es));
 
 	return table_waits ? MIN(state, EVPN_FIRST_ROUTES_HEARD) : state;
 }
@@ -1041,7 +1052,7 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 	const uint32_t v = bgp_evpn_df_evi_number(es_evi);
 	struct evpn_port_evi_facts facts = {
 		.entry = bgp_evpn_df_entry(&es_evi->es->esi),
-		.first_routes = df_first_routes(m->table_waits),
+		.first_routes = df_first_routes(es_evi->es, m->table_waits),
 		.open = es_evi->df.told == EVPN_DF_WORD_OPEN,
 	};
 	struct df_finding found = { .number = v };
@@ -1303,7 +1314,7 @@ static struct evpn_port_facts df_port_look(struct bgp_evpn_es *es, bool connecte
 	struct evpn_port_facts facts = {
 		.entry = bgp_evpn_df_entry(&es->esi),
 		.replayed = connected && !bgp_model_evpn_replay_open(),
-		.first_routes = df_first_routes(df_table_waits(es)),
+		.first_routes = df_first_routes(es, df_table_waits(es)),
 	};
 
 	df_received_look(received, &es->port_wait);
@@ -1380,10 +1391,10 @@ static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 	struct evpn_df_own_facts facts = {
 		.may_be_out = true,
 		/* the port of one forwarder waits for the table too (df_first_routes()) */
-		.knows_others = bgp_evpn_first_routes_in() &&
+		.knows_others = bgp_evpn_first_routes_in(df_absent_wait(es)) &&
 				(time_over || (one && conf && !conf->non_revertive)) &&
 				!(one && df_table_waits(es)),
-		.cut = one && bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_NONE,
+		.cut = one && bgp_evpn_first_routes(df_absent_wait(es)) == EVPN_FIRST_ROUTES_NONE,
 		.conf_changed = conf_changed,
 		.old_stands = es->df_own.state == EVPN_DF_OWN_AWAY && df_old_stands(es),
 		.originator = es->originator_ip,
@@ -2254,7 +2265,7 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 	if (m->own != EVPN_DF_NONE)
 		return "out";
 	if (es->df_own.state == EVPN_DF_OWN_WAITS)
-		return !bgp_evpn_first_routes_in()
+		return !bgp_evpn_first_routes_in(df_absent_wait(es))
 			       ? "out, takes no role yet, and waits for the first routes of the neighbors"
 		       : df_table_waits(es)
 			       ? "out, takes no role yet, and waits for the routes behind the restart"
@@ -2270,7 +2281,7 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 	if (df_own_waits(es) && df_old_stands(es))
 		return "back, zebra still has roles from before the restart";
 	if (df_own_waits(es))
-		return !bgp_evpn_first_routes_in()
+		return !bgp_evpn_first_routes_in(df_absent_wait(es))
 			       ? "back, and waits for the first routes of the neighbors"
 		       : df_table_waits(es) ? "back, and waits for the routes behind the restart"
 					    : "back, and waits for the ES routes of the others";
@@ -2364,6 +2375,13 @@ static enum evpn_df_wait df_wait_of(const struct bgp_evpn_es *es, unsigned int *
 	return es->df_first.wait == EVPN_DF_WAIT_BEFORE ? EVPN_DF_WAIT_BEFORE : EVPN_DF_WAIT_OVER;
 }
 
+/* What an operator is told: a port that is down can be one that zebra holds for the long wait. */
+static enum bgp_evpn_absent df_shown_wait(const struct bgp_evpn_es *es)
+{
+	return CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP) ? df_absent_wait(es)
+							 : BGP_EVPN_ABSENT_LONG;
+}
+
 /*
  * While something waits for the routes of the neighbors: the next one behind node that is
  * configured and did not send them all.
@@ -2373,7 +2391,7 @@ static const struct peer *df_awaited(const struct bgp_evpn_es *es, const struct 
 	const struct bgp *bgp = bgp_get_evpn();
 	const struct peer *peer;
 
-	if (!bgp || (bgp_evpn_first_routes_in() && !df_table_waits(es)))
+	if (!bgp || (bgp_evpn_first_routes_in(df_shown_wait(es)) && !df_table_waits(es)))
 		return NULL;
 	for (*node = *node ? listnextnode(*node) : listhead(bgp->peer); *node;
 	     *node = listnextnode(*node)) {
@@ -2390,6 +2408,7 @@ static const struct peer *df_awaited(const struct bgp_evpn_es *es, const struct 
 
 static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 {
+	const enum bgp_evpn_absent shown = df_shown_wait(es);
 	char why[FIRST_ROUTES_WHY_LEN];
 	const struct listnode *node = NULL;
 	json_object *json_peers = NULL, *json_peer;
@@ -2407,10 +2426,13 @@ static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 	if (json_peers)
 		json_object_object_add(json, "awaitedNeighbors", json_peers);
 
-	json_object_boolean_add(json, "firstRoutesIn", bgp_evpn_first_routes_in());
-	bgp_evpn_first_routes_why(why, sizeof(why));
+	json_object_boolean_add(json, "firstRoutesIn", bgp_evpn_first_routes_in(shown));
+	bgp_evpn_first_routes_why(shown, why, sizeof(why));
 	if (why[0])
 		json_object_string_add(json, "firstRoutesWait", why);
+	if (bgp_evpn_first_routes_rest(shown))
+		json_object_int_add(json, "firstRoutesRemainingSec",
+				    bgp_evpn_first_routes_rest(shown));
 	json_object_string_add(json, "wait", df_wait_text(df_wait_of(es, &rest)));
 	if (rest)
 		json_object_int_add(json, "waitRemainingSec", (rest + 999) / 1000);
@@ -2421,13 +2443,17 @@ static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 
 static void df_wait_show(struct vty *vty, const struct bgp_evpn_es *es)
 {
+	const enum bgp_evpn_absent shown = df_shown_wait(es);
 	char why[FIRST_ROUTES_WHY_LEN];
 	const struct listnode *node = NULL;
 	const struct peer *peer;
 	unsigned int rest;
 
-	bgp_evpn_first_routes_why(why, sizeof(why));
-	vty_out(vty, " First routes of the neighbors: %s\n", why[0] ? why : "in");
+	bgp_evpn_first_routes_why(shown, why, sizeof(why));
+	vty_out(vty, " First routes of the neighbors: %s", why[0] ? why : "in");
+	if (bgp_evpn_first_routes_rest(shown))
+		vty_out(vty, ", %u s at most", bgp_evpn_first_routes_rest(shown));
+	vty_out(vty, "\n");
 	while ((peer = df_awaited(es, &node)))
 		vty_out(vty, "  awaited: %s, %s\n", peer->host,
 			df_session_up(peer) ? "did not send its End-of-RIB" : "has no session");

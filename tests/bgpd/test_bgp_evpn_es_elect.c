@@ -191,12 +191,16 @@ struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 
 /* What is known of the first routes at least, where the case does not say how. */
 static enum evpn_first_routes first_routes_are;
+/* and of the ones that give a missing neighbor the short time */
+static enum evpn_first_routes first_routes_soon;
 
-enum evpn_first_routes __real_bgp_evpn_first_routes(void);
-enum evpn_first_routes __wrap_bgp_evpn_first_routes(void);
-enum evpn_first_routes __wrap_bgp_evpn_first_routes(void)
+enum evpn_first_routes __real_bgp_evpn_first_routes(enum bgp_evpn_absent wait);
+enum evpn_first_routes __wrap_bgp_evpn_first_routes(enum bgp_evpn_absent wait);
+enum evpn_first_routes __wrap_bgp_evpn_first_routes(enum bgp_evpn_absent wait)
 {
-	return MAX(first_routes_are, __real_bgp_evpn_first_routes());
+	return MAX(wait == BGP_EVPN_ABSENT_SHORT ? MAX(first_routes_soon, first_routes_are)
+						 : first_routes_are,
+		   __real_bgp_evpn_first_routes(wait));
 }
 
 /* A neighbor holds this node, and one is heard. */
@@ -2296,6 +2300,31 @@ static bool single_active_waits_for_first_routes(void)
 	       zebra_heard("100 open 9, 200 open 9");
 }
 
+/*
+ * A neighbor is missing, and its short time is over, not the startup delay. A port that all may
+ * have open goes on, and where one node may be open nothing opens.
+ */
+static bool one_open_node_waits_longer(void)
+{
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_NONE;
+	first_routes_soon = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	settled();
+	right = segment_here()->port_facts.first_routes == EVPN_FIRST_ROUTES_IN;
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	right &= segment_here()->port_facts.first_routes == EVPN_FIRST_ROUTES_NONE && !waits();
+	told_zebra[0] = '\0';
+	first_routes_soon = EVPN_FIRST_ROUTES_NONE;
+	first_routes(EVPN_FIRST_ROUTES_IN);
+	return right && zebra_heard("") && waits() && wait_ends() &&
+	       zebra_heard("100 open 9, 200 open 9");
+}
+
 /* A neighbor is configured: what is open stays open, and what comes to this node waits for it. */
 static bool single_active_and_a_new_neighbor(void)
 {
@@ -3329,11 +3358,12 @@ static bool last_that_gave_goes(void)
 	bgp_evpn_df_neighbors_look();
 	settled();
 	told_zebra[0] = '\0';
-	given("it is new", bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_HEARD);
+	given("it is new", bgp_evpn_first_routes(BGP_EVPN_ABSENT_LONG) == EVPN_FIRST_ROUTES_HEARD);
 	from->connection->status = Idle;
 	bgp_evpn_df_neighbors_look();
 	settled();
-	given("nobody has told", bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_NONE);
+	given("nobody has told",
+	      bgp_evpn_first_routes(BGP_EVPN_ABSENT_LONG) == EVPN_FIRST_ROUTES_NONE);
 	right = zebra_heard("100 not 9, 200 not 9");
 	from->connection->status = Established;
 	new->connection->status = Idle;
@@ -3353,9 +3383,9 @@ static bool neighbor_awaited(const char *left)
 	neighbors = DOWN("enable", "enable");
 	given("a second neighbor", configured(""));
 	neighbor_told(true);
-	right = !bgp_evpn_first_routes_in();
+	right = !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
 	neighbors = left;
-	right &= configured("") && bgp_evpn_first_routes_in();
+	right &= configured("") && bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
 	neighbors = "";
 	return configured("") && right;
 }
@@ -3382,13 +3412,13 @@ static bool neighbor_is_new(void)
 	bool right;
 
 	neighbor_told(true);
-	right = bgp_evpn_first_routes_in();
+	right = bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
 	neighbors = DOWN("enable", "enable");
-	right &= configured("") && !bgp_evpn_first_routes_in();
-	bgp_evpn_first_routes_why(why, sizeof(why));
+	right &= configured("") && !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
+	bgp_evpn_first_routes_why(BGP_EVPN_ABSENT_LONG, why, sizeof(why));
 	right &= !strncmp(why, "1 of 2 ", 7);
 	neighbors = "";
-	return configured("") && right && bgp_evpn_first_routes_in();
+	return configured("") && right && bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
 }
 
 static void session_is(struct peer *peer, bool up)
@@ -3423,18 +3453,18 @@ static bool neighbor_that_told_goes(void)
 	UNSET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
 	right &= time_since_back() && own_says(&says_least);
 	session_is(from, false);
-	right &= !bgp_evpn_first_routes_in() && own_says(&says_least);
+	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG) && own_says(&says_least);
 	SET_FLAG(another->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
 	bgp_evpn_df_neighbors_look();
 	settled();
-	right &= !bgp_evpn_first_routes_in() && own_says(&says_least);
+	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG) && own_says(&says_least);
 	/* an End-of-RIB is of its session */
 	UNSET_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
 	session_is(from, true);
 	SET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
-	right &= !bgp_evpn_first_routes_in() && own_says(&says_least);
+	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG) && own_says(&says_least);
 	neighbor_told(true);
-	right &= bgp_evpn_first_routes_in() && own_says(&says_taken);
+	right &= bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG) && own_says(&says_taken);
 	session_is(another, false);
 	neighbors = "";
 	return configured("") && right;
@@ -3446,11 +3476,11 @@ static bool the_instance_moves(void)
 	bool right;
 
 	neighbor_told(true);
-	right = bgp_evpn_first_routes_in();
+	right = bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
 	bgp_set_evpn(NULL);
-	right &= !bgp_evpn_first_routes_in();
+	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
 	bgp_set_evpn(base);
-	right &= bgp_evpn_first_routes_in();
+	right &= bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
 	settled();
 	return right;
 }
@@ -4288,7 +4318,7 @@ static bool walk_does(enum walk_event event)
 	case W_SECOND_TOLD:
 		return session_told(second);
 	case W_LIMIT_OVER:
-		bgp_evpn_first_routes_why(why, sizeof(why));
+		bgp_evpn_first_routes_why(BGP_EVPN_ABSENT_LONG, why, sizeof(why));
 		if (!strstr(why, " of "))
 			return false;
 		from->uptime -= 121;
@@ -4853,6 +4883,7 @@ int main(int argc, char **argv)
 		  single_active_opens_while_it_is_held },
 		{ "a single-active EVI waits for the first routes",
 		  single_active_waits_for_first_routes },
+		{ "one open node waits longer for a missing neighbor", one_open_node_waits_longer },
 		{ "an open single-active EVI stays open for a new neighbor",
 		  single_active_and_a_new_neighbor },
 		{ "an open single-active EVI stays open when zebra names it again",
