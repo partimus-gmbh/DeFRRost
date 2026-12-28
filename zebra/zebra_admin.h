@@ -106,6 +106,11 @@ struct zebra_admin {
 	bool push, pull;
 	/* a hold took the link down, or keeps it from going up: without holds it is up */
 	bool held;
+	/*
+	 * It was down with the mark before this zebra did anything: an earlier one held it,
+	 * for a reason that nobody knows. Over when the link goes up.
+	 */
+	bool found;
 	/* a mark that is still there is of a hold that is over, the link stays as it is */
 	bool old_mark;
 	/* the kernel refused the mark. It is tried again with the look after a long time */

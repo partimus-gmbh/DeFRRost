@@ -48,6 +48,8 @@ static void admin_want(struct zebra_admin *adm, enum zebra_admin_reason reason, 
 /* A hold is wanted. The mark comes first, but no lack of one keeps the link up. */
 static enum zebra_admin_op admin_hold(struct zebra_admin *adm, const struct zebra_admin_reading *r)
 {
+	if (r->up)
+		adm->found = false;
 	if (r->up || adm->pull) {
 		adm->held = true;
 		adm->old_mark = false;
@@ -65,7 +67,7 @@ static enum zebra_admin_op admin_hold(struct zebra_admin *adm, const struct zebr
 /* No hold has a part in how the link is any more. */
 static enum zebra_admin_op admin_over(struct zebra_admin *adm, const struct zebra_admin_reading *r)
 {
-	adm->held = false;
+	adm->held = adm->found = false;
 	adm->old_mark = r->mark;
 	return r->mark ? ZEBRA_ADMIN_UNMARK : ZEBRA_ADMIN_NOTHING;
 }
@@ -93,8 +95,10 @@ static enum zebra_admin_op admin_decide(struct zebra_admin *adm,
 	adm->unseen_until = 0;
 	if (!r->mark)
 		adm->old_mark = false;
-	else if (!adm->old_mark)
+	else if (!adm->old_mark) {
+		adm->found = adm->found || (!adm->held && !r->up);
 		adm->held = true;
+	}
 
 	if (zebra_admin_holds(adm))
 		return admin_hold(adm, r);
@@ -190,7 +194,7 @@ enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm, const struct zebra
 	case ZEBRA_ADMIN_EV_LEFT:
 		/* the kernel sets a link down that leaves a bond */
 		adm->reasons &= ~ADMIN_HOLDS;
-		adm->held = false;
+		adm->held = adm->found = false;
 		adm->old_mark = true;
 		break;
 	case ZEBRA_ADMIN_EV_GONE:

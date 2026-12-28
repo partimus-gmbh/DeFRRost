@@ -85,7 +85,7 @@ static bool signal_found_held(const struct zebra_if *bond_zif)
 
 	if (bond_zif->bond_info.mbr_zifs)
 		for (ALL_LIST_ELEMENTS_RO(bond_zif->bond_info.mbr_zifs, node, member))
-			if (member->admin.held && !if_is_up(member->ifp))
+			if (member->admin.found && !if_is_up(member->ifp))
 				return true;
 	return false;
 }
