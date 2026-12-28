@@ -18,6 +18,9 @@ for case in [
     "each order behind a route that is held back",
     "each order behind the goodbye of an EVI that left",
     "each order behind the goodbye of a disabled segment",
+    "planted: an EVI that the next zebra left out counts as at the port",
+    "planted: a disabled segment is given up, whatever is known",
+    "planted: a goodbye without its timer",
     "a long order of zebras that come and go",
 ]:
     TestBgpEvpnHandoverReplay.okfail(case)

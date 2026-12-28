@@ -46,6 +46,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_farewell.h"
 #include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_import_pass.h"
@@ -69,7 +70,8 @@
 #define ESI  "03:00:00:5e:00:53:00:00:00:01"
 #define MANY 4000
 /* the events in an order of what the next zebra tells. One more takes four times as long */
-#define ORDER_MOST 5
+#define ORDER_MOST    5
+#define ORDER_PLANTED 4
 #ifndef ORDERS_OF_A_REPLAY
 #define ORDERS_OF_A_REPLAY 0
 #endif
@@ -1846,6 +1848,44 @@ static struct {
 	_Atomic unsigned int broken[RULES];
 } *shared;
 
+/* What this program does wrong itself, to see that the rules find it. */
+enum next_form {
+	NEXT_AS_IT_IS,
+	LEFT_OUT_IS_KEPT,
+	SETTING_COMES_FIRST,
+	TIMER_IS_LOST,
+	NEXT_FORMS,
+};
+
+static enum next_form next_form;
+
+static const struct {
+	const char *name;
+	enum rule breaks;
+} next_planted[NEXT_FORMS] = {
+	[LEFT_OUT_IS_KEPT] = { "planted: an EVI that the next zebra left out counts as at the port",
+			       COMES_UNKNOWN },
+	[SETTING_COMES_FIRST] = { "planted: a disabled segment is given up, whatever is known",
+				  GOODBYE_UNKNOWN },
+	[TIMER_IS_LOST] = { "planted: a goodbye without its timer", GOODBYE_STAYS },
+};
+
+enum evpn_ho_use __wrap_bgp_evpn_df_es_use(const struct bgp_evpn_es *es,
+					   const struct bgp_evpn_es_evi *es_evi)
+{
+	struct bgp_evpn_es_evi named;
+
+	if (next_form == SETTING_COMES_FIRST &&
+	    bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_DISABLED)
+		return EVPN_HO_USE_GIVEN_UP;
+	if (next_form == LEFT_OUT_IS_KEPT && es_evi) {
+		named = *es_evi;
+		UNSET_FLAG(named.flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+		return __real_bgp_evpn_df_es_use(es, &named);
+	}
+	return __real_bgp_evpn_df_es_use(es, es_evi);
+}
+
 /* the timer of the farewells */
 static struct event **t_farewells;
 
@@ -1853,8 +1893,11 @@ void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct eve
 				  void (*func)(struct event *event), void *arg, long ms,
 				  struct event **ref)
 {
-	if (strmatch(xref->funcname, "over_event"))
+	if (strmatch(xref->funcname, "over_event")) {
 		t_farewells = ref;
+		if (next_form == TIMER_IS_LOST)
+			return;
+	}
 	__real__event_add_timer_msec(xref, loop, func, arg, ms, ref);
 }
 
@@ -2092,7 +2135,8 @@ static bool next_broke(const char *before)
 {
 	if (!next.broken)
 		return false;
-	if (atomic_fetch_add_explicit(&shared->broken[next.broken], 1, memory_order_relaxed) < 3)
+	if (atomic_fetch_add_explicit(&shared->broken[next.broken], 1, memory_order_relaxed) < 3 &&
+	    !next_form)
 		next_print(before);
 	return true;
 }
@@ -2210,7 +2254,7 @@ static void next_timer_case(void)
 }
 
 /* The orders behind a start, each of no more events than most. What they broke is in shared. */
-static void next_walk(enum before before, unsigned int most)
+static void next_walk(enum before before, enum next_form with, unsigned int most)
 {
 	pid_t child;
 
@@ -2219,6 +2263,7 @@ static void next_walk(enum before before, unsigned int most)
 	given("a process for a start", child >= 0);
 	if (!child) {
 		next_begins(before);
+		next_form = with;
 		next_orders(before_names[before], 0, 0, most);
 		_exit(0);
 	}
@@ -2277,11 +2322,17 @@ static void next_cases(unsigned int most)
 	next_timer_case();
 	for (enum before before = 0; before < BEFORES; before++) {
 		memset(shared, 0, sizeof(*shared));
-		next_walk(before, most);
+		next_walk(before, NEXT_AS_IT_IS, most);
 		for (enum rule rule = 0; rule < RULES; rule++)
 			shared->broken[NOTHING_BROKE] += shared->broken[rule];
 		printf("(%u orders)\n", shared->orders);
 		check(before_names[before], !shared->broken[NOTHING_BROKE]);
+	}
+	for (enum next_form with = NEXT_AS_IT_IS + 1; with < NEXT_FORMS; with++) {
+		memset(shared, 0, sizeof(*shared));
+		for (enum before before = 0; before < BEFORES; before++)
+			next_walk(before, with, ORDER_PLANTED);
+		check(next_planted[with].name, shared->broken[next_planted[with].breaks]);
 	}
 	next_random();
 	munmap(shared, sizeof(*shared));
