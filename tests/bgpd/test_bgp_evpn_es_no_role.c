@@ -95,9 +95,14 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
+/* the last request of a full replay */
+static uint32_t replay_asked;
+
 void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 					  const struct zapi_evpn_name *name, uint32_t id)
 {
+	if (scope == ZAPI_EVPN_REPLAY_ALL)
+		replay_asked = id;
 }
 
 /* What was answered whether the segment is local, since the last message began */
@@ -708,6 +713,67 @@ static void message_is_taken_whole(void)
 	check("a message about a segment is taken whole before anybody is asked", !wrong);
 }
 
+static bool replay_waited_for(void)
+{
+	const bool open = bgp_model_evpn_replay_open();
+
+	given("both questions about the replay have one answer here",
+	      open == bgp_model_evpn_replay_names());
+	return open;
+}
+
+/*
+ * A new zebra is asked for its replay, and the VRF of the underlay went with the
+ * one before. It ends while the request is out, or behind the replay while its
+ * echo is.
+ */
+static void vrf_gone_with_zebra(bool echo_out)
+{
+	const char *when = echo_out ? "the echo of a replay out" : "the replay asked for";
+	const struct segment up = { .there = true, .up = true };
+	struct vrf *ul = vrf_lookup_by_id(UL_ID);
+	struct bgp *bgp;
+	char name[200];
+
+	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	evpn_on(true);
+	bgp = instance(UL_ID);
+	zebra_says(&up);
+	/* as bgp_zebra_connected() */
+	bgp_evpn_zebra_connected(bgp);
+	bgp_model_evpn_zebra_connected();
+	if (echo_out) {
+		given("the replay is over",
+		      bgp_model_evpn_replay_all_done(UL_ID, 1, true, replay_asked));
+		bgp_evpn_zebra_replay_done(bgp, true);
+	}
+	given("what the zebra before told stays until the echo",
+	      segment_is(&up) && replay_waited_for());
+
+	/* as bgp_vrf_disable() */
+	bgp_model_evpn_vrf_away(bgp);
+	bgp_instance_down(bgp);
+	bgp_vrf_unlink(bgp, ul);
+	snprintfrr(name, sizeof(name), "%s, the VRF ends: the segment of the zebra before goes",
+		   when);
+	check(name, !bgp_evpn_es_find(&esi));
+	snprintfrr(name, sizeof(name), "%s, the VRF ends: nobody waits for the replay", when);
+	check(name, !replay_waited_for());
+
+	/* as bgp_vrf_enable() */
+	bgp_vrf_link(bgp, ul);
+	bgp_instance_up(bgp);
+	bgp_model_evpn_vrf_back(bgp);
+	if (echo_out)
+		return;
+	check("the VRF is there: the replay that was asked for is waited for again",
+	      replay_waited_for());
+	given("the replay is over", bgp_model_evpn_replay_all_done(UL_ID, 1, true, replay_asked));
+	bgp_evpn_zebra_replay_done(bgp, true);
+	bgp_evpn_zebra_replay_synced(bgp, bgp->evpn_info->zebra_sync_id);
+	check("the replay behind that is over with its echo", !replay_waited_for());
+}
+
 /* A host's route of the peer with next hop and the segment, valid, in the EVPN table of bgp. */
 static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, bool proxy,
 					const char *communities)
@@ -917,6 +983,8 @@ int main(int argc, char **argv)
 	instance_ends_without_role();
 	segment_outlives_its_instance();
 	message_is_taken_whole();
+	vrf_gone_with_zebra(false);
+	vrf_gone_with_zebra(true);
 	routes_without_evpn(false);
 	routes_without_evpn(true);
 	site_goes_with_evpn();
