@@ -92,6 +92,7 @@ TABLES = [
     "the segment has no port any more",
     "the segment has a port that is up",
     "the segment is empty",
+    "the form of the port changes and back, with each host and each part of a peer",
     "a neighbor here has the MAC of a VTEP",
     "its route goes, the MAC stays",
     "a neighbor of the VTEP has it too",
