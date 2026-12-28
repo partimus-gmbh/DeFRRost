@@ -123,6 +123,8 @@ extern struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 
 /* What a port can serve by. */
 struct zevpn_serves_facts {
+	/* one node is to serve the whole port, by the configuration here */
+	bool whole_here;
 	/* it has a link */
 	bool link;
 	/* the wish of the last step: the sign holds the links down */
@@ -148,7 +150,8 @@ struct zevpn_serves {
  * at this time, 0: with the next fact alone.
  *
  * Behind ZEVPN_SIGNAL_RISES without a link it can not until a link was seen, whoever is
- * elected: the sign does not begin without one.
+ * elected: the sign does not begin without one. Where the nodes share the VLANs by the
+ * configuration here nothing is waited for: the link alone counts.
  */
 extern bool zevpn_serves_step(struct zevpn_serves *serves, const struct zevpn_serves_facts *facts,
 			      int64_t now, int64_t *look_at);

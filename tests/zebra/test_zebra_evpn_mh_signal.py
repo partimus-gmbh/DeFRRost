@@ -35,6 +35,7 @@ CASES = [
     "fault: a port that the sign holds is not announced",
     "fault: the link has no time to come up",
     "fault: a link that does not come up is waited for",
+    "fault: a link is waited for in each mode",
     "fault: another hold does not count",
     "fault: a link that joins is not told",
     "fault: a new zebra sets a link up before the sign",

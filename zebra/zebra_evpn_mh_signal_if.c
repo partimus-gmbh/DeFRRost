@@ -145,7 +145,7 @@ bool zebra_evpn_es_signal_look(struct zebra_evpn_es *es)
 	const bool link = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP);
 	struct zebra_evpn_es_signal *s = &es->signal;
 	const int64_t now = signal_now();
-	struct zevpn_serves_facts facts = { .link = link };
+	struct zevpn_serves_facts facts = { .whole_here = s->whole_here, .link = link };
 	int64_t serves_at, look_at = 0;
 	bool serves;
 

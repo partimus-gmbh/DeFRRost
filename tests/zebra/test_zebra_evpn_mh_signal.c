@@ -40,6 +40,7 @@ enum fault {
 	FAULT_HELD_CANNOT_SERVE,
 	FAULT_NO_TIME_TO_RISE,
 	FAULT_RISES_FOR_EVER,
+	FAULT_RISES_IN_EACH_MODE,
 	FAULT_OTHER_HOLDS_ARE_FORGOTTEN,
 	/* on the links */
 	FAULT_A_NEW_MEMBER_IS_NOT_TOLD,
@@ -108,6 +109,8 @@ static bool serves(struct zevpn_serves *s, struct zevpn_serves_facts facts, int6
 
 	if (fault == FAULT_OTHER_HOLDS_ARE_FORGOTTEN)
 		facts.other = false;
+	if (fault == FAULT_RISES_IN_EACH_MODE)
+		facts.whole_here = true;
 	if (fault == FAULT_NO_TIME_TO_RISE && !facts.down)
 		s->held = false;
 	if (fault == FAULT_RISES_FOR_EVER && s->rises_until)
@@ -325,13 +328,17 @@ static void alone_step(struct alone *a)
 	/* the segment is announced by a link, by the sign alone, or for a while behind it */
 	can = serves(&a->serves,
 		     (struct zevpn_serves_facts){
-			     .link = f[LINK], .down = wish.down, .other = f[OTHER_HOLD] },
+			     .whole_here = f[WHOLE_HERE],
+			     .link = f[LINK],
+			     .down = wish.down,
+			     .other = f[OTHER_HOLD],
+		     },
 		     now, &serves_at);
 	alone = wish.down && !f[OTHER_HOLD];
 	if (a->alone && !alone)
 		a->rises_from = now;
 	a->alone = alone;
-	if (alone || f[LINK] || f[OTHER_HOLD] ||
+	if (alone || f[LINK] || f[OTHER_HOLD] || !f[WHOLE_HERE] ||
 	    (a->rises_from && now - a->rises_from >= ZEVPN_SIGNAL_RISES))
 		a->rises_from = 0;
 	if (can != (f[LINK] || (!f[OTHER_HOLD] && (alone || a->rises_from))))
@@ -616,7 +623,11 @@ static void look(struct world *w)
 	other = held_by_others(w);
 	w->can_serve = serves(&w->serves,
 			      (struct zevpn_serves_facts){
-				      .link = link_there(w), .down = wish.down, .other = other },
+				      .whole_here = w->whole_here,
+				      .link = link_there(w),
+				      .down = wish.down,
+				      .other = other,
+			      },
 			      now, &serves_at);
 	w->look_at = sooner(w->look_at, serves_at);
 	/* the sign may have taken a link down again that came up a moment ago */
@@ -991,6 +1002,7 @@ static const struct {
 	[FAULT_HELD_CANNOT_SERVE] = { "a port that the sign holds is not announced", 2 },
 	[FAULT_NO_TIME_TO_RISE] = { "the link has no time to come up", 1 },
 	[FAULT_RISES_FOR_EVER] = { "a link that does not come up is waited for", 2 },
+	[FAULT_RISES_IN_EACH_MODE] = { "a link is waited for in each mode", 1 },
 	[FAULT_OTHER_HOLDS_ARE_FORGOTTEN] = { "another hold does not count", 2 },
 	[FAULT_A_NEW_MEMBER_IS_NOT_TOLD] = { "a link that joins is not told", 2 },
 	[FAULT_JUDGED_BEFORE_THE_SIGN] = { "a new zebra sets a link up before the sign", 2 },

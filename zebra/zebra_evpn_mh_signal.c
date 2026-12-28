@@ -70,10 +70,10 @@ struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 bool zevpn_serves_step(struct zevpn_serves *serves, const struct zevpn_serves_facts *facts,
 		       int64_t now, int64_t *look_at)
 {
-	const bool held = facts->down && !facts->other;
+	const bool held = facts->whole_here && facts->down && !facts->other;
 
 	*look_at = 0;
-	if (facts->link || facts->other || held)
+	if (!facts->whole_here || facts->link || facts->other || held)
 		serves->rises_until = 0;
 	else if (serves->held)
 		serves->rises_until = now + ZEVPN_SIGNAL_RISES;
