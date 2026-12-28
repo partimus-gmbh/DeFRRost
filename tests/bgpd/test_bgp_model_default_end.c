@@ -159,6 +159,7 @@ int main(int argc, char **argv)
 	end_cases();
 
 	printf("end.\n");
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	bgp_delete(base);
 	bgp_pthreads_finish();

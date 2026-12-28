@@ -23,6 +23,7 @@ CASES = [
     "the L3VNI of a link changed: the new one held",
     "a query longer than a legal name does not find one by its first characters",
     "renamed: the old name freed, the new one made",
+    "renamed: the new one runs over the same instance",
     "undeclared: no domain",
     "EVPN on: the apply walks the tree once for each kind of declaration",
     "its transport disabled: the apply walks the tree once for each kind",

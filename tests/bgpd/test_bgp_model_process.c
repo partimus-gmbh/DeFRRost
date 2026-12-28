@@ -107,6 +107,7 @@ void model_process_shutdown(void)
 	struct bgp *bgp;
 	struct listnode *node, *nnode;
 
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	bgp_terminate();
 	bgp_close();

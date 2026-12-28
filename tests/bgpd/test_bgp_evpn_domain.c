@@ -44,6 +44,7 @@
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_model.h"
@@ -163,9 +164,11 @@ static void commit(const struct tree *t)
 
 	if (!dnode)
 		return;
+	bgp_commit_hold_take();
 	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
+	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
 }
@@ -182,6 +185,7 @@ static void commit_walks(const struct tree *t, size_t *bds, size_t *ipvrfs)
 	*bds = *ipvrfs = 0;
 	if (!dnode)
 		return;
+	bgp_commit_hold_take();
 	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_decl_walks(&bds_before, &ipvrfs_before);
@@ -189,6 +193,7 @@ static void commit_walks(const struct tree *t, size_t *bds, size_t *ipvrfs)
 	bgp_model_evpn_decl_walks(bds, ipvrfs);
 	*bds -= bds_before;
 	*ipvrfs -= ipvrfs_before;
+	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
 }
@@ -344,6 +349,8 @@ static void cases(void)
 	commit(&t);
 	check("renamed: the old name freed, the new one made",
 	      count() == 1 && holds("dc", "none") && holds("dc2", dc2_vni_100));
+	check("renamed: the new one runs over the same instance",
+	      bgp_evpn_enabled(base) && state_is("dc2", true, EVPN_DOMAIN_REASON_NONE, base));
 
 	t = on;
 	t.domain = NULL;
@@ -390,6 +397,7 @@ static void cases(void)
 	}
 
 	commit(&on);
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	check("terminate: no domain left", count() == 0 && holds("dc", "none"));
 }
