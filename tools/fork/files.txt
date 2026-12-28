@@ -617,6 +617,7 @@ tests/lib/test_evpn_port_step.c
 tests/lib/test_evpn_es_forward.c
 tests/lib/test_evpn_es_word.c
 tests/lib/test_evpn_handover.c
+tests/lib/test_evpn_handover_step.c
 tests/lib/test_evpn_handover_walk.c
 tests/lib/test_evpn_lease.c
 tests/lib/test_evpn_lease_file.c
