@@ -6,9 +6,9 @@
 """
 No EVPN setting of frr-services is taken and ignored.
 
-- Every EVPN service leaf that no daemon applies (the rows of
-  zebra/zebra_services_model.c that are not built) is refused by the path
-  of the leaf, the IP-VRF entry of a tenant in a domain also bare.
+- An EVPN setting that bgpd alone applies is taken while vrf default has no
+  BGP, where it waits in bgpd. One of a tenant's IP-VRF without an AS is
+  refused, and so is one of a tenant that has no IP-VRF.
 - The subnet routes of a bridge domain without a vrf are refused.
 - One domain only; a VNI once per domain, over the bridge domains and
   the L3VNIs.
@@ -24,6 +24,7 @@ started again applies mgmtd's running.
 
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -50,8 +51,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 
-# The texts of zebra/zebra_services.h and zebra/zebra_services_model.c.
-NOT_BUILT = "this setting is not built yet, remove it from the configuration"
+# The text of zebra/zebra_services_model.c.
 ONE_DOMAIN = "Only one domain is supported: domain "
 
 X_DOM = ROOT + "/domain[name='dc']"
@@ -139,9 +139,9 @@ RM1 = policy_model.route_maps(
     policy_model.route_map("rm1", policy_model.entry(10, "permit"))
 )
 
-# Of each row that is not built: an id, the merge that writes it, the path
-# the refusal names.
-NOT_BUILT_CASES = [
+# Of each row that bgpd alone applies, and the subnet routes of a bridge
+# domain: an id, the merge that writes it, the path of the leaf.
+SETTING_CASES = [
     ("node-rt2", node_evpn(ASYMMETRIC), ROOT + "/evpn/rt2-irb-model/send"),
     (
         "node-rt2-default",
@@ -199,14 +199,14 @@ for _family in ("ipv4", "ipv6"):
         ("readvertise-evpn-routes", "disable"),
         ("originate-default-route", "enable"),
     ):
-        NOT_BUILT_CASES.append(
+        SETTING_CASES.append(
             (
                 "ipvrf-%s-%s" % (_family, _leaf),
                 prefix_routes(_family, {_leaf: _value}),
                 X_IPVRF + "/evpn/ip-prefix-routes/%s/%s" % (_family, _leaf),
             )
         )
-NOT_BUILT_CASES += [
+SETTING_CASES += [
     (
         "ipvrf-primary-ip",
         ipvrf({"advertise-primary-ip": {"address": "192.0.2.1"}}),
@@ -238,13 +238,12 @@ NOT_BUILT_CASES += [
     ),
 ]
 
-# frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): this
-# module writes no BGP in vrf default, so a leaf that only bgpd applies is refused
-# for that; a bridge domain's subnet routes need the tenant's entry. The path
-# is the same.
-NO_BASE = (
-    "bgpd applies this EVPN setting in the EVPN of the domain's underlay-vrf: "
-    "write its BGP with an autonomous-system"
+# frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): a
+# setting of a tenant needs its IP-VRF, one of an IP-VRF the tenant's AS, a
+# bridge domain's subnet routes the tenant's entry.
+RT2_NO_DOMAIN = (
+    "the IRB model of a tenant needs its IP-VRF: "
+    "write a domain entry in the l3vpn block of its vrf"
 )
 SUBNET_NO_DOMAIN = (
     "subnet routes are IP prefix routes of the tenant's IP-VRF: "
@@ -261,17 +260,32 @@ TENANT_NO_AS = (
 
 
 def refusal(case_id, xpath):
-    "The text mgmtd refuses the case with."
+    "The text mgmtd refuses the case with, None where it takes it."
     if case_id == "bd-subnet-route":
         return xpath + ": " + SUBNET_NO_DOMAIN
+    if case_id == "tenant-rt2":
+        return xpath + ": " + RT2_NO_DOMAIN
     # such a setting gives the tenant BGP, with or without an l3vni
     if case_id.startswith("ipvrf-"):
         return TENANT_NO_AS
-    return xpath + ": " + NO_BASE
+    return None
 
+
+# id, merge, the container of the setting below its evpn
+TAKEN_CASES = [
+    (i, data, re.match(r".*?/evpn/[^/]+", xpath).group())
+    for i, data, xpath in SETTING_CASES
+    if refusal(i, xpath) is None
+]
+TAKEN_IDS = [case[0] for case in TAKEN_CASES]
+TAKEN = [case[1:] for case in TAKEN_CASES]
 
 # id, merge, text of the refusal
-CASES = [(i, data, refusal(i, xpath)) for i, data, xpath in NOT_BUILT_CASES]
+CASES = [
+    (i, data, refusal(i, xpath))
+    for i, data, xpath in SETTING_CASES
+    if refusal(i, xpath) is not None
+]
 CASES += [
     (
         "r1-second-domain",
@@ -531,6 +545,19 @@ def test_refused_with_the_daemons(tgen, data, message):
     edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
 
 
+def taken(r1, data, container):
+    "The commit of data is taken without a BGP in vrf default, and undone."
+    edits_ok(r1, vrf_edits("merge", data))
+    edit_ok(r1, "delete", container)
+
+
+@pytest.mark.parametrize("data,container", TAKEN, ids=TAKEN_IDS)
+def test_taken_with_the_daemons(tgen, data, container):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    taken(tgen.gears["r1"], data, container)
+
+
 def test_the_transport_is_one_container(tgen):
     """The domain keeps exactly one transport: removing it is refused by
     the schema, and so is the transport written as a list of names."""
@@ -567,6 +594,13 @@ def test_refused_while_the_daemons_are_away(tgen, data, message):
     out = r1.vtysh_cmd("show mgmt backend-adapter all")
     assert "zebra" not in out and "bgpd" not in out, out
     edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
+
+
+@pytest.mark.parametrize("data,container", TAKEN, ids=TAKEN_IDS)
+def test_taken_while_the_daemons_are_away(tgen, data, container):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    taken(tgen.gears["r1"], data, container)
 
 
 def test_built_leaves_are_taken_while_the_daemons_are_away(tgen):

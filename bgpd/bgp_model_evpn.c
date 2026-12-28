@@ -1347,13 +1347,10 @@ static const struct lyd_node *mevpn_domain(const struct lyd_node *new)
  */
 static bool mevpn_tree_on(const struct lyd_node *new)
 {
-	const struct lyd_node *domain = mevpn_domain(new);
-	const struct lyd_node *inst;
+	struct bgp_model_evpn_facts facts;
 
-	if (!domain || bgp_model_value_is(domain, "transport/vxlan/admin-state", "disable"))
-		return false;
-	inst = bgp_model_underlay_bgp(new);
-	return inst && bgp_model_instance_as(inst);
+	bgp_model_evpn_facts_get(new, NULL, &facts);
+	return facts.domain && !facts.transport_disabled && facts.underlay_bgp;
 }
 
 /* The walks of a tree for its declarations, for bgp_model_evpn_decl_walks(). */

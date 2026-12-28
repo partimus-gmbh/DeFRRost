@@ -6,8 +6,8 @@
  * - a tenant has BGP where its frr-bgp:bgp writes a leaf or one of
  *   its domain entries declares an l3vni; the iterator of the tenants with
  *   BGP and the walk of every service;
- * - a leaf only bgpd applies, written itself, needs vrf default
- *   with an AS; rows zebra owns too and defaults do not;
+ * - a leaf only bgpd applies is taken without the BGP it needs, as rows
+ *   zebra owns too and defaults are;
  * - the settings of an IP-VRF need the l3vni of the entry,
  *   the evpn/rt2-irb-model of a vrf's l3vpn block an l3vni in some entry,
  *   a bridge domain's subnet routes the l3vni of its tenant in its domain;
@@ -210,33 +210,29 @@ static void tenant_bgp_cases(void)
 				  "\"frr-services:l3vpn\":{" IPVRF_("\"l3vni\":4001") "}}")));
 }
 
-/* A leaf only bgpd applies needs vrf default with an AS */
+/* A leaf only bgpd applies is taken without the BGP it needs, whose AS is needed where it is there */
 static void base_instance_cases(void)
 {
-	refused("base instance: a domain setting only bgpd applies, no vrf default",
-		TREE(SVC_DOM("\"auto-route-target-format\":\"rfc8365\"")),
-		X_DOM "/evpn/auto-route-target-format: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: a domain setting only bgpd applies, no vrf default",
+		 TREE(SVC_DOM("\"auto-route-target-format\":\"rfc8365\"")));
 	refused("base instance: the same beside vrf default without an AS, refused for that AS",
 		TREE(SVC_DOM_L3("\"auto-route-target-format\":\"rfc8365\"",
 				"{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 				"\"router-id\":\"192.0.2.9\"}}")),
 		"vrf default: " BGP_MODEL_DEFAULT_NO_AS);
-	refused("base instance: the same beside vrf default without BGP",
-		TREE(SVC_DOM_L3("\"auto-route-target-format\":\"rfc8365\"", UL)),
-		X_DOM "/evpn/auto-route-target-format: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: the same beside vrf default without BGP",
+		 TREE(SVC_DOM_L3("\"auto-route-target-format\":\"rfc8365\"", UL)));
 	accepted("base instance: the same with vrf default's AS",
 		 TREE(SVC_DOM_BASE("\"auto-route-target-format\":\"rfc8365\"")));
-	refused("base instance: the node's rt2-irb-model send written with its default value",
-		TREE(SVC(",\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}") VRFS(UL)),
-		X_SVC "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: the node's rt2-irb-model send written with its default value",
+		 TREE(SVC(",\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}")
+			      VRFS(UL)));
 	accepted("base instance: the default of the node's rt2-irb-model send needs nothing",
 		 TREE(SVC("") VRFS(UL)));
-	refused("base instance: the node's rt2-irb-model receive",
-		TREE(SVC(",\"evpn\":{\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}}")
-			     VRFS(UL)),
-		X_SVC "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_NO_BASE);
-	refused("base instance: a domain's rt2-irb-model receive", TREE(SVC_DOM(RT2_STRIP)),
-		X_DOM "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: the node's rt2-irb-model receive",
+		 TREE(SVC(",\"evpn\":{\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}}")
+			      VRFS(UL)));
+	accepted("base instance: a domain's rt2-irb-model receive", TREE(SVC_DOM(RT2_STRIP)));
 	accepted("base instance: rt2-irb-model receive of the domain with vrf default's AS",
 		 TREE(SVC_DOM_BASE(RT2_STRIP)));
 	accepted("base instance: a domain and a bridge domain's VNI, owned by zebra too",
@@ -245,18 +241,14 @@ static void base_instance_cases(void)
 		 TREE(SVC_DOM("\"flooding\":\"disable\"")));
 	accepted("base instance: a bridge domain's flooding",
 		 TREE(SVC(VPLS(BD("bd100", "100", ",\"flooding\":\"disable\""))) T1()));
-	refused("base instance: a bridge domain's route target entry, named by its keys",
-		TREE(SVC(VPLS(BD("bd100", "100",
-				 ",\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":"
-				 "65000,\"local-admin\":100}]}}"))) T1()),
-		X_BD100
-		"/evpn/route-target/export/as2[global-admin='65000'][local-admin='100']: " BGP_MODEL_EVPN_NO_BASE);
-	refused("base instance: a bridge domain's rd auto-index",
-		TREE(SVC(VPLS(BD("bd100", "100", RD_INDEX("7")))) T1()),
-		X_BD100 "/evpn/rd/auto-index: " BGP_MODEL_EVPN_NO_BASE);
-	refused("base instance: a multihoming knob",
-		TREE(SVC_DOM("\"multihoming\":{\"ead-evi-send\":\"disable\"}")),
-		X_DOM "/evpn/multihoming/ead-evi-send: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: a bridge domain's route target entry, named by its keys",
+		 TREE(SVC(VPLS(BD("bd100", "100",
+				  ",\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":"
+				  "65000,\"local-admin\":100}]}}"))) T1()));
+	accepted("base instance: a bridge domain's rd auto-index",
+		 TREE(SVC(VPLS(BD("bd100", "100", RD_INDEX("7")))) T1()));
+	accepted("base instance: a multihoming knob",
+		 TREE(SVC_DOM("\"multihoming\":{\"ead-evi-send\":\"disable\"}")));
 	refused("base instance: an IP-VRF's setting without an l3vni, refused for the tenant's AS",
 		TREE(SVC() T1L(IPVRF_("\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}"))),
 		"vrf t1: " BGP_MODEL_TENANT_NO_AS);
@@ -827,9 +819,8 @@ static void underlay_cases(void)
 		 TREE(SVC_UE("u", U_AS(""))));
 	accepted("underlay: u named, the same with vrf default's AS",
 		 TREE(SVC_UE("u", BASE("") "," U(""))));
-	refused("underlay: u named without BGP, a setting only bgpd applies",
-		TREE(SVC_UE("u", BASE("") ",{\"name\":\"u\",\"type\":\"underlay\"}")),
-		X_DOM "/evpn/auto-route-target-format: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("underlay: u named without BGP, a setting only bgpd applies",
+		 TREE(SVC_UE("u", BASE("") ",{\"name\":\"u\",\"type\":\"underlay\"}")));
 
 	/* no IP-VRF beside a non-default underlay */
 	refused("underlay: u named, an l3vni of u",
