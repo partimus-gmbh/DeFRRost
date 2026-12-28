@@ -59,12 +59,34 @@ uint32_t num_dup_detected_neighs(struct zebra_evpn *zevpn)
 	return num_neighs;
 }
 
+/* The VTEP that a remote neighbor is behind, the zero address at a segment */
+static struct ipaddr neigh_vtep(const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r = NULL;
+
+	if (zebra_evpn_neigh_is_remote(n))
+		r = zebra_evpn_rcv_of_neigh(n);
+	return r ? r->vtep : (struct ipaddr){ .ipa_type = n->left.vtep };
+}
+
+/* The number of the route that has the address, or had it before the host here */
+static uint32_t neigh_remote_seq(const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r;
+
+	if (!zebra_evpn_neigh_is_remote(n))
+		return n->left.seq;
+	r = zebra_evpn_rcv_of_neigh(n);
+	return r ? r->seq : 0;
+}
+
 void zebra_evpn_find_neigh_addr_width(const struct zebra_neigh_db_head *table,
 				      int *restrict addr_width, int *restrict r_vtep_width)
 {
 	const struct zebra_neigh *n;
 
 	frr_each (zebra_neigh_db_const, table, n) {
+		const struct ipaddr vtep = neigh_vtep(n);
 		char buf[INET6_ADDRSTRLEN];
 		int width;
 
@@ -72,7 +94,7 @@ void zebra_evpn_find_neigh_addr_width(const struct zebra_neigh_db_head *table,
 		if (width > *addr_width)
 			*addr_width = width;
 
-		width = strlen(ipaddr2str(&n->r_vtep_ip, buf, sizeof(buf)));
+		width = strlen(ipaddr2str(&vtep, buf, sizeof(buf)));
 		if (width > *r_vtep_width)
 			*r_vtep_width = width;
 	}
@@ -909,6 +931,8 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
 			 */
 			neigh_was_remote = true;
 			vtep_ip = n->r_vtep_ip;
+			n->left.seq = n->rem_seq;
+			n->left.vtep = n->r_vtep_ip.ipa_type;
 			address_seq = zebra_evpn_neigh_seq_above(n->rem_seq);
 			upd_mac_seq = true;
 			/* Mark appropriately */
@@ -1064,6 +1088,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 	char thread_buf[EVENT_TIMER_STRLEN];
 	time_t uptime;
 	char up_str[MONOTIME_STRLEN];
+	const struct ipaddr vtep = neigh_vtep(n);
 
 	zvrf = zebra_vrf_get_evpn();
 	if (!zvrf)
@@ -1076,7 +1101,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 
 	ipaddr2str(&n->ip, buf2, sizeof(buf2));
 	prefix_mac2str(&n->emac, buf1, sizeof(buf1));
-	type_str = CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) ? "local" : "remote";
+	type_str = zebra_evpn_neigh_is_local(n) ? "local" : "remote";
 	state_str = IS_ZEBRA_NEIGH_ACTIVE(n) ? "active" : "inactive";
 	vty = (struct vty *)ctxt;
 	if (json == NULL) {
@@ -1091,15 +1116,15 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 			prefix_mac2str(&n->emac, buf1, sizeof(buf1)));
 		vty_out(vty, " VLAN: %d\n", n->zevpn->binding->held.place.vlan);
 		vty_out(vty, " Sync-info:");
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
+		if (zebra_evpn_neigh_is_silent(n)) {
 			vty_out(vty, " local-inactive");
 			sync_info = true;
 		}
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY)) {
+		if (n->now.peer_proxy) {
 			vty_out(vty, " peer-proxy");
 			sync_info = true;
 		}
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE)) {
+		if (n->now.peer_active) {
 			vty_out(vty, " peer-active");
 			sync_info = true;
 		}
@@ -1120,11 +1145,11 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 		json_object_string_add(json, "state", state_str);
 		json_object_string_add(json, "mac", buf1);
 		json_object_int_add(json, "vlan", n->zevpn->binding->held.place.vlan);
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
+		if (zebra_evpn_neigh_is_silent(n))
 			json_object_boolean_true_add(json, "localInactive");
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY))
+		if (n->now.peer_proxy)
 			json_object_boolean_true_add(json, "peerProxy");
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE))
+		if (n->now.peer_active)
 			json_object_boolean_true_add(json, "peerActive");
 		if (event_is_scheduled(n->hold_timer))
 			json_object_string_add(
@@ -1133,7 +1158,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 						      sizeof(thread_buf),
 						      n->hold_timer));
 	}
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
+	if (zebra_evpn_neigh_is_remote(n)) {
 		if (n->mac && n->mac->es) {
 			if (json)
 				json_object_string_add(json, "remoteEs",
@@ -1143,9 +1168,9 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 					n->mac->es->esi_str);
 		} else {
 			if (json)
-				json_object_string_addf(json, "remoteVtep", "%pIA", &n->r_vtep_ip);
+				json_object_string_addf(json, "remoteVtep", "%pIA", &vtep);
 			else
-				vty_out(vty, " Remote VTEP: %pIA\n", &n->r_vtep_ip);
+				vty_out(vty, " Remote VTEP: %pIA\n", &vtep);
 		}
 	}
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB)) {
@@ -1167,8 +1192,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 	if (json == NULL) {
 		if (flags_present)
 			vty_out(vty, "\n");
-		vty_out(vty, " Local Seq: %u Remote Seq: %u\n", n->loc_seq,
-			n->rem_seq);
+		vty_out(vty, " Local Seq: %u Remote Seq: %u\n", n->loc_seq, neigh_remote_seq(n));
 
 		if (n->dad_duplicate) {
 			vty_out(vty, " Duplicate, detected at %s",
@@ -1187,7 +1211,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 		}
 	} else {
 		json_object_int_add(json, "localSequence", n->loc_seq);
-		json_object_int_add(json, "remoteSequence", n->rem_seq);
+		json_object_int_add(json, "remoteSequence", neigh_remote_seq(n));
 		json_object_int_add(json, "detectionCount", n->dad_count);
 		if (n->dad_duplicate)
 			json_object_boolean_true_add(json, "isDuplicate");
@@ -1207,13 +1231,8 @@ void zebra_evpn_print_neigh_hdr(struct vty *vty, int addr_width, int r_vtep_widt
 static char *zebra_evpn_print_neigh_flags(const struct zebra_neigh *n, char *flags_buf,
 					  uint32_t flags_buf_sz)
 {
-	snprintf(flags_buf, flags_buf_sz, "%s%s%s",
-			(n->flags & ZEBRA_NEIGH_ES_PEER_ACTIVE) ?
-			"P" : "",
-			(n->flags & ZEBRA_NEIGH_ES_PEER_PROXY) ?
-			"X" : "",
-			(n->flags & ZEBRA_NEIGH_LOCAL_INACTIVE) ?
-			"I" : "");
+	snprintf(flags_buf, flags_buf_sz, "%s%s%s", n->now.peer_active ? "P" : "",
+		 n->now.peer_proxy ? "X" : "", zebra_evpn_neigh_is_silent(n) ? "I" : "");
 
 	return flags_buf;
 }
@@ -1231,6 +1250,7 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 	char addr_buf[INET6_ADDRSTRLEN];
 	const char *state_str;
 	char flags_buf[6];
+	const struct ipaddr vtep = neigh_vtep(n);
 
 	vty = wctx->vty;
 	json_evpn = wctx->json;
@@ -1238,7 +1258,7 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 	prefix_mac2str(&n->emac, buf1, sizeof(buf1));
 	ipaddr2str(&n->ip, buf2, sizeof(buf2));
 	state_str = IS_ZEBRA_NEIGH_ACTIVE(n) ? "active" : "inactive";
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
+	if (zebra_evpn_neigh_is_local(n)) {
 		if (wctx->flags & SHOW_REMOTE_NEIGH_FROM_VTEP)
 			return;
 
@@ -1246,7 +1266,8 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 			vty_out(vty, "%*s %-6s %-5s %-8s %-17s %*s %u/%u\n", -addr_width, buf2,
 				"local",
 				zebra_evpn_print_neigh_flags(n, flags_buf, sizeof(flags_buf)),
-				state_str, buf1, -r_vtep_width, "", n->loc_seq, n->rem_seq);
+				state_str, buf1, -r_vtep_width, "", n->loc_seq,
+				neigh_remote_seq(n));
 		} else {
 			json_row = json_object_new_object();
 
@@ -1258,8 +1279,7 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 			zebra_evpn_neigh_json_arp_nd(n, json_row);
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
-			json_object_int_add(json_row, "remoteSequence",
-					    n->rem_seq);
+			json_object_int_add(json_row, "remoteSequence", neigh_remote_seq(n));
 			json_object_int_add(json_row, "detectionCount",
 					    n->dad_count);
 			if (n->dad_duplicate)
@@ -1270,9 +1290,9 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 							      "isDuplicate");
 		}
 		wctx->count++;
-	} else if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
+	} else if (zebra_evpn_neigh_is_remote(n)) {
 		if ((wctx->flags & SHOW_REMOTE_NEIGH_FROM_VTEP) &&
-		    !ipaddr_is_same(&n->r_vtep_ip, &wctx->r_vtep_ip))
+		    !ipaddr_is_same(&vtep, &wctx->r_vtep_ip))
 			return;
 
 		if (json_evpn == NULL) {
@@ -1281,14 +1301,14 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 				zebra_evpn_print_neigh_hdr(vty, addr_width, r_vtep_width);
 
 			if (!n->mac || n->mac->es == NULL)
-				ipaddr2str(&n->r_vtep_ip, addr_buf, sizeof(addr_buf));
+				ipaddr2str(&vtep, addr_buf, sizeof(addr_buf));
 
 			vty_out(vty, "%*s %-6s %-5s %-8s %-17s %*s %u/%u\n", -addr_width, buf2,
 				"remote",
 				zebra_evpn_print_neigh_flags(n, flags_buf, sizeof(flags_buf)),
 				state_str, buf1, -r_vtep_width,
 				(n->mac && n->mac->es) ? n->mac->es->esi_str : addr_buf,
-				n->loc_seq, n->rem_seq);
+				n->loc_seq, neigh_remote_seq(n));
 		} else {
 			json_row = json_object_new_object();
 
@@ -1299,15 +1319,13 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 				json_object_string_add(json_row, "remoteEs",
 						       n->mac->es->esi_str);
 			else
-				json_object_string_addf(json_row, "remoteVtep", "%pIA",
-							&n->r_vtep_ip);
+				json_object_string_addf(json_row, "remoteVtep", "%pIA", &vtep);
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 				json_object_boolean_true_add(json_row, "irb");
 			zebra_evpn_neigh_json_arp_nd(n, json_row);
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
-			json_object_int_add(json_row, "remoteSequence",
-					    n->rem_seq);
+			json_object_int_add(json_row, "remoteSequence", neigh_remote_seq(n));
 			json_object_int_add(json_row, "detectionCount",
 					    n->dad_count);
 			if (n->dad_duplicate)
@@ -1560,6 +1578,8 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
 			UNSET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 			memset(&n->r_vtep_ip, 0, sizeof(n->r_vtep_ip));
+			n->left.seq = n->rem_seq;
+			n->left.vtep = IPADDR_NONE;
 		}
 	}
 

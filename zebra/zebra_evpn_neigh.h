@@ -136,6 +136,16 @@ struct zebra_neigh {
 	uint32_t rem_seq;
 	uint32_t loc_seq;
 
+	/*
+	 * Of a neighbor that is local: the number of the route that had its address before,
+	 * and what kind of address the VTEP of that one was. The shows print the number, and
+	 * keep the room for the VTEP
+	 */
+	struct {
+		uint32_t seq;
+		enum ipaddr_type_t vtep;
+	} left;
+
 	/* list of hosts pointing to this remote NH entry */
 	struct host_rb_tree_entry host_rb;
 
