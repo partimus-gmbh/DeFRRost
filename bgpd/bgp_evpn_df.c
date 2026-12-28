@@ -2334,9 +2334,11 @@ static const struct peer *df_awaited(const struct bgp_evpn_es *es, const struct 
 	for (*node = *node ? listnextnode(*node) : listhead(bgp->peer); *node;
 	     *node = listnextnode(*node)) {
 		peer = listgetdata(*node);
-		if (peer->afc[AFI_L2VPN][SAFI_EVPN] && peer_is_config_node(peer) &&
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
-		    !(df_session_up(peer) && peer->evpn_told))
+		/* one out of a range is a neighbor while its session is up */
+		if (df_session_up(peer)
+			    ? !peer->evpn_told
+			    : peer->afc[AFI_L2VPN][SAFI_EVPN] && peer_is_config_node(peer) &&
+				      !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN))
 			return peer;
 	}
 	return NULL;
