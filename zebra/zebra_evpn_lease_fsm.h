@@ -188,7 +188,8 @@ extern bool zevpn_closing_name_fits(const char *name);
  *
  * The stop script reads the remarks. It finds each port by its index and gives tc the
  * name of now. Of zebra there is the number and when it began, in ticks since the boot:
- * a process with the number and another time is not zebra.
+ * a process with the number and another time is not zebra. began 0: nobody knows the time,
+ * and the file says nothing of the process.
  */
 extern char *zevpn_closing_text(const struct zevpn_closing *closing, pid_t pid, uint64_t began);
 

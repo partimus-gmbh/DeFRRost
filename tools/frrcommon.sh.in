@@ -242,7 +242,8 @@ evpn_ports_open() {
 	[ -f "$V_PATH/evpn-closed.tc" ]
 }
 
-# When process $1 began, in ticks since the boot. Another one that gets its number has another time.
+# When process $1 began, in ticks since the boot. Another one that gets its number has another
+# time. Nothing: it is not known, then the number alone says who it is.
 proc_began() {
 	local stat
 	stat="$(cat "/proc/$1/stat" 2> /dev/null)"
@@ -253,16 +254,20 @@ proc_began() {
 
 # The process $1 that began at $2
 proc_runs() {
-	kill -0 "$1" 2> /dev/null && [ "$(proc_began "$1")" = "$2" ]
+	local began
+	kill -0 "$1" 2> /dev/null || return 1
+	began="$(proc_began "$1")"
+	[ -z "$2" ] || [ -z "$began" ] || [ "$began" = "$2" ]
 }
 
 # zebra is dead, and its number $2 in pidfile $1 has gone to another process. A file that is
 # older than the pidfile is one of the zebra before, whose number can have been the same.
 zebra_is_another() {
-	local began
+	local began now
 	evpn_ports_open && [ ! "$1" -nt "$V_PATH/evpn-closed.tc" ] || return 1
 	began="$(sed -n "s/^# process $2 //p" "$V_PATH/evpn-closed.tc")"
-	[ -n "$began" ] && [ "$(proc_began "$2")" != "$began" ]
+	now="$(proc_began "$2")"
+	[ -n "$began" ] && [ -n "$now" ] && [ "$now" != "$began" ]
 }
 
 # The file knows a port by its index, the name can be another one behind the end of zebra, or

@@ -372,7 +372,8 @@ char *zevpn_closing_text(const struct zevpn_closing *closing, pid_t pid, uint64_
 	char *text = NULL;
 
 	darr_in_strcat(text, CLOSING_HEAD);
-	darr_in_strcatf(text, CLOSING_PROCESS "%d %" PRIu64 "\n", (int)pid, began);
+	if (began)
+		darr_in_strcatf(text, CLOSING_PROCESS "%d %" PRIu64 "\n", (int)pid, began);
 	darr_foreach_p (closing->ports, port) {
 		darr_in_strcatf(text, CLOSING_PORT "%d %s\n", port->ifindex, port->name);
 		darr_in_strcatf(text, "qdisc add dev %s clsact\n", port->name);
