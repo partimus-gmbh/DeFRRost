@@ -282,6 +282,9 @@ enum zneigh_phase {
 	ZNEIGH_PHASE_LOOK,
 	/* the create was refused for another reason */
 	ZNEIGH_PHASE_LOOK_REFUSED,
+	/* the kernel had one for the create and none for the look: both once more */
+	ZNEIGH_PHASE_CREATE_AGAIN,
+	ZNEIGH_PHASE_LOOK_AGAIN,
 	ZNEIGH_PHASE_PUT,
 	/* a row of zebra that is not the wished one, behind a refusal */
 	ZNEIGH_PHASE_DELETE_REFUSED,
@@ -294,7 +297,7 @@ enum zneigh_phase {
 };
 
 /* The most messages one operation sends */
-#define ZNEIGH_MSG_MAX 4
+#define ZNEIGH_MSG_MAX 6
 
 struct zneigh_answer {
 	enum zfdb_dev_answer_kind kind;

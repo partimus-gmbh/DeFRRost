@@ -1071,9 +1071,10 @@ static bool walk_paths(int found, enum wish_name name, struct path *path, unsign
 		walked_paths++;
 		if (!operation_right(&found_rows[found], &k, name, path, &t)) {
 			if (!quiet)
-				printf("  row %d, wish %d, fates %d %d %d %d: outcome %d\n", found,
-				       name, path->fate[0], path->fate[1], path->fate[2],
-				       path->fate[3], t.result.outcome);
+				printf("  row %d, wish %d, fates %d %d %d %d %d %d: outcome %d\n",
+				       found, name, path->fate[0], path->fate[1], path->fate[2],
+				       path->fate[3], path->fate[4], path->fate[5],
+				       t.result.outcome);
 			return false;
 		}
 		if (t.n < at + 1)
@@ -1209,7 +1210,7 @@ static const struct {
 	{ 0, W_REMOTE_A, "L", "C", ZFDB_DEV_NOT_KNOWN },
 	{ 5, W_REMOTE_A, "", "CL", ZFDB_DEV_STANDS },
 	{ 10, W_SYNC_A, "", "CL", ZFDB_DEV_STANDS },
-	{ 2, W_REMOTE_A, "", "CLP", ZFDB_DEV_STANDS, .goes_at = 1 },
+	{ 2, W_REMOTE_A, "", "CLC", ZFDB_DEV_STANDS, .goes_at = 1 },
 	{ 5, W_REMOTE_A, ".R", "CL", ZFDB_DEV_NOT_KNOWN },
 	{ 5, W_REMOTE_A, ".L", "CL", ZFDB_DEV_NOT_KNOWN },
 	{ 0, W_REMOTE_A, "R", "CL", ZFDB_DEV_REFUSED },
@@ -3721,7 +3722,7 @@ int main(int argc, char **argv)
 	       walked_backs, walked_static_backs, walked_late_backs);
 	check("the walks have the size they were written for",
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
-		      walked_paths == 15414 && walked_writers == 322744 &&
+		      walked_paths == 15414 && walked_writers == 519360 &&
 		      walked_states == 595930 && walked_sayings == 111065 &&
 		      walked_claims == 333668 && walked_backs == 63693 &&
 		      walked_static_backs == 151843 && walked_late_backs == 64756 &&

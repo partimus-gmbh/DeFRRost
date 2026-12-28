@@ -660,25 +660,37 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 		return op_start(op);
 
 	case ZNEIGH_PHASE_CREATE:
+	case ZNEIGH_PHASE_CREATE_AGAIN:
 		if (taken)
 			return op_end(op, ZFDB_DEV_STANDS, 0);
 		if (!error)
 			break;
 		if (answer->err == EEXIST)
-			return op_send(op, ZNEIGH_PHASE_LOOK, ZFDB_DEV_MSG_LOOK);
+			return op_send(op,
+				       op->phase == ZNEIGH_PHASE_CREATE ? ZNEIGH_PHASE_LOOK
+									: ZNEIGH_PHASE_LOOK_AGAIN,
+				       ZFDB_DEV_MSG_LOOK);
 		op->refused = answer->err;
 		return op_send(op, ZNEIGH_PHASE_LOOK_REFUSED, ZFDB_DEV_MSG_LOOK);
 
 	case ZNEIGH_PHASE_LOOK:
+	case ZNEIGH_PHASE_LOOK_AGAIN:
 		if (found && zneigh_as_wished(&op->found, &op->wish))
 			return op_end(op, ZFDB_DEV_STANDS, 0);
 		/* the tables hear of it, and wish anew. If they do not it is tried again */
 		if (found && row_has_unread_word(&op->found, &op->wish))
 			return op_end(op, ZFDB_DEV_NOT_KNOWN, EAGAIN);
-		/* a put creates too: a row that went meanwhile needs no message more */
-		if (found || absent)
+		if (found)
 			return op_write(op, ZNEIGH_PHASE_PUT, ZFDB_DEV_MSG_PUT);
-		break;
+		if (!absent)
+			break;
+		/*
+		 * It went meanwhile, or the look has missed it. A put would go over what a host
+		 * has written there, a create does not
+		 */
+		if (op->phase == ZNEIGH_PHASE_LOOK)
+			return op_write(op, ZNEIGH_PHASE_CREATE_AGAIN, ZFDB_DEV_MSG_CREATE);
+		return op_end(op, ZFDB_DEV_NOT_KNOWN, EAGAIN);
 
 	case ZNEIGH_PHASE_LOOK_REFUSED:
 		if (found && zneigh_as_wished(&op->found, &op->wish))
