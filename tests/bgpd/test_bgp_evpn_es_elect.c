@@ -1332,13 +1332,13 @@ static bool zebra_heard(const char *want)
 }
 
 /* zebra has the segment, with the number of its life. It says so again when its port moves. */
-static void zebra_names_segment(uint64_t number, bool up)
+static void zebra_names_segment(uint64_t number, enum zapi_evpn_es_link link)
 {
 	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
 	struct ipaddr itself;
 
 	str2ipaddr(US, &itself);
-	bgp_evpn_local_es_add(base, &segment, itself, up, number, false, es && es->port_locked,
+	bgp_evpn_local_es_add(base, &segment, itself, link, number, false, es && es->port_locked,
 			      number);
 }
 
@@ -1768,6 +1768,77 @@ static bool counts_with_our_routes(void)
 	bgp_evpn_switch_ead_evi_tx();
 	settled();
 	return right && zebra_heard("100 forwarder 6, 200 forwarder 7") && elected(0, US, NULL);
+}
+
+/*
+ * The ES route is out with the link of the port, the A-D route per ES when the host takes
+ * frames from it. This node counts from then on, as it does for the others, and its wait
+ * for them begins there.
+ */
+static bool counts_when_lacp_agrees(void)
+{
+	static const struct says below = { .alg = 2, .caps = AC_DF, .pref = 7 };
+	bool right;
+
+	node_says(ABOVE, &below, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, ZAPI_EVPN_ES_WAITS);
+	zebra_names_evi(0, 6, EVPN_DF_OLDER_NONE);
+	zebra_names_evi(1, 7, EVPN_DF_OLDER_NONE);
+	settled();
+	right = own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 }) &&
+		elected(0, ABOVE, NULL) && evi_shows(0, false, true, US " does not stand") &&
+		evi_shows(0, true, true, "\"adPerEs\":false") && !strstr(told_zebra, "forwarder");
+	/* the time of a wait goes by */
+	clock_ahead += EVPN_DF_WAIT_MS;
+	zebra_names_segment(5, ZAPI_EVPN_ES_UP);
+	settled();
+	right &= elected(0, US, ABOVE) && evi_shows(0, false, true, US " stands") && waits() &&
+		 !strstr(told_zebra, "forwarder");
+	if (!right) {
+		printf("zebra heard \"%s\"\n", told_zebra);
+		return false;
+	}
+	told_zebra[0] = '\0';
+	given("the wait", wait_ends());
+	return zebra_heard("100 forwarder 6, 200 forwarder 7");
+}
+
+/*
+ * Without AC-DF the others go by the ES route alone, and close behind it. So this node counts
+ * from then on too, and its wait does not begin once more when the host takes frames.
+ */
+static bool counts_with_the_link_without_the_bit(void)
+{
+	bool right;
+
+	ac_influenced = AC_OFF;
+	right = configured("");
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, ZAPI_EVPN_ES_WAITS);
+	zebra_names_evi(0, 6, EVPN_DF_OLDER_NONE);
+	zebra_names_evi(1, 7, EVPN_DF_OLDER_NONE);
+	settled();
+	right &= elected(0, US, ABOVE) &&
+		 evi_shows(0, false, true, US " stands, no A-D route per ES") && waits() &&
+		 !strstr(told_zebra, "forwarder");
+	if (!right) {
+		printf("zebra heard \"%s\"\n", told_zebra);
+		return false;
+	}
+	told_zebra[0] = '\0';
+	given("the wait", wait_ends());
+	right = zebra_heard("peer | 100 forwarder 6, 200 forwarder 7") && !waits();
+	zebra_names_segment(5, ZAPI_EVPN_ES_UP);
+	settled();
+	return right && zebra_heard("") && !waits() && elected(0, US, ABOVE);
 }
 
 /* The words alone: a node whose A-D routes come or go is named to zebra each time. */
@@ -4688,6 +4759,9 @@ int main(int argc, char **argv)
 		{ "a node counts with both its A-D routes", counts_with_its_routes, true },
 		{ "A-D routes count when one node says so", counts_without_the_bit, true },
 		{ "our own A-D routes count too", counts_with_our_routes, true },
+		{ "this node counts when LACP agrees", counts_when_lacp_agrees, true },
+		{ "without AC-DF it counts with the link", counts_with_the_link_without_the_bit,
+		  true },
 		{ "an A-D route is about one EVI", said_of_one_evi, true },
 		{ "an A-D route costs a look at one EVI", looks_at_one_evi, true },
 		{ "a new EVI costs a look at one EVI", all_active_looks_at_the_new_evi },

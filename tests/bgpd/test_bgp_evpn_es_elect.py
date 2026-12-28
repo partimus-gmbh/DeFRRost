@@ -58,6 +58,8 @@ for case in [
     "a node counts with both its A-D routes",
     "A-D routes count when one node says so",
     "our own A-D routes count too",
+    "this node counts when LACP agrees",
+    "without AC-DF it counts with the link",
     "an A-D route is about one EVI",
     "an A-D route costs a look at one EVI",
     "a new EVI costs a look at one EVI",

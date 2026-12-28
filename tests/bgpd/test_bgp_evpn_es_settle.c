@@ -73,7 +73,8 @@ static const char *const addresses[ADDRESSES] = { "192.0.2.1", "192.0.2.3" };
 
 /* What the events have written: the facts. */
 static struct {
-	bool local, up, bypass;
+	/* waits: it has its link, and LACP has not agreed */
+	bool local, up, waits, bypass;
 	uint8_t address;
 	uint16_t df_pref;
 	bool live[EVIS], evi[EVIS];
@@ -318,7 +319,7 @@ static const struct event_of {
 	enum kind kind;
 	uint16_t value;
 	uint8_t address;
-	bool up, bypass;
+	bool up, bypass, waits;
 } events[] = {
 	{ SEGMENT, 100, 0, true, false },
 	{ SEGMENT, 200, 0, true, false },
@@ -349,6 +350,8 @@ static const struct event_of {
 	{ ENTRY, 1 },
 	{ SEGMENT, 100, WITHOUT_ADDRESS, true, false },
 	{ SEGMENT, 100, WITHOUT_ADDRESS, false, false },
+	{ SEGMENT, 100, 0, true, false, true },
+	{ SEGMENT, 100, 1, true, false, true },
 	{ FOREIGN_COMES, 0 },
 	{ FOREIGN_COMES, 1 },
 	{ FOREIGN_GOES, 0 },
@@ -385,10 +388,14 @@ static void happens(const struct event_of *event)
 		str2ipaddr(event->address == WITHOUT_ADDRESS ? "0.0.0.0"
 							     : addresses[event->address],
 			   &itself);
-		bgp_evpn_local_es_add(base, &segment, itself, event->up, event->value,
-				      event->bypass, false, 0);
+		bgp_evpn_local_es_add(base, &segment, itself,
+				      event->waits ? ZAPI_EVPN_ES_WAITS
+				      : event->up  ? ZAPI_EVPN_ES_UP
+						   : ZAPI_EVPN_ES_DOWN,
+				      event->value, event->bypass, false, 0);
 		now.local = true;
 		now.up = event->up;
+		now.waits = event->waits;
 		now.bypass = event->bypass;
 		now.address = event->address;
 		break;
@@ -581,7 +588,10 @@ static bool route_right(struct bgp_table *table, const struct prefix_evpn *p,
 static bool routes_right(bool behind_the_pass)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
-	bool reach = now.local && now.entry && now.up && !now.bypass, there;
+	const bool out = now.local && now.entry && now.up && !now.bypass;
+	/* all but the ES route waits until the host takes frames from the port */
+	const bool reach = out && !now.waits;
+	bool there;
 	unsigned int in_segment = 0, in_global = 0, evis = 0;
 	struct prefix_rd *rd;
 	const struct attr *attr;
@@ -600,12 +610,14 @@ static bool routes_right(bool behind_the_pass)
 		if (behind_the_pass && !rd)
 			return say("the first fragment has no RD");
 		build_evpn_type4_prefix(&p, &segment, itself);
-		if (!route_right(es->route_table, &p, rd, reach && rd, &attr))
+		if (!route_right(es->route_table, &p, rd, out && rd, &attr))
 			return say("the ES route");
 		if (attr && !has_preference(attr, now.df_pref, !now.no_evi_send))
 			return say("the preference");
-		in_segment += reach && rd;
-		in_global += reach && rd;
+		in_segment += out && rd;
+		in_global += out && rd;
+		if (bgp_evpn_local_es_is_active(es) != (now.up && !now.bypass && !now.waits))
+			return say("whether the hosts are reached by the port");
 	}
 	for (ALL_LIST_ELEMENTS_RO(now.local ? es->es_frag_list : NULL, node, frag)) {
 		evis += listcount(frag->es_evi_frag_list);
@@ -745,7 +757,7 @@ static void check(const char *name, bool ok)
 /* No segment, both VNIs, the settings unset. */
 static void start_over(void)
 {
-	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 26, 31, 32 };
+	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 26, 33, 34 };
 
 	for (size_t i = 0; i < array_size(order); i++)
 		happens(&events[order[i]]);
@@ -922,14 +934,20 @@ int main(int argc, char **argv)
 		{ "the entry goes and comes", { 0, 9, 10, 25, 26 }, 5 },
 		{ "the entry comes after the segment", { 25, 0, 9, 10, 26 }, 5 },
 		{ "the entry comes while the port is down", { 25, 2, 9, 26, 0 }, 5 },
+		{ "LACP agrees behind the link", { 29, 9, 10, 0 }, 4 },
+		{ "the link goes while LACP is awaited", { 29, 9, 2, 29, 0 }, 5 },
+		{ "bypass comes while LACP is awaited", { 29, 9, 3, 0 }, 4 },
+		{ "the segment ends while LACP is awaited", { 29, 9, 10, 8, 29, 9 }, 6 },
+		{ "another originator address while LACP is awaited", { 29, 9, 30, 5 }, 4 },
+		{ "the entry comes while LACP is awaited", { 25, 29, 9, 26, 0 }, 5 },
 	}, foreign[] = {
 		{ "the VXLAN device loses its address", { 0, 9, 27 }, 3 },
 		{ "without an address the router ID moves", { 27, 9, 24 }, 3 },
-		{ "a route with our address is there first", { 29, 0, 9 }, 3 },
-		{ "it comes behind ours", { 0, 9, 29 }, 3 },
-		{ "it goes", { 29, 0, 9, 31 }, 4 },
-		{ "ours goes and comes beside it", { 29, 0, 9, 2, 0 }, 5 },
-		{ "our address becomes that of another route", { 30, 0, 9, 5, 0 }, 5 },
+		{ "a route with our address is there first", { 31, 0, 9 }, 3 },
+		{ "it comes behind ours", { 0, 9, 31 }, 3 },
+		{ "it goes", { 31, 0, 9, 33 }, 4 },
+		{ "ours goes and comes beside it", { 31, 0, 9, 2, 0 }, 5 },
+		{ "our address becomes that of another route", { 32, 0, 9, 5, 0 }, 5 },
 	};
 
 	model_process_startup();
