@@ -279,10 +279,11 @@ void zflood_row_heard(const struct interface *vxlan_if, vni_t vni, const struct 
 
 	if (!table || !key.incarnation)
 		return;
-	/* on a device that zebra may not use an entry without the mark is somebody else's */
-	if (zevpn && zevpn->binding->vxlan_if == vxlan_if &&
-	    !zevpn_place_refuses(zevpn->held.word)) {
-		heard.serves = true;
+	if (zevpn) {
+		/* on a device that zebra may not use one without the mark is somebody else's */
+		heard.serves = zevpn->binding->vxlan_if == vxlan_if &&
+			       !zevpn_place_refuses(zevpn->held.word);
+		/* bgpd's word is about the VNI, whichever device it had before */
 		word = zebra_evpn_vtep_find(zevpn, vtep);
 		heard.known = word && word->said;
 	}

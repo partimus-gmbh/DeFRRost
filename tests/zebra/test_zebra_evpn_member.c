@@ -3798,6 +3798,26 @@ static void flood_binding_rows(void)
 	check_floods("flood by the binding: none has them", "vx-b-");
 }
 
+/* An entry of an earlier zebra on a device that the VNI had, and bgpd names the VTEP */
+static void restored_elsewhere_rows(void)
+{
+	const struct zflood_row marked = { .permanent = true, .marked = true, .read = true };
+	const struct zflood_row unmarked = { .permanent = true, .read = true };
+	struct interface *other;
+
+	graceful_start();
+	kernel.on = true;
+	other = other_vxlan_new();
+	zflood_row_heard(other, BD_VNI, &restored_vtep, &marked);
+	check_floods("on another device, in the start: bgpd has not named the VTEP", "");
+	say_flood();
+	check_floods("on another device, in the start: bgpd names it", "vx+");
+	zflood_row_heard(other, BD_VNI, &restored_vtep, &unmarked);
+	check_floods("on another device, in the start: one without the mark stays", "");
+	zflood_row_heard(other, BD_VNI, &restored_vtep, &marked);
+	check_floods("on another device, in the start: the one with it goes at once", "vx-b-");
+}
+
 /* What an instance finds that is made behind the start is judged at once */
 static void restored_late_said_rows(void)
 {
@@ -6213,6 +6233,7 @@ int main(int argc, char **argv)
 	in_child("behind the start: the cases ran to their end", restored_late_said_rows);
 	in_child("unknown entries: the cases ran to their end", restored_unknown_rows);
 	in_child("flood by the binding: the cases ran to their end", flood_binding_rows);
+	in_child("on another device: the cases ran to their end", restored_elsewhere_rows);
 	in_child("told: the cases ran to their end", told_end_rows);
 	in_child("told, queued: the cases ran to their end", told_end_queued_rows);
 	in_child("told, a sweep's turn: the cases ran to their end", told_sweep_turn_rows);
