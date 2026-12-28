@@ -16,6 +16,10 @@ The show reads the facts when it is asked, so it answers in every state of
 bgpd, without any BGP instance too:
 
 - no BGP in the underlay: off, "underlay BGP not running";
+- settings of the node, the domain, bd100 and the tenant WAIT that bgpd alone
+  applies: taken without that BGP and shown as waiting with the reason, none
+  waits once it is there, all again with the transport disabled and with the
+  BGP removed. One of a tenant without a BGP waits for that;
 - the underlay's BGP: on, in that instance;
 - the transport disabled: off, "transport disabled"; enabled again: on;
 - the underlay moved to vrf UL without BGP, then with it;
@@ -89,10 +93,12 @@ def domain(
     active=True,
     bds=None,
     links=None,
+    waiting=None,
 ):
-    "What the show answers for a domain."
+    "What the show answers for a domain, waiting: {path of a setting: reason}."
     bds = bds if bds is not None else [bd(100)]
     links = links or []
+    waiting = waiting or {}
     out = {
         "underlayVrf": underlay,
         "underlayLinuxVrf": linux or underlay,
@@ -102,6 +108,10 @@ def domain(
         "linkCount": len(links),
         "bridgeDomains": bds,
         "links": links,
+        "waitingSettingCount": len(waiting),
+        "waitingSettings": [
+            {"path": path, "reason": why} for path, why in waiting.items()
+        ],
     }
     if reason:
         out["reason"] = reason
@@ -178,6 +188,115 @@ def test_without_underlay_bgp(tgen):
     expect(shows(r1, want), "dc without BGP", count=90)
     expect(shows(r1, want, SHOW + " name dc json"), "dc by name")
     expect(shows(r1, {}, SHOW + " name nosuch json"), "an unknown name")
+
+
+def test_settings_wait(tgen):
+    """Settings that bgpd alone applies are taken without the BGP of the
+    underlay. The show names each with what it waits for, in the order of the
+    tree: that BGP, the transport, or the BGP of a tenant without one."""
+    r1 = tgen.gears["r1"]
+    no_bgp = "underlay BGP not running"
+    evpn = {
+        "rd": {"auto-index": 7},
+        "route-target": {
+            "export": {"as2": [{"global-admin": 65000, "local-admin": 7}]}
+        },
+        # zebra applies it too: it does not wait
+        "flooding": "disable",
+    }
+    bridge_domain = {"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}
+    strip = {"rt2-irb-model": {"receive": "strip-symmetric"}}
+    l3vpn = {
+        "evpn": strip,
+        "domain": [
+            {"name": "dc", "evpn": {"rt2-irb-model": {"send": "asymmetric-only"}}}
+        ],
+    }
+    x_dom = ROOT + "/domain[name='dc']/evpn"
+    x_bd = ROOT + "/vpls[name='bd100']/domain[name='dc']/evpn"
+    x_wait = "/frr-vrf:vrf[name='WAIT']/frr-services:l3vpn"
+    x_rt = "/route-target/export/as2[global-admin='65000'][local-admin='7']"
+    paths = [
+        ROOT + "/evpn/rt2-irb-model/send",
+        x_dom + "/multihoming/ead-evi-send",
+        x_bd + "/rd/auto-index",
+        x_bd + x_rt,
+        x_wait + "/evpn/rt2-irb-model/receive",
+        x_wait + "/domain[name='dc']/evpn/rt2-irb-model/send",
+    ]
+    links = [{"tenant": "WAIT", "vrf": "WAIT"}]
+
+    def off(reason):
+        waiting = {path: reason for path in paths}
+        return {"dc": domain("off", reason=reason, links=links, waiting=waiting)}
+
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                ROOT,
+                {
+                    MODULE: {
+                        "evpn": {"rt2-irb-model": {"send": "prefer-symmetric"}},
+                        "vpls": [bridge_domain],
+                    }
+                },
+            ),
+            domain_edit(evpn={"multihoming": {"ead-evi-send": "disable"}}),
+            vrf_edit(
+                "WAIT",
+                type="tenant",
+                **{
+                    "frr-bgp:bgp": {"autonomous-system": 65001},
+                    "frr-services:l3vpn": l3vpn,
+                }
+            ),
+        ],
+    )
+    expect(shows(r1, off(no_bgp)), "the settings without the BGP")
+    edits_ok(r1, [vrf_edit("default", **bgp("10.0.0.1"))])
+    on = {"dc": domain("on", instance="default", links=links)}
+    expect(shows(r1, on), "the settings with the BGP")
+    edits_ok(r1, [domain_edit(transport={"vxlan": {"admin-state": "disable"}})])
+    expect(shows(r1, off("transport disabled")), "the settings, transport disabled")
+    edits_ok(r1, [domain_edit(transport={"vxlan": {"admin-state": "enable"}})])
+    expect(shows(r1, on), "the settings, transport enabled")
+
+    # the IP-VRF of WAIT without a setting, and WAIT without a BGP
+    edits_ok(
+        r1,
+        [
+            ("delete", x_wait + "/domain[name='dc']/evpn/rt2-irb-model", None),
+            ("delete", vrf_xpath("WAIT", "/frr-bgp:bgp"), None),
+        ],
+    )
+    waiting = {x_wait + "/evpn/rt2-irb-model/receive": "tenant BGP not running"}
+    expect(
+        shows(
+            r1, {"dc": domain("on", instance="default", links=links, waiting=waiting)}
+        ),
+        "the setting of a tenant without BGP",
+    )
+
+    edits_ok(r1, [("delete", vrf_xpath("WAIT"), None)])
+    edits_ok(r1, [("delete", vrf_xpath("default", "/frr-bgp:bgp"), None)])
+    waiting = {path: no_bgp for path in paths[:4]}
+    expect(
+        shows(r1, {"dc": domain("off", reason=no_bgp, waiting=waiting)}),
+        "the settings with the BGP removed",
+    )
+    edits_ok(
+        r1,
+        [
+            ("delete", ROOT + "/evpn/rt2-irb-model", None),
+            ("delete", x_dom + "/multihoming", None),
+            ("delete", x_bd + "/rd", None),
+            ("delete", x_bd + "/route-target", None),
+            ("delete", x_bd + "/flooding", None),
+        ],
+    )
+    expect(shows(r1, {"dc": domain("off", reason=no_bgp)}), "no setting")
 
 
 def test_underlay_bgp(tgen):

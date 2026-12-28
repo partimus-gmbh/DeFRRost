@@ -15,7 +15,12 @@ default without EVPN. r2 runs dc over vrf default with the tunnel address
 
 - the Linux VRF goes and comes: dc serves again;
 - the BGP of fabric goes while dc has a setting that bgpd alone applies: the
-  commit is taken, and the setting holds once the BGP is back.
+  commit is taken, and the setting holds once the BGP is back;
+- the setting is written while fabric has no BGP. bgpd restarts, then mgmtd
+  and bgpd with the stored configuration: it waits before and behind each, and
+  holds with the BGP;
+- the BGP of fabric comes back with another AS while the setting waits: it
+  holds, and again with the AS of before.
 
 The tests run in order and each leaves the configuration of r1/frr.conf.
 """
@@ -32,19 +37,23 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
+from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 SERVICES = "/frr-services:services"
 DOMAIN = SERVICES + "/domain[name='dc']"
+# the site of origin of dc, a setting that bgpd alone applies
+X_SITE = DOMAIN + "/evpn/mac-vrf-site-of-origin"
+SITE = {"as2": {"global-admin": 65000, "local-admin": 55}}
 IMET = {"r1": "[3]:[0]:[32]:[10.0.0.1]", "r2": "[3]:[0]:[32]:[10.0.0.2]"}
 
 
-def vrf_entry(name):
-    "The vrf entry name of r1's frr.conf."
-    with open(os.path.join(CWD, "r1", "frr.conf"), encoding="utf-8") as conf:
+def vrf_entry(name, router="r1"):
+    "The vrf entry name of router's frr.conf."
+    with open(os.path.join(CWD, router, "frr.conf"), encoding="utf-8") as conf:
         tree = json.loads(conf.read().split("yang-config json\n", 1)[1])
     entries = [e for e in tree["frr-vrf:vrf"] if e["name"] == name]
     return copy.deepcopy(entries[0])
@@ -206,6 +215,89 @@ def test_setting_without_the_bgp(tgen):
     finally:
         edit_ok(r1, "delete", DOMAIN + "/evpn/mac-vrf-site-of-origin")
     expect(has_site(False), "without the site")
+
+
+def write_site(r1):
+    "dc gets the site of origin."
+    domain = {"name": "dc", "evpn": {"mac-vrf-site-of-origin": SITE}}
+    edit_ok(r1, "merge", SERVICES, {"frr-services:services": {"domain": [domain]}})
+
+
+def site_waits(r1):
+    "A check: the show of r1 names the site as waiting for the BGP, and nothing else."
+    want = [
+        {"path": "%s/as2/%s" % (X_SITE, leaf), "reason": "underlay BGP not running"}
+        for leaf in ("global-admin", "local-admin")
+    ]
+
+    def check():
+        out = show(r1, "show bgp l2vpn evpn domain name dc json") or {}
+        got = out.get("dc", {}).get("waitingSettings")
+        return None if got == want else "waiting: %s" % got
+
+    return check
+
+
+def site_holds(tgen):
+    "A check: r1's route at r2 has the site, and nothing waits at r1."
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+
+    def check():
+        paths = [p for ps in (imet_paths(r2, "r1") or {}).values() for p in ps]
+        good = paths and all(
+            "SoO:65000:55" in p.get("extendedCommunity", {}).get("string", "")
+            for p in paths
+        )
+        if not good:
+            return "r1's route at r2: %s" % paths
+        out = show(r1, "show bgp l2vpn evpn domain name dc json") or {}
+        got = out.get("dc", {}).get("waitingSettings")
+        return None if got == [] else "waiting: %s" % got
+
+    return check
+
+
+def test_setting_waits_over_restarts(tgen):
+    """The site of origin is written while fabric has no BGP. bgpd restarts and
+    gets the configuration of mgmtd, then mgmtd and bgpd restart and take the
+    stored one. The show names the setting before and behind each. The BGP
+    comes: r1's route has the site."""
+    r1 = tgen.gears["r1"]
+    bgp_goes(r1, "fabric")
+    try:
+        write_site(r1)
+        expect(site_waits(r1), "the site without the BGP")
+        r1.vtysh_cmd("write memory")
+        for daemons in (["bgpd"], ["mgmtd", "bgpd"]):
+            kill_router_daemons(tgen, "r1", daemons, save_config=False)
+            start_router_daemons(tgen, "r1", daemons)
+            config_loads_ok(r1)
+            expect(site_waits(r1), "the site behind a restart of %s" % daemons, 90)
+    finally:
+        bgp_comes(r1, "fabric")
+    expect(site_holds(tgen), "the site with the BGP", count=90)
+    edit_ok(r1, "delete", X_SITE)
+
+
+def test_bgp_comes_with_another_as(tgen):
+    """The site waits for the BGP of fabric, which comes with the AS 65001, as
+    r2's does, and later with 65000 again: r1's route has the site each time."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    places = ((r1, "fabric"), (r2, "default"))
+    for as_number in (65001, 65000):
+        for router, name in places:
+            bgp_goes(router, name)
+        write_site(r1)
+        expect(site_waits(r1), "the site before the BGP with AS %d" % as_number)
+        for router, name in places:
+            entry = vrf_entry(name, router.name)
+            entry["frr-bgp:bgp"]["autonomous-system"] = as_number
+            edits_ok(router, [("merge", vrf_xpath(name), {"frr-vrf:vrf": [entry]})])
+        expect(site_holds(tgen), "the site with the AS %d" % as_number, count=90)
+        summary = show(r1, "show bgp vrf ul l2vpn evpn summary json") or {}
+        assert summary.get("as") == as_number, summary
+    edit_ok(r1, "delete", X_SITE)
+    expect(serves(tgen), "dc at the end", count=90)
 
 
 def test_memory_leaks(tgen):
