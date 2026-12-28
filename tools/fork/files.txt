@@ -1017,6 +1017,8 @@ zebra/zebra_pd.c
 zebra/zebra_pd.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
+zebra/zebra_redist_step.c
+zebra/zebra_redist_step.h
 zebra/zebra_req_clock.c
 zebra/zebra_req_clock.h
 zebra/zebra_rib_update.c
