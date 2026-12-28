@@ -50,6 +50,8 @@ for case in [
     "the end of an EVI whose port can be open ends its own alone",
     "the end of the segment ends all, of a VLAN that left before too",
     "the end of the VNI ends it",
+    "the end of the transport's VRF ends a goodbye with the segment",
+    "nor does it wait for a look at an EVI that was left out",
     "a port that nobody knows takes no goodbye back",
     "nor does one of a zebra that has not told all",
     "one that is known to be up does",
