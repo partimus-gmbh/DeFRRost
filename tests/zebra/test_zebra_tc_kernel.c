@@ -187,14 +187,14 @@ static struct zebra_tc_own *make(struct zebra_tc_own *all, enum zebra_tc_row row
 
 /* The filters that are one of their kind, by the device that has them. */
 static const struct {
-	enum zebra_tc_row plain[5];
+	enum zebra_tc_row plain[6];
 	/* with the first and the last index */
 	enum zebra_tc_row indexed;
 } kinds[] = {
 	/* a VXLAN device, a port, a bridge, a member of a port */
 	{ { ZEBRA_TC_ROW_MARKER }, ZEBRA_TC_ROW_PEER_MARKER },
-	{ { ZEBRA_TC_ROW_JUMP, ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP, ZEBRA_TC_ROW_NON_DF_DROP,
-	    ZEBRA_TC_ROW_TAGGED_DROP, ZEBRA_TC_ROW_ALL_DROP },
+	{ { ZEBRA_TC_ROW_JUMP, ZEBRA_TC_ROW_JUMP_MISS, ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP,
+	    ZEBRA_TC_ROW_NON_DF_DROP, ZEBRA_TC_ROW_TAGGED_DROP, ZEBRA_TC_ROW_ALL_DROP },
 	  ZEBRA_TC_ROW_BIAS_DROP },
 	{ { ZEBRA_TC_ROW_CLEAR }, ZEBRA_TC_ROW_NONE },
 	{ { ZEBRA_TC_ROW_LACP_OUT_OF_SYNC, ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT }, ZEBRA_TC_ROW_NONE },

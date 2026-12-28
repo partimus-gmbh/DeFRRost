@@ -303,6 +303,7 @@ static void can_row(struct zevpn_dp_evidence_dev *dev, struct zebra_tc_row_id id
 		can_use(dev, id.index);
 		break;
 	case ZEBRA_TC_ROW_JUMP:
+	case ZEBRA_TC_ROW_JUMP_MISS:
 	case ZEBRA_TC_ROW_OVERLAY_ACCEPT:
 	case ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP:
 	case ZEBRA_TC_ROW_NON_DF_DROP:

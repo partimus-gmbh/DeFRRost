@@ -72,6 +72,7 @@ static void make_all(void)
 	static const enum zebra_tc_row plain[] = {
 		ZEBRA_TC_ROW_MARKER,
 		ZEBRA_TC_ROW_JUMP,
+		ZEBRA_TC_ROW_JUMP_MISS,
 		ZEBRA_TC_ROW_NON_DF_DROP,
 		ZEBRA_TC_ROW_CLEAR,
 		ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP,
@@ -113,7 +114,7 @@ static enum zebra_tc_row row_at(struct zebra_tc_key key, enum zebra_tc_kind kind
 
 static void test_table(void)
 {
-	bool ok = darr_len(all) == 12 + 3 * ZEBRA_TC_INDEX_MAX;
+	bool ok = darr_len(all) == 13 + 3 * ZEBRA_TC_INDEX_MAX;
 	struct ipaddr v4 = vtep(false, 1), none = {};
 	enum tc_filter_parent hook;
 	struct zebra_tc_row_id id;
@@ -276,6 +277,23 @@ static void look_begin(enum zebra_tc_place place, ifindex_t ifindex)
 	rd.look = &look;
 }
 
+/* The key for flooded frames in buf becomes the one for the others. */
+static bool miss_asks_not(struct nlmsghdr *h)
+{
+	struct rtattr *opts = TCA_RTA(NLMSG_DATA(h)), *a;
+	int len = TCA_PAYLOAD(h);
+
+	while ((opts->rta_type & NLA_TYPE_MASK) != TCA_OPTIONS)
+		opts = RTA_NEXT(opts, len);
+	len = RTA_PAYLOAD(opts);
+	for (a = RTA_DATA(opts); RTA_OK(a, len); a = RTA_NEXT(a, len))
+		if (a->rta_type == TCA_FLOWER_L2_MISS) {
+			*(uint8_t *)RTA_DATA(a) = 0;
+			return true;
+		}
+	return false;
+}
+
 /* Take the attribute out of the options of the filter in buf. */
 static void options_without(uint16_t type)
 {
@@ -400,6 +418,13 @@ static void answers_own(void)
 	rows = look.vlans ? &look.vlans[ZEBRA_TC_VLANS_OUT] : NULL;
 	ok &= rows && zebra_tc_vlans_has(&rows->other, 100) && zebra_tc_vlans_none(&rows->right);
 	check("answers: a VLAN match reads back with its ID", ok);
+
+	/* the same key asks for what the bridge does not flood */
+	assert(zebra_tc_own_make(&other, ZEBRA_TC_ROW_JUMP_MISS, EGRESS, 0, NULL));
+	ok = fit_of(&other, &other) == ZEBRA_TC_FIT_RIGHT && miss_asks_not(told(&other)) &&
+	     seen_of(&buf.n, EGRESS) &&
+	     zebra_tc_fits(&other, seen_of(&buf.n, EGRESS)) == ZEBRA_TC_FIT_OTHER;
+	check("answers: a filter for what is not flooded is another one", ok);
 
 	ok = true;
 	darr_foreach_p (all, f) {

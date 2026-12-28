@@ -132,6 +132,8 @@ static bool takes(const struct zebra_tc_seen *f, const struct frame *frame)
 		return frame->tag == c->vid;
 	case ZEBRA_TC_MATCH_MARK:
 		return (frame->mark & c->fw_mask) == f->key.handle;
+	case ZEBRA_TC_MATCH_MISS:
+		/* these frames have the group bit: the bridge floods the ones without it */
 	case ZEBRA_TC_MATCH_OTHER:
 	case ZEBRA_TC_MATCH_MAC:
 		break;

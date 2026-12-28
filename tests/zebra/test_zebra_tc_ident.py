@@ -20,6 +20,7 @@ CASES = [
     "requests: a buffer that is too small gives no message, whatever its size",
     "answers: what zebra writes reads back as right",
     "answers: a VLAN match reads back with its ID",
+    "answers: a filter for what is not flooded is another one",
     "answers: any change of one field is another content",
     "answers: the recorded filters of a clsact are all told, zebra's as right",
     "answers: a filter for the egress on a plain ingress qdisc is told as the egress row",

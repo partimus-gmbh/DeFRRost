@@ -68,6 +68,9 @@ extern size_t netlink_tc_own_put(const struct zebra_tc_own *own, ifindex_t ifind
 				 size_t datalen);
 extern size_t netlink_tc_own_delete(const struct zebra_tc_own *own, ifindex_t ifindex, void *data,
 				    size_t datalen);
+/* the one filter with this key, answered by a message about it */
+extern size_t netlink_tc_own_get(const struct zebra_tc_own *own, ifindex_t ifindex, void *data,
+				 size_t datalen);
 extern size_t netlink_tc_clsact_put(ifindex_t ifindex, void *data, size_t datalen);
 extern size_t netlink_tc_place_get(ifindex_t ifindex, void *data, size_t datalen);
 
