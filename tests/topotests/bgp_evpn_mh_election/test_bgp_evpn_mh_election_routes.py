@@ -226,9 +226,11 @@ def test_who_says_ac_df(tgen, influenced, send, receive):
         )
         why = lab.bgp_segment(leaf)["election"].get("acDfNotSaid")
         assert bool(why) == (not says), why
-        lab.stays(
-            tgen, ports(NONE, ALL) if send == "disable" else ports(ALL, NONE), "one"
-        )
+        want = ports(ALL, NONE)
+        if send == "disable":
+            want = ports(NONE, ALL)
+            lab.opened(tgen, want, "leaf2 forwards")
+        lab.stays(tgen, want, "one")
     finally:
         for name in multihoming:
             edit_ok(leaf, "remove", MULTIHOMING + name)
