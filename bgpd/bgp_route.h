@@ -1344,6 +1344,12 @@ extern void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t sa
 extern void bgp_process_mark(struct bgp *bgp, struct bgp_dest *mark);
 extern bool bgp_gr_wait_can_open(struct bgp *bgp);
 extern bool bgp_gr_evpn_wait_ended(void);
+/*
+ * The domain is about to leave its instance in a commit: the answer of
+ * bgp_gr_evpn_wait_ended() stays as it is until a domain is attached again, or
+ * to the end of the commit.
+ */
+extern void bgp_gr_evpn_wait_leaves(void);
 extern void bgp_gr_evpn_wait_check(void);
 extern void bgp_gr_peerless_start(struct bgp *bgp);
 extern bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi);

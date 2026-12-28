@@ -366,12 +366,7 @@ static const char *mevpn_tree_underlay_vrf(const struct lyd_node *new)
 /* The attachment there is, NULL for none: the rules let a tree declare one domain. */
 static struct bgp_evpn_attachment *mevpn_attachment(void)
 {
-	const struct bgp_evpn_domain *dom;
-
-	for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
-		if (dom->attachment)
-			return dom->attachment;
-	return NULL;
+	return bgp_evpn_attachment_next(NULL);
 }
 
 /* The instance the domain runs over, also while it leaves; NULL: it runs nowhere. */
@@ -2248,6 +2243,7 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 
 	mevpn_init();
 	if (att && !keep) {
+		bgp_gr_evpn_wait_leaves();
 		bgp_evpn_attach_leaves(att, act);
 		/* before the first object ends, with what the neighbors have of it */
 		bgp_evpn_lease_instance_leaves();

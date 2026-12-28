@@ -2129,6 +2129,67 @@ static void a_session_in_front_of_the_load(void)
 	end();
 }
 
+/* a commit runs */
+static bool commit_runs;
+
+bool __wrap_bgp_commit_held(void)
+{
+	return commit_runs;
+}
+
+/*
+ * The domain leaves BLUE in a commit, and is attached to it again or to none.
+ * The table of the default instance is open where that of BLUE is not, and the
+ * other way round: its answer is never the right one.
+ */
+static void domain_leaves_in_a_commit(bool ended, bool again)
+{
+	struct bgp *done = ended ? &blue : &evpn, *open = ended ? &evpn : &blue;
+	char name[96];
+
+	snprintfrr(name, sizeof(name), "the domain leaves %s its wait and is attached %s",
+		   ended ? "behind" : "in", again ? "again" : "nowhere");
+	begin(name);
+	reset();
+	test_evpn_attached(&blue);
+	wait_done(done, AFI_L2VPN, SAFI_EVPN);
+	done->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync = true;
+	done->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2 = true;
+	open->gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	open->gr_info[AFI_L2VPN][SAFI_EVPN].select_defer_over = true;
+	due("the wait ended in front of the commit", bgp_gr_evpn_wait_ended(), ended);
+
+	commit_runs = true;
+	bgp_gr_evpn_wait_leaves();
+	due("it ended while the domain leaves", bgp_gr_evpn_wait_ended(), ended);
+	test_evpn_detached();
+	due("it ended between the two", bgp_gr_evpn_wait_ended(), ended);
+	due("RED puts an import off", bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST), !ended);
+	bgp_gr_evpn_wait_check();
+	due("a table of the default instance is complete by it",
+	    completed(&evpn, AFI_L2VPN, SAFI_EVPN), !ended);
+	if (again) {
+		test_evpn_attached(&blue);
+		due("it ended with the domain back", bgp_gr_evpn_wait_ended(), ended);
+	}
+	commit_runs = false;
+	bgp_gr_evpn_wait_check();
+	/* where no domain runs the default instance speaks for EVPN */
+	due("it ended behind the commit", bgp_gr_evpn_wait_ended(), again == ended);
+
+	/* the next commit, which leaves nothing */
+	commit_runs = true;
+	due("it ended in the next commit", bgp_gr_evpn_wait_ended(), again == ended);
+	commit_runs = false;
+	end();
+}
+
+static void domain_leaves(void)
+{
+	for (int way = 0; way < 4; way++)
+		domain_leaves_in_a_commit(way & 1, way & 2);
+}
+
 static void one_table_and_its_waits(void)
 {
 	begin("no EVPN instance holds no table");
@@ -2459,6 +2520,7 @@ int main(void)
 		tables_end_in_every_order();
 	} else {
 		one_table_and_its_waits();
+		domain_leaves();
 	}
 
 	reset();

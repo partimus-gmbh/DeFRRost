@@ -64,3 +64,13 @@ void bgp_evpn_attach_left(struct bgp_evpn_attachment *att)
 	XFREE(MTYPE_BGP_EVPN_ATTACHMENT, att);
 	bgp_unlock(transport);
 }
+
+struct bgp_evpn_attachment *bgp_evpn_attachment_next(const struct bgp_evpn_attachment *att)
+{
+	const struct bgp_evpn_domain *dom = att ? bgp_evpn_domain_next(att->domain)
+						: bgp_evpn_domain_first();
+
+	while (dom && !dom->attachment)
+		dom = bgp_evpn_domain_next(dom);
+	return dom ? dom->attachment : NULL;
+}

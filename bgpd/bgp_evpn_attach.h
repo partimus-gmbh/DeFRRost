@@ -53,6 +53,9 @@ extern void bgp_evpn_attach_take(struct bgp_evpn_domain *dom, struct bgp *transp
 extern void bgp_evpn_attach_leaves(struct bgp_evpn_attachment *att, enum bgp_evpn_attach_act act);
 extern void bgp_evpn_attach_left(struct bgp_evpn_attachment *att);
 
+/* The attachment behind att, by the names of the domains; the first one for NULL. NULL: none */
+extern struct bgp_evpn_attachment *bgp_evpn_attachment_next(const struct bgp_evpn_attachment *att);
+
 #ifdef __cplusplus
 }
 #endif

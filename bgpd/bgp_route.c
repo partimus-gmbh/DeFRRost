@@ -46,6 +46,7 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_regex.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -5018,6 +5019,31 @@ bool bgp_gr_wait_can_open(struct bgp *bgp)
 	return bgp_gr_select_deferral_applicable(bgp) && bgp_gr_restarter(bgp);
 }
 
+/* The EVPN wait when a domain left its instance in the commit that runs. */
+static enum {
+	EVPN_WAIT_NOT_LEFT = 0,
+	EVPN_WAIT_LEFT_OPEN,
+	EVPN_WAIT_LEFT_ENDED,
+} evpn_wait_left;
+
+void bgp_gr_evpn_wait_leaves(void)
+{
+	evpn_wait_left = bgp_gr_evpn_wait_ended() ? EVPN_WAIT_LEFT_ENDED : EVPN_WAIT_LEFT_OPEN;
+}
+
+/*
+ * The domain left in the commit that runs and is attached nowhere yet. vrf
+ * default does not speak for it meanwhile: a table that waits would go on for
+ * good, one that waits for nothing would put an import off that nobody selects
+ * later. The answer is that of the leave, and the question comes again behind
+ * the commit.
+ */
+static bool evpn_moves(void)
+{
+	return evpn_wait_left != EVPN_WAIT_NOT_LEFT && bgp_commit_held() &&
+	       !bgp_evpn_attachment_next(NULL);
+}
+
 /*
  * Whether the EVPN wait of the EVPN instance has ended: the wait of its
  * L2VPN EVPN table ended (End-of-RIB or timers) and the table is complete,
@@ -5025,9 +5051,11 @@ bool bgp_gr_wait_can_open(struct bgp *bgp)
  */
 bool bgp_gr_evpn_wait_ended(void)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp *bgp_evpn = bgp_gr_evpn_instance();
 	struct graceful_restart_info *gr_info;
 
+	if (evpn_moves())
+		return evpn_wait_left == EVPN_WAIT_LEFT_ENDED;
 	if (!bgp_evpn)
 		return true;
 
@@ -5375,7 +5403,7 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	(void)bgp_gr_table_step(bgp, afi, safi);
 	/* the end of a deferral of the EVPN instance can end the EVPN wait */
-	if (bgp == bgp_get_evpn())
+	if (bgp == bgp_gr_evpn_instance())
 		bgp_gr_evpn_wait_check();
 }
 
@@ -5402,11 +5430,17 @@ void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi)
  */
 void bgp_gr_evpn_wait_check(void)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp *bgp_evpn = bgp_gr_evpn_instance();
 	bool completed;
+
+	if (!bgp_commit_held())
+		evpn_wait_left = EVPN_WAIT_NOT_LEFT;
 
 	/* what changed can end what a word waits for, whatever the EVPN wait does */
 	bgp_gr_words_ask();
+
+	if (evpn_moves())
+		return;
 
 	do {
 		completed = bgp_evpn && bgp_gr_evpn_wait_ended() &&
