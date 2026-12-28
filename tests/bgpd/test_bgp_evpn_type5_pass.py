@@ -20,6 +20,7 @@ IN_A_HOLD = [
     "in a hold a path that goes takes its route along",
     "in a hold a route without a path goes with what published it",
     "a route without a path comes with the release",
+    "a map that denies for a moment of a hold takes no route",
 ]
 RELEASE = [
     "two paths that came in a hold: the selected one, or both",
@@ -56,6 +57,7 @@ EVENTS = [
     "the export with the gateway IP",
     "an export map that sets the metric",
     "an export map that denies",
+    "an export map that denies what has no metric",
     "an export map that sets the metric of the next hop",
     "the export map edited",
     "no export map",
@@ -79,6 +81,9 @@ for mode in MODES:
         for what in AT_ONCE
     ]
     CHECKS += ["%s: %s" % (mode, what) for what in IN_A_HOLD]
+CHECKS += [
+    "%s: the export map decides over a route without a path" % mode for mode in MODES
+]
 CHECKS += [
     "routes without a path: %s%s" % (setting, when)
     for setting in (
