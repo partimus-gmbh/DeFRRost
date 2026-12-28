@@ -304,6 +304,12 @@ static int kernel_refuses;
 /* and to each that is deleted */
 static int kernel_keeps;
 
+/*
+ * So many looks do not find a row that is there: the kernel moves its rows when their
+ * table grows, and a look goes through it without a lock
+ */
+static unsigned int kernel_misses;
+
 /* An operation on a neighbor writes nothing if the row is there as wished */
 static unsigned int neigh_operations, neigh_writes;
 
@@ -322,6 +328,10 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 		.mac = write->mac,
 	};
 
+	if (msg == ZFDB_DEV_MSG_LOOK && at && kernel_misses) {
+		kernel_misses--;
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = ENOENT };
+	}
 	if (msg == ZFDB_DEV_MSG_LOOK && at)
 		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ROW, .row = at->row };
 	if (msg == ZFDB_DEV_MSG_CREATE && at)
@@ -2933,6 +2943,107 @@ static void announced_before_its_mac(void)
 	wrote("announced, its MAC comes to the segment", writes, 1);
 }
 
+/*
+ * The same at the node that hears the host over the overlay: no port of it learns the MAC,
+ * the peer's route of the MAC brings it.
+ */
+static void announced_before_the_peers_mac(void)
+{
+	const struct zneigh_row row = { .whose = ZNEIGH_HOSTS, .state = NUD_STALE, .mac = mac_b };
+	struct ipaddr peer = vtep(7), addr;
+	unsigned int writes = neigh_writes;
+
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	addr = host(2);
+	kernel_put(svi10->ifindex, &addr, row);
+	row_told(svi10, &addr, &row, true);
+	settle();
+	wrote("two announced, nobody knows their MAC yet", writes, 0);
+	zebra_evpn_rcv_remote_add(evpn, &mac_b, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, 0, 1, &peer,
+				  &own, &peer, 1);
+	settle();
+	check("two announced, the peer has their MAC", "local b not active");
+	wrote("two announced, the peer has their MAC", writes, 2);
+	state_is("two announced, the peer has their MAC, the kernel asks", NUD_PROBE);
+}
+
+/*
+ * A packet makes the kernel ask it meanwhile. At a port the word alone has counted, and at
+ * the segment that is no answer
+ */
+static void announced_and_asked_before_its_mac(void)
+{
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_PROBE);
+	settle();
+	mac_learned(bond, &mac_b);
+	settle();
+	check("announced and asked, its MAC comes to the segment", "local b not active");
+	told_is("announced and asked, its MAC comes to the segment", 1, false);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	check("announced and asked, it answers at the segment", "local b");
+	told_is("announced and asked, it answers at the segment", 1, true);
+}
+
+/* The kernel has told of the row and not of its end, whatever one look says */
+static void announced_and_missed(void)
+{
+	unsigned int writes = neigh_writes;
+
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	bond_macs_learned();
+	kernel_misses = 1;
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	wrote("announced, a look misses the row", writes, 0);
+	pause_over();
+	state_is("announced, a look misses the row, the kernel asks", NUD_PROBE);
+	wrote("announced, a look misses the row, tried again", writes, 1);
+}
+
+static void leftover_and_missed(void)
+{
+	zneigh_start_ends();
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	rows("a host elsewhere", "svi10 1 remote a");
+	kernel_misses = 1;
+	route_ends(evpn, 1, &mac_a);
+	settle();
+	rows("the host has gone, a look misses the row", "svi10 1 remote a");
+	pause_over();
+	rows("the host has gone, a look misses the row, tried again", "");
+}
+
+/* A row that has ended, and nobody has read of it yet: the second look is believed */
+static void announced_and_gone(void)
+{
+	const struct ipaddr addr = host(1);
+	unsigned int before, writes = neigh_writes;
+
+	ip = addr;
+	clean();
+	zneigh_start_ends();
+	bond_macs_learned();
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	kernel_find(svi10->ifindex, &addr)->there = false;
+	settle();
+	before = neigh_operations;
+	pause_over();
+	nothing_written("announced, its row has gone unread, one look more", 1, before, writes);
+	pause_over();
+	nothing_written("announced, its row has gone unread, no third look", 1, before, writes);
+}
+
 /* The peer has the answer already, and when its word has gone the host is only silent */
 static void announced_and_heard_by_a_peer(void)
 {
@@ -3342,6 +3453,11 @@ int main(int argc, char **argv)
 		alone(announced_over_a_host);
 		alone(announced_over_a_peers_host);
 		alone(announced_before_its_mac);
+		alone(announced_before_the_peers_mac);
+		alone(announced_and_asked_before_its_mac);
+		alone(announced_and_missed);
+		alone(leftover_and_missed);
+		alone(announced_and_gone);
 		alone(announced_and_heard_by_a_peer);
 		alone(old_route_over_a_claim);
 		alone(new_route_over_a_claim);

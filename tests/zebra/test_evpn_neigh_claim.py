@@ -16,6 +16,10 @@ EVENTS = [
     "a row grows old and a hold time ends",
     "a daemon starts again",
     "a port goes",
+    "two claims, their MACs come behind them",
+    "a MAC comes behind its claim, a host dies and a packet is sent",
+    "a MAC comes behind its claim, a daemon starts again",
+    "two claims, a look that misses the row",
 ]
 FAULTS = [
     "nobody asks",
@@ -25,6 +29,9 @@ FAULTS = [
     "the answer at the peer ends no claim",
     "any route takes a claim",
     "no route takes a claim",
+    "a MAC that comes asks nobody",
+    "a MAC that comes is an answer",
+    "a look that misses is believed",
 ]
 
 for start in STARTS:

@@ -13,8 +13,9 @@
  * bgpd's selection. Every order is walked: a claim that one leaf hears or both, the
  * answer, that comes to the leaf that asked or always to the same one, no answer, the
  * routes between the leaves, rows that grow old, a packet, the end of a hold time, a
- * daemon that starts again, the port of the segment at one leaf. States that were seen
- * are not entered twice.
+ * daemon that starts again, the port of the segment at one leaf, a MAC that a leaf knows
+ * before the claim or behind it, a look that does not find a row that is there. States
+ * that were seen are not entered twice.
  *
  * Promises:
  * - at rest the host that claimed last and answers is advertised, and no other one. For
@@ -77,6 +78,12 @@ enum fault {
 	FAULT_ROUTE_TAKES,
 	/* no route does */
 	FAULT_NO_ROUTE_TAKES,
+	/* a claim whose MAC was not known is not looked at again when the MAC comes */
+	FAULT_MAC_ASKS_NOBODY,
+	/* it goes on as the host of an ordinary port, which it was until then */
+	FAULT_MAC_IS_ANSWER,
+	/* one look that finds no row is believed */
+	FAULT_MISS_IS_BELIEVED,
 };
 
 enum promise {
@@ -123,8 +130,13 @@ struct leaf {
 	unsigned int n;
 	bool port;
 
+	/* zebra knows the MAC, by the bridge or by the peer's route: it is at the segment */
+	bool here[MACS];
+
 	/* the entry of zebra */
 	uint8_t mac;
+	/* its MAC was known when it was told: bgpd can hear of it */
+	bool placed;
 	bool active;
 	bool peer_active;
 	bool peer_proxy;
@@ -160,8 +172,10 @@ struct setup {
 	bool both_answer;
 	/* the kernel keeps a row with a mark whose host does not answer */
 	bool keeps;
+	/* no leaf knows the MAC of the host that claims before the claim */
+	bool new_mac;
 	/* what comes from outside, at most */
-	uint8_t claims, deaths, ages, packets, holds, restarts, ports;
+	uint8_t claims, deaths, ages, packets, holds, restarts, ports, misses;
 };
 
 struct world {
@@ -169,6 +183,8 @@ struct world {
 	/* whether a host is there, and whether it answers for the address */
 	bool alive[MACS];
 	bool has_ip[MACS];
+	/* it has sent something, so each leaf learns its MAC in the end */
+	bool spoke[MACS];
 	/* what may still come */
 	struct setup left;
 
@@ -233,6 +249,15 @@ static bool kernel_hears(struct leaf *l, uint8_t mac, uint16_t state, enum word 
 	return true;
 }
 
+/* A MAC travels from leaf to leaf faster than a question ends or a daemon starts */
+static bool macs_known(const struct world *w)
+{
+	for (uint8_t mac = OLD; mac < MACS; mac++)
+		if (w->spoke[mac] && !(w->l[0].here[mac] && w->l[1].here[mac]))
+			return false;
+	return true;
+}
+
 /* The question of the kernel at leaf i ends */
 static bool probe_ends(struct world *w, unsigned int i)
 {
@@ -257,6 +282,9 @@ static bool probe_ends(struct world *w, unsigned int i)
 	}
 	if (heard)
 		return true;
+	/* it takes three seconds */
+	if (!macs_known(w))
+		return false;
 	if (l->row.whose == ZNEIGH_SYNC && w->left.keeps)
 		l->row.state = NUD_STALE;
 	else
@@ -314,9 +342,9 @@ static struct zneigh_facts facts_of(const struct leaf *l, uint8_t row_mac)
 		.active = l->active,
 		.peer_active = l->peer_active,
 		.peer_proxy = l->peer_proxy,
-		.at_segment = true,
+		.at_segment = l->here[row_mac != NO_MAC ? row_mac : l->mac],
 		.left_mac = mac_of(left),
-		.here = left != NO_MAC,
+		.here = l->here[left],
 		.kernel_vouches = true,
 	};
 
@@ -372,13 +400,15 @@ static void row_changed(struct leaf *l)
 		row_step(l, ZFDB_EV_KICK, NULL);
 }
 
-static bool operation(struct leaf *l)
+/* misses: the first look finds no row, though there is one */
+static bool operation(struct leaf *l, bool misses)
 {
 	struct zneigh_operation op = { .wish = l->obj.sent };
 	enum zfdb_dev_msg msg;
 	struct zneigh_answer answer;
+	bool missed = misses;
 
-	if (l->obj.state != ZFDB_OUT || l->landed)
+	if (l->obj.state != ZFDB_OUT || l->landed || (misses && !l->row.there))
 		return false;
 	for (msg = zneigh_next(&op, NULL); msg != ZFDB_DEV_MSG_END;
 	     msg = zneigh_next(&op, &answer)) {
@@ -390,7 +420,16 @@ static bool operation(struct leaf *l)
 				l->may_ask--;
 		}
 		kernel_takes(l, msg, &op.write, &answer);
+		if (!misses || msg != ZFDB_DEV_MSG_LOOK)
+			continue;
+		answer = (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = ENOENT };
+		misses = false;
 	}
+	/* there was no look */
+	if (misses)
+		return false;
+	if (missed && fault == FAULT_MISS_IS_BELIEVED && !l->row.synced)
+		op.result = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NO_ROW };
 	l->landed = true;
 	if (l->n == QUEUE) {
 		breaks(BROKEN_MODEL);
@@ -404,7 +443,7 @@ static bool operation(struct leaf *l)
 
 static bool entry_told(const struct leaf *l)
 {
-	return l->mac != NO_MAC && (l->active || l->peer_active);
+	return l->mac != NO_MAC && l->placed && (l->active || l->peer_active);
 }
 
 /* What zebra has told bgpd of the host here */
@@ -437,8 +476,32 @@ static void host_heard(struct leaf *l, uint8_t mac, bool active)
 	}
 	l->mac = mac;
 	l->active = active;
+	l->placed = l->here[mac];
+	if (!l->placed)
+		l->seq = 0;
 	if (moves)
 		row_changed(l);
+}
+
+/* The bridge tells of the MAC, or the peer's route: zebra_evpn_process_neigh_on_local_mac_change() */
+static void mac_comes(struct leaf *l, uint8_t mac)
+{
+	struct zneigh_facts facts;
+	enum zneigh_news news;
+
+	l->here[mac] = true;
+	if (l->mac != mac)
+		return;
+	if (mac_in(&l->heard) == mac && fault != FAULT_MAC_IS_ANSWER) {
+		facts = facts_of(l, mac);
+		news = zneigh_news(&facts, &l->heard, NULL);
+		if (news == ZNEIGH_NEWS_ANSWERED || news == ZNEIGH_NEWS_NOT_ACTIVE)
+			l->active = news == ZNEIGH_NEWS_ANSWERED;
+	}
+	if (fault != FAULT_MAC_ASKS_NOBODY)
+		row_changed(l);
+	l->placed = true;
+	l->seq = l->mac_seq[mac];
 }
 
 static unsigned int unread_claims(const struct leaf *l)
@@ -453,8 +516,12 @@ static unsigned int unread_claims(const struct leaf *l)
 static void route_installed(struct leaf *l, const struct route *r)
 {
 	bool other = l->mac != NO_MAC && l->mac != r->mac;
-	struct leaf was = *l;
+	struct leaf was;
 
+	/* the peer's route of the MAC alone goes in front of it */
+	if (!l->here[r->mac])
+		mac_comes(l, r->mac);
+	was = *l;
 	l->mac_seq[r->mac] = MAX(l->mac_seq[r->mac], r->seq);
 	if (l->mac != NO_MAC) {
 		struct zneigh_facts facts = facts_of(l, NO_MAC);
@@ -470,6 +537,7 @@ static void route_installed(struct leaf *l, const struct route *r)
 		if (!takes)
 			return;
 	}
+	l->placed = true;
 	if (l->mac == NO_MAC || other) {
 		l->active = l->peer_active = l->peer_proxy = l->held = false;
 		l->seq = 0;
@@ -573,6 +641,8 @@ static bool reads(struct leaf *l)
 		break;
 	case ZNEIGH_NEWS_ANSWERED:
 		host_heard(l, mac, true);
+		if (first.word == CLAIM && !l->here[mac])
+			l->claims = mac;
 		break;
 	case ZNEIGH_NEWS_NOT_ACTIVE:
 		host_heard(l, mac, false);
@@ -674,7 +744,8 @@ enum happens {
 	BGPD_TELLS = PROBE_ENDS + LEAVES,
 	START_IS_OVER = BGPD_TELLS + LEAVES,
 	ROUTE_TRAVELS = START_IS_OVER + LEAVES,
-	BY_ITSELF = ROUTE_TRAVELS + LEAVES,
+	MAC_COMES = ROUTE_TRAVELS + LEAVES,
+	BY_ITSELF = MAC_COMES + LEAVES,
 
 	/* what comes from outside: which leaves hear the claim is a mask */
 	HOST_CLAIMS = BY_ITSELF,
@@ -685,7 +756,8 @@ enum happens {
 	ZEBRA_RESTARTS = HOLD_ENDS + LEAVES,
 	BGPD_RESTARTS = ZEBRA_RESTARTS + LEAVES,
 	PORT_GOES = BGPD_RESTARTS + LEAVES,
-	HAPPENS_MAX = PORT_GOES + LEAVES,
+	LOOK_MISSES = PORT_GOES + LEAVES,
+	HAPPENS_MAX = LOOK_MISSES + LEAVES,
 };
 
 static bool happen(struct world *w, unsigned int what);
@@ -704,12 +776,13 @@ static bool at_rest(const struct world *w)
 static bool host_claims(struct world *w, uint8_t mac, unsigned int mask)
 {
 	unsigned int told = 0;
-	bool rest = at_rest(w);
+	bool rest = at_rest(w), known = true;
 
 	if (!w->left.claims || !w->alive[mac] || (!w->l[0].port && !w->l[1].port))
 		return false;
 	w->left.claims--;
 	w->has_ip[mac] = true;
+	w->spoke[mac] = true;
 	if (!w->left.both_answer)
 		w->has_ip[mac == OLD ? NEW : OLD] = false;
 	w->last = mac;
@@ -722,10 +795,16 @@ static bool host_claims(struct world *w, uint8_t mac, unsigned int mask)
 			continue;
 		w->l[i].may_ask++;
 		w->excused = false;
+		known &= w->l[i].here[mac];
 		told++;
 	}
 	w->one_leaf = told != LEAVES;
-	w->excused |= w->one_leaf && !rest;
+	/*
+	 * A leaf that has heard the host at its own port has the MAC from the bridge first. One
+	 * that hears it over the overlay is not alone: the leaf at the port has heard it too.
+	 * Until the MAC comes a route that is on its way takes the address from the claim
+	 */
+	w->excused |= w->one_leaf ? !rest || !known : !rest && !known;
 	return true;
 }
 
@@ -733,10 +812,11 @@ static bool zebra_restarts(struct world *w, unsigned int i)
 {
 	struct leaf *l = &w->l[i], was = *l;
 
-	if (!w->left.restarts)
+	if (!w->left.restarts || !macs_known(w))
 		return false;
 	w->left.restarts--;
 	*l = (struct leaf){ .row = was.row, .port = was.port, .answered = was.answered };
+	memcpy(l->here, was.here, sizeof(l->here));
 	memcpy(l->from_peer, was.from_peer, sizeof(l->from_peer));
 	w->restarted = true;
 	/* it has not asked yet: by the mark of the row nobody can tell that this is a claim */
@@ -757,7 +837,7 @@ static bool bgpd_restarts(struct world *w, unsigned int i)
 	struct leaf *l = &w->l[i];
 	uint8_t was = l->kept.mac;
 
-	if (!w->left.restarts)
+	if (!w->left.restarts || !macs_known(w))
 		return false;
 	w->left.restarts--;
 	memset(l->from_peer, 0, sizeof(l->from_peer));
@@ -785,7 +865,7 @@ static bool happen(struct world *w, unsigned int what)
 		return true;
 	}
 	if (what < PROBE_ENDS)
-		return operation(l);
+		return operation(l, false);
 	if (what < BGPD_TELLS)
 		return probe_ends(w, i);
 	if (what < START_IS_OVER)
@@ -800,11 +880,26 @@ static bool happen(struct world *w, unsigned int what)
 			row_changed(l);
 		return true;
 	}
-	if (what < BY_ITSELF)
+	if (what < MAC_COMES)
 		return route_travels(w, i);
+	if (what < BY_ITSELF) {
+		for (uint8_t mac = OLD; mac < MACS; mac++) {
+			if (!w->spoke[mac] || l->here[mac])
+				continue;
+			mac_comes(l, mac);
+			return true;
+		}
+		return false;
+	}
 
 	if (what < HOST_DIES)
 		return host_claims(w, (what - HOST_CLAIMS) / 3 + OLD, (what - HOST_CLAIMS) % 3 + 1);
+	if (what >= LOOK_MISSES) {
+		if (!w->left.misses || !operation(l, true))
+			return false;
+		w->left.misses--;
+		return true;
+	}
 	/* the caller drops what does not happen */
 	w->disturbed = true;
 	if (what < ROW_AGES) {
@@ -899,7 +994,8 @@ static struct key key_of(const struct world *w)
 				  l->peer_active << 13 | l->peer_proxy << 14 | l->held << 15 |
 				  l->announced << 16 | l->landed << 17 | l->start_over << 18 |
 				  l->claims << 19 | l->answered << 22 | (uint64_t)l->seq << 32 |
-				  (uint64_t)l->may_ask << 40);
+				  (uint64_t)l->may_ask << 40 | (uint64_t)l->placed << 48 |
+				  (uint64_t)l->here[OLD] << 49 | (uint64_t)l->here[NEW] << 50);
 		for (unsigned int q = 0; q < l->n; q++) {
 			mix(&key, row_value(&l->queue[q].row));
 			mix(&key, l->queue[q].result | l->queue[q].word << 1 |
@@ -922,9 +1018,10 @@ static struct key key_of(const struct world *w)
 	mix(&key, w->alive[OLD] | w->alive[NEW] << 1 | w->has_ip[OLD] << 2 | w->has_ip[NEW] << 3 |
 			  w->ever_answered[OLD] << 4 | w->ever_answered[NEW] << 5 |
 			  w->excused << 6 | w->last << 8 | w->one_leaf << 10 | w->disturbed << 11 |
-			  w->restarted << 12);
+			  w->restarted << 12 | w->spoke[OLD] << 13 | w->spoke[NEW] << 14);
 	mix(&key, w->left.claims | w->left.deaths << 3 | w->left.ages << 6 | w->left.packets << 9 |
-			  w->left.holds << 12 | w->left.restarts << 15 | w->left.ports << 18);
+			  w->left.holds << 12 | w->left.restarts << 15 | w->left.ports << 18 |
+			  w->left.misses << 21);
 	return key;
 }
 
@@ -1095,6 +1192,8 @@ static enum promise walked(enum start start, const struct setup *setup)
 	for (unsigned int i = 0; i < LEAVES; i++) {
 		w.l[i].port = true;
 		w.l[i].start_over = true;
+		w.l[i].here[OLD] = start != START_NOBODY || !setup->new_mac;
+		w.l[i].here[NEW] = !setup->new_mac;
 		if (start == START_NOBODY || (i && start == START_ONE_HEARS))
 			continue;
 		w.has_ip[OLD] = true;
@@ -1120,7 +1219,15 @@ static const struct setup setups[] = {
 	{ .claims = 1, .ages = 1, .holds = 1 },
 	{ .claims = 1, .restarts = 1 },
 	{ .claims = 1, .ports = 1 },
+	{ .claims = 2, .new_mac = true },
+	{ .claims = 1, .new_mac = true, .deaths = 1, .packets = 1 },
+	{ .claims = 1, .new_mac = true, .restarts = 1 },
+	/* the kernel's table doubles in milliseconds, a pause is longer */
+	{ .claims = 2, .misses = 1 },
 };
+
+/* From here on the program without an argument takes one way to answer, and one claim */
+#define SETUPS_SHORT 5
 
 /*
  * The program with an argument walks all that there is, some 220 million states. Without
@@ -1134,6 +1241,10 @@ static const char *const setup_names[] = {
 	"a row grows old and a hold time ends",
 	"a daemon starts again",
 	"a port goes",
+	"two claims, their MACs come behind them",
+	"a MAC comes behind its claim, a host dies and a packet is sent",
+	"a MAC comes behind its claim, a daemon starts again",
+	"two claims, a look that misses the row",
 };
 
 static size_t states;
@@ -1145,9 +1256,10 @@ static enum promise walked_all(enum start start, unsigned int which)
 		struct setup setup = setups[which];
 		enum promise promise;
 
-		if (!walk_all && kind != 2 && kind != 6)
+		if (!walk_all && kind != 2 && (kind != 6 || which >= SETUPS_SHORT))
 			continue;
-		if (!walk_all && start != START_NOBODY && fault == FAULT_NONE)
+		if (!walk_all && fault == FAULT_NONE &&
+		    (start != START_NOBODY || which >= SETUPS_SHORT))
 			setup.claims = 1;
 		setup.answers_to = kind % 3;
 		setup.both_answer = kind / 3 % 2;
@@ -1178,6 +1290,9 @@ static const struct {
 	  BROKEN_ASKED_TWICE },
 	{ FAULT_ROUTE_TAKES, "any route takes a claim", START_BOTH_HEAR, 0, BROKEN_UNDONE },
 	{ FAULT_NO_ROUTE_TAKES, "no route takes a claim", START_BOTH_HEAR, 0, BROKEN_REST },
+	{ FAULT_MAC_ASKS_NOBODY, "a MAC that comes asks nobody", START_NOBODY, 5, BROKEN_REST },
+	{ FAULT_MAC_IS_ANSWER, "a MAC that comes is an answer", START_NOBODY, 5, BROKEN_UNHEARD },
+	{ FAULT_MISS_IS_BELIEVED, "a look that misses is believed", START_NOBODY, 8, BROKEN_REST },
 };
 
 int main(int argc, char **argv)
