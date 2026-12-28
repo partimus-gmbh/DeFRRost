@@ -307,6 +307,43 @@ def rounds(frames):
         assert [f["source"] for f in at_host] == [own, own], at_host[:5]
 
 
+def follows_the_tag(tgen, driver):
+    """The first VLAN loses its tag between leaf2 and the switch while a round is still to
+    come: from then on no frame has it, and the switch hears of all MACs once more."""
+    vlan, leaf2, switch = VLANS[0], tgen.gears["leaf2"], tgen.gears["sw"]
+    ends = ((leaf2, ES_PORT), (switch, TRUNK["leaf2"]))
+    begin(tgen, driver)
+    try:
+        with lessons(tgen, ("sw", TRUNK["leaf2"])) as came:
+            fails(tgen, driver, "killed")
+            within(
+                25,
+                lambda: None if any(f["vlan"] == vlan for f in came()) else "no frame",
+                "leaf2 teaches",
+                wait=0.05,
+            )
+            for node, port in ends:
+                run(node, "bridge vlan add vid %d dev %s pvid untagged" % (vlan, port))
+            changed = time.monotonic()
+            time.sleep(5)
+            # what was on its way may still have the tag
+            late = [f for f in came() if f["time"] > changed + 0.3]
+        learned_at(tgen, "leaf2", 1)
+    finally:
+        for node, port in ends:
+            run(
+                node,
+                "bridge vlan del vid %d dev %s" % (vlan, port),
+                "bridge vlan add vid %d dev %s" % (vlan, port),
+            )
+        returns(tgen, driver, "killed")
+    tagged = [f for f in late if f["vlan"] == vlan]
+    assert not tagged, "%d frames have the tag still" % len(tagged)
+    plain = {f["source"] for f in late if f["vlan"] is None}
+    left = {mac for mac, at in far_hosts() if at == vlan} - plain
+    assert not left, "%d hosts are not taught without the tag" % len(left)
+
+
 def nothing_is_taught(tgen, driver, **settings):
     "An all-active segment, also when the forwarder changes: the bundle is one port."
     driver.start(**settings)

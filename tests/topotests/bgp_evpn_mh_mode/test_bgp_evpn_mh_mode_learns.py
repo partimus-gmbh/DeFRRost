@@ -61,6 +61,10 @@ def test_forwarder_fails(tgen, driver):
     )
 
 
+def test_vlan_loses_its_tag(tgen, driver):
+    cases.follows_the_tag(tgen, driver)
+
+
 def test_all_active_teaches_nothing(tgen, driver):
     cases.nothing_is_taught(tgen, driver)
 
