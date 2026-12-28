@@ -277,9 +277,9 @@ void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum 
 	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, count, session,
 			     session <= zmh_info->df_ended);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es %s evi %u: word %u, the %u. of bgpd, with number %" PRIu64 " %s",
-			   es->esi_str, vni, word, count, number,
-			   heard ? "is news" : "changes nothing");
+		zlog_debug("es %s evi %u: word %u with number %" PRIu64 " %s, count %u",
+			   es->esi_str, vni, word, number, heard ? "is news" : "changes nothing",
+			   count);
 	if (heard && zebra_evpn_es_evi_count(es_evi))
 		zebra_evpn_es_role_eval(es, __func__);
 }
