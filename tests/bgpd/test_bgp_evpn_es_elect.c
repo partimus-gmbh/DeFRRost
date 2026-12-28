@@ -2294,7 +2294,15 @@ static bool mode_behind_the_closing(void)
 	right &= mode_said() == 'a' && own_says(&says_default);
 	zebra_reports = true;
 	settled();
-	return right && mode_said() == 's' && own_says(&says_default) && waits();
+	right &= mode_said() == 's' && own_says(&says_default) && waits();
+	in_charge("");
+	zebra_reports = false;
+	leaves = PORT_ACTIVE;
+	given("the mode", configured(""));
+	right &= mode_said() == 'a' && SHOWN("handover", "\"for\":\"port-active\"");
+	zebra_reports = true;
+	settled();
+	return right && mode_said() == 's';
 }
 
 /* ABOVE says no word of a handover: it opens when it has the route, and waits for nobody. */
@@ -2337,18 +2345,27 @@ static bool preference_behind_the_closing(void)
 static bool no_role_before_it_can_open(void)
 {
 	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
-	const struct says modulo = {};
+	static const struct says modulo = {};
+	static const struct says port_not_yet = { .alg = 2, .caps = EVPN_DF_CAP_PORT_MODE };
+	static const struct says port = { .alg = 2, .caps = EVPN_DF_CAP_PORT_MODE, .pref = 32767 };
+	static const struct {
+		const char *mode, *is;
+		const struct says *not_yet, *role;
+	} ways[] = {
+		{ SINGLE_ACTIVE, "", &says_no_role, &says_default },
+		{ SINGLE_ACTIVE, "\"algorithm\":\"modulo\"", NULL, &modulo },
+		{ PORT_ACTIVE, "", &port_not_yet, &port },
+	};
 	bool right = true;
 
-	for (int by_number = 0; by_number < 2; by_number++) {
-		const struct says *not_yet = by_number ? NULL : &says_no_role;
-		const struct says *role = by_number ? &modulo : &says_default;
+	for (size_t i = 0; i < array_size(ways); i++) {
+		const struct says *not_yet = ways[i].not_yet, *role = ways[i].role;
 
 		bgp_evpn_local_es_del(base, &segment);
 		settled();
 		first_routes_are = EVPN_FIRST_ROUTES_NONE;
-		leaves = SINGLE_ACTIVE;
-		given("the entry", configured(by_number ? "\"algorithm\":\"modulo\"" : ""));
+		leaves = ways[i].mode;
+		given("the entry", configured(ways[i].is));
 		segment_comes(false);
 		right &= own_says(not_yet) && mode_said() == 's' && !waits();
 		event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
