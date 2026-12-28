@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * zebra_evpn_teach.c with a switch below: two VLANs that open and close, and one whose
- * hosts and whose bridge domain change as well, every state that the events below can lead to, and every event in each of them. And the
- * single questions, with each set of what they are asked with.
+ * hosts and whose bridge domain change as well, every state that the events below can
+ * lead to, and every event in each of them. And the single questions, with each set of
+ * what they are asked with.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -574,10 +575,10 @@ static bool mac_rows(void)
 /* Each part of whose a VLAN is, and each state, wish and look */
 static bool look_rows(void)
 {
-	for (unsigned int i = 0; i < 8 * 6; i++) {
+	for (unsigned int i = 0; i < 8 * 7; i++) {
 		const bool was = i & 1, wished = i & 2, shown = i & 4;
 		const unsigned int other = i / 8;
-		const struct zevpn_teach_domain first = { 1, 2, 3, 4 };
+		const struct zevpn_teach_domain first = { 1, 2, 3, 4, true };
 		struct zevpn_teach_evi evi = { .vid = 7, .forwards = wished, .domain = first };
 		struct zevpn_teach teach = {};
 		bool same = other == 0, open;
@@ -586,6 +587,7 @@ static bool look_rows(void)
 		evi.domain.bridge += other == 2;
 		evi.domain.vni += other == 3;
 		evi.domain.instance += other == 4;
+		evi.domain.tagged = other != 6;
 		/* a round that is through */
 		if (was)
 			teach = (struct zevpn_teach){ .open = true, .domain = first };

@@ -51,7 +51,6 @@ struct teach_vlan {
 	/* the key: the port, and 0 for a bridge that does not filter VLANs */
 	ifindex_t port;
 	vlanid_t vid;
-	bool tagged;
 	vni_t vni;
 	/* tw.running points to it while a round runs or comes */
 	struct zevpn_teach teach;
@@ -130,17 +129,30 @@ static struct zebra_evpn_es *port_es(ifindex_t ifindex)
 
 /* ---- whose the VLAN is at this moment ---- */
 
+/* The bridge of the port filters VLANs */
+static bool port_filters(const struct zebra_evpn_es *es)
+{
+	const struct interface *br_if = es->zif->brslave_info.br_if;
+
+	return br_if && br_if->info &&
+	       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
+}
+
 static struct zevpn_teach_evi evi_now(const struct zebra_evpn_es_evi *es_evi)
 {
 	const struct zebra_if *zif = es_evi->es->zif;
+	struct zevpn_dp_vlans vlans;
 
+	zebra_evpn_es_dp_port(es_evi->es, &vlans);
 	return (struct zevpn_teach_evi){
 		.vid = es_evi->df_vid,
 		.forwards = zebra_evpn_es_evi_opens(es_evi),
 		.domain = { .port = zevpn_dev_live_incarnation(zif->ifp->ifindex),
 			    .bridge = zevpn_dev_live_incarnation(zif->brslave_info.bridge_ifindex),
 			    .vni = es_evi->zevpn->vni,
-			    .instance = es_evi->zevpn->incarnation },
+			    .instance = es_evi->zevpn->incarnation,
+			    .tagged = port_filters(es_evi->es) &&
+				      !zebra_tc_vlans_has(&vlans.untagged, es_evi->df_vid) },
 	};
 }
 
@@ -301,8 +313,7 @@ static void vlan_runs(struct teach_vlan *vlan)
 	darr_push(tw.running, &vlan->teach);
 }
 
-static void vlan_look(const struct zebra_evpn_es_evi *es_evi, ifindex_t port,
-		      const struct zevpn_dp_es *fact, bool filters,
+static void vlan_look(const struct zebra_evpn_es_evi *es_evi, ifindex_t port, bool filters,
 		      const struct zebra_tc_vlans *open)
 {
 	const struct zevpn_teach_evi now = evi_now(es_evi);
@@ -323,7 +334,6 @@ static void vlan_look(const struct zebra_evpn_es_evi *es_evi, ifindex_t port,
 	if (!zevpn_teach_look(&vlan->teach, &now, seen))
 		return;
 	lists_drop(vlan);
-	vlan->tagged = filters && !zebra_tc_vlans_has(&fact->vlans.untagged, now.vid);
 	vlan->vni = now.domain.vni;
 	vlan_runs(vlan);
 	at = port_find(port);
@@ -342,7 +352,7 @@ static void frame_make(struct zevpn_teach_frame *frame, const struct ethaddr *to
 {
 	const uint16_t words[3] = { htons(ETHERTYPE_VLAN), htons(vlan->vid),
 				    htons(TEACH_ETHERTYPE) };
-	const unsigned int skip = vlan->tagged ? 0 : 2;
+	const unsigned int skip = vlan->teach.domain.tagged ? 0 : 2;
 
 	memset(frame, 0, sizeof(*frame));
 	memcpy(frame->data, to, ETH_ALEN);
@@ -473,9 +483,7 @@ static void work(struct event *event)
 void zevpn_teach_looked(const struct zebra_evpn_es *es, const struct zevpn_dp_picture *picture,
 			const struct zevpn_dp_es *fact)
 {
-	const struct interface *br_if = es->zif->brslave_info.br_if;
-	const bool filters = br_if && br_if->info &&
-			     IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
+	const bool filters = port_filters(es);
 	const struct zebra_evpn_es_evi *es_evi;
 	const struct listnode *node;
 	struct zebra_tc_vlans open;
@@ -486,7 +494,7 @@ void zevpn_teach_looked(const struct zebra_evpn_es *es, const struct zevpn_dp_pi
 	tw.any = true;
 	looked = zevpn_dp_picture_open(&open, picture, fact);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		vlan_look(es_evi, fact->port, fact, filters, looked ? &open : NULL);
+		vlan_look(es_evi, fact->port, filters, looked ? &open : NULL);
 }
 
 void zevpn_teach_pass(bool settled)

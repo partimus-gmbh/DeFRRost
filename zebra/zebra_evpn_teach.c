@@ -12,7 +12,7 @@
 static bool same_domain(const struct zevpn_teach_domain *a, const struct zevpn_teach_domain *b)
 {
 	return a->port == b->port && a->bridge == b->bridge && a->vni == b->vni &&
-	       a->instance == b->instance;
+	       a->instance == b->instance && a->tagged == b->tagged;
 }
 
 bool zevpn_teach_seen(const struct zevpn_teach_evi *evi, bool filters,

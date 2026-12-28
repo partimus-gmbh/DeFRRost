@@ -70,6 +70,8 @@ struct zevpn_teach_domain {
 	/* the instance of the bridge domain: its VNI and its incarnation */
 	uint32_t vni;
 	uint64_t instance;
+	/* its frames have the tag at the port. A switch takes the other form for another VLAN */
+	bool tagged;
 };
 
 /* An EVI at the port, as it is at this moment */
