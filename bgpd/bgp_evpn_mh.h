@@ -268,6 +268,8 @@ struct bgp_evpn_es {
 	 * the last look at all EVIs found who is elected.
 	 */
 	bool df_says;
+	/* a new zebra left EVIs out, and they stay until it has looked at the port */
+	bool evis_left_out;
 	struct evpn_df_say df_said, df_looked;
 	/* routes of others whose question or answer does not count (bgp_evpn_handover_write()) */
 	uint32_t handover_ignored;
@@ -679,6 +681,8 @@ extern struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es
 extern void bgp_evpn_es_settle(struct bgp_evpn_es *es);
 /* The same behind a pass of the election, for what its step moves alone. */
 extern void bgp_evpn_es_follow(struct bgp_evpn_es *es);
+/* The EVIs that a new zebra left out end once it has looked at all that it named. */
+extern void bgp_evpn_es_left_out_look(struct bgp_evpn_es *es);
 extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
 /*
  * Whether esi is a segment that is local to this node and not in LACP bypass.

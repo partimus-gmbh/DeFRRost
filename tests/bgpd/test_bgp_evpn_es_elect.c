@@ -2197,6 +2197,7 @@ static bool single_active_named_again(void)
 }
 
 static void no_time_is_up(struct event *event);
+static void zebra_restarts(void);
 
 /* What this node's route per ES says of the mode, in every EVI: 0 without the route. */
 static char mode_said(void)
@@ -2365,6 +2366,60 @@ static bool no_role_before_it_can_open(void)
 		first_routes(EVPN_FIRST_ROUTES_IN);
 		right &= own_says(role) && waits();
 	}
+	return right;
+}
+
+static bool at_the_port(int i)
+{
+	const struct bgp_evpn_es_evi *es_evi = bgp_evpn_es_evi_find(bgp_evpn_es_find(&segment),
+								    evpn_bd_lookup(base, vnis[i]));
+
+	return es_evi && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
+}
+
+/* What ends the wait for the look of a new zebra at the one EVI that it named. */
+enum look_ends { IT_REPORTS, IT_TAKES_THE_EVI, ANOTHER_MODE, IS_DISABLED, LOOK_ENDS };
+
+/* A new zebra left an EVI out: its VLAN can be open at the port until this one has looked. */
+static bool left_out_until(enum look_ends what)
+{
+	bool right;
+
+	in_charge(SINGLE_ACTIVE);
+	zebra_restarts();
+	zebra_reports = false;
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, EVPN_DF_OLDER_NONE);
+	settled();
+	bgp_evpn_mh_zebra_sweep_stale(base);
+	settled();
+	right = at_the_port(0) && at_the_port(1);
+	if (what == IT_TAKES_THE_EVI)
+		bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+	else if (what == ANOTHER_MODE)
+		leaves = "";
+	else if (what == IS_DISABLED)
+		leaves = DISABLED;
+	given("the entry", configured(""));
+	/* only the EVI that is taken leaves nobody who reports */
+	if (what != IT_TAKES_THE_EVI)
+		zebra_reports = true;
+	settled();
+	if (at_the_port(1)) {
+		printf("the EVI is still there, way %d\n", what);
+		right = false;
+	}
+	zebra_reports = true;
+	settled();
+	return right;
+}
+
+static bool left_out_behind_the_look(void)
+{
+	bool right = true;
+
+	for (enum look_ends what = IT_REPORTS; what < LOOK_ENDS; what++)
+		right &= left_out_until(what);
 	return right;
 }
 
@@ -4513,6 +4568,8 @@ int main(int argc, char **argv)
 		{ "a preference that gives an EVI away goes out behind the closing",
 		  preference_behind_the_closing },
 		{ "a node takes no role before it can open", no_role_before_it_can_open },
+		{ "an EVI that a new zebra left out ends behind its look",
+		  left_out_behind_the_look },
 		{ "a number for the port ends with the zebra that drew it",
 		  number_ends_with_zebra },
 	};

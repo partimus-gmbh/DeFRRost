@@ -115,6 +115,8 @@ extern bool bgp_evpn_handover_closed(struct bgp_evpn_es_evi *es_evi, uint32_t co
 extern unsigned int bgp_evpn_handover_rest(const struct bgp_evpn_es_evi *es_evi, int64_t now);
 /* Nobody can have a frame for the EVI here (evpn_ho_is_closed()). Without a record nobody knows. */
 extern bool bgp_evpn_handover_is_closed(const struct bgp_evpn_es_evi *es_evi);
+/* zebra has yet to report what it saw behind the last word "not". */
+extern bool bgp_evpn_handover_awaits_report(const struct bgp_evpn_es_evi *es_evi);
 /* As of the last step: the EVI holds the ES route back (evpn_ho_holds()). */
 extern bool bgp_evpn_handover_holds(const struct bgp_evpn_es_evi *es_evi);
 /* That time has come. */

@@ -6671,15 +6671,24 @@ void bgp_evpn_mh_zebra_mark_stale(void)
 	}
 }
 
-/* What zebra's replay left out of one segment: its ES-EVIs, and the local ES. */
-static void bgp_evpn_es_sweep_stale(struct bgp *bgp, struct bgp_evpn_es *es)
+/*
+ * What zebra's replay left out of one segment: its ES-EVIs, and the local ES. That an EVI was
+ * left out says nothing of the port: with one forwarder its VLAN can be open there until zebra
+ * has looked. looks: a report of that is still to come, and the EVIs stay until it is here.
+ */
+static void bgp_evpn_es_sweep_stale(struct bgp *bgp, struct bgp_evpn_es *es, bool looks)
 {
 	struct bgp_evpn_es_evi *es_evi;
 	struct listnode *node, *nnode;
 
+	es->evis_left_out = false;
 	for (ALL_LIST_ELEMENTS(es->es_evi_list, node, nnode, es_evi)) {
 		if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE))
 			continue;
+		if (looks) {
+			es->evis_left_out = true;
+			continue;
+		}
 		UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 			zlog_debug("es %s evi %u gone with the old zebra", es->esi_str,
@@ -6694,6 +6703,33 @@ static void bgp_evpn_es_sweep_stale(struct bgp *bgp, struct bgp_evpn_es *es)
 	bgp_evpn_local_es_del(bgp, &es->esi);
 }
 
+/* This zebra still has to look at an EVI that it named. */
+static bool bgp_evpn_es_reports_come(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	if (CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE) || !bgp_evpn_df_one_forwarder(es))
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) &&
+		    !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE) &&
+		    bgp_evpn_handover_awaits_report(es_evi))
+			return true;
+	return false;
+}
+
+/*
+ * Whatever ends the wait for a report asks for the pass: the report, an EVI that goes before
+ * it, another mode. While yet another zebra tells what it has, the end of that sweeps.
+ */
+void bgp_evpn_es_left_out_look(struct bgp_evpn_es *es)
+{
+	if (es->evis_left_out && !bgp_model_evpn_replay_open() &&
+	    !CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE) && !bgp_evpn_es_reports_come(es))
+		bgp_evpn_es_sweep_stale(bgp_evpn_local_es_bgp(es), es, false);
+}
+
 /*
  * zebra's replay is complete: drop the local ESs and ES-EVIs it left out. The
  * hosts of an ES that goes are selected again, which can end any ES that only
@@ -6706,7 +6742,7 @@ void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp)
 
 	while (es) {
 		esi = es->esi;
-		bgp_evpn_es_sweep_stale(bgp, es);
+		bgp_evpn_es_sweep_stale(bgp, es, bgp_evpn_es_reports_come(es));
 		es = bgp_evpn_es_behind(&esi);
 	}
 }

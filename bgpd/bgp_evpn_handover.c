@@ -943,6 +943,13 @@ bool bgp_evpn_handover_is_closed(const struct bgp_evpn_es_evi *es_evi)
 	return es_evi->handover && evpn_ho_is_closed(&es_evi->handover->state);
 }
 
+bool bgp_evpn_handover_awaits_report(const struct bgp_evpn_es_evi *es_evi)
+{
+	const struct bgp_evpn_handover *record = es_evi->handover;
+
+	return record && (record->state.where == EVPN_HO_CLOSING || record->state.due);
+}
+
 bool bgp_evpn_handover_holds(const struct bgp_evpn_es_evi *es_evi)
 {
 	return es_evi->handover && es_evi->handover->holds;

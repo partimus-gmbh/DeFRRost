@@ -1813,6 +1813,7 @@ static void df_pass(struct event *event)
 			bgp_evpn_es_settle(es);
 		else
 			bgp_evpn_es_follow(es);
+		bgp_evpn_es_left_out_look(es);
 		/* behind the words: a host goes by the port as it is from here on */
 		bgp_evpn_es_hosts_look(&es->esi);
 	}
