@@ -1917,15 +1917,19 @@ static void bgp_evpn_path_es_unlink(struct bgp_path_es_info *es_info)
 	 */
 }
 
+static struct bgp_path_es_info *bgp_evpn_path_es_info(const struct bgp_path_info *pi)
+{
+	return pi->extra && pi->extra->evpn && pi->extra->evpn->mh_info
+		       ? pi->extra->evpn->mh_info->es_info
+		       : NULL;
+}
+
 bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi)
 {
-	struct bgp_path_es_info *es_info;
+	struct bgp_path_es_info *es_info = bgp_evpn_path_es_info(pi);
 	struct bgp_evpn_es *es;
 	struct bgp *bgp_evpn;
 
-	es_info = (pi->extra && pi->extra->evpn && pi->extra->evpn->mh_info)
-			  ? pi->extra->evpn->mh_info->es_info
-			  : NULL;
 	/* if the esi is zero just unlink the path from the old es */
 	if (!esi || !memcmp(esi, zero_esi, sizeof(*esi))) {
 		if (es_info)
@@ -1965,6 +1969,31 @@ bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 	else
 		listnode_add(es->macip_global_path_list, &es_info->es_listnode);
 	return true;
+}
+
+void bgp_evpn_path_es_look(struct bgp_path_info *route)
+{
+	const esi_t *esi = bgp_evpn_attr_get_esi(route->attr);
+	struct bgp_path_es_info *es_info = bgp_evpn_path_es_info(route);
+	const struct bgp_evpn_es *es = es_info ? es_info->es : NULL;
+	const struct bgp_evpn_es_host_facts facts = {
+		.runs = bgp_evpn_runs_over(bgp_dest_bgp(route->net)),
+		.removed = CHECK_FLAG(route->flags, BGP_PATH_REMOVED),
+		.names = bgp_evpn_is_esi_valid(esi),
+		.linked = es != NULL,
+		.linked_there = es && !memcmp(&es->esi, esi, sizeof(*esi)),
+	};
+
+	switch (bgp_evpn_es_host_fate_decide(&facts)) {
+	case BGP_EVPN_ES_HOST_STAYS:
+		return;
+	case BGP_EVPN_ES_HOST_LEAVES:
+		bgp_evpn_path_es_unlink(es_info);
+		return;
+	case BGP_EVPN_ES_HOST_JOINS:
+		bgp_evpn_path_es_link(route, 0, esi);
+		return;
+	}
 }
 
 /* The routes of the fragment, withdrawn under the RD it holds, which it holds no more. */
@@ -2684,6 +2713,63 @@ void bgp_evpn_es_hosts_look(const esi_t *esi)
 	bgp_evpn_es_ask(esi);
 }
 
+/* The received routes of hosts in the table of bgp, over which EVPN runs now. */
+static void bgp_evpn_es_hosts_join(struct bgp *bgp)
+{
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_rib_first(&it, bgp->rib[AFI_L2VPN][SAFI_EVPN]); dest;
+	     dest = bgp_rib_next(&it)) {
+		const struct prefix_evpn *evp =
+			(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+
+		if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (pi->type == ZEBRA_ROUTE_BGP && pi->sub_type == BGP_ROUTE_NORMAL)
+				bgp_evpn_path_es_look(pi);
+	}
+}
+
+/* EVPN runs over no instance: no received route is on a segment. */
+static void bgp_evpn_es_hosts_leave(void)
+{
+	struct listnode *node, *next;
+	struct bgp_path_es_info *es_info;
+	struct bgp_evpn_es *es;
+	esi_t esi;
+
+	for (es = RB_MIN(bgp_es_rb_head, &bgp_mh_info->es_rb_tree); es;
+	     es = bgp_evpn_es_behind(&esi)) {
+		esi = es->esi;
+		/* the last one can take the segment with it */
+		for (ALL_LIST_ELEMENTS(es->macip_global_path_list, node, next, es_info))
+			bgp_evpn_path_es_unlink(es_info);
+	}
+}
+
+void bgp_evpn_es_evpn_changed(struct bgp *bgp)
+{
+	const bool runs = bgp_evpn_runs_over(bgp);
+	struct bgp_evpn_es *es;
+	esi_t esi;
+
+	if (!bgp_mh_info)
+		return;
+	if (runs)
+		bgp_evpn_es_hosts_join(bgp);
+	/* the hosts are asked while they are on their segments */
+	for (es = RB_MIN(bgp_es_rb_head, &bgp_mh_info->es_rb_tree); es;
+	     es = bgp_evpn_es_behind(&esi)) {
+		esi = es->esi;
+		bgp_evpn_es_hosts_look(&esi);
+	}
+	if (!runs)
+		bgp_evpn_es_hosts_leave();
+}
+
 /*
  * What zebra says of the port of a local segment. In LACP bypass a node cannot
  * advertise reachability to the segment, as with the port down.
@@ -2769,7 +2855,10 @@ bool bgp_evpn_es_answers_local(const esi_t *esi)
 		return false;
 	es = bgp_evpn_es_find(esi);
 	lock.locked = es && es->port_locked;
-	return bgp_evpn_es_answer_local(es, es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL),
+	/* zebra can have it while EVPN does not run: then it is no host's */
+	return bgp_evpn_es_answer_local(es,
+					es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
+						bgp_evpn_runs_over(bgp_evpn_local_es_bgp(es)),
 					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
 					es && evpn_port_closed(&lock, bgp_evpn_df_entry(esi)));
 }

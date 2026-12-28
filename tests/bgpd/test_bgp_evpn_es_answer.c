@@ -47,8 +47,6 @@ enum { OWN_ALONE, OWN_SHARED, OWNS };
 enum message { SAID_NOTHING, SAID_ROUTE, SAID_SYNC, SAID_GROUP };
 
 struct host {
-	/* on the segment's list: imported once */
-	bool linked;
 	/* the global table: its selection waits, the answer it was sorted by */
 	bool sort_due, sorted_local;
 	/* the bridge domain: a copy, its selection and its message wait, the last message */
@@ -136,7 +134,6 @@ enum fault {
 	F_NO_IMPORT,
 	F_STOP_AT_INVALID,
 	F_NOT_SORTED,
-	F_JOIN_NOT_SORTED,
 	F_SETTING_NOT_ASKED,
 	F_NUMBERS_NOT_ASKED,
 	F_TENANT_END_NOT_ASKED,
@@ -152,7 +149,6 @@ static const char *const fault_names[F_COUNT] = {
 	[F_NO_IMPORT] = "the hosts are not imported into the tenant",
 	[F_STOP_AT_INVALID] = "the ask ends at a host without a next hop",
 	[F_NOT_SORTED] = "the paths of a host are not sorted again",
-	[F_JOIN_NOT_SORTED] = "the paths of a host that joins the segment are not sorted again",
 	[F_SETTING_NOT_ASKED] = "the setting changes without an ask",
 	[F_NUMBERS_NOT_ASKED] = "the group gets its numbers without an ask",
 	[F_TENANT_END_NOT_ASKED] = "the segment leaves the tenant without an ask",
@@ -171,18 +167,10 @@ static void result(const char *name, bool ok)
 
 /* The answers. */
 
-static bool known(const struct node *n)
-{
-	bool is = n->w.local || n->w.ead_es || n->w.ead_evi;
-
-	for (int i = 0; i < HOSTS; i++)
-		is |= n->hosts[i].linked;
-	return is;
-}
-
 static bool local(const struct node *n)
 {
-	return bgp_evpn_es_answer_local(known(n), n->w.local, n->w.bypass, n->w.closed);
+	/* its hosts alone hold the segment, whoever takes them */
+	return bgp_evpn_es_answer_local(true, n->w.local, n->w.bypass, n->w.closed);
 }
 
 static enum bgp_evpn_es_tenant tenant(const struct node *n)
@@ -245,11 +233,6 @@ static void host_import(struct node *n, int i)
 	struct host *host = &n->hosts[i];
 	bool there = host_valid(n, i) && (i != HOST_SITE || n->w.let_in);
 
-	if (there && !host->linked) {
-		host->linked = true;
-		if (fault != F_JOIN_NOT_SORTED)
-			host->sort_due = true;
-	}
 	if (host->in_bd != there)
 		host->select_due = true;
 	host->in_bd = there;
@@ -263,8 +246,6 @@ static void hosts_ask_local(struct node *n)
 	struct host *host;
 
 	for (host = n->hosts; host < n->hosts + HOSTS; host++) {
-		if (!host->linked)
-			continue;
 		if (fault != F_NOT_SORTED)
 			host->sort_due = true;
 		if (host->in_bd && fault != F_COPY_NOT_MARKED)
@@ -453,14 +434,13 @@ static void step(struct node *n, enum event_kind e)
 }
 
 /* A bgpd that learns its hosts when everything else is as w says. */
-static void start(struct node *n, const struct world *w, bool linked)
+static void start(struct node *n, const struct world *w)
 {
 	memset(n, 0, sizeof(*n));
 	n->w = *w;
 	n->w.deferred = false;
 	for (int i = 0; i < HOSTS; i++) {
 		/* received: sorted into the global table, imported */
-		n->hosts[i].linked = i != HOST_SITE || linked;
 		n->hosts[i].sort_due = true;
 		host_import(n, i);
 	}
@@ -481,7 +461,7 @@ static bool same(const struct node *is, const struct node *due)
 		ok &= a->in_bd == b->in_bd && a->bd == b->bd;
 		ok &= a->in_tenant == b->in_tenant && a->tenant == b->tenant;
 		ok &= a->router_mac == b->router_mac;
-		ok &= !a->linked || a->sorted_local == b->sorted_local;
+		ok &= a->sorted_local == b->sorted_local;
 	}
 	for (int i = 0; i < OWNS; i++)
 		ok &= is->owns[i].l3 == due->owns[i].l3 &&
@@ -503,13 +483,12 @@ static bool step_quiet(struct node *n, enum event_kind e)
  * From the state w: first, with or without the queues served behind it, then
  * second. The restart ends, the queues are served.
  */
-static bool run(const struct world *w, bool linked, enum event_kind first, bool between,
-		enum event_kind second)
+static bool run(const struct world *w, enum event_kind first, bool between, enum event_kind second)
 {
 	struct node n, due;
 	bool ok;
 
-	start(&n, w, linked);
+	start(&n, w);
 	ok = step_quiet(&n, first);
 	if (between)
 		serve(&n);
@@ -522,21 +501,21 @@ static bool run(const struct world *w, bool linked, enum event_kind first, bool 
 	for (int i = 0; i < HOSTS; i++)
 		ok &= !n.hosts[i].select_due;
 	serve(&n);
-	start(&due, &n.w, n.hosts[HOST_SITE].linked);
+	start(&due, &n.w);
 	ok &= same(&n, &due);
 	if (ok || fault != NO_FAULT)
 		return ok;
-	printf("  local %d up %d bypass %d closed %d evi %d, ead %d %d, setting %d numbers %d, reachable %d let in %d linked %d deferred %d: %s, %s%s\n",
+	printf("  local %d up %d bypass %d closed %d evi %d, ead %d %d, setting %d numbers %d, reachable %d let in %d deferred %d: %s, %s%s\n",
 	       w->local, w->up, w->bypass, w->closed, w->evi, w->ead_es, w->ead_evi, w->setting,
-	       w->numbers, w->reachable, w->let_in, linked, w->deferred, event_names[first],
+	       w->numbers, w->reachable, w->let_in, w->deferred, event_names[first],
 	       between ? "served, " : "", second == E_COUNT ? "" : event_names[second]);
 	return false;
 }
 
 /* The states a run can start in: bit by bit, those that contradict themselves left out. */
-#define WORLDS (1U << 13)
+#define WORLDS (1U << 12)
 
-static bool world(unsigned int bits, struct world *w, bool *linked)
+static bool world(unsigned int bits, struct world *w)
 {
 	*w = (struct world){
 		.local = bits & 1,
@@ -550,31 +529,28 @@ static bool world(unsigned int bits, struct world *w, bool *linked)
 		.reachable = bits & 1 << 8,
 		.let_in = bits & 1 << 9,
 		.deferred = bits & 1 << 10,
-		.closed = bits & 1 << 12,
+		.closed = bits & 1 << 11,
 	};
-	*linked = bits & 1 << 11;
-	return (w->local || (!w->up && !w->bypass && !w->evi && !w->closed)) &&
-	       (*linked || !w->let_in);
+	return w->local || (!w->up && !w->bypass && !w->evi && !w->closed);
 }
 
 /* Every pair of events, or every single one. Ends at the first run that is wrong. */
 static bool runs(bool pairs)
 {
 	struct world w;
-	bool linked;
 
 	for (unsigned int bits = 0; bits < WORLDS; bits++) {
-		if (!world(bits, &w, &linked))
+		if (!world(bits, &w))
 			continue;
 		for (int first = 0; first < E_COUNT; first++) {
 			if (!pairs) {
-				if (!run(&w, linked, first, false, E_COUNT))
+				if (!run(&w, first, false, E_COUNT))
 					return false;
 				continue;
 			}
 			for (int second = 0; second < E_COUNT; second++)
 				for (int between = 0; between < 2; between++)
-					if (!run(&w, linked, first, between, second))
+					if (!run(&w, first, between, second))
 						return false;
 		}
 	}
@@ -652,7 +628,7 @@ static void last_peer(void)
 
 	for (unsigned int i = 0; i < array_size(orders); i++)
 		for (int between = 0; between < 2; between++) {
-			start(&n, &w, true);
+			start(&n, &w);
 			host = &n.hosts[HOST_STEADY];
 			one &= host->tenant == SAID_GROUP && host->router_mac;
 			step(&n, orders[i][0]);
@@ -675,7 +651,7 @@ static void shared_host_bypass(void)
 	struct node n;
 	bool ok;
 
-	start(&n, &w, false);
+	start(&n, &w);
 	ok = n.owns[OWN_SHARED].said_sync && !n.owns[OWN_ALONE].said_sync;
 	step(&n, E_BYPASS_UP);
 	serve(&n);

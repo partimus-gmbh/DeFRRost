@@ -117,12 +117,13 @@ extern int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t 
 extern int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t vrf_id);
 
 /*
- * The VRF of the tenant instance bgp_vrf goes away (model mode, before the
+ * The VRF of the instance bgp_vrf goes away (model mode, before the
  * instance gives up its VRF id). What bgpd holds of zebra's state of that
  * VRF cannot be kept current while it is away. So the instance gives it up
  * first: its L3VNI is unpublished (its routes withdrawn, its imports
  * uninstalled). The subnets are the bridge domains', zebra's deletes find
- * them by name.
+ * them by name. With the VRF of the transport all of it goes
+ * (bgp_evpn_zebra_transport_away()).
  */
 extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 
@@ -386,8 +387,8 @@ extern void bgp_model_evpn_terminate(void);
  * it is not here. One whose kernel reads failed has not ended: it is asked again
  * after a while, and the replay is open until a complete one is done. zebra
  * keeps an echo to itself while its EVPN is off, so what is out when EVPN goes
- * counts no more. The request of a connection that ended counts until the next
- * one begins.
+ * counts no more, and neither does what is out while the VRF of the transport is
+ * away. The request of a connection that ended counts until the next one begins.
  */
 extern bool bgp_model_evpn_replay_open(void);
 /*

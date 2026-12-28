@@ -5,15 +5,20 @@
 #
 
 """
-An EVPN domain that does not run for a while: the Linux VRF of its underlay is
-away, or the underlay has no BGP.
+An EVPN domain that does not run for a while: its transport is disabled, the
+Linux VRF of its underlay is away, or the underlay has no BGP.
 
 r1 runs the domain dc over the vrf entry fabric, whose Linux VRF is ul: bd100
 (VNI 100) with the tunnel address 10.0.0.1. Beside it r1 has a BGP of vrf
 default without EVPN. r2 runs dc over vrf default with the tunnel address
 10.0.0.2. One session, 10.0.0.0/30, between r2 and the BGP of fabric.
 
-- the Linux VRF goes and comes: dc serves again;
+- the routes of the neighbor of fabric are shown by the commands that name no
+  VRF, also while the transport of dc is disabled: its session stays. Enabled
+  again dc serves;
+- another domain takes the place of dc over the same instance in one commit;
+- the Linux VRF goes and comes: dc serves again. It goes while zebra is away:
+  bgpd ends what the zebra before had told it all the same;
 - the BGP of fabric goes while dc has a setting that bgpd alone applies: the
   commit is taken, and the setting holds once the BGP is back;
 - the setting is written while fabric has no BGP. bgpd restarts, then mgmtd
@@ -161,9 +166,99 @@ def r1_gone_at_r2(tgen):
     return check
 
 
+def r1_has_no_route(tgen):
+    "None once r1 has no route of its own in the EVPN table of fabric."
+
+    def check():
+        own = imet_paths(tgen.gears["r1"], "r1")
+        return None if own == {} else "r1 has of itself: %s" % own
+
+    return check
+
+
 def test_start(tgen):
     "dc serves over fabric."
     expect(serves(tgen), "dc at the start", count=90)
+
+
+def neighbor_has_the_route(r1):
+    "None once both shows of the routes of a neighbor have r2's route."
+
+    def check():
+        for rd in ("", "rd all "):
+            cmd = "show bgp l2vpn evpn %sneighbors 10.0.0.2 routes json" % rd
+            out = r1.vtysh_cmd(cmd)
+            if IMET["r2"] not in out:
+                return "%s: %s" % (cmd, out)
+        return None
+
+    return check
+
+
+def test_routes_of_a_neighbor(tgen):
+    "The shows of the routes of a neighbor find it in fabric."
+    r1 = tgen.gears["r1"]
+    expect(neighbor_has_the_route(r1), "r2's route by its neighbor", count=20)
+
+
+def test_another_domain_takes_the_place(tgen):
+    """dc goes and dc2 comes over the same instance in one commit, bd100 with
+    it. Then back."""
+    r1 = tgen.gears["r1"]
+
+    def replaced(old, new):
+        bd = SERVICES + "/vpls[name='bd100']/domain[name='%s']" % old
+        services = {
+            "domain": [
+                {"name": new, "underlay-vrf": "fabric", "transport": {"vxlan": {}}}
+            ],
+            "vpls": [
+                {"name": "bd100", "domain": [{"name": new, "evpn": {"vni": 100}}]}
+            ],
+        }
+        edits_ok(
+            r1,
+            [
+                ("delete", bd, None),
+                ("delete", SERVICES + "/domain[name='%s']" % old, None),
+                ("merge", SERVICES, {"frr-services:services": services}),
+            ],
+        )
+
+        def names_it():
+            out = show(r1, "show bgp l2vpn evpn domain json")
+            return None if out and list(out) == [new] else out
+
+        expect(names_it, "the domain %s" % new, count=20)
+        expect(serves(tgen), "the domain %s" % new, count=90)
+
+    replaced("dc", "dc2")
+    replaced("dc2", "dc")
+
+
+def test_transport_disabled_and_enabled(tgen):
+    """The transport of dc is disabled: r1's route is gone at r2, and r2's
+    stays with its neighbor in fabric, whose session is up. Enabled again."""
+    r1 = tgen.gears["r1"]
+
+    def admin_state(state):
+        vxlan = {"vxlan": {"admin-state": state}}
+        services = {"domain": [{"name": "dc", "transport": vxlan}]}
+        edit_ok(r1, "merge", SERVICES, {"frr-services:services": services})
+
+    def has_the_route():
+        out = show(r1, "show bgp vrf ul l2vpn evpn summary json") or {}
+        peer = out.get("peers", {}).get("10.0.0.2", {})
+        return None if peer.get("pfxRcd") else "the neighbor of fabric: %s" % peer
+
+    admin_state("disable")
+    try:
+        expect(r1_gone_at_r2(tgen), "r1's route with the transport disabled")
+        expect(has_the_route, "r2's route in fabric")
+        expect(neighbor_has_the_route(r1), "r2's route by its neighbor")
+    finally:
+        admin_state("enable")
+    expect(serves(tgen), "dc with the transport enabled", count=90)
 
 
 def test_linux_vrf_goes_and_comes(tgen):
@@ -171,7 +266,22 @@ def test_linux_vrf_goes_and_comes(tgen):
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link del ul")
     expect(r1_gone_at_r2(tgen), "r1's route without ul")
+    expect(r1_has_no_route(tgen), "r1's own table without ul")
     add_ul(r1)
+    expect(serves(tgen), "dc with ul made again", count=90)
+
+
+def test_zebra_comes_back_without_the_linux_vrf(tgen):
+    """The Linux VRF of fabric is removed while zebra is away. The next zebra
+    has nothing of dc to end, and none of what bgpd has from the one before."""
+    r1 = tgen.gears["r1"]
+    kill_router_daemons(tgen, "r1", ["zebra"], save_config=False)
+    r1.cmd_raises("ip link del ul")
+    start_router_daemons(tgen, "r1", ["zebra"])
+    try:
+        expect(r1_has_no_route(tgen), "r1's own table with the next zebra")
+    finally:
+        add_ul(r1)
     expect(serves(tgen), "dc with ul made again", count=90)
 
 

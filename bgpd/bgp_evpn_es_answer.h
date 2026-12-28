@@ -55,6 +55,33 @@ extern bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool c
 extern enum bgp_evpn_es_group
 bgp_evpn_es_answer_group(bool setting, bool macip, enum bgp_evpn_es_tenant tenant, bool numbered);
 
+/* What a received route of a host does about the segment it is linked to. */
+enum bgp_evpn_es_host_fate {
+	BGP_EVPN_ES_HOST_STAYS = 0,
+	BGP_EVPN_ES_HOST_LEAVES,
+	/* the one it names, and leaves the one it was on */
+	BGP_EVPN_ES_HOST_JOINS,
+};
+
+struct bgp_evpn_es_host_facts {
+	/* EVPN runs over the instance whose table has the route */
+	bool runs;
+	/* withdrawn, it waits for its end */
+	bool removed;
+	/* its ESI is one of a segment */
+	bool names;
+	/* it is on a segment, and on the one it names */
+	bool linked, linked_there;
+};
+
+/*
+ * A route belongs to the segment it names while EVPN runs. Who imports it and
+ * whether its next hop resolves are no facts here: the paths of a host are
+ * selected by the segment all the same. One that is withdrawn stays until its end.
+ */
+extern enum bgp_evpn_es_host_fate
+bgp_evpn_es_host_fate_decide(const struct bgp_evpn_es_host_facts *facts);
+
 /* Whether the hosts of a segment are told again: an answer was before and is after an event. */
 extern bool bgp_evpn_es_ask_local(bool before, bool after);
 extern bool bgp_evpn_es_ask_group(enum bgp_evpn_es_group before, enum bgp_evpn_es_group after);

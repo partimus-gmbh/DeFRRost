@@ -26,7 +26,6 @@ CASES = [
     "found: the hosts are not imported into the tenant",
     "found: the ask ends at a host without a next hop",
     "found: the paths of a host are not sorted again",
-    "found: the paths of a host that joins the segment are not sorted again",
     "found: the setting changes without an ask",
     "found: the group gets its numbers without an ask",
     "found: the segment leaves the tenant without an ask",

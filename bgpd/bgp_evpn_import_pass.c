@@ -208,15 +208,6 @@ static void want_collect(struct import_pass *pass)
 		return;
 	}
 
-	/*
-	 * The route of a host is linked to its segment. The paths of a host are
-	 * selected by whether that is local, and a path that was on no segment's
-	 * list was not asked when it changed.
-	 */
-	if (type == BGP_EVPN_MAC_IP_ROUTE && pass->scope.kind == EVPN_IMPORT_ALL &&
-	    bgp_evpn_path_es_link(route, 0, bgp_evpn_attr_get_esi(route->attr)))
-		bgp_path_dest_mark(route->net, route);
-
 	/* a tenant takes hosts and prefixes, not a MAC alone, nor what the VPN table has */
 	in_tenants = in_tenants &&
 		     (is_evpn_prefix_ipaddr_v4(&pass->evp) ||
@@ -426,6 +417,10 @@ void bgp_evpn_import_pass(struct bgp_path_info *route, enum evpn_import_op op,
 	pass.room_want = PLACES_FEW;
 	pass.want = pass.few_want;
 
+	/* the pass runs behind each change of a route, whose segment is not a question of imports */
+	if (op == EVPN_IMPORT_UPDATE && pass.evp.prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
+	    (scope.kind == EVPN_IMPORT_ALL || scope.kind == EVPN_IMPORT_MEMBERS))
+		bgp_evpn_path_es_look(route);
 	if (op == EVPN_IMPORT_UPDATE)
 		want_collect(&pass);
 	have_collect(&pass);

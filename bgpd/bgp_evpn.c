@@ -50,6 +50,7 @@
 #include "bgpd/bgp_evpn_irb.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_global_cfg.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_mpath.h"
@@ -8974,28 +8975,16 @@ void bgp_evpn_zebra_sync_forget(struct bgp *bgp)
 }
 
 /*
- * zebra echoed the replay (ZEBRA_EVPN_REPLAY_SYNC with id): what it left
- * out went away while it was down. Only the echo of the SYNC sent last
- * counts: another one answers a SYNC of an earlier zebra session, or none.
- * Drop the L2VNIs and L3VNIs it did not announce, the local MACs and
+ * What no zebra has told since the last one connected went away while it was
+ * down. Drop the L2VNIs and L3VNIs it did not announce, the local MACs and
  * neighbors of the others it did not send if it read them completely, the
  * subnets it did not tell, and the local ESs and ES-EVIs.
  */
-void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
+static void bgp_evpn_zebra_sweep(struct bgp *bgp, bool complete)
 {
 	struct evpn_bd **vpns = NULL;
 	struct listnode *node, *next;
 	struct bgp *bgp_vrf;
-	bool complete;
-
-	if (!bgp->evpn_info || !id || id != bgp->evpn_info->zebra_sync_id) {
-		if (bgp_debug_zebra(NULL))
-			zlog_debug("EVPN_REPLAY_SYNC id %u is no echo of the SYNC sent, ignored",
-				   id);
-		return;
-	}
-	bgp->evpn_info->zebra_sync_id = 0;
-	complete = bgp->evpn_info->zebra_reads_complete;
 
 	if (bgp->evpn_bd_hash)
 		hash_iterate(bgp->evpn_bd_hash, evpn_bd_collect, &vpns);
@@ -9020,6 +9009,32 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	/* what the replay brought is announced from here on, the segments too */
 	bgp_model_evpn_rd_pass_due();
 	bgp_evpn_df_ask();
+}
+
+/*
+ * zebra echoed the replay (ZEBRA_EVPN_REPLAY_SYNC with id): it is over. Only
+ * the echo of the SYNC sent last counts: another one answers a SYNC of an
+ * earlier zebra session, or none.
+ */
+void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
+{
+	if (!bgp->evpn_info || !id || id != bgp->evpn_info->zebra_sync_id) {
+		if (bgp_debug_zebra(NULL))
+			zlog_debug("EVPN_REPLAY_SYNC id %u is no echo of the SYNC sent, ignored",
+				   id);
+		return;
+	}
+	bgp->evpn_info->zebra_sync_id = 0;
+	bgp_evpn_zebra_sweep(bgp, bgp->evpn_info->zebra_reads_complete);
+}
+
+void bgp_evpn_zebra_transport_away(struct bgp *bgp)
+{
+	bgp_evpn_zebra_sync_forget(bgp);
+	if (bgp->evpn_info)
+		bgp_evpn_zebra_sweep(bgp, true);
+	/* a word that waited for the replay does not wait for it now */
+	bgp_gr_words_ask();
 }
 
 void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete)
