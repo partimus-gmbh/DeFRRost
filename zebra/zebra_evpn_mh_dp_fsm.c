@@ -3936,7 +3936,7 @@ bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t 
 		/* one that was seen without a filter is not asked again */
 		return !known || could_nothing(known);
 	}
-	return look_good(look) && !look_closes(look);
+	return look_good(look) && look_of_dev(view->facts, view->pass, look) && !look_closes(look);
 }
 
 void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting)
