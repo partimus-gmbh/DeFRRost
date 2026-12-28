@@ -425,8 +425,9 @@ all_start() {
 	vtysh_b
 }
 
+# 1: zebra is gone, and a port may still be open that it left open
 all_stop() {
-	local pids reversed
+	local pids reversed open=0
 
 	daemon_list enabled_daemons disabled_daemons
 	[ "$1" = "--reallyall" ] && enabled_daemons="$enabled_daemons $disabled_daemons"
@@ -443,8 +444,9 @@ all_stop() {
 	for pid in $pids; do
 		wait $pid
 		# the process that stopped it could not say it here itself
-		[ $? -eq 3 ] && still_running=1
+		[ $? -eq 3 ] && still_running=1 open=1
 	done
+	return $open
 }
 
 all_status() {
