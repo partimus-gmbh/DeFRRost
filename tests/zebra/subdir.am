@@ -1025,6 +1025,23 @@ tests_zebra_test_evpn_nhg_number_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_nhg_number.py \
 	# end
+# a flood entry on a VXLAN device, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_flood
+endif
+tests_zebra_test_evpn_flood_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_flood_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_flood_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_flood_SOURCES = \
+	tests/zebra/test_evpn_flood.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_flood.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_flood.py \
+	# end
 # the neighbor row of an address on an SVI, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_neigh_row

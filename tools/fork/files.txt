@@ -703,6 +703,7 @@ tests/zebra/test_evpn_fdb_gw_row.c
 tests/zebra/test_evpn_fdb_heard.c
 tests/zebra/test_evpn_fdb_look.c
 tests/zebra/test_evpn_fdb_turns.c
+tests/zebra/test_evpn_flood.c
 tests/zebra/test_evpn_l3_place.h
 tests/zebra/test_evpn_mac_owner.c
 tests/zebra/test_evpn_neigh_claim.c
@@ -901,6 +902,8 @@ zebra/zebra_evpn_fdb_read_wire.c
 zebra/zebra_evpn_fdb_read_wire.h
 zebra/zebra_evpn_fdb_wire.c
 zebra/zebra_evpn_fdb_wire.h
+zebra/zebra_evpn_flood.c
+zebra/zebra_evpn_flood.h
 zebra/zebra_evpn_full.c
 zebra/zebra_evpn_full.h
 zebra/zebra_evpn_inst.c
