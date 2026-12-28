@@ -484,6 +484,24 @@ static void test_es_evi(void)
 	result("EVI of a segment: no number, no such VLAN, no such word before it", refused);
 }
 
+/* An EVI that ends was closed if zebra says so, and by no other octet nor by none */
+static void test_es_evi_closed(void)
+{
+	bool right = true;
+	struct stream *s;
+
+	for (unsigned int k = 0; k < 4; k++) {
+		s = stream_new(8);
+		if (k < 2)
+			zapi_evpn_es_evi_closed_encode(s, k);
+		else if (k == 2)
+			stream_putc(s, 2);
+		right &= zapi_evpn_es_evi_closed_decode(s) == (k == 1) && !STREAM_READABLE(s);
+		stream_free(s);
+	}
+	result("EVI of a segment: it ends closed only if zebra says so", right);
+}
+
 /* zebra saw an EVI of a segment closed. longest: a name with the most octets */
 static void test_es_closed(const struct zapi_evpn_name *longest)
 {
@@ -845,6 +863,7 @@ int main(int argc, char **argv)
 	test_hop_flags();
 	test_es_word();
 	test_es_evi();
+	test_es_evi_closed();
 	test_es_role();
 	test_place();
 	test_l3_said();

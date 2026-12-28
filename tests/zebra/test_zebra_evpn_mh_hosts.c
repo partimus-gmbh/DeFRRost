@@ -36,6 +36,7 @@ enum fault {
 	FAULT_TURN_LOST,
 	FAULT_LEFT_WITHOUT_A_LOOK,
 	FAULT_LEFT_WITH_ITS_ROWS,
+	FAULT_EACH_END_IS_CLOSED,
 	FAULT_TAKEN_BY_THE_STATE,
 	FAULT_REFUSED_ROW_STAYS,
 	FAULT_SAME_SEGMENT_IS_A_MOVE,
@@ -106,6 +107,11 @@ static bool left_is_over(const struct zevpn_left_now *now)
 	if (fault == FAULT_LEFT_WITH_ITS_ROWS)
 		f.rows = false;
 	return zevpn_left_is_over(&f);
+}
+
+static bool left_is_closed(const struct zevpn_left_now *now)
+{
+	return fault == FAULT_EACH_END_IS_CLOSED ? left_is_over(now) : zevpn_left_is_closed(now);
 }
 
 static struct zevpn_hosts_gate gate_of(enum zevpn_hosts_state state,
@@ -279,6 +285,8 @@ static void every_end(void)
 		};
 
 		ASK(left_is_over(&now) == ((i & 1) || (i & 6) == 2));
+		/* somebody else's port can be open, and says nothing of this VLAN */
+		ASK(left_is_closed(&now) == (i == 2));
 	}
 }
 
@@ -322,6 +330,7 @@ int main(void)
 		{ "no turn is asked for", FAULT_TURN_LOST },
 		{ "the end of a VLAN is told before a look", FAULT_LEFT_WITHOUT_A_LOOK },
 		{ "the end of a VLAN is told before its rows went", FAULT_LEFT_WITH_ITS_ROWS },
+		{ "each end of a VLAN says that it is closed", FAULT_EACH_END_IS_CLOSED },
 		{ "a host is taken behind the word", FAULT_TAKEN_BY_THE_STATE },
 		{ "a refused row stays", FAULT_REFUSED_ROW_STAYS },
 		{ "the same segment is a move", FAULT_SAME_SEGMENT_IS_A_MOVE },

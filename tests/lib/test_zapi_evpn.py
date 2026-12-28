@@ -40,6 +40,7 @@ for line in (
     "word of a segment: a flag that is none is refused",
     "EVI of a segment: it is whole or none",
     "EVI of a segment: no number, no such VLAN, no such word before it",
+    "EVI of a segment: it ends closed only if zebra says so",
     "word for an EVI: it is whole or none",
     "word for an EVI: no number, no such word, the name of an L3VNI",
     "word for an EVI: ZAPI_EVPN_ES_ROLE_MAX octets are enough",
