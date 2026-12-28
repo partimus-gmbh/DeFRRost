@@ -171,6 +171,8 @@ struct zevpn_dp_dev {
 	/* a member of a segment's bond: the rows for LACP it needs (struct zevpn_signal_wish) */
 	bool out_of_sync;
 	bool short_timeout;
+	/* and no others: nothing that is still to be heard of in the start can want one */
+	bool sign_known;
 };
 
 /* The VLANs of a segment's port, as in struct zevpn_rows_facts. */

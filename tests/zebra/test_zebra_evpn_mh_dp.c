@@ -2003,6 +2003,12 @@ static bool plan_lacp(void)
 	s.loop.start_over = s.devs[ACC - BR].bridge_known = false;
 	s.devs[ACC - BR].bond = IFINDEX_INTERNAL;
 	ok &= plan_is(&s, "");
+	/* the node serves the port, so the host may not be kept away for the rest of the start */
+	s = scene_member(false, true);
+	show_lacp(&s, ACC);
+	s.loop.start_over = false;
+	s.devs[ACC - BR].sign_known = true;
+	ok &= plan_is(&s, "del acc lacp-out-of-sync");
 	/* what is in no bond is no member, whatever is still to be heard of */
 	s = scene_member(false, false);
 	show_lacp(&s, ACC);

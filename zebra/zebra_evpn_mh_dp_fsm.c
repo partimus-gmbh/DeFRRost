@@ -1881,7 +1881,8 @@ static enum dp_fate seen_fate(const struct dp_ctx *ctx, const struct zebra_tc_lo
 		return DP_GOES;
 	if (unknown)
 		return DP_NOT_KNOWN;
-	if (!ctx->view->loop->start_over && !peer_left(ctx, look->ifindex, seen))
+	if (!ctx->view->loop->start_over && !peer_left(ctx, look->ifindex, seen) &&
+	    !(row_of_lacp(row) && dev && dev->dev->sign_known))
 		return DP_START;
 	return path_needed(ctx, dev, &seen->id) ? DP_STOPS : DP_GOES;
 }
