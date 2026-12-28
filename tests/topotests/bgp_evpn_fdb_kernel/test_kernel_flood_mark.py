@@ -11,7 +11,8 @@ addresses of a VNI: "sticky router" can be put onto an entry in place, it is
 told and read with each address, and broadcast goes where it went before.
 "extern_learn" does not take over an entry that was written without it. An append
 without the flags takes them from all addresses, and the kernel tells of the one
-that was appended alone. No daemon runs here.
+that was appended alone. An entry is found while the table grows. No daemon runs
+here.
 """
 
 import json
@@ -31,6 +32,27 @@ s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
 s.bind(("vx", 0))
 for _ in range(5):
     s.send(b"\\xff" * 6 + b"\\x02" + b"\\0" * 5 + b"\\x88\\xb5" + b"\\0" * 46)
+"""
+
+# entries of 100 VNIs are deleted and written while those of 60,000 others come
+GROWS = """
+cd "$(mktemp -d)" || exit 1
+row() { echo "fdb $1 00:00:00:00:00:00 dev vx dst $2 src_vni $3 self $4"; }
+for vni in $(seq 1001 61000); do row append 10.0.0.2 $vni permanent; done > adds
+for vni in $(seq 100); do row append 10.0.0.3 $vni permanent; done > fixed
+for round in $(seq 20); do
+    for vni in $(seq 100); do row del 10.0.0.3 $vni; done
+    cat fixed
+done > again
+bridge -batch fixed || exit 1
+bridge -batch adds & writer=$!
+rounds=0
+while kill -0 $writer 2> /dev/null; do
+    bridge -force -batch again || exit 1
+    rounds=$((rounds + 1))
+done
+wait $writer || exit 1
+echo $rounds
 """
 
 
@@ -121,5 +143,18 @@ def test_broadcast_with_the_pair(r1):
         append(r1, "", FIRST, PAIR)
         assert flags(r1)[SECOND] == ["router", "sticky"]
         assert sent() == 10
+    finally:
+        r1.cmd_raises("ip link del vx")
+
+
+def test_a_delete_finds_its_entry_while_the_table_grows(r1):
+    """The kernel moves the entries to a larger table meanwhile, and says of none
+    that is there that it is not: ENOENT to a delete can be believed."""
+    r1.cmd_raises(
+        "ip link add vx type vxlan external dstport 4789 local 10.0.0.1 nolearning"
+    )
+    try:
+        assert int(r1.cmd_raises(GROWS)) > 0
+        assert len(json.loads(r1.cmd_raises("bridge -j fdb show dev vx"))) == 60100
     finally:
         r1.cmd_raises("ip link del vx")
