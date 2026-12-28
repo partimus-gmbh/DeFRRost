@@ -170,6 +170,15 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return zebra_there;
 }
 
+/* The number of the connection, 0: nobody tells zebra of the first routes in it. */
+static int zebra_connection;
+
+int __wrap_bgp_zebra_num_connects(void);
+int __wrap_bgp_zebra_num_connects(void)
+{
+	return zebra_connection;
+}
+
 /* the last request for all that zebra has, which it answers when a case says so */
 static uint32_t asked_for_all;
 
@@ -269,6 +278,9 @@ static void words_read(struct stream *s)
  */
 static char told_port[256];
 
+/* the last word on the first routes, 0: none */
+static enum zapi_evpn_first_routes told_first_routes;
+
 static void port_read(struct stream *s)
 {
 	struct zapi_evpn_es_port said;
@@ -302,6 +314,9 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 		return sent_as;
 	}
 	messages_left--;
+	if (hdr.command == ZEBRA_EVPN_FIRST_ROUTES)
+		given("the word on the first routes can be read",
+		      zapi_evpn_first_routes_decode(s, &told_first_routes));
 	if (hdr.command == ZEBRA_EVPN_ES_ROLE || hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD) {
 		if (told_zebra[0])
 			strlcat(told_zebra, " | ", sizeof(told_zebra));
@@ -3529,6 +3544,55 @@ static bool the_instance_moves(void)
 	return right;
 }
 
+/*
+ * No domain runs over an instance: nobody has first routes for this node, and zebra
+ * hears that it waits for none. The neighbor of the instance that is left counts as
+ * little as an instance without one. Then the domain is back, and so is the wait.
+ */
+static bool nobody_without_a_domain(void)
+{
+	struct bgp_evpn_attachment *att = base->evpn_attachment;
+	struct bgp_evpn_domain *dom = att->domain;
+	bool right;
+
+	neighbor_told(false);
+	zebra_connection = 1;
+	bgp_evpn_first_routes_mark();
+	settled();
+	given("zebra is to wait", told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED);
+	bgp_commit_hold_take();
+	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
+	bgp_evpn_attach_left(att);
+	bgp_evpn_df_instance_moved();
+	bgp_commit_hold_release();
+	settled();
+	/* no load has ended: a domain can still come with it, however late it is */
+	clock_ahead += 60000;
+	bgp_evpn_first_routes_mark();
+	settled();
+	right = told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	bgp_evpn_first_routes_mark();
+	settled();
+	/* for the second that a configuration can come in pieces it is no word yet */
+	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	clock_ahead += 1000;
+	bgp_evpn_first_routes_mark();
+	settled();
+	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR;
+	/* its session is as new as the domain */
+	from->uptime = monotime(NULL);
+	bgp_commit_hold_take();
+	bgp_evpn_attach_take(dom, base);
+	bgp_evpn_df_instance_moved();
+	bgp_commit_hold_release();
+	settled();
+	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	zebra_connection = 0;
+	UNSET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	return right;
+}
+
 /* That no other node is there is said while it is so, and only when it is sure. */
 static bool said_that_it_is_alone(void)
 {
@@ -4910,6 +4974,7 @@ int main(int argc, char **argv)
 		{ "a neighbor without the family is waited for no more",
 		  neighbor_without_the_family },
 		{ "another instance has first routes of its own", the_instance_moves },
+		{ "nobody has first routes for a node without a domain", nobody_without_a_domain },
 		{ "a kept word stands until another node is known", said_over_a_kept_word },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
 		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },

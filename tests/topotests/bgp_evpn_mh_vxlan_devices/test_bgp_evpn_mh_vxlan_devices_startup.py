@@ -586,6 +586,77 @@ def test_a_node_without_a_neighbor(mode, leaf):
             edit_ok(leaf, "merge", NEIGHBOR % address, {"frr-bgp:neighbor": [entry]})
 
 
+CONF = "/etc/frr/frr.conf"
+ASIDE = CONF + ".aside"
+ALL = ("mgmtd", "zebra", "bgpd")
+# longer than zebra waits for a load that does not begin
+LATE_S = 8
+
+
+@pytest.mark.parametrize("file_is", ["there", "missing"])
+def test_the_load_comes_late(mode, leaf, file_is):
+    """The daemons run, and the configuration is loaded only later. No domain runs
+    until then, and that is no word on the neighbors. mgmtd holds the first
+    configuration back while the file waits to be loaded. Without a file it gives
+    an empty one, and what is loaded then is the real one."""
+    kill(leaf, *ALL)
+    set_uplink(leaf, "down")
+    _devices_anew(leaf, mode)
+    before = link(leaf)
+    if file_is == "missing":
+        leaf.cmd_raises("mv %s %s" % (CONF, ASIDE))
+    router = get_topogen().net[leaf.name]
+    failed = router.startRouterDaemons(list(ALL), replay_config=False)
+    assert not failed, failed
+    end = time.monotonic() + LATE_S
+    try:
+        while time.monotonic() < end:
+            # without a delay in the configuration zebra shows no word
+            said = says(leaf)[1]
+            assert said in (None, "unknown", "awaited"), said
+            assert link(leaf) == before
+            topotest.sleep(0.2, "the empty configuration is not the real one")
+    finally:
+        if file_is == "missing":
+            leaf.cmd_raises("mv %s %s" % (ASIDE, CONF))
+        leaf.cmd_raises("vtysh -b")
+    is_now(leaf, HELD, 60)
+    # a word that no neighbor is there would have opened the port for good
+    stays(leaf, HELD, 5)
+    assert says(leaf) == (True, "awaited")
+    set_uplink(leaf, "up")
+    is_now(leaf, OPEN, 60)
+    assert says(leaf) == (False, "in")
+
+
+def _transport(node, state):
+    vxlan = {"vxlan": {"admin-state": state}}
+    services = {"domain": [{"name": "dc", "transport": vxlan}]}
+    path = "/frr-services:services"
+    edit_ok(node, "merge", path, {"frr-services:services": services})
+
+
+@pytest.mark.parametrize("without", ["the transport", "any BGP"])
+def test_a_node_without_a_domain(mode, leaf, without):
+    """No domain runs over an instance: nobody has first routes for this node, so its
+    port does not wait. The neighbors stay configured where the transport alone is
+    disabled, and they cannot be reached."""
+    leaf.vtysh_cmd("write memory")
+    leaf.cmd_raises("cp %s %s" % (CONF, ASIDE))
+    try:
+        if without == "any BGP":
+            edit_ok(leaf, "delete", BGP)
+        else:
+            _transport(leaf, "disable")
+        _boots(leaf, mode)
+        is_now(leaf, OPEN, 60)
+        assert says(leaf) == (False, "no-neighbor")
+    finally:
+        set_uplink(leaf, "up")
+        leaf.cmd_raises("mv %s %s" % (ASIDE, CONF))
+        leaf.cmd_raises("vtysh -b")
+
+
 def test_the_last_range_goes(mode, leaf):
     """The node has a range of neighbors alone, and none comes: the port waits. Then
     the range goes too, and there is nobody to wait for."""

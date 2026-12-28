@@ -3059,6 +3059,7 @@ tests_bgpd_test_bgp_evpn_es_elect_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=clock_gettime \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_zebra_num_connects \
 	-Wl,--wrap=bgp_evpn_first_routes \
 	-Wl,--wrap=bgp_evpn_lease_may_open \
 	-Wl,--wrap=bgp_attr_esi_single_active \
