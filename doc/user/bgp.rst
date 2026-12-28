@@ -3074,6 +3074,32 @@ the ports are as the network configuration of the host has left them.
 ``show interface`` has ``startup-delay`` as the reason at the link. One that was
 down before, or has ``shutdown``, stays down afterwards.
 
+.. _evpn-mh-lacp-up:
+
+When a port with LACP is up
+"""""""""""""""""""""""""""
+The PE announces an all-active segment when the server takes frames from it. Where the
+bond of the segment speaks LACP that is 2 to 3 seconds after the link has come up: both
+ends have to agree first. Until then the other PEs send to the server by themselves, at a
+boot of the PE as well as each time that the link returns. ``show evpn es ESI`` says that
+the port waits for LACP, with ``json`` as ``waitsForLacp``.
+
+The ES route alone goes out with the link. The server can send by the PE before the PE
+hears that LACP has agreed, and by this route the other PEs of the segment know such
+frames and give none of them back to the server. With AC-DF (``ac-influenced``, the
+default) the PE takes no role before the rest of its routes is out. Without it the PE can be
+elected as the forwarder as soon as its link is up, and the broadcasts it is elected for do
+not reach the server until LACP has agreed.
+
+A server that speaks no LACP, at a bond of the PE that does, is waited for 10 seconds from
+the link on, at each boot of the PE too. Then the segment is announced all the same. To
+have it sooner, set the bond to a mode without LACP.
+
+This is for a port that comes up. One that is up stays announced until its link goes down,
+also when the server ends its LACP. Nothing is waited for with LACP bypass, at a segment
+that is single-active or port-active, and while no other PE of the segment is announced:
+then the server has no other way, and it uses its only link before LACP agrees.
+
 EAD-per-ES fragmentation
 """"""""""""""""""""""""
 The EAD-per-ES route carries the EVI route targets for all the broadcast
