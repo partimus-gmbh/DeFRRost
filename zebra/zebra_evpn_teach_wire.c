@@ -40,7 +40,11 @@ DEFINE_MTYPE_STATIC(ZEBRA, EVPN_TEACH_VLAN, "EVPN VLAN that a switch is taught")
 
 /* Free for local use (IEEE 802). Nobody answers it, the switch learns from its source */
 #define TEACH_ETHERTYPE 0x88b5
-/* the time that the main thread is held for at most, but for one job, in us */
+/*
+ * An event begins no job behind so many us. The last job goes on to its end, and that is
+ * bounded by its size alone: ZEVPN_TEACH_LOOKS entries of a table of MACs, ZEVPN_TEACH_BURST
+ * frames, or the gateways of one VLAN.
+ */
 #define TEACH_HOLD 2000
 
 PREDECL_HASH(teach_vlans);
