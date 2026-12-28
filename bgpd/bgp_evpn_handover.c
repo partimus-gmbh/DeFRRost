@@ -435,7 +435,7 @@ void bgp_evpn_handover_wants(struct bgp *bgp, const struct prefix_evpn *evp,
 	struct evpn_evi *evi;
 	bool ignored;
 
-	if (!segment)
+	if (!segment || !ecom)
 		return;
 	next_hop = evpn_type1_prefix_vni_ip_copy(&key, evp, path->attr)->prefix.ead_addr.ip;
 	/* another node does not speak for this one */
