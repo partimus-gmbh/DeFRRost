@@ -4290,6 +4290,12 @@ static bool port_shut(void)
 	s = scene_shut();
 	look_of(&s, PORT)->error = EIO;
 	ok = shut_is(&s, PORT, false) && ok;
+	/* a row for LACP at a link of its bond is missing, which opens nothing */
+	s = scene_shut();
+	s.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	s.devs[ACC - BR].bond = PORT;
+	s.devs[ACC - BR].out_of_sync = true;
+	ok = shut_is(&s, PORT, true) && ok;
 	s = scene_bare();
 	close_port(&s);
 	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));

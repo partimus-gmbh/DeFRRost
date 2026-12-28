@@ -3048,6 +3048,8 @@ struct judge {
 	int64_t now;
 	/* the same for each segment */
 	const struct dp_ctx *ctx;
+	/* the links of the port's bond and their rows are left out */
+	bool port_alone;
 	/* the port with its record, NULL: not known. Its bridge, NULL: none, or not known */
 	const struct dp_dev *port;
 	const struct dp_dev *bridge;
@@ -3092,7 +3094,7 @@ static bool judge_member(const struct judge *j, const struct zevpn_dp_dev *dev)
 {
 	const struct zevpn_dp_evidence_dev *known;
 
-	if (dev->bond == IFINDEX_INTERNAL || dev->bond != j->es->port)
+	if (j->port_alone || dev->bond == IFINDEX_INTERNAL || dev->bond != j->es->port)
 		return false;
 	known = zevpn_dp_evidence_find(j->view->evidence, dev->ifindex);
 	return dev->out_of_sync || dev->short_timeout || (known && known->seen && known->lacp);
@@ -3789,15 +3791,16 @@ bool zevpn_dp_picture_closed(struct zebra_tc_vlans *closed, const struct zevpn_d
 	return true;
 }
 
-void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
-			      const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
+static void picture_judge(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_picture *picture,
+			  const struct zevpn_dp_es *es, bool port_alone)
 {
 	const struct zevpn_dp_view *view = picture->ctx->view;
 	struct judge j = { .view = view,
 			   .es = es,
 			   .verdict = verdict,
 			   .now = picture->ctx->now,
-			   .ctx = picture->ctx };
+			   .ctx = picture->ctx,
+			   .port_alone = port_alone };
 	bool start, none;
 
 	memset(verdict, 0, sizeof(*verdict));
@@ -3844,6 +3847,12 @@ void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 	judge_fini(&j);
 }
 
+void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
+			      const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
+{
+	picture_judge(verdict, picture, es, false);
+}
+
 /* Of a closed port: whatever is to keep its frames back was seen. */
 static bool port_is_closed(const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
 {
@@ -3869,22 +3878,39 @@ enum zebra_evpn_es_covered zevpn_dp_covered_step(enum zebra_evpn_es_covered now,
 		       : ZEBRA_EVPN_ES_COVERED_NOT;
 }
 
+/* Of a closed port: the pass saw all as it has to be, with or without the links of its bond. */
+static bool port_enforced(const struct zevpn_dp_view *view, const struct zevpn_dp_es *es,
+			  int64_t now, bool port_alone)
+{
+	struct zevpn_dp_picture picture;
+	struct zevpn_dp_verdict verdict;
+
+	zevpn_dp_picture_make(&picture, view, now);
+	picture_judge(&verdict, &picture, es, port_alone);
+	zevpn_dp_picture_fini(&picture);
+	return verdict.state == ZEVPN_DP_ENFORCED;
+}
+
+bool zevpn_dp_sign_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now)
+{
+	const struct zevpn_dp_es *es = facts_es(view->facts, ifindex);
+
+	return es && es->closed && es->changes == es->changes_began &&
+	       port_enforced(view, es, now, false);
+}
+
 bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now)
 {
 	const struct zebra_tc_look *look = pass_look(view->pass, ifindex);
-	const struct zevpn_dp_es *es = NULL;
-	struct zevpn_dp_verdict verdict;
+	const struct zevpn_dp_es *es = facts_es(view->facts, ifindex);
 
-	for (unsigned int i = 0; i < view->facts->es_count && !es; i++)
-		if (view->facts->ess[i].port == ifindex)
-			es = &view->facts->ess[i];
 	if (es && es->changes != es->changes_began)
 		return false;
 	if (es && es->closed) {
 		if (es->vlans.whole_open || !zebra_tc_vlans_none(&es->vlans.answers))
 			return false;
-		zevpn_dp_verdict(&verdict, view, es, now);
-		return verdict.state == ZEVPN_DP_ENFORCED;
+		/* a row for LACP that cannot be put leaves no VLAN open */
+		return port_enforced(view, es, now, true);
 	}
 	/* the pass asks each device that can have a filter, once the qdiscs are read */
 	if (!view->pass->ended || view->evidence->qdiscs != ZEVPN_DP_QDISCS_READ)

@@ -981,6 +981,8 @@ extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
  * of such a port there. False as long as nobody can say.
  */
 extern bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
+/* The same of a port, and the links of its bond have the rows for LACP that they need. */
+extern bool zevpn_dp_sign_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
 
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
 
