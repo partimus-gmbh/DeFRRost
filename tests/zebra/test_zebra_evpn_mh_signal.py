@@ -28,8 +28,16 @@ CASES = [
     "fault: a new zebra forgets that the links were held",
     "fault: what is not known ends the sign",
     "fault: what is not known gives a sign",
+    "fault: nobody says that something is not known",
+    "fault: a broken link goes down for the sign",
+    "fault: a host that ends its LACP is not noticed",
+    "fault: a port that the sign holds is not announced",
+    "fault: the link has no time to come up",
+    "fault: a link that does not come up is waited for",
+    "fault: another hold does not count",
     "fault: a link that joins is not told",
     "fault: a new zebra sets a link up before the sign",
+    "fault: what others hold is announced",
 ]
 
 for case in CASES:

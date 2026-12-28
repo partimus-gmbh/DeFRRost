@@ -11,10 +11,13 @@
 
 void zevpn_signal_found(struct zevpn_signal *signal, bool held)
 {
-	*signal = (struct zevpn_signal){ .given = held, .down = held };
+	*signal = (struct zevpn_signal){ .given = held, .down = held, .given_up = held };
 }
 
-/* Nobody answers. Returns when that is long enough, 0: it is, or somebody does */
+/*
+ * Whether somebody answers. Returns when to ask again, 0: with the next fact. That a host
+ * ends its LACP and keeps its link is no event, so it is also asked again while one answers.
+ */
 static int64_t signal_listen(struct zevpn_signal *signal, const struct zevpn_signal_facts *facts,
 			     int64_t now)
 {
@@ -22,13 +25,13 @@ static int64_t signal_listen(struct zevpn_signal *signal, const struct zevpn_sig
 		return 0;
 	if (!facts->link || facts->partner) {
 		signal->silent_since = 0;
-		return 0;
+		return facts->link ? now + ZEVPN_SIGNAL_SILENT : 0;
 	}
 	if (!signal->silent_since)
 		signal->silent_since = now;
 	if (now - signal->silent_since < ZEVPN_SIGNAL_SILENT)
 		return signal->silent_since + ZEVPN_SIGNAL_SILENT;
-	signal->down = true;
+	signal->down = signal->given_up = true;
 	signal->silent_since = 0;
 	return 0;
 }
@@ -43,18 +46,40 @@ struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 		signal->given = false;
 	else if (facts->there == ZEVPN_SIGNAL_THERE_WHOLE && facts->all_closed)
 		signal->given = true;
+	wish.known = shared || facts->any_open || signal->given;
 	if (!signal->given) {
 		*signal = (struct zevpn_signal){};
 		return wish;
 	}
 	if (!facts->lacp) {
 		signal->silent_since = 0;
-		wish.down = true;
+		signal->down |= facts->link;
+		wish.down = signal->down;
 		return wish;
 	}
+	/* the bond speaks LACP now, and went down when it did not */
+	if (!signal->given_up)
+		signal->down = false;
 	/* also beside links that are down: whoever sets one up finds the sign there */
 	wish.out_of_sync = true;
 	wish.look_at = signal_listen(signal, facts, now);
 	wish.down = signal->down;
 	return wish;
+}
+
+bool zevpn_serves_step(struct zevpn_serves *serves, const struct zevpn_serves_facts *facts,
+		       int64_t now, int64_t *look_at)
+{
+	const bool held = facts->down && !facts->other;
+
+	*look_at = 0;
+	if (facts->link || facts->other || held)
+		serves->rises_until = 0;
+	else if (serves->held)
+		serves->rises_until = now + ZEVPN_SIGNAL_RISES;
+	else if (now >= serves->rises_until)
+		serves->rises_until = 0;
+	serves->held = held;
+	*look_at = serves->rises_until;
+	return facts->link || held || serves->rises_until;
 }

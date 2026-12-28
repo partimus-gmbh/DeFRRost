@@ -16,6 +16,13 @@ bool zebra_admin_holds(const struct zebra_admin *adm)
 	return !!(adm->reasons & ADMIN_HOLDS);
 }
 
+bool zebra_admin_holds_beside(const struct zebra_admin *adm, enum zebra_admin_reason reason)
+{
+	const uint32_t bit = ZEBRA_ADMIN_BIT(reason);
+
+	return CHECK_FLAG(adm->reasons, ~bit) || (CHECK_FLAG(adm->reasons, bit) && !adm->held);
+}
+
 static bool admin_shut(const struct zebra_admin *adm)
 {
 	return !!(adm->reasons & ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR));

@@ -30,12 +30,18 @@ extern "C" {
  * where the nodes share the VLANs of a port, it serves some while others are
  * closed, and a sign would take these too.
  *
+ * A port that the sign holds down still can serve: the segment stays announced, so
+ * the node is elected when the others go. Only when it is does its link come up again,
+ * and only then a broken cable is seen.
+ *
  * All functions here ask nothing but their arguments. Times are monotonic, in ms
  * and never 0.
  */
 
 /* so long nobody answers on a link that is up before it goes down */
 #define ZEVPN_SIGNAL_SILENT 10000
+/* so long has a link behind the end of the sign to come up, of a card and of LACP */
+#define ZEVPN_SIGNAL_RISES 10000
 
 /* What the other nodes of the segment say of the port */
 enum zevpn_signal_there {
@@ -70,8 +76,14 @@ struct zevpn_signal {
 	 * that is not there yet, a VLAN that was not seen
 	 */
 	bool given;
-	/* LACP is given up: the links are down until the node serves the port */
+	/*
+	 * The links are down until the node serves the port. That begins at a port with a
+	 * link alone: one that has none and is not held is free, or nobody would ever see
+	 * it come back.
+	 */
 	bool down;
+	/* for want of an answer with LACP, or by an earlier zebra: LACP is not tried again */
+	bool given_up;
 	/* since when nobody answers, 0: somebody does, or nobody was asked */
 	int64_t silent_since;
 };
@@ -87,6 +99,11 @@ struct zevpn_signal_wish {
 	bool out_of_sync;
 	/* ZEBRA_ADMIN_SIGNAL for each member */
 	bool down;
+	/*
+	 * Enough is known to say whether the host needs a sign. If not, a row for LACP of
+	 * an earlier zebra stays
+	 */
+	bool known;
 	/* call again at this time, 0: with the next fact alone */
 	int64_t look_at;
 };
@@ -103,6 +120,38 @@ extern void zevpn_signal_found(struct zevpn_signal *signal, bool held);
 extern struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 						  const struct zevpn_signal_facts *facts,
 						  int64_t now);
+
+/* What a port can serve by. */
+struct zevpn_serves_facts {
+	/* it has a link */
+	bool link;
+	/* the wish of the last step: the sign holds the links down */
+	bool down;
+	/*
+	 * Something else keeps the links down as well: the operator, the uplinks, filters
+	 * that are not there. Or zebra has not judged the port yet
+	 */
+	bool other;
+};
+
+/* All zeros at first: the segment came to the port */
+struct zevpn_serves {
+	/* the sign alone held the links at the last step */
+	bool held;
+	/* the sign is over, and so long may the link take. 0: it is not waited for */
+	int64_t rises_until;
+};
+
+/*
+ * Whether the node can serve the port: bgpd announces the segment by that and by nothing
+ * else. Whoever puts a frame or a row on the port asks for the link. *look_at: call again
+ * at this time, 0: with the next fact alone.
+ *
+ * Behind ZEVPN_SIGNAL_RISES without a link it can not until a link was seen, whoever is
+ * elected: the sign does not begin without one.
+ */
+extern bool zevpn_serves_step(struct zevpn_serves *serves, const struct zevpn_serves_facts *facts,
+			      int64_t now, int64_t *look_at);
 
 #ifdef __cplusplus
 }

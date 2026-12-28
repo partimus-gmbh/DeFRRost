@@ -33,9 +33,18 @@ enum fault {
 	FAULT_FOUND_IS_FORGOTTEN,
 	FAULT_NOT_KNOWN_IS_NO,
 	FAULT_NOT_KNOWN_IS_YES,
+	FAULT_NOT_KNOWN_IS_NOT_SAID,
+	FAULT_DOWN_WITHOUT_A_LINK,
+	FAULT_NOT_ASKED_AGAIN,
+	/* of what bgpd is told */
+	FAULT_HELD_CANNOT_SERVE,
+	FAULT_NO_TIME_TO_RISE,
+	FAULT_RISES_FOR_EVER,
+	FAULT_OTHER_HOLDS_ARE_FORGOTTEN,
 	/* on the links */
 	FAULT_A_NEW_MEMBER_IS_NOT_TOLD,
 	FAULT_JUDGED_BEFORE_THE_SIGN,
+	FAULT_SHUT_IS_NO_OTHER_HOLD,
 	FAULT_MAX,
 };
 
@@ -66,7 +75,14 @@ static struct zevpn_signal_wish step(struct zevpn_signal *signal, struct zevpn_s
 		facts.link = true;
 	if (fault == FAULT_UP_AGAIN_WHEN_SILENT && facts.partner)
 		signal->down = false;
+	/* a sign on a link that is down hides that it is broken, each time it is given */
+	if (fault == FAULT_DOWN_WITHOUT_A_LINK && !facts.lacp)
+		facts.link = true;
 	wish = zevpn_signal_step(signal, &facts, at);
+	if (fault == FAULT_NOT_KNOWN_IS_NOT_SAID)
+		wish.known = true;
+	if (fault == FAULT_NOT_ASKED_AGAIN && facts.partner)
+		wish.look_at = 0;
 	if (fault == FAULT_NO_SIGN_WITHOUT_LACP && !facts.lacp)
 		wish.down = false;
 	if (fault == FAULT_SHORT_TIMEOUT_WITH_THE_SIGN_ALONE)
@@ -83,6 +99,26 @@ static struct zevpn_signal_wish step(struct zevpn_signal *signal, struct zevpn_s
 static void found(struct zevpn_signal *signal, bool held)
 {
 	zevpn_signal_found(signal, held && fault != FAULT_FOUND_IS_FORGOTTEN);
+}
+
+static bool serves(struct zevpn_serves *s, struct zevpn_serves_facts facts, int64_t at,
+		   int64_t *look_at)
+{
+	bool yes;
+
+	if (fault == FAULT_OTHER_HOLDS_ARE_FORGOTTEN)
+		facts.other = false;
+	if (fault == FAULT_NO_TIME_TO_RISE && !facts.down)
+		s->held = false;
+	if (fault == FAULT_RISES_FOR_EVER && s->rises_until)
+		s->rises_until = at + 1000;
+	yes = zevpn_serves_step(s, &facts, at, look_at);
+	return fault == FAULT_HELD_CANNOT_SERVE ? facts.link : yes;
+}
+
+static int64_t sooner(int64_t a, int64_t b)
+{
+	return !a || (b && b < a) ? b : a;
 }
 
 /* ---- the search: all states that were seen, and a queue of them ---- */
@@ -168,6 +204,7 @@ enum {
 	LACP,
 	LINK,
 	PARTNER,
+	OTHER_HOLD,
 	FACTS,
 	/* time: a second, to the time that was named, a second behind it */
 	SECOND = FACTS,
@@ -187,6 +224,7 @@ static const char *const alone_names[ALONE_ACTS] = {
 	"LACP",
 	"link",
 	"partner",
+	"another hold",
 	"a second",
 	"the time is due",
 	"found held",
@@ -201,6 +239,12 @@ struct alone {
 	bool facts[FACTS];
 	/* the links have a reason to be down that outlasts who answers */
 	bool given_up;
+	/* the same without LACP: the sign found a link */
+	bool low;
+	/* what bgpd is told, and since when the link may rise */
+	struct zevpn_serves serves;
+	int64_t rises_from;
+	bool alone;
 	/* what the host was told last */
 	bool sign;
 	/* a hold was found, and nothing was heard yet that ends it */
@@ -236,7 +280,8 @@ static void alone_step(struct alone *a)
 	const bool all_known = f[THERE_KNOWN] && f[VLANS_SEEN];
 	const bool sign = !shared && !f[ANY_OPEN] && (all_known || a->sign);
 	struct zevpn_signal_wish wish = step(&a->signal, facts_of(f), now);
-	bool waits;
+	int64_t want_at = 0, serves_at;
+	bool waits, alone, can;
 
 	if (shared || f[ANY_OPEN])
 		a->held = false;
@@ -245,7 +290,8 @@ static void alone_step(struct alone *a)
 	a->sign = sign;
 
 	if (!sign)
-		a->given_up = false;
+		a->given_up = a->low = false;
+	a->low = !f[LACP] && (a->low || (sign && f[LINK]));
 	waits = sign && f[LACP] && !a->given_up && f[LINK] && !f[PARTNER];
 	if (!waits)
 		a->silent_from = 0;
@@ -259,17 +305,40 @@ static void alone_step(struct alone *a)
 
 	if (!sign && (wish.out_of_sync || wish.down))
 		say("a sign though the port is in use");
-	if (sign && !wish.out_of_sync && !wish.down)
+	if (sign && f[LINK] && !wish.out_of_sync && !wish.down)
 		say("the port is closed and the host is not told");
 	if (wish.short_timeout != (!shared && f[LACP]))
 		say("the short timeout is wrong");
 	if (wish.out_of_sync != (sign && f[LACP]))
 		say("out of sync is wrong");
-	if (wish.down != (sign && (!f[LACP] || a->given_up)))
+	if (wish.down != (sign && (a->low || a->given_up)))
 		say("down is wrong");
-	if (wish.look_at != (waits ? a->silent_from + ZEVPN_SIGNAL_SILENT : 0))
+	if (wish.known != (shared || f[ANY_OPEN] || sign))
+		say("what is known is wrong");
+	if (waits)
+		want_at = a->silent_from + ZEVPN_SIGNAL_SILENT;
+	else if (sign && f[LACP] && !a->given_up && f[LINK])
+		want_at = now + ZEVPN_SIGNAL_SILENT;
+	if (wish.look_at != want_at)
 		say("the time is wrong");
-	a->look_at = wish.look_at;
+
+	/* the segment is announced by a link, by the sign alone, or for a while behind it */
+	can = serves(&a->serves,
+		     (struct zevpn_serves_facts){
+			     .link = f[LINK], .down = wish.down, .other = f[OTHER_HOLD] },
+		     now, &serves_at);
+	alone = wish.down && !f[OTHER_HOLD];
+	if (a->alone && !alone)
+		a->rises_from = now;
+	a->alone = alone;
+	if (alone || f[LINK] || f[OTHER_HOLD] ||
+	    (a->rises_from && now - a->rises_from >= ZEVPN_SIGNAL_RISES))
+		a->rises_from = 0;
+	if (can != (f[LINK] || (!f[OTHER_HOLD] && (alone || a->rises_from))))
+		say("what bgpd is told is wrong");
+	if (serves_at != (a->rises_from ? a->rises_from + ZEVPN_SIGNAL_RISES : 0))
+		say("the time of what bgpd is told is wrong");
+	a->look_at = sooner(wish.look_at, serves_at);
 }
 
 static bool alone_act(struct alone *a, int act)
@@ -288,7 +357,10 @@ static bool alone_act(struct alone *a, int act)
 		found(&a->signal, act == FOUND_HELD);
 		a->silent_from = 0;
 		a->given_up = a->sign = act == FOUND_HELD;
-		/* without LACP the links follow the sign, one that was given up lasts with it alone */
+		a->low = false;
+		a->serves = (struct zevpn_serves){};
+		a->rises_from = 0;
+		a->alone = false;
 		a->held = act == FOUND_HELD;
 	}
 	alone_step(a);
@@ -310,7 +382,7 @@ static size_t walk_alone(void)
 	act_names = alone_names;
 	memset(&a, 0, sizeof(a));
 	seen_add(&a, (struct step_to){});
-	for (size_t i = 0; i < seen.count; i++)
+	for (size_t i = 0; i < seen.count && (fault == FAULT_NONE || !failures); i++)
 		for (int act = 0; act < ALONE_ACTS; act++) {
 			memcpy(&a, seen.states + i * seen.size, sizeof(a));
 			now = 10000000;
@@ -318,8 +390,9 @@ static size_t walk_alone(void)
 			if (!alone_act(&a, act))
 				continue;
 			/* as if it was the begin of the time again */
-			shift((int64_t *[]){ &a.signal.silent_since, &a.look_at, &a.silent_from },
-			      3, 10000000 - now);
+			shift((int64_t *[]){ &a.signal.silent_since, &a.look_at, &a.silent_from,
+					     &a.serves.rises_until, &a.rises_from },
+			      5, 10000000 - now);
 			seen_add(&a, at_step);
 		}
 	return seen.count;
@@ -340,6 +413,11 @@ struct world {
 	struct member m[2];
 	struct zevpn_signal signal;
 	int64_t look_at;
+	struct zevpn_serves serves;
+	/* bgpd announces the segment, and what was so at the last look */
+	bool can_serve, was_other;
+	/* the cable to the host is broken */
+	bool cut;
 	bool running, judged;
 	bool whole_here, whole_there, any_open, lacp, host_lacp;
 	/* the others are heard, and each VLAN was seen */
@@ -362,6 +440,7 @@ enum {
 	W_UPLINKS,
 	W_UNCOVERED,
 	W_SHUT,
+	W_CABLE,
 	W_BOND_LOOKS,
 	W_TIME,
 	W_END,
@@ -382,6 +461,7 @@ static const char *const world_names[WORLD_ACTS] = {
 	"uplinks",
 	"filters",
 	"the operator shuts one or not",
+	"the cable breaks or is whole again",
 	"the bond looks at its links",
 	"time",
 	"zebra ends",
@@ -435,7 +515,7 @@ static void tell(struct world *w, struct member *m, struct zebra_admin_event ev)
 		if (op == ZEBRA_ADMIN_UP) {
 			if (m->shut)
 				say("up in spite of the operator");
-			if (m->in && (other_hold(w) || (sign_wanted(w) && !w->lacp)))
+			if (m->in && (other_hold(w) || (sign_wanted(w) && w->signal.down)))
 				say("up in spite of a hold");
 			if (m->in && !w->judged)
 				say("up before the segment is judged");
@@ -470,7 +550,7 @@ static void simple(struct world *w, struct member *m, enum zebra_admin_event_typ
 
 static bool link_there(const struct world *w)
 {
-	return (w->m[0].in && w->m[0].up) || (w->m[1].in && w->m[1].up);
+	return !w->cut && ((w->m[0].in && w->m[0].up) || (w->m[1].in && w->m[1].up));
 }
 
 /* All reasons of the segment for one that is new to them */
@@ -482,6 +562,17 @@ static void tell_all(struct world *w, struct member *m)
 		want(w, m, ZEBRA_ADMIN_UNCOVERED, true);
 	if (w->told_down && fault != FAULT_A_NEW_MEMBER_IS_NOT_TOLD)
 		want(w, m, ZEBRA_ADMIN_SIGNAL, true);
+}
+
+/* No link of the bond would be up without the sign */
+static bool held_by_others(const struct world *w)
+{
+	bool other = true;
+
+	for (int i = 0; i < 2; i++)
+		if (w->m[i].in && !zebra_admin_holds_beside(&w->m[i].adm, ZEBRA_ADMIN_SIGNAL))
+			other = false;
+	return other && fault != FAULT_SHUT_IS_NO_OTHER_HOLD;
 }
 
 /* The facts as they are, and what the members have to hear about them */
@@ -497,13 +588,15 @@ static void look(struct world *w)
 		.partner = w->host_lacp && link_there(w),
 	};
 	struct zevpn_signal_wish wish;
+	bool before = w->can_serve, other;
+	int64_t serves_at;
 
 	if (!w->running || !w->judged)
 		return;
 	sign_take(w);
 	wish = step(&w->signal, facts, now);
 	w->look_at = wish.look_at;
-	if (sign_wanted(w) != (wish.out_of_sync || wish.down))
+	if (sign_wanted(w) != (wish.out_of_sync || wish.down) && (facts.link || !sign_wanted(w)))
 		say("the sign is not as the port");
 	for (int i = 0; i < 2; i++) {
 		if (!w->m[i].in)
@@ -518,6 +611,19 @@ static void look(struct world *w)
 	w->told_uplinks = w->uplinks_down;
 	w->told_uncovered = w->uncovered;
 	w->told_down = wish.down;
+
+	/* by the links as they are behind that */
+	other = held_by_others(w);
+	w->can_serve = serves(&w->serves,
+			      (struct zevpn_serves_facts){
+				      .link = link_there(w), .down = wish.down, .other = other },
+			      now, &serves_at);
+	w->look_at = sooner(w->look_at, serves_at);
+	/* the sign may have taken a link down again that came up a moment ago */
+	if (w->can_serve && !before && !facts.link && !link_there(w) &&
+	    !(w->was_other && wish.down))
+		say("announced again, and nobody has seen a link");
+	w->was_other = other;
 }
 
 static void judged(struct world *w)
@@ -529,6 +635,8 @@ static void judged(struct world *w)
 	found(&w->signal, held);
 	w->sign = held;
 	w->judged = true;
+	/* the word of before was another zebra's */
+	w->was_other = true;
 	if (fault == FAULT_JUDGED_BEFORE_THE_SIGN)
 		for (int i = 0; i < 2; i++)
 			simple(w, &w->m[i], ZEBRA_ADMIN_EV_JUDGED);
@@ -553,6 +661,8 @@ static void ends(struct world *w)
 	w->told_down = w->told_uplinks = w->told_uncovered = false;
 	w->look_at = 0;
 	memset(&w->signal, 0, sizeof(w->signal));
+	memset(&w->serves, 0, sizeof(w->serves));
+	w->can_serve = w->was_other = false;
 	for (int i = 0; i < 2; i++) {
 		/* the end of a shutdown that waits for the verdict is not said again */
 		if (w->m[i].adm.pull)
@@ -651,6 +761,8 @@ static bool world_act(struct world *w, int act)
 		want(w, &w->m[0], ZEBRA_ADMIN_OPERATOR, w->m[0].shut);
 		look(w);
 		return true;
+	case W_CABLE:
+		return toggle(w, &w->cut);
 	case W_BOND_LOOKS:
 		return bond_looks(w);
 	case W_TIME:
@@ -688,18 +800,20 @@ static bool world_act(struct world *w, int act)
 static void settled(struct world w)
 {
 	int64_t before = now;
-	bool down;
+	bool down, some = false;
 
 	if (!w.running)
 		return;
 	if (!w.judged)
 		(void)world_act(&w, W_JUDGED);
-	for (unsigned int i = 0; i < 6; i++) {
+	for (unsigned int i = 0; i < 16; i++) {
 		(void)bond_looks(&w);
 		(void)time_goes(&w);
 	}
 	/* who speaks no LACP is told by the link, and a sign that was given so stays so */
-	down = sign_wanted(&w) && (!w.lacp || w.signal.down);
+	down = sign_wanted(&w) && w.signal.down;
+	if (sign_wanted(&w) && !w.lacp && link_there(&w))
+		say("a host without LACP sees a link");
 	if (sign_wanted(&w) && w.lacp && !w.host_lacp && link_there(&w))
 		say("a host without LACP is not told");
 	for (int i = 0; i < 2; i++) {
@@ -713,6 +827,12 @@ static void settled(struct world w)
 		if (m->mark != (hold && m->free_up) && !(m->shut && hold))
 			say("the mark is wrong");
 	}
+	/* the segment is announced where a link is, or would be without the sign */
+	for (int i = 0; i < 2; i++)
+		some |= w.m[i].in && w.m[i].free_up;
+	if (w.can_serve != (some && !other_hold(&w) && (!w.cut || down)))
+		say(w.can_serve ? "a port that cannot serve is announced"
+				: "a port that can serve is not announced");
 	/* that a VLAN is open here takes no sign to the host, whatever happened before */
 	if (w.any_open && w.told_down)
 		say("a sign beside a VLAN that is open");
@@ -725,7 +845,8 @@ static struct world plain(const struct world *w)
 	struct world p;
 
 	memcpy(&p, w, sizeof(p));
-	shift((int64_t *[]){ &p.signal.silent_since, &p.look_at }, 2, 10000000 - now);
+	shift((int64_t *[]){ &p.signal.silent_since, &p.look_at, &p.serves.rises_until }, 3,
+	      10000000 - now);
 	for (int i = 0; i < 2; i++) {
 		struct zebra_admin *adm = &p.m[i].adm;
 
@@ -782,7 +903,7 @@ static bool by_hand(void)
 	};
 	struct zevpn_signal s = {};
 	struct zevpn_signal_wish w = step(&s, f, 1);
-	bool ok = w.out_of_sync && w.short_timeout && !w.down && !w.look_at;
+	bool ok = w.out_of_sync && w.short_timeout && !w.down && w.look_at == 10001;
 
 	f.any_open = true;
 	f.all_closed = false;
@@ -843,8 +964,16 @@ static const struct {
 	[FAULT_FOUND_IS_FORGOTTEN] = { "a new zebra forgets that the links were held", 1 },
 	[FAULT_NOT_KNOWN_IS_NO] = { "what is not known ends the sign", 3 },
 	[FAULT_NOT_KNOWN_IS_YES] = { "what is not known gives a sign", 1 },
+	[FAULT_NOT_KNOWN_IS_NOT_SAID] = { "nobody says that something is not known", 1 },
+	[FAULT_DOWN_WITHOUT_A_LINK] = { "a broken link goes down for the sign", 2 },
+	[FAULT_NOT_ASKED_AGAIN] = { "a host that ends its LACP is not noticed", 1 },
+	[FAULT_HELD_CANNOT_SERVE] = { "a port that the sign holds is not announced", 2 },
+	[FAULT_NO_TIME_TO_RISE] = { "the link has no time to come up", 1 },
+	[FAULT_RISES_FOR_EVER] = { "a link that does not come up is waited for", 2 },
+	[FAULT_OTHER_HOLDS_ARE_FORGOTTEN] = { "another hold does not count", 2 },
 	[FAULT_A_NEW_MEMBER_IS_NOT_TOLD] = { "a link that joins is not told", 2 },
 	[FAULT_JUDGED_BEFORE_THE_SIGN] = { "a new zebra sets a link up before the sign", 2 },
+	[FAULT_SHUT_IS_NO_OTHER_HOLD] = { "what others hold is announced", 2 },
 };
 
 static bool walk_finds(int walk)
