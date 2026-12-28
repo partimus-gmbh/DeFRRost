@@ -46,10 +46,12 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -1133,13 +1135,19 @@ static void zebra_goes(void)
  */
 static void role_move(struct bgp *to)
 {
-	if (bgp_get_evpn() == to)
+	struct bgp_evpn_attachment *att = bgp_get_evpn()->evpn_attachment;
+	struct bgp_evpn_domain *dom = att->domain;
+
+	if (att->transport == to)
 		return;
 	default_off();
 	zebra_goes();
+	bgp_commit_hold_take();
+	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
+	bgp_evpn_attach_left(att);
+	bgp_evpn_attach_take(dom, to);
 	bgp_set_evpn(to);
-	/* a commit switches EVPN on where the role goes */
-	to->advertise_all_vni = 1;
+	bgp_commit_hold_release();
 }
 
 static void role_other(void)

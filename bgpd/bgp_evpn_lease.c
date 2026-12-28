@@ -190,7 +190,7 @@ static struct evpn_lease_session lease_session_facts(const struct peer *peer)
 	return (struct evpn_lease_session){
 		.established = peer_established(peer->connection),
 		.evpn = peer->afc_nego[AFI_L2VPN][SAFI_EVPN],
-		.evpn_instance = bgp == bgp_get_evpn() && bgp->evpn_model_domain,
+		.evpn_instance = bgp == bgp_get_evpn() && bgp->evpn_attachment,
 		.routes_out = peer->connection->evpn_routes_out,
 		.address_down = bgp_nht_peer_known(peer) == BGP_NHT_DOWN,
 		.deaf = peer_af_rx_disabled(peer, AFI_L2VPN, SAFI_EVPN),

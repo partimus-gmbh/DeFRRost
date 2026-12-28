@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * Which BGP instance an EVPN domain runs over.
+ *
+ * The attachment of a domain is there while the domain runs, from the commit
+ * that enables it over an instance that is there to the one that takes either
+ * away. Without one the domain runs nowhere: no instance takes its place.
+ *
+ * A domain is attached and leaves in the release and the apply of a commit
+ * (bgp_model_evpn.c). Beside them it leaves with an instance that is deleted,
+ * and at the end of bgpd.
+ *
+ * What happens to it is decided in bgp_evpn_attach_decide.h.
+ */
+
+#ifndef _FRR_BGP_EVPN_ATTACH_H
+#define _FRR_BGP_EVPN_ATTACH_H
+
+#include <stdbool.h>
+
+#include "bgpd/bgp_evpn_attach_decide.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct bgp;
+struct bgp_evpn_domain;
+
+/*
+ * The domain (bgp_evpn_domain.attachment) and the instance
+ * (bgp.evpn_attachment) point to it. bgp_evpn_attach.c alone writes any of it.
+ */
+struct bgp_evpn_attachment {
+	struct bgp_evpn_domain *domain;
+	/* the instance of the underlay, with one bgp_lock() */
+	struct bgp *transport;
+	/* what the domain has in it ends: nothing new is linked to a segment */
+	bool leaving;
+};
+
+/* dom runs over transport from here on. Neither has an attachment. */
+extern void bgp_evpn_attach_take(struct bgp_evpn_domain *dom, struct bgp *transport);
+
+/*
+ * Two steps, what the domain has in the instance ends between them. act: the way
+ * it leaves. The second one frees the attachment.
+ */
+extern void bgp_evpn_attach_leaves(struct bgp_evpn_attachment *att, enum bgp_evpn_attach_act act);
+extern void bgp_evpn_attach_left(struct bgp_evpn_attachment *att);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_BGP_EVPN_ATTACH_H */

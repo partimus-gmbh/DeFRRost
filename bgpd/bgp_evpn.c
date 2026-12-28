@@ -6210,10 +6210,9 @@ static void evpn_mpattr_encode_type5(struct stream *s, const struct prefix *p,
  *
  * NOTE: NO need to pop the VPN routes in two cases
  *  1) In free_vni_entry
- *     - Called by bgp_free()->bgp_evpn_cleanup() or
- *       bgp_delete()->bgp_evpn_cleanup() when terminating.
- *     - Since bgp_delete is called before bgp_free and we pop all the dest
- *       pertaining to bgp under delete.
+ *     - Called by bgp_evpn_bds_end(), or by bgp_free()->bgp_evpn_cleanup().
+ *     - bgp_evpn_bds_end() and bgp_delete(), which comes before bgp_free(),
+ *       pop all the dest pertaining to bgp first.
  *  2) evpn_delete_vni() when user configures "no vni" since the withdraw
  *     of all routes happen in normal cycle.
  */
@@ -6289,23 +6288,21 @@ static void drain_vni_routes(struct hash_bucket *bucket, struct bgp *bgp)
 }
 
 /*
- * Drain the per-VNI route tables for every VNI owned by this bgp instance.
- *
- * Per-VNI imported paths (in vpn->mac_table and vpn->ip_table) hold
- * extra->vrfleak->parent references back to BPI/dest objects in the global
- * EVPN RIB.  bgp_cleanup_routes() later finalizes those tables via
- * bgp_table_finish() which forcibly zeroes the dest lock counts and frees the
- * dest nodes, leaving dangling pointers behind.  Reap the per-VNI paths now
- * so that their bgp_path_info_extra_free() can safely unlock parent dests
- * while those parents are still alive; the subsequent bgp_evpn_cleanup() then
- * walks empty per-VNI tables and is a no-op for routes.
+ * The bridge domains of bgp end without a word to anybody. Their imported paths
+ * hold extra->vrfleak->parent, a path and its dest in the global EVPN table, so
+ * all of them go before that table does. A bridge domain holds a lock on the
+ * instance of its tenant, given back here. What waits for zebra stands on the
+ * entries of their tables, so it goes first.
  */
-void bgp_evpn_cleanup_per_vni_routes(struct bgp *bgp)
+void bgp_evpn_bds_end(struct bgp *bgp)
 {
 	if (!bgp->evpn_bd_hash)
 		return;
 
+	bgp_zebra_announce_drop(bgp, NULL);
 	hash_iterate(bgp->evpn_bd_hash, (void (*)(struct hash_bucket *, void *))drain_vni_routes,
+		     bgp);
+	hash_iterate(bgp->evpn_bd_hash, (void (*)(struct hash_bucket *, void *))free_vni_entry,
 		     bgp);
 }
 

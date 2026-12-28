@@ -5017,9 +5017,6 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	char rt_buf[RT_ADDRSTRLEN];
 	bool mh_owner = bgp == bgp_get_evpn();
 
-	if (bgp->advertise_all_vni)
-		vty_out(vty, "  advertise-all-vni\n");
-
 	if (hashcount(bgp->evpn_bd_hash)) {
 		struct list *vnilist = hash_to_list(bgp->evpn_bd_hash);
 		struct listnode *ln;

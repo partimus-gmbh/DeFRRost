@@ -1144,13 +1144,8 @@ struct bgp {
 	/* EVI hash table */
 	struct hash *evpn_bd_hash;
 
-	/* EVPN enable - advertise local VNIs and their MACs etc. */
-	int advertise_all_vni;
-
-	/* EVPN on in a model bgpd: the tree declares a domain and this, the
-	 * base, has an AS. Written only by bgpd/bgp_model_evpn.c.
-	 */
-	bool evpn_model_domain;
+	/* the EVPN domain that runs over it, NULL: none (bgp_evpn_attach.h) */
+	struct bgp_evpn_attachment *evpn_attachment;
 
 	/* draft-ietf-idr-deprecate-as-set-confed-set
 	 * Reject aspaths with AS_SET and/or AS_CONFED_SET.

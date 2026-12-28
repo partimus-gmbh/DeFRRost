@@ -54,6 +54,7 @@ static void domain_init(void)
 
 static void domain_free(struct bgp_evpn_domain *dom)
 {
+	assert(!dom->attachment);
 	darr_free(dom->bds);
 	darr_free(dom->links);
 	XFREE(MTYPE_BGP_EVPN_DOMAIN, dom);

@@ -2737,8 +2737,7 @@ static void bgp_evpn_es_hosts_join(struct bgp *bgp)
 	}
 }
 
-/* EVPN runs over no instance: no received route is on a segment. */
-static void bgp_evpn_es_hosts_leave(void)
+void bgp_evpn_es_hosts_leave(void)
 {
 	struct listnode *node, *next;
 	struct bgp_path_es_info *es_info;

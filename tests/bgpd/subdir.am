@@ -2630,16 +2630,6 @@ nodist_tests_bgpd_test_bgp_nht_device_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_device.py
 
-# what a commit does to the instance of the EVPN underlay, every state against every commit
-if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_evpn_base_fate
-endif
-tests_bgpd_test_bgp_evpn_base_fate_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_evpn_base_fate_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_evpn_base_fate_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_base_fate_SOURCES = tests/bgpd/test_bgp_evpn_base_fate.c
-EXTRA_DIST += tests/bgpd/test_bgp_evpn_base_fate.py
-
 # what happens to the attachment of a domain, for every set of facts
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_attach

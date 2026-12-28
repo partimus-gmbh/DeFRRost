@@ -42,7 +42,7 @@
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
-#include "bgpd/bgp_evpn_base_fate.h"
+#include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_bd_bind.h"
 #include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_consumer.h"
@@ -302,14 +302,7 @@ static struct {
 	 * new router ID starts no pass of the RDs' numbers: the apply has one.
 	 */
 	bool applying;
-	/*
-	 * The VRF of the tree's underlay vrf entry at the last apply (empty: the
-	 * default VRF, as before the first): its instance is the EVPN instance.
-	 */
-	char underlay_vrf[VRF_NAMSIZ];
-	/* EVPN on in bgpd: the EVPN instance's evpn_model_domain */
-	bool on;
-	/* the apply of this commit turned it on: the full replay follows */
+	/* the apply of this commit attached the domain: the full replay follows */
 	bool went_on;
 	/* the id of the last request to zebra */
 	uint32_t replay_id;
@@ -362,12 +355,6 @@ static struct bgp *mevpn_instance_of_vrf(const char *vrf)
 	return bgp && !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ? bgp : NULL;
 }
 
-/* The VRF of the underlay at the last apply. */
-static const char *mevpn_underlay_vrf(void)
-{
-	return mevpn.underlay_vrf[0] ? mevpn.underlay_vrf : VRF_DEFAULT_NAME;
-}
-
 /* The VRF of the underlay vrf of new (bgp_model_underlay()), the default VRF without one. */
 static const char *mevpn_tree_underlay_vrf(const struct lyd_node *new)
 {
@@ -376,15 +363,29 @@ static const char *mevpn_tree_underlay_vrf(const struct lyd_node *new)
 	return vrf ? bgp_model_tenant_vrf(vrf) : VRF_DEFAULT_NAME;
 }
 
-/*
- * The EVPN instance of a model bgpd: the instance of the underlay's VRF,
- * while it holds the EVPN role (bgp_get_evpn(), which the apply gives it).
- */
+/* The attachment there is, NULL for none: the rules let a tree declare one domain. */
+static struct bgp_evpn_attachment *mevpn_attachment(void)
+{
+	const struct bgp_evpn_domain *dom;
+
+	for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
+		if (dom->attachment)
+			return dom->attachment;
+	return NULL;
+}
+
+/* The instance the domain runs over, also while it leaves; NULL: it runs nowhere. */
 static struct bgp *mevpn_base(void)
 {
-	struct bgp *bgp = mevpn_instance_of_vrf(mevpn_underlay_vrf());
+	const struct bgp_evpn_attachment *att = mevpn_attachment();
 
-	return bgp && bgp == bgp_get_evpn() ? bgp : NULL;
+	return att ? att->transport : NULL;
+}
+
+/* The domain runs, and goes on to. */
+static bool mevpn_on(void)
+{
+	return bgp_evpn_runs_over(mevpn_base());
 }
 
 static struct mevpn_bd *mevpn_find(vni_t vni)
@@ -504,7 +505,7 @@ static void mevpn_request_all(void)
 
 	/* this one replaces a full replay asked again after an incomplete one */
 	event_cancel(&mevpn.t_replay_again);
-	if (!mevpn.on || !bgp_zebra_evpn_connected())
+	if (!mevpn_on() || !bgp_zebra_evpn_connected())
 		return;
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		bd->replay_wanted = false;
@@ -530,7 +531,7 @@ static void mevpn_request_object(struct mevpn_bd *bd)
 	struct zapi_evpn_name name;
 
 	bd->replay_wanted = false;
-	if (!mevpn.on || !bgp_zebra_evpn_connected())
+	if (!mevpn_on() || !bgp_zebra_evpn_connected())
 		return;
 	mevpn_bind_request(bd, BGP_EVPN_BD_IN_SENT);
 	bd->replay_pending = mevpn_next_id();
@@ -824,7 +825,7 @@ static void mevpn_rd_answer(struct mevpn_rd *rd, const struct bgp_rd_want *want,
  */
 static void mevpn_rd_pass(void)
 {
-	struct bgp *base = mevpn.on ? mevpn_base() : NULL;
+	struct bgp *base = mevpn_on() ? mevpn_base() : NULL;
 	struct in_addr router_id = base ? base->router_id : (struct in_addr){};
 	struct bgp_evpn_es_frag **frags;
 	struct bgp_rd_answer *answers = NULL;
@@ -847,7 +848,7 @@ static void mevpn_rd_pass(void)
 			*darr_append(wants) = bgp_rd_want_of(ip->rd.automatic, ip->rd.want_index,
 							     &ip->rd.prd, router_id);
 	}
-	frags = bgp_evpn_es_frags_rd_want(mevpn.on, base, &wants);
+	frags = bgp_evpn_es_frags_rd_want(mevpn_on(), base, &wants);
 	if (!wants)
 		return;
 
@@ -1220,7 +1221,7 @@ static void mevpn_consumer_decide(const struct mevpn_ipvrf *ip, const struct mev
 {
 	const struct bgp_evpn_consumer_facts facts = {
 		.declared = !ip->l3vni && !ends,
-		.evpn = mevpn.on,
+		.evpn = mevpn_on(),
 		.instance = at->bgp_vrf,
 		.vrf = at->bgp_vrf && at->bgp_vrf->vrf_id != VRF_UNKNOWN && !vrf_goes,
 	};
@@ -1298,7 +1299,7 @@ static void mevpn_ipvrf_request(struct mevpn_ipvrf *ip)
 	struct zapi_evpn_name name;
 
 	ip->replay_wanted = false;
-	if (!mevpn.on || !bgp_zebra_evpn_connected())
+	if (!mevpn_on() || !bgp_zebra_evpn_connected())
 		return;
 	ip->replay_pending = mevpn_next_id();
 	mevpn_ipvrf_name(ip, &name);
@@ -2026,8 +2027,7 @@ struct evpn_domain_status bgp_model_evpn_domain_status(const struct bgp_evpn_dom
 	struct evpn_domain_status status;
 
 	facts.underlay_bgp_runs = bgp != NULL;
-	/* the role alone is not EVPN: off, the default instance keeps it without the flag */
-	facts.on_in_bgp = bgp && bgp == bgp_get_evpn() && bgp->evpn_model_domain;
+	facts.on_in_bgp = dom->attachment;
 	facts.vrf_active = vrf && vrf_is_enabled(vrf);
 	status = evpn_domain_status(&facts);
 	*instance = status.on ? bgp : NULL;
@@ -2169,6 +2169,46 @@ static bool mevpn_decl_owns(const struct mevpn_decl *d, const char *domain, cons
 	       !strcmp(d->vpls, vpls) && !strcmp(d->vrf, vrf);
 }
 
+/*
+ * The bridge domains and the links of the attachment att have ended: what else it
+ * has in its instance goes, and att with it.
+ */
+static void mevpn_leave_ends(struct bgp_evpn_attachment *att, enum bgp_evpn_attach_act act)
+{
+	struct bgp *transport = att->transport;
+
+	bgp_evpn_es_evpn_changed(transport);
+	bgp_evpn_attach_left(att);
+	bgp_evpn_lease_instance_changed();
+	/*
+	 * It runs on: its segments have no RD any more, then the domain's
+	 * settings go back to their defaults. One that ends takes the routes of
+	 * its segments with it (bgp_evpn_es_cleanup_routes()).
+	 */
+	if (act == BGP_EVPN_ATTACH_LEAVE_STAYING) {
+		mevpn_rd_pass();
+		mevpn_domain_apply(transport, NULL);
+	}
+}
+
+void bgp_model_evpn_instance_deleted(struct bgp *bgp)
+{
+	const struct bgp_evpn_attach_facts facts = { .attached = true, .holder_ends = true };
+	const enum bgp_evpn_attach_act act = bgp_evpn_attach_decide(&facts);
+	struct bgp_evpn_attachment *att = bgp->evpn_attachment;
+	struct mevpn_bd *bd;
+
+	zlog_err("EVPN domain %s: %s, which it runs over, is deleted outside of a commit",
+		 att->domain->name, bgp->name_pretty);
+	mevpn_init();
+	bgp_evpn_attach_leaves(att, act);
+	bgp_evpn_lease_instance_leaves();
+	frr_each_safe (mevpn_bds, &mevpn.bds, bd)
+		mevpn_retire(bd, bgp);
+	mevpn_ipvrfs_release(NULL, false);
+	mevpn_leave_ends(att, act);
+}
+
 bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_node *new, vni_t vni)
 {
 	struct mevpn_decl *was = mevpn_decls(old), *is = mevpn_decls(new);
@@ -2187,23 +2227,29 @@ bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_node *n
 
 void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_change *change)
 {
-	struct bgp *base = mevpn_base();
-	const struct bgp_evpn_base_facts facts = {
-		.runs = base != NULL,
-		.ends = base && bgp_model_instance_ends(change, base),
-		.moves = strcmp(mevpn_tree_underlay_vrf(new), mevpn_underlay_vrf()) != 0,
-		.on = mevpn_tree_on(new),
+	struct bgp_evpn_attachment *att = mevpn_attachment();
+	struct bgp *base = att ? att->transport : NULL;
+	const struct lyd_node *domain = mevpn_domain(new);
+	const struct bgp_evpn_attach_facts facts = {
+		.attached = att,
+		.holder_ends = att && bgp_model_instance_ends(change, base),
+		.domain_stays = att && mevpn_tree_on(new) &&
+				!strcmp(yang_dnode_get_string(domain, "name"), att->domain->name),
+		.underlay_stays = att &&
+				  mevpn_instance_of_vrf(mevpn_tree_underlay_vrf(new)) == base,
 	};
-	enum bgp_evpn_base_fate fate = bgp_evpn_base_fate_decide(&facts);
-	bool keep = fate == BGP_EVPN_BASE_KEEP;
+	const enum bgp_evpn_attach_act act = bgp_evpn_attach_decide(&facts);
+	const bool keep = act == BGP_EVPN_ATTACH_KEEP;
 	struct mevpn_decl *decls = keep ? mevpn_decls(new) : NULL;
 	const struct mevpn_decl *d;
 	struct mevpn_bd *bd;
 
 	mevpn_init();
-	/* before the first object ends, with what the neighbors have of it */
-	if (!keep && base && base->evpn_model_domain)
+	if (att && !keep) {
+		bgp_evpn_attach_leaves(att, act);
+		/* before the first object ends, with what the neighbors have of it */
 		bgp_evpn_lease_instance_leaves();
+	}
 	/* one lookup per object: the declarations by VNI */
 	mevpn_decls_sort(decls);
 	/*
@@ -2225,23 +2271,8 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	mevpn_ipvrfs_release(new, keep);
 	if (keep)
 		return;
-	/* EVPN is off until the apply finds an instance for it */
-	mevpn.on = false;
-	mevpn.went_on = false;
-	if (!base || !base->evpn_model_domain)
-		return;
-	base->evpn_model_domain = false;
-	bgp_evpn_lease_instance_changed();
-	bgp_evpn_es_evpn_changed(base);
-	/*
-	 * It runs on: its segments have no RD any more, then the domain's
-	 * settings go back to their defaults. One that ends takes the routes of
-	 * its segments with it (bgp_evpn_es_cleanup_routes()).
-	 */
-	if (fate == BGP_EVPN_BASE_LEAVE_STAYING) {
-		mevpn_rd_pass();
-		mevpn_domain_apply(base, NULL);
-	}
+	if (att)
+		mevpn_leave_ends(att, act);
 }
 
 /*
@@ -2293,6 +2324,8 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 {
 	struct bgp *base;
 	const struct lyd_node *domain = mevpn_domain(new);
+	struct bgp_evpn_attach_facts facts = { .made = true };
+	struct bgp_evpn_domain *dom;
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct bgp_evpn_vni_want want;
 	struct mevpn_decl *decls, *d;
@@ -2304,12 +2337,12 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	struct evpn_bd *vpn;
 	struct mevpn_at at;
 	struct mevpn_bd *bd;
+	enum bgp_evpn_attach_act act;
 	bool made, evis_moved = false;
 	uint32_t evi;
 
 	/* the underlay of the final tree, its instance made by now */
-	strlcpy(mevpn.underlay_vrf, mevpn_tree_underlay_vrf(new), sizeof(mevpn.underlay_vrf));
-	base = mevpn_instance_of_vrf(mevpn.underlay_vrf);
+	base = mevpn_instance_of_vrf(mevpn_tree_underlay_vrf(new));
 	mevpn_init();
 	/*
 	 * The declarations, read once: the registry holds them whether EVPN
@@ -2318,10 +2351,14 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	decls = mevpn_decls(new);
 	ipdecls = mevpn_ipdecls(new);
 	mevpn_registry_update(new, decls, ipdecls);
-	if (!base || !mevpn_tree_on(new)) {
+	dom = domain ? bgp_evpn_domain_find(yang_dnode_get_string(domain, "name")) : NULL;
+	facts.attached = dom && dom->attachment;
+	facts.domain_stays = facts.underlay_stays = true;
+	facts.wanted_runs = dom && base && mevpn_tree_on(new);
+	act = bgp_evpn_attach_decide(&facts);
+	if (act == BGP_EVPN_ATTACH_NONE) {
 		darr_free(decls);
 		darr_free(ipdecls);
-		mevpn.on = false;
 		/*
 		 * EVPN off: the role goes where bgpd keeps it without EVPN, to
 		 * the default instance (none without one), as at the end of
@@ -2333,13 +2370,12 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	}
 	/* the instance of the underlay takes the role, its MH settings start from the defaults */
 	bgp_set_evpn(base);
-	if (!base->evpn_model_domain) {
-		base->evpn_model_domain = true;
+	if (act == BGP_EVPN_ATTACH_TAKE) {
+		bgp_evpn_attach_take(dom, base);
 		bgp_evpn_lease_instance_changed();
 		bgp_evpn_es_evpn_changed(base);
 		mevpn.went_on = true;
 	}
-	mevpn.on = true;
 	mevpn_domain_apply(base, domain);
 
 	darr_foreach_p (decls, d) {
@@ -2455,7 +2491,7 @@ void bgp_model_evpn_requests(void)
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
 
-	if (!mevpn.inited || !mevpn.on)
+	if (!mevpn.inited || !mevpn_on())
 		return;
 	if (mevpn.went_on) {
 		mevpn.went_on = false;
@@ -2479,7 +2515,7 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 	struct mevpn_bd *bd;
 
 	/* in an apply the objects are not those of its tree yet: it has a pass, and follows it */
-	if (!mevpn.inited || !mevpn.on || mevpn.applying || bgp != mevpn_base())
+	if (!mevpn.inited || !mevpn_on() || mevpn.applying || bgp != mevpn_base())
 		return;
 	mevpn_rd_pass();
 	/*
@@ -2523,7 +2559,7 @@ void bgp_model_evpn_endpoints_follow(struct bgp *bgp)
 	struct evpn_bd *vpn;
 	struct mevpn_bd *bd;
 
-	if (!mevpn.inited || !mevpn.on || bgp != mevpn_base())
+	if (!mevpn.inited || !mevpn_on() || bgp != mevpn_base())
 		return;
 	ipaddr_set_v4(&endpoint, bgp->router_id);
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
@@ -2539,11 +2575,32 @@ void bgp_model_evpn_endpoints_follow(struct bgp *bgp)
 	bgp_evpn_es_endpoint_follow(bgp, &endpoint);
 }
 
+/*
+ * bgpd ends: the domain leaves in front of its registry and of the tables that its
+ * routes came from. The sessions with the neighbors and with zebra are closed,
+ * so nothing is withdrawn. What zebra keeps of it is what its record of a restart
+ * protects.
+ */
+static void mevpn_stops(void)
+{
+	struct bgp_evpn_attachment *att = mevpn_attachment();
+	const struct bgp_evpn_attach_facts facts = { .attached = att, .stops = true };
+	const enum bgp_evpn_attach_act act = bgp_evpn_attach_decide(&facts);
+
+	if (act != BGP_EVPN_ATTACH_LEAVE_SILENT)
+		return;
+	bgp_evpn_attach_leaves(att, act);
+	bgp_evpn_bds_end(att->transport);
+	bgp_evpn_es_hosts_leave();
+	bgp_evpn_attach_left(att);
+}
+
 void bgp_model_evpn_terminate(void)
 {
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
 
+	mevpn_stops();
 	bgp_evpn_domain_terminate();
 	if (!mevpn.inited)
 		return;
@@ -2618,7 +2675,7 @@ static struct mevpn_bd *mevpn_of_message(struct bgp *bgp, const struct zapi_evpn
 	struct bgp *base = mevpn_base();
 	struct mevpn_bd *bd;
 
-	if (!bgp || !base || bgp != base || (add && !mevpn.on))
+	if (!bgp || !base || bgp != base || (add && !mevpn_on()))
 		return NULL;
 	bd = mevpn_of_name(name);
 	if (bd)
@@ -2741,7 +2798,7 @@ static void mevpn_replay_again(struct event *event)
 
 bool bgp_model_evpn_replay_all_done(vrf_id_t vrf_id, uint8_t ready, bool complete, uint32_t id)
 {
-	struct bgp *base = mevpn.inited && mevpn.on ? mevpn_base() : NULL;
+	struct bgp *base = mevpn.inited && mevpn_on() ? mevpn_base() : NULL;
 
 	/*
 	 * The answer of a read of an underlay bgpd left (zebra moved after
@@ -3007,7 +3064,7 @@ bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
 			     const struct zapi_evpn_l3_said *said)
 {
-	struct mevpn_ipvrf *ip = mevpn.on ? mevpn_ipvrf_of_name(name) : NULL;
+	struct mevpn_ipvrf *ip = mevpn_on() ? mevpn_ipvrf_of_name(name) : NULL;
 	struct mevpn_ipvrf_at at;
 
 	if (!ip) {
@@ -3077,7 +3134,7 @@ void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 	else if (bgp_vrf->l3vni)
 		bgp_evpn_local_l3vni_del_bgp(bgp_vrf, bgp_vrf->l3vni);
 
-	if (mevpn.on && bgp_vrf == mevpn_base())
+	if (mevpn_on() && bgp_vrf == mevpn_base())
 		bgp_evpn_zebra_transport_away(bgp_vrf);
 }
 
@@ -3343,7 +3400,7 @@ void bgp_model_evpn_vty_init(void)
  */
 static const struct bgp *mevpn_replay_base(void)
 {
-	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;
+	const struct bgp *base = mevpn_on() ? mevpn_base() : NULL;
 
 	return base && base->vrf_id != VRF_UNKNOWN ? base : NULL;
 }

@@ -718,11 +718,13 @@ extern bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi
  */
 extern void bgp_evpn_path_es_look(struct bgp_path_info *route);
 /*
- * EVPN runs over bgp now or does not any more, its flag and the role are written.
- * The received routes of hosts join their segments or leave them, and are
- * selected by what the segments are now.
+ * A domain runs over bgp now or leaves it (bgp_evpn_runs_over()). The received
+ * routes of hosts join their segments or leave them, and are selected by what the
+ * segments are now.
  */
 extern void bgp_evpn_es_evpn_changed(struct bgp *bgp);
+/* No received route is on a segment any more. Nothing is selected again. */
+extern void bgp_evpn_es_hosts_leave(void);
 /* pi is or comes from the route of a host on a single-active ES: it alone says where frames go. */
 extern bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi);
 extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,
