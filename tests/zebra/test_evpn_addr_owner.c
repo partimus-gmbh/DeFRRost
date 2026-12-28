@@ -214,6 +214,21 @@ static bool waits(void)
 	       w.route_mac != w.host_mac && !w.wins;
 }
 
+/*
+ * It had answered, its MAC is at a segment since, and nobody hears it there for sure: it is
+ * said on while it is asked, but beside a peer that has the same host as active
+ */
+static bool moves(void)
+{
+	const uint8_t place = w.place[w.host_mac];
+	const bool peer_active = w.route == ZADDR_ROUTE_PEER && !w.refused && !w.proxy &&
+				 t_on(w.route_mac, w.route_seg);
+
+	return port_up(place) && segment_of(place) && w.host == ZADDR_HOST_ANSWERED && w.t_near &&
+	       !w.t_answer && !(peer_active && w.route_mac == w.host_mac) &&
+	       !(w.t_held && t_on(w.t_held_mac, w.t_held_seg) && w.t_held_mac == w.host_mac);
+}
+
 /* nobody knew where the MAC was, that is no other place than an ordinary port */
 static bool words_stay(uint8_t was, uint8_t place)
 {
@@ -271,13 +286,9 @@ static const char *is_wrong(void)
 	const bool peer_active = peer && !w.proxy;
 	const bool remote = w.route == ZADDR_ROUTE_REMOTE;
 	const bool held = w.t_held && t_on(w.t_held_mac, w.t_held_seg);
-	/* it had answered, its MAC is at a segment since, and nobody hears it there for sure */
-	const bool moves = up && segment_of(place) && w.host == ZADDR_HOST_ANSWERED && w.t_near &&
-			   !w.t_answer && !(peer_active && w.route_mac == w.host_mac) &&
-			   !(held && w.t_held_mac == w.host_mac);
 	const bool own = up && w.t_spoke && !is_contested() &&
 			 (is_plain(place) ? w.t_heard[w.host_mac] || w.t_since
-					  : w.t_answer || moves);
+					  : w.t_answer || moves());
 	/* a claim that nobody has answered, against an older route */
 	const bool claim = waits() ||
 			   (w.t_claim && up && (segment_of(place) || is_contested()) && !w.wins);
@@ -308,7 +319,7 @@ static const char *is_wrong(void)
 	if (own && !w.said && !(remote && w.wins) && !(peer && w.wins && w.route_mac != w.host_mac))
 		return "a host here answers, and is not said";
 	if (w.t_robbed)
-		return "an older route has taken the address from a claim";
+		return "an older route has taken the address from a host";
 	if (peer_active && !own && !w.said && !claim)
 		return "an active peer's word stands, and is not said";
 	if (held && w.mac == w.t_held_mac && w.who != ZADDR_REMOTE && !w.said)
@@ -324,7 +335,7 @@ static const char *is_wrong(void)
 	if (w.who == ZADDR_HOST && !w.said && up && !w.t_asks &&
 	    ((w.t_claim && (segment_of(place) || is_contested())) || (!peer && !w.t_since)))
 		return "nobody knows whether the host answers, and it was not asked";
-	if (moves && w.who == ZADDR_HOST && !w.t_asks && !(peer && w.route_mac == w.host_mac))
+	if (moves() && w.who == ZADDR_HOST && !w.t_asks && !(peer && w.route_mac == w.host_mac))
 		return "a host is said on at its new place, and it was not asked";
 	if (waits() && w.who == ZADDR_HOST && !w.t_asks &&
 	    !(w.host == ZADDR_HOST_ANSWERED && w.t_since))
@@ -423,6 +434,10 @@ static void settle(void)
 	    !w.gateway && !w.wins &&
 	    (verdict.who == ZADDR_PEER || verdict.who == ZADDR_REMOTE ||
 	     (verdict.peer_active && !verdict.held)))
+		w.t_robbed = 1;
+	/* the same of a host that is on its way, whoever says another MAC */
+	if (moves() && !w.gateway && !w.wins &&
+	    (verdict.who == ZADDR_PEER || verdict.who == ZADDR_REMOTE))
 		w.t_robbed = 1;
 	/* that an active peer has heard the host is as good as an answer to its claim */
 	if (verdict.peer_active &&
