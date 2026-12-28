@@ -23,6 +23,9 @@ EVENTS = [
     "a message in front of the result",
     "a message in front of the result, a row grows old and a hold time ends",
     "a message in front of the result, a host dies and a packet is sent",
+    "a read in front of the result",
+    "two claims, a read in place of a message",
+    "a read in place of a message, a message in front of the result",
 ]
 FAULTS = [
     "nobody asks",
@@ -36,6 +39,8 @@ FAULTS = [
     "a MAC that comes is an answer",
     "a look that misses is believed",
     "asked without an end",
+    "the row of a read is taken for a message",
+    "a read says nothing of a MAC that is known",
 ]
 
 for start in STARTS:

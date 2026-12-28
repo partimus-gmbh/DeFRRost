@@ -87,6 +87,10 @@ enum fault {
 	FAULT_MISS_IS_BELIEVED,
 	/* what nobody has answered is asked again without an end */
 	FAULT_ASKED_ON,
+	/* the row of a read is taken for a message, and what zebra has written for a claim */
+	FAULT_READ_IS_MESSAGE,
+	/* a read says nothing new of a MAC that zebra has written or knows at the row */
+	FAULT_READ_IS_OLD,
 };
 
 enum promise {
@@ -187,8 +191,11 @@ struct setup {
 	 * that wrote it
 	 */
 	bool late_result;
-	/* what comes from outside, at most */
-	uint8_t claims, deaths, ages, packets, holds, restarts, ports, misses;
+	/*
+	 * What comes from outside, at most. A read of the kernel's table alone shows what zebra
+	 * itself has written: no message tells of it. A read can come in place of a message
+	 */
+	uint8_t claims, deaths, ages, packets, holds, restarts, ports, misses, reads, losses;
 };
 
 struct world {
@@ -252,6 +259,15 @@ static void tell(struct leaf *l, enum word word)
 		return;
 	}
 	l->queue[l->n++] = (struct told){ .row = *row, .word = word };
+}
+
+static void table_read(struct leaf *l)
+{
+	unsigned int at = l->n;
+
+	tell(l, CHECK_FLAG(l->row.state, NUD_REACHABLE) ? ANSWER : KERNELS);
+	if (l->n > at && l->queue[at].row.whose != ZNEIGH_NOBODYS)
+		l->queue[at].row.of_read = fault != FAULT_READ_IS_MESSAGE;
 }
 
 /* false: the MAC is in the row already, and the kernel says nothing */
@@ -655,6 +671,15 @@ static void host_gone(struct leaf *l)
 }
 
 /* zebra reads what the kernel has told, or the result of an operation */
+static bool known_at_row(const struct zneigh_obj *obj, uint8_t mac)
+{
+	bool known = obj->shown.octet[5] == mac;
+
+	for (unsigned int i = 0; i < ZNEIGH_WROTE; i++)
+		known |= obj->wrote[i].octet[5] == mac;
+	return known;
+}
+
 static bool reads(struct leaf *l)
 {
 	const struct told first = l->queue[0];
@@ -680,6 +705,11 @@ static bool reads(struct leaf *l)
 	announced = zneigh_announced(&facts, &first.row, obj);
 	if (fault == FAULT_CLAIM_IS_ANSWER && news == ZNEIGH_NEWS_NOT_ACTIVE && announced)
 		news = ZNEIGH_NEWS_ANSWERED;
+	if (fault == FAULT_READ_IS_OLD && first.row.of_read && known && l->mac != NO_MAC &&
+	    mac != l->mac && known_at_row(&l->obj, mac)) {
+		news = ZNEIGH_NEWS_NONE;
+		announced = false;
+	}
 	if (fault == FAULT_UNKNOWN_NOT_ASKED && l->mac == NO_MAC)
 		announced = false;
 	if (l->mac != NO_MAC) {
@@ -819,7 +849,9 @@ enum happens {
 	BGPD_RESTARTS = ZEBRA_RESTARTS + LEAVES,
 	PORT_GOES = BGPD_RESTARTS + LEAVES,
 	LOOK_MISSES = PORT_GOES + LEAVES,
-	HAPPENS_MAX = LOOK_MISSES + LEAVES,
+	TABLE_READ = LOOK_MISSES + LEAVES,
+	MESSAGE_LOST = TABLE_READ + LEAVES,
+	HAPPENS_MAX = MESSAGE_LOST + LEAVES,
 };
 
 static bool happen(struct world *w, unsigned int what);
@@ -890,7 +922,7 @@ static bool zebra_restarts(struct world *w, unsigned int i)
 	if (!l->row.there)
 		return true;
 	/* zebra reads the kernel's table before it hears bgpd */
-	tell(l, CHECK_FLAG(l->row.state, NUD_REACHABLE) ? ANSWER : KERNELS);
+	table_read(l);
 	return reads(l);
 }
 
@@ -958,6 +990,31 @@ static bool happen(struct world *w, unsigned int what)
 
 	if (what < HOST_DIES)
 		return host_claims(w, (what - HOST_CLAIMS) / 3 + OLD, (what - HOST_CLAIMS) % 3 + 1);
+	if (what >= MESSAGE_LOST) {
+		/*
+		 * Of a host that has spoken or answered, with nothing under way for the row. zebra
+		 * ends when the kernel says that it has dropped messages, so with an operation
+		 * under way the message comes too
+		 */
+		if (!w->left.losses || l->n != 1 || l->queue[0].result ||
+		    l->queue[0].row.whose == ZNEIGH_NOBODYS || l->obj.state == ZFDB_OUT ||
+		    l->obj.state == ZFDB_DUE)
+			return false;
+		w->left.losses--;
+		l->n = 0;
+		table_read(l);
+		return reads(l);
+	}
+	if (what >= TABLE_READ) {
+		if (!w->left.reads || !l->row.there)
+			return false;
+		w->left.reads--;
+		table_read(l);
+		/* as at a start: since when the host has the row nobody can tell */
+		if (l->row.whose == ZNEIGH_HOSTS && l->row.state == NUD_STALE)
+			l->may_ask++;
+		return true;
+	}
 	if (what >= LOOK_MISSES) {
 		if (!w->left.misses || !operation(l, true, false))
 			return false;
@@ -1067,6 +1124,7 @@ static struct key key_of(const struct world *w)
 		for (unsigned int q = 0; q < l->n; q++) {
 			mix(&key, row_value(&l->queue[q].row));
 			mix(&key, l->queue[q].result | l->queue[q].word << 1 |
+					  l->queue[q].row.of_read << 18 |
 					  l->queue[q].outcome.outcome << 8 |
 					  l->queue[q].outcome.replaced << 16 |
 					  l->queue[q].outcome.asked << 17);
@@ -1092,7 +1150,7 @@ static struct key key_of(const struct world *w)
 			  w->restarted << 12 | w->spoke[OLD] << 13 | w->spoke[NEW] << 14);
 	mix(&key, w->left.claims | w->left.deaths << 3 | w->left.ages << 6 | w->left.packets << 9 |
 			  w->left.holds << 12 | w->left.restarts << 15 | w->left.ports << 18 |
-			  w->left.misses << 21);
+			  w->left.misses << 21 | w->left.reads << 24 | w->left.losses << 26);
 	return key;
 }
 
@@ -1298,10 +1356,23 @@ static const struct setup setups[] = {
 	{ .claims = 1, .late_result = true },
 	{ .claims = 1, .late_result = true, .ages = 1, .holds = 1 },
 	{ .claims = 1, .late_result = true, .deaths = 1, .packets = 1 },
+	{ .claims = 1, .late_result = true, .reads = 1 },
+	{ .claims = 2, .losses = 1 },
+	{ .claims = 1, .losses = 1, .late_result = true },
+	{ .claims = 1, .losses = 1, .ages = 1, .holds = 1 },
+	{ .claims = 1, .losses = 1, .deaths = 1, .packets = 1 },
+	{ .claims = 1, .late_result = true, .reads = 1, .ages = 1, .holds = 1 },
+	{ .claims = 1, .late_result = true, .reads = 1, .deaths = 1, .packets = 1 },
+	{ .claims = 1, .late_result = true, .reads = 2 },
+	{ .claims = 1, .late_result = true, .reads = 2, .ages = 1, .holds = 1 },
+	{ .claims = 1, .late_result = true, .reads = 2, .deaths = 1, .packets = 1 },
+	{ .claims = 2, .reads = 1 },
 };
 
 /* From here on the program without an argument takes one way to answer, and one claim */
 #define SETUPS_SHORT 5
+/* and these are walked with an argument alone: tens of millions of states each */
+#define SETUPS_LONG 15
 
 /*
  * The program with an argument walks all that there is, some 220 million states. Without
@@ -1322,6 +1393,17 @@ static const char *const setup_names[] = {
 	"a message in front of the result",
 	"a message in front of the result, a row grows old and a hold time ends",
 	"a message in front of the result, a host dies and a packet is sent",
+	"a read in front of the result",
+	"two claims, a read in place of a message",
+	"a read in place of a message, a message in front of the result",
+	"a read in place of a message, a row grows old and a hold time ends",
+	"a read in place of a message, a host dies and a packet is sent",
+	"a read in front of the result, a row grows old and a hold time ends",
+	"a read in front of the result, a host dies and a packet is sent",
+	"two reads in front of the result",
+	"two reads in front of the result, a row grows old and a hold time ends",
+	"two reads in front of the result, a host dies and a packet is sent",
+	"two claims, a read",
 };
 
 static size_t states;
@@ -1334,7 +1416,7 @@ static size_t states;
 static bool walked_short(unsigned int which, unsigned int kind)
 {
 	return kind == 2 || (kind == 6 && which < SETUPS_SHORT) ||
-	       (kind == 0 && setups[which].misses);
+	       (kind == 0 && (setups[which].misses || setups[which].losses));
 }
 
 static enum promise walked_all(enum start start, unsigned int which)
@@ -1346,7 +1428,8 @@ static enum promise walked_all(enum start start, unsigned int which)
 		if (!walk_all && !walked_short(which, kind))
 			continue;
 		if (!walk_all && fault == FAULT_NONE &&
-		    (start != START_NOBODY || which >= SETUPS_SHORT) && !setup.misses)
+		    (start != START_NOBODY ||
+		     (which >= SETUPS_SHORT && !setup.misses && !setup.losses)))
 			setup.claims = 1;
 		setup.answers_to = kind % 3;
 		setup.both_answer = kind / 3 % 2;
@@ -1381,6 +1464,10 @@ static const struct {
 	{ FAULT_MAC_IS_ANSWER, "a MAC that comes is an answer", START_NOBODY, 5, BROKEN_UNHEARD },
 	{ FAULT_MISS_IS_BELIEVED, "a look that misses is believed", START_NOBODY, 8, BROKEN_REST },
 	{ FAULT_ASKED_ON, "asked without an end", START_BOTH_HEAR, 2, BROKEN_ASKED_TWICE },
+	{ FAULT_READ_IS_MESSAGE, "the row of a read is taken for a message", START_BOTH_HEAR, 12,
+	  BROKEN_REST },
+	{ FAULT_READ_IS_OLD, "a read says nothing of a MAC that is known", START_BOTH_HEAR, 13,
+	  BROKEN_REST },
 };
 
 int main(int argc, char **argv)
@@ -1390,7 +1477,7 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	walk_all = argc > 1;
 	for (enum start start = 0; start < START_MAX; start++)
-		for (unsigned int i = 0; i < array_size(setups); i++) {
+		for (unsigned int i = 0; i < (walk_all ? array_size(setups) : SETUPS_LONG); i++) {
 			snprintfrr(name, sizeof(name), "every order: %s, %s", starts[start],
 				   setup_names[i]);
 			check(name, walked_all(start, i) == KEPT);
