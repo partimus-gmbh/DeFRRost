@@ -99,6 +99,7 @@ enum fault {
 	FAULT_QUESTION_IS_AN_ANSWER,
 	FAULT_MISS_IS_THE_END,
 	FAULT_ASKED_ONCE_ALONE,
+	FAULT_END_BEFORE_THE_RESULT,
 };
 
 static enum fault fault;
@@ -2750,6 +2751,8 @@ static void back_step(struct back *w, enum zfdb_event_kind kind,
 	ev.wish = back_wish(w, &w->obj.shown);
 	if (result)
 		ev.result = *result;
+	if (fault == FAULT_END_BEFORE_THE_RESULT && kind == ZFDB_EV_ANSWER)
+		w->obj.ended = false;
 	if (!zneigh_step(&w->obj, &ev).send)
 		return;
 	w->blind = !w->here;
@@ -3130,7 +3133,7 @@ static uint64_t back_hash(const struct back *w)
 	c.obj[10] = w->obj.next_try > w->now;
 	c.obj[11] = w->obj.sent.heard;
 	c.obj[12] = w->blind | w->own << 1 | w->broke << 2 | w->known << 3 |
-		    (w->late && w->ours) << 4;
+		    (w->late && w->ours) << 4 | w->obj.ended << 5;
 	c.obj[13] = w->obj.given_up | w->obj.asked << 1 | w->obj.again << 2 | w->behind << 3 |
 		    w->may_ask << 4 | w->obj.sent.again << 5 | w->result.asked << 6 |
 		    w->obj.sent.there << 7;
@@ -3610,6 +3613,8 @@ static const struct {
 	{ FAULT_MISS_IS_THE_END, "one look that misses a row is believed", known_rows_right },
 	{ FAULT_ASKED_ONCE_ALONE, "a host that gets its address late is not asked again",
 	  late_backs_right },
+	{ FAULT_END_BEFORE_THE_RESULT, "an end that is read in front of the result is forgotten",
+	  late_backs_right },
 	{ FAULT_WISH_AT_THE_KICK, "the wish is the one of the kick", seq_changed_while_due },
 	{ FAULT_BELL_ENDS_THE_PAUSE, "a message ends the pause", seq_pause },
 	{ FAULT_STATE_COMPARED, "the state of a synchronized row is compared", seq_probes },
@@ -3683,8 +3688,8 @@ int main(int argc, char **argv)
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
 		      walked_states == 595930 && walked_sayings == 111065 &&
-		      walked_claims == 333668 && walked_backs == 63703 &&
-		      walked_static_backs == 151851 && walked_late_backs == 57482 &&
+		      walked_claims == 333668 && walked_backs == 63693 &&
+		      walked_static_backs == 151843 && walked_late_backs == 64756 &&
 		      walked_known == 2116);
 
 	quiet = true;

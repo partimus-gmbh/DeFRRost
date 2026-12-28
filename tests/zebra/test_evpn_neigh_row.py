@@ -71,6 +71,7 @@ FAULTS = [
     "a lost answer is not tried again",
     "one look that misses a row is believed",
     "a host that gets its address late is not asked again",
+    "an end that is read in front of the result is forgotten",
     "the wish is the one of the kick",
     "a message ends the pause",
     "the state of a synchronized row is compared",

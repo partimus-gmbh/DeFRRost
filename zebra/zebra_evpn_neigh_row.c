@@ -514,9 +514,10 @@ bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool tol
 void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row)
 {
 	obj->shown_whose = row->whose;
+	obj->ended = row->whose == ZNEIGH_NOBODYS;
 	/* the end of zebra's question, or a word that makes it one of the past */
-	obj->again = obj->asked && row->whose == ZNEIGH_NOBODYS;
-	if (row->whose == ZNEIGH_NOBODYS || !CHECK_FLAG(row->state, NUD_PROBE))
+	obj->again = obj->asked && obj->ended;
+	if (obj->ended || !CHECK_FLAG(row->state, NUD_PROBE))
 		obj->asked = false;
 	/* a row that nobody has any more says nothing about who had it */
 	if (row->whose == ZNEIGH_NOBODYS)
@@ -778,7 +779,7 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 	bool queued = ev->kind == ZFDB_EV_QUEUED && obj->state == ZFDB_OUT && !obj->request;
 	struct zfdb_event base = ev->base;
 	struct zfdb_do todo;
-	bool asked = false;
+	bool asked = false, again = false;
 
 	switch (ev->kind) {
 	case ZFDB_EV_KICK:
@@ -793,9 +794,14 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		base.stands = ev->result.outcome == ZFDB_DEV_STANDS;
 		base.failed = zfdb_dev_failed(ev->result.outcome) ||
 			      ev->result.outcome == ZFDB_DEV_OUTCOME_NONE;
-		/* the object stays until the kernel tells what came of the question */
+		/*
+		 * The object stays until the kernel tells what came of the question. That can
+		 * have been read in front of this answer
+		 */
 		asked = ev->result.outcome == ZFDB_DEV_LEFT && (ev->result.asked || obj->asked) &&
-			wish_asks_again(&obj->sent) && !obj->sent.again;
+			wish_asks_again(&obj->sent);
+		again = asked ? obj->ended : obj->again || (base.failed && obj->sent.again);
+		base.again = again && !base.failed;
 		base.ends = ev->result.outcome == ZFDB_DEV_NO_ROW ||
 			    (ev->result.outcome == ZFDB_DEV_LEFT && !asked);
 		break;
@@ -817,6 +823,9 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 			obj->service = ev->service;
 		obj->sent = ev->wish;
 		obj->told = false;
+		/* it is in the wish now, or nobody is to be asked any more */
+		obj->again = false;
+		obj->ended = false;
 		if (wish_is_row(&ev->wish))
 			obj_wrote(obj, &ev->wish.mac);
 	}
@@ -826,9 +835,9 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
 	if (todo.answered)
 		obj->last = ev->result;
-	if (todo.answered && !base.failed) {
-		obj->asked = asked;
-		obj->again = false;
+	if (todo.answered) {
+		obj->asked = !again && (asked || (base.failed && obj->asked));
+		obj->again = again;
 	}
 	/* what the kernel told in front of the write was read by now */
 	if (todo.answered && base.stands && !obj->told) {

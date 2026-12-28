@@ -373,6 +373,8 @@ struct zneigh_obj {
 	bool asked;
 	/* it has ended so, and the one question more is to be sent */
 	bool again;
+	/* the last message since the last operation was sent says that nobody has the row */
+	bool ended;
 };
 
 struct zneigh_event {

@@ -1083,7 +1083,8 @@ static struct key key_of(const struct world *w)
 		mix(&key, obj->sent.want | obj->sent.ask << 4 | obj->sent.router_stays << 5 |
 				  obj->sent.mac.octet[5] << 8 | obj->sent.ask_once << 12 |
 				  obj->sent.seen.octet[5] << 16 | obj->asked << 20 |
-				  obj->again << 21 | obj->sent.again << 22 | obj->sent.there << 23);
+				  obj->again << 21 | obj->sent.again << 22 |
+				  obj->sent.there << 23 | obj->ended << 24);
 	}
 	mix(&key, w->alive[OLD] | w->alive[NEW] << 1 | w->has_ip[OLD] << 2 | w->has_ip[NEW] << 3 |
 			  w->ever_answered[OLD] << 4 | w->ever_answered[NEW] << 5 |
