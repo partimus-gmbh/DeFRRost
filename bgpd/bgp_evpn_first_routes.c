@@ -14,6 +14,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_evpn_attach.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_evpn_first_routes.h"
@@ -362,14 +363,14 @@ void bgp_evpn_first_routes_received(struct peer *peer, const struct attr *attr)
 /* darr: the sessions that are configured, or that a neighbor from a range has. */
 static struct bgp_evpn_session *sessions_get(uint64_t now)
 {
-	const struct bgp *bgp = bgp_get_evpn();
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
 	struct bgp_evpn_session *sessions = NULL;
 	const struct listnode *node;
 	struct peer *peer;
 
-	if (!bgp)
+	if (!att)
 		return NULL;
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+	for (ALL_LIST_ELEMENTS_RO(att->transport->peer, node, peer)) {
 		const bool up = peer_established(peer->connection) &&
 				peer->afc_nego[AFI_L2VPN][SAFI_EVPN];
 

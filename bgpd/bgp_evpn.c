@@ -34,6 +34,7 @@
 #include "bgpd/bgp_evpn_vrf_import.h"
 #include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_df.h"
+#include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_router_mac.h"
@@ -5307,10 +5308,10 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 		.concerns = evpn_route_has_rmac,
 		.event = mac,
 	};
-	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp_evpn_attachment *att = NULL;
 
-	if (bgp_evpn)
-		bgp_evpn_import_walk(bgp_evpn, EVPN_IMPORT_UPDATE, tenants, &routes);
+	while ((att = bgp_evpn_attachment_next(att)))
+		bgp_evpn_import_walk(att->transport, EVPN_IMPORT_UPDATE, tenants, &routes);
 }
 
 /* Many instances have the one MAC of their endpoint: it is there once for a row of them */
@@ -5332,13 +5333,15 @@ static void announced_mac_of_bd(struct hash_bucket *bucket, void *arg)
 
 struct ethaddr *bgp_evpn_announced_macs(void)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn(), *bgp_vrf;
+	struct bgp_evpn_attachment *att = NULL;
+	struct bgp *bgp_vrf;
 	struct ethaddr *macs = NULL;
 	struct listnode *node;
 
-	if (!bgp_evpn || !bgp_evpn->evpn_bd_hash)
+	if (!bgp_evpn_attachment_next(NULL))
 		return NULL;
-	hash_iterate(bgp_evpn->evpn_bd_hash, announced_mac_of_bd, &macs);
+	while ((att = bgp_evpn_attachment_next(att)))
+		hash_iterate(att->transport->evpn_bd_hash, announced_mac_of_bd, &macs);
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
 		if (!bgp_vrf->l3vni || !bgp_vrf->evpn_info)
 			continue;
@@ -9064,7 +9067,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 {
 	struct evpn_bd *vpn;
 	struct prefix_evpn p;
-	struct bgp *bgp_evpn = bgp_get_evpn();
 	bool moved;
 
 	/* Lookup VNI. If present and no change, exit. */
@@ -9140,16 +9142,15 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 		bgp_mac_announced_ask();
 
 	/* Tunnel is newly active.
-	 * Add TIP to tip_hash of the EVPN underlay instance (bgp_get_evpn()).
+	 * Add TIP to tip_hash of the instance of the underlay.
 	 */
-	if (bgp_tip_add(bgp, originator_ip) && bgp_evpn)
+	if (bgp_tip_add(bgp, originator_ip))
 		/* The originator_ip was not already present in the
 		 * bgp martian next-hop table as a tunnel-ip, so we
 		 * need to go back and filter routes matching the new
 		 * martian next-hop.
 		 */
-		bgp_filter_evpn_routes_upon_martian_change(bgp_evpn,
-							   BGP_MARTIAN_TUN_IP);
+		bgp_filter_evpn_routes_upon_martian_change(bgp, BGP_MARTIAN_TUN_IP);
 
 	/*
 	 * Create EVPN type-3 route and schedule for processing.
@@ -9431,16 +9432,17 @@ static bool evpn_bd_has_binding(const struct evpn_bd *vpn, const struct prefix *
 enum evpn_gw_place bgp_evpn_gateway_place(const struct bgp_nexthop_cache *bnc, bool *bound)
 {
 	const struct zapi_nht_place *place = &bnc->answer_place;
-	struct bgp *bgp_evpn = bgp_get_evpn();
 	const struct evpn_bd *vpn;
+	struct bgp *transport;
 
 	*bound = false;
 	if (place->kind == ZAPI_NHT_PLACE_UNKNOWN)
 		return EVPN_GW_PLACE_UNKNOWN;
 	/* by the name: another one can have the VNI by now */
-	if (place->kind != ZAPI_NHT_PLACE_BD || !bgp_evpn || !bgp_model_evpn_live(&place->bd))
+	if (place->kind != ZAPI_NHT_PLACE_BD || !bgp_model_evpn_live(&place->bd))
 		return EVPN_GW_PLACE_FOREIGN;
-	vpn = evpn_bd_lookup(bgp_evpn, place->bd.wire.vni);
+	transport = bgp_evpn_domain_transport(bgp_evpn_domain_find(place->bd.domain));
+	vpn = transport ? evpn_bd_lookup(transport, place->bd.wire.vni) : NULL;
 	if (!vpn || evpn_bd_gateway_vrf(vpn) != bnc->bgp)
 		return EVPN_GW_PLACE_FOREIGN;
 	*bound = evpn_bd_has_binding(vpn, &bnc->prefix);

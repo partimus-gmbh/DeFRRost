@@ -1935,7 +1935,6 @@ bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 {
 	struct bgp_path_es_info *es_info = bgp_evpn_path_es_info(pi);
 	struct bgp_evpn_es *es;
-	struct bgp *bgp_evpn;
 
 	/* if the esi is zero just unlink the path from the old es */
 	if (!esi || !memcmp(esi, zero_esi, sizeof(*esi))) {
@@ -1944,10 +1943,6 @@ bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 		return false;
 	}
 
-	bgp_evpn = bgp_get_evpn();
-	if (!bgp_evpn)
-		return false;
-
 	/* setup es_info against the path if it doesn't already exist */
 	if (!es_info)
 		es_info = bgp_evpn_path_es_info_new(pi, vni);
@@ -1955,7 +1950,7 @@ bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 	/* find-create ES */
 	es = bgp_evpn_es_find(esi);
 	if (!es)
-		es = bgp_evpn_es_new(bgp_evpn, esi);
+		es = bgp_evpn_es_new(bgp_dest_bgp(pi->net), esi);
 
 	/* dup check */
 	if (es_info->es == es)
@@ -2710,8 +2705,7 @@ static void bgp_evpn_es_ask(const esi_t *esi)
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	struct listnode *node;
 
-	/* bridge domains and imports are there with the EVPN role alone */
-	if (!bgp_get_evpn() || !es)
+	if (!es)
 		return;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
@@ -4383,11 +4377,11 @@ static enum zclient_send_status bgp_evpn_es_words_send(const struct bgp *bgp,
 static enum zclient_send_status
 bgp_evpn_es_words_tell(struct evpn_bd *vpn, struct bgp_evpn_es_word *const *words, size_t count)
 {
-	const struct bgp *bgp = bgp_get_evpn();
+	const struct bgp *bgp = vpn->mac_table->bgp;
 	enum zclient_send_status ended, said;
 	struct zapi_evpn_name name;
 
-	if (!bgp_zebra_evpn_connected() || !bgp || !IS_BGP_INST_KNOWN_TO_ZEBRA(bgp) ||
+	if (!bgp_zebra_evpn_connected() || !IS_BGP_INST_KNOWN_TO_ZEBRA(bgp) ||
 	    !bgp_model_evpn_vni_name(vpn->vni, &name))
 		return ZCLIENT_SEND_SUCCESS;
 	ended = bgp_evpn_es_words_send(bgp, &name, words, count, false);
@@ -5326,12 +5320,8 @@ static void bgp_evpn_remote_es_evi_flush(struct bgp_evpn_es_evi *es_evi)
 {
 	struct listnode *node = NULL;
 	struct listnode *nnode = NULL;
+	struct bgp *bgp = es_evi->vpn->mac_table->bgp;
 	struct bgp_evpn_es_evi_vtep *evi_vtep;
-	struct bgp *bgp;
-
-	bgp = bgp_get_evpn();
-	if (!bgp)
-		return;
 
 	/* delete all VTEPs */
 	for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, node, nnode,
@@ -6788,15 +6778,14 @@ void bgp_evpn_es_members_look(struct bgp_evpn_es *es)
 	struct listnode *evi_node, *evi_next, *vtep_node, *vtep_next;
 	struct bgp_evpn_es_evi_vtep *vtep;
 	struct bgp_evpn_es_evi *es_evi;
-	struct bgp *bgp = bgp_get_evpn();
 
-	if (!bgp || !CHECK_FLAG(es->flags, BGP_EVPNES_REMOTE))
+	if (!CHECK_FLAG(es->flags, BGP_EVPNES_REMOTE))
 		return;
 	for (ALL_LIST_ELEMENTS(es->es_evi_list, evi_node, evi_next, es_evi)) {
 		if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_REMOTE))
 			continue;
 		for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, vtep_node, vtep_next, vtep))
-			bgp_evpn_es_evi_vtep_re_eval_active(bgp, vtep);
+			bgp_evpn_es_evi_vtep_re_eval_active(es_evi->vpn->mac_table->bgp, vtep);
 	}
 }
 

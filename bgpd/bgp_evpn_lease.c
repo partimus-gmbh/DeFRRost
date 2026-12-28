@@ -200,13 +200,13 @@ static struct evpn_lease_session lease_session_facts(const struct peer *peer)
 /* Main thread, behind each change of the sessions that count */
 static void lease_words_look(void)
 {
-	const struct bgp *bgp = bgp_get_evpn();
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
 	bool counts = false, hears = false;
 	const struct listnode *node;
 	const struct peer *peer;
 
-	if (bgp && lease_wanted())
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+	if (att && lease_wanted())
+		for (ALL_LIST_ELEMENTS_RO(att->transport->peer, node, peer)) {
 			const struct evpn_lease_session session = lease_session_facts(peer);
 
 			counts |= peer->connection->evpn_lease.counts;
@@ -350,12 +350,12 @@ void bgp_evpn_lease_instance_leaves(void)
 
 void bgp_evpn_lease_instance_changed(void)
 {
-	struct bgp *bgp = bgp_get_evpn();
+	const struct bgp_evpn_attachment *att = bgp_evpn_attachment_next(NULL);
 	struct listnode *node;
 	struct peer *peer;
 
-	if (bgp)
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+	if (att)
+		for (ALL_LIST_ELEMENTS_RO(att->transport->peer, node, peer)) {
 			peer->connection->evpn_routes_out = false;
 			if (peer_established(peer->connection))
 				/* asks for the packets of each family, and comes to an end */

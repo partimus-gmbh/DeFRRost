@@ -43,6 +43,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_farewell.h"
@@ -3509,14 +3510,21 @@ static bool neighbor_that_told_goes(void)
 /* What was heard in one instance is nothing for another one. */
 static bool the_instance_moves(void)
 {
+	struct bgp_evpn_attachment *att = base->evpn_attachment;
+	struct bgp_evpn_domain *dom = att->domain;
 	bool right;
 
 	neighbor_told(true);
 	right = bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_set_evpn(NULL);
+	bgp_commit_hold_take();
+	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
+	bgp_evpn_attach_left(att);
+	bgp_evpn_df_instance_moved();
 	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_set_evpn(base);
+	bgp_evpn_attach_take(dom, base);
+	bgp_evpn_df_instance_moved();
 	right &= bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
+	bgp_commit_hold_release();
 	settled();
 	return right;
 }

@@ -54,6 +54,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_first_routes.h"
+#include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_gateway_judge.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -3912,8 +3913,8 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 {
 	struct stream *s = zclient->ibuf;
 	struct ipaddr *ips = NULL;
-	struct bgp *bgp = bgp_get_evpn();
 	struct zapi_evpn_name name;
+	struct bgp *bgp;
 	struct evpn_bd *vpn;
 	struct ethaddr mac;
 	uint16_t count;
@@ -3937,6 +3938,7 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 		darr_free(ips);
 		return 0;
 	}
+	bgp = bgp_evpn_domain_transport(bgp_evpn_domain_find(name.domain));
 	vpn = bgp ? evpn_bd_lookup(bgp, vni) : NULL;
 	if (!vpn) {
 		darr_free(ips);

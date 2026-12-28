@@ -65,6 +65,11 @@ void bgp_evpn_attach_left(struct bgp_evpn_attachment *att)
 	bgp_unlock(transport);
 }
 
+struct bgp *bgp_evpn_domain_transport(const struct bgp_evpn_domain *dom)
+{
+	return dom && dom->attachment ? dom->attachment->transport : NULL;
+}
+
 struct bgp_evpn_attachment *bgp_evpn_attachment_next(const struct bgp_evpn_attachment *att)
 {
 	const struct bgp_evpn_domain *dom = att ? bgp_evpn_domain_next(att->domain)
