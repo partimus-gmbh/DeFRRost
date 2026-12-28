@@ -2136,6 +2136,26 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 	return 0;
 }
 
+void zebra_evpn_mac_peers_end(struct zebra_mac *mac)
+{
+	struct zevpn_mac_owners own = mac->own;
+	const struct zevpn_mac_word was = zebra_evpn_mac_word(mac);
+	uint32_t todo;
+
+	/* it was a peer's alone, or its port was away */
+	if (own.host == ZEVPN_MAC_HOST_SILENT) {
+		zebra_evpn_del_local_mac(mac->zevpn, mac, true);
+		return;
+	}
+	todo = zebra_evpn_mac_step(mac, &own,
+				   &(struct zevpn_mac_event){ .type = ZEVPN_MAC_PEERS_END });
+	if (!zevpn_mac_owners_differ(&own, &mac->own))
+		return;
+	zebra_evpn_mac_owners_set(mac, &own, todo);
+	zebra_evpn_mac_fwd_changed(mac);
+	zebra_evpn_mac_tell(mac, &was, false);
+}
+
 int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 			     bool clear_static)
 {

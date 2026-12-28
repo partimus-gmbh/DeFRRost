@@ -252,8 +252,9 @@ static uint8_t zebra_evpn_rcv_outcome(const struct zebra_evpn *zevpn,
 		return ZEBRA_EVPN_RCV_NONE;
 	if (!CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_SYNC_PATH))
 		return ZEBRA_EVPN_RCV_REMOTE;
-	/* an ES not ready takes nothing, a peer's static entry is not synced */
+	/* an ES not ready takes nothing, nor a closed form, and a peer's static entry is not synced */
 	if (!zebra_evpn_rem_macip_is_sync(r->flags, &r->esi) ||
+	    zebra_evpn_es_dp_closed(zebra_evpn_es_find(&r->esi)) ||
 	    zebra_evpn_rcv_flags_static(zevpn, r->flags))
 		return ZEBRA_EVPN_RCV_NONE;
 	return ZEBRA_EVPN_RCV_SYNC;
@@ -277,6 +278,34 @@ static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_ev
 	r->applied = now;
 	if (now != ZEBRA_EVPN_RCV_NONE)
 		zebra_evpn_rcv_route_install(zevpn, r);
+}
+
+struct rcv_segment {
+	const struct zebra_evpn_es *es;
+	/* a darr */
+	struct zebra_evpn_rcv_route **routes;
+};
+
+static void zebra_evpn_rcv_segment_evpn(struct zebra_evpn *zevpn, void *arg)
+{
+	struct rcv_segment *segment = arg;
+	struct zebra_evpn_rcv_route *r, **i;
+
+	frr_each (zebra_evpn_rcv_routes, &zevpn->rcv.routes, r)
+		if (CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_SYNC_PATH) &&
+		    !memcmp(&r->esi, &segment->es->esi, sizeof(r->esi)))
+			*darr_append(segment->routes) = r;
+	darr_foreach_p (segment->routes, i)
+		zebra_evpn_rcv_route_apply(zevpn, *i, NULL);
+	darr_reset(segment->routes);
+}
+
+void zebra_evpn_rcv_segment_changed(const struct zebra_evpn_es *es)
+{
+	struct rcv_segment segment = { .es = es };
+
+	zevpn_l2_walk(zebra_evpn_rcv_segment_evpn, &segment);
+	darr_free(segment.routes);
 }
 
 void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct ethaddr *mac,

@@ -57,6 +57,12 @@ extern void zevpn_hosts_link(struct zebra_mac *mac);
 /* The word for the VLAN, its number or the form of the port can be another one */
 extern void zevpn_hosts_changed(struct zebra_evpn_es_evi *es_evi);
 
+/*
+ * The form of the segment's port can be another one, and each of its VLANs has heard of it by
+ * zevpn_hosts_changed()
+ */
+extern void zevpn_hosts_form_changed(struct zebra_evpn_es *es);
+
 /* A pass of the loop has ended: fact is the segment in its picture */
 extern void zevpn_hosts_looked(struct zebra_evpn_es *es, const struct zevpn_dp_picture *picture,
 			       const struct zevpn_dp_es *fact);

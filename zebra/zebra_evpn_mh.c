@@ -315,6 +315,7 @@ static void zebra_evpn_es_lock_moved(struct zebra_evpn_es *es, const char *calle
 			   es->port_lock.locked ? "locked" : "free", caller);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		zebra_evpn_es_evi_count(es_evi);
+	zevpn_hosts_form_changed(es);
 	es->df_moved = true;
 	/* bgpd counts the hosts of a locked port as remote ones, and has this from here alone */
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
@@ -2521,6 +2522,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	es->zif = zif;
 	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = zif->ifp->ifindex;
+	es->hosts_closed = zebra_evpn_es_dp_closed(es);
 	if (zebra_evpn_es_port_up(zif))
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	zfdb_dev_kick_es(es);
@@ -3031,6 +3033,7 @@ void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 	evpn_port_entry(&es->port_lock, entry);
 	/* what bgpd said was said to the entry as it was */
 	zebra_evpn_es_df_life_begins(es);
+	zevpn_hosts_form_changed(es);
 	/* the form of the port goes by the entry too */
 	es->df_moved = true;
 	zebra_evpn_es_role_eval(es, __func__);

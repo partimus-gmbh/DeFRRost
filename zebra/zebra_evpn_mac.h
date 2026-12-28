@@ -301,6 +301,11 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *ifp,
 				    const struct ethaddr *macaddr, vlanid_t vid, bool sticky,
 				    bool local_inactive, bool dp_static, struct zebra_mac *mac);
+/*
+ * No peer of the MAC's segment has a part in it any more, and nothing is held for one. A MAC
+ * that only a peer had ends.
+ */
+void zebra_evpn_mac_peers_end(struct zebra_mac *mac);
 int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool clear_static);
 void zebra_evpn_mac_ifp_del(struct interface *ifp);
 void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);

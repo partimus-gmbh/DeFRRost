@@ -234,6 +234,13 @@ extern void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct e
 					bool remote_alone);
 
 /*
+ * The form of the segment's port is another one: a closed one shares no hosts. What the
+ * routes of its peers have made goes, or comes, in every instance.
+ */
+struct zebra_evpn_es;
+extern void zebra_evpn_rcv_segment_changed(const struct zebra_evpn_es *es);
+
+/*
  * The number that a host heard at the port of the segment esi has by all routes that are
  * kept for the MAC, with an address or without (zevpn_hosts_seq())
  */

@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 
+#include "lib/darr.h"
 #include "lib/debug.h"
 #include "lib/frrevent.h"
 #include "lib/json.h"
@@ -24,6 +25,8 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
+#include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_rcv.h"
 
 DECLARE_DLIST(zevpn_hosts_macs, struct zebra_mac, host_item);
 DECLARE_DLIST(zevpn_hosts_turns, struct zebra_evpn_es_evi, hosts.turn);
@@ -383,6 +386,56 @@ void zevpn_hosts_end(struct zebra_evpn_es_evi *es_evi)
 	if (h->in_turns)
 		zevpn_hosts_turns_del(&hosts.turns, es_evi);
 	h->in_turns = false;
+}
+
+/* ---- the form of the port ---- */
+
+/*
+ * What the peers of the segment have a part in ends at once and nothing is held for them:
+ * the ordinary end of a peer's route waits minutes for the host to speak, and a host that
+ * nobody has heard here would be announced from a closed port meanwhile. An address that
+ * the host has not said here goes, with bgpd's route of it.
+ */
+static void hosts_peers_end(struct zebra_mac *mac)
+{
+	struct listnode *node, *nnode;
+	struct zebra_neigh *n;
+
+	for (ALL_LIST_ELEMENTS(mac->neigh_list, node, nnode, n)) {
+		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+			continue;
+		/* the end of a peer's route in front of this can have taken its mark already */
+		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
+			zebra_evpn_neigh_clear_sync_info(n);
+			continue;
+		}
+		if (zebra_evpn_neigh_is_ready_for_bgp(n))
+			zebra_evpn_neigh_send_del_to_client(n, n->state, false);
+		zebra_evpn_neigh_clear_sync_info(n);
+		zebra_evpn_neigh_del(mac->zevpn, n);
+	}
+	zebra_evpn_mac_peers_end(mac);
+}
+
+void zevpn_hosts_form_changed(struct zebra_evpn_es *es)
+{
+	const bool closed = zebra_evpn_es_dp_closed(es);
+	struct zebra_mac **macs = NULL, **i, *mac;
+	struct listnode *node;
+
+	if (es->hosts_closed == closed)
+		return;
+	es->hosts_closed = closed;
+	/* each VLAN has made its step: no turn ends what comes here, and no look of before counts */
+	zebra_evpn_rcv_segment_changed(es);
+	if (!closed)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		if (zevpn_mac_is_here(&mac->own))
+			*darr_append(macs) = mac;
+	darr_foreach_p (macs, i)
+		hosts_peers_end(*i);
+	darr_free(macs);
 }
 
 /* ---- the rows of the bridge ---- */

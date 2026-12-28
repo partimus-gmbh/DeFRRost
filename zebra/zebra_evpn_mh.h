@@ -115,6 +115,8 @@ struct zebra_evpn_es {
 	/* [EVPNES_LOCAL] what its entry says, and whether the port is locked */
 	enum evpn_es_entry entry;
 	struct evpn_port_lock port_lock;
+	/* the form of the port that its hosts were made for (zevpn_hosts_form_changed()) */
+	bool hosts_closed;
 	/* what bgpd said of the port last, newest 0: nothing, and its session */
 	struct zapi_evpn_es_port port_said;
 	uint32_t port_said_session;
