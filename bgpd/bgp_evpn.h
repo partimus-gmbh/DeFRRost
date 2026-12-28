@@ -26,6 +26,13 @@ static inline bool bgp_evpn_enabled(const struct bgp *bgp)
 }
 
 #define EVPN_ENABLED(bgp) bgp_evpn_enabled(bgp)
+
+/* The role alone does not say it: while no domain runs, the default instance keeps the role. */
+static inline bool bgp_evpn_runs_over(const struct bgp *bgp)
+{
+	return bgp && bgp == bgp_get_evpn() && bgp_evpn_enabled(bgp);
+}
+
 static inline int is_evpn_enabled(void)
 {
 	struct bgp *bgp = NULL;

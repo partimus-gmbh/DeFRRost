@@ -2232,6 +2232,7 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 		return;
 	base->evpn_model_domain = false;
 	bgp_evpn_lease_instance_changed();
+	bgp_evpn_es_evpn_changed(base);
 	/*
 	 * It runs on: its segments have no RD any more, then the domain's
 	 * settings go back to their defaults. One that ends takes the routes of
@@ -2335,6 +2336,7 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	if (!base->evpn_model_domain) {
 		base->evpn_model_domain = true;
 		bgp_evpn_lease_instance_changed();
+		bgp_evpn_es_evpn_changed(base);
 		mevpn.went_on = true;
 	}
 	mevpn.on = true;
