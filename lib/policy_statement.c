@@ -289,8 +289,29 @@ const char *policy_statement_entry_name(const struct policy_statement *statement
 							   : NULL;
 }
 
+/* One entry with a list is asked as fast as the index is. */
+#define POLICY_INDEX_ENTRIES 2
+
 void policy_statement_lists_changed(struct policy_statement *statement)
 {
+	struct policy_index_entry *entries = NULL;
+	const struct entry *entry;
+	uint32_t listed = 0;
+
+	policy_index_free(statement->index);
+	statement->index = NULL;
+	if (!statement->body)
+		return;
+	darr_foreach_p (statement->body->entries, entry) {
+		*darr_append(entries) = (struct policy_index_entry){
+			.listed = entry->list != NULL,
+			.set = entry->list ? entry->list->set : NULL,
+		};
+		listed += entry->list != NULL;
+	}
+	if (listed >= POLICY_INDEX_ENTRIES)
+		statement->index = policy_index_new(entries, darr_len(entries));
+	darr_free(entries);
 }
 
 struct policy_body *policy_statement_exchange(struct policy_statement *statement,
