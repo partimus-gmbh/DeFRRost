@@ -25,6 +25,7 @@
 
 #include "zebra/zebra_router.h"
 #include "zebra/zserv.h"
+#include "zebra/zebra_vown_wire.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_rnh.h"
@@ -4539,6 +4540,20 @@ DEFUN (show_zebra_metaq_counters,
 	return zebra_show_metaq_counter(vty, uj);
 }
 
+DEFUN (show_zebra_virtual_router,
+       show_zebra_virtual_router_cmd,
+       "show zebra virtual-router [json]",
+       SHOW_STR
+       ZEBRA_STR
+       "The devices with a virtual router's MAC\n"
+       JSON_STR)
+{
+	struct json_object *json = use_json(argc, argv) ? json_object_new_object() : NULL;
+
+	zvown_show(vty, json);
+	return json ? vty_json(vty, json) : CMD_SUCCESS;
+}
+
 DEFUN_HIDDEN (show_frr,
 	      show_frr_cmd,
 	      "show frr",
@@ -4702,6 +4717,7 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &show_dataplane_cmd);
 	install_element(VIEW_NODE, &show_dataplane_providers_cmd);
 	install_element(VIEW_NODE, &show_zebra_metaq_counters_cmd);
+	install_element(VIEW_NODE, &show_zebra_virtual_router_cmd);
 	install_element(VIEW_NODE, &zebra_test_metaq_plug_cmd);
 	install_element(VIEW_NODE, &zebra_test_lost_routes_cmd);
 	install_element(VIEW_NODE, &show_zebra_test_lost_routes_cmd);

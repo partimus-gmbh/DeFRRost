@@ -150,6 +150,13 @@ Show and Debug Commands
    a router runs for. Specifying ``json`` will dump each router state in a JSON
    array.
 
+.. clicmd:: show zebra virtual-router [json]
+
+   Shows, for each parent device, the elections that zebra has for it and the
+   macvlans with their virtual MACs: whether zebra holds the device down, whether
+   its addresses, the bridge's own entry and the drop filter are in, and what the
+   kernel has refused.
+
 .. clicmd:: debug vrrp [{protocol|packets|sockets|ndisc|arp|zebra}]
 
    Toggle debugging logs for VRRP components.
