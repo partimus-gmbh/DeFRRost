@@ -99,8 +99,7 @@ int main(void)
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_ALLOWAS_IN);
 	peer->own_as[AFI_IP][SAFI_UNICAST].allowance.kind = OWN_AS_COUNT;
 	peer->own_as[AFI_IP][SAFI_UNICAST].allowance.number = 3;
-	peer->allowas_in_rmap[AFI_IP][SAFI_UNICAST].name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, "RM");
-	peer->allowas_in_rmap[AFI_IP][SAFI_UNICAST].rmap = map;
+	bgp_rmap_bind(&peer->allowas_in_rmap[AFI_IP][SAFI_UNICAST], "RM");
 
 	stream_reset(peer->connection->curr);
 	stream_write(peer->connection->curr, attrs, sizeof(attrs));

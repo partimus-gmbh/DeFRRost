@@ -21,6 +21,7 @@
 #include "asn.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_policy_bind.h"
 #include "bgpd/bgp_ra.h"
 #include "bgpd/bgp_zebra_slot.h"
 
@@ -312,12 +313,6 @@ struct bgp_master {
 };
 DECLARE_QOBJ_TYPE(bgp_master);
 
-/* BGP route-map structure.  */
-struct bgp_rmap {
-	char *name;
-	struct route_map *map;
-};
-
 struct bgp_redist {
 	unsigned short instance;
 
@@ -341,9 +336,7 @@ struct srv6_policy {
 	struct in6_addr *sid;
 	struct srv6_locator *sid_locator;
 	struct in6_addr *zebra_sid_last_sent;
-	char *rmap_name;
-	/* the map of rmap_name, counted (route_map_binding_resolve()) */
-	struct route_map *rmap;
+	struct bgp_rmap rmap;
 	uint32_t flags;
 #define SRV6_POLICY_FLAG_BEHAVIOR_DT46 (1 << 0)
 #define SRV6_POLICY_FLAG_SID_AUTO      (1 << 1)
@@ -354,8 +347,7 @@ struct vpn_policy {
 	afi_t afi;
 	struct ecommunity *rtlist[BGP_VPN_POLICY_DIR_MAX];
 	struct ecommunity *import_redirect_rtlist;
-	char *rmap_name[BGP_VPN_POLICY_DIR_MAX];
-	struct route_map *rmap[BGP_VPN_POLICY_DIR_MAX];
+	struct bgp_rmap rmap[BGP_VPN_POLICY_DIR_MAX];
 
 	/* should be mpls_label_t? */
 	uint32_t tovpn_label; /* may be MPLS_LABEL_NONE */
@@ -1479,45 +1471,22 @@ enum update_type { UPDATE_TYPE_NONE, UPDATE_TYPE_WITHDRAW, UPDATE_TYPE_ADVERTISE
 
 /* BGP filter structure. */
 struct bgp_filter {
-	/* Distribute-list.  */
-	struct {
-		char *name;
-		struct access_list *alist;
-	} dlist[FILTER_MAX];
-
-	/* Prefix-list.  */
-	struct {
-		char *name;
-		struct prefix_list *plist;
-	} plist[FILTER_MAX];
-
+	struct bgp_dlist dlist[FILTER_MAX];
+	struct bgp_plist plist[FILTER_MAX];
 	/* Filter-list.  */
-	struct {
-		char *name;
-		struct as_list *aslist;
-	} aslist[FILTER_MAX];
-
-	/* Route-map.  */
-	struct {
-		char *name;
-		struct route_map *map;
-	} map[RMAP_MAX];
+	struct bgp_aslist aslist[FILTER_MAX];
+	struct bgp_rmap map[RMAP_MAX];
 
 	/* Unsuppress-map.  */
-	struct {
-		char *name;
-		struct route_map *map;
-	} usmap;
+	struct bgp_rmap usmap;
 
 	/* Advertise-map */
 	struct {
-		char *aname;
-		struct route_map *amap;
+		struct bgp_rmap amap;
 
 		bool condition;
 
-		char *cname;
-		struct route_map *cmap;
+		struct bgp_rmap cmap;
 
 		enum update_type update_type;
 	} advmap;
@@ -2316,10 +2285,7 @@ struct peer {
 	bool md5_installed;
 
 	/* default-originate route-map.  */
-	struct {
-		char *name;
-		struct route_map *map;
-	} default_rmap[AFI_MAX][SAFI_MAX];
+	struct bgp_rmap default_rmap[AFI_MAX][SAFI_MAX];
 
 #ifdef DEV_BUILD
 	/* No UPDATEs are built for this peer while set */
@@ -2547,10 +2513,7 @@ struct peer {
 	struct own_as_setting own_as[AFI_MAX][SAFI_MAX];
 
 	/* allowas-in with route-map. */
-	struct {
-		char *name;
-		struct route_map *rmap;
-	} allowas_in_rmap[AFI_MAX][SAFI_MAX];
+	struct bgp_rmap allowas_in_rmap[AFI_MAX][SAFI_MAX];
 
 	/* soo */
 	struct ecommunity *soo[AFI_MAX][SAFI_MAX];
@@ -2724,9 +2687,9 @@ struct peer {
 DECLARE_QOBJ_TYPE(peer);
 
 /* Inherit peer attribute from peer-group. */
-/* A route-map binding that counts its map: the member holds the group's, counted. */
+/* A route-map: the member is a user of the group's map like the group. */
 #define PEER_RMAP_ATTR_INHERIT(peer, group, attr)                                                 \
-	route_map_binding_set(&(peer)->attr, (group)->conf->attr)
+	bgp_rmap_bind(&(peer)->attr, (group)->conf->attr.name)
 #define PEER_ATTR_INHERIT(peer, group, attr)                                   \
 	((peer)->attr = (group)->conf->attr)
 #define PEER_STR_ATTR_INHERIT(peer, group, attr, mt)                           \
@@ -3478,9 +3441,7 @@ extern void peer_update_source_addr_set(struct peer *peer,
 					const union sockunion *su);
 extern void peer_update_source_unset(struct peer *peer);
 
-extern int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi,
-				      const char *rmap,
-				      struct route_map *route_map);
+extern int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi, const char *rmap);
 extern int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_tcp_keepalive_set(struct bgp *bgp, uint16_t idle,
 				  uint16_t interval, uint16_t probes);
@@ -3527,18 +3488,13 @@ extern int peer_aslist_set(struct peer *peer, afi_t afi, safi_t safi, int direct
 extern int peer_aslist_unset(struct peer *peer, afi_t afi, safi_t safi, int direct);
 
 extern int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
-			      const char *name, struct route_map *route_map);
+			      const char *name);
 extern int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct);
 
-extern int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi,
-				   const char *name,
-				   struct route_map *route_map);
+extern int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi, const char *name);
 
 extern int peer_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
-				  const char *advertise_name,
-				  struct route_map *advertise_map,
-				  const char *condition_name,
-				  struct route_map *condition_map,
+				  const char *advertise_name, const char *condition_name,
 				  bool condition);
 
 extern int peer_password_set(struct peer *peer, const char *password);
@@ -3547,10 +3503,7 @@ extern int peer_password_unset(struct peer *peer);
 extern int peer_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi);
 
 extern int peer_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi,
-				    const char *advertise_name,
-				    struct route_map *advertise_map,
-				    const char *condition_name,
-				    struct route_map *condition_map,
+				    const char *advertise_name, const char *condition_name,
 				    bool condition);
 
 extern int peer_maximum_prefix_set(struct peer *peer, afi_t afi, safi_t safi, uint32_t max,

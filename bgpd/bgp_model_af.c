@@ -1083,7 +1083,7 @@ static void redistribute_one(struct af_at *at, const struct lyd_node *entry, int
 		bgp_af_redistribute_set(at->bgp, at->afi, type, instance,
 					rmap ? BGP_AF_REDISTRIBUTE_GIVE
 					     : BGP_AF_REDISTRIBUTE_REMOVE,
-					rmap, rmap ? route_map_lookup_by_name(rmap) : NULL,
+					rmap,
 					metric ? BGP_AF_REDISTRIBUTE_GIVE
 					       : BGP_AF_REDISTRIBUTE_REMOVE,
 					bgp_model_leaf_number(entry, "metric", 0), true),

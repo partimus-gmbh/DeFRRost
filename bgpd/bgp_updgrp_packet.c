@@ -344,7 +344,7 @@ static bool bpacket_peer_keeps_policy_nh(struct peer *peer, struct bgp_filter *f
 {
 	if (peer->sort != BGP_PEER_EBGP)
 		return true;
-	return ROUTE_MAP_OUT(filter) || UNSUPPRESS_MAP(filter) || filter->advmap.amap;
+	return ROUTE_MAP_OUT(filter) || UNSUPPRESS_MAP(filter) || ADVERTISE_MAP(filter);
 }
 
 /*

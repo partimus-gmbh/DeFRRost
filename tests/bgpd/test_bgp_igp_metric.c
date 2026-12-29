@@ -648,13 +648,13 @@ static struct route_map *export_map(const char *name, const char *set, const cha
 	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
 
 	given("the policy", route_map_add_set(index, set, arg) == RMAP_COMPILE_SUCCESS);
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 	return map;
 }
 
 static void export_map_end(struct route_map *map)
 {
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	route_map_index_delete(route_map_index_get(map, RMAP_PERMIT, 10), 0);
 }
 
@@ -1083,11 +1083,11 @@ static void table_map_case(void)
 	route(def, PE_A, AFI_L2VPN, SAFI_EVPN, (struct more){});
 	answer(def, PE_A, 0, 10, false);
 	given("one import", red_paths() == 1 && red_selects(def, PE_A));
-	red->table_map[AFI_IP][SAFI_UNICAST].name = (char *)"IGP-TABLE";
+	bgp_rmap_bind(&red->table_map[AFI_IP][SAFI_UNICAST], "IGP-TABLE");
 	watch(red_dest());
 	answer(def, PE_A, 0, 30, false);
 	check("zebra gets the route again", watched.installed == 1);
-	red->table_map[AFI_IP][SAFI_UNICAST].name = NULL;
+	bgp_rmap_bind(&red->table_map[AFI_IP][SAFI_UNICAST], NULL);
 	watch(red_dest());
 	answer(def, PE_A, 0, 40, false);
 	check("without the map there is nothing to tell", !watched.installed);

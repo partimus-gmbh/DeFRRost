@@ -167,84 +167,35 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	if (src->membership)
 		dst->membership = bgp_membership_lock(src->membership);
 
-	if (src->default_rmap[afi][safi].name) {
-		dst->default_rmap[afi][safi].name =
-			XSTRDUP(MTYPE_ROUTE_MAP_NAME,
-				src->default_rmap[afi][safi].name);
-		dst->default_rmap[afi][safi].map =
-			src->default_rmap[afi][safi].map;
-	}
-
-	if (DISTRIBUTE_OUT_NAME(srcfilter)) {
-		DISTRIBUTE_OUT_NAME(dstfilter) = XSTRDUP(
-			MTYPE_BGP_FILTER_NAME, DISTRIBUTE_OUT_NAME(srcfilter));
-		DISTRIBUTE_OUT(dstfilter) = DISTRIBUTE_OUT(srcfilter);
-	}
-
-	if (PREFIX_LIST_OUT_NAME(srcfilter)) {
-		PREFIX_LIST_OUT_NAME(dstfilter) = XSTRDUP(
-			MTYPE_BGP_FILTER_NAME, PREFIX_LIST_OUT_NAME(srcfilter));
-		PREFIX_LIST_OUT(dstfilter) = PREFIX_LIST_OUT(srcfilter);
-	}
-
-	if (FILTER_LIST_OUT_NAME(srcfilter)) {
-		FILTER_LIST_OUT_NAME(dstfilter) = XSTRDUP(
-			MTYPE_BGP_FILTER_NAME, FILTER_LIST_OUT_NAME(srcfilter));
-		FILTER_LIST_OUT(dstfilter) = FILTER_LIST_OUT(srcfilter);
-	}
-
-	if (ROUTE_MAP_OUT_NAME(srcfilter)) {
-		ROUTE_MAP_OUT_NAME(dstfilter) = XSTRDUP(
-			MTYPE_BGP_FILTER_NAME, ROUTE_MAP_OUT_NAME(srcfilter));
-		ROUTE_MAP_OUT(dstfilter) = ROUTE_MAP_OUT(srcfilter);
-	}
-
-	if (UNSUPPRESS_MAP_NAME(srcfilter)) {
-		UNSUPPRESS_MAP_NAME(dstfilter) = XSTRDUP(
-			MTYPE_BGP_FILTER_NAME, UNSUPPRESS_MAP_NAME(srcfilter));
-		UNSUPPRESS_MAP(dstfilter) = UNSUPPRESS_MAP(srcfilter);
-	}
-
-	if (ADVERTISE_MAP_NAME(srcfilter)) {
-		ADVERTISE_MAP_NAME(dstfilter) = XSTRDUP(
-			MTYPE_BGP_FILTER_NAME, ADVERTISE_MAP_NAME(srcfilter));
-		ADVERTISE_MAP(dstfilter) = ADVERTISE_MAP(srcfilter);
+	bgp_rmap_copy(&dst->default_rmap[afi][safi], &src->default_rmap[afi][safi]);
+	bgp_dlist_bind(&dstfilter->dlist[FILTER_OUT], afi, DISTRIBUTE_OUT_NAME(srcfilter));
+	bgp_plist_bind(&dstfilter->plist[FILTER_OUT], afi, PREFIX_LIST_OUT_NAME(srcfilter));
+	bgp_aslist_bind(&dstfilter->aslist[FILTER_OUT], FILTER_LIST_OUT_NAME(srcfilter));
+	bgp_rmap_copy(&dstfilter->map[RMAP_OUT], &srcfilter->map[RMAP_OUT]);
+	bgp_rmap_copy(&dstfilter->usmap, &srcfilter->usmap);
+	bgp_rmap_copy(&dstfilter->advmap.amap, &srcfilter->advmap.amap);
+	bgp_rmap_copy(&dstfilter->advmap.cmap, &srcfilter->advmap.cmap);
+	if (ADVERTISE_MAP_NAME(srcfilter))
 		ADVERTISE_CONDITION(dstfilter) = ADVERTISE_CONDITION(srcfilter);
-	}
-
-	if (CONDITION_MAP_NAME(srcfilter)) {
-		CONDITION_MAP_NAME(dstfilter) = XSTRDUP(
-			MTYPE_BGP_FILTER_NAME, CONDITION_MAP_NAME(srcfilter));
-		CONDITION_MAP(dstfilter) = CONDITION_MAP(srcfilter);
-	}
 
 	dstfilter->advmap.update_type = srcfilter->advmap.update_type;
 }
 
-/**
- * since we did a bunch of XSTRDUP's in conf_copy, time to free them up
- */
+/* What conf_copy() holds and copied. */
 static void conf_release(struct peer *src, afi_t afi, safi_t safi)
 {
 	struct bgp_filter *srcfilter;
 
 	srcfilter = &src->filter[afi][safi];
 
-	XFREE(MTYPE_ROUTE_MAP_NAME, src->default_rmap[afi][safi].name);
-
-	XFREE(MTYPE_BGP_FILTER_NAME, srcfilter->dlist[FILTER_OUT].name);
-
-	XFREE(MTYPE_BGP_FILTER_NAME, srcfilter->plist[FILTER_OUT].name);
-
-	XFREE(MTYPE_BGP_FILTER_NAME, srcfilter->aslist[FILTER_OUT].name);
-
-	XFREE(MTYPE_BGP_FILTER_NAME, srcfilter->map[RMAP_OUT].name);
-
-	XFREE(MTYPE_BGP_FILTER_NAME, srcfilter->usmap.name);
-
-	XFREE(MTYPE_BGP_FILTER_NAME, srcfilter->advmap.aname);
-
-	XFREE(MTYPE_BGP_FILTER_NAME, srcfilter->advmap.cname);
+	bgp_rmap_copy_end(&src->default_rmap[afi][safi]);
+	bgp_dlist_bind(&srcfilter->dlist[FILTER_OUT], afi, NULL);
+	bgp_plist_bind(&srcfilter->plist[FILTER_OUT], afi, NULL);
+	bgp_aslist_bind(&srcfilter->aslist[FILTER_OUT], NULL);
+	bgp_rmap_copy_end(&srcfilter->map[RMAP_OUT]);
+	bgp_rmap_copy_end(&srcfilter->usmap);
+	bgp_rmap_copy_end(&srcfilter->advmap.amap);
+	bgp_rmap_copy_end(&srcfilter->advmap.cmap);
 
 	XFREE(MTYPE_BGP_PEER_HOST, src->host);
 
@@ -459,9 +410,9 @@ static unsigned int updgrp_hash_key_make(const void *p)
 					strlen(filter->usmap.name), SEED1),
 				  key);
 
-	if (filter->advmap.aname)
-		key = jhash_1word(jhash(filter->advmap.aname,
-					strlen(filter->advmap.aname), SEED1),
+	if (filter->advmap.amap.name)
+		key = jhash_1word(jhash(filter->advmap.amap.name, strlen(filter->advmap.amap.name),
+					SEED1),
 				  key);
 
 	if (filter->advmap.update_type)
@@ -727,10 +678,10 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 		&& strcmp(fl1->usmap.name, fl2->usmap.name)))
 		return false;
 
-	if ((fl1->advmap.aname && !fl2->advmap.aname)
-	    || (!fl1->advmap.aname && fl2->advmap.aname)
-	    || (fl1->advmap.aname && fl2->advmap.aname
-		&& strcmp(fl1->advmap.aname, fl2->advmap.aname)))
+	if ((fl1->advmap.amap.name && !fl2->advmap.amap.name) ||
+	    (!fl1->advmap.amap.name && fl2->advmap.amap.name) ||
+	    (fl1->advmap.amap.name && fl2->advmap.amap.name &&
+	     strcmp(fl1->advmap.amap.name, fl2->advmap.amap.name)))
 		return false;
 
 	if (fl1->advmap.update_type != fl2->advmap.update_type)
@@ -1821,13 +1772,7 @@ static bool updgrp_prefix_list_update(struct update_group *updgrp,
 	peer = UPDGRP_PEER(updgrp);
 	filter = &peer->filter[UPDGRP_AFI(updgrp)][UPDGRP_SAFI(updgrp)];
 
-	if (PREFIX_LIST_OUT_NAME(filter)
-	    && (strcmp(name, PREFIX_LIST_OUT_NAME(filter)) == 0)) {
-		PREFIX_LIST_OUT(filter) = prefix_list_lookup(
-			UPDGRP_AFI(updgrp), PREFIX_LIST_OUT_NAME(filter));
-		return true;
-	}
-	return false;
+	return PREFIX_LIST_OUT_NAME(filter) && strcmp(name, PREFIX_LIST_OUT_NAME(filter)) == 0;
 }
 
 static bool updgrp_filter_list_update(struct update_group *updgrp,
@@ -1839,13 +1784,7 @@ static bool updgrp_filter_list_update(struct update_group *updgrp,
 	peer = UPDGRP_PEER(updgrp);
 	filter = &peer->filter[UPDGRP_AFI(updgrp)][UPDGRP_SAFI(updgrp)];
 
-	if (FILTER_LIST_OUT_NAME(filter)
-	    && (strcmp(name, FILTER_LIST_OUT_NAME(filter)) == 0)) {
-		FILTER_LIST_OUT(filter) =
-			as_list_lookup(FILTER_LIST_OUT_NAME(filter));
-		return true;
-	}
-	return false;
+	return FILTER_LIST_OUT_NAME(filter) && strcmp(name, FILTER_LIST_OUT_NAME(filter)) == 0;
 }
 
 static bool updgrp_distribute_list_update(struct update_group *updgrp,
@@ -1857,13 +1796,7 @@ static bool updgrp_distribute_list_update(struct update_group *updgrp,
 	peer = UPDGRP_PEER(updgrp);
 	filter = &peer->filter[UPDGRP_AFI(updgrp)][UPDGRP_SAFI(updgrp)];
 
-	if (DISTRIBUTE_OUT_NAME(filter)
-	    && (strcmp(name, DISTRIBUTE_OUT_NAME(filter)) == 0)) {
-		DISTRIBUTE_OUT(filter) = access_list_lookup(
-			UPDGRP_AFI(updgrp), DISTRIBUTE_OUT_NAME(filter));
-		return true;
-	}
-	return false;
+	return DISTRIBUTE_OUT_NAME(filter) && strcmp(name, DISTRIBUTE_OUT_NAME(filter)) == 0;
 }
 
 static int updgrp_route_map_update(struct update_group *updgrp,
@@ -1880,24 +1813,15 @@ static int updgrp_route_map_update(struct update_group *updgrp,
 	safi = UPDGRP_SAFI(updgrp);
 	filter = &peer->filter[afi][safi];
 
-	if (ROUTE_MAP_OUT_NAME(filter)
-	    && (strcmp(name, ROUTE_MAP_OUT_NAME(filter)) == 0)) {
-		ROUTE_MAP_OUT(filter) = route_map_lookup_by_name(name);
-
+	if (ROUTE_MAP_OUT_NAME(filter) && (strcmp(name, ROUTE_MAP_OUT_NAME(filter)) == 0))
 		changed = 1;
-	}
 
-	if (UNSUPPRESS_MAP_NAME(filter)
-	    && (strcmp(name, UNSUPPRESS_MAP_NAME(filter)) == 0)) {
-		UNSUPPRESS_MAP(filter) = route_map_lookup_by_name(name);
+	if (UNSUPPRESS_MAP_NAME(filter) && (strcmp(name, UNSUPPRESS_MAP_NAME(filter)) == 0))
 		changed = 1;
-	}
 
 	/* process default-originate route-map */
-	if (peer->default_rmap[afi][safi].name
-	    && (strcmp(name, peer->default_rmap[afi][safi].name) == 0)) {
-		peer->default_rmap[afi][safi].map =
-			route_map_lookup_by_name(name);
+	if (peer->default_rmap[afi][safi].name &&
+	    (strcmp(name, peer->default_rmap[afi][safi].name) == 0)) {
 		if (def_rmap_changed)
 			*def_rmap_changed = 1;
 	}

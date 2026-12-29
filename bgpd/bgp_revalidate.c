@@ -105,7 +105,8 @@ static void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct 
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, from)) {
 		if (CHECK_FLAG(from->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-		    !bgp_vpn_map_reads(from->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+		    !bgp_vpn_map_reads(bgp_rmap_map(&from->vpn_policy[afi]
+							     .rmap[BGP_VPN_POLICY_DIR_TOVPN]),
 				       BGP_VPN_MAP_RPKI) ||
 		    !vpn_leak_to_vpn_active(from, afi, NULL, false))
 			continue;

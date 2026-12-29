@@ -1322,7 +1322,7 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 		attr.mp_nexthop_len = IPV4_MAX_BYTELEN;
 	}
 
-	rmap = peer->default_rmap[afi][safi].map;
+	rmap = bgp_rmap_map(&peer->default_rmap[afi][safi]);
 
 	if (peer->default_rmap[afi][safi].name) {
 		if (!rmap || !rmap->head) {
@@ -1345,8 +1345,8 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 		     !CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL))) {
 		struct bgp_path_info tmp_pi = {0};
 
-		if (!peer->default_rmap[afi][safi].map ||
-		    !peer->default_rmap[afi][safi].map->head) {
+		if (!bgp_rmap_map(&peer->default_rmap[afi][safi]) ||
+		    !bgp_rmap_map(&peer->default_rmap[afi][safi])->head) {
 			/* Route-map name is configured but the map is either
 			 * absent or empty.  Treat as unmet condition.
 			 */
@@ -1374,10 +1374,11 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 				bgp_attr_dup_into(&tmp_attr, &attr);
 				bgp_path_info_attr_init(&tmp_pi, &tmp_attr);
 
-				new_ret = route_map_apply_ext(
-					peer->default_rmap[afi][safi].map,
-					bgp_dest_get_prefix(dest), pi, &tmp_pi,
-					&new_pref);
+				new_ret =
+					route_map_apply_ext(bgp_rmap_map(
+								    &peer->default_rmap[afi][safi]),
+							    bgp_dest_get_prefix(dest), pi, &tmp_pi,
+							    &new_pref);
 
 				if (new_ret == RMAP_PERMITMATCH) {
 					if (new_pref < pref) {

@@ -4867,9 +4867,8 @@ static const struct route_map_rule_cmd route_match_vpn_dataplane_cmd = {
  * This is the workhorse routine for processing in/out routemap
  * modifications.
  */
-static void bgp_route_map_process_peer(const char *rmap_name,
-				       struct route_map *map, struct peer *peer,
-				       int afi, int safi, int route_update)
+static void bgp_route_map_process_peer(const char *rmap_name, struct peer *peer, int afi, int safi,
+				       int route_update)
 {
 	struct bgp_filter *filter;
 
@@ -4881,10 +4880,7 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	 * in is for non-route-server clients,
 	 * out is for all peers
 	 */
-	if (filter->map[RMAP_IN].name
-	    && (strcmp(rmap_name, filter->map[RMAP_IN].name) == 0)) {
-		route_map_binding_resolve(&filter->map[RMAP_IN].map, map);
-
+	if (filter->map[RMAP_IN].name && (strcmp(rmap_name, filter->map[RMAP_IN].name) == 0)) {
 		/*
 		 * the inbound replay of the peer, inside the hold of the commit
 		 * that changed the map (planned there, once)
@@ -4894,137 +4890,39 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	}
 
 	/*
-	 * For outbound, unsuppress and default-originate map change (content or
-	 * map created), merely update the "config" here, the actual route
-	 * announcement happens at the group level.
-	 */
-	if (filter->map[RMAP_OUT].name
-	    && (strcmp(rmap_name, filter->map[RMAP_OUT].name) == 0))
-		route_map_binding_resolve(&filter->map[RMAP_OUT].map, map);
-
-	if (filter->usmap.name && (strcmp(rmap_name, filter->usmap.name) == 0))
-		route_map_binding_resolve(&filter->usmap.map, map);
-
-	/*
 	 * A change of the advertise-map or the condition map is one of the
 	 * family's conditional configuration, for the scanner; the conditional
 	 * advertisement is sent again at once, as the other outbound bindings
 	 */
-	if ((filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0) ||
-	    (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)) {
-		if (filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0)
-			route_map_binding_resolve(&filter->advmap.amap, map);
-		if (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)
-			filter->advmap.cmap = map;
+	if ((filter->advmap.amap.name && strcmp(rmap_name, filter->advmap.amap.name) == 0) ||
+	    (filter->advmap.cmap.name && strcmp(rmap_name, filter->advmap.cmap.name) == 0)) {
 		peer->advmap_config_change[afi][safi] = true;
 		if (route_update)
 			peer_on_policy_change(peer, afi, safi, 1);
 	}
 
-	if (peer->default_rmap[afi][safi].name
-	    && (strcmp(rmap_name, peer->default_rmap[afi][safi].name) == 0))
-		route_map_binding_resolve(&peer->default_rmap[afi][safi].map, map);
-
-	/*
-	 * Update allowas-in route-map cache; replayed inbound, as for the
-	 * inbound map
-	 */
+	/* the map of allow-own-as is replayed inbound, as the inbound map is */
 	if (peer->allowas_in_rmap[afi][safi].name &&
 	    (strcmp(rmap_name, peer->allowas_in_rmap[afi][safi].name) == 0)) {
-		peer->allowas_in_rmap[afi][safi].rmap = map;
 		if (route_update)
 			peer_on_policy_change(peer, afi, safi, 0);
 	}
 }
 
-static void bgp_route_map_update_peer_group(const char *rmap_name,
-					    struct route_map *map,
-					    struct bgp *bgp)
-{
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct bgp_filter *filter;
-	int afi, safi;
-	int direct;
-
-	if (!bgp)
-		return;
-
-	/* All the peers have been updated correctly already. This is
-	 * just updating the placeholder data. No real update required.
-	 */
-	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-		FOREACH_AFI_SAFI (afi, safi) {
-			filter = &group->conf->filter[afi][safi];
-
-			for (direct = RMAP_IN; direct < RMAP_MAX; direct++) {
-				if ((filter->map[direct].name)
-				    && (strcmp(rmap_name,
-					       filter->map[direct].name)
-					== 0))
-					route_map_binding_resolve(&filter->map[direct].map, map);
-			}
-
-			if (group->conf->default_rmap[afi][safi].name &&
-			    strmatch(group->conf->default_rmap[afi][safi].name, rmap_name))
-				route_map_binding_resolve(&group->conf->default_rmap[afi][safi].map,
-							  map);
-
-			if (filter->usmap.name
-			    && (strcmp(rmap_name, filter->usmap.name) == 0))
-				route_map_binding_resolve(&filter->usmap.map, map);
-
-			if (filter->advmap.aname &&
-			    (strcmp(rmap_name, filter->advmap.aname) == 0))
-				route_map_binding_resolve(&filter->advmap.amap, map);
-
-			if (filter->advmap.cname &&
-			    (strcmp(rmap_name, filter->advmap.cname) == 0))
-				filter->advmap.cmap = map;
-
-			/* Update allowas-in route-map cache for peer-group */
-			if (group->conf->allowas_in_rmap[afi][safi].name &&
-			    (strcmp(rmap_name, group->conf->allowas_in_rmap[afi][safi].name) == 0)) {
-				struct peer *member;
-				struct listnode *m_node, *m_nnode;
-
-				group->conf->allowas_in_rmap[afi][safi].rmap = map;
-
-				/*
-				 * Refresh the cached map pointer on every
-				 * peer-group member that inherits the same
-				 * allowas-in route-map name, so a route-map
-				 * rename/recreate is reflected immediately
-				 * without waiting for a session reset.
-				 */
-				for (ALL_LIST_ELEMENTS(group->peer, m_node, m_nnode, member)) {
-					if (member->allowas_in_rmap[afi][safi].name &&
-					    strcmp(rmap_name,
-						   member->allowas_in_rmap[afi][safi].name) == 0)
-						member->allowas_in_rmap[afi][safi].rmap = map;
-				}
-			}
-		}
-	}
-}
-
 /*
  * The network of dest (a node of a static_routes table that holds a
- * bgp_static) follows the route-map rmap_name: its pointer is bound to map
- * (NULL when the map is gone, the network then is denied) and, with
- * route_update, the network is evaluated anew.
+ * bgp_static) follows the route-map rmap_name: with route_update the network
+ * is evaluated anew.
  */
 static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
-					 struct route_map *map, struct bgp_dest *dest, afi_t afi,
-					 safi_t safi, bool route_update)
+					 struct bgp_dest *dest, afi_t afi, safi_t safi,
+					 bool route_update)
 {
 	struct bgp_static *bgp_static = bgp_dest_get_bgp_static_info(dest);
 	const struct prefix *p;
 
 	if (!bgp_static || !bgp_static->rmap.name || strcmp(rmap_name, bgp_static->rmap.name) != 0)
 		return;
-
-	route_map_binding_resolve(&bgp_static->rmap.map, map);
 
 	if (!route_update || bgp_static->backdoor)
 		return;
@@ -5046,16 +4944,15 @@ static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
  * configured (none, if the map came later: denied for good), never
  * evaluated again on a change of its map or of a list the map names.
  */
-static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name,
-					  struct route_map *map, afi_t afi, safi_t safi,
-					  bool route_update)
+static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name, afi_t afi,
+					  safi_t safi, bool route_update)
 {
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 
 	for (dest = bgp_rib_first(&it, bgp->static_routes[afi][safi]); dest;
 	     dest = bgp_rib_next(&it))
-		bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi, route_update);
+		bgp_route_map_process_static(bgp, rmap_name, dest, afi, safi, route_update);
 }
 
 /*
@@ -5076,10 +4973,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	struct bgp_dest *bn;
 	struct bgp_aggregate *aggregate;
 	struct listnode *node, *nnode;
-	struct route_map *map;
 	char buf[INET6_ADDRSTRLEN];
-
-	map = route_map_lookup_by_name(rmap_name);
 
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 
@@ -5090,8 +4984,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 		FOREACH_AFI_SAFI (afi, safi) {
 			/* process in/out/import/export/default-orig
 			 * route-maps */
-			bgp_route_map_process_peer(rmap_name, map, peer, afi,
-						   safi, route_update);
+			bgp_route_map_process_peer(rmap_name, peer, afi, safi, route_update);
 		}
 	}
 
@@ -5099,23 +4992,17 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	update_group_policy_update(bgp, BGP_POLICY_ROUTE_MAP, rmap_name,
 				   route_update, 0);
 
-	/* update peer-group config (template) */
-	bgp_route_map_update_peer_group(rmap_name, map, bgp);
-
 	/* For network route-map updates, in every family. */
 	FOREACH_AFI_SAFI (afi, safi)
-		bgp_route_map_process_statics(bgp, rmap_name, map, afi, safi, route_update);
+		bgp_route_map_process_statics(bgp, rmap_name, afi, safi, route_update);
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* For table route-map updates. */
 		if (!bgp_fibupd_safi(safi))
 			continue;
 
-		if (bgp->table_map[afi][safi].name
-		    && (strcmp(rmap_name, bgp->table_map[afi][safi].name)
-			== 0)) {
-			route_map_binding_resolve(&bgp->table_map[afi][safi].map, map);
-
+		if (bgp->table_map[afi][safi].name &&
+		    (strcmp(rmap_name, bgp->table_map[afi][safi].name) == 0)) {
 			if (BGP_DEBUG(zebra, ZEBRA))
 				zlog_debug(
 					"Processing route_map %s(%s:%s) update on table map",
@@ -5134,12 +5021,8 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 
 			matched = false;
 
-			/* Update suppress map pointer. */
-			if (aggregate->suppress_map_name
-			    && strmatch(aggregate->suppress_map_name,
-					rmap_name)) {
-				route_map_binding_resolve(&aggregate->suppress_map, map);
-
+			if (aggregate->suppress_map.name &&
+			    strmatch(aggregate->suppress_map.name, rmap_name)) {
 				bgp_aggregate_toggle_suppressed(
 					aggregate, bgp, bgp_dest_get_prefix(bn),
 					afi, safi, false);
@@ -5147,12 +5030,8 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 				matched = true;
 			}
 
-			if (aggregate->rmap.name
-			    && strmatch(rmap_name, aggregate->rmap.name)) {
-				route_map_binding_resolve(&aggregate->rmap.map, map);
-
+			if (aggregate->rmap.name && strmatch(rmap_name, aggregate->rmap.name))
 				matched = true;
-			}
 
 			if (matched && route_update) {
 				const struct prefix *bn_p =
@@ -5187,8 +5066,6 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 				    || (strcmp(rmap_name, red->rmap.name) != 0))
 					continue;
 
-				route_map_binding_resolve(&red->rmap.map, map);
-
 				if (!route_update)
 					continue;
 
@@ -5203,20 +5080,12 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			}
 		}
 
-	/* the route-map of the SID export of a family */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		if (bgp->srv6_unicast[afi].rmap_name &&
-		    strmatch(rmap_name, bgp->srv6_unicast[afi].rmap_name))
-			route_map_binding_resolve(&bgp->srv6_unicast[afi].rmap, map);
-
 	/* for type5 command route-maps */
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!bgp->adv_cmd_rmap[afi][safi].name
 		    || strcmp(rmap_name, bgp->adv_cmd_rmap[afi][safi].name)
 			       != 0)
 			continue;
-
-		route_map_binding_resolve(&bgp->adv_cmd_rmap[afi][safi].map, map);
 
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug(

@@ -103,7 +103,7 @@ static enum bgp_cfg_result redistribute_redist_set(struct bgp *bgp, int answer,
 	redistribute_registration.armed = true;
 	redistribute_registration.answer = answer;
 	ret = bgp_af_redistribute_set(bgp, AFI_IP, ZEBRA_ROUTE_CONNECT, 0, rmap_option, rmap_name,
-				      NULL, metric_option, metric, false);
+				      metric_option, metric, false);
 	redistribute_registration.armed = false;
 	return ret;
 }
@@ -137,7 +137,7 @@ static void redistribute_entry_due(struct bgp *bgp, const char *rmap_name, uint3
 	if (red->rmap.name)
 		stored_due("the route-map's name being another", strcmp(red->rmap.name, rmap_name),
 			   0);
-	stored_due("the route-map found", red->rmap.map != NULL, false);
+	stored_due("the route-map found", bgp_rmap_map(&red->rmap) != NULL, false);
 	stored_due("the metric's flag", red->redist_metric_flag, 1);
 	stored_due("the metric", red->redist_metric, metric);
 }
@@ -156,7 +156,7 @@ static void redistribute_end(struct bgp *bgp)
 			if (!bgp->redist[afi][type])
 				continue;
 			for (ALL_LIST_ELEMENTS(bgp->redist[afi][type], node, nnode, red)) {
-				XFREE(MTYPE_ROUTE_MAP_NAME, red->rmap.name);
+				bgp_rmap_bind(&red->rmap, NULL);
 				XFREE(MTYPE_BGP_REDIST, red);
 			}
 			list_delete(&bgp->redist[afi][type]);

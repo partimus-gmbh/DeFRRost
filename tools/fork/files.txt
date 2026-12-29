@@ -160,6 +160,7 @@ bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
 bgpd/bgp_own_as.c
 bgpd/bgp_own_as.h
+bgpd/bgp_policy_bind.h
 bgpd/bgp_path.c
 bgpd/bgp_path.h
 bgpd/bgp_path_nht.c

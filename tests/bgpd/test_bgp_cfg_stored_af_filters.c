@@ -119,7 +119,7 @@ void cfg_stored_cases_af_filters(void)
 		    &out, FILTERS_INVALID);
 	p = filters_peer_with("af filters, route-map of a bad direction", FILTER_IN, false, false);
 	filters_end(bgp_neighbor_af_route_map_set(p, AFI_IP, SAFI_UNICAST, FILTERS_DIRECT_BAD,
-						  "R2", NULL, &out),
+						  "R2", &out),
 		    &out, FILTERS_INVALID);
 	p = filters_peer_with("af filters, route-map removal of a bad direction", FILTER_IN, false,
 			      false);

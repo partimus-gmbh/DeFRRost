@@ -237,7 +237,8 @@ static void bgp_debug_list_free(struct list **list)
 			listnode_delete(*list, filter);
 			prefix_free(&filter->p);
 			XFREE(MTYPE_BGP_DEBUG_STR, filter->host);
-			XFREE(MTYPE_BGP_DEBUG_STR, filter->plist_name);
+			bgp_plist_bind(&filter->plist_v4, AFI_IP, NULL);
+			bgp_plist_bind(&filter->plist_v6, AFI_IP6, NULL);
 			XFREE(MTYPE_BGP_DEBUG_FILTER, filter);
 		}
 
@@ -263,9 +264,8 @@ static void bgp_debug_list_print(struct vty *vty, const char *desc,
 			if (filter->host)
 				vty_out(vty, "   %s", filter->host);
 
-			if (filter->plist_name)
-				vty_out(vty, " with prefix-list %s",
-					filter->plist_name);
+			if (filter->plist_v4.name)
+				vty_out(vty, " with prefix-list %s", filter->plist_v4.name);
 
 			if (filter->p && filter->p->family == AF_EVPN)
 				bgp_debug_print_evpn_prefix(vty, "", filter->p);
@@ -292,9 +292,9 @@ static int bgp_debug_list_conf_print(struct vty *vty, const char *desc,
 
 	if (list && !list_isempty(list)) {
 		for (ALL_LIST_ELEMENTS(list, node, nnode, filter)) {
-			if (filter->host && filter->plist_name) {
-				vty_out(vty, "%s %s prefix-list %s\n", desc,
-					filter->host, filter->plist_name);
+			if (filter->host && filter->plist_v4.name) {
+				vty_out(vty, "%s %s prefix-list %s\n", desc, filter->host,
+					filter->plist_v4.name);
 				write++;
 			} else if (filter->host) {
 				vty_out(vty, "%s %s\n", desc, filter->host);
@@ -331,26 +331,13 @@ static void bgp_debug_list_add_entry(struct list *list, const char *host,
 
 	if (host) {
 		filter->host = XSTRDUP(MTYPE_BGP_DEBUG_STR, host);
-		filter->plist_name = NULL;
-		filter->plist_v4 = NULL;
-		filter->plist_v6 = NULL;
-		filter->p = NULL;
 	} else if (p) {
-		filter->host = NULL;
-		filter->plist_name = NULL;
-		filter->plist_v4 = NULL;
-		filter->plist_v6 = NULL;
 		filter->p = prefix_new();
 		prefix_copy(filter->p, p);
 	}
 
-	if (plist_name) {
-		filter->plist_name = XSTRDUP(MTYPE_BGP_DEBUG_STR, plist_name);
-		filter->plist_v4 = prefix_list_lookup(AFI_IP,
-						      filter->plist_name);
-		filter->plist_v6 = prefix_list_lookup(AFI_IP6,
-						      filter->plist_name);
-	}
+	bgp_plist_bind(&filter->plist_v4, AFI_IP, plist_name);
+	bgp_plist_bind(&filter->plist_v6, AFI_IP6, plist_name);
 
 	listnode_add(list, filter);
 }
@@ -365,7 +352,8 @@ static bool bgp_debug_list_remove_entry(struct list *list, const char *host,
 		if (host && strcmp(filter->host, host) == 0) {
 			listnode_delete(list, filter);
 			XFREE(MTYPE_BGP_DEBUG_STR, filter->host);
-			XFREE(MTYPE_BGP_DEBUG_STR, filter->plist_name);
+			bgp_plist_bind(&filter->plist_v4, AFI_IP, NULL);
+			bgp_plist_bind(&filter->plist_v6, AFI_IP6, NULL);
 			XFREE(MTYPE_BGP_DEBUG_FILTER, filter);
 			return true;
 		} else if (p && filter->p->prefixlen == p->prefixlen
@@ -389,8 +377,8 @@ static bool bgp_debug_list_has_entry(struct list *list, const char *host,
 
 	for (ALL_LIST_ELEMENTS(list, node, nnode, filter)) {
 		if (host && plist_name) {
-			if (strmatch(filter->host, host) && filter->plist_name &&
-			    strmatch(filter->plist_name, plist_name))
+			if (strmatch(filter->host, host) && filter->plist_v4.name &&
+			    strmatch(filter->plist_v4.name, plist_name))
 				return true;
 		} else if (host) {
 			if (strmatch(filter->host, host))
@@ -2883,13 +2871,12 @@ static bool bgp_debug_per_peer(char *host, const struct prefix *p,
 			return false;
 
 		for (ALL_LIST_ELEMENTS(per_peer_list, node, nnode, filter))
-			if (strmatch(filter->host, host) &&
-			    filter->plist_name && p) {
+			if (strmatch(filter->host, host) && filter->plist_v4.name && p) {
 				struct prefix_list *plist;
 				afi_t afi = family2afi(p->family);
 
-				plist = (afi == AFI_IP) ? filter->plist_v4
-							: filter->plist_v6;
+				plist = bgp_plist_list(afi == AFI_IP ? &filter->plist_v4
+								     : &filter->plist_v6);
 
 				if (!plist)
 					continue;

@@ -549,14 +549,7 @@ static bool type5_map_bind(struct bgp *bgp_vrf, afi_t afi, safi_t safi, const ch
 
 	if (name ? bound->name && !strcmp(bound->name, name) : !bound->name)
 		return false;
-	if (bound->name) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, bound->name);
-		route_map_counter_decrement(bound->map);
-	}
-	bound->name = name ? XSTRDUP(MTYPE_ROUTE_MAP_NAME, name) : NULL;
-	bound->map = name ? route_map_lookup_by_name(name) : NULL;
-	if (name)
-		route_map_counter_increment(bound->map);
+	bgp_rmap_bind(bound, name);
 	return true;
 }
 

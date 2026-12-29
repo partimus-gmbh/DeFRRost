@@ -177,7 +177,7 @@ static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struc
 				struct attr *attr, struct bgp_labels *labels)
 {
 	const char *name = peer->allowas_in_rmap[afi][safi].name;
-	struct route_map *map = peer->allowas_in_rmap[afi][safi].rmap;
+	struct route_map *map = bgp_rmap_map(&peer->allowas_in_rmap[afi][safi]);
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	struct bgp_path_info_extra extra;
 	struct bgp_path_info path;

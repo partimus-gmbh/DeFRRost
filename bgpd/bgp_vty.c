@@ -2054,15 +2054,17 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, const struct bgp_gr
 			json_network = json_object_new_object();
 
 			/* Import VRF route-map info */
-			if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
+			if (bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name) {
 				if (vrf_import_named(bgp, afi))
 					json_object_string_add(json_addr, "importVrfRouteMap",
-							       bgp->vpn_policy[afi].rmap_name
-								       [BGP_VPN_POLICY_DIR_FROMVPN]);
+							       bgp->vpn_policy[afi]
+								       .rmap[BGP_VPN_POLICY_DIR_FROMVPN]
+								       .name);
 				else
 					json_object_string_add(json_addr, "importVpnRouteMap",
-							       bgp->vpn_policy[afi].rmap_name
-								       [BGP_VPN_POLICY_DIR_FROMVPN]);
+							       bgp->vpn_policy[afi]
+								       .rmap[BGP_VPN_POLICY_DIR_FROMVPN]
+								       .name);
 			}
 			/* avertise origin, nhg per origin and tablemap info */
 			json_object_string_add(json_addr, "afi",
@@ -2293,15 +2295,17 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 				vty_out(vty, "For address-family %s:\n",
 					get_afi_safi_str(afi, safi, false));
 				/* Import VRF route-map info */
-				if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
+				if (bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name) {
 					if (vrf_import_named(bgp, afi))
 						vty_out(vty, "   Import Vrf Route-map %s\n",
-							bgp->vpn_policy[afi].rmap_name
-								[BGP_VPN_POLICY_DIR_FROMVPN]);
+							bgp->vpn_policy[afi]
+								.rmap[BGP_VPN_POLICY_DIR_FROMVPN]
+								.name);
 					else
 						vty_out(vty, "   Import Vpn Route-map %s\n",
-							bgp->vpn_policy[afi].rmap_name
-								[BGP_VPN_POLICY_DIR_FROMVPN]);
+							bgp->vpn_policy[afi]
+								.rmap[BGP_VPN_POLICY_DIR_FROMVPN]
+								.name);
 				}
 
 				if (bgp->table_map[afi][safi].name)
@@ -2994,9 +2998,9 @@ static void bgp_show_aggregate_one(struct vty *vty, const struct prefix *p,
 			json_object_int_add(json_aggr, "medValue", aggregate->med_matched_value);
 		if (aggregate->rmap.name)
 			json_object_string_add(json_aggr, "routeMap", aggregate->rmap.name);
-		if (aggregate->suppress_map_name)
+		if (aggregate->suppress_map.name)
 			json_object_string_add(json_aggr, "suppressMap",
-					       aggregate->suppress_map_name);
+					       aggregate->suppress_map.name);
 		if (aggregate->community)
 			json_object_string_add(json_aggr, "community",
 					       community_str(aggregate->community, false));
@@ -3031,8 +3035,8 @@ static void bgp_show_aggregate_one(struct vty *vty, const struct prefix *p,
 		vty_out(vty, "\n");
 		if (aggregate->rmap.name)
 			vty_out(vty, "  Route-map: %s\n", aggregate->rmap.name);
-		if (aggregate->suppress_map_name)
-			vty_out(vty, "  Suppress-map: %s\n", aggregate->suppress_map_name);
+		if (aggregate->suppress_map.name)
+			vty_out(vty, "  Suppress-map: %s\n", aggregate->suppress_map.name);
 		if (aggregate->community)
 			vty_out(vty, "  Community: %s\n",
 				community_str(aggregate->community, false));
@@ -4984,12 +4988,14 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 					       filter->usmap.name);
 
 		/* advertise-map */
-		if (filter->advmap.aname) {
+		if (filter->advmap.amap.name) {
 			json_advmap = json_object_new_object();
 			json_object_string_add(json_advmap, "condition",
 					       filter->advmap.condition ? "EXIST" : "NON_EXIST");
-			json_object_string_add(json_advmap, "conditionMap", filter->advmap.cname);
-			json_object_string_add(json_advmap, "advertiseMap", filter->advmap.aname);
+			json_object_string_add(json_advmap, "conditionMap",
+					       filter->advmap.cmap.name);
+			json_object_string_add(json_advmap, "advertiseMap",
+					       filter->advmap.amap.name);
 			json_object_string_add(json_advmap, "advertiseStatus",
 					       filter->advmap.update_type == UPDATE_TYPE_WITHDRAW
 						       ? "Withdraw"
@@ -5169,7 +5175,7 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 
 			if (p->default_rmap[afi][safi].name)
 				vty_out(vty, " default route-map %s%s,",
-					p->default_rmap[afi][safi].map ? "*" : "",
+					bgp_rmap_map(&p->default_rmap[afi][safi]) ? "*" : "",
 					p->default_rmap[afi][safi].name);
 			if (paf && PAF_SUBGRP(paf) && PAF_SUBGRP(paf)->default_originate_attr)
 				vty_out(vty, " default sent\n");
@@ -5194,40 +5200,42 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		/* prefix-list */
 		if (filter->plist[FILTER_IN].name)
 			vty_out(vty, "  Incoming update prefix filter list is %s%s\n",
-				filter->plist[FILTER_IN].plist ? "*" : "",
+				bgp_plist_list(&filter->plist[FILTER_IN]) ? "*" : "",
 				filter->plist[FILTER_IN].name);
 		if (filter->plist[FILTER_OUT].name)
 			vty_out(vty, "  Outgoing update prefix filter list is %s%s\n",
-				filter->plist[FILTER_OUT].plist ? "*" : "",
+				bgp_plist_list(&filter->plist[FILTER_OUT]) ? "*" : "",
 				filter->plist[FILTER_OUT].name);
 
 		/* distribute-list */
 		if (filter->dlist[FILTER_IN].name)
 			vty_out(vty, "  Incoming update network filter list is %s%s\n",
-				filter->dlist[FILTER_IN].alist ? "*" : "",
+				bgp_dlist_list(&filter->dlist[FILTER_IN]) ? "*" : "",
 				filter->dlist[FILTER_IN].name);
 		if (filter->dlist[FILTER_OUT].name)
 			vty_out(vty, "  Outgoing update network filter list is %s%s\n",
-				filter->dlist[FILTER_OUT].alist ? "*" : "",
+				bgp_dlist_list(&filter->dlist[FILTER_OUT]) ? "*" : "",
 				filter->dlist[FILTER_OUT].name);
 
 		/* filter-list. */
 		if (filter->aslist[FILTER_IN].name)
 			vty_out(vty, "  Incoming update AS path filter list is %s%s\n",
-				filter->aslist[FILTER_IN].aslist ? "*" : "",
+				bgp_aslist_list(&filter->aslist[FILTER_IN]) ? "*" : "",
 				filter->aslist[FILTER_IN].name);
 		if (filter->aslist[FILTER_OUT].name)
 			vty_out(vty, "  Outgoing update AS path filter list is %s%s\n",
-				filter->aslist[FILTER_OUT].aslist ? "*" : "",
+				bgp_aslist_list(&filter->aslist[FILTER_OUT]) ? "*" : "",
 				filter->aslist[FILTER_OUT].name);
 
 		/* route-map. */
 		if (filter->map[RMAP_IN].name)
 			vty_out(vty, "  Route map for incoming advertisements is %s%s\n",
-				filter->map[RMAP_IN].map ? "*" : "", filter->map[RMAP_IN].name);
+				bgp_rmap_map(&filter->map[RMAP_IN]) ? "*" : "",
+				filter->map[RMAP_IN].name);
 		if (filter->map[RMAP_OUT].name)
 			vty_out(vty, "  Route map for outgoing advertisements is %s%s\n",
-				filter->map[RMAP_OUT].map ? "*" : "", filter->map[RMAP_OUT].name);
+				bgp_rmap_map(&filter->map[RMAP_OUT]) ? "*" : "",
+				filter->map[RMAP_OUT].name);
 
 		/* ebgp-requires-policy (inbound) */
 		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY) &&
@@ -5242,15 +5250,17 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		/* unsuppress-map */
 		if (filter->usmap.name)
 			vty_out(vty, "  Route map for selective unsuppress is %s%s\n",
-				filter->usmap.map ? "*" : "", filter->usmap.name);
+				bgp_rmap_map(&filter->usmap) ? "*" : "", filter->usmap.name);
 
 		/* advertise-map */
-		if (filter->advmap.aname && filter->advmap.cname)
+		if (filter->advmap.amap.name && filter->advmap.cmap.name)
 			vty_out(vty,
 				"  Condition %s, Condition-map %s%s, Advertise-map %s%s, status: %s\n",
 				filter->advmap.condition ? "EXIST" : "NON_EXIST",
-				filter->advmap.cmap ? "*" : "", filter->advmap.cname,
-				filter->advmap.amap ? "*" : "", filter->advmap.aname,
+				bgp_rmap_map(&filter->advmap.cmap) ? "*" : "",
+				filter->advmap.cmap.name,
+				bgp_rmap_map(&filter->advmap.amap) ? "*" : "",
+				filter->advmap.amap.name,
 				filter->advmap.update_type == UPDATE_TYPE_WITHDRAW ? "Withdraw"
 										   : "Advertise");
 
@@ -8526,9 +8536,8 @@ static bool peergroup_filter_check(struct peer *peer, afi_t afi, safi_t safi,
 	case PEER_FT_UNSUPPRESS_MAP:
 		return !!(filter->usmap.name);
 	case PEER_FT_ADVERTISE_MAP:
-		return !!(filter->advmap.aname
-			  && ((filter->advmap.condition == direct)
-			      && filter->advmap.cname));
+		return !!(filter->advmap.amap.name &&
+			  ((filter->advmap.condition == direct) && filter->advmap.cmap.name));
 	default:
 		return false;
 	}
@@ -8567,15 +8576,13 @@ static void bgp_vpn_policy_config_write_afi(struct vty *vty, struct bgp *bgp,
 	int indent = 2;
 	uint32_t tovpn_sid_index = 0;
 
-	if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
+	if (bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name) {
 		if (vrf_import_named(bgp, afi))
 			vty_out(vty, "%*simport vrf route-map %s\n", indent, "",
-				bgp->vpn_policy[afi]
-				.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]);
+				bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name);
 		else
 			vty_out(vty, "%*sroute-map vpn import %s\n", indent, "",
-				bgp->vpn_policy[afi]
-				.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]);
+				bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name);
 	}
 	if (vrf_import_named(bgp, afi) || vrf_export_named(bgp, afi))
 		return;
@@ -8657,10 +8664,9 @@ static void bgp_vpn_policy_config_write_afi(struct vty *vty, struct bgp *bgp,
 		}
 	}
 
-	if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_TOVPN])
+	if (bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN].name)
 		vty_out(vty, "%*sroute-map vpn export %s\n", indent, "",
-			bgp->vpn_policy[afi]
-				.rmap_name[BGP_VPN_POLICY_DIR_TOVPN]);
+			bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN].name);
 
 	if (bgp->vpn_policy[afi].import_redirect_rtlist) {
 		char *b = ecommunity_ecom2str(
@@ -8729,14 +8735,13 @@ static void bgp_config_write_filter(struct vty *vty, struct peer *peer,
 	/* advertise-map : always applied in OUT direction*/
 	if (peergroup_filter_check(peer, afi, safi, PEER_FT_ADVERTISE_MAP,
 				   CONDITION_NON_EXIST))
-		vty_out(vty,
-			"  neighbor %s advertise-map %s non-exist-map %s\n",
-			addr, filter->advmap.aname, filter->advmap.cname);
+		vty_out(vty, "  neighbor %s advertise-map %s non-exist-map %s\n", addr,
+			filter->advmap.amap.name, filter->advmap.cmap.name);
 
 	if (peergroup_filter_check(peer, afi, safi, PEER_FT_ADVERTISE_MAP,
 				   CONDITION_EXIST))
-		vty_out(vty, "  neighbor %s advertise-map %s exist-map %s\n",
-			addr, filter->advmap.aname, filter->advmap.cname);
+		vty_out(vty, "  neighbor %s advertise-map %s exist-map %s\n", addr,
+			filter->advmap.amap.name, filter->advmap.cmap.name);
 
 	/* filter-list. */
 	if (peergroup_filter_check(peer, afi, safi, PEER_FT_FILTER_LIST,
@@ -9621,8 +9626,8 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 				vty_out(vty, "  sid export %u", bgp->srv6_unicast[afi].sid_index);
 			if (is_srv6_unicast_dt46_enabled(bgp, afi))
 				vty_out(vty, " behavior dt46");
-			if (bgp->srv6_unicast[afi].rmap_name)
-				vty_out(vty, " route-map %s", bgp->srv6_unicast[afi].rmap_name);
+			if (bgp->srv6_unicast[afi].rmap.name)
+				vty_out(vty, " route-map %s", bgp->srv6_unicast[afi].rmap.name);
 			vty_out(vty, "\n");
 		}
 	}

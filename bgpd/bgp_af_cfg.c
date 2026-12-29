@@ -141,15 +141,9 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 			bgp_static->label = label;
 
 		if (rmap) {
-			XFREE(MTYPE_ROUTE_MAP_NAME, bgp_static->rmap.name);
-			route_map_counter_decrement(bgp_static->rmap.map);
-			bgp_static->rmap.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-			bgp_static->rmap.map = route_map_lookup_by_name(rmap);
-			route_map_counter_increment(bgp_static->rmap.map);
+			bgp_rmap_bind(&bgp_static->rmap, rmap);
 		} else {
-			XFREE(MTYPE_ROUTE_MAP_NAME, bgp_static->rmap.name);
-			route_map_counter_decrement(bgp_static->rmap.map);
-			bgp_static->rmap.map = NULL;
+			bgp_rmap_bind(&bgp_static->rmap, NULL);
 			bgp_static->valid = 0;
 		}
 
@@ -177,13 +171,8 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 		if (rd_str)
 			bgp_static->prd_pretty = XSTRDUP(MTYPE_BGP_NAME, rd_str);
 
-		if (rmap) {
-			XFREE(MTYPE_ROUTE_MAP_NAME, bgp_static->rmap.name);
-			route_map_counter_decrement(bgp_static->rmap.map);
-			bgp_static->rmap.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-			bgp_static->rmap.map = route_map_lookup_by_name(rmap);
-			route_map_counter_increment(bgp_static->rmap.map);
-		}
+		if (rmap)
+			bgp_rmap_bind(&bgp_static->rmap, rmap);
 
 		if (safi == SAFI_EVPN)
 			network_evpn_set(bgp_static, esi, routermac, gw_ip);
@@ -383,22 +372,11 @@ enum bgp_cfg_result bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi
 	 */
 	aggregate->origin = origin;
 
-	if (rmap) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->rmap.name);
-		route_map_counter_decrement(aggregate->rmap.map);
-		aggregate->rmap.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-		aggregate->rmap.map = route_map_lookup_by_name(rmap);
-		route_map_counter_increment(aggregate->rmap.map);
-	}
+	if (rmap)
+		bgp_rmap_bind(&aggregate->rmap, rmap);
 
-	if (suppress_map) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->suppress_map_name);
-		route_map_counter_decrement(aggregate->suppress_map);
-
-		aggregate->suppress_map_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, suppress_map);
-		aggregate->suppress_map = route_map_lookup_by_name(aggregate->suppress_map_name);
-		route_map_counter_increment(aggregate->suppress_map);
-	}
+	if (suppress_map)
+		bgp_rmap_bind(&aggregate->suppress_map, suppress_map);
 
 	/* UPA (Unreachable Prefix Announcement) configuration */
 	aggregate->upa_enabled = upa_enabled;
@@ -439,14 +417,7 @@ enum bgp_cfg_result bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi
 /* The body of upstream FRR's bgp_table_map_set() (bgp_route.c). */
 enum bgp_cfg_result bgp_af_table_map_set(struct bgp *bgp, afi_t afi, safi_t safi, const char *name)
 {
-	struct bgp_rmap *rmap;
-
-	rmap = &bgp->table_map[afi][safi];
-	XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-	route_map_counter_decrement(rmap->map);
-	rmap->name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
-	rmap->map = route_map_lookup_by_name(name);
-	route_map_counter_increment(rmap->map);
+	bgp_rmap_bind(&bgp->table_map[afi][safi], name);
 
 	if (bgp_fibupd_safi(safi))
 		bgp_zebra_announce_table(bgp, afi, safi);
@@ -457,12 +428,7 @@ enum bgp_cfg_result bgp_af_table_map_set(struct bgp *bgp, afi_t afi, safi_t safi
 /* The body of upstream FRR's bgp_table_map_unset() (bgp_route.c). */
 enum bgp_cfg_result bgp_af_table_map_unset(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct bgp_rmap *rmap;
-
-	rmap = &bgp->table_map[afi][safi];
-	XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-	route_map_counter_decrement(rmap->map);
-	rmap->map = NULL;
+	bgp_rmap_bind(&bgp->table_map[afi][safi], NULL);
 
 	if (bgp_fibupd_safi(safi))
 		bgp_zebra_announce_table(bgp, afi, safi);
@@ -585,11 +551,11 @@ enum bgp_cfg_result bgp_af_dampening_unset(struct bgp *bgp, afi_t afi, safi_t sa
 /* The route-map step of bgp_af_redistribute_set(): whether it changed the entry. */
 static bool bgp_af_redistribute_rmap_step(struct bgp_redist *red,
 					  enum bgp_af_redistribute_option option,
-					  const char *rmap_name, struct route_map *route_map)
+					  const char *rmap_name)
 {
 	switch (option) {
 	case BGP_AF_REDISTRIBUTE_GIVE:
-		return bgp_redistribute_rmap_set(red, rmap_name, route_map);
+		return bgp_redistribute_rmap_set(red, rmap_name);
 	case BGP_AF_REDISTRIBUTE_REMOVE:
 		return bgp_redistribute_rmap_unset(red);
 	case BGP_AF_REDISTRIBUTE_KEEP:
@@ -625,7 +591,7 @@ static bool bgp_af_redistribute_metric_step(struct bgp *bgp, struct bgp_redist *
 enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 					    unsigned short instance,
 					    enum bgp_af_redistribute_option rmap_option,
-					    const char *rmap_name, struct route_map *route_map,
+					    const char *rmap_name,
 					    enum bgp_af_redistribute_option metric_option,
 					    uint32_t metric, bool metric_first)
 {
@@ -638,7 +604,7 @@ enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type
 	if (metric_first)
 		changed |= bgp_af_redistribute_metric_step(bgp, red, afi, type, metric_option,
 							   metric);
-	changed |= bgp_af_redistribute_rmap_step(red, rmap_option, rmap_name, route_map);
+	changed |= bgp_af_redistribute_rmap_step(red, rmap_option, rmap_name);
 	if (!metric_first)
 		changed |= bgp_af_redistribute_metric_step(bgp, red, afi, type, metric_option,
 							   metric);
