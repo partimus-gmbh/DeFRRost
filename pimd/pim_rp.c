@@ -475,6 +475,18 @@ void pim_upstream_update(struct pim_instance *pim, struct pim_upstream *up)
 
 }
 
+/*
+ * The RP of rp_info is about to get other groups from rp_src: the prefix-list
+ * that it has from there goes. One that it has from another source stays, an
+ * Auto-RP message takes no list of the configuration away.
+ */
+static void pim_rp_del_replaced_list(struct pim_instance *pim, const struct rp_info *rp_info,
+				     enum rp_source rp_src)
+{
+	if (rp_info->rp_src == rp_src)
+		pim_rp_del(pim, rp_info->rp.rpf_addr, rp_info->group, rp_info->plist, rp_src);
+}
+
 int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	       struct prefix_list *plist, enum rp_source rp_src_flag)
 {
@@ -483,7 +495,6 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	struct rp_info *rp_all;
 	struct listnode *node, *nnode;
 	struct rp_info *tmp_rp_info;
-	char buffer[BUFSIZ];
 	pim_addr nht_p;
 	struct route_node *rn = NULL;
 	struct pim_upstream *up;
@@ -523,14 +534,10 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 			if (!pim_addr_cmp(rp_info->rp.rpf_addr,
 					  tmp_rp_info->rp.rpf_addr)) {
 				if (tmp_rp_info->plist)
-					pim_rp_del_config(pim, rp_addr, NULL,
-							  tmp_rp_info->plist);
+					pim_rp_del_replaced_list(pim, tmp_rp_info, rp_src_flag);
 				else
-					pim_rp_del_config(
-						pim, rp_addr,
-						prefix2str(&tmp_rp_info->group,
-							   buffer, BUFSIZ),
-						NULL);
+					pim_rp_del(pim, rp_addr, tmp_rp_info->group, NULL,
+						   RP_SRC_STATIC);
 			}
 		}
 
@@ -555,8 +562,7 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 			if (tmp_rp_info->plist &&
 			    (!pim_addr_cmp(rp_info->rp.rpf_addr,
 					   tmp_rp_info->rp.rpf_addr))) {
-				pim_rp_del_config(pim, rp_addr, NULL,
-						  tmp_rp_info->plist);
+				pim_rp_del_replaced_list(pim, tmp_rp_info, rp_src_flag);
 			}
 		}
 
@@ -716,29 +722,6 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		return PIM_RP_NO_PATH;
 
 	return PIM_SUCCESS;
-}
-
-void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr, const char *group_range,
-		       struct prefix_list *plist)
-{
-	struct prefix group;
-	int result;
-
-	if (group_range == NULL) {
-		result = 0;
-		pim_get_all_mcast_group(&group);
-	} else
-		result = str2prefix(group_range, &group);
-
-	if (!result) {
-		if (PIM_DEBUG_PIM_TRACE)
-			zlog_debug(
-				"%s: String to prefix failed for %pPAs group",
-				__func__, &rp_addr);
-		return;
-	}
-
-	pim_rp_del(pim, rp_addr, group, plist, RP_SRC_STATIC);
 }
 
 int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
