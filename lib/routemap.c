@@ -752,6 +752,24 @@ struct route_map *route_map_lookup_by_name(const char *name)
 	return obj && obj->present ? route_map_of(obj) : NULL;
 }
 
+struct route_map *route_map_hold(const char *name)
+{
+	struct route_map *map = route_map_of(
+		policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name));
+
+	map->holders++;
+	return map;
+}
+
+void route_map_release(struct route_map *map)
+{
+	if (!map)
+		return;
+	assert(map->holders > 0);
+	map->holders--;
+	policy_object_release(&map->obj);
+}
+
 /* Simple helper to warn if route-map does not exist. */
 struct route_map *route_map_lookup_warn_noexist(struct vty *vty, const char *name)
 {
@@ -919,7 +937,7 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 					map->optimization_disabled);
 		json_object_boolean_add(json_rmap, "processedChange",
 					map->to_be_processed);
-		json_object_int_add(json_rmap, "useCount", map->use_count);
+		json_object_int_add(json_rmap, "useCount", map->holders + map->use_count);
 		json_object_object_add(json_rmap, "rules", json_rules);
 		json_object_int_add(json_rmap, "cpuTimeMS", map->time_ns / 1000000);
 	} else {
@@ -1107,9 +1125,9 @@ static int vty_show_unused_route_map(struct vty *vty, bool uj)
 	if (uj)
 		json = json_object_new_object();
 
-	/* If use_count is zero, no protocol is using the map. */
+	/* no protocol is using the map */
 	for (map = route_map_next(NULL); map; map = route_map_next(map)) {
-		if (map->use_count)
+		if (map->holders || map->use_count)
 			continue;
 		if (!unused && !uj)
 			vty_out(vty, "\n%s:\n", frr_protonameinst);

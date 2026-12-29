@@ -277,7 +277,11 @@ struct route_map {
 	uint64_t applied_clear;
 	uint64_t time_ns;
 
-	/* Counter to track active usage of this route-map */
+	/*
+	 * Its users: those that hold it (route_map_hold()), and those that
+	 * look it up by its name again and count themselves.
+	 */
+	unsigned int holders;
 	uint16_t use_count;
 
 	/*
@@ -593,6 +597,20 @@ extern bool route_map_rule_compiles(bool set, const char *name, const char *arg)
 
 /* Lookup route map by name. */
 extern struct route_map *route_map_lookup_by_name(const char *name);
+
+/*
+ * Hold the map of the name, for a user that is bound to it: the map is the
+ * same one until route_map_release(), also while nothing defines the name.
+ * Never NULL.
+ */
+extern struct route_map *route_map_hold(const char *name);
+/* End the hold of map (NULL: nothing). */
+extern void route_map_release(struct route_map *map);
+/* The map a user holds, NULL while nothing defines it, or when he holds none. */
+static inline struct route_map *route_map_live(struct route_map *map)
+{
+	return map && map->obj.present ? map : NULL;
+}
 
 /* Simple helper to warn if route-map does not exist. */
 struct route_map *route_map_lookup_warn_noexist(struct vty *vty, const char *name);
