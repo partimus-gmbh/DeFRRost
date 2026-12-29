@@ -19,9 +19,13 @@ Each sends, with its own AS in front:
     CLEAN      no other AS        ORIGIN          65000
     TRANSIT    65000 65300        GREENS          65001
     TWICE      65000 65000        GREENS_TRANSIT  65001 65300
+    BOTH       65000 65001 65000
     PREPENDED  no other AS, the import policy of RED puts 65000 in front (IPv4)
 
 Every test sets all settings of the neighbor itself, none depends on another.
+
+r2 announces graceful restart, which it does for IPv4 and IPv6 unicast: r1 keeps
+the routes in RED while bgpd of r2 is away.
 """
 
 import os
@@ -34,7 +38,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.common_config import (
+    kill_router_daemons,
+    shutdown_bringup_interface_in_kernel,
+    start_router_daemons,
+)
 from lib.mgmt_edit import edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
@@ -70,7 +78,8 @@ class Source:
             self.PREPENDED,
             self.TWICE,
             self.GREENS_TRANSIT,
-        ) = [prefix % number for number in (1, 2, 3, 5, 6, 7, 8)]
+            self.BOTH,
+        ) = [prefix % number for number in (1, 2, 3, 5, 6, 7, 8, 9)]
 
     def set(self, allow=None, gate=None, local_as=None):
         """allow-own-as, allow-own-as-route-map and the container local-as of
@@ -101,13 +110,21 @@ class Source:
             )
         edits_ok(get_topogen().gears["r1"], edits)
 
-    def received(self):
-        "The routes of the neighbor that r1 accepted, and the AS paths of each."
+    def routes(self):
         out = get_topogen().gears["r1"].vtysh_cmd(self.show + " json", isjson=True)
         if "vpn" not in self.family:
-            return paths_of(out.get("routes", {}))
+            return out.get("routes", {})
         routes = out.get("routes", {}).get("routeDistinguishers", {})
-        return paths_of(routes.get("65200:4", {}))
+        return routes.get("65200:4", {})
+
+    def received(self):
+        "The routes of the neighbor that r1 accepted, and the AS paths of each."
+        return paths_of(self.routes())
+
+    def is_stale(self):
+        "r1 has the routes of the neighbor and waits for it."
+        paths = self.routes().get(self.CLEAN, [])
+        return bool(paths) and all(path.get("stale") for path in paths)
 
     def imported(self, vrf):
         "The routes of vrf and the AS paths of each."
@@ -382,6 +399,135 @@ def test_change_of_a_refused_route(source):
     source.set()
     expect_received(source, [source.CLEAN], [source.ORIGIN])
     expect_imported(source, "BLUE", [source.CLEAN], [source.ORIGIN])
+
+
+@SOURCES
+def test_change_that_receipt_answers_differently(source):
+    """From "origin" to 1: GREEN, whose AS stands once in the middle, would take
+    BOTH now, and receipt refuses it, because the AS of the router stands there
+    twice. GREEN does not get it, and a larger number brings it."""
+    fresh(source)
+    source.set(allow="origin")
+    expect_received(source, [source.CLEAN, source.BOTH])
+    expect_imported(source, "GREEN", [source.CLEAN], [source.BOTH])
+    source.set(allow=1)
+    expect_received(source, [source.CLEAN, source.TRANSIT], [source.BOTH])
+    expect_imported(source, "GREEN", [source.CLEAN, source.TRANSIT], [source.BOTH])
+    source.set(allow=2)
+    expect_received(source, [source.CLEAN, source.BOTH])
+    expect_imported(source, "GREEN", [source.CLEAN, source.BOTH])
+
+
+def test_same_route_comes_again():
+    """The import policy put the AS of RED into the path of PREPENDED, so the
+    route as it is stored needs an allowance that the route as it is sent does
+    not. When that goes, GREEN has the route again as soon as the neighbor has
+    sent it again, though nothing in it changed."""
+    want = [RED4.CLEAN, RED4.PREPENDED]
+    fresh(RED4)
+    RED4.set(allow=1)
+    expect_received(RED4, want + [RED4.ORIGIN])
+    expect_imported(RED4, "GREEN", want + [RED4.ORIGIN])
+    RED4.set()
+    # the answer to the route refresh takes ORIGIN away
+    expect_received(RED4, want, [RED4.ORIGIN])
+    expect_imported(RED4, "GREEN", want, [RED4.ORIGIN])
+
+
+#
+# while the neighbor is away
+#
+
+
+def neighbor_goes():
+    kill_router_daemons(get_topogen(), "r2", ["bgpd"], save_config=False)
+
+    def check():
+        have = [s.family for s in (RED4, RED6) if not s.is_stale()]
+        return "not stale: %s" % have if have else None
+
+    _, result = topotest.run_and_expect(check, None, count=60, wait=1)
+    assert result is None, result
+
+
+def neighbor_returns():
+    start_router_daemons(get_topogen(), "r2", ["bgpd"])
+
+    def check():
+        for source in (RED4, RED6, VPN4):
+            if source.CLEAN not in source.received() or source.is_stale():
+                return "%s: still away" % source.family
+        return None
+
+    _, result = topotest.run_and_expect(check, None, count=120, wait=1)
+    assert result is None, result
+
+
+@pytest.mark.parametrize("source", [RED4, RED6], ids=["ipv4", "ipv6"])
+def test_change_while_the_neighbor_is_away(source):
+    """The routes that r1 keeps are under the setting of now: a VRF gets those it
+    allows and loses the others at once. One that receipt will refuse is in no
+    VRF, also not in one that begins to import in the meantime."""
+    target = vrf_xpath(
+        "GREEN", "/frr-bgp:bgp/address-family/%s-unicast" % source.vrf_family
+    )
+    target += "/vpn-leaking/import-from-vpn"
+
+    def imports(on):
+        edits_ok(
+            get_topogen().gears["r1"],
+            [("merge", target, {"frr-bgp:import-from-vpn": on})],
+        )
+
+    fresh(source)
+    source.set(allow="origin")
+    expect_received(source, [source.CLEAN, source.BOTH, source.GREENS_TRANSIT])
+    expect_imported(
+        source, "GREEN", [source.CLEAN], [source.BOTH, source.GREENS_TRANSIT]
+    )
+    try:
+        neighbor_goes()
+        source.set(allow=1)
+        expect_imported(
+            source, "GREEN", [source.CLEAN, source.GREENS_TRANSIT], [source.BOTH]
+        )
+        # it is kept, for the receipt to decide
+        expect_received(source, [source.BOTH])
+        assert source.is_stale()
+        imports(False)
+        expect_imported(source, "GREEN", absent=[source.CLEAN])
+        imports(True)
+        expect_imported(
+            source, "GREEN", [source.CLEAN, source.GREENS_TRANSIT], [source.BOTH]
+        )
+        source.set(allow=2)
+        expect_imported(source, "GREEN", [source.BOTH, source.GREENS_TRANSIT])
+        source.set(allow=1)
+        expect_imported(source, "GREEN", [source.GREENS_TRANSIT], [source.BOTH])
+        assert source.is_stale()
+    finally:
+        neighbor_returns()
+    expect_received(source, [source.CLEAN, source.GREENS_TRANSIT], [source.BOTH])
+    expect_imported(
+        source, "GREEN", [source.CLEAN, source.GREENS_TRANSIT], [source.BOTH]
+    )
+
+
+def test_same_route_comes_out_of_a_restart():
+    """PREPENDED is held back while the neighbor is away, and GREEN has it again
+    when the neighbor returns and sends it as it was."""
+    fresh(RED4)
+    RED4.set(allow=1)
+    expect_received(RED4, [RED4.CLEAN, RED4.PREPENDED, RED4.ORIGIN])
+    expect_imported(RED4, "GREEN", [RED4.CLEAN, RED4.PREPENDED])
+    try:
+        neighbor_goes()
+        RED4.set()
+        expect_imported(RED4, "GREEN", [RED4.CLEAN], [RED4.PREPENDED, RED4.ORIGIN])
+        assert RED4.is_stale()
+    finally:
+        neighbor_returns()
+    expect_imported(RED4, "GREEN", [RED4.CLEAN, RED4.PREPENDED], [RED4.ORIGIN])
 
 
 if __name__ == "__main__":

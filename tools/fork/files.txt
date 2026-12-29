@@ -562,6 +562,8 @@ tests/bgpd/test_bgp_vpn_label.c
 tests/bgpd/test_bgp_vpn_label.h
 tests/bgpd/test_bgp_vpn_leak.c
 tests/bgpd/test_bgp_vpn_leak.h
+tests/bgpd/test_bgp_vpn_own_as.c
+tests/bgpd/test_bgp_vpn_own_as.h
 tests/bgpd/test_bgp_vpn_policy.c
 tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vrf_device.c

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpVpnOwnAs(frrtest.TestMultiOut):
+    program = "./test_bgp_vpn_own_as"
+
+
+for case in [
+    "each pair of events",
+    "receipt and a VRF answer a change differently",
+    "a VRF begins to import behind the change",
+    "the setting of a group",
+    "the value of labeled unicast",
+    "a neighbor is made again",
+    "a route that is held back comes again as it was",
+]:
+    TestBgpVpnOwnAs.okfail(case)
