@@ -107,6 +107,7 @@ lib_libfrr_la_SOURCES = \
 	lib/pid_output.c \
 	lib/plist.c \
 	lib/policy_hold.c \
+	lib/policy_object.c \
 	lib/prefix.c \
 	lib/privs.c \
 	lib/ptm_lib.c \
@@ -312,6 +313,7 @@ nobase_pkginclude_HEADERS += \
 	lib/openbsd-tree.h \
 	lib/plist.h \
 	lib/policy_hold.h \
+	lib/policy_object.h \
 	lib/prefix.h \
 	lib/printfrr.h \
 	lib/privs.h \

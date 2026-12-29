@@ -24,7 +24,7 @@ extern "C" {
  * runs, also in a process that never called its init (pbrd keeps
  * prefix-lists without prefix_list_init()).
  */
-extern void policy_hold_engine_set(enum policy_object kind, bool on);
+extern void policy_hold_engine_set(enum policy_kind kind, bool on);
 
 /*
  * The access-list afi/name changed: its add hook gets the list when it
@@ -44,7 +44,7 @@ extern void prefix_list_hold_release(int afi, const char *name);
 extern void route_map_hold_release(const char *name, bool existed_before);
 
 /* fn for every map whose entries name the list kind/name. */
-extern void route_map_hold_dependents(enum policy_object kind, const char *name,
+extern void route_map_hold_dependents(enum policy_kind kind, const char *name,
 				      void (*fn)(const char *map, void *arg), void *arg);
 /* fn for every map whose entries call the map name. */
 extern void route_map_hold_callers(const char *name, void (*fn)(const char *map, void *arg),

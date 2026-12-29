@@ -18,7 +18,7 @@
 DEFINE_MTYPE_STATIC(LIB, POLICY_HOLD, "policy hold record");
 
 struct policy_hold_rec {
-	enum policy_object kind;
+	enum policy_kind kind;
 	int afi;
 	char *name;
 };
@@ -29,10 +29,10 @@ static unsigned int hold_depth;
 static bool dispatched;
 /* what changed under the hold, one record per (kind, afi, name) */
 static struct policy_hold_rec *records;
-/* the engines that run in this process, by enum policy_object */
+/* the engines that run in this process, by enum policy_kind */
 static bool engine_runs[POLICY_PREFIX_LIST + 1];
 
-void policy_hold_engine_set(enum policy_object kind, bool on)
+void policy_hold_engine_set(enum policy_kind kind, bool on)
 {
 	engine_runs[kind] = on;
 }
@@ -47,7 +47,7 @@ void policy_hold_begin(void)
 	hold_depth++;
 }
 
-static void record_add(enum policy_object kind, int afi, const char *name)
+static void record_add(enum policy_kind kind, int afi, const char *name)
 {
 	struct policy_hold_rec *rec;
 
@@ -66,13 +66,13 @@ static void record_add(enum policy_object kind, int afi, const char *name)
  * An engine holds back a hook of an object it has: it runs, whatever its
  * init call was, and the object is released at the end.
  */
-void policy_hold_record(enum policy_object kind, int afi, const char *name)
+void policy_hold_record(enum policy_kind kind, int afi, const char *name)
 {
 	record_add(kind, afi, name);
 }
 
 /* A change of the transaction names an object of an engine that may not run. */
-static void record_changed(enum policy_object kind, int afi, const char *name)
+static void record_changed(enum policy_kind kind, int afi, const char *name)
 {
 	if (engine_runs[kind])
 		record_add(kind, afi, name);

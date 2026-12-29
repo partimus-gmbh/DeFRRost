@@ -244,6 +244,8 @@ lib/northbound_order.h
 lib/policy_hold.c
 lib/policy_hold.h
 lib/policy_hold_engines.h
+lib/policy_object.c
+lib/policy_object.h
 lib/routemap_clauses.c
 lib/routemap_clauses.h
 lib/routemap_walk.c

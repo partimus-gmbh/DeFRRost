@@ -2611,7 +2611,7 @@ static void rmap_hold_walk(route_map_event_t event, const char *name,
 		hash_iterate(dep->dep_rmap_hash, rmap_hold_walk_one, &walk);
 }
 
-void route_map_hold_dependents(enum policy_object kind, const char *name,
+void route_map_hold_dependents(enum policy_kind kind, const char *name,
 			       void (*fn)(const char *map, void *arg), void *arg)
 {
 	switch (kind) {
