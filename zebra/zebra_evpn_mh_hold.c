@@ -9,14 +9,102 @@
 
 #include "zebra/zebra_evpn_mh_hold.h"
 
+/* How long the first routes are awaited at most. */
+static int64_t node_limit(const struct zevpn_hold_node *node,
+			  const struct zevpn_hold_node_facts *facts)
+{
+	/* the uplinks can have been away for long, however old the node is */
+	if (node->old && !node->returned)
+		return MIN(facts->limit, facts->restart_limit);
+	return facts->limit;
+}
+
 int64_t zevpn_hold_node_step(struct zevpn_hold_node *node,
 			     const struct zevpn_hold_node_facts *facts, int64_t now)
 {
-	return 0;
+	const bool was_cut_off = node->cut_off;
+
+	node->old |= facts->old;
+	if (!facts->ready)
+		return 0;
+	if (!node->since) {
+		node->since = now;
+		node->wait = 1;
+	}
+
+	node->cut_off = facts->uplinks == ZEVPN_HOLD_UPLINKS_DOWN;
+	if (node->cut_off)
+		return 0;
+	/* uplinks that are not asked for any more say nothing of the routes */
+	if (was_cut_off && facts->uplinks == ZEVPN_HOLD_UPLINKS_GOOD) {
+		node->since = now;
+		node->wait++;
+		node->returned = true;
+		node->over = false;
+	}
+	if (node->over)
+		return 0;
+	node->over = facts->routes_in || now - node->since >= node_limit(node, facts);
+	return node->over ? 0 : node->since + node_limit(node, facts);
+}
+
+static enum zevpn_hold_method hold_method(const struct zevpn_hold_facts *facts)
+{
+	if (facts->method != ZEVPN_HOLD_LACP_OUT_OF_SYNC || facts->lacp)
+		return facts->method;
+	return facts->links_tell ? ZEVPN_HOLD_ADMIN_DOWN : ZEVPN_HOLD_NONE;
+}
+
+static enum zevpn_hold_why hold_why(const struct zevpn_hold *hold,
+				    const struct zevpn_hold_node *node,
+				    enum zevpn_hold_method method)
+{
+	if (hold->given_up)
+		return ZEVPN_HOLD_STOP;
+	if (node->cut_off)
+		return ZEVPN_HOLD_NO_UPLINK;
+	if (!node->over && hold->served != node->wait && method != ZEVPN_HOLD_NONE)
+		return ZEVPN_HOLD_START;
+	return ZEVPN_HOLD_NOT;
 }
 
 struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zevpn_hold_node *node,
 				       const struct zevpn_hold_facts *facts)
 {
-	return (struct zevpn_hold_wish){ .left = true };
+	const enum zevpn_hold_method method = hold_method(facts);
+	struct zevpn_hold_wish wish = { .left = true };
+	bool held, left;
+
+	if (!node->wait)
+		return wish;
+	/* the kernel has gone on with a port that a zebra before had serve */
+	if (!hold->found && facts->mark && !facts->held_down && !facts->rows)
+		hold->served = node->wait;
+	hold->found = true;
+	hold->given_up = facts->asked && (hold->given_up || (facts->other && !facts->asked_late));
+
+	wish.known = true;
+	wish.why = hold_why(hold, node, method);
+	held = wish.why != ZEVPN_HOLD_NOT && method != ZEVPN_HOLD_NONE;
+	if (!held)
+		hold->served = node->wait;
+	if (held) {
+		/* a new way to hold the port is there before the old one ends */
+		wish.down = method == ZEVPN_HOLD_ADMIN_DOWN || (facts->held_down && !facts->rows);
+		wish.out_of_sync = method == ZEVPN_HOLD_LACP_OUT_OF_SYNC ||
+				   (facts->rows && !facts->down);
+	}
+	wish.short_timeout = facts->lacp && method == ZEVPN_HOLD_LACP_OUT_OF_SYNC;
+	wish.mark = facts->mark || !held;
+
+	/* written is not enough, it has to be so */
+	left = facts->down || (facts->rows && !facts->host_sends);
+	if (hold->given_up) {
+		wish.left = left || method == ZEVPN_HOLD_NONE;
+		/* while the host sends here, the others must not give it back what it sent */
+		wish.says = facts->all_active && !left ? ZAPI_EVPN_ES_WAITS : ZAPI_EVPN_ES_DOWN;
+	} else if (!held) {
+		wish.says = ZAPI_EVPN_ES_UP;
+	}
+	return wish;
 }
