@@ -609,6 +609,45 @@ static void same_object_cases(void)
 		      !route_map_lookup_by_name("S") && route_map_mark_updated("S") != 0);
 }
 
+#define H_MAP "/frr-route-map:lib/route-map[name='H']"
+
+/* A user that holds a map by its name, before it is there and after it is gone. */
+static void holder_cases(void)
+{
+	struct route_map *held = route_map_hold("H");
+	struct nb_config *candidate;
+	struct prefix p;
+	bool ok;
+
+	str2prefix("10.0.1.0/24", &p);
+	check("holder: a name that nothing defines is held, and is not found",
+	      held && !route_map_live(held) && !route_map_lookup_by_name("H") &&
+		      route_map_apply(held, &p, NULL) == route_map_apply(NULL, &p, NULL));
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, H_MAP "/entry[sequence='10']/action", "permit");
+	commit(candidate);
+	ok = route_map_live(held) == held && route_map_lookup_by_name("H") == held &&
+	     route_map_apply(held, &p, NULL) == RMAP_PERMITMATCH;
+	check("holder: the map that comes under the name is the one held", ok);
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, H_MAP, NULL);
+	commit(candidate);
+	candidate = nb_config_dup(running_config);
+	ok = !route_map_live(held) && held->holders == 1;
+	edit(candidate, NB_OP_MODIFY, H_MAP "/entry[sequence='10']/action", "deny");
+	commit(candidate);
+	check("holder: a map that goes and comes again has its user still",
+	      ok && route_map_live(held) == held && held->holders == 1 &&
+		      route_map_apply(held, &p, NULL) == RMAP_DENYMATCH);
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, H_MAP, NULL);
+	commit(candidate);
+	route_map_release(held);
+	route_map_release(NULL);
+	/* -1: there is no map of the name any more */
+	check("holder: the map goes with its last user", route_map_mark_updated("H") == -1);
+}
+
 /*
  * A delayed update pending while the map is deleted, made again and
  * deleted again: it acts on the name once, then the name is gone.
@@ -1121,6 +1160,7 @@ int main(int argc, char **argv)
 	abort_cases();
 	kept_object_cases();
 	same_object_cases();
+	holder_cases();
 	delayed_update_cases();
 	delayed_update_twice_cases();
 	foreign_clause_cases();
