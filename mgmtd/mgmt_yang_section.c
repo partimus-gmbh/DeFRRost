@@ -157,7 +157,7 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		return -1;
 	}
 
-	if (yang_config_holds_default(*tree, what, errmsg, errmsg_len)) {
+	if (yang_config_holds_attribute(*tree, what, errmsg, errmsg_len)) {
 		lyd_free_all(*tree);
 		*tree = NULL;
 		return -1;

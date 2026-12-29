@@ -371,7 +371,7 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 	snprintfrr(what, sizeof(what), "The commit %s", cmtid);
-	if (yang_config_holds_default(tree, what, errmsg, sizeof(errmsg))) {
+	if (yang_config_holds_attribute(tree, what, errmsg, sizeof(errmsg))) {
 		lyd_free_all(tree);
 		vty_out(s->vty, "%% %s\n", errmsg);
 		return CMD_WARNING;
