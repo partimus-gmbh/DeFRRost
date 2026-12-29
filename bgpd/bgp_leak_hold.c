@@ -303,12 +303,26 @@ bool vpn_leak_held(void)
 	return vpn_leak_hold_depth > 0;
 }
 
+/* The versions of allow-own-as, and the families of a setting that changed in this hold. */
+static struct own_as_versions vpn_leak_own_as = { .last = OWN_AS_VERSION_MADE };
+static bool vpn_leak_own_as_due[AFI_MAX];
+
+void vpn_leak_hold_note_own_as(struct peer *peer, afi_t afi, safi_t safi)
+{
+	assert(vpn_leak_hold_depth > 0);
+	own_as_setting_changed(&peer->own_as[afi][safi], &vpn_leak_own_as);
+	/* only routes of these are exported or in the VPN table */
+	if ((afi == AFI_IP || afi == AFI_IP6) && (safi == SAFI_UNICAST || safi == SAFI_MPLS_VPN))
+		vpn_leak_own_as_due[afi] = true;
+}
+
 void vpn_leak_hold_take(void)
 {
 	if (vpn_leak_hold_depth++ == 0 && !vpn_leak_hold_recs)
 		vpn_leak_hold_recs = list_new();
 	/* the interest before anything of the hold is written */
 	if (vpn_leak_hold_depth == 1) {
+		own_as_versions_open(&vpn_leak_own_as);
 		vpn_leak_interest_take();
 		vpn_leak_export_take();
 	}
@@ -623,6 +637,8 @@ void vpn_leak_hold_release(void)
 	struct peer *peer;
 	afi_t afi;
 	bool rt_changed[AFI_MAX] = {};
+	bool own_as_due[AFI_MAX];
+	uint32_t own_as_first = vpn_leak_own_as.first;
 	uint32_t bucket = 0;
 
 	assert(vpn_leak_hold_depth > 0);
@@ -636,6 +652,8 @@ void vpn_leak_hold_release(void)
 	vpn_leak_recs_fini(&vpn_leak_hold_rec_index);
 	memcpy(vpn_routes, vpn_leak_hold_vpn_routes, sizeof(vpn_routes));
 	memset(vpn_leak_hold_vpn_routes, 0, sizeof(vpn_leak_hold_vpn_routes));
+	memcpy(own_as_due, vpn_leak_own_as_due, sizeof(own_as_due));
+	memset(vpn_leak_own_as_due, 0, sizeof(vpn_leak_own_as_due));
 	/*
 	 * but every inbound replay it asks for is one act per peer and family:
 	 * the soft clears of the import installs and the accept-own replay are
@@ -661,6 +679,10 @@ void vpn_leak_hold_release(void)
 	/* 1. installs: to the VPN table, then from it */
 	vpn_leak_hold_install(recs, BGP_VPN_POLICY_DIR_TOVPN, bgp_vpn);
 	vpn_leak_hold_install(recs, BGP_VPN_POLICY_DIR_FROMVPN, bgp_vpn);
+	/* 1a. the stored routes of the neighbors with another allow-own-as */
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		if (own_as_due[afi])
+			vpn_leak_allowance_walk(afi, own_as_first);
 	/* the peers asked again where the interest grew, once per family */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		if (bgp_vpn && vpn_leak_interest_grew(bgp_vpn, afi))

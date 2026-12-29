@@ -177,6 +177,17 @@ enum own_as_ask {
  */
 extern enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
 					  enum own_as_receipt receipt, enum own_as_receipt without);
+/*
+ * A stored route with attr whose version is not the one of peer's setting: a
+ * change may have kept it from the VRFs since. The same route again is then a
+ * new one for them.
+ */
+extern bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
+					const struct attr *attr, uint32_t version);
+/* own_as_change_asks() for attr as a stored route of peer to dest */
+extern enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
+					      struct bgp_dest *dest, struct attr *attr,
+					      struct bgp_labels *labels, uint32_t version);
 
 #ifdef __cplusplus
 }

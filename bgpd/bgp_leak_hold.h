@@ -41,7 +41,11 @@
  *    (instance, family) of an import; the recorded single routes of an
  *    export that is not installed whole with it, and the recorded VPN
  *    paths into every VRF;
- * 1a. per family, where the interest in VPN routes grew over the
+ * 1a. per family, where allow-own-as of a neighbor changed: one walk over the
+ *    VPN table that asks the VRFs again for the stored routes of those
+ *    neighbors (vpn_leak_allowance_walk()), with the setting, the exports and
+ *    the imports of now;
+ * 1b. per family, where the interest in VPN routes grew over the
  *    whole hold (an instance imports a route-target now that no instance
  *    imported at the take, and the default instance retained not every
  *    VPN route, then or now): the inbound soft clear of the VPN family of
@@ -51,7 +55,7 @@
  *    then, where the interest may have grown (vpn_leak_interest_grows()), one
  *    walk over the received EVPN routes for their copies in the VPN table
  *    (evpn_vpn_copies_walk()), for all that the hold asked for;
- * 1b. the VRF label in zebra of every (instance, family) whose export was
+ * 1c. the VRF label in zebra of every (instance, family) whose export was
  *    recorded as a whole, reconciled with its final policy
  *    (bgp_vpn_label_zebra_reconcile()). A record of an import or of single
  *    routes leaves it: the exports that stay are announced with it;
@@ -116,6 +120,12 @@ extern void vpn_leak_hold_note_route(struct bgp *bgp, afi_t afi, const struct pr
  */
 extern void vpn_leak_hold_note_vpn_route(afi_t afi, const struct prefix_rd *prd,
 					 const struct prefix *p);
+/*
+ * allow-own-as of peer has another value or route-map in this family: it gets a
+ * new version, and the release asks the VRFs again for its stored routes. Needs a
+ * hold. vpn_leak_allowance_changed() is this in a hold of its own.
+ */
+extern void vpn_leak_hold_note_own_as(struct peer *peer, afi_t afi, safi_t safi);
 /*
  * Record for the release that the SNMP statistics of bgp follow its
  * policy of afi (bgp_vpn_snmp_follow()): switched, the import or the

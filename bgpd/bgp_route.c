@@ -7205,6 +7205,15 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 * not counted in pcount until this update restores it.
 		 */
 		bool recount = !BGP_PATH_COUNTABLE(pi);
+		/*
+		 * allow-own-as changed since pi was received, and the VRFs may
+		 * have been kept from it: receipt accepts the route, so they
+		 * are asked again, also where it is as it was
+		 */
+		bool held_back = bgp_own_as_may_be_held_back(peer, afi, safi, pi->attr,
+							     pi->own_as_version);
+
+		pi->own_as_version = peer->own_as[afi][safi].version;
 
 		pi->uptime = monotime(NULL);
 		same_attr = attrhash_cmp(pi->attr, attr_new) &&
@@ -7309,6 +7318,14 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 					bgp_process(bgp, dest, pi, afi, safi);
 				}
 			}
+
+			if (held_back && safi == SAFI_UNICAST &&
+			    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+			     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
+			else if (held_back && safi == SAFI_MPLS_VPN &&
+				 bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+				vpn_leak_to_vrf_update(bgp, pi, prd, peer);
 
 			bgp_dest_unlock_node(dest);
 			bgp_attr_unintern(&attr_new);
@@ -7520,6 +7537,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	new = info_make(type, sub_type, 0, peer, attr_new, dest);
 
 	bgp_path_info_flags_init(new, bgp_upa_received_flags(peer, afi, safi, p, attr_new));
+	new->own_as_version = peer->own_as[afi][safi].version;
 
 	/* Update MPLS label */
 	if (bgp_labels.num_labels) {

@@ -508,7 +508,14 @@ struct bgp_path_info {
 
 	unsigned short instance;
 
-	enum bgp_path_selection_reason reason;
+	enum bgp_path_selection_reason reason : 8;
+
+	/*
+	 * The version of the neighbor's allow-own-as that receipt accepted the
+	 * path with (own_as_judged()), beside reason in one word: there is one
+	 * of these for each path.
+	 */
+	uint32_t own_as_version : OWN_AS_VERSION_BITS;
 
 	/* Addpath identifiers */
 	uint32_t addpath_rx_id;

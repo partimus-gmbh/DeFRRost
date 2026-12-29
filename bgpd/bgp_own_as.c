@@ -292,3 +292,28 @@ enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_
 		return OWN_AS_ASK_IN_PATH;
 	return OWN_AS_ASK_EVERYBODY;
 }
+
+/* The decision of receipt where nothing is allowed: a route it accepts is never refused. */
+static enum own_as_receipt own_as_receipt_without(const struct peer *peer, const struct attr *attr)
+{
+	static const struct own_as_allowance nothing = {};
+	const struct own_as_receiver receiver = own_as_receiver_of(peer);
+
+	return own_as_receipt(attr->aspath, &receiver, &nothing, OWN_AS_GATE_DENIES);
+}
+
+bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
+				 const struct attr *attr, uint32_t version)
+{
+	return !own_as_judged(&peer->own_as[afi][safi], version) &&
+	       own_as_receipt_without(peer, attr) != OWN_AS_ACCEPTED;
+}
+
+enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
+				       struct bgp_dest *dest, struct attr *attr,
+				       struct bgp_labels *labels, uint32_t version)
+{
+	return own_as_change_asks(&peer->own_as[afi][safi], version,
+				  bgp_own_as_receipt(peer, afi, safi, dest, attr, labels),
+				  own_as_receipt_without(peer, attr));
+}

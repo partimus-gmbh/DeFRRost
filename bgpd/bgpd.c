@@ -2137,6 +2137,7 @@ struct peer *peer_new(struct bgp *bgp, union sockunion *su, enum connection_dire
 		peer->addpath_paths_limit[afi][safi].receive = 0;
 		peer->addpath_paths_limit[afi][safi].send = 0;
 		peer->soo[afi][safi] = NULL;
+		peer->own_as[afi][safi].version = OWN_AS_VERSION_MADE;
 	}
 
 	/* set nexthop-unchanged for l2vpn evpn by default */
@@ -2225,7 +2226,9 @@ void peer_xfer_config(struct peer *peer_dst, struct peer *peer_src)
 	FOREACH_AFI_SAFI (afi, safi) {
 		peer_dst->afc[afi][safi] = peer_src->afc[afi][safi];
 		peer_dst->af_flags[afi][safi] = peer_src->af_flags[afi][safi];
+		/* for the session that comes in: no route is ever of it */
 		peer_dst->own_as[afi][safi].allowance = peer_src->own_as[afi][safi].allowance;
+		peer_dst->own_as[afi][safi].version = OWN_AS_VERSION_NONE;
 		peer_dst->weight[afi][safi] = peer_src->weight[afi][safi];
 		peer_dst->addpath_type[afi][safi] =
 			peer_src->addpath_type[afi][safi];
@@ -3258,8 +3261,9 @@ static void peer_allowas_in_rmap_update(struct peer *peer, afi_t afi, safi_t saf
 
 /*
  * The one writer of what a neighbor may send with an AS of this router in the
- * path: the value and its route-map. True when one of them is another now, then
- * the caller asks for the routes again.
+ * path: the value and its route-map. When one of them is another now the VRFs
+ * are asked again for the routes that are here, and it answers true: the caller
+ * asks the neighbor again.
  */
 static bool peer_own_as_write(struct peer *peer, afi_t afi, safi_t safi,
 			      const struct own_as_allowance *allowance, const char *rmap_name)
@@ -3273,6 +3277,8 @@ static bool peer_own_as_write(struct peer *peer, afi_t afi, safi_t safi,
 	/* also the same name: its route-map can be another one */
 	if (before != rmap_name)
 		peer_allowas_in_rmap_update(peer, afi, safi, rmap_name);
+	if (!same)
+		vpn_leak_allowance_changed(peer, afi, safi);
 	return !same;
 }
 
@@ -4011,7 +4017,9 @@ int peer_delete(struct peer *peer)
 		route_map_binding_release(&peer->default_rmap[afi][safi].map);
 		route_map_binding_release(&filter->advmap.amap);
 		ecommunity_free(&peer->soo[afi][safi]);
-		XFREE(MTYPE_ROUTE_MAP_NAME, peer->allowas_in_rmap[afi][safi].name);
+		/* a route of it that is still to be cleared is accepted nowhere */
+		peer->own_as[afi][safi] = (struct own_as_setting){};
+		peer_allowas_in_rmap_update(peer, afi, safi, NULL);
 	}
 
 	FOREACH_AFI_SAFI (afi, safi)
