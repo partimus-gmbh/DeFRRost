@@ -16,6 +16,7 @@ import json
 
 import classic
 import es
+import groups
 import model
 import policy
 
@@ -294,13 +295,26 @@ def frr_lines(text):
     return out
 
 
+def as_written(text, new):
+    """What a mode writes for a file of text that it made new, None where it
+    changes nothing: (the text without the lines that nothing takes the
+    place of, or None where the file stays as it is, a note on each as (its
+    line number in text, the line, why)). Every text of a file that is
+    written goes through here."""
+    dropped = groups.read(text)
+    if dropped:
+        new = groups.without_lines(text if new is None else new, dropped)
+    return new, [(n, line, groups.NOTE) for n, line in dropped.items()]
+
+
 def convert_text(text, path="<text>", skip_invalid_segments=False):
     """Convert one integrated file: (new text or None, FileResult). None
-    when the file was refused or has no line to convert: BGP, frr lines or
-    those of an Ethernet segment. The line numbers of all notes and
-    refusals are those of text: the segments are read there and join the
-    section that the BGP lines leave. A segment that no entry can hold
-    refuses the file, or is left out with skip_invalid_segments."""
+    when the file was refused or has no line to convert: BGP, frr lines,
+    those of an Ethernet segment or of a VRRP group on an interface. The
+    line numbers of all notes and refusals are those of text: the segments
+    are read there and join the section that the BGP lines leave. A segment
+    that no entry can hold refuses the file, or is left out with
+    skip_invalid_segments."""
     fres = FileResult(path, text)
     segments = es.read(text)
     entries = None
@@ -317,11 +331,13 @@ def convert_text(text, path="<text>", skip_invalid_segments=False):
         "%d: %s: %s" % (n, segments.taken[n].strip(), why) for n, why in segments.notes
     ]
     fres.notes += sorted(notes, key=lambda note: int(note.split(":")[0]))
-    if not fres.ok or not (fres.converts or segments.taken):
+    if not fres.ok:
         return None, fres
-    new = with_section(fres.kept_text, fres.doc) if fres.converts else text
+    new = with_section(fres.kept_text, fres.doc) if fres.converts else None
     if segments.taken:
-        new = es.without_lines(new)
+        new = es.without_lines(text if new is None else new)
     if entries is not None:
         new = with_segments(new, entries)
+    new, dropped = as_written(text, new)
+    fres.notes += ["%d: %s: %s" % note for note in dropped]
     return new, fres

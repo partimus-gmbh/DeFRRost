@@ -641,6 +641,15 @@ def _has_bfd(doc):
 def convert_text(text):
     """A file converted: (the new text or None, Result). None where the
     file has no bfd block or is refused."""
+    new, res = _convert(text)
+    if new is not None:
+        new, dropped = conffile.as_written(text, new)
+        res.notes += dropped
+    return new, res
+
+
+def _convert(text):
+    "convert_text() without the lines that nothing takes the place of."
     res = read(text)
     if not res.converts or not res.ok:
         return None, res

@@ -198,7 +198,17 @@ def convert_suite(suite_dir):
                 if any(policy.BGP_POLICY in doc for doc in docs.values()):
                     sres.policy_only.refuse(router, 0, "", MIXED_MODES)
         _policy_programs(suite_dir, sres.policy_only, modes, model_suite)
+    _as_written(sres if sres.ok else sres.policy_only, texts)
     return sres
+
+
+def _as_written(res, texts):
+    "The new texts of a suite's files as they are written (conffile)."
+    for rel, text in sorted(texts.items()):
+        new, dropped = conffile.as_written(text, res.outputs.get(rel))
+        if new is not None:
+            res.outputs[rel] = new
+        res.notes += ["%s: %d: %s: %s" % ((rel,) + note) for note in dropped]
 
 
 def convert_policy(texts, model_bgp=False):

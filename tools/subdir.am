@@ -83,6 +83,7 @@ dist_convert_DATA = \
 	tools/bgp-convert/conffile.py \
 	tools/bgp-convert/daemonfiles.py \
 	tools/bgp-convert/es.py \
+	tools/bgp-convert/groups.py \
 	tools/bgp-convert/model.py \
 	tools/bgp-convert/oldformat.py \
 	tools/bgp-convert/policy.py \
