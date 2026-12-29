@@ -3967,8 +3967,8 @@ static void export_map_rt_case(void)
 	struct bgp_path_info *pi = red_network_exported("10.17.1.0/24");
 
 	assert(pi && rt9.value);
-	community_list_replace(bgp_clist, EXTCOMMUNITY_LIST_MASTER, "RED-RT9",
-			       EXTCOMMUNITY_LIST_STANDARD, &rt9, 1);
+	community_list_replace(EXTCOMMUNITY_LIST_MASTER, "RED-RT9", EXTCOMMUNITY_LIST_STANDARD,
+			       &rt9, 1);
 	assert(rt9.ret == 0);
 	assert(route_map_add_set(index, "extcommunity soo", "65001:6") == RMAP_COMPILE_SUCCESS);
 	assert(route_map_add_set(index, "extended-comm-list", "RED-RT9 delete") ==
@@ -3987,8 +3987,8 @@ static void export_map_rt_case(void)
 
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
 	route_map_index_delete(index, 0);
-	community_list_replace(bgp_clist, EXTCOMMUNITY_LIST_MASTER, "RED-RT9",
-			       EXTCOMMUNITY_LIST_STANDARD, NULL, 0);
+	community_list_replace(EXTCOMMUNITY_LIST_MASTER, "RED-RT9", EXTCOMMUNITY_LIST_STANDARD,
+			       NULL, 0);
 	red_end();
 }
 

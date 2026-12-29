@@ -6,18 +6,61 @@
 
 #include "zebra.h"
 
+#include "darr.h"
 #include "memory.h"
 #include "lib/jhash.h"
 #include "frrstr.h"
+#include "policy_hold.h"
+#include "policy_object.h"
 #include "routemap.h"
+#include "typesafe.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_community_alias.h"
 
-struct hash *bgp_ca_alias_hash;
-static struct hash *bgp_ca_community_hash;
+/* The community of an alias, the content of its object. */
+PREDECL_HASH(alias_texts);
+struct alias_text {
+	struct alias_texts_item item;
+	struct community_alias *alias;
+
+	/* as it was set, "65001:1" or "1:2:3" */
+	char community[LCOMMUNITY_SIZE * 3];
+	/*
+	 * The community as the str of a route's community spells it
+	 * (no-export for 65535:65281), so an alias is found under the text it
+	 * was set with and under the text of a route.
+	 */
+	char key[LCOMMUNITY_SIZE * 3];
+};
+
+/* An alias: one object for its name (lib/policy_object.h). */
+struct community_alias {
+	struct policy_object obj;
+	char *name;
+
+	/* NULL while nothing defines the alias */
+	struct alias_text *text;
+	/* while the aliases are replaced: it stays as it is, it is in the changed ones */
+	bool kept, changed;
+};
+
+static int alias_text_cmp(const struct alias_text *a, const struct alias_text *b)
+{
+	return strcmp(a->key, b->key);
+}
+
+static uint32_t alias_text_hash(const struct alias_text *text)
+{
+	return jhash(text->key, strlen(text->key), 0);
+}
+
+DECLARE_HASH(alias_texts, struct alias_text, item, alias_text_cmp, alias_text_hash);
+
+/* The aliases by their community, what `match alias` reads. */
+static struct alias_texts_head alias_texts;
 static uint32_t bgp_ca_generation;
 
 uint32_t bgp_community_alias_generation(void)
@@ -26,125 +69,196 @@ uint32_t bgp_community_alias_generation(void)
 }
 
 /*
- * The key of ca: its one community or large community as the str of a
- * route's (large) community spells it. A text that is not one value is its
- * own key.
+ * The key of the one community or large community of a text. A text that is
+ * not one value is its own key.
  */
-static void bgp_ca_key_fill(struct community_alias *ca)
+static void bgp_ca_key_fill(struct alias_text *text)
 {
 	struct community *com;
 	struct lcommunity *lcom;
 
-	memset(ca->key, 0, sizeof(ca->key));
-	com = community_str2com(ca->community);
+	memset(text->key, 0, sizeof(text->key));
+	com = community_str2com(text->community);
 	if (com) {
-		strlcpy(ca->key, com->size == 1 ? community_str(com, false) : ca->community,
-			sizeof(ca->key));
+		strlcpy(text->key, com->size == 1 ? community_str(com, false) : text->community,
+			sizeof(text->key));
 		community_free(&com);
 		return;
 	}
-	lcom = lcommunity_str2com(ca->community);
-	strlcpy(ca->key, lcom && lcom->size == 1 ? lcommunity_str(lcom, false) : ca->community,
-		sizeof(ca->key));
+	lcom = lcommunity_str2com(text->community);
+	strlcpy(text->key, lcom && lcom->size == 1 ? lcommunity_str(lcom, false) : text->community,
+		sizeof(text->key));
 	lcommunity_free(&lcom);
 }
 
-/*
- * The keys of both tables are texts, hashed as texts. Nothing that is shown
- * walks a table in hash order: the writer and the completion of alias names
- * sort the entries (bgp_ca_walk_sorted()).
- */
-static unsigned int bgp_ca_community_hash_key(const void *p)
+static struct community_alias *community_alias_of(struct policy_object *obj)
 {
-	const struct community_alias *ca = p;
-
-	return jhash(ca->key, strlen(ca->key), 0);
+	return obj ? container_of(obj, struct community_alias, obj) : NULL;
 }
 
-static bool bgp_ca_community_hash_cmp(const void *p1, const void *p2)
+static struct policy_object *community_alias_object_new(const char *name)
 {
-	const struct community_alias *ca1 = p1;
-	const struct community_alias *ca2 = p2;
+	struct community_alias *alias = XCALLOC(MTYPE_COMMUNITY_ALIAS, sizeof(*alias));
 
-	return (strcmp(ca1->key, ca2->key) == 0);
+	alias->name = XSTRDUP(MTYPE_COMMUNITY_ALIAS, name);
+	alias->obj.name = alias->name;
+	return &alias->obj;
 }
 
-static unsigned int bgp_ca_alias_hash_key(const void *p)
+static void community_alias_object_free(struct policy_object *obj)
 {
-	const struct community_alias *ca = p;
+	struct community_alias *alias = community_alias_of(obj);
 
-	return jhash(ca->alias, strlen(ca->alias), 0);
+	XFREE(MTYPE_COMMUNITY_ALIAS, alias->name);
+	XFREE(MTYPE_COMMUNITY_ALIAS, alias);
 }
 
-static bool bgp_ca_alias_hash_cmp(const void *p1, const void *p2)
+static void community_alias_text_exchange(struct policy_object *obj, void *out, void *in)
 {
-	const struct community_alias *ca1 = p1;
-	const struct community_alias *ca2 = p2;
+	struct community_alias *alias = community_alias_of(obj);
 
-	return (strcmp(ca1->alias, ca2->alias) == 0);
+	if (out && alias_texts_find(&alias_texts, out) == out)
+		alias_texts_del(&alias_texts, out);
+	alias->text = in;
+	if (in) {
+		alias->text->alias = alias;
+		alias_texts_add(&alias_texts, in);
+	}
 }
 
-static void *bgp_community_alias_alloc(void *p)
+static void community_alias_text_free(struct policy_object *obj, void *part)
 {
-	const struct community_alias *ca = p;
-	struct communtiy_alias *new;
+	XFREE(MTYPE_COMMUNITY_ALIAS, part);
+}
 
-	new = XCALLOC(MTYPE_COMMUNITY_ALIAS, sizeof(struct community_alias));
-	memcpy(new, ca, sizeof(struct community_alias));
+static const struct policy_object_ops community_alias_object_ops = {
+	.object_new = community_alias_object_new,
+	.object_free = community_alias_object_free,
+	.exchange = community_alias_text_exchange,
+	.part_free = community_alias_text_free,
+};
 
-	return new;
+static void __attribute__((_CONSTRUCTOR(1000))) community_alias_object_setup(void)
+{
+	policy_object_ops_set(POLICY_COMMUNITY_ALIAS, &community_alias_object_ops);
+}
+
+/* The alias of the name, NULL while nothing defines it. */
+static struct community_alias *community_alias_lookup(const char *name)
+{
+	struct policy_object *obj = policy_object_find(POLICY_COMMUNITY_ALIAS, 0,
+						       POLICY_SPACE_CONFIG, name);
+
+	return obj && obj->present ? community_alias_of(obj) : NULL;
+}
+
+/* The alias behind alias in the order of the names, the first one for NULL. */
+static struct community_alias *community_alias_next(struct community_alias *alias)
+{
+	struct policy_object *obj = alias ? &alias->obj : NULL;
+
+	do
+		obj = policy_object_next(POLICY_COMMUNITY_ALIAS, 0, POLICY_SPACE_CONFIG, obj);
+	while (obj && !obj->present);
+	return community_alias_of(obj);
+}
+
+/* The alias is in the changed ones once, held. */
+static void community_alias_change(struct community_alias ***changed, struct community_alias *alias)
+{
+	if (alias->changed)
+		return;
+	alias->changed = true;
+	policy_object_hold(&alias->obj);
+	*darr_append(*changed) = alias;
+}
+
+/* The route-maps that match the alias are told, in a commit by the hold at its end. */
+static void community_alias_tell(struct community_alias *alias)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_COMMUNITY_ALIAS, 0, alias->name);
+	else
+		route_map_notify_dependencies(alias->name, alias->obj.present
+								   ? RMAP_EVENT_ALIAS_ADDED
+								   : RMAP_EVENT_ALIAS_DELETED);
+}
+
+void bgp_community_aliases_replace(const struct community_alias_value *values, size_t count)
+{
+	struct community_alias **changed = NULL, *alias;
+	struct alias_text *text;
+	size_t i;
+
+	for (i = 0; i < count; i++) {
+		alias = community_alias_lookup(values[i].alias);
+		if (alias && !strcmp(alias->text->community, values[i].community))
+			alias->kept = true;
+	}
+	/* every community that changes leaves its alias before one comes to another */
+	for (alias = community_alias_next(NULL); alias; alias = community_alias_next(alias)) {
+		if (!alias->kept) {
+			community_alias_change(&changed, alias);
+			policy_object_edit(&alias->obj, alias->text, NULL);
+		}
+		alias->kept = false;
+	}
+	for (i = 0; i < count; i++) {
+		alias = community_alias_of(policy_object_define(POLICY_COMMUNITY_ALIAS, 0,
+								POLICY_SPACE_CONFIG,
+								values[i].alias));
+		if (alias->text)
+			continue;
+		text = XCALLOC(MTYPE_COMMUNITY_ALIAS, sizeof(*text));
+		strlcpy(text->community, values[i].community, sizeof(text->community));
+		bgp_ca_key_fill(text);
+		policy_object_edit(&alias->obj, NULL, text);
+		community_alias_change(&changed, alias);
+	}
+	if (changed)
+		bgp_ca_generation++;
+	for (i = 0; i < darr_len(changed); i++) {
+		alias = changed[i];
+		alias->changed = false;
+		if (!alias->text)
+			policy_object_undefine(&alias->obj);
+		community_alias_tell(alias);
+		policy_object_release(&alias->obj);
+	}
+	darr_free(changed);
 }
 
 void bgp_community_alias_init(void)
 {
-	bgp_ca_community_hash = hash_create(bgp_ca_community_hash_key,
-					       bgp_ca_community_hash_cmp,
-					       "BGP community alias (community)");
-	bgp_ca_alias_hash =
-		hash_create(bgp_ca_alias_hash_key, bgp_ca_alias_hash_cmp,
-			    "BGP community alias (alias)");
-}
-
-static void bgp_ca_free(void *ca)
-{
-	XFREE(MTYPE_COMMUNITY_ALIAS, ca);
+	alias_texts_init(&alias_texts);
 }
 
 void bgp_community_alias_finish(void)
 {
-	hash_clean_and_free(&bgp_ca_community_hash, bgp_ca_free);
-	hash_clean_and_free(&bgp_ca_alias_hash, bgp_ca_free);
+	bgp_community_aliases_replace(NULL, 0);
+	alias_texts_fini(&alias_texts);
 }
 
 /*
- * The order in which the entries of a table are shown: by the value of their
+ * The order in which the aliases are shown: by the value of their
  * community as bgpd holds it (no-export and 65535:65281 are one value),
  * communities before large communities, a text that is not one value of
  * either kind last; then by key and alias, so that the order depends on
  * nothing but the configuration.
  */
 struct ca_order {
-	const struct community_alias *ca;
+	const struct alias_text *ca;
 	/* 0: one community, 1: one large community, 2: any other text */
 	unsigned int rank;
 	/* the value in network byte order, a community in the first 4 bytes */
 	uint8_t value[LCOMMUNITY_SIZE];
 };
 
-struct ca_collect {
-	struct ca_order *order;
-	size_t count;
-};
-
-static void bgp_ca_collect(struct hash_bucket *bucket, void *arg)
+static void bgp_ca_order_fill(struct ca_order *o, const struct alias_text *ca)
 {
-	struct ca_collect *collect = arg;
-	const struct community_alias *ca = bucket->data;
-	struct ca_order *o = &collect->order[collect->count++];
 	struct community *com;
 	struct lcommunity *lcom;
 
-	memset(o, 0, sizeof(*o));
 	o->ca = ca;
 	o->rank = 2;
 	com = community_str2com(ca->community);
@@ -177,123 +291,55 @@ static int bgp_ca_order_cmp(const void *p1, const void *p2)
 	ret = strcmp(o1->ca->key, o2->ca->key);
 	if (ret)
 		return ret;
-	return strcmp(o1->ca->alias, o2->ca->alias);
+	return strcmp(o1->ca->alias->name, o2->ca->alias->name);
 }
 
-/* func is called with each entry of table, in the order of bgp_ca_order_cmp(). */
-static void bgp_ca_walk_sorted(struct hash *table,
-			       void (*func)(const struct community_alias *ca, void *arg), void *arg)
+/* func is called with each alias, in the order of bgp_ca_order_cmp(). */
+static void bgp_ca_walk_sorted(void (*func)(const struct alias_text *ca, void *arg), void *arg)
 {
-	struct ca_collect collect = {};
-	size_t i;
+	const struct alias_text *text;
+	struct ca_order *order;
+	size_t i, count = 0;
 
-	collect.order = XCALLOC(MTYPE_TMP, (hashcount(table) + 1) * sizeof(*collect.order));
-	hash_iterate(table, bgp_ca_collect, &collect);
-	qsort(collect.order, collect.count, sizeof(*collect.order), bgp_ca_order_cmp);
-	for (i = 0; i < collect.count; i++)
-		func(collect.order[i].ca, arg);
-	XFREE(MTYPE_TMP, collect.order);
+	order = XCALLOC(MTYPE_TMP, (alias_texts_count(&alias_texts) + 1) * sizeof(*order));
+	frr_each (alias_texts, &alias_texts, text)
+		bgp_ca_order_fill(&order[count++], text);
+	qsort(order, count, sizeof(*order), bgp_ca_order_cmp);
+	for (i = 0; i < count; i++)
+		func(order[i].ca, arg);
+	XFREE(MTYPE_TMP, order);
 }
 
-static void bgp_community_alias_show(const struct community_alias *ca, void *arg)
+static void bgp_community_alias_show(const struct alias_text *ca, void *arg)
 {
 	struct vty *vty = arg;
 
-	vty_out(vty, "bgp community alias %s %s\n", ca->community, ca->alias);
+	vty_out(vty, "bgp community alias %s %s\n", ca->community, ca->alias->name);
 }
 
 /* The lines of the running configuration (and of show bgp state-text). */
 int bgp_community_alias_write(struct vty *vty)
 {
-	bgp_ca_walk_sorted(bgp_ca_community_hash, bgp_community_alias_show, vty);
+	bgp_ca_walk_sorted(bgp_community_alias_show, vty);
 	return 1;
-}
-
-/*
- * The community table is what `match alias` reads (bgp_community2alias()):
- * an alias that comes into it or leaves it changes the result of the
- * route-maps that match that alias. They are told as the users of a list
- * are told of a change of the list, through their dependency on the alias.
- * A rename is the old alias leaving and the new one coming.
- */
-void bgp_ca_community_insert(struct community_alias *ca)
-{
-	struct community_alias *held;
-
-	bgp_ca_key_fill(ca);
-	held = hash_get(bgp_ca_community_hash, ca, bgp_community_alias_alloc);
-	bgp_ca_generation++;
-	route_map_notify_dependencies(held->alias, RMAP_EVENT_ALIAS_ADDED);
-}
-
-void bgp_ca_alias_insert(struct community_alias *ca)
-{
-	bgp_ca_key_fill(ca);
-	(void)hash_get(bgp_ca_alias_hash, ca, bgp_community_alias_alloc);
-	bgp_ca_generation++;
-}
-
-void bgp_ca_community_delete(struct community_alias *ca)
-{
-	struct community_alias *data;
-
-	bgp_ca_key_fill(ca);
-	data = hash_release(bgp_ca_community_hash, ca);
-	bgp_ca_generation++;
-	/* the alias the table held, which need not be the one of ca */
-	if (data)
-		route_map_notify_dependencies(data->alias, RMAP_EVENT_ALIAS_DELETED);
-	XFREE(MTYPE_COMMUNITY_ALIAS, data);
-}
-
-void bgp_ca_alias_delete(struct community_alias *ca)
-{
-	struct community_alias *data;
-
-	data = hash_release(bgp_ca_alias_hash, ca);
-	XFREE(MTYPE_COMMUNITY_ALIAS, data);
-	bgp_ca_generation++;
-}
-
-struct community_alias *bgp_ca_community_lookup(struct community_alias *ca)
-{
-	bgp_ca_key_fill(ca);
-	return hash_lookup(bgp_ca_community_hash, ca);
-}
-
-struct community_alias *bgp_ca_alias_lookup(struct community_alias *ca)
-{
-	return hash_lookup(bgp_ca_alias_hash, ca);
 }
 
 const char *bgp_community2alias(const char *community)
 {
-	struct community_alias ca;
-	struct community_alias *find;
+	struct alias_text ref = {};
+	const struct alias_text *text;
 
-	memset(&ca, 0, sizeof(ca));
-	strlcpy(ca.community, community, sizeof(ca.community));
-
-	find = bgp_ca_community_lookup(&ca);
-	if (find)
-		return find->alias;
-
-	return community;
+	strlcpy(ref.community, community, sizeof(ref.community));
+	bgp_ca_key_fill(&ref);
+	text = alias_texts_const_find(&alias_texts, &ref);
+	return text ? text->alias->name : community;
 }
 
-const char *bgp_alias2community(char *alias)
+const char *bgp_alias2community(const char *name)
 {
-	struct community_alias ca;
-	struct community_alias *find;
+	const struct community_alias *alias = community_alias_lookup(name);
 
-	memset(&ca, 0, sizeof(ca));
-	strlcpy(ca.alias, alias, sizeof(ca.alias));
-
-	find = bgp_ca_alias_lookup(&ca);
-	if (find)
-		return find->community;
-
-	return alias;
+	return alias ? alias->text->community : name;
 }
 
 /* Communities structs cache `->str` without aliases (AS:VAL and
@@ -322,18 +368,18 @@ char *bgp_community2alias_str(const char *str)
 	return aliasstr;
 }
 
-static void bgp_community_alias_complete(const struct community_alias *ca, void *arg)
+static void bgp_community_alias_complete(const struct alias_text *ca, void *arg)
 {
 	vector comps = arg;
 
-	vector_set(comps, XSTRDUP(MTYPE_COMPLETION, ca->alias));
+	vector_set(comps, XSTRDUP(MTYPE_COMPLETION, ca->alias->name));
 }
 
 /* The alias names, in the order of the lines of the configuration. */
 static void bgp_community_alias_cmd_completion(vector comps,
 					       struct cmd_token *token)
 {
-	bgp_ca_walk_sorted(bgp_ca_alias_hash, bgp_community_alias_complete, comps);
+	bgp_ca_walk_sorted(bgp_community_alias_complete, comps);
 }
 
 static const struct cmd_variable_handler community_alias_handlers[] = {

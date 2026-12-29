@@ -16061,8 +16061,7 @@ static int bgp_show_lcommunity_list(struct vty *vty, struct bgp *bgp,
 		SET_FLAG(show_flags, BGP_SHOW_OPT_JSON);
 
 
-	list = community_list_lookup(bgp_clist, lcom, 0,
-				     LARGE_COMMUNITY_LIST_MASTER);
+	list = community_list_lookup(LARGE_COMMUNITY_LIST_MASTER, lcom);
 	if (list == NULL) {
 		vty_out(vty, "%% %s is not a valid large-community-list name\n",
 			lcom);
@@ -16508,8 +16507,7 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 		if (argv_find(argv, argc, "exact-match", &idx))
 			match_p = 1;
 
-		list = community_list_lookup(bgp_clist, clist_number_or_name, 0,
-					     COMMUNITY_LIST_MASTER);
+		list = community_list_lookup(COMMUNITY_LIST_MASTER, clist_number_or_name);
 		if (list == NULL) {
 			vty_out(vty, "%% %s community-list not found\n",
 				clist_number_or_name);

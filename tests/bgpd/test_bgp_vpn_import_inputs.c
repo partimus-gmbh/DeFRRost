@@ -1425,8 +1425,7 @@ static struct route_map *map_of_marked(void)
 
 	community_add_val(com, COMMUNITY_LLGR_STALE);
 	value.value = com;
-	community_list_replace(bgp_clist, COMMUNITY_LIST_MASTER, "MARKED", COMMUNITY_LIST_STANDARD,
-			       &value, 1);
+	community_list_replace(COMMUNITY_LIST_MASTER, "MARKED", COMMUNITY_LIST_STANDARD, &value, 1);
 	assert(!value.ret);
 	return map_new("ONLY-MARKED", "community", "MARKED", NULL, NULL);
 }
@@ -1457,8 +1456,7 @@ static void stale_case(void)
 	end_case("a neighbor's routes become long-lived stale");
 	restart();
 	route_map_delete(map);
-	community_list_replace(bgp_clist, COMMUNITY_LIST_MASTER, "MARKED", COMMUNITY_LIST_STANDARD,
-			       NULL, 0);
+	community_list_replace(COMMUNITY_LIST_MASTER, "MARKED", COMMUNITY_LIST_STANDARD, NULL, 0);
 }
 
 /* The group of peer2 before and after a commit, and whether ONLY-GOLD takes its route then. */

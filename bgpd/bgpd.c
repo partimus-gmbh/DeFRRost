@@ -143,9 +143,6 @@ struct bgp_master *bm;
 /* the generation of the last instance made (struct bgp) */
 static uint64_t bgp_generation_last;
 
-/* BGP community-list.  */
-struct community_list_handler *bgp_clist;
-
 unsigned int multipath_num = MULTIPATH_NUM;
 
 static void bgp_if_finish(struct bgp *bgp);
@@ -8793,15 +8790,12 @@ static void peer_aslist_update(const char *aslist_name)
 static void peer_aslist_add(char *aslist_name)
 {
 	peer_aslist_update(aslist_name);
-	route_map_notify_dependencies(aslist_name, RMAP_EVENT_ASLIST_ADDED);
 }
 
 static void peer_aslist_del(const char *aslist_name)
 {
 	peer_aslist_update(aslist_name);
-	route_map_notify_dependencies(aslist_name, RMAP_EVENT_ASLIST_DELETED);
 }
-
 
 int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 		       const char *name, struct route_map *route_map)
@@ -9983,9 +9977,6 @@ void bgp_init(void)
 	prefix_list_init();
 	prefix_list_add_hook(peer_prefix_list_update);
 	prefix_list_delete_hook(peer_prefix_list_update);
-
-	/* Community list initialize. */
-	bgp_clist = community_list_init();
 
 	/* BFD init */
 	bgp_bfd_init(bm->master);

@@ -8,6 +8,7 @@
 #include <linux/rtnetlink.h> //RT_TABLE_XXX
 
 #include "command.h"
+#include "darr.h"
 #include "lib/json.h"
 #include "lib/sockopt.h"
 #include "lib_errors.h"
@@ -10662,7 +10663,7 @@ static const char *community_direct_str(int direct)
 #define COMMUNITY_LIST_STR "Add a community list entry\n"
 
 /* Return configuration string of community-list entry.  */
-static const char *community_list_config_str(struct community_entry *entry)
+static const char *community_list_config_str(const struct community_entry *entry)
 {
 	const char *str;
 
@@ -10700,6 +10701,17 @@ static void community_list_show(struct vty *vty, struct community_list *list)
 	}
 }
 
+/* show is called with each list of master, in the order of community_lists(). */
+static void community_lists_show(struct vty *vty, int master,
+				 void (*show)(struct vty *vty, struct community_list *list))
+{
+	struct community_list **lists = community_lists(master);
+
+	for (unsigned int i = 0; i < darr_len(lists); i++)
+		show(vty, lists[i]);
+	darr_free(lists);
+}
+
 DEFUN (show_community_list,
        show_bgp_community_list_cmd,
        "show bgp community-list",
@@ -10707,18 +10719,7 @@ DEFUN (show_community_list,
        BGP_STR
        "List community-list\n")
 {
-	struct community_list *list;
-	struct community_list_master *cm;
-
-	cm = community_list_master_lookup(bgp_clist, COMMUNITY_LIST_MASTER);
-	if (!cm)
-		return CMD_SUCCESS;
-
-	for (list = cm->num.head; list; list = list->next)
-		community_list_show(vty, list);
-
-	for (list = cm->str.head; list; list = list->next)
-		community_list_show(vty, list);
+	community_lists_show(vty, COMMUNITY_LIST_MASTER, community_list_show);
 
 	return CMD_SUCCESS;
 }
@@ -10736,8 +10737,7 @@ DEFUN (show_community_list_arg,
 	int idx_comm_list = 3;
 	struct community_list *list;
 
-	list = community_list_lookup(bgp_clist, argv[idx_comm_list]->arg, 0,
-				     COMMUNITY_LIST_MASTER);
+	list = community_list_lookup(COMMUNITY_LIST_MASTER, argv[idx_comm_list]->arg);
 	if (!list) {
 		vty_out(vty, "%% Can't find community-list\n");
 		return CMD_WARNING;
@@ -10786,19 +10786,7 @@ DEFUN (show_lcommunity_list,
        BGP_STR
        "List large-community list\n")
 {
-	struct community_list *list;
-	struct community_list_master *cm;
-
-	cm = community_list_master_lookup(bgp_clist,
-					  LARGE_COMMUNITY_LIST_MASTER);
-	if (!cm)
-		return CMD_SUCCESS;
-
-	for (list = cm->num.head; list; list = list->next)
-		lcommunity_list_show(vty, list);
-
-	for (list = cm->str.head; list; list = list->next)
-		lcommunity_list_show(vty, list);
+	community_lists_show(vty, LARGE_COMMUNITY_LIST_MASTER, lcommunity_list_show);
 
 	return CMD_SUCCESS;
 }
@@ -10815,8 +10803,7 @@ DEFUN (show_lcommunity_list_arg,
 {
 	struct community_list *list;
 
-	list = community_list_lookup(bgp_clist, argv[3]->arg, 0,
-				     LARGE_COMMUNITY_LIST_MASTER);
+	list = community_list_lookup(LARGE_COMMUNITY_LIST_MASTER, argv[3]->arg);
 	if (!list) {
 		vty_out(vty, "%% Can't find large-community-list\n");
 		return CMD_WARNING;
@@ -10864,18 +10851,7 @@ DEFUN (show_extcommunity_list,
        BGP_STR
        "List extended-community list\n")
 {
-	struct community_list *list;
-	struct community_list_master *cm;
-
-	cm = community_list_master_lookup(bgp_clist, EXTCOMMUNITY_LIST_MASTER);
-	if (!cm)
-		return CMD_SUCCESS;
-
-	for (list = cm->num.head; list; list = list->next)
-		extcommunity_list_show(vty, list);
-
-	for (list = cm->str.head; list; list = list->next)
-		extcommunity_list_show(vty, list);
+	community_lists_show(vty, EXTCOMMUNITY_LIST_MASTER, extcommunity_list_show);
 
 	return CMD_SUCCESS;
 }
@@ -10893,8 +10869,7 @@ DEFUN (show_extcommunity_list_arg,
 	int idx_comm_list = 3;
 	struct community_list *list;
 
-	list = community_list_lookup(bgp_clist, argv[idx_comm_list]->arg, 0,
-				     EXTCOMMUNITY_LIST_MASTER);
+	list = community_list_lookup(EXTCOMMUNITY_LIST_MASTER, argv[idx_comm_list]->arg);
 	if (!list) {
 		vty_out(vty, "%% Can't find extcommunity-list\n");
 		return CMD_WARNING;
@@ -10905,92 +10880,35 @@ DEFUN (show_extcommunity_list_arg,
 	return CMD_SUCCESS;
 }
 
+/* The lists of master as the lines of the command "bgp WORD", and how many. */
+static int community_lists_master_text(struct vty *vty, int master, const char *word)
+{
+	struct community_list **lists = community_lists(master);
+	const struct community_entry *entry;
+	int write = 0;
+
+	for (unsigned int i = 0; i < darr_len(lists); i++)
+		for (entry = lists[i]->head; entry; entry = entry->next) {
+			vty_out(vty, "bgp %s ", word);
+			if (!community_list_numbered(lists[i]))
+				vty_out(vty, "%s ",
+					community_entry_standard(entry) ? "standard" : "expanded");
+			vty_out(vty, "%s seq %" PRId64 " %s %s\n", lists[i]->name, entry->seq,
+				community_direct_str(entry->direct),
+				community_list_config_str(entry));
+			write++;
+		}
+	darr_free(lists);
+	return write;
+}
+
 /* Display community-list and extcommunity-list configuration.  */
 static int community_lists_text(struct vty *vty)
 {
-	struct community_list *list;
-	struct community_entry *entry;
-	struct community_list_master *cm;
-	int write = 0;
-
-	/* Community-list.  */
-	cm = community_list_master_lookup(bgp_clist, COMMUNITY_LIST_MASTER);
-
-	for (list = cm->num.head; list; list = list->next)
-		for (entry = list->head; entry; entry = entry->next) {
-			vty_out(vty,
-				"bgp community-list %s seq %" PRId64 " %s %s\n",
-				list->name, entry->seq,
-				community_direct_str(entry->direct),
-				community_list_config_str(entry));
-			write++;
-		}
-	for (list = cm->str.head; list; list = list->next)
-		for (entry = list->head; entry; entry = entry->next) {
-			vty_out(vty,
-				"bgp community-list %s %s seq %" PRId64 " %s %s\n",
-				entry->style == COMMUNITY_LIST_STANDARD
-					? "standard"
-					: "expanded",
-				list->name, entry->seq,
-				community_direct_str(entry->direct),
-				community_list_config_str(entry));
-			write++;
-		}
-
-	/* Extcommunity-list.  */
-	cm = community_list_master_lookup(bgp_clist, EXTCOMMUNITY_LIST_MASTER);
-
-	for (list = cm->num.head; list; list = list->next)
-		for (entry = list->head; entry; entry = entry->next) {
-			vty_out(vty,
-				"bgp extcommunity-list %s seq %" PRId64 " %s %s\n",
-				list->name, entry->seq,
-				community_direct_str(entry->direct),
-				community_list_config_str(entry));
-			write++;
-		}
-	for (list = cm->str.head; list; list = list->next)
-		for (entry = list->head; entry; entry = entry->next) {
-			vty_out(vty,
-				"bgp extcommunity-list %s %s seq %" PRId64" %s %s\n",
-				entry->style == EXTCOMMUNITY_LIST_STANDARD
-					? "standard"
-					: "expanded",
-				list->name, entry->seq,
-				community_direct_str(entry->direct),
-				community_list_config_str(entry));
-			write++;
-		}
-
-
-	/* lcommunity-list.  */
-	cm = community_list_master_lookup(bgp_clist,
-					  LARGE_COMMUNITY_LIST_MASTER);
-
-	for (list = cm->num.head; list; list = list->next)
-		for (entry = list->head; entry; entry = entry->next) {
-			vty_out(vty,
-				"bgp large-community-list %s seq %" PRId64" %s %s\n",
-				list->name, entry->seq,
-				community_direct_str(entry->direct),
-				community_list_config_str(entry));
-			write++;
-		}
-	for (list = cm->str.head; list; list = list->next)
-		for (entry = list->head; entry; entry = entry->next) {
-			vty_out(vty,
-				"bgp large-community-list %s %s seq %" PRId64" %s %s\n",
-
-				entry->style == LARGE_COMMUNITY_LIST_STANDARD
-					? "standard"
-					: "expanded",
-				list->name, entry->seq, community_direct_str(entry->direct),
-				community_list_config_str(entry));
-			write++;
-		}
-
-	return write;
+	return community_lists_master_text(vty, COMMUNITY_LIST_MASTER, "community-list") +
+	       community_lists_master_text(vty, EXTCOMMUNITY_LIST_MASTER, "extcommunity-list") +
+	       community_lists_master_text(vty, LARGE_COMMUNITY_LIST_MASTER,
+					   "large-community-list");
 }
 
 static void community_list_vty(void)

@@ -1559,15 +1559,13 @@ static void nothing_to_compare_cases(void)
 	bool ok = true;
 	unsigned int i;
 
-	bgp_clist = community_list_init();
 	for (i = 0; i < array_size(lists); i++) {
 		value = (struct community_list_value){
 			.seq = 5,
 			.direct = COMMUNITY_PERMIT,
 			.regex = ".*",
 		};
-		community_list_replace(bgp_clist, lists[i].master, "ALL", lists[i].style, &value,
-				       1);
+		community_list_replace(lists[i].master, "ALL", lists[i].style, &value, 1);
 		label_path_init(&lp, UNICAST);
 		if (answer_about(lists[i].rule, "ALL any", FAMILY_ROUTE4, false, &lp) !=
 		    RMAP_NOMATCH) {
@@ -1683,7 +1681,7 @@ static void rd_cases(void)
 /* match alias reads the aliases, not the communities that have none */
 static void alias_cases(void)
 {
-	struct community_alias made = { .community = "65001:1", .alias = "made" };
+	static const struct community_alias_value made = { "made", "65001:1" };
 	struct community *com;
 	struct label_path lp;
 
@@ -1694,7 +1692,7 @@ static void alias_cases(void)
 
 	check("bgpd: match alias is false for the text of a community without an alias",
 	      answer_about("alias", "65001:2", FAMILY_ROUTE4, false, &lp) == RMAP_NOMATCH);
-	bgp_ca_community_insert(&made);
+	bgp_community_aliases_replace(&made, 1);
 	check("bgpd: match alias takes the alias of a community",
 	      answer_about("alias", "made", FAMILY_ROUTE4, false, &lp) == RMAP_MATCH);
 	check("bgpd: match alias is false for the text of a community that has an alias",
