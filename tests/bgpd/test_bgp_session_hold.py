@@ -69,6 +69,7 @@ for case in [
     "IPv6 deactivated on a session of the dynamic capability, with a paths limit, held, resets it",
     "IPv6 deactivated on a session without the dynamic capability resets it",
     "IPv6 deactivated on a session without the dynamic capability, with a paths limit, held, resets it",
+    "the end of a replay from storage marks the neighbor for the scanner",
     "the limit check waits for the end of the replay from storage",
     "a limit changed during a replay is checked at the replay's end",
     "a cancelled replay of unicast ends the wait of the limit check",

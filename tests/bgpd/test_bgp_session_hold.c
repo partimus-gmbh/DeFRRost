@@ -1555,6 +1555,46 @@ static void af_pmax_deferred_case(void)
 }
 
 /*
+ * The stored routes of a family go through the policies again. A condition of
+ * another neighbor reads every path, also one whose change announces nothing:
+ * the end of the walk marks the neighbor for the scanner, not its start.
+ */
+static void af_replay_mark_case(void)
+{
+	struct bgp_table *table = bgp->rib[AFI_IP][SAFI_UNICAST];
+	struct kept_session kept;
+	struct event event;
+	int calls = 0;
+
+	case_start("a weight for a peer whose routes are stored");
+	kept = session_up(peer_a, 0);
+	SET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->advmap_table_change = false;
+	bgp_session_hold();
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 7);
+	bgp_session_release();
+	probe_due("at the start of the walk", "the mark", peer_a->advmap_table_change, false);
+	probe_set_running(false);
+	while (table->soft_reconfig_peers && calls++ < 100 && event_fetch(bm->master, &event))
+		event_call(&event);
+	probe_due("at its end", "a walk that goes on", table->soft_reconfig_peers != NULL, false);
+	probe_due("at its end", "the mark", peer_a->advmap_table_change, true);
+	UNSET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+
+	/* the tables of an RD are walked at once */
+	SET_FLAG(peer_a->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->advmap_table_change = false;
+	bgp_soft_reconfig_in(peer_a, AFI_L2VPN, SAFI_EVPN);
+	probe_due("behind the walk of EVPN", "the mark", peer_a->advmap_table_change, true);
+	UNSET_FLAG(peer_a->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->advmap_table_change = false;
+	session_down(peer_a, &kept);
+	kept_to(peer_a, &kept.kept);
+	case_end("the end of a replay from storage marks the neighbor for the scanner");
+}
+
+/*
  * A lowered limit and a replay from storage, held, as in
  * af_pmax_deferred_case(), then a second commit that changes only the
  * limit while the replay still runs: the check keeps waiting for the
@@ -2373,6 +2413,7 @@ int main(void)
 	af_family_reset_case(false, true, true, true);
 	af_family_reset_case(false, false, false, false);
 	af_family_reset_case(false, false, true, true);
+	af_replay_mark_case();
 	af_pmax_deferred_case();
 	af_pmax_second_limit_case();
 	af_pmax_cancel_case(SAFI_UNICAST);
