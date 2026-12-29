@@ -27,6 +27,7 @@
  */
 
 #include <zebra.h>
+#include <fcntl.h>
 
 #include "command.h"
 #include "darr.h"
@@ -658,6 +659,49 @@ static void announce_at_once(bool combined, bool changed)
 	offer(&offers6[0], AF_INET6, 99);
 }
 
+/* A descriptor of 0 is one like any other: an instance that stops closes it. */
+static void stops_on_descriptor_0(bool sends)
+{
+	struct interface *svi = device("svi", 10, 0, MAC(0x02, 0, 0, 0, 0, 0x10));
+	struct interface *dev = device("vr6", 12, 10, MAC_M);
+	int stdin_copy = dup(STDIN_FILENO);
+	struct vrrp_vrouter *vr;
+	bool had = false, stopped = false;
+
+	clean();
+	deliver(&(struct event_in)COMMIT(DUAL("ipv6")));
+	bind_macs(AF_INET6, dev, dev);
+	vr = vrrp_lookup(svi, 2);
+	if (vr) {
+		struct vrrp_router *r = vr->v6;
+
+		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+		close(STDIN_FILENO);
+		start_as_master(r);
+		if (sends) {
+			int rx = r->sock_rx;
+
+			r->sock_rx = r->sock_tx;
+			r->sock_tx = rx;
+		}
+		had = (sends ? r->sock_tx : r->sock_rx) == STDIN_FILENO;
+		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+		stopped = r->sock_rx == -1 && r->sock_tx == -1 &&
+			  fcntl(STDIN_FILENO, F_GETFD) == -1;
+	}
+	if (stdin_copy >= 0) {
+		dup2(stdin_copy, STDIN_FILENO);
+		close(stdin_copy);
+	}
+	if (!had)
+		fprintf(stderr, "no socket has the descriptor 0\n");
+	check(sends ? "stopped: a sending socket with the descriptor 0 is closed"
+		    : "stopped: a receiving socket with the descriptor 0 is closed",
+	      had && stopped);
+	clean();
+	offer(&offers6[0], AF_INET6, 99);
+}
+
 static unsigned int shutdowns;
 
 static void count_shutdowns(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
@@ -726,6 +770,8 @@ int main(int argc, char **argv)
 	mac_changes();
 	for (int i = 0; i < 4; i++)
 		announce_at_once(i & 1, i & 2);
+	stops_on_descriptor_0(false);
+	stops_on_descriptor_0(true);
 	shared_device_goes();
 
 	vrrp_fini();

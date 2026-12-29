@@ -47,6 +47,8 @@ CASES = [
     "at once: a new address, one per family, its devices changed their MACs",
     "at once: a new master, one for both families, its devices changed their MACs",
     "at once: a new address, one for both families, its devices changed their MACs",
+    "stopped: a receiving socket with the descriptor 0 is closed",
+    "stopped: a sending socket with the descriptor 0 is closed",
     "gone: a device of both families stops its instance once",
 ]
 
