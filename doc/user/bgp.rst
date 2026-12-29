@@ -2139,6 +2139,51 @@ route goes by its next hop in the source instance.
 Here ``t2`` leaks the EVPN routes of ``hub`` through hub's VRF device, those
 of ``dmz`` take their own EVPN forwarding.
 
+.. _bgp-vrf-leak-both-ways:
+
+Two tenants that import from each other
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Two tenants of an EVPN fabric can import each other's routes, each with an
+``import-from-instance`` entry for the other one or by the route targets of
+the VPN. When two or more leaves of an iBGP fabric do that, give each tenant an
+autonomous system of its own: the same on every leaf, different from the other
+tenant's and from the one of the default instance.
+
+.. code-block:: json
+
+   {"frr-vrf:vrf":[
+     {"name":"s","frr-bgp:bgp":{"autonomous-system":65010,
+       "address-family":{"ipv4-unicast":{"vpn-leaking":{
+         "import-from-instance":[{"instance":"t"}]}}}}},
+     {"name":"t","frr-bgp:bgp":{"autonomous-system":65100,
+       "address-family":{"ipv4-unicast":{"vpn-leaking":{
+         "import-from-instance":[{"instance":"s"}]}}}}}]}
+
+With the AS of the fabric in both tenants the AS path does not tell a route of
+one tenant from its copy that came back from the other one. That is not
+supported, two things go wrong:
+
+- Hosts can lose traffic to a prefix that is there. A tenant takes the EVPN
+  route and the copy from the other tenant as equal paths and uses both, and so
+  does the other tenant. Packets go round between the two VRFs of a leaf, or
+  between two leaves, until their hop limit ends them. Which flows are hit
+  depends on their addresses. ``clear bgp`` does not help.
+- A prefix that is withdrawn can stay, since each leaf learns it from the other
+  one, and packets to it go round. It goes when *bgpd* is restarted on one of
+  these leaves.
+
+``readvertise-evpn-routes disable`` of the ``ip-prefix-routes`` of both tenants,
+on all of these leaves or on all but one, ends the second and not the first. A
+leaf that has only one of the tenants and does not import by itself learns the
+prefixes of the other tenant from a leaf that announces them again: with
+``disable`` on all of them it does not learn them.
+
+With an AS of its own for each tenant a router of a customer peers with the
+AS of the tenant. Such a router in the same AS does not take the prefixes that
+come from another leaf, since its own AS is in their path. The route targets
+that are derived from the AS change with it.
+
 .. _bgp-l3-service-over-srv6:
 
 BGP-Based L3 Service over SRv6
