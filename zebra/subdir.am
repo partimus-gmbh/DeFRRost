@@ -158,6 +158,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_redist_step.c \
 	zebra/zebra_rib.c \
 	zebra/zebra_router.c \
+	zebra/zebra_run_file.c \
 	zebra/zebra_rnh.c \
 	zebra/zebra_routemap.c \
 	zebra/zebra_routemap_nb.c \
@@ -334,6 +335,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_rnh.h \
 	zebra/zebra_routemap.h \
 	zebra/zebra_router.h \
+	zebra/zebra_run_file.h \
 	zebra/zebra_script.h \
 	zebra/zebra_srte.h \
 	zebra/zebra_tc.h \

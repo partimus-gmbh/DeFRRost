@@ -1160,6 +1160,8 @@ zebra/zebra_rib_update.h
 zebra/zebra_router_model.c
 zebra/zebra_router_model.h
 zebra/zebra_router_nb.c
+zebra/zebra_run_file.c
+zebra/zebra_run_file.h
 zebra/zebra_services.c
 zebra/zebra_services.h
 zebra/zebra_services_addr.c
