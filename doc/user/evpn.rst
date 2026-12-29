@@ -1930,9 +1930,9 @@ elects for the IPv4 addresses, the IPv6 instance for the IPv6 addresses.
 
 vrrpd must run on every node of the set (``vrrpd=yes`` in the daemons
 file). It takes the set from the frr-services configuration, as a backend of
-mgmtd: no ``vrrp`` command under an interface is needed, and ``show
-running-config`` of vrrpd has no line of the set. While vrrpd is not running,
-or while bgpd is not connected to zebra, this node does not serve the set.
+mgmtd: ``show running-config`` of vrrpd has no line of the set. While vrrpd is
+not running, or while bgpd is not connected to zebra, this node does not serve
+the set.
 
 For example, the gateway ``gw`` of the bridge domain ``web`` with group-id 2,
 at priority 150 on this node:
@@ -2207,9 +2207,7 @@ that elects for the family, as zebra knows it from vrrpd:
      in VRF ..., vlan100 in t10", and the macvlan mode above: the device of
      the family is missing or wrong.
    - "group-id 2 in use on vlan100": another set's instance holds the VRID
-     on the SVI. A classic ``vrrp 2`` there does not: it waits for the set,
-     and after the set went it stays inactive until a commit of the group
-     (:ref:`vrrp-services`).
+     on the SVI.
    - "No primary IPv4 address", "No IPv6 link-local on the base interface":
      the SVI lacks the source address of the instance. An instance runs
      only while the address it sends from is on the SVI: when that address
@@ -2639,15 +2637,13 @@ wanted; the transition does not go past it, and ``advertise-detail`` of the
 set names the step, the device and the error. A step that waits for an
 earlier one sends nothing meanwhile, also no retry of its own refused
 request: it goes once the earlier step is confirmed. A filter, an entry or an
-address removed by hand comes back by the same rule. A protodown that a
-client (classic vrrpd, sharpd) asks for on a device of the set is recorded
-while the set holds the device and applies when the set lets it go, in one
-update: the device is never released in between. vrrpd withdraws its own
-request of a classic router when zebra holds the device for a set, and for no
-other device. A client's cancellation
-while the set lets the device go is kept. zebra confirms its own protodown
-reason by that reason, not by the device's protodown flag: another program's
-reason that keeps the device down is no refusal of zebra's.
+address removed by hand comes back by the same rule. A protodown that sharpd
+asks for on a device of the set is recorded while the set holds the device and
+applies when the set lets it go, in one update: the device is never released in
+between. A cancellation of sharpd while the set lets the device go is kept.
+zebra confirms its own protodown reason by that reason, not by the device's
+protodown flag: another program's reason that keeps the device down is no
+refusal of zebra's.
 
 Frames for the MAC that arrive between the two steps of a node are dropped
 there, none is routed. An ``external-vrrp`` set follows its VRRP program: the
@@ -3561,8 +3557,7 @@ Keeping the local static route
 ``vrrp checksum-ipv4-pseudo-header``
    Some implementations compute the VRRPv3 checksum of IPv4 advertisements
    without the IPv4 pseudo-header (RFC 5798 section 5.2.8 read
-   differently, the same as vrrpd's ``checksum-with-ipv4-pseudoheader``,
-   see :ref:`vrrp`). ``false`` matches them. SR OS does not need it: it
+   differently, see :ref:`vrrp`). ``false`` matches them. SR OS does not need it: it
    speaks no VRRPv3 for IPv4.
 
 ``vrrp ipv4 advertisement-family ipv6``

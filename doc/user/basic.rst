@@ -341,7 +341,12 @@ A stored file with the line ``evpn mh redirect-off`` goes through
 daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing
 of the whole file.
 
-The same holds for the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
+The same holds for every line ``vrrp ...`` of an interface.  The tool takes them
+out and prints each with its number on standard error.  It puts nothing in their
+place: FRR runs VRRP for the gateways of bridge domains alone, see
+:ref:`vrrp-on-an-interface`.
+
+It also holds for the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
 ``evpn mh es-df-pref`` of an interface.  A node that starts with one of them
 starts without interfaces, VRFs, BGP and services.  The tool makes an entry of
 ``/frr-services:services/ethernet-segment`` of them.  Stop FRR, keep a copy of
