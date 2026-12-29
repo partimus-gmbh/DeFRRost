@@ -640,6 +640,7 @@ tests/lib/test_evpn_handover_step.c
 tests/lib/test_evpn_handover_walk.c
 tests/lib/test_evpn_lease.c
 tests/lib/test_evpn_lease_file.c
+tests/lib/test_filter_build.c
 tests/lib/test_filter_forms.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frr_getopt.c

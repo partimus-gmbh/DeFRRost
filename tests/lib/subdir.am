@@ -929,6 +929,13 @@ tests_lib_test_profile_show_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_profile_show_SOURCES = tests/lib/test_profile_show.c
 EXTRA_DIST += tests/lib/test_profile_show.py
 
+check_PROGRAMS += tests/lib/test_filter_build
+tests_lib_test_filter_build_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_filter_build_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_filter_build_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_filter_build_SOURCES = tests/lib/test_filter_build.c
+EXTRA_DIST += tests/lib/test_filter_build.py
+
 check_PROGRAMS += tests/lib/test_filter_forms
 tests_lib_test_filter_forms_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_filter_forms_CPPFLAGS = $(TESTS_CPPFLAGS)
