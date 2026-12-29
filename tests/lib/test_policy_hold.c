@@ -30,6 +30,9 @@
 
 #include <zebra.h>
 
+#include <sys/resource.h>
+#include <sys/wait.h>
+
 #include "command.h"
 #include "darr.h"
 #include "debug.h"
@@ -1176,6 +1179,117 @@ static bool step_commit(struct nb_config *candidate, unsigned int set)
 	return ok && step_calls == 1 && step_set == set && !hook_calls() && !step_touched();
 }
 
+/* The process ends at an assertion when it does what. */
+static bool ends(void (*what)(void))
+{
+	int status = 0;
+	pid_t child;
+
+	fflush(stdout);
+	child = fork();
+	if (child == 0) {
+		/* no output and no core file of the end that is asked for */
+		freopen("/dev/null", "w", stdout);
+		freopen("/dev/null", "w", stderr);
+		signal(SIGABRT, SIG_DFL);
+		setrlimit(RLIMIT_CORE, &(struct rlimit){});
+		what();
+		_exit(0);
+	}
+	return child > 0 && waitpid(child, &status, 0) == child && WIFSIGNALED(status) &&
+	       WTERMSIG(status) == SIGABRT;
+}
+
+static void hooks_none(void)
+{
+	route_map_add_hook(NULL);
+	route_map_delete_hook(NULL);
+	route_map_event_hook(NULL);
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	prefix_list_add_hook(NULL);
+	prefix_list_delete_hook(NULL);
+}
+
+static void access_hook(struct access_list *access)
+{
+}
+
+static void rmap_add_set(void)
+{
+	route_map_add_hook(rmap_add);
+}
+
+static void rmap_delete_set(void)
+{
+	route_map_delete_hook(rmap_delete);
+}
+
+static void rmap_event_set(void)
+{
+	route_map_event_hook(rmap_event);
+}
+
+static void access_add_set(void)
+{
+	access_list_add_hook(access_hook);
+}
+
+static void access_delete_set(void)
+{
+	access_list_delete_hook(access_hook);
+}
+
+static void plist_add_set(void)
+{
+	prefix_list_add_hook(plist_add);
+}
+
+static void plist_delete_set(void)
+{
+	prefix_list_delete_hook(plist_delete);
+}
+
+static void step_take(void)
+{
+	policy_hold_step_set(step);
+}
+
+/* A daemon has one step or hooks: the second of the two ends it where it starts. */
+static void step_or_hooks_cases(void)
+{
+	static const struct {
+		const char *name;
+		void (*set)(void);
+	} hooks[] = {
+		{ "add of a map", rmap_add_set },
+		{ "delete of a map", rmap_delete_set },
+		{ "event of a map", rmap_event_set },
+		{ "add of an access list", access_add_set },
+		{ "delete of an access list", access_delete_set },
+		{ "add of a prefix list", plist_add_set },
+		{ "delete of a prefix list", plist_delete_set },
+	};
+	char name[128];
+
+	for (unsigned int i = 0; i < array_size(hooks); i++) {
+		hooks_none();
+		hooks[i].set();
+		snprintfrr(name, sizeof(name), "either: no step beside the hook for the %s",
+			   hooks[i].name);
+		check(name, ends(step_take));
+
+		hooks_none();
+		step_take();
+		snprintfrr(name, sizeof(name), "either: no hook for the %s beside a step",
+			   hooks[i].name);
+		check(name, ends(hooks[i].set));
+
+		hooks_none();
+		policy_hold_step_set(NULL);
+	}
+}
+
 #define S_LIST(type) "/frr-filter:lib/prefix-list[type='" type "'][name='S']"
 
 /* A daemon with one step: a list, the map that names it and the one that calls that map. */
@@ -1191,6 +1305,7 @@ static void step_cases(void)
 	step_object[2] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "CALLS");
 	step_object[3] = policy_object_hold_name(POLICY_PREFIX_LIST, AFI_IP6, POLICY_SPACE_CONFIG,
 						 "S");
+	hooks_none();
 	policy_hold_step_set(step);
 
 	candidate = nb_config_dup(running_config);
@@ -1301,6 +1416,7 @@ int main(int argc, char **argv)
 	augment_cases();
 	entry_rule_cases();
 	step_cases();
+	step_or_hooks_cases();
 	printf("end.\n");
 
 	hook_unregister(nb_transaction_applied, applied);

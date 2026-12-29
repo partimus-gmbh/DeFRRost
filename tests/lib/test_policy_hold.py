@@ -83,5 +83,18 @@ CASES = [
     "step: policies that go are in the set of whoever still holds them",
 ]
 
+HOOKS = [
+    "add of a map",
+    "delete of a map",
+    "event of a map",
+    "add of an access list",
+    "delete of an access list",
+    "add of a prefix list",
+    "delete of a prefix list",
+]
+
 for case in CASES:
     TestPolicyHold.okfail(case)
+for hook in HOOKS:
+    TestPolicyHold.okfail("either: no step beside the hook for the " + hook)
+    TestPolicyHold.okfail("either: no hook for the " + hook + " beside a step")
