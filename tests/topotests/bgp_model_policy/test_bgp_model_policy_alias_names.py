@@ -23,7 +23,6 @@ from munet.testing.util import retry
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 POLICY = policy_model.BGP_LISTS
-MODULE = policy_model.BGP_POLICY
 START = "bgp community alias"
 
 
@@ -100,7 +99,7 @@ def test_a_name_that_reads_as_a_community_is_refused(tgen, kind, entry):
         r1,
         "merge",
         POLICY,
-        {MODULE: {kind: [entry]}},
+        policy_model.of_kind(kind, entry),
         "The alias %s reads as a community" % entry["alias"],
         POLICY,
         unchanged=pairs_are(r1, []),
@@ -121,8 +120,8 @@ def test_a_name_that_does_not_read_as_a_community_is_taken(tgen):
         ),
     )
     assert shown(r1) == [START + " 65000:1:1 12", START + " 65000:9 A1:12"]
-    edit_ok(r1, "delete", POLICY + "/community-alias")
-    edit_ok(r1, "delete", POLICY + "/large-community-alias")
+    edit_ok(r1, "delete", policy_model.at_every("community-alias"))
+    edit_ok(r1, "delete", policy_model.at_every("large-community-alias"))
     assert shown(r1) == []
 
 
@@ -140,5 +139,5 @@ def test_a_name_that_no_community_spells_is_taken(tgen, name):
         policy_model.bgp_lists(community_alias=[alias_of(65000, 9, name)]),
     )
     assert shown(r1) == [START + " 65000:9 " + name]
-    edit_ok(r1, "delete", POLICY + "/community-alias")
+    edit_ok(r1, "delete", policy_model.at_every("community-alias"))
     assert shown(r1) == []

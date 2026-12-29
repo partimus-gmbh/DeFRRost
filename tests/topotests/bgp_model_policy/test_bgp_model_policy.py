@@ -31,7 +31,6 @@ from munet.testing.util import retry
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 POLICY = policy_model.BGP_LISTS
-MODULE = policy_model.BGP_POLICY
 
 
 @pytest.fixture(scope="module")
@@ -69,9 +68,7 @@ def state_is(router, start, want):
 
 
 def entry(sequence, action, **values):
-    out = {"sequence": sequence, "action": action}
-    out.update({name.replace("_", "-"): value for name, value in values.items()})
-    return out
+    return policy_model.entry(sequence, action, **values)
 
 
 def test_the_configuration_loads(tgen):
@@ -140,15 +137,15 @@ def test_as_path_list(tgen):
             ]
         ),
     )
-    edit_ok(r1, "delete", POLICY + "/as-path-list[name='AP1']/entry[sequence='10']")
+    edit_ok(r1, "delete", policy_model.at_as_path_list("AP1", 10))
     assert lines(r1, start) == [
         start + " AP1 seq 1 permit ^65009_",
         start + " AP1 seq 5 deny ^65003 65004$",
         start + " AP2 seq 7 permit ^$",
     ]
-    edit_ok(r1, "delete", POLICY + "/as-path-list[name='AP1']")
+    edit_ok(r1, "delete", policy_model.at_as_path_list("AP1"))
     assert lines(r1, start) == [start + " AP2 seq 7 permit ^$"]
-    edit_ok(r1, "delete", POLICY + "/as-path-list[name='AP2']")
+    edit_ok(r1, "delete", policy_model.at_as_path_list("AP2"))
     assert lines(r1, start) == []
 
 
@@ -238,17 +235,16 @@ def test_a_community_list(tgen, node, start, first, second, regex):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    here = "%s/%s[name='L1']" % (POLICY, node)
+    here = policy_model.at_community_list("L1", kind=node)
 
     def put(kind, entries):
         edit_ok(
             r1,
             "replace",
             here,
-            {
-                "frr-bgp-policy:"
-                + node: [{"name": "L1", "type": kind, "entry": entries}]
-            },
+            policy_model.alone(
+                node, policy_model.community_list("L1", *entries, form=kind)
+            ),
         )
 
     assert lines(r1, start) == []
@@ -279,10 +275,9 @@ def test_a_community_list(tgen, node, start, first, second, regex):
             r1,
             "replace",
             here,
-            {
-                "frr-bgp-policy:"
-                + node: [policy_model.community_list("L1", *entries, form="expanded")]
-            },
+            policy_model.alone(
+                node, policy_model.community_list("L1", *entries, form="expanded")
+            ),
             message,
             POLICY,
             unchanged=state_is(r1, start, kept),
@@ -291,17 +286,15 @@ def test_a_community_list(tgen, node, start, first, second, regex):
         r1,
         "replace",
         here,
-        {
-            "frr-bgp-policy:"
-            + node: [
-                policy_model.community_list(
-                    "L1",
-                    entry(5, "permit", **first[0]),
-                    entry(6, "permit", **first[0]),
-                    form="standard",
-                )
-            ]
-        },
+        policy_model.alone(
+            node,
+            policy_model.community_list(
+                "L1",
+                entry(5, "permit", **first[0]),
+                entry(6, "permit", **first[0]),
+                form="standard",
+            ),
+        ),
         "entry 6: it repeats an entry in front of it",
         POLICY,
         unchanged=state_is(r1, start, kept),
@@ -382,8 +375,7 @@ def test_aliases(tgen):
         r1,
         [
             "edit-config exclusive",
-            "edit delete %s/community-alias[global-admin='65001'][local-admin='100']"
-            % POLICY,
+            "edit delete %s" % policy_model.at_community_alias(65001, 100),
             "edit merge %s %s"
             % (
                 POLICY,
@@ -400,8 +392,8 @@ def test_aliases(tgen):
     )
     assert "error" not in out.lower(), out
     assert shown() == [start + " 65001:1:1 PEER", start + " 65001:200 CUST"]
-    edit_ok(r1, "delete", POLICY + "/community-alias")
-    edit_ok(r1, "delete", POLICY + "/large-community-alias")
+    edit_ok(r1, "delete", policy_model.at_every("community-alias"))
+    edit_ok(r1, "delete", policy_model.at_every("large-community-alias"))
     assert shown() == []
 
 
@@ -468,7 +460,7 @@ def test_a_route_map_of_the_model_uses_a_list_of_the_model(tgen):
     shown = r1.vtysh_cmd("show route-map RM1", daemon="bgpd")
     assert "'route-map RM1' not found" in shown, shown
     assert lines(r1, start) == held
-    edit_ok(r1, "delete", POLICY + "/as-path-list[name='APRM']")
+    edit_ok(r1, "delete", policy_model.at_as_path_list("APRM"))
     assert lines(r1, start) == []
 
 
@@ -483,31 +475,29 @@ def test_saved_lists_are_there_after_a_restart(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    data = {
-        "as-path-list": [
-            policy_model.as_path_list("AP1", entry(5, "permit", regex="^65001_"))
-        ],
-        "community-list": [
+    data = policy_model.bgp_lists(
+        as_path=[policy_model.as_path_list("AP1", entry(5, "permit", regex="^65001_"))],
+        community=[
             policy_model.community_list(
                 "CL1",
                 entry(5, "permit", community=[community(65001, 100)]),
                 form="standard",
             )
         ],
-        "large-community-list": [
+        large_community=[
             policy_model.community_list(
                 "LC1", entry(5, "deny", regex="^65002:"), form="expanded"
             )
         ],
-        "extended-community-list": [
+        extended_community=[
             policy_model.community_list(
                 "EC1",
                 entry(5, "permit", route_target={"as2": [community(65001, 1)]}),
                 form="standard",
             )
         ],
-        "community-alias": [dict(community(65001, 100), alias="CUST")],
-    }
+        community_alias=[dict(community(65001, 100), alias="CUST")],
+    )
     want = [
         "bgp as-path access-list AP1 seq 5 permit ^65001_",
         "bgp community-list standard CL1 seq 5 permit 65001:100",
@@ -515,7 +505,7 @@ def test_saved_lists_are_there_after_a_restart(tgen):
         "bgp extcommunity-list standard EC1 seq 5 permit rt 65001:1",
         "bgp community alias 65001:100 CUST",
     ]
-    edit_ok(r1, "merge", POLICY, {MODULE: data})
+    edit_ok(r1, "merge", POLICY, data)
     assert wait_lines(r1, want) is None
     assert "[OK]" in r1.vtysh_cmd("write memory")
     r1.stop()

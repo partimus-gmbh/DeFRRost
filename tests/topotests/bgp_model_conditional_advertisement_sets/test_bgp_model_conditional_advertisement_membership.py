@@ -41,8 +41,6 @@ B = "203.0.114.0/24"
 P = "203.0.115.0/24"
 R = "203.0.116.0/24"
 
-RMAP = policy_model.ROUTE_MAPS
-FILTER = policy_model.FILTERS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
 COND = FAMILY + "/conditional-advertisement"
@@ -111,11 +109,9 @@ def metric(value):
 
 def permit(name, matches, sets=()):
     "Route-map name: entry 10 permits what all of matches match, with sets."
-    entry = {"sequence": 10, "action": "permit"}
-    if matches:
-        entry["match-condition"] = list(matches)
-    if sets:
-        entry["set-action"] = list(sets)
+    entry = policy_model.entry(
+        10, "permit", matches=list(matches) or None, actions=list(sets) or None
+    )
     return policy_model.route_map(name, entry)
 
 
@@ -131,7 +127,7 @@ def deny_then_permit(name, plist_name):
 def policy(maps, plists):
     data = policy_model.route_maps(*maps)
     if plists:
-        data[policy_model.FILTER] = {"prefix-list": plists}
+        data.update(policy_model.filters(prefix_lists=plists))
     return data
 
 
@@ -280,9 +276,9 @@ def cleanup(tgen, plists):
     remove(r1, COND % R3)
     remove(
         r1,
-        RMAP + "/route-map[name='ADV']",
-        RMAP + "/route-map[name='COND']",
-        *[FILTER + "/prefix-list[type='ipv4'][name='%s']" % name for name in plists]
+        policy_model.at_route_map("ADV"),
+        policy_model.at_route_map("COND"),
+        *[policy_model.at_prefix_list("ipv4", name) for name in plists]
     )
     wait_prefixes(tgen.gears["r3"], {A, B})
 
@@ -353,7 +349,7 @@ def test_never_evaluated(tgen):
     wait_prefixes(r3, {A, B, P, R})
     wait_attributes(r3, P, community="65000:1")
 
-    remove(r1, EXPORT % R3, RMAP + "/route-map[name='EXP']")
+    remove(r1, EXPORT % R3, policy_model.at_route_map("EXP"))
     r2_no_networks(tgen, P, R)
     cleanup(tgen, ("PPB", "PA", "PP"))
 
@@ -397,9 +393,9 @@ def test_match_metric(tgen):
     r2_networks(tgen, A)
     wait_attributes(r3, P, community="65000:2", med=None)
 
-    remove(r1, RMAP + "/route-map[name='EXP']")
+    remove(r1, policy_model.at_route_map("EXP"))
     r2_no_networks(tgen, P)
-    remove(r2, RMAP + "/route-map[name='MED80']")
+    remove(r2, policy_model.at_route_map("MED80"))
     cleanup(tgen, ("PA", "PP"))
 
 
@@ -441,7 +437,7 @@ def test_match_peer(tgen):
     merge(r1, instance(neighbor_r3(condition="exist")))
     wait_attributes(r3, P, community="65000:3")
 
-    remove(r1, RMAP + "/route-map[name='EXP']")
+    remove(r1, policy_model.at_route_map("EXP"))
     r2_no_networks(tgen, P)
     cleanup(tgen, ("PA", "PP"))
 

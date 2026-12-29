@@ -174,7 +174,7 @@ def joined(*parts):
 
 
 def map_xpath(name):
-    return RMAP + "/route-map[name='%s']" % name
+    return policy_model.at_route_map(name)
 
 
 # What the routers hold.
@@ -428,7 +428,7 @@ def test_vpn_neighbor_prefix_list(tgen):
             ),
             (merge(prefix_lists(("P", A))), [vpn_med_is(r1, RD2, RV, ABSENT)]),
             (remove(vpn_binding(leaf)), [vpn_med_is(r1, RD2, RV, 0)]),
-            (remove(FILTER + "/prefix-list[type='ipv4'][name='P']"), []),
+            (remove(policy_model.at_prefix_list("ipv4", "P")), []),
         ],
     )
 
@@ -502,9 +502,9 @@ def test_numbered_redistribute_route_map(tgen, lst, key, value, line):
     r1 = tgen.gears["r1"]
     entry = UNICAST + "/%s[%s='%s']" % (lst, key, value)
     maps = metric_map("M", 50)
-    maps[policy_model.ROUTE_MAP]["route-map"] += metric_map("N", 60)[
-        policy_model.ROUTE_MAP
-    ]["route-map"]
+    policy_model.listed(maps, "route-map").extend(
+        policy_model.listed(metric_map("N", 60), "route-map")
+    )
     steps(
         tgen,
         [
@@ -572,7 +572,7 @@ def test_aggregate_suppress_route_map(tgen):
     r2 = tgen.gears["r2"]
     entry = UNICAST + "/aggregate[prefix='%s']" % AGGREGATE
     lists = prefix_lists(("P1", N1), ("P2", N2))
-    plists = [FILTER + "/prefix-list[type='ipv4'][name='%s']" % n for n in ("P1", "P2")]
+    plists = [policy_model.at_prefix_list("ipv4", n) for n in ("P1", "P2")]
     steps(
         tgen,
         [

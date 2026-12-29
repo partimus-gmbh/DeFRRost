@@ -58,8 +58,6 @@ AGGREGATE = "203.0.112.0/22"
 A6 = "2001:db8:a::/48"
 B6 = "2001:db8:b::/48"
 
-RMAP = policy_model.ROUTE_MAPS
-FILTER = policy_model.FILTERS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
 FAMILY_V6 = BGP + "/neighbor[address='%s']/address-family/ipv6-unicast"
@@ -127,12 +125,10 @@ def prefix_list(name, *prefixes):
 def route_map(name, plist_name, *sets, afi="ipv4"):
     """Route-map name: entry 10 permits what the prefix-list plist_name of
     the family afi matches, with the set actions sets."""
-    condition = policy_model.condition(
-        "frr-route-map:%s-prefix-list" % afi, {"list-name": plist_name}
+    condition = policy_model.match("%s-prefix-list" % afi, plist_name)
+    entry = policy_model.entry(
+        10, "permit", matches=[condition], actions=list(sets) or None
     )
-    entry = policy_model.entry(10, "permit", matches=[condition])
-    if sets:
-        entry["set-action"] = list(sets)
     return policy_model.route_map(name, entry)
 
 
@@ -358,10 +354,10 @@ def test_every_announcement(tgen):
     wait_prefixes(r3, ALL)
     remove(
         tgen,
-        RMAP + "/route-map[name='ADV']",
-        RMAP + "/route-map[name='COND']",
-        FILTER + "/prefix-list[type='ipv4'][name='PB']",
-        FILTER + "/prefix-list[type='ipv4'][name='PA']",
+        policy_model.at_route_map("ADV"),
+        policy_model.at_route_map("COND"),
+        policy_model.at_prefix_list("ipv4", "PB"),
+        policy_model.at_prefix_list("ipv4", "PA"),
     )
 
 
@@ -399,10 +395,10 @@ def test_reflected_route(tgen):
     wait_attributes(r5, B, community=None)
     remove(
         tgen,
-        RMAP + "/route-map[name='ADV']",
-        RMAP + "/route-map[name='COND']",
-        FILTER + "/prefix-list[type='ipv4'][name='PBC']",
-        FILTER + "/prefix-list[type='ipv4'][name='PA']",
+        policy_model.at_route_map("ADV"),
+        policy_model.at_route_map("COND"),
+        policy_model.at_prefix_list("ipv4", "PBC"),
+        policy_model.at_prefix_list("ipv4", "PA"),
     )
 
 
@@ -435,10 +431,10 @@ def test_med_and_next_hop(tgen):
     remove(
         tgen,
         FAMILY % R3 + "/next-hop-self",
-        RMAP + "/route-map[name='ADV']",
-        RMAP + "/route-map[name='COND']",
-        FILTER + "/prefix-list[type='ipv4'][name='PB']",
-        FILTER + "/prefix-list[type='ipv4'][name='PA']",
+        policy_model.at_route_map("ADV"),
+        policy_model.at_route_map("COND"),
+        policy_model.at_prefix_list("ipv4", "PB"),
+        policy_model.at_prefix_list("ipv4", "PA"),
     )
     wait_prefixes(r3, ALL)
 
@@ -477,10 +473,10 @@ def next_hop_off_link(tgen, afi, neighbor, b, a, nexthop, set_action, own):
     wait_attributes(r3, b, holds=3, nexthop=own)
     remove(
         tgen,
-        RMAP + "/route-map[name='ADV']",
-        RMAP + "/route-map[name='COND']",
-        FILTER + "/prefix-list[type='%s'][name='PB']" % afi,
-        FILTER + "/prefix-list[type='%s'][name='PA']" % afi,
+        policy_model.at_route_map("ADV"),
+        policy_model.at_route_map("COND"),
+        policy_model.at_prefix_list(afi, "PB"),
+        policy_model.at_prefix_list(afi, "PA"),
     )
     wait_prefixes(r3, others | {b}, afi)
 
@@ -530,8 +526,8 @@ def test_unsuppress_next_hop_off_link(tgen):
     remove(
         tgen,
         BGP + "/address-family/ipv4-unicast/aggregate[prefix='%s']" % AGGREGATE,
-        RMAP + "/route-map[name='UNSUPPRESS']",
-        FILTER + "/prefix-list[type='ipv4'][name='PB']",
+        policy_model.at_route_map("UNSUPPRESS"),
+        policy_model.at_prefix_list("ipv4", "PB"),
     )
     wait_prefixes(r3, ALL)
 
@@ -601,11 +597,8 @@ def default_next_hop(tgen, router, neighbor, afi, binding, own):
     wait_prefixes(router, held, afi)
     remove(
         tgen,
-        *[RMAP + "/route-map[name='%s']" % m["name"] for m in maps],
-        *[
-            FILTER + "/prefix-list[type='%s'][name='%s']" % (afi, p["name"])
-            for p in plists
-        ],
+        *[policy_model.at_route_map(m["name"]) for m in maps],
+        *[policy_model.at_prefix_list(afi, p["name"]) for p in plists],
     )
     if result is None:
         return None
@@ -677,8 +670,8 @@ def test_default_originate_releases_attributes(tgen):
     wait_prefixes(r5, held)
     remove(
         tgen,
-        RMAP + "/route-map[name='DEF']",
-        FILTER + "/prefix-list[type='ipv4'][name='PD']",
+        policy_model.at_route_map("DEF"),
+        policy_model.at_prefix_list("ipv4", "PD"),
     )
     result = _wait_attribute_count(r1, before)
     assert result is None, result

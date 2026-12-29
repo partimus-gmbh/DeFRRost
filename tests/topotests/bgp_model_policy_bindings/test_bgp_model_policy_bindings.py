@@ -151,19 +151,19 @@ def leaf_xpath(address, leaf):
 
 
 def map_xpath(name):
-    return RMAP + "/route-map[name='%s']" % name
+    return policy_model.at_route_map(name)
 
 
 def plist_xpath(name):
-    return FILTER + "/prefix-list[type='ipv4'][name='%s']" % name
+    return policy_model.at_prefix_list("ipv4", name)
 
 
 def alist_xpath(name):
-    return FILTER + "/access-list[type='ipv4'][name='%s']" % name
+    return policy_model.at_access_list("ipv4", name)
 
 
 def aslist_xpath(name):
-    return POLICY + "/as-path-list[name='%s']" % name
+    return policy_model.at_as_path_list(name)
 
 
 # What the routers hold.

@@ -24,7 +24,6 @@ from munet.testing.util import retry
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 POLICY = policy_model.BGP_LISTS
-MODULE = policy_model.BGP_POLICY
 
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
 INIT_FAILED = "Initial config of 'bgpd' failed"
@@ -85,9 +84,7 @@ def mgmtd_log(router):
 
 
 def entry(sequence, action, **values):
-    out = {"sequence": sequence, "action": action}
-    out.update({name.replace("_", "-"): value for name, value in values.items()})
-    return out
+    return policy_model.entry(sequence, action, **values)
 
 
 def community(high, low):
@@ -99,9 +96,9 @@ def large(one, two, three):
 
 
 def expanded(node, name, entries):
-    return {
-        MODULE: {node: [policy_model.community_list(name, *entries, form="expanded")]}
-    }
+    return policy_model.of_kind(
+        node, policy_model.community_list(name, *entries, form="expanded")
+    )
 
 
 # What bgpd refuses of the lists and aliases: the data of a merge and the
@@ -201,17 +198,15 @@ IDS = [
 ]
 
 # What mgmtd accepts while bgpd is away, and the lines bgpd shows of it.
-ACCEPTED = {
-    "as-path-list": [
-        policy_model.as_path_list("AP1", entry(5, "permit", regex="^65001_"))
-    ],
-    "community-list": [
+ACCEPTED = policy_model.bgp_lists(
+    as_path=[policy_model.as_path_list("AP1", entry(5, "permit", regex="^65001_"))],
+    community=[
         policy_model.community_list(
             "CX1", entry(5, "permit", regex="^65002:[0-9]+$"), form="expanded"
         )
     ],
     # the 2-byte-AS and the 4-byte-AS route target are two values
-    "extended-community-list": [
+    extended_community=[
         policy_model.community_list(
             "EK",
             entry(5, "permit", route_target={"as2": [community(65000, 7)]}),
@@ -219,8 +214,8 @@ ACCEPTED = {
             form="standard",
         )
     ],
-    "community-alias": [dict(community(65001, 100), alias="CUST")],
-}
+    community_alias=[dict(community(65001, 100), alias="CUST")],
+)
 HELD = [
     "bgp as-path access-list AP1 seq 5 permit ^65001_",
     "bgp community-list expanded CX1 seq 5 permit ^65002:[0-9]+$",
@@ -261,7 +256,7 @@ def test_mgmtd_accepts_while_bgpd_is_away(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in adapters(r1)
-    edit_ok(r1, "merge", POLICY, {MODULE: ACCEPTED})
+    edit_ok(r1, "merge", POLICY, ACCEPTED)
 
 
 def test_bgpd_takes_the_configuration_at_its_start(tgen):
