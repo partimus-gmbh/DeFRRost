@@ -3776,7 +3776,8 @@ So zebra tests the kernel once, when the node gets its first all-active segment:
 of its own sends some frames through a bridge in a network namespace of its own, which
 goes with it, and ends within 2 seconds. No port of the node is touched. The filter is
 written only where the test saw it work. ``show evpn es`` has the state in its first line,
-and in JSON at each all-active segment as ``unknownUnicastFilter``:
+and in JSON at each all-active segment whose port is in a bridge with a VXLAN device, as
+``unknownUnicastFilter``:
 
 - ``state``:
 

@@ -87,8 +87,14 @@ static struct {
 	uint64_t changes;
 	bool echoed;
 
-	/* a darr: the all-active segments the test of the kernel was told of */
-	esi_t *actives;
+	/*
+	 * A darr: the all-active segments the test of the kernel was told of, and whether
+	 * their ports needed the filter for flooded frames in the last pass.
+	 */
+	struct dp_told {
+		esi_t esi;
+		bool needs;
+	} *actives;
 	/* the answers to that test when the pass began */
 	unsigned int run_answers;
 
@@ -500,7 +506,7 @@ static void dp_accepts_answered(ifindex_t ifindex, const struct zebra_tc_vlans_r
 static int dp_active_at(const esi_t *esi)
 {
 	for (unsigned int i = 0; i < darr_len(dp.actives); i++)
-		if (!memcmp(&dp.actives[i], esi, sizeof(*esi)))
+		if (!memcmp(&dp.actives[i].esi, esi, sizeof(*esi)))
 			return i;
 	return -1;
 }
@@ -518,24 +524,36 @@ static void dp_actives(const struct zevpn_dp_facts *facts, const struct zevpn_dp
 	for (unsigned int i = 0; i < darr_len(dp.actives); i++)
 		for (unsigned int j = 0; j < facts->es_count; j++)
 			if (!facts->ess[j].closed &&
-			    !memcmp(&facts->ess[j].esi, &dp.actives[i], sizeof(esi_t))) {
-				dp.actives[left++] = dp.actives[i];
+			    !memcmp(&facts->ess[j].esi, &dp.actives[i].esi, sizeof(esi_t))) {
+				dp.actives[left] = dp.actives[i];
+				dp.actives[left++].needs = false;
 				break;
 			}
 	darr_setlen(dp.actives, left);
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		const struct zevpn_dp_es *fact = zebra_evpn_mh_dp_es_of(facts, es);
+		int at;
 
-		if (!fact || dp_active_at(&es->esi) >= 0 || !zevpn_dp_picture_active(picture, fact))
+		if (!fact || !zevpn_dp_picture_active(picture, fact))
 			continue;
-		darr_push(dp.actives, es->esi);
-		zebra_tc_miss_probe_segment(es->esi_str);
+		at = dp_active_at(&es->esi);
+		if (at < 0) {
+			at = darr_len(dp.actives);
+			darr_appendz(dp.actives)->esi = es->esi;
+			zebra_tc_miss_probe_segment(es->esi_str);
+		}
+		dp.actives[at].needs = true;
 	}
 }
 
 void zebra_evpn_mh_dp_miss_show(struct vty *vty, const struct zebra_evpn_es *es, json_object *json)
 {
-	if (es ? dp_active_at(&es->esi) >= 0 : darr_len(dp.actives) > 0)
+	bool needs = false;
+
+	for (unsigned int i = 0; i < darr_len(dp.actives); i++)
+		needs |= dp.actives[i].needs &&
+			 (!es || !memcmp(&dp.actives[i].esi, &es->esi, sizeof(es->esi)));
+	if (needs)
 		zebra_tc_miss_probe_show(vty, json, es ? " " : "");
 }
 
