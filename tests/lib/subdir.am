@@ -899,6 +899,20 @@ tests_lib_test_policy_answers_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_answers_SOURCES = tests/lib/test_policy_answers.c
 EXTRA_DIST += tests/lib/test_policy_answers.py
 
+check_PROGRAMS += tests/lib/test_policy_flow
+tests_lib_test_policy_flow_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_flow_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_flow_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_flow_SOURCES = tests/lib/test_policy_flow.c
+EXTRA_DIST += tests/lib/test_policy_flow.py
+
+check_PROGRAMS += tests/lib/test_policy_apply
+tests_lib_test_policy_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_apply_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_apply_SOURCES = tests/lib/test_policy_apply.c
+EXTRA_DIST += tests/lib/test_policy_apply.py
+
 check_PROGRAMS += tests/lib/test_policy_prefix_set
 tests_lib_test_policy_prefix_set_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_prefix_set_CPPFLAGS = $(TESTS_CPPFLAGS)
