@@ -24,12 +24,12 @@ for what in ["makes", "changes", "deletes"]:
         )
 
 CASES = [
-    "hook: two lists that a commit makes",
-    "hook: two lists that a commit changes",
-    "hook: two lists that a commit deletes",
-    "hook: a map with a modifier is told of a community list",
-    "hook: a map with a modifier is told of a large community list",
-    "hook: a map with a modifier is told of an extended community list",
+    "step: two lists that a commit makes",
+    "step: two lists that a commit changes",
+    "step: two lists that a commit deletes",
+    "step: a map with a modifier is told of a community list",
+    "step: a map with a modifier is told of a large community list",
+    "step: a map with a modifier is told of an extended community list",
     "alias: a community and a large community",
     "alias: three names that change places in one commit",
     "alias: a text made before the commit is made anew",

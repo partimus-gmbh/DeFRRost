@@ -36,17 +36,10 @@ static struct policy_hold_rec *records;
 static bool engine_runs[POLICY_KIND_END];
 /* the daemon's one step for all that changed, NULL for a daemon with hooks */
 static void (*daemon_step)(void);
-/* who is told of a list whose engine is a daemon's, besides the maps */
-static void (*list_released[POLICY_KIND_END])(const char *name);
 
 void policy_hold_engine_set(enum policy_kind kind, bool on)
 {
 	engine_runs[kind] = on;
-}
-
-void policy_hold_list_released_set(enum policy_kind kind, void (*released)(const char *name))
-{
-	list_released[kind] = released;
 }
 
 void policy_hold_step_set(void (*step)(void))
@@ -178,8 +171,6 @@ static void release_hooks(const struct policy_hold_rec *taken, const struct lyd_
 			access_list_hold_release(rec->afi, rec->name);
 		else if (rec->kind == POLICY_PREFIX_LIST)
 			prefix_list_hold_release(rec->afi, rec->name);
-		else if (rec->kind != POLICY_ROUTE_MAP && list_released[rec->kind])
-			list_released[rec->kind](rec->name);
 	}
 	darr_foreach_p (taken, rec)
 		if (rec->kind == POLICY_ROUTE_MAP)

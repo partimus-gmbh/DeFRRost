@@ -240,31 +240,16 @@ static struct as_list *as_list_next(struct as_list *aslist)
 	return as_list_of(obj);
 }
 
-/* The daemon is told what became of the list name. */
-static void as_list_hook_run(const char *name)
-{
-	struct as_list *aslist = as_list_lookup(name);
-
-	if (aslist && as_list_added)
-		as_list_added(aslist->name);
-	else if (!aslist && as_list_deleted)
-		as_list_deleted(name);
-}
-
 static void __attribute__((_CONSTRUCTOR(1000))) as_list_object_setup(void)
 {
 	policy_object_ops_set(POLICY_AS_PATH_LIST, &as_list_object_ops);
-	policy_hold_list_released_set(POLICY_AS_PATH_LIST, as_list_hook_run);
 }
 
-/* In a commit the hold tells the daemon and the route-maps at its end. */
+/* The release step has the list and the route-maps that name it. */
 static void as_list_changed(const char *name)
 {
-	if (policy_hold_active()) {
-		policy_hold_record(POLICY_AS_PATH_LIST, 0, name);
+	if (policy_hold_tell(POLICY_AS_PATH_LIST, 0, name))
 		return;
-	}
-	as_list_hook_run(name);
 	route_map_notify_dependencies(name, as_list_lookup(name) ? RMAP_EVENT_ASLIST_ADDED
 								 : RMAP_EVENT_ASLIST_DELETED);
 }
@@ -311,18 +296,6 @@ enum as_filter_type as_list_apply(struct as_list *aslist, void *object)
 			return asfilter->type;
 	}
 	return AS_FILTER_DENY;
-}
-
-/* Add hook function. */
-void as_list_add_hook(void (*func)(char *))
-{
-	as_list_added = func;
-}
-
-/* Delete hook function. */
-void as_list_delete_hook(void (*func)(const char *))
-{
-	as_list_deleted = func;
 }
 
 static bool as_list_dup_check(const struct as_filter_chain *aslist, const struct as_filter *new)

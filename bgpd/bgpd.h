@@ -206,11 +206,6 @@ struct bgp_master {
 	struct event *t_gr_look_again;
 	uint32_t gr_look_pause;
 
-	/* timer to dampen route map changes */
-	struct event *t_rmap_update; /* Handle route map updates */
-	uint32_t rmap_update_timer;   /* Route map update timer */
-#define RMAP_DEFAULT_UPDATE_TIMER 5 /* disabled by default */
-
 	/* dynamic mpls label allocation pool */
 	struct labelpool labelpool;
 
@@ -2982,16 +2977,6 @@ enum bgp_create_error_code {
 
 	/* an address of the default VRF is one instance's */
 	BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE = -37
-};
-
-/*
- * Enumeration of different policy kinds a peer can be configured with.
- */
-enum bgp_policy_type {
-	BGP_POLICY_ROUTE_MAP,
-	BGP_POLICY_FILTER_LIST,
-	BGP_POLICY_PREFIX_LIST,
-	BGP_POLICY_DISTRIBUTE_LIST,
 };
 
 /* peer_flag_change_type. */

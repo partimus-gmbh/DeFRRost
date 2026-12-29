@@ -19,6 +19,7 @@
 #include "routemap.h"
 #include "log.h"
 #include "plist.h"
+#include "policy_hold.h"
 #include "linklist.h"
 #include "workqueue.h"
 #include "queue.h"
@@ -95,6 +96,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_policy_acts.h"
+#include "bgpd/bgp_policy_release.h"
 #include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 
@@ -8210,46 +8212,6 @@ int peer_distribute_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 	return 0;
 }
 
-/*
- * bgpd's access-list hook: the distribute lists of peers and groups rebind
- * the list by name, and the distances of an IP source prefix that name it
- * go to zebra again (bgp_distance_access_list_update()).
- */
-static void peer_distribute_update(struct access_list *access)
-{
-	afi_t afi;
-	safi_t safi;
-	struct listnode *mnode, *mnnode;
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-	struct peer *peer;
-	struct bgp_filter *filter;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
-		if (access->name) {
-			update_group_policy_update(bgp,
-						   BGP_POLICY_DISTRIBUTE_LIST,
-						   access->name, true, 0);
-			bgp_distance_access_list_update(bgp, access->name);
-		}
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			FOREACH_AFI_SAFI (afi, safi) {
-				filter = &peer->filter[afi][safi];
-
-				/*
-				 * The routes received go through the edited
-				 * list again, as for a prefix-list and an AS
-				 * path list.
-				 */
-				if (access->name && filter->dlist[FILTER_IN].name &&
-				    strmatch(filter->dlist[FILTER_IN].name, access->name) &&
-				    bgp_dlist_list(&filter->dlist[FILTER_IN]) == access)
-					peer_on_policy_change(peer, afi, safi, 0);
-			}
-		}
-	}
-}
-
 /* The binding of a prefix list changed. The one on the way in is the filter that a peer is told. */
 static void peer_prefix_list_act(struct peer *peer, afi_t afi, safi_t safi, int direct)
 {
@@ -8362,69 +8324,6 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 	return 0;
 }
 
-/*
- * True if this peer's inbound route-map depends on the changed prefix-list and
- * the route-map delay timer is enabled.
- */
-static bool peer_inbound_rmap_with_delay_timer_depends_on_plist(
-	struct peer *peer, afi_t afi, safi_t safi, struct prefix_list *plist)
-{
-	struct bgp_filter *filter = &peer->filter[afi][safi];
-
-	if (!bm->rmap_update_timer || !filter->map[RMAP_IN].name)
-		return false;
-
-	return route_map_depends_on(RMAP_EVENT_PLIST_ADDED, prefix_list_name(plist),
-				    filter->map[RMAP_IN].name);
-}
-
-/* Update prefix-list list. */
-static void peer_prefix_list_update(struct prefix_list *plist)
-{
-	struct listnode *mnode, *mnnode;
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-	struct peer *peer;
-	struct bgp_filter *filter;
-	afi_t afi;
-	safi_t safi;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
-
-		/*
-		 * Update the prefix-list on update groups.
-		 */
-		update_group_policy_update(
-			bgp, BGP_POLICY_PREFIX_LIST,
-			plist ? prefix_list_name(plist) : NULL, true, 0);
-
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			FOREACH_AFI_SAFI (afi, safi) {
-				filter = &peer->filter[afi][safi];
-
-				/* If we touch prefix-list, we need to process
-				 * new updates. This is important for ORF to
-				 * work correctly.
-				 */
-				if (CHECK_FLAG(peer->af_cap[afi][safi],
-					       PEER_CAP_ORF_PREFIX_SM_ADV) &&
-				    CHECK_FLAG(peer->af_cap[afi][safi],
-					       PEER_CAP_ORF_PREFIX_RM_RCV))
-					peer_clear_soft(
-						peer, afi, safi,
-						BGP_CLEAR_SOFT_IN_ORF_PREFIX);
-				else if (plist && prefix_list_afi(plist) == afi &&
-					 filter->plist[FILTER_IN].name &&
-					 strmatch(filter->plist[FILTER_IN].name,
-						  prefix_list_name(plist)) &&
-						 !peer_inbound_rmap_with_delay_timer_depends_on_plist(
-							 peer, afi, safi, plist))
-					peer_on_policy_change(peer, afi, safi, 0);
-			}
-		}
-	}
-}
-
 int peer_aslist_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 		    const char *name)
 {
@@ -8526,46 +8425,6 @@ int peer_aslist_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 	}
 
 	return 0;
-}
-
-static void peer_aslist_update(const char *aslist_name)
-{
-	afi_t afi;
-	safi_t safi;
-	struct listnode *mnode, *mnnode;
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-	struct peer *peer;
-	struct bgp_filter *filter;
-
-	/* Coverity: aslist_name is validated admin config, not user input */
-	/* coverity[PW.NON_CONST_PRINTF_FORMAT_STRING] */
-	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
-		update_group_policy_update(bgp, BGP_POLICY_FILTER_LIST,
-					   aslist_name, true, 0);
-
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			FOREACH_AFI_SAFI (afi, safi) {
-				filter = &peer->filter[afi][safi];
-
-				/* Route re-eval for the peer */
-				if (filter->aslist[FILTER_IN].name &&
-				    strmatch(filter->aslist[FILTER_IN].name, aslist_name) &&
-				    peer_established(peer->connection))
-					peer_on_policy_change(peer, afi, safi, 0);
-	}
-		}
-	}
-}
-
-static void peer_aslist_add(char *aslist_name)
-{
-	peer_aslist_update(aslist_name);
-}
-
-static void peer_aslist_del(const char *aslist_name)
-{
-	peer_aslist_update(aslist_name);
 }
 
 int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, const char *name)
@@ -9464,7 +9323,6 @@ void bgp_master_init(struct event_loop *master, const int buffer_size,
 	bm->addresses = addresses;
 	bm->master = master;
 	bm->start_time = monotime(NULL);
-	bm->rmap_update_timer = RMAP_DEFAULT_UPDATE_TIMER;
 	bm->v_update_delay = BGP_UPDATE_DELAY_DEFAULT;
 	bm->v_establish_wait = BGP_UPDATE_DELAY_DEFAULT;
 	bm->terminating = false;
@@ -9714,18 +9572,15 @@ void bgp_init(void)
 
 	/* Access list initialize, without commands: mgmtd owns the lists. */
 	access_list_init_new(true);
-	access_list_add_hook(peer_distribute_update);
-	access_list_delete_hook(peer_distribute_update);
 
 	/* Filter list initialize. */
 	bgp_filter_init();
-	as_list_add_hook(peer_aslist_add);
-	as_list_delete_hook(peer_aslist_del);
 
 	/* Prefix list initialize.*/
 	prefix_list_init();
-	prefix_list_add_hook(peer_prefix_list_update);
-	prefix_list_delete_hook(peer_prefix_list_update);
+
+	/* What a commit changes of the maps and lists reaches bgpd in one step. */
+	policy_hold_step_set(bgp_policy_step);
 
 	/* BFD init */
 	bgp_bfd_init(bm->master);
@@ -9746,6 +9601,9 @@ void bgp_terminate(void)
 	struct listnode *mnode, *mnnode;
 
 	QOBJ_UNREG(bm);
+
+	/* the maps and lists go at the end, nobody acts on that */
+	policy_hold_step_set(NULL);
 
 	/* Close the listener sockets first as this prevents peers from
 	 * attempting
@@ -9779,7 +9637,6 @@ void bgp_terminate(void)
 		list_delete(&bm->listen_sockets);
 
 	bgp_gr_words_finish();
-	event_cancel(&bm->t_rmap_update);
 	event_cancel(&bm->t_bgp_sync_label_manager);
 	event_cancel(&bm->t_bgp_zebra_route);
 	event_cancel(&bm->t_vpn_leak_due);

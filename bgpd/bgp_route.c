@@ -10768,10 +10768,8 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi, NULL);
 
 	/*
-	 * Reset the totals: we might've been called from route map
-	 * update so in that case we must retest all more specific routes.
-	 *
-	 * \see `bgp_route_map_process_update`.
+	 * Reset the totals: we might've been called for a changed policy
+	 * (bgp_policy_step()), so we must retest all more specific routes.
 	 */
 	bgp_aggregate_totals_reset(aggregate);
 
@@ -19138,40 +19136,6 @@ void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t afi, safi_t safi
 			   __func__, afi, safi);
 	bgp_zebra_announce_table(bgp, afi, safi);
 }
-
-/*
- * The access-list name changed (an entry added or removed, the list made or
- * deleted): bgp_distance_apply() asks it for every route it gives
- * zebra, so every family of bgp whose distances of an IP source prefix name
- * it goes to zebra again, once, as after a change of the distance itself. A
- * missing list gives the ordinary distance (bgp_distance_apply()), so a
- * deleted list is a change too. The hook does not tell an IPv4 list from an
- * IPv6 list of the same name (a deleted list is out of its master already),
- * so a family naming the other kind's list is told once more without need.
- */
-void bgp_distance_access_list_update(struct bgp *bgp, const char *name)
-{
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_distance *bdistance;
-
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (!bgp->distance_table[afi][safi])
-			continue;
-		for (dest = bgp_table_top(bgp->distance_table[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			bdistance = bgp_dest_get_bgp_distance_info(dest);
-			if (!bdistance || !bdistance->access_list.name ||
-			    !strmatch(bdistance->access_list.name, name))
-				continue;
-			bgp_dest_unlock_node(dest);
-			bgp_announce_routes_distance_update(bgp, afi, safi);
-			break;
-		}
-	}
-}
-
 
 /* Display specified route of BGP table. */
 /*

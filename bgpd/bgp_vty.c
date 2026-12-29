@@ -9683,10 +9683,6 @@ static int bgp_state_text_write(struct vty *vty)
 	hook_call(bgp_snmp_traps_config_write, vty);
 
 	vty_out(vty, "!\n");
-	if (bm->rmap_update_timer != RMAP_DEFAULT_UPDATE_TIMER)
-		vty_out(vty, "bgp route-map delay-timer %u\n",
-			bm->rmap_update_timer);
-
 	if (bm->v_update_delay != BGP_UPDATE_DELAY_DEFAULT) {
 		vty_out(vty, "bgp update-delay %d", bm->v_update_delay);
 		if (bm->v_update_delay != bm->v_establish_wait)
@@ -10416,18 +10412,13 @@ static void bgp_config_start(struct vty *vty)
 
 /* When we receive a hook the configuration is read,
  * we start a timer to make sure we postpone sending
- * EoR before route-maps are processed.
- * This is especially valid if using `bgp route-map delay-timer`.
+ * EoR before the routes went through the policies.
  * A load whose vty closed before its end mark ends here as well: no line
  * of it comes any more.
  */
 static void bgp_config_end(struct vty *vty)
 {
 #define BGP_POST_CONFIG_DELAY_SECONDS 1
-	uint32_t bgp_post_config_delay =
-		event_is_scheduled(bm->t_rmap_update)
-			? event_timer_remain_second(bm->t_rmap_update)
-			: BGP_POST_CONFIG_DELAY_SECONDS;
 
 	/* If BGP config processing thread isn't running, then
 	 * we can return and rely it's properly handled.
@@ -10442,11 +10433,8 @@ static void bgp_config_end(struct vty *vty)
 
 	event_cancel(&t_bgp_cfg);
 
-	/* Start a new timer to make sure we don't send EoR
-	 * before route-maps are processed.
-	 */
-	event_add_timer(bm->master, bgp_config_finish, NULL,
-			bgp_post_config_delay, &t_bgp_cfg);
+	event_add_timer(bm->master, bgp_config_finish, NULL, BGP_POST_CONFIG_DELAY_SECONDS,
+			&t_bgp_cfg);
 }
 
 static int config_write_interface_one(struct vty *vty, struct vrf *vrf)

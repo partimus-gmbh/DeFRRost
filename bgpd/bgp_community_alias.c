@@ -176,9 +176,7 @@ static void community_alias_change(struct community_alias ***changed, struct com
 /* The route-maps that match the alias are told, in a commit by the hold at its end. */
 static void community_alias_tell(struct community_alias *alias)
 {
-	if (policy_hold_active())
-		policy_hold_record(POLICY_COMMUNITY_ALIAS, 0, alias->name);
-	else
+	if (!policy_hold_tell(POLICY_COMMUNITY_ALIAS, 0, alias->name))
 		route_map_notify_dependencies(alias->name, alias->obj.present
 								   ? RMAP_EVENT_ALIAS_ADDED
 								   : RMAP_EVENT_ALIAS_DELETED);

@@ -131,14 +131,8 @@ void model_process_shutdown(void)
 	bgp_lp_finish();
 	bgp_evpn_mh_finish();
 	bgp_pthreads_finish();
-	access_list_add_hook(NULL);
-	access_list_delete_hook(NULL);
 	access_list_reset();
-	as_list_add_hook(NULL);
-	as_list_delete_hook(NULL);
 	bgp_filter_reset();
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
 	prefix_list_reset();
 	community_list_terminate();
 	vrf_terminate();
