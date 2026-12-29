@@ -1126,6 +1126,8 @@ static void walks_rest(void)
 	struct timeval begin;
 	int64_t took;
 
+	/* the longest time that the walk of the cases before leaves behind it */
+	usleep(1000 * 1000);
 	tenants_set(true);
 	check("the first tenants wait for the others of their commit alone", waits_ms() <= 10);
 	copy_takes = 5000;

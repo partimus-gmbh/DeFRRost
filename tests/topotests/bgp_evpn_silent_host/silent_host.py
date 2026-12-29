@@ -78,21 +78,29 @@ ECHO = (
     "    data, peer = s.recvfrom(100)\n"
     "    s.sendto(data, peer)\n"
 )
-# argv: family, address, how many, one each 0.1 s. Printed are the number of each
-# answer and when it came
+# argv: family, address, how many, one each 0.1 s. On a busy host they leave later,
+# but all of them leave: the count ends it, and then the last answer, or 5 s without
+# all of them. The limit of a minute is there for a sender that hangs, it is an error
+# and no loss. Printed are the number of each answer and when it came
 SEND = (
     "import select, socket, sys, time\n"
     "s = socket.socket(getattr(socket, sys.argv[1]), socket.SOCK_DGRAM)\n"
     "s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'red')\n"
-    "begin = time.monotonic(); n = 0; count = int(sys.argv[3])\n"
-    "while time.monotonic() < begin + count / 10 + 1:\n"
+    "begin = last = time.monotonic(); n = 0; count = int(sys.argv[3])\n"
+    "heard = set()\n"
+    "while n < count or len(heard) < count and time.monotonic() < last + 5:\n"
+    "    if time.monotonic() > begin + count / 10 + 60:\n"
+    "        sys.exit('the sender hangs: %d of %d sent' % (n, count))\n"
     "    if n < count and time.monotonic() >= begin + n / 10:\n"
     "        n += 1\n"
     "        try: s.sendto(b'%d' % n, (sys.argv[2], 7007))\n"
     "        except OSError: pass\n"
+    "        last = time.monotonic()\n"
     "    if select.select([s], [], [], 0.01)[0]:\n"
-    "        try: print(int(s.recv(100)), time.time())\n"
-    "        except OSError: pass\n"
+    "        try: got = int(s.recv(100))\n"
+    "        except OSError: continue\n"
+    "        heard.add(got)\n"
+    "        print(got, time.time())\n"
 )
 
 
