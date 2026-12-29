@@ -2809,6 +2809,15 @@ static uint8_t bp_sbfd_inner(uint16_t family, size_t *iphdrlen)
 	return IPPROTO_IPIP;
 }
 
+/*
+ * The first word of an IPv6 header: the version, the traffic class and no
+ * flow label. ip6_vfc is its first byte, with the upper half of the class.
+ */
+static uint32_t bp_sbfd_ip6_flow(void)
+{
+	return htonl((6U << 28) | (BFD_TOS_VAL << 20));
+}
+
 static void bp_sbfd_encap_srh_ip6h_red(struct ip6_hdr *srh_ip6h, struct in6_addr *sip,
 				       struct in6_addr *dip, uint8_t seg_num, size_t datalen,
 				       uint16_t family)
@@ -2823,9 +2832,7 @@ static void bp_sbfd_encap_srh_ip6h_red(struct ip6_hdr *srh_ip6h, struct in6_addr
 	}
 
 	/* SRH IPv6 Header */
-	srh_ip6h->ip6_flow = (BFD_TOS_VAL << 20);
-	srh_ip6h->ip6_vfc = 6 << 4;
-
+	srh_ip6h->ip6_flow = bp_sbfd_ip6_flow();
 	srh_ip6h->ip6_plen = htons(plen);
 	srh_ip6h->ip6_nxt = nxt;
 	srh_ip6h->ip6_hlim = BFD_TTL_VAL;
@@ -2857,8 +2864,7 @@ static void bp_sbfd_encap_inner_ip6h(struct ip6_hdr *ip6h, struct in6_addr *sip,
 				     struct in6_addr *dip, size_t datalen)
 {
 	/* IPv6 Header */
-	ip6h->ip6_flow = (BFD_TOS_VAL << 20);
-	ip6h->ip6_vfc = 6 << 4;
+	ip6h->ip6_flow = bp_sbfd_ip6_flow();
 	ip6h->ip6_plen = htons(sizeof(struct udphdr) + datalen);
 	ip6h->ip6_nxt = IPPROTO_UDP;
 	ip6h->ip6_hlim = BFD_TTL_VAL;
