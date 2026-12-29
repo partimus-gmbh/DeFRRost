@@ -1713,6 +1713,7 @@ ssize_t netlink_intf_msg_encode(uint16_t cmd,
 	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
 	bool down = dplane_ctx_intf_is_protodown(ctx);
 	bool pd_reason_val = dplane_ctx_get_intf_pd_reason_val(ctx);
+	uint32_t value, mask = dplane_ctx_get_intf_pd_reasons(ctx, &value);
 	struct nlsock *nl =
 		kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
 
@@ -1738,6 +1739,11 @@ ssize_t netlink_intf_msg_encode(uint16_t cmd,
 	if (!nl_attr_put32(&req->n, buflen, IFLA_LINK, ifindex))
 		return 0;
 
+	if (!mask) {
+		mask = 1u << if_netlink_get_frr_protodown_r_bit();
+		value = pd_reason_val ? mask : 0;
+	}
+
 	/* Reason info nest */
 	nest_protodown_reason =
 		nl_attr_nest(&req->n, buflen, IFLA_PROTO_DOWN_REASON);
@@ -1745,11 +1751,9 @@ ssize_t netlink_intf_msg_encode(uint16_t cmd,
 	if (!nest_protodown_reason)
 		return 0;
 
-	if (!nl_attr_put32(&req->n, buflen, IFLA_PROTO_DOWN_REASON_MASK,
-			   (1 << if_netlink_get_frr_protodown_r_bit())))
+	if (!nl_attr_put32(&req->n, buflen, IFLA_PROTO_DOWN_REASON_MASK, mask))
 		return 0;
-	if (!nl_attr_put32(&req->n, buflen, IFLA_PROTO_DOWN_REASON_VALUE,
-			   ((int)pd_reason_val) << if_netlink_get_frr_protodown_r_bit()))
+	if (!nl_attr_put32(&req->n, buflen, IFLA_PROTO_DOWN_REASON_VALUE, value))
 		return 0;
 
 	nl_attr_nest_end(&req->n, nest_protodown_reason);

@@ -274,6 +274,7 @@ struct dplane_intf_info {
 	bool protodown;
 	bool protodown_set;
 	bool pd_reason_val;
+	uint32_t pd_mask, pd_value;
 	uint32_t pd_seq; /* the interface's identity of a protodown request */
 	uint32_t conf_request; /* the number of a request for a configured address */
 
@@ -3181,6 +3182,14 @@ uint32_t dplane_ctx_get_intf_pd_reason_val(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.intf.pd_reason_val;
+}
+
+uint32_t dplane_ctx_get_intf_pd_reasons(const struct zebra_dplane_ctx *ctx, uint32_t *value)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	*value = ctx->u.intf.pd_value;
+	return ctx->u.intf.pd_mask;
 }
 
 void dplane_ctx_set_intf_pd_reason_val(struct zebra_dplane_ctx *ctx, bool val)
@@ -6370,8 +6379,9 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
  * Enqueue a protodown request: the flag and FRR's reason bit as given,
  * not as the interface's state says when the dataplane gets to it.
  */
-enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
-					       bool frr_reason, uint32_t seq)
+static enum zebra_dplane_result intf_protodown(const struct interface *ifp, bool down,
+					       bool frr_reason, uint32_t mask, uint32_t value,
+					       uint32_t seq)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -6383,6 +6393,8 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
 	ret = dplane_ctx_intf_init(ctx, DPLANE_OP_INTF_UPDATE, ifp);
 	ctx->u.intf.protodown = down;
 	ctx->u.intf.pd_reason_val = frr_reason;
+	ctx->u.intf.pd_mask = mask;
+	ctx->u.intf.pd_value = value;
 	ctx->u.intf.pd_seq = seq;
 	if (ret == AOK)
 		ret = dplane_update_enqueue(ctx);
@@ -6396,10 +6408,16 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
 	return result;
 }
 
+enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
+					       bool frr_reason, uint32_t seq)
+{
+	return intf_protodown(ifp, down, frr_reason, 0, 0, seq);
+}
+
 enum zebra_dplane_result dplane_intf_protodown_bits(const struct interface *ifp, bool down,
 						    uint32_t mask, uint32_t value, uint32_t seq)
 {
-	return dplane_intf_protodown(ifp, down, !!value, seq);
+	return intf_protodown(ifp, down, !!value, mask, value, seq);
 }
 
 enum zebra_dplane_result dplane_intf_protodown_read(const struct interface *ifp, uint32_t number)

@@ -852,6 +852,8 @@ dplane_ctx_get_pw_backup_nhg(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_intf_metric(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_intf_metric(struct zebra_dplane_ctx *ctx, uint32_t metric);
 uint32_t dplane_ctx_get_intf_pd_reason_val(const struct zebra_dplane_ctx *ctx);
+/* The bits of the reason that a request is about, 0: FRR's own one, and what they become */
+uint32_t dplane_ctx_get_intf_pd_reasons(const struct zebra_dplane_ctx *ctx, uint32_t *value);
 void dplane_ctx_set_intf_pd_reason_val(struct zebra_dplane_ctx *ctx, bool val);
 bool dplane_ctx_intf_is_protodown(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx);
