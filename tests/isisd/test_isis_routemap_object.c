@@ -21,6 +21,7 @@
 #include "isisd/isisd.h"
 #include "isisd/isis_redist.h"
 #include "isisd/isis_routemap.h"
+#include "isisd/isis_zebra.h"
 
 #include "tests/isisd/test_common.h"
 #include "tests/lib/routemap_object.h"
@@ -80,6 +81,36 @@ static bool has(const struct isis_ext_info *info, uint32_t metric)
 	return false;
 }
 
+/* The users that the map of the name counts, 0 for a map that is not there. */
+static unsigned int users(const char *name)
+{
+	struct route_map *map = route_map_lookup_by_name(name);
+
+	return map ? map->use_count + map->holders : 0;
+}
+
+/* A redistribution uses its map from its configuration to its end, and no other one. */
+static void map_user_cases(struct isis_area *area)
+{
+	route_map_get("FIRST");
+	route_map_get("SECOND");
+	isis_redist_set(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_CONNECT, REDIST_METRIC, "FIRST", 0,
+			0);
+	check("a redistribution uses the map it names", users("FIRST") == 1);
+	isis_redist_set(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_CONNECT, REDIST_METRIC, "SECOND",
+			0, 0);
+	check("a redistribution that names another map uses that one alone",
+	      users("FIRST") == 0 && users("SECOND") == 1);
+	isis_redist_unset(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_CONNECT, 0);
+	check("a redistribution that ends uses no map", users("SECOND") == 0);
+	isis_redist_set(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_CONNECT, REDIST_METRIC, "LATER", 0,
+			0);
+	route_map_get("LATER");
+	check("a redistribution uses the map that comes after it", users("LATER") == 1);
+	isis_redist_unset(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_CONNECT, 0);
+	check("such a map has no user behind the end either", users("LATER") == 0);
+}
+
 int main(int argc, char **argv)
 {
 	static const struct object_set sets[] = { { "metric", "100" }, {} };
@@ -115,5 +146,9 @@ int main(int argc, char **argv)
 			   object_end_names[end]);
 		check(what, has(redistributed(&area, &redist, none, OBJECT_ACCEPT), REDIST_METRIC));
 	}
+	isis_instance_list_add_tail(&im->isis, &isis);
+	isis_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
+	map_user_cases(&area);
+	fflush(stdout);
 	return failed ? 1 : 0;
 }
