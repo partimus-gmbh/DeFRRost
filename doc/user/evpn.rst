@@ -3721,6 +3721,10 @@ To have the broadcast of an all-active segment filtered, and the link up:
 - A segment can have up to 10 other nodes, counted by their Ethernet segment
   routes (Type 4). With more, only the DF role is enforced, zebra logs a warning,
   and the nexthop group of the segment has the first 10 next hops.
+- Keep ``es-host-routes-use-nexthop-group`` at its default, ``enable``, on a node that
+  routes to hosts behind a segment of more than one node. With ``disable`` it does not
+  ask whether a node is still on the segment: one that has lost its port goes on getting
+  the routed traffic of the hosts it advertised until it has withdrawn each of them.
 
 zebra reads the filters of the devices back: at each change it hears of, after
 its own writes, and 30 seconds after the last time. What it finds missing or
