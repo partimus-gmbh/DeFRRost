@@ -53,6 +53,7 @@
 #include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_open.h"
+#include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -948,7 +949,7 @@ void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 		/* one inbound replay per peer and family at the release (bgp_session_hold.h) */
 		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
 			if (peer->afc[afi][safi])
-				bgp_peer_in_replay(peer, afi, safi, false);
+				bgp_peer_in_replay(peer, afi, safi, BGP_IN_CAUSE_REPLAY);
 		return;
 	}
 	bgp_clear(NULL, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN, NULL);

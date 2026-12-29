@@ -94,6 +94,7 @@
 #include "bgpd/bgp_ls_ted.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
+#include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 
@@ -5817,7 +5818,7 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			peer_change_reset_session(peer);
 	} else if (type == peer_change_reset_in)
 		/* the flags of this action change what is stored or asked for */
-		bgp_peer_in_replay(peer, afi, safi, true);
+		bgp_peer_in_replay(peer, afi, safi, BGP_IN_CAUSE_REFILL);
 	if (type == peer_change_best_path && safi == SAFI_MPLS_VPN)
 		/* re-run best path on incoming BGP updated from peer */
 		peer_vpn_change_bestpath(peer, afi);
@@ -5831,63 +5832,81 @@ bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi)
 	       (safi == SAFI_UNICAST && peer->afc_nego[afi][SAFI_LABELED_UNICAST]);
 }
 
-bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refill)
+/* A neighbor that takes an outbound filter, where bgpd is configured to send it one. */
+static bool peer_filter_told(const struct peer *peer, afi_t afi, safi_t safi)
 {
-	/* as bgp_peer_in_replay(), a family not negotiated has nothing */
-	if (!bgp_peer_in_negotiated(peer, afi, safi))
-		return true;
-	/* as bgp_peer_in_replay(): a disabled family replays nothing, storage replays */
-	if (!refill && (peer_af_rx_disabled(peer, afi, safi) ||
-			CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG)))
-		return true;
-	return CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
+	return CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_ADV) &&
+	       CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_RCV);
 }
 
-enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi, bool refill)
+static enum bgp_in_way peer_in_way(const struct peer *peer, afi_t afi, safi_t safi,
+				   unsigned int causes)
 {
+	struct bgp_in_state state = {
+		/*
+		 * A family the session did not negotiate has no route of the peer
+		 * to replay or to ask for again (the peer ignores a ROUTE-REFRESH
+		 * of it): nothing to do, and no reset of a peer without refresh
+		 * for it, which never exchanged that family. Unicast counts as
+		 * negotiated where labeled unicast is (bgp_peer_in_negotiated()).
+		 */
+		.negotiated = bgp_peer_in_negotiated(peer, afi, safi),
+		.disabled = peer_af_rx_disabled(peer, afi, safi),
+		.stored = CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG),
+		.filter_told = peer_filter_told(peer, afi, safi),
+		.refresh = CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV),
+	};
+
+	return bgp_policy_in_way(&state, causes);
+}
+
+bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, unsigned int causes)
+{
+	return peer_in_way(peer, afi, safi, causes) != BGP_IN_WAY_RESET;
+}
+
+/* The acts of a plan (bgp_session_hold.h) for causes. */
+static unsigned int in_causes_acts(unsigned int causes)
+{
+	return (CHECK_FLAG(causes, BGP_IN_CAUSE_REPLAY) ? BGP_SESSION_AF_IN : 0) |
+	       (CHECK_FLAG(causes, BGP_IN_CAUSE_FILTER) ? BGP_SESSION_AF_FILTER : 0) |
+	       (CHECK_FLAG(causes, BGP_IN_CAUSE_REFILL) ? BGP_SESSION_AF_REFILL : 0);
+}
+
+enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
+				      unsigned int causes)
+{
+	enum bgp_in_way way;
+
 	if (!peer_established(peer->connection))
 		return BGP_IN_REPLAY_NONE;
 
-	/*
-	 * A family the session did not negotiate has no route of the peer to
-	 * replay or to ask for again (the peer ignores a ROUTE-REFRESH of it):
-	 * nothing to do, and no reset of a peer without refresh for it, which
-	 * never exchanged that family. Unicast counts as negotiated where labeled
-	 * unicast is (bgp_peer_in_negotiated()).
-	 */
 	if (!bgp_peer_in_negotiated(peer, afi, safi))
 		return BGP_IN_REPLAY_NONE;
 
-	if (bgp_session_record_af(peer, afi, safi,
-				  refill ? BGP_SESSION_AF_REFILL : BGP_SESSION_AF_IN))
+	if (bgp_session_record_af(peer, afi, safi, in_causes_acts(causes)))
 		return BGP_IN_REPLAY_HELD;
 
-	if (!refill) {
-		/* nothing of a disabled family is held or taken */
-		if (peer_af_rx_disabled(peer, afi, safi))
-			return BGP_IN_REPLAY_NONE;
-		if (bgp_soft_reconfig_in(peer, afi, safi))
-			return BGP_IN_REPLAY_STORED;
-	}
-
-	if (!CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV)) {
+	way = peer_in_way(peer, afi, safi, causes);
+	switch (way) {
+	case BGP_IN_WAY_NONE:
+		return BGP_IN_REPLAY_NONE;
+	case BGP_IN_WAY_STORED:
+		bgp_soft_reconfig_in(peer, afi, safi);
+		return BGP_IN_REPLAY_STORED;
+	case BGP_IN_WAY_RESET:
 		/* without route refresh the old routes go only with a new session */
 		peer_change_reset_session(peer);
 		return BGP_IN_REPLAY_RESET;
-	}
-
-	if (refill)
+	case BGP_IN_WAY_ASK:
 		bgp_route_refresh_send(peer->connection, afi, safi, 0, 0, 0,
 				       BGP_ROUTE_REFRESH_NORMAL);
-	else
-		/*
-		 * Use the ORF-aware soft-clear so that if this peer
-		 * previously sent an ORF (PEER_STATUS_ORF_PREFIX_SEND)
-		 * and the inbound prefix-list has just been removed, a
-		 * REMOVE_ALL ORF is sent to the remote peer instead of
-		 * a plain route-refresh.
-		 */
+		break;
+	case BGP_IN_WAY_FILTER:
+		/* the filter of now, or the end of the one that was sent, and the routes */
 		peer_clear_soft(peer, afi, safi, BGP_CLEAR_SOFT_IN_ORF_PREFIX);
+		break;
+	}
 
 	if (CHECK_FLAG(peer->cap, PEER_CAP_ENHANCED_RR_ADV) &&
 	    CHECK_FLAG(peer->cap, PEER_CAP_ENHANCED_RR_RCV))
@@ -7262,7 +7281,7 @@ void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
 	if (outbound)
 		bgp_peer_out_redo(peer, afi, safi, false);
 	else
-		bgp_peer_in_replay(peer, afi, safi, false);
+		bgp_peer_in_replay(peer, afi, safi, BGP_IN_CAUSE_REPLAY);
 }
 
 
@@ -8231,6 +8250,15 @@ static void peer_distribute_update(struct access_list *access)
 	}
 }
 
+/* The binding of a prefix list changed. The one on the way in is the filter that a peer is told. */
+static void peer_prefix_list_act(struct peer *peer, afi_t afi, safi_t safi, int direct)
+{
+	if (direct == FILTER_OUT)
+		bgp_peer_out_redo(peer, afi, safi, false);
+	else
+		bgp_peer_in_replay(peer, afi, safi, BGP_IN_CAUSE_REPLAY | BGP_IN_CAUSE_FILTER);
+}
+
 /* Set prefix list to the peer. */
 int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 			 const char *name)
@@ -8253,8 +8281,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 		/* Set override-flag and process peer route updates. */
 		SET_FLAG(peer->filter_override[afi][safi][direct],
 			 PEER_FT_PREFIX_LIST);
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
+		peer_prefix_list_act(peer, afi, safi, direct);
 
 		/* Skip peer-group mechanics for regular peers. */
 		return 0;
@@ -8275,8 +8302,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 		bgp_plist_bind(&filter->plist[direct], afi, name);
 
 		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
+		peer_prefix_list_act(member, afi, safi, direct);
 	}
 
 	return 0;
@@ -8309,8 +8335,7 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		/* Process peer route updates. */
-		peer_on_policy_change(peer, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
+		peer_prefix_list_act(peer, afi, safi, direct);
 
 		/* Skip peer-group mechanics for regular peers. */
 		return 0;
@@ -8331,8 +8356,7 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 		bgp_plist_bind(&filter->plist[direct], afi, NULL);
 
 		/* Process peer route updates. */
-		peer_on_policy_change(member, afi, safi,
-				      (direct == FILTER_OUT) ? 1 : 0);
+		peer_prefix_list_act(member, afi, safi, direct);
 	}
 
 	return 0;
