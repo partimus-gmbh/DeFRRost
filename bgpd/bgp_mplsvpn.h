@@ -684,10 +684,17 @@ extern void vpn_leak_postchange_all(void);
 /*
  * The device of bgp's VRF, for vrf default the loopback, is there, went up or
  * went down. What bgp's exports are announced with (its labels and SIDs in
- * zebra) follows it, then every export and import is decided again: a copy
- * is valid only while its source forwards.
+ * zebra) follows it, then the copies of the routes whose source is bgp are decided
+ * again: a copy is valid only while its source forwards. For the default instance
+ * every export and import is.
  */
 extern void vpn_leak_vrf_device_changed(struct bgp *bgp);
+/*
+ * What bgp's routes forward through elsewhere changed, its VRF device or its SID: its
+ * exports are decided again and offered to every importer, and so are the paths that
+ * came back with accept-own under its RD. The imports of bgp are not concerned.
+ */
+extern void vpn_leak_source_changed(struct bgp *bgp);
 /*
  * The SVI of from_bgp's L3VNI is another one, or zebra is new: a route that
  * another instance imports of from_bgp's in afi and forwards by EVPN

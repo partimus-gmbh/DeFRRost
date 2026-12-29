@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Which walk over the EVPN table gives a bridge domain the routes that bgpd
- * holds already, see bgp_evpn_import.h.
+ * Which walk over the EVPN table gives a bridge domain or a tenant the routes that
+ * bgpd holds already, see bgp_evpn_import.h.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -23,8 +23,16 @@ void evpn_import_fini(struct evpn_import *import)
 	evpn_import_list_fini(&import->walked);
 }
 
-void evpn_import_leave(struct evpn_import *import, struct evpn_import_member *member)
+static void member_done(struct evpn_import_member *member)
 {
+	member->state = EVPN_IMPORT_DONE;
+	member->import = NULL;
+}
+
+void evpn_import_leave(struct evpn_import_member *member)
+{
+	struct evpn_import *import = member->import;
+
 	switch (member->state) {
 	case EVPN_IMPORT_DONE:
 		return;
@@ -37,7 +45,7 @@ void evpn_import_leave(struct evpn_import *import, struct evpn_import_member *me
 			import->walking = false;
 		break;
 	}
-	member->state = EVPN_IMPORT_DONE;
+	member_done(member);
 }
 
 void evpn_import_leave_all(struct evpn_import *import)
@@ -46,15 +54,16 @@ void evpn_import_leave_all(struct evpn_import *import)
 
 	while ((member = evpn_import_list_first(&import->waits)) ||
 	       (member = evpn_import_list_first(&import->walked)))
-		evpn_import_leave(import, member);
+		evpn_import_leave(member);
 }
 
 void evpn_import_ask(struct evpn_import *import, struct evpn_import_member *member)
 {
-	if (member->state == EVPN_IMPORT_WAITS)
+	if (member->state == EVPN_IMPORT_WAITS && member->import == import)
 		return;
-	evpn_import_leave(import, member);
+	evpn_import_leave(member);
 	member->state = EVPN_IMPORT_WAITS;
+	member->import = import;
 	evpn_import_list_add_tail(&import->waits, member);
 }
 
@@ -84,8 +93,17 @@ void evpn_import_end(struct evpn_import *import)
 
 	assert(import->walking);
 	while ((member = evpn_import_list_pop(&import->walked)))
-		member->state = EVPN_IMPORT_DONE;
+		member_done(member);
 	import->walking = false;
+}
+
+uint32_t evpn_import_pause_ms(uint64_t took_us, uint64_t since_us)
+{
+	const uint64_t gather_us = 10 * 1000, most_us = 1000 * 1000;
+	const uint64_t pause_us = MIN(4 * took_us, most_us);
+	const uint64_t left_us = pause_us > since_us ? pause_us - since_us : 0;
+
+	return MAX(left_us, gather_us) / 1000;
 }
 
 size_t evpn_import_open(const struct evpn_import *import)

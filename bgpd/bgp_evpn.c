@@ -5098,7 +5098,7 @@ bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
  * One walk over the EVPN routes for the IP-VRFs that have the mark. prefixes: for
  * the IP prefix routes too, not for the MAC/IP routes alone.
  */
-static void evpn_vrfs_marked_import(enum evpn_import_op op, bool prefixes)
+static void evpn_vrfs_marked_import(bool prefixes)
 {
 	const struct evpn_import_scope marked = { .kind = EVPN_IMPORT_TENANTS_MARKED };
 	struct evpn_import_routes routes = { .types = EVPN_IMPORT_TYPE(BGP_EVPN_MAC_IP_ROUTE) };
@@ -5107,14 +5107,7 @@ static void evpn_vrfs_marked_import(enum evpn_import_op op, bool prefixes)
 	if (prefixes)
 		SET_FLAG(routes.types, EVPN_IMPORT_TYPE(BGP_EVPN_IP_PREFIX_ROUTE));
 	while ((att = bgp_evpn_attachment_next(att)))
-		bgp_evpn_import_walk(att->transport, op, marked, &routes);
-}
-
-static void evpn_vrf_import(struct bgp *bgp_vrf, enum evpn_import_op op, bool prefixes)
-{
-	bgp_vrf->evpn_info->import_marked = true;
-	evpn_vrfs_marked_import(op, prefixes);
-	bgp_vrf->evpn_info->import_marked = false;
+		bgp_evpn_import_walk(att->transport, EVPN_IMPORT_UPDATE, marked, &routes);
 }
 
 void bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes)
@@ -5124,9 +5117,13 @@ void bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes)
 
 	for (ALL_LIST_ELEMENTS_RO(vrfs, node, bgp_vrf))
 		bgp_vrf->evpn_info->import_marked = true;
-	evpn_vrfs_marked_import(EVPN_IMPORT_UPDATE, prefixes);
-	for (ALL_LIST_ELEMENTS_RO(vrfs, node, bgp_vrf))
+	evpn_vrfs_marked_import(prefixes);
+	for (ALL_LIST_ELEMENTS_RO(vrfs, node, bgp_vrf)) {
 		bgp_vrf->evpn_info->import_marked = false;
+		/* it has every route, also one for which it still waited */
+		if (prefixes)
+			evpn_import_leave(&bgp_vrf->evpn_info->tenant_import);
+	}
 }
 
 /*
@@ -5134,24 +5131,28 @@ void bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes)
  * between two events is the key of its place: the route there, its RD and every
  * other route may go or come.
  */
-static void evpn_bds_import_walk(struct bgp *bgp, struct event *e)
+static void evpn_members_import_walk(struct bgp *bgp, struct event *e)
 {
-	static const struct evpn_import_scope walked = { .kind = EVPN_IMPORT_BDS_WALKED };
+	static const struct evpn_import_scope walked = { .kind = EVPN_IMPORT_OF_WALK };
 	struct bgp_table *rib = bgp->rib[AFI_L2VPN][SAFI_EVPN];
 	struct bgp_evpn_info *info = bgp->evpn_info;
 	const struct prefix_evpn *evp;
 	struct bgp_dest *dest = NULL;
 	struct bgp_path_info *pi;
+	struct bgp_path_walk walk;
+	struct timeval begin;
 	struct bgp_rib_iter it;
 
+	monotime(&begin);
 	switch (evpn_import_next(&info->import)) {
 	case EVPN_IMPORT_REST:
 		return;
 	case EVPN_IMPORT_BEGIN:
 		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("A walk over the EVPN table for %zu bridge domains begins",
+			zlog_debug("A walk over the EVPN table for %zu bridge domains and tenants begins",
 				   evpn_import_open(&info->import));
 		evpn_import_begin(&info->import);
+		info->import_took_us = 0;
 		dest = bgp_rib_first(&it, rib);
 		break;
 	case EVPN_IMPORT_GO_ON:
@@ -5160,10 +5161,12 @@ static void evpn_bds_import_walk(struct bgp *bgp, struct event *e)
 	}
 	for (; dest; dest = bgp_rib_next(&it)) {
 		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-		if (evp->prefix.route_type != BGP_EVPN_ES_ROUTE &&
-		    evp->prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE)
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (evp->prefix.route_type != BGP_EVPN_ES_ROUTE) {
+			/* the pass can mark the destination, whose selection moves its paths */
+			bgp_path_walk_start(&walk, dest);
+			while ((pi = bgp_path_walk_next(&walk)))
 				bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, walked);
+		}
 		if (e && event_should_yield(e))
 			break;
 	}
@@ -5174,10 +5177,9 @@ static void evpn_bds_import_walk(struct bgp *bgp, struct event *e)
 		bgp_evpn_df_ask();
 	}
 	bgp_path_dest_selections_check();
+	info->import_took_us += monotime_since(&begin, NULL);
+	monotime(&info->import_step);
 }
-
-/* a commit or a start of zebra brings bridge domains one behind the other */
-#define EVPN_IMPORT_GATHER_MS 10
 
 static void evpn_import_event(struct event *e);
 
@@ -5190,7 +5192,9 @@ static void evpn_import_schedule(struct bgp *bgp)
 		event_cancel(&info->t_import);
 		break;
 	case EVPN_IMPORT_BEGIN:
-		event_add_timer_msec(bm->master, evpn_import_event, bgp, EVPN_IMPORT_GATHER_MS,
+		event_add_timer_msec(bm->master, evpn_import_event, bgp,
+				     evpn_import_pause_ms(info->import_took_us,
+							  monotime_since(&info->import_step, NULL)),
 				     &info->t_import);
 		break;
 	case EVPN_IMPORT_GO_ON:
@@ -5203,7 +5207,7 @@ static void evpn_import_event(struct event *e)
 {
 	struct bgp *bgp = EVENT_ARG(e);
 
-	evpn_bds_import_walk(bgp, e);
+	evpn_members_import_walk(bgp, e);
 	evpn_import_schedule(bgp);
 }
 
@@ -5223,9 +5227,26 @@ static void evpn_bd_import_ask(struct bgp *bgp, struct evpn_bd *vpn)
 /* The bridge domain is not live any more, or ends. */
 static void evpn_bd_import_leave(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	evpn_import_leave(&bgp->evpn_info->import, &vpn->import);
+	evpn_import_leave(&vpn->import);
 	bgp_evpn_df_ask();
 	evpn_import_schedule(bgp);
+}
+
+/*
+ * The tenant needs the routes that came before, of the instance that its domain runs
+ * over. Later, as a bridge domain. Where the domain runs nowhere it needs none: with
+ * the domain each tenant of it ends, and comes anew.
+ */
+static void evpn_vrf_import_wait(struct bgp *bgp_vrf)
+{
+	struct bgp *bgp_evpn = bgp_evpn_tenant_transport(bgp_vrf);
+
+	if (!bgp_evpn || !bgp_evpn_runs_over(bgp_evpn)) {
+		evpn_import_leave(&bgp_vrf->evpn_info->tenant_import);
+		return;
+	}
+	evpn_import_ask(&bgp_evpn->evpn_info->import, &bgp_vrf->evpn_info->tenant_import);
+	evpn_import_schedule(bgp_evpn);
 }
 
 void bgp_evpn_import_stop(struct bgp *bgp)
@@ -5236,7 +5257,9 @@ void bgp_evpn_import_stop(struct bgp *bgp)
 	evpn_import_schedule(bgp);
 }
 
-static void evpn_bd_table_prune(struct evpn_bd *vpn, struct bgp_table *table)
+/* The copies in table, one of the tables of target, by a pass over the route of each. */
+static void evpn_copies_table_pass(struct bgp_table *table, enum evpn_import_op op,
+				   const void *target)
 {
 	struct bgp_path_info *pi;
 	struct bgp_path_walk walk;
@@ -5249,11 +5272,39 @@ static void evpn_bd_table_prune(struct evpn_bd *vpn, struct bgp_table *table)
 			    !pi->extra->vrfleak ||
 			    pi->extra->vrfleak->link.kind != BGP_COPY_EVPN_IMPORT)
 				continue;
-			bgp_evpn_import_pass(pi->extra->vrfleak->parent, EVPN_IMPORT_UPDATE,
+			bgp_evpn_import_pass(pi->extra->vrfleak->parent, op,
 					     (struct evpn_import_scope){ .kind = EVPN_IMPORT_ONE,
-									 .target = vpn });
+									 .target = target });
 		}
 	}
+}
+
+/*
+ * The copies that the tenant has: they lie in its own tables, so neither their change
+ * nor their end reads the routes of the others.
+ */
+static void evpn_vrf_copies_pass(struct bgp *bgp_vrf, enum evpn_import_op op)
+{
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+		evpn_copies_table_pass(bgp_vrf->rib[afi][SAFI_UNICAST], op, bgp_vrf);
+}
+
+/*
+ * What the tenant imports is to be asked again: what it has follows at once, what it
+ * lacks comes with the walk that serves all who wait.
+ */
+static void evpn_vrf_import_again(struct bgp *bgp_vrf)
+{
+	evpn_vrf_copies_pass(bgp_vrf, EVPN_IMPORT_UPDATE);
+	bgp_path_dest_selections_check();
+	evpn_vrf_import_wait(bgp_vrf);
+}
+
+/* It imports nothing any more. */
+static void evpn_vrf_import_end(struct bgp *bgp_vrf)
+{
+	evpn_import_leave(&bgp_vrf->evpn_info->tenant_import);
+	evpn_vrf_copies_pass(bgp_vrf, EVPN_IMPORT_END);
 }
 
 /*
@@ -5264,8 +5315,8 @@ static void evpn_bd_table_prune(struct evpn_bd *vpn, struct bgp_table *table)
  */
 void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	evpn_bd_table_prune(vpn, vpn->mac_table);
-	evpn_bd_table_prune(vpn, vpn->ip_table);
+	evpn_copies_table_pass(vpn->mac_table, EVPN_IMPORT_UPDATE, vpn);
+	evpn_copies_table_pass(vpn->ip_table, EVPN_IMPORT_UPDATE, vpn);
 	bgp_path_dest_selections_check();
 }
 
@@ -5287,7 +5338,7 @@ uint64_t bgp_evpn_import_walks(const struct bgp *bgp)
 void bgp_evpn_import_finish(struct bgp *bgp)
 {
 	while (bgp_evpn_import_open(bgp))
-		evpn_bds_import_walk(bgp, NULL);
+		evpn_members_import_walk(bgp, NULL);
 	evpn_import_schedule(bgp);
 }
 
@@ -5362,7 +5413,7 @@ void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
 {
 	/* held, the release imports by the final route targets, in one walk for all */
 	if (!bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_INSTALL))
-		evpn_vrf_import(bgp_vrf, EVPN_IMPORT_UPDATE, true);
+		evpn_vrf_import_again(bgp_vrf);
 }
 
 void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
@@ -5372,7 +5423,7 @@ void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
 		return;
 	/* else it has no copies and takes none */
 	if (bgp_vrf->l3vni || bgp_evpn_is_consumer(bgp_vrf))
-		evpn_vrf_import(bgp_vrf, EVPN_IMPORT_UPDATE, false);
+		evpn_vrf_import_again(bgp_vrf);
 }
 
 bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp, const struct bgp_path_info *pi)
@@ -8630,8 +8681,7 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, const struct zapi_evp
 	/* advertise type-5 routes if needed */
 	bgp_evpn_type5_vrf_pass(bgp_vrf);
 
-	/* install all remote routes belonging to this l3vni into corresponding
-	 * vrf */
+	/* the remote routes of the L3VNI: those the VRF has at once, the others by the next walk */
 	bgp_evpn_vrf_install_routes(bgp_vrf);
 
 	/* what zebra has of the L3VNI's next hops hangs on no walk over the routes */
@@ -8693,7 +8743,7 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	 * routes. This will uninstalling the routes from zebra and decremnt the
 	 * bgp info count.
 	 */
-	evpn_vrf_import(bgp_vrf, EVPN_IMPORT_END, true);
+	evpn_vrf_import_end(bgp_vrf);
 
 	/* delete/withdraw all type-5 routes */
 	bgp_evpn_type5_vrf_remove(bgp_vrf);
@@ -8781,7 +8831,7 @@ void bgp_evpn_consumer_start(struct bgp *bgp_vrf)
 /* It ends, while the instance still has the number: zebra is told of each route that goes. */
 void bgp_evpn_consumer_end(struct bgp *bgp_vrf)
 {
-	evpn_vrf_import(bgp_vrf, EVPN_IMPORT_END, true);
+	evpn_vrf_import_end(bgp_vrf);
 	bgp_vrf->evpn_info->consumer = false;
 	evpn_gw_tenant_changed(bgp_vrf);
 	bgp_evpn_unmap_vrf_from_its_rts(bgp_vrf);
@@ -9263,6 +9313,8 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 	bgp_evpn_nh_finish(bgp);
 
 	if (bgp->evpn_info) {
+		/* a tenant without its L3VNI's end, where the EVPN instance went first */
+		evpn_import_leave(&bgp->evpn_info->tenant_import);
 		/* every bridge domain left it above */
 		event_cancel(&bgp->evpn_info->t_import);
 		evpn_import_fini(&bgp->evpn_info->import);

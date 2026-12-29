@@ -60,7 +60,7 @@ static bool scope_has_bd(const struct evpn_import_scope *scope, const struct evp
 	case EVPN_IMPORT_VPN_TABLE:
 	case EVPN_IMPORT_MEMBERS:
 		return false;
-	case EVPN_IMPORT_BDS_WALKED:
+	case EVPN_IMPORT_OF_WALK:
 		return bd->import.state == EVPN_IMPORT_WALKED;
 	case EVPN_IMPORT_ONE:
 		return scope->target == bd;
@@ -80,7 +80,10 @@ static bool scope_has(const struct evpn_import_scope *scope, enum evpn_import_pa
 	case EVPN_IMPORT_TENANTS_MARKED:
 		return part == EVPN_IMPORT_TENANT &&
 		       ((const struct bgp *)target)->evpn_info->import_marked;
-	case EVPN_IMPORT_BDS_WALKED:
+	case EVPN_IMPORT_OF_WALK:
+		return part == EVPN_IMPORT_TENANT &&
+		       ((const struct bgp *)target)->evpn_info->tenant_import.state ==
+			       EVPN_IMPORT_WALKED;
 	case EVPN_IMPORT_VPN_TABLE:
 		return false;
 	case EVPN_IMPORT_ONE:

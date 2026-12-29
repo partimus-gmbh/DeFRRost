@@ -4620,8 +4620,8 @@ static int bgp_zebra_srv6_sid_notify(ZAPI_CALLBACK_ARGS)
 		/* Register the new SID */
 		sid_register(bgp, &sid_addr, locator_bgp->name);
 
-		/* Export VPN to VRF routes */
-		vpn_leak_postchange_all();
+		/* the routes that the VRF exports take the SID, and no other VRF's */
+		vpn_leak_source_changed(bgp_vrf);
 
 		/* SRv6 unicast */
 		if (ctx.behavior == ZEBRA_SEG6_LOCAL_ACTION_END_DT46) {

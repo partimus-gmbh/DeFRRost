@@ -5209,6 +5209,45 @@ void vpn_leak_postchange_all(void)
 	}
 }
 
+/*
+ * The paths that a neighbor sent with accept-own under rd are asked again: their source
+ * is the instance with that RD (vrf_import_ask()), but no export of it.
+ */
+static void vpn_leak_rd_paths_ask(struct bgp *bgp_vpn, afi_t afi, const struct prefix_rd *rd)
+{
+	struct prefix_rd prd = *rd;
+	struct bgp_path_info *pi;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
+
+	table = bgp_rd_table_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], &prd);
+	for (dest = table ? bgp_table_top(table) : NULL; dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (vpn_path_is_accept_own_admission(pi) &&
+			    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				vpn_leak_to_vrf_update(bgp_vpn, pi, &prd, vpn_leak_policy_peer(pi));
+}
+
+void vpn_leak_source_changed(struct bgp *bgp)
+{
+	struct bgp *bgp_vpn = bgp_get_default();
+	const struct prefix_rd *rd;
+	afi_t afi;
+
+	if (!bgp_vpn || CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ||
+	    (bgp->inst_type != BGP_INSTANCE_TYPE_VRF &&
+	     bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT))
+		return;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		/* each export is offered to every importer again, also one that stays as it is */
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_vpn, bgp);
+		rd = vpn_policy_rd(bgp, afi);
+		if (rd)
+			vpn_leak_rd_paths_ask(bgp_vpn, afi, rd);
+	}
+}
+
 void vpn_leak_vrf_device_changed(struct bgp *bgp)
 {
 	struct interface *ifp = if_get_vrf_loopback(bgp->vrf_id);
@@ -5222,7 +5261,17 @@ void vpn_leak_vrf_device_changed(struct bgp *bgp)
 		else
 			vpn_leak_zebra_vrf_sid_withdraw(bgp, afi);
 	}
-	vpn_leak_postchange_all();
+
+	/*
+	 * The first word of the default instance's device follows the instance itself, and
+	 * the leaks of all the others waited for that. The device of another VRF is asked
+	 * by the routes that this VRF is the source of, and by no others: what a VRF
+	 * imports hangs on the devices of its sources.
+	 */
+	if (bgp == bgp_get_default())
+		vpn_leak_postchange_all();
+	else
+		vpn_leak_source_changed(bgp);
 }
 
 /* The imports of path_vpn that forward by EVPN, to zebra again. */

@@ -394,8 +394,10 @@ static void drain(struct bgp *bgp)
 	}
 }
 
+/* The routes that were there before a tenant asks come by a walk behind its event. */
 static void drain_all(void)
 {
+	bgp_evpn_import_finish(base);
 	drain(base);
 	drain(red);
 	drain(blue);
@@ -708,6 +710,8 @@ static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
 	bgp_model_evpn_l3vni_add(l3_name(entry, l3vni), vrf_id,
 				 &(const struct zapi_evpn_l3_said){ .source = originator,
 								    .own = vrr });
+	if (base)
+		bgp_evpn_import_finish(base);
 }
 
 /* RED loses its L3VNI and gets it again: it asks for every route it imports. */
@@ -743,6 +747,7 @@ static void import_rt_set(bool own)
 
 	bgp_evpn_cfgd_rt_slu_add(&want->cfgd_import, bgp_evpn_cfgd_rt_dup(&rt));
 	bgp_evpn_vrf_rt_policy_apply(red, want, false, false);
+	bgp_evpn_import_finish(base);
 	bgp_evpn_rt_config_free(want);
 }
 
@@ -751,6 +756,7 @@ static void strip_set(bool strip)
 {
 	red->evpn_info->rt2_strip_symmetric = strip;
 	bgp_evpn_vrf_rt2_receive_apply(red);
+	bgp_evpn_import_finish(base);
 }
 
 /* mac becomes one of this node, or (NULL) the one before is none any more. */

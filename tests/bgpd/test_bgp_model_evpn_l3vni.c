@@ -973,6 +973,9 @@ static unsigned int importers(const char *prefix)
 	struct prefix p;
 	struct bgp *bgp;
 
+	/* the routes that were there before a tenant come by a walk behind its event */
+	if (base->evpn_attachment)
+		bgp_evpn_import_finish(base);
 	str2prefix(prefix, &p);
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		if (bgp == base)

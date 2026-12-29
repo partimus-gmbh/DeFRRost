@@ -1367,11 +1367,15 @@ static void target_cases(void)
 	listen_anew();
 	bgp_evpn_vrf_rt_policy_apply(red, other, false, false);
 	check("another import route target of the tenant: the copies", !tenant_copies());
-	check("another import route target of the tenant: one walk", walks == 1);
+	settle();
+	check("another import route target of the tenant: one walk",
+	      walks + bgp_evpn_import_walks(base) - bd_walks == 1);
 	listen_anew();
 	bgp_evpn_vrf_rt_policy_apply(red, own, false, false);
+	settle();
 	check("the tenant's import route target back: the copies", tenant_copies() == 1);
-	check("the tenant's import route target back: one walk", walks == 1);
+	check("the tenant's import route target back: one walk",
+	      walks + bgp_evpn_import_walks(base) - bd_walks == 1);
 
 	listen_anew();
 	bd_import_set(other_targets);

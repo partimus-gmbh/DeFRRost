@@ -3390,7 +3390,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 					: "Disabled");
 			vty_out(vty, "Number of L2 VNIs: %u\n", num_l2vnis);
 			vty_out(vty, "Number of L3 VNIs: %u\n", num_l3vnis);
-			vty_out(vty, "L2 VNIs that wait for their import: %zu\n",
+			vty_out(vty, "VNIs that wait for their import: %zu\n",
 				bgp_evpn_import_open(bgp_evpn));
 		}
 		evpn_show_all_vnis(vty, bgp_evpn, json);
