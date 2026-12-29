@@ -798,6 +798,36 @@ def test_segments_reordered(tgen):
     r2.cmd_raises("ip -6 address del %s/64 dev r2-eth0" % second)
 
 
+@pytest.mark.parametrize("family", ["ipv4", "ipv6"])
+def test_sbfd_packet_in_segments(tgen, family):
+    """What an S-BFD initiator sends through one, two and three segments: the
+    header in front of the inner packet names its family, and the length of the
+    outer header is that of what follows it. A node on the way drops a packet
+    whose length is wrong."""
+    r1 = tgen.gears["r1"]
+    source, address, number, version = {
+        "ipv4": ("10.0.1.1", "10.0.1.2", 4, 4),
+        "ipv6": ("2001:db8:1::1", "2001:db8:1::2", 41, 6),
+    }[family]
+    segments = ["2001:db8:1::2", "2001:db8:a::1", "2001:db8:b::1"]
+
+    def facts(pkt):
+        "Next header before the inner packet, its version, the outer length."
+        raw = bytes(pkt)
+        proto, at = raw[6], 40
+        if proto == 43:
+            proto, at = raw[40], 40 + 8 * (raw[41] + 1)
+        return proto, raw[at] >> 4, pkt.plen - (len(raw) - 40)
+
+    for n in (1, 2, 3):
+        configure(r1, sbfd_lines("S7", source, address, segments[:n]))
+        tag = "%s-%d" % (family, n)
+        bpf = "ip6 proto %d" % (43 if n > 1 else number)
+        found = {facts(p) for p in sbfd_packets(tgen, "S7", "r1", tag, bpf)}
+        assert found == {(number, version, 0)}, "%d segments: %s" % (n, found)
+        configure(r1, ["delete " + L3 + ' sbfd "S7"'])
+
+
 def test_local_discriminator_leads_to_the_state_entry(tgen):
     """The local-discriminator of each configured entry of vrf default is the
     key of its session's state entry."""
