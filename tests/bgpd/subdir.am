@@ -512,6 +512,21 @@ nodist_tests_bgpd_test_bgp_conditional_adv_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_conditional_adv.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_dpath_measured
+endif
+tests_bgpd_test_bgp_dpath_measured_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_dpath_measured_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_dpath_measured_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_dpath_measured_SOURCES = \
+	tests/bgpd/test_bgp_dpath_measured.c \
+	tests/bgpd/test_bgp_dpath_net.c \
+	tests/bgpd/test_bgp_dpath_net.h \
+	tests/bgpd/test_bgp_dpath_orders.c \
+	tests/bgpd/test_bgp_dpath_orders.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_dpath_measured.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_orf_instance
 endif
 tests_bgpd_test_orf_instance_CFLAGS = $(TESTS_CFLAGS)
