@@ -29,8 +29,8 @@ struct mpls_srgb {
 	uint32_t end_label;
 };
 
+/* A binding to a route-map: the map is held, also while nothing defines it. NULL: none. */
 struct zebra_rmap {
-	char *name;
 	struct route_map *map;
 };
 
@@ -175,10 +175,6 @@ struct zebra_vrf {
 	bool rnh_default_evaluated[AFI_MAX];
 	bool zebra_mpls_fec_nexthop_resolution;
 };
-#define PROTO_RM_NAME(zvrf, afi, rtype) zvrf->proto_rm[afi][rtype].name
-#define NHT_RM_NAME(zvrf, afi, rtype) zvrf->nht_rm[afi][rtype].name
-#define PROTO_RM_MAP(zvrf, afi, rtype) zvrf->proto_rm[afi][rtype].map
-#define NHT_RM_MAP(zvrf, afi, rtype) zvrf->nht_rm[afi][rtype].map
 
 /*
  * special macro to allow us to get the correct zebra_vrf
