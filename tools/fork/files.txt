@@ -702,6 +702,7 @@ tests/lib/test_policy_flow.c
 tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c
 tests/lib/test_policy_hold_no_engine.c
+tests/lib/test_policy_index.c
 tests/lib/test_policy_object.c
 tests/lib/test_policy_prefix_orf.c
 tests/lib/test_policy_prefix_set.c

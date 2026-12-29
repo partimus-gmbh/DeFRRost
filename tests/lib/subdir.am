@@ -913,6 +913,13 @@ tests_lib_test_policy_apply_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_apply_SOURCES = tests/lib/test_policy_apply.c
 EXTRA_DIST += tests/lib/test_policy_apply.py
 
+check_PROGRAMS += tests/lib/test_policy_index
+tests_lib_test_policy_index_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_index_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_index_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_index_SOURCES = tests/lib/test_policy_index.c
+EXTRA_DIST += tests/lib/test_policy_index.py
+
 check_PROGRAMS += tests/lib/test_policy_prefix_set
 tests_lib_test_policy_prefix_set_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_prefix_set_CPPFLAGS = $(TESTS_CPPFLAGS)
