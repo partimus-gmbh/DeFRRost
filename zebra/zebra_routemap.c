@@ -5,6 +5,7 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "memory.h"
 #include "prefix.h"
 #include "rib.h"
@@ -1021,10 +1022,25 @@ static void rm_foreach(void (*fn)(struct route_map *map, const char *user))
 					fn(import_table_rm[afi][safi][id], "a table import");
 }
 
+/* a map and a use of it that the log has, in the evaluation that runs */
+struct rm_told {
+	const struct route_map *map;
+	const char *user;
+};
+static struct rm_told *rm_told;
+
+/* A map can be bound many times for one use: what it sets is said once. */
 static void rm_log_waiting(struct route_map *map, const char *user)
 {
-	if (user && rm_waits(map))
-		rm_log_sets(route_map_live(map), user);
+	struct rm_told *told;
+
+	if (!user || !rm_waits(map))
+		return;
+	darr_foreach_p (rm_told, told)
+		if (told->map == map && !strcmp(told->user, user))
+			return;
+	*darr_append(rm_told) = (struct rm_told){ .map = map, .user = user };
+	rm_log_sets(route_map_live(map), user);
 }
 
 static void rm_waits_no_more(char *rmap_name)
@@ -1057,6 +1073,7 @@ static void zebra_route_map_update_timer(struct event *event)
 		zebra_nht_rm_update(zvrf);
 	}
 	rm_foreach(rm_log_waiting);
+	darr_free(rm_told);
 	route_map_walk_update_list(rm_waits_no_more);
 }
 
