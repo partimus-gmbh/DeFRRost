@@ -22,9 +22,8 @@
  *
  * In a commit (policy_commit_begin()) the edits are kept in their order.
  * Its end frees what went out, so what a reader took from the old content
- * is good until then. policy_commit_undo() takes the edits back, the last
- * one first, and every object is what it was when the commit began.
- * Outside of a commit an edit is final at once.
+ * is good until then. Outside of a commit it goes at once. An edit is final:
+ * a commit that applies is not refused any more.
  *
  * This file knows no engine, no tree and no hook.
  */
@@ -117,10 +116,9 @@ extern void policy_object_remark_set(struct policy_object *obj, const char *rema
 /* Exchange the part out of obj by the part in, each NULL for none. */
 extern void policy_object_edit(struct policy_object *obj, void *out, void *in);
 
-/* One commit at a time, closed by its end or its undo. */
+/* One commit at a time, closed by its end. */
 extern void policy_commit_begin(void);
 extern void policy_commit_end(void);
-extern void policy_commit_undo(void);
 extern bool policy_commit_open(void);
 
 #ifdef __cplusplus

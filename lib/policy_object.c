@@ -18,13 +18,8 @@ DEFINE_MTYPE_STATIC(LIB, POLICY_REMARK, "policy remark");
 /* One step of the commit that is open. It holds its object. */
 struct policy_edit {
 	struct policy_object *obj;
-	/* the parts, both NULL for a step that changed `present` or the remark */
+	/* the part and the remark that went out, NULL for none */
 	void *out;
-	void *in;
-	/* `present` before the step */
-	bool was_present;
-	/* the step changed the remark, this is the one before it */
-	bool remark_changed;
 	char *remark;
 };
 
@@ -131,17 +126,13 @@ void policy_object_release(struct policy_object *obj)
 	object_check(obj);
 }
 
-static struct policy_edit *edit_add(struct policy_object *obj, void *out, void *in)
+static void edit_add(struct policy_object *obj, void *out, char *remark)
 {
 	struct policy_edit *step = darr_append(edits);
 
 	step->obj = policy_object_hold(obj);
 	step->out = out;
-	step->in = in;
-	step->was_present = obj->present;
-	step->remark_changed = false;
-	step->remark = NULL;
-	return step;
+	step->remark = remark;
 }
 
 static void present_set(struct policy_object *obj, bool present)
@@ -164,15 +155,11 @@ struct policy_object *policy_object_define(enum policy_kind kind, int afi, unsig
 
 void policy_object_remark_set(struct policy_object *obj, const char *remark)
 {
-	struct policy_edit *step;
-
 	if (obj->remark == remark || (obj->remark && remark && !strcmp(obj->remark, remark)))
 		return;
-	if (commit_open) {
-		step = edit_add(obj, NULL, NULL);
-		step->remark_changed = true;
-		step->remark = obj->remark;
-	} else
+	if (commit_open)
+		edit_add(obj, NULL, obj->remark);
+	else
 		XFREE(MTYPE_POLICY_REMARK, obj->remark);
 	obj->remark = remark ? XSTRDUP(MTYPE_POLICY_REMARK, remark) : NULL;
 }
@@ -190,7 +177,7 @@ void policy_object_edit(struct policy_object *obj, void *out, void *in)
 		return;
 	kind_ops[obj->kind]->exchange(obj, out, in);
 	if (commit_open)
-		edit_add(obj, out, in);
+		edit_add(obj, out, NULL);
 	else if (out)
 		kind_ops[obj->kind]->part_free(obj, out);
 }
@@ -206,17 +193,6 @@ bool policy_commit_open(void)
 	return commit_open;
 }
 
-/* The steps are done with. The commit is closed before an object goes. */
-static void commit_close(void)
-{
-	struct policy_edit *step;
-
-	commit_open = false;
-	darr_foreach_p (edits, step)
-		policy_object_release(step->obj);
-	darr_free(edits);
-}
-
 void policy_commit_end(void)
 {
 	struct policy_edit *step;
@@ -227,28 +203,9 @@ void policy_commit_end(void)
 			kind_ops[step->obj->kind]->part_free(step->obj, step->out);
 		XFREE(MTYPE_POLICY_REMARK, step->remark);
 	}
-	commit_close();
-}
-
-void policy_commit_undo(void)
-{
-	struct policy_edit *step;
-	unsigned int i;
-
-	assert(commit_open);
-	for (i = darr_len(edits); i > 0; i--) {
-		step = &edits[i - 1];
-		step->obj->present = step->was_present;
-		if (step->remark_changed) {
-			XFREE(MTYPE_POLICY_REMARK, step->obj->remark);
-			step->obj->remark = step->remark;
-			step->remark = NULL;
-		}
-		if (!step->out && !step->in)
-			continue;
-		kind_ops[step->obj->kind]->exchange(step->obj, step->in, step->out);
-		if (step->in)
-			kind_ops[step->obj->kind]->part_free(step->obj, step->in);
-	}
-	commit_close();
+	/* the commit is closed before an object goes */
+	commit_open = false;
+	darr_foreach_p (edits, step)
+		policy_object_release(step->obj);
+	darr_free(edits);
 }
