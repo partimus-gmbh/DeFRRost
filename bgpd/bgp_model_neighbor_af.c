@@ -157,6 +157,7 @@ static const struct af_flag_row {
 #define ORIGINATE_MAP  "default-originate/route-map"
 #define ALLOW_OWN     "allow-own-as"
 #define ALLOW_OWN_MAP  "allow-own-as-route-map"
+#define ALLOW_OWN_RUN  "allow-own-as-only-consecutive"
 #define COND_AMAP      "conditional-advertisement/advertise-route-map"
 #define COND_SENSE     "conditional-advertisement/condition"
 #define COND_CMAP      "conditional-advertisement/condition-route-map"
@@ -191,6 +192,7 @@ static const struct af_leaf {
 	/* unreachability has it too */
 	{ ALLOW_OWN, IN_LIMITS, BGP_MODEL_ALLOW_OWN_AS },
 	{ ALLOW_OWN_MAP, IN_LIMITS, BGP_MODEL_ALLOW_OWN_AS },
+	{ ALLOW_OWN_RUN, IN_LIMITS, BGP_MODEL_ALLOW_OWN_AS },
 	{ "site-of-origin/as2/global-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ "site-of-origin/as2/local-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ "site-of-origin/ipv4/global-admin", IN_ROUTES, BGP_MODEL_SOO },
@@ -535,15 +537,18 @@ static void session_resolve(const struct bgp_model_layers *layers, size_t fam, s
 	want->paths_limit = af_number(layers, fam, AP_LIMIT, 0);
 }
 
-/* The value of allow-own-as, NULL where no layer has one. */
-static struct own_as_allowance own_as_read(const char *text)
+/* The value of allow-own-as, NULL where no layer has one, and the leaf beside it. */
+static struct own_as_allowance own_as_read(const char *text, bool only_consecutive)
 {
 	struct own_as_allowance allowance = {};
 
 	if (!text)
 		return allowance;
+	allowance.only_consecutive = only_consecutive;
 	if (!strcmp(text, "origin")) {
 		allowance.kind = OWN_AS_ORIGIN;
+	} else if (!strcmp(text, "unlimited")) {
+		allowance.kind = OWN_AS_UNLIMITED;
 	} else {
 		allowance.kind = OWN_AS_COUNT;
 		allowance.number = atoi(text);
@@ -634,10 +639,10 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 			want->names[i] = af_string(layers, fam, name_rows[i].path);
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS)) {
-		/* a number or origin (the union of the YANG) */
+		/* a number, unlimited or origin (the union of the YANG) */
 		text = af_string(layers, fam, ALLOW_OWN);
 		want->allowas = text != NULL;
-		want->own_as = own_as_read(text);
+		want->own_as = own_as_read(text, af_bool(layers, fam, ALLOW_OWN_RUN, false));
 		want->allowas_map = af_string(layers, fam, ALLOW_OWN_MAP);
 	}
 	if (has_leaf(fam, IN_ROUTES))
