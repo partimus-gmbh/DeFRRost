@@ -1021,17 +1021,17 @@ int zebra_import_table_config(struct vty *vty, vrf_id_t vrf_id)
 	return write;
 }
 
-static void zebra_import_table_rm_update_vrf_afi(struct zebra_vrf *zvrf, afi_t afi, safi_t safi,
-						 int table_id, const char *rmap)
+static void zebra_import_table_rm_update_afi(struct zebra_vrf *zvrf, afi_t afi, safi_t safi,
+					     int table_id)
 {
 	struct route_table *table;
 	struct route_entry *re;
 	struct route_node *rn;
 	const char *rmap_name;
 
-	rmap_name = zebra_get_import_table_route_map(afi, safi, table_id);
-	if ((!rmap_name) || (strcmp(rmap_name, rmap) != 0))
+	if (!zebra_import_table_route_map_waits(afi, safi, table_id))
 		return;
+	rmap_name = zebra_get_import_table_route_map(afi, safi, table_id);
 
 	table = zebra_vrf_get_table_with_table_id(afi, safi, zvrf->vrf->vrf_id, table_id);
 	if (!table) {
@@ -1054,8 +1054,7 @@ static void zebra_import_table_rm_update_vrf_afi(struct zebra_vrf *zvrf, afi_t a
 	return;
 }
 
-static void zebra_import_table_rm_update_vrf(struct zebra_vrf *zvrf,
-					     const char *rmap)
+void zebra_import_table_rm_update(struct zebra_vrf *zvrf)
 {
 	afi_t afi;
 	safi_t safi;
@@ -1066,26 +1065,8 @@ static void zebra_import_table_rm_update_vrf(struct zebra_vrf *zvrf,
 			if (!is_zebra_import_table_enabled(afi, safi, zvrf->vrf->vrf_id, i))
 				continue;
 
-			zebra_import_table_rm_update_vrf_afi(zvrf, afi, safi, i, rmap);
+			zebra_import_table_rm_update_afi(zvrf, afi, safi, i);
 		}
-	}
-}
-
-void zebra_import_table_rm_update(const char *rmap)
-{
-	struct vrf *vrf;
-	struct zebra_vrf *zvrf;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		zvrf = vrf->info;
-
-		if (!zvrf)
-			continue;
-
-		if (!vrf_is_enabled(vrf))
-			continue;
-
-		zebra_import_table_rm_update_vrf(zvrf, rmap);
 	}
 }
 
