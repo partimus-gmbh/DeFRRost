@@ -3584,6 +3584,7 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 			zebra_evpn_es_json_vtep_fill(es, json_vteps);
 			json_object_object_add(json, "vteps", json_vteps);
 		}
+		zebra_evpn_mh_dp_miss_show(vty, es, json);
 		json_object_array_add(json_array, json);
 	} else {
 		type_str[0] = '\0';
@@ -3789,6 +3790,7 @@ void zebra_evpn_es_show(struct vty *vty, bool uj)
 	if (uj) {
 		json_array = json_object_new_array();
 	} else {
+		zebra_evpn_mh_dp_miss_show(vty, NULL, NULL);
 		vty_out(vty, "Type: B bypass, L local, R remote, N non-DF\n");
 		vty_out(vty, "%-30s %-4s %-21s %-17s %-16s %s\n", "ESI", "Type", "ES-IF", "State",
 			"Name", "VTEPs");

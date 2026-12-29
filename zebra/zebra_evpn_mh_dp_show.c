@@ -449,6 +449,7 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 		vty_out(vty, " DF reason: %s\n", role_reason);
 		vty_out(vty, " BUM filter: %s%s%s\n", state, verdict.reason_count ? ", " : "",
 			reasons);
+		zebra_evpn_mh_dp_miss_show(vty, es, NULL);
 		if (verdict.seen_to)
 			vty_out(vty, " BUM filter seen: %s to %s\n",
 				dp_time(from, verdict.seen_from), dp_time(to, verdict.seen_to));
@@ -501,6 +502,7 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 	darr_free(devs);
 	json_object_object_add(filter, "devices", devices);
 	json_object_object_add(json, "bumFilter", filter);
+	zebra_evpn_mh_dp_miss_show(vty, es, json);
 	json_object_string_add(json, "redirect", "not enforced");
 	zevpn_teach_es_show(vty, es, json);
 }
@@ -562,6 +564,9 @@ static json_object *dp_json_filter(const struct zebra_tc_seen *seen)
 	if (seen->id.index)
 		json_object_int_add(json, "index", seen->id.index);
 	json_object_boolean_add(json, "asWritten", dp_as_written(seen));
+	/* what a filter took is no word on what became of the frame */
+	if (seen->id.row == ZEBRA_TC_ROW_JUMP_MISS)
+		json_object_int_add(json, "matchedFrames", seen->frames);
 	return json;
 }
 
@@ -648,6 +653,8 @@ static void dp_look_show(struct vty *vty, const struct zevpn_dp_view *view,
 			seen->key.handle, zebra_tc_row2str(seen->id.row));
 		if (seen->id.index)
 			vty_out(vty, " of index %u", seen->id.index);
+		if (seen->id.row == ZEBRA_TC_ROW_JUMP_MISS)
+			vty_out(vty, ", matched %" PRIu64 " frames", seen->frames);
 		vty_out(vty, "%s\n", dp_as_written(seen) ? "" : ", not as zebra writes it");
 	}
 	for (unsigned int i = 0; i < dp_others_told(look); i++) {

@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 
+#include <linux/gen_stats.h>
 #include <linux/rtnetlink.h>
 #include <linux/pkt_cls.h>
 #include <linux/pkt_sched.h>
@@ -1205,6 +1206,8 @@ static bool tc_own_put_match(struct nlmsghdr *n, size_t datalen, const struct ze
 		/* the kernel takes the ID in the order of the host and tells it so */
 		return nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, htons(ETH_P_8021Q)) &&
 		       nl_attr_put16(n, datalen, TCA_FLOWER_KEY_VLAN_ID, c->vid);
+	case ZEBRA_TC_MATCH_MISS:
+		return nl_attr_put8(n, datalen, TCA_FLOWER_L2_MISS, 1);
 	case ZEBRA_TC_MATCH_MARK:
 		return nl_attr_put32(n, datalen, TCA_FW_MASK, c->fw_mask);
 	}
@@ -1238,6 +1241,16 @@ size_t netlink_tc_own_delete(const struct zebra_tc_own *own, ifindex_t ifindex, 
 	struct tc_req *req = data;
 
 	if (!tc_own_req(own, req, datalen, RTM_DELTFILTER, 0, ifindex))
+		return 0;
+	return NLMSG_ALIGN(req->n.nlmsg_len);
+}
+
+size_t netlink_tc_own_get(const struct zebra_tc_own *own, ifindex_t ifindex, void *data,
+			  size_t datalen)
+{
+	struct tc_req *req = data;
+
+	if (!tc_own_req(own, req, datalen, RTM_GETTFILTER, 0, ifindex))
 		return 0;
 	return NLMSG_ALIGN(req->n.nlmsg_len);
 }
@@ -1314,6 +1327,33 @@ static bool tc_look_str(const struct rtattr *rta, const char *word)
 #define TC_LOOK_MAX	16
 _Static_assert(TCA_ACT_MAX <= TC_LOOK_ACT_MAX && TCA_MAX <= TC_LOOK_MAX,
 	       "attributes nobody has looked at");
+
+/* TCA_STATS_PKT64, for a header that is older: only where 32 bits are too few */
+#define TC_LOOK_STATS_PKT64 8
+
+/* the kernel tells the octets and the packets without the hole behind them */
+#define TC_LOOK_BASIC_LEN (offsetof(struct gnet_stats_basic, packets) + sizeof(uint32_t))
+
+/* The frames the action counted, 0 where that is not told. */
+static uint64_t tc_look_frames(const struct rtattr *rta)
+{
+	struct rtattr *a[TC_LOOK_ACT_MAX + 1], *s[TC_LOOK_STATS_PKT64 + 1];
+	struct gnet_stats_basic basic;
+	uint64_t frames;
+	bool unknown;
+
+	if (!tc_look_nested(a, TC_LOOK_ACT_MAX, rta, &unknown) || !a[TCA_ACT_STATS] ||
+	    !tc_look_nested(s, TC_LOOK_STATS_PKT64, a[TCA_ACT_STATS], &unknown) ||
+	    !s[TCA_STATS_BASIC] || RTA_PAYLOAD(s[TCA_STATS_BASIC]) < TC_LOOK_BASIC_LEN)
+		return 0;
+	if (s[TC_LOOK_STATS_PKT64] && RTA_PAYLOAD(s[TC_LOOK_STATS_PKT64]) >= sizeof(frames)) {
+		memcpy(&frames, RTA_DATA(s[TC_LOOK_STATS_PKT64]), sizeof(frames));
+		return frames;
+	}
+	memset(&basic, 0, sizeof(basic));
+	memcpy(&basic, RTA_DATA(s[TCA_STATS_BASIC]), TC_LOOK_BASIC_LEN);
+	return basic.packets;
+}
 
 /*
  * One action: what it does as far as zebra writes such a one, into *c, which
@@ -1424,7 +1464,9 @@ static void tc_look_actions(struct zebra_tc_seen *seen, const struct rtattr *rta
 		if (!acts[i])
 			continue;
 		read = tc_look_action(&one, acts[i], &marks, &seen->unknown);
-		if (++count == 1 && read) {
+		if (++count == 1)
+			seen->frames = tc_look_frames(acts[i]);
+		if (count == 1 && read) {
 			c->act = one.act;
 			c->chain = one.chain;
 			c->edit_at = one.edit_at;
@@ -1479,14 +1521,17 @@ static void tc_look_flower(struct zebra_tc_seen *seen, struct rtattr **o)
 		case TCA_FLOWER_KEY_ENC_IPV4_SRC:
 		case TCA_FLOWER_KEY_ENC_IPV6_SRC:
 		case TCA_FLOWER_KEY_VLAN_ID:
+		case TCA_FLOWER_L2_MISS:
 			/* zebra's have one key */
 			if (key)
 				return;
 			key = o[t];
-			mask = t == TCA_FLOWER_KEY_VLAN_ID ? NULL : o[t + 1];
 			match = t == TCA_FLOWER_KEY_ETH_DST   ? ZEBRA_TC_MATCH_MAC
 				: t == TCA_FLOWER_KEY_VLAN_ID ? ZEBRA_TC_MATCH_VLAN
+				: t == TCA_FLOWER_L2_MISS     ? ZEBRA_TC_MATCH_MISS
 							      : ZEBRA_TC_MATCH_TUNNEL_SRC;
+			if (match == ZEBRA_TC_MATCH_MAC || match == ZEBRA_TC_MATCH_TUNNEL_SRC)
+				mask = o[t + 1];
 			continue;
 		default:
 			return;
@@ -1520,6 +1565,10 @@ static void tc_look_flower(struct zebra_tc_seen *seen, struct rtattr **o)
 			return;
 		memcpy(&vid, RTA_DATA(key), sizeof(vid));
 		c->vid = vid;
+	} else if (match == ZEBRA_TC_MATCH_MISS) {
+		/* 0 is a key too: what the bridge does not flood */
+		if (RTA_PAYLOAD(key) < 1 || *(const uint8_t *)RTA_DATA(key) != 1)
+			return;
 	}
 	c->match = match;
 }

@@ -21,10 +21,13 @@ ES_LEAVES = ("leaf1", "leaf2")
 MARKER = ("vxlan0", "ingress", 0, 17)
 PEER_MARKER = ("vxlan0", "ingress", 0, 18)
 JUMP = (ES_IF, "egress", 0, 20)
+# for what the bridge floods, where the kernel tells tc of it (Linux 6.5 and later,
+# with CONFIG_NET_TC_SKB_EXT): zebra tests that when the first segment comes
+JUMP_MISS = (ES_IF, "egress", 0, 21)
 BIAS_DROP = (ES_IF, "egress", 17, 20)
 NON_DF_DROP = (ES_IF, "egress", 17, 23)
 CLEARS = (("bridge", "ingress", 0, 22), ("bridge", "egress", 0, 22))
-OF_DF = sorted((MARKER, PEER_MARKER, JUMP, BIAS_DROP) + CLEARS)
+OF_DF = sorted((MARKER, PEER_MARKER, JUMP, JUMP_MISS, BIAS_DROP) + CLEARS)
 OF_NON_DF = sorted(OF_DF + [NON_DF_DROP])
 
 # A change of the kernel's filters by hand is an event: a pass or two behind it.
@@ -39,7 +42,7 @@ START = 60
 # the leaf that is DF and has no peer: only what the next peer or role needs
 OF_LONE_DF = sorted((MARKER,) + CLEARS)
 # the leaf without a word of bgpd and without a peer
-OF_LONE_CLOSED = sorted((MARKER, JUMP, NON_DF_DROP) + CLEARS)
+OF_LONE_CLOSED = sorted((MARKER, JUMP, JUMP_MISS, NON_DF_DROP) + CLEARS)
 # what a new device costs: its clsact, its filters, for a bridge the markers
 NEW = 5
 # a pass is due 30 s after the last one
@@ -50,6 +53,7 @@ HANDLES = {
     MARKER: "0x60000001",
     PEER_MARKER: "0x60010001",
     JUMP: "0x60030001",
+    JUMP_MISS: "0x60030001",
     BIAS_DROP: "0x81000000/0xff000000",
     NON_DF_DROP: "0x80000000/0x80000000",
     CLEARS[0]: "0x60040001",
@@ -61,6 +65,7 @@ ROWS = {
     MARKER: "marker",
     PEER_MARKER: "peer-marker",
     JUMP: "jump",
+    JUMP_MISS: "jump-miss",
     BIAS_DROP: "bias-drop",
     NON_DF_DROP: "non-df-drop",
     CLEARS[0]: "clear",

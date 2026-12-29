@@ -1815,6 +1815,18 @@ if test "$enable_usdt" = "yes"; then
   ])
 fi
 
+dnl ----------------------------------------------------------
+dnl zlib, for zebra alone: it reads /proc/config.gz, or without
+dnl it the configuration of the kernel in /boot only
+dnl ----------------------------------------------------------
+AC_CHECK_HEADER([zlib.h], [
+  AC_CHECK_LIB([z], [gzopen], [
+    AC_DEFINE([HAVE_ZLIB], [1], [zlib is there])
+    ZLIB_LIBS="-lz"
+  ])
+])
+AC_SUBST([ZLIB_LIBS])
+
 dnl ------
 dnl ZeroMQ
 dnl ------

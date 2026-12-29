@@ -25,7 +25,7 @@ man8 += $(MANBUILD)/frr-zebra.8
 ## endif ZEBRA
 endif
 
-zebra_zebra_LDADD = lib/libfrr.la $(LIBCAP) $(LIBYANG_LIBS) $(UST_LIBS)
+zebra_zebra_LDADD = lib/libfrr.la $(LIBCAP) $(LIBYANG_LIBS) $(UST_LIBS) $(ZLIB_LIBS)
 zebra_zebra_SOURCES = \
 	zebra/connected.c \
 	zebra/connected_rules.c \
@@ -165,6 +165,9 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_srte.c \
 	zebra/zebra_tc.c \
 	zebra/zebra_tc_ident.c \
+	zebra/zebra_tc_miss.c \
+	zebra/zebra_tc_miss_child.c \
+	zebra/zebra_tc_miss_probe.c \
 	zebra/zebra_trace.c \
 	zebra/zebra_vrf.c \
 	zebra/zebra_vty.c \
@@ -335,6 +338,9 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_srte.h \
 	zebra/zebra_tc.h \
 	zebra/zebra_tc_ident.h \
+	zebra/zebra_tc_miss.h \
+	zebra/zebra_tc_miss_child.h \
+	zebra/zebra_tc_miss_probe.h \
 	zebra/zebra_trace.h \
 	zebra/zebra_vrf.h \
 	zebra/zebra_vxlan.h \

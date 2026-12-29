@@ -100,7 +100,7 @@ enum zebra_tc_vlan_place {
 	ZEBRA_TC_VLANS_PLACES,
 };
 
-/* The chain of the port's drops, which only the jump leads to. */
+/* The chain of the port's drops, which only the two jumps lead to. */
 #define ZEBRA_TC_CHAIN_DROP 17
 
 /* The place of a filter: what a request names it by, beside its kind. */
@@ -137,6 +137,12 @@ enum zebra_tc_match {
 	ZEBRA_TC_MATCH_VLAN,
 	/* flower: the whole destination MAC */
 	ZEBRA_TC_MATCH_MAC,
+	/*
+	 * flower: the bridge floods the frame, for it has no entry for its address,
+	 * and it is no broadcast. Written only where the kernel was seen to tell
+	 * that (zebra_tc_miss.h)
+	 */
+	ZEBRA_TC_MATCH_MISS,
 	/* fw: the mark under fw_mask is the filter's handle */
 	ZEBRA_TC_MATCH_MARK,
 };
@@ -193,6 +199,8 @@ enum zebra_tc_row {
 	ZEBRA_TC_ROW_PEER_MARKER,
 	/* port: broadcast and multicast to the drops */
 	ZEBRA_TC_ROW_JUMP,
+	/* port: what the bridge floods to the drops, unknown unicast among it */
+	ZEBRA_TC_ROW_JUMP_MISS,
 	/* port: the drop of what the VTEP of an index sent */
 	ZEBRA_TC_ROW_BIAS_DROP,
 	/* port: what came from the overlay in a VLAN passes */
@@ -287,6 +295,8 @@ struct zebra_tc_seen {
 	struct zebra_tc_row_id id;
 	struct zebra_tc_content content;
 	enum zebra_tc_marks marks;
+	/* the frames its first action counted, when it was looked at */
+	uint64_t frames;
 	/*
 	 * It has an attribute this zebra does not know: the rest is as told
 	 * here, and what the attribute means nobody can say.

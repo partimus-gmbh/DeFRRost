@@ -21,6 +21,7 @@
 
 #include "zebra/zebra_evpn_mh_rows.h"
 #include "zebra/zebra_tc_ident.h"
+#include "zebra/zebra_tc_miss.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -135,7 +136,8 @@ extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_ro
  *   zevpn_dp_loop_step() says DECIDE: zevpn_dp_index_step(),
  *   zevpn_dp_decide(), the evidence event PUT for each put, the loop event
  *   DECIDED, then zevpn_dp_sending_next() until it has nothing more: what it
- *   says goes out. Each answer: the loop event WRITTEN, once for each write.
+ *   says goes out, and zevpn_dp_sending_ask() where it says so. Each answer:
+ *   the loop event WRITTEN, once for each write.
  *
  * Times are monotonic and in microseconds, 0 is none. Arrays of devices are
  * sorted by ifindex, each device once.
@@ -223,6 +225,8 @@ struct zevpn_dp_facts {
 	unsigned int dev_count;
 	const struct zevpn_dp_es *ess;
 	unsigned int es_count;
+	/* the jump for what the bridge floods, by what is known of the kernel */
+	enum zebra_tc_miss_row miss;
 };
 
 /* The last pass that ended: a look for each device of its list. */
@@ -496,17 +500,29 @@ struct zevpn_dp_stand {
 	uint64_t es_newest;
 };
 
+struct zevpn_dp_view;
+
 /*
  * A plan on its way out, in its order. Its accepts go in parts, each behind the
  * answer to the one before it, and what comes behind them in the plan waits. A
- * write that opens is not sent any more when what it was decided from changed. It
- * was no try then: only the answer to a write counts one.
+ * write that opens is not sent any more when what it was decided from changed, and
+ * one that puts something not when it is not wanted any more: at a port that has
+ * left its segment a drop stops what nobody asked it to. It was no try then: only
+ * the answer to a write counts one. The next pass decides anew what is not sent.
  */
 struct zevpn_dp_sending {
 	struct zevpn_dp_plan plan;
 	/* a darr as plan.writes */
 	struct zevpn_dp_stand *stands;
 	unsigned int at;
+	/*
+	 * What zevpn_dp_sending_ask() found: from `at' on the writes in front of `asked' that
+	 * nobody wants, a darr as plan.writes, and the accepts that are wanted at the device
+	 * of the last of them. It holds for one run, until the answer to a part.
+	 */
+	unsigned int asked;
+	bool *unwanted;
+	struct zebra_tc_vlans accepts[ZEBRA_TC_VLANS_PLACES];
 	/* of the accepts at `at': a part is out, one was sent, and the first error */
 	bool out;
 	bool sent;
@@ -516,6 +532,8 @@ struct zevpn_dp_sending {
 enum zevpn_dp_send {
 	/* an answer comes first, or nothing is left */
 	ZEVPN_DP_SEND_NONE,
+	/* zevpn_dp_sending_ask() comes first */
+	ZEVPN_DP_SEND_ASK,
 	/* the write, as it is */
 	ZEVPN_DP_SEND_WRITE,
 	/* the sets, for the device of the write */
@@ -537,6 +555,13 @@ struct zevpn_dp_send_next {
 /* The sending is empty, or its plan is done. It takes *plan over. */
 extern void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_plan *plan,
 				   const struct zevpn_dp_facts *facts);
+/*
+ * The writes that can go out now, up to a part of accepts, are asked for again: whether what
+ * they put is wanted by the view of now. What is behind them is asked at its own turn, so
+ * nothing is turned down for a view that changes once more.
+ */
+extern void zevpn_dp_sending_ask(struct zevpn_dp_sending *sending,
+				 const struct zevpn_dp_view *view, int64_t now);
 /* Asked until it says NONE, and again behind the answer to a part. facts are those of now. */
 extern void zevpn_dp_sending_next(struct zevpn_dp_sending *sending,
 				  const struct zevpn_dp_facts *facts, unsigned int max,
@@ -1022,6 +1047,13 @@ extern enum zebra_evpn_es_covered zevpn_dp_covered_step(enum zebra_evpn_es_cover
 extern enum zebra_evpn_es_covered zevpn_dp_covered_form(enum zebra_evpn_es_covered now,
 							bool was_closed, bool closed);
 
+/* Unknown unicast of the overlay has to be filtered at its port as broadcast is. */
+extern bool zevpn_dp_picture_active(const struct zevpn_dp_picture *picture,
+				    const struct zevpn_dp_es *es);
+/* A port shows the jump for what the bridge floods. */
+extern bool zevpn_dp_pass_has_miss(const struct zevpn_dp_pass *pass);
+/* Each device that can have a filter, by the view of now, was read in the pass. */
+extern bool zevpn_dp_pass_whole(const struct zevpn_dp_view *view);
 /* The devices of the segment that its verdict is about, a darr the caller frees. */
 extern ifindex_t *zevpn_dp_es_devices(const struct zevpn_dp_view *view,
 				      const struct zevpn_dp_es *es);

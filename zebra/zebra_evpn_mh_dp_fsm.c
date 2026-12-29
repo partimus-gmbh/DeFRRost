@@ -303,6 +303,7 @@ static void can_row(struct zevpn_dp_evidence_dev *dev, struct zebra_tc_row_id id
 		can_use(dev, id.index);
 		break;
 	case ZEBRA_TC_ROW_JUMP:
+	case ZEBRA_TC_ROW_JUMP_MISS:
 	case ZEBRA_TC_ROW_OVERLAY_ACCEPT:
 	case ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP:
 	case ZEBRA_TC_ROW_NON_DF_DROP:
@@ -1088,6 +1089,26 @@ static void want_add(struct dp_ctx *ctx, ifindex_t ifindex, enum zebra_tc_row ro
 		darr_push(ctx->wants, want);
 }
 
+/* The jump for what the bridge floods: by what is known of the kernel now. */
+static bool miss_wanted(const struct dp_ctx *ctx, const struct dp_port *port)
+{
+	const struct dp_dev *dev = ctx_dev(ctx, port->ifindex);
+	struct zebra_tc_own own;
+
+	switch (ctx->view->facts->miss) {
+	case ZEBRA_TC_MISS_ROW_WANTED:
+		return true;
+	case ZEBRA_TC_MISS_ROW_KEPT:
+		return dev && dev->look &&
+		       zebra_tc_own_make(&own, ZEBRA_TC_ROW_JUMP_MISS,
+					 TC_FILTER_PARENT_CLSACT_EGRESS, 0, NULL) &&
+		       look_right(dev->look, &own);
+	case ZEBRA_TC_MISS_ROW_GOES:
+		break;
+	}
+	return false;
+}
+
 /* The rows of a port that are one of their kind. */
 static void want_port(struct dp_ctx *ctx, const struct dp_port *port)
 {
@@ -1103,6 +1124,8 @@ static void want_port(struct dp_ctx *ctx, const struct dp_port *port)
 	}
 	if (port->rows.want_jump)
 		want_add(ctx, port->ifindex, ZEBRA_TC_ROW_JUMP, out, 0, NULL);
+	if (port->rows.want_jump && miss_wanted(ctx, port))
+		want_add(ctx, port->ifindex, ZEBRA_TC_ROW_JUMP_MISS, out, 0, NULL);
 	for (unsigned int i = 0; es && es_active(ctx, es) && i < es_peers(es); i++) {
 		uint8_t index = zevpn_dp_index_of(ctx->view->indexes, &es->role.peers[i]);
 
@@ -1874,6 +1897,9 @@ static enum dp_fate seen_fate(const struct dp_ctx *ctx, const struct zebra_tc_lo
 
 	if (row_marks(row) && marker_undecided(ctx, dev))
 		return DP_UNDECIDED;
+	/* in a kernel that takes it for another one it can stop known unicast, so it waits for nothing */
+	if (row == ZEBRA_TC_ROW_JUMP_MISS && ctx->view->facts->miss == ZEBRA_TC_MISS_ROW_GOES)
+		return DP_GOES;
 	if (want && !seen_misplaced(look, seen) && zebra_tc_fits(want, seen) != ZEBRA_TC_FIT_OTHER)
 		return DP_RIGHT;
 	if (row == ZEBRA_TC_ROW_CLEAR)
@@ -2081,8 +2107,13 @@ static bool put_blocked(const struct zebra_tc_look *look, const struct zebra_tc_
 	return false;
 }
 
+static bool row_jumps(enum zebra_tc_row row)
+{
+	return row == ZEBRA_TC_ROW_JUMP || row == ZEBRA_TC_ROW_JUMP_MISS;
+}
+
 /*
- * The jump leads to the drops, and the marker of every VTEP takes the frames
+ * The jumps lead to the drops, and the marker of every VTEP takes the frames
  * that no peer's marker took: each needs the others of its device before it.
  */
 static bool put_last(const struct zebra_tc_own *own)
@@ -2090,7 +2121,22 @@ static bool put_last(const struct zebra_tc_own *own)
 	enum tc_filter_parent hook;
 	enum zebra_tc_row row = zebra_tc_row_of(&own->key, own->kind, false, &hook).row;
 
-	return row == ZEBRA_TC_ROW_JUMP || row == ZEBRA_TC_ROW_MARKER;
+	return row_jumps(row) || row == ZEBRA_TC_ROW_MARKER;
+}
+
+/* Those that nobody wants, or that are damaged. jumps: these alone, or the others. */
+static void plan_deletes(struct zevpn_dp_write **writes, const struct dp_ctx *ctx,
+			 const struct zebra_tc_look *look, bool jumps)
+{
+	ifindex_t who;
+
+	for (unsigned int i = 0; i < darr_len(look->own); i++) {
+		const struct zebra_tc_seen *seen = &look->own[i];
+
+		if (seen->id.row != ZEBRA_TC_ROW_SVC_DROP && row_jumps(seen->id.row) == jumps &&
+		    seen_fate(ctx, look, seen, &who) == DP_GOES)
+			plan_delete(writes, look, seen);
+	}
 }
 
 static void plan_puts(struct zevpn_dp_write **writes, const struct dp_ctx *ctx,
@@ -2170,15 +2216,12 @@ static struct zevpn_dp_write *plan_dev(const struct dp_ctx *ctx, const struct ze
 {
 	const struct zevpn_dp_write clsact = { .ifindex = look->ifindex, .op = ZEVPN_DP_CLSACT };
 	struct zevpn_dp_write *writes = NULL;
-	unsigned int i;
-	ifindex_t who;
 
 	if (look->place == ZEBRA_TC_PLACE_NO_DEVICE)
 		return NULL;
-	for (i = 0; i < darr_len(look->own); i++)
-		if (look->own[i].id.row != ZEBRA_TC_ROW_SVC_DROP &&
-		    seen_fate(ctx, look, &look->own[i], &who) == DP_GOES)
-			plan_delete(&writes, look, &look->own[i]);
+	/* nothing leads to a drop any more when that goes */
+	plan_deletes(&writes, ctx, look, true);
+	plan_deletes(&writes, ctx, look, false);
 	if (look->place == ZEBRA_TC_PLACE_NONE && dev_wants(ctx, look->ifindex))
 		darr_push(writes, clsact);
 	if (look->place == ZEBRA_TC_PLACE_CLSACT) {
@@ -2446,6 +2489,8 @@ void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_pl
 	memset(plan, 0, sizeof(*plan));
 	for (unsigned int i = 0; i < darr_len(sending->plan.writes); i++)
 		darr_push(sending->stands, stand_of(facts, sending->plan.writes[i].ifindex));
+	if (darr_len(sending->plan.writes))
+		darr_append_nz(sending->unwanted, darr_len(sending->plan.writes));
 }
 
 /* Takes out of the write what must not be sent any more. false: nothing is left of it. */
@@ -2470,9 +2515,81 @@ static bool sending_keeps(struct zevpn_dp_write *write, const struct zevpn_dp_st
 	return zebra_tc_vlans_count(write->vlans);
 }
 
+/* What the write has left without the accepts that are not wanted now. false: nothing. */
+static bool sending_vlans(const struct zevpn_dp_sending *sending,
+			  const struct zevpn_dp_write *write,
+			  struct zebra_tc_vlans_write vlans[ZEBRA_TC_VLANS_PLACES])
+{
+	memcpy(vlans, write->vlans, ZEBRA_TC_VLANS_PLACES * sizeof(vlans[0]));
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+		for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++)
+			vlans[p].put.w[i] &= sending->accepts[p].w[i];
+	return zebra_tc_vlans_count(vlans);
+}
+
+static bool ask_accepts(const struct dp_ctx *ctx, struct zevpn_dp_sending *sending,
+			const struct zevpn_dp_write *write)
+{
+	const struct dp_port *port = ctx_port(ctx, write->ifindex);
+	struct zebra_tc_vlans_write vlans[ZEBRA_TC_VLANS_PLACES];
+
+	memset(sending->accepts, 0, sizeof(sending->accepts));
+	for (unsigned int p = 0; port && p < ZEBRA_TC_VLANS_PLACES; p++)
+		sending->accepts[p] = port->rows.want[p].accept;
+	return sending_vlans(sending, write, vlans);
+}
+
+/* A write that puts something is wanted now. One that takes something away is not asked. */
+static bool ask_wanted(const struct dp_ctx *ctx, struct zevpn_dp_sending *sending,
+		       const struct zevpn_dp_write *write)
+{
+	const struct zebra_tc_seen seen = { .key = write->own.key };
+	const struct zebra_tc_own *want;
+
+	switch (write->op) {
+	case ZEVPN_DP_PUT:
+		want = want_find(ctx, write->ifindex, &seen);
+		return want && own_same(want, &write->own);
+	case ZEVPN_DP_CLSACT:
+		return dev_wants(ctx, write->ifindex);
+	case ZEVPN_DP_VLANS:
+		return ask_accepts(ctx, sending, write);
+	case ZEVPN_DP_DELETE:
+		break;
+	}
+	return true;
+}
+
+void zevpn_dp_sending_ask(struct zevpn_dp_sending *sending, const struct zevpn_dp_view *view,
+			  int64_t now)
+{
+	const unsigned int count = darr_len(sending->plan.writes);
+	struct dp_ctx ctx;
+
+	if (sending->out || sending->at >= count)
+		return;
+	ctx_init(&ctx, view, now);
+	sending->asked = sending->at;
+	while (sending->asked < count) {
+		const unsigned int i = sending->asked++;
+		const struct zevpn_dp_write *write = &sending->plan.writes[i];
+		const bool vlans = write->op == ZEVPN_DP_VLANS;
+
+		/* all of it was sent */
+		if (vlans && !zebra_tc_vlans_count(write->vlans))
+			continue;
+		sending->unwanted[i] = !ask_wanted(&ctx, sending, write);
+		/* a part goes out, and what is behind it has its turn behind the answer */
+		if (vlans && !sending->unwanted[i])
+			break;
+	}
+	ctx_fini(&ctx);
+}
+
 void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_dp_facts *facts,
 			   unsigned int max, struct zevpn_dp_send_next *next)
 {
+	struct zebra_tc_vlans_write wanted[ZEBRA_TC_VLANS_PLACES];
 	struct zevpn_dp_write *write;
 	bool vlans, left;
 
@@ -2483,7 +2600,12 @@ void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_
 	vlans = write->op == ZEVPN_DP_VLANS;
 	/* all of it was sent */
 	left = !vlans || zebra_tc_vlans_count(write->vlans);
-	if (left && !sending_keeps(write, &sending->stands[sending->at], facts)) {
+	if (left && sending->at >= sending->asked) {
+		next->what = ZEVPN_DP_SEND_ASK;
+		return;
+	}
+	if (left && (sending->unwanted[sending->at] ||
+		     !sending_keeps(write, &sending->stands[sending->at], facts))) {
 		left = false;
 		next->withdrawn = !sending->sent;
 		if (!sending->error)
@@ -2493,7 +2615,13 @@ void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_
 	next->write.vlans = NULL;
 	if (left && vlans) {
 		next->what = ZEVPN_DP_SEND_PART;
-		zebra_tc_vlans_take(next->part, write->vlans, max);
+		sending_vlans(sending, write, wanted);
+		zebra_tc_vlans_take(next->part, wanted, max);
+		for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+			for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
+				write->vlans[p].put.w[i] &= ~next->part[p].put.w[i];
+				write->vlans[p].del.w[i] &= ~next->part[p].del.w[i];
+			}
 		sending->out = sending->sent = true;
 		return;
 	}
@@ -2507,6 +2635,8 @@ void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_
 void zevpn_dp_sending_answered(struct zevpn_dp_sending *sending, int error)
 {
 	sending->out = false;
+	/* what is wanted can be another thing by now */
+	sending->asked = sending->at;
 	if (!sending->error)
 		sending->error = error;
 }
@@ -2515,6 +2645,7 @@ void zevpn_dp_sending_fini(struct zevpn_dp_sending *sending)
 {
 	zevpn_dp_plan_fini(&sending->plan);
 	darr_free(sending->stands);
+	darr_free(sending->unwanted);
 	memset(sending, 0, sizeof(*sending));
 }
 
@@ -3861,6 +3992,38 @@ void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 }
 
 /* The rows that close the port were seen. One for LACP at a link of its bond closes nothing. */
+bool zevpn_dp_picture_active(const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
+{
+	return es_active(picture->ctx, es);
+}
+
+bool zevpn_dp_pass_has_miss(const struct zevpn_dp_pass *pass)
+{
+	for (unsigned int i = 0; i < pass->look_count; i++) {
+		const struct zebra_tc_look *look = &pass->looks[i];
+
+		for (unsigned int j = 0; look_good(look) && j < darr_len(look->own); j++)
+			if (look->own[j].id.row == ZEBRA_TC_ROW_JUMP_MISS)
+				return true;
+	}
+	return false;
+}
+
+bool zevpn_dp_pass_whole(const struct zevpn_dp_view *view)
+{
+	/* before the qdiscs were read the list lacks what an earlier zebra left */
+	bool whole = view->pass->ended && view->evidence->qdiscs == ZEVPN_DP_QDISCS_READ;
+	ifindex_t *list = zevpn_dp_list(view->facts, view->evidence);
+
+	for (unsigned int i = 0; whole && i < darr_len(list); i++) {
+		const struct zebra_tc_look *look = pass_look(view->pass, list[i]);
+
+		whole = look && look_good(look) && look_of_dev(view->facts, view->pass, look);
+	}
+	darr_free(list);
+	return whole;
+}
+
 static bool port_is_closed(const struct zevpn_dp_picture *picture, const struct zevpn_dp_es *es)
 {
 	struct zevpn_dp_verdict verdict;
