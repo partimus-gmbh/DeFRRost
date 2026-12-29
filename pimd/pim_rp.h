@@ -31,7 +31,12 @@ struct rp_info {
 	struct pim_rpf rp;
 	enum rp_source rp_src;
 	int i_am_rp;
-	char *plist;
+	/*
+	 * The groups it serves, held, also while nothing defines the list (it
+	 * serves none then): one of the configuration, or the one that Auto-RP
+	 * made. NULL: it serves group.
+	 */
+	struct prefix_list *plist;
 };
 
 #if PIM_IPV == 6
@@ -42,12 +47,13 @@ struct rp_info {
 void pim_rp_init(struct pim_instance *pim);
 void pim_rp_free(struct pim_instance *pim);
 
+/* The RP holds plist (NULL: the RP is for group) itself, as long as it needs it. */
 int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       const char *plist, enum rp_source rp_src_flag);
-void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr,
-		       const char *group, const char *plist);
+	       struct prefix_list *plist, enum rp_source rp_src_flag);
+void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr, const char *group,
+		       struct prefix_list *plist);
 int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       const char *plist, enum rp_source rp_src_flag);
+	       struct prefix_list *plist, enum rp_source rp_src_flag);
 int pim_rp_change(struct pim_instance *pim, pim_addr new_rp_addr,
 		  struct prefix group, enum rp_source rp_src_flag);
 void pim_rp_prefix_list_update(struct pim_instance *pim,

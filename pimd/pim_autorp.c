@@ -60,27 +60,37 @@ static void pim_autorp_grppfix_free(struct pim_autorp_grppfix_head *head)
 		XFREE(MTYPE_PIM_AUTORP_GRPPFIX, grp);
 }
 
+static const char *autorp_list_name(struct pim_autorp_rp *rp)
+{
+	return rp->plist ? prefix_list_name(rp->plist) : "NONE";
+}
+
+/* The groups of a learned RP are not known any more, or it goes: whoever still maps by them stops. */
+static void autorp_learned_list_delete(struct pim_autorp *autorp, struct prefix_list *plist)
+{
+	policy_object_hold(&plist->obj);
+	if (prefix_list_live(plist))
+		prefix_list_delete(plist);
+	pim_rp_prefix_list_update(autorp->pim, plist);
+	prefix_list_release(plist);
+}
+
 static void pim_autorp_rp_free(struct pim_autorp_rp *rp, bool installed)
 {
 	event_cancel(&rp->hold_timer);
 
 	/* Clean up installed RP info */
 	if (installed) {
-		if (pim_rp_del(rp->autorp->pim, rp->addr, rp->grp,
-			       (strlen(rp->grplist) ? rp->grplist : NULL), RP_SRC_AUTORP)) {
+		if (pim_rp_del(rp->autorp->pim, rp->addr, rp->grp, rp->plist, RP_SRC_AUTORP)) {
 			if (PIM_DEBUG_AUTORP)
 				zlog_debug("%s: Failed to delete RP %pI4, it may have been replaced and already deleted.",
 					   __func__, &rp->addr);
 		}
 
-		if (strlen(rp->grplist)) {
-			struct prefix_list *pl;
-
-			pl = prefix_list_lookup(AFI_IP, rp->grplist);
-			if (pl)
-				prefix_list_delete(pl);
-		}
+		if (rp->plist)
+			autorp_learned_list_delete(rp->autorp, rp->plist);
 	}
+	prefix_list_release(rp->plist);
 
 	pim_autorp_grppfix_free(&rp->grp_pfix_list);
 	pim_autorp_grppfix_fini(&rp->grp_pfix_list);
@@ -422,7 +432,7 @@ static void autorp_ma_rp_holdtime(struct event *evt)
 	if (PIM_DEBUG_AUTORP)
 		zlog_debug("%s: AutoRP hold time expired, RP removed from mapping agent: addr=%pI4, grp=(%s:%u:%u)%pFX, grplist=%s",
 			   __func__, &rp->addr, PIM_DEBUG_VRF(rp->autorp->pim->vrf), &rp->grp,
-			   (strlen(rp->grplist) ? rp->grplist : "NONE"));
+			   autorp_list_name(rp));
 
 	pim_autorp_rp_del(&(rp->autorp->mapping_rp_list), rp);
 	pim_autorp_rp_free(rp, false);
@@ -581,7 +591,6 @@ static bool autorp_mapping_rp_get_or_create(struct pim_autorp *autorp, pim_addr 
 	rp = XCALLOC(MTYPE_PIM_AUTORP_RP, sizeof(*rp));
 	memcpy(&(rp->addr), &rp_addr, sizeof(pim_addr));
 	rp->autorp = autorp;
-	rp->grplist[0] = '\0';
 	memset(&(rp->grp), 0, sizeof(rp->grp));
 	pim_autorp_grppfix_init(&rp->grp_pfix_list);
 	assert(pim_autorp_rp_add(&(autorp->mapping_rp_list), rp) == NULL);
@@ -779,14 +788,14 @@ static void autorp_cand_rp_holdtime(struct event *evt)
 	if (PIM_DEBUG_AUTORP)
 		zlog_debug("%s: AutoRP hold time expired, RP removed: addr=%pI4, grp=(%s:%u:%u)%pFX, grplist=%s",
 			   __func__, &rp->addr, PIM_DEBUG_VRF(rp->autorp->pim->vrf), &rp->grp,
-			   (strlen(rp->grplist) ? rp->grplist : "NONE"));
+			   autorp_list_name(rp));
 
 	pim_autorp_rp_del(&(rp->autorp->discovery_rp_list), rp);
 	pim_autorp_rp_free(rp, true);
 }
 
 static bool pim_autorp_add_rp(struct pim_autorp *autorp, pim_addr rpaddr, struct prefix grp,
-			      char *listname, uint16_t holdtime)
+			      struct prefix_list *plist, uint16_t holdtime)
 {
 	struct pim_autorp_rp find = { .addr = rpaddr };
 	struct pim_autorp_rp *rp;
@@ -800,13 +809,13 @@ static bool pim_autorp_add_rp(struct pim_autorp *autorp, pim_addr rpaddr, struct
 		return false;
 	}
 
-	ret = pim_rp_new(autorp->pim, rpaddr, grp, listname, RP_SRC_AUTORP);
+	ret = pim_rp_new(autorp->pim, rpaddr, grp, plist, RP_SRC_AUTORP);
 
 	/* There may not be a path to the RP right now, but that doesn't mean it failed to add the RP */
 	if (ret != PIM_SUCCESS && ret != PIM_RP_NO_PATH) {
 		zlog_warn("%s: Failed to add active RP addr=%pI4, grp=(%s:%u:%u)%pFX, grplist=%s",
 			  __func__, &rpaddr, PIM_DEBUG_VRF(autorp->pim->vrf), &grp,
-			  (listname ? listname : "NONE"));
+			  (plist ? prefix_list_name(plist) : "NONE"));
 		return false;
 	}
 
@@ -822,30 +831,27 @@ static bool pim_autorp_add_rp(struct pim_autorp *autorp, pim_addr rpaddr, struct
 		trp->hold_timer = NULL;
 		zlog_info("%s: Added new AutoRP learned RP addr=%pI4, grp=(%s:%u:%u)%pFX, grplist=%s",
 			  __func__, &rpaddr, PIM_DEBUG_VRF(autorp->pim->vrf), &grp,
-			  (listname ? listname : "NONE"));
+			  (plist ? prefix_list_name(plist) : "NONE"));
 	}
 
 	/* Cancel any existing timer before restarting it */
 	event_cancel(&trp->hold_timer);
-	/*
-	 * Drop a superseded __AUTORP_*__ prefix-list when the group-list name changes.
-	 * Must run only after pim_rp_new above: that call detaches this RP's rp_info
-	 * from the old plist name (for listname NULL or a different non-NULL name)
-	 * before we free the prefix_list object, so PIM never holds a dangling name.
-	 */
-	if (strlen(trp->grplist) && (!listname || !strmatch(trp->grplist, listname))) {
-		struct prefix_list *old_pl = prefix_list_lookup(AFI_IP, trp->grplist);
-
-		if (old_pl)
-			prefix_list_delete(old_pl);
+	if (trp->plist && trp->plist == plist) {
+		/* The RP is mapped by this list already: its entries may be others now. */
+		pim_rp_prefix_list_update(autorp->pim, plist);
+	} else {
+		/* pim_rp_new() above took the RP away from the list it had. */
+		if (trp->plist) {
+			autorp_learned_list_delete(autorp, trp->plist);
+			prefix_list_release(trp->plist);
+		}
+		trp->plist = plist;
+		if (plist)
+			policy_object_hold(&plist->obj);
 	}
 
 	trp->holdtime = holdtime;
 	prefix_copy(&(trp->grp), &grp);
-	if (listname)
-		snprintf(trp->grplist, sizeof(trp->grplist), "%s", listname);
-	else
-		trp->grplist[0] = '\0';
 
 	if (holdtime > 0) {
 		event_add_timer(router->master, autorp_cand_rp_holdtime, trp, holdtime,
@@ -932,7 +938,6 @@ static size_t autorp_build_disc_rps(struct pim_autorp *autorp, uint8_t *buf, siz
 			rp->autorp = NULL;
 			rp->holdtime = 0;
 			rp->hold_timer = NULL;
-			rp->grplist[0] = '\0';
 			memset(&(rp->grp), 0, sizeof(rp->grp));
 			pim_autorp_grppfix_init(&rp->grp_pfix_list);
 		} else {
@@ -1320,19 +1325,14 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 			 * Need to make a prefix list for this RP
 			 */
 			snprintfrr(plname, sizeof(plname), "__AUTORP_%pI4__", &rp_addr);
-			pl = prefix_list_lookup(AFI_IP, plname);
 
-			if (pl) {
-				/* Existing prefix list found, delete it first */
-				/* TODO: Instead of deleting completely, maybe we can just clear it and re-add entries */
-				if (PIM_DEBUG_AUTORP)
-					zlog_debug("%s: Found existing prefix list %s, replacing it",
-						   __func__, plname);
-				prefix_list_delete(pl);
-			}
-
-			/* Now get a new prefix list */
-			pl = prefix_list_get(AFI_IP, 0, plname);
+			/*
+			 * The list of an RP that is announced again stays, with
+			 * the groups of now in the place of the old ones.
+			 */
+			pl = prefix_list_get(AFI_IP, autorp->list_space, plname);
+			while (pl->head)
+				policy_object_edit(&pl->obj, pl->head, NULL);
 
 			for (j = 0; j < rp->grpcnt; ++j) {
 				/* This will just set grp to the same pointer on the first loop, but offset will
@@ -1371,7 +1371,7 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 						   &rp_addr);
 			}
 			if (!grp_parse_ok) {
-				prefix_list_delete(pl);
+				autorp_learned_list_delete(autorp, pl);
 				success = false;
 				/* Inner loop stopped early; consume the rest of this RP's groups */
 				if ((size_t)j + 1 < (size_t)rp->grpcnt) {
@@ -1390,10 +1390,9 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 				}
 				continue;
 			}
-			prefix_list_changed(pl);
 
-			if (!pim_autorp_add_rp(autorp, rp_addr, grppfix, plname, holdtime)) {
-				prefix_list_delete(pl);
+			if (!pim_autorp_add_rp(autorp, rp_addr, grppfix, pl, holdtime)) {
+				autorp_learned_list_delete(autorp, pl);
 				success = false;
 			}
 		}
@@ -1676,13 +1675,11 @@ static uint8_t pim_autorp_new_announcement_rp_grps(struct pim_autorp_rp *rp, uin
 
 	if (is_default_prefix(&(rp->grp))) {
 		/* No group so pack from the prefix list
-		 * The grplist should be set and the prefix list exist with at least one group address
+		 * The list should be set and be there, with at least one group address
 		 */
-		struct prefix_list *plist;
 		struct prefix_list_entry *ple;
 
-		plist = prefix_list_lookup(AFI_IP, rp->grplist);
-		for (ple = plist->head; ple; ple = ple->next) {
+		for (ple = rp->plist->head; ple; ple = ple->next) {
 			if (pim_addr_is_multicast(ple->prefix.u.prefix4) &&
 			    ple->prefix.prefixlen >= 4) {
 				grpp->addr = ple->prefix.u.prefix4.s_addr;
@@ -1745,23 +1742,20 @@ static int pim_autorp_new_announcement_rps(struct pim_autorp *autorp, uint8_t *b
 		if (PIM_DEBUG_AUTORP)
 			zlog_debug("%s: Evaluating AutoRP candidate %pI4, group range (%s:%u:%u)%pFX, group list %s",
 				   __func__, &rp->addr, PIM_DEBUG_VRF(autorp->pim->vrf), &rp->grp,
-				   rp->grplist);
+				   autorp_list_name(rp));
 
-		if (pim_addr_is_any(rp->addr) ||
-		    (is_default_prefix(&rp->grp) && strlen(rp->grplist) == 0))
+		if (pim_addr_is_any(rp->addr) || (is_default_prefix(&rp->grp) && !rp->plist))
 			continue;
 
 		/* Make sure that either group prefix is set, or that the prefix list exists and has at
 		 * least one valid multicast prefix in it. Only multicast prefixes will be used.
 		 */
 		if (is_default_prefix(&rp->grp)) {
-			struct prefix_list *plist;
 			struct prefix_list_entry *ple;
 
-			plist = prefix_list_lookup(AFI_IP, rp->grplist);
-			if (plist == NULL)
+			if (!prefix_list_live(rp->plist))
 				continue;
-			for (ple = plist->head; ple; ple = ple->next) {
+			for (ple = rp->plist->head; ple; ple = ple->next) {
 				if (pim_addr_is_multicast(ple->prefix.u.prefix4) &&
 				    ple->prefix.prefixlen >= 4)
 					break;
@@ -1860,7 +1854,7 @@ void pim_autorp_prefix_list_update(struct pim_instance *pim, struct prefix_list 
 
 	/* Search for a candidate RP using this prefix list */
 	frr_each_safe (pim_autorp_rp, &(autorp->candidate_rp_list), rp) {
-		if (strmatch(rp->grplist, plist->name))
+		if (rp->plist == plist)
 			break;
 	}
 
@@ -1904,7 +1898,7 @@ void pim_autorp_add_candidate_rp_group(struct pim_instance *pim, pim_addr rpaddr
 	apply_mask(&group);
 	prefix_copy(&(rp->grp), &group);
 	/* A new group prefix implies that any previous prefix list is now invalid */
-	rp->grplist[0] = '\0';
+	prefix_list_bind(&rp->plist, AFI_IP, NULL);
 
 	pim_autorp_new_announcement(pim);
 }
@@ -1939,7 +1933,7 @@ void pim_autorp_add_candidate_rp_plist(struct pim_instance *pim, pim_addr rpaddr
 		pim_autorp_rp_add(&(autorp->candidate_rp_list), rp);
 	}
 
-	snprintf(rp->grplist, sizeof(rp->grplist), "%s", plist);
+	prefix_list_bind(&rp->plist, AFI_IP, plist);
 	/* A new group prefix list implies that any previous group prefix is now invalid */
 	memset(&(rp->grp), 0, sizeof(rp->grp));
 	rp->grp.family = AF_INET;
@@ -1957,7 +1951,7 @@ bool pim_autorp_rm_candidate_rp_plist(struct pim_instance *pim, pim_addr rpaddr,
 	if (!rp)
 		return false;
 
-	rp->grplist[0] = '\0';
+	prefix_list_bind(&rp->plist, AFI_IP, NULL);
 	pim_autorp_new_announcement(pim);
 	return true;
 }
@@ -2125,6 +2119,7 @@ void pim_autorp_init(struct pim_instance *pim)
 	autorp = XCALLOC(MTYPE_PIM_AUTORP, sizeof(*autorp));
 	autorp->pim = pim;
 	autorp->sock = -1;
+	autorp->list_space = prefix_list_space_new();
 	autorp->read_event = NULL;
 	autorp->announce_timer = NULL;
 	autorp->do_discovery = false;
@@ -2227,15 +2222,14 @@ int pim_autorp_config_write(struct pim_instance *pim, struct vty *vty)
 
 	frr_each_safe (pim_autorp_rp, &(autorp->candidate_rp_list), rp) {
 		/* Only print candidate RP's that have all the information needed to be announced */
-		if (pim_addr_is_any(rp->addr) ||
-		    (is_default_prefix(&(rp->grp)) && strlen(rp->grplist) == 0))
+		if (pim_addr_is_any(rp->addr) || (is_default_prefix(&(rp->grp)) && !rp->plist))
 			continue;
 
 		vty_out(vty, " autorp announce %pI4", &(rp->addr));
 		if (!is_default_prefix(&(rp->grp)))
 			vty_out(vty, " %pFX", &(rp->grp));
 		else
-			vty_out(vty, " group-list %s", rp->grplist);
+			vty_out(vty, " group-list %s", prefix_list_name(rp->plist));
 		vty_out(vty, "\n");
 		++writes;
 	}
@@ -2280,17 +2274,14 @@ int pim_autorp_config_write(struct pim_instance *pim, struct vty *vty)
 	return writes;
 }
 
-/* Fill groupRanges for one discovered RP. Missing __AUTORP_* prefix-list still
- * leaves the RP in JSON with an empty array.
- */
+/* Fill groupRanges for one discovered RP. One whose list is gone is in JSON with an empty array. */
 static void pim_autorp_json_add_discovery_group_ranges(json_object *grp_arr,
 						       struct pim_autorp_rp *rp)
 {
 	json_object *grp_obj;
-	struct prefix_list *pl;
 	struct prefix_list_entry *ple;
 
-	if (!strlen(rp->grplist)) {
+	if (!rp->plist) {
 		grp_obj = json_object_new_object();
 		json_object_boolean_add(grp_obj, "negative", false);
 		json_object_string_addf(grp_obj, "prefix", "%pFX", &rp->grp);
@@ -2298,11 +2289,7 @@ static void pim_autorp_json_add_discovery_group_ranges(json_object *grp_arr,
 		return;
 	}
 
-	pl = prefix_list_lookup(AFI_IP, rp->grplist);
-	if (!pl)
-		return;
-
-	for (ple = pl->head; ple != NULL; ple = ple->next) {
+	for (ple = rp->plist->head; ple != NULL; ple = ple->next) {
 		grp_obj = json_object_new_object();
 		json_object_boolean_add(grp_obj, "negative", ple->type == PREFIX_DENY);
 		json_object_string_addf(grp_obj, "prefix", "%pFX", &ple->prefix);
@@ -2443,9 +2430,9 @@ void pim_autorp_show_autorp(struct vty *vty, struct pim_instance *pim, const cha
 		ttable_restyle(cand_table);
 
 		frr_each (pim_autorp_rp, &(autorp->candidate_rp_list), rp) {
-			if (strlen(rp->grplist))
+			if (rp->plist)
 				ttable_add_row(cand_table, "%pI4|%s|%s", &(rp->addr), "-",
-					       rp->grplist);
+					       prefix_list_name(rp->plist));
 			else
 				ttable_add_row(cand_table, "%pI4|%pFX|%s", &(rp->addr), &(rp->grp),
 					       "-");
@@ -2468,21 +2455,18 @@ void pim_autorp_show_autorp(struct vty *vty, struct pim_instance *pim, const cha
 		ttable_restyle(disc_table);
 
 		frr_each (pim_autorp_rp, &(autorp->discovery_rp_list), rp) {
-			if (strlen(rp->grplist)) {
-				struct prefix_list *pl;
+			if (rp->plist) {
 				struct prefix_list_entry *ple;
 				bool first = true;
 
-				pl = prefix_list_lookup(AFI_IP, rp->grplist);
-
-				if (pl == NULL) {
+				if (!prefix_list_live(rp->plist)) {
 					ttable_add_row(disc_table,
 						       "%pI4|failed to find prefix list %s",
-						       &(rp->addr), rp->grplist);
+						       &(rp->addr), prefix_list_name(rp->plist));
 					continue;
 				}
 
-				for (ple = pl->head; ple != NULL; ple = ple->next) {
+				for (ple = rp->plist->head; ple != NULL; ple = ple->next) {
 					if (first)
 						ttable_add_row(disc_table, "%pI4|%s%pFX",
 							       &(rp->addr),

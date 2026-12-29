@@ -296,9 +296,11 @@ static int pim_rp_cmd_worker(struct pim_instance *pim, pim_addr rp_addr,
 			     struct prefix group, const char *plist,
 			     char *errmsg, size_t errmsg_len)
 {
+	struct prefix_list *held = plist ? prefix_list_hold(PIM_AFI, plist) : NULL;
 	int result;
 
-	result = pim_rp_new(pim, rp_addr, group, plist, RP_SRC_STATIC);
+	result = pim_rp_new(pim, rp_addr, group, held, RP_SRC_STATIC);
+	prefix_list_release(held);
 
 	if (result == PIM_RP_NO_PATH) {
 		snprintfrr(errmsg, errmsg_len,
@@ -331,12 +333,14 @@ static int pim_no_rp_cmd_worker(struct pim_instance *pim, pim_addr rp_addr,
 				struct prefix group, const char *plist,
 				char *errmsg, size_t errmsg_len)
 {
+	struct prefix_list *held = plist ? prefix_list_hold(PIM_AFI, plist) : NULL;
 	char group_str[PREFIX2STR_BUFFER];
 	int result;
 
 	prefix2str(&group, group_str, sizeof(group_str));
 
-	result = pim_rp_del(pim, rp_addr, group, plist, RP_SRC_STATIC);
+	result = pim_rp_del(pim, rp_addr, group, held, RP_SRC_STATIC);
+	prefix_list_release(held);
 
 	if (result == PIM_GROUP_BAD_ADDRESS) {
 		snprintf(errmsg, errmsg_len,

@@ -44,7 +44,7 @@ struct test_instance {
 	struct vrf vrf;
 	struct pim_instance pim;
 	bool mapped;
-	const char *plist;
+	struct prefix_list *plist;
 };
 
 static struct test_instance one = { .vrf = { .name = "one" } };
@@ -61,8 +61,7 @@ static bool rp_serves(const struct test_instance *instance, const char *group)
 
 	assert(str2prefix(group, &p));
 	return instance->mapped && instance->plist &&
-	       prefix_list_apply_ext(prefix_list_lookup(AFI_IP, instance->plist), NULL, &p,
-				     true) == PREFIX_PERMIT;
+	       prefix_list_apply_ext(instance->plist, NULL, &p, true) == PREFIX_PERMIT;
 }
 
 /* pimd maps the groups to their RPs again: the RP of the instance has its groups */
@@ -75,25 +74,33 @@ static void remap(struct test_instance *instance)
 		remapped_without_groups++;
 }
 
-int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group, const char *plist,
-	       enum rp_source rp_src_flag)
+static void list_take(struct test_instance *instance, struct prefix_list *plist)
+{
+	if (plist)
+		policy_object_hold(&plist->obj);
+	prefix_list_release(instance->plist);
+	instance->plist = plist;
+}
+
+int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
+	       struct prefix_list *plist, enum rp_source rp_src_flag)
 {
 	instance_of(pim)->mapped = true;
-	instance_of(pim)->plist = plist ? LEARNED_LIST : NULL;
+	list_take(instance_of(pim), plist);
 	return PIM_SUCCESS;
 }
 
-int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group, const char *plist,
-	       enum rp_source rp_src_flag)
+int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
+	       struct prefix_list *plist, enum rp_source rp_src_flag)
 {
 	instance_of(pim)->mapped = false;
-	instance_of(pim)->plist = NULL;
+	list_take(instance_of(pim), NULL);
 	return PIM_SUCCESS;
 }
 
-static void list_changed(struct prefix_list *plist)
+void pim_rp_prefix_list_update(struct pim_instance *pim, struct prefix_list *plist)
 {
-	if (one.plist && strmatch(prefix_list_name(plist), one.plist))
+	if (pim == &one.pim && one.plist == plist)
 		remap(&one);
 }
 
@@ -225,8 +232,6 @@ int main(int argc, char **argv)
 	cmd_init(0);
 	zlog_aux_init("NONE: ", LOG_ERR);
 	prefix_list_init();
-	prefix_list_add_hook(list_changed);
-	prefix_list_delete_hook(list_changed);
 	instance_start(&one);
 	instance_start(&two);
 
