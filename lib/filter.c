@@ -498,37 +498,6 @@ void access_list_delete_hook(void (*func)(struct access_list *access))
 	access_master_mac.delete_hook = func;
 }
 
-/* Calculate new sequential number. */
-int64_t filter_new_seq_get(struct access_list *access)
-{
-	int64_t maxseq;
-	int64_t newseq;
-	struct filter *filter;
-
-	maxseq = 0;
-
-	for (filter = access->head; filter; filter = filter->next) {
-		if (maxseq < filter->seq)
-			maxseq = filter->seq;
-	}
-
-	newseq = ((maxseq / 5) * 5) + 5;
-
-	return (newseq > UINT_MAX) ? UINT_MAX : newseq;
-}
-
-/* Return access list entry which has same seq number. */
-static struct filter *filter_seq_check(struct access_list *access,
-						  int64_t seq)
-{
-	struct filter *filter;
-
-	for (filter = access->head; filter; filter = filter->next)
-		if (filter->seq == seq)
-			return filter;
-	return NULL;
-}
-
 /* Delete filter from specified access_list.  If there is hook
    function execute it. */
 void access_list_filter_delete(struct access_list *access,
@@ -539,22 +508,6 @@ void access_list_filter_delete(struct access_list *access,
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 	/* Run hook function. */
 	access_hook_delete(access);
-}
-
-/* Add new filter to the end of specified access_list. */
-void access_list_filter_add(struct access_list *access,
-			    struct filter *filter)
-{
-	struct filter *replace = NULL;
-
-	/* Automatic assignment of seq no. */
-	if (filter->seq == -1)
-		filter->seq = filter_new_seq_get(access);
-
-	/* Is there any same seq access list filter? */
-	if (access->tail && filter->seq <= access->tail->seq)
-		replace = filter_seq_check(access, filter->seq);
-	policy_object_edit(&access->obj, replace, filter);
 }
 
 void access_list_filter_update(struct access_list *access)

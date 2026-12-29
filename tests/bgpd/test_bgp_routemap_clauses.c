@@ -1430,7 +1430,7 @@ static void other_family_cases(void)
 	any->type = FILTER_PERMIT;
 	any->seq = 5;
 	any->u.zfilter.prefix.family = AF_ETHERNET;
-	access_list_filter_add(any->acl, any);
+	policy_object_edit(&any->acl->obj, NULL, any);
 
 	label_path_init(&lp, UNICAST);
 	wrong = family_check(&lp.path);

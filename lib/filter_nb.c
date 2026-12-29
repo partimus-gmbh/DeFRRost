@@ -246,7 +246,7 @@ static int lib_access_list_entry_create(struct nb_cb_create_args *args)
 
 	acl = nb_running_get_entry(args->dnode, NULL, true);
 	f->acl = acl;
-	access_list_filter_add(acl, f);
+	policy_object_edit(&acl->obj, NULL, f);
 	nb_running_set_entry(args->dnode, f);
 
 	return NB_OK;

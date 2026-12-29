@@ -52,7 +52,7 @@ static inline void family_wildcard_list(afi_t afi, const char *name, const char 
 		assert(inet_pton(AF_INET6, address, &filter->u.cfilter.addr6) == 1);
 		assert(inet_pton(AF_INET6, mask, &filter->u.cfilter.addr6_mask) == 1);
 	}
-	access_list_filter_add(list, filter);
+	policy_object_edit(&list->obj, NULL, filter);
 }
 
 static inline void family_lists(void)
