@@ -6,7 +6,8 @@
  * maps. rib_update_table() and zebra_evaluate_rnh() are counted and not done.
  * A table is imported, for unicast and for multicast routes: how often its one
  * route is asked of the map of the import, zebra_import_table_route_map_check(),
- * is counted. The answer is no, rib_delete() is not done.
+ * is counted. The answer is no, rib_delete() is not done. A map that sets
+ * something is bound at several places, the warnings in the log are counted.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -113,6 +114,27 @@ static void check(const char *name, bool ok)
 	failed = 1;
 }
 
+/* the warnings of a "set" that has no effect, by the use they name */
+static unsigned int warned_tracking, warned_import;
+
+static void warning_heard(struct zlog_target *zt, struct zlog_msg *msgs[], size_t count)
+{
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < count; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		if (!memmem(text, len, " has no effect there", 20))
+			continue;
+		if (memmem(text, len, " of next hop tracking:", 22))
+			warned_tracking++;
+		if (memmem(text, len, " of a table import:", 19))
+			warned_import++;
+	}
+}
+
+static struct zlog_target warnings = { .prio_min = LOG_WARNING, .logfn = warning_heard };
+
 static bool drained;
 
 static void drain_end(struct event *event)
@@ -202,6 +224,49 @@ static void import_cases(void)
 	route_unlock_node(rn);
 }
 
+/*
+ * Two maps with a "set", which does nothing there. SETS is that of two
+ * protocols and of the next hops of two VRFs and of two table imports,
+ * SETS-TOO of one more protocol.
+ */
+static void warning_cases(void)
+{
+	static const char *const names[] = { "SETS", "SETS-TOO" };
+	struct route_map_index *entry;
+	unsigned int i;
+
+	for (i = 0; i < array_size(names); i++) {
+		entry = route_map_index_get(route_map_get(names[i]), RMAP_PERMIT, 10);
+		if (route_map_add_set(entry, "src", "192.0.2.1") != RMAP_COMPILE_SUCCESS)
+			failed = 1;
+	}
+	ip_nht_rm_add(&zvrfs[0], "SETS", ZEBRA_ROUTE_OSPF, AFI_IP);
+	ip_nht_rm_add(&zvrfs[0], "SETS", ZEBRA_ROUTE_ISIS, AFI_IP);
+	ip_nht_rm_add(&zvrfs[1], "SETS", ZEBRA_ROUTE_OSPF, AFI_IP);
+	ip_nht_rm_add(&zvrfs[0], "SETS-TOO", ZEBRA_ROUTE_CONNECT, AFI_IP);
+	zebra_add_import_table_route_map(AFI_IP, SAFI_UNICAST, "SETS", 11);
+	zebra_add_import_table_route_map(AFI_IP, SAFI_UNICAST, "SETS", 12);
+	drain();
+
+	zlog_target_replace(NULL, &warnings);
+	change("SETS", NULL);
+	drain();
+	check("a changed map that sets something is one warning for each use",
+	      warned_tracking == 1 && warned_import == 1);
+
+	warned_tracking = warned_import = 0;
+	change("SETS", "SETS-TOO");
+	drain();
+	check("two of them are one for each map and use",
+	      warned_tracking == 2 && warned_import == 1);
+
+	warned_tracking = warned_import = 0;
+	change("STATIC", NULL);
+	drain();
+	check("another map warns of nothing", !warned_tracking && !warned_import);
+	zlog_target_replace(&warnings, NULL);
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const maps[] = { "STATIC", "BGP",	     "TRACK-STATIC", "TRACK-BGP",
@@ -261,6 +326,7 @@ int main(int argc, char **argv)
 
 	SET_FLAG(vrfs[0]->status, VRF_ACTIVE);
 	import_cases();
+	warning_cases();
 
 	/* the second change comes 600 ms behind the first, 400 ms before its delay is over */
 	zebra_route_map_set_delay_timer(1);
