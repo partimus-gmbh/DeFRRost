@@ -29,7 +29,10 @@ struct policy_value_builder;
 /* Not a member. */
 #define POLICY_VALUE_NONE UINT32_MAX
 
-/* A set of values of size bytes. An open member has the first open_size bytes, 0 for none. */
+/*
+ * A set of values of size bytes. An open member has the first open_size bytes,
+ * fewer than size, 0 for none. Both are one of 2, 4, 6, 8 and 12, else NULL.
+ */
 extern struct policy_value_builder *policy_value_builder_new(uint8_t size, uint8_t open_size);
 extern void policy_value_builder_add(struct policy_value_builder *builder, const void *value);
 extern void policy_value_builder_add_open(struct policy_value_builder *builder, const void *head);

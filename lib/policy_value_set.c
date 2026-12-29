@@ -47,6 +47,7 @@ VALUE_CMP(12)
 
 typedef int (*value_cmp)(const void *a, const void *b);
 
+/* NULL for a size that no value has. */
 static value_cmp value_cmp_of(uint8_t size)
 {
 	switch (size) {
@@ -61,7 +62,6 @@ static value_cmp value_cmp_of(uint8_t size)
 	case 12:
 		return value_cmp_12;
 	}
-	assert(!"a size of values that nobody has");
 	return NULL;
 }
 
@@ -130,9 +130,11 @@ static struct sorted sorted_of(uint8_t *octets, uint8_t size)
 
 struct policy_value_builder *policy_value_builder_new(uint8_t size, uint8_t open_size)
 {
-	struct policy_value_builder *builder = XCALLOC(MTYPE_POLICY_VALUE_SET, sizeof(*builder));
+	struct policy_value_builder *builder;
 
-	assert(size <= POLICY_VALUE_SIZE_MAX && open_size < size);
+	if (!value_cmp_of(size) || open_size >= size || (open_size && !value_cmp_of(open_size)))
+		return NULL;
+	builder = XCALLOC(MTYPE_POLICY_VALUE_SET, sizeof(*builder));
 	builder->size = size;
 	builder->open_size = open_size;
 	return builder;
