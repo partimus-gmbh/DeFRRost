@@ -14,6 +14,7 @@
 #include "resolver.h"
 
 #include "bgpd/bgp_bmp_fanq.h"
+#include "bgpd/bgp_policy_bind.h"
 
 #define BMP_VERSION_3	3
 
@@ -210,8 +211,9 @@ struct bmp_targets {
 
 	struct bmp_listeners_head listeners;
 
-	char *acl_name;
-	char *acl6_name;
+	/* the stations that may connect, every one while none is configured or there */
+	struct bgp_dlist acl;
+	struct bgp_dlist acl6;
 	char *sysdescr;
 	char *sysname;
 #define BMP_STAT_DEFAULT_TIMER	60000

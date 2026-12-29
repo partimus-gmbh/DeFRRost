@@ -20,6 +20,7 @@
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_routemap_nb.h"
@@ -246,6 +247,40 @@ static void debug_case(void)
 	vty_close(vty);
 }
 
+static bool access_list_held(const char *name)
+{
+	return policy_object_find(POLICY_ACCESS_LIST, AFI_IP, POLICY_SPACE_CONFIG, name) != NULL;
+}
+
+/*
+ * The access-list of a distance, which nothing defines: it is there as long as
+ * it is held. The instance is the one that debug_case() leaves.
+ */
+static void distance_case(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp *bgp = bgp_get_default();
+	struct nb_config *candidate;
+	struct prefix from;
+	bool ok;
+
+	str2prefix("192.0.2.0/24", &from);
+	bgp_af_distance_source_set(bgp, AFI_IP, SAFI_UNICAST, &from, 50, "NEAR");
+	ok = access_list_held("NEAR");
+	bgp_af_distance_source_set(bgp, AFI_IP, SAFI_UNICAST, &from, 50, "FAR");
+	check("distance: another access-list",
+	      ok && !access_list_held("NEAR") && access_list_held("FAR"));
+	bgp_af_distance_source_unset(bgp, AFI_IP, SAFI_UNICAST, &from, 50, &out);
+	bgp_cfg_out_fini(&out);
+	check("distance: its end", !access_list_held("FAR"));
+
+	bgp_af_distance_source_set(bgp, AFI_IP, SAFI_UNICAST, &from, 50, "NEAR");
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, "/frr-vrf:vrf[name='default']/frr-bgp:bgp", NULL);
+	commit(candidate);
+	check("distance: the end of the instance", !access_list_held("NEAR"));
+}
+
 int main(void)
 {
 	unsigned int i;
@@ -260,6 +295,7 @@ int main(void)
 	for (i = 0; i < array_size(instance_maps); i++)
 		place_case("instance", "", &instance_maps[i]);
 	debug_case();
+	distance_case();
 	model_process_shutdown();
 
 	printf("end.\n");

@@ -47,4 +47,7 @@ for case in ["is not there gives nothing", "comes", "changes", "goes"]:
         "debug: %s %s" % ("a list that" if "gives" in case else "the list", case)
     )
 
+for case in ["another access-list", "its end", "the end of the instance"]:
+    TestBgpPolicyHolders.okfail("distance: " + case)
+
 TestBgpPolicyHolders.exit_cleanly()

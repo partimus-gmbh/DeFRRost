@@ -1232,8 +1232,8 @@ struct bgp_distance {
 	/* Distance value for the IP source prefix. */
 	uint8_t distance;
 
-	/* Name of the access-list to be matched. */
-	char *access_list;
+	/* the routes that it is for, every one while none is configured */
+	struct bgp_dlist access_list;
 };
 
 extern struct bgp_distance *bgp_distance_new(void);

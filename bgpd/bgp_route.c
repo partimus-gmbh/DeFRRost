@@ -19016,6 +19016,7 @@ struct bgp_distance *bgp_distance_new(void)
 
 void bgp_distance_free(struct bgp_distance *bdistance)
 {
+	bgp_dlist_bind(&bdistance->access_list, AFI_UNSPEC, NULL);
 	XFREE(MTYPE_BGP_DISTANCE, bdistance);
 }
 
@@ -19038,7 +19039,6 @@ void bgp_address_family_distance_delete(struct bgp *bgp)
 			if (!bgp_dest_has_bgp_path_info_data(dest))
 				continue;
 			bdistance = bgp_dest_get_bgp_distance_info(dest);
-			XFREE(MTYPE_AS_LIST, bdistance->access_list);
 			bgp_distance_free(bdistance);
 
 			bgp_dest_set_bgp_distance_info(dest, NULL);
@@ -19085,8 +19085,8 @@ uint8_t bgp_distance_apply(const struct prefix *p, struct bgp_path_info *pinfo,
 		bdistance = bgp_dest_get_bgp_distance_info(dest);
 		bgp_dest_unlock_node(dest);
 
-		if (bdistance->access_list) {
-			alist = access_list_lookup(afi, bdistance->access_list);
+		if (bdistance->access_list.name) {
+			alist = bgp_dlist_list(&bdistance->access_list);
 			if (alist
 			    && access_list_apply(alist, p) == FILTER_PERMIT)
 				return bdistance->distance;
@@ -19141,7 +19141,7 @@ void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t afi, safi_t safi
 
 /*
  * The access-list name changed (an entry added or removed, the list made or
- * deleted): bgp_distance_apply() reads it by name for every route it gives
+ * deleted): bgp_distance_apply() asks it for every route it gives
  * zebra, so every family of bgp whose distances of an IP source prefix name
  * it goes to zebra again, once, as after a change of the distance itself. A
  * missing list gives the ordinary distance (bgp_distance_apply()), so a
@@ -19162,8 +19162,8 @@ void bgp_distance_access_list_update(struct bgp *bgp, const char *name)
 		for (dest = bgp_table_top(bgp->distance_table[afi][safi]); dest;
 		     dest = bgp_route_next(dest)) {
 			bdistance = bgp_dest_get_bgp_distance_info(dest);
-			if (!bdistance || !bdistance->access_list ||
-			    !strmatch(bdistance->access_list, name))
+			if (!bdistance || !bdistance->access_list.name ||
+			    !strmatch(bdistance->access_list.name, name))
 				continue;
 			bgp_dest_unlock_node(dest);
 			bgp_announce_routes_distance_update(bgp, afi, safi);
@@ -19574,8 +19574,7 @@ void bgp_config_write_distance(struct vty *vty, struct bgp *bgp, afi_t afi,
 		bdistance = bgp_dest_get_bgp_distance_info(dest);
 		if (bdistance != NULL)
 			vty_out(vty, "  distance %d %pFX %s\n", bdistance->distance,
-				bgp_dest_get_prefix(dest),
-				bdistance->access_list ? bdistance->access_list : "");
+				bgp_dest_get_prefix(dest), bdistance->access_list.name ?: "");
 	}
 }
 

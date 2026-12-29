@@ -1178,7 +1178,7 @@ static void distance_sources_install(struct af_at *at)
 			has = bgp_dest_get_bgp_distance_info(dest);
 			bgp_dest_unlock_node(dest);
 		}
-		if (has && has->distance == distance && !has->access_list)
+		if (has && has->distance == distance && !has->access_list.name)
 			continue;
 		/* no refusal */
 		bgp_af_distance_source_set(at->bgp, at->afi, at->safi, &p, distance, NULL);

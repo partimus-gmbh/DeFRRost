@@ -489,10 +489,7 @@ enum bgp_cfg_result bgp_af_distance_source_set(struct bgp *bgp, afi_t afi, safi_
 	/* Set distance value. */
 	bdistance->distance = distance;
 
-	/* Reset access-list configuration. */
-	XFREE(MTYPE_AS_LIST, bdistance->access_list);
-	if (access_list)
-		bdistance->access_list = XSTRDUP(MTYPE_AS_LIST, access_list);
+	bgp_dlist_bind(&bdistance->access_list, afi, access_list);
 
 	return BGP_CFG_OK;
 }
@@ -518,7 +515,6 @@ enum bgp_cfg_result bgp_af_distance_source_unset(struct bgp *bgp, afi_t afi, saf
 		return ret;
 	}
 
-	XFREE(MTYPE_AS_LIST, bdistance->access_list);
 	bgp_distance_free(bdistance);
 
 	bgp_dest_set_bgp_path_info(dest, NULL);

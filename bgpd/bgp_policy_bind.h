@@ -62,7 +62,7 @@ static inline void bgp_rmap_copy_end(struct bgp_rmap *bind)
 	*bind = (struct bgp_rmap){};
 }
 
-/* The access-list of a distribute-list. */
+/* An access-list: of a distribute-list, of a distance, of a BMP target. */
 struct bgp_dlist {
 	const char *name;
 	struct access_list *held;
