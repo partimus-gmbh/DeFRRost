@@ -11,9 +11,12 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "filter.h"
 #include "frrevent.h"
 #include "linklist.h"
 #include "memory.h"
+#include "plist.h"
+#include "policy_object.h"
 #include "printfrr.h"
 #include "privs.h"
 #include "vrf.h"
@@ -25,6 +28,7 @@
 #include "ospf6d/ospf6_route.h"
 #include "ospf6d/ospf6_zebra.h"
 #include "ospf6d/ospf6_top.h"
+#include "ospf6d/ospf6_area.h"
 #include "ospf6d/ospf6_asbr.h"
 #include "ospf6d/ospf6d.h"
 
@@ -74,6 +78,31 @@ static bool has(const struct ospf6_route *route, uint32_t cost, uint8_t metric_t
 	return false;
 }
 
+static bool list_exists(const char *name)
+{
+	return policy_object_find(POLICY_PREFIX_LIST, AFI_IP6, POLICY_SPACE_CONFIG, name) ||
+	       policy_object_find(POLICY_ACCESS_LIST, AFI_IP6, POLICY_SPACE_CONFIG, name);
+}
+
+/* The lists of an area are its own from their configuration to the end of the area. */
+static void area_list_cases(struct ospf6 *ospf6)
+{
+	struct ospf6_area *oa = ospf6_area_create(htonl(1), ospf6, OSPF6_AREA_FMT_DOTTEDQUAD);
+
+	prefix_list_bind(&oa->plist_in, AFI_IP6, "IN");
+	prefix_list_bind(&oa->plist_out, AFI_IP6, "OUT");
+	access_list_bind(&oa->import_list, AFI_IP6, "IMPORT");
+	access_list_bind(&oa->export_list, AFI_IP6, "EXPORT");
+	ospf6_area_no_config_delete(oa);
+	check("an area whose lists nothing defines is configured all the same",
+	      listnode_lookup(ospf6->area_list, oa) && list_exists("IN") && list_exists("OUT") &&
+		      list_exists("IMPORT") && list_exists("EXPORT"));
+	ospf6_area_delete(oa);
+	check("the lists of an area end with it", !list_exists("IN") && !list_exists("OUT") &&
+							  !list_exists("IMPORT") &&
+							  !list_exists("EXPORT"));
+}
+
 int main(int argc, char **argv)
 {
 	static const struct object_set sets[] = {
@@ -117,5 +146,6 @@ int main(int argc, char **argv)
 			   object_end_names[end]);
 		check(what, has(redistributed(&ospf6, none, OBJECT_ACCEPT), 20, 2, ROUTE_TAG));
 	}
+	area_list_cases(&ospf6);
 	return failed ? 1 : 0;
 }
