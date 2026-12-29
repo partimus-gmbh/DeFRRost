@@ -81,21 +81,24 @@ class Source:
             self.BOTH,
         ) = [prefix % number for number in (1, 2, 3, 5, 6, 7, 8, 9)]
 
-    def set(self, allow=None, gate=None, local_as=None):
-        """allow-own-as, allow-own-as-route-map and the container local-as of
-        the neighbor. None: unset."""
+    def set(self, allow=None, gate=None, local_as=None, run=None):
+        """allow-own-as, allow-own-as-route-map, allow-own-as-only-consecutive
+        (run) and the container local-as of the neighbor. None: unset."""
         family = "/address-family/" + self.family
         edits = [("remove", self.neighbor + "/local-as", None)]
         for holder in self.holders:
             edits += [
                 ("remove", holder + family + "/allow-own-as", None),
                 ("remove", holder + family + "/allow-own-as-route-map", None),
+                ("remove", holder + family + "/allow-own-as-only-consecutive", None),
             ]
         leaves = {}
         if allow is not None:
             leaves["allow-own-as"] = allow
         if gate is not None:
             leaves["allow-own-as-route-map"] = gate
+        if run is not None:
+            leaves["allow-own-as-only-consecutive"] = run
         if leaves:
             edits.append(
                 ("merge", self.holder + family, {"frr-bgp:" + self.family: leaves})
@@ -283,6 +286,94 @@ def test_origin(source):
         [source.CLEAN, source.GREENS, source.ORIGIN, source.TWICE],
         [source.TRANSIT],
     )
+
+
+@SOURCES
+def test_unlimited(source):
+    "It may stand in it anywhere and in any number, for a VRF too."
+    source.set(allow="unlimited")
+    want = [source.CLEAN, source.ORIGIN, source.TRANSIT, source.TWICE, source.BOTH]
+    expect_received(source, want + [source.GREENS, source.GREENS_TRANSIT])
+    expect_imported(source, "BLUE", want)
+    expect_imported(source, "GREEN", want + [source.GREENS, source.GREENS_TRANSIT])
+
+
+@SOURCES
+def test_only_consecutive(source):
+    """Side by side alone: BOTH has the AS of the router twice with another one
+    between. False is as unset."""
+    source.set(allow="unlimited", run=True)
+    want = [source.CLEAN, source.ORIGIN, source.TRANSIT, source.TWICE]
+    expect_received(source, want, [source.BOTH])
+    expect_imported(source, "BLUE", want, [source.BOTH])
+    source.set(allow="unlimited", run=False)
+    expect_received(source, want + [source.BOTH])
+    expect_imported(source, "BLUE", want + [source.BOTH])
+    source.set(allow=1, run=True)
+    expect_received(source, [source.CLEAN, source.ORIGIN], [source.TWICE, source.BOTH])
+
+
+@SOURCES
+def test_zero(source):
+    "0 allows nothing."
+    source.set(allow=1)
+    expect_received(source, [source.CLEAN, source.ORIGIN])
+    source.set(allow=0)
+    expect_received(source, [source.CLEAN, source.GREENS], [source.ORIGIN])
+    expect_imported(source, "GREEN", [source.CLEAN], [source.GREENS])
+
+
+def test_neighbor_over_its_group():
+    "Each leaf comes from the neighbor where it has one, else from its group."
+    family = RED4.neighbor + "/address-family/ipv4-unicast"
+    RED4_GROUP.set(allow="unlimited", run=True)
+    expect_received(RED4, [RED4.CLEAN, RED4.TWICE], [RED4.BOTH])
+    edits_ok(
+        get_topogen().gears["r1"],
+        [
+            (
+                "merge",
+                family + "/allow-own-as-only-consecutive",
+                {"frr-bgp:allow-own-as-only-consecutive": False},
+            )
+        ],
+    )
+    expect_received(RED4, [RED4.CLEAN, RED4.TWICE, RED4.BOTH])
+    edits_ok(
+        get_topogen().gears["r1"],
+        [("merge", family + "/allow-own-as", {"frr-bgp:allow-own-as": 0})],
+    )
+    expect_received(RED4, [RED4.CLEAN], [RED4.ORIGIN, RED4.TWICE])
+
+
+@pytest.mark.parametrize(
+    "allow, run, want",
+    [
+        (None, None, {}),
+        (0, None, {"allowAsInCount": 0}),
+        (255, None, {"allowAsInCount": 255}),
+        ("origin", None, {"allowAsInOrigin": True}),
+        ("unlimited", None, {"allowAsInUnlimited": True}),
+        ("unlimited", False, {"allowAsInUnlimited": True}),
+        (2, True, {"allowAsInCount": 2, "allowAsInOnlyConsecutive": True}),
+    ],
+)
+def test_show(allow, run, want):
+    "show bgp neighbors says the setting."
+    RED4.set(allow=allow, run=run)
+
+    def check():
+        out = (
+            get_topogen()
+            .gears["r1"]
+            .vtysh_cmd("show bgp vrf RED neighbors 192.0.2.2 json", isjson=True)
+        )
+        family = out["192.0.2.2"]["addressFamilyInfo"]["ipv4Unicast"]
+        have = {k: v for k, v in family.items() if k.startswith("allowAsIn")}
+        return None if have == want else have
+
+    _, result = topotest.run_and_expect(check, None, count=30, wait=1)
+    assert result is None, result
 
 
 def test_gate_denies():

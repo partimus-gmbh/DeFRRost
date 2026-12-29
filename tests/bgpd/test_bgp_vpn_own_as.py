@@ -15,6 +15,7 @@ for case in [
     "receipt and a VRF answer a change differently",
     "a VRF begins to import behind the change",
     "the setting of a group",
+    "the leaves at the neighbor and at its group",
     "the value of labeled unicast",
     "a neighbor is made again",
     "a route that is held back comes again as it was",

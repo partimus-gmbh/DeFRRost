@@ -102,12 +102,23 @@ static const struct setting {
 	/* the name of a route-map beside it: DENY-ALL, PERMIT-ALL */
 	const char *gate;
 } settings[] = {
-	{ { OWN_AS_NONE }, NULL },	     { { OWN_AS_COUNT, 1 }, NULL },
-	{ { OWN_AS_COUNT, 2 }, NULL },	     { { OWN_AS_ORIGIN }, NULL },
-	{ { OWN_AS_COUNT, 2 }, "DENY-ALL" }, { { OWN_AS_ORIGIN }, "PERMIT-ALL" },
-	{ { OWN_AS_ORIGIN }, "DENY-ALL" },   { { OWN_AS_UNLIMITED, 0, true }, NULL },
+	{ { OWN_AS_NONE }, NULL },
+	{ { OWN_AS_COUNT, 1 }, NULL },
+	{ { OWN_AS_COUNT, 2 }, NULL },
+	{ { OWN_AS_ORIGIN }, NULL },
+	{ { OWN_AS_COUNT, 2 }, "DENY-ALL" },
+	{ { OWN_AS_ORIGIN }, "PERMIT-ALL" },
+	{ { OWN_AS_ORIGIN }, "DENY-ALL" },
+	{ { OWN_AS_UNLIMITED, 0, true }, NULL },
+	/* the matrix has those above */
+	{ { OWN_AS_UNLIMITED }, NULL },
+	{ { OWN_AS_COUNT, 0 }, NULL },
+	{ { OWN_AS_COUNT, 255 }, NULL },
+	{ { OWN_AS_COUNT, 2, true }, NULL },
+	{ { OWN_AS_ORIGIN, 0, true }, NULL },
+	{ { OWN_AS_COUNT, 0, true }, NULL },
 };
-#define IN_MATRIX array_size(settings)
+#define IN_MATRIX 8
 
 static int failed, bad;
 static unsigned int wrong;
@@ -261,7 +272,7 @@ static void add_export(struct fbuf *text, unsigned int rd)
 	bprintfrr(text, "\"global-admin\":65002,\"local-admin\":10}]}}}}");
 }
 
-static void tree_apply(void)
+static bool tree_committed(void)
 {
 	char buf[8192];
 	struct fbuf text = { .buf = buf, .pos = buf, .len = sizeof(buf) - 1 };
@@ -298,7 +309,12 @@ static void tree_apply(void)
 	add_export(&text, 7);
 	bprintfrr(&text, "}}]}");
 	*text.pos = '\0';
-	if (!model_committed(buf)) {
+	return model_committed(buf);
+}
+
+static void tree_apply(void)
+{
+	if (!tree_committed()) {
 		printf("the tree is refused: %s\n", model_refusal());
 		exit(2);
 	}
@@ -899,6 +915,91 @@ static void group_case(void)
 	end_case("the setting of a group");
 }
 
+/* The leaves of setting to, "" for none. */
+static const char *leaves_text(size_t to)
+{
+	const struct own_as_allowance *allowance = &settings[to].allowance;
+	static char text[100];
+
+	*text = '\0';
+	if (allowance->kind == OWN_AS_COUNT)
+		snprintfrr(text, sizeof(text), "\"allow-own-as\":%u,", allowance->number);
+	else if (allowance->kind != OWN_AS_NONE)
+		snprintfrr(text, sizeof(text), "\"allow-own-as\":\"%s\",",
+			   allowance->kind == OWN_AS_ORIGIN ? "origin" : "unlimited");
+	if (allowance->only_consecutive)
+		strlcat(text, "\"allow-own-as-only-consecutive\":true,", sizeof(text));
+	return text;
+}
+
+static size_t setting_of(enum own_as_kind kind, uint8_t number, bool only_consecutive)
+{
+	const struct own_as_allowance want = { kind, number, only_consecutive };
+	size_t i;
+
+	for (i = 0; i < array_size(settings); i++)
+		if (!settings[i].gate && own_as_allowance_same(&settings[i].allowance, &want))
+			return i;
+	assert(!"no such setting");
+	return 0;
+}
+
+/* Every value of the leaves, at the neighbor, at its group, and one over the other. */
+static void leaves_case(void)
+{
+	const size_t two = setting_of(OWN_AS_COUNT, 2, false);
+	const size_t two_run = setting_of(OWN_AS_COUNT, 2, true);
+	const size_t none = setting_of(OWN_AS_COUNT, 0, false);
+	char group[300];
+	const char **more;
+	size_t s, i;
+
+	for (s = 0; s < SENDERS; s++) {
+		restart();
+		more = s == OF_RED ? &red_more : &def_more;
+		for (i = 0; i < array_size(settings); i++) {
+			if (settings[i].gate)
+				continue;
+			leaves_of[s] = leaves_text(i);
+			commit(s, i, "at the neighbor");
+			send_all(s);
+			run_queues();
+		}
+		leaves_of[s] = "";
+		commit(s, 0, "unset at the neighbor");
+
+		more_of[s] = "\"group\":\"GOLD\",";
+		*more = group;
+		for (i = 0; i < array_size(settings); i++) {
+			if (settings[i].gate)
+				continue;
+			group_write(group, sizeof(group), s, leaves_text(i));
+			commit(s, i, "at the group");
+			send_all(s);
+			run_queues();
+		}
+
+		group_write(group, sizeof(group), s, leaves_text(two_run));
+		commit(s, two_run, "2 in one run at the group");
+		leaves_of[s] = "\"allow-own-as-only-consecutive\":false,";
+		commit(s, two, "the neighbor takes the number and not the rest");
+		leaves_of[s] = "\"allow-own-as\":0,";
+		commit(s, setting_of(OWN_AS_COUNT, 0, true), "0 hides the number of the group");
+		leaves_of[s] = "\"allow-own-as\":0,\"allow-own-as-only-consecutive\":false,";
+		commit(s, none, "0 hides it, and no run counts");
+		group_write(group, sizeof(group), s, leaves_text(two));
+		leaves_of[s] = "\"allow-own-as-only-consecutive\":true,";
+		commit(s, two_run, "the neighbor narrows the number of its group");
+
+		*more = "\"group\":[{\"name\":\"GOLD\"}],";
+		check(!tree_committed() && strstr(model_refusal(), "needs allow-own-as"),
+		      "only-consecutive without allow-own-as is refused");
+		leaves_of[s] = "\"allow-own-as-only-consecutive\":false,";
+		commit(s, 0, "false says nothing without it");
+	}
+	end_case("the leaves at the neighbor and at its group");
+}
+
 /* labeled unicast gives the value of the unicast slot while it is enabled */
 static void labeled_case(void)
 {
@@ -1036,6 +1137,7 @@ int main(void)
 	two_answers_case();
 	later_importer_case();
 	group_case();
+	leaves_case();
 	labeled_case();
 	again_case();
 	duplicate_case();
