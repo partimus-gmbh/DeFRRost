@@ -694,6 +694,7 @@ tests/lib/test_nb_first_node.c
 tests/lib/test_nb_implicit_defaults.c
 tests/lib/test_nb_key_quotes.c
 tests/lib/test_nhg_numbers.c
+tests/lib/test_policy_answers.c
 tests/lib/test_policy_chain.c
 tests/lib/test_policy_community_set.c
 tests/lib/test_policy_hold.c
