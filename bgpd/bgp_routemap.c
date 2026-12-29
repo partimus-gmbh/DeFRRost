@@ -2053,10 +2053,8 @@ static void *route_match_ecommunity_compile(const char *arg)
 
 /* Route map commands for community matching. */
 static const struct route_map_rule_cmd route_match_ecommunity_cmd = {
-	"extcommunity",
-	route_match_ecommunity,
-	route_match_ecommunity_compile,
-	rmap_community_free,
+	"extcommunity",	     route_match_ecommunity,	    route_match_ecommunity_compile,
+	rmap_community_free, route_match_get_community_key,
 };
 
 /* `match nlri` and `set nlri` are replaced by `address-family ipv4`
