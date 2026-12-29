@@ -48,6 +48,8 @@ bgpd/bgp_community_wellknown.c
 bgpd/bgp_community_wellknown.h
 bgpd/bgp_copy.c
 bgpd/bgp_copy.h
+bgpd/bgp_dpath.c
+bgpd/bgp_dpath.h
 bgpd/bgp_evpn_attach.c
 bgpd/bgp_evpn_attach.h
 bgpd/bgp_evpn_attach_decide.c
