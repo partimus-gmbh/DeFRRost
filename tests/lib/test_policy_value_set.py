@@ -15,6 +15,7 @@ for what in (
     "sets of 100000 values",
     "a set without members answers no",
     "a set of MAC addresses compares the whole address",
+    "a builder is made for a size that values have, for no other",
 ):
     TestPolicyValueSet.okfail(what)
 TestPolicyValueSet.exit_cleanly()

@@ -309,6 +309,29 @@ static void check_empty(void)
 	policy_value_builder_free(NULL);
 }
 
+/* A builder of a size that is none of the known ones is not made, so no set fails at its end. */
+static void check_sizes(void)
+{
+	static const uint8_t known[] = { 2, 4, 6, 8, 12 };
+	struct policy_value_builder *builder;
+	unsigned int size, open_size, i;
+	bool size_known, open_known;
+
+	for (size = 0; size < 256; size++)
+		for (open_size = 0; open_size < 16; open_size++) {
+			size_known = false;
+			open_known = !open_size;
+			for (i = 0; i < array_size(known); i++) {
+				size_known = size_known || known[i] == size;
+				open_known = open_known || known[i] == open_size;
+			}
+			builder = policy_value_builder_new(size, open_size);
+			expect((builder != NULL) == (size_known && open_known && open_size < size),
+			       "a size is taken that has no comparison, or a known one is not");
+			policy_value_builder_free(builder);
+		}
+}
+
 static void check_mac(void)
 {
 	struct policy_value_builder *builder = policy_mac_builder_new();
@@ -350,5 +373,7 @@ int main(int argc, char **argv)
 	result("a set without members answers no");
 	check_mac();
 	result("a set of MAC addresses compares the whole address");
+	check_sizes();
+	result("a builder is made for a size that values have, for no other");
 	return failed;
 }

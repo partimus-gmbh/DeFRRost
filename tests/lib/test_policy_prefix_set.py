@@ -19,6 +19,8 @@ for what in (
     "the hits of an entry survive a new set",
     "the lowest number of an ordered list decides, as in a prefix-list",
     "the numbers and bounds of an ordered list at their ends",
+    "an ordered list without entries takes everything, as a prefix-list does",
+    "the hits of two ranges of one prefix go by their bounds",
 ):
     TestPolicyPrefixSet.okfail(what)
 TestPolicyPrefixSet.exit_cleanly()

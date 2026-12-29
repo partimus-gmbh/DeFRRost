@@ -710,6 +710,102 @@ static void check_numbered_edges(void)
 	policy_prefix_set_free(set);
 }
 
+/* A prefix-list that is there and has no entry takes every prefix, one that is not there none. */
+static void check_numbered_empty(void)
+{
+	struct prefix_list *plist = prefix_list_get(AFI_IP, prefix_list_space_new(), "empty");
+	struct policy_prefix_set *set =
+		policy_prefix_builder_finish(policy_prefix_builder_new_ordered(), NULL);
+	struct policy_prefix_builder *builder = policy_prefix_builder_new_ordered();
+	unsigned int address;
+	struct prefix four, six;
+
+	(void)str2prefix("10.0.0.1/32", &four);
+	(void)str2prefix("2001:db8::1/128", &six);
+	for (address = 0; address < 2; address++) {
+		expect((prefix_list_apply_ext(plist, NULL, &four, address) == PREFIX_PERMIT) ==
+			       policy_prefix_set_match(set, &four, address),
+		       "another answer than that of an empty prefix-list");
+		expect(policy_prefix_set_match(set, &six, address), "the other family is denied");
+		expect(!policy_prefix_set_match(NULL, &four, address), "no list permits");
+	}
+	expect(policy_prefix_set_decider(set, &four, false) == POLICY_PREFIX_NONE,
+	       "an entry of a list without entries decides");
+	policy_prefix_set_free(set);
+
+	/* one entry, and neither what it leaves nor the other family passes */
+	expect(policy_prefix_builder_add_numbered(builder, 5, true, &four, 0, 0), "an entry");
+	set = policy_prefix_builder_finish(builder, NULL);
+	four.prefixlen = 31;
+	expect(!policy_prefix_set_match(set, &four, false) &&
+		       !policy_prefix_set_match(set, &six, false),
+	       "a list with an entry permits what it does not name");
+	policy_prefix_set_free(set);
+	prefix_list_delete(plist);
+}
+
+static uint64_t hits_of(const struct policy_prefix_set *set, uint8_t shortest, uint8_t longest)
+{
+	struct policy_prefix_entry entry;
+	uint32_t i;
+
+	for (i = 0; i < policy_prefix_set_count(set); i++) {
+		policy_prefix_set_entry(set, i, &entry);
+		if (entry.shortest == shortest && entry.longest == longest)
+			return entry.hits;
+	}
+	return UINT64_MAX;
+}
+
+static struct policy_prefix_set *ranges(const struct policy_prefix_set *old,
+					const uint8_t (*bounds)[2], unsigned int count)
+{
+	struct policy_prefix_builder *builder = policy_prefix_builder_new();
+	struct prefix prefix;
+	unsigned int i;
+
+	(void)str2prefix("10.0.0.0/8", &prefix);
+	for (i = 0; i < count; i++)
+		expect(policy_prefix_builder_add(builder, &prefix, POLICY_PREFIX_RANGE,
+						 bounds[i][0], bounds[i][1]),
+		       "a range is refused");
+	return policy_prefix_builder_finish(builder, old);
+}
+
+/* Two ranges of one prefix differ by their bounds alone. */
+static void check_hits_of_ranges(void)
+{
+	static const uint8_t both[][2] = { { 16, 17 }, { 20, 21 } };
+	static const uint8_t other[][2] = { { 16, 18 }, { 20, 21 } };
+	static const uint8_t one[][2] = { { 20, 22 } };
+	struct policy_prefix_set *set = ranges(NULL, both, 2), *next;
+	struct prefix prefix;
+	unsigned int i;
+
+	(void)str2prefix("10.0.0.0/20", &prefix);
+	for (i = 0; i < 3; i++)
+		expect(policy_prefix_set_match(set, &prefix, false), "a hit of the second one");
+	prefix.prefixlen = 16;
+	expect(policy_prefix_set_match(set, &prefix, false), "a hit of the first one");
+
+	next = ranges(set, both, 2);
+	expect(hits_of(next, 16, 17) == 1 && hits_of(next, 20, 21) == 3,
+	       "the hits go to another range");
+	policy_prefix_set_free(set);
+	set = next;
+	/* the one with new bounds is a new one where two could be meant */
+	next = ranges(set, other, 2);
+	expect(hits_of(next, 16, 18) == 0 && hits_of(next, 20, 21) == 3,
+	       "a new range takes the hits of a range beside it");
+	policy_prefix_set_free(set);
+	set = next;
+	/* two become one with other bounds: neither is it */
+	next = ranges(set, one, 1);
+	expect(hits_of(next, 20, 22) == 0, "one range takes the hits of one of two");
+	policy_prefix_set_free(set);
+	policy_prefix_set_free(next);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -731,5 +827,9 @@ int main(int argc, char **argv)
 	result("the lowest number of an ordered list decides, as in a prefix-list");
 	check_numbered_edges();
 	result("the numbers and bounds of an ordered list at their ends");
+	check_numbered_empty();
+	result("an ordered list without entries takes everything, as a prefix-list does");
+	check_hits_of_ranges();
+	result("the hits of two ranges of one prefix go by their bounds");
 	return failed;
 }
