@@ -1419,6 +1419,17 @@ static bool is_left(const struct setup *left, unsigned int what)
 	return left->moves;
 }
 
+/*
+ * What disturbs a claim: a host, a row, a daemon or a port, not what a look, a read or a message
+ * does to a question that is under way. If calm it comes only when nothing goes on by itself
+ */
+static bool calm;
+
+static bool disturbs(unsigned int what)
+{
+	return what >= HOST_DIES && (what < LOOK_MISSES || what >= MAC_MOVES);
+}
+
 /* false: a promise is broken, and the walk is over */
 static bool walk(const struct world *from)
 {
@@ -1453,7 +1464,7 @@ static bool walk(const struct world *from)
 			}
 			on_path[seen_at(&key)] = false;
 		}
-		if (!is_left(&from->left, what))
+		if (!is_left(&from->left, what) || (calm && !rest && disturbs(what)))
 			continue;
 		w = *from;
 		if (!happen(&w, what))
@@ -1676,7 +1687,7 @@ static const struct setup setups[] = {
 	{ .moves = 1, .alone = true, .deaths = 1, .packets = 1 },
 };
 
-/* From here on the program without an argument takes one way to answer, and one claim */
+/* From here on the program without an argument has no kernel that keeps a silent host's row */
 #define SETUPS_SHORT 5
 /* and these are walked with an argument alone: tens of millions of states each */
 #define SETUPS_LONG 13
@@ -1692,8 +1703,11 @@ static bool in_short(enum start how, unsigned int which)
 }
 
 /*
- * The program with an argument walks all that there is, billions of states. Without one it
- * takes two of the twelve ways to answer, and one claim if a host has the address.
+ * The program with an argument walks all that there is, billions of states. Without one it takes
+ * less than a minute: one or two of the twelve ways to answer, two claims only with nothing else
+ * beside them where nobody has the address, and what disturbs a claim comes at any time only
+ * where nobody has the address and the MACs are known. Else it comes at rest. What is planted is
+ * walked without these limits, in the way to answer that shows it.
  */
 static bool walk_all;
 
@@ -1732,16 +1746,30 @@ static const char *const setup_names[] = {
 };
 
 static size_t states;
+/* enum way: the program without an argument walks the fault that is planted in this one */
+static unsigned int planted_way;
 
-/* The way of the answers, one host or two that answer, and what the kernel keeps */
 /*
- * What the program without an argument takes of the ways to answer. A look that misses a row
- * breaks a promise only where one leaf gets all answers and two hosts claim the address
+ * The ways to answer, in the numbers of walked_all(): who gets the answers, one host or two that
+ * answer, and what the kernel keeps
  */
-static bool walked_short(unsigned int which, unsigned int kind)
+enum way {
+	/* one leaf gets all answers: here a look that misses a row breaks a promise */
+	WAY_ONE_LEAF = 0,
+	/* the leaf that has asked */
+	WAY_ASKER = 2,
+	/* one leaf, and the kernel keeps the row of a host that is silent */
+	WAY_KEEPS = 6,
+};
+
+/* What the program without an argument takes of them */
+static bool walked_short(enum start start, unsigned int which, unsigned int kind)
 {
-	return kind == 2 || (kind == 6 && which < SETUPS_SHORT) ||
-	       (kind == 0 && (setups[which].misses || setups[which].losses));
+	if (fault != FAULT_NONE)
+		return kind == planted_way;
+	return kind == WAY_ASKER ||
+	       (kind == WAY_KEEPS && which < SETUPS_SHORT && (which || start != START_NOBODY)) ||
+	       (kind == WAY_ONE_LEAF && (setups[which].misses || setups[which].losses));
 }
 
 static enum promise walked_all(enum start start, unsigned int which)
@@ -1750,12 +1778,11 @@ static enum promise walked_all(enum start start, unsigned int which)
 		struct setup setup = setups[which];
 		enum promise promise;
 
-		if (!walk_all && !walked_short(which, kind))
+		if (!walk_all && !walked_short(start, which, kind))
 			continue;
-		if (!walk_all && fault == FAULT_NONE &&
-		    (start != START_NOBODY ||
-		     (which >= SETUPS_SHORT && !setup.misses && !setup.losses)))
+		if (!walk_all && fault == FAULT_NONE && (start != START_NOBODY || which))
 			setup.claims = MIN(setup.claims, 1);
+		calm = !walk_all && fault == FAULT_NONE && (start != START_NOBODY || setup.new_mac);
 		setup.answers_to = kind % 3;
 		setup.both_answer = kind / 3 % 2;
 		setup.keeps = kind / 6;
@@ -1776,30 +1803,41 @@ static const struct {
 	enum start start;
 	unsigned int setup;
 	enum promise breaks;
+	enum way way;
 } faults[] = {
-	{ FAULT_NOT_ASKED, "nobody asks", START_NOBODY, 0, BROKEN_REST },
-	{ FAULT_SILENT_ASKED, "a silent host is asked", START_BOTH_HEAR, 2, BROKEN_ASKED_TWICE },
-	{ FAULT_CLAIM_IS_ANSWER, "a claim is an answer", START_NOBODY, 0, BROKEN_UNHEARD },
-	{ FAULT_UNKNOWN_NOT_ASKED, "a new row is no claim", START_NOBODY, 0, BROKEN_REST },
+	{ FAULT_NOT_ASKED, "nobody asks", START_NOBODY, 0, BROKEN_REST, WAY_ASKER },
+	{ FAULT_SILENT_ASKED, "a silent host is asked", START_BOTH_HEAR, 2, BROKEN_ASKED_TWICE,
+	  WAY_ASKER },
+	{ FAULT_CLAIM_IS_ANSWER, "a claim is an answer", START_NOBODY, 0, BROKEN_UNHEARD,
+	  WAY_ASKER },
+	{ FAULT_UNKNOWN_NOT_ASKED, "a new row is no claim", START_NOBODY, 0, BROKEN_REST,
+	  WAY_ASKER },
 	{ FAULT_PEER_ENDS_NOTHING, "the answer at the peer ends no claim", START_NOBODY, 2,
-	  BROKEN_ASKED_TWICE },
-	{ FAULT_ROUTE_TAKES, "any route takes a claim", START_BOTH_HEAR, 0, BROKEN_UNDONE },
-	{ FAULT_NO_ROUTE_TAKES, "no route takes a claim", START_BOTH_HEAR, 0, BROKEN_REST },
-	{ FAULT_MAC_ASKS_NOBODY, "a MAC that comes asks nobody", START_NOBODY, 5, BROKEN_REST },
-	{ FAULT_MAC_IS_ANSWER, "a MAC that comes is an answer", START_NOBODY, 5, BROKEN_UNHEARD },
-	{ FAULT_MISS_IS_BELIEVED, "a look that misses is believed", START_NOBODY, 8, BROKEN_REST },
-	{ FAULT_ASKED_ON, "asked without an end", START_BOTH_HEAR, 2, BROKEN_ASKED_TWICE },
+	  BROKEN_ASKED_TWICE, WAY_ASKER },
+	{ FAULT_ROUTE_TAKES, "any route takes a claim", START_BOTH_HEAR, 0, BROKEN_UNDONE,
+	  WAY_ASKER },
+	{ FAULT_NO_ROUTE_TAKES, "no route takes a claim", START_BOTH_HEAR, 0, BROKEN_REST,
+	  WAY_ASKER },
+	{ FAULT_MAC_ASKS_NOBODY, "a MAC that comes asks nobody", START_NOBODY, 5, BROKEN_REST,
+	  WAY_ASKER },
+	{ FAULT_MAC_IS_ANSWER, "a MAC that comes is an answer", START_NOBODY, 5, BROKEN_UNHEARD,
+	  WAY_ASKER },
+	{ FAULT_MISS_IS_BELIEVED, "a look that misses is believed", START_NOBODY, 8, BROKEN_REST,
+	  WAY_ONE_LEAF },
+	{ FAULT_ASKED_ON, "asked without an end", START_BOTH_HEAR, 2, BROKEN_ASKED_TWICE,
+	  WAY_KEEPS },
 	{ FAULT_READ_IS_MESSAGE, "the row of a read is taken for a message", START_BOTH_HEAR, 10,
-	  BROKEN_REST },
+	  BROKEN_REST, WAY_ASKER },
 	{ FAULT_READ_IS_OLD, "a read is old news with nothing under way", START_BOTH_HEAR, 11,
-	  BROKEN_REST },
-	{ FAULT_OLD_IS_NOTED, "a row that is old news is noted", START_BOTH_HEAR, 22, BROKEN_DEAF },
+	  BROKEN_REST, WAY_ONE_LEAF },
+	{ FAULT_OLD_IS_NOTED, "a row that is old news is noted", START_BOTH_HEAR, 22, BROKEN_DEAF,
+	  WAY_ASKER },
 	{ FAULT_MOVED_NOT_ASKED, "a host whose MAC has moved is not asked", START_ONE_HEARS, 30,
-	  BROKEN_MOVED },
+	  BROKEN_MOVED, WAY_ASKER },
 	{ FAULT_ELSEWHERE_COUNTS, "a row from another place is an answer", START_ONE_HEARS, 24,
-	  BROKEN_OLD_ANSWER },
+	  BROKEN_OLD_ANSWER, WAY_ASKER },
 	{ FAULT_WORD_STAYS, "the word of a host that is gone stays", START_BOTH_HEAR, 1,
-	  BROKEN_OLD_ANSWER },
+	  BROKEN_OLD_ANSWER, WAY_ASKER },
 };
 
 int main(int argc, char **argv)
@@ -1827,6 +1865,7 @@ int main(int argc, char **argv)
 
 	for (unsigned int i = 0; i < array_size(faults); i++) {
 		fault = faults[i].fault;
+		planted_way = faults[i].way;
 		snprintfrr(name, sizeof(name), "found: %s", faults[i].name);
 		check(name, walked_all(faults[i].start, faults[i].setup) == faults[i].breaks);
 	}
