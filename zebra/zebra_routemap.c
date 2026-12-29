@@ -378,6 +378,11 @@ static void rm_log_sets(const struct route_map *map, const char *user)
 	}
 }
 
+/*
+ * The next hops are evaluated whenever the binding changes, also when the map of
+ * the old or of the new one is not there: the commit that takes a filter away can
+ * take its map as well, and the answers of the map stand until then.
+ */
 int ip_nht_rm_add(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 {
 	struct zebra_rmap *rm = &zvrf->nht_rm[afi][rtype];
@@ -386,17 +391,15 @@ int ip_nht_rm_add(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 		return CMD_SUCCESS;
 
 	rm_log_sets(rm->map, "next hop tracking");
-	if (route_map_live(rm->map))
-		zebra_evaluate_rnh(zvrf, afi, 1, NULL, SAFI_UNICAST);
+	zebra_evaluate_rnh(zvrf, afi, 1, NULL, SAFI_UNICAST);
 	return CMD_SUCCESS;
 }
 
 int ip_nht_rm_del(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 {
 	struct zebra_rmap *rm = &zvrf->nht_rm[afi][rtype];
-	bool live = route_map_live(rm->map);
 
-	if (!rm_unbind(rm, rmap) || !live)
+	if (!rm_unbind(rm, rmap))
 		return CMD_SUCCESS;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
