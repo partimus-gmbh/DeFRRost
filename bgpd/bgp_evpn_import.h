@@ -90,8 +90,9 @@ extern void evpn_import_end(struct evpn_import *import);
  * the time of bgpd and was over since_us ago. A commit and a start of zebra bring
  * members one behind the other, so the first walk waits a moment for them. Where they
  * come for longer than a walk takes, the walks have a fifth of the time, and the
- * members that come between two of them share one. With a table that takes long to
- * read no member waits more than a second for that.
+ * members that come between two of them share one. The pause is a second at most, also with
+ * a table that takes long to read. One that asks during a walk waits for the rest of it
+ * first: a walk passes each route once and takes nobody in, so it ends whoever asks.
  */
 extern uint32_t evpn_import_pause_ms(uint64_t took_us, uint64_t since_us);
 

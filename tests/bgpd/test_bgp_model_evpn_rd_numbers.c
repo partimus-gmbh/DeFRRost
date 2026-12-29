@@ -53,6 +53,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -199,10 +200,13 @@ static void bd_add(struct bgp *bgp, vni_t vni, const char *vtep)
 					     bgp->vrf_id);
 }
 
+/* What zebra says of a segment in an instance that no domain runs over is not taken. */
 static void segment_add(struct bgp *bgp)
 {
 	struct ipaddr addr = {};
 
+	if (!bgp_evpn_runs_over(bgp))
+		return;
 	str2ipaddr(VTEP, &addr);
 	bgp_evpn_local_es_add(bgp, &esi, addr, true, 32767, false, false, 0);
 	bgp_model_evpn_rd_pass_due();
@@ -217,6 +221,8 @@ static void segment_evis_add(struct bgp *bgp)
 
 static void segment_del(struct bgp *bgp)
 {
+	if (!bgp_evpn_runs_over(bgp))
+		return;
 	bgp_evpn_local_es_del(bgp, &esi);
 	bgp_model_evpn_rd_pass_due();
 }
@@ -317,7 +323,7 @@ static struct bgp *fresh(const struct tree *tree, const char *vtep)
 	struct bgp *bgp;
 
 	given("the empty configuration", model_committed(NULL) && !instance("ul"));
-	given("no segment is left", !bgp_evpn_es_find(&esi));
+	given("no segment is left", !test_evpn_segment(&esi));
 	commit(tree);
 	bgp = instance("ul");
 	given("fabric's instance runs EVPN", bgp && model_evpn_instance() == bgp);
@@ -551,7 +557,7 @@ static void instance_cases(void)
 	check("the new instance is named for the segment: it has the ES route",
 	      routes(other, BGP_EVPN_ES_ROUTE, "10.0.0.9:", NULL).n == 1);
 	segment_del(other);
-	given("the segment ended", !bgp_evpn_es_find(&esi));
+	given("the segment ended", !test_evpn_segment(&esi));
 
 	tree.underlay = "fabric";
 	bgp = fresh(&tree, VTEP);
@@ -565,11 +571,12 @@ static void instance_cases(void)
 	check("a segment made after the move has its routes in the new instance",
 	      segment_beside(other, ""));
 	segment_del(bgp);
-	check("the segment ends in a message that names the old instance: no route is left",
+	check("a message of its end names the old instance: the segment stays in the new one",
+	      segment_beside(other, ""));
+	segment_del(other);
+	check("the segment ends: no route is left",
 	      routes(other, BGP_EVPN_ES_ROUTE, "", NULL).n == 0 &&
 		      routes(other, BGP_EVPN_AD_ROUTE, "", NULL).n == 0);
-	if (bgp_evpn_es_find(&esi))
-		segment_del(other);
 }
 
 /*
@@ -703,7 +710,7 @@ static void many_segments_case(void)
 	for (unsigned int i = 0; i < MANY; i++)
 		tell(telling.bgp, i);
 	bgp_evpn_zebra_replay_done(telling.bgp, true);
-	bgp_evpn_zebra_replay_synced(telling.bgp, telling.bgp->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(telling.bgp, telling.bgp->evpn_attachment->zebra_sync_id);
 	check("zebra's replay is at its end: each segment has its ES route",
 	      announced(telling.bgp) == MANY);
 	many_end(telling.bgp);

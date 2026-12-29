@@ -1049,16 +1049,6 @@ static void table_every_order(bool neighbor, bool suppress, bool late_l3vni)
 	XFREE(MTYPE_TMP, red_multihop.host);
 }
 
-static unsigned int bd_key(const void *arg)
-{
-	return ((const struct evpn_bd *)arg)->vni;
-}
-
-static bool bd_same(const void *one, const void *other)
-{
-	return one == other;
-}
-
 /*
  * The EVPN instance has no neighbor to wait for, and its bridge domain has more
  * deferred routes than one batch takes: the EVPN table is complete behind the
@@ -1072,8 +1062,7 @@ static void routes_of_a_bridge_domain(void)
 	reset();
 	bd.mac_table = bgp_table_init(&evpn, AFI_L2VPN, SAFI_EVPN);
 	bd.ip_table = bgp_table_init(&evpn, AFI_L2VPN, SAFI_EVPN);
-	evpn.evpn_bd_hash = hash_create(bd_key, bd_same, "bridge domains");
-	(void)hash_get(evpn.evpn_bd_hash, &bd, hash_alloc_intern);
+	(void)hash_get(evpn.evpn_attachment->bds, &bd, hash_alloc_intern);
 	for (uint32_t i = 0; i <= BGP_MAX_BEST_ROUTE_SELECT; i++) {
 		struct prefix p = { .family = AF_INET, .prefixlen = 32 };
 
@@ -1088,7 +1077,7 @@ static void routes_of_a_bridge_domain(void)
 	due("EVPN has deferred routes", gr_info->gr_deferred, false);
 	due("EVPN complete", completed(&evpn, AFI_L2VPN, SAFI_EVPN), true);
 
-	hash_clean_and_free(&evpn.evpn_bd_hash, NULL);
+	hash_release(evpn.evpn_attachment->bds, &bd);
 	bgp_table_finish(&bd.mac_table);
 	bgp_table_finish(&bd.ip_table);
 }

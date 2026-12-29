@@ -1552,7 +1552,7 @@ static enum bgp_evpn_autort_cfgd mevpn_autort(const struct lyd_node *entry, enum
 static void mevpn_want(struct bgp *base, struct mevpn_bd *bd, const struct lyd_node *entry,
 		       struct bgp_evpn_vni_want *want)
 {
-	bgp_evpn_vni_want_empty(base, want);
+	bgp_evpn_vni_want_empty(want);
 	want->configured = true;
 	want->rd_cfgd = !bd->rd.automatic;
 	if (want->rd_cfgd) {
@@ -1867,7 +1867,7 @@ static void mevpn_ead_es_rts_apply(struct bgp *base, const struct lyd_node *doma
 	bool kept;
 
 	/* the ones the domain no longer has go, each by a copy of its value */
-	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->ead_es_export_rtl, node, ecom)) {
+	for (ALL_LIST_ELEMENTS_RO(bgp_evpn_settings_of(base)->ead_es_export_rtl, node, ecom)) {
 		kept = false;
 		darr_foreach_p (want, ecomp)
 			if (ecommunity_match(ecom, *ecomp))
@@ -1888,11 +1888,9 @@ static void mevpn_ead_es_rts_apply(struct bgp *base, const struct lyd_node *doma
 }
 
 /*
- * The settings of domain (NULL: the defaults, the domain gone with the
- * default instance staying) on the default instance and the process: DAD
- * (zebra applies the tree's; bgpd holds it for its shows), the
- * multihoming knobs, the SoO, the EAD-ES route targets. The flooding of
- * the instance stays head-end replication: a bridge domain's
+ * The settings of domain, that runs over base: DAD (zebra applies the tree's;
+ * bgpd holds it for its shows), the multihoming knobs, the SoO, the EAD-ES
+ * route targets. The flooding stays head-end replication: a bridge domain's
  * resolved flooding is its own.
  */
 static void mevpn_domain_apply(struct bgp *base, const struct lyd_node *domain)
@@ -1922,7 +1920,7 @@ static void mevpn_domain_apply(struct bgp *base, const struct lyd_node *domain)
 	soo = mevpn_soo(zsvc_resolve_macvrf_soo(domain));
 	if (soo)
 		bgp_evpn_macvrf_soo_set(base, soo);
-	else if (base->evpn_info->soo)
+	else if (bgp_evpn_settings_of(base)->soo)
 		bgp_evpn_macvrf_soo_unset(base, NULL, &out);
 	bgp_cfg_out_fini(&out);
 
@@ -2186,16 +2184,8 @@ static void mevpn_leave_ends(struct bgp_evpn_attachment *att, enum bgp_evpn_atta
 	bgp_evpn_attach_left(att);
 	bgp_evpn_df_instance_moved();
 	bgp_evpn_lease_instance_changed();
-	/*
-	 * Its settings go back to their defaults, those of the process alone where
-	 * the instance ends with the others.
-	 */
-	if (act == BGP_EVPN_ATTACH_LEAVE_STAYING) {
+	if (act == BGP_EVPN_ATTACH_LEAVE_STAYING)
 		mevpn_rd_pass();
-		mevpn_domain_apply(transport, NULL);
-	} else {
-		bgp_evpn_mh_config_reset();
-	}
 }
 
 void bgp_model_evpn_instance_deleted(struct bgp *bgp)
@@ -2592,7 +2582,8 @@ static void mevpn_stops(void)
 		return;
 	bgp_evpn_attach_leaves(att, act);
 	bgp_evpn_bds_end(att->transport);
-	bgp_evpn_es_hosts_leave();
+	bgp_evpn_es_hosts_leave(att->transport);
+	bgp_evpn_es_end(att->transport);
 	bgp_evpn_attach_left(att);
 }
 
@@ -3410,13 +3401,13 @@ bool bgp_model_evpn_replay_names(void)
 {
 	const struct bgp *base = mevpn_replay_base();
 
-	return base && (mevpn.replay_all || (base->evpn_info && base->evpn_info->zebra_sync_id));
+	return base && (mevpn.replay_all || base->evpn_attachment->zebra_sync_id);
 }
 
 bool bgp_model_evpn_replay_open(void)
 {
 	const struct bgp *base = mevpn_replay_base();
 
-	return base && (mevpn.replay_all || mevpn.replay_again_ms ||
-			(base->evpn_info && base->evpn_info->zebra_sync_id));
+	return base &&
+	       (mevpn.replay_all || mevpn.replay_again_ms || base->evpn_attachment->zebra_sync_id);
 }

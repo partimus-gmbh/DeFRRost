@@ -57,6 +57,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -80,7 +81,7 @@ unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 
 unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es *es = test_evpn_segment(&segment);
 
 	evis_looked_at += !es || wait != &es->port_wait;
 	return __real_evpn_df_wait_rest(wait, now);
@@ -99,7 +100,7 @@ void __wrap_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_t
 			      bool single_active, bool stands,
 			      const struct evpn_df_received *received, uint64_t now)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	const struct bgp_evpn_es_evi *es_evi;
 	struct listnode *node;
 
@@ -321,7 +322,7 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 		if (told_zebra[0])
 			strlcat(told_zebra, " | ", sizeof(told_zebra));
 		if (hdr.command == ZEBRA_EVPN_ES_ROLE) {
-			own_at_words = bgp_evpn_es_find(&segment)->df_own.state;
+			own_at_words = test_evpn_segment(&segment)->df_own.state;
 			words_read(s);
 		} else {
 			strlcat(told_zebra, "peer", sizeof(told_zebra));
@@ -414,6 +415,8 @@ static const char *leaves = "";
 #define DISABLED      ",\"admin-state\":\"disable\""
 /* the second bridge domain is not in the configuration */
 static bool one_domain;
+/* the VXLAN transport of dc is disabled: no domain runs */
+static bool transport_off;
 /* more entries behind the neighbor */
 static const char *neighbors = "";
 #define DOWN_AT(address, admin, family)                                                           \
@@ -441,10 +444,11 @@ static void configuration(char *json, size_t len, const char *is)
 			   entry_esi, leaves, ac_influenced, ac_influenced[0] && is[0] ? "," : "",
 			   is, beside);
 	snprintfrr(json, len,
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{%s}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
 		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}%s]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry, neighbors);
+		   transport_off ? "\"admin-state\":\"disable\"" : "", bd[0],
+		   one_domain ? "" : ",", one_domain ? "" : bd[1], entry, neighbors);
 }
 
 /* what was committed last */
@@ -1330,7 +1334,7 @@ static bool preference_without_effect(void)
 		given("the preference 300", configured(of[i].setting));
 		vty = vty_new();
 		vty->type = VTY_TERM;
-		bgp_evpn_df_es_show(vty, bgp_evpn_es_find(&segment));
+		bgp_evpn_df_es_show(vty, test_evpn_segment(&segment));
 		all = buffer_getstr(vty->obuf);
 		right &= strstr(all, "preference 300") &&
 			 !!strstr(all, "(without effect)") == of[i].without;
@@ -1356,7 +1360,7 @@ static bool zebra_heard(const char *want)
 /* zebra has the segment, with the number of its life. It says so again when its port moves. */
 static void zebra_names_segment(uint64_t number, enum zapi_evpn_es_link link)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct ipaddr itself;
 
 	str2ipaddr(US, &itself);
@@ -1368,7 +1372,7 @@ static void zebra_names_evi(int i, uint64_t number, enum evpn_df_older older)
 {
 	const struct zapi_evpn_es_evi told = { .number = number, .older = older };
 
-	bgp_evpn_df_newest(&segment, number);
+	bgp_evpn_df_newest(base, &segment, number);
 	bgp_evpn_local_es_evi_add(base, &segment, vnis[i], &told);
 }
 
@@ -1392,8 +1396,8 @@ static void segment_comes(bool held)
 	/* the start of this process is over: zebra told all, and its bridge domains have the routes */
 	bgp_evpn_import_finish(base);
 	bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all);
-	if (base->evpn_info->zebra_sync_id)
-		bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	if (base->evpn_attachment->zebra_sync_id)
+		bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 	bgp_evpn_local_es_del(base, &segment);
 	settled();
 	told_zebra[0] = '\0';
@@ -1406,7 +1410,7 @@ static void segment_comes(bool held)
 /* A node that is back had the time to hear from the others, without the timer: not. */
 static bool time_since_back(void)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct event over = { .arg = es };
 	void (*func)(struct event *event);
 
@@ -1446,7 +1450,7 @@ int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
 /* The EVI i had the time to wait for the routes of the others, i below 0: all of the segment. */
 static bool time_passes(int i)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct event over = { .arg = es };
 	void (*func)(struct event *event);
 	struct bgp_evpn_es_evi *es_evi;
@@ -1468,7 +1472,7 @@ static bool time_passes(int i)
 	event_cancel(&es->t_df_wait);
 	func(&over);
 	/* a second is over with that too: the timer of the farewells goes by another clock */
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	if (es)
 		bgp_evpn_farewells_follow(es);
 	settled();
@@ -1483,7 +1487,7 @@ static bool wait_ends(void)
 /* An EVI of the segment waits, or its port */
 static bool waits(void)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	const struct bgp_evpn_es_evi *es_evi;
 	struct listnode *node;
 
@@ -1510,7 +1514,7 @@ static bool beginning_ends_by_itself(void)
 	settled();
 	given("the wait of the port", wait_ends());
 	told_zebra[0] = '\0';
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	if (es->df_first.wait != EVPN_DF_WAIT_RUNS || !es->t_df_wait) {
 		printf("nothing comes at the end of the beginning\n");
 		return false;
@@ -1538,7 +1542,7 @@ static void zebra_restarts(void)
 	given("nothing is said without a zebra", !told_zebra[0]);
 	messages_left = -1;
 	zebra_there = true;
-	bgp_evpn_mh_zebra_mark_stale();
+	bgp_evpn_mh_zebra_mark_stale(base);
 	bgp_evpn_df_mark_all();
 	settled();
 }
@@ -1561,7 +1565,10 @@ static const struct says below_us = { .alg = 2, .pref = 7 };
 
 static bool said_behind_the_wait(void)
 {
+	const struct prefix p = { .family = AF_INET, .prefixlen = 32 };
 	struct bgp_path_info *mac;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
 	struct attr attr = {};
 	bool right;
 
@@ -1582,18 +1589,22 @@ static bool said_behind_the_wait(void)
 		return false;
 	/* the same, and a MAC route behind it keeps the segment in bgpd */
 	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
+	table = bgp_table_init(base, AFI_L2VPN, SAFI_EVPN);
+	dest = bgp_node_get(table, &p);
 	mac = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer_lock(from),
-			bgp_attr_intern(&attr), NULL);
+			bgp_attr_intern(&attr), dest);
 	aspath_unintern(&attr.aspath);
 	bgp_path_info_lock(mac);
 	bgp_evpn_path_info_extra_get(mac);
 	given("the MAC is behind the segment", bgp_evpn_path_es_link(mac, vnis[0], &segment));
 	bgp_evpn_local_es_del(base, &segment);
 	settled();
-	given("the segment stays", !!bgp_evpn_es_find(&segment));
+	given("the segment stays", !!test_evpn_segment(&segment));
 	segment_comes(false);
 	right = waits();
 	bgp_path_info_unlock(mac);
+	bgp_dest_unlock_node(dest);
+	bgp_table_unlock(table);
 	return right;
 }
 
@@ -1678,6 +1689,15 @@ static void domain_comes(int i)
 				     l2_said(NULL, &itself, VRF_DEFAULT, no_group, 0)) == 0);
 }
 
+/* The transport of dc is disabled or enabled, and zebra names its VNIs again behind it. */
+static void domain_runs(bool on)
+{
+	transport_off = !on;
+	given("the transport", configured("") && !!base->evpn_attachment == on);
+	for (int i = 0; on && i < EVIS; i++)
+		domain_comes(i);
+}
+
 static bool route_says_ac_df(void)
 {
 	bool right = own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
@@ -1688,18 +1708,18 @@ static bool route_says_ac_df(void)
 	right &= configured("") &&
 		 own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
 	/* one that sends or takes no A-D routes per EVI does not ask for them */
-	bgp_mh_info->enable_ead_evi_tx = false;
-	bgp_evpn_switch_ead_evi_tx();
+	base->evpn_attachment->settings.enable_ead_evi_tx = false;
+	bgp_evpn_switch_ead_evi_tx(base);
 	settled();
 	right &= own_says(&(struct says){ .alg = 2, .pref = 32767 });
-	bgp_mh_info->enable_ead_evi_tx = true;
-	bgp_evpn_switch_ead_evi_tx();
-	bgp_mh_info->enable_ead_evi_rx = false;
-	bgp_evpn_switch_ead_evi_rx();
+	base->evpn_attachment->settings.enable_ead_evi_tx = true;
+	bgp_evpn_switch_ead_evi_tx(base);
+	base->evpn_attachment->settings.enable_ead_evi_rx = false;
+	bgp_evpn_switch_ead_evi_rx(base);
 	settled();
 	right &= own_says(&(struct says){ .alg = 2, .pref = 32767 });
-	bgp_mh_info->enable_ead_evi_rx = true;
-	bgp_evpn_switch_ead_evi_rx();
+	base->evpn_attachment->settings.enable_ead_evi_rx = true;
+	bgp_evpn_switch_ead_evi_rx(base);
 	settled();
 	return right && own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
 }
@@ -1707,10 +1727,10 @@ static bool route_says_ac_df(void)
 /* ead-evi-send and ead-evi-receive. A commit writes them anew, so this is behind it. */
 static void evi_routes(bool send, bool receive)
 {
-	bgp_mh_info->enable_ead_evi_tx = send;
-	bgp_mh_info->enable_ead_evi_rx = receive;
-	bgp_evpn_switch_ead_evi_tx();
-	bgp_evpn_switch_ead_evi_rx();
+	base->evpn_attachment->settings.enable_ead_evi_tx = send;
+	base->evpn_attachment->settings.enable_ead_evi_rx = receive;
+	bgp_evpn_switch_ead_evi_tx(base);
+	bgp_evpn_switch_ead_evi_rx(base);
 	settled();
 }
 
@@ -1782,12 +1802,12 @@ static bool counts_with_our_routes(void)
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_zebra[0] = '\0';
-	bgp_mh_info->enable_ead_evi_tx = false;
-	bgp_evpn_switch_ead_evi_tx();
+	base->evpn_attachment->settings.enable_ead_evi_tx = false;
+	bgp_evpn_switch_ead_evi_tx(base);
 	settled();
 	right = zebra_heard("100 not 6, 200 not 7");
-	bgp_mh_info->enable_ead_evi_tx = true;
-	bgp_evpn_switch_ead_evi_tx();
+	base->evpn_attachment->settings.enable_ead_evi_tx = true;
+	bgp_evpn_switch_ead_evi_tx(base);
 	settled();
 	return right && zebra_heard("100 forwarder 6, 200 forwarder 7") && elected(0, US, NULL);
 }
@@ -2025,7 +2045,7 @@ static bool beginning_ends_where_another_forwards(void)
 	node_route(ABOVE, PER_ES, true);
 	node_route(ABOVE, 0, true);
 	node_route(ABOVE, 1, true);
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	if (es->df_first.wait != EVPN_DF_WAIT_RUNS || !waits()) {
 		printf("it has not begun\n");
 		return false;
@@ -2037,7 +2057,7 @@ static bool beginning_ends_where_another_forwards(void)
 static void look_at_all(const char *when)
 {
 	memset(&asked, 0, sizeof(asked));
-	bgp_evpn_df_mark(bgp_evpn_es_find(&segment));
+	bgp_evpn_df_mark(test_evpn_segment(&segment));
 	settled();
 	printf("%s: %u A-D routes, %u modes and %u times the table asked for\n", when,
 	       asked.routes, asked.modes, asked.waits);
@@ -2072,7 +2092,7 @@ static bool said_beside_a_route(void)
 	struct listnode *node;
 
 	segment_comes(false);
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
 	es->port_wait.since -= EVPN_DF_WAIT_MS;
@@ -2125,14 +2145,14 @@ static bool said_behind_the_import(void)
 /* The number of a message of zebra about the segment, whatever else it says */
 static void zebra_draws(uint64_t number)
 {
-	bgp_evpn_df_newest(&segment, number);
+	bgp_evpn_df_newest(base, &segment, number);
 	settled();
 }
 
 /* zebra tells the segment again: whether its port is locked, and its newest number. */
 static void zebra_tells_port(bool locked, uint64_t newest)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es *es = test_evpn_segment(&segment);
 	struct ipaddr itself;
 
 	str2ipaddr(US, &itself);
@@ -2152,7 +2172,7 @@ static bool number_ends_with_zebra(void)
 	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	segment_comes(false);
 	given("the port is free", wait_ends() && strstr(told_port, "free 7 member"));
-	bgp_evpn_mh_zebra_mark_stale();
+	bgp_evpn_mh_zebra_mark_stale(base);
 	told_port[0] = '\0';
 	leaves = SINGLE_ACTIVE;
 	given("the mode", configured(""));
@@ -2636,7 +2656,7 @@ static bool role_anew_with_the_rd(void)
 	leaves = "";
 	given("the setting", configured("\"non-revertive\":true,\"preference\":300"));
 	settled();
-	if (bgp_evpn_es_find(&segment)->t_df_back)
+	if (test_evpn_segment(&segment)->t_df_back)
 		(void)time_since_back();
 	right &= own_says(&(struct says){ .alg = 2, .caps = DP, .pref = 300 });
 	another_rd();
@@ -2704,7 +2724,7 @@ static bool awaited_for_its_own_time(void)
 
 static bool at_the_port(int i)
 {
-	const struct bgp_evpn_es_evi *es_evi = bgp_evpn_es_evi_find(bgp_evpn_es_find(&segment),
+	const struct bgp_evpn_es_evi *es_evi = bgp_evpn_es_evi_find(test_evpn_segment(&segment),
 								    evpn_bd_lookup(base, vnis[i]));
 
 	return es_evi && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
@@ -3171,7 +3191,7 @@ static bool old_route_stands_until_the_last_word(void)
 	named_with_old_words();
 	above_in_charge();
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 200 }, 1, false);
-	for (ALL_LIST_ELEMENTS_RO(bgp_evpn_es_find(&segment)->es_evi_list, node, es_evi))
+	for (ALL_LIST_ELEMENTS_RO(test_evpn_segment(&segment)->es_evi_list, node, es_evi))
 		if (es_evi->vpn->vni == vnis[1])
 			vpn = es_evi->vpn;
 	given("the bridge domain", !!vpn);
@@ -3222,7 +3242,7 @@ static bool old_route_stands_until_zebra_named_all(void)
 	bgp_evpn_local_es_del(base, &segment);
 	settled();
 	told_zebra[0] = '\0';
-	base->evpn_info->zebra_sync_id = 9;
+	base->evpn_attachment->zebra_sync_id = 9;
 	right = bgp_evpn_df_route_held();
 	zebra_names_segment(5, true);
 	settled();
@@ -3302,7 +3322,7 @@ static bool old_route_stands_no_more_without_the_evi(void)
 	zebra_names_segment(5, true);
 	zebra_names_evi(0, 6, EVPN_DF_OLDER_HELD);
 	zebra_names_evi(1, 7, EVPN_DF_OLDER_HELD);
-	for (ALL_LIST_ELEMENTS_RO(bgp_evpn_es_find(&segment)->es_evi_list, node, es_evi))
+	for (ALL_LIST_ELEMENTS_RO(test_evpn_segment(&segment)->es_evi_list, node, es_evi))
 		if (es_evi->vpn->vni == vnis[1])
 			vpn = es_evi->vpn;
 	given("the bridge domain", !!vpn);
@@ -3525,21 +3545,14 @@ static bool neighbor_that_told_goes(void)
 /* What was heard in one instance is nothing for another one. */
 static bool the_instance_moves(void)
 {
-	struct bgp_evpn_attachment *att = base->evpn_attachment;
-	struct bgp_evpn_domain *dom = att->domain;
 	bool right;
 
 	neighbor_told(true);
 	right = bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_commit_hold_take();
-	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
-	bgp_evpn_attach_left(att);
-	bgp_evpn_df_instance_moved();
+	domain_runs(false);
 	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_evpn_attach_take(dom, base);
-	bgp_evpn_df_instance_moved();
+	domain_runs(true);
 	right &= bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_commit_hold_release();
 	settled();
 	return right;
 }
@@ -3551,8 +3564,6 @@ static bool the_instance_moves(void)
  */
 static bool nobody_without_a_domain(void)
 {
-	struct bgp_evpn_attachment *att = base->evpn_attachment;
-	struct bgp_evpn_domain *dom = att->domain;
 	bool right;
 
 	neighbor_told(false);
@@ -3560,12 +3571,7 @@ static bool nobody_without_a_domain(void)
 	bgp_evpn_first_routes_mark();
 	settled();
 	given("zebra is to wait", told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED);
-	bgp_commit_hold_take();
-	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
-	bgp_evpn_attach_left(att);
-	bgp_evpn_df_instance_moved();
-	bgp_commit_hold_release();
-	settled();
+	domain_runs(false);
 	/* no load has ended: a domain can still come with it, however late it is */
 	clock_ahead += 60000;
 	bgp_evpn_first_routes_mark();
@@ -3582,10 +3588,7 @@ static bool nobody_without_a_domain(void)
 	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR;
 	/* its session is as new as the domain */
 	from->uptime = monotime(NULL);
-	bgp_commit_hold_take();
-	bgp_evpn_attach_take(dom, base);
-	bgp_evpn_df_instance_moved();
-	bgp_commit_hold_release();
+	domain_runs(true);
 	settled();
 	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
 	zebra_connection = 0;
@@ -3719,7 +3722,7 @@ static bool single_active_opens_behind_the_work(void)
 	/* the answer does not come */
 	single_active_waits_anew(11);
 	right &= wait_ends() && zebra_heard("");
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		es_evi->df_wait.since -= EVPN_DF_FIRST_MS;
 	bgp_evpn_df_mark(es);
@@ -3776,7 +3779,7 @@ static bool said_when_the_work_does_not_end(void)
 	bool right;
 
 	segment_comes(false);
-	es = bgp_evpn_es_find(&segment);
+	es = test_evpn_segment(&segment);
 	answer_owed(&owed, AFI_L2VPN, SAFI_EVPN);
 	neighbor_told(true);
 	right = wait_ends() && words_heard("");
@@ -4001,8 +4004,8 @@ static bool said_when_updates_leave(void)
 
 /*
  * The bridge domain of an EVI is not in the configuration that bgpd has, and zebra
- * names the EVI. A word needs the domain's name: none is said, and none counts as
- * said. The next commit brings the domain, and the word goes out.
+ * names the EVI. It is not taken, and the other EVI goes on. The next commit brings
+ * the domain, zebra names both again, and the word goes out: the segment had its wait.
  */
 static bool said_when_the_domain_is_there(void)
 {
@@ -4013,12 +4016,13 @@ static bool said_when_the_domain_is_there(void)
 	given("one bridge domain", configured(""));
 	zebra_names_evi(1, 8, EVPN_DF_OLDER_NONE);
 	told_zebra[0] = '\0';
-	right = wait_ends() && zebra_heard("100 forwarder 6") &&
-		evi_shows(1, true, true, "\"told\":\"nothing yet\"") &&
-		evi_shows(1, true, true, "\"waitsFor\":\"its bridge domain in the configuration\"");
+	right = wait_ends() && zebra_heard("100 forwarder 6");
 	one_domain = false;
 	given("both bridge domains", configured(""));
-	return right && zebra_heard("200 forwarder 8") && !waits();
+	domain_comes(1);
+	zebra_names_evi(1, 9, EVPN_DF_OLDER_NONE);
+	settled();
+	return right && zebra_heard("200 forwarder 9") && !waits();
 }
 
 /*
@@ -4279,7 +4283,7 @@ static void segment_told(void)
 
 static struct bgp_evpn_es *segment_here(void)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_evpn_es *es = test_evpn_segment(&segment);
 
 	return es && bgp_evpn_is_es_local(es) ? es : NULL;
 }
@@ -4481,7 +4485,7 @@ static bool walk_does(enum walk_event event)
 	case W_EVI_GOES:
 		if (!evi_here(0))
 			return false;
-		bgp_evpn_df_newest(&segment, ++last_number);
+		bgp_evpn_df_newest(base, &segment, ++last_number);
 		bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
 		return true;
 	case W_EVI_COMES:
@@ -4513,7 +4517,7 @@ static bool walk_does(enum walk_event event)
 		evi_told(1, EVPN_DF_OLDER_NONE);
 		return true;
 	case W_ZEBRA_GOES:
-		bgp_evpn_mh_zebra_mark_stale();
+		bgp_evpn_mh_zebra_mark_stale(base);
 		return true;
 	case W_ZEBRA_TELLS:
 		if (!es || !CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE))
@@ -4539,10 +4543,12 @@ static bool walk_does(enum walk_event event)
 		ac_influenced = ac_influenced[0] ? "" : AC_OFF;
 		return commits();
 	case W_SEND_PER_EVI:
-		evi_routes(!bgp_mh_info->enable_ead_evi_tx, bgp_mh_info->enable_ead_evi_rx);
+		evi_routes(!base->evpn_attachment->settings.enable_ead_evi_tx,
+			   base->evpn_attachment->settings.enable_ead_evi_rx);
 		return true;
 	case W_RECEIVE_PER_EVI:
-		evi_routes(bgp_mh_info->enable_ead_evi_tx, !bgp_mh_info->enable_ead_evi_rx);
+		evi_routes(base->evpn_attachment->settings.enable_ead_evi_tx,
+			   !base->evpn_attachment->settings.enable_ead_evi_rx);
 		return true;
 	case W_WAIT_OVER:
 		return es && es->t_df_wait && waits() && wait_ends();
@@ -4603,7 +4609,8 @@ static void walk_begins(enum walk_start start)
 	ac_influenced = "";
 	SET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
 	session(from, true);
-	if (!bgp_mh_info->enable_ead_evi_tx || !bgp_mh_info->enable_ead_evi_rx)
+	if (!base->evpn_attachment->settings.enable_ead_evi_tx ||
+	    !base->evpn_attachment->settings.enable_ead_evi_rx)
 		evi_routes(true, true);
 	port_locked = false;
 	bgp_evpn_mh_zebra_sweep_stale(base);

@@ -250,7 +250,7 @@ static void word_free(struct evpn_bd *vpn, struct bgp_evpn_es_word *word)
 /* What the inputs of now make of it. An EVI that has ended has none. */
 static void word_make(struct evpn_bd *vpn, const esi_t *esi, struct evpn_es_word *word)
 {
-	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	struct bgp_evpn_es *es = bgp_evpn_es_find(vpn->mac_table->bgp, esi);
 	struct bgp_evpn_es_evi *es_evi = es ? bgp_evpn_es_evi_find(es, vpn) : NULL;
 	const struct bgp_evpn_es_evi_vtep *evi_vtep;
 	const struct bgp_evpn_es_vtep *es_vtep;

@@ -293,7 +293,7 @@ unsigned int bgp_evpn_farewells_count(const struct bgp_evpn_es *es)
 static void farewell_look(struct bgp_evpn_farewell *farewell)
 {
 	struct evpn_bd *vpn = evpn_bd_lookup(farewell->bgp, farewell->vni);
-	struct bgp_evpn_es *es = bgp_evpn_es_find(&farewell->esi);
+	struct bgp_evpn_es *es = bgp_evpn_es_find(farewell->bgp, &farewell->esi);
 	struct bgp_evpn_es_evi *es_evi = es && vpn ? bgp_evpn_es_evi_find(es, vpn) : NULL;
 
 	if (!es || bgp_evpn_df_es_ended(es))

@@ -44,14 +44,16 @@ extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __wrap_bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);
 extern void __wrap_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
 extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
-extern void __wrap_bgp_evpn_switch_ead_evi_rx(void);
-extern void __wrap_bgp_evpn_switch_ead_evi_tx(void);
+extern void __wrap_bgp_evpn_switch_ead_evi_rx(struct bgp *bgp);
+extern void __wrap_bgp_evpn_switch_ead_evi_tx(struct bgp *bgp);
 extern void __wrap_bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 							    struct ecommunity *new_soo);
-extern void __wrap_bgp_evpn_mh_use_l3nhg_change(bool use);
-extern void __real_bgp_evpn_mh_use_l3nhg_change(bool use);
-extern void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
-extern void __real_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
+extern void __wrap_bgp_evpn_mh_use_l3nhg_change(struct bgp_evpn_attachment *att, bool use);
+extern void __real_bgp_evpn_mh_use_l3nhg_change(struct bgp_evpn_attachment *att, bool use);
+extern void __wrap_bgp_evpn_mh_evi_per_es_frag_change(struct bgp_evpn_attachment *att,
+						      uint32_t limit);
+extern void __real_bgp_evpn_mh_evi_per_es_frag_change(struct bgp_evpn_attachment *att,
+						      uint32_t limit);
 
 /* Neither counted nor told to the frame, the real function runs: evpn_bd_lookup. */
 extern struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni);

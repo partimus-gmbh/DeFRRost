@@ -50,6 +50,8 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_rd.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
+
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
 
@@ -228,7 +230,7 @@ static void number_cases(void)
 	str2ipaddr("192.0.2.1", &vtep);
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 100, false, false, 0);
 	bgp_model_evpn_rd_pass_due();
-	es = bgp_evpn_es_find(&esi);
+	es = test_evpn_segment(&esi);
 	number = es && es->es_base_frag ? es->es_base_frag->rd_id : 0;
 	check("a segment has a number", number && number != 10 && number != 20);
 	commit(20, number);

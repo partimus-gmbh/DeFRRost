@@ -445,8 +445,9 @@ static void settings_cases(void)
 	given("fabric's instance has the domain's limit",
 	      settings_to("ul", FABRIC_AS, &limit) == 1 && limit == FRAG_LIMIT);
 	commit("other", DEFAULT_BGP, FABRIC("ul") OTHER("ul2"));
-	check("EVPN moved to another instance: the one that stays gets the defaults back",
-	      settings_to("ul", FABRIC_AS, &limit) == 1 && limit == BGP_EVPN_MAX_EVI_PER_ES_FRAG);
+	check("EVPN moved to another instance: the one that stays has none of the domain's settings",
+	      settings_to("ul", FABRIC_AS, NULL) == 0 && runs("ul", FABRIC_AS) &&
+		      !bgp_lookup_by_name("ul")->evpn_attachment);
 	check("the other one gets the domain's settings",
 	      settings_to("ul2", OTHER_AS, &limit) == 1 && limit == FRAG_LIMIT);
 

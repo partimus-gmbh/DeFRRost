@@ -52,10 +52,8 @@
 struct ecommunity;
 
 /*
- * The commands of the l2vpn evpn node of an instance. Where a setter
- * writes the state of the process (bgp_mh_info) it takes no instance: the
- * classic handler writes that state from the node of any instance, and so
- * does the setter.
+ * The commands of the l2vpn evpn node of an instance. Who sets what belongs to
+ * a domain names the instance that the domain runs over.
  */
 
 /*
@@ -143,8 +141,8 @@ extern void bgp_evpn_gateway_mode_set(struct bgp *bgp_vrf, enum evpn_gw_mode mod
  * CLI: ead-es-route-target export RT
  * CLI: no ead-es-route-target export RT
  *
- * The export route-targets of the EAD-ES routes of the process
- * (bgp_mh_info->ead_es_export_rtl).
+ * The export route-targets of the EAD-ES routes of the domain
+ * (bgp_evpn_settings.ead_es_export_rtl).
  *
  * The set TAKES rt: a route-target the list has already is freed and
  * nothing is called; else bgp_evpn_mh_config_ead_export_rt() adds it. The
@@ -158,7 +156,7 @@ extern enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecom
 
 /*
  * The VNI node (BGP_EVPN_VNI_NODE) below the EVPN address family: one
- * L2VNI of an instance (struct evpn_bd in the instance's evpn_bd_hash), its
+ * L2VNI of an instance (struct evpn_bd, bgp_evpn_bds_iterate()), its
  * creation and removal, its RD, route targets, flooding mode and the
  * subnet advertisement.
  */
@@ -177,11 +175,8 @@ extern enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct e
 
 /* CLI: "no vni " CMD_VNI_RANGE */
 /*
- * vpn, a VNI of bgp: one that is not live is freed
- * (evpn_bd_free()). A live one keeps living as a VNI zebra announced: it
- * becomes the empty want (bgp_evpn_vni_want_empty(), not configured) in one
- * change, the subnet advertisement and its message to
- * zebra included.
+ * vpn, a VNI of bgp, ends and is freed. A live one withdraws its routes first
+ * (bgp_evpn_local_vni_del()).
  */
 extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct evpn_bd *vpn);
 
@@ -245,8 +240,8 @@ struct bgp_evpn_vni_want {
 
 /* The want of what vpn holds now: its lists are copies. */
 extern void bgp_evpn_vni_want_get(struct evpn_bd *vpn, struct bgp_evpn_vni_want *want);
-/* The empty want of a VNI of bgp: not configured, the instance's format. */
-extern void bgp_evpn_vni_want_empty(const struct bgp *bgp, struct bgp_evpn_vni_want *want);
+/* The empty want of a VNI: not configured. */
+extern void bgp_evpn_vni_want_empty(struct bgp_evpn_vni_want *want);
 /* Frees the route targets the want holds. */
 extern void bgp_evpn_vni_want_fini(struct bgp_evpn_vni_want *want);
 /*

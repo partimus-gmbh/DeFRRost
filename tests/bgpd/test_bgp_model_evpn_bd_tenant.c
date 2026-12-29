@@ -180,7 +180,7 @@ void __wrap_bgp_evpn_es_evi_vrf_deref(struct evpn_bd *vpn)
 
 void __wrap_hash_iterate(struct hash *hash, void (*func)(struct hash_bucket *, void *), void *arg)
 {
-	if (base && hash == base->evpn_bd_hash)
+	if (base && base->evpn_attachment && hash == base->evpn_attachment->bds)
 		visited += hashcount(hash);
 	__real_hash_iterate(hash, func, arg);
 }
@@ -410,7 +410,7 @@ static void echo(void)
 	given("the DONE of the full replay taken",
 	      bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, full_id));
 	bgp_evpn_zebra_replay_done(base, true);
-	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_attachment->zebra_sync_id);
 }
 
 /* lib deletes the VRF name; a hold it has on an instance is given back. */

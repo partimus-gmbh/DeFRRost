@@ -531,42 +531,6 @@ extern int bgp_evpn_nlri_keyed_malformed(struct peer *peer, afi_t afi, safi_t sa
 					 struct evpn_nlri_error *err);
 
 struct bgp_evpn_info {
-	/* enable disable dup detect */
-	bool dup_addr_detect;
-
-	/* the bridge domains and tenants that need the routes that came before them */
-	struct evpn_import import;
-	/* the next step of the walk that brings them, and where it goes on */
-	struct event *t_import;
-	struct bgp_rib_key import_key;
-	/* what its steps took so far, else those of the last one, and when the last step was */
-	uint64_t import_took_us;
-	struct timeval import_step;
-
-	/* zebra's replay read the kernel's tables completely */
-	bool zebra_reads_complete;
-	/*
-	 * The id of the EVPN_REPLAY_SYNC sent after zebra's replay and not
-	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
-	 */
-	uint32_t zebra_sync_id;
-
-	/* Detection time(M) */
-	int dad_time;
-	/* Detection max moves(N) */
-	uint32_t dad_max_moves;
-	/* Permanent freeze */
-	bool dad_freeze;
-	/* Recovery time */
-	uint32_t dad_freeze_time;
-
-	/* MAC-VRF Site-of-Origin
-	 * - added to all routes exported from L2VNI
-	 * - Type-2/3 routes with matching SoO not imported into L2VNI
-	 * - Type-2/5 routes with matching SoO not imported into L3VNI
-	 */
-	struct ecommunity *soo;
-
 	/*
 	 * A tenant's import policy, beside its import route targets: no MAC/IP
 	 * route is imported (bgp_evpn_vrf_rt2_strip_symmetric_set())
@@ -1170,8 +1134,21 @@ extern size_t bgp_evpn_import_open(const struct bgp *bgp);
 extern uint64_t bgp_evpn_import_walks(const struct bgp *bgp);
 /* All that wait get their routes before it returns. */
 extern void bgp_evpn_import_finish(struct bgp *bgp);
-/* None waits any more: the instance ends. */
-extern void bgp_evpn_import_stop(struct bgp *bgp);
+/*
+ * The bridge domains of the domain that runs over bgp: none where no domain does. fn
+ * can free the one that it gets.
+ */
+extern void bgp_evpn_bds_iterate(struct bgp *bgp,
+				 void (*fn)(struct hash_bucket *bucket, void *arg), void *arg);
+extern unsigned long bgp_evpn_bds_count(const struct bgp *bgp);
+/* The table of them. fini: each has ended. */
+extern void bgp_evpn_bds_init(struct bgp_evpn_attachment *att);
+extern void bgp_evpn_bds_fini(struct bgp_evpn_attachment *att);
+/* The indexes of the import route targets of att. fini: nobody asks them any more. */
+extern void bgp_evpn_import_rts_init(struct bgp_evpn_attachment *att);
+extern void bgp_evpn_import_rts_fini(struct bgp_evpn_attachment *att);
+/* None waits any more: the domain leaves its instance. */
+extern void bgp_evpn_import_stop(struct bgp_evpn_attachment *att);
 extern void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_map_vrf_to_its_rts(struct bgp *bgp_vrf);

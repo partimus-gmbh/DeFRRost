@@ -939,11 +939,11 @@ TRACEPOINT_EVENT(
 	TP_ARGS(struct bgp *, bgp),
 	TP_FIELDS(
 		ctf_integer(vrf_id_t, vrf_id, bgp->vrf_id)
-		ctf_integer(bool, dup_addr_detect, bgp->evpn_info->dup_addr_detect)
-		ctf_integer(uint32_t, dad_max_moves, bgp->evpn_info->dad_max_moves)
-		ctf_integer(uint32_t, dad_time, bgp->evpn_info->dad_time)
-		ctf_integer(bool, dad_freeze, bgp->evpn_info->dad_freeze)
-		ctf_integer(uint32_t, dad_freeze_time, bgp->evpn_info->dad_freeze_time)
+		ctf_integer(bool, dup_addr_detect, bgp_evpn_settings_of(bgp)->dup_addr_detect)
+		ctf_integer(uint32_t, dad_max_moves, bgp_evpn_settings_of(bgp)->dad_max_moves)
+		ctf_integer(uint32_t, dad_time, bgp_evpn_settings_of(bgp)->dad_time)
+		ctf_integer(bool, dad_freeze, bgp_evpn_settings_of(bgp)->dad_freeze)
+		ctf_integer(uint32_t, dad_freeze_time, bgp_evpn_settings_of(bgp)->dad_freeze_time)
 	)
 )
 TRACEPOINT_LOGLEVEL(frr_bgp, bgp_zebra_dup_addr_detection, TRACE_INFO)

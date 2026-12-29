@@ -48,6 +48,8 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_rd.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
+
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
 
@@ -156,7 +158,7 @@ static void segment_add(void)
 /* the number of the segment, 0: none */
 static uint16_t segment_number(void)
 {
-	const struct bgp_evpn_es *es = bgp_evpn_es_find(&esi);
+	const struct bgp_evpn_es *es = test_evpn_segment(&esi);
 
 	return es && es->es_base_frag && es->es_base_frag->rd_held ? es->es_base_frag->rd_id : 0;
 }
@@ -284,7 +286,7 @@ static void ipvrf_cases(void)
 	bgp_model_evpn_terminate();
 	bgp_evpn_local_es_del(base, &esi);
 	bgp_model_evpn_rd_pass_due();
-	check("a segment goes behind the end of the objects: no pass", !bgp_evpn_es_find(&esi));
+	check("a segment goes behind the end of the objects: no pass", !test_evpn_segment(&esi));
 	bgp_delete(red);
 }
 

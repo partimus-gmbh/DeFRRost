@@ -141,12 +141,12 @@ int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	return 0;
 }
 
-void __wrap_bgp_evpn_switch_ead_evi_rx(void)
+void __wrap_bgp_evpn_switch_ead_evi_rx(struct bgp *bgp)
 {
 	count(C_EAD_RX, NULL);
 }
 
-void __wrap_bgp_evpn_switch_ead_evi_tx(void)
+void __wrap_bgp_evpn_switch_ead_evi_tx(struct bgp *bgp)
 {
 	count(C_EAD_TX, NULL);
 }
@@ -159,16 +159,16 @@ void __wrap_bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp, struct eco
 		ecommunity_free(&new_soo);
 }
 
-void __wrap_bgp_evpn_mh_use_l3nhg_change(bool use)
+void __wrap_bgp_evpn_mh_use_l3nhg_change(struct bgp_evpn_attachment *att, bool use)
 {
 	count(C_L3NHG, NULL);
-	__real_bgp_evpn_mh_use_l3nhg_change(use);
+	__real_bgp_evpn_mh_use_l3nhg_change(att, use);
 }
 
-void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
+void __wrap_bgp_evpn_mh_evi_per_es_frag_change(struct bgp_evpn_attachment *att, uint32_t limit)
 {
 	count(C_FRAG, NULL);
-	__real_bgp_evpn_mh_evi_per_es_frag_change(limit);
+	__real_bgp_evpn_mh_evi_per_es_frag_change(att, limit);
 }
 
 
@@ -450,13 +450,15 @@ static void domain_cases(void)
 	commit_case("duplicate-address-detection max-moves 7 detection-time 70", "the defaults",
 		    NONE);
 	probe_due("after it", "max-moves 7 and detection-time 70 not in the EVPN instance",
-		  def->evpn_info->dad_max_moves != 7 || def->evpn_info->dad_time != 70, false);
+		  bgp_evpn_settings_of(def)->dad_max_moves != 7 ||
+			  bgp_evpn_settings_of(def)->dad_time != 70,
+		  false);
 	probe_end_case("duplicate-address-detection max-moves 7 detection-time 70", "stored");
 	domain_evpn = "";
 	commit_case("duplicate-address-detection removed", "max-moves 7 detection-time 70", NONE);
 	probe_due("after it", "the default max-moves and detection-time not back",
-		  def->evpn_info->dad_max_moves != EVPN_DAD_DEFAULT_MAX_MOVES ||
-			  def->evpn_info->dad_time != EVPN_DAD_DEFAULT_TIME,
+		  bgp_evpn_settings_of(def)->dad_max_moves != EVPN_DAD_DEFAULT_MAX_MOVES ||
+			  bgp_evpn_settings_of(def)->dad_time != EVPN_DAD_DEFAULT_TIME,
 		  false);
 	probe_end_case("duplicate-address-detection removed", "the defaults stored");
 
@@ -484,11 +486,12 @@ static void domain_cases(void)
 /* mac-vrf-site-of-origin: its removal. */
 static void soo_case(void)
 {
-	def->evpn_info->soo = ecommunity_str2com("65001:9", ECOMMUNITY_SITE_ORIGIN, 0);
-	assert(def->evpn_info->soo);
+	def->evpn_attachment->settings.soo = ecommunity_str2com("65001:9", ECOMMUNITY_SITE_ORIGIN,
+								0);
+	assert(def->evpn_attachment->settings.soo);
 	commit_case("mac-vrf-site-of-origin removed", "65001:9 set", DUE([C_SOO] = 1));
 	/* the stand-in did not run the change: the program takes the value back */
-	ecommunity_free(&def->evpn_info->soo);
+	ecommunity_free(&def->evpn_attachment->settings.soo);
 }
 
 /* The IP-VRF of RED: its RD and its primary IP and MAC. */

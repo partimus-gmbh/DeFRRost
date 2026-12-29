@@ -38,7 +38,7 @@ for case in [
     "the instance of spine runs EVPN then",
     "RED's L3VNI holds up a default instance that runs EVPN",
     "a commit without its BGP ends the L3VNI and then the default instance",
-    "EVPN moved to another instance: the one that stays gets the defaults back",
+    "EVPN moved to another instance: the one that stays has none of the domain's settings",
     "the other one gets the domain's settings",
     "two entries exchange their Linux VRFs: an instance that ends gets no settings",
     "fabric's new instance gets the domain's settings",
