@@ -275,6 +275,32 @@ struct prefix_list *prefix_bgp_orf_lookup(afi_t afi, const char *name)
 	return prefix_list_find(afi, PREFIX_LIST_SPACE_ORF, name);
 }
 
+struct prefix_list *prefix_list_hold(afi_t afi, const char *name)
+{
+	return prefix_list_of(
+		policy_object_hold_name(POLICY_PREFIX_LIST, afi, POLICY_SPACE_CONFIG, name));
+}
+
+void prefix_list_release(struct prefix_list *plist)
+{
+	if (plist)
+		policy_object_release(&plist->obj);
+}
+
+struct prefix_list *prefix_list_live(struct prefix_list *plist)
+{
+	return plist && plist->obj.present ? plist : NULL;
+}
+
+void prefix_list_bind(struct prefix_list **held, afi_t afi, const char *name)
+{
+	struct prefix_list *old = *held;
+
+	/* name can be the one in old */
+	*held = name && *name ? prefix_list_hold(afi, name) : NULL;
+	prefix_list_release(old);
+}
+
 /* The list behind plist in the order of the names, the first one for NULL. */
 static struct prefix_list *prefix_list_next(afi_t afi, unsigned int space,
 					    struct prefix_list *plist)

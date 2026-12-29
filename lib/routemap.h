@@ -423,6 +423,8 @@ extern struct route_map *route_map_lookup_by_name(const char *name);
 extern struct route_map *route_map_hold(const char *name);
 /* End the hold of map (NULL: nothing). */
 extern void route_map_release(struct route_map *map);
+/* The binding *held is to the name from now on, NULL or "" for none. */
+extern void route_map_bind(struct route_map **held, const char *name);
 /* The map a user holds, NULL while nothing defines it, or when he holds none. */
 static inline struct route_map *route_map_live(struct route_map *map)
 {

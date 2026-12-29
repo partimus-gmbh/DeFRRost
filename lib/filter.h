@@ -141,6 +141,21 @@ extern void access_list_terminate(void);
 extern void access_list_add_hook(void (*func)(struct access_list *));
 extern void access_list_delete_hook(void (*func)(struct access_list *));
 extern struct access_list *access_list_lookup(afi_t afi, const char *name);
+/*
+ * Hold the list of the name, for a user that is bound to it: the list is the
+ * same one until access_list_release(), also while nothing defines the name.
+ * access_list_apply() denies then, as it does for NULL. Never NULL.
+ */
+extern struct access_list *access_list_hold(afi_t afi, const char *name);
+/* End the hold of access (NULL: nothing). */
+extern void access_list_release(struct access_list *access);
+/* The list a user holds, NULL while nothing defines it, or when he holds none. */
+static inline struct access_list *access_list_live(struct access_list *access)
+{
+	return access && access->obj.present ? access : NULL;
+}
+/* The binding *held is to the name from now on, NULL or "" for none. */
+extern void access_list_bind(struct access_list **held, afi_t afi, const char *name);
 extern enum filter_type access_list_apply(struct access_list *access,
 					  const void *object);
 extern enum filter_type access_list_apply_sadr(struct access_list *access, union prefixconstptr src,

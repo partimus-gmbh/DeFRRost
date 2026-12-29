@@ -408,6 +408,27 @@ struct access_list *access_list_lookup(afi_t afi, const char *name)
 	return obj && obj->present ? access_list_of(obj) : NULL;
 }
 
+struct access_list *access_list_hold(afi_t afi, const char *name)
+{
+	return access_list_of(
+		policy_object_hold_name(POLICY_ACCESS_LIST, afi, POLICY_SPACE_CONFIG, name));
+}
+
+void access_list_release(struct access_list *access)
+{
+	if (access)
+		policy_object_release(&access->obj);
+}
+
+void access_list_bind(struct access_list **held, afi_t afi, const char *name)
+{
+	struct access_list *old = *held;
+
+	/* name can be the one in old */
+	*held = name && *name ? access_list_hold(afi, name) : NULL;
+	access_list_release(old);
+}
+
 /* The list behind access in the order of the names, the first one for NULL. */
 static struct access_list *access_list_next(afi_t afi, struct access_list *access)
 {

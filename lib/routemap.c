@@ -288,6 +288,15 @@ void route_map_release(struct route_map *map)
 	policy_object_release(&map->obj);
 }
 
+void route_map_bind(struct route_map **held, const char *name)
+{
+	struct route_map *old = *held;
+
+	/* name can be the one in old */
+	*held = name && *name ? route_map_hold(name) : NULL;
+	route_map_release(old);
+}
+
 /* Simple helper to warn if route-map does not exist. */
 struct route_map *route_map_lookup_warn_noexist(struct vty *vty, const char *name)
 {
