@@ -24,9 +24,11 @@ VTEP as a neighbor of its own, with the router MAC of the tenant on it, from
 the first route of that tenant to the last one.
 """
 
+import contextlib
 import functools
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -118,6 +120,17 @@ def _del_l3vni(name, tenant, bridge, device):
     ]
 
 
+def _add_device(name, tenant):
+    "The commands that make the VXLAN device of tenant, still down, with its L3VNI"
+    bridge, device = TENANTS[tenant]["bridge"], TENANTS[tenant]["device"]
+    return [
+        "ip link add %s type vxlan dstport 4789 local %s nolearning"
+        " external vnifilter" % (device, _vtep(name)),
+        "ip link set %s master %s addrgenmode none" % (device, bridge),
+        "bridge link set dev %s vlan_tunnel on learning off" % device,
+    ] + _add_l3vni(name, tenant, bridge, device)
+
+
 def _linux(node):
     name = node.name
     lines = ["sysctl -w net.ipv4.ip_forward=1"]
@@ -133,13 +146,8 @@ def _linux(node):
             % (bridge, _mac(name)),
             "ip link set %s addrgenmode none" % bridge,
             "ip link set %s up" % bridge,
-            "ip link add %s type vxlan dstport 4789 local %s nolearning"
-            " external vnifilter" % (device, _vtep(name)),
-            "ip link set %s master %s addrgenmode none" % (device, bridge),
-            "bridge link set dev %s vlan_tunnel on learning off" % device,
         ]
-        lines += _add_l3vni(name, tenant, bridge, device)
-        lines.append("ip link set %s up" % device)
+        lines += _add_device(name, tenant) + ["ip link set %s up" % device]
     _at_once(node, lines)
 
 
@@ -169,15 +177,10 @@ def _json(node, command):
 def _neighbors(remote):
     "The MAC address pe1's kernel has for remote's VTEP, by single VXLAN device"
     pe1 = get_topogen().gears["pe1"]
-    found = {}
-    for data in TENANTS.values():
-        device = data["device"]
-        macs = [
-            entry.get("lladdr")
-            for entry in _json(pe1, "ip -j neigh show dev %s" % device)
-            if entry["dst"] == _vtep(remote)
-        ]
-        found[device] = macs[0] if macs else None
+    found = _by_device(dict.fromkeys(TENANTS))
+    for entry in _json(pe1, "ip -j neigh show"):
+        if entry["dev"] in found and entry["dst"] == _vtep(remote):
+            found[entry["dev"]] = entry.get("lladdr")
     return found
 
 
@@ -403,14 +406,130 @@ def _not_in_use(remote):
     }
 
 
+def _reached_by(remote, tenant, svis):
+    """The tenants that reach remote while svd1 has the router MAC of tenant. A
+    route to an L3VNI of pe1 leaves through the SVI, which has a neighbor of
+    its own in each tenant: svis are the tenants whose SVI is up"""
+    by_svi = svis if remote == "pe2" else ()
+    return [
+        t for t in TENANTS if t == tenant or (t in by_svi and _advertises(remote, t))
+    ]
+
+
 def _expect_one_device(remote, what, macs, tenant, up=tuple(TENANTS)):
-    "Both L3VNIs are on svd1, whose neighbor has the router MAC of tenant"
-    reached = [tenant]
-    # a route to an L3VNI of pe1 leaves through the SVI, which has a neighbor
-    # of its own in each tenant
-    if remote == "pe2":
-        reached = [t for t in up if _advertises(remote, t)]
+    "Both tenants are on svd1, whose neighbor has the router MAC of tenant"
+    reached = _reached_by(remote, tenant, up)
     _expect(remote, what, {"svd1": macs[tenant], "svd2": None}, reached)
+
+
+def _warnings(remote):
+    """The tenants whose router MAC of remote is not in use on svd1, as the log of
+    pe1's zebra has them, the oldest first: (tenant, router MAC)"""
+    pe1 = get_topogen().gears["pe1"]
+    log = pe1.cmd_raises("cat %s" % os.path.join(pe1.gearlogdir, "zebra.log"))
+    line = r"svd1: VTEP %s has conflicting RMACs, (\S+) of VRF (\S+) is not in use"
+    found = re.findall(line % re.escape(_vtep(remote)), log)
+    return [(tenant, mac) for mac, tenant in found]
+
+
+def _one_has_the_device(remote, what, macs, told, svis=tuple(TENANTS), count=40):
+    """Both tenants have a route to remote through svd1. Exactly one of them has
+    the device, in READS looks one after the other the same: its router MAC is
+    that of the neighbor, and it reaches remote. The other one's is in
+    routerMacsNotInUse, and the last warning of the log is about it, behind the
+    first told ones. Returned is the one that has the device: which one that is
+    behind a down of the device or a restart of zebra is not promised"""
+    good = []
+
+    def look():
+        state = _state(remote)
+        state["not in use"] = _not_in_use(remote)
+        state["last warning"] = _warnings(remote)[told:][-1:]
+        for tenant, other in OTHER.items():
+            want = {
+                "neighbors": {"svd1": macs[tenant], "svd2": None},
+                "reached": _reached_by(remote, tenant, svis),
+                "not in use": {other: macs[other]},
+                "last warning": [(other, macs[other])],
+            }
+            if state == want:
+                if tenant not in good:
+                    good.clear()
+                good.append(tenant)
+                return True if len(good) >= READS else "%s has it" % good
+        good.clear()
+        return state
+
+    ok, got = topotest.run_and_expect(look, True, count=count, wait=1)
+    if not ok:
+        _log_paths(remote)
+    assert ok, "%s, %s: not exactly one has svd1: %s" % (remote, what, got)
+    logger.info("RESULT %s, %s: %s has svd1", remote, what, good[0])
+    return good[0]
+
+
+def _first_one_leaves(remote, macs, tenant):
+    "The route of tenant, which has svd1, goes: the other one works"
+    _advertise(remote, tenant, False)
+    what = "%s, which had the device, is withdrawn" % tenant
+    _expect_one_device(remote, what, macs, OTHER[tenant])
+    assert _not_in_use(remote) == {}
+
+
+@contextlib.contextmanager
+def _two_on_one_device(remote, first, macs):
+    """The L3VNI of blue is on red's device, and both have a route to remote, that
+    of first came first. Yielded is how many warnings the log had before"""
+    pe1 = get_topogen().gears["pe1"]
+    _start(remote, macs, ())
+    _move(pe1, "blue", "red", "blue")
+    try:
+        told = len(_warnings(remote))
+        _advertise(remote, first, True)
+        _expect_one_device(remote, "%s has a route" % first, macs, first)
+        _advertise(remote, OTHER[first], True)
+        what = "%s has one too" % OTHER[first]
+        assert _one_has_the_device(remote, what, macs, told) == first
+        yield told
+    finally:
+        _move(pe1, "blue", "blue", "red")
+
+
+@contextlib.contextmanager
+def _blue_without_l3vni(remote):
+    """blue of pe1 has no L3VNI, and svd1 is the only single VXLAN device, so blue
+    has its routes through that. Nobody can send to blue through a tunnel then:
+    what remote answers comes back over a VLAN of the underlay"""
+    tgen = get_topogen()
+    pe1 = tgen.gears["pe1"]
+    leaf = vrf_xpath("blue", "/frr-services:l3vpn/domain[name='dc']/evpn/l3vni")
+    domain = {"name": "dc", "evpn": {"l3vni": L3VNI["pe1"]["blue"]}}
+    ends = {"pe1": "10.60.0.1", remote: "10.60.0.%d" % NUMBER[remote]}
+    try:
+        for name, address in ends.items():
+            back = "%s-eth0.60" % name
+            lines = [
+                "ip link add link %s-eth0 name %s type vlan id 60" % (name, back),
+                "ip link set %s master blue" % back,
+                "ip addr add %s/24 dev %s" % (address, back),
+                "ip link set %s up" % back,
+            ]
+            _at_once(tgen.gears[name], lines)
+        way_back = "ip route add %s vrf blue via %s" % (_prefix("pe1"), ends["pe1"])
+        tgen.gears[remote].cmd_raises(way_back)
+        edits_ok(pe1, [("remove", leaf, None)])
+        _at_once(
+            pe1, _del_l3vni("pe1", "blue", "br2", "svd2") + ["ip link del dev svd2"]
+        )
+        yield
+    finally:
+        for name in ends:
+            tgen.gears[name].cmd("ip link del dev %s-eth0.60" % name)
+        pe1.cmd("ip link del dev svi-blue")
+        pe1.cmd("ip link del dev svd2")
+        _at_once(pe1, _add_device("pe1", "blue") + ["ip link set svd2 up"])
+        content = {"frr-services:l3vpn": {"domain": [domain]}}
+        edits_ok(pe1, [typed_merge(pe1, "blue", content)])
 
 
 @each_first
@@ -444,6 +563,77 @@ def test_two_router_macs_on_one_device(remote, first):
         pe1.cmd_raises("ip link set svi-%s up" % other)
         _move(pe1, "blue", "blue", "red")
     _expect(remote, "blue has its device", _by_device(macs), TENANTS)
+
+
+@each_first
+@each_remote
+def test_device_of_two_router_macs_goes_down_and_up(remote, first, record_property):
+    """svd1 goes down and up while two tenants name two router MACs of one VTEP,
+    once without a pause and once with the neighbor seen gone. Behind it one of
+    the two has the device, and the other one has it when that one's route goes"""
+    macs = _two_macs(remote)
+    pe1 = get_topogen().gears["pe1"]
+    down, up = "ip link set svd1 down", "ip link set svd1 up"
+    with _two_on_one_device(remote, first, macs) as told:
+        _at_once(pe1, [down, up])
+        what = "svd1 was down for a moment"
+        has = _one_has_the_device(remote, what, macs, told)
+        record_property("has svd1, %s" % what, has)
+        pe1.cmd_raises(down)
+        try:
+            _expect(remote, "svd1 is down", _by_device(dict.fromkeys(TENANTS)), [])
+        finally:
+            pe1.cmd_raises(up)
+        has = _one_has_the_device(remote, "svd1 was down", macs, told)
+        record_property("has svd1, svd1 was down", has)
+        _first_one_leaves(remote, macs, has)
+
+
+@each_first
+@each_remote
+def test_zebra_restarts_with_two_router_macs(remote, first, record_property):
+    """zebra ends and starts while two tenants name two router MACs of one VTEP.
+    One of the two has the device then, the new zebra says which one has not, and
+    that one has the device when the route of the other one goes"""
+    tgen = get_topogen()
+    macs = _two_macs(remote)
+    with _two_on_one_device(remote, first, macs):
+        kill_router_daemons(tgen, "pe1", ["zebra"])
+        told = len(_warnings(remote))
+        start_router_daemons(tgen, "pe1", ["zebra"])
+        what = "zebra has restarted"
+        has = _one_has_the_device(remote, what, macs, told, count=90)
+        record_property("has svd1, %s" % what, has)
+        _first_one_leaves(remote, macs, has)
+        # a neighbor that this zebra found in the kernel stays for the default
+        # time of 190 s from its start at least, also without a route. That is
+        # over when the device goes down, and the next case begins without it
+        pe1 = tgen.gears["pe1"]
+        _at_once(pe1, ["ip link set svd1 down", "ip link set svd1 up"])
+        _expect_one_device(remote, "svd1 was down", macs, OTHER[has])
+
+
+@each_first
+@each_remote
+def test_tenant_without_l3vni_beside_another_router_mac(remote, first):
+    """blue has no L3VNI, so each of its routes leaves through svd1 itself, where
+    red has its L3VNI. The VTEP has another router MAC in each of them: the
+    tenant that came first has the device until its route goes"""
+    macs, other = _two_macs(remote), OTHER[first]
+    _start(remote, macs, ())
+    with _blue_without_l3vni(remote):
+        told = len(_warnings(remote))
+        _advertise(remote, first, True)
+        reached = {"svd1": macs[first], "svd2": None}
+        _expect(remote, "%s has a route" % first, reached, [first])
+        _advertise(remote, other, True)
+        what = "%s has one too" % other
+        assert _one_has_the_device(remote, what, macs, told, svis=("red",)) == first
+        _first_one_leaves(remote, macs, first)
+        _advertise(remote, first, True)
+        what = "%s is back" % first
+        assert _one_has_the_device(remote, what, macs, told, svis=("red",)) == other
+    _expect(remote, "blue has its L3VNI", _by_device(macs), TENANTS)
 
 
 def test_devices_go_down_and_up_without_bgpd():
