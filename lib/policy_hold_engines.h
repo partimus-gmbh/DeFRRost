@@ -26,6 +26,13 @@ extern "C" {
  */
 extern void policy_hold_engine_set(enum policy_kind kind, bool on);
 
+/* A daemon sets (set) or takes away a hook of an engine: none beside a step. */
+extern void policy_hold_hook_check(bool set);
+/* A hook of the engine is set. */
+extern bool route_map_hooked(void);
+extern bool access_list_hooked(void);
+extern bool prefix_list_hooked(void);
+
 /*
  * The access-list afi/name changed: its add hook gets the list when it
  * exists, else its delete hook gets the list kept since its deletion. The

@@ -400,6 +400,7 @@ prefix_list_entry_make(struct prefix *prefix, enum prefix_list_type type,
 /* Add hook function. */
 void prefix_list_add_hook(void (*func)(struct prefix_list *plist))
 {
+	policy_hold_hook_check(func);
 	prefix_master_ipv4.add_hook = func;
 	prefix_master_ipv6.add_hook = func;
 }
@@ -407,8 +408,15 @@ void prefix_list_add_hook(void (*func)(struct prefix_list *plist))
 /* Delete hook function. */
 void prefix_list_delete_hook(void (*func)(struct prefix_list *plist))
 {
+	policy_hold_hook_check(func);
 	prefix_master_ipv4.delete_hook = func;
 	prefix_master_ipv6.delete_hook = func;
+}
+
+/* the setters write the hooks of all families */
+bool prefix_list_hooked(void)
+{
+	return prefix_master_ipv4.add_hook || prefix_master_ipv4.delete_hook;
 }
 
 /* Calculate new sequential number. */

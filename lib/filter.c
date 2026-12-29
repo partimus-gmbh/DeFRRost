@@ -507,6 +507,7 @@ enum filter_type access_list_apply_sadr(struct access_list *access, union prefix
 /* Add hook function. */
 void access_list_add_hook(void (*func)(struct access_list *access))
 {
+	policy_hold_hook_check(func);
 	access_master_ipv4.add_hook = func;
 	access_master_ipv6.add_hook = func;
 	access_master_mac.add_hook = func;
@@ -515,9 +516,16 @@ void access_list_add_hook(void (*func)(struct access_list *access))
 /* Delete hook function. */
 void access_list_delete_hook(void (*func)(struct access_list *access))
 {
+	policy_hold_hook_check(func);
 	access_master_ipv4.delete_hook = func;
 	access_master_ipv6.delete_hook = func;
 	access_master_mac.delete_hook = func;
+}
+
+/* the setters write the hooks of all families */
+bool access_list_hooked(void)
+{
+	return access_master_ipv4.add_hook || access_master_ipv4.delete_hook;
 }
 
 struct filter *access_list_filter_find(const struct access_list *access, struct filter *from,

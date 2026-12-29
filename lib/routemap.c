@@ -1664,17 +1664,25 @@ route_map_result_t route_map_apply_ext(struct route_map *map,
 
 void route_map_add_hook(void (*func)(const char *))
 {
+	policy_hold_hook_check(func);
 	rmap_daemon_hooks.add = func;
 }
 
 void route_map_delete_hook(void (*func)(const char *))
 {
+	policy_hold_hook_check(func);
 	rmap_daemon_hooks.delete = func;
 }
 
 void route_map_event_hook(void (*func)(const char *name))
 {
+	policy_hold_hook_check(func);
 	rmap_daemon_hooks.event = func;
+}
+
+bool route_map_hooked(void)
+{
+	return rmap_daemon_hooks.add || rmap_daemon_hooks.delete || rmap_daemon_hooks.event;
 }
 
 /* Routines for route map dependency lists and dependency processing */

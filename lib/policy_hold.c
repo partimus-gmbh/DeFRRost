@@ -44,7 +44,13 @@ void policy_hold_engine_set(enum policy_kind kind, bool on)
 
 void policy_hold_step_set(void (*step)(void))
 {
+	assert(!step || (!route_map_hooked() && !access_list_hooked() && !prefix_list_hooked()));
 	daemon_step = step;
+}
+
+void policy_hold_hook_check(bool set)
+{
+	assert(!set || !daemon_step);
 }
 
 bool policy_hold_has_step(void)
