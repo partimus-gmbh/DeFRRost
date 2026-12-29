@@ -168,7 +168,7 @@ void vrrp_garp_init(void)
 				 htons(ETH_P_RARP));
 	}
 
-	if (garp_fd > 0) {
+	if (garp_fd >= 0) {
 		DEBUGD(&vrrp_dbg_sock,
 		       VRRP_LOGPFX "Initialized gratuitous ARP socket");
 		DEBUGD(&vrrp_dbg_arp,
@@ -190,5 +190,5 @@ void vrrp_garp_fini(void)
 
 bool vrrp_garp_is_init(void)
 {
-	return garp_fd > 0;
+	return garp_fd >= 0;
 }

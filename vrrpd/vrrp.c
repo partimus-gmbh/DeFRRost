@@ -1538,11 +1538,11 @@ static int vrrp_shutdown(struct vrrp_router *r)
 	/* Throw away our source address */
 	memset(&r->src, 0x00, sizeof(r->src));
 
-	if (r->sock_rx > 0) {
+	if (r->sock_rx >= 0) {
 		close(r->sock_rx);
 		r->sock_rx = -1;
 	}
-	if (r->sock_tx > 0) {
+	if (r->sock_tx >= 0) {
 		close(r->sock_tx);
 		r->sock_tx = -1;
 	}

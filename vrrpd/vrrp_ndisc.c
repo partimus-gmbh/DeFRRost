@@ -207,7 +207,7 @@ void vrrp_ndisc_init(void)
 		ndisc_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_IPV6));
 	}
 
-	if (ndisc_fd > 0) {
+	if (ndisc_fd >= 0) {
 		DEBUGD(&vrrp_dbg_sock,
 		       VRRP_LOGPFX "Initialized Neighbor Discovery socket");
 		DEBUGD(&vrrp_dbg_ndisc,
@@ -229,5 +229,5 @@ void vrrp_ndisc_fini(void)
 
 bool vrrp_ndisc_is_init(void)
 {
-	return ndisc_fd > 0;
+	return ndisc_fd >= 0;
 }
