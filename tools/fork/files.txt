@@ -572,6 +572,7 @@ tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
 tests/bgpd/test_bgp_update_attr.c
 tests/bgpd/test_bgp_update_attr.h
+tests/bgpd/test_bgp_updgrp_policies.c
 tests/bgpd/test_bgp_vpn_export_plan.c
 tests/bgpd/test_bgp_vpn_import_inputs.c
 tests/bgpd/test_bgp_vpn_import_inputs.h
