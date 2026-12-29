@@ -7010,8 +7010,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		/* Else: filter configured but not found - strict check */
 
 		if (allowas_in_apply) {
-			allowas_in = peer->allowas_in[afi][safi];
-			if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN))
+			allowas_in = peer->own_as[afi][safi].allowance.number;
+			if (peer->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
 				allowas_in_origin_effective = true;
 		}
 	}

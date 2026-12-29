@@ -20,6 +20,7 @@
 #include "iana_afi.h"
 #include "asn.h"
 #include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_ra.h"
 #include "bgpd/bgp_zebra_slot.h"
 
@@ -2281,8 +2282,7 @@ struct peer {
 #define PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE (1ULL << 19)
 #define PEER_FLAG_AS_OVERRIDE (1ULL << 20)
 #define PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE (1ULL << 21)
-#define PEER_FLAG_WEIGHT (1ULL << 22)
-#define PEER_FLAG_ALLOWAS_IN_ORIGIN (1ULL << 23)
+#define PEER_FLAG_WEIGHT			  (1ULL << 22)
 #define PEER_FLAG_SEND_LARGE_COMMUNITY (1ULL << 24)
 #define PEER_FLAG_MAX_PREFIX_OUT (1ULL << 25)
 #define PEER_FLAG_MAX_PREFIX_FORCE (1ULL << 26)
@@ -2540,8 +2540,11 @@ struct peer {
 	/* Send prefix count. */
 	uint32_t pmax_out[AFI_MAX][SAFI_MAX];
 
-	/* allowas-in. */
-	char allowas_in[AFI_MAX][SAFI_MAX];
+	/*
+	 * allow-own-as. PEER_FLAG_ALLOWAS_IN says that there is a setting, also
+	 * one that allows nothing. Only peer_own_as_write() writes it.
+	 */
+	struct own_as_setting own_as[AFI_MAX][SAFI_MAX];
 
 	/* allowas-in with route-map. */
 	struct {
@@ -3508,9 +3511,9 @@ extern int peer_distribute_set(struct peer *peer, afi_t afi, safi_t safi, int di
 			       const char *name);
 extern int peer_distribute_unset(struct peer *peer, afi_t afi, safi_t safi, int direct);
 
-extern int peer_allowas_in_set(struct peer *peer, afi_t afi, safi_t safi, int allow_num,
-			       bool origin, const char *rmap_name);
-extern int peer_allowas_in_unset(struct peer *peer, afi_t afi, safi_t safi);
+extern void peer_allowas_in_set(struct peer *peer, afi_t afi, safi_t safi,
+				const struct own_as_allowance *allowance, const char *rmap_name);
+extern void peer_allowas_in_unset(struct peer *peer, afi_t afi, safi_t safi);
 
 extern int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,
 			     bool replace_as, bool dual_as, const char *as_str);

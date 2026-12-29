@@ -2225,8 +2225,7 @@ void peer_xfer_config(struct peer *peer_dst, struct peer *peer_src)
 	FOREACH_AFI_SAFI (afi, safi) {
 		peer_dst->afc[afi][safi] = peer_src->afc[afi][safi];
 		peer_dst->af_flags[afi][safi] = peer_src->af_flags[afi][safi];
-		peer_dst->allowas_in[afi][safi] =
-			peer_src->allowas_in[afi][safi];
+		peer_dst->own_as[afi][safi].allowance = peer_src->own_as[afi][safi].allowance;
 		peer_dst->weight[afi][safi] = peer_src->weight[afi][safi];
 		peer_dst->addpath_type[afi][safi] =
 			peer_src->addpath_type[afi][safi];
@@ -3241,6 +3240,42 @@ void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl)
 	}
 }
 
+/*
+ * Set/update a peer's allowas-in route-map name and cached pointer.
+ * Pass NULL to clear an existing route-map.
+ */
+static void peer_allowas_in_rmap_update(struct peer *peer, afi_t afi, safi_t safi,
+					const char *rmap_name)
+{
+	XFREE(MTYPE_ROUTE_MAP_NAME, peer->allowas_in_rmap[afi][safi].name);
+	if (rmap_name) {
+		peer->allowas_in_rmap[afi][safi].name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_name);
+		peer->allowas_in_rmap[afi][safi].rmap = route_map_lookup_by_name(rmap_name);
+	} else {
+		peer->allowas_in_rmap[afi][safi].rmap = NULL;
+	}
+}
+
+/*
+ * The one writer of what a neighbor may send with an AS of this router in the
+ * path: the value and its route-map. True when one of them is another now, then
+ * the caller asks for the routes again.
+ */
+static bool peer_own_as_write(struct peer *peer, afi_t afi, safi_t safi,
+			      const struct own_as_allowance *allowance, const char *rmap_name)
+{
+	struct own_as_setting *setting = &peer->own_as[afi][safi];
+	const char *before = peer->allowas_in_rmap[afi][safi].name;
+	bool same = own_as_allowance_same(&setting->allowance, allowance) &&
+		    !before == !rmap_name && (!before || strmatch(before, rmap_name));
+
+	setting->allowance = *allowance;
+	/* also the same name: its route-map can be another one */
+	if (before != rmap_name)
+		peer_allowas_in_rmap_update(peer, afi, safi, rmap_name);
+	return !same;
+}
+
 static void peer_group2peer_config_copy_af(struct peer_group *group,
 					   struct peer *peer, afi_t afi,
 					   safi_t safi)
@@ -3280,7 +3315,8 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 
 	/* allowas-in */
 	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_ALLOWAS_IN))
-		PEER_ATTR_INHERIT(peer, group, allowas_in[afi][safi]);
+		peer_own_as_write(peer, afi, safi, &conf->own_as[afi][safi].allowance,
+				  conf->allowas_in_rmap[afi][safi].name);
 
 	/* soo */
 	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_SOO)) {
@@ -6046,7 +6082,6 @@ static const struct peer_flag_action peer_af_flag_action_list[] = {
 	 * replayed twice, the first time with the old value
 	 */
 	{ PEER_FLAG_ALLOWAS_IN, 0, peer_change_none },
-	{ PEER_FLAG_ALLOWAS_IN_ORIGIN, 0, peer_change_none },
 	{ PEER_FLAG_ORF_PREFIX_SM, 1, peer_change_reset },
 	{ PEER_FLAG_ORF_PREFIX_RM, 1, peer_change_reset },
 	{ PEER_FLAG_MAX_PREFIX, 0, peer_change_none },
@@ -7756,154 +7791,62 @@ void peer_interface_unset(struct peer *peer)
 }
 
 /* Allow-as in.  */
-/*
- * Set/update a peer's allowas-in route-map name and cached pointer.
- * Pass NULL to clear an existing route-map.
- */
-static void peer_allowas_in_rmap_update(struct peer *peer, afi_t afi, safi_t safi,
-					const char *rmap_name)
+static void peer_own_as_change(struct peer *peer, afi_t afi, safi_t safi,
+			       const struct own_as_allowance *allowance, const char *rmap_name)
 {
-	XFREE(MTYPE_ROUTE_MAP_NAME, peer->allowas_in_rmap[afi][safi].name);
-	if (rmap_name) {
-		peer->allowas_in_rmap[afi][safi].name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_name);
-		peer->allowas_in_rmap[afi][safi].rmap = route_map_lookup_by_name(rmap_name);
-	} else {
-		peer->allowas_in_rmap[afi][safi].rmap = NULL;
-	}
+	if (peer_own_as_write(peer, afi, safi, allowance, rmap_name))
+		peer_on_policy_change(peer, afi, safi, 0);
 }
 
-int peer_allowas_in_set(struct peer *peer, afi_t afi, safi_t safi, int allow_num, bool origin,
-			const char *rmap_name)
+/* The same for the members of a group that have no setting of their own. */
+static void peer_own_as_change_members(struct peer *peer, afi_t afi, safi_t safi, bool set,
+				       const struct own_as_allowance *allowance,
+				       const char *rmap_name)
 {
 	struct peer *member;
 	struct listnode *node, *nnode;
-	bool rmap_changed;
 
-	if (!origin && (allow_num < 1 || allow_num > 10))
-		return BGP_ERR_INVALID_VALUE;
-
-	rmap_changed = ((peer->allowas_in_rmap[afi][safi].name == NULL) != (rmap_name == NULL)) ||
-		       (rmap_name && peer->allowas_in_rmap[afi][safi].name &&
-			strcmp(peer->allowas_in_rmap[afi][safi].name, rmap_name) != 0);
-
-	if (rmap_changed)
-		peer_allowas_in_rmap_update(peer, afi, safi, rmap_name);
-
-	/* Set flag and configuration on peer. */
-	peer_af_flag_set(peer, afi, safi, PEER_FLAG_ALLOWAS_IN);
-	if (origin) {
-		if (peer->allowas_in[afi][safi] != 0 ||
-		    !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN) ||
-		    rmap_changed) {
-			peer_af_flag_set(peer, afi, safi, PEER_FLAG_ALLOWAS_IN_ORIGIN);
-			peer->allowas_in[afi][safi] = 0;
-			peer_on_policy_change(peer, afi, safi, 0);
-		}
-	} else {
-		if (peer->allowas_in[afi][safi] != allow_num ||
-		    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN) ||
-		    rmap_changed) {
-			peer_af_flag_unset(peer, afi, safi, PEER_FLAG_ALLOWAS_IN_ORIGIN);
-			peer->allowas_in[afi][safi] = allow_num;
-			peer_on_policy_change(peer, afi, safi, 0);
-		}
-	}
-
-	/* Skip peer-group mechanics for regular peers. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/*
-	 * Set flag and configuration on all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
+		return;
 	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
 		if (CHECK_FLAG(member->af_flags_override[afi][safi], PEER_FLAG_ALLOWAS_IN))
 			continue;
-
-		peer_allowas_in_rmap_update(member, afi, safi, rmap_name);
-
-		/* Set flag and configuration on peer-group member. */
-		SET_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN);
-		if (origin) {
-			if (member->allowas_in[afi][safi] != 0 ||
-			    !CHECK_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN) ||
-			    rmap_changed) {
-				SET_FLAG(member->af_flags[afi][safi],
-					 PEER_FLAG_ALLOWAS_IN_ORIGIN);
-				member->allowas_in[afi][safi] = 0;
-				peer_on_policy_change(member, afi, safi, 0);
-			}
-		} else {
-			if (member->allowas_in[afi][safi] != allow_num ||
-			    CHECK_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN) ||
-			    rmap_changed) {
-				UNSET_FLAG(member->af_flags[afi][safi],
-					   PEER_FLAG_ALLOWAS_IN_ORIGIN);
-				member->allowas_in[afi][safi] = allow_num;
-				peer_on_policy_change(member, afi, safi, 0);
-			}
-		}
+		if (set)
+			SET_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN);
+		else
+			UNSET_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN);
+		peer_own_as_change(member, afi, safi, allowance, rmap_name);
 	}
-
-	return 0;
 }
 
-int peer_allowas_in_unset(struct peer *peer, afi_t afi, safi_t safi)
+void peer_allowas_in_set(struct peer *peer, afi_t afi, safi_t safi,
+			 const struct own_as_allowance *allowance, const char *rmap_name)
 {
-	struct peer *member;
-	struct listnode *node, *nnode;
+	peer_af_flag_set(peer, afi, safi, PEER_FLAG_ALLOWAS_IN);
+	peer_own_as_change(peer, afi, safi, allowance, rmap_name);
+	peer_own_as_change_members(peer, afi, safi, true, allowance, rmap_name);
+}
 
-	/* Skip peer if flag is already disabled. */
+void peer_allowas_in_unset(struct peer *peer, afi_t afi, safi_t safi)
+{
+	static const struct own_as_allowance nothing = {};
+	const struct peer *conf;
+
 	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN))
-		return 0;
+		return;
 
-	/* Inherit configuration from peer-group if peer is member. */
+	/* a member has what its group says */
 	if (peer_group_active(peer)) {
+		conf = peer->group->conf;
 		peer_af_flag_inherit(peer, afi, safi, PEER_FLAG_ALLOWAS_IN);
-		peer_af_flag_inherit(peer, afi, safi,
-				     PEER_FLAG_ALLOWAS_IN_ORIGIN);
-		PEER_ATTR_INHERIT(peer, peer->group, allowas_in[afi][safi]);
-		PEER_STR_ATTR_INHERIT(peer, peer->group, allowas_in_rmap[afi][safi].name,
-				      MTYPE_ROUTE_MAP_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group, allowas_in_rmap[afi][safi].rmap);
-		peer_on_policy_change(peer, afi, safi, 0);
-
-		return 0;
+		peer_own_as_change(peer, afi, safi, &conf->own_as[afi][safi].allowance,
+				   conf->allowas_in_rmap[afi][safi].name);
+		return;
 	}
 
-	/* Remove flag and configuration from peer. */
 	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_ALLOWAS_IN);
-	peer_af_flag_unset(peer, afi, safi, PEER_FLAG_ALLOWAS_IN_ORIGIN);
-	peer->allowas_in[afi][safi] = 0;
-	peer_allowas_in_rmap_update(peer, afi, safi, NULL);
-	peer_on_policy_change(peer, afi, safi, 0);
-
-	/* Skip peer-group mechanics if handling a regular peer. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/*
-	 * Remove flags and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->af_flags_override[afi][safi],
-			       PEER_FLAG_ALLOWAS_IN))
-			continue;
-
-		/* Remove flags and configuration on peer-group member. */
-		UNSET_FLAG(member->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN);
-		UNSET_FLAG(member->af_flags[afi][safi],
-			   PEER_FLAG_ALLOWAS_IN_ORIGIN);
-		member->allowas_in[afi][safi] = 0;
-		peer_allowas_in_rmap_update(member, afi, safi, NULL);
-		peer_on_policy_change(member, afi, safi, 0);
-	}
-
-	return 0;
+	peer_own_as_change(peer, afi, safi, &nothing, NULL);
+	peer_own_as_change_members(peer, afi, safi, false, &nothing, NULL);
 }
 
 int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,

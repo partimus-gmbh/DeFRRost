@@ -315,10 +315,9 @@ struct af_want {
 	const char *originate_map;
 	/* the names of name_rows[], values of the tree; NULL: none */
 	const char *names[NAME_COUNT];
-	/* the slot of the family (see above): allow-own-as none, a number or origin */
+	/* the slot of the family (see above): allow-own-as is there, and its value */
 	bool allowas;
-	bool allowas_origin;
-	int allowas_num;
+	struct own_as_allowance own_as;
 	/* its route-map, a value of the tree; NULL: none */
 	const char *allowas_map;
 	/*
@@ -536,6 +535,22 @@ static void session_resolve(const struct bgp_model_layers *layers, size_t fam, s
 	want->paths_limit = af_number(layers, fam, AP_LIMIT, 0);
 }
 
+/* The value of allow-own-as, NULL where no layer has one. */
+static struct own_as_allowance own_as_read(const char *text)
+{
+	struct own_as_allowance allowance = {};
+
+	if (!text)
+		return allowance;
+	if (!strcmp(text, "origin")) {
+		allowance.kind = OWN_AS_ORIGIN;
+	} else {
+		allowance.kind = OWN_AS_COUNT;
+		allowance.number = atoi(text);
+	}
+	return allowance;
+}
+
 /* The values of one family as its own leaves give them (the slots come after). */
 static void family_resolve(const struct bgp_model_layers *layers, size_t fam, struct af_want *want)
 {
@@ -622,8 +637,7 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		/* a number or origin (the union of the YANG) */
 		text = af_string(layers, fam, ALLOW_OWN);
 		want->allowas = text != NULL;
-		want->allowas_origin = text && !strcmp(text, "origin");
-		want->allowas_num = text && !want->allowas_origin ? atoi(text) : 0;
+		want->own_as = own_as_read(text);
 		want->allowas_map = af_string(layers, fam, ALLOW_OWN_MAP);
 	}
 	if (has_leaf(fam, IN_ROUTES))
@@ -682,8 +696,7 @@ static void slots_resolve(const struct bgp_model_layers *layers, size_t fam, siz
 				   "enable", "disable")) {
 		unicast->lu_source = true;
 		unicast->allowas = labeled->allowas;
-		unicast->allowas_origin = labeled->allowas_origin;
-		unicast->allowas_num = labeled->allowas_num;
+		unicast->own_as = labeled->own_as;
 		unicast->allowas_map = labeled->allowas_map;
 		unicast->damp = labeled->damp;
 		unicast->half = labeled->half;
@@ -885,7 +898,7 @@ static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct a
 	       peer->pmax_out[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi] != want->pmax_out;
 }
 
-/* allow-own-as: the flag, origin or the number, and its route-map (one call sets all). */
+/* allow-own-as: the flag, the value and its route-map (one call sets all). */
 static bool allowas_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
 	afi_t afi = bgp_model_fam(fam)->afi;
@@ -897,10 +910,7 @@ static bool allowas_differs(const struct peer *peer, size_t fam, const struct af
 		return has;
 	if (!has || !want->allowas_map != !name || (name && strcmp(want->allowas_map, name) != 0))
 		return true;
-	if (want->allowas_origin)
-		return !held(peer, fam, PEER_FLAG_ALLOWAS_IN_ORIGIN);
-	return held(peer, fam, PEER_FLAG_ALLOWAS_IN_ORIGIN) ||
-	       peer->allowas_in[afi][safi] != want->allowas_num;
+	return !own_as_allowance_same(&peer->own_as[afi][safi].allowance, &want->own_as);
 }
 
 static bool soo_differs(const struct peer *peer, size_t fam, const struct af_want *want)
@@ -1456,11 +1466,9 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 				name_set(peer, fam, want, i, &out), &out);
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want)) {
-		applied(address, fam, ALLOW_OWN,
-			bgp_neighbor_af_allowas_in_set(peer, afi, safi, want->allowas_num,
-						       want->allowas_origin, want->allowas_map,
-						       &out),
-			&out);
+		value_call(address, fam, ALLOW_OWN,
+			   bgp_neighbor_af_allowas_in_set(peer, afi, safi, &want->own_as,
+							  want->allowas_map));
 		lu_replay(peer, fam, want);
 	}
 	/* a new value: the setter resets an Established session (planned) */

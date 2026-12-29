@@ -3006,12 +3006,12 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 
 	/* Check if leaked route has our asn. If so, don't import it. */
 	if (CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN], PEER_FLAG_ALLOWAS_IN))
-		aspath_loop_count = peer->allowas_in[afi][SAFI_MPLS_VPN];
+		aspath_loop_count = peer->own_as[afi][SAFI_MPLS_VPN].allowance.number;
 	else if (peer == peer->bgp->peer_self && from)
 		/* If this is an import from one VRF to another and the source
 		 * VRF's peer has allowas-in applied, respect it.
 		 */
-		aspath_loop_count = from->allowas_in[afi][SAFI_UNICAST];
+		aspath_loop_count = from->own_as[afi][SAFI_UNICAST].allowance.number;
 
 	if (aspath_loop_check(path_vpn->attr->aspath, to_bgp->as) > aspath_loop_count) {
 		if (debug)

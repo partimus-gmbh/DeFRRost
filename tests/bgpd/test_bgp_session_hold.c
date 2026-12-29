@@ -283,6 +283,7 @@ void __wrap_bgp_writes_on(struct peer_connection *connection)
 
 static struct bgp *bgp;
 static struct peer *peer_a, *peer_b;
+static const struct own_as_allowance three = { .kind = OWN_AS_COUNT, .number = 3 };
 
 /* What a case changes of a peer and puts back. */
 struct kept_peer {
@@ -1148,7 +1149,7 @@ static void af_in_case(void)
 	bgp_session_hold();
 	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 100);
 	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 200);
-	assert(peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, 3, false, NULL) == 0);
+	peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, &three, NULL);
 	peer_weight_set(peer_a, AFI_IP6, SAFI_UNICAST, 5);
 	nothing_due("while held");
 	probe_due("while held", "the number of acts", seen.acts, 0);
@@ -1246,7 +1247,7 @@ static void af_in_labeled_case(void)
 	kept = session_up(peer_a, 0);
 	peer_a->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
 	peer_a->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
-	assert(peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, 3, false, NULL) == 0);
+	peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, &three, NULL);
 	probe_due("after it", "the number of NOTIFICATIONs", seen.sends, 1);
 	send_due("after it", 0, peer_a, BGP_NOTIFY_CEASE_CONFIG_CHANGE, "");
 	probe_due("after it", "the number of acts", seen.acts, 0);

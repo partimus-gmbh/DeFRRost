@@ -97,7 +97,8 @@ int main(void)
 	map = route_map_get("RM");
 	route_map_index_get(map, RMAP_PERMIT, 10);
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_ALLOWAS_IN);
-	peer->allowas_in[AFI_IP][SAFI_UNICAST] = 3;
+	peer->own_as[AFI_IP][SAFI_UNICAST].allowance.kind = OWN_AS_COUNT;
+	peer->own_as[AFI_IP][SAFI_UNICAST].allowance.number = 3;
 	peer->allowas_in_rmap[AFI_IP][SAFI_UNICAST].name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, "RM");
 	peer->allowas_in_rmap[AFI_IP][SAFI_UNICAST].rmap = map;
 
