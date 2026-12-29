@@ -40,8 +40,7 @@ struct zsvc_vrrp_inst {
  * A pass computed b for inst (b->generation unused). True when vrrpd has
  * to learn it: inst then holds b with the next generation of *generation,
  * and no report of an earlier binding counts any longer. A binding of
- * another key than inst's is always new. When only the devices held differ
- * the generation and the report stay: the instance runs on what it ran on.
+ * another key than inst's is always new.
  */
 extern bool zsvc_vrrp_inst_bind(struct zsvc_vrrp_inst *inst, const struct zapi_svc_vrrp_binding *b,
 				uint32_t *generation);
@@ -55,8 +54,8 @@ extern bool zsvc_vrrp_inst_report(struct zsvc_vrrp_inst *inst,
 
 /*
  * The state vrrpd reported of the binding now, which is what zebra binds
- * the instance to by the present configuration and devices (generation and
- * held unused). NULL while no report counts for it: a commit or a device
+ * the instance to by the present configuration and devices (generation
+ * unused). NULL while no report counts for it: a commit or a device
  * can ask for another binding before a pass makes it, the last report is
  * of the old one then. inst is the record of now's key (NULL: none).
  */
@@ -65,7 +64,7 @@ zsvc_vrrp_inst_state(const struct zsvc_vrrp_inst *inst, const struct zapi_svc_vr
 
 enum zsvc_vrrp_sweep {
 	ZSVC_VRRP_KEEP,	  /* a set had it in the pass */
-	ZSVC_VRRP_GO,	  /* no set has it, vrrpd knows no binding and no device of it */
+	ZSVC_VRRP_GO,	  /* no set has it, vrrpd knows no binding of it */
 	ZSVC_VRRP_UNBIND, /* no set has it: send inst's binding, now unbound, then free it */
 };
 

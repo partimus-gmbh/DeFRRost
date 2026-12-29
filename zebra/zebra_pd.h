@@ -39,7 +39,6 @@ enum zebra_pd_set {
 
 /* the clients that can ask */
 enum zebra_pd_client {
-	ZEBRA_PD_VRRP,
 	ZEBRA_PD_SHARP,
 	ZEBRA_PD_CLIENTS,
 };
@@ -47,7 +46,6 @@ enum zebra_pd_client {
 enum zebra_pd_ask {
 	ZEBRA_PD_ASK_NONE,
 	ZEBRA_PD_ASK_DOWN,
-	ZEBRA_PD_ASK_UP, /* vrrpd's only: a master's device */
 };
 
 /* what is left to do once nobody asks any more, until a reading shows it */
@@ -120,8 +118,7 @@ enum zebra_pd_event_type {
 	ZEBRA_PD_EV_TIMER,	 /* the timer fired */
 	ZEBRA_PD_EV_SET,	 /* a whole pass over the sets decided: set */
 	ZEBRA_PD_EV_DOWN,	 /* client, session */
-	ZEBRA_PD_EV_UP,		 /* client, session. sharpd's ends what it asked */
-	ZEBRA_PD_EV_LEAVE,	 /* client: it has nothing to do with the device any more */
+	ZEBRA_PD_EV_UP,		 /* client: it asks no more, what it held is let go */
 	ZEBRA_PD_EV_SESSION_END, /* client, session: the connection closed */
 	ZEBRA_PD_EV_START,	 /* zebra's start is over: old_reason */
 	ZEBRA_PD_EV_READING,	 /* look, reading: the answer of a look */

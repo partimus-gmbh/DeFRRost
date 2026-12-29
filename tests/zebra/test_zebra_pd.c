@@ -58,8 +58,8 @@ struct world {
 
 	/* the wishes, in this program's own books */
 	enum zebra_pd_set set;
-	enum zebra_pd_ask vrrp, sharp;
-	uint32_t vrrp_session, newest;
+	enum zebra_pd_ask sharp;
+	uint32_t sharp_session, newest;
 	bool owes_in;	 /* the last client went, nothing has confirmed the hold */
 	bool letting_go; /* a release nobody has confirmed */
 	/* a counted answer said that the reason is on, or nothing */
@@ -94,16 +94,12 @@ enum event {
 	E_SET_KEEP,
 	E_SET_NONE,
 	E_PASS_DUE,
-	E_VRRP_DOWN,
-	E_VRRP_UP,
-	E_VRRP2_DOWN,
-	E_VRRP2_UP,
-	E_VRRP_LEAVE,
-	E_VRRP_END,
-	E_VRRP2_END,
 	E_SHARP_DOWN,
 	E_SHARP_UP,
+	E_SHARP2_DOWN,
+	E_SHARP2_UP,
 	E_SHARP_END,
+	E_SHARP2_END,
 	E_GATE,
 	E_PORT_ON,
 	E_PORT_OFF,
@@ -127,16 +123,12 @@ static const char *const event_names[EVENTS] = {
 	[E_SET_KEEP] = "set: keep",
 	[E_SET_NONE] = "set: none",
 	[E_PASS_DUE] = "a pass is due",
-	[E_VRRP_DOWN] = "vrrpd: down",
-	[E_VRRP_UP] = "vrrpd: up",
-	[E_VRRP2_DOWN] = "new vrrpd: down",
-	[E_VRRP2_UP] = "new vrrpd: up",
-	[E_VRRP_LEAVE] = "vrrpd: leave",
-	[E_VRRP_END] = "vrrpd ends",
-	[E_VRRP2_END] = "new vrrpd ends",
 	[E_SHARP_DOWN] = "sharpd: down",
 	[E_SHARP_UP] = "sharpd: up",
+	[E_SHARP2_DOWN] = "new sharpd: down",
+	[E_SHARP2_UP] = "new sharpd: up",
 	[E_SHARP_END] = "sharpd ends",
+	[E_SHARP2_END] = "new sharpd ends",
 	[E_GATE] = "the start is over",
 	[E_PORT_ON] = "becomes a segment's port",
 	[E_PORT_OFF] = "leaves the segment",
@@ -167,12 +159,12 @@ static void failed(const struct world *w, const char *cond, int line, const char
 	       kernel_names[w->kernel], trail.start);
 	for (unsigned int i = 0; i < trail.n; i++)
 		printf(" [%s]", event_names[trail.events[i]]);
-	printf("\n  set %d vrrpd %d/%u sharpd %d last %d dir %d look %u stale %d counts %d wait %u timer %" PRId64
+	printf("\n  set %d sharpd %d/%u last %d dir %d look %u stale %d counts %d wait %u timer %" PRId64
 	       "\n  gate %d stop %d port %d pass due %d, device %d flag %d frr %d other %d carrier %d, writes %u\n",
-	       pd->set, pd->client[ZEBRA_PD_VRRP].ask, pd->client[ZEBRA_PD_VRRP].session,
-	       pd->client[ZEBRA_PD_SHARP].ask, pd->last, pd->dir, pd->look, pd->look_stale,
-	       pd->counts, pd->wait, pd->timer_at ? pd->timer_at - w->now : 0, w->gate, w->stop,
-	       w->port, w->pass_due, w->alive, w->flag, w->frr, w->other, w->carrier, w->writes);
+	       pd->set, pd->client[ZEBRA_PD_SHARP].ask, pd->client[ZEBRA_PD_SHARP].session,
+	       pd->last, pd->dir, pd->look, pd->look_stale, pd->counts, pd->wait,
+	       pd->timer_at ? pd->timer_at - w->now : 0, w->gate, w->stop, w->port, w->pass_due,
+	       w->alive, w->flag, w->frr, w->other, w->carrier, w->writes);
 	exit(1);
 }
 
@@ -180,17 +172,15 @@ static void failed(const struct world *w, const char *cond, int line, const char
 
 /* who asks, and what the kernel is to hold for them. The first row that fits */
 static const struct {
-	int set, pass_due, vrrp, sharp;
+	int set, pass_due, sharp;
 	enum zebra_pd_want want;
 } wants[] = {
-	{ ZEBRA_PD_SET_HOLD, ANY, ANY, ANY, ZEBRA_PD_IN },
-	{ ZEBRA_PD_SET_KEEP, ANY, ANY, ANY, ZEBRA_PD_KEEP },
-	{ ZEBRA_PD_SET_FREE, true, ANY, ANY, ZEBRA_PD_KEEP },
-	{ ZEBRA_PD_SET_FREE, false, ANY, ANY, ZEBRA_PD_OUT },
-	{ ZEBRA_PD_SET_NONE, ANY, ZEBRA_PD_ASK_DOWN, ANY, ZEBRA_PD_IN },
-	{ ZEBRA_PD_SET_NONE, ANY, ANY, ZEBRA_PD_ASK_DOWN, ZEBRA_PD_IN },
-	{ ZEBRA_PD_SET_NONE, ANY, ZEBRA_PD_ASK_UP, ZEBRA_PD_ASK_NONE, ZEBRA_PD_OUT },
-	{ ZEBRA_PD_SET_NONE, ANY, ZEBRA_PD_ASK_NONE, ZEBRA_PD_ASK_NONE, ZEBRA_PD_NOBODY },
+	{ ZEBRA_PD_SET_HOLD, ANY, ANY, ZEBRA_PD_IN },
+	{ ZEBRA_PD_SET_KEEP, ANY, ANY, ZEBRA_PD_KEEP },
+	{ ZEBRA_PD_SET_FREE, true, ANY, ZEBRA_PD_KEEP },
+	{ ZEBRA_PD_SET_FREE, false, ANY, ZEBRA_PD_OUT },
+	{ ZEBRA_PD_SET_NONE, ANY, ZEBRA_PD_ASK_DOWN, ZEBRA_PD_IN },
+	{ ZEBRA_PD_SET_NONE, ANY, ZEBRA_PD_ASK_NONE, ZEBRA_PD_NOBODY },
 };
 
 static enum zebra_pd_want wanted(const struct world *w)
@@ -198,7 +188,6 @@ static enum zebra_pd_want wanted(const struct world *w)
 	for (unsigned int i = 0; i < array_size(wants); i++)
 		if (wants[i].set == (int)w->set &&
 		    (wants[i].pass_due == ANY || wants[i].pass_due == w->pass_due) &&
-		    (wants[i].vrrp == ANY || wants[i].vrrp == (int)w->vrrp) &&
 		    (wants[i].sharp == ANY || wants[i].sharp == (int)w->sharp))
 			return wants[i].want;
 	CHECK(w, false, "no row of the table fits");
@@ -207,8 +196,7 @@ static enum zebra_pd_want wanted(const struct world *w)
 
 static bool asked(const struct world *w)
 {
-	return w->set != ZEBRA_PD_SET_NONE || w->vrrp != ZEBRA_PD_ASK_NONE ||
-	       w->sharp != ZEBRA_PD_ASK_NONE;
+	return w->set != ZEBRA_PD_SET_NONE || w->sharp != ZEBRA_PD_ASK_NONE;
 }
 
 static bool is_open(const struct world *w)
@@ -455,42 +443,38 @@ static void pass(struct world *w, enum zebra_pd_set set)
 	feed(w, (struct zebra_pd_event){ .type = ZEBRA_PD_EV_SET, .set = set });
 }
 
-static void vrrpd(struct world *w, uint32_t session, enum zebra_pd_ask ask)
+static void sharpd(struct world *w, uint32_t session, bool down)
 {
 	/* what an older session says once the new one is known is dropped */
 	if (session < w->newest)
 		return;
 	w->newest = session;
-	w->vrrp = ask;
-	w->vrrp_session = session;
-	w->letting_go = w->owes_in = false;
+	w->sharp = down ? ZEBRA_PD_ASK_DOWN : ZEBRA_PD_ASK_NONE;
+	if (down)
+		w->sharp_session = session;
+	/* the last word counts, also against a hold nothing has confirmed */
+	w->letting_go = !down && (w->letting_go || !asked(w));
+	w->owes_in = false;
 	feed(w, (struct zebra_pd_event){
-			.type = ask == ZEBRA_PD_ASK_DOWN ? ZEBRA_PD_EV_DOWN : ZEBRA_PD_EV_UP,
-			.client = ZEBRA_PD_VRRP,
+			.type = down ? ZEBRA_PD_EV_DOWN : ZEBRA_PD_EV_UP,
+			.client = ZEBRA_PD_SHARP,
 			.session = session,
 		});
 }
 
-static void client_gone(struct world *w, enum zebra_pd_ask *ask, struct zebra_pd_event ev)
+static void sharpd_ends(struct world *w, uint32_t session)
 {
-	bool had = *ask != ZEBRA_PD_ASK_NONE;
+	bool had = w->sharp != ZEBRA_PD_ASK_NONE && w->sharp_session == session;
 
-	*ask = ZEBRA_PD_ASK_NONE;
+	if (had)
+		w->sharp = ZEBRA_PD_ASK_NONE;
 	if (had && !asked(w))
 		w->owes_in = true;
-	feed(w, ev);
-}
-
-static void vrrpd_ends(struct world *w, uint32_t session)
-{
-	const struct zebra_pd_event ev = {
-		.type = ZEBRA_PD_EV_SESSION_END,
-		.client = ZEBRA_PD_VRRP,
-		.session = session,
-	};
-	enum zebra_pd_ask none = ZEBRA_PD_ASK_NONE;
-
-	client_gone(w, w->vrrp_session == session ? &w->vrrp : &none, ev);
+	feed(w, (struct zebra_pd_event){
+			.type = ZEBRA_PD_EV_SESSION_END,
+			.client = ZEBRA_PD_SHARP,
+			.session = session,
+		});
 }
 
 static void timer(struct world *w)
@@ -533,43 +517,17 @@ static void apply(struct world *w, enum event e)
 		/* nobody tells the record, it is asked for at the next event */
 		w->pass_due = true;
 		break;
-	case E_VRRP_DOWN:
-	case E_VRRP2_DOWN:
-		vrrpd(w, e == E_VRRP_DOWN ? 1 : 2, ZEBRA_PD_ASK_DOWN);
-		break;
-	case E_VRRP_UP:
-	case E_VRRP2_UP:
-		vrrpd(w, e == E_VRRP_UP ? 1 : 2, ZEBRA_PD_ASK_UP);
-		break;
-	case E_VRRP_LEAVE:
-		client_gone(w, &w->vrrp,
-			    (struct zebra_pd_event){ .type = ZEBRA_PD_EV_LEAVE,
-						     .client = ZEBRA_PD_VRRP });
-		break;
-	case E_VRRP_END:
-	case E_VRRP2_END:
-		vrrpd_ends(w, e == E_VRRP_END ? 1 : 2);
-		break;
 	case E_SHARP_DOWN:
-		w->sharp = ZEBRA_PD_ASK_DOWN;
-		w->letting_go = w->owes_in = false;
-		feed(w, (struct zebra_pd_event){
-				.type = ZEBRA_PD_EV_DOWN, .client = ZEBRA_PD_SHARP, .session = 3 });
+	case E_SHARP2_DOWN:
+		sharpd(w, e == E_SHARP_DOWN ? 1 : 2, true);
 		break;
 	case E_SHARP_UP:
-		w->sharp = ZEBRA_PD_ASK_NONE;
-		/* the last word counts, also against a hold nothing has confirmed */
-		if (!asked(w))
-			w->letting_go = true;
-		w->owes_in = false;
-		feed(w, (struct zebra_pd_event){
-				.type = ZEBRA_PD_EV_UP, .client = ZEBRA_PD_SHARP, .session = 3 });
+	case E_SHARP2_UP:
+		sharpd(w, e == E_SHARP_UP ? 1 : 2, false);
 		break;
 	case E_SHARP_END:
-		client_gone(w, &w->sharp,
-			    (struct zebra_pd_event){ .type = ZEBRA_PD_EV_SESSION_END,
-						     .client = ZEBRA_PD_SHARP,
-						     .session = 3 });
+	case E_SHARP2_END:
+		sharpd_ends(w, e == E_SHARP_END ? 1 : 2);
 		break;
 	case E_GATE:
 		if (w->gate)
@@ -625,7 +583,7 @@ static void apply(struct world *w, enum event e)
 	case E_GONE:
 		w->alive = w->flag = w->frr = w->other = w->carrier = w->link = false;
 		w->set = ZEBRA_PD_SET_NONE;
-		w->vrrp = w->sharp = ZEBRA_PD_ASK_NONE;
+		w->sharp = ZEBRA_PD_ASK_NONE;
 		w->port = w->owes_in = w->letting_go = w->evidence = false;
 		w->shown_out = w->shown_in = 0;
 		feed(w, (struct zebra_pd_event){ .type = ZEBRA_PD_EV_GONE });
@@ -725,17 +683,16 @@ static uint32_t state_key(const struct world *w)
 {
 	const struct answer *a = NULL;
 	const struct zebra_pd *pd = &w->pd;
-	bool vrrp = pd->client[ZEBRA_PD_VRRP].ask != ZEBRA_PD_ASK_NONE, counts = pd->counts;
+	bool asks = pd->client[ZEBRA_PD_SHARP].ask != ZEBRA_PD_ASK_NONE, counts = pd->counts;
 	int64_t since = pd->write_at ? w->now - pd->write_at : 0;
 	uint32_t k[3];
 
 	for (unsigned int i = 0; i < w->na; i++)
 		if (pd->look && w->a[i].number == pd->look)
 			a = &w->a[i];
-	k[0] = pd->set | pd->client[ZEBRA_PD_VRRP].ask << 3 |
-	       (vrrp ? pd->client[ZEBRA_PD_VRRP].session : 0) << 6 |
-	       pd->client[ZEBRA_PD_SHARP].ask << 9 | pd->last << 12 | pd->dir << 15 |
-	       (pd->look != 0) << 18 | pd->look_stale << 19 | counts << 20 |
+	k[0] = pd->set | pd->client[ZEBRA_PD_SHARP].ask << 3 |
+	       (asks ? pd->client[ZEBRA_PD_SHARP].session : 0) << 6 | pd->last << 12 |
+	       pd->dir << 15 | (pd->look != 0) << 18 | pd->look_stale << 19 | counts << 20 |
 	       (counts && pd->reading.ok) << 21 | (counts && pd->reading.frr) << 22 |
 	       (counts && pd->reading.carrier) << 23 | (counts && pd->doubt) << 26 |
 	       (counts && w->now - pd->read_at >= 30000) << 24 |
@@ -781,11 +738,11 @@ static struct world world_new(enum kernel kernel, bool old_reason)
 		.carrier = !old_reason,
 		.flag = old_reason,
 		.frr = old_reason,
-		.vrrp_session = 1,
+		.sharp_session = 1,
 		.newest = 1,
 	};
 
-	w.pd.client[ZEBRA_PD_VRRP].session = 1;
+	w.pd.client[ZEBRA_PD_SHARP].session = 1;
 	return w;
 }
 
@@ -867,7 +824,7 @@ static void pace(enum kernel kernel, bool in)
 	trail.start = "a kernel that never obeys";
 	trail.n = 0;
 	apply(&w, E_GATE);
-	apply(&w, in ? E_VRRP_DOWN : E_VRRP_UP);
+	apply(&w, in ? E_SHARP_DOWN : E_SET_FREE);
 	settle(&w);
 	while (w.now < from + 300000) {
 		unsigned int writes = w.writes;
@@ -898,12 +855,12 @@ static void pace(enum kernel kernel, bool in)
 	CHECK(&w, late >= 20, "the loop gave up");
 
 	/* a change of the direction does not wait, back to the hold in one step */
-	apply(&w, E_VRRP_UP);
+	apply(&w, E_SET_FREE);
 	settle(&w);
 	{
 		unsigned int writes = w.writes;
 
-		apply(&w, E_VRRP_DOWN);
+		apply(&w, E_SET_HOLD);
 		CHECK(&w, w.writes == writes + 1, "a hold waits as long as a release");
 	}
 }
@@ -951,21 +908,14 @@ static void sequences(void)
 	struct world w;
 
 	/* whoever asked and went before the start was over: one hold, no more */
-	for (int i = 0; i < 4; i++) {
-		static const enum event asks[] = { E_VRRP_DOWN, E_VRRP_UP, E_VRRP_UP,
-						   E_SHARP_DOWN };
-		static const enum event ends[] = { E_VRRP_END, E_VRRP_END, E_VRRP_LEAVE,
-						   E_SHARP_END };
-
-		w = world_new(K_OBEYS, false);
-		PLAY(&w, "an end before the start is over", asks[i], ends[i]);
-		CHECK(&w, !w.writes, "a write before the start is over");
-		PLAY(&w, "an end before the start is over", E_GATE, E_CARRY_OUT);
-		CHECK(&w, w.writes == 1 && w.frr && !w.carrier, "the device is not held");
-		drain(&w);
-		later(&w, 600000);
-		CHECK(&w, w.writes == 1, "more than one write");
-	}
+	w = world_new(K_OBEYS, false);
+	PLAY(&w, "an end before the start is over", E_SHARP_DOWN, E_SHARP_END);
+	CHECK(&w, !w.writes, "a write before the start is over");
+	PLAY(&w, "an end before the start is over", E_GATE, E_CARRY_OUT);
+	CHECK(&w, w.writes == 1 && w.frr && !w.carrier, "the device is not held");
+	drain(&w);
+	later(&w, 600000);
+	CHECK(&w, w.writes == 1, "more than one write");
 
 	/* a start lets go of nothing that can be a gateway's */
 	w = world_new(K_OBEYS, true);
@@ -987,8 +937,8 @@ static void sequences(void)
 	 * that one was refused, the start's write takes the old hold off, and
 	 * the release is still seen through when the port is none any more.
 	 */
-	for (int i = 0; i < 3; i++) {
-		static const enum event lets_go[] = { E_SHARP_UP, E_VRRP_UP, E_SET_FREE };
+	for (int i = 0; i < 2; i++) {
+		static const enum event lets_go[] = { E_SHARP_UP, E_SET_FREE };
 
 		w = world_new(K_OBEYS, true);
 		PLAY(&w, "a release of a port before the start is over", E_PORT_ON, lets_go[i],
@@ -1015,7 +965,7 @@ static void sequences(void)
 
 	/* the last hold is refused, and goes until the kernel has it */
 	w = world_new(K_REFUSES, false);
-	PLAY(&w, "a refused last hold", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER, E_VRRP_END,
+	PLAY(&w, "a refused last hold", E_GATE, E_SHARP_DOWN, E_CARRY_OUT, E_ANSWER, E_SHARP_END,
 	     E_CARRY_OUT, E_ANSWER);
 	CHECK(&w, !w.frr && w.pd.last == ZEBRA_PD_LAST_IN, "the hold was given up");
 	w.kernel = K_OBEYS;
@@ -1025,15 +975,15 @@ static void sequences(void)
 
 	/* a release behind it is the later word */
 	w = world_new(K_CARRIER, false);
-	PLAY(&w, "a last hold that is let go", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER,
-	     E_VRRP_END, E_CARRY_OUT, E_ANSWER, E_SHARP_UP);
+	PLAY(&w, "a last hold that is let go", E_GATE, E_SHARP_DOWN, E_CARRY_OUT, E_ANSWER,
+	     E_SHARP_END, E_CARRY_OUT, E_ANSWER, E_SHARP2_UP);
 	drain(&w);
 	CHECK(&w, !w.frr && !w.pd.last && !w.n_timers, "the release did not end the hold");
 
 	/* the link comes up again under it before the kernel was looked at */
 	w = world_new(K_OBEYS, false);
-	PLAY(&w, "a flap during the last hold", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER,
-	     E_VRRP_END, E_CARRY_OUT, E_FLAP, E_LINK, E_ANSWER);
+	PLAY(&w, "a flap during the last hold", E_GATE, E_SHARP_DOWN, E_SHARP_END, E_CARRY_OUT,
+	     E_FLAP, E_LINK, E_ANSWER);
 	settle(&w);
 	CHECK(&w, w.pd.last == ZEBRA_PD_LAST_IN && w.n_timers, "up again, and given up");
 	timer(&w);
@@ -1042,8 +992,8 @@ static void sequences(void)
 
 	/* seen held, it is nobody's: what others do to it then is theirs */
 	w = world_new(K_OBEYS, false);
-	PLAY(&w, "a last hold that is seen", E_GATE, E_VRRP_DOWN, E_CARRY_OUT, E_LINK, E_CARRY_OUT,
-	     E_ANSWER, E_CARRY_OUT, E_ANSWER, E_VRRP_END);
+	PLAY(&w, "a last hold that is seen", E_GATE, E_SHARP_DOWN, E_CARRY_OUT, E_LINK,
+	     E_CARRY_OUT, E_ANSWER, E_CARRY_OUT, E_ANSWER, E_SHARP_END);
 	CHECK(&w, w.writes == 1 && !w.pd.last && !w.n_timers, "held already, and written again");
 	PLAY(&w, "a last hold that is seen", E_HAND_OFF, E_LINK);
 	later(&w, 600000);
@@ -1051,17 +1001,20 @@ static void sequences(void)
 
 	/* an answer that comes after minutes is as good as any */
 	w = world_new(K_OBEYS, false);
-	PLAY(&w, "a late answer", E_GATE, E_VRRP_DOWN);
+	PLAY(&w, "a late answer", E_GATE, E_SHARP_DOWN);
 	later(&w, 120000);
 	PLAY(&w, "a late answer", E_CARRY_OUT, E_ANSWER, E_LINK, E_CARRY_OUT, E_ANSWER);
 	CHECK(&w, w.writes == 1 && w.n_timers == 1 && w.frr, "not held after a late answer");
 
-	/* a new vrrpd without the group: the wish of the one that ended goes */
+	/* the older session ends late: the device stays the new one's */
 	w = world_new(K_OBEYS, false);
-	PLAY(&w, "a new vrrpd without the group", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER);
-	w.newest = 2;
-	PLAY(&w, "a new vrrpd without the group", E_VRRP_UP, E_VRRP_END, E_CARRY_OUT);
-	CHECK(&w, w.frr && !w.carrier, "the word of a vrrpd that ended stands");
+	PLAY(&w, "a late end of the older sharpd", E_GATE, E_SHARP_DOWN, E_SHARP2_DOWN, E_SHARP_UP,
+	     E_SHARP_END, E_CARRY_OUT, E_LINK, E_ANSWER);
+	settle(&w);
+	CHECK(&w, w.writes == 1 && w.n_timers && !w.pd.last, "the new one's hold is not kept");
+	PLAY(&w, "a late end of the older sharpd", E_SHARP2_UP);
+	drain(&w);
+	CHECK(&w, !w.frr && w.carrier && !w.n_timers, "the new one cannot let go");
 }
 
 int main(int argc, char **argv)

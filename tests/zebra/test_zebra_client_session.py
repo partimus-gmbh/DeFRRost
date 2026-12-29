@@ -80,11 +80,12 @@ CASES = [
     "the newest session gives graceful restart up",
     "pimd and pim6d are both there",
     "pim6d outlives pimd",
-    "vrrpd wants its device up",
-    "a late up of the older vrrpd is dropped",
-    "neither its leave nor its end takes the new one's word",
-    "the new one leaves the device, it is held once more",
-    "its end takes its word",
+    "sharpd wants its device down",
+    "a late up of the older sharpd is dropped",
+    "its end does not take the new one's word",
+    "the new one lets go of the device",
+    "its end takes its word, the device is held once more",
+    "vrrpd has no say in a device's protodown",
 ]
 
 for case in CASES:

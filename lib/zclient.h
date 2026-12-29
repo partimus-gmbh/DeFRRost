@@ -1355,23 +1355,13 @@ zclient_send_router_id_update(struct zclient *zclient,
 			      zebra_message_types_t type, afi_t afi,
 			      vrf_id_t vrf_id);
 
-extern enum zclient_send_status
-zclient_send_interface_radv_req(struct zclient *zclient, vrf_id_t vrf_id,
-				struct interface *ifp, int enable,
-				uint32_t ra_interval);
-/* What ZEBRA_INTERFACE_SET_PROTODOWN says of a device, as it is on the wire. */
-enum zapi_protodown {
-	ZAPI_PROTODOWN_UP = 0,
-	ZAPI_PROTODOWN_DOWN = 1,
-	/* the client has nothing to do with the device any more: nothing to hold or to free */
-	ZAPI_PROTODOWN_LEAVE = 2,
-};
-extern enum zclient_send_status
-zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
-				 struct interface *ifp, bool down);
-/* The same with ZAPI_PROTODOWN_LEAVE, for a device that can be gone already. */
-extern enum zclient_send_status zclient_send_interface_protodown_leave(struct zclient *zclient,
-								       ifindex_t ifindex);
+extern enum zclient_send_status zclient_send_interface_radv_req(struct zclient *zclient,
+								vrf_id_t vrf_id,
+								struct interface *ifp, int enable,
+								uint32_t ra_interval);
+extern enum zclient_send_status zclient_send_interface_protodown(struct zclient *zclient,
+								 vrf_id_t vrf_id,
+								 struct interface *ifp, bool down);
 
 /* Send redistribute command to zebra daemon. Do not update zclient state. */
 extern enum zclient_send_status
@@ -1430,22 +1420,13 @@ struct zapi_svc_vrrp_key {
  * the virtual MACs it found device and device4 by: an interface keeps its
  * index when its MAC changes. Not bound: the instance cannot run, reason
  * says why.
- *
- * held, in either case: the devices whose protodown zebra decides for the
- * instance. No other router than the set's may use them. A device of the
- * set is held also while the instance is not bound, because another device
- * of it is missing for example, and so is one the set had before, until
- * zebra lets it go.
  */
-#define ZAPI_SVC_HELD_MAX 16
-
 struct zapi_svc_vrrp_binding {
 	struct zapi_svc_vrrp_key key;
 	/*
-	 * zebra's number of this binding, new for every change of it, but for
-	 * one of held alone, and for every new subscriber. vrrpd echoes it in
-	 * its state reports: zebra takes a report only for the binding it sent
-	 * last.
+	 * zebra's number of this binding, new for every change of it and for
+	 * every new subscriber. vrrpd echoes it in its state reports: zebra
+	 * takes a report only for the binding it sent last.
 	 */
 	uint32_t generation;
 	bool bound;
@@ -1456,8 +1437,6 @@ struct zapi_svc_vrrp_binding {
 	struct ethaddr mac;
 	struct ethaddr mac4;
 	char reason[ZAPI_SVC_REASON_SIZE];
-	uint8_t n_held;
-	ifindex_t held[ZAPI_SVC_HELD_MAX];
 };
 
 /* ZEBRA_SVC_VRRP_STATE: the RFC 5798 state of an instance */

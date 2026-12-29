@@ -47,8 +47,6 @@ enum zebra_pd_want zebra_pd_want(const struct zebra_pd *pd, bool pass_due)
 	for (unsigned int i = 0; i < ZEBRA_PD_CLIENTS; i++)
 		if (pd->client[i].ask == ZEBRA_PD_ASK_DOWN)
 			return ZEBRA_PD_IN;
-	if (pd_client_asks(pd))
-		return ZEBRA_PD_OUT;
 	switch (pd->last) {
 	case ZEBRA_PD_LAST_IN:
 		return ZEBRA_PD_IN;
@@ -104,20 +102,10 @@ static void pd_take(struct zebra_pd *pd, const struct zebra_pd_event *ev,
 		pd->client[ev->client].session = ev->session;
 		break;
 	case ZEBRA_PD_EV_UP:
-		if (ev->client == ZEBRA_PD_VRRP) {
-			pd->client[ev->client].ask = ZEBRA_PD_ASK_UP;
-			pd->client[ev->client].session = ev->session;
-			break;
-		}
 		pd->client[ev->client].ask = ZEBRA_PD_ASK_NONE;
 		/* the later word counts, also against a hold that is not seen yet */
 		if (!pd_asked(pd))
 			pd->last = ZEBRA_PD_LAST_OUT;
-		break;
-	case ZEBRA_PD_EV_LEAVE:
-		pd->client[ev->client].ask = ZEBRA_PD_ASK_NONE;
-		if (client && !pd_asked(pd))
-			pd->last = ZEBRA_PD_LAST_IN;
 		break;
 	case ZEBRA_PD_EV_SESSION_END:
 		if (pd->client[ev->client].session != ev->session)

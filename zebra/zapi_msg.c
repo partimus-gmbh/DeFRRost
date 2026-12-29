@@ -1732,46 +1732,29 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 {
 	ifindex_t ifindex;
 	struct interface *ifp;
-	uint8_t says;
 	bool down;
-	enum zebra_pd_client who;
-	enum zebra_pd_event_type ev = ZEBRA_PD_EV_UP;
 
 	STREAM_GETL(msg, ifindex);
-	STREAM_GETC(msg, says);
-	down = says == ZAPI_PROTODOWN_DOWN;
+	STREAM_GETC(msg, down);
 
 	/* set ifdown */
 	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
 	if (!ifp) {
-		/* who leaves a device can have heard that it is gone */
-		if (says != ZAPI_PROTODOWN_LEAVE)
-			zlog_warn("Cannot set protodown %s for interface %u; does not exist",
-				  down ? "on" : "off", ifindex);
-
+		zlog_warn("Cannot set protodown %s for interface %u; does not exist",
+			  down ? "on" : "off", ifindex);
 		return;
 	}
 
-	switch (client->proto) {
-	case ZEBRA_ROUTE_VRRP:
-		who = ZEBRA_PD_VRRP;
-		break;
-	case ZEBRA_ROUTE_SHARP:
-		who = ZEBRA_PD_SHARP;
-		break;
-	default:
+	if (client->proto != ZEBRA_ROUTE_SHARP) {
 		/* protodown is held for who asks: a client without a place asks nothing */
 		zlog_warn("Ignoring protodown %s for interface %s from %s: it has no protodown reason",
 			  down ? "on" : "off", ifp->name, zebra_route_string(client->proto));
 		return;
 	}
 
-	if (says == ZAPI_PROTODOWN_LEAVE)
-		ev = ZEBRA_PD_EV_LEAVE;
-	else if (down)
-		ev = ZEBRA_PD_EV_DOWN;
-	zebra_if_pd_client(ifp, who, ev, client->number);
+	zebra_if_pd_client(ifp, ZEBRA_PD_SHARP, down ? ZEBRA_PD_EV_DOWN : ZEBRA_PD_EV_UP,
+			   client->number);
 
 stream_failure:
 	return;

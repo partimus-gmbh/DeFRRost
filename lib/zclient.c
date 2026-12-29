@@ -1027,8 +1027,8 @@ zclient_send_interface_radv_req(struct zclient *zclient, vrf_id_t vrf_id,
 	return zclient_send_message(zclient);
 }
 
-static enum zclient_send_status zclient_send_protodown(struct zclient *zclient, vrf_id_t vrf_id,
-						       ifindex_t ifindex, enum zapi_protodown says)
+enum zclient_send_status zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
+							  struct interface *ifp, bool down)
 {
 	struct stream *s;
 
@@ -1038,24 +1038,10 @@ static enum zclient_send_status zclient_send_protodown(struct zclient *zclient, 
 	s = zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_INTERFACE_SET_PROTODOWN, vrf_id);
-	stream_putl(s, ifindex);
-	stream_putc(s, says);
+	stream_putl(s, ifp->ifindex);
+	stream_putc(s, down);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	return zclient_send_message(zclient);
-}
-
-enum zclient_send_status zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
-							  struct interface *ifp, bool down)
-{
-	return zclient_send_protodown(zclient, vrf_id, ifp->ifindex,
-				      down ? ZAPI_PROTODOWN_DOWN : ZAPI_PROTODOWN_UP);
-}
-
-enum zclient_send_status zclient_send_interface_protodown_leave(struct zclient *zclient,
-								ifindex_t ifindex)
-{
-	/* the device's VRF can be gone with it, zebra goes by the ifindex */
-	return zclient_send_protodown(zclient, VRF_DEFAULT, ifindex, ZAPI_PROTODOWN_LEAVE);
 }
 
 /* Make connection to zebra daemon. */
@@ -3208,9 +3194,6 @@ int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_bi
 		stream_put(s, b->mac4.octet, sizeof(b->mac4.octet));
 	} else
 		zapi_svc_put_name(s, b->reason, sizeof(b->reason));
-	stream_putc(s, b->n_held);
-	for (uint i = 0; i < b->n_held; i++)
-		stream_putl(s, b->held[i]);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	return 0;
 }
@@ -3234,11 +3217,6 @@ int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding 
 		STREAM_GET(b->mac4.octet, s, sizeof(b->mac4.octet));
 	} else if (zapi_svc_get_name(s, b->reason, sizeof(b->reason)))
 		return -1;
-	STREAM_GETC(s, b->n_held);
-	if (b->n_held > array_size(b->held))
-		return -1;
-	for (uint i = 0; i < b->n_held; i++)
-		STREAM_GETL(s, b->held[i]);
 	return 0;
 
 stream_failure:

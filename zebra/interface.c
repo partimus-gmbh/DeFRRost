@@ -1363,7 +1363,7 @@ static bool if_protodown_send(struct interface *ifp, bool down, bool frr_reason)
 }
 
 /* What the sets and the clients want of a device's protodown, in the shown reasons. */
-#define PD_ASKED_REASONS (ZEBRA_PROTODOWN_VRRP | ZEBRA_PROTODOWN_SHARP | ZEBRA_PROTODOWN_SERVICES)
+#define PD_ASKED_REASONS (ZEBRA_PROTODOWN_SHARP | ZEBRA_PROTODOWN_SERVICES)
 
 /* zebra's start: the kernel's links are read, mgmtd's configuration is applied */
 static bool pd_links_known, pd_config_known;
@@ -1521,12 +1521,9 @@ static void if_pd_wish(struct interface *ifp, const struct zebra_pd_event *ev)
 	if_pd_event(ifp, ev);
 	if (pd->set == ZEBRA_PD_SET_HOLD)
 		rc |= ZEBRA_PROTODOWN_SERVICES;
-	else if (pd->set == ZEBRA_PD_SET_NONE) {
-		if (pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN)
-			rc |= ZEBRA_PROTODOWN_VRRP;
-		if (pd->client[ZEBRA_PD_SHARP].ask == ZEBRA_PD_ASK_DOWN)
-			rc |= ZEBRA_PROTODOWN_SHARP;
-	}
+	else if (pd->set == ZEBRA_PD_SET_NONE &&
+		 pd->client[ZEBRA_PD_SHARP].ask == ZEBRA_PD_ASK_DOWN)
+		rc |= ZEBRA_PROTODOWN_SHARP;
 	if (zebra_evpn_link_es(ifp))
 		(void)zebra_if_update_protodown_rc(ifp, rc != 0, rc);
 	else
@@ -1622,15 +1619,9 @@ static int if_pd_session_end(struct interface *ifp, void *arg)
  */
 static int if_pd_client_close(struct zserv *client)
 {
-	struct pd_session_end end = { .session = client->number };
+	struct pd_session_end end = { .who = ZEBRA_PD_SHARP, .session = client->number };
 
-	if (zebra_router_in_shutdown())
-		return 0;
-	if (client->proto == ZEBRA_ROUTE_VRRP)
-		end.who = ZEBRA_PD_VRRP;
-	else if (client->proto == ZEBRA_ROUTE_SHARP)
-		end.who = ZEBRA_PD_SHARP;
-	else
+	if (zebra_router_in_shutdown() || client->proto != ZEBRA_ROUTE_SHARP)
 		return 0;
 	zebra_ns_ifp_walk_all(if_pd_session_end, &end);
 	return 0;
@@ -3523,9 +3514,6 @@ const char *zebra_protodown_rc_str(uint32_t protodown_rc, char *pd_buf,
 	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_EXTERNAL))
 		strlcat(pd_buf, "external,", pd_buf_len);
 
-	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_VRRP))
-		strlcat(pd_buf, "vrrp,", pd_buf_len);
-
 	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_SHARP))
 		strlcat(pd_buf, "sharp,", pd_buf_len);
 
@@ -3562,9 +3550,6 @@ static void if_pd_show(struct vty *vty, json_object *json, const struct interfac
 		dir = "as it is";
 	if (pd->set != ZEBRA_PD_SET_NONE)
 		who = "frr-services";
-	else if (pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN ||
-		 (want == ZEBRA_PD_OUT && pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_UP))
-		who = "vrrpd";
 	else if (pd->client[ZEBRA_PD_SHARP].ask != ZEBRA_PD_ASK_NONE)
 		who = "sharpd";
 	held = pd->read_at && zebra_pd_as_wanted(want, &pd->reading, IS_ZEBRA_IF_MACVLAN(ifp));

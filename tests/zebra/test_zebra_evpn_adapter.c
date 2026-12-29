@@ -3889,7 +3889,7 @@ static void renamed_while_held(bool up)
 
 	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5552, "rhold", ZEBRA_IF_MACVLAN, 0, EP_UP,
 		false);
-	zebra_if_pd_client(zif_of("rhold")->ifp, ZEBRA_PD_VRRP, ZEBRA_PD_EV_DOWN, 7);
+	zebra_if_pd_client(zif_of("rhold")->ifp, ZEBRA_PD_SHARP, ZEBRA_PD_EV_DOWN, 7);
 	zif_of("rhold")->pd_req =
 		(typeof(zif->pd_req)){ .seq = 77, .down = true, .outstanding = true };
 
@@ -3898,15 +3898,15 @@ static void renamed_while_held(bool up)
 	zif = zif_of("rhnew");
 	snprintfrr(name, sizeof(name), "rename: who holds a device down goes with it, %s", state);
 	check(name, zif && !zif_of("rhold") &&
-			    zif->pd.client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN &&
-			    zif->pd.client[ZEBRA_PD_VRRP].session == 7 &&
-			    CHECK_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_VRRP));
+			    zif->pd.client[ZEBRA_PD_SHARP].ask == ZEBRA_PD_ASK_DOWN &&
+			    zif->pd.client[ZEBRA_PD_SHARP].session == 7 &&
+			    CHECK_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_SHARP));
 	snprintfrr(name, sizeof(name), "rename: a protodown request that is out goes with it, %s",
 		   state);
 	check(name, zif->pd_req.outstanding && zif->pd_req.seq == 77 && zif->pd_req.down);
 
 	/* its last hold is still to come when it gets its first name back */
-	zebra_if_pd_client(zif->ifp, ZEBRA_PD_VRRP, ZEBRA_PD_EV_SESSION_END, 7);
+	zebra_if_pd_client(zif->ifp, ZEBRA_PD_SHARP, ZEBRA_PD_EV_SESSION_END, 7);
 	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5552, "rhold", ZEBRA_IF_MACVLAN, 0,
 		up ? EP_UP : 0, false);
 	zif = zif_of("rhold");
