@@ -497,7 +497,7 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 			 * so far, which stay: the facts are read now, not
 			 * before the walk.
 			 */
-			evpn = bgp == bgp_get_evpn();
+			evpn = bgp->evpn_attachment;
 			evpn_advertise = evpn && bgp_instance_evpn_advertise(tmp_bgp);
 			ret = bgp_instance_dependent_vrf_rule(vpn_leak_uses_default(tmp_bgp),
 							      evpn_advertise,

@@ -59,6 +59,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -296,9 +297,11 @@ static bool commit_tree(const char *json)
 		lyd_free_all(dnode);
 		return false;
 	}
+	bgp_commit_hold_take();
 	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
+	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
 	return true;
@@ -1503,20 +1506,20 @@ static void cases(void)
 	ok = instance_make();
 	nrequests = 0;
 	add(100, RED_ID);
-	check("the default instance made again, an add before a commit makes bd100 live, nothing is asked",
-	      ok && live(100) && nrequests == 0);
-	del(100);
-	check("zebra's delete then takes bd100 down", !live(100));
+	check("the default instance made again, no domain runs over it before a commit",
+	      ok && !live(100) && nrequests == 0);
 	commit();
+	check("that commit then asks the full replay", asked_full() == 1);
+	add(100, RED_ID);
+	check("and the add makes bd100 live", live(100));
 
 	fresh();
 	del(200);
 	told_ends(0);
 	bgp_delete(base);
-	ok = instance_make() && told_ends(0);
-	add(100, RED_ID);
-	check("the default instance made again under a live bd100, what zebra was told of it ends in front of its next add",
-	      ok && live(100) && told_ends(1));
+	check("the default instance deleted under a live bd100, what zebra was told of it ends",
+	      told_ends(1));
+	ok = instance_make();
 	commit();
 
 	fresh();
@@ -1647,8 +1650,7 @@ static void name_cases(void)
 		      zapi_evpn_name_same(&ended_name_200, &before_200));
 	check("a domain of another name ends the bridge domains that were live",
 	      ok && !live(100) && !live(200));
-	check("a domain of another name asks the replay of its bridge domains",
-	      asked_l2(100) == 1 && asked_l2(200) == 1);
+	check("a domain of another name asks the full replay", asked_full() == 1);
 	del(100);
 	add(100, RED_ID);
 	check("zebra's delete and add after its own commit make bd100 live", live(100));
@@ -1736,6 +1738,7 @@ int main(int argc, char **argv)
 	zlog_target_replace(&capture, NULL);
 
 	printf("end.\n");
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	bgp_delete(base);
 	bgp_pthreads_finish();

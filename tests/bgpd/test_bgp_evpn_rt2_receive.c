@@ -5023,7 +5023,8 @@ int main(int argc, char **argv)
 
 	instance_end_prepare();
 	stop();
-	check("the EVPN instance ends with a segment, its group and its hosts", !bgp_get_evpn());
+	check("the EVPN instance ends with a segment, its group and its hosts",
+	      !model_evpn_instance());
 	printf("end.\n");
 	model_process_shutdown();
 	return failed;

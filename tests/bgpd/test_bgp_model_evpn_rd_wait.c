@@ -39,6 +39,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -101,11 +102,13 @@ static void commit(unsigned int index, const char *router_id)
 		lyd_free_all(dnode);
 		return;
 	}
+	bgp_commit_hold_take();
 	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	if (router_id)
 		router_id_set(router_id);
 	bgp_model_evpn_apply(dnode);
+	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
 }
@@ -209,9 +212,11 @@ static void commit_ipvrf(unsigned int index)
 		lyd_free_all(dnode);
 		return;
 	}
+	bgp_commit_hold_take();
 	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
+	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
 }
@@ -275,6 +280,7 @@ static void ipvrf_cases(void)
 	check("the default instance without an IP-VRF shows that none is declared",
 	      no_rd_reason_is(base, "no IP-VRF is declared for it"));
 
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	bgp_evpn_local_es_del(base, &esi);
 	bgp_model_evpn_rd_pass_due();
@@ -314,6 +320,7 @@ int main(int argc, char **argv)
 	ipvrf_cases();
 
 	printf("end.\n");
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	bgp_delete(base);
 	bgp_pthreads_finish();

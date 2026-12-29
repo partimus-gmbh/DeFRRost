@@ -84,6 +84,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_listen_range.h"
@@ -449,7 +450,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 		return 0;
 
 	/* EVPN uses router id in RD, withdraw them */
-	if (is_evpn_enabled())
+	if (bgp->evpn_attachment)
 		bgp_evpn_handle_router_id_update(bgp, true);
 
 	vpn_handle_router_id_update(bgp, true, is_config);
@@ -471,7 +472,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 	}
 
 	/* EVPN uses router id in RD, update them */
-	if (is_evpn_enabled())
+	if (bgp->evpn_attachment)
 		bgp_evpn_handle_router_id_update(bgp, false);
 
 	vpn_handle_router_id_update(bgp, false, is_config);
@@ -4555,14 +4556,6 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 				   name, bgp->as_pretty);
 	}
 
-	/* Default the EVPN VRF to the default one */
-	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT && !bgp_master.bgp_evpn) {
-		bgp_lock(bgp);
-		bm->bgp_evpn = bgp;
-		/* who counts the neighbors of EVPN looks once the instance is whole */
-		bgp_evpn_df_neighbors_ask();
-	}
-
 	bgp_lock(bgp);
 
 	bgp->allow_martian = false;
@@ -4849,52 +4842,6 @@ struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
 	return (vrf->info) ? (struct bgp *)vrf->info : NULL;
 }
 
-/*
- * Sets the BGP instance where EVPN is enabled. The multihoming settings of
- * the process (bgp_evpn_mh_config_reset()) are the EVPN instance's: only
- * it sets them (bgp_evpn_mh_settings_check()). They end with its role, at
- * every change of the role (to another instance, back to the default
- * instance, to none): the next instance with the role starts from their
- * defaults.
- */
-void bgp_set_evpn(struct bgp *bgp)
-{
-	struct bgp *was = bm->bgp_evpn, *tenant;
-	struct listnode *node;
-
-	if (was == bgp)
-		return;
-
-	if (was)
-		bgp_evpn_lease_instance_leaves();
-
-	/* First, release the reference count we hold on the instance */
-	if (was)
-		bgp_unlock(was);
-
-	bm->bgp_evpn = bgp;
-
-	/* Increase the reference count on this new VRF */
-	if (bm->bgp_evpn)
-		bgp_lock(bm->bgp_evpn);
-
-	if (was)
-		bgp_evpn_mh_config_reset();
-
-	bgp_evpn_df_instance_moved();
-
-	/* the IP prefix routes of each tenant move to the table of bgp, or go without one */
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, tenant))
-		bgp_evpn_type5_vrf_pass(tenant);
-	bgp_evpn_lease_instance_changed();
-}
-
-/* Returns the BGP instance where EVPN is enabled, if any */
-struct bgp *bgp_get_evpn(void)
-{
-	return bm->bgp_evpn;
-}
-
 /* handle socket creation or deletion, if necessary
  * this is called for all new BGP instances
  */
@@ -5147,6 +5094,9 @@ int bgp_delete(struct bgp *bgp)
 
 	assert(bgp);
 
+	if (bgp->evpn_attachment)
+		bgp_model_evpn_instance_deleted(bgp);
+
 	/* nothing in the queues stands for a table of bgp any more */
 	bgp_gr_words_instance_ends(bgp);
 
@@ -5339,7 +5289,7 @@ int bgp_delete(struct bgp *bgp)
 	 *
 	 * Run for any teardown, not just daemon termination: the paths have to
 	 * be reaped for the bgp/peer refcounts to drop to zero. And for any
-	 * instance: one has its segments also when it lost the EVPN role.
+	 * instance: a peer can have made segments in it before a domain left.
 	 */
 	bgp_evpn_es_cleanup_routes(bgp);
 
@@ -5415,46 +5365,12 @@ int bgp_delete(struct bgp *bgp)
 	 */
 	bgp_address_family_distance_delete(bgp);
 
-	if (bm->bgp_evpn == bgp) {
-		/*
-		 * Reap all paths from per-VNI route tables BEFORE the global
-		 * EVPN RIB is finalized by bgp_cleanup_routes() below.
-		 *
-		 * Per-VNI imported BPIs hold extra->vrfleak->parent references
-		 * back into the global EVPN RIB.  bgp_cleanup_routes() calls
-		 * bgp_table_finish() on the per-RD inner tables which forcibly
-		 * zeroes node->lock and frees the dest objects.  If the per-VNI
-		 * paths are reaped after that, bgp_path_info_extra_free()
-		 * tries to bgp_dest_unlock_node() those already-freed dests,
-		 * tripping the "node->lock > 0" assert.
-		 */
-		bgp_evpn_cleanup_per_vni_routes(bgp);
-	}
-
 	/* drop pending BGP-LU label requests before bgp_free() frees the dests */
 	if (!bm->terminating)
 		bgp_lp_release_instance_lu(bgp);
 
 	bgp_cleanup_routes(bgp);
 
-	if (bm->bgp_evpn == bgp) {
-		/*
-		 * Release EVPN VNI bgp_lock references so the subsequent
-		 * bgp_unlock() can drive refcount to zero and trigger
-		 * bgp_free().
-		 *
-		 * This must run on every teardown of the EVPN-owner instance
-		 * (not only during daemon termination).  Each L2VNI holds a
-		 * bgp_lock on the owner via evpn_bd_link_to_l3vni(); without
-		 * releasing those locks here, "no router bgp" of the EVPN
-		 * owner leaks the instance, its peer_self, and any local
-		 * EVPN paths still held in the per-VNI tables.  The per-VNI
-		 * route tables were already drained above; free_vni_entry()
-		 * here re-runs delete_all_vni_routes() which is a no-op (the
-		 * tables are empty) and then frees the evpn_bd structs.
-		 */
-		bgp_evpn_cleanup(bgp);
-	}
 	/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
 	if (!bm->terminating)
 		bgp_evpn_es_instance_del_cleanup(bgp);
@@ -5514,18 +5430,6 @@ int bgp_delete(struct bgp *bgp)
 	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
 	if (vrf)
 		bgp_vrf_unlink(bgp, vrf);
-
-	/*
-	 * Update EVPN VRF pointer: the role falls back, and the multihoming
-	 * settings of the instance go with it (bgp_set_evpn()). The end of
-	 * any other instance leaves them.
-	 */
-	if (bm->bgp_evpn == bgp) {
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-			bgp_set_evpn(NULL);
-		else
-			bgp_set_evpn(bgp_get_default());
-	}
 
 	/*
 	 * The work still queued goes with the queue, each item giving back
@@ -10216,7 +10120,6 @@ void bgp_terminate(void)
 void bgp_instances_end(void)
 {
 	struct bgp *bgp_default = bgp_get_default();
-	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 
@@ -10227,12 +10130,10 @@ void bgp_instances_end(void)
 	 */
 	vpn_leak_hold_take();
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		if (bgp_default == bgp || bgp_evpn == bgp)
+		if (bgp_default == bgp)
 			continue;
 		bgp_delete(bgp);
 	}
-	if (bgp_evpn && bgp_evpn != bgp_default)
-		bgp_delete(bgp_evpn);
 	if (bgp_default)
 		bgp_delete(bgp_default);
 	vpn_leak_hold_release();

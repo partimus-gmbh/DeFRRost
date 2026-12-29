@@ -43,6 +43,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_farewell.h"
@@ -169,6 +170,15 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return zebra_there;
 }
 
+/* The number of the connection, 0: nobody tells zebra of the first routes in it. */
+static int zebra_connection;
+
+int __wrap_bgp_zebra_num_connects(void);
+int __wrap_bgp_zebra_num_connects(void)
+{
+	return zebra_connection;
+}
+
 /* the last request for all that zebra has, which it answers when a case says so */
 static uint32_t asked_for_all;
 
@@ -268,6 +278,9 @@ static void words_read(struct stream *s)
  */
 static char told_port[256];
 
+/* the last word on the first routes, 0: none */
+static enum zapi_evpn_first_routes told_first_routes;
+
 static void port_read(struct stream *s)
 {
 	struct zapi_evpn_es_port said;
@@ -301,6 +314,9 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 		return sent_as;
 	}
 	messages_left--;
+	if (hdr.command == ZEBRA_EVPN_FIRST_ROUTES)
+		given("the word on the first routes can be read",
+		      zapi_evpn_first_routes_decode(s, &told_first_routes));
 	if (hdr.command == ZEBRA_EVPN_ES_ROLE || hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD) {
 		if (told_zebra[0])
 			strlcat(told_zebra, " | ", sizeof(told_zebra));
@@ -2239,7 +2255,7 @@ static bool port_is_shut(void)
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
-	right = bgp_evpn_es_answers_local(&segment);
+	right = bgp_evpn_es_answers_local(base, &segment);
 	node_says(OTHER, &below_us, 1, false);
 	right &= port_heard("");
 	told_zebra[0] = '\0';
@@ -2249,20 +2265,20 @@ static bool port_is_shut(void)
 	/* in front of the words, and the EVI alone that both have is not served */
 	right &= port_heard("shut 7 member") && words_heard("200 not 7");
 	zebra_tells_port(true, 7);
-	right &= port_heard("") && !bgp_evpn_es_answers_local(&segment);
+	right &= port_heard("") && !bgp_evpn_es_answers_local(base, &segment);
 	right &= SHOWN("election", "\"why\":\"another node says single-active\"") &&
 		 SHOWN("mismatch", "\"modes\":");
 	/* the last EVI of the difference goes, and takes it along */
 	bgp_evpn_local_es_evi_del(base, &segment, vnis[1]);
 	settled();
-	right &= port_heard("| free 7 member") && !bgp_evpn_es_answers_local(&segment);
+	right &= port_heard("| free 7 member") && !bgp_evpn_es_answers_local(base, &segment);
 	/* a number that zebra drew meanwhile has refused that word */
 	told_zebra[0] = '\0';
 	zebra_tells_port(true, 8);
 	right &= port_heard("free 8 member") && zebra_heard("") &&
-		 !bgp_evpn_es_answers_local(&segment);
+		 !bgp_evpn_es_answers_local(base, &segment);
 	zebra_tells_port(false, 8);
-	right &= port_heard("") && bgp_evpn_es_answers_local(&segment);
+	right &= port_heard("") && bgp_evpn_es_answers_local(base, &segment);
 	told_zebra[0] = '\0';
 	zebra_names_evi(1, 9, false);
 	settled();
@@ -2753,7 +2769,7 @@ static bool single_active_opens(void)
 	given("the mode", configured(""));
 	/* zebra has not read the commit: the port is shut, and no word opens it */
 	right = port_heard("shut 7 member") && zebra_heard("100 not 6, 200 not 7") && waits();
-	right &= !bgp_evpn_es_answers_local(&segment);
+	right &= !bgp_evpn_es_answers_local(base, &segment);
 	zebra_names_segment(9, true);
 	settled();
 	right &= port_heard("shut 9 member") && zebra_heard("100 not 9, 200 not 9");
@@ -2856,13 +2872,14 @@ static bool disabled_is_shut(void)
 	given("the state", configured(""));
 	right = zebra_heard("100 not 6, 200 not 7") && !strncmp(told_port, "shut 7", 6);
 	told_port[0] = '\0';
-	right &= !bgp_evpn_es_answers_local(&segment) && evi_shows(0, true, false, "\"primary\"");
+	right &= !bgp_evpn_es_answers_local(base, &segment) &&
+		 evi_shows(0, true, false, "\"primary\"");
 	leaves = "";
 	given("the state", configured(""));
 	right &= zebra_heard("") && waits();
 	told_port[0] = '\0';
 	right &= wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
-	return right && port_heard("| free 7 member") && bgp_evpn_es_answers_local(&segment);
+	return right && port_heard("| free 7 member") && bgp_evpn_es_answers_local(base, &segment);
 }
 
 static bool said_in_two_messages(void)
@@ -3508,15 +3525,71 @@ static bool neighbor_that_told_goes(void)
 /* What was heard in one instance is nothing for another one. */
 static bool the_instance_moves(void)
 {
+	struct bgp_evpn_attachment *att = base->evpn_attachment;
+	struct bgp_evpn_domain *dom = att->domain;
 	bool right;
 
 	neighbor_told(true);
 	right = bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_set_evpn(NULL);
+	bgp_commit_hold_take();
+	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
+	bgp_evpn_attach_left(att);
+	bgp_evpn_df_instance_moved();
 	right &= !bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
-	bgp_set_evpn(base);
+	bgp_evpn_attach_take(dom, base);
+	bgp_evpn_df_instance_moved();
 	right &= bgp_evpn_first_routes_in(BGP_EVPN_ABSENT_LONG);
+	bgp_commit_hold_release();
 	settled();
+	return right;
+}
+
+/*
+ * No domain runs over an instance: nobody has first routes for this node, and zebra
+ * hears that it waits for none. The neighbor of the instance that is left counts as
+ * little as an instance without one. Then the domain is back, and so is the wait.
+ */
+static bool nobody_without_a_domain(void)
+{
+	struct bgp_evpn_attachment *att = base->evpn_attachment;
+	struct bgp_evpn_domain *dom = att->domain;
+	bool right;
+
+	neighbor_told(false);
+	zebra_connection = 1;
+	bgp_evpn_first_routes_mark();
+	settled();
+	given("zebra is to wait", told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED);
+	bgp_commit_hold_take();
+	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
+	bgp_evpn_attach_left(att);
+	bgp_evpn_df_instance_moved();
+	bgp_commit_hold_release();
+	settled();
+	/* no load has ended: a domain can still come with it, however late it is */
+	clock_ahead += 60000;
+	bgp_evpn_first_routes_mark();
+	settled();
+	right = told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	bgp_evpn_first_routes_mark();
+	settled();
+	/* for the second that a configuration can come in pieces it is no word yet */
+	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	clock_ahead += 1000;
+	bgp_evpn_first_routes_mark();
+	settled();
+	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR;
+	/* its session is as new as the domain */
+	from->uptime = monotime(NULL);
+	bgp_commit_hold_take();
+	bgp_evpn_attach_take(dom, base);
+	bgp_evpn_df_instance_moved();
+	bgp_commit_hold_release();
+	settled();
+	right &= told_first_routes == ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	zebra_connection = 0;
+	UNSET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
 	return right;
 }
 
@@ -4073,7 +4146,7 @@ static void process_start(void)
 	str_to_esi(ESI, &segment);
 	given("the first commit", configured(""));
 	base = bgp_get_default();
-	given("the instance has the EVPN role", base && base == bgp_get_evpn());
+	given("the instance runs EVPN", base && base == model_evpn_instance());
 	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
 	given("a zebra", bgp_zclient->sock >= 0);
 
@@ -4619,7 +4692,7 @@ static const char *walk_owes(void)
 			strlcat(owes, "a sum is wrong; ", sizeof(owes));
 		if ((runs || es->port_wait.wait == EVPN_DF_WAIT_RUNS) && !es->t_df_wait)
 			strlcat(owes, "a wait has no timer; ", sizeof(owes));
-		if (es->hosts_local != bgp_evpn_es_answers_local(&segment))
+		if (es->hosts_local != bgp_evpn_es_answers_local(base, &segment))
 			strlcat(owes, "the hosts were not asked; ", sizeof(owes));
 	}
 	bgp_evpn_df_mark_all();
@@ -4901,6 +4974,7 @@ int main(int argc, char **argv)
 		{ "a neighbor without the family is waited for no more",
 		  neighbor_without_the_family },
 		{ "another instance has first routes of its own", the_instance_moves },
+		{ "nobody has first routes for a node without a domain", nobody_without_a_domain },
 		{ "a kept word stands until another node is known", said_over_a_kept_word },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
 		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },

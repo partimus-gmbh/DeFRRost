@@ -32,6 +32,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_gr_vrf_record.h"
 
 /* need these to link in libbgp */
@@ -442,7 +443,7 @@ int main(void)
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, VRF_UNKNOWN);
 	dflt.global_gr_present_state = GLOBAL_GR;
 	listnode_add(bm->bgp, &dflt);
-	bm->bgp_evpn = &dflt;
+	test_evpn_attached(&dflt);
 	bgp_zclient = &session;
 	session.sock = -1;
 	red_vrf.vrf_id = VRF_UNKNOWN;

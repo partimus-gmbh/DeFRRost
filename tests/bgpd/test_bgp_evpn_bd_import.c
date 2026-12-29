@@ -137,7 +137,7 @@ static void configure(int count, int more)
 		given("the commit", false);
 	}
 	base = bgp_get_default();
-	given("the instance", base && base == bgp_get_evpn());
+	given("the instance", base && base == model_evpn_instance());
 	drain();
 }
 

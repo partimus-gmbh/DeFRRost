@@ -113,6 +113,7 @@ for case in [
     "a neighbor that is shut down is waited for no more",
     "a neighbor without the family is waited for no more",
     "another instance has first routes of its own",
+    "nobody has first routes for a node without a domain",
     "a kept word stands until another node is known",
     "the wait begins when updates may leave",
     "an EVI without its bridge domain is not told",

@@ -50,6 +50,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 #include "tests/bgpd/test_bgp_gr_evpn_wait.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
@@ -152,7 +153,7 @@ static void reset(void)
 	}
 	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE | BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
-	bm->bgp_evpn = &evpn;
+	test_evpn_attached(&evpn);
 	red.l3vni = RED_L3VNI;
 }
 
@@ -1343,7 +1344,7 @@ static struct peer_connection blue_connection = { .peer = &blue_neighbor };
 static void domain_moves_to_blue(void)
 {
 	blue_neighbor.afc[AFI_L2VPN][SAFI_EVPN] = 1;
-	bm->bgp_evpn = &blue;
+	test_evpn_attached(&blue);
 	bgp_gr_commit_ends();
 	bgp_gr_evpn_wait_check();
 	words_go();
@@ -2056,7 +2057,7 @@ static void window_of_an_instance(void)
 	begin("no wait opens because the rest of bgpd restarts");
 	reset();
 	bgp_gr_start_all_deferral_timers(&red);
-	bm->bgp_evpn = &blue;
+	test_evpn_attached(&blue);
 	due("BLUE's wait can open in the load", bgp_gr_wait_can_open(&blue), true);
 	due("RED waits for it", bgp_gr_evpn_wait_ended(), false);
 	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
@@ -2078,7 +2079,7 @@ static void window_of_an_instance(void)
 	bgp_start_tier2_deferral_timer(&red, AFI_IP, SAFI_UNICAST);
 	due("a timer runs", !!red.gr_info[AFI_IP][SAFI_UNICAST].t_select_deferral_tier2, false);
 	reset();
-	bm->bgp_evpn = &evpn;
+	test_evpn_attached(&evpn);
 	end();
 }
 
@@ -2128,13 +2129,77 @@ static void a_session_in_front_of_the_load(void)
 	end();
 }
 
+/* a commit runs */
+static bool commit_runs;
+
+bool __wrap_bgp_commit_held(void)
+{
+	return commit_runs;
+}
+
+/*
+ * The domain leaves BLUE in a commit, and is attached to it again or to none.
+ * The table of the default instance is open where that of BLUE is not, and the
+ * other way round: its answer is never the right one.
+ */
+static void domain_leaves_in_a_commit(bool ended, bool again)
+{
+	struct bgp *done = ended ? &blue : &evpn, *open = ended ? &evpn : &blue;
+	char name[96];
+
+	snprintfrr(name, sizeof(name), "the domain leaves %s its wait and is attached %s",
+		   ended ? "behind" : "in", again ? "again" : "nowhere");
+	begin(name);
+	reset();
+	test_evpn_attached(&blue);
+	wait_done(done, AFI_L2VPN, SAFI_EVPN);
+	done->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync = true;
+	done->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2 = true;
+	open->gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	open->gr_info[AFI_L2VPN][SAFI_EVPN].select_defer_over = true;
+	due("the wait ended in front of the commit", bgp_gr_evpn_wait_ended(), ended);
+
+	commit_runs = true;
+	bgp_gr_evpn_wait_leaves();
+	due("it ended while the domain leaves", bgp_gr_evpn_wait_ended(), ended);
+	test_evpn_detached();
+	due("it ended between the two", bgp_gr_evpn_wait_ended(), ended);
+	due("RED puts an import off", bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST), !ended);
+	bgp_gr_evpn_wait_check();
+	due("a table of the default instance is complete by it",
+	    completed(&evpn, AFI_L2VPN, SAFI_EVPN), !ended);
+	if (again) {
+		test_evpn_attached(&blue);
+		due("it ended with the domain back", bgp_gr_evpn_wait_ended(), ended);
+	}
+	commit_runs = false;
+	bgp_gr_evpn_wait_check();
+	/* where no domain runs the default instance speaks for EVPN */
+	due("it ended behind the commit", bgp_gr_evpn_wait_ended(), again == ended);
+
+	/* the next commit, which leaves nothing */
+	commit_runs = true;
+	due("it ended in the next commit", bgp_gr_evpn_wait_ended(), again == ended);
+	commit_runs = false;
+	end();
+}
+
+static void domain_leaves(void)
+{
+	for (int way = 0; way < 4; way++)
+		domain_leaves_in_a_commit(way & 1, way & 2);
+}
+
 static void one_table_and_its_waits(void)
 {
 	begin("no EVPN instance holds no table");
 	reset();
-	bm->bgp_evpn = NULL;
+	/* no domain runs, and there is no default instance */
+	test_evpn_detached();
+	evpn.inst_type = BGP_INSTANCE_TYPE_VRF;
 	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), true);
 	due("RED IPv4 waits", bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST), false);
+	evpn.inst_type = BGP_INSTANCE_TYPE_DEFAULT;
 	end();
 
 	begin("an EVPN instance that does not restart holds no table");
@@ -2455,6 +2520,7 @@ int main(void)
 		tables_end_in_every_order();
 	} else {
 		one_table_and_its_waits();
+		domain_leaves();
 	}
 
 	reset();

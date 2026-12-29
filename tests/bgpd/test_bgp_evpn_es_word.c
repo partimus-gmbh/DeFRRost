@@ -612,7 +612,10 @@ static void show_check(void)
 	to.says[1][0] = to.says[1][1] = PRIMARY;
 	truth_set(&to);
 	hash_get(bgp.evpn_bd_hash, bds[0], hash_alloc_intern);
-	bm->bgp_evpn = &bgp;
+	/* the default instance, which the shows read without a domain */
+	bgp.inst_type = BGP_INSTANCE_TYPE_DEFAULT;
+	bm->bgp = list_new();
+	listnode_add(bm->bgp, &bgp);
 	check("shown: the lowest of two that say they are primary",
 	      shown(true, "\"reason\":\"lowest-primary\"") &&
 		      shown(false, "192.0.2.11 (lowest of 2 that say they are primary)"));
@@ -648,7 +651,7 @@ static void show_check(void)
 	check("shown: the segment is single-active again",
 	      ok && shown(true, "\"reason\":\"primary\""));
 
-	bm->bgp_evpn = NULL;
+	list_delete(&bm->bgp);
 	hash_clean_and_free(&bgp.evpn_bd_hash, NULL);
 }
 

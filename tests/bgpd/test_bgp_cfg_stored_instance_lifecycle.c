@@ -16,10 +16,7 @@
  * test_bgp_cfg_stored_wraps_instance_lifecycle in tests/bgpd/subdir.am): it records the
  * instance, the number of instances and whether the setter had a text at
  * the call, and then takes the instance out of the list of the process.
- * Where that instance is the EVPN instance of the process it hands that
- * over as the function itself does (the default instance of the list for
- * another instance, none for a default instance), without the reference
- * counts. Nothing of the instance is torn down. What the function itself
+ * An EVPN domain that runs over that instance runs nowhere then. Nothing of the instance is torn down. What the function itself
  * does to an instance is seen in test_bgp_instance_life.c.
  *
  * The setter is for an instance whose check answered OK: every case asks
@@ -49,6 +46,7 @@
 #include "bgpd/bgp_global_cfg.h"
 
 #include "tests/bgpd/test_bgp_cfg_stored.h"
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 /* the prototypes of the stand-ins, which the program of the two commands has too */
 #include "tests/bgpd/test_bgp_instance_cli_lifecycle.h"
 
@@ -99,9 +97,11 @@ int __wrap_bgp_delete(struct bgp *bgp)
 	}
 	deleted.calls++;
 	listnode_delete(bm->bgp, bgp);
-	if (bm->bgp_evpn == bgp)
-		bm->bgp_evpn = bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? NULL
-									   : bgp_get_default();
+	/* the domain leaves an instance that ends, and runs nowhere then */
+	if (bgp->evpn_attachment) {
+		test_evpn_detached();
+		instances_before[bgp - instances].evpn_attachment = NULL;
+	}
 	return 0;
 }
 
@@ -226,7 +226,7 @@ static void unset_call(const char *call, int target, enum bgp_cfg_result want, c
 		snprintfrr(what, sizeof(what), "a text being there at deletion %d of %s", i, call);
 		stored_due(what, deleted.had_text[i], false);
 	}
-	/* the stand-in writes no instance: none may differ, ended or not */
+	/* the stand-in writes no more than the attachment: none may differ, ended or not */
 	snprintfrr(what, sizeof(what), "an instance being changed by %s", call);
 	stored_due(what, memcmp(instances, instances_before, sizeof(instances)) != 0, false);
 }
@@ -274,9 +274,9 @@ static struct bgp_master *process_begin(const char *name, const struct member *m
 				fact_set(&instances[i], &facts[f]);
 		listnode_add(process.bgp, &instances[i]);
 	}
-	if (evpn >= 0)
-		process.bgp_evpn = &instances[evpn];
 	bm = &process;
+	if (evpn >= 0)
+		test_evpn_attached(&instances[evpn]);
 	return kept;
 }
 
@@ -286,6 +286,7 @@ static void process_end(struct bgp_master *kept)
 	int i;
 
 	stored_due("the process pointer being another", bm != &process, false);
+	test_evpn_detached();
 	bm = kept;
 	list_delete(&process.bgp);
 	for (i = 0; i < INSTANCES; i++)
@@ -342,7 +343,6 @@ static void unset_cases(void)
 	static const int left_12[] = { 1, 2 };
 	static const int left_0234[] = { 0, 2, 3, 4 };
 	static const int left_24[] = { 2, 4 };
-	static const int left_02[] = { 0, 2 };
 	static const int left_2[] = { 2 };
 	static const int left_012[] = { 0, 1, 2 };
 	static const int left_0124[] = { 0, 1, 2, 4 };
@@ -417,14 +417,12 @@ static void unset_cases(void)
 		   2, 0, 0, BGP_CFG_OK, "", marked_then_default, 2, none, 0);
 
 	/*
-	 * A deletion of the walk changes what a later instance is asked
-	 * with: the marked VRF is the EVPN instance of the process, and its
-	 * end hands that to the default instance. The VRF behind it
-	 * advertises in EVPN, which holds the default instance from then on.
+	 * The domain runs over the marked VRF, whose end hands it to nobody.
+	 * The VRF behind it advertises in EVPN and does not hold the default
+	 * instance, before that end and behind it.
 	 */
 	unset_case("instance removal, the marked VRF is the EVPN instance, a VRF that advertises",
-		   handover, 3, 1, 0, BGP_CFG_STORED_REFUSED, DEPENDENT, marked_first, 1, left_02,
-		   2);
+		   handover, 3, 1, 0, BGP_CFG_OK, "", marked_then_default, 2, left_2, 1);
 	unset_case("instance removal, no EVPN instance, a marked VRF, a VRF that advertises",
 		   handover, 3, -1, 0, BGP_CFG_OK, "", marked_then_default, 2, left_2, 1);
 

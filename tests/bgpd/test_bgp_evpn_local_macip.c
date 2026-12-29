@@ -54,6 +54,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -100,9 +101,11 @@ static bool commit(void)
 		lyd_free_all(dnode);
 		return false;
 	}
+	bgp_commit_hold_take();
 	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
+	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
 	return true;
@@ -648,6 +651,7 @@ int main(int argc, char **argv)
 	}
 
 	printf("end.\n");
+	bm->terminating = true;
 	bgp_model_evpn_terminate();
 	bgp_delete(base);
 	bgp_pthreads_finish();

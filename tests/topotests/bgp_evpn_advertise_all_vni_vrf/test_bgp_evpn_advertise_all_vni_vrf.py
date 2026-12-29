@@ -1568,11 +1568,10 @@ def _vpn_route_paths(router):
     return rds.get(STATIC_RD, {}).get(STATIC_PREFIX, [])
 
 
-def test_evpn_off_gives_the_role_back():
+def test_evpn_off_and_on():
     """The transport of the domain disabled on pe2, the underlay's BGP
-    stays: bgpd has EVPN off and no instance keeps the EVPN role (pe2 has no
-    default instance to take it). Enabled again: EVPN runs in the
-    underlay."""
+    stays: the shows answer from it, EVPN is off and has no VNI. Enabled
+    again: EVPN runs in the underlay."""
     tgen = _routers_have_failure()
 
     pe2 = tgen.gears["pe2"]
@@ -1589,10 +1588,14 @@ def test_evpn_off_gives_the_role_back():
             }
         },
     )
-    _, out = topotest.run_and_expect(
-        lambda: _show_json(pe2, "show bgp l2vpn evpn vni json"), {}, count=30, wait=1
-    )
-    assert out == {}, f"pe2: an instance keeps the EVPN role: {out}"
+
+    def evpn_is_off():
+        out = _show_json(pe2, "show bgp l2vpn evpn vni json") or {}
+        off = {"advertiseAllVnis": "Disabled", "numVnis": 0}
+        return None if {k: out.get(k) for k in off} == off else out
+
+    _, out = topotest.run_and_expect(evpn_is_off, None, count=30, wait=1)
+    assert out is None, f"pe2: EVPN is not off: {out}"
     assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
     edit_ok(pe2, "delete", admin)
     _expect_underlay_works(tgen)

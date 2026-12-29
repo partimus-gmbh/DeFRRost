@@ -699,7 +699,7 @@ extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
  * Whether esi is a segment that is local to this node and not in LACP bypass.
  * Asked where it is needed: no route holds the answer (bgp_evpn_es_answer.h).
  */
-extern bool bgp_evpn_es_answers_local(const esi_t *esi);
+extern bool bgp_evpn_es_answers_local(const struct bgp *bgp, const esi_t *esi);
 /* Not all of the other nodes say the same mode. */
 extern bool bgp_evpn_es_mode_mismatch(const struct bgp_evpn_es *es);
 /* The last step of whatever can change that answer: its hosts are asked if it is another one. */
@@ -718,11 +718,15 @@ extern bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi
  */
 extern void bgp_evpn_path_es_look(struct bgp_path_info *route);
 /*
- * EVPN runs over bgp now or does not any more, its flag and the role are written.
- * The received routes of hosts join their segments or leave them, and are
- * selected by what the segments are now.
+ * A domain runs over bgp now or leaves it (bgp_evpn_runs_over()). The received
+ * routes of hosts join their segments or leave them, and are selected by what the
+ * segments are now.
  */
 extern void bgp_evpn_es_evpn_changed(struct bgp *bgp);
+/* The local segments of bgp end, as when zebra has them no more. The domain leaves it. */
+extern void bgp_evpn_local_es_leave(struct bgp *bgp);
+/* No received route is on a segment any more. Nothing is selected again. */
+extern void bgp_evpn_es_hosts_leave(void);
 /* pi is or comes from the route of a host on a single-active ES: it alone says where frames go. */
 extern bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi);
 extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,

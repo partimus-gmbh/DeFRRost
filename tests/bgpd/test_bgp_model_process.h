@@ -16,6 +16,7 @@
 
 #include <stdbool.h>
 
+struct bgp;
 struct lyd_node;
 
 extern void model_process_startup(void);
@@ -36,5 +37,8 @@ extern struct lyd_node *model_parsed(const char *json);
  */
 extern bool model_committed(const char *json);
 extern const char *model_refusal(void);
+
+/* The instance that an EVPN domain runs over, NULL: none runs. */
+extern struct bgp *model_evpn_instance(void);
 
 #endif /* _FRR_TEST_BGP_MODEL_PROCESS_H */

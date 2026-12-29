@@ -11,7 +11,7 @@
  * call too many or in another order fails it.
  *
  * The fixture, made by hand, no command runs: bm with the instances EVPN
- * (the EVPN instance, bm->bgp_evpn, with an empty global EVPN table and an
+ * (the instance of the underlay, with an empty global EVPN table and an
  * empty VNI table) and RED (a VRF instance with L3VNI 4001 and an IPv4
  * unicast table), the VNI 100 of EVPN, live, and a second bridge domain of
  * VNI 100 with another incarnation, which evpn_bd_lookup() answers once
@@ -54,6 +54,7 @@
 #include "bgpd/bgp_rd.h"
 
 #include "tests/bgpd/test_bgp_commit_hold.h"
+#include "tests/bgpd/test_bgp_evpn_attached.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -276,7 +277,6 @@ static void fixture_make(void)
 	/* the loop is never run: what the end of a commit asks for later is not looked at */
 	master.master = event_master_create(NULL);
 	master.bgp = list_new();
-	master.bgp_evpn = &evpn;
 
 	evpn.generation = 1;
 	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_rd_root_init(&evpn, AFI_L2VPN, SAFI_EVPN);
@@ -285,6 +285,7 @@ static void fixture_make(void)
 	evpn_self.bgp = &evpn;
 	evpn.peer_self = &evpn_self;
 	bgp_master_add(&evpn);
+	test_evpn_attached(&evpn);
 
 	red.generation = 2;
 	/* BLUE's: 1 is EVPN's, 2 and 3 are RED's (ended_case()) */

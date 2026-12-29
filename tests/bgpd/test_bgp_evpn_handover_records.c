@@ -2472,7 +2472,7 @@ static void process_start(void)
 	here.up = here.second = true;
 	configured();
 	base = bgp_get_default();
-	given("the instance has the EVPN role", base && base == bgp_get_evpn());
+	given("the instance runs EVPN", base && base == model_evpn_instance());
 	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
 	given("a zebra", bgp_zclient->sock >= 0);
 	settled();

@@ -275,15 +275,14 @@ extern void bgp_model_evpn_zebra_connected(void);
  * The passes of one apply of the tree new (bgp_model.c), in this order:
  * - apply_begin, before anything ends or is made: until the end of apply a
  *   new router-id starts no pass of the RDs' numbers;
- * - release, in pass R before the tenants and the default instance end: what
- *   the EVPN instance comes to in this apply is decided once
- *   (bgp_evpn_base_fate.h). Where it goes on, the objects the final tree no
- *   longer declares are unpublished and freed. Where it ends or runs on
- *   without EVPN, every object is, and EVPN is off until the apply. change:
+ * - release, in pass R before the tenants and the default instance end:
+ *   whether the domain stays where it is attached (bgp_evpn_attach.h). Where
+ *   it does, the objects the final tree no longer declares are unpublished and
+ *   freed. Where it leaves every object is, and its attachment. change:
  *   what the apply does to the instances, NULL: it ends none;
  * - apply, in pass I after the instances and interfaces, before the
  *   neighbors: the registry of the declared domains (bgp_evpn_domain.h),
- *   whether EVPN runs or not, then EVPN on, the domain's settings, the pass of the RDs'
+ *   whether EVPN runs or not, then its attachment, the domain's settings, the pass of the RDs'
  *   numbers, the objects' settings through
  *   bgp_evpn_vni_policy_apply();
  * - requests, after the release of the apply's hold: the replays the
@@ -361,8 +360,8 @@ extern void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json
  * The state of the declared domain dom, from facts read at the call and
  * kept nowhere (bgp_evpn_domain_status.h): its transport disabled in the
  * registry, the model's instance of its underlay's Linux VRF (an automatic
- * one or one that ends is none), EVPN on there (that instance holds the EVPN role and the
- * domain's flag), and whether bgpd knows that VRF as active, which is what
+ * one or one that ends is none), EVPN on there (the domain is attached to that
+ * instance), and whether bgpd knows that VRF as active, which is what
  * zebra last told bgpd, not a reading of the kernel. *instance is the
  * instance EVPN runs in for dom while on, else NULL.
  */
@@ -379,7 +378,20 @@ extern void bgp_model_evpn_decl_walks(size_t *bds, size_t *ipvrfs);
 /* The hidden command `test bgp evpn zebra-replay` (ENABLE_NODE). */
 extern void bgp_model_evpn_vty_init(void);
 
-/* the objects and the registry of the domains freed at the end of bgpd */
+/*
+ * The instance that the shows of EVPN read: that of the VRF the domain names, also
+ * while its transport is disabled, since its neighbors and their routes stay
+ * there. The default instance without one.
+ */
+extern struct bgp *bgp_model_evpn_show_instance(void);
+
+/*
+ * bgp ends outside of a commit, over which a domain runs (bgp->evpn_attachment):
+ * the domain leaves it. The first step of bgp_delete().
+ */
+extern void bgp_model_evpn_instance_deleted(struct bgp *bgp);
+
+/* the attachment, the objects and the registry of the domains end with bgpd */
 extern void bgp_model_evpn_terminate(void);
 
 /*
