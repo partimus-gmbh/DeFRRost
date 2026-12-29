@@ -471,6 +471,31 @@ static void table_build(struct table *table, bool numbered, bool ipv6, const str
 	table->first[node] = count;
 }
 
+/*
+ * The rule at the node `before` of old that rule i at the node of the table
+ * is: of the same type and bounds, else the one of its type, where both nodes
+ * have just one and its bounds changed. NODE_NONE for a new one.
+ */
+static uint32_t rule_before(const struct table *table, uint32_t node, uint32_t i,
+			    const struct table *old, uint32_t before)
+{
+	const struct rule *rule = &table->rule[i], *other;
+	uint32_t found = NODE_NONE, same = 0, j;
+
+	for (j = old->first[before]; j < old->first[before + 1]; j++) {
+		other = &old->rule[j];
+		if (other->type != rule->type)
+			continue;
+		if (other->shortest == rule->shortest && other->longest == rule->longest)
+			return j;
+		found = j;
+		same++;
+	}
+	for (j = table->first[node]; j < table->first[node + 1]; j++)
+		same += table->rule[j].type == rule->type;
+	return same == 2 ? found : NODE_NONE;
+}
+
 /* Take the hits of old over for the entries that both have. */
 static void table_hits(struct table *table, const struct table *old)
 {
@@ -489,12 +514,11 @@ static void table_hits(struct table *table, const struct table *old)
 			node++;
 			continue;
 		}
-		for (i = table->first[node]; i < table->first[node + 1]; i++)
-			for (j = old->first[before]; j < old->first[before + 1]; j++)
-				if (table->rule[i].type == old->rule[j].type) {
-					table->hits[i] = old->hits[j];
-					break;
-				}
+		for (i = table->first[node]; i < table->first[node + 1]; i++) {
+			j = rule_before(table, node, i, old, before);
+			if (j != NODE_NONE)
+				table->hits[i] = old->hits[j];
+		}
 		node++;
 		before++;
 	}

@@ -74,8 +74,10 @@ extern bool policy_prefix_builder_add_numbered(struct policy_prefix_builder *bui
 					       uint32_t number, bool permit,
 					       const struct prefix *prefix, uint8_t ge, uint8_t le);
 /*
- * The set or the ordered list of what was added. It ends the builder. An entry of a set starts with the hits that old (NULL
- * for none) has for the same prefix and type.
+ * The set or the ordered list of what was added. It ends the builder. An entry
+ * of a set starts with the hits that old (NULL for none) has for it: the same
+ * prefix and type, and the same bounds where a prefix has several entries of
+ * the type.
  */
 extern struct policy_prefix_set *policy_prefix_builder_finish(struct policy_prefix_builder *builder,
 							      const struct policy_prefix_set *old);
