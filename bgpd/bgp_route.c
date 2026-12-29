@@ -7959,6 +7959,18 @@ static void bgp_soft_reconfig_table(struct peer *peer, afi_t afi, safi_t safi,
 		}
 }
 
+/* The stored routes of peer in the family went through its policies again. */
+static void soft_reconfig_ended(struct peer *peer, afi_t afi, safi_t safi)
+{
+	/*
+	 * The condition of a conditional advertisement reads every path, also one
+	 * that is not the best and whose change announces nothing: the next scan
+	 * evaluates it, as behind a received UPDATE.
+	 */
+	peer->advmap_table_change = true;
+	bgp_maximum_prefix_defer_end(peer, afi, safi);
+}
+
 /* Do soft reconfig table per bgp table.
  * Walk on SOFT_RECONFIG_TASK_MAX_PREFIX bgp_dest,
  * when BGP_NODE_SOFT_RECONFIG is set,
@@ -8031,7 +8043,7 @@ static void bgp_soft_reconfig_table_task(struct event *event)
 
 		listnode_delete(table->soft_reconfig_peers, peer);
 		bgp_announce_route(peer, table->afi, rx_safi, false);
-		bgp_maximum_prefix_defer_end(peer, table->afi, rx_safi);
+		soft_reconfig_ended(peer, table->afi, rx_safi);
 	}
 
 	list_delete(&table->soft_reconfig_peers);
@@ -8165,7 +8177,7 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 		}
 	/* the walk of the RD tables ran here: the replay ended (else at the end of the task) */
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN)
-		bgp_maximum_prefix_defer_end(peer, afi, safi);
+		soft_reconfig_ended(peer, afi, safi);
 
 	return true;
 }
