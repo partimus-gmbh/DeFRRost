@@ -21,6 +21,7 @@ import re
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.md_cli import md_ok
 from lib.mgmt_edit import (
     datastore,
     edit_ok,
@@ -452,6 +453,48 @@ def test_labels_color_srv6(tgen):
     )
     set_routes(r1, {"prefix": p, "interface": [{"name": "sr0"}]})
     expect("SRv6 removed", encap, None)
+    clear(r1)
+
+
+def test_labels_and_segments_reordered(tgen):
+    """A label and a segment of a next hop go to another place, each in a
+    commit that changes nothing else: the kernel's route has the new order."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    p, q = "10.20.0.0/16", "10.21.0.0/16"
+    a, b, c = "2001:db8:aa::1", "2001:db8:bb::1", "2001:db8:cc::1"
+    set_routes(
+        r1,
+        {"prefix": p, "gateway": [{"address": "10.0.1.2", "label": [100, 200, 300]}]},
+        {
+            "prefix": q,
+            "interface": [
+                {
+                    "name": "sr0",
+                    "srv6": {"segment": [a, b, c], "encap-source": "2001:db8:1::1"},
+                }
+            ],
+        },
+    )
+
+    def labels():
+        return [labels_of(r) for r in kernel(r1, p)]
+
+    def segments():
+        return [r.get("encap", {}).get("segs") for r in kernel(r1, q)]
+
+    def move(what, place):
+        route = VRF + "[name='default']/frr-static:static-routes/route[prefix='%s']/%s"
+        line = "edit move %s %s" % (route % what, place)
+        md_ok(r1, ["edit-config exclusive", line, "commit", "quit-config"])
+
+    expect("labels", labels, ["100/200/300"])
+    expect("segments", segments, [[a, b, c]])
+    move((p, "gateway[address='10.0.1.2']/label[.='300']"), "first")
+    expect("labels, the last goes first", labels, ["300/100/200"])
+    expect("segments beside it", segments, [[a, b, c]])
+    move((q, "interface[name='sr0']/srv6/segment[.='%s']" % a), "last")
+    expect("segments, the first goes last", segments, [[b, c, a]])
     clear(r1)
 
 

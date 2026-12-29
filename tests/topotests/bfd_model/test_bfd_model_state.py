@@ -44,13 +44,15 @@ import threading
 from decimal import Decimal
 
 import pytest
-from lib import bfd_config, key_chain_config
+from lib import bfd_config, key_chain_config, topotest
 from lib.md_cli import md_ok
 from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import Topogen
 from lib.topolog import logger
 from munet.base import Timeout
 from munet.testing.util import readline, retry
+from scapy.all import IPv6, rdpcap
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -741,6 +743,59 @@ def test_query_of_many_sessions_before_and_after_they_go(tgen):
     configure(r1, ENTRIES)
     entry(r1, "10.0.9.9", {"kind": "multi-hop", "configured": True})
     entry(r1, "10.0.1.2", {"local-state": "up", "configured": True})
+
+
+def sbfd_lines(name, source, address, segments):
+    "The lines of an S-BFD initiator from source to address through segments."
+    sbfd = '%s sbfd "%s"' % (L3, name)
+    return [
+        sbfd + " source-address " + source,
+        sbfd + " initiator address " + address,
+        sbfd + " initiator remote-discriminator 778",
+        sbfd + " srv6 source-address 2001:db8:1::1",
+        sbfd + " srv6 segment [%s]" % " ".join(segments),
+    ]
+
+
+def sbfd_packets(tgen, name, router, tag, bpf):
+    """The IPv6 packets of the filter bpf on the link, as router sees them,
+    while r1's S-BFD session name sends three."""
+    node = tgen.gears[router]
+    pcap = os.path.join(tgen.logdir, router, "sbfd-%s.pcap" % tag)
+
+    def sent():
+        found = [s for s in sessions(tgen.gears["r1"]) if s.get("name") == name]
+        return int(found[0]["counters"]["control-packets-sent"]) if found else 0
+
+    proc = start_capture(node, router + "-eth0", pcap, bpf)
+    begin = sent()
+    _, result = topotest.run_and_expect(
+        lambda: sent() >= begin + 3, True, count=60, wait=1
+    )
+    stop_capture(node, proc, pcap)
+    assert result, "the session %s sends nothing" % name
+    return [pkt[IPv6] for pkt in rdpcap(pcap) if IPv6 in pkt]
+
+
+def test_segments_reordered(tgen):
+    """The segments of an S-BFD session change places in a commit that changes
+    nothing else: its packets go to the segment that is first now."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    sbfd = L3 + ' sbfd "S6"'
+    first, second = "2001:db8:1::2", "2001:db8:1::22"
+    r2.cmd_raises("ip -6 address add %s/64 dev r2-eth0 nodad" % second)
+
+    def outer(tag):
+        "The outer destinations of the packets that arrive at r2."
+        return {p.dst for p in sbfd_packets(tgen, "S6", "r2", tag, "ip6 proto 43")}
+
+    configure(r1, sbfd_lines("S6", "2001:db8:1::1", first, [first, second]))
+    assert outer("before") == {first}
+    configure(r1, ["insert %s srv6 segment %s first" % (sbfd, second)])
+    assert outer("after") == {second}
+    configure(r1, ["delete " + sbfd])
+    r2.cmd_raises("ip -6 address del %s/64 dev r2-eth0" % second)
 
 
 def test_local_discriminator_leads_to_the_state_entry(tgen):
