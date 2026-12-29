@@ -29,6 +29,7 @@ DEFINE_MTYPE_STATIC(TEST_POLICY, TEST_OBJECT, "object");
 enum finding {
 	F_ADDRESS,
 	F_CONTENT,
+	F_REMARK,
 	F_FREED_EARLY,
 	F_LEFT,
 	F_TWICE,
@@ -43,6 +44,7 @@ enum finding {
 static const char *const finding_text[F_END] = {
 	[F_ADDRESS] = "a held name keeps its object",
 	[F_CONTENT] = "a reader sees the newest content",
+	[F_REMARK] = "a reader sees the newest remark, and none without a definition",
 	[F_FREED_EARLY] = "a part is not freed while it is read or its commit is open",
 	[F_LEFT] = "a part that is out goes at the end of its commit",
 	[F_TWICE] = "a part is freed once",
@@ -154,6 +156,8 @@ enum name { NAME_WHOLE, NAME_ENTRIES, NAMES };
 
 struct content {
 	bool present;
+	/* the letter of its remark, '\0' for none */
+	char remark;
 	struct part *slots[SLOTS];
 };
 
@@ -212,6 +216,8 @@ static void check_all(void)
 			finding(F_OBJECT_LEFT);
 		if (object->obj.present != now[name].present)
 			finding(F_PRESENT);
+		if ((object->obj.remark ? object->obj.remark[0] : '\0') != now[name].remark)
+			finding(F_REMARK);
 		for (unsigned int slot = 0; slot < SLOTS; slot++) {
 			if (object->slots[slot] != now[name].slots[slot])
 				finding(F_CONTENT);
@@ -258,6 +264,8 @@ enum event {
 	EV_ENTRY2_PUT,
 	EV_ENTRY1_DROP,
 	EV_ENTRIES_DELETE,
+	/* the remark of the list comes, is another one, goes */
+	EV_REMARK,
 	/* a hold that begins or ends */
 	EV_HOLD1,
 	EV_HOLD2,
@@ -269,7 +277,7 @@ enum event {
 	EVENTS,
 };
 
-static const char event_letter[EVENTS + 1] = "WwEFedHIJ[]<";
+static const char event_letter[EVENTS + 1] = "WwEFedrHIJ[]<";
 
 static void touch(enum name name)
 {
@@ -298,6 +306,16 @@ static void name_delete(enum name name)
 	touch(name);
 	now[name] = (struct content){};
 	policy_object_undefine(obj);
+}
+
+static void remark_next(enum name name)
+{
+	char text[2] = "";
+
+	now[name].remark = !now[name].remark ? 'a' : now[name].remark == 'a' ? 'b' : '\0';
+	text[0] = now[name].remark;
+	policy_object_remark_set(&look(name)->obj, text[0] ? text : NULL);
+	touch(name);
 }
 
 static void hold(unsigned int i)
@@ -349,6 +367,11 @@ static bool run(enum event event)
 		if (!now[NAME_ENTRIES].present)
 			return false;
 		name_delete(NAME_ENTRIES);
+		break;
+	case EV_REMARK:
+		if (!now[NAME_ENTRIES].present)
+			return false;
+		remark_next(NAME_ENTRIES);
 		break;
 	case EV_HOLD1:
 	case EV_HOLD2:

@@ -12,6 +12,7 @@ class TestPolicyObject(frrtest.TestMultiOut):
 for what in (
     "a held name keeps its object",
     "a reader sees the newest content",
+    "a reader sees the newest remark, and none without a definition",
     "a part is not freed while it is read or its commit is open",
     "a part that is out goes at the end of its commit",
     "a part is freed once",
