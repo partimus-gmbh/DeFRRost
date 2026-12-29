@@ -27,6 +27,12 @@ CASES = [
     "refused: an IPv6 prefix in an IPv4 prefix list",
     "refused: an IPv4 prefix in an IPv6 prefix list",
     "refused: neither list is there",
+    "fails: the callback ran",
+    "fails: the new tree is the running one",
+    "fails: the lists are those of the running tree",
+    "fails: no transaction is open",
+    "fails: the next commit is taken",
+    "fails: the next commit has its effect",
 ]
 
 for case in CASES:

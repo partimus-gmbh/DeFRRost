@@ -33,6 +33,8 @@ static void check(const char *name, bool ok)
 
 /* A module beside the lists: what its callbacks see of the lists L. */
 static bool probe_plist, probe_access;
+/* The next callback that applies reports an error. */
+static bool probe_fails;
 
 static bool list_permits(afi_t afi, const char *name, const char *pfx)
 {
@@ -61,6 +63,11 @@ static int probe_modify(struct nb_cb_modify_args *args)
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 	probe();
+	if (probe_fails) {
+		probe_fails = false;
+		snprintfrr(args->errmsg, args->errmsg_len, "the probe fails");
+		return NB_ERR;
+	}
 	return NB_OK;
 }
 
@@ -288,6 +295,41 @@ static void refused_cases(void)
 	      !prefix_list_lookup(AFI_IP, "F") && !prefix_list_lookup(AFI_IP6, "F"));
 }
 
+/*
+ * An apply can not be refused: a callback that reports an error is logged,
+ * the other callbacks run and the new tree is the running one. The lists are
+ * those of that tree, and the transaction is over.
+ */
+static void fails_cases(void)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	uint64_t version = running_config->version;
+
+	edit(candidate, NB_OP_MODIFY, AFFINITY("f") "/value", "4");
+	entry4(candidate, PLIST4("G"), 5, "permit", "10.2.0.0/16");
+	entry4(candidate, ACCESS4("G"), 5, "permit", "10.2.0.0/16");
+	probe_fails = true;
+	commit(candidate);
+	check("fails: the callback ran", !probe_fails);
+	check("fails: the new tree is the running one",
+	      running_config->version > version &&
+		      yang_dnode_exists(running_config->dnode, AFFINITY("f")) &&
+		      yang_dnode_exists(running_config->dnode, PLIST4("G")));
+	check("fails: the lists are those of the running tree",
+	      prefix_list_lookup(AFI_IP, "G") && access_list_lookup(AFI_IP, "G") &&
+		      list_permits(AFI_IP, "G", "10.2.0.0/16") &&
+		      access_permits(AFI_IP, "G", "10.2.0.0/16"));
+	check("fails: no transaction is open", !nb_transaction_open());
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, AFFINITY("f"), NULL);
+	edit(candidate, NB_OP_DESTROY, PLIST4("G"), NULL);
+	edit(candidate, NB_OP_DESTROY, ACCESS4("G"), NULL);
+	check("fails: the next commit is taken", commit(candidate) == NB_OK);
+	check("fails: the next commit has its effect",
+	      !prefix_list_lookup(AFI_IP, "G") && !access_list_lookup(AFI_IP, "G"));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -303,6 +345,7 @@ int main(int argc, char **argv)
 	ahead_cases();
 	entry_cases();
 	refused_cases();
+	fails_cases();
 	printf("end.\n");
 
 	cmd_terminate();
