@@ -32,11 +32,18 @@ static bool dispatched;
 /* what changed under the hold, one record per (kind, afi, name) */
 static struct policy_hold_rec *records;
 /* the engines that run in this process, by enum policy_kind */
-static bool engine_runs[POLICY_PREFIX_LIST + 1];
+static bool engine_runs[POLICY_KIND_END];
+/* who is told of a list whose engine is a daemon's, besides the maps */
+static void (*list_released[POLICY_KIND_END])(const char *name);
 
 void policy_hold_engine_set(enum policy_kind kind, bool on)
 {
 	engine_runs[kind] = on;
+}
+
+void policy_hold_list_released_set(enum policy_kind kind, void (*released)(const char *name))
+{
+	list_released[kind] = released;
 }
 
 bool policy_hold_active(void)
@@ -163,8 +170,10 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 			access_list_hold_release(rec->afi, taken[i].name);
 		else if (rec->kind == POLICY_PREFIX_LIST)
 			prefix_list_hold_release(rec->afi, taken[i].name);
-		else
+		else if (rec->kind == POLICY_ROUTE_MAP)
 			continue;
+		else if (list_released[rec->kind])
+			list_released[rec->kind](rec->name);
 		if (engine_runs[POLICY_ROUTE_MAP])
 			route_map_hold_dependents(taken[i].kind, taken[i].name, record_map, &taken);
 	}

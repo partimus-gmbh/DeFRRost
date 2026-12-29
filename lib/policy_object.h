@@ -44,6 +44,12 @@ enum policy_kind {
 	POLICY_ROUTE_MAP,
 	POLICY_ACCESS_LIST,
 	POLICY_PREFIX_LIST,
+	/* the kinds of bgpd, which is their engine */
+	POLICY_AS_PATH_LIST,
+	POLICY_COMMUNITY_LIST,
+	POLICY_LARGE_COMMUNITY_LIST,
+	POLICY_EXT_COMMUNITY_LIST,
+	POLICY_COMMUNITY_ALIAS,
 	/* the first value that is not a kind */
 	POLICY_KIND_END,
 };

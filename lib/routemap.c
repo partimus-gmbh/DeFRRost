@@ -2060,16 +2060,19 @@ static void rmap_hold_walk(route_map_event_t event, const char *name,
 void route_map_hold_dependents(enum policy_kind kind, const char *name,
 			       void (*fn)(const char *map, void *arg), void *arg)
 {
-	switch (kind) {
-	case POLICY_ACCESS_LIST:
-		rmap_hold_walk(RMAP_EVENT_FILTER_ADDED, name, fn, arg);
-		break;
-	case POLICY_PREFIX_LIST:
-		rmap_hold_walk(RMAP_EVENT_PLIST_ADDED, name, fn, arg);
-		break;
-	case POLICY_ROUTE_MAP:
-		break;
-	}
+	/* the table of the maps that name a list or an alias of the kind */
+	static const route_map_event_t tables[POLICY_KIND_END] = {
+		[POLICY_ACCESS_LIST] = RMAP_EVENT_FILTER_ADDED,
+		[POLICY_PREFIX_LIST] = RMAP_EVENT_PLIST_ADDED,
+		[POLICY_AS_PATH_LIST] = RMAP_EVENT_ASLIST_ADDED,
+		[POLICY_COMMUNITY_LIST] = RMAP_EVENT_CLIST_ADDED,
+		[POLICY_LARGE_COMMUNITY_LIST] = RMAP_EVENT_LLIST_ADDED,
+		[POLICY_EXT_COMMUNITY_LIST] = RMAP_EVENT_ECLIST_ADDED,
+		[POLICY_COMMUNITY_ALIAS] = RMAP_EVENT_ALIAS_ADDED,
+	};
+
+	if (kind != POLICY_ROUTE_MAP)
+		rmap_hold_walk(tables[kind], name, fn, arg);
 }
 
 void route_map_hold_callers(const char *name, void (*fn)(const char *map, void *arg), void *arg)

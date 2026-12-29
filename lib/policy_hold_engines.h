@@ -27,6 +27,14 @@ extern "C" {
 extern void policy_hold_engine_set(enum policy_kind kind, bool on);
 
 /*
+ * released is called, once per name, for each list or alias of kind that the
+ * engine recorded, before the maps that name it. NULL: nobody but the maps is
+ * told. For the kinds whose engine is not of the library.
+ */
+extern void policy_hold_list_released_set(enum policy_kind kind,
+					  void (*released)(const char *name));
+
+/*
  * The access-list afi/name changed: its add hook gets the list when it
  * exists, else its delete hook gets the list kept since its deletion. The
  * kept list is freed.
