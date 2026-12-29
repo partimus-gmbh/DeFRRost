@@ -67,17 +67,17 @@ static struct access_master *access_master_get(afi_t afi)
  */
 static void access_hook_add(struct access_list *access)
 {
-	if (policy_hold_active())
-		policy_hold_record(POLICY_ACCESS_LIST, access->obj.afi, access->name);
-	else if (access_master_get(access->obj.afi)->add_hook)
+	if (policy_hold_tell(POLICY_ACCESS_LIST, access->obj.afi, access->name))
+		return;
+	if (access_master_get(access->obj.afi)->add_hook)
 		access_master_get(access->obj.afi)->add_hook(access);
 }
 
 static void access_hook_delete(struct access_list *access)
 {
-	if (policy_hold_active())
-		policy_hold_record(POLICY_ACCESS_LIST, access->obj.afi, access->name);
-	else if (access_master_get(access->obj.afi)->delete_hook)
+	if (policy_hold_tell(POLICY_ACCESS_LIST, access->obj.afi, access->name))
+		return;
+	if (access_master_get(access->obj.afi)->delete_hook)
 		access_master_get(access->obj.afi)->delete_hook(access);
 }
 

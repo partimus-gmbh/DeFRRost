@@ -12,6 +12,7 @@
 #include "northbound.h"
 #include "policy_hold.h"
 #include "policy_hold_engines.h"
+#include "policy_release.h"
 #include "printfrr.h"
 #include "yang.h"
 
@@ -33,6 +34,8 @@ static bool dispatched;
 static struct policy_hold_rec *records;
 /* the engines that run in this process, by enum policy_kind */
 static bool engine_runs[POLICY_KIND_END];
+/* the daemon's one step for all that changed, NULL for a daemon with hooks */
+static void (*daemon_step)(void);
 /* who is told of a list whose engine is a daemon's, besides the maps */
 static void (*list_released[POLICY_KIND_END])(const char *name);
 
@@ -44,6 +47,16 @@ void policy_hold_engine_set(enum policy_kind kind, bool on)
 void policy_hold_list_released_set(enum policy_kind kind, void (*released)(const char *name))
 {
 	list_released[kind] = released;
+}
+
+void policy_hold_step_set(void (*step)(void))
+{
+	daemon_step = step;
+}
+
+bool policy_hold_has_step(void)
+{
+	return daemon_step != NULL;
 }
 
 bool policy_hold_active(void)
@@ -81,6 +94,21 @@ static void record_add(struct policy_hold_rec **to, enum policy_kind kind, int a
 void policy_hold_record(enum policy_kind kind, int afi, const char *name)
 {
 	record_add(&records, kind, afi, name);
+}
+
+bool policy_hold_tell(enum policy_kind kind, int afi, const char *name)
+{
+	if (policy_hold_active()) {
+		policy_hold_record(kind, afi, name);
+		return true;
+	}
+	if (!daemon_step)
+		return false;
+	/* a change outside of a commit is a commit of its own */
+	policy_hold_begin();
+	policy_hold_record(kind, afi, name);
+	policy_hold_end(NULL, NULL);
+	return true;
 }
 
 /* A change of the transaction names an object of an engine that may not run. */
@@ -140,11 +168,44 @@ static bool map_in_tree(const struct lyd_node *tree, const char *name)
 	return yang_dnode_exists(tree, xpath);
 }
 
+/* The hooks of a daemon that has some: once per name, the lists first. */
+static void release_hooks(const struct policy_hold_rec *taken, const struct lyd_node *old_tree)
+{
+	const struct policy_hold_rec *rec;
+
+	darr_foreach_p (taken, rec) {
+		if (rec->kind == POLICY_ACCESS_LIST)
+			access_list_hold_release(rec->afi, rec->name);
+		else if (rec->kind == POLICY_PREFIX_LIST)
+			prefix_list_hold_release(rec->afi, rec->name);
+		else if (rec->kind != POLICY_ROUTE_MAP && list_released[rec->kind])
+			list_released[rec->kind](rec->name);
+	}
+	darr_foreach_p (taken, rec)
+		if (rec->kind == POLICY_ROUTE_MAP)
+			route_map_hold_release(rec->name, map_in_tree(old_tree, rec->name));
+}
+
+/* The one step of a daemon that has it, over the objects of all names. */
+static void release_step(const struct policy_hold_rec *taken)
+{
+	const struct policy_hold_rec *rec;
+	struct policy_object *obj;
+
+	darr_foreach_p (taken, rec) {
+		/* what went in the commit is there until its end */
+		obj = policy_object_find(rec->kind, rec->afi, POLICY_SPACE_CONFIG, rec->name);
+		if (obj)
+			policy_release_add(obj);
+	}
+	policy_release_run(daemon_step);
+}
+
 /*
- * The release of what the hold recorded and what changes names: the hooks,
- * once per name, then the kept objects freed. The hold is not active
- * while it runs: what a hook does acts at once. The records are taken out
- * first, so a hold that a hook begins and ends has records of its own.
+ * The release of what the hold recorded and what changes names: the
+ * daemon's step, or its hooks. The hold is not active while they run: what
+ * they do acts at once. The records are taken out first, so a hold that
+ * begins and ends inside has records of its own.
  */
 static void hold_release(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
 {
@@ -161,29 +222,23 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 	records = NULL;
 
 	/*
-	 * Lists first: a map that names a changed list changed with it. The
-	 * array grows while it is walked, so it is walked by index.
+	 * A map that names a changed list changed with it, and one that calls a
+	 * changed map, to any depth. The array grows while it is walked, so it
+	 * is walked by index.
 	 */
-	for (i = 0; i < darr_len(taken); i++) {
-		rec = &taken[i];
-		if (rec->kind == POLICY_ACCESS_LIST)
-			access_list_hold_release(rec->afi, taken[i].name);
-		else if (rec->kind == POLICY_PREFIX_LIST)
-			prefix_list_hold_release(rec->afi, taken[i].name);
-		else if (rec->kind == POLICY_ROUTE_MAP)
-			continue;
-		else if (list_released[rec->kind])
-			list_released[rec->kind](rec->name);
-		if (engine_runs[POLICY_ROUTE_MAP])
-			route_map_hold_dependents(taken[i].kind, taken[i].name, record_map, &taken);
-	}
-	/* A map that calls a changed map changed with it, to any depth. */
-	for (i = 0; i < darr_len(taken); i++)
-		if (taken[i].kind == POLICY_ROUTE_MAP)
-			route_map_hold_callers(taken[i].name, record_map, &taken);
-	for (i = 0; i < darr_len(taken); i++)
-		if (taken[i].kind == POLICY_ROUTE_MAP)
-			route_map_hold_release(taken[i].name, map_in_tree(old_tree, taken[i].name));
+	if (engine_runs[POLICY_ROUTE_MAP])
+		for (i = 0; i < darr_len(taken); i++) {
+			if (taken[i].kind == POLICY_ROUTE_MAP)
+				route_map_hold_callers(taken[i].name, record_map, &taken);
+			else
+				route_map_hold_dependents(taken[i].kind, taken[i].name, record_map,
+							  &taken);
+		}
+
+	if (daemon_step)
+		release_step(taken);
+	else
+		release_hooks(taken, old_tree);
 
 	darr_foreach_p (taken, rec)
 		XFREE(MTYPE_POLICY_HOLD, rec->name);
@@ -210,6 +265,7 @@ void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node 
 		/* after a dispatch only what was recorded since, the transaction's changes are done */
 		dispatched = false;
 		hold_release(changes_done ? NULL : changes, old_tree);
+		policy_release_over();
 	}
 	if (--commit_depth == 0)
 		policy_commit_end();

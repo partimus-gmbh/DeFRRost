@@ -21,6 +21,7 @@ enum prefix_list_type {
 	PREFIX_PERMIT,
 };
 
+struct policy_object;
 struct prefix_list;
 struct prefix_list_entry;
 
@@ -53,6 +54,8 @@ extern void prefix_list_add_hook(void (*func)(struct prefix_list *plst));
 extern void prefix_list_delete_hook(void (*func)(struct prefix_list *plist));
 
 extern const char *prefix_list_name(struct prefix_list *plist);
+/* The list as an object, for the set of a release step (policy_release.h). */
+extern const struct policy_object *prefix_list_object(const struct prefix_list *plist);
 extern afi_t prefix_list_afi(struct prefix_list *plist);
 extern struct prefix_list *prefix_list_lookup(afi_t afi, const char *name);
 /*
