@@ -15,6 +15,7 @@
 #include "darr.h"
 #include "memory.h"
 #include "policy_prefix_set.h"
+#include "stream.h"
 
 DEFINE_MTYPE_STATIC(LIB, POLICY_PREFIX_SET, "Policy prefix set");
 
@@ -536,8 +537,73 @@ void policy_prefix_set_free(struct policy_prefix_set *set)
 	XFREE(MTYPE_POLICY_PREFIX_SET, set);
 }
 
+/* The entry goes out: no entry of its prefix in front of it takes the same lengths. */
+static bool orf_goes_out(const struct table *table, uint32_t node, uint32_t rule)
+{
+	uint32_t i;
+
+	for (i = table->first[node]; i < rule; i++)
+		if (table->rule[i].shortest == table->rule[rule].shortest &&
+		    table->rule[i].longest == table->rule[rule].longest)
+			return false;
+	return true;
+}
+
+/* An entry on the wire: flag, number, ge, le, the length of the prefix and its octets. */
+static size_t orf_size(uint8_t length)
+{
+	return 1 + 4 + 1 + 1 + 1 + PSIZE(length);
+}
+
+static void orf_put(struct stream *s, uint8_t flag, uint32_t position, uint8_t ge, uint8_t le,
+		    const struct prefix *prefix)
+{
+	stream_putc(s, flag);
+	stream_putl(s, position);
+	stream_putc(s, ge);
+	stream_putc(s, le);
+	stream_put_prefix(s, prefix);
+}
+
 bool policy_prefix_set_orf(const struct policy_prefix_set *set, afi_t afi, struct stream *s,
 			   uint8_t init_flag, uint8_t permit_flag, uint8_t deny_flag)
 {
-	return false;
+	const struct table *table;
+	struct prefix prefix = {};
+	uint32_t node, i, position = 0;
+	const struct rule *rule;
+	size_t size = 0;
+	uint8_t length;
+
+	if (afi != AFI_IP && afi != AFI_IP6)
+		return false;
+	if (!policy_prefix_set_count_afi(set, afi)) {
+		if (STREAM_WRITEABLE(s) < orf_size(0))
+			return false;
+		prefix.family = afi2family(afi);
+		orf_put(s, init_flag | deny_flag, 1, 0, host_length[afi == AFI_IP6], &prefix);
+		return true;
+	}
+	assert(!set->numbered);
+	table = &set->table[afi == AFI_IP6];
+	for (node = 0; node < table->nodes; node++)
+		for (i = table->first[node]; i < table->first[node + 1]; i++)
+			if (orf_goes_out(table, node, i))
+				size += orf_size(table->length[node]);
+	if (STREAM_WRITEABLE(s) < size)
+		return false;
+	for (node = 0; node < table->nodes; node++) {
+		node_prefix(table, node, &prefix);
+		length = table->length[node];
+		for (i = table->first[node]; i < table->first[node + 1]; i++) {
+			if (!orf_goes_out(table, node, i))
+				continue;
+			rule = &table->rule[i];
+			/* a bound is longer than the prefix, 0 is none, and without one the length is exact */
+			orf_put(s, init_flag | permit_flag, ++position,
+				rule->shortest == length ? 0 : rule->shortest,
+				rule->longest == length ? 0 : rule->longest, &prefix);
+		}
+	}
+	return true;
 }
