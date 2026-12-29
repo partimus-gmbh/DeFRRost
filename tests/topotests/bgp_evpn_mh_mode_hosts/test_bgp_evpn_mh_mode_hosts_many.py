@@ -22,6 +22,7 @@ sys.path.append(CWD)
 import json
 import re
 import time
+from typing import NamedTuple
 
 import hosts_cases as cases
 from downstream import ES_PORT, run
@@ -39,10 +40,30 @@ def tgen(request):
     yield from lab(request)
 
 
-# CPU time in milliseconds: of one turn that ends hosts, and of any one event of zebra's
-# main thread, which a walk over all of 100,000 hosts does not keep.
-A_TURN = 20
-ANY_EVENT = 100
+HOSTS_C = os.path.join(CWD, "../../../zebra/zebra_evpn_mh_hosts_wire.c")
+
+# Shares of CPU time within one run, so that a slow machine does not count: the longest turn
+# that ends hosts, of all of them, and the longest event of zebra's main thread, of all that
+# it did. With 100,000 hosts there are hundreds of turns.
+A_TURN = 1 / 20
+ANY_EVENT = 1 / 50
+
+
+def hosts_a_turn():
+    "How many hosts zebra ends in one event at the most."
+    with open(HOSTS_C, encoding="utf-8") as source:
+        return int(
+            re.search(r"^#define ZEVPN_HOSTS_A_TURN (\d+)$", source.read(), re.M)[1]
+        )
+
+
+class Ran(NamedTuple):
+    "An event of zebra's main thread: how often it ran, and milliseconds."
+
+    calls: int = 0
+    cpu: float = 0
+    longest: float = 0
+    longest_with_waits: float = 0
 
 
 @pytest.fixture(name="quiet")
@@ -84,19 +105,20 @@ def rows_at(leaf, vlan):
 
 
 def events(leaf):
-    "{event: (CPU ms, longest CPU ms, longest ms)} of zebra's main thread."
+    "{event: Ran} of zebra's main thread."
     found = {}
-    pattern = re.compile(r"^ *\d+ +([\d.]+) +\d+ +\d+ +(\d+) +\d+ +(\d+) .* (\S+)$")
+    pattern = re.compile(r"^ *\d+ +([\d.]+) +(\d+) +\d+ +(\d+) +\d+ +(\d+) .* (\S+)$")
     main = False
     for line in leaf.cmd_raises("vtysh -d zebra -c 'show event cpu'").splitlines():
         if line.startswith("Showing statistics for pthread"):
             main = line.endswith(" default")
         match = pattern.match(line)
-        if main and match and match[4] != "TOTAL":
-            found[match[4]] = (
+        if main and match and match[5] != "TOTAL":
+            found[match[5]] = Ran(
+                int(match[2]),
                 float(match[1]),
-                int(match[2]) / 1000,
                 int(match[3]) / 1000,
+                int(match[4]) / 1000,
             )
     return found
 
@@ -138,19 +160,22 @@ def many_hosts(tgen, driver, count):
 
     within(60, check, "%d hosts end" % count, wait=0.05)
     ran = events(leaf1)
-    longest = max(ran, key=lambda name: ran[name][1])
+    longest = max(ran, key=lambda name: ran[name].longest)
+    turns = ran.get("hosts_turn", Ran())
     text = (
         "%s, %d hosts: %s; CPU %.0f ms, longest event %.1f ms, %.1f with waits (%s), "
-        "longest turn %.1f ms"
+        "%d turns of %.0f ms, longest turn %.1f ms"
     ) % (
         type(driver).__name__,
         count,
         json.dumps({k: round(v, 2) for k, v in took.items()}),
-        sum(cpu for cpu, _, _ in ran.values()),
-        ran[longest][1],
-        ran[longest][2],
+        sum(event.cpu for event in ran.values()),
+        ran[longest].longest,
+        ran[longest].longest_with_waits,
         longest,
-        ran.get("hosts_turn", (0, 0, 0))[1],
+        turns.calls,
+        turns.cpu,
+        turns.longest,
     )
     topotest.logger.info(text)
     with open(
@@ -181,10 +206,18 @@ def test_many_hosts_by_hand(tgen, quiet, count):
 
 @pytest.mark.parametrize("count", (10000, 100000))
 def test_many_hosts(tgen, quiet, count):
+    "A turn ends no more hosts when there are more, and nothing waits for all of them."
     driver = Configured(tgen)
     try:
         ran = many_hosts(tgen, driver, count)
-        assert ran["hosts_turn"][1] < A_TURN
-        assert max(longest for _, longest, _ in ran.values()) < ANY_EVENT
+        turns = ran["hosts_turn"]
+        assert turns.calls >= count / hosts_a_turn(), "a turn has ended too many"
+        if count == 100000:
+            assert (
+                turns.longest < A_TURN * turns.cpu
+            ), "one turn is longer than the others"
+            assert max(event.longest for event in ran.values()) < ANY_EVENT * sum(
+                event.cpu for event in ran.values()
+            ), "all else has waited for one event"
     finally:
         ends(tgen, driver)
