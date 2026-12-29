@@ -241,6 +241,8 @@ lib/nhg_numbers.c
 lib/nhg_numbers.h
 lib/northbound_order.c
 lib/northbound_order.h
+lib/policy_change.c
+lib/policy_change.h
 lib/policy_hold.c
 lib/policy_hold.h
 lib/policy_hold_engines.h
