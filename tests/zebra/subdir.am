@@ -2105,7 +2105,8 @@ endif
 tests_zebra_test_zebra_policy_step_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_policy_step_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=rib_update_table \
-	-Wl,--wrap=zebra_evaluate_rnh
+	-Wl,--wrap=zebra_evaluate_rnh \
+	-Wl,--wrap=zebra_import_table_route_map_check -Wl,--wrap=rib_delete
 tests_zebra_test_zebra_policy_step_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
 tests_zebra_test_zebra_policy_step_SOURCES = \
 	tests/zebra/test_zebra_policy_step.c \
