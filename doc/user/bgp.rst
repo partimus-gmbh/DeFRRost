@@ -3160,6 +3160,33 @@ the ports are as the network configuration of the host has left them.
 ``show interface`` has ``startup-delay`` as the reason at the link. One that was
 down before, or has ``shutdown``, stays down afterwards.
 
+.. _evpn-mh-stop:
+
+All-active ports when FRR is stopped
+""""""""""""""""""""""""""""""""""""
+They stay up, and a server with LACP goes on sending a part of its flows to this PE, about half
+with two PEs. **They are lost**: zebra takes the routes and MAC addresses of the others away.
+
+- All of FRR is stopped: for as long as it is away, 3 to 4 seconds in a plain restart. The
+  broadcasts of the overlay do not reach the server for 0.9 seconds then, and for about 3
+  seconds at a longer stop.
+- zebra alone is restarted: 1 second, and 0.6 seconds for the broadcasts.
+
+So take the ports out before a planned stop. **That cuts off a server with no other PE.**
+
+1. Give the segment a ``preference`` here that is worse than that of the other PE. That needs the
+   algorithm ``preference`` (the default) or ``lowest-preference`` at both, without ``evi-range``.
+   With another one leave this step out: the broadcasts are missing for 3 seconds in step 3 then.
+2. Set ``shutdown`` at each member of the bond and store the configuration. Stop FRR when
+   ``show evpn es ESI`` of the other PE has it as the DF and this PE is not in its list.
+3. After the start wait until ``show evpn`` has the first routes as ``in``. Then set ``no
+   shutdown``, and the old preference when the other PE lists this one again. Store that too.
+
+With two PEs a part of the flows is lost for up to 0.2 seconds when the ports go down and when
+they come up, and none in between. With the old preference broadcasts come twice for 0.05 seconds.
+``ip link set dev MEMBER down`` does the same, but with ``no shutdown`` in the configuration zebra
+sets the link up when it starts. With some transceivers a link needs some seconds to come up.
+
 .. _evpn-mh-lacp-up:
 
 When a port with LACP is up
