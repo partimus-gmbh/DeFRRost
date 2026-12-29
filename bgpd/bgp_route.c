@@ -6938,133 +6938,24 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	}
 
 	/*
-	 * Determine effective allowas-in for this prefix.
-	 *
-	 * If allowas-in is configured with a route-map, allowas-in (count or
-	 * origin) only applies to routes that match the route-map; otherwise
-	 * a strict AS-path loop check is enforced.
-	 *
-	 * The route-map pointer is cached and updated via the route-map
-	 * change hook so we never do a name lookup in this hot path.
-	 */
-	int allowas_in = 0;
-	bool allowas_in_origin_effective = false;
-
-	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-		bool allowas_in_apply = false;
-
-		if (peer->allowas_in_rmap[afi][safi].rmap) {
-			/*
-			 * Route-map configured - apply allowas-in only if the
-			 * route-map permits. The route-map is used purely for
-			 * matching here, so apply it on a stack-local copy of
-			 * attr and always flush it afterwards. This ensures any
-			 * `set` actions in the route-map do not leak into the
-			 * downstream inbound processing.
-			 */
-			struct attr local_attr;
-			struct bgp_path_info rmap_path;
-			struct bgp_path_info_extra allowas_extra;
-			route_map_result_t rmap_ret;
-
-			/*
-			 * A plain struct copy would share attr->extra with the
-			 * parsed attr, and the flush below would then free it
-			 * from under every later user of attr.
-			 */
-			bgp_attr_dup_into(&local_attr, attr);
-
-			prep_for_rmap_apply(&rmap_path, &allowas_extra, dest, NULL, peer, NULL,
-					    &local_attr);
-
-			if (num_labels && num_labels <= BGP_MAX_LABELS)
-				allowas_extra.labels = &bgp_labels;
-
-			if (BGP_DEBUG(update, UPDATE_IN))
-				zlog_debug("%s: Applying allowas-in route-map %s for prefix %pFX from peer %s",
-					   __func__, peer->allowas_in_rmap[afi][safi].name, p,
-					   peer->host);
-
-			SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_ALLOWAS_IN);
-			rmap_ret = route_map_apply(peer->allowas_in_rmap[afi][safi].rmap, p,
-						   &rmap_path);
-			peer->rmap_type = 0;
-
-			if (BGP_DEBUG(update, UPDATE_IN))
-				zlog_debug("%s: Route-map %s result for %pFX: %s", __func__,
-					   peer->allowas_in_rmap[afi][safi].name, p,
-					   rmap_ret == RMAP_PERMITMATCH ? "PERMIT" : "DENY");
-
-			/* Always flush; the route-map is for matching only and
-			 * we never carry forward any of its `set` modifications.
-			 * This also frees local_attr's own copy of extra.
-			 */
-			bgp_attr_flush(&local_attr);
-
-			if (rmap_ret == RMAP_PERMITMATCH)
-				allowas_in_apply = true;
-		} else if (!peer->allowas_in_rmap[afi][safi].name) {
-			/* Standard allowas-in without filtering */
-			allowas_in_apply = true;
-		}
-		/* Else: filter configured but not found - strict check */
-
-		if (allowas_in_apply) {
-			allowas_in = peer->own_as[afi][safi].allowance.number;
-			if (peer->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
-				allowas_in_origin_effective = true;
-		}
-	}
-
-	/*
 	 * The previously received route: stored under
 	 * the subtype its admission gave it (bgp_received_path_find()).
 	 */
 	pi = bgp_received_path_find(dest, peer, type, sub_type, addpath_id);
 
-	/* AS path local-as loop check. */
-	if (peer->change_local_as) {
-		int32_t aspath_loop_count = 0;
-
-		/* Update permitted loop count */
-		if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN))
-			aspath_loop_count = allowas_in;
-		else if (!CHECK_FLAG(peer->flags,
-				     PEER_FLAG_LOCAL_AS_NO_PREPEND))
-			aspath_loop_count = 1;
-
-		if (aspath_loop_check(attr->aspath, peer->change_local_as)
-		    > aspath_loop_count) {
-			peer->stat_pfx_aspath_loop++;
-			reason = "as-path contains our own AS;";
-			goto filtered;
-		}
-	}
-
-	/*
-	 * If the peer is configured for "allowas-in origin" and the last ASN in
-	 * the as-path is our ASN then we do not need to call aspath_loop_check.
-	 *
-	 * When allowas-in is gated by a route-map, the origin bypass only
-	 * applies to routes that the route-map permitted (tracked via
-	 * allowas_in_origin_effective).
-	 */
-	if (!allowas_in_origin_effective || (aspath_get_last_as(attr->aspath) != bgp->as)) {
-		/* AS path loop check. */
-		if (aspath_loop_check(attr->aspath, bgp->as) > allowas_in) {
-			peer->stat_pfx_aspath_loop++;
-			reason = "as-path contains our own AS;";
-			goto filtered;
-		}
-
-		/* If we're a CONFED we need to loop check the CONFED ID too */
-		if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION)) {
-			if (aspath_loop_check_confed(attr->aspath, bgp->confed_id) > allowas_in) {
-				peer->stat_pfx_aspath_loop++;
-				reason = "as-path contains our own confed AS;";
-				goto filtered;
-			}
-		}
+	/* An AS of this router in the path, more often than its setting allows. */
+	switch (bgp_own_as_receipt(peer, afi, safi, dest, attr, &bgp_labels)) {
+	case OWN_AS_ACCEPTED:
+		break;
+	case OWN_AS_REFUSED:
+	case OWN_AS_ASK_GATE:
+		peer->stat_pfx_aspath_loop++;
+		reason = "as-path contains our own AS;";
+		goto filtered;
+	case OWN_AS_REFUSED_CONFED:
+		peer->stat_pfx_aspath_loop++;
+		reason = "as-path contains our own confed AS;";
+		goto filtered;
 	}
 
 	/* Route reflector originator ID check. If ACCEPT_OWN mechanism is

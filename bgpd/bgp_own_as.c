@@ -5,8 +5,17 @@
 
 #include <zebra.h>
 
+#include "prefix.h"
+#include "routemap.h"
+
+#include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_label.h"
 #include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
 
 static bool segment_in_scope(const struct assegment *seg, enum aspath_scope scope)
 {
@@ -158,6 +167,79 @@ enum own_as_receipt own_as_receipt(const struct aspath *aspath,
 	if (!own_as_permits(aspath, receiver->confed_id, ASPATH_SCOPE_PUBLIC, allowance))
 		return OWN_AS_REFUSED_CONFED;
 	return OWN_AS_ACCEPTED;
+}
+
+/*
+ * Whether the route-map beside the setting permits the route. A name without a
+ * route-map permits none.
+ */
+static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struct bgp_dest *dest,
+				struct attr *attr, struct bgp_labels *labels)
+{
+	const char *name = peer->allowas_in_rmap[afi][safi].name;
+	struct route_map *map = peer->allowas_in_rmap[afi][safi].rmap;
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	struct bgp_path_info_extra extra;
+	struct bgp_path_info path;
+	route_map_result_t result;
+	/*
+	 * It is there to match: what it sets is set in a copy, with an extra
+	 * part of its own, and goes with it.
+	 */
+	struct attr copy;
+
+	if (!map)
+		return false;
+
+	bgp_attr_dup_into(&copy, attr);
+	prep_for_rmap_apply(&path, &extra, dest, NULL, peer, NULL, &copy);
+	if (labels && labels->num_labels)
+		extra.labels = labels;
+
+	if (BGP_DEBUG(update, UPDATE_IN))
+		zlog_debug("%s: Applying allowas-in route-map %s for prefix %pFX from peer %s",
+			   __func__, name, p, peer->host);
+
+	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_ALLOWAS_IN);
+	result = route_map_apply(map, p, &path);
+	peer->rmap_type = 0;
+
+	if (BGP_DEBUG(update, UPDATE_IN))
+		zlog_debug("%s: Route-map %s result for %pFX: %s", __func__, name, p,
+			   result == RMAP_PERMITMATCH ? "PERMIT" : "DENY");
+	bgp_attr_flush(&copy);
+	return result == RMAP_PERMITMATCH;
+}
+
+static struct own_as_receiver own_as_receiver_of(const struct peer *peer)
+{
+	const struct bgp *bgp = peer->bgp;
+
+	return (struct own_as_receiver){
+		.as = bgp->as,
+		.local_as = peer->change_local_as,
+		.prepended = !CHECK_FLAG(peer->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND),
+		.confed_id = CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION) ? bgp->confed_id : 0,
+	};
+}
+
+enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
+				       struct bgp_dest *dest, struct attr *attr,
+				       struct bgp_labels *labels)
+{
+	const struct own_as_allowance *allowance = &peer->own_as[afi][safi].allowance;
+	const struct own_as_receiver receiver = own_as_receiver_of(peer);
+	enum own_as_receipt receipt;
+
+	receipt = own_as_receipt(attr->aspath, &receiver, allowance,
+				 peer->allowas_in_rmap[afi][safi].name ? OWN_AS_GATE_UNASKED
+								       : OWN_AS_GATE_PERMITS);
+	if (receipt != OWN_AS_ASK_GATE)
+		return receipt;
+	return own_as_receipt(attr->aspath, &receiver, allowance,
+			      own_as_gate_permits(peer, afi, safi, dest, attr, labels)
+				      ? OWN_AS_GATE_PERMITS
+				      : OWN_AS_GATE_DENIES);
 }
 
 static uint32_t own_as_version_next(uint32_t last)

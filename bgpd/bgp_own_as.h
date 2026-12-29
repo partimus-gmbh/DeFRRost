@@ -7,7 +7,7 @@
  * How often an AS of this router may stand in the path of a route: where an AS
  * stands in a path, what an allowance says to it, what a receipt asks for, and
  * what follows for the VRFs when a neighbor's setting changes. Functions
- * without I/O and without state.
+ * without I/O and without state, but for those that begin with bgp_.
  *
  * The elements of a path are the ASes of its sequences and its sets, a set as a
  * whole. An AS that stands in a set twice counts twice. Where one segment of a
@@ -22,6 +22,10 @@
 #include "asn.h"
 
 struct aspath;
+struct attr;
+struct bgp_dest;
+struct bgp_labels;
+struct peer;
 
 #ifdef __cplusplus
 extern "C" {
@@ -114,6 +118,14 @@ extern enum own_as_receipt own_as_receipt(const struct aspath *aspath,
 					  const struct own_as_receiver *receiver,
 					  const struct own_as_allowance *allowance,
 					  enum own_as_gate gate);
+
+/*
+ * The same for attr as a route of peer to dest, with the setting it has now.
+ * Runs the route-map of the setting where that decides, on a copy.
+ */
+extern enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
+					      struct bgp_dest *dest, struct attr *attr,
+					      struct bgp_labels *labels);
 
 /*
  * The version of a setting: it says whether a stored path was judged with the
