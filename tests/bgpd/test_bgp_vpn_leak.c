@@ -31,6 +31,8 @@
 #include "linklist.h"
 #include "memory.h"
 #include "network.h"
+#include "northbound.h"
+#include "policy_hold.h"
 #include "json.h"
 #include "prefix.h"
 #include "printfrr.h"
@@ -656,6 +658,39 @@ static void prune_one_source_case(void)
 	probe_due("after it", "the prune of the VPN table", calls_of(0, "vpn_leak_no_retain", def),
 		  1);
 	probe_end_case("the prune", "one of two import vrf removed, the VPN table not retaining");
+	tree_reset();
+}
+
+/*
+ * The import map goes, and with it the interest of BLUE, which names it. As in
+ * a commit the hook runs once, under the hold, when the map is gone already.
+ */
+static void prune_import_map_case(void)
+{
+	struct route_map *map = route_map_get("BLUE-IMPORTS");
+
+	route_map_index_get(map, RMAP_PERMIT, 10);
+	retain = false;
+	leak[I_BLUE] = IMPORT_RT(RT(9)) "," IMPORT_ON;
+	tree_setup();
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	blue->vrf_id = FAKE_VRF_ID;
+
+	probe_call("the import map of BLUE goes");
+	probe_session(NULL, NULL, 0, NULL);
+	probe_set_running(true);
+	vpn_leak_hold_take();
+	policy_hold_begin();
+	route_map_delete(map);
+	policy_hold_end(NULL, running_config->dnode);
+	vpn_leak_hold_release();
+	probe_set_running(false);
+	probe_due("after it", "the prune of the VPN table", calls_of(0, "vpn_leak_no_retain", def),
+		  1);
+	probe_end_case("the prune", "the import map deleted, the VPN table not retaining");
+
+	blue->vrf_id = VRF_UNKNOWN;
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
 	tree_reset();
 }
 
@@ -8837,6 +8872,8 @@ int main(void)
 	copy_audit("the prune of the last import vrf");
 	prune_one_source_case();
 	copy_audit("the prune of one of two import vrf");
+	prune_import_map_case();
+	copy_audit("the prune of an import map");
 	hold_route_case();
 	copy_audit("the leak hold");
 	one_replay_case();
