@@ -106,13 +106,9 @@ static const struct frr_yang_module_info *const vrrp_yang_modules[] = { VRRP_YAN
 /* Besides the policy roots, see vrrp_backend.h */
 static const char *const vrrp_mgmt_config_xpaths[] = { VRRP_CONFIG_XPATHS };
 
-static const char *const vrrp_mgmt_oper_xpaths[] = { VRRP_OPER_XPATHS };
-
 static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {
 	.config_xpaths = vrrp_mgmt_config_xpaths,
 	.nconfig_xpaths = array_size(vrrp_mgmt_config_xpaths),
-	.oper_xpaths = vrrp_mgmt_oper_xpaths,
-	.noper_xpaths = array_size(vrrp_mgmt_oper_xpaths),
 };
 
 /* clang-format off */
@@ -131,7 +127,7 @@ FRR_DAEMON_INFO(vrrpd, VRRP,
 	/* mgmtd reads vrrpd's file (python/mgmt_backends.py, "owned") */
 	.flags = FRR_NO_SPLIT_CONFIG,
 
-	/* the access- and prefix-lists, the classic groups and the vrrp sets come from mgmtd */
+	/* the access- and prefix-lists and the vrrp sets come from mgmtd */
 	.mgmt_backend = &vrrp_mgmt_backend,
 );
 /* clang-format on */

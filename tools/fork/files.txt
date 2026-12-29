@@ -914,7 +914,6 @@ tests/staticd/test_static_model_rules.c
 tests/staticd/test_static_publisher.c
 tests/vrrpd/test_vrrp_services_vpls.c
 tests/vrrpd/test_vrrp_tables.c
-tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_input.c
 tests/vtysh/test_vtysh_load.c
@@ -1080,11 +1079,8 @@ tests/zebra/test_zebra_vrrp_inst.c
 tests/zebra/test_zebra_vxlan_sg.c
 tests/zebra/test_zebra_zserv_turn.c
 vrrpd/vrrp_backend.h
-vrrpd/vrrp_cli.c
 vrrpd/vrrp_services.c
 vrrpd/vrrp_services.h
-vrrpd/vrrp_vrid.c
-vrrpd/vrrp_vrid.h
 vtysh/vtysh_deliver.c
 vtysh/vtysh_deliver.h
 vtysh/vtysh_input.c

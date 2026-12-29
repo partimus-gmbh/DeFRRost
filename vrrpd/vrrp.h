@@ -22,7 +22,6 @@
 #include "lib/vty.h"
 
 /* Global definitions */
-#define VRRP_RADV_INT 16
 #define VRRP_PRIO_MASTER 255
 #define VRRP_MCASTV4_GROUP_STR "224.0.0.18"
 #define VRRP_MCASTV6_GROUP_STR "ff02:0:0:0:0:0:0:12"
@@ -33,36 +32,10 @@
 #define VRRP_LOGPFX_VRID "[VRID %u] "
 #define VRRP_LOGPFX_FAM "[%s] "
 
-/* Default defaults */
-#define VRRP_XPATH_FULL "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group"
-#define VRRP_XPATH "./frr-vrrpd:vrrp/vrrp-group"
-#define VRRP_DEFAULT_PRIORITY 100
-#define VRRP_DEFAULT_ADVINT 100
-#define VRRP_DEFAULT_PREEMPT true
-#define VRRP_DEFAULT_ACCEPT true
-#define VRRP_DEFAULT_CHECKSUM_WITH_IPV4_PSEUDOHEADER true
-#define VRRP_DEFAULT_SHUTDOWN false
-
 /* User compatibility constant */
 #define CS2MS 10
 
 DECLARE_MGROUP(VRRPD);
-
-/* Northbound */
-extern const struct frr_yang_module_info frr_vrrpd_info;
-
-/* Configured defaults */
-struct vrrp_defaults {
-	uint8_t version;
-	uint8_t priority;
-	uint16_t advertisement_interval;
-	bool preempt_mode;
-	bool accept_mode;
-	bool checksum_with_ipv4_pseudoheader;
-	bool shutdown;
-};
-
-extern struct vrrp_defaults vd;
 
 /* threadmaster */
 extern struct event_loop *master;
@@ -115,10 +88,7 @@ struct vrrp_router {
 	 */
 	int family;
 
-	/*
-	 * VRRP version this instance speaks, 2 or 3. A classic virtual
-	 * router sets both instances from its own version.
-	 */
+	/* VRRP version this instance speaks, 2 or 3 */
 	uint8_t version;
 
 	/*
@@ -186,8 +156,8 @@ struct vrrp_router {
 	/*
 	 * The MAC address used for the source MAC address in VRRP
 	 * advertisements, advertised in ARP requests/responses, and advertised
-	 * in ND Neighbor Advertisements. The router of a vrrp set has the one
-	 * zebra bound its device with, all zero without a device.
+	 * in ND Neighbor Advertisements. It is the one zebra bound the
+	 * device with, all zero without a device.
 	 */
 	struct ethaddr vmac;
 
@@ -238,31 +208,17 @@ struct vrrp_svc_set;
 struct vrrp_vrouter {
 	/*
 	 * The redundancy-mode vrrp set of frr-services this virtual router
-	 * runs for, NULL for a classic one (vrrp_services.c). Its macvlans
-	 * come from zebra's binding, it asks zebra for no protodown and no
-	 * router advertisements and reports its states instead.
+	 * runs for (vrrp_services.c). Its macvlans come from zebra's binding.
+	 * zebra opens and holds them by the states it reports.
 	 */
 	struct vrrp_svc_set *services;
-
-	/*
-	 * A classic one that waits while a set holds its VRID on its
-	 * interface, or is inactive after that set went (vrrp_vrid.h). It is
-	 * not in vrrp_vrouters_hash, has no devices and does not start.
-	 */
-	bool held;
-
-	/*
-	 * A classic one that a set took and that no commit of its group
-	 * changed since the set went (struct vrrp_vrid_holders).
-	 */
-	bool taken;
 
 	/* Whether this VRRP router is in administrative shutdown */
 	bool shutdown;
 
 	/*
 	 * The IPv6 instance elects for the IPv4 addresses (v4->addrs) too and
-	 * the IPv4 instance never starts: a services set with
+	 * the IPv4 instance never starts: a set with
 	 * vrrp/ipv4/advertisement-family ipv6.
 	 */
 	bool v4_on_v6;
@@ -328,66 +284,21 @@ void vrrp_fini(void);
 /* Creation and destruction ------------------------------------------------ */
 
 /*
- * Create and register the Virtual Router of a classic group. It waits
- * (vr->held) while a vrrp set holds vrid on ifp.
- *
- * ifp
- *    Base interface to configure VRRP on
- *
- * vrid
- *    Virtual Router Identifier
+ * Create the virtual router of a vrrp set of frr-services on ifp (the
+ * SVI). version is the IPv4 instance's, the IPv6 instance speaks 3. NULL if
+ * version is not 2 or 3, or another set's router holds vrid on ifp.
  */
-struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
-					 uint8_t version);
+struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, uint8_t version,
+					 struct vrrp_svc_set *set);
 
 /*
  * Destroy a VRRP Virtual Router, freeing all its resources.
  *
  * If there are any running VRRP instances, these are stopped and destroyed.
- * A classic one that waited for a set's router stays inactive after the
- * set's router goes.
  */
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
 
-/*
- * zebra holds dev for a vrrp set from now on: a classic router that has it
- * stops on it and lets it go, vrrpd asks for no protodown of it.
- */
-void vrrp_device_taken(struct interface *dev);
-
-/* Whether a classic router has the device with that ifindex as its macvlan. */
-bool vrrp_device_has_classic(ifindex_t ifindex);
-
-/*
- * zebra let dev go, no vrrp set has it: the classic router whose MAC it has
- * takes it and may start. dev itself need not change with it, so no event
- * of the interface says so.
- */
-void vrrp_device_released(struct interface *dev);
-
-/*
- * A commit changed the classic group of vr: an inactive router holds its
- * VRID again and may start, one that waits for a set waits on.
- */
-void vrrp_vrouter_apply(struct vrrp_vrouter *vr);
-
-/*
- * Create the virtual router of a vrrp set of frr-services on ifp (the
- * SVI). version is the IPv4 instance's, the IPv6 instance speaks 3. The
- * set holds vrid on ifp: a classic router there stops and waits. NULL if
- * version is not 2 or 3, or another set's router holds vrid on ifp.
- */
-struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
-						  uint8_t version, struct vrrp_svc_set *set);
-
-
 /* Configuration controllers ----------------------------------------------- */
-
-/*
- * Set the version of a classic Virtual Router: both instances speak it.
- * Running instances are not restarted.
- */
-void vrrp_set_version(struct vrrp_vrouter *vr, uint8_t version);
 
 /*
  * Check if a Virtual Router ought to be started, and if so, start it.
@@ -445,44 +356,6 @@ void vrrp_set_advertisement_interval(struct vrrp_vrouter *vr,
 int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip);
 
 /*
- * Add an IPv4 address to a VRRP Virtual Router.
- *
- * vr
- *    Virtual Router to add IPv4 address to
- *
- * v4
- *    Address to add
- *
- * activate
- *    Whether to automatically start the VRRP router if this is the first IP
- *    address added.
- *
- * Returns:
- *    -1 on error
- *     0 otherwise
- */
-int vrrp_add_ipv4(struct vrrp_vrouter *vr, struct in_addr v4);
-
-/*
- * Add an IPv6 address to a VRRP Virtual Router.
- *
- * vr
- *    Virtual Router to add IPv6 address to
- *
- * v6
- *    Address to add
- *
- * activate
- *    Whether to automatically start the VRRP router if this is the first IP
- *    address added.
- *
- * Returns:
- *    -1 on error
- *     0 otherwise
- */
-int vrrp_add_ipv6(struct vrrp_vrouter *vr, struct in6_addr v6);
-
-/*
  * Remove an IP address from a VRRP Virtual Router.
  *
  * vr
@@ -502,48 +375,6 @@ int vrrp_add_ipv6(struct vrrp_vrouter *vr, struct in6_addr v6);
  *     0 otherwise
  */
 int vrrp_del_ip(struct vrrp_vrouter *vr, struct ipaddr *ip);
-
-/*
- * Remove an IPv4 address from a VRRP Virtual Router.
- *
- * vr
- *    Virtual Router to remove IPv4 address from
- *
- * v4
- *    Address to remove
- *
- * deactivate
- *    Whether to automatically stop the VRRP router if removing v4 would leave
- *    us with an empty address list. If this is not true and v4 is the only
- *    IPv4 address backed up by this virtual router, this function will not
- *    remove the address and return failure.
- *
- * Returns:
- *    -1 on error
- *     0 otherwise
- */
-int vrrp_del_ipv4(struct vrrp_vrouter *vr, struct in_addr v4);
-
-/*
- * Remove an IPv6 address from a VRRP Virtual Router.
- *
- * vr
- *    Virtual Router to remove IPv6 address from
- *
- * v6
- *    Address to remove
- *
- * deactivate
- *    Whether to automatically stop the VRRP router if removing v5 would leave
- *    us with an empty address list. If this is not true and v4 is the only
- *    IPv6 address backed up by this virtual router, this function will not
- *    remove the address and return failure.
- *
- * Returns:
- *    -1 on error
- *     0 otherwise
- */
-int vrrp_del_ipv6(struct vrrp_vrouter *vr, struct in6_addr v6);
 
 /* State machine ----------------------------------------------------------- */
 
@@ -593,27 +424,7 @@ void vrrp_if_address_del(struct interface *ifp);
 
 /* Other ------------------------------------------------------------------- */
 
-/*
- * Find the VRRP Virtual Router that holds vrid on the interface named as
- * ifp: a set's, or a classic one that does not wait.
- */
+/* Find the VRRP Virtual Router that holds vrid on the interface named as ifp. */
 struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid);
-
-/* The classic Virtual Router of vrid on ifp, waiting or not, NULL without one */
-struct vrrp_vrouter *vrrp_lookup_classic(const struct interface *ifp, uint8_t vrid);
-
-/* Every Virtual Router, those that wait included: a list the caller deletes */
-struct list *vrrp_vrouters_list(void);
-
-/* Why a classic router is inactive after the set that held its VRID went */
-#define VRRP_INACTIVE_REASON                                                                      \
-	"the vrrp set that held the VRID is gone, the group starts when it is applied again"
-
-/*
- * Why the classic router vr waits ("held by the vrrp set ...") or is
- * inactive (VRRP_INACTIVE_REASON), in buf. Returns buf, NULL when vr does
- * neither.
- */
-const char *vrrp_vrouter_held_reason(const struct vrrp_vrouter *vr, char *buf, size_t size);
 
 #endif /* __VRRP_H__ */

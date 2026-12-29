@@ -23,12 +23,6 @@
  * the device comes up, and then only what waited for that device: whatever
  * MAC the binding gave the device, but nothing while the device has another.
  *
- * Then a classic router of the group-id a set's custom MAC names: the
- * device is the set's alone while zebra holds it for the set, whichever came
- * first and whether the set is bound or not. vrrpd tells zebra that it has
- * nothing to do any more with a device its classic router no longer has, and
- * the classic router takes the device again once zebra let it go.
- *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -509,13 +503,6 @@ static void up_in_turn(const char *name, struct vrrp_vrouter *vr, struct interfa
 	check(name, ok);
 }
 
-/* zebra holds dev for b's set */
-static void hold(struct zapi_svc_vrrp_binding *b, const struct interface *dev)
-{
-	if (dev)
-		b->held[b->n_held++] = dev->ifindex;
-}
-
 /* A binding of the set gw in T on SVI 10. */
 static void bind_macs(int family, const struct interface *dev, const struct interface *dev4)
 {
@@ -536,22 +523,6 @@ static void bind_macs(int family, const struct interface *dev, const struct inte
 		b.device4 = dev4->ifindex;
 		memcpy(b.mac4.octet, dev4->hw_addr, ETH_ALEN);
 	}
-	hold(&b, dev);
-	hold(&b, dev4 == dev ? NULL : dev4);
-	vrrp_services_binding(&b);
-}
-
-/* The set gw in T is not bound, zebra holds dev and other for it (NULL: none). */
-static void not_bound(int family, const struct interface *dev, const struct interface *other)
-{
-	struct zapi_svc_vrrp_binding b = { .generation = 6, .reason = "a device is missing" };
-
-	strlcpy(b.key.vpls, "bd", sizeof(b.key.vpls));
-	strlcpy(b.key.tenant, "T", sizeof(b.key.tenant));
-	strlcpy(b.key.set, "gw", sizeof(b.key.set));
-	b.key.family = family;
-	hold(&b, dev);
-	hold(&b, other);
 	vrrp_services_binding(&b);
 }
 
@@ -580,27 +551,12 @@ static void set_comes_up(const char *name, bool combined, struct ethaddr mac4, s
 
 static void devices_up(void)
 {
-	struct interface *svi, *dev4, *dev6;
-	struct vrrp_vrouter *vr;
-
 	set_comes_up("up: a set with the automatic MACs", false, AUTO4, AUTO6);
 	set_comes_up("up: a set with custom MACs", false, MAC_M, MAC_N);
 	set_comes_up("up: a set with a MAC of another group-id", false, OTHER4, MAC_N);
 	set_comes_up("up: a set with one master and the automatic MACs", true, AUTO4, AUTO6);
 	set_comes_up("up: a set with one master and custom MACs", true, MAC_M, MAC_N);
 	set_comes_up("up: a set with one master and one custom MAC", true, MAC_M, MAC_M);
-
-	svi = device("svi", 10, 0, MAC(0x02, 0, 0, 0, 0, 0x10));
-	dev4 = device("vr4", 13, 10, AUTO4);
-	dev6 = device("vr6", 12, 10, AUTO6);
-	vr = vrrp_vrouter_create(svi, 2, 3);
-	if (vr) {
-		vr->v4->mvl_ifp = dev4;
-		vr->v6->mvl_ifp = dev6;
-	}
-	up_in_turn("up: a classic router", vr, dev4, dev6, "4 6an", "4 6");
-	if (vr)
-		vrrp_vrouter_destroy(vr);
 }
 
 /*
@@ -735,216 +691,6 @@ static void shared_device_goes(void)
 	offer(&offers6[0], AF_INET6, 99);
 }
 
-/* ------------------------------------------------------------------ */
-/* a set and a classic router that could use the same device          */
-/* ------------------------------------------------------------------ */
-
-static int zebra = -1; /* the zebra side of the session */
-
-/* vrrpd in a session with a zebra that takes everything and says nothing */
-static bool zebra_session(void)
-{
-	char dir[] = "/tmp/test_vrrp_services_vpls.XXXXXX", path[64];
-	struct event ev;
-	bool ok;
-	int fd;
-
-	if (!mkdtemp(dir))
-		return false;
-	snprintfrr(path, sizeof(path), "%s/zserv.api", dir);
-	frr_zclient_addr(&zclient_addr, &zclient_addr_len, path);
-	fd = socket(zclient_addr.ss_family, SOCK_STREAM, 0);
-	ok = fd >= 0 && !bind(fd, (struct sockaddr *)&zclient_addr, zclient_addr_len) &&
-	     !listen(fd, 1) && !set_nonblocking(fd);
-	if (ok) {
-		vrrp_zebra_init();
-		while ((zebra = accept(fd, NULL, NULL)) < 0 && event_fetch(master, &ev))
-			event_call(&ev);
-	}
-	unlink(path);
-	rmdir(dir);
-	return ok;
-}
-
-/*
- * What vrrpd said last of dev's protodown since the call before: an enum
- * zapi_protodown, -1 nothing.
- */
-static int asked(const struct interface *dev)
-{
-	static uint8_t buf[65536];
-	size_t have = 0;
-	ssize_t n;
-	int says = -1;
-
-	while ((n = recv(zebra, buf + have, sizeof(buf) - have, MSG_DONTWAIT)) > 0)
-		have += n;
-	for (size_t at = 0; at + ZEBRA_HEADER_SIZE <= have;) {
-		uint16_t len, cmd;
-		uint32_t ifindex;
-
-		memcpy(&len, buf + at, sizeof(len));
-		memcpy(&cmd, buf + at + ZEBRA_HEADER_SIZE - sizeof(cmd), sizeof(cmd));
-		if (ntohs(cmd) == ZEBRA_INTERFACE_SET_PROTODOWN) {
-			memcpy(&ifindex, buf + at + ZEBRA_HEADER_SIZE, sizeof(ifindex));
-			if ((ifindex_t)ntohl(ifindex) == dev->ifindex)
-				says = buf[at + ZEBRA_HEADER_SIZE + sizeof(ifindex)];
-		}
-		at += ntohs(len);
-	}
-	return says;
-}
-
-static void set_flag(struct event *ev)
-{
-	*(bool *)EVENT_ARG(ev) = true;
-}
-
-/* The events vrrpd has queued run, no interface event comes. */
-static void run_queued(void)
-{
-	struct event ev;
-	bool done = false;
-
-	event_add_event(master, set_flag, &done, 0, NULL);
-	while (!done && event_fetch(master, &ev))
-		event_call(&ev);
-}
-
-/* The classic router's IPv4 instance runs as backup: no socket is needed for it. */
-static void as_backup(struct vrrp_vrouter *vr)
-{
-	vr->v4->fsm.state = VRRP_STATE_BACKUP;
-	vr->v4->is_active = true;
-}
-
-/* The dual-stack set on these devices of SVI 10, an instance per family. */
-static void set_on(const struct interface *dev4, const struct interface *dev6)
-{
-	deliver(&(struct event_in)COMMIT(DUAL("ipv4")));
-	bind_macs(AF_INET, dev4, NULL);
-	bind_macs(AF_INET6, dev6, NULL);
-}
-
-static void set_off(void)
-{
-	clean();
-	offer(&offers6[0], AF_INET6, 99);
-}
-
-/* Who holds dev for IPv4: s the set (group-id 2), c the classic router. */
-static const char *holders(const struct interface *svi, const struct interface *dev)
-{
-	const struct vrrp_vrouter *set = vrrp_lookup(svi, 2);
-	const struct vrrp_vrouter *classic = vrrp_lookup(svi, OTHER4.octet[5]);
-	bool s = set && set->v4->mvl_ifp == dev, c = classic && classic->v4->mvl_ifp == dev;
-
-	return s && c ? "sc" : s ? "s" : c ? "c" : "";
-}
-
-static void check_holder(const char *name, const struct interface *svi,
-			 const struct interface *dev, const char *want)
-{
-	const char *got = holders(svi, dev);
-
-	if (strcmp(got, want))
-		fprintf(stderr, "%s: held by \"%s\", expected \"%s\"\n", name, got, want);
-	check(name, !strcmp(got, want));
-}
-
-static void set_and_classic(void)
-{
-	struct interface *svi = device("svi", 10, 0, MAC(0x02, 0, 0, 0, 0, 0x10));
-	struct interface *dev4 = device("vr4", 13, 10, OTHER4);
-	struct interface *dev6 = device("vr6", 12, 10, MAC_N);
-	struct vrrp_vrouter *classic;
-	struct interface *other;
-
-	set_off();
-	if (!zebra_session()) {
-		check("no zebra session", false);
-		return;
-	}
-	vrrp_ifp_create(svi);
-	vrrp_ifp_create(dev4);
-	vrrp_ifp_create(dev6);
-
-	classic = vrrp_vrouter_create(svi, OTHER4.octet[5], 3);
-	check_holder("held: a classic router takes a device of its MAC", svi, dev4, "c");
-	set_on(dev4, dev6);
-	check_holder("held: a set takes the device of a classic router", svi, dev4, "s");
-	vrrp_ifp_up(dev4);
-	check_holder("held: a classic router leaves a set's device that comes up", svi, dev4, "s");
-
-	vrrp_vrouter_destroy(classic);
-	classic = vrrp_vrouter_create(svi, OTHER4.octet[5], 3);
-	check_holder("held: a new classic router leaves a set's device", svi, dev4, "s");
-
-	set_off();
-	run_queued();
-	check_holder("held: a classic router takes the device a set let go", svi, dev4, "c");
-
-	/* zebra holds the device for a set that has no router in vrrpd */
-	as_backup(classic);
-	asked(dev4);
-	deliver(&(struct event_in)COMMIT(DUAL("ipv4")));
-	not_bound(AF_INET, dev4, NULL);
-	check_holder("held: a classic router leaves the device of a set that is not bound", svi,
-		     dev4, "");
-	check("held: vrrpd leaves that device", asked(dev4) == ZAPI_PROTODOWN_LEAVE);
-	vrrp_ifp_up(dev4);
-	check_holder("held: and does not take it when it comes up", svi, dev4, "");
-	vrrp_vrouter_destroy(classic);
-	classic = vrrp_vrouter_create(svi, OTHER4.octet[5], 3);
-	check_holder("held: nor does a new classic router", svi, dev4, "");
-	not_bound(AF_INET, NULL, NULL);
-	run_queued();
-	check_holder("held: the device of a set that was never bound let go", svi, dev4, "c");
-
-	set_on(dev4, dev6);
-	not_bound(AF_INET, dev4, NULL);
-	run_queued();
-	check_holder("held: a set that loses one of its bindings keeps the device", svi, dev4, "");
-	not_bound(AF_INET6, dev6, dev4);
-	not_bound(AF_INET, NULL, NULL);
-	run_queued();
-	check_holder("held: a device zebra holds for the other instance", svi, dev4, "");
-	set_off();
-	run_queued();
-	check_holder("held: let go by both", svi, dev4, "c");
-	vrrp_vrouter_destroy(classic);
-
-	/* the classic router of the set's VRID on a device the set does not have */
-	other = device("vr4c", 14, 10, AUTO4);
-	vrrp_ifp_create(other);
-	classic = vrrp_vrouter_create(svi, 2, 3);
-	as_backup(classic);
-	asked(other);
-	set_on(dev4, dev6);
-	check("given up: the classic router of the set's VRID stops",
-	      classic->held && !classic->v4->mvl_ifp && !classic->v4->is_active);
-	check("given up: vrrpd leaves its device, which the set does not have",
-	      asked(other) == ZAPI_PROTODOWN_LEAVE);
-	set_off();
-	run_queued();
-	check("given up: it stays inactive when the set goes", classic->held);
-	vrrp_vrouter_destroy(classic);
-
-	/* the same with the set on the classic router's own device */
-	classic = vrrp_vrouter_create(svi, 2, 3);
-	as_backup(classic);
-	asked(other);
-	set_on(other, dev6);
-	check("given up: vrrpd leaves a device the set takes",
-	      classic->held && asked(other) == ZAPI_PROTODOWN_LEAVE);
-	set_off();
-	run_queued();
-	check("given up: and asks for none when the set goes",
-	      !classic->v4->mvl_ifp && asked(other) != ZAPI_PROTODOWN_DOWN);
-	vrrp_vrouter_destroy(classic);
-	vrrp_zebra_terminate();
-}
-
 int main(int argc, char **argv)
 {
 	master = event_master_create("test");
@@ -981,7 +727,6 @@ int main(int argc, char **argv)
 	for (int i = 0; i < 4; i++)
 		announce_at_once(i & 1, i & 2);
 	shared_device_goes();
-	set_and_classic();
 
 	vrrp_fini();
 	zprivs_terminate(&vrrp_privs);

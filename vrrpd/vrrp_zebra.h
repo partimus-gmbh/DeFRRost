@@ -13,20 +13,11 @@
 
 extern void vrrp_zebra_init(void);
 extern void vrrp_zebra_terminate(void);
-extern void vrrp_zebra_radv_set(struct vrrp_router *r, bool enable);
-extern void vrrp_zclient_send_interface_protodown(struct interface *ifp,
-						  bool down);
-/*
- * Tell zebra which of the devices whose protodown was asked for no classic
- * router has any more. Whatever takes a device from a router ends with it.
- */
-extern void vrrp_zebra_protodown_leave(void);
 
 /*
- * Whether vrrpd may use ifp's device and name it to zebra: the zebra of
- * the current session reported the device and did not delete it. An
- * interface object that only the configuration keeps has no device, one
- * an earlier zebra reported may name a device that is gone.
+ * Whether vrrpd may use ifp's device: the zebra of the current session
+ * reported the device and did not delete it. An interface object an
+ * earlier zebra reported may name a device that is gone.
  */
 extern bool vrrp_if_known(const struct interface *ifp);
 

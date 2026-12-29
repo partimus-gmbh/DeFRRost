@@ -3311,8 +3311,7 @@ module frr-services {
                  (RFC 5798 section 5.2.8). false only for an IPv4
                  instance at version 3. Interop: some implementations
                  compute the VRRPv3 IPv4 checksum without the
-                 pseudo-header (vrrpd's
-                 'checksum-with-ipv4-pseudoheader').";
+                 pseudo-header.";
             }
             leaf admin-state {
               type admin-state;

@@ -72,9 +72,7 @@ struct vrrp_svc_set {
 };
 
 static struct vrrp_svc_set **vrrp_svc_sets; /* darr */
-/* the devices zebra let go since vrrp_svc_wake() ran last, darr */
-static ifindex_t *vrrp_svc_released;
-/* vrrp_svc_wake(), after a virtual router went or zebra let a device go */
+/* vrrp_svc_wake(), after a virtual router went */
 static struct event *vrrp_svc_t_wake;
 static void vrrp_svc_wake(struct event *event);
 
@@ -121,24 +119,6 @@ static void vrrp_svc_config_clear(struct vrrp_svc_config *cfg)
 static struct interface *vrrp_svc_if(ifindex_t ifindex)
 {
 	return if_lookup_by_index(ifindex, VRF_UNKNOWN);
-}
-
-/* A set has the device of ifindex: zebra named it as held, bound or not. */
-static bool vrrp_svc_held(ifindex_t ifindex)
-{
-	struct vrrp_svc_set **s;
-
-	darr_foreach_p (vrrp_svc_sets, s)
-		for (int idx = 0; idx < 2; idx++)
-			for (uint i = 0; i < (*s)->bind[idx].n_held; i++)
-				if ((*s)->bind[idx].held[i] == ifindex)
-					return true;
-	return false;
-}
-
-bool vrrp_services_holds(const struct interface *ifp)
-{
-	return vrrp_svc_held(ifp->ifindex) && vrrp_svc_if(ifp->ifindex) == ifp;
 }
 
 /* ------------------------------------------------------------------ */
@@ -200,7 +180,7 @@ void vrrp_services_state_changed(struct vrrp_router *r)
 	struct vrrp_svc_set *s = r->vr->services;
 
 	/* a router on its way out reports nothing: its set reports itself */
-	if (s && s->vr == r->vr)
+	if (s->vr == r->vr)
 		vrrp_svc_report(s, r->family);
 }
 
@@ -216,7 +196,6 @@ static void vrrp_svc_vr_destroy(struct vrrp_svc_set *s)
 		return;
 	DEBUGD(&vrrp_dbg_proto, "[services] %s/%s/%s: virtual router %u on %s goes", s->key.vpls,
 	       s->key.tenant, s->key.set, vr->vrid, vr->ifp ? vr->ifp->name : "-");
-	/* vr->services stays: its shutdown asks zebra for no protodown */
 	s->vr = NULL;
 	vrrp_vrouter_destroy(vr);
 }
@@ -417,14 +396,12 @@ static struct interface *vrrp_svc_release(struct vrrp_svc_set *s, struct interfa
 /*
  * Bring the set's virtual router in line with its configuration and its
  * bindings: none without a configuration, without a binding or while
- * another set's virtual router holds the VRID on the SVI. A classic one
- * there waits for the set (vrrp_vrid.h). The set lets go of what it no
- * longer holds before it takes anything.
+ * another set's virtual router holds the VRID on the SVI. The set lets go of
+ * what it no longer holds before it takes anything.
  */
 static void vrrp_svc_apply(struct vrrp_svc_set *s)
 {
 	struct interface *parent, *devs[2], *dev4;
-	struct vrrp_vrouter *other;
 
 	parent = vrrp_svc_release(s, devs, &dev4);
 	if (!parent) {
@@ -433,15 +410,13 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	}
 
 	if (!s->vr) {
-		/* a classic router there waits for the set, another set's does not */
-		other = vrrp_lookup(parent, s->cfg.vrid);
-		if (other && other->services) {
+		if (vrrp_lookup(parent, s->cfg.vrid)) {
 			snprintfrr(s->why, sizeof(s->why), "group-id %u in use on %s", s->cfg.vrid,
 				   parent->name);
 			vrrp_svc_report_all(s);
 			return;
 		}
-		s->vr = vrrp_vrouter_create_services(parent, s->cfg.vrid, s->cfg.version, s);
+		s->vr = vrrp_vrouter_create(parent, s->cfg.vrid, s->cfg.version, s);
 		if (!s->vr) {
 			snprintfrr(s->why, sizeof(s->why), "VRRP version %u is not supported",
 				   s->cfg.version);
@@ -477,14 +452,13 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	vrrp_svc_report_all(s);
 }
 
-/* A set goes that has no configuration, no binding and no device. */
+/* A set goes that has no configuration and no binding. */
 static void vrrp_svc_gc(void)
 {
 	for (uint i = 0; i < darr_len(vrrp_svc_sets);) {
 		struct vrrp_svc_set *s = vrrp_svc_sets[i];
 
-		if (s->configured || s->bound[0] || s->bound[1] || s->bind[0].n_held ||
-		    s->bind[1].n_held || s->vr) {
+		if (s->configured || s->bound[0] || s->bound[1] || s->vr) {
 			i++;
 			continue;
 		}
@@ -508,39 +482,17 @@ bool vrrp_svc_set_configured(const struct vrrp_svc_set *s)
 /* zebra                                                              */
 /* ------------------------------------------------------------------ */
 
-/*
- * zebra says which devices it holds for the set, bound or not. That alone
- * decides which devices are no classic router's: the classic routers leave
- * those before the set's router takes anything, and are offered what no set
- * has any longer from the event loop, after the bindings of the same pass.
- */
 void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b)
 {
 	struct vrrp_svc_set *s = vrrp_svc_get(b->key.vpls, b->key.tenant, b->key.set);
 	int idx = FAM_IDX(b->key.family);
-	const struct zapi_svc_vrrp_binding was = s->bind[idx];
-	bool taken[ZAPI_SVC_HELD_MAX];
 
 	DEBUGD(&vrrp_dbg_zebra, "[services] %s/%s/%s %s: %s %u %u%s%s", b->key.vpls, b->key.tenant,
 	       b->key.set, family2str(b->key.family), b->bound ? "bound to" : "not bound",
 	       b->parent, b->device, b->bound ? "" : ": ", b->reason);
-	for (uint i = 0; i < b->n_held; i++)
-		taken[i] = !vrrp_svc_held(b->held[i]);
 	s->bind[idx] = *b;
 	s->bound[idx] = b->bound;
-	for (uint i = 0; i < b->n_held; i++) {
-		struct interface *dev = taken[i] ? vrrp_svc_if(b->held[i]) : NULL;
-
-		if (dev)
-			vrrp_device_taken(dev);
-	}
 	vrrp_svc_apply(s);
-	for (uint i = 0; i < was.n_held; i++) {
-		if (vrrp_svc_held(was.held[i]))
-			continue;
-		*darr_append(vrrp_svc_released) = was.held[i];
-		event_add_event(master, vrrp_svc_wake, NULL, 0, &vrrp_svc_t_wake);
-	}
 	vrrp_svc_gc();
 }
 
@@ -566,8 +518,6 @@ void vrrp_services_zebra_connected(void)
 			s->bind[idx].bound = false;
 			s->bind[idx].generation = 0;
 			s->bind[idx].parent = s->bind[idx].device = s->bind[idx].device4 = 0;
-			/* the new zebra says anew what it holds */
-			s->bind[idx].n_held = 0;
 			strlcpy(s->bind[idx].reason, "zebra connected anew",
 				sizeof(s->bind[idx].reason));
 			/* the new zebra knows no state of this node */
@@ -613,26 +563,13 @@ void vrrp_services_if_deleted(struct interface *ifp)
 
 const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr)
 {
-	return vr->services ? &vr->services->key : NULL;
+	return &vr->services->key;
 }
 
-/*
- * The classic routers are offered the devices zebra let go, unless a set
- * has one again, and the sets without a virtual router try again.
- */
+/* The sets without a virtual router try again. */
 static void vrrp_svc_wake(struct event *event)
 {
-	ifindex_t *released = vrrp_svc_released, *dev;
 	struct vrrp_svc_set **i;
-
-	vrrp_svc_released = NULL;
-	darr_foreach_p (released, dev) {
-		struct interface *ifp = vrrp_svc_if(*dev);
-
-		if (ifp && !vrrp_svc_held(*dev))
-			vrrp_device_released(ifp);
-	}
-	darr_free(released);
 
 	darr_foreach_p (vrrp_svc_sets, i)
 		if (!(*i)->vr && (*i)->why[0])
@@ -646,9 +583,7 @@ static void vrrp_svc_wake(struct event *event)
  */
 void vrrp_services_vrid_released(void)
 {
-	/* no set, none waits: also the classic routers' end at vrrp_fini() */
-	if (darr_len(vrrp_svc_sets))
-		event_add_event(master, vrrp_svc_wake, NULL, 0, &vrrp_svc_t_wake);
+	event_add_event(master, vrrp_svc_wake, NULL, 0, &vrrp_svc_t_wake);
 }
 
 /* ------------------------------------------------------------------ */
@@ -814,7 +749,6 @@ void vrrp_services_fini(void)
 	}
 	darr_free(vrrp_svc_sets);
 	event_cancel(&vrrp_svc_t_wake);
-	darr_free(vrrp_svc_released);
 }
 
 /*

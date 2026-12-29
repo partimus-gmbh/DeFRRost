@@ -19,7 +19,6 @@ mgmtd_libmgmt_be_nb_la_SOURCES = \
 	mgmtd/mgmt_be_nb.c \
 	bfdd/bfd_model_rules.c \
 	bfdd/sbfd_reflector_range.c \
-	vrrpd/vrrp_cli.c \
 	isisd/isis_cli.c \
 	isisd/isis_nb_check.c \
 	zebra/zebra_cli.c \
@@ -121,7 +120,6 @@ nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-router.yang.c \
 	yang/frr-zebra.yang.c \
 	yang/frr-bfd.yang.c \
-	yang/frr-vrrpd.yang.c \
 	yang/frr-isisd.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-bgp.yang.c \

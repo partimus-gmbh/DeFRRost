@@ -27,7 +27,6 @@
 #include "zebra/zebra_cli.h"
 #include "zebra/zebra_router_model.h"
 #include "bfdd/bfd_model.h"
-#include "vrrpd/vrrp_vty.h"
 #include "isisd/isis_nb.h"
 #include "zebra/zebra_services.h"
 
@@ -217,7 +216,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_zebra_cli_info,
 	&frr_router_cli_info,
 	&frr_bfd_cli_info,
-	&frr_vrrpd_cli_info,
 	&frr_isisd_cli_info,
 	&frr_services_cli_info,
 	&frr_bgp_cli_info,

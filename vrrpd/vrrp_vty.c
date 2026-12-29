@@ -39,7 +39,6 @@
  */
 static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 {
-	char why[256];
 	char ethstr4[ETHER_ADDR_STRLEN];
 	char ethstr6[ETHER_ADDR_STRLEN];
 	char ipstr[INET6_ADDRSTRLEN];
@@ -56,23 +55,18 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 	struct json_object *v6 = json_object_new_object();
 	struct json_object *v6_stats = json_object_new_object();
 	struct json_object *v6_addrs = json_object_new_array();
+	const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
+	struct json_object *set = json_object_new_object();
 
 	prefix_mac2str(&vr->v4->vmac, ethstr4, sizeof(ethstr4));
 	prefix_mac2str(&vr->v6->vmac, ethstr6, sizeof(ethstr6));
 
 	json_object_int_add(j, "vrid", vr->vrid);
-	if (vr->services) {
-		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
-		struct json_object *set = json_object_new_object();
-
-		json_object_string_add(set, "vpls", key->vpls);
-		if (key->tenant[0])
-			json_object_string_add(set, "vrf", key->tenant);
-		json_object_string_add(set, "anycast", key->set);
-		json_object_object_add(j, "servicesSet", set);
-	}
-	if (vrrp_vrouter_held_reason(vr, why, sizeof(why)))
-		json_object_string_add(j, "inactiveReason", why);
+	json_object_string_add(set, "vpls", key->vpls);
+	if (key->tenant[0])
+		json_object_string_add(set, "vrf", key->tenant);
+	json_object_string_add(set, "anycast", key->set);
+	json_object_object_add(j, "servicesSet", set);
 	json_object_int_add(j, "version", vr->version);
 	json_object_boolean_add(j, "shutdown", vr->shutdown);
 	json_object_boolean_add(j, "preemptMode", vr->preempt_mode);
@@ -90,9 +84,8 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 	ipaddr2str(&vr->v4->src, sipstr4, sizeof(sipstr4));
 	json_object_string_add(v4, "primaryAddress", sipstr4);
 	json_object_string_add(v4, "status", stastr4);
-	/* the instances of a services router speak versions of their own */
-	if (vr->services)
-		json_object_int_add(v4, "version", vr->v4->version);
+	/* the instances speak versions of their own */
+	json_object_int_add(v4, "version", vr->v4->version);
 	json_object_int_add(v4, "effectivePriority", vr->v4->priority);
 	json_object_int_add(v4, "masterAdverInterval",
 			    vr->v4->master_adver_interval * CS2MS);
@@ -126,8 +119,7 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 		strlcat(sipstr6, "::", sizeof(sipstr6));
 	json_object_string_add(v6, "primaryAddress", sipstr6);
 	json_object_string_add(v6, "status", stastr6);
-	if (vr->services)
-		json_object_int_add(v6, "version", vr->v6->version);
+	json_object_int_add(v6, "version", vr->v6->version);
 	json_object_int_add(v6, "effectivePriority", vr->v6->priority);
 	json_object_int_add(v6, "masterAdverInterval",
 			    vr->v6->master_adver_interval * CS2MS);
@@ -167,7 +159,6 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
  */
 static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 {
-	char why[256];
 	char ethstr4[ETHER_ADDR_STRLEN];
 	char ethstr6[ETHER_ADDR_STRLEN];
 	char ipstr[INET6_ADDRSTRLEN];
@@ -178,22 +169,14 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 	struct listnode *ln;
 	struct ipaddr *ip;
 
+	const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
 	struct ttable *tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
 
 	ttable_add_row(tt, "%s|%u", "Virtual Router ID", vr->vrid);
-	if (vr->services) {
-		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
-
-		ttable_add_row(tt, "%s|vpls %s%s%s anycast %s", "Services Set", key->vpls,
-			       key->tenant[0] ? " vrf " : "", key->tenant, key->set);
-	}
-	if (vrrp_vrouter_held_reason(vr, why, sizeof(why)))
-		ttable_add_row(tt, "%s|%s", "Inactive", why);
-	if (vr->services)
-		ttable_add_row(tt, "%s|IPv4 %hhu, IPv6 %hhu", "Protocol Version", vr->v4->version,
-			       vr->v6->version);
-	else
-		ttable_add_row(tt, "%s|%hhu", "Protocol Version", vr->version);
+	ttable_add_row(tt, "%s|vpls %s%s%s anycast %s", "Services Set", key->vpls,
+		       key->tenant[0] ? " vrf " : "", key->tenant, key->set);
+	ttable_add_row(tt, "%s|IPv4 %hhu, IPv6 %hhu", "Protocol Version", vr->v4->version,
+		       vr->v6->version);
 	ttable_add_row(tt, "%s|%s", "Shutdown", vr->shutdown ? "Yes" : "No");
 	ttable_add_row(tt, "%s|%s", "Interface", vr->ifp->name);
 	prefix_mac2str(&vr->v4->vmac, ethstr4, sizeof(ethstr4));
@@ -317,7 +300,7 @@ DEFPY_YANG(vrrp_vrid_show,
 {
 	struct vrrp_vrouter *vr;
 	struct listnode *ln;
-	struct list *ll = vrrp_vrouters_list();
+	struct list *ll = hash_to_list(vrrp_vrouters_hash);
 	struct json_object *j = json_object_new_array();
 
 	list_sort(ll, vrrp_instance_display_sort_cmp);
@@ -358,7 +341,7 @@ DEFPY_YANG(vrrp_vrid_show_summary,
 {
 	struct vrrp_vrouter *vr;
 	struct listnode *ln;
-	struct list *ll = vrrp_vrouters_list();
+	struct list *ll = hash_to_list(vrrp_vrouters_hash);
 
 	list_sort(ll, vrrp_instance_display_sort_cmp);
 

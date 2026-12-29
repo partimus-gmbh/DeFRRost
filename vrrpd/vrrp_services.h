@@ -35,22 +35,13 @@ struct zapi_svc_vrrp_key;
 extern void vrrp_services_state_changed(struct vrrp_router *r);
 /* ZEBRA_SVC_VRRP_BINDING from zebra */
 extern void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b);
-/*
- * zebra holds ifp for a vrrp set, bound or not: no classic router's device.
- * From zebra's bindings alone, so between a connect and the first bindings
- * of the new session vrrpd knows of no such device.
- */
-extern bool vrrp_services_holds(const struct interface *ifp);
 /* The connection to zebra is up: subscribe, every state is sent again. */
 extern void vrrp_services_zebra_connected(void);
 /* An interface came or changed: a binding may name it. */
 extern void vrrp_services_if_change(void);
 /* ifp is deleted: the sets' virtual routers on it go. */
 extern void vrrp_services_if_deleted(struct interface *ifp);
-/*
- * A virtual router went, a set's or a classic one: the sets that wait try
- * again from the event loop.
- */
+/* A set's virtual router went: the sets that wait try again from the event loop. */
 extern void vrrp_services_vrid_released(void);
 struct lyd_node;
 struct vrrp_svc_set;
@@ -79,7 +70,7 @@ extern const struct zapi_svc_vrrp_key *vrrp_svc_set_key(const struct vrrp_svc_se
 extern bool vrrp_svc_set_configured(const struct vrrp_svc_set *s);
 /* Free the sets and their virtual routers (vrrp_fini()). */
 extern void vrrp_services_fini(void);
-/* The set vr runs for (key.family unused), NULL for a classic router. */
+/* The set vr runs for (key.family unused) */
 extern const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr);
 
 #endif /* __VRRP_SERVICES_H__ */
