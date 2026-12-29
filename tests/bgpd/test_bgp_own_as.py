@@ -18,5 +18,11 @@ for check in [
     "the count is that of the loop functions",
     "the decision over every path and allowance",
     "paths of more than one full segment",
+    "a local AS that receipt put in front",
+    "the receipt of every path",
+    "no version is given twice",
+    "one change that receipt and VRF answer differently",
+    "every change of the setting of a stored route",
+    "each planted fault is found",
 ]:
     TestBgpOwnAs.okfail(check)

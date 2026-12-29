@@ -5,6 +5,7 @@
 
 #include <zebra.h>
 
+#include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_own_as.h"
 
 static bool segment_in_scope(const struct assegment *seg, enum aspath_scope scope)
@@ -107,4 +108,105 @@ bool own_as_accepts(const struct aspath_as_facts *facts, const struct own_as_all
 		return facts->origin;
 	}
 	return false;
+}
+
+bool own_as_allowance_same(const struct own_as_allowance *a, const struct own_as_allowance *b)
+{
+	return a->kind == b->kind && a->only_consecutive == b->only_consecutive &&
+	       (a->kind != OWN_AS_COUNT || a->number == b->number);
+}
+
+static bool own_as_permits(const struct aspath *aspath, as_t as, enum aspath_scope scope,
+			   const struct own_as_allowance *allowance)
+{
+	struct aspath_as_facts facts;
+
+	if (!as)
+		return true;
+	facts = aspath_as_facts(aspath, as, scope);
+	return own_as_accepts(&facts, allowance);
+}
+
+enum own_as_receipt own_as_receipt(const struct aspath *aspath,
+				   const struct own_as_receiver *receiver,
+				   const struct own_as_allowance *allowance, enum own_as_gate gate)
+{
+	static const struct own_as_allowance nothing = {};
+	static const struct own_as_allowance own_prepend = { .kind = OWN_AS_COUNT, .number = 1 };
+	const struct own_as_allowance *of_local_as = allowance;
+	enum own_as_receipt permitted;
+
+	if (gate == OWN_AS_GATE_UNASKED) {
+		/* what it denies is never more than what it permits */
+		permitted = own_as_receipt(aspath, receiver, allowance, OWN_AS_GATE_PERMITS);
+		if (permitted != OWN_AS_ACCEPTED ||
+		    own_as_receipt(aspath, receiver, allowance, OWN_AS_GATE_DENIES) ==
+			    OWN_AS_ACCEPTED)
+			return permitted;
+		return OWN_AS_ASK_GATE;
+	}
+
+	if (gate == OWN_AS_GATE_DENIES)
+		allowance = of_local_as = &nothing;
+	else if (receiver->prepended && (allowance->kind == OWN_AS_NONE ||
+					 (allowance->kind == OWN_AS_COUNT && !allowance->number)))
+		of_local_as = &own_prepend;
+
+	if (!own_as_permits(aspath, receiver->local_as, ASPATH_SCOPE_ALL, of_local_as) ||
+	    !own_as_permits(aspath, receiver->as, ASPATH_SCOPE_ALL, allowance))
+		return OWN_AS_REFUSED;
+	if (!own_as_permits(aspath, receiver->confed_id, ASPATH_SCOPE_PUBLIC, allowance))
+		return OWN_AS_REFUSED_CONFED;
+	return OWN_AS_ACCEPTED;
+}
+
+static uint32_t own_as_version_next(uint32_t last)
+{
+	return last == OWN_AS_VERSION_NONE || last >= OWN_AS_VERSION_MAX ? OWN_AS_VERSION_NONE
+									 : last + 1;
+}
+
+void own_as_versions_open(struct own_as_versions *versions)
+{
+	versions->first =
+		(versions->last == OWN_AS_VERSION_NONE ? OWN_AS_VERSION_MAX : versions->last) + 1;
+}
+
+/*
+ * The settings that change in one transition share its version, but for one that
+ * changes in it again: a receipt may have come in between.
+ */
+void own_as_setting_changed(struct own_as_setting *setting, struct own_as_versions *versions)
+{
+	if (!own_as_setting_is_new(setting, versions->first))
+		setting->before = setting->version;
+	else if (setting->version == OWN_AS_VERSION_NONE)
+		setting->before = OWN_AS_VERSION_NONE;
+	if (versions->last < versions->first || setting->version == versions->last)
+		versions->last = own_as_version_next(versions->last);
+	setting->version = versions->last;
+}
+
+/* It has changed since first was the next version, or it can not be told. */
+bool own_as_setting_is_new(const struct own_as_setting *setting, uint32_t first)
+{
+	return setting->version == OWN_AS_VERSION_NONE || setting->version >= first;
+}
+
+bool own_as_judged(const struct own_as_setting *setting, uint32_t version)
+{
+	return version != OWN_AS_VERSION_NONE && version == setting->version;
+}
+
+enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
+				   enum own_as_receipt receipt, enum own_as_receipt without)
+{
+	if (own_as_judged(setting, version))
+		return OWN_AS_ASK_IN_PATH;
+	if (receipt != OWN_AS_ACCEPTED)
+		return OWN_AS_ASK_NOBODY;
+	if (without == OWN_AS_ACCEPTED ||
+	    (version != OWN_AS_VERSION_NONE && version == setting->before))
+		return OWN_AS_ASK_IN_PATH;
+	return OWN_AS_ASK_EVERYBODY;
 }

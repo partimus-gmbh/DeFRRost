@@ -512,6 +512,522 @@ static bool no_path_check(void)
 	return facts_same(&facts, &none) && own_as_accepts(&facts, &nothing);
 }
 
+/*
+ * the receipt: the table of the local AS in front of the path, and every path
+ * against the questions one by one
+ */
+
+static const struct own_as_allowance allowances[] = {
+	{ OWN_AS_NONE },
+	{ OWN_AS_COUNT, 0 },
+	{ OWN_AS_COUNT, 1 },
+	{ OWN_AS_COUNT, 2 },
+	{ OWN_AS_UNLIMITED },
+	{ OWN_AS_ORIGIN },
+	{ OWN_AS_COUNT, 1, true },
+	{ OWN_AS_COUNT, 2, true },
+	{ OWN_AS_UNLIMITED, 0, true },
+	{ OWN_AS_ORIGIN, 0, true },
+};
+
+/* what is allowed for the local AS that receipt has put in front */
+static struct own_as_allowance local_allowance(const struct own_as_allowance *allowance,
+					       bool prepended, bool denied)
+{
+	struct own_as_allowance one = { OWN_AS_COUNT, 1 }, none = {};
+
+	if (denied)
+		return none;
+	return prepended && own_as_accepts(&(struct aspath_as_facts){}, allowance) &&
+			       !own_as_accepts(&(struct aspath_as_facts){ 1, 1, 1, true, true,
+									  true },
+					       allowance)
+		       ? one
+		       : *allowance;
+}
+
+static enum own_as_receipt line_receipt(const struct path *path,
+					const struct own_as_receiver *receiver,
+					const struct own_as_allowance *allowance, bool denied)
+{
+	struct own_as_allowance local = local_allowance(allowance, receiver->prepended, denied);
+	struct own_as_allowance other = denied ? (struct own_as_allowance){} : *allowance;
+	char line[MEMBERS_MAX + 1];
+
+	line_write(path, receiver->local_as, ASPATH_SCOPE_ALL, line);
+	if (receiver->local_as && !line_accepted(line, &local))
+		return OWN_AS_REFUSED;
+	line_write(path, receiver->as, ASPATH_SCOPE_ALL, line);
+	if (!line_accepted(line, &other))
+		return OWN_AS_REFUSED;
+	line_write(path, receiver->confed_id, ASPATH_SCOPE_PUBLIC, line);
+	if (receiver->confed_id && !line_accepted(line, &other))
+		return OWN_AS_REFUSED_CONFED;
+	return OWN_AS_ACCEPTED;
+}
+
+static bool check_receipt(struct path *path)
+{
+	static const struct own_as_receiver receivers[] = {
+		{ AS_ROUTER },
+		{ AS_ROUTER, AS_LOCAL },
+		{ AS_ROUTER, AS_LOCAL, true },
+		{ AS_ROUTER, 0, false, AS_CONFED },
+		{ AS_ROUTER, AS_LOCAL, true, AS_CONFED },
+	};
+	enum own_as_receipt permits, denies, unasked;
+	bool ok = true;
+	size_t r, a;
+
+	for (r = 0; r < array_size(receivers); r++)
+		for (a = 0; a < array_size(allowances); a++) {
+			permits = own_as_receipt(&path->aspath, &receivers[r], &allowances[a],
+						 OWN_AS_GATE_PERMITS);
+			denies = own_as_receipt(&path->aspath, &receivers[r], &allowances[a],
+						OWN_AS_GATE_DENIES);
+			unasked = own_as_receipt(&path->aspath, &receivers[r], &allowances[a],
+						 OWN_AS_GATE_UNASKED);
+			ok = ok &&
+			     permits == line_receipt(path, &receivers[r], &allowances[a], false) &&
+			     denies == line_receipt(path, &receivers[r], &allowances[a], true);
+			/* the gate is asked only where it decides, and then always */
+			if ((permits == OWN_AS_ACCEPTED) == (denies == OWN_AS_ACCEPTED))
+				ok = ok && unasked == permits;
+			else
+				ok = ok && unasked == OWN_AS_ASK_GATE && permits == OWN_AS_ACCEPTED;
+		}
+	return ok;
+}
+
+/* The local AS 65100 in front of what the neighbor sent, as receipt has it */
+static bool own_prepend_check(void)
+{
+	static const struct own_as_receiver receiver = { AS_ROUTER, AS_LOCAL, true };
+	static const struct {
+		struct own_as_allowance allowance;
+		bool foreign;
+		bool local;
+	} cases[] = {
+		{ { OWN_AS_NONE }, true, false },
+		{ { OWN_AS_COUNT, 0 }, true, false },
+		{ { OWN_AS_COUNT, 1 }, true, false },
+		{ { OWN_AS_COUNT, 2 }, true, true },
+		{ { OWN_AS_UNLIMITED }, true, true },
+		{ { OWN_AS_ORIGIN }, false, true },
+		{ { OWN_AS_COUNT, 2, true }, true, false },
+		{ { OWN_AS_UNLIMITED, 0, true }, true, false },
+		{ { OWN_AS_ORIGIN, 0, true }, false, false },
+	};
+	struct path foreign, local;
+	bool ok = true;
+	size_t i;
+
+	by_hand_read(&foreign, "65100 65200 65300");
+	by_hand_read(&local, "65100 65200 65100");
+	for (i = 0; i < array_size(cases); i++) {
+		ok = ok &&
+		     (own_as_receipt(&foreign.aspath, &receiver, &cases[i].allowance,
+				     OWN_AS_GATE_PERMITS) == OWN_AS_ACCEPTED) == cases[i].foreign;
+		ok = ok &&
+		     (own_as_receipt(&local.aspath, &receiver, &cases[i].allowance,
+				     OWN_AS_GATE_PERMITS) == OWN_AS_ACCEPTED) == cases[i].local;
+		ok = ok && own_as_receipt(&foreign.aspath, &receiver, &cases[i].allowance,
+					  OWN_AS_GATE_DENIES) == OWN_AS_REFUSED;
+	}
+	return ok;
+}
+
+/*
+ * a change of the setting: one route of a neighbor, two importers of which one
+ * has the AS of the instance and the other AS 65200, and everything that comes
+ * behind the change before the neighbor has sent the route again
+ */
+
+enum fault {
+	FAULT_NONE,
+	/* the walk asks the VRFs alone */
+	FAULT_WALK_ASKS_VRF_ONLY,
+	/* and so does an import that comes behind it */
+	FAULT_IMPORT_ASKS_VRF_ONLY,
+	/* no walk */
+	FAULT_NO_WALK,
+	/* a duplicate is left alone */
+	FAULT_DUPLICATE_ALONE,
+	/* the version stays */
+	FAULT_SAME_VERSION,
+	/* a second change in one transition is none */
+	FAULT_SECOND_CHANGE_UNSEEN,
+	/* everybody is never asked */
+	FAULT_NEVER_EVERYBODY,
+	FAULTS,
+};
+
+static enum fault fault;
+
+enum session { SESSION_UP, SESSION_STALE };
+
+#define VRFS 2
+static const as_t vrf_as[VRFS] = { AS_ROUTER, AS_CONFED };
+
+struct route {
+	/* as it was sent, and as the import policy left it */
+	const struct aspath *sent;
+	const struct aspath *stored;
+	bool there;
+	/* receipt has spoken with the setting of now, and what the route says of that */
+	bool judged;
+	uint32_t version;
+	bool imported[VRFS];
+};
+
+struct node {
+	struct own_as_versions versions;
+	struct own_as_setting setting;
+	bool denies;
+	struct route route;
+};
+
+static const struct own_as_receiver plain = { AS_ROUTER };
+static const struct own_as_receiver with_local_as = { AS_ROUTER, AS_LOCAL, true };
+static const struct own_as_receiver *router = &plain;
+
+static enum own_as_receipt node_receipt(const struct node *node, const struct aspath *aspath)
+{
+	return own_as_receipt(aspath, router, &node->setting.allowance,
+			      node->denies ? OWN_AS_GATE_DENIES : OWN_AS_GATE_PERMITS);
+}
+
+static enum own_as_receipt receipt_without(const struct aspath *aspath)
+{
+	static const struct own_as_allowance nothing = {};
+
+	return own_as_receipt(aspath, router, &nothing, OWN_AS_GATE_DENIES);
+}
+
+static bool vrf_accepts(const struct node *node, unsigned int vrf)
+{
+	struct aspath_as_facts facts = aspath_as_facts(node->route.stored, vrf_as[vrf],
+						       ASPATH_SCOPE_ALL);
+
+	return own_as_accepts(&facts, &node->setting.allowance);
+}
+
+static void node_import(struct node *node, unsigned int vrf, bool walk)
+{
+	struct route *route = &node->route;
+	bool accepts = vrf_accepts(node, vrf);
+
+	if (fault != FAULT_IMPORT_ASKS_VRF_ONLY && !(walk && fault == FAULT_WALK_ASKS_VRF_ONLY) &&
+	    !own_as_judged(&node->setting, route->version) &&
+	    node_receipt(node, route->stored) != OWN_AS_ACCEPTED)
+		accepts = false;
+	route->imported[vrf] = route->there && accepts;
+}
+
+/* The neighbor sends the route, the one it has sent before. */
+static void node_receives(struct node *node)
+{
+	struct route *route = &node->route;
+	bool again = !route->there || (fault != FAULT_DUPLICATE_ALONE &&
+				       !own_as_judged(&node->setting, route->version) &&
+				       receipt_without(route->stored) != OWN_AS_ACCEPTED);
+	unsigned int vrf;
+
+	route->there = node_receipt(node, route->sent) == OWN_AS_ACCEPTED;
+	route->judged = true;
+	route->version = node->setting.version;
+	for (vrf = 0; vrf < VRFS && (again || !route->there); vrf++)
+		node_import(node, vrf, false);
+}
+
+static void node_change(struct node *node, const struct own_as_allowance *to, bool denies)
+{
+	bool differs = !own_as_allowance_same(&node->setting.allowance, to) ||
+		       node->denies != denies;
+
+	node->setting.allowance = *to;
+	node->denies = denies;
+	if (differs)
+		node->route.judged = false;
+	if (differs && fault != FAULT_SAME_VERSION &&
+	    !(fault == FAULT_SECOND_CHANGE_UNSEEN &&
+	      own_as_setting_is_new(&node->setting, node->versions.first)))
+		own_as_setting_changed(&node->setting, &node->versions);
+}
+
+static void node_walk(struct node *node)
+{
+	struct route *route = &node->route;
+	enum own_as_ask ask;
+	unsigned int vrf;
+
+	if (fault == FAULT_NO_WALK || !route->there ||
+	    !own_as_setting_is_new(&node->setting, node->versions.first))
+		return;
+	ask = own_as_change_asks(&node->setting, route->version, node_receipt(node, route->stored),
+				 receipt_without(route->stored));
+	if (fault == FAULT_WALK_ASKS_VRF_ONLY ||
+	    (fault == FAULT_NEVER_EVERYBODY && ask == OWN_AS_ASK_EVERYBODY))
+		ask = OWN_AS_ASK_IN_PATH;
+	for (vrf = 0; vrf < VRFS; vrf++) {
+		if (ask == OWN_AS_ASK_NOBODY)
+			route->imported[vrf] = false;
+		else if (ask == OWN_AS_ASK_EVERYBODY ||
+			 aspath_as_facts(route->stored, vrf_as[vrf], ASPATH_SCOPE_ALL).count)
+			node_import(node, vrf, true);
+	}
+}
+
+/*
+ * What a VRF has is what receipt and its own question say to the path with the
+ * setting of now. A route that receipt has judged itself: the question alone.
+ */
+static bool node_right(const struct node *node)
+{
+	const struct route *route = &node->route;
+	/* at the end of the versions nobody can tell that receipt has spoken */
+	bool judged = route->judged && node->setting.version != OWN_AS_VERSION_NONE;
+	bool may = route->there && (judged || node_receipt(node, route->stored) == OWN_AS_ACCEPTED);
+	unsigned int vrf;
+
+	for (vrf = 0; vrf < VRFS; vrf++)
+		if (route->imported[vrf] != (may && vrf_accepts(node, vrf)))
+			return false;
+	return true;
+}
+
+/* the first version that is given, so that the end of the counter is met too */
+static uint32_t version_start;
+
+static struct node node_new(const struct own_as_allowance *allowance, bool denies,
+			    const struct aspath *sent, const struct aspath *stored)
+{
+	struct node node = {
+		.versions = { .last = version_start },
+		.setting = { .allowance = *allowance, .version = OWN_AS_VERSION_MADE },
+		.denies = denies,
+		.route = { .sent = sent, .stored = stored },
+	};
+
+	node_receives(&node);
+	return node;
+}
+
+/*
+ * Two changes, in one transition or in two, with a receipt between them or not,
+ * and an import of every VRF for another reason. Then the route comes again: from
+ * a neighbor that is up as its answer to the change, from one that was away when
+ * it is back.
+ */
+static bool changes_right(struct node start, const struct own_as_allowance *first,
+			  bool first_denies, const struct own_as_allowance *second,
+			  bool second_denies, bool one_transition, bool receipt_between,
+			  enum session session)
+{
+	struct node node = start;
+	unsigned int vrf;
+	bool ok;
+
+	ok = node_right(&node);
+	own_as_versions_open(&node.versions);
+	node_change(&node, first, first_denies);
+	if (receipt_between && session == SESSION_UP)
+		node_receives(&node);
+	if (!one_transition) {
+		node_walk(&node);
+		ok = ok && node_right(&node);
+		if (session == SESSION_UP && receipt_between) {
+			node_receives(&node);
+			ok = ok && node_right(&node);
+		}
+		own_as_versions_open(&node.versions);
+	}
+	node_change(&node, second, second_denies);
+	if (receipt_between && session == SESSION_UP && !one_transition)
+		node_receives(&node);
+	node_walk(&node);
+	ok = ok && node_right(&node);
+	for (vrf = 0; vrf < VRFS; vrf++)
+		node_import(&node, vrf, false);
+	ok = ok && node_right(&node);
+	node_receives(&node);
+	ok = ok && node_right(&node);
+	/* the receipt has the last word */
+	return ok && node.route.there == (node_receipt(&node, node.route.sent) == OWN_AS_ACCEPTED);
+}
+
+static unsigned long changes_wrong;
+
+/* sent and stored: the same path, or the import policy put another in its place */
+static void changes_of(const struct aspath *sent, const struct aspath *stored)
+{
+	/* in one transition, a receipt between, the session */
+	static const struct {
+		bool one;
+		bool receipt;
+		enum session session;
+	} ways[] = {
+		{ false, false, SESSION_UP },	 { false, true, SESSION_UP },
+		{ true, false, SESSION_UP },	 { true, true, SESSION_UP },
+		{ false, false, SESSION_STALE }, { true, false, SESSION_STALE },
+	};
+	static const struct {
+		struct own_as_allowance allowance;
+		bool denies;
+	} of[] = {
+		{ { OWN_AS_NONE } },
+		{ { OWN_AS_COUNT, 1 } },
+		{ { OWN_AS_COUNT, 2 } },
+		{ { OWN_AS_COUNT, 2 }, true },
+		{ { OWN_AS_ORIGIN } },
+		{ { OWN_AS_ORIGIN }, true },
+		{ { OWN_AS_UNLIMITED, 0, true } },
+	};
+	size_t before, first, second, way;
+	struct node start;
+
+	for (before = 0; before < array_size(of); before++) {
+		start = node_new(&of[before].allowance, of[before].denies, sent, stored);
+		if (!start.route.there)
+			continue;
+		for (first = 0; first < array_size(of); first++)
+			for (second = 0; second < array_size(of); second++)
+				for (way = 0; way < array_size(ways); way++)
+					if (!changes_right(start, &of[first].allowance,
+							   of[first].denies, &of[second].allowance,
+							   of[second].denies, ways[way].one,
+							   ways[way].receipt, ways[way].session) &&
+					    !changes_wrong++ && fault == FAULT_NONE)
+						printf("  first wrong: %zu, then %zu and %zu, way %zu, versions from %u, a path of %u stored as %u\n",
+						       before, first, second, way, version_start,
+						       aspath_count_hops(sent),
+						       aspath_count_hops(stored));
+	}
+}
+
+static bool sequence_alone(const struct path *path)
+{
+	unsigned int i;
+
+	for (i = 0; i < path->count; i++)
+		if (path->members[i].type != AS_SEQUENCE || path->members[i].as == AS_LOCAL ||
+		    (i && path->members[i].cut))
+			return false;
+	return true;
+}
+
+static bool check_changes(struct path *path)
+{
+	struct path rewritten;
+
+	/* a planted fault that was found */
+	if (!sequence_alone(path) || (fault != FAULT_NONE && changes_wrong))
+		return true;
+	changes_of(&path->aspath, &path->aspath);
+	if (path->count == MEMBERS_DECISION)
+		return true;
+	by_hand_read(&rewritten, "65000 65300");
+	changes_of(&path->aspath, &rewritten.aspath);
+	by_hand_read(&rewritten, "65300");
+	changes_of(&path->aspath, &rewritten.aspath);
+	/* the local AS of the neighbor in front of it */
+	rewritten = *path;
+	memmove(&rewritten.members[1], &rewritten.members[0],
+		path->count * sizeof(rewritten.members[0]));
+	rewritten.members[0] = (struct member){ AS_LOCAL, AS_SEQUENCE, true };
+	rewritten.count++;
+	path_build(&rewritten);
+	router = &with_local_as;
+	changes_of(&rewritten.aspath, &rewritten.aspath);
+	router = &plain;
+	return true;
+}
+
+static bool changes_check(void)
+{
+	static const uint32_t starts[] = { OWN_AS_VERSION_MADE, OWN_AS_VERSION_MAX - 1,
+					   OWN_AS_VERSION_MAX, OWN_AS_VERSION_NONE };
+	size_t i;
+
+	changes_wrong = 0;
+	for (i = 0; i < array_size(starts); i++) {
+		version_start = starts[i];
+		paths_all(i ? 3 : MEMBERS_DECISION, check_changes);
+	}
+	version_start = OWN_AS_VERSION_MADE;
+	if (changes_wrong)
+		printf("  %lu wrong\n", changes_wrong);
+	return !changes_wrong;
+}
+
+/*
+ * The instance has AS 65000, the VRF AS 65200: from "origin" to 1 the VRF
+ * begins to accept the route and receipt to refuse it.
+ */
+static bool one_change_two_answers(void)
+{
+	static const struct own_as_allowance origin = { OWN_AS_ORIGIN }, one = { OWN_AS_COUNT, 1 };
+	struct path path;
+	struct node node;
+
+	by_hand_read(&path, "65300 65000 65200 65000");
+	node = node_new(&origin, false, &path.aspath, &path.aspath);
+	own_as_versions_open(&node.versions);
+	node_change(&node, &one, false);
+	node_walk(&node);
+	return node.route.there && !node.route.imported[0] && !node.route.imported[1];
+}
+
+static bool faults_check(void)
+{
+	bool ok = true;
+
+	for (fault = FAULT_NONE + 1; fault < FAULTS; fault++) {
+		changes_wrong = 0;
+		paths_all(3, check_changes);
+		if (!changes_wrong) {
+			printf("  fault %d is not found\n", fault);
+			ok = false;
+		}
+		if (fault == FAULT_WALK_ASKS_VRF_ONLY && one_change_two_answers()) {
+			printf("  the walk that asks the VRFs alone passes\n");
+			ok = false;
+		}
+	}
+	fault = FAULT_NONE;
+	return ok;
+}
+
+/* A version is never given twice, and what has none is not judged. */
+static bool versions_check(void)
+{
+	struct own_as_setting setting = { .version = OWN_AS_VERSION_MADE }, other = setting;
+	struct own_as_versions versions = { .last = OWN_AS_VERSION_MAX - 2 };
+	uint32_t judged[5];
+	bool ok = own_as_judged(&setting, OWN_AS_VERSION_MADE) &&
+		  !own_as_judged(&setting, OWN_AS_VERSION_NONE);
+	size_t i, j;
+
+	for (i = 0; i < array_size(judged); i++) {
+		judged[i] = setting.version;
+		own_as_versions_open(&versions);
+		own_as_setting_changed(&setting, &versions);
+		own_as_setting_changed(&other, &versions);
+		/* one transition, one version */
+		ok = ok && setting.version == other.version && setting.before == judged[i];
+		ok = ok && own_as_setting_is_new(&setting, versions.first);
+		for (j = 0; j <= i; j++)
+			ok = ok && !own_as_judged(&setting, judged[j]);
+	}
+	ok = ok && setting.version == OWN_AS_VERSION_NONE &&
+	     !own_as_judged(&setting, setting.version);
+
+	/* a neighbor that ended or that is not one yet */
+	setting.version = OWN_AS_VERSION_NONE;
+	return ok && !own_as_judged(&setting, OWN_AS_VERSION_MADE) &&
+	       !own_as_judged(&setting, OWN_AS_VERSION_NONE);
+}
+
 int main(void)
 {
 	end_case("no path is an empty one", no_path_check());
@@ -523,5 +1039,11 @@ int main(void)
 	end_case("the decision over every path and allowance",
 		 paths_all(MEMBERS_DECISION, check_decision));
 	end_case("paths of more than one full segment", long_checks());
+	end_case("a local AS that receipt put in front", own_prepend_check());
+	end_case("the receipt of every path", paths_all(MEMBERS_EMPTY, check_receipt));
+	end_case("no version is given twice", versions_check());
+	end_case("one change that receipt and VRF answer differently", one_change_two_answers());
+	end_case("every change of the setting of a stored route", changes_check());
+	end_case("each planted fault is found", faults_check());
 	return failed;
 }

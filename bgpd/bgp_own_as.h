@@ -5,8 +5,9 @@
 
 /*
  * How often an AS of this router may stand in the path of a route: where an AS
- * stands in a path, and what an allowance says to it. Functions without I/O
- * and without state.
+ * stands in a path, what an allowance says to it, what a receipt asks for, and
+ * what follows for the VRFs when a neighbor's setting changes. Functions
+ * without I/O and without state.
  *
  * The elements of a path are the ASes of its sequences and its sets, a set as a
  * whole. An AS that stands in a set twice counts twice. Where one segment of a
@@ -18,7 +19,9 @@
 #ifndef _FRR_BGP_OWN_AS_H
 #define _FRR_BGP_OWN_AS_H
 
-#include "bgpd/bgp_aspath.h"
+#include "asn.h"
+
+struct aspath;
 
 #ifdef __cplusplus
 extern "C" {
@@ -70,6 +73,98 @@ struct own_as_allowance {
 /* A route whose path says facts of an AS of this router is accepted. */
 extern bool own_as_accepts(const struct aspath_as_facts *facts,
 			   const struct own_as_allowance *allowance);
+
+extern bool own_as_allowance_same(const struct own_as_allowance *a,
+				  const struct own_as_allowance *b);
+
+/* The ASes of this router that a received path is asked for */
+struct own_as_receiver {
+	/* of the instance */
+	as_t as;
+	/* the other one toward this neighbor, 0: none */
+	as_t local_as;
+	/* receipt has put local_as in front of the path */
+	bool prepended;
+	/* 0: no confederation */
+	as_t confed_id;
+};
+
+/* The policy that says for which routes the allowance is */
+enum own_as_gate {
+	/* there is one, and it has not run for this route */
+	OWN_AS_GATE_UNASKED,
+	/* or there is none */
+	OWN_AS_GATE_PERMITS,
+	OWN_AS_GATE_DENIES,
+};
+
+enum own_as_receipt {
+	OWN_AS_ACCEPTED,
+	OWN_AS_REFUSED,
+	OWN_AS_REFUSED_CONFED,
+	/* OWN_AS_GATE_UNASKED alone: its answer decides */
+	OWN_AS_ASK_GATE,
+};
+
+/*
+ * The decision of a receipt about a path: of the one that arrives, and of one
+ * that is stored when the setting it was accepted with is another now.
+ */
+extern enum own_as_receipt own_as_receipt(const struct aspath *aspath,
+					  const struct own_as_receiver *receiver,
+					  const struct own_as_allowance *allowance,
+					  enum own_as_gate gate);
+
+/*
+ * The version of a setting: it says whether a stored path was judged with the
+ * setting of now. One counter gives them all, so none comes twice, and at its
+ * end it gives none: a path without a version, or at a setting without one, is
+ * not judged.
+ */
+#define OWN_AS_VERSION_NONE 0
+/* of a setting that has not changed since its neighbor was made */
+#define OWN_AS_VERSION_MADE 1
+#define OWN_AS_VERSION_BITS 24
+#define OWN_AS_VERSION_MAX  ((1U << OWN_AS_VERSION_BITS) - 1)
+
+struct own_as_versions {
+	/* the last one given, OWN_AS_VERSION_NONE: at its end */
+	uint32_t last;
+	/* the first one of the transition that is open */
+	uint32_t first;
+};
+
+/* A neighbor's setting in one family */
+struct own_as_setting {
+	struct own_as_allowance allowance;
+	uint32_t version;
+	/* the version in front of the transition that gave version */
+	uint32_t before;
+};
+
+extern void own_as_versions_open(struct own_as_versions *versions);
+extern void own_as_setting_changed(struct own_as_setting *setting,
+				   struct own_as_versions *versions);
+extern bool own_as_setting_is_new(const struct own_as_setting *setting, uint32_t first);
+extern bool own_as_judged(const struct own_as_setting *setting, uint32_t version);
+
+/* Whose imports of a stored path a changed setting concerns */
+enum own_as_ask {
+	/* a receipt would refuse it now: nobody has it any more */
+	OWN_AS_ASK_NOBODY,
+	/* the VRFs whose AS stands in the path: the others never refused it */
+	OWN_AS_ASK_IN_PATH,
+	/* it may have been kept from every one */
+	OWN_AS_ASK_EVERYBODY,
+};
+
+/*
+ * version: the one receipt judged the path with. receipt: its decision with the
+ * setting of now. without: its decision where nothing is allowed, which no
+ * setting refuses more than.
+ */
+extern enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
+					  enum own_as_receipt receipt, enum own_as_receipt without);
 
 #ifdef __cplusplus
 }
