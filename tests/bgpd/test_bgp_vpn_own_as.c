@@ -20,7 +20,8 @@
  *
  * The matrix: every ordered pair of events, one after the other and both in one
  * leak hold, from each start. The answer it compares with is written here and
- * reads the paths as text.
+ * reads the paths as text. The faults run the same matrix with one call
+ * swallowed or one answer wrong: it has to find each.
  */
 
 #include <zebra.h>
@@ -110,6 +111,7 @@ static const struct setting {
 
 static int failed, bad;
 static unsigned int wrong;
+static bool quiet;
 
 static struct interface vrf_device;
 
@@ -125,6 +127,80 @@ enum zclient_send_status __wrap_zclient_send_vrf_label(struct zclient *zclient, 
 						       enum lsp_types_t ltype)
 {
 	return ZCLIENT_SEND_SUCCESS;
+}
+
+enum fault {
+	NO_FAULT,
+	NOT_NOTED,
+	NOTED_BEFORE_THE_WRITE,
+	NO_WALK,
+	SAME_VERSION,
+	WALK_ASKS_THE_VRFS_ALONE,
+	IMPORT_ASKS_THE_VRF_ALONE,
+	DUPLICATE_LEFT_ALONE,
+};
+static const char *const fault_names[] = {
+	[NOT_NOTED] = "a change is not noted",
+	[NOTED_BEFORE_THE_WRITE] = "a change is noted in front of the write",
+	[NO_WALK] = "the release walks over nothing",
+	[SAME_VERSION] = "a changed setting keeps its version",
+	[WALK_ASKS_THE_VRFS_ALONE] = "the walk asks no receipt",
+	[IMPORT_ASKS_THE_VRF_ALONE] = "an import asks no receipt",
+};
+static enum fault fault;
+
+/* the setting in front of the write */
+static struct own_as_allowance allowance_before;
+/* a neighbor sends a route, and receipt asks for it */
+static bool sending;
+
+void __wrap_vpn_leak_allowance_changed(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct own_as_allowance *now = &peer->own_as[afi][safi].allowance, written = *now;
+
+	if (fault == NOT_NOTED)
+		return;
+	if (fault == NOTED_BEFORE_THE_WRITE)
+		*now = allowance_before;
+	__real_vpn_leak_allowance_changed(peer, afi, safi);
+	*now = written;
+}
+
+void __wrap_vpn_leak_allowance_walk(afi_t afi, uint32_t first)
+{
+	if (fault != NO_WALK)
+		__real_vpn_leak_allowance_walk(afi, first);
+}
+
+void __wrap_own_as_setting_changed(struct own_as_setting *setting, struct own_as_versions *versions)
+{
+	if (fault != SAME_VERSION)
+		__real_own_as_setting_changed(setting, versions);
+}
+
+enum own_as_receipt __wrap_bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
+					      struct bgp_dest *dest, struct attr *attr,
+					      struct bgp_labels *labels)
+{
+	if (!sending && fault == IMPORT_ASKS_THE_VRF_ALONE)
+		return OWN_AS_ACCEPTED;
+	return __real_bgp_own_as_receipt(peer, afi, safi, dest, attr, labels);
+}
+
+bool __wrap_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
+					const struct attr *attr, uint32_t version)
+{
+	return fault != DUPLICATE_LEFT_ALONE &&
+	       __real_bgp_own_as_may_be_held_back(peer, afi, safi, attr, version);
+}
+
+enum own_as_ask __wrap_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
+					      struct bgp_dest *dest, struct attr *attr,
+					      struct bgp_labels *labels, uint32_t version)
+{
+	if (fault == WALK_ASKS_THE_VRFS_ALONE)
+		return OWN_AS_ASK_IN_PATH;
+	return __real_bgp_own_as_change_asks(peer, afi, safi, dest, attr, labels, version);
 }
 
 static void check(bool ok, const char *what)
@@ -329,9 +405,11 @@ static void send_route(size_t s, size_t path)
 	bgp_attr_section_begin(&section, &attr);
 	encode_label(100, &label);
 	bgp_set_valid_label(&label);
+	sending = true;
 	bgp_update(from->peer, &prefix, 0, &attr, AFI_IP, from->safi, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn ? 1 : 0, 0, NULL,
 		   NULL);
+	sending = false;
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 
@@ -459,7 +537,7 @@ static void expect_all(const char *when)
 			      (senders[s].judged[path] || receipt_accepts(s, path));
 			if (!!received(s, path) != senders[s].there[path]) {
 				wrong++;
-				if (wrong < 10)
+				if (!quiet && wrong < 10)
 					printf("  %s: %s sent \"%s\", it is %s\n", when,
 					       senders[s].address, paths[path],
 					       senders[s].there[path] ? "missing" : "there");
@@ -470,7 +548,7 @@ static void expect_all(const char *when)
 				if (is_imported(to, s, path) == due)
 					continue;
 				wrong++;
-				if (wrong < 10)
+				if (!quiet && wrong < 10)
 					printf("  %s: \"%s\" of %s with setting %zu is %s in %s\n",
 					       when, paths[path], senders[s].address,
 					       senders[s].setting, due ? "missing" : "there",
@@ -507,6 +585,7 @@ static void setting_write(size_t s, size_t to)
 {
 	const struct sender *from = &senders[s];
 
+	allowance_before = settings[senders[s].setting].allowance;
 	setting_is(s, to);
 	if (settings[to].allowance.kind == OWN_AS_NONE)
 		bgp_neighbor_af_allowas_in_unset(from->peer, AFI_IP, from->safi);
@@ -563,7 +642,7 @@ static void change_run(unsigned int event)
 	asked_only = NULL;
 	if (asked_other || (all_judged && asked[FAR])) {
 		wrong++;
-		if (wrong < 10)
+		if (!quiet && wrong < 10)
 			printf("  a change asked for %s\n",
 			       asked_other ? "a route of another neighbor"
 					   : "a VRF whose AS stands in no path");
@@ -623,6 +702,23 @@ static unsigned int matrix(bool up_to_first)
 			return run + 1;
 	}
 	return runs;
+}
+
+/* But for the one of a duplicate, which needs an import policy: duplicate_case(). */
+static void faults_case(void)
+{
+	unsigned int run;
+
+	quiet = true;
+	for (fault = NO_FAULT + 1; fault < DUPLICATE_LEFT_ALONE; fault++) {
+		run = matrix(true);
+		printf("  fault: %s: %s in run %u\n", fault_names[fault],
+		       wrong ? "found" : "NOT found", run);
+		check(wrong, "a planted fault is not found");
+	}
+	fault = NO_FAULT;
+	quiet = false;
+	end_case("each planted fault is found");
 }
 
 /* an import policy that permits all and counts */
@@ -891,6 +987,13 @@ static void duplicate_case(void)
 		run_queues();
 		check_of(is_imported(FAR, s, 0), s, "and is imported again");
 
+		setting_write(s, 0);
+		fault = DUPLICATE_LEFT_ALONE;
+		send_route(s, 0);
+		run_queues();
+		check_of(!is_imported(FAR, s, 0), s, "a duplicate that is left alone is found");
+		fault = NO_FAULT;
+
 		assert(bgp_neighbor_af_route_map_unset(senders[s].peer, AFI_IP, senders[s].safi,
 						       RMAP_IN, &out) == BGP_CFG_OK);
 		setting_write(s, 0);
@@ -928,6 +1031,7 @@ int main(void)
 	printf("  %u runs of the matrix, %u comparisons wrong\n", runs, wrong);
 	check(wrong == 0, "a VRF has what the settings of now say");
 	end_case("each pair of events");
+	faults_case();
 
 	two_answers_case();
 	later_importer_case();

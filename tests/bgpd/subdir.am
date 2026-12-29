@@ -992,6 +992,12 @@ tests_bgpd_test_bgp_vpn_own_as_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_vpn_own_as_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=if_get_vrf_loopback \
 	-Wl,--wrap=zclient_send_vrf_label \
+	-Wl,--wrap=vpn_leak_allowance_changed \
+	-Wl,--wrap=vpn_leak_allowance_walk \
+	-Wl,--wrap=own_as_setting_changed \
+	-Wl,--wrap=bgp_own_as_receipt \
+	-Wl,--wrap=bgp_own_as_may_be_held_back \
+	-Wl,--wrap=bgp_own_as_change_asks \
 	# end
 tests_bgpd_test_bgp_vpn_own_as_SOURCES = \
 	tests/bgpd/test_bgp_model_process.c \

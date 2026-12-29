@@ -11,6 +11,7 @@ class TestBgpVpnOwnAs(frrtest.TestMultiOut):
 
 for case in [
     "each pair of events",
+    "each planted fault is found",
     "receipt and a VRF answer a change differently",
     "a VRF begins to import behind the change",
     "the setting of a group",
