@@ -237,6 +237,18 @@ static void filter_rules_acl(const struct lyd_node *list, struct filter_rules_wa
 	XFREE(MTYPE_FILTER_RULES, values);
 }
 
+/* The prefix of a prefix-list entry is of the family of its list. */
+static bool plist_family_ok(const struct lyd_node *entry, char *errmsg, size_t errmsg_len)
+{
+	const char *type = yang_dnode_get_string(entry, "../type");
+	const char *other = strcmp(type, "ipv4") ? "ipv4-prefix" : "ipv6-prefix";
+
+	if (!yang_dnode_exists(entry, other))
+		return true;
+	snprintfrr(errmsg, errmsg_len, "the %s prefix-list has an %s", type, other);
+	return false;
+}
+
 static void filter_rules_plist(const struct lyd_node *list, struct filter_rules_walk *walk)
 {
 	const struct lyd_node *child;
@@ -244,7 +256,8 @@ static void filter_rules_plist(const struct lyd_node *list, struct filter_rules_
 
 	LY_LIST_FOR (lyd_child(list), child)
 		if (!strcmp(child->schema->name, "entry") &&
-		    !filter_rules_plist_lengths_ok(child, finding, sizeof(finding)))
+		    (!plist_family_ok(child, finding, sizeof(finding)) ||
+		     !filter_rules_plist_lengths_ok(child, finding, sizeof(finding))))
 			filter_rules_finding(walk, child, finding);
 }
 

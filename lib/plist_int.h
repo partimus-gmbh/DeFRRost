@@ -19,7 +19,6 @@ struct pltrie_table;
 struct prefix_list {
 	struct policy_object obj;
 	char *name;
-	char *desc;
 
 	int count;
 	int rangecount;
@@ -45,22 +44,24 @@ struct prefix_list_entry {
 	unsigned long refcnt;
 	unsigned long hitcnt;
 
-	struct prefix_list *pl;
-
 	struct prefix_list_entry *next;
 	struct prefix_list_entry *prev;
 
 	/* up the chain for best match search */
 	struct prefix_list_entry *next_best;
-
-	/* Flag to track trie/list installation status. */
-	bool installed;
 };
 
 extern void prefix_list_entry_free(struct prefix_list_entry *pentry);
-extern void prefix_list_entry_delete2(struct prefix_list_entry *ple);
-extern void prefix_list_entry_update_start(struct prefix_list_entry *ple);
-extern void prefix_list_entry_update_finish(struct prefix_list_entry *ple);
+/*
+ * The entry with the sequence, NULL for none. The search begins at from, an
+ * entry of the list or NULL for its first one: whoever asks in the order of
+ * the sequences goes through the list once.
+ */
+extern struct prefix_list_entry *prefix_list_entry_find(const struct prefix_list *plist,
+							struct prefix_list_entry *from,
+							int64_t seq);
+/* Entries came or went (policy_object_edit()): the hook, then the maps with the list. */
+extern void prefix_list_changed(struct prefix_list *plist);
 
 #ifdef __cplusplus
 }

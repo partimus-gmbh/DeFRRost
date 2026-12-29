@@ -1426,11 +1426,10 @@ static void other_family_cases(void)
 	bool matched;
 
 	family_lists();
-	any->acl = access_list_get(AFI_L2VPN, "MACS");
 	any->type = FILTER_PERMIT;
 	any->seq = 5;
 	any->u.zfilter.prefix.family = AF_ETHERNET;
-	policy_object_edit(&any->acl->obj, NULL, any);
+	policy_object_edit(&access_list_get(AFI_L2VPN, "MACS")->obj, NULL, any);
 
 	label_path_init(&lp, UNICAST);
 	wrong = family_check(&lp.path);

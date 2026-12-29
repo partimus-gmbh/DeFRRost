@@ -1355,19 +1355,14 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 				}
 
 				ple = prefix_list_entry_new();
-				ple->pl = pl;
 				ple->seq = seq;
 				seq += 5;
-				memset(&ple->prefix, 0, sizeof(ple->prefix));
-				prefix_list_entry_update_start(ple);
 				ple->type = (grp->negprefix ? PREFIX_DENY : PREFIX_PERMIT);
 				ple->prefix.family = AF_INET;
 				ple->prefix.prefixlen = grp->masklen;
 				ple->prefix.u.prefix4.s_addr = grp->addr;
-				ple->any = false;
-				ple->ge = 0;
 				ple->le = 32;
-				prefix_list_entry_update_finish(ple);
+				policy_object_edit(&pl->obj, NULL, ple);
 
 				if (PIM_DEBUG_AUTORP)
 					zlog_debug("%s: Parsing group %s(%s:%u:%u)%pFX for RP %pPA",
@@ -1395,6 +1390,7 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 				}
 				continue;
 			}
+			prefix_list_changed(pl);
 
 			if (!pim_autorp_add_rp(autorp, rp_addr, grppfix, plname, holdtime)) {
 				prefix_list_delete(pl);

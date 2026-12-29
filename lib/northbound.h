@@ -792,6 +792,18 @@ struct frr_yang_module_info {
 	 */
 	const char *const *validate_on;
 
+	/*
+	 * Build what the module configures from tree, the configuration as the
+	 * transaction leaves it. Called once in the apply phase, before the
+	 * first configuration callback of any module, when the transaction
+	 * changes at least one node of this module. So whoever is called by
+	 * the transaction finds the module's objects as they will be. Runs
+	 * with ignore_cfg_cbs set too: a module that builds everything here
+	 * has no other callback. It cannot fail, what it cannot build is
+	 * refused by validate_candidate.
+	 */
+	void (*apply_ahead)(const struct nb_config_cbs *changes, const struct lyd_node *tree);
+
 	/* Northbound callbacks. */
 	struct {
 		/* Data path of this YANG node. */

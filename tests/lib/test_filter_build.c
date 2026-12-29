@@ -209,9 +209,9 @@ static void entry_cases(void)
 	commit(candidate);
 	plist = prefix_list_lookup(AFI_IP, "E");
 	access = access_list_lookup(AFI_IP, "E");
-	check("entry: a list has its remark", plist->desc && !strcmp(plist->desc, "one") &&
-						      access->remark &&
-						      !strcmp(access->remark, "one"));
+	check("entry: a list has its remark",
+	      plist->obj.remark && !strcmp(plist->obj.remark, "one") && access->obj.remark &&
+		      !strcmp(access->obj.remark, "one"));
 
 	for (i = 0; i < 3; i++)
 		list_permits(AFI_IP, "E", "10.2.0.0/16");
@@ -238,7 +238,7 @@ static void entry_cases(void)
 				: "10.5.0.0/16");
 	}
 	commit(candidate);
-	check("entry: a remark goes", !plist->desc && !access->remark);
+	check("entry: a remark goes", !plist->obj.remark && !access->obj.remark);
 	i = 20;
 	for (changed = plist->head; changed; changed = changed->next, i += 5)
 		order &= changed->seq == i;

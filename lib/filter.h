@@ -94,9 +94,6 @@ struct filter {
 	struct filter *next;
 	struct filter *prev;
 
-	/* Parent access-list pointer. */
-	struct access_list *acl;
-
 	/* Filter type information. */
 	enum filter_type type;
 
@@ -116,7 +113,6 @@ struct filter {
 struct access_list {
 	struct policy_object obj;
 	char *name;
-	char *remark;
 
 	struct filter *head;
 	struct filter *tail;
@@ -153,9 +149,15 @@ extern enum filter_type access_list_apply_sadr(struct access_list *access, union
 struct access_list *access_list_get(afi_t afi, const char *name);
 void access_list_delete(struct access_list *access);
 struct filter *filter_new(void);
-void access_list_filter_delete(struct access_list *access,
-			       struct filter *filter);
-void access_list_filter_update(struct access_list *access);
+/*
+ * The entry with the sequence, NULL for none. The search begins at from, an
+ * entry of the list or NULL for its first one: whoever asks in the order of
+ * the sequences goes through the list once.
+ */
+struct filter *access_list_filter_find(const struct access_list *access, struct filter *from,
+				       int64_t seq);
+/* Entries came or went (policy_object_edit()): the hook, then the maps with the list. */
+void access_list_changed(struct access_list *access);
 
 extern const struct frr_yang_module_info frr_filter_info;
 extern const struct frr_yang_module_info frr_filter_cli_info;

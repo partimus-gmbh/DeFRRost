@@ -307,7 +307,6 @@ static void access_list_object_free(struct policy_object *obj)
 {
 	struct access_list *access = access_list_of(obj);
 
-	XFREE(MTYPE_TMP, access->remark);
 	XFREE(MTYPE_ACCESS_LIST_STR, access->name);
 	XFREE(MTYPE_ACCESS_LIST, access);
 }
@@ -316,9 +315,12 @@ static void access_list_object_free(struct policy_object *obj)
 static void access_list_filter_exchange(struct policy_object *obj, void *out, void *in)
 {
 	struct access_list *access = access_list_of(obj);
-	struct filter *filter = out, *prev;
+	struct filter *filter = out, *behind = NULL, *prev;
 
 	if (filter) {
+		/* the new entry takes the place of the old one */
+		if (in && ((struct filter *)in)->seq == filter->seq)
+			behind = filter->next;
 		if (filter->next)
 			filter->next->prev = filter->prev;
 		else
@@ -332,7 +334,7 @@ static void access_list_filter_exchange(struct policy_object *obj, void *out, vo
 
 	filter = in;
 	if (filter) {
-		prev = access->tail;
+		prev = behind ? behind->prev : access->tail;
 		while (prev && prev->seq >= filter->seq)
 			prev = prev->prev;
 		filter->prev = prev;
@@ -372,7 +374,6 @@ void access_list_delete(struct access_list *access)
 	policy_object_hold(&access->obj);
 	while (access->head)
 		policy_object_edit(&access->obj, access->head, NULL);
-	XFREE(MTYPE_TMP, access->remark);
 	policy_object_undefine(&access->obj);
 
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
@@ -498,19 +499,19 @@ void access_list_delete_hook(void (*func)(struct access_list *access))
 	access_master_mac.delete_hook = func;
 }
 
-/* Delete filter from specified access_list.  If there is hook
-   function execute it. */
-void access_list_filter_delete(struct access_list *access,
-			       struct filter *filter)
+struct filter *access_list_filter_find(const struct access_list *access, struct filter *from,
+				       int64_t seq)
 {
-	policy_object_edit(&access->obj, filter, NULL);
+	struct filter *filter = from && from->seq <= seq ? from : access->head;
 
-	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
-	/* Run hook function. */
-	access_hook_delete(access);
+	if (!access->tail || access->tail->seq < seq)
+		return NULL;
+	while (filter && filter->seq < seq)
+		filter = filter->next;
+	return filter && filter->seq == seq ? filter : NULL;
 }
 
-void access_list_filter_update(struct access_list *access)
+void access_list_changed(struct access_list *access)
 {
 	/* Run hook function. */
 	access_hook_add(access);

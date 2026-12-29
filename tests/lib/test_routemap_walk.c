@@ -416,15 +416,15 @@ static const char letters[] = "abc-";
 static struct prefix_list_entry *list_add(afi_t afi, const char *name, int64_t seq,
 					  const char *text, int ge, int le)
 {
+	struct prefix_list *plist = prefix_list_get(afi, 0, name);
 	struct prefix_list_entry *ple = prefix_list_entry_new();
 
-	ple->pl = prefix_list_get(afi, 0, name);
 	ple->seq = seq;
 	ple->type = PREFIX_PERMIT;
 	ple->ge = ge;
 	ple->le = le;
 	assert(str2prefix(text, &ple->prefix));
-	prefix_list_entry_update_finish(ple);
+	policy_object_edit(&plist->obj, prefix_list_entry_find(plist, NULL, seq), ple);
 	return ple;
 }
 
@@ -618,7 +618,7 @@ static void list_entry_drop(const char *name, int64_t seq)
 	struct prefix_list_entry *ple = list_entry_of(name, seq);
 
 	if (ple)
-		prefix_list_entry_delete2(ple);
+		policy_object_edit(&prefix_list_lookup(AFI_IP, name)->obj, ple, NULL);
 }
 
 static void change_do(struct route_map *map, enum change change)
@@ -642,11 +642,8 @@ static void change_do(struct route_map *map, enum change change)
 		break;
 	case C_L_MOVE_WIDE:
 		ple = list_entry_of("aL", 5);
-		if (ple) {
-			prefix_list_entry_update_start(ple);
-			assert(str2prefix("10.2.0.0/16", &ple->prefix));
-			prefix_list_entry_update_finish(ple);
-		}
+		if (ple)
+			list_add(AFI_IP, "aL", 5, "10.2.0.0/16", ple->ge, ple->le);
 		break;
 	case C_L_GONE:
 		if (prefix_list_lookup(AFI_IP, "aL"))
@@ -826,12 +823,10 @@ static void index_change(struct prng *prng)
 	}
 	for (at = prng_rand(prng) % plist->count; at; at--)
 		ple = ple->next;
-	if (what < 60) {
-		prefix_list_entry_update_start(ple);
-		assert(str2prefix(prefix, &ple->prefix));
-		prefix_list_entry_update_finish(ple);
-	} else
-		prefix_list_entry_delete2(ple);
+	if (what < 60)
+		list_add(afi, name, ple->seq, prefix, ple->ge, ple->le);
+	else
+		policy_object_edit(&plist->obj, ple, NULL);
 }
 
 /* One change of the map, the same one in both: an entry or a list that an entry names. */
@@ -940,8 +935,10 @@ static void index_prefixes_come(unsigned int from, unsigned int to)
 
 static void index_prefixes_go(unsigned int count)
 {
+	struct prefix_list *plist = prefix_list_lookup(AFI_IP, "LONG");
+
 	for (; count; count--)
-		prefix_list_entry_delete2(prefix_list_lookup(AFI_IP, "LONG")->tail);
+		policy_object_edit(&plist->obj, plist->tail, NULL);
 }
 
 /*
