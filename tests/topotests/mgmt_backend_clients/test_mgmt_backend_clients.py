@@ -136,13 +136,11 @@ EXPECTED = {
             FILTER,
             DEFAULTS,
             SYSTEM,
-            "/frr-interface:lib",
             VRF + "/type",
             VRF + "/linux-vrf",
             SERVICES + "/vpls/vrf",
             SERVICES + "/vpls/irb",
         },
-        "oper": {"/frr-interface:lib/interface/frr-vrrpd:vrrp"},
         "rpc": {"/frr-system"},
     },
     "ospfd": {
