@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * When a node keeps the hosts of an Ethernet segment off its port, and by what
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_EVPN_MH_HOLD_H
+#define _ZEBRA_EVPN_MH_HOLD_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "lib/zapi_evpn.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * What a host sends to a node that has no way to the others is lost. So its port is held for
+ * as long as that lasts:
+ *
+ * - All daemons are about to stop, and another node serves the segment. One that nobody else
+ *   serves stays as it is: a host that has no other way loses nothing by a node that goes on
+ *   forwarding, and all by one that does not.
+ * - No uplink of the node has a link.
+ * - The node is new, or its uplinks are back, and the first routes are not in.
+ *
+ * The operator says how, for each segment. The default asks the bond of the host, by LACP, to
+ * use its other links: this one keeps its light, and the host is back within a second. A
+ * link is set down only where that is configured, or where the mode of the segment has no other
+ * way to tell the host.
+ *
+ * There is one of these for each segment, and one for the node with what is the same for
+ * all: how long the first routes are waited for. What the port of one segment is found in
+ * says nothing of the port of another one. A stop holds the one and leaves the other as it is, and
+ * the next zebra finds both.
+ *
+ * What a new zebra finds at a port:
+ *
+ * - Held, by the mark of a link that was set down or by the rows for LACP. An earlier zebra
+ *   did that, whatever became of it. The routes are awaited, but not for long: the machine did
+ *   not boot, and what served in front of a stop is not kept dark for a neighbor that is gone.
+ * - Not held, with the mark of a port that was served: the kernel has gone on forwarding, and so
+ *   does the node.
+ * - Neither: the device is new, and so is the node if no other device has something.
+ *
+ * So a hold needs no write but its own, and no order of two writes. The mark of a port that was
+ * served is put in front of the first release and stays for the life of the device. A port that
+ * is held by the sign of a node that does not serve it (zebra_evpn_mh_signal.h) counts as held.
+ *
+ * Nothing here asks who ends zebra. A hold outlives it, and so does a port that is not held.
+ *
+ * The functions ask nothing but their arguments and do no I/O: a wish is a level, and the facts
+ * say what the kernel has. They are called behind each change of a fact, and at the time that
+ * the last answer has named. Times are monotonic, in ms and never 0.
+ */
+
+/* What the operator has set for a segment, of the same values as the leaf */
+enum zevpn_hold_method {
+	/* where the port does not speak LACP: nothing, but for the modes of links_tell */
+	ZEVPN_HOLD_LACP_OUT_OF_SYNC,
+	ZEVPN_HOLD_ADMIN_DOWN,
+	ZEVPN_HOLD_NONE,
+};
+
+enum zevpn_hold_uplinks {
+	ZEVPN_HOLD_UPLINKS_NONE, /* none is configured */
+	ZEVPN_HOLD_UPLINKS_GOOD,
+	ZEVPN_HOLD_UPLINKS_DOWN,
+};
+
+struct zevpn_hold_node_facts {
+	/* zebra has read all links, and the configuration or that there is none */
+	bool ready;
+	/*
+	 * A device of a segment has something of an earlier zebra, so the machine did not boot.
+	 * The segments can come one by one, and one is enough
+	 */
+	bool old;
+	enum zevpn_hold_uplinks uplinks;
+	/* bgpd that is connected says so, and zebra has done what came in front of it */
+	bool routes_in;
+	/* the first routes are awaited for so long at most, 0: they are not */
+	int64_t limit;
+	/* the same on a machine that did not boot, if that is shorter */
+	int64_t restart_limit;
+};
+
+/* All zeros at first */
+struct zevpn_hold_node {
+	/* since when the first routes are awaited, 0: nothing is known yet */
+	int64_t since;
+	bool old;
+	/* no uplink has a link */
+	bool cut_off;
+	/* which wait it is, 0: none has begun. The return of the uplinks begins another one */
+	uint32_t wait;
+	bool returned;
+	/* it is over. bgpd that ends or loses its neighbors later begins no other one */
+	bool over;
+};
+
+/* Returns when to look again, 0: with the next fact alone */
+extern int64_t zevpn_hold_node_step(struct zevpn_hold_node *node,
+				    const struct zevpn_hold_node_facts *facts, int64_t now);
+
+struct zevpn_hold_facts {
+	enum zevpn_hold_method method;
+	/* the port is a bond that speaks LACP. Not known: it does */
+	bool lacp;
+	/* one node serves the whole port, and tells the host by its links where LACP can not */
+	bool links_tell;
+	/* all nodes serve the segment at once */
+	bool all_active;
+
+	/* a stop of all daemons is asked for */
+	bool asked;
+	/* and the one that asks does not wait any more */
+	bool asked_late;
+	/* another node serves the segment */
+	bool other;
+
+	/* What the kernel has, asked now. What it did not answer is false. */
+	/* the port has the mark of one that was served */
+	bool mark;
+	/* a link of the port has the mark of one that zebra has set down */
+	bool held_down;
+	/* each link has the row that takes it out of sync */
+	bool rows;
+	/* each link is set down */
+	bool down;
+	/* the host sends by one of its links here, by what it says in LACP */
+	bool host_sends;
+};
+
+/* All zeros at first: the segment came to its port. */
+struct zevpn_hold {
+	/* it is known what the port was found in */
+	bool found;
+	/* the last wait in which it served, by struct zevpn_hold_node. It is not held for that one */
+	uint32_t served;
+	/* it is given up for the stop. The other node can go meanwhile, the stop is on its way */
+	bool given_up;
+};
+
+enum zevpn_hold_why {
+	ZEVPN_HOLD_NOT,
+	ZEVPN_HOLD_STOP,
+	ZEVPN_HOLD_NO_UPLINK,
+	ZEVPN_HOLD_START,
+};
+
+struct zevpn_hold_wish {
+	/* else nothing is written and nothing said: what an earlier zebra left stays */
+	bool known;
+	/* there is a reason to hold the port, whatever the operator has set for that */
+	enum zevpn_hold_why why;
+	/* the mark of a port that was served. In front of what else is written */
+	bool mark;
+	/* for each link: the row for what LACP sends, and to have the link down */
+	bool out_of_sync;
+	bool down;
+	/*
+	 * The bond sends as often as the host asks for. It is to read "each second", also while
+	 * the node serves: the frame with the next sign is due by what the host sent before
+	 */
+	bool short_timeout;
+	/*
+	 * How the port may be announced at most. DOWN: the others take over whole. WAITS: they send
+	 * nothing here any more, and still know what the host sends here for its own.
+	 */
+	enum zapi_evpn_es_link says;
+	/* nothing is left to be waited for: the host is off the port, or will not hear of it */
+	bool left;
+};
+
+extern struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold,
+					      const struct zevpn_hold_node *node,
+					      const struct zevpn_hold_facts *facts);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_EVPN_MH_HOLD_H */
