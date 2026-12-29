@@ -1030,30 +1030,6 @@ void ospf6_asbr_recalculate_external_routes(struct ospf6 *ospf6)
 
 
 /* redistribute function */
-static void ospf6_asbr_routemap_set(struct ospf6_redist *red,
-				    const char *mapname)
-{
-	if (ROUTEMAP_NAME(red)) {
-		route_map_counter_decrement(ROUTEMAP(red));
-		free(ROUTEMAP_NAME(red));
-	}
-
-	ROUTEMAP_NAME(red) = strdup(mapname);
-	ROUTEMAP(red) = route_map_lookup_by_name(mapname);
-	route_map_counter_increment(ROUTEMAP(red));
-}
-
-static void ospf6_asbr_routemap_unset(struct ospf6_redist *red)
-{
-	if (ROUTEMAP_NAME(red))
-		free(ROUTEMAP_NAME(red));
-
-	route_map_counter_decrement(ROUTEMAP(red));
-
-	ROUTEMAP_NAME(red) = NULL;
-	ROUTEMAP(red) = NULL;
-}
-
 static void ospf6_asbr_routemap_update_timer(struct event *event)
 {
 	struct ospf6 *ospf6 = EVENT_ARG(event);
@@ -1068,10 +1044,6 @@ static void ospf6_asbr_routemap_update_timer(struct event *event)
 
 		if (!CHECK_FLAG(red->flag, OSPF6_IS_RMAP_CHANGED))
 			continue;
-
-		if (ROUTEMAP_NAME(red))
-			ROUTEMAP(red) =
-				route_map_lookup_by_name(ROUTEMAP_NAME(red));
 
 		if (ROUTEMAP(red)) {
 			if (IS_OSPF6_DEBUG_ASBR)
@@ -1118,11 +1090,7 @@ void ospf6_asbr_routemap_update(const char *mapname)
 			red = ospf6_redist_lookup(ospf6, type, 0);
 			if (!red || (ROUTEMAP_NAME(red) == NULL))
 				continue;
-			ROUTEMAP(red) =
-				route_map_lookup_by_name(ROUTEMAP_NAME(red));
-
-			if (mapname == NULL
-			    || strcmp(ROUTEMAP_NAME(red), mapname))
+			if (strcmp(ROUTEMAP_NAME(red), mapname))
 				continue;
 			if (ROUTEMAP(red)) {
 				if (IS_OSPF6_DEBUG_ASBR)
@@ -1133,7 +1101,6 @@ void ospf6_asbr_routemap_update(const char *mapname)
 							ZROUTE_NAME(
 								type));
 
-				route_map_counter_increment(ROUTEMAP(red));
 				ospf6_asbr_distribute_list_update(ospf6, red);
 			} else {
 				/*
@@ -1151,7 +1118,7 @@ void ospf6_asbr_routemap_update(const char *mapname)
 							ZROUTE_NAME(
 								type));
 				ospf6_asbr_redistribute_unset(ospf6, red, type);
-				ospf6_asbr_routemap_set(red, mapname);
+				route_map_bind(&red->route_map, mapname);
 				ospf6_asbr_redistribute_set(ospf6, type);
 			}
 		}
@@ -1216,8 +1183,6 @@ static struct ospf6_redist *ospf6_redist_add(struct ospf6 *ospf6, int type,
 	red->instance = instance;
 	red->dmetric.type = -1;
 	red->dmetric.value = -1;
-	ROUTEMAP_NAME(red) = NULL;
-	ROUTEMAP(red) = NULL;
 
 	listnode_add(ospf6->redist[type], red);
 	ospf6->redistribute++;
@@ -1297,7 +1262,7 @@ static void ospf6_asbr_redistribute_unset(struct ospf6 *ospf6,
 					       ospf6);
 	}
 
-	ospf6_asbr_routemap_unset(red);
+	route_map_bind(&red->route_map, NULL);
 	--ospf6->redist_count;
 	ospf6_asbr_status_update(ospf6, ospf6->redist_count);
 }
@@ -1442,15 +1407,10 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 						 : ZROUTE_NAME(type));
 
 	/* if route-map was specified but not found, do not advertise */
-	if (ROUTEMAP_NAME(red)) {
-		if (ROUTEMAP(red) == NULL)
-			ospf6_asbr_routemap_update(NULL);
-		if (ROUTEMAP(red) == NULL) {
-			zlog_warn(
-				"route-map \"%s\" not found, suppress redistributing",
-				ROUTEMAP_NAME(red));
-			return;
-		}
+	if (ROUTEMAP_NAME(red) && !ROUTEMAP(red)) {
+		zlog_warn("route-map \"%s\" not found, suppress redistributing",
+			  ROUTEMAP_NAME(red));
+		return;
 	}
 
 	/* apply route-map */
@@ -1730,10 +1690,7 @@ DEFPY (ospf6_redistribute,
 
 	red->dmetric.value = metric;
 	red->dmetric.type = metric_type;
-	if (rmap_str)
-		ospf6_asbr_routemap_set(red, rmap_str);
-	else
-		ospf6_asbr_routemap_unset(red);
+	route_map_bind(&red->route_map, rmap_str);
 	ospf6_asbr_redistribute_set(ospf6, type);
 
 	return CMD_SUCCESS;
@@ -1972,10 +1929,7 @@ DEFPY (ospf6_default_route_originate,
 	red->dmetric.value = mval;
 
 	/* updating route map details */
-	if (rtmap)
-		ospf6_asbr_routemap_set(red, rtmap);
-	else
-		ospf6_asbr_routemap_unset(red);
+	route_map_bind(&red->route_map, rtmap);
 
 	ospf6_redistribute_default_set(ospf6, default_originate);
 	return CMD_SUCCESS;
@@ -2003,7 +1957,7 @@ DEFPY (no_ospf6_default_information_originate,
 	if (!red)
 		return CMD_SUCCESS;
 
-	ospf6_asbr_routemap_unset(red);
+	route_map_bind(&red->route_map, NULL);
 	ospf6_redist_del(ospf6, red, DEFAULT_ROUTE);
 
 	ospf6_redistribute_default_set(ospf6, DEFAULT_ORIGINATE_NONE);
@@ -2576,7 +2530,7 @@ void ospf6_asbr_redistribute_disable(struct ospf6 *ospf6)
 	}
 	red = ospf6_redist_lookup(ospf6, DEFAULT_ROUTE, 0);
 	if (red) {
-		ospf6_asbr_routemap_unset(red);
+		route_map_bind(&red->route_map, NULL);
 		ospf6_redist_del(ospf6, red, type);
 		ospf6_redistribute_default_set(ospf6, DEFAULT_ORIGINATE_NONE);
 	}
@@ -2606,7 +2560,7 @@ void ospf6_asbr_redistribute_reset(struct ospf6 *ospf6)
 
 		ospf6_asbr_redistribute_unset(ospf6, red, type);
 		if (buf[0])
-			ospf6_asbr_routemap_set(red, buf);
+			route_map_bind(&red->route_map, buf);
 		ospf6_asbr_redistribute_set(ospf6, type);
 	}
 }

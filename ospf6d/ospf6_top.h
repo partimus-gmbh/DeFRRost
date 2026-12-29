@@ -36,13 +36,11 @@ struct ospf6_redist {
 			    */
 	} dmetric;
 
-	/* For redistribute route map. */
-	struct {
-		char *name;
-		struct route_map *map;
-	} route_map;
-#define ROUTEMAP_NAME(R) (R->route_map.name)
-#define ROUTEMAP(R) (R->route_map.map)
+	/* For redistribute route map: held, also while nothing defines it. NULL: none. */
+	struct route_map *route_map;
+#define ROUTEMAP_NAME(R) ((R)->route_map ? (R)->route_map->name : NULL)
+/* NULL while nothing defines the map */
+#define ROUTEMAP(R) (route_map_live((R)->route_map))
 };
 
 struct ospf6_gr_info {

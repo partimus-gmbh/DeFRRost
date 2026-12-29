@@ -49,11 +49,10 @@ static void check(const char *what, bool ok)
 static struct ospf6_route *redistributed(struct ospf6 *ospf6, const struct object_set *sets,
 					 enum object_end end)
 {
-	struct ospf6_redist *red = listgetdata(listhead(ospf6->redist[DEFAULT_ROUTE]));
 	struct prefix p;
 
 	assert(str2prefix("2001:db8:1::/48", &p));
-	ROUTEMAP(red) = object_map(sets, end);
+	object_map(sets, end);
 	ospf6_asbr_redistribute_add(DEFAULT_ROUTE, 0, &p, 0, NULL, ROUTE_TAG, ospf6, ROUTE_METRIC);
 	return ospf6_route_lookup(&p, ospf6->external_table);
 }
@@ -103,7 +102,7 @@ int main(int argc, char **argv)
 	ospf6.external_id = OSPF6_EXT_INIT_LS_ID;
 	ospf6.redist[DEFAULT_ROUTE] = list_new();
 	ospf6.redistribute = 1;
-	red.route_map.name = XSTRDUP(MTYPE_TMP, OBJECT_MAP);
+	route_map_bind(&red.route_map, OBJECT_MAP);
 	listnode_add(ospf6.redist[DEFAULT_ROUTE], &red);
 
 	check("an accept gives the route what the map sets",
