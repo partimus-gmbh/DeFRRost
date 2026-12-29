@@ -28,9 +28,16 @@
 /* a step ran since the last walk of the update groups */
 static bool groups_wait;
 
-static unsigned int due_at(enum bgp_policy_place place, const struct policy_object *object)
+static unsigned int list_due_at(enum bgp_policy_place place, const struct policy_object *list)
 {
-	const struct bgp_policy_binding binding = { .place = place, .object = object };
+	const struct bgp_policy_binding binding = { .place = place, .object = list };
+
+	return bgp_policy_due(&binding, 1);
+}
+
+static unsigned int chain_due_at(enum bgp_policy_place place, const struct policy_chain *chain)
+{
+	const struct bgp_policy_binding binding = { .place = place, .chain = chain };
 
 	return bgp_policy_due(&binding, 1);
 }
@@ -43,13 +50,13 @@ static void step_neighbor(struct peer *peer, afi_t afi, safi_t safi)
 {
 	const struct bgp_filter *filter = &peer->filter[afi][safi];
 	const struct bgp_policy_binding bindings[] = {
-		{ BGP_PLACE_IN_MAP, bgp_rmap_object(&filter->map[RMAP_IN]) },
+		{ BGP_PLACE_IN_MAP, .chain = filter->map[RMAP_IN].chain },
 		{ BGP_PLACE_IN_PREFIX_LIST, bgp_plist_object(&filter->plist[FILTER_IN]) },
 		{ BGP_PLACE_IN_ACCESS_LIST, bgp_dlist_object(&filter->dlist[FILTER_IN]) },
 		{ BGP_PLACE_IN_AS_PATH_LIST, bgp_aslist_object(&filter->aslist[FILTER_IN]) },
-		{ BGP_PLACE_ALLOW_OWN_AS, bgp_rmap_object(&peer->allowas_in_rmap[afi][safi]) },
-		{ BGP_PLACE_ADVERTISE, bgp_rmap_object(&filter->advmap.amap) },
-		{ BGP_PLACE_CONDITION, bgp_rmap_object(&filter->advmap.cmap) },
+		{ BGP_PLACE_ALLOW_OWN_AS, .chain = peer->allowas_in_rmap[afi][safi].chain },
+		{ BGP_PLACE_ADVERTISE, .chain = filter->advmap.amap.chain },
+		{ BGP_PLACE_CONDITION, .chain = filter->advmap.cmap.chain },
 	};
 	unsigned int due = bgp_policy_due(bindings, array_size(bindings));
 	unsigned int causes = 0;
@@ -86,7 +93,7 @@ static void step_networks(struct bgp *bgp, afi_t afi, safi_t safi)
 	     dest = bgp_rib_next(&it)) {
 		network = bgp_dest_get_bgp_static_info(dest);
 		if (network && !network->backdoor &&
-		    due_at(BGP_PLACE_NETWORK, bgp_rmap_object(&network->rmap)))
+		    chain_due_at(BGP_PLACE_NETWORK, network->rmap.chain))
 			bgp_static_update(bgp, bgp_dest_get_prefix(dest), network, afi, safi);
 	}
 }
@@ -103,9 +110,8 @@ static void step_aggregates(struct bgp *bgp, afi_t afi, safi_t safi)
 		if (!aggregate)
 			continue;
 		p = bgp_dest_get_prefix(dest);
-		due = due_at(BGP_PLACE_AGGREGATE, bgp_rmap_object(&aggregate->rmap)) |
-		      due_at(BGP_PLACE_AGGREGATE_SUPPRESS,
-			     bgp_rmap_object(&aggregate->suppress_map));
+		due = chain_due_at(BGP_PLACE_AGGREGATE, aggregate->rmap.chain) |
+		      chain_due_at(BGP_PLACE_AGGREGATE_SUPPRESS, aggregate->suppress_map.chain);
 		if (due & BGP_ACT_SUPPRESS)
 			bgp_aggregate_toggle_suppressed(aggregate, bgp, p, afi, safi, false);
 		if (due & BGP_ACT_AGGREGATE)
@@ -116,7 +122,7 @@ static void step_aggregates(struct bgp *bgp, afi_t afi, safi_t safi)
 /* zebra gets the table once, for the map it goes through and for all distances of the family. */
 static void step_table(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	unsigned int due = due_at(BGP_PLACE_TABLE_MAP, bgp_rmap_object(&bgp->table_map[afi][safi]));
+	unsigned int due = chain_due_at(BGP_PLACE_TABLE_MAP, bgp->table_map[afi][safi].chain);
 	struct bgp_distance *distance;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
@@ -126,7 +132,8 @@ static void step_table(struct bgp *bgp, afi_t afi, safi_t safi)
 	for (dest = table ? bgp_table_top(table) : NULL; dest; dest = bgp_route_next(dest)) {
 		distance = bgp_dest_get_bgp_distance_info(dest);
 		if (distance)
-			due |= due_at(BGP_PLACE_DISTANCE, bgp_dlist_object(&distance->access_list));
+			due |= list_due_at(BGP_PLACE_DISTANCE,
+					   bgp_dlist_object(&distance->access_list));
 	}
 	if (due & BGP_ACT_TABLE)
 		bgp_zebra_announce_table(bgp, afi, safi);
@@ -142,7 +149,7 @@ static void step_redistributions(struct bgp *bgp, afi_t afi)
 		if (!bgp->redist[afi][type])
 			continue;
 		for (ALL_LIST_ELEMENTS_RO(bgp->redist[afi][type], node, red))
-			if (due_at(BGP_PLACE_REDISTRIBUTE, bgp_rmap_object(&red->rmap)))
+			if (chain_due_at(BGP_PLACE_REDISTRIBUTE, red->rmap.chain))
 				bgp_redistribute_resend(bgp, afi, type, red->instance);
 	}
 }
@@ -165,7 +172,7 @@ static void step_instance(struct bgp *bgp)
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		step_networks(bgp, afi, safi);
-		type5 |= due_at(BGP_PLACE_TYPE5, bgp_rmap_object(&bgp->adv_cmd_rmap[afi][safi]));
+		type5 |= chain_due_at(BGP_PLACE_TYPE5, bgp->adv_cmd_rmap[afi][safi].chain);
 		if (!bgp_fibupd_safi(safi))
 			continue;
 		step_table(bgp, afi, safi);
@@ -184,11 +191,11 @@ static void step_leaks(struct bgp *bgp)
 	if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT && bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
 		return;
 	for (afi = 0; afi < AFI_MAX; afi++) {
-		if (due_at(BGP_PLACE_VPN_EXPORT,
-			   bgp_rmap_object(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])))
+		if (chain_due_at(BGP_PLACE_VPN_EXPORT,
+				 bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN].chain))
 			vpn_leak_policy_changed(bgp, afi, BGP_VPN_POLICY_DIR_TOVPN);
-		if (due_at(BGP_PLACE_VPN_IMPORT,
-			   bgp_rmap_object(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN])))
+		if (chain_due_at(BGP_PLACE_VPN_IMPORT,
+				 bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].chain))
 			vpn_leak_policy_changed(bgp, afi, BGP_VPN_POLICY_DIR_FROMVPN);
 	}
 }
@@ -217,12 +224,12 @@ static int group_walkcb(struct update_group *updgrp, void *arg)
 	const struct peer *conf = UPDGRP_PEER(updgrp);
 	const struct bgp_filter *filter = &conf->filter[afi][safi];
 	const struct bgp_policy_binding bindings[] = {
-		{ BGP_PLACE_OUT_MAP, bgp_rmap_object(&filter->map[RMAP_OUT]) },
+		{ BGP_PLACE_OUT_MAP, .chain = filter->map[RMAP_OUT].chain },
 		{ BGP_PLACE_OUT_PREFIX_LIST, bgp_plist_object(&filter->plist[FILTER_OUT]) },
 		{ BGP_PLACE_OUT_ACCESS_LIST, bgp_dlist_object(&filter->dlist[FILTER_OUT]) },
 		{ BGP_PLACE_OUT_AS_PATH_LIST, bgp_aslist_object(&filter->aslist[FILTER_OUT]) },
-		{ BGP_PLACE_UNSUPPRESS, bgp_rmap_object(&filter->usmap) },
-		{ BGP_PLACE_DEFAULT_ORIGINATE, bgp_rmap_object(&conf->default_rmap[afi][safi]) },
+		{ BGP_PLACE_UNSUPPRESS, .chain = filter->usmap.chain },
+		{ BGP_PLACE_DEFAULT_ORIGINATE, .chain = conf->default_rmap[afi][safi].chain },
 	};
 	unsigned int due = bgp_policy_due_behind(bindings, array_size(bindings));
 	struct update_subgroup *subgrp;
