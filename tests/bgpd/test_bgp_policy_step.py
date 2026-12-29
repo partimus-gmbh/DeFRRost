@@ -44,6 +44,10 @@ for case in (
     "filter: its own list sends it where the routes are stored",
     "filter: the import map goes through the stored routes",
     "order: the walk of the groups finds the neighbor in the one of its new map",
+    "behind: a policy that changes inside the step is another one of the walk",
+    "behind: no group is walked before the outer hold ends",
+    "behind: the policies of two commits in one hold are one walk",
+    "behind: the next commit finds nothing of them",
 ):
     TestBgpPolicyStep.okfail(case)
 for place in PLACES:

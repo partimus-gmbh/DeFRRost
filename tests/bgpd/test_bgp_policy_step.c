@@ -29,12 +29,14 @@
 #include <zebra.h>
 
 #include "northbound.h"
+#include "policy_hold.h"
 #include "printfrr.h"
 #include "routemap.h"
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -78,6 +80,9 @@ static unsigned int seen[ACTS];
 static bool too_early;
 
 static struct peer *neighbor;
+
+/* the map that changes while the step tells zebra the table */
+static const char *changes_inside;
 
 bool __wrap_bgp_session_record_af(struct peer *peer, afi_t afi, safi_t safi, unsigned int acts)
 {
@@ -154,8 +159,13 @@ void __wrap_bgp_aggregate_toggle_suppressed(struct bgp_aggregate *aggregate, str
 
 void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 {
+	const char *map = changes_inside;
+
 	if (counting)
 		seen[TABLE]++;
+	changes_inside = NULL;
+	if (map)
+		policy_hold_tell(POLICY_ROUTE_MAP, 0, map);
 }
 
 int __wrap_bgp_redistribute_resend(struct bgp *bgp, afi_t afi, int type, unsigned short instance)
@@ -325,21 +335,32 @@ static void edit(enum nb_operation op, const char *value, const char *fmt, ...)
 		edit_failed(xpath);
 }
 
-static void commit(void)
+static void count_start(void)
+{
+	memset(seen, 0, sizeof(seen));
+	too_early = false;
+	counting = true;
+}
+
+/* A commit whose acts are counted beside those before it. */
+static void commit_on(void)
 {
 	struct nb_context context = { .client = NB_CLIENT_NONE };
 	char errmsg[BUFSIZ] = "";
 
-	memset(seen, 0, sizeof(seen));
-	too_early = false;
-	counting = true;
 	if (nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg)) != NB_OK) {
 		printf("   refused: %s\n", errmsg);
 		failed = 1;
 	}
-	counting = false;
 	nb_config_free(candidate);
 	candidate = nb_config_dup(running_config);
+}
+
+static void commit(void)
+{
+	count_start();
+	commit_on();
+	counting = false;
 }
 
 static void place_leaf(const struct place *place, enum nb_operation op, const char *value)
@@ -512,6 +533,36 @@ static void order_case(void)
 	commit();
 }
 
+/*
+ * The groups are walked when the outermost hold of bgpd ends: behind every
+ * step that ran in it, for the policies of all of them.
+ */
+static void behind_cases(void)
+{
+	map_change("export-route-map");
+	map_change("rib-route-map");
+	changes_inside = "default-originate";
+	commit();
+	check("behind: a policy that changes inside the step is another one of the walk",
+	      once(BIT(ANNOUNCE) | BIT(TABLE) | BIT(DEFAULT)));
+
+	count_start();
+	bgp_commit_hold_take();
+	map_change("export-route-map");
+	commit_on();
+	map_change("default-originate");
+	commit_on();
+	check("behind: no group is walked before the outer hold ends", once(0));
+	bgp_commit_hold_release();
+	counting = false;
+	check("behind: the policies of two commits in one hold are one walk",
+	      once(BIT(ANNOUNCE) | BIT(DEFAULT)));
+
+	map_change("OTHER");
+	commit();
+	check("behind: the next commit finds nothing of them", once(0));
+}
+
 /* A commit takes a place and its map away. */
 static void place_goes(const struct place *place)
 {
@@ -581,6 +632,7 @@ int main(int argc, char **argv)
 	change_cases();
 	filter_cases();
 	order_case();
+	behind_cases();
 	gone_cases();
 	session_down();
 	model_process_shutdown();
