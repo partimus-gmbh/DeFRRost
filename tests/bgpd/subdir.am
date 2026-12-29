@@ -707,6 +707,9 @@ tests_bgpd_test_bgp_policy_step_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_announce_table \
 	-Wl,--wrap=bgp_redistribute_resend \
 	-Wl,--wrap=bgp_redistribute_set \
+	-Wl,--wrap=vpn_leak_hold_note \
+	-Wl,--wrap=bgp_evpn_type5_vrf_pass \
+	-Wl,--wrap=bgp_conditional_adv_config_changed \
 	# end
 tests_bgpd_test_bgp_policy_step_SOURCES = \
 	tests/bgpd/test_bgp_policy_step.c \

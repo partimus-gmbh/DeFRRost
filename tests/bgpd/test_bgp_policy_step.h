@@ -16,6 +16,8 @@ extern bool __real_bgp_session_record_af(struct peer *peer, afi_t afi, safi_t sa
 					 unsigned int acts);
 extern bool __wrap_bgp_session_record_af(struct peer *peer, afi_t afi, safi_t safi,
 					 unsigned int acts);
+extern void __real_bgp_conditional_adv_config_changed(struct peer *peer, afi_t afi, safi_t safi);
+extern void __wrap_bgp_conditional_adv_config_changed(struct peer *peer, afi_t afi, safi_t safi);
 extern void __real_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi,
 					  safi_t safi, uint8_t orf_type, uint8_t when_to_refresh,
 					  int remove, uint8_t subtype);
@@ -50,5 +52,12 @@ extern int __real_bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 				       unsigned short instance, bool changed);
 extern int __wrap_bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 				       unsigned short instance, bool changed);
+
+extern void __real_vpn_leak_hold_note(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir,
+				      bool install, bool shrinks);
+extern void __wrap_vpn_leak_hold_note(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir,
+				      bool install, bool shrinks);
+extern void __real_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
+extern void __wrap_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
 
 #endif /* _FRR_TEST_BGP_POLICY_STEP_H */
