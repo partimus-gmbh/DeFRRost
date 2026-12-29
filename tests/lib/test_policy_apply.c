@@ -801,6 +801,46 @@ static void check_missing(void)
 	policy_statement_free(caller);
 }
 
+/* An entry with next-policy, or a default action with it, was the last of what the chain asked. */
+static void check_missing_behind(void)
+{
+	const struct policy_result end = { .decider = POLICY_DECIDER_NONE };
+	struct object object = {};
+	struct prefix prefix = { .family = AF_INET };
+	struct policy_route route = {
+		.prefix = &prefix, .match = &object, .set = &object, .ops = &object_ops
+	};
+	struct policy_statement *chain[2];
+	struct policy_builder *builder;
+	struct policy_result got;
+	unsigned int by_default;
+
+	for (by_default = 0; by_default < 2; by_default++) {
+		chain[0] = policy_statement_new("on");
+		chain[1] = policy_statement_new("missing");
+		builder = policy_builder_new();
+		policy_builder_entry(builder, "first", POLICY_NEXT_ENTRY);
+		if (by_default)
+			(void)policy_builder_default(builder, POLICY_NEXT_POLICY);
+		else
+			policy_builder_entry(builder, "on", POLICY_NEXT_POLICY);
+		policy_statement_exchange(chain[0], policy_builder_finish(builder));
+		policy_statements_answer(chain, 2);
+
+		expect(!policy_apply(chain, 2, &route, &got) && !got.accept,
+		       "a statement without content accepts");
+		expect(got.decider == POLICY_DECIDER_NONE,
+		       by_default ? "the default action in front of it is the decider"
+				  : "the entry in front of it is the decider");
+		expect(!policy_decider_cmp(&got, &end), "it is not ordered as the end of a chain");
+		policy_statement_free(chain[0]);
+		policy_statement_free(chain[1]);
+		result(by_default
+			       ? "no content behind a default action with next-policy: no decider"
+			       : "no content behind an entry with next-policy: no decider");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	struct policy_prefix_builder *builder;
@@ -835,6 +875,7 @@ int main(int argc, char **argv)
 	result("a statement that calls itself ends");
 	check_missing();
 	result("a statement without content rejects");
+	check_missing_behind();
 
 	for (i = 0; i < LISTS; i++)
 		policy_prefix_set_free(prefix_lists[i].set);

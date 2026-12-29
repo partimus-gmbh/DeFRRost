@@ -15,6 +15,8 @@ for what in (
     "ten calls behind each other, and one more",
     "a statement that calls itself ends",
     "a statement without content rejects",
+    "no content behind an entry with next-policy: no decider",
+    "no content behind a default action with next-policy: no decider",
 ):
     TestPolicyApply.okfail(what)
 TestPolicyApply.exit_cleanly()
