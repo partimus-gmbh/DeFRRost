@@ -2227,8 +2227,6 @@ DEFUN (no_ospf_area_filter_list,
 			free(PREFIX_NAME_IN(area));
 
 		PREFIX_NAME_IN(area) = NULL;
-
-		ospf_schedule_abr_task(ospf);
 	} else {
 		if (PREFIX_NAME_OUT(area))
 			if (strcmp(PREFIX_NAME_OUT(area), argv[idx_word]->arg)
@@ -2240,9 +2238,10 @@ DEFUN (no_ospf_area_filter_list,
 			free(PREFIX_NAME_OUT(area));
 
 		PREFIX_NAME_OUT(area) = NULL;
-
-		ospf_schedule_abr_task(ospf);
 	}
+
+	ospf_area_check_free(ospf, area_id);
+	ospf_schedule_abr_task(ospf);
 
 	return CMD_SUCCESS;
 }

@@ -1046,6 +1046,9 @@ static void ospf_area_free(struct ospf_area *area)
 	if (IMPORT_NAME(area))
 		free(IMPORT_NAME(area));
 
+	free(PREFIX_NAME_IN(area));
+	free(PREFIX_NAME_OUT(area));
+
 	/* Cancel timer. */
 	event_cancel(&area->t_stub_router);
 	event_cancel(&area->t_opaque_lsa_self);
@@ -1061,13 +1064,12 @@ void ospf_area_check_free(struct ospf *ospf, struct in_addr area_id)
 	struct ospf_area *area;
 
 	area = ospf_area_lookup_by_area_id(ospf, area_id);
-	if (area && listcount(area->oiflist) == 0 &&
-	    area->ranges->top == NULL && area->nssa_ranges->top == NULL &&
-	    !ospf_vl_count(ospf, area) &&
+	if (area && listcount(area->oiflist) == 0 && area->ranges->top == NULL &&
+	    area->nssa_ranges->top == NULL && !ospf_vl_count(ospf, area) &&
 	    area->shortcut_configured == OSPF_SHORTCUT_DEFAULT &&
-	    area->external_routing == OSPF_AREA_DEFAULT &&
-	    area->no_summary == 0 && area->default_cost == 1 &&
-	    EXPORT_NAME(area) == NULL && IMPORT_NAME(area) == NULL &&
+	    area->external_routing == OSPF_AREA_DEFAULT && area->no_summary == 0 &&
+	    area->default_cost == 1 && EXPORT_NAME(area) == NULL && IMPORT_NAME(area) == NULL &&
+	    PREFIX_NAME_IN(area) == NULL && PREFIX_NAME_OUT(area) == NULL &&
 	    area->auth_type == OSPF_AUTH_NULL) {
 		listnode_delete(ospf->areas, area);
 		ospf_area_free(area);
