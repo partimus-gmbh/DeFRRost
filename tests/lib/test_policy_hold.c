@@ -7,9 +7,9 @@
  *   and a value-only edit (goto) is a change of its map;
  * - a list or a map deleted in a transaction is handed to its delete hook
  *   with its name, while a lookup by the name finds nothing;
- * - a map deleted in one transaction and made again in the next while the
- *   daemon's delayed update is pending is two objects until the update,
- *   which calls the daemon once for the name and frees the deleted one;
+ * - a name that goes and comes again is the object it was, also while the
+ *   daemon's delayed update of a map is pending, which calls the daemon
+ *   once for the name;
  * - an aborted transaction calls no hook;
  * - the applied hook runs once per applied transaction, after the
  *   finishes and before any policy hook;
@@ -423,6 +423,27 @@ static void once_per_name_cases(void)
 	check("hold: that leaf made implicit again calls no hook", ok && hook_calls() == 0);
 }
 
+/* A filter a neighbor sent, under the name of a list that M names, is no list of M. */
+static void received_list_cases(void)
+{
+	struct orf_prefix orfp = { .seq = 5 };
+	unsigned int calls;
+	bool set;
+
+	str2prefix("10.0.9.0/24", &orfp.p);
+	reset_counts();
+	set = prefix_bgp_orf_set((char *)"P", AFI_IP, &orfp, 1, 1) == CMD_SUCCESS;
+	calls = hook_calls();
+	check("object: a received filter is a list of its own beside the configured one",
+	      set && prefix_bgp_orf_lookup(AFI_IP, "P") &&
+		      prefix_bgp_orf_lookup(AFI_IP, "P") != prefix_list_lookup(AFI_IP, "P"));
+	prefix_bgp_orf_remove_all(AFI_IP, (char *)"P");
+	printf("   hook calls when it comes %u, when it is gone %u\n", calls, hook_calls() - calls);
+	check("object: a received filter changes no map that names a configured list",
+	      hook_calls() == 0 && !prefix_bgp_orf_lookup(AFI_IP, "P") &&
+		      prefix_list_lookup(AFI_IP, "P"));
+}
+
 /* An aborted transaction calls nothing. */
 static void abort_cases(void)
 {
@@ -467,17 +488,6 @@ static void kept_object_cases(void)
 		      !strcmp(rmap_deleted_name, "M") && !rmap_deleted_found);
 }
 
-static unsigned int objects_named(const char *name)
-{
-	struct route_map *map;
-	unsigned int n = 0;
-
-	for (map = route_map_master.head; map; map = map->next)
-		if (!strcmp(map->name, name))
-			n++;
-	return n;
-}
-
 static unsigned int walk_calls;
 
 static void walk_fn(char *name)
@@ -486,15 +496,78 @@ static void walk_fn(char *name)
 		walk_calls++;
 }
 
+#define S_PLIST	 "/frr-filter:lib/prefix-list[type='ipv4'][name='S']"
+#define S_ACCESS "/frr-filter:lib/access-list[type='ipv4'][name='S']"
+#define S_MAP	 "/frr-route-map:lib/route-map[name='S']"
+
+/*
+ * A name that goes and comes again, in one transaction or in several, is the
+ * object it was: whoever has its address reads what the name is now.
+ */
+static void same_object_cases(void)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	struct access_list *access;
+	struct prefix_list *plist;
+	struct route_map *map;
+
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	edit(candidate, NB_OP_MODIFY, S_MAP "/entry[sequence='10']/action", "permit");
+	commit(candidate);
+	plist = prefix_list_lookup(AFI_IP, "S");
+	access = access_list_lookup(AFI_IP, "S");
+	map = route_map_lookup_by_name("S");
+	/* the update that is pending has the map in hand between the transactions */
+	route_map_mark_updated("S");
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, S_PLIST, NULL);
+	edit(candidate, NB_OP_DESTROY, S_ACCESS, NULL);
+	edit(candidate, NB_OP_DESTROY, S_MAP, NULL);
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='6']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='6']/ipv4-prefix", "10.0.2.0/24");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='6']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='6']/ipv4-prefix", "10.0.2.0/24");
+	edit(candidate, NB_OP_MODIFY, S_MAP "/entry[sequence='20']/action", "deny");
+	commit(candidate);
+	check("object: a prefix list whose entries are all exchanged is the same one",
+	      plist && prefix_list_lookup(AFI_IP, "S") == plist);
+	check("object: an access list whose entries are all exchanged is the same one",
+	      access && access_list_lookup(AFI_IP, "S") == access);
+	check("object: a map whose entries are all exchanged is the same one",
+	      map && route_map_lookup_by_name("S") == map);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, S_MAP, NULL);
+	commit(candidate);
+	check("object: a map that is gone is not found while an update is pending",
+	      !route_map_lookup_by_name("S"));
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_MAP "/entry[sequence='30']/action", "permit");
+	commit(candidate);
+	check("object: a map made again while an update is pending is the same one",
+	      map && route_map_lookup_by_name("S") == map);
+	route_map_walk_update_list(walk_fn);
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, S_PLIST, NULL);
+	edit(candidate, NB_OP_DESTROY, S_ACCESS, NULL);
+	edit(candidate, NB_OP_DESTROY, S_MAP, NULL);
+	commit(candidate);
+	check("object: what nobody has in hand is gone with its definition",
+	      !prefix_list_lookup(AFI_IP, "S") && !access_list_lookup(AFI_IP, "S") &&
+		      !route_map_lookup_by_name("S") && route_map_mark_updated("S") != 0);
+}
+
 /*
  * A delayed update pending while the map is deleted, made again and
- * deleted again: every object of the name stays until the update, which
- * acts on the name once, then none is left.
+ * deleted again: it acts on the name once, then the name is gone.
  */
 static void delayed_update_twice_cases(void)
 {
 	struct nb_config *candidate = nb_config_dup(running_config);
-	unsigned int before, after;
 
 	edit(candidate, NB_OP_MODIFY,
 	     "/frr-route-map:lib/route-map[name='N']/entry[sequence='30']/action", "permit");
@@ -514,23 +587,18 @@ static void delayed_update_twice_cases(void)
 	commit(candidate);
 	rmap_delete_marks = false;
 
-	before = objects_named("N");
+	check("hold: a map that is deleted, made again and deleted is not found",
+	      !route_map_lookup_by_name("N"));
 	walk_calls = 0;
 	route_map_walk_update_list(walk_fn);
-	after = objects_named("N");
-	printf("   delete, make, delete: objects named N before the update %u, after %u, update calls %u\n",
-	       before, after, walk_calls);
-	check("hold: delete, make again, delete with the update pending keeps both until it",
-	      before == 2 && !route_map_lookup_by_name("N"));
-	check("hold: that update calls the daemon once and frees both",
-	      walk_calls == 1 && after == 0);
+	check("hold: the update calls the daemon once and the name is gone",
+	      walk_calls == 1 && route_map_mark_updated("N") != 0);
 }
 
 /* A delayed update pending across two transactions. */
 static void delayed_update_cases(void)
 {
 	struct nb_config *candidate = nb_config_dup(running_config);
-	unsigned int before, after;
 
 	edit(candidate, NB_OP_MODIFY,
 	     "/frr-route-map:lib/route-map[name='N']/entry[sequence='10']/action", "permit");
@@ -547,17 +615,13 @@ static void delayed_update_cases(void)
 	commit(candidate);
 	rmap_delete_marks = false;
 
-	before = objects_named("N");
 	walk_calls = 0;
 	route_map_walk_update_list(walk_fn);
-	after = objects_named("N");
-	printf("   objects named N before the update %u, after %u, update calls %u\n", before,
-	       after, walk_calls);
-	check("hold: delete and make again with the update pending keeps two objects until it",
-	      before == 2 && after == 1 && route_map_lookup_by_name("N") &&
-		      route_map_lookup_by_name("N")->head &&
-		      route_map_lookup_by_name("N")->head->pref == 20);
 	check("hold: the update calls the daemon once for the name", walk_calls == 1);
+	check("hold: the map made again under a pending update has its new entry alone",
+	      route_map_lookup_by_name("N") && route_map_lookup_by_name("N")->head &&
+		      route_map_lookup_by_name("N")->head->pref == 20 &&
+		      !route_map_lookup_by_name("N")->head->next);
 }
 
 /* An entry with a clause the process does not apply. */
@@ -1004,8 +1068,10 @@ int main(int argc, char **argv)
 
 	base_config();
 	once_per_name_cases();
+	received_list_cases();
 	abort_cases();
 	kept_object_cases();
+	same_object_cases();
 	delayed_update_cases();
 	delayed_update_twice_cases();
 	foreign_clause_cases();
