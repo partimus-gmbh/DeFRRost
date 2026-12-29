@@ -1033,7 +1033,8 @@ static void zebra_import_table_rm_update_afi(struct zebra_vrf *zvrf, afi_t afi, 
 		return;
 	rmap_name = zebra_get_import_table_route_map(afi, safi, table_id);
 
-	table = zebra_vrf_get_table_with_table_id(afi, safi, zvrf->vrf->vrf_id, table_id);
+	/* the table that zebra_import_table() took, also for the multicast routes */
+	table = zebra_vrf_get_table_with_table_id(afi, SAFI_UNICAST, zvrf->vrf->vrf_id, table_id);
 	if (!table) {
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("%s: Table id=%d not found for VRF %s(%u)", __func__, table_id,
