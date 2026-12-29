@@ -74,6 +74,13 @@ CASES = [
     "augment: a path outside the policy roots that resolves to no node is ignored",
     "rules: a permit entry with exit-policy next is taken, its action changed to deny "
     "refused",
+    "step: policies that a commit makes are one step, and no hook",
+    "step: a changed list is in the set with the map that names it and its caller",
+    "step: a changed list leaves the list of the other family out",
+    "step: a dispatch runs it, and its set stays open until the end",
+    "step: a change outside of a commit is a step of its own",
+    "step: a commit that changes no policy has none",
+    "step: policies that go are in the set of whoever still holds them",
 ]
 
 for case in CASES:

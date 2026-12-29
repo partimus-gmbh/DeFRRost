@@ -39,6 +39,7 @@
 #include "northbound.h"
 #include "plist.h"
 #include "policy_hold.h"
+#include "policy_release.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "routemap.h"
@@ -79,6 +80,26 @@ static void check(const char *name, bool ok)
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
 	if (!ok)
 		failed = 1;
+}
+
+/* What the one step of a daemon saw, a bit for each object of step_object. */
+static struct policy_object *step_object[4];
+static unsigned int step_calls, step_set, step_set_at_applied;
+
+static unsigned int step_touched(void)
+{
+	unsigned int i, set = 0;
+
+	for (i = 0; i < array_size(step_object); i++)
+		if (policy_release_touched(step_object[i]))
+			set |= 1U << i;
+	return set;
+}
+
+static void step(void)
+{
+	step_calls++;
+	step_set |= step_touched();
 }
 
 /* What the hooks saw. */
@@ -222,6 +243,7 @@ static int applied(const struct nb_transaction_applied_args *args)
 	if (dispatch_at_applied) {
 		policy_hold_dispatch(args->changes, args->old_tree);
 		calls_after_dispatch = hook_calls();
+		step_set_at_applied = step_touched();
 	}
 	return 0;
 }
@@ -1142,6 +1164,97 @@ static void entry_rule_cases(void)
 	      made && deny);
 }
 
+static bool step_commit(struct nb_config *candidate, unsigned int set)
+{
+	bool ok;
+
+	reset_counts();
+	step_calls = step_set = step_set_at_applied = 0;
+	ok = commit(candidate) == NB_OK;
+	printf("   %u steps, set 0x%x, %u hooks, set 0x%x behind the dispatch, 0x%x behind the end\n",
+	       step_calls, step_set, hook_calls(), step_set_at_applied, step_touched());
+	return ok && step_calls == 1 && step_set == set && !hook_calls() && !step_touched();
+}
+
+#define S_LIST(type) "/frr-filter:lib/prefix-list[type='" type "'][name='S']"
+
+/* A daemon with one step: a list, the map that names it and the one that calls that map. */
+static void step_cases(void)
+{
+	struct nb_config *candidate;
+	struct prefix_list *list;
+	bool ok;
+
+	step_object[0] = policy_object_hold_name(POLICY_PREFIX_LIST, AFI_IP, POLICY_SPACE_CONFIG,
+						 "S");
+	step_object[1] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "NAMES");
+	step_object[2] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "CALLS");
+	step_object[3] = policy_object_hold_name(POLICY_PREFIX_LIST, AFI_IP6, POLICY_SPACE_CONFIG,
+						 "S");
+	policy_hold_step_set(step);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/ipv4-prefix",
+	     "10.0.5.0/24");
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv6") "/entry[sequence='5']/ipv6-prefix",
+	     "2001:db8::/32");
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv6") "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, ENTRY("NAMES", "10") "/action", "permit");
+	edit(candidate, NB_OP_MODIFY,
+	     ENTRY("NAMES", "10") MATCH("frr-route-map:ipv4-prefix-list") "/list-name", "S");
+	edit(candidate, NB_OP_MODIFY, ENTRY("CALLS", "10") "/action", "permit");
+	edit(candidate, NB_OP_MODIFY, ENTRY("CALLS", "10") "/call", "NAMES");
+	check("step: policies that a commit makes are one step, and no hook",
+	      step_commit(candidate, 0xf));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/action", "deny");
+	check("step: a changed list is in the set with the map that names it and its caller",
+	      step_commit(candidate, 0x7));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv6") "/entry[sequence='5']/action", "deny");
+	/* the maps depend on a name, whatever its family is */
+	check("step: a changed list leaves the list of the other family out",
+	      step_commit(candidate, 0xe));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_LIST("ipv4") "/entry[sequence='5']/action", "permit");
+	dispatch_at_applied = true;
+	ok = step_commit(candidate, 0x7);
+	dispatch_at_applied = false;
+	check("step: a dispatch runs it, and its set stays open until the end",
+	      ok && step_set_at_applied == 0x7);
+
+	list = prefix_list_lookup(AFI_IP, "S");
+	reset_counts();
+	step_calls = step_set = 0;
+	prefix_list_changed(list);
+	check("step: a change outside of a commit is a step of its own",
+	      step_calls == 1 && step_set == 0x7 && !hook_calls() && !step_touched());
+
+	/* the value stays, only its default flag changes */
+	step_calls = 0;
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, RMAP("NAMES") "/optimization-disabled", "false");
+	ok = commit(candidate) == NB_OK;
+	check("step: a commit that changes no policy has none", ok && !step_calls);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, RMAP("CALLS"), NULL);
+	edit(candidate, NB_OP_DESTROY, RMAP("NAMES"), NULL);
+	edit(candidate, NB_OP_DESTROY, S_LIST("ipv4"), NULL);
+	check("step: policies that go are in the set of whoever still holds them",
+	      step_commit(candidate, 0x7));
+
+	policy_hold_step_set(NULL);
+	for (unsigned int i = 0; i < array_size(step_object); i++) {
+		policy_object_release(step_object[i]);
+		step_object[i] = NULL;
+	}
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1187,6 +1300,7 @@ int main(int argc, char **argv)
 	clause_identity_cases();
 	augment_cases();
 	entry_rule_cases();
+	step_cases();
 	printf("end.\n");
 
 	hook_unregister(nb_transaction_applied, applied);
