@@ -1659,16 +1659,20 @@ def test_frr_reload_c_locale_text(tgen):
     section = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     old_section = json.dumps(EXPECTED, indent=2) + "\n"
     policy = copy(EXPECTED)
-    policy[policy_model.FILTER] = {
-        "prefix-list": [
-            policy_model.prefix_list(
-                "ipv4", name, policy_model.prefix(5, "permit", "10.0.0.0/8")
-            )
-        ]
-    }
-    policy[policy_model.ROUTE_MAP] = {
-        "route-map": [policy_model.route_map(name, policy_model.entry(10, "permit"))]
-    }
+    policy.update(
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", name, policy_model.prefix(5, "permit", "10.0.0.0/8")
+                )
+            ]
+        )
+    )
+    policy.update(
+        policy_model.route_maps(
+            policy_model.route_map(name, policy_model.entry(10, "permit"))
+        )
+    )
     policy_section = json.dumps(policy, indent=2, ensure_ascii=False) + "\n"
     path = "/tmp/locale-text.conf"
     vtysh_conf = "/etc/frr/vtysh.conf"

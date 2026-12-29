@@ -34,27 +34,23 @@ def tgen(request):
     tgen.stop_topology()
 
 
-# a prefix-list and an access-list named case, with one entry each
-PLIST = policy_model.at_prefix_list("ipv4", "case")
-ACL = policy_model.at_access_list("ipv4", "case")
-
-
 def case_list(kind, entry):
     "The list case of kind (prefix-list, access-list) with entry, as model data."
-    return {
-        policy_model.FILTER: {
-            kind: [{"type": "ipv4", "name": "case", "entry": [entry]}]
-        }
-    }
+    return policy_model.of_kind(
+        kind, policy_model.filter_list(kind, "ipv4", "case", entry)
+    )
 
 
-def case_entries(router, xpath):
-    "The entries of the list at xpath in mgmtd's running datastore."
-    tree = datastore(router, "running", xpath)
-    kinds = ("frr-filter:prefix-list", "frr-filter:access-list")
-    lists = [v for k, v in tree.items() if k in kinds]
-    assert len(lists) == 1 and len(lists[0]) == 1, "no list at %s: %s" % (xpath, tree)
-    return lists[0][0]["entry"]
+def case_xpath(kind):
+    return policy_model.at_filter_list(kind, "ipv4", "case")
+
+
+def case_entries(router, kind):
+    "The entries of the list case of kind in mgmtd's running datastore."
+    tree = datastore(router, "running", case_xpath(kind))
+    lists = policy_model.listed(tree, kind)
+    assert len(tree) == 1 and len(lists) == 1, "no %s case: %s" % (kind, tree)
+    return policy_model.entries(tree, kind, "case")
 
 
 def test_choice_case_switch(tgen):
@@ -67,17 +63,21 @@ def test_choice_case_switch(tgen):
     native_edit_ok(r1, "merge", "/", case_list("prefix-list", prefix))
     deny_any = policy_model.prefix(10, "deny", "any")
     native_edit_ok(r1, "merge", "/", case_list("prefix-list", deny_any))
-    assert case_entries(r1, PLIST) == [deny_any]
+    assert case_entries(r1, "prefix-list") == [deny_any]
 
     network = {"address": "10.10.10.0", "mask": "0.0.0.255"}
-    entry = policy_model.entry(1, "permit", source_any=[None])
     native_edit_ok(
         r1,
         "merge",
         "/",
-        case_list("access-list", dict(entry, **{"destination-network": network})),
+        case_list(
+            "access-list",
+            policy_model.entry(
+                1, "permit", source_any=[None], destination_network=network
+            ),
+        ),
     )
-    any_any = dict(entry, **{"destination-any": [None]})
+    any_any = policy_model.entry(1, "permit", source_any=[None], destination_any=[None])
     section = json.dumps(case_list("access-list", any_any), indent=2)
     fname = topotest.get_file("yang-config json\n" + section + "\n")
     try:
@@ -85,6 +85,6 @@ def test_choice_case_switch(tgen):
     finally:
         os.unlink(fname)
     assert "%" not in out + err and "rror" not in out + err, out + err
-    assert case_entries(r1, ACL) == [any_any]
-    native_edit_ok(r1, "remove", PLIST)
-    native_edit_ok(r1, "remove", ACL)
+    assert case_entries(r1, "access-list") == [any_any]
+    native_edit_ok(r1, "remove", case_xpath("prefix-list"))
+    native_edit_ok(r1, "remove", case_xpath("access-list"))

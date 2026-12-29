@@ -20,7 +20,8 @@ import os
 import re
 
 import pytest
-from lib.policy_model import FILTER, ROUTE_MAP, running
+from lib import policy_model
+from lib.policy_model import running
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -52,9 +53,9 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def names(node, module, kind):
-    "The names of the objects of kind in module in mgmtd's running data."
-    return sorted(entry["name"] for entry in running(node, module).get(kind, []))
+def names(node, kind):
+    "The names of the objects of kind in mgmtd's running data."
+    return policy_model.names(running(node, policy_model.KINDS[kind]), kind)
 
 
 @pytest.mark.parametrize("router", ROUTERS)
@@ -66,9 +67,9 @@ def test_running_holds_every_section(tgen, router):
     @retry(retry_timeout=30)
     def check():
         got = {
-            "route-map": names(node, ROUTE_MAP, "route-map"),
-            "prefix-list": names(node, FILTER, "prefix-list"),
-            "access-list": names(node, FILTER, "access-list"),
+            "route-map": names(node, "route-map"),
+            "prefix-list": names(node, "prefix-list"),
+            "access-list": names(node, "access-list"),
         }
         want = {
             "route-map": ROUTE_MAPS,
