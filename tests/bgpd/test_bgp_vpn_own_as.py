@@ -17,6 +17,8 @@ for case in [
     "the setting of a group",
     "the leaves at the neighbor and at its group",
     "the value of labeled unicast",
+    "the setting of EVPN alone holds for a route by EVPN",
+    "the local-as of an EVPN neighbor",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:
