@@ -195,10 +195,19 @@ static void plist_q(struct prefix_list *plist)
 		q_calls_ipv6++;
 }
 
+/* the next call of the hook takes a hold of its own, in which the list N3 changes */
+static bool hold_in_hook;
+
 static void plist_add(struct prefix_list *plist)
 {
 	plist_add_calls++;
 	plist_q(plist);
+	if (!hold_in_hook)
+		return;
+	hold_in_hook = false;
+	policy_hold_begin();
+	policy_hold_record(POLICY_PREFIX_LIST, AFI_IP, "N3");
+	policy_hold_end(NULL, running_config->dnode);
 }
 
 static void plist_delete(struct prefix_list *plist)
@@ -442,6 +451,45 @@ static void received_list_cases(void)
 	check("object: a received filter changes no map that names a configured list",
 	      hook_calls() == 0 && !prefix_bgp_orf_lookup(AFI_IP, "P") &&
 		      prefix_list_lookup(AFI_IP, "P"));
+}
+
+#define N_LIST(n) "/frr-filter:lib/prefix-list[type='ipv4'][name='N" n "']"
+
+/* A hook that takes a hold of its own while others wait for their call. */
+static void hold_in_hook_cases(void)
+{
+	static const char *const lists[] = { N_LIST("1"), N_LIST("2"), N_LIST("3") };
+	unsigned int calls[2], i, dispatched;
+	struct nb_config *candidate;
+	char xpath[XPATH_MAXLEN];
+
+	for (dispatched = 0; dispatched < 2; dispatched++) {
+		candidate = nb_config_dup(running_config);
+		for (i = 0; i < array_size(lists); i++) {
+			snprintfrr(xpath, sizeof(xpath), "%s/entry[sequence='5']/action", lists[i]);
+			edit(candidate, NB_OP_MODIFY, xpath, "permit");
+			snprintfrr(xpath, sizeof(xpath), "%s/entry[sequence='5']/any", lists[i]);
+			edit(candidate, NB_OP_CREATE_EXCL, xpath, NULL);
+		}
+		commit(candidate);
+		candidate = nb_config_dup(running_config);
+		edit(candidate, NB_OP_MODIFY, N_LIST("1") "/entry[sequence='5']/action", "deny");
+		edit(candidate, NB_OP_MODIFY, N_LIST("2") "/entry[sequence='5']/action", "deny");
+		reset_counts();
+		hold_in_hook = true;
+		dispatch_at_applied = dispatched;
+		commit(candidate);
+		dispatch_at_applied = false;
+		calls[dispatched] = plist_add_calls;
+		candidate = nb_config_dup(running_config);
+		for (i = 0; i < array_size(lists); i++)
+			edit(candidate, NB_OP_DESTROY, lists[i], NULL);
+		commit(candidate);
+	}
+	printf("   calls of the add hook %u, with a dispatch %u\n", calls[0], calls[1]);
+	check("hold: a hold inside a hook calls what changed in it, the others are called once",
+	      calls[0] == 3);
+	check("hold: the same inside a hook that a dispatch calls", calls[1] == 3);
 }
 
 /* An aborted transaction calls nothing. */
@@ -1069,6 +1117,7 @@ int main(int argc, char **argv)
 	base_config();
 	once_per_name_cases();
 	received_list_cases();
+	hold_in_hook_cases();
 	abort_cases();
 	kept_object_cases();
 	same_object_cases();

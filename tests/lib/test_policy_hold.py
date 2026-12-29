@@ -18,6 +18,8 @@ CASES = [
     "hold: that leaf made implicit again calls no hook",
     "object: a received filter is a list of its own beside the configured one",
     "object: a received filter changes no map that names a configured list",
+    "hold: a hold inside a hook calls what changed in it, the others are called once",
+    "hold: the same inside a hook that a dispatch calls",
     "hold: an aborted transaction calls no hook and no applied hook",
     "hold: a deleted list reaches its delete hook with its name, not found by lookup",
     "hold: a deleted map reaches its delete hook once, not found by lookup",
