@@ -428,3 +428,4 @@ frr_northbound*
 /zebra/test_zebra_rnh_ask
 /zebra/test_zebra_rnh_key
 /zebra/test_zebra_rnh_word
+/zebra/test_vown

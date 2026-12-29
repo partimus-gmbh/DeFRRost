@@ -2058,6 +2058,18 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_l2_nhg.py \
 	# end
 
+# the owner of the devices with a virtual router's MAC. The program has the step in itself
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_vown
+endif
+tests_zebra_test_vown_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_vown_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_vown_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_vown_SOURCES = tests/zebra/test_vown.c
+EXTRA_DIST += \
+	tests/zebra/test_vown.py \
+	# end
+
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
 endif

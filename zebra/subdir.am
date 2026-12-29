@@ -92,6 +92,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_consumer_wire.c \
 	zebra/zebra_evpn_own.c \
 	zebra/zebra_evpn_own_wire.c \
+	zebra/zebra_vown.c \
 	zebra/zebra_vrrp_inst.c \
 	zebra/zebra_vrf_settings.c \
 	zebra/zebra_evpn_addr_owner.c \
@@ -291,6 +292,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_consumer_wire.h \
 	zebra/zebra_evpn_own.h \
 	zebra/zebra_evpn_own_wire.h \
+	zebra/zebra_vown.h \
 	zebra/zebra_vrrp_inst.h \
 	zebra/zebra_router_model.h \
 	zebra/zebra_services.h \

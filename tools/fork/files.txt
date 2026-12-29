@@ -958,6 +958,7 @@ tests/zebra/test_netlink_told.c
 tests/zebra/test_netlink_walk.c
 tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
+tests/zebra/test_vown.c
 tests/zebra/test_zebra_admin.c
 tests/zebra/test_zebra_bd_tenant.c
 tests/zebra/test_zebra_client_queue.c
@@ -1300,6 +1301,8 @@ zebra/zebra_tc_miss_child.h
 zebra/zebra_tc_miss_probe.c
 zebra/zebra_tc_miss_probe.h
 zebra/zebra_vlan_set.h
+zebra/zebra_vown.c
+zebra/zebra_vown.h
 zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
 zebra/zebra_vrrp_inst.c
