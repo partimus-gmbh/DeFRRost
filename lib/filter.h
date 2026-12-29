@@ -8,6 +8,7 @@
 #define _ZEBRA_FILTER_H
 
 #include "if.h"
+#include "policy_object.h"
 #include "prefix.h"
 
 #ifdef __cplusplus
@@ -111,31 +112,18 @@ struct filter {
 	} u;
 };
 
-/* Access list */
+/* The list of a name (lib/policy_object.h): one object, also while nothing defines the name. */
 struct access_list {
+	struct policy_object obj;
 	char *name;
 	char *remark;
-
-	struct access_master *master;
-
-	struct access_list *next;
-	struct access_list *prev;
 
 	struct filter *head;
 	struct filter *tail;
 };
 
-/* List of access_list. */
-struct access_list_list {
-	struct access_list *head;
-	struct access_list *tail;
-};
-
 /* Master structure of access_list. */
 struct access_master {
-	/* List of access_list which name is string. */
-	struct access_list_list str;
-
 	/* Hook function which is executed when new access_list is added. */
 	void (*add_hook)(struct access_list *);
 

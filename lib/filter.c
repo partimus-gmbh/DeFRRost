@@ -26,21 +26,18 @@ DEFINE_MTYPE_STATIC(LIB, ACCESS_FILTER, "Access Filter");
 
 /* Static structure for mac access_list's master. */
 static struct access_master access_master_mac = {
-	{NULL, NULL},
 	NULL,
 	NULL,
 };
 
 /* Static structure for IPv4 access_list's master. */
 static struct access_master access_master_ipv4 = {
-	{NULL, NULL},
 	NULL,
 	NULL,
 };
 
 /* Static structure for IPv6 access_list's master. */
 static struct access_master access_master_ipv6 = {
-	{NULL, NULL},
 	NULL,
 	NULL,
 };
@@ -64,18 +61,6 @@ static struct access_master *access_master_get(afi_t afi)
 	return NULL;
 }
 
-static afi_t access_master_afi(const struct access_master *master)
-{
-	if (master == &access_master_ipv4)
-		return AFI_IP;
-	if (master == &access_master_ipv6)
-		return AFI_IP6;
-	return AFI_L2VPN;
-}
-
-/* The lists deleted under the policy hold, until their delete hook ran. */
-static struct access_list **access_kept;
-
 /*
  * The daemon's hooks of a list. Under the policy hold they record the
  * list instead: the hold calls them once per list when it ends.
@@ -83,19 +68,17 @@ static struct access_list **access_kept;
 static void access_hook_add(struct access_list *access)
 {
 	if (policy_hold_active())
-		policy_hold_record(POLICY_ACCESS_LIST, access_master_afi(access->master),
-				   access->name);
-	else if (access->master->add_hook)
-		access->master->add_hook(access);
+		policy_hold_record(POLICY_ACCESS_LIST, access->obj.afi, access->name);
+	else if (access_master_get(access->obj.afi)->add_hook)
+		access_master_get(access->obj.afi)->add_hook(access);
 }
 
 static void access_hook_delete(struct access_list *access)
 {
 	if (policy_hold_active())
-		policy_hold_record(POLICY_ACCESS_LIST, access_master_afi(access->master),
-				   access->name);
-	else if (access->master->delete_hook)
-		access->master->delete_hook(access);
+		policy_hold_record(POLICY_ACCESS_LIST, access->obj.afi, access->name);
+	else if (access_master_get(access->obj.afi)->delete_hook)
+		access_master_get(access->obj.afi)->delete_hook(access);
 }
 
 /* Allocate new filter structure. */
@@ -306,185 +289,145 @@ static int filter_match_zebra_sadr(struct filter *mfilter, const struct prefix *
 		return 0;
 }
 
-/* Allocate new access list structure. */
-static struct access_list *access_list_new(void)
+static struct access_list *access_list_of(struct policy_object *obj)
 {
-	return XCALLOC(MTYPE_ACCESS_LIST, sizeof(struct access_list));
+	return obj ? container_of(obj, struct access_list, obj) : NULL;
 }
 
-/* Free allocated access_list. */
-static void access_list_free(struct access_list *access)
+static struct policy_object *access_list_object_new(const char *name)
 {
+	struct access_list *access = XCALLOC(MTYPE_ACCESS_LIST, sizeof(struct access_list));
+
+	access->name = XSTRDUP(MTYPE_ACCESS_LIST_STR, name);
+	access->obj.name = access->name;
+	return &access->obj;
+}
+
+static void access_list_object_free(struct policy_object *obj)
+{
+	struct access_list *access = access_list_of(obj);
+
+	XFREE(MTYPE_TMP, access->remark);
+	XFREE(MTYPE_ACCESS_LIST_STR, access->name);
 	XFREE(MTYPE_ACCESS_LIST, access);
 }
 
-/* Delete access_list from access_master and free it. */
+/* The place of an entry is its sequence. */
+static void access_list_filter_exchange(struct policy_object *obj, void *out, void *in)
+{
+	struct access_list *access = access_list_of(obj);
+	struct filter *filter = out, *prev;
+
+	if (filter) {
+		if (filter->next)
+			filter->next->prev = filter->prev;
+		else
+			access->tail = filter->prev;
+		if (filter->prev)
+			filter->prev->next = filter->next;
+		else
+			access->head = filter->next;
+		filter->next = filter->prev = NULL;
+	}
+
+	filter = in;
+	if (filter) {
+		prev = access->tail;
+		while (prev && prev->seq >= filter->seq)
+			prev = prev->prev;
+		filter->prev = prev;
+		filter->next = prev ? prev->next : access->head;
+		if (filter->next)
+			filter->next->prev = filter;
+		else
+			access->tail = filter;
+		if (prev)
+			prev->next = filter;
+		else
+			access->head = filter;
+	}
+}
+
+static void access_list_part_free(struct policy_object *obj, void *part)
+{
+	filter_free(part);
+}
+
+/* A part of a list is one entry (struct filter). */
+static const struct policy_object_ops access_list_object_ops = {
+	.object_new = access_list_object_new,
+	.object_free = access_list_object_free,
+	.exchange = access_list_filter_exchange,
+	.part_free = access_list_part_free,
+};
+
+static void __attribute__((_CONSTRUCTOR(1000))) access_list_object_setup(void)
+{
+	policy_object_ops_set(POLICY_ACCESS_LIST, &access_list_object_ops);
+}
+
+/* Nothing defines the list any more. The object stays for whoever holds it. */
 void access_list_delete(struct access_list *access)
 {
-	struct filter *filter;
-	struct filter *next;
-	struct access_list_list *list;
-	struct access_master *master;
-
-	for (filter = access->head; filter; filter = next) {
-		next = filter->next;
-		filter_free(filter);
-	}
-
-	master = access->master;
-
-	list = &master->str;
-
-	if (access->next)
-		access->next->prev = access->prev;
-	else
-		list->tail = access->prev;
-
-	if (access->prev)
-		access->prev->next = access->next;
-	else
-		list->head = access->next;
+	policy_object_hold(&access->obj);
+	while (access->head)
+		policy_object_edit(&access->obj, access->head, NULL);
+	XFREE(MTYPE_TMP, access->remark);
+	policy_object_undefine(&access->obj);
 
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
-
-	if (policy_hold_active()) {
-		access_hook_delete(access);
-		access->head = access->tail = NULL;
-		access->next = access->prev = NULL;
-		*darr_append(access_kept) = access;
-		return;
-	}
-
-	if (master->delete_hook)
-		master->delete_hook(access);
-
-	XFREE(MTYPE_ACCESS_LIST_STR, access->name);
-
-	XFREE(MTYPE_TMP, access->remark);
-
-	access_list_free(access);
+	access_hook_delete(access);
+	policy_object_release(&access->obj);
 }
 
 void access_list_hold_release(int afi, const char *name)
 {
-	struct access_list *live = access_list_lookup(afi, name);
 	struct access_master *master = access_master_get(afi);
-	struct access_list *kept = NULL;
-	uint i;
+	struct access_list *access = access_list_of(
+		policy_object_find(POLICY_ACCESS_LIST, afi, POLICY_SPACE_CONFIG, name));
 
-	for (i = 0; i < darr_len(access_kept); i++)
-		if (access_kept[i]->master == master && !strcmp(access_kept[i]->name, name)) {
-			kept = access_kept[i];
-			darr_remove(access_kept, i);
-			break;
-		}
-
-	if (live) {
+	/* the commit has a list in hand that went in it, so the hook reads its name */
+	if (!access)
+		return;
+	if (access->obj.present) {
 		if (master->add_hook)
-			master->add_hook(live);
-	} else if (kept) {
-		if (master->delete_hook)
-			master->delete_hook(kept);
-	}
-
-	if (kept) {
-		XFREE(MTYPE_ACCESS_LIST_STR, kept->name);
-		XFREE(MTYPE_TMP, kept->remark);
-		access_list_free(kept);
-	}
-	if (!darr_len(access_kept))
-		darr_free(access_kept);
+			master->add_hook(access);
+	} else if (master->delete_hook)
+		master->delete_hook(access);
 }
 
-/* Insert new access list to list of access_list.  Each access_list
-   is sorted by the name. */
-static struct access_list *access_list_insert(afi_t afi, const char *name)
-{
-	struct access_list *access;
-	struct access_list *point;
-	struct access_list_list *alist;
-	struct access_master *master;
-
-	master = access_master_get(afi);
-	if (master == NULL)
-		return NULL;
-
-	/* Allocate new access_list and copy given name. */
-	access = access_list_new();
-	access->name = XSTRDUP(MTYPE_ACCESS_LIST_STR, name);
-	access->master = master;
-
-	/* Set access_list to string list. */
-	alist = &master->str;
-
-	/* Set point to insertion point. */
-	for (point = alist->head; point; point = point->next)
-		if (strcmp(point->name, name) >= 0)
-			break;
-
-	/* In case of this is the first element of master. */
-	if (alist->head == NULL) {
-		alist->head = alist->tail = access;
-		return access;
-	}
-
-	/* In case of insertion is made at the tail of access_list. */
-	if (point == NULL) {
-		access->prev = alist->tail;
-		alist->tail->next = access;
-		alist->tail = access;
-		return access;
-	}
-
-	/* In case of insertion is made at the head of access_list. */
-	if (point == alist->head) {
-		access->next = alist->head;
-		alist->head->prev = access;
-		alist->head = access;
-		return access;
-	}
-
-	/* Insertion is made at middle of the access_list. */
-	access->next = point;
-	access->prev = point->prev;
-
-	if (point->prev)
-		point->prev->next = access;
-	point->prev = access;
-
-	return access;
-}
-
-/* Lookup access_list from list of access_list by name. */
+/* Lookup access_list by name. */
 struct access_list *access_list_lookup(afi_t afi, const char *name)
 {
-	struct access_list *access;
-	struct access_master *master;
+	struct policy_object *obj;
 
-	if (name == NULL)
+	if (!name)
 		return NULL;
+	obj = policy_object_find(POLICY_ACCESS_LIST, afi, POLICY_SPACE_CONFIG, name);
+	return obj && obj->present ? access_list_of(obj) : NULL;
+}
 
-	master = access_master_get(afi);
-	if (master == NULL)
-		return NULL;
+/* The list behind access in the order of the names, the first one for NULL. */
+static struct access_list *access_list_next(afi_t afi, struct access_list *access)
+{
+	struct policy_object *obj = access ? &access->obj : NULL;
 
-	for (access = master->str.head; access; access = access->next)
-		if (strcmp(access->name, name) == 0)
-			return access;
-
-	return NULL;
+	do
+		obj = policy_object_next(POLICY_ACCESS_LIST, afi, POLICY_SPACE_CONFIG, obj);
+	while (obj && !obj->present);
+	return access_list_of(obj);
 }
 
 /* Get access list from list of access_list.  If there isn't matched
    access_list create new one and return it. */
 struct access_list *access_list_get(afi_t afi, const char *name)
 {
-	struct access_list *access;
+	struct access_list *access = access_list_lookup(afi, name);
 
-	access = access_list_lookup(afi, name);
-	if (access == NULL)
-		access = access_list_insert(afi, name);
-	return access;
+	if (access || !access_master_get(afi))
+		return access;
+	return access_list_of(
+		policy_object_define(POLICY_ACCESS_LIST, afi, POLICY_SPACE_CONFIG, name));
 }
 
 /* Apply access list to object (which should be struct prefix *). */
@@ -494,7 +437,7 @@ enum filter_type access_list_apply(struct access_list *access,
 	struct filter *filter;
 	const struct prefix *p = (const struct prefix *)object;
 
-	if (access == NULL)
+	if (access == NULL || !access->obj.present)
 		return FILTER_DENY;
 
 	for (filter = access->head; filter; filter = filter->next) {
@@ -515,7 +458,7 @@ enum filter_type access_list_apply_sadr(struct access_list *access, union prefix
 {
 	struct filter *filter;
 
-	if (access == NULL)
+	if (access == NULL || !access->obj.present)
 		return FILTER_DENY;
 
 	for (filter = access->head; filter; filter = filter->next) {
@@ -591,17 +534,7 @@ static struct filter *filter_seq_check(struct access_list *access,
 void access_list_filter_delete(struct access_list *access,
 			       struct filter *filter)
 {
-	if (filter->next)
-		filter->next->prev = filter->prev;
-	else
-		access->tail = filter->prev;
-
-	if (filter->prev)
-		filter->prev->next = filter->next;
-	else
-		access->head = filter->next;
-
-	filter_free(filter);
+	policy_object_edit(&access->obj, filter, NULL);
 
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 	/* Run hook function. */
@@ -612,47 +545,16 @@ void access_list_filter_delete(struct access_list *access,
 void access_list_filter_add(struct access_list *access,
 			    struct filter *filter)
 {
-	struct filter *replace;
-	struct filter *point;
+	struct filter *replace = NULL;
 
 	/* Automatic assignment of seq no. */
 	if (filter->seq == -1)
 		filter->seq = filter_new_seq_get(access);
 
-	if (access->tail && filter->seq > access->tail->seq)
-		point = NULL;
-	else {
-		/* Is there any same seq access list filter? */
+	/* Is there any same seq access list filter? */
+	if (access->tail && filter->seq <= access->tail->seq)
 		replace = filter_seq_check(access, filter->seq);
-		if (replace)
-			access_list_filter_delete(access, replace);
-
-		/* Check insert point. */
-		for (point = access->head; point; point = point->next)
-			if (point->seq >= filter->seq)
-				break;
-	}
-
-	/* In case of this is the first element of the list. */
-	filter->next = point;
-
-	if (point) {
-		if (point->prev)
-			point->prev->next = filter;
-		else
-			access->head = filter;
-
-		filter->prev = point->prev;
-		point->prev = filter;
-	} else {
-		if (access->tail)
-			access->tail->next = filter;
-		else
-			access->head = filter;
-
-		filter->prev = access->tail;
-		access->tail = filter;
-	}
+	policy_object_edit(&access->obj, replace, filter);
 }
 
 void access_list_filter_update(struct access_list *access)
@@ -695,14 +597,12 @@ static int filter_show(struct vty *vty, const char *name, afi_t afi,
 		       bool use_json)
 {
 	struct access_list *access;
-	struct access_master *master;
 	struct filter *mfilter;
 	struct filter_cisco *filter;
 	bool first;
 	json_object *json = NULL;
 
-	master = access_master_get(afi);
-	if (master == NULL) {
+	if (!access_master_get(afi)) {
 		if (use_json)
 			vty_out(vty, "{}\n");
 		return 0;
@@ -713,7 +613,7 @@ static int filter_show(struct vty *vty, const char *name, afi_t afi,
 	else
 		vty_out(vty, "%s:\n", frr_protoname);
 
-	for (access = master->str.head; access; access = access->next) {
+	for (access = access_list_next(afi, NULL); access; access = access_list_next(afi, access)) {
 		json_object *json_acl = NULL;
 		json_object *json_rules = NULL;
 
@@ -992,20 +892,9 @@ static void config_write_access_zebra(struct vty *vty, struct filter *mfilter,
 static void access_list_reset_mac(void)
 {
 	struct access_list *access;
-	struct access_list *next;
-	struct access_master *master;
 
-	master = access_master_get(AFI_L2VPN);
-	if (master == NULL)
-		return;
-
-	for (access = master->str.head; access; access = next) {
-		next = access->next;
+	while ((access = access_list_next(AFI_L2VPN, NULL)))
 		access_list_delete(access);
-	}
-
-	assert(master->str.head == NULL);
-	assert(master->str.tail == NULL);
 }
 
 /* Install vty related command. */
@@ -1018,20 +907,9 @@ static void access_list_init_mac(void)
 static void access_list_reset_ipv4(void)
 {
 	struct access_list *access;
-	struct access_list *next;
-	struct access_master *master;
 
-	master = access_master_get(AFI_IP);
-	if (master == NULL)
-		return;
-
-	for (access = master->str.head; access; access = next) {
-		next = access->next;
+	while ((access = access_list_next(AFI_IP, NULL)))
 		access_list_delete(access);
-	}
-
-	assert(master->str.head == NULL);
-	assert(master->str.tail == NULL);
 }
 
 /* Install vty related command. */
@@ -1045,17 +923,9 @@ static void access_list_autocomplete_afi(afi_t afi, vector comps,
 					 struct cmd_token *token)
 {
 	struct access_list *access;
-	struct access_list *next;
-	struct access_master *master;
 
-	master = access_master_get(afi);
-	if (master == NULL)
-		return;
-
-	for (access = master->str.head; access; access = next) {
-		next = access->next;
+	for (access = access_list_next(afi, NULL); access; access = access_list_next(afi, access))
 		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, access->name));
-	}
 }
 
 static void access_list_autocomplete(vector comps, struct cmd_token *token)
@@ -1094,20 +964,9 @@ static const struct cmd_variable_handler access_list_handlers[] = {
 static void access_list_reset_ipv6(void)
 {
 	struct access_list *access;
-	struct access_list *next;
-	struct access_master *master;
 
-	master = access_master_get(AFI_IP6);
-	if (master == NULL)
-		return;
-
-	for (access = master->str.head; access; access = next) {
-		next = access->next;
+	while ((access = access_list_next(AFI_IP6, NULL)))
 		access_list_delete(access);
-	}
-
-	assert(master->str.head == NULL);
-	assert(master->str.tail == NULL);
 }
 
 static void access_list_init_ipv6(void)

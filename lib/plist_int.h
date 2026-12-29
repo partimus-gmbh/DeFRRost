@@ -7,24 +7,22 @@
 #ifndef _QUAGGA_PLIST_INT_H
 #define _QUAGGA_PLIST_INT_H
 
+#include "policy_object.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct pltrie_table;
 
-PREDECL_RBTREE_UNIQ(plist);
-
+/* The list of a name (lib/policy_object.h): one object, also while nothing defines the name. */
 struct prefix_list {
+	struct policy_object obj;
 	char *name;
 	char *desc;
 
-	struct prefix_master *master;
-
 	int count;
 	int rangecount;
-
-	struct plist_item plist_item;
 
 	struct prefix_list_entry *head;
 	struct prefix_list_entry *tail;

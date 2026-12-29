@@ -24,6 +24,13 @@ enum prefix_list_type {
 struct prefix_list;
 struct prefix_list_entry;
 
+/*
+ * The spaces of the names (lib/policy_object.h): 0 is the configuration.
+ * bgpd keeps the lists its neighbors send as outbound filters in one of
+ * their own. A map names a list of the configuration only.
+ */
+#define PREFIX_LIST_SPACE_ORF 1
+
 struct orf_prefix {
 	uint32_t seq;
 	uint8_t ge;
@@ -78,8 +85,7 @@ extern void prefix_bgp_orf_remove_all(afi_t afi, char *name);
 extern int prefix_bgp_show_prefix_list(struct vty *vty, afi_t afi, char *name,
 				       bool use_json);
 
-extern struct prefix_list *prefix_list_get(afi_t afi, int orf,
-					   const char *name);
+extern struct prefix_list *prefix_list_get(afi_t afi, unsigned int space, const char *name);
 extern void prefix_list_delete(struct prefix_list *plist);
 extern int64_t prefix_new_seq_get(struct prefix_list *plist);
 
