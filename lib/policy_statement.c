@@ -487,7 +487,7 @@ static bool entry_matches(const struct policy_body *body, const struct entry *en
 	return !entry->called || called_accepts(entry->called, route, depth);
 }
 
-/* POLICY_FLOW_STATEMENT: it did not decide. Else the decider is in result. */
+/* POLICY_FLOW_STATEMENT: it did not decide. result has the decider when an entry or the default did. */
 static enum policy_flow statement_walk(const struct policy_statement *statement,
 				       const struct policy_route *route, unsigned int depth,
 				       struct policy_result *result)
@@ -513,17 +513,20 @@ static enum policy_flow statement_walk(const struct policy_statement *statement,
 		flow = policy_flow_entry(matches, entry->type);
 		if (flow == POLICY_FLOW_ENTRY)
 			continue;
-		result->decider = POLICY_DECIDER_ENTRY;
-		result->entry = i;
+		if (flow != POLICY_FLOW_STATEMENT) {
+			result->decider = POLICY_DECIDER_ENTRY;
+			result->entry = i;
+		}
 		return flow;
 	}
 
 	matches = body->has_fallback && !body->fallback.broken;
 	if (matches)
 		actions_run(body, &body->fallback, route);
-	result->decider = POLICY_DECIDER_DEFAULT;
-	result->entry = 0;
-	return policy_flow_default(matches, body->fallback.type);
+	flow = policy_flow_default(matches, body->fallback.type);
+	if (flow != POLICY_FLOW_STATEMENT)
+		result->decider = POLICY_DECIDER_DEFAULT;
+	return flow;
 }
 
 static bool chain_walk(struct policy_statement *const *chain, unsigned int count,
@@ -535,13 +538,12 @@ static bool chain_walk(struct policy_statement *const *chain, unsigned int count
 
 	*result = (struct policy_result){ .decider = POLICY_DECIDER_NONE };
 	for (i = 0; i < count && flow == POLICY_FLOW_STATEMENT; i++) {
-		result->statement = i;
 		flow = statement_walk(chain[i], route, depth, result);
+		if (result->decider != POLICY_DECIDER_NONE)
+			result->statement = i;
 	}
-	if (flow == POLICY_FLOW_STATEMENT) {
-		*result = (struct policy_result){ .decider = POLICY_DECIDER_NONE };
+	if (flow == POLICY_FLOW_STATEMENT)
 		flow = policy_flow_end();
-	}
 	result->accept = flow == POLICY_FLOW_ACCEPT;
 	return result->accept;
 }
