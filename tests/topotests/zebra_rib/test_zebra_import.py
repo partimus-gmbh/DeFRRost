@@ -227,7 +227,7 @@ def teardown_module():
 
 def route_maps(r1):
     "The names of the route-maps in mgmtd's running data."
-    return [m["name"] for m in running(r1, policy_model.ROUTE_MAP).get("route-map", [])]
+    return policy_model.names(running(r1, policy_model.ROUTE_MAP), "route-map")
 
 
 def test_zebra_urib_import(request):

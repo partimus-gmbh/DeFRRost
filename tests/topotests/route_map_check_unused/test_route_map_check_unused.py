@@ -71,7 +71,7 @@ def test_route_map_check_unused():
                             "cpuTimeMS": 0,
                             "inactiveClauses": [
                                 {
-                                    "clause": "frr-bgp-route-map:weight",
+                                    "clause": policy_model.action_name("weight"),
                                     "reason": "not applied by this daemon",
                                 }
                             ],
@@ -95,7 +95,7 @@ def test_route_map_check_unused():
                             "cpuTimeMS": 0,
                             "inactiveClauses": [
                                 {
-                                    "clause": "frr-bgp-route-map:weight",
+                                    "clause": policy_model.action_name("weight"),
                                     "reason": "not applied by this daemon",
                                 }
                             ],
@@ -119,7 +119,7 @@ def test_route_map_check_unused():
                             "cpuTimeMS": 0,
                             "inactiveClauses": [
                                 {
-                                    "clause": "frr-bgp-route-map:weight",
+                                    "clause": policy_model.action_name("weight"),
                                     "reason": "not applied by this daemon",
                                 }
                             ],
@@ -143,7 +143,7 @@ def test_route_map_check_unused():
                             "cpuTimeMS": 0,
                             "inactiveClauses": [
                                 {
-                                    "clause": "frr-bgp-route-map:weight",
+                                    "clause": policy_model.action_name("weight"),
                                     "reason": "not applied by this daemon",
                                 }
                             ],
