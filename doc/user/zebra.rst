@@ -407,6 +407,8 @@ neighbor of a VTEP that left before a restart of zebra stays as long from the
 moment on when zebra removes the routes of before the restart: at its start, or
 with the option ``-K`` when that time is over. A longer keep-time than the default
 counts for it if the configuration comes within 190 seconds behind that moment.
+A shorter one does not: such a neighbor stays for 190 seconds from there on, also
+when a route has used it since and is gone again.
 All of them go with their device, also when that is set down. ``show evpn next-hops svd ip ADDRESS json`` says in
 ``unusedStaysForSeconds`` how long a neighbor without a route still stays, once
 its time runs.
