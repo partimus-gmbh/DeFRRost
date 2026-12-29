@@ -400,13 +400,149 @@ bool policy_chain_answer(struct policy_statement *const *chain, unsigned int cou
 	return false;
 }
 
+static void actions_run(const struct policy_body *body, const struct entry *entry,
+			const struct policy_route *route)
+{
+	const struct action *action;
+	uint32_t i;
+
+	/* a place that only decides */
+	if (!route->ops)
+		return;
+	for (i = entry->actions; i < entry->actions_end; i++) {
+		action = &body->actions[i];
+		action->type->change(action->value, route->prefix, route->set);
+	}
+}
+
+static bool chain_walk(struct policy_statement *const *chain, unsigned int count,
+		       const struct policy_route *route, unsigned int depth,
+		       struct policy_result *result);
+
+/*
+ * The condition `policy`: the called statement accepts the route, as a chain
+ * of one, and what it changed stays. When it does not, nothing of it stays.
+ */
+static bool called_accepts(struct policy_statement *called, const struct policy_route *route,
+			   unsigned int depth)
+{
+	struct policy_route inner = *route;
+	struct policy_result result;
+
+	if (depth == POLICY_DEPTH_MAX) {
+		flog_warn(EC_LIB_RMAP_RECURSION_LIMIT,
+			  "policy statement %s: more than %d calls behind each other, not asked",
+			  called->name, POLICY_DEPTH_MAX);
+		return false;
+	}
+	if (!route->ops || !policy_chain_answer(&called, 1, POLICY_ASK_CHANGES, route->family))
+		return chain_walk(&called, 1, route, depth + 1, &result);
+
+	inner.set = route->ops->copy(route->set);
+	if (route->match == route->set)
+		inner.match = inner.set;
+	if (!chain_walk(&called, 1, &inner, depth + 1, &result)) {
+		route->ops->drop(inner.set);
+		return false;
+	}
+	route->ops->take(route->set, inner.set);
+	return true;
+}
+
+/* The family first, a called statement last: it is the one condition that can change the route. */
+static bool entry_matches(const struct policy_body *body, const struct entry *entry,
+			  const struct policy_route *route, unsigned int depth)
+{
+	const struct condition *condition;
+	uint32_t i;
+
+	if (entry->broken || !CHECK_FLAG(entry->families, 1U << route->family))
+		return false;
+	for (i = entry->conditions; i < entry->conditions_end; i++) {
+		condition = &body->conditions[i];
+		if (!condition->type->holds(condition->value, route->prefix, route->match))
+			return false;
+	}
+	return !entry->called || called_accepts(entry->called, route, depth);
+}
+
+/* POLICY_FLOW_STATEMENT: it did not decide. Else the decider is in result. */
+static enum policy_flow statement_walk(const struct policy_statement *statement,
+				       const struct policy_route *route, unsigned int depth,
+				       struct policy_result *result)
+{
+	const struct policy_body *body = statement->body;
+	struct policy_candidates candidates;
+	const struct entry *entry;
+	enum policy_flow flow;
+	uint32_t count, i;
+	bool matches;
+
+	if (!body)
+		return POLICY_FLOW_REJECT;
+
+	count = darr_len(body->entries);
+	policy_candidates_start(&candidates, statement->index, route->prefix);
+	for (i = policy_candidates_next(&candidates, 0); i < count;
+	     i = policy_candidates_next(&candidates, i + 1)) {
+		entry = &body->entries[i];
+		matches = entry_matches(body, entry, route, depth);
+		if (matches)
+			actions_run(body, entry, route);
+		flow = policy_flow_entry(matches, entry->type);
+		if (flow == POLICY_FLOW_ENTRY)
+			continue;
+		result->decider = POLICY_DECIDER_ENTRY;
+		result->entry = i;
+		return flow;
+	}
+
+	matches = body->has_fallback && !body->fallback.broken;
+	if (matches)
+		actions_run(body, &body->fallback, route);
+	result->decider = POLICY_DECIDER_DEFAULT;
+	result->entry = 0;
+	return policy_flow_default(matches, body->fallback.type);
+}
+
+static bool chain_walk(struct policy_statement *const *chain, unsigned int count,
+		       const struct policy_route *route, unsigned int depth,
+		       struct policy_result *result)
+{
+	enum policy_flow flow = POLICY_FLOW_STATEMENT;
+	unsigned int i;
+
+	*result = (struct policy_result){ .decider = POLICY_DECIDER_NONE };
+	for (i = 0; i < count && flow == POLICY_FLOW_STATEMENT; i++) {
+		result->statement = i;
+		flow = statement_walk(chain[i], route, depth, result);
+	}
+	if (flow == POLICY_FLOW_STATEMENT) {
+		*result = (struct policy_result){ .decider = POLICY_DECIDER_NONE };
+		flow = policy_flow_end();
+	}
+	result->accept = flow == POLICY_FLOW_ACCEPT;
+	return result->accept;
+}
+
 bool policy_apply(struct policy_statement *const *chain, unsigned int count,
 		  const struct policy_route *route, struct policy_result *result)
 {
-	return false;
+	struct policy_result unread;
+
+	return chain_walk(chain, count, route, 0, result ? result : &unread);
 }
 
 int policy_decider_cmp(const struct policy_result *a, const struct policy_result *b)
 {
-	return 0;
+	/* the end of the chain is the first value of the enum and stands last */
+	bool a_none = a->decider == POLICY_DECIDER_NONE, b_none = b->decider == POLICY_DECIDER_NONE;
+
+	if (a_none || b_none)
+		return numcmp(a_none, b_none);
+	if (a->statement != b->statement)
+		return numcmp(a->statement, b->statement);
+	if (a->decider != b->decider)
+		return numcmp(a->decider, b->decider);
+	return numcmp(a->entry, b->entry);
 }

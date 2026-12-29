@@ -39,6 +39,18 @@ enum policy_flow {
 /* An entry with an action of type was asked. The changes of one that matches are made. */
 static inline enum policy_flow policy_flow_entry(bool matches, enum policy_type type)
 {
+	if (!matches)
+		return POLICY_FLOW_ENTRY;
+	switch (type) {
+	case POLICY_ACCEPT:
+		return POLICY_FLOW_ACCEPT;
+	case POLICY_REJECT:
+		return POLICY_FLOW_REJECT;
+	case POLICY_NEXT_ENTRY:
+		return POLICY_FLOW_ENTRY;
+	case POLICY_NEXT_POLICY:
+		return POLICY_FLOW_STATEMENT;
+	}
 	return POLICY_FLOW_REJECT;
 }
 
@@ -48,7 +60,7 @@ static inline enum policy_flow policy_flow_entry(bool matches, enum policy_type 
  */
 static inline enum policy_flow policy_flow_default(bool set, enum policy_type type)
 {
-	return POLICY_FLOW_REJECT;
+	return set ? policy_flow_entry(true, type) : POLICY_FLOW_STATEMENT;
 }
 
 /* No statement decided. */
