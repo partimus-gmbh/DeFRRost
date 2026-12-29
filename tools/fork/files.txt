@@ -717,6 +717,7 @@ tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
 tests/pbrd/test_pbr_rule_state.c
+tests/pimd/test_pim_autorp_lists.c
 tests/pimd/test_pim_routemap_clauses.c
 tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
