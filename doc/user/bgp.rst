@@ -2142,7 +2142,7 @@ of ``dmz`` take their own EVPN forwarding.
 .. _bgp-vrf-leak-both-ways:
 
 Two tenants that import from each other
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Two tenants of an EVPN fabric can import each other's routes, each with an
 ``import-from-instance`` entry for the other one or by the route targets of
@@ -2793,8 +2793,8 @@ same:
 - ``single-active``: one PE for each VLAN, the others drop each frame of the VLAN
   in both directions (RFC 7432 section 14.1.1). For a switch, or a network of
   switches, with a separate port to each PE. Never for a bundle: it would go on
-  sending a part of its flows to the PE that drops them. At the PE the port still has
-  to be a bond, one with one member (:ref:`evpn-es-plain-port`).
+  sending a part of its flows to the PE that drops them. At the PE no bond is needed
+  for one single port (:ref:`what the port can be <evpn-es-plain-port>`).
 - ``port-active``: one PE for all VLANs of the port (RFC 9786). For a host with one
   bond to all PEs, with LACP or in active-backup mode. The other PEs tell the host to
   send nothing to them, see :ref:`evpn-port-active-segments`.
