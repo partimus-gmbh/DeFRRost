@@ -19,6 +19,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from lib.mgmt_edit import edits_ok, native_edit_ok
 
 from handover_events import (
@@ -351,39 +352,30 @@ def without_the_words(leaf, direction, on):
         % (LO[name], direction)
         for name in REFLECTORS
     ]
-    policy = "/frr-bgp-policy:bgp-policy"
     if not on:
         for neighbor in neighbors:
             native_edit_ok(leaf, "remove", neighbor)
-        native_edit_ok(leaf, "remove", "/frr-route-map:lib/route-map[name='WORDS']")
+        native_edit_ok(leaf, "remove", policy_model.at_route_map("WORDS"))
         native_edit_ok(
-            leaf, "remove", policy + "/extended-community-list[name='WORDS']"
+            leaf,
+            "remove",
+            policy_model.at_community_list("WORDS", kind="extended-community-list"),
         )
         return
-    entry = {
-        "sequence": 10,
-        "action": "permit",
-        "set-action": [
-            {
-                "action": "frr-bgp-route-map:extended-comm-list-delete",
-                "rmap-set-action": {"frr-bgp-route-map:comm-list-name": "WORDS"},
-            }
-        ],
-    }
+    words = policy_model.community_list(
+        "WORDS",
+        policy_model.entry(5, "permit", regex="^handover-"),
+        form="expanded",
+    )
+    entry = policy_model.entry(
+        10,
+        "permit",
+        actions=[policy_model.action("extended-comm-list-delete", "WORDS")],
+    )
     family = {"l2vpn-evpn": {direction + "-route-map": "WORDS"}}
     tree = {
-        "frr-bgp-policy:bgp-policy": {
-            "extended-community-list": [
-                {
-                    "name": "WORDS",
-                    "type": "expanded",
-                    "entry": [
-                        {"sequence": 5, "action": "permit", "regex": "^handover-"}
-                    ],
-                }
-            ]
-        },
-        "frr-route-map:lib": {"route-map": [{"name": "WORDS", "entry": [entry]}]},
+        **policy_model.bgp_lists(extended_community=[words]),
+        **policy_model.route_maps(policy_model.route_map("WORDS", entry)),
         "frr-vrf:vrf": [
             {
                 "name": "default",

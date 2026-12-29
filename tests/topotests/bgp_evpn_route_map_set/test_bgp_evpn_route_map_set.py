@@ -160,9 +160,6 @@ SESSION = (
 R1_R2_EVPN = SESSION.format("10.0.0.3")
 R2_R1_EVPN = SESSION.format("10.0.0.2")
 
-ROUTE_MAPS = policy_model.ROUTE_MAP
-PREFIX_LISTS = policy_model.FILTER
-
 
 def _binding(session, leaf, name):
     "The edit that puts route-map name into leaf of session, None for no route-map."
@@ -182,24 +179,19 @@ def _route_map(name, entries):
     "The edit that adds route-map name with entries."
     return (
         "merge",
-        "/" + ROUTE_MAPS,
+        policy_model.ROUTE_MAPS,
         policy_model.route_maps(policy_model.route_map(name, *entries)),
     )
 
 
 def _no_route_map(name):
     "The edit that deletes route-map name."
-    return ("delete", "/{}/route-map[name='{}']".format(ROUTE_MAPS, name), None)
+    return ("delete", policy_model.at_route_map(name), None)
 
 
 def _entry(sequence, matches=(), rmac=None, nexthop=None, gateway=None):
-    """A permit entry of a route-map: matches are (condition, leaf, value),
-    rmac, nexthop and gateway the set actions, None for none."""
-    entry = {"sequence": sequence, "action": "permit"}
-    conditions = [
-        policy_model.condition(condition, {leaf: value})
-        for condition, leaf, value in matches
-    ]
+    """A permit entry of a route-map with the conditions matches, rmac,
+    nexthop and gateway the set actions, None for none."""
     actions = []
     if rmac:
         actions.append(policy_model.action("set-extcommunity-evpn-rmac", rmac))
@@ -207,25 +199,21 @@ def _entry(sequence, matches=(), rmac=None, nexthop=None, gateway=None):
         actions.append(policy_model.action("ipv4-next-hop", nexthop))
     if gateway:
         actions.append(policy_model.action("set-evpn-gateway-ip-ipv4", gateway))
-    if conditions:
-        entry["match-condition"] = conditions
-    if actions:
-        entry["set-action"] = actions
-    return entry
+    return policy_model.entry(
+        sequence, "permit", matches=list(matches) or None, actions=actions or None
+    )
 
 
 def _match_route_type(route_type):
-    leaf = "frr-bgp-route-map:evpn-route-type"
-    return (leaf, leaf, route_type)
+    return policy_model.match("evpn-route-type", route_type)
 
 
 def _match_vni(vni):
-    leaf = "frr-bgp-route-map:evpn-vni"
-    return (leaf, leaf, vni)
+    return policy_model.match("evpn-vni", vni)
 
 
 def _match_prefix_list(name):
-    return ("frr-route-map:ipv4-prefix-list", "list-name", name)
+    return policy_model.match("ipv4-prefix-list", name)
 
 
 def _set_gateway(name, gateway):
@@ -607,7 +595,7 @@ def test_bgp_evpn_route_map_set_rmac_nexthop_install():
         [
             (
                 "merge",
-                "/" + PREFIX_LISTS,
+                policy_model.FILTERS,
                 policy_model.filters(prefix_lists=prefix_lists),
             ),
             _route_map("set-evpn-vni", entries + [_entry(100)]),
@@ -626,9 +614,7 @@ def test_bgp_evpn_route_map_set_rmac_nexthop_install():
         + [
             (
                 "delete",
-                "/{}/prefix-list[type='ipv4'][name='{}']".format(
-                    PREFIX_LISTS, prefix_list["name"]
-                ),
+                policy_model.at_prefix_list("ipv4", prefix_list["name"]),
                 None,
             )
             for prefix_list in prefix_lists
@@ -856,32 +842,22 @@ def _expect_labels(what, expected, name="r2"):
     )
 
 
-def _label_leaves(labels):
-    "The clauses of labels, {field: value}, as (identity, leaf, value)."
-    return [
-        ("evpn-" + field, "frr-bgp-route-map:evpn-" + field, value)
-        for field, value in labels.items()
-    ]
-
-
 def _label_entry(sequence, match=None, sets=None, following=False):
     """A permit entry of a route-map that matches on the label fields match and
     sets the label fields sets, both {field: value}. following: the next entry
     is evaluated after it."""
-    entry = {"sequence": sequence, "action": "permit"}
-    if match:
-        entry["match-condition"] = [
-            policy_model.condition("frr-bgp-route-map:" + name, {leaf: value})
-            for name, leaf, value in _label_leaves(match)
-        ]
-    if sets:
-        entry["set-action"] = [
-            policy_model.change("frr-bgp-route-map:set-" + name, {leaf: value})
-            for name, leaf, value in _label_leaves(sets)
-        ]
-    if following:
-        entry["exit-policy"] = "next"
-    return entry
+    matches = [
+        policy_model.match("evpn-" + field, value)
+        for field, value in (match or {}).items()
+    ]
+    actions = [
+        policy_model.action("set-evpn-" + field, value)
+        for field, value in (sets or {}).items()
+    ]
+    after = {"exit_policy": "next"} if following else {}
+    return policy_model.entry(
+        sequence, "permit", matches=matches or None, actions=actions or None, **after
+    )
 
 
 def _check_route_map_set_labels(router, session, leaf, before, sets, expected):
@@ -1029,16 +1005,18 @@ def test_bgp_evpn_route_map_set_label_pairs():
         logger.info("Refuse the set clauses %s in one entry", sets)
         message = "route-map {} sequence 10: {} both set {}".format(
             name,
-            " and ".join("frr-bgp-route-map:set-evpn-" + label for label in sets),
+            " and ".join(
+                policy_model.action_name("set-evpn-" + label) for label in sets
+            ),
             field,
         )
         both = _route_map(name, [_label_entry(10, sets=sets)])
-        edits_refused(r1, [both], message, ["/" + ROUTE_MAPS])
+        edits_refused(r1, [both], message, [policy_model.ROUTE_MAPS])
 
         for label, value in sets.items():
             alone = _route_map(name, [_label_entry(10, sets={label: value})])
             edits_ok(r1, [alone])
-            edits_refused(r1, [both], message, ["/" + ROUTE_MAPS])
+            edits_refused(r1, [both], message, [policy_model.ROUTE_MAPS])
             edits_ok(r1, [_no_route_map(name)])
 
     for sets in (
@@ -1149,17 +1127,12 @@ def test_bgp_evpn_route_map_labels_follow_the_map(keep):
     edits_ok(r2, [set_vnis(130, 113)])
     _expect_received("with other values", *all_with(130, 113))
 
-    entry = "/{}/route-map[name='set-evpn-label']/entry[sequence='10']".format(
-        ROUTE_MAPS
-    )
     edits_ok(
         r2,
         [
             (
                 "delete",
-                "{}/set-action[action='frr-bgp-route-map:set-evpn-{}']".format(
-                    entry, field
-                ),
+                policy_model.at_action("set-evpn-label", 10, "set-evpn-" + field),
                 None,
             )
             for field in ("l2vni", "l3vni")
