@@ -110,3 +110,13 @@ tests_ospfd_test_ospf_routemap_object_SOURCES = \
 	tests/lib/routemap_object.h \
 	# end
 EXTRA_DIST += tests/ospfd/test_ospf_routemap_object.py
+
+# the lists that the areas and the interfaces of ospfd name
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_policy_lists
+endif
+tests_ospfd_test_ospf_policy_lists_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_lists_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_lists_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_policy_lists_SOURCES = tests/ospfd/test_ospf_policy_lists.c
+EXTRA_DIST += tests/ospfd/test_ospf_policy_lists.py
