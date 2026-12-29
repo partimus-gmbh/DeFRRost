@@ -727,22 +727,12 @@ int isis_instance_spf_minimum_interval_level_2_modify(struct nb_cb_modify_args *
 int isis_instance_spf_prefix_priorities_critical_access_list_name_modify(
 	struct nb_cb_modify_args *args)
 {
-	struct isis_area *area;
-	const char *acl_name;
-	struct spf_prefix_priority_acl *ppa;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-	acl_name = yang_dnode_get_string(args->dnode, NULL);
-
-	ppa = &area->spf_prefix_priorities[SPF_PREFIX_PRIO_CRITICAL];
-	XFREE(MTYPE_ISIS_ACL_NAME, ppa->name);
-	ppa->name = XSTRDUP(MTYPE_ISIS_ACL_NAME, acl_name);
-	ppa->list_v4 = access_list_lookup(AFI_IP, acl_name);
-	ppa->list_v6 = access_list_lookup(AFI_IP6, acl_name);
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_spf_priority_list_set(nb_running_get_entry(args->dnode, NULL, true),
+					SPF_PREFIX_PRIO_CRITICAL,
+					yang_dnode_get_string(args->dnode, NULL));
 
 	return NB_OK;
 }
@@ -750,19 +740,11 @@ int isis_instance_spf_prefix_priorities_critical_access_list_name_modify(
 int isis_instance_spf_prefix_priorities_critical_access_list_name_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-	struct spf_prefix_priority_acl *ppa;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-
-	ppa = &area->spf_prefix_priorities[SPF_PREFIX_PRIO_CRITICAL];
-	XFREE(MTYPE_ISIS_ACL_NAME, ppa->name);
-	ppa->list_v4 = NULL;
-	ppa->list_v6 = NULL;
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_spf_priority_list_set(nb_running_get_entry(args->dnode, NULL, true),
+					SPF_PREFIX_PRIO_CRITICAL, NULL);
 
 	return NB_OK;
 }
@@ -772,41 +754,23 @@ int isis_instance_spf_prefix_priorities_critical_access_list_name_destroy(
  */
 int isis_instance_spf_prefix_priorities_high_access_list_name_modify(struct nb_cb_modify_args *args)
 {
-	struct isis_area *area;
-	const char *acl_name;
-	struct spf_prefix_priority_acl *ppa;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-	acl_name = yang_dnode_get_string(args->dnode, NULL);
-
-	ppa = &area->spf_prefix_priorities[SPF_PREFIX_PRIO_HIGH];
-	XFREE(MTYPE_ISIS_ACL_NAME, ppa->name);
-	ppa->name = XSTRDUP(MTYPE_ISIS_ACL_NAME, acl_name);
-	ppa->list_v4 = access_list_lookup(AFI_IP, acl_name);
-	ppa->list_v6 = access_list_lookup(AFI_IP6, acl_name);
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_spf_priority_list_set(nb_running_get_entry(args->dnode, NULL, true),
+					SPF_PREFIX_PRIO_HIGH,
+					yang_dnode_get_string(args->dnode, NULL));
 
 	return NB_OK;
 }
 
 int isis_instance_spf_prefix_priorities_high_access_list_name_destroy(struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-	struct spf_prefix_priority_acl *ppa;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-
-	ppa = &area->spf_prefix_priorities[SPF_PREFIX_PRIO_HIGH];
-	XFREE(MTYPE_ISIS_ACL_NAME, ppa->name);
-	ppa->list_v4 = NULL;
-	ppa->list_v6 = NULL;
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_spf_priority_list_set(nb_running_get_entry(args->dnode, NULL, true),
+					SPF_PREFIX_PRIO_HIGH, NULL);
 
 	return NB_OK;
 }
@@ -816,22 +780,12 @@ int isis_instance_spf_prefix_priorities_high_access_list_name_destroy(struct nb_
  */
 int isis_instance_spf_prefix_priorities_medium_access_list_name_modify(struct nb_cb_modify_args *args)
 {
-	struct isis_area *area;
-	const char *acl_name;
-	struct spf_prefix_priority_acl *ppa;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-	acl_name = yang_dnode_get_string(args->dnode, NULL);
-
-	ppa = &area->spf_prefix_priorities[SPF_PREFIX_PRIO_MEDIUM];
-	XFREE(MTYPE_ISIS_ACL_NAME, ppa->name);
-	ppa->name = XSTRDUP(MTYPE_ISIS_ACL_NAME, acl_name);
-	ppa->list_v4 = access_list_lookup(AFI_IP, acl_name);
-	ppa->list_v6 = access_list_lookup(AFI_IP6, acl_name);
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_spf_priority_list_set(nb_running_get_entry(args->dnode, NULL, true),
+					SPF_PREFIX_PRIO_MEDIUM,
+					yang_dnode_get_string(args->dnode, NULL));
 
 	return NB_OK;
 }
@@ -839,19 +793,11 @@ int isis_instance_spf_prefix_priorities_medium_access_list_name_modify(struct nb
 int isis_instance_spf_prefix_priorities_medium_access_list_name_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-	struct spf_prefix_priority_acl *ppa;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-
-	ppa = &area->spf_prefix_priorities[SPF_PREFIX_PRIO_MEDIUM];
-	XFREE(MTYPE_ISIS_ACL_NAME, ppa->name);
-	ppa->list_v4 = NULL;
-	ppa->list_v6 = NULL;
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_spf_priority_list_set(nb_running_get_entry(args->dnode, NULL, true),
+					SPF_PREFIX_PRIO_MEDIUM, NULL);
 
 	return NB_OK;
 }
@@ -1723,34 +1669,21 @@ int isis_instance_fast_reroute_level_1_lfa_tiebreaker_destroy(struct nb_cb_destr
  */
 int isis_instance_fast_reroute_level_1_remote_lfa_prefix_list_modify(struct nb_cb_modify_args *args)
 {
-	struct isis_area *area;
-	const char *plist_name;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-	plist_name = yang_dnode_get_string(args->dnode, NULL);
-
-	area->rlfa_plist_name[0] = XSTRDUP(MTYPE_ISIS_PLIST_NAME, plist_name);
-	area->rlfa_plist[0] = prefix_list_lookup(AFI_IP, plist_name);
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_rlfa_list_set(nb_running_get_entry(args->dnode, NULL, true), ISIS_LEVEL1,
+				yang_dnode_get_string(args->dnode, NULL));
 
 	return NB_OK;
 }
 
 int isis_instance_fast_reroute_level_1_remote_lfa_prefix_list_destroy(struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-
-	XFREE(MTYPE_ISIS_PLIST_NAME, area->rlfa_plist_name[0]);
-	area->rlfa_plist[0] = NULL;
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_rlfa_list_set(nb_running_get_entry(args->dnode, NULL, true), ISIS_LEVEL1, NULL);
 
 	return NB_OK;
 }
@@ -1845,34 +1778,21 @@ int isis_instance_fast_reroute_level_2_lfa_tiebreaker_destroy(struct nb_cb_destr
  */
 int isis_instance_fast_reroute_level_2_remote_lfa_prefix_list_modify(struct nb_cb_modify_args *args)
 {
-	struct isis_area *area;
-	const char *plist_name;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-	plist_name = yang_dnode_get_string(args->dnode, NULL);
-
-	area->rlfa_plist_name[1] = XSTRDUP(MTYPE_ISIS_PLIST_NAME, plist_name);
-	area->rlfa_plist[1] = prefix_list_lookup(AFI_IP, plist_name);
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_rlfa_list_set(nb_running_get_entry(args->dnode, NULL, true), ISIS_LEVEL2,
+				yang_dnode_get_string(args->dnode, NULL));
 
 	return NB_OK;
 }
 
 int isis_instance_fast_reroute_level_2_remote_lfa_prefix_list_destroy(struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	area = nb_running_get_entry(args->dnode, NULL, true);
-
-	XFREE(MTYPE_ISIS_PLIST_NAME, area->rlfa_plist_name[1]);
-	area->rlfa_plist[1] = NULL;
-	lsp_regenerate_schedule(area, area->is_type, 0);
+	isis_area_rlfa_list_set(nb_running_get_entry(args->dnode, NULL, true), ISIS_LEVEL2, NULL);
 
 	return NB_OK;
 }

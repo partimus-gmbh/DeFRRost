@@ -25,7 +25,7 @@ struct isis_ext_info {
 struct isis_redist {
 	int redist;
 	uint32_t metric;
-	char *map_name;
+	/* held, also while nothing defines it, NULL for none */
 	struct route_map *map;
 	uint16_t table;
 };

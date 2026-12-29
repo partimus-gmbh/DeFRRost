@@ -81,9 +81,7 @@ DEFINE_MTYPE_STATIC(ISISD, ISIS,      "ISIS process");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_NAME, "ISIS process name");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_HOSTNAME, "ISIS dynamic hostname");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_AREA, "ISIS area");
-DEFINE_MTYPE(ISISD, ISIS_AREA_ADDR,   "ISIS area address");
-DEFINE_MTYPE(ISISD, ISIS_ACL_NAME,    "ISIS access-list name");
-DEFINE_MTYPE(ISISD, ISIS_PLIST_NAME, "ISIS prefix-list name");
+DEFINE_MTYPE(ISISD, ISIS_AREA_ADDR, "ISIS area address");
 DEFINE_MTYPE(ISISD, ISIS_BFD_PROFILE, "ISIS BFD profile");
 
 DEFINE_QOBJ_TYPE(isis_area);
@@ -615,10 +613,8 @@ void isis_area_destroy(struct isis_area *area)
 
 	for (int i = SPF_PREFIX_PRIO_CRITICAL; i <= SPF_PREFIX_PRIO_MEDIUM;
 	     i++) {
-		struct spf_prefix_priority_acl *ppa;
-
-		ppa = &area->spf_prefix_priorities[i];
-		XFREE(MTYPE_ISIS_ACL_NAME, ppa->name);
+		access_list_bind(&area->spf_prefix_priorities[i].list_v4, AFI_IP, NULL);
+		access_list_bind(&area->spf_prefix_priorities[i].list_v6, AFI_IP6, NULL);
 	}
 	isis_lfa_tiebreakers_clear(area, ISIS_LEVEL1);
 	isis_lfa_tiebreakers_clear(area, ISIS_LEVEL2);
@@ -638,10 +634,8 @@ void isis_area_destroy(struct isis_area *area)
 
 	area_mt_finish(area);
 
-	if (area->rlfa_plist_name[0])
-		XFREE(MTYPE_ISIS_PLIST_NAME, area->rlfa_plist_name[0]);
-	if (area->rlfa_plist_name[1])
-		XFREE(MTYPE_ISIS_PLIST_NAME, area->rlfa_plist_name[1]);
+	for (int level = ISIS_LEVEL1; level <= ISIS_LEVELS; level++)
+		prefix_list_bind(&area->rlfa_plist[level - 1], AFI_IP, NULL);
 
 	XFREE(MTYPE_ISIS_AREA, area);
 
@@ -823,6 +817,22 @@ void isis_terminate(void)
 		isis_finish(isis);
 }
 
+void isis_area_spf_priority_list_set(struct isis_area *area, enum spf_prefix_priority priority,
+				     const char *name)
+{
+	struct spf_prefix_priority_acl *ppa = &area->spf_prefix_priorities[priority];
+
+	access_list_bind(&ppa->list_v4, AFI_IP, name);
+	access_list_bind(&ppa->list_v6, AFI_IP6, name);
+	lsp_regenerate_schedule(area, area->is_type, 0);
+}
+
+void isis_area_rlfa_list_set(struct isis_area *area, int level, const char *name)
+{
+	prefix_list_bind(&area->rlfa_plist[level - 1], AFI_IP, name);
+	lsp_regenerate_schedule(area, area->is_type, 0);
+}
+
 void isis_filter_update(struct access_list *access)
 {
 	struct isis *isis;
@@ -835,12 +845,11 @@ void isis_filter_update(struct access_list *access)
 				struct spf_prefix_priority_acl *ppa;
 
 				ppa = &area->spf_prefix_priorities[i];
-				ppa->list_v4 =
-					access_list_lookup(AFI_IP, ppa->name);
-				ppa->list_v6 =
-					access_list_lookup(AFI_IP6, ppa->name);
+				if (ppa->list_v4 != access && ppa->list_v6 != access)
+					continue;
+				lsp_regenerate_schedule(area, area->is_type, 0);
+				break;
 			}
-			lsp_regenerate_schedule(area, area->is_type, 0);
 		}
 	}
 }
@@ -854,19 +863,8 @@ void isis_prefix_list_update(struct prefix_list *plist)
 		frr_each (isis_area_list, &isis->area_list, area) {
 			for (int level = ISIS_LEVEL1; level <= ISIS_LEVELS;
 			     level++) {
-				const char *plist_name =
-					prefix_list_name(plist);
-
-				if (!area->rlfa_plist_name[level - 1])
-					continue;
-
-				if (!strmatch(area->rlfa_plist_name[level - 1],
-					      plist_name))
-					continue;
-
-				area->rlfa_plist[level - 1] =
-					prefix_list_lookup(AFI_IP, plist_name);
-				lsp_regenerate_schedule(area, area->is_type, 0);
+				if (area->rlfa_plist[level - 1] == plist)
+					lsp_regenerate_schedule(area, area->is_type, 0);
 			}
 		}
 	}

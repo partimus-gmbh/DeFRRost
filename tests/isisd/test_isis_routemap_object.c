@@ -55,14 +55,14 @@ static struct isis_ext_info *entry_of(struct route_table *table)
 }
 
 /* What the map leaves in the area. The route in isis is checked beside it. */
-static struct isis_ext_info *redistributed(struct isis_area *area, struct isis_redist *redist,
-					   const struct object_set *sets, enum object_end end)
+static struct isis_ext_info *redistributed(struct isis_area *area, const struct object_set *sets,
+					   enum object_end end)
 {
 	const struct isis_ext_info *info;
 	struct prefix p;
 
 	assert(str2prefix(PREFIX, &p));
-	redist->map = object_map(sets, end);
+	object_map(sets, end);
 	isis_redist_add(area->isis, ZEBRA_ROUTE_STATIC, &p, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
 	info = entry_of(area->isis->ext_info[0]);
 	if (!info || info->metric != ROUTE_METRIC || info->tag != ROUTE_TAG ||
@@ -86,7 +86,7 @@ static unsigned int users(const char *name)
 {
 	struct route_map *map = route_map_lookup_by_name(name);
 
-	return map ? map->use_count + map->holders : 0;
+	return map ? map->holders : 0;
 }
 
 /* A redistribution uses its map from its configuration to its end, and no other one. */
@@ -131,20 +131,20 @@ int main(int argc, char **argv)
 	area.ext_reach[0][0] = srcdest_table_init();
 	area.redist_settings[0][ZEBRA_ROUTE_STATIC][0] = list_new();
 	isis_area_list_add_tail(&isis.area_list, &area);
-	redist.map_name = XSTRDUP(MTYPE_TMP, OBJECT_MAP);
+	route_map_bind(&redist.map, OBJECT_MAP);
 	listnode_add(area.redist_settings[0][ZEBRA_ROUTE_STATIC][0], &redist);
 
 	check("an accept gives the area what the map sets",
-	      has(redistributed(&area, &redist, sets, OBJECT_ACCEPT), 100));
+	      has(redistributed(&area, sets, OBJECT_ACCEPT), 100));
 	check("a map without a set gives the area the metric of the redistribution",
-	      has(redistributed(&area, &redist, none, OBJECT_ACCEPT), REDIST_METRIC));
+	      has(redistributed(&area, none, OBJECT_ACCEPT), REDIST_METRIC));
 	for (int end = OBJECT_LATER_DENY; end < OBJECT_ENDS; end++) {
 		snprintfrr(what, sizeof(what), "%s takes the route away", object_end_names[end]);
-		check(what, redistributed(&area, &redist, sets, OBJECT_ACCEPT) &&
-				    !redistributed(&area, &redist, sets, end));
+		check(what, redistributed(&area, sets, OBJECT_ACCEPT) &&
+				    !redistributed(&area, sets, end));
 		snprintfrr(what, sizeof(what), "%s leaves nothing for the next accept",
 			   object_end_names[end]);
-		check(what, has(redistributed(&area, &redist, none, OBJECT_ACCEPT), REDIST_METRIC));
+		check(what, has(redistributed(&area, none, OBJECT_ACCEPT), REDIST_METRIC));
 	}
 	isis_instance_list_add_tail(&im->isis, &isis);
 	isis_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
