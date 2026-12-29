@@ -160,6 +160,8 @@ bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
 bgpd/bgp_own_as.c
 bgpd/bgp_own_as.h
+bgpd/bgp_policy_acts.c
+bgpd/bgp_policy_acts.h
 bgpd/bgp_policy_bind.h
 bgpd/bgp_path.c
 bgpd/bgp_path.h
@@ -548,6 +550,7 @@ tests/bgpd/test_bgp_revalidate.c
 tests/bgpd/test_bgp_rib_iter.c
 tests/bgpd/test_bgp_rib_walk_model.c
 tests/bgpd/test_bgp_rib_walk_world.h
+tests/bgpd/test_bgp_policy_acts.c
 tests/bgpd/test_bgp_policy_holders.c
 tests/bgpd/test_bgp_routemap_clauses.c
 tests/bgpd/test_bgp_routemap_text.c
