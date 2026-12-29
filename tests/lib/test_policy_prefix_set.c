@@ -639,7 +639,7 @@ static void check_numbered(void)
 
 	for (round = 0; round < 3000; round++) {
 		list = NULL;
-		builder = policy_prefix_builder_new();
+		builder = policy_prefix_builder_new_ordered();
 		plists[0] = prefix_list_get(AFI_IP, space, "made");
 		plists[1] = prefix_list_get(AFI_IP6, space, "made");
 		count = 1 + random_below(round % 10 ? 12 : 255);
@@ -673,7 +673,7 @@ static void check_numbered(void)
 
 static void check_numbered_edges(void)
 {
-	struct policy_prefix_builder *builder = policy_prefix_builder_new();
+	struct policy_prefix_builder *builder = policy_prefix_builder_new_ordered();
 	struct policy_prefix_entry entry;
 	struct policy_prefix_set *set;
 	struct prefix prefix, six;

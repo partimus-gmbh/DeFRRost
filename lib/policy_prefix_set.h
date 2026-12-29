@@ -55,6 +55,8 @@ struct policy_prefix_entry {
 };
 
 extern struct policy_prefix_builder *policy_prefix_builder_new(void);
+/* The builder of an ordered list, whose entries all have a number. */
+extern struct policy_prefix_builder *policy_prefix_builder_new_ordered(void);
 /*
  * An entry of a set. min_length is read for a range, max_length for a range
  * and through. Host bits of the prefix are cleared. False, and nothing is
@@ -72,8 +74,7 @@ extern bool policy_prefix_builder_add_numbered(struct policy_prefix_builder *bui
 					       uint32_t number, bool permit,
 					       const struct prefix *prefix, uint8_t ge, uint8_t le);
 /*
- * The set of what was added, or the ordered list when an entry has a number.
- * It ends the builder. An entry of a set starts with the hits that old (NULL
+ * The set or the ordered list of what was added. It ends the builder. An entry of a set starts with the hits that old (NULL
  * for none) has for the same prefix and type.
  */
 extern struct policy_prefix_set *policy_prefix_builder_finish(struct policy_prefix_builder *builder,

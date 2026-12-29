@@ -289,6 +289,14 @@ struct policy_prefix_builder *policy_prefix_builder_new(void)
 	return XCALLOC(MTYPE_POLICY_PREFIX_SET, sizeof(struct policy_prefix_builder));
 }
 
+struct policy_prefix_builder *policy_prefix_builder_new_ordered(void)
+{
+	struct policy_prefix_builder *builder = policy_prefix_builder_new();
+
+	builder->numbered = true;
+	return builder;
+}
+
 void policy_prefix_builder_free(struct policy_prefix_builder *builder)
 {
 	unsigned int family;
@@ -348,8 +356,7 @@ bool policy_prefix_builder_add_numbered(struct policy_prefix_builder *builder, u
 	struct added added = { .number = number, .permit = permit };
 	unsigned int longest = le ? le : ge ? host : prefix->prefixlen;
 
-	assert(builder->numbered || (!darr_len(builder->added[0]) && !darr_len(builder->added[1])));
-	builder->numbered = true;
+	assert(builder->numbered);
 	return builder_append(builder, prefix, added, MAX(ge, prefix->prefixlen), longest);
 }
 
