@@ -134,8 +134,9 @@ static void instance_start(struct test_instance *instance)
 	pim_autorp_init(&instance->pim);
 }
 
-/* A mapping agent announces the RP with the groups 224.FIRST.0.0/16 and 224.SECOND.0.0/16. */
-static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
+/* A mapping agent announces the RP with the groups 224.FIRST.0.0/16 and 224.SECOND.0.0/MASKLEN. */
+static bool learn_masklen(struct test_instance *instance, uint8_t first, uint8_t second,
+			  uint8_t masklen)
 {
 	struct {
 		struct autorp_pkt_hdr hdr;
@@ -148,7 +149,7 @@ static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
 			 .holdtime = htons(180) },
 		.rp = { .pimver = AUTORP_PIM_V2, .grpcnt = 2 },
 		.grp = { { .masklen = 16, .addr = htonl(224U << 24 | first << 16) },
-			 { .masklen = 16, .addr = htonl(224U << 24 | second << 16) } },
+			 { .masklen = masklen, .addr = htonl(224U << 24 | second << 16) } },
 	};
 	struct in_addr agent, rp;
 
@@ -156,6 +157,11 @@ static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
 	msg.rp.addr = rp.s_addr;
 	inet_aton("10.0.0.9", &agent);
 	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg), agent);
+}
+
+static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
+{
+	return learn_masklen(instance, first, second, 16);
 }
 
 /* The hold time of the one RP of the instance is over. */
@@ -181,6 +187,14 @@ static void learned_cases(void)
 	check("an RP that is announced with other groups serves these",
 	      learn(&one, 1, 3) && rp_serves(&one, "224.1.0.1") && !rp_serves(&one, "224.2.0.1") &&
 		      rp_serves(&one, "224.3.0.1"));
+
+	remapped = remapped_without_groups = 0;
+	check("an announcement with a group that is none leaves the RP the groups it has",
+	      !learn_masklen(&one, 4, 5, 33) && rp_serves(&one, "224.1.0.1") &&
+		      rp_serves(&one, "224.3.0.1") && !rp_serves(&one, "224.4.0.1") &&
+		      !remapped_without_groups);
+	check("an RP whose first announcement has a group that is none is not learned",
+	      !learn_masklen(&two, 4, 5, 33) && !two.mapped);
 
 	check("another VRF that learns the address has groups of its own",
 	      learn(&two, 5, 6) && rp_serves(&two, "224.5.0.1") && !rp_serves(&two, "224.1.0.1") &&

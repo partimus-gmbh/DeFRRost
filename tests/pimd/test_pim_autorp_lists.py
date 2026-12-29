@@ -14,6 +14,8 @@ for case in (
     "a learned list is none of the configuration",
     "an RP that is announced again has its groups all the time",
     "an RP that is announced with other groups serves these",
+    "an announcement with a group that is none leaves the RP the groups it has",
+    "an RP whose first announcement has a group that is none is not learned",
     "another VRF that learns the address has groups of its own",
     "an RP that goes in one VRF serves the other as before",
     "an RP that is announced no more is gone",
