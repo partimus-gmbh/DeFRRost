@@ -50,6 +50,7 @@
 #include "zebra/zebra_srv6.h"
 #include "zebra/zebra_srv6_vty.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_vown_wire.h"
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
@@ -412,6 +413,7 @@ void zebra_main_router_started(void)
 	/* zebra knows the devices, and which routes and filters of them were there before it */
 	zebra_evpn_mh_dp_start();
 	zebra_if_pd_start(true, false);
+	zvown_start();
 
 	zserv_start(zserv_path);
 }

@@ -44,6 +44,7 @@
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_vown_wire.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zapi_msg.h"
@@ -7002,6 +7003,7 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_ADDR_UNINSTALL:
 				zebra_if_addr_result(ctx);
 				zebra_services_addr_result(ctx);
+				(void)zvown_addr_answer(ctx);
 				break;
 
 			/* Some op codes not handled here */
@@ -7064,7 +7066,8 @@ static void rib_process_dplane_results(struct event *event)
 				break;
 			case DPLANE_OP_INTF_PROTODOWN_READ:
 				/* it moves no binding: it tells nobody but the loop that looks */
-				zebra_if_pd_look_result(ctx);
+				if (!zvown_look_answer(ctx))
+					zebra_if_pd_look_result(ctx);
 				break;
 			} /* Dispatch by op code */
 

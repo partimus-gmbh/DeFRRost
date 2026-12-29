@@ -36,6 +36,7 @@
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_services_addr.h"
 #include "zebra/zebra_services_step.h"
+#include "zebra/zebra_vown_wire.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_errors.h"
@@ -629,7 +630,7 @@ static bool zsvc_irb_devices_used(void)
 {
 	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count ||
 	       zsvc_vrrp_insts_count(&zsvc_vrrp_insts) || zsvc_delivery_count() ||
-	       zsvc_kobj_count();
+	       zsvc_kobj_count() || zvown_count();
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -720,6 +721,7 @@ void zebra_services_init(void)
 	hook_register(zserv_client_hello, zsvc_bgp_client_change);
 	hook_register(zserv_client_close, zsvc_bgp_client_change);
 	hook_register(nb_transaction_applied, zsvc_transaction_applied);
+	zvown_init();
 }
 
 void zebra_services_terminate(void)
@@ -738,6 +740,7 @@ void zebra_services_terminate(void)
 	while ((inst = zsvc_vrrp_insts_first(&zsvc_vrrp_insts)))
 		zsvc_vrrp_inst_free(inst);
 	zsvc_delivery_terminate();
+	zvown_terminate();
 	hook_unregister(zebra_tc_filter_event, zsvc_tc_filter_event);
 	hook_unregister(zebra_tc_ingress_deleted, zsvc_tc_ingress_deleted);
 	hook_unregister(zebra_tc_result, zsvc_tc_result);
@@ -2883,10 +2886,6 @@ static uint32_t zsvc_addr_added_flags(const struct prefix *p)
 {
 	return p->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
 }
-static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
-			      uint32_t req_id, struct zreq_track *track);
-static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id,
-			       struct zreq_track *track);
 static uint32_t zsvc_req_last;
 static struct event *zsvc_retry_ev;
 static int64_t zsvc_retry_at;
@@ -3850,8 +3849,8 @@ static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32
  * without NLM_F_EXCL, which changes a filter of zebra's at the handle in
  * place: nothing is deleted before it.
  */
-static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
-			      uint32_t req_id, struct zreq_track *track)
+void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac, uint32_t req_id,
+		       struct zreq_track *track)
 {
 	struct zebra_tc_qdisc q = {
 		.sock = ZEBRA_TC_OWNER_ZEBRA,
@@ -3864,8 +3863,7 @@ static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethad
 	(void)dplane_tc_filter_add(&f);
 }
 
-static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id,
-			       struct zreq_track *track)
+void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id, struct zreq_track *track)
 {
 	struct zebra_tc_filter f;
 
@@ -5379,6 +5377,7 @@ static void zsvc_delivery_sweep(void)
 	}
 	zsvc_dev_sweep();
 	zsvc_kobj_sweep();
+	zvown_pass();
 	/* behind the release of the filters: one that is left begins a record */
 	zfdb_gw_pass_ends();
 }

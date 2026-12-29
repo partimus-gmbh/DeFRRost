@@ -259,6 +259,12 @@ extern bool zebra_services_pass_due(void);
 struct zebra_dplane_ctx;
 /* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
 extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
+struct zreq_track;
+/* The drop filter for mac on the SVI's ingress, the answer comes by zebra_tc_result */
+extern void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
+			      uint32_t req_id, struct zreq_track *track);
+extern void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id,
+			       struct zreq_track *track);
 /* The kernel added (present) or deleted the address p of ifp, with its ZEBRA_IFA_* flags. */
 extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
 				     uint32_t flags);

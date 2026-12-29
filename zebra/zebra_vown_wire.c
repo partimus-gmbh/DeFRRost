@@ -7,119 +7,1999 @@
 
 #include <zebra.h>
 
+#include <linux/if.h>
+
+#include "lib/darr.h"
+#include "lib/frrevent.h"
+#include "lib/json.h"
+#include "lib/memory.h"
+#include "lib/printfrr.h"
+#include "lib/typesafe.h"
+#include "lib/vty.h"
+
+#include "zebra/debug.h"
+#include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/zebra_req_clock.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/zebra_vown_wire.h"
 
+DEFINE_MTYPE_STATIC(ZEBRA, ZVOWN, "Virtual router parent");
+DEFINE_MTYPE_STATIC(ZEBRA, ZVOWN_ARRAY, "Virtual router elections and devices");
+DEFINE_MTYPE_STATIC(ZEBRA, ZVOWN_LINK, "Virtual router macvlan");
+
 DEFINE_HOOK(zvown_word, (const struct zvown_word *word), (word));
 
-void zvown_init(void)
+/* what was refused is asked for again after this, doubling up to the second */
+#define RETRY_MIN_MS 200
+#define RETRY_MAX_MS 10000
+#define AGAIN_MS     1000
+/* vrrpd connects again within 10 s */
+#define ABSENT_MS 30000
+/* so long zebra's end waits for the kernel and for vrrpd */
+#define END_MS 3000
+
+/* ---- the macvlans that the kernel has ---- */
+
+PREDECL_RBTREE_UNIQ(zvown_links);
+PREDECL_RBTREE_UNIQ(zvown_macs);
+
+struct zvown_link {
+	struct zvown_links_item item;
+	struct zvown_macs_item mac_item;
+	ifindex_t ifindex;
+	ifindex_t parent;
+	struct ethaddr mac;
+	bool up;
+};
+
+static int link_cmp(const struct zvown_link *a, const struct zvown_link *b)
 {
+	return numcmp(a->ifindex, b->ifindex);
 }
 
-void zvown_terminate(void)
+static int link_mac_cmp(const struct zvown_link *a, const struct zvown_link *b)
 {
-	if (zvown_count())
-		hook_call(zvown_word, NULL);
+	return numcmp(a->parent, b->parent) ?: memcmp(&a->mac, &b->mac, ETH_ALEN)
+						?: numcmp(a->ifindex, b->ifindex);
 }
 
-void zvown_start(void)
+DECLARE_RBTREE_UNIQ(zvown_links, struct zvown_link, item, link_cmp);
+DECLARE_RBTREE_UNIQ(zvown_macs, struct zvown_link, mac_item, link_mac_cmp);
+
+/* ---- what is out ---- */
+
+/* An address that is asked for: deleted, added, or one behind the other */
+struct addr_op {
+	struct prefix p;
+	bool del, add;
+	struct zreq req;
+	struct zreq_track *track;
+	int error;
+};
+
+/* The request for one object of a device, as vown_step() knows one at a time */
+struct ask {
+	enum vown_obj obj;
+	ifindex_t ifindex;
+	struct ethaddr mac;
+	uint32_t value;
+	/* HOLD: the number of the look behind the write. FILTER: the request */
+	uint32_t look;
+	struct zreq req;
+	struct zreq_track *track;
+	/* a filter in the way was refused to change and goes first */
+	bool again;
+	/* refused by a device that the step has no longer: zebra tries again by itself */
+	bool waits;
+	struct addr_op *ops; /* darr */
+};
+
+/*
+ * For the operator: the last errno of the kernel, 0: none. The step gives up what is refused
+ * and closes the device. What it asked for is done only once the same is done
+ */
+struct refusal {
+	int error;
+	bool on;
+};
+
+/* What the owner knows of a device beside its record in the step */
+struct dev_more {
+	ifindex_t ifindex;
+	uint32_t reasons;     /* the bits of the protodown reason that can be zebra's */
+	struct prefix *addrs; /* darr: what zebra has put on it, or has asked for */
+	struct refusal refused[VOWN_OBJS];
+};
+
+struct place {
+	ifindex_t bridge;
+	vlanid_t vlan;
+};
+
+/* The bridge's own entry for a MAC */
+struct mac_more {
+	struct ethaddr mac;
+	enum zfdb_gw_event_kind word; /* ZFDB_GW_EV_WAIT: none was said yet */
+	bool out;		      /* the step waits for its answer */
+	struct place *left;	      /* darr: where it was before, and has to go */
+	struct refusal refused[VOWN_OBJS];
+};
+
+/* A list of addresses has a number, the same one has the same */
+struct addr_list {
+	uint32_t number;
+	struct prefix *addrs; /* darr, sorted */
+};
+
+PREDECL_RBTREE_UNIQ(zvowns);
+
+struct zvown {
+	struct zvowns_item item;
+	ifindex_t parent;
+	struct place place;
+	struct vown u;
+	struct zvown_want *wants; /* one for each election of u */
+	bool named;		  /* since the last zvown_configured() */
+	struct addr_list *lists;  /* darr */
+	struct dev_more *devs;	  /* darr */
+	struct mac_more *macs;	  /* darr */
+	struct ask *asks;	  /* darr */
+	/* what came in while a step was carried out */
+	bool busy;
+	struct vown_ev *next; /* darr */
+	char *written;	      /* darr: the file as it is */
+	bool starts;	      /* the records of the file are taken, it stays as it is */
+	int file_error;
+	struct event *t_retry, *t_again, *t_look, *t_tidy;
+	uint32_t backoff;
+	bool ended, closed;
+};
+
+static int zvown_cmp(const struct zvown *a, const struct zvown *b)
 {
+	return numcmp(a->parent, b->parent);
 }
 
-void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
-		     const struct zvown_want *wants)
+DECLARE_RBTREE_UNIQ(zvowns, struct zvown, item, zvown_cmp);
+
+static struct {
+	struct zvowns_head parents;
+	struct zvown_links_head links;
+	struct zvown_macs_head macs;
+	uint32_t run_last, list_last, req_last, soft_last;
+	bool config, session, vrrpd_ends, absent, ends, late;
+	void (*then)(bool closed);
+	struct event *t_absent, *t_end, *t_then;
+} zo = {
+	.parents = INIT_RBTREE_UNIQ(zo.parents),
+	.links = INIT_RBTREE_UNIQ(zo.links),
+	.macs = INIT_RBTREE_UNIQ(zo.macs),
+};
+
+static void zvown_feed(struct zvown *z, const struct vown_ev *ev);
+static void again_run(struct event *event);
+
+static bool mac_same(const struct ethaddr *a, const struct ethaddr *b)
 {
+	return !memcmp(a, b, ETH_ALEN);
 }
 
-void zvown_configured(void)
+static struct interface *if_of(ifindex_t ifindex)
 {
+	return ifindex ? if_lookup_by_index_per_ns(zebra_ns_get(), ifindex) : NULL;
 }
 
-void zvown_pass(void)
+static uint32_t req_next(void)
 {
+	return ++zo.req_last ?: ++zo.req_last;
 }
 
-unsigned int zvown_count(void)
+static struct zvown *zvown_find(ifindex_t parent)
 {
+	return zvowns_find(&zo.parents, &(struct zvown){ .parent = parent });
+}
+
+static struct zvown_link *link_find(ifindex_t ifindex)
+{
+	return zvown_links_find(&zo.links, &(struct zvown_link){ .ifindex = ifindex });
+}
+
+/* The macvlan that is there below the parent. Another device with its ifindex is none */
+static struct interface *zvown_if(const struct zvown *z, ifindex_t ifindex)
+{
+	const struct zvown_link *l = link_find(ifindex);
+
+	return l && l->parent == z->parent ? if_of(ifindex) : NULL;
+}
+
+static struct dev_more *dev_find(const struct zvown *z, ifindex_t ifindex)
+{
+	for (unsigned int i = 0; i < darr_len(z->devs); i++)
+		if (z->devs[i].ifindex == ifindex)
+			return &z->devs[i];
+	return NULL;
+}
+
+static struct dev_more *dev_get(struct zvown *z, ifindex_t ifindex)
+{
+	struct dev_more *d = dev_find(z, ifindex);
+
+	if (!d) {
+		d = darr_appendz(z->devs);
+		d->ifindex = ifindex;
+	}
+	return d;
+}
+
+static struct mac_more *mac_find(const struct zvown *z, const struct ethaddr *mac)
+{
+	for (unsigned int i = 0; i < darr_len(z->macs); i++)
+		if (mac_same(&z->macs[i].mac, mac))
+			return &z->macs[i];
+	return NULL;
+}
+
+static struct mac_more *mac_get(struct zvown *z, const struct ethaddr *mac)
+{
+	struct mac_more *m = mac_find(z, mac);
+
+	if (!m) {
+		m = darr_appendz(z->macs);
+		m->mac = *mac;
+		m->word = ZFDB_GW_EV_WAIT;
+	}
+	return m;
+}
+
+/* The record of the step for the device that is there */
+static const struct vown_dev *rec_there(const struct zvown *z, ifindex_t ifindex)
+{
+	for (unsigned int i = 0; i < z->u.n_dev; i++)
+		if (z->u.dev[i].used && z->u.dev[i].there &&
+		    z->u.dev[i].ifindex == (uint32_t)ifindex)
+			return &z->u.dev[i];
+	return NULL;
+}
+
+/*
+ * The record with the entry and the filter of the MAC. Beside it there can be one of a device
+ * that had the MAC before, which waits for its last answers
+ */
+static const struct vown_dev *rec_mac(const struct zvown *z, const struct ethaddr *mac)
+{
+	const struct vown_dev *last = NULL;
+
+	for (unsigned int i = 0; i < z->u.n_dev; i++) {
+		const struct vown_dev *d = &z->u.dev[i];
+
+		if (!d->used || !mac_same(&d->mac, mac))
+			continue;
+		if (d->there)
+			return d;
+		if (!last || d->obj[VOWN_FILTER].shown || d->obj[VOWN_FILTER].asked != VOWN_NONE)
+			last = d;
+	}
+	return last;
+}
+
+/* The device that the step has with the MAC, 0: none */
+static ifindex_t mac_shown(const struct zvown *z, const struct ethaddr *mac)
+{
+	for (unsigned int i = 0; i < z->u.n_dev; i++)
+		if (z->u.dev[i].used && z->u.dev[i].there && mac_same(&z->u.dev[i].mac, mac))
+			return z->u.dev[i].ifindex;
 	return 0;
 }
 
-void zvown_link_told(ifindex_t ifindex)
+/*
+ * The device for the MAC. The kernel lets several with one MAC be made and one be up: the
+ * one that is up, or the one that it was.
+ */
+static ifindex_t mac_pick(ifindex_t parent, const struct ethaddr *mac, ifindex_t was)
 {
+	struct zvown_link *l = zvown_macs_find_gteq(&zo.macs, &(struct zvown_link){
+								      .parent = parent,
+								      .mac = *mac,
+							      });
+	ifindex_t up = 0, first = 0;
+	bool had = false;
+
+	for (; l && l->parent == parent && mac_same(&l->mac, mac);
+	     l = zvown_macs_next(&zo.macs, l)) {
+		if (l->ifindex == was && l->up)
+			return was;
+		had = had || l->ifindex == was;
+		first = first ?: l->ifindex;
+		if (l->up)
+			up = up ?: l->ifindex;
+	}
+	return up ?: had ? was : first;
 }
 
-void zvown_hold_told(const struct zebra_dplane_ctx *ctx)
+/* What is wanted of the object, NONE: nothing is asked and nothing is known */
+static uint32_t obj_as(const struct vown_dev *d, enum vown_obj obj)
 {
+	if (!d)
+		return VOWN_NONE;
+	return d->obj[obj].asked != VOWN_NONE ? d->obj[obj].asked : d->obj[obj].shown;
 }
 
-void zvown_addr_told(ifindex_t ifindex, const struct prefix *p, bool present, uint32_t flags)
+/* ---- the lists of addresses ---- */
+
+static int addr_cmp(const void *a, const void *b)
 {
+	return prefix_cmp(a, b);
+}
+
+static bool addrs_have(const struct prefix *addrs, const struct prefix *p)
+{
+	for (unsigned int i = 0; i < darr_len(addrs); i++)
+		if (prefix_same(&addrs[i], p))
+			return true;
+	return false;
+}
+
+static void addrs_add(struct prefix **addrs, const struct prefix *p)
+{
+	if (!addrs_have(*addrs, p))
+		*darr_append(*addrs) = *p;
+}
+
+static void addrs_del(struct prefix *addrs, const struct prefix *p)
+{
+	for (unsigned int i = 0; i < darr_len(addrs); i++)
+		if (prefix_same(&addrs[i], p)) {
+			darr_remove(addrs, i);
+			return;
+		}
+}
+
+static const struct prefix *list_of(const struct zvown *z, uint32_t number)
+{
+	for (unsigned int i = 0; i < darr_len(z->lists); i++)
+		if (z->lists[i].number == number)
+			return z->lists[i].addrs;
+	return NULL;
+}
+
+/* prefix_copy() leaves the bytes behind an address as they are */
+static uint32_t list_number(struct zvown *z, const struct prefix *addrs)
+{
+	struct prefix *sorted = NULL;
+	struct addr_list *list;
+
+	for (unsigned int i = 0; i < darr_len(addrs); i++)
+		addrs_add(&sorted, &addrs[i]);
+	if (sorted)
+		qsort(sorted, darr_len(sorted), sizeof(*sorted), addr_cmp);
+	for (unsigned int i = 0; i < darr_len(z->lists); i++) {
+		bool same = darr_len(z->lists[i].addrs) == darr_len(sorted);
+
+		for (unsigned int a = 0; same && a < darr_len(sorted); a++)
+			same = prefix_same(&sorted[a], &z->lists[i].addrs[a]);
+		if (same) {
+			darr_free(sorted);
+			return z->lists[i].number;
+		}
+	}
+	list = darr_append(z->lists);
+	list->addrs = sorted;
+	do
+		list->number = ++zo.list_last;
+	while (!list->number || list->number == VOWN_NONE);
+	return list->number;
+}
+
+static bool want_has_list(const struct vown_want *w, uint32_t number)
+{
+	for (unsigned int l = 0; l < w->n; l++)
+		if (w->leg[l].addrs == number)
+			return true;
+	return false;
+}
+
+static bool list_used(const struct zvown *z, uint32_t number)
+{
+	for (unsigned int e = 0; e < z->u.n_elect; e++)
+		if (z->u.elect[e].used && (want_has_list(&z->u.elect[e].want, number) ||
+					   want_has_list(&z->u.elect[e].runs, number)))
+			return true;
+	for (unsigned int i = 0; i < z->u.n_dev; i++) {
+		const struct vown_known *k = &z->u.dev[i].obj[VOWN_ADDR];
+
+		if (z->u.dev[i].used &&
+		    (k->asked == number || k->shown == number || k->no == number))
+			return true;
+	}
+	return false;
+}
+
+/* The address is zebra's: one of an election here, or one that zebra has put on the device */
+static bool addr_zebras(const struct zvown *z, ifindex_t ifindex, const struct prefix *p)
+{
+	const struct dev_more *d = dev_find(z, ifindex);
+
+	if (d && addrs_have(d->addrs, p))
+		return true;
+	for (unsigned int i = 0; i < darr_len(z->lists); i++)
+		if (addrs_have(z->lists[i].addrs, p))
+			return true;
+	return false;
+}
+
+/*
+ * The kernel uses it, and goes on when the link comes up: an IPv6 address that was added
+ * with duplicate address detection has it again then
+ */
+static bool addr_usable(const struct prefix *p, uint32_t flags)
+{
+	return !CHECK_FLAG(flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED) &&
+	       (p->family != AF_INET6 || CHECK_FLAG(flags, ZEBRA_IFA_NODAD));
+}
+
+static struct connected *addr_on(struct interface *ifp, const struct prefix *p)
+{
+	struct connected *c;
+
+	frr_each (if_connected, ifp->connected, c)
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && prefix_same(c->address, p))
+			return c;
+	return NULL;
+}
+
+/* ---- the requests ---- */
+
+static struct ask *ask_find(const struct zvown *z, enum vown_obj obj, ifindex_t ifindex,
+			    const struct ethaddr *mac)
+{
+	for (unsigned int i = 0; i < darr_len(z->asks); i++) {
+		struct ask *a = &z->asks[i];
+
+		if (a->obj == obj &&
+		    (obj <= VOWN_ADDR ? a->ifindex == ifindex : mac_same(&a->mac, mac)))
+			return a;
+	}
+	return NULL;
+}
+
+/* Who waits for the answer. The device can be gone, and it has it all the same */
+static struct zvown *zvown_asking(enum vown_obj obj, ifindex_t ifindex)
+{
+	const struct zvown_link *l = link_find(ifindex);
+	struct zvown *z = l ? zvown_find(l->parent) : NULL;
+
+	if (z && ask_find(z, obj, ifindex, NULL))
+		return z;
+	frr_each (zvowns, &zo.parents, z)
+		if (ask_find(z, obj, ifindex, NULL))
+			return z;
+	return NULL;
+}
+
+static void ask_free(struct ask *a)
+{
+	zreq_track_leave(&a->track);
+	for (unsigned int i = 0; i < darr_len(a->ops); i++)
+		zreq_track_leave(&a->ops[i].track);
+	darr_free(a->ops);
+}
+
+static const char *const obj_str[VOWN_OBJS] = {
+	[VOWN_HOLD] = "protodown",
+	[VOWN_ADDR] = "addresses",
+	[VOWN_ENTRY] = "bridge's own entry",
+	[VOWN_FILTER] = "drop filter",
+	[VOWN_LINK] = "device",
+};
+
+/*
+ * The request is over. clear false: what the kernel has is not known, the answer counts as
+ * one that something has crossed
+ */
+static void ask_answered(struct zvown *z, struct ask *a, bool ok, bool clear, int error)
+{
+	struct vown_ev ev = {
+		.type = VOWN_EV_ANSWER,
+		.obj = a->obj,
+		.ifindex = a->ifindex,
+		.mac = a->mac,
+		.ok = ok,
+	};
+	struct dev_more *d = dev_find(z, a->ifindex);
+	struct mac_more *m = mac_find(z, &a->mac);
+	struct refusal *r = a->obj <= VOWN_ADDR ? (d ? &d->refused[a->obj] : NULL)
+						: (m ? &m->refused[a->obj] : NULL);
+	bool on = a->value;
+
+	/* a device that is not there refuses nothing */
+	if (r && !ok && error && error != ENODEV) {
+		if (r->error != error || r->on != on)
+			zlog_warn("virtual router: %pEA (device %u) below %u: the kernel refused the %s %s (%s), trying again",
+				  &a->mac, a->ifindex, z->parent, obj_str[a->obj],
+				  on ? "on" : "off", safe_strerror(error));
+		*r = (struct refusal){ error, on };
+	} else if (r && ok && r->on == on)
+		r->error = 0;
+	/*
+	 * To the step a device ends also when another one with its MAC takes its place. A
+	 * refusal would tell it that nothing is there, and what is zebra's would stay on it
+	 */
+	if (!ok && a->obj <= VOWN_ADDR && zvown_if(z, a->ifindex) && !rec_there(z, a->ifindex)) {
+		ask_free(a);
+		a->ops = NULL;
+		a->look = 0;
+		a->waits = true;
+		event_add_timer_msec(zrouter.master, again_run, z, AGAIN_MS, &z->t_again);
+		return;
+	}
+	ask_free(a);
+	darr_remove(z->asks, a - z->asks);
+	if (!clear) {
+		struct vown_ev news = ev;
+
+		news.type = VOWN_EV_NEWS;
+		zvown_feed(z, &news);
+	}
+	zvown_feed(z, &ev);
+}
+
+/* ---- the hold ---- */
+
+static uint32_t reason_now(void)
+{
+	return 1u << if_netlink_get_frr_protodown_r_bit();
+}
+
+/*
+ * Which bits of the reason a request is about. Before the configuration is in, zebra does
+ * not know yet which one is its own: the one that the zebra before has used.
+ */
+static uint32_t hold_mask(const struct dev_more *d, bool on)
+{
+	uint32_t had = d ? d->reasons : 0;
+
+	return on || !had ? had | reason_now() : had;
+}
+
+static uint32_t hold_value(const struct dev_more *d)
+{
+	uint32_t had = d ? d->reasons : 0;
+
+	return zo.config || !had || (had & reason_now()) ? reason_now() : had & -had;
+}
+
+/* The answer is the look behind the write: that one can do nothing and tell of no error */
+static void hold_ask(struct zvown *z, struct ask *a)
+{
+	const struct dev_more *d = dev_get(z, a->ifindex);
+	const uint32_t mask = hold_mask(d, a->value);
+	struct interface *ifp = zvown_if(z, a->ifindex);
+
+	a->look = zebra_if_pd_look_next();
+	if (!ifp) {
+		ask_answered(z, a, false, true, ENODEV);
+		return;
+	}
+	if (!zebra_if_pd_write(ifp, a->value, mask, a->value ? hold_value(d) : 0) ||
+	    dplane_intf_protodown_read(ifp, a->look) != ZEBRA_DPLANE_REQUEST_QUEUED)
+		ask_answered(z, a, false, true, EIO);
+}
+
+/* 1: held, 0: not by zebra, NONE: zebra's reason is on and the device has its carrier */
+static uint32_t hold_read(bool down, uint32_t reasons, uint32_t flags, uint32_t mask)
+{
+	if (!(reasons & mask))
+		return 0;
+	return down && !CHECK_FLAG(flags, IFF_LOWER_UP) ? 1 : VOWN_NONE;
 }
 
 bool zvown_look_answer(const struct zebra_dplane_ctx *ctx)
 {
-	return false;
+	const uint32_t look = dplane_ctx_get_intf_pd_seq(ctx);
+	const ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	struct zvown *z = zvown_asking(VOWN_HOLD, ifindex);
+	struct ask *a = z ? ask_find(z, VOWN_HOLD, ifindex, NULL) : NULL;
+	struct dev_more *d;
+	uint32_t is;
+
+	if (!a || a->look != look)
+		return false;
+	d = dev_get(z, ifindex);
+	if (!dplane_ctx_get_ifp_protodown_set(ctx)) {
+		ask_answered(z, a, false, true, zvown_if(z, ifindex) ? EIO : ENODEV);
+		return true;
+	}
+	is = hold_read(dplane_ctx_get_ifp_protodown(ctx), dplane_ctx_get_ifp_rc_bitfield(ctx),
+		       dplane_ctx_get_ifp_flags(ctx), hold_mask(d, a->value));
+	if (is == a->value)
+		d->reasons &= dplane_ctx_get_ifp_rc_bitfield(ctx);
+	ask_answered(z, a, is == a->value, true, EBUSY);
+	return true;
+}
+
+/* Each request is told of as well, also one that changes nothing: that is no news */
+void zvown_hold_told(const struct zebra_dplane_ctx *ctx)
+{
+	const ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	const struct zvown_link *l = link_find(ifindex);
+	struct zvown *z = l ? zvown_find(l->parent) : NULL;
+	const struct vown_dev *d = z ? rec_there(z, ifindex) : NULL;
+	const struct vown_ev ev = {
+		.type = VOWN_EV_NEWS,
+		.obj = VOWN_HOLD,
+		.ifindex = ifindex,
+	};
+	uint32_t as = obj_as(d, VOWN_HOLD);
+
+	if (as == VOWN_NONE || !dplane_ctx_get_ifp_protodown_set(ctx))
+		return;
+	if (hold_read(dplane_ctx_get_ifp_protodown(ctx), dplane_ctx_get_ifp_rc_bitfield(ctx),
+		      dplane_ctx_get_ifp_flags(ctx), hold_mask(dev_find(z, ifindex), as)) != as)
+		zvown_feed(z, &ev);
+}
+
+/* ---- the addresses ---- */
+
+static struct addr_op *op_get(struct ask *a, const struct prefix *p)
+{
+	struct addr_op *op;
+
+	for (unsigned int i = 0; i < darr_len(a->ops); i++)
+		if (prefix_same(&a->ops[i].p, p))
+			return &a->ops[i];
+	op = darr_appendz(a->ops);
+	op->p = *p;
+	return op;
+}
+
+static void op_send(struct interface *ifp, struct addr_op *op)
+{
+	struct connected tmp = { .address = &op->p };
+	/* the kernel's own, its peer included, is deleted */
+	struct connected *c = op->del ? addr_on(ifp, &op->p) : NULL;
+
+	(void)zreq_step(&op->req, &(struct zreq_event){
+					  .kind = ZREQ_EV_ASK,
+					  .now = zreq_now_ms(),
+					  .op = req_next(),
+				  });
+	op->track = zreq_track_new();
+	(void)dplane_intf_addr_request(ifp, c ? c : &tmp, !op->del, op->p.family == AF_INET6,
+				       op->req.op, op->track);
+}
+
+/* What is to go goes first: the same address with another length can be in the way */
+static void addr_push(struct zvown *z, struct ask *a)
+{
+	struct interface *ifp = zvown_if(z, a->ifindex);
+	bool dels = false, sent = false;
+	int error = 0;
+
+	for (unsigned int i = 0; i < darr_len(a->ops); i++) {
+		if (a->ops[i].req.op)
+			return;
+		dels = dels || a->ops[i].del;
+		error = error ?: a->ops[i].error;
+	}
+	for (unsigned int i = 0; i < darr_len(a->ops) && ifp; i++) {
+		if (dels ? !a->ops[i].del : !a->ops[i].add)
+			continue;
+		op_send(ifp, &a->ops[i]);
+		sent = true;
+	}
+	if (!sent)
+		ask_answered(z, a, ifp && !error, true, ifp ? error : ENODEV);
+}
+
+/* The device has exactly the addresses of the list, of those that are zebra's */
+static void addr_ask(struct zvown *z, struct ask *a)
+{
+	const struct prefix *list = list_of(z, a->value);
+	struct interface *ifp = zvown_if(z, a->ifindex);
+	const struct dev_more *d = dev_find(z, a->ifindex);
+	struct connected *c;
+
+	if (!ifp) {
+		ask_answered(z, a, false, true, ENODEV);
+		return;
+	}
+	frr_each (if_connected, ifp->connected, c)
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && addr_zebras(z, a->ifindex, c->address) &&
+		    (!addrs_have(list, c->address) || !addr_usable(c->address, c->flags)))
+			op_get(a, c->address)->del = true;
+	/* and what the kernel has not told of yet */
+	for (unsigned int i = 0; d && i < darr_len(d->addrs); i++)
+		if (!addrs_have(list, &d->addrs[i]))
+			op_get(a, &d->addrs[i])->del = true;
+	for (unsigned int i = 0; i < darr_len(list); i++) {
+		c = addr_on(ifp, &list[i]);
+		if (!c || !addr_usable(&list[i], c->flags))
+			op_get(a, &list[i])->add = true;
+	}
+	addr_push(z, a);
+}
+
+static void op_answered(struct zvown *z, struct ask *a, struct addr_op *op, int error)
+{
+	struct interface *ifp = zvown_if(z, a->ifindex);
+	const struct connected *c = ifp ? addr_on(ifp, &op->p) : NULL;
+	struct dev_more *d = dev_get(z, a->ifindex);
+
+	op->req.op = 0;
+	zreq_track_leave(&op->track);
+	if (op->del) {
+		op->del = false;
+		if (error == EADDRNOTAVAIL || error == ENODEV || error == ENOENT || error == ESRCH)
+			error = 0;
+		if (error)
+			op->add = false;
+		else if (!op->add)
+			addrs_del(d->addrs, &op->p);
+	} else {
+		op->add = false;
+		/* it is there already. As the kernel does not use it: once more without detection */
+		if (error == EEXIST) {
+			error = 0;
+			op->del = op->add = c && !addr_usable(&op->p, c->flags);
+		}
+	}
+	op->error = error;
+	addr_push(z, a);
 }
 
 bool zvown_addr_answer(const struct zebra_dplane_ctx *ctx)
 {
+	const ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	const struct prefix *p = dplane_ctx_get_intf_addr(ctx);
+	struct zvown *z = zvown_asking(VOWN_ADDR, ifindex);
+	struct ask *a = z ? ask_find(z, VOWN_ADDR, ifindex, NULL) : NULL;
+
+	for (unsigned int i = 0; a && i < darr_len(a->ops); i++) {
+		struct addr_op *op = &a->ops[i];
+
+		if (!op->req.op || op->req.op != dplane_ctx_get_req_id(ctx) ||
+		    !prefix_same(&op->p, p))
+			continue;
+		op_answered(z, a, op,
+			    dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS
+				    ? 0
+				    : (dplane_ctx_get_errno(ctx) ?: EIO));
+		return true;
+	}
 	return false;
+}
+
+void zvown_addr_told(ifindex_t ifindex, const struct prefix *p, bool present, uint32_t flags)
+{
+	const struct zvown_link *l = link_find(ifindex);
+	struct zvown *z = l ? zvown_find(l->parent) : NULL;
+	uint32_t as = z ? obj_as(rec_there(z, ifindex), VOWN_ADDR) : VOWN_NONE;
+	const struct vown_ev ev = {
+		.type = VOWN_EV_NEWS,
+		.obj = VOWN_ADDR,
+		.ifindex = ifindex,
+	};
+	const struct ask *a;
+
+	if (as == VOWN_NONE)
+		return;
+	if (addrs_have(list_of(z, as), p)) {
+		if (present && addr_usable(p, flags))
+			return;
+		/* zebra takes it off itself, to put it on again */
+		a = ask_find(z, VOWN_ADDR, ifindex, NULL);
+		for (unsigned int i = 0; a && !present && i < darr_len(a->ops); i++)
+			if (prefix_same(&a->ops[i].p, p) && a->ops[i].del)
+				return;
+	} else if (!present || !addr_zebras(z, ifindex, p))
+		return;
+	zvown_feed(z, &ev);
+}
+
+/* ---- the drop filter ---- */
+
+/* A virtual router's MAC has a handle of its own on each parent */
+static uint32_t filter_handle(const struct ethaddr *mac)
+{
+	return ZEBRA_TC_SVC_HANDLE_MIN | (mac->octet[4] << 8) | mac->octet[5];
+}
+
+static void filter_send(struct zvown *z, struct ask *a, bool in)
+{
+	(void)zreq_step(&a->req, &(struct zreq_event){
+					 .kind = ZREQ_EV_ASK,
+					 .now = zreq_now_ms(),
+					 .op = req_next(),
+				 });
+	zreq_track_leave(&a->track);
+	a->track = zreq_track_new();
+	if (in)
+		zsvc_tc_filter_in(z->parent, filter_handle(&a->mac), &a->mac, a->req.op, a->track);
+	else
+		zsvc_tc_filter_out(z->parent, filter_handle(&a->mac), a->req.op, a->track);
+}
+
+static void filter_ask(struct zvown *z, struct ask *a)
+{
+	/* it goes with the parent */
+	if (!if_of(z->parent))
+		ask_answered(z, a, !a->value, true, ENODEV);
+	else
+		filter_send(z, a, a->value);
 }
 
 int zvown_filter_answer(const struct zebra_tc_result *r)
 {
+	bool del = r->op == DPLANE_OP_TC_FILTER_DELETE;
+	struct zvown *z = zvown_find(r->ifindex);
+	struct ask *a = NULL;
+	int error;
+
+	if (!z || r->sock != ZEBRA_TC_OWNER_ZEBRA || (!del && r->op != DPLANE_OP_TC_FILTER_ADD))
+		return 0;
+	for (unsigned int i = 0; i < darr_len(z->asks) && !a; i++)
+		if (z->asks[i].obj == VOWN_FILTER && z->asks[i].req.op &&
+		    z->asks[i].req.op == r->req_id &&
+		    filter_handle(&z->asks[i].mac) == r->filter->handle)
+			a = &z->asks[i];
+	if (!a)
+		return 0;
+	error = r->done ? 0 : (r->error ?: EIO);
+	/* EINVAL: the device has no qdisc that a filter could be in */
+	if (del && (error == ENOENT || error == EINVAL || error == ENODEV))
+		error = 0;
+	if (error && !del && !a->again) {
+		/* one with other keys can be there, which the kernel does not change in place */
+		a->again = true;
+		filter_send(z, a, false);
+	} else if (del && a->value && !error)
+		filter_send(z, a, true);
+	else
+		ask_answered(z, a, !error, true, error);
 	return 0;
+}
+
+static void filter_news(struct zvown *z, const struct ethaddr *mac)
+{
+	const struct vown_ev ev = { .type = VOWN_EV_NEWS, .obj = VOWN_FILTER, .mac = *mac };
+
+	zvown_feed(z, &ev);
+}
+
+/* The filters of the parent are gone, handle 0: all of them */
+static void filters_gone(struct zvown *z, uint32_t handle)
+{
+	struct ethaddr *macs = NULL;
+
+	for (unsigned int i = 0; i < z->u.n_dev; i++) {
+		const struct vown_dev *d = &z->u.dev[i];
+		const struct ask *a;
+
+		if (!d->used || rec_mac(z, &d->mac) != d || obj_as(d, VOWN_FILTER) != 1 ||
+		    (handle && filter_handle(&d->mac) != handle))
+			continue;
+		a = ask_find(z, VOWN_FILTER, 0, &d->mac);
+		/* zebra takes it out itself, to put it in anew */
+		if (!a || !a->again)
+			*darr_append(macs) = d->mac;
+	}
+	for (unsigned int i = 0; i < darr_len(macs); i++)
+		filter_news(z, &macs[i]);
+	darr_free(macs);
 }
 
 int zvown_filter_told(const struct zebra_tc_filter_event *ev)
 {
+	const struct tc_filter *f = ev->filter;
+	struct zvown *z = zvown_find(f->ifindex);
+	struct ethaddr mac = { { 0, 0, 0x5e } };
+	const struct vown_dev *d;
+	uint32_t as;
+
+	if (!z || f->parent != TC_FILTER_PARENT_CLSACT_INGRESS ||
+	    f->priority != ZEBRA_TC_SVC_PREF || ev->chain)
+		return 0;
+	if (ev->deleted) {
+		filters_gone(z, f->handle);
+		return 0;
+	}
+	mac.octet[4] = f->handle >> 8;
+	mac.octet[5] = f->handle;
+	d = f->handle >> 16 == ZEBRA_TC_SVC_HANDLE_MIN >> 16 ? rec_mac(z, &mac) : NULL;
+	as = obj_as(d, VOWN_FILTER);
+	if (as == VOWN_NONE)
+		return 0;
+	if (as == 1 && f->kind == TC_FILTER_FLOWER && f->protocol == TC_PROTOCOL_ALL &&
+	    f->u.flower.action == TC_FLOWER_ACTION_DROP &&
+	    f->u.flower.filter_bm == TC_FLOWER_DST_MAC && mac_same(&f->u.flower.dst_mac, &d->mac))
+		return 0;
+	filter_news(z, &d->mac);
 	return 0;
 }
 
 int zvown_filters_deleted(ifindex_t ifindex)
 {
+	struct zvown *z = zvown_find(ifindex);
+
+	if (z)
+		filters_gone(z, 0);
 	return 0;
+}
+
+/* ---- the bridge's own entry ---- */
+
+/*
+ * The row of the bridge has one writer, which is told in each pass whether the entry is to
+ * stand (zebra_evpn_fdb_gw.h). An old parent and the one in its place can have the same
+ * bridge, VLAN and MAC: the one that is there has the say.
+ */
+static bool entry_others(const struct zvown *z, const struct place *at, const struct ethaddr *mac,
+			 bool left)
+{
+	const struct zvown *o;
+
+	if (!left && if_of(z->parent))
+		return false;
+	frr_each (zvowns_const, &zo.parents, o) {
+		const struct mac_more *m = o != z && o->place.bridge == at->bridge &&
+							   o->place.vlan == at->vlan &&
+							   if_of(o->parent)
+						   ? mac_find(o, mac)
+						   : NULL;
+
+		if (m && m->word != ZFDB_GW_EV_WAIT)
+			return true;
+	}
+	return false;
+}
+
+#define ENTRY_NOT_KNOWN -1
+
+/* 0: it is so, else the errno, or that it is not known yet */
+static int entry_say(const struct zvown *z, const struct mac_more *m, const struct place *at,
+		     bool left)
+{
+	const enum zfdb_gw_event_kind word = left ? ZFDB_GW_EV_OFF : m->word;
+	const struct zfdb_gw *gw;
+
+	if (!at->bridge || !if_of(at->bridge))
+		return word == ZFDB_GW_EV_OFF ? 0 : ENODEV;
+	if (word == ZFDB_GW_EV_OFF && entry_others(z, at, &m->mac, left))
+		return 0;
+	if (zfdb_gw_ask(at->bridge, at->vlan, &m->mac, word))
+		return 0;
+	gw = zfdb_gw_find(at->bridge, at->vlan, &m->mac);
+	if (gw && gw->err && gw->word == (word == ZFDB_GW_EV_ON ? ZFDB_GW_ON : ZFDB_GW_OFF))
+		return gw->err;
+	return ENTRY_NOT_KNOWN;
+}
+
+static void entry_pass(struct zvown *z)
+{
+	struct entry_is {
+		struct ethaddr mac;
+		int error;
+	} *is = NULL;
+
+	for (unsigned int i = 0; i < darr_len(z->macs); i++) {
+		struct mac_more *m = &z->macs[i];
+		int error;
+
+		if (m->word == ZFDB_GW_EV_WAIT)
+			continue;
+		error = entry_say(z, m, &z->place, false);
+		for (unsigned int p = 0; p < darr_len(m->left);) {
+			int left = entry_say(z, m, &m->left[p], true);
+
+			if (left) {
+				error = error ?: left;
+				p++;
+			} else
+				darr_remove(m->left, p);
+		}
+		*darr_append(is) = (struct entry_is){ m->mac, error };
+	}
+	/* a step changes the words, and those go out in the next pass */
+	for (unsigned int i = 0; i < darr_len(is); i++) {
+		struct mac_more *m = mac_find(z, &is[i].mac);
+		struct ask *a = ask_find(z, VOWN_ENTRY, 0, &is[i].mac);
+
+		if (m && m->out && a) {
+			if (is[i].error == ENTRY_NOT_KNOWN)
+				continue;
+			m->out = false;
+			ask_answered(z, a, !is[i].error, true, is[i].error);
+		} else if (m && !a && is[i].error) {
+			const struct vown_ev ev = {
+				.type = VOWN_EV_NEWS,
+				.obj = VOWN_ENTRY,
+				.mac = is[i].mac,
+			};
+
+			zvown_feed(z, &ev);
+		}
+	}
+	darr_free(is);
+}
+
+void zvown_pass(void)
+{
+	struct zvown *z;
+
+	frr_each (zvowns, &zo.parents, z)
+		entry_pass(z);
+}
+
+static void entry_ask(struct zvown *z, struct ask *a)
+{
+	struct mac_more *m = mac_get(z, &a->mac);
+
+	m->word = a->value ? ZFDB_GW_EV_ON : ZFDB_GW_EV_OFF;
+	m->out = true;
+	zsvc_irb_devices_schedule();
+}
+
+/* ---- what the step says ---- */
+
+/* What is about to be asked goes into the file before it */
+static void act_noted(struct zvown *z, const struct vown_act *act)
+{
+	const struct vown_dev *d = &z->u.dev[act->dev];
+
+	if (act->type != VOWN_ACT_ASK)
+		return;
+	if (act->obj == VOWN_HOLD && act->value) {
+		struct dev_more *more = dev_get(z, d->ifindex);
+
+		more->reasons |= hold_value(more);
+	} else if (act->obj == VOWN_ADDR) {
+		const struct prefix *list = list_of(z, act->value);
+		struct dev_more *more = dev_get(z, d->ifindex);
+
+		for (unsigned int i = 0; i < darr_len(list); i++)
+			addrs_add(&more->addrs, &list[i]);
+	} else if (act->obj > VOWN_ADDR)
+		(void)mac_get(z, &d->mac);
+}
+
+static void file_keep(struct zvown *z)
+{
+	struct zvown_file file = { .parent = z->parent };
+	char *text = NULL;
+	int error;
+
+	if (z->starts)
+		return;
+	for (unsigned int i = 0; i < z->u.n_dev; i++) {
+		const struct vown_dev *d = &z->u.dev[i];
+		const struct dev_more *more = d->used ? dev_find(z, d->ifindex) : NULL;
+
+		if (!d->used)
+			continue;
+		*darr_append(file.devs) = (struct zvown_file_dev){
+			.ifindex = d->ifindex,
+			.mac = d->mac,
+			.made = d->made,
+			.reasons = more ? more->reasons : 0,
+			/* only read here */
+			.addrs = more ? more->addrs : NULL,
+		};
+	}
+	for (unsigned int i = 0; i < darr_len(z->macs); i++) {
+		const struct mac_more *m = &z->macs[i];
+
+		if (z->place.bridge)
+			*darr_append(file.entries) =
+				(struct zvown_file_entry){ m->mac, z->place.bridge, z->place.vlan };
+		for (unsigned int p = 0; p < darr_len(m->left); p++)
+			*darr_append(file.entries) = (struct zvown_file_entry){ m->mac,
+										m->left[p].bridge,
+										m->left[p].vlan };
+	}
+	if (darr_len(file.devs))
+		text = zvown_file_text(&file);
+	darr_free(file.devs);
+	darr_free(file.entries);
+	if (!z->file_error &&
+	    (text && z->written ? strmatch(text, z->written) : text == z->written)) {
+		darr_free(text);
+		return;
+	}
+	error = zvown_file_write(z->parent, text);
+	if (error && error != z->file_error)
+		zlog_warn("virtual router: what zebra has below %u can not be written down (%s), a restart would not know of it",
+			  z->parent, safe_strerror(error));
+	z->file_error = error;
+	darr_free(z->written);
+	z->written = text;
+}
+
+static void act_ask(struct zvown *z, const struct vown_act *act)
+{
+	const struct vown_dev *d = &z->u.dev[act->dev];
+	struct ask *a = darr_appendz(z->asks);
+
+	a->obj = act->obj;
+	a->ifindex = d->ifindex;
+	a->mac = d->mac;
+	a->value = act->value;
+	switch (a->obj) {
+	case VOWN_HOLD:
+		hold_ask(z, a);
+		break;
+	case VOWN_ADDR:
+		addr_ask(z, a);
+		break;
+	case VOWN_ENTRY:
+		entry_ask(z, a);
+		break;
+	case VOWN_FILTER:
+		filter_ask(z, a);
+		break;
+	case VOWN_LINK:
+	case VOWN_OBJS:
+		/* no configuration asks zebra for a device yet */
+		ask_answered(z, a, false, true, EOPNOTSUPP);
+		break;
+	}
+}
+
+static void ends_look(void);
+
+static void act_do(struct zvown *z, const struct vown_act *act)
+{
+	const struct zvown_word word = {
+		.type = act->type,
+		.parent = z->parent,
+		.run = act->run,
+		.ends = act->ends,
+		.want = act->type == VOWN_ACT_RUN ? &z->wants[act->elect] : NULL,
+	};
+
+	switch (act->type) {
+	case VOWN_ACT_ASK:
+		act_ask(z, act);
+		break;
+	case VOWN_ACT_RUN:
+	case VOWN_ACT_OPEN:
+	case VOWN_ACT_HELD:
+	case VOWN_ACT_SHUT:
+		hook_call(zvown_word, &word);
+		break;
+	case VOWN_ACT_END:
+		z->ended = true;
+		z->closed = act->ok;
+		ends_look();
+		break;
+	}
+}
+
+static void room_make(struct zvown *z)
+{
+	unsigned int room = 0, need = VOWN_LEGS * z->u.n_elect + 1;
+
+	for (unsigned int i = 0; i < z->u.n_dev; i++)
+		room += !z->u.dev[i].used;
+	if (room >= need)
+		return;
+	z->u.dev = XREALLOC(MTYPE_ZVOWN_ARRAY, z->u.dev, (z->u.n_dev + need) * sizeof(*z->u.dev));
+	memset(z->u.dev + z->u.n_dev, 0, need * sizeof(*z->u.dev));
+	z->u.n_dev += need;
+}
+
+static void feed_one(struct zvown *z, const struct vown_ev *ev)
+{
+	struct vown_act *acts;
+	unsigned int n;
+
+	room_make(z);
+	acts = XCALLOC(MTYPE_ZVOWN_ARRAY, VOWN_ACTS(&z->u) * sizeof(*acts));
+	z->ended = false;
+	z->u.run_last = zo.run_last;
+	n = vown_step(&z->u, ev, acts);
+	zo.run_last = z->u.run_last;
+	for (unsigned int i = 0; i < n; i++)
+		act_noted(z, &acts[i]);
+	file_keep(z);
+	for (unsigned int i = 0; i < n; i++)
+		act_do(z, &acts[i]);
+	XFREE(MTYPE_ZVOWN_ARRAY, acts);
+}
+
+static void want_free(struct zvown_want *w)
+{
+	for (unsigned int l = 0; l < VOWN_LEGS; l++)
+		darr_free(w->addrs[l]);
+	memset(w, 0, sizeof(*w));
+}
+
+static void zvown_free(struct zvown *z)
+{
+	zvowns_del(&zo.parents, z);
+	event_cancel(&z->t_retry);
+	event_cancel(&z->t_again);
+	event_cancel(&z->t_look);
+	event_cancel(&z->t_tidy);
+	for (unsigned int i = 0; i < darr_len(z->asks); i++)
+		ask_free(&z->asks[i]);
+	for (unsigned int i = 0; i < z->u.n_elect; i++)
+		want_free(&z->wants[i]);
+	for (unsigned int i = 0; i < darr_len(z->lists); i++)
+		darr_free(z->lists[i].addrs);
+	for (unsigned int i = 0; i < darr_len(z->devs); i++)
+		darr_free(z->devs[i].addrs);
+	for (unsigned int i = 0; i < darr_len(z->macs); i++)
+		darr_free(z->macs[i].left);
+	darr_free(z->asks);
+	darr_free(z->lists);
+	darr_free(z->devs);
+	darr_free(z->macs);
+	darr_free(z->next);
+	darr_free(z->written);
+	XFREE(MTYPE_ZVOWN_ARRAY, z->u.dev);
+	XFREE(MTYPE_ZVOWN_ARRAY, z->u.elect);
+	XFREE(MTYPE_ZVOWN_ARRAY, z->wants);
+	XFREE(MTYPE_ZVOWN, z);
+}
+
+static bool zvown_empty(const struct zvown *z)
+{
+	for (unsigned int i = 0; i < z->u.n_dev; i++)
+		if (z->u.dev[i].used)
+			return false;
+	for (unsigned int i = 0; i < z->u.n_elect; i++)
+		if (z->u.elect[i].used)
+			return false;
+	return !darr_len(z->asks);
+}
+
+static void tidy_run(struct event *event)
+{
+	struct zvown *z = EVENT_ARG(event);
+
+	if (!zvown_empty(z))
+		return;
+	zvown_free(z);
+	ends_look();
+}
+
+/* What nothing refers to any longer goes */
+static void tidy(struct zvown *z)
+{
+	for (unsigned int e = 0; e < z->u.n_elect; e++) {
+		struct vown_elect *el = &z->u.elect[e];
+
+		if (!el->used || el->run || el->want.on)
+			continue;
+		memset(el, 0, sizeof(*el));
+		want_free(&z->wants[e]);
+	}
+	for (unsigned int i = 0; i < darr_len(z->devs);) {
+		bool used = !!ask_find(z, VOWN_HOLD, z->devs[i].ifindex, NULL) ||
+			    !!ask_find(z, VOWN_ADDR, z->devs[i].ifindex, NULL);
+
+		for (unsigned int d = 0; d < z->u.n_dev && !used; d++)
+			used = z->u.dev[d].used &&
+			       z->u.dev[d].ifindex == (uint32_t)z->devs[i].ifindex;
+		if (used) {
+			i++;
+			continue;
+		}
+		darr_free(z->devs[i].addrs);
+		darr_remove(z->devs, i);
+	}
+	for (unsigned int i = 0; i < darr_len(z->macs);) {
+		bool used = false;
+
+		for (unsigned int d = 0; d < z->u.n_dev && !used; d++)
+			used = z->u.dev[d].used && mac_same(&z->u.dev[d].mac, &z->macs[i].mac);
+		if (used) {
+			i++;
+			continue;
+		}
+		darr_free(z->macs[i].left);
+		darr_remove(z->macs, i);
+	}
+	for (unsigned int i = 0; i < darr_len(z->lists);) {
+		if (list_used(z, z->lists[i].number)) {
+			i++;
+			continue;
+		}
+		darr_free(z->lists[i].addrs);
+		darr_remove(z->lists, i);
+	}
+	if (zvown_empty(z))
+		event_add_event(zrouter.master, tidy_run, z, 0, &z->t_tidy);
+}
+
+static void retry_run(struct event *event)
+{
+	const struct vown_ev ev = { .type = VOWN_EV_RETRY };
+
+	zvown_feed(EVENT_ARG(event), &ev);
+}
+
+static void again_run(struct event *event)
+{
+	struct zvown *z = EVENT_ARG(event);
+	ifindex_t *devs[VOWN_ADDR + 1] = {};
+
+	for (unsigned int i = 0; i < darr_len(z->asks); i++)
+		if (z->asks[i].waits)
+			*darr_append(devs[z->asks[i].obj]) = z->asks[i].ifindex;
+	for (unsigned int o = VOWN_HOLD; o <= VOWN_ADDR; o++) {
+		for (unsigned int i = 0; i < darr_len(devs[o]); i++) {
+			struct ask *a = ask_find(z, o, devs[o][i], NULL);
+
+			if (!a || !a->waits)
+				continue;
+			a->waits = false;
+			if (o == VOWN_HOLD)
+				hold_ask(z, a);
+			else
+				addr_ask(z, a);
+		}
+		darr_free(devs[o]);
+	}
+}
+
+/* No limit ends a request. One that the dataplane has dropped has no answer, that one ends */
+static void look_run(struct event *event)
+{
+	struct zvown *z = EVENT_ARG(event);
+	int64_t now = zreq_now_ms();
+
+	for (unsigned int i = 0; i < darr_len(z->asks); i++) {
+		struct ask *a = &z->asks[i];
+
+		if (a->req.op && zreq_track_look(a->track).place == ZREQ_DROPPED) {
+			ask_answered(z, a, true, false, 0);
+			break;
+		}
+		for (unsigned int o = 0; o < darr_len(a->ops); o++)
+			if (a->ops[o].req.op &&
+			    zreq_track_look(a->ops[o].track).place == ZREQ_DROPPED) {
+				ask_answered(z, a, true, false, 0);
+				a = NULL;
+				break;
+			}
+		if (!a)
+			break;
+	}
+	for (unsigned int i = 0; i < darr_len(z->asks); i++) {
+		struct ask *a = &z->asks[i];
+		const struct zreq_event ev = {
+			.kind = ZREQ_EV_LOOK,
+			.now = now,
+			.look = a->req.op ? zreq_track_look(a->track) : (struct zreq_look){},
+		};
+
+		if (a->req.op && zreq_step(&a->req, &ev) == ZREQ_IS_LATE)
+			zlog_warn("virtual router: %pEA below %u: no answer for %d s about the drop filter, still waiting for it",
+				  &a->mac, z->parent, ZREQ_LATE_MS / 1000);
+		for (unsigned int o = 0; o < darr_len(a->ops); o++) {
+			struct addr_op *op = &a->ops[o];
+			const struct zreq_event op_ev = {
+				.kind = ZREQ_EV_LOOK,
+				.now = now,
+				.look = op->req.op ? zreq_track_look(op->track)
+						   : (struct zreq_look){},
+			};
+
+			if (op->req.op && zreq_step(&op->req, &op_ev) == ZREQ_IS_LATE)
+				zlog_warn("virtual router: device %u below %u: no answer for %d s about %pFX, still waiting for it",
+					  a->ifindex, z->parent, ZREQ_LATE_MS / 1000, &op->p);
+		}
+	}
+	if (darr_len(z->asks))
+		event_add_timer_msec(zrouter.master, look_run, z, ZREQ_LATE_MS / 4, &z->t_look);
+}
+
+static void zvown_feed(struct zvown *z, const struct vown_ev *ev)
+{
+	struct vown_ev now = *ev;
+
+	if (z->busy) {
+		*darr_append(z->next) = *ev;
+		return;
+	}
+	z->busy = true;
+	feed_one(z, &now);
+	for (unsigned int i = 0; i < darr_len(z->next); i++) {
+		now = z->next[i];
+		feed_one(z, &now);
+	}
+	darr_free(z->next);
+	z->busy = false;
+	tidy(z);
+	if (vown_waits(&z->u) || z->file_error) {
+		if (!z->t_retry) {
+			z->backoff = z->backoff ? MIN(z->backoff * 2, RETRY_MAX_MS) : RETRY_MIN_MS;
+			event_add_timer_msec(zrouter.master, retry_run, z, z->backoff, &z->t_retry);
+		}
+	} else if (!darr_len(z->asks))
+		z->backoff = 0;
+	if (darr_len(z->asks) && !z->t_look)
+		event_add_timer_msec(zrouter.master, look_run, z, ZREQ_LATE_MS / 4, &z->t_look);
+}
+
+static void feed_all(enum vown_ev_type type)
+{
+	const struct vown_ev ev = { .type = type };
+	struct zvown *z;
+
+	frr_each (zvowns, &zo.parents, z)
+		zvown_feed(z, &ev);
+}
+
+/* ---- the devices ---- */
+
+static struct zvown *zvown_get(ifindex_t parent)
+{
+	struct zvown *z = zvown_find(parent);
+
+	if (z)
+		return z;
+	z = XCALLOC(MTYPE_ZVOWN, sizeof(*z));
+	z->parent = parent;
+	z->u.session = zo.session;
+	z->u.vrrpd_ends = zo.vrrpd_ends;
+	z->u.absent = zo.absent;
+	z->u.ends = zo.ends;
+	zvowns_add(&zo.parents, z);
+	return z;
+}
+
+/* The step is shown one device for each MAC. A changed MAC is told of as such, not as an end */
+static void mac_settle(struct zvown *z, const struct ethaddr *mac)
+{
+	ifindex_t was = mac_shown(z, mac), is = mac_pick(z->parent, mac, was);
+	struct vown_ev ev = { .type = VOWN_EV_LINK, .ifindex = was, .mac = *mac };
+
+	if (was == is)
+		return;
+	if (was)
+		zvown_feed(z, &ev);
+	ev.ifindex = is;
+	ev.there = true;
+	if (is)
+		zvown_feed(z, &ev);
+}
+
+void zvown_link_told(ifindex_t ifindex)
+{
+	struct interface *ifp = if_of(ifindex);
+	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	struct zvown_link *l = link_find(ifindex);
+	const struct zvown_link had = l ? *l : (struct zvown_link){};
+	struct zvown *z;
+
+	/* what was on a parent went with it */
+	z = ifp ? NULL : zvown_find(ifindex);
+	if (z)
+		filters_gone(z, 0);
+	if (!zif || !IS_ZEBRA_IF_MACVLAN(ifp) || ifp->hw_addr_len != ETH_ALEN || !zif->link_ifindex)
+		zif = NULL;
+	if (l && zif && l->parent == zif->link_ifindex &&
+	    !memcmp(&l->mac, ifp->hw_addr, ETH_ALEN) && l->up == !!CHECK_FLAG(ifp->flags, IFF_UP))
+		return;
+	if (l) {
+		zvown_links_del(&zo.links, l);
+		zvown_macs_del(&zo.macs, l);
+	} else if (zif)
+		l = XCALLOC(MTYPE_ZVOWN_LINK, sizeof(*l));
+	if (zif) {
+		l->ifindex = ifindex;
+		l->parent = zif->link_ifindex;
+		memcpy(&l->mac, ifp->hw_addr, ETH_ALEN);
+		l->up = CHECK_FLAG(ifp->flags, IFF_UP);
+		zvown_links_add(&zo.links, l);
+		zvown_macs_add(&zo.macs, l);
+		z = zvown_find(l->parent);
+		if (z)
+			mac_settle(z, &l->mac);
+	} else if (l)
+		XFREE(MTYPE_ZVOWN_LINK, l);
+	z = had.ifindex ? zvown_find(had.parent) : NULL;
+	if (z)
+		mac_settle(z, &had.mac);
 }
 
 bool zvown_has(ifindex_t ifindex)
 {
-	return false;
+	const struct zvown_link *l = link_find(ifindex);
+	const struct zvown *z = l ? zvown_find(l->parent) : NULL;
+
+	return z && rec_there(z, ifindex);
 }
 
 bool zvown_has_addr(ifindex_t ifindex, const struct prefix *p)
 {
-	return false;
+	const struct zvown_link *l = link_find(ifindex);
+	const struct zvown *z = l ? zvown_find(l->parent) : NULL;
+
+	return z && rec_there(z, ifindex) && addr_zebras(z, ifindex, p);
+}
+
+/* ---- the configuration ---- */
+
+static bool soft_same(const struct zvown_want *a, const struct zvown_want *b)
+{
+	return a->version == b->version && a->priority == b->priority &&
+	       a->interval == b->interval && a->preempt == b->preempt;
+}
+
+static unsigned int elect_get(struct zvown *z, const char *name)
+{
+	unsigned int e, room = z->u.n_elect;
+
+	for (e = 0; e < z->u.n_elect; e++) {
+		if (z->wants[e].name[0] && strmatch(z->wants[e].name, name))
+			return e;
+		if (!z->wants[e].name[0] && !z->u.elect[e].used && room == z->u.n_elect)
+			room = e;
+	}
+	if (room == z->u.n_elect) {
+		z->u.n_elect++;
+		z->u.elect = XREALLOC(MTYPE_ZVOWN_ARRAY, z->u.elect,
+				      z->u.n_elect * sizeof(*z->u.elect));
+		z->wants = XREALLOC(MTYPE_ZVOWN_ARRAY, z->wants, z->u.n_elect * sizeof(*z->wants));
+		memset(&z->u.elect[room], 0, sizeof(*z->u.elect));
+		memset(&z->wants[room], 0, sizeof(*z->wants));
+	}
+	strlcpy(z->wants[room].name, name, sizeof(z->wants[room].name));
+	return room;
+}
+
+static void elect_want(struct zvown *z, const struct zvown_want *w)
+{
+	unsigned int e = elect_get(z, w->name);
+	struct zvown_want *now = &z->wants[e];
+	const uint32_t soft = soft_same(now, w) && now->want.soft ? now->want.soft : ++zo.soft_last;
+
+	want_free(now);
+	*now = *w;
+	now->want.on = true;
+	now->want.make = false;
+	now->want.soft = soft;
+	for (unsigned int l = 0; l < VOWN_LEGS; l++)
+		now->addrs[l] = NULL;
+	for (unsigned int l = 0; l < w->want.n; l++) {
+		const struct ethaddr *mac = &w->want.leg[l].mac;
+
+		for (unsigned int i = 0; i < darr_len(w->addrs[l]); i++)
+			*darr_append(now->addrs[l]) = w->addrs[l][i];
+		now->want.leg[l].addrs = list_number(z, w->addrs[l]);
+		now->want.leg[l].ifindex = mac_pick(z->parent, mac, mac_shown(z, mac));
+	}
+}
+
+/* The wants of all elections, to the step if they are other ones than before */
+static void wants_feed(struct zvown *z, struct vown_want *before, unsigned int n_before)
+{
+	struct vown_want *wants = NULL;
+	const struct vown_ev ev = { .type = VOWN_EV_WANT };
+	struct vown_ev now = ev;
+	bool same = z->u.config && n_before == z->u.n_elect;
+
+	if (z->u.n_elect)
+		darr_append_nz(wants, z->u.n_elect);
+	for (unsigned int e = 0; e < z->u.n_elect; e++) {
+		wants[e] = z->wants[e].want;
+		same = same && !memcmp(&wants[e], &before[e], sizeof(*wants));
+	}
+	now.want = wants;
+	if (!same)
+		zvown_feed(z, &now);
+	darr_free(wants);
+	darr_free(before);
+}
+
+static struct vown_want *wants_off(struct zvown *z)
+{
+	struct vown_want *before = NULL;
+
+	for (unsigned int e = 0; e < z->u.n_elect; e++) {
+		*darr_append(before) = z->wants[e].want;
+		z->wants[e].want.on = false;
+	}
+	return before;
+}
+
+/*
+ * The bridge's own entry has another place from now on. In the old one it can be also when
+ * this zebra has not asked for it yet: the one before did
+ */
+static void mac_moved(struct mac_more *m, const struct place *had, const struct place *place)
+{
+	for (unsigned int p = 0; p < darr_len(m->left);) {
+		if (m->left[p].bridge == place->bridge && m->left[p].vlan == place->vlan)
+			darr_remove(m->left, p);
+		else
+			p++;
+	}
+	if (had->bridge)
+		*darr_append(m->left) = *had;
+}
+
+void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
+		     const struct zvown_want *wants)
+{
+	struct zvown *z = darr_len(wants) ? zvown_get(parent) : zvown_find(parent);
+	const struct place place = { bridge, vlan }, had = z ? z->place : place;
+	struct vown_want *before;
+	unsigned int n_before;
+
+	if (!z)
+		return;
+	assert(!z->busy);
+	z->named = true;
+	if (had.bridge != bridge || had.vlan != vlan) {
+		z->place = place;
+		for (unsigned int i = 0; i < darr_len(z->macs); i++)
+			mac_moved(&z->macs[i], &had, &place);
+		for (unsigned int i = 0; i < z->u.n_dev; i++) {
+			const struct vown_ev ev = {
+				.type = VOWN_EV_NEWS,
+				.obj = VOWN_ENTRY,
+				.mac = z->u.dev[i].mac,
+			};
+
+			if (z->u.dev[i].used)
+				zvown_feed(z, &ev);
+		}
+	}
+	n_before = z->u.n_elect;
+	before = wants_off(z);
+	for (unsigned int i = 0; i < darr_len(wants); i++)
+		elect_want(z, &wants[i]);
+	wants_feed(z, before, n_before);
+}
+
+void zvown_configured(void)
+{
+	struct zvown *z;
+
+	zo.config = true;
+	frr_each (zvowns, &zo.parents, z) {
+		if (!z->named) {
+			unsigned int n_before = z->u.n_elect;
+
+			wants_feed(z, wants_off(z), n_before);
+		}
+		z->named = false;
+	}
+}
+
+unsigned int zvown_count(void)
+{
+	return zvowns_count(&zo.parents);
+}
+
+/* ---- vrrpd ---- */
+
+static void absent_run(struct event *event)
+{
+	zo.absent = true;
+	feed_all(VOWN_EV_ABSENT);
 }
 
 void zvown_session(void)
 {
+	event_cancel(&zo.t_absent);
+	zo.session = true;
+	zo.absent = zo.vrrpd_ends = false;
+	feed_all(VOWN_EV_SESSION);
 }
 
 void zvown_session_lost(void)
 {
+	if (!zo.session)
+		return;
+	zo.session = zo.vrrpd_ends = false;
+	event_add_timer_msec(zrouter.master, absent_run, NULL, ABSENT_MS, &zo.t_absent);
+	feed_all(VOWN_EV_LOST);
 }
 
 void zvown_vrrpd_ends(void)
 {
+	zo.vrrpd_ends = true;
+	feed_all(VOWN_EV_VRRPD_ENDS);
+}
+
+/* What vrrpd says of a run that is over already is not told */
+static void run_told(ifindex_t parent, struct vown_ev *ev)
+{
+	struct zvown *z = ev->run ? zvown_find(parent) : NULL;
+
+	for (unsigned int e = 0; z && e < z->u.n_elect; e++)
+		if (z->u.elect[e].used && z->u.elect[e].run == ev->run) {
+			ev->elect = e;
+			zvown_feed(z, ev);
+			return;
+		}
 }
 
 void zvown_role(ifindex_t parent, uint32_t run, enum vown_role role)
 {
+	run_told(parent, &(struct vown_ev){ .type = VOWN_EV_ROLE, .run = run, .role = role });
 }
 
 void zvown_ended(ifindex_t parent, uint32_t run)
 {
+	run_told(parent, &(struct vown_ev){ .type = VOWN_EV_ENDED, .run = run });
 }
 
 void zvown_silent(ifindex_t parent, uint32_t run)
 {
+	run_told(parent, &(struct vown_ev){ .type = VOWN_EV_SILENT, .run = run });
+}
+
+/* ---- the start and the end of zebra ---- */
+
+static void file_found(const struct zvown_file *file)
+{
+	struct zvown *z = zvown_get(file->parent);
+
+	/* all of it is known before the first request goes */
+	for (unsigned int i = 0; i < darr_len(file->devs); i++) {
+		struct dev_more *d = dev_get(z, file->devs[i].ifindex);
+
+		d->reasons |= file->devs[i].reasons;
+		for (unsigned int a = 0; a < darr_len(file->devs[i].addrs); a++)
+			addrs_add(&d->addrs, &file->devs[i].addrs[a]);
+	}
+	for (unsigned int i = 0; i < darr_len(file->entries); i++) {
+		const struct zvown_file_entry *e = &file->entries[i];
+		struct mac_more *m = mac_get(z, &e->mac);
+
+		if (!z->place.bridge)
+			z->place = (struct place){ e->bridge, e->vlan };
+		else if (z->place.bridge != e->bridge || z->place.vlan != e->vlan)
+			*darr_append(m->left) = (struct place){ e->bridge, e->vlan };
+	}
+	z->written = zvown_file_text(file);
+	z->starts = z->busy = true;
+	for (unsigned int i = 0; i < darr_len(file->devs); i++) {
+		const struct zvown_file_dev *d = &file->devs[i];
+		const struct zvown_link *l = link_find(d->ifindex);
+		struct vown_ev ev = {
+			.type = VOWN_EV_FOUND,
+			.ifindex = d->ifindex,
+			.mac = d->mac,
+			.made = d->made,
+		};
+
+		/*
+		 * One that zebra made has no ifindex in the file until the kernel told of it.
+		 * Of two with one MAC one alone is there to the step
+		 */
+		if (!d->ifindex)
+			ev.ifindex = mac_pick(z->parent, &d->mac, 0);
+		else if (!l || l->parent != z->parent || !mac_same(&l->mac, &d->mac) ||
+			 mac_pick(z->parent, &d->mac, 0) != d->ifindex)
+			l = NULL;
+		ev.there = d->ifindex ? !!l : !!ev.ifindex;
+		zvown_feed(z, &ev);
+	}
+	z->busy = false;
+	if (darr_len(z->next)) {
+		struct vown_ev first = z->next[0];
+
+		darr_remove(z->next, 0);
+		zvown_feed(z, &first);
+	}
+	z->starts = false;
+	file_keep(z);
+}
+
+void zvown_start(void)
+{
+	zvown_file_each(file_found);
+	event_add_timer_msec(zrouter.master, absent_run, NULL, ABSENT_MS, &zo.t_absent);
+}
+
+static void then_run(struct event *event)
+{
+	const struct zvown *z;
+	bool closed = true;
+
+	frr_each (zvowns_const, &zo.parents, z) {
+		if (!z->ended && !zvown_empty(z) && !zo.late)
+			return;
+		closed = closed && (zvown_empty(z) || (z->ended && z->closed));
+	}
+	event_cancel(&zo.t_end);
+	if (!closed)
+		zlog_warn("virtual router: zebra ends, and not each device is closed");
+	if (zo.then)
+		zo.then(closed);
+	zo.then = NULL;
+}
+
+static void ends_look(void)
+{
+	const struct zvown *z;
+
+	if (!zo.ends || !zo.then)
+		return;
+	frr_each (zvowns_const, &zo.parents, z)
+		if (!z->ended && !zvown_empty(z))
+			return;
+	event_add_event(zrouter.master, then_run, NULL, 0, &zo.t_then);
+}
+
+static void end_late(struct event *event)
+{
+	zo.late = true;
+	feed_all(VOWN_EV_LATE);
+	event_add_event(zrouter.master, then_run, NULL, 0, &zo.t_then);
 }
 
 void zvown_ends(void (*then)(bool closed))
 {
+	zo.ends = true;
+	zo.then = then;
+	event_add_timer_msec(zrouter.master, end_late, NULL, END_MS, &zo.t_end);
+	feed_all(VOWN_EV_ENDS);
+	ends_look();
+}
+
+void zvown_init(void)
+{
+	hook_register(zebra_tc_result, zvown_filter_answer);
+	hook_register(zebra_tc_filter_event, zvown_filter_told);
+	hook_register(zebra_tc_ingress_deleted, zvown_filters_deleted);
+}
+
+/* The files stay: they are for the next zebra */
+void zvown_terminate(void)
+{
+	struct zvown_link *l;
+	struct zvown *z;
+
+	hook_unregister(zebra_tc_result, zvown_filter_answer);
+	hook_unregister(zebra_tc_filter_event, zvown_filter_told);
+	hook_unregister(zebra_tc_ingress_deleted, zvown_filters_deleted);
+	event_cancel(&zo.t_absent);
+	event_cancel(&zo.t_end);
+	event_cancel(&zo.t_then);
+	zo.config = zo.session = zo.vrrpd_ends = zo.absent = zo.ends = zo.late = false;
+	zo.then = NULL;
+	while ((z = zvowns_first(&zo.parents)))
+		zvown_free(z);
+	while ((l = zvown_links_pop(&zo.links))) {
+		zvown_macs_del(&zo.macs, l);
+		XFREE(MTYPE_ZVOWN_LINK, l);
+	}
+}
+
+/* ---- for the operator ---- */
+
+static const char *const obj_name[VOWN_OBJS] = {
+	[VOWN_HOLD] = "hold",	  [VOWN_ADDR] = "addresses",  [VOWN_ENTRY] = "bridgeEntry",
+	[VOWN_FILTER] = "filter", [VOWN_LINK] = "deviceMade",
+};
+
+static const char *known_str(const struct vown_known *k, enum vown_obj obj)
+{
+	if (k->asked != VOWN_NONE)
+		return "asked";
+	if (k->shown == VOWN_NONE)
+		return k->no != VOWN_NONE ? "refused" : "unknown";
+	if (obj == VOWN_LINK)
+		return k->shown ? "yes" : "no";
+	return k->shown ? "on" : "off";
+}
+
+static const char *role_str(enum vown_role role)
+{
+	switch (role) {
+	case VOWN_INITIALIZE:
+		return "initialize";
+	case VOWN_BACKUP:
+		return "backup";
+	case VOWN_MASTER:
+		return "master";
+	}
+	return "unknown";
+}
+
+static struct json_object *dev_json(const struct zvown *z, const struct vown_dev *d)
+{
+	const struct dev_more *more = dev_find(z, d->ifindex);
+	const struct mac_more *m = mac_find(z, &d->mac);
+	const struct interface *ifp = d->there ? if_of(d->ifindex) : NULL;
+	struct json_object *js = json_object_new_object();
+
+	json_object_string_addf(js, "mac", "%pEA", &d->mac);
+	if (ifp)
+		json_object_string_add(js, "interface", ifp->name);
+	json_object_int_add(js, "ifindex", d->ifindex);
+	json_object_boolean_add(js, "present", d->there);
+	for (unsigned int o = VOWN_HOLD; o < VOWN_LINK; o++)
+		json_object_string_add(js, obj_name[o], known_str(&d->obj[o], o));
+	for (unsigned int o = 0; o < VOWN_LINK; o++) {
+		const struct refusal *r = o <= VOWN_ADDR ? (more ? &more->refused[o] : NULL)
+							 : (m ? &m->refused[o] : NULL);
+
+		if (!r || !r->error)
+			continue;
+		json_object_string_add(js, "refused", obj_name[o]);
+		json_object_string_add(js, "refusedReason", safe_strerror(r->error));
+		break;
+	}
+	if (more && darr_len(more->addrs)) {
+		struct json_object *list = json_object_new_array();
+
+		for (unsigned int a = 0; a < darr_len(more->addrs); a++)
+			json_object_array_add(list,
+					      json_object_new_stringf("%pFX", &more->addrs[a]));
+		json_object_object_add(js, "addressList", list);
+	}
+	return js;
 }
 
 void zvown_show(struct vty *vty, struct json_object *json)
 {
+	const struct zvown *z;
+
+	frr_each (zvowns_const, &zo.parents, z) {
+		const struct interface *parent = if_of(z->parent);
+		struct json_object *js = json_object_new_object();
+		struct json_object *elects = json_object_new_object();
+		struct json_object *devs = json_object_new_array();
+		char name[IFNAMSIZ + 16];
+
+		if (parent)
+			strlcpy(name, parent->name, sizeof(name));
+		else
+			snprintfrr(name, sizeof(name), "ifindex-%u", z->parent);
+		for (unsigned int e = 0; e < z->u.n_elect; e++) {
+			const struct vown_elect *el = &z->u.elect[e];
+			struct json_object *one;
+
+			if (!el->used)
+				continue;
+			one = json_object_new_object();
+			json_object_int_add(one, "vrid", el->want.vrid);
+			json_object_string_add(one, "family", el->want.ipv6 ? "ipv6" : "ipv4");
+			json_object_boolean_add(one, "ready", el->want.on && el->want.able);
+			json_object_int_add(one, "run", el->run);
+			json_object_string_add(one, "role", role_str(el->role));
+			json_object_boolean_add(one, "serves", el->open_told);
+			json_object_object_add(elects, z->wants[e].name, one);
+		}
+		for (unsigned int i = 0; i < z->u.n_dev; i++)
+			if (z->u.dev[i].used)
+				json_object_array_add(devs, dev_json(z, &z->u.dev[i]));
+		json_object_object_add(js, "elections", elects);
+		json_object_object_add(js, "devices", devs);
+		if (z->file_error)
+			json_object_string_add(js, "fileError", safe_strerror(z->file_error));
+		if (json) {
+			json_object_object_add(json, name, js);
+			continue;
+		}
+		vty_out(vty, "%s\n", name);
+		json_object_object_foreach(elects, key, one)
+		{
+			vty_out(vty, "  %s:", key);
+			json_object_object_foreach(one, leaf, value)
+				vty_out(vty, " %s %s", leaf, json_object_get_string(value));
+			vty_out(vty, "\n");
+		}
+		for (size_t i = 0; i < json_object_array_length(devs); i++) {
+			vty_out(vty, " ");
+			json_object_object_foreach(json_object_array_get_idx(devs, i), leaf, value)
+				vty_out(vty, " %s %s", leaf, json_object_get_string(value));
+			vty_out(vty, "\n");
+		}
+		json_object_free(js);
+	}
 }

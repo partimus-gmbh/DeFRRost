@@ -47,6 +47,7 @@
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_vown_wire.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_dplane.h"
@@ -1349,7 +1350,8 @@ void zebra_if_update_all_links(struct zebra_ns *zns)
  * on or off. It becomes the interface's last request, whose result alone is
  * evidence of the flag.
  */
-static bool if_protodown_send(struct interface *ifp, bool down, bool frr_reason)
+static bool if_protodown_send_bits(struct interface *ifp, bool down, bool frr_reason,
+				   uint32_t mask, uint32_t value)
 {
 	static uint32_t seq_last;
 	struct zebra_if *zif = ifp->info;
@@ -1357,9 +1359,29 @@ static bool if_protodown_send(struct interface *ifp, bool down, bool frr_reason)
 	zif->pd_req.seq = ++seq_last ?: ++seq_last;
 	zif->pd_req.down = down;
 	zif->pd_req.contradicted = false;
-	zif->pd_req.outstanding = dplane_intf_protodown(ifp, down, frr_reason, zif->pd_req.seq) ==
-				  ZEBRA_DPLANE_REQUEST_QUEUED;
+	zif->pd_req.outstanding =
+		(mask ? dplane_intf_protodown_bits(ifp, down, mask, value, zif->pd_req.seq)
+		      : dplane_intf_protodown(ifp, down, frr_reason, zif->pd_req.seq)) ==
+		ZEBRA_DPLANE_REQUEST_QUEUED;
 	return zif->pd_req.outstanding;
+}
+
+static bool if_protodown_send(struct interface *ifp, bool down, bool frr_reason)
+{
+	return if_protodown_send_bits(ifp, down, frr_reason, 0, 0);
+}
+
+bool zebra_if_pd_write(struct interface *ifp, bool down, uint32_t mask, uint32_t value)
+{
+	return if_protodown_send_bits(ifp, down, !!value, mask, value);
+}
+
+static uint32_t pd_look_last;
+
+uint32_t zebra_if_pd_look_next(void)
+{
+	/* 0 is no number: past the last one it starts anew */
+	return ++pd_look_last ?: ++pd_look_last;
 }
 
 /* What the sets and the clients want of a device's protodown, in the shown reasons. */
@@ -1392,15 +1414,13 @@ static void if_pd_timer(struct event *event)
  */
 static void if_pd_event(struct interface *ifp, const struct zebra_pd_event *ev)
 {
-	static uint32_t look_last;
 	struct zebra_if *zif = ifp->info;
 	struct zebra_pd_env env = {
 		.open = pd_links_known && pd_config_known && !zebra_router_in_shutdown(),
 		.macvlan = IS_ZEBRA_IF_MACVLAN(ifp),
 		.port = !!zebra_evpn_link_es(ifp),
 		.pass_due = zebra_services_pass_due(),
-		/* 0 is no number: past the last one it starts anew */
-		.next_look = look_last + 1 ?: 1,
+		.next_look = pd_look_last + 1 ?: 1,
 	};
 	enum zebra_pd_want before = zif->pd.dir;
 	int64_t now = if_pd_now();
@@ -1427,7 +1447,7 @@ static void if_pd_event(struct interface *ifp, const struct zebra_pd_event *ev)
 				     &zif->pd_timer);
 
 	if (act.look) {
-		look_last = env.next_look;
+		pd_look_last = env.next_look;
 		if (dplane_intf_protodown_read(ifp, env.next_look) != ZEBRA_DPLANE_REQUEST_QUEUED) {
 			const struct zebra_pd_event none = { .type = ZEBRA_PD_EV_READING,
 							     .look = env.next_look };
@@ -1802,6 +1822,7 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 	}
 
 	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD, flags);
+	zvown_addr_told(ifp->ifindex, addr, op == DPLANE_OP_INTF_ADDR_ADD, flags);
 }
 
 static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
@@ -3181,6 +3202,10 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_LINK);
 		}
 	}
+
+	zvown_link_told(ifindex);
+	if (op != DPLANE_OP_INTF_DELETE && dplane_ctx_get_ifp_family(ctx) != AF_BRIDGE)
+		zvown_hold_told(ctx);
 
 	/* whose MAC the device has, by what all of the message left */
 	zevpn_own_look(ifindex);
