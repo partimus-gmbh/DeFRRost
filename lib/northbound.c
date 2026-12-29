@@ -2513,7 +2513,8 @@ static void nb_transaction_apply_ahead(const struct nb_transaction *transaction)
 
 	RB_FOREACH (module, yang_modules, &yang_modules)
 		if (module->frr_info && module->frr_info->apply_ahead &&
-		    nb_changes_touch_module(&transaction->changes, module->info, NULL))
+		    nb_changes_touch_module(&transaction->changes, module->info,
+					    module->frr_info->validate_on))
 			module->frr_info->apply_ahead(&transaction->changes,
 						      transaction->config->dnode);
 }

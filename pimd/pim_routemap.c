@@ -11,6 +11,7 @@
 #include "if.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "lib/command.h"
 #include "lib/northbound_cli.h"
 #include "pimd/pim_addr.h"
@@ -456,19 +457,17 @@ void pim_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(PIM_IPV == 4 ? ROUTEMAP_DAEMON_PIMD : ROUTEMAP_DAEMON_PIM6D);
 
 	route_map_add_hook(pim_route_map_add);
 	route_map_delete_hook(pim_route_map_delete);
 	route_map_event_hook(pim_route_map_event);
 
 	/*
-	 * No hook for `match interface` of frr-route-map: pimd installs no
-	 * rule "interface", so every such clause would fail in APPLY. The
-	 * interface a join or report arrives on is its own clause,
-	 * multicast-interface. Without the hook the common clause is one
-	 * pimd does not apply, as in the other daemons that lack it.
+	 * No rule for `match interface` of frr-route-map, which pimd does not
+	 * apply: the interface a join or report arrives on is its own clause,
+	 * multicast-interface.
 	 */
-
 	route_map_install_match(&route_match_source_cmd);
 	route_map_install_match(&route_match_source_v6_cmd);
 	route_map_install_match(&route_match_group_cmd);
@@ -484,104 +483,4 @@ void pim_route_map_init(void)
 void pim_route_map_terminate(void)
 {
 	route_map_finish();
-}
-
-
-/*
- * Northbound
- */
-
-/*
- * A match clause whose value names a list registers the dependency of the
- * route-map on that list with the event of the list's kind (added, and
- * deleted for its destroy), as lib's and bgpd's list matches do. With
- * RMAP_EVENT_MATCH_ADDED a prefix-list match would register nothing, and
- * an edit of the list would never reach the maps that name it (nor the maps
- * that call those). Clauses that name no list pass the MATCH events.
- */
-static int pim_route_map_match_modify(struct nb_cb_modify_args *args, const char *rulename,
-				      route_map_event_t added, route_map_event_t deleted)
-{
-	struct routemap_hook_context *rhc;
-	const char *addr;
-	int rv;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* Add configuration. */
-	rhc = nb_running_get_entry(args->dnode, NULL, true);
-	addr = yang_dnode_get_string(args->dnode, NULL);
-
-	/* Set destroy information. */
-	rhc->rhc_mhook = generic_match_delete;
-	rhc->rhc_rule = rulename;
-	rhc->rhc_event = deleted;
-
-	rv = generic_match_add(rhc->rhc_rmi, rhc->rhc_rule, addr, added, args->errmsg,
-			       args->errmsg_len);
-	if (rv != CMD_SUCCESS) {
-		rhc->rhc_mhook = NULL;
-		return NB_ERR_INCONSISTENCY;
-	}
-
-	return NB_OK;
-}
-
-static int pim_route_map_match_item_modify(struct nb_cb_modify_args *args, const char *rulename)
-{
-	return pim_route_map_match_modify(args, rulename, RMAP_EVENT_MATCH_ADDED,
-					  RMAP_EVENT_MATCH_DELETED);
-}
-
-static int pim_route_map_match_plist_modify(struct nb_cb_modify_args *args, const char *rulename)
-{
-	return pim_route_map_match_modify(args, rulename, RMAP_EVENT_PLIST_ADDED,
-					  RMAP_EVENT_PLIST_DELETED);
-}
-
-int pim_route_map_match_source_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV4_SOURCE);
-}
-
-int pim_route_map_match_source_v6_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV6_SOURCE);
-}
-
-int pim_route_map_match_group_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV4_GROUP);
-}
-
-int pim_route_map_match_group_v6_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV6_GROUP);
-}
-
-int pim_route_map_match_interface_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_INTERFACE);
-}
-
-int pim_route_map_match_source_interface_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_SOURCE_INTERFACE);
-}
-
-int pim_route_map_match_list_name_modify(struct nb_cb_modify_args *args)
-{
-	const char *condition = yang_dnode_get_string(args->dnode, "../../condition");
-
-	if (IS_MATCH_IPV4_MULTICAST_SOURCE_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV4_SOURCE_LIST);
-	else if (IS_MATCH_IPV6_MULTICAST_SOURCE_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV6_SOURCE_LIST);
-	else if (IS_MATCH_IPV4_MULTICAST_GROUP_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV4_GROUP_LIST);
-	else if (IS_MATCH_IPV6_MULTICAST_GROUP_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV6_GROUP_LIST);
-
-	assertf(0, "unknown YANG condition %s", condition);
 }

@@ -5,6 +5,7 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "linklist.h"
 #include "memory.h"
 #include "command.h"
@@ -33,6 +34,7 @@
 DEFINE_MTYPE_STATIC(LIB, ROUTE_MAP, "Route map");
 DEFINE_MTYPE(LIB, ROUTE_MAP_NAME, "Route map name");
 DEFINE_MTYPE_STATIC(LIB, ROUTE_MAP_INDEX, "Route map index");
+DEFINE_MTYPE_STATIC(LIB, ROUTE_MAP_INACTIVE, "Route map inactive clause");
 DEFINE_MTYPE(LIB, ROUTE_MAP_RULE, "Route map rule");
 DEFINE_MTYPE_STATIC(LIB, ROUTE_MAP_RULE_STR, "Route map rule str");
 DEFINE_MTYPE(LIB, ROUTE_MAP_COMPILED, "Route map compiled");
@@ -64,490 +66,6 @@ static struct rmap_cmd_name_head rmap_set_cmds[1] = {
 };
 
 static struct hash *route_map_get_dep_hash(route_map_event_t event);
-
-struct route_map_match_set_hooks rmap_match_set_hook;
-
-/* match interface */
-void route_map_match_interface_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_interface = func;
-}
-
-/* no match interface */
-void route_map_no_match_interface_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_interface = func;
-}
-
-/* match ip address */
-void route_map_match_ip_address_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ip_address = func;
-}
-
-/* no match ip address */
-void route_map_no_match_ip_address_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ip_address = func;
-}
-
-/* match ip address prefix list */
-void route_map_match_ip_address_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ip_address_prefix_list = func;
-}
-
-/* no match ip address prefix list */
-void route_map_no_match_ip_address_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ip_address_prefix_list = func;
-}
-
-/* match ip next hop */
-void route_map_match_ip_next_hop_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ip_next_hop = func;
-}
-
-/* no match ip next hop */
-void route_map_no_match_ip_next_hop_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ip_next_hop = func;
-}
-
-/* match ipv6 next-hop */
-void route_map_match_ipv6_next_hop_hook(int (*func)(
-	struct route_map_index *index, const char *command, const char *arg,
-	route_map_event_t type, char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ipv6_next_hop = func;
-}
-
-/* no match ipv6 next-hop */
-void route_map_no_match_ipv6_next_hop_hook(int (*func)(
-	struct route_map_index *index, const char *command, const char *arg,
-	route_map_event_t type, char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ipv6_next_hop = func;
-}
-
-/* match ip next hop prefix list */
-void route_map_match_ip_next_hop_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ip_next_hop_prefix_list = func;
-}
-
-/* no match ip next hop prefix list */
-void route_map_no_match_ip_next_hop_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ip_next_hop_prefix_list = func;
-}
-
-/* match ip next-hop type */
-void route_map_match_ip_next_hop_type_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ip_next_hop_type = func;
-}
-
-/* no match ip next-hop type */
-void route_map_no_match_ip_next_hop_type_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ip_next_hop_type = func;
-}
-
-/* match ipv6 address */
-void route_map_match_ipv6_address_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ipv6_address = func;
-}
-
-/* no match ipv6 address */
-void route_map_no_match_ipv6_address_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ipv6_address = func;
-}
-
-
-/* match ipv6 address prefix list */
-void route_map_match_ipv6_address_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ipv6_address_prefix_list = func;
-}
-
-/* no match ipv6 address prefix list */
-void route_map_no_match_ipv6_address_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ipv6_address_prefix_list = func;
-}
-
-/* match ipv6 next-hop type */
-void route_map_match_ipv6_next_hop_type_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ipv6_next_hop_type = func;
-}
-
-/* no match ipv6 next-hop type */
-void route_map_no_match_ipv6_next_hop_type_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ipv6_next_hop_type = func;
-}
-
-/* match ipv6 next-hop prefix-list */
-void route_map_match_ipv6_next_hop_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command, const char *arg,
-	route_map_event_t type, char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_ipv6_next_hop_prefix_list = func;
-}
-
-/* no match ipv6 next-hop prefix-list */
-void route_map_no_match_ipv6_next_hop_prefix_list_hook(int (*func)(
-	struct route_map_index *index, const char *command, const char *arg,
-	route_map_event_t type, char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_ipv6_next_hop_prefix_list = func;
-}
-
-/* match metric */
-void route_map_match_metric_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_metric = func;
-}
-
-/* no match metric */
-void route_map_no_match_metric_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_metric = func;
-}
-
-/* match tag */
-void route_map_match_tag_hook(int (*func)(struct route_map_index *index,
-					  const char *command, const char *arg,
-					  route_map_event_t type,
-					  char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.match_tag = func;
-}
-
-/* no match tag */
-void route_map_no_match_tag_hook(int (*func)(
-	struct route_map_index *index, const char *command,
-	const char *arg, route_map_event_t type,
-	char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_match_tag = func;
-}
-
-/* set sr-te color */
-void route_map_set_srte_color_hook(int (*func)(struct route_map_index *index,
-					       const char *command,
-					       const char *arg,
-					       char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.set_srte_color = func;
-}
-
-/* no set sr-te color */
-void route_map_no_set_srte_color_hook(int (*func)(struct route_map_index *index,
-						  const char *command,
-						  const char *arg,
-						  char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_set_srte_color = func;
-}
-
-/* set ip nexthop */
-void route_map_set_ip_nexthop_hook(int (*func)(struct route_map_index *index,
-					       const char *command,
-					       const char *arg,
-					       char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.set_ip_nexthop = func;
-}
-
-/* no set ip nexthop */
-void route_map_no_set_ip_nexthop_hook(int (*func)(struct route_map_index *index,
-						  const char *command,
-						  const char *arg,
-						  char *errmsg,
-						  size_t errmsg_len))
-{
-	rmap_match_set_hook.no_set_ip_nexthop = func;
-}
-
-/* set ipv6 nexthop local */
-void route_map_set_ipv6_nexthop_local_hook(
-	int (*func)(struct route_map_index *index,
-		    const char *command, const char *arg,
-		    char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.set_ipv6_nexthop_local = func;
-}
-
-/* no set ipv6 nexthop local */
-void route_map_no_set_ipv6_nexthop_local_hook(
-	int (*func)(struct route_map_index *index,
-		    const char *command, const char *arg,
-		    char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_set_ipv6_nexthop_local = func;
-}
-
-/* set metric */
-void route_map_set_metric_hook(int (*func)(struct route_map_index *index,
-					   const char *command,
-					   const char *arg,
-					   char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.set_metric = func;
-}
-
-/* no set metric */
-void route_map_no_set_metric_hook(int (*func)(struct route_map_index *index,
-					      const char *command,
-					      const char *arg,
-					      char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_set_metric = func;
-}
-/* set min-metric */
-void route_map_set_min_metric_hook(int (*func)(struct route_map_index *index,
-					       const char *command,
-					       const char *arg, char *errmsg,
-					       size_t errmsg_len))
-{
-	rmap_match_set_hook.set_min_metric = func;
-}
-
-/* no set min-metric */
-void route_map_no_set_min_metric_hook(int (*func)(struct route_map_index *index,
-						  const char *command,
-						  const char *arg, char *errmsg,
-						  size_t errmsg_len))
-{
-	rmap_match_set_hook.no_set_min_metric = func;
-}
-/* set max-metric */
-void route_map_set_max_metric_hook(int (*func)(struct route_map_index *index,
-					       const char *command,
-					       const char *arg, char *errmsg,
-					       size_t errmsg_len))
-{
-	rmap_match_set_hook.set_max_metric = func;
-}
-
-/* no set max-metric */
-void route_map_no_set_max_metric_hook(int (*func)(struct route_map_index *index,
-						  const char *command,
-						  const char *arg, char *errmsg,
-						  size_t errmsg_len))
-{
-	rmap_match_set_hook.no_set_max_metric = func;
-}
-
-/* set tag */
-void route_map_set_tag_hook(int (*func)(struct route_map_index *index,
-					const char *command, const char *arg,
-					char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.set_tag = func;
-}
-
-/* no set tag */
-void route_map_no_set_tag_hook(int (*func)(struct route_map_index *index,
-					   const char *command,
-					   const char *arg,
-					   char *errmsg, size_t errmsg_len))
-{
-	rmap_match_set_hook.no_set_tag = func;
-}
-
-int generic_match_add(struct route_map_index *index,
-		      const char *command, const char *arg,
-		      route_map_event_t type,
-		      char *errmsg, size_t errmsg_len)
-{
-	enum rmap_compile_rets ret;
-
-	ret = route_map_add_match(index, command, arg, type);
-	switch (ret) {
-	case RMAP_RULE_MISSING:
-		snprintf(errmsg, errmsg_len, "%% [%s] Can't find rule.",
-			 frr_protonameinst);
-		return CMD_WARNING_CONFIG_FAILED;
-	case RMAP_COMPILE_ERROR:
-		snprintf(errmsg, errmsg_len,
-			 "%% [%s] Argument form is unsupported or malformed.",
-			 frr_protonameinst);
-		return CMD_WARNING_CONFIG_FAILED;
-	case RMAP_COMPILE_SUCCESS:
-		/*
-		 * Nothing to do here move along
-		 */
-		break;
-	}
-
-	return CMD_SUCCESS;
-}
-
-int generic_match_delete(struct route_map_index *index,
-			 const char *command, const char *arg,
-			 route_map_event_t type,
-			 char *errmsg, size_t errmsg_len)
-{
-	enum rmap_compile_rets ret;
-	int retval = CMD_SUCCESS;
-	char *dep_name = NULL;
-	const char *tmpstr;
-	char *rmap_name = NULL;
-
-	if (type != RMAP_EVENT_MATCH_DELETED) {
-		/* ignore the mundane, the types without any dependency */
-		if (arg == NULL) {
-			if ((tmpstr = route_map_get_match_arg(index, command))
-			    != NULL)
-				dep_name =
-					XSTRDUP(MTYPE_ROUTE_MAP_RULE, tmpstr);
-		} else {
-			dep_name = XSTRDUP(MTYPE_ROUTE_MAP_RULE, arg);
-		}
-		rmap_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, index->map->name);
-	}
-
-	ret = route_map_delete_match(index, command, dep_name, type);
-	switch (ret) {
-	case RMAP_RULE_MISSING:
-		snprintf(errmsg, errmsg_len, "%% [%s] Can't find rule.",
-			 frr_protonameinst);
-		retval = CMD_WARNING_CONFIG_FAILED;
-		break;
-	case RMAP_COMPILE_ERROR:
-		snprintf(errmsg, errmsg_len,
-			 "%% [%s] Argument form is unsupported or malformed.",
-			 frr_protonameinst);
-		retval = CMD_WARNING_CONFIG_FAILED;
-		break;
-	case RMAP_COMPILE_SUCCESS:
-		/*
-		 * Nothing to do here
-		 */
-		break;
-	}
-
-	XFREE(MTYPE_ROUTE_MAP_RULE, dep_name);
-	XFREE(MTYPE_ROUTE_MAP_NAME, rmap_name);
-
-	return retval;
-}
-
-int generic_set_add(struct route_map_index *index,
-		    const char *command, const char *arg,
-		    char *errmsg, size_t errmsg_len)
-{
-	enum rmap_compile_rets ret;
-
-	ret = route_map_add_set(index, command, arg);
-	switch (ret) {
-	case RMAP_RULE_MISSING:
-		snprintf(errmsg, errmsg_len,
-			 "%% [%s] Can't find rule.", frr_protonameinst);
-		return CMD_WARNING_CONFIG_FAILED;
-	case RMAP_COMPILE_ERROR:
-		snprintf(errmsg, errmsg_len,
-			 "%% [%s] Argument form is unsupported or malformed.",
-			frr_protonameinst);
-		return CMD_WARNING_CONFIG_FAILED;
-	case RMAP_COMPILE_SUCCESS:
-		break;
-	}
-
-	return CMD_SUCCESS;
-}
-
-int generic_set_delete(struct route_map_index *index,
-		       const char *command, const char *arg,
-		       char *errmsg, size_t errmsg_len)
-{
-	enum rmap_compile_rets ret;
-
-	ret = route_map_delete_set(index, command, arg);
-	switch (ret) {
-	case RMAP_RULE_MISSING:
-			snprintf(errmsg, errmsg_len, "%% [%s] Can't find rule.",
-				 frr_protonameinst);
-		return CMD_WARNING_CONFIG_FAILED;
-	case RMAP_COMPILE_ERROR:
-			snprintf(errmsg, errmsg_len,
-				 "%%  [%s] Argument form is unsupported or malformed.",
-				 frr_protonameinst);
-		return CMD_WARNING_CONFIG_FAILED;
-	case RMAP_COMPILE_SUCCESS:
-		break;
-	}
-
-	return CMD_SUCCESS;
-}
-
 
 /*
  * The daemon's hooks of a map. They are reached only through
@@ -912,10 +430,17 @@ static const char *route_map_result_str(route_map_result_t res)
 
 /* show route-map */
 /* Why a clause makes its entry inactive in this process, for the show. */
-static const char *rmap_inactive_reason(const struct routemap_hook_context *rhc)
+static const char *rmap_inactive_reason(enum route_map_inactive_reason reason)
 {
-	return rhc->rhc_unavailable ? "applied by this daemon, not available in this run"
-				    : "not applied by this daemon";
+	switch (reason) {
+	case ROUTE_MAP_INACTIVE_FOREIGN:
+		break;
+	case ROUTE_MAP_INACTIVE_NO_RULE:
+		return "applied by this daemon, not available in this run";
+	case ROUTE_MAP_INACTIVE_VALUE:
+		return "applied by this daemon, its value is not valid here";
+	}
+	return "not applied by this daemon";
 }
 
 static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
@@ -973,19 +498,18 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 				json_object_string_add(json_rule, "description",
 						       index->description);
 
-			if (index->inactive_clauses) {
-				struct routemap_hook_context *rhc;
+			if (index->inactive) {
+				struct route_map_inactive *inactive;
 				json_object *json_inactive = json_object_new_array();
 				json_object *json_clause;
 
-				TAILQ_FOREACH (rhc, &index->rhclist, rhc_entry) {
-					if (!rhc->rhc_inactive)
-						continue;
+				darr_foreach_p (index->inactive, inactive) {
 					json_clause = json_object_new_object();
 					json_object_string_add(json_clause, "clause",
-							       rhc->rhc_inactive);
+							       inactive->clause);
 					json_object_string_add(json_clause, "reason",
-							       rmap_inactive_reason(rhc));
+							       rmap_inactive_reason(
+								       inactive->reason));
 					json_object_array_add(json_inactive, json_clause);
 				}
 				json_object_object_add(json_rule, "inactiveClauses", json_inactive);
@@ -1047,14 +571,13 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 				vty_out(vty, "  Description:\n    %s\n",
 					index->description);
 
-			if (index->inactive_clauses) {
-				struct routemap_hook_context *rhc;
+			if (index->inactive) {
+				struct route_map_inactive *inactive;
 
 				vty_out(vty, "  Inactive here, never matches:\n");
-				TAILQ_FOREACH (rhc, &index->rhclist, rhc_entry)
-					if (rhc->rhc_inactive)
-						vty_out(vty, "    %s: %s\n", rhc->rhc_inactive,
-							rmap_inactive_reason(rhc));
+				darr_foreach_p (index->inactive, inactive)
+					vty_out(vty, "    %s: %s\n", inactive->clause,
+						rmap_inactive_reason(inactive->reason));
 			}
 
 			/* Match clauses */
@@ -1151,7 +674,6 @@ static struct route_map_index *route_map_index_new(void)
 
 	new = XCALLOC(MTYPE_ROUTE_MAP_INDEX, sizeof(struct route_map_index));
 	new->exitpolicy = RMAP_EXIT; /* Default to Cisco-style */
-	TAILQ_INIT(&new->rhclist);
 	QOBJ_REG(new, route_map_index);
 	return new;
 }
@@ -1168,7 +690,6 @@ static void route_map_entry_depend(struct route_map_index *index, bool depends)
 		route_map_rule_dep_update(index, rule, depends);
 	for (rule = index->set_list.head; rule; rule = rule->next)
 		route_map_rule_dep_update(index, rule, depends);
-	/* lib/routemap_northbound.c registers a call it gives to an entry of a map */
 	if (index->nextrm && route_map_dep_hash[ROUTE_MAP_DEP_RMAP])
 		route_map_dep_update(route_map_dep_hash[ROUTE_MAP_DEP_RMAP], index->nextrm,
 				     index->map->name,
@@ -1229,7 +750,7 @@ static void route_map_entry_exchange(struct policy_object *obj, void *out, void 
 static void route_map_entry_free(struct policy_object *obj, void *part)
 {
 	struct route_map_index *index = part;
-	struct routemap_hook_context *rhc;
+	struct route_map_inactive *inactive;
 	struct route_map_rule *rule;
 
 	QOBJ_UNREG(index);
@@ -1237,9 +758,9 @@ static void route_map_entry_free(struct policy_object *obj, void *part)
 	/* Free route map entry description. */
 	XFREE(MTYPE_TMP, index->description);
 
-	/* Free route map northbound hook contexts. */
-	while ((rhc = TAILQ_FIRST(&index->rhclist)) != NULL)
-		routemap_hook_context_free(rhc);
+	darr_foreach_p (index->inactive, inactive)
+		XFREE(MTYPE_ROUTE_MAP_INACTIVE, inactive->clause);
+	darr_free(index->inactive);
 
 	while ((rule = index->match_list.head) != NULL)
 		route_map_rule_delete(index, &index->match_list, rule);
@@ -1248,6 +769,31 @@ static void route_map_entry_free(struct policy_object *obj, void *part)
 
 	XFREE(MTYPE_ROUTE_MAP_NAME, index->nextrm);
 	XFREE(MTYPE_ROUTE_MAP_INDEX, index);
+}
+
+struct route_map_index *route_map_index_make(struct route_map *map, int pref)
+{
+	struct route_map_index *index = route_map_index_new();
+
+	index->map = map;
+	index->pref = pref;
+	return index;
+}
+
+void route_map_index_inactive(struct route_map_index *index, const char *clause,
+			      enum route_map_inactive_reason reason)
+{
+	struct route_map_inactive *inactive = darr_append(index->inactive);
+
+	inactive->clause = XSTRDUP(MTYPE_ROUTE_MAP_INACTIVE, clause);
+	inactive->reason = reason;
+}
+
+/* A change of an entry that is one of its map: the daemon hears of it. */
+static void route_map_index_changed(const struct route_map_index *index)
+{
+	if (index->linked)
+		route_map_notify_event(index->map->name);
 }
 
 /* Take an entry out of its map. */
@@ -1286,10 +832,8 @@ route_map_index_add(struct route_map *map, enum route_map_type type, int pref)
 	struct route_map_index *index;
 
 	/* Allocate new route map inex. */
-	index = route_map_index_new();
-	index->map = map;
+	index = route_map_index_make(map, pref);
 	index->type = type;
-	index->pref = pref;
 
 	policy_object_edit(&map->obj, NULL, index);
 
@@ -1381,12 +925,17 @@ void route_map_rule_cmd_walk(bool set, void (*fn)(const struct route_map_rule_cm
 		fn(proxy->cmd, arg);
 }
 
-bool route_map_rule_compiles(bool set, const char *name, const char *arg)
+bool route_map_rule_takes(bool set, const char *name, const char *arg, char *errmsg,
+			  size_t errmsg_len)
 {
 	const struct route_map_rule_cmd *cmd = route_map_rule_cmd_find(set, name);
 	void *compiled;
 
-	if (!cmd || !cmd->func_compile)
+	if (!cmd)
+		return true;
+	if (cmd->func_check && !cmd->func_check(arg, errmsg, errmsg_len))
+		return false;
+	if (!cmd->func_compile)
 		return true;
 	compiled = cmd->func_compile(arg);
 	if (!compiled)
@@ -1703,7 +1252,7 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 	rmap_index_entry_enters(index);
 
 	/* Execute event hook. */
-	route_map_notify_event(index->map->name);
+	route_map_index_changed(index);
 	route_map_rule_depend(index, rule, type, rule_key, rule_key ? strlen(rule_key) : 0);
 
 	return RMAP_COMPILE_SUCCESS;
@@ -1726,7 +1275,7 @@ enum rmap_compile_rets route_map_delete_match(struct route_map_index *index,
 		if (rule->cmd == cmd && (rulecmp(rule->rule_str, match_arg) == 0
 					 || match_arg == NULL)) {
 			/* Execute event hook. */
-			route_map_notify_event(index->map->name);
+			route_map_index_changed(index);
 			/*
 			 * The rule takes back the dependency it registered
 			 * under its own key: type is not needed for that, and
@@ -1795,7 +1344,7 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 		route_map_rule_depend(index, rule, dep_event, dep_name, dep_len);
 
 	/* Execute event hook. */
-	route_map_notify_event(index->map->name);
+	route_map_index_changed(index);
 	return RMAP_COMPILE_SUCCESS;
 }
 
@@ -1816,7 +1365,7 @@ enum rmap_compile_rets route_map_delete_set(struct route_map_index *index,
 					   || set_arg == NULL)) {
 			route_map_rule_delete(index, &index->set_list, rule);
 			/* Execute event hook. */
-			route_map_notify_event(index->map->name);
+			route_map_index_changed(index);
 			return RMAP_COMPILE_SUCCESS;
 		}
 	/* Can't find matched rule. */
@@ -1945,7 +1494,7 @@ route_map_apply_match(struct route_map_rule_list *match_list,
 static enum route_map_cmd_result_t route_map_index_match(struct route_map_index *index,
 							 const struct prefix *prefix, void *object)
 {
-	if (index->inactive_clauses)
+	if (index->inactive)
 		return RMAP_NOMATCH;
 	return route_map_apply_match(&index->match_list, prefix, object);
 }

@@ -11,6 +11,7 @@
 #include "command.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "table.h"
 #include "plist.h"
 #include "frrevent.h"
@@ -2284,25 +2285,11 @@ static void ospf6_routemap_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPF6D);
 
 	route_map_add_hook(ospf6_asbr_routemap_update);
 	route_map_delete_hook(ospf6_asbr_routemap_update);
 	route_map_event_hook(ospf6_asbr_routemap_event);
-
-	route_map_set_metric_hook(generic_set_add);
-	route_map_no_set_metric_hook(generic_set_delete);
-
-	route_map_set_tag_hook(generic_set_add);
-	route_map_no_set_tag_hook(generic_set_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
 
 	route_map_install_match(
 		&ospf6_routemap_rule_match_address_prefixlist_cmd);

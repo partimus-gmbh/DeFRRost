@@ -782,10 +782,10 @@ struct frr_yang_module_info {
 
 	/*
 	 * The schema paths of nodes of other modules (NULL-terminated, NULL:
-	 * none) whose change also runs validate_candidate: the nodes this
-	 * module's rules read beside its own, such as the vrf leaf of the
-	 * l3vpn entry that frr-bgp augments, which names the VRF of the
-	 * tenant's BGP. A change of such a node, or one that goes with a
+	 * none) whose change also runs validate_candidate and apply_ahead: the
+	 * nodes this module's rules read beside its own, such as the vrf leaf
+	 * of the l3vpn entry that frr-bgp augments, which names the VRF of the
+	 * tenant's BGP, or the operands of a route-map's clause. A change of such a node, or one that goes with a
 	 * deleted ancestor, counts as a change of this module. A path names
 	 * the node with everything below it: a change of a descendant counts
 	 * too.

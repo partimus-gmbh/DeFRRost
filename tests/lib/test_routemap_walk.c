@@ -444,7 +444,7 @@ static void match_del(struct route_map_index *entry, const char *cmd)
 	const char *arg = route_map_get_match_arg(entry, cmd);
 	char copy[32];
 
-	/* with a copy of its argument, as generic_match_delete() does */
+	/* with a copy of its argument, which the delete frees */
 	if (!arg)
 		return;
 	snprintfrr(copy, sizeof(copy), "%s", arg);

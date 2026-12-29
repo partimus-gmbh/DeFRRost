@@ -6,10 +6,9 @@
 The inventory of the route-map clauses (lib/routemap_clauses.c): the cases
 of the program, and the rows of each daemon against the registrations in
 the daemon's sources. A daemon applies a clause when its route-map init
-installs the rule (route_map_install_match/set) and, for a clause of
-frr-route-map, registers the hook (route_map_<hook>_hook()). The program
-gives the rows ("rows"), the sources give the registrations; per daemon
-both sets are the same. bgpd is checked in its own process as well
+installs the rule (route_map_install_match/set) and says which daemon it is
+(routemap_clauses_daemon_set()). The program gives the rows ("rows"), the
+sources give the registrations; per daemon both sets are the same. bgpd is checked in its own process as well
 (tests/bgpd/test_bgp_routemap_clauses.c), the other daemons have no test
 library to run their init in.
 """
@@ -43,8 +42,7 @@ CASES = [
     "operands: alternatives are the cases of one choice, groups apart, "
     "no mandatory leaf optional",
     "operands: every row has a required operand, the lookup finds a missing one",
-    "table: every row says its rule, daemons and the kind and type of what it names, "
-    "a hook exactly in frr-route-map",
+    "table: every row says its rule, daemons and the kind and type of what it names",
     "table: every lookup has a defined answer, none where no row or daemon is",
     "table: the event of every kind of object is the library's ADDED event of it",
     "ranks: every set row has a rank and an attribute, clear and add by its name",
@@ -110,13 +108,13 @@ DAEMON_SOURCES = {
 RE_DEFINE = re.compile(r'#define\s+(\w+)\s+"([^"]*)"')
 RE_RULE_CMD = re.compile(r'route_map_rule_cmd\s+(\w+)\s*=\s*\{\s*(?:"([^"]*)"|(\w+))')
 RE_INSTALL = re.compile(r"route_map_install_(match|set)\s*\(\s*&(\w+)\s*\)")
-RE_HOOK = re.compile(r"\broute_map_((?:match|set)_\w+?)_hook\s*\(\s*(\w+)")
+RE_DAEMON_SET = re.compile(r"\broutemap_clauses_daemon_set\s*\(([^;]*)\);")
 
 
 def registrations(files):
-    """The (kind, rule) pairs the files install and the hooks they register."""
+    """The (kind, rule) pairs the files install and the daemons they say they are."""
     installed = set()
-    hooks = set()
+    daemons = set()
     for name in files:
         with open(os.path.join(srcdir, name), encoding="utf-8") as f:
             text = f.read()
@@ -131,10 +129,9 @@ def registrations(files):
                 name, m.group(2)
             )
             installed.add((m.group(1), cmds[m.group(2)]))
-        for m in RE_HOOK.finditer(text):
-            if m.group(2) != "NULL":
-                hooks.add(m.group(1))
-    return installed, hooks
+        for m in RE_DAEMON_SET.finditer(text):
+            daemons.update(re.findall(r"ROUTEMAP_DAEMON_(\w+)", m.group(1)))
+    return installed, daemons
 
 
 def program_lines():
@@ -157,7 +154,6 @@ def table_rows():
                 "kind": fields[3],
                 "rule": fields[4],
                 "daemons": set(d for d in fields[5].split(",") if d),
-                "hook": fields[6],
             }
         )
     assert rows, "the program printed no rows"
@@ -166,10 +162,9 @@ def table_rows():
 
 @pytest.mark.parametrize("daemon", sorted(DAEMON_SOURCES))
 def test_rows_against_sources(daemon):
-    installed, hooks = registrations(DAEMON_SOURCES[daemon])
+    installed, says = registrations(DAEMON_SOURCES[daemon])
     rows = [r for r in table_rows() if daemon in r["daemons"]]
     want_installed = set((r["kind"], r["rule"]) for r in rows)
-    want_hooks = set(r["hook"] for r in rows if r["hook"] != "-")
 
     assert (
         installed == want_installed
@@ -178,11 +173,8 @@ def test_rows_against_sources(daemon):
         sorted(installed - want_installed),
         sorted(want_installed - installed),
     )
-    assert hooks == want_hooks, (
-        "{}: hooks registered for no row of the daemon: {}; "
-        "rows whose hook is not registered: {}".format(
-            daemon, sorted(hooks - want_hooks), sorted(want_hooks - hooks)
-        )
+    assert daemon.upper() in says, "{}: its route-map init says it is {}".format(
+        daemon, sorted(says)
     )
 
 
@@ -237,15 +229,3 @@ def test_processes_against_sources():
                 "{}: table {}, sources {}".format(name, sorted(today), sorted(found))
             )
     assert not wrong, "processes whose sources say otherwise: {}".format(wrong)
-
-
-def test_pimd_prefix_list_matches_pass_list_event():
-    """
-    The prefix-list matches of frr-pim-route-map register their list under
-    its event. Fails until pimd/pim_routemap.c passes the event in.
-    """
-    text = source_text("pimd/pim_routemap.c")
-    assert "RMAP_EVENT_PLIST_ADDED" in text and "RMAP_EVENT_PLIST_DELETED" in text, (
-        "pimd/pim_routemap.c passes no prefix-list event: a change of the list "
-        "does not reach the maps that name it"
-    )

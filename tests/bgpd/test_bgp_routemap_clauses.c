@@ -3,8 +3,7 @@
  * The rows of bgpd in the inventory of the route-map clauses
  * (lib/routemap_clauses.c) against what
  * bgpd's route-map init registers in its own process:
- * - every row of bgpd has its rule installed and, for a clause of
- *   frr-route-map, its hook registered; no hook of another row is;
+ * - every row of bgpd has its rule installed;
  * - every rule bgpd installs is the rule of a row of bgpd;
  * - every set clause whose value names an object declares the dependency
  *   in its rule (func_get_dependency), so that a change of the object
@@ -16,8 +15,7 @@
  *   kind: the map depends on it after the set rule is added;
  * - every match clause of bgpd whose value names an object
  *   registers the dependency under the event of the object's kind, when
- *   the northbound callbacks of frr-route-map and frr-bgp-route-map apply
- *   it (the value written to the first operand of the row);
+ *   the map is built from the configuration (the value written to the first operand of the row);
  * - set evpn gateway-ip leaves exactly the overlay index the attribute
  *   names, counted by its memory type;
  * - the label matches of EVPN read the field they name on the routes that
@@ -95,8 +93,7 @@ static void print_finding(const struct routemap_clause *row, const char *finding
 
 /*
  * A value of each set clause of bgpd that names an object, in the form
- * the northbound callback hands to the rule (bgp_routemap_nb_config.c),
- * the object named "L".
+ * the rule gets it (routemap_clause_text()), the object named "L".
  */
 static const struct {
 	const char *identity;
@@ -1735,7 +1732,7 @@ int main(void)
 	bgp_attr_init();
 	bgp_route_map_init();
 
-	check("bgpd: every row of bgpd has its rule and hook, no other row has its hook",
+	check("bgpd: every row of bgpd has its rule",
 	      routemap_clauses_check_rows(ROUTEMAP_DAEMON_BGPD, print_finding, NULL) == 0);
 	check("bgpd: every rule bgpd installs is the rule of a row of bgpd",
 	      routemap_clauses_check_rules(ROUTEMAP_DAEMON_BGPD, print_finding, NULL) == 0);

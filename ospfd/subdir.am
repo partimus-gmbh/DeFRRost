@@ -48,7 +48,6 @@ ospfd_libfrrospf_a_SOURCES = \
 	ospfd/ospf_route.c \
 	ospfd/ospf_routemap.c \
 	ospfd/ospf_routemap_nb.c \
-	ospfd/ospf_routemap_nb_config.c \
 	ospfd/ospf_spf.c \
 	ospfd/ospf_ti_lfa.c \
 	ospfd/ospf_sr.c \

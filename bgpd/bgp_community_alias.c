@@ -213,9 +213,8 @@ int bgp_community_alias_write(struct vty *vty)
  * The community table is what `match alias` reads (bgp_community2alias()):
  * an alias that comes into it or leaves it changes the result of the
  * route-maps that match that alias. They are told as the users of a list
- * are told of a change of the list, through their dependency on the alias
- * (bgpd/bgp_routemap_nb_config.c registers it). A rename is the old alias
- * leaving and the new one coming.
+ * are told of a change of the list, through their dependency on the alias.
+ * A rename is the old alias leaving and the new one coming.
  */
 void bgp_ca_community_insert(struct community_alias *ca)
 {

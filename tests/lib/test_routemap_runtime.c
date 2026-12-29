@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The checks of the route-map clauses that need the process, in the
- * VALIDATE event of lib/routemap_northbound.c, in a process that plays a
- * daemon by its hooks and rules:
- * - a clause of frr-route-map whose hook the process registered without
- *   its rule is refused in VALIDATE (pimd's `match interface` was
- *   one), and taken once the rule is installed;
- * - a clause whose hook the process did not register is accepted and
- *   ignored;
- * - a value the rule does not compile is refused in VALIDATE where the
- *   library hands it to generic_match_add(), not first in APPLY;
- * - `set sr-te color` goes to the sr-te hooks, not to set_tag's,
- *   when it is set and when it is removed.
+ * validation of lib/routemap_northbound.c, in a process that plays bgpd:
+ * - a clause of bgpd whose rule is not installed is refused, and taken once
+ *   the rule is installed;
+ * - a clause of another daemon is accepted and ignored;
+ * - a value the rule does not compile is refused;
+ * - `set sr-te color` has the rule of its own name.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -26,6 +21,7 @@
 #include "northbound.h"
 #include "printfrr.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -125,40 +121,34 @@ static const struct route_map_rule_cmd srte_cmd = {
 	stub_free,
 };
 
-/* A hook without its rule, then with it; a clause without hook. */
-static void hook_rule_cases(void)
+/* A clause without its rule, then with it; a clause of another daemon. */
+static void rule_cases(void)
 {
 	char errmsg[BUFSIZ];
 	bool refused, ignored, taken;
-
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
 
 	refused = validate_clause("match-condition[condition='frr-route-map:interface']",
 				  "rmap-match-condition/interface", "eth0", errmsg,
 				  sizeof(errmsg)) == NB_ERR_VALIDATION &&
 		  strstr(errmsg, "\"interface\"");
-	ignored = validate_clause("match-condition[condition='frr-route-map:match-tag']",
-				  "rmap-match-condition/tag", "12", errmsg,
+	ignored = validate_clause("set-action[action='frr-route-map:set-min-metric']",
+				  "rmap-set-action/min-metric", "12", errmsg,
 				  sizeof(errmsg)) == NB_OK;
 	route_map_install_match(&interface_cmd);
 	taken = validate_clause("match-condition[condition='frr-route-map:interface']",
 				"rmap-match-condition/interface", "eth0", errmsg,
 				sizeof(errmsg)) == NB_OK;
-	check("runtime: a clause whose hook is registered without its rule is refused in VALIDATE",
-	      refused);
-	check("runtime: a clause whose hook is not registered is accepted and ignored", ignored);
+	check("runtime: an own clause without its rule is refused in VALIDATE", refused);
+	check("runtime: a clause of another daemon is accepted and ignored", ignored);
 	check("runtime: the clause is taken once the rule is installed", taken);
 }
 
-/* The dry compile of a value handed to generic_match_add(). */
+/* The dry compile of a value. */
 static void compile_cases(void)
 {
 	char errmsg[BUFSIZ];
 	bool refused, taken;
 
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
 	route_map_install_match(&picky_tag_cmd);
 
 	refused = validate_clause("match-condition[condition='frr-route-map:match-tag']",
@@ -171,59 +161,29 @@ static void compile_cases(void)
 	      refused && taken);
 }
 
-/* The rules the recording hooks were handed, last first. */
-static char srte_called[64], tag_called[64], no_srte_called[64], no_tag_called[64];
-
-static int record_srte(struct route_map_index *index, const char *command, const char *arg,
-		       char *errmsg, size_t errmsg_len)
-{
-	strlcpy(srte_called, command, sizeof(srte_called));
-	return generic_set_add(index, command, arg, errmsg, errmsg_len);
-}
-
-static int record_no_srte(struct route_map_index *index, const char *command, const char *arg,
-			  char *errmsg, size_t errmsg_len)
-{
-	strlcpy(no_srte_called, command, sizeof(no_srte_called));
-	return generic_set_delete(index, command, arg, errmsg, errmsg_len);
-}
-
-static int record_tag(struct route_map_index *index, const char *command, const char *arg,
-		      char *errmsg, size_t errmsg_len)
-{
-	strlcpy(tag_called, command, sizeof(tag_called));
-	return CMD_SUCCESS;
-}
-
-static int record_no_tag(struct route_map_index *index, const char *command, const char *arg,
-			 char *errmsg, size_t errmsg_len)
-{
-	strlcpy(no_tag_called, command, sizeof(no_tag_called));
-	return CMD_SUCCESS;
-}
-
-/* Set sr-te color through the sr-te hooks. */
+/* Set sr-te color has the rule of its name, and leaves none behind. */
 static void srte_cases(void)
 {
 	struct nb_context context = { .client = NB_CLIENT_NONE };
+	const struct route_map_rule *rule = NULL;
 	struct nb_config *candidate;
+	struct route_map *map;
 	char errmsg[BUFSIZ] = "";
-	bool set_ok, delete_ok;
 	int ret;
 
-	route_map_set_srte_color_hook(record_srte);
-	route_map_no_set_srte_color_hook(record_no_srte);
-	route_map_set_tag_hook(record_tag);
-	route_map_no_set_tag_hook(record_no_tag);
 	route_map_install_set(&srte_cmd);
 
 	candidate = candidate_with("set-action[action='frr-route-map:set-sr-te-color']",
 				   "rmap-set-action/policy", "P");
 	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
 	nb_config_free(candidate);
-	printf("   set sr-te color: %d %s, srte hook \"%s\", tag hook \"%s\"\n", ret, errmsg,
-	       srte_called, tag_called);
-	set_ok = ret == NB_OK && !strcmp(srte_called, "sr-te color") && !tag_called[0];
+	map = route_map_lookup_by_name("M");
+	if (map && map->head)
+		rule = map->head->set_list.head;
+	printf("   set sr-te color: %d %s, rule \"%s\"\n", ret, errmsg, rule ? rule->cmd->str : "");
+	check("runtime: set sr-te color has its rule and value",
+	      ret == NB_OK && rule && !rule->next && !strcmp(rule->cmd->str, "sr-te color") &&
+		      !strcmp(rule->rule_str, "P"));
 
 	candidate = nb_config_dup(running_config);
 	nb_candidate_edit_config_change(candidate, NB_OP_DESTROY,
@@ -233,12 +193,10 @@ static void srte_cases(void)
 	errmsg[0] = '\0';
 	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
 	nb_config_free(candidate);
-	printf("   no set sr-te color: %d %s, srte hook \"%s\", tag hook \"%s\"\n", ret, errmsg,
-	       no_srte_called, no_tag_called);
-	delete_ok = ret == NB_OK && !strcmp(no_srte_called, "sr-te color") && !no_tag_called[0];
-
-	check("runtime: set sr-te color is handed to the sr-te hook, not to set_tag's", set_ok);
-	check("runtime: its removal is handed to the sr-te hook, not to set_tag's", delete_ok);
+	printf("   no set sr-te color: %d %s\n", ret, errmsg);
+	map = route_map_lookup_by_name("M");
+	check("runtime: its removal leaves no rule",
+	      ret == NB_OK && map && map->head && !map->head->set_list.head);
 }
 
 int main(int argc, char **argv)
@@ -251,8 +209,9 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
 	route_map_init();
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_BGPD);
 
-	hook_rule_cases();
+	rule_cases();
 	compile_cases();
 	srte_cases();
 	printf("end.\n");

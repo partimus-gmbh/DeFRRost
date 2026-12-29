@@ -31,6 +31,7 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "darr.h"
 #include "debug.h"
 #include "filter.h"
 #include "frrevent.h"
@@ -41,85 +42,25 @@
 #include "prefix.h"
 #include "printfrr.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "vty.h"
 #include "yang.h"
 
 static struct event_loop *master;
 
-/* The metric-type set clauses, as a daemon of OSPF registers them. */
-static int metric_type_modify(struct nb_cb_modify_args *args)
-{
-	struct routemap_hook_context *rhc;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-	rhc = nb_running_get_entry(args->dnode, NULL, true);
-	rhc->rhc_shook = generic_set_delete;
-	rhc->rhc_rule = "metric-type";
-	rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-	if (generic_set_add(rhc->rhc_rmi, "metric-type", yang_dnode_get_string(args->dnode, NULL),
-			    args->errmsg, args->errmsg_len) != CMD_SUCCESS)
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-static int metric_type_destroy(struct nb_cb_destroy_args *args)
-{
-	return lib_route_map_entry_set_destroy(args);
-}
-
-static int no_op_modify(struct nb_cb_modify_args *args)
-{
-	return NB_OK;
-}
-
-static int no_op_destroy(struct nb_cb_destroy_args *args)
-{
-	return NB_OK;
-}
-
-#define RMAP_SET_ACTION "/frr-route-map:lib/route-map/entry/set-action/rmap-set-action/"
-
+/* The modules of the clauses, which the maps are built from. */
 static const struct frr_yang_module_info test_ospf_route_map_info = {
 	.name = "frr-ospf-route-map",
-	.nodes = {
-		{
-			.xpath = RMAP_SET_ACTION "frr-ospf-route-map:metric-type",
-			.cbs = {
-				.modify = metric_type_modify,
-				.destroy = metric_type_destroy,
-			}
-		},
-		{
-			.xpath = NULL,
-		},
-	}
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
 };
 
 static const struct frr_yang_module_info test_ospf6_route_map_info = {
 	.name = "frr-ospf6-route-map",
-	.nodes = {
-		{
-			.xpath = RMAP_SET_ACTION "frr-ospf6-route-map:ipv6-address",
-			.cbs = {
-				.modify = no_op_modify,
-				.destroy = no_op_destroy,
-			}
-		},
-		{
-			.xpath = RMAP_SET_ACTION "frr-ospf6-route-map:metric-type",
-			.cbs = {
-				.modify = metric_type_modify,
-				.destroy = metric_type_destroy,
-			}
-		},
-		{
-			.xpath = NULL,
-		},
-	}
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
 };
 
-/* zebra's clauses: taken, not applied */
 static const struct frr_yang_module_info test_zebra_route_map_info = {
 	.name = "frr-zebra-route-map",
 	.ignore_cfg_cbs = true,
@@ -719,11 +660,11 @@ static void foreign_clause_cases(void)
 	struct prefix p;
 	route_map_result_t sole, later;
 
-	/* no hook for match tag is registered here: the clause is foreign */
+	/* a clause of zebra, which this process is not */
 	edit(candidate, NB_OP_MODIFY,
 	     "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']/action", "permit");
 	edit(candidate, NB_OP_MODIFY,
-	     "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']/match-condition[condition='frr-route-map:match-tag']/rmap-match-condition/tag",
+	     "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']/match-condition[condition='frr-zebra-route-map:source-instance']/rmap-match-condition/frr-zebra-route-map:source-instance",
 	     "7");
 	commit(candidate);
 	str2prefix("10.0.9.0/24", &p);
@@ -741,7 +682,7 @@ static void foreign_clause_cases(void)
 	      sole == RMAP_DENYMATCH);
 	check("foreign: a later entry without it still permits", later == RMAP_PERMITMATCH);
 	check("foreign: the entry counts its inactive clause",
-	      map && map->head && map->head->pref == 10 && map->head->inactive_clauses == 1);
+	      map && map->head && map->head->pref == 10 && darr_len(map->head->inactive) == 1);
 }
 
 #define Q4	      "/frr-filter:lib/prefix-list[type='ipv4'][name='Q']"
@@ -890,14 +831,15 @@ static route_map_result_t apply_9(const char *name, int *pref)
 	return route_map_apply_ext(route_map_lookup_by_name(name), &p, NULL, NULL, pref);
 }
 
-static struct routemap_hook_context *clause_rhc(const char *map, int pref)
+/* The one clause that makes the entry inactive, NULL for none. */
+static const struct route_map_inactive *entry_inactive(const char *map, int pref)
 {
 	struct route_map *m = route_map_lookup_by_name(map);
 	struct route_map_index *index;
 
 	for (index = m ? m->head : NULL; index; index = index->next)
 		if (index->pref == pref)
-			return TAILQ_FIRST(&index->rhclist);
+			return darr_len(index->inactive) == 1 ? index->inactive : NULL;
 	return NULL;
 }
 
@@ -913,7 +855,7 @@ static struct routemap_hook_context *clause_rhc(const char *map, int pref)
 static void clause_identity_cases(void)
 {
 	struct nb_config *candidate;
-	struct routemap_hook_context *rhc;
+	const struct route_map_inactive *inactive;
 	route_map_result_t ret;
 	int pref = 0;
 	bool ok;
@@ -925,12 +867,11 @@ static void clause_identity_cases(void)
 	edit(candidate, NB_OP_MODIFY, ENTRY("G", "10") OSPF_METRIC_TYPE, "type-1");
 	ok = commit(candidate) == NB_OK;
 	ret = apply_9("G", NULL);
-	rhc = clause_rhc("G", 10);
+	inactive = entry_inactive("G", 10);
 	check("identity: a foreign clause named like an installed rule makes its entry deny",
 	      ok && ret == RMAP_DENYMATCH && !metric_type_set[0]);
 	check("identity: the entry counts it as not applied here",
-	      route_map_lookup_by_name("G")->head->inactive_clauses == 1 && rhc &&
-		      rhc->rhc_inactive && !rhc->rhc_unavailable);
+	      inactive && inactive->reason == ROUTE_MAP_INACTIVE_FOREIGN);
 
 	/* the own clause of the same entry alone is applied */
 	candidate = nb_config_dup(running_config);
@@ -960,18 +901,19 @@ static void clause_identity_cases(void)
 	edit(candidate, NB_OP_MODIFY, ENTRY("G", "10") OSPF_METRIC_TYPE, "type-1");
 	check("identity: the two siblings in one entry are refused", commit(candidate) != NB_OK);
 
-	/* own, its hook registered, its rule not installed: only a snapshot takes it */
+	/* own, its rule not installed: only a snapshot takes it */
 	candidate = nb_config_dup(running_config);
 	edit(candidate, NB_OP_MODIFY, ENTRY("U", "10") "/action", "permit");
-	edit(candidate, NB_OP_MODIFY,
-	     ENTRY("U", "10") MATCH("frr-route-map:match-metric") "/metric", "5");
+	edit(candidate, NB_OP_MODIFY, ENTRY("U", "10") MATCH("frr-route-map:match-tag") "/tag",
+	     "5");
 	check("identity: an own clause without its rule is refused by a commit",
 	      commit(nb_config_dup(candidate)) != NB_OK);
 	ok = commit_ctx(candidate, true) == NB_OK;
 	ret = apply_9("U", NULL);
-	rhc = clause_rhc("U", 10);
+	inactive = entry_inactive("U", 10);
 	check("identity: in a snapshot it is taken, the entry denies, unavailable, not foreign",
-	      ok && ret == RMAP_DENYMATCH && rhc && rhc->rhc_inactive && rhc->rhc_unavailable);
+	      ok && ret == RMAP_DENYMATCH && inactive &&
+		      inactive->reason == ROUTE_MAP_INACTIVE_NO_RULE);
 
 	/* the prefix index: entry 10 has the foreign clause, 20 matches */
 	candidate = nb_config_dup(running_config);
@@ -1132,23 +1074,19 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
 	route_map_init();
+	/* prefix lists, metric-type and match tag are clauses of this process */
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPFD | ROUTEMAP_DAEMON_OSPF6D);
 	access_list_init();
 	prefix_list_init();
 
 	route_map_add_hook(rmap_add);
 	route_map_delete_hook(rmap_delete);
 	route_map_event_hook(rmap_event);
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
 	route_map_install_match(&plist_match_cmd);
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
 	route_map_install_match(&plist6_match_cmd);
 	route_map_install_match(&source_protocol_match_cmd);
 	route_map_install_set(&metric_type_set_cmd);
-	/* match metric is the process's own clause, its rule is not installed */
-	route_map_match_metric_hook(generic_match_add);
-	route_map_no_match_metric_hook(generic_match_delete);
+	/* match tag is the process's own clause, its rule is not installed */
 	prefix_list_add_hook(plist_add);
 	prefix_list_delete_hook(plist_delete);
 	hook_register(nb_transaction_applied, applied);

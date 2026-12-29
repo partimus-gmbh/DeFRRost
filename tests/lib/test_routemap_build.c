@@ -18,6 +18,7 @@
 #include "prefix.h"
 #include "printfrr.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -379,12 +380,9 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 	access_list_init();
 	route_map_init();
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_BGPD);
 	route_map_install_match(&tag_cmd);
 	route_map_install_set(&metric_cmd);
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-	route_map_set_metric_hook(generic_set_add);
-	route_map_no_set_metric_hook(generic_set_delete);
 
 	ahead_cases();
 	entry_cases();

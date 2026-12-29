@@ -8,6 +8,7 @@
 #include "prefix.h"
 #include "filter.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "command.h"
 #include "linklist.h"
 #include "plist.h"
@@ -33,6 +34,7 @@
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_community_alias.h"
+#include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -1252,12 +1254,26 @@ static void route_match_rd_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+/* The type of the leaf takes more than the eight bytes of the types 0 to 2. */
+static bool route_match_rd_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct prefix_rd rd;
+
+	if (str2prefix_rd(arg, &rd))
+		return true;
+	snprintfrr(errmsg, errmsg_len,
+		   "%s is no route distinguisher of the type 0, 1 or 2 with its numbers in their ranges",
+		   arg);
+	return false;
+}
+
 /* Route map commands for rd matching. */
 static const struct route_map_rule_cmd route_match_evpn_rd_cmd = {
 	"evpn rd",
 	route_match_rd,
 	route_match_rd_compile,
-	route_match_rd_free
+	route_match_rd_free,
+	.func_check = route_match_rd_check,
 };
 
 /* `match community-limit' */
@@ -1686,9 +1702,25 @@ static void route_match_alias_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+/*
+ * A name that reads as a community would match that community where it has no
+ * alias: the rule of the alias names.
+ */
+static bool route_match_alias_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	if (!community_alias_name_reads_as_community(arg))
+		return true;
+	snprintfrr(errmsg, errmsg_len, COMMUNITY_ALIAS_READS_AS_COMMUNITY, arg);
+	return false;
+}
+
 static const struct route_map_rule_cmd route_match_alias_cmd = {
-	"alias", route_match_alias, route_match_alias_compile,
-	route_match_alias_free};
+	"alias",
+	route_match_alias,
+	route_match_alias_compile,
+	route_match_alias_free,
+	.func_check = route_match_alias_check,
+};
 
 /* `match local-preference LOCAL-PREF' */
 
@@ -3033,6 +3065,7 @@ static const struct route_map_rule_cmd route_set_aspath_replace_cmd = {
 	route_aspath_replace_free,
 	NULL,
 	route_aspath_list_dependency,
+	bgp_route_set_aspath_replace_check,
 };
 
 /* `set community COMMUNITY' */
@@ -4484,13 +4517,25 @@ static void route_set_ipv6_nexthop_global_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+static bool route_set_ipv6_nexthop_global_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct in6_addr address;
+
+	if (inet_pton(AF_INET6, arg, &address) == 1 && !IN6_IS_ADDR_UNSPECIFIED(&address) &&
+	    !IN6_IS_ADDR_LOOPBACK(&address) && !IN6_IS_ADDR_MULTICAST(&address) &&
+	    !IN6_IS_ADDR_LINKLOCAL(&address))
+		return true;
+	snprintfrr(errmsg, errmsg_len, "%s is no global IPv6 address of a next hop", arg);
+	return false;
+}
+
 /* Route map commands for ip nexthop set. */
-static const struct route_map_rule_cmd
-		route_set_ipv6_nexthop_global_cmd = {
+static const struct route_map_rule_cmd route_set_ipv6_nexthop_global_cmd = {
 	"ipv6 next-hop global",
 	route_set_ipv6_nexthop_global,
 	route_set_ipv6_nexthop_global_compile,
-	route_set_ipv6_nexthop_global_free
+	route_set_ipv6_nexthop_global_free,
+	.func_check = route_set_ipv6_nexthop_global_check,
 };
 
 /* Set next-hop preference value. */
@@ -5392,64 +5437,11 @@ void bgp_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands for them */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_BGPD);
 
 	route_map_add_hook(bgp_route_map_add);
 	route_map_delete_hook(bgp_route_map_delete);
 	route_map_event_hook(bgp_route_map_event);
-
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
-
-	route_map_match_ip_address_hook(generic_match_add);
-	route_map_no_match_ip_address_hook(generic_match_delete);
-
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_type_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_hook(generic_match_add);
-	route_map_no_match_ipv6_address_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_type_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_prefix_list_hook(generic_match_delete);
-
-	route_map_match_metric_hook(generic_match_add);
-	route_map_no_match_metric_hook(generic_match_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_set_srte_color_hook(generic_set_add);
-	route_map_no_set_srte_color_hook(generic_set_delete);
-
-	route_map_set_ip_nexthop_hook(generic_set_add);
-	route_map_no_set_ip_nexthop_hook(generic_set_delete);
-
-	route_map_set_ipv6_nexthop_local_hook(generic_set_add);
-	route_map_no_set_ipv6_nexthop_local_hook(generic_set_delete);
-
-	route_map_set_metric_hook(generic_set_add);
-	route_map_no_set_metric_hook(generic_set_delete);
-
-	route_map_set_tag_hook(generic_set_add);
-	route_map_no_set_tag_hook(generic_set_delete);
 
 	route_map_install_match(&route_match_peer_cmd);
 	route_map_install_match(&route_match_src_peer_cmd);

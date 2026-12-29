@@ -10,6 +10,7 @@
 #include "rib.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "command.h"
 #include "filter.h"
 #include "plist.h"
@@ -826,6 +827,8 @@ static void *route_match_source_protocol_compile(const char *arg)
 	int i;
 
 	i = proto_name2num(arg);
+	if (i == -1)
+		return NULL;
 	rib_type = XMALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(uint32_t));
 
 	*rib_type = i;
@@ -919,12 +922,23 @@ static void route_set_src_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+static bool route_set_src_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct prefix p;
+
+	if (str2prefix(arg, &p) && zebra_check_addr(&p))
+		return true;
+	snprintfrr(errmsg, errmsg_len, "%s is no address that a route can have as its source", arg);
+	return false;
+}
+
 /* Set src rule structure. */
 static const struct route_map_rule_cmd route_set_src_cmd = {
 	"src",
 	route_set_src,
 	route_set_src_compile,
 	route_set_src_free,
+	.func_check = route_set_src_check,
 };
 
 /* The function checks if the changed routemap specified by parameter rmap
@@ -1219,40 +1233,11 @@ void zebra_route_map_init(void)
 	install_element(VIEW_NODE, &show_ipv6_protocol_nht_cmd);
 
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_ZEBRA);
 
 	route_map_add_hook(zebra_route_map_add);
 	route_map_delete_hook(zebra_route_map_delete);
 	route_map_event_hook(zebra_route_map_event);
-
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
-
-	route_map_match_ip_address_hook(generic_match_add);
-	route_map_no_match_ip_address_hook(generic_match_delete);
-
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_type_hook(generic_match_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_hook(generic_match_add);
-	route_map_no_match_ipv6_address_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_type_hook(generic_match_delete);
 
 	route_map_install_match(&route_match_tag_cmd);
 	route_map_install_match(&route_match_interface_cmd);

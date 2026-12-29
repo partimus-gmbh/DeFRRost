@@ -6,8 +6,7 @@
  *   that augment it has exactly one row, of its kind, and every row is
  *   such an identity;
  * - every row says its rule and daemons, the kind and type of the object
- *   it names, and a hook exactly where the library hands it over; every
- *   lookup has a defined answer;
+ *   it names; every lookup has a defined answer;
  * - a backend that has frr-route-map but not the module of a
  *   condition's identity, given an entry keyed by that identity (as
  *   lib/mgmt_be_client.c hands it each edit of mgmtd's transaction);
@@ -52,31 +51,6 @@ static const struct frr_yang_module_info *const modules[] = {
 static const char *const clause_modules[] = {
 	"frr-route-map",       "frr-bgp-route-map", "frr-ospf-route-map",
 	"frr-ospf6-route-map", "frr-pim-route-map", "frr-zebra-route-map",
-};
-
-/* The stem of the function that registers each hook (route_map_<stem>_hook()). */
-static const char *const hook_stems[ROUTEMAP_HOOK_END] = {
-	[ROUTEMAP_HOOK_NONE] = "-",
-	[ROUTEMAP_HOOK_MATCH_INTERFACE] = "match_interface",
-	[ROUTEMAP_HOOK_MATCH_IP_ADDRESS] = "match_ip_address",
-	[ROUTEMAP_HOOK_MATCH_IP_ADDRESS_PREFIX_LIST] = "match_ip_address_prefix_list",
-	[ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP] = "match_ip_next_hop",
-	[ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP_PREFIX_LIST] = "match_ip_next_hop_prefix_list",
-	[ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP_TYPE] = "match_ip_next_hop_type",
-	[ROUTEMAP_HOOK_MATCH_IPV6_ADDRESS] = "match_ipv6_address",
-	[ROUTEMAP_HOOK_MATCH_IPV6_ADDRESS_PREFIX_LIST] = "match_ipv6_address_prefix_list",
-	[ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP] = "match_ipv6_next_hop",
-	[ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP_PREFIX_LIST] = "match_ipv6_next_hop_prefix_list",
-	[ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP_TYPE] = "match_ipv6_next_hop_type",
-	[ROUTEMAP_HOOK_MATCH_METRIC] = "match_metric",
-	[ROUTEMAP_HOOK_MATCH_TAG] = "match_tag",
-	[ROUTEMAP_HOOK_SET_IP_NEXTHOP] = "set_ip_nexthop",
-	[ROUTEMAP_HOOK_SET_IPV6_NEXTHOP_LOCAL] = "set_ipv6_nexthop_local",
-	[ROUTEMAP_HOOK_SET_METRIC] = "set_metric",
-	[ROUTEMAP_HOOK_SET_MIN_METRIC] = "set_min_metric",
-	[ROUTEMAP_HOOK_SET_MAX_METRIC] = "set_max_metric",
-	[ROUTEMAP_HOOK_SET_TAG] = "set_tag",
-	[ROUTEMAP_HOOK_SET_SRTE_COLOR] = "set_srte_color",
 };
 
 /* clang-format off */
@@ -227,11 +201,10 @@ static void print_rows(void)
 		for (bit = 1; bit < ROUTEMAP_DAEMON_END; bit <<= 1)
 			if (CHECK_FLAG(row->daemons, bit))
 				printf("%s,", routemap_daemon_name(bit));
-		printf("\t%s\t%s\n", row->hook < ROUTEMAP_HOOK_END ? hook_stems[row->hook] : "?",
-		       CHECK_FLAG(row->flags,
-				  ROUTEMAP_CLAUSE_F_MODULE | ROUTEMAP_CLAUSE_F_SCRIPTING)
-			       ? "optional"
-			       : "always");
+		printf("\t%s\n", CHECK_FLAG(row->flags,
+					    ROUTEMAP_CLAUSE_F_MODULE | ROUTEMAP_CLAUSE_F_SCRIPTING)
+					 ? "optional"
+					 : "always");
 	}
 	print_others();
 }
@@ -1006,9 +979,7 @@ static void table_cases(void)
 		row = &routemap_clauses[i];
 		if (!row->rule || !row->rule[0] || !row->daemons ||
 		    row->daemons >= ROUTEMAP_DAEMON_END ||
-		    CHECK_FLAG(row->daemons, ROUTEMAP_DAEMON_RETIRED) || !list_ok(row) ||
-		    row->hook >= ROUTEMAP_HOOK_END ||
-		    (row->hook != ROUTEMAP_HOOK_NONE) != !strcmp(row->module, "frr-route-map")) {
+		    CHECK_FLAG(row->daemons, ROUTEMAP_DAEMON_RETIRED) || !list_ok(row)) {
 			printf("   %s:%s: not a whole row\n", row->module, row->identity);
 			rows_ok = false;
 		}
@@ -1026,7 +997,7 @@ static void table_cases(void)
 			lookups_ok = false;
 		}
 	}
-	check("table: every row says its rule, daemons and the kind and type of what it names, a hook exactly in frr-route-map",
+	check("table: every row says its rule, daemons and the kind and type of what it names",
 	      rows_ok && routemap_clauses_count > 0);
 
 	for (bit = 1; bit < ROUTEMAP_DAEMON_END; bit <<= 1)

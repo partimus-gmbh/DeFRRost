@@ -17,6 +17,7 @@
 #include "prefix.h"
 #include "plist.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "table.h"
 #include "frrevent.h"
 #include "vty.h"
@@ -263,28 +264,11 @@ void isis_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(fabricd ? ROUTEMAP_DAEMON_FABRICD : ROUTEMAP_DAEMON_ISISD);
 
 	route_map_add_hook(isis_route_map_update);
 	route_map_delete_hook(isis_route_map_update);
 	route_map_event_hook(isis_route_map_update);
-
-	route_map_match_ip_address_hook(generic_match_add);
-	route_map_no_match_ip_address_hook(generic_match_delete);
-
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_hook(generic_match_add);
-	route_map_no_match_ipv6_address_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_set_metric_hook(generic_set_add);
-	route_map_no_set_metric_hook(generic_set_delete);
 
 	route_map_install_match(&route_match_ip_address_cmd);
 	route_map_install_match(&route_match_ip_address_prefix_list_cmd);
