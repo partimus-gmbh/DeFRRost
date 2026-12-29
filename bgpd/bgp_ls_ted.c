@@ -1659,6 +1659,14 @@ int bgp_ls_process_linkstate_message(struct stream *s, uint8_t msg_type)
 		return 0;
 	}
 
+	/*
+	 * zebra had sent it before it read the end of the registration. Nobody
+	 * would withdraw a route made of it: what comes later about its object
+	 * is not sent here any more.
+	 */
+	if (!bgp_ls_is_registered(bgp))
+		return 0;
+
 	msg = ls_parse_msg(s);
 	if (!msg) {
 		zlog_err("%s: Failed to parse link-state message", __func__);
