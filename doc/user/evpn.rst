@@ -2406,7 +2406,10 @@ vrrp set of this node below that of the other node, for example::
 The other node takes over after about 3 seconds, and no host loses a frame. Stop
 FRR when ``show vrrp`` of the other node reads ``Master``. Do not store the
 configuration in between, then the old priority is back with the next start. This
-needs ``preempt`` at the other node, which is the default.
+needs ``preempt`` at the other node, which is the default. A node with all-active
+ports has to store it, for the ``shutdown`` at these ports (:ref:`evpn-mh-stop`):
+set and store the old priority by hand after the start, when the ports are up
+again.
 
 Without that:
 
