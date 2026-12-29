@@ -52,6 +52,21 @@ extern void policy_release_over(void);
 /* obj is in the set that is open. NULL, which is no binding, is in none. */
 extern bool policy_release_touched(const struct policy_object *obj);
 
+/*
+ * For a daemon that acts on a part of its bindings later than the step, when
+ * a hold of its own ends. Other steps can run until then, and commits end, each
+ * with a set of its own, so that reader does not ask for the open one.
+ *
+ * Called in a step: its set is kept, beside what earlier steps kept.
+ */
+extern void policy_release_keep(void);
+
+/* obj is in a set that was kept. NULL is in none. */
+extern bool policy_release_kept(const struct policy_object *obj);
+
+/* The reader has acted: nothing is kept any more. */
+extern void policy_release_kept_over(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -7,8 +7,9 @@
  * The release step of a commit (lib/policy_release.c): every sequence of six
  * events over an object that something defines and one that a binding holds,
  * with a step that only reads, one that changes a policy again and one that
- * has a whole commit inside. A model says which steps are due and what is in
- * the set at any time, it is compared after every event.
+ * has a whole commit inside, and a reader that comes later and asks for the
+ * sets of all steps until then. A model says which steps are due and what is in
+ * the sets at any time, it is compared after every event.
  */
 
 #include <zebra.h>
@@ -34,6 +35,8 @@ enum finding {
 	F_FREED,
 	F_LEFT,
 	F_NONE,
+	F_KEPT,
+	F_KEPT_LATE,
 	F_END,
 };
 
@@ -46,6 +49,8 @@ static const char *const finding_text[F_END] = {
 	[F_FREED] = "an object does not go while it is in a set",
 	[F_LEFT] = "an object goes with its last holder when the set is over",
 	[F_NONE] = "a place without a policy is in no set",
+	[F_KEPT] = "a later reader finds what all steps before it had, whatever ended since",
+	[F_KEPT_LATE] = "a later reader finds nothing else, and nothing twice",
 };
 
 static unsigned long found[F_END];
@@ -95,8 +100,8 @@ static const struct policy_object_ops test_ops = {
 static struct {
 	/* defined or held by the test itself */
 	unsigned int own;
-	/* added for the next step, and the set that is open */
-	unsigned int waiting, touched;
+	/* added for the next step, the set that is open, and what the later reader asks for */
+	unsigned int waiting, touched, kept;
 	/* the steps that are due in the event that runs, each with its set */
 	unsigned int due[STEPS], due_count;
 } model;
@@ -109,6 +114,19 @@ enum inside {
 	COMMIT,
 };
 static enum inside inside;
+
+/* the steps keep their sets for a later reader */
+static bool keeping;
+
+static unsigned int in_kept(void)
+{
+	unsigned int i, set = 0;
+
+	for (i = 0; i < OBJECTS; i++)
+		if (alive[i] && policy_release_kept(object[i]))
+			set |= 1U << i;
+	return set;
+}
 
 static unsigned int in_set(void)
 {
@@ -131,6 +149,8 @@ static void step(void)
 	}
 	if (set != model.due[n])
 		finding(n ? F_INNER : F_SET);
+	if (keeping)
+		policy_release_keep();
 	if (n || inside == READ)
 		return;
 
@@ -155,10 +175,12 @@ enum event {
 	OVER,
 	UNDEFINE,
 	LET_GO,
+	KEEP,
+	READ_KEPT,
 	EVENTS,
 };
 
-static const char event_letter[EVENTS + 1] = "dhrcCoUL";
+static const char event_letter[EVENTS + 1] = "dhrcCoULkR";
 
 static void model_run(enum inside what)
 {
@@ -168,11 +190,13 @@ static void model_run(enum inside what)
 	model.due[model.due_count++] = model.waiting;
 	model.touched = model.waiting;
 	model.waiting = 0;
-	/* the first object is there when its owner or the set of the step holds it */
-	if (what != READ && ((model.own | model.touched) & 1)) {
+	/* the first object is there when its owner, the set of the step or the later reader holds it */
+	if (what != READ && ((model.own | model.touched | model.kept) & 1)) {
 		model.due[model.due_count++] = 1;
 		model.touched = 1;
 	}
+	for (unsigned int i = 0; keeping && i < model.due_count; i++)
+		model.kept |= model.due[i];
 }
 
 static void run_event(enum event event)
@@ -211,6 +235,15 @@ static void run_event(enum event event)
 		model.own &= ~2U;
 		policy_object_release(object[1]);
 		break;
+	case KEEP:
+		keeping = !keeping;
+		break;
+	case READ_KEPT:
+		if (model.kept & ~in_kept())
+			finding(F_KEPT);
+		policy_release_kept_over();
+		model.kept = 0;
+		break;
 	case EVENTS:
 		break;
 	}
@@ -226,10 +259,14 @@ static void check_all(void)
 		finding(set & model.waiting ? F_EARLY : F_LATE);
 	if (model.touched & ~set)
 		finding(F_SET);
-	if (policy_release_touched(NULL))
+	if (model.kept & ~in_kept())
+		finding(F_KEPT);
+	if (in_kept() & ~model.kept)
+		finding(F_KEPT_LATE);
+	if (policy_release_touched(NULL) || policy_release_kept(NULL))
 		finding(F_NONE);
 	for (i = 0; i < OBJECTS; i++) {
-		bool due = (model.own | model.waiting | model.touched) & (1U << i);
+		bool due = (model.own | model.waiting | model.touched | model.kept) & (1U << i);
 
 		if (due && !alive[i])
 			finding(F_FREED);
@@ -243,6 +280,7 @@ static void sequence(unsigned long number)
 	unsigned int i;
 
 	memset(&model, 0, sizeof(model));
+	keeping = false;
 	object[0] = policy_object_define(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, object_name[0]);
 	object[1] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG,
 					    object_name[1]);
@@ -257,6 +295,7 @@ static void sequence(unsigned long number)
 	/* the end of every sequence: the next commit finds nothing of it */
 	run_event(RUN);
 	run_event(OVER);
+	run_event(READ_KEPT);
 	run_event(UNDEFINE);
 	run_event(LET_GO);
 	check_all();

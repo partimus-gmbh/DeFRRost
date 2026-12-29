@@ -18,6 +18,8 @@ for what in (
     "an object does not go while it is in a set",
     "an object goes with its last holder when the set is over",
     "a place without a policy is in no set",
+    "a later reader finds what all steps before it had, whatever ended since",
+    "a later reader finds nothing else, and nothing twice",
 ):
     TestPolicyRelease.okfail(what)
 TestPolicyRelease.exit_cleanly()

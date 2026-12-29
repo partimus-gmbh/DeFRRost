@@ -10,8 +10,8 @@
 #include "darr.h"
 #include "policy_release.h"
 
-/* the set that is open, and what is added for the next step */
-static struct policy_object **touched, **waiting;
+/* the set that is open, what is added for the next step, what a later reader asks for */
+static struct policy_object **touched, **waiting, **kept;
 static bool stepping;
 
 void policy_release_add(struct policy_object *obj)
@@ -25,6 +25,34 @@ void policy_release_add(struct policy_object *obj)
 bool policy_release_touched(const struct policy_object *obj)
 {
 	return obj && obj->touched;
+}
+
+void policy_release_keep(void)
+{
+	struct policy_object **obj;
+
+	darr_foreach_p (touched, obj) {
+		if ((*obj)->kept)
+			continue;
+		(*obj)->kept = true;
+		*darr_append(kept) = policy_object_hold(*obj);
+	}
+}
+
+bool policy_release_kept(const struct policy_object *obj)
+{
+	return obj && obj->kept;
+}
+
+void policy_release_kept_over(void)
+{
+	struct policy_object **obj;
+
+	darr_foreach_p (kept, obj) {
+		(*obj)->kept = false;
+		policy_object_release(*obj);
+	}
+	darr_free(kept);
 }
 
 void policy_release_over(void)
