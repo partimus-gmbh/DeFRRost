@@ -1009,10 +1009,11 @@ static bool at_rest(const struct world *w)
 static bool host_claims(struct world *w, uint8_t mac, unsigned int mask)
 {
 	unsigned int told = 0;
-	bool rest = at_rest(w), known = true;
+	bool rest, known = true;
 
 	if (!w->left.claims || !w->alive[mac] || (!w->l[0].port && !w->l[1].port))
 		return false;
+	rest = at_rest(w);
 	w->left.claims--;
 	w->has_ip[mac] = true;
 	w->spoke[mac] = true;
@@ -1268,6 +1269,7 @@ static struct key key_of(const struct world *w)
 	struct key key = { 1, 2 };
 	struct world state;
 	uint64_t part;
+	size_t at;
 
 	memcpy(&state, w, offsetof(struct world, path));
 	__builtin_clear_padding(&state);
@@ -1277,12 +1279,14 @@ static struct key key_of(const struct world *w)
 		/* the judge asks for it at a row that is reachable */
 		state.l[i].answer_is_new &= CHECK_FLAG(state.l[i].row.state, NUD_REACHABLE);
 	}
-	for (size_t at = 0; at < offsetof(struct world, path); at += sizeof(part)) {
-		part = 0;
-		memcpy(&part, (const uint8_t *)&state + at,
-		       MIN(sizeof(part), offsetof(struct world, path) - at));
+	for (at = 0; at + sizeof(part) <= offsetof(struct world, path); at += sizeof(part)) {
+		memcpy(&part, (const uint8_t *)&state + at, sizeof(part));
 		mix(&key, part);
 	}
+	part = 0;
+	memcpy(&part, (const uint8_t *)&state + at, offsetof(struct world, path) - at);
+	if (at < offsetof(struct world, path))
+		mix(&key, part);
 	return key;
 }
 
@@ -1387,12 +1391,41 @@ static void show(const struct world *w)
 	}
 }
 
+/* Whether happen() can do something with what is left. Most of a walk has little left */
+static bool is_left(const struct setup *left, unsigned int what)
+{
+	if (what < HOST_CLAIMS)
+		return true;
+	if (what < HOST_DIES)
+		return left->claims;
+	if (what < ROW_AGES)
+		return left->deaths;
+	if (what < PACKET)
+		return left->ages;
+	if (what < HOLD_ENDS)
+		return left->packets;
+	if (what < ZEBRA_RESTARTS)
+		return left->holds;
+	if (what < PORT_GOES)
+		return left->restarts;
+	if (what < LOOK_MISSES)
+		return left->ports;
+	if (what < TABLE_READ)
+		return left->misses;
+	if (what < MESSAGE_LOST)
+		return left->reads;
+	if (what < MAC_MOVES)
+		return left->losses;
+	return left->moves;
+}
+
 /* false: a promise is broken, and the walk is over */
 static bool walk(const struct world *from)
 {
 	struct key key = key_of(from);
 	size_t at = seen_at(&key);
 	bool rest = true;
+	struct world w;
 
 	if (seen[at].a || seen[at].b) {
 		if (!on_path[at])
@@ -1410,8 +1443,6 @@ static bool walk(const struct world *from)
 	longest = MAX(longest, from->steps);
 
 	for (unsigned int what = 0; what < HAPPENS_MAX; what++) {
-		struct world w = *from;
-
 		/* what comes from outside never comes back to a state before it */
 		if (what == BY_ITSELF) {
 			if (rest)
@@ -1422,6 +1453,9 @@ static bool walk(const struct world *from)
 			}
 			on_path[seen_at(&key)] = false;
 		}
+		if (!is_left(&from->left, what))
+			continue;
+		w = *from;
 		if (!happen(&w, what))
 			continue;
 		if (what < BY_ITSELF)
