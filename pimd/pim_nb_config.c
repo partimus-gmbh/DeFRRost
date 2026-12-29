@@ -25,6 +25,7 @@
 #include "pim_util.h"
 #include "log.h"
 #include "lib_errors.h"
+#include "routemap.h"
 #include "pim_util.h"
 #include "pim6_mld.h"
 #include "pim_autorp.h"
@@ -2138,8 +2139,7 @@ int pim_join_route_map_modify(struct nb_cb_modify_args *args)
 	case NB_EV_APPLY:
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		pim = vrf->info;
-		pim_filter_ref_set_rmap(&pim->join_filter,
-					yang_dnode_get_string(args->dnode, NULL));
+		route_map_bind(&pim->join_filter.rmap, yang_dnode_get_string(args->dnode, NULL));
 		break;
 	}
 
@@ -2159,7 +2159,7 @@ int pim_join_route_map_detroy(struct nb_cb_destroy_args *args)
 	case NB_EV_APPLY:
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		pim = vrf->info;
-		pim_filter_ref_set_rmap(&pim->join_filter, NULL);
+		route_map_bind(&pim->join_filter.rmap, NULL);
 		break;
 	}
 
@@ -3160,7 +3160,8 @@ int lib_interface_pim_address_family_multicast_boundary_oil_modify(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		pim_boundary_oil_plist_set(pim_ifp, yang_dnode_get_string(args->dnode, NULL));
+		prefix_list_bind(&pim_ifp->boundary_oil_plist, AFI_IP,
+				 yang_dnode_get_string(args->dnode, NULL));
 
 		break;
 	}
@@ -3190,7 +3191,7 @@ int lib_interface_pim_address_family_multicast_boundary_oil_destroy(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		pim_boundary_oil_plist_set(pim_ifp, NULL);
+		prefix_list_bind(&pim_ifp->boundary_oil_plist, AFI_IP, NULL);
 		break;
 	}
 
@@ -3221,7 +3222,8 @@ int lib_interface_pim_address_family_multicast_boundary_acl_modify(struct nb_cb_
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		pim_boundary_acl_set(pim_ifp, yang_dnode_get_string(args->dnode, NULL));
+		access_list_bind(&pim_ifp->boundary_acl, AFI_IP,
+				 yang_dnode_get_string(args->dnode, NULL));
 		break;
 	}
 
@@ -3249,7 +3251,7 @@ int lib_interface_pim_address_family_multicast_boundary_acl_destroy(struct nb_cb
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		pim_boundary_acl_set(pim_ifp, NULL);
+		access_list_bind(&pim_ifp->boundary_acl, AFI_IP, NULL);
 		break;
 	}
 
@@ -5205,7 +5207,7 @@ int lib_interface_gm_rmap_modify(struct nb_cb_modify_args *args)
 		}
 
 		rmap = yang_dnode_get_string(args->dnode, NULL);
-		pim_filter_ref_set_rmap(&pim_ifp->gmp_filter, rmap);
+		route_map_bind(&pim_ifp->gmp_filter.rmap, rmap);
 		break;
 	}
 
@@ -5228,7 +5230,7 @@ int lib_interface_gm_rmap_destroy(struct nb_cb_destroy_args *args)
 		if (!pim_ifp)
 			return NB_ERR_INCONSISTENCY;
 
-		pim_filter_ref_set_rmap(&pim_ifp->gmp_filter, NULL);
+		route_map_bind(&pim_ifp->gmp_filter.rmap, NULL);
 		break;
 	}
 
@@ -5258,7 +5260,7 @@ int lib_interface_gm_proxy_rmap_modify(struct nb_cb_modify_args *args)
 		}
 
 		rmap = yang_dnode_get_string(args->dnode, NULL);
-		pim_filter_ref_set_rmap(&pim_ifp->gm_proxy_filter, rmap);
+		route_map_bind(&pim_ifp->gm_proxy_filter.rmap, rmap);
 		break;
 	}
 
@@ -5281,7 +5283,7 @@ int lib_interface_gm_proxy_rmap_destroy(struct nb_cb_destroy_args *args)
 		if (!pim_ifp)
 			return NB_ERR_INCONSISTENCY;
 
-		pim_filter_ref_set_rmap(&pim_ifp->gm_proxy_filter, NULL);
+		route_map_bind(&pim_ifp->gm_proxy_filter.rmap, NULL);
 		break;
 	}
 
@@ -5317,7 +5319,7 @@ int lib_interface_gm_alist_modify(struct nb_cb_modify_args *args)
 		pim_ifp = ifp->info;
 
 		alist = yang_dnode_get_string(args->dnode, NULL);
-		pim_filter_ref_set_alist(&pim_ifp->gmp_filter, alist);
+		access_list_bind(&pim_ifp->gmp_filter.alist, PIM_AFI, alist);
 		break;
 	}
 
@@ -5337,7 +5339,7 @@ int lib_interface_gm_alist_destroy(struct nb_cb_destroy_args *args)
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		pim_filter_ref_set_alist(&pim_ifp->gmp_filter, NULL);
+		access_list_bind(&pim_ifp->gmp_filter.alist, PIM_AFI, NULL);
 		break;
 	}
 

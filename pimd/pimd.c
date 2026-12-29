@@ -86,14 +86,6 @@ void pim_prefix_list_update(struct prefix_list *plist)
 		pim_autorp_prefix_list_update(pim, plist);
 #endif
 	}
-
-	pim_boundary_prefix_list_update(plist);
-}
-
-void pim_access_list_update(struct access_list *access)
-{
-	pim_filter_ref_update();
-	pim_boundary_access_list_update(access);
 }
 
 static void pim_free(void)

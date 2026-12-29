@@ -32,55 +32,10 @@
 #define MULTICAST_INTERFACE	   "multicast-interface"
 #define MULTICAST_SOURCE_INTERFACE "multicast-source-interface"
 
-DEFINE_MTYPE_STATIC(PIMD, PIM_ACL_REF, "PIM filter name");
-
-DECLARE_DLIST(pim_filter_refs, struct pim_filter_ref, itm);
-static struct pim_filter_refs_head refs[1] = { INIT_DLIST(refs[0]) };
-
-void pim_filter_ref_init(struct pim_filter_ref *ref)
-{
-	memset(ref, 0, sizeof(*ref));
-	pim_filter_refs_add_tail(refs, ref);
-}
-
 void pim_filter_ref_fini(struct pim_filter_ref *ref)
 {
-	pim_filter_refs_del(refs, ref);
-
-	XFREE(MTYPE_PIM_ACL_REF, ref->alistname);
-	XFREE(MTYPE_PIM_ACL_REF, ref->rmapname);
-}
-
-void pim_filter_ref_set_rmap(struct pim_filter_ref *ref, const char *rmapname)
-{
-	XFREE(MTYPE_PIM_ACL_REF, ref->rmapname);
-	ref->rmap = NULL;
-
-	if (rmapname) {
-		ref->rmapname = XSTRDUP(MTYPE_PIM_ACL_REF, rmapname);
-		ref->rmap = route_map_lookup_by_name(ref->rmapname);
-	}
-}
-
-void pim_filter_ref_set_alist(struct pim_filter_ref *ref, const char *alistname)
-{
-	XFREE(MTYPE_PIM_ACL_REF, ref->alistname);
-	ref->alist = NULL;
-
-	if (alistname) {
-		ref->alistname = XSTRDUP(MTYPE_PIM_ACL_REF, alistname);
-		ref->alist = access_list_lookup(PIM_AFI, ref->alistname);
-	}
-}
-
-void pim_filter_ref_update(void)
-{
-	struct pim_filter_ref *ref;
-
-	frr_each (pim_filter_refs, refs, ref) {
-		ref->alist = access_list_lookup(PIM_AFI, ref->alistname);
-		ref->rmap = route_map_lookup_by_name(ref->rmapname);
-	}
+	access_list_bind(&ref->alist, PIM_AFI, NULL);
+	route_map_bind(&ref->rmap, NULL);
 }
 
 void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix)
@@ -132,12 +87,9 @@ bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *
 		return false;
 #endif
 
-	if (ref->alistname) {
+	if (ref->alist) {
 		enum filter_type result;
 		struct prefix src, dst;
-
-		if (!ref->alist)
-			return false;
 
 		src.family = dst.family = PIM_AF;
 		src.prefixlen = dst.prefixlen = PIM_MAX_BITLEN;
@@ -153,7 +105,7 @@ bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *
 			return false;
 	}
 
-	if (ref->rmapname) {
+	if (ref->rmap) {
 		route_map_result_t result;
 		struct prefix dummy_prefix = { .family = PIM_AF };
 		struct pim_rmap_info info = {
@@ -161,9 +113,6 @@ bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *
 			.interface = interface,
 			.source_interface = source_interface,
 		};
-
-		if (!ref->rmap)
-			return false;
 
 		result = route_map_apply(ref->rmap, &dummy_prefix, &info);
 		if (result != RMAP_PERMITMATCH)
@@ -438,13 +387,11 @@ static const struct route_map_rule_cmd route_match_source_interface_cmd = {
 
 static void pim_route_map_add(const char *rmap_name)
 {
-	pim_filter_ref_update();
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
 }
 
 static void pim_route_map_delete(const char *rmap_name)
 {
-	pim_filter_ref_update();
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_DELETED);
 }
 

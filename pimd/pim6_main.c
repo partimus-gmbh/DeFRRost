@@ -155,8 +155,6 @@ int main(int argc, char **argv, char **envp)
 
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
-	access_list_add_hook(pim_access_list_update);
-	access_list_delete_hook(pim_access_list_update);
 	prefix_list_init();
 
 	/*
