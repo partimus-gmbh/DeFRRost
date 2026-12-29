@@ -35,8 +35,8 @@
 
 static uint32_t zebra_rmap_update_timer = ZEBRA_RMAP_DEFAULT_UPDATE_TIMER;
 static struct event *zebra_t_rmap_update = NULL;
-/* the maps of the table imports, held. They are not among the users that "show route-map" counts. */
-static struct route_map *import_table_rm[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
+/* the chains of the table imports, held. They are not among the users that "show route-map" counts. */
+static struct policy_chain *import_table_rm[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
 
 /*
  * What a walk over one of zebra's route-maps reads and what it writes. The
@@ -113,16 +113,26 @@ static void route_match_interface_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
-/* The name of the bound map, NULL for no binding. */
+/* The name that the binding has, NULL for none. */
 static const char *rm_name(const struct zebra_rmap *rm)
 {
-	return rm->map ? rm->map->name : NULL;
+	return rm->chain ? rm->chain->text : NULL;
 }
 
-/* The map changed, and what hangs on it was not evaluated since. */
-static bool rm_waits(const struct route_map *map)
+static struct route_map *rm_of(const struct policy_object *obj)
 {
-	return map && map->to_be_processed;
+	return container_of(obj, struct route_map, obj);
+}
+
+/* A map of the chain changed, and what hangs on it was not evaluated since. */
+static bool rm_waits(const struct policy_object *obj)
+{
+	return rm_of(obj)->to_be_processed;
+}
+
+static bool chain_waits(const struct policy_chain *chain)
+{
+	return policy_chain_any(chain, rm_waits);
 }
 
 static void show_vrf_proto_rm(struct vty *vty, struct zebra_vrf *zvrf,
@@ -311,25 +321,24 @@ static const struct route_map_rule_cmd route_match_interface_cmd = {
 	route_match_interface_free
 };
 
-/* The binding gets the map of the name, false when it has it already. */
+/* The binding gets the chain of the name, false when it has it already. */
 static bool rm_bind(struct zebra_rmap *rm, const char *name)
 {
-	struct route_map *old = rm->map;
+	struct policy_chain *old = policy_chain_hold(rm->chain);
+	bool other;
 
-	if (old && !strcmp(old->name, name))
-		return false;
-	rm->map = route_map_hold(name);
-	route_map_release(old);
-	return true;
+	route_map_chain_bind(&rm->chain, &name, 1);
+	other = rm->chain != old;
+	policy_chain_release(old);
+	return other;
 }
 
 /* The binding ends, false when it is none, or one to another name. NULL: any name. */
 static bool rm_unbind(struct zebra_rmap *rm, const char *name)
 {
-	if (!rm->map || (name && strcmp(rm->map->name, name)))
+	if (!rm->chain || (name && strcmp(rm->chain->text, name)))
 		return false;
-	route_map_release(rm->map);
-	rm->map = NULL;
+	route_map_chain_bind(&rm->chain, NULL, 0);
 	return true;
 }
 
@@ -405,7 +414,7 @@ int ip_nht_rm_add(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 	if (!rm_bind(rm, rmap))
 		return CMD_SUCCESS;
 
-	rm_log_sets(rm->map, "next hop tracking");
+	rm_log_sets(route_map_chain_only(rm->chain), "next hop tracking");
 	nht_filter_changed(zvrf, afi);
 	return CMD_SUCCESS;
 }
@@ -965,11 +974,11 @@ static void zebra_rib_table_rm_update(struct zebra_vrf *zvrf)
 	/* There is single rib table for all protocols */
 	for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
 		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
-			if (!rm_waits(zvrf->proto_rm[afi][i].map))
+			if (!chain_waits(zvrf->proto_rm[afi][i].chain))
 				continue;
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug("%s : %s rmap %s, route type %s", __func__,
-					   afi2str(afi), zvrf->proto_rm[afi][i].map->name,
+					   afi2str(afi), rm_name(&zvrf->proto_rm[afi][i]),
 					   zebra_route_string(i));
 			if (zvrf->table[afi][SAFI_UNICAST])
 				rib_update_table(zvrf->table[afi][SAFI_UNICAST],
@@ -985,16 +994,25 @@ static void zebra_nht_rm_update(struct zebra_vrf *zvrf)
 		bool waits = false;
 
 		for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
-			if (!rm_waits(zvrf->nht_rm[afi][i].map))
+			if (!chain_waits(zvrf->nht_rm[afi][i].chain))
 				continue;
 			waits = true;
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug("%s : %s rmap %s, route type %s", __func__, afi2str(afi),
-					   zvrf->nht_rm[afi][i].map->name, zebra_route_string(i));
+					   rm_name(&zvrf->nht_rm[afi][i]), zebra_route_string(i));
 		}
 		if (waits && zvrf->table[afi][SAFI_UNICAST])
 			nht_filter_changed(zvrf, afi);
 	}
+}
+
+static void chain_foreach(const struct policy_chain *chain, const char *user,
+			  void (*fn)(struct route_map *map, const char *user))
+{
+	unsigned int i;
+
+	for (i = 0; chain && i < chain->count; i++)
+		fn(rm_of(chain->policies[i]), user);
 }
 
 /* fn for every map that zebra is bound to, once for each binding, with the user of it. */
@@ -1009,17 +1027,14 @@ static void rm_foreach(void (*fn)(struct route_map *map, const char *user))
 			continue;
 		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
 			for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
-				if (zvrf->proto_rm[afi][i].map)
-					fn(zvrf->proto_rm[afi][i].map, NULL);
-				if (zvrf->nht_rm[afi][i].map)
-					fn(zvrf->nht_rm[afi][i].map, "next hop tracking");
+				chain_foreach(zvrf->proto_rm[afi][i].chain, NULL, fn);
+				chain_foreach(zvrf->nht_rm[afi][i].chain, "next hop tracking", fn);
 			}
 	}
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
 		for (safi_t safi = SAFI_UNICAST; safi < SAFI_MAX; safi++)
 			for (uint32_t id = 0; id < ZEBRA_KERNEL_TABLE_MAX; id++)
-				if (import_table_rm[afi][safi][id])
-					fn(import_table_rm[afi][safi][id], "a table import");
+				chain_foreach(import_table_rm[afi][safi][id], "a table import", fn);
 }
 
 /* a map and a use of it that the log has, in the evaluation that runs */
@@ -1034,7 +1049,7 @@ static void rm_log_waiting(struct route_map *map, const char *user)
 {
 	struct rm_told *told;
 
-	if (!user || !rm_waits(map))
+	if (!user || !map->to_be_processed)
 		return;
 	darr_foreach_p (rm_told, told)
 		if (told->map == map && !strcmp(told->user, user))
@@ -1129,9 +1144,9 @@ route_map_result_t zebra_route_map_check(afi_t family, const struct route_entry 
 	struct zebra_rmap_obj rm_obj = { .nexthop = nexthop, .re = re };
 
 	if (re->type >= 0 && re->type < ZEBRA_ROUTE_MAX)
-		bound = zvrf->proto_rm[family][re->type].map;
+		bound = route_map_chain_only(zvrf->proto_rm[family][re->type].chain);
 	if (!bound)
-		bound = zvrf->proto_rm[family][ZEBRA_ROUTE_ALL].map;
+		bound = route_map_chain_only(zvrf->proto_rm[family][ZEBRA_ROUTE_ALL].chain);
 	if (bound && !route_map_live(bound))
 		return RMAP_DENYMATCH;
 	if (bound)
@@ -1144,37 +1159,32 @@ route_map_result_t zebra_route_map_check(afi_t family, const struct route_entry 
 
 const char *zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
 {
-	const struct route_map *map = import_table_rm[afi][safi][table];
+	const struct policy_chain *chain = import_table_rm[afi][safi][table];
 
-	return map ? map->name : NULL;
+	return chain ? chain->text : NULL;
 }
 
 bool zebra_import_table_route_map_waits(afi_t afi, safi_t safi, uint32_t table)
 {
-	return rm_waits(import_table_rm[afi][safi][table]);
+	return chain_waits(import_table_rm[afi][safi][table]);
 }
 
 void zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char *rmap_name, uint32_t table)
 {
-	struct route_map *old = import_table_rm[afi][safi][table];
+	struct policy_chain *old = import_table_rm[afi][safi][table];
 
-	/* the name can be the one in the old map */
-	import_table_rm[afi][safi][table] =
-		container_of(policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG,
-						     rmap_name),
-			     struct route_map, obj);
-	if (old)
-		policy_object_release(&old->obj);
-	rm_log_sets(route_map_live(import_table_rm[afi][safi][table]), "a table import");
+	/* the name can be the one in the old chain */
+	import_table_rm[afi][safi][table] = policy_chain_hold_names(POLICY_ROUTE_MAP, &rmap_name,
+								    1);
+	policy_chain_release(old);
+	rm_log_sets(route_map_live(route_map_chain_only(import_table_rm[afi][safi][table])),
+		    "a table import");
 }
 
 void zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
 {
-	struct route_map *map = import_table_rm[afi][safi][table];
-
+	policy_chain_release(import_table_rm[afi][safi][table]);
 	import_table_rm[afi][safi][table] = NULL;
-	if (map)
-		policy_object_release(&map->obj);
 }
 
 /*
@@ -1207,9 +1217,10 @@ route_map_result_t zebra_nht_route_map_check(afi_t afi, int client_proto, const 
 	struct zebra_rmap_obj rm_obj = { .nexthop = nexthop, .re = re };
 
 	if (client_proto >= 0 && client_proto < ZEBRA_ROUTE_MAX)
-		rmap = route_map_live(zvrf->nht_rm[afi][client_proto].map);
+		rmap = route_map_live(route_map_chain_only(zvrf->nht_rm[afi][client_proto].chain));
 	if (!rmap)
-		rmap = route_map_live(zvrf->nht_rm[afi][ZEBRA_ROUTE_MAX].map);
+		rmap = route_map_live(
+			route_map_chain_only(zvrf->nht_rm[afi][ZEBRA_ROUTE_MAX].chain));
 	if (rmap)
 		ret = route_map_apply(rmap, p, &rm_obj);
 

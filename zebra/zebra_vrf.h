@@ -29,9 +29,12 @@ struct mpls_srgb {
 	uint32_t end_label;
 };
 
-/* A binding to a route-map: the map is held, also while nothing defines it. NULL: none. */
+/*
+ * A binding to a chain of one route-map (policy_chain.h). The chain is held, also
+ * while nothing defines the map. NULL: none.
+ */
 struct zebra_rmap {
-	struct route_map *map;
+	struct policy_chain *chain;
 };
 
 PREDECL_RBTREE_UNIQ(otable);
