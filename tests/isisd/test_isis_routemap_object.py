@@ -23,4 +23,11 @@ TestIsisRoutemapObject.okfail(
 TestIsisRoutemapObject.okfail("a redistribution that ends uses no map")
 TestIsisRoutemapObject.okfail("a redistribution uses the map that comes after it")
 TestIsisRoutemapObject.okfail("such a map has no user behind the end either")
+TestIsisRoutemapObject.okfail(
+    "the lists that an area names are held before they are there"
+)
+TestIsisRoutemapObject.okfail(
+    "an area that names other lists keeps none of the first ones"
+)
+TestIsisRoutemapObject.okfail("an area that names no list any more keeps none")
 TestIsisRoutemapObject.exit_cleanly()

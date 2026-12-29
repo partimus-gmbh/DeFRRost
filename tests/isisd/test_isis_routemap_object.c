@@ -13,6 +13,7 @@
 #include "command.h"
 #include "linklist.h"
 #include "memory.h"
+#include "policy_object.h"
 #include "printfrr.h"
 #include "qobj.h"
 #include "srcdest_table.h"
@@ -111,6 +112,36 @@ static void map_user_cases(struct isis_area *area)
 	check("such a map has no user behind the end either", users("LATER") == 0);
 }
 
+static bool list_exists(enum policy_kind kind, afi_t afi, const char *name)
+{
+	return policy_object_find(kind, afi, POLICY_SPACE_CONFIG, name) != NULL;
+}
+
+/* The lists that an area names are its own from one name to the next. */
+static void area_list_cases(struct isis_area *area)
+{
+	isis_area_spf_priority_list_set(area, SPF_PREFIX_PRIO_HIGH, "FIRST");
+	isis_area_rlfa_list_set(area, ISIS_LEVEL2, "FIRST");
+	check("the lists that an area names are held before they are there",
+	      list_exists(POLICY_ACCESS_LIST, AFI_IP, "FIRST") &&
+		      list_exists(POLICY_ACCESS_LIST, AFI_IP6, "FIRST") &&
+		      list_exists(POLICY_PREFIX_LIST, AFI_IP, "FIRST"));
+	isis_area_spf_priority_list_set(area, SPF_PREFIX_PRIO_HIGH, "SECOND");
+	isis_area_rlfa_list_set(area, ISIS_LEVEL2, "SECOND");
+	check("an area that names other lists keeps none of the first ones",
+	      !list_exists(POLICY_ACCESS_LIST, AFI_IP, "FIRST") &&
+		      !list_exists(POLICY_ACCESS_LIST, AFI_IP6, "FIRST") &&
+		      !list_exists(POLICY_PREFIX_LIST, AFI_IP, "FIRST") &&
+		      list_exists(POLICY_ACCESS_LIST, AFI_IP6, "SECOND") &&
+		      list_exists(POLICY_PREFIX_LIST, AFI_IP, "SECOND"));
+	isis_area_spf_priority_list_set(area, SPF_PREFIX_PRIO_HIGH, NULL);
+	isis_area_rlfa_list_set(area, ISIS_LEVEL2, NULL);
+	check("an area that names no list any more keeps none",
+	      !list_exists(POLICY_ACCESS_LIST, AFI_IP, "SECOND") &&
+		      !list_exists(POLICY_ACCESS_LIST, AFI_IP6, "SECOND") &&
+		      !list_exists(POLICY_PREFIX_LIST, AFI_IP, "SECOND"));
+}
+
 int main(int argc, char **argv)
 {
 	static const struct object_set sets[] = { { "metric", "100" }, {} };
@@ -149,6 +180,7 @@ int main(int argc, char **argv)
 	isis_instance_list_add_tail(&im->isis, &isis);
 	isis_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
 	map_user_cases(&area);
+	area_list_cases(&area);
 	fflush(stdout);
 	return failed ? 1 : 0;
 }
