@@ -52,28 +52,8 @@ static void ospf_route_map_update(const char *name)
 				continue;
 
 			for (ALL_LIST_ELEMENTS_RO(red_list, node, red)) {
-				if (ROUTEMAP_NAME(red)
-				    && strcmp(ROUTEMAP_NAME(red), name) == 0) {
-					/* Keep old route-map. */
-					struct route_map *old = ROUTEMAP(red);
-
-					ROUTEMAP(red) =
-						route_map_lookup_by_name(
-							ROUTEMAP_NAME(red));
-
-					if (!old)
-						route_map_counter_increment(
-							ROUTEMAP(red));
-
-					/* No update for this distribute type.
-					 */
-					if (old == NULL
-					    && ROUTEMAP(red) == NULL)
-						continue;
-
-					ospf_distribute_list_update(
-						ospf, type, red->instance);
-				}
+				if (red->route_map && strcmp(red->route_map->name, name) == 0)
+					ospf_distribute_list_update(ospf, type, red->instance);
 			}
 		}
 	}

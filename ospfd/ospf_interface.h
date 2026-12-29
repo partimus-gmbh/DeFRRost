@@ -158,8 +158,11 @@ struct ospf_if_params {
 	/* Opaque LSA capability at interface level (see RFC5250) */
 	DECLARE_IF_PARAM(bool, opaque_capable);
 
-	/* Name of prefix-list name for packet source address filtering. */
-	DECLARE_IF_PARAM(char *, nbr_filter_name);
+	/*
+	 * The prefix-list for packet source address filtering: held, also
+	 * while nothing defines it.
+	 */
+	DECLARE_IF_PARAM(struct prefix_list *, nbr_filter);
 	/* RFC4222 Inactivity */
 	DECLARE_IF_PARAM(bool,
 			 dead_timer_any); /* when true, All received packets reset inactivity */
@@ -327,9 +330,6 @@ struct ospf_interface {
 
 	/* List of configured NBMA neighbor. */
 	struct list *nbr_nbma;
-
-	/* Configured prefix-list for filtering neighbors. */
-	struct prefix_list *nbr_filter;
 
 	/* Graceful-Restart data. */
 	struct {

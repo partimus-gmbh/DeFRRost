@@ -141,10 +141,10 @@ static int metric_of(struct ospf *ospf, struct route_map *map)
 
 	str2prefix_ipv4("10.150.0.0/24", &p);
 	ei = ospf_external_info_add(ospf, ZEBRA_ROUTE_STATIC, 0, p, 0, nexthop, 0, ROUTE_METRIC);
-	ospf_routemap_set(red, map->name);
+	route_map_bind(&red->route_map, map->name);
 	if (ei && ospf_redistribute_check(ospf, ei, NULL))
 		metric = ROUTEMAP_METRIC(ei);
-	ospf_routemap_unset(red);
+	route_map_bind(&red->route_map, NULL);
 	ospf_external_info_delete(ospf, ZEBRA_ROUTE_STATIC, 0, p);
 	return metric;
 }

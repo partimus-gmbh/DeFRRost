@@ -71,8 +71,6 @@ extern int ospf_redistribute_default_set(struct ospf *ospf, int originate, int m
 extern void ospf_zebra_import_default_route(struct ospf *ospf, bool unreg);
 extern int ospf_distribute_list_out_set(struct ospf *ospf, int type, const char *name);
 extern int ospf_distribute_list_out_unset(struct ospf *ospf, int type, const char *name);
-extern void ospf_routemap_set(struct ospf_redist *red, const char *name);
-extern void ospf_routemap_unset(struct ospf_redist *red);
 extern int ospf_zebra_gr_enable(struct ospf *ospf, uint32_t stale_time);
 extern int ospf_zebra_gr_disable(struct ospf *ospf);
 extern void ospf_zebra_init(struct event_loop *m, unsigned short instance);

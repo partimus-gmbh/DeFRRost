@@ -2163,29 +2163,15 @@ DEFUN (ospf_area_filter_list,
 	int idx_in_out = 5;
 	struct ospf_area *area;
 	struct in_addr area_id;
-	struct prefix_list *plist;
+	bool in = strncmp(argv[idx_in_out]->arg, "in", 2) == 0;
 	int format;
 
 	VTY_GET_OSPF_AREA_ID(area_id, format, argv[idx_ipv4_number]->arg);
 
 	area = ospf_area_get(ospf, area_id);
 	ospf_area_display_format_set(ospf, area, format);
-	plist = prefix_list_lookup(AFI_IP, argv[idx_word]->arg);
-	if (strncmp(argv[idx_in_out]->arg, "in", 2) == 0) {
-		PREFIX_LIST_IN(area) = plist;
-		if (PREFIX_NAME_IN(area))
-			free(PREFIX_NAME_IN(area));
-
-		PREFIX_NAME_IN(area) = strdup(argv[idx_word]->arg);
-		ospf_schedule_abr_task(ospf);
-	} else {
-		PREFIX_LIST_OUT(area) = plist;
-		if (PREFIX_NAME_OUT(area))
-			free(PREFIX_NAME_OUT(area));
-
-		PREFIX_NAME_OUT(area) = strdup(argv[idx_word]->arg);
-		ospf_schedule_abr_task(ospf);
-	}
+	prefix_list_bind(in ? &area->plist_in : &area->plist_out, AFI_IP, argv[idx_word]->arg);
+	ospf_schedule_abr_task(ospf);
 
 	return CMD_SUCCESS;
 }
@@ -2207,6 +2193,7 @@ DEFUN (no_ospf_area_filter_list,
 	int idx_ipv4_number = 2;
 	int idx_word = 5;
 	int idx_in_out = 6;
+	struct prefix_list **held;
 	struct ospf_area *area;
 	struct in_addr area_id;
 	int format;
@@ -2216,30 +2203,11 @@ DEFUN (no_ospf_area_filter_list,
 	if ((area = ospf_area_lookup_by_area_id(ospf, area_id)) == NULL)
 		return CMD_SUCCESS;
 
-	if (strncmp(argv[idx_in_out]->arg, "in", 2) == 0) {
-		if (PREFIX_NAME_IN(area))
-			if (strcmp(PREFIX_NAME_IN(area), argv[idx_word]->arg)
-			    != 0)
-				return CMD_SUCCESS;
+	held = strncmp(argv[idx_in_out]->arg, "in", 2) == 0 ? &area->plist_in : &area->plist_out;
+	if (*held && strcmp(prefix_list_name(*held), argv[idx_word]->arg) != 0)
+		return CMD_SUCCESS;
 
-		PREFIX_LIST_IN(area) = NULL;
-		if (PREFIX_NAME_IN(area))
-			free(PREFIX_NAME_IN(area));
-
-		PREFIX_NAME_IN(area) = NULL;
-	} else {
-		if (PREFIX_NAME_OUT(area))
-			if (strcmp(PREFIX_NAME_OUT(area), argv[idx_word]->arg)
-			    != 0)
-				return CMD_SUCCESS;
-
-		PREFIX_LIST_OUT(area) = NULL;
-		if (PREFIX_NAME_OUT(area))
-			free(PREFIX_NAME_OUT(area));
-
-		PREFIX_NAME_OUT(area) = NULL;
-	}
-
+	prefix_list_bind(held, AFI_IP, NULL);
 	ospf_area_check_free(ospf, area_id);
 	ospf_schedule_abr_task(ospf);
 
@@ -4645,16 +4613,14 @@ static void show_ip_ospf_interface_sub(struct vty *vty, struct ospf *ospf,
 					oi->p2mp_non_broadcast ? "not " : "");
 		}
 
-		if (oi->nbr_filter) {
+		if (OSPF_IF_PARAM(oi, nbr_filter)) {
+			const char *filter = prefix_list_name(OSPF_IF_PARAM(oi, nbr_filter));
+
 			if (use_json)
-				json_object_string_add(json_interface_sub,
-						       "nbrFilterPrefixList",
-						       prefix_list_name(
-							       oi->nbr_filter));
+				json_object_string_add(json_interface_sub, "nbrFilterPrefixList",
+						       filter);
 			else
-				vty_out(vty,
-					"  Neighbor filter prefix-list: %s\n",
-					prefix_list_name(oi->nbr_filter));
+				vty_out(vty, "  Neighbor filter prefix-list: %s\n", filter);
 		} else {
 			if (use_json)
 				json_object_string_add(json_interface_sub,
@@ -10005,10 +9971,8 @@ DEFUN (ospf_redistribute_source,
 		update = true;
 
 	/* Get route-map */
-	if (argv_find(argv, argc, "route-map", &idx)) {
-		ospf_routemap_set(red, argv[idx + 1]->arg);
-	} else
-		ospf_routemap_unset(red);
+	route_map_bind(&red->route_map,
+		       argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL);
 
 	if (update)
 		return ospf_redistribute_update(ospf, red, source, 0, type,
@@ -10044,7 +10008,6 @@ DEFUN (no_ospf_redistribute_source,
 	if (!red)
 		return CMD_SUCCESS;
 
-	ospf_routemap_unset(red);
 	ospf_redist_del(ospf, source, 0);
 
 	return ospf_redistribute_unset(ospf, source, 0);
@@ -10114,10 +10077,8 @@ DEFUN (ospf_redistribute_instance_source,
 		update = true;
 
 	idx = 3;
-	if (argv_find(argv, argc, "route-map", &idx))
-		ospf_routemap_set(red, argv[idx + 1]->arg);
-	else
-		ospf_routemap_unset(red);
+	route_map_bind(&red->route_map,
+		       argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL);
 
 	if (update)
 		return ospf_redistribute_update(ospf, red, source, instance,
@@ -10169,7 +10130,6 @@ DEFUN (no_ospf_redistribute_instance_source,
 	if (!red)
 		return CMD_SUCCESS;
 
-	ospf_routemap_unset(red);
 	ospf_redist_del(ospf, source, instance);
 
 	return ospf_redistribute_unset(ospf, source, instance);
@@ -10283,10 +10243,7 @@ DEFUN (ospf_default_information_originate,
 	red->dmetric.value = metric;
 
 	/* updating route map details */
-	if (rtmap)
-		ospf_routemap_set(red, rtmap);
-	else
-		ospf_routemap_unset(red);
+	route_map_bind(&red->route_map, rtmap);
 
 	return ospf_redistribute_default_set(ospf, default_originate, type,
 					     metric);
@@ -10313,7 +10270,6 @@ DEFUN (no_ospf_default_information_originate,
 	if (!red)
 		return CMD_SUCCESS;
 
-	ospf_routemap_unset(red);
 	ospf_redist_del(ospf, DEFAULT_ROUTE, 0);
 
 	return ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE,
@@ -10713,7 +10669,6 @@ DEFPY(ip_ospf_neighbor_filter, ip_ospf_neighbor_filter_addr_cmd,
 {
 	VTY_DECLVAR_CONTEXT(interface, ifp);
 	struct ospf_if_params *params;
-	struct prefix_list *nbr_filter = NULL;
 	struct route_node *rn;
 
 	params = IF_DEF_PARAMS(ifp);
@@ -10723,18 +10678,11 @@ DEFPY(ip_ospf_neighbor_filter, ip_ospf_neighbor_filter_addr_cmd,
 		ospf_if_update_params(ifp, ip_addr);
 	}
 
-	if (params->nbr_filter_name)
-		XFREE(MTYPE_OSPF_IF_PARAMS, params->nbr_filter_name);
-
-	if (no) {
-		UNSET_IF_PARAM(params, nbr_filter_name);
-		params->nbr_filter_name = NULL;
-	} else {
-		SET_IF_PARAM(params, nbr_filter_name);
-		params->nbr_filter_name = XSTRDUP(MTYPE_OSPF_IF_PARAMS,
-						  prefix_list);
-		nbr_filter = prefix_list_lookup(AFI_IP, params->nbr_filter_name);
-	}
+	prefix_list_bind(&params->nbr_filter, AFI_IP, no ? NULL : prefix_list);
+	if (no)
+		UNSET_IF_PARAM(params, nbr_filter);
+	else
+		SET_IF_PARAM(params, nbr_filter);
 
 	/*
 	 * Determine if there is a change in neighbor filter prefix-list for the
@@ -10743,12 +10691,10 @@ DEFPY(ip_ospf_neighbor_filter, ip_ospf_neighbor_filter_addr_cmd,
 	for (rn = route_top(IF_OIFS(ifp)); rn; rn = route_next(rn)) {
 		struct ospf_interface *oi = rn->info;
 
-		/* a filter naming an absent list admits no neighbor */
+		/* a filter whose list nothing defines admits no neighbor */
 		if (oi && (ip_addr.s_addr == INADDR_ANY ||
-			   IPV4_ADDR_SAME(&oi->address->u.prefix4, &ip_addr))) {
-			oi->nbr_filter = nbr_filter;
+			   IPV4_ADDR_SAME(&oi->address->u.prefix4, &ip_addr)))
 			ospf_intf_neighbor_filter_apply(oi);
-		}
 	}
 	return CMD_SUCCESS;
 }
@@ -13293,9 +13239,9 @@ static int config_write_interface_one(struct vty *vty, struct vrf *vrf)
 			}
 
 			/* neighbor-filter print. */
-			if (OSPF_IF_PARAM_CONFIGURED(params, nbr_filter_name)) {
+			if (OSPF_IF_PARAM_CONFIGURED(params, nbr_filter)) {
 				vty_out(vty, " ip ospf neighbor-filter %s",
-					params->nbr_filter_name);
+					prefix_list_name(params->nbr_filter));
 				if (params != IF_DEF_PARAMS(ifp) && rn)
 					vty_out(vty, " %pI4", &rn->p.u.prefix4);
 				vty_out(vty, "\n");
@@ -13492,21 +13438,19 @@ static int config_write_ospf_area(struct vty *vty, struct ospf *ospf)
 				vty_out(vty, "\n");
 			}
 
-		if (EXPORT_NAME(area))
-			vty_out(vty, " area %s export-list %s\n", buf,
-				EXPORT_NAME(area));
+		if (area->export_list)
+			vty_out(vty, " area %s export-list %s\n", buf, area->export_list->name);
 
-		if (IMPORT_NAME(area))
-			vty_out(vty, " area %s import-list %s\n", buf,
-				IMPORT_NAME(area));
+		if (area->import_list)
+			vty_out(vty, " area %s import-list %s\n", buf, area->import_list->name);
 
-		if (PREFIX_NAME_IN(area))
+		if (area->plist_in)
 			vty_out(vty, " area %s filter-list prefix %s in\n", buf,
-				PREFIX_NAME_IN(area));
+				prefix_list_name(area->plist_in));
 
-		if (PREFIX_NAME_OUT(area))
-			vty_out(vty, " area %s filter-list prefix %s out\n",
-				buf, PREFIX_NAME_OUT(area));
+		if (area->plist_out)
+			vty_out(vty, " area %s filter-list prefix %s out\n", buf,
+				prefix_list_name(area->plist_out));
 
 		if (area->fr_info.configured)
 			vty_out(vty, " area %s flood-reduction\n", buf);
@@ -13740,9 +13684,9 @@ static int config_write_ospf_distribute(struct vty *vty, struct ospf *ospf)
 	if (ospf) {
 		/* distribute-list print. */
 		for (type = 0; type < ZEBRA_ROUTE_MAX; type++)
-			if (DISTRIBUTE_NAME(ospf, type))
+			if (ospf->distribute_list[type])
 				vty_out(vty, " distribute-list %s out %s\n",
-					DISTRIBUTE_NAME(ospf, type),
+					ospf->distribute_list[type]->name,
 					zebra_route_string(type));
 
 		/* default-information print. */
