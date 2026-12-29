@@ -54,9 +54,9 @@ def expect(what, func, want):
 
     def test():
         got = func()
-        if want is True:
-            return None if got else got
-        return None if got == want else got
+        met = bool(got) if want is True else got == want
+        # in a tuple: an answer None is not the None of a test that passes
+        return None if met else (got,)
 
     _, result = topotest.run_and_expect(test, None, count=40, wait=0.5)
     assert result is None, "%s: got %r" % (what, result)

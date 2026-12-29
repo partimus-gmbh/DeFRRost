@@ -127,14 +127,25 @@ def kernel(node, prefix, table=None, extra=""):
     return json.loads(out) if out else []
 
 
+def labels_of(route):
+    """The label stack of a route of kernel(), or None. ip -j has the
+    encapsulation as an object, older ones have its members in the route."""
+    encap = route.get("encap")
+    if encap == "mpls":
+        return route["dst"]
+    if isinstance(encap, dict) and encap.get("encap_type") == "mpls":
+        return encap["dst"]
+    return None
+
+
 def expect(what, func, want=True):
     """Poll func until it answers want (True: any true answer)."""
 
     def test():
         got = func()
-        if want is True:
-            return None if got else got
-        return None if got == want else got
+        met = bool(got) if want is True else got == want
+        # in a tuple: an answer None is not the None of a test that passes
+        return None if met else (got,)
 
     _, result = topotest.run_and_expect(test, None, count=30, wait=1)
     assert result is None, "%s: got %r" % (what, result)
@@ -400,7 +411,7 @@ def test_labels_color_srv6(tgen):
 
     def labels():
         rts = kernel(r1, p)
-        return rts[0].get("dst") if rts and rts[0].get("encap") == "mpls" else None
+        return labels_of(rts[0]) if rts else None
 
     set_routes(
         r1, {"prefix": p, "gateway": [{"address": "10.0.1.2", "label": [100, 200]}]}
