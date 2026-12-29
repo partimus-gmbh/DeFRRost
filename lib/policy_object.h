@@ -66,6 +66,8 @@ struct policy_object {
 
 	/* something defines the name now */
 	bool present;
+	/* what the operator wrote beside it, NULL for nothing */
+	char *remark;
 	/* the holders, and the edits of the commit that is open */
 	unsigned int holds;
 };
@@ -110,6 +112,8 @@ extern struct policy_object *policy_object_define(enum policy_kind kind, int afi
  * object may be gone afterwards.
  */
 extern void policy_object_undefine(struct policy_object *obj);
+/* The remark of obj, a copy, NULL for none. It goes with the definition. */
+extern void policy_object_remark_set(struct policy_object *obj, const char *remark);
 /* Exchange the part out of obj by the part in, each NULL for none. */
 extern void policy_object_edit(struct policy_object *obj, void *out, void *in);
 
