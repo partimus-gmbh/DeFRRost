@@ -267,6 +267,28 @@ def test_a_bridge_whose_clear_is_kept_out():
     state_is(leaf, ENFORCED)
 
 
+def test_the_filter_for_flooded_frames_out_of_the_bridge():
+    """What zebra says of it is there where the port needs it, and nowhere else: a zebra
+    that starts anew says the same."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+
+    def _shown():
+        return (
+            "unknownUnicastFilter" in evpn_zebra_es(leaf, ESI),
+            "Unknown unicast" in leaf.vtysh_cmd("show evpn es"),
+        )
+
+    topotest.expect_within(_shown, (True, True), SOON, "leaf2: in the bridge")
+    leaf.cmd_raises("ip link set %s nomaster" % ES_IF)
+    try:
+        topotest.expect_within(_shown, (False, False), SOON, "leaf2: out of the bridge")
+    finally:
+        access_port(leaf, ES_IF, 100)
+    settled(tgen)
+    topotest.expect_within(_shown, (True, True), SOON, "leaf2: in the bridge again")
+
+
 def _add_second(leaf):
     "Another VXLAN device that takes the VNI from the packet, on a port of its own."
     leaf.cmd_raises(
