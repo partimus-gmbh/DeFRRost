@@ -267,6 +267,27 @@ static void warning_cases(void)
 	zlog_target_replace(&warnings, NULL);
 }
 
+/* A binding to a name: the next hops are evaluated when it is another one. */
+static void binding_cases(void)
+{
+	counts_reset();
+	ip_nht_rm_add(&zvrfs[0], "TRACK-BGP", ZEBRA_ROUTE_BGP, AFI_IP);
+	check("the name that a binding has evaluates nothing", counts(0, 0, 0, 0));
+
+	counts_reset();
+	ip_nht_rm_add(&zvrfs[0], "TRACK-STATIC", ZEBRA_ROUTE_BGP, AFI_IP);
+	check("another name evaluates once", counts(0, 0, 1, 0));
+
+	counts_reset();
+	ip_nht_rm_del(&zvrfs[0], "TRACK-BGP", ZEBRA_ROUTE_BGP, AFI_IP);
+	check("the end of a name that it has not is none", counts(0, 0, 0, 0));
+
+	counts_reset();
+	ip_nht_rm_del(&zvrfs[0], "TRACK-STATIC", ZEBRA_ROUTE_BGP, AFI_IP);
+	check("the end of its name evaluates once", counts(0, 0, 1, 0));
+	ip_nht_rm_add(&zvrfs[0], "TRACK-BGP", ZEBRA_ROUTE_BGP, AFI_IP);
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const maps[] = { "STATIC", "BGP",	     "TRACK-STATIC", "TRACK-BGP",
@@ -327,6 +348,7 @@ int main(int argc, char **argv)
 	SET_FLAG(vrfs[0]->status, VRF_ACTIVE);
 	import_cases();
 	warning_cases();
+	binding_cases();
 
 	/* the second change comes 600 ms behind the first, 400 ms before its delay is over */
 	zebra_route_map_set_delay_timer(1);
