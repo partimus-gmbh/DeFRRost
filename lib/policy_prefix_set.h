@@ -97,7 +97,11 @@ extern void policy_prefix_set_entry(const struct policy_prefix_set *set, uint32_
  */
 extern uint32_t policy_prefix_set_decider(const struct policy_prefix_set *set,
 					  const struct prefix *prefix, bool address);
-/* Whether the set or the list takes the prefix. The entry that decides gets a hit. */
+/*
+ * Whether the set or the list takes the prefix. The entry that decides gets a
+ * hit. Without one the prefix is not taken, but for an ordered list that has no
+ * entry of any family: it takes every prefix, as a prefix-list without entries.
+ */
 extern bool policy_prefix_set_match(struct policy_prefix_set *set, const struct prefix *prefix,
 				    bool address);
 

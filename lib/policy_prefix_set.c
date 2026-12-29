@@ -224,8 +224,9 @@ bool policy_prefix_set_match(struct policy_prefix_set *set, const struct prefix 
 	uint32_t index = policy_prefix_set_decider(set, prefix, address);
 	const struct table *table;
 
+	/* nothing names what an ordered list without entries is there to deny */
 	if (index == POLICY_PREFIX_NONE)
-		return false;
+		return set && set->numbered && !policy_prefix_set_count(set);
 	table = entry_table(set, &index);
 	table->hits[index]++;
 	return table->rule[index].permit;
@@ -582,6 +583,7 @@ bool policy_prefix_set_orf(const struct policy_prefix_set *set, afi_t afi, struc
 	size_t size = 0;
 	uint8_t length;
 
+	assert(!set || !set->numbered);
 	if (afi != AFI_IP && afi != AFI_IP6)
 		return false;
 	if (!policy_prefix_set_count_afi(set, afi)) {
@@ -591,7 +593,6 @@ bool policy_prefix_set_orf(const struct policy_prefix_set *set, afi_t afi, struc
 		orf_put(s, init_flag | deny_flag, 1, 0, host_length[afi == AFI_IP6], &prefix);
 		return true;
 	}
-	assert(!set->numbered);
 	table = &set->table[afi == AFI_IP6];
 	for (node = 0; node < table->nodes; node++)
 		for (i = table->first[node]; i < table->first[node + 1]; i++)
