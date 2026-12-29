@@ -2166,9 +2166,10 @@ supported, two things go wrong:
 
 - Hosts can lose traffic to a prefix that is there. A tenant takes the EVPN
   route and the copy from the other tenant as equal paths and uses both, and so
-  does the other tenant. Packets go round between the two VRFs of a leaf, or
-  between two leaves, until their hop limit ends them. Which flows are hit
-  depends on their addresses. ``clear bgp`` does not help.
+  does the other tenant. A packet that one VRF of a leaf hands to the other one
+  and gets back is dropped there, between two leaves packets go round until
+  their hop limit ends them. Which flows are hit depends on their addresses.
+  ``clear bgp`` does not help.
 - A prefix that is withdrawn can stay, since each leaf learns it from the other
   one, and packets to it go round. It goes when *bgpd* is restarted on one of
   these leaves.
@@ -2183,6 +2184,20 @@ With an AS of its own for each tenant a router of a customer peers with the
 AS of the tenant. Such a router in the same AS does not take the prefixes that
 come from another leaf, since its own AS is in their path. The route targets
 that are derived from the AS change with it.
+
+Both tenants can have the same prefix from a router of a customer each, a
+default route for example. Hosts reach it, but a tenant can leave by the router
+of the other tenant or by both routers, and can stay with the other one after an
+outage: the AS that the import puts in front of the path does not count in the
+comparison. With ``"best-path":{"use-imported-attributes":true}`` in both
+tenants it counts, and each one leaves by its own router, except on a leaf where
+only the other tenant has its router.
+
+Where these two routers are at different leaves and both tenants have
+``"best-path":{"multipath":{"allow-different-neighbor-as":true}}``, set
+``use-imported-attributes`` too, or ``"evpn-route-next-hop":"direct"`` in both
+imports. Without that a leaf that has none of the two routers takes both ways as
+equal, and its hosts lose a part of their flows.
 
 .. _bgp-l3-service-over-srv6:
 
