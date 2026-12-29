@@ -246,6 +246,8 @@ lib/nhg_numbers.c
 lib/nhg_numbers.h
 lib/northbound_order.c
 lib/northbound_order.h
+lib/policy_chain.c
+lib/policy_chain.h
 lib/policy_change.c
 lib/policy_change.h
 lib/policy_hold.c
@@ -674,6 +676,7 @@ tests/lib/test_nb_first_node.c
 tests/lib/test_nb_implicit_defaults.c
 tests/lib/test_nb_key_quotes.c
 tests/lib/test_nhg_numbers.c
+tests/lib/test_policy_chain.c
 tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c
 tests/lib/test_policy_hold_no_engine.c
