@@ -1178,13 +1178,7 @@ def test_reset_brings_back_the_start_policy(request):
 
     step("Give the start's route-map of R1 a second entry")
     input_dict = {
-        "r1": {
-            "route_maps": {
-                "rmap_global": [
-                    {"action": "deny", "seq_id": "20", "set": {"metric": 50}}
-                ]
-            }
-        }
+        "r1": {"route_maps": {"rmap_global": [{"action": "deny", "seq_id": "20"}]}}
     }
     result = create_route_maps(tgen, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
