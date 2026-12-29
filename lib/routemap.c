@@ -281,6 +281,29 @@ void route_map_bind(struct route_map **held, const char *name)
 	route_map_release(old);
 }
 
+static void chain_users(const struct policy_chain *chain, int change)
+{
+	struct route_map *map;
+	unsigned int i;
+
+	for (i = 0; chain && i < chain->count; i++) {
+		map = route_map_of(chain->policies[i]);
+		assert(change > 0 || map->holders > 0);
+		map->holders += change;
+	}
+}
+
+void route_map_chain_bind(struct policy_chain **bound, const char *const *names, size_t count)
+{
+	struct policy_chain *old = *bound;
+
+	/* the names can be those in old */
+	*bound = policy_chain_hold_names(POLICY_ROUTE_MAP, names, count);
+	chain_users(*bound, 1);
+	chain_users(old, -1);
+	policy_chain_release(old);
+}
+
 int route_map_mark_updated(const char *name)
 {
 	struct route_map *map;
