@@ -512,6 +512,30 @@ nodist_tests_bgpd_test_bgp_conditional_adv_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_conditional_adv.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_dpath
+endif
+tests_bgpd_test_bgp_dpath_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_dpath_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_dpath_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_dpath_SOURCES = tests/bgpd/test_bgp_dpath.c
+EXTRA_DIST += tests/bgpd/test_bgp_dpath.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_dpath_walk
+endif
+tests_bgpd_test_bgp_dpath_walk_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_dpath_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_dpath_walk_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_dpath_walk_SOURCES = \
+	tests/bgpd/test_bgp_dpath_walk.c \
+	tests/bgpd/test_bgp_dpath_net.c \
+	tests/bgpd/test_bgp_dpath_net.h \
+	tests/bgpd/test_bgp_dpath_orders.c \
+	tests/bgpd/test_bgp_dpath_orders.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_dpath_walk.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_dpath_measured
 endif
 tests_bgpd_test_bgp_dpath_measured_CFLAGS = $(TESTS_CFLAGS)
