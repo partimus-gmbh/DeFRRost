@@ -11,6 +11,7 @@
 
 #include "filter.h"
 #include "northbound.h"
+#include "policy_object.h"
 #include "printfrr.h"
 #include "routemap.h"
 #include "yang.h"
@@ -18,6 +19,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -511,6 +513,121 @@ static void exclude_cases(void)
 	      !route_map_lookup_by_name("EXCLUDE") && !as_list_lookup("X"));
 }
 
+static const enum policy_kind object_kinds[KINDS] = {
+	[AS_PATH] = POLICY_AS_PATH_LIST,       [COMMUNITY] = POLICY_COMMUNITY_LIST,
+	[LARGE] = POLICY_LARGE_COMMUNITY_LIST, [EXTENDED] = POLICY_EXT_COMMUNITY_LIST,
+	[ALIAS] = POLICY_COMMUNITY_ALIAS,
+};
+
+static struct policy_object *object_of(enum kind kind, const char *name)
+{
+	return policy_object_find(object_kinds[kind], 0, POLICY_SPACE_CONFIG, name);
+}
+
+/* A name has one object, also while nothing defines it and somebody holds it. */
+static void hold_cases(void)
+{
+	static const int masters[ALIAS] = {
+		[COMMUNITY] = COMMUNITY_LIST_MASTER,
+		[LARGE] = LARGE_COMMUNITY_LIST_MASTER,
+		[EXTENDED] = EXTCOMMUNITY_LIST_MASTER,
+	};
+	struct as_list *aslist = as_list_hold("H");
+	struct community_list *lists[ALIAS] = {};
+	struct policy_object *objects[ALIAS];
+	struct nb_config *candidate;
+	bool same = true, there = true, gone = true;
+	unsigned int k;
+
+	objects[AS_PATH] = &aslist->obj;
+	for (k = COMMUNITY; k < ALIAS; k++) {
+		lists[k] = community_list_hold(masters[k], "H");
+		objects[k] = &lists[k]->obj;
+	}
+	for (k = 0; k < ALIAS; k++)
+		gone &= objects[k] == object_of(k, "H") && !objects[k]->present;
+	check("hold: a name that nothing defines has an object",
+	      gone && !as_list_lookup("H") && !as_list_live(aslist) &&
+		      as_list_live(NULL) == NULL && !community_list_live(lists[LARGE]) &&
+		      !community_list_lookup(COMMUNITY_LIST_MASTER, "H"));
+
+	for (unsigned int round = 0; round < 2; round++) {
+		candidate = nb_config_dup(running_config);
+		for (k = 0; k < ALIAS; k++)
+			list_set(candidate, k, "H", "permit", kinds[k].regex);
+		commit(candidate);
+		for (k = 0; k < ALIAS; k++) {
+			same &= objects[k] == object_of(k, "H");
+			there &= objects[k]->present;
+		}
+		there &= as_list_live(aslist) == aslist && as_list_permits("H");
+		candidate = nb_config_dup(running_config);
+		for (k = 0; k < ALIAS; k++)
+			list_undo(candidate, k, "H");
+		commit(candidate);
+		for (k = 0; k < ALIAS; k++) {
+			same &= objects[k] == object_of(k, "H");
+			gone &= !objects[k]->present;
+		}
+	}
+	check("hold: a list that comes, goes, comes again and goes is one object", same);
+	check("hold: the object says whether the list is there", there && gone);
+
+	as_list_bind(&aslist, "H");
+	same = &aslist->obj == objects[AS_PATH];
+	as_list_bind(&aslist, "OTHER");
+	check("hold: a user takes another list",
+	      same && !object_of(AS_PATH, "H") && object_of(AS_PATH, "OTHER") == &aslist->obj);
+	as_list_bind(&aslist, NULL);
+	for (k = COMMUNITY; k < ALIAS; k++)
+		community_list_release(lists[k]);
+	gone = !aslist && !object_of(AS_PATH, "OTHER");
+	for (k = 0; k < ALIAS; k++)
+		gone &= !object_of(k, "H");
+	check("hold: the object goes with its last user", gone);
+}
+
+/* The rules of the maps hold the lists they name. */
+static void rule_cases(void)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	char xpath[XPATH_MAXLEN];
+	bool held = true, gone = true;
+	unsigned int k;
+
+	map_edit(candidate, "DELETES", true, BG "comm-list-delete", BG "comm-list-name-delete",
+		 "D1");
+	map_edit(candidate, "DELETES", true, BG "large-comm-list-delete", BG "comm-list-name",
+		 "D2");
+	map_edit(candidate, "DELETES", true, BG "extended-comm-list-delete", BG "comm-list-name",
+		 "D3");
+	map_edit(candidate, "EXCLUDES", true, BG "as-path-exclude", BG "exclude-as-path",
+		 "as-path-access-list D4");
+	map_edit(candidate, "REPLACES", true, BG "as-path-replace", BG "replace-as-path",
+		 "as-path-access-list D5 65009");
+	commit(candidate);
+	for (k = 0; k < ALIAS; k++)
+		held &= object_of(k, "L") && object_of(k, "L")->holds == 1;
+	check("rule: a match holds its list", held);
+	check("rule: a set holds its list",
+	      object_of(COMMUNITY, "D1") && object_of(LARGE, "D2") && object_of(EXTENDED, "D3") &&
+		      object_of(AS_PATH, "D4") && object_of(AS_PATH, "D5"));
+
+	candidate = nb_config_dup(running_config);
+	for (k = 0; k < KINDS; k++) {
+		snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map[name=%pSX]",
+			   kinds[k].name);
+		edit(candidate, NB_OP_DESTROY, xpath, NULL);
+	}
+	edit(candidate, NB_OP_DESTROY, "/frr-route-map:lib/route-map[name='DELETES']", NULL);
+	edit(candidate, NB_OP_DESTROY, "/frr-route-map:lib/route-map[name='EXCLUDES']", NULL);
+	edit(candidate, NB_OP_DESTROY, "/frr-route-map:lib/route-map[name='REPLACES']", NULL);
+	commit(candidate);
+	for (k = 0; k < KINDS; k++)
+		gone &= !policy_object_next(object_kinds[k], 0, POLICY_SPACE_CONFIG, NULL);
+	check("rule: no object is left behind the last map and list", gone);
+}
+
 int main(void)
 {
 	model_process_modules_set(modules, array_size(modules));
@@ -521,6 +638,8 @@ int main(void)
 	hook_kind_cases();
 	alias_cases();
 	exclude_cases();
+	hold_cases();
+	rule_cases();
 	model_process_shutdown();
 
 	printf("end.\n");

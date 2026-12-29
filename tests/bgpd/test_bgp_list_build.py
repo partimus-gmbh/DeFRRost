@@ -41,6 +41,14 @@ CASES = [
     "exclude: the list goes",
     "exclude: the list comes again",
     "exclude: the map and the list go in one commit",
+    "hold: a name that nothing defines has an object",
+    "hold: a list that comes, goes, comes again and goes is one object",
+    "hold: the object says whether the list is there",
+    "hold: a user takes another list",
+    "hold: the object goes with its last user",
+    "rule: a match holds its list",
+    "rule: a set holds its list",
+    "rule: no object is left behind the last map and list",
 ]
 
 for case in CASES:
