@@ -85,6 +85,10 @@ extern const char *policy_check_leaf(const struct policy_binding *binding, const
  * Check the chain of count names for binding: its statements in the tree policy
  * (/frr-policy:policy) and each that one of their entries asks. False with the
  * place, the statement, the entry and the reason in errmsg.
+ *
+ * A chain with an open end lets a route through to its end without a decision,
+ * which rejects the route. It is refused at the routing table, the install
+ * filter and the next hop filter, where a reject empties the kernel.
  */
 extern bool policy_check_chain(const struct lyd_node *policy, const struct policy_binding *binding,
 			       const char *const *chain, size_t count, char *errmsg,

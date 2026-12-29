@@ -2278,7 +2278,7 @@ module frr-policy {
         }
         presence "What happens to a route that no entry decided.";
         description
-          "What happens to a route that no entry of this policy decided. Without it the next policy of the chain is asked, and behind the last one the route is rejected. That rejects in every binding, also where a policy only changes some routes and lets the rest be: write type accept here to keep the rest.";
+          "What happens to a route that no entry of this policy decided. Without it the next policy of the chain is asked, and behind the last one the route is rejected. That rejects in every binding, also where a policy only changes some routes and lets the rest be: write type accept here to keep the rest. For routes on their way into the kernel (rib-policy, the install filter, the next hop filter) the commit refuses a chain that lets a route through to its end like this.";
         leaf type {
           type enumeration {
             enum "accept" {

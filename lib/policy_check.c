@@ -518,6 +518,56 @@ static bool statement_check(struct check *check, const char *name)
 	return ok;
 }
 
+/* Whether node, the container from or one below it, asks a route for anything but its family. */
+static bool has_condition(const struct lyd_node *node)
+{
+	const struct lyd_node *child;
+
+	LY_LIST_FOR (lyd_child(node), child) {
+		if (CHECK_FLAG(child->flags, LYD_DEFAULT) || strmatch(LYD_NAME(child), "family"))
+			continue;
+		if (!CHECK_FLAG(child->schema->nodetype, LYS_CONTAINER) || has_condition(child))
+			return true;
+	}
+	return false;
+}
+
+/* Whether an action of the type ends the chain for a route that comes to it. */
+static bool type_decides(const char *type)
+{
+	return type && (strmatch(type, "accept") || strmatch(type, "reject"));
+}
+
+/*
+ * Whether a route can leave the statement without a decision: an entry sends it
+ * to the next policy, or none decides it and default-action does not either.
+ */
+static bool statement_open(const struct check *check, const char *name)
+{
+	const struct lyd_node *statement, *child;
+	const char *type;
+
+	statement = yang_dnode_getf(check->policy,
+				    "/frr-policy:policy/policy-statement[name=%pSX]", name);
+	LY_LIST_FOR (lyd_child_no_keys(statement), child) {
+		if (!strmatch(LYD_NAME(child), "entry") || !entry_applies(check, child))
+			continue;
+		type = value_at(child, "action/type");
+		if (type_decides(type) && !has_condition(node_at(child, "from")))
+			return false;
+		if (type && strmatch(type, "next-policy"))
+			return true;
+	}
+	return !type_decides(value_at(statement, "default-action/type"));
+}
+
+/* The places where a reject takes routes out of the kernel. */
+static bool place_needs_end(enum policy_place place)
+{
+	return place == POLICY_PLACE_RIB || place == POLICY_PLACE_INSTALL_FILTER ||
+	       place == POLICY_PLACE_NEXT_HOP_FILTER;
+}
+
 bool policy_check_chain(const struct lyd_node *policy, const struct policy_binding *binding,
 			const char *const *chain, size_t count, char *errmsg, size_t errmsg_len)
 {
@@ -534,5 +584,11 @@ bool policy_check_chain(const struct lyd_node *policy, const struct policy_bindi
 		if (!statement_check(&check, chain[i]))
 			return false;
 	}
-	return true;
+	if (!count || !place_needs_end(binding->place))
+		return true;
+	for (i = 0; i < count; i++)
+		if (!statement_open(&check, chain[i]))
+			return true;
+	return refuse(&check, NULL,
+		      "The chain has an open end: a route that nothing decides is rejected and leaves the kernel. Give the last policy a default-action that accepts or rejects.");
 }
