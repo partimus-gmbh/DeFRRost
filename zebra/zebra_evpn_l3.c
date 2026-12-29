@@ -434,6 +434,8 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 		hops_kick(b);
 	if (moves.hold || moves.neighbors)
 		zl3vni_svd_hold(zl3vni, moves.neighbors);
+	if (moves.rest)
+		zl3vni_svd_rest(zl3vni);
 	zl3vni_tell(zl3vni, asked);
 	zevpn_l3_offer(zl3vni, zl3vni->vrf_id);
 }

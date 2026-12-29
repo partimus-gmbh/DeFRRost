@@ -1004,8 +1004,10 @@ static void check_next_hop(const char *device, const char *name, const char *wan
  * became of its device since.
  */
 struct model {
-	bool held[2];
-	const char *nh_rmac;
+	/* NULL: there is no route */
+	const char *rmac[2];
+	/* the last one that said something new */
+	unsigned int newest;
 	bool vxlan_down;
 	bool svi_down;
 	/* a static route to P1 through P2: the L3VNI has nothing for it */
@@ -1028,12 +1030,14 @@ enum step {
 
 static void model_route(struct model *m, unsigned int i, const char *rmac)
 {
-	if (!rmac) {
-		m->held[i] = false;
-		return;
-	}
-	m->held[i] = true;
-	m->nh_rmac = rmac;
+	if (rmac && (!m->rmac[i] || !strmatch(m->rmac[i], rmac)))
+		m->newest = i;
+	m->rmac[i] = rmac;
+}
+
+static const char *model_rmac(const struct model *m)
+{
+	return m->rmac[m->newest] ?: m->rmac[!m->newest];
 }
 
 /* One event on zebra and on the model */
@@ -1098,11 +1102,11 @@ static void sequences(const char *device, struct interface **vx, bool svd)
 
 		for (unsigned int i = 0, rest = s; i < 4; i++, rest /= EVENTS) {
 			event_run(rest % EVENTS, vx, svd, &m);
-			held = m.held[0] + m.held[1];
+			held = !!m.rmac[0] + !!m.rmac[1];
 			if (held)
 				snprintfrr(want, sizeof(want),
-					   VTEP " %s for %u prefixes, 1 router MACs", m.nh_rmac,
-					   held);
+					   VTEP " %s for %u prefixes, 1 router MACs",
+					   model_rmac(&m), held);
 			else
 				snprintfrr(want, sizeof(want), NOTHING);
 			next_hop_text(device, got, sizeof(got));
@@ -1187,6 +1191,32 @@ static void rows(const char *device)
 	check_next_hop(device, "another router MAC, a later look", ONE(RMAC_B));
 	route_del(P1);
 	check_next_hop(device, "the last one is gone", NOTHING);
+
+	/* a router MAC is there as long as a route names it */
+	route_add(P1, RMAC_A, 1);
+	route_add(P2, RMAC_B, 1);
+	check_next_hop(device, "a second route has another router MAC", TWO(RMAC_B));
+	route_del(P2);
+	check_next_hop(device, "the route with the other router MAC is gone", ONE(RMAC_A));
+	route_add(P2, RMAC_B, 1);
+	route_add(P1, RMAC_A, 2);
+	check_next_hop(device, "it is back, the first one says the same again", TWO(RMAC_B));
+	route_del(P2);
+	route_add(P2, NO_RMAC, 1);
+	check_next_hop(device, "a second route has no router MAC", TWO(RMAC_A));
+	route_del(P1);
+	snprintfrr(want, sizeof(want), "%s for 1 prefixes, none on the SVI%s, 0 router MACs",
+		   VTEP " " NO_RMAC, svd ? ", none on the device" : "");
+	check_next_hop(device, "the route with a router MAC is gone, one without stays", want);
+	route_add(P1, RMAC_A, 1);
+	check_next_hop(device, "the route with a router MAC is back", TWO(RMAC_A));
+	route_add(P1, NO_RMAC, 1);
+	snprintfrr(want, sizeof(want), "%s for 2 prefixes, none on the SVI%s, 0 router MACs",
+		   VTEP " " NO_RMAC, svd ? ", none on the device" : "");
+	check_next_hop(device, "it has none any more", want);
+	route_del(P1);
+	route_del(P2);
+	check_next_hop(device, "all of them are gone", NOTHING);
 
 	/* another router MAC for a path that is not usable at the moment, beside one that is */
 	svi_up(red_svi, false);
@@ -1385,11 +1415,13 @@ static void rows(const char *device)
 	/* bgpd's word without a router MAC: nothing says what the row is to be, it waits */
 	kernel_has_next_hop(vx);
 	route_add(P1, NO_RMAC, 1);
-	snprintfrr(want, sizeof(want), "%s for 1 prefixes, an old row on the SVI%s, 1 router MACs",
+	snprintfrr(want, sizeof(want),
+		   "%s for 1 prefixes, an old row on the SVI%s, 0 router MACs, 1 in the kernel",
 		   VTEP " " NO_RMAC, svd ? ", none on the device" : "");
 	check_next_hop(device, "read from the kernel, a route without a router MAC names it", want);
+	snprintfrr(want, sizeof(want), "%s for 1 prefixes, an old row on the SVI%s, 0 router MACs",
+		   VTEP " " NO_RMAC, svd ? ", none on the device" : "");
 	device_bounce(vx);
-	strlcat(want, ", 0 in the kernel", sizeof(want));
 	check_next_hop(device, "named without a router MAC, the device was down", want);
 	route_del(P1);
 	check_next_hop(device, "named without a router MAC, the route is gone",
@@ -3049,6 +3081,54 @@ static void check_devices(const char *name, const struct interface *const vx[2],
 	check(title, got, want);
 }
 
+/*
+ * What the show says of the router MACs that the neighbor VTEP on vx has no room for,
+ * "VRF router MAC" of each
+ */
+static void check_not_in_use(const char *name, const struct interface *vx, const char *want)
+{
+	char title[128], got[128] = "", *out = next_hop_show(0);
+	struct json_object *shown = json_tokener_parse(out), *device, *macs = NULL, *vrf, *mac;
+
+	if (json_object_object_get_ex(shown, vx->name, &device))
+		json_object_object_get_ex(device, "routerMacsNotInUse", &macs);
+	for (size_t i = 0; macs && i < json_object_array_length(macs); i++) {
+		device = json_object_array_get_idx(macs, i);
+		json_object_object_get_ex(device, "vrf", &vrf);
+		json_object_object_get_ex(device, "routerMac", &mac);
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s %s", i ? ", " : "",
+			   json_object_get_string(vrf), json_object_get_string(mac));
+	}
+	json_object_put(shown);
+	XFREE(MTYPE_TMP, out);
+	snprintfrr(title, sizeof(title), "two devices: %s", name);
+	check(title, got, want);
+}
+
+/* What the log says of them: the VRF of each */
+static char conflicts[128];
+
+static void conflicts_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	static const char *const vrfs[] = { "RED", "BLUE" };
+	char want[64];
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		for (unsigned int v = 0; v < array_size(vrfs); v++) {
+			snprintfrr(want, sizeof(want), "of VRF %s is not in use", vrfs[v]);
+			if (memmem(text, len, want, strlen(want)))
+				snprintfrr(conflicts + strlen(conflicts),
+					   sizeof(conflicts) - strlen(conflicts), "%s%s",
+					   conflicts[0] ? " " : "", vrfs[v]);
+		}
+	}
+}
+
+static struct zlog_target conflicts_target = { .prio_min = LOG_DEBUG, .logfn = conflicts_log };
+
 /* The single VXLAN device vx has the VNIs of these tenants and no other */
 static void device_carries(struct interface *vx, bool red, bool blue)
 {
@@ -3158,6 +3238,55 @@ static void device_rows(const char *device)
 	route_del_in(RED_ID, RED_TABLE, P1);
 	check_devices("one device, the first one's is gone too", vx,
 		      RMAC_B UNUSED ", " RMAC_A UNUSED);
+
+	/* a router MAC each: the neighbor has that of one, which is the other's when it goes */
+	zlog_target_replace(NULL, &conflicts_target);
+	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	check_not_in_use("one device, a router MAC of the first alone, the show", red, "");
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
+	check_devices("one device, a router MAC each, the second one comes", vx,
+		      RMAC_A ", " RMAC_A UNUSED);
+	check_not_in_use("one device, a router MAC each, the show", red, "BLUE " RMAC_B);
+	check_show("two devices", "one device, a router MAC each, the show of the second one",
+		   BLUE_L3VNI,
+		   "{\"ip\":\"" VTEP "\",\"routerMac\":\"" RMAC_B
+		   "\",\"vxlanDeviceRouterMac\":\"" RMAC_A
+		   "\",\"refCount\":1,\"prefixList\":[{\"prefix\":\"" P1 "\",\"pathCount\":1}]}");
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
+	check("two devices: one device, a router MAC each, the log", conflicts, "BLUE");
+	route_del_in(BLUE_ID, BLUE_TABLE, P1);
+	check_devices("one device, a router MAC each, the second one's is gone", vx,
+		      RMAC_A ", " RMAC_A UNUSED);
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
+	route_del_in(RED_ID, RED_TABLE, P1);
+	check_devices("one device, a router MAC each, the first one's is gone", vx,
+		      RMAC_B ", " RMAC_A UNUSED);
+	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	check_devices("one device, a router MAC each, the first one is back", vx,
+		      RMAC_B ", " RMAC_A UNUSED);
+	svi_up(red_svi, false);
+	check_devices("one device, a router MAC each, the first is down", vx,
+		      RMAC_B ", " RMAC_A UNUSED);
+	check_not_in_use("one device, a router MAC each, the first is down, the show", red, "");
+	svi_up(red_svi, true);
+	check_devices("one device, a router MAC each, the first is up", vx,
+		      RMAC_B ", " RMAC_A UNUSED);
+	svi_up(blue_svi, false);
+	check_devices("one device, a router MAC each, the second is down", vx,
+		      RMAC_A ", " RMAC_A UNUSED);
+	svi_up(blue_svi, true);
+	check_devices("one device, a router MAC each, the second is up", vx,
+		      RMAC_A ", " RMAC_A UNUSED);
+	tenant_add(red_svi, RED_TABLE, NO_RMAC);
+	check_devices("one device, a router MAC each, the first names none", vx,
+		      RMAC_B ", " RMAC_A UNUSED);
+	route_del_in(RED_ID, RED_TABLE, P1);
+	route_del_in(BLUE_ID, BLUE_TABLE, P1);
+	check_devices("one device, a router MAC each, both are gone", vx,
+		      RMAC_B UNUSED ", " RMAC_A UNUSED);
+	check("two devices: one device, a router MAC each, each conflict is said once", conflicts,
+	      "BLUE BLUE RED BLUE");
+	zlog_target_replace(&conflicts_target, NULL);
 }
 
 /* bgpd's route to P1 through VTEP in a table by its number, of vrf_id now: it comes or goes */

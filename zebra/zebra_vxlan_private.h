@@ -115,13 +115,16 @@ extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
 /*
  * The neighbors of its next hops on a single VXLAN device, which its L3VNIs share
  * and count. zl3vni_svd_release(): it gives its references back, at the device it
- * has. zl3vni_svd_hold(): each next hop has one, write: the kernel has them too.
+ * has. zl3vni_svd_hold(): it is up, each next hop with a router MAC has one, write: the
+ * kernel has them too. zl3vni_svd_rest(): it is down and keeps them, the MAC of each is
+ * that of an L3VNI that is up.
  */
 extern void zl3vni_svd_release(struct zebra_l3vni *zl3vni);
 extern void zl3vni_svd_hold(struct zebra_l3vni *zl3vni, bool write);
+extern void zl3vni_svd_rest(struct zebra_l3vni *zl3vni);
 /*
  * The same of a tenant without an L3VNI, whose next hops are hops, on svd_if, and
- * their end. A hold gives a neighbor to each that has none, write: the kernel gets
+ * their end. A hold gives a neighbor to each with a router MAC, write: the kernel gets
  * them all again.
  */
 extern void zebra_vxlan_hops_release(struct zebra_neigh_db_head *hops);

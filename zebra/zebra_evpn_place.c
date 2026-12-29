@@ -381,6 +381,7 @@ struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held, const struc
 	m.hold = is && now->single && (!was || device);
 	m.neighbors = m.hold ||
 		      (is && now->single && memcmp(&held->vxlan_mac, &now->vxlan_mac, ETH_ALEN));
+	m.rest = held->single && was && !is;
 	return m;
 }
 

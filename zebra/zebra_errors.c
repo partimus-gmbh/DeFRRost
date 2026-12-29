@@ -753,8 +753,8 @@ static struct log_ref ferr_zebra_err[] = {
 	{
 		.code = EC_ZEBRA_EVPN_RMAC_CONFLICT,
 		.title = "EVPN remote RMAC conflict for VTEP",
-		.description = "A remote VTEP advertised conflicting router-MACs (RMACs) for different L3VNIs/VRFs. Zebra's per-VTEP neighbor table can only store a single RMAC per VTEP-IP, so the last-received RMAC overwrites the previous one. Cross-VTEP routed traffic for the affected VRF(s) may be silently blackholed.",
-		.suggestion = "Configure a single shared system MAC address on all L3VNI SVIs (bridge devices) on the advertising VTEP. Using per-VRF SVI MACs on the same VTEP is not supported with symmetric IRB.",
+		.description = "A remote VTEP advertised another router-MAC (RMAC) than before in a VRF, or one in each of several VRFs that share a single VXLAN device. The kernel has one neighbor per VTEP-IP on such a device, with the RMAC of one VRF. What the other VRFs send through the device itself, to a downstream VNI, does not reach the VTEP.",
+		.suggestion = "Configure a single shared system MAC address on all L3VNI SVIs (bridge devices) on the advertising VTEP, or give each VNI a VXLAN device of its own on this router.",
 	},
 	{
 		.code = EC_ZEBRA_SVC_IRB_MISMATCH,

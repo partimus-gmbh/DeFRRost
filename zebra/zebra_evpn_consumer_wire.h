@@ -59,10 +59,6 @@ extern void zevpn_consumers_look(void);
 extern void zevpn_consumers_let_go(const struct interface *ifp);
 extern void zevpn_consumers_terminate(void);
 
-extern void zevpn_consumers_hops_walk(void (*func)(vrf_id_t tenant,
-						   struct zebra_neigh_db_head *hops, void *arg),
-				      void *arg);
-
 #ifdef __cplusplus
 }
 #endif

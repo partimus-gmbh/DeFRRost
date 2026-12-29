@@ -1186,6 +1186,19 @@ tests_zebra_test_evpn_nh_stay_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_nh_stay.py \
 	# end
+# which router MAC a tunnel endpoint has, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_nh_mac
+endif
+tests_zebra_test_evpn_nh_mac_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_nh_mac_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_nh_mac_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_nh_mac_SOURCES = \
+	tests/zebra/test_evpn_nh_mac.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_nh_mac.py \
+	# end
 # which device of this node has a MAC in a bridge domain, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_own

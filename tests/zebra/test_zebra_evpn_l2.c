@@ -4627,12 +4627,7 @@ static void own_neighbor_late_rows(void)
 		   "a peer's neighbor told late, %s: the address is this node's",
 		   of_gateway ? "the gateway" : "a host");
 	n = zebra_evpn_neigh_lookup(zebra_evpn_lookup(101), &ip);
-	check(name,
-	      n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
-			      !CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)
-		      ? "yes"
-		      : "no",
-	      "yes");
+	check(name, n && zebra_evpn_neigh_is_local(n) ? "yes" : "no", "yes");
 	/* an address of a gateway has no row at all, any other leftover waits for its route */
 	mac_rows_settle();
 	snprintfrr(name, sizeof(name), "a peer's neighbor told late, %s: in zebra's start",

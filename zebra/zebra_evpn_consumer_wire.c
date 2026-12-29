@@ -53,16 +53,6 @@ struct zevpn_consumer *zevpn_consumer_in(vrf_id_t vrf_id)
 	return zevpn_consumers_vrf_find(&consumers_vrf, &key);
 }
 
-void zevpn_consumers_hops_walk(void (*func)(vrf_id_t tenant, struct zebra_neigh_db_head *hops,
-					    void *arg),
-			       void *arg)
-{
-	struct zevpn_consumer *c;
-
-	frr_each (zevpn_consumers_vrf, &consumers_vrf, c)
-		func(c->held.vrf_id, c->hops, arg);
-}
-
 /* ---- what is there now ---- */
 
 static int device_take(struct interface *ifp, void *arg)

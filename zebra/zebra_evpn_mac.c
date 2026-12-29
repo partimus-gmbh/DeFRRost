@@ -770,7 +770,7 @@ static void zebra_evpn_dup_addr_detect_for_mac(struct zebra_mac *mac, struct ipa
 		 */
 		for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, nbr)) {
 			/* Only Mark IPs which are Local */
-			if (!CHECK_FLAG(nbr->flags, ZEBRA_NEIGH_LOCAL))
+			if (!zebra_evpn_neigh_is_local(nbr))
 				continue;
 
 			nbr->dad_duplicate = true;

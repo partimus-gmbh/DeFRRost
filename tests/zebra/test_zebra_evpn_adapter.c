@@ -3769,8 +3769,7 @@ static bool ip_moves_here_twice(bool detect_evpn, bool detect_default, bool evpn
 				      ZADDR_SPOKE);
 	for (int i = 0; i < 2; i++) {
 		n = zebra_evpn_neigh_lookup(zevpn, &ip);
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
-		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
+		n->now = (struct zaddr_verdict){ .who = ZADDR_REMOTE };
 		mac.octet[5]++;
 		zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, ZADDR_HOST_ANSWERED,
 					      ZADDR_SPOKE);
