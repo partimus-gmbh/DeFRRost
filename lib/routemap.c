@@ -254,8 +254,6 @@ void route_map_delete(struct route_map *map)
 	}
 	if (policy_hold_active())
 		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
-	else
-		map->use_count = 0;
 	policy_object_release(&map->obj);
 }
 
@@ -295,18 +293,6 @@ void route_map_bind(struct route_map **held, const char *name)
 	/* name can be the one in old */
 	*held = name && *name ? route_map_hold(name) : NULL;
 	route_map_release(old);
-}
-
-/* Simple helper to warn if route-map does not exist. */
-struct route_map *route_map_lookup_warn_noexist(struct vty *vty, const char *name)
-{
-	struct route_map *route_map = route_map_lookup_by_name(name);
-
-	if (!route_map)
-		if (vty_is_shell_serv(vty))
-			vty_out(vty, "The route-map '%s' does not exist.\n", name);
-
-	return route_map;
 }
 
 int route_map_mark_updated(const char *name)
@@ -471,7 +457,7 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 					map->optimization_disabled);
 		json_object_boolean_add(json_rmap, "processedChange",
 					map->to_be_processed);
-		json_object_int_add(json_rmap, "useCount", map->holders + map->use_count);
+		json_object_int_add(json_rmap, "useCount", map->holders);
 		json_object_object_add(json_rmap, "rules", json_rules);
 		json_object_int_add(json_rmap, "cpuTimeMS", map->time_ns / 1000000);
 	} else {
@@ -659,7 +645,7 @@ static int vty_show_unused_route_map(struct vty *vty, bool uj)
 
 	/* no protocol is using the map */
 	for (map = route_map_next(NULL); map; map = route_map_next(map)) {
-		if (map->holders || map->use_count)
+		if (map->holders)
 			continue;
 		if (!unused && !uj)
 			vty_out(vty, "\n%s:\n", frr_protonameinst);
@@ -2082,8 +2068,6 @@ void route_map_hold_callers(const char *name, void (*fn)(const char *map, void *
 
 void route_map_hold_release(const char *name, bool existed_before)
 {
-	struct policy_object *obj;
-
 	if (route_map_lookup_by_name(name)) {
 		if (existed_before) {
 			if (rmap_daemon_hooks.event)
@@ -2095,10 +2079,6 @@ void route_map_hold_release(const char *name, bool existed_before)
 
 	if (rmap_daemon_hooks.delete)
 		rmap_daemon_hooks.delete(name);
-	/* the hook unbound the map where it was used */
-	obj = policy_object_find(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name);
-	if (obj)
-		route_map_of(obj)->use_count = 0;
 }
 
 /* VTY related functions. */
@@ -2320,46 +2300,6 @@ void route_map_finish(void)
 		hash_clean_and_free(&route_map_dep_hash[i], NULL);
 
 	policy_hold_engine_set(POLICY_ROUTE_MAP, false);
-}
-
-/* Increment the use_count counter while attaching the route map */
-void route_map_counter_increment(struct route_map *map)
-{
-	if (map)
-		map->use_count++;
-}
-
-/* Decrement the use_count counter while detaching the route map. */
-void route_map_counter_decrement(struct route_map *map)
-{
-	if (map) {
-		if (map->use_count <= 0)
-			return;
-		map->use_count--;
-	}
-}
-
-void route_map_binding_resolve(struct route_map **binding, struct route_map *map)
-{
-	if (*binding == map)
-		return;
-	route_map_counter_increment(map);
-	*binding = map;
-}
-
-void route_map_binding_set(struct route_map **binding, struct route_map *map)
-{
-	if (*binding == map)
-		return;
-	route_map_counter_decrement(*binding);
-	route_map_counter_increment(map);
-	*binding = map;
-}
-
-void route_map_binding_release(struct route_map **binding)
-{
-	route_map_counter_decrement(*binding);
-	*binding = NULL;
 }
 
 static void show_index_prefix(const struct prefix *prefix, struct route_map_index *const *entry,

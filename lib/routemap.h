@@ -293,12 +293,8 @@ struct route_map {
 	uint64_t applied_clear;
 	uint64_t time_ns;
 
-	/*
-	 * Its users: those that hold it (route_map_hold()), and those that
-	 * look it up by its name again and count themselves.
-	 */
+	/* its users: those that hold it (route_map_hold()) */
 	unsigned int holders;
-	uint16_t use_count;
 
 	/*
 	 * Which entries can match a prefix, for IPv4 and for IPv6
@@ -431,9 +427,6 @@ static inline struct route_map *route_map_live(struct route_map *map)
 	return map && map->obj.present ? map : NULL;
 }
 
-/* Simple helper to warn if route-map does not exist. */
-struct route_map *route_map_lookup_warn_noexist(struct vty *vty, const char *name);
-
 /* Apply route map to the object. */
 extern route_map_result_t route_map_apply_ext(struct route_map *map,
 					      const struct prefix *prefix,
@@ -484,31 +477,6 @@ extern bool route_map_depends_on(route_map_event_t event, const char *dep_name,
 				 const char *rmap_name);
 extern void *route_map_rule_tag_compile(const char *arg);
 extern void route_map_rule_tag_free(void *rule);
-
-/* Increment the route-map used counter */
-extern void route_map_counter_increment(struct route_map *map);
-
-/* Decrement the route-map used counter */
-extern void route_map_counter_decrement(struct route_map *map);
-
-/*
- * A binding that names a route-map and counts the map it holds (the
- * counter above) takes map, the map of that name now (NULL: there is
- * none): a map it did not hold is counted. A binding resolves its name
- * here whenever the maps change, so a map that comes after the binding is
- * counted like one that was there before it. The map held before is this
- * one or one that is being deleted, whose count no longer matters.
- */
-extern void route_map_binding_resolve(struct route_map **binding, struct route_map *map);
-/*
- * A binding that counts its map takes map (NULL: none) in place of the one
- * it holds: the one it held is released, map counted. A binding releases
- * the map it holds, and only that one, on every path that ends it: never
- * a map found by its name, which another binding may have counted.
- */
-extern void route_map_binding_set(struct route_map **binding, struct route_map *map);
-/* The binding ends: the map it holds is released, it holds none. */
-extern void route_map_binding_release(struct route_map **binding);
 
 /* The defined map behind map in the order of the names, the first one for NULL. */
 extern struct route_map *route_map_next(struct route_map *map);

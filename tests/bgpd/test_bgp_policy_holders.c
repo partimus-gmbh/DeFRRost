@@ -139,7 +139,7 @@ static unsigned int map_users(const char *name)
 {
 	const struct route_map *map = route_map_lookup_by_name(name);
 
-	return map ? map->holders + map->use_count : 0;
+	return map ? map->holders : 0;
 }
 
 /*
