@@ -20,9 +20,10 @@
 extern void bgp_policy_step(void);
 
 /*
- * The update groups, one walk for the set that is open. The hold of the
- * commit calls it behind the plans of the neighbors: a neighbor whose
- * configuration changed is in the group of its new policies by then.
+ * The update groups, one walk for the sets of all steps since the last one.
+ * The hold of the commit calls it behind the plans of the neighbors: a
+ * neighbor whose configuration changed is in the group of its new policies by
+ * then. Other steps can have run and commits ended before that hold does.
  */
 extern void bgp_policy_groups_walk(void);
 

@@ -42,15 +42,26 @@ const struct bgp_policy_row bgp_policy_table[BGP_PLACE_END] = {
 	[BGP_PLACE_BMP] = { "BMP target", BGP_SCOPE_READER, 0 },
 };
 
-unsigned int bgp_policy_due(const struct bgp_policy_binding *bindings, size_t count)
+static unsigned int policy_due(const struct bgp_policy_binding *bindings, size_t count,
+			       bool (*in_set)(const struct policy_object *object))
 {
 	unsigned int due = 0;
 	size_t i;
 
 	for (i = 0; i < count; i++)
-		if (policy_release_touched(bindings[i].object))
+		if (in_set(bindings[i].object))
 			due |= bgp_policy_table[bindings[i].place].acts;
 	return due;
+}
+
+unsigned int bgp_policy_due(const struct bgp_policy_binding *bindings, size_t count)
+{
+	return policy_due(bindings, count, policy_release_touched);
+}
+
+unsigned int bgp_policy_due_behind(const struct bgp_policy_binding *bindings, size_t count)
+{
+	return policy_due(bindings, count, policy_release_kept);
 }
 
 enum bgp_in_way bgp_policy_in_way(const struct bgp_in_state *state, unsigned int causes)

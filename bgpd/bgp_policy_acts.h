@@ -113,6 +113,8 @@ struct bgp_policy_binding {
 
 /* What is due for bindings, each act once: those whose object is in the set that is open. */
 extern unsigned int bgp_policy_due(const struct bgp_policy_binding *bindings, size_t count);
+/* The same behind the steps, for the sets they kept (policy_release_keep()). */
+extern unsigned int bgp_policy_due_behind(const struct bgp_policy_binding *bindings, size_t count);
 
 /* Why the routes received in a family go through the policies again, as bits. */
 enum bgp_in_cause {

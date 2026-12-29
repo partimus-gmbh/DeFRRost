@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 
+#include "policy_release.h"
 #include "routemap.h"
 #include "zclient.h"
 
@@ -199,6 +200,7 @@ void bgp_policy_step(void)
 
 	bgp_commit_hold_scope();
 
+	policy_release_keep();
 	groups_wait = true;
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
 		step_instance(bgp);
@@ -222,7 +224,7 @@ static int group_walkcb(struct update_group *updgrp, void *arg)
 		{ BGP_PLACE_UNSUPPRESS, bgp_rmap_object(&filter->usmap) },
 		{ BGP_PLACE_DEFAULT_ORIGINATE, bgp_rmap_object(&conf->default_rmap[afi][safi]) },
 	};
-	unsigned int due = bgp_policy_due(bindings, array_size(bindings));
+	unsigned int due = bgp_policy_due_behind(bindings, array_size(bindings));
 	struct update_subgroup *subgrp;
 
 	if (!due)
@@ -258,9 +260,11 @@ void bgp_policy_groups_walk(void)
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 
-	if (!groups_wait)
-		return;
-	groups_wait = false;
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-		update_group_walk(bgp, group_walkcb, NULL);
+	/* a step inside the walk is followed by another one */
+	while (groups_wait) {
+		groups_wait = false;
+		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+			update_group_walk(bgp, group_walkcb, NULL);
+	}
+	policy_release_kept_over();
 }
