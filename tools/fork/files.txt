@@ -460,6 +460,7 @@ tests/bgpd/test_bgp_instances_end.h
 tests/bgpd/test_bgp_label_owner.c
 tests/bgpd/test_bgp_labelpool_retry.c
 tests/bgpd/test_bgp_labelpool_retry.h
+tests/bgpd/test_bgp_list_build.c
 tests/bgpd/test_bgp_listen_range.c
 tests/bgpd/test_bgp_main_listener.c
 tests/bgpd/test_bgp_membership.c
