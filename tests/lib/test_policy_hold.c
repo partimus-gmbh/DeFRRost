@@ -589,6 +589,84 @@ static void holder_cases(void)
 	check("holder: the map goes with its last user", route_map_mark_updated("H") == -1);
 }
 
+#define H_PLIST "/frr-filter:lib/prefix-list[type='ipv4'][name='H']"
+#define H_ALIST "/frr-filter:lib/access-list[type='ipv4'][name='H']"
+
+static bool h_lists_exist(void)
+{
+	return policy_object_find(POLICY_PREFIX_LIST, AFI_IP, POLICY_SPACE_CONFIG, "H") ||
+	       policy_object_find(POLICY_ACCESS_LIST, AFI_IP, POLICY_SPACE_CONFIG, "H");
+}
+
+/* Users that hold a list by its name, before it is there and after it is gone. */
+static void list_holder_cases(void)
+{
+	struct prefix_list *plist = prefix_list_hold(AFI_IP, "H"), *moved = NULL;
+	struct access_list *access = access_list_hold(AFI_IP, "H"), *amoved = NULL;
+	struct route_map *map = NULL;
+	struct nb_config *candidate;
+	struct prefix p;
+	char name[8];
+	bool ok;
+
+	str2prefix("10.0.1.0/24", &p);
+	check("holder: a list that nothing defines is held, denies and is not found",
+	      !prefix_list_live(plist) && !prefix_list_lookup(AFI_IP, "H") &&
+		      prefix_list_apply(plist, &p) == PREFIX_DENY && !access_list_live(access) &&
+		      !access_list_lookup(AFI_IP, "H") &&
+		      access_list_apply(access, &p) == FILTER_DENY);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, H_PLIST "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, H_PLIST "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	edit(candidate, NB_OP_MODIFY, H_ALIST "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, H_ALIST "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	commit(candidate);
+	check("holder: the list that comes under the name is the one held",
+	      prefix_list_live(plist) == plist && prefix_list_lookup(AFI_IP, "H") == plist &&
+		      prefix_list_apply(plist, &p) == PREFIX_PERMIT &&
+		      access_list_live(access) == access &&
+		      access_list_lookup(AFI_IP, "H") == access &&
+		      access_list_apply(access, &p) == FILTER_PERMIT);
+	check("holder: the list of the other family is not there",
+	      !prefix_list_lookup(AFI_IP6, "H") && !access_list_lookup(AFI_IP6, "H"));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, H_PLIST, NULL);
+	edit(candidate, NB_OP_DESTROY, H_ALIST, NULL);
+	commit(candidate);
+	check("holder: a list that goes denies, and has its user still",
+	      !prefix_list_live(plist) && prefix_list_apply(plist, &p) == PREFIX_DENY &&
+		      !access_list_live(access) && access_list_apply(access, &p) == FILTER_DENY &&
+		      h_lists_exist());
+	prefix_list_release(plist);
+	prefix_list_release(NULL);
+	access_list_release(access);
+	access_list_release(NULL);
+	check("holder: a list goes with its last user", !h_lists_exist());
+
+	/* the name of the binding itself is a name to bind to as well */
+	snprintfrr(name, sizeof(name), "H");
+	prefix_list_bind(&moved, AFI_IP, name);
+	access_list_bind(&amoved, AFI_IP, name);
+	route_map_bind(&map, name);
+	prefix_list_bind(&moved, AFI_IP, prefix_list_name(moved));
+	access_list_bind(&amoved, AFI_IP, amoved->name);
+	route_map_bind(&map, map->name);
+	ok = !strcmp(prefix_list_name(moved), "H") && !strcmp(amoved->name, "H") &&
+	     !strcmp(map->name, "H") && map->holders == 1;
+	prefix_list_bind(&moved, AFI_IP, "H2");
+	access_list_bind(&amoved, AFI_IP, "H2");
+	route_map_bind(&map, "H2");
+	ok = ok && !strcmp(prefix_list_name(moved), "H2") && !strcmp(amoved->name, "H2") &&
+	     !strcmp(map->name, "H2") && !h_lists_exist();
+	prefix_list_bind(&moved, AFI_IP, NULL);
+	access_list_bind(&amoved, AFI_IP, "");
+	route_map_bind(&map, NULL);
+	check("holder: a binding moves to a name, to its own one and to none",
+	      ok && !moved && !amoved && !map);
+}
+
 /*
  * A delayed update pending while the map is deleted, made again and
  * deleted again: it acts on the name once, then the name is gone.
@@ -1099,6 +1177,7 @@ int main(int argc, char **argv)
 	kept_object_cases();
 	same_object_cases();
 	holder_cases();
+	list_holder_cases();
 	delayed_update_cases();
 	delayed_update_twice_cases();
 	foreign_clause_cases();
