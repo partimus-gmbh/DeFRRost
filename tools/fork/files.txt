@@ -660,6 +660,7 @@ tests/lib/test_nhg_numbers.c
 tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c
 tests/lib/test_policy_hold_no_engine.c
+tests/lib/test_policy_object.c
 tests/lib/test_profile_reader.c
 tests/lib/test_profile_show.c
 tests/lib/test_routemap_clauses.c
