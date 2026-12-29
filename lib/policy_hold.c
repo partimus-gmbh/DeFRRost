@@ -51,16 +51,17 @@ void policy_hold_begin(void)
 		policy_commit_begin();
 }
 
-static void record_add(enum policy_kind kind, int afi, const char *name)
+static void record_add(struct policy_hold_rec **to, enum policy_kind kind, int afi,
+		       const char *name)
 {
 	struct policy_hold_rec *rec;
 
 	if (!name)
 		return;
-	darr_foreach_p (records, rec)
+	darr_foreach_p (*to, rec)
 		if (rec->kind == kind && rec->afi == afi && !strcmp(rec->name, name))
 			return;
-	rec = darr_append(records);
+	rec = darr_append(*to);
 	rec->kind = kind;
 	rec->afi = afi;
 	rec->name = XSTRDUP(MTYPE_POLICY_HOLD, name);
@@ -72,14 +73,14 @@ static void record_add(enum policy_kind kind, int afi, const char *name)
  */
 void policy_hold_record(enum policy_kind kind, int afi, const char *name)
 {
-	record_add(kind, afi, name);
+	record_add(&records, kind, afi, name);
 }
 
 /* A change of the transaction names an object of an engine that may not run. */
 static void record_changed(enum policy_kind kind, int afi, const char *name)
 {
 	if (engine_runs[kind])
-		record_add(kind, afi, name);
+		record_add(&records, kind, afi, name);
 }
 
 /* The afi_t of the key type of an access- or prefix-list. */
@@ -119,7 +120,7 @@ static void record_change(const struct lyd_node *dnode)
 
 static void record_map(const char *name, void *arg)
 {
-	record_add(POLICY_ROUTE_MAP, 0, name);
+	record_add(arg, POLICY_ROUTE_MAP, 0, name);
 }
 
 static bool map_in_tree(const struct lyd_node *tree, const char *name)
@@ -135,12 +136,13 @@ static bool map_in_tree(const struct lyd_node *tree, const char *name)
 /*
  * The release of what the hold recorded and what changes names: the hooks,
  * once per name, then the kept objects freed. The hold is not active
- * while it runs: what a hook does acts at once.
+ * while it runs: what a hook does acts at once. The records are taken out
+ * first, so a hold that a hook begins and ends has records of its own.
  */
 static void hold_release(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
 {
+	struct policy_hold_rec *taken, *rec;
 	struct nb_config_cb *cb;
-	struct policy_hold_rec *rec;
 	uint i;
 
 	/* a value that stays is no change of its object */
@@ -148,35 +150,35 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 		RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
 			if (!cb->same_value)
 				record_change(cb->dnode);
+	taken = records;
+	records = NULL;
 
 	/*
 	 * Lists first: a map that names a changed list changed with it. The
 	 * array grows while it is walked, so it is walked by index.
 	 */
-	for (i = 0; i < darr_len(records); i++) {
-		rec = &records[i];
+	for (i = 0; i < darr_len(taken); i++) {
+		rec = &taken[i];
 		if (rec->kind == POLICY_ACCESS_LIST)
-			access_list_hold_release(rec->afi, records[i].name);
+			access_list_hold_release(rec->afi, taken[i].name);
 		else if (rec->kind == POLICY_PREFIX_LIST)
-			prefix_list_hold_release(rec->afi, records[i].name);
+			prefix_list_hold_release(rec->afi, taken[i].name);
 		else
 			continue;
 		if (engine_runs[POLICY_ROUTE_MAP])
-			route_map_hold_dependents(records[i].kind, records[i].name, record_map,
-						  NULL);
+			route_map_hold_dependents(taken[i].kind, taken[i].name, record_map, &taken);
 	}
 	/* A map that calls a changed map changed with it, to any depth. */
-	for (i = 0; i < darr_len(records); i++)
-		if (records[i].kind == POLICY_ROUTE_MAP)
-			route_map_hold_callers(records[i].name, record_map, NULL);
-	for (i = 0; i < darr_len(records); i++)
-		if (records[i].kind == POLICY_ROUTE_MAP)
-			route_map_hold_release(records[i].name,
-					       map_in_tree(old_tree, records[i].name));
+	for (i = 0; i < darr_len(taken); i++)
+		if (taken[i].kind == POLICY_ROUTE_MAP)
+			route_map_hold_callers(taken[i].name, record_map, &taken);
+	for (i = 0; i < darr_len(taken); i++)
+		if (taken[i].kind == POLICY_ROUTE_MAP)
+			route_map_hold_release(taken[i].name, map_in_tree(old_tree, taken[i].name));
 
-	darr_foreach_p (records, rec)
+	darr_foreach_p (taken, rec)
 		XFREE(MTYPE_POLICY_HOLD, rec->name);
-	darr_free(records);
+	darr_free(taken);
 }
 
 void policy_hold_dispatch(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
@@ -192,11 +194,13 @@ void policy_hold_dispatch(const struct nb_config_cbs *changes, const struct lyd_
 
 void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
 {
+	bool changes_done = dispatched;
+
 	assert(hold_depth > 0);
 	if (--hold_depth == 0) {
 		/* after a dispatch only what was recorded since, the transaction's changes are done */
-		hold_release(dispatched ? NULL : changes, old_tree);
 		dispatched = false;
+		hold_release(changes_done ? NULL : changes, old_tree);
 	}
 	if (--commit_depth == 0)
 		policy_commit_end();
