@@ -845,3 +845,93 @@ schema aspa needs direction and state.
 case change-on-default-reject
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"reject","tag":1}}]},"frr-vrf:vrf":[{"name":"default"}]}
 schema A default action that rejects changes nothing.
+
+case open-end-at-rib-policy
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused rib-policy "P": The chain has an open end
+
+case open-end-at-install-filter
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused install-filter "P": The chain has an open end
+
+case open-end-at-next-hop-filter
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind next-hop-filter ipv4-unicast P
+refused next-hop-filter "P": The chain has an open end
+
+case open-end-elsewhere
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+bind network ipv4-unicast P
+bind redistribute ipv4-unicast P
+bind ip-prefix-routes ipv4-unicast P
+bind kernel-table-import ipv4-unicast P
+
+case open-end-without-entries
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused The chain has an open end
+
+case open-end-of-the-last
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"A","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]},{"name":"B","entry":[{"name":"b","from":{"prefix-list":"V4"},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast A B
+refused rib-policy "B": The chain has an open end
+
+case open-end-default-next-policy
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"accept"}}],"default-action":{"type":"next-policy"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused The chain has an open end
+
+case open-end-entry-next-policy
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"next-policy"}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused The chain has an open end
+
+case open-end-entry-next-entry
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"next-entry"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused The chain has an open end
+
+case open-end-for-this-family
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"family":["ipv6-unicast"]},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused The chain has an open end
+
+case open-end-behind-a-question
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"policy":"Q"},"action":{"type":"accept"}}]},{"name":"Q","entry":[],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused The chain has an open end
+
+case end-by-default-action
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"accept"}}],"default-action":{"type":"reject"}},{"name":"Q","entry":[],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+bind install-filter ipv4-unicast Q
+bind next-hop-filter ipv6-unicast P
+
+case end-by-an-entry
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"reject"}},{"name":"rest","action":{"type":"accept"}}]},{"name":"Q","entry":[{"name":"a","from":{},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+bind install-filter ipv4-unicast Q
+bind next-hop-filter ipv6-unicast P
+
+case end-by-an-entry-for-this-family
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"rest","from":{"family":["ipv4-unicast"]},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+
+case end-behind-an-open-one
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"A","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"next-policy"}}]},{"name":"B","entry":[],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast A B
+
+case end-before-an-open-one
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"A","entry":[],"default-action":{"type":"accept"}},{"name":"B","entry":[{"name":"b","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast A B
+
+case end-before-a-next-policy
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"rest","action":{"type":"accept"}},{"name":"never","from":{"prefix-list":"V4"},"action":{"type":"next-policy"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+
+case end-of-the-policy-that-is-asked
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"policy":"Q"},"action":{"type":"reject"}}],"default-action":{"type":"accept"}},{"name":"Q","entry":[{"name":"b","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
