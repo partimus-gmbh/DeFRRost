@@ -8,7 +8,7 @@
  * paths one is the better one, in whichever order they are compared, no
  * three paths beat each other in a circle, and the path a destination
  * selects (bgp_best_selection()) is the same in whichever order its paths
- * came.
+ * came, as are the paths that share the load with it.
  *
  * On a model bgpd with the tenants BLUE, GREEN and RED. The first table is
  * GREEN's IPv4 unicast. It holds each kind of path that can be there: of
@@ -21,6 +21,10 @@
  * is left. Every pair and every triple is compared, in each state that the
  * last steps read (which path is selected, sessions down, stale paths) and
  * with each option of the selection that reaches them.
+ *
+ * A route of BLUE or RED that leaked into GREEN does not share the load with a
+ * best path that is GREEN's own, one that came from EVPN or from the VPN
+ * included. With a leaked best path every equal path shares it.
  *
  * The second table is the one of the MACs of a VNI: the paths of a MAC by
  * next hop, sequence number, proxy and sticky mark, and Ethernet segment.
@@ -101,6 +105,8 @@ struct recipe {
 	uint32_t path_id;
 	uint8_t type;
 	uint8_t sub_type;
+	/* an import from another tenant of this router */
+	bool leaked;
 };
 
 static struct recipe recipes[PATHS_MAX];
@@ -172,6 +178,7 @@ static void recipe_add(const char *name, struct peer *peer, uint8_t type, uint8_
 	r->sub_type = sub_type;
 	r->path_id = path_id;
 	r->parent = parent;
+	r->leaked = false;
 }
 
 static struct bgp_path_info *cook(struct bgp_dest *dest, const struct recipe *r)
@@ -193,8 +200,12 @@ static struct bgp_path_info *received(struct peer *peer, struct prefix_evpn *evp
 static struct bgp_path_info *vpn(struct bgp_path_info *parent, struct bgp *from, const char *rd,
 				 uint8_t transport)
 {
-	return source_add(bgp, AFI_IP, SAFI_MPLS_VPN, rd, &the_prefix, from->peer_self,
-			  BGP_ROUTE_IMPORTED, 0, parent, BGP_COPY_VPN_EXPORT, transport);
+	struct bgp_path_info *pi = source_add(bgp, AFI_IP, SAFI_MPLS_VPN, rd, &the_prefix,
+					      from->peer_self, BGP_ROUTE_IMPORTED, 0, parent,
+					      BGP_COPY_VPN_EXPORT, transport);
+
+	pi->extra->vrfleak->bgp_orig = bgp_lock(from);
+	return pi;
 }
 
 static struct bgp_path_info *tenant(struct bgp *inst, struct peer *peer, uint8_t sub_type,
@@ -207,6 +218,12 @@ static struct bgp_path_info *tenant(struct bgp *inst, struct peer *peer, uint8_t
 static void imports(const char *name, struct bgp_path_info *parent)
 {
 	recipe_add(name, green->peer_self, ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, parent);
+}
+
+static void leaks(const char *name, struct bgp_path_info *parent)
+{
+	imports(name, parent);
+	recipes[n_recipes - 1].leaked = true;
 }
 
 static void recipes_make(void)
@@ -236,6 +253,8 @@ static void recipes_make(void)
 		   BGP_ROUTE_REDISTRIBUTE, 0, NULL);
 	recipe_add("redistributed static", green->peer_self, ZEBRA_ROUTE_STATIC,
 		   BGP_ROUTE_REDISTRIBUTE, 0, NULL);
+	recipe_add("redistributed ospf", green->peer_self, ZEBRA_ROUTE_OSPF,
+		   BGP_ROUTE_REDISTRIBUTE, 0, NULL);
 
 	recipe_add("ebgp 1, id 1", ebgp[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 1, NULL);
 	recipe_add("ebgp 1, id 2", ebgp[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 2, NULL);
@@ -261,17 +280,21 @@ static void recipes_make(void)
 
 	in_red = tenant(red, red->peer_self, BGP_ROUTE_IMPORTED, evpn);
 	in_blue = tenant(blue, blue->peer_self, BGP_ROUTE_IMPORTED, evpn);
-	imports("the evpn route over RED", vpn(in_red, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
-	imports("the evpn route over RED, SRv6",
-		vpn(in_red, red, "192.0.2.1:1", BGP_VPN_EXPORT_SRV6));
+	leaks("the evpn route over RED", vpn(in_red, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
+	leaks("the evpn route over RED, SRv6",
+	      vpn(in_red, red, "192.0.2.1:1", BGP_VPN_EXPORT_SRV6));
 	/* the later name has the lower route distinguisher */
-	imports("the evpn route over BLUE", vpn(in_blue, blue, "192.0.2.1:2", BGP_VPN_EXPORT_MPLS));
+	leaks("the evpn route over BLUE", vpn(in_blue, blue, "192.0.2.1:2", BGP_VPN_EXPORT_MPLS));
 	local = tenant(red, red->peer_self, BGP_ROUTE_STATIC, NULL);
-	imports("a network of RED", vpn(local, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
+	leaks("a network of RED", vpn(local, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
 	local = tenant(red, red->peer_self, BGP_ROUTE_AGGREGATE, NULL);
-	imports("an aggregate of RED", vpn(local, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
+	leaks("an aggregate of RED", vpn(local, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
 	local = tenant(blue, blue->peer_self, BGP_ROUTE_STATIC, NULL);
-	imports("a network of BLUE", vpn(local, blue, "192.0.2.1:2", BGP_VPN_EXPORT_MPLS));
+	leaks("a network of BLUE", vpn(local, blue, "192.0.2.1:2", BGP_VPN_EXPORT_MPLS));
+	local = tenant(red, ebgp[0], BGP_ROUTE_NORMAL, NULL);
+	leaks("ebgp 1 of RED", vpn(local, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
+	local = tenant(blue, ibgp[1], BGP_ROUTE_NORMAL, NULL);
+	leaks("ibgp 2 of BLUE", vpn(local, blue, "192.0.2.1:2", BGP_VPN_EXPORT_MPLS));
 }
 
 /* What the last steps read beside the paths. */
@@ -380,35 +403,65 @@ static void ordered(const char *where, struct bgp *inst, struct bgp_path_info **
 					    names[a], names[b], names[c]);
 }
 
-/* The path that a destination with these three selects, one put in behind the other. */
-static const struct recipe *selected_of(const struct recipe *const r[3])
+/* What a destination uses: its best path, and all that share the load, a bit for each recipe. */
+struct used {
+	const struct recipe *best;
+	uint64_t shared;
+};
+
+/*
+ * What a destination with these n paths uses, one put in behind the other. A path
+ * shares the load if it is equal to the best one, but for a leaked one beside a
+ * best path that is not.
+ */
+static struct used used_of(const struct recipe *const *r, unsigned int n, uint16_t maxpaths)
 {
 	static uint32_t serial;
-	struct bgp_maxpaths_cfg mpath = { .maxpaths_ebgp = 1, .maxpaths_ibgp = 1 };
+	struct bgp_maxpaths_cfg mpath = { .maxpaths_ebgp = maxpaths, .maxpaths_ibgp = maxpaths };
 	struct bgp_path_info_pair result = {};
-	const struct recipe *winner = NULL;
+	enum bgp_path_selection_reason reason;
+	struct used used = {};
 	struct bgp_path_info *pi[3];
 	struct bgp_dest *dest;
 	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	char buf[PREFIX2STR_BUFFER] = "";
 	unsigned int i;
+	int equal;
 
 	p.u.prefix4.s_addr = htonl(0x0b000000 | (++serial & 0xffff));
 	dest = bgp_node_get(table, &p);
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < n; i++) {
 		pi[i] = cook(dest, r[i]);
 		path_stale(pi[i]);
 	}
 	bgp_best_selection(green, dest, &mpath, &result, AFI_IP, SAFI_UNICAST);
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < n; i++)
 		if (result.new == pi[i])
-			winner = r[i];
-	for (i = 0; i < 3; i++)
+			used.best = r[i];
+	for (i = 0; used.best && i < n; i++) {
+		bool shares = CHECK_FLAG(pi[i]->flags, BGP_PATH_MULTIPATH), due;
+
+		if (pi[i] == result.new) {
+			used.shared |= UINT64_C(1) << (r[i] - recipes);
+			continue;
+		}
+		bgp_path_info_cmp(green, pi[i], result.new, &equal, &mpath, false, buf, AFI_IP,
+				  SAFI_UNICAST, &reason);
+		due = maxpaths > 1 && equal && (used.best->leaked || !r[i]->leaked);
+		if (shares != due)
+			bad("%s %s the load with %s", r[i]->name,
+			    shares ? "shares" : "does not share", used.best->name);
+		if (shares)
+			used.shared |= UINT64_C(1) << (r[i] - recipes);
+	}
+	for (i = 0; i < n; i++)
 		path_drop(pi[i]);
 	bgp_dest_unlock_node(dest);
-	return winner;
+	return used;
 }
 
-static void insertion_case(void)
+/* The best path of every three, and which of them share the load (maxpaths above 1). */
+static void insertion_case(uint16_t maxpaths)
 {
 	static const uint8_t orders[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
 					      { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
@@ -419,26 +472,88 @@ static void insertion_case(void)
 			for (c = b + 1; c < n_recipes; c++) {
 				const struct recipe *const set[3] = { &recipes[a], &recipes[b],
 								      &recipes[c] };
-				const struct recipe *first = NULL;
+				struct used first = {};
 
 				for (o = 0; o < array_size(orders); o++) {
 					const struct recipe *const r[3] = { set[orders[o][0]],
 									    set[orders[o][1]],
 									    set[orders[o][2]] };
-					const struct recipe *won = selected_of(r);
+					struct used used = used_of(r, 3, maxpaths);
 
 					if (!o)
-						first = won;
-					if (!won || won != first) {
-						bad("%s, %s, %s: %s, and in the order %s, %s, %s: %s",
+						first = used;
+					if (!used.best || used.best != first.best ||
+					    used.shared != first.shared) {
+						bad("%s, %s, %s: %s, paths %#" PRIx64
+						    ", and in the order %s, %s, %s: %s, paths %#" PRIx64,
 						    set[0]->name, set[1]->name, set[2]->name,
-						    first ? first->name : "none", r[0]->name,
-						    r[1]->name, r[2]->name,
-						    won ? won->name : "none");
+						    first.best ? first.best->name : "none",
+						    first.shared, r[0]->name, r[1]->name,
+						    r[2]->name,
+						    used.best ? used.best->name : "none",
+						    used.shared);
 						break;
 					}
 				}
 			}
+}
+
+static const struct recipe *recipe_of(const char *name)
+{
+	unsigned int i;
+
+	for (i = 0; i < n_recipes; i++)
+		if (!strcmp(recipes[i].name, name))
+			return &recipes[i];
+	assert(!"a recipe with that name");
+	return NULL;
+}
+
+/* Which of two or three paths share the load with the best one. */
+static void sharing_case(void)
+{
+	static const struct {
+		const char *best;
+		/* another path that shares the load, and one that does not */
+		const char *with;
+		const char *without;
+	} rows[] = {
+		/* the direct route from EVPN, and what another tenant has of it */
+		{ "evpn of ibgp 1, rd :5", NULL, "the evpn route over RED" },
+		{ "evpn of ibgp 1, rd :5", "evpn of ibgp 2, rd :5", "the evpn route over RED" },
+		{ "vpn of ibgp 1, rd :5", "evpn of ibgp 2, rd :5", "the evpn route over BLUE" },
+		/* a customer router in each of two tenants */
+		{ "ebgp 1, id 1", "ebgp 2", "ebgp 1 of RED" },
+		{ "ibgp 1, id 1", "ibgp 2", "ibgp 2 of BLUE" },
+		/* a leaked best path: another leaked one, and the tenant's own */
+		{ "the evpn route over BLUE", "the evpn route over RED", NULL },
+		{ "ebgp 1 of RED", "ebgp 2", NULL },
+		/* no leaked path at all */
+		{ "evpn of ibgp 1, rd :5", "evpn of ibgp 1, rd :6", NULL },
+	};
+	unsigned int i;
+
+	for (i = 0; i < array_size(rows); i++) {
+		const struct recipe *r[3] = { recipe_of(rows[i].best) };
+		unsigned int n = 1;
+		struct used used;
+
+		if (rows[i].with)
+			r[n++] = recipe_of(rows[i].with);
+		if (rows[i].without)
+			r[n++] = recipe_of(rows[i].without);
+		used = used_of(r, n, 64);
+		if (used.best != r[0])
+			bad("%s is the best path, not %s", used.best ? used.best->name : "none",
+			    r[0]->name);
+		if (rows[i].with &&
+		    !CHECK_FLAG(used.shared, UINT64_C(1) << (recipe_of(rows[i].with) - recipes)))
+			bad("%s does not share the load with %s", rows[i].with, rows[i].best);
+		if (rows[i].without &&
+		    CHECK_FLAG(used.shared, UINT64_C(1) << (recipe_of(rows[i].without) - recipes)))
+			bad("%s shares the load with %s", rows[i].without, rows[i].best);
+	}
+	end("which paths share the load");
 }
 
 static void unicast_cases(void)
@@ -485,8 +600,13 @@ static void unicast_cases(void)
 		snprintfrr(where, sizeof(where), "every pair and triple, %s", states[s].name);
 		end(where);
 
-		insertion_case();
+		insertion_case(1);
 		snprintfrr(where, sizeof(where), "the order of insertion, %s", states[s].name);
+		end(where);
+
+		insertion_case(64);
+		snprintfrr(where, sizeof(where), "the order of insertion, load sharing, %s",
+			   states[s].name);
 		end(where);
 
 		if (states[s].llgr) {
@@ -986,6 +1106,7 @@ int main(void)
 	recipes_make();
 
 	choices_case();
+	sharing_case();
 	unicast_cases();
 	mac_cases();
 	address_cases();
