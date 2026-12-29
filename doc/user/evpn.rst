@@ -2393,6 +2393,38 @@ master's advertisements and becomes master itself. Both gateways of a set
 must use the same value: an IPv4 instance and an IPv6 instance of one VRID
 never hear each other, and both become master.
 
+.. _evpn-irb-vrrp-stop:
+
+Stopping FRR on the master
+""""""""""""""""""""""""""
+
+Give the role to the other node first. One commit sets the ``priority`` of each
+vrrp set of this node below that of the other node, for example::
+
+   /configure services vpls "web" irb anycast "gw" vrrp priority 50
+
+The other node takes over after about 3 seconds, and no host loses a frame. Stop
+FRR when ``show vrrp`` of the other node reads ``Master``. Do not store the
+configuration in between, then the old priority is back with the next start. This
+needs ``preempt`` at the other node, which is the default.
+
+Without that:
+
+- When all of FRR is stopped, hosts lose about 0.6 seconds until the other node
+  serves them. The device of the set often stays up at this node until zebra runs
+  again and has its configuration. It routes nothing, zebra leaves a drop filter
+  there, but it answers ARP requests and neighbor solicitations beside the new
+  master. A switch that both nodes are connected to takes the MAC of the gateway
+  to this node then, until the next advertisement of the master. So each host
+  that is new on that segment costs all hosts on it up to 1 second, and in IPv6
+  up to three more gaps of that length. A host that knows the gateway already
+  asks it alone, and that costs nothing.
+- When zebra alone is restarted, no node serves the set for 1.6 to 4.5 seconds,
+  and for as long as zebra is away if that is longer.
+- When vrrpd alone is stopped, hosts lose about 0.6 seconds, once.
+
+A host that reaches this node alone has no gateway until FRR runs again.
+
 What a vrrp set promises
 """"""""""""""""""""""""
 
@@ -2443,7 +2475,8 @@ Out of scope:
   the old master until the withdraw or the hold timer, and the old
   master drops it (split horizon). Bounded by the BGP hold time. RFC 9135
   has no active and standby model, so no spec text covers it.
-- Hitless zebra restart on the master.
+- A stop of FRR or a restart of zebra on the master without loss, see
+  :ref:`evpn-irb-vrrp-stop` for what it costs and how to avoid it.
 - Coupling the two instances of a set.
 - For ``external-vrrp``: any state of the VRRP program other than the
   addresses on the device. A program that keeps the addresses on two
