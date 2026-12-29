@@ -87,13 +87,13 @@ from vrrp_common import (
     vrrpd_instance,
 )
 from irb_edge_common import keep_bgp, vni_map
-from vrrp_group_common import arp_replies
 from vrrp_mac_common import (
     ADDRS,
     MAC_M,
     MAC_N,
     Layout,
     Setting,
+    arp_replies,
     check_node,
     check_set,
     configure,

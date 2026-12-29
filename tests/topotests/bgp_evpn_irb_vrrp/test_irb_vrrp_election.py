@@ -7,10 +7,9 @@
 """
 VRRP election of a redundancy-mode vrrp set, with vrrpd on both gateways.
 
-vrrpd is a backend of mgmtd for the IRBs of frr-services and for its
-classic configuration (frr-vrrpd under the interfaces): a classic edit and
-a services edit in turn both apply, a restart of mgmtd replaces both with
-what mgmtd's file holds, a restart of vrrpd takes both from mgmtd.
+vrrpd is a backend of mgmtd for the IRBs of frr-services: a restart of mgmtd
+replaces the set with what mgmtd's file holds, a restart of vrrpd takes it
+from mgmtd.
 
 gw1 has priority 150, gw2 the default 100: gw1 is master of both
 families, gw2 backup, in the set's oper state and in "show vrrp json".
@@ -21,11 +20,9 @@ back, and with the master's vrrpd stopped and started again. A zebra
 restart on the master ends gw1's virtual router with the zebra session
 that bound it: gw2 takes over and gw1 comes back by preempt. A set removed
 and a device made again under its name while zebra is down leave nothing
-of the old binding. A classic
-virtual router with the set's VRID on the SVI waits while the set holds
-the VRID, and the set's devices stay with the services engine whatever
-the classic router asked for while it ran. The macvlan mode is read: private and source get no
-binding. The new memory types return to zero with the set gone.
+of the old binding. At equal priorities one node is master: the one that
+was, or the one with the higher source address where both were. The macvlan
+mode is read: private and source get no binding. The new memory types return to zero with the set gone.
 """
 
 import json
@@ -40,7 +37,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, config_subscribers
+from lib.mgmt_edit import config_loads_ok, config_subscribers
 from lib.topogen import get_topogen
 
 from vrrp_common import (
@@ -49,7 +46,6 @@ from vrrp_common import (
     GROUP_ID,
     MODULE,
     ROOT,
-    ROUTED_VNI,
     VNI,
     VPLS,
     VRRP_DEV4,
@@ -85,6 +81,7 @@ from vrrp_common import (
     vip6,
     vrrp_oper,
     vrrp_set,
+    vrrpd_instance,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -97,10 +94,6 @@ VRRPD_PATHS = {
     ROOT + "/vpls/vrf",
     ROOT + "/vpls/irb",
 }
-
-# a classic virtual router of vrrpd next to the set, on the SVI of VNI 200
-CLASSIC_VRID = 5
-CLASSIC_IF = "vlan%d" % ROUTED_VNI
 
 PRIORITY = {"gw1": 150, "gw2": 100}
 PRIO_PATH = "irb/anycast[name=gw]/vrrp/priority"
@@ -169,33 +162,6 @@ def check_vrrpd_set(node, leaf=None, value=None, present=True):
     return None
 
 
-def classic(node, vrid=CLASSIC_VRID):
-    "The classic virtual router vrid of vrrpd (show vrrp json), None without one."
-    for vr in node.vtysh_cmd("show vrrp json", isjson=True):
-        if vr.get("vrid") == vrid and vr.get("interface") == CLASSIC_IF:
-            return vr
-    return None
-
-
-def check_classic(node, priority):
-    vr = classic(node)
-    if vr is None:
-        return "%s: no classic vrrp %d on %s" % (node.name, CLASSIC_VRID, CLASSIC_IF)
-    if vr.get("priority") != priority:
-        return "%s: classic priority %s, expected %d" % (
-            node.name,
-            vr.get("priority"),
-            priority,
-        )
-    return None
-
-
-def classic_lines(node):
-    "The lines of mgmtd's running-config that configure a classic virtual router."
-    out = node.vtysh_cmd("show running-config mgmtd")
-    return [l.strip() for l in out.splitlines() if l.strip().startswith("vrrp ")]
-
-
 def check_backend(node):
     "mgmtd has vrrpd as a backend of its frr-services and vrf list paths."
     subs = config_subscribers(node)
@@ -216,7 +182,7 @@ def services(gw):
 
 
 #
-# vrrpd as a backend next to its classic configuration
+# vrrpd as a backend of mgmtd
 #
 
 
@@ -318,33 +284,6 @@ def test_reload_of_vrrpd_names_its_sets():
         expect(check_vrrpd_set, gw1, "priority", PRIORITY["gw1"])
 
 
-def test_classic_and_services_edits_in_turn():
-    """A classic virtual router on vlan200 and the set, edited in turn:
-    each edit applies, neither touches the other."""
-    tgen = _tgen()
-    gw1 = tgen.gears["gw1"]
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n vrrp %d\n vrrp %d priority 50\n"
-        % (CLASSIC_IF, CLASSIC_VRID, CLASSIC_VRID),
-    )
-    expect(check_classic, gw1, 50)
-    set_leaf(gw1, VNI, PRIO_PATH, 160)
-    expect(check_vrrpd_set, gw1, "priority", 160)
-    assert check_classic(gw1, 50) is None
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n vrrp %d priority 60\n"
-        % (CLASSIC_IF, CLASSIC_VRID),
-    )
-    expect(check_classic, gw1, 60)
-    assert check_vrrpd_set(gw1, "priority", 160) is None
-    set_leaf(gw1, VNI, PRIO_PATH, PRIORITY["gw1"])
-    expect(check_vrrpd_set, gw1, "priority", PRIORITY["gw1"])
-    assert check_classic(gw1, 60) is None
-    expect(check_master, tgen, "gw1")
-
-
 #
 # the election
 #
@@ -400,8 +339,7 @@ def test_master_device_gone_and_back():
 def test_master_vrrpd_stopped_and_started():
     """vrrpd stops on the master: zebra drops its states, gw1 stands by
     with "vrrpd is not connected" and its devices held, gw2 becomes
-    master. A new vrrpd takes the set from mgmtd and gw1 preempts. The
-    classic router comes back from mgmtd with its priority."""
+    master. A new vrrpd takes the set from mgmtd and gw1 preempts."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     gw1.net.killRouterDaemons(["vrrpd"])
@@ -411,7 +349,6 @@ def test_master_vrrpd_stopped_and_started():
     error = gw1.net.startRouterDaemons(["vrrpd"], replay_config=False)
     assert error == "", error
     expect(check_master, tgen, "gw1", count=60)
-    expect(check_classic, gw1, 60)
 
 
 def gw1_back(sample):
@@ -537,80 +474,6 @@ def test_devices_appear_after_the_config():
     expect(check_master, tgen, "gw1", count=60)
 
 
-def zebra_log(node):
-    return node.cmd_raises("cat %s/zebra.log" % node.gearlogdir)
-
-
-HELD = "held by the vrrp set vpls %s vrf T10 anycast gw" % bd(VNI)
-INACTIVE = (
-    "the vrrp set that held the VRID is gone, the group starts when it is applied again"
-)
-
-
-def check_classic_on_svi(node, held):
-    """The classic vrrp GROUP_ID on the SVI waits with the reason of the
-    set that holds the VRID (held True), is inactive with its reason after
-    the set went (held INACTIVE), or runs its IPv4 instance."""
-    vr = vrrpd_router(node, services=False)
-    if vr is None:
-        return "%s: no classic vrrp %d on %s" % (node.name, GROUP_ID, SVI)
-    if held is True and vr.get("inactiveReason") != HELD:
-        return "%s: classic router not held: %s" % (node.name, vr)
-    if held == INACTIVE and (
-        vr.get("inactiveReason") != INACTIVE
-        or vr.get("v4", {}).get("status") != "Initialize"
-    ):
-        return "%s: classic router not inactive: %s" % (node.name, vr)
-    if held is False and (
-        "inactiveReason" in vr
-        or vr.get("v4", {}).get("status") not in ("Backup", "Master")
-    ):
-        return "%s: classic router does not run: %s" % (node.name, vr)
-    return None
-
-
-def test_classic_router_on_the_set_vrid():
-    """A classic vrrp 2 on vlan100 beside the running set is taken and
-    waits: gw1 stays master of the set. With the set gone from gw1 the
-    classic router is inactive, a commit of its group starts it. The set
-    configured again holds the VRID: the
-    classic router waits again, gw1 is master of the set, and zebra never
-    asks the kernel for protodown off while a reason holds one of the
-    set's devices. The classic router gone, the set runs on."""
-    tgen = _tgen()
-    gw1 = tgen.gears["gw1"]
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n vrrp %d\n vrrp %d ip %s\n"
-        % (SVI, GROUP_ID, GROUP_ID, vip(VNI)),
-    )
-    expect(check_classic_on_svi, gw1, True)
-    expect(check_master, tgen, "gw1")
-    edit_ok(gw1, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']")
-    expect(check_vrrpd_set, gw1, present=False)
-    expect(check_classic_on_svi, gw1, INACTIVE)
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n vrrp %d priority 90\n" % (SVI, GROUP_ID),
-    )
-    expect(check_classic_on_svi, gw1, False)
-    offset = len(zebra_log(gw1))
-    edit_ok(gw1, "merge", ROOT, services("gw1"))
-    expect(check_master, tgen, "gw1", count=60)
-    expect(check_classic_on_svi, gw1, True)
-    log = zebra_log(gw1)[offset:]
-    for dev in (VRRP_DEV4, VRRP_DEV6):
-        asked = []
-        for line in log.splitlines():
-            if " - interface %s " % dev in line and "Setting protodown " in line:
-                asked.append(line.split("Setting protodown ")[1].split()[0])
-        # let go once, when the set serves, and not held again
-        assert asked.count("off") == 1 and asked[-1] == "off", (dev, asked)
-    config(gw1, "configure terminal\ninterface %s\n no vrrp %d\n" % (SVI, GROUP_ID))
-    expect(lambda: None if vrrpd_router(gw1, services=False) is None else "classic")
-    expect(check_master, tgen, "gw1", count=60)
-
-
 @pytest.mark.parametrize("mode", ["private", "source"])
 def test_macvlan_mode_without_binding(mode):
     """The master's IPv4 macvlan in mode private or source gets no
@@ -649,19 +512,64 @@ def test_macvlan_mode_without_binding(mode):
 
 
 def test_running_config_has_no_line_of_the_set():
-    "mgmtd's running-config writes the classic virtual router, not the set."
+    "The set is in the YANG section of mgmtd's running-config, in no line."
     tgen = _tgen()
-    lines = classic_lines(tgen.gears["gw1"])
-    assert lines == [
-        "vrrp %d version 3" % CLASSIC_VRID,
-        "vrrp %d priority 60" % CLASSIC_VRID,
-    ], lines
+    out = tgen.gears["gw1"].vtysh_cmd("show running-config no-header")
+    text, _, _ = out.partition("\n" + DIVIDER + "\n")
+    assert "vrrp" not in text, text
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["together", "split"])
+def test_equal_priorities_elect_one_master(split):
+    """Both gateways at priority 100: one master per family, which the other
+    one hears. Neither hears the other for a while (split) and both are
+    master: once they do, the lower source address gives the role up."""
+    tgen = _tgen()
+    gws = [tgen.gears[gw] for gw in GATEWAYS]
+    set_leaf(gws[0], VNI, PRIO_PATH, PRIORITY["gw2"])
+
+    def one_master():
+        for fam in FAMILIES:
+            got = {gw.name: vrrpd_instance(gw, fam) for gw in gws}
+            roles = sorted(inst.get("status", "") for inst in got.values())
+            if roles != ["Backup", "Master"]:
+                return "%s: roles %s" % (fam, roles)
+            for name, inst in got.items():
+                if inst["status"] == "Backup" and not inst["stats"]["adverRx"]:
+                    return "%s: the %s backup has heard no master" % (name, fam)
+        return None
+
+    try:
+        if split:
+            for gw in gws:
+                gw.cmd_raises("tc qdisc add dev vxlan0 clsact")
+                for proto, pref, match in (
+                    ("ip", 8, "ip protocol 112"),
+                    ("ipv6", 9, "ip6 protocol 112"),
+                ):
+                    gw.cmd_raises(
+                        "tc filter add dev vxlan0 ingress protocol %s pref %d"
+                        " u32 match %s 0xff action drop" % (proto, pref, match)
+                    )
+            try:
+                for gw in gws:
+                    expect(check_role, gw, "master", count=20)
+            finally:
+                for gw in gws:
+                    gw.cmd_raises("tc qdisc del dev vxlan0 clsact")
+        expect(one_master, count=20)
+        holds(one_master, seconds=6)
+        winner = [gw.name for gw in gws if check_role(gw, "master") is None]
+        # a master of equal priority is not preempted, of two masters the one
+        # with the higher address on its SVI stays
+        assert winner == (["gw2"] if split else ["gw1"]), winner
+    finally:
+        set_leaf(gws[0], VNI, PRIO_PATH, PRIORITY["gw1"])
+    expect(check_master, tgen, "gw1", count=60)
 
 
 def check_released(node, devs=(VRRP_DEV4, VRRP_DEV6)):
-    """No device of the set has the reason of zebra's services engine: what
-    holds it now is what a client asked for (the classic router's shutdown
-    above)."""
+    "No device of the set has the reason of zebra's services engine."
     for dev in devs:
         _, _, reason = protodown(node, dev)
         if "services" in (reason or ""):
@@ -686,10 +594,10 @@ def test_memory_returns_to_zero():
     expect(check_master, tgen, "gw1", count=60)
 
 
-def test_mgmtd_restart_replaces_the_classic_router():
-    """mgmtd restarts with the start file, which has neither the set nor
-    the classic router: vrrpd drops both. A merge brings the set back.
-    bgpd in model mode ends with its mgmtd and starts with the new one."""
+def test_mgmtd_restart_takes_the_set_away():
+    """mgmtd restarts with the start file, which does not have the set:
+    vrrpd drops it. A merge brings the set back. bgpd in model mode ends with
+    its mgmtd and starts with the new one."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     gw1.net.killRouterDaemons(["mgmtd"])
@@ -699,34 +607,19 @@ def test_mgmtd_restart_replaces_the_classic_router():
     config_loads_ok(gw1)
     expect(check_backend, gw1)
     expect(check_vrrpd_set, gw1, present=False)
-    expect(lambda: None if classic(gw1) is None else "classic: %s" % classic(gw1))
-    assert classic_lines(gw1) == [], classic_lines(gw1)
     edit_ok(gw1, "merge", ROOT, services("gw1"))
     expect(check_vrrpd_set, gw1)
 
 
 def test_vrrpd_restart_takes_the_set_from_mgmtd():
-    """A new vrrpd takes the set and the classic virtual router from
-    mgmtd, without a load of a file."""
+    "A new vrrpd takes the set from mgmtd, without a load of a file."
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n vrrp %d\n vrrp %d priority 60\n"
-        % (CLASSIC_IF, CLASSIC_VRID, CLASSIC_VRID),
-    )
-    expect(check_classic, gw1, 60)
     gw1.net.killRouterDaemons(["vrrpd"])
     error = gw1.net.startRouterDaemons(["vrrpd"], replay_config=False)
     assert error == "", error
     expect(check_backend, gw1)
     expect(check_vrrpd_set, gw1)
-    expect(check_classic, gw1, 60)
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n no vrrp %d\n" % (CLASSIC_IF, CLASSIC_VRID),
-    )
-    expect(lambda: None if classic(gw1) is None else "classic: %s" % classic(gw1))
 
 
 @pytest.mark.parametrize(
@@ -749,25 +642,6 @@ def test_start_order(order):
         error = gw1.net.startRouterDaemons([daemon], replay_config=False)
         assert error == "", "starting %s: %s" % (daemon, error)
     expect(check_master, tgen, "gw1", count=90)
-
-
-def test_interface_entry_deleted():
-    """Deleting the interface entry of vlan200 unconfigures the interface
-    and keeps the kernel device. vrrpd gets the delete as well: the classic
-    virtual router on vlan200 goes with its configuration, the set on
-    vlan100 runs on."""
-    tgen = _tgen()
-    gw1 = tgen.gears["gw1"]
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n vrrp %d\n" % (CLASSIC_IF, CLASSIC_VRID),
-    )
-    expect(check_classic, gw1, 100)
-    config(gw1, "configure terminal\nno interface %s\n" % CLASSIC_IF)
-    expect(lambda: None if classic(gw1) is None else "classic: %s" % classic(gw1))
-    assert classic_lines(gw1) == [], classic_lines(gw1)
-    gw1.cmd_raises("ip link show dev %s" % CLASSIC_IF)
-    expect(check_master, tgen, "gw1")
 
 
 if __name__ == "__main__":

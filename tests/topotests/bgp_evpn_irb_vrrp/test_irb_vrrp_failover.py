@@ -11,7 +11,7 @@ gateways, gw1 at priority 150 (master), gw2 at 100.
 Each cause moves both families to gw2, and once it is over gw1 takes them
 back (preempt): vrrpd stopped (SIGTERM, priority 0) and killed (SIGKILL,
 zebra holds the devices once the client closes, gw2 waits the master down
-interval), zebra restarted on the backup (the master stays), bgpd stopped
+interval), vrrpd ended and zebra restarted on the backup (the master stays), bgpd stopped
 on the master (bgpd is not connected: zebra withdraws the binding), the
 domain at admin-state disable on the master (the same). After each, one
 node advertises the set's MACs, the master. The old master's withdraw held
@@ -191,6 +191,27 @@ def test_master_vrrpd_killed():
     error = gw1.net.startRouterDaemons(["vrrpd"], replay_config=False)
     assert error == "", error
     expect(check_master, tgen, "gw1", count=60)
+
+
+@pytest.mark.parametrize("end", ["stopped", "killed"])
+def test_backup_vrrpd_ends(end):
+    """vrrpd ends on the backup gw2, stopped or killed: gw1 stays master, gw2's
+    devices stay held without a vrrpd. Started again, gw2 is backup."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    if end == "stopped":
+        stop_daemon(gw2, "vrrpd")
+    else:
+        gw2.net.killRouterDaemons(["vrrpd"])
+    try:
+        # longer than an election
+        holds(lambda: check_held(gw2) or check_role(gw1, "master"), seconds=6)
+        expect(check_standby, gw2)
+    finally:
+        error = gw2.net.startRouterDaemons(["vrrpd"], replay_config=False)
+        assert error == "", error
+    expect(check_master, tgen, "gw1", count=60)
+    expect(check_held, gw2)
 
 
 def test_backup_zebra_restart():

@@ -313,9 +313,11 @@ def anycast_oper(node, vni, name="gw"):
 
 def protodown(node, dev):
     """(kernel, zebra) protodown of dev: the kernel's proto_down flag, and
-    zebra's protodown state with its reasons."""
+    zebra's protodown state with its reasons. Asks zebra alone: a vtysh that
+    greets every daemon waits on a stopped one."""
     k = json.loads(node.cmd_raises("ip -d -j link show dev %s" % dev))[0]
-    z = node.vtysh_cmd("show interface %s json" % dev, isjson=True).get(dev, {})
+    z = node.vtysh_cmd("show interface %s json" % dev, isjson=True, daemon="zebra")
+    z = z.get(dev, {})
     return k.get("proto_down", False), z.get("protodown"), z.get("protodownReason")
 
 
@@ -500,21 +502,17 @@ def check_held(node, devs=(VRRP_DEV4, VRRP_DEV6), down=True):
 #
 
 
-def vrrpd_router(node, vrid=GROUP_ID, ifname=SVI, services=None):
-    """vrrpd's virtual router vrid on ifname (show vrrp json), None without
-    one. A set's router and a classic group can share vrid on ifname:
-    services True takes the set's, False the classic one, None either."""
+def vrrpd_router(node, vrid=GROUP_ID, ifname=SVI):
+    "vrrpd's virtual router vrid on ifname (show vrrp json), None without one."
     for vr in node.vtysh_cmd("show vrrp json", isjson=True):
-        if vr.get("vrid") != vrid or vr.get("interface") != ifname:
-            continue
-        if services is None or services == ("servicesSet" in vr):
+        if vr.get("vrid") == vrid and vr.get("interface") == ifname:
             return vr
     return None
 
 
 def vrrpd_instance(node, family, vrid=GROUP_ID, ifname=SVI):
     "The v4 or v6 part of the set's virtual router in vrrpd, {} without one."
-    return (vrrpd_router(node, vrid, ifname, services=True) or {}).get(
+    return (vrrpd_router(node, vrid, ifname) or {}).get(
         "v4" if family == "ipv4" else "v6", {}
     )
 
@@ -545,7 +543,7 @@ def check_role(node, role, families=FAMILIES):
 
 def vrrpd_status(node, families=FAMILIES):
     "{family: status} of the set's instances in vrrpd, None without a router."
-    vr = vrrpd_router(node, services=True) or {}
+    vr = vrrpd_router(node) or {}
     return {
         fam: vr.get("v4" if fam == "ipv4" else "v6", {}).get("status")
         for fam in families

@@ -23,8 +23,6 @@ Matrix of the options, each value on the wire or in the election:
 - inheritance at run time: version 3 to 2 with ipv4/version unset
   restarts the IPv4 instance only, the same with ipv4/version 3 restarts
   nothing, removing ipv4/version falls back to the set's version.
-- a classic virtual router on vlan200 keeps one version for both
-  families: version 2 refuses an IPv6 address, version 3 takes it.
 - checksum-ipv4-pseudo-header false on both: one master, the checksum on
   the wire leaves the pseudo-header out. false against true: both IPv4
   master.
@@ -44,7 +42,6 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config
 from lib.topogen import get_topogen
 
 from vrrp_common import (
@@ -52,7 +49,6 @@ from vrrp_common import (
     GATEWAYS,
     GROUP_ID,
     ROOT,
-    ROUTED_VNI,
     SVI,
     VNI,
     VPLS,
@@ -386,36 +382,9 @@ def test_inheritance_at_run_time():
     expect(check_versions, tgen, 3)
 
 
-def test_classic_version():
-    """A classic virtual router on vlan200 keeps one version for both
-    families: at version 2 it refuses an IPv6 address, at version 3 it
-    takes one; show vrrp json has no version per family for it."""
-    tgen = _tgen()
-    gw1 = tgen.gears["gw1"]
-    ifname = "vlan%d" % ROUTED_VNI
-    config(gw1, "configure terminal\ninterface %s\n vrrp 7 version 2\n" % ifname)
-    out = gw1.vtysh_cmd(
-        "configure terminal\ninterface %s\n vrrp 7 ipv6 2001:db8:200::7" % ifname
-    )
-    assert "%" in out, "IPv6 address taken at version 2: %s" % out
-    vr = vrrpd_router(gw1, 7, ifname)
-    assert vr and vr["version"] == 2 and not vr["v6"]["addresses"], vr
-    assert "version" not in vr["v4"] and "version" not in vr["v6"], vr
-    config(
-        gw1,
-        "configure terminal\ninterface %s\n vrrp 7 version 3\n"
-        " vrrp 7 ipv6 2001:db8:200::7\n" % ifname,
-    )
-    vr = vrrpd_router(gw1, 7, ifname)
-    assert vr["version"] == 3 and vr["v6"]["addresses"] == ["2001:db8:200::7"], vr
-    config(gw1, "configure terminal\ninterface %s\n no vrrp 7\n" % ifname)
-    assert vrrpd_router(gw1, 7, ifname) is None
-    expect(check_master, tgen, "gw1")
-
-
 def test_show_vrrp_marks_the_set():
     """show vrrp names the set a virtual router runs for, in JSON and in
-    text; a classic virtual router carries no such mark."""
+    text."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     want = {"vpls": bd(VNI), "vrf": "T10", "anycast": "gw"}
@@ -424,16 +393,6 @@ def test_show_vrrp_marks_the_set():
     text = gw1.vtysh_cmd("show vrrp interface %s %d" % (SVI, GROUP_ID))
     line = "vpls %s vrf T10 anycast gw" % bd(VNI)
     assert any("Services Set" in ln and line in ln for ln in text.splitlines()), text
-
-    ifname = "vlan%d" % ROUTED_VNI
-    config(gw1, "configure terminal\ninterface %s\n vrrp 7\n" % ifname)
-    try:
-        vr = vrrpd_router(gw1, 7, ifname)
-        assert vr and "servicesSet" not in vr, vr
-        text = gw1.vtysh_cmd("show vrrp interface %s 7" % ifname)
-        assert "Services Set" not in text, text
-    finally:
-        config(gw1, "configure terminal\ninterface %s\n no vrrp 7\n" % ifname)
 
 
 #
