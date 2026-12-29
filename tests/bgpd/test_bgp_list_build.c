@@ -368,6 +368,46 @@ static void hook_cases(void)
 	route_map_event_hook(NULL);
 }
 
+/* A map that matches a list exactly, or any of it, is told of the list as well. */
+static void hook_kind_cases(void)
+{
+	static const char *const modifiers[] = { "comm-list-name-exact-match",
+						 "comm-list-name-any" };
+	struct nb_config *candidate;
+	char leaf[64], name[128];
+
+	route_map_add_hook(map_called);
+	route_map_event_hook(map_called);
+	for (unsigned int k = COMMUNITY; k < ALIAS; k++) {
+		bool told = true;
+
+		for (unsigned int i = 0; i < array_size(modifiers); i++) {
+			candidate = nb_config_dup(running_config);
+			map_edit(candidate, "BOTH", false, kinds[k].clause, kinds[k].leaf, "K");
+			snprintfrr(leaf, sizeof(leaf), BG "comm-list/%s", modifiers[i]);
+			map_edit(candidate, "BOTH", false, kinds[k].clause, leaf, "true");
+			commit(candidate);
+			candidate = nb_config_dup(running_config);
+			list_set(candidate, k, "K", i ? "deny" : "permit", kinds[k].regex);
+			map_calls = 0;
+			commit(candidate);
+			told &= map_calls == 1;
+			candidate = nb_config_dup(running_config);
+			edit(candidate, NB_OP_DESTROY, "/frr-route-map:lib/route-map[name='BOTH']",
+			     NULL);
+			commit(candidate);
+		}
+		candidate = nb_config_dup(running_config);
+		list_undo(candidate, k, "K");
+		commit(candidate);
+		snprintfrr(name, sizeof(name), "hook: a map with a modifier is told of %s",
+			   kinds[k].name);
+		check(name, told);
+	}
+	route_map_add_hook(NULL);
+	route_map_event_hook(NULL);
+}
+
 static bool alias_is(const char *community, const char *alias)
 {
 	const char *found = bgp_community2alias(community);
@@ -478,6 +518,7 @@ int main(void)
 
 	ahead_cases();
 	hook_cases();
+	hook_kind_cases();
 	alias_cases();
 	exclude_cases();
 	model_process_shutdown();
