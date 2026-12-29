@@ -552,6 +552,8 @@ tests/bgpd/test_bgp_rib_walk_model.c
 tests/bgpd/test_bgp_rib_walk_world.h
 tests/bgpd/test_bgp_policy_acts.c
 tests/bgpd/test_bgp_policy_holders.c
+tests/bgpd/test_bgp_policy_step.c
+tests/bgpd/test_bgp_policy_step.h
 tests/bgpd/test_bgp_routemap_clauses.c
 tests/bgpd/test_bgp_routemap_text.c
 tests/bgpd/test_bgp_schema.c
