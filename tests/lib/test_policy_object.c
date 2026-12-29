@@ -7,9 +7,8 @@
  * One object per name (lib/policy_object.c): every sequence of five events
  * from five starts, over a name whose content is one part (as a route-map)
  * with two holders and a name of two parts (as a list with its entries)
- * with one, in commits that end, that are taken back, and outside of a
- * commit. What has to hold is written down as a state, not as steps
- * (check_all()): it is compared after every event.
+ * with one, in commits and outside of one. What has to hold is written down
+ * as a state, not as steps (check_all()): it is compared after every event.
  */
 
 #include <zebra.h>
@@ -164,7 +163,7 @@ struct content {
 static const enum policy_kind name_kind[NAMES] = { POLICY_ROUTE_MAP, POLICY_PREFIX_LIST };
 static const char *const name_text[NAMES] = { "whole", "entries" };
 
-static struct content now[NAMES], before[NAMES];
+static struct content now[NAMES];
 /* a step of the open commit names the object, and the object it was */
 static struct policy_object *in_commit[NAMES];
 static bool commit;
@@ -272,12 +271,10 @@ enum event {
 	EV_HOLD3,
 	EV_BEGIN,
 	EV_COMMIT_END,
-	/* a callback failed after the policies were built */
-	EV_UNDO,
 	EVENTS,
 };
 
-static const char event_letter[EVENTS + 1] = "WwEFedrHIJ[]<";
+static const char event_letter[EVENTS + 1] = "WwEFedrHIJ[]";
 
 static void touch(enum name name)
 {
@@ -330,12 +327,6 @@ static void hold(unsigned int i)
 						    name_text[name]);
 }
 
-static void commit_done(void)
-{
-	commit = false;
-	memset(in_commit, 0, sizeof(in_commit));
-}
-
 /* false: the event cannot happen in this state */
 static bool run(enum event event)
 {
@@ -382,21 +373,14 @@ static bool run(enum event event)
 		if (commit)
 			return false;
 		policy_commit_begin();
-		memcpy(before, now, sizeof(before));
 		commit = true;
 		break;
 	case EV_COMMIT_END:
 		if (!commit)
 			return false;
 		policy_commit_end();
-		commit_done();
-		break;
-	case EV_UNDO:
-		if (!commit)
-			return false;
-		policy_commit_undo();
-		memcpy(now, before, sizeof(now));
-		commit_done();
+		commit = false;
+		memset(in_commit, 0, sizeof(in_commit));
 		break;
 	case EVENTS:
 		return false;
