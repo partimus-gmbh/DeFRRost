@@ -27,9 +27,12 @@ struct prefix_list_entry;
 /*
  * The spaces of the names (lib/policy_object.h): 0 is the configuration.
  * bgpd keeps the lists its neighbors send as outbound filters in one of
- * their own. A map names a list of the configuration only.
+ * their own, and whoever makes lists of his own takes a new one: nobody
+ * else finds them, no hook runs for them, and he frees them himself. A map
+ * names a list of the configuration only.
  */
 #define PREFIX_LIST_SPACE_ORF 1
+extern unsigned int prefix_list_space_new(void);
 
 struct orf_prefix {
 	uint32_t seq;

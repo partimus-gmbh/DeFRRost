@@ -73,24 +73,24 @@ static struct prefix_master prefix_master_ipv6 = {
 	NULL, NULL, NULL, PLC_MAXLEVELV6,
 };
 
-/* Static structure of BGP ORF prefix_list's master. */
-static struct prefix_master prefix_master_orf_v4 = {
-	NULL, NULL, NULL, PLC_MAXLEVELV4,
+/* The master of the IPv4 lists that daemons make. */
+static struct prefix_master prefix_master_made_v4 = {
+	.trie_depth = PLC_MAXLEVELV4,
 };
 
-/* Static structure of BGP ORF prefix_list's master. */
-static struct prefix_master prefix_master_orf_v6 = {
-	NULL, NULL, NULL, PLC_MAXLEVELV6,
+/* The master of the IPv6 lists that daemons make. */
+static struct prefix_master prefix_master_made_v6 = {
+	.trie_depth = PLC_MAXLEVELV6,
 };
 
 static struct prefix_master *prefix_master_get(afi_t afi, unsigned int space)
 {
-	bool orf = space == PREFIX_LIST_SPACE_ORF;
+	bool made = space != POLICY_SPACE_CONFIG;
 
 	if (afi == AFI_IP)
-		return orf ? &prefix_master_orf_v4 : &prefix_master_ipv4;
+		return made ? &prefix_master_made_v4 : &prefix_master_ipv4;
 	if (afi == AFI_IP6)
-		return orf ? &prefix_master_orf_v6 : &prefix_master_ipv6;
+		return made ? &prefix_master_made_v6 : &prefix_master_ipv6;
 	return NULL;
 }
 
@@ -253,6 +253,13 @@ static const struct policy_object_ops prefix_list_object_ops = {
 static void __attribute__((_CONSTRUCTOR(1000))) prefix_list_object_setup(void)
 {
 	policy_object_ops_set(POLICY_PREFIX_LIST, &prefix_list_object_ops);
+}
+
+unsigned int prefix_list_space_new(void)
+{
+	static unsigned int last = PREFIX_LIST_SPACE_ORF;
+
+	return ++last;
 }
 
 static struct prefix_list *prefix_list_find(afi_t afi, unsigned int space, const char *name)
