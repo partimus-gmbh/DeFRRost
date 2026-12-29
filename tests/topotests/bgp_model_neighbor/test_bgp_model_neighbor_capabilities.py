@@ -47,6 +47,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from identity_lib import (
     R1_6,
     R2_6,
@@ -63,7 +64,6 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    bgp_set,
     commit,
     established,
     loads_ok,
@@ -155,14 +155,13 @@ def test_both_sessions_come_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    aigp = [bgp_set("aigp-metric", "aigp-metric", "10")]
+    aigp = [policy_model.action("aigp-metric", "10")]
     policy(
         r2,
         [
-            {
-                "name": "AIGP",
-                "entry": [{"sequence": 10, "action": "permit", "set-action": aigp}],
-            }
+            policy_model.route_map(
+                "AIGP", policy_model.entry(10, "permit", actions=aigp)
+            )
         ],
     )
     peer(

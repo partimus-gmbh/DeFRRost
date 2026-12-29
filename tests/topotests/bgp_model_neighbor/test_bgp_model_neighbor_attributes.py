@@ -30,6 +30,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from layers_lib import MEMBER, write
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from neighbor_lib import (
     BGP,
@@ -38,7 +39,6 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    bgp_set,
     commit,
     established,
     loads_ok,
@@ -141,16 +141,15 @@ def test_the_route_comes_with_both_attributes(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     mark = [
-        bgp_set("set-community", "community-string", "65002:1"),
-        bgp_set("set-large-community", "large-community-string", "65002:1:1"),
+        policy_model.action("set-community", "65002:1"),
+        policy_model.action("set-large-community", "65002:1:1"),
     ]
     policy(
         r2,
         [
-            {
-                "name": "MARK",
-                "entry": [{"sequence": 10, "action": "permit", "set-action": mark}],
-            }
+            policy_model.route_map(
+                "MARK", policy_model.entry(10, "permit", actions=mark)
+            )
         ],
     )
     peer(

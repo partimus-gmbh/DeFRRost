@@ -30,13 +30,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from neighbor_af_lib import (
     NO_DEFAULT_FAMILY,
     R1,
     R2,
     after_change,
     backend,
-    bgp_set,
     established,
     loads_ok,
     neighbor,
@@ -106,14 +106,13 @@ def test_the_route_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    prepend = [bgp_set("as-path-prepend", "prepend-as-path", "65001")]
+    prepend = [policy_model.action("as-path-prepend", "65001")]
     policy(
         r2,
         [
-            {
-                "name": "OWN",
-                "entry": [{"sequence": 10, "action": "permit", "set-action": prepend}],
-            }
+            policy_model.route_map(
+                "OWN", policy_model.entry(10, "permit", actions=prepend)
+            )
         ],
     )
     # no family of r2's but labeled unicast

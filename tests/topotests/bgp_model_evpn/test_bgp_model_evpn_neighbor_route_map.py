@@ -37,7 +37,6 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 R2 = "192.168.1.2"
-RMAP = policy_model.ROUTE_MAPS
 
 BASE = {
     "frr-bgp:bgp": {
@@ -224,7 +223,7 @@ def test_neighbor_route_map(tgen, leaf, router, origin):
         (lambda: native_edit_ok(r1, "merge", "/", tree), 50),
         (lambda: native_edit_ok(r1, "merge", "/", metric_map("M", 70)), 70),
         (lambda: native_edit_ok(r1, "remove", binding), 0),
-        (lambda: native_edit_ok(r1, "remove", RMAP + "/route-map[name='M']"), 0),
+        (lambda: native_edit_ok(r1, "remove", policy_model.at_route_map("M")), 0),
     ):
         commit()
         expect(rt3_med_is(at, origin, want), "the MED %s" % want, count=30)
