@@ -1099,8 +1099,9 @@ module frr-bgp {
         "Routes whose AS_PATH contains this router's AS up to this many
          times are accepted: on receipt the AS of the instance, a
          local-as and the confederation identifier, each for itself, and
-         at the import into a VRF the AS of that VRF. 0: none, also
-         where the group has a value. Unset: none (RFC 4271 loop
+         at the import into a VRF the AS of that VRF, in EVPN only
+         where it is the AS of the instance that has the neighbor. 0:
+         none, also where the group has a value. Unset: none (RFC 4271 loop
          detection).";
     }
     leaf allow-own-as-only-consecutive {

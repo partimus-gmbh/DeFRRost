@@ -674,9 +674,15 @@ extern void vpn_leak_map_input_changed(enum bgp_vpn_map_input input);
 /*
  * allow-own-as of peer has another value or route-map in this family, written
  * already: the release of the leak hold asks the VRFs again for its stored
- * routes, those it sent by VPN and those an instance exports.
+ * routes, those it sent by VPN, those an instance exports and those by EVPN.
  */
 extern void vpn_leak_allowance_changed(struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * received, a path of a unicast, a VPN or an EVPN table, came again after the
+ * VRFs may have been kept from it: they are asked for it by each way it has into
+ * the VPN table.
+ */
+extern void vpn_leak_received_ask(struct bgp_path_info *received);
 /*
  * That release: one walk over the VPN table for all neighbors whose setting has
  * a version from first on. A route that receipt would refuse now leaves every
