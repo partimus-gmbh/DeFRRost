@@ -2070,6 +2070,27 @@ EXTRA_DIST += \
 	tests/zebra/test_vown.py \
 	# end
 
+# its requests and messages. All of zebra but its main(), before a kernel in the program
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_vown_wire
+endif
+tests_zebra_test_vown_wire_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_vown_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_vown_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=dplane_intf_protodown -Wl,--wrap=dplane_intf_protodown_bits \
+	-Wl,--wrap=dplane_intf_protodown_read -Wl,--wrap=dplane_intf_addr_request \
+	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
+	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_ctx_get_req_id \
+	-Wl,--wrap=dplane_ctx_get_intf_pd_seq -Wl,--wrap=zfdb_gw_ask \
+	-Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_count -Wl,--wrap=zfdb_gw_pass_ends
+tests_zebra_test_vown_wire_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_vown_wire_SOURCES = tests/zebra/test_vown_wire.c
+EXTRA_DIST += \
+	tests/zebra/test_vown_wire.py \
+	# end
+
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
 endif

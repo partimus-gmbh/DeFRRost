@@ -7874,6 +7874,37 @@ static void protodown_look_order(void)
 	free_results(r, 7);
 }
 
+/* A request can name the bits of the reason: only those change, all with one message */
+static void protodown_bits(void)
+{
+	const uint32_t bit = 1u << if_netlink_get_frr_protodown_r_bit(), old = 1u << 3;
+	struct zebra_dplane_ctx *r[5];
+	int looks = 0;
+
+	pd_kernel.flag = true;
+	pd_kernel.reasons = old;
+	pd_norder = 0;
+	pd_says = NULL;
+	fk_clear(pd_kernel_answers);
+	gate_hold();
+	dplane_intf_protodown_bits(&tag_vxlan, true, old | bit, bit, 1);
+	assert(dplane_intf_protodown_read(&tag_vxlan, 51) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_intf_protodown_bits(&tag_vxlan, true, bit | old, old, 2);
+	assert(dplane_intf_protodown_read(&tag_vxlan, 52) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	gate_open();
+	take_results(r, 5);
+
+	for (int i = 0; i < 5; i++) {
+		if (dplane_ctx_get_op(r[i]) != DPLANE_OP_INTF_PROTODOWN_READ)
+			continue;
+		looks++;
+		assert(dplane_ctx_get_ifp_protodown_set(r[i]));
+		assert(dplane_ctx_get_ifp_rc_bitfield(r[i]) == (looks == 1 ? bit : old));
+	}
+	assert(looks == 2 && pd_norder == 4);
+	free_results(r, 5);
+}
+
 /* What is a reading of a look, and what is none. */
 static void protodown_look_answers(void)
 {
@@ -8848,6 +8879,7 @@ static const struct {
 	{ "fdb_dev_lost_errno", fdb_dev_lost_errno },
 	{ "fdb_dev_together_many", fdb_dev_together_many },
 	{ "protodown_look_order", protodown_look_order },
+	{ "protodown_bits", protodown_bits },
 	{ "protodown_look_answers", protodown_look_answers },
 	{ "protodown_look_each_answered", protodown_look_each_answered },
 	{ "fdb_br_messages", fdb_br_messages },

@@ -1186,6 +1186,9 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
  */
 enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
 					       bool frr_reason, uint32_t seq);
+/* The same with the bits of the reason, mask is not 0: they become what value has of them */
+enum zebra_dplane_result dplane_intf_protodown_bits(const struct interface *ifp, bool down,
+						    uint32_t mask, uint32_t value, uint32_t seq);
 /*
  * Look at ifp's protodown in the kernel. The look shows what every request
  * made before it did, and nothing of those after it. The answer goes from the

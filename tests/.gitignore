@@ -429,3 +429,4 @@ frr_northbound*
 /zebra/test_zebra_rnh_key
 /zebra/test_zebra_rnh_word
 /zebra/test_vown
+/zebra/test_vown_wire

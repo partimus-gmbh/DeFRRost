@@ -6396,6 +6396,12 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
 	return result;
 }
 
+enum zebra_dplane_result dplane_intf_protodown_bits(const struct interface *ifp, bool down,
+						    uint32_t mask, uint32_t value, uint32_t seq)
+{
+	return dplane_intf_protodown(ifp, down, !!value, seq);
+}
+
 enum zebra_dplane_result dplane_intf_protodown_read(const struct interface *ifp, uint32_t number)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
