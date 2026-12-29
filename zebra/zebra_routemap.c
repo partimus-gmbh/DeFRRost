@@ -977,12 +977,13 @@ static void zebra_rib_table_rm_update(const char *rmap)
  */
 static void zebra_nht_rm_update(const char *rmap)
 {
-	bool evaluated[AFI_MAX] = {};
 	struct zebra_vrf *zvrf;
 	bool bound = false;
 	struct vrf *vrf;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		bool evaluated[AFI_MAX] = {};
+
 		zvrf = vrf->info;
 		if (!zvrf)
 			continue;
@@ -994,7 +995,7 @@ static void zebra_nht_rm_update(const char *rmap)
 				if (IS_ZEBRA_DEBUG_EVENT)
 					zlog_debug("%s : %s rmap %s, route type %s", __func__,
 						   afi2str(afi), rmap, zebra_route_string(i));
-				/* There is single rib table for all protocols */
+				/* one table of the VRF for all protocols */
 				if (evaluated[afi] || !zvrf->table[afi][SAFI_UNICAST])
 					continue;
 				evaluated[afi] = true;
