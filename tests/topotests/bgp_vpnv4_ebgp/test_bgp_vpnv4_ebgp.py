@@ -85,8 +85,7 @@ def community_list(name, admin, local):
     community = {"global-admin": admin, "local-admin": local}
     entry = policy_model.entry(5, "permit", community=[community])
     lists = [policy_model.community_list(name, entry, form="standard")]
-    policy = policy_model.BGP_POLICY
-    return ("merge", "/" + policy, {policy: {"community-list": lists}})
+    return ("merge", policy_model.BGP_LISTS, policy_model.bgp_lists(community=lists))
 
 
 def _vrf1_lacks(router, prefix):

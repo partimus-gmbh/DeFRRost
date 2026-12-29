@@ -36,9 +36,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-BGP = "frr-bgp-route-map:"
-METRIC = "frr-route-map:set-metric"
-RMAP_IN = policy_model.at_route_map("RM_IN")
+MAP = "RM_IN"
 
 # the sequence of the entry: the route it matches and what it makes of it
 ROUTES = {
@@ -62,29 +60,28 @@ ROUTES = {
     ),
 }
 
-# the entry, the set action, its leaf, its value in frr.conf, another value
+# the entry, the set action, its value in frr.conf, another value
 CLAUSES = [
-    (10, "as-path-exclude", "exclude-as-path", "65010", "65011"),
-    (10, "as-path-replace", "replace-as-path", "any 65020", "any 65021"),
-    (10, "as-path-prepend", "prepend-as-path", "65030 65010", "65031"),
-    (10, "comm-list-delete", "comm-list-name-delete", "DEL", "NONE"),
-    (10, "set-community", "community-string", "65002:20 65002:99", "65002:21"),
-    (10, "comm-list-add", "comm-list-name-add", "ADD", "OTHER"),
-    (10, "large-comm-list-delete", "comm-list-name", "DEL", "NONE"),
+    (10, "as-path-exclude", "65010", "65011"),
+    (10, "as-path-replace", "any 65020", "any 65021"),
+    (10, "as-path-prepend", "65030 65010", "65031"),
+    (10, "comm-list-delete", "DEL", "NONE"),
+    (10, "set-community", "65002:20 65002:99", "65002:21"),
+    (10, "comm-list-add", "ADD", "OTHER"),
+    (10, "large-comm-list-delete", "DEL", "NONE"),
     (
         10,
         "set-large-community",
-        "large-community-string",
         "65002:0:20 65002:0:99",
         "65002:0:21",
     ),
-    (10, "set-extcommunity-none", "extcommunity-none", True, None),
-    (10, "extended-comm-list-delete", "comm-list-name", "DEL", "NONE"),
-    (10, "set-extcommunity-rt", "extcommunity-rt", "65002:1", "65002:7"),
-    (10, "set-extcommunity-soo", "extcommunity-soo", "65002:2", "65002:8"),
-    (10, "set-extcommunity-color", "extcommunity-color", "01:100", "01:101"),
-    (20, "comm-list-replace", "comm-list-name-replace", "REPLACE", "OTHER"),
-    (20, "set-community", "community-string", "65002:50 additive", "65002:51"),
+    (10, "set-extcommunity-none", True, None),
+    (10, "extended-comm-list-delete", "DEL", "NONE"),
+    (10, "set-extcommunity-rt", "65002:1", "65002:7"),
+    (10, "set-extcommunity-soo", "65002:2", "65002:8"),
+    (10, "set-extcommunity-color", "01:100", "01:101"),
+    (20, "comm-list-replace", "REPLACE", "OTHER"),
+    (20, "set-community", "65002:50 additive", "65002:51"),
 ]
 
 
@@ -145,28 +142,17 @@ def expect_route(router, sequence, metric, count=30):
     assert got == attributes, "%s with metric %s" % (prefix, metric)
 
 
-def action(sequence, identity):
-    return "%s/entry[sequence='%d']/set-action[action='%s']" % (
-        RMAP_IN,
-        sequence,
-        identity,
-    )
-
-
-def clause(sequence, *leaves):
-    "The merge of an entry's set actions, leaves as (identity, leaf, value)."
+def clause(sequence, *actions):
+    "The merge of an entry's set actions, each as (name, value)."
     return (
         "merge",
         policy_model.ROUTE_MAPS,
         policy_model.route_maps(
             policy_model.route_map(
-                "RM_IN",
+                MAP,
                 policy_model.entry(
                     sequence,
-                    actions=[
-                        policy_model.change(identity, {leaf: value})
-                        for identity, leaf, value in leaves
-                    ],
+                    actions=[policy_model.action(*action) for action in actions],
                 ),
             )
         ),
@@ -179,42 +165,32 @@ def test_order_after_load(tgen, sequence):
 
 
 @pytest.mark.parametrize(
-    "sequence,identity,leaf,value,other",
-    [case for case in CLAUSES if case[4] is not None],
+    "sequence,action,value,other",
+    [case for case in CLAUSES if case[3] is not None],
     ids=lambda v: str(v).replace(" ", "_"),
 )
-def test_order_after_edit(tgen, metrics, sequence, identity, leaf, value, other):
+def test_order_after_edit(tgen, metrics, sequence, action, value, other):
     "Another value and the first one again: the route is the same."
     r2 = tgen.gears["r2"]
     metric = next(metrics)
 
-    edit_ok(r2, *clause(sequence, (BGP + identity, BGP + leaf, other)))
-    edit_ok(
-        r2,
-        *clause(
-            sequence, (BGP + identity, BGP + leaf, value), (METRIC, "value", metric)
-        ),
-    )
+    edit_ok(r2, *clause(sequence, (action, other)))
+    edit_ok(r2, *clause(sequence, (action, value), ("set-metric", metric)))
     expect_route(r2, sequence, metric)
 
 
 @pytest.mark.parametrize(
-    "sequence,identity,leaf,value",
-    [case[:4] for case in CLAUSES],
+    "sequence,action,value",
+    [case[:3] for case in CLAUSES],
     ids=lambda v: str(v).replace(" ", "_"),
 )
-def test_order_after_removal(tgen, metrics, sequence, identity, leaf, value):
+def test_order_after_removal(tgen, metrics, sequence, action, value):
     "Removed and configured again: the route is the same."
     r2 = tgen.gears["r2"]
     metric = next(metrics)
 
-    edit_ok(r2, "delete", action(sequence, BGP + identity))
-    edit_ok(
-        r2,
-        *clause(
-            sequence, (BGP + identity, BGP + leaf, value), (METRIC, "value", metric)
-        ),
-    )
+    edit_ok(r2, "delete", policy_model.at_action(MAP, sequence, action))
+    edit_ok(r2, *clause(sequence, (action, value), ("set-metric", metric)))
     expect_route(r2, sequence, metric)
 
 

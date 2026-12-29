@@ -170,7 +170,7 @@ def test_import_map_writes_igp_metric(pe1):
     "The MED of an import is the metric to the next hop, also after a change."
     way = "%s/32 encap mpls 100 via 192.168.0.2 metric %d"
     neighbor = vrf_xpath("default", NEIGHBOR)
-    edit_ok(pe1, "merge", "/frr-route-map:lib", IGP_MAP)
+    edit_ok(pe1, "merge", policy_model.ROUTE_MAPS, IGP_MAP)
     # a next hop that need not be connected: a route of the kernel has a metric
     edit_ok(
         pe1,

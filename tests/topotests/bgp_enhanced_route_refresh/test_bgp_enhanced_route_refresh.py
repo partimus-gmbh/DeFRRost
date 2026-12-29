@@ -50,17 +50,13 @@ def _refresh_map(router, **sets):
     """Set the sets of entry 10 of route-map REFRESH_TEST: local_pref and
     metric."""
     actions = {
-        "local_pref": (
-            "frr-bgp-route-map:set-local-preference",
-            "frr-bgp-route-map:local-pref",
-            str,
-        ),
-        "metric": ("frr-route-map:set-metric", "value", int),
+        "local_pref": ("set-local-preference", str),
+        "metric": ("set-metric", int),
     }
     set_action = []
     for name, value in sets.items():
-        action, leaf, kind = actions[name]
-        set_action.append(policy_model.change(action, {leaf: kind(value)}))
+        action, kind = actions[name]
+        set_action.append(policy_model.action(action, kind(value)))
     edit_ok(
         router,
         "merge",

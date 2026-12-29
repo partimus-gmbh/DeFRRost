@@ -469,24 +469,12 @@ def test_aspa_match_survives_config_write():
 
     data = datastore(tgen.gears["r2"], "running", policy_model.ROUTE_MAPS)
     assert policy_model.ROUTE_MAP in data, data
-    maps = data[policy_model.ROUTE_MAP].get("route-map", [])
-    entries = [
-        entry
-        for rmap in maps
-        if rmap["name"] == "ASPA-IN"
-        for entry in rmap.get("entry", [])
-        if entry["sequence"] == 10
-    ]
-    assert len(entries) == 1, "ASPA-IN 10 missing from running: {}".format(data)
-    conditions = [
-        policy_model.value_of(match)
-        for match in entries[0].get("match-condition", [])
-        if match["condition"] == "frr-bgp-route-map:aspa"
-    ]
-    want = {
-        "frr-bgp-route-map:aspa-direction": "downstream",
-        "frr-bgp-route-map:aspa-state": "valid",
-    }
+    entry = policy_model.entry_at(data, "route-map", "ASPA-IN", 10)
+    assert entry is not None, "ASPA-IN 10 missing from running: {}".format(data)
+    conditions = policy_model.match_values(entry, "aspa")
+    want = policy_model.value_of(
+        policy_model.match("aspa", aspa_direction="downstream", aspa_state="valid")
+    )
     assert conditions == [want], "'match aspa' of ASPA-IN 10 is {}, expected {}".format(
         conditions, [want]
     )
