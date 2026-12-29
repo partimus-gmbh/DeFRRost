@@ -64,7 +64,6 @@ static struct rmap_cmd_name_head rmap_set_cmds[1] = {
 };
 
 static struct hash *route_map_get_dep_hash(route_map_event_t event);
-static void route_map_free_map(struct route_map *map);
 
 struct route_map_match_set_hooks rmap_match_set_hook;
 
@@ -550,9 +549,6 @@ int generic_set_delete(struct route_map_index *index,
 }
 
 
-/* Master list of route map. */
-struct route_map_list route_map_master = { NULL, NULL };
-
 /*
  * The daemon's hooks of a map. They are reached only through
  * rmap_hook_add(), rmap_hook_delete() and rmap_hook_event(), which hold
@@ -563,25 +559,6 @@ static struct {
 	void (*delete)(const char *name);
 	void (*event)(const char *name);
 } rmap_daemon_hooks;
-struct hash *route_map_master_hash = NULL;
-
-static unsigned int route_map_hash_key_make(const void *p)
-{
-	const struct route_map *map = p;
-	return string_hash_make(map->name);
-}
-
-static bool route_map_hash_cmp(const void *p1, const void *p2)
-{
-	const struct route_map *map1 = p1;
-	const struct route_map *map2 = p2;
-
-	if (!strcmp(map1->name, map2->name))
-		return true;
-
-	return false;
-}
-
 enum route_map_upd8_type {
 	ROUTE_MAP_ADD = 1,
 	ROUTE_MAP_DEL,
@@ -620,9 +597,11 @@ struct route_map_dep_data {
 static struct hash *route_map_dep_hash[ROUTE_MAP_DEP_MAX];
 
 static unsigned int route_map_dep_hash_make_key(const void *p);
-static void route_map_clear_all_references(char *rmap_name);
 static void route_map_rule_delete(struct route_map_index *index, struct route_map_rule_list *,
 				  struct route_map_rule *);
+static void route_map_rule_dep_update(struct route_map_index *index, struct route_map_rule *rule,
+				      bool depends);
+static route_map_event_t get_route_map_delete_event(route_map_event_t type);
 static int route_map_dep_update(struct hash *dephash, const char *dep_name, const char *rmap_name,
 				route_map_event_t type);
 
@@ -664,65 +643,67 @@ void route_map_notify_event(const char *name)
 	route_map_notify_dependencies(name, RMAP_EVENT_CALL_ADDED);
 }
 
-/* New route map allocation. Please note route map's name must be
-   specified. */
-static struct route_map *route_map_new(const char *name)
+static struct route_map *route_map_of(struct policy_object *obj)
 {
-	struct route_map *new;
-
-	new = XCALLOC(MTYPE_ROUTE_MAP, sizeof(struct route_map));
-	new->name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
-	QOBJ_REG(new, route_map);
-	return new;
+	return obj ? container_of(obj, struct route_map, obj) : NULL;
 }
 
-/* Add new name to route_map. */
+static struct policy_object *route_map_object_new(const char *name)
+{
+	struct route_map *map = XCALLOC(MTYPE_ROUTE_MAP, sizeof(struct route_map));
+
+	map->name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
+	map->obj.name = map->name;
+	QOBJ_REG(map, route_map);
+	return &map->obj;
+}
+
+static void route_map_object_free(struct policy_object *obj)
+{
+	struct route_map *map = route_map_of(obj);
+
+	QOBJ_UNREG(map);
+	rmap_index_free(map);
+	XFREE(MTYPE_ROUTE_MAP_NAME, map->name);
+	XFREE(MTYPE_ROUTE_MAP, map);
+}
+
+static void route_map_entry_exchange(struct policy_object *obj, void *out, void *in);
+static void route_map_entry_free(struct policy_object *obj, void *part);
+
+/* A part of a map is one entry (struct route_map_index). */
+static const struct policy_object_ops route_map_object_ops = {
+	.object_new = route_map_object_new,
+	.object_free = route_map_object_free,
+	.exchange = route_map_entry_exchange,
+	.part_free = route_map_entry_free,
+};
+
+static void __attribute__((_CONSTRUCTOR(1000))) route_map_object_setup(void)
+{
+	policy_object_ops_set(POLICY_ROUTE_MAP, &route_map_object_ops);
+}
+
+struct route_map *route_map_next(struct route_map *map)
+{
+	struct policy_object *obj = map ? &map->obj : NULL;
+
+	do
+		obj = policy_object_next(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, obj);
+	while (obj && !obj->present);
+	return route_map_of(obj);
+}
+
+/* Something defines the name again, or for the first time. */
 static struct route_map *route_map_add(const char *name)
 {
-	struct route_map *map, *exist;
-	struct route_map_list *list;
+	struct route_map *map;
 
-	map = route_map_new(name);
-	list = &route_map_master;
-
-	/*
-	 * Add map to the hash
-	 *
-	 * If the map already exists in the hash, then we know that
-	 * FRR is now in a sequence of delete/create.
-	 * All FRR needs to do here is set the to_be_processed
-	 * bit (to inherit from the old one
-	 */
-	exist = hash_release(route_map_master_hash, map);
-	if (exist) {
-		/*
-		 * A deleted map a delayed update or the policy hold still
-		 * keeps stays in the list, out of the hash, until that ends
-		 * (route_map_walk_update_list() acts on the name once).
-		 */
-		map->to_be_processed = exist->to_be_processed;
-		if (!exist->to_be_processed && !exist->hold_kept)
-			route_map_free_map(exist);
-	}
-	hash_get(route_map_master_hash, map, hash_alloc_intern);
-
-	/* Add new entry to the head of the list to match how it is added in the
-	 * hash table. This is to ensure that if the same route-map has been
-	 * created more than once and then marked for deletion (which can happen
-	 * if prior deletions haven't completed as BGP hasn't yet done the
-	 * route-map processing), the order of the entities is the same in both
-	 * the list and the hash table. Otherwise, since there is nothing to
-	 * distinguish between the two entries, the wrong entry could get freed.
-	 * TODO: This needs to be re-examined to handle it better - e.g., revive
-	 * a deleted entry if the route-map is created again.
-	 */
-	map->prev = NULL;
-	map->next = list->head;
-	if (list->head)
-		list->head->prev = map;
-	list->head = map;
-	if (!list->tail)
-		list->tail = map;
+	map = route_map_of(policy_object_define(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name));
+	map->optimization_disabled = false;
+	map->applied = 0;
+	map->applied_clear = 0;
+	map->time_ns = 0;
 
 	/* Execute hook. */
 	if (rmap_daemon_hooks.add) {
@@ -735,98 +716,40 @@ static struct route_map *route_map_add(const char *name)
 	return map;
 }
 
-/* this is supposed to be called post processing by
- * the delete hook function. Don't invoke delete_hook
- * again in this routine.
- */
-static void route_map_free_map(struct route_map *map)
-{
-	struct route_map_list *list;
-	struct route_map_index *index;
-
-	if (map == NULL)
-		return;
-
-	while ((index = map->head) != NULL)
-		route_map_index_delete(index, 0);
-
-	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
-		zlog_debug("Deleting route-map %s", map->name);
-
-	list = &route_map_master;
-
-	QOBJ_UNREG(map);
-
-	if (map->next)
-		map->next->prev = map->prev;
-	else
-		list->tail = map->prev;
-
-	if (map->prev)
-		map->prev->next = map->next;
-	else
-		list->head = map->next;
-
-	rmap_index_free(map);
-
-	/* a kept map of the name may have left the hash to a newer one */
-	if (hash_lookup(route_map_master_hash, map) == map)
-		hash_release(route_map_master_hash, map);
-	XFREE(MTYPE_ROUTE_MAP_NAME, map->name);
-	XFREE(MTYPE_ROUTE_MAP, map);
-}
-
-/* Route map delete from list. */
+/* Nothing defines the map any more. The object stays for whoever holds it. */
 void route_map_delete(struct route_map *map)
 {
-	struct route_map_index *index;
-	char *name;
+	const char *name = map->name;
 
-	while ((index = map->head) != NULL)
-		route_map_index_delete(index, 0);
+	policy_object_hold(&map->obj);
+	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
+		zlog_debug("Deleting route-map %s", name);
 
-	name = map->name;
-	map->head = NULL;
+	while (map->head)
+		route_map_index_delete(map->head, 0);
+	policy_object_undefine(&map->obj);
 
-	/* Clear all dependencies */
-	route_map_clear_all_references(name);
-	map->deleted = true;
 	/* Execute deletion hook. */
 	if (rmap_daemon_hooks.delete) {
 		rmap_hook_delete(name);
 		route_map_notify_dependencies(name, RMAP_EVENT_CALL_DELETED);
 	}
-
-	if (policy_hold_active()) {
-		map->hold_kept = true;
+	if (policy_hold_active())
 		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
-		return;
-	}
-
-	if (!map->to_be_processed) {
-		route_map_free_map(map);
-	}
+	else
+		map->use_count = 0;
+	policy_object_release(&map->obj);
 }
 
 /* Lookup route map by route map name string. */
 struct route_map *route_map_lookup_by_name(const char *name)
 {
-	struct route_map *map;
-	struct route_map tmp_map;
+	struct policy_object *obj;
 
 	if (!name)
 		return NULL;
-
-	// map.deleted is false via memset
-	memset(&tmp_map, 0, sizeof(tmp_map));
-	tmp_map.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
-	map = hash_lookup(route_map_master_hash, &tmp_map);
-	XFREE(MTYPE_ROUTE_MAP_NAME, tmp_map.name);
-
-	if (map && map->deleted)
-		return NULL;
-
-	return map;
+	obj = policy_object_find(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name);
+	return obj && obj->present ? route_map_of(obj) : NULL;
 }
 
 /* Simple helper to warn if route-map does not exist. */
@@ -844,40 +767,26 @@ struct route_map *route_map_lookup_warn_noexist(struct vty *vty, const char *nam
 int route_map_mark_updated(const char *name)
 {
 	struct route_map *map;
-	int ret = -1;
-	struct route_map tmp_map;
 
 	if (!name)
-		return (ret);
-
-	map = route_map_lookup_by_name(name);
-
-	/* If we did not find the routemap with deleted=false try again
-	 * with deleted=true
-	 */
-	if (!map) {
-		memset(&tmp_map, 0, sizeof(tmp_map));
-		tmp_map.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
-		tmp_map.deleted = true;
-		map = hash_lookup(route_map_master_hash, &tmp_map);
-		XFREE(MTYPE_ROUTE_MAP_NAME, tmp_map.name);
-	}
-
-	if (map) {
+		return -1;
+	map = route_map_of(policy_object_find(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name));
+	if (!map)
+		return -1;
+	if (!map->to_be_processed) {
+		/* the update that is to come holds the map, which may be gone then */
+		policy_object_hold(&map->obj);
 		map->to_be_processed = true;
-		ret = 0;
 	}
-
-	return (ret);
+	return 0;
 }
 
 static void route_map_clear_updated(struct route_map *map)
 {
-	if (map) {
-		map->to_be_processed = false;
-		if (map->deleted && !map->hold_kept)
-			route_map_free_map(map);
-	}
+	if (!map->to_be_processed)
+		return;
+	map->to_be_processed = false;
+	policy_object_release(&map->obj);
 }
 
 /* Lookup route map.  If there isn't route map create one and return
@@ -893,36 +802,26 @@ struct route_map *route_map_get(const char *name)
 	return map;
 }
 
-/*
- * A name can be held by a deleted map a delayed update keeps and by the
- * map made again under it (route_map_add()). The daemon acts on the name
- * once, then every marked map is cleared and a deleted one freed.
- */
+/* The map behind map in the order of the names, whether something defines it or not. */
+static struct route_map *route_map_object_next(struct route_map *map)
+{
+	return route_map_of(policy_object_next(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG,
+					       map ? &map->obj : NULL));
+}
+
+/* The daemon acts on every marked name, also on one that is gone, then the marks go. */
 void route_map_walk_update_list(void (*route_map_update_fn)(char *name))
 {
-	struct route_map *node;
-	struct route_map *nnode = NULL;
-	struct route_map *seen;
-	bool done;
+	struct route_map *map, *next;
 
-	for (node = route_map_master.head; node; node = node->next) {
-		if (!node->to_be_processed)
-			continue;
-		done = false;
-		for (seen = route_map_master.head; seen != node; seen = seen->next)
-			if (seen->to_be_processed && !strcmp(seen->name, node->name)) {
-				done = true;
-				break;
-			}
-		/* DD: Should we add any thread yield code here */
-		if (!done)
-			route_map_update_fn(node->name);
-	}
+	/* DD: Should we add any thread yield code here */
+	for (map = route_map_object_next(NULL); map; map = route_map_object_next(map))
+		if (map->to_be_processed)
+			route_map_update_fn(map->name);
 
-	for (node = route_map_master.head; node; node = nnode) {
-		nnode = node->next;
-		if (node->to_be_processed)
-			route_map_clear_updated(node);
+	for (map = route_map_object_next(NULL); map; map = next) {
+		next = route_map_object_next(map);
+		route_map_clear_updated(map);
 	}
 }
 
@@ -1171,14 +1070,6 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 	}
 }
 
-static int sort_route_map(const void **map1, const void **map2)
-{
-	const struct route_map *m1 = *map1;
-	const struct route_map *m2 = *map2;
-
-	return strcmp(m1->name, m2->name);
-}
-
 static int vty_show_route_map(struct vty *vty, const char *name, bool use_json)
 {
 	struct route_map *map;
@@ -1199,19 +1090,8 @@ static int vty_show_route_map(struct vty *vty, const char *name, bool use_json)
 				frr_protonameinst, name);
 		}
 	} else {
-
-		struct list *maplist = list_new();
-		struct listnode *ln;
-
-		for (map = route_map_master.head; map; map = map->next)
-			listnode_add(maplist, map);
-
-		list_sort(maplist, sort_route_map);
-
-		for (ALL_LIST_ELEMENTS_RO(maplist, ln, map))
+		for (map = route_map_next(NULL); map; map = route_map_next(map))
 			vty_show_route_map_entry(vty, map, json);
-
-		list_delete(&maplist);
 	}
 
 	return vty_json(vty, json);
@@ -1220,35 +1100,24 @@ static int vty_show_route_map(struct vty *vty, const char *name, bool use_json)
 /* Unused route map details */
 static int vty_show_unused_route_map(struct vty *vty, bool uj)
 {
-	struct list *maplist = list_new();
-	struct listnode *ln;
 	struct route_map *map;
 	json_object *json = NULL;
+	bool unused = false;
 
 	if (uj)
 		json = json_object_new_object();
 
-	for (map = route_map_master.head; map; map = map->next) {
-		/* If use_count is zero, No protocol is using this routemap.
-		 * so adding to the list.
-		 */
-		if (!map->use_count)
-			listnode_add(maplist, map);
-	}
-
-	if (maplist->count > 0) {
-		if (!uj)
+	/* If use_count is zero, no protocol is using the map. */
+	for (map = route_map_next(NULL); map; map = route_map_next(map)) {
+		if (map->use_count)
+			continue;
+		if (!unused && !uj)
 			vty_out(vty, "\n%s:\n", frr_protonameinst);
-		list_sort(maplist, sort_route_map);
-
-		for (ALL_LIST_ELEMENTS_RO(maplist, ln, map))
-			vty_show_route_map_entry(vty, map, json);
-	} else {
-		if (!uj)
-			vty_out(vty, "\n%s: None\n", frr_protonameinst);
+		unused = true;
+		vty_show_route_map_entry(vty, map, json);
 	}
-
-	list_delete(&maplist);
+	if (!unused && !uj)
+		vty_out(vty, "\n%s: None\n", frr_protonameinst);
 
 	if (uj)
 		vty_json(vty, json);
@@ -1269,18 +1138,83 @@ static struct route_map_index *route_map_index_new(void)
 	return new;
 }
 
-/* Free route map index. */
-void route_map_index_delete(struct route_map_index *index, int notify)
+/*
+ * What rule, or the entry's call of a map, depends on is in the tables while
+ * the entry is one of its map (linked).
+ */
+static void route_map_entry_depend(struct route_map_index *index, bool depends)
 {
+	struct route_map_rule *rule;
+
+	for (rule = index->match_list.head; rule; rule = rule->next)
+		route_map_rule_dep_update(index, rule, depends);
+	for (rule = index->set_list.head; rule; rule = rule->next)
+		route_map_rule_dep_update(index, rule, depends);
+	/* lib/routemap_northbound.c registers a call it gives to an entry of a map */
+	if (index->nextrm && route_map_dep_hash[ROUTE_MAP_DEP_RMAP])
+		route_map_dep_update(route_map_dep_hash[ROUTE_MAP_DEP_RMAP], index->nextrm,
+				     index->map->name,
+				     depends ? RMAP_EVENT_CALL_ADDED : RMAP_EVENT_CALL_DELETED);
+}
+
+static void route_map_entry_unlink(struct route_map *map, struct route_map_index *index)
+{
+	rmap_index_entry_leaves(index);
+	route_map_entry_depend(index, false);
+
+	if (index->next)
+		index->next->prev = index->prev;
+	else
+		map->tail = index->prev;
+	if (index->prev)
+		index->prev->next = index->next;
+	else
+		map->head = index->next;
+	index->next = index->prev = NULL;
+	index->linked = false;
+}
+
+/* The place of an entry is its sequence. */
+static void route_map_entry_link(struct route_map *map, struct route_map_index *index)
+{
+	struct route_map_index *prev = map->tail;
+
+	while (prev && prev->pref >= index->pref)
+		prev = prev->prev;
+	index->prev = prev;
+	index->next = prev ? prev->next : map->head;
+	if (index->next)
+		index->next->prev = index;
+	else
+		map->tail = index;
+	if (prev)
+		prev->next = index;
+	else
+		map->head = index;
+	index->linked = true;
+
+	route_map_entry_depend(index, true);
+	rmap_index_entry_enters(index);
+}
+
+static void route_map_entry_exchange(struct policy_object *obj, void *out, void *in)
+{
+	struct route_map *map = route_map_of(obj);
+
+	if (out)
+		route_map_entry_unlink(map, out);
+	if (in)
+		route_map_entry_link(map, in);
+}
+
+/* The entry is none of its map any more. */
+static void route_map_entry_free(struct policy_object *obj, void *part)
+{
+	struct route_map_index *index = part;
 	struct routemap_hook_context *rhc;
 	struct route_map_rule *rule;
 
 	QOBJ_UNREG(index);
-	rmap_index_entry_leaves(index);
-
-	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
-		zlog_debug("Deleting route-map %s sequence %d",
-			   index->map->name, index->pref);
 
 	/* Free route map entry description. */
 	XFREE(MTYPE_TMP, index->description);
@@ -1289,38 +1223,28 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 	while ((rhc = TAILQ_FIRST(&index->rhclist)) != NULL)
 		routemap_hook_context_free(rhc);
 
-	/* Free route match. */
 	while ((rule = index->match_list.head) != NULL)
 		route_map_rule_delete(index, &index->match_list, rule);
-
-	/* Free route set. */
 	while ((rule = index->set_list.head) != NULL)
 		route_map_rule_delete(index, &index->set_list, rule);
 
-	/* Remove index from route map list. */
-	if (index->next)
-		index->next->prev = index->prev;
-	else
-		index->map->tail = index->prev;
-
-	if (index->prev)
-		index->prev->next = index->next;
-	else
-		index->map->head = index->next;
-
-	/*
-	 * Free 'char *nextrm' if not NULL, with the dependency of the map on
-	 * the map it calls (lib/routemap_northbound.c registers it).
-	 */
-	if (index->nextrm && route_map_dep_hash[ROUTE_MAP_DEP_RMAP])
-		route_map_dep_update(route_map_dep_hash[ROUTE_MAP_DEP_RMAP], index->nextrm,
-				     index->map->name, RMAP_EVENT_CALL_DELETED);
 	XFREE(MTYPE_ROUTE_MAP_NAME, index->nextrm);
+	XFREE(MTYPE_ROUTE_MAP_INDEX, index);
+}
+
+/* Take an entry out of its map. */
+void route_map_index_delete(struct route_map_index *index, int notify)
+{
+	struct route_map *map = index->map;
+
+	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
+		zlog_debug("Deleting route-map %s sequence %d", map->name, index->pref);
+
+	policy_object_edit(&map->obj, index, NULL);
 
 	/* Execute event hook. */
 	if (notify)
-		route_map_notify_event(index->map->name);
-	XFREE(MTYPE_ROUTE_MAP_INDEX, index);
+		route_map_notify_event(map->name);
 }
 
 /* Lookup index from route map. */
@@ -1342,7 +1266,6 @@ static struct route_map_index *
 route_map_index_add(struct route_map *map, enum route_map_type type, int pref)
 {
 	struct route_map_index *index;
-	struct route_map_index *point;
 
 	/* Allocate new route map inex. */
 	index = route_map_index_new();
@@ -1350,30 +1273,7 @@ route_map_index_add(struct route_map *map, enum route_map_type type, int pref)
 	index->type = type;
 	index->pref = pref;
 
-	/* Compare preference. */
-	for (point = map->head; point; point = point->next)
-		if (point->pref >= pref)
-			break;
-
-	if (map->head == NULL) {
-		map->head = map->tail = index;
-	} else if (point == NULL) {
-		index->prev = map->tail;
-		map->tail->next = index;
-		map->tail = index;
-	} else if (point == map->head) {
-		index->next = map->head;
-		map->head->prev = index;
-		map->head = index;
-	} else {
-		index->next = point;
-		index->prev = point->prev;
-		if (point->prev)
-			point->prev->next = index;
-		point->prev = index;
-	}
-
-	rmap_index_entry_enters(index);
+	policy_object_edit(&map->obj, NULL, index);
 
 	/* Execute event hook. */
 	route_map_notify_event(map->name);
@@ -1517,8 +1417,6 @@ static void route_map_set_rule_insert(struct route_map_rule_list *list, struct r
 		list->head = rule;
 }
 
-static route_map_event_t get_route_map_delete_event(route_map_event_t type);
-
 /* Whether event is the ADDED event of a kind of named entity a rule can depend on. */
 static bool route_map_event_is_dependency(route_map_event_t event)
 {
@@ -1579,7 +1477,24 @@ static void route_map_rule_depend(struct route_map_index *index, struct route_ma
 	memcpy(rule->dep_name, name, len);
 	rule->dep_name[len] = '\0';
 	rule->dep_event = event;
-	route_map_dep_update(dephash, rule->dep_name, index->map->name, event);
+	if (index->linked)
+		route_map_rule_dep_update(index, rule, true);
+}
+
+/* Register the dependency of rule, if it has one, or take it back. */
+static void route_map_rule_dep_update(struct route_map_index *index, struct route_map_rule *rule,
+				      bool depends)
+{
+	route_map_event_t event = rule->dep_event;
+	struct hash *dephash;
+
+	if (!rule->dep_name)
+		return;
+	if (!depends)
+		event = get_route_map_delete_event(event);
+	dephash = route_map_get_dep_hash(event);
+	if (dephash)
+		route_map_dep_update(dephash, rule->dep_name, index->map->name, event);
 }
 
 /*
@@ -1590,16 +1505,9 @@ static void route_map_rule_depend(struct route_map_index *index, struct route_ma
 static void route_map_rule_delete(struct route_map_index *index, struct route_map_rule_list *list,
 				  struct route_map_rule *rule)
 {
-	route_map_event_t deleted;
-	struct hash *dephash;
-
-	if (rule->dep_name) {
-		deleted = get_route_map_delete_event(rule->dep_event);
-		dephash = route_map_get_dep_hash(deleted);
-		if (dephash)
-			route_map_dep_update(dephash, rule->dep_name, index->map->name, deleted);
-		XFREE(MTYPE_ROUTE_MAP_NAME, rule->dep_name);
-	}
+	if (index->linked)
+		route_map_rule_dep_update(index, rule, false);
+	XFREE(MTYPE_ROUTE_MAP_NAME, rule->dep_name);
 
 	if (rule->cmd->func_free)
 		(*rule->cmd->func_free)(rule->value);
@@ -2237,44 +2145,6 @@ static bool route_map_dep_hash_cmp(const void *p1, const void *p2)
 		== 0);
 }
 
-static void route_map_clear_reference(struct hash_bucket *bucket, void *arg)
-{
-	struct route_map_dep *dep = bucket->data;
-	struct route_map_dep_data *dep_data = NULL, tmp_dep_data;
-
-	memset(&tmp_dep_data, 0, sizeof(tmp_dep_data));
-	tmp_dep_data.rname = arg;
-	dep_data = hash_release(dep->dep_rmap_hash, &tmp_dep_data);
-	if (dep_data) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
-			zlog_debug("Clearing reference for %s to %s count: %d",
-				   dep->dep_name, tmp_dep_data.rname,
-				   dep_data->refcnt);
-
-		XFREE(MTYPE_ROUTE_MAP_NAME, dep_data->rname);
-		XFREE(MTYPE_ROUTE_MAP_DEP_DATA, dep_data);
-	}
-	if (!dep->dep_rmap_hash->count) {
-		dep = hash_release(dep->this_hash, (void *)dep->dep_name);
-		hash_clean_and_free(&dep->dep_rmap_hash, NULL);
-		XFREE(MTYPE_ROUTE_MAP_NAME, dep->dep_name);
-		XFREE(MTYPE_ROUTE_MAP_DEP, dep);
-	}
-}
-
-static void route_map_clear_all_references(char *rmap_name)
-{
-	int i;
-
-	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
-		zlog_debug("Clearing references for %s", rmap_name);
-
-	for (i = 1; i < ROUTE_MAP_DEP_MAX; i++) {
-		hash_iterate(route_map_dep_hash[i], route_map_clear_reference,
-			     (void *)rmap_name);
-	}
-}
-
 static unsigned int route_map_dep_data_hash_make_key(const void *p)
 {
 	const struct route_map_dep_data *dep_data = p;
@@ -2633,33 +2503,23 @@ void route_map_hold_callers(const char *name, void (*fn)(const char *map, void *
 
 void route_map_hold_release(const char *name, bool existed_before)
 {
-	struct route_map *live = route_map_lookup_by_name(name);
-	struct route_map *kept, *map;
+	struct policy_object *obj;
 
-	for (kept = route_map_master.head; kept; kept = kept->next)
-		if (kept->hold_kept && !strcmp(kept->name, name))
-			break;
-
-	if (live && !existed_before) {
-		if (rmap_daemon_hooks.add)
+	if (route_map_lookup_by_name(name)) {
+		if (existed_before) {
+			if (rmap_daemon_hooks.event)
+				rmap_daemon_hooks.event(name);
+		} else if (rmap_daemon_hooks.add)
 			rmap_daemon_hooks.add(name);
-	} else if (live) {
-		if (rmap_daemon_hooks.event)
-			rmap_daemon_hooks.event(name);
-	} else if (kept || existed_before) {
-		if (rmap_daemon_hooks.delete)
-			rmap_daemon_hooks.delete(name);
+		return;
 	}
 
-	/* the hook may have marked it for a delayed update: it waits then */
-	for (map = route_map_master.head; map; map = kept) {
-		kept = map->next;
-		if (!map->hold_kept || strcmp(map->name, name))
-			continue;
-		map->hold_kept = false;
-		if (!map->to_be_processed)
-			route_map_free_map(map);
-	}
+	if (rmap_daemon_hooks.delete)
+		rmap_daemon_hooks.delete(name);
+	/* the hook unbound the map where it was used */
+	obj = policy_object_find(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name);
+	if (obj)
+		route_map_of(obj)->use_count = 0;
 }
 
 /* VTY related functions. */
@@ -2696,7 +2556,7 @@ DEFPY (rmap_clear_counters,
 			return CMD_SUCCESS;
 		}
 	} else {
-		for (map = route_map_master.head; map; map = map->next)
+		for (map = route_map_next(NULL); map; map = route_map_next(map))
 			clear_route_map_helper(map);
 	}
 
@@ -2841,6 +2701,7 @@ void route_map_rule_tag_free(void *rule)
 void route_map_finish(void)
 {
 	int i;
+	struct route_map *map, *next;
 	struct route_map_rule_cmd_proxy *proxy;
 
 	/* these 2 hash tables have INIT_HASH initializers, so the "default"
@@ -2867,16 +2728,18 @@ void route_map_finish(void)
 	rmap_daemon_hooks.event = NULL;
 
 	/* cleanup route_map */
-	while (route_map_master.head) {
-		struct route_map *map = route_map_master.head;
-		map->to_be_processed = false;
-		route_map_delete(map);
+	for (map = route_map_object_next(NULL); map; map = next) {
+		next = route_map_object_next(map);
+		policy_object_hold(&map->obj);
+		if (map->obj.present)
+			route_map_delete(map);
+		route_map_clear_updated(map);
+		policy_object_release(&map->obj);
 	}
 
 	for (i = 1; i < ROUTE_MAP_DEP_MAX; i++)
 		hash_clean_and_free(&route_map_dep_hash[i], NULL);
 
-	hash_clean_and_free(&route_map_master_hash, NULL);
 	policy_hold_engine_set(POLICY_ROUTE_MAP, false);
 }
 
@@ -2958,10 +2821,6 @@ DEFUN_HIDDEN(show_route_map_pfx_tbl, show_route_map_pfx_tbl_cmd,
 void route_map_init_new(bool in_backend)
 {
 	int i;
-
-	route_map_master_hash =
-		hash_create_size(8, route_map_hash_key_make, route_map_hash_cmp,
-				 "Route Map Master Hash");
 
 	for (i = 1; i < ROUTE_MAP_DEP_MAX; i++)
 		route_map_dep_hash[i] = hash_create_size(

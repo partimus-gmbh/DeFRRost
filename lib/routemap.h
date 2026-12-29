@@ -11,6 +11,7 @@
 #include "memory.h"
 #include "qobj.h"
 #include "vty.h"
+#include "policy_object.h"
 #include "lib/plist.h"
 #include "lib/plist_int.h"
 
@@ -193,6 +194,8 @@ struct routemap_hook_context;
 /* Route map index structure. */
 struct route_map_index {
 	struct route_map *map;
+	/* one of the entries of map now (policy_object_edit()) */
+	bool linked;
 	char *description;
 
 	/* Preference of this route map rule. */
@@ -252,8 +255,12 @@ DECLARE_QOBJ_TYPE(route_map_index);
 
 struct rmap_index;
 
-/* Route map list structure. */
+/*
+ * The route-map of a name (lib/policy_object.h): one object, whatever its
+ * entries are, also while nothing defines the name.
+ */
 struct route_map {
+	struct policy_object obj;
 	/* Name of route map. */
 	char *name;
 
@@ -261,18 +268,8 @@ struct route_map {
 	struct route_map_index *head;
 	struct route_map_index *tail;
 
-	/* Make linked list. */
-	struct route_map *next;
-	struct route_map *prev;
-
-	/* Maintain update info */
-	bool to_be_processed; /* True if modification isn't acted on yet */
-	bool deleted;         /* If 1, then this node will be deleted */
-	/*
-	 * Deleted under the policy hold, kept until its delete hook ran
-	 * (lib/policy_hold.h). Freed when this and to_be_processed are false.
-	 */
-	bool hold_kept;
+	/* A change the daemon has not acted on yet. It holds the map. */
+	bool to_be_processed;
 	bool optimization_disabled;
 
 	/* How many times have we applied this route-map */
@@ -1135,14 +1132,8 @@ struct route_map_match_set_hooks {
 
 extern struct route_map_match_set_hooks rmap_match_set_hook;
 
-/* Making route map list. */
-struct route_map_list {
-	struct route_map *head;
-	struct route_map *tail;
-};
-
-extern struct route_map_list route_map_master;
-
+/* The defined map behind map in the order of the names, the first one for NULL. */
+extern struct route_map *route_map_next(struct route_map *map);
 extern struct route_map *route_map_get(const char *name);
 extern void route_map_delete(struct route_map *map);
 extern struct route_map_index *route_map_index_get(struct route_map *map,

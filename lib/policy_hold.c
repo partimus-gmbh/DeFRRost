@@ -25,6 +25,8 @@ struct policy_hold_rec {
 
 /* the begins not ended yet */
 static unsigned int hold_depth;
+/* the same, also while the hooks run (hold_depth is 0 then): the commit of the objects */
+static unsigned int commit_depth;
 /* the daemon released the hold from its own applied point: the end calls nothing again */
 static bool dispatched;
 /* what changed under the hold, one record per (kind, afi, name) */
@@ -45,6 +47,8 @@ bool policy_hold_active(void)
 void policy_hold_begin(void)
 {
 	hold_depth++;
+	if (commit_depth++ == 0)
+		policy_commit_begin();
 }
 
 static void record_add(enum policy_kind kind, int afi, const char *name)
@@ -189,9 +193,11 @@ void policy_hold_dispatch(const struct nb_config_cbs *changes, const struct lyd_
 void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
 {
 	assert(hold_depth > 0);
-	if (--hold_depth > 0)
-		return;
-	/* after a dispatch only what was recorded since, the transaction's changes are done */
-	hold_release(dispatched ? NULL : changes, old_tree);
-	dispatched = false;
+	if (--hold_depth == 0) {
+		/* after a dispatch only what was recorded since, the transaction's changes are done */
+		hold_release(dispatched ? NULL : changes, old_tree);
+		dispatched = false;
+	}
+	if (--commit_depth == 0)
+		policy_commit_end();
 }
