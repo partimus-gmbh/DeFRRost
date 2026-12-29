@@ -660,6 +660,7 @@ tests/lib/northbound/test_roots_closed.c
 tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
+tests/lib/policy_cases.h
 tests/lib/routemap_family.h
 tests/lib/routemap_object.h
 tests/lib/test_buffer_octets.c
@@ -704,6 +705,7 @@ tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c
 tests/lib/test_policy_hold_no_engine.c
 tests/lib/test_policy_index.c
+tests/lib/test_policy_model.c
 tests/lib/test_policy_object.c
 tests/lib/test_policy_prefix_orf.c
 tests/lib/test_policy_prefix_set.c

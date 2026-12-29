@@ -1,0 +1,847 @@
+# Policies, and what becomes of them. A case has the data of frr-policy on one line,
+# then "schema TEXT" where the schema refuses it, else the places that name a chain
+# ("bind PLACE FAMILY CHAIN..."), then "refused TEXT" where the check of the
+# binding does. The text is a part of the message.
+
+case aliases
+data {"frr-policy:policy":{"community-alias":[{"name":"CUST","value":{"community":[{"global-admin":64500,"local-admin":100}]}}],"large-community-alias":[{"name":"CUST-L","value":{"large-community":[{"global-admin":64500,"local-data-1":1,"local-data-2":2}]}}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community-alias":"CUST","large-community-alias":"CUST-L"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case all-26-places
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"V4"},"action":{"type":"accept"}}],"default-action":{"type":"reject"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+bind export-policy ipv4-unicast P
+bind unsuppress-policy ipv4-unicast P
+bind allow-own-as-policy ipv4-unicast P
+bind advertise-policy ipv4-unicast P
+bind condition-policy ipv4-unicast P
+bind default-originate ipv4-unicast P
+bind rib-policy ipv4-unicast P
+bind network ipv4-unicast P
+bind aggregate ipv4-unicast P
+bind suppress-policy ipv4-unicast P
+bind redistribute ipv4-unicast P
+bind vpn-leaking-import ipv4-unicast P
+bind vpn-leaking-export ipv4-unicast P
+bind srv6-sid-export ipv4-unicast P
+bind static-route ipv4-vpn P
+bind ip-prefix-routes ipv4-unicast P
+bind install-filter ipv4-unicast P
+bind install-filter ipv6-unicast P
+bind next-hop-filter ipv4-unicast P
+bind next-hop-filter ipv6-unicast P
+bind kernel-table-import ipv4-unicast P
+
+case as-path-in-order
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","as-path":{"exclude":{"as-number":[64600]},"replace":{"as-number":64601,"with":"local-as"},"prepend":{"last-as":[null],"repeat":2}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case as-path
+data {"frr-policy:policy":{"prefix-list":[{"name":"MIGRATED-SITE","prefix":[{"ip-prefix":"198.18.4.0/24","type":"exact"}]}],"as-path-list":[{"name":"PRIVATE-AS","entry":[{"name":"sixteen-bit","action":"permit","regular-expression":"^(6451[2-9]|645[2-9][0-9]|64[6-9][0-9][0-9]|65[0-4][0-9][0-9]|655[0-2][0-9]|6553[0-4])$"}]}],"policy-statement":[{"name":"UPSTREAM-OUT","entry":[{"name":"migrated-site","from":{"prefix-list":"MIGRATED-SITE"},"action":{"type":"accept","as-path":{"replace":{"as-number":64600,"with":64510},"prepend":{"last-as":[null],"repeat":2}}}},{"name":"rest","action":{"type":"accept","as-path":{"replace":{"list":"PRIVATE-AS","with":"local-as"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast UPSTREAM-OUT
+
+case bounds-none
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"max-length":0},"community":{"max-count":0},"large-community":{"max-count":0},"extended-community":{"max-count":0}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case bounds
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"min-length":2,"max-length":300},"community":{"min-count":1,"max-count":20},"large-community":{"min-count":1,"max-count":20},"extended-community":{"min-count":1,"max-count":20}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case chain
+data {"frr-policy:policy":{"prefix-list":[{"name":"BOGONS","prefix":[{"ip-prefix":"10.0.0.0/8","type":"orlonger"},{"ip-prefix":"fc00::/7","type":"orlonger"}]},{"name":"CUSTOMER-NETS","prefix":[{"ip-prefix":"203.0.113.0/24","type":"exact"},{"ip-prefix":"2001:db8:c::/48","type":"exact"}]},{"name":"DEFAULT","prefix":[{"ip-prefix":"0.0.0.0/0","type":"exact"},{"ip-prefix":"::/0","type":"exact"}]}],"community-list":[{"name":"WANTS-BACKUP","community":[{"global-admin":64500,"local-admin":80}]}],"policy-statement":[{"name":"DROP-BOGONS","entry":[{"name":"bogons","from":{"prefix-list":"BOGONS"},"action":{"type":"reject"}}]},{"name":"IS-CUSTOMER","entry":[{"name":"nets","from":{"prefix-list":"CUSTOMER-NETS"},"action":{"type":"accept","local-preference":{"set":200}}}],"default-action":{"type":"reject"}},{"name":"CUSTOMER-IN","entry":[{"name":"tag","action":{"type":"next-entry","community":{"add":{"community":[{"global-admin":64500,"local-admin":100}]}}}},{"name":"backup","from":{"community":{"list":"WANTS-BACKUP","match":"any-member"}},"action":{"type":"next-policy","as-path":{"prepend":{"as-number":64500,"repeat":3}}}},{"name":"customer","from":{"policy":"IS-CUSTOMER"},"action":{"type":"accept"}}],"default-action":{"type":"next-policy"}},{"name":"LAST-RESORT","entry":[{"name":"default-route","from":{"prefix-list":"DEFAULT"},"action":{"type":"accept","local-preference":{"set":50}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast DROP-BOGONS CUSTOMER-IN LAST-RESORT
+
+case communities
+data {"frr-policy:policy":{"community-list":[{"name":"NO-TRANSIT","community":[{"global-admin":64500,"local-admin":20},{"global-admin":64500,"local-admin":30}]},{"name":"BACKUP-WEST","community":[{"global-admin":64500,"local-admin":100},{"global-admin":64500,"local-admin":300}]}],"community-regex-list":[{"name":"OUR-VALUES","regular-expression":["^64500:"]}],"policy-statement":[{"name":"CUSTOMER-TAG","entry":[{"name":"tag","action":{"type":"accept","community":{"remove":{"regex-list":"OUR-VALUES"},"add":{"community":[{"global-admin":64500,"local-admin":100}]}}}}]},{"name":"TRANSIT-OUT","entry":[{"name":"keep-inside","from":{"community":{"list":"NO-TRANSIT","match":"any-member"}},"action":{"type":"reject"}},{"name":"backup","from":{"community":{"list":"BACKUP-WEST","match":"all-members"}},"action":{"type":"accept","metric":{"set":200},"community":{"remove":{"all":[null]}}}},{"name":"rest","action":{"type":"accept","community":{"remove":{"regex-list":"OUR-VALUES"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast CUSTOMER-TAG
+bind export-policy ipv4-unicast TRANSIT-OUT
+
+case dual-stack
+data {"frr-policy:policy":{"prefix-list":[{"name":"BOGONS","prefix":[{"ip-prefix":"10.0.0.0/8","type":"orlonger"},{"ip-prefix":"fc00::/7","type":"orlonger"}]},{"name":"CUSTOMER-NETS","prefix":[{"ip-prefix":"203.0.113.0/24","type":"exact"},{"ip-prefix":"2001:db8:c::/48","type":"exact"}]},{"name":"OUR-NETS","prefix":[{"ip-prefix":"198.18.0.0/15","type":"exact"},{"ip-prefix":"2001:db8::/32","type":"exact"}]}],"policy-statement":[{"name":"CUSTOMER-IN","entry":[{"name":"bogons","from":{"prefix-list":"BOGONS"},"action":{"type":"reject"}},{"name":"theirs","from":{"prefix-list":"CUSTOMER-NETS"},"action":{"type":"accept","local-preference":{"set":200}}}],"default-action":{"type":"reject"}},{"name":"CUSTOMER-OUT","entry":[{"name":"ours","from":{"prefix-list":"OUR-NETS"},"action":{"type":"accept","next-hop":{"ipv4-address":"198.51.100.10","ipv6-global":"2001:db8:51::10"}}}],"default-action":{"type":"reject"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast CUSTOMER-IN
+bind export-policy ipv4-unicast CUSTOMER-OUT
+bind import-policy ipv6-unicast CUSTOMER-IN
+bind export-policy ipv6-unicast CUSTOMER-OUT
+
+case evpn
+data {"frr-policy:policy":{"prefix-list":[{"name":"FIREWALL-LEAVES","prefix":[{"ip-prefix":"192.0.2.11/32","type":"exact"},{"ip-prefix":"192.0.2.12/32","type":"exact"}]},{"name":"WAN-GATEWAY","prefix":[{"ip-prefix":"10.0.100.1/32","type":"exact"},{"ip-prefix":"2001:db8:100::1/128","type":"exact"}]},{"name":"DEFAULT","prefix":[{"ip-prefix":"0.0.0.0/0","type":"exact"},{"ip-prefix":"::/0","type":"exact"}]}],"mac-list":[{"name":"WAN-VRRP","mac":[{"address":"00:00:5e:00:01:0a"},{"address":"00:00:5e:00:02:0a"}]}],"policy-statement":[{"name":"WAN-SOURCES","entry":[{"name":"lab-tenant","from":{"evpn":{"l3vni":50999}},"action":{"type":"reject"}},{"name":"gateway-ours","from":{"mac-list":"WAN-VRRP","next-hop":{"prefix-list":"FIREWALL-LEAVES"},"evpn":{"route-type":["mac-ip"],"l2vni":10100}},"action":{"type":"accept"}},{"name":"gateway-others","from":{"mac-list":"WAN-VRRP","evpn":{"l2vni":10100}},"action":{"type":"reject"}},{"name":"address-others","from":{"prefix-list":"WAN-GATEWAY"},"action":{"type":"reject"}},{"name":"default-ours","from":{"prefix-list":"DEFAULT","evpn":{"route-type":["ip-prefix"],"gateway-ip":{"prefix-list":"WAN-GATEWAY"}}},"action":{"type":"accept"}},{"name":"default-others","from":{"prefix-list":"DEFAULT","evpn":{"route-type":["ip-prefix"]}},"action":{"type":"reject"}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy l2vpn-evpn WAN-SOURCES
+
+case exclude-list-before-the-deny
+data {"frr-policy:policy":{"as-path-list":[{"name":"PRIVATE-AS","entry":[{"name":"private","action":"permit","regular-expression":"^6(4[5-9]|5)[0-9][0-9][0-9]$"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","as-path":{"exclude":{"list":"PRIVATE-AS"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case families-counts-raw
+data {"frr-policy:policy":{"large-community-alias":[{"name":"OURS","value":{"large-community":[{"global-admin":64500,"local-data-1":1,"local-data-2":1}]}}],"community-regex-list":[{"name":"SITE-AND-ROLE","regular-expression":["^64501:","^64502:"]}],"extended-community-list":[{"name":"NOT-FROM-OUTSIDE","raw":[{"type":"0x06","sub-type":"0x00"},{"type":"0x40","sub-type":"0x04"}]}],"policy-statement":[{"name":"GATEWAYS","entry":[{"name":"v4","from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}},{"name":"v6","from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}},"action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:100::1"}}}],"default-action":{"type":"accept"}},{"name":"SANE","entry":[{"name":"long","from":{"as-path":{"min-length":51}},"action":{"type":"reject"}},{"name":"many","from":{"community":{"min-count":101}},"action":{"type":"reject"}},{"name":"ours","from":{"large-community-alias":"OURS","community":{"regex-list":"SITE-AND-ROLE","match":"all-patterns"}},"action":{"type":"accept","extended-community":{"remove":{"list":"NOT-FROM-OUTSIDE"}}}}],"default-action":{"type":"reject"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn GATEWAYS
+bind import-policy l2vpn-evpn SANE
+
+case family
+data {"frr-policy:policy":{"prefix-list":[{"name":"FIREWALL-LEAVES","prefix":[{"ip-prefix":"192.0.2.11/32","type":"exact"},{"ip-prefix":"192.0.2.12/32","type":"exact"}]},{"name":"CUSTOMER-NETS","prefix":[{"ip-prefix":"203.0.113.0/24","type":"exact"},{"ip-prefix":"2001:db8:c::/48","type":"exact"}]}],"policy-statement":[{"name":"ONE-FOR-ALL","entry":[{"name":"customers","from":{"family":["ipv4-unicast","ipv6-unicast"],"prefix-list":"CUSTOMER-NETS"},"action":{"type":"accept"}},{"name":"fabric","from":{"family":["l2vpn-evpn"],"next-hop":{"prefix-list":"FIREWALL-LEAVES"},"evpn":{"route-type":["mac-ip"],"l2vni":10100}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast ONE-FOR-ALL
+bind import-policy l2vpn-evpn ONE-FOR-ALL
+
+case firewalls
+data {"frr-policy:policy":{"prefix-list":[{"name":"FIREWALL-LEAVES","prefix":[{"ip-prefix":"192.0.2.11/32","type":"exact"},{"ip-prefix":"192.0.2.12/32","type":"exact"}]},{"name":"WAN-GATEWAY","prefix":[{"ip-prefix":"10.0.100.1/32","type":"exact"},{"ip-prefix":"2001:db8:100::1/128","type":"exact"}]}],"policy-statement":[{"name":"WAN-SOURCES","entry":[{"name":"firewalls","from":{"prefix-list":"WAN-GATEWAY","next-hop":{"prefix-list":"FIREWALL-LEAVES"}},"action":{"type":"accept"}},{"name":"anyone-else","from":{"prefix-list":"WAN-GATEWAY"},"action":{"type":"reject"}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy l2vpn-evpn WAN-SOURCES
+
+case gateway-ip-and-router-mac
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1","router-mac":"00:00:5e:00:53:01"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+
+case gateway-ip-by-ip-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}},{"name":"e2","from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}},"action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:100::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+
+case gateway-ip-by-prefix-length
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"ipv4-prefix-length":0,"evpn":{"route-type":["ip-prefix"]}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}},{"name":"e2","from":{"ipv6-prefix-length":0,"evpn":{"route-type":["ip-prefix"]}},"action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:100::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+
+case gateway-ip-by-prefix-list
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"V4","evpn":{"route-type":["ip-prefix"]}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+
+case gateway-ip-mixed-list-and-ip-family
+data {"frr-policy:policy":{"prefix-list":[{"name":"MIX","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"},{"ip-prefix":"2001:db8::/32","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"MIX","evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+
+case install-filter-keeps-the-rest
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"V4","protocol":"bgp"},"action":{"type":"accept","source-address":"192.0.2.1"}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case label-override
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-vpn P
+
+case label-safe
+data {"frr-policy:policy":{"policy-statement":[{"name":"LU-OUT","entry":[{"name":"all","action":{"type":"accept","next-hop":{"self":[null]}}}]},{"name":"VPN-OUT","entry":[{"name":"all","action":{"type":"accept","next-hop":{"unchanged":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-labeled-unicast LU-OUT
+bind export-policy ipv4-vpn VPN-OUT
+
+case label-self
+data {"frr-policy:policy":{"policy-statement":[{"name":"LU-OUT","entry":[{"name":"all","action":{"type":"accept","next-hop":{"self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-labeled-unicast LU-OUT
+
+case label-unchanged
+data {"frr-policy:policy":{"policy-statement":[{"name":"VPN-OUT","entry":[{"name":"all","action":{"type":"accept","next-hop":{"unchanged":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-vpn VPN-OUT
+
+case metric-aigp-then-remove
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"set":"aigp"},"aigp-metric":{"remove":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case metric-bounds
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"next-entry","metric":{"add":10,"maximum":200}}},{"name":"e2","action":{"type":"accept","metric":{"minimum":20,"maximum":100},"metric-type":"type-1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+
+case raw-beside-the-typed-form
+data {"frr-policy:policy":{"extended-community-list":[{"name":"X","route-target":{"as2":[{"global-admin":64500,"local-admin":100}]},"raw":[{"type":"0x00","sub-type":"0x02","value":["0xfbf400000064"]}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+
+case raw-extended-communities
+data {"frr-policy:policy":{"extended-community-list":[{"name":"X","raw":[{"type":"0x06","sub-type":"0x00"},{"type":"0x40","sub-type":"0x04"},{"type":"0x03","sub-type":"0x0c","value":["0x000000000008"]}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"extended-community":{"list":"X","match":"any-member"}},"action":{"type":"next-entry","extended-community":{"remove":{"raw":[{"type":"0x06","sub-type":"0x00"},{"type":"0x40","sub-type":"0x04"}]}}}},{"name":"e2","action":{"type":"accept","extended-community":{"add":{"raw":[{"type":"0x03","sub-type":"0x0b","value":["0x400000000064"]}]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy l2vpn-evpn P
+
+case regex-all-patterns
+data {"frr-policy:policy":{"community-list":[{"name":"L","well-known":["blackhole"]}],"community-regex-list":[{"name":"R","regular-expression":["^64500:1","0$"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"regex-list":"R","match":"all-patterns"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case regex-any-member
+data {"frr-policy:policy":{"community-list":[{"name":"L","well-known":["blackhole"]}],"community-regex-list":[{"name":"R","regular-expression":["^64500:1","0$"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"regex-list":"R","match":"any-member"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case rfc8950
+data {"frr-policy:policy":{"prefix-list":[{"name":"PEERING-LAN","prefix":[{"ip-prefix":"2001:db8:51::/64","type":"longer"}]}],"policy-statement":[{"name":"LAN-NEXT-HOPS","entry":[{"name":"on-the-lan","from":{"next-hop":{"prefix-list":"PEERING-LAN"}},"action":{"type":"accept"}}],"default-action":{"type":"reject"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast LAN-NEXT-HOPS
+
+case rib-policy-keeps-the-rest
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"V4"},"action":{"type":"accept","metric":{"set":50}}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+
+case task-both
+data {"frr-policy:policy":{"policy-statement":[{"name":"BOTH-V6","entry":[{"name":"all","action":{"type":"accept","next-hop":{"ipv6-global":"2001:db8:51::10","ipv6-link-local":"fe80::10"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv6-unicast BOTH-V6
+
+case task-fixed
+data {"frr-policy:policy":{"policy-statement":[{"name":"VIA-VIP","entry":[{"name":"all","action":{"type":"accept","next-hop":{"ipv4-address":"198.51.100.10","ipv6-global":"2001:db8:51::10"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast VIA-VIP
+bind export-policy ipv6-unicast VIA-VIP
+
+case task-global
+data {"frr-policy:policy":{"policy-statement":[{"name":"USE-GLOBAL","entry":[{"name":"all","action":{"type":"accept","next-hop":{"ipv6-prefer-global":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv6-unicast USE-GLOBAL
+
+case task-self
+data {"frr-policy:policy":{"policy-statement":[{"name":"TO-SPINE","entry":[{"name":"all","action":{"type":"accept","next-hop":{"self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn TO-SPINE
+
+case tenant-gateway
+data {"frr-policy:policy":{"prefix-list":[{"name":"DEFAULT","prefix":[{"ip-prefix":"0.0.0.0/0","type":"exact"},{"ip-prefix":"::/0","type":"exact"}]}],"policy-statement":[{"name":"DEFAULT-VIA-FW4","entry":[{"name":"default","from":{"prefix-list":"DEFAULT"},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ip-prefix-routes ipv4-unicast DEFAULT-VIA-FW4
+
+case vpn-export-next-hop
+data {"frr-policy:policy":{"policy-statement":[{"name":"BLUE-OUT","entry":[{"name":"all","action":{"type":"accept","vpn-export-next-hop":"192.0.2.40"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind vpn-leaking-export ipv4-unicast BLUE-OUT
+
+case action-type
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"action-type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Node "action-type" not found
+
+case aigp-remove-and-set
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","aigp-metric":{"remove":[null],"set":"5"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Data for both cases
+
+case alias-of-two-values
+data {"frr-policy:policy":{"community-alias":[{"name":"A","value":{"community":[{"global-admin":1,"local-admin":1}],"well-known":["blackhole"]}}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema An alias stands for exactly one value.
+
+case all-members-on-a-regex-list
+data {"frr-policy:policy":{"community-list":[{"name":"L","well-known":["blackhole"]}],"community-regex-list":[{"name":"R","regular-expression":["^64500:1","0$"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"regex-list":"R","match":"all-members"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema all-members and exactly-these belong to a list.
+
+case all-patterns-on-a-list
+data {"frr-policy:policy":{"community-list":[{"name":"L","well-known":["blackhole"]}],"community-regex-list":[{"name":"R","regular-expression":["^64500:1","0$"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"list":"L","match":"all-patterns"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema all-patterns belongs to a regex-list.
+
+case allow-own-as-changes
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","local-preference":{"set":50}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unicast P
+refused This policy only decides.
+
+case as-path-length-crossed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"min-length":9,"max-length":3}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-length is above max-length.
+
+case as-path-length-too-high
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"max-length":70000}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema is out of type uint16
+
+case blackhole-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"next-hop":{"type":"blackhole"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused A received route is no blackhole.
+
+case both-prefix-lengths
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"ipv4-prefix-length":24,"ipv6-prefix-length":48},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema no route has both lengths
+
+case change-at-kernel-table-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","tag":1}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind kernel-table-import ipv4-unicast P
+refused This policy only decides.
+
+case change-at-next-hop-filter
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"set":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind next-hop-filter ipv4-unicast P
+refused This policy only decides.
+
+case change-on-condition-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","weight":1}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind condition-policy ipv4-unicast P
+refused This policy only decides.
+
+case change-on-reject
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"reject","metric":{"set":5}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema An entry that rejects changes nothing.
+
+case change-on-srv6-sid-export
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","weight":1}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind srv6-sid-export ipv4-unicast P
+refused This policy only decides.
+
+case change-on-suppress-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","weight":1}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind suppress-policy ipv4-unicast P
+refused This policy only decides.
+
+case community-alias-as-large-alias
+data {"frr-policy:policy":{"community-alias":[{"name":"CUST","value":{"community":[{"global-admin":64500,"local-admin":100}]}}],"large-community-alias":[{"name":"CUST-L","value":{"large-community":[{"global-admin":64500,"local-data-1":1,"local-data-2":2}]}}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"large-community-alias":"CUST"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema no target instance
+
+case community-at-install-filter
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"max-count":3}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused The place sees a route of the routing table, not of BGP.
+
+case community-count-crossed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"min-count":9,"max-count":3}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-count is above max-count.
+
+case community-min-count-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"min-count":0}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema is out of the allowed range
+
+case community-on-rib-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","community":{"remove":{"all":[null]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused rib-policy changes the metric, the tag and the next hop
+
+case community-set-and-add
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","community":{"set":{"community":[{"global-admin":65000,"local-admin":1}]},"add":{"community":[{"global-admin":65000,"local-admin":2}]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema set gives the whole attribute
+
+case community-verb
+data {"frr-policy:policy":{"community-list":[{"name":"L","action":"deny","community":[{"global-admin":65000,"local-admin":1}]}],"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Node "action" not found
+
+case community-without-match-word
+data {"frr-policy:policy":{"community-list":[{"name":"L","community":[{"global-admin":65000,"local-admin":1}]}],"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"community":{"list":"L"}},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Say how the members count.
+
+case distance-on-redistribute
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","distance":20}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind redistribute ipv4-unicast P
+refused distance and table have no effect on a route that is already in the routing table.
+
+case empty-community-list
+data {"frr-policy:policy":{"community-list":[{"name":"L"}],"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The list has no member.
+
+case evpn-address
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused Use self or unchanged. To do it anyway: next-hop override-keep-label.
+
+case evpn-condition-on-unicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"evpn":{"l2vni":10100}},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused The routes of this family are no EVPN routes.
+
+case evpn-vni
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"evpn":{"vni":10100}},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Node "vni" not found
+
+case exactly-these-on-a-regex-list
+data {"frr-policy:policy":{"community-list":[{"name":"L","well-known":["blackhole"]}],"community-regex-list":[{"name":"R","regular-expression":["^64500:1","0$"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"regex-list":"R","match":"exactly-these"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema all-members and exactly-these belong to a list.
+
+case exclude-all-and-last-as
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","as-path":{"exclude":{"all":[null]},"prepend":{"last-as":[null]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema No AS is left to repeat after exclude all.
+
+case exclude-all-and-replace
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","as-path":{"exclude":{"all":[null]},"replace":{"any":[null],"with":65010}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Nothing is left to replace after exclude all.
+
+case exclude-with-deny
+data {"frr-policy:policy":{"as-path-list":[{"name":"PRIVATE-AS","entry":[{"name":"keep-65010","action":"deny","regular-expression":"^65010$"},{"name":"private","action":"permit","regular-expression":"^6(4[5-9]|5)[0-9][0-9][0-9]$"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","as-path":{"exclude":{"list":"PRIVATE-AS"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema exclude takes every entry of the list
+
+case extended-community-count-crossed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"extended-community":{"min-count":9,"max-count":3}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-count is above max-count.
+
+case extended-community-min-count-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"extended-community":{"min-count":0}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema is out of the allowed range
+
+case extended-regex-list-without-match-word
+data {"frr-policy:policy":{"extended-community-regex-list":[{"name":"R","regular-expression":["^64500:"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"extended-community":{"regex-list":"R"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Say how the members count.
+
+case family-without-evpn
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"family":["ipv4-unicast"],"evpn":{"l2vni":10100}},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema evpn conditions beside family
+
+case gateway-ip-in-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept"}}],"default-action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused A default-action takes routes of every type.
+
+case gateway-ip-mixed-list
+data {"frr-policy:policy":{"prefix-list":[{"name":"MIX","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"},{"ip-prefix":"2001:db8::/32","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"MIX","evpn":{"route-type":["ip-prefix"]}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused The gateway IP is an IPv4 address and the entry can take prefixes of the other family.
+
+case gateway-ip-no-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"route-type":["ip-prefix"]}},"action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:100::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused The gateway IP is an IPv6 address and the entry can take prefixes of the other family.
+
+case gateway-ip-no-type
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","evpn":{"gateway-ip":"10.0.0.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused Say from evpn route-type ip-prefix.
+
+case gateway-ip-other-ip-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}},"action":{"type":"accept","evpn":{"gateway-ip":"10.0.100.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The gateway IP is an IPv4 address and the entry asks for IPv6 prefixes.
+
+case gateway-ip-other-prefix-length
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"ipv4-prefix-length":0,"evpn":{"route-type":["ip-prefix"]}},"action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:100::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The gateway IP is an IPv6 address and the entry asks for IPv4 prefixes.
+
+case ip-family-and-multicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"route-type":["inclusive-multicast"],"ip-family":"ipv4"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema ip-family is asked of mac-ip and ip-prefix routes alone.
+
+case ip-family-and-other-gateway
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"ip-family":"ipv6","gateway-ip":{"address":"10.0.100.1"}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema ip-family ipv6 and a condition for IPv4 in one entry
+
+case ip-family-and-other-length
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"ipv6-prefix-length":64,"evpn":{"ip-family":"ipv4"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema ip-family ipv4 and a condition for IPv6 in one entry
+
+case ip-family-and-other-list
+data {"frr-policy:policy":{"prefix-list":[{"name":"V6","prefix":[{"ip-prefix":"2001:db8::/32","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"V6","evpn":{"ip-family":"ipv4"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema the prefix list has IPv6 prefixes alone
+
+case ip-family-on-unicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"ip-family":"ipv4"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused The routes of this family are no EVPN routes.
+
+case ipv4-address-on-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv6-unicast P
+refused Add ipv6-global.
+
+case ipv6-length-on-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"ipv6-prefix-length":48},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused ipv6-prefix-length is never true
+
+case l2vni-and-ethernet-segment
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"route-type":["ethernet-segment"],"l2vni":10100}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema routes have an L2 VNI
+
+case l2vni-and-ip-prefix
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"evpn":{"route-type":["ip-prefix"],"rt2-mpls-label1":10100}},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema routes have
+
+case l3vpn-encapsulation-on-unicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","l3vpn-encapsulation":"gre"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused l3vpn-encapsulation belongs to VPN routes.
+
+case label-index-on-unicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","label-index":5}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+refused label-index belongs to labeled unicast.
+
+case labeled-address
+data {"frr-policy:policy":{"policy-statement":[{"name":"VPN-OUT","entry":[{"name":"all","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-vpn VPN-OUT
+refused Use unchanged. To do it anyway: next-hop override-keep-label.
+
+case large-alias-as-community-alias
+data {"frr-policy:policy":{"community-alias":[{"name":"CUST","value":{"community":[{"global-admin":64500,"local-admin":100}]}}],"large-community-alias":[{"name":"CUST-L","value":{"large-community":[{"global-admin":64500,"local-data-1":1,"local-data-2":2}]}}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community-alias":"CUST-L"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema no target instance
+
+case large-community-count-crossed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"large-community":{"min-count":9,"max-count":3}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-count is above max-count.
+
+case large-community-min-count-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"large-community":{"min-count":0}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema is out of the allowed range
+
+case large-regex-list-without-match-word
+data {"frr-policy:policy":{"large-community-regex-list":[{"name":"R","regular-expression":["^64500:"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"large-community":{"regex-list":"R"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Say how the members count.
+
+case leak-export-next-hop
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind vpn-leaking-export ipv4-unicast P
+refused use vpn-export-next-hop.
+
+case leak-import-next-hop
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind vpn-leaking-import ipv4-unicast P
+refused A next hop set here does not steer packets.
+
+case link-local-as-global
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv6-global":"fe80::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema A next hop is a unicast address that is not link-local.
+
+case match-word-alone
+data {"frr-policy:policy":{"community-list":[{"name":"L","well-known":["blackhole"]}],"community-regex-list":[{"name":"R","regular-expression":["^64500:1","0$"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"match":"any-member"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema None is named.
+
+case metric-add-igp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","metric":{"add":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Invalid union value "igp"
+
+case metric-bounds-crossed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"minimum":9,"maximum":3}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema minimum is above maximum.
+
+case metric-bounds-on-bgp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"maximum":100}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused BGP does not apply this action.
+
+case metric-set-and-maximum
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"set":50,"maximum":100}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema minimum and maximum beside a fixed value say nothing
+
+case metric-set-and-minimum
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"set":50,"minimum":10}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema minimum and maximum beside a fixed value say nothing
+
+case metric-type-on-bgp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric-type":"type-1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+refused BGP does not apply this action.
+
+case missing-list
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"prefix-list":"NOPE"},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Invalid leafref value "NOPE"
+
+case multicast-on-bgp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"multicast":{"group-address":"239.1.1.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused BGP has no such condition.
+
+case name-with-a-space
+data {"frr-policy:policy":{"mac-list":[{"name":"A B"}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema A name is made of printable ASCII
+
+case next-hop-and-vpn-export-next-hop
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"unchanged":[null]},"vpn-export-next-hop":"192.0.2.40"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema No binding applies both
+
+case next-hop-interface-at-neighbor
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"next-hop":{"interface":"eth1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv6-unicast P
+refused Use received-from interface.
+
+case next-hop-mapped
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"next-hop":{"address":"::ffff:192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Write the IPv4 address.
+
+case next-hop-on-default-originate
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.9"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind default-originate ipv4-unicast P
+refused The next hop of the default route is this router.
+
+case override-and-address
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.40","ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Data for both cases
+
+case override-and-self
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.40","self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Data for both cases
+
+case override-on-rib-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-unicast P
+refused rib-policy changes the metric, the tag and the next hop
+
+case override-on-unicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+refused The routes of this family have no label. Use an address leaf of next-hop.
+
+case peer-address-on-export
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"peer-address":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+refused peer-address on an export policy.
+
+case prefer-global-on-export
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv6-prefer-global":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv6-unicast P
+refused it chooses between two received addresses.
+
+case protocol-instance-on-bgp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"protocol-instance":1},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind redistribute ipv4-unicast P
+refused BGP has no such condition.
+
+case protocol-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"protocol":"static"},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused Every received route is from BGP.
+
+case r-deny
+data {"frr-policy:policy":{"as-path-list":[{"name":"PRIVATE-AS","entry":[{"name":"keep-64600","action":"deny","regular-expression":"^64600$"},{"name":"private","action":"permit","regular-expression":"^64[6-9][0-9][0-9]$"}]}],"policy-statement":[{"name":"UPSTREAM-OUT","entry":[{"name":"clean","action":{"type":"accept","as-path":{"exclude":{"list":"PRIVATE-AS"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema exclude takes every entry of the list
+
+case r-evpn
+data {"frr-policy:policy":{"policy-statement":[{"name":"NO-VNI-10100","entry":[{"name":"vni","from":{"evpn":{"l2vni":10100}},"action":{"type":"reject"}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast NO-VNI-10100
+refused The routes of this family are no EVPN routes.
+
+case r-leak
+data {"frr-policy:policy":{"policy-statement":[{"name":"SHARED-IN","entry":[{"name":"via-fw","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind vpn-leaking-import ipv4-unicast SHARED-IN
+refused A next hop set here does not steer packets.
+
+case raw-add-by-list-without-value
+data {"frr-policy:policy":{"extended-community-list":[{"name":"X","raw":[{"type":"0x06","sub-type":"0x00"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","extended-community":{"add":{"list":"X"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The list has a raw member that names a type without a value.
+
+case raw-add-without-value
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","extended-community":{"add":{"raw":[{"type":"0x06","sub-type":"0x00"}]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema add writes values. This raw member names a type without a value.
+
+case raw-on-reject
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"reject","extended-community":{"remove":{"raw":[{"type":"0x06","sub-type":"0x00"}]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema An entry that rejects changes nothing.
+
+case raw-set-and-remove
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","extended-community":{"set":{"raw":[{"type":"0x06","sub-type":"0x00","value":["0x000000000001"]}]},"remove":{"raw":[{"type":"0x06","sub-type":"0x00"}]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema set gives the whole attribute
+
+case raw-set-by-list-without-value
+data {"frr-policy:policy":{"extended-community-list":[{"name":"X","raw":[{"type":"0x06","sub-type":"0x00"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","extended-community":{"set":{"list":"X"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The list has a raw member that names a type without a value.
+
+case raw-set-without-value
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","extended-community":{"set":{"raw":[{"type":"0x06","sub-type":"0x00"}]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema set writes values. This raw member names a type without a value.
+
+case raw-short-value
+data {"frr-policy:policy":{"extended-community-list":[{"name":"X","raw":[{"type":"0x06","sub-type":"0x01","value":["0x01"]}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The value has six octets
+
+case raw-upper-case
+data {"frr-policy:policy":{"extended-community-list":[{"name":"X","raw":[{"type":"0x0C","sub-type":"0x01"}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema One octet is 0x and two hexadecimal digits
+
+case received-from-on-network
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"received-from":{"address":"192.0.2.9"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind network ipv4-unicast P
+refused This router makes the route
+
+case regex-list-without-match-word
+data {"frr-policy:policy":{"community-list":[{"name":"L","well-known":["blackhole"]}],"community-regex-list":[{"name":"R","regular-expression":["^64500:1","0$"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"community":{"regex-list":"R"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Say how the members count.
+
+case replace-with-deny
+data {"frr-policy:policy":{"as-path-list":[{"name":"PRIVATE-AS","entry":[{"name":"keep-65010","action":"deny","regular-expression":"^65010$"},{"name":"private","action":"permit","regular-expression":"^6(4[5-9]|5)[0-9][0-9][0-9]$"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","as-path":{"replace":{"list":"PRIVATE-AS","with":"local-as"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema replace takes every entry of the list
+
+case replace-without-with
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","as-path":{"replace":{"any":[null]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema replace needs what is replaced and with.
+
+case router-mac-of-a-group
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","evpn":{"router-mac":"01:00:5e:00:00:01"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The router MAC is a unicast address.
+
+case router-mac-on-multicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"evpn":{"route-type":["inclusive-multicast"]}},"action":{"type":"accept","evpn":{"router-mac":"02:00:00:00:00:01"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Only mac-ip and ip-prefix routes have the field that the entry changes.
+
+case rpki-on-network
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"rpki":"valid"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind network ipv4-unicast P
+refused is not validated
+
+case self-and-address
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"self":[null],"ipv4-address":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Data for both cases "self" and "address" exist.
+
+case self-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused this router would send the packets to itself.
+
+case self-on-network
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind network ipv4-unicast P
+refused There is no neighbor here.
+
+case self-on-vpn
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-vpn P
+refused the label swap that self needs is not built.
+
+case sent-to-on-condition-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"sent-to":{"address":"192.0.2.9"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind condition-policy ipv4-unicast P
+refused No neighbor is asked about here.
+
+case sent-to-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"sent-to":{"address":"192.0.2.2"}},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused The route is not sent to anyone yet.
+
+case set-l2vni-no-type
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","evpn":{"l2vni":10200}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused Say from evpn route-type mac-ip.
+
+case source-address-of-the-other-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"2001:db8::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused The source address is of the other family
+
+case source-vrf-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"source-vrf":"default"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused A received route is not leaked yet.
+
+case tenant-gateway-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","evpn":{"gateway-ip":"2001:db8::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ip-prefix-routes ipv4-unicast P
+refused of the other family than the IPv4 prefixes of this binding.
+
+case tenant-next-hop
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"10.0.0.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ip-prefix-routes ipv4-unicast P
+refused The next hop of a tenant's prefix route is this VTEP.
+
+case two-types-one-label
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"evpn":{"route-type":["mac-ip","ip-prefix"]}},"action":{"type":"accept","evpn":{"l2vni":10200}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema and names another type.
+
+case unchanged-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"unchanged":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused unchanged on an import policy
+
+case vpn-export-next-hop-at-neighbor
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","vpn-export-next-hop":"192.0.2.40"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-vpn P
+refused vpn-export-next-hop belongs to vpn-leaking export-policy.
+
+case weight-on-advertise-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","weight":1}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind advertise-policy ipv4-unicast P
+refused This value stays in this router.
+
+case weight-on-export
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","weight":100}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+refused This value stays in this router.
+
+case second-of-a-chain
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"a","action":{"type":"accept"}}]},{"name":"B","entry":[{"name":"fine","action":{"type":"accept"}},{"name":"bad","action":{"type":"accept","weight":5}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast A B
+refused export-policy "B", entry "bad": This value stays in this router.
+
+case called
+data {"frr-policy:policy":{"policy-statement":[{"name":"OUTER","entry":[{"name":"ask","from":{"policy":"INNER"},"action":{"type":"accept"}}]},{"name":"INNER","entry":[{"name":"bad","action":{"type":"accept","weight":5}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast OUTER
+refused export-policy "OUTER", entry "ask", policy "INNER", entry "bad": This value stays in this router.
+
+case called-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"OUTER","entry":[{"name":"ask","from":{"policy":"INNER"},"action":{"type":"accept"}}]},{"name":"INNER","entry":[],"default-action":{"type":"accept","weight":5}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast OUTER
+refused export-policy "OUTER", entry "ask", policy "INNER": This value stays in this router.
+
+case called-for-another-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"OUTER","entry":[{"name":"ask","from":{"family":["l2vpn-evpn"],"policy":"INNER"},"action":{"type":"accept"}}]},{"name":"INNER","entry":[{"name":"bad","action":{"type":"accept","weight":5}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast OUTER
+
+case entry-for-the-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"bad","from":{"family":["ipv6-unicast","ipv4-unicast"]},"action":{"type":"accept","weight":5}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast A
+refused export-policy "A", entry "bad": This value
+
+case family-of-the-called-one
+data {"frr-policy:policy":{"policy-statement":[{"name":"OUTER","entry":[{"name":"ask","from":{"policy":"INNER"},"action":{"type":"accept"}}]},{"name":"INNER","entry":[{"name":"other","from":{"family":["l2vpn-evpn"]},"action":{"type":"accept","weight":5}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast OUTER
+
+case asks-itself
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"me","from":{"policy":"A"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast A
+refused import-policy "A", entry "me": The policy that is asked here asks this one: a circle.
+
+case circle-of-three
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"b","from":{"policy":"B"},"action":{"type":"accept"}}]},{"name":"B","entry":[{"name":"c","from":{"policy":"C"},"action":{"type":"accept"}}]},{"name":"C","entry":[{"name":"a","from":{"policy":"A"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast A
+refused import-policy "A", entry "b", policy "B", entry "c", policy "C", entry "a": The policy that is asked here asks this one: a circle.
+
+case ten-deep
+data {"frr-policy:policy":{"policy-statement":[{"name":"P0","entry":[{"name":"e","from":{"policy":"P1"},"action":{"type":"accept"}}]},{"name":"P1","entry":[{"name":"e","from":{"policy":"P2"},"action":{"type":"accept"}}]},{"name":"P2","entry":[{"name":"e","from":{"policy":"P3"},"action":{"type":"accept"}}]},{"name":"P3","entry":[{"name":"e","from":{"policy":"P4"},"action":{"type":"accept"}}]},{"name":"P4","entry":[{"name":"e","from":{"policy":"P5"},"action":{"type":"accept"}}]},{"name":"P5","entry":[{"name":"e","from":{"policy":"P6"},"action":{"type":"accept"}}]},{"name":"P6","entry":[{"name":"e","from":{"policy":"P7"},"action":{"type":"accept"}}]},{"name":"P7","entry":[{"name":"e","from":{"policy":"P8"},"action":{"type":"accept"}}]},{"name":"P8","entry":[{"name":"e","from":{"policy":"P9"},"action":{"type":"accept"}}]},{"name":"P9","entry":[{"name":"e","from":{"policy":"P10"},"action":{"type":"accept"}}]},{"name":"P10","entry":[{"name":"e","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P0
+
+case eleven-deep
+data {"frr-policy:policy":{"policy-statement":[{"name":"P0","entry":[{"name":"e","from":{"policy":"P1"},"action":{"type":"accept"}}]},{"name":"P1","entry":[{"name":"e","from":{"policy":"P2"},"action":{"type":"accept"}}]},{"name":"P2","entry":[{"name":"e","from":{"policy":"P3"},"action":{"type":"accept"}}]},{"name":"P3","entry":[{"name":"e","from":{"policy":"P4"},"action":{"type":"accept"}}]},{"name":"P4","entry":[{"name":"e","from":{"policy":"P5"},"action":{"type":"accept"}}]},{"name":"P5","entry":[{"name":"e","from":{"policy":"P6"},"action":{"type":"accept"}}]},{"name":"P6","entry":[{"name":"e","from":{"policy":"P7"},"action":{"type":"accept"}}]},{"name":"P7","entry":[{"name":"e","from":{"policy":"P8"},"action":{"type":"accept"}}]},{"name":"P8","entry":[{"name":"e","from":{"policy":"P9"},"action":{"type":"accept"}}]},{"name":"P9","entry":[{"name":"e","from":{"policy":"P10"},"action":{"type":"accept"}}]},{"name":"P10","entry":[{"name":"e","from":{"policy":"P11"},"action":{"type":"accept"}}]},{"name":"P11","entry":[{"name":"e","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P0
+refused More than 10 policies ask each other.
+
+case asked-twice
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"one","from":{"policy":"C"},"action":{"type":"accept"}},{"name":"two","from":{"policy":"B"},"action":{"type":"accept"}}]},{"name":"B","entry":[{"name":"c","from":{"policy":"C"},"action":{"type":"accept"}}]},{"name":"C","entry":[{"name":"e","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast A
+
+case local-preference-inside
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"e","action":{"type":"accept","local-preference":{"set":200}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast A
+
+case local-preference-outside
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"e","action":{"type":"accept","local-preference":{"set":200}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+external
+bind export-policy ipv4-unicast A
+refused The local preference is not sent to a neighbor of another AS.
+
+case local-preference-from-outside
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[{"name":"e","action":{"type":"accept","local-preference":{"set":200}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+external
+bind import-policy ipv4-unicast A
+
+case ipv4-address-on-ipv6-by-default
+data {"frr-policy:policy":{"policy-statement":[{"name":"A","entry":[],"default-action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.1"}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv6-unicast A
+refused export-policy "A": An IPv6 route cannot have the next hop that is set here.
+
+case aggregator-half
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","aggregator":{"as-number":64500}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema aggregator needs as-number and address.
+
+case global-as-link-local
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","next-hop":{"ipv6-link-local":"2001:db8::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Not a link-local address.
+
+case prefer-global-and-link-local
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","next-hop":{"ipv6-prefer-global":[null],"ipv6-link-local":"fe80::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema ipv6-prefer-global does not use the link-local address that is set here.
+
+case link-bandwidth-without-value
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value"}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema type value needs bandwidth.
+
+case last-as-eleven-times
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","as-path":{"prepend":{"last-as":[null],"repeat":11}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema The most recent AS is prepended at most 10 times.
+
+case l2vni-and-its-label
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"route-type":["mac-ip"]}},"action":{"type":"accept","evpn":{"l2vni":1,"rt2-mpls-label1":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Two leaves write the same label field.
+
+case gateway-ip-of-a-group
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","evpn":{"gateway-ip":"239.1.1.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema A gateway IP is a unicast address that is not link-local.
+
+case prefix-ipv4-too-long
+data {"frr-policy:policy":{"prefix-list":[{"name":"L","prefix":[{"ip-prefix":"10.0.0.0/8","type":"through","max-length":40}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema An IPv4 prefix has at most 32 bits.
+
+case prefix-max-below-prefix
+data {"frr-policy:policy":{"prefix-list":[{"name":"L","prefix":[{"ip-prefix":"10.0.0.0/8","type":"through","max-length":4}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema max-length is shorter than the prefix.
+
+case prefix-min-above-max
+data {"frr-policy:policy":{"prefix-list":[{"name":"L","prefix":[{"ip-prefix":"10.0.0.0/8","type":"range","min-length":24,"max-length":16}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-length lies between the length of the prefix and max-length.
+
+case prefix-longer-than-a-host
+data {"frr-policy:policy":{"prefix-list":[{"name":"L","prefix":[{"ip-prefix":"10.0.0.1/32","type":"longer"}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Nothing is longer than a host prefix.
+
+case prefix-through-without-max
+data {"frr-policy:policy":{"prefix-list":[{"name":"L","prefix":[{"ip-prefix":"10.0.0.0/8","type":"through"}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema max-length belongs to the types through and range, which need it.
+
+case prefix-exact-with-min
+data {"frr-policy:policy":{"prefix-list":[{"name":"L","prefix":[{"ip-prefix":"10.0.0.0/8","type":"exact","min-length":9}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema min-length belongs to the type range, which needs it.
+
+case mac-and-gateway-ip
+data {"frr-policy:policy":{"mac-list":[{"name":"M"}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"mac-list":"M","evpn":{"gateway-ip":{"none":[null]}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema No route has both: one is of mac-ip routes, the other of ip-prefix routes.
+
+case ipv6-and-list-of-ipv4
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"prefix-list":"V4","evpn":{"ip-family":"ipv6"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema ip-family is ipv6 and the prefix list has IPv4 prefixes alone
+
+case aspa-half
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"aspa":{"state":"valid"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema aspa needs direction and state.
+
+case change-on-default-reject
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"reject","tag":1}}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema A default action that rejects changes nothing.
