@@ -669,10 +669,20 @@ def _segment_at(node):
     return sorted(vteps, key=lambda entry: entry["vtep_ip"])
 
 
+def _hears_of_h3(node):
+    "h3 speaks, the bridge of leaf3 can have aged it out. Does node know it?"
+    h3 = running().gears["h3"]
+    h3.cmd_raises("ping -c 1 -W 1 -I h3-eth0 10.1.0.51 || true")
+    return knows_h3(node)
+
+
 def test_a_segment_is_announced_while_no_domain_runs(leaf):
     """The transport of the node is disabled, and then its neighbors announce the segment
     anew: their bgpd restarts. They send nothing more. Enabled again the node has all
-    that it had of the segment, and the host behind it."""
+    that it had of the segment, and the host of another node."""
+    topotest.expect_within(
+        lambda: _hears_of_h3(leaf), True, 60, "the host of another node is known before"
+    )
     others = [name for name in ES_LEAVES if name != leaf.name]
     before = _segment_at(leaf)
     assert len(before) == len(others), before
@@ -701,7 +711,7 @@ def test_a_segment_is_announced_while_no_domain_runs(leaf):
         lambda: _segment_at(leaf), before, 60, "the segment is as before"
     )
     topotest.expect_within(
-        lambda: knows_h3(leaf), True, 60, "the host of another node is known"
+        lambda: _hears_of_h3(leaf), True, 60, "the host of another node is known"
     )
 
 
