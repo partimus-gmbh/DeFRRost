@@ -97,6 +97,22 @@ void policy_chain_release(struct policy_chain *chain)
 	chain_free(chain);
 }
 
+struct policy_chain *policy_chain_hold_copy(struct policy_chain *chain)
+{
+	if (chain)
+		chain->copies++;
+	return policy_chain_hold(chain);
+}
+
+void policy_chain_release_copy(struct policy_chain *chain)
+{
+	if (chain) {
+		assert(chain->copies > 0);
+		chain->copies--;
+	}
+	policy_chain_release(chain);
+}
+
 unsigned int policy_chain_uses(const struct policy_object *obj)
 {
 	struct policy_chain *chain;
@@ -107,7 +123,7 @@ unsigned int policy_chain_uses(const struct policy_object *obj)
 	frr_each (policy_chains, &chains, chain)
 		for (i = 0; i < chain->count; i++)
 			if (chain->policies[i] == obj)
-				uses += chain->holds - 1;
+				uses += chain->holds - chain->copies - 1;
 	return uses;
 }
 

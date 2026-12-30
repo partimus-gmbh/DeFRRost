@@ -62,17 +62,17 @@ extern bool bgp_rmap_defined(const struct bgp_rmap *bind);
 
 /*
  * The binding of an update group: it holds the chain that the neighbor it was
- * made of is bound to. to holds nothing before.
+ * made of is bound to, and is no use of its policies. to holds nothing before.
  */
 static inline void bgp_rmap_copy(struct bgp_rmap *to, const struct bgp_rmap *from)
 {
 	*to = *from;
-	policy_chain_hold(to->chain);
+	policy_chain_hold_copy(to->chain);
 }
 
 static inline void bgp_rmap_copy_end(struct bgp_rmap *bind)
 {
-	policy_chain_release(bind->chain);
+	policy_chain_release_copy(bind->chain);
 	*bind = (struct bgp_rmap){};
 }
 
