@@ -956,6 +956,23 @@ static void frr_daemonize(void)
 }
 
 /*
+ * A daemon that starts with a file of an old format, of which no line is run,
+ * would take all it has away from the network. It ends instead: the log has the
+ * file and how to convert it.
+ */
+static enum policy_file_answer config_file_read(const char *file)
+{
+	enum policy_file_answer answer = vty_load_config(vty_shared_candidate_config, file,
+							 config_default);
+
+	if (answer == POLICY_FILE_OLD_FORMAT) {
+		zlog_tls_buffer_flush();
+		exit(1);
+	}
+	return answer;
+}
+
+/*
  * Why is this a thread?
  *
  * The read in of config for integrated config happens *after*
@@ -968,15 +985,12 @@ static void frr_config_read_in(struct event *t)
 {
 	hook_call(frr_config_pre, master);
 
-	if (!vty_read_config(vty_shared_candidate_config, di->config_file,
-			     config_default)
-	    && di->backup_config_file) {
+	if (config_file_read(di->config_file) == POLICY_FILE_NOT_THERE && di->backup_config_file) {
 		char *orig = XSTRDUP(MTYPE_TMP, host_config_get());
 
 		zlog_info("Attempting to read backup config file: %s specified",
 			  di->backup_config_file);
-		vty_read_config(vty_shared_candidate_config,
-				di->backup_config_file, config_default);
+		config_file_read(di->backup_config_file);
 
 		host_config_set(orig);
 		XFREE(MTYPE_TMP, orig);
