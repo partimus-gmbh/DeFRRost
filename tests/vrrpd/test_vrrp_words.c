@@ -27,6 +27,7 @@
 #include "lib/vty.h"
 
 #include "vrrpd/vrrp.h"
+#include "vrrpd/vrrp_backend.h"
 #include "vrrpd/vrrp_packet.h"
 #include "vrrpd/vrrp_vty.h"
 #include "vrrpd/vrrp_words.h"
@@ -102,6 +103,9 @@ static ifindex_t parent = PARENT;
 static uint8_t version = 3, priority = 100;
 static uint16_t interval = 100;
 static const char *ipv4 = "10.0.0.1/24", *set = "gw";
+/* it is of a group on that interface, and of no set. bare: it has no IPv6 address to serve */
+static const char *group;
+static bool bare;
 
 static void word(enum zapi_vrrp_word_kind kind, uint32_t run, int family, uint8_t vrid, bool ends)
 {
@@ -121,11 +125,15 @@ static void word(enum zapi_vrrp_word_kind kind, uint32_t run, int family, uint8_
 
 	snprintfrr(w.what.name, sizeof(w.what.name), "web//%s/ipv%u", set,
 		   family == AF_INET ? 4 : 6);
-	strlcpy(w.what.vpls, "web", sizeof(w.what.vpls));
-	strlcpy(w.what.set, set, sizeof(w.what.set));
+	strlcpy(w.what.vpls, group ? "" : "web", sizeof(w.what.vpls));
+	strlcpy(w.what.set, group ? "" : set, sizeof(w.what.set));
+	if (group)
+		snprintfrr(w.what.name, sizeof(w.what.name), "/%s/%u/ipv%u", group, vrid,
+			   family == AF_INET ? 4 : 6);
 	strlcpy(w.reason, "admin-state disable", sizeof(w.reason));
 	(void)str2prefix(family == AF_INET ? ipv4 : "2001:db8::1/64", &p);
-	*darr_append(w.what.leg[0].addrs) = p;
+	if (!bare)
+		*darr_append(w.what.leg[0].addrs) = p;
 	w.what.leg[0].ifindex = 8;
 	if (for_both) {
 		(void)str2prefix(ipv4, &p);
@@ -391,6 +399,174 @@ static void a_backup(void)
  * A run binds its socket to the parent's address, and once more when that is another one. It
  * takes the right to open raw sockets. Where nobody gives it nothing is looked at.
  */
+/* The groups that the command shows, as "INTERFACE NUMBER " each */
+static const char *groups_shown(const char *command)
+{
+	char *text = shows(command);
+	struct json_object *json = json_tokener_parse(text), *g, *interface, *id;
+	const struct json_object *one;
+	static char all[256];
+
+	all[0] = '\0';
+	for (size_t i = 0; i < json_object_array_length(json); i++) {
+		g = interface = id = NULL;
+		one = json_object_array_get_idx(json, i);
+		if (json_object_object_get_ex(one, "group", &g)) {
+			(void)json_object_object_get_ex(g, "interface", &interface);
+			(void)json_object_object_get_ex(g, "id", &id);
+		}
+		snprintfrr(all + strlen(all), sizeof(all) - strlen(all), "%s %d ",
+			   interface ? json_object_get_string(interface) : "-",
+			   id ? json_object_get_int(id) : 0);
+	}
+	json_object_free(json);
+	XFREE(MTYPE_TMP, text);
+	return all;
+}
+
+static const struct frr_yang_module_info *const modules[] = { VRRP_YANG_MODULES };
+
+static const struct nb_callbacks *callbacks(const char *path)
+{
+	for (size_t i = 0; i < array_size(modules); i++)
+		for (size_t n = 0;
+		     strmatch(modules[i]->name, "frr-vrrp") && modules[i]->nodes[n].xpath; n++)
+			if (strmatch(modules[i]->nodes[n].xpath, path))
+				return &modules[i]->nodes[n].cbs;
+	return NULL;
+}
+
+/* What the state of a group has at a leaf, "-": nothing */
+static const char *state(const char *interface, const char *vrid, const char *leaf)
+{
+	const struct nb_callbacks *list = callbacks("/frr-vrrp:vrrp/group"), *cbs;
+	struct yang_list_keys keys = { .num = 2 };
+	struct nb_cb_lookup_entry_args find = { .keys = &keys };
+	struct nb_cb_get_elem_args get = {};
+	static char is[64];
+	char path[128];
+	struct yang_data *data;
+
+	snprintfrr(path, sizeof(path), "/frr-vrrp:vrrp/group/%s", leaf);
+	cbs = callbacks(path);
+	strlcpy(keys.key[0], interface, sizeof(keys.key[0]));
+	strlcpy(keys.key[1], vrid, sizeof(keys.key[1]));
+	if (!list || !list->lookup_entry || !cbs || !cbs->get_elem)
+		return "no callback";
+	get.xpath = path;
+	get.list_entry = list->lookup_entry(&find);
+	data = get.list_entry ? cbs->get_elem(&get) : NULL;
+	strlcpy(is, data ? data->value : "-", sizeof(is));
+	if (data)
+		yang_data_free(data);
+	return is;
+}
+
+/* The keys that the list has, one behind the other */
+static const char *listed(void)
+{
+	const struct nb_callbacks *list = callbacks("/frr-vrrp:vrrp/group");
+	struct nb_cb_get_next_args next = {};
+	static char all[256];
+
+	all[0] = '\0';
+	while (list && (next.list_entry = list->get_next(&next))) {
+		struct yang_list_keys keys = {};
+		struct nb_cb_get_keys_args get = { .list_entry = next.list_entry, .keys = &keys };
+
+		(void)list->get_keys(&get);
+		snprintfrr(all + strlen(all), sizeof(all) - strlen(all), "%s %s ", keys.key[0],
+			   keys.key[1]);
+	}
+	return all;
+}
+
+/* The groups on interfaces, which have no set's names */
+static void groups(void)
+{
+	/* neither interface is there */
+	parent = 0;
+	group = "eth1";
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 5, false);
+	group = "eth0";
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 5, false);
+	word(ZAPI_VRRP_IDLE, 0, AF_INET6, 5, false);
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 21, false);
+	result("groups with one number on two interfaces that are not there",
+	       hashcount(vrrp_vrouters_hash) == 3 &&
+		       strmatch(groups_shown("show vrrp json"), "eth0 5 eth0 21 eth1 5 "),
+	       "");
+	result("those of one interface are shown alone",
+	       strmatch(groups_shown("show vrrp interface eth1 json"), "eth1 5 "), "");
+	result("the text says which group it is",
+	       shows_that("show vrrp interface eth1", "eth1 5") &&
+		       !shows_that("show vrrp interface eth1", "Services Set") &&
+		       shows_that("show vrrp summary", "eth1"),
+	       "");
+	result("the state has each group once", strmatch(listed(), "eth0 5 eth0 21 eth1 5 "), "");
+	result("one that runs nothing has no priority",
+	       strmatch(state("eth0", "5", "ipv4/effective-priority"), "-"), "");
+
+	/* zebra has the interface, one family after the other */
+	parent = PARENT;
+	word(ZAPI_VRRP_RUN, 31, AF_INET, 5, false);
+	result("a group that begins to run is the one that did not",
+	       hashcount(vrrp_vrouters_hash) == 3 &&
+		       strmatch(state("eth0", "5", "ipv4/effective-priority"), "100") &&
+		       strmatch(state("eth0", "5", "ipv6/effective-priority"), "-"),
+	       "role 31 ");
+	word(ZAPI_VRRP_IDLE, 0, AF_INET6, 5, false);
+	word(ZAPI_VRRP_RUN, 32, AF_INET6, 5, false);
+	result("both families are one group", strmatch(listed(), "eth0 5 eth0 21 eth1 5 "),
+	       "role 32 ");
+	result("the state of an election",
+	       strmatch(state("eth0", "5", "ipv4/skew-time"), "60") &&
+		       strmatch(state("eth0", "5", "ipv4/master-advertisement-interval"), "100") &&
+		       strmatch(state("eth0", "5", "ipv4/counters/advertisements-sent"), "0") &&
+		       strmatch(state("eth0", "5", "ipv4/source-address"), "-"),
+	       "");
+
+	/* the interface is made anew, and the runs of the one before have not ended */
+	parent = PARENT + 1;
+	priority = 90;
+	word(ZAPI_VRRP_RUN, 33, AF_INET, 5, false);
+	result("a run that ends is not the group's any more",
+	       strmatch(listed(), "eth0 5 eth0 21 eth1 5 ") &&
+		       strmatch(state("eth0", "5", "ipv4/effective-priority"), "90"),
+	       "role 33 ");
+	word(ZAPI_VRRP_HELD, 31, AF_INET, 5, true);
+	word(ZAPI_VRRP_HELD, 32, AF_INET6, 5, true);
+	word(ZAPI_VRRP_HELD, 33, AF_INET, 5, true);
+	result("a group goes with its last run", strmatch(listed(), "eth0 21 eth1 5 "),
+	       "ended 31 ended 32 ended 33 ");
+	parent = PARENT;
+	priority = 100;
+
+	for_both = bare = true;
+	word(ZAPI_VRRP_RUN, 34, AF_INET6, 5, false);
+	result("IPv4 elected for over IPv6 has the state of that election",
+	       strmatch(state("eth0", "5", "ipv4/effective-priority"), "100") &&
+		       strmatch(state("eth0", "5", "ipv6/effective-priority"), "-"),
+	       "role 34 ");
+	for_both = bare = false;
+	word(ZAPI_VRRP_HELD, 34, AF_INET6, 5, true);
+
+	/* a set is no group */
+	group = NULL;
+	word(ZAPI_VRRP_RUN, 35, AF_INET, 5, false);
+	result("the state of a gateway of a bridge domain is not here",
+	       strmatch(listed(), "eth0 21 eth1 5 "), "ended 34 role 35 ");
+	word(ZAPI_VRRP_HELD, 35, AF_INET, 5, true);
+	parent = 0;
+	group = "eth0";
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 21, true);
+	group = "eth1";
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 5, true);
+	parent = PARENT;
+	group = NULL;
+	result("nothing is left of the groups", none() && !listed()[0], "ended 35 ");
+}
+
 static bool bound_twice(int family, const char *first, const char *second)
 {
 	union sockunion a, b, is;
@@ -502,6 +678,7 @@ int main(int argc, char **argv)
 	said[0] = '\0';
 
 	a_backup();
+	groups();
 	not_running();
 	word(ZAPI_VRRP_RUN, 3, AF_INET, 2, false);
 	said[0] = '\0';
