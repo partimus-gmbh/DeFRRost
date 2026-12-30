@@ -963,7 +963,7 @@ static struct bgp_path_info *bgp_path_info_parent(const struct bgp_path_info *pa
  * of a neighbor that was imported from EVPN or from the VPN is a route of the
  * table's own instance.
  */
-static bool bgp_path_info_leaked(const struct bgp_path_info *path)
+bool bgp_path_info_leaked(const struct bgp_path_info *path)
 {
 	const struct bgp_path_info *parent = bgp_path_info_parent(path);
 
@@ -11860,6 +11860,8 @@ const char *bgp_path_selection_reason2str(enum bgp_path_selection_reason reason)
 		return "Weight";
 	case bgp_path_selection_local_pref:
 		return "Local Pref";
+	case bgp_path_selection_dpath:
+		return "D-PATH";
 	case bgp_path_selection_accept_own:
 		return "Accept Own";
 	case bgp_path_selection_local_route:

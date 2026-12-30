@@ -38,6 +38,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_debug.c \
 	bgpd/bgp_dump.c \
 	bgpd/bgp_dpath.c \
+	bgpd/bgp_dpath_path.c \
 	bgpd/bgp_dpath_show.c \
 	bgpd/bgp_dpath_wire.c \
 	bgpd/bgp_ecommunity.c \
@@ -197,6 +198,7 @@ noinst_HEADERS += \
 	bgpd/bgp_damp.h \
 	bgpd/bgp_debug.h \
 	bgpd/bgp_dpath.h \
+	bgpd/bgp_dpath_path.h \
 	bgpd/bgp_dpath_show.h \
 	bgpd/bgp_dpath_wire.h \
 	bgpd/bgp_dump.h \

@@ -127,6 +127,7 @@ enum bgp_path_selection_reason {
 	bgp_path_selection_admin_distance,
 	bgp_path_selection_weight,
 	bgp_path_selection_local_pref,
+	bgp_path_selection_dpath,
 	bgp_path_selection_accept_own,
 	bgp_path_selection_local_route,
 	bgp_path_selection_aigp,

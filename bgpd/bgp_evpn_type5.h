@@ -39,6 +39,8 @@ struct bgp_evpn_type5_facts {
 	bool selected;
 	/* imported from EVPN and so no route of the tenant's own */
 	bool evpn_import;
+	/* D-PATH keeps it in the table of the tenant (bgp_dpath_path_stays()) */
+	bool dpath_stays;
 	/* the tenant has a live L3VNI and an RD */
 	bool l3vni;
 };
