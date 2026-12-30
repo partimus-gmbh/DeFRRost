@@ -1827,6 +1827,37 @@ def test_two_conditions_that_no_route_has():
     refusals(guard_lists(), a_map(entry(match=match)), bound(family="l2vpn-evpn"))
 
 
+ZEBRA = "frr-zebra-route-map:"
+
+
+@pytest.mark.parametrize(
+    "match, sets, text",
+    [
+        (
+            [
+                (ZEBRA + "ipv4-prefix-length", {ZEBRA + "ipv4-prefix-length": 24}),
+                (ZEBRA + "ipv6-prefix-length", {ZEBRA + "ipv6-prefix-length": 48}),
+            ],
+            [],
+            "two conditions on the prefix length",
+        ),
+        (
+            [],
+            [LOCAL6, (BGP + "ipv6-prefer-global", {BGP + "preference": True})],
+            "a link-local next hop beside prefer-global",
+        ),
+    ],
+)
+def test_what_no_policy_can_hold(match, sets, text):
+    "The schema refuses the two together, and a map that is bound nowhere has them."
+    (why,) = refusals(a_map(entry(match=match, sets=sets)))
+    assert text in why
+    for one in match:
+        convert(a_map(entry(match=[one])))
+    for one in sets:
+        convert(a_map(entry(sets=[one])))
+
+
 def test_the_address_of_the_session():
     sets = [(BGP + "set-ipv4-nexthop", {BGP + "ipv4-nexthop": "peer-address"})]
     one = a_map(entry(sets=sets))
