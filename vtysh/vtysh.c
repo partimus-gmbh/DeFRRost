@@ -44,6 +44,7 @@
 #include "sockopt.h"
 #include "base64.h"
 #include "model_driven.h"
+#include "policy_file.h"
 #include "vtysh/vtysh_mdcli.h"
 #include "vtysh/vtysh_deliver.h"
 #include "vtysh/vtysh_load.h"
@@ -1249,6 +1250,22 @@ static char *trim(char *s)
 	return s;
 }
 
+/*
+ * Whether the policy of the YANG section at line of a file is old, which is
+ * told. path: NULL for standard input, which is no file to convert.
+ */
+static bool vtysh_section_refused(const char *path, const char *data, size_t len, unsigned int line)
+{
+	struct policy_file_old old;
+	char why[BUFSIZ];
+
+	if (!policy_section_is_old(data, len, line, &old))
+		return false;
+	policy_file_say(why, sizeof(why), path ?: "The input", path, &old);
+	fprintf(stderr, "%% %s\n", why);
+	return true;
+}
+
 int vtysh_mark_file(const char *filename)
 {
 	struct vty *vty;
@@ -1262,8 +1279,9 @@ int vtysh_mark_file(const char *filename)
 	char *vty_buf_copy = NULL;
 	char *vty_buf_trimmed = NULL;
 	bool section = false, replace = false;
+	const bool from_stdin = filename[0] == '-';
 
-	if (strncmp("-", filename, 1) == 0)
+	if (from_stdin)
 		confp = stdin;
 	else
 		confp = closefp = fopen(filename, "r");
@@ -1427,7 +1445,11 @@ int vtysh_mark_file(const char *filename)
 		size_t len;
 		char *data = yang_config_read(confp, &len);
 
-		if (data) {
+		if (data &&
+		    vtysh_section_refused(from_stdin ? NULL : filename, data, len, lineno + 1)) {
+			XFREE(MTYPE_TMP, data);
+			ret = CMD_WARNING_CONFIG_FAILED;
+		} else if (data) {
 			vty_out(vty, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
 				replace ? YANG_CONFIG_SECTION_REPLACE : "");
 			buffer_put(vty->obuf, data, len);
