@@ -2231,8 +2231,6 @@ void zvown_session(void)
 
 void zvown_session_lost(void)
 {
-	if (!zo.session)
-		return;
 	zo.session = zo.vrrpd_ends = false;
 	event_add_timer_msec(zrouter.master, absent_run, NULL, ABSENT_MS, &zo.t_absent);
 	feed_all(VOWN_EV_LOST);

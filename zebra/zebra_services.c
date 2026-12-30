@@ -1129,6 +1129,8 @@ static void zsvc_part_addr(const struct zsvc_adv_part *part, uint i, struct ipad
 
 /* the vrrpd that has said what it runs (ZEBRA_SVC_VRRP_SUBSCRIBE) */
 static struct zserv *zsvc_vrrp_client;
+/* a client that has said what it runs, and has not begun its session yet */
+static struct zserv *zsvc_vrrp_early;
 
 /* The election of a set for a family, no two on one SVI have the same name */
 static const char *zsvc_vrrp_name(const struct zsvc_anycast *set, int family, char *buf, size_t len)
@@ -1700,10 +1702,12 @@ static void zsvc_vrrp_runs(const struct zapi_vrrp_report *r)
 /* A client speaks for the elections: vrrpd, one at a time */
 static bool zsvc_vrrp_speaks(struct zserv *client, const char *what)
 {
-	if (client->proto == ZEBRA_ROUTE_VRRP && (!zsvc_vrrp_client || zsvc_vrrp_client == client))
+	const struct zserv *is = zsvc_vrrp_client ?: zsvc_vrrp_early;
+
+	if (client->proto == ZEBRA_ROUTE_VRRP && (!is || is == client))
 		return true;
 	zlog_warn("frr-services: %s of the VRRP elections from %s, which are of %s: ignored", what,
-		  zebra_route_string(client->proto), zsvc_vrrp_client ? "another client" : "vrrpd");
+		  zebra_route_string(client->proto), is ? "another client" : "vrrpd");
 	return false;
 }
 
@@ -1712,6 +1716,7 @@ void zsvc_vrrp_subscribe(struct zserv *client)
 	if (!zsvc_vrrp_speaks(client, "a session"))
 		return;
 	zsvc_vrrp_client = client;
+	zsvc_vrrp_early = NULL;
 	zsvc_vrrp_idles_forget();
 	zvown_session();
 	zsvc_irb_devices_schedule();
@@ -1723,8 +1728,10 @@ void zsvc_vrrp_report(struct zserv *client, const struct zapi_vrrp_report *r)
 		return;
 	/* in front of its session it says what it runs, and nothing else */
 	if (r->kind == ZAPI_VRRP_RUNS) {
-		if (!zsvc_vrrp_client)
-			zsvc_vrrp_runs(r);
+		if (zsvc_vrrp_client)
+			return;
+		zsvc_vrrp_early = client;
+		zsvc_vrrp_runs(r);
 		return;
 	}
 	if (!zsvc_vrrp_client)
@@ -1771,12 +1778,12 @@ static int zsvc_bgp_client_change(struct zserv *client)
 	return 0;
 }
 
-/* vrrpd went: what it ran is closed, and every set stands by */
+/* vrrpd went, in its session or before: what it ran is closed, and every set stands by */
 static int zsvc_vrrp_client_close(struct zserv *client)
 {
-	if (client != zsvc_vrrp_client)
+	if (client != zsvc_vrrp_client && client != zsvc_vrrp_early)
 		return 0;
-	zsvc_vrrp_client = NULL;
+	zsvc_vrrp_client = zsvc_vrrp_early = NULL;
 	zsvc_vrrp_idles_forget();
 	zvown_session_lost();
 	zsvc_irb_devices_schedule();
