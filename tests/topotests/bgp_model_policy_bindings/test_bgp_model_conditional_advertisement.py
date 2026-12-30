@@ -472,6 +472,7 @@ def test_condition_met_by_a_local_route(tgen):
         COND,
         at_statement("ADV"),
         at_statement("COND"),
+        at_statement("OUT"),
         at_prefix_list("PA"),
         at_prefix_list("PC"),
     )(tgen)

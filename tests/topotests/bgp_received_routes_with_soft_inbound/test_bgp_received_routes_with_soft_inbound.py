@@ -15,7 +15,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib.policy_statements import ROOT, entry, policy, statement
+from lib.policy_statements import entry, statement, written
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import (
@@ -195,7 +195,7 @@ def test_details_of_a_refused_route():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", ROOT, policy(statement("r2", entry(10, {}, "reject"))))
+    edit_ok(r1, *written(statement("r2", entry(10, {}, "reject"))))
 
     def _bgp_refused():
         output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast json"))
