@@ -741,6 +741,9 @@ HAVE_FIELD = {
 }
 
 
+EVPN = "l2vpn-evpn"
+
+
 class Entry:
     "The from and the action of an entry while its clauses come in."
 
@@ -853,44 +856,63 @@ class Map:
             self._together(entry, into)
             self._refused_here(new)
             types = _no_route_has(into.cond, into.action)
-            if any(u.family == "l2vpn-evpn" for u in self._asked(into.cond)):
-                return self._of_evpn(entry, new, types)
+            return self._by_routes(entry, new, types)
         except Refused as err:
             self._refuse(where, sequence, str(err))
         return [new]
 
-    def _of_evpn(self, entry, new, types):
-        """The entry new for a binding of EVPN, which wants the type of the
-        route, and its family, beside a field that not every route has. types
-        are those that its conditions take. The routes without the field get
-        an entry behind that one."""
+    def _by_routes(self, entry, new, types):
+        """The entries that new becomes. The check of a binding of EVPN wants
+        the type of the route, and its family, beside a field that not every
+        route has, and a tenant's prefix route has no type when it is asked:
+        one entry for the routes that have the same of the fields that new
+        changes, one for the prefix routes of a tenant, and one behind them
+        for the rest. types are those that its conditions take.
+
+        The name of an entry says its routes: 10-mac-ip, 10-ip-prefix-ipv4,
+        and 10-evpn where one entry is for all that have a field. The rest
+        keeps the name 10."""
         change = new["action"].get("evpn")
-        if not change:
+        asked = {u.family for u in self._asked(new.get("from", {}))}
+        if not change or EVPN not in asked:
             return [new]
-        have = set.intersection(*(HAVE_FIELD[leaf] for leaf in change)) & types
-        if not have:
-            raise Refused("changes of fields that no route has together")
-        asks = {"route-type": [t for t in ROUTE_TYPES if t in have]}
-        family = None
-        if "gateway-ip" in change:
-            asks["ip-family"] = "ipv6" if ":" in change["gateway-ip"] else "ipv4"
-            for name in _conditions(entry) & {"ipv4-prefix-list", "ipv6-prefix-list"}:
-                family = name[:4]
-            if family not in (None, asks["ip-family"]):
-                raise Refused(OTHER_GATEWAY)
-        one = copy.deepcopy(new)
-        one.setdefault("from", {}).setdefault("evpn", {}).update(asks)
-        if have == types and family == asks.get("ip-family"):
-            return [one]
-        if new["action"]["type"] == "next-entry":
-            raise Refused(
-                "it changes a field that some routes have, asks for no route-type "
-                "or family of them, and goes on"
-            )
-        one["name"] += "-evpn"
-        rest = copy.deepcopy(new)
-        del rest["action"]["evpn"]
-        return [one, rest]
+        others = [f for f in FAMILIES if f in asked and f != EVPN]
+        goes_on = new["action"]["type"] == "next-entry"
+        alike, families = _routes_alike(change, types, _conditions(entry))
+        rest = alike.pop(frozenset(), None)
+
+        def one(name, fields, asks=None, family=None):
+            made = copy.deepcopy(new)
+            made["name"] = "-".join([new["name"]] + name)
+            if family:
+                made.setdefault("from", {})["family"] = family
+            if asks:
+                made.setdefault("from", {}).setdefault("evpn", {}).update(asks)
+            del made["action"]["evpn"]
+            if fields:
+                made["action"]["evpn"] = {
+                    k: v for k, v in change.items() if k in fields
+                }
+            return made
+
+        out = []
+        # the gateway first: an entry behind it that ends the walk needs no family
+        for fields in sorted(alike, key=lambda f: "gateway-ip" not in f):
+            exact = "gateway-ip" in fields or goes_on
+            for name, asks in _said(alike[fields], families, exact, fields):
+                if len(alike) == 1 or name == ["mac-ip", "ip-prefix"]:
+                    name = ["evpn"]
+                out.append(one(name, fields, asks, others and [EVPN]))
+        if others:
+            out.append(one(others, change, family=others))
+        if rest and goes_on:
+            for at, (name, asks) in enumerate(_said(rest, families, True, ())):
+                out.append(one(name if at else [], (), asks, others and [EVPN]))
+        elif rest:
+            out.append(one([], ()))
+        elif len(out) == 1:
+            out[0]["name"] = new["name"]
+        return out
 
     def _type(self, entry, where, last):
         exits = entry.get("exit-policy")
@@ -1873,6 +1895,43 @@ def _no_route_has(cond, action):
     ):
         raise Refused("an AS of the path behind the exclude of all")
     return types
+
+
+def _routes_alike(change, types, conditions):
+    """The EVPN routes of types by the fields of change that they have, and the
+    families of the prefixes that the conditions take: ({fields: [(type,
+    family)]}, families)."""
+    families = [
+        family
+        for family, other in (("ipv4", "ipv6"), ("ipv6", "ipv4"))
+        if not {other + "-prefix-list", other + "-prefix-length"} & conditions
+    ]
+    gateway = "ipv6" if ":" in change.get("gateway-ip", "") else "ipv4"
+    if "gateway-ip" in change and gateway not in families:
+        raise Refused(OTHER_GATEWAY)
+    alike = {}
+    for kind in (t for t in ROUTE_TYPES if t in types):
+        for family in families if kind == "ip-prefix" else (None,):
+            fields = {leaf for leaf in change if kind in HAVE_FIELD[leaf]}
+            if family != gateway:
+                fields.discard("gateway-ip")
+            alike.setdefault(frozenset(fields), []).append((kind, family))
+    for leaf in sorted(set(change).difference(*alike)):
+        raise Refused("no route that the entry asks for has the %s it changes" % leaf)
+    return alike, families
+
+
+def _said(routes, families, exact, fields):
+    """The conditions that take routes, a list of (type, family), each with the
+    words for the name of its entry. exact: and no other route."""
+    kinds = list(dict.fromkeys(kind for kind, _ in routes))
+    said = [family for kind, family in routes if kind == "ip-prefix"]
+    if not exact or not said or (said == families and "gateway-ip" not in fields):
+        return [(kinds, {"route-type": kinds})]
+    kinds.remove("ip-prefix")
+    asks = {"route-type": ["ip-prefix"], "ip-family": said[0]}
+    out = [(["ip-prefix", said[0]], asks)]
+    return ([(kinds, {"route-type": kinds})] if kinds else []) + out
 
 
 def _is_address(action):
