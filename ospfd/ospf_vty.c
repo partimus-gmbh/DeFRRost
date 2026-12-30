@@ -35,6 +35,7 @@
 #include "ospfd/ospf_abr.h"
 #include "ospfd/ospf_spf.h"
 #include "ospfd/ospf_route.h"
+#include "ospfd/ospf_policy_bind.h"
 #include "ospfd/ospf_zebra.h"
 #include "ospfd/ospf_vty.h"
 #include "ospfd/ospf_dump.h"
@@ -9925,6 +9926,19 @@ DEFUN (no_ip_ospf_passive,
 	return CMD_SUCCESS;
 }
 
+/* A line does not name a policy that its place can not apply, as no commit brings one. */
+static bool vty_policy_taken(struct vty *vty, const struct ospf *ospf, int type,
+			     unsigned short instance, const char *name)
+{
+	char errmsg[BUFSIZ];
+
+	if (!name || ospf_policy_binding_check(running_config->dnode, ospf, type, instance, name,
+					       errmsg, sizeof(errmsg)))
+		return true;
+	vty_out(vty, "%% %s\n", errmsg);
+	return false;
+}
+
 DEFUN (ospf_redistribute_source,
        ospf_redistribute_source_cmd,
        "redistribute " FRR_REDIST_STR_OSPFD " [{metric (0-16777214)|metric-type (1-2)|route-map RMAP_NAME}]",
@@ -9942,6 +9956,7 @@ DEFUN (ospf_redistribute_source,
 	uint8_t source;
 	int type = -1;
 	int metric = -1;
+	const char *name;
 	struct ospf_redist *red;
 	int idx = 0;
 	bool update = false;
@@ -9963,6 +9978,10 @@ DEFUN (ospf_redistribute_source,
 			return CMD_WARNING_CONFIG_FAILED;
 	}
 	idx = 1;
+	/* Get the policy */
+	name = argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL;
+	if (!vty_policy_taken(vty, ospf, source, 0, name))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	red = ospf_redist_lookup(ospf, source, 0);
 	if (!red)
@@ -9970,9 +9989,7 @@ DEFUN (ospf_redistribute_source,
 	else
 		update = true;
 
-	/* Get route-map */
-	route_map_bind(&red->route_map,
-		       argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL);
+	route_map_bind(&red->route_map, name);
 
 	if (update)
 		return ospf_redistribute_update(ospf, red, source, 0, type,
@@ -10036,6 +10053,7 @@ DEFUN (ospf_redistribute_instance_source,
 	int type = -1;
 	int metric = -1;
 	unsigned short instance;
+	const char *name;
 	struct ospf_redist *red;
 	bool update = false;
 
@@ -10070,15 +10088,18 @@ DEFUN (ospf_redistribute_instance_source,
 		if (!str2metric_type(argv[idx + 1]->arg, &type))
 			return CMD_WARNING_CONFIG_FAILED;
 
+	idx = 3;
+	name = argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL;
+	if (!vty_policy_taken(vty, ospf, source, instance, name))
+		return CMD_WARNING_CONFIG_FAILED;
+
 	red = ospf_redist_lookup(ospf, source, instance);
 	if (!red)
 		red = ospf_redist_add(ospf, source, instance);
 	else
 		update = true;
 
-	idx = 3;
-	route_map_bind(&red->route_map,
-		       argv_find(argv, argc, "route-map", &idx) ? argv[idx + 1]->arg : NULL);
+	route_map_bind(&red->route_map, name);
 
 	if (update)
 		return ospf_redistribute_update(ospf, red, source, instance,
@@ -10203,8 +10224,6 @@ DEFUN (ospf_default_information_originate,
 	bool sameRtmap = false;
 	char *rtmap = NULL;
 
-	red = ospf_redist_add(ospf, DEFAULT_ROUTE, 0);
-
 	/* Check whether "always" was specified */
 	if (argv_find(argv, argc, "always", &idx))
 		default_originate = DEFAULT_ORIGINATE_ALWAYS;
@@ -10224,6 +10243,10 @@ DEFUN (ospf_default_information_originate,
 	/* Get route-map */
 	if (argv_find(argv, argc, "route-map", &idx))
 		rtmap = argv[idx + 1]->arg;
+	if (!vty_policy_taken(vty, ospf, DEFAULT_ROUTE, 0, rtmap))
+		return CMD_WARNING_CONFIG_FAILED;
+
+	red = ospf_redist_add(ospf, DEFAULT_ROUTE, 0);
 
 	/* To check if user is providing same route map */
 	if ((!rtmap && !ROUTEMAP_NAME(red)) ||
