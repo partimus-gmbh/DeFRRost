@@ -1200,8 +1200,12 @@ class Map:
         """The condition clause asks for the family or the kind of the route
         before its value. Where its new word does not, the entry names the
         families it is for."""
-        never = False
+        never = None
+        by_table = clause in policyfamilies.OF_THE_TABLE
+        leaks = [u for u in self.uses if u.place in policyfamilies.FROM_VPN]
         for use in self.uses:
+            if by_table and use in leaks:
+                continue
             table = policyfamilies.CONDITIONS.get(use.daemon, {})
             said = policyfamilies.answer(table, clause, use.family)
             if said is None and use.family in policyfamilies.FLOWSPEC:
@@ -1215,9 +1219,15 @@ class Map:
                 # the entry is for no route there, and its condition counts today:
                 # the map is asked about the routes of the table
                 raise Refused("it is never true at %s" % use)
-            never = never or said == policyfamilies.NEVER
+            if said == policyfamilies.NEVER:
+                never = never or use
         if not never:
             return
+        if by_table and leaks:
+            raise Refused(
+                "it is true for paths of the VPN table at %s and never at %s: bind "
+                "a route-map of its own at one of them" % (leaks[0], never)
+            )
         alike = set()
         for daemon in {u.daemon for u in self.uses}:
             table = policyfamilies.CONDITIONS.get(daemon, {})

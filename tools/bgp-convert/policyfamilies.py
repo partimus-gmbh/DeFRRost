@@ -54,6 +54,12 @@ BGP_CONDITIONS = {
     "match-vpn-dataplane": (VPN + EVPN, ("ipv4-unicast", "ipv6-unicast")),
 }
 
+# These ask for the table that has the path. All others ask for the family of
+# the route, by which a policy is asked too.
+OF_THE_TABLE = ("match-vpn-dataplane",)
+# what an instance imports is the path of the VPN table, for a unicast route
+FROM_VPN = ("vpn-leaking-import",)
+
 # The next hop of a route in zebra has a family of its own.
 ZEBRA_CONDITIONS = {
     "ipv4-next-hop-list": (UNICAST4, ()),

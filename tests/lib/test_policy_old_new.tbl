@@ -742,7 +742,6 @@ ask network ipv4-unicast,ipv6-unicast M -/-
 ask aggregate ipv4-unicast,ipv6-unicast M -/-
 ask suppress-policy ipv4-unicast,ipv6-unicast M -/-
 ask redistribute ipv4-unicast,ipv6-unicast M -/-
-ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-export ipv4-unicast,ipv6-unicast M -/-
 ask srv6-sid-export ipv4-unicast,ipv6-unicast M -/-
 ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
@@ -757,6 +756,7 @@ ask allow-own-as-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask advertise-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask condition-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask static-route ipv4-vpn,ipv6-vpn M -/-
+ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 
 case from bgp match-vpn-dataplane: vpn-dataplane : srv6
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-bgp-route-map:match-vpn-dataplane","rmap-match-condition":{"frr-bgp-route-map:vpn-dataplane":"srv6"}}]}]}]}}
@@ -772,7 +772,6 @@ ask network ipv4-unicast,ipv6-unicast M -/-
 ask aggregate ipv4-unicast,ipv6-unicast M -/-
 ask suppress-policy ipv4-unicast,ipv6-unicast M -/-
 ask redistribute ipv4-unicast,ipv6-unicast M -/-
-ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-export ipv4-unicast,ipv6-unicast M -/-
 ask srv6-sid-export ipv4-unicast,ipv6-unicast M -/-
 ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
@@ -787,6 +786,7 @@ ask allow-own-as-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask advertise-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask condition-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask static-route ipv4-vpn,ipv6-vpn M -/-
+ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 
 case from bgp match-vpn-dataplane: vpn-dataplane : vxlan
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-bgp-route-map:match-vpn-dataplane","rmap-match-condition":{"frr-bgp-route-map:vpn-dataplane":"vxlan"}}]}]}]}}
@@ -802,7 +802,6 @@ ask network ipv4-unicast,ipv6-unicast M -/-
 ask aggregate ipv4-unicast,ipv6-unicast M -/-
 ask suppress-policy ipv4-unicast,ipv6-unicast M -/-
 ask redistribute ipv4-unicast,ipv6-unicast M -/-
-ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-export ipv4-unicast,ipv6-unicast M -/-
 ask srv6-sid-export ipv4-unicast,ipv6-unicast M -/-
 ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
@@ -817,6 +816,7 @@ ask allow-own-as-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask advertise-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask condition-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask static-route ipv4-vpn,ipv6-vpn M -/-
+ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 
 case from bgp match-local-preference: local-preference :0
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-bgp-route-map:match-local-preference","rmap-match-condition":{"frr-bgp-route-map:local-preference":0}}]}]}]}}
