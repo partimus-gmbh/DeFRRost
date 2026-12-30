@@ -61,10 +61,7 @@ CHECKS = [
     "a section with an old policy is refused with the way to convert it",
     "an old policy is told in front of another error of the section",
     "a section with a syntax error is that one's first",
-    "a section with an old policy is libyang's as long as none is refused",
-    "a section without a policy parses when an old one is refused",
     "a record parses",
-    "a record parses when an old policy is refused",
     "a record that is not there is refused",
     "a record that does not read is refused with the reason",
     "a record with a NUL byte is refused",
@@ -72,7 +69,6 @@ CHECKS = [
     "a record that is cut is refused",
     "a record with a default is refused",
     "a record with an old policy is refused and no conversion is named",
-    "a record with an old policy is read as long as none is refused",
     "a section nested as deep as the bound passes the strict check",
     "a section nested one deeper than the bound is refused before libyang",
 ]

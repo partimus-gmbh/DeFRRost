@@ -314,34 +314,18 @@ static bool message(void)
 			"The commit 7: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of it was loaded.");
 }
 
-/* Every case by the question of the readers, and a section by its own. */
-static bool readers(bool refuse)
+/* A section has no divider, and its first line has the number that it is given. */
+static bool section_alone(void)
 {
-	struct policy_file_old old;
-	enum policy_file_answer want;
-	bool ok = true;
+	struct policy_file_old old = {};
 
-	policy_reader_refuse_old(refuse);
-	for (size_t i = 0; i < array_size(cases); i++) {
-		const struct file_case *one = &cases[i];
-
-		want = !refuse && one->answer == POLICY_FILE_OLD_FORMAT ? POLICY_FILE_READ
-									: one->answer;
-		ok &= policy_reader_ask(POLICY_TEXT_FILE, one->text,
-					one->text ? strlen(one->text) : 0, &old) == want;
-		if (want == POLICY_FILE_OLD_FORMAT)
-			ok &= strmatch(old.name, one->name) && old.line == one->line;
-	}
-	want = refuse ? POLICY_FILE_OLD_FORMAT : POLICY_FILE_READ;
-	ok &= policy_reader_ask(POLICY_TEXT_SECTION, "\n" OLD, strlen("\n" OLD), &old) == want;
-	if (refuse)
-		ok &= strmatch(old.name, "frr-route-map:lib") && old.line == 2;
-	/* no divider in a section, and none is needed in it */
-	ok &= policy_reader_ask(POLICY_TEXT_FILE, OLD, strlen(OLD), &old) == POLICY_FILE_READ;
-	ok &= policy_reader_ask(POLICY_TEXT_SECTION, NEW, strlen(NEW), &old) == POLICY_FILE_READ;
-	ok &= policy_reader_ask(POLICY_TEXT_SECTION, NULL, 0, &old) == POLICY_FILE_NOT_THERE;
-	policy_reader_refuse_old(false);
-	return ok;
+	return policy_section_is_old("\n" OLD, strlen("\n" OLD), 1, &old) &&
+	       strmatch(old.name, "frr-route-map:lib") && old.line == 2 &&
+	       policy_section_is_old(OLD, strlen(OLD), 7, &old) && old.line == 7 &&
+	       policy_section_is_old(OLD, strlen(OLD), 1, NULL) &&
+	       !policy_section_is_old(NEW, strlen(NEW), 1, &old) &&
+	       !policy_section_is_old("", 0, 1, &old) &&
+	       policy_file_ask(OLD, strlen(OLD), &old) == POLICY_FILE_READ;
 }
 
 static int failed;
@@ -397,10 +381,6 @@ int main(int argc, char **argv)
 	      policy_file_ask(NULL, 7, NULL) == POLICY_FILE_NOT_THERE);
 	check("a long name is none of them", long_name());
 	check("the message names the file and the place", message());
-	check("a reader takes every file at the start",
-	      policy_reader_ask(POLICY_TEXT_FILE, SECTION OLD, strlen(SECTION OLD), NULL) ==
-		      POLICY_FILE_READ);
-	check("a reader takes every file as long as no old one is refused", readers(false));
-	check("a reader gets every answer when old ones are refused", readers(true));
+	check("a section alone is asked without its divider", section_alone());
 	return failed;
 }

@@ -20,7 +20,6 @@
 #include "lib_vty.h"
 #include "libfrr.h"
 #include "northbound.h"
-#include "policy_file.h"
 #include "printfrr.h"
 #include "version.h"
 #include "vty.h"
@@ -108,7 +107,6 @@ static void daemon_run(char **argv)
 	nb_init(master, NULL, 0, false);
 	install_element(CONFIG_NODE, &probe_cmd);
 	hook_register(frr_config_post, goes_on);
-	policy_reader_refuse_old(true);
 	frr_config_fork();
 	_exit(2);
 }

@@ -48,10 +48,10 @@ struct file_case {
 	/* 0: that of the string */
 	size_t len;
 	enum place place;
-	/* the lines that are run when nothing is refused */
+	/* the lines that are run */
 	const char *lines;
 	enum policy_file_answer answer;
-	/* in the log of an old file when it is refused, and of one that is not read */
+	/* in the log of an old file, and of one that is not read */
 	const char *said;
 };
 
@@ -69,11 +69,11 @@ static const struct file_case cases[] = {
 	{ "a file without a stream", LINES, .place = PLACE_NO_STREAM,
 	  .answer = POLICY_FILE_NOT_READ, .said = "/ldpd.conf: Cannot allocate memory" },
 	{ "a backup", LINES, .place = PLACE_BACKUP, .lines = " a b" },
-	{ "an old policy behind the lines", LINES SECTION OLD, .lines = " a b",
-	  .answer = POLICY_FILE_OLD_FORMAT, .said = "(\"frr-route-map:lib\" in line 4)" },
+	{ "an old policy behind the lines", LINES SECTION OLD, .answer = POLICY_FILE_OLD_FORMAT,
+	  .said = "(\"frr-route-map:lib\" in line 4)" },
 	{ "an old policy without a line", SECTION "\n" OLD, .answer = POLICY_FILE_OLD_FORMAT,
 	  .said = "(\"frr-route-map:lib\" in line 3)" },
-	{ "an old policy in the backup", LINES SECTION OLD, .place = PLACE_BACKUP, .lines = " a b",
+	{ "an old policy in the backup", LINES SECTION OLD, .place = PLACE_BACKUP,
 	  .answer = POLICY_FILE_OLD_FORMAT, .said = "(\"frr-route-map:lib\" in line 4)" },
 };
 
@@ -158,39 +158,35 @@ static bool ran(const struct file_case *one, const char *how, const char *want)
 }
 
 /* what is said names the file, and is said for a refused file and an unread one alone */
-static bool said(const struct file_case *one, bool refused)
+static bool said(const struct file_case *one)
 {
+	const bool refused = one->answer == POLICY_FILE_OLD_FORMAT;
 	const char *old = "routing policy in the format before /policy";
 	bool ok = refused == !!strstr(logged, old);
 
 	if (refused)
 		ok = ok && strstr(logged, path) && strstr(logged, "Convert it with: ");
-	if (one->said && (refused || one->answer != POLICY_FILE_OLD_FORMAT))
+	if (one->said)
 		ok = ok && strstr(logged, one->said);
 	if (!ok)
 		printf("   %s: said \"%s\"\n", one->what, logged);
 	return ok;
 }
 
-static bool case_holds(const struct file_case *one, bool refuse)
+static bool case_holds(const struct file_case *one)
 {
-	const bool refused = refuse && one->answer == POLICY_FILE_OLD_FORMAT;
-	const char *lines = one->lines && !refused ? one->lines : "";
-	const bool again = !refused && one->answer != POLICY_FILE_NOT_THERE &&
-			   one->place != PLACE_DIRECTORY && one->place != PLACE_NO_STREAM;
-	enum policy_file_answer answer, want;
+	const char *lines = one->lines ?: "";
+	const bool again = one->answer == POLICY_FILE_READ && one->place != PLACE_DIRECTORY;
+	enum policy_file_answer answer;
 	char around[256] = "";
 	bool ok;
-
-	want = one->answer == POLICY_FILE_OLD_FORMAT && !refuse ? POLICY_FILE_READ : one->answer;
-	policy_reader_refuse_old(refuse);
 
 	put_file(one);
 	no_stream = one->place == PLACE_NO_STREAM;
 	trace[0] = logged[0] = '\0';
 	answer = vty_load_config(NULL, path, NULL);
-	ok = ran(one, "a start", lines) & said(one, refused);
-	if (answer != want) {
+	ok = ran(one, "a start", lines) & said(one);
+	if (answer != one->answer) {
 		printf("   %s: answer %d\n", one->what, answer);
 		ok = false;
 	}
@@ -199,7 +195,7 @@ static bool case_holds(const struct file_case *one, bool refuse)
 		snprintfrr(around, sizeof(around), " before%s after", lines);
 	trace[0] = logged[0] = '\0';
 	vty_reload_config(path, NULL, before, after);
-	ok &= ran(one, "a reload", around) & said(one, refused);
+	ok &= ran(one, "a reload", around) & said(one);
 	if (!!strstr(logged, "what runs stays") == again) {
 		printf("   %s, a reload: said \"%s\"\n", one->what, logged);
 		ok = false;
@@ -233,7 +229,7 @@ int main(int argc, char **argv)
 	struct event_loop *master = event_master_create(NULL);
 	struct zlog_target *target;
 	char cwd[MAXPATHLEN - 32];
-	bool taken = true, refused = true;
+	bool ok = true;
 
 	assert(getcwd(cwd, sizeof(cwd)));
 	snprintfrr(dir, sizeof(dir), "%s/test_vty_old_file.XXXXXX", cwd);
@@ -254,12 +250,9 @@ int main(int argc, char **argv)
 	target->logfn = catch_log;
 	zlog_target_replace(NULL, target);
 
-	for (size_t i = 0; i < array_size(cases); i++) {
-		taken &= case_holds(&cases[i], false);
-		refused &= case_holds(&cases[i], true);
-	}
-	check("every file that is there is read as long as no old one is refused", taken);
-	check("no line of an old file is run and what runs stays", refused);
+	for (size_t i = 0; i < array_size(cases); i++)
+		ok &= case_holds(&cases[i]);
+	check("no line of an old file is run and what runs stays", ok);
 
 	zlog_target_free(MTYPE_TMP, zlog_target_replace(target, NULL));
 	rmdir(dir);

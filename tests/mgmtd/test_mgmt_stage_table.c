@@ -53,7 +53,6 @@
 #include "lib/mgmt_be_client.h"
 #include "lib/model_driven.h"
 #include "lib/northbound.h"
-#include "lib/policy_file.h"
 #include "lib/routing_nb.h"
 #include "lib/srv6.h"
 #include "lib/system_model.h"
@@ -928,7 +927,6 @@ struct section_case {
 	const char *says; /* a refusal's reason: the strict check's, or libyang's */
 	const char *not_said;
 	int errors; /* that libyang has from before */
-	bool refuse_old;
 };
 
 #define NOT_JSON "is not one JSON object"
@@ -981,18 +979,11 @@ static const struct section_case section_cases[] = {
 	  NOT_YANG, .not_said = "is gone" },
 	{ "a section with an old policy is refused with the way to convert it",
 	  "\n" OLD_POLICY "\n", 0, false,
-	  "The YANG section: " OLD_POLICY_SAYS "Convert it with: frr-convert FILE",
-	  .refuse_old = true },
+	  "The YANG section: " OLD_POLICY_SAYS "Convert it with: frr-convert FILE" },
 	{ "an old policy is told in front of another error of the section",
-	  "{\"no-such-module:x\": 1,\n\"frr-route-map:lib\": {}}", 0, false, OLD_POLICY_SAYS,
-	  .refuse_old = true },
+	  "{\"no-such-module:x\": 1,\n\"frr-route-map:lib\": {}}", 0, false, OLD_POLICY_SAYS },
 	{ "a section with a syntax error is that one's first", "{\"frr-route-map:lib\": {},}", 0,
-	  false, NOT_JSON, .refuse_old = true },
-	{ "a section with an old policy is libyang's as long as none is refused",
-	  "{\"frr-route-map:lib\": {\"no-such-leaf\": 1}}", 0, false, NOT_YANG,
-	  .not_said = "before /policy" },
-	{ "a section without a policy parses when an old one is refused", "{}", 0, true,
-	  .refuse_old = true },
+	  false, NOT_JSON },
 };
 
 static bool run_section(const struct section_case *c, char *why, size_t why_len)
@@ -1008,9 +999,7 @@ static bool run_section(const struct section_case *c, char *why, size_t why_len)
 		lyd_free_all(tree);
 	}
 	tree = (struct lyd_node *)c;
-	policy_reader_refuse_old(c->refuse_old);
 	ret = mgmt_md_config_parse(c->data, len, "The YANG section", &tree, errmsg, sizeof(errmsg));
-	policy_reader_refuse_old(false);
 	if (tree) {
 		snprintfrr(why, why_len, "the parse answered %d with data", ret);
 		lyd_free_all(tree);
@@ -1042,33 +1031,26 @@ static const struct record_case {
 	const char *text;
 	/* NULL: it is taken */
 	const char *says;
-	bool refuse_old;
 	/* 0: that of the string */
 	size_t len;
 	/* it opens and does not read */
 	bool directory;
 } record_cases[] = {
 	{ "a record parses", "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\"}]}}\n" },
-	{ "a record parses when an old policy is refused",
-	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\"}]}}\n", .refuse_old = true },
 	{ "a record that is not there is refused", NULL, "The commit 7 could not be read: " },
 	{ "a record that does not read is refused with the reason", "",
 	  "The commit 7 could not be read: Is a directory", .directory = true },
 	{ "a record with a NUL byte is refused", "{}\0{\"frr-services:services\": {}}\n",
 	  "The commit 7 holds a NUL byte", .len = 33 },
 	{ "a record with a NUL byte is refused in front of an old policy",
-	  "{\"frr-route-map:lib\": {}}\0\n", "The commit 7 holds a NUL byte", .refuse_old = true,
-	  .len = 27 },
+	  "{\"frr-route-map:lib\": {}}\0\n", "The commit 7 holds a NUL byte", .len = 27 },
 	{ "a record that is cut is refused", "{\n", "The commit 7 does not parse:\n" },
 	{ "a record with a default is refused",
 	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\", \"@name\": {\"ietf-netconf-with-defaults:default\": true}}]}}\n",
 	  "The commit 7 holds the default of " },
 	{ "a record with an old policy is refused and no conversion is named",
 	  "{\"frr-services:services\": {},\n\"frr-route-map:lib\": {}}\n",
-	  "The commit 7: routing policy in the format before /policy (\"frr-route-map:lib\" in line 2). Nothing of it was loaded.",
-	  .refuse_old = true },
-	{ "a record with an old policy is read as long as none is refused",
-	  "{\"frr-route-map:lib\": {\"no-such-leaf\": 1}}\n", "The commit 7 does not parse:\n" },
+	  "The commit 7: routing policy in the format before /policy (\"frr-route-map:lib\" in line 2). Nothing of it was loaded." },
 };
 
 /* The close of a stream may change errno, and does so while this is set. */
@@ -1106,11 +1088,9 @@ static bool run_record(const struct record_case *c, char *why, size_t why_len)
 		unlink(path);
 	if (c->directory)
 		assert(!mkdir(path, 0700));
-	policy_reader_refuse_old(c->refuse_old);
 	close_changes_errno = true;
 	ret = mgmt_history_record_read(path, "7", &tree, errmsg, sizeof(errmsg));
 	close_changes_errno = false;
-	policy_reader_refuse_old(false);
 	remove(path);
 	/* a tree for one that is taken alone, and the last word is no conversion */
 	ok = c->says ? ret && !tree && strstr(errmsg, c->says) == errmsg &&

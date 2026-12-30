@@ -41,7 +41,6 @@ CHECKS = [
     "reader, the divider goes in without its LF, the section's bytes as given",
     "reader, a capture is complete only once its end was taken and nothing refused it",
     "input, one that holds a NUL byte is not loaded, any other is",
-    "input, one with an old policy is loaded as long as none is refused",
     "input, one with an old policy goes to nobody, and why is said",
     "preliminary, without a stop: enable, the await marker, configure, the start marker, the lines, a dry run without the markers",
     "preliminary, after a stop at any command, enable included, nothing more is written: no marker, no configure, no line",
