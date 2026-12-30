@@ -1468,8 +1468,14 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	if (new_redist ||
 	    ((exist->peer == bgp->peer_self) && (exist->sub_type == BGP_ROUTE_REDISTRIBUTE) &&
 	     bgp_zebra_announce_eligible(new))) {
-		/* what is at home stays in front of what came through another domain */
+		/*
+		 * What is at home stays in front of what came through another domain, but
+		 * not against a higher weight: then the distance decides.
+		 */
 		ret = new_pref == exist_pref ? bgp_dpath_length_cmp(new, exist) : 0;
+		if (ret < 0 ? existattr->weight > newattr->weight
+			    : newattr->weight > existattr->weight)
+			ret = 0;
 		if (ret) {
 			*reason = bgp_path_selection_dpath;
 			if (debug)
