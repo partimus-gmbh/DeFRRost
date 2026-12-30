@@ -2579,6 +2579,7 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 	const int64_t now = monotime_ns() / 1000000;
 	int64_t look_at;
 
+	es->hold.rise_held = facts.held;
 	zebra_evpn_es_hold_look(es, zif);
 	/* a port that counts as up is not asked for LACP */
 	if (facts.link && !facts.held && !es->rise.up && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&

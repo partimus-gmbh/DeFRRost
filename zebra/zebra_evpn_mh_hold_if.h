@@ -33,6 +33,8 @@ struct zebra_evpn_es_hold {
 	struct zevpn_hold hold;
 	/* what the last step wants, and what was last carried out */
 	struct zevpn_hold_wish wish, done;
+	/* the port was held when it was last asked whether it counts as up */
+	bool rise_held;
 	/* errno of the last write of the mark, 0: it went well */
 	int mark_error;
 	struct event *t_run;

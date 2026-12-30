@@ -189,9 +189,11 @@ void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 			/* a link that is let go has its sign to the host before that */
 			zebra_evpn_es_signal_run(es);
 			zebra_evpn_port_links_hold(es->zif);
-			zebra_evpn_mh_bond_look(es->zif);
 		}
 	}
+	/* whether the port counts as up goes by the hold itself, whatever way and reason it has */
+	if (es->hold.rise_held != zebra_evpn_es_is_held(es))
+		zebra_evpn_mh_bond_look(es->zif);
 	zebra_evpn_es_link_say(es);
 }
 
