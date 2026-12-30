@@ -1400,6 +1400,13 @@ tests_lib_test_frr_getopt_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_frr_getopt_SOURCES = tests/lib/test_frr_getopt.c
 EXTRA_DIST += tests/lib/test_frr_getopt.py
 
+check_PROGRAMS += tests/lib/test_frr_config_read
+tests_lib_test_frr_config_read_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_frr_config_read_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_frr_config_read_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_frr_config_read_SOURCES = tests/lib/test_frr_config_read.c
+EXTRA_DIST += tests/lib/test_frr_config_read.py
+
 check_PROGRAMS += tests/lib/test_bfd_timer
 tests_lib_test_bfd_timer_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_bfd_timer_CPPFLAGS = $(TESTS_CPPFLAGS)
