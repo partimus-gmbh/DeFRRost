@@ -246,7 +246,7 @@ static void cli_cases(void)
 	LIST("as-path-list", "\"entry\":[{\"name\":\"e\",\"action\":\"permit\","                  \
 			     "\"regular-expression\":\"" regex "\"}]")
 #define PATTERN(kind, regex) LIST(kind, "\"regular-expression\":[\"^65\",\"" regex "\"]")
-#define ALIAS(name, value)   "{\"name\":\"" name "\",\"value\":{" value "}}"
+#define ONE_ALIAS(name, value) "{\"name\":\"" name "\",\"value\":{" value "}}"
 #define COMMUNITY(local)     "\"community\":[{\"global-admin\":65001,\"local-admin\":" local "}]"
 #define LARGE(local)                                                                              \
 	"\"large-community\":[{\"global-admin\":65001,\"local-data-1\":1,\"local-data-2\":" local \
@@ -288,8 +288,13 @@ static char *way_of(unsigned int calls)
 static void alias_cases(void)
 {
 	check("alias: one for each community is taken",
-	      commit_json(TREE(ALIASES(ALIAS("GOLD", COMMUNITY("7")) "," ALIAS("SILVER", COMMUNITY("8")),
-		      ALIAS("BIG", LARGE("7")) "," ALIAS("SMALL", LARGE("8"))), ""), NULL));
+	      commit_json(TREE(ALIASES(ONE_ALIAS("GOLD",
+						 COMMUNITY("7")) "," ONE_ALIAS("SILVER",
+									       COMMUNITY("8")),
+				       ONE_ALIAS("BIG", LARGE("7")) "," ONE_ALIAS("SMALL",
+										  LARGE("8"))),
+			       ""),
+			  NULL));
 	/* the container with the value is there without a word of it, and its must is asked */
 	check("alias: one without a value is refused",
 	      commit_json(TREE(ALIASES("{\"name\":\"GOLD\"}", ""), ""),
@@ -298,28 +303,35 @@ static void alias_cases(void)
 	      commit_json(TREE(ALIASES("", "{\"name\":\"GOLD\"}"), ""),
 			  "An alias stands for exactly one value"));
 	check("alias: the name of a well-known community is refused",
-	      commit_json(TREE(ALIASES(ALIAS("no-export", COMMUNITY("7")), ""), ""),
-			       "The alias no-export reads as a community"));
+	      commit_json(TREE(ALIASES(ONE_ALIAS("no-export", COMMUNITY("7")), ""), ""),
+			  "The alias no-export reads as a community"));
 	check("alias: a name that reads as a community is refused",
-	      commit_json(TREE(ALIASES("", ALIAS("65001:9", LARGE("7"))), ""),
-			       "The alias 65001:9 reads as a community"));
+	      commit_json(TREE(ALIASES("", ONE_ALIAS("65001:9", LARGE("7"))), ""),
+			  "The alias 65001:9 reads as a community"));
 	check("alias: one name for a community and a large community is refused",
-	      commit_json(TREE(ALIASES(ALIAS("GOLD", COMMUNITY("7")), ALIAS("GOLD", LARGE("7"))), ""),
-				       "The alias GOLD names a community and a large community"));
+	      commit_json(TREE(ALIASES(ONE_ALIAS("GOLD", COMMUNITY("7")),
+				       ONE_ALIAS("GOLD", LARGE("7"))),
+			       ""),
+			  "The alias GOLD names a community and a large community"));
 	check("alias: two names for one community are refused",
-	      commit_json(TREE(ALIASES(ALIAS("GOLD", COMMUNITY("7")) "," ALIAS("SILVER", COMMUNITY("7")), ""), ""),
-				       "The aliases GOLD and SILVER name one community"));
+	      commit_json(TREE(ALIASES(ONE_ALIAS("GOLD",
+						 COMMUNITY("7")) "," ONE_ALIAS("SILVER",
+									       COMMUNITY("7")),
+				       ""),
+			       ""),
+			  "The aliases GOLD and SILVER name one community"));
 	check("alias: two names for one large community are refused",
-	      commit_json(TREE(ALIASES("", ALIAS("BIG", LARGE("7")) "," ALIAS("SMALL", LARGE("7"))),
-						 ""),
-				       "The aliases BIG and SMALL name one community"));
+	      commit_json(TREE(ALIASES("", ONE_ALIAS("BIG", LARGE("7")) "," ONE_ALIAS("SMALL",
+										      LARGE("7"))),
+			       ""),
+			  "The aliases BIG and SMALL name one community"));
 	check("alias: a well-known community by its name and by its number is one",
-	      commit_json(TREE(ALIASES(ALIAS("GOLD", "\"well-known\":[\"blackhole\"]") "," ALIAS(
+	      commit_json(TREE(ALIASES(ONE_ALIAS("GOLD", "\"well-known\":[\"blackhole\"]") "," ONE_ALIAS(
 					       "SILVER", "\"community\":[{\"global-admin\":65535,"
 							 "\"local-admin\":666}]"),
-					       ""),
 				       ""),
-			       "The aliases GOLD and SILVER name one community"));
+			       ""),
+			  "The aliases GOLD and SILVER name one community"));
 }
 
 static void object_cases(void)
