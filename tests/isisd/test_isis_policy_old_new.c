@@ -53,12 +53,20 @@ static unsigned int field_count(const struct old_new_ask *ask, unsigned int fiel
 	return 1 + darr_len(numbers);
 }
 
+/* The policies as a place holds them. */
+static struct policy_chain *chain_of(const struct old_new_ask *ask)
+{
+	const char *names[] = { ask->map };
+
+	return policy_chain_hold_names(POLICY_STATEMENT, names, array_size(names));
+}
+
 static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice, bool tell,
 		      struct old_new_answer *old, struct old_new_answer *new)
 {
 	const struct prefix *prefix =
 		&prefixes[ask->family == POLICY_FAMILY_IPV6_UNICAST][choice[PREFIX]];
-	struct policy_statement *chain[] = { ask->new };
+	struct policy_chain *chain = chain_of(ask);
 	/* as isis_redist_update_ext_reach() gives it, with the metric of the configuration */
 	struct isis_ext_info was = {
 		.origin = ZEBRA_ROUTE_STATIC,
@@ -68,18 +76,14 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	};
 	struct isis_ext_info object = was;
 	struct policy_result result = {};
-	struct policy_route asked = { .family = ask->family,
-				      .prefix = prefix,
-				      .match = &object,
-				      .set = &object,
-				      .ops = &isis_policy_route_ops };
 	int entry;
 
 	if (tell)
 		printfrr("      route %pFX metric %u tag %u\n", prefix, was.metric, was.tag);
 	old->accept = route_map_apply_ext(ask->old, prefix, &was, &was, &entry) == RMAP_PERMITMATCH;
 	old->entry = old->accept && entry < 65536 ? entry : 0;
-	new->accept = policy_apply(chain, 1, &asked, &result);
+	new->accept = isis_redistribute_policy(chain, prefix, &object, &result);
+	policy_chain_release(chain);
 	if (new->accept && result.decider == POLICY_DECIDER_ENTRY && old->entry)
 		new->entry = strtoul(policy_statement_entry_name(ask->new, result.entry), NULL, 10);
 	if (tell)

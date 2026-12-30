@@ -246,3 +246,16 @@ tests_isisd_test_isis_policy_step_SOURCES = \
 	tests/isisd/test_common.c \
 	# end
 EXTRA_DIST += tests/isisd/test_isis_policy_step.py
+
+# what isisd asks the policies that a place holds
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_ask
+endif
+tests_isisd_test_isis_policy_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_ask_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_policy_ask_SOURCES = \
+	tests/isisd/test_isis_policy_ask.c \
+	tests/isisd/test_common.c \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_policy_ask.py

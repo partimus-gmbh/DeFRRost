@@ -712,6 +712,7 @@ tests/fuzz/test_fuzz_vrrp.c
 tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/isisd/test_isis_pdu_counter.c
+tests/isisd/test_isis_policy_ask.c
 tests/isisd/test_isis_policy_clauses.c
 tests/isisd/test_isis_policy_old_new.c
 tests/isisd/test_isis_policy_render.c
