@@ -16,6 +16,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
+from lib.mgmt_edit import config
 from lib.pim import McastTesterHelper
 
 """
@@ -250,6 +251,33 @@ def test_embedded_rp_spt_switch():
     )
     _, result = topotest.run_and_expect(test_func, None, count=10, wait=8)
     assert result is None, '"r3" convergence failure'
+
+
+def test_embedded_rp_switched_off():
+    "The RPs of several groups go when embedded RPs are switched off."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    app_helper.stop_all_hosts()
+    r3 = tgen.gears["r3"]
+    rp = "2001:db8:ffff::1"
+    groups = ["ff75:130:2001:db8:ffff::600", "ff75:130:2001:db8:ffff::601"]
+    for group in groups:
+        app_helper.run("h2", [group, "h2-eth0"])
+        expect_pim_rp("r3", rp, group, interface="r3-eth0")
+
+    config(r3, "configure terminal\nrouter pim6\nno embedded-rp\n")
+
+    def learned():
+        "The groups that r3 has an RP for, of these two."
+        found = r3.vtysh_cmd("show ipv6 pim rp-info json", isjson=True)
+        served = [entry["group"] for entries in found.values() for entry in entries]
+        return [group for group in groups if group + "/128" in served]
+
+    _, result = topotest.run_and_expect(learned, [], count=30, wait=1)
+    assert not tgen.routers_have_failure(), tgen.errors
+    assert result == [], "r3 has the RPs of %s" % result
 
 
 def test_memory_leak():
