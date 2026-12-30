@@ -1432,7 +1432,7 @@ static void rib_process_import_table_del_kernel(struct route_node *rn, struct ro
 
 	afi = family2afi(rn->p.family);
 	for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-		if (!is_zebra_import_table_enabled(afi, safi, re->vrf_id, re->table))
+		if (!zebra_vrf_imports_table(zvrf, afi, safi, re->table))
 			continue;
 
 		zebra_del_import_table_entry(zvrf, safi, rn, re);
@@ -2065,7 +2065,7 @@ static void rib_process_result_import_table_add(struct route_node *rn, struct ro
 		return;
 
 	for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-		if (!is_zebra_import_table_enabled(afi, safi, re->vrf_id, re->table))
+		if (!zebra_vrf_imports_table(zvrf, afi, safi, re->table))
 			continue;
 
 		zebra_add_import_table_entry(zvrf, safi, rn, re);
@@ -2102,7 +2102,7 @@ static void rib_process_result_import_table_del(const struct zebra_dplane_ctx *c
 	flags = dplane_ctx_get_flags(ctx);
 
 	for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-		if (!is_zebra_import_table_enabled(afi, safi, dplane_ctx_get_vrf(ctx), table_id))
+		if (!zebra_vrf_imports_table(zvrf, afi, safi, table_id))
 			continue;
 
 		rib_delete(afi, safi, zvrf->vrf->vrf_id, ZEBRA_ROUTE_TABLE, table_id, flags, p,

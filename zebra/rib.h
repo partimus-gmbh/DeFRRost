@@ -91,8 +91,7 @@ struct rnh {
 	struct rnh_rbtree_item rnh_rbtree_item;
 };
 
-#define DISTANCE_INFINITY  255
-#define ZEBRA_KERNEL_TABLE_MAX 252 /* support for no more than this rt tables */
+#define DISTANCE_INFINITY 255
 
 PREDECL_LIST(re_list);
 PREDECL_RBTREE_UNIQ(rib_routed_tables);

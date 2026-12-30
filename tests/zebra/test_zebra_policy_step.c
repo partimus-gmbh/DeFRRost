@@ -400,7 +400,7 @@ static void policy_import_cases(void)
 
 static bool red_imports(void)
 {
-	return is_zebra_import_table_enabled(AFI_IP, SAFI_UNICAST, zvrfs[1].vrf->vrf_id, 10);
+	return zebra_vrf_imports_table(&zvrfs[1], AFI_IP, SAFI_UNICAST, 10);
 }
 
 /*
@@ -510,6 +510,8 @@ static void policy_ask_cases(void)
 {
 	struct nexthop nexthop = { .type = NEXTHOP_TYPE_IPV4, .vrf_id = VRF_DEFAULT };
 	struct route_entry re = { .type = ZEBRA_ROUTE_STATIC };
+	struct zebra_table_import import = { .afi = AFI_IP, .safi = SAFI_UNICAST, .table_id = 20 };
+	struct zebra_table_import other = { .afi = AFI_IP, .safi = SAFI_MULTICAST, .table_id = 20 };
 	struct zebra_vrf *zvrf = &zvrfs[0];
 	const struct ipaddr source = { .ipa_type = IPADDR_V4,
 				       .ipaddr_v4.s_addr = htonl(0xc0000202) };
@@ -573,13 +575,14 @@ static void policy_ask_cases(void)
 	check("the own list of a client decides alone",
 	      !zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_OSPF, &re, &p, &nexthop));
 
-	zebra_policy_import_bind(AFI_IP, SAFI_UNICAST, 20, "FIRST SECOND");
-	ok = zebra_policy_import_ask(AFI_IP, SAFI_UNICAST, 20, &re, &p, &nexthop) &&
-	     zebra_policy_import_ask(AFI_IP, SAFI_MULTICAST, 20, &re, &p, &nexthop);
+	zebra_policy_import_bind(&import, "FIRST SECOND");
+	ok = zebra_policy_import_ask(&import, &re, &p, &nexthop) &&
+	     zebra_policy_import_ask(&other, &re, &p, &nexthop);
 	re.tag = 3;
 	check("a table import asks its own list",
-	      ok && !zebra_policy_import_ask(AFI_IP, SAFI_UNICAST, 20, &re, &p, &nexthop) &&
-		      zebra_policy_import_ask(AFI_IP, SAFI_MULTICAST, 20, &re, &p, &nexthop));
+	      ok && !zebra_policy_import_ask(&import, &re, &p, &nexthop) &&
+		      zebra_policy_import_ask(&other, &re, &p, &nexthop));
+	zebra_policy_import_bind(&import, NULL);
 
 	/* a commit takes the policies away, its bindings are still there */
 	policy_hold_begin();

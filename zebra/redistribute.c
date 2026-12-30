@@ -36,26 +36,41 @@
 
 #define ZEBRA_PTM_SUPPORT
 
-/* array holding redistribute info about table redistribution */
-/* bit AFI is set if that AFI is redistributing routes from this table */
-static int zebra_import_table_used[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
-static uint32_t zebra_import_table_distance[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
+DEFINE_MTYPE_STATIC(ZEBRA, TABLE_IMPORT, "Kernel table import");
 
-int is_zebra_import_table_enabled(afi_t afi, safi_t safi, vrf_id_t vrf_id, uint32_t table_id)
+/* The import of the table into the RIB of the afi and safi. NULL: there is none */
+static struct zebra_table_import *table_import_find(const struct zebra_vrf *zvrf, afi_t afi,
+						    safi_t safi, uint32_t table_id)
 {
-	/*
-	 * Make sure that what we are called with actually makes sense
-	 */
-	if (afi == AFI_MAX)
-		return 0;
+	const struct zebra_table_import ref = {
+		.afi = afi,
+		.safi = safi,
+		.table_id = table_id,
+	};
 
-	if (safi == SAFI_MAX)
-		return 0;
+	return zebra_table_imports_find((struct zebra_table_imports_head *)&zvrf->table_imports,
+					&ref);
+}
 
-	if (is_zebra_valid_kernel_table(table_id) &&
-	    table_id < ZEBRA_KERNEL_TABLE_MAX)
-		return zebra_import_table_used[afi][safi][table_id];
-	return 0;
+bool zebra_vrf_imports_table(const struct zebra_vrf *zvrf, afi_t afi, safi_t safi,
+			     uint32_t table_id)
+{
+	return table_import_find(zvrf, afi, safi, table_id) != NULL;
+}
+
+static void table_import_ends(struct zebra_vrf *zvrf, struct zebra_table_import *import)
+{
+	zebra_policy_import_bind(import, NULL);
+	zebra_table_imports_del(&zvrf->table_imports, import);
+	XFREE(MTYPE_TABLE_IMPORT, import);
+}
+
+void zebra_import_table_vrf_delete(struct zebra_vrf *zvrf)
+{
+	struct zebra_table_import *import;
+
+	while ((import = zebra_table_imports_first(&zvrf->table_imports)))
+		table_import_ends(zvrf, import);
 }
 
 /*
@@ -847,6 +862,7 @@ static struct route_entry *zebra_import_table_selected_route(struct route_node *
 int zebra_add_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct route_node *rn,
 				 struct route_entry *re)
 {
+	const struct zebra_table_import *import;
 	struct route_entry *newre;
 	struct route_entry *same;
 	struct prefix p;
@@ -855,7 +871,10 @@ int zebra_add_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct rou
 	uint32_t import_flags;
 
 	afi = family2afi(rn->p.family);
-	if (!zebra_policy_import_ask(afi, safi, re->table, re, &rn->p, re->nhe->nhg.nexthop)) {
+	import = table_import_find(zvrf, afi, safi, re->table);
+	if (!import)
+		return 0;
+	if (!zebra_policy_import_ask(import, re, &rn->p, re->nhe->nhg.nexthop)) {
 		zebra_del_import_table_entry(zvrf, safi, rn, re);
 		return 0;
 	}
@@ -882,10 +901,9 @@ int zebra_add_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct rou
 	/* the owner said it of the route in its own VRF */
 	UNSET_FLAG(import_flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 
-	newre = zebra_rib_route_entry_new(0, ZEBRA_ROUTE_TABLE, re->table, import_flags,
-					  re->nhe_id, zvrf->table_id, re->metric, re->mtu,
-					  zebra_import_table_distance[afi][safi][re->table],
-					  re->tag);
+	newre = zebra_rib_route_entry_new(zvrf_id(zvrf), ZEBRA_ROUTE_TABLE, re->table,
+					  import_flags, re->nhe_id, zvrf->table_id, re->metric,
+					  re->mtu, import->distance, re->tag);
 
 	ng = nexthop_group_new();
 	copy_nexthops(&ng->nexthop, re->nhe->nhg.nexthop, NULL);
@@ -912,13 +930,31 @@ int zebra_del_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct rou
 	return 0;
 }
 
+/* What an import looks at again: the selected routes that the VRF has in the table */
+static void table_import_walk(struct zebra_vrf *zvrf, afi_t afi, safi_t safi,
+			      struct route_table *table, bool add)
+{
+	struct route_entry *re;
+	struct route_node *rn;
+
+	for (rn = route_top(table); rn; rn = route_next(rn)) {
+		re = zebra_import_table_selected_route(rn);
+		/* the table of a number is one for all VRFs, and has the routes of each */
+		if (!re || re->vrf_id != zvrf_id(zvrf) || family2afi(rn->p.family) != afi)
+			continue;
+		if (add)
+			zebra_add_import_table_entry(zvrf, safi, rn, re);
+		else
+			zebra_del_import_table_entry(zvrf, safi, rn, re);
+	}
+}
+
 /* Assuming no one calls this with the main routing table */
 int zebra_import_table(afi_t afi, safi_t safi, vrf_id_t vrf_id, uint32_t table_id,
 		       uint32_t distance, const char *policies, bool add)
 {
 	struct route_table *table;
-	struct route_entry *re;
-	struct route_node *rn;
+	struct zebra_table_import *import;
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
 
 	if (!is_zebra_valid_kernel_table(table_id)
@@ -941,76 +977,40 @@ int zebra_import_table(afi_t afi, safi_t safi, vrf_id_t vrf_id, uint32_t table_i
 			   table_id, safi2str(safi));
 	}
 
-	zebra_policy_import_bind(afi, safi, table_id, add ? policies : NULL);
+	import = table_import_find(zvrf, afi, safi, table_id);
 	if (add) {
-		zebra_import_table_used[afi][safi][table_id] = 1;
-		zebra_import_table_distance[afi][safi][table_id] = distance;
-	} else {
-		zebra_import_table_used[afi][safi][table_id] = 0;
-		zebra_import_table_distance[afi][safi][table_id] = ZEBRA_TABLE_DISTANCE_DEFAULT;
-	}
-
-	for (rn = route_top(table); rn; rn = route_next(rn)) {
-		re = zebra_import_table_selected_route(rn);
-		if (!re)
-			continue;
-
-		if (((afi == AFI_IP) && (rn->p.family == AF_INET))
-		    || ((afi == AFI_IP6) && (rn->p.family == AF_INET6))) {
-			if (add)
-				zebra_add_import_table_entry(zvrf, safi, rn, re);
-			else
-				zebra_del_import_table_entry(zvrf, safi, rn, re);
+		if (!import) {
+			import = XCALLOC(MTYPE_TABLE_IMPORT, sizeof(*import));
+			import->afi = afi;
+			import->safi = safi;
+			import->table_id = table_id;
+			zebra_table_imports_add(&zvrf->table_imports, import);
 		}
-	}
+		import->distance = distance;
+		zebra_policy_import_bind(import, policies);
+	} else if (import)
+		table_import_ends(zvrf, import);
+
+	table_import_walk(zvrf, afi, safi, table, add);
 	return 0;
-}
-
-static void zebra_import_table_policies_update_afi(struct zebra_vrf *zvrf, afi_t afi, safi_t safi,
-						   int table_id)
-{
-	struct route_table *table;
-	struct route_entry *re;
-	struct route_node *rn;
-
-	if (!zebra_policy_import_waits(afi, safi, table_id))
-		return;
-
-	/* the table that zebra_import_table() took, also for the multicast routes */
-	table = zebra_vrf_get_table_with_table_id(afi, SAFI_UNICAST, zvrf->vrf->vrf_id, table_id);
-	if (!table) {
-		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-			zlog_debug("%s: Table id=%d not found for VRF %s(%u)", __func__, table_id,
-				   zvrf->vrf->name, zvrf->vrf->vrf_id);
-		return;
-	}
-
-	for (rn = route_top(table); rn; rn = route_next(rn)) {
-		re = zebra_import_table_selected_route(rn);
-		if (!re)
-			continue;
-
-		if (((afi == AFI_IP) && (rn->p.family == AF_INET))
-		    || ((afi == AFI_IP6) && (rn->p.family == AF_INET6)))
-			zebra_add_import_table_entry(zvrf, safi, rn, re);
-	}
-
-	return;
 }
 
 void zebra_import_table_policies_update(struct zebra_vrf *zvrf)
 {
-	afi_t afi;
-	safi_t safi;
-	int i;
+	struct zebra_table_import *import;
+	struct route_table *table;
 
-	FOREACH_AFI_SAFI (afi, safi) {
-		for (i = 1; i < ZEBRA_KERNEL_TABLE_MAX; i++) {
-			if (!is_zebra_import_table_enabled(afi, safi, zvrf->vrf->vrf_id, i))
-				continue;
-
-			zebra_import_table_policies_update_afi(zvrf, afi, safi, i);
-		}
+	frr_each (zebra_table_imports, &zvrf->table_imports, import) {
+		if (!zebra_policy_import_waits(import))
+			continue;
+		/* the table that zebra_import_table() took, also for the multicast routes */
+		table = zebra_vrf_get_table_with_table_id(import->afi, SAFI_UNICAST, zvrf_id(zvrf),
+							  import->table_id);
+		if (table)
+			table_import_walk(zvrf, import->afi, import->safi, table, true);
+		else if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+			zlog_debug("%s: Table id=%u not found for VRF %s(%u)", __func__,
+				   import->table_id, zvrf_name(zvrf), zvrf_id(zvrf));
 	}
 }
 

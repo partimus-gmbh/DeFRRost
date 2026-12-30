@@ -1463,7 +1463,9 @@ and the kernel table, imports that table: ``ipv4-unicast`` or
 ``ipv6-multicast`` into the MRIB. ``distance`` overrides the default
 distance of the imported routes. ``policy`` filters the routes that are
 imported, without it every route of the table is. The policy only decides:
-the commit refuses one that changes something. The
+the commit refuses one that changes something. The routes are those that the
+default VRF has in the table. When it is the own table of another VRF too, the
+routes of that VRF are not imported. The
 table is one of 1 to 251: the kernel reserves 252 to 255. ``distance`` is
 15 by default.
 A commit that imports the main table ``zebra`` runs with (its start option

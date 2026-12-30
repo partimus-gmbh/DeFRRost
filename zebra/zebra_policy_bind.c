@@ -24,8 +24,6 @@
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_router.h"
 
-/* the chains of the table imports, held */
-static struct policy_chain *imports[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
 static uint32_t delay = ZEBRA_RMAP_DEFAULT_UPDATE_TIMER;
 static struct event *evaluation;
 
@@ -77,16 +75,9 @@ void zebra_policy_next_hop_bind(struct zebra_vrf *zvrf, afi_t afi, int type, con
 		next_hops_evaluate(zvrf, afi);
 }
 
-void zebra_policy_import_bind(afi_t afi, safi_t safi, uint32_t table, const char *policies)
+void zebra_policy_import_bind(struct zebra_table_import *import, const char *policies)
 {
-	chain_bind(&imports[afi][safi][table], policies);
-}
-
-const char *zebra_policy_import_names(afi_t afi, safi_t safi, uint32_t table)
-{
-	const struct policy_chain *chain = imports[afi][safi][table];
-
-	return chain ? chain->text : NULL;
+	chain_bind(&import->filter.chain, policies);
 }
 
 /*
@@ -155,12 +146,12 @@ bool zebra_policy_next_hop_ask(const struct zebra_vrf *zvrf, afi_t afi, int clie
 	return chain_ask(chain, afi, re, p, nexthop, NULL);
 }
 
-bool zebra_policy_import_ask(afi_t afi, safi_t safi, uint32_t table, const struct route_entry *re,
+bool zebra_policy_import_ask(const struct zebra_table_import *import, const struct route_entry *re,
 			     const struct prefix *p, const struct nexthop *nexthop)
 {
-	const struct policy_chain *chain = imports[afi][safi][table];
+	const struct policy_chain *chain = import->filter.chain;
 
-	return !chain || chain_ask(chain, afi, re, p, nexthop, NULL);
+	return !chain || chain_ask(chain, import->afi, re, p, nexthop, NULL);
 }
 
 static bool chain_waits(const struct policy_chain *chain)
@@ -168,9 +159,9 @@ static bool chain_waits(const struct policy_chain *chain)
 	return policy_chain_any(chain, policy_release_kept);
 }
 
-bool zebra_policy_import_waits(afi_t afi, safi_t safi, uint32_t table)
+bool zebra_policy_import_waits(const struct zebra_table_import *import)
 {
-	return chain_waits(imports[afi][safi][table]);
+	return chain_waits(import->filter.chain);
 }
 
 /* The routes of each protocol whose policies wait go through them again. */
@@ -221,6 +212,7 @@ static void evaluate(struct event *event)
 /* ask is true for a policy that zebra is bound to. */
 static bool any_bound(bool (*ask)(const struct policy_object *obj))
 {
+	struct zebra_table_import *import;
 	struct zebra_vrf *zvrf;
 	struct vrf *vrf;
 
@@ -228,17 +220,15 @@ static bool any_bound(bool (*ask)(const struct policy_object *obj))
 		zvrf = vrf->info;
 		if (!zvrf)
 			continue;
+		frr_each (zebra_table_imports, &zvrf->table_imports, import)
+			if (policy_chain_any(import->filter.chain, ask))
+				return true;
 		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
 			for (int type = 0; type <= ZEBRA_ROUTE_MAX; type++)
 				if (policy_chain_any(zvrf->proto_rm[afi][type].chain, ask) ||
 				    policy_chain_any(zvrf->nht_rm[afi][type].chain, ask))
 					return true;
 	}
-	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
-		for (safi_t safi = SAFI_UNICAST; safi < SAFI_MAX; safi++)
-			for (uint32_t table = 0; table < ZEBRA_KERNEL_TABLE_MAX; table++)
-				if (policy_chain_any(imports[afi][safi][table], ask))
-					return true;
 	return false;
 }
 
@@ -286,8 +276,4 @@ void zebra_policy_bind_finish(void)
 	event_cancel(&evaluation);
 	policy_hold_step_set(NULL);
 	policy_release_kept_over();
-	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
-		for (safi_t safi = SAFI_UNICAST; safi < SAFI_MAX; safi++)
-			for (uint32_t table = 0; table < ZEBRA_KERNEL_TABLE_MAX; table++)
-				zebra_policy_import_bind(afi, safi, table, NULL);
 }

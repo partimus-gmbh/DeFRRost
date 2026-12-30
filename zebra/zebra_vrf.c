@@ -173,6 +173,7 @@ static int zebra_vrf_new(struct vrf *vrf)
 	zvrf = zebra_vrf_alloc(vrf);
 
 	otable_init(&zvrf->other_tables);
+	zebra_table_imports_init(&zvrf->table_imports);
 
 	router_id_init(zvrf);
 
@@ -488,6 +489,7 @@ static int zebra_vrf_delete(struct vrf *vrf)
 		otable = otable_pop(&zvrf->other_tables);
 	}
 
+	zebra_import_table_vrf_delete(zvrf);
 	zebra_policy_bind_vrf_delete(zvrf);
 
 	list_delete_all_node(zvrf->rid_all_sorted_list);
@@ -497,6 +499,7 @@ static int zebra_vrf_delete(struct vrf *vrf)
 	list_delete_all_node(zvrf->rid6_lo_sorted_list);
 
 	otable_fini(&zvrf->other_tables);
+	zebra_table_imports_fini(&zvrf->table_imports);
 	XFREE(MTYPE_ZEBRA_VRF, zvrf);
 
 	vrf->info = NULL;
