@@ -44,7 +44,6 @@ router ospf
 
 RC = policy_model.route_map(
     "RC",
-    policy_model.entry(10, "permit", exit_policy="goto", goto_value=20),
     policy_model.entry(
         20, "deny", matches=[policy_model.match("ipv4-prefix-list", "LO2")]
     ),
@@ -167,6 +166,12 @@ def wait_ospfd_map(r1, name, present):
 
 
 @retry(retry_timeout=30, retry_sleep=0.5)
+def wait_ospfd_rule(r1, name, sequence):
+    rule = ospfd_rule(r1, name, sequence)
+    return None if rule else "ospfd has no entry %d of %s" % (sequence, name)
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
 def wait_no_instance(router):
     """ospfd answers and has no OSPF instance: it applied none of its
     configuration yet."""
@@ -236,27 +241,41 @@ def test_list_entry_replaced_in_one_commit(tgen):
 
 
 def test_goto_value_edit(tgen):
-    "on-match goto 20 to 30 skips the deny entry 20: LO2 appears at r2."
-    r2 = tgen.gears["r2"]
-    assert wait_externals(r2, "1.1.1.1", [LO1], [LO2]) is None
-    goto = policy_model.entry(10, "permit", exit_policy="goto", goto_value=30)
-    native_edit_ok(
-        tgen.gears["r1"],
-        "merge",
-        "/",
-        policy_model.route_maps(policy_model.route_map("RC", goto)),
-    )
-    assert wait_externals(r2, "1.1.1.1", [LO1, LO2], []) is None
+    """An entry 10 with on-match goto 20 changes nothing, and with 30 it skips
+    the deny entry 20: LO2 appears at r2."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    for value, present, absent in ((20, [LO1], [LO2]), (30, [LO1, LO2], [])):
+        goto = policy_model.entry(10, "permit", exit_policy="goto", goto_value=value)
+        native_edit_ok(
+            r1,
+            "merge",
+            "/",
+            policy_model.route_maps(policy_model.route_map("RC", goto)),
+        )
+        assert wait_ospfd_rule(r1, "RC", 10) is None
+        assert wait_externals(r2, "1.1.1.1", present, absent) is None
 
 
 def test_foreign_clause_never_matches(tgen):
     """The entry with zebra's set src never matches in ospfd: Z is not
     redistributed, ospfd logged it once and shows it."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    foreign = policy_model.entry(
+        5,
+        "permit",
+        matches=[policy_model.match("ipv4-prefix-list", "Z")],
+        actions=[policy_model.action("src-address", LO1)],
+    )
+    native_edit_ok(
+        r1,
+        "merge",
+        "/",
+        policy_model.route_maps(policy_model.route_map("RS", foreign)),
+    )
+    assert wait_ospfd_rule(r1, "RS", 5) is None
     assert wait_externals(r2, "1.1.1.1", [B, C], [Z]) is None
     assert warnings_logged(r1) == 1
     rule = ospfd_rule(r1, "RS", 5)
-    assert rule is not None, "ospfd has no entry 5 of RS"
     assert rule.get("inactiveClauses") == [
         {
             "clause": policy_model.action_name("src-address"),

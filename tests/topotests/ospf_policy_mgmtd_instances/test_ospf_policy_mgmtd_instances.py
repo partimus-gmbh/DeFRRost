@@ -8,8 +8,8 @@ Two instances of ospfd, each a backend of mgmtd for the route-maps and
 lists.
 
 r1 runs ospfd -n 1 towards r2 and ospfd -n 2 towards r3, both
-redistributing static routes through the route-map RS. Entry 5 of RS has
-zebra's set src, which no ospfd applies. r2 and r3 observe the
+redistributing static routes through the route-map RS. The test gives it an
+entry with zebra's set src, which no ospfd applies. r2 and r3 observe the
 AS-external LSAs of each instance.
 
     r2 --- s1 --- r1 --- s2 --- r3
@@ -70,6 +70,12 @@ def wait_externals(router, router_id, present, absent):
     return None
 
 
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_inactive(router, count):
+    shown = router.vtysh_cmd("show route-map RS", daemon="ospfd").count(INACTIVE)
+    return None if shown == count else "%d inactive clauses, not %d" % (shown, count)
+
+
 def logged(router, instance, text):
     with open(router.net.file_logs["ospfd-%d" % instance]) as log:
         return sum(1 for line in log if text in line)
@@ -96,6 +102,22 @@ def test_both_instances_follow_mgmtd(tgen):
             ]
         ),
     )
+    assert wait_externals(r2, "1.1.1.1", [B], [A, Z]) is None
+    assert wait_externals(r3, "1.1.1.2", [B], [A, Z]) is None
+
+    foreign = policy_model.entry(
+        5,
+        "permit",
+        matches=[policy_model.match("ipv4-prefix-list", "Z")],
+        actions=[policy_model.action("src-address", "10.9.1.1")],
+    )
+    native_edit_ok(
+        r1,
+        "merge",
+        "/",
+        policy_model.route_maps(policy_model.route_map("RS", foreign)),
+    )
+    assert wait_inactive(r1, 2) is None
     assert wait_externals(r2, "1.1.1.1", [B], [A, Z]) is None
     assert wait_externals(r3, "1.1.1.2", [B], [A, Z]) is None
 
