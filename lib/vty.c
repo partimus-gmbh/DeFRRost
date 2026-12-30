@@ -3138,17 +3138,36 @@ static void config_text_close(struct config_text *text)
 	XFREE(MTYPE_TMP, text->data);
 }
 
+/* Both lines of it, each as one of the log. */
+static void config_text_refuse(const struct policy_file_old *old)
+{
+	const char *path = host_config_get();
+	char said[BUFSIZ], *rest = said, *line;
+
+	policy_file_say(said, sizeof(said), path, path, old);
+	while ((line = strsep(&rest, "\n")))
+		flog_err(EC_LIB_VTY, "%s", line);
+}
+
 /* text is to be closed after POLICY_FILE_READ alone. */
 static enum policy_file_answer config_text_open(struct config_text *text, const char *config_file,
 						char *config_default_dir)
 {
 	FILE *confp = vty_open_config(config_file, config_default_dir);
+	enum policy_file_answer answer;
+	struct policy_file_old old;
 
 	memset(text, 0, sizeof(*text));
 	if (!confp)
 		return POLICY_FILE_NOT_THERE;
 	config_text_read(text, confp);
 	fclose(confp);
+	answer = policy_reader_ask(POLICY_TEXT_FILE, text->data, text->len, &old);
+	if (answer != POLICY_FILE_READ) {
+		config_text_refuse(&old);
+		config_text_close(text);
+		return answer;
+	}
 	/* fmemopen() may refuse a size of 0 */
 	text->fp = text->len ? fmemopen(text->data, text->len, "r") : fopen("/dev/null", "r");
 	if (!text->fp) {
@@ -3200,6 +3219,8 @@ void vty_reload_config(const char *config_file, char *config_default_dir, void (
 	enum policy_file_answer answer;
 
 	answer = config_text_open(&text, config_file, config_default_dir);
+	if (answer == POLICY_FILE_OLD_FORMAT)
+		return;
 	if (before)
 		before();
 	if (answer == POLICY_FILE_READ)
