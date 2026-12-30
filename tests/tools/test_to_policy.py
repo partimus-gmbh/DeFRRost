@@ -1003,8 +1003,9 @@ def test_the_gateway_of_a_prefix_route():
     }
     (why,) = refusals(one, tenant("ipv6"))
     assert "a gateway IP of ipv4 at ip-prefix-routes ipv6-unicast" in why
-    (why,) = refusals(one, bound("export-route-map", family="l2vpn-evpn"))
-    assert "for the routes of both families of EVPN" in why
+    doc, _, _ = convert(one, bound("export-route-map", family="l2vpn-evpn"))
+    asks = {"route-type": ["ip-prefix"], "ip-family": "ipv4"}
+    assert statement(doc)["entry"][0]["from"] == {"evpn": asks}
 
 
 def test_aliases():
@@ -1230,7 +1231,9 @@ def test_the_router_mac_that_goes_with_the_communities():
     "Today the route keeps the one that an entry before gave it."
     mac = {BGP + "extcommunity-evpn-rmac": "02:00:00:00:00:01"}
     first = entry(
-        sets=[(BGP + "set-extcommunity-evpn-rmac", mac)], **{"exit-policy": "next"}
+        match=[TYPE_PREFIX],
+        sets=[(BGP + "set-extcommunity-evpn-rmac", mac)],
+        **{"exit-policy": "next"}
     )
     use = bound(family="l2vpn-evpn")
     (why,) = refusals(a_map(first, entry(20, sets=[NO_COMMUNITY])), use)
@@ -1828,6 +1831,21 @@ def test_two_conditions_that_no_route_has():
 
 
 ZEBRA = "frr-zebra-route-map:"
+GATEWAY4 = (
+    BGP + "set-evpn-gateway-ip-ipv4",
+    {BGP + "evpn-gateway-ip-ipv4": "192.0.2.1"},
+)
+GATEWAY6 = (
+    BGP + "set-evpn-gateway-ip-ipv6",
+    {BGP + "evpn-gateway-ip-ipv6": "2001:db8::1"},
+)
+L2VNI = (BGP + "set-evpn-l2vni", {BGP + "evpn-l2vni": 10})
+LABEL5 = (BGP + "set-evpn-rt5-mpls-label", {BGP + "evpn-rt5-mpls-label": 300})
+MED7 = ("frr-route-map:set-metric", {"value": 7})
+TYPE_MAC_IP = (BGP + "evpn-route-type", {BGP + "evpn-route-type": "macip"})
+PREFIXES4 = (RM + "ipv4-prefix-list", {"list-name": "L4"})
+PREFIXES6 = (RM + "ipv6-prefix-list", {"list-name": "L6"})
+WITH_L3VNI = ["mac-ip", "ip-prefix"]
 
 
 @pytest.mark.parametrize(
@@ -1846,6 +1864,19 @@ ZEBRA = "frr-zebra-route-map:"
             [LOCAL6, (BGP + "ipv6-prefer-global", {BGP + "preference": True})],
             "a link-local next hop beside prefer-global",
         ),
+        (
+            [],
+            [
+                NEXT_HOP4,
+                (BGP + "ipv4-vpn-address", {BGP + "ipv4-address": "192.0.2.9"}),
+            ],
+            "the next hop of an export into the VPN beside the next hop",
+        ),
+        (
+            [(ZEBRA + "ipv6-prefix-length", {ZEBRA + "ipv6-prefix-length": 48})],
+            [GATEWAY4],
+            "a gateway IP of the other family than the prefix",
+        ),
     ],
 )
 def test_what_no_policy_can_hold(match, sets, text):
@@ -1856,6 +1887,76 @@ def test_what_no_policy_can_hold(match, sets, text):
         convert(a_map(entry(match=[one])))
     for one in sets:
         convert(a_map(entry(sets=[one])))
+
+
+def in_evpn(*entries):
+    lists = guard_lists()
+    use = bound("export-route-map", family="l2vpn-evpn")
+    return lists, a_map(*entries), use
+
+
+@pytest.mark.parametrize(
+    "field, new, asks",
+    [
+        (L3VNI, {"l3vni": 5010}, {"route-type": WITH_L3VNI}),
+        (L2VNI, {"l2vni": 10}, {"route-type": ["mac-ip"]}),
+        (LABEL5, {"rt5-mpls-label": 300}, {"route-type": ["ip-prefix"]}),
+        (
+            GATEWAY4,
+            {"gateway-ip": "192.0.2.1"},
+            {"route-type": ["ip-prefix"], "ip-family": "ipv4"},
+        ),
+        (
+            GATEWAY6,
+            {"gateway-ip": "2001:db8::1"},
+            {"route-type": ["ip-prefix"], "ip-family": "ipv6"},
+        ),
+    ],
+)
+def test_a_field_that_only_some_evpn_routes_have(field, new, asks):
+    """The check at the commit wants the type of the route beside the field.
+    The routes of the others pass an entry of their own."""
+    doc, _, _ = convert(*in_evpn(entry(sets=[MED7, field])))
+    med = {"metric": {"set": 7}}
+    assert statement(doc)["entry"] == [
+        {
+            "name": "10-evpn",
+            "from": {"evpn": asks},
+            "action": dict(ACCEPT, evpn=new, **med),
+        },
+        {"name": "10", "action": dict(ACCEPT, **med)},
+    ]
+    assert "default-action" not in statement(doc)
+    # an entry that goes on changes the route twice then
+    goes_on = entry(sets=[MED7, field], **{"exit-policy": "next"})
+    (why,) = refusals(*in_evpn(goes_on, entry(20)))
+    assert "asks for no route-type" in why
+
+
+def test_the_type_that_the_conditions_say():
+    doc, _, _ = convert(*in_evpn(entry(match=[TYPE_PREFIX], sets=[L3VNI])))
+    (one,) = statement(doc)["entry"]
+    assert one["from"] == {"evpn": {"route-type": ["ip-prefix"]}}
+    # an entry that goes on is one entry too
+    first = entry(match=[TYPE_PREFIX], sets=[L3VNI], **{"exit-policy": "next"})
+    doc, _, _ = convert(*in_evpn(first, entry(20)))
+    assert [e["name"] for e in statement(doc)["entry"]] == ["10", "20"]
+    # and the condition of a list says it by the family of its prefixes
+    doc, _, _ = convert(
+        *in_evpn(entry(match=[PREFIXES4, TYPE_PREFIX], sets=[GATEWAY4]))
+    )
+    (one,) = statement(doc)["entry"]
+    asks = {"route-type": ["ip-prefix"], "ip-family": "ipv4"}
+    assert one["from"] == {"prefix-list": "L4", "evpn": asks}
+    # the gateway of the other family is not set today
+    other = entry(match=[PREFIXES6, TYPE_PREFIX], sets=[GATEWAY4])
+    (why,) = refusals(*in_evpn(other))
+    assert "a gateway IP of the other family than the prefix" in why
+
+
+def test_fields_of_two_types_of_evpn_routes():
+    (why,) = refusals(*in_evpn(entry(sets=[L2VNI, LABEL5])))
+    assert "fields that no route has together" in why
 
 
 def test_the_address_of_the_session():
