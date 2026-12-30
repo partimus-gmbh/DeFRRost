@@ -385,30 +385,11 @@ static const struct route_map_rule_cmd route_match_source_interface_cmd = {
 	route_map_rule_str_free,
 };
 
-static void pim_route_map_add(const char *rmap_name)
-{
-	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
-}
-
-static void pim_route_map_delete(const char *rmap_name)
-{
-	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_DELETED);
-}
-
-static void pim_route_map_event(const char *rmap_name)
-{
-	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
-}
-
 void pim_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
 	routemap_clauses_daemon_set(PIM_IPV == 4 ? ROUTEMAP_DAEMON_PIMD : ROUTEMAP_DAEMON_PIM6D);
-
-	route_map_add_hook(pim_route_map_add);
-	route_map_delete_hook(pim_route_map_delete);
-	route_map_event_hook(pim_route_map_event);
 
 	/*
 	 * No rule for `match interface` of frr-route-map, which pimd does not
