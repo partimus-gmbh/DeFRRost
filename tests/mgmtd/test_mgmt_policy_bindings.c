@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The policies that a configuration binds (mgmtd/mgmt_policy_bindings.c), on
- * the modules in their form for /policy:
+ * The policies that a configuration binds (mgmtd/mgmt_policy_bindings.c):
  *
  * - every leaf of the modules that names a policy statement is a binding, and
- *   no other leaf is. Each that bgpd's model builds has a place with its family;
+ *   no other leaf is. Each that bgpd's model builds has a place with its family,
+ *   and mgmtd checks the policies when it changes;
  * - each binding gives its place and its family, and its chain is checked for
  *   the two: the second name of a chain and a name that is missing too;
  * - what a neighbor of another AS takes is checked as such, from the
@@ -20,6 +20,7 @@
 #include "yang.h"
 
 #include "bgpd/bgp_model.h"
+#include "mgmtd/mgmt_policy.h"
 #include "mgmtd/mgmt_policy_bindings.h"
 
 static struct ly_ctx *ctx;
@@ -37,12 +38,10 @@ static const char *const modules[] = { "frr-policy",   "frr-vrf",   "frr-router"
 
 static bool schema_load(void)
 {
-	const char *forms = getenv("POLICY_FORMS_DIR") ?: "yang/policy";
 	const char *yang = getenv("POLICY_YANG_DIR") ?: "yang";
 	char dirs[MAXPATHLEN];
 
-	/* the forms are in front of the modules of the same names */
-	snprintfrr(dirs, sizeof(dirs), "%s:%s:%s/ietf:%s", forms, yang, yang, ly_yang_module_dir());
+	snprintfrr(dirs, sizeof(dirs), "%s:%s/ietf:%s", yang, yang, ly_yang_module_dir());
 	if (ly_ctx_new(dirs, LY_CTX_NO_YANGLIBRARY | LY_CTX_DISABLE_SEARCHDIR_CWD, &ctx) !=
 	    LY_SUCCESS) {
 		printf("  no context on %s\n", dirs);
@@ -126,8 +125,23 @@ static bool is_built(const char *path)
 }
 
 struct sweep {
-	unsigned int bindings, wrong, built, without;
+	unsigned int bindings, wrong, built, without, unchecked;
 };
+
+/* Whether a commit that changes node alone has its policies checked. */
+static bool runs_check(const struct lysc_node *node)
+{
+	const char *const *path = frr_policy_cli_info.validate_on;
+	const struct lysc_node *root;
+
+	for (; path && *path; path++) {
+		root = lys_find_path(ctx, NULL, *path, 0);
+		for (const struct lysc_node *up = node; root && up; up = up->parent)
+			if (up == root)
+				return true;
+	}
+	return false;
+}
 
 static LY_ERR leaf_sweep(struct lysc_node *node, void *arg, ly_bool *dfs_continue)
 {
@@ -144,6 +158,10 @@ static LY_ERR leaf_sweep(struct lysc_node *node, void *arg, ly_bool *dfs_continu
 	}
 	if (binds) {
 		lysc_path(node, LYSC_PATH_DATA, path, sizeof(path));
+		if (!runs_check(node)) {
+			if (!sweep->unchecked++)
+				printf("  %s: its change runs no check\n", path);
+		}
 		if (is_built(path)) {
 			sweep->built++;
 			if (!mgmt_policy_site_of(node, &binding)) {
@@ -171,6 +189,7 @@ static void schema_cases(void)
 	      sweep.bindings > 100 && !sweep.wrong);
 	check("every binding that bgpd builds has a place with its family",
 	      sweep.built > 100 && !sweep.without);
+	check("a commit that changes a binding alone runs the check", !sweep.unchecked);
 }
 
 /* The policies of every case. */

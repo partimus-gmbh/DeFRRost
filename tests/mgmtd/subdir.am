@@ -136,3 +136,21 @@ tests_mgmtd_test_mgmt_policy_bindings_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_
 	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
 tests_mgmtd_test_mgmt_policy_bindings_SOURCES = tests/mgmtd/test_mgmt_policy_bindings.c
 EXTRA_DIST += tests/mgmtd/test_mgmt_policy_bindings.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_policy
+endif
+tests_mgmtd_test_mgmt_policy_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_policy_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the MD-CLI and the checks of a commit, without mgmtd's event loop
+tests_mgmtd_test_mgmt_policy_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_policy_SOURCES = tests/mgmtd/test_mgmt_policy.c
+nodist_tests_mgmtd_test_mgmt_policy_SOURCES = \
+	yang/frr-router.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-isisd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-bgp.yang.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_policy.py

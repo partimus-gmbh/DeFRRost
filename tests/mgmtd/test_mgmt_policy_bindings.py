@@ -8,7 +8,6 @@ import frrtest
 # the program runs in the build tree, the modules are in the source tree
 YANG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "yang")
 os.environ["POLICY_YANG_DIR"] = YANG
-os.environ["POLICY_FORMS_DIR"] = os.path.join(YANG, "policy")
 
 
 class TestMgmtPolicyBindings(frrtest.TestMultiOut):
@@ -18,6 +17,7 @@ class TestMgmtPolicyBindings(frrtest.TestMultiOut):
 for name in (
     "every leaf that names a policy is a binding, and no other",
     "every binding that bgpd builds has a place with its family",
+    "a commit that changes a binding alone runs the check",
     "each binding has its place and its family",
     "a binding that is not built is refused",
     "a chain is refused with the path of its leaf and the policy",
