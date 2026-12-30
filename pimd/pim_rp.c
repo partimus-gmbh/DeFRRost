@@ -208,13 +208,17 @@ static struct rp_info *pim_rp_find_group(struct pim_instance *pim, const struct 
 
 /*
  * The RP of new gets its groups in the place of those that the mapping old gives
- * it: a prefix-list replaces everything, a group the prefix-list. Another source
- * than that of old takes nothing away.
+ * it: a prefix-list replaces everything, a group the prefix-list. An Auto-RP
+ * message says all groups of its RP, the other sources name them one by one.
+ * Another source than that of old takes nothing away.
  */
 static bool pim_rp_replaces(const struct rp_info *new, const struct rp_info *old)
 {
-	return (new->plist || old->plist) && old->rp_src == new->rp_src &&
-	       !pim_addr_cmp(old->rp.rpf_addr, new->rp.rpf_addr);
+	if (old->rp_src != new->rp_src || pim_addr_cmp(old->rp.rpf_addr, new->rp.rpf_addr))
+		return false;
+	if (new->plist || old->plist)
+		return true;
+	return prefix_cmp(&old->group, &new->group) != 0 && new->rp_src == RP_SRC_AUTORP;
 }
 
 /* A group of the configuration stands beside the prefix-list of a learned RP. */

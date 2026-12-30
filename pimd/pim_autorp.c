@@ -859,7 +859,7 @@ static bool pim_autorp_add_rp(struct pim_autorp *autorp, pim_addr rpaddr, struct
 		/* The RP is mapped by this list already: its entries may be others now. */
 		pim_rp_prefix_list_update(autorp->pim, plist);
 	} else {
-		/* pim_rp_new() above took the RP away from the list it had. */
+		/* pim_rp_new() above took the RP away from the groups it had. */
 		if (trp->plist) {
 			autorp_learned_list_delete(autorp, trp->plist);
 			prefix_list_release(trp->plist);
