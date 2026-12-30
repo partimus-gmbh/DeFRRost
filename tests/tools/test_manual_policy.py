@@ -446,6 +446,90 @@ def test_the_examples_of_a_page(schema, tmp_path, page):
         session = kept
 
 
+def test_what_info_shows_is_what_was_typed(schema):
+    "The block with braces behind the line that shows a policy."
+    session, shown = Session(schema), 0
+    for _, block in blocks("policy.rst"):
+        if typed(block) and not shown:
+            for line in block[: block.index("commit")]:
+                session.type(line)
+        if not re.match(r"entry \S+ \{$", block[0]):
+            continue
+        shown += 1
+        name = '/configure policy policy-statement "CUSTOMER-IN"'
+        again, way = Session(schema), []
+        for line in block:
+            line = line.strip()
+            if line == "}":
+                way.pop()
+            elif line.endswith(" {"):
+                way.append(line[:-2])
+            else:
+                again.type(" ".join([name] + way + [line]))
+        policies = [s.data["policy"]["policy-statement"] for s in (session, again)]
+        assert policies[0][("CUSTOMER-IN",)] == policies[1][("CUSTOMER-IN",)]
+        assert again.xml()
+    assert shown == 1
+
+
+# where the lines of a daemon bind the policy behind the word route-map
+DAEMONS = {
+    "ospfd.rst": ("ospf-redistribute", "ipv4-unicast"),
+    "ospf6d.rst": ("ospf6-redistribute", "ipv6-unicast"),
+    "isisd.rst": ("isis-redistribute", "ipv4-unicast"),
+    "pim.rst": ("multicast-filter", "ipv4-multicast"),
+    "pimv6.rst": ("multicast-filter", "ipv6-multicast"),
+}
+
+
+@pytest.mark.parametrize("page", sorted(DAEMONS))
+def test_a_line_of_a_daemon_names_a_policy_of_the_page(schema, tmp_path, page):
+    session, lines = Session(schema), []
+    for number, block in blocks(page):
+        if typed(block):
+            for line in block:
+                if line.strip() and line != "commit":
+                    session.type(line)
+        else:
+            named = [re.search(r" route-map (\S+)$", line) for line in block]
+            lines += [(number, m[1]) for m in named if m]
+    assert lines
+    doc, why = commit(session.xml(), "xml", tmp_path, POLICY)
+    assert why is None, why
+    check = policycheck.Check(doc["frr-policy:policy"])
+    for number, name in lines:
+        try:
+            check.taken(*DAEMONS[page], name)
+        except policycheck.NotTaken as err:
+            raise AssertionError("%s:%d: %s" % (page, number, err)) from err
+
+
+def test_the_commands_about_policies_exist():
+    "Of each command its words in front of the first variable or choice."
+    known = subprocess.run(
+        ["grep", "-rhoE", "--include=*.c", r'"[^"]*(show|clear|debug) [^"]*"']
+        + [os.path.join(SRCDIR, d) for d in ("lib", "bgpd", "zebra")],
+        stdout=subprocess.PIPE,
+        universal_newlines=True,
+        check=True,
+    ).stdout
+    asked = 0
+    for path in glob.glob(os.path.join(DOC, "*.rst")):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        for command in re.findall(
+            r"(?:clicmd:: |``)((?:show|clear|debug) [^\n`]*)", text
+        ):
+            words = re.match(r"[a-z0-9 -]*(?![^\s])", command)[0].strip()
+            if not re.search(r"route-?map|(prefix|access|community)-list", words):
+                continue
+            asked += 1
+            assert re.search(
+                r'["\] ]%s[ "]' % re.escape(words), known
+            ), "%s: no command %s" % (os.path.basename(path), words)
+    assert asked > 20
+
+
 def _copy(data):
     if isinstance(data, dict):
         return {k: _copy(v) for k, v in data.items()}
