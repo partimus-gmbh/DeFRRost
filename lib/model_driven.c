@@ -301,9 +301,77 @@ static void engine_trees_move(struct lyd_node **tree, struct lyd_node *src, enum
 	*tree = first;
 }
 
+/*
+ * Whether node has metadata of its own. The index that libyang keeps at the
+ * first entry of a list it sorts is none: it points to the entries beside it.
+ */
+static bool has_metadata(const struct lyd_node *node)
+{
+	const struct lyd_meta *meta;
+
+	LY_LIST_FOR (node->meta, meta)
+		if (!strmatch(meta->name, "lyds_tree"))
+			return true;
+	return false;
+}
+
+/*
+ * Whether the trees dst and src hold the same nodes in the same order, whatever
+ * their flags are. A node with metadata or without a schema is never the same.
+ */
+static bool same_nodes(const struct lyd_node *dst, const struct lyd_node *src)
+{
+	const struct lyd_node *a, *b;
+
+	if (!dst->schema || dst->schema != src->schema || has_metadata(dst) || has_metadata(src))
+		return false;
+	if (!CHECK_FLAG(dst->schema->nodetype, LYS_CONTAINER | LYS_LIST))
+		return !lyd_compare_single(dst, src, LYD_COMPARE_FULL_RECURSION);
+	for (a = lyd_child(dst), b = lyd_child(src); a && b; a = a->next, b = b->next)
+		if (!same_nodes(a, b))
+			return false;
+	return !a && !b;
+}
+
+/* The flags of src for dst, two trees of the same nodes. */
+static void take_flags(struct lyd_node *dst, const struct lyd_node *src)
+{
+	struct lyd_node *a = lyd_child(dst);
+	const struct lyd_node *b = lyd_child(src);
+
+	dst->flags = src->flags;
+	for (; a; a = a->next, b = b->next)
+		take_flags(a, b);
+}
+
+/* Make the trees of engine in dst those of src by their flags alone. False: they differ. */
+static bool engine_trees_stay(struct lyd_node *dst, const struct lyd_node *src,
+			      enum cli_engine engine)
+{
+	const struct lyd_node *a = engine_tree(dst, engine), *b = engine_tree(src, engine);
+
+	for (; a && b; a = engine_tree(a->next, engine), b = engine_tree(b->next, engine))
+		if (!same_nodes(a, b))
+			return false;
+	if (a || b)
+		return false;
+	b = engine_tree(src, engine);
+	for (; dst; dst = dst->next) {
+		if (yang_dnode_engine(dst) != engine)
+			continue;
+		take_flags(dst, b);
+		b = engine_tree(b->next, engine);
+	}
+	return true;
+}
+
 void yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
 			    enum cli_engine engine)
 {
+	/* what a commit or a discard leaves as it was costs no copy */
+	if (engine_trees_stay(*dst ? lyd_first_sibling(*dst) : NULL,
+			      src ? lyd_first_sibling(src) : NULL, engine))
+		return;
 	engine_trees_move(dst, yang_dnode_dup_engine(src, engine), engine);
 }
 

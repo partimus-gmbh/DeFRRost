@@ -101,6 +101,8 @@ extern struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum 
  * of src, as src has them: for a copy between datastores, which have their
  * implicit default nodes. None is added, for that costs more than the copy
  * itself. Data that may lack them goes through yang_dnode_replace_engine().
+ * Trees of *dst that hold the nodes of src already stay, with the flags of src:
+ * the result is the same, and nothing is copied.
  */
 extern void yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
 				   enum cli_engine engine);
