@@ -333,6 +333,8 @@ mgmtd/mgmt_mdcli_path.c
 mgmtd/mgmt_mdcli_show.c
 mgmtd/mgmt_owner.c
 mgmtd/mgmt_owner.h
+mgmtd/mgmt_policy_bindings.c
+mgmtd/mgmt_policy_bindings.h
 mgmtd/mgmt_stage.c
 mgmtd/mgmt_stage.h
 mgmtd/mgmt_stage_class.c
