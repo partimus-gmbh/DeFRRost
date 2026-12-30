@@ -250,7 +250,8 @@ extern void bgp_attr_dup_into(struct attr *to, const struct attr *from);
  * The attribute that a policy writes into, made of from for one question to
  * the policy. It has one of two ends: what the policy accepted goes to the
  * caller's attribute, whose own parts are freed, or it is dropped. from is
- * the same behind the question, whatever the policy set and answered.
+ * the same behind the question, whatever the policy set and answered: the
+ * copy names its interned parts, and has its own of each that is not.
  */
 extern void bgp_attr_working_copy(struct attr *copy, const struct attr *from);
 extern void bgp_attr_working_copy_take(struct attr *to, struct attr *copy);
