@@ -10,6 +10,7 @@ becomes, and one for each that is refused, with the line and the reason.
 
 import argparse
 import copy
+import itertools
 import json
 import os
 import shutil
@@ -1978,10 +1979,6 @@ def test_a_field_that_only_some_evpn_routes_have(field, new, asks):
         {"name": "10", "action": dict(ACCEPT, **med)},
     ]
     assert "default-action" not in statement(doc)
-    # an entry that goes on changes the route twice then
-    goes_on = entry(sets=[MED7, field], **{"exit-policy": "next"})
-    (why,) = refusals(*in_evpn(goes_on, entry(20)))
-    assert "asks for no route-type" in why
 
 
 def test_the_type_that_the_conditions_say():
@@ -2005,9 +2002,162 @@ def test_the_type_that_the_conditions_say():
     assert "a gateway IP of the other family than the prefix" in why
 
 
-def test_fields_of_two_types_of_evpn_routes():
-    (why,) = refusals(*in_evpn(entry(sets=[L2VNI, LABEL5])))
-    assert "fields that no route has together" in why
+RMAC = (
+    BGP + "set-extcommunity-evpn-rmac",
+    {BGP + "extcommunity-evpn-rmac": "02:00:00:00:00:01"},
+)
+LABEL1 = (BGP + "set-evpn-rt2-mpls-label1", {BGP + "evpn-rt2-mpls-label1": 300})
+LABEL2 = (BGP + "set-evpn-rt2-mpls-label2", {BGP + "evpn-rt2-mpls-label2": 301})
+ONLY_MAC_IP = [("mac-ip", None)]
+IPV4_PREFIX, IPV6_PREFIX = ("ip-prefix", "ipv4"), ("ip-prefix", "ipv6")
+EVPN_ROUTES = ONLY_MAC_IP + [
+    IPV4_PREFIX,
+    IPV6_PREFIX,
+    ("inclusive-multicast", None),
+    ("ethernet-ad", None),
+    ("ethernet-segment", None),
+]
+# the clause, the new leaf with its value, and the routes that it changes today
+EVPN_FIELDS = [
+    (GATEWAY4, ("gateway-ip", "192.0.2.1"), [IPV4_PREFIX]),
+    (GATEWAY6, ("gateway-ip", "2001:db8::1"), [IPV6_PREFIX]),
+    (RMAC, ("router-mac", "02:00:00:00:00:01"), EVPN_ROUTES[:3]),
+    (L2VNI, ("l2vni", 10), ONLY_MAC_IP),
+    (L3VNI, ("l3vni", 5010), EVPN_ROUTES[:3]),
+    (LABEL1, ("rt2-mpls-label1", 300), ONLY_MAC_IP),
+    (LABEL2, ("rt2-mpls-label2", 301), ONLY_MAC_IP),
+    (LABEL5, ("rt5-mpls-label", 300), EVPN_ROUTES[1:3]),
+]
+# two that write one field of one route, or that take each other off
+ONE_FIELD = [
+    {"gateway-ip", "router-mac"},
+    {"l2vni", "rt2-mpls-label1"},
+    {"l3vni", "rt2-mpls-label2"},
+    {"l3vni", "rt5-mpls-label"},
+]
+# the conditions of an entry, and the routes that they are true for
+EVPN_ASKED = [
+    ([], EVPN_ROUTES),
+    ([TYPE_PREFIX], [IPV4_PREFIX, IPV6_PREFIX]),
+    ([TYPE_MAC_IP], ONLY_MAC_IP),
+    ([PREFIXES4, TYPE_PREFIX], [IPV4_PREFIX]),
+    ([PREFIXES6, TYPE_PREFIX], [IPV6_PREFIX]),
+    ([(BGP + "evpn-l3vni", {BGP + "evpn-l3vni": 5010})], EVPN_ROUTES[:3]),
+]
+
+
+def walked(entries, family, route):
+    """The changes that the route, a pair of its type and its IP version, takes
+    on its way: a list that holds the EVPN fields of each entry it matches."""
+    kind, version = route
+    found = []
+    for one in entries:
+        cond = one.get("from", {})
+        evpn = cond.get("evpn", {})
+        if family not in cond.get("family", [family]):
+            continue
+        if kind not in evpn.get("route-type", [kind]):
+            continue
+        if evpn.get("ip-family", version) != version:
+            continue
+        found.append(one["action"].get("evpn", {}))
+        if one["action"]["type"] != "next-entry":
+            break
+    return found
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+@pytest.mark.parametrize("match, routes", EVPN_ASKED)
+@pytest.mark.parametrize("count", [2, 3])
+def test_fields_of_evpn_routes_together(count, match, routes, goes_on):
+    """Each route gets the fields that it has, as today, by one entry alone. What
+    is refused has two changes of one field, or one that no route has."""
+    taken = 0
+    more = {"exit-policy": "next"} if goes_on else {}
+    for some in itertools.combinations(EVPN_FIELDS, count):
+        names = [leaf[0] for _, leaf, _ in some]
+        maps = [entry(match=match, sets=[clause for clause, _, _ in some], **more)]
+        maps += [entry(20)] * goes_on
+        lost = any(not set(routes) & set(have) for _, _, have in some)
+        if (
+            lost
+            or len(set(names)) < count
+            or any(pair_ <= set(names) for pair_ in ONE_FIELD)
+        ):
+            assert refusals(*in_evpn(*maps)), names
+            continue
+        taken += 1
+        doc, _, _ = convert(*in_evpn(*maps))
+        entries = statement(doc)["entry"]
+        assert len({e["name"] for e in entries}) == len(entries)
+        for route in routes:
+            want = {leaf[0]: leaf[1] for _, leaf, have in some if route in have}
+            first = [want] + [{}] * goes_on
+            assert walked(entries, "l2vpn-evpn", route) == first, (names, route)
+    assert taken or count == 3
+
+
+def test_the_entries_of_the_routes_with_the_same_fields():
+    "The router MAC goes into both types of routes, the label into one."
+    doc, _, _ = convert(*in_evpn(entry(sets=[MED7, RMAC, LABEL1])))
+    med = {"metric": {"set": 7}}
+    mac = {"router-mac": "02:00:00:00:00:01"}
+    assert statement(doc)["entry"] == [
+        {
+            "name": "10-mac-ip",
+            "from": {"evpn": {"route-type": ["mac-ip"]}},
+            "action": dict(ACCEPT, evpn=dict(mac, **{"rt2-mpls-label1": 300}), **med),
+        },
+        {
+            "name": "10-ip-prefix",
+            "from": {"evpn": {"route-type": ["ip-prefix"]}},
+            "action": dict(ACCEPT, evpn=mac, **med),
+        },
+        {"name": "10", "action": dict(ACCEPT, **med)},
+    ]
+    # an entry that goes on takes a route once: each says its routes
+    goes_on = entry(sets=[MED7, GATEWAY4, L2VNI], **{"exit-policy": "next"})
+    doc, _, _ = convert(*in_evpn(goes_on, entry(20)))
+    assert [
+        (e["name"], e.get("from", {}).get("evpn")) for e in statement(doc)["entry"]
+    ] == [
+        ("10-ip-prefix-ipv4", {"route-type": ["ip-prefix"], "ip-family": "ipv4"}),
+        ("10-mac-ip", {"route-type": ["mac-ip"]}),
+        (
+            "10",
+            {
+                "route-type": [
+                    "inclusive-multicast",
+                    "ethernet-ad",
+                    "ethernet-segment",
+                ]
+            },
+        ),
+        ("10-ip-prefix-ipv6", {"route-type": ["ip-prefix"], "ip-family": "ipv6"}),
+        ("20", None),
+    ]
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+def test_the_gateway_at_a_neighbor_and_at_a_tenant(goes_on):
+    """The routes of a tenant have no type yet when the map is asked, those of a
+    neighbor have to say it: one entry for each."""
+    use = tenant()
+    evpn = bound("export-route-map", family="l2vpn-evpn")
+    use[VRF][0]["frr-bgp:bgp"] = evpn[VRF][0]["frr-bgp:bgp"]
+    more = {"exit-policy": "next"} if goes_on else {}
+    maps = [entry(sets=[MED7, GATEWAY4], **more)] + [entry(20)] * goes_on
+    doc, _, _ = convert(a_map(*maps), use)
+    entries = statement(doc)["entry"]
+    gateway = {"gateway-ip": "192.0.2.1"}
+    rest = [{}] * goes_on
+    for route in EVPN_ROUTES:
+        want = gateway if route == IPV4_PREFIX else {}
+        assert walked(entries, "l2vpn-evpn", route) == [want] + rest, route
+    assert walked(entries, "ipv4-unicast", (None, None)) == [gateway] + rest
+    asked = {"family": ["ipv4-unicast"]}
+    assert {"name": "10-ipv4-unicast", "from": asked}.items() <= entries[1].items()
+    assert all("evpn" not in e["from"] for e in entries if e.get("from") == asked)
 
 
 def test_the_address_of_the_session():
