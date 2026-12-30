@@ -79,6 +79,17 @@ static void address_as_prefix(const struct ipaddr *address, struct prefix *host)
 		host->u.prefix6 = plain.ipaddr_v6;
 }
 
+/*
+ * The neighbor of the route, or the instance's own one: with it goes the
+ * instance, its AS and its defaults. Every path of a table has one. Without one
+ * a condition does not hold and an action changes nothing, as the rules of a
+ * route-map have it that look first (match interface).
+ */
+static struct peer *neighbor_of(const struct bgp_policy_object *obj)
+{
+	return obj->path.peer;
+}
+
 /* The family of the addresses that a route is about. A flowspec rule has that of its packets. */
 static uint8_t address_family(const struct prefix *prefix)
 {
@@ -1065,12 +1076,12 @@ static void as_path_replace(const void *value, const struct prefix *prefix, void
 {
 	const struct bgp_policy_as_path_replace *replace = value;
 	struct bgp_policy_object *obj = object;
-	const struct peer *peer = obj->path.peer;
+	const struct peer *peer = neighbor_of(obj);
 	struct attr *attr = obj->path.attr;
 	struct aspath *path;
 	as_t with = replace->with;
 
-	if (!attr->aspath)
+	if (!attr->aspath || (!with && !peer))
 		return;
 	if (!with)
 		with = peer->change_local_as ? peer->change_local_as : peer->local_as;
@@ -1158,11 +1169,12 @@ static bool next_hop_interface_holds(const void *value, const struct prefix *pre
 {
 	const struct bgp_policy_object *obj = object;
 	const struct attr *attr = next_hop_attr(obj);
+	const struct peer *peer = neighbor_of(obj);
 	const struct interface *ifp;
 
-	if (!attr->nh_ifindex)
+	if (!attr->nh_ifindex || !peer)
 		return false;
-	ifp = if_lookup_by_name(value, obj->path.peer->bgp->vrf_id);
+	ifp = if_lookup_by_name(value, peer->bgp->vrf_id);
 	return ifp && ifp->ifindex == attr->nh_ifindex;
 }
 
@@ -1355,17 +1367,19 @@ static bool vpn_dataplane_holds(const void *value, const struct prefix *prefix, 
 static bool rpki_holds(const void *value, const struct prefix *prefix, const void *object)
 {
 	const struct bgp_policy_object *obj = object;
+	struct peer *peer = neighbor_of(obj);
 
-	return number_is(value, bgp_prefix_rpki_state(obj->path.peer, obj->path.attr, prefix));
+	return peer && number_is(value, bgp_prefix_rpki_state(peer, obj->path.attr, prefix));
 }
 
 static bool aspa_holds(const void *value, const struct prefix *prefix, const void *object)
 {
 	const struct bgp_policy_aspa_value *asked = value;
 	const struct bgp_policy_object *obj = object;
+	struct peer *peer = neighbor_of(obj);
 
-	return bgp_path_aspa_state(obj->path.peer, obj->path.attr, asked->direction) ==
-	       (int)asked->state;
+	return peer &&
+	       bgp_path_aspa_state(peer, obj->path.attr, asked->direction) == (int)asked->state;
 }
 
 /* The state is the last octet (RFC 8097, 2). */
@@ -1393,20 +1407,27 @@ static bool rpki_extended_community_holds(const void *value, const struct prefix
 	}
 }
 
-/* The number that an action of a metric or a preference works with. */
-static uint32_t number_of(const struct bgp_policy_number *number, struct bgp_policy_object *obj)
+/* The number that an action of a metric or a preference works with. False: there is none. */
+static bool number_of(const struct bgp_policy_number *number, struct bgp_policy_object *obj,
+		      uint32_t *is)
 {
+	const struct peer *peer = neighbor_of(obj);
+
 	switch (number->source) {
 	case BGP_POLICY_NUMBER_FIXED:
-		return number->number;
+		*is = number->number;
+		return true;
 	case BGP_POLICY_NUMBER_ROUND_TRIP_TIME:
-		return obj->path.peer->rtt;
+		*is = peer ? peer->rtt : 0;
+		return peer;
 	case BGP_POLICY_NUMBER_IGP:
-		return bgp_path_igp_metric(&obj->path);
+		*is = bgp_path_igp_metric(&obj->path);
+		return true;
 	case BGP_POLICY_NUMBER_AIGP:
-		return MIN(bgp_attr_get_aigp_metric(obj->path.attr), UINT32_MAX);
+		*is = MIN(bgp_attr_get_aigp_metric(obj->path.attr), UINT32_MAX);
+		return true;
 	}
-	return 0;
+	return false;
 }
 
 static uint32_t sum_of(uint32_t a, uint32_t b)
@@ -1424,14 +1445,20 @@ static uint32_t metric_of(const struct attr *attr)
 	return bgp_attr_exists(attr, BGP_ATTR_MULTI_EXIT_DISC) ? attr->med : 0;
 }
 
-/* A route without the attribute has the preference that this router gives such a one. */
-static uint32_t local_preference_of(const struct bgp_policy_object *obj)
+/*
+ * A route without the attribute has the preference that this router gives such
+ * a one. False: no router is there to give it.
+ */
+static bool local_preference_of(const struct bgp_policy_object *obj, uint32_t *preference)
 {
 	const struct attr *attr = obj->path.attr;
+	const struct peer *peer = neighbor_of(obj);
+	const bool own = attr->local_pref || bgp_attr_exists(attr, BGP_ATTR_LOCAL_PREF);
 
-	if (attr->local_pref || bgp_attr_exists(attr, BGP_ATTR_LOCAL_PREF))
-		return attr->local_pref;
-	return obj->path.peer->bgp->default_local_pref;
+	if (!own && !peer)
+		return false;
+	*preference = own ? attr->local_pref : peer->bgp->default_local_pref;
+	return true;
 }
 
 static void local_preference_put(struct attr *attr, uint32_t preference)
@@ -1443,46 +1470,55 @@ static void local_preference_put(struct attr *attr, uint32_t preference)
 static void metric_set(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	bgp_attr_set_med(obj->path.attr, number_of(value, obj));
+	if (number_of(value, obj, &number))
+		bgp_attr_set_med(obj->path.attr, number);
 }
 
 static void metric_add(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	bgp_attr_set_med(obj->path.attr, sum_of(metric_of(obj->path.attr), number_of(value, obj)));
+	if (number_of(value, obj, &number))
+		bgp_attr_set_med(obj->path.attr, sum_of(metric_of(obj->path.attr), number));
 }
 
 static void metric_subtract(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	bgp_attr_set_med(obj->path.attr,
-			 difference_of(metric_of(obj->path.attr), number_of(value, obj)));
+	if (number_of(value, obj, &number))
+		bgp_attr_set_med(obj->path.attr, difference_of(metric_of(obj->path.attr), number));
 }
 
 static void local_preference_set(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number;
 
-	local_preference_put(obj->path.attr, number_of(value, obj));
+	if (number_of(value, obj, &number))
+		local_preference_put(obj->path.attr, number);
 }
 
 static void local_preference_add(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number, preference;
 
-	local_preference_put(obj->path.attr,
-			     sum_of(local_preference_of(obj), number_of(value, obj)));
+	if (number_of(value, obj, &number) && local_preference_of(obj, &preference))
+		local_preference_put(obj->path.attr, sum_of(preference, number));
 }
 
 static void local_preference_subtract(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
+	uint32_t number, preference;
 
-	local_preference_put(obj->path.attr,
-			     difference_of(local_preference_of(obj), number_of(value, obj)));
+	if (number_of(value, obj, &number) && local_preference_of(obj, &preference))
+		local_preference_put(obj->path.attr, difference_of(preference, number));
 }
 
 static void tag_set(const void *value, const struct prefix *prefix, void *object)
@@ -1689,7 +1725,8 @@ static void next_hop_addresses(const void *value, const struct prefix *prefix, v
 static void next_hop_peer_address(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
-	const struct peer_connection *connection = obj->received_from->connection;
+	const struct peer *peer = obj->received_from;
+	const struct peer_connection *connection = peer ? peer->connection : NULL;
 	const union sockunion *remote = connection ? connection->su_remote : NULL;
 	struct prefix hop = {};
 	struct attr *attr;
@@ -1919,7 +1956,8 @@ static uint64_t link_bandwidth_of(const struct bgp_policy_link_bandwidth *set,
 		return 0;
 	if (set->type == BGP_POLICY_BANDWIDTH_CUMULATIVE)
 		return bgp_path_info_mpath_cumbw(obj->path.net);
-	return obj->path.peer->bgp->lb_ref_bw * megabit * bgp_path_info_mpath_count(obj->path.net);
+	return neighbor_of(obj)->bgp->lb_ref_bw * megabit *
+	       bgp_path_info_mpath_count(obj->path.net);
 }
 
 /*
@@ -1930,11 +1968,12 @@ static void link_bandwidth_set(const void *value, const struct prefix *prefix, v
 {
 	const struct bgp_policy_link_bandwidth *set = value;
 	struct bgp_policy_object *obj = object;
-	struct peer *peer = obj->path.peer;
-	const bool no_ieee = CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE);
-	const bool extended = CHECK_FLAG(peer->flags, PEER_FLAG_EXTENDED_LINK_BANDWIDTH);
-	const as_t as = bgp_local_as_for_peer(peer);
-	const uint64_t bandwidth = link_bandwidth_of(set, obj);
+	struct peer *peer = neighbor_of(obj);
+	const bool no_ieee = peer &&
+			     CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE);
+	const bool extended = peer && CHECK_FLAG(peer->flags, PEER_FLAG_EXTENDED_LINK_BANDWIDTH);
+	const as_t as = peer ? bgp_local_as_for_peer(peer) : 0;
+	const uint64_t bandwidth = peer ? link_bandwidth_of(set, obj) : 0;
 	struct attr *attr = obj->path.attr;
 	struct ecommunity *old, *made;
 	struct ecommunity_val_ipv6 wide;
