@@ -758,6 +758,19 @@ tests_bgpd_test_bgp_clause_next_hop_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_clause_next_hop.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_clause_next_hop_set
+endif
+tests_bgpd_test_bgp_clause_next_hop_set_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_clause_next_hop_set_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_clause_next_hop_set_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_clause_next_hop_set_SOURCES = \
+	tests/bgpd/test_bgp_clause_next_hop_set.c \
+	tests/bgpd/test_bgp_policy_clauses.c \
+	tests/bgpd/test_bgp_policy_clauses.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_clause_next_hop_set.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_policy_walks
 endif
 tests_bgpd_test_bgp_policy_walks_CFLAGS = $(TESTS_CFLAGS)
