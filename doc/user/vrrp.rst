@@ -142,6 +142,33 @@ the node starts without interfaces, VRFs, BGP and services.
    macvlan that stays up answers for its address on every router that has it,
    and one that was protodown stays down.
 
+.. _vrrp-router-advertisements:
+
+IPv6 router advertisements
+--------------------------
+
+The master of a group sends IPv6 router advertisements when the group has the
+container ``ipv6/router-advertisement``. Its leaf ``admin-state`` is ``enable``
+unless it says ``disable``. They leave from the group's ``link-local`` address
+and its virtual MAC, so a host keeps its default route when another router
+becomes the master.
+
+Without the container no router of the group sends any. That differs from
+:rfc:`9568`, whose section 6.4.3 has every master send them. FRR does not make
+itself the default router of the hosts on a link unless the configuration says
+so, as for a bridge domain: hosts can have their default route from elsewhere.
+For what the RFC says, configure the container on every router of the group.
+
+- The advertisements have the default values of :rfc:`4861` and, as prefixes for
+  the hosts, the IPv6 subnets of the interface itself. Every router of the group
+  needs the same subnets there, else what hosts are told changes with the master.
+- A router that stops being the master, or whose group or container is taken
+  away, does not tell hosts to drop their default route: another router serves
+  it. Where none does any more, hosts keep the route for up to 30 minutes.
+- ``ipv6 nd`` settings of the interface itself go on beside them. Hosts then have
+  a second default router, the address of the interface, which does not move to
+  another router of the group.
+
 .. _vrrp-global-configuration:
 
 Show and Debug Commands
