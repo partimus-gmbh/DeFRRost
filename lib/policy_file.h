@@ -34,6 +34,8 @@ enum policy_file_answer {
 	POLICY_FILE_READ,
 	POLICY_FILE_NOT_THERE,
 	POLICY_FILE_OLD_FORMAT,
+	/* It is there and could not be read. A reader's own, nobody is asked for it. */
+	POLICY_FILE_NOT_READ,
 };
 
 /* The first member of the old format. */
