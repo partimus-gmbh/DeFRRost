@@ -67,6 +67,7 @@ from mh_leaf_common import (  # noqa: E402
     out_of_sync,
     port_at,
     port_is,
+    port_stays,
     signs,
 )
 from mh_port_down_common import (  # noqa: E402
@@ -84,6 +85,11 @@ from mh_port_down_common import (  # noqa: E402
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 UPLINKS = ("leaf2-eth0", "uplink0")
+# Linux waits so long before it says of a new member that it is in sync, and before it
+# sends or takes a frame there (AD_AGGREGATE_WAIT_TIME of drivers/net/bonding/bond_3ad.c)
+WAIT_WHILE_S = 2
+# Synchronization of the port state in a frame of LACP (IEEE 802.1AX)
+IN_SYNC = 0x08
 
 
 def setup_module(mod):
@@ -496,8 +502,24 @@ def test_the_uplinks_beside_the_filters_of_a_peer(mode, leaf, record_property):
         _uplinks(leaf, UPLINKS)
 
 
-def test_a_member_joins_meanwhile(mode, leaf):
-    "It says so from its join on, and nothing more when it leaves."
+def _joined(node, name):
+    """The member is put into the bond: how many ms later the row that takes it out of
+    sync is there. 0 to 3000, by the clock of the node."""
+    row = "tc filter show dev %s egress | grep -q flower" % name
+    return int(
+        node.cmd_raises(
+            "s=$(date +%%s%%3N); ip link set %s master %s;"
+            " for i in $(seq 300); do %s && break; sleep .01; done;"
+            " echo $(($(date +%%s%%3N) - s))" % (name, ES_IF, row)
+        )
+    )
+
+
+def test_a_member_joins_meanwhile(mode, leaf, record_property):
+    """It says so from its join on, and nothing more when it leaves. The host never hears
+    that the link is in sync, so it sends nothing there: the bond says that of a new
+    member after a wait of its own, and the row is there before that."""
+    hm = running().gears["hm"]
     name = member(leaf)
     _set(leaf, "down", *UPLINKS)
     port_is(leaf, off(mode, NO_UPLINK), AT_ONCE_S)
@@ -508,8 +530,26 @@ def test_a_member_joins_meanwhile(mode, leaf):
         AT_ONCE_S,
         "the kernel closes a link that leaves its bond",
     )
-    leaf.cmd_raises("ip link set %s master %s" % (name, ES_IF))
-    port_is(leaf, off(mode, NO_UPLINK), AT_ONCE_S)
+    if mode == "802.3ad":
+        look = "cat /sys/class/net/hm-eth1/bonding_slave/ad_partner_oper_port_state"
+        watch = hm.popen(
+            ["bash", "-c", "while :; do %s; sleep .02; done" % look], text=True
+        )
+        try:
+            late = _joined(leaf, name)
+            port_is(leaf, off(mode, NO_UPLINK), AT_ONCE_S)
+            port_stays(leaf, off(mode, NO_UPLINK), 2 * WAIT_WHILE_S)
+        finally:
+            watch.terminate()
+            heard, _ = watch.communicate(timeout=10)
+        record_property("the row behind the join, ms", late)
+        assert late < 1000 * WAIT_WHILE_S, late
+        states = [int(state) for state in heard.split()]
+        assert len(states) > 10, heard
+        assert not [state for state in states if state & IN_SYNC], states
+    else:
+        leaf.cmd_raises("ip link set %s master %s" % (name, ES_IF))
+        port_is(leaf, off(mode, NO_UPLINK), AT_ONCE_S)
     _set(leaf, "up", *UPLINKS)
     port_is(leaf, ON, AT_ONCE_S)
 
