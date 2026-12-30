@@ -100,7 +100,7 @@ module frr-policy {
       path "/frr-policy:policy/frr-policy:as-path-list/frr-policy:name";
     }
     description
-      "The name of a as-path-list that exists.";
+      "The name of an as-path-list that exists.";
   }
 
   typedef community-list-ref {
@@ -140,7 +140,7 @@ module frr-policy {
       path "/frr-policy:policy/frr-policy:extended-community-list/frr-policy:name";
     }
     description
-      "The name of a extended-community-list that exists.";
+      "The name of an extended-community-list that exists.";
   }
 
   typedef extended-community-regex-list-ref {
@@ -148,7 +148,7 @@ module frr-policy {
       path "/frr-policy:policy/frr-policy:extended-community-regex-list/frr-policy:name";
     }
     description
-      "The name of a extended-community-regex-list that exists.";
+      "The name of an extended-community-regex-list that exists.";
   }
 
   typedef community-alias-ref {
@@ -196,7 +196,7 @@ module frr-policy {
       frr-cli:compact-form "community";
       key "global-admin local-admin";
       description
-        "One value, written 64500:100.";
+        "One value: the two numbers of 64500:100.";
       leaf global-admin {
         type uint16;
         description
@@ -237,7 +237,7 @@ module frr-policy {
       frr-cli:compact-form "large-community";
       key "global-admin local-data-1 local-data-2";
       description
-        "One value, written 64500:1:2.";
+        "One value: the three numbers of 64500:1:2.";
       leaf global-admin {
         type uint32;
         description
@@ -1065,7 +1065,8 @@ module frr-policy {
           range "0..16777215";
         }
         description
-          "The field MPLS Label1 of a mac-ip route, all 24 bits.";
+          "The field MPLS Label1 of a mac-ip route: a VNI with VXLAN,
+           else an MPLS label, which a value above 1048575 leaves as it is.";
       }
       leaf rt2-mpls-label2 {
         type union {
@@ -1080,14 +1081,16 @@ module frr-policy {
           }
         }
         description
-          "The field MPLS Label2 of a mac-ip route, all 24 bits.";
+          "The field MPLS Label2 of a mac-ip route: a VNI with VXLAN,
+           else an MPLS label, which a value above 1048575 leaves as it is.";
       }
       leaf rt5-mpls-label {
         type uint32 {
           range "0..16777215";
         }
         description
-          "The field MPLS Label of an ip-prefix route, all 24 bits.";
+          "The field MPLS Label of an ip-prefix route: a VNI with VXLAN,
+           else an MPLS label, which a value above 1048575 leaves as it is.";
       }
     }
     leaf l3vpn-encapsulation {
@@ -2132,7 +2135,8 @@ module frr-policy {
                 range "0..16777215";
               }
               description
-                "The field MPLS Label1 of a mac-ip route, all 24 bits.";
+                "The field MPLS Label1 of a mac-ip route: a VNI with VXLAN,
+                 else an MPLS label.";
             }
             leaf rt2-mpls-label2 {
               type union {
@@ -2147,14 +2151,16 @@ module frr-policy {
                 }
               }
               description
-                "The field MPLS Label2 of a mac-ip route, all 24 bits.";
+                "The field MPLS Label2 of a mac-ip route: a VNI with VXLAN,
+                 else an MPLS label.";
             }
             leaf rt5-mpls-label {
               type uint32 {
                 range "0..16777215";
               }
               description
-                "The field MPLS Label of an ip-prefix route, all 24 bits.";
+                "The field MPLS Label of an ip-prefix route: a VNI with VXLAN,
+                 else an MPLS label.";
             }
             container gateway-ip {
               description

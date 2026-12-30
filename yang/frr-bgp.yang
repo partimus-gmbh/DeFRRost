@@ -3621,7 +3621,7 @@ module frr-bgp {
         }
         default "require-route";
         description
-          "When a default-originate policy without match clauses sends the
+          "When a default-originate policy without a condition sends the
            default route.";
       }
     }

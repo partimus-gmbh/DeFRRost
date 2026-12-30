@@ -1298,9 +1298,9 @@ module frr-services {
       type enable-disable;
       description
         "A default route of this family is originated as an IP prefix route,
-         while the tenant has an L3VNI. export-policy is applied to it: a
-         map that permits a list has to name the default route, and the map
-         can give it a gateway IP. Unset: disable.";
+         while the tenant has an L3VNI. export-policy is asked about it: a
+         policy that accepts a list of prefixes has to accept the default
+         route too, and it can give the route a gateway IP. Unset: disable.";
     }
   }
 
