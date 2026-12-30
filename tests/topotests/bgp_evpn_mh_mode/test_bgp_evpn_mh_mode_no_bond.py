@@ -375,7 +375,15 @@ def test_script_closes(tgen, driver, tc):
     within(20, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
     leaf1.vtysh_cmd("write memory")
     mark = "frr-held-%d" % kernel_link(leaf1)["ifindex"]
-    broken = 'tc() { [ "$1" != -force ] && command tc "$@"; }; '
+    # a program: the script gives each tc its time, and that runs no function
+    tools = os.path.join(leaf1.gearlogdir, "tools")
+    leaf1.cmd_raises("mkdir -p " + tools)
+    with open(os.path.join(tools, "tc"), "w", encoding="ascii") as out:
+        out.write(
+            '#!/bin/sh\n[ "$1" != -force ] || exit 1\nPATH=${PATH#*:}\nexec tc "$@"\n'
+        )
+    leaf1.cmd_raises("chmod 755 %s/tc" % tools)
+    broken = "PATH=%s:$PATH; " % tools
     with Ruler(tgen, VLANS) as ruler:
         ruler.passes("h3 hears h1", frames=100)
         assert leaf1.signal_locked_pidfile("/var/run/frr/zebra.pid", signal.SIGKILL)
