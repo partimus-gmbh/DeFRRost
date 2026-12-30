@@ -52,6 +52,12 @@ FILTERS = {"install-filter": "install-filter", "next-hop-tracking": "next-hop-fi
 
 # the places where a peer of the route is this router itself
 OWN_ROUTES = ("network", "aggregate", "redistribute", "default-originate")
+# the route is made for the question there and stands in no table
+MADE = ("network", "static-route", "aggregate", "redistribute", "default-originate")
+# the question is asked as one about a route of this router, whoever sent it
+ASKED_AS_OWN = ("suppress-policy", "srv6-sid-export")
+# what a route-map sees of the route there, all else is empty
+SEEN = {"suppress-policy": {"from/family", "from/prefix-list", "from/protocol"}}
 SENDING = ("export-policy", "unsuppress-policy")
 # the routes of a neighbor as they come
 RECEIVING = ("import-policy", "allow-own-as-policy")

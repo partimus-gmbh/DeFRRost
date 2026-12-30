@@ -888,6 +888,13 @@ class Map:
                 continue
             for leaf in sorted(leaves & refused):
                 raise Refused(REFUSED_AT % (leaf, use))
+            asked = {leaf for leaf in leaves if leaf.startswith("from/")}
+            if use.place in policyplaces.ASKED_AS_OWN and any(
+                leaf.startswith("from/received-from/") for leaf in asked
+            ):
+                raise Refused("%s is asked as a route of this router today" % use)
+            if asked - policyplaces.SEEN.get(use.place, asked):
+                raise Refused("%s sees no attribute of the route today" % use)
 
     def _together(self, entry, into):
         "What two clauses of one entry cannot say, or say only today."
@@ -1020,6 +1027,8 @@ class Map:
             if use.daemon != "BGP":
                 continue
             said = policyfamilies.answer(policyfamilies.BGP_ACTIONS, clause, use.family)
+            if clause == "ipv6-next-hop" and use.place in policyplaces.MADE:
+                said = policyfamilies.NEVER
             if said is None:
                 raise Refused("it changes the routes of %s in another way today" % use)
             if said == policyfamilies.NEVER:
@@ -1029,7 +1038,10 @@ class Map:
         if idle is not None and works is not None:
             raise Refused("it does nothing at %s, and works at another binding" % idle)
         if idle is not None:
-            self._idle(clause, "for the routes of " + idle.family)
+            where = "for the routes of " + idle.family
+            if clause == "ipv6-next-hop":
+                where = "at %s" % idle
+            self._idle(clause, where)
         return idle is None
 
     def _idle(self, clause, where):
@@ -1094,6 +1106,14 @@ class Map:
             k.replace("src-peer-", "peer-"): v for k, v in _plain_keys(value).items()
         }
         if value.get("peer-local"):
+            if self.places == {"default-originate"}:
+                self._one_sender()
+                into.put(into.cond, ("received-from", "this-router"), [None])
+                return
+            if "default-originate" in self.places and self.places <= set(
+                policyplaces.OWN_ROUTES
+            ):
+                raise Refused("it is true for every route at one binding of the map")
             if self.places and self.places <= set(policyplaces.OWN_ROUTES):
                 self.conv.result.note(
                     self.line(),
@@ -1507,12 +1527,13 @@ class Map:
                     new["sequence"].append(one)
             into.put(act, ("as-path", "prepend"), new)
             return
-        external = {u.peer for u in self.uses}
+        own = policyplaces.MADE + policyplaces.ASKED_AS_OWN
+        external = {u.place not in own and u.peer for u in self.uses}
         if external == {False}:
             self.conv.result.note(
                 self.line(),
-                "route-map %s: set as-path %s does nothing for an internal neighbor"
-                % (self.name, what),
+                "route-map %s: set as-path %s does nothing for an internal neighbor "
+                "or a route of this router" % (self.name, what),
             )
             return
         if external != {True}:
