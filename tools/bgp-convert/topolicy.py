@@ -838,6 +838,7 @@ class Map:
         try:
             self._together(entry, into)
             self._refused_here(new)
+            _no_route_has(into.cond, into.action)
         except Refused as err:
             self._refuse(where, sequence, str(err))
         return new
@@ -934,7 +935,13 @@ class Map:
         ):
             if bounds and "set-metric" in later:
                 raise Refused("a bound before an entry that changes the metric again")
-            if {"add", "subtract"} & set(metric) and "set-metric" in later:
+            sums = any(
+                name == "set-metric" and "value" not in value
+                for e in self.data["entry"]
+                if e["sequence"] > sequence
+                for name, value in _actions(e)
+            )
+            if {"set", "add", "subtract"} & set(metric) and sums:
                 raise Refused(
                     "two entries that both change the metric: the second replaces "
                     "the first today, and adds to it afterwards"
@@ -1018,6 +1025,12 @@ class Map:
         what is taken off, what is set, what is added. A set stands alone in
         /policy."""
         names = {c["action"].split(":", 1)[1] for c in entry.get("set-action", [])}
+        for kind in (COMMUNITY, LARGE, EXTENDED):
+            remove = action.get(kind, {}).get("remove", {})
+            if "all" in remove:
+                # nothing is left for a list
+                for leaf in set(remove) - {"all"}:
+                    del remove[leaf]
         for kind in (COMMUNITY, LARGE):
             change = action.get(kind, {})
             if "set" not in change:
@@ -1715,6 +1728,50 @@ def _actions(entry):
         (c["action"].split(":", 1)[1], _plain_keys(c.get("rmap-set-action", {})))
         for c in entry.get("set-action", [])
     ]
+
+
+def _no_route_has(cond, action):
+    "Refuse what the schema refuses: no route can have both of two conditions."
+    for key, what in (("next-hop", "next hop"), ("received-from", "neighbor")):
+        if len(set(cond.get(key, {})) - {"interface"}) > 1 or (
+            key == "received-from" and len(cond.get(key, {})) > 1
+        ):
+            raise Refused("two conditions on the %s in one entry" % what)
+    evpn, change = cond.get("evpn", {}), action.get("evpn", {})
+    if evpn and cond.get("family", ["l2vpn-evpn"]) != ["l2vpn-evpn"]:
+        raise Refused("no route is of the family that both conditions ask for")
+    types = {"ethernet-ad", "mac-ip", "inclusive-multicast", "ethernet-segment"}
+    types = (types | {"ip-prefix"}) & set(evpn.get("route-type", types | {"ip-prefix"}))
+    asked = set(evpn) | ({"mac-list"} & set(cond))
+    for leaves, have in (
+        ({"mac-list", "rt2-mpls-label1", "rt2-mpls-label2"}, {"mac-ip"}),
+        ({"rt5-mpls-label"}, {"ip-prefix"}),
+        ({"l3vni"}, {"mac-ip", "ip-prefix"}),
+        ({"l2vni"}, {"ethernet-ad", "mac-ip", "inclusive-multicast"}),
+    ):
+        if leaves & asked:
+            types &= have
+    if not types:
+        raise Refused("no route is of the type that both conditions ask for")
+    for leaves, have in (
+        ({"gateway-ip", "rt5-mpls-label"}, {"ip-prefix"}),
+        ({"l2vni", "rt2-mpls-label1", "rt2-mpls-label2"}, {"mac-ip"}),
+        ({"l3vni", "router-mac"}, {"mac-ip", "ip-prefix"}),
+    ):
+        if leaves & set(change) and "route-type" in evpn and types - have:
+            raise Refused(
+                "no route is of the type that %s changes and the entry asks for"
+                % ", ".join(sorted(leaves & set(change)))
+            )
+    if {"l2vni", "rt2-mpls-label1"} <= set(change) or (
+        "l3vni" in change and {"rt2-mpls-label2", "rt5-mpls-label"} & set(change)
+    ):
+        raise Refused("two changes of one label in one entry")
+    path = action.get("as-path", {})
+    if "all" in path.get("exclude", {}) and (
+        "replace" in path or "last-as" in path.get("prepend", {})
+    ):
+        raise Refused("an AS of the path behind the exclude of all")
 
 
 def _is_address(action):
