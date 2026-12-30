@@ -10,7 +10,12 @@
  * the others itself. Those are the trees that a line of the daemon can change,
  * mgmtd may not even have their module, and the trees of the MD-CLI with a
  * must that looks into one of them, for the daemon may hold more there than
- * mgmtd does.
+ * mgmtd does. libyang asks a module as a whole, so a module with roots of
+ * both is asked too.
+ *
+ * A daemon does not start when one of its musts reads something that mgmtd
+ * does not send it (mgmt_be_roots_unreached(), lib/mgmt_be_daemon.h). So the
+ * answer that mgmtd found over its whole tree holds for the daemon's part.
  *
  * What makes the tree, the implicit nodes and "when", and the leafrefs are
  * not among the final constraints: every validation goes through them.
@@ -41,6 +46,9 @@ extern bool yang_constraints_asked_by_mgmtd(const struct lys_module *module);
  * the errors.
  */
 extern bool yang_constraints_hold(struct lyd_node *tree, bool asked_by_mgmtd, uint32_t options);
+
+/* The context of the modules ends. */
+extern void yang_constraints_terminate(void);
 
 #ifdef __cplusplus
 }

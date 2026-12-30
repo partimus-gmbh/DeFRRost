@@ -33,8 +33,7 @@ const char *cli_engine_name(enum cli_engine engine)
 	return "unknown";
 }
 
-/* True for a module that carries frr-cli:model-driven as its own statement */
-static bool module_is_model_driven(const struct lys_module *module)
+bool yang_module_is_model_driven(const struct lys_module *module)
 {
 	const struct lysc_ext_instance *ext;
 	LYA_COUNT_T i;
@@ -68,7 +67,7 @@ enum cli_engine yang_snode_engine(const struct lysc_node *snode)
 	/* the top of the tree snode is in: an augmented node goes with its target */
 	while (snode->parent)
 		snode = snode->parent;
-	if (module_is_model_driven(snode->module) || snode_is_model_driven(snode))
+	if (yang_module_is_model_driven(snode->module) || snode_is_model_driven(snode))
 		return CLI_ENGINE_MD;
 	return CLI_ENGINE_LEGACY;
 }
@@ -142,8 +141,8 @@ bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
 	}
 
 	if (!engines)
-		engines = CLI_ENGINE_BIT(module_is_model_driven(module) ? CLI_ENGINE_MD
-									: CLI_ENGINE_LEGACY);
+		engines = CLI_ENGINE_BIT(yang_module_is_model_driven(module) ? CLI_ENGINE_MD
+									     : CLI_ENGINE_LEGACY);
 	/*
 	 * A module of one kind decides for every root, one it does not have
 	 * included (a wildcard, a typo that lib refuses later). In a module

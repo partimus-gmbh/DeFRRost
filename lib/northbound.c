@@ -2371,6 +2371,18 @@ int nb_candidate_validate_yang_asked(struct nb_config *candidate, char *errmsg, 
 		ly_err_clean(ly_native_ctx, NULL);
 		return nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len);
 	}
+#ifdef DEV_BUILD
+	/* the two answers never differ, and a build for tests asks for it */
+	if (!yang_constraints_hold(candidate->dnode, true, options)) {
+		int len = snprintfrr(errmsg, errmsg_len,
+				     "mgmtd took a configuration that this daemon refuses: ");
+
+		if (len > 0 && (size_t)len < errmsg_len)
+			yang_print_errors(ly_native_ctx, errmsg + len, errmsg_len - len);
+		flog_err(EC_LIB_DEVELOPMENT, "%s", errmsg);
+		return NB_ERR_VALIDATION;
+	}
+#endif
 	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
 		return NB_ERR_VALIDATION;
 	return NB_OK;

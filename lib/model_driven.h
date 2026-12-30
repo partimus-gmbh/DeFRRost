@@ -48,6 +48,9 @@ enum cli_engine {
 extern const char *cli_engine_name(enum cli_engine engine);
 
 struct lysc_node;
+/* True for a module that carries frr-cli:model-driven as its own statement. */
+extern bool yang_module_is_model_driven(const struct lys_module *module);
+
 /* The engine that owns the schema tree snode is part of, decided by the
  * tree's top-level node.
  */

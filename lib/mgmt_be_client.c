@@ -568,6 +568,12 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	nb_ctx.client = NB_CLIENT_CLI;
 	nb_ctx.snapshot = client_ctx->snapshot_pending && !proposed;
 	nb_ctx.connect_proposed = client_ctx->snapshot_pending && proposed;
+	/*
+	 * mgmtd asked the constraints of the configuration that a commit
+	 * leads to. What it sends on a new connection is asked here: that
+	 * replaces what the process holds from before.
+	 */
+	nb_ctx.constraints_asked = !client_ctx->snapshot_pending;
 	err_buf[0] = 0;
 
 	debug_be_client("Creating new txn-id %" PRIu64, txn_id);
