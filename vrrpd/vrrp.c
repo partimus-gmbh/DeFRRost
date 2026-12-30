@@ -1073,9 +1073,13 @@ static void vrrp_router_over(struct vrrp_router *r)
 	r->shut[0] = '\0';
 	r->mvl_ifp = r->mvl_ifp4 = NULL;
 	zapi_vrrp_run_fini(&r->what);
-	list_delete_all_node(r->addrs);
-	if (r->family == AF_INET6 && vr->v4_on_v6)
+	/* the IPv4 addresses are of the one that elects for them */
+	if (r->family == AF_INET6 || !vr->v4_on_v6)
+		list_delete_all_node(r->addrs);
+	if (r->family == AF_INET6 && vr->v4_on_v6) {
 		list_delete_all_node(vr->v4->addrs);
+		vr->v4_on_v6 = false;
+	}
 	if (vr->v4->number || vr->v6->number || vr->v4->shut[0] || vr->v6->shut[0])
 		return;
 	hash_release(vrrp_vrouters_hash, vr);
@@ -1175,8 +1179,8 @@ static void vrrp_router_takes(struct vrrp_router *r, const struct zapi_vrrp_run 
 	r->parent = vr->parent;
 	r->what = *what;
 	r->vmac = what->leg[0].mac;
-	if (r->family == AF_INET6)
-		vr->v4_on_v6 = false;
+	/* an IPv4 election of its own: an IPv6 one that still ends has them no more */
+	vr->v4_on_v6 = false;
 	for (uint l = 0; l < what->n; l++) {
 		r->what.leg[l].addrs = NULL;
 		for (uint i = 0; i < darr_len(what->leg[l].addrs); i++) {
@@ -1282,6 +1286,14 @@ void vrrp_init(void)
 	vrf_init(NULL, NULL, NULL, NULL);
 }
 
+static void vrrp_router_fini(struct vrrp_router *r)
+{
+	if (r->number)
+		vrrp_router_event(r, VRRP_RUN_EV_SHUT_ENDS);
+	else if (r->shut[0])
+		vrrp_router_shut(r, NULL, NULL);
+}
+
 /* Behind vrrp_words_end(): what still runs ends without a word */
 void vrrp_fini(void)
 {
@@ -1290,13 +1302,12 @@ void vrrp_fini(void)
 	struct listnode *ln;
 
 	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
-		struct vrrp_router *v4 = vr->v4, *v6 = vr->v6;
-		bool two = v4->number && v6->number;
+		/* the virtual router goes with the last of the two */
+		struct vrrp_router *v6 = vr->v6->number || vr->v6->shut[0] ? vr->v6 : NULL;
 
-		if (v4->number)
-			vrrp_router_event(v4, VRRP_RUN_EV_SHUT_ENDS);
-		if (two || !v4->number)
-			vrrp_router_event(v6, VRRP_RUN_EV_SHUT_ENDS);
+		vrrp_router_fini(vr->v4);
+		if (v6)
+			vrrp_router_fini(v6);
 	}
 	list_delete(&vrs);
 	hash_clean_and_free(&vrrp_vrouters_hash, NULL);
