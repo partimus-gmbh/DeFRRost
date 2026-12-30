@@ -96,7 +96,7 @@ tests_mgmtd_test_mgmt_stage_table_CFLAGS = $(TESTS_CFLAGS)
 tests_mgmtd_test_mgmt_stage_table_CPPFLAGS = $(TESTS_CPPFLAGS)
 # mgmtd's command init with its tables, without its event loop
 tests_mgmtd_test_mgmt_stage_table_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
-	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS) $(LIBDL)
 tests_mgmtd_test_mgmt_stage_table_SOURCES = tests/mgmtd/test_mgmt_stage_table.c
 nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES = \
 	yang/frr-router.yang.c \

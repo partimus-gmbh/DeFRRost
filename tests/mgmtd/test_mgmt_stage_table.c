@@ -32,6 +32,8 @@
 
 #include <zebra.h>
 
+#include <dlfcn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include "lib/darr.h"
@@ -1042,11 +1044,22 @@ static const struct record_case {
 	/* NULL: it is taken */
 	const char *says;
 	bool refuse_old;
+	/* 0: that of the string */
+	size_t len;
+	/* it opens and does not read */
+	bool directory;
 } record_cases[] = {
 	{ "a record parses", "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\"}]}}\n" },
 	{ "a record parses when an old policy is refused",
 	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\"}]}}\n", .refuse_old = true },
 	{ "a record that is not there is refused", NULL, "The commit 7 could not be read: " },
+	{ "a record that does not read is refused with the reason", "",
+	  "The commit 7 could not be read: Is a directory", .directory = true },
+	{ "a record with a NUL byte is refused", "{}\0{\"frr-services:services\": {}}\n",
+	  "The commit 7 holds a NUL byte", .len = 33 },
+	{ "a record with a NUL byte is refused in front of an old policy",
+	  "{\"frr-route-map:lib\": {}}\0\n", "The commit 7 holds a NUL byte", .refuse_old = true,
+	  .len = 27 },
 	{ "a record that is cut is refused", "{\n", "The commit 7 does not parse:\n" },
 	{ "a record with a default is refused",
 	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\", \"@name\": {\"ietf-netconf-with-defaults:default\": true}}]}}\n",
@@ -1058,6 +1071,22 @@ static const struct record_case {
 	{ "a record with an old policy is read as long as none is refused",
 	  "{\"frr-route-map:lib\": {\"no-such-leaf\": 1}}\n", "The commit 7 does not parse:\n" },
 };
+
+/* The close of a stream may change errno, and does so while this is set. */
+static bool close_changes_errno;
+
+int fclose(FILE *fp)
+{
+	static int (*real)(FILE *);
+	int ret;
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "fclose");
+	ret = real(fp);
+	if (close_changes_errno)
+		errno = EBADF;
+	return ret;
+}
 
 static bool run_record(const struct record_case *c, char *why, size_t why_len)
 {
@@ -1072,14 +1101,18 @@ static bool run_record(const struct record_case *c, char *why, size_t why_len)
 	assert(fd >= 0);
 	fp = fdopen(fd, "w");
 	assert(fp);
-	fputs(c->text ?: "", fp);
+	fwrite(c->text ?: "", 1, c->len ?: strlen(c->text ?: ""), fp);
 	assert(!fclose(fp));
-	if (!c->text)
+	if (!c->text || c->directory)
 		unlink(path);
+	if (c->directory)
+		assert(!mkdir(path, 0700));
 	policy_reader_refuse_old(c->refuse_old);
+	close_changes_errno = true;
 	ret = mgmt_history_record_read(path, "7", &tree, errmsg, sizeof(errmsg));
+	close_changes_errno = false;
 	policy_reader_refuse_old(false);
-	unlink(path);
+	remove(path);
 	/* a tree for one that is taken alone, and the last word is no conversion */
 	ok = c->says ? ret && !tree && strstr(errmsg, c->says) == errmsg &&
 			       !strstr(errmsg, "Convert")
