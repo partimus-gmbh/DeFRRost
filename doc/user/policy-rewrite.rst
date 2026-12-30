@@ -1532,6 +1532,10 @@ PIM
 A changed list of the dense mode range counts at once. A new RP for another range does not end
 a dense mode flow.
 
+``ipv6 multicast boundary oil`` filters joins and reports, and a list that is not there closes the
+interface for every group. *pim6d* took the line and did nothing. Look for it before the
+upgrade.
+
 Receivers follow a changed prefix list of an RP, and lookups a changed list of the RPF lookup
 modes.
 
