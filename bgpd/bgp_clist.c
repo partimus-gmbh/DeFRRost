@@ -12,7 +12,6 @@
 #include "memory.h"
 #include "queue.h"
 #include "filter.h"
-#include "routemap.h"
 #include "stream.h"
 #include "frrstr.h"
 #include "frregex_real.h"
@@ -787,25 +786,10 @@ static bool community_list_dup_check(const struct community_chain *list,
 	return false;
 }
 
-/*
- * The route-maps that name the list are told what became of it, in a commit by
- * the hold at its end.
- */
+/* The release step has the list. */
 static void community_list_changed(int master, const char *name)
 {
-	static const struct {
-		route_map_event_t added, deleted;
-	} events[] = {
-		[COMMUNITY_LIST_MASTER] = { RMAP_EVENT_CLIST_ADDED, RMAP_EVENT_CLIST_DELETED },
-		[EXTCOMMUNITY_LIST_MASTER] = { RMAP_EVENT_ECLIST_ADDED, RMAP_EVENT_ECLIST_DELETED },
-		[LARGE_COMMUNITY_LIST_MASTER] = { RMAP_EVENT_LLIST_ADDED,
-						  RMAP_EVENT_LLIST_DELETED },
-	};
-
-	if (!policy_hold_tell(community_list_kinds[master], 0, name))
-		route_map_notify_dependencies(name, community_list_lookup(master, name)
-							    ? events[master].added
-							    : events[master].deleted);
+	policy_hold_tell(community_list_kinds[master], 0, name);
 }
 
 const char *community_list_error_text(int ret)

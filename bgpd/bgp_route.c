@@ -17,7 +17,6 @@
 #include "stream.h"
 #include "filter.h"
 #include "log.h"
-#include "routemap.h"
 #include "buffer.h"
 #include "sockunion.h"
 #include "plist.h"

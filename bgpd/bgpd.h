@@ -59,7 +59,6 @@ struct bgp_bp_install_node {
 /* For union sockunion.  */
 #include "queue.h"
 #include "sockunion.h"
-#include "routemap.h"
 #include "linklist.h"
 #include "bgp_memory.h"
 #include "bitfield.h"
@@ -2600,16 +2599,6 @@ struct peer {
 
 	struct stream *last_reset_cause;
 
-	/* The kind of route-map Flags.*/
-	uint8_t rmap_type;
-#define PEER_RMAP_TYPE_IN             (1U << 0) /* neighbor route-map in */
-#define PEER_RMAP_TYPE_OUT            (1U << 1) /* neighbor route-map out */
-#define PEER_RMAP_TYPE_NETWORK        (1U << 2) /* network route-map */
-#define PEER_RMAP_TYPE_REDISTRIBUTE   (1U << 3) /* redistribute route-map */
-#define PEER_RMAP_TYPE_DEFAULT        (1U << 4) /* default-originate route-map */
-#define PEER_RMAP_TYPE_AGGREGATE      (1U << 5) /* aggregate-address route-map */
-#define PEER_RMAP_TYPE_ALLOWAS_IN     (1U << 6) /* allowas-in route-map */
-
 	/** Peer overwrite configuration. */
 	struct bfd_session_config {
 		/**
@@ -3188,13 +3177,6 @@ extern void bgp_master_init(struct event_loop *master, const int buffer_size,
 extern void bgp_init(void);
 extern void bgp_pthreads_run(void);
 extern void bgp_pthreads_finish(void);
-extern void bgp_route_map_init(void);
-/*
- * Whether arg is a rule of `set as-path replace` (the text of the leaf
- * replace-as-path); false with the reason in errmsg. The compiler of the
- * rule refuses the same texts.
- */
-extern bool bgp_route_set_aspath_replace_check(const char *arg, char *errmsg, size_t errmsg_len);
 extern void bgp_session_reset(struct peer *peer);
 
 extern int bgp_option_set(int flag);
@@ -3558,9 +3540,6 @@ extern const char *bgp_get_local_role_name(const struct peer *peer);
 extern const char *bgp_get_remote_role_name(const struct peer *peer);
 extern enum asnotation_mode bgp_get_asnotation(struct bgp *bgp);
 
-extern void bgp_route_map_terminate(void);
-
-extern bool bgp_route_map_has_extcommunity_rt(const struct route_map *map);
 
 extern int peer_cmp(struct peer *p1, struct peer *p2);
 

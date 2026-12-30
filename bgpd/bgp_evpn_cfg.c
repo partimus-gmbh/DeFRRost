@@ -24,7 +24,6 @@
 #include "linklist.h"
 #include "memory.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "vxlan.h"
 
 #include "bgpd/bgp_evpn_cfg.h"

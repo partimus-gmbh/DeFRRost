@@ -20,7 +20,6 @@
 #include "memory.h"
 #include "mpls.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "vrf.h"
 
 #include "bgpd/bgpd.h"

@@ -20,7 +20,6 @@
 #include "network.h"
 #include "memory.h"
 #include "filter.h"
-#include "routemap.h"
 #include "log.h"
 #include "plist.h"
 #include "linklist.h"

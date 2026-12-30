@@ -124,7 +124,6 @@ void model_process_shutdown(void)
 		bgp_delete(bgp);
 	bgp_dump_finish();
 	bgp_route_finish();
-	bgp_route_map_terminate();
 	bgp_attr_finish();
 	bgp_labels_finish();
 	bgp_lp_finish();

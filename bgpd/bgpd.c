@@ -16,7 +16,6 @@
 #include "network.h"
 #include "memory.h"
 #include "filter.h"
-#include "routemap.h"
 #include "log.h"
 #include "plist.h"
 #include "policy_hold.h"
@@ -2193,7 +2192,6 @@ void peer_xfer_config(struct peer *peer_dst, struct peer *peer_src)
 	peer_dst->tcp_mss = peer_src->tcp_mss;
 	(void)peer_sort(peer_dst);
 	peer_dst->sub_sort = peer_src->sub_sort;
-	peer_dst->rmap_type = peer_src->rmap_type;
 	peer_dst->local_role = peer_src->local_role;
 
 	peer_dst->max_packet_size = peer_src->max_packet_size;
@@ -9572,7 +9570,6 @@ void bgp_init(void)
 	bgp_community_alias_init();
 	bgp_dump_init();
 	bgp_route_init();
-	bgp_route_map_init();
 	bgp_scan_vty_init();
 	bgp_mplsvpn_init();
 	bgp_ethernetvpn_init();

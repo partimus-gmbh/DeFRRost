@@ -13,7 +13,6 @@
 
 #include "linklist.h"
 #include "memory.h"
-#include "routemap.h"
 #include "vrf.h"
 
 #include "bgpd/bgp_vpn_cfg.h"

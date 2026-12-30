@@ -8,7 +8,6 @@
 #include <zebra.h>
 
 #include "policy_release.h"
-#include "routemap.h"
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"

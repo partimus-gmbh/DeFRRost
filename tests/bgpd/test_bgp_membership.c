@@ -255,7 +255,7 @@ static void match_case(void)
 	case_start("route-maps that match by the name of a group");
 	peer_membership_set(p2, ma);
 	probe_due("match peer MA", "the result for a member of MA",
-		  evaluated(&bgp_policy_sent_to_group, p2), RMAP_PERMITMATCH);
+		  evaluated(&bgp_policy_sent_to_group, p2), true);
 	probe_due("match peer MA", "the result for a neighbor in no group",
 		  evaluated(&bgp_policy_sent_to_group, p3), false);
 	probe_due("match src-peer MA", "the result for a member of MA",

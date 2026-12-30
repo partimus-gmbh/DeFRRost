@@ -15,7 +15,6 @@
 #include "policy_hold.h"
 #include "policy_hold_engines.h"
 #include "policy_release.h"
-#include "routemap.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
@@ -252,13 +251,10 @@ static void __attribute__((_CONSTRUCTOR(1000))) as_list_object_setup(void)
 	policy_object_ops_set(POLICY_AS_PATH_LIST, &as_list_object_ops);
 }
 
-/* The release step has the list and the route-maps that name it. */
+/* The release step has the list. */
 static void as_list_changed(const char *name)
 {
-	if (policy_hold_tell(POLICY_AS_PATH_LIST, 0, name))
-		return;
-	route_map_notify_dependencies(name, as_list_lookup(name) ? RMAP_EVENT_ASLIST_ADDED
-								 : RMAP_EVENT_ASLIST_DELETED);
+	policy_hold_tell(POLICY_AS_PATH_LIST, 0, name);
 }
 
 static const char *filter_type_str(enum as_filter_type type)

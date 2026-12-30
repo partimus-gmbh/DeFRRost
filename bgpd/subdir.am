@@ -96,8 +96,6 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_rd_entry.c \
 	bgpd/bgp_regex.c \
 	bgpd/bgp_route.c \
-	bgpd/bgp_routemap.c \
-	bgpd/bgp_routemap_nb.c \
 	bgpd/bgp_script.c \
 	bgpd/bgp_select_wait.c \
 	bgpd/bgp_table.c \
@@ -276,7 +274,6 @@ noinst_HEADERS += \
 	bgpd/bgp_rpki_cfg.h \
 	bgpd/bgp_rpki_compat.h \
 	bgpd/bgp_route.h \
-	bgpd/bgp_routemap_nb.h \
 	bgpd/bgp_script.h \
 	bgpd/bgp_select_wait.h \
 	bgpd/bgp_snmp.h \

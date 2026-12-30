@@ -302,7 +302,6 @@ extern enum bgp_cfg_result bgp_af_dampening_unset(struct bgp *bgp, afi_t afi, sa
  * the entry has (REMOVE, every form but one), or does not name it and keeps
  * what the entry has (KEEP, the IPv6 form of table-direct, kept).
  */
-struct route_map;
 
 enum bgp_af_redistribute_option {
 	BGP_AF_REDISTRIBUTE_REMOVE = 0,

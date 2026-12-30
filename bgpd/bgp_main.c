@@ -251,7 +251,6 @@ static FRR_NORETURN void bgp_exit(int status)
 
 	/* the policies, whose content has parts of attributes */
 	policy_config_end();
-	bgp_route_map_terminate();
 
 	/* reverse bgp_attr_init */
 	bgp_attr_finish();

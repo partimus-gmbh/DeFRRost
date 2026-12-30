@@ -40,6 +40,9 @@ struct bgp_debug_vrf {
 extern struct bgp_debug_vrf bgp_debug_vrf_get(struct bgp *bgp);
 extern struct bgp_debug_vrf bgp_dest_debug_vrf(struct bgp_dest *dest);
 
+/* What the policies on the way in or out answer for a route. */
+enum bgp_policy_answer { RMAP_PERMIT, RMAP_DENY };
+
 enum bgp_show_type {
 	bgp_show_type_normal,
 	bgp_show_type_regexp,
@@ -847,33 +850,6 @@ static inline bool is_pi_family_matching(const struct bgp_path_info *pi, afi_t a
 }
 
 extern struct bgp_path_info_extra *bgp_path_info_extra_get(struct bgp_path_info *path);
-
-/*
- * The path for a route-map whose set clauses the configuration refuses. Any
- * other gets a struct bgp_policy_object, in which a set clause finds all parts.
- */
-static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
-				       struct bgp_path_info_extra *dst_pie, struct bgp_dest *dest,
-				       struct bgp_path_info *src_pi, struct peer *peer,
-				       struct peer *from, struct attr *attr)
-{
-	memset(dst_pi, 0, sizeof(struct bgp_path_info));
-	memset(dst_pie, 0, sizeof(struct bgp_path_info_extra));
-	dst_pi->peer = peer;
-	dst_pi->from = from;
-	bgp_path_info_attr_init(dst_pi, attr);
-	dst_pi->net = dest;
-	dst_pi->extra = dst_pie;
-	if (src_pi) {
-		bgp_path_info_flags_copy(dst_pi, src_pi);
-		dst_pi->type = src_pi->type;
-		dst_pi->sub_type = src_pi->sub_type;
-		/* for bgp_path_igp_metric() to read by: dst_pi is on no list of the entry */
-		dst_pi->nexthop = src_pi->nexthop;
-		if (src_pi->extra)
-			memcpy(dst_pie, src_pi->extra, sizeof(struct bgp_path_info_extra));
-	}
-}
 
 static inline void bgp_path_info_extra_propagate(struct bgp_path_info *dst_bpi,
 						 const struct bgp_path_info *src_bpi)
