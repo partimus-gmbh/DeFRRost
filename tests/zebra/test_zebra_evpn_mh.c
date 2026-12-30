@@ -2453,6 +2453,32 @@ static void setting_rows(void)
 	told[0] = '\0';
 }
 
+/* A change of the setting while it is not known yet what the port was found in */
+static void setting_early_rows(void)
+{
+	struct zebra_if *link = port->ifp->info;
+
+	links_read = true;
+	port_marks.served = true;
+	segment_new();
+	configure(false, false);
+	settle();
+	assert(!port->es_info.es->hold.wish.known);
+	check_setting("setting: none before the port is known, and the host is asked as it likes",
+		      link, ZEVPN_HOLD_NONE, "not held, filters");
+	check_setting("setting: LACP before the port is known, and it is asked each second", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "not held, each second, filters");
+	check_setting("setting: the same once more before the port is known", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "not held, each second");
+
+	port_marks.served = false;
+	zebra_evpn_es_detach(port->es_info.es);
+	configured = NULL;
+	settle();
+	links_read = false;
+	told[0] = '\0';
+}
+
 /* What this node does with the port in front of a stop, and what bgpd and the script hear */
 static void check_stop(const char *name, const char *want)
 {
@@ -2790,6 +2816,7 @@ int main(int argc, char **argv)
 	late_walk();
 	hold_rows();
 	setting_rows();
+	setting_early_rows();
 	host_sends_rows();
 	stop_rows();
 	end_rows();
