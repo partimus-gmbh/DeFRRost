@@ -78,6 +78,7 @@
 #if PIM_IPV == 4
 #define IN_PREFIX  "239.1.0.0/16"
 #define IN	   "239.1.1.1"
+#define IN_TOO	   "239.1.1.2"
 #define OUT_PREFIX "239.2.0.0/16"
 #define OUT	   "239.2.1.1"
 #define OUT_TOO	   "239.2.1.2"
@@ -85,6 +86,7 @@
 #else
 #define IN_PREFIX  "ff1e:1::/32"
 #define IN	   "ff1e:1::1"
+#define IN_TOO	   "ff1e:1::2"
 #define OUT_PREFIX "ff1e:2::/32"
 #define OUT	   "ff1e:2::1"
 #define OUT_TOO	   "ff1e:2::2"
@@ -896,6 +898,130 @@ static const struct caller {
 #endif
 };
 
+/* The proxy interface joined the group for others. It can have a join of its own beside it. */
+static bool joined_for_others(const char *group)
+{
+	const struct pim_interface *proxy_pim = proxy->info;
+	const pim_addr addr = address(group);
+	const struct gm_join *join;
+	struct listnode *node;
+
+	if (!proxy_pim->gm_join_list)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(proxy_pim->gm_join_list, node, join))
+		if (!pim_addr_cmp(join->group_addr, addr))
+			return join->join_type != GM_JOIN_STATIC;
+	return false;
+}
+
+static bool joins(bool in, bool in_too, bool out)
+{
+	bool said_in = joined_for_others(IN), said_too = joined_for_others(IN_TOO),
+	     said_out = joined_for_others(OUT);
+
+	if (said_in == in && said_too == in_too && said_out == out)
+		return true;
+	printf("   %d, %d and %d for %d, %d and %d\n", said_in, said_too, said_out, in, in_too,
+	       out);
+	return false;
+}
+
+/* eth0 heard a member of the group. */
+static void listener(const char *group, bool there)
+{
+#if PIM_IPV == 4
+	static struct gm_sock igmp = { .fd = -1 };
+	struct {
+		uint8_t type, code;
+		uint16_t checksum;
+		struct in_addr group;
+	} msg = { .type = PIM_IGMP_V2_MEMBERSHIP_REPORT, .group = address(group) };
+
+	igmp.interface = eth0;
+	msg.checksum = in_cksum(&msg, sizeof(msg));
+	if (there)
+		igmp_v2_recv_report(&igmp, address(SOURCE), address(group), (char *)&msg,
+				    sizeof(msg));
+	else
+		igmp_group_delete(find_group_by_addr(&igmp, address(group)));
+#else
+	static struct gm_if mld;
+	static struct gm_sg sg = { .iface = &mld, .state = GM_SG_JOIN, .tib_joined = true };
+
+	if (there) {
+		mld.ifp = eth0;
+		mld.pim = pim;
+		sg.sgaddr.grp = address(group);
+		gm_sgs_init(mld.sgs);
+		gm_sgs_add(mld.sgs, &sg);
+		pim_ifp->mld = &mld;
+	} else {
+		pim_ifp->mld = NULL;
+		gm_sgs_del(mld.sgs, &sg);
+	}
+#endif
+}
+
+static void static_group(const char *group, enum nb_operation op)
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath),
+		   IF_GMP_XPATH "static-group[group-addr=%pSX][source-addr=%pSX]", group,
+		   PIM_IPV == 4 ? "0.0.0.0" : "::");
+	edit(op, xpath, NULL);
+	commit();
+}
+
+/* eth0 has members for IN, IN_TOO and OUT before eth1 is a proxy. */
+static void proxy_cases(void)
+{
+	static const char who[] = "a proxy whose members are there";
+	const pim_addr out = address(OUT);
+	const struct pim_interface *proxy_pim = proxy->info;
+
+	static_group(IN, NB_OP_CREATE);
+	static_group(OUT, NB_OP_CREATE);
+	listener(IN_TOO, true);
+	check(who, "it is none yet", joins(false, false, false));
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy", "true");
+	commit();
+	check(who, "it begins", joins(true, true, true));
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy-policy", "NAME");
+	commit();
+	check(who, "with a policy that nothing defines", joins(false, false, false));
+	define(IN_PREFIX, "orlonger");
+	check(who, "the policy arrives", joins(true, true, false));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "its list has another prefix", joins(false, false, true));
+	define(NULL, NULL);
+	check(who, "a list without a prefix", joins(false, false, false));
+	define(IN_PREFIX, "orlonger");
+	check(who, "its list has the prefix again", joins(true, true, false));
+	pim_if_gm_join_add(proxy, out, PIMADDR_ANY, GM_JOIN_STATIC);
+	undefine();
+	check(who, "the policy goes, a join of its own stays",
+	      joins(false, false, false) && listcount(proxy_pim->gm_join_list) == 1);
+	edit(NB_OP_DESTROY, PROXY_GMP_XPATH "proxy-policy", NULL);
+	commit();
+	check(who, "the binding goes", joins(true, true, true));
+	define(OUT_PREFIX, "orlonger");
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy-policy", "NAME");
+	commit();
+	check(who, "the binding comes", joins(false, false, true));
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy", "false");
+	commit();
+	check(who, "it ends", joins(false, false, false));
+	define(IN_PREFIX, "orlonger");
+	check(who, "a list that changes behind its end", joins(false, false, false));
+	edit(NB_OP_DESTROY, PROXY_GMP_XPATH "proxy-policy", NULL);
+	undefine();
+	pim_if_gm_join_del(proxy, out, PIMADDR_ANY, GM_JOIN_STATIC);
+	listener(IN_TOO, false);
+	static_group(IN, NB_OP_DESTROY);
+	static_group(OUT, NB_OP_DESTROY);
+}
+
 /* The policy decides by a list of groups or sources with this prefix. */
 static void decide(const char *condition, const char *prefix, const char *action, bool others)
 {
@@ -1044,6 +1170,7 @@ int main(int argc, char **argv)
 	pim_if_new(proxy, true, true, false, false);
 	for (size_t i = 0; i < array_size(callers); i++)
 		caller_cases(&callers[i]);
+	proxy_cases();
 
 	printf("end.\n");
 	/* the instance, its timers and its sessions go with the program */

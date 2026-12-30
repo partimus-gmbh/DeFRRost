@@ -26,6 +26,7 @@ Following tests are covered to test pim igmp proxy:
 10. TC:9 Verify filtered downstream interest does not block proxy prune
 11. TC:10 Verify (S,G) static-group covered by (*,G) is pruned when that
         (*,G) later leaves
+12. TC:11 Verify that the proxied groups follow a policy that changes
 """
 
 import os
@@ -43,6 +44,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.policy_statements import (
     ROOT,
+    alone,
     at_prefix_list,
     at_statement,
     entry,
@@ -901,6 +903,72 @@ conf
     assert (
         result is True
     ), "Error: (S,G) proxy join stranded after covering (*,G) leave: {}".format(result)
+
+
+def test_pim_igmp_proxy_policy_changes():
+    """
+    TC:11 - The groups that are proxied follow the policy while their members stay.
+
+    The policy, its list and the line that names it change. The proxy is not
+    cycled, and no member comes or goes.
+    """
+    logger.info("Verify that proxied groups follow a changed policy")
+    tgen = get_topogen()
+
+    r1 = tgen.gears["r1"]
+    groups = ["226.1.1.1", "226.2.2.2"]
+
+    def proxied():
+        "The groups of these two that r1 joined for its members, None without the members."
+        heard = r1.vtysh_cmd("show ip igmp groups json", isjson=True)
+        members = [group["group"] for group in heard["r1-eth0"]["groups"]]
+        if not set(groups) <= set(members):
+            return None
+        found = r1.vtysh_cmd("show ip igmp proxy json", isjson=True)
+        joined = [
+            group["group"] for group in found.get("r1-eth1", {}).get("groups", [])
+        ]
+        return [group for group in groups if group in joined]
+
+    def expect(expected):
+        _, result = topotest.run_and_expect(proxied, expected, count=30, wait=1)
+        assert result == expected, "r1 proxies %s, expected %s" % (result, expected)
+
+    def of_groups(*networks):
+        edit_ok(
+            r1,
+            "replace",
+            at_prefix_list("PROXY_CHANGES"),
+            alone(prefix_list("PROXY_CHANGES", *networks)),
+        )
+
+    first_only = prefix_list("PROXY_CHANGES", "226.1.1.1/32")
+    groups_of_list = {"group-prefix-list": "PROXY_CHANGES"}
+    statement_edit = policy(proxy_filter("PROXY_CHANGES", groups_of_list))
+    r1_line = "conf\nint r1-eth1\n%s ip igmp proxy route-map PROXY_CHANGES\n"
+    tgen.gears["r2"].vtysh_cmd(
+        "conf\nint r2-eth0\n"
+        + "".join(" ip igmp join %s\n" % group for group in groups)
+    )
+    expect(groups)
+    edit_ok(
+        r1,
+        "merge",
+        ROOT,
+        policy(first_only, proxy_filter("PROXY_CHANGES", groups_of_list)),
+    )
+    r1.vtysh_cmd(r1_line % "")
+    expect(groups[:1])
+    of_groups("226.1.1.1/32", "226.2.2.2/32")
+    expect(groups)
+    of_groups("226.2.2.2/32")
+    expect(groups[1:])
+    edit_ok(r1, "delete", at_statement("PROXY_CHANGES"))
+    expect([])
+    edit_ok(r1, "merge", ROOT, statement_edit)
+    expect(groups[1:])
+    r1.vtysh_cmd(r1_line % "no")
+    expect(groups)
 
 
 def test_memory_leak():

@@ -127,4 +127,19 @@ for caller in (
         "without a policy",
     ):
         TestPim6PolicyReaders.okfail("{}: {}".format(caller, case))
+for case in (
+    "it is none yet",
+    "it begins",
+    "with a policy that nothing defines",
+    "the policy arrives",
+    "its list has another prefix",
+    "a list without a prefix",
+    "its list has the prefix again",
+    "the policy goes, a join of its own stays",
+    "the binding goes",
+    "the binding comes",
+    "it ends",
+    "a list that changes behind its end",
+):
+    TestPim6PolicyReaders.okfail("a proxy whose members are there: {}".format(case))
 TestPim6PolicyReaders.exit_cleanly()
