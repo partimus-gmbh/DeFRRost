@@ -28,11 +28,13 @@ extern void pim_filter_policy_bind(struct pim_filter_ref *ref, const char *name)
 /* pure ACL check.  shouldn't be made to modify anything if that is
  * implemented at some point in the future.  create a new function for that.
  *
- * sg is required, interface is optional
+ * sg is required, interface is optional. Without a source its source is the
+ * address zero, which a condition on the source is asked like every other one.
  */
-extern bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *sg,
+extern bool pim_filter_match(const struct pim_filter_ref *ref, const pim_sgaddr *sg,
 			     struct interface *interface, struct interface *source_interface);
 
+/* The one place that makes the object of a policy: both addresses have their type. */
 extern void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix);
 
 extern void pim_filter_ref_fini(struct pim_filter_ref *ref);

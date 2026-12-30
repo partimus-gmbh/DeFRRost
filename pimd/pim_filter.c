@@ -50,18 +50,20 @@ void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix)
 #endif
 }
 
-bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *sg,
+bool pim_filter_match(const struct pim_filter_ref *ref, const pim_sgaddr *sg,
 		      struct interface *interface, struct interface *source_interface)
 {
+	struct prefix_sg object;
+
 #if PIM_IPV == 4
-	if (sg->grp.ipaddr_v4.s_addr && !pim_is_group_224_4(sg->grp.ipaddr_v4))
+	if (sg->grp.s_addr && !pim_is_group_224_4(sg->grp))
 		return false;
-	if (sg->src.ipaddr_v4.s_addr && IPV4_CLASS_DE(ntohl(sg->src.ipaddr_v4.s_addr)))
+	if (sg->src.s_addr && IPV4_CLASS_DE(ntohl(sg->src.s_addr)))
 		return false;
 #else
-	if (sg->grp.ipaddr_v6.s6_addr[0] && !pim_addr_is_multicast(sg->grp.ipaddr_v6))
+	if (sg->grp.s6_addr[0] && !pim_addr_is_multicast(sg->grp))
 		return false;
-	if (sg->src.ipaddr_v6.s6_addr[0] && pim_addr_is_multicast(sg->src.ipaddr_v6))
+	if (sg->src.s6_addr[0] && pim_addr_is_multicast(sg->src))
 		return false;
 #endif
 
@@ -69,19 +71,15 @@ bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *
 		enum filter_type result;
 		struct prefix src, dst;
 
-		src.family = dst.family = PIM_AF;
-		src.prefixlen = dst.prefixlen = PIM_MAX_BITLEN;
-#if PIM_IPV == 4
-		src.u.prefix4 = sg->src.ipaddr_v4;
-		dst.u.prefix4 = sg->grp.ipaddr_v4;
-#else
-		src.u.prefix6 = sg->src.ipaddr_v6;
-		dst.u.prefix6 = sg->grp.ipaddr_v6;
-#endif
+		pim_addr_to_prefix(&src, sg->src);
+		pim_addr_to_prefix(&dst, sg->grp);
 		result = access_list_apply_sadr(ref->alist, &src, &dst, NULL);
 		if (result != FILTER_PERMIT)
 			return false;
 	}
 
-	return !ref->policy || pim_policy_ask_filter(ref->policy, sg, interface, source_interface);
+	if (!ref->policy)
+		return true;
+	pim_sg_to_prefix(sg, &object);
+	return pim_policy_ask_filter(ref->policy, &object, interface, source_interface);
 }

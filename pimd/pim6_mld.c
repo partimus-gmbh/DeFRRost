@@ -274,17 +274,11 @@ static bool gm_sg_filter_match(const struct gm_if *gm_if, const pim_addr source,
 			       const pim_addr group)
 {
 	const struct pim_interface *pim_interface = gm_if->ifp->info;
-	const struct prefix_sg sg = {
-		.family = PIM_AF,
-		.src.ipa_type = IPADDR_V6,
-		.src.ipaddr_v6 = source,
-		.grp.ipa_type = IPADDR_V6,
-		.grp.ipaddr_v6 = group,
-	};
+	const pim_sgaddr sg = { .src = source, .grp = group };
 
 	if (!pim_filter_match(&pim_interface->gmp_filter, &sg, gm_if->ifp, gm_if->ifp)) {
 		if (PIM_DEBUG_GM_TRACE)
-			zlog_debug("%s: SG%pPSG on interface %s filtered due to route-map",
+			zlog_debug("%s: SG%pSG on interface %s filtered due to route-map",
 				   __func__, &sg, gm_if->ifp->name);
 		return true;
 	}

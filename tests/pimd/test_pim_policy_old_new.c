@@ -98,6 +98,15 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 		.src = sources[choice[SOURCE]],
 		.grp = group_addresses[choice[GROUP]],
 	};
+	const pim_sgaddr addresses = {
+#if PIM_IPV == 4
+		.src = sg.src.ipaddr_v4,
+		.grp = sg.grp.ipaddr_v4,
+#else
+		.src = sg.src.ipaddr_v6,
+		.grp = sg.grp.ipaddr_v6,
+#endif
+	};
 	struct interface *in = choice[INTERFACE] ? interfaces[choice[INTERFACE] - 1] : NULL;
 	struct interface *from = choice[SOURCE_INTERFACE]
 					 ? interfaces[choice[SOURCE_INTERFACE] - 1]
@@ -111,7 +120,7 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	    (PIM_IPV == 4 ? POLICY_FAMILY_IPV4_MULTICAST : POLICY_FAMILY_IPV6_MULTICAST))
 		return true;
 	/* a source or a group that is none is turned away before any map */
-	if (!pim_filter_match(&(struct pim_filter_ref){}, &sg, in, from))
+	if (!pim_filter_match(&(struct pim_filter_ref){}, &addresses, in, from))
 		return true;
 	info = (struct pim_rmap_info){ .sg = &sg, .interface = in, .source_interface = from };
 	old->accept = route_map_apply(ask->old, &prefix, &info) == RMAP_PERMITMATCH;

@@ -140,10 +140,8 @@ static pim_addr address(const char *text)
 static bool filter_takes(const struct pim_filter_ref *filter, const char *text)
 {
 	const pim_sgaddr sg = { .grp = address(text) };
-	struct prefix_sg prefix;
 
-	pim_sg_to_prefix(&sg, &prefix);
-	return pim_filter_match(filter, &prefix, pim_ifp->pim->regiface, NULL);
+	return pim_filter_match(filter, &sg, pim_ifp->pim->regiface, NULL);
 }
 
 static bool join_taken(const char *text)

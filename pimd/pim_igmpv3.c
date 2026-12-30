@@ -193,14 +193,7 @@ void igmp_source_reset_gmi(struct gm_group *group, struct gm_source *source)
 	long group_membership_interval_msec;
 	struct interface *ifp;
 	struct pim_interface *pim_ifp;
-	struct prefix_sg sg = {
-		.family = AF_INET,
-		.prefixlen = IPV4_MAX_BITLEN,
-		.src.ipa_type = IPADDR_V4,
-		.src.ipaddr_v4 = source->source_addr,
-		.grp.ipa_type = IPADDR_V4,
-		.grp.ipaddr_v4 = group->group_addr,
-	};
+	const pim_sgaddr sg = { .src = source->source_addr, .grp = group->group_addr };
 
 	ifp = group->interface;
 	pim_ifp = ifp->info;
@@ -209,7 +202,7 @@ void igmp_source_reset_gmi(struct gm_group *group, struct gm_source *source)
 
 	if (!pim_filter_match(&pim_ifp->gmp_filter, &sg, group->interface, group->interface)) {
 		if (PIM_DEBUG_GM_TRACE)
-			zlog_debug("Timer for %pPSG on %s not refreshed due to route-map reject",
+			zlog_debug("Timer for %pSG on %s not refreshed due to route-map reject",
 				   &sg, ifp->name);
 		return;
 	}
@@ -383,12 +376,7 @@ struct gm_source *igmp_get_source_by_addr(struct gm_group *group,
 {
 	const struct pim_interface *pim_interface = group->interface->info;
 	struct gm_source *src;
-	struct prefix_sg sg = {
-		.family = AF_INET,
-		.prefixlen = IPV4_MAX_BITLEN,
-		.src.ipaddr_v4 = src_addr,
-		.grp.ipaddr_v4 = group->group_addr,
-	};
+	const pim_sgaddr sg = { .src = src_addr, .grp = group->group_addr };
 
 	if (new)
 		*new = false;
@@ -616,12 +604,7 @@ void igmpv3_report_isex(struct gm_sock *igmp, struct in_addr from,
 	struct interface *ifp = igmp->interface;
 	struct gm_group *group;
 	struct pim_interface *pim_ifp = ifp->info;
-	struct prefix_sg sg = {
-		.family = AF_INET,
-		.prefixlen = IPV4_MAX_BITLEN,
-		.grp.ipa_type = IPADDR_V4,
-		.grp.ipaddr_v4 = group_addr,
-	};
+	const pim_sgaddr sg = { .grp = group_addr };
 
 	on_trace(__func__, ifp, from, group_addr, num_sources, sources);
 
@@ -630,7 +613,7 @@ void igmpv3_report_isex(struct gm_sock *igmp, struct in_addr from,
 
 	if (!pim_filter_match(&pim_ifp->gmp_filter, &sg, igmp->interface, igmp->interface)) {
 		if (PIM_DEBUG_GM_TRACE)
-			zlog_debug("Rejected ISEX %pPSG on %s due to route-map", &sg, ifp->name);
+			zlog_debug("Rejected ISEX %pSG on %s due to route-map", &sg, ifp->name);
 		return;
 	}
 
@@ -929,18 +912,13 @@ void igmpv3_report_toex(struct gm_sock *igmp, struct in_addr from,
 	struct gm_group *group;
 	/* non-existent group is created as INCLUDE {empty} */
 	struct pim_interface *pim_ifp = ifp->info;
-	struct prefix_sg sg = {
-		.family = AF_INET,
-		.prefixlen = IPV4_MAX_BITLEN,
-		.grp.ipa_type = IPADDR_V4,
-		.grp.ipaddr_v4 = group_addr,
-	};
+	const pim_sgaddr sg = { .grp = group_addr };
 
 	on_trace(__func__, ifp, from, group_addr, num_sources, sources);
 
 	if (!pim_filter_match(&pim_ifp->gmp_filter, &sg, igmp->interface, igmp->interface)) {
 		if (PIM_DEBUG_GM_TRACE)
-			zlog_debug("Rejected TOEX %pPSG on %s due to route-map", &sg, ifp->name);
+			zlog_debug("Rejected TOEX %pSG on %s due to route-map", &sg, ifp->name);
 		return;
 	}
 

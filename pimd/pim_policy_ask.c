@@ -36,6 +36,8 @@ bool pim_policy_ask_filter(const struct policy_chain *chain, const struct prefix
 		.match = &object,
 	};
 
+	/* no condition would ever hold for an address without a type */
+	assert(sg->src.ipa_type != IPADDR_NONE && sg->grp.ipa_type != IPADDR_NONE);
 	return policy_chain_apply(chain, &asked, NULL);
 }
 
