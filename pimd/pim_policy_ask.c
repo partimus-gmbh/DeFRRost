@@ -119,6 +119,7 @@ uint8_t pim_policy_candidate_groups(const struct policy_config *list, struct aut
 				continue;
 			if (written == PIM_POLICY_CANDIDATE_GROUPS)
 				return written;
+			/* every entry of a configured list is a permit, so no group is a negative prefix */
 			groups[written] = (struct autorp_pkt_grp){
 				.masklen = length,
 				.addr = entry.prefix.u.prefix4.s_addr,

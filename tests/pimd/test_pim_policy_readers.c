@@ -440,6 +440,31 @@ static void state_cases(void)
 	undefine();
 }
 
+#if PIM_IPV == 4
+/* The lists of /policy have no verb: what a candidate RP says of their groups is yes. */
+static void candidate_groups_cases(void)
+{
+	static const char *const types[] = { "exact", "orlonger", "longer" };
+	struct policy_object *obj = policy_object_hold_name(POLICY_PREFIXES, 0,
+							    POLICY_SPACE_CONFIG, "NAME");
+	struct autorp_pkt_grp groups[PIM_POLICY_CANDIDATE_GROUPS];
+	bool positive = true;
+
+	for (unsigned int i = 0; i < array_size(types); i++) {
+		define(IN_PREFIX, types[i]);
+		memset(groups, 0xff, sizeof(groups));
+		if (pim_policy_candidate_groups(policy_config_of(obj), groups) != 1 ||
+		    groups[0].negprefix != 0) {
+			printf("   not one positive group for %s\n", types[i]);
+			positive = false;
+		}
+	}
+	check("the groups of a candidate RP", "none is a negative prefix", positive);
+	undefine();
+	policy_object_release(obj);
+}
+#endif
+
 /* The instance without what needs a socket. */
 static void instance_start(void)
 {
@@ -508,6 +533,9 @@ int main(int argc, char **argv)
 		reader_cases(&readers[i]);
 	filter_cases();
 	state_cases();
+#if PIM_IPV == 4
+	candidate_groups_cases();
+#endif
 
 	printf("end.\n");
 	/* the instance, its timers and its sessions go with the program */

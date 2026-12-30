@@ -57,4 +57,5 @@ for case in (
     TestPimPolicyReaders.okfail("a receiver that is there: {}".format(case))
 for case in ("a changed list", "a list that no mode has"):
     TestPimPolicyReaders.okfail("an RPF lookup that is there: {}".format(case))
+TestPimPolicyReaders.okfail("the groups of a candidate RP: none is a negative prefix")
 TestPimPolicyReaders.exit_cleanly()
