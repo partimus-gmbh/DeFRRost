@@ -1260,3 +1260,30 @@ case source-address-loopback-in-default-action
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept"}}],"default-action":{"type":"accept","source-address":"::1"}}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind install-filter ipv6-unicast P
 refused No packet can have this source address
+
+case link-bandwidth-of-100-gigabit
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value","bandwidth":100000}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case link-bandwidth-largest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value","bandwidth":4294967295}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case link-bandwidth-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value","bandwidth":0}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema is out of the allowed range
+
+case default-originate-of-labeled-routes
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"set":5}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind default-originate ipv4-labeled-unicast P
+bind default-originate ipv6-labeled-unicast P
+
+case next-hop-on-default-originate-of-labeled-routes
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.9"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind default-originate ipv4-labeled-unicast P
+refused The next hop of the default route is this router.
+
+case label-index-on-default-originate-of-labeled-routes
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","label-index":7}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind default-originate ipv4-labeled-unicast P
+refused The default route has no such field.
