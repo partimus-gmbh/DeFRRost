@@ -4,29 +4,39 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The rules of the match lists that read only the configuration are decided
-by mgmtd, also while bgpd is away.
+The rules of the match lists are decided by mgmtd alone, also while bgpd is
+away.
 
-r1 runs bgpd in model mode (bgpd --model). bgpd is stopped and mgmtd
-refuses what bgpd would refuse, with bgpd's texts, from the same code
-(bgpd/bgp_model_rules.c). What it accepts, bgpd takes at its start in
-full: mgmtd commits nothing that bgpd refuses, so no bgpd that starts
-afterwards refuses the initial transfer. With bgpd back, the same edits are
-refused with the same texts. What bgpd holds is read from "show bgp state-text".
+r1 runs bgpd in model mode (bgpd --model). bgpd is stopped and mgmtd refuses
+what it refuses with bgpd there, with the same texts. What it accepts, bgpd
+takes at its start in full: no bgpd that starts afterwards refuses the
+initial transfer. What bgpd holds is read from its shows.
 """
 
+import os
+import sys
+
 import pytest
-from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.policy_statements import (
+    ROOT,
+    as_path_list,
+    communities,
+    large_communities,
+    listed,
+    policy,
+    regex_list,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lists_lib import is_held, wait_backend, wait_held
+
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
-
-POLICY = policy_model.BGP_LISTS
-
-# mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
-INIT_FAILED = "Initial config of 'bgpd' failed"
 
 
 @pytest.fixture(scope="module")
@@ -40,14 +50,19 @@ def tgen(request):
     tgen.stop_topology()
 
 
+@pytest.fixture(name="r1")
+def fixture_r1(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    return tgen.gears["r1"]
+
+
+# mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
+INIT_FAILED = "Initial config of 'bgpd' failed"
+
+
 def adapters(router):
     return router.vtysh_cmd("show mgmt backend-adapter all")
-
-
-@retry(retry_timeout=30)
-def wait_backend(router):
-    out = adapters(router)
-    return None if "bgpd" in out else "bgpd is no backend of mgmtd: %s" % out
 
 
 @retry(retry_timeout=30)
@@ -56,230 +71,116 @@ def wait_no_backend(router):
     return None if "bgpd" not in out else "bgpd is still a backend of mgmtd: %s" % out
 
 
-def lines(router, start):
-    "The lines of bgpd's state that start with start, in bgpd's order."
-    out = router.vtysh_cmd("show bgp state-text")
-    return [line.strip() for line in out.splitlines() if line.strip().startswith(start)]
-
-
-@retry(retry_timeout=30)
-def wait_lines(router, want):
-    got = lines(router, "bgp ")
-    return None if sorted(got) == sorted(want) else "bgpd shows %s" % got
-
-
-def state_is(router, want):
-    """A check for edit_refused(): bgpd's lines of lists and aliases are
-    want. It asserts by itself."""
-
-    def check():
-        got = sorted(lines(router, "bgp "))
-        assert got == sorted(want), "bgpd shows %s where %s was due" % (got, want)
-
-    return check
-
-
 def mgmtd_log(router):
     return router.run("cat %s/mgmtd.log" % router.gearlogdir)
 
 
-def entry(sequence, action, **values):
-    return policy_model.entry(sequence, action, **values)
+def alias(value, name):
+    return listed("community-alias", name, value=communities(value))
 
 
-def community(high, low):
-    return {"global-admin": high, "local-admin": low}
-
-
-def large(one, two, three):
-    return {"global-admin": one, "local-data-1": two, "local-data-2": three}
-
-
-def expanded(node, name, entries):
-    return policy_model.of_kind(
-        node, policy_model.community_list(name, *entries, form="expanded")
-    )
-
-
-# What bgpd refuses of the lists and aliases: the data of a merge and the
-# text of the rule. The texts are those of bgpd/bgp_model_rules.c.
-REFUSED = [
-    (
-        policy_model.bgp_lists(
-            as_path=[policy_model.as_path_list("APR", entry(5, "permit", regex="["))]
-        ),
-        "can't compile regexp [",
+# What is refused of the lists and aliases: the data of a merge and the text
+# of the rule.
+REFUSED = {
+    "regex-does-not-compile": (
+        policy(as_path_list("APR", (5, "permit", "["))),
+        'as-path-list "APR": can\'t compile regexp [',
     ),
-    (
-        policy_model.bgp_lists(
-            as_path=[policy_model.as_path_list("APR", entry(5, "permit", regex="abc"))]
-        ),
-        "Invalid character in as-path access-list abc",
+    "character-not-allowed": (
+        policy(as_path_list("APR", (5, "permit", "abc"))),
+        'as-path-list "APR": Invalid character in as-path access-list abc',
     ),
-    (
-        policy_model.bgp_lists(
-            as_path=[
-                policy_model.as_path_list(
-                    "APR",
-                    entry(5, "permit", regex="^65001_"),
-                    entry(9, "permit", regex="^65001_"),
-                )
-            ]
-        ),
-        "as-path-list APR: entry 9 repeats entry 5",
+    "community-regex-does-not-compile": (
+        policy(regex_list("community-regex-list", "CXB", "[")),
+        'community-regex-list "CXB": can\'t compile regexp [',
     ),
-    (
-        expanded(
-            "community-list",
-            "CXR",
-            [
-                entry(7, "permit", regex="^65002:[0-9]+$"),
-                entry(8, "permit", regex="^65002:[0-9]+$"),
-            ],
-        ),
-        "community-list CXR entry 8: it repeats an entry in front of it",
+    "large-community-regex-does-not-compile": (
+        policy(regex_list("large-community-regex-list", "LXB", "[")),
+        'large-community-regex-list "LXB": can\'t compile regexp [',
     ),
-    (
-        expanded(
-            "large-community-list",
-            "LXR",
-            [entry(7, "deny", regex="^65002:"), entry(8, "deny", regex="^65002:")],
-        ),
-        "large-community-list LXR entry 8: it repeats an entry in front of it",
+    "extended-community-regex-does-not-compile": (
+        policy(regex_list("extended-community-regex-list", "EXB", "[")),
+        'extended-community-regex-list "EXB": can\'t compile regexp [',
     ),
-    (
-        expanded(
-            "extended-community-list",
-            "EXR",
-            [
-                entry(7, "permit", regex="^RT:65002"),
-                entry(8, "permit", regex="^RT:65002"),
-            ],
-        ),
-        "extended-community-list EXR entry 8: it repeats an entry in front of it",
+    "alias-of-two-values": (
+        policy(alias("65001:100 no-export", "PEER")),
+        "An alias stands for exactly one value.",
     ),
-    (
-        expanded("community-list", "CXB", [entry(7, "permit", regex="[")]),
-        "community-list CXB entry 7: its value is not one bgpd reads",
-    ),
-    # a well-known community is the numbered one of its value (RFC 1997)
-    (
-        policy_model.bgp_lists(
-            community=[
-                policy_model.community_list(
-                    "CWR",
-                    entry(5, "permit", **{"well-known": ["no-export"]}),
-                    entry(6, "permit", community=[community(65535, 65281)]),
-                    form="standard",
-                )
-            ]
-        ),
-        "community-list CWR entry 6: it repeats an entry in front of it",
-    ),
-    (
-        policy_model.bgp_lists(
-            community_alias=[dict(community(65001, 100), alias="PEER")],
-            large_community_alias=[dict(large(65001, 2, 2), alias="PEER")],
+    "aliases-collide": (
+        policy(
+            alias("65001:100", "PEER"),
+            listed(
+                "large-community-alias", "PEER", value=large_communities("65001:2:2")
+            ),
         ),
         "The alias PEER names a community and a large community",
     ),
-]
+}
 
-IDS = [
-    "regex-does-not-compile",
-    "character-not-allowed",
-    "as-path-entry-repeats",
-    "community-entry-repeats",
-    "large-community-entry-repeats",
-    "extended-community-entry-repeats",
-    "community-regex-does-not-compile",
-    "well-known-is-its-number",
-    "aliases-collide",
-]
-
-# What mgmtd accepts while bgpd is away, and the lines bgpd shows of it.
-ACCEPTED = policy_model.bgp_lists(
-    as_path=[policy_model.as_path_list("AP1", entry(5, "permit", regex="^65001_"))],
-    community=[
-        policy_model.community_list(
-            "CX1", entry(5, "permit", regex="^65002:[0-9]+$"), form="expanded"
-        )
-    ],
-    # the 2-byte-AS and the 4-byte-AS route target are two values
-    extended_community=[
-        policy_model.community_list(
-            "EK",
-            entry(5, "permit", route_target={"as2": [community(65000, 7)]}),
-            entry(10, "permit", route_target={"as4": [community(65000, 7)]}),
-            form="standard",
-        )
-    ],
-    community_alias=[dict(community(65001, 100), alias="CUST")],
+# What mgmtd accepts while bgpd is away, and what bgpd shows of it. The
+# 2-byte-AS and the 4-byte-AS route target are two values, a well-known
+# community and its number (RFC 1997) are one.
+SEVEN = [{"global-admin": 65000, "local-admin": 7}]
+ACCEPTED = policy(
+    as_path_list("AP1", (5, "permit", "^65001_")),
+    listed("community-list", "CW", **communities("no-export 65535:65281")),
+    regex_list("community-regex-list", "CX1", "^65002:[0-9]+$"),
+    listed(
+        "extended-community-list",
+        "EK",
+        **{"route-target": {"as2": SEVEN, "as4": SEVEN}}
+    ),
+    alias("65001:100", "CUST"),
 )
-HELD = [
-    "bgp as-path access-list AP1 seq 5 permit ^65001_",
-    "bgp community-list expanded CX1 seq 5 permit ^65002:[0-9]+$",
-    "bgp extcommunity-list standard EK seq 5 permit rt 65000:7",
-    "bgp extcommunity-list standard EK seq 10 permit rt 65000:7",
-    "bgp community alias 65001:100 CUST",
-]
+HELD = {
+    "as-path-list": {"AP1": [("5", "permit", "^65001_")]},
+    "community-list": {"CW": ["no-export"]},
+    "community-regex-list": {"CX1": ["^65002:[0-9]+$"]},
+    "extended-community-list": {
+        "EK": ["route-target as2 65000:7", "route-target as4 65000:7"]
+    },
+    "alias": {"65001:100": "CUST"},
+}
 
 
-def test_the_configuration_loads(tgen):
+def test_the_configuration_loads(r1):
     "vtysh -f /etc/frr/frr.conf exits 0 on the model-mode router."
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    config_loads_ok(tgen.gears["r1"])
+    config_loads_ok(r1)
 
 
-def test_bgpd_stops(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+def test_bgpd_stops(r1):
     assert wait_backend(r1) is None
-    assert wait_lines(r1, []) is None
+    assert wait_held(r1, {}) is None
     r1.net.killRouterDaemons(["bgpd"])
     assert wait_no_backend(r1) is None
 
 
-@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
-def test_mgmtd_refuses_while_bgpd_is_away(tgen, data, message):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+@pytest.mark.parametrize("case", REFUSED)
+def test_mgmtd_refuses_while_bgpd_is_away(r1, case):
+    data, message = REFUSED[case]
     assert "bgpd" not in adapters(r1)
-    edit_refused(r1, "merge", POLICY, data, message, POLICY)
+    edit_refused(r1, "merge", ROOT, data, message, ROOT)
 
 
-def test_mgmtd_accepts_while_bgpd_is_away(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+def test_mgmtd_accepts_while_bgpd_is_away(r1):
     assert "bgpd" not in adapters(r1)
-    edit_ok(r1, "merge", POLICY, ACCEPTED)
+    edit_ok(r1, "merge", ROOT, ACCEPTED)
 
 
-def test_bgpd_takes_the_configuration_at_its_start(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+def test_bgpd_takes_the_configuration_at_its_start(r1):
     before = len(mgmtd_log(r1))
     r1.net.startRouterDaemons(["bgpd"])
     config_loads_ok(r1)
     assert wait_backend(r1) is None
-    assert wait_lines(r1, HELD) is None
+    assert wait_held(r1, HELD) is None
     failed = [
         line for line in mgmtd_log(r1)[before:].splitlines() if INIT_FAILED in line
     ]
     assert failed == [], failed
 
 
-@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
-def test_the_same_refusals_with_bgpd(tgen, data, message):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+@pytest.mark.parametrize("case", REFUSED)
+def test_the_same_refusals_with_bgpd(r1, case):
+    data, message = REFUSED[case]
     assert wait_backend(r1) is None
-    edit_refused(
-        r1, "merge", POLICY, data, message, POLICY, unchanged=state_is(r1, HELD)
-    )
+    edit_refused(r1, "merge", ROOT, data, message, ROOT, unchanged=is_held(r1, HELD))

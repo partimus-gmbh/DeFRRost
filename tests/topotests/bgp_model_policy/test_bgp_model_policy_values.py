@@ -8,29 +8,30 @@ The values of community lists of the model reach bgpd as the tree has
 them, not through a text that loses a part of them.
 
 r1 runs bgpd in model mode (bgpd --model). What bgpd holds is read from
-"show bgp state-text", the state as the text of the classic commands.
+"show bgp extcommunity-list".
 
 - The kind of an extended community: an AS of the 4-byte-AS kind below
-  65536 is not the 2-byte-AS value of the same numbers. The classic text
-  of both is the same ("rt 65000:7"), so two entries that bgpd keeps both
-  show that bgpd holds two different values: bgpd leaves out an entry
-  whose value one in front of it has.
+  65536 is not the 2-byte-AS value of the same numbers.
 - A color keeps its Color-Only bits: the same color with other bits is
-  another value.
-- The sequence number: numbers above 2147483647 are kept, for the three
-  kinds. On a 64-bit long a plain reading of the text keeps them too, so
-  this part can fail only where long has 32 bits.
+  another value. The word color has none of them, the others are said by
+  their octets.
 """
 
+import os
+import sys
+
 import pytest
-from lib import policy_model
-from lib.mgmt_edit import edit_ok, edit_refused, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok
+from lib.policy_statements import ROOT, at, listed, policy
 from lib.topogen import Topogen
-from munet.testing.util import retry
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lists_lib import value_lists, wait_backend
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
-
-POLICY = policy_model.BGP_LISTS
 
 
 @pytest.fixture(scope="module")
@@ -44,251 +45,95 @@ def tgen(request):
     tgen.stop_topology()
 
 
-@retry(retry_timeout=30)
-def wait_backend(router):
-    out = router.vtysh_cmd("show mgmt backend-adapter all")
-    return None if "bgpd" in out else "bgpd is no backend of mgmtd: %s" % out
-
-
-def lines(router, start):
-    "The lines of bgpd's state that start with start, in bgpd's order."
-    out = router.vtysh_cmd("show bgp state-text")
-    return [line.strip() for line in out.splitlines() if line.strip().startswith(start)]
-
-
-def state_is(router, start, want):
-    """A check for edit_refused(): bgpd's lines that start with start are
-    want, in bgpd's order. It asserts by itself."""
-
-    def check():
-        got = lines(router, start)
-        assert got == want, "bgpd shows %s where %s was due" % (got, want)
-
-    return check
-
-
-def entry(sequence, action, **values):
-    return policy_model.entry(sequence, action, **values)
-
-
-def community(high, low):
-    return {"global-admin": high, "local-admin": low}
-
-
-def large(one, two, three):
-    return {"global-admin": one, "local-data-1": two, "local-data-2": three}
-
-
-def ext_list(name, entries):
-    return policy_model.bgp_lists(
-        extended_community=[
-            policy_model.community_list(name, *entries, form="standard")
-        ]
-    )
-
-
-def test_the_kind_of_an_extended_community_is_kept(tgen):
+@pytest.fixture(name="r1")
+def fixture_r1(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+    return tgen.gears["r1"]
+
+
+KIND = "extended-community-list"
+
+
+def test_the_kind_of_an_extended_community_is_kept(r1):
     assert wait_backend(r1) is None
-    start = "bgp extcommunity-list standard EK"
-    here = policy_model.at_community_list("EK", kind="extended-community-list")
-    edit_ok(
-        r1,
-        "merge",
-        POLICY,
-        ext_list(
-            "EK",
-            [
-                entry(5, "permit", route_target={"as2": [community(65000, 7)]}),
-                entry(10, "permit", route_target={"as4": [community(65000, 7)]}),
-                entry(15, "permit", route_origin={"as2": [community(65000, 8)]}),
-                entry(20, "permit", route_origin={"as4": [community(65000, 8)]}),
-            ],
-        ),
-    )
+    seven = [{"global-admin": 65000, "local-admin": 7}]
+    eight = [{"global-admin": 65000, "local-admin": 8}]
+    values = {
+        "route-target": {"as2": seven, "as4": seven},
+        "route-origin": {"as2": eight, "as4": eight},
+    }
+    edit_ok(r1, "merge", ROOT, policy(listed(KIND, "EK", **values)))
     kept = [
-        start + " seq 5 permit rt 65000:7",
-        start + " seq 10 permit rt 65000:7",
-        start + " seq 15 permit soo 65000:8",
-        start + " seq 20 permit soo 65000:8",
+        "route-origin as2 65000:8",
+        "route-origin as4 65000:8",
+        "route-target as2 65000:7",
+        "route-target as4 65000:7",
     ]
-    assert lines(r1, start) == kept
-    # the same value of the same kind still repeats an entry in front of it
-    edit_refused(
-        r1,
-        "merge",
-        POLICY,
-        ext_list(
-            "EK", [entry(25, "permit", route_target={"as4": [community(65000, 7)]})]
-        ),
-        "entry 25: it repeats an entry in front of it",
-        POLICY,
-        unchanged=state_is(r1, start, kept),
-    )
-    edit_ok(r1, "delete", here)
-    assert lines(r1, start) == []
+    assert sorted(value_lists(r1, KIND)["EK"]) == kept
+    # the same value of the same kind once more is no other member
+    again = {"route-target": {"as4": seven}}
+    edit_ok(r1, "merge", ROOT, policy(listed(KIND, "EK", **again)))
+    assert sorted(value_lists(r1, KIND)["EK"]) == kept
+    # one of the two goes alone
+    gone = "/route-target/as2[global-admin='65000'][local-admin='7']"
+    edit_ok(r1, "delete", at(KIND, "EK") + gone)
+    kept.remove("route-target as2 65000:7")
+    assert sorted(value_lists(r1, KIND)["EK"]) == kept
+    edit_ok(r1, "delete", at(KIND, "EK"))
+    assert value_lists(r1, KIND) == {}
 
 
-def color(co_bits, value):
-    return {"co-bits": co_bits, "value": value}
+def octets(co_bits, value):
+    "The last six octets of a color with these Color-Only bits."
+    return "0x%04x%08x" % (co_bits << 14, value)
 
 
-def test_a_color_is_kept_with_its_color_only_bits(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+def raw_colors(*values):
+    "The leaves of colors by their octets."
+    return {"raw": [{"type": "0x03", "sub-type": "0x0b", "value": list(values)}]}
+
+
+def shown_raw(value):
+    return "raw 0x03 0x0b " + value
+
+
+def test_a_color_is_kept_with_its_color_only_bits(r1):
     assert wait_backend(r1) is None
-    start = "bgp extcommunity-list standard EC"
-    kind = "extended-community-list"
-    here = policy_model.at_community_list("EC", kind=kind)
-    old_color = "/color[co-bits='0'][value='100']"
-    edit_ok(
-        r1,
-        "merge",
-        POLICY,
-        ext_list(
-            "EC",
-            [
-                entry(5, "permit", color=[color(0, 100)]),
-                entry(10, "permit", color=[color(1, 100)]),
-                entry(
-                    15,
-                    "deny",
-                    route_target={"as2": [community(65000, 7)]},
-                    color=[color(3, 4294967295)],
-                ),
-            ],
-        ),
-    )
+    colors = {"color": [100], **raw_colors(octets(1, 100), octets(3, 4294967295))}
+    edit_ok(r1, "merge", ROOT, policy(listed(KIND, "EC", **colors)))
     kept = [
-        start + " seq 5 permit color 00:100",
-        start + " seq 10 permit color 01:100",
-        start + " seq 15 deny rt 65000:7 color 11:4294967295",
+        "color 100",
+        shown_raw(octets(1, 100)),
+        shown_raw(octets(3, 4294967295)),
     ]
-    assert lines(r1, start) == kept
-    # the same color with the same bits repeats an entry in front of it
-    edit_refused(
-        r1,
-        "merge",
-        POLICY,
-        ext_list("EC", [entry(20, "permit", color=[color(1, 100)])]),
-        "entry 20: it repeats an entry in front of it",
-        POLICY,
-        unchanged=state_is(r1, start, kept),
-    )
-    # an expanded list holds no color
-    edit_refused(
-        r1,
-        "merge",
-        POLICY,
-        policy_model.bgp_lists(
-            extended_community=[
-                policy_model.community_list(
-                    "EX",
-                    entry(5, "permit", regex="^Color", color=[color(0, 1)]),
-                    form="expanded",
-                )
-            ]
-        ),
-        "An expanded entry holds a regex and no values.",
-        POLICY,
-        unchanged=state_is(r1, "bgp extcommunity-list expanded EX", []),
-    )
-    # an entry keeps a value: its only color does not go alone
-    edit_refused(
-        r1,
-        "delete",
-        policy_model.at_community_list("EC", 5, kind=kind) + old_color,
-        None,
-        "A standard entry holds at least one value and no regex.",
-        POLICY,
-        unchanged=state_is(r1, start, kept),
-    )
-    # a changed color replaces the old one, a removed one leaves the others
+    assert sorted(value_lists(r1, KIND)["EC"]) == kept
+
+    # the color by its word is the one with these octets: one member
+    same = raw_colors(octets(0, 100))
+    edit_ok(r1, "merge", ROOT, policy(listed(KIND, "EC", **same)))
+    assert sorted(value_lists(r1, KIND)["EC"]) == kept
+    raw = at(KIND, "EC") + "/raw[type='0x03'][sub-type='0x0b']/value[.='%s']"
+    edit_ok(r1, "delete", raw % octets(0, 100))
+    assert sorted(value_lists(r1, KIND)["EC"]) == kept
+
+    # a color takes the place of another in one commit, the others stay
+    other = policy(listed(KIND, "EC", **raw_colors(octets(2, 200))))
     edits_ok(
         r1,
         [
-            (
-                "merge",
-                POLICY,
-                ext_list("EC", [entry(5, "permit", color=[color(2, 200)])]),
-            ),
-            (
-                "delete",
-                policy_model.at_community_list("EC", 5, kind=kind) + old_color,
-                None,
-            ),
+            ("merge", ROOT, other),
+            ("delete", at(KIND, "EC") + "/color[.='100']", None),
         ],
     )
-    kept[0] = start + " seq 5 permit color 10:200"
-    assert lines(r1, start) == kept
-    edit_ok(
-        r1,
-        "delete",
-        policy_model.at_community_list("EC", 15, kind=kind)
-        + "/color[co-bits='3'][value='4294967295']",
-    )
-    kept[2] = start + " seq 15 deny rt 65000:7"
-    assert lines(r1, start) == kept
-    edit_ok(r1, "delete", here)
-    assert lines(r1, start) == []
-
-
-# The three kinds: the list of the model, the start of the classic line, and
-# two values of a standard entry with the text bgpd shows for them.
-KINDS = [
-    (
-        "community-list",
-        "bgp community-list standard SQ",
-        ({"community": [community(65001, 1)]}, "65001:1"),
-        ({"community": [community(65001, 2)]}, "65001:2"),
-        ({"community": [community(65001, 3)]}, "65001:3"),
-    ),
-    (
-        "large-community-list",
-        "bgp large-community-list standard SQ",
-        ({"large-community": [large(65001, 1, 1)]}, "65001:1:1"),
-        ({"large-community": [large(65001, 2, 2)]}, "65001:2:2"),
-        ({"large-community": [large(65001, 3, 3)]}, "65001:3:3"),
-    ),
-    (
-        "extended-community-list",
-        "bgp extcommunity-list standard SQ",
-        ({"route-target": {"as2": [community(65001, 1)]}}, "rt 65001:1"),
-        ({"route-target": {"as2": [community(65001, 2)]}}, "rt 65001:2"),
-        ({"route-target": {"as2": [community(65001, 3)]}}, "rt 65001:3"),
-    ),
-]
-
-
-@pytest.mark.parametrize("node,start,one,two,three", KINDS)
-def test_a_sequence_number_above_31_bits_is_kept(tgen, node, start, one, two, three):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    assert wait_backend(r1) is None
-    here = policy_model.at_community_list("SQ", kind=node)
-    edit_ok(
-        r1,
-        "merge",
-        POLICY,
-        policy_model.of_kind(
-            node,
-            policy_model.community_list(
-                "SQ",
-                entry(2147483647, "permit", **one[0]),
-                entry(2147483648, "permit", **two[0]),
-                entry(4294967295, "deny", **three[0]),
-                form="standard",
-            ),
-        ),
-    )
-    assert lines(r1, start) == [
-        "%s seq 2147483647 permit %s" % (start, one[1]),
-        "%s seq 2147483648 permit %s" % (start, two[1]),
-        "%s seq 4294967295 deny %s" % (start, three[1]),
+    kept = [
+        shown_raw(octets(*color)) for color in ((1, 100), (2, 200), (3, 4294967295))
     ]
-    edit_ok(r1, "delete", here)
-    assert lines(r1, start) == []
+    assert sorted(value_lists(r1, KIND)["EC"]) == kept
+
+    # without its last value the list is there and takes nothing
+    for value in ((1, 100), (2, 200), (3, 4294967295)):
+        edit_ok(r1, "delete", raw % octets(*value))
+    assert value_lists(r1, KIND)["EC"] == []
+    edit_ok(r1, "delete", at(KIND, "EC"))
+    assert value_lists(r1, KIND) == {}

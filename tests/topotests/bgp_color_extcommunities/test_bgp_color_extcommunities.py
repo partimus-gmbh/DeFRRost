@@ -163,7 +163,11 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
         assert name in out, "bgpd does not hold {}: {}".format(name, out)
         return out.replace(name, "LIST")
 
-    for name, value in (("COLOR1", "100"), ("COLOR2", "55555")):
+    # 11 are the first two bits of a color's flags, 55555 is 0xd903
+    for name, value in (
+        ("COLOR1", "color 100"),
+        ("COLOR2", "raw 0x03 0x0b 0xc0000000d903"),
+    ):
         assert value in _held(name), "bgpd holds {} as {}".format(name, _held(name))
 
     # mgmtd's running data of a list, given back under a new name, makes

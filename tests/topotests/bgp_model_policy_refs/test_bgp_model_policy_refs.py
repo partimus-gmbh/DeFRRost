@@ -14,7 +14,7 @@ text binding of ospfd). r2 runs a model bgpd and ospfd: it sends r1
 203.0.114.0/24 with 65002:2, and shows which external LSAs r1 originates.
 
 The policy: M entry 10 permits what community-list C and prefix-list P
-both match and calls M2, which sets the local preference. M entry 20
+both match and asks M2, which sets the local preference. M entry 20
 permits what prefix-list Q matches (10.99.2.0/24). In bgpd 203.0.113.0/24
 passes. In ospfd entry 10 has BGP clauses it does not apply and never
 matches: 10.99.1.0/24, which P names, is not redistributed, 10.99.2.0/24
@@ -33,7 +33,19 @@ import copy
 import json
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at,
+    at_prefix_list,
+    at_statement,
+    community_list,
+    entry,
+    policy,
+    prefix_list,
+    rebind,
+    statement,
+    written,
+)
 from lib.mgmt_edit import (
     config_loads_ok,
     edit_ok,
@@ -54,8 +66,6 @@ B = "203.0.114.0/24"
 D = "203.0.115.0/24"
 ROUTER_IDS = {"r1": "1.1.1.1", "r2": "2.2.2.2"}
 
-RMAP = policy_model.ROUTE_MAPS
-POLICY = policy_model.BGP_LISTS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R2
 
@@ -88,56 +98,28 @@ def tgen(request):
 # The policy objects, as JSON of their modules.
 
 
-def comm_list(name):
-    return policy_model.match_list("match-community", name)
-
-
-def prefix_list(name):
-    return policy_model.match("ipv4-prefix-list", name)
-
-
 def local_pref(value):
-    return policy_model.action("set-local-preference", str(value))
-
-
-def route_map(name, entries):
-    return policy_model.route_map(name, *entries)
+    return {"local-preference": {"set": value}}
 
 
 def map_m():
-    return route_map(
-        "M",
-        [
-            policy_model.entry(
-                10, "permit", call="M2", matches=[comm_list("C"), prefix_list("P")]
-            ),
-            policy_model.entry(20, "permit", matches=[prefix_list("Q")]),
-        ],
+    ours = {
+        "community": {"list": "C", "match": "any-member"},
+        "prefix-list": "P",
+        "policy": "M2",
+    }
+    return statement(
+        "M", entry(10, ours), entry(20, {"prefix-list": "Q"}), default="reject"
     )
 
 
-def map_m2(preference, *more, **values):
-    sets = [local_pref(preference)] + list(more)
-    return route_map("M2", [policy_model.entry(10, "permit", actions=sets, **values)])
-
-
-def plist(name, prefixes):
-    entries = [
-        policy_model.prefix(5 * (i + 1), "permit", prefix)
-        for i, prefix in enumerate(prefixes)
-    ]
-    return policy_model.prefix_list("ipv4", name, *entries)
-
-
-def clist_entry(sequence, low):
-    return policy_model.entry(
-        sequence, "permit", community=[{"global-admin": 65002, "local-admin": low}]
-    )
+def map_m2(preference, conditions=None, more=None):
+    action = dict(local_pref(preference), **(more or {}))
+    return statement("M2", entry(10, conditions or {}, action), default="reject")
 
 
 def clist(*lows):
-    entries = [clist_entry(5 * (i + 1), low) for i, low in enumerate(lows)]
-    return policy_model.community_list("C", *entries, form="standard")
+    return community_list("C", " ".join("65002:%d" % low for low in lows))
 
 
 def binding(family):
@@ -156,24 +138,21 @@ def binding(family):
     }
 
 
-def policy(preference=200):
+def objects(preference=200):
     "M, M2, P, Q and C: the objects of the policy without a binding."
-    return policy_model.together(
-        policy_model.route_maps(map_m(), map_m2(preference)),
-        policy_model.filters(
-            prefix_lists=[
-                plist("P", [A, B, "10.99.1.0/24"]),
-                plist("Q", ["10.99.2.0/24"]),
-            ]
-        ),
-        policy_model.bgp_lists(community=[clist(1)]),
+    return policy(
+        map_m(),
+        map_m2(preference),
+        prefix_list("P", A, B, "10.99.1.0/24"),
+        prefix_list("Q", "10.99.2.0/24"),
+        clist(1),
     )
 
 
 def whole_policy(preference=200):
     "M, M2, P, Q, C and r2's import route-map M: one edit of the root."
-    data = policy(preference)
-    data.update(binding({"import-route-map": "M"}))
+    data = objects(preference)
+    data.update(binding({"import-policy": ["M"]}))
     return data
 
 
@@ -236,8 +215,8 @@ def wait_externals(r2, present, absent):
     assert result is None, result
 
 
-def inactive(r1, daemon, name, sequence):
-    "The inactive clauses of entry sequence of route-map name in daemon."
+def inactive(r1, daemon, name, name_of):
+    "The inactive clauses of entry name_of of route-map name in daemon."
     out = r1.vtysh_cmd("show route-map %s json" % name, isjson=True, daemon=daemon)
     assert isinstance(out, dict) and daemon in out, "%s did not answer: %s" % (
         daemon,
@@ -246,9 +225,9 @@ def inactive(r1, daemon, name, sequence):
     maps = out[daemon]
     assert name in maps, "%s has no route-map %s: %s" % (daemon, name, maps)
     for rule in maps[name].get("rules", []):
-        if rule.get("sequenceNumber") == sequence:
+        if rule.get("name") == str(name_of):
             return [c["clause"] for c in rule.get("inactiveClauses", [])]
-    raise AssertionError("%s's route-map %s has no entry %s" % (daemon, name, sequence))
+    raise AssertionError("%s's route-map %s has no entry %s" % (daemon, name, name_of))
 
 
 @retry(retry_timeout=30)
@@ -287,16 +266,6 @@ def refreshes_sent(r1):
     return out[R2]["messageStats"]["routeRefreshSent"]
 
 
-def steady(r1, routes):
-    "A check for a refusal: r1's routes are still routes."
-
-    def check():
-        got = bgp_routes(r1)
-        assert got == routes, "r1 holds %s, not %s" % (got, routes)
-
-    return check
-
-
 ALL = {A: 100, B: 100, D: 100}
 
 
@@ -329,7 +298,7 @@ def test_policy_without_binding(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    native_edit_ok(r1, "merge", "/", policy())
+    native_edit_ok(r1, "merge", "/", objects())
     wait_externals(r2, ["10.99.2.0"], ["10.99.1.0"])
     assert inactive(r1, "ospfd", "M", 10), "ospfd applies M's entry 10"
     assert inactive(r1, "bgpd", "M", 10) == [], "bgpd does not apply M's entry 10"
@@ -346,11 +315,11 @@ def test_policy_without_binding(tgen):
     assert isinstance(out, dict) and "bgpd" in out, "bgpd did not answer: %s" % out
     assert sorted(out["bgpd"]) == ["M", "M2"], out
     for xpath in (
-        policy_model.at_route_map("M"),
-        policy_model.at_route_map("M2"),
-        policy_model.at_prefix_list("ipv4", "P"),
-        policy_model.at_prefix_list("ipv4", "Q"),
-        policy_model.at_community_list("C"),
+        at_statement("M"),
+        at_statement("M2"),
+        at_prefix_list("P"),
+        at_prefix_list("Q"),
+        at("community-list", "C"),
     ):
         native_edit_ok(r1, "remove", xpath)
     wait_externals(r2, [], ["10.99.1.0", "10.99.2.0"])
@@ -384,12 +353,7 @@ def test_list_edit_moves_bgp_only(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = externals(r2, ROUTER_IDS["r1"])
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.at_community_list("C"),
-        policy_model.alone("community-list", clist(1, 2)),
-    )
+    edit_ok(r1, *written(clist(1, 2)))
     wait_routes(r1, {A: 200, B: 200})
     assert externals(r2, ROUTER_IDS["r1"]) == before
 
@@ -399,7 +363,7 @@ def test_called_map_edit(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    native_edit_ok(r1, "merge", "/", policy_model.route_maps(map_m2(300)))
+    native_edit_ok(r1, "merge", "/", policy(map_m2(300)))
     wait_routes(r1, {A: 300, B: 300})
 
 
@@ -418,81 +382,59 @@ def test_refusals_with_the_daemons_stopped(tgen):
     edit_refused(
         r1,
         "delete",
-        policy_model.at_community_list("C"),
+        at("community-list", "C"),
         None,
-        "route-map M entry 10 names community-list C, which does not exist",
-        POLICY,
+        'Invalid leafref value "C"',
+        ROOT,
     )
-    cycle = map_m2(300, call="M")
     native_edit_refused(
         r1,
         "merge",
         "/",
-        policy_model.route_maps(cycle),
-        "route-map M2 entry 10 calls route-map M, a call cycle",
-        [RMAP],
+        policy(map_m2(300, {"policy": "M"})),
+        "The policy that is asked here asks this one: a circle.",
+        [ROOT],
     )
-    ospf_set = policy_model.action("metric-type", "type-1")
     native_edit_refused(
         r1,
         "merge",
         "/",
-        policy_model.route_maps(map_m2(300, ospf_set)),
-        "route-map M2 entry 10: frr-ospf-route-map:metric-type is never applied "
-        "in a bgp-import map",
-        [RMAP],
+        policy(map_m2(300, more={"metric-type": "type-1"})),
+        "BGP does not apply this action.",
+        [ROOT],
     )
-    own_as = policy_model.route_maps(
-        route_map("M3", [policy_model.entry(10, "permit", actions=[local_pref(50)])])
-    )
-    own_as.update(binding({"allow-own-as": 1, "allow-own-as-route-map": "M3"}))
+    own_as = policy(statement("M3", entry(10, {}, local_pref(50))))
+    own_as.update(binding({"allow-own-as": 1, "allow-own-as-policy": ["M3"]}))
     native_edit_refused(
         r1,
         "merge",
         "/",
         own_as,
-        "route-map M3 entry 10: frr-bgp-route-map:set-local-preference is never "
-        "applied in a bgp-allow-own-as map",
-        [RMAP, BGP],
+        "This policy only decides. It changes no route.",
+        [ROOT, BGP],
     )
     start(r1, ["bgpd", "ospfd"])
     wait_routes(r1, REFUSED_HELD)
 
 
 def test_rpki_without_module(tgen):
-    """match rpki in M: bgpd without -M rpki refuses it. With bgpd stopped
-    mgmtd takes it, and the bgpd that starts holds the entry as inactive:
-    it never matches (it would permit 203.0.115.0/24 with 999)."""
+    """A condition on the RPKI state in front of M's entries, which bgpd
+    without -M rpki cannot ask: bgpd holds the entry as inactive and it never
+    matches (it would permit 203.0.115.0/24 with 999), by a commit and at the
+    start of bgpd."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    rpki = route_map(
-        "M",
-        [
-            policy_model.entry(
-                5,
-                "permit",
-                matches=[policy_model.match("rpki", "notfound")],
-                actions=[local_pref(999)],
-            )
-        ],
-    )
-    data = policy_model.route_maps(rpki)
-    native_edit_refused(
-        r1,
-        "merge",
-        "/",
-        data,
-        "its module is not loaded: bgpd -M rpki",
-        [RMAP],
-        steady(r1, REFUSED_HELD),
-    )
+    unknown = entry(5, {"rpki": "notfound"}, local_pref(999))
+    in_front = statement("M", unknown, *map_m()["entry"], default="reject")
+    edit_ok(r1, *written(in_front))
+    assert inactive(r1, "bgpd", "M", 5) == ["rpki"]
+    wait_routes(r1, REFUSED_HELD)
     stop(r1, ["bgpd"])
-    native_edit_ok(r1, "merge", "/", data)
     start(r1, ["bgpd"])
     wait_routes(r1, REFUSED_HELD)
-    assert inactive(r1, "bgpd", "M", 5) == [policy_model.match_name("rpki")]
-    native_edit_ok(r1, "remove", policy_model.at_route_map("M", 5))
+    assert inactive(r1, "bgpd", "M", 5) == ["rpki"]
+    native_edit_ok(r1, "remove", at_statement("M", 5))
     wait_routes(r1, REFUSED_HELD)
 
 
@@ -503,16 +445,16 @@ def test_one_commit_with_the_daemons_stopped(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    native_edit_ok(r1, "remove", FAMILY + "/import-route-map")
+    native_edit_ok(r1, "remove", FAMILY + "/import-policy")
     wait_routes(r1, ALL)
     for xpath in (
-        policy_model.at_route_map("M"),
-        policy_model.at_route_map("M2"),
-        policy_model.at_prefix_list("ipv4", "P"),
-        policy_model.at_prefix_list("ipv4", "Q"),
+        at_statement("M"),
+        at_statement("M2"),
+        at_prefix_list("P"),
+        at_prefix_list("Q"),
     ):
         native_edit_ok(r1, "remove", xpath)
-    edit_ok(r1, "delete", policy_model.at_community_list("C"))
+    edit_ok(r1, "delete", at("community-list", "C"))
     wait_externals(r2, [], ["10.99.1.0", "10.99.2.0"])
     stop(r1, ["bgpd", "ospfd"])
     native_edit_ok(r1, "merge", "/", copy.deepcopy(whole_policy()))
@@ -524,7 +466,7 @@ def test_one_commit_with_the_daemons_stopped(tgen):
 
 def group_binding(name):
     "Group G with the import route-map name (None: none), r2 its member."
-    family = {"import-route-map": name} if name else {}
+    family = {"import-policy": [name]} if name else {}
     return {
         "frr-vrf:vrf": [
             {
@@ -542,10 +484,11 @@ def group_binding(name):
 
 def map_n():
     "N permits every route with the local preference 150."
-    return route_map("N", [policy_model.entry(10, "permit", actions=[local_pref(150)])])
+    return statement("N", entry(10, {}, local_pref(150)))
 
 
 GROUP = BGP + "/group[name='G']/address-family/ipv4-unicast"
+M_ALONE = {"frr-bgp:ipv4-unicast": {"import-policy": ["M"]}}
 
 
 def test_import_map_inherited_and_overridden(tgen):
@@ -556,18 +499,21 @@ def test_import_map_inherited_and_overridden(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    native_edit_ok(r1, "merge", "/", policy_model.route_maps(map_n()))
+    native_edit_ok(r1, "merge", "/", policy(map_n()))
     native_edit_ok(r1, "merge", "/", group_binding("N"))
     wait_routes(r1, {A: 200})
     steps = (
-        ("remove", FAMILY + "/import-route-map", None, {A: 150, B: 150, D: 150}),
-        ("merge", "/", group_binding("M"), {A: 200}),
-        ("merge", "/", binding({"import-route-map": "N"}), {A: 150, B: 150, D: 150}),
-        ("remove", FAMILY + "/import-route-map", None, {A: 200}),
-        ("remove", GROUP + "/import-route-map", None, ALL),
+        ("remove", FAMILY + "/import-policy", None, {A: 150, B: 150, D: 150}),
+        ("rebind", GROUP, M_ALONE, {A: 200}),
+        ("merge", "/", binding({"import-policy": ["N"]}), {A: 150, B: 150, D: 150}),
+        ("remove", FAMILY + "/import-policy", None, {A: 200}),
+        ("remove", GROUP + "/import-policy", None, ALL),
     )
     for op, xpath, data, routes in steps:
-        native_edit_ok(r1, op, xpath, data)
+        if op == "rebind":
+            edits_ok(r1, rebind(xpath, "/import-policy", data))
+        else:
+            native_edit_ok(r1, op, xpath, data)
         wait_routes(r1, routes)
 
 
