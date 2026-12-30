@@ -40,7 +40,7 @@ LIST = re.compile(r"([a-z-]+-list) (\S+): ")
 
 
 def _bgp(text):
-    "The lines of BGP with its policies, and those of the Ethernet segments."
+    "BGP with its policies, the Ethernet segments and the VRRP groups."
     new, res = conffile.convert_text(text)
     notes = []
     for note in res.notes:
@@ -114,7 +114,7 @@ WAIT = "the policies are looked at when these lines are gone"
 # it, a static route reads the profiles of BFD, and the policies are asked for
 # by the bindings that all parts before them wrote.
 PARTS = (
-    ("BGP, the profile and the segments", _bgp),
+    ("BGP, the profile, the segments and the virtual routers", _bgp),
     ("route-maps and lists", _lists),
     ("BFD", _bfd),
     ("static routes", _static),

@@ -129,11 +129,11 @@ file. A line that is left keeps the whole file from loading: the node starts
 without interfaces, VRFs, BGP and services.
 
 #. Stop FRR and keep a copy of the old file. The way back needs it.
-#. Run ``tools/bgp-convert/convert.py file FILE`` of the FRR source and write
-   its output into a new file. The tool makes an entry of each group and prints
-   on standard error what the entry does not have, with the number of the line.
-   The rest of the file stays, apart from what the tool converts for other
-   reasons.
+#. Run ``frr-convert --in-place /etc/frr/frr.conf``, see :ref:`frr-convert`. The
+   tool makes an entry of each group and prints on standard error what the entry
+   does not have, with the number of the line. It converts the route-maps and
+   whatever else is of the older version in the same run, for a file is loaded as
+   a whole or not at all.
 #. Check the new file with ``vtysh -C``.
 #. The addresses of a group were on macvlans that were made outside of FRR
    (``ifupdown2`` or ``ip link``). They can stay: the group uses a macvlan of its
@@ -155,8 +155,8 @@ An entry says what vrrpd did with the lines, in their order:
   or an address of a group, the tool names the set. The group waits if its
   interface is the one of that bridge domain.
 
-A file is refused when no entry can say what it says. The tool then prints no
-configuration, names the line on standard error and ends with status 1:
+A file is refused when no entry can say what it says. The tool then writes
+nothing, names the line on standard error and ends with status 1:
 
 - a group without an address,
 - IPv6 addresses without an ``fe80::`` address among them, or with two,
