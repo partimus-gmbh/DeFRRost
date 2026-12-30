@@ -3,7 +3,7 @@
  * A set of values (lib/policy_value_set.c) against a plain list that is walked
  * from its front to its end: every set over a few values and heads with every
  * short row of values, in any order and with one twice, then sets by chance of
- * each size, MAC addresses, and large ones.
+ * each size, lists and rows of 0 to 80 values, MAC addresses, and large ones.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -252,6 +252,98 @@ static void check_random(uint8_t size, uint8_t open_size)
 	}
 }
 
+#define SIZES 81
+
+/* A value that is beside the other one: one octet is one more or one less. */
+static void value_beside(uint8_t *value, const uint8_t *other, uint8_t size)
+{
+	memcpy(value, other, size);
+	value[random_below(size)] += random_below(2) ? 1 : -1;
+}
+
+static uint8_t order_size;
+static int order_cmp(const void *a, const void *b)
+{
+	return memcmp(a, b, order_size);
+}
+
+/*
+ * A route whose values are beside the members, or anywhere. Of these, hits are
+ * members at any place, one of them also twice.
+ */
+static void random_route(uint8_t *values, size_t count, const struct plain *list, uint8_t size,
+			 unsigned int hits)
+{
+	uint32_t members = darr_len(list);
+	const struct plain *member;
+	size_t i, k;
+
+	for (i = 0; i < count; i++) {
+		for (k = 0; k < size; k++)
+			values[i * size + k] = random_below(256);
+		if (members && random_below(4))
+			value_beside(values + i * size, list[random_below(members)].octets, size);
+	}
+	for (; count && members && hits; hits--) {
+		member = &list[random_below(members)];
+		memcpy(values + random_below(count) * size, member->octets, member->size);
+	}
+}
+
+/* Lists and routes of each size from none to 80, with the first and the last value there is. */
+static void check_every_size(uint8_t size, uint8_t open_size)
+{
+	uint8_t values[SIZES * POLICY_VALUE_SIZE_MAX], value[POLICY_VALUE_SIZE_MAX];
+	struct policy_value_set *set;
+	unsigned int members, i, k;
+	struct plain *list;
+	size_t count;
+
+	order_size = size;
+	for (members = 0; members < SIZES; members++) {
+		list = NULL;
+		for (i = 0; i < members; i++) {
+			for (k = 0; k < size; k++)
+				value[k] = random_below(256);
+			if (i && !random_below(3))
+				value_beside(value, list[random_below(i)].octets, size);
+			if (i < 2 && members % 4 == 3)
+				memset(value, i ? 0xff : 0, size);
+			if (i > 2 && !random_below(16))
+				memcpy(value, list[i - 1].octets, size);
+			append(&list, value, open_size && !random_below(4) ? open_size : size);
+		}
+		set = set_of(list, size, open_size);
+		darr_foreach_i (list, i) {
+			memcpy(value, list[i].octets, size);
+			check_find(set, list, value, size, open_size);
+			value_beside(value, list[i].octets, size);
+			check_find(set, list, value, size, open_size);
+		}
+		for (count = 0; count < SIZES; count++) {
+			random_route(values, count, list, size, count % 3);
+			if (count > 1 && members % 2)
+				memset(values + random_below(count) * size,
+				       random_below(2) ? 0xff : 0, size);
+			check_questions(set, list, values, count, size);
+			qsort(values, count, size, order_cmp);
+			check_questions(set, list, values, count, size);
+			/* every member with others, then nothing but members */
+			for (i = 0; i < count && i < members; i++)
+				memcpy(values + (size_t)i * size, list[i].octets, size);
+			check_questions(set, list, values, count, size);
+			for (; members && i < count; i++)
+				memcpy(values + (size_t)i * size,
+				       list[random_below(members)].octets, size);
+			check_questions(set, list, values, count, size);
+			qsort(values, count, size, order_cmp);
+			check_questions(set, list, values, count, size);
+		}
+		policy_value_set_free(set);
+		darr_free(list);
+	}
+}
+
 #define LARGE 100000
 
 /* The values are odd numbers, so that the even ones stand between them. */
@@ -366,6 +458,13 @@ int main(int argc, char **argv)
 	check_random(8, 2);
 	check_random(12, 0);
 	result("sets by chance, of each size");
+	check_every_size(2, 0);
+	check_every_size(4, 0);
+	check_every_size(6, 0);
+	check_every_size(8, 0);
+	check_every_size(8, 2);
+	check_every_size(12, 0);
+	result("lists and routes of 0 to 80 values, of each kind");
 	check_large(4);
 	check_large(12);
 	result("sets of 100000 values");
