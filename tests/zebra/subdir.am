@@ -1638,7 +1638,8 @@ tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane
 	-Wl,--wrap=dplane_local_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=hash_iterate -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=zebra_evpn_full_read_ahead -Wl,--wrap=zebra_if_bond_lacp \
-	-Wl,--wrap=zsvc_vni_default_gateway_as_static
+	-Wl,--wrap=zsvc_vni_default_gateway_as_static \
+	-Wl,--wrap=clock_gettime -Wl,--wrap=_event_add_timer_msec
 tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

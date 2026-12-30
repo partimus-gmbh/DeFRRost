@@ -2225,6 +2225,109 @@ static void last_word_ends(void)
 	host_is("the peer's word has ended, nobody answers", 4, "none");
 }
 
+static void wrote(const char *name, unsigned int before, unsigned int want)
+{
+	unsigned int count = neigh_writes - before;
+
+	printf("%s, %s, writes: %s\n", ipv6 ? "IPv6" : "IPv4", name,
+	       count == want ? "OK" : "failed");
+	if (count != want)
+		printf("  writes: %u, wanted: %u\n", count, want);
+	failed |= count != want;
+}
+
+/* zebra's clock, ahead of the real one: what zebra reads, not the event loop */
+static time_t clock_ahead;
+static struct event **late_timer;
+
+__typeof__(clock_gettime) __real_clock_gettime, __wrap_clock_gettime;
+__typeof__(_event_add_timer_msec) __real__event_add_timer_msec, __wrap__event_add_timer_msec;
+
+int __wrap_clock_gettime(clockid_t id, struct timespec *now)
+{
+	int ret = __real_clock_gettime(id, now);
+
+	now->tv_sec += clock_ahead;
+	return ret;
+}
+
+void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct event_loop *master,
+				  void (*fn)(struct event *), void *arg, long msec,
+				  struct event **tref)
+{
+	if (strmatch(xref->funcname, "ask_late"))
+		late_timer = tref;
+	__real__event_add_timer_msec(xref, master, fn, arg, msec, tref);
+}
+
+/* So much time goes by, and with it the limit of a question that is out */
+static void question_is_late(void)
+{
+	struct event event;
+
+	clock_ahead += ZASK_LATE_MSEC / 1000 + 1;
+	if (late_timer && event_is_scheduled(*late_timer)) {
+		event = **late_timer;
+		event_cancel(late_timer);
+		event_call(&event);
+	}
+	pause_over();
+}
+
+/* What the kernel tells of a question is lost: nobody waits for it for ever */
+static void nothing_comes_of_a_question(void)
+{
+	const struct zneigh_row stale = {
+		.whose = ZNEIGH_SYNC, .synced = true, .state = NUD_STALE, .mac = mac_a
+	};
+	const struct ipaddr addr = host(4);
+	unsigned int writes;
+
+	segment_peer_has(4, &mac_a);
+	segment_peer_ends(&addr, &mac_a);
+	segment_peer_ends(NULL, &mac_a);
+	pause_over();
+	ip = addr;
+	state_is("the hold time is over, the kernel asks", NUD_PROBE);
+	kernel_put(svi10->ifindex, &ip, stale);
+	pause_over();
+	writes = neigh_writes;
+	question_is_late();
+	wrote("nothing has come of the question, one more", writes, 1);
+	state_is("nothing has come of the question, the kernel asks", NUD_PROBE);
+	host_is("nothing has come of the question", 4, "local a by the peer not active");
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	host_is("nobody answers the second question", 4, "none");
+}
+
+/* The kernel asks the host by itself when the question comes, and that is lost too */
+static void nothing_comes_of_what_the_kernel_asks(void)
+{
+	struct zneigh_row row = { .whose = ZNEIGH_HOSTS, .state = NUD_PROBE, .mac = mac_a };
+	unsigned int writes;
+
+	ip = host(4);
+	zneigh_start_ends();
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	kernel_put(svi10->ifindex, &ip, row);
+	writes = neigh_writes;
+	pause_over();
+	wrote("the kernel asks already", writes, 0);
+	row.state = NUD_STALE;
+	kernel_put(svi10->ifindex, &ip, row);
+	pause_over();
+	wrote("nothing has come of what the kernel asks, zebra waits", writes, 0);
+	question_is_late();
+	wrote("nothing has come of what the kernel asks, zebra asks", writes, 1);
+	state_is("nothing has come of what the kernel asks, the kernel asks again", NUD_PROBE);
+	told_is("nothing has come of what the kernel asks", 4, true);
+}
+
 /* A peer of a segment speaks for the hosts there. One that is somewhere else has to be heard */
 static void leaves_the_segment(void)
 {
@@ -4285,17 +4388,6 @@ static void row_that_was_a_peers(void)
 	check("a host of a peer that has let go, the kernel's timer tells of it", "remote b");
 }
 
-static void wrote(const char *name, unsigned int before, unsigned int want)
-{
-	unsigned int count = neigh_writes - before;
-
-	printf("%s, %s, writes: %s\n", ipv6 ? "IPv6" : "IPv4", name,
-	       count == want ? "OK" : "failed");
-	if (count != want)
-		printf("  writes: %u, wanted: %u\n", count, want);
-	failed |= count != want;
-}
-
 /*
  * A host of the segment says that it has the address. The kernel changes the MAC of the
  * row, says STALE and asks nobody. zebra asks, once, and the host is advertised when it
@@ -5025,6 +5117,8 @@ int main(int argc, char **argv)
 		alone(moves_to_the_segment);
 		alone(peer_and_place);
 		alone(last_word_ends);
+		alone(nothing_comes_of_a_question);
+		alone(nothing_comes_of_what_the_kernel_asks);
 		alone(leaves_the_segment);
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);
