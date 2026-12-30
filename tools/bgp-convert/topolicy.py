@@ -20,7 +20,7 @@ import classic
 import conffile
 import model
 import policy
-import policyforms
+import policyfamilies
 import policyplaces
 from policyplaces import plain
 
@@ -67,8 +67,8 @@ ADDRESS_LEAVES = {
     "ipv6-link-local",
     "ipv6-prefer-global",
 }
-# the families whose routes have the next hop that a condition reads
-PLAIN_FAMILIES = ("-unicast", "-multicast", "-labeled-unicast")
+MAPPED = ipaddress.ip_network("::ffff:0:0/96")
+FAMILIES = policyfamilies.IPV4 + policyfamilies.IPV6 + policyfamilies.EVPN
 
 # the kinds of communities: the word in /policy, the list of today
 COMMUNITY = "community"
@@ -880,7 +880,7 @@ class Map:
         for part in ("from", "action"):
             for path, _, _ in policyplaces.walk(new.get(part, {})):
                 leaves.add(leaf_name((part,) + path, self.conv.known))
-        for use in self.uses:
+        for use in self._asked(new.get("from", {})):
             refused = self.conv.refused.get((use.place, use.family))
             if refused is None:
                 if use.daemon in ("BGP", "ZEBRA"):
@@ -896,6 +896,11 @@ class Map:
         }
         if {"ipv4-prefix-list", "ipv6-prefix-list"} <= names:
             raise Refused("two prefix lists of two families in one entry")
+        evpn = into.cond.get("evpn", {})
+        if "l2vni" in evpn and evpn.setdefault("route-type", ["mac-ip"]) != ["mac-ip"]:
+            raise Refused(
+                "the L2 VNI of a route of another type than mac-ip is not asked today"
+            )
         action = into.action
         self._community_changes(entry, action)
         words = set(action.get("next-hop", {}))
@@ -979,20 +984,101 @@ class Map:
 
     # conditions
 
+    def _asked(self, cond):
+        "The bindings whose routes an entry with the conditions cond is for."
+        families = cond.get("family")
+        return [u for u in self.uses if families is None or u.family in families]
+
+    def _guarded(self, into, clause):
+        """The condition clause asks for the family or the kind of the route
+        before its value. Where its new word does not, the entry names the
+        families it is for."""
+        never = False
+        for use in self.uses:
+            table = policyfamilies.CONDITIONS.get(use.daemon, {})
+            said = policyfamilies.answer(table, clause, use.family)
+            if said is None:
+                raise Refused("it asks the routes of %s in another way today" % use)
+            never = never or said == policyfamilies.NEVER
+        if not never:
+            return
+        alike = set()
+        for daemon in {u.daemon for u in self.uses}:
+            table = policyfamilies.CONDITIONS.get(daemon, {})
+            alike |= set(table[clause][0]) if clause in table else set()
+        families = into.cond.get("family", FAMILIES)
+        both = [f for f in families if f in alike]
+        if not both:
+            raise Refused("no route has the family of every condition of the entry")
+        into.cond["family"] = both
+
+    def _works(self, into, clause):
+        """Whether the action clause does something where the entry runs.
+        Refused where it does at one binding and does not at another."""
+        works, idle = None, None
+        for use in self._asked(into.cond):
+            if use.daemon != "BGP":
+                continue
+            said = policyfamilies.answer(policyfamilies.BGP_ACTIONS, clause, use.family)
+            if said is None:
+                raise Refused("it changes the routes of %s in another way today" % use)
+            if said == policyfamilies.NEVER:
+                idle = use
+            else:
+                works = use
+        if idle is not None and works is not None:
+            raise Refused("it does nothing at %s, and works at another binding" % idle)
+        if idle is not None:
+            self._idle(clause, "for the routes of " + idle.family)
+        return idle is None
+
+    def _idle(self, clause, where):
+        self.conv.result.note(
+            self.line(),
+            "route-map %s: %s does nothing %s" % (self.name, clause, where),
+        )
+
+    def _session_works(self, into, clause, version):
+        """Whether the address of the sender is one of version, so that
+        clause takes it. Refused where the file does not say it."""
+        found = {
+            u.session
+            for u in self._asked(into.cond)
+            if u.place not in policyplaces.SENDING
+        }
+        if not found or found == {version}:
+            return True
+        if None in found or version in found:
+            raise Refused("the family of the session is not known, or not one")
+        self._idle(clause, "over an IPv%d session" % found.pop())
+        return False
+
+    def _one_sender(self):
+        """Refuse a question for the sender where a leaked route can come:
+        today it is asked as a route of this router."""
+        for use in self.uses:
+            if self.conv.leaks and use.place not in policyplaces.RECEIVING:
+                raise Refused(
+                    "a leaked route has another neighbor there today: %s" % use
+                )
+
     def _next_hop_asked(self, family, new):
         """Refuse a condition on the next hop where BGP asks for it only in
         routes of one family today, by the family of the route."""
         for use in self.uses:
             if use.daemon != "BGP":
                 continue
-            if use.family not in [family + end for end in PLAIN_FAMILIES]:
-                raise Refused("it asks no route of %s today" % use.family)
             for one in self.lists.tree.lists["prefix-list"][new].get("prefix", []):
                 net = ipaddress.ip_network(one["ip-prefix"])
                 if family == "ipv4" and ipaddress.IPv4Address(0) in net:
                     raise Refused(
                         "the list also takes 0.0.0.0, which an IPv4 route with an "
                         "IPv6 next hop has today"
+                    )
+                if family == "ipv6" and net.overlaps(MAPPED):
+                    raise Refused(
+                        "the list also takes mapped IPv4 addresses, which are IPv4 "
+                        "next hops afterwards"
                     )
 
     def _blackhole(self):
@@ -1024,6 +1110,8 @@ class Map:
                 "the receiver at one binding of the map, the sender at another"
             )
         word = "sent-to" if receiver and sending else "received-from"
+        if word == "received-from":
+            self._one_sender()
         address = value.get("peer-ipv4-address") or value.get("peer-ipv6-address")
         if address:
             if word == "sent-to":
@@ -1047,6 +1135,7 @@ class Map:
 
     def _match(self, into, name, identity, value):
         value = _plain_keys(value)
+        self._guarded(into, name)
         cond = into.cond
         put = into.put
         listed = value.get("list-name")
@@ -1075,7 +1164,10 @@ class Map:
                 raise Refused("the interface any")
             put(cond, ("next-hop", "interface"), value["interface"])
         elif name in ("ipv4-nexthop", "ipv6-nexthop"):
-            put(cond, ("next-hop", "address"), value[name.split("-")[0] + "-address"])
+            address = ipaddress.ip_address(value[name.split("-")[0] + "-address"])
+            if not int(address) or getattr(address, "ipv4_mapped", None):
+                raise Refused("the next hop %s" % address)
+            put(cond, ("next-hop", "address"), str(address))
         elif name in (
             "match-metric",
             "match-tag",
@@ -1099,6 +1191,7 @@ class Map:
         elif name in ("ip-route-source", "ip-route-source-prefix-list"):
             if self.places & set(policyplaces.SENDING):
                 raise Refused("the source of a route is its receiver there today")
+            self._one_sender()
             find = (
                 self.lists.prefix_list
                 if name.endswith("prefix-list")
@@ -1224,7 +1317,8 @@ class Map:
         ):
             self._next_hop(into, name, value)
         elif name in ("ipv4-vpn-address", "ipv6-vpn-address"):
-            put(act, ("vpn-export-next-hop",), value[name[:4] + "-address"])
+            if self._works(into, name):
+                put(act, ("vpn-export-next-hop",), value[name[:4] + "-address"])
         elif name.startswith("as-path-"):
             self._as_path(into, name[len("as-path-") :], value)
         elif "comm-list" in name:
@@ -1269,6 +1363,9 @@ class Map:
             put(act, ("forwarding-address",), value["ipv6-address"])
         elif name == "src-address":
             (new,) = value.values()
+            for use in self._asked(into.cond):
+                if ("ipv6" in (use.family or "")) != (":" in new):
+                    raise Refused("a source address of the other family at %s" % use)
             put(act, ("source-address",), new)
         else:
             raise Refused(NO_WORD % name)
@@ -1341,18 +1438,25 @@ class Map:
             word = "peer-address" if value["preference"] else ""
         elif text in ("peer-address", "unchanged"):
             word = text
-        if word == "":
+        if word == "" or (name == "ipv6-prefer-global" and not value["preference"]):
             return
-        if name in ("ipv6-nexthop-global", "ipv6-next-hop") and (
-            "import-policy" in self.places
+        if not self._works(into, name):
+            return
+        if word == "peer-address" and not self._session_works(
+            into, name, 6 if six else 4
+        ):
+            return
+        if (
+            name.startswith("ipv6-")
+            and name != "ipv6-prefer-global"
+            and ("import-policy" in self.places)
         ):
             raise Refused(
                 "the link-local next hop of the neighbor stays beside it today"
-                if name == "ipv6-nexthop-global"
+                if name != "ipv6-next-hop"
                 else "the global next hop of the neighbor stays beside it today"
             )
         if word:
-            self._one_family(six, name)
             if word == "peer-address":
                 sending = self.places & set(policyplaces.SENDING)
                 if sending and self.places - set(policyplaces.SENDING):
@@ -1366,22 +1470,13 @@ class Map:
         elif name == "ipv6-next-hop":
             into.put(act, ("next-hop", "ipv6-link-local"), value["ipv6-address"])
         elif name == "ipv6-prefer-global":
-            if value["preference"]:
-                into.put(act, ("next-hop", name), [None])
+            if self.places - {"import-policy"}:
+                raise Refused("it works on received routes alone today")
+            into.put(act, ("next-hop", name), [None])
         else:
             into.put(
                 act, ("next-hop", "ipv4-address"), str(ipaddress.IPv4Address(text))
             )
-
-    def _one_family(self, six, name):
-        """A word for the next hop counts for one family today and for both
-        afterwards."""
-        for use in self.uses:
-            if use.family is None or use.family.startswith("ipv6") != six:
-                raise Refused(
-                    "%s works for one family today, and the map is bound at %s"
-                    % (name, use)
-                )
 
     def _as_path(self, into, what, value):
         act = into.action
@@ -1554,6 +1649,7 @@ class Conversion:
                 why = "BGP in the classic format: convert.py file converts it first"
             self.result.refuse(line, "%s: %s" % (text, why))
         self.uses = uses + lines_uses
+        self.leaks = policyplaces.leaks(doc)
         self.uses_of = {}
         for use in self.uses:
             if use.kind == "route-map":

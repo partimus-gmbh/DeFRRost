@@ -8,6 +8,7 @@ section and the classic lines, each with its place, its families and the
 line it stands on.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -52,6 +53,8 @@ FILTERS = {"install-filter": "install-filter", "next-hop-tracking": "next-hop-fi
 # the places where a peer of the route is this router itself
 OWN_ROUTES = ("network", "aggregate", "redistribute", "default-originate")
 SENDING = ("export-policy", "unsuppress-policy")
+# the routes of a neighbor as they come
+RECEIVING = ("import-policy", "allow-own-as-policy")
 # what is written there goes to a neighbor
 SENT = SENDING + ("advertise-policy",)
 # a route that nothing decides empties the kernel there
@@ -75,6 +78,7 @@ class Use:
         self.line = line
         self.path = path
         self.peer = peer
+        self.session = None
 
     @property
     def daemon(self):
@@ -213,17 +217,35 @@ def section_uses(doc, lines):
                 continue
             peer = None
             if any(n in names for n in NEIGHBORS):
-                peer = peer_of(path, around, doc)
+                peer = neighbor_says(path, around, external)
             family = _family(path) or _table_family(around)
             uses.append(Use("route-map", value, place, family, line, path, peer))
+            if place == "import-policy":
+                uses[-1].session = neighbor_says(path, around, session)
         elif leaf in ("import-prefix-list", "export-prefix-list"):
             uses.append(Use("prefix-list", value, leaf, _family(path), line, path))
     return uses, unknown
 
 
-def peer_of(path, around, doc):
-    """Whether the neighbors at path are external: True, False, or None
-    where the section does not say it for all of them alike."""
+def leaks(doc):
+    """Whether routes of one table are copied into another one, where a
+    copy stands as a route of this router."""
+    words = {"vpn-leaking", "l3vpn", "l2vpn-evpn", "ipv4-vpn", "ipv6-vpn"}
+    return any(words & set(path) for path, _, _ in walk(doc))
+
+
+def session(bgp, entry):
+    """The version of the addresses of the session of a neighbor entry, or
+    None: that of an interface is found while it runs."""
+    try:
+        return ipaddress.ip_address(entry["address"]).version
+    except (KeyError, ValueError):
+        return None
+
+
+def neighbor_says(path, around, says):
+    """What says(instance, entry) gives for the neighbors at path, or None
+    where it is not the same for all of them."""
     names = [p for p in path if isinstance(p, str)]
     kind = next(n for n in names if n in NEIGHBORS)
     bgp = None
@@ -234,12 +256,12 @@ def peer_of(path, around, doc):
     if bgp is None:
         return None
     if kind in ("neighbor", "interface-neighbor"):
-        return external(bgp, bgp[kind][path[path.index(kind) + 1]])
+        return says(bgp, bgp[kind][path[path.index(kind) + 1]])
     members = bgp.get("neighbor", []) + bgp.get("interface-neighbor", [])
     if kind == "group":
         name = bgp[kind][path[path.index(kind) + 1]]["name"]
         members = [m for m in members if m.get("group") == name]
-    found = {external(bgp, m) for m in members}
+    found = {says(bgp, m) for m in members}
     return found.pop() if len(found) == 1 else None
 
 
