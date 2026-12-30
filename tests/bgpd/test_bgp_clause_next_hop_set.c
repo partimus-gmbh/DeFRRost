@@ -92,7 +92,7 @@ static bool word_due(enum word word, const char *before)
 	};
 	const uint16_t kept = BATTR_RMAP_LABEL_RECEIVED;
 	const uint16_t due[WORDS] = {
-		[SELF] = BATTR_RMAP_NEXTHOP_PEER_ADDRESS | BATTR_RMAP_LABEL_OWN,
+		[SELF] = BATTR_RMAP_NEXTHOP_PEER_ADDRESS,
 		[UNCHANGED] = BATTR_RMAP_NEXTHOP_UNCHANGED | kept,
 		[KEEP_IPV4] = (mapped ? BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED
 				      : BATTR_RMAP_IPV4_NHOP_CHANGED) |

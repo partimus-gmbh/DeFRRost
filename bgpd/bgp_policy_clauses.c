@@ -165,16 +165,70 @@ const struct policy_condition_type bgp_policy_next_hop_blackhole = {
 	.answers = CONDITION,
 };
 
+/*
+ * An action that sets the next hop begins with the one the route came with, so
+ * nothing is left of what an earlier entry set. Returns the attribute.
+ */
+static struct attr *next_hop_begin(struct bgp_policy_object *obj)
+{
+	struct attr *attr = obj->path.attr;
+
+	UNSET_FLAG(attr->rmap_change_flags, BATTR_RMAP_OF_A_NEXT_HOP | BATTR_RMAP_LABEL_RECEIVED);
+	if (obj->next_hop_set) {
+		bgp_attr_next_hop_copy(attr, &obj->came);
+	} else {
+		obj->came = (struct attr){};
+		bgp_attr_next_hop_copy(&obj->came, attr);
+	}
+	obj->next_hop_set = true;
+	return attr;
+}
+
+static void next_hop_clear(struct attr *attr)
+{
+	attr->nexthop.s_addr = INADDR_ANY;
+	attr->mp_nexthop_global_in.s_addr = INADDR_ANY;
+	memset(&attr->mp_nexthop_global, 0, sizeof(attr->mp_nexthop_global));
+	memset(&attr->mp_nexthop_local, 0, sizeof(attr->mp_nexthop_local));
+}
+
+/* The address is the one of the session, written into the packet of each neighbor. */
 static void next_hop_self(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_object *obj = object;
+	struct attr *attr = next_hop_begin(object);
+
+	next_hop_clear(attr);
+	/* the family is the session's, for all others the caller has set it */
+	if (prefix->family == AF_EVPN && obj->sent_to)
+		attr->mp_nexthop_len = bgp_evpn_self_nexthop_afi(obj->sent_to) == AFI_IP6
+					       ? BGP_ATTR_NHLEN_IPV6_GLOBAL
+					       : BGP_ATTR_NHLEN_IPV4;
+	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_NEXTHOP_PEER_ADDRESS);
 }
 
 static void next_hop_unchanged(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+	struct attr *attr = next_hop_begin(obj);
+
+	obj->next_hop_set = false;
+	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_NEXTHOP_UNCHANGED | BATTR_RMAP_LABEL_RECEIVED);
 }
 
 static void next_hop_keep_label(const void *value, const struct prefix *prefix, void *object)
 {
+	struct attr *attr = next_hop_begin(object);
+	struct prefix hop;
+
+	address_as_prefix(value, &hop);
+	/* an IPv6 route is told an IPv4 next hop in its mapped form, all others as it is */
+	bgp_attr_next_hop_set(attr, &hop, prefix->family == AF_INET6 ? AF_INET6 : hop.family);
+	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED);
+	if (BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr))
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED);
+	else
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
 }
 
 const struct policy_action_type bgp_policy_set_next_hop_self = {

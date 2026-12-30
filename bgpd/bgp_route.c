@@ -709,7 +709,9 @@ void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct
 		bgp_adv_label(dest, pi, to, afi, safi, attr, labels, num_labels);
 		return;
 	}
-	if (bgp_path_adv_nh_bound_label(pi, to, afi, safi)) {
+	/* a policy that kept the next hop or named another keeps the label */
+	if (!(attr && CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED)) &&
+	    bgp_path_adv_nh_bound_label(pi, to, afi, safi)) {
 		labels[0] = bgp_mplsvpn_nh_label_bind_get_label(pi);
 		*num_labels = 1;
 		return;
