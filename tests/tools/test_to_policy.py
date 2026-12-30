@@ -1179,6 +1179,32 @@ def test_the_next_hop_that_an_entry_before_set(asked):
     convert(guard_lists(), a_map(*entries), use)
 
 
+NO_COMMUNITY = (BGP + "set-extcommunity-none", {BGP + "extcommunity-none": True})
+L3VNI = (BGP + "set-evpn-l3vni", {BGP + "evpn-l3vni": 5010})
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        entry(20, sets=[L3VNI]),
+        entry(
+            20, match=[(BGP + "match-vpn-dataplane", {BGP + "vpn-dataplane": "vxlan"})]
+        ),
+        entry(20, match=[(BGP + "evpn-l3vni", {BGP + "evpn-l3vni": 5010})]),
+    ],
+)
+def test_the_encapsulation_that_goes_with_the_communities(later):
+    "A label is a VNI or not by it, and a policy reads it anew."
+    first = entry(sets=[NO_COMMUNITY], **{"exit-policy": "next"})
+    use = bound(family="l2vpn-evpn")
+    (why,) = refusals(a_map(first, later), use)
+    assert "the encapsulation that goes with the extended communities" in why
+    convert(a_map(later), use)
+    if "set-action" in later:
+        (why,) = refusals(a_map(entry(sets=[NO_COMMUNITY, L3VNI])), use)
+        assert "the encapsulation that goes with the extended communities" in why
+
+
 def test_the_igp_metric_beside_a_change_of_the_metric():
     "A route without one gives its metric, which is changed behind it today."
     igp = (BGP + "aigp-metric", {BGP + "aigp-metric": "igp-metric"})
