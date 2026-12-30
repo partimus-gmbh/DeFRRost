@@ -785,8 +785,8 @@ struct frr_yang_module_info {
 	 * none) whose change also runs validate_candidate and apply_ahead: the
 	 * nodes this module's rules read beside its own, such as the vrf leaf
 	 * of the l3vpn entry that frr-bgp augments, which names the VRF of the
-	 * tenant's BGP, or the operands of a route-map's clause. A change of such a node, or one that goes with a
-	 * deleted ancestor, counts as a change of this module. A path names
+	 * tenant's BGP. A change of such a node, or one that goes with a deleted
+	 * ancestor, counts as a change of this module. A path names
 	 * the node with everything below it: a change of a descendant counts
 	 * too.
 	 */
@@ -1058,7 +1058,7 @@ struct nb_transaction_applied_args {
  * the commit of a vty, of a backend of mgmtd and in mgmtd's own part of a
  * commit; never for an aborted transaction or one whose APPLY failed.
  * After its functions the policy hold ends (lib/policy_hold.h): the
- * daemon's hooks of route-maps and lists have not run yet.
+ * daemon's hooks of access lists and its step have not run yet.
  */
 DECLARE_HOOK(nb_transaction_applied, (const struct nb_transaction_applied_args *args), (args));
 

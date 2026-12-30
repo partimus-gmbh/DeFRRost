@@ -299,7 +299,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	 * alone is no transition of the import.
 	 *
 	 * The transitions to act on: an import off before and after (a
-	 * route-target or a route-map staged where nothing imports) is written
+	 * route-target or a policy staged where nothing imports) is written
 	 * and nothing else, it has nothing to withdraw, install or ask a peer
 	 * for (a peer that can neither replay nor refresh would be reset for
 	 * it). The export keeps its transitions: a named-only export (`import

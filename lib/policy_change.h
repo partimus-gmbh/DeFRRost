@@ -5,9 +5,8 @@
 
 /*
  * What a commit changes of the policies: the changes of a module whose
- * container "lib" holds lists of policies by name (a route-map, an access- or
- * prefix-list), each with its entries by "sequence", as one change for each
- * policy and each entry of it.
+ * container "lib" holds lists of policies by name (an access-list), each with
+ * its entries by "sequence", as one change for each policy and each entry of it.
  */
 
 #ifndef _FRR_POLICY_CHANGE_H

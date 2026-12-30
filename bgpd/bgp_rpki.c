@@ -584,7 +584,7 @@ static bool rpki_safi_revalidated(safi_t safi)
 
 /*
  * The subtree of prefix in bgp's table of afi and safi revalidated, then the
- * VPN exports and imports whose route-map reads the answer.
+ * VPN exports and imports whose policy reads the answer.
  */
 static void rpki_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
 				   const struct prefix *prefix)
@@ -623,13 +623,13 @@ static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_
 /*
  * Locally originated routes (e.g., 'network' statement) have no adj_in
  * entry, so re-running the inbound policy does not cover them.  Force
- * re-advertisement so the outbound route-map re-evaluates the RPKI state.
+ * re-advertisement so the outbound policy re-evaluates the RPKI state.
  * If we have something like:
  * route-map out deny 10
  *   match rpki invalid
  * route-map out permit 20
  * Then a locally originated route that becomes RPKI invalid needs to be
- * re-evaluated against the route-map, and if we don't force
+ * re-evaluated against the policy, and if we don't force
  * re-advertisement, it won't be.
  */
 static void revalidate_local_routes(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_t afi,
@@ -692,7 +692,7 @@ static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
 		}
 	}
 	/*
-	 * The route-maps of the VPN policies read the answers too. A stored
+	 * The policies of the VPN routes read the answers too. A stored
 	 * route that the inbound re-run leaves as it was asks none of them.
 	 */
 	vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);

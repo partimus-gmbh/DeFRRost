@@ -4,7 +4,7 @@
  */
 
 /*
- * One object per name for route-maps and the lists they and the daemons read.
+ * One object per name for policies and the lists they and the daemons read.
  *
  * There is one object for each kind, address family, space and name. A
  * change exchanges what the object holds, never the object: whoever holds
@@ -17,8 +17,8 @@
  *
  * A change is an edit: a part of the content goes out, another comes in,
  * and the engine of the kind links and unlinks them. The engine decides
- * what a part is, the whole content (a route-map) or one entry (a
- * prefix-list, where one entry of many changes).
+ * what a part is, the whole content (a policy) or one entry (an
+ * access-list, where one entry of many changes).
  *
  * In a commit (policy_commit_begin()) the edits are kept in their order.
  * Its end frees what went out, so what a reader took from the old content
@@ -42,6 +42,7 @@ extern "C" {
 /* The kinds of policy objects. */
 enum policy_kind {
 	POLICY_ACCESS_LIST,
+	/* the filters that BGP neighbors send (orf_prefix_list.h) */
 	POLICY_PREFIX_LIST,
 	/* the kinds of bgpd, which is their engine */
 	POLICY_AS_PATH_LIST,

@@ -570,7 +570,7 @@ struct bgp_static {
 	/* Atomic set reference count (ie cause of pathlimit) */
 	uint32_t atomic;
 
-	/* BGP redistribute route-map.  */
+	/* BGP redistribute policy.  */
 	struct bgp_rmap rmap;
 
 	/* Route Distinguisher */
@@ -614,7 +614,7 @@ struct bgp_aggregate {
 	/** Match only equal MED. */
 	bool match_med;
 
-	/* Route-map for aggregated route. */
+	/* Policy for aggregated route. */
 	struct bgp_rmap rmap;
 
 	/* More-specific active routes contributing to this aggregate,
@@ -1052,7 +1052,7 @@ extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,
 /*
  * The labels pi of dest goes to `to` with as it is now, at most
  * BGP_MAX_LABELS. attr is what goes with them (NULL: not known yet), with
- * the EVPN labels the outbound route-map set. A local label that is not
+ * the EVPN labels the outbound policy set. A local label that is not
  * allocated yet is MPLS_INVALID_LABEL in labels[0].
  */
 /*

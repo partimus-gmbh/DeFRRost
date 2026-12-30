@@ -1115,7 +1115,6 @@ bool bgp_model_group_name_refused(const char *name, char *text, size_t size)
 {
 	union sockunion su;
 
-	/* as route_match_peer_compile() reads the argument of match peer */
 	if (!strcmp(name, "local")) {
 		strlcpy(text,
 			"a route-map's match peer reads this name as the word local, not as a group",

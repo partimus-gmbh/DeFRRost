@@ -3234,7 +3234,7 @@ void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl)
 
 /*
  * The one writer of what a neighbor may send with an AS of this router in the
- * path: the value and its route-map. When one of them is another now the VRFs
+ * path: the value and its policy. When one of them is another now the VRFs
  * are asked again for the routes that are here, and it answers true: the caller
  * asks the neighbor again.
  */
@@ -3306,7 +3306,7 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_WEIGHT))
 		PEER_ATTR_INHERIT(peer, group, weight[afi][safi]);
 
-	/* default-originate route-map */
+	/* default-originate policy */
 	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_DEFAULT_ORIGINATE))
 		PEER_RMAP_ATTR_INHERIT(peer, group, default_rmap[afi][safi]);
 
@@ -5439,7 +5439,7 @@ void bgp_free(struct bgp *bgp)
 			bgp_table_finish(&bgp->distance_table[afi][safi]);
 		rmap = &bgp->table_map[afi][safi];
 		bgp_rmap_bind(rmap, NULL);
-		/* Free advertise command route-map */
+		/* Free advertise command policy */
 		rmap = &bgp->adv_cmd_rmap[afi][safi];
 		bgp_rmap_bind(rmap, NULL);
 	}
@@ -8443,7 +8443,7 @@ int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, co
 	/* Set configuration on peer. */
 	filter = &peer->filter[afi][safi];
 	/*
-	 * If the neighbor is configured with the same route-map
+	 * If the neighbor is configured with the same policy
 	 * again then, ignore the duplicate configuration.
 	 */
 	if (filter->map[direct].name && strcmp(filter->map[direct].name, name) == 0)
@@ -8483,7 +8483,7 @@ int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, co
 	return 0;
 }
 
-/* Unset route-map from the peer. */
+/* Unset policy from the peer. */
 int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 {
 	struct peer *member;
@@ -8580,7 +8580,7 @@ int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi, const cha
 	return 0;
 }
 
-/* Unset route-map from the peer. */
+/* Unset policy from the peer. */
 int peer_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct peer *member;

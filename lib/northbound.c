@@ -2620,7 +2620,7 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 {
 	struct nb_transaction_applied_args args = {};
 
-	/* the hooks of route-maps and lists wait for the whole transaction */
+	/* the hooks of lists and the step of the policies wait for the whole transaction */
 	policy_hold_begin();
 	hook_call(nb_transaction_apply_begin);
 	nb_transaction_apply_ahead(transaction);

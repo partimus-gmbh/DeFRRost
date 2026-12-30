@@ -1001,7 +1001,7 @@ static void frr_config_read_in(struct event *t)
 /*
  * A daemon whose client of mgmtd asks for its full configuration first
  * (config_first) reads its own file once that configuration is applied,
- * so that a name the file binds (a route-map of a redistribution, an
+ * so that a name the file binds (a policy of a redistribution, an
  * access-class) names an object that is there. At most VTY_NB_WAIT_SEC:
  * without mgmtd the file is read after it, logged.
  */

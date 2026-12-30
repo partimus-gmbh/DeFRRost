@@ -316,7 +316,7 @@ struct bgp_redist {
 	uint8_t redist_metric_flag;
 	uint32_t redist_metric;
 
-	/* BGP redistribute route-map.  */
+	/* BGP redistribute policy.  */
 	struct bgp_rmap rmap;
 };
 
@@ -900,7 +900,7 @@ struct bgp {
 #define BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS (1ULL << 47)
 /* Shutdown without sending notification (for HA standby transition) */
 #define BGP_FLAG_SHUTDOWN_NO_NOTIFY (1ULL << 48)
-/* default-originate with set-only route-map works even with empty table */
+/* default-originate with set-only policy works even with empty table */
 #define BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL (1ULL << 49)
 #define BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6		 (1ULL << 50)
 /* the default of a new peer, PEER_FLAG_CONNECT_RETRY_BACKOFF */
@@ -1016,7 +1016,7 @@ struct bgp {
 	/* BGP-LS specific data */
 	struct bgp_ls *ls_info;
 
-	/* BGP table route-map.  */
+	/* BGP table policy.  */
 	struct bgp_rmap table_map[AFI_MAX][SAFI_MAX];
 
 	/* BGP redistribute configuration. */
@@ -1055,7 +1055,7 @@ struct bgp {
 	struct hash *pbr_rule_hash;
 	struct hash *pbr_action_hash;
 
-	/* timer to re-evaluate neighbor default-originate route-maps */
+	/* timer to re-evaluate neighbor default-originate policies */
 	struct event *t_rmap_def_originate_eval;
 	uint16_t rmap_def_originate_eval_timer;
 #define RMAP_DEFAULT_ORIGINATE_EVAL_TIMER 5
@@ -1197,7 +1197,7 @@ struct bgp {
 	/* list of corresponding l2vnis (struct evpn_bd) */
 	struct list *l2vnis;
 
-	/* route map for advertise ipv4/ipv6 unicast (type-5 routes) */
+	/* policy for advertise ipv4/ipv6 unicast (type-5 routes) */
 	struct bgp_rmap adv_cmd_rmap[AFI_MAX][SAFI_MAX];
 
 	struct vpn_policy vpn_policy[AFI_MAX];
@@ -1446,7 +1446,7 @@ static inline bool bgp_nexthop_has_link_local(const struct bgp_nexthop *nh)
 
 #define BGP_ADDPATH_TX_ID_FOR_DEFAULT_ORIGINATE 1
 
-/* Route map direction */
+/* Policy direction */
 #define RMAP_IN  0
 #define RMAP_OUT 1
 #define RMAP_MAX 2
@@ -2291,7 +2291,7 @@ struct peer {
 	 */
 	bool md5_installed;
 
-	/* default-originate route-map.  */
+	/* default-originate policy.  */
 	struct bgp_rmap default_rmap[AFI_MAX][SAFI_MAX];
 
 #ifdef DEV_BUILD
@@ -2525,7 +2525,7 @@ struct peer {
 	 */
 	struct own_as_setting own_as[AFI_MAX][SAFI_MAX];
 
-	/* allowas-in with route-map. */
+	/* allowas-in with policy. */
 	struct bgp_rmap allowas_in_rmap[AFI_MAX][SAFI_MAX];
 
 	/* soo */
@@ -2690,7 +2690,7 @@ struct peer {
 DECLARE_QOBJ_TYPE(peer);
 
 /* Inherit peer attribute from peer-group. */
-/* A route-map: the member is a user of the group's map like the group. */
+/* A policy: the member is a user of the group's map like the group. */
 #define PEER_RMAP_ATTR_INHERIT(peer, group, attr)                                                 \
 	bgp_rmap_bind(&(peer)->attr, (group)->conf->attr.name)
 #define PEER_ATTR_INHERIT(peer, group, attr)                                   \
