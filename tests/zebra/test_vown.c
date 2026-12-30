@@ -85,6 +85,17 @@ struct world {
 		uint32_t made, held, addr;
 		uint32_t news_hold, news_addr;
 		uint32_t seen; /* the MAC it has for zebra */
+		/* a request was on its way when it went, and can have come to the next one */
+		uint32_t strays;
+		/* held and in no file: that one could not be written */
+		uint32_t bare_hold;
+		/* it is the one that zebra's record of the ifindex is about, by its name */
+		uint32_t named;
+		/*
+		 * A request for the one before hit it, and zebra went before it was told of the
+		 * change: nothing says whose that is
+		 */
+		uint32_t hit;
 	} dev[SLOTS + 1];
 	struct {
 		uint32_t entry, filter, news_entry, news_filter;
@@ -102,6 +113,13 @@ struct world {
 	struct vown_elect elect[ELECTS];
 	struct vown_dev rec[RECS]; /* of a zebra that is not there: its file */
 	uint32_t commit;	   /* what is configured, an index of the walk's commits */
+	/* the run directory takes nothing, and the file is what it was when that began */
+	uint32_t full;
+	struct on_disk {
+		uint32_t used, ifindex, mac, made;
+		uint32_t addrs; /* a bit for each list */
+		uint32_t entry, filter;
+	} disk[RECS];
 
 	/* vrrpd */
 	uint32_t vrrpd, told_to_end;
@@ -139,14 +157,15 @@ enum refusals {
 };
 
 /* what a fault can be */
-#define F_DEVICE 0x01 /* deleted, made again with the same or another ifindex */
-#define F_MAC	 0x02 /* another MAC */
-#define F_HAND	 0x04 /* an address, the filter or the entry is taken off */
-#define F_FLAP	 0x08 /* the parent goes down and up: a held device has its carrier again */
-#define F_KILL	 0x10 /* a daemon is killed, and comes back */
-#define F_HANG	 0x20 /* vrrpd hangs, and goes on */
-#define F_STOP	 0x40 /* a daemon or all of FRR is stopped, and started */
-#define F_FILE	 0x80 /* zebra is killed and its file is lost */
+#define F_DEVICE 0x01  /* deleted, made again with the same or another ifindex */
+#define F_MAC	 0x02  /* another MAC */
+#define F_HAND	 0x04  /* an address, the filter or the entry is taken off */
+#define F_FLAP	 0x08  /* the parent goes down and up: a held device has its carrier again */
+#define F_KILL	 0x10  /* a daemon is killed, and comes back */
+#define F_HANG	 0x20  /* vrrpd hangs, and goes on */
+#define F_STOP	 0x40  /* a daemon or all of FRR is stopped, and started */
+#define F_FILE	 0x80  /* zebra is killed and its file is lost */
+#define F_FULL	 0x100 /* the run directory takes nothing any more */
 
 struct commit {
 	const char *name;
@@ -248,7 +267,8 @@ static bool today, long_run;
 
 /* ---- a state in few bits ---- */
 
-#define PACKED 52
+/* whole words, by which the hash goes */
+#define PACKED 56
 
 struct bits {
 	uint8_t b[PACKED + 1];
@@ -340,6 +360,10 @@ static void pack(struct bits *s, struct world *w)
 		FIELD(s, w->dev[i].news_hold, 1);
 		FIELD(s, w->dev[i].news_addr, 1);
 		FIELD(s, w->dev[i].seen, 2);
+		FIELD(s, w->dev[i].strays, 1);
+		FIELD(s, w->dev[i].bare_hold, 1);
+		FIELD(s, w->dev[i].named, 1);
+		FIELD(s, w->dev[i].hit, 1);
 		FIELD(s, w->mac[i].entry, 1);
 		FIELD(s, w->mac[i].filter, 1);
 		FIELD(s, w->mac[i].news_entry, 1);
@@ -367,6 +391,18 @@ static void pack(struct bits *s, struct world *w)
 	FIELD(s, w->own.ends, 1);
 	FIELD(s, w->own.run_last, 4);
 	FIELD(s, w->commit, 3);
+	FIELD(s, w->full, 1);
+	for (unsigned int i = 0; w->full && i < RECS; i++) {
+		FIELD(s, w->disk[i].used, 1);
+		if (!w->disk[i].used)
+			break;
+		FIELD(s, w->disk[i].ifindex, 2);
+		FIELD(s, w->disk[i].mac, 2);
+		FIELD(s, w->disk[i].made, 1);
+		FIELD(s, w->disk[i].addrs, 4);
+		FIELD(s, w->disk[i].entry, 1);
+		FIELD(s, w->disk[i].filter, 1);
+	}
 	for (unsigned int e = 0; e < ELECTS; e++) {
 		struct vown_elect *x = &w->elect[e];
 
@@ -477,6 +513,7 @@ static const char *const P_REST = "it comes to rest with something else than wha
 static const char *const P_ROUND = "it never comes to rest";
 static const char *const P_SHOWN = "a refusal that nobody is shown";
 static const char *const P_DRAWS = "the bridge hands over frames that nobody routes";
+static const char *const P_FILE = "something is in the kernel that no file names";
 static const char *const P_LOST = "a word is said that nobody hears";
 static const char *const P_CRASH = "vrrpd crashes";
 static const char *const P_TWICE = "two elections have one device, or vrrpd one election twice";
@@ -514,7 +551,7 @@ static bool answers(const struct world *w, uint32_t mac)
 {
 	uint32_t i = dev_with(w, mac);
 
-	return i && !w->dev[i].held && w->dev[i].addr;
+	return i && !w->dev[i].held && w->dev[i].addr && !w->dev[i].hit;
 }
 
 /* No host sends to the MAC of the run's device */
@@ -707,6 +744,69 @@ static void vrrpd_told_to_end(struct world *w)
 	vrrpd_may_end(w);
 }
 
+/* ---- the file ---- */
+
+/* While the file can be written it has all that a record has, from before the request on */
+static void disk_freezes(struct world *w)
+{
+	unsigned int n = 0;
+
+	memset(w->disk, 0, sizeof(w->disk));
+	for (unsigned int i = 0; i < RECS; i++) {
+		const struct vown_dev *d = &w->rec[i];
+		const struct vown_known *o = d->obj;
+		uint32_t mac = d->mac.octet[5], is = d->ifindex;
+		struct on_disk *f = &w->disk[n];
+
+		if (!d->used)
+			continue;
+		n++;
+		*f = (struct on_disk){ .used = 1, .ifindex = is, .mac = mac, .made = d->made };
+		if (o[VOWN_ADDR].shown != VOWN_NONE)
+			f->addrs |= 1u << o[VOWN_ADDR].shown;
+		if (o[VOWN_ADDR].asked != VOWN_NONE)
+			f->addrs |= 1u << o[VOWN_ADDR].asked;
+		if (w->dev[is].mac == mac)
+			f->addrs |= 1u << w->dev[is].addr;
+		f->entry = o[VOWN_ENTRY].shown == 1 || o[VOWN_ENTRY].asked == 1 ||
+			   w->mac[mac].entry;
+		f->filter = o[VOWN_FILTER].shown == 1 || o[VOWN_FILTER].asked == 1 ||
+			    w->mac[mac].filter;
+	}
+}
+
+static bool disk_has(const struct world *w, uint32_t obj, uint32_t value, uint32_t ifindex,
+		     uint32_t mac)
+{
+	for (unsigned int i = 0; i < RECS; i++) {
+		const struct on_disk *f = &w->disk[i];
+
+		if (!f->used || f->mac != mac)
+			continue;
+		if (obj == VOWN_ENTRY	 ? f->entry
+		    : obj == VOWN_FILTER ? f->filter
+					 : f->ifindex == ifindex && (obj == VOWN_HOLD ||
+								     (f->addrs & (1u << value))))
+			return true;
+	}
+	return false;
+}
+
+/* The wire answers by itself: what is asked for is not said to the kernel */
+static bool refuses_itself(const struct world *w, const struct vown_dev *d,
+			   const struct vown_act *act)
+{
+	uint32_t mac = d->mac.octet[5];
+
+	/* the ifindex is another device's */
+	if (act->obj <= VOWN_ADDR && !d->there && w->dev[d->ifindex].seen &&
+	    w->dev[d->ifindex].seen != mac && !w->dev[d->ifindex].strays)
+		return true;
+	return w->full && act->value && act->obj >= VOWN_ADDR && act->obj <= VOWN_FILTER &&
+	       !vrrpd_rule("zebra: a put waits for its record") &&
+	       !disk_has(w, act->obj, act->value, d->ifindex, mac);
+}
+
 /* ---- zebra ---- */
 
 static void zebra_gone(struct world *w, uint32_t how)
@@ -727,7 +827,14 @@ static void zebra_gone(struct world *w, uint32_t how)
 	w->eof_v = w->eof_v || w->session;
 	w->session = w->eof_z = w->n_z = 0;
 	w->zebra = how;
-	for (unsigned int i = 0; i < RECS; i++)
+	for (unsigned int i = 0; i < RECS && w->full; i++)
+		if (w->disk[i].used) {
+			file[n].used = true;
+			file[n].ifindex = w->disk[i].ifindex;
+			file[n].mac = (struct ethaddr)MAC(w->disk[i].mac);
+			file[n++].made = w->disk[i].made;
+		}
+	for (unsigned int i = 0; i < RECS && !w->full; i++)
 		if (w->rec[i].used && !today) {
 			file[n].used = true;
 			file[n].ifindex = w->rec[i].ifindex;
@@ -741,7 +848,11 @@ static void zebra_gone(struct world *w, uint32_t how)
 	memset(w->link, 0, sizeof(w->link));
 	w->n_link = 0;
 	for (unsigned int i = 1; i <= SLOTS; i++) {
+		w->dev[i].hit = w->dev[i].hit ||
+				(w->dev[i].mac && !w->dev[i].named && !w->dev[i].made &&
+				 (w->dev[i].held || w->dev[i].addr));
 		w->dev[i].news_hold = w->dev[i].news_addr = w->dev[i].seen = 0;
+		w->dev[i].strays = 0;
 		w->mac[i].news_entry = w->mac[i].news_filter = 0;
 	}
 }
@@ -759,8 +870,9 @@ static void to_vrrpd(struct world *w, const struct vown_act *act)
 static void zebra_does(struct world *w, const struct vown_ev *ev)
 {
 	struct vown_act acts[RECS * VOWN_OBJS + ELECTS * 3 + 1];
+	struct vown_ev no[RECS * VOWN_OBJS];
+	unsigned int n, n_no = 0;
 	bool ends = false;
-	unsigned int n;
 
 	w->own.elect = w->elect;
 	w->own.n_elect = ELECTS;
@@ -775,6 +887,15 @@ static void zebra_does(struct world *w, const struct vown_ev *ev)
 
 		switch (acts[i].type) {
 		case VOWN_ACT_ASK:
+			if (refuses_itself(w, d, &acts[i])) {
+				no[n_no++] = (struct vown_ev){
+					.type = VOWN_EV_ANSWER,
+					.obj = acts[i].obj,
+					.ifindex = d->ifindex,
+					.mac = d->mac,
+				};
+				break;
+			}
 			if (req->phase || !key) {
 				fprintf(stderr, "obj %u value %u key %u phase %u ev %u\n",
 					acts[i].obj, acts[i].value, key, req->phase, ev->type);
@@ -816,6 +937,24 @@ static void zebra_does(struct world *w, const struct vown_ev *ev)
 			break;
 		}
 	}
+	for (uint32_t i = 1; i <= SLOTS; i++) {
+		bool strays = false, there = false;
+
+		for (unsigned int r = 0; r < RECS; r++) {
+			const struct vown_dev *d = &w->rec[r];
+
+			if (!d->used || d->ifindex != i)
+				continue;
+			strays = strays || d->mac.octet[5] != w->dev[i].seen;
+			there = there || (d->there && d->mac.octet[5] == w->dev[i].mac);
+		}
+		w->dev[i].strays = w->dev[i].strays && strays;
+		w->dev[i].named = w->dev[i].named || (there && !unread(w, i));
+		w->dev[i].hit = w->dev[i].hit && !there;
+		w->dev[i].bare_hold = w->dev[i].bare_hold && (w->full || !there);
+	}
+	for (unsigned int i = 0; i < n_no; i++)
+		zebra_does(w, &no[i]);
 	for (uint32_t e = 0; e < ELECTS; e++)
 		for (uint32_t o = 0; o < e; o++)
 			for (unsigned int l = 0; w->elect[e].run && l < w->elect[e].runs.n; l++)
@@ -838,6 +977,9 @@ static void zebra_link(struct world *w, uint32_t i, uint32_t mac, bool there, bo
 		.type = VOWN_EV_LINK, .ifindex = i, .mac = MAC(mac), .there = there, .made = made
 	};
 
+	if (w->dev[i].seen && w->dev[i].seen != (there ? mac : 0) &&
+	    (w->req[i][VOWN_HOLD].phase || w->req[i][VOWN_ADDR].phase))
+		w->dev[i].strays = 1;
 	w->dev[i].seen = there ? mac : 0;
 	zebra_does(w, &ev);
 }
@@ -867,22 +1009,22 @@ static void zebra_starts(struct world *w)
 		w->dev[i].seen = w->dev[i].mac;
 	for (unsigned int i = 0; i < RECS; i++) {
 		uint32_t ifindex = file[i].ifindex ?: dev_with(w, file[i].mac.octet[5]);
+		const struct vown_ev old = { .type = VOWN_EV_FOUND, .mac = file[i].mac };
+		/* the rule of found_mac() */
+		bool same = ifindex && w->dev[ifindex].mac && w->dev[ifindex].named &&
+			    w->dev[ifindex].mac != file[i].mac.octet[5];
+		uint32_t mac = same ? w->dev[ifindex].mac : file[i].mac.octet[5];
 		struct vown_ev ev = { .type = VOWN_EV_FOUND,
 				      .ifindex = ifindex,
-				      .mac = file[i].mac,
+				      .mac = MAC(mac),
 				      .made = ifindex && w->dev[ifindex].made,
-				      .there = ifindex &&
-					       w->dev[ifindex].mac == file[i].mac.octet[5] };
+				      .there = ifindex && w->dev[ifindex].mac == mac };
 
-		if (file[i].used)
-			zebra_does(w, &ev);
-	}
-	/* one of the file has another MAC now, or its ifindex is another device's */
-	for (unsigned int i = 0; i < RECS; i++) {
-		uint32_t at = file[i].ifindex;
-
-		if (file[i].used && at && w->dev[at].mac && w->dev[at].mac != file[i].mac.octet[5])
-			zebra_link(w, at, w->dev[at].mac, true, w->dev[at].made);
+		if (!file[i].used)
+			continue;
+		zebra_does(w, &ev);
+		if (same)
+			zebra_does(w, &old);
 	}
 }
 
@@ -913,7 +1055,8 @@ static bool owned(const struct world *w, uint32_t mac)
 	return false;
 }
 
-static void vrrpd_connects(struct world *w)
+/* dies: it says what it runs, and is gone before its session has begun */
+static void vrrpd_connects(struct world *w, bool dies)
 {
 	struct vown_ev ev = { .type = VOWN_EV_RUNS };
 
@@ -943,7 +1086,10 @@ static void vrrpd_connects(struct world *w)
 		}
 		zebra_does(w, &ev);
 	}
-	zebra_does(w, &(struct vown_ev){ .type = VOWN_EV_SESSION });
+	if (dies)
+		vrrpd_gone(w, DEAD);
+	else
+		zebra_does(w, &(struct vown_ev){ .type = VOWN_EV_SESSION });
 }
 
 /* ---- the events of the world ---- */
@@ -992,6 +1138,9 @@ enum kind {
 	E_STOP_VRRPD,
 	E_STOP_ALL,
 	E_START_ALL,
+	E_FULL,
+	E_ROOM,
+	E_DIES_EARLY,
 };
 
 static const char *const kind_names[] = {
@@ -1034,6 +1183,9 @@ static const char *const kind_names[] = {
 	[E_STOP_VRRPD] = "vrrpd is told to end",
 	[E_STOP_ALL] = "all of FRR is told to end",
 	[E_START_ALL] = "all of FRR starts",
+	[E_FULL] = "the run directory is full",
+	[E_ROOM] = "the run directory has room again",
+	[E_DIES_EARLY] = "vrrpd says what it runs and dies before its session",
 };
 
 struct happens {
@@ -1182,6 +1334,13 @@ static unsigned int happen(const struct world *w, struct happens *list)
 		HAPPENS(E_KILL_ZEBRA, 1);
 	if (kinds & F_KILL && (vrrpd || w->vrrpd == HANGS))
 		HAPPENS(E_KILL_VRRPD);
+	if (kinds & F_KILL && zebra && vrrpd && !w->n_z && !w->eof_z && !w->session && !w->eof_v &&
+	    !w->told_to_end && (w->router[0].run || w->router[1].run))
+		HAPPENS(E_DIES_EARLY);
+	if (kinds & F_FULL && !w->full)
+		HAPPENS(E_FULL);
+	if (w->full)
+		HAPPENS(E_ROOM);
 	if (kinds & F_HANG && vrrpd)
 		HAPPENS(E_HANGS);
 	if (kinds & F_STOP && zebra && !w->own.ends)
@@ -1216,6 +1375,7 @@ static void device_goes(struct world *w, uint32_t i)
 	link_push(w, i, false, w->dev[i].mac);
 	w->dev[i].mac = w->dev[i].made = w->dev[i].held = w->dev[i].addr = 0;
 	w->dev[i].news_hold = w->dev[i].news_addr = 0;
+	w->dev[i].bare_hold = w->dev[i].named = w->dev[i].hit = 0;
 }
 
 static void device_comes(struct world *w, uint32_t i, uint32_t mac, bool made)
@@ -1244,6 +1404,9 @@ static void kernel_does(struct world *w, uint32_t key, uint32_t obj, bool refuse
 			w->dev[key].held = r->value;
 		else
 			w->dev[key].addr = r->value;
+		if (obj == VOWN_HOLD)
+			w->dev[key].bare_hold = r->value && w->full &&
+						!disk_has(w, obj, 1, key, w->dev[key].mac);
 		break;
 	case VOWN_ENTRY:
 		w->mac[key].entry = r->value;
@@ -1297,10 +1460,14 @@ static void apply(struct world *w, struct happens h)
 		ev.type = VOWN_EV_ANSWER;
 		ev.obj = h.b;
 		ev.ok = w->req[h.a][h.b].phase == PHASE_OK;
+		ev.mac = (struct ethaddr)MAC(h.a);
 		if (h.b <= VOWN_ADDR)
 			ev.ifindex = h.a;
-		else
-			ev.mac = (struct ethaddr)MAC(h.a);
+		/* the wire has the request under the MAC of the record, whatever that is by now */
+		for (unsigned int r = 0; h.b <= VOWN_ADDR && r < RECS; r++)
+			if (w->rec[r].used && w->rec[r].ifindex == h.a &&
+			    w->rec[r].obj[h.b].asked != VOWN_NONE)
+				ev.mac = w->rec[r].mac;
 		memset(&w->req[h.a][h.b], 0, sizeof(w->req[h.a][h.b]));
 		zebra_does(w, &ev);
 		break;
@@ -1337,6 +1504,9 @@ static void apply(struct world *w, struct happens h)
 		break;
 	case E_ZEBRA_EOF:
 		w->eof_z = 0;
+		if (!w->own.session &&
+		    vrrpd_rule("zebra: what is told before a session stays without one"))
+			break;
 		ev.type = VOWN_EV_LOST;
 		zebra_does(w, &ev);
 		break;
@@ -1345,7 +1515,20 @@ static void apply(struct world *w, struct happens h)
 		vrrpd_may_end(w);
 		break;
 	case E_CONNECT:
-		vrrpd_connects(w);
+		vrrpd_connects(w, false);
+		break;
+	case E_DIES_EARLY:
+		w->faults--;
+		vrrpd_connects(w, true);
+		break;
+	case E_FULL:
+		w->faults--;
+		disk_freezes(w);
+		w->full = 1;
+		break;
+	case E_ROOM:
+		w->full = 0;
+		memset(w->disk, 0, sizeof(w->disk));
 		break;
 	case E_YIELDS:
 		router_role(w, h.a, VOWN_BACKUP);
@@ -1536,9 +1719,17 @@ static void check_always(const struct world *w)
 			named = named || (w->rec[r].used && w->rec[r].ifindex == i);
 		if ((w->mac[i].entry || w->mac[i].filter) && !owned(w, i))
 			breaks(P_NOBODY);
-		if (mac && (w->dev[i].addr || w->dev[i].made || w->dev[i].held) &&
+		if (mac && !w->dev[i].hit &&
+		    (w->dev[i].addr || w->dev[i].made || (w->dev[i].held && !w->dev[i].bare_hold)) &&
 		    !owned(w, mac) && !named)
 			breaks(P_NOBODY);
+		if (!w->full)
+			continue;
+		if ((mac && !w->dev[i].hit && w->dev[i].addr &&
+		     !disk_has(w, VOWN_ADDR, w->dev[i].addr, i, mac)) ||
+		    (w->mac[i].entry && !disk_has(w, VOWN_ENTRY, 1, 0, i)) ||
+		    (w->mac[i].filter && !disk_has(w, VOWN_FILTER, 1, 0, i)))
+			breaks(P_FILE);
 	}
 }
 
@@ -1630,7 +1821,8 @@ static void check_end(const struct world *w)
 			}
 		if (!mac && (w->mac[i].entry || w->mac[i].filter))
 			all = false;
-		if (!dev && w->dev[i].mac && (w->dev[i].held || w->dev[i].addr || w->dev[i].made))
+		if (!dev && w->dev[i].mac && !w->dev[i].hit && !w->dev[i].bare_hold &&
+		    (w->dev[i].held || w->dev[i].addr || w->dev[i].made))
 			all = false;
 	}
 	for (uint32_t m = 1; m <= SLOTS && w->zebra == RUNS && !w->lost; m++)
@@ -1638,7 +1830,7 @@ static void check_end(const struct world *w)
 			breaks(P_DRAWS);
 	if (all)
 		return;
-	if (walk->refuse <= REFUSE_ONCE)
+	if (walk->refuse <= REFUSE_ONCE && !w->full)
 		breaks(P_REST);
 	else if (w->zebra == RUNS && !vown_waits(&w->own))
 		breaks(P_SHOWN);
@@ -1670,6 +1862,8 @@ static void reset_nodes(void)
 static uint64_t hash(const uint8_t *b)
 {
 	uint64_t h = 0x9e3779b97f4a7c15ULL, v;
+
+	_Static_assert(PACKED % 8 == 0, "no byte behind the state counts");
 
 	for (unsigned int i = 0; i < PACKED; i += 8) {
 		memcpy(&v, b + i, 8);
@@ -1820,7 +2014,7 @@ static bool settles_by(const struct world *w, struct happens h)
 {
 	if (!COMES(h.kind) || ((h.kind == E_START_ZEBRA || h.kind == E_START_VRRPD) && h.a))
 		return false;
-	if (h.kind == E_RETRY && walk->refuse > REFUSE_ONCE)
+	if (h.kind == E_RETRY && (walk->refuse > REFUSE_ONCE || w->full))
 		return false;
 	/* its timer runs out where the other node is silent, or worse and preempted */
 	if (h.kind == E_MASTER)
@@ -1858,8 +2052,9 @@ static void walk_states(void)
 		assert(n <= array_size(list));
 		for (unsigned int k = 0; k < n; k++) {
 			soon = soon || SOON(list[k].kind);
-			later = later || (BEFORE(list[k].kind) && !(list[k].kind == E_RETRY &&
-								    walk->refuse > REFUSE_ONCE));
+			later = later || (BEFORE(list[k].kind) &&
+					  !(list[k].kind == E_RETRY &&
+					    (walk->refuse > REFUSE_ONCE || w.full)));
 		}
 		check_always(&w);
 		if (!soon)
@@ -2097,6 +2292,15 @@ static const struct walk walks[] = {
 	  .n_commit = 4,
 	  .commits = 2,
 	  .commit = { &c_none, &c_both_set, &c_one_standby, &c_bare } },
+	{ .name = "the run directory takes nothing any more",
+	  .n_commit = 4,
+	  .few = 3,
+	  .commits = 1,
+	  .all_commits = 2,
+	  .faults = 2,
+	  .at_rest = true,
+	  .kinds = F_FULL | F_KILL | F_STOP | F_HAND,
+	  .commit = { &c_none, &c_set, &c_addr, &c_standby } },
 };
 
 static const struct {
@@ -2157,6 +2361,8 @@ enum {
 	W_REFUSED,
 	W_FILE,
 	W_ALONE,
+	W_BOTH_AND_ONE,
+	W_FULL,
 	W_EVER, /* and the refusal */
 };
 
@@ -2210,6 +2416,10 @@ static const struct {
 	{ "a goodbye without a hold", "SHUT_IS_SILENT", W_EVER, REFUSE_HOLD, 0, &P_GOODBYE },
 	{ "a device opens before it is whole", "WHOLE_BEFORE_OPEN", W_START, 0, 0, &P_HALF },
 	{ "an address comes before the hold", "HOLD_BEFORE_ADDRESS", W_START, 0, 0, &P_HALF },
+	{ "a put does not wait for its record", "zebra: a put waits for its record", W_FULL, 0, 0,
+	  &P_FILE },
+	{ "what a vrrpd ran stays that died before its session",
+	  "zebra: what is told before a session stays without one", W_DAEMONS, 0, 0, &P_REST },
 	{ "a master keeps what it has when the rest is refused", "ALL_OR_NONE", W_EVER,
 	  REFUSE_RELEASE, 0, &P_TWO },
 };
