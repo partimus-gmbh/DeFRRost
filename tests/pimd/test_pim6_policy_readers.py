@@ -18,6 +18,7 @@ for reader in (
     "the shared tree",
     "the dense mode",
     "the sources of registers",
+    "the boundary",
     "the foreign RPs",
     "the RPF lookup of a group",
     "the RPF lookup of a source",

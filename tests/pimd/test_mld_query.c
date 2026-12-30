@@ -20,6 +20,7 @@
 #include "policy_statement.h"
 
 #include "pimd/pim6_mld.c"
+#include "pimd/pim_policy_ask.h"
 
 #include "pimd/pim_ssm.h"
 #include "pimd/pim_policy_clauses.h"
@@ -271,6 +272,16 @@ static void report(const char *group, const char *source)
 			    sizeof(msg) - (source ? 0 : sizeof(msg.source)));
 }
 
+/* The same of a host with MLDv1, which has every source alone. */
+static void report_v1(const char *group)
+{
+	struct mld_v1_pkt msg = { .grp = addr(group) };
+	const struct sockaddr_in6 host = { .sin6_family = AF_INET6, .sin6_addr = addr("fe80::8") };
+	pim_addr dst = msg.grp;
+
+	gm_handle_v1_report(&test_gm_ifp, &host, &dst, (char *)&msg, sizeof(msg));
+}
+
 static void members_case(const char *name, int groups, int channels)
 {
 	bool ok = forwarded_groups == groups && forwarded_channels == channels;
@@ -282,8 +293,8 @@ static void members_case(const char *name, int groups, int channels)
 	failures += !ok;
 }
 
-/* The commit writes the list of the SSM range, NULL takes it away. */
-static void ssm_list(const char *text)
+/* The commit writes a list, NULL takes it away. */
+static void list_commit(const char *name, const char *text)
 {
 	struct policy_prefix_builder *ranges;
 	struct policy_config *list;
@@ -294,13 +305,19 @@ static void ssm_list(const char *text)
 		ranges = policy_prefix_builder_new();
 		assert(str2prefix(text, &prefix));
 		assert(policy_prefix_builder_add(ranges, &prefix, POLICY_PREFIX_ORLONGER, 0, 0));
-		list = policy_config_define(POLICY_PREFIXES, "SSM");
+		list = policy_config_define(POLICY_PREFIXES, name);
 		policy_config_prefixes_set(list, policy_prefix_builder_finish(ranges, NULL));
 	} else {
-		policy_config_undefine(policy_config_find(POLICY_PREFIXES, "SSM"));
+		policy_config_undefine(policy_config_find(POLICY_PREFIXES, name));
 	}
 	policy_config_settle();
 	policy_commit_end();
+}
+
+/* The list of the SSM range. */
+static void ssm_list(const char *text)
+{
+	list_commit("SSM", text);
 	pim_ssm_range_reevaluate(&test_pim);
 }
 
@@ -342,6 +359,30 @@ static void members_cases(void)
 	members_case("standard_range_is_not_asked", 2, 1);
 	pim_ssm_range_set(&test_pim, VRF_DEFAULT, NULL);
 	members_case("standard_range", 2, 1);
+}
+
+/* The hosts report groups behind a boundary, on top of what members_cases() leaves. */
+static void boundary_cases(void)
+{
+	int groups = forwarded_groups, channels = forwarded_channels;
+
+	pim_policy_list_bind(&test_pim_ifp.boundary_oil_plist, "BOUNDARY");
+	report("ff0e:3::1", NULL);
+	report("ff0e:3::1", "2001:db8::1");
+	report_v1("ff0e:4::1");
+	members_case("boundary_that_nothing_defines", groups, channels);
+	list_commit("BOUNDARY", "ff0e:3::/32");
+	report("ff0e:3::1", NULL);
+	report("ff0e:3::1", "2001:db8::1");
+	report_v1("ff0e:4::1");
+	members_case("boundary_has_a_group", groups + 1, channels + 1);
+	list_commit("BOUNDARY", "ff0e:4::/32");
+	report("ff0e:3::2", NULL);
+	report_v1("ff0e:4::1");
+	members_case("boundary_has_the_group_of_mldv1", groups + 2, channels + 1);
+	pim_policy_list_bind(&test_pim_ifp.boundary_oil_plist, NULL);
+	report("ff0e:3::2", NULL);
+	members_case("boundary_goes", groups + 3, channels + 1);
 }
 
 int main(int argc, char **argv)
@@ -387,6 +428,7 @@ int main(int argc, char **argv)
 
 	filter_cases();
 	members_cases();
+	boundary_cases();
 
 	return failures ? 1 : 0;
 }

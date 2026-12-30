@@ -35,6 +35,10 @@ for case in (
     "binding_comes",
     "standard_range_is_not_asked",
     "standard_range",
+    "boundary_that_nothing_defines",
+    "boundary_has_a_group",
+    "boundary_has_the_group_of_mldv1",
+    "boundary_goes",
 ):
     TestMldQuery.onesimple("mld_members_{} OK".format(case))
 TestMldQuery.exit_cleanly()

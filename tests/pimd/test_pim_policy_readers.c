@@ -215,7 +215,6 @@ static bool served(const char *text)
 	return rp && !pim_rpf_addr_is_inaddr_any(rp);
 }
 
-#if PIM_IPV == 4
 static bool crosses_boundary(const char *text)
 {
 	pim_addr group = address(text);
@@ -223,6 +222,7 @@ static bool crosses_boundary(const char *text)
 	return !pim_is_group_filtered(pim_ifp, &group, NULL);
 }
 
+#if PIM_IPV == 4
 /* The message has one RP: the header, the RP and its groups. */
 static bool announced(const char *text)
 {
@@ -279,10 +279,8 @@ static const struct reader readers[] = {
 	{ "the dense mode", dense, PIM_XPATH "dm-prefix-list", .unbound = true, .undefined = true },
 	{ "the sources of registers", registers, PIM_XPATH "register-accept-list",
 	  .unbound = true },
-#if PIM_IPV == 4
 	{ "the boundary", crosses_boundary, IF_PIM_XPATH "multicast-boundary-oil",
 	  .unbound = true },
-#endif
 	{ "the foreign RPs", allowed_rp, IF_PIM_XPATH "allow-rp-rp-list", .unbound = true,
 	  .host = true, .enable = IF_PIM_XPATH "allow-rp", .value = "true" },
 	{ "the RPF lookup of a group", group_lookup,
