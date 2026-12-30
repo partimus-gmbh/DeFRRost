@@ -348,10 +348,10 @@ def test_version_per_family(version, ipv4_version, v4):
 
 
 def test_inheritance_at_run_time():
-    """version 3 to 2 with ipv4/version unset restarts the IPv4 instance
-    only: the IPv6 master stays. The same change with ipv4/version 3
-    restarts nothing. ipv4/version removed, IPv4 falls back to the set's
-    version 2."""
+    """version 3 to 2 with ipv4/version unset goes to the IPv4 instance only.
+    Both masters stay, nothing is restarted. The same change with
+    ipv4/version 3 does nothing. ipv4/version removed, IPv4 falls back to
+    the set's version 2."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     remove_vrrp(tgen, "ipv4/version")
@@ -363,8 +363,7 @@ def test_inheritance_at_run_time():
     set_vrrp(tgen, "version", both("2"))
     expect(check_versions, tgen, 2)
     expect(check_master, tgen, "gw1", count=60)
-    assert transitions(gw1, "ipv4") > before["ipv4"], vrrpd_router(gw1)
-    assert transitions(gw1, "ipv6") == before["ipv6"], vrrpd_router(gw1)
+    assert {fam: transitions(gw1, fam) for fam in FAMILIES} == before
 
     set_vrrp(tgen, "version", both("3"))
     set_vrrp(tgen, "ipv4/version", both("3"))

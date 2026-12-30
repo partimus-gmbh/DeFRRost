@@ -20,9 +20,9 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   is back the node serves without any other event. Its drop filter or
   its protodown taken off by hand meanwhile, zebra puts it back.
 - The kernel refuses the drop filter on the node leaving master (a filter
-  of another at zebra's preference with another protocol): the node keeps
-  the bridge's own entry until the filter is in, and its set names the
-  refusal. The foreign filter removed, the node is held.
+  of another at zebra's preference with another protocol): the node is held
+  all the same, without the bridge's own entry, and its set names the
+  refusal. The foreign filter removed, zebra's is in.
 - The master loses the bridge's own entry of a MAC and the kernel refuses
   it back: the master no longer advertises the MAC.
 - The kernel refuses the bridge's own entry on the node becoming master,
@@ -49,10 +49,8 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
 - zebra's filter on the backup replaced by hand while zebra is down with
   one at its key that is no protection (it passes, matches part of the
   MAC, or has another key): zebra started puts its drop filter back.
-- A protodown hold of another client (sharpd) on the backup's device while
-  the set holds it is kept when the set lets the device go, and the set
-  takes the device over from it again: the kernel never reports the
-  device out of protodown in between.
+- Another client (sharpd) gets no protodown hold on the backup's device: once
+  the set lets it go nobody holds it.
 - Another program's protodown reason on the backup's device while the set
   holds it: the node becoming master takes zebra's reason off, the device
   stays down for the other reason with no refusal named, the node does
@@ -453,7 +451,11 @@ def test_waiting_entry_sends_nothing():
         try:
 
             def refused():
-                if "the kernel refused %s/" % vip6(VNI) in zebra_log(gw2):
+                what = (
+                    r"%s \(device \d+\).* the kernel refused the addresses on"
+                    % VRRP_MAC6
+                )
+                if re.search(what, zebra_log(gw2)):
                     return None
                 return "%s: no refusal of %s in zebra's log" % (gw2.name, vip6(VNI))
 
@@ -485,25 +487,25 @@ def test_waiting_entry_sends_nothing():
 
 
 def check_filter_refused(node):
-    """node is backup and its devices are protodown, the kernel refuses its
-    drop filters: the bridge's own entries stay, the set names it."""
+    """node is backup and its devices are held, the kernel refuses its drop
+    filters: the bridge's own entries are gone, the set names the refusal."""
     r = check_role(node, "backup")
+    for dev in (VRRP_DEV4, VRRP_DEV6):
+        r = r or check_protodown(node, dev)
     if r:
         return r
     for mac in MACS:
-        if not bridge_local(node, mac, VNI):
-            return "%s: the entry of %s went before the filter was in" % (
-                node.name,
-                mac,
-            )
+        if bridge_local(node, mac, VNI):
+            return "%s: the entry of %s is still there" % (node.name, mac)
     return check_detail(node, "refused the drop filter")
 
 
-def test_filter_refused_keeps_entry():
+def test_filter_refused_ends_entry():
     """A filter of another at zebra's preference with another protocol on
     the master gw1, gw1 drops its priority below gw2's: gw1 becomes backup,
-    the kernel refuses its filters, the bridge's own entries stay. The
-    foreign filter removed, gw1 is held."""
+    the kernel refuses its filters. gw1 is held all the same, and its bridge
+    hands the frames to the master, not to a held device. The foreign filter
+    removed, the filters are in."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     pref, proto, handle, mac = FOREIGN
@@ -513,7 +515,6 @@ def test_filter_refused_keeps_entry():
     )
     try:
         set_priority(tgen, "gw1", 50)
-        # gw1 is not held while its filters are refused: no check_master()
         expect(check_role, tgen.gears["gw2"], "master", count=60)
         expect(check_filter_refused, gw1, count=30)
     finally:
@@ -856,55 +857,31 @@ def test_device_made_again_starts_unserved():
     expect(check_master, tgen, "gw1", count=60)
 
 
-def check_client_hold(node, dev, services):
-    """dev is protodown in the kernel and in zebra: for the set (services),
-    whose reason masks the others' while it holds the device, or else for
-    sharpd alone."""
-    kernel, zebra, reason = protodown(node, dev)
-    reason = reason or ""
-    want = "services" if services else "sharp"
-    other = "sharp" if services else "services"
-    if not kernel or zebra != "on" or want not in reason or other in reason:
-        return "%s %s: kernel %s, zebra %s %s, expected protodown for %s alone" % (
-            node.name,
-            dev,
-            kernel,
-            zebra,
-            reason,
-            want,
-        )
-    return None
-
-
-def test_client_hold_kept_across_set():
-    """sharpd holds the backup gw2's IPv4 device while the set holds it.
-    The set removed on gw2: the device stays protodown for sharpd. The set
-    back: it takes the device over. sharpd lets go: the set still holds
-    it. The kernel reports the device out of protodown at no time."""
+def test_client_gets_no_hold_of_the_set():
+    """sharpd asks for the protodown of the backup gw2's IPv4 device: zebra
+    refuses, the device is the set's alone. The set removed on gw2, nobody holds
+    it. The set back: it is held again."""
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
     anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']"
-    watch = NetlinkWatch(gw2)
+
+    def reason_is(want):
+        _, zebra, reason = protodown(gw2, VRRP_DEV4)
+        ok = "services" in (reason or "") if want else zebra != "on"
+        return (
+            None if ok and "sharp" not in (reason or "") else "%s %s" % (zebra, reason)
+        )
+
     try:
         gw2.vtysh_cmd("sharp interface %s protodown" % VRRP_DEV4)
-        expect(check_client_hold, gw2, VRRP_DEV4, True)
+        holds(reason_is, True, seconds=2)
         edit_ok(gw2, "remove", anycast)
-        expect(check_client_hold, gw2, VRRP_DEV4, False)
-        set_priority(tgen, "gw2", PRIORITY["gw2"])
-        expect(check_client_hold, gw2, VRRP_DEV4, True)
-        gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
-        expect(check_held, gw2)
+        expect(reason_is, False)
+        holds(reason_is, False, seconds=2)
     finally:
-        watch.stop()
         gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
         set_priority(tgen, "gw2", PRIORITY["gw2"])
-    released = watch.first("link", VRRP_DEV4, 0)
-    assert released is None, "%s %s: out of protodown at %s: %s" % (
-        gw2.name,
-        VRRP_DEV4,
-        released,
-        watch.events,
-    )
+    expect(check_held, gw2)
     expect(check_master, tgen, "gw1", count=60)
 
 

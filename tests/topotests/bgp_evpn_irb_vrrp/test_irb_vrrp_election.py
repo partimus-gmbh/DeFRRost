@@ -7,9 +7,9 @@
 """
 VRRP election of a redundancy-mode vrrp set, with vrrpd on both gateways.
 
-vrrpd is a backend of mgmtd for the IRBs of frr-services: a restart of mgmtd
+vrrpd reads no configuration, zebra tells it what to run: a restart of mgmtd
 replaces the set with what mgmtd's file holds, a restart of vrrpd takes it
-from mgmtd.
+from zebra.
 
 gw1 has priority 150, gw2 the default 100: gw1 is master of both
 families, gw2 backup, in the set's oper state and in "show vrrp json".
@@ -22,7 +22,7 @@ that bound it: gw2 takes over and gw1 comes back by preempt. A set removed
 and a device made again under its name while zebra is down leave nothing
 of the old binding. At equal priorities one node is master: the one that
 was, or the one with the higher source address where both were. The macvlan
-mode is read: private and source get no binding. The new memory types return to zero with the set gone.
+mode is read: private and source get no binding. Nothing is left of the set in zebra's and vrrpd's memory once it is gone.
 """
 
 import json
@@ -88,18 +88,11 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 VRF = "/frr-vrf:vrf"
 # what vrrpd takes of frr-services and of the vrf list
-VRRPD_PATHS = {
-    VRF + "/type",
-    VRF + "/linux-vrf",
-    ROOT + "/vpls/vrf",
-    ROOT + "/vpls/irb",
-}
-
 PRIORITY = {"gw1": 150, "gw2": 100}
 PRIO_PATH = "irb/anycast[name=gw]/vrrp/priority"
 
-MEM_ZEBRA = "frr-services VRRP instance"
-MEM_VRRPD = "frr-services vrrp set"
+MEM_ZEBRA = "Virtual router parent"
+MEM_VRRPD = "VRRP Router"
 
 
 def dataplane(node):
@@ -131,49 +124,28 @@ def _tgen():
 #
 
 
-def vrrpd_services(node):
-    "The frr-services part of vrrpd's running configuration, {} without one."
-    out = node.vtysh_cmd("show configuration running json vrrpd", isjson=True)
-    return out.get(MODULE, {})
-
-
-def vrrpd_sets(node):
-    "{(vpls name, set name): set} of the anycast sets vrrpd holds."
-    sets = {}
-    for v in vrrpd_services(node).get("vpls", []):
-        for a in v.get("irb", {}).get("anycast", []):
-            sets[(v["name"], a["name"])] = a
-    return sets
-
-
 def check_vrrpd_set(node, leaf=None, value=None, present=True):
-    """vrrpd holds the vrrp set "gw" of VNI 100 (present False: no set of
-    VNI 100 at all), its vrrp container with leaf at value if given."""
-    a = vrrpd_sets(node).get((bd(VNI), "gw"))
+    """vrrpd has the virtual router of the vrrp set "gw" of VNI 100 (present False:
+    none of it), with leaf at value if given."""
+    vr = vrrpd_router(node)
     if not present:
-        return None if a is None else "%s: vrrpd still holds %s" % (node.name, a)
-    if a is None or a.get("redundancy-mode") != "vrrp":
-        return "%s: vrrpd holds no vrrp set: %s" % (node.name, vrrpd_services(node))
-    vrrp = a.get("vrrp", {})
-    if vrrp.get("group-id") != GROUP_ID:
-        return "%s: group-id %s" % (node.name, vrrp)
-    if leaf is not None and vrrp.get(leaf) != value:
-        return "%s: vrrp %s is %s, expected %s" % (node.name, leaf, vrrp, value)
+        return None if vr is None else "%s: vrrpd still has %s" % (node.name, vr)
+    if vr is None:
+        return "%s: vrrpd has no virtual router %d" % (node.name, GROUP_ID)
+    if vr["servicesSet"] != {"vpls": bd(VNI), "vrf": "T10", "anycast": "gw"}:
+        return "%s: of %s" % (node.name, vr["servicesSet"])
+    if leaf is not None and vr.get(leaf) != value:
+        return "%s: %s is %s, expected %s" % (node.name, leaf, vr.get(leaf), value)
     return None
 
 
-def check_backend(node):
-    "mgmtd has vrrpd as a backend of its frr-services and vrf list paths."
+def check_no_backend(node):
+    "vrrpd takes what it runs from zebra, nothing of frr-services or a vrf from mgmtd."
     subs = config_subscribers(node)
-    have = {x for x, names in subs.items() if "vrrpd" in names}
-    services = {x for x in have if x.startswith(ROOT) or x.startswith(VRF)}
-    if services != VRRPD_PATHS:
-        return "%s: vrrpd subscribes %s, expected %s" % (
-            node.name,
-            sorted(services),
-            sorted(VRRPD_PATHS),
-        )
-    return None
+    services = sorted(
+        x for x, names in subs.items() if "vrrpd" in names and x.startswith((ROOT, VRF))
+    )
+    return "%s: vrrpd subscribes %s" % (node.name, services) if services else None
 
 
 def services(gw):
@@ -192,36 +164,20 @@ def test_evpn_convergence():
     expect(check_vteps, tgen, count=60)
 
 
-def test_vrrpd_subscribes_the_irbs():
-    """vrrpd is a backend of mgmtd for the IRBs and the vrf leaf of the
-    vrf entries, and for no other path of frr-services."""
+def test_vrrpd_reads_no_configuration():
+    "vrrpd is no backend of mgmtd for frr-services or the vrf entries."
     tgen = _tgen()
     for gw in GATEWAYS:
-        expect(check_backend, tgen.gears[gw])
+        expect(check_no_backend, tgen.gears[gw])
 
 
 def test_config():
-    "Both gateways take the vrrp set, vrrpd holds it."
+    "Both gateways take the vrrp set, vrrpd has its virtual router."
     tgen = _tgen()
     for gw in GATEWAYS:
         edit_ok(tgen.gears[gw], "merge", ROOT, services(gw))
     for gw in GATEWAYS:
         expect(check_vrrpd_set, tgen.gears[gw], "priority", PRIORITY[gw])
-
-
-def test_vrrpd_holds_only_the_irbs():
-    """vrrpd holds the vrf entries with their type and Linux VRF, and the
-    bridge domains with their tenant and IRBs, nothing else."""
-    tgen = _tgen()
-    out = tgen.gears["gw1"].vtysh_cmd(
-        "show configuration running json vrrpd", isjson=True
-    )
-    for entry in out.get("frr-vrf:vrf", []):
-        assert set(entry) <= {"name", "type", "linux-vrf"}, entry
-    svc = out.get(MODULE, {})
-    assert set(svc) == {"vpls"}, svc
-    for v in svc["vpls"]:
-        assert set(v) <= {"name", "vrf", "irb"}, v
 
 
 RELOAD = "/usr/lib/frr/frr-reload.py"
@@ -396,8 +352,8 @@ def start_zebra(tgen, gw):
 
 def test_set_removed_while_zebra_down():
     """zebra stopped on gw1, the set removed through mgmtd, zebra started:
-    the binding of the old zebra does not keep the set in vrrpd, vrrpd
-    holds no set. Back, gw1 is master again."""
+    the runs of the old zebra end, vrrpd has no virtual router. Back, gw1 is
+    master again."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     stop_zebra(tgen, "gw1")
@@ -582,7 +538,7 @@ def check_released(node, devs=(VRRP_DEV4, VRRP_DEV6)):
 
 
 def test_memory_returns_to_zero():
-    """The set gone from gw1: no VRRP instance in zebra, no set in vrrpd,
+    """The set gone from gw1: no virtual router in zebra or vrrpd,
     its devices released. Back, gw1 is master again."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
@@ -605,20 +561,18 @@ def test_mgmtd_restart_takes_the_set_away():
     error = gw1.net.startRouterDaemons(["mgmtd", "bgpd"])
     assert error == "", error
     config_loads_ok(gw1)
-    expect(check_backend, gw1)
     expect(check_vrrpd_set, gw1, present=False)
     edit_ok(gw1, "merge", ROOT, services("gw1"))
     expect(check_vrrpd_set, gw1)
 
 
-def test_vrrpd_restart_takes_the_set_from_mgmtd():
-    "A new vrrpd takes the set from mgmtd, without a load of a file."
+def test_vrrpd_restart_takes_the_set_from_zebra():
+    "A new vrrpd is told of the set by zebra."
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     gw1.net.killRouterDaemons(["vrrpd"])
     error = gw1.net.startRouterDaemons(["vrrpd"], replay_config=False)
     assert error == "", error
-    expect(check_backend, gw1)
     expect(check_vrrpd_set, gw1)
 
 
