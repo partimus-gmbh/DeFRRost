@@ -705,6 +705,8 @@ def flush(tgen, routers):
 # The paths of the three roots.
 ROUTE_MAPS = "/" + ROUTE_MAP
 FILTERS = "/" + FILTER
+# the same path, for an edit of IPv4 and IPv6 access lists alone
+ACCESS_LISTS = FILTERS
 BGP_LISTS = "/" + BGP_POLICY
 
 RMAP = "frr-route-map:"
