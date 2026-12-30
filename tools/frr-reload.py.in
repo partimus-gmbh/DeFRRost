@@ -781,8 +781,13 @@ class Vtysh(object):
         """Why nobody reads filename, which has to be converted first or can
         not be read. None when nothing speaks against it."""
         child = self._call(["--check-format", filename], stderr=subprocess.PIPE)
-        said = child.communicate()[1].decode("UTF-8", errors="replace")
-        return said.strip() if child.returncode else None
+        said = child.communicate()[1].decode("UTF-8", errors="replace").strip()
+        if not child.returncode:
+            return None
+        return said or "vtysh --check-format of %s exited with status %d" % (
+            filename,
+            child.returncode,
+        )
 
     def mark_file(self, filename, stdin=None):
         child = self._call(
