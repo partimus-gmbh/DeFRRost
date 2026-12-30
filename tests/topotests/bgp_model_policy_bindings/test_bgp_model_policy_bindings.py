@@ -35,6 +35,7 @@ from lib.policy_statements import (
     entry,
     policy,
     prefix_list,
+    rebind,
     statement,
 )
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
@@ -554,6 +555,11 @@ def test_group_route_maps(tgen):
 
     group_family = BGP + "/group[name='G']/address-family/ipv4-unicast/"
     with_default = ALL | {DEFAULT}
+    y_alone = {"frr-bgp:ipv4-unicast": {"export-policy": ["Y"]}}
+
+    def rebound(r1):
+        edits_ok(r1, rebind(group_family[:-1], "/export-policy", y_alone))
+
     steps(
         tgen,
         [
@@ -580,7 +586,7 @@ def test_group_route_maps(tgen):
                 {"r3": {A}, "r4": {A}},
             ),
             (merge(family(R3, {"export-policy": ["X"]})), {"r3": {A}, "r4": {A}}),
-            (merge(group({"export-policy": ["Y"]})), {"r4": {B}, "r3": {A}}),
+            (rebound, {"r4": {B}, "r3": {A}}),
             (remove(leaf_xpath(R3, "export-policy")), {"r3": {B}, "r4": {B}}),
             (remove(group_family + "export-policy"), {"r3": ALL, "r4": ALL}),
             (

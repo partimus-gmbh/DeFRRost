@@ -28,6 +28,7 @@ from lib.policy_statements import (
     ROOT,
     at_prefix_list,
     at_statement,
+    communities,
     entry,
     policy,
     prefix_list,
@@ -272,7 +273,7 @@ def test_conditional_advertisement(tgen):
     )
 
 
-def communities(router, prefix):
+def communities_of(router, prefix):
     "The communities of the best path of prefix in router's table, None for none."
     out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast %s json" % prefix))
     best = [path for path in out.get("paths", []) if path.get("bestpath")]
@@ -282,7 +283,7 @@ def communities(router, prefix):
 
 @retry(retry_timeout=30, retry_sleep=0.5)
 def wait_communities(router, prefix, want):
-    got = communities(router, prefix)
+    got = communities_of(router, prefix)
     return (
         None
         if got == want

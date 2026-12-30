@@ -122,7 +122,8 @@ def bind(xpath, name):
     """The edits that bind the policy name at xpath in place of the one that
     is bound there. A policy goes into a list of them, a list into a leaf."""
     if xpath.endswith("policy"):
-        return [("remove", xpath, None), put(xpath, [name])]
+        holder, leaf = xpath.rsplit("/", 1)
+        return [("remove", xpath, None), put(holder, {leaf: [name]})]
     return [put(xpath, name)]
 
 

@@ -135,8 +135,8 @@ def fixture_neighbor_policy(source):
         defaults.append(prefix_list(name, net))
         entries.append(entry(family, {"evpn": taken, "prefix-list": name}, gateway))
     made = policy(*defaults, statement("FLOATING", *entries, entry(20, {})))
-    bound = {"frr-bgp:export-policy": ["FLOATING"]}
-    edits_ok(source, [("merge", ROOT, made), ("merge", OUT + "/export-policy", bound)])
+    bound = {"frr-bgp:l2vpn-evpn": {"export-policy": ["FLOATING"]}}
+    edits_ok(source, [("merge", ROOT, made), ("merge", OUT, bound)])
     yield
     edits_ok(source, [("remove", OUT + "/export-policy", None)])
 
