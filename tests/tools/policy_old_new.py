@@ -441,6 +441,25 @@ def document(*entries):
 
 # The places
 
+UNICAST = ("ipv4-unicast", "ipv6-unicast")
+LABELED = ("ipv4-labeled-unicast", "ipv6-labeled-unicast")
+MULTICAST = ("ipv4-multicast", "ipv6-multicast")
+VPN = ("ipv4-vpn", "ipv6-vpn")
+ROUTES = UNICAST + MULTICAST + LABELED + VPN + ("l2vpn-evpn",)
+FAMILIES = {
+    "rib-policy": UNICAST,
+    "network": UNICAST,
+    "aggregate": UNICAST,
+    "suppress-policy": UNICAST,
+    "default-originate": UNICAST + LABELED,
+}
+# bgpd refuses these route-maps, so there is nothing to compare
+NOT_BUILT = [
+    (place, family)
+    for place in ("import-policy", "export-policy")
+    for family in ("ipv4-unreachability", "ipv6-unreachability")
+]
+
 
 def _bgp_places():
     with open(policyplaces.PLACES_TABLE, encoding="utf-8") as f:
@@ -531,6 +550,8 @@ def contexts(places=None):
         for family in families:
             if places and family not in PAIR_FAMILIES:
                 continue
+            if (place, family) in NOT_BUILT:
+                continue
             for bound in bindings(place, family):
                 bgp = {"autonomous-system": AS}
                 for part in (KNOWN, bound):
@@ -602,16 +623,26 @@ def convert(doc, head=""):
     return _text(out), made
 
 
+def _added(place, family):
+    "Whether the family is none of those that the place has in every table."
+    return family not in FAMILIES.get(place, ROUTES)
+
+
 def _asks(uses):
-    "uses: (place, family, name, neighbor). Its lines."
+    """uses: (place, family, name, neighbor). Its lines. The families that a
+    table can lack have lines of their own, behind the others."""
     families, neighbors = {}, {}
     for place, family, name, neighbor in uses:
-        held = families.setdefault((place, name, neighbor), [])
+        key = (_added(place, family), place, name, neighbor)
+        held = families.setdefault(key, [])
         if family not in held:
             held.append(family)
-    for (place, name, neighbor), held in families.items():
-        neighbors.setdefault((place, ",".join(held), name), []).append(neighbor)
-    for (place, held, name), found in neighbors.items():
+    for (added, place, name, neighbor), held in families.items():
+        key = (added, place, ",".join(held), name)
+        neighbors.setdefault(key, []).append(neighbor)
+    for (_, place, held, name), found in sorted(
+        neighbors.items(), key=lambda line: line[0][0]
+    ):
         yield "ask %s %s %s %s" % (place, held, name, ",".join(found))
 
 
@@ -640,7 +671,11 @@ def case(name, doc, places=None):
             continue
         (use,) = [u for u in made.uses if u.kind == "route-map"]
         groups.setdefault(new, []).append(_use(use, place, family))
-    return _case(name, doc, groups)
+    # a policy that only an added family has comes behind the others
+    ordered = sorted(
+        groups.items(), key=lambda group: all(_added(u[0], u[1]) for u in group[1])
+    )
+    return _case(name, doc, dict(ordered))
 
 
 def _named(clause):
