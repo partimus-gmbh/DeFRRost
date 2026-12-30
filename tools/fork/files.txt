@@ -403,6 +403,8 @@ tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_damp_end.c
 tests/bgpd/test_bgp_dial_both_ends.c
 tests/bgpd/test_bgp_dpath.c
+tests/bgpd/test_bgp_dpath_aggregate.c
+tests/bgpd/test_bgp_dpath_aggregate.h
 tests/bgpd/test_bgp_dpath_measured.c
 tests/bgpd/test_bgp_dpath_net.c
 tests/bgpd/test_bgp_dpath_net.h
