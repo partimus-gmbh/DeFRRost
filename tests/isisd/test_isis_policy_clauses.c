@@ -78,10 +78,19 @@ static bool asked_policy(void)
 	return ok;
 }
 
+static bool as_checked(void)
+{
+	static const enum policy_place places[] = { POLICY_PLACE_ISIS_REDISTRIBUTE };
+
+	return rows_as_checked(places, array_size(places), isis_policy_condition_types,
+			       isis_policy_action_types);
+}
+
 int main(void)
 {
 	check("the tag", tags());
 	check("the metric", metrics());
 	check("what an asked policy leaves of the metric", asked_policy());
+	check("a row for each leaf that the check takes", as_checked());
 	return rows_failed;
 }

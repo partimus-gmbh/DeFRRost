@@ -255,6 +255,16 @@ static bool source(void)
 	return ok;
 }
 
+static bool as_checked(void)
+{
+	static const enum policy_place places[] = { POLICY_PLACE_INSTALL_FILTER,
+						    POLICY_PLACE_NEXT_HOP_FILTER,
+						    POLICY_PLACE_KERNEL_IMPORT };
+
+	return rows_as_checked(places, array_size(places), zebra_policy_condition_types,
+			       zebra_policy_action_types);
+}
+
 int main(void)
 {
 	vrf_init(NULL, NULL, NULL, NULL);
@@ -270,5 +280,6 @@ int main(void)
 	check("the length of a prefix, by its family", lengths());
 	check("protocol, instance and tag of the route", of_the_route());
 	check("the source address, and what an asked policy leaves of it", source());
+	check("a row for each leaf that the check takes", as_checked());
 	return rows_failed;
 }

@@ -121,10 +121,18 @@ static bool interfaces(void)
 	return ok;
 }
 
+static bool as_checked(void)
+{
+	static const enum policy_place places[] = { POLICY_PLACE_MULTICAST_FILTER };
+
+	return rows_as_checked(places, array_size(places), pim_policy_condition_types, NULL);
+}
+
 int main(void)
 {
 	check("a source and a group, by family", addresses());
 	check("a list of sources and of groups, by family", lists());
 	check("the interfaces, by name", interfaces());
+	check("a row for each leaf that the check takes", as_checked());
 	return rows_failed;
 }

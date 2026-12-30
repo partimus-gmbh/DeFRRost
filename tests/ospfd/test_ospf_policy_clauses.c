@@ -296,6 +296,15 @@ static bool asked_policy(void)
 	return ok;
 }
 
+static bool as_checked(void)
+{
+	static const enum policy_place places[] = { POLICY_PLACE_OSPF_REDISTRIBUTE,
+						    POLICY_PLACE_OSPF_DEFAULT };
+
+	return rows_as_checked(places, array_size(places), ospf_policy_condition_types,
+			       ospf_policy_action_types);
+}
+
 int main(void)
 {
 	assert(str2prefix("203.0.113.0/24", &prefix));
@@ -313,5 +322,6 @@ int main(void)
 	check("the tag, also one that was set before", tags());
 	check("the type of the metric", metric_types());
 	check("what an asked policy leaves of the metric", asked_policy());
+	check("a row for each leaf that the check takes", as_checked());
 	return rows_failed;
 }

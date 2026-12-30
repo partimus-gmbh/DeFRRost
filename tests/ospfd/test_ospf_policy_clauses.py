@@ -2,7 +2,12 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
+import os
+
 import frrtest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+os.environ["POLICY_PLACES_TBL"] = os.path.join(HERE, "../lib/test_policy_places.tbl")
 
 
 class TestOspfPolicyClauses(frrtest.TestMultiOut):
@@ -17,3 +22,4 @@ TestOspfPolicyClauses.okfail("the interface of the next hop, in its VRF")
 TestOspfPolicyClauses.okfail("the tag, also one that was set before")
 TestOspfPolicyClauses.okfail("the type of the metric")
 TestOspfPolicyClauses.okfail("what an asked policy leaves of the metric")
+TestOspfPolicyClauses.okfail("a row for each leaf that the check takes")

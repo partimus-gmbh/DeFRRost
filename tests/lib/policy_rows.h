@@ -10,6 +10,7 @@
 #ifndef _TEST_POLICY_ROWS_H
 #define _TEST_POLICY_ROWS_H
 
+#include "policy_check.h"
 #include "policy_prefix_set.h"
 #include "policy_statement.h"
 
@@ -97,6 +98,66 @@ static inline bool asks_policy(void *object, const struct policy_route_ops *ops,
 	policy_statement_free(statements[1]);
 	policy_statement_free(statements[0]);
 	return ok || fault("the entry that asks a policy which %s", accept ? "accepts" : "rejects");
+}
+
+/* Whether one of the places takes the leaf for a family that it has routes of. */
+static inline bool place_takes(const enum policy_place *places, unsigned int count,
+			       const char *path)
+{
+	struct policy_binding binding = {};
+
+	for (unsigned int i = 0; i < count; i++) {
+		binding.place = places[i];
+		for (binding.family = 0; binding.family < POLICY_FAMILY_END; binding.family++)
+			if (policy_place_has_family(binding.place, binding.family) &&
+			    !policy_check_leaf(&binding, path))
+				return true;
+	}
+	return false;
+}
+
+/*
+ * The daemon has a row for each leaf that the check takes at one of its places,
+ * and for no other one. The leaves are those of test_policy_places.tbl, where
+ * another program compares them with the schema. The engine has the family, the
+ * policy that is asked and the type of the action.
+ */
+static inline bool rows_as_checked(const enum policy_place *places, unsigned int count,
+				   const struct policy_condition_type *const *conditions,
+				   const struct policy_action_type *const *actions)
+{
+	FILE *file = fopen(getenv("POLICY_PLACES_TBL") ?: "../lib/test_policy_places.tbl", "r");
+	unsigned int rows = 0, leaves = 0, found = 0, i;
+	char *line = NULL;
+	size_t size = 0;
+	bool ok = true, has;
+
+	while (conditions[rows])
+		rows++;
+	for (i = 0; actions && actions[i]; i++)
+		rows++;
+	while (file && getline(&line, &size, file) >= 0) {
+		line[strcspn(line, "\n ")] = '\0';
+		if (!strchr(line, '/') || strmatch(line, "from/family") ||
+		    strmatch(line, "from/policy") || strmatch(line, "action/type"))
+			continue;
+		has = false;
+		for (i = 0; !strncmp(line, "from/", 5) && conditions[i]; i++)
+			has |= strmatch(line + 5, conditions[i]->name);
+		for (i = 0; !strncmp(line, "action/", 7) && actions && actions[i]; i++)
+			has |= strmatch(line + 7, actions[i]->name);
+		if (has != place_takes(places, count, line))
+			ok = fault("%s: the check %s it, the daemon has %s", line,
+				   has ? "refuses" : "takes", has ? "a row" : "none");
+		found += has;
+		leaves++;
+	}
+	free(line);
+	if (file)
+		fclose(file);
+	if (!leaves || found != rows)
+		ok = fault("%u leaves, %u of %u rows are among them", leaves, found, rows);
+	return ok;
 }
 
 #endif /* _TEST_POLICY_ROWS_H */

@@ -2,7 +2,12 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
+import os
+
 import frrtest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+os.environ["POLICY_PLACES_TBL"] = os.path.join(HERE, "../lib/test_policy_places.tbl")
 
 
 class TestZebraPolicyClauses(frrtest.TestMultiOut):
@@ -18,3 +23,4 @@ TestZebraPolicyClauses.okfail("protocol, instance and tag of the route")
 TestZebraPolicyClauses.okfail(
     "the source address, and what an asked policy leaves of it"
 )
+TestZebraPolicyClauses.okfail("a row for each leaf that the check takes")
