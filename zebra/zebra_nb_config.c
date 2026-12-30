@@ -151,26 +151,6 @@ int zebra_zapi_packets_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-static int zebra_import_kernel_table_apply(const struct lyd_node *dnode, bool add)
-{
-	const char *afi_safi = yang_dnode_get_string(dnode, "afi-safi");
-	uint32_t table_id = yang_dnode_get_uint32(dnode, "table-id");
-	uint32_t distance = 0;
-	const char *rmap = NULL;
-	afi_t afi;
-	safi_t safi;
-
-	yang_afi_safi_identity2value(afi_safi, &afi, &safi);
-
-	if (add) {
-		distance = yang_dnode_get_uint32(dnode, "distance");
-		if (yang_dnode_exists(dnode, "route-map"))
-			rmap = yang_dnode_get_string(dnode, "route-map");
-	}
-
-	return zebra_import_table(afi, safi, VRF_DEFAULT, table_id, distance, rmap, add);
-}
-
 /*
  * XPath: /frr-router:router/rib/dataplane-queue-limit
  */
