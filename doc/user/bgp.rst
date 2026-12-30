@@ -3360,6 +3360,23 @@ the host. This holdtime is configurable via the following zebra commands -
 
 .. clicmd:: evpn mh mac-holdtime (0-86400)
 
+Both are in seconds, 1080 (18 minutes) unless set.
+
+A host of an all-active segment that says nothing keeps its route as long as it answers.
+When the kernel has heard nothing of it for 15 to 45 seconds, the PE that hears the host
+asks it by an ARP request or a neighbor solicitation. Without an answer the PE goes on as
+a proxy for the ``neigh-holdtime`` and then asks once more: only when that question has
+no answer either is the route withdrawn. So a host that is really gone stays announced
+for the ``neigh-holdtime`` and about 2 minutes more. zebra asks at most 500 hosts a
+second.
+
+If the bond of a host sends its answers to another PE from now on, and no port went down
+with that, the PE there can have asked in vain just before, and hears the host only when
+the ``neigh-holdtime`` is over. For example, a printer is behind PE1 and PE2 and PE1 is
+being restarted: PE2 asks while the bond still answers to PE1, the bond turns to PE2 a
+second later, and PE2 announces the printer as a proxy for 18 minutes and as its own from
+then on, so it is reached all the time.
+
 .. _evpn-mh-startup-delay:
 
 Startup delay

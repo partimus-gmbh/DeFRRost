@@ -875,6 +875,10 @@ static bool reads(struct leaf *l)
 	case ZNEIGH_NEWS_GONE:
 		host_gone(l);
 		break;
+	/* no host here is one that others can speak for */
+	case ZNEIGH_NEWS_NO_ANSWER:
+		assert(!"a missing answer");
+		break;
 	}
 	if (l->mac != NO_MAC)
 		l->heard = first.row;

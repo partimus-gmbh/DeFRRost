@@ -2927,6 +2927,10 @@ static void back_read(struct back *w)
 		if (w->kind == ZNEIGH_KIND_LOCAL)
 			back_entry(w, w->route ? ZNEIGH_KIND_REMOTE : ZNEIGH_KIND_NONE, false);
 		break;
+	/* no host here is one that others can speak for */
+	case ZNEIGH_NEWS_NO_ANSWER:
+		assert(!"a missing answer");
+		break;
 	case ZNEIGH_NEWS_NONE:
 		break;
 	}
@@ -3394,6 +3398,7 @@ static bool peers_host_asked(enum asked_ends ends)
 				break;
 			case ZNEIGH_NEWS_NONE:
 			case ZNEIGH_NEWS_NOT_ACTIVE:
+			case ZNEIGH_NEWS_NO_ANSWER:
 				return false;
 			}
 		}

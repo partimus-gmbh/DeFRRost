@@ -144,6 +144,15 @@ struct zneigh_facts {
 	bool in_reach;
 	/* local: it has answered, and its MAC was at another place then */
 	bool elsewhere;
+	/*
+	 * local, at a segment whose hosts others can speak for: a host that does not answer
+	 * is not gone with that, see zebra_evpn_neigh_ask.h
+	 */
+	bool shared;
+	/* the number of the question that has its turn, 0 without one */
+	uint32_t question;
+	/* and the kernel may be asking the host for zebra, of which it tells the outcome alone */
+	bool questioned;
 	bool router;
 	/*
 	 * the host is at a segment of this node. A peer can hear it instead, so it is
@@ -253,6 +262,12 @@ struct zneigh_wish {
 	bool there;
 	/* kernel, with ask: zebra's question has ended without an answer, one more is due */
 	bool again;
+	/*
+	 * sync, and kernel with a MAC: the host is asked if its row is a stale one with this
+	 * MAC, directly behind the look that shows it so. The result says whether it was. In
+	 * any other row the kernel finds something out by itself, and tells of it
+	 */
+	uint32_t question;
 };
 
 extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
@@ -286,6 +301,8 @@ enum zneigh_news {
 	ZNEIGH_NEWS_NOT_ACTIVE,
 	/* the kernel has nobody at the address */
 	ZNEIGH_NEWS_GONE,
+	/* it has asked the host of a shared segment, and has heard nothing */
+	ZNEIGH_NEWS_NO_ANSWER,
 };
 
 /* ---- the operation ---- */
@@ -344,6 +361,8 @@ struct zneigh_operation {
 	int refused;
 	/* behind a create or a put: what it writes */
 	struct zneigh_write write;
+	/* and the kernel takes the question of the wish with it */
+	bool questions;
 	struct zfdb_dev_result result;
 };
 
@@ -447,6 +466,11 @@ extern bool zneigh_announced(const struct zneigh_facts *facts, const struct znei
 			     const struct zneigh_obj *obj);
 /* The kernel says that the host of the row answers, or is told so by an operator */
 extern bool zneigh_row_answers(const struct zneigh_row *row);
+/*
+ * The kernel has no answer of a host with this MAC in the row and does not ask it: the row
+ * is stale, or it is another one that zebra has written over since
+ */
+extern bool zneigh_row_silent(const struct zneigh_row *row, const struct ethaddr *mac);
 extern enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row);
 /*
  * What the news of the row say of the host in it, for the entry with that MAC. was: what
@@ -493,6 +517,9 @@ struct zneigh_calls {
 	/* the first refusal with this errno in the table */
 	void (*refused)(void *arg, const struct zfdb_key *key, const struct zneigh_wish *wish,
 			int err);
+	/* the operation that had the question has ended, NULL: it could not be queued */
+	void (*question_over)(void *arg, const struct zfdb_key *key, uint32_t question,
+			      const struct zfdb_dev_result *result);
 };
 
 /* The key of an address: the SVI and the address, no VLAN and no MAC */

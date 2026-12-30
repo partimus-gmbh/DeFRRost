@@ -985,6 +985,52 @@ tests_zebra_test_evpn_addr_owner_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_addr_owner.py \
 	# end
+# a silent host at a segment, every order of events at two nodes, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_ask
+endif
+tests_zebra_test_evpn_neigh_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_ask_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_ask_SOURCES = \
+	tests/zebra/test_evpn_neigh_ask.c \
+	zebra/zebra_evpn_addr_owner.c \
+	zebra/zebra_evpn_neigh_ask.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_ask.py \
+	# end
+# the way of one question to a silent host, and the pace of them, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_ask_turn
+endif
+tests_zebra_test_evpn_neigh_ask_turn_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_ask_turn_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_ask_turn_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_ask_turn_SOURCES = \
+	tests/zebra/test_evpn_neigh_ask_turn.c \
+	zebra/zebra_evpn_neigh_ask.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_ask_turn.py \
+	# end
+# the question to a silent host at the kernel's row, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_question
+endif
+tests_zebra_test_evpn_neigh_question_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_question_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_question_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_question_SOURCES = \
+	tests/zebra/test_evpn_neigh_question.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_question.py \
+	# end
 # what a gateway set asks of the bridge's row, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_gw
@@ -1592,7 +1638,8 @@ tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane
 	-Wl,--wrap=dplane_local_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=hash_iterate -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=zebra_evpn_full_read_ahead -Wl,--wrap=zebra_if_bond_lacp \
-	-Wl,--wrap=zsvc_vni_default_gateway_as_static
+	-Wl,--wrap=zsvc_vni_default_gateway_as_static \
+	-Wl,--wrap=clock_gettime -Wl,--wrap=_event_add_timer_msec
 tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

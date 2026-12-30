@@ -41,7 +41,8 @@ MACS = 5000
 
 def host(n):
     high, low = divmod(n + 256, 256)
-    mac = "02:00:00:01:%02x:%02x" % (high, low)
+    # not that of an SVI, 02:00:00:0N:01:00
+    mac = "02:00:00:0a:%02x:%02x" % (high, low)
     return mac, "10.101.%d.%d" % (high, low), "fd00:100::1:%x" % (n + 1)
 
 
@@ -89,7 +90,7 @@ def said(leaf):
     "how often zebra has told bgpd of one of the hosts"
     log = os.path.join(leaf.gearlogdir, "zebra.log")
     out = leaf.cmd_raises(
-        "grep -cE 'Send MACIP (Add|Del).* MAC 02:00:00:01:' %s || true" % log
+        "grep -cE 'Send MACIP (Add|Del).* MAC 02:00:00:0a:' %s || true" % log
     )
     return int(out)
 
