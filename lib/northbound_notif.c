@@ -801,7 +801,7 @@ void nb_notif_enable_multi_thread(void)
 void nb_notif_init(struct event_loop *tm)
 {
 	nb_notif_master = tm;
-	nb_notif_connected = true;
+	nb_notif_connected = false;
 	op_changes_queue_init(&op_changes_queue);
 }
 
