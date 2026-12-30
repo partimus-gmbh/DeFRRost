@@ -177,7 +177,11 @@ def shared_beside(leaf):
         for name in ES_LEAVES:
             node = tgen.gears[name]
             node.cmd_raises("ip link add %s type bond miimon 100 mode 802.3ad" % LAN)
-            node.cmd_raises("ip link add %s type dummy" % LAN_MEMBER)
+            # a bond with LACP takes a dummy that was down once for one without a link
+            node.cmd_raises(
+                "ip link add %s type veth peer name %s-far" % (LAN_MEMBER, LAN_MEMBER)
+            )
+            node.cmd_raises("ip link set %s-far up" % LAN_MEMBER)
             node.cmd_raises("ip link set %s master %s" % (LAN_MEMBER, LAN))
             node.cmd_raises("ip link set %s up" % LAN_MEMBER)
             node.cmd_raises("ip link set %s master br0 up" % LAN)
