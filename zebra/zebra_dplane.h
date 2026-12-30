@@ -257,6 +257,9 @@ enum dplane_op_e {
 
 	/* the neighbor row of an address on an SVI is to be as wished */
 	DPLANE_OP_NEIGH_SET,
+
+	/* a macvlan of zebra's own is made, set up or deleted */
+	DPLANE_OP_MACVLAN,
 };
 
 /* Operational status of Bridge Ports */
@@ -1203,6 +1206,31 @@ enum zebra_dplane_result dplane_intf_protodown_bits(const struct interface *ifp,
  */
 enum zebra_dplane_result dplane_intf_protodown_read(const struct interface *ifp, uint32_t number);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
+
+/*
+ * A macvlan that zebra makes for itself. It is made in mode bridge and down: the kernel does
+ * not look at a protodown in that request. Set up, the kernel gives it no IPv6 address.
+ * The requests go in the order in which they are made, those for the protodown of the
+ * device too.
+ */
+enum dplane_macvlan_act {
+	DPLANE_MACVLAN_MAKE,
+	DPLANE_MACVLAN_UP,
+	DPLANE_MACVLAN_DELETE,
+};
+
+struct dplane_macvlan_ask {
+	enum dplane_macvlan_act act;
+	uint32_t number;   /* of the request, it comes back with the answer */
+	ifindex_t ifindex; /* the device: not known before it is made */
+	/* what is to be made */
+	char name[IFNAMSIZ]; /* the kernel takes the next free number for a %d */
+	struct ethaddr mac;
+	ifindex_t parent;
+	ifindex_t master; /* the device of the VRF, 0: the default one */
+};
+extern enum zebra_dplane_result dplane_macvlan_ask(const struct dplane_macvlan_ask *ask);
+extern const struct dplane_macvlan_ask *dplane_ctx_get_macvlan(const struct zebra_dplane_ctx *ctx);
 
 /*
  * Enqueue tc link changes for the dataplane.

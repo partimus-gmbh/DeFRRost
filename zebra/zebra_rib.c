@@ -7063,6 +7063,8 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_VTEP_DELETE:
 				/* a tagged one, its requester had it above */
 				break;
+			case DPLANE_OP_MACVLAN:
+				break;
 			case DPLANE_OP_INTF_PROTODOWN_READ:
 				/* it moves no binding: it tells nobody but the loop that looks */
 				if (!zvown_look_answer(ctx))

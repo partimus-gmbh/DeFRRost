@@ -619,6 +619,7 @@ struct zebra_dplane_ctx {
 		struct dplane_fdb_dev fdb_dev;
 		struct dplane_fdb_br fdb_br;
 		struct dplane_neigh_set neigh_set;
+		struct dplane_macvlan_ask macvlan;
 		struct dplane_nh_fdb_set nh_fdb_set;
 		struct dplane_nh_fdb_told nh_fdb_told;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
@@ -1079,6 +1080,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_INTF_SPEED_GET:
 	case DPLANE_OP_STARTUP_STAGE:
 	case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:
+	case DPLANE_OP_MACVLAN:
 		break;
 	case DPLANE_OP_VLAN_INSTALL:
 	case DPLANE_OP_VLAN_DELETE:
@@ -1509,6 +1511,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "FDB_DEV_SET";
 	case DPLANE_OP_INTF_PROTODOWN_READ:
 		return "INTF_PROTODOWN_READ";
+	case DPLANE_OP_MACVLAN:
+		return "MACVLAN";
 	case DPLANE_OP_FDB_BR_SET:
 		return "FDB_BR_SET";
 
@@ -4436,6 +4440,13 @@ struct dplane_fdb_br *dplane_ctx_get_fdb_br(struct zebra_dplane_ctx *ctx)
 	return &ctx->u.fdb_br;
 }
 
+const struct dplane_macvlan_ask *dplane_ctx_get_macvlan(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.macvlan;
+}
+
 struct dplane_neigh_set *dplane_ctx_get_neigh_set(struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -6420,6 +6431,25 @@ enum zebra_dplane_result dplane_intf_protodown_bits(const struct interface *ifp,
 	return intf_protodown(ifp, down, !!value, mask, value, seq);
 }
 
+enum zebra_dplane_result dplane_macvlan_ask(const struct dplane_macvlan_ask *ask)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	ctx->zd_op = DPLANE_OP_MACVLAN;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_ifindex = ask->ifindex;
+	strlcpy(ctx->zd_ifname, ask->name, sizeof(ctx->zd_ifname));
+	ctx->u.macvlan = *ask;
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+
+	atomic_fetch_add_explicit(&zdplane_info.dg_intfs_in, 1, memory_order_relaxed);
+	if (dplane_update_enqueue(ctx) == AOK)
+		return ZEBRA_DPLANE_REQUEST_QUEUED;
+	atomic_fetch_add_explicit(&zdplane_info.dg_intf_errors, 1, memory_order_relaxed);
+	dplane_ctx_free(&ctx);
+	return ZEBRA_DPLANE_REQUEST_FAILURE;
+}
+
 enum zebra_dplane_result dplane_intf_protodown_read(const struct interface *ifp, uint32_t number)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
@@ -8366,6 +8396,15 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.fdb_dev.key.ifindex,
 			   ctx->u.fdb_dev.key.vni, &ctx->u.fdb_dev.key.mac);
 		break;
+	case DPLANE_OP_MACVLAN:
+		zlog_debug("Dplane %s %s %s, idx %u, on %u, number %u",
+			   dplane_op2str(dplane_ctx_get_op(ctx)),
+			   ctx->u.macvlan.act == DPLANE_MACVLAN_MAKE ? "make"
+			   : ctx->u.macvlan.act == DPLANE_MACVLAN_UP ? "set up"
+								     : "delete",
+			   ctx->u.macvlan.name, ctx->u.macvlan.ifindex, ctx->u.macvlan.parent,
+			   ctx->u.macvlan.number);
+		break;
 	case DPLANE_OP_INTF_PROTODOWN_READ:
 		zlog_debug("Dplane %s intf %s, idx %u, number %u",
 			   dplane_op2str(dplane_ctx_get_op(ctx)), dplane_ctx_get_ifname(ctx),
@@ -8563,6 +8602,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_INTF_INSTALL:
 	case DPLANE_OP_INTF_UPDATE:
 	case DPLANE_OP_INTF_DELETE:
+	case DPLANE_OP_MACVLAN:
 		if (res != ZEBRA_DPLANE_REQUEST_SUCCESS)
 			atomic_fetch_add_explicit(&zdplane_info.dg_intf_errors,
 						  1, memory_order_relaxed);

@@ -7905,6 +7905,146 @@ static void protodown_bits(void)
 	free_results(r, 5);
 }
 
+static struct {
+	struct nlmsghdr h;
+	struct ifinfomsg ifi;
+	char attrs[512];
+} mvl_asked[8];
+static int mvl_n;
+/* what the kernel says to each */
+static const int *mvl_says;
+
+static void mvl_kernel_answers(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type != RTM_NEWLINK && h->nlmsg_type != RTM_SETLINK &&
+	    h->nlmsg_type != RTM_DELLINK) {
+		fk_default(f, h);
+		return;
+	}
+	assert(mvl_n < (int)array_size(mvl_asked) && h->nlmsg_len <= sizeof(mvl_asked[0]));
+	memcpy(&mvl_asked[mvl_n], h, h->nlmsg_len);
+	if (mvl_says && mvl_says[mvl_n])
+		fk_error(f, h, h->nlmsg_seq, -mvl_says[mvl_n]);
+	else
+		fk_error(f, h, h->nlmsg_seq, 0);
+	mvl_n++;
+}
+
+static void mvl_attrs(int i, struct rtattr *tb[IFLA_MAX + 1])
+{
+	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(&mvl_asked[i].ifi),
+			     mvl_asked[i].h.nlmsg_len - NLMSG_LENGTH(sizeof(struct ifinfomsg)));
+}
+
+static const struct ethaddr mvl_mac = { { 0, 0, 0x5e, 0, 1, 10 } };
+
+/* The kernel is asked for a macvlan on the parent, for its IFF_UP, and to take it away */
+static void macvlan_messages(void)
+{
+	const struct dplane_macvlan_ask asks[] = {
+		{ .act = DPLANE_MACVLAN_MAKE,
+		  .name = "frr-v%d",
+		  .parent = 31,
+		  .mac = mvl_mac,
+		  .number = 1 },
+		{ .act = DPLANE_MACVLAN_MAKE,
+		  .name = "frr-v%d",
+		  .parent = 31,
+		  .master = 32,
+		  .mac = mvl_mac,
+		  .number = 2 },
+		{ .act = DPLANE_MACVLAN_UP, .ifindex = 33, .number = 3 },
+		{ .act = DPLANE_MACVLAN_DELETE, .ifindex = 34, .number = 4 },
+	};
+	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1], *data[IFLA_MACVLAN_MAX + 1],
+		*af[AF_INET6 + 1], *inet6[IFLA_INET6_MAX + 1];
+	/* the first one is the gate's */
+	struct zebra_dplane_ctx *all[1 + array_size(asks)], **r = all + 1;
+
+	mvl_n = 0;
+	mvl_says = NULL;
+	fk_clear(mvl_kernel_answers);
+	gate_hold();
+	for (size_t i = 0; i < array_size(asks); i++)
+		assert(dplane_macvlan_ask(&asks[i]) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	gate_open();
+	take_results(all, array_size(all));
+
+	assert(mvl_n == (int)array_size(asks));
+	for (int i = 0; i < 2; i++) {
+		mvl_attrs(i, tb);
+		assert(mvl_asked[i].h.nlmsg_type == RTM_NEWLINK);
+		/* never another device's change */
+		assert(CHECK_FLAG(mvl_asked[i].h.nlmsg_flags, NLM_F_CREATE | NLM_F_EXCL) ==
+		       (NLM_F_CREATE | NLM_F_EXCL));
+		/* it comes down: it has no hold yet */
+		assert(!mvl_asked[i].ifi.ifi_index && !mvl_asked[i].ifi.ifi_flags &&
+		       !mvl_asked[i].ifi.ifi_change);
+		assert(!strcmp(RTA_DATA(tb[IFLA_IFNAME]), "frr-v%d"));
+		assert(*(uint32_t *)RTA_DATA(tb[IFLA_LINK]) == 31);
+		assert(RTA_PAYLOAD(tb[IFLA_ADDRESS]) == ETH_ALEN &&
+		       !memcmp(RTA_DATA(tb[IFLA_ADDRESS]), &mvl_mac, ETH_ALEN));
+		if (asks[i].master)
+			assert(*(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]) == asks[i].master);
+		else
+			assert(!tb[IFLA_MASTER]);
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
+		assert(!strcmp(RTA_DATA(info[IFLA_INFO_KIND]), "macvlan"));
+		netlink_parse_rtattr_nested(data, IFLA_MACVLAN_MAX, info[IFLA_INFO_DATA]);
+		assert(*(uint32_t *)RTA_DATA(data[IFLA_MACVLAN_MODE]) == MACVLAN_MODE_BRIDGE);
+	}
+	assert(mvl_asked[2].h.nlmsg_type == RTM_SETLINK && mvl_asked[2].ifi.ifi_index == 33);
+	assert(mvl_asked[2].ifi.ifi_flags == IFF_UP && mvl_asked[2].ifi.ifi_change == IFF_UP);
+	mvl_attrs(2, tb);
+	/* the kernel gives it no link-local of its own once it has a carrier */
+	netlink_parse_rtattr_nested(af, AF_INET6, tb[IFLA_AF_SPEC]);
+	netlink_parse_rtattr_nested(inet6, IFLA_INET6_MAX, af[AF_INET6]);
+	assert(*(uint8_t *)RTA_DATA(inet6[IFLA_INET6_ADDR_GEN_MODE]) == IN6_ADDR_GEN_MODE_NONE);
+	assert(mvl_asked[3].h.nlmsg_type == RTM_DELLINK && mvl_asked[3].ifi.ifi_index == 34);
+	for (size_t i = 0; i < array_size(asks); i++) {
+		assert(dplane_ctx_get_op(r[i]) == DPLANE_OP_MACVLAN);
+		assert(dplane_ctx_get_status(r[i]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+		assert(dplane_ctx_get_macvlan(r[i])->number == asks[i].number);
+		assert(dplane_ctx_get_macvlan(r[i])->act == asks[i].act);
+	}
+	free_results(all, array_size(all));
+}
+
+/* Each request has an answer of its own, with the kernel's reason */
+static void macvlan_refused(void)
+{
+	static const int says[] = { ENFILE, 0, ENODEV, EBUSY };
+	static const enum dplane_macvlan_act acts[] = { DPLANE_MACVLAN_MAKE, DPLANE_MACVLAN_UP,
+							DPLANE_MACVLAN_DELETE, DPLANE_MACVLAN_UP };
+	struct zebra_dplane_ctx *all[1 + array_size(says)], **r = all + 1;
+
+	mvl_n = 0;
+	mvl_says = says;
+	fk_clear(mvl_kernel_answers);
+	gate_hold();
+	for (size_t i = 0; i < array_size(says); i++) {
+		const struct dplane_macvlan_ask ask = {
+			.act = acts[i],
+			.name = "frr-v%d",
+			.ifindex = 40 + i,
+			.parent = 31,
+			.mac = mvl_mac,
+			.number = 10 + i,
+		};
+
+		assert(dplane_macvlan_ask(&ask) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	}
+	gate_open();
+	take_results(all, array_size(all));
+	for (size_t i = 0; i < array_size(says); i++) {
+		assert(dplane_ctx_get_macvlan(r[i])->number == 10 + i);
+		assert((dplane_ctx_get_status(r[i]) == ZEBRA_DPLANE_REQUEST_SUCCESS) == !says[i]);
+		assert(!says[i] || dplane_ctx_get_errno(r[i]) == says[i]);
+	}
+	free_results(all, array_size(all));
+	mvl_says = NULL;
+}
+
 /* What is a reading of a look, and what is none. */
 static void protodown_look_answers(void)
 {
@@ -8880,6 +9020,8 @@ static const struct {
 	{ "fdb_dev_together_many", fdb_dev_together_many },
 	{ "protodown_look_order", protodown_look_order },
 	{ "protodown_bits", protodown_bits },
+	{ "macvlan_messages", macvlan_messages },
+	{ "macvlan_refused", macvlan_refused },
 	{ "protodown_look_answers", protodown_look_answers },
 	{ "protodown_look_each_answered", protodown_look_each_answered },
 	{ "fdb_br_messages", fdb_br_messages },

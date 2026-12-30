@@ -1193,6 +1193,67 @@ netlink_put_intf_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
 	return netlink_batch_add_msg(bth, ctx, netlink_intf_msg_encoder, false);
 }
 
+static ssize_t netlink_macvlan_msg_encoder(struct zebra_dplane_ctx *ctx, void *buf, size_t buflen)
+{
+	const struct dplane_macvlan_ask *ask = dplane_ctx_get_macvlan(ctx);
+	const uint32_t mode = MACVLAN_MODE_BRIDGE;
+	struct {
+		struct nlmsghdr n;
+		struct ifinfomsg ifi;
+		char buf[];
+	} *req = buf;
+	struct rtattr *outer, *inner;
+
+	if (buflen < sizeof(*req))
+		return 0;
+	memset(req, 0, sizeof(*req));
+	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
+	req->n.nlmsg_flags = NLM_F_REQUEST;
+	req->ifi.ifi_index = ask->ifindex;
+
+	switch (ask->act) {
+	case DPLANE_MACVLAN_DELETE:
+		req->n.nlmsg_type = RTM_DELLINK;
+		break;
+	case DPLANE_MACVLAN_UP:
+		req->n.nlmsg_type = RTM_SETLINK;
+		req->ifi.ifi_flags = req->ifi.ifi_change = IFF_UP;
+		outer = nl_attr_nest(&req->n, buflen, IFLA_AF_SPEC);
+		inner = outer ? nl_attr_nest(&req->n, buflen, AF_INET6) : NULL;
+		if (!inner || !nl_attr_put8(&req->n, buflen, IFLA_INET6_ADDR_GEN_MODE,
+					    IN6_ADDR_GEN_MODE_NONE))
+			return 0;
+		nl_attr_nest_end(&req->n, inner);
+		nl_attr_nest_end(&req->n, outer);
+		break;
+	case DPLANE_MACVLAN_MAKE:
+		req->n.nlmsg_type = RTM_NEWLINK;
+		req->n.nlmsg_flags |= NLM_F_CREATE | NLM_F_EXCL;
+		req->ifi.ifi_index = 0;
+		if (!nl_attr_put(&req->n, buflen, IFLA_IFNAME, ask->name, strlen(ask->name) + 1) ||
+		    !nl_attr_put32(&req->n, buflen, IFLA_LINK, ask->parent) ||
+		    !nl_attr_put(&req->n, buflen, IFLA_ADDRESS, &ask->mac, sizeof(ask->mac)) ||
+		    (ask->master && !nl_attr_put32(&req->n, buflen, IFLA_MASTER, ask->master)))
+			return 0;
+		outer = nl_attr_nest(&req->n, buflen, IFLA_LINKINFO);
+		if (!outer ||
+		    !nl_attr_put(&req->n, buflen, IFLA_INFO_KIND, "macvlan", sizeof("macvlan")))
+			return 0;
+		inner = nl_attr_nest(&req->n, buflen, IFLA_INFO_DATA);
+		if (!inner || !nl_attr_put32(&req->n, buflen, IFLA_MACVLAN_MODE, mode))
+			return 0;
+		nl_attr_nest_end(&req->n, inner);
+		nl_attr_nest_end(&req->n, outer);
+		break;
+	}
+	return NLMSG_ALIGN(req->n.nlmsg_len);
+}
+
+enum netlink_msg_status netlink_put_macvlan_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
+{
+	return netlink_batch_add_msg(bth, ctx, netlink_macvlan_msg_encoder, false);
+}
+
 /*
  * Parse and validate an incoming interface address change message,
  * generating a dplane context object.
