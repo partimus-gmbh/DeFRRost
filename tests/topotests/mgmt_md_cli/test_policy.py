@@ -135,7 +135,11 @@ def held(node):
 
 def configure(node, lines):
     "Commit lines in an exclusive session of their own."
-    return md_ok(node, ["edit-config exclusive"] + lines + ["commit", "quit-config"])
+    # a line that ends at an entry of a list goes on from there
+    return md_ok(
+        node,
+        ["edit-config exclusive"] + lines + ["commit", "exit all", "quit-config"],
+    )
 
 
 def clear(node):
@@ -219,7 +223,7 @@ def test_info_round_trip(tgen):
         r1,
         ["edit-config exclusive"]
         + LINES
-        + ["compare", "compare flat", "commit", "quit-config"],
+        + ["compare", "compare flat", "commit", "exit all", "quit-config"],
     )
     for name in ("policy {", "frr-filter:lib {", "add 7", "this-router"):
         assert name in out, (name, out)
