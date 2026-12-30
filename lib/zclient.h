@@ -611,7 +611,10 @@ struct zclient {
 	/* Thread to notify the daemon that the connection to zebra is lost. */
 	struct event *t_disconnected;
 
-	/* Redistribute information. */
+	/*
+	 * Redistribute information. What the daemon asked for stays over an
+	 * outage of zebra, zclient_send_reg_requests() asks the next one.
+	 */
 	uint8_t redist_default; /* clients protocol */
 	unsigned short instance;
 	struct redist_proto mi_redist[AFI_MAX][ZEBRA_ROUTE_MAX];

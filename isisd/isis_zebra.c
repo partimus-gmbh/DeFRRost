@@ -827,19 +827,6 @@ void isis_zebra_vrf_deregister(struct isis *isis)
 	}
 }
 
-/*
- * The zclient forgot the registrations of redistribution (zclient_stop()). They
- * are what the configuration says also while zebra is away: a line that is
- * entered then finds them, and the next connection sends them.
- */
-static void isis_zebra_disconnected(struct zclient *zclient)
-{
-	struct isis *isis;
-
-	frr_each (isis_instance_list, &im->isis, isis)
-		isis_set_redist_vrf_bitmaps(isis, true);
-}
-
 static void isis_zebra_connected(struct zclient *zclient)
 {
 	struct isis *isis;
@@ -1732,7 +1719,6 @@ void isis_zebra_init(struct event_loop *mst, int instance)
 				   isis_handlers, array_size(isis_handlers));
 	zclient_init(isis_zclient, PROTO_TYPE, 0, &isisd_privs);
 	isis_zclient->zebra_connected = isis_zebra_connected;
-	isis_zclient->zebra_disconnected = isis_zebra_disconnected;
 
 	/* Initialize special zclient for synchronous message exchanges. */
 	zclient_sync = zclient_new(mst, &zclient_options_sync, NULL, 0);

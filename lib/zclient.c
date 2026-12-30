@@ -103,6 +103,22 @@ struct zclient *zclient_new(struct event_loop *master,
 	return zclient;
 }
 
+/* What the daemon asked for, and the marker of its own protocol. */
+static void zclient_redist_forget(struct zclient *zclient)
+{
+	for (int afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (int i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+			vrf_bitmap_free(&zclient->redist[afi][i]);
+			zclient->redist[afi][i] = VRF_BITMAP_NULL;
+		}
+		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
+				    zclient->instance);
+
+		vrf_bitmap_free(&zclient->default_information[afi]);
+		zclient->default_information[afi] = VRF_BITMAP_NULL;
+	}
+}
+
 /* This function is only called when exiting, because
    many parts of the code do not check for I/O errors, so they could
    reference an invalid pointer if the structure was ever freed.
@@ -121,6 +137,8 @@ void zclient_free(struct zclient *zclient)
 		stream_free(zclient->obuf);
 	if (zclient->wb)
 		buffer_free(zclient->wb);
+
+	zclient_redist_forget(zclient);
 
 	XFREE(MTYPE_ZCLIENT, zclient);
 }
@@ -366,9 +384,6 @@ static enum vrf_zapi_action zclient_vrf_event(struct zclient *zclient, enum zcli
 /* Stop zebra client services. */
 void zclient_stop(struct zclient *zclient)
 {
-	afi_t afi;
-	int i;
-
 	if (zclient_debug)
 		zlog_debug("zclient %p stopped", zclient);
 
@@ -395,19 +410,6 @@ void zclient_stop(struct zclient *zclient)
 	}
 	zclient->fail = 0;
 
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-			vrf_bitmap_free(&zclient->redist[afi][i]);
-			zclient->redist[afi][i] = VRF_BITMAP_NULL;
-		}
-		/* the marker of the client's own protocol */
-		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
-				    zclient->instance);
-
-		vrf_bitmap_free(&zclient->default_information[afi]);
-		zclient->default_information[afi] = VRF_BITMAP_NULL;
-	}
-
 	/* the label manager session shares the fate of this one */
 	if (zclient->sync)
 		zclient_stop(zclient->sync);
@@ -415,15 +417,8 @@ void zclient_stop(struct zclient *zclient)
 
 void zclient_reset(struct zclient *zclient)
 {
-	afi_t afi;
-
 	zclient_stop(zclient);
-
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		/* the marker of the client's own protocol */
-		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
-				    zclient->instance);
-
+	zclient_redist_forget(zclient);
 	zclient_init(zclient, zclient->redist_default, zclient->instance,
 		     zclient->privs);
 }
