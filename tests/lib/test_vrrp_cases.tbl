@@ -35,6 +35,16 @@ group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"ve
 case version 2 with three seconds
 group {"interface":"eth0","group-id":5,"advertisement-interval":300,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
 
+case version 2 with a minute
+group {"interface":"eth0","group-id":5,"advertisement-interval":6000,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
+
+case the shortest and the longest interval of version 2
+group {"interface":"eth0","group-id":5,"advertisement-interval":100,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
+group {"interface":"eth1","group-id":5,"advertisement-interval":25500,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
+
+case the longest interval of version 2 beside ipv6
+group {"interface":"eth0","group-id":5,"advertisement-interval":4000,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+
 case version 2 beside ipv6
 group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
 
@@ -191,8 +201,24 @@ case interval 0
 group {"interface":"eth0","group-id":5,"advertisement-interval":0,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
 schema Unsatisfied range
 
-case interval 4096
+case interval 4096 of version 3
 group {"interface":"eth0","group-id":5,"advertisement-interval":4096,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+schema VRRP version 3 carries at most 4095 centiseconds
+
+case interval 4096 of ipv6
+group {"interface":"eth0","group-id":5,"advertisement-interval":4096,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+schema VRRP version 3 carries at most 4095 centiseconds
+
+case interval 4100 of version 2 beside ipv6
+group {"interface":"eth0","group-id":5,"advertisement-interval":4100,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+schema VRRP version 3 carries at most 4095 centiseconds
+
+case interval 4100 of version 2 beside a link-local
+group {"interface":"eth0","group-id":5,"advertisement-interval":4100,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"},"ipv6":{"link-local":"fe80::5"}}
+schema VRRP version 3 carries at most 4095 centiseconds
+
+case interval 25600
+group {"interface":"eth0","group-id":5,"advertisement-interval":25600,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
 schema Unsatisfied range
 
 case version 2 with a part of a second
