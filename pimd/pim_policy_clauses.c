@@ -10,6 +10,7 @@
 #include "if.h"
 #include "memory.h"
 #include "policy_prefix_set.h"
+#include "policy_render.h"
 
 #include "pimd/pim_memory.h"
 #include "pimd/pim_policy_clauses.h"
@@ -120,12 +121,23 @@ const struct policy_condition_type pim_policy_source_interface = {
 	.value_free = value_free,
 };
 
-const struct policy_condition_type *const pim_policy_condition_types[] = {
-	&pim_policy_source_address,
-	&pim_policy_group_address,
-	&pim_policy_source_prefix_list,
-	&pim_policy_group_prefix_list,
-	&pim_policy_interface,
-	&pim_policy_source_interface,
-	NULL,
+/* No value is made yet: an entry with one of them never matches. */
+static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	return false;
+}
+
+static const struct policy_render_row rows[] = {
+	{ .condition = &pim_policy_source_address, .make = make_none_yet },
+	{ .condition = &pim_policy_group_address, .make = make_none_yet },
+	{ .condition = &pim_policy_source_prefix_list, .make = make_none_yet },
+	{ .condition = &pim_policy_group_prefix_list, .make = make_none_yet },
+	{ .condition = &pim_policy_interface, .make = make_none_yet },
+	{ .condition = &pim_policy_source_interface, .make = make_none_yet },
+	{},
+};
+
+const struct policy_daemon pim_policy_daemon = {
+	.rows = rows,
+	.value_new = pim_policy_value_new,
 };

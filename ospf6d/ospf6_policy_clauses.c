@@ -10,6 +10,7 @@
 #include "if.h"
 #include "libospf.h"
 #include "memory.h"
+#include "policy_render.h"
 
 #include "ospf6d/ospf6_policy_clauses.h"
 #include "ospf6d/ospf6d.h"
@@ -144,21 +145,28 @@ const struct policy_action_type ospf6_policy_set_forwarding_address = {
 	.value_free = value_free,
 };
 
-const struct policy_condition_type *const ospf6_policy_condition_types[] = {
-	&policy_condition_prefix_list,
-	&ospf6_policy_next_hop_interface,
-	&ospf6_policy_tag,
-	NULL,
+/* No value is made yet: an entry with one of them never matches. */
+static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	return false;
+}
+
+static const struct policy_render_row rows[] = {
+	{ .condition = &policy_condition_prefix_list, .make = make_none_yet },
+	{ .condition = &ospf6_policy_next_hop_interface, .make = make_none_yet },
+	{ .condition = &ospf6_policy_tag, .make = make_none_yet },
+	{ .action = &ospf6_policy_set_metric, .make = make_none_yet },
+	{ .action = &ospf6_policy_add_metric, .make = make_none_yet },
+	{ .action = &ospf6_policy_subtract_metric, .make = make_none_yet },
+	{ .action = &ospf6_policy_set_metric_type, .make = make_none_yet },
+	{ .action = &ospf6_policy_set_tag, .make = make_none_yet },
+	{ .action = &ospf6_policy_set_forwarding_address, .make = make_none_yet },
+	{},
 };
 
-const struct policy_action_type *const ospf6_policy_action_types[] = {
-	&ospf6_policy_set_metric,
-	&ospf6_policy_add_metric,
-	&ospf6_policy_subtract_metric,
-	&ospf6_policy_set_metric_type,
-	&ospf6_policy_set_tag,
-	&ospf6_policy_set_forwarding_address,
-	NULL,
+const struct policy_daemon ospf6_policy_daemon = {
+	.rows = rows,
+	.value_new = ospf6_policy_value_new,
 };
 
 static void *object_copy(const void *object)

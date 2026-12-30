@@ -11,6 +11,7 @@
 #include "libospf.h"
 #include "memory.h"
 #include "policy_prefix_set.h"
+#include "policy_render.h"
 
 #include "ospfd/ospf_memory.h"
 #include "ospfd/ospf_policy_clauses.h"
@@ -249,21 +250,32 @@ const struct policy_action_type ospf_policy_set_tag = {
 	.value_free = value_free,
 };
 
-const struct policy_condition_type *const ospf_policy_condition_types[] = {
-	&policy_condition_prefix_list,
-	&ospf_policy_next_hop_address,
-	&ospf_policy_next_hop_prefix_list,
-	&ospf_policy_next_hop_blackhole,
-	&ospf_policy_next_hop_interface,
-	&ospf_policy_tag,
-	NULL,
+/* No value is made yet: an entry with one of them never matches. */
+static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	return false;
+}
+
+static const struct policy_render_row rows[] = {
+	{ .condition = &policy_condition_prefix_list, .make = make_none_yet },
+	{ .condition = &ospf_policy_next_hop_address, .make = make_none_yet },
+	{ .condition = &ospf_policy_next_hop_prefix_list, .make = make_none_yet },
+	{ .condition = &ospf_policy_next_hop_blackhole, .make = make_none_yet },
+	{ .condition = &ospf_policy_next_hop_interface, .make = make_none_yet },
+	{ .condition = &ospf_policy_tag, .make = make_none_yet },
+	{ .action = &ospf_policy_set_metric, .make = make_none_yet },
+	{ .action = &ospf_policy_add_metric, .make = make_none_yet },
+	{ .action = &ospf_policy_subtract_metric, .make = make_none_yet },
+	{ .action = &ospf_policy_minimum_metric, .make = make_none_yet },
+	{ .action = &ospf_policy_maximum_metric, .make = make_none_yet },
+	{ .action = &ospf_policy_set_metric_type, .make = make_none_yet },
+	{ .action = &ospf_policy_set_tag, .make = make_none_yet },
+	{},
 };
 
-const struct policy_action_type *const ospf_policy_action_types[] = {
-	&ospf_policy_set_metric,      &ospf_policy_add_metric,
-	&ospf_policy_subtract_metric, &ospf_policy_minimum_metric,
-	&ospf_policy_maximum_metric,  &ospf_policy_set_metric_type,
-	&ospf_policy_set_tag,	      NULL,
+const struct policy_daemon ospf_policy_daemon = {
+	.rows = rows,
+	.value_new = ospf_policy_value_new,
 };
 
 static void *object_copy(const void *object)

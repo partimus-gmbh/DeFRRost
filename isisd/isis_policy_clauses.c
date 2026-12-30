@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include "memory.h"
+#include "policy_render.h"
 
 #include "isisd/isisd.h"
 #include "isisd/isis_policy_clauses.h"
@@ -51,15 +52,22 @@ const struct policy_action_type isis_policy_set_metric = {
 	.value_free = value_free,
 };
 
-const struct policy_condition_type *const isis_policy_condition_types[] = {
-	&policy_condition_prefix_list,
-	&isis_policy_tag,
-	NULL,
+/* No value is made yet: an entry with one of them never matches. */
+static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	return false;
+}
+
+static const struct policy_render_row rows[] = {
+	{ .condition = &policy_condition_prefix_list, .make = make_none_yet },
+	{ .condition = &isis_policy_tag, .make = make_none_yet },
+	{ .action = &isis_policy_set_metric, .make = make_none_yet },
+	{},
 };
 
-const struct policy_action_type *const isis_policy_action_types[] = {
-	&isis_policy_set_metric,
-	NULL,
+const struct policy_daemon isis_policy_daemon = {
+	.rows = rows,
+	.value_new = isis_policy_value_new,
 };
 
 static void *object_copy(const void *object)

@@ -18,6 +18,7 @@
 #include "policy_statement.h"
 
 struct interface;
+struct policy_daemon;
 struct prefix_sg;
 
 struct pim_policy_object {
@@ -41,7 +42,7 @@ extern const struct policy_condition_type pim_policy_group_prefix_list;
 extern const struct policy_condition_type pim_policy_interface;
 extern const struct policy_condition_type pim_policy_source_interface;
 
-/* Every row that the daemon has, NULL behind the last. */
-extern const struct policy_condition_type *const pim_policy_condition_types[];
+/* Every row that the daemon has, for the renderer of the policies (policy_render.h). */
+extern const struct policy_daemon pim_policy_daemon;
 
 #endif /* _PIM_POLICY_CLAUSES_H */

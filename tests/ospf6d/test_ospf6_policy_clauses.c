@@ -178,8 +178,7 @@ static bool as_checked(void)
 {
 	static const enum policy_place places[] = { POLICY_PLACE_OSPF6_REDISTRIBUTE };
 
-	return rows_as_checked(places, array_size(places), ospf6_policy_condition_types,
-			       ospf6_policy_action_types);
+	return rows_as_checked(places, array_size(places), &ospf6_policy_daemon);
 }
 
 int main(void)

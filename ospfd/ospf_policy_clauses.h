@@ -20,6 +20,8 @@
 #include "policy_statement.h"
 #include "vrf.h"
 
+struct policy_daemon;
+
 /*
  * A route that is redistributed. The first part is what zebra said and what is
  * configured without a policy, the second what an action writes.
@@ -68,9 +70,8 @@ extern const struct policy_action_type ospf_policy_maximum_metric;
 extern const struct policy_action_type ospf_policy_set_metric_type;
 extern const struct policy_action_type ospf_policy_set_tag;
 
-/* Every row that the daemon has, NULL behind the last. */
-extern const struct policy_condition_type *const ospf_policy_condition_types[];
-extern const struct policy_action_type *const ospf_policy_action_types[];
+/* Every row that the daemon has, for the renderer of the policies (policy_render.h). */
+extern const struct policy_daemon ospf_policy_daemon;
 
 extern const struct policy_route_ops ospf_policy_route_ops;
 

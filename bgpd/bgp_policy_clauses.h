@@ -279,8 +279,4 @@ extern const struct policy_action_type bgp_policy_add_large_community;
 extern const struct policy_action_type bgp_policy_prepend_as_path;
 extern const struct policy_action_type bgp_policy_set_link_bandwidth;
 
-/* All rows, by the words of the schema below `from` and `action`. NULL ends them. */
-extern const struct policy_condition_type *const bgp_policy_condition_types[];
-extern const struct policy_action_type *const bgp_policy_action_types[];
-
 #endif /* _FRR_BGP_POLICY_CLAUSES_H */

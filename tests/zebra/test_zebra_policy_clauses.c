@@ -261,8 +261,7 @@ static bool as_checked(void)
 						    POLICY_PLACE_NEXT_HOP_FILTER,
 						    POLICY_PLACE_KERNEL_IMPORT };
 
-	return rows_as_checked(places, array_size(places), zebra_policy_condition_types,
-			       zebra_policy_action_types);
+	return rows_as_checked(places, array_size(places), &zebra_policy_daemon);
 }
 
 int main(void)

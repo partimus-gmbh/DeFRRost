@@ -8,6 +8,8 @@
 
 #include <zebra.h>
 
+#include "bgpd/bgp_policy_render.h"
+
 #include "tests/bgpd/test_bgp_policy_clauses.h"
 
 enum place { RECEIPT, EXPORT, OWN_EXPORT, LEAKED_EXPORT, IN_TABLE, PLACES };
@@ -143,10 +145,10 @@ static bool plain_neighbors(void)
 
 static const struct policy_condition_type *type_of(const char *name)
 {
-	for (size_t i = 0; bgp_policy_condition_types[i]; i++)
-		if (strmatch(bgp_policy_condition_types[i]->name, name))
-			return bgp_policy_condition_types[i];
-	return NULL;
+	const struct policy_render_row *row = policy_render_row_of(bgp_policy_daemon.rows, true,
+								   name);
+
+	return row ? row->condition : NULL;
 }
 
 /* Alone, and in a statement that is called. Every condition of bgpd is asked. */
@@ -156,8 +158,8 @@ static bool receiver_question(void)
 
 	ok &= type_of("sent-to/address") && type_of("sent-to/interface") &&
 	      type_of("sent-to/group");
-	for (size_t i = 0; bgp_policy_condition_types[i]; i++) {
-		const struct policy_condition_type *type = bgp_policy_condition_types[i];
+	for (const struct policy_render_row *row = bgp_policy_daemon.rows; row->condition; row++) {
+		const struct policy_condition_type *type = row->condition;
 		/* the value is not read here */
 		const struct policy_condition_type asks = { .name = type->name,
 							    .holds = type->holds,

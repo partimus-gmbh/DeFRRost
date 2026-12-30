@@ -11,6 +11,7 @@
 #include "memory.h"
 #include "nexthop.h"
 #include "policy_prefix_set.h"
+#include "policy_render.h"
 
 #include "zebra/zebra_policy_clauses.h"
 
@@ -208,23 +209,30 @@ const struct policy_action_type zebra_policy_set_source_address = {
 	.value_free = value_free,
 };
 
-const struct policy_condition_type *const zebra_policy_condition_types[] = {
-	&policy_condition_prefix_list,
-	&zebra_policy_next_hop_address,
-	&zebra_policy_next_hop_prefix_list,
-	&zebra_policy_next_hop_blackhole,
-	&zebra_policy_next_hop_interface,
-	&zebra_policy_ipv4_prefix_length,
-	&zebra_policy_ipv6_prefix_length,
-	&zebra_policy_protocol,
-	&zebra_policy_protocol_instance,
-	&zebra_policy_tag,
-	NULL,
+/* No value is made yet: an entry with one of them never matches. */
+static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	return false;
+}
+
+static const struct policy_render_row rows[] = {
+	{ .condition = &policy_condition_prefix_list, .make = make_none_yet },
+	{ .condition = &zebra_policy_next_hop_address, .make = make_none_yet },
+	{ .condition = &zebra_policy_next_hop_prefix_list, .make = make_none_yet },
+	{ .condition = &zebra_policy_next_hop_blackhole, .make = make_none_yet },
+	{ .condition = &zebra_policy_next_hop_interface, .make = make_none_yet },
+	{ .condition = &zebra_policy_ipv4_prefix_length, .make = make_none_yet },
+	{ .condition = &zebra_policy_ipv6_prefix_length, .make = make_none_yet },
+	{ .condition = &zebra_policy_protocol, .make = make_none_yet },
+	{ .condition = &zebra_policy_protocol_instance, .make = make_none_yet },
+	{ .condition = &zebra_policy_tag, .make = make_none_yet },
+	{ .action = &zebra_policy_set_source_address, .make = make_none_yet },
+	{},
 };
 
-const struct policy_action_type *const zebra_policy_action_types[] = {
-	&zebra_policy_set_source_address,
-	NULL,
+const struct policy_daemon zebra_policy_daemon = {
+	.rows = rows,
+	.value_new = zebra_policy_value_new,
 };
 
 static void *object_copy(const void *object)

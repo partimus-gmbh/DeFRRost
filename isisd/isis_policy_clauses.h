@@ -17,6 +17,8 @@
 
 #include "policy_statement.h"
 
+struct policy_daemon;
+
 /* Room for a value of a row, all octets 0. The row frees it (value_free). */
 extern void *isis_policy_value_new(size_t size);
 
@@ -24,9 +26,8 @@ extern void *isis_policy_value_new(size_t size);
 extern const struct policy_condition_type isis_policy_tag;
 extern const struct policy_action_type isis_policy_set_metric;
 
-/* Every row that the daemon has, NULL behind the last. */
-extern const struct policy_condition_type *const isis_policy_condition_types[];
-extern const struct policy_action_type *const isis_policy_action_types[];
+/* Every row that the daemon has, for the renderer of the policies (policy_render.h). */
+extern const struct policy_daemon isis_policy_daemon;
 
 extern const struct policy_route_ops isis_policy_route_ops;
 

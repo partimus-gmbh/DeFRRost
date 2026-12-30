@@ -191,6 +191,8 @@ bgpd/bgp_policy_object.c
 bgpd/bgp_policy_object.h
 bgpd/bgp_policy_release.c
 bgpd/bgp_policy_release.h
+bgpd/bgp_policy_render.c
+bgpd/bgp_policy_render.h
 bgpd/bgp_profile.c
 bgpd/bgp_profile.h
 bgpd/bgp_ra.c

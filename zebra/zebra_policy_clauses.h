@@ -21,6 +21,8 @@
 
 #include "zebra/rib.h"
 
+struct policy_daemon;
+
 struct zebra_policy_object {
 	const struct route_entry *re;
 	/* the one next hop of the route that is asked about, NULL for a route without */
@@ -50,9 +52,8 @@ extern const struct policy_condition_type zebra_policy_tag;
 /* The value is a struct ipaddr. */
 extern const struct policy_action_type zebra_policy_set_source_address;
 
-/* Every row that the daemon has, NULL behind the last. */
-extern const struct policy_condition_type *const zebra_policy_condition_types[];
-extern const struct policy_action_type *const zebra_policy_action_types[];
+/* Every row that the daemon has, for the renderer of the policies (policy_render.h). */
+extern const struct policy_daemon zebra_policy_daemon;
 
 extern const struct policy_route_ops zebra_policy_route_ops;
 

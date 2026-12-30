@@ -125,7 +125,7 @@ static bool as_checked(void)
 {
 	static const enum policy_place places[] = { POLICY_PLACE_MULTICAST_FILTER };
 
-	return rows_as_checked(places, array_size(places), pim_policy_condition_types, NULL);
+	return rows_as_checked(places, array_size(places), &pim_policy_daemon);
 }
 
 int main(void)
