@@ -41,10 +41,24 @@
 
 static struct event_loop *master;
 
-/* the policy modules as mgmtd loads them, without callbacks */
+/* a module of clauses that the process holds and does not apply */
+#define HELD(var, module)                                                                         \
+	static const struct frr_yang_module_info var = {                                          \
+		.name = module,                                                                   \
+		.ignore_cfg_cbs = true,                                                           \
+		.nodes = { { .xpath = NULL } },                                                   \
+	}
+
+HELD(bgp_held, "frr-bgp-route-map");
+HELD(ospf_held, "frr-ospf-route-map");
+HELD(ospf6_held, "frr-ospf6-route-map");
+HELD(pim_held, "frr-pim-route-map");
+HELD(zebra_held, "frr-zebra-route-map");
+
+/* the route-maps without callbacks */
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_filter_cli_info,
-	&frr_route_map_cli_info,
+	&frr_filter_cli_info, &frr_route_map_cli_info, &bgp_held,   &ospf_held,
+	&ospf6_held,	      &pim_held,	       &zebra_held,
 };
 
 /* frr-route-map and the modules that augment it with clauses */
@@ -217,8 +231,8 @@ enum backend_edit {
 };
 
 /*
- * What a backend whose schema has frr-route-map, and so every module
- * that augments it (nb_init()), does with the edit that creates an entry keyed by
+ * What a backend whose schema has frr-route-map and every module that
+ * augments it does with the edit that creates an entry keyed by
  * it, as lib/mgmt_be_client.c makes it (in_backend true).
  */
 static enum backend_edit edit_in_backend(const char *condition)
@@ -244,22 +258,6 @@ static enum backend_edit edit_in_backend(const char *condition)
 				       : "taken");
 	nb_config_free(candidate);
 	return what;
-}
-
-/*
- * The process loads frr-route-map alone, as mgmtd does: nb_init() loads every
- * module that augments it with clauses.
- */
-static void augment_cases(void)
-{
-	bool all = true;
-
-	for (size_t m = 0; m < array_size(clause_modules); m++)
-		if (!yang_module_find(clause_modules[m])) {
-			printf("   %s is not loaded\n", clause_modules[m]);
-			all = false;
-		}
-	check("augments: a process that loads frr-route-map has every module of its clauses", all);
 }
 
 /*
@@ -298,7 +296,6 @@ static int validate_edits(const struct nb_config *base, const struct tree_edit *
 #define RM_ENTRY "/frr-route-map:lib/route-map[name='O']/entry[sequence='10']"
 #define RM_TAG	 RM_ENTRY "/match-condition[condition='frr-route-map:match-tag']"
 #define RM_LPREF RM_ENTRY "/set-action[action='frr-bgp-route-map:set-local-preference']"
-#define PL_ENTRY "/frr-filter:lib/prefix-list[type='ipv4'][name='P']/entry[sequence='5']"
 
 /* mgmtd refuses what every process that applies the policy refuses */
 static void mgmtd_rule_cases(void)
@@ -322,18 +319,6 @@ static void mgmtd_rule_cases(void)
 	};
 	const struct tree_edit lpref_removed[] = {
 		{ NB_OP_DESTROY, RM_LPREF "/rmap-set-action/frr-bgp-route-map:local-pref", NULL },
-		{},
-	};
-	const struct tree_edit plist_bad[] = {
-		{ NB_OP_MODIFY, PL_ENTRY "/action", "permit" },
-		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix", "10.0.0.0/24" },
-		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix-length-greater-or-equal", "16" },
-		{},
-	};
-	const struct tree_edit plist_good[] = {
-		{ NB_OP_MODIFY, PL_ENTRY "/action", "permit" },
-		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix", "10.0.0.0/24" },
-		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix-length-greater-or-equal", "28" },
 		{},
 	};
 	struct nb_config *base;
@@ -360,10 +345,6 @@ static void mgmtd_rule_cases(void)
 	      bare && set);
 	check("mgmtd: taking away the operand of a clause, a node of an augment, is refused",
 	      removed);
-	check("mgmtd: a prefix-list entry whose ge is below its prefix length is refused, a good one taken",
-	      validate_edits(NULL, plist_bad, errmsg, sizeof(errmsg)) != NB_OK &&
-		      strstr(errmsg, "Invalid prefix range") &&
-		      validate_edits(NULL, plist_good, errmsg, sizeof(errmsg)) == NB_OK);
 }
 
 /* Make running hold the tree of edits, or nothing for NULL. */
@@ -381,7 +362,6 @@ static void running_holds(const struct tree_edit *edits)
 #define ACL_ENTRY(name, seq)                                                                      \
 	"/frr-filter:lib/access-list[type='ipv4'][name='" name "']/entry[sequence='" seq "']"
 #define QUOTED_ACL "/frr-filter:lib/access-list[type='ipv4'][name=\"O'Brien\"]/entry[sequence='5']"
-#define QUOTED_PL  "/frr-filter:lib/prefix-list[type='ipv4'][name=\"O'Brien\"]/entry[sequence='5']"
 
 /*
  * The checks of the lists in mgmtd: a name with a quote, entries
@@ -393,8 +373,6 @@ static void mgmtd_filter_cases(void)
 	const struct tree_edit quoted[] = {
 		{ NB_OP_MODIFY, QUOTED_ACL "/action", "permit" },
 		{ NB_OP_MODIFY, QUOTED_ACL "/host", "10.0.0.1" },
-		{ NB_OP_MODIFY, QUOTED_PL "/action", "permit" },
-		{ NB_OP_MODIFY, QUOTED_PL "/ipv4-prefix", "10.0.0.0/24" },
 		{},
 	};
 	/* the source alone, and the same source with a destination */
@@ -424,8 +402,8 @@ static void mgmtd_filter_cases(void)
 		{},
 	};
 	const struct tree_edit other_list[] = {
-		{ NB_OP_MODIFY, PL_ENTRY "/action", "permit" },
-		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix", "10.0.0.0/24" },
+		{ NB_OP_MODIFY, ACL_ENTRY("O", "5") "/action", "permit" },
+		{ NB_OP_MODIFY, ACL_ENTRY("O", "5") "/ipv4-prefix", "10.0.0.0/24" },
 		{},
 	};
 	const struct tree_edit destination_goes[] = {
@@ -435,7 +413,7 @@ static void mgmtd_filter_cases(void)
 	char errmsg[BUFSIZ];
 	bool distinct, dup, unchanged, goes;
 
-	check("mgmtd: an access-list and a prefix-list whose name holds a quote are refused",
+	check("mgmtd: an access-list whose name holds a quote is refused",
 	      validate_edits(NULL, quoted, errmsg, sizeof(errmsg)) != NB_OK &&
 		      strstr(errmsg, "key name is O'Brien, a list key cannot hold a quote"));
 
@@ -799,43 +777,12 @@ static void replace_pair_case(void)
 	      ok);
 }
 
-#define BGP_LIB_LIST(list) "/frr-filter:lib/frr-bgp-filter:" list "[name='C']/entry[sequence='10']"
-
-/*
- * The BGP lists that frr-bgp-filter puts below /frr-filter:lib: no process
- * builds them (bgpd reads /frr-bgp-policy:bgp-policy), mgmtd refuses them.
- */
-static void mgmtd_bgp_filter_cases(void)
-{
-	const struct tree_edit community[] = {
-		{ NB_OP_MODIFY, BGP_LIB_LIST("community-list") "/action", "permit" },
-		{ NB_OP_MODIFY, BGP_LIB_LIST("community-list") "/type", "community-list-standard" },
-		{},
-	};
-	const struct tree_edit as_path[] = {
-		{ NB_OP_MODIFY, BGP_LIB_LIST("as-path-list") "/action", "permit" },
-		{ NB_OP_MODIFY, BGP_LIB_LIST("as-path-list") "/as-path", "^65001_" },
-		{},
-	};
-	char errmsg[BUFSIZ];
-	bool comm, path;
-
-	comm = validate_edits(NULL, community, errmsg, sizeof(errmsg)) != NB_OK &&
-	       strstr(errmsg, "frr-bgp-policy:bgp-policy");
-	path = validate_edits(NULL, as_path, errmsg, sizeof(errmsg)) != NB_OK &&
-	       strstr(errmsg, "frr-bgp-policy:bgp-policy");
-	check("mgmtd: a BGP list below /frr-filter:lib is refused, the message names bgp-policy",
-	      comm && path);
-}
-
 static void identity_key_cases(void)
 {
 	check("identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by its identity",
 	      edit_in_backend("frr-bgp-route-map:match-community") == BACKEND_TAKES);
 	check("identity keys: the same backend takes an entry keyed by an identity of frr-route-map",
 	      edit_in_backend("frr-route-map:match-tag") == BACKEND_TAKES);
-	check("identity keys: the same backend refuses an entry keyed by an identity no module has",
-	      edit_in_backend("frr-no-such-route-map:match-x") == BACKEND_REFUSES);
 }
 
 /* The schema of every clause module and of the leafref module, outside the daemon's context. */
@@ -1661,7 +1608,6 @@ int main(int argc, char **argv)
 	if (argc > 1 && !strcmp(argv[1], "rows")) {
 		print_rows();
 	} else {
-		augment_cases();
 		mgmtd_rule_cases();
 		identity_key_cases();
 		ctx = schema_context();
@@ -1685,8 +1631,7 @@ int main(int argc, char **argv)
 		mgmtd_chain_cases();
 		mgmtd_label_field_cases();
 		replace_pair_case();
-		mgmtd_bgp_filter_cases();
-		printf("end.\n");
+			printf("end.\n");
 	}
 
 	cmd_terminate();

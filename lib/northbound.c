@@ -1949,12 +1949,11 @@ bool nb_is_operation_allowed(struct nb_node *nb_node, enum nb_operation oper)
 
 /*
  * The policy roots: mgmtd sends a backend the whole subtree of a root it
- * subscribes to, and a process that loads a root loads every module that
- * augments it (nb_init()).
+ * subscribes to, and no module augments one.
  */
 static const char *const nb_policy_roots[] = {
 	"/frr-filter:lib",
-	"/frr-route-map:lib",
+	"/frr-policy:policy",
 };
 
 /* Whether xpath is a policy root or below one. */
@@ -4011,101 +4010,6 @@ int nb_assure_module(const char *module_name)
 	return NB_ERR_NOT_FOUND;
 }
 
-/*
- * The modules that augment a policy root with what other daemons apply:
- * the clauses of a route-map, the BGP lists. A process that loads a root
- * loads every augment of it, the ones it does not implement without
- * callbacks: the nodes are held, and an entry with a clause the process
- * does not apply never matches (lib/routemap_northbound.c).
- */
-#define NB_AUGMENT_HELD(var, module)                                                              \
-	static const struct frr_yang_module_info var = {                                          \
-		.name = module,                                                                   \
-		.ignore_cfg_cbs = true,                                                           \
-		.nodes = { { .xpath = NULL } },                                                   \
-	}
-
-/*
- * The BGP lists that frr-bgp-filter puts below /frr-filter:lib: no process
- * builds them, bgpd reads its lists from /frr-bgp-policy:bgp-policy. A
- * candidate that holds one is refused, in mgmtd before any backend sees
- * it.
- */
-static int nb_bgp_filter_refuse(const struct nb_config *candidate,
-				const struct nb_config_cbs *changes, char *errmsg,
-				size_t errmsg_len)
-{
-	const struct lyd_node *lib, *child;
-
-	lib = candidate->dnode ? yang_dnode_get(candidate->dnode, "/frr-filter:lib") : NULL;
-	if (!lib)
-		return NB_OK;
-	LY_LIST_FOR (lyd_child(lib), child) {
-		if (strcmp(child->schema->module->name, "frr-bgp-filter"))
-			continue;
-		snprintfrr(errmsg, errmsg_len,
-			   "frr-bgp-filter:%s below /frr-filter:lib is built by no daemon: configure BGP lists in /frr-bgp-policy:bgp-policy",
-			   child->schema->name);
-		return NB_ERR_VALIDATION;
-	}
-	return NB_OK;
-}
-
-static const struct frr_yang_module_info nb_bgp_filter_held = {
-	.name = "frr-bgp-filter",
-	.ignore_cfg_cbs = true,
-	.validate_candidate = nb_bgp_filter_refuse,
-	.nodes = { { .xpath = NULL } },
-};
-
-NB_AUGMENT_HELD(nb_bgp_route_map_held, "frr-bgp-route-map");
-NB_AUGMENT_HELD(nb_ospf_route_map_held, "frr-ospf-route-map");
-NB_AUGMENT_HELD(nb_ospf6_route_map_held, "frr-ospf6-route-map");
-NB_AUGMENT_HELD(nb_pim_route_map_held, "frr-pim-route-map");
-NB_AUGMENT_HELD(nb_zebra_route_map_held, "frr-zebra-route-map");
-
-static const struct nb_policy_augment {
-	const char *root;
-	const struct frr_yang_module_info *held;
-} nb_policy_augments[] = {
-	{ "frr-filter", &nb_bgp_filter_held },
-	{ "frr-route-map", &nb_bgp_route_map_held },
-	{ "frr-route-map", &nb_ospf_route_map_held },
-	{ "frr-route-map", &nb_ospf6_route_map_held },
-	{ "frr-route-map", &nb_pim_route_map_held },
-	{ "frr-route-map", &nb_zebra_route_map_held },
-};
-
-/*
- * Load the augments of the policy root just loaded that the process does
- * not load itself (modules[]). Right after the root: without explicit
- * compilation every load compiles the whole context again, which is small
- * here and holds every daemon schema once the process's modules are in.
- */
-static size_t nb_load_policy_augments(const char *root,
-				      const struct frr_yang_module_info *const modules[],
-				      size_t nmodules, struct yang_module *loaded[])
-{
-	const struct nb_policy_augment *aug;
-	size_t n = 0;
-	bool own;
-
-	for (size_t i = 0; i < array_size(nb_policy_augments); i++) {
-		aug = &nb_policy_augments[i];
-		if (strcmp(aug->root, root) || yang_module_find(aug->held->name))
-			continue;
-		own = false;
-		for (size_t k = 0; k < nmodules && !own; k++)
-			own = !strcmp(modules[k]->name, aug->held->name);
-		if (own)
-			continue;
-		loaded[n] = yang_module_load(aug->held->name, NULL);
-		loaded[n]->frr_info = aug->held;
-		n++;
-	}
-	return n;
-}
-
 static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type *type,
 			    enum yang_enum_numbers numbers, void *arg)
 {
@@ -4121,8 +4025,7 @@ static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type
 void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t nmodules,
 		     bool load_library)
 {
-	struct yang_module *loaded[nmodules + 3 + array_size(nb_policy_augments)];
-	size_t nloaded = 0;
+	struct yang_module *loaded[nmodules + 3];
 
 	/*
 	 * Currently using this explicit compile feature in libyang2 leads to
@@ -4143,13 +4046,9 @@ void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t 
 	for (size_t i = 0; i < nmodules; i++) {
 		DEBUGD(&nb_dbg_events, "northbound: loading %s.yang",
 		       modules[i]->name);
-		loaded[nloaded] = yang_module_load(modules[i]->name, modules[i]->features);
-		loaded[nloaded]->frr_info = modules[i];
-		nloaded++;
-		nloaded += nb_load_policy_augments(modules[i]->name, modules, nmodules,
-						   &loaded[nloaded]);
+		loaded[i] = yang_module_load(modules[i]->name, modules[i]->features);
+		loaded[i]->frr_info = modules[i];
 	}
-	nmodules = nloaded;
 
 	/* Load the profile of defaults if it is not already. */
 	if (!yang_module_find("frr-defaults")) {

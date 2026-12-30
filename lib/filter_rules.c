@@ -114,55 +114,6 @@ static bool acl_values_same(const struct acl_values *a, const struct acl_values 
 	return !a->overflow && !b->overflow && acl_values_cmp(a, b) == 0;
 }
 
-bool filter_rules_plist_lengths_ok(const struct lyd_node *entry, char *errmsg, size_t errmsg_len)
-{
-	const char *xpath_prefix, *xpath_le, *xpath_ge;
-	struct prefix p;
-	uint8_t le, ge;
-	bool ok = true;
-
-	if (yang_dnode_get_enum(entry, "../type") == YPLT_IPV4) {
-		xpath_prefix = "ipv4-prefix";
-		xpath_le = "ipv4-prefix-length-lesser-or-equal";
-		xpath_ge = "ipv4-prefix-length-greater-or-equal";
-	} else {
-		xpath_prefix = "ipv6-prefix";
-		xpath_le = "ipv6-prefix-length-lesser-or-equal";
-		xpath_ge = "ipv6-prefix-length-greater-or-equal";
-	}
-	if (!yang_dnode_exists(entry, xpath_prefix))
-		return true;
-	yang_dnode_get_prefix(&p, entry, "%s", xpath_prefix);
-
-	/* prefix length <= le */
-	if (yang_dnode_exists(entry, xpath_le)) {
-		le = yang_dnode_get_uint8(entry, "%s", xpath_le);
-		if (p.prefixlen > le)
-			ok = false;
-	}
-
-	/* prefix length <= ge */
-	if (ok && yang_dnode_exists(entry, xpath_ge)) {
-		ge = yang_dnode_get_uint8(entry, "%s", xpath_ge);
-		if (p.prefixlen > ge)
-			ok = false;
-	}
-
-	/* ge <= le */
-	if (ok && yang_dnode_exists(entry, xpath_le) && yang_dnode_exists(entry, xpath_ge)) {
-		le = yang_dnode_get_uint8(entry, "%s", xpath_le);
-		ge = yang_dnode_get_uint8(entry, "%s", xpath_ge);
-		if (ge > le)
-			ok = false;
-	}
-
-	if (!ok)
-		snprintfrr(errmsg, errmsg_len,
-			   "Invalid prefix range for %pFX: Make sure that mask length <= ge <= le",
-			   &p);
-	return ok;
-}
-
 /* What a check of lists reports to. */
 struct filter_rules_walk {
 	filter_rules_report_fn report;
@@ -237,30 +188,6 @@ static void filter_rules_acl(const struct lyd_node *list, struct filter_rules_wa
 	XFREE(MTYPE_FILTER_RULES, values);
 }
 
-/* The prefix of a prefix-list entry is of the family of its list. */
-static bool plist_family_ok(const struct lyd_node *entry, char *errmsg, size_t errmsg_len)
-{
-	const char *type = yang_dnode_get_string(entry, "../type");
-	const char *other = strcmp(type, "ipv4") ? "ipv4-prefix" : "ipv6-prefix";
-
-	if (!yang_dnode_exists(entry, other))
-		return true;
-	snprintfrr(errmsg, errmsg_len, "the %s prefix-list has an %s", type, other);
-	return false;
-}
-
-static void filter_rules_plist(const struct lyd_node *list, struct filter_rules_walk *walk)
-{
-	const struct lyd_node *child;
-	char finding[256];
-
-	LY_LIST_FOR (lyd_child(list), child)
-		if (!strcmp(child->schema->name, "entry") &&
-		    (!plist_family_ok(child, finding, sizeof(finding)) ||
-		     !filter_rules_plist_lengths_ok(child, finding, sizeof(finding))))
-			filter_rules_finding(walk, child, finding);
-}
-
 unsigned int filter_rules_check_list(const struct lyd_node *list, filter_rules_report_fn report,
 				     void *arg)
 {
@@ -269,10 +196,7 @@ unsigned int filter_rules_check_list(const struct lyd_node *list, filter_rules_r
 		.arg = arg,
 	};
 
-	if (!strcmp(list->schema->name, "access-list"))
-		filter_rules_acl(list, &walk);
-	else if (!strcmp(list->schema->name, "prefix-list"))
-		filter_rules_plist(list, &walk);
+	filter_rules_acl(list, &walk);
 	return walk.findings;
 }
 
@@ -293,6 +217,5 @@ unsigned int filter_rules_check(const struct lyd_node *root, filter_rules_report
 	};
 
 	yang_dnode_iterate(filter_rules_list, &walk, root, "/frr-filter:lib/access-list");
-	yang_dnode_iterate(filter_rules_list, &walk, root, "/frr-filter:lib/prefix-list");
 	return walk.findings;
 }

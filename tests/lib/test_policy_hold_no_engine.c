@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The policy hold in a process that loads frr-filter and frr-route-map
- * without their callbacks and runs no engine of route-maps or lists, as
- * mgmtd: transactions that make, edit and delete route-maps, access-lists
- * and prefix-lists apply, and the process has no map or list afterwards.
+ * The policy hold in a process that loads frr-filter and frr-policy without
+ * what they build, as mgmtd: transactions that make, edit and delete policies,
+ * their lists and access lists apply, and the process has none of them.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -16,15 +15,26 @@
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "northbound.h"
-#include "routemap.h"
 #include "vty.h"
 #include "yang.h"
 
 static struct event_loop *master;
 
+/* a module that the process holds and does not apply */
+#define HELD(var, module)                                                                         \
+	static const struct frr_yang_module_info var = {                                          \
+		.name = module,                                                                   \
+		.ignore_cfg_cbs = true,                                                           \
+		.nodes = { { .xpath = NULL } },                                                   \
+	}
+
+HELD(vrf_held, "frr-vrf");
+HELD(policy_held, "frr-policy");
+
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_cli_info,
-	&frr_route_map_cli_info,
+	&vrf_held,
+	&policy_held,
 };
 
 static void check(const char *name, bool ok)
@@ -52,10 +62,9 @@ static bool commit(struct nb_config *candidate)
 	return ret == NB_OK;
 }
 
-#define PL    "/frr-filter:lib/prefix-list[type='ipv4'][name='P']"
+#define PL    "/frr-policy:policy/prefix-list[name='P']/prefix[ip-prefix='10.0.1.0/24'][type='exact']"
 #define AL    "/frr-filter:lib/access-list[type='ipv4'][name='A']"
-#define MAP_M "/frr-route-map:lib/route-map[name='M']"
-#define MAP_C "/frr-route-map:lib/route-map[name='C']"
+#define STATEMENT(name) "/frr-policy:policy/policy-statement[name='" name "']"
 
 int main(int argc, char **argv)
 {
@@ -71,35 +80,30 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	candidate = nb_config_dup(running_config);
-	edit(candidate, NB_OP_MODIFY, PL "/entry[sequence='5']/action", "permit");
-	edit(candidate, NB_OP_MODIFY, PL "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	edit(candidate, NB_OP_CREATE, PL, NULL);
 	edit(candidate, NB_OP_MODIFY, AL "/entry[sequence='5']/action", "permit");
 	edit(candidate, NB_OP_MODIFY, AL "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
-	edit(candidate, NB_OP_MODIFY, MAP_M "/entry[sequence='10']/action", "permit");
-	edit(candidate, NB_OP_MODIFY,
-	     MAP_M
-	     "/entry[sequence='10']/match-condition[condition='frr-route-map:ipv4-prefix-list']/rmap-match-condition/list-name",
-	     "P");
-	edit(candidate, NB_OP_MODIFY, MAP_C "/entry[sequence='10']/action", "permit");
-	edit(candidate, NB_OP_MODIFY, MAP_C "/entry[sequence='10']/call", "M");
+	edit(candidate, NB_OP_MODIFY, STATEMENT("M") "/entry[name='a']/from/prefix-list", "P");
+	edit(candidate, NB_OP_MODIFY, STATEMENT("M") "/entry[name='a']/action/type", "accept");
+	edit(candidate, NB_OP_MODIFY, STATEMENT("C") "/entry[name='a']/from/policy", "M");
+	edit(candidate, NB_OP_MODIFY, STATEMENT("C") "/entry[name='a']/action/type", "accept");
 	made = commit(candidate);
 
 	candidate = nb_config_dup(running_config);
-	edit(candidate, NB_OP_MODIFY, PL "/entry[sequence='5']/ipv4-prefix", "10.0.2.0/24");
 	edit(candidate, NB_OP_MODIFY, AL "/entry[sequence='5']/ipv4-prefix", "10.0.2.0/24");
-	edit(candidate, NB_OP_MODIFY, MAP_M "/entry[sequence='10']/action", "deny");
+	edit(candidate, NB_OP_MODIFY, STATEMENT("M") "/entry[name='a']/action/type", "reject");
 	edited = commit(candidate);
 
 	candidate = nb_config_dup(running_config);
-	edit(candidate, NB_OP_DESTROY, PL, NULL);
+	edit(candidate, NB_OP_DESTROY, "/frr-policy:policy/prefix-list[name='P']", NULL);
 	edit(candidate, NB_OP_DESTROY, AL, NULL);
-	edit(candidate, NB_OP_DESTROY, MAP_M, NULL);
-	edit(candidate, NB_OP_DESTROY, MAP_C, NULL);
+	edit(candidate, NB_OP_DESTROY, STATEMENT("M"), NULL);
+	edit(candidate, NB_OP_DESTROY, STATEMENT("C"), NULL);
 	deleted = commit(candidate);
 
-	check("no engine: maps and lists made in one transaction apply", made);
-	check("no engine: the lists and a map they name edited together apply", edited);
-	check("no engine: the maps and lists deleted apply", deleted);
+	check("no engine: policies and lists made in one transaction apply", made);
+	check("no engine: a list and a policy edited together apply", edited);
+	check("no engine: the policies and lists deleted apply", deleted);
 	printf("end.\n");
 
 	cmd_terminate();

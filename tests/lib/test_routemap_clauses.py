@@ -27,15 +27,11 @@ class TestRoutemapClauses(frrtest.TestMultiOut):
 
 
 CASES = [
-    "augments: a process that loads frr-route-map has every module of its clauses",
     "mgmtd: a route-map clause without its operand is refused, with it taken",
     "mgmtd: taking away the operand of a clause, a node of an augment, is refused",
-    "mgmtd: a prefix-list entry whose ge is below its prefix length is refused, "
-    "a good one taken",
     "identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by "
     "its identity",
     "identity keys: the same backend takes an entry keyed by an identity of frr-route-map",
-    "identity keys: the same backend refuses an entry keyed by an identity no module has",
     "schema: every match and set identity of the six modules has exactly one row of its kind",
     "schema: every row is a match or set identity of its module",
     "operands: the operands of every row are the leaves of its case",
@@ -61,7 +57,7 @@ CASES = [
     "when-case: a leaf of a case whose when is false is refused",
     "when-case: the leaf of the case whose when holds is taken",
     "table: the checks of a daemon find its rows missing where no daemon ran its init",
-    "mgmtd: an access-list and a prefix-list whose name holds a quote are refused",
+    "mgmtd: an access-list whose name holds a quote is refused",
     "mgmtd: two entries that differ in a value one of them has are taken, "
     "a duplicate refused",
     "mgmtd: a commit is checked on the lists it changes, a list it leaves alone is not",
@@ -82,7 +78,6 @@ CASES = [
     "mgmtd: the set clauses of different EVPN label fields are taken in one entry",
     "ranks: two set clauses that replace one attribute are refused in one entry, "
     "never meet or go by name",
-    "mgmtd: a BGP list below /frr-filter:lib is refused, the message names bgp-policy",
 ]
 
 for case in CASES:

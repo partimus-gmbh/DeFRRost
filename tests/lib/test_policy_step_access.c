@@ -2,10 +2,14 @@
 /*
  * A daemon with one step for its policies and hooks for its access lists.
  *
- * An IPv4 or IPv6 access list that changed is told to the hooks, once in a
- * commit and before the step. It is in no set of the step, only the maps that
- * name it are. Every other list and every map is the step's, a list of MAC
- * addresses too. Without such hooks an access list is the step's as well.
+ * An access list that changed is told to the hooks, once in a commit and
+ * before the step, and is in no set of the step. What /policy has is the
+ * step's, in a commit that changed nothing else too. Without such hooks an
+ * access list is the step's as well. A daemon that dispatches the hold in its
+ * applied hook has all of it there.
+ *
+ * And what the module frr-policy asks the daemon before a commit, and which path
+ * of mgmtd it refuses.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -21,11 +25,12 @@
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "northbound.h"
-#include "plist.h"
+#include "policy_config.h"
 #include "policy_hold.h"
+#include "policy_module.h"
 #include "policy_release.h"
-#include "routemap.h"
-#include "routemap_clauses.h"
+#include "policy_render.h"
+#include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -33,7 +38,8 @@ static struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,
-	&frr_route_map_info,
+	&frr_vrf_info,
+	&frr_policy_info,
 };
 
 static int failed;
@@ -46,8 +52,8 @@ static void check(const char *name, bool ok)
 }
 
 /* What a daemon can hold: the bits of the set that a step saw. */
-enum { A4 = 1, A6 = 2, MAC = 4, PLIST = 8, MAP = 16 };
-static struct policy_object *held[5];
+enum { A4 = 1, A6 = 2, LIST = 4, STATEMENT = 8 };
+static struct policy_object *held[4];
 
 /* The calls in their order: + add hook, - delete hook, s step. */
 static char calls[32];
@@ -169,35 +175,20 @@ static bool gives(const char *want_calls, unsigned int want_set)
 }
 
 #define ACCESS(type, name) "/frr-filter:lib/access-list[type='" type "'][name='" name "']"
-#define PREFIX(name)	   "/frr-filter:lib/prefix-list[type='ipv4'][name='" name "']"
 #define ENTRY(seq)	   "/entry[sequence='" seq "']"
-#define MAP_X		   "/frr-route-map:lib/route-map[name='MAP']"
-#define MAP_NAMES                                                                                 \
-	MAP_X ENTRY("10") "/match-condition[condition='frr-route-map:ipv4-address-list']"         \
-			  "/rmap-match-condition/list-name"
+#define PREFIX_P                                                                                  \
+	"/frr-policy:policy/prefix-list[name='P']/prefix[ip-prefix='10.0.5.0/24'][type='exact']"
+#define STATEMENT_S "/frr-policy:policy/policy-statement[name='S']"
 
-static enum route_map_cmd_result_t access_match(void *rule, const struct prefix *prefix,
-						void *object)
+/* a daemon that applies no clause of its own */
+static void *value_new(size_t size)
 {
-	return RMAP_MATCH;
+	return XCALLOC(MTYPE_TMP, size);
 }
 
-static void *access_compile(const char *arg)
-{
-	return XSTRDUP(MTYPE_TMP, arg);
-}
-
-static void access_free(void *rule)
-{
-	XFREE(MTYPE_TMP, rule);
-}
-
-/* the rule of a map that names an access list */
-static const struct route_map_rule_cmd access_match_cmd = {
-	"ip address",
-	access_match,
-	access_compile,
-	access_free,
+static const struct policy_daemon test_daemon = {
+	.rows = (const struct policy_render_row[]){ {} },
+	.value_new = value_new,
 };
 
 static void beside_cases(void)
@@ -210,20 +201,18 @@ static void beside_cases(void)
 	check("beside: an access list is told to its hook once, with no step",
 	      gives("+", 0) && !strcmp(last_name, "A") && last_found);
 
-	edit(NB_OP_MODIFY, PREFIX("P") ENTRY("5") "/action", "permit");
-	edit(NB_OP_MODIFY, PREFIX("P") ENTRY("5") "/ipv4-prefix", "10.0.5.0/24");
-	check("beside: a prefix list is one step and no hook", gives("s", PLIST));
+	edit(NB_OP_CREATE, PREFIX_P, NULL);
+	check("beside: a commit of a prefix list alone is one step and no hook", gives("s", LIST));
 
-	edit(NB_OP_MODIFY, PREFIX("P") ENTRY("5") "/action", "deny");
+	edit(NB_OP_MODIFY, STATEMENT_S "/default-action/type", "accept");
+	check("beside: a commit of a policy alone is one step and no hook", gives("s", STATEMENT));
+
+	edit(NB_OP_MODIFY, STATEMENT_S "/default-action/type", "reject");
 	edit(NB_OP_MODIFY, ACCESS("ipv4", "A") ENTRY("5") "/action", "deny");
 	edit(NB_OP_MODIFY, ACCESS("ipv6", "A") ENTRY("5") "/action", "permit");
 	edit(NB_OP_MODIFY, ACCESS("ipv6", "A") ENTRY("5") "/ipv6-prefix", "2001:db8::/32");
 	check("beside: the hooks are before the step, whose set has no access list",
-	      gives("++s", PLIST));
-
-	edit(NB_OP_MODIFY, ACCESS("mac", "A") ENTRY("5") "/action", "permit");
-	edit(NB_OP_MODIFY, ACCESS("mac", "A") ENTRY("5") "/mac", "00:00:5e:00:53:01");
-	check("beside: a list of MAC addresses is the step's", gives("s", MAC));
+	      gives("++s", STATEMENT));
 
 	/* no commit is open: a change is a commit of its own */
 	reset();
@@ -231,18 +220,105 @@ static void beside_cases(void)
 	check("beside: a change outside of a commit is told at once",
 	      !strcmp(calls, "-") && !strcmp(last_name, "A") && !last_found);
 
-	edit(NB_OP_MODIFY, MAP_X ENTRY("10") "/action", "permit");
-	edit(NB_OP_MODIFY, MAP_NAMES, "A");
-	check("beside: a map is one step and no hook", gives("s", MAP));
-
-	edit(NB_OP_MODIFY, ACCESS("ipv4", "A") ENTRY("5") "/action", "permit");
-	check("beside: a map that names the access list is in the step's set, the list is not",
-	      gives("+s", MAP));
-
-	edit(NB_OP_DESTROY, MAP_X, NULL);
+	edit(NB_OP_DESTROY, STATEMENT_S, NULL);
 	edit(NB_OP_DESTROY, ACCESS("ipv4", "A"), NULL);
 	check("beside: an access list that goes is told by its name and is not found",
-	      gives("-s", MAP) && !strcmp(last_name, "A") && !last_found);
+	      gives("-s", STATEMENT) && !strcmp(last_name, "A") && !last_found);
+
+}
+
+/* The applied hook of a daemon: a, the dispatch, d. */
+static bool dispatches;
+static unsigned int set_behind;
+
+static int applied(const struct nb_transaction_applied_args *args)
+{
+	if (!dispatches)
+		return 0;
+	called('a');
+	policy_hold_dispatch(args->changes, args->old_tree);
+	called('d');
+	set_behind = policy_release_touched(held[3]) ? STATEMENT : 0;
+	return 0;
+}
+
+static void hold_cases(void)
+{
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	struct nb_transaction *transaction = NULL;
+	char errmsg[BUFSIZ] = "";
+	int ret;
+
+	dispatches = true;
+	edit(NB_OP_MODIFY, STATEMENT_S "/default-action/type", "accept");
+	edit(NB_OP_MODIFY, ACCESS("ipv4", "A") ENTRY("5") "/action", "permit");
+	edit(NB_OP_MODIFY, ACCESS("ipv4", "A") ENTRY("5") "/ipv4-prefix", "10.0.5.0/24");
+	check("hold: a dispatch calls the hooks and the step, and the end calls nothing again",
+	      gives("a+sd", STATEMENT));
+	check("hold: the set of the step stays open behind the dispatch", set_behind == STATEMENT);
+	dispatches = false;
+
+	edit(NB_OP_MODIFY, STATEMENT_S "/default-action/type", "reject");
+	edit(NB_OP_MODIFY, ACCESS("ipv4", "A") ENTRY("5") "/action", "deny");
+	reset();
+	ret = nb_candidate_commit_prepare(context, candidate, &transaction, false, false, errmsg,
+					  sizeof(errmsg));
+	if (transaction)
+		nb_candidate_commit_abort(transaction, errmsg, sizeof(errmsg));
+	else
+		printf("   refused (%d): %s\n", ret, errmsg);
+	nb_config_free(candidate);
+	candidate = NULL;
+	check("hold: a commit that is aborted calls nothing", ret == NB_OK && !calls[0]);
+
+	edit(NB_OP_CREATE, "/frr-vrf:vrf[name='red']", NULL);
+	check("hold: a commit that changes neither calls nothing", gives("", 0));
+
+	edit(NB_OP_DESTROY, STATEMENT_S, NULL);
+	edit(NB_OP_DESTROY, ACCESS("ipv4", "A"), NULL);
+	check("hold: both go", gives("-s", STATEMENT));
+}
+
+static unsigned int votes;
+
+static bool vote(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
+{
+	votes++;
+	return true;
+}
+
+static bool votes_on(const char *xpath, const char *value, unsigned int want)
+{
+	votes = 0;
+	edit(NB_OP_MODIFY, xpath, value);
+	return gives("", 0) && votes == want;
+}
+
+static void vote_cases(void)
+{
+	check("vote: the daemon is asked when the name of a VRF in Linux changes",
+	      votes_on("/frr-vrf:vrf[name='red']/linux-vrf", "crimson", 1));
+	check("vote: it is not asked for another change",
+	      votes_on("/frr-system:system/domain-name", "example.net", 0));
+}
+
+/* What mgmtd sends: below a root of the policies it is this process that has every module. */
+static void sent_cases(void)
+{
+	enum nb_change_result policy, filter, other;
+
+	candidate = nb_config_dup(running_config);
+	policy = nb_candidate_edit_config_change(candidate, NB_OP_MODIFY,
+						 STATEMENT_S "/no-such-leaf", "1", true);
+	filter = nb_candidate_edit_config_change(candidate, NB_OP_MODIFY,
+						 ACCESS("ipv4", "A") "/no-such-leaf", "1", true);
+	other = nb_candidate_edit_config_change(candidate, NB_OP_MODIFY,
+						"/frr-no-such-module:lib/name", "1", true);
+	nb_config_free(candidate);
+	candidate = NULL;
+	check("sent: a path of the policies or the access lists that is no node is refused",
+	      policy != NB_CHANGE_OK && filter != NB_CHANGE_OK);
+	check("sent: a path of another daemon that is no node is ignored", other == NB_CHANGE_OK);
 }
 
 /* One of the two hooks is enough: the access lists are not the step's then. */
@@ -279,18 +355,15 @@ int main(int argc, char **argv)
 	vty_init(master, false);
 	lib_cmd_init();
 	debug_init();
+	policy_module_start(&test_daemon, vote);
 	nb_init(master, modules, array_size(modules), false);
-	route_map_init();
-	route_map_install_match(&access_match_cmd);
-	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPFD);
 	access_list_init();
-	prefix_list_init();
+	hook_register(nb_transaction_applied, applied);
 
 	held[0] = policy_object_hold_name(POLICY_ACCESS_LIST, AFI_IP, POLICY_SPACE_CONFIG, "A");
 	held[1] = policy_object_hold_name(POLICY_ACCESS_LIST, AFI_IP6, POLICY_SPACE_CONFIG, "A");
-	held[2] = policy_object_hold_name(POLICY_ACCESS_LIST, AFI_L2VPN, POLICY_SPACE_CONFIG, "A");
-	held[3] = policy_object_hold_name(POLICY_PREFIX_LIST, AFI_IP, POLICY_SPACE_CONFIG, "P");
-	held[4] = policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "MAP");
+	held[2] = policy_object_hold_name(POLICY_PREFIXES, 0, POLICY_SPACE_CONFIG, "P");
+	held[3] = policy_object_hold_name(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, "S");
 
 	either = !ends(step_behind_hooks);
 	check("beside: a daemon sets the step behind the hooks", either);
@@ -298,6 +371,9 @@ int main(int argc, char **argv)
 	if (either) {
 		step_behind_hooks();
 		beside_cases();
+		hold_cases();
+		vote_cases();
+		sent_cases();
 		one_hook_cases();
 		step_alone_cases();
 		policy_hold_step_set(NULL);
@@ -307,7 +383,7 @@ int main(int argc, char **argv)
 		policy_object_release(held[i]);
 	printf("end.\n");
 
-	route_map_finish();
+	policy_config_end();
 	cmd_terminate();
 	vty_terminate();
 	nb_terminate();

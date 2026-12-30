@@ -172,7 +172,7 @@ module frr-pim-route-map {
       + "derived-from-or-self(../frr-route-map:condition, 'frr-pim-route-map:ipv6-multicast-group-prefix-list')";
 
       leaf list-name {
-        type frr-filter:prefix-list-ref;
+        type frr-filter:access-list-name;
         description
           "Prefix list name to match";
       }

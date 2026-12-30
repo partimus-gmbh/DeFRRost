@@ -117,17 +117,7 @@ static void record_changed(enum policy_kind kind, int afi, const char *name)
 		record_add(&records, kind, afi, name);
 }
 
-/* The afi_t of the key type of an access- or prefix-list. */
-static int list_type_afi(const char *type)
-{
-	if (!strcmp(type, "ipv4"))
-		return AFI_IP;
-	if (!strcmp(type, "ipv6"))
-		return AFI_IP6;
-	return AFI_L2VPN;
-}
-
-/* The policy object a change is part of, if any. */
+/* The access list a change is part of, if any. The render records what it changed itself. */
 static void record_change(const struct lyd_node *dnode)
 {
 	const struct lyd_node *object = NULL;
@@ -140,15 +130,10 @@ static void record_change(const struct lyd_node *dnode)
 	if (!object)
 		return;
 	module = lyd_owner_module(dnode)->name;
-	if (!strcmp(module, "frr-route-map") && !strcmp(object->schema->name, "route-map"))
-		record_changed(POLICY_ROUTE_MAP, 0, yang_dnode_get_string(object, "name"));
-	else if (!strcmp(module, "frr-filter") && !strcmp(object->schema->name, "access-list"))
+	if (!strcmp(module, "frr-filter") && !strcmp(object->schema->name, "access-list"))
 		record_changed(POLICY_ACCESS_LIST,
-			       list_type_afi(yang_dnode_get_string(object, "type")),
-			       yang_dnode_get_string(object, "name"));
-	else if (!strcmp(module, "frr-filter") && !strcmp(object->schema->name, "prefix-list"))
-		record_changed(POLICY_PREFIX_LIST,
-			       list_type_afi(yang_dnode_get_string(object, "type")),
+			       strcmp(yang_dnode_get_string(object, "type"), "ipv4") ? AFI_IP6
+										     : AFI_IP,
 			       yang_dnode_get_string(object, "name"));
 }
 
