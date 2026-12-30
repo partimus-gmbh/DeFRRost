@@ -32,4 +32,7 @@ TestOspfRoutemapMetric.okfail(
 TestOspfRoutemapMetric.okfail("a minimum alone lifts the metric of the redistribution")
 TestOspfRoutemapMetric.okfail("a maximum below an earlier minimum holds")
 TestOspfRoutemapMetric.okfail("a minimum above an earlier maximum holds")
+TestOspfRoutemapMetric.okfail(
+    "the values that each rule takes are those of the list, and the table says so"
+)
 TestOspfRoutemapMetric.exit_cleanly()

@@ -56,5 +56,6 @@ tests_ospf6d_test_ospf6_routemap_object_LDADD = $(OSPF6_TEST_LDADD)
 tests_ospf6d_test_ospf6_routemap_object_SOURCES = \
 	tests/ospf6d/test_ospf6_routemap_object.c \
 	tests/lib/routemap_object.h \
+	tests/lib/routemap_takers.h \
 	# end
 EXTRA_DIST += tests/ospf6d/test_ospf6_routemap_object.py

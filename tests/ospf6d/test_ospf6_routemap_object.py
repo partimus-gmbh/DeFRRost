@@ -18,4 +18,7 @@ TestOspf6RoutemapObject.okfail(
     "an area whose lists nothing defines is configured all the same"
 )
 TestOspf6RoutemapObject.okfail("the lists of an area end with it")
+TestOspf6RoutemapObject.okfail(
+    "the values that each rule takes are those of the list, and the table says so"
+)
 TestOspf6RoutemapObject.exit_cleanly()

@@ -33,6 +33,7 @@
 #include "ospf6d/ospf6d.h"
 
 #include "tests/lib/routemap_object.h"
+#include "tests/lib/routemap_takers.h"
 
 #define ROUTE_METRIC 10
 #define ROUTE_TAG    5
@@ -147,5 +148,7 @@ int main(int argc, char **argv)
 		check(what, has(redistributed(&ospf6, none, OBJECT_ACCEPT), 20, 2, ROUTE_TAG));
 	}
 	area_list_cases(&ospf6);
+	check("the values that each rule takes are those of the list, and the table says so",
+	      routemap_takers_check(ROUTEMAP_DAEMON_OSPF6D));
 	return failed ? 1 : 0;
 }

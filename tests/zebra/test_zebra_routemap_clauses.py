@@ -16,4 +16,7 @@ TestZebraRoutemapClauses.okfail("an IPv4 prefix length takes an IPv4 route")
 TestZebraRoutemapClauses.okfail("an IPv4 prefix length does not take an IPv6 route")
 TestZebraRoutemapClauses.okfail("an IPv6 prefix length takes an IPv6 route")
 TestZebraRoutemapClauses.okfail("an IPv6 prefix length does not take an IPv4 route")
+TestZebraRoutemapClauses.okfail(
+    "the values that each rule takes are those of the list, and the table says so"
+)
 TestZebraRoutemapClauses.exit_cleanly()

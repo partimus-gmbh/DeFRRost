@@ -19,6 +19,7 @@
 #include "zebra/zebra_routemap.h"
 
 #include "tests/lib/routemap_family.h"
+#include "tests/lib/routemap_takers.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -73,6 +74,9 @@ int main(int argc, char **argv)
 	      length_matches("ipv6 address prefix-len", "32", FAMILY_ROUTE6));
 	check("an IPv6 prefix length does not take an IPv4 route",
 	      !length_matches("ipv6 address prefix-len", "24", FAMILY_ROUTE4));
+
+	check("the values that each rule takes are those of the list, and the table says so",
+	      routemap_takers_check(ROUTEMAP_DAEMON_ZEBRA));
 
 	route_map_finish();
 	access_list_reset();

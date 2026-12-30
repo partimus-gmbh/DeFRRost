@@ -15,6 +15,7 @@
 #include "pimd/pim_instance.h"
 
 #include "tests/lib/routemap_family.h"
+#include "tests/lib/routemap_takers.h"
 
 /* pim_util.c wants it, nothing here does */
 struct pim_router *router;
@@ -122,6 +123,9 @@ int main(int argc, char **argv)
 	      matches_source(OWN(SOURCE), ANY_SOURCE, ANY_SOURCE) &&
 		      matches_source(OWN(SOURCE_LIST), "ANY", ANY_SOURCE) &&
 		      !matches(OWN(SOURCE), ANY_SOURCE) && !matches(OWN(SOURCE_LIST), "ANY"));
+
+	check("the values that each rule takes are those of the list, and the table says so",
+	      routemap_takers_check(PIM_IPV == 4 ? ROUTEMAP_DAEMON_PIMD : ROUTEMAP_DAEMON_PIM6D));
 
 	pim_route_map_terminate();
 	prefix_list_reset();

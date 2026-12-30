@@ -15,4 +15,7 @@ TestIsisRoutemapClauses.okfail(
 TestIsisRoutemapClauses.okfail("set metric 5 sets 5")
 TestIsisRoutemapClauses.okfail("set metric +5 does not set 5")
 TestIsisRoutemapClauses.okfail("set metric -5 does not set anything")
+TestIsisRoutemapClauses.okfail(
+    "the values that each rule takes are those of the list, and the table says so"
+)
 TestIsisRoutemapClauses.exit_cleanly()

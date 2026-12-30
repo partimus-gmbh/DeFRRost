@@ -18,6 +18,7 @@
 
 #include "tests/isisd/test_common.h"
 #include "tests/lib/routemap_family.h"
+#include "tests/lib/routemap_takers.h"
 
 static int failed;
 
@@ -60,6 +61,9 @@ int main(int argc, char **argv)
 	check("set metric 5 sets 5", metric_after("5") == 5);
 	check("set metric +5 does not set 5", metric_after("+5") == 77);
 	check("set metric -5 does not set anything", metric_after("-5") == 77);
+
+	check("the values that each rule takes are those of the list, and the table says so",
+	      routemap_takers_check(ROUTEMAP_DAEMON_ISISD));
 
 	route_map_finish();
 	access_list_reset();
