@@ -381,14 +381,8 @@ static void queue_full_and_zebra_stops(unsigned int n)
 /* The VRFs keep their routes: their tables end behind the dataplane, with their records */
 static void queue_full_and_zebra_stops_retained(unsigned int n)
 {
-	struct zebra_vrf *zvrf;
-	struct vrf *vrf;
-
 	queue_is_filled(n);
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		zvrf = vrf->info;
-		SET_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN);
-	}
+	zrouter.routes_stay = true;
 	work = 0;
 	zebra_stops(n);
 	/* what waits is done as long as the dataplane has work */

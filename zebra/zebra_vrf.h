@@ -89,10 +89,6 @@ struct zebra_vrf {
 	/* FIB identifier.  */
 	uint8_t fib_id;
 
-	/* Flags. */
-	uint16_t flags;
-#define ZEBRA_VRF_RETAIN (1 << 0)
-
 	uint32_t table_id;
 
 	/*

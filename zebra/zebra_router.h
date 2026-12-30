@@ -91,6 +91,9 @@ struct zebra_architectural_values {
 struct zebra_router {
 	atomic_bool in_shutdown;
 
+	/* zebra ends and leaves the routes of each VRF in the kernel, from the signal on */
+	bool routes_stay;
+
 	/* Thread master */
 	struct event_loop *master;
 

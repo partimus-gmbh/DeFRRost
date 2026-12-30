@@ -136,19 +136,6 @@ static void sighup(void)
 	;
 }
 
-/* With -r the routes stay, those of a client that ends too */
-static void zebra_vrfs_retain(void)
-{
-	struct zebra_vrf *zvrf;
-	struct vrf *vrf;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		zvrf = vrf->info;
-		if (zvrf)
-			SET_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN);
-	}
-}
-
 /* The end, once each device of a virtual router is closed, or was waited for long enough */
 static void zebra_ends(bool closed)
 {
@@ -172,10 +159,8 @@ static void zebra_ends(bool closed)
 	zebra_dplane_pre_finish();
 
 	/* before the clients: the end of a session takes its routes and groups */
-	if (retain_mode) {
+	if (retain_mode)
 		zebra_nhg_mark_keep();
-		zebra_vrfs_retain();
-	}
 
 	/* Clean up GR related info. */
 	zebra_gr_stale_client_cleanup();
@@ -203,7 +188,7 @@ static void zebra_ends(bool closed)
 
 	/*
 	 * Besides other clean-ups zebra's vrf_disable() also enqueues installed
-	 * routes for removal from the kernel, unless ZEBRA_VRF_RETAIN is set.
+	 * routes for removal from the kernel, unless they stay.
 	 */
 	vrf_iterate(vrf_disable);
 
@@ -247,9 +232,8 @@ static void sigint(void)
 
 	zlog_notice("Terminating on signal");
 
-	/* a client can end while zebra still waits */
-	if (retain_mode)
-		zebra_vrfs_retain();
+	/* with -r: a client can end while zebra still waits, and a VRF can come */
+	zrouter.routes_stay = retain_mode;
 	/* from here on no port opens again because a stop did not come */
 	zebra_evpn_mh_leave_ends();
 	if (!zebra_evpn_lease_end(zebra_closes_devices))

@@ -410,7 +410,7 @@ static int zebra_vrf_disable(struct vrf *vrf)
 		zvrf->rnh_table_multicast[afi] = NULL;
 	}
 
-	if (CHECK_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN))
+	if (zrouter.routes_stay)
 		return 0;
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
