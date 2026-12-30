@@ -81,6 +81,13 @@ extern const char *yang_xpath_top_name(const char *xpath, char *buf, size_t size
  */
 extern unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b);
 
+/* Whether the trees of engine differ between a and b (with their siblings).
+ * With defaults a value set explicitly differs from the same value as an
+ * implicit default, without it does not. Neither tree is copied or changed.
+ */
+extern bool yang_dnode_engine_differs(const struct lyd_node *a, const struct lyd_node *b,
+				      enum cli_engine engine, bool defaults);
+
 /* A copy of the top-level trees of tree (and its siblings) that engine owns,
  * NULL when there are none. A copy fails only when memory does, and that
  * stops the process as yang_dnode_dup() does.

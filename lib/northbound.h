@@ -1195,6 +1195,13 @@ extern void nb_config_replace(struct nb_config *config_dst,
 			      bool preserve_source);
 
 /*
+ * config_dst gets the tree of config_src itself, no copy of it. The tree that
+ * config_dst had is freed. Afterwards config_dst has the tree and frees it,
+ * config_src has none (dnode is NULL) and is still its owner's to free.
+ */
+extern void nb_config_take(struct nb_config *config_dst, struct nb_config *config_src);
+
+/*
  * Return a human-readable string representing a northbound operation.
  *
  * operation
@@ -1695,6 +1702,19 @@ extern void nb_candidate_commit_abort(struct nb_transaction *transaction,
  */
 extern void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 				      size_t errmsg_len);
+
+/*
+ * The same for a candidate that ends with its commit. running_config gets the
+ * tree of the candidate itself, where nb_candidate_commit_apply() gives it a
+ * copy and leaves the candidate as it is. Until the callbacks and hooks are
+ * through, the candidate has the tree. Afterwards running_config has it, the
+ * candidate has none (dnode is NULL) and is still its owner's to free. A
+ * transaction that is aborted instead leaves the candidate its tree. Not for
+ * a transaction of nb_changes_commit_prepare(), which does not replace
+ * running_config.
+ */
+extern void nb_candidate_commit_apply_take(struct nb_transaction *transaction, char *errmsg,
+					   size_t errmsg_len);
 
 /*
  * Create a new transaction to commit a candidate configuration. This is a

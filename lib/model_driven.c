@@ -159,22 +159,36 @@ bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
 	return true;
 }
 
+bool yang_dnode_engine_differs(const struct lyd_node *a, const struct lyd_node *b,
+			       enum cli_engine engine, bool defaults)
+{
+	struct lyd_node *pa = yang_dnode_dup_engine(a, engine);
+	struct lyd_node *pb = yang_dnode_dup_engine(b, engine);
+	struct lyd_node *diff = NULL;
+	bool differs;
+
+	if (defaults)
+		differs = (!pa) != (!pb) ||
+			  (pa && lyd_compare_siblings(pa, pb,
+						      LYD_COMPARE_FULL_RECURSION |
+							      LYD_COMPARE_DEFAULTS));
+	else
+		differs = lyd_diff_siblings(pa, pb, 0, &diff) || diff;
+	ly_err_clean(ly_native_ctx, NULL);
+	lyd_free_all(diff);
+	lyd_free_all(pa);
+	lyd_free_all(pb);
+	return differs;
+}
+
 unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b)
 {
-	struct lyd_node *pa, *pb;
 	enum cli_engine engine;
 	unsigned int engines = 0;
 
-	FOREACH_CLI_ENGINE (engine) {
-		pa = yang_dnode_dup_engine(a, engine);
-		pb = yang_dnode_dup_engine(b, engine);
-		if ((!pa) != (!pb) ||
-		    (pa && lyd_compare_siblings(pa, pb,
-						LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS)))
+	FOREACH_CLI_ENGINE (engine)
+		if (yang_dnode_engine_differs(a, b, engine, true))
 			engines |= CLI_ENGINE_BIT(engine);
-		lyd_free_all(pa);
-		lyd_free_all(pb);
-	}
 	return engines;
 }
 

@@ -462,8 +462,7 @@ struct nb_config *nb_config_dup(const struct nb_config *config)
 	return dup;
 }
 
-void nb_config_replace(struct nb_config *config_dst,
-		       struct nb_config *config_src, bool preserve_source)
+void nb_config_take(struct nb_config *config_dst, struct nb_config *config_src)
 {
 	/* Update version. */
 	if (config_src->version != 0)
@@ -472,13 +471,26 @@ void nb_config_replace(struct nb_config *config_dst,
 	/* Update dnode. */
 	if (config_dst->dnode)
 		yang_dnode_free(config_dst->dnode);
+	config_dst->dnode = config_src->dnode ? yang_dnode_dup(config_src->dnode) : NULL;
+	if (config_src->dnode)
+		yang_dnode_free(config_src->dnode);
+	config_src->dnode = NULL;
+}
+
+void nb_config_replace(struct nb_config *config_dst, struct nb_config *config_src,
+		       bool preserve_source)
+{
+	struct nb_config *source = config_src;
+
 	if (preserve_source) {
-		config_dst->dnode = yang_dnode_dup(lyd_first_sibling(config_src->dnode));
-	} else {
-		config_dst->dnode = config_src->dnode;
-		config_src->dnode = NULL;
-		nb_config_free(config_src);
+		/* never three trees at a time */
+		if (config_dst->dnode)
+			yang_dnode_free(config_dst->dnode);
+		config_dst->dnode = NULL;
+		source = nb_config_dup(config_src);
 	}
+	nb_config_take(config_dst, source);
+	nb_config_free(source);
 }
 
 /* Generate the nb_config_cbs tree. */
@@ -2653,7 +2665,8 @@ static void nb_transaction_apply_ahead(const struct nb_transaction *transaction)
 						      transaction->config->dnode);
 }
 
-void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
+static void nb_transaction_commit(struct nb_transaction *transaction, bool take, char *errmsg,
+				  size_t errmsg_len)
 {
 	struct nb_transaction_applied_args args = {};
 
@@ -2679,10 +2692,25 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 	if (transaction->replaces_running) {
 		/* Replace running by candidate. */
 		transaction->config->version++;
-		nb_config_replace(running_config, transaction->config, true);
+		if (take)
+			nb_config_take(running_config, transaction->config);
+		else
+			nb_config_replace(running_config, transaction->config, true);
 	}
 
 	nb_transaction_free(transaction);
+}
+
+void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
+{
+	nb_transaction_commit(transaction, false, errmsg, errmsg_len);
+}
+
+void nb_candidate_commit_apply_take(struct nb_transaction *transaction, char *errmsg,
+				    size_t errmsg_len)
+{
+	assert(transaction->replaces_running);
+	nb_transaction_commit(transaction, true, errmsg, errmsg_len);
 }
 
 int nb_candidate_commit(struct nb_context context, struct nb_config *candidate, char *errmsg,
