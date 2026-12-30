@@ -209,7 +209,10 @@ static struct vrrp_router *run_new(const struct zapi_vrrp_word *word)
 	return ipv6 ? into->v6 : into->v4;
 }
 
-/* A gateway that runs nothing, by the name of its election */
+/*
+ * A gateway that runs nothing. The name of its election is enough: zebra has one idle entry for
+ * each election name (ZAPI_VRRP_IDLE in lib/zclient.h)
+ */
 static struct vrrp_router *idle_find(const char *name)
 {
 	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
