@@ -45,10 +45,16 @@ MODULE(vrf_module, "frr-vrf");
 MODULE(routing_module, "frr-routing");
 MODULE(pim_module, "frr-pim");
 MODULE(gmp_module, "frr-gmp");
+#if PIM_IPV == 4
+MODULE(rp_module, "frr-pim-rp");
+#endif
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_policy_info, &interface_module, &vrf_module,
 	&routing_module,  &pim_module,	     &gmp_module,
+#if PIM_IPV == 4
+	&rp_module,
+#endif
 };
 
 /* A binding: what has it for each address family, and the leaf as a refusal names it. */
@@ -207,6 +213,95 @@ static void binding_cases(const struct binding *binding)
 		failed++;
 }
 
+#if PIM_IPV == 4
+#define AUTORP_XPATH                                                                              \
+	PIM_XPATH "/address-family[address-family='frr-routing:ipv4']/frr-pim-rp:rp/auto-rp"
+
+/* Candidate number i with a group, or with a list. */
+static void candidate_edit(unsigned int i, const char *leaf, const char *value)
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath),
+		   AUTORP_XPATH "/candidate-rp-list[rp-address='10.1.%u.%u']/%s", i / 256, i % 256,
+		   leaf);
+	edit(NB_OP_MODIFY, xpath, value);
+}
+
+/* The entries from first up to end of a list, each a group of its own. */
+static void list_edit(const char *name, unsigned int first, unsigned int end, const char *type)
+{
+	char xpath[XPATH_MAXLEN];
+
+	for (unsigned int i = first; i < end; i++) {
+		snprintfrr(xpath, sizeof(xpath),
+			   "/frr-policy:policy/prefix-list[name=%pSX]/prefix[ip-prefix='239.%u.%u.0/24'][type=%pSX]",
+			   name, i / 256, i % 256, type);
+		edit(NB_OP_CREATE, xpath, NULL);
+	}
+}
+
+/* What the commit is asked about the candidates: taken with why NULL, else refused with it. */
+static bool candidates_are(const char *why)
+{
+	char errmsg[BUFSIZ] = "";
+	bool ok;
+
+	ok = pim_autorp_candidates_check(yang_dnode_get(candidate->dnode, AUTORP_XPATH), errmsg,
+					 sizeof(errmsg));
+	if (!ok)
+		printf("   %s\n", errmsg);
+	return why ? !ok && strstr(errmsg, why) : ok;
+}
+
+static void candidates_drop(void)
+{
+	nb_config_free(candidate);
+	candidate = NULL;
+}
+
+static void autorp_cases(void)
+{
+	static const char who[] = "the announcement of Auto-RP";
+
+	for (unsigned int i = 0; i < 255; i++)
+		candidate_edit(i, "group", "239.1.0.0/16");
+	check(who, "255 candidates are taken", candidates_are(NULL));
+	candidate_edit(255, "prefix-list", "ABSENT");
+	check(who, "one more without a group is taken", candidates_are(NULL));
+	list_edit("ABSENT", 0, 1, "exact");
+	check(who, "one more whose list gets a group is refused",
+	      candidates_are("256 candidate RPs, an Auto-RP message has room for 255"));
+	candidates_drop();
+
+	candidate_edit(0, "prefix-list", "MANY");
+	list_edit("MANY", 0, 255, "exact");
+	list_edit("MANY", 0, 255, "orlonger");
+	edit(NB_OP_CREATE,
+	     "/frr-policy:policy/prefix-list[name='MANY']/prefix[ip-prefix='10.0.0.0/8'][type='exact']",
+	     NULL);
+	edit(NB_OP_CREATE,
+	     "/frr-policy:policy/prefix-list[name='MANY']/prefix[ip-prefix='ff1e::/64'][type='exact']",
+	     NULL);
+	check(who, "a list with 255 groups is taken", candidates_are(NULL));
+	for (unsigned int i = 1; i < 42; i++)
+		candidate_edit(i, "prefix-list", "MANY");
+	check(who, "42 candidates with 255 groups are taken", candidates_are(NULL));
+	/* 8 and 42 times 6 and 255 times 6 are 64520, which leaves room for 987 bytes */
+	list_edit("REST", 0, 163, "exact");
+	candidate_edit(42, "prefix-list", "REST");
+	check(who, "as many bytes as there is room for are taken", candidates_are(NULL));
+	list_edit("REST", 163, 164, "exact");
+	check(who, "one group more is refused",
+	      candidates_are("take 65510 bytes, an Auto-RP message has room for 65507"));
+	list_edit("MANY", 255, 256, "exact");
+	check(who, "a list with 256 groups is refused",
+	      candidates_are(
+		      "candidate RP 10.1.0.0: prefix-list MANY has 256 groups, an Auto-RP message has room for 255 of an RP"));
+	candidates_drop();
+}
+#endif
+
 static void step_none(void)
 {
 }
@@ -227,6 +322,9 @@ int main(int argc, char **argv)
 		return 1;
 	for (size_t i = 0; i < array_size(bindings); i++)
 		binding_cases(&bindings[i]);
+#if PIM_IPV == 4
+	autorp_cases();
+#endif
 
 	policy_hold_step_set(NULL);
 	policy_config_end();

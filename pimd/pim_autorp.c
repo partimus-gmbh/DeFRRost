@@ -891,6 +891,7 @@ static size_t autorp_build_disc_rps(struct pim_autorp *autorp, uint8_t *buf, siz
 	bool skip = false;
 	size_t rpcnt = 0;
 	size_t bsz = 0;
+	size_t left_out;
 
 	/* Initialize the lists, grplist is temporary, disc rp list is stored long term for
 	 * show output, so make sure it's empty
@@ -962,12 +963,8 @@ static size_t autorp_build_disc_rps(struct pim_autorp *autorp, uint8_t *buf, siz
 
 		grpcnt = pim_autorp_grppfix_count(&rp->grp_pfix_list);
 		rp_sz = sizeof(struct autorp_pkt_rp) + (grpcnt * sizeof(struct autorp_pkt_grp));
-		if (buf_sz < bsz + rp_sz) {
-			if (PIM_DEBUG_AUTORP)
-				zlog_debug("%s: Failed to pack AutoRP discovery packet, buffer overrun, (%u < %u)",
-					   __func__, (uint32_t)buf_sz, (uint32_t)(bsz + rp_sz));
+		if (rpcnt == PIM_AUTORP_MAX_RPS || buf_sz < bsz + rp_sz)
 			break;
-		}
 
 		if (PIM_DEBUG_AUTORP)
 			zlog_debug("%s: Add RP %pI4 (grpcnt=%u) to discovery message", __func__,
@@ -1000,6 +997,20 @@ static size_t autorp_build_disc_rps(struct pim_autorp *autorp, uint8_t *buf, siz
 
 		/* Update the size with this RP now that it is packed */
 		*sz += rp_sz;
+	}
+
+	/* the others heard an RP that this router has no room for, and it is not one of the sent */
+	left_out = pim_autorp_rp_count(&autorp->advertised_rp_list) - rpcnt;
+	if (left_out && left_out != autorp->discovery_left_out)
+		zlog_warn("%s: AutoRP discovery has room for %zu of the RPs, not for the %zu from %pI4 on",
+			  __func__, rpcnt, left_out, &rp->addr);
+	autorp->discovery_left_out = left_out;
+	while (rp) {
+		struct pim_autorp_rp *next = pim_autorp_rp_next(&autorp->advertised_rp_list, rp);
+
+		pim_autorp_rp_del(&autorp->advertised_rp_list, rp);
+		pim_autorp_rp_free(rp, false);
+		rp = next;
 	}
 
 	return rpcnt;
@@ -1071,7 +1082,7 @@ static void autorp_send_discovery(struct event *evt)
 	struct pim_autorp *autorp = EVENT_ARG(evt);
 	struct sockaddr_in dst;
 	size_t disc_sz;
-	uint8_t buf[65535] = { 0 };
+	uint8_t buf[PIM_AUTORP_MAX_MESSAGE] = { 0 };
 	struct interface *ifp;
 	struct pim_interface *pim_ifp;
 
@@ -1361,7 +1372,7 @@ static void autorp_read(struct event *evt)
 {
 	struct pim_autorp *autorp = evt->arg;
 	int fd = evt->u.fd;
-	char buf[10000];
+	char buf[PIM_AUTORP_MAX_MESSAGE];
 	int rd;
 	struct sockaddr_storage from;
 	socklen_t fromlen = sizeof(from);
@@ -1573,22 +1584,17 @@ static void autorp_announcement_off(struct pim_autorp *autorp)
  *   buf - Pointer to the buffer where to start packing groups
  *   returns - Total group count packed
  */
-static uint8_t pim_autorp_new_announcement_rp_grps(struct pim_autorp_rp *rp, uint8_t *buf)
+/* The groups that a candidate is announced with: its group, or those of its list. None: 0. */
+static uint8_t pim_autorp_candidate_groups(const struct pim_autorp_rp *rp,
+					   struct autorp_pkt_grp *groups)
 {
-	struct autorp_pkt_grp *grpp = (struct autorp_pkt_grp *)buf;
+	if (is_default_prefix(&rp->grp))
+		return rp->plist ? pim_policy_candidate_groups(rp->plist, groups) : 0;
 
-	if (is_default_prefix(&(rp->grp))) {
-		/* No group so pack from the prefix list
-		 * The list should be set and be there, with at least one group address
-		 */
-		return pim_policy_candidate_groups(rp->plist, grpp);
-	}
-
-	/* Only one of group or prefix list should be defined */
-	grpp->addr = rp->grp.u.prefix4.s_addr;
-	grpp->masklen = rp->grp.prefixlen;
-	grpp->negprefix = 0;
-	grpp->reserved = 0;
+	groups[0] = (struct autorp_pkt_grp){
+		.addr = rp->grp.u.prefix4.s_addr,
+		.masklen = rp->grp.prefixlen,
+	};
 	return 1;
 }
 
@@ -1597,16 +1603,24 @@ static uint8_t pim_autorp_new_announcement_rp_grps(struct pim_autorp_rp *rp, uin
  *   buf - Pointer to the buffer where to start packing the RP
  *   returns - Buffer pointer pointing to the start of the next RP
  */
-static uint8_t *pim_autorp_new_announcement_rp(struct pim_autorp_rp *rp, uint8_t *buf)
+/* Of a candidate with groups. False, and nothing in buf, without room for it. */
+static bool pim_autorp_new_announcement_rp(const struct pim_autorp_rp *rp,
+					   const struct autorp_pkt_grp *groups, uint8_t grpcnt,
+					   uint8_t *buf, size_t room, size_t *size)
 {
 	struct autorp_pkt_rp *brp = (struct autorp_pkt_rp *)buf;
+
+	*size = sizeof(*brp) + grpcnt * sizeof(*groups);
+	if (*size > room)
+		return false;
 
 	/* Since this is an in_addr, assume it's already the right byte order */
 	brp->addr = rp->addr.s_addr;
 	brp->pimver = AUTORP_PIM_V2;
 	brp->reserved = 0;
-	brp->grpcnt = pim_autorp_new_announcement_rp_grps(rp, buf + sizeof(struct autorp_pkt_rp));
-	return buf + sizeof(struct autorp_pkt_rp) + (brp->grpcnt * sizeof(struct autorp_pkt_grp));
+	brp->grpcnt = grpcnt;
+	memcpy(brp + 1, groups, grpcnt * sizeof(*groups));
+	return true;
 }
 
 /* Pack the candidate RP's on the announcement packet
@@ -1615,45 +1629,43 @@ static uint8_t *pim_autorp_new_announcement_rp(struct pim_autorp_rp *rp, uint8_t
  *   bufsz - Output parameter to track size of packed bytes
  *   returns - Total count of RP's packed
  */
-static int pim_autorp_new_announcement_rps(struct pim_autorp *autorp, uint8_t *buf, uint16_t *bufsz)
+/* As many candidates as buf has room for. pim_autorp_candidates_check() refuses to have more. */
+static unsigned int pim_autorp_new_announcement_rps(struct pim_autorp *autorp, uint8_t *buf,
+						    size_t room, size_t *used)
 {
 	struct autorp_pkt_grp groups[PIM_POLICY_CANDIDATE_GROUPS];
-	int cnt = 0;
+	unsigned int cnt = 0;
 	struct pim_autorp_rp *rp;
-	/* Keep the original buffer pointer to calculate final size after packing */
-	uint8_t *obuf = buf;
 
-	frr_each_safe (pim_autorp_rp, &(autorp->candidate_rp_list), rp) {
-		/* We must have an rp address and either group or list in order to pack this RP,
-		 * so skip this one
-		 */
+	*used = 0;
+	frr_each (pim_autorp_rp, &autorp->candidate_rp_list, rp) {
+		uint8_t grpcnt;
+		size_t size;
+
 		if (PIM_DEBUG_AUTORP)
 			zlog_debug("%s: Evaluating AutoRP candidate %pI4, group range (%s:%u:%u)%pFX, group list %s",
 				   __func__, &rp->addr, PIM_DEBUG_VRF(autorp->pim->vrf), &rp->grp,
 				   autorp_list_name(rp));
 
-		if (pim_addr_is_any(rp->addr) || (is_default_prefix(&rp->grp) && !rp->plist))
+		if (pim_addr_is_any(rp->addr))
 			continue;
-
-		/* Make sure that either group prefix is set, or that the prefix list exists and has at
-		 * least one valid multicast prefix in it. Only multicast prefixes will be used.
-		 */
-		if (is_default_prefix(&rp->grp) && !pim_policy_candidate_groups(rp->plist, groups))
+		grpcnt = pim_autorp_candidate_groups(rp, groups);
+		if (!grpcnt)
 			continue;
-
-		/* Now we know for sure we will pack this RP, so count it */
-		++cnt;
-		/* This will return the buffer pointer at the location to start packing the next RP */
-		buf = pim_autorp_new_announcement_rp(rp, buf);
+		if (cnt == PIM_AUTORP_MAX_RPS ||
+		    !pim_autorp_new_announcement_rp(rp, groups, grpcnt, buf + *used, room - *used,
+						    &size)) {
+			zlog_warn("%s: AutoRP candidates from %pI4 on are not announced, the message is full",
+				  __func__, &rp->addr);
+			break;
+		}
+		cnt++;
+		*used += size;
 
 		if (PIM_DEBUG_AUTORP)
 			zlog_debug("%s: AutoRP candidate %pI4 added to announcement", __func__,
 				   &rp->addr);
 	}
-
-	if (cnt > 0)
-		*bufsz = buf - obuf;
-
 	return cnt;
 }
 
@@ -1665,20 +1677,14 @@ void pim_autorp_new_announcement(struct pim_instance *pim)
 	struct pim_autorp *autorp = pim->autorp;
 	struct autorp_pkt_hdr *hdr;
 	int32_t holdtime;
+	size_t used;
 
 	/* First disable any existing send timer */
 	autorp_announcement_off(autorp);
 
-	/*
-	 * First time building, allocate the space
-	 * Allocate the max packet size of 65536 so we don't need to resize later.
-	 * This should be ok since we are only allocating the memory once for a single packet
-	 * (potentially per vrf)
-	 */
+	/* the longest message, once for each VRF, so that it never has to grow */
 	if (!autorp->announce_pkt)
-		autorp->announce_pkt = XCALLOC(MTYPE_PIM_AUTORP_ANNOUNCE, 65536);
-
-	autorp->announce_pkt_sz = 0;
+		autorp->announce_pkt = XCALLOC(MTYPE_PIM_AUTORP_ANNOUNCE, PIM_AUTORP_MAX_MESSAGE);
 
 	holdtime = autorp->announce_holdtime;
 	if (holdtime == DEFAULT_AUTORP_ANNOUNCE_HOLDTIME)
@@ -1691,13 +1697,9 @@ void pim_autorp_new_announcement(struct pim_instance *pim)
 	hdr->type = AUTORP_ANNOUNCEMENT_TYPE;
 	hdr->holdtime = htons((uint16_t)holdtime);
 	hdr->reserved = 0;
-	hdr->rpcnt = pim_autorp_new_announcement_rps(autorp,
-						     autorp->announce_pkt +
-							     sizeof(struct autorp_pkt_hdr),
-						     &(autorp->announce_pkt_sz));
-
-	/* Still need to add on the size of the header */
-	autorp->announce_pkt_sz += sizeof(struct autorp_pkt_hdr);
+	hdr->rpcnt = pim_autorp_new_announcement_rps(autorp, autorp->announce_pkt + sizeof(*hdr),
+						     PIM_AUTORP_MAX_MESSAGE - sizeof(*hdr), &used);
+	autorp->announce_pkt_sz = sizeof(*hdr) + used;
 
 	/* Only turn on the announcement timer if we have a packet to send */
 	if (autorp->announce_pkt_sz >= MIN_AUTORP_PKT_SZ) {

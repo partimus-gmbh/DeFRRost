@@ -185,6 +185,7 @@ tests_pimd_test_pim_policy_bind_SOURCES = \
 	# end
 nodist_tests_pimd_test_pim_policy_bind_SOURCES = \
 	yang/frr-gmp.yang.c \
+	yang/frr-pim-rp.yang.c \
 	yang/frr-pim.yang.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim_policy_bind.py

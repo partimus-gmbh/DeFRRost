@@ -82,6 +82,14 @@ struct autorp_pkt_hdr {
 	uint32_t reserved;
 } __attribute__((__packed__));
 
+/*
+ * All candidates of a router are one announcement, and all RPs of a mapping agent
+ * are one discovery message: nothing says what a router does with a second one. It
+ * has as many RPs as its count can say, and the length of a UDP datagram.
+ */
+#define PIM_AUTORP_MAX_RPS     UINT8_MAX
+#define PIM_AUTORP_MAX_MESSAGE (UINT16_MAX - 20 - 8)
+
 #define MIN_AUTORP_PKT_SZ                                                      \
 	(sizeof(struct autorp_pkt_hdr) + sizeof(struct autorp_pkt_rp) +        \
 	 sizeof(struct autorp_pkt_grp))
@@ -177,6 +185,8 @@ struct pim_autorp {
 	uint8_t discovery_scope;
 	uint16_t discovery_interval;
 	uint16_t discovery_holdtime;
+	/* the RPs that the last discovery message had no room for */
+	size_t discovery_left_out;
 	struct cand_addrsel mapping_agent_addrsel;
 };
 

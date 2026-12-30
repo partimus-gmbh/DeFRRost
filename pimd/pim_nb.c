@@ -537,6 +537,7 @@ const struct frr_yang_module_info frr_pim_rp_info = {
 		{
 			.xpath = "/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-pim:pim/address-family/frr-pim-rp:rp/auto-rp",
 			.cbs = {
+				.pre_validate = routing_control_plane_protocols_control_plane_protocol_pim_address_family_rp_auto_rp_pre_validate,
 				.apply_finish = routing_control_plane_protocols_control_plane_protocol_pim_address_family_rp_auto_rp_apply_finish,
 			}
 		},
