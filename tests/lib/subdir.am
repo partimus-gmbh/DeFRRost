@@ -998,6 +998,14 @@ tests_lib_test_nb_first_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_nb_first_node_SOURCES = tests/lib/test_nb_first_node.c
 EXTRA_DIST += tests/lib/test_nb_first_node.py
 
+check_PROGRAMS += tests/lib/test_yang_constraints
+tests_lib_test_yang_constraints_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_yang_constraints_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_yang_constraints_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_yang_constraints_SOURCES = tests/lib/test_yang_constraints.c
+EXTRA_DIST += tests/lib/test_yang_constraints.py
+
+
 check_PROGRAMS += tests/lib/test_nb_implicit_defaults
 tests_lib_test_nb_implicit_defaults_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_nb_implicit_defaults_CPPFLAGS = $(TESTS_CPPFLAGS)
