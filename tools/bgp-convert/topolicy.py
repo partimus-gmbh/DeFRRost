@@ -988,6 +988,7 @@ class Map:
             for name, value in _actions(entry)
         )
         words = [v for n, v in _actions(entry) if n == ENCAPSULATION]
+        router_mac = "set-extcommunity-evpn-rmac" in dict(_actions(entry))
         for later in self.data["entry"]:
             if later["sequence"] <= entry["sequence"]:
                 continue
@@ -1010,6 +1011,11 @@ class Map:
                         "entry %d says another encapsulation: both count today"
                         % later["sequence"]
                     )
+            if router_mac and "set-extcommunity-none" in dict(_actions(later)):
+                raise Refused(
+                    "entry %d takes all extended communities off: the router MAC "
+                    "goes with them, today it stays" % later["sequence"]
+                )
             if hops and _conditions(later) & NEXT_HOP_CONDITIONS:
                 raise Refused(
                     "entry %d asks for the next hop that an entry before it set"
