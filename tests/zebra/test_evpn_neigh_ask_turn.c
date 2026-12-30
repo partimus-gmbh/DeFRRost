@@ -18,8 +18,8 @@
  * the kernel told in front of the end of an operation is read in front of it, as zebra's
  * dataplane hands it on. What it told behind that can be read before.
  *
- * The second part is the pace: many addresses, and operations that wait, fail and end
- * together.
+ * The second part is the pace: many addresses, and operations that wait, fail, are lost and
+ * end together, behind each stall of the dataplane.
  *
  * Not here: what the node says of the host, and the other node (test_evpn_neigh_ask), and
  * more than two messages that wait at once.
@@ -52,6 +52,11 @@ enum fault {
 	FAULT_DELETED_KEEPS,
 	/* an operation that has not ended has no place in the pace */
 	FAULT_FREE_AT_ONCE,
+	/* its place is free when the entry waits no longer for it, or when the host was heard */
+	FAULT_LATE_FREES,
+	FAULT_WORD_FREES,
+	/* one lost end is the last that anybody asks */
+	FAULT_LOST_STOPS,
 	/* a question that is out has no limit */
 	FAULT_NO_LIMIT,
 };
@@ -594,75 +599,200 @@ static bool all_are_decided(bool verbose)
 /* ---- the pace ---- */
 
 #define TURNS_PER_S (1000 / ZASK_TURN_MSEC)
+#define LATE_TURNS  (ZASK_LATE_MSEC / ZASK_TURN_MSEC)
+#define WORD_TURNS  2
 
-/*
- * count addresses are due at once. Operations end wait turns later, at a stall all together
- * at its end, and each fails-th one fails (0: none). *most: the questions that the kernel got in
- * the busiest second. The seconds until all were asked
- */
-static int pace_of(uint32_t count, int wait, int stall, uint32_t fails, uint32_t *most)
-{
-	/* first come, first asked: from head to tail they wait */
-	uint32_t second[TURNS_PER_S] = {}, asked = 0, head = 0, tail = count, sum, tries = 0;
-	const int turns = 4000 * TURNS_PER_S;
-	uint32_t *ends = calloc(turns + stall + wait + 1, sizeof(*ends)), out = 0;
-	uint32_t *again = calloc(turns + stall + wait + 100, sizeof(*again));
+/* What happens to the operations of a run, in turns of the pace */
+struct weather {
+	const char *name;
+	/* the dataplane stands still until then, and so long again behind each good second */
+	int stall;
+	bool again;
+	/* an end is read so many turns behind the work */
+	int wait;
+	/* each so manieth operation fails, or its end is lost. 0: none */
+	uint32_t fails, loses;
+	/* the ends of the first ones are lost */
+	uint32_t loses_first;
+	/* the kernel tells of the host by itself, in front of the end of the operation */
+	bool told;
+};
+
+struct asked_host {
+	/* the number of the question that has its turn, 0: it is due, or was asked */
+	uint32_t number;
 	int turn;
+	int due;
+};
 
-	assert(ends && again);
-	*most = 0;
-	for (turn = 0; turn < turns && asked < count; turn++) {
-		uint32_t room, ended = ends[turn], good = 0;
+struct operation {
+	uint32_t host, number;
+	int done;
+	bool lost;
+};
 
-		out -= ended;
-		for (uint32_t i = 0; i < ended; i++) {
-			if (fails && ++tries % fails == 0)
-				again[turn + ZASK_PAUSE_MSEC / ZASK_TURN_MSEC]++;
-			else
-				good++;
+struct run {
+	/* the questions that the kernel got in the busiest second */
+	uint32_t most;
+	/* the operations that waited for the kernel together */
+	uint32_t most_out;
+	/* the hosts that nobody has asked, and when the last one was */
+	uint32_t left;
+	int seconds;
+};
+
+/* count hosts are due at once, and each is asked until the end of its operation is good */
+static struct run run_of(uint32_t count, const struct weather *w)
+{
+	const uint32_t room_for = count * 2 + 4000;
+	struct asked_host *hosts = calloc(count, sizeof(*hosts));
+	uint32_t *queue = calloc(room_for, sizeof(*queue)), head = 0, tail = count;
+	struct operation *ops = calloc(room_for, sizeof(*ops));
+	uint32_t sent = 0, done = 0, read = 0, number = 0, sum, second[TURNS_PER_S] = {};
+	uint32_t turning[ZASK_AT_ONCE * 8], turning_count = 0;
+	struct zask_pace pace = {};
+	struct run run = { .left = count };
+	int still = w->stall;
+
+	assert(hosts && queue && ops);
+	for (uint32_t i = 0; i < count; i++)
+		queue[i] = i;
+	for (int turn = 0; turn < 4000 * TURNS_PER_S && run.left; turn++) {
+		uint32_t *now = &second[turn % TURNS_PER_S], room;
+
+		/* the kernel */
+		*now = 0;
+		if (w->again && turn == still + TURNS_PER_S)
+			still = turn + w->stall;
+		for (; turn >= still && done < sent; done++) {
+			ops[done].done = turn;
+			++*now;
 		}
-		asked += good;
-		tail += again[turn];
-		second[turn % TURNS_PER_S] = good;
 		sum = 0;
 		for (int i = 0; i < TURNS_PER_S; i++)
 			sum += second[i];
-		*most = *most > sum ? *most : sum;
-		room = zask_room(fault == FAULT_FREE_AT_ONCE ? 0 : out);
-		while (room-- && head < tail) {
-			head++;
-			out++;
-			/* the kernel is not asked before the stall is over */
-			ends[turn < stall ? stall + wait : turn + wait]++;
+		run.most = MAX(run.most, sum);
+
+		/* what zebra reads of it */
+		for (; read < done && ops[read].done + w->wait <= turn; read++) {
+			struct asked_host *host = &hosts[ops[read].host];
+			const bool good = !w->fails || (read + 1) % w->fails;
+
+			if (ops[read].lost)
+				continue;
+			zask_pace_ended(&pace, ops[read].number);
+			if (host->number != ops[read].number)
+				continue;
+			host->number = 0;
+			if (good) {
+				run.left--;
+				continue;
+			}
+			host->due = turn + ZASK_PAUSE_MSEC / ZASK_TURN_MSEC;
+			assert(tail < room_for);
+			queue[tail++] = ops[read].host;
 		}
+
+		/* a turn */
+		for (uint32_t i = turning_count; i--;) {
+			struct asked_host *host = &hosts[turning[i]];
+
+			if (host->number && w->told && turn - host->turn >= WORD_TURNS) {
+				if (fault == FAULT_WORD_FREES)
+					zask_pace_ended(&pace, host->number);
+				host->number = 0;
+				run.left--;
+			}
+			if (host->number && turn - host->turn < LATE_TURNS)
+				continue;
+			if (host->number) {
+				zask_pace_no_turn(&pace, host->number);
+				if (fault == FAULT_LATE_FREES)
+					zask_pace_ended(&pace, host->number);
+				host->number = 0;
+				host->due = turn + ZASK_PAUSE_MSEC / ZASK_TURN_MSEC;
+				assert(tail < room_for);
+				queue[tail++] = turning[i];
+			}
+			turning[i] = turning[--turning_count];
+		}
+		room = zask_pace_room(&pace, (int64_t)turn * ZASK_TURN_MSEC);
+		if (fault == FAULT_LOST_STOPS && pace.count &&
+		    (int64_t)turn * ZASK_TURN_MSEC - pace.places[0].since_msec >= ZASK_LATE_MSEC)
+			room = 0;
+		if (fault == FAULT_FREE_AT_ONCE)
+			room = ZASK_AT_ONCE;
+		while (room-- && head < tail && hosts[queue[head]].due <= turn) {
+			const uint32_t host = queue[head++];
+
+			hosts[host].number = ++number;
+			hosts[host].turn = turn;
+			assert(sent < room_for);
+			if (turning_count < array_size(turning))
+				turning[turning_count++] = host;
+			zask_pace_turn(&pace, number);
+			zask_pace_sent(&pace, number, (int64_t)turn * ZASK_TURN_MSEC);
+			ops[sent] = (struct operation){
+				.host = host,
+				.number = number,
+				.lost = sent < w->loses_first ||
+					(w->loses && (sent + 1) % w->loses == 0),
+			};
+			sent++;
+		}
+		run.most_out = MAX(run.most_out, sent - done);
+		run.seconds = turn / TURNS_PER_S;
 	}
-	free(ends);
-	free(again);
-	return asked == count ? turn / TURNS_PER_S : -1;
+	free(hosts);
+	free(queue);
+	free(ops);
+	return run;
 }
 
-static bool pace_holds(void)
+static const struct weather weathers[] = {
+	{ .name = "all is well" },
+	{ .name = "an operation takes two turns", .wait = 1 },
+	{ .name = "an operation takes a second", .wait = TURNS_PER_S },
+	{ .name = "one in ten fails", .fails = 10 },
+	{ .name = "a word of the host comes first", .wait = 5, .told = true },
+	{ .name = "a stall of 30 s", .stall = 30 * TURNS_PER_S },
+	{ .name = "a stall of 59 s", .stall = 59 * TURNS_PER_S },
+	{ .name = "a stall of 61 s", .stall = 61 * TURNS_PER_S },
+	{ .name = "a stall of 10 min", .stall = 600 * TURNS_PER_S },
+	{ .name = "a word first, a stall of 61 s", .stall = 61 * TURNS_PER_S, .told = true },
+	{ .name = "stalls of 61 s again and again", .stall = 61 * TURNS_PER_S, .again = true },
+	{ .name = "one end is lost", .loses_first = 1 },
+	{ .name = "as many ends are lost as there are places for", .loses_first = 49 },
+	{ .name = "one end in a hundred is lost", .loses = 100 },
+	{ .name = "lost ends and a stall of 61 s", .stall = 61 * TURNS_PER_S, .loses = 7 },
+};
+
+static const uint32_t crowds[] = { 1, 49, 50, 51, 1000, 10000 };
+
+/*
+ * The kernel never gets more than the pace has, whatever becomes of the operations, and
+ * each host is asked. In good weather in the time that the pace needs
+ */
+static bool pace_holds(bool verbose)
 {
-	const uint32_t in_a_second = ZASK_AT_ONCE * TURNS_PER_S;
-	uint32_t most, all = 0;
 	bool ok = true;
 
-	/* the operations of a turn end by the next one */
-	ok &= pace_of(10000, 1, 0, 0, &most) <= 21;
-	all = most > all ? most : all;
-	ok &= pace_of(100000, 1, 0, 0, &most) <= 201;
-	all = most > all ? most : all;
-	/* one in ten fails */
-	ok &= pace_of(10000, 1, 0, 10, &most) <= 26;
-	all = most > all ? most : all;
-	/* the dataplane stands still for 30 seconds and then gets through all that waits */
-	ok &= pace_of(10000, 1, 30 * TURNS_PER_S, 0, &most) <= 51;
-	all = most > all ? most : all;
-	/* each operation takes a second: slower, and never more */
-	ok &= pace_of(1000, TURNS_PER_S, 0, 0, &most) > 0;
-	all = most > all ? most : all;
-	printf("  at most %u questions in a second\n", all);
-	return ok && all <= in_a_second;
+	for (size_t i = 0; i < array_size(weathers); i++)
+		for (size_t j = 0; j < array_size(crowds); j++) {
+			const struct run run = run_of(crowds[j], &weathers[i]);
+			const uint32_t least = crowds[j] / ((ZASK_AT_ONCE - 1) * TURNS_PER_S);
+			bool good = run.most <= ZASK_AT_ONCE * TURNS_PER_S &&
+				    run.most_out <= ZASK_AT_ONCE && !run.left;
+
+			if (!i)
+				good &= run.seconds <= (int)least + 1;
+			ok &= good;
+			if (verbose && (!good || j == array_size(crowds) - 1))
+				printf("  %s, %u hosts: at most %u in a second, %u together, %u left, %d s\n",
+				       weathers[i].name, crowds[j], run.most, run.most_out,
+				       run.left, run.seconds);
+		}
+	return ok;
 }
 
 /* ---- the checks ---- */
@@ -694,8 +824,15 @@ int main(int argc, char **argv)
 	check("fault is found: a question that is out has no limit",
 	      walk_all(false) && !all_are_decided(false));
 	fault = FAULT_NONE;
-	check("the kernel gets no more questions than the pace has", pace_holds());
+	check("the kernel gets no more questions than the pace has, and each host is asked",
+	      pace_holds(true));
 	fault = FAULT_FREE_AT_ONCE;
-	check("fault is found: a turn is free at once", !pace_holds());
+	check("fault is found: a turn is free at once", !pace_holds(false));
+	fault = FAULT_LATE_FREES;
+	check("fault is found: a late operation has no place", !pace_holds(false));
+	fault = FAULT_WORD_FREES;
+	check("fault is found: a word of the host frees the place", !pace_holds(false));
+	fault = FAULT_LOST_STOPS;
+	check("fault is found: a lost end stops the asking", !pace_holds(false));
 	return failed;
 }

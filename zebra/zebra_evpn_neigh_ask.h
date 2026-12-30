@@ -141,8 +141,16 @@ extern enum zaddr_host zask_host(enum zaddr_host was, enum zask_event event, boo
 
 /*
  * The pace. A turn comes every tenth of a second. What counts is when the kernel gets a
- * question: one whose operation has not ended can still go out, and has its place until
- * then. So however long the operations wait, no more than ZASK_AT_ONCE go out together.
+ * question: one whose operation has not ended can still go out, whatever zebra thinks of
+ * the question by then. So a place belongs to the operation, from the turn on, and is free
+ * when that has ended. However long the operations wait, no more than ZASK_AT_ONCE go out
+ * together.
+ *
+ * An end can be lost, that of a row whose device has gone is. Behind ZASK_LATE_MSEC nobody
+ * can tell that from a dataplane that stands still, and nobody else has a turn, but for one
+ * question more, for which a place is kept. When the end of any operation comes that was
+ * sent behind the late one, its place is free. So it takes as many lost ends as there are
+ * places, and none that comes, to stop the asking: then nothing comes back at all.
  */
 #define ZASK_TURN_MSEC 100
 #define ZASK_AT_ONCE   50
@@ -154,11 +162,31 @@ extern enum zaddr_host zask_host(enum zaddr_host was, enum zask_event event, boo
  */
 #define ZASK_LATE_MSEC 60000
 
-/* How many questions can have their turn now, out: those whose operation has not ended */
-static inline uint32_t zask_room(uint32_t out)
-{
-	return out < ZASK_AT_ONCE ? ZASK_AT_ONCE - out : 0;
-}
+struct zask_place {
+	/* of the question */
+	uint32_t number;
+	/* the operation is on its way since then */
+	bool sent;
+	int64_t since_msec;
+	/* the end of one that was sent later has come */
+	bool passed;
+};
+
+/* All zero: nobody is asked. In front those that were sent first */
+struct zask_pace {
+	struct zask_place places[ZASK_AT_ONCE];
+	uint32_t count;
+};
+
+/* How many questions can have their turn now */
+extern uint32_t zask_pace_room(struct zask_pace *pace, int64_t now_msec);
+/* The question has its turn */
+extern void zask_pace_turn(struct zask_pace *pace, uint32_t number);
+/* It has its turn no more. Without an operation its place is free */
+extern void zask_pace_no_turn(struct zask_pace *pace, uint32_t number);
+/* An operation has it, and that one has ended */
+extern void zask_pace_sent(struct zask_pace *pace, uint32_t number, int64_t now_msec);
+extern void zask_pace_ended(struct zask_pace *pace, uint32_t number);
 
 #ifdef __cplusplus
 }

@@ -169,6 +169,7 @@ struct zebra_neigh {
 	 */
 	struct zask ask;
 	enum zask_state ask_in;
+	uint32_t ask_turn; /* in TURN: the number of the question */
 	int64_t ask_at;
 	struct zask_queue_item ask_item;
 	struct zask_turns_item turn_item;

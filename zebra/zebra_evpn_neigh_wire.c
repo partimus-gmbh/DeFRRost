@@ -305,12 +305,16 @@ static uint32_t call_send(void *arg, const struct zfdb_key *key, const struct zn
 {
 	static const char *const wants[] = { "none", "the kernel's own", "remote", "synchronized",
 					     "empty" };
+	uint32_t request;
 
 	if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 		zlog_debug("neighbor row of %pIA on %u: %s MAC %pEA%s, refused MAC %pEA", &key->ip,
 			   key->ifindex, wants[wish->want], &wish->mac,
 			   wish->router ? " router" : "", &wish->refused);
-	return zevpn_req_neigh(rows.req_class, key, wish);
+	request = zevpn_req_neigh(rows.req_class, key, wish);
+	if (request && wish->question)
+		zaddr_question_sent(wish->question);
+	return request;
 }
 
 static void call_forget(void *arg, uint32_t request)
@@ -381,6 +385,8 @@ static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 {
 	const struct dplane_neigh_set *op = dplane_ctx_get_neigh_set(ctx);
 
+	if (op->wish.question)
+		zaddr_question_ended(op->wish.question);
 	zneigh_table_answer(&rows.table, &op->key, id, &op->result);
 }
 

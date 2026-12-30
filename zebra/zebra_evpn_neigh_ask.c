@@ -5,6 +5,8 @@
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
+#include <string.h>
+
 #include "zebra/zebra_evpn_neigh_ask.h"
 
 /* What comes back about the question of now is for nobody any more */
@@ -160,6 +162,83 @@ struct zask_do zask_step(struct zask *ask, const struct zask_facts *facts, enum 
 	}
 	settle(ask, facts, &todo);
 	return todo;
+}
+
+/* ---- the pace ---- */
+
+static void place_is_free(struct zask_pace *pace, uint32_t at)
+{
+	pace->count--;
+	memmove(&pace->places[at], &pace->places[at + 1],
+		(pace->count - at) * sizeof(pace->places[0]));
+}
+
+static bool place_is_late(const struct zask_place *place, int64_t now_msec)
+{
+	return place->sent && now_msec - place->since_msec >= ZASK_LATE_MSEC;
+}
+
+uint32_t zask_pace_room(struct zask_pace *pace, int64_t now_msec)
+{
+	bool late = false, others = false;
+
+	for (uint32_t i = pace->count; i--;) {
+		if (!place_is_late(&pace->places[i], now_msec))
+			others = true;
+		else if (pace->places[i].passed)
+			place_is_free(pace, i);
+		else
+			late = true;
+	}
+	if (late)
+		return !others && pace->count < ZASK_AT_ONCE ? 1 : 0;
+	return pace->count < ZASK_AT_ONCE - 1 ? ZASK_AT_ONCE - 1 - pace->count : 0;
+}
+
+void zask_pace_turn(struct zask_pace *pace, uint32_t number)
+{
+	if (pace->count < ZASK_AT_ONCE)
+		pace->places[pace->count++] = (struct zask_place){ .number = number };
+}
+
+/* The last one with this number that is sent, or is not */
+static bool place_of(const struct zask_pace *pace, uint32_t number, bool sent, uint32_t *at)
+{
+	for (*at = pace->count; (*at)--;)
+		if (pace->places[*at].number == number && pace->places[*at].sent == sent)
+			return true;
+	return false;
+}
+
+void zask_pace_no_turn(struct zask_pace *pace, uint32_t number)
+{
+	uint32_t at;
+
+	if (place_of(pace, number, false, &at))
+		place_is_free(pace, at);
+}
+
+void zask_pace_sent(struct zask_pace *pace, uint32_t number, int64_t now_msec)
+{
+	/* a second operation can have the question, when the device of the first one has gone */
+	zask_pace_no_turn(pace, number);
+	if (pace->count < ZASK_AT_ONCE)
+		pace->places[pace->count++] = (struct zask_place){
+			.number = number,
+			.sent = true,
+			.since_msec = now_msec,
+		};
+}
+
+void zask_pace_ended(struct zask_pace *pace, uint32_t number)
+{
+	uint32_t at;
+
+	if (!place_of(pace, number, true, &at))
+		return;
+	for (uint32_t i = 0; i < at; i++)
+		pace->places[i].passed = pace->places[i].sent;
+	place_is_free(pace, at);
 }
 
 enum zaddr_host zask_host(enum zaddr_host was, enum zask_event event, bool there,

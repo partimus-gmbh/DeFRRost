@@ -149,7 +149,14 @@ extern void zaddr_host_answers_not(struct zebra_evpn *zevpn, const struct ipaddr
 /* The row of n is gone, and that is no answer. In front of the look */
 extern void zaddr_row_ended(struct zebra_neigh *n);
 
-/* The operation with this question has ended: SENT, LEFT or FAILED */
+/*
+ * An operation with this question is on its way, and has ended: both of each operation,
+ * whether its entry is there or not, and whatever came of it
+ */
+extern void zaddr_question_sent(uint32_t question);
+extern void zaddr_question_ended(uint32_t question);
+
+/* What came of the operation with this question, for its entry: SENT, LEFT or FAILED */
 extern void zaddr_question_over(struct zebra_evpn *zevpn, const struct ipaddr *ip,
 				uint32_t question, enum zask_event event);
 

@@ -491,6 +491,8 @@ static struct {
 	/* those whose question has its turn, and those whose host the kernel asks: the oldest first */
 	struct zask_turns_head turns;
 	struct zask_turns_head out;
+	/* what the operations of the questions leave for others, whatever became of the entries */
+	struct zask_pace pace;
 	struct event *turn;
 	struct event *late;
 	int64_t last_turn;
@@ -549,6 +551,7 @@ static void ask_leaves(struct zebra_neigh *n)
 		break;
 	case ZASK_TURN:
 		zask_turns_del(&asks.turns, n);
+		zask_pace_no_turn(&asks.pace, n->ask_turn);
 		break;
 	case ZASK_OUT:
 	case ZASK_WAITS:
@@ -572,6 +575,8 @@ static void ask_enters(struct zebra_neigh *n, bool later)
 		break;
 	case ZASK_TURN:
 		zask_turns_add_tail(&asks.turns, n);
+		n->ask_turn = n->ask.number;
+		zask_pace_turn(&asks.pace, n->ask_turn);
 		break;
 	case ZASK_OUT:
 	case ZASK_WAITS:
@@ -645,10 +650,10 @@ static void ask_turn(struct event *event)
 	uint32_t room;
 
 	asks.last_turn = now;
-	/* an operation that nobody hears of has lost its place in the pace */
+	/* nobody hears of these: they are due again, and their operations keep their place */
 	while ((n = zask_turns_first(&asks.turns)) && ask_is_late(n, now))
 		ask_event(n, ZASK_EV_FAILED, n->ask.number, true);
-	room = zask_room(zask_turns_count(&asks.turns));
+	room = zask_pace_room(&asks.pace, now / 1000);
 	while (room && (n = zask_queue_first(&asks.queue)) && n->ask_at <= now) {
 		const struct ipaddr ip = n->ip;
 		struct zebra_evpn *zevpn = n->zevpn;
@@ -687,6 +692,16 @@ static void ask_late(struct event *event)
 			zaddr_look(zevpn, &ip);
 	}
 	ask_plan_late();
+}
+
+void zaddr_question_sent(uint32_t question)
+{
+	zask_pace_sent(&asks.pace, question, usec_now() / 1000);
+}
+
+void zaddr_question_ended(uint32_t question)
+{
+	zask_pace_ended(&asks.pace, question);
 }
 
 void zaddr_question_over(struct zebra_evpn *zevpn, const struct ipaddr *addr, uint32_t question,
@@ -1029,6 +1044,7 @@ void zaddr_terminate(void)
 	while ((n = zask_queue_first(&asks.queue)) || (n = zask_turns_first(&asks.turns)) ||
 	       (n = zask_turns_first(&asks.out)))
 		zaddr_ask_ends(n);
+	asks.pace = (struct zask_pace){};
 }
 
 /* ---- all addresses of an instance ---- */
