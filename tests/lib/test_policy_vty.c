@@ -372,12 +372,17 @@ static void statements_said(void)
 	one = policy_chain_hold_names(POLICY_STATEMENT, names, 2);
 	two = policy_chain_hold_names(POLICY_STATEMENT, names, 1);
 	(void)policy_chain_hold(one);
+	/* somebody who has it from one of them, and is there when they are gone */
+	(void)policy_chain_hold_copy(one);
 	check("the places that name a policy",
 	      says("show route-map NOTHING", "NONE:\nroute-map: NOTHING Invoked: 0 Uses: 2\n") &&
 		      says_json("show route-map-unused json", WEIGHT_JSON));
 	policy_chain_release(one);
 	policy_chain_release(one);
 	policy_chain_release(two);
+	check("a policy that no place names but by a copy",
+	      says("show route-map NOTHING", "NONE:\n" NOTHING_SAID));
+	policy_chain_release_copy(one);
 
 	/* a daemon that acts on the changed ones later, and a change behind that */
 	obj = &policy_config_find(POLICY_STATEMENT, "NOTHING")->obj;
@@ -635,8 +640,16 @@ static void lists_said(void)
 			"    raw 0x06 0x02 0x0102030405ff\n"
 			"    raw 0x43 0x01\n",
 			EXTENDED_JSON));
+	check("the command for MAC lists",
+	      says("show mac access-list",
+		   "NONE:\nmac-list M: 1 members\n    02:00:00:00:00:01\n") &&
+		      says("show mac access-list M",
+			   "NONE:\nmac-list M: 1 members\n    02:00:00:00:00:01\n") &&
+		      says_as("show mac access-list N", CMD_WARNING,
+			      "NONE:\n% Can't find specified mac-list\n"));
 	check("a list that is not there",
-	      lists_say(POLICY_COMMUNITIES, "L", CMD_WARNING, "% Can't find community-list L\n",
+	      lists_say(POLICY_COMMUNITIES, "L", CMD_WARNING,
+			"% Can't find specified community-list\n",
 			"{\"community-list\":{},\"community-regex-list\":{}}"));
 }
 
