@@ -32,6 +32,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_updgrp.h"
@@ -1029,21 +1030,27 @@ static int route_map_match_rules(struct route_map *rmap)
 	return count;
 }
 
-/* Perform the "set" operations in a route-map without "match" config */
+/*
+ * Perform the "set" operations in a route-map without "match" config: attr has
+ * them when the map accepts, and is as it was when it denies.
+ */
 static route_map_result_t bgp_route_map_setting_only(struct bgp *bgp, struct route_map *rmap,
 						     uint8_t rmap_type, const struct prefix *p,
 						     struct attr *attr)
 {
-	struct bgp_path_info rmap_path = { 0 };
+	struct bgp_policy_object asked;
 	route_map_result_t ret;
 
-	bgp_path_info_attr_init(&rmap_path, attr);
-	rmap_path.peer = bgp->peer_self;
+	bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, attr);
 
 	SET_FLAG(bgp->peer_self->rmap_type, rmap_type);
-	ret = route_map_apply(rmap, p, &rmap_path);
+	ret = route_map_apply(rmap, p, &asked.path);
 	bgp->peer_self->rmap_type = 0;
 
+	if (ret == RMAP_DENYMATCH)
+		bgp_policy_object_drop(&asked);
+	else
+		bgp_policy_object_take(&asked, attr);
 	return ret;
 }
 
@@ -1343,8 +1350,6 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 	 */
 	if (rmap && (match_rules != 0 ||
 		     !CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL))) {
-		struct bgp_path_info tmp_pi = {0};
-
 		if (!bgp_rmap_map(&peer->default_rmap[afi][safi]) ||
 		    !bgp_rmap_map(&peer->default_rmap[afi][safi])->head) {
 			/* Route-map name is configured but the map is either
@@ -1353,8 +1358,6 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 			do_withdraw = true;
 			goto rmap_done;
 		}
-
-		tmp_pi.peer = bgp->peer_self;
 
 		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_DEFAULT);
 
@@ -1369,16 +1372,17 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
 			     pi = pi->next) {
-				struct attr tmp_attr;
+				struct bgp_policy_object asked;
 
-				bgp_attr_dup_into(&tmp_attr, &attr);
-				bgp_path_info_attr_init(&tmp_pi, &tmp_attr);
+				/* the policy reads pi and sets the default route */
+				bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL,
+						       &attr);
 
 				new_ret =
 					route_map_apply_ext(bgp_rmap_map(
 								    &peer->default_rmap[afi][safi]),
-							    bgp_dest_get_prefix(dest), pi, &tmp_pi,
-							    &new_pref);
+							    bgp_dest_get_prefix(dest), pi,
+							    &asked.path, &new_pref);
 
 				if (new_ret == RMAP_PERMITMATCH) {
 					if (new_pref < pref) {
@@ -1389,16 +1393,16 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 						/* Clear reflection attributes - default-originate
 						 * is self-originated, not reflected.
 						 */
-						bgp_attr_clear_reflection(tmp_pi.attr);
+						bgp_attr_clear_reflection(&asked.attr);
 						/* before interning: the next hop is in its key */
 						subgroup_announce_reset_nhop(nh_family,
-									     tmp_pi.attr);
-						new_attr = bgp_attr_intern(tmp_pi.attr);
+									     &asked.attr);
+						new_attr = bgp_attr_intern(&asked.attr);
 					}
-					bgp_attr_flush(tmp_pi.attr);
 					ret = new_ret;
-				} else
-					bgp_attr_flush(&tmp_attr);
+				}
+				/* what is left of it: an interned attribute has its parts */
+				bgp_policy_object_drop(&asked);
 			}
 		}
 		bgp->peer_self->rmap_type = 0;
@@ -1429,7 +1433,7 @@ rmap_done:;
 		 * matched, and modifying it in place would corrupt
 		 * the attribute hash.
 		 */
-		bgp_attr_dup_into(&attr_copy, new_attr);
+		bgp_attr_working_copy(&attr_copy, new_attr);
 
 		/* Apply set-only route-map to attr_copy (not new_attr)
 		 * to avoid memory leak - attr_copy will be flushed.

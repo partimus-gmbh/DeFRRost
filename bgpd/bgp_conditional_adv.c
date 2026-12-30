@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include "bgpd/bgp_conditional_adv.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_vty.h"
 
 /* rmap permits a path of table (a table of bgp_family_tables_walk()). */
@@ -15,11 +16,9 @@ static bool bgp_check_rmap_prefixes_in_bgp_table(struct bgp_table *table, safi_t
 						 void *arg)
 {
 	struct route_map *rmap = arg;
-	struct attr dummy_attr = {0};
+	struct bgp_policy_object asked;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
-	struct bgp_path_info path = {0};
-	struct bgp_path_info_extra path_extra;
 	const struct prefix *dest_p;
 	route_map_result_t ret;
 
@@ -28,16 +27,11 @@ static bool bgp_check_rmap_prefixes_in_bgp_table(struct bgp_table *table, safi_t
 		assert(dest_p);
 
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			bgp_attr_dup_into(&dummy_attr, pi->attr);
+			bgp_policy_object_make(&asked, dest, pi, pi->peer, NULL, pi->attr);
+			RESET_FLAG(asked.attr.rmap_change_flags);
 
-			/* Fill temp path_info */
-			prep_for_rmap_apply(&path, &path_extra, dest, pi, pi->peer, NULL,
-					    &dummy_attr);
-
-			RESET_FLAG(dummy_attr.rmap_change_flags);
-
-			ret = route_map_apply(rmap, dest_p, &path);
-			bgp_attr_flush(&dummy_attr);
+			ret = route_map_apply(rmap, dest_p, &asked.path);
+			bgp_policy_object_drop(&asked);
 
 			if (ret == RMAP_PERMITMATCH) {
 				bgp_dest_unlock_node(dest);

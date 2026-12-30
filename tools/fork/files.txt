@@ -171,6 +171,8 @@ bgpd/bgp_path_nht.c
 bgpd/bgp_path_nht.h
 bgpd/bgp_path_walk.c
 bgpd/bgp_path_walk.h
+bgpd/bgp_policy_object.c
+bgpd/bgp_policy_object.h
 bgpd/bgp_profile.c
 bgpd/bgp_profile.h
 bgpd/bgp_ra.c
@@ -558,6 +560,8 @@ tests/bgpd/test_bgp_policy_acts.c
 tests/bgpd/test_bgp_policy_holders.c
 tests/bgpd/test_bgp_policy_step.c
 tests/bgpd/test_bgp_policy_step.h
+tests/bgpd/test_bgp_policy_walks.c
+tests/bgpd/test_bgp_policy_walks.h
 tests/bgpd/test_bgp_routemap_clauses.c
 tests/bgpd/test_bgp_routemap_text.c
 tests/bgpd/test_bgp_schema.c
@@ -589,6 +593,7 @@ tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vrf_device.c
 tests/bgpd/test_bgp_vrf_import_plan.c
 tests/bgpd/test_bgp_vty_return.c
+tests/bgpd/test_bgp_working_copy.c
 tests/bgpd/test_bgp_zebra_assoc.c
 tests/bgpd/test_bgp_zebra_assoc_model.c
 tests/bgpd/test_bgp_zebra_slot.c
