@@ -2,7 +2,8 @@
 /*
  * What the show and clear commands of route-maps and prefix lists say about
  * the policies of /policy that this process applies: their texts, their JSON,
- * and the counters over changes of the configuration.
+ * and the counters over changes of the configuration. And what the commands of
+ * a daemon show of the other lists.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -146,16 +147,21 @@ static bool commit(const char *policy)
 
 /* ---- the commands ---- */
 
-/* What the command says, good until the next one. */
-static const char *say(const char *command, int *result)
+static struct vty *terminal(void)
 {
-	static char *said;
 	struct vty *vty = vty_new();
-	char *from, *to;
 
 	vty->type = VTY_TERM;
 	vty->node = ENABLE_NODE;
-	*result = cmd_execute(vty, command, NULL, 0);
+	return vty;
+}
+
+/* What was said there, good until the next time. It ends vty. */
+static const char *said_at(struct vty *vty)
+{
+	static char *said;
+	char *from, *to;
+
 	XFREE(MTYPE_TMP, said);
 	said = buffer_getstr(vty->obuf);
 	vty_close(vty);
@@ -165,6 +171,14 @@ static const char *say(const char *command, int *result)
 			*to++ = *from;
 	*to = '\0';
 	return said;
+}
+
+static const char *say(const char *command, int *result)
+{
+	struct vty *vty = terminal();
+
+	*result = cmd_execute(vty, command, NULL, 0);
+	return said_at(vty);
 }
 
 static bool says_as(const char *command, int result, const char *text)
@@ -184,18 +198,39 @@ static bool says(const char *command, const char *text)
 	return says_as(command, CMD_SUCCESS, text);
 }
 
-static bool says_json(const char *command, const char *text)
+static bool json_same(const char *what, const char *said, const char *text)
 {
-	int got;
-	const char *said = say(command, &got);
 	json_object *one = json_tokener_parse(said), *two = json_tokener_parse(text);
 	bool right = one && two && json_object_equal(one, two);
 
 	if (!right)
-		printf("   %s says\n%s   and not\n%s\n", command, said, text);
+		printf("   %s says\n%s   and not\n%s\n", what, said, text);
 	json_object_put(one);
 	json_object_put(two);
 	return right;
+}
+
+static bool says_json(const char *command, const char *text)
+{
+	int got;
+
+	return json_same(command, say(command, &got), text);
+}
+
+/* What a command of a daemon shows of the lists of a kind, in both forms. */
+static bool lists_say(enum policy_kind kind, const char *name, int result, const char *text,
+		      const char *json)
+{
+	struct vty *vty = terminal();
+	bool right = policy_vty_show_lists(vty, kind, name, false) == result;
+	const char *said = said_at(vty);
+
+	if (!right || !strmatch(said, text))
+		printf("   the lists are\n%s   and not\n%s", said, text);
+	right = right && strmatch(said, text);
+	vty = terminal();
+	right = policy_vty_show_lists(vty, kind, name, true) == result && right;
+	return json_same("a list", said_at(vty), json) && right;
 }
 
 /* A walk of the policy for a route of IPv4 with the tag. */
@@ -311,6 +346,7 @@ static void statements_said(void)
 {
 	static const char *const names[] = { "EVERY", "NOTHING" };
 	struct policy_chain *one, *two;
+	struct policy_object *obj;
 
 	assert(commit(WHOLE));
 	ask_all();
@@ -342,11 +378,22 @@ static void statements_said(void)
 	policy_chain_release(one);
 	policy_chain_release(one);
 	policy_chain_release(two);
+
+	/* a daemon that acts on the changed ones later, and a change behind that */
+	obj = &policy_config_find(POLICY_STATEMENT, "NOTHING")->obj;
+	policy_release_add(obj);
+	policy_release_run(policy_release_keep);
+	policy_release_add(obj);
+	check("a change that is still to be acted on names no policy",
+	      says("show route-map NOTHING", "NONE:\n" NOTHING_SAID));
 	check("the policies that nothing names",
 	      says("show route-map-unused",
 		   "\nNONE:\n" EVERY_HEAD("6", "0") NEXT_SAID("1", "6") CALL_SAID("2", "6")
 			   NETS_SAID("3", "5") BROKEN_SAID("4", "3") LEAVE_SAID("5", "leave", "3")
 				   DEFAULT_SAID("2") NOTHING_SAID WEIGHT_SAID));
+	policy_release_run(render_step_none);
+	policy_release_over();
+	policy_release_kept_over();
 }
 
 static void statements_counted(void)
@@ -510,6 +557,89 @@ static void prefixes_counted(void)
 			   V6 "NETS: 1 entries\n   2001:db8::/32 orlonger (hit count: 0)\n"));
 }
 
+#define VALUES                                                                                     \
+	"\"mac-list\":[{\"name\":\"M\",\"mac\":[{\"address\":\"02:00:00:00:00:01\"}]}],"           \
+	"\"community-list\":[{\"name\":\"C\",\"community\":["                                      \
+	"{\"global-admin\":65000,\"local-admin\":7}],\"well-known\":[\"blackhole\"]}],"            \
+	"\"community-regex-list\":[{\"name\":\"C\",\"regular-expression\":[\"^65000:\",\"7$\"]}]," \
+	"\"large-community-list\":[{\"name\":\"L\",\"large-community\":["                          \
+	"{\"global-admin\":4200000000,\"local-data-1\":2,\"local-data-2\":3}]}],"                  \
+	"\"large-community-regex-list\":[{\"name\":\"LR\",\"regular-expression\":[\":3$\"]}],"     \
+	"\"extended-community-list\":[{\"name\":\"E\","                                            \
+	"\"route-target\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":70000}],"              \
+	"\"as4\":[{\"global-admin\":4200000000,\"local-admin\":5}]},"                              \
+	"\"route-origin\":{\"ipv4\":[{\"global-admin\":\"192.0.2.1\",\"local-admin\":6}]},"        \
+	"\"node-target\":{\"router-id\":[\"192.0.2.2\"]},\"color\":[100],"                         \
+	"\"raw\":[{\"type\":\"0x43\",\"sub-type\":\"0x01\"},"                                      \
+	"{\"type\":\"0x06\",\"sub-type\":\"0x02\",\"value\":[\"0x0102030405ff\"]}]}],"             \
+	"\"extended-community-regex-list\":[{\"name\":\"ER\",\"regular-expression\":[\"^RT:\"]}]," \
+	"\"community-alias\":[{\"name\":\"A\",\"value\":{\"well-known\":[\"no-export\"]}}],"       \
+	"\"large-community-alias\":[{\"name\":\"LA\",\"value\":{\"large-community\":["             \
+	"{\"global-admin\":1,\"local-data-1\":2,\"local-data-2\":3}]}}]"
+
+#define COMMUNITIES_JSON                                                                          \
+	"{\"community-list\":{"                                                                   \
+	"\"C\":{\"count\":2,\"members\":[\"65000:7\",\"blackhole\"]}},"                           \
+	"\"community-regex-list\":{"                                                              \
+	"\"C\":{\"count\":2,\"patterns\":[\"7$\",\"^65000:\"]}}}"
+#define LARGE_JSON                                                                                \
+	"{\"large-community-list\":{"                                                             \
+	"\"L\":{\"count\":1,\"members\":[\"4200000000:2:3\"]}},"                                  \
+	"\"large-community-regex-list\":{}}"
+#define LARGE_PATTERNS_JSON                                                                       \
+	"{\"large-community-list\":{},\"large-community-regex-list\":{"                           \
+	"\"LR\":{\"count\":1,\"patterns\":[\":3$\"]}}}"
+#define ALIAS_JSON                                                                                \
+	"{\"community-alias\":{"                                                                  \
+	"\"A\":{\"count\":1,\"members\":[\"no-export\"]}}}"
+#define LARGE_ALIAS_JSON                                                                          \
+	"{\"large-community-alias\":{"                                                            \
+	"\"LA\":{\"count\":1,\"members\":[\"1:2:3\"]}}}"
+#define EXTENDED_JSON                                                                             \
+	"{\"extended-community-list\":{\"E\":{\"count\":7,\"members\":["                          \
+	"\"route-target as2 65000:70000\",\"route-origin ipv4 192.0.2.1:6\","                     \
+	"\"node-target 192.0.2.2\",\"route-target as4 4200000000:5\","                            \
+	"\"color 100\",\"raw 0x06 0x02 0x0102030405ff\",\"raw 0x43 0x01\"]}},"                    \
+	"\"extended-community-regex-list\":{}}"
+
+static void lists_said(void)
+{
+	assert(commit(VALUES));
+	check("the lists of MAC addresses and of communities",
+	      lists_say(POLICY_MACS, NULL, CMD_SUCCESS,
+			"mac-list M: 1 members\n    02:00:00:00:00:01\n",
+			"{\"mac-list\":{\"M\":{\"count\":1,\"members\":[\"02:00:00:00:00:01\"]}}}") &&
+		      lists_say(POLICY_COMMUNITIES, NULL, CMD_SUCCESS,
+				"community-list C: 2 members\n    65000:7\n    blackhole\n"
+				"community-regex-list C: 2 patterns\n    7$\n    ^65000:\n",
+				COMMUNITIES_JSON));
+	check("the lists of large communities and the aliases",
+	      lists_say(POLICY_LARGE_COMMUNITIES, "L", CMD_SUCCESS,
+			"large-community-list L: 1 members\n    4200000000:2:3\n", LARGE_JSON) &&
+		      lists_say(POLICY_LARGE_COMMUNITIES, "LR", CMD_SUCCESS,
+				"large-community-regex-list LR: 1 patterns\n    :3$\n",
+				LARGE_PATTERNS_JSON) &&
+		      lists_say(POLICY_COMMUNITY_NAMED, NULL, CMD_SUCCESS,
+				"community-alias A: 1 members\n    no-export\n", ALIAS_JSON) &&
+		      lists_say(POLICY_LARGE_COMMUNITY_NAMED, NULL, CMD_SUCCESS,
+				"large-community-alias LA: 1 members\n    1:2:3\n",
+				LARGE_ALIAS_JSON));
+	check("the lists of extended communities",
+	      lists_say(POLICY_EXT_COMMUNITIES, "E", CMD_SUCCESS,
+			"extended-community-list E: 7 members\n"
+			"    route-target as2 65000:70000\n"
+			"    route-origin ipv4 192.0.2.1:6\n"
+			"    node-target 192.0.2.2\n"
+			"    route-target as4 4200000000:5\n"
+			"    color 100\n"
+			"    raw 0x06 0x02 0x0102030405ff\n"
+			"    raw 0x43 0x01\n",
+			EXTENDED_JSON));
+	check("a list that is not there",
+	      lists_say(POLICY_COMMUNITIES, "L", CMD_WARNING, "% Can't find community-list L\n",
+			"{\"community-list\":{},\"community-regex-list\":{}}"));
+}
+
 int main(int argc, char **argv)
 {
 	struct event_loop *loop = event_master_create(NULL);
@@ -521,6 +651,7 @@ int main(int argc, char **argv)
 	statements_counted();
 	prefixes_said();
 	prefixes_counted();
+	lists_said();
 
 	assert(commit(""));
 	check("nothing is said of an empty configuration",

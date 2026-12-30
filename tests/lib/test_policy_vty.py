@@ -15,6 +15,7 @@ for what in (
     "all policies by name",
     "a policy that is not there",
     "the places that name a policy",
+    "a change that is still to be acted on names no policy",
     "the policies that nothing names",
     "the counters of the entries that a change moves",
     "an entry with another name begins anew",
@@ -32,6 +33,10 @@ for what in (
     "the hits of the entries that stay",
     "the hits of the entries that cover a prefix are cleared",
     "the hits of a family are cleared",
+    "the lists of MAC addresses and of communities",
+    "the lists of large communities and the aliases",
+    "the lists of extended communities",
+    "a list that is not there",
     "nothing is said of an empty configuration",
     "no memory is left",
 ):
