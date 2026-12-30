@@ -743,7 +743,8 @@ static void extended_community_add(const void *value, const struct prefix *prefi
 	extended_communities_write(value, obj, old ? ecommunity_dup(old) : ecommunity_new());
 }
 
-static bool is_removed(const struct bgp_policy_community_change *change, const uint8_t *octets)
+static bool is_removed(const struct bgp_policy_community_change *change, const uint8_t *octets,
+		       policy_community_text text_of)
 {
 	char text[BUFSIZ];
 
@@ -754,7 +755,7 @@ static bool is_removed(const struct bgp_policy_community_change *change, const u
 		return true;
 	if (!change->regex_list || !change->regex_list->patterns)
 		return false;
-	extended_community_text(octets, text, sizeof(text));
+	text_of(octets, text, sizeof(text));
 	return policy_pattern_set_match(change->regex_list->patterns, text);
 }
 
@@ -771,7 +772,7 @@ static void extended_community_remove(const void *value, const struct prefix *pr
 	made->disable_ieee_floating = old->disable_ieee_floating;
 	for (uint32_t i = 0; i < old->size; i++) {
 		memcpy(octets.val, old->val + i * ECOMMUNITY_SIZE, ECOMMUNITY_SIZE);
-		if (!is_removed(value, octets.val))
+		if (!is_removed(value, octets.val, extended_community_text))
 			ecommunity_add_val(made, &octets, false, false);
 	}
 	extended_communities_put(obj, made);
@@ -1372,132 +1373,486 @@ static bool rpki_extended_community_holds(const void *value, const struct prefix
 	}
 }
 
+/* The number that an action of a metric or a preference works with. */
+static uint32_t number_of(const struct bgp_policy_number *number, struct bgp_policy_object *obj)
+{
+	switch (number->source) {
+	case BGP_POLICY_NUMBER_FIXED:
+		return number->number;
+	case BGP_POLICY_NUMBER_ROUND_TRIP_TIME:
+		return obj->path.peer->rtt;
+	case BGP_POLICY_NUMBER_IGP:
+		return bgp_path_igp_metric(&obj->path);
+	case BGP_POLICY_NUMBER_AIGP:
+		return MIN(bgp_attr_get_aigp_metric(obj->path.attr), UINT32_MAX);
+	}
+	return 0;
+}
+
+static uint32_t sum_of(uint32_t a, uint32_t b)
+{
+	return a > UINT32_MAX - b ? UINT32_MAX : a + b;
+}
+
+static uint32_t difference_of(uint32_t a, uint32_t b)
+{
+	return a < b ? 0 : a - b;
+}
+
+static uint32_t metric_of(const struct attr *attr)
+{
+	return bgp_attr_exists(attr, BGP_ATTR_MULTI_EXIT_DISC) ? attr->med : 0;
+}
+
+/* A route without the attribute has the preference that this router gives such a one. */
+static uint32_t local_preference_of(const struct bgp_policy_object *obj)
+{
+	const struct attr *attr = obj->path.attr;
+
+	if (attr->local_pref || bgp_attr_exists(attr, BGP_ATTR_LOCAL_PREF))
+		return attr->local_pref;
+	return obj->path.peer->bgp->default_local_pref;
+}
+
+static void local_preference_put(struct attr *attr, uint32_t preference)
+{
+	bgp_attr_set(attr, BGP_ATTR_LOCAL_PREF);
+	attr->local_pref = preference;
+}
+
 static void metric_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set_med(obj->path.attr, number_of(value, obj));
 }
 
 static void metric_add(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set_med(obj->path.attr, sum_of(metric_of(obj->path.attr), number_of(value, obj)));
 }
 
 static void metric_subtract(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set_med(obj->path.attr,
+			 difference_of(metric_of(obj->path.attr), number_of(value, obj)));
 }
 
 static void local_preference_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	local_preference_put(obj->path.attr, number_of(value, obj));
 }
 
 static void local_preference_add(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	local_preference_put(obj->path.attr,
+			     sum_of(local_preference_of(obj), number_of(value, obj)));
 }
 
 static void local_preference_subtract(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	local_preference_put(obj->path.attr,
+			     difference_of(local_preference_of(obj), number_of(value, obj)));
 }
 
 static void tag_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	obj->path.attr->tag = *(const uint32_t *)value;
 }
 
 /* The path has an extra part that is made for the question. */
 static void color_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	obj->extra.srte_color = *(const uint32_t *)value;
 }
 
 static void weight_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	obj->path.attr->weight = *(const uint32_t *)value;
 }
 
 static void distance_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	obj->path.attr->distance = *(const uint32_t *)value;
 }
 
 static void table_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	obj->path.attr->rmap_table_id = *(const uint32_t *)value;
 }
 
 static void origin_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set(obj->path.attr, BGP_ATTR_ORIGIN);
+	obj->path.attr->origin = *(const uint32_t *)value;
 }
 
 static void originator_id_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set(obj->path.attr, BGP_ATTR_ORIGINATOR_ID);
+	obj->path.attr->originator_id = *(const struct in_addr *)value;
 }
 
 static void label_index_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set(obj->path.attr, BGP_ATTR_PREFIX_SID);
+	obj->path.attr->label_index = *(const uint32_t *)value;
 }
 
 static void atomic_aggregate_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set(obj->path.attr, BGP_ATTR_ATOMIC_AGGREGATE);
 }
 
 static void aggregator_set(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_aggregator *aggregator = value;
+	struct bgp_policy_object *obj = object;
+
+	bgp_attr_set(obj->path.attr, BGP_ATTR_AGGREGATOR);
+	obj->path.attr->aggregator_as = aggregator->as_number;
+	obj->path.attr->aggregator_addr = aggregator->address;
 }
 
 /* One tunnel, the last entry that names one decides. */
 static void l3vpn_encapsulation_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+	struct attr *attr = obj->path.attr;
+
+	UNSET_FLAG(attr->rmap_change_flags,
+		   BATTR_RMAP_L3VPN_ACCEPT_GRE | BATTR_RMAP_L3VPN_ACCEPT_GRETAP);
+	SET_FLAG(attr->rmap_change_flags, number_is(value, ZEBRA_IF_GRETAP)
+						  ? BATTR_RMAP_L3VPN_ACCEPT_GRETAP
+						  : BATTR_RMAP_L3VPN_ACCEPT_GRE);
+}
+
+/* A route whose type or tunnel has no such field stays as it is. */
+static void evpn_field_set(enum evpn_field field, const struct bgp_policy_evpn_label *set,
+			   const struct prefix *prefix, struct bgp_policy_object *obj)
+{
+	struct attr *attr = obj->path.attr;
+	const bool vxlan = is_vxlan(attr);
+	int place = evpn_field_place(field, prefix, vxlan);
+	mpls_label_t label = 0;
+
+	if (place < 0)
+		return;
+	if (set->none) {
+		bgp_attr_set_evpn_label2_none(attr);
+		return;
+	}
+	/* the field has 24 bits, an MPLS label 20 of them: a larger one would become another label */
+	if (!vxlan && set->value > MPLS_LABEL_MAX)
+		return;
+	if (vxlan)
+		vni2label(set->value, &label);
+	else
+		encode_label(set->value, &label);
+	bgp_attr_set_evpn_label(attr, place, label);
 }
 
 static void l2vni_set(const void *value, const struct prefix *prefix, void *object)
 {
+	evpn_field_set(EVPN_L2VNI, value, prefix, object);
 }
 
 static void l3vni_set(const void *value, const struct prefix *prefix, void *object)
 {
+	evpn_field_set(EVPN_L3VNI, value, prefix, object);
 }
 
 static void rt2_label1_set(const void *value, const struct prefix *prefix, void *object)
 {
+	evpn_field_set(EVPN_RT2_LABEL1, value, prefix, object);
 }
 
 static void rt2_label2_set(const void *value, const struct prefix *prefix, void *object)
 {
+	evpn_field_set(EVPN_RT2_LABEL2, value, prefix, object);
 }
 
 static void rt5_label_set(const void *value, const struct prefix *prefix, void *object)
 {
+	evpn_field_set(EVPN_RT5_LABEL, value, prefix, object);
+}
+
+/*
+ * Addresses add up over the entries, one says the global address and a later one
+ * the link-local one. Any other word before them is over.
+ */
+static struct attr *next_hop_addresses_begin(struct bgp_policy_object *obj)
+{
+	struct attr *attr = obj->path.attr;
+
+	if (obj->next_hop_set &&
+	    !CHECK_FLAG(attr->rmap_change_flags,
+			BATTR_RMAP_NEXTHOP_PEER_ADDRESS | BATTR_RMAP_LABEL_RECEIVED))
+		return attr;
+	return next_hop_begin(obj);
+}
+
+/* An IPv4 next hop is over, an IPv6 one stays with the link-local address beside it. */
+static void next_hop_to_ipv6(struct attr *attr)
+{
+	if (attr->mp_nexthop_len != BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) {
+		memset(&attr->mp_nexthop_local, 0, sizeof(attr->mp_nexthop_local));
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+	}
+	bgp_attr_unset(attr, BGP_ATTR_NEXT_HOP);
+	attr->nexthop.s_addr = INADDR_ANY;
+	attr->mp_nexthop_global_in.s_addr = INADDR_ANY;
 }
 
 static void next_hop_addresses(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_next_hop_value *set = value;
+	struct attr *attr = next_hop_addresses_begin(object);
+	struct prefix hop = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
+
+	if (prefix->family == AF_INET && set->has_ipv4) {
+		hop.u.prefix4 = set->ipv4;
+		bgp_attr_next_hop_set(attr, &hop, AF_INET);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
+		return;
+	}
+	if (set->has_ipv6_global) {
+		next_hop_to_ipv6(attr);
+		attr->mp_nexthop_global = set->ipv6_global;
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED);
+	}
+	if (set->has_ipv6_link_local) {
+		next_hop_to_ipv6(attr);
+		attr->mp_nexthop_local = set->ipv6_link_local;
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_LL_NHOP_CHANGED);
+	}
+	if (set->ipv6_prefer_global) {
+		SET_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED);
+	}
 }
 
 /* The address of the session with the neighbor that sent the route. */
 static void next_hop_peer_address(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+	const struct peer_connection *connection = obj->received_from->connection;
+	const union sockunion *remote = connection ? connection->su_remote : NULL;
+	struct prefix hop = {};
+	struct attr *attr;
+
+	/* no IPv6 route is reached over an IPv4 address */
+	if (!remote || (sockunion_family(remote) == AF_INET && prefix->family == AF_INET6))
+		return;
+	attr = next_hop_begin(obj);
+	if (sockunion_family(remote) == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr)) {
+		next_hop_to_ipv6(attr);
+		attr->mp_nexthop_local = remote->sin6.sin6_addr;
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+		return;
+	}
+	sockunion2hostprefix(remote, &hop);
+	bgp_attr_next_hop_set(attr, &hop, hop.family);
 }
 
 /* For the neighbors of the VPN table. What this router does with the route stays. */
 static void vpn_export_next_hop(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct ipaddr *hop = value;
+	struct bgp_policy_object *obj = object;
+	struct attr *attr = obj->path.attr;
+
+	UNSET_FLAG(attr->rmap_change_flags,
+		   BATTR_RMAP_VPNV4_NHOP_CHANGED | BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED);
+	if (IS_IPADDR_V4(hop)) {
+		attr->mp_nexthop_global_in = hop->ipaddr_v4;
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_VPNV4_NHOP_CHANGED);
+		return;
+	}
+	attr->mp_nexthop_global = hop->ipaddr_v6;
+	attr->mp_nexthop_len = BGP_ATTR_NHLEN_VPNV6_GLOBAL;
+	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED);
+}
+
+/* The values of one kind of communities that an action makes of those of a route. */
+struct community_values {
+	uint8_t size;
+	policy_community_text text;
+	size_t count;
+	/* an array of the kind's own type */
+	void *octets;
+};
+
+/* old: those that stay or are removed from. room for all that the change names as well */
+static void community_values_begin(struct community_values *made,
+				   const struct bgp_policy_community_change *change, size_t old)
+{
+	if (change->values)
+		old += policy_value_set_count(change->values);
+	if (change->list && change->list->values)
+		old += policy_value_set_count(change->list->values);
+	made->octets = XCALLOC(MTYPE_TMP, (old + 1) * made->size);
+}
+
+static void community_values_add(struct community_values *made, const void *octets, size_t count)
+{
+	if (count)
+		memcpy((uint8_t *)made->octets + made->count * made->size, octets,
+		       count * made->size);
+	made->count += count;
+}
+
+static void community_values_add_set(struct community_values *made,
+				     const struct policy_value_set *set)
+{
+	uint32_t count = set ? policy_value_set_count(set) : 0;
+	const uint8_t *octets;
+	bool open;
+
+	for (uint32_t i = 0; i < count; i++) {
+		octets = policy_value_set_member(set, i, &open);
+		community_values_add(made, octets, 1);
+	}
+}
+
+/* set (old is NULL), and add */
+static void community_values_write(struct community_values *made,
+				   const struct bgp_policy_community_change *change,
+				   const void *old, size_t count)
+{
+	community_values_begin(made, change, count);
+	community_values_add(made, old, count);
+	community_values_add_set(made, change->values);
+	if (change->list)
+		community_values_add_set(made, change->list->values);
+}
+
+static void community_values_remove(struct community_values *made,
+				    const struct bgp_policy_community_change *change,
+				    const void *old, size_t count)
+{
+	const uint8_t *octets = old;
+
+	community_values_begin(made, change, count);
+	for (size_t i = 0; i < count; i++, octets += made->size)
+		if (!is_removed(change, octets, made->text))
+			community_values_add(made, octets, 1);
+}
+
+/* They become the attribute, each value once and in order. */
+static void communities_put(struct attr *attr, struct community_values *made)
+{
+	struct community *old = bgp_attr_get_community(attr);
+	struct community all = { .size = made->count, .val = made->octets };
+
+	bgp_attr_set_community(attr, made->count ? community_uniq_sort(&all) : NULL);
+	if (old && !old->refcnt)
+		community_free(&old);
+	XFREE(MTYPE_TMP, made->octets);
+}
+
+static void large_communities_put(struct attr *attr, struct community_values *made)
+{
+	struct lcommunity *old = bgp_attr_get_lcommunity(attr);
+	struct lcommunity all = { .size = made->count, .val = made->octets };
+
+	bgp_attr_set_lcommunity(attr, made->count ? lcommunity_uniq_sort(&all) : NULL);
+	if (old && !old->refcnt)
+		lcommunity_free(&old);
+	XFREE(MTYPE_TMP, made->octets);
 }
 
 static void community_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct community_values made = { .size = POLICY_COMMUNITY_SIZE };
+	struct bgp_policy_object *obj = object;
+
+	community_values_write(&made, value, NULL, 0);
+	communities_put(obj->path.attr, &made);
 }
 
 static void community_add(const void *value, const struct prefix *prefix, void *object)
 {
+	struct community_values made = { .size = POLICY_COMMUNITY_SIZE };
+	struct bgp_policy_object *obj = object;
+	const struct community *old = bgp_attr_get_community(obj->path.attr);
+
+	community_values_write(&made, value, old ? old->val : NULL, old ? old->size : 0);
+	communities_put(obj->path.attr, &made);
 }
 
 static void community_remove(const void *value, const struct prefix *prefix, void *object)
 {
+	struct community_values made = { .size = POLICY_COMMUNITY_SIZE, .text = community_text };
+	struct bgp_policy_object *obj = object;
+	const struct community *old = bgp_attr_get_community(obj->path.attr);
+
+	if (!old)
+		return;
+	community_values_remove(&made, value, old->val, old->size);
+	communities_put(obj->path.attr, &made);
 }
 
 static void large_community_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct community_values made = { .size = POLICY_LARGE_COMMUNITY_SIZE };
+	struct bgp_policy_object *obj = object;
+
+	community_values_write(&made, value, NULL, 0);
+	large_communities_put(obj->path.attr, &made);
 }
 
 static void large_community_add(const void *value, const struct prefix *prefix, void *object)
 {
+	struct community_values made = { .size = POLICY_LARGE_COMMUNITY_SIZE };
+	struct bgp_policy_object *obj = object;
+	const struct lcommunity *old = bgp_attr_get_lcommunity(obj->path.attr);
+
+	community_values_write(&made, value, old ? old->val : NULL, old ? old->size : 0);
+	large_communities_put(obj->path.attr, &made);
 }
 
 static void large_community_remove(const void *value, const struct prefix *prefix, void *object)
 {
+	struct community_values made = { .size = POLICY_LARGE_COMMUNITY_SIZE,
+					 .text = large_community_text };
+	struct bgp_policy_object *obj = object;
+	const struct lcommunity *old = bgp_attr_get_lcommunity(obj->path.attr);
+
+	if (!old)
+		return;
+	community_values_remove(&made, value, old->val, old->size);
+	large_communities_put(obj->path.attr, &made);
 }
 
 static void as_path_prepend_free(void *value)
@@ -1510,6 +1865,37 @@ static void as_path_prepend_free(void *value)
 
 static void as_path_prepend(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_as_path_prepend *prepend = value;
+	struct bgp_policy_object *obj = object;
+	struct attr *attr = obj->path.attr;
+	as_t last;
+
+	if (!attr->aspath)
+		return;
+	attr->aspath = as_path_own(attr);
+	if (prepend->as_numbers) {
+		attr->aspath = aspath_prepend(prepend->as_numbers, attr->aspath);
+		return;
+	}
+	/* an empty path has none */
+	last = aspath_leftmost(attr->aspath);
+	if (last)
+		attr->aspath = aspath_add_seq_n(attr->aspath, last, prepend->last_as);
+}
+
+/* In octets for each second. 0: the route is not the best one, or nothing is known. */
+static uint64_t link_bandwidth_of(const struct bgp_policy_link_bandwidth *set,
+				  struct bgp_policy_object *obj)
+{
+	const uint64_t megabit = 1000 * 1000 / 8;
+
+	if (set->type == BGP_POLICY_BANDWIDTH_VALUE)
+		return set->bandwidth * megabit;
+	if (!bgp_path_is_selected(&obj->path))
+		return 0;
+	if (set->type == BGP_POLICY_BANDWIDTH_CUMULATIVE)
+		return bgp_path_info_mpath_cumbw(obj->path.net);
+	return obj->path.peer->bgp->lb_ref_bw * megabit * bgp_path_info_mpath_count(obj->path.net);
 }
 
 /*
@@ -1518,6 +1904,37 @@ static void as_path_prepend(const void *value, const struct prefix *prefix, void
  */
 static void link_bandwidth_set(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_link_bandwidth *set = value;
+	struct bgp_policy_object *obj = object;
+	struct peer *peer = obj->path.peer;
+	const bool no_ieee = CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE);
+	const bool extended = CHECK_FLAG(peer->flags, PEER_FLAG_EXTENDED_LINK_BANDWIDTH);
+	const as_t as = bgp_local_as_for_peer(peer);
+	const uint64_t bandwidth = link_bandwidth_of(set, obj);
+	struct attr *attr = obj->path.attr;
+	struct ecommunity *old, *made;
+	struct ecommunity_val_ipv6 wide;
+	struct ecommunity_val octets;
+
+	if (!bandwidth)
+		return;
+	old = extended ? bgp_attr_get_ipv6_ecommunity(attr) : bgp_attr_get_ecommunity(attr);
+	made = old ? ecommunity_dup(old) : ecommunity_new();
+	if (extended) {
+		made->unit_size = IPV6_ECOMMUNITY_SIZE;
+		encode_lb_extended_extcomm(as, bandwidth, set->non_transitive, &wide);
+		ecommunity_add_val_ipv6(made, &wide, true, true);
+		bgp_attr_set_ipv6_ecommunity(attr, made);
+	} else {
+		made->disable_ieee_floating = no_ieee;
+		encode_lb_extcomm(as > BGP_AS_MAX ? BGP_AS_TRANS : as, bandwidth,
+				  set->non_transitive, &octets, no_ieee);
+		ecommunity_add_val(made, &octets, true, true);
+		bgp_attr_set_ecommunity(attr, made);
+	}
+	if (old && !old->refcnt)
+		ecommunity_free(&old);
+	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_LINK_BW_SET);
 }
 
 const struct policy_condition_type bgp_policy_protocol = {
