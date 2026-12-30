@@ -198,6 +198,13 @@ At the ``import-policy`` of a BGP neighbor. A line on the right belongs below th
           from local-preference 100
    * - ::
 
+          match origin igp
+
+     - ::
+
+          from origin igp
+   * - ::
+
           match community ONE
 
      - ::
@@ -282,6 +289,13 @@ At the ``import-policy`` of a BGP neighbor. A line on the right belongs below th
           from received-from address 198.51.100.2
    * - ::
 
+          match ip route-source prefix-list NETS
+
+     - ::
+
+          from received-from prefix-list "NETS"
+   * - ::
+
           match rpki valid
 
      - ::
@@ -294,6 +308,66 @@ At the ``import-policy`` of a BGP neighbor. A line on the right belongs below th
      - ::
 
           from rpki-extended-community valid
+
+In the families ``ipv4-vpn`` and ``ipv6-vpn``:
+
+.. bound: import-policy vpn
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Old
+     - New
+   * - ::
+
+          match vpn dataplane mpls
+
+     - ::
+
+          from vpn-dataplane mpls
+
+In the family ``l2vpn-evpn``. The converter writes the list ``default-routes``, which has the
+default route of IPv4 and of IPv6:
+
+.. bound: import-policy evpn
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Old
+     - New
+   * - ::
+
+          match mac address MACS
+
+     - ::
+
+          from mac-list "MACS"
+   * - ::
+
+          match evpn route-type prefix
+
+     - ::
+
+          from evpn route-type ip-prefix
+   * - ::
+
+          match evpn rd 64500:1
+
+     - ::
+
+          from evpn route-distinguisher as2 administrator 64500
+          from evpn route-distinguisher as2 assigned-number 1
+   * - ::
+
+          match evpn default-route
+
+     - ::
+
+          from evpn route-type ip-prefix
+          from prefix-list "default-routes"
 
 A route map of a protocol that *zebra* installs, or of a redistribution:
 
@@ -326,6 +400,20 @@ A route map of a protocol that *zebra* installs, or of a redistribution:
      - ::
 
           from next-hop type blackhole
+   * - ::
+
+          match ip address prefix-len 24
+
+     - ::
+
+          from ipv4-prefix-length 24
+   * - ::
+
+          match source-instance 3
+
+     - ::
+
+          from protocol-instance 3
 
 A filter of PIM, where the word stands below ``from multicast``:
 
@@ -358,8 +446,15 @@ A filter of PIM, where the word stands below ``from multicast``:
      - ::
 
           from multicast group-prefix-list "NETS"
+   * - ::
 
-The converter has no rule for these lines. It names them and stops. Write the new line by hand:
+          match multicast-interface eth0
+
+     - ::
+
+          from multicast interface eth0
+
+The converter refuses these lines and says why. Write the new line by hand:
 
 .. bound: stops import-policy
 
@@ -369,48 +464,6 @@ The converter has no rule for these lines. It names them and stops. Write the ne
 
    * - Old
      - New
-   * - ::
-
-          match origin igp
-
-     - ::
-
-          from origin igp
-   * - ::
-
-          match mac address MACS
-
-     - ::
-
-          from mac-list "MACS"
-   * - ::
-
-          match ip address prefix-len 24
-
-     - ::
-
-          from ipv4-prefix-length 24
-   * - ::
-
-          match ip route-source prefix-list NETS
-
-     - ::
-
-          from received-from prefix-list "NETS"
-   * - ::
-
-          match vpn dataplane mpls
-
-     - ::
-
-          from vpn-dataplane mpls
-   * - ::
-
-          match evpn route-type prefix
-
-     - ::
-
-          from evpn route-type ip-prefix
    * - ::
 
           match evpn vni 10100
@@ -425,20 +478,6 @@ The converter has no rule for these lines. It names them and stops. Write the ne
           from received-from this-router
    * - ::
 
-          match source-instance 3
-
-     - ::
-
-          from protocol-instance 3
-   * - ::
-
-          match multicast-iif eth0
-
-     - ::
-
-          from multicast interface eth0
-   * - ::
-
           match ip next-hop prefix-len 24
 
      - A ``from next-hop prefix-list`` with the addresses
@@ -446,12 +485,12 @@ The converter has no rule for these lines. It names them and stops. Write the ne
 
           match probability 50
 
-     - Nothing. There is no such condition.
+     - Nothing. There is no such condition any more.
    * - ::
 
           match script NAME
 
-     - Nothing. There is no such condition.
+     - Nothing. There is no such condition any more.
 
 Changes
 =======
@@ -508,6 +547,49 @@ At the ``import-policy`` of a BGP neighbor:
      - ::
 
           action color 5
+   * - ::
+
+          set distance 30
+
+     - ::
+
+          action distance 30
+   * - ::
+
+          set table 100
+
+     - ::
+
+          action table 100
+   * - ::
+
+          set metric rtt
+
+     - ::
+
+          action metric set round-trip-time
+   * - ::
+
+          set metric +rtt
+
+     - ::
+
+          action metric add round-trip-time
+   * - ::
+
+          set originator-id 192.0.2.9
+
+     - ::
+
+          action originator-id 192.0.2.9
+   * - ::
+
+          set aggregator as 64500 192.0.2.9
+
+     - ::
+
+          action aggregator as-number 64500
+          action aggregator address 192.0.2.9
    * - ::
 
           set ip next-hop peer-address
@@ -849,6 +931,40 @@ In the family ``ipv6-unicast``, sent and received:
 
           action next-hop ipv6-prefer-global
 
+At a ``network`` and at the ``vpn-leaking export-policy``:
+
+.. bound: network
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Old
+     - New
+   * - ::
+
+          set label-index 5
+
+     - ::
+
+          action label-index 5
+
+.. bound: vpn-leaking export-policy
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Old
+     - New
+   * - ::
+
+          set ipv4 vpn next-hop 192.0.2.9
+
+     - ::
+
+          action vpn-export-next-hop 192.0.2.9
+
 In a VPN family, at the filter of the routes that *zebra* installs, in OSPF and in OSPFv3:
 
 .. bound: import-policy vpn
@@ -929,7 +1045,8 @@ In a VPN family, at the filter of the routes that *zebra* installs, in OSPF and 
 
           action forwarding-address 2001:db8::1
 
-The converter has no rule for these lines. Write the new line by hand:
+The converter refuses this line. The old one left a route without the attribute as it was,
+the new one gives it the attribute with this value:
 
 .. bound: stops import-policy
 
@@ -941,61 +1058,23 @@ The converter has no rule for these lines. Write the new line by hand:
      - New
    * - ::
 
-          set distance 30
-
-     - ::
-
-          action distance 30
-   * - ::
-
-          set table 100
-
-     - ::
-
-          action table 100
-   * - ::
-
-          set originator-id 192.0.2.9
-
-     - ::
-
-          action originator-id 192.0.2.9
-   * - ::
-
-          set aggregator as 64500 192.0.2.9
-
-     - ::
-
-          action aggregator as-number 64500
-          action aggregator address 192.0.2.9
-   * - ::
-
-          set label-index 5
-
-     - ::
-
-          action label-index 5
-   * - ::
-
-          set metric rtt
-
-     - ::
-
-          action metric set round-trip-time
-   * - ::
-
-          set metric +rtt
-
-     - ::
-
-          action metric add round-trip-time
-   * - ::
-
           set aigp-metric +5
 
      - ::
 
           action aigp-metric add 5
+
+It refuses this one at a neighbor in a VPN family. The next hop belongs to a label there, and the
+new line says so:
+
+.. bound: stops import-policy vpn
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Old
+     - New
    * - ::
 
           set ipv4 vpn next-hop 192.0.2.9

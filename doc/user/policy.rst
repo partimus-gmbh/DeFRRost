@@ -1009,10 +1009,14 @@ Conditions in BGP
 
    * - Condition
      - Refused at
-   * - ``prefix-list``, ``metric``, ``tag``, ``local-preference``, ``origin``, ``as-path``,
-       the communities, their counts and aliases, ``rpki-extended-community``,
-       ``vpn-dataplane``
+   * - ``prefix-list``
      - Nowhere
+   * - ``metric``, ``tag``, ``local-preference``, ``origin``, ``as-path``, the communities,
+       their counts and aliases, ``rpki-extended-community``
+     - ``aggregate suppress-policy``
+   * - ``vpn-dataplane``
+     - Every family but ``ipv4-vpn``, ``ipv6-vpn`` and ``l2vpn-evpn``. Taken at
+       ``vpn-leaking import-policy``, where the route is one of a VPN
    * - ``ipv4-prefix-length``
      - The families of IPv6
    * - ``ipv6-prefix-length``
@@ -1020,7 +1024,7 @@ Conditions in BGP
    * - ``mac-list``, ``evpn``
      - Every family but ``l2vpn-evpn``, the ``ip-prefix-routes`` of a tenant
    * - ``protocol``
-     - ``import-policy``, ``allow-own-as-policy``
+     - ``import-policy``, ``allow-own-as-policy``, ``network``, ``aggregate policy``
    * - ``protocol-instance``, ``multicast``
      - Every place
    * - ``received-from``
@@ -1033,19 +1037,21 @@ Conditions in BGP
    * - ``next-hop address``, ``next-hop prefix-list``
      - The unreachability families
    * - ``next-hop type``
-     - ``import-policy``, ``allow-own-as-policy``, the unreachability families
+     - ``import-policy``, ``allow-own-as-policy``, ``network``, ``aggregate policy``, the
+       families ``l2vpn-evpn``, flowspec and unreachability
    * - ``next-hop interface``
-     - A neighbor, ``allow-own-as-policy``. Use ``received-from interface``.
+     - A neighbor, ``allow-own-as-policy``. Use ``received-from interface``. ``network``,
+       ``aggregate policy``
    * - ``rpki``
-     - ``network``, the families ``l2vpn-evpn`` and flowspec
+     - ``network``, ``aggregate suppress-policy``, the families ``l2vpn-evpn`` and flowspec
    * - ``aspa``
-     - ``network``
+     - ``network``, ``aggregate suppress-policy``
 
-The ``suppress-policy`` of an aggregate sees the prefix of a route and none of its
-attributes. A condition for a community, the AS path, the metric or the tag is taken there
-and is never true. The same holds for ``protocol`` at a ``network`` and an aggregate, and
-for ``sent-to`` at an ``advertise-policy``, which is asked once for the route and not for
-each neighbor.
+The ``suppress-policy`` of an aggregate sees the prefix, the protocol, the next hop and the
+source of a route, and none of its attributes. A ``network`` and an aggregate have no
+``protocol``. A commit refuses a condition for what the place does not have. ``sent-to`` at
+an ``advertise-policy`` is taken and never true: the policy is asked once for the route and
+not for each neighbor.
 
 .. _policy-refusals-actions:
 

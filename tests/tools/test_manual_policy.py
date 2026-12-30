@@ -64,6 +64,7 @@ bgp large-community-list standard LARGE seq 5 permit 64500:1:1
 bgp extcommunity-list standard EXT seq 5 permit rt 64500:1
 bgp as-path access-list PATHS seq 5 permit _64501_
 bgp community alias 64500:1 GOLD
+mac access-list MACS seq 5 permit 00:00:5e:00:53:01
 """
 # the same in the new words
 NEW_LISTS = """prefix-list NETS prefix 192.0.2.0/24 exact
@@ -77,6 +78,8 @@ extended-community-list EXT route-target as2 64500 1
 as-path-list PATHS entry 5 action permit
 as-path-list PATHS entry 5 regular-expression _64501_
 mac-list MACS mac 00:00:5e:00:53:01
+prefix-list default-routes prefix 0.0.0.0/0 exact
+prefix-list default-routes prefix ::/0 exact
 community-alias GOLD value community 64500 1"""
 NEIGHBOR = """router bgp 64500
  no bgp default ipv4-unicast
@@ -87,6 +90,24 @@ NEIGHBOR = """router bgp 64500
  exit-address-family
 exit
 """
+NETWORK = """router bgp 64500
+ address-family ipv4 unicast
+  network 192.0.2.0/24 route-map M
+ exit-address-family
+exit
+"""
+LEAKING = """router bgp 64500
+exit
+router bgp 64500 vrf blue
+ address-family ipv4 unicast
+  rd vpn export 64500:1
+  rt vpn both 64500:1
+  label vpn export auto
+  route-map vpn export M
+  export vpn
+ exit-address-family
+exit
+"""
 BOUND = {
     "": "",
     "import-policy": NEIGHBOR % (64501, "ipv4 unicast", "in"),
@@ -94,10 +115,30 @@ BOUND = {
     "import-policy ipv6": NEIGHBOR % (64501, "ipv6 unicast", "in"),
     "export-policy ipv6": NEIGHBOR % (64501, "ipv6 unicast", "out"),
     "import-policy vpn": NEIGHBOR % (64500, "ipv4 vpn", "in"),
+    "network": NETWORK,
+    "vpn-leaking export-policy": LEAKING,
     "install-filter": "ip protocol ospf route-map M\n",
     "ospf": "router ospf\n redistribute static route-map M\nexit\n",
     "ospf6": "router ospf6\n redistribute static route-map M\nexit\n",
     "pim": "router pim\n join-filter route-map M\nexit\n",
+}
+
+
+# EVPN is in the section of a file and not in its lines
+EVPN = {
+    "address": "198.51.100.2",
+    "remote-as": 64500,
+    "address-family": {"l2vpn-evpn": {"import-route-map": "M"}},
+}
+SECTION = {
+    "import-policy evpn": {
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {"autonomous-system": 64500, "neighbor": [EVPN]},
+            }
+        ]
+    }
 }
 
 
@@ -440,7 +481,11 @@ def rows():
 
 def converted(text, place):
     "What the converter makes of the policies of a text, and why it stops."
-    whole = wholefile.convert_text(text + BOUND[place])
+    if place in SECTION:
+        text = conffile.with_section(text, SECTION[place])
+    else:
+        text += BOUND[place]
+    whole = wholefile.convert_text(text)
     if whole.text is None:
         return None, " ".join(why for _, _, why in whole.refusals)
     _, doc = conffile.split_section(whole.text)
