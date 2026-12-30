@@ -54,21 +54,15 @@ int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)
 {
 	struct pim_ssm *ssm;
 	struct prefix group;
-	struct prefix_list *plist;
 
 	pim_addr_to_prefix(&group, group_addr);
 
 	ssm = pim->ssm_info;
-	if (!ssm->plist_name) {
+	if (!ssm->plist) {
 		return pim_is_grp_standard_ssm(&group);
 	}
 
-	plist = prefix_list_lookup(PIM_AFI, ssm->plist_name);
-	if (!plist)
-		return 0;
-
-	return (prefix_list_apply_ext(plist, NULL, &group, true) ==
-		PREFIX_PERMIT);
+	return (prefix_list_apply_ext(ssm->plist, NULL, &group, true) == PREFIX_PERMIT);
 }
 
 int pim_ssm_range_set(struct pim_instance *pim, vrf_id_t vrf_id,
@@ -82,19 +76,13 @@ int pim_ssm_range_set(struct pim_instance *pim, vrf_id_t vrf_id,
 
 	ssm = pim->ssm_info;
 	if (plist_name) {
-		if (ssm->plist_name) {
-			if (!strcmp(ssm->plist_name, plist_name))
-				return PIM_SSM_ERR_DUP;
-			XFREE(MTYPE_PIM_FILTER_NAME, ssm->plist_name);
-		}
-		ssm->plist_name = XSTRDUP(MTYPE_PIM_FILTER_NAME, plist_name);
+		if (ssm->plist && strmatch(prefix_list_name(ssm->plist), plist_name))
+			return PIM_SSM_ERR_DUP;
 		change = 1;
-	} else {
-		if (ssm->plist_name) {
-			change = 1;
-			XFREE(MTYPE_PIM_FILTER_NAME, ssm->plist_name);
-		}
+	} else if (ssm->plist) {
+		change = 1;
 	}
+	prefix_list_bind(&ssm->plist, PIM_AFI, plist_name);
 
 	if (change)
 		pim_ssm_range_reevaluate(pim);
@@ -113,8 +101,7 @@ void pim_ssm_init(struct pim_instance *pim)
 void pim_ssm_terminate(struct pim_instance *pim)
 {
 	if (pim->ssm_info) {
-		if (pim->ssm_info->plist_name)
-			XFREE(MTYPE_PIM_FILTER_NAME, pim->ssm_info->plist_name);
+		prefix_list_bind(&pim->ssm_info->plist, PIM_AFI, NULL);
 		XFREE(MTYPE_PIM_SSM_INFO, pim->ssm_info);
 	}
 }

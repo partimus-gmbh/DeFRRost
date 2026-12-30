@@ -24,11 +24,6 @@
 #include "pimd/pim_ssm.h"
 #include "pimd/pim_upstream.h"
 
-static bool is_name_of(const char *name, struct prefix_list *plist)
-{
-	return name && strmatch(name, prefix_list_name(plist));
-}
-
 static bool rp_has_list(const struct pim_instance *pim, const struct prefix_list *plist)
 {
 	const struct rp_info *rp_info;
@@ -66,9 +61,9 @@ static void list_changed(struct prefix_list *plist)
 
 		if (rp_has_list(pim, plist))
 			pim_rp_refresh_group_to_rp_mapping(pim);
-		if (is_name_of(pim->ssm_info->plist_name, plist))
+		if (pim->ssm_info->plist == plist)
 			pim_ssm_range_reevaluate(pim);
-		if (is_name_of(pim->spt.plist, plist))
+		if (pim->spt.plist == plist)
 			pim_upstream_remove_lhr_star_pimreg(pim, pim->spt.plist);
 #if PIM_IPV == 4
 		if (candidate_has_list(pim, plist))

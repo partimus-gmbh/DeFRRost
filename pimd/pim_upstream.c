@@ -2567,15 +2567,11 @@ void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim)
  * the interface
  *
  */
-void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim,
-					 const char *nlist)
+void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim, struct prefix_list *nlist)
 {
 	struct pim_upstream *up;
-	struct prefix_list *np;
 	struct prefix g;
 	enum prefix_list_type apply_new;
-
-	np = prefix_list_lookup(PIM_AFI, nlist);
 
 	frr_each (rb_pim_upstream, &pim->upstream_head, up) {
 		if (!pim_addr_is_any(up->sg.src))
@@ -2590,7 +2586,7 @@ void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim,
 			continue;
 		}
 		pim_addr_to_prefix(&g, up->sg.grp);
-		apply_new = prefix_list_apply_ext(np, NULL, &g, true);
+		apply_new = prefix_list_apply_ext(nlist, NULL, &g, true);
 		if (apply_new == PREFIX_DENY)
 			pim_channel_add_oif(up->channel_oil, pim->regiface,
 					    PIM_OIF_FLAG_PROTO_GM, __func__);

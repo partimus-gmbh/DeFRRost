@@ -345,8 +345,7 @@ void pim_upstream_register_reevaluate(struct pim_instance *pim);
 void pim_upstream_dense_reevaluate(struct pim_instance *pim);
 
 void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim);
-void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim,
-					 const char *nlist);
+void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim, struct prefix_list *nlist);
 
 unsigned int pim_upstream_hash_key(const void *arg);
 bool pim_upstream_equal(const void *arg1, const void *arg2);

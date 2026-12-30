@@ -19,7 +19,8 @@ enum pim_ssm_err {
 };
 
 struct pim_ssm {
-	char *plist_name; /* prefix list of group ranges */
+	/* The list of the group ranges, held also while nothing defines it. NULL: the standard range */
+	struct prefix_list *plist;
 };
 
 /* What counts as SSM can be another range now. */

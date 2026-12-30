@@ -69,7 +69,8 @@ struct pim_instance {
 
 	struct {
 		enum pim_spt_switchover switchover;
-		char *plist;
+		/* The list of the groups that stay, held also while nothing defines it. NULL: all */
+		struct prefix_list *plist;
 	} spt;
 
 	/* The name of the register-accept prefix-list */

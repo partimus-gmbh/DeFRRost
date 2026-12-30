@@ -1228,13 +1228,10 @@ int pim_ifchannel_local_membership_add(struct interface *ifp, pim_sgaddr *sg,
 
 		if (pim->spt.switchover == PIM_SPT_INFINITY) {
 			if (pim->spt.plist) {
-				struct prefix_list *plist = prefix_list_lookup(PIM_AFI,
-									       pim->spt.plist);
 				struct prefix g;
 
 				pim_addr_to_prefix(&g, up->sg.grp);
-				if (prefix_list_apply_ext(plist, NULL, &g,
-							  true) ==
+				if (prefix_list_apply_ext(pim->spt.plist, NULL, &g, true) ==
 				    PREFIX_DENY) {
 					pim_channel_add_oif(
 						up->channel_oil, pim->regiface,

@@ -2846,8 +2846,8 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 void ip_pim_ssm_show_group_range(struct pim_instance *pim, struct vty *vty,
 				 bool uj)
 {
-	const char *range_str = pim->ssm_info->plist_name ? pim->ssm_info->plist_name
-							  : PIM_SSM_STANDARD_RANGE;
+	const char *range_str = pim->ssm_info->plist ? prefix_list_name(pim->ssm_info->plist)
+						     : PIM_SSM_STANDARD_RANGE;
 
 	if (uj) {
 		json_object *json;

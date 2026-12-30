@@ -109,7 +109,7 @@ static void pim_instance_terminate(struct pim_instance *pim)
 	pim_autorp_finish(pim);
 #endif
 
-	XFREE(MTYPE_PIM_PLIST_NAME, pim->spt.plist);
+	prefix_list_bind(&pim->spt.plist, PIM_AFI, NULL);
 	XFREE(MTYPE_PIM_PLIST_NAME, pim->register_plist);
 
 	pim_filter_ref_fini(&pim->join_filter);

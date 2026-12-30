@@ -270,8 +270,8 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 		vty_out(vty, " rp keep-alive-timer %d\n", pim->rp_keep_alive_time);
 		++writes;
 	}
-	if (ssm->plist_name) {
-		vty_out(vty, " ssm prefix-list %s\n", ssm->plist_name);
+	if (ssm->plist) {
+		vty_out(vty, " ssm prefix-list %s\n", prefix_list_name(ssm->plist));
 		++writes;
 	}
 	if (dm->plist_name) {
@@ -284,9 +284,8 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 	}
 	if (pim->spt.switchover == PIM_SPT_INFINITY) {
 		if (pim->spt.plist)
-			vty_out(vty,
-				" spt-switchover infinity-and-beyond prefix-list %s\n",
-				pim->spt.plist);
+			vty_out(vty, " spt-switchover infinity-and-beyond prefix-list %s\n",
+				prefix_list_name(pim->spt.plist));
 		else
 			vty_out(vty, " spt-switchover infinity-and-beyond\n");
 		++writes;

@@ -2654,7 +2654,7 @@ DEFPY(show_ipv6_pim_ssm_range,
 
 	pim = vrf->info;
 	ssm = pim->ssm_info;
-	range_str = ssm->plist_name ? ssm->plist_name : PIM6_SSM_STANDARD_RANGE;
+	range_str = ssm->plist ? prefix_list_name(ssm->plist) : PIM6_SSM_STANDARD_RANGE;
 	if (json) {
 		struct json_object *json_root;
 
