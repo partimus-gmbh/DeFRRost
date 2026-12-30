@@ -52,7 +52,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -60,12 +59,16 @@ import bfd  # noqa: E402
 import classic  # noqa: E402
 import conffile  # noqa: E402
 import model  # noqa: E402
-import oldformat  # noqa: E402
-import policyforms  # noqa: E402
 import suite  # noqa: E402
 import topolicy  # noqa: E402
+from storedfile import (  # noqa: E402
+    SECTION_SPLIT,
+    invalid,
+    modules,
+    replace,
+    validate,
+)
 
-SECTION_SPLIT = "\n" + conffile.DIVIDER + "\n"
 NOT_UTF_8 = "a line that is not UTF-8"
 SKIPPED = "segments skipped: %d"
 BACKUP = ".before-policy"
@@ -116,8 +119,8 @@ def cmd_policy(args):
             file=sys.stderr,
         )
         return 1
-    if not args.unchecked and SECTION_SPLIT in text:
-        error = validate(text, [oldformat.YANG] + modules(args.yang))
+    if not args.unchecked:
+        error = invalid(text, args.yang, True)
         if error:
             complain(0, "the file is not valid as it is: %s" % error)
             return 1
@@ -135,8 +138,8 @@ def cmd_policy(args):
     if new == text:
         print("%s: nothing to convert" % args.file, file=sys.stderr)
         return 0
-    if not args.unchecked and SECTION_SPLIT in new:
-        error = validate(new, modules(args.yang, policyforms.FORMS))
+    if not args.unchecked:
+        error = invalid(new, args.yang, False)
         if error:
             complain(0, "the converted file is not valid: %s" % error)
             return 1
@@ -151,69 +154,6 @@ def cmd_policy(args):
         print("%s: not written: %s" % (args.file, err), file=sys.stderr)
         return 1
     return 0
-
-
-def modules(yang, *before):
-    "The directories below yang that are there, those named before first."
-    dirs = [os.path.join(yang, name) for name in before]
-    dirs += [yang, os.path.join(yang, "ietf")]
-    return [d for d in dirs if os.path.isdir(d)]
-
-
-def replace(path, text, backup):
-    """Write text to path in one step, with the owner and the mode it has,
-    and keep what it held as backup. When a step fails path is as it was,
-    and neither the backup nor the new file stays."""
-    held = os.stat(path)
-    handle, made = tempfile.mkstemp(
-        prefix=os.path.basename(path), dir=os.path.dirname(os.path.abspath(path))
-    )
-    leftover = [made]
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        shutil.copystat(path, made)
-        if (held.st_uid, held.st_gid) != (os.geteuid(), os.getegid()):
-            os.chown(made, held.st_uid, held.st_gid)
-        leftover.append(backup)
-        shutil.copy2(path, backup)
-        os.replace(made, path)
-    except BaseException:
-        for name in leftover:
-            if os.path.exists(name):
-                os.unlink(name)
-        raise
-
-
-def validate(text, yang_dirs):
-    """yanglint's complaint about a section, or None when it validates. A
-    section that holds a top-level node that is not model-driven is
-    refused before, as mgmtd refuses it, whatever the schema says."""
-    doc = text.split(SECTION_SPLIT, 1)[1]
-    data = json.loads(doc)
-    legacy = sorted(top for top in data if not model.model_driven(top, yang_dirs))
-    if legacy:
-        return "the section holds configuration of %s, not model-driven" % ", ".join(
-            legacy
-        )
-    paths = []
-    for d in yang_dirs:
-        paths += ["-p", d]
-    mods = model.module_files(data, yang_dirs)
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
-        tmp.write(doc)
-        tmp.flush()
-        proc = subprocess.run(
-            ["yanglint"] + paths + ["-t", "config"] + mods + [tmp.name],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            universal_newlines=True,
-        )
-    if proc.returncode:
-        return proc.stdout.strip().replace(tmp.name, "<section>")
-    return None
 
 
 def suite_names(args):
