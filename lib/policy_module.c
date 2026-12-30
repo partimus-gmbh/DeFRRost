@@ -36,8 +36,13 @@ static void module_apply_ahead(const struct nb_config_cbs *changes, const struct
 	policy_render_commit(module_daemon, changes, tree);
 }
 
-/* A policy names a VRF by its entry, and the daemon knows it by the name in Linux. */
-static const char *const module_validate_on[] = { "/frr-vrf:vrf/linux-vrf", NULL };
+static const char *const module_validate_on[] = {
+	/* a policy names a VRF by its entry, and the daemon knows it by the name in Linux */
+	"/frr-vrf:vrf/linux-vrf",
+	/* whether 127/8 and 224/4 can be a source address: the vote of a daemon reads it */
+	"/frr-system:system/allow-reserved-ranges",
+	NULL,
+};
 
 const struct frr_yang_module_info frr_policy_info = {
 	.name = "frr-policy",

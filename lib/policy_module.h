@@ -41,7 +41,8 @@ typedef bool (*policy_module_vote)(const struct lyd_node *tree, char *errmsg, si
 /*
  * What of a policy the daemon applies, and how it builds it, which outlives the
  * module. vote is NULL for a daemon that takes every policy, else it is asked
- * for each commit that changes /policy or the name of a VRF in Linux.
+ * for each commit that changes /policy, the name of a VRF in Linux or
+ * allow-reserved-ranges.
  */
 extern void policy_module_start(const struct policy_daemon *daemon, policy_module_vote vote);
 
