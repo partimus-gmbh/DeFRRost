@@ -439,7 +439,6 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-gmp.yang.c \
 	yang/frr-isisd.yang.c \
@@ -517,7 +516,6 @@ nodist_tests_lib_test_vrf_model_yang_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
@@ -797,7 +795,6 @@ nodist_tests_lib_test_yang_child_names_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \

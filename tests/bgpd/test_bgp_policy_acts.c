@@ -145,7 +145,7 @@ static unsigned long applies(const struct policy_object *obj)
 
 static struct policy_object *hold(const char *name)
 {
-	return policy_object_hold_name(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name);
+	return policy_object_hold_name(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, name);
 }
 
 static void bind_to(struct bgp_policy_binding *binding, const char *name)
@@ -158,7 +158,7 @@ static void bind_to(struct bgp_policy_binding *binding, const char *name)
 
 static void policy_set(const char *name, enum fate fate)
 {
-	struct policy_object *obj = policy_object_find(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG,
+	struct policy_object *obj = policy_object_find(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG,
 						       name);
 
 	if (fate == POLICY_SAME || (fate == POLICY_GOES && (!obj || !obj->present)) ||
@@ -166,7 +166,7 @@ static void policy_set(const char *name, enum fate fate)
 	    (fate == POLICY_COMES && obj && obj->present))
 		return;
 	if (fate == POLICY_COMES)
-		obj = policy_object_define(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, name);
+		obj = policy_object_define(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, name);
 	container_of(obj, struct test_policy, obj)->version++;
 	policy_release_add(obj);
 	if (fate == POLICY_GOES)
@@ -261,11 +261,11 @@ static void world_begin(enum bgp_policy_place a, enum bgp_policy_place b,
 {
 	unsigned int i;
 
-	policy_object_define(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, "other");
+	policy_object_define(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, "other");
 	for (i = 0; i < PLACES; i++)
 		/* a policy that comes was missing before */
 		if (fate[i] != POLICY_COMES)
-			policy_object_define(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, names[i]);
+			policy_object_define(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, names[i]);
 	place[0] = (struct bgp_policy_binding){ .place = a, .object = hold(names[0]) };
 	place[1] = (struct bgp_policy_binding){ .place = b, .object = hold(names[1]) };
 }
@@ -278,7 +278,7 @@ static void world_end(void)
 	for (i = 0; i < PLACES; i++)
 		bind_to(&place[i], NULL);
 	for (i = 0; i < array_size(policy_name); i++) {
-		obj = policy_object_find(POLICY_ROUTE_MAP, 0, POLICY_SPACE_CONFIG, policy_name[i]);
+		obj = policy_object_find(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, policy_name[i]);
 		if (obj)
 			policy_object_undefine(obj);
 	}
@@ -408,7 +408,7 @@ int main(int argc, char **argv)
 	bool failed = false;
 	unsigned int i;
 
-	policy_object_ops_set(POLICY_ROUTE_MAP, &test_ops);
+	policy_object_ops_set(POLICY_STATEMENT, &test_ops);
 	every_row();
 	pairs = every_pair();
 	twos = every_two();

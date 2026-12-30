@@ -38,7 +38,6 @@
 #include "mgmt_be_daemon.h"
 #include "filter.h"
 #include "plist.h"
-#include "routemap.h"
 
 #include "lib/config_paths.h"
 
@@ -1264,11 +1263,9 @@ void frr_fini(void)
 	mgmt_be_daemon_client_destroy();
 
 	/*
-	 * The library owns the route-maps and lists a process holds, whoever
-	 * configured them (mgmtd sends them to every backend): it frees them
-	 * here, the maps first, so a list freed after them tells no map.
+	 * The library owns the lists a process holds, whoever configured them
+	 * (mgmtd sends them to every backend): it frees them here.
 	 */
-	route_map_finish();
 	access_list_terminate();
 	prefix_list_terminate();
 

@@ -31,12 +31,6 @@ dist_yangmodels_DATA += yang/frr-system.yang
 dist_yangmodels_DATA += yang/frr-test-module.yang
 dist_yangmodels_DATA += yang/frr-test-config.yang
 dist_yangmodels_DATA += yang/frr-interface.yang
-dist_yangmodels_DATA += yang/frr-route-map.yang
-dist_yangmodels_DATA += yang/frr-zebra-route-map.yang
-dist_yangmodels_DATA += yang/frr-ospf-route-map.yang
-dist_yangmodels_DATA += yang/frr-ospf6-route-map.yang
-dist_yangmodels_DATA += yang/frr-bgp-filter.yang
-dist_yangmodels_DATA += yang/frr-bgp-route-map.yang
 dist_yangmodels_DATA += yang/frr-vrf.yang
 dist_yangmodels_DATA += yang/frr-route-types.yang
 dist_yangmodels_DATA += yang/frr-routing.yang
@@ -79,7 +73,6 @@ endif
 if PIMD
 dist_yangmodels_DATA += yang/frr-gmp.yang
 dist_yangmodels_DATA += yang/frr-pim.yang
-dist_yangmodels_DATA += yang/frr-pim-route-map.yang
 dist_yangmodels_DATA += yang/frr-pim-rp.yang
 dist_yangmodels_DATA += yang/frr-pim-candidate.yang
 endif
@@ -88,7 +81,6 @@ if BGPD
 dist_yangmodels_DATA += yang/frr-bgp-rpki.yang
 dist_yangmodels_DATA += yang/frr-bgp-bmp.yang
 dist_yangmodels_DATA += yang/frr-bgp.yang
-dist_yangmodels_DATA += yang/frr-bgp-policy.yang
 endif
 
 if OSPFD

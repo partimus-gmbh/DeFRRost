@@ -15,7 +15,6 @@
 #include "darr.h"
 #include "policy_hold.h"
 #include "policy_hold_engines.h"
-#include "routemap.h"
 #include "libfrr.h"
 #include "northbound_cli.h"
 #include "json.h"
@@ -376,7 +375,6 @@ void access_list_delete(struct access_list *access)
 		policy_object_edit(&access->obj, access->head, NULL);
 	policy_object_undefine(&access->obj);
 
-	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 	access_hook_delete(access);
 	policy_object_release(&access->obj);
 }
@@ -542,7 +540,6 @@ void access_list_changed(struct access_list *access)
 {
 	/* Run hook function. */
 	access_hook_add(access);
-	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_ADDED);
 }
 
 /*

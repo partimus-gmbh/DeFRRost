@@ -41,14 +41,10 @@ extern "C" {
 
 /* The kinds of policy objects. */
 enum policy_kind {
-	POLICY_ROUTE_MAP,
 	POLICY_ACCESS_LIST,
 	POLICY_PREFIX_LIST,
 	/* the kinds of bgpd, which is their engine */
 	POLICY_AS_PATH_LIST,
-	POLICY_COMMUNITY_LIST,
-	POLICY_LARGE_COMMUNITY_LIST,
-	POLICY_EXT_COMMUNITY_LIST,
 	POLICY_COMMUNITY_ALIAS,
 	/* the names of /policy (policy_config.h) */
 	POLICY_STATEMENT,

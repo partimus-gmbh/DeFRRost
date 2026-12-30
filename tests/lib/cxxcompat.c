@@ -59,7 +59,6 @@
 #include "lib/qobj.h"
 #include "lib/queue.h"
 #include "lib/ringbuf.h"
-#include "lib/routemap.h"
 #include "lib/sbuf.h"
 #include "lib/sha256.h"
 #include "lib/sigevent.h"

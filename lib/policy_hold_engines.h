@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * What the policy hold (policy_hold.h) asks of the engines of route-maps,
+ * What the policy hold (policy_hold.h) asks of the engines of
  * access-lists and prefix-lists when it is released.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -26,10 +26,9 @@ extern "C" {
  */
 extern void policy_hold_engine_set(enum policy_kind kind, bool on);
 
-/* A daemon sets (set) or takes away a hook of a map or a prefix list: none beside a step. */
+/* A daemon sets (set) or takes away a hook of a prefix list: none beside a step. */
 extern void policy_hold_hook_check(bool set);
 /* A hook of the engine is set. */
-extern bool route_map_hooked(void);
 extern bool access_list_hooked(void);
 extern bool prefix_list_hooked(void);
 
@@ -41,21 +40,6 @@ extern bool prefix_list_hooked(void);
 extern void access_list_hold_release(int afi, const char *name);
 /* The same for the prefix-list afi/name. */
 extern void prefix_list_hold_release(int afi, const char *name);
-
-/*
- * The map name changed: the add hook when it exists and existed_before is
- * false, the event hook when it exists, else the delete hook when it
- * existed before or was kept. A kept map is freed unless a delayed update
- * waits for it.
- */
-extern void route_map_hold_release(const char *name, bool existed_before);
-
-/* fn for every map whose entries name the list kind/name. */
-extern void route_map_hold_dependents(enum policy_kind kind, const char *name,
-				      void (*fn)(const char *map, void *arg), void *arg);
-/* fn for every map whose entries call the map name. */
-extern void route_map_hold_callers(const char *name, void (*fn)(const char *map, void *arg),
-				   void *arg);
 
 #ifdef __cplusplus
 }

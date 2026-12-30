@@ -12,7 +12,6 @@
 #include "sockunion.h"
 #include "buffer.h"
 #include "log.h"
-#include "routemap.h"
 #include "lib/json.h"
 #include "libfrr.h"
 
@@ -131,13 +130,6 @@ static void plist_hook_delete(struct prefix_list *plist)
 		plist_master(plist)->delete_hook(plist);
 }
 
-/* The maps that name the list changed with it. */
-static void plist_notify(struct prefix_list *plist, route_map_event_t event)
-{
-	if (plist_configured(plist))
-		route_map_notify_dependencies(plist->name, event);
-}
-
 const struct policy_object *prefix_list_object(const struct prefix_list *plist)
 {
 	return &plist->obj;
@@ -195,9 +187,6 @@ static void prefix_list_entry_unlink(struct prefix_list *plist, struct prefix_li
 	pentry->next = pentry->prev = NULL;
 	pentry->next_best = NULL;
 	plist->count--;
-
-	if (plist_configured(plist))
-		route_map_prefix_list_changed(plist->name, &pentry->prefix);
 }
 
 /* The place of an entry is its sequence. Behind is an entry with a higher one, or NULL. */
@@ -221,9 +210,6 @@ static void prefix_list_entry_link(struct prefix_list *plist, struct prefix_list
 
 	prefix_list_trie_add(plist, pentry);
 	plist->count++;
-
-	if (plist_configured(plist))
-		route_map_prefix_list_changed(plist->name, &pentry->prefix);
 }
 
 static void prefix_list_entry_exchange(struct policy_object *obj, void *out, void *in)
@@ -356,7 +342,6 @@ void prefix_list_delete(struct prefix_list *plist)
 	   cleared. */
 	plist_master(plist)->recent = NULL;
 
-	plist_notify(plist, RMAP_EVENT_PLIST_DELETED);
 	plist_hook_delete(plist);
 	policy_object_release(&plist->obj);
 }
@@ -569,7 +554,6 @@ void prefix_list_entry_delete(struct prefix_list *plist,
 	policy_object_edit(&plist->obj, pentry, NULL);
 
 	if (update_list) {
-		plist_notify(plist, RMAP_EVENT_PLIST_DELETED);
 		plist_hook_delete(plist);
 
 		if (!plist->head && !plist->obj.remark)
@@ -639,7 +623,6 @@ struct prefix_list_entry *prefix_list_entry_find(const struct prefix_list *plist
 void prefix_list_changed(struct prefix_list *plist)
 {
 	plist_hook_add(plist);
-	plist_notify(plist, RMAP_EVENT_PLIST_ADDED);
 	plist_master(plist)->recent = plist;
 }
 

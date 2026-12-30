@@ -13,7 +13,6 @@
 #include "policy_hold.h"
 #include "policy_hold_engines.h"
 #include "policy_release.h"
-#include "printfrr.h"
 #include "yang.h"
 
 DEFINE_MTYPE_STATIC(LIB, POLICY_HOLD, "policy hold record");
@@ -46,7 +45,7 @@ void policy_hold_engine_set(enum policy_kind kind, bool on)
 
 void policy_hold_step_set(void (*step)(void))
 {
-	assert(!step || (!route_map_hooked() && !prefix_list_hooked()));
+	assert(!step || !prefix_list_hooked());
 	daemon_step = step;
 }
 
@@ -140,21 +139,6 @@ static void record_change(const struct lyd_node *dnode)
 			       yang_dnode_get_string(object, "name"));
 }
 
-static void record_map(const char *name, void *arg)
-{
-	record_add(arg, POLICY_ROUTE_MAP, 0, name);
-}
-
-static bool map_in_tree(const struct lyd_node *tree, const char *name)
-{
-	char xpath[XPATH_MAXLEN];
-
-	if (!tree)
-		return false;
-	snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map[name=%pSX]", name);
-	return yang_dnode_exists(tree, xpath);
-}
-
 /*
  * The change is told to a hook, else it is the step's. A daemon with a step
  * has hooks for its IPv4 and IPv6 access lists or none: they are no part of a
@@ -167,7 +151,7 @@ static bool has_hook(const struct policy_hold_rec *rec)
 	return rec->kind == POLICY_ACCESS_LIST && rec->afi != AFI_L2VPN && access_list_hooked();
 }
 
-/* What the hooks are told: once per name, the lists first. */
+/* What the hooks are told: once per name. */
 static void release_hooks(struct policy_hold_rec *taken, const struct lyd_node *old_tree)
 {
 	struct policy_hold_rec *rec;
@@ -181,9 +165,6 @@ static void release_hooks(struct policy_hold_rec *taken, const struct lyd_node *
 		else if (rec->kind == POLICY_PREFIX_LIST)
 			prefix_list_hold_release(rec->afi, rec->name);
 	}
-	darr_foreach_p (taken, rec)
-		if (rec->kind == POLICY_ROUTE_MAP && rec->told)
-			route_map_hold_release(rec->name, map_in_tree(old_tree, rec->name));
 }
 
 /* The one step of a daemon that has it, over the objects no hook was told. */
@@ -213,7 +194,6 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 {
 	struct policy_hold_rec *taken, *rec;
 	struct nb_config_cb *cb;
-	uint i;
 
 	/* a value that stays is no change of its object */
 	if (changes)
@@ -222,20 +202,6 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 				record_change(cb->dnode);
 	taken = records;
 	records = NULL;
-
-	/*
-	 * A map that names a changed list changed with it, and one that calls a
-	 * changed map, to any depth. The array grows while it is walked, so it
-	 * is walked by index.
-	 */
-	if (engine_runs[POLICY_ROUTE_MAP])
-		for (i = 0; i < darr_len(taken); i++) {
-			if (taken[i].kind == POLICY_ROUTE_MAP)
-				route_map_hold_callers(taken[i].name, record_map, &taken);
-			else
-				route_map_hold_dependents(taken[i].kind, taken[i].name, record_map,
-							  &taken);
-		}
 
 	release_hooks(taken, old_tree);
 	if (daemon_step)

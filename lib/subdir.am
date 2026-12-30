@@ -129,10 +129,6 @@ lib_libfrr_la_SOURCES = \
 	lib/pullwr.c \
 	lib/qobj.c \
 	lib/ringbuf.c \
-	lib/routemap.c \
-	lib/routemap_clauses.c \
-	lib/routemap_northbound.c \
-	lib/routemap_walk.c \
 	lib/sbuf.c \
 	lib/seqlock.c \
 	lib/sha256.c \
@@ -189,7 +185,6 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-filter.yang.c \
 	yang/frr-key-chain.yang.c \
 	yang/frr-interface.yang.c \
-	yang/frr-route-map.yang.c \
 	yang/frr-route-types.yang.c \
 	yang/frr-system.yang.c \
 	yang/frr-vrf.yang.c \
@@ -205,12 +200,6 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-module-translator.yang.c \
 	yang/ietf/ietf-srv6-types.yang.c \
 	yang/frr-bgp-types.yang.c \
-	yang/frr-bgp-filter.yang.c \
-	yang/frr-bgp-route-map.yang.c \
-	yang/frr-ospf-route-map.yang.c \
-	yang/frr-ospf6-route-map.yang.c \
-	yang/frr-pim-route-map.yang.c \
-	yang/frr-zebra-route-map.yang.c \
 	# end
 
 clippy_scan += \
@@ -224,7 +213,6 @@ clippy_scan += \
 	lib/nexthop_group.c \
 	lib/northbound_cli.c \
 	lib/policy_vty.c \
-	lib/routemap.c \
 	lib/event.c \
 	lib/vty.c \
 	lib/zlog_5424_cli.c \
@@ -355,9 +343,6 @@ nobase_pkginclude_HEADERS += \
 	lib/qobj.h \
 	lib/queue.h \
 	lib/ringbuf.h \
-	lib/routemap.h \
-	lib/routemap_clauses.h \
-	lib/routemap_walk.h \
 	lib/route_opaque.h \
 	lib/sbuf.h \
 	lib/seqlock.h \
