@@ -35,7 +35,7 @@ enum policy_file_answer {
 
 /* The first member of the old format. */
 struct policy_file_old {
-	/* with its module, when the file has it. A long name is cut. */
+	/* its text, with its module when the file has it. A long name is cut. */
 	char name[64];
 	unsigned int line;
 };
