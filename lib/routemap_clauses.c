@@ -852,8 +852,8 @@ const struct routemap_process *routemap_process_find(const char *name)
 	return NULL;
 }
 
-static void clause_finding(routemap_clause_report_fn report, void *arg,
-			   const struct routemap_clause *row, const char *fmt, ...)
+static void PRINTFRR(4, 5) clause_finding(routemap_clause_report_fn report, void *arg,
+					  const struct routemap_clause *row, const char *fmt, ...)
 {
 	char text[256];
 	va_list ap;
