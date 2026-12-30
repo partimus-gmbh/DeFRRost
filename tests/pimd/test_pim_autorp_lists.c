@@ -251,9 +251,9 @@ static void instance_finish(struct test_instance *instance)
 	rb_pim_upstream_fini(&instance->pim.upstream_head);
 }
 
-/* A mapping agent announces the RP with the groups 224.FIRST.0.0/16 and 224.SECOND.0.0/MASKLEN. */
-static bool learn_masklen(struct test_instance *instance, uint8_t first, uint8_t second,
-			  uint8_t masklen)
+/* A mapping agent announces the RP with two ranges in this order. */
+static bool learn_ranges(struct test_instance *instance, struct autorp_pkt_grp first,
+			 struct autorp_pkt_grp second)
 {
 	struct {
 		struct autorp_pkt_hdr hdr;
@@ -265,8 +265,7 @@ static bool learn_masklen(struct test_instance *instance, uint8_t first, uint8_t
 			 .rpcnt = 1,
 			 .holdtime = htons(180) },
 		.rp = { .pimver = AUTORP_PIM_V2, .grpcnt = 2 },
-		.grp = { { .masklen = 16, .addr = htonl(224U << 24 | first << 16) },
-			 { .masklen = masklen, .addr = htonl(224U << 24 | second << 16) } },
+		.grp = { first, second },
 	};
 	struct in_addr agent, rp;
 
@@ -274,6 +273,17 @@ static bool learn_masklen(struct test_instance *instance, uint8_t first, uint8_t
 	msg.rp.addr = rp.s_addr;
 	inet_aton("10.0.0.9", &agent);
 	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg), agent);
+}
+
+/* The groups 224.FIRST.0.0/16 and 224.SECOND.0.0/MASKLEN. */
+static bool learn_masklen(struct test_instance *instance, uint8_t first, uint8_t second,
+			  uint8_t masklen)
+{
+	return learn_ranges(instance,
+			    (struct autorp_pkt_grp){ .masklen = 16,
+						     .addr = htonl(224U << 24 | first << 16) },
+			    (struct autorp_pkt_grp){ .masklen = masklen,
+						     .addr = htonl(224U << 24 | second << 16) });
 }
 
 static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
@@ -342,6 +352,22 @@ static void learned_cases(void)
 		      !rp_serves(&one, "224.5.0.1"));
 	expire(&one);
 	check("an RP that is announced no more is gone", !mappings(&one, RP_ADDRESS));
+}
+
+/* A range can be announced as none of the RP. */
+static void order_cases(void)
+{
+	const struct autorp_pkt_grp all = { .masklen = 16, .addr = htonl(0xe0010000) }, none = {
+		.negprefix = 1, .masklen = 24, .addr = htonl(0xe0010200)
+	};
+
+	check("a range that is announced first as none of the RP is not served",
+	      learn_ranges(&one, none, all) && !rp_serves(&one, "224.1.2.1") &&
+		      rp_serves(&one, "224.1.3.1"));
+	check("the first range that has the group decides", learn_ranges(&one, all, none) &&
+								    rp_serves(&one, "224.1.2.1") &&
+								    rp_serves(&one, "224.1.3.1"));
+	expire(&one);
 }
 
 static struct prefix_list *list_define(const char *name, const char *group)
@@ -555,6 +581,7 @@ int main(int argc, char **argv)
 	instance_start(&two);
 
 	learned_cases();
+	order_cases();
 	candidate_cases();
 	refused_cases();
 	one_address_cases();

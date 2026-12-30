@@ -19,6 +19,8 @@ for case in (
     "another VRF that learns the address has groups of its own",
     "an RP that goes in one VRF serves the other as before",
     "an RP that is announced no more is gone",
+    "a range that is announced first as none of the RP is not served",
+    "the first range that has the group decides",
     "a candidate whose list nothing defines is not announced",
     "a candidate is announced with its list, also with a long name",
     "a candidate without its list is announced no more",
