@@ -624,26 +624,124 @@ static void community_change_free(void *value)
 	value_free(change);
 }
 
+static bool has_route_target(const struct policy_value_set *set)
+{
+	uint32_t count = set ? policy_value_set_count(set) : 0;
+	const uint8_t *octets;
+	bool open;
+
+	for (uint32_t i = 0; i < count; i++) {
+		octets = policy_value_set_member(set, i, &open);
+		if (octets[0] <= ECOMMUNITY_ENCODE_AS4 && octets[1] == ECOMMUNITY_ROUTE_TARGET)
+			return true;
+	}
+	return false;
+}
+
+/* set and add: whether a route target is among the values, by its octets */
 static unsigned int written_answers(const void *value)
 {
+	const struct bgp_policy_community_change *change = value;
+
+	if (has_route_target(change->values) ||
+	    (change->list && has_route_target(change->list->values)))
+		return 1U << POLICY_ASK_ROUTE_TARGET;
 	return 0;
 }
 
 static unsigned int removed_answers(const void *value)
 {
-	return 0;
+	const struct bgp_policy_community_change *change = value;
+
+	return change->list || change->regex_list ? 1U << POLICY_ASK_ROUTE_TARGET : 0;
+}
+
+/* made becomes the extended communities of the route, and what was read from them is read anew. */
+static void extended_communities_put(struct bgp_policy_object *obj, struct ecommunity *made)
+{
+	struct attr *attr = obj->path.attr;
+	struct ecommunity *old = bgp_attr_get_ecommunity(attr);
+
+	if (!made->size)
+		ecommunity_free(&made);
+	bgp_attr_set_ecommunity(attr, made);
+	bgp_attr_ecommunity_changed(attr, old);
+	/* a part that is not interned belongs to the attribute */
+	if (old && !old->refcnt)
+		ecommunity_free(&old);
+}
+
+/* An open member is no value, none can be written of it. */
+static void values_add(struct ecommunity *made, const struct policy_value_set *set)
+{
+	uint32_t count = set ? policy_value_set_count(set) : 0;
+	struct ecommunity_val value;
+	const uint8_t *octets;
+	bool open;
+
+	for (uint32_t i = 0; i < count; i++) {
+		octets = policy_value_set_member(set, i, &open);
+		if (open)
+			continue;
+		memcpy(value.val, octets, sizeof(value.val));
+		ecommunity_add_val(made, &value, false, false);
+	}
+}
+
+static void extended_communities_write(const struct bgp_policy_community_change *change,
+				       struct bgp_policy_object *obj, struct ecommunity *made)
+{
+	values_add(made, change->values);
+	if (change->list)
+		values_add(made, change->list->values);
+	extended_communities_put(obj, made);
 }
 
 static void extended_community_set(const void *value, const struct prefix *prefix, void *object)
 {
-}
-
-static void extended_community_remove(const void *value, const struct prefix *prefix, void *object)
-{
+	extended_communities_write(value, object, ecommunity_new());
 }
 
 static void extended_community_add(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+	struct ecommunity *old = bgp_attr_get_ecommunity(obj->path.attr);
+
+	extended_communities_write(value, obj, old ? ecommunity_dup(old) : ecommunity_new());
+}
+
+static bool is_removed(const struct bgp_policy_community_change *change, const uint8_t *octets)
+{
+	char text[BUFSIZ];
+
+	if (change->all || policy_value_set_find(change->values, octets) != POLICY_VALUE_NONE)
+		return true;
+	if (change->list &&
+	    policy_value_set_find(change->list->values, octets) != POLICY_VALUE_NONE)
+		return true;
+	if (!change->regex_list || !change->regex_list->patterns)
+		return false;
+	extended_community_text(octets, text, sizeof(text));
+	return policy_pattern_set_match(change->regex_list->patterns, text);
+}
+
+static void extended_community_remove(const void *value, const struct prefix *prefix, void *object)
+{
+	struct bgp_policy_object *obj = object;
+	const struct ecommunity *old = bgp_attr_get_ecommunity(obj->path.attr);
+	struct ecommunity *made;
+	struct ecommunity_val octets;
+
+	if (!old)
+		return;
+	made = ecommunity_new();
+	made->disable_ieee_floating = old->disable_ieee_floating;
+	for (uint32_t i = 0; i < old->size; i++) {
+		memcpy(octets.val, old->val + i * ECOMMUNITY_SIZE, ECOMMUNITY_SIZE);
+		if (!is_removed(value, octets.val))
+			ecommunity_add_val(made, &octets, false, false);
+	}
+	extended_communities_put(obj, made);
 }
 
 const struct policy_action_type bgp_policy_set_extended_community = {
