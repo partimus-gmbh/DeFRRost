@@ -5,7 +5,7 @@
 
 /*
  * The EVPN settings of frr-services that bgpd alone applies, each as the JSON
- * of its evpn container, and the tree that holds one of them: the domain dc
+ * of its evpn container or beside it, and the tree that holds one of them: the domain dc
  * over vrf default, the bridge domain bd100 (VNI 100) of the tenant RED, and
  * RED's IP-VRF with the L3VNI 4001.
  */
@@ -27,6 +27,10 @@ enum setting_at {
 	AT_IPVRF,
 	/* of bd100 in dc (vpls/domain/evpn) */
 	AT_BD,
+	/* beside the evpn container of the domain, and of RED's IP-VRF */
+	AT_DOMAIN_ITSELF,
+	AT_IPVRF_ITSELF,
+	AT_COUNT,
 };
 
 struct setting {
@@ -65,6 +69,10 @@ static const struct setting settings[] = {
 	  "'multihoming':{'es-host-routes-use-nexthop-group':'disable'}", 1 },
 	{ AT_DOMAIN, "domain/evpn/multihoming", "'multihoming':{'ead-evi-receive':'disable'}", 1 },
 	{ AT_DOMAIN, "domain/evpn/multihoming", "'multihoming':{'ead-evi-send':'disable'}", 1 },
+	{ AT_DOMAIN_ITSELF, "domain/auto-domain-path-id",
+	  "'auto-domain-path-id':{'from-l3vni':{'local-admin':1}}", 1 },
+	{ AT_IPVRF_ITSELF, "l3vpn/domain/domain-path-id",
+	  "'domain-path-id':{'global-admin':65000,'local-admin':77}", 2 },
 	{ AT_TENANT, "l3vpn/evpn/rt2-irb-model/send", "'rt2-irb-model':{'send':'asymmetric-only'}",
 	  1 },
 	{ AT_TENANT, "l3vpn/evpn/rt2-irb-model/receive",
@@ -194,14 +202,16 @@ static inline bool tree_writes(const struct tree *t)
 {
 	if (!t->set || t->set->at == AT_NODE || t->set->at == AT_TENANT)
 		return t->set;
-	return t->domain != DOMAIN_NONE && (t->set->at != AT_IPVRF || t->entry != ENTRY_NONE);
+	if (t->set->at == AT_IPVRF || t->set->at == AT_IPVRF_ITSELF)
+		return t->domain != DOMAIN_NONE && t->entry != ENTRY_NONE;
+	return t->domain != DOMAIN_NONE;
 }
 
 /* The setting of t if it is in the container where, behind before, else "". */
 static inline const char *tree_setting(const struct tree *t, enum setting_at where,
 				       const char *before)
 {
-	static char text[AT_BD + 1][512];
+	static char text[AT_COUNT][512];
 
 	text[where][0] = '\0';
 	if (tree_writes(t) && t->set->at == where)
@@ -224,18 +234,19 @@ static inline void tree_json(const struct tree *t, char *text, size_t size)
 		snprintfrr(domain, sizeof(domain),
 			   ",'domain':[{"
 			   "'name':'dc','underlay-vrf':'default','transport':{"
-			   "'vxlan':{'admin-state':'%s'}},'evpn':{%s}}],'vpls':[{"
+			   "'vxlan':{'admin-state':'%s'}},'evpn':{%s}%s}],'vpls':[{"
 			   "'name':'bd100','vrf':'RED','domain':[{"
 			   "'name':'dc','evpn':{'vni':100%s}}]}]",
 			   t->domain == DOMAIN_ON ? "enable" : "disable",
-			   tree_setting(t, AT_DOMAIN, ""), tree_setting(t, AT_BD, ","));
+			   tree_setting(t, AT_DOMAIN, ""), tree_setting(t, AT_DOMAIN_ITSELF, ","),
+			   tree_setting(t, AT_BD, ","));
 	if (t->domain != DOMAIN_NONE && t->entry == ENTRY_L3VNI)
 		snprintfrr(entry, sizeof(entry),
-			   ",'domain':[{'name':'dc','evpn':{'l3vni':4001%s}}]",
-			   tree_setting(t, AT_IPVRF, ","));
+			   ",'domain':[{'name':'dc','evpn':{'l3vni':4001%s}%s}]",
+			   tree_setting(t, AT_IPVRF, ","), tree_setting(t, AT_IPVRF_ITSELF, ","));
 	else if (t->domain != DOMAIN_NONE && t->entry == ENTRY_BARE)
-		snprintfrr(entry, sizeof(entry), ",'domain':[{'name':'dc','evpn':{%s}}]",
-			   tree_setting(t, AT_IPVRF, ""));
+		snprintfrr(entry, sizeof(entry), ",'domain':[{'name':'dc','evpn':{%s}%s}]",
+			   tree_setting(t, AT_IPVRF, ""), tree_setting(t, AT_IPVRF_ITSELF, ","));
 	snprintfrr(text, size,
 		   "{'frr-route-map:lib':{'route-map':[{'name':'rm1'}]},'frr-services:services':{"
 		   "'evpn':{%s}%s},'frr-vrf:vrf':[{"

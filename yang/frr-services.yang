@@ -79,6 +79,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-30 {
+    description
+      "The ids of the BGP Domain Path (RFC 10039): domain-path-id of a
+       tenant in a domain, and auto-domain-path-id of a domain.";
+  }
   revision 2026-12-28 {
     description
       "ethernet-segment/attachment-state not-bridged: a segment that is
@@ -1106,6 +1111,48 @@ module frr-services {
     }
   }
 
+  grouping domain-path-id {
+    description
+      "The id of a domain in the BGP Domain Path (D-PATH, RFC 10039).";
+    container domain-path-id {
+      frr-cli:compact-form "domain-path-id";
+      must "(global-admin and local-admin)"
+         + " or not(global-admin or local-admin)" {
+        error-message
+          "A domain-path-id has two parts, as in 65000:101.";
+      }
+      must "not(global-admin = 0 and local-admin = 0)" {
+        error-message
+          "The domain-path-id 0:0 stands for no domain.";
+      }
+      description
+        "The DOMAIN-ID of the tenant (RFC 10039 section 4), two opaque
+         numbers. The tenant is a domain of its own, so the id is the
+         same on every node of the tenant and no other tenant has it.
+         A route that this node leaks out of the tenant gets it in its
+         D-PATH, and a route that has it there is not leaked out of the
+         tenant and not announced into its fabric again.
+
+         Unset: the id that auto-domain-path-id of the domain makes from
+         the l3vni, else none. A tenant without an id writes no D-PATH
+         and refuses no route by one.
+
+         Give all nodes that leak between two tenants their ids in one
+         go: with two of these nodes left without ids a prefix that is
+         gone can stay.";
+      leaf global-admin {
+        type uint32;
+        description
+          "The first four octets.";
+      }
+      leaf local-admin {
+        type uint16;
+        description
+          "The last two octets.";
+      }
+    }
+  }
+
   grouping evpn-route-targets {
     description
       "Route targets of an EVPN instance.";
@@ -1393,6 +1440,36 @@ module frr-services {
         config false;
         description
           "Whether EVPN runs in the domain, and why not.";
+      }
+
+      container auto-domain-path-id {
+        description
+          "Ids for the BGP Domain Path (D-PATH, RFC 10039) that this node
+           makes for the tenants of the domain that write no
+           domain-path-id.";
+        container from-l3vni {
+          description
+            "The id of a tenant is '<its l3vni>:<local-admin>'. A tenant
+             without an l3vni gets none.";
+          leaf local-admin {
+            type uint16;
+            description
+              "The last two octets of each id. Unset: no ids are made.
+               Write the same number on every node of the domain and
+               another one for each further fabric.
+
+               The first number of such an id is an L3VNI, 1 to 16777215,
+               and nothing in a D-PATH says so: L3VNI 65001 with
+               local-admin 102 makes 65001:102, and a network that builds
+               its ids from its AS number 65001 can have the same one. A
+               route that came through that network is then taken for one
+               that has been here: it is used where there is no other,
+               and passed on nowhere. Compare the ids before two networks
+               are connected, and take a local-admin that the other one
+               does not use, or write the ids with a private AS number of
+               four octets.";
+          }
+        }
       }
 
       container evpn {
@@ -3518,6 +3595,8 @@ module frr-services {
              the only single VXLAN device of the node, and none if
              there are several.";
         }
+
+        uses domain-path-id;
 
         container evpn {
           description
