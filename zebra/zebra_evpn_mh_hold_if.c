@@ -351,7 +351,6 @@ void zebra_evpn_mh_hold_look(void)
 	const struct zevpn_hold_node was = mhh.node;
 	enum zapi_evpn_first_routes word = ZAPI_EVPN_FIRST_ROUTES_AWAITED;
 	struct zevpn_hold_node_facts facts = {
-		.old = mhh.old,
 		.uplinks = uplinks->down	 ? ZEVPN_HOLD_UPLINKS_DOWN
 			   : uplinks->configured ? ZEVPN_HOLD_UPLINKS_GOOD
 						 : ZEVPN_HOLD_UPLINKS_NONE,
@@ -359,6 +358,7 @@ void zebra_evpn_mh_hold_look(void)
 		.restart_limit = HOLD_RESTART_MS,
 	};
 	const int64_t now = hold_now();
+	struct zevpn_hold_node before;
 	struct zebra_evpn_es *es;
 	struct listnode *node;
 	int64_t look_at;
@@ -374,12 +374,20 @@ void zebra_evpn_mh_hold_look(void)
 	said_in = node_word(&word) && word != ZAPI_EVPN_FIRST_ROUTES_AWAITED;
 	facts.routes_in = said_in && zebra_rib_queue_evpn_empty();
 
-	mhh.ends_at = zevpn_hold_node_step(&mhh.node, &facts, now);
+	/*
+	 * A port that is asked here can show something of an earlier zebra, and then the wait is a
+	 * shorter one: its end is worked out again with that.
+	 */
+	do {
+		before = mhh.node;
+		facts.old = mhh.old;
+		mhh.ends_at = zevpn_hold_node_step(&mhh.node, &facts, now);
+		if (before.wait != mhh.node.wait || before.cut_off != mhh.node.cut_off ||
+		    before.over != mhh.node.over)
+			for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+				zebra_evpn_es_hold_run(es);
+	} while (facts.old != mhh.old);
 	node_tell(&was, facts.routes_in);
-	if (was.wait != mhh.node.wait || was.cut_off != mhh.node.cut_off ||
-	    was.over != mhh.node.over)
-		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-			zebra_evpn_es_hold_run(es);
 
 	tells_later = node_tell_delay(now) && mhh.started_at;
 	look_at = mhh.ends_at;
@@ -387,11 +395,10 @@ void zebra_evpn_mh_hold_look(void)
 		look_at = MIN(look_at, now + HOLD_QUEUE_LOOK_MS);
 	if (((mhh.started_at && !facts.ready) || tells_later) && !mhh.loads)
 		look_at = MIN(look_at ? look_at : INT64_MAX, mhh.started_at + HOLD_NO_LOAD_MS);
-	if (look_at) {
-		event_cancel(&mhh.t_look);
+	/* what was asked meanwhile can want the next look at once, and that one sets the timer */
+	if (look_at && !event_is_scheduled(mhh.t_look))
 		event_add_timer_msec(zrouter.master, node_timer, NULL, MAX(look_at - now, 0),
 				     &mhh.t_look);
-	}
 }
 
 void zebra_evpn_mh_hold_init(void)
