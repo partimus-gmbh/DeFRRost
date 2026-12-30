@@ -1218,14 +1218,6 @@ class TopoRouter(TopoGear):
         else:
             output = self.run(vtysh_command)
 
-        dbgout = output.strip()
-        if dbgout:
-            if "\n" in dbgout:
-                dbgout = dbgout.replace("\n", "\n\t")
-                self.logger.debug("vtysh result:\n\t{}".format(dbgout))
-            else:
-                self.logger.debug('vtysh result: "{}"'.format(dbgout))
-
         if isjson is False:
             return output
 
@@ -1304,14 +1296,6 @@ class TopoRouter(TopoGear):
             res = self.run(vtysh_command)
 
         os.unlink(fname)
-
-        dbgres = res.strip()
-        if dbgres:
-            if "\n" in dbgres:
-                dbgres = dbgres.replace("\n", "\n\t")
-                self.logger.debug("vtysh result:\n\t{}".format(dbgres))
-            else:
-                self.logger.debug('vtysh result: "{}"'.format(dbgres))
         return res
 
     def report_memory_leaks(self, testname):
