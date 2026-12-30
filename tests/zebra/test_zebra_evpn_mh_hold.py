@@ -12,6 +12,7 @@ class TestZebraEvpnMhHold(frrtest.TestMultiOut):
 # the checks of the program, in the order it runs them
 CASES = [
     "by hand",
+    "by hand, a port that one node serves",
     "what is of an earlier zebra",
     "what bgpd hears",
     "every event in every state",
@@ -28,6 +29,10 @@ CASES = [
     "fault: the others forget the port while the host sends here",
     "fault: the others send to a port that is held",
     "fault: a port that is given up stays announced",
+    "fault: another node opens its port beside one that is open",
+    "fault: the script goes on while a port is open",
+    "fault: a port is given up, and its host is not told",
+    "fault: a port that one node serves is kept, as its host is not told",
     "fault: a link without LACP goes down, and nobody asked",
     "fault: a link with LACP goes down, and nobody asked",
     "fault: a port is held that is never to be",

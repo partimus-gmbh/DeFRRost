@@ -23,7 +23,9 @@ extern "C" {
  *
  * - All daemons are about to stop, and another node serves the segment. One that nobody else
  *   serves stays as it is: a host that has no other way loses nothing by a node that goes on
- *   forwarding, and all by one that does not.
+ *   forwarding, and all by one that does not. So does one that all nodes serve where nothing
+ *   tells the host: it goes on sending here in any case. Where one node serves the others take
+ *   over whatever the host hears.
  * - No uplink of the node has a link.
  * - The node is new, or its uplinks are back, and the first routes are not in.
  *
@@ -138,6 +140,11 @@ struct zevpn_hold_facts {
 	bool down;
 	/* the host sends by one of its links here, by what it says in LACP */
 	bool host_sends;
+	/*
+	 * One node alone serves the segment, this one is announced for it, and the port was not
+	 * seen closed since: another node opens its own as soon as it hears that this one is gone
+	 */
+	bool open;
 };
 
 /* All zeros at first: the segment came to its port. */
@@ -186,6 +193,8 @@ struct zevpn_hold_wish {
 	enum zapi_evpn_es_link says;
 	/* nothing is left to be waited for: the host is off the port, or will not hear of it */
 	bool left;
+	/* a stop would give it up, if another node serves the segment */
+	bool gives;
 };
 
 extern struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold,
