@@ -2445,6 +2445,57 @@ def test_a_default_that_changes_is_written():
     assert "route-reflection" not in doc[VRF][0]["frr-bgp:bgp"]
 
 
+def test_a_default_stays_unset_where_the_policies_are_new():
+    "Unset is true in such a file, and it was true before."
+    doc = {
+        VRF: [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "autonomous-system": AS,
+                    "neighbor": [
+                        {
+                            "address": "192.0.2.2",
+                            "remote-as": 65001,
+                            "address-family": {
+                                "ipv4-unicast": {"export-policy": ["M"]}
+                            },
+                        }
+                    ],
+                },
+            }
+        ],
+        POLICY: {
+            "policy-statement": [{"name": "M", "default-action": {"type": "accept"}}]
+        },
+    }
+    text = section(doc)
+    new, result = topolicy.convert_text(text)
+    assert new == text and not result.notes and not result.refusals
+
+
+def with_policies():
+    "The stored files of the topotests whose policies are in /policy already."
+    top = os.path.join(SRCDIR, "tests", "topotests")
+    for where, _, names in sorted(os.walk(top)):
+        for name in sorted(names):
+            path = os.path.join(where, name)
+            if not name.endswith(".conf"):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            if '"frr-policy:policy"' in text and "frr-route-map:lib" not in text:
+                yield os.path.relpath(path, top), text
+
+
+def test_the_files_with_policies_stay():
+    found = dict(with_policies())
+    changed = [
+        path for path, text in found.items() if topolicy.convert_text(text)[0] != text
+    ]
+    assert len(found) > 10 and changed == []
+
+
 def test_what_a_place_does_not_apply():
     sets = [("frr-route-map:set-tag", {"tag": 5})]
     (why,) = refusals(a_map(entry(sets=sets)), bound("export-route-map"))
