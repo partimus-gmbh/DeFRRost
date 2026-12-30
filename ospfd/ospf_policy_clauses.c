@@ -34,61 +34,142 @@ static void value_free(void *value)
 	XFREE(MTYPE_OSPF_POLICY_VALUE, value);
 }
 
+/* The next hop, one in the IPv6 form ::ffff:192.0.2.1 as IPv4. */
+static struct ipaddr next_hop_address(const struct ospf_policy_object *obj)
+{
+	struct ipaddr address = obj->next_hop;
+
+	if (IS_IPADDR_V6(&address) && IS_MAPPED_IPV6(&address.ipaddr_v6)) {
+		SET_IPADDR_V4(&address);
+		ipv4_mapped_ipv6_to_ipv4(&obj->next_hop.ipaddr_v6, &address.ipaddr_v4);
+	}
+	return address;
+}
+
+/* address as a prefix of full length, false for none */
+static bool host_prefix(const struct ipaddr *address, struct prefix *host)
+{
+	memset(host, 0, sizeof(*host));
+	host->family = ipaddr_family(address);
+	if (IS_IPADDR_V4(address)) {
+		host->prefixlen = IPV4_MAX_BITLEN;
+		host->u.prefix4 = address->ipaddr_v4;
+	} else if (IS_IPADDR_V6(address)) {
+		host->prefixlen = IPV6_MAX_BITLEN;
+		host->u.prefix6 = address->ipaddr_v6;
+	}
+	return !IS_IPADDR_NONE(address);
+}
+
 static bool next_hop_address_holds(const void *value, const struct prefix *prefix,
 				   const void *object)
 {
-	return false;
+	const struct ipaddr address = next_hop_address(object);
+
+	return ipaddr_is_same(&address, value);
 }
 
 static bool next_hop_prefix_list_holds(const void *value, const struct prefix *prefix,
 				       const void *object)
 {
-	return false;
+	const struct ipaddr address = next_hop_address(object);
+	const struct policy_prefix_list *list = value;
+	struct prefix host;
+
+	return host_prefix(&address, &host) && policy_prefix_set_match(list->set, &host, false);
 }
 
 static bool next_hop_blackhole_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	const struct ospf_policy_object *obj = object;
+
+	return obj->blackhole;
 }
 
 static bool next_hop_interface_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	const struct ospf_policy_object *obj = object;
+	const struct interface *ifp;
+
+	if (obj->ifindex == IFINDEX_INTERNAL)
+		return false;
+	ifp = if_lookup_by_name(value, obj->vrf_id);
+	return ifp && ifp->ifindex == obj->ifindex;
 }
 
 static bool tag_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct ospf_policy_object *obj = object;
+
+	return obj->tag == *(const uint32_t *)value;
+}
+
+/* What an action starts from: the metric of an earlier one, else that of the routing table. */
+static uint32_t metric_now(const struct ospf_policy_object *obj)
+{
+	return obj->has_metric ? obj->metric : obj->table_metric;
+}
+
+/* The field of an external route has 24 bits. */
+static void metric_put(struct ospf_policy_object *obj, uint64_t metric)
+{
+	obj->metric = MIN(metric, OSPF_LS_INFINITY);
+	obj->has_metric = true;
 }
 
 static void metric_set(const void *value, const struct prefix *prefix, void *object)
 {
+	metric_put(object, *(const uint32_t *)value);
 }
 
 static void metric_add(const void *value, const struct prefix *prefix, void *object)
 {
+	metric_put(object, (uint64_t)metric_now(object) + *(const uint32_t *)value);
 }
 
 static void metric_subtract(const void *value, const struct prefix *prefix, void *object)
 {
+	const uint32_t metric = metric_now(object), less = *(const uint32_t *)value;
+
+	metric_put(object, metric > less ? metric - less : 0);
+}
+
+/* A bound that nothing changed the metric before holds for the one of the configuration. */
+static uint32_t metric_bounded(const struct ospf_policy_object *obj)
+{
+	return obj->has_metric ? obj->metric : obj->default_metric;
 }
 
 static void metric_minimum(const void *value, const struct prefix *prefix, void *object)
 {
+	const uint32_t minimum = *(const uint32_t *)value;
+
+	if (metric_bounded(object) < minimum)
+		metric_put(object, minimum);
 }
 
 static void metric_maximum(const void *value, const struct prefix *prefix, void *object)
 {
+	const uint32_t maximum = *(const uint32_t *)value;
+
+	if (metric_bounded(object) > maximum)
+		metric_put(object, maximum);
 }
 
 static void metric_type_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct ospf_policy_object *obj = object;
+
+	obj->metric_type = *(const uint32_t *)value;
 }
 
 static void tag_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct ospf_policy_object *obj = object;
+
+	obj->tag = *(const uint32_t *)value;
 }
 
 const struct policy_condition_type ospf_policy_next_hop_address = {
