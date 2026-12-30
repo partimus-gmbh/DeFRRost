@@ -72,8 +72,6 @@ extern const struct frr_yang_module_info frr_vrf_bgpd_info;
 extern const struct frr_yang_module_info frr_services_bgpd_info;
 /* The BFD profiles a neighbor names, held for validation (bgp_model.c). */
 extern const struct frr_yang_module_info frr_bfd_bgpd_info;
-/* The match lists and aliases of BGP (frr-bgp-policy), bgpd/bgp_model_policy.c. */
-extern const struct frr_yang_module_info frr_bgp_policy_info;
 
 struct bgp_cfg_out;
 
@@ -99,19 +97,6 @@ extern void bgp_model_soft_version_flags(bool on, bool latest, bool *old_flag, b
  * silent "no" would read the leaf as another value.
  */
 extern bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name);
-
-/*
- * The rules of frr-bgp-policy that read nothing but the candidate: what
- * bgpd would refuse of the lists and aliases, or leave out as a repeat.
- * mgmtd runs them at the commit, also while bgpd is away, and bgpd runs
- * them on what it receives.
- */
-extern int bgp_model_policy_rules(const struct nb_config *candidate,
-				  const struct nb_config_cbs *changes, char *errmsg,
-				  size_t errmsg_len);
-
-/* mgmtd's view of frr-bgp-policy: no config callbacks, only the rules. */
-extern const struct frr_yang_module_info frr_bgp_policy_cli_info;
 
 /*
  * The leaves of a tree: inst is a node of the tree, NULL for none, path is
@@ -407,10 +392,8 @@ extern bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, boo
  */
 extern bool bgp_model_neighbor_address_refused(const char *address, char *text, size_t size);
 /*
- * The name of a group: refused where a route-map's `match peer` or
- * `match src-peer` reads it as something else than a group name, an IPv4
- * or IPv6 address or the word local (route_match_peer_compile(),
- * bgpd/bgp_routemap.c). The walk of bgp_model_instance_rules() puts
+ * The name of a group: refused where it reads as something else, an IPv4 or
+ * IPv6 address or the word local. The walk of bgp_model_instance_rules() puts
  * "group NAME: " in front.
  */
 extern bool bgp_model_group_name_refused(const char *name, char *text, size_t size);
