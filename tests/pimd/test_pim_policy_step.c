@@ -23,17 +23,21 @@
 #include "pimd/pim_autorp.h"
 #include "pimd/pim_dm.h"
 #include "pimd/pim_instance.h"
+#include "pimd/pim_nht.h"
 #include "pimd/pim_policy_step.h"
 #include "pimd/pim_rp.h"
 #include "pimd/pim_ssm.h"
 #include "pimd/pim_upstream.h"
 
-enum effect { RP, SSM, DENSE, SPT, CANDIDATE, EFFECTS };
+enum effect { RP, SSM, DENSE, SPT, LOOKUP, CANDIDATE, EFFECTS };
 
-static const char *const effect_names[] = { "RP", "SSM", "dense mode", "SPT", "candidate" };
+static const char *const effect_names[] = { "RP",  "SSM",	 "dense mode",
+					    "SPT", "RPF lookup", "candidate" };
 
 static struct pim_instance pims[2];
 static unsigned int counted[2][EFFECTS];
+/* the list of the one lookup mode of an instance */
+static struct policy_config *lookup_lists[2];
 static int failed;
 
 static void count(const struct pim_instance *pim, enum effect effect)
@@ -59,6 +63,16 @@ void pim_dm_range_reevaluate(struct pim_instance *pim)
 void pim_upstream_spt_reevaluate(struct pim_instance *pim)
 {
 	count(pim, SPT);
+}
+
+bool pim_lookup_mode_any(struct pim_instance *pim, bool (*names)(const struct policy_config *list))
+{
+	return names(lookup_lists[pim - pims]);
+}
+
+void pim_lookup_mode_reevaluate(struct pim_instance *pim)
+{
+	count(pim, LOOKUP);
 }
 
 void pim_autorp_new_announcement(struct pim_instance *pim)
@@ -202,6 +216,7 @@ static void instances_start(void)
 	bind_list(&ssm[0].plist, "SSM");
 	bind_list(&dm[1].plist, "DENSE");
 	bind_list(&pims[1].spt.plist, "SPT");
+	bind_list(&lookup_lists[0], "LOOKUP");
 #if PIM_IPV == 4
 	for (unsigned int i = 0; i < 2; i++)
 		pim_autorp_rp_init(&autorps[i].candidate_rp_list);
@@ -224,6 +239,7 @@ static void instances_finish(void)
 		bind_list(&pims[i].ssm_info->plist, NULL);
 		bind_list(&pims[i].dm_info->plist, NULL);
 		bind_list(&pims[i].spt.plist, NULL);
+		bind_list(&lookup_lists[i], NULL);
 		pims[i].vrf->info = NULL;
 	}
 }
@@ -240,6 +256,8 @@ static void binding_cases(void)
 	check("the list of the dense mode is asked again once", 0, DO(DENSE));
 	change("SPT", NULL);
 	check("the list of the switchover is asked again once", 0, DO(SPT));
+	change("LOOKUP", NULL);
+	check("the list of a lookup mode is asked again once", DO(LOOKUP), 0);
 	change("CANDIDATE-1", NULL);
 	check("the list of a candidate RP is announced once", DO(CANDIDATE), 0);
 	change("NOBODY", NULL);

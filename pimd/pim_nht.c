@@ -387,6 +387,21 @@ void pim_nht_change_rpf_mode(struct pim_instance *pim, const char *group_plist,
 	}
 }
 
+bool pim_lookup_mode_any(struct pim_instance *pim, bool (*names)(const struct policy_config *list))
+{
+	const struct pim_lookup_mode *m;
+
+	frr_each (pim_lookup_mode, &pim->rpf_mode, m)
+		if (names(m->grp_plist) || names(m->src_plist))
+			return true;
+	return false;
+}
+
+void pim_lookup_mode_reevaluate(struct pim_instance *pim)
+{
+	pim_rpf_mode_changed_update(pim, NULL);
+}
+
 int pim_lookup_mode_write(struct pim_instance *pim, struct vty *vty)
 {
 	int writes = 0;

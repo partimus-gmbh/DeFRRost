@@ -14,6 +14,7 @@ TestPim6PolicyStep.okfail("a list that two instances name maps the groups of bot
 TestPim6PolicyStep.okfail("the list of the SSM range is asked again once")
 TestPim6PolicyStep.okfail("the list of the dense mode is asked again once")
 TestPim6PolicyStep.okfail("the list of the switchover is asked again once")
+TestPim6PolicyStep.okfail("the list of a lookup mode is asked again once")
 TestPim6PolicyStep.okfail("the list of a candidate RP is announced once")
 TestPim6PolicyStep.okfail("a list that nobody names does nothing")
 TestPim6PolicyStep.okfail("the lists of two RPs are one mapping of the groups")

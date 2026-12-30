@@ -14,6 +14,7 @@ TestPimPolicyStep.okfail("a list that two instances name maps the groups of both
 TestPimPolicyStep.okfail("the list of the SSM range is asked again once")
 TestPimPolicyStep.okfail("the list of the dense mode is asked again once")
 TestPimPolicyStep.okfail("the list of the switchover is asked again once")
+TestPimPolicyStep.okfail("the list of a lookup mode is asked again once")
 TestPimPolicyStep.okfail("the list of a candidate RP is announced once")
 TestPimPolicyStep.okfail("a list that nobody names does nothing")
 TestPimPolicyStep.okfail("the lists of two RPs are one mapping of the groups")

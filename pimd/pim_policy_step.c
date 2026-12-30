@@ -2,10 +2,11 @@
 /*
  * What pimd and pim6d do about the prefix lists that a commit changed.
  *
- * Five kinds of bindings have a state that was made from their list: the
+ * These bindings have a state that was made from their list and follows it: the
  * groups of an RP, the SSM range, the range of dense mode, the groups that stay
- * on the shared tree, and the groups that a candidate RP announces. Every other
- * binding, and every filter with a policy, is asked anew for each packet.
+ * on the shared tree, the addresses of an RPF lookup mode, and the groups that a
+ * candidate RP announces. The other lists and the policies of the filters are
+ * asked for each packet, and what they refuse from then on ages out.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -21,6 +22,7 @@
 #include "pimd/pim_autorp.h"
 #include "pimd/pim_dm.h"
 #include "pimd/pim_instance.h"
+#include "pimd/pim_nht.h"
 #include "pimd/pim_policy_step.h"
 #include "pimd/pim_rp.h"
 #include "pimd/pim_ssm.h"
@@ -75,6 +77,8 @@ static void pim_policy_step(void)
 			pim_dm_range_reevaluate(pim);
 		if (touched(pim->spt.plist))
 			pim_upstream_spt_reevaluate(pim);
+		if (pim_lookup_mode_any(pim, touched))
+			pim_lookup_mode_reevaluate(pim);
 #if PIM_IPV == 4
 		if (candidate_touched(pim))
 			pim_autorp_new_announcement(pim);

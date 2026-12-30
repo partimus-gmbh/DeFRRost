@@ -75,6 +75,11 @@ enum pim_rpf_lookup_mode pim_get_lookup_mode(struct pim_instance *pim, pim_addr 
 void pim_nht_change_rpf_mode(struct pim_instance *pim, const char *group_plist,
 			     const char *source_plist, enum pim_rpf_lookup_mode mode);
 
+/* Whether names() is true for a list that a lookup mode has. */
+bool pim_lookup_mode_any(struct pim_instance *pim, bool (*names)(const struct policy_config *list));
+/* The addresses that the modes are for can be other ones now: each RP and upstream looks up anew. */
+void pim_lookup_mode_reevaluate(struct pim_instance *pim);
+
 /* Write the rpf lookup mode configuration */
 int pim_lookup_mode_write(struct pim_instance *pim, struct vty *vty);
 
