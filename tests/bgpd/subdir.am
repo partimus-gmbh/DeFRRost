@@ -1076,6 +1076,32 @@ tests_bgpd_test_bgp_label_next_hop_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_label_next_hop.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_clause_fields
+endif
+tests_bgpd_test_bgp_clause_fields_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_clause_fields_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_clause_fields_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_clause_fields_SOURCES = \
+	tests/bgpd/test_bgp_clause_fields.c \
+	tests/bgpd/test_bgp_policy_clauses.c \
+	tests/bgpd/test_bgp_policy_clauses.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_clause_fields.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_clause_writes
+endif
+tests_bgpd_test_bgp_clause_writes_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_clause_writes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_clause_writes_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_clause_writes_SOURCES = \
+	tests/bgpd/test_bgp_clause_writes.c \
+	tests/bgpd/test_bgp_policy_clauses.c \
+	tests/bgpd/test_bgp_policy_clauses.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_clause_writes.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_nexthop
 endif
 tests_bgpd_test_bgp_evpn_nexthop_CFLAGS = $(TESTS_CFLAGS)
