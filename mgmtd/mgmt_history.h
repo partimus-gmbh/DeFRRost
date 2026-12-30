@@ -12,6 +12,7 @@
 
 PREDECL_DLIST(mgmt_cmt_infos);
 
+struct lyd_node;
 struct mgmt_ds_ctx;
 
 /*
@@ -25,6 +26,13 @@ extern void mgmt_history_new_record(struct mgmt_ds_ctx *ds_ctx);
  * when there is no such record.
  */
 extern const char *mgmt_history_record_file(unsigned int slot, const char **cmtid);
+
+/*
+ * The configuration of the record in the file at path into *tree, that of every
+ * engine. Not 0 when it is refused: errmsg says why, *tree is NULL.
+ */
+extern int mgmt_history_record_read(const char *path, const char *cmtid, struct lyd_node **tree,
+				    char *errmsg, size_t errmsg_len);
 
 extern void mgmt_history_destroy(void);
 extern void mgmt_history_init(void);
