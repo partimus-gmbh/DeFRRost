@@ -78,6 +78,12 @@ extern struct zreq_look zreq_track_look(const struct zreq_track *track);
 
 extern int64_t zreq_now_ms(void);
 
+/*
+ * The number of a request, never 0. No two have the same: an answer says its number and the
+ * object, and one object can go from one part of zebra to another while a request is out
+ */
+extern uint32_t zreq_number(void);
+
 /* ---- the rule, without I/O ---- */
 
 /*

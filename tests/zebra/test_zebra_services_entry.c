@@ -394,7 +394,7 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 		rows_wrong = true;
 	assert(n_rows < array_size(rows));
 	rows[n_rows].ctx = *ctx;
-	rows[n_rows++].after = zsvc_req_last;
+	rows[n_rows++].after = zreq_number();
 	*ctx = NULL;
 }
 
@@ -801,7 +801,7 @@ static const char *standby_early(uint32_t before)
 /* A pass, and the pause of what was refused is over */
 static void pass_later(void)
 {
-	uint32_t before = zsvc_req_last;
+	uint32_t before = zreq_number();
 	struct zsvc_kobj *o;
 
 	frr_each (zsvc_kobjs, &zsvc_kobjs, o)

@@ -171,7 +171,7 @@ static struct {
 	struct zvowns_head parents;
 	struct zvown_links_head links;
 	struct zvown_macs_head macs;
-	uint32_t run_last, list_last, req_last, soft_last;
+	uint32_t run_last, list_last, soft_last;
 	bool config, session, vrrpd_ends, absent, ends, late;
 	void (*then)(bool closed);
 	struct event *t_absent, *t_end, *t_then;
@@ -192,11 +192,6 @@ static bool mac_same(const struct ethaddr *a, const struct ethaddr *b)
 static struct interface *if_of(ifindex_t ifindex)
 {
 	return ifindex ? if_lookup_by_index_per_ns(zebra_ns_get(), ifindex) : NULL;
-}
-
-static uint32_t req_next(void)
-{
-	return ++zo.req_last ?: ++zo.req_last;
 }
 
 static struct zvown *zvown_find(ifindex_t parent)
@@ -666,7 +661,7 @@ static void op_send(struct interface *ifp, struct addr_op *op)
 	(void)zreq_step(&op->req, &(struct zreq_event){
 					  .kind = ZREQ_EV_ASK,
 					  .now = zreq_now_ms(),
-					  .op = req_next(),
+					  .op = zreq_number(),
 				  });
 	op->track = zreq_track_new();
 	(void)dplane_intf_addr_request(ifp, c ? c : &tmp, !op->del, op->p.family == AF_INET6,
@@ -814,7 +809,7 @@ static void filter_send(struct zvown *z, struct ask *a, bool in)
 	(void)zreq_step(&a->req, &(struct zreq_event){
 					 .kind = ZREQ_EV_ASK,
 					 .now = zreq_now_ms(),
-					 .op = req_next(),
+					 .op = zreq_number(),
 				 });
 	zreq_track_leave(&a->track);
 	a->track = zreq_track_new();

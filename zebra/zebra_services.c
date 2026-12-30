@@ -2886,7 +2886,6 @@ static uint32_t zsvc_addr_added_flags(const struct prefix *p)
 {
 	return p->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
 }
-static uint32_t zsvc_req_last;
 static struct event *zsvc_retry_ev;
 static int64_t zsvc_retry_at;
 
@@ -3109,7 +3108,7 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 	(void)zreq_step(&o->req, &(struct zreq_event){
 					 .kind = ZREQ_EV_ASK,
 					 .now = zreq_now_ms(),
-					 .op = ++zsvc_req_last ?: ++zsvc_req_last,
+					 .op = zreq_number(),
 				 });
 	zsvc_retry_arm(o->req.look_at);
 	zreq_track_leave(&o->track);
