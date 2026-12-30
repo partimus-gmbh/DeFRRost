@@ -29,10 +29,13 @@ extern void watchfrr_status(struct vty *vty);
 /*
  * Check if all daemons we are monitoring are in the DAEMON_UP state.
  *
+ * down, size
+ *    Gets the names of those that are not.
+ *
  * Returns:
  *    True if they are all DAEMON_UP, false otherwise.
  */
-extern bool check_all_up(void);
+extern bool check_all_up(char *down, size_t size);
 
 extern void watchfrr_set_ignore_daemon(struct vty *vty, const char *dname,
 				       bool ignore);

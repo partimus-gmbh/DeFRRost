@@ -465,7 +465,7 @@ Repair in this order:
    backend-adapter all`` and ``show bgp state-text`` shows the
    configuration.
 4. Save with ``write memory``. watchfrr refuses the save while a daemon is
-   down (``Not all daemons are up, cannot write config.``), so a save before
+   down (``Not all daemons are up, cannot write config: bgpd``), so a save before
    step 3 fails. If mgmtd restarts before the save, the saved file brings the
    refused configuration back.
 
