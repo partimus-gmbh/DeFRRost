@@ -54,10 +54,8 @@ void pim_ssm_range_reevaluate(struct pim_instance *pim)
 	count(pim, SSM);
 }
 
-void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim, struct prefix_list *plist)
+void pim_upstream_spt_reevaluate(struct pim_instance *pim)
 {
-	/* the list that the instance has */
-	assert(plist && plist == pim->spt.plist);
 	count(pim, SPT);
 }
 

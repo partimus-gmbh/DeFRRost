@@ -42,6 +42,7 @@
 #include "pim_vxlan.h"
 #include "pim_state_refresh.h"
 #include "pim_dm.h"
+#include "pim_util.h"
 
 static void join_timer_stop(struct pim_upstream *up);
 static void prune_timer_stop(struct pim_upstream *up);
@@ -2539,7 +2540,7 @@ static void pim_upstream_sg_running(void *arg)
 	pim_upstream_sg_running_proc(up);
 }
 
-void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim)
+void pim_upstream_spt_reevaluate(struct pim_instance *pim)
 {
 	struct pim_upstream *up;
 
@@ -2550,49 +2551,12 @@ void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim)
 		if (!PIM_UPSTREAM_FLAG_TEST_CAN_BE_LHR(up->flags))
 			continue;
 
-		pim_channel_add_oif(up->channel_oil, pim->regiface,
-				    PIM_OIF_FLAG_PROTO_GM, __func__);
-	}
-}
-
-/*
- * nlist -> The new prefix list
- *
- * Per Group Application of pimreg to the OIL
- * If the prefix list tells us DENY then
- * we need to Switchover to SPT immediate
- * so add the pimreg.
- * If the prefix list tells us to ACCEPT than
- * we need to Never do the SPT so remove
- * the interface
- *
- */
-void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim, struct prefix_list *nlist)
-{
-	struct pim_upstream *up;
-	struct prefix g;
-	enum prefix_list_type apply_new;
-
-	frr_each (rb_pim_upstream, &pim->upstream_head, up) {
-		if (!pim_addr_is_any(up->sg.src))
-			continue;
-
-		if (!PIM_UPSTREAM_FLAG_TEST_CAN_BE_LHR(up->flags))
-			continue;
-
-		if (!nlist) {
-			pim_channel_del_oif(up->channel_oil, pim->regiface,
-					    PIM_OIF_FLAG_PROTO_GM, __func__);
-			continue;
-		}
-		pim_addr_to_prefix(&g, up->sg.grp);
-		apply_new = prefix_list_apply_ext(nlist, NULL, &g, true);
-		if (apply_new == PREFIX_DENY)
-			pim_channel_add_oif(up->channel_oil, pim->regiface,
-					    PIM_OIF_FLAG_PROTO_GM, __func__);
+		if (pim_is_spt_immediate(pim, up->sg.grp))
+			pim_channel_add_oif(up->channel_oil, pim->regiface, PIM_OIF_FLAG_PROTO_GM,
+					    __func__);
 		else
-			pim_channel_del_oif(up->channel_oil, pim->regiface,
-					    PIM_OIF_FLAG_PROTO_GM, __func__);
+			pim_channel_del_oif(up->channel_oil, pim->regiface, PIM_OIF_FLAG_PROTO_GM,
+					    __func__);
 	}
 }
 

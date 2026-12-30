@@ -22,7 +22,6 @@
 struct interface;
 struct pim_ifchannel;
 struct pim_instance;
-struct prefix_list;
 
 #define PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED         (1 << 0)
 #define PIM_UPSTREAM_FLAG_MASK_DR_JOIN_DESIRED_UPDATED (1 << 1)
@@ -344,8 +343,12 @@ DECLARE_RBTREE_UNIQ(rb_pim_upstream, struct pim_upstream, upstream_rb,
 void pim_upstream_register_reevaluate(struct pim_instance *pim);
 void pim_upstream_dense_reevaluate(struct pim_instance *pim);
 
-void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim);
-void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim, struct prefix_list *nlist);
+/*
+ * Which groups switch over to the shortest path tree can be other ones now. The
+ * register interface is in the outgoing ones of a (*,G) for those that do: what
+ * arrives there starts the switchover.
+ */
+void pim_upstream_spt_reevaluate(struct pim_instance *pim);
 
 unsigned int pim_upstream_hash_key(const void *arg);
 bool pim_upstream_equal(const void *arg1, const void *arg2);

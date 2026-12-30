@@ -72,7 +72,7 @@ static void pim_policy_step(void)
 		if (touched(pim->ssm_info->plist))
 			pim_ssm_range_reevaluate(pim);
 		if (touched(pim->spt.plist))
-			pim_upstream_remove_lhr_star_pimreg(pim, pim->spt.plist);
+			pim_upstream_spt_reevaluate(pim);
 #if PIM_IPV == 4
 		if (candidate_touched(pim))
 			pim_autorp_new_announcement(pim);

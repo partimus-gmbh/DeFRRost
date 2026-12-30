@@ -226,18 +226,8 @@ static int pim_cmd_spt_switchover(struct pim_instance *pim,
 		const char *plist)
 {
 	pim->spt.switchover = spt;
-
-	switch (pim->spt.switchover) {
-	case PIM_SPT_IMMEDIATE:
-		prefix_list_bind(&pim->spt.plist, PIM_AFI, NULL);
-
-		pim_upstream_add_lhr_star_pimreg(pim);
-		break;
-	case PIM_SPT_INFINITY:
-		prefix_list_bind(&pim->spt.plist, PIM_AFI, plist);
-		pim_upstream_remove_lhr_star_pimreg(pim, pim->spt.plist);
-		break;
-	}
+	prefix_list_bind(&pim->spt.plist, PIM_AFI, spt == PIM_SPT_INFINITY ? plist : NULL);
+	pim_upstream_spt_reevaluate(pim);
 
 	return NB_OK;
 }

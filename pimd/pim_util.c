@@ -297,3 +297,39 @@ bool pim_is_rp_allowed(struct pim_interface *pim_ifp, pim_addr *rp)
 	pl = prefix_list_lookup(PIM_AFI, pim_ifp->allow_rp_plist);
 	return pl ? prefix_list_apply(pl, &rp_pfx) == PREFIX_PERMIT : false;
 }
+
+bool pim_is_neighbor_allowed(const struct pim_interface *pim_ifp, pim_addr addr)
+{
+	struct prefix_list *plist;
+	struct prefix src;
+
+	if (!pim_ifp->nbr_plist)
+		return true;
+	plist = prefix_list_lookup(PIM_AFI, pim_ifp->nbr_plist);
+	pim_addr_to_prefix(&src, addr);
+	return prefix_list_apply_ext(plist, NULL, &src, true) == PREFIX_PERMIT;
+}
+
+bool pim_is_register_accepted(const struct pim_instance *pim, pim_addr source)
+{
+	struct prefix_list *plist;
+	struct prefix src;
+
+	if (!pim->register_plist)
+		return true;
+	plist = prefix_list_lookup(PIM_AFI, pim->register_plist);
+	pim_addr_to_prefix(&src, source);
+	return prefix_list_apply_ext(plist, NULL, &src, true) == PREFIX_PERMIT;
+}
+
+bool pim_is_spt_immediate(const struct pim_instance *pim, pim_addr group)
+{
+	struct prefix grp;
+
+	if (pim->spt.switchover == PIM_SPT_IMMEDIATE)
+		return true;
+	if (!pim->spt.plist)
+		return false;
+	pim_addr_to_prefix(&grp, group);
+	return prefix_list_apply_ext(pim->spt.plist, NULL, &grp, true) == PREFIX_DENY;
+}

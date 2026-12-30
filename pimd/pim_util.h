@@ -45,5 +45,11 @@ bool pim_addr_is_multicast(pim_addr addr);
  *    The RP address that was received.
  */
 bool pim_is_rp_allowed(struct pim_interface *pim_ifp, pim_addr *rp);
+/* Whether the neighbor filter of the interface takes packets from the address. */
+bool pim_is_neighbor_allowed(const struct pim_interface *pim_ifp, pim_addr addr);
+/* Whether this router as an RP takes Register messages for the source. */
+bool pim_is_register_accepted(const struct pim_instance *pim, pim_addr source);
+/* Whether the last hop leaves the shared tree of the group for the source at once, or never. */
+bool pim_is_spt_immediate(const struct pim_instance *pim, pim_addr group);
 
 #endif /* PIM_UTIL_H */

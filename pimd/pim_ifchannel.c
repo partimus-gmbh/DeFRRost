@@ -32,6 +32,7 @@
 #include "pim_ssm.h"
 #include "pim_rp.h"
 #include "pim_dm.h"
+#include "pim_util.h"
 
 RB_GENERATE(pim_ifchannel_rb, pim_ifchannel, pim_ifp_rb, pim_ifchannel_compare);
 
@@ -1226,22 +1227,9 @@ int pim_ifchannel_local_membership_add(struct interface *ifp, pim_sgaddr *sg,
 			}
 		}
 
-		if (pim->spt.switchover == PIM_SPT_INFINITY) {
-			if (pim->spt.plist) {
-				struct prefix g;
-
-				pim_addr_to_prefix(&g, up->sg.grp);
-				if (prefix_list_apply_ext(pim->spt.plist, NULL, &g, true) ==
-				    PREFIX_DENY) {
-					pim_channel_add_oif(
-						up->channel_oil, pim->regiface,
-						PIM_OIF_FLAG_PROTO_GM,
-						__func__);
-				}
-			}
-		} else
-			pim_channel_add_oif(up->channel_oil, pim->regiface,
-					    PIM_OIF_FLAG_PROTO_GM, __func__);
+		if (pim_is_spt_immediate(pim, up->sg.grp))
+			pim_channel_add_oif(up->channel_oil, pim->regiface, PIM_OIF_FLAG_PROTO_GM,
+					    __func__);
 	}
 
 	return 1;
