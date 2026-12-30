@@ -72,6 +72,16 @@ static bool is_third_party(struct peer *peer, safi_t safi, const struct bgp_next
 	return bgp_multiaccess_check_v6(field->global, peer);
 }
 
+/*
+ * Whether the next hop of the family is where packets go to. The one of an EVPN
+ * route is the end of a tunnel, the one of a link-state route the router that
+ * made it. This router's address can not stand for them.
+ */
+static bool is_gateway(safi_t safi)
+{
+	return safi == SAFI_UNICAST || safi == SAFI_MULTICAST || safi == SAFI_LABELED_UNICAST;
+}
+
 struct bgp_next_hop_sent bgp_next_hop_sent(struct peer *peer, afi_t afi, safi_t safi,
 					   const struct bgp_next_hop_field *field)
 {
@@ -104,11 +114,13 @@ struct bgp_next_hop_sent bgp_next_hop_sent(struct peer *peer, afi_t afi, safi_t 
 			      field->length == BGP_ATTR_NHLEN_VPNV6_GLOBAL_AND_LL) &&
 			     IN6_IS_ADDR_UNSPECIFIED(&field->local);
 	/*
-	 * A neighbor that takes a link-local next hop alone gets this router's,
-	 * whatever the route has.
+	 * A neighbor that takes a link-local next hop alone gets this router's as
+	 * a gateway, whatever the route has. In the other families it stands for
+	 * the address of the session alone.
 	 */
 	sent.link_local_alone = field->length == BGP_ATTR_NHLEN_IPV6_GLOBAL &&
-				PEER_HAS_LINK_LOCAL_CAPABILITY(peer);
+				PEER_HAS_LINK_LOCAL_CAPABILITY(peer) &&
+				(is_gateway(safi) || sent.session);
 	return sent;
 }
 
