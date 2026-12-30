@@ -51,6 +51,7 @@
 #include "lib/mgmt_be_client.h"
 #include "lib/model_driven.h"
 #include "lib/northbound.h"
+#include "lib/policy_file.h"
 #include "lib/routemap.h"
 #include "lib/routing_nb.h"
 #include "lib/srv6.h"
@@ -60,6 +61,7 @@
 #include "lib/vty.h"
 #include "lib/yang.h"
 #include "mgmtd/mgmt.h"
+#include "mgmtd/mgmt_history.h"
 #include "mgmtd/mgmt_stage_class.h"
 #include "mgmtd/mgmt_stage_lines.h"
 #include "bgpd/bgp_model.h"
@@ -925,6 +927,7 @@ struct section_case {
 	const char *says; /* a refusal's reason: the strict check's, or libyang's */
 	const char *not_said;
 	int errors; /* that libyang has from before */
+	bool refuse_old;
 };
 
 #define NOT_JSON "is not one JSON object"
@@ -937,6 +940,11 @@ struct section_case {
 	"\"evpn\": {\"resolve-gateway-ip\": \"disable\"}}]}}"
 #define GONE_LEAF_SAYS                                                                            \
 	"\nresolve-gateway-ip is gone. Write \"gateway-ip-resolution\": {\"mode\": \"disabled\"} for disable and {\"mode\": \"strict\"} for enable. Without it the mode is extended.\n"
+
+/* a policy of the old format in the second line, and what mgmtd says of it */
+#define OLD_POLICY "{\"frr-route-map:lib\": {}}"
+#define OLD_POLICY_SAYS                                                                           \
+	"routing policy in the format before /policy (\"frr-route-map:lib\" in line 2). Nothing of it was loaded.\n"
 
 static const struct section_case section_cases[] = {
 	{ "a section of one object parses", "{}", 0, true },
@@ -970,6 +978,21 @@ static const struct section_case section_cases[] = {
 	{ "a value with the name of a leaf that is gone is not told",
 	  "{\"no-such-module:x\": \"\\\"resolve-gateway-ip\\\": resolve-gateway-ip\"}", 0, false,
 	  NOT_YANG, .not_said = "is gone" },
+	{ "a section with an old policy is refused with the way to convert it",
+	  "\n" OLD_POLICY "\n", 0, false,
+	  "The YANG section: " OLD_POLICY_SAYS
+	  "Convert it with: tools/bgp-convert/convert.py policy FILE",
+	  .refuse_old = true },
+	{ "an old policy is told in front of another error of the section",
+	  "{\"no-such-module:x\": 1,\n\"frr-route-map:lib\": {}}", 0, false, OLD_POLICY_SAYS,
+	  .refuse_old = true },
+	{ "a section with a syntax error is that one's first", "{\"frr-route-map:lib\": {},}", 0,
+	  false, NOT_JSON, .refuse_old = true },
+	{ "a section with an old policy is libyang's as long as none is refused",
+	  "{\"frr-route-map:lib\": {\"no-such-leaf\": 1}}", 0, false, NOT_YANG,
+	  .not_said = "before /policy" },
+	{ "a section without a policy parses when an old one is refused", "{}", 0, true,
+	  .refuse_old = true },
 };
 
 static bool run_section(const struct section_case *c, char *why, size_t why_len)
@@ -985,7 +1008,9 @@ static bool run_section(const struct section_case *c, char *why, size_t why_len)
 		lyd_free_all(tree);
 	}
 	tree = (struct lyd_node *)c;
+	policy_reader_refuse_old(c->refuse_old);
 	ret = mgmt_md_config_parse(c->data, len, "The YANG section", &tree, errmsg, sizeof(errmsg));
+	policy_reader_refuse_old(false);
 	if (tree) {
 		snprintfrr(why, why_len, "the parse answered %d with data", ret);
 		lyd_free_all(tree);
@@ -1008,6 +1033,63 @@ static bool run_section(const struct section_case *c, char *why, size_t why_len)
 		return false;
 	}
 	return true;
+}
+
+/* The records of the history: a file of text, and what rollback says of it */
+static const struct record_case {
+	const char *name;
+	/* NULL: the file is not there */
+	const char *text;
+	/* NULL: it is taken */
+	const char *says;
+	bool refuse_old;
+} record_cases[] = {
+	{ "a record parses", "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\"}]}}\n" },
+	{ "a record parses when an old policy is refused",
+	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\"}]}}\n", .refuse_old = true },
+	{ "a record that is not there is refused", NULL, "The commit 7 could not be read: " },
+	{ "a record that is cut is refused", "{\n", "The commit 7 does not parse:\n" },
+	{ "a record with a default is refused",
+	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\", \"@name\": {\"ietf-netconf-with-defaults:default\": true}}]}}\n",
+	  "The commit 7 holds the default of " },
+	{ "a record with an old policy is refused and no conversion is named",
+	  "{\"frr-services:services\": {},\n\"frr-route-map:lib\": {}}\n",
+	  "The commit 7: routing policy in the format before /policy (\"frr-route-map:lib\" in line 2). Nothing of it was loaded.",
+	  .refuse_old = true },
+	{ "a record with an old policy is read as long as none is refused",
+	  "{\"frr-route-map:lib\": {\"no-such-leaf\": 1}}\n", "The commit 7 does not parse:\n" },
+};
+
+static bool run_record(const struct record_case *c, char *why, size_t why_len)
+{
+	char path[] = "test_mgmt_record.XXXXXX";
+	struct lyd_node *tree = NULL;
+	char errmsg[BUFSIZ] = "";
+	bool ok;
+	FILE *fp;
+	int ret, fd;
+
+	fd = mkstemp(path);
+	assert(fd >= 0);
+	fp = fdopen(fd, "w");
+	assert(fp);
+	fputs(c->text ?: "", fp);
+	assert(!fclose(fp));
+	if (!c->text)
+		unlink(path);
+	policy_reader_refuse_old(c->refuse_old);
+	ret = mgmt_history_record_read(path, "7", &tree, errmsg, sizeof(errmsg));
+	policy_reader_refuse_old(false);
+	unlink(path);
+	/* a tree for one that is taken alone, and the last word is no conversion */
+	ok = c->says ? ret && !tree && strstr(errmsg, c->says) == errmsg &&
+			       !strstr(errmsg, "Convert")
+		     : !ret && tree;
+	if (!ok)
+		snprintfrr(why, why_len, "the read answered %d, with%s data: %s", ret,
+			   tree ? "" : "out", errmsg);
+	lyd_free_all(tree);
+	return ok;
 }
 
 /*
@@ -1069,6 +1151,15 @@ int main(int argc, char **argv)
 		if (!ok)
 			printf("  %s\n", why);
 		printf("stage table, %s: %s\n", section_cases[i].name, ok ? "OK" : "failed");
+		bad |= !ok;
+	}
+	for (unsigned int i = 0; i < array_size(record_cases); i++) {
+		char why[BUFSIZ] = "";
+		bool ok = run_record(&record_cases[i], why, sizeof(why));
+
+		if (!ok)
+			printf("  %s\n", why);
+		printf("stage table, %s: %s\n", record_cases[i].name, ok ? "OK" : "failed");
 		bad |= !ok;
 	}
 	for (int extra = 0; extra < 2; extra++) {
