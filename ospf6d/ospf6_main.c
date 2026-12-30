@@ -179,7 +179,7 @@ FRR_DAEMON_INFO(ospf6d, OSPF6,
 		.vty_port = OSPF6_VTY_PORT,
 		.proghelp = "Implementation of the OSPFv3 routing protocol.",
 
-		/* the route-maps and the access- and prefix-lists come from mgmtd */
+		/* the policies and the access-lists come from mgmtd */
 		.flags = FRR_POLICY_BACKEND,
 
 		.signals = ospf6_signals,

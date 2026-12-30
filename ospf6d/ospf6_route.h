@@ -115,7 +115,6 @@ struct ospf6_path {
 	/* Cost */
 	uint8_t metric_type;
 	uint32_t cost;
-	uint32_t redistribute_cost;
 
 	struct prefix ls_prefix;
 

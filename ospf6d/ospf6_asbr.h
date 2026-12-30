@@ -153,7 +153,6 @@ struct ospf6_redist *ospf6_redist_lookup(struct ospf6 *ospf6, int type,
 					 unsigned short instance);
 /* The part of the release step (ospf6d.c) for the route-maps of redistributions. */
 extern void ospf6_asbr_policy_step(struct ospf6 *ospf6);
-extern void ospf6_routemap_init(void);
 extern struct ospf6_lsa *
 ospf6_as_external_lsa_originate(struct ospf6_route *route,
 				struct ospf6 *ospf6);
