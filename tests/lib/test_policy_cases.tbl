@@ -1330,3 +1330,38 @@ data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1"
 case every-as-path-change
 data {"frr-policy:policy":{"as-path-list":[{"name":"AS","entry":[{"name":"a","action":"permit","regular-expression":"^645"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","as-path":{"exclude":{"all":[null]}}}},{"name":"e2","action":{"type":"accept","as-path":{"exclude":{"as-number":[64501,4200000000]}}}},{"name":"e3","action":{"type":"accept","as-path":{"exclude":{"list":"AS"}}}},{"name":"e4","action":{"type":"accept","as-path":{"replace":{"any":[null],"with":"local-as"}}}},{"name":"e5","action":{"type":"accept","as-path":{"replace":{"as-number":64501,"with":64502}}}},{"name":"e6","action":{"type":"accept","as-path":{"replace":{"list":"AS","with":"local-as"}}}},{"name":"e7","action":{"type":"accept","as-path":{"prepend":{"as-number":64500,"repeat":3}}}},{"name":"e8","action":{"type":"accept","as-path":{"prepend":{"as-number":64500}}}},{"name":"e9","action":{"type":"accept","as-path":{"prepend":{"sequence":[{"name":"b","as-number":64503,"repeat":2},{"name":"a","as-number":64504}]}}}},{"name":"e10","action":{"type":"accept","as-path":{"prepend":{"last-as":[null]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind export-policy ipv4-unicast P
+
+case network-of-every-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","metric":{"set":50}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind network ipv4-multicast P
+bind network ipv6-multicast P
+bind network ipv4-labeled-unicast P
+bind network ipv6-labeled-unicast P
+
+case aggregate-of-every-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind aggregate ipv4-multicast P
+bind aggregate ipv4-labeled-unicast P
+bind aggregate ipv6-labeled-unicast P
+bind suppress-policy ipv4-multicast P
+bind suppress-policy ipv4-labeled-unicast P
+bind suppress-policy ipv6-labeled-unicast P
+
+case rib-policy-of-multicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","metric":{"set":50}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-multicast P
+
+case open-end-at-rib-policy-of-multicast
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-multicast P
+refused rib-policy "P": The chain has an open end
+
+case leaked-at-rib-policy-of-multicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"source-vrf":"default"},"action":{"type":"accept"}}],"default-action":{"type":"accept"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind rib-policy ipv4-multicast P
+refused No route of this family is leaked from a VRF.
+
+case label-at-network-of-multicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind network ipv4-multicast P
+refused The routes of this family have no label.
