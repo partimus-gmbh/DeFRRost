@@ -9,26 +9,66 @@
 
 #include <stdbool.h>
 
+#include "zebra/zebra_evpn_mh_hold.h"
+#include "zebra/zserv.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+struct event;
+struct json_object;
+struct vty;
 struct zebra_evpn_es;
 struct zebra_if;
 struct zevpn_dp_dev;
+struct zevpn_dp_view;
 
-/* Of one segment at its port. Written here alone. */
+/* Of one segment at its port, zebra_evpn_mh_hold.h decides. Written here alone. */
 struct zebra_evpn_es_hold {
 	/* the last answer of the kernel: the port is no bond that speaks LACP. None yet: it is */
 	bool no_lacp;
+	/* a pass over the filters has read the rows of each link, and what it saw */
+	bool looked, rows;
+	struct zevpn_hold hold;
+	/* what the last step wants, and what was last carried out */
+	struct zevpn_hold_wish wish, done;
+	/* errno of the last write of the mark, 0: it went well */
+	int mark_error;
+	struct event *t_run;
 };
 
-/* The segment comes to the port, or something at the port or its links has changed. */
+/* The segment comes to the port: what bgpd hears first stands on that. es->zif can be unset. */
+extern void zebra_evpn_es_hold_begin(struct zebra_evpn_es *es, const struct zebra_if *port);
+/* One look at all the facts, and the links, the rows and bgpd hear what follows. */
+extern void zebra_evpn_es_hold_run(struct zebra_evpn_es *es);
+/* Something at the port or its links has changed: does it still speak LACP? */
 extern void zebra_evpn_es_hold_look(struct zebra_evpn_es *es, const struct zebra_if *port);
-/* It leaves the port. */
+/* The segment leaves the port. */
 extern void zebra_evpn_es_hold_end(struct zebra_evpn_es *es);
+/* This node keeps the hosts off the port, by its links or with LACP */
+extern bool zebra_evpn_es_is_held(const struct zebra_evpn_es *es);
+
 /* The rows for LACP that the device needs for it, if it is a member of the segment's bond */
 extern void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev *dev);
+/* A pass over the filters has ended. */
+extern void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view);
+
+/*
+ * Something changed of what is the same for all segments: the start of zebra is over, the
+ * verdict on the uplinks, the delay, the word of bgpd.
+ */
+extern void zebra_evpn_mh_hold_look(void);
+extern void zebra_evpn_mh_hold_init(void);
+extern void zebra_evpn_mh_hold_fini(void);
+
+extern void zebra_evpn_first_routes_zapi(ZAPI_HANDLER_ARGS);
+
+extern void zebra_evpn_mh_hold_show(struct vty *vty);
+extern void zebra_evpn_mh_hold_show_json(struct json_object *json);
+/* json: the lines go there, else to vty */
+extern void zebra_evpn_es_hold_show(struct vty *vty, const struct zebra_evpn_es *es,
+				    struct json_object *json);
 
 #ifdef __cplusplus
 }

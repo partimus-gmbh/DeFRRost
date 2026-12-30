@@ -7,11 +7,193 @@
 
 #include <zebra.h>
 
+#include "command.h"
+#include "json.h"
+#include "monotime.h"
+#include "vty.h"
+#include "lib/zapi_evpn.h"
+
+#include "zebra/debug.h"
+#include "zebra/rib.h"
 #include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_mh_hold_if.h"
+#include "zebra/zebra_evpn_mh_signal_if.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vxlan.h"
+
+/* zebra's queue is asked so often while the word of bgpd waits for it */
+#define HOLD_QUEUE_LOOK_MS 100
+/* so long is a load of the operator's text waited for, if none begins */
+#define HOLD_NO_LOAD_MS 5000
+/* a mark that the kernel refused is tried again after so long */
+#define HOLD_MARK_AGAIN_MS 1000
+/* the longest wait for the first routes on a machine that did not boot */
+#define HOLD_RESTART_MS 10000
+
+/* What is the same for all segments */
+static struct {
+	struct zevpn_hold_node node;
+	/* when the wait for the first routes ends, 0: there is none, or nobody knows it yet */
+	int64_t ends_at;
+	/* a device of a segment had something of an earlier zebra */
+	bool old;
+	/* bgpd's word, and the number of the session it came by: it ends with it */
+	enum zapi_evpn_first_routes word;
+	uint32_t word_of;
+	bool word_there;
+	/* the session that was told the delay, and what it was told */
+	uint32_t delay_to;
+	int delay_told;
+	/*
+	 * The delay is a line of text. A load brings it (lib/command.h), and mgmtd can
+	 * bring the segments before: the default would hold a node that has none.
+	 */
+	unsigned int loads;
+	bool load_over;
+	int64_t started_at;
+	struct event *t_look;
+} mhh;
+
+static int64_t hold_now(void)
+{
+	return monotime_ns() / 1000000;
+}
+
+/* ---- one segment at its port ---- */
+
+bool zebra_evpn_es_is_held(const struct zebra_evpn_es *es)
+{
+	return es->hold.wish.down || es->hold.wish.out_of_sync;
+}
+
+static void hold_timer(struct event *event)
+{
+	zebra_evpn_es_hold_run(EVENT_ARG(event));
+}
+
+static void hold_bell(struct zebra_evpn_es *es, long ms)
+{
+	event_cancel(&es->hold.t_run);
+	if (es->zif)
+		event_add_timer_msec(zrouter.master, hold_timer, es, ms, &es->hold.t_run);
+}
+
+static void node_timer(struct event *event)
+{
+	zebra_evpn_mh_hold_look();
+}
+
+static void node_bell(void)
+{
+	event_cancel(&mhh.t_look);
+	event_add_timer_msec(zrouter.master, node_timer, NULL, 0, &mhh.t_look);
+}
+
+/* What is to be done for the port, by what the kernel says now. Nothing is done yet. */
+static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct zebra_if *port)
+{
+	const struct zebra_if_marks marks = zebra_if_marks(port);
+	const struct zevpn_hold_facts facts = {
+		.method = ZEVPN_HOLD_LACP_OUT_OF_SYNC,
+		.lacp = !es->hold.no_lacp,
+		.links_tell = zebra_evpn_es_whole_here(es),
+		.all_active = es->entry == EVPN_ES_ENTRY_ALL_ACTIVE,
+		.other = zebra_evpn_es_other_serves(es),
+		.mark = marks.served,
+		.held_down = marks.held,
+		.looked = es->hold.looked || es->hold.no_lacp,
+		.rows = es->hold.rows,
+		.down = marks.down,
+	};
+
+	es->hold.wish = zevpn_hold_step(&es->hold.hold, &mhh.node, &facts);
+	if (!mhh.old && es->hold.hold.old) {
+		mhh.old = true;
+		node_bell();
+	}
+	return facts;
+}
+
+/* The mark of a port that was served. Not taken: tried again, and nothing waits for it. */
+static void hold_mark(struct zebra_evpn_es *es)
+{
+	const struct interface *ifp = es->zif->ifp;
+	const int err = zebra_if_served_set(ifp, true);
+
+	/* a try that fails again says no more than the one before */
+	if (err && err != es->hold.mark_error)
+		zlog_warn("interface %s(%u): cannot mark the port as one that was served: %s",
+			  ifp->name, ifp->ifindex, safe_strerror(err));
+	es->hold.mark_error = err;
+	if (err)
+		hold_bell(es, HOLD_MARK_AGAIN_MS);
+}
+
+static const char *hold_why_text(enum zevpn_hold_why why)
+{
+	switch (why) {
+	case ZEVPN_HOLD_NOT:
+		break;
+	case ZEVPN_HOLD_STOP:
+		return "stop";
+	case ZEVPN_HOLD_NO_UPLINK:
+		return "uplinks-down";
+	case ZEVPN_HOLD_START:
+		return "startup-delay";
+	}
+	return "nothing";
+}
+
+static const char *hold_way_text(enum zevpn_hold_method way)
+{
+	switch (way) {
+	case ZEVPN_HOLD_LACP_OUT_OF_SYNC:
+		return "lacp-out-of-sync";
+	case ZEVPN_HOLD_ADMIN_DOWN:
+		return "admin-down";
+	case ZEVPN_HOLD_NONE:
+		return "none";
+	}
+	return "unknown";
+}
+
+void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
+{
+	const struct zevpn_hold_wish done = es->hold.done;
+	const struct zevpn_hold_wish *wish = &es->hold.wish;
+	struct zevpn_hold_facts facts;
+
+	if (!es->zif || zebra_router_in_shutdown())
+		return;
+	event_cancel(&es->hold.t_run);
+	facts = hold_step(es, es->zif);
+	es->hold.done = *wish;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && (done.known != wish->known || done.why != wish->why ||
+					  done.way != wish->way || done.down != wish->down))
+		zlog_debug("es %s: the port is %s, for %s by %s%s", es->esi_str,
+			   !wish->known		       ? "left as it is"
+			   : zebra_evpn_es_is_held(es) ? "held"
+						       : "not held",
+			   hold_why_text(wish->why), hold_way_text(wish->way),
+			   wish->down ? ", its links are down" : "");
+	if (wish->known) {
+		/* in front of the first release: a zebra that ends in between has let it serve */
+		if (wish->mark && !facts.mark)
+			hold_mark(es);
+		if (done.out_of_sync != wish->out_of_sync || done.known != wish->known)
+			zebra_evpn_mh_dp_es_changed(es);
+		if (done.known != wish->known || done.why != wish->why || done.down != wish->down) {
+			/* a link that is let go has its sign to the host before that */
+			zebra_evpn_es_signal_run(es);
+			zebra_evpn_port_links_hold(es->zif);
+			zebra_evpn_mh_bond_look(es->zif);
+		}
+	}
+	zebra_evpn_es_link_say(es);
+}
 
 void zebra_evpn_es_hold_look(struct zebra_evpn_es *es, const struct zebra_if *port)
 {
@@ -21,10 +203,18 @@ void zebra_evpn_es_hold_look(struct zebra_evpn_es *es, const struct zebra_if *po
 		return;
 	es->hold.no_lacp = !lacp.speaks;
 	zebra_evpn_mh_dp_es_changed(es);
+	hold_bell(es, 0);
+}
+
+void zebra_evpn_es_hold_begin(struct zebra_evpn_es *es, const struct zebra_if *port)
+{
+	zebra_evpn_es_hold_look(es, port);
+	(void)hold_step(es, port);
 }
 
 void zebra_evpn_es_hold_end(struct zebra_evpn_es *es)
 {
+	event_cancel(&es->hold.t_run);
 	es->hold = (struct zebra_evpn_es_hold){};
 }
 
@@ -37,4 +227,278 @@ void zebra_evpn_es_hold_end(struct zebra_evpn_es *es)
 void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev *dev)
 {
 	dev->short_timeout |= !es->hold.no_lacp;
+	dev->out_of_sync |= es->hold.wish.out_of_sync;
+	/* a row that an earlier zebra left says how the port was held, until that was read */
+	dev->sign_known &= es->hold.wish.known;
+}
+
+/* False: a link was not looked at. rows: each link has the row that takes it out of sync */
+static bool hold_rows_seen(const struct zevpn_dp_view *view, const struct zebra_if *port,
+			   bool *rows)
+{
+	const struct zebra_if *link = NULL;
+	bool out_of_sync;
+
+	*rows = zebra_evpn_port_link_next(port, NULL);
+	while ((link = zebra_evpn_port_link_next(port, link))) {
+		if (!zevpn_dp_link_seen(view, link->ifp->ifindex, &out_of_sync))
+			return false;
+		*rows &= out_of_sync;
+	}
+	return true;
+}
+
+void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view)
+{
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+	bool rows;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		if (!es->zif || !hold_rows_seen(view, es->zif, &rows))
+			continue;
+		if (es->hold.looked && es->hold.rows == rows)
+			continue;
+		es->hold.looked = true;
+		es->hold.rows = rows;
+		hold_bell(es, 0);
+	}
+}
+
+/* ---- the node ---- */
+
+/* The word of the bgpd that is connected now. False: it has said none. */
+static bool node_word(enum zapi_evpn_first_routes *word)
+{
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	if (!mhh.word_there || !client || zserv_client_number(client) != mhh.word_of)
+		return false;
+	*word = mhh.word;
+	return true;
+}
+
+static void load_begins(struct vty *vty)
+{
+	mhh.loads++;
+}
+
+/* it ended, or its vty closed */
+static void load_ends(struct vty *vty)
+{
+	if (mhh.loads)
+		mhh.loads--;
+	mhh.load_over = true;
+	zebra_evpn_mh_hold_look();
+}
+
+/* The delay is the one that the operator has set, or none was set. */
+static bool node_limit_known(int64_t now)
+{
+	return !mhh.loads && (mhh.load_over || now - mhh.started_at >= HOLD_NO_LOAD_MS);
+}
+
+/*
+ * bgpd gives a neighbor without a session the same time. It hears the delay behind its first
+ * word, and each other one. Not before the operator's text is read: the default would end the
+ * wait of a longer delay. Returns whether it is to be told later.
+ */
+static bool node_tell_delay(int64_t now)
+{
+	const int delay = zmh_info->startup_delay_time;
+	enum zapi_evpn_first_routes word;
+	struct stream *s;
+
+	if (!node_word(&word) || (mhh.delay_to == mhh.word_of && mhh.delay_told == delay))
+		return false;
+	if (!mhh.started_at || !node_limit_known(now))
+		return true;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("Tx startup delay: %d s", delay);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	zapi_evpn_startup_delay_encode(s, delay);
+	zserv_send_message(zserv_find_client(ZEBRA_ROUTE_BGP, 0), s);
+	mhh.delay_to = mhh.word_of;
+	mhh.delay_told = delay;
+	return false;
+}
+
+/* The first routes are awaited. Which ports are held for that is up to each of them. */
+static bool node_waits(const struct zevpn_hold_node *node)
+{
+	return node->wait && !node->over && !node->cut_off;
+}
+
+static void node_tell(const struct zevpn_hold_node *was, bool routes_in)
+{
+	if (node_waits(was) == node_waits(&mhh.node) || !listcount(zmh_info->local_es_list))
+		return;
+	if (node_waits(&mhh.node))
+		zlog_info("EVPN multihoming: the ports of the Ethernet segments that did not serve are held until the first routes are in, for %" PRId64
+			  " s at most",
+			  (mhh.ends_at - hold_now() + 999) / 1000);
+	else if (routes_in)
+		zlog_info(
+			"EVPN multihoming: the first routes are in, the ports of the Ethernet segments are not held for them any more");
+	else if (mhh.node.over)
+		zlog_warn(
+			"EVPN multihoming: the first routes did not come in time, the ports of the Ethernet segments are not held for them any more");
+}
+
+void zebra_evpn_mh_hold_look(void)
+{
+	const struct zebra_admin_uplinks *uplinks = &zmh_info->uplinks;
+	const struct zevpn_hold_node was = mhh.node;
+	enum zapi_evpn_first_routes word = ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	struct zevpn_hold_node_facts facts = {
+		.old = mhh.old,
+		.uplinks = uplinks->down	 ? ZEVPN_HOLD_UPLINKS_DOWN
+			   : uplinks->configured ? ZEVPN_HOLD_UPLINKS_GOOD
+						 : ZEVPN_HOLD_UPLINKS_NONE,
+		.limit = (int64_t)zmh_info->startup_delay_time * 1000,
+		.restart_limit = HOLD_RESTART_MS,
+	};
+	const int64_t now = hold_now();
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+	int64_t look_at;
+	bool said_in, tells_later;
+
+	event_cancel(&mhh.t_look);
+	/* the ports and their marks stay as they are when zebra ends */
+	if (zebra_router_in_shutdown())
+		return;
+	if (zebra_if_admin_started() && !mhh.started_at)
+		mhh.started_at = now;
+	facts.ready = mhh.started_at && node_limit_known(now);
+	said_in = node_word(&word) && word != ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	facts.routes_in = said_in && zebra_rib_queue_evpn_empty();
+
+	mhh.ends_at = zevpn_hold_node_step(&mhh.node, &facts, now);
+	node_tell(&was, facts.routes_in);
+	if (was.wait != mhh.node.wait || was.cut_off != mhh.node.cut_off ||
+	    was.over != mhh.node.over)
+		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+			zebra_evpn_es_hold_run(es);
+
+	tells_later = node_tell_delay(now) && mhh.started_at;
+	look_at = mhh.ends_at;
+	if (look_at && said_in)
+		look_at = MIN(look_at, now + HOLD_QUEUE_LOOK_MS);
+	if (((mhh.started_at && !facts.ready) || tells_later) && !mhh.loads)
+		look_at = MIN(look_at ? look_at : INT64_MAX, mhh.started_at + HOLD_NO_LOAD_MS);
+	if (look_at) {
+		event_cancel(&mhh.t_look);
+		event_add_timer_msec(zrouter.master, node_timer, NULL, MAX(look_at - now, 0),
+				     &mhh.t_look);
+	}
+}
+
+void zebra_evpn_mh_hold_init(void)
+{
+	cmd_init_config_callbacks(load_begins, load_ends, load_ends);
+}
+
+void zebra_evpn_mh_hold_fini(void)
+{
+	event_cancel(&mhh.t_look);
+}
+
+void zebra_evpn_first_routes_zapi(ZAPI_HANDLER_ARGS)
+{
+	enum zapi_evpn_first_routes word;
+
+	if (!zevpn_client_owns(client)) {
+		zlog_warn("EVPN_FIRST_ROUTES from %s instance %u ignored: not the client of zebra's EVPN messages",
+			  zebra_route_string(client->proto), client->instance);
+		return;
+	}
+	if (!zapi_evpn_first_routes_decode(msg, &word)) {
+		zlog_warn("EVPN_FIRST_ROUTES from %s cannot be read",
+			  zebra_route_string(client->proto));
+		return;
+	}
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("Rx first routes: %s", zapi_evpn_first_routes_text(word));
+	mhh.word = word;
+	mhh.word_of = zserv_client_number(client);
+	mhh.word_there = true;
+	zebra_evpn_mh_hold_look();
+}
+
+/* ---- what is shown ---- */
+
+static const char *node_word_text(void)
+{
+	enum zapi_evpn_first_routes word;
+
+	return node_word(&word) ? zapi_evpn_first_routes_text(word) : "unknown";
+}
+
+/* A port is held for the first routes */
+static bool held_for_the_start(void)
+{
+	const struct zebra_evpn_es *es;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		if (es->hold.wish.why == ZEVPN_HOLD_START)
+			return true;
+	return false;
+}
+
+void zebra_evpn_mh_hold_show_json(struct json_object *json)
+{
+	char buf[EVENT_TIMER_STRLEN];
+
+	json_object_int_add(json, "startupDelay", zmh_info->startup_delay_time);
+	json_object_string_add(json, "startupDelayTimer",
+			       event_timer_to_hhmmss(buf, sizeof(buf), mhh.t_look));
+	json_object_boolean_add(json, "startupHold", held_for_the_start());
+	json_object_string_add(json, "firstRoutes", node_word_text());
+}
+
+void zebra_evpn_mh_hold_show(struct vty *vty)
+{
+	char buf[EVENT_TIMER_STRLEN];
+
+	vty_out(vty, "  startup-delay: %ds, start-delay-timer: %s%s\n",
+		zmh_info->startup_delay_time, event_timer_to_hhmmss(buf, sizeof(buf), mhh.t_look),
+		held_for_the_start() ? ", ports of the segments are held" : "");
+	vty_out(vty, "  first routes of the neighbors: %s\n", node_word_text());
+}
+
+void zebra_evpn_es_hold_show(struct vty *vty, const struct zebra_evpn_es *es,
+			     struct json_object *json)
+{
+	const struct zevpn_hold_wish *wish = &es->hold.wish;
+	const bool held = zebra_evpn_es_is_held(es);
+	const int64_t left = wish->why == ZEVPN_HOLD_START ? mhh.ends_at - hold_now() : 0;
+
+	if (json) {
+		json_object_string_add(json, "linkHold",
+				       hold_way_text(ZEVPN_HOLD_LACP_OUT_OF_SYNC));
+		if (!wish->known)
+			return;
+		json_object_string_add(json, "linkHoldEffect", hold_way_text(wish->way));
+		if (wish->why != ZEVPN_HOLD_NOT)
+			json_object_string_add(json, held ? "linkHeldFor" : "linkNotHeldFor",
+					       hold_why_text(wish->why));
+		if (left > 0)
+			json_object_int_add(json, "linkHoldRemainingSec", (left + 999) / 1000);
+		return;
+	}
+	vty_out(vty, " Link hold: %s", hold_way_text(ZEVPN_HOLD_LACP_OUT_OF_SYNC));
+	if (!wish->known)
+		vty_out(vty, ", not decided yet");
+	else if (wish->way == ZEVPN_HOLD_NONE)
+		vty_out(vty, ", no effect: the port does not speak LACP");
+	else if (wish->way != ZEVPN_HOLD_LACP_OUT_OF_SYNC)
+		vty_out(vty, ", by %s: the port does not speak LACP", hold_way_text(wish->way));
+	if (wish->known && wish->why != ZEVPN_HOLD_NOT)
+		vty_out(vty, ", %s: %s", held ? "held for" : "not held though",
+			hold_why_text(wish->why));
+	if (left > 0)
+		vty_out(vty, ", %" PRId64 " s at most", (left + 999) / 1000);
+	vty_out(vty, "\n");
 }

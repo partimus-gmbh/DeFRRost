@@ -22,18 +22,16 @@
 #include "zebra/kernel_netlink.h"
 #include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_evpn_mh.h"
-#include "zebra/zebra_evpn_mh_start_if.h"
+#include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 
 /* The mark: a second name of the device. ip link shows it as an altname. */
 #define ADMIN_MARK "frr-held-"
-/* That the port of a segment has served, zebra/zebra_evpn_mh_start.h */
+/* That the port of a segment has served, zebra/zebra_evpn_mh_hold.h */
 #define SERVED_MARK "frr-served-"
 
 static bool admin_started;
-/* behind that: each link was looked at, so it is known which an earlier zebra held */
-static bool admin_links_read;
 
 struct admin_link {
 	const struct interface *ifp;
@@ -316,9 +314,20 @@ static int admin_write_mark(const struct interface *ifp, bool on, const char *na
 			  NULL);
 }
 
-bool zebra_if_served(const struct interface *ifp)
+struct zebra_if_marks zebra_if_marks(const struct zebra_if *port)
 {
-	return admin_look(ifp).served;
+	const struct zebra_if *link = zebra_evpn_port_link_next(port, NULL);
+	struct zebra_if_marks marks = { .down = link };
+	struct admin_link now = admin_look(port->ifp);
+
+	marks.served = now.served;
+	for (; link; link = zebra_evpn_port_link_next(port, link)) {
+		if (link != port)
+			now = admin_look(link->ifp);
+		marks.held |= now.reading.mark;
+		marks.down &= now.reading.ok && !now.reading.up;
+	}
+	return marks;
 }
 
 int zebra_if_served_set(const struct interface *ifp, bool on)
@@ -393,25 +402,6 @@ static int admin_write(const struct interface *ifp, enum zebra_admin_op op)
 
 static void admin_event(struct interface *ifp, const struct zebra_admin_event *event);
 
-/* Neither the start nor the uplinks hold the link any more, and what it was held for is over. */
-static bool admin_released(const struct zebra_if *zif)
-{
-	return admin_links_read &&
-	       !CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY) |
-						       ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS)) &&
-	       (zebra_admin_holds(&zif->admin) || !zif->admin.held);
-}
-
-bool zebra_if_links_released(const struct zebra_if *port)
-{
-	const struct zebra_if *link = NULL;
-
-	while ((link = zebra_evpn_port_link_next(port, link)))
-		if (!admin_released(link))
-			return false;
-	return admin_links_read;
-}
-
 static void admin_timer(struct event *t)
 {
 	const struct zebra_admin_event ev = { .type = ZEBRA_ADMIN_EV_TIMER };
@@ -443,7 +433,6 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 		.starts_or_ends = admin_starts_or_ends(),
 	};
 	const bool beside = zebra_admin_holds_beside(&zif->admin, ZEBRA_ADMIN_SIGNAL);
-	const bool released = admin_released(zif);
 	struct zebra_admin_event ev = *event;
 	enum zebra_admin_op op;
 	int64_t now;
@@ -466,8 +455,6 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 	/* whether its segment can serve the port stands on that */
 	if (beside != zebra_admin_holds_beside(&zif->admin, ZEBRA_ADMIN_SIGNAL))
 		zebra_evpn_link_held(ifp);
-	if (!released && admin_released(zif))
-		zebra_evpn_mh_start_released();
 }
 
 void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type type)
@@ -541,10 +528,8 @@ void zebra_if_admin_start(void)
 	admin_started = true;
 	/* before a link that the last zebra held goes up */
 	zebra_evpn_mh_uplinks_judge();
-	zebra_evpn_mh_start_look();
+	zebra_evpn_mh_hold_look();
 	zebra_ns_ifp_walk_all(admin_found, NULL);
-	admin_links_read = true;
-	zebra_evpn_mh_start_released();
 }
 
 bool zebra_if_admin_started(void)

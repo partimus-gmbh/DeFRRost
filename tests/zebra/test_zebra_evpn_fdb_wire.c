@@ -2098,6 +2098,9 @@ static void no_port_no_activity(void)
 	char name[96], want[96], gone[64];
 	unsigned int i;
 
+	/* nothing holds the port: no kernel has it, so no read of its rows would say that */
+	es->hold.wish.known = true;
+	es->hold.wish.says = ZAPI_EVPN_ES_UP;
 	/* the node has an address: bgpd hears of the segment and names its peers' routes so */
 	SET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
 	SET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);

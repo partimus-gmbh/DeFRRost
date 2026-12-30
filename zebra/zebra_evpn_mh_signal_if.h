@@ -58,6 +58,8 @@ extern void zebra_evpn_es_signal_run(struct zebra_evpn_es *es);
 /* The same a moment later, behind the handler that calls this */
 extern void zebra_evpn_es_signal_bell(struct zebra_evpn_es *es);
 
+/* One node is to serve the whole port, by the entry */
+extern bool zebra_evpn_es_whole_here(const struct zebra_evpn_es *es);
 /* The entries of the configuration are others: each segment looks at its own. */
 extern void zebra_evpn_es_signal_confs(void);
 /* bgpd has said something of the port. */

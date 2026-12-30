@@ -47,7 +47,7 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_UPLINKS,
 	/* the host is to use another node of the segment, zebra_evpn_mh_signal.h */
 	ZEBRA_ADMIN_SIGNAL,
-	/* the first routes of the other nodes are not in, zebra_evpn_mh_start.h */
+	/* the first routes of the other nodes are not in, zebra_evpn_mh_hold.h */
 	ZEBRA_ADMIN_START_DELAY,
 	ZEBRA_ADMIN_REASONS,
 };
