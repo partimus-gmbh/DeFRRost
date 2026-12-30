@@ -61,6 +61,22 @@ EXTRA_DIST += \
 
 
 if BGPD
+check_PROGRAMS += tests/fuzz/test_fuzz_bgp_dpath
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_bgp_dpath.py
+endif
+tests_fuzz_test_fuzz_bgp_dpath_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_bgp_dpath_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_bgp_dpath_LDFLAGS = $(FUZZ_LDFLAGS)
+tests_fuzz_test_fuzz_bgp_dpath_LDADD = $(BGP_TEST_LDADD)
+tests_fuzz_test_fuzz_bgp_dpath_SOURCES = tests/fuzz/test_fuzz_bgp_dpath.c $(FUZZ_SOURCES)
+EXTRA_DIST += \
+	tests/fuzz/bgp_dpath.dict \
+	tests/fuzz/test_fuzz_bgp_dpath.py \
+	# end
+
+
+if BGPD
 check_PROGRAMS += tests/fuzz/test_fuzz_bgp_update
 else
 PYTEST_IGNORE += --ignore=fuzz/test_fuzz_bgp_update.py
