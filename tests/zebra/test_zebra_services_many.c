@@ -5,11 +5,13 @@
  * Each bridge domain has a vrrp set. Whatever happens to all of them, a start,
  * an election, a link that goes and comes, an answer of the kernel for each
  * object, may cost zebra a fixed amount for each set. It may not look through
- * the sets, the deliveries or the kernel objects of all others for one.
+ * the sets, the deliveries or the kernel objects of all others for one. The
+ * same holds for the virtual routers on interfaces, the groups of frr-vrrp,
+ * each with both families and router advertisements.
  *
  * The work is counted, not timed: the compiler calls a counter in each basic
- * block of zebra_services.c and of zebra_vown_wire.c, the owner of the sets'
- * devices, so any way to look something up counts for what it does. Each event
+ * block of zebra_services.c, of zebra_vown_wire.c, the owner of the sets'
+ * devices, and of the files about groups, so any way to look something up counts for what it does. Each event
  * is counted with N and with 2 N sets.
  *
  * The kernel, bgpd and vrrpd are stand-ins, the interfaces are zebra's.
@@ -19,10 +21,12 @@
 
 #include <zebra.h>
 
+#include <fcntl.h>
+#include <sys/syscall.h>
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
 
-/* the basic blocks of the two files that ran */
+/* the basic blocks of these files that ran */
 static unsigned long blocks;
 
 __typeof__(void(void)) __sanitizer_cov_trace_pc;
@@ -33,6 +37,9 @@ __attribute__((no_sanitize_coverage)) void __sanitizer_cov_trace_pc(void)
 
 #include "zebra/zebra_services.c"
 #include "zebra/zebra_vown_wire.c"
+#include "zebra/zebra_vrrp_group.c"
+#include "zebra/zebra_vrrp_ra.c"
+#include "zebra/zebra_vrrp_serve.c"
 
 #include "lib/command.h"
 #include "lib/debug.h"
@@ -70,6 +77,8 @@ __typeof__(dplane_ctx_get_req_id) __wrap_dplane_ctx_get_req_id;
 __typeof__(dplane_ctx_get_intf_pd_seq) __wrap_dplane_ctx_get_intf_pd_seq;
 __typeof__(zvown_file_write) __wrap_zvown_file_write;
 __typeof__(zvown_file_each) __wrap_zvown_file_each;
+__typeof__(zvown_sysctl_get) __wrap_zvown_sysctl_get;
+__typeof__(zvown_sysctl_set) __wrap_zvown_sysctl_set;
 __typeof__(zfdb_gw_ask) __wrap_zfdb_gw_ask;
 __typeof__(zfdb_gw_find) __wrap_zfdb_gw_find;
 __typeof__(zfdb_gw_pass_ends) __wrap_zfdb_gw_pass_ends;
@@ -109,7 +118,7 @@ struct request {
 };
 
 /* what zebra has asked and has no answer to */
-static struct request requests[4 * SETS];
+static struct request requests[8 * SETS];
 static unsigned int n_requests;
 /* the request whose answer is on its way */
 static uint32_t answered;
@@ -202,6 +211,18 @@ void __wrap_zvown_file_each(void (*cb)(const struct zvown_file *file))
 {
 }
 
+/* Each device has the settings that zebra asks for, and lets it change them */
+int __wrap_zvown_sysctl_get(const char *ifname, const char *knob, int *value)
+{
+	*value = strmatch(knob, "arp_ignore");
+	return 0;
+}
+
+int __wrap_zvown_sysctl_set(const char *ifname, const char *knob, int value)
+{
+	return 0;
+}
+
 /* The bridge's own entries, by the bridge: the kernel does what is asked at once */
 static struct zfdb_gw entries[8 * SETS];
 
@@ -285,7 +306,7 @@ static struct bd bds[SETS];
 /* those that are configured, the first ones */
 static unsigned int n_bds;
 /* the device with an ifindex */
-static struct bd *bd_of_dev[8 * SETS];
+static struct bd *bd_of_dev[16 * SETS];
 
 static struct interface *dev_new(const char *kind, unsigned int i, enum zebra_iftype type,
 				 struct interface *link)
@@ -480,7 +501,7 @@ static void answer(const struct request *r)
 		SET_FLAG(bd->addr->conf, ZEBRA_IFC_REAL);
 	else
 		UNSET_FLAG(bd->addr->conf, ZEBRA_IFC_REAL);
-	zvown_addr_told(r->ifindex, &r->addr, in, 0);
+	zvown_addr_told(r->ifindex, &r->addr, in, bd->addr->flags);
 	ctx = dplane_ctx_alloc();
 	dplane_ctx_set_op(ctx, r->op);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
@@ -743,6 +764,233 @@ static void domain_declare(void)
 	yang_dnode_free(tree);
 }
 
+/* ---- the groups on interfaces ---- */
+
+#define GROUPS_PER_LINK 10
+
+/*
+ * What an event of all groups may cost for each of them, and a pass or a commit without
+ * news. The owner of the devices looks at all of an interface at each answer for one of
+ * them: so what an event costs a group grows with those that it shares the interface with.
+ */
+static const struct {
+	const char *name;
+	unsigned long event, no_news;
+} group_kinds[] = {
+	{ "one on an interface", 27000, 3000 },
+	{ "ten on an interface", 200000, 4700 },
+};
+
+/* the socket of the router advertisements. Its timers do not run here, nothing is sent */
+static int ra_sock;
+
+int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
+{
+	return fd == ra_sock ? 0 : syscall(SYS_setsockopt, fd, level, name, value, len);
+}
+
+static const struct ethaddr group_macs[2] = {
+	{ { 0x00, 0x00, 0x5e, 0x00, 0x01, 0x00 } },
+	{ { 0x00, 0x00, 0x5e, 0x00, 0x02, 0x00 } },
+};
+
+static struct group {
+	struct interface *ifp;
+	uint8_t number;
+	struct bd devs[2]; /* of IPv4 and of IPv6, an operator's */
+} groups_is[2][SETS];
+/* of the kind that is looked at */
+static struct group *grs;
+static unsigned int n_grs;
+/* the tree of a commit with all of them */
+static struct lyd_node *groups_tree;
+
+static struct connected *has_address(struct interface *ifp, const char *a, bool real)
+{
+	struct connected *c;
+	struct prefix p;
+
+	(void)str2prefix(a, &p);
+	c = connected_add_by_prefix(ifp, &p, NULL);
+	if (real)
+		SET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	return c;
+}
+
+static void group_new(unsigned int kind, unsigned int i)
+{
+	struct group *g = &grs[i];
+	const unsigned int in_link = kind ? i % GROUPS_PER_LINK : 0;
+
+	g->number = 1 + in_link;
+	if (in_link) {
+		g->ifp = grs[i - 1].ifp;
+	} else {
+		g->ifp = dev_new(kind ? "ten" : "one", i, ZEBRA_IF_OTHER, NULL);
+		(void)has_address(g->ifp, "10.0.0.254/16", true);
+		(void)has_address(g->ifp, "fe80::ffff/64", true);
+		(void)has_address(g->ifp, "2001:db8::ffff/64", true);
+	}
+	for (unsigned int l = 0; l < 2; l++) {
+		struct bd *d = &g->devs[l];
+		char a[INET6_ADDRSTRLEN + 4];
+
+		d->dev = dev_new(kind ? (l ? "m6-" : "m4-") : (l ? "o6-" : "o4-"), i,
+				 ZEBRA_IF_MACVLAN, g->ifp);
+		d->dev->hw_addr_len = ETH_ALEN;
+		memcpy(d->dev->hw_addr, &group_macs[l], ETH_ALEN);
+		d->dev->hw_addr[5] = g->number;
+		assert(d->dev->ifindex < (ifindex_t)array_size(bd_of_dev));
+		bd_of_dev[d->dev->ifindex] = d;
+		if (l)
+			snprintfrr(a, sizeof(a), "fe80::%x/64", g->number);
+		else
+			snprintfrr(a, sizeof(a), "10.0.0.%u/16", g->number);
+		d->addr = has_address(d->dev, a, false);
+		d->addr->flags = l ? ZEBRA_IFA_NODAD : 0;
+		zvown_link_told(d->dev->ifindex);
+	}
+}
+
+static void groups_read(void)
+{
+	static const char format[] =
+		"%s{\"interface\":\"%s\",\"group-id\":%u,\"ipv4\":{\"address\":[{\"ip\":\"10.0.0.%u\"}]},\"ipv6\":{\"link-local\":\"fe80::%x\",\"router-advertisement\":{}}}";
+	char *text = NULL;
+
+	darr_in_strcat(text, "{\"frr-vrrp:vrrp\":{\"group\":[");
+	for (unsigned int i = 0; i < n_grs; i++)
+		darr_in_strcatf(text, format, i ? "," : "", grs[i].ifp->name, grs[i].number,
+				grs[i].number, grs[i].number);
+	darr_in_strcat(text, "]}}");
+	lyd_free_all(groups_tree);
+	groups_tree = NULL;
+	if (lyd_parse_data_mem(ly_native_ctx, text, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &groups_tree) != LY_SUCCESS)
+		exit(1);
+	darr_free(text);
+}
+
+static void groups_commit(void)
+{
+	zvgrps_config(groups_tree);
+	pass();
+}
+
+static void groups_leave(void)
+{
+	zvgrps_config(NULL);
+	pass();
+}
+
+static void groups_elected(bool master)
+{
+	for (unsigned int i = 0; i < 2 * n_grs; i++) {
+		const struct group *g = &grs[i / 2];
+		const struct vown_elect *e;
+		char name[ZVOWN_NAMSIZ];
+
+		snprintfrr(name, sizeof(name), "/%s/%u/ipv%u", g->ifp->name, g->number,
+			   i % 2 ? 6 : 4);
+		e = zvown_elect(g->ifp->ifindex, name);
+		if (!e || !e->run)
+			continue;
+		zsvc_vrrp_report(&client, &(struct zapi_vrrp_report){
+						  .kind = ZAPI_VRRP_ROLE,
+						  .parent = g->ifp->ifindex,
+						  .run = e->run,
+						  .role = master ? ZAPI_SVC_VRRP_MASTER
+								 : ZAPI_SVC_VRRP_BACKUP,
+					  });
+	}
+	pass();
+}
+
+static void groups_master(void)
+{
+	groups_elected(true);
+	answers();
+}
+
+static void groups_backup(void)
+{
+	groups_elected(false);
+	answers();
+}
+
+static bool groups_serve(bool want)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < n_grs; i++) {
+		const struct bd *d = grs[i].devs;
+		const struct zebra_if *zif = d[1].dev->info;
+
+		n += CHECK_FLAG(d[0].addr->conf, ZEBRA_IFC_REAL) && !d[0].down &&
+		     CHECK_FLAG(d[1].addr->conf, ZEBRA_IFC_REAL) && !d[1].down && zif->ra_sender &&
+		     zif->ra_sender->t_send;
+	}
+	return n == (want ? n_grs : 0);
+}
+
+static const struct group_event {
+	const char *name;
+	void (*happens)(void);
+	int serve;
+	bool news;
+} group_events[] = {
+	{ "a commit with new groups", groups_commit, 0, true },
+	{ "the answers to it", answers, 0, true },
+	{ "a pass with nothing new, all wait", pass, 0, false },
+	{ "each group becomes master", groups_master, 1, true },
+	{ "a pass with nothing new, all groups serve", pass, 1, false },
+	{ "a commit that changes no group", groups_commit, 1, false },
+	{ "each group becomes backup", groups_backup, 0, true },
+	{ "a commit without groups", groups_leave, 0, true },
+	{ "the answers to the last commit", answers, 0, true },
+	{ "each run of a group ends", runs_ended, 0, true },
+};
+
+static void groups_run(unsigned int kind)
+{
+	unsigned long small[array_size(group_events)] = {};
+
+	grs = groups_is[kind];
+	n_grs = 0;
+	for (unsigned int n = SETS_SMALL; n <= SETS; n += SETS_SMALL) {
+		while (n_grs < n)
+			group_new(kind, n_grs++);
+		groups_read();
+		for (unsigned int i = 0; i < array_size(group_events); i++) {
+			const struct group_event *ev = &group_events[i];
+			struct timeval begin;
+			char name[128];
+			bool ok;
+
+			monotime(&begin);
+			blocks = 0;
+			ev->happens();
+			ok = groups_serve(ev->serve);
+			printf("  %u groups, %s: %lu blocks for each, %lu ms\n", n, ev->name,
+			       blocks / n, (unsigned long)monotime_since(&begin, NULL) / 1000);
+			if (!ok)
+				printf("  not all are as they should be\n");
+			failed |= !ok;
+			if (n == SETS_SMALL) {
+				small[i] = blocks;
+				continue;
+			}
+			snprintfrr(name, sizeof(name), "%s: %s", group_kinds[kind].name, ev->name);
+			say(name, ok &&
+					  blocks <= n * (ev->news ? group_kinds[kind].event
+								  : group_kinds[kind].no_news) &&
+					  blocks * 100 <= small[i] * GROWTH_PERCENT);
+		}
+	}
+	lyd_free_all(groups_tree);
+	groups_tree = NULL;
+}
+
 int main(int argc, char **argv)
 {
 	struct vrf *vrf;
@@ -757,7 +1005,8 @@ int main(int argc, char **argv)
 	nb_init(zrouter.master, modules, array_size(modules), false);
 	zebra_if_init();
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
-	(void)zebra_vrf_alloc(vrf);
+	((struct zebra_vrf *)zebra_vrf_alloc(vrf))->rtadv.sock = ra_sock = open("/dev/null",
+										O_RDONLY);
 	domain_declare();
 	hook_register(zvown_word, word_said);
 	hook_register(zvown_word, zsvc_vrrp_word);
@@ -786,6 +1035,13 @@ int main(int argc, char **argv)
 		       SETS, large, large / SETS);
 		say(events_of_all[i].name, ok);
 	}
+
+	for (unsigned int i = 0; i < n_bds; i++)
+		zsvc_vplss_del(&zsvc_vplss, bds[i].vpls);
+	n_bds = 0;
+	forget();
+	groups_run(0);
+	groups_run(1);
 	/* the interfaces and what the services queued stay */
 	_exit(failed);
 }

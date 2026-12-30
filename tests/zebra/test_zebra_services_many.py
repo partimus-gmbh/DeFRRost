@@ -41,3 +41,18 @@ for name in (
     "each device goes",
 ):
     TestZebraServicesMany.okfail(name)
+
+for groups in ("one on an interface", "ten on an interface"):
+    for name in (
+        "a commit with new groups",
+        "the answers to it",
+        "a pass with nothing new, all wait",
+        "each group becomes master",
+        "a pass with nothing new, all groups serve",
+        "a commit that changes no group",
+        "each group becomes backup",
+        "a commit without groups",
+        "the answers to the last commit",
+        "each run of a group ends",
+    ):
+        TestZebraServicesMany.okfail("%s: %s" % (groups, name))
