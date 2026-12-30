@@ -260,6 +260,31 @@ def test_a_section_and_lines_together(tmp_path):
     assert "frr-bfd:bfd" in vrf(doc, "default")
 
 
+def test_a_classic_map_at_a_neighbor_of_the_section(tmp_path):
+    "An import filter of EVPN by the MAC address and by the origin."
+    neighbor = {
+        "address": "192.0.2.2",
+        "remote-as": 65002,
+        "address-family": {"l2vpn-evpn": {"import-route-map": "M"}},
+    }
+    bgp = {"autonomous-system": 65001, "neighbor": [neighbor]}
+    vrfs = {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]}
+    lines = (
+        "mac access-list MACS seq 5 permit 02:00:00:00:00:01\n!\n"
+        "route-map M permit 10\n match mac address MACS\n match origin igp\nexit\n!\n"
+    )
+    path = old_file(tmp_path, conffile.with_section(lines, vrfs))
+    status, _, said = run(path, "--unchecked")
+    assert status == 0, said
+    text = (tmp_path / "frr.conf.converted").read_text()
+    policy = json.loads(text[text.index("\n{") :])["frr-policy:policy"]
+    assert policy["mac-list"] == [
+        {"name": "MACS", "mac": [{"address": "02:00:00:00:00:01"}]}
+    ]
+    (statement,) = policy["policy-statement"]
+    assert statement["entry"][0]["from"] == {"mac-list": "MACS", "origin": "igp"}
+
+
 @pytest.mark.parametrize(
     "mode, name", [([], "converted"), (["--in-place"], "before-convert")]
 )
