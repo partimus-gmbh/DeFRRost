@@ -939,6 +939,11 @@ class Map:
                     "two entries that both change the metric: the second replaces "
                     "the first today, and adds to it afterwards"
                 )
+        if entry.get("exit-policy") == "next":
+            self._behind(entry)
+        aigp = dict(_actions(entry)).get("aigp-metric", {})
+        if metric and aigp.get("aigp-metric") == "igp-metric":
+            raise Refused("the AIGP metric from the IGP beside a change of the metric")
         gateway = [
             c["action"]
             for c in entry.get("set-action", [])
@@ -951,6 +956,48 @@ class Map:
             for use in self.uses:
                 if not (use.family or family).startswith(family):
                     raise Refused("a gateway IP of %s at %s" % (family, use))
+
+    def _behind(self, entry):
+        """Refuse a later entry that builds on what this one, which goes on,
+        set in one of several fields."""
+        hops = [_is_address(c) for c in _actions(entry) if c[0] in NEXT_HOP_ACTIONS]
+        ends_at_0 = any(
+            name == "set-local-preference"
+            and re.match(r"-|\+?0*$", value["local-pref"])
+            for name, value in _actions(entry)
+        )
+        words = [v for n, v in _actions(entry) if n == ENCAPSULATION]
+        for later in self.data["entry"]:
+            if later["sequence"] <= entry["sequence"]:
+                continue
+            for one in _actions(later):
+                name, value = one
+                if hops and name in NEXT_HOP_ACTIONS:
+                    if not (all(hops) and _is_address(one)):
+                        raise Refused(
+                            "entry %d says the next hop again: what the first one "
+                            "said stays beside it today" % later["sequence"]
+                        )
+                if ends_at_0 and name == "set-local-preference":
+                    if value["local-pref"][0] in "+-":
+                        raise Refused(
+                            "entry %d changes the local preference again: 0 counts "
+                            "as none today" % later["sequence"]
+                        )
+                if name == ENCAPSULATION and any(value != w for w in words):
+                    raise Refused(
+                        "entry %d says another encapsulation: both count today"
+                        % later["sequence"]
+                    )
+            asked = {
+                c["condition"].split(":", 1)[1]
+                for c in later.get("match-condition", [])
+            }
+            if hops and asked & NEXT_HOP_CONDITIONS:
+                raise Refused(
+                    "entry %d asks for the next hop that an entry before it set"
+                    % later["sequence"]
+                )
 
     def _metric_of_a_protocol(self, metric):
         "Refuse a metric that ospfd, ospf6d or isisd do not take."
@@ -1635,6 +1682,47 @@ class Map:
             into.put(into.action, path + ("bandwidth",), value["bandwidth"])
         if value.get("two-octet-as-specific"):
             into.put(into.action, path + ("non-transitive",), [None])
+
+
+# the next hop of BGP is in several fields
+NEXT_HOP_ACTIONS = {
+    "ipv4-next-hop",
+    "set-ipv4-nexthop",
+    "ipv6-next-hop",
+    "ipv6-nexthop-global",
+    "ipv6-peer-address",
+    "ipv6-prefer-global",
+    "ipv4-vpn-address",
+    "ipv6-vpn-address",
+}
+NEXT_HOP_CONDITIONS = {
+    "ipv4-next-hop-list",
+    "ipv6-next-hop-list",
+    "ipv4-next-hop-prefix-list",
+    "ipv6-next-hop-prefix-list",
+    "ipv4-next-hop-type",
+    "ipv6-next-hop-type",
+    "ipv4-nexthop",
+    "ipv6-nexthop",
+    "interface",
+}
+ENCAPSULATION = "set-l3vpn-nexthop-encapsulation"
+
+
+def _actions(entry):
+    "(clause, value) of each action of an entry of today, without modules."
+    return [
+        (c["action"].split(":", 1)[1], _plain_keys(c.get("rmap-set-action", {})))
+        for c in entry.get("set-action", [])
+    ]
+
+
+def _is_address(action):
+    "Whether an action on the next hop names an address, and no other word."
+    name, value = action
+    if name in ("ipv6-peer-address", "ipv6-prefer-global"):
+        return name == "ipv6-prefer-global"
+    return value.get("ipv4-nexthop") not in ("peer-address", "unchanged")
 
 
 def distinguisher(text):
