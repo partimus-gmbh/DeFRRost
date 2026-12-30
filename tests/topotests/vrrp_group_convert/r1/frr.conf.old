@@ -1,0 +1,23 @@
+! Interfaces as a release with VRRP groups on them wrote them.
+!
+interface r1-eth0
+ ip address 10.0.2.11/24
+ ipv6 address 2001:db8:2::11/64
+ vrrp 5 version 3
+ vrrp 5 priority 200
+ vrrp 5 advertisement-interval 500
+ vrrp 5 ip 10.0.2.1
+ vrrp 5 ipv6 fe80::5
+ vrrp 5 ipv6 2001:db8:2::1
+exit
+!
+interface r1-eth1
+ ip address 10.0.3.11/24
+ vrrp 6 version 2
+ vrrp 6 priority 200
+ vrrp 6 ip 10.0.3.1
+ vrrp 6 ip 10.0.3.2
+ vrrp 7 ip 10.0.3.7
+ no vrrp 7
+exit
+!
