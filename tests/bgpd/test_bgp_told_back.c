@@ -12,6 +12,10 @@
  * settings go through every sequence of STEPS changes. After each one a neighbor has all routes but its own where it is
  * not told it, a change of the answer alone announces its routes again, and the
  * first two share an update group as long as both are told all.
+ *
+ * A neighbor that has to be alone in its update group is kept apart from another
+ * one with the same settings by the comparison of the two groups too, not by the
+ * hash alone, which can be the same for both.
  */
 
 #include <zebra.h>
@@ -151,6 +155,80 @@ static bool run_all(size_t first)
 	return !wrong;
 }
 
+enum reason {
+	ALONE_UNLIMITED,
+	ALONE_LONESOUL,
+	ALONE_MAX_PREFIX_OUT,
+	ALONE_GRACEFUL_SHUTDOWN,
+	ALONE_ORF,
+	ALONE_COUNT
+};
+
+static const char *const reasons[ALONE_COUNT] = {
+	[ALONE_UNLIMITED] = "allow-own-as unlimited",
+	[ALONE_LONESOUL] = "advertise-routes-back false",
+	[ALONE_MAX_PREFIX_OUT] = "a maximum of prefixes",
+	[ALONE_GRACEFUL_SHUTDOWN] = "graceful shutdown",
+	[ALONE_ORF] = "a prefix list from the neighbor",
+};
+
+static void reason_write(struct peer *peer, enum reason reason, bool on)
+{
+	uint64_t *af_flags = &peer->af_flags[AFI_IP][SAFI_UNICAST];
+	const uint16_t orf = PEER_CAP_ORF_PREFIX_RM_ADV | PEER_CAP_ORF_PREFIX_SM_RCV;
+
+	switch (reason) {
+	case ALONE_UNLIMITED:
+		peer->own_as[AFI_IP][SAFI_UNICAST].allowance.kind = on ? OWN_AS_UNLIMITED
+								       : OWN_AS_NONE;
+		break;
+	case ALONE_LONESOUL:
+		COND_FLAG(peer->flags, PEER_FLAG_LONESOUL, on);
+		break;
+	case ALONE_MAX_PREFIX_OUT:
+		COND_FLAG(*af_flags, PEER_FLAG_MAX_PREFIX_OUT, on);
+		peer->pmax_out[AFI_IP][SAFI_UNICAST] = on ? 10 : 0;
+		break;
+	case ALONE_GRACEFUL_SHUTDOWN:
+		COND_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN, on);
+		break;
+	case ALONE_ORF:
+		COND_FLAG(peer->af_cap[AFI_IP][SAFI_UNICAST], orf, on);
+		break;
+	case ALONE_COUNT:
+		break;
+	}
+}
+
+/* The groups of the first two neighbors, which have the same settings, as the table compares them. */
+static bool groups_match(void)
+{
+	struct peer_af *paf = paf_of(0);
+
+	for (size_t i = 0; i < 2; i++)
+		update_group_adjust_peer(paf_of(i));
+	return bgp->update_groups[paf->afid]->hash_cmp(PAF_SUBGRP(paf)->update_group,
+						       PAF_SUBGRP(paf_of(1))->update_group);
+}
+
+static bool alone(enum reason reason)
+{
+	bool ok;
+
+	for (size_t i = 0; i < 2; i++) {
+		setting_write(i, &settings[0]);
+		event_cancel(&paf_of(i)->t_announce_route);
+		reason_write(peers[i], reason, false);
+	}
+	ok = groups_match();
+	for (size_t i = 0; i < 2; i++)
+		reason_write(peers[i], reason, true);
+	ok &= !groups_match();
+	for (size_t i = 0; i < 2; i++)
+		reason_write(peers[i], reason, false);
+	return ok & groups_match();
+}
+
 static void route_make(size_t i)
 {
 	struct bgp_path_info *path;
@@ -231,6 +309,12 @@ int main(int argc, char **argv)
 
 	for (size_t i = 0; i < array_size(settings); i++)
 		ok &= result(names[i], run_all(i));
+	for (enum reason reason = 0; reason < ALONE_COUNT; reason++) {
+		bool apart = alone(reason);
+
+		printf("alone in its group, %s: %s\n", reasons[reason], apart ? "OK" : "failed");
+		ok &= apart;
+	}
 
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		update_group_remove_peer_afs(peers[i]);

@@ -18,3 +18,11 @@ for case in [
     "unlimited, side by side",
 ]:
     TestBgpToldBack.okfail("told back, %s" % case)
+for reason in [
+    "allow-own-as unlimited",
+    "advertise-routes-back false",
+    "a maximum of prefixes",
+    "graceful shutdown",
+    "a prefix list from the neighbor",
+]:
+    TestBgpToldBack.okfail("alone in its group, %s" % reason)
