@@ -54,6 +54,9 @@ struct external_info {
 	/* Persistent default route. */
 	bool default_always;
 
+	/* The session with the zebra that gave it, zclient_told_now(). */
+	uint32_t told;
+
 	/*
 	 * Indicates whether this is external information related to an NSSA
 	 * range.
