@@ -464,41 +464,31 @@ struct ospf_external *ospf_external_add(struct ospf *ospf, uint8_t type,
 }
 
 /*
- * Walk all the ei received from zebra for a route type and apply
- * default route-map.
+ * Whether the policy of the default route accepts a route of a type: one of any
+ * instance is enough.
  */
-bool ospf_external_default_routemap_apply_walk(struct ospf *ospf,
-					       struct list *ext_list,
+bool ospf_external_default_routemap_apply_walk(struct ospf *ospf, struct list *ext_list,
 					       struct external_info *default_ei)
 {
 	struct listnode *node;
 	struct ospf_external *ext;
 	struct route_node *rn;
-	struct external_info *ei = NULL;
-	int ret = 0;
+	struct external_info *ei;
 
 	for (ALL_LIST_ELEMENTS_RO(ext_list, node, ext)) {
 		if (!ext->external_info)
 			continue;
 
-		for (rn = route_top(ext->external_info); rn;
-		     rn = route_next(rn)) {
+		for (rn = route_top(ext->external_info); rn; rn = route_next(rn)) {
 			ei = rn->info;
-			if (!ei)
+			if (!ei || !ospf_external_info_apply_default_routemap(ospf, ei, default_ei))
 				continue;
-			ret = ospf_external_info_apply_default_routemap(
-				ospf, ei, default_ei);
-			if (ret)
-				break;
+			if (IS_DEBUG_OSPF_DEFAULT_INFO)
+				zlog_debug("Default originate routemap permit ei: %pI4(%s)",
+					   &ei->p.prefix, ospf_vrf_id_to_name(ospf->vrf_id));
+			route_unlock_node(rn);
+			return true;
 		}
-	}
-
-	if (ret && ei) {
-		if (IS_DEBUG_OSPF_DEFAULT_INFO)
-			zlog_debug("Default originate routemap permit ei: %pI4(%s)",
-				   &ei->p.prefix,
-				   ospf_vrf_id_to_name(ospf->vrf_id));
-		return true;
 	}
 
 	return false;
@@ -1300,6 +1290,30 @@ int ospf_zebra_gr_disable(struct ospf *ospf)
 	return ospf_zebra_gr_update(ospf, ZEBRA_CLIENT_GR_DISABLE, 0);
 }
 
+/*
+ * A route is about to replace every one that there is for its prefix. The
+ * default route can be there for one of them alone, as when it is withdrawn.
+ */
+static void default_route_ask_replaced(struct ospf *ospf, struct prefix_ipv4 *p)
+{
+	struct external_info *ei;
+	struct ospf_external *ext;
+	struct listnode *node;
+
+	if (is_default_prefix4(p))
+		return;
+	for (int type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
+		if (!ospf->external[type])
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(ospf->external[type], node, ext)) {
+			ei = ospf_external_info_lookup(ospf, type, ext->instance, p);
+			if (ei)
+				ospf_external_lsa_default_routemap_apply(ospf, ei,
+									 ZEBRA_REDISTRIBUTE_ROUTE_DEL);
+		}
+	}
+}
+
 /* Zebra route add and delete treatment. */
 static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 {
@@ -1361,6 +1375,8 @@ static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 		/* Protocol tag overwrites all other tag value sent by zebra */
 		if (ospf->dtag[rt_type] > 0)
 			api.tag = ospf->dtag[rt_type];
+
+		default_route_ask_replaced(ospf, &p);
 
 		/*
 		 * Given zebra sends an update for a prefix via an ADD message, it

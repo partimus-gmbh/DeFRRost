@@ -217,6 +217,31 @@ def test_default_route(tgen):
     assert wait_externals(r2, EXTERNALS) is None
 
 
+def test_default_route_of_a_changed_route(tgen):
+    """A route that DEFAULT accepts gets a tag that it rejects: the default route
+    goes, though no route was withdrawn."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    route = (
+        "/frr-vrf:vrf[name='default']/frr-static:static-routes"
+        "/route[prefix='10.0.3.0/24']/blackhole/tag"
+    )
+    data = {
+        "frr-policy:entry": [
+            {"name": "watch", "from": {"tag": 42}, "action": {"type": "accept"}}
+        ]
+    }
+    native_edit_ok(r1, "replace", entry("DEFAULT", "watch"), data)
+    assert wait_externals(r2, STATICS) is None
+    for tag, expected in ((42, EXTERNALS), (43, STATICS), (42, EXTERNALS)):
+        native_edit_ok(r1, "merge", route, {"frr-static:tag": tag})
+        assert wait_externals(r2, expected) is None, "tag %s" % tag
+    native_edit_ok(r1, "remove", route)
+    assert wait_externals(r2, STATICS) is None
+    data = {"frr-policy:entry": DEFAULT["entry"]}
+    native_edit_ok(r1, "replace", entry("DEFAULT", "watch"), data)
+    assert wait_externals(r2, EXTERNALS) is None
+
+
 def test_area_lists(tgen):
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     policy(

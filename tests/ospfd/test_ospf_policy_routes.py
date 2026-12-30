@@ -34,6 +34,9 @@ for end in (
 for case in (
     "default: an instance with a number asks the policy",
     "default: and follows an accept",
+    "default: one instance of a type that accepts is enough",
+    "default: the question holds no route",
+    "default: no instance accepts",
 ):
     TestOspfPolicyRoutes.okfail(case)
 TestOspfPolicyRoutes.exit_cleanly()

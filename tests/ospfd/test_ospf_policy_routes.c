@@ -17,6 +17,7 @@
 #include "printfrr.h"
 #include "privs.h"
 #include "policy_config.h"
+#include "table.h"
 #include "vrf.h"
 
 #include "ospfd/ospfd.h"
@@ -268,6 +269,70 @@ static void check_default_of_instance(void)
 	      ospf_external_info_apply_default_routemap(ospf, ei, default_ei));
 }
 
+/* A commit after which MAP accepts the routes that have the tag. */
+static void policy_for_tag(route_tag_t tag)
+{
+	struct policy_builder *builder = policy_builder_new();
+
+	policy_builder_entry(builder, "tag", POLICY_ACCEPT);
+	policy_builder_condition(builder, &ospf_policy_tag, number(tag));
+	(void)policy_builder_default(builder, POLICY_REJECT);
+	policy_commit_begin();
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, MAP),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+	policy_commit_end();
+}
+
+/* The default route is there while a route of any instance is accepted, wherever it stands. */
+static void check_default_of_all_instances(void)
+{
+	static const unsigned short instances[] = { 1, 2, 3 };
+	struct ospf *ospf = ospf_new_alloc(4, VRF_DEFAULT_NAME);
+	struct external_info *default_ei;
+	struct in_addr nexthop = { .s_addr = INADDR_ANY };
+	struct route_node *nodes[array_size(instances)];
+	struct prefix_ipv4 p;
+	unsigned int locks;
+	bool there, ok = true, locked = true;
+
+	ospf->default_originate = DEFAULT_ORIGINATE_ZEBRA;
+	default_ei = route_add(ospf, DEFAULT_ROUTE, "0.0.0.0/0");
+	assert(default_ei && str2prefix_ipv4("10.154.0.0/24", &p));
+	ospf_policy_bind(&ospf_redist_add(ospf, DEFAULT_ROUTE, 0)->policy, MAP);
+	/* the tag of a route is the number of its instance */
+	for (size_t i = 0; i < array_size(instances); i++) {
+		(void)ospf_external_info_add(ospf, ZEBRA_ROUTE_TABLE, instances[i], p, 0, nexthop,
+					     instances[i], ROUTE_METRIC);
+		nodes[i] = route_node_lookup(ospf_external_lookup(ospf, ZEBRA_ROUTE_TABLE,
+								  instances[i])
+						     ->external_info,
+					     (struct prefix *)&p);
+		assert(nodes[i]);
+	}
+
+	for (size_t i = 0; i < array_size(instances); i++) {
+		policy_for_tag(instances[i]);
+		locks = route_node_get_lock_count(nodes[i]);
+		there = ospf_external_default_routemap_apply_walk(ospf,
+								  ospf->external[ZEBRA_ROUTE_TABLE],
+								  default_ei);
+		if (!there)
+			printf("   the route of instance %u alone is accepted, no default route\n",
+			       instances[i]);
+		ok = ok && there;
+		locked = locked && route_node_get_lock_count(nodes[i]) == locks;
+	}
+	check("default: one instance of a type that accepts is enough", ok);
+	check("default: the question holds no route", locked);
+	policy_for_tag(99);
+	check("default: no instance accepts",
+	      !ospf_external_default_routemap_apply_walk(ospf, ospf->external[ZEBRA_ROUTE_TABLE],
+							 default_ei));
+	for (size_t i = 0; i < array_size(instances); i++)
+		route_unlock_node(nodes[i]);
+}
+
 int main(int argc, char **argv)
 {
 	struct ospf *ospf;
@@ -282,5 +347,6 @@ int main(int argc, char **argv)
 	check_zebra_tag(ospf);
 	check_default(ospf);
 	check_default_of_instance();
+	check_default_of_all_instances();
 	return failed ? 1 : 0;
 }
