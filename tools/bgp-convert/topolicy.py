@@ -30,6 +30,7 @@ NAME = re.compile(r"[!#-&(-\[\]-~]{1,128}")
 NOT_CALLED = "a %s is not converted: write what it does as entries"
 UNDEFINED = "names the %s %s, which is not there"
 TAKEN = "the new name %s of %s %s is taken already"
+THERE = "the new name %s of a %s is there in /policy already"
 BAD_NAME = "the name %r: a name has 1 to 128 printable characters, none a space, a quote or a backslash"
 EMPTY = "has no entry: that is no list in one place and every route in another"
 BEFORE = "entry %s denies before entry %s permits: a set has no order"
@@ -368,13 +369,17 @@ def permits(entries):
 class Tree:
     "The lists and statements of /policy that a conversion makes."
 
-    def __init__(self):
+    def __init__(self, there):
+        # what the file has below /policy already stays as it is
+        self.there = there
         self.lists = {}
 
     def add(self, kind, name, data):
         """Hold data under name, unless it is there with other data."""
         if NAME.fullmatch(name) is None:
             raise Refused(BAD_NAME % name)
+        if any(one["name"] == name for one in self.there.get(kind, [])):
+            raise Refused(THERE % (name, kind))
         held = self.lists.setdefault(kind, {})
         if name in held and held[name] != data:
             raise Refused(TAKEN % (name, "a", kind))
@@ -382,11 +387,13 @@ class Tree:
         return name
 
     def data(self):
-        return {
-            kind: [dict({"name": n}, **held[n]) for n in sorted(held)]
-            for kind, held in sorted(self.lists.items())
-            if held
-        }
+        out = copy.deepcopy(self.there)
+        for kind, held in sorted(self.lists.items()):
+            if held:
+                out[kind] = out.get(kind, []) + [
+                    dict({"name": n}, **held[n]) for n in sorted(held)
+                ]
+        return out
 
 
 KIND = {
@@ -402,7 +409,7 @@ class Lists:
 
     def __init__(self, doc, lines, result):
         self.result = result
-        self.tree = Tree()
+        self.tree = Tree(doc.get(TOP, {}))
         self.used = set()
         self.old = {}
         self.line = {}
@@ -683,7 +690,10 @@ class Lists:
                 value = ("large",) + tuple(
                     old[k] for k in ("global-admin", "local-data-1", "local-data-2")
                 )
-            self.tree.add(kind, name, {"value": values_data([value])})
+            try:
+                self.tree.add(kind, name, {"value": values_data([value])})
+            except Refused as err:
+                self.result.refuse(self.line[(kind, name)], str(err))
 
     def rest(self):
         """The lists that nothing names: a set where the list is one, so
@@ -1638,10 +1648,7 @@ class Conversion:
         renamed = self._prefix_uses()
         for one in self.maps:
             one.convert()
-        try:
-            self.lists.aliases()
-        except Refused as err:
-            self.result.refuse(0, str(err))
+        self.lists.aliases()
         self.lists.rest()
         if self.result.refusals:
             return None
