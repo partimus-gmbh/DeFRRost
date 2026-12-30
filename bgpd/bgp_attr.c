@@ -1289,6 +1289,24 @@ void bgp_attr_dup_into(struct attr *to, const struct attr *from)
 		to->extra = bgp_attr_extra_dup(to->extra);
 }
 
+void bgp_attr_working_copy(struct attr *copy, const struct attr *from)
+{
+	bgp_attr_dup_into(copy, from);
+}
+
+void bgp_attr_working_copy_take(struct attr *to, struct attr *copy)
+{
+	bgp_attr_working_copy_drop(to);
+	*to = *copy;
+	*copy = (struct attr){};
+}
+
+void bgp_attr_working_copy_drop(struct attr *copy)
+{
+	bgp_attr_flush(copy);
+	*copy = (struct attr){};
+}
+
 /* Attribute hash routines. */
 static struct hash *attrhash;
 

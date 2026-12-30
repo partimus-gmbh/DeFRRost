@@ -246,6 +246,15 @@ extern void bgp_attr_extra_put(struct attr *attr);
 extern struct attr_extra *bgp_attr_extra_dup(const struct attr_extra *src);
 extern void bgp_attr_extra_discard(struct attr *attr);
 extern void bgp_attr_dup_into(struct attr *to, const struct attr *from);
+/*
+ * The attribute that a policy writes into, made of from for one question to
+ * the policy. It has one of two ends: what the policy accepted goes to the
+ * caller's attribute, whose own parts are freed, or it is dropped. from is
+ * the same behind the question, whatever the policy set and answered.
+ */
+extern void bgp_attr_working_copy(struct attr *copy, const struct attr *from);
+extern void bgp_attr_working_copy_take(struct attr *to, struct attr *copy);
+extern void bgp_attr_working_copy_drop(struct attr *copy);
 
 /*
  * The attributes of an UPDATE while the routes of one NLRI field are taken.
