@@ -732,6 +732,19 @@ nodist_tests_bgpd_test_bgp_working_copy_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_working_copy.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_policy_ask
+endif
+tests_bgpd_test_bgp_policy_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_policy_ask_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_policy_ask_SOURCES = \
+	tests/bgpd/test_bgp_policy_ask.c \
+	tests/bgpd/test_bgp_policy_clauses.c \
+	tests/bgpd/test_bgp_policy_clauses.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_policy_ask.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_policy_object
 endif
 tests_bgpd_test_bgp_policy_object_CFLAGS = $(TESTS_CFLAGS)

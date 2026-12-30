@@ -35,6 +35,7 @@ frr_northbound*
 /bgpd/test_bgp_dial_both_ends
 /bgpd/test_bgp_dial_pace
 /bgpd/test_bgp_bfd_decide
+/bgpd/test_bgp_policy_ask
 /bgpd/test_bgp_policy_object
 /bgpd/test_bgp_session_hold
 /bgpd/test_bgp_rd_assign
