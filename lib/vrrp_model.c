@@ -186,6 +186,11 @@ void vrrp_wait_text(char *buf, size_t size, const struct vrrp_wait *wait, const 
 	snprintfrr(buf, size, "%s on %s is that of %s", what, wait->use.interface, holder);
 }
 
+bool vrrp_addr_no_gateway(char *buf, size_t size, const struct prefix *addr)
+{
+	return false;
+}
+
 /*
  * The groups of a configuration.
  */

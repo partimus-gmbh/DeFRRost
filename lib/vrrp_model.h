@@ -85,6 +85,14 @@ extern void vrrp_users_decide(const struct vrrp_use *uses, size_t count, struct 
 extern void vrrp_wait_text(char *buf, size_t size, const struct vrrp_wait *wait,
 			   const char *holder);
 
+/*
+ * No host can have the first or the last IPv4 address of a subnet as its gateway: they
+ * are the network and the broadcast address. A subnet of length 31 or 32 has neither
+ * (RFC 3021), IPv6 has none. addr: with the length that it has on the device. True: buf
+ * says "10.0.2.255 is the broadcast address of 10.0.2.0/24".
+ */
+extern bool vrrp_addr_no_gateway(char *buf, size_t size, const struct prefix *addr);
+
 extern int vrrp_model_validate_candidate(const struct nb_config *candidate,
 					 const struct nb_config_cbs *changes, char *errmsg,
 					 size_t errmsg_len);
