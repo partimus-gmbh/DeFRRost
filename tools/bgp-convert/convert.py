@@ -146,25 +146,39 @@ def cmd_policy(args):
     if os.path.exists(args.file + BACKUP):
         print("%s is there already" % (args.file + BACKUP), file=sys.stderr)
         return 1
-    shutil.copy2(args.file, args.file + BACKUP)
-    replace(args.file, new)
+    try:
+        replace(args.file, new, args.file + BACKUP)
+    except OSError as err:
+        print("%s: not written: %s" % (args.file, err), file=sys.stderr)
+        return 1
     return 0
 
 
-def replace(path, text):
-    "Write text to path in one step, with the owner and the mode it has."
+def replace(path, text, backup):
+    """Write text to path in one step, with the owner and the mode it has,
+    and keep what it held as backup. When a step fails path is as it was,
+    and neither the backup nor the new file stays."""
     held = os.stat(path)
     handle, made = tempfile.mkstemp(
         prefix=os.path.basename(path), dir=os.path.dirname(os.path.abspath(path))
     )
-    with os.fdopen(handle, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    shutil.copystat(path, made)
-    if (held.st_uid, held.st_gid) != (os.geteuid(), os.getegid()):
-        os.chown(made, held.st_uid, held.st_gid)
-    os.replace(made, path)
+    leftover = [made]
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copystat(path, made)
+        if (held.st_uid, held.st_gid) != (os.geteuid(), os.getegid()):
+            os.chown(made, held.st_uid, held.st_gid)
+        leftover.append(backup)
+        shutil.copy2(path, backup)
+        os.replace(made, path)
+    except BaseException:
+        for name in leftover:
+            if os.path.exists(name):
+                os.unlink(name)
+        raise
 
 
 def validate(text, yang_dirs):
