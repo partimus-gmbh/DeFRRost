@@ -2875,7 +2875,9 @@ route with gateway IP.
    The skip-evpn-imported option prevents exporting a unicast route as a
    Type-5 route when its ultimate VRF-leak import parent is in the EVPN table.
    This prevents an EVPN-origin route leaked between VRFs from being
-   re-exported into EVPN.
+   re-exported into EVPN. The same holds for a type-5 route in VPN form, with an
+   MPLS label or an SRv6 SID and no VXLAN encapsulation, which a VRF imports from
+   the VPN table by a route target.
 
    Selected IPv4/IPv6 VPN routes can also be exported to EVPN as type-5
    routes. EVPN export route targets are attached according to the IP-VRF

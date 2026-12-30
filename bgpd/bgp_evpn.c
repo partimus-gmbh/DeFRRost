@@ -787,16 +787,28 @@ static bool bgp_evpn_wildcard_rt_local_admin_from_eval(uint8_t type,
 	return true;
 }
 
+/*
+ * Whether pi, a path of a tenant, was an EVPN route when this router received it,
+ * over any number of leaks. An IP prefix route in VPN form comes in through its copy
+ * in the VPN table, where the parents of an import end.
+ */
+static bool path_came_from_evpn(struct bgp_path_info *pi)
+{
+	const struct bgp_path_info *source = bgp_get_imported_bpi_ultimate(pi);
+
+	return source != pi && (is_pi_family_evpn(source) || vpn_path_is_evpn_projection(source));
+}
+
 /* Flag if the route is injectable into EVPN.
  *
  * A direct EVPN import into VRF1 retains the legacy unconditional suppression.
- * For other multilevel leak like VRF1->VRF2 and VRF1->VRF2->VRF3 , suppression
- * is only with "skip-evpn-imported" cli option, by default the route will be
- * injected.
+ * For other multilevel leak like VRF1->VRF2 and VRF1->VRF2->VRF3, and for an
+ * import of a route in VPN form, suppression is only with "skip-evpn-imported",
+ * by default the route will be injected.
  *
  * skipped: a path is left out for that option.
  */
-static bool type5_source_from_evpn(struct bgp *bgp_vrf, afi_t afi, const struct bgp_path_info *pi,
+static bool type5_source_from_evpn(struct bgp *bgp_vrf, afi_t afi, struct bgp_path_info *pi,
 				   bool *skipped)
 {
 	struct bgp_path_info *parent_pi;
@@ -813,8 +825,7 @@ static bool type5_source_from_evpn(struct bgp *bgp_vrf, afi_t afi, const struct 
 			return true;
 	}
 
-	*skipped = bgp_evpn_suppress_import_from_evpn(bgp_vrf, afi) &&
-		   IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi);
+	*skipped = bgp_evpn_suppress_import_from_evpn(bgp_vrf, afi) && path_came_from_evpn(pi);
 	return *skipped;
 }
 
@@ -2607,7 +2618,7 @@ static struct bgp_evpn_type5_facts type5_family_facts(struct bgp *bgp_vrf,
 /* The same with what it reads of pi. */
 static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts facts,
 						    struct bgp *bgp_vrf, afi_t afi,
-						    const struct bgp_path_info *pi, bool *skipped)
+						    struct bgp_path_info *pi, bool *skipped)
 {
 	facts.unusable = CHECK_FLAG(pi->flags,
 				    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED) ||
