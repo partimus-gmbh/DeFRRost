@@ -398,6 +398,7 @@ tests/bgpd/test_bgp_clause_aigp.c
 tests/bgpd/test_bgp_clause_counts.c
 tests/bgpd/test_bgp_clause_evpn.c
 tests/bgpd/test_bgp_clause_ext_community.c
+tests/bgpd/test_bgp_clause_neighbor.c
 tests/bgpd/test_bgp_clause_next_hop.c
 tests/bgpd/test_bgp_clause_next_hop_set.c
 tests/bgpd/test_bgp_clause_prefix.c
