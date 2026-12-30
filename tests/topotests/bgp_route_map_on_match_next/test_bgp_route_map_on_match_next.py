@@ -22,7 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -101,10 +101,8 @@ def test_bgp_route_map_on_match_next():
     edit_ok(
         router2,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM", policy_model.entry(10, exit_policy="next"))
-        ),
+        ROOT,
+        policy(statement("RM", entry(10, {}, "next-entry"))),
     )
 
     # Check that metric is 20 and weight is 100 for the received prefix

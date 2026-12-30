@@ -16,7 +16,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
@@ -56,107 +56,29 @@ def test_route_map_check_unused():
 
     def _check_unused_route_maps():
         output = json.loads(r1.vtysh_cmd("show route-map-unused json"))
-        expected = {
-            "zebra": {
-                "test1": {
-                    "invoked": 0,
-                    "disabledOptimization": False,
-                    "processedChange": False,
-                    "useCount": 0,
-                    "rules": [
-                        {
-                            "sequenceNumber": 10,
-                            "type": "permit",
-                            "invoked": 0,
-                            "cpuTimeMS": 0,
-                            "inactiveClauses": [
-                                {
-                                    "clause": policy_model.action_name("weight"),
-                                    "reason": "not applied by this daemon",
-                                }
-                            ],
-                            "matchClauses": [],
-                            "setClauses": [],
-                            "action": "Exit routemap",
-                        }
-                    ],
-                    "cpuTimeMS": 0,
-                },
-                "test2": {
-                    "invoked": 0,
-                    "disabledOptimization": False,
-                    "processedChange": False,
-                    "useCount": 0,
-                    "rules": [
-                        {
-                            "sequenceNumber": 10,
-                            "type": "permit",
-                            "invoked": 0,
-                            "cpuTimeMS": 0,
-                            "inactiveClauses": [
-                                {
-                                    "clause": policy_model.action_name("weight"),
-                                    "reason": "not applied by this daemon",
-                                }
-                            ],
-                            "matchClauses": [],
-                            "setClauses": [],
-                            "action": "Exit routemap",
-                        }
-                    ],
-                    "cpuTimeMS": 0,
-                },
-                "test3": {
-                    "invoked": 0,
-                    "disabledOptimization": False,
-                    "processedChange": False,
-                    "useCount": 0,
-                    "rules": [
-                        {
-                            "sequenceNumber": 10,
-                            "type": "permit",
-                            "invoked": 0,
-                            "cpuTimeMS": 0,
-                            "inactiveClauses": [
-                                {
-                                    "clause": policy_model.action_name("weight"),
-                                    "reason": "not applied by this daemon",
-                                }
-                            ],
-                            "matchClauses": [],
-                            "setClauses": [],
-                            "action": "Exit routemap",
-                        }
-                    ],
-                    "cpuTimeMS": 0,
-                },
-                "test4": {
-                    "invoked": 0,
-                    "disabledOptimization": False,
-                    "processedChange": False,
-                    "useCount": 0,
-                    "rules": [
-                        {
-                            "sequenceNumber": 10,
-                            "type": "permit",
-                            "invoked": 0,
-                            "cpuTimeMS": 0,
-                            "inactiveClauses": [
-                                {
-                                    "clause": policy_model.action_name("weight"),
-                                    "reason": "not applied by this daemon",
-                                }
-                            ],
-                            "matchClauses": [],
-                            "setClauses": [],
-                            "action": "Exit routemap",
-                        }
-                    ],
-                    "cpuTimeMS": 0,
-                },
-            },
-            "bgpd": {},
-        }
+        expected = {"zebra": {}, "bgpd": {}}
+        for weight in range(1, 5):
+            expected["zebra"]["test%d" % weight] = {
+                "invoked": 0,
+                "useCount": 0,
+                "rules": [
+                    {
+                        "sequenceNumber": 1,
+                        "name": "10",
+                        "type": "accept",
+                        "invoked": 0,
+                        "inactiveClauses": [
+                            {
+                                "clause": "weight",
+                                "reason": "not applied by this daemon",
+                            }
+                        ],
+                        "matchClauses": [],
+                        "setClauses": [],
+                    }
+                ],
+                "defaultAction": {"type": "reject", "invoked": 0, "setClauses": []},
+            }
 
         return topotest.json_cmp(output, expected, exact=True)
 
@@ -167,9 +89,7 @@ def test_route_map_check_unused():
 
 def route_map(name, weight):
     "The route-map name, entry 10 permits and sets weight."
-    set_weight = policy_model.action("weight", weight)
-    entry = policy_model.entry(10, "permit", actions=[set_weight])
-    return policy_model.route_maps(policy_model.route_map(name, entry))
+    return policy(statement(name, entry(10, {}, {"weight": weight})))
 
 
 def test_route_map_bound_before_it_exists():
@@ -183,7 +103,7 @@ def test_route_map_bound_before_it_exists():
     r1 = tgen.gears["r1"]
 
     for name in ("test3", "test4"):
-        edit_ok(r1, "delete", policy_model.at_route_map(name))
+        edit_ok(r1, "delete", at_statement(name))
     r1.vtysh_cmd(
         """
     configure terminal
@@ -193,7 +113,7 @@ def test_route_map_bound_before_it_exists():
     """
     )
     for name, weight in (("test3", 3), ("test4", 4), ("test5", 5)):
-        edit_ok(r1, "merge", policy_model.ROUTE_MAPS, route_map(name, weight))
+        edit_ok(r1, "merge", ROOT, route_map(name, weight))
 
     def _bgpd_unused():
         output = json.loads(r1.vtysh_cmd("show route-map-unused json"))

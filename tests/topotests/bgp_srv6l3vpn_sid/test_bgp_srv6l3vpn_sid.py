@@ -36,7 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
@@ -49,16 +49,16 @@ from lib.common_config import (
 from lib.checkping import check_ping
 from lib.mgmt_edit import edit_ok
 
-RMAP = policy_model.at_route_map("rmap")
+RMAP = at_statement("rmap")
 
 
-def rmap_entry(entry):
+def rmap_entry(only):
     "The route-map rmap with the one entry given, as data of a merge."
-    return policy_model.route_maps(policy_model.route_map("rmap", entry))
+    return policy(statement("rmap", only, default="reject"))
 
 
 def match_vpn_dataplane(kind):
-    return [policy_model.match("match-vpn-dataplane", kind)]
+    return {"vpn-dataplane": kind}
 
 
 def build_topo(tgen):
@@ -821,17 +821,16 @@ def test_sid_r2_add_route_map_to_priorize_mpls_entry():
     edit_ok(
         r2,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "rmap",
-                policy_model.entry(
+                entry(
                     10,
-                    "permit",
-                    matches=match_vpn_dataplane("mpls"),
-                    actions=[policy_model.action("set-local-preference", "250")],
+                    match_vpn_dataplane("mpls"),
+                    {"local-preference": {"set": 250}},
                 ),
-                policy_model.entry(20, "permit"),
+                entry(20, {}),
             )
         ),
     )
@@ -1299,10 +1298,8 @@ def test_sid_configure_r2_listener_with_route_map_import_drop_mpls():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        rmap_entry(
-            policy_model.entry(1, "permit", matches=match_vpn_dataplane("srv6"))
-        ),
+        ROOT,
+        rmap_entry(entry(1, match_vpn_dataplane("srv6"))),
     )
     logger.info(
         "On r2, check that with a route-map match vpn dataplane srv6, only SRv6 prefix is imported on vrf20"
@@ -1324,8 +1321,8 @@ def test_sid_configure_r2_listener_with_route_map_import_drop_srv6():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        rmap_entry(policy_model.entry(1, matches=match_vpn_dataplane("mpls"))),
+        ROOT,
+        rmap_entry(entry(1, match_vpn_dataplane("mpls"))),
     )
     logger.info(
         "On r2, check that with a route-map match vpn dataplane mpls, only MPLS prefix is imported on vrf20"
@@ -1347,8 +1344,8 @@ def test_sid_configure_r2_listener_with_route_map_import_drop_srv6_and_mpls():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        rmap_entry(policy_model.entry(1, matches=match_vpn_dataplane("vxlan"))),
+        ROOT,
+        rmap_entry(entry(1, match_vpn_dataplane("vxlan"))),
     )
     logger.info(
         "On r2, check that with a route-map match vpn dataplane vxlan, no prefix is imported on vrf20"

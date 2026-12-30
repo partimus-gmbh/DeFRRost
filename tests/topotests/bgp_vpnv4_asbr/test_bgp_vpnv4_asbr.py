@@ -51,7 +51,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.bgpcheck import (
     check_show_bgp_vpn_prefix_found,
     check_show_bgp_vpn_prefix_not_found,
@@ -482,15 +482,8 @@ def test_aigp_vpn_increase():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "aigp-increase",
-                policy_model.entry(
-                    10, "permit", actions=[policy_model.action("aigp-metric", "+1")]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("aigp-increase", entry(10, {}, {"aigp-metric": {"add": 1}}))),
     )
     tgen.gears["r2"].vtysh_cmd(
         """
@@ -950,15 +943,12 @@ def test_filter_vpn_network_from_r1():
         edit_ok(
             r2,
             "merge",
-            policy_model.ROUTE_MAPS,
-            policy_model.route_maps(
-                policy_model.route_map(
+            ROOT,
+            policy(
+                statement(
                     "rmap",
-                    policy_model.entry(
-                        1,
-                        "deny",
-                        matches=[policy_model.match("ipv4-nexthop", "192.0.2.1")],
-                    ),
+                    entry(1, {"next-hop": {"address": "192.0.2.1"}}, "reject"),
+                    default="reject",
                 )
             ),
         )

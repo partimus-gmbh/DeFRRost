@@ -27,7 +27,17 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    found,
+    policy,
+    prefix_list,
+    running,
+    statement,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
@@ -42,16 +52,30 @@ from lib.mgmt_edit import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospf6d, pytest.mark.ospfd]
 
 
+def bind_policies(router, neighbors):
+    """The IPv4 policies of the neighbors, address to (import, export), take
+    the place of the bound ones in one commit."""
+    edits = []
+    held = []
+    for address, (import_policy, export_policy) in neighbors.items():
+        family = "/frr-bgp:bgp/neighbor[address='{}']/address-family/ipv4-unicast/"
+        for leaf in ("import-policy", "export-policy"):
+            xpath = vrf_xpath("default", family.format(address) + leaf)
+            edits.append(("remove", xpath, None))
+        leaves = {"import-policy": [import_policy], "export-policy": [export_policy]}
+        families = {"ipv4-unicast": leaves}
+        held.append({"address": address, "address-family": families})
+    vrf = {"name": "default", "frr-bgp:bgp": {"neighbor": held}}
+    edits.append(("merge", vrf_xpath("default"), {"frr-vrf:vrf": [vrf]}))
+    edits_ok(router, edits)
+
+
 def set_metric_in_running(router, rmap, sequence):
-    """The set-metric values of entry sequence of route-map rmap in mgmtd's
-    running configuration, None if the map, the entry or its set-metric is
-    not there."""
-    tree = datastore(router, "running", policy_model.ROUTE_MAPS)
-    entry = policy_model.entry_at(tree, "route-map", rmap, sequence)
-    if entry is None:
-        return None
-    values = policy_model.action_values(entry, "set-metric")
-    return values[0] if values else None
+    """The metric that entry sequence of policy rmap sets in mgmtd's running
+    configuration, None if the policy, the entry or its metric is not
+    there."""
+    held = found(running(router), "policy-statement", rmap, sequence) or {}
+    return held.get("action", {}).get("metric")
 
 
 #####################################################
@@ -575,117 +599,54 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "net1",
-                    policy_model.prefix(10, "permit", "192.168.101.0/24"),
-                ),
-                policy_model.prefix_list(
-                    "ipv4", "net2", policy_model.prefix(20, "permit", "192.168.1.0/24")
-                ),
-            ]
+        ROOT,
+        policy(
+            prefix_list("net1", "192.168.101.0/24"),
+            prefix_list("net2", "192.168.1.0/24"),
         ),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "setmetric-in",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("ipv4-prefix-list", "net1")],
-                    actions=[policy_model.action("set-metric", 111)],
-                ),
-                policy_model.entry(20, "permit"),
+                entry(10, {"prefix-list": "net1"}, {"metric": {"set": 111}}),
+                entry(20, {}),
             )
         ),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "setmetric-out",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("ipv4-prefix-list", "net2")],
-                    actions=[policy_model.action("set-metric", 1011)],
-                ),
-                policy_model.entry(20, "permit"),
+                entry(10, {"prefix-list": "net2"}, {"metric": {"set": 1011}}),
+                entry(20, {}),
             )
         ),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "addmetric-in",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-metric", add_metric=11)],
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("addmetric-in", entry(10, {}, {"metric": {"add": 11}}))),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "addmetric-out",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-metric", add_metric=12)],
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("addmetric-out", entry(10, {}, {"metric": {"add": 12}}))),
     )
 
-    edit_ok(
+    bind_policies(
         tgen.gears["r1"],
-        "merge",
-        vrf_xpath("default"),
         {
-            "frr-vrf:vrf": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "neighbor": [
-                            {
-                                "address": "192.168.0.2",
-                                "address-family": {
-                                    "ipv4-unicast": {
-                                        "import-route-map": "addmetric-in",
-                                        "export-route-map": "addmetric-out",
-                                    }
-                                },
-                            },
-                            {
-                                "address": "192.168.101.2",
-                                "address-family": {
-                                    "ipv4-unicast": {
-                                        "import-route-map": "setmetric-in",
-                                        "export-route-map": "setmetric-out",
-                                    }
-                                },
-                            },
-                        ]
-                    },
-                }
-            ]
+            "192.168.0.2": ("addmetric-in", "addmetric-out"),
+            "192.168.101.2": ("setmetric-in", "setmetric-out"),
         },
     )
 
@@ -723,117 +684,58 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "net1",
-                    policy_model.prefix(10, "permit", "192.168.201.0/24"),
-                ),
-                policy_model.prefix_list(
-                    "ipv4", "net2", policy_model.prefix(20, "permit", "192.168.2.0/24")
-                ),
-            ]
+        ROOT,
+        policy(
+            prefix_list("net1", "192.168.201.0/24"),
+            prefix_list("net2", "192.168.2.0/24"),
         ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "setmetric-in",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("ipv4-prefix-list", "net1")],
-                    actions=[policy_model.action("set-metric", 222)],
-                ),
-                policy_model.entry(20, "permit"),
+                entry(10, {"prefix-list": "net1"}, {"metric": {"set": 222}}),
+                entry(20, {}),
             )
         ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "setmetric-out",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("ipv4-prefix-list", "net2")],
-                    actions=[policy_model.action("set-metric", 2022)],
-                ),
-                policy_model.entry(20, "permit"),
+                entry(10, {"prefix-list": "net2"}, {"metric": {"set": 2022}}),
+                entry(20, {}),
             )
         ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "subtractmetric-in",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-metric", subtract_metric=22)],
-                ),
-            )
+        ROOT,
+        policy(
+            statement("subtractmetric-in", entry(10, {}, {"metric": {"subtract": 22}}))
         ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "subtractmetric-out",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-metric", subtract_metric=23)],
-                ),
-            )
+        ROOT,
+        policy(
+            statement("subtractmetric-out", entry(10, {}, {"metric": {"subtract": 23}}))
         ),
     )
 
-    edit_ok(
+    bind_policies(
         tgen.gears["r2"],
-        "merge",
-        vrf_xpath("default"),
         {
-            "frr-vrf:vrf": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "neighbor": [
-                            {
-                                "address": "192.168.0.1",
-                                "address-family": {
-                                    "ipv4-unicast": {
-                                        "import-route-map": "subtractmetric-in",
-                                        "export-route-map": "subtractmetric-out",
-                                    }
-                                },
-                            },
-                            {
-                                "address": "192.168.201.2",
-                                "address-family": {
-                                    "ipv4-unicast": {
-                                        "import-route-map": "setmetric-in",
-                                        "export-route-map": "setmetric-out",
-                                    }
-                                },
-                            },
-                        ]
-                    },
-                }
-            ]
+            "192.168.0.1": ("subtractmetric-in", "subtractmetric-out"),
+            "192.168.201.2": ("setmetric-in", "setmetric-out"),
         },
     )
 
@@ -854,13 +756,13 @@ def test_bgp_metric_config():
     assertmsg = (
         "'set metric 111' configuration applied to R1, but not visible in configuration"
     )
-    assert setmetric111 == {"value": 111}, assertmsg
+    assert setmetric111 == {"set": 111}, assertmsg
 
     setmetric222 = set_metric_in_running(tgen.gears["r2"], "setmetric-in", 10)
     assertmsg = (
         "'set metric 222' configuration applied to R2, but not visible in configuration"
     )
-    assert setmetric222 == {"value": 222}, assertmsg
+    assert setmetric222 == {"set": 222}, assertmsg
 
 
 def test_bgp_metric_add_config():
@@ -878,7 +780,7 @@ def test_bgp_metric_add_config():
     assertmsg = (
         "'set metric +11' configuration applied to R1, but not visible in configuration"
     )
-    assert setmetricP11 == {"add-metric": 11}, assertmsg
+    assert setmetricP11 == {"add": 11}, assertmsg
 
 
 def test_bgp_metric_subtract_config():
@@ -896,7 +798,7 @@ def test_bgp_metric_subtract_config():
     assertmsg = (
         "'set metric -22' configuration applied to R2, but not visible in configuration"
     )
-    assert setmetricM22 == {"subtract-metric": 22}, assertmsg
+    assert setmetricM22 == {"subtract": 22}, assertmsg
 
 
 def test_bgp_set_metric():
@@ -944,22 +846,22 @@ def test_bgp_remove_metric_rmaps():
         [
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/import-policy",
                 None,
             ),
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/export-policy",
                 None,
             ),
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/import-policy",
                 None,
             ),
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/export-policy",
                 None,
             ),
         ],
@@ -967,36 +869,36 @@ def test_bgp_remove_metric_rmaps():
     edits_ok(
         tgen.gears["r1"],
         [
-            ("delete", policy_model.at_prefix_list("ipv4", "net2"), None),
-            ("delete", policy_model.at_prefix_list("ipv4", "net1"), None),
+            ("delete", at_prefix_list("net2"), None),
+            ("delete", at_prefix_list("net1"), None),
         ],
     )
-    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("setmetric-in"))
-    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("setmetric-out"))
-    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("addmetric-in"))
-    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("addmetric-out"))
+    edit_ok(tgen.gears["r1"], "delete", at_statement("setmetric-in"))
+    edit_ok(tgen.gears["r1"], "delete", at_statement("setmetric-out"))
+    edit_ok(tgen.gears["r1"], "delete", at_statement("addmetric-in"))
+    edit_ok(tgen.gears["r1"], "delete", at_statement("addmetric-out"))
 
     edits_ok(
         tgen.gears["r2"],
         [
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/import-policy",
                 None,
             ),
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/export-policy",
                 None,
             ),
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/import-policy",
                 None,
             ),
             (
                 "delete",
-                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/export-policy",
                 None,
             ),
         ],
@@ -1004,12 +906,12 @@ def test_bgp_remove_metric_rmaps():
     edits_ok(
         tgen.gears["r2"],
         [
-            ("delete", policy_model.at_prefix_list("ipv4", "net2"), None),
-            ("delete", policy_model.at_prefix_list("ipv4", "net1"), None),
+            ("delete", at_prefix_list("net2"), None),
+            ("delete", at_prefix_list("net1"), None),
         ],
     )
-    edit_ok(tgen.gears["r2"], "delete", policy_model.at_route_map("setmetric-in"))
-    edit_ok(tgen.gears["r2"], "delete", policy_model.at_route_map("setmetric-out"))
+    edit_ok(tgen.gears["r2"], "delete", at_statement("setmetric-in"))
+    edit_ok(tgen.gears["r2"], "delete", at_statement("setmetric-out"))
 
     # Clear IN the bgp neighbors to make sure the route-maps are applied
     tgen.net["r1"].cmd(

@@ -23,12 +23,19 @@ target and a site of origin whose types sort the other way round than the
 two clauses run, and goes on to entry 14, which denies a route that has both.
 """
 
+import copy
 import json
 import os
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    at_statement,
+    communities,
+    found,
+    large_communities,
+    running,
+)
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
@@ -60,28 +67,29 @@ ROUTES = {
     ),
 }
 
-# the entry, the set action, its value in frr.conf, another value
+
+def as2(administrator, number):
+    "One route target or route origin of a two octet AS."
+    return {"as2": [{"global-admin": administrator, "local-admin": number}]}
+
+
+# the color 01:101 by its octets
+COLOR_01_101 = [{"type": "0x03", "sub-type": "0x0b", "value": ["0x400000000065"]}]
+
+# the entry, what it does by the path below action, another value for that
 CLAUSES = [
-    (10, "as-path-exclude", "65010", "65011"),
-    (10, "as-path-replace", "any 65020", "any 65021"),
-    (10, "as-path-prepend", "65030 65010", "65031"),
-    (10, "comm-list-delete", "DEL", "NONE"),
-    (10, "set-community", "65002:20 65002:99", "65002:21"),
-    (10, "comm-list-add", "ADD", "OTHER"),
-    (10, "large-comm-list-delete", "DEL", "NONE"),
-    (
-        10,
-        "set-large-community",
-        "65002:0:20 65002:0:99",
-        "65002:0:21",
-    ),
-    (10, "set-extcommunity-none", True, None),
-    (10, "extended-comm-list-delete", "DEL", "NONE"),
-    (10, "set-extcommunity-rt", "65002:1", "65002:7"),
-    (10, "set-extcommunity-soo", "65002:2", "65002:8"),
-    (10, "set-extcommunity-color", "01:100", "01:101"),
-    (20, "comm-list-replace", "REPLACE", "OTHER"),
-    (20, "set-community", "65002:50 additive", "65002:51"),
+    (10, "as-path/exclude", {"as-number": [65011]}),
+    (10, "as-path/replace", {"any": [None], "with": 65021}),
+    (10, "as-path/prepend", {"as-number": 65031}),
+    (10, "community/set", communities("65002:21")),
+    (10, "community/set/list", "OTHER"),
+    (10, "large-community/set", large_communities("65002:0:21")),
+    (10, "extended-community/remove", None),
+    (10, "extended-community/add/route-target", as2(65002, 7)),
+    (10, "extended-community/add/route-origin", as2(65002, 8)),
+    (10, "extended-community/add/raw", COLOR_01_101),
+    (20, "community/set/list", "OTHER"),
+    (20, "community/set", communities("65002:51")),
 ]
 
 
@@ -142,21 +150,28 @@ def expect_route(router, sequence, metric, count=30):
     assert got == attributes, "%s with metric %s" % (prefix, metric)
 
 
-def clause(sequence, *actions):
-    "The merge of an entry's set actions, each as (name, value)."
-    return (
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                MAP,
-                policy_model.entry(
-                    sequence,
-                    actions=[policy_model.action(*action) for action in actions],
-                ),
-            )
-        ),
+def leaf_of(held, name, path):
+    "What holds the last node of path below action in the entry name, and that node."
+    node = next(e for e in held["entry"] if e["name"] == str(name))["action"]
+    *above, last = path.split("/")
+    for step in above:
+        node = node[step]
+    return node, last
+
+
+def write(router, held):
+    "The policy held takes the place of the one that is there."
+    edit_ok(
+        router, "replace", at_statement(MAP), {"frr-policy:policy-statement": [held]}
     )
+
+
+def with_metric(held, name, metric):
+    "The policy held whose entry name sets metric."
+    made = copy.deepcopy(held)
+    node, _ = leaf_of(made, name, "metric")
+    node["metric"] = {"set": metric}
+    return made
 
 
 @pytest.mark.parametrize("sequence", sorted(ROUTES))
@@ -164,34 +179,46 @@ def test_order_after_load(tgen, sequence):
     expect_route(tgen.gears["r2"], sequence, 100, count=90)
 
 
+@pytest.fixture(scope="module")
+def held(tgen):
+    "The policy as frr.conf has it."
+    return found(running(tgen.gears["r2"]), "policy-statement", MAP)
+
+
 @pytest.mark.parametrize(
-    "sequence,action,value,other",
-    [case for case in CLAUSES if case[3] is not None],
-    ids=lambda v: str(v).replace(" ", "_"),
+    "name,path,other",
+    [case for case in CLAUSES if case[2] is not None],
+    ids=lambda v: v if isinstance(v, str) else None,
 )
-def test_order_after_edit(tgen, metrics, sequence, action, value, other):
+def test_order_after_edit(tgen, metrics, held, name, path, other):
     "Another value and the first one again: the route is the same."
     r2 = tgen.gears["r2"]
     metric = next(metrics)
 
-    edit_ok(r2, *clause(sequence, (action, other)))
-    edit_ok(r2, *clause(sequence, (action, value), ("set-metric", metric)))
-    expect_route(r2, sequence, metric)
+    changed = copy.deepcopy(held)
+    node, last = leaf_of(changed, name, path)
+    node[last] = other
+    write(r2, changed)
+    write(r2, with_metric(held, name, metric))
+    expect_route(r2, name, metric)
 
 
 @pytest.mark.parametrize(
-    "sequence,action,value",
-    [case[:3] for case in CLAUSES],
-    ids=lambda v: str(v).replace(" ", "_"),
+    "name,path",
+    [case[:2] for case in CLAUSES],
+    ids=lambda v: v if isinstance(v, str) else None,
 )
-def test_order_after_removal(tgen, metrics, sequence, action, value):
+def test_order_after_removal(tgen, metrics, held, name, path):
     "Removed and configured again: the route is the same."
     r2 = tgen.gears["r2"]
     metric = next(metrics)
 
-    edit_ok(r2, "delete", policy_model.at_action(MAP, sequence, action))
-    edit_ok(r2, *clause(sequence, (action, value), ("set-metric", metric)))
-    expect_route(r2, sequence, metric)
+    changed = copy.deepcopy(held)
+    node, last = leaf_of(changed, name, path)
+    del node[last]
+    write(r2, changed)
+    write(r2, with_metric(held, name, metric))
+    expect_route(r2, name, metric)
 
 
 def test_match_after_sets(tgen):

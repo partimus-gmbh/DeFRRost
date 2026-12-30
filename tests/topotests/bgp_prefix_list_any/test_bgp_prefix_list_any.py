@@ -25,7 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, policy, prefix_list, written
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.mgmt_edit import edit_ok, edits_ok
 
@@ -75,72 +75,21 @@ def test_bgp_route_map_prefix_list():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Can't converge initial topology"
 
-    edits_ok(
-        r2,
-        [
-            (
-                "delete",
-                (policy_model.at_prefix_list("ipv6", "r1-2", 5) + "/ipv6-prefix"),
-                None,
-            ),
-            (
-                "delete",
-                (policy_model.at_prefix_list("ipv4", "r1-2", 5) + "/ipv4-prefix"),
-                None,
-            ),
-            (
-                "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4", "r1-2", policy_model.prefix(5, "deny", "any")
-                        ),
-                        policy_model.prefix_list(
-                            "ipv6", "r1-2", policy_model.prefix(5, "deny", "any")
-                        ),
-                    ]
-                ),
-            ),
-        ],
-    )
+    # a list without a prefix matches no route
+    edits_ok(r2, [written(prefix_list("r1-2-ipv4")), written(prefix_list("r1-2-ipv6"))])
 
     test_func = functools.partial(_bgp_prefixes_sent, 3)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Only 3 prefixes MUST be advertised, seeing more"
 
-    edits_ok(
+    edit_ok(
         r2,
-        [
-            (
-                "delete",
-                (policy_model.at_prefix_list("ipv6", "r1-2", 5) + "/any"),
-                None,
-            ),
-            (
-                "delete",
-                (policy_model.at_prefix_list("ipv4", "r1-2", 5) + "/any"),
-                None,
-            ),
-            (
-                "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "r1-2",
-                            policy_model.prefix(5, "permit", "10.10.10.10/32"),
-                        ),
-                        policy_model.prefix_list(
-                            "ipv6",
-                            "r1-2",
-                            policy_model.prefix(5, "permit", "2001:db8:10::10/128"),
-                        ),
-                    ]
-                ),
-            ),
-        ],
+        "merge",
+        ROOT,
+        policy(
+            prefix_list("r1-2-ipv4", "10.10.10.10/32"),
+            prefix_list("r1-2-ipv6", "2001:db8:10::10/128"),
+        ),
     )
 
     test_func = functools.partial(_bgp_prefixes_sent, 4)
@@ -195,16 +144,8 @@ def test_prefix_list_entry_created_after_inbound_binding():
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv6",
-                    "test-inbound",
-                    policy_model.prefix(10, "permit", "2001:db8:10::1/128"),
-                )
-            ]
-        ),
+        ROOT,
+        policy(prefix_list("test-inbound", "2001:db8:10::1/128")),
     )
 
     test_func = functools.partial(_route_present, r1, True)

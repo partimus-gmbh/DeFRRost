@@ -6,8 +6,8 @@
 #
 
 """
-Test that an inbound route-map with "set ip next-hop unchanged" does NOT
-prevent next-hop-self from taking effect on an iBGP peer.
+An import policy that would leave the next hop unchanged is refused, and
+next-hop-self takes effect on the iBGP peer, before and after.
 """
 
 import os
@@ -22,6 +22,8 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_refused
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 
 
@@ -84,11 +86,27 @@ def test_bgp_nexthop_unchanged_outbound():
         expected = {"paths": [{"nexthops": [{"ip": "10.0.0.2"}]}]}
         return topotest.json_cmp(output, expected)
 
-    _, result = topotest.run_and_expect(_bgp_nexthop_is_r2, None, count=60, wait=0.5)
-    assert result is None, (
-        "Nexthop on r3 for 172.16.1.1/32 is not R2's address (10.0.0.2). "
-        "Inbound 'set ip next-hop unchanged' on R2 must not prevent "
-        "next-hop-self from taking effect on the iBGP session to R3."
+    def _expect_r2_as_nexthop(when):
+        _, result = topotest.run_and_expect(
+            _bgp_nexthop_is_r2, None, count=60, wait=0.5
+        )
+        assert (
+            result is None
+        ), "{}, the next hop of 172.16.1.1/32 on r3 is not 10.0.0.2: {}".format(
+            when, result
+        )
+
+    _expect_r2_as_nexthop("At the start")
+
+    # r2 binds the policy r1 to what r1 sends
+    edit_refused(
+        tgen.gears["r2"],
+        "merge",
+        ROOT,
+        policy(statement("r1", entry(10, {}, {"next-hop": {"unchanged": [None]}}))),
+        "unchanged on an import policy: the next hop stays as it is when none is set.",
+        ROOT,
+        lambda: _expect_r2_as_nexthop("After the refusal"),
     )
 
 

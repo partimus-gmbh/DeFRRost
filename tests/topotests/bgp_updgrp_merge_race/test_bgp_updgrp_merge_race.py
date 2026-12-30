@@ -98,7 +98,14 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    communities,
+    entry,
+    policy,
+    statement,
+)
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
@@ -371,21 +378,16 @@ def _community(tgen, router, rmap, community):
         edit_ok(
             tgen.gears[router],
             "remove",
-            policy_model.at_action(rmap, 10, "set-community"),
+            at_statement(rmap, 10) + "/action/community",
         )
         return
     edit_ok(
         tgen.gears[router],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                rmap,
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-community", community)],
-                ),
+        ROOT,
+        policy(
+            statement(
+                rmap, entry(10, {}, {"community": {"set": communities(community)}})
             )
         ),
     )
