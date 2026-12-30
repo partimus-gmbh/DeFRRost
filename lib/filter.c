@@ -692,27 +692,6 @@ static int filter_show(struct vty *vty, const char *name, afi_t afi,
 }
 
 /* show MAC access list - this only has MAC filters for now*/
-DEFUN (show_mac_access_list,
-       show_mac_access_list_cmd,
-       "show mac access-list",
-       SHOW_STR
-       "mac access lists\n"
-       "List mac access lists\n")
-{
-	return filter_show(vty, NULL, AFI_L2VPN, false);
-}
-
-DEFUN (show_mac_access_list_name,
-       show_mac_access_list_name_cmd,
-       "show mac access-list ACCESSLIST_MAC_NAME",
-       SHOW_STR
-       "mac access lists\n"
-       "List mac access lists\n"
-       "mac address\n")
-{
-	return filter_show(vty, argv[3]->arg, AFI_L2VPN, false);
-}
-
 DEFUN_NOSH (show_ip_access_list,
        show_ip_access_list_cmd,
        "show ip access-list [json]",
@@ -879,12 +858,6 @@ static void access_list_reset_mac(void)
 }
 
 /* Install vty related command. */
-static void access_list_init_mac(void)
-{
-	install_element(ENABLE_NODE, &show_mac_access_list_cmd);
-	install_element(ENABLE_NODE, &show_mac_access_list_name_cmd);
-}
-
 static void access_list_reset_ipv4(void)
 {
 	struct access_list *access;
@@ -926,21 +899,12 @@ static void access_list6_autocomplete(vector comps, struct cmd_token *token)
 	access_list_autocomplete_afi(AFI_IP6, comps, token);
 }
 
-static void access_list_mac_autocomplete(vector comps, struct cmd_token *token)
-{
-	access_list_autocomplete_afi(AFI_L2VPN, comps, token);
-}
-
 static const struct cmd_variable_handler access_list_handlers[] = {
-	{.tokenname = "ACCESSLIST_NAME",
-	 .completions = access_list_autocomplete},
-	{.tokenname = "ACCESSLIST4_NAME",
-	 .completions = access_list4_autocomplete},
-	{.tokenname = "ACCESSLIST6_NAME",
-	 .completions = access_list6_autocomplete},
-	{.tokenname = "ACCESSLIST_MAC_NAME",
-	 .completions = access_list_mac_autocomplete},
-	{.completions = NULL}};
+	{ .tokenname = "ACCESSLIST_NAME", .completions = access_list_autocomplete },
+	{ .tokenname = "ACCESSLIST4_NAME", .completions = access_list4_autocomplete },
+	{ .tokenname = "ACCESSLIST6_NAME", .completions = access_list6_autocomplete },
+	{ .completions = NULL }
+};
 
 static void access_list_reset_ipv6(void)
 {
@@ -962,7 +926,6 @@ void access_list_init_new(bool in_backend)
 
 	access_list_init_ipv4();
 	access_list_init_ipv6();
-	access_list_init_mac();
 	policy_hold_engine_set(POLICY_ACCESS_LIST, true);
 }
 

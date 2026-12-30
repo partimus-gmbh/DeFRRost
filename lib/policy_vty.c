@@ -730,9 +730,21 @@ int policy_vty_show_lists(struct vty *vty, enum policy_kind kind, const char *na
 	}
 	assert(word);
 	if (name && !found && !json)
-		vty_out(vty, "%% Can't find %s %s\n", word, name);
+		vty_out(vty, "%% Can't find specified %s\n", word);
 	vty_json(vty, json);
 	return name && !found ? CMD_WARNING : CMD_SUCCESS;
+}
+
+DEFPY (show_mac_access_list,
+       show_mac_access_list_cmd,
+       "show mac access-list [ACCESSLIST_MAC_NAME$name]",
+       SHOW_STR
+       "mac access lists\n"
+       "List mac access lists\n"
+       "mac address\n")
+{
+	vty_out(vty, "%s:\n", frr_protonameinst);
+	return policy_vty_show_lists(vty, POLICY_MACS, name, false);
 }
 
 /* ---- names ---- */
@@ -755,12 +767,18 @@ static void complete_prefixes(vector comps, struct cmd_token *token)
 	names_complete(POLICY_PREFIXES, comps);
 }
 
+static void complete_macs(vector comps, struct cmd_token *token)
+{
+	names_complete(POLICY_MACS, comps);
+}
+
 static const struct cmd_variable_handler handlers[] = {
 	{ .tokenname = "RMAP_NAME", .completions = complete_statement },
 	{ .varname = "prefix_list", .completions = complete_prefixes },
 	{ .tokenname = "PREFIXLIST_NAME", .completions = complete_prefixes },
 	{ .tokenname = "PREFIXLIST4_NAME", .completions = complete_prefixes },
 	{ .tokenname = "PREFIXLIST6_NAME", .completions = complete_prefixes },
+	{ .tokenname = "ACCESSLIST_MAC_NAME", .completions = complete_macs },
 	{ .completions = NULL },
 };
 
@@ -787,4 +805,5 @@ void policy_vty_init(void)
 	install_element(VIEW_NODE, &show_ipv6_prefix_list_prefix_cmd);
 	install_element(ENABLE_NODE, &clear_ipv6_prefix_list_cmd);
 	install_element(VIEW_NODE, &debug_prefix_list_match_cmd);
+	install_element(ENABLE_NODE, &show_mac_access_list_cmd);
 }

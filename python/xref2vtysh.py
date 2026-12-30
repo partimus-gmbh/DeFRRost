@@ -236,7 +236,7 @@ class CommandEntry:
 
         v6_cmd = "ipv6" in self.name
         if defun_file == "lib/policy_vty.c":
-            if "prefix_list_match" in self.name or "route_map" in self.name:
+            if not self.name.startswith(("show_ip", "clear_ip")):
                 return {"VTYSH_RMAP_SHOW"}
             if v6_cmd:
                 return {
