@@ -75,6 +75,7 @@ static void as_filter_free(struct as_filter *asfilter)
 	if (asfilter->reg)
 		bgp_regex_free(asfilter->reg);
 	XFREE(MTYPE_AS_FILTER_STR, asfilter->reg_str);
+	XFREE(MTYPE_AS_FILTER_STR, asfilter->name);
 	XFREE(MTYPE_AS_FILTER, asfilter);
 }
 
@@ -401,6 +402,8 @@ static void as_list_show(struct vty *vty, struct as_list *aslist,
 
 			json_object_int_add(json_asfilter, "sequenceNumber",
 					    asfilter->seq);
+			if (asfilter->name)
+				json_object_string_add(json_asfilter, "name", asfilter->name);
 			json_object_string_add(json_asfilter, "type",
 					       filter_type_str(asfilter->type));
 			json_object_string_add(json_asfilter, "regExp",
@@ -408,9 +411,9 @@ static void as_list_show(struct vty *vty, struct as_list *aslist,
 
 			json_object_array_add(json_aslist, json_asfilter);
 		} else
-			vty_out(vty, "    %s %s\n",
-				filter_type_str(asfilter->type),
-				asfilter->reg_str);
+			vty_out(vty, "    %s, sequence %" PRId64 ", entry %s %s\n",
+				filter_type_str(asfilter->type), asfilter->seq,
+				asfilter->name ? asfilter->name : "", asfilter->reg_str);
 	}
 }
 
@@ -418,7 +421,8 @@ static void as_list_show_all(struct vty *vty, json_object *json)
 {
 	struct as_list *aslist;
 
-	for (aslist = as_list_next(NULL); aslist; aslist = as_list_next(aslist))
+	for (aslist = as_list_next_in(POLICY_SPACE_POLICY, NULL); aslist;
+	     aslist = as_list_next_in(POLICY_SPACE_POLICY, aslist))
 		as_list_show(vty, aslist, json);
 }
 
@@ -439,7 +443,9 @@ DEFUN (show_as_path_access_list,
 	if (uj)
 		json = json_object_new_object();
 
-	aslist = as_list_lookup(argv[idx_word]->arg);
+	aslist = as_list_live(
+		as_list_of(policy_object_find(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY,
+					      argv[idx_word]->arg)));
 	if (aslist)
 		as_list_show(vty, aslist, json);
 
@@ -531,6 +537,8 @@ void bgp_policy_as_path_list_set(const char *name, const struct bgp_as_path_entr
 		}
 		asfilter = as_filter_make(reg, entries[i].regstr, entries[i].type);
 		asfilter->seq = i + 1;
+		if (entries[i].name)
+			asfilter->name = XSTRDUP(MTYPE_AS_FILTER_STR, entries[i].name);
 		as_list_filter_add(&entered, asfilter);
 	}
 	obj = policy_object_define(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY, name);
@@ -554,7 +562,8 @@ static void bgp_aspath_filter_cmd_completion(vector comps,
 {
 	struct as_list *aslist;
 
-	for (aslist = as_list_next(NULL); aslist; aslist = as_list_next(aslist))
+	for (aslist = as_list_next_in(POLICY_SPACE_POLICY, NULL); aslist;
+	     aslist = as_list_next_in(POLICY_SPACE_POLICY, aslist))
 		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, aslist->name));
 }
 

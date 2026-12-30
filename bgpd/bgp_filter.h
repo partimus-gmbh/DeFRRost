@@ -25,6 +25,8 @@ struct as_filter {
 
 	struct frregex *reg;
 	char *reg_str;
+	/* of an entry of /policy */
+	char *name;
 
 	/* Sequence number. */
 	int64_t seq;
@@ -81,6 +83,8 @@ struct bgp_as_path_entry {
 	int64_t seq;
 	enum as_filter_type type;
 	const char *regstr;
+	/* of a list of /policy */
+	const char *name;
 };
 
 /*
@@ -98,7 +102,7 @@ extern enum bgp_cfg_result bgp_as_path_list_unset(const char *name, struct bgp_c
 
 /*
  * The AS path lists of /policy (frr-policy), which are not those above: a name
- * can be in both. No command shows them, and no route-map names one. Each of
+ * can be in both. The show commands show them, and no route-map names one. Each of
  * the three is for the commit that renders the policies (policy_render.h).
  */
 
