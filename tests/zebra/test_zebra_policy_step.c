@@ -52,9 +52,11 @@ static unsigned int rib_updates[ZEBRA_ROUTE_MAX + 1], evaluated[2];
 static unsigned int evaluated_multicast[2];
 /*
  * What the table imports took (+) and gave up (-), a route of the unicast (u)
- * or the multicast (m) table each.
+ * or the multicast (m) table each, and "red" behind one of the second VRF.
  */
 static char imported[256];
+/* of the last route that came in */
+static uint8_t given_distance;
 static int failed;
 
 void __wrap_rib_update_table(struct route_table *table, enum rib_update_event event, int rtype)
@@ -71,19 +73,21 @@ void __wrap_zebra_evaluate_rnh(struct zebra_vrf *zvrf, afi_t afi, int force,
 		evaluated[zvrf - zvrfs]++;
 }
 
-static void import_note(char sign, safi_t safi, const struct prefix *p)
+static void import_note(char sign, safi_t safi, vrf_id_t vrf_id, const struct prefix *p)
 {
 	size_t used = strlen(imported);
 
-	snprintfrr(imported + used, sizeof(imported) - used, "%s%c%pFX %c", used ? ", " : "", sign,
-		   p, safi == SAFI_MULTICAST ? 'm' : 'u');
+	snprintfrr(imported + used, sizeof(imported) - used, "%s%c%pFX %c%s", used ? ", " : "",
+		   sign, p, safi == SAFI_MULTICAST ? 'm' : 'u',
+		   vrf_id == VRF_DEFAULT ? "" : " red");
 }
 
 int __wrap_rib_add_multipath(afi_t afi, safi_t safi, struct prefix *p, struct prefix_ipv6 *src_p,
 			     struct route_entry *re, struct nexthop_group *ng, bool startup,
 			     bool deref)
 {
-	import_note('+', safi, p);
+	import_note('+', safi, re->vrf_id, p);
+	given_distance = re->distance;
 	zebra_rib_route_entry_free(re);
 	return 0;
 }
@@ -93,7 +97,7 @@ void __wrap_rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsign
 		       const struct nexthop *nh, uint32_t nhe_id, uint32_t table_id,
 		       uint32_t metric, uint8_t distance, bool fromkernel)
 {
-	import_note('-', safi, p);
+	import_note('-', safi, vrf_id, p);
 }
 
 static void counts_reset(void)
@@ -394,6 +398,71 @@ static void policy_import_cases(void)
 	route_unlock_node(second);
 }
 
+static bool red_imports(void)
+{
+	return is_zebra_import_table_enabled(AFI_IP, SAFI_UNICAST, zvrfs[1].vrf->vrf_id, 10);
+}
+
+/*
+ * The kernel's table 10 has a route of each of two VRFs, and both import it: each takes
+ * its own route, by its own policy and with its own distance
+ */
+static void import_vrf_cases(void)
+{
+	const vrf_id_t vrf_id = zvrfs[1].vrf->vrf_id;
+	struct route_table *table = zebra_vrf_get_table_with_table_id(AFI_IP, SAFI_UNICAST,
+								      VRF_DEFAULT, 10);
+	struct route_node *first = table_route(table, "10.1.0.0/16", 1);
+	struct route_node *second = table_route(table, "10.2.0.0/16", 2);
+
+	rib_dest_from_rnode(second)->selected_fib->vrf_id = vrf_id;
+	check("both VRFs have the table",
+	      zebra_vrf_get_table_with_table_id(AFI_IP, SAFI_UNICAST, vrf_id, 10) == table);
+	SET_FLAG(zvrfs[1].vrf->status, VRF_ACTIVE);
+	policy_takes("IMPORT", 1);
+	policy_takes("RED", 2);
+	drain();
+	counts_reset();
+	zebra_import_table(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, 10, 15, "IMPORT", true);
+	check("a VRF imports its own route of the table",
+	      strmatch(imported, "-10.1.0.0/16 u, +10.1.0.0/16 u"));
+	check("and no other VRF imports it with that", !red_imports());
+
+	counts_reset();
+	zebra_import_table(AFI_IP, SAFI_UNICAST, vrf_id, 10, 25, "RED", true);
+	check("the other VRF imports its own one, with its own distance",
+	      red_imports() && given_distance == 25 &&
+		      strmatch(imported, "-10.2.0.0/16 u red, +10.2.0.0/16 u red"));
+
+	counts_reset();
+	policy_takes("RED", 2);
+	drain();
+	check("a policy of its import asks that one alone",
+	      given_distance == 25 && strmatch(imported, "-10.2.0.0/16 u red, +10.2.0.0/16 u red"));
+	counts_reset();
+	policy_takes("IMPORT", 1);
+	drain();
+	check("and that of the first import the first one",
+	      given_distance == 15 && strmatch(imported, "-10.1.0.0/16 u, +10.1.0.0/16 u"));
+
+	counts_reset();
+	zebra_import_table(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, 10, 15, NULL, false);
+	check("the end of one import leaves the other",
+	      red_imports() && strmatch(imported, "-10.1.0.0/16 u"));
+	counts_reset();
+	policy_takes("RED", 1);
+	drain();
+	check("and its policy", strmatch(imported, "-10.2.0.0/16 u red"));
+
+	zebra_import_table(AFI_IP, SAFI_UNICAST, vrf_id, 10, 25, NULL, false);
+	check("the end of both leaves none", !red_imports());
+	UNSET_FLAG(zvrfs[1].vrf->status, VRF_ACTIVE);
+	first->info = NULL;
+	second->info = NULL;
+	route_unlock_node(first);
+	route_unlock_node(second);
+}
+
 static void policy_delay_cases(void)
 {
 	struct zebra_vrf *zvrf = &zvrfs[0];
@@ -557,6 +626,7 @@ int main(int argc, char **argv)
 	protocol_cases();
 	policy_step_cases();
 	policy_import_cases();
+	import_vrf_cases();
 	policy_delay_cases();
 	policy_ask_cases();
 	drain();
