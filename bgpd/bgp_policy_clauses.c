@@ -401,33 +401,101 @@ const struct policy_action_type bgp_policy_set_router_mac = {
 	.answers = CHANGE,
 };
 
+/* The text of one value, as the patterns of an operator read it. */
+static void extended_community_text(const void *value, char *buf, size_t len)
+{
+	struct ecommunity one = {
+		.unit_size = ECOMMUNITY_SIZE,
+		.size = 1,
+		.val = (uint8_t *)value,
+	};
+	char *text = ecommunity_ecom2str(&one, ECOMMUNITY_FORMAT_DISPLAY, 0);
+
+	strlcpy(buf, text, len);
+	ecommunity_strfree(&text);
+}
+
+static void community_text(const void *value, char *buf, size_t len)
+{
+	struct community one = { .size = 1, .val = (uint32_t *)value };
+
+	strlcpy(buf, community_str(&one, false), len);
+	XFREE(MTYPE_COMMUNITY_STR, one.str);
+}
+
+static void large_community_text(const void *value, char *buf, size_t len)
+{
+	struct lcommunity one = { .size = 1, .val = (uint8_t *)value };
+
+	strlcpy(buf, lcommunity_str(&one, false), len);
+	XFREE(MTYPE_LCOMMUNITY_STR, one.str);
+}
+
+/* The count values of a route, each of size octets. */
+static bool values_hold(const struct bgp_policy_community_value *asked, const void *values,
+			size_t count, uint8_t size, policy_community_text text)
+{
+	struct policy_community_condition condition = {
+		.match = asked->match,
+		.min_count = asked->min_count,
+		.max_count = asked->max_count,
+		.has_max = asked->has_max,
+	};
+
+	if (asked->list) {
+		condition.values = asked->list->values;
+		condition.patterns = asked->list->patterns;
+		/* a list without content has no member */
+		if (!condition.values && !condition.patterns)
+			return false;
+	}
+	return policy_community_condition_true(&condition, values, count, size, text);
+}
+
 static bool community_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+	const struct community *com = bgp_attr_get_community(obj->path.attr);
+
+	return values_hold(value, com ? com->val : NULL, com ? com->size : 0,
+			   POLICY_COMMUNITY_SIZE, community_text);
 }
 
 static bool large_community_holds(const void *value, const struct prefix *prefix,
 				  const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+	const struct lcommunity *com = bgp_attr_get_lcommunity(obj->path.attr);
+
+	return values_hold(value, com ? com->val : NULL, com ? com->size : 0,
+			   POLICY_LARGE_COMMUNITY_SIZE, large_community_text);
 }
 
 static bool extended_community_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+	const struct ecommunity *com = bgp_attr_get_ecommunity(obj->path.attr);
+
+	return values_hold(value, com ? com->val : NULL, com ? com->size : 0,
+			   POLICY_EXT_COMMUNITY_SIZE, extended_community_text);
+}
+
+static unsigned int as_path_length(const struct bgp_policy_object *obj)
+{
+	return obj->path.attr->aspath ? aspath_count_hops(obj->path.attr->aspath) : 0;
 }
 
 static bool as_path_min_length_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	return as_path_length(object) >= *(const uint32_t *)value;
 }
 
 static bool as_path_max_length_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	return as_path_length(object) <= *(const uint32_t *)value;
 }
 
 const struct policy_condition_type bgp_policy_community = {
