@@ -44,13 +44,15 @@ import threading
 from decimal import Decimal
 
 import pytest
-from lib import bfd_config, key_chain_config
+from lib import bfd_config, key_chain_config, topotest
 from lib.md_cli import md_ok
 from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import Topogen
 from lib.topolog import logger
 from munet.base import Timeout
 from munet.testing.util import readline, retry
+from scapy.all import IPv6, rdpcap
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -741,6 +743,129 @@ def test_query_of_many_sessions_before_and_after_they_go(tgen):
     configure(r1, ENTRIES)
     entry(r1, "10.0.9.9", {"kind": "multi-hop", "configured": True})
     entry(r1, "10.0.1.2", {"local-state": "up", "configured": True})
+
+
+def sbfd_lines(name, source, address, segments):
+    "The lines of an S-BFD initiator from source to address through segments."
+    sbfd = '%s sbfd "%s"' % (L3, name)
+    return [
+        sbfd + " source-address " + source,
+        sbfd + " initiator address " + address,
+        sbfd + " initiator remote-discriminator 778",
+        sbfd + " srv6 source-address 2001:db8:1::1",
+        sbfd + " srv6 segment [%s]" % " ".join(segments),
+    ]
+
+
+def sbfd_packets(tgen, name, router, tag, bpf):
+    """The IPv6 packets of the filter bpf on the link, as router sees them,
+    while r1's S-BFD session name sends three."""
+    node = tgen.gears[router]
+    pcap = os.path.join(tgen.logdir, router, "sbfd-%s.pcap" % tag)
+
+    def sent():
+        found = [s for s in sessions(tgen.gears["r1"]) if s.get("name") == name]
+        return int(found[0]["counters"]["control-packets-sent"]) if found else 0
+
+    proc = start_capture(node, router + "-eth0", pcap, bpf)
+    begin = sent()
+    _, result = topotest.run_and_expect(
+        lambda: sent() >= begin + 3, True, count=60, wait=1
+    )
+    stop_capture(node, proc, pcap)
+    assert result, "the session %s sends nothing" % name
+    return [pkt[IPv6] for pkt in rdpcap(pcap) if IPv6 in pkt]
+
+
+def test_segments_reordered(tgen):
+    """The segments of an S-BFD session change places in a commit that changes
+    nothing else: its packets go to the segment that is first now."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    sbfd = L3 + ' sbfd "S6"'
+    first, second = "2001:db8:1::2", "2001:db8:1::22"
+    r2.cmd_raises("ip -6 address add %s/64 dev r2-eth0 nodad" % second)
+
+    def outer(tag):
+        "The outer destinations of the packets that arrive at r2."
+        return {p.dst for p in sbfd_packets(tgen, "S6", "r2", tag, "ip6 proto 43")}
+
+    configure(r1, sbfd_lines("S6", "2001:db8:1::1", first, [first, second]))
+    assert outer("before") == {first}
+    configure(r1, ["insert %s srv6 segment %s first" % (sbfd, second)])
+    assert outer("after") == {second}
+    configure(r1, ["delete " + sbfd])
+    r2.cmd_raises("ip -6 address del %s/64 dev r2-eth0" % second)
+
+
+SBFD_FAMILIES = {
+    # source, address, the next header that announces the inner packet, version
+    "ipv4": ("10.0.1.1", "10.0.1.2", 4, 4),
+    "ipv6": ("2001:db8:1::1", "2001:db8:1::2", 41, 6),
+}
+SBFD_SEGMENTS = ["2001:db8:1::2", "2001:db8:a::1", "2001:db8:b::1"]
+
+
+def inner_packet(raw):
+    "The next header in front of the inner packet of raw, and that packet."
+    proto, at = raw[6], 40
+    if proto == 43:
+        proto, at = raw[40], 40 + 8 * (raw[41] + 1)
+    return proto, raw[at:]
+
+
+@pytest.mark.parametrize("family", ["ipv4", "ipv6"])
+def test_sbfd_packet_in_segments(tgen, family):
+    """What an S-BFD initiator sends through one, two and three segments: the
+    header in front of the inner packet names its family, and the length of the
+    outer header is that of what follows it. A node on the way drops a packet
+    whose length is wrong."""
+    r1 = tgen.gears["r1"]
+    source, address, number, version = SBFD_FAMILIES[family]
+
+    def facts(pkt):
+        "Next header before the inner packet, its version, the outer length."
+        raw = bytes(pkt)
+        proto, inner = inner_packet(raw)
+        return proto, inner[0] >> 4, pkt.plen - (len(raw) - 40)
+
+    for n in (1, 2, 3):
+        configure(r1, sbfd_lines("S7", source, address, SBFD_SEGMENTS[:n]))
+        tag = "%s-%d" % (family, n)
+        bpf = "ip6 proto %d" % (43 if n > 1 else number)
+        found = {facts(p) for p in sbfd_packets(tgen, "S7", "r1", tag, bpf)}
+        assert found == {(number, version, 0)}, "%d segments: %s" % (n, found)
+        configure(r1, ["delete " + L3 + ' sbfd "S7"'])
+
+
+@pytest.mark.parametrize("family", ["ipv4", "ipv6"])
+def test_sbfd_packet_traffic_class(tgen, family):
+    """Every header of an S-BFD packet arrives with the class of internetwork
+    control (CS6, 0xc0), and an IPv6 header without a flow label: a router that
+    queues by the class puts the packet in front of the traffic it watches."""
+    r1 = tgen.gears["r1"]
+    source, address, number, _ = SBFD_FAMILIES[family]
+
+    def ipv6_class(raw):
+        "The traffic class and the flow label of an IPv6 header."
+        word = int.from_bytes(raw[:4], "big")
+        return hex(word >> 20 & 0xFF), hex(word & 0xFFFFF)
+
+    def classes(pkt):
+        raw = bytes(pkt)
+        inner = inner_packet(raw)[1]
+        return ipv6_class(raw), (
+            ipv6_class(inner) if family == "ipv6" else hex(inner[1])
+        )
+
+    want = (("0xc0", "0x0"), ("0xc0", "0x0") if family == "ipv6" else "0xc0")
+    for n in (1, 2):
+        configure(r1, sbfd_lines("S8", source, address, SBFD_SEGMENTS[:n]))
+        tag = "class-%s-%d" % (family, n)
+        bpf = "ip6 proto %d" % (43 if n > 1 else number)
+        found = {classes(p) for p in sbfd_packets(tgen, "S8", "r2", tag, bpf)}
+        assert found == {want}, "%d segments: %s" % (n, found)
+        configure(r1, ["delete " + L3 + ' sbfd "S8"'])
 
 
 def test_local_discriminator_leads_to_the_state_entry(tgen):

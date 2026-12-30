@@ -1642,8 +1642,8 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 	/* set the tree if we created a top-level node */
 	if (!err && !parent)
 		tree = dnode;
-	/* the parse validates nothing: a value marked as a default is refused here */
-	if (err || yang_config_holds_default(tree, "The data", errmsg, errmsg_len)) {
+	/* the parse validates nothing: an attribute is refused here */
+	if (err || yang_config_holds_attribute(tree, "The data", errmsg, errmsg_len)) {
 		if (err)
 			yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		ret = NB_ERR;

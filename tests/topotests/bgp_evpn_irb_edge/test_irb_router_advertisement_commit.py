@@ -5,7 +5,8 @@
 #
 
 """
-What a commit takes out of the advertisement is withdrawn.
+What a commit takes out of the advertisement is withdrawn, what it puts in
+another place is sent in the new order.
 
 Topology, fixtures and helpers: irb_router_advertisement_common.py.
 """
@@ -18,8 +19,10 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.md_cli import md_ok
 from irb_edge_common import (
     LEAVES,
+    ROOT,
     VLL,
     VMAC6,
     expect,
@@ -49,6 +52,50 @@ from irb_router_advertisement_common import (
     nothing_owed,
     wait_sent,
 )
+
+
+def test_dns_servers_and_domains_reordered():
+    """A DNS server and a search domain go to another place, in a commit that
+    changes nothing else: the advertisements after it have the new order and
+    withdraw nothing."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    servers = ["2001:db8::53", "2001:db8::54", "2001:db8::55"]
+    domains = ["a.example.org", "b.example.org", "c.example.org"]
+    ra = dict(FAST)
+    ra["dns"] = {"server": servers, "search-domain": domains}
+    apply(tgen.gears["leaf2"], dict(FAST))
+    apply(leaf1, ra)
+    nothing_owed(tgen)
+
+    dns = "%s/vpls[name='bd100']/irb/router-advertisement/dns" % ROOT
+    cap = Capture(leaf1, "leaf1-eth0", underlay=True)
+    wait_sent(leaf1, 1)
+    md_ok(
+        leaf1,
+        [
+            "edit-config exclusive",
+            "edit move %s/server[.='%s'] first" % (dns, servers[2]),
+            "edit move %s/search-domain[.='%s'] last" % (dns, domains[0]),
+            "commit",
+            "quit-config",
+        ],
+    )
+    wait_sent(leaf1, 3)
+    ras, _ = cap.stop()
+    mine = by_leaf(ras, "leaf1")
+    assert not [r for r in mine if withdrawn(r)], mine
+
+    def order(r):
+        return [s for _, s in r["rdnss"]], [d for _, d in r["dnssl"]]
+
+    orders = [order(r) for r in mine]
+    assert orders[0] == (servers, domains), orders
+    want = (servers[2:] + servers[:2], domains[1:] + domains[:1])
+    assert orders[-1] == want, orders
+    # from one order to the other at once
+    assert all(o in (orders[0], want) for o in orders), orders
+    apply(leaf1, dict(FAST))
 
 
 def test_what_a_commit_takes_out_is_withdrawn():

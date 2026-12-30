@@ -12,7 +12,8 @@
  *
  * Then moves with an added and a deleted entry in one set of changes, two
  * moves of one entry, sets that fail at a later change and must leave the
- * order alone, and the moves that are refused.
+ * order alone, and the moves that are refused. Last, data of an edit that
+ * says where an entry goes.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -468,6 +469,67 @@ static void relative(void)
 	}
 }
 
+/*
+ * Data of an edit that says with RFC 7950's attributes (sections 7.7.9 and
+ * 7.8.6) where an entry goes, as JSON (RFC 7952) and as XML. An edit takes
+ * no place from its data, so it must say so and change nothing. The same
+ * data without the attributes is taken.
+ */
+#define YANG_NS		    "xmlns:yang=\"urn:ietf:params:xml:ns:yang:1\""
+#define XML_C(attrs, inner) "<c xmlns=\"urn:frr-test-move\" " attrs ">" inner "</c>"
+#define JSON_C(inner)	    "{\"frr-test-move:c\":{" inner "}}"
+
+struct placed {
+	const char *what;
+	LYD_FORMAT format;
+	const char *data;
+	bool taken;
+};
+
+static const struct placed placed_data[] = {
+	{ "a new value, JSON", LYD_JSON,
+	  JSON_C("\"plain\":[\"e4\"],\"@plain\":[{\"yang:insert\":\"first\"}]"), false },
+	{ "a value that is there, JSON", LYD_JSON,
+	  JSON_C("\"plain\":[\"e2\"],\"@plain\":[{\"yang:insert\":\"first\"}]"), false },
+	{ "an entry, JSON", LYD_JSON,
+	  JSON_C("\"entry\":[{\"@\":{\"yang:insert\":\"first\"},\"name\":\"e2\"}]"), false },
+	{ "a value that is there, XML", LYD_XML,
+	  XML_C(YANG_NS, "<plain yang:insert=\"first\">e2</plain>"), false },
+	{ "an entry, XML", LYD_XML,
+	  XML_C(YANG_NS, "<entry yang:insert=\"last\"><name>e2</name></entry>"), false },
+	{ "a value without a place, JSON", LYD_JSON, JSON_C("\"plain\":[\"e2\"]"), true },
+	{ "values the system orders, JSON", LYD_JSON, JSON_C("\"sorted\":[\"z\",\"y\"]"), true },
+	{ "an entry without a place, XML", LYD_XML, XML_C("", "<entry><name>e2</name></entry>"),
+	  true },
+};
+
+static void placed(void)
+{
+	static const int order[] = { 0, 1, 2 };
+
+	for (size_t i = 0; i < array_size(placed_data); i++) {
+		const struct placed *p = &placed_data[i];
+		struct nb_config *before = config_make(order, 3, &kinds[0]), *got;
+		char errmsg[BUFSIZ] = "", created_at[XPATH_MAXLEN];
+		bool created;
+		int ret;
+
+		cases++;
+		got = nb_config_dup(before);
+		ret = nb_candidate_edit_tree(got, NB_OP_MODIFY, p->format, "/frr-test-move:c",
+					     p->data, &created, created_at, errmsg, sizeof(errmsg));
+		ly_err_clean(ly_native_ctx, NULL);
+		if (p->taken != (ret == NB_OK))
+			report(p->what, "the edit", p->taken ? "taken" : "refused",
+			       ret == NB_OK ? "taken" : errmsg);
+		if (!p->taken && !strstr(errmsg, "yang:insert"))
+			report(p->what, "the message", "names yang:insert", errmsg);
+		compare(p->what, "the tree after the edit", before, got);
+		nb_config_free(before);
+		nb_config_free(got);
+	}
+}
+
 static unsigned int verdict(const char *what)
 {
 	unsigned int n = failed;
@@ -499,6 +561,8 @@ int main(int argc, char **argv)
 	all += verdict("moves that are refused");
 	relative();
 	all += verdict("paths relative to a base");
+	placed();
+	all += verdict("data that says where an entry goes");
 
 	cmd_terminate();
 	vty_terminate();

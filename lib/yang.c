@@ -1068,10 +1068,27 @@ LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t o
 	return lyd_merge_siblings(dst, src, options);
 }
 
-bool yang_config_holds_default(const struct lyd_node *tree, const char *what, char *errmsg,
-			       size_t errmsg_len)
+/*
+ * The first attribute of node that came with the data. libyang itself keeps
+ * the index of a list that the system orders as one, which nobody sent.
+ */
+static const struct lyd_meta *node_attribute(const struct lyd_node *node)
+{
+	const struct lyd_meta *meta;
+
+	LY_LIST_FOR (node->meta, meta) {
+		if (strcmp(meta->annotation->module->name, "yang") ||
+		    strcmp(meta->name, "lyds_tree"))
+			return meta;
+	}
+	return NULL;
+}
+
+bool yang_config_holds_attribute(const struct lyd_node *tree, const char *what, char *errmsg,
+				 size_t errmsg_len)
 {
 	const struct lyd_node *top, *node;
+	const struct lyd_meta *meta;
 	char xpath[XPATH_MAXLEN];
 
 	LY_LIST_FOR (tree, top) {
@@ -1083,6 +1100,14 @@ bool yang_config_holds_default(const struct lyd_node *tree, const char *what, ch
 				snprintfrr(errmsg, errmsg_len,
 					   "%s holds the default of %s, which is not configuration",
 					   what,
+					   lyd_path(node, LYD_PATH_STD, xpath, sizeof(xpath)));
+				return true;
+			}
+			meta = node->schema ? node_attribute(node) : NULL;
+			if (meta) {
+				snprintfrr(errmsg, errmsg_len,
+					   "%s holds the attribute %s:%s at %s, which is not configuration",
+					   what, meta->annotation->module->name, meta->name,
 					   lyd_path(node, LYD_PATH_STD, xpath, sizeof(xpath)));
 				return true;
 			}

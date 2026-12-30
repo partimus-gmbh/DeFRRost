@@ -166,6 +166,18 @@ def test_order_is_kept(tgen):
     set_engines(r1, ["legacy-cli", "md-cli"])
 
 
+def test_inserted_engine(tgen):
+    "The engine that insert puts first is the one a new session starts in."
+    r1 = tgen.gears["r1"]
+    line = "insert /configure cli cli-engine %s first"
+    set_engines(r1, ["legacy-cli", "md-cli"])
+    for first, other in (("md-cli", "legacy-cli"), ("legacy-cli", "md-cli")):
+        md_ok(r1, ["edit-config exclusive", line % first, "commit", "quit-config"])
+        assert engines(r1) == [first, other]
+        out = terminal(r1, [{"send": "pwd"}])[0]
+        assert ("% Unknown command" not in out) == (first == "md-cli"), out
+
+
 def test_new_sessions_only(tgen):
     """A session keeps the engines it started with: the setting changes in
     another session and this one may still switch to the legacy CLI."""
