@@ -190,13 +190,15 @@ def test_every_sort_of_node(tgen):
 
 def test_bare_names(tgen):
     """A bare name that several modules carry in one place is refused with
-    a message that names the qualified choices. A bare name only one module
-    carries there works, and the same with its module."""
+    a message that names the qualified choices: lib in /state. A bare name only
+    one module carries there works, lib in /configure, and the same with its
+    module."""
     r1 = tgen.gears["r1"]
     clear(r1)
     out = session(
         r1,
         [
+            "info /state lib",
             "/configure lib",
             RM + " entry a action type accept",
             "/configure " + POLICY + ' policy-statement "RM" entry a action tag 5',
@@ -207,25 +209,25 @@ def test_bare_names(tgen):
     assert line and "ambiguous" in line, out[0]
     for name in (ACCESS, "frr-interface:lib", "frr-vrf:lib"):
         assert name in line, (name, line)
-    assert refusal(out[1]) is None, out[1]
-    assert refusal(out[2]) is None, out[2]
-    assert "type accept" in out[3] and "tag 5" in out[3], out[3]
+    for text in out[1:4]:
+        assert refusal(text) is None, text
+    assert "type accept" in out[4] and "tag 5" in out[4], out[4]
     assert held(r1) == {}
 
 
 def test_info_round_trip(tgen):
-    """info flat prints the qualified form where a bare name would be
-    ambiguous: its lines typed into an empty candidate give the same
-    tree. info as a tree and compare print the same names."""
+    """The lines of info flat typed into an empty candidate give the same tree.
+    A name that one module alone carries there is printed bare, in info as a
+    tree and in compare too."""
     r1 = tgen.gears["r1"]
     clear(r1)
     out = md_ok(
         r1,
         ["edit-config exclusive"]
         + LINES
-        + ["compare", "compare flat", "commit", "exit all", "quit-config"],
+        + ["exit all", "compare", "compare flat", "commit", "quit-config"],
     )
-    for name in ("policy {", "frr-filter:lib {", "add 7", "this-router"):
+    for name in ("policy {", "lib {", "add 7", "this-router"):
         assert name in out, (name, out)
     original = held(r1)
     data = {}
@@ -235,16 +237,15 @@ def test_info_round_trip(tgen):
 
     flat = body(md_ok(r1, ["info flat /configure"])).splitlines()
     tree = body(md_ok(r1, ["info /configure"]))
-    for name in ("policy {", "frr-filter:lib {", "well-known", "repeat 3"):
+    for name in ("policy {", "lib {", "well-known", "repeat 3"):
         assert name in tree, (name, tree)
-    assert not any(line.startswith("    lib ") for line in flat), flat
     flat = [
         line.strip()
         for line in flat
-        if line.startswith(("    policy ", "    frr-filter:lib "))
+        if line.startswith(("    policy ", "    lib "))
     ]
     assert any(line.startswith("policy ") for line in flat), flat
-    assert any(line.startswith("frr-filter:lib ") for line in flat), flat
+    assert any(line.startswith("lib ") for line in flat), flat
 
     clear(r1)
     configure(r1, ["/configure " + line for line in flat])
@@ -312,11 +313,12 @@ def test_lists(tgen):
         ["edit-config exclusive"]
         + LISTS[:1]
         + LISTS[3:]
-        + ["compare", "info " + TOP, "info " + FILTER, "commit", "quit-config"],
+        + ["exit all", "compare", "info " + TOP, "info " + FILTER]
+        + ["commit", "quit-config"],
     )
     assert "+   policy {" in out, out
     assert '+       prefix-list "PL" {' in out, out
-    assert "+   frr-filter:lib {" in out, out
+    assert "+   lib {" in out, out
     assert '+       access-list ipv4 "AL" {' in out, out
     assert "    ipv4-prefix 10.1.0.0/16" in out, out
     want = policy(prefix_list("PL", ("10.0.0.0/8", "orlonger")))
@@ -356,7 +358,7 @@ def test_a_part_of_an_entry_deleted(tgen):
     assert found(running(r1), "policy-statement", "RM", "ten") == want
     configure(r1, ["delete " + TOP + " community-list CL"])
     out = session(r1, ["delete " + TOP + " prefix-list PL", "validate"])
-    assert "PL" in (refusal(out[1]) or ""), out[1]
+    assert refusal(out[1]) and 'leafref value "PL"' in out[1], out[1]
     assert names(running(r1), "prefix-list") == ["PL"]
     clear(r1)
 
