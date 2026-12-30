@@ -523,8 +523,7 @@ static void ospf_external_lsa_default_routemap_timer(struct event *event)
 	p.prefix.s_addr = INADDR_ANY;
 
 	/* Get the default external info. */
-	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE,
-					       ospf->instance, &p);
+	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
 	if (!default_ei) {
 		/* Nothing to be done here. */
 		if (IS_DEBUG_OSPF_DEFAULT_INFO)
@@ -1105,7 +1104,8 @@ int ospf_external_info_apply_default_routemap(struct ospf *ospf, const struct ex
 	if (!ospf_external_lsa_originate_check(ospf, default_ei))
 		return 0;
 
-	red = ospf_redist_lookup(ospf, default_ei->type, ospf->instance);
+	/* held under 0, also in an ospfd that has an instance of its own */
+	red = ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0);
 	return !red || !red->policy || ospf_default_originate_policy(red->policy, ei, NULL);
 }
 
@@ -1130,8 +1130,7 @@ static bool ospf_external_lsa_default_routemap_apply(struct ospf *ospf,
 
 
 	/* Get the default external info. */
-	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE,
-					       ospf->instance, &p);
+	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
 	if (!default_ei) {
 		/* Nothing to be done here. */
 		return false;
