@@ -256,8 +256,9 @@ neighbor, an interface neighbor, a group or the ``neighbor-defaults`` below it, 
      - The aggregate is originated.
      - It is not originated.
    * - family ``aggregate PREFIX suppress-policy``
-     - No route is suppressed, with ``summary-only`` all are.
-     - The route is not suppressed. With ``summary-only`` it is.
+     - No route is suppressed, with ``summary-only true`` all are. The two exclude each
+       other.
+     - The route is not suppressed.
    * - family ``redistribute PROTOCOL policy``
      - Every route of the protocol is taken.
      - The route is not taken into BGP.
@@ -345,7 +346,8 @@ Conditions
        family passes the entry over, and nothing in the entry is an error there.
    * - ``prefix-list NAME``
      - The prefix of the route is in the list. In an EVPN route: the prefix of an
-       ``ip-prefix`` route, or the IP address of a ``mac-ip`` route.
+       ``ip-prefix`` route, or the IP address of a ``mac-ip`` route. In a flowspec rule:
+       the destination prefix, or the source prefix of a rule without a destination.
    * - ``ipv4-prefix-length N``, ``ipv6-prefix-length N``
      - The prefix is of this family and has this length.
    * - ``mac-list NAME``
@@ -614,6 +616,9 @@ A name for one community. The shows of BGP print it, and a condition can ask for
    /configure policy policy-statement "ONLY-CUSTOMERS" entry "customers" action type accept
    commit
 
+A community has one alias, and an alias has one community, of one kind. A name that reads as a
+community, such as ``64500:100``, is refused.
+
 .. _policy-match:
 
 How the Members of a List Count
@@ -725,7 +730,9 @@ communities       ``remove``, then ``add``. ``set`` stands alone. ``link-bandwid
    * - ``l3vpn-encapsulation gre``, ``gretap``
      - This tunnel may carry the packets of a VPN route in place of MPLS.
    * - ``source-address IP``
-     - The source address of packets that this router sends over the route.
+     - The source address of packets that this router sends over the route. An address that
+       no packet can have is refused, 127.0.0.0/8 and 224.0.0.0/4 unless
+       ``/configure system allow-reserved-ranges`` is ``true``.
    * - ``forwarding-address IPV6``
      - The forwarding address of an external OSPFv3 route.
 
@@ -877,9 +884,10 @@ family ``l2vpn-evpn`` of a neighbor. A route whose type has no such field does n
      - The L3 VNI of a ``mac-ip`` or ``ip-prefix`` route with VXLAN.
      - The same field.
    * - ``rt2-mpls-label1 N``, ``rt2-mpls-label2 N``, ``rt5-mpls-label N``
-     - The label field of the route, all 24 bits, whatever carries it.
+     - The label field of the route: a VNI with VXLAN, else an MPLS label.
        ``rt2-mpls-label2 none``: there is no second label.
-     - The same field. ``rt2-mpls-label2 none`` takes it off.
+     - The same field. An MPLS label ends at 1048575: a higher number leaves a route
+       without VXLAN as it is. ``rt2-mpls-label2 none`` takes the field off.
    * - ``gateway-ip``
      - Of an ``ip-prefix`` route: ``address IP``, ``prefix-list NAME`` or ``none``.
      - ``gateway-ip IP`` sets it. A router MAC of the route is taken off, unless the entry
@@ -1015,8 +1023,8 @@ Conditions in BGP
        their counts and aliases, ``rpki-extended-community``
      - ``aggregate suppress-policy``
    * - ``vpn-dataplane``
-     - Every family but ``ipv4-vpn``, ``ipv6-vpn`` and ``l2vpn-evpn``. Taken at
-       ``vpn-leaking import-policy``, where the route is one of a VPN
+     - Every family but ``ipv4-vpn``, ``ipv6-vpn`` and ``l2vpn-evpn``, and the ``network``
+       of a VPN family. Taken at ``vpn-leaking import-policy``, where the route is one of a VPN
    * - ``ipv4-prefix-length``
      - The families of IPv6
    * - ``ipv6-prefix-length``
@@ -1032,8 +1040,11 @@ Conditions in BGP
    * - ``sent-to``
      - Every place but those to a neighbor
    * - ``source-vrf``
-     - ``import-policy``, ``allow-own-as-policy``. To a neighbor, at ``default-originate``
-       and at ``rib-policy``: every family but ``ipv4-unicast`` and ``ipv6-unicast``
+     - ``import-policy``, ``allow-own-as-policy``, ``network``, ``aggregate policy``,
+       ``redistribute``, ``vpn-leaking export-policy``. To a neighbor, at
+       ``default-originate`` and at ``rib-policy``: every family but ``ipv4-unicast`` and
+       ``ipv6-unicast``. At ``condition-policy`` and ``suppress-policy``: the multicast
+       families
    * - ``next-hop address``, ``next-hop prefix-list``
      - The unreachability families
    * - ``next-hop type``
@@ -1049,9 +1060,7 @@ Conditions in BGP
 
 The ``suppress-policy`` of an aggregate sees the prefix, the protocol, the next hop and the
 source of a route, and none of its attributes. A ``network`` and an aggregate have no
-``protocol``. A commit refuses a condition for what the place does not have. ``sent-to`` at
-an ``advertise-policy`` is taken and never true: the policy is asked once for the route and
-not for each neighbor.
+``protocol``. A commit refuses a condition for what the place does not have.
 
 .. _policy-refusals-actions:
 
@@ -1168,7 +1177,7 @@ configured. The show commands belong to the legacy CLI and run in the MD-CLI too
 the word ``route-map`` for a policy statement.
 
 A daemon applies a policy as soon as it has the commit. *zebra* waits as long as
-``/configure router rib route-map-delay`` says. ``debug routemap``
+``/configure router rib route-map-delay`` says. ``debug route-map``
 (:ref:`basic-config-commands`) logs for each route which entry decided it.
 
 .. _route-map-show-command:

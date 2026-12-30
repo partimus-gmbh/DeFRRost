@@ -133,7 +133,8 @@ PIMv6 Router
 
 .. clicmd:: embedded-rp group-list PREFIX_LIST_NAME
 
-   Restrict the embedded RP to the groups in the prefix list.
+   Restrict the embedded RP to the groups in the prefix list. While the list is not there no
+   group is refused.
 
    This is useful to restrict what RP addresses can be used.
 

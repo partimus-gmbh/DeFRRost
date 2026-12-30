@@ -110,10 +110,11 @@ whole again (see :ref:`mgmtd`).
       log files to quickly balloon in size.  Remember to disable backtraces
       when they're no longer needed.
 
-.. clicmd:: debug routemap [detail]
+.. clicmd:: debug route-map [detail]
 
    This command turns on debugging of routing policies (:ref:`policy`). The log
-   has a line for each route with the policy and the entry that decided it.
+   has a line for each route with the policy and the entry that decided it. With
+   ``detail`` it also has a line for each entry that was asked.
 
 .. clicmd:: service password-encryption
 

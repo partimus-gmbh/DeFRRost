@@ -3710,23 +3710,17 @@ be provisioned on all EVPN PEs associated with the tenant-VRF.
 
 BGP Conditional Advertisement
 -----------------------------
-The BGP conditional advertisement feature uses a ``non-exist-map`` or an
-``exist-map`` together with an ``advertise-map`` of a neighbor in order to
-track routes by the route prefix.
+Routes are sent to a neighbor only while other routes are in the BGP table, or only
+while they are not. Two policies say which: the ``advertise-policy`` accepts the routes
+that wait for the condition, the ``condition-policy`` accepts the routes that are looked
+for.
 
-``non-exist-map``
-   1. If a route prefix is not present in the output of the non-exist-map,
-      then advertise the route specified by the advertise-map.
+``condition exist``
+   The routes of the ``advertise-policy`` are sent while the ``condition-policy`` accepts a
+   route of the table.
 
-   2. If a route prefix is present in the output of the non-exist-map,
-      then do not advertise the route specified by the advertise-map.
-
-``exist-map``
-   1. If a route prefix is present in the output of the exist-map,
-      then advertise the route specified by the advertise-map.
-
-   2. If a route prefix is not present in the output of the exist-map,
-      then do not advertise the route specified by the advertise-map.
+``condition non-exist``
+   They are sent while it accepts none.
 
 This feature is useful when some prefixes are advertised to one of its peers
 only if the information from the other peer is not present (due to failure in
@@ -3757,9 +3751,9 @@ the condition was evaluated for the neighbor for the first time, the
 ``export-policy`` applies.
 
 Which routes the ``advertise-policy`` accepts is decided on the attributes a
-route was received with and on the neighbor it came from (``received-from``),
-the same for the scan and for every announcement: a MED the announcement
-to an eBGP neighbor drops still matches. Its changes apply to the
+route was received with, on the neighbor it came from (``received-from``) and
+on the one it is sent to (``sent-to``), the same for the scan and for every
+announcement: a MED the announcement to an eBGP neighbor drops still matches. Its changes apply to the
 attributes that are sent, and the conditions of a later entry see the
 received attributes, not what an earlier entry set.
 
@@ -3780,7 +3774,8 @@ of the other one is there::
    commit
 
 The conditional advertisement process is triggered by the BGP scanner process,
-which runs every 60 by default. This means that the maximum time for the
+which runs every 60 seconds by default (``conditional-advertisement-interval`` of the
+instance). This means that the maximum time for the
 conditional advertisement to take effect is the value of the process timer.
 
 As an optimization, while the process always runs on each timer expiry, it

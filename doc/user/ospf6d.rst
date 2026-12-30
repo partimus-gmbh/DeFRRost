@@ -1072,7 +1072,7 @@ Larger example with policy and various options set:
    !
    router ospf6
     router-id 255.1.1.1
-    redistribute static route-map static-ospf6
+    redistribute static route-map TO-OSPF6
    !
    line vty
     access-class access4

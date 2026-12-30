@@ -340,7 +340,8 @@ Prefix Lists of PIM
 ===================
 
 The commands above and below name prefix lists of ``/policy``, see
-:ref:`policy-prefix-list`. A name whose list is not there matches nothing. A list says which
+:ref:`policy-prefix-list`. A name whose list is not there matches nothing, but for
+``ip pim dm prefix-list``: without its list every group is dense. A list says which
 addresses are in it, and not which are denied.
 
 Write a range of groups or sources with ``orlonger``::

@@ -1398,9 +1398,9 @@ router of its entry (:ref:`zebra-vrf-router`), decides with routing policies
 and ``ipv6`` hold the ``policy`` of each protocol in the list ``protocol``, and
 ``all-protocols`` for every protocol without an entry. A next hop that the policy
 rejects is not used, and a route without a next hop left is not installed. A
-protocol is one of ``kernel``, ``connected``, ``local``, ``static``, ``ospf``,
-``isis``, ``bgp``, ``table``, ``sharp`` and ``openfabric`` for IPv4, the same with
-``ospf6`` in place of ``ospf`` for IPv6.
+protocol is one of ``static``, ``ospf``, ``isis``, ``bgp``, ``sharp`` and
+``openfabric`` for IPv4, the same with ``ospf6`` in place of ``ospf`` for IPv6.
+Kernel and connected routes are never asked.
 
 A policy here can ask for the prefix, the protocol, the next hop and the tag, and can
 set the preferred source address of the packets with ``action source-address``. The
