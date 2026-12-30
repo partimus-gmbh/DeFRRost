@@ -206,13 +206,22 @@ def _change(res, held, key, lineno, no, words):
 
 def _defaults(res, lines, groups):
     """The lines of vrrp default: [(line number, no, the setting, its value)].
-    vrrpd gave them to the groups that it made after it had read them."""
-    for lineno, no, name, value in lines:
+    vrrpd gave them to the groups that it made after it had read them. When it
+    made a group the file does not say, but not before the group's first line:
+    a default that is replaced in front of that line is one of no group."""
+    for at, (lineno, no, name, value) in enumerate(lines):
         if isinstance(DEFAULTS[name], bool):
             value = not no
         elif no:
             value = DEFAULTS[name]
-        took = [g for g in groups if name not in g.own]
+        replaced = min(
+            (n for n, _, other, _ in lines[at + 1 :] if other == name), default=None
+        )
+        took = [
+            g
+            for g in groups
+            if name not in g.own and not (replaced and replaced < g.lineno)
+        ]
         if value == DEFAULTS[name] or not took:
             res.note(lineno, UNUSED)
         else:
