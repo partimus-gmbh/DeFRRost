@@ -842,6 +842,7 @@ tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/ospf6d/test_lsa_type.c
+tests/ospf6d/test_ospf6_default.c
 tests/ospf6d/test_ospf6_policy_clauses.c
 tests/ospf6d/test_ospf6_policy_old_new.c
 tests/ospf6d/test_ospf6_policy_render.c
