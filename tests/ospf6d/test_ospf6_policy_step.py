@@ -10,19 +10,19 @@ class TestOspf6PolicyStep(frrtest.TestMultiOut):
 
 
 for case in (
-    "a step for the policies, a hook for access lists alone",
+    "a step for the policies, a hook for access lists",
     "two lists of an area are one task",
     "an instance that names no list has no task",
     "a prefix list that nothing names does nothing",
     "the list of an interface is for that interface, once",
     "a list of both an area and an interface is for both",
-    "a route-map that arrives is for its redistribution",
-    "a route-map that changes is for its redistribution",
-    "a prefix list in the route-map is for the redistribution",
+    "a policy that arrives is for its redistribution",
+    "a policy that changes is for its redistribution",
+    "a prefix list in the policy is for the redistribution",
     "an access list that nothing names does nothing",
     "an access list of an area is one task",
     "lists that go are told like a change",
-    "a route-map that goes takes the routes with it at once",
+    "a policy that goes takes the routes with it at once",
     "the redistribution still names it",
 ):
     TestOspf6PolicyStep.okfail(case)

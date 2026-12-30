@@ -75,8 +75,8 @@ struct ospf6_area {
 	/* Area acceptance list */
 	struct access_list *import_list;
 	/* Type 3 LSA Area prefix-list */
-	struct prefix_list *plist_in;
-	struct prefix_list *plist_out;
+	struct policy_config *prefixes_in;
+	struct policy_config *prefixes_out;
 
 	/* Time stamps. */
 	struct timeval ts_spf; /* SPF calculation time stamp. */

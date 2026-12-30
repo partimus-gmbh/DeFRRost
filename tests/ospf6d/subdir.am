@@ -46,19 +46,17 @@ EXTRA_DIST += \
 	tests/ospf6d/test_neighbor_lifecycle.py \
 	# end
 
-# what ospf6d keeps of a route-map it asked about a route
+# what ospf6d keeps of a policy it asked about a route
 if OSPF6D
-check_PROGRAMS += tests/ospf6d/test_ospf6_routemap_object
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_routes
 endif
-tests_ospf6d_test_ospf6_routemap_object_CFLAGS = $(TESTS_CFLAGS)
-tests_ospf6d_test_ospf6_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_ospf6d_test_ospf6_routemap_object_LDADD = $(OSPF6_TEST_LDADD)
-tests_ospf6d_test_ospf6_routemap_object_SOURCES = \
-	tests/ospf6d/test_ospf6_routemap_object.c \
-	tests/lib/routemap_object.h \
-	tests/lib/routemap_takers.h \
+tests_ospf6d_test_ospf6_policy_routes_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_routes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_routes_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_ospf6_policy_routes_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_routes.c \
 	# end
-EXTRA_DIST += tests/ospf6d/test_ospf6_routemap_object.py
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_routes.py
 
 # the policies that the lines of ospf6d name, and why one of them is refused
 if OSPF6D

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The default route that ospf6d announces: from every state of the setting, the
- * redistribution, the table, the route-map and zebra's session each two events
+ * redistribution, the table, the policy and zebra's session each two events
  * behind each other, and after each event the external route and its LSA have
  * the values that the state asks for, whatever way led there.
  *
@@ -16,7 +16,8 @@
 #include "memory.h"
 #include "printfrr.h"
 #include "privs.h"
-#include "routemap.h"
+#include "policy_config.h"
+#include "policy_object.h"
 #include "vrf.h"
 #include "zclient.h"
 
@@ -29,6 +30,8 @@
 #include "ospf6d/ospf6_top.h"
 #include "ospf6d/ospf6_asbr.h"
 #include "ospf6d/ospf6_default.h"
+#include "ospf6d/ospf6_policy_bind.h"
+#include "ospf6d/ospf6_policy_clauses.h"
 #include "ospf6d/ospf6d.h"
 
 #define ROUTE_TAG     77
@@ -47,10 +50,20 @@ static struct ospf6 ospf6 = { .vrf_id = VRF_DEFAULT, .fd = -1 };
 static struct ospf6_redist red = { .dmetric = { .type = -1, .value = -1 } };
 static int failed;
 
-enum map { MAP_NONE, MAP_ROUTE_TAG, MAP_NOT_ROUTE_TAG, MAP_DENY, MAP_MISSING, MAPS };
-static const char *const map_names[MAPS] = {
-	[MAP_NONE] = NULL,   [MAP_ROUTE_TAG] = "ROUTE-TAG", [MAP_NOT_ROUTE_TAG] = "NOT-ROUTE-TAG",
-	[MAP_DENY] = "DENY", [MAP_MISSING] = "MISSING",
+enum policy {
+	POLICY_IS_NONE,
+	POLICY_IS_ROUTE_TAG,
+	POLICY_IS_NOT_ROUTE_TAG,
+	POLICY_IS_DENY,
+	POLICY_IS_MISSING,
+	POLICIES
+};
+static const char *const policy_names[POLICIES] = {
+	[POLICY_IS_NONE] = NULL,
+	[POLICY_IS_ROUTE_TAG] = "ROUTE-TAG",
+	[POLICY_IS_NOT_ROUTE_TAG] = "NOT-ROUTE-TAG",
+	[POLICY_IS_DENY] = "DENY",
+	[POLICY_IS_MISSING] = "MISSING",
 };
 
 /* TABLE_LEARNED is the route that OSPFv3 itself brought into the table. */
@@ -62,7 +75,7 @@ static struct state {
 	int originate;
 	bool redistributed;
 	enum table table;
-	enum map map;
+	enum policy policy;
 	bool session;
 	/* the table lost its static route while the session was away */
 	bool lost;
@@ -78,8 +91,8 @@ enum happens {
 	TABLE_GETS_OTHER,
 	TABLE_GETS_LEARNED,
 	TABLE_LOSES,
-	MAP_CHANGES,
-	SESSION_ENDS = MAP_CHANGES + MAPS,
+	POLICY_CHANGES,
+	SESSION_ENDS = POLICY_CHANGES + POLICIES,
 	SESSION_BACK,
 	PROCESS_RESET,
 	HAPPENS,
@@ -92,18 +105,18 @@ static void check(const char *what, bool ok)
 		failed++;
 }
 
-static bool map_accepts(enum map map, route_tag_t tag)
+static bool policy_accepts(enum policy policy, route_tag_t tag)
 {
-	switch (map) {
-	case MAP_NONE:
+	switch (policy) {
+	case POLICY_IS_NONE:
 		return true;
-	case MAP_ROUTE_TAG:
+	case POLICY_IS_ROUTE_TAG:
 		return tag == ROUTE_TAG;
-	case MAP_NOT_ROUTE_TAG:
+	case POLICY_IS_NOT_ROUTE_TAG:
 		return tag != ROUTE_TAG;
-	case MAP_DENY:
-	case MAP_MISSING:
-	case MAPS:
+	case POLICY_IS_DENY:
+	case POLICY_IS_MISSING:
+	case POLICIES:
 		break;
 	}
 	return false;
@@ -122,9 +135,10 @@ static int wanted(const struct state *state)
 
 	if (state->originate == DEFAULT_ORIGINATE_NONE)
 		return NOT_ANNOUNCED;
-	if (told && map_accepts(state->map, table_tags[state->table]))
+	if (told && policy_accepts(state->policy, table_tags[state->table]))
 		return table_tags[state->table];
-	if (state->originate == DEFAULT_ORIGINATE_ALWAYS && map_accepts(state->map, SETTING_TAG))
+	if (state->originate == DEFAULT_ORIGINATE_ALWAYS &&
+	    policy_accepts(state->policy, SETTING_TAG))
 		return SETTING_TAG;
 	return NOT_ANNOUNCED;
 }
@@ -164,10 +178,10 @@ static void zebra_tell(void)
 		ospf6_default_table_set(&ospf6, &table);
 }
 
-static void map_set(enum map map)
+static void policy_set(enum policy policy)
 {
-	now.map = map;
-	route_map_bind(&red.route_map, map_names[map]);
+	now.policy = policy;
+	ospf6_policy_bind(&red.policy, policy_names[policy]);
 	ospf6_default_update(&ospf6);
 }
 
@@ -211,8 +225,8 @@ static void table_set(enum table table)
 
 static void happens(enum happens what)
 {
-	if (what >= MAP_CHANGES && what < SESSION_ENDS) {
-		map_set(what - MAP_CHANGES);
+	if (what >= POLICY_CHANGES && what < SESSION_ENDS) {
+		policy_set(what - POLICY_CHANGES);
 		return;
 	}
 	switch (what) {
@@ -256,7 +270,7 @@ static void happens(enum happens what)
 	case PROCESS_RESET:
 		ospf6_default_reset(&ospf6);
 		break;
-	case MAP_CHANGES:
+	case POLICY_CHANGES:
 	case HAPPENS:
 		break;
 	}
@@ -294,10 +308,10 @@ static void print_state(const struct state *state)
 	int count, tag;
 
 	tag = announced(&metric, &count);
-	printf("   from line %d redistributed %d table %d map %d session %d\n", state->originate,
-	       state->redistributed, state->table, state->map, state->session);
-	printf("   now line %d redistributed %d table %d map %d session %d, wanted tag %d\n",
-	       now.originate, now.redistributed, now.table, now.map, now.session, wanted(&now));
+	printf("   from line %d redistributed %d table %d policy %d session %d\n",
+	       state->originate, state->redistributed, state->table, state->policy, state->session);
+	printf("   now line %d redistributed %d table %d policy %d session %d, wanted tag %d\n",
+	       now.originate, now.redistributed, now.table, now.policy, now.session, wanted(&now));
 	printf("   route tag %d cost %d next hops %d, %d LSAs, tag %d metric %u\n",
 	       route ? (int)info->tag : NOT_ANNOUNCED, route ? (int)route->path.cost : -1,
 	       route ? (int)listcount(route->nh_list) : 0, count, tag, metric);
@@ -323,7 +337,8 @@ static bool as_wanted(void)
 	if (!now.session || (now.lost && zebra_has_none())) {
 		if (now.originate == DEFAULT_ORIGINATE_NONE)
 			return !route;
-		if (now.originate == DEFAULT_ORIGINATE_ALWAYS && map_accepts(now.map, SETTING_TAG))
+		if (now.originate == DEFAULT_ORIGINATE_ALWAYS &&
+		    policy_accepts(now.policy, SETTING_TAG))
 			return route != NULL;
 		return true;
 	}
@@ -345,7 +360,7 @@ static void state_enter(const struct state *state)
 	ospf6_lsdb_remove_all(ospf6.lsdb);
 	ospf6_lsdb_remove_all(ospf6.lsdb_self);
 
-	happens(MAP_CHANGES + state->map);
+	happens(POLICY_CHANGES + state->policy);
 	originate_set(state->originate);
 	redistribute_set(state->redistributed);
 	table_set(state->table);
@@ -403,18 +418,28 @@ static bool sources_in_order(void)
 	return ok;
 }
 
-static void maps_make(void)
+/* A policy that says one thing for the tag of the route and one for every other. */
+static void policy_make(enum policy policy, enum policy_type tagged, enum policy_type others)
 {
-	struct route_map *map;
+	struct policy_builder *builder = policy_builder_new();
+	uint32_t *tag = ospf6_policy_value_new(sizeof(*tag));
 
-	map = route_map_get(map_names[MAP_ROUTE_TAG]);
-	assert(route_map_add_match(route_map_index_get(map, RMAP_PERMIT, 10), "tag", "77",
-				   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-	map = route_map_get(map_names[MAP_NOT_ROUTE_TAG]);
-	assert(route_map_add_match(route_map_index_get(map, RMAP_DENY, 10), "tag", "77",
-				   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-	route_map_index_get(map, RMAP_PERMIT, 20);
-	route_map_index_get(route_map_get(map_names[MAP_DENY]), RMAP_DENY, 10);
+	*tag = ROUTE_TAG;
+	policy_builder_entry(builder, "tagged", tagged);
+	policy_builder_condition(builder, &ospf6_policy_tag, tag);
+	(void)policy_builder_default(builder, others);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, policy_names[policy]),
+				    policy_builder_finish(builder), NULL);
+}
+
+static void policies_make(void)
+{
+	policy_commit_begin();
+	policy_make(POLICY_IS_ROUTE_TAG, POLICY_ACCEPT, POLICY_REJECT);
+	policy_make(POLICY_IS_NOT_ROUTE_TAG, POLICY_REJECT, POLICY_ACCEPT);
+	policy_make(POLICY_IS_DENY, POLICY_REJECT, POLICY_REJECT);
+	policy_config_settle();
+	policy_commit_end();
 }
 
 int main(int argc, char **argv)
@@ -452,18 +477,18 @@ int main(int argc, char **argv)
 	/* the marker of the own protocol, which is no registration */
 	vrf_bitmap_set(&ospf6_zclient->redist[AFI_IP6][ZEBRA_ROUTE_OSPF6], VRF_DEFAULT);
 	now.session = true;
-	maps_make();
+	policies_make();
 
 	check("the table comes before the setting", sources_in_order());
 	for (state.originate = 0; state.originate <= DEFAULT_ORIGINATE_ALWAYS; state.originate++) {
 		char what[128];
 		bool ok = true;
 
-		for (int bits = 0; ok && bits < 2 * 2 * TABLES * MAPS; bits++) {
+		for (int bits = 0; ok && bits < 2 * 2 * TABLES * POLICIES; bits++) {
 			state.redistributed = bits & 1;
 			state.session = bits & 2;
 			state.table = (bits / 4) % TABLES;
-			state.map = bits / 4 / TABLES;
+			state.policy = bits / 4 / TABLES;
 			ok = from_state(&state, &runs);
 		}
 		snprintfrr(what, sizeof(what), "two events from every state with %s",
@@ -471,6 +496,6 @@ int main(int argc, char **argv)
 		check(what, ok);
 	}
 	check("every pair of events ran",
-	      runs == 3 * 2 * 2 * TABLES * MAPS * HAPPENS * HAPPENS * 2);
+	      runs == 3 * 2 * 2 * TABLES * POLICIES * HAPPENS * HAPPENS * 2);
 	return failed ? 1 : 0;
 }

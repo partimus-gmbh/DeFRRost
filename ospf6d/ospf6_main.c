@@ -18,7 +18,6 @@
 #include "filter.h"
 #include "prefix.h"
 #include "mgmt_be_daemon.h"
-#include "plist.h"
 #include "policy_module.h"
 #include "privs.h"
 #include "sigevent.h"
@@ -266,7 +265,6 @@ int main(int argc, char *argv[], char *envp[])
 	/* mgmtd owns the lists and the key chains: no commands of their own */
 	keychain_init();
 	access_list_init_new(true);
-	prefix_list_init();
 
 	/* initialize ospf6 */
 	ospf6_init(master);

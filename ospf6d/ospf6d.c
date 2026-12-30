@@ -9,7 +9,6 @@
 #include "linklist.h"
 #include "vty.h"
 #include "command.h"
-#include "plist.h"
 #include "policy_hold.h"
 #include "filter.h"
 
