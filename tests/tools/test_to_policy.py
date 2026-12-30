@@ -262,6 +262,30 @@ def test_the_lengths_of_a_prefix(low, high, want):
     assert held(doc, "prefix-list", "L") == {"prefix": [new]}
 
 
+@pytest.mark.parametrize(
+    "family, prefix, top", [("ipv4", "0.0.0.0/0", 32), ("ipv6", "::/0", 128)]
+)
+@pytest.mark.parametrize(
+    "low, high, want",
+    [
+        (None, None, {"type": "exact"}),
+        (0, 0, {"type": "exact"}),
+        (None, 8, {"type": "through", "max-length": 8}),
+        (None, "top", {"type": "orlonger"}),
+        (1, None, {"type": "longer"}),
+        (8, None, {"type": "range", "min-length": 8, "max-length": "top"}),
+    ],
+)
+def test_the_lengths_of_the_default_route(family, prefix, top, low, high, want):
+    lists = [
+        prefixes(("permit", prefix, low, top if high == "top" else high), family=family)
+    ]
+    doc, _, _ = convert({FILTER: {"prefix-list": lists}})
+    want = {k: top if v == "top" else v for k, v in want.items()}
+    (made,) = held(doc, "prefix-list", "L")["prefix"]
+    assert made == dict({"ip-prefix": prefix}, **want)
+
+
 def test_any_and_a_host():
     lists = [
         prefixes(("permit", "any"), ("permit", "192.0.2.1/32"), ("deny", "any")),
