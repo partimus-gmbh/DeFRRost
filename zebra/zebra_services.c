@@ -206,6 +206,12 @@ struct zsvc_anycast {
 	enum zsvc_redundancy redundancy;
 	/* redundancy-mode vrrp: vrrp/group-id, vrrp/ipv4/version or vrrp/version */
 	uint8_t vrrp_vrid;
+	/* vrrpd reads these itself so far */
+	bool vrrp_enabled;
+	bool vrrp_preempt;
+	bool vrrp_checksum;
+	uint8_t vrrp_priority;
+	uint16_t vrrp_interval;
 	uint8_t vrrp_version4;
 	bool vrrp_ipv4_over_ipv6; /* vrrp/ipv4/advertisement-family ipv6 */
 	bool standby_forwarding;  /* vrrp/standby-forwarding */
@@ -1495,6 +1501,10 @@ void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_sta
 	vpls = zsvc_vpls_find(st->key.vpls);
 	if (vpls)
 		zsvc_vpls_schedule(vpls);
+}
+
+void zsvc_vrrp_report(struct zserv *client, const struct zapi_vrrp_report *r)
+{
 }
 
 /* bgpd's EVPN session came or went: whether the vrrp sets can serve follows */

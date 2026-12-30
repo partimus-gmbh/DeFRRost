@@ -1663,6 +1663,22 @@ tests_zebra_test_zebra_fpm_router_mac_LDADD = \
 tests_zebra_test_zebra_fpm_router_mac_SOURCES = tests/zebra/test_zebra_fpm_router_mac.c
 EXTRA_DIST += tests/zebra/test_zebra_fpm_router_mac.py
 
+# the vrrp sets of frr-services with the owner of their devices, all of zebra but its
+# main() and with the services in the program's own file
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_services_vrrp
+endif
+tests_zebra_test_zebra_services_vrrp_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_services_vrrp_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_services_vrrp_LDFLAGS = $(tests_zebra_test_vown_wire_LDFLAGS) \
+	-Wl,--wrap=zebra_tc_filters_known -Wl,--wrap=zebra_evpn_adv_vni_ready \
+	-Wl,--wrap=zserv_find_client -Wl,--wrap=zserv_send_message
+tests_zebra_test_zebra_services_vrrp_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_services_vrrp_SOURCES = tests/zebra/test_zebra_services_vrrp.c
+EXTRA_DIST += tests/zebra/test_zebra_services_vrrp.py
+
 # what the services ask of the bridge's row of a gateway's MAC, all of zebra but
 # its main() and with the services in the program's own file
 if ZEBRA

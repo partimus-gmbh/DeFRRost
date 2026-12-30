@@ -315,6 +315,8 @@ extern void zsvc_vrrp_subscribe(struct zserv *client);
  */
 struct zapi_svc_vrrp_state;
 extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
+struct zapi_vrrp_report;
+extern void zsvc_vrrp_report(struct zserv *client, const struct zapi_vrrp_report *r);
 
 /*
  * The inventory of the EVPN instances declared in the tree of any node of

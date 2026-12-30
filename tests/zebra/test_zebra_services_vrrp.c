@@ -1,0 +1,1151 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The vrrp sets of frr-services: what a bridge domain has configured, the owner of the
+ * virtual routers' devices, a kernel and a vrrpd that are made here. What the owner itself
+ * promises is for test_vown_wire.c. Here is what the services ask it for and show of it, and
+ * what is between it and the sets that no virtual router of FRR's serves.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <linux/if.h>
+#include <linux/rtnetlink.h>
+
+#include "lib/printfrr.h"
+
+/* the kernel's reverse path filter of all devices, -1: it cannot be read */
+static int rp_filter;
+
+/* No other setting of the kernel can be read */
+static FILE *kernel_file(const char *path, const char *mode)
+{
+	static char value[16];
+
+	if (!strstr(path, "/ipv4/conf/") || !strstr(path, "/rp_filter") || rp_filter < 0) {
+		errno = ENOENT;
+		return NULL;
+	}
+	snprintfrr(value, sizeof(value), "%d\n", strstr(path, "/all/") ? rp_filter : 0);
+	return fmemopen(value, strlen(value), mode);
+}
+
+#define fopen kernel_file
+#include "zebra/zebra_services.c"
+#undef fopen
+
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/lib_vty.h"
+#include "lib/libfrr.h"
+#include "lib/vty.h"
+
+#include "zebra/table_manager.h"
+#include "zebra/zebra_backend.h"
+#include "zebra/zebra_l2.h"
+#include "zebra/zebra_l2_bridge_if.h"
+#include "zebra/zebra_neigh.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+__typeof__(zebra_evpn_adv_vni_ready) __wrap_zebra_evpn_adv_vni_ready;
+__typeof__(zserv_find_client) __wrap_zserv_find_client;
+__typeof__(zserv_send_message) __wrap_zserv_send_message;
+__typeof__(zebra_tc_filters_known) __wrap_zebra_tc_filters_known;
+
+#include "tests/zebra/test_vown_kernel.h"
+
+/* zebra's clock is so many seconds ahead of the system's */
+static time_t clock_ahead;
+
+int clock_gettime(clockid_t id, struct timespec *ts)
+{
+	int ret = syscall(SYS_clock_gettime, id, ts);
+
+	if (id == CLOCK_MONOTONIC)
+		ts->tv_sec += clock_ahead;
+	return ret;
+}
+
+bool __wrap_zebra_tc_filters_known(void)
+{
+	return true;
+}
+
+bool __wrap_zebra_evpn_adv_vni_ready(vni_t vni)
+{
+	return true;
+}
+
+static void filter_event(const struct zebra_tc_filter_event *ev)
+{
+	(void)zsvc_tc_filter_event(ev);
+	(void)zvown_filter_told(ev);
+}
+
+static void filter_result(const struct zebra_tc_result *res)
+{
+	(void)zsvc_tc_result(res);
+	(void)zvown_filter_answer(res);
+}
+
+static int failed;
+
+static void result(const char *name, bool ok)
+{
+	struct json_object *json;
+
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (ok)
+		return;
+	failed = 1;
+	json = json_object_new_object();
+	zvown_show(NULL, json);
+	printf("  %s\n", json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN));
+	json_object_free(json);
+}
+
+/* ---- bridge domains on one bridge ---- */
+
+#define BR    1
+#define SVIS  2 /* and the next one: the SVIs above the bridge, once it filters by VLAN */
+#define VXLAN 4
+#define GW    6 /* and the next ones: the macvlans */
+#define VNI   1010
+#define N_BDS 2
+
+static struct bd {
+	struct zsvc_vpls *vpls;
+	struct zsvc_anycast *set;
+} bds[N_BDS];
+
+static const struct ethaddr mac4 = { { 0, 0, 0x5e, 0, 1, 10 } };
+static const struct ethaddr mac6 = { { 0, 0, 0x5e, 0, 2, 11 } };
+static const struct ethaddr plain = { { 2, 0, 0, 0, 0x20, 12 } };
+static const char gw4[] = "10.0.0.1/24";
+
+static bool filters_by_vlan(void)
+{
+	return IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)kdev[BR].ifp->info);
+}
+
+static ifindex_t svi_of(unsigned int bd)
+{
+	return filters_by_vlan() ? SVIS + bd : BR;
+}
+
+/* The bridge's own entry of the MAC where the bridge domain is */
+static bool entry_in(unsigned int bd, const struct ethaddr *mac)
+{
+	return entries[filters_by_vlan() ? 1 + bd : 0].in[mac->octet[5]];
+}
+
+/* Whether the frames of the bridge domain to the MAC are dropped on their way */
+static bool dropped(unsigned int bd, const struct ethaddr *mac)
+{
+	return filter_in(BR, mac->octet[5]) || filter_in(svi_of(bd), mac->octet[5]);
+}
+
+static void dev_new(ifindex_t ifindex, ifindex_t parent, const struct ethaddr *mac)
+{
+	struct zebra_if *zif;
+
+	macvlan_new(ifindex, parent, *mac, true);
+	zif = kdev[ifindex].ifp->info;
+	zif->link = kdev[parent].ifp;
+	zif->link_ifindex = parent;
+	zebra_l2_upper_set(zif);
+	SET_FLAG(kdev[ifindex].ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	zsvc_irb_devices_schedule();
+}
+
+static void dev_gone(ifindex_t ifindex)
+{
+	struct zebra_if *zif = kdev[ifindex].ifp->info;
+
+	zebra_services_if_gone(kdev[ifindex].ifp);
+	macvlan_gone(ifindex);
+	zif->link = NULL;
+	zif->link_ifindex = IFINDEX_INTERNAL;
+	zebra_l2_upper_set(zif);
+	UNSET_FLAG(kdev[ifindex].ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	zsvc_irb_devices_schedule();
+}
+
+static void svi_address(ifindex_t ifindex, const char *a)
+{
+	struct prefix p = addr(a);
+
+	SET_FLAG(connected_add_by_prefix(kdev[ifindex].ifp, &p, NULL)->conf, ZEBRA_IFC_REAL);
+}
+
+static void set_kind(unsigned int bd, enum zsvc_redundancy redundancy)
+{
+	bds[bd].set->redundancy = redundancy;
+	bds[bd].vpls->vrrp_sets = redundancy == ZSVC_VRRP;
+	bds[bd].vpls->external_sets = redundancy == ZSVC_EXTERNAL_VRRP;
+	zsvc_irb_devices_schedule();
+}
+
+static void set_goes(unsigned int bd)
+{
+	bds[bd].vpls->vrrp_sets = bds[bd].vpls->external_sets = 0;
+	/* that is how the bridge domain is told apart from one with a set */
+	bds[bd].set->redundancy = ZSVC_ALL_ACTIVE;
+	zsvc_irb_devices_schedule();
+}
+
+static void set_new(unsigned int bd, const struct ethaddr *mac)
+{
+	struct zsvc_anycast *set = bds[bd].set;
+	struct prefix p = addr(gw4);
+
+	darr_free(set->addr4);
+	darr_free(set->addr6);
+	*set = (struct zsvc_anycast){
+		.vpls = bds[bd].vpls,
+		.has4 = true,
+		.mac4 = *mac,
+		.vrrp_enabled = true,
+		.vrrp_vrid = 10 + bd,
+		.vrrp_version4 = 3,
+		.vrrp_priority = 100,
+		.vrrp_interval = 100,
+		.vrrp_preempt = true,
+	};
+	strlcpy(set->name, "gw", sizeof(set->name));
+	*darr_append(set->addr4) = p.u.prefix4;
+	set_kind(bd, ZSVC_VRRP);
+}
+
+static void bd_new(unsigned int i)
+{
+	struct zsvc_vpls *vpls = XCALLOC(MTYPE_ZSVC_VPLS, sizeof(*vpls));
+	struct interface *svi, *vxlan;
+	struct zebra_if *zif;
+
+	kdev[SVIS + i].there = kdev[VXLAN + i].there = true;
+	svi = if_new(SVIS + i, ZEBRA_IF_VLAN);
+	zif = svi->info;
+	zif->link = kdev[BR].ifp;
+	zif->link_ifindex = BR;
+	zif->l2info.vl.vid = 1 + i;
+	zebra_l2_upper_set(zif);
+	svi->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	svi_address(SVIS + i, "10.0.0.2/24");
+	svi_address(SVIS + i, "fe80::2/64");
+
+	vxlan = if_new(VXLAN + i, ZEBRA_IF_VXLAN);
+	vxlan->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	zif = vxlan->info;
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
+	zif->l2info.vxl.vni_info.vni.vni = VNI + i;
+	zif->l2info.vxl.vni_info.vni.access_vlan = 1 + i;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = BR;
+	zif->brslave_info.br_if = kdev[BR].ifp;
+
+	snprintfrr(vpls->name, sizeof(vpls->name), "bd%u", i);
+	vpls->svi_anycast = -1;
+	strlcpy(darr_appendz(vpls->domains)->name, "fabric", sizeof(vpls->domains[0].name));
+	vpls->domains[0].vni = VNI + i;
+	bds[i].vpls = vpls;
+	bds[i].set = darr_appendz(vpls->anycasts);
+	zsvc_vni_ref(VNI + i, vpls);
+	zsvc_vplss_add(&zsvc_vplss, vpls);
+}
+
+static void filtering(bool on)
+{
+	((struct zebra_if *)kdev[BR].ifp->info)->l2info.br.bridge.vlan_aware = on;
+	zsvc_irb_devices_schedule();
+}
+
+/* the domain of the bridge domains, as a commit declares it */
+static void domain_declare(void)
+{
+	const struct zsvc_settings settings = {};
+	struct lyd_node *tree = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx,
+			       "{\"frr-services:services\":{\"domain\":[{\"name\":\"fabric\"}]}}",
+			       LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0, &tree) ||
+	    lyd_new_implicit_all(&tree, NULL, LYD_IMPLICIT_NO_STATE, NULL))
+		exit(1);
+	zevpn_domain_declare(tree, yang_dnode_get(tree, "/frr-services:services/domain"), true,
+			     &settings);
+	yang_dnode_free(tree);
+}
+
+/* ---- vrrpd, and bgpd that is only there ---- */
+
+static struct zserv client = { .proto = ZEBRA_ROUTE_VRRP };
+
+/* the runs that vrrpd has, by the messages it gets */
+static struct run {
+	struct zapi_vrrp_word word;
+	enum zapi_svc_vrrp_fsm role;
+	bool open, ends;
+} *runs; /* darr */
+static bool words_wrong;
+/* and what it was told of that does not run */
+static struct zapi_vrrp_word *idle; /* darr */
+static unsigned int n_idle_said;
+
+struct zserv *__wrap_zserv_find_client(uint8_t proto, unsigned short instance)
+{
+	return &client;
+}
+
+int __wrap_zserv_send_message(struct zserv *to, struct stream *msg)
+{
+	struct zapi_vrrp_word word;
+	struct zmsghdr hdr;
+	struct run *run, *is = NULL;
+
+	if (!zapi_parse_header(msg, &hdr) || hdr.command != ZEBRA_VRRP_WORD) {
+		stream_free(msg);
+		return 0;
+	}
+	if (zapi_vrrp_word_decode(msg, &word)) {
+		words_wrong = true;
+		stream_free(msg);
+		return 0;
+	}
+	stream_free(msg);
+	if (word.kind == ZAPI_VRRP_IDLE) {
+		n_idle_said++;
+		for (unsigned int i = 0; i < darr_len(idle); i++)
+			if (!strcmp(idle[i].what.name, word.what.name)) {
+				zapi_vrrp_run_fini(&idle[i].what);
+				darr_remove(idle, i);
+				break;
+			}
+		if (word.ends)
+			zapi_vrrp_run_fini(&word.what);
+		else
+			*darr_append(idle) = word;
+		return 0;
+	}
+	darr_foreach_p (runs, run)
+		if (run->word.run == word.run && run->word.parent == word.parent)
+			is = run;
+	if (word.kind == ZAPI_VRRP_RUN) {
+		if (is)
+			zapi_vrrp_run_fini(&is->word.what);
+		else
+			is = darr_appendz(runs);
+		is->word = word;
+		return 0;
+	}
+	if (!is) {
+		words_wrong = true;
+		return 0;
+	}
+	is->open = word.kind == ZAPI_VRRP_OPEN;
+	if (!is->open && is->role == ZAPI_SVC_VRRP_MASTER)
+		is->role = ZAPI_SVC_VRRP_BACKUP;
+	is->ends = is->ends || word.ends;
+	return 0;
+}
+
+/* A report goes through its message, too */
+static void reports(const struct run *run, enum zapi_vrrp_report_kind kind)
+{
+	const struct zapi_vrrp_report r = {
+		.kind = kind, .parent = run->word.parent, .run = run->word.run, .role = run->role
+	};
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct zapi_vrrp_report read;
+	struct zmsghdr hdr;
+
+	zapi_vrrp_report_encode(s, &r);
+	if (!zapi_parse_header(s, &hdr) || zapi_vrrp_report_decode(s, &read))
+		words_wrong = true;
+	else {
+		zsvc_vrrp_report(&client, &read);
+		zapi_vrrp_run_fini(&read.what);
+	}
+	stream_free(s);
+}
+
+static void vrrpd_answers(void)
+{
+	for (unsigned int i = 0; i < darr_len(runs);) {
+		if (!runs[i].ends) {
+			i++;
+			continue;
+		}
+		reports(&runs[i], ZAPI_VRRP_ENDED);
+		zapi_vrrp_run_fini(&runs[i].word.what);
+		darr_remove(runs, i);
+	}
+}
+
+static struct run *run_of(unsigned int bd, uint8_t family)
+{
+	struct run *run;
+
+	darr_foreach_p (runs, run)
+		if (!run->ends && run->word.what.family == family &&
+		    !strcmp(run->word.what.vpls, bds[bd].vpls->name))
+			return run;
+	return NULL;
+}
+
+static bool elects(unsigned int bd, uint8_t family, bool master)
+{
+	struct run *run = run_of(bd, family);
+
+	if (!run)
+		return false;
+	run->role = master ? ZAPI_SVC_VRRP_MASTER : ZAPI_SVC_VRRP_BACKUP;
+	reports(run, ZAPI_VRRP_ROLE);
+	return rest();
+}
+
+/* A minute later: the pause behind each refusal is over, and a master has advertised */
+static bool later(void)
+{
+	struct run *run;
+
+	if (!rest())
+		return false;
+	for (unsigned int i = 0; i < 60; i++) {
+		clock_ahead++;
+		darr_foreach_p (runs, run)
+			if (run->role == ZAPI_SVC_VRRP_MASTER)
+				reports(run, ZAPI_VRRP_RENEW);
+		if (!rest())
+			return false;
+	}
+	return true;
+}
+
+/* ---- the course of things ---- */
+
+/* The configuration, the devices, the kernel's filters and entries, and zebra: all anew */
+static void begin(bool filters)
+{
+	static bool begun;
+
+	if (begun) {
+		for (unsigned int i = 0; i < N_BDS; i++)
+			set_goes(i);
+		memset(refuse, 0, sizeof(refuse));
+		(void)later();
+	}
+	begun = true;
+	zvown_terminate();
+	zsvc_delivery_terminate();
+	for (unsigned int i = GW; i < DEVS; i++)
+		if (kdev[i].there)
+			dev_gone(i);
+	darr_free(queue);
+	darr_free(said);
+	darr_free(runs);
+	darr_free(idle);
+	n_idle_said = 0;
+	entry_refused = false;
+	for (unsigned int i = 0; i < DEVS; i++)
+		darr_free(filters_of[i]);
+	memset(entries, 0, sizeof(entries));
+	rp_filter = 0;
+	zvown_init();
+	zvown_start();
+	zsvc_vrrp_client = NULL;
+	zsvc_vrrp_subscribe(&client);
+	filtering(filters);
+}
+
+static enum zsvc_mac_delivery state_of(unsigned int bd, const struct ethaddr *mac)
+{
+	return zsvc_delivery_lookup(bds[bd].vpls, mac);
+}
+
+/* The node serves with the device: each of its parts, and zebra says so */
+static bool serves(unsigned int bd, ifindex_t dev)
+{
+	const struct ethaddr *mac = &kdev[dev].mac;
+
+	return kdev[dev].carrier && !kdev[dev].down && has(dev, gw4) && entry_in(bd, mac) &&
+	       !dropped(bd, mac) && state_of(bd, mac) == ZSVC_MAC_READY;
+}
+
+/* It stands by, and takes no frame for the MAC */
+static bool stands_by(unsigned int bd, ifindex_t dev)
+{
+	const struct ethaddr *mac = &kdev[dev].mac;
+
+	return kdev[dev].down && !has(dev, gw4) && !entry_in(bd, mac) && dropped(bd, mac) &&
+	       state_of(bd, mac) == ZSVC_MAC_HELD;
+}
+
+/* Nothing of the MAC is anywhere */
+static bool nothing_of(const struct ethaddr *mac)
+{
+	for (unsigned int i = 0; i < DEVS; i++)
+		if (filter_in(i, mac->octet[5]))
+			return false;
+	for (unsigned int i = 0; i < array_size(entries); i++)
+		if (entries[i].in[mac->octet[5]])
+			return false;
+	return true;
+}
+
+/* ---- the cases ---- */
+
+static void one_set(void)
+{
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	result("a vrrp set: its virtual router runs, and it stands by",
+	       rest() && darr_len(runs) == 1 && elects(0, AF_INET, false) && stands_by(0, GW));
+	result("a vrrp set: what vrrpd is told of it",
+	       darr_len(runs) == 1 && runs[0].word.what.vrid == 10 &&
+		       runs[0].word.what.priority == 100 && runs[0].word.what.interval == 100 &&
+		       runs[0].word.what.leg[0].ifindex == GW &&
+		       !strcmp(runs[0].word.what.set, "gw") &&
+		       darr_len(runs[0].word.what.leg[0].addrs) == 1);
+	result("a vrrp set: the master serves",
+	       elects(0, AF_INET, true) && serves(0, GW) && runs[0].open);
+	result("a vrrp set: it stands by again", elects(0, AF_INET, false) && stands_by(0, GW));
+	(void)elects(0, AF_INET, true);
+	set_goes(0);
+	result("a vrrp set goes: nothing of it is left",
+	       rest() && !darr_len(runs) && nothing_of(&mac4) && !has(GW, gw4) && !kdev[GW].down &&
+		       !zvown_count());
+}
+
+/* While this node stands by it drops the frames for the MAC, from its first moment on */
+static struct {
+	bool on, broken;
+	const struct ethaddr *mac;
+} guard;
+
+static void guarded(void)
+{
+	guard.broken = guard.broken || (guard.on && !dropped(0, guard.mac));
+}
+
+static void guard_begins(const struct ethaddr *mac)
+{
+	guard.on = true;
+	guard.broken = false;
+	guard.mac = mac;
+	each_step = guarded;
+}
+
+static bool guard_held(void)
+{
+	guarded();
+	guard.on = false;
+	each_step = NULL;
+	return !guard.broken;
+}
+
+#define LEFT (ZEBRA_TC_SVC_HANDLE_MIN | 0x1f0)
+
+/* An earlier zebra left a filter for the MAC that is not at the owner's place */
+static void filter_left(bool filters, const char *name)
+{
+	char what[128];
+
+	begin(filters);
+	filter_put(BR, LEFT, &mac4);
+	tell_filter(BR, LEFT, &mac4, true);
+	dev_new(GW, svi_of(0), &mac4);
+	guard_begins(&mac4);
+	set_new(0, &mac4);
+	(void)rest();
+	(void)elects(0, AF_INET, false);
+	snprintfrr(what, sizeof(what), "%s: it stays until the owner's is in", name);
+	result(what, guard_held() && stands_by(0, GW));
+	snprintfrr(what, sizeof(what), "%s: then it goes, and the node can serve", name);
+	result(what, !filter_find(BR, LEFT) && elects(0, AF_INET, true) && serves(0, GW));
+}
+
+/* keepalived has the address of an external-vrrp set, or not */
+static void other_program(ifindex_t dev, bool has_it)
+{
+	struct prefix p = addr(gw4);
+
+	if (has_it)
+		(void)kaddr_put(&kdev[dev], &p);
+	else
+		kaddr_off(&kdev[dev], &p);
+	tell_addr(dev, &p, has_it);
+	zsvc_irb_devices_schedule();
+}
+
+/* A set changes between a virtual router of FRR's and one of another program */
+static void changes_hands(const struct ethaddr *mac, const char *name)
+{
+	char what[160];
+
+	begin(false);
+	dev_new(GW, BR, mac);
+	set_new(0, mac);
+	set_kind(0, ZSVC_EXTERNAL_VRRP);
+	(void)rest();
+	snprintfrr(what, sizeof(what), "%s: external-vrrp, a backup drops the frames", name);
+	result(what, dropped(0, mac) && !entry_in(0, mac) && !zvown_count());
+
+	guard_begins(mac);
+	set_kind(0, ZSVC_VRRP);
+	snprintfrr(what, sizeof(what), "%s: a backup becomes vrrp and never takes a frame", name);
+	result(what, rest() && elects(0, AF_INET, false) && stands_by(0, GW) && guard_held());
+	set_kind(0, ZSVC_EXTERNAL_VRRP);
+	guard_begins(mac);
+	snprintfrr(what, sizeof(what), "%s: and back", name);
+	result(what, rest() && guard_held() && !darr_len(runs) && !kdev[GW].down &&
+			     !zvown_count() && state_of(0, mac) == ZSVC_MAC_HELD);
+
+	other_program(GW, true);
+	snprintfrr(what, sizeof(what), "%s: external-vrrp, the master serves", name);
+	result(what, rest() && serves(0, GW));
+	set_kind(0, ZSVC_VRRP);
+	snprintfrr(what, sizeof(what), "%s: it becomes vrrp and stands by", name);
+	result(what, rest() && elects(0, AF_INET, false) && stands_by(0, GW));
+	snprintfrr(what, sizeof(what), "%s: and is elected", name);
+	result(what, elects(0, AF_INET, true) && serves(0, GW));
+	set_kind(0, ZSVC_EXTERNAL_VRRP);
+	snprintfrr(what, sizeof(what), "%s: the master leaves vrrp, zebra's address goes", name);
+	result(what, rest() && !has(GW, gw4) && dropped(0, mac) && !entry_in(0, mac) &&
+			     !kdev[GW].down && !zvown_count());
+	other_program(GW, true);
+	snprintfrr(what, sizeof(what), "%s: and that of the other program stays", name);
+	result(what, rest() && later() && serves(0, GW));
+	set_goes(0);
+	snprintfrr(what, sizeof(what), "%s: at the end nothing is left but its address", name);
+	result(what, rest() && nothing_of(mac) && has(GW, gw4));
+}
+
+/* The same while the answers about the filter are out */
+static void changes_hands_early(void)
+{
+	bool ok = true;
+
+	for (unsigned int kind = 0; kind < 2 && ok; kind++) {
+		begin(false);
+		dev_new(GW, BR, &mac4);
+		answers_wait = true;
+		set_new(0, &mac4);
+		set_kind(0, kind ? ZSVC_VRRP : ZSVC_EXTERNAL_VRRP);
+		(void)rest();
+		set_kind(0, kind ? ZSVC_EXTERNAL_VRRP : ZSVC_VRRP);
+		(void)rest();
+		answers_wait = false;
+		ok = rest() && later() && dropped(0, &mac4) && !entry_in(0, &mac4);
+		if (ok && !kind)
+			ok = elects(0, AF_INET, true) && serves(0, GW);
+		if (ok && kind) {
+			other_program(GW, true);
+			ok = rest() && serves(0, GW);
+		}
+	}
+	result("a set changes hands while the answer about its filter is out", ok);
+}
+
+/* ---- a backup that may route ---- */
+
+static const char *told_of_set(void)
+{
+	static char text[1300];
+	struct nb_cb_get_elem_args args = { .xpath = "/state-detail", .list_entry = bds[0].set };
+	struct yang_data *data = zsvc_anycast_vrrp_state_detail_get_elem(&args);
+
+	strlcpy(text, data ? data->value : "", sizeof(text));
+	if (data)
+		yang_data_free(data);
+	return text;
+}
+
+/* What is shown of the backup, and why if there is a reason */
+static bool shows(const char *state, const char *reason)
+{
+	char buf[640];
+	enum zsvc_standby is = zsvc_standby_state(bds[0].vpls, bds[0].set, false, buf, sizeof(buf));
+	bool ok = !strcmp(zsvc_standby_names[is], state) && !!told_of_set()[0] == !!reason &&
+		  (!reason ||
+		   (strstr(told_of_set(), reason) && !strncmp(told_of_set(), "IPv4: ", 6)));
+
+	if (!ok)
+		printf("  shown: %s, %s, not %s, %s\n", zsvc_standby_names[is], told_of_set(),
+		       state, reason ?: "-");
+	return ok;
+}
+
+static bool routes(void)
+{
+	return entry_in(0, &mac4) && !dropped(0, &mac4) && kdev[GW].down && !has(GW, gw4);
+}
+
+static bool closed(void)
+{
+	return !entry_in(0, &mac4) && dropped(0, &mac4) && kdev[GW].down && !has(GW, gw4);
+}
+
+static bool standby(void)
+{
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	bds[0].set->standby_forwarding = true;
+	return rest() && elects(0, AF_INET, false);
+}
+
+static void again(void)
+{
+	zsvc_irb_devices_schedule();
+	(void)rest();
+}
+
+/* Whether a message about the reverse path filter of all devices starts a pass */
+static bool rp_filter_starts_pass(void)
+{
+	bool starts;
+
+	event_cancel(&zsvc_irb_devices_ev);
+	zebra_services_rp_filter_told(DPLANE_NETCONF_IFINDEX_ALL);
+	starts = zsvc_irb_devices_ev != NULL;
+	event_cancel(&zsvc_irb_devices_ev);
+	return starts;
+}
+
+static void backup_routes(void)
+{
+	result("a backup that may route does", standby() && routes() && shows("forwarding", NULL));
+	result("it goes by the reverse path filter", rp_filter_starts_pass());
+	result("it announces nothing", state_of(0, &mac4) != ZSVC_MAC_READY);
+	bds[0].set->standby_forwarding = false;
+	again();
+	result("a backup without the setting does not", closed() && shows("closed", NULL));
+	bds[0].set->standby_forwarding = true;
+	again();
+	rp_filter = 2;
+	again();
+	result("a backup behind a reverse path filter does not",
+	       closed() && shows("blocked", "net.ipv4.conf.all.rp_filter is 2"));
+	rp_filter = -1;
+	event_cancel(&zsvc_retry_ev);
+	zsvc_retry_at = 0;
+	again();
+	result("nor one whose reverse path filter cannot be read, zebra tries that again",
+	       closed() && shows("blocked", "net.ipv4.conf.all.rp_filter cannot be read") &&
+		       zsvc_retry_ev);
+	rp_filter = 0;
+	result("and then it does", later() && routes() && shows("forwarding", NULL));
+	result("a master goes on from there",
+	       elects(0, AF_INET, true) && serves(0, GW) && rp_filter_starts_pass());
+	result("and is a backup that routes again", elects(0, AF_INET, false) && routes());
+
+	bds[0].set->standby_forwarding = false;
+	again();
+	entry_refused = true;
+	bds[0].set->standby_forwarding = true;
+	again();
+	result("a backup whose entry is refused drops the frames",
+	       closed() && shows("blocked", "refused the bridge's own entry"));
+	entry_refused = false;
+	result("until the bridge takes it", later() && routes() && shows("forwarding", NULL));
+
+	refuse_errno = EBUSY;
+	rp_filter = 1;
+	refuse[R_FILTER] = 1000;
+	again();
+	result("a backup that cannot route and gets no filter draws no frames",
+	       !entry_in(0, &mac4) && shows("blocked", "net.ipv4.conf.all.rp_filter is 1") &&
+		       strstr(told_of_set(), "; the kernel refused the drop filter"));
+	refuse[R_FILTER] = 0;
+	result("until the kernel takes the filter", later() && closed());
+	refuse[R_FILTER] = 1000;
+	rp_filter = 0;
+	again();
+	result("a backup whose filter does not go is told of",
+	       dropped(0, &mac4) && shows("blocked", "refused the drop filter"));
+	refuse[R_FILTER] = 0;
+	result("until it goes", later() && routes() && shows("forwarding", NULL));
+
+	/* a filter that somebody else has at a key of zebra's */
+	(void)standby();
+	refuse[R_FILTER] = 1000;
+	filter_put(BR, LEFT, &mac4);
+	tell_filter(BR, LEFT, &mac4, true);
+	again();
+	result("a backup behind another filter that does not go",
+	       closed() && shows("blocked", "refused the drop filter"));
+	refuse[R_FILTER] = 0;
+	result("which goes at last", later() && routes());
+}
+
+/* ---- what the show has of each family ---- */
+
+static bool has_text(const char *one, const char *two, const char *absent)
+{
+	const char *text = told_of_set();
+	bool ok = strstr(text, one) && strstr(text, two) && !(absent && strstr(text, absent));
+
+	if (!ok)
+		printf("  shown: %s\n", text);
+	return ok;
+}
+
+static void told_together(void)
+{
+	struct zsvc_anycast *set = bds[0].set;
+	struct prefix p = addr("2001:db8::1/128");
+
+	(void)standby();
+	rp_filter = 2;
+	/* no device has the MAC of the other family */
+	set->has6 = true;
+	set->mac6 = mac6;
+	again();
+	result("a blocked family beside one in initialize",
+	       has_text("IPv4: net.ipv4.conf.all.rp_filter is 2", "IPv6: no device with MAC",
+			NULL));
+	set->standby_forwarding = false;
+	again();
+	result("without the setting the family in initialize is told of alone",
+	       has_text("no device with MAC", "", "IPv"));
+
+	/* a device for each family */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	dev_new(GW + 1, BR, &mac6);
+	set_new(0, &mac4);
+	set->has6 = true;
+	set->mac6 = mac6;
+	*darr_append(set->addr6) = p.u.prefix6;
+	result("a set with both families has two elections",
+	       rest() && darr_len(runs) == 2 && elects(0, AF_INET, true) &&
+		       elects(0, AF_INET6, false) && serves(0, GW) && kdev[GW + 1].down &&
+		       !has(GW + 1, "2001:db8::1/128"));
+	result("each family is elected for itself",
+	       elects(0, AF_INET6, true) && elects(0, AF_INET, false) && stands_by(0, GW) &&
+		       !kdev[GW + 1].down && has(GW + 1, "2001:db8::1/128") &&
+		       entry_in(0, &mac6) && !dropped(0, &mac6));
+	dev_gone(GW + 1);
+	result("without its device a family has no run, the other one goes on",
+	       rest() && darr_len(runs) == 1 && run_of(0, AF_INET) &&
+		       has_text("no device with MAC", "", NULL));
+
+	/* one MAC and one device, the IPv6 election decides */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	set->has6 = set->vrrp_ipv4_over_ipv6 = true;
+	set->mac6 = mac4;
+	*darr_append(set->addr6) = p.u.prefix6;
+	result("one MAC for both families: one election has all addresses",
+	       rest() && darr_len(runs) == 1 && elects(0, AF_INET6, true) && serves(0, GW) &&
+		       has(GW, "2001:db8::1/128"));
+	refuse_errno = EBUSY;
+	refuse[R_ADDR] = 1000;
+	(void)elects(0, AF_INET6, false);
+	result("an address that stays is told of",
+	       has_text("IPv4: the kernel refused", "; IPv6: the kernel refused", NULL));
+	refuse[R_ADDR] = 0;
+	result("until it goes", later() && !has(GW, gw4) && !has(GW, "2001:db8::1/128"));
+
+	/* two bridge domains on the one SVI */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	set_new(1, &mac4);
+	bds[1].set->vrrp_vrid = 10;
+	set->standby_forwarding = bds[1].set->standby_forwarding = true;
+	(void)rest();
+	(void)elects(0, AF_INET, false);
+	(void)elects(1, AF_INET, false);
+	result("two bridge domains with one MAC on one SVI: one election has the device",
+	       darr_len(runs) == 1);
+	result("and a backup leaves the frames to the master",
+	       dropped(0, &mac4) && !entry_in(0, &mac4) &&
+		       has_text("another bridge domain has", "on the same SVI", NULL));
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	dev_new(GW + 1, BR, &plain);
+	set_new(0, &mac4);
+	set_new(1, &plain);
+	(void)rest();
+	result("two bridge domains with two MACs on one SVI: each has its own",
+	       darr_len(runs) == 2 && elects(0, AF_INET, true) && elects(1, AF_INET, false) &&
+		       serves(0, GW) && stands_by(1, GW + 1));
+	set_goes(0);
+	result("one goes, the other stays", rest() && nothing_of(&mac4) && stands_by(1, GW + 1) &&
+						    elects(1, AF_INET, true) && serves(1, GW + 1));
+}
+
+/* ---- the addresses ---- */
+
+static void addresses(void)
+{
+	struct prefix p = addr(gw4), other = addr("10.0.0.9/24");
+	struct zsvc_anycast *set = bds[0].set;
+
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	(void)rest();
+	(void)elects(0, AF_INET, true);
+	result("a vrrp set decides its address on its device", zvown_has_addr(GW, &p));
+	result("and no other one, nor another device",
+	       !zvown_has_addr(GW, &other) && !zvown_has_addr(BR, &p));
+	kaddr_off(&kdev[GW], &p);
+	tell_addr(GW, &p, false);
+	result("an address that somebody takes off comes back", rest() && serves(0, GW));
+
+	*darr_append(set->addr4) = other.u.prefix4;
+	again();
+	result("a set gets one more address: the election begins anew",
+	       rest() && elects(0, AF_INET, true) && serves(0, GW) && has(GW, "10.0.0.9/24"));
+	darr_remove(set->addr4, 1);
+	again();
+	result("and loses it",
+	       rest() && elects(0, AF_INET, true) && serves(0, GW) && !has(GW, "10.0.0.9/24"));
+	refuse_errno = EBUSY;
+	refuse[R_ADDR] = 1;
+	set_goes(0);
+	result("a set goes and the kernel refuses that once: nothing is left",
+	       rest() && later() && nothing_of(&mac4) && !has(GW, gw4) && !zvown_count());
+	other_program(GW, true);
+	result("an address that somebody puts there then stays",
+	       rest() && later() && has(GW, gw4) && !zvown_has_addr(GW, &p));
+
+	/* an address in no subnet, and then the SVI has one */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	inet_pton(AF_INET, "192.0.2.1", &set->addr4[0]);
+	result("an address in no subnet is a host address, and that is told",
+	       rest() && elects(0, AF_INET, true) && has(GW, "192.0.2.1/32") &&
+		       has_text("192.0.2.1/32", "as a host address", NULL));
+	svi_address(BR, "192.0.2.2/24");
+	again();
+	result("with a subnet it has the subnet's length",
+	       rest() && elects(0, AF_INET, true) && has(GW, "192.0.2.1/24") &&
+		       !has(GW, "192.0.2.1/32") && !told_of_set()[0]);
+
+	/* somebody has put the address on the device before, with another length */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	p = addr("10.0.0.1/32");
+	(void)kaddr_put(&kdev[GW], &p);
+	tell_addr(GW, &p, true);
+	set_new(0, &mac4);
+	result("an address that is there before the set is not on a backup",
+	       rest() && elects(0, AF_INET, false) && !has(GW, "10.0.0.1/32") && stands_by(0, GW));
+	result("nor beside the set's on a master",
+	       elects(0, AF_INET, true) && !has(GW, "10.0.0.1/32") && serves(0, GW));
+
+	/* two bridge domains with one address, each on an SVI of its own */
+	begin(true);
+	dev_new(GW, SVIS, &mac4);
+	dev_new(GW + 1, SVIS + 1, &mac4);
+	set_new(0, &mac4);
+	set_new(1, &mac4);
+	(void)rest();
+	(void)elects(0, AF_INET, true);
+	(void)elects(1, AF_INET, true);
+	result("two bridge domains with one MAC and address, an SVI each",
+	       serves(0, GW) && serves(1, GW + 1));
+	set_goes(0);
+	result("one goes with its address, the other stays",
+	       rest() && !has(GW, gw4) && !filter_in(SVIS, 10) && !entries[1].in[10] &&
+		       serves(1, GW + 1));
+}
+
+/* ---- the bridge begins to filter by VLAN, or ends it ---- */
+
+/* The set is where the bridge domain is now, and nothing of it is at the place before */
+static bool moved(bool master)
+{
+	const bool to = filters_by_vlan();
+	const ifindex_t dev = to ? GW + 1 : GW, before = to ? GW : GW + 1;
+
+	if (!elects(0, AF_INET, master) || !(master ? serves(0, dev) : stands_by(0, dev)))
+		return false;
+	return !filter_in(to ? BR : SVIS, 10) && !entries[to ? 0 : 1].in[10] &&
+	       !has(before, gw4) && !kdev[before].down;
+}
+
+static void place_changes(bool back)
+{
+	bool ok = true, gone = true, there_and_back = true;
+	char what[128];
+
+	for (unsigned int k = 0; k < 40; k++)
+		for (unsigned int kind = 0; kind < 6; kind++) {
+			const bool master = kind & 1;
+
+			begin(back);
+			dev_new(GW, BR, &mac4);
+			dev_new(GW + 1, SVIS, &mac4);
+			set_new(0, &mac4);
+			(void)rest();
+			(void)elects(0, AF_INET, master);
+			filtering(!back);
+			(void)goes_on(k);
+			if (kind < 2) {
+				ok = rest() && moved(master) && moved(!master) && ok;
+			} else if (kind < 4) {
+				set_goes(0);
+				gone = rest() && later() && nothing_of(&mac4) && !zvown_count() &&
+				       gone;
+			} else {
+				filtering(back);
+				there_and_back = rest() && moved(master) && moved(!master) &&
+						 there_and_back;
+			}
+		}
+	snprintfrr(what, sizeof(what), "the bridge %s to filter by VLAN", back ? "ends" : "begins");
+	result(what, ok);
+	snprintfrr(what, sizeof(what), "a vrrp set goes as the bridge %s to filter by VLAN",
+		   back ? "ends" : "begins");
+	result(what, gone);
+	snprintfrr(what, sizeof(what), "the bridge %s to filter by VLAN and takes that back",
+		   back ? "ends" : "begins");
+	result(what, there_and_back);
+}
+
+/* ---- what is configured and does not run ---- */
+
+static bool idle_is(const char *why)
+{
+	return darr_len(idle) == 1 && !darr_len(runs) && strstr(idle[0].reason, why) &&
+	       idle[0].what.vrid == 10 && idle[0].what.priority == 100 &&
+	       !strcmp(idle[0].what.set, "gw");
+}
+
+static void not_running(void)
+{
+	unsigned int times;
+
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	result("a set that runs is not told of as one that does not",
+	       rest() && elects(0, AF_INET, true) && !darr_len(idle) && !n_idle_said);
+	bds[0].set->vrrp_enabled = false;
+	again();
+	result("a set with admin-state disable ends, and vrrpd is told of it",
+	       rest() && idle_is("admin-state disable") &&
+		       darr_len(idle[0].what.leg[0].addrs) == 1 && idle[0].parent == BR &&
+		       nothing_of(&mac4) == !zvown_count());
+	times = n_idle_said;
+	again();
+	again();
+	result("it is told of once", n_idle_said == times);
+	bds[0].set->vrrp_priority = 90;
+	again();
+	result("and again when it is another",
+	       n_idle_said == times + 1 && darr_len(idle) == 1 && idle[0].what.priority == 90);
+	bds[0].set->vrrp_priority = 100;
+	again();
+	(void)zsvc_vrrp_client_close(&client);
+	again();
+	zsvc_vrrp_subscribe(&client);
+	n_idle_said = 0;
+	result("a new vrrpd is told of it, too", rest() && n_idle_said == 1);
+	bds[0].set->vrrp_enabled = true;
+	again();
+	result("it runs again",
+	       rest() && !darr_len(idle) && elects(0, AF_INET, true) && serves(0, GW));
+	dev_gone(GW);
+	result("one without a device is told of", rest() && idle_is("no device with MAC"));
+	UNSET_FLAG(kdev[BR].ifp->flags, IFF_UP | IFF_RUNNING);
+	again();
+	result("and one without an SVI", idle_is("the bridge domain has no SVI"));
+	SET_FLAG(kdev[BR].ifp->flags, IFF_UP | IFF_RUNNING);
+	set_goes(0);
+	result("one that is configured no more is not", rest() && !darr_len(idle));
+}
+
+static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
+
+int main(int argc, char **argv)
+{
+	char dir[] = "/tmp/test_services_vrrp.XXXXXX", cmd[64];
+	struct vrf *vrf;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (!mkdtemp(dir))
+		return 1;
+	strlcpy(frr_runstatedir, dir, sizeof(frr_runstatedir));
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(zrouter.master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(zrouter.master, modules, array_size(modules), false);
+	zebra_if_init();
+	zebra_dplane_init(no_results);
+	zebra_rib_init();
+	zebra_vxlan_init();
+	zebra_neigh_init();
+	zebra_services_init();
+	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	table_manager_enable(zebra_vrf_alloc(vrf));
+	vrf_enable(vrf);
+	if_netlink_unset_frr_protodown_r_bit();
+	zlog_startup_end();
+
+	kdev[BR].there = true;
+	if_new(BR, ZEBRA_IF_BRIDGE)->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	(void)zebra_l2_bridge_if_add(kdev[BR].ifp);
+	svi_address(BR, "10.0.0.2/24");
+	svi_address(BR, "fe80::2/64");
+	domain_declare();
+	for (unsigned int i = 0; i < N_BDS; i++)
+		bd_new(i);
+	zsvc_vrrp_count = zsvc_external_count = N_BDS;
+	zrouter.mgmt_config_ready = true;
+
+	one_set();
+	filter_left(false, "a filter that is left");
+	filter_left(true, "a filter that is left under the SVI");
+	changes_hands(&mac4, "a set with the VRRP MAC");
+	changes_hands(&plain, "a set with another MAC");
+	changes_hands_early();
+	backup_routes();
+	told_together();
+	addresses();
+	not_running();
+	place_changes(false);
+	place_changes(true);
+
+	result("each word and each report can be read", !words_wrong);
+	result("each request for a filter has a number of its own", !number_twice);
+	result("no device of a vrrp set was open that was not whole", !open_was_not_whole);
+
+	snprintfrr(cmd, sizeof(cmd), "rm -r %s", dir);
+	if (system(cmd))
+		failed = 1;
+	printf("end.\n");
+	/* the interfaces and what the services queued stay */
+	_exit(failed);
+}
