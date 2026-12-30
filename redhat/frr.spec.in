@@ -235,6 +235,8 @@ Contributed/3rd party tools which may be of use with frr.
 
 %package pythontools
 Summary: python tools for frr
+# frr-convert checks a file with yanglint
+Requires: libyang-tools >= 6.4.13
 %if 0%{?rhel} && 0%{?rhel} < 7
 #python27 is available from ius community repo for RedHat/CentOS 6
 BuildRequires:  python27

@@ -127,9 +127,9 @@ Package: frr-pythontools
 Architecture: all
 Depends: frr (<< ${source:Upstream-Version}.0-~),
          frr (>= ${source:Version}~),
+         libyang-tools (>= 6.4.13),
          python3:any,
          ${misc:Depends}
-Recommends: libyang-tools
 Description: FRRouting suite - Python tools
  The FRRouting suite uses a small Python tool to provide configuration
  reload functionality, particularly useful when the interactive configuration
