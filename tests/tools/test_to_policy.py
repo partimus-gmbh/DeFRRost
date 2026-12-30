@@ -1091,6 +1091,30 @@ def test_the_suppress_map_sees_an_empty_route(match):
     assert "sees no attribute of the route today" in why
 
 
+def test_a_condition_that_only_counts_behind_a_default_route():
+    "A map with a condition never sends the default route on its own."
+    match = [("frr-route-map:ipv4-next-hop-prefix-list", {"list-name": "L4"})]
+    use = bound(family="ipv6-unicast")
+    use[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"] = {
+        "ipv6-unicast": {"default-originate": {"enabled": True, "route-map": "M"}}
+    }
+    (why,) = refusals(guard_lists(), a_map(entry(match=match)), use)
+    assert "never true at default-originate" in why
+
+
+def test_an_export_that_takes_all_extended_communities():
+    "Without a route target of its own the export stays off today."
+    none = (BGP + "set-extcommunity-none", {BGP + "extcommunity-none": True})
+    target = (BGP + "set-extcommunity-rt", {BGP + "extcommunity-rt": "1:1"})
+    leak = {"ipv4-unicast": {"vpn-leaking": {"export-route-map": "M"}}}
+    bgp = {"autonomous-system": AS, "address-family": leak}
+    use = {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
+    (why,) = refusals(a_map(entry(sets=[none])), use)
+    assert "an export without a route target stays off" in why
+    doc, _, _ = convert(a_map(entry(sets=[none, target])), use)
+    assert "add" in statement(doc)["entry"][0]["action"]["extended-community"]
+
+
 def test_the_suppress_map_sees_the_prefix():
     match = [(RM + "ipv4-prefix-list", {"list-name": "L"})]
     lists = {FILTER: {"prefix-list": [prefixes(("permit", "10.0.0.0/8"))]}}
