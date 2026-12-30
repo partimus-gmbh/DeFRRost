@@ -19,7 +19,7 @@ bool zevpn_rise_step(struct zevpn_rise *rise, const struct zevpn_rise_facts *fac
 	}
 	if (!rise->since)
 		rise->since = now;
-	if (!(facts->waits || facts->unknown) || !facts->other || facts->distributes ||
+	if (!(facts->waits || facts->unknown) || !facts->other || facts->host_takes ||
 	    now - rise->since >= ZEVPN_RISE_WAIT)
 		rise->up = true;
 	if (rise->up)

@@ -28,6 +28,7 @@ enum fault {
 	FAULT_WAITS_ONCE_MORE,
 	FAULT_NO_ANSWER_IS_NO,
 	FAULT_NO_ANSWER_FOR_THE_LIMIT,
+	FAULT_THE_HOST_IS_ASKED_ONCE,
 	FAULT_MAX,
 };
 
@@ -46,6 +47,7 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_WAITS_ONCE_MORE] = "a port that is up waits for a node that comes",
 	[FAULT_NO_ANSWER_IS_NO] = "no answer of the kernel counts as no LACP",
 	[FAULT_NO_ANSWER_FOR_THE_LIMIT] = "the kernel is asked once and then after the limit",
+	[FAULT_THE_HOST_IS_ASKED_ONCE] = "the host is looked at once and then after the limit",
 };
 
 static enum fault fault;
@@ -65,18 +67,20 @@ static bool step(struct zevpn_rise *rise, struct zevpn_rise_facts facts, int64_t
 		facts.unknown = false;
 	if (fault == FAULT_WAITS_ALONE)
 		facts.other = true;
-	if (fault == FAULT_WAITS_ONCE_MORE && facts.waits && facts.other && !facts.distributes)
+	if (fault == FAULT_WAITS_ONCE_MORE && facts.waits && facts.other && !facts.host_takes)
 		rise->up = false;
-	if (fault == FAULT_DOWN_WITH_LACP && facts.waits && !facts.distributes)
+	if (fault == FAULT_DOWN_WITH_LACP && facts.waits && !facts.host_takes)
 		rise->up = false;
 	if (fault == FAULT_THE_LIMIT_BEGINS_ANEW)
 		rise->since = 0;
 	up = zevpn_rise_step(rise, &facts, now, look_at);
 	if (fault == FAULT_NOT_ASKED_AGAIN)
 		*look_at = 0;
-	if (fault == FAULT_NO_ANSWER_FOR_THE_LIMIT && *look_at)
+	if (fault == FAULT_NO_ANSWER_FOR_THE_LIMIT && facts.unknown && *look_at)
 		*look_at = rise->since + ZEVPN_RISE_WAIT;
-	if (fault == FAULT_NO_LIMIT && facts.waits && !facts.distributes && !before.up)
+	if (fault == FAULT_THE_HOST_IS_ASKED_ONCE && !facts.unknown && *look_at)
+		*look_at = rise->since + ZEVPN_RISE_WAIT;
+	if (fault == FAULT_NO_LIMIT && facts.waits && !facts.host_takes && !before.up)
 		up = rise->up = false;
 	if (fault == FAULT_THE_WAIT_OUTLASTS_THE_LINK && !facts.link)
 		rise->since = before.since;
@@ -97,11 +101,11 @@ static enum zapi_evpn_es_link says(const struct zevpn_rise *rise, bool announced
 	return fault == FAULT_SAID_AS_UP ? ZAPI_EVPN_ES_UP : link;
 }
 
-/* The facts are toggled one by one, the time goes on by a second or to what was named */
-enum { LINK, WAITS, DISTRIBUTES, OTHER, UNKNOWN, FACTS, SECOND = FACTS, DUE, ACTS };
+/* The facts are toggled one by one, the time goes on by half of the limit or to what was named */
+enum { LINK, WAITS, HOST_TAKES, OTHER, UNKNOWN, FACTS, HALF = FACTS, DUE, ACTS };
 
 static const char *const act_names[ACTS] = {
-	"link", "LACP", "distributes", "other", "no answer", "a second", "due",
+	"link", "LACP", "the host takes", "other", "no answer", "half of the limit", "due",
 };
 
 /* long enough for a wait, a link that goes in it, and a second wait to its end */
@@ -133,7 +137,7 @@ static void look(struct world *w, int depth)
 	const struct zevpn_rise_facts facts = {
 		.link = f[LINK],
 		.waits = f[WAITS] && !f[UNKNOWN],
-		.distributes = f[DISTRIBUTES] && !f[UNKNOWN],
+		.host_takes = f[HOST_TAKES] && !f[UNKNOWN],
 		.unknown = f[UNKNOWN],
 		.other = f[OTHER],
 	};
@@ -145,12 +149,11 @@ static void look(struct world *w, int depth)
 		w->link_since = 0;
 	else if (!w->link_since)
 		w->link_since = w->now;
-	w->up = f[LINK] && (before || !f[OTHER] || (!f[UNKNOWN] && (!f[WAITS] || f[DISTRIBUTES])) ||
+	w->up = f[LINK] && (before || !f[OTHER] || (!f[UNKNOWN] && (!f[WAITS] || f[HOST_TAKES])) ||
 			    w->now - w->link_since >= ZEVPN_RISE_WAIT);
 	if (f[LINK] && !w->up)
-		due = w->link_since + ZEVPN_RISE_WAIT;
-	if (due && f[UNKNOWN])
-		due = MIN(due, w->now + ZEVPN_RISE_ASK);
+		due = MIN(w->link_since + ZEVPN_RISE_WAIT,
+			  w->now + (f[UNKNOWN] ? ZEVPN_RISE_ASK : ZEVPN_RISE_LOOK));
 
 	up = step(&w->rise, facts, w->now, &w->look_at);
 	steps++;
@@ -176,8 +179,8 @@ static void walk(const struct world *from, int depth)
 		path[depth] = act;
 		if (act < FACTS)
 			w.facts[act] = !w.facts[act];
-		else if (act == SECOND)
-			w.now += 1000;
+		else if (act == HALF)
+			w.now += ZEVPN_RISE_WAIT / 2;
 		else if (w.look_at)
 			w.now = MAX(w.now, w.look_at);
 		else
@@ -200,19 +203,21 @@ static bool by_hand(void)
 	struct zevpn_rise_facts f = { .link = true, .waits = true, .other = true };
 	struct zevpn_rise r = {};
 	int64_t at;
-	bool ok = !step(&r, f, 1000, &at) && at == 11000;
+	bool ok = !step(&r, f, 1000, &at) && at == 1100;
 
-	/* the host has agreed */
-	f.distributes = true;
+	/* the bond gives frames to the link by now, and the host does not take them */
+	ok &= !step(&r, f, 3400, &at) && at == 3500;
+	/* it does */
+	f.host_takes = true;
 	ok &= step(&r, f, 3500, &at) && !at;
 	/* it is silent for a moment */
-	f.distributes = false;
+	f.host_takes = false;
 	ok &= step(&r, f, 60000, &at) && !at;
 	f.link = false;
 	ok &= !step(&r, f, 61000, &at) && !at;
 	/* a host without LACP */
 	f.link = true;
-	ok &= !step(&r, f, 70000, &at) && at == 80000;
+	ok &= !step(&r, f, 70000, &at) && at == 70100;
 	ok &= !step(&r, f, 79999, &at) && at == 80000;
 	ok &= step(&r, f, 80000, &at) && !at;
 	/* another mode, or a bond without LACP */
@@ -238,7 +243,7 @@ static bool with_another(void)
 	f.link = false;
 	ok &= !step(&two, f, 2000, &at);
 	f.link = true;
-	ok &= !step(&two, f, 5000, &at) && at == 5000 + ZEVPN_RISE_WAIT &&
+	ok &= !step(&two, f, 5000, &at) && at == 5000 + ZEVPN_RISE_LOOK &&
 	      says(&two, false) == ZAPI_EVPN_ES_WAITS;
 	/* the port of the other goes in that time: its own waits too when it returns */
 	f.other = false;
@@ -262,8 +267,8 @@ static bool without_an_answer(void)
 
 	/* then it is a bond with LACP: its time runs from the link on */
 	ok = !step(&r, none, 1000, &at) && at == 1500 && says(&r, false) == ZAPI_EVPN_ES_WAITS;
-	ok &= !step(&r, lacp, 1500, &at) && at == 11000;
-	f.distributes = true;
+	ok &= !step(&r, lacp, 1500, &at) && at == 1600;
+	f.host_takes = true;
 	ok &= step(&r, f, 3500, &at) && !at;
 	/* one is lost behind that */
 	ok &= step(&r, none, 4000, &at) && !at;
@@ -282,7 +287,7 @@ static bool without_an_answer(void)
 	ok &= !step(&r, none, 1000, &at) && !step(&r, f, 1200, &at) && !at &&
 	      says(&r, false) == ZAPI_EVPN_ES_DOWN;
 	return ok && !step(&r, none, 20000, &at) && at == 20500 && !step(&r, lacp, 20500, &at) &&
-	       at == 30000;
+	       at == 20600;
 }
 
 static void check(const char *what, bool ok)

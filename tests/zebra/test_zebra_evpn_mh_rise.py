@@ -29,6 +29,7 @@ CASES = [
     "fault: a port that is up waits for a node that comes",
     "fault: no answer of the kernel counts as no LACP",
     "fault: the kernel is asked once and then after the limit",
+    "fault: the host is looked at once and then after the limit",
 ]
 
 for case in CASES:
