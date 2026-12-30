@@ -572,7 +572,8 @@ bottom until one of the factors can be used.
    multipath relax is set, all such routes are considered equal; otherwise,
    only routes received via iBGP with identical
    AS_PATHs or routes received from eBGP neighbours in the same AS are
-   considered equal.
+   considered equal. A route leaked from another VRF of this router is not equal
+   to a best route that is the VRF's own (:ref:`bgp-vrf-leak-load-sharing`).
 
 11. **MPLS over SRv6 check**
 
@@ -2213,12 +2214,11 @@ With the AS of the fabric in both tenants the AS path does not tell a route of
 one tenant from its copy that came back from the other one. That is not
 supported, two things go wrong:
 
-- Hosts can lose traffic to a prefix that is there. A tenant takes the EVPN
-  route and the copy from the other tenant as equal paths and uses both, and so
-  does the other tenant. A packet that one VRF of a leaf hands to the other one
-  and gets back is dropped there, between two leaves packets go round until
-  their hop limit ends them. Which flows are hit depends on their addresses.
-  ``clear bgp`` does not help.
+- Hosts can lose traffic to a prefix that is there. The copy from the other
+  tenant can be the best route of a tenant, where a leaf with a lower router ID
+  announced it again (:ref:`bgp-vrf-leak-load-sharing`). Two leaves can then
+  lead to each other, and packets go round until their hop limit ends them.
+  Which prefixes are hit depends on the order in which the routes came.
 - A prefix that is withdrawn can stay, since each leaf learns it from the other
   one, and packets to it go round. It goes when *bgpd* is restarted on one of
   these leaves.
@@ -2242,11 +2242,42 @@ comparison. With ``"best-path":{"use-imported-attributes":true}`` in both
 tenants it counts, and each one leaves by its own router, except on a leaf where
 only the other tenant has its router.
 
-Where these two routers are at different leaves and both tenants have
-``"best-path":{"multipath":{"allow-different-neighbor-as":true}}``, set
-``use-imported-attributes`` too, or ``"evpn-route-next-hop":"direct"`` in both
-imports. Without that a leaf that has none of the two routers takes both ways as
-equal, and its hosts lose a part of their flows.
+.. _bgp-vrf-leak-load-sharing:
+
+Load sharing with a leaked route
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A VRF can have a prefix by a route of its own and by a route leaked from another
+VRF of this router. Its own are the routes it makes itself, those of its
+neighbors, and those imported from EVPN or received from a neighbor of the VPN.
+
+- While the best route is the VRF's own, a leaked route does not share the load
+  with it, also where the two are equal otherwise. The show commands list it
+  beside the best one, without the mark of a multipath, and it carries the
+  traffic when the VRF's own routes are gone.
+- While the best route is a leaked one, all equal routes share the load with it,
+  leaked or not.
+
+Of equal routes from eBGP neighbors the one that came first stays the best one
+(:ref:`bgp-route-selection`). In a fabric with an AS for each leaf that can be the
+leaked one, for example after the prefix was away and came back. With
+``compare-router-id`` under ``best-path`` of the VRF it is the VRF's own of two
+routes that came from the same neighbor, in whatever order they came. Set it in
+VRFs that import from each other.
+
+With iBGP between the leaves and the AS of the fabric in both tenants the leaked
+one can be the best one too, where a leaf with a lower router ID announced it
+again. Two leaves can then keep each other's leaked routes the best ones, and hosts
+lose packets to a prefix that is there. Give each of the tenants an AS of its own.
+
+Which route is the best one does not hang on this, so neither does which route
+neighbors are told. What is made of all routes that share the load can differ,
+since a leaked route is no part of it: a link bandwidth that is computed from the
+sum or the number of the paths, and with ``generate-as-set`` the merged AS path
+with its communities and origin.
+
+There is no setting for this. For load sharing between two places give both of
+them the prefix in one VRF.
 
 .. _bgp-l3-service-over-srv6:
 
