@@ -333,6 +333,8 @@ mgmtd/mgmt_stage_lines.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+ospf6d/ospf6_policy_clauses.c
+ospf6d/ospf6_policy_clauses.h
 ospfd/ospf_policy_clauses.c
 ospfd/ospf_policy_clauses.h
 pbrd/pbr_rule_state.c
