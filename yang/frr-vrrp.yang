@@ -243,6 +243,50 @@ module frr-vrrp {
       key "interface group-id";
       description
         "One virtual router on one interface.";
+      must "ipv4/address or ipv6/link-local or ipv6/address" {
+        error-message "A group needs at least one address.";
+      }
+      must "not(ipv6/address) or ipv6/link-local" {
+        error-message
+          "VRRPv3 needs an IPv6 link-local for further IPv6 addresses.";
+      }
+      must "count(ipv4/address) <= 255" {
+        error-message
+          "A group has at most 255 IPv4 addresses: an advertisement counts them in 8 bits.";
+      }
+      must "count(ipv6/address) + count(ipv6/link-local) <= 255" {
+        error-message
+          "A group has at most 255 IPv6 addresses, the link-local included: an advertisement counts them in 8 bits.";
+      }
+      must "ipv4/version = '3' or ipv4/address" {
+        error-message "ipv4 version 2 needs IPv4 addresses.";
+      }
+      must "ipv4/version = '3' or advertisement-interval mod 100 = 0" {
+        error-message "VRRP version 2 carries the interval in seconds.";
+      }
+      must "checksum-ipv4-pseudo-header = 'true'"
+         + " or (ipv4/address and ipv4/version = '3'"
+         + " and ipv4/advertisement-family = 'ipv4')" {
+        error-message
+          "checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4.";
+      }
+      must "ipv4/advertisement-family = 'ipv4'"
+         + " or (ipv4/address and ipv4/version = '3')" {
+        error-message
+          "ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance speaks version 3.";
+      }
+      must "ipv4/mac != 'ipv6' or ipv4/advertisement-family = 'ipv6'" {
+        error-message "ipv4 mac ipv6 needs ipv4 advertisement-family ipv6.";
+      }
+      must "ipv4/mac = 'auto' or ipv4/address" {
+        error-message "ipv4 mac needs IPv4 addresses.";
+      }
+      must "ipv6/mac = 'auto' or ipv6/link-local"
+         + " or ipv4/advertisement-family = 'ipv6'" {
+        error-message
+          "ipv6 mac needs IPv6 addresses or ipv4 advertisement-family ipv6.";
+      }
+
 
       leaf interface {
         type frr-vrf:linux-ifname;
@@ -315,6 +359,13 @@ module frr-vrrp {
             "The virtual addresses.";
           leaf ip {
             type gateway-ipv4;
+            must "substring-before(., '.') > 0"
+               + " and substring-before(., '.') != 127"
+               + " and (substring-before(., '.') < 224"
+               + " or substring-before(., '.') > 239)"
+               + " and . != '255.255.255.255'" {
+              error-message "No host can have this address as its gateway.";
+            }
             description
               "The address.";
           }
@@ -402,6 +453,9 @@ module frr-vrrp {
            version 3.";
         leaf link-local {
           type inet:ipv6-address-no-zone;
+          must "starts-with(., 'fe80:')" {
+            error-message "link-local must be an fe80:: address.";
+          }
           description
             "The link-local address of the virtual router, the first one
              in its advertisements (RFC 9568 section 5.2.9) and the source
@@ -414,6 +468,14 @@ module frr-vrrp {
             "Further virtual addresses.";
           leaf ip {
             type gateway-ipv6;
+            must "string-length(substring-before(., ':')) != 4"
+               + " or not(starts-with(., 'ff'))" {
+              error-message "No host can have this address as its gateway.";
+            }
+            must ". != '::' and . != '::1'"
+               + " and not(starts-with(., '::ffff:'))" {
+              error-message "No host can have this address as its gateway.";
+            }
             description
               "The address.";
           }
@@ -440,6 +502,9 @@ module frr-vrrp {
         }
         container router-advertisement {
           presence "The master sends IPv6 router advertisements.";
+          must "../link-local" {
+            error-message "router-advertisement needs an IPv6 link-local.";
+          }
           description
             "Router advertisements from link-local while this node is
              master, with the values of RFC 4861. Without this container
