@@ -222,8 +222,9 @@ static void one_tree(const struct tree *t, struct counts *counts)
 			counts->wrong_id++;
 	}
 	twice = source[0] && source[1] && same(&id[0], &id[1]);
-	/* vrf default has an id or has none, both are fine */
-	one_side = !t->with_default && !source[0] != !source[1] && (t->imports[0] || t->imports[1]);
+	/* vrf default is a tenant once it has an id. Without one a leak with it is taken. */
+	one_side = !source[0] != !source[1] && (t->imports[0] || t->imports[1]) &&
+		   !(t->with_default && !source[0]);
 	vpn = (source[0] && t->vpn[0]) || (source[1] && t->vpn[1]);
 
 	refused = bgp_model_dpath_rules(tree, errmsg, sizeof(errmsg)) != NB_OK;
@@ -268,6 +269,50 @@ static void every_tree(void)
 	check("every tree: the id of each tenant", counts.trees && !counts.wrong_id);
 	check("every tree: what is refused, and for what",
 	      !counts.wrong && counts.accepted && counts.twice && counts.one_side && counts.vpn);
+}
+
+/* vrf default and t import from each other in one address family, each with an id or none */
+static void default_pairs(void)
+{
+	static const char *const family[] = { "ipv4-unicast", "ipv6-unicast" };
+
+	for (unsigned int pair = 0; pair < 4; pair++) {
+		const bool of_default = pair & 1, of_t = pair & 2;
+		bool good = true;
+		char name[80];
+
+		for (unsigned int way = 0; way < 4; way++) {
+			const bool to_t = way & 1;
+			char json[2048], import[256], errmsg[512] = "";
+			struct lyd_node *tree;
+			bool refused;
+
+			snprintfrr(import, sizeof(import),
+				   ",'frr-bgp:bgp':{'autonomous-system':65001,'address-family':{'%s':{"
+				   "'vpn-leaking':{'import-from-instance':[{'instance':'%s'}]}}}}",
+				   family[way / 2], to_t ? "default" : "t");
+			snprintfrr(json, sizeof(json),
+				   "{'frr-services:services':{'domain':[{'name':'dc','underlay-vrf':'default',"
+				   "'transport':{'vxlan':{}}}]},'frr-vrf:vrf':[{'name':'default','type':'shared'%s%s},"
+				   "{'name':'t','type':'tenant'%s%s}]}",
+				   of_default
+					   ? ",'frr-services:l3vpn':{'domain':[{'name':'dc','domain-path-id':{'global-admin':65000,'local-admin':1}}]}"
+					   : "",
+				   to_t ? "" : import,
+				   of_t ? ",'frr-services:l3vpn':{'domain':[{'name':'dc','domain-path-id':{'global-admin':65000,'local-admin':2}}]}"
+					: "",
+				   to_t ? import : "");
+			tree = parsed(json);
+			assert(tree);
+			refused = bgp_model_dpath_rules(tree, errmsg, sizeof(errmsg)) != NB_OK;
+			good &= refused == (of_default && !of_t) &&
+				(!refused || strstr(errmsg, BGP_MODEL_DPATH_ONE_SIDE));
+			lyd_free_all(tree);
+		}
+		snprintfrr(name, sizeof(name), "vrf default with%s id, t with%s",
+			   of_default ? " an" : "out", of_t ? " one" : "out");
+		check(name, good);
+	}
 }
 
 /* What the schema says about ids: a tenant with id, or a domain that makes them with local */
@@ -421,6 +466,7 @@ int main(int argc, char **argv)
 
 	schema_cases();
 	every_tree();
+	default_pairs();
 	words_cases();
 	commit_cases();
 	cost_case(3);

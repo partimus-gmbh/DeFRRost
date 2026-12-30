@@ -103,6 +103,8 @@ for line in [
     "ids on all leaking leaves but two: ",
     "maps that set MED: ",
     "maps that set LOCAL_PREF: ",
+    "imports that set the weight: ",
+    "a weight above that of a redistributed route: ",
     "three paths in every order: ",
     "WRONG: a redistributed route is compared with each path on its own: ",
     "WRONG: the step for the own copy between paths that MED does not compare: ",

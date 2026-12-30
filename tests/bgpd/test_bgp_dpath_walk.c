@@ -465,10 +465,18 @@ static void tune_maps(struct net *net)
 		}
 }
 
+static void tune_weights(struct net *net)
+{
+	for (uint8_t leaf = 0; leaf < 2 && leaf < net->leaves; leaf++)
+		for (uint8_t tenant = 0; tenant < 2; tenant++)
+			if (maps >> (2 * leaf + tenant) & 1)
+				net->leak_weight[leaf][tenant] = 40000;
+}
+
 static bool with_maps(void)
 {
 	struct family family = family_of(2, FABRIC_IBGP, MODE_BEST, false, SOURCE_CUSTOMER);
-	struct found med = {}, pref = {};
+	struct found med = {}, pref = {}, weight = {};
 	bool same;
 
 	family.tune = tune_maps;
@@ -486,7 +494,19 @@ static bool with_maps(void)
 	/* LOCAL_PREF stands in front of the D-PATH: what an operator asks for he gets */
 	found_print("maps that set LOCAL_PREF", &pref);
 	printf(": %s\n", !pref.stays && !pref.astray ? "OK" : "failed");
-	return same && !pref.stays && !pref.astray;
+	same &= !pref.stays && !pref.astray;
+	/* so does the weight, above the 32768 of what a leaf makes itself */
+	family.tune = tune_weights;
+	for (maps = 1; maps < 16; maps++)
+		for (uint8_t igp = 0; igp < 2; igp++) {
+			family = family_of(all ? 3 : 2, igp ? FABRIC_SPINE : FABRIC_IBGP,
+					   MODE_BEST, false, igp ? SOURCE_IGP : SOURCE_CUSTOMER);
+			family.tune = tune_weights;
+			family_walk(&family, &weight);
+		}
+	found_print("imports that set the weight", &weight);
+	printf(": %s\n", !weight.stays && !weight.astray ? "OK" : "failed");
+	return same && !weight.stays && !weight.astray;
 }
 
 /*
@@ -558,6 +578,31 @@ static unsigned long orders_count(uint32_t faults)
 	return wrong;
 }
 
+/* A redistributed route against one with a higher weight: the distance alone decides */
+static bool weight_in_front(uint32_t faults)
+{
+	const struct net net = { .leaves = 1, .has = { ST }, .ids = 1, .faults = faults };
+	const struct model_path igp = order_path(0);
+	bool same = true, equal;
+
+	for (unsigned int number = 1; number < 96; number++) {
+		struct model_path other = order_path(number);
+
+		if (other.redistributed || other.pref != igp.pref)
+			continue;
+		other.weight = 40000;
+		same &= (model_cmp(&net, 0, S, &igp, &other, &equal) < 0) ==
+			(igp.distance < other.distance);
+		same &= (model_cmp(&net, 0, S, &other, &igp, &equal) < 0) ==
+			(other.distance < igp.distance);
+		/* with the weights as they are the fewer domains do */
+		other.weight = 0;
+		if (other.dpath)
+			same &= model_cmp(&net, 0, S, &igp, &other, &equal) < 0;
+	}
+	return same;
+}
+
 static bool order_of_paths(void)
 {
 	static const struct {
@@ -570,8 +615,10 @@ static bool order_of_paths(void)
 		{ "WRONG: the step for the own copy between paths that MED does not compare",
 		  BIT(FAULT_RANK_BEHIND_MED) },
 	};
-	bool same = true;
+	bool same = weight_in_front(0) && !weight_in_front(BIT(FAULT_DOMAINS_OVER_WEIGHT)) &&
+		    !weight_in_front(BIT(FAULT_DISTANCE_FIRST));
 
+	printf("a weight above that of a redistributed route: %s\n", same ? "OK" : "failed");
 	for (unsigned int i = 0; i < array_size(rule); i++) {
 		unsigned long wrong = orders_count(rule[i].faults);
 

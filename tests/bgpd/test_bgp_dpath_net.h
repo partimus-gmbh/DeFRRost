@@ -112,6 +112,8 @@ enum fault {
 	FAULT_DISTANCE_FIRST,
 	/* a copy of a customer's route leads into its tenant, not to the router */
 	FAULT_COPY_ASKS_AGAIN,
+	/* fewer domains beat a higher weight where one route is redistributed */
+	FAULT_DOMAINS_OVER_WEIGHT,
 	FAULTS,
 };
 
@@ -143,6 +145,8 @@ struct net {
 	uint8_t suppressed[LEAVES];
 	/* a map: LOCAL_PREF (0: unset) and MED at the leak and at the announcement */
 	uint8_t leak_pref[LEAVES][TENANTS], out_pref[LEAVES][TENANTS], out_med[LEAVES][TENANTS];
+	/* and the weight at the leak (0: unset) */
+	uint16_t leak_weight[LEAVES][TENANTS];
 	uint8_t homes;
 	struct home home[HOMES];
 	/* the router ID of a customer: before or behind the leaves, and between them */

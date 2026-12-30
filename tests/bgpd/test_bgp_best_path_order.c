@@ -717,12 +717,14 @@ static void choices_case(void)
 }
 
 /* domains: how many the route has passed */
-static struct attr *attr_of(uint8_t distance, uint32_t local_pref, unsigned int domains)
+static struct attr *attr_with(uint8_t distance, uint32_t local_pref, unsigned int domains,
+			      uint32_t weight)
 {
 	struct attr attr;
 
 	bgp_attr_dup_into(&attr, equal_attr);
 	attr.distance = distance;
+	attr.weight = weight;
 	if (local_pref) {
 		bgp_attr_set(&attr, BGP_ATTR_LOCAL_PREF);
 		attr.local_pref = local_pref;
@@ -735,6 +737,11 @@ static struct attr *attr_of(uint8_t distance, uint32_t local_pref, unsigned int 
 		bgp_dpath_wire_unintern(&in);
 	}
 	return bgp_attr_intern(&attr);
+}
+
+static struct attr *attr_of(uint8_t distance, uint32_t local_pref, unsigned int domains)
+{
+	return attr_with(distance, local_pref, domains, equal_attr->weight);
 }
 
 /* What a domain id says about a route of the tenant and one that leaked into it. */
@@ -855,6 +862,7 @@ static void length_case(void)
 		enum bgp_path_selection_reason reason;
 		/* with an id this node's leak stands in front of another gateway's */
 		bool turns;
+		uint32_t winner_weight, loser_weight;
 	} rows[] = {
 		{ "evpn of ibgp 1, rd :5", "evpn of ebgp 1, rd :5", 0, 0, 0, 1,
 		  bgp_path_selection_dpath },
@@ -876,6 +884,13 @@ static void length_case(void)
 		  bgp_path_selection_admin_distance },
 		{ "evpn of ebgp 1, rd :5", "redistributed ospf", 200, 100, 1, 0,
 		  bgp_path_selection_admin_distance },
+		/* the weights they have, and a higher one: then the distance decides */
+		{ "redistributed ospf", "evpn of ebgp 1, rd :5", 0, 0, 0, 1,
+		  bgp_path_selection_dpath, false, BGP_ATTR_DEFAULT_WEIGHT, 0 },
+		{ "evpn of ebgp 1, rd :5", "redistributed ospf", 0, 0, 1, 0,
+		  bgp_path_selection_admin_distance, false, 40000, BGP_ATTR_DEFAULT_WEIGHT },
+		{ "redistributed ospf", "evpn of ibgp 1, rd :5", 0, 0, 0, 1,
+		  bgp_path_selection_admin_distance, false, BGP_ATTR_DEFAULT_WEIGHT, 40000 },
 	};
 	struct bgp_maxpaths_cfg all = { .maxpaths_ebgp = 64, .maxpaths_ibgp = 64 };
 
@@ -891,10 +906,13 @@ static void length_case(void)
 			struct bgp_path_info *w, *l;
 			struct bgp_dest *dest = bgp_node_get(table, &the_prefix);
 
-			winner.attr = attr_of(winner.sub_type == BGP_ROUTE_REDISTRIBUTE ? ospf : 0,
-					      rows[i].winner_pref, rows[i].winner_domains);
-			loser.attr = attr_of(loser.sub_type == BGP_ROUTE_REDISTRIBUTE ? ospf : 0,
-					     rows[i].loser_pref, rows[i].loser_domains);
+			winner.attr = attr_with(winner.sub_type == BGP_ROUTE_REDISTRIBUTE ? ospf
+											  : 0,
+						rows[i].winner_pref, rows[i].winner_domains,
+						rows[i].winner_weight);
+			loser.attr = attr_with(loser.sub_type == BGP_ROUTE_REDISTRIBUTE ? ospf : 0,
+					       rows[i].loser_pref, rows[i].loser_domains,
+					       rows[i].loser_weight);
 			l = cook(dest, &loser);
 			w = cook(dest, &winner);
 			if (!better(green, w, l, AFI_IP, SAFI_UNICAST, &reason) ||

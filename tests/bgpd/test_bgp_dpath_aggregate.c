@@ -12,9 +12,9 @@
  *
  * After each step, by a second statement of the rules from what is there:
  * - where all contributors have passed the same domains the aggregate has their
- *   D-PATH, else none;
- * - with an id and different domains it stays in RED: it is not announced and BLUE
- *   has no copy of it. BLUE's copy says whether it came over the fabric;
+ *   D-PATH, else none, and the Partial bit when the D-PATH of one of them has it;
+ * - with an id and different domains it goes to no other domain: not into the
+ *   fabric, and BLUE has no copy of it. BLUE's copy says whether it came over the fabric;
  * - a contributor is suppressed if the configuration wants it, but not where the
  *   aggregate stays. Without an id the domains suppress and release nothing.
  */
@@ -62,6 +62,8 @@ enum kind {
 	KIND_GATEWAY_TYPE,
 	/* leaked into RED on this node, from the domain 65000:201 */
 	KIND_LEAKED,
+	/* the same, and its D-PATH came with the Partial bit */
+	KIND_LEAKED_PARTIAL,
 	/* nobody knows from where */
 	KIND_UNKNOWN,
 	KINDS,
@@ -116,7 +118,8 @@ static void drain_all(void)
 
 static struct bgp_path_info *path_add(struct bgp *bgp, afi_t afi, safi_t safi,
 				      const struct prefix *p, uint8_t sub_type, int isf,
-				      struct bgp_path_info *parent, enum bgp_copy_kind copy)
+				      bool partial, struct bgp_path_info *parent,
+				      enum bgp_copy_kind copy)
 {
 	const struct bgp_dpath_domain domain = { { 65000, 201 }, isf };
 	struct prefix_rd rd;
@@ -131,6 +134,8 @@ static struct bgp_path_info *path_add(struct bgp *bgp, afi_t afi, safi_t safi,
 	attr.nexthop.s_addr = htonl(0xc0000209);
 	if (isf >= 0)
 		bgp_attr_set_dpath(&attr, bgp_dpath_wire_prepend(NULL, &domain));
+	if (partial)
+		bgp_attr_set_partial_attrs(&attr, 1ull << (BGP_ATTR_D_PATH - 1));
 	pi = info_make(ZEBRA_ROUTE_BGP, sub_type, 0, bgp->peer_self, bgp_attr_intern(&attr), dest);
 	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 	if (parent) {
@@ -148,6 +153,7 @@ static void comes(enum kind kind)
 {
 	struct prefix evpn = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
 	struct bgp_path_info *source = NULL;
+	const bool partial = kind == KIND_LEAKED_PARTIAL;
 	char text[PREFIX2STR_BUFFER];
 	struct prefix p;
 	int isf = -1;
@@ -160,19 +166,20 @@ static void comes(enum kind kind)
 	evpn.u.prefix_evpn.prefix_addr.ip.ipaddr_v4 = p.u.prefix4;
 	if (kind == KIND_GATEWAY)
 		isf = BGP_DPATH_ISF_EVPN;
-	else if (kind == KIND_GATEWAY_TYPE || kind == KIND_LEAKED)
+	else if (kind == KIND_GATEWAY_TYPE || kind == KIND_LEAKED || partial)
 		isf = BGP_DPATH_ISF_LOCAL;
 
 	switch (kind) {
 	case KIND_FABRIC:
 	case KIND_GATEWAY:
 	case KIND_GATEWAY_TYPE:
-		source = path_add(base, AFI_L2VPN, SAFI_EVPN, &evpn, BGP_ROUTE_NORMAL, isf, NULL,
-				  0);
+		source = path_add(base, AFI_L2VPN, SAFI_EVPN, &evpn, BGP_ROUTE_NORMAL, isf, false,
+				  NULL, 0);
 		break;
 	case KIND_LEAKED:
-		source = path_add(base, AFI_IP, SAFI_MPLS_VPN, &p, BGP_ROUTE_IMPORTED, isf, NULL,
-				  0);
+	case KIND_LEAKED_PARTIAL:
+		source = path_add(base, AFI_IP, SAFI_MPLS_VPN, &p, BGP_ROUTE_IMPORTED, isf,
+				  partial, NULL, 0);
 		bgp_path_info_extra_get(source)->vrfleak =
 			XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
 				sizeof(struct bgp_path_info_extra_vrfleak));
@@ -184,10 +191,11 @@ static void comes(enum kind kind)
 		break;
 	}
 	contributor[kind].source = source;
-	contributor[kind].path =
-		path_add(red, AFI_IP, SAFI_UNICAST, &p,
-			 kind == KIND_HOME ? BGP_ROUTE_NORMAL : BGP_ROUTE_IMPORTED, isf, source,
-			 kind == KIND_LEAKED ? BGP_COPY_VRF_IMPORT : BGP_COPY_EVPN_IMPORT);
+	contributor[kind].path = path_add(red, AFI_IP, SAFI_UNICAST, &p,
+					  kind == KIND_HOME ? BGP_ROUTE_NORMAL : BGP_ROUTE_IMPORTED,
+					  isf, partial, source,
+					  kind == KIND_LEAKED || partial ? BGP_COPY_VRF_IMPORT
+									 : BGP_COPY_EVPN_IMPORT);
 	bgp_process(red, contributor[kind].path->net, contributor[kind].path, AFI_IP, SAFI_UNICAST);
 	vpn_leak_from_vrf_update(base, red, contributor[kind].path);
 }
@@ -248,10 +256,12 @@ static const char *wrong(enum shape shape)
 	const bool there[KINDS] = {
 		!!contributor[0].path, !!contributor[1].path, !!contributor[2].path,
 		!!contributor[3].path, !!contributor[4].path, !!contributor[5].path,
+		!!contributor[6].path,
 	};
 	const bool here = there[KIND_HOME] || there[KIND_FABRIC];
 	const bool over_evpn = there[KIND_GATEWAY], over_type = there[KIND_GATEWAY_TYPE];
-	const bool elsewhere = over_evpn || over_type || there[KIND_LEAKED];
+	const bool elsewhere = over_evpn || over_type || there[KIND_LEAKED] ||
+			       there[KIND_LEAKED_PARTIAL];
 	const bool differ = (here && elsewhere) || there[KIND_UNKNOWN], stays = has_id && differ;
 	const bool crossed = there[KIND_FABRIC] || over_evpn || over_type;
 	struct bgp_path_info *summary = summary_in(red), *copy = summary_in(blue);
@@ -270,6 +280,9 @@ static const char *wrong(enum shape shape)
 	one[7] = both[14] = over_type || !over_evpn ? 0 : 70;
 	if (!dpath_is(summary, one, elsewhere && !differ ? sizeof(one) : 0))
 		return "the D-PATH of the aggregate";
+	if (!bgp_attr_partial(summary->attr, BGP_ATTR_D_PATH) !=
+	    !(there[KIND_LEAKED_PARTIAL] && !differ))
+		return "the Partial bit of the aggregate";
 	from = bgp_dpath_from_of(summary);
 	if ((from.origin == BGP_DPATH_NOT_KNOWN) != differ)
 		return "where the aggregate comes from";

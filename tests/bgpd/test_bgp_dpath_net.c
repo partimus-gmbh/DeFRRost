@@ -366,6 +366,8 @@ static bool path_leak(const struct ask *ask, uint8_t leaf, uint8_t of, uint8_t t
 	}
 	if (net->leak_pref[leaf][to])
 		path->pref = net->leak_pref[leaf][to];
+	if (net->leak_weight[leaf][to])
+		path->weight = net->leak_weight[leaf][to];
 	path->from = bgp_dpath_from(BGP_DPATH_WAY_LEAKED, path_view(path->dpath));
 	return true;
 }
@@ -409,6 +411,10 @@ int model_cmp(const struct net *net, uint8_t leaf, uint8_t tenant, const struct 
 				? by_number(path_view(a->dpath)->length,
 					    path_view(b->dpath)->length)
 				: 0;
+		/* the weight goes before the domains: against it the distance decides */
+		if (found && (found < 0 ? b->weight > a->weight : a->weight > b->weight) &&
+		    !planted(net, FAULT_DOMAINS_OVER_WEIGHT))
+			found = 0;
 		if (!found)
 			found = by_number(a->distance, b->distance);
 		if (found)
