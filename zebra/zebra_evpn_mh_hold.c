@@ -83,8 +83,10 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	 * to the other node by the VLANs and not by a word to the host.
 	 */
 	const bool gives = !facts->all_active || method != ZEVPN_HOLD_NONE;
+	/* the stop is to give it up. While the port is not known the script waits for that */
+	const bool to_give = facts->asked && gives && facts->other && !facts->asked_late;
 	struct zevpn_hold_wish wish = {
-		.left = true,
+		.left = !to_give,
 		.gives = gives,
 		.says = serves ? ZAPI_EVPN_ES_UP : ZAPI_EVPN_ES_DOWN,
 	};
@@ -101,10 +103,10 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	if (serves)
 		hold->served = FIRST_WAIT;
 	hold->found = true;
-	hold->given_up = facts->asked && gives &&
-			 (hold->given_up || (facts->other && !facts->asked_late));
+	hold->given_up = to_give || (hold->given_up && facts->asked && gives);
 
 	wish.known = true;
+	wish.left = true;
 	wish.way = method;
 	wish.why = hold_why(hold, node, method);
 	held = wish.why != ZEVPN_HOLD_NOT && method != ZEVPN_HOLD_NONE;

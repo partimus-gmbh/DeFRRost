@@ -192,7 +192,10 @@ struct zevpn_hold_wish {
 	 * for a port that the kernel goes on with as far as that was read, else DOWN.
 	 */
 	enum zapi_evpn_es_link says;
-	/* nothing is left to be waited for: the host is off the port, or will not hear of it */
+	/*
+	 * Nothing is left to be waited for in front of a stop: the host is off the port, or will not
+	 * hear of it. Not so for a port that is not known yet, and is given up as soon as it is
+	 */
 	bool left;
 	/* a stop would give it up, if another node serves the segment */
 	bool gives;

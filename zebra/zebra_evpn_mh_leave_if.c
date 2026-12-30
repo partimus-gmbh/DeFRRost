@@ -64,9 +64,9 @@ static struct zevpn_leave_facts leave_facts(void)
 		facts.wanted |= (CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES) || es->rise.since) &&
 				es->hold.wish.gives && zebra_evpn_es_other_serves(es);
 		/* each VLAN counts, so it is asked for only while somebody waits */
-		facts.owed |= zebra_evpn_es_is_given_up(es) &&
-			      (!es->hold.wish.left ||
-			       (es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && zevpn_hosts_owe(es)));
+		facts.owed |= !es->hold.wish.left ||
+			      (zebra_evpn_es_is_given_up(es) &&
+			       es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && zevpn_hosts_owe(es));
 	}
 	return facts;
 }
