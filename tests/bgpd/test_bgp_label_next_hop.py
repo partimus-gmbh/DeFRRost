@@ -12,3 +12,4 @@ class TestBgpLabelNextHop(frrtest.TestMultiOut):
 TestBgpLabelNextHop.okfail(
     "a label goes with the next hop of the router that gave it out"
 )
+TestBgpLabelNextHop.okfail("the next hop of an EVPN route stays the end of its tunnel")

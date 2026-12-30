@@ -10,6 +10,9 @@
  * policy, each next hop of a route, with and without a label of this router.
  * What the octets say is compared, and nothing that the code decided on the way.
  *
+ * An EVPN route has no label of this router. Its next hop is the end of a
+ * tunnel, which stays the route's.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -479,6 +482,30 @@ static bool labeled(void)
 	return sent && !bad;
 }
 
+/* The end of the tunnel, as it was received, over every session. */
+static bool evpn(void)
+{
+	struct test_case c = { .afi = AFI_L2VPN, .safi = SAFI_EVPN };
+	struct seen seen;
+	bool ok = true;
+
+	said = 0;
+	for (c.from = 0; c.from < FROM_SELF; c.from++)
+		for (int to = 0; to < 2; to++)
+			/* the extension is for IPv4 routes alone */
+			for (c.session = 0; !sessions[c.session].extended; c.session++)
+				for (c.hop = 1; c.hop <= 2; c.hop++) {
+					c.to_ibgp = to;
+					/* as an EVPN neighbor has it when nothing is said */
+					c.setting = 3;
+					seen = run(&c);
+					if (!seen.sent || seen.own_hops || seen.foreign_hops != 1)
+						ok = case_fault(&c, &seen,
+								"not the tunnel's end alone");
+				}
+	return ok;
+}
+
 static int failures;
 
 static void check(const char *name, bool ok)
@@ -508,5 +535,6 @@ int main(void)
 	}
 
 	check("a label goes with the next hop of the router that gave it out", labeled());
+	check("the next hop of an EVPN route stays the end of its tunnel", evpn());
 	return failures;
 }
