@@ -2397,6 +2397,34 @@ The number of an ``auto-domain-path-id`` is an L3VNI and nothing says so. Compar
 ids before two networks are connected: ``65001:102`` can be L3VNI 65001 here and the AS
 65001 there, and a route is then taken for one that has been here before.
 
+Beside Nokia SR OS (seen with 25.10 and 26.3, tenants as VPRNs without an interface to
+the bridge domain, over VXLAN) give the VPRN the id that the tenant has here::
+
+   /configure service vprn "t" bgp-evpn vxlan 1 domain-id "65000:102"
+
+An SR OS that leaks between s and t takes both route targets, and has to announce what it took::
+
+   /configure policy-options policy-statement "s-and-t" entry 10 from community name "rt-s"
+   /configure policy-options policy-statement "s-and-t" entry 10 action action-type accept
+   /configure policy-options policy-statement "s-and-t" entry 20 from community name "rt-t"
+   /configure policy-options policy-statement "s-and-t" entry 20 action action-type accept
+   /configure policy-options policy-statement "s-and-t" default-action action-type reject
+   /configure service vprn "t" bgp-evpn vxlan 1 vrf-import policy ["s-and-t"]
+   /configure service vprn "t" bgp-evpn vxlan 1 vrf-target export-community "target:65000:4102"
+   /configure service vprn "t" allow-export-bgp-vpn true
+
+and the same in ``s``.
+
+- Leave ``local-routes-domain-id`` unset. With the id of the tenant there, its own LANs look
+  like a loop in their own tenant and are not leaked.
+- SR OS marks a route of another leaf that it leaks into ``t`` with the id of ``t``, and not
+  with that of ``s``. The leaves here use such a route and leak it no further: it reaches one
+  tenant and not a third one behind it.
+- SR OS installs no route that has an id of its own. ``show router bgp routes evpn ip-prefix
+  prefix P detail`` names it in the line ``DPath Loop VRFs``. A leaf here uses it when nothing
+  better is left. When a prefix goes that both leak, packets to it can pass between the two for
+  up to 0.2 s.
+
 ``show bgp vrf NAME ipv4 unicast PREFIX`` has a line with the domains, the last one that
 the route has passed first, each with the kind of route it was there:
 
