@@ -12,7 +12,8 @@ The Upgrade in Five Steps
 =========================
 
 #. Keep a copy of ``/etc/frr``. An older version cannot read the new file.
-#. Install the new version, and ask the converter what it makes of your file::
+#. Install the new version and do not restart FRR yet: the one that runs goes on. Ask the
+   converter what it makes of your file::
 
       frr-convert --check /etc/frr/frr.conf
 
@@ -24,7 +25,7 @@ The Upgrade in Five Steps
       frr-convert --in-place /etc/frr/frr.conf
       vtysh -C
 
-#. Start FRR. Compare ``show route-map``, ``show ip prefix-list`` and the routes that you
+#. Restart FRR. Compare ``show route-map``, ``show ip prefix-list`` and the routes that you
    send and take with what you expect.
 
 :ref:`frr-convert` has the options and the files of the daemons. An old file is never loaded in part: FRR starts
@@ -1451,54 +1452,88 @@ What Behaves in Another Way
 Everywhere
 ----------
 
-- A prefix list without an entry takes nothing. In OSPF, OSPFv3 and IS-IS it took everything.
-- A change at a place that only decides is refused: next hop tracking, the import of a
-  kernel table, the filters of multicast, ``allow-own-as-policy``, the conditions of an
-  advertisement, ``suppress-policy``, the SRv6 SID, the default route of OSPF. It was taken
-  there and did nothing.
+A prefix list without an entry takes nothing. In OSPF, OSPFv3 and IS-IS it took everything.
+
+A change at a place that only decides is refused: next hop tracking, the import of a kernel
+table, the filters of multicast, ``allow-own-as-policy``, the conditions of an advertisement,
+``suppress-policy``, the SRv6 SID, the default route of OSPF. It was taken there and did
+nothing. The converter leaves it out with a note.
+
+A condition that a place has no answer for is refused, for example a community at
+``suppress-policy`` or ``protocol`` at a ``network``. It was taken there and true for no route,
+or for every one. The converter stops at such a line. :ref:`policy-refusals` has them all.
+
+In the MD-CLI a name that is not there refuses the commit. In the lines of the daemons it is
+taken and no route passes until the policy is there.
+
+A list has no ``deny``, so ``ip ospf neighbor-filter``, ``ip multicast boundary oil`` and the
+group list of an Auto-RP candidate cannot say *all but these*. The converter stops at such a
+list. See :ref:`policy-prefix-list` for what to write.
 
 BGP
 ---
 
-- On a route reflector the changes of an ``export-policy`` are made on reflected routes too.
-  With ``route-reflection apply-outbound-set-actions false`` they are not. The converter
-  writes ``false`` where the old file did not say it, so a converted router does what it
-  did.
-- ``local-preference add 10`` on a route that came with 0 gives 10. It gave 110: the sum
-  began at the default.
-- A condition on the next hop 10.0.0.1 takes a route that has it as ``::ffff:10.0.0.1``. It
-  did not.
-- ``next-hop type blackhole`` at a redistribution does not take an IPv4 route because of an
-  IPv6 next hop without an interface.
-- Flowspec: ``set ip next-hop unchanged`` at an import did nothing. It is left out with a note.
-- Flowspec: an IPv4 next hop that is set on an IPv6 rule leaves the redirect of the rule
-  alone. It went to ``::``.
+A route that is reflected gets the changes of an ``export-policy`` too. With
+``route-reflection apply-outbound-set-actions false`` it does not. The converter writes
+``false`` where the old file did not say it, so a converted router does what it did.
+
+``local-preference add 10`` on a route that came with the local preference 0 gives 10. It gave
+110, because the sum began at the default.
+
+A route whose next hop is written ``::ffff:10.0.0.1`` meets a condition on the next hop
+10.0.0.1. It did not.
+
+An IPv4 route with an IPv6 next hop and no interface does not meet ``next-hop type blackhole``
+at a redistribution. It did.
+
+``set ip next-hop unchanged`` at the import of flowspec rules did nothing. A commit refuses
+``next-hop unchanged`` there, and the converter stops at the line: take it away.
+
+An IPv4 next hop that a policy sets on an IPv6 flowspec rule leaves the redirect of the rule
+alone. The redirect went to ``::``.
+
+Two neighbors with the site of origin 65001:1, one with ``as2`` and one with ``as4``, each get
+the routes that carry their own form. They shared one update group, and one of the two forms was
+sent to both.
+
+``from evpn l2vni 100`` takes every route that has this VNI: ``mac-ip``, ``inclusive-multicast``
+and ``ethernet-ad`` per EVI. The old condition ``evpn-l2vni`` took ``mac-ip`` routes alone. The
+converter writes ``route-type mac-ip`` beside it.
 
 OSPF and OSPFv3
 ---------------
 
-- A sum of the metric stops at 0 and at 16777215. It wrapped in OSPF and stopped at 1 in OSPFv3.
-- OSPFv3: a policy that sets the metric 0 gives 0, not the default metric.
-- OSPFv3: a changed policy of ``default-information originate`` acts at once, not at the
-  next change of the default route. A forwarding address that the policy does not set any
-  more is dropped.
-- OSPF with an instance number: the policy of ``default-information originate`` is asked. It
-  never was.
-- OSPF: a default route that a changed route does not allow any more is withdrawn. With
-  several external instances one that accepts is enough.
+A sum of the metric stops at 0 and at 16777215. It wrapped in OSPF and stopped at 1 in OSPFv3.
+
+OSPFv3: a policy that sets the metric 0 gives 0, not the default metric.
+
+OSPFv3: a changed policy of ``default-information originate`` acts at once, not at the next
+change of the default route. A forwarding address that the policy does not set any more is
+dropped.
+
+OSPF with an instance number: the policy of ``default-information originate`` is asked. It never
+was.
+
+OSPF: a default route that a changed route does not allow any more is withdrawn. With several
+external instances one that accepts is enough.
 
 IS-IS
 -----
 
-- ``redistribute ipv6 table N`` works. It had no effect.
-- A policy or a metric that changes alone at a redistributed table acts at once.
+``redistribute ipv6 table N`` works. It had no effect. A redistribution of table 0 that came
+along with a line for a table is gone.
+
+A policy or a metric that changes alone at a redistributed table acts at once. It did nothing
+until the line was written again.
 
 PIM
 ---
 
-- A changed list of the dense mode range counts at once. A new RP for another range does not
-  end a dense mode flow.
-- Receivers follow a changed prefix list of an RP, and lookups a changed list of the RPF
-  lookup modes.
-- Three lists still act on new groups only: the SSM range of IPv6, the embedded RP and the
-  filter of the proxy.
+A changed list of the dense mode range counts at once. A new RP for another range does not end
+a dense mode flow.
+
+Receivers follow a changed prefix list of an RP, and lookups a changed list of the RPF lookup
+modes.
+
+Three lists still act on new groups only: the SSM range of IPv6, the embedded RP and the filter
+of the proxy.
