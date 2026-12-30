@@ -2157,6 +2157,8 @@ tests_zebra_test_zebra_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_routemap_clauses_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
 tests_zebra_test_zebra_routemap_clauses_SOURCES = \
 	tests/zebra/test_zebra_routemap_clauses.c \
+	zebra/zebra_routemap.c \
+	zebra/zebra_routemap.h \
 	tests/lib/routemap_family.h \
 	tests/lib/routemap_takers.h \
 	# end
@@ -2187,6 +2189,8 @@ tests_zebra_test_zebra_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_routemap_object_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
 tests_zebra_test_zebra_routemap_object_SOURCES = \
 	tests/zebra/test_zebra_routemap_object.c \
+	zebra/zebra_routemap.c \
+	zebra/zebra_routemap.h \
 	tests/lib/routemap_object.h \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_routemap_object.py
@@ -2243,6 +2247,9 @@ tests_zebra_test_zebra_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_policy_old_new_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
 tests_zebra_test_zebra_policy_old_new_SOURCES = \
 	tests/zebra/test_zebra_policy_old_new.c \
+	zebra/zebra_routemap.c \
+	zebra/zebra_routemap.h \
+	zebra/zebra_routemap_nb.c \
 	tests/lib/policy_old_new.h \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_policy_old_new.py

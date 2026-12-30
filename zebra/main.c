@@ -21,7 +21,7 @@
 #include "vrf.h"
 #include "libfrr.h"
 #include "affinitymap.h"
-#include "routemap.h"
+#include "policy_config.h"
 #include "routing_nb.h"
 #include "mgmt_be_client.h"
 #include "mgmt_be_daemon.h"
@@ -43,7 +43,7 @@
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_vxlan.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_nb.h"
 #include "zebra/zebra_opaque.h"
 #include "zebra/zebra_srte.h"
@@ -189,13 +189,7 @@ static void zebra_ends(void)
 	if (zrouter.lsp_process_q)
 		work_queue_free_and_null(&zrouter.lsp_process_q);
 
-	/*
-	 * zebra_routemap_finish will
-	 * 1 set rmap upd timer to 0 so that rmap update wont be scheduled again
-	 * 2 Put off the rmap update thread
-	 * 3 route_map_finish
-	 */
-	zebra_routemap_finish();
+	zebra_policy_bind_finish();
 
 	rib_update_finish();
 
@@ -254,6 +248,8 @@ void zebra_finalize(struct event *dummy)
 	zebra_evpn_adv_terminate();
 
 	vrf_terminate();
+	/* the last binding went with its VRF */
+	policy_config_end();
 
 	/*
 	 * Stop dplane thread and finish any cleanup
@@ -545,6 +541,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	zebra_policy_bind_init();
 	zrouter.master = frr_init();
 
 	/* Zebra related initialize. */

@@ -66,6 +66,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
@@ -6131,6 +6132,7 @@ int main(int argc, char **argv)
 	vty_init(zrouter.master, false);
 	lib_cmd_init();
 	debug_init();
+	zebra_policy_bind_init();
 	nb_init(zrouter.master, modules, array_size(modules), false);
 	zebra_if_init();
 	zebra_dplane_init(no_results);

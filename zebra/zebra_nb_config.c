@@ -29,7 +29,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_ptm.h"
 #include "zebra/router-id.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/table_manager.h"
 #include "zebra/ipforward.h"
@@ -239,7 +239,7 @@ int zebra_route_map_delay_modify(struct nb_cb_modify_args *args)
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	zebra_route_map_set_delay_timer(delay);
+	zebra_policy_bind_delay_set(delay);
 
 	return NB_OK;
 }

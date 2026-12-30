@@ -26,6 +26,12 @@ extern "C" {
 #endif
 
 /*
+ * zebra starts, before it loads its modules: it applies the policies of
+ * /policy, with its vote and its release step.
+ */
+extern void zebra_policy_bind_init(void);
+
+/*
  * The binding becomes the one of the text, with what follows from it: the
  * routes of the protocol, or the tracked next hops of the family, are looked at
  * again. The same names in the same order change nothing.

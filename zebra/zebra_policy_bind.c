@@ -13,12 +13,14 @@
 #include "policy_config.h"
 #include "policy_release.h"
 #include "policy_hold.h"
+#include "policy_module.h"
 #include "vrf.h"
 
 #include "zebra/debug.h"
 #include "zebra/redistribute.h"
 #include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_policy_clauses.h"
+#include "zebra/zebra_policy_vote.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_router.h"
 
@@ -271,6 +273,12 @@ void zebra_policy_bind_vrf_delete(struct zebra_vrf *zvrf)
 			chain_bind(&zvrf->proto_rm[afi][type].chain, NULL);
 			chain_bind(&zvrf->nht_rm[afi][type].chain, NULL);
 		}
+}
+
+void zebra_policy_bind_init(void)
+{
+	policy_module_start(&zebra_policy_daemon, zebra_policy_vote);
+	policy_hold_step_set(zebra_policy_bind_step);
 }
 
 void zebra_policy_bind_finish(void)

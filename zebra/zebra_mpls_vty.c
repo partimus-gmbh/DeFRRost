@@ -21,7 +21,6 @@
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/redistribute.h"
-#include "zebra/zebra_routemap.h"
 #include "zebra/label_manager.h"
 
 DEFUN (show_mpls_fec,

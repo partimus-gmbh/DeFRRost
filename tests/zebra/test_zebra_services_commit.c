@@ -47,6 +47,7 @@
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_services.h"
@@ -600,6 +601,7 @@ int main(int argc, char **argv)
 	vty_init(zrouter.master, false);
 	lib_cmd_init();
 	debug_init();
+	zebra_policy_bind_init();
 	nb_init(zrouter.master, modules, array_size(modules), false);
 	zebra_if_init();
 	zebra_dplane_init(no_results);
