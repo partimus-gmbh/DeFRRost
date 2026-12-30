@@ -31,4 +31,9 @@ for end in (
 ):
     TestOspfPolicyRoutes.okfail(f"default: {end} leaves the route alone")
     TestOspfPolicyRoutes.okfail(f"default: {end} leaves the default route alone")
+for case in (
+    "default: an instance with a number asks the policy",
+    "default: and follows an accept",
+):
+    TestOspfPolicyRoutes.okfail(case)
 TestOspfPolicyRoutes.exit_cleanly()

@@ -249,6 +249,25 @@ static void check_default(struct ospf *ospf)
 	ospf_policy_bind(&red->policy, NULL);
 }
 
+/* An instance with a number asks the policy of its default route too. */
+static void check_default_of_instance(void)
+{
+	struct ospf *ospf = ospf_new_alloc(3, VRF_DEFAULT_NAME);
+	struct external_info *ei, *default_ei;
+
+	ospf->default_originate = DEFAULT_ORIGINATE_ZEBRA;
+	ei = route_add(ospf, ZEBRA_ROUTE_STATIC, "10.153.0.0/24");
+	default_ei = route_add(ospf, DEFAULT_ROUTE, "0.0.0.0/0");
+	assert(ei && default_ei);
+	ospf_policy_bind(&ospf_redist_add(ospf, DEFAULT_ROUTE, 0)->policy, MAP);
+	policy_make(&none, REJECTS);
+	check("default: an instance with a number asks the policy",
+	      !ospf_external_info_apply_default_routemap(ospf, ei, default_ei));
+	policy_make(&none, ACCEPTS);
+	check("default: and follows an accept",
+	      ospf_external_info_apply_default_routemap(ospf, ei, default_ei));
+}
+
 int main(int argc, char **argv)
 {
 	struct ospf *ospf;
@@ -262,5 +281,6 @@ int main(int argc, char **argv)
 	check_redistribution(ospf);
 	check_zebra_tag(ospf);
 	check_default(ospf);
+	check_default_of_instance();
 	return failed ? 1 : 0;
 }
