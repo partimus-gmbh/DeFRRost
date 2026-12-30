@@ -288,6 +288,14 @@ void zebra_evpn_es_hold_mode(struct zebra_evpn_es *es)
 		(void)hold_step(es, es->zif);
 }
 
+void zebra_evpn_es_hold_link(struct zebra_evpn_es *es)
+{
+	const struct zevpn_hold_wish *wish = &es->hold.wish;
+
+	if (wish->known && wish->down && wish->out_of_sync)
+		hold_bell(es, 0);
+}
+
 void zebra_evpn_es_hold_confs(void)
 {
 	struct zebra_evpn_es *es;

@@ -52,6 +52,12 @@ extern void zebra_evpn_es_hold_begin(struct zebra_evpn_es *es, const struct zebr
  * come, it carries out what follows for the port.
  */
 extern void zebra_evpn_es_hold_mode(struct zebra_evpn_es *es);
+/*
+ * The kernel told of a link of the port, or zebra has set it. While the port is held in both ways
+ * one of them ends by that: LACP's row as soon as the links are down. That the row is there, for
+ * which links wait that are to come up, is told by zebra_evpn_es_hold_pass().
+ */
+extern void zebra_evpn_es_hold_link(struct zebra_evpn_es *es);
 /* One look at all the facts, and the links, the rows and bgpd hear what follows. */
 extern void zebra_evpn_es_hold_run(struct zebra_evpn_es *es);
 /* Something at the port or its links has changed: does it still speak LACP? */

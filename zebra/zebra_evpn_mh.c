@@ -4093,8 +4093,10 @@ void zebra_evpn_link_held(struct interface *ifp)
 {
 	struct zebra_evpn_es *es = zebra_evpn_link_es(ifp);
 
-	if (es && !zebra_router_in_shutdown())
+	if (es && !zebra_router_in_shutdown()) {
 		zebra_evpn_es_signal_bell(es);
+		zebra_evpn_es_hold_link(es);
+	}
 }
 
 bool zebra_evpn_link_unjudged(const struct interface *ifp)
