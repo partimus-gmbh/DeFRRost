@@ -718,36 +718,13 @@ static bool writes_route_target(const struct policy_value_set *set)
 	return false;
 }
 
-/* An open member takes off every value of its type. */
-static bool removes_route_target(const struct policy_value_set *set)
-{
-	uint32_t count = set ? policy_value_set_count(set) : 0;
-	bool open;
-
-	for (uint32_t i = 0; i < count; i++)
-		if (is_route_target(policy_value_set_member(set, i, &open)))
-			return true;
-	return false;
-}
-
-/* add: whether a route target is among the values, by its octets */
+/* set and add: whether a route target is among the values, by its octets */
 static unsigned int written_answers(const void *value)
 {
 	const struct bgp_policy_community_change *change = value;
 
 	if (writes_route_target(change->values) ||
 	    (change->list && writes_route_target(change->list->values)))
-		return TARGET;
-	return 0;
-}
-
-/* Any list and any pattern can take one off. */
-static unsigned int removed_answers(const void *value)
-{
-	const struct bgp_policy_community_change *change = value;
-
-	if (change->all || change->list || change->regex_list ||
-	    removes_route_target(change->values))
 		return TARGET;
 	return 0;
 }
@@ -845,8 +822,8 @@ const struct policy_action_type bgp_policy_set_extended_community = {
 	.rank = BGP_POLICY_RANK_COMMUNITY_ADD,
 	.change = extended_community_set,
 	.value_free = community_change_free,
-	/* it takes off whatever the route has */
-	.answers = CHANGE | TARGET,
+	.answers = CHANGE,
+	.answers_of = written_answers,
 };
 
 const struct policy_action_type bgp_policy_remove_extended_community = {
@@ -855,7 +832,6 @@ const struct policy_action_type bgp_policy_remove_extended_community = {
 	.change = extended_community_remove,
 	.value_free = community_change_free,
 	.answers = CHANGE,
-	.answers_of = removed_answers,
 };
 
 const struct policy_action_type bgp_policy_add_extended_community = {

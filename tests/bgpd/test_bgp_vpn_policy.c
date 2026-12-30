@@ -1003,6 +1003,40 @@ static void policy_inputs_case(void)
 	policy_gone("CALLED");
 }
 
+/*
+ * An export without a list of route targets is there when its policy gives one.
+ * A policy that only takes some off leaves those that the route came with, which
+ * nobody wrote for this export.
+ */
+static void export_target_case(void)
+{
+	static const struct {
+		const char *text;
+		bool gives;
+	} policies[] = {
+		{ "accept", false },
+		{ "accept set-rt 65001:1", true },
+		{ "reject rpki 1 accept set-rt 65001:1", true },
+		{ "accept remove-rt 65001:1", false },
+		{ "accept set-extended-community none", false },
+		{ "accept add-soo 65001:1", false },
+	};
+	const enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_TOVPN;
+	struct vpn_policy policy = {};
+
+	probe_call("which policies give an export its route target");
+	probe_due("no policy", "gives one", bgp_vpn_policy_sets_rt(&policy, AFI_IP), false);
+	for (size_t i = 0; i < array_size(policies); i++) {
+		policy_put("TARGET", policies[i].text);
+		bgp_rmap_bind(&policy.rmap[dir], "TARGET");
+		probe_due(policies[i].text, "gives one", bgp_vpn_policy_sets_rt(&policy, AFI_IP),
+			  policies[i].gives);
+	}
+	bgp_rmap_bind(&policy.rmap[dir], NULL);
+	probe_end_case("the route target of an export", "given by its policy alone");
+	policy_gone("TARGET");
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -1021,6 +1055,7 @@ int main(void)
 	prune_case();
 	import_walk_case();
 	policy_inputs_case();
+	export_target_case();
 	/* last, it replaces GREEN */
 	hold_generation_case();
 

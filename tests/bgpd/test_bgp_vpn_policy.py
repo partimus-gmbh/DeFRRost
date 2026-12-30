@@ -41,6 +41,7 @@ for case in [
     "the import walk, every history and start, then a refused commit",
     "the import walk, every history and start, then the end of the default instance",
     "the inputs of a VPN policy, each action and condition that reads one",
+    "the route target of an export, given by its policy alone",
     "the leak hold, an instance made at the address of one that ended",
 ]:
     TestBgpVpnPolicy.okfail(case)

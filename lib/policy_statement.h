@@ -46,7 +46,7 @@ struct policy_value_set;
 enum policy_question {
 	/* an action changes a route */
 	POLICY_ASK_CHANGES,
-	/* an action adds a route target, or takes extended communities away */
+	/* an action gives the route a route target: not one that only takes some off */
 	POLICY_ASK_ROUTE_TARGET,
 	/* a condition reads the answer of a validator */
 	POLICY_ASK_RPKI,
