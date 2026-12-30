@@ -3457,6 +3457,12 @@ A PE without an uplink can tell its servers and not the other PEs. They miss it 
 sessions are over, and until then nobody serves a segment that one PE serves alone. So the hold
 time is most of the second column.
 
+Beside a PE with SR OS whose port follows an operational group, the hand-over of a ``port-active``
+segment to that PE takes about 7 seconds by its defaults. It waits 3 seconds as the new forwarder
+(``configure redundancy bgp-evpn ethernet-segment activation-timer``, for one segment
+``es-activation-timer`` in its ``df-election``) and 4 seconds until the group is up
+(``configure service oper-group NAME hold-time up``).
+
 ``show evpn es ESI`` has the line ``Link hold``: the setting, what it comes to at this port, for what
 the port is held, and for how long at most (in JSON ``linkHold``, ``linkHoldEffect``,
 ``linkHeldFor`` and ``linkHoldRemainingSec``, and ``linkNotHeldFor`` where the port would be held if
