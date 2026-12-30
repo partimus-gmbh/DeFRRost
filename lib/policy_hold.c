@@ -34,7 +34,7 @@ static bool dispatched;
 static struct policy_hold_rec *records;
 /* the engines that run in this process, by enum policy_kind */
 static bool engine_runs[POLICY_KIND_END];
-/* the daemon's one step for all that changed, NULL for a daemon with hooks */
+/* the daemon's one step for what no hook is told, NULL for a daemon with hooks alone */
 static void (*daemon_step)(void);
 
 void policy_hold_engine_set(enum policy_kind kind, bool on)
@@ -44,7 +44,7 @@ void policy_hold_engine_set(enum policy_kind kind, bool on)
 
 void policy_hold_step_set(void (*step)(void))
 {
-	assert(!step || (!route_map_hooked() && !access_list_hooked() && !prefix_list_hooked()));
+	assert(!step || (!route_map_hooked() && !prefix_list_hooked()));
 	daemon_step = step;
 }
 
@@ -167,29 +167,45 @@ static bool map_in_tree(const struct lyd_node *tree, const char *name)
 	return yang_dnode_exists(tree, xpath);
 }
 
-/* The hooks of a daemon that has some: once per name, the lists first. */
+/*
+ * The change is told to a hook, else it is the step's. A daemon with a step
+ * has hooks for its IPv4 and IPv6 access lists or none: they are no part of a
+ * policy, but a list of MAC addresses is.
+ */
+static bool has_hook(const struct policy_hold_rec *rec)
+{
+	if (!daemon_step)
+		return true;
+	return rec->kind == POLICY_ACCESS_LIST && rec->afi != AFI_L2VPN && access_list_hooked();
+}
+
+/* What the hooks are told: once per name, the lists first. */
 static void release_hooks(const struct policy_hold_rec *taken, const struct lyd_node *old_tree)
 {
 	const struct policy_hold_rec *rec;
 
 	darr_foreach_p (taken, rec) {
+		if (!has_hook(rec))
+			continue;
 		if (rec->kind == POLICY_ACCESS_LIST)
 			access_list_hold_release(rec->afi, rec->name);
 		else if (rec->kind == POLICY_PREFIX_LIST)
 			prefix_list_hold_release(rec->afi, rec->name);
 	}
 	darr_foreach_p (taken, rec)
-		if (rec->kind == POLICY_ROUTE_MAP)
+		if (rec->kind == POLICY_ROUTE_MAP && has_hook(rec))
 			route_map_hold_release(rec->name, map_in_tree(old_tree, rec->name));
 }
 
-/* The one step of a daemon that has it, over the objects of all names. */
+/* The one step of a daemon that has it, over the objects no hook is told. */
 static void release_step(const struct policy_hold_rec *taken)
 {
 	const struct policy_hold_rec *rec;
 	struct policy_object *obj;
 
 	darr_foreach_p (taken, rec) {
+		if (has_hook(rec))
+			continue;
 		/* what went in the commit is there until its end */
 		obj = policy_object_find(rec->kind, rec->afi, POLICY_SPACE_CONFIG, rec->name);
 		if (obj)
@@ -200,7 +216,7 @@ static void release_step(const struct policy_hold_rec *taken)
 
 /*
  * The release of what the hold recorded and what changes names: the
- * daemon's step, or its hooks. The hold is not active while they run: what
+ * daemon's hooks, then its step. The hold is not active while they run: what
  * they do acts at once. The records are taken out first, so a hold that
  * begins and ends inside has records of its own.
  */
@@ -232,10 +248,9 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 							  &taken);
 		}
 
+	release_hooks(taken, old_tree);
 	if (daemon_step)
 		release_step(taken);
-	else
-		release_hooks(taken, old_tree);
 
 	darr_foreach_p (taken, rec)
 		XFREE(MTYPE_POLICY_HOLD, rec->name);

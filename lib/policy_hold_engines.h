@@ -26,7 +26,7 @@ extern "C" {
  */
 extern void policy_hold_engine_set(enum policy_kind kind, bool on);
 
-/* A daemon sets (set) or takes away a hook of an engine: none beside a step. */
+/* A daemon sets (set) or takes away a hook of a map or a prefix list: none beside a step. */
 extern void policy_hold_hook_check(bool set);
 /* A hook of the engine is set. */
 extern bool route_map_hooked(void);

@@ -67,8 +67,15 @@ extern void policy_hold_dispatch(const struct nb_config_cbs *changes,
  * maps that name or call them, in place of the hooks of the engines: it walks
  * its bindings and asks policy_release_touched() (policy_release.h). The set
  * stays open until the hold ends, so also for what follows a dispatch. NULL:
- * no step, for the end of the daemon. A daemon has the step or hooks: the
- * second of the two is an assertion, where the daemon sets it.
+ * no step, for the end of the daemon.
+ *
+ * A daemon has the step or hooks for its route-maps and prefix lists: the
+ * second of the two is an assertion, where the daemon sets it. Its IPv4 and
+ * IPv6 access lists have a registration of their own: with a hook of
+ * access_list_add_hook() or access_list_delete_hook() they are told to it,
+ * before the step, and are in no set of the step, without one they are the
+ * step's. The maps that name them, and lists of MAC addresses, are always the
+ * step's.
  */
 extern void policy_hold_step_set(void (*step)(void));
 extern bool policy_hold_has_step(void);
