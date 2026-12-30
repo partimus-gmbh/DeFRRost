@@ -22,8 +22,6 @@ FLOWSPEC = ("ipv4-flowspec", "ipv6-flowspec")
 UNREACHABILITY = ("ipv4-unreachability", "ipv6-unreachability")
 IPV4 = PLAIN4 + VPN[:1] + UNREACHABILITY[:1]
 IPV6 = PLAIN6 + VPN[1:] + UNREACHABILITY[1:]
-# the prefix is inside of the route
-INSIDE = EVPN + FLOWSPEC
 # an entry names one of these where the route-map is bound in it, and else not
 SELDOM = FLOWSPEC + UNREACHABILITY
 
@@ -32,15 +30,15 @@ NEVER = "never"
 
 # A VPN route has its next hop in other fields, with a link-local one that
 # the clause of today passes over.
-_NEXT_HOP4 = (PLAIN4, IPV6 + INSIDE)
-_NEXT_HOP6 = (PLAIN6, IPV4 + INSIDE)
+_NEXT_HOP4 = (PLAIN4, IPV6 + EVPN)
+_NEXT_HOP6 = (PLAIN6, IPV4 + EVPN)
 _BLACKHOLE4 = (PLAIN4, IPV6)
 _BLACKHOLE6 = (PLAIN6, IPV4)
 
 BGP_CONDITIONS = {
-    # an access list does not see the address inside of the route
-    "ipv4-address-list": (IPV4 + IPV6, INSIDE),
-    "ipv6-address-list": (IPV4 + IPV6, INSIDE),
+    # an access list does not see the address inside of an EVPN route
+    "ipv4-address-list": (IPV4 + IPV6, EVPN),
+    "ipv6-address-list": (IPV4 + IPV6, EVPN),
     "ipv4-next-hop-list": _NEXT_HOP4,
     "ipv4-next-hop-prefix-list": _NEXT_HOP4,
     "ipv6-next-hop-list": _NEXT_HOP6,
@@ -51,8 +49,8 @@ BGP_CONDITIONS = {
     "ipv4-nexthop": (PLAIN4 + EVPN, IPV6),
     "ipv6-nexthop": (PLAIN4 + PLAIN6 + EVPN, ()),
     # the family of the route is asked, and not that of the session alone
-    "ip-route-source": (IPV4, IPV6 + INSIDE),
-    "ip-route-source-prefix-list": (IPV4, IPV6 + INSIDE),
+    "ip-route-source": (IPV4, IPV6 + EVPN),
+    "ip-route-source-prefix-list": (IPV4, IPV6 + EVPN),
     "match-vpn-dataplane": (VPN + EVPN, ("ipv4-unicast", "ipv6-unicast")),
 }
 
@@ -64,14 +62,15 @@ ZEBRA_CONDITIONS = {
     "ipv6-next-hop-type": (UNICAST6, UNICAST4),
 }
 
-# With a label or a VNI beside it a next hop means more: refused.
+# With a label or a VNI beside it a next hop means more: refused. That of a
+# flowspec rule is where an import redirects its packets to.
 BGP_ACTIONS = {
-    "ipv4-next-hop": (UNICAST4, IPV6),
-    "set-ipv4-nexthop": (UNICAST4, IPV6),
-    "ipv6-nexthop-global": (UNICAST6, ()),
-    "ipv6-next-hop": (UNICAST6, ()),
-    "ipv6-peer-address": (UNICAST6, ()),
-    "ipv6-prefer-global": (UNICAST6, ()),
+    "ipv4-next-hop": (UNICAST4 + FLOWSPEC[:1], IPV6 + FLOWSPEC[1:]),
+    "set-ipv4-nexthop": (UNICAST4 + FLOWSPEC[:1], IPV6 + FLOWSPEC[1:]),
+    "ipv6-nexthop-global": (UNICAST6 + FLOWSPEC, ()),
+    "ipv6-next-hop": (UNICAST6 + FLOWSPEC, ()),
+    "ipv6-peer-address": (UNICAST6 + FLOWSPEC, ()),
+    "ipv6-prefer-global": (UNICAST6 + FLOWSPEC, ()),
     "ipv4-vpn-address": (UNICAST4, ()),
     "ipv6-vpn-address": (UNICAST6, ()),
 }

@@ -36,8 +36,6 @@ ask unsuppress-policy l2vpn-evpn M external/-,internal/-
 ask allow-own-as-policy l2vpn-evpn M external/-,internal/-
 ask advertise-policy l2vpn-evpn M external/-,internal/-
 ask condition-policy l2vpn-evpn M external/-,internal/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
-ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 
 case from route ipv4-address-list: list-name : A4/3
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-route-map:ipv4-address-list","rmap-match-condition":{"list-name":"A4"}}]}]}]},"frr-filter:lib":{"access-list":[{"name":"A4","type":"ipv4","entry":[{"sequence":5,"action":"permit","ipv4-prefix":"192.0.2.0/24"},{"sequence":10,"action":"permit","ipv4-prefix":"10.1.0.0/16"}]}]}}
@@ -89,8 +87,6 @@ ask unsuppress-policy l2vpn-evpn M external/-,internal/-
 ask allow-own-as-policy l2vpn-evpn M external/-,internal/-
 ask advertise-policy l2vpn-evpn M external/-,internal/-
 ask condition-policy l2vpn-evpn M external/-,internal/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
-ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 
 case from route ipv6-address-list: list-name : A6/3
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-route-map:ipv6-address-list","rmap-match-condition":{"list-name":"A6"}}]}]}]},"frr-filter:lib":{"access-list":[{"name":"A6","type":"ipv6","entry":[{"sequence":5,"action":"permit","ipv6-prefix":"2001:db8:2::/48"}]}]}}
@@ -231,8 +227,6 @@ ask vpn-leaking-import ipv6-unicast M -/-
 ask vpn-leaking-export ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
-ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
 ask aggregate ipv6-labeled-unicast M -/-
@@ -270,8 +264,6 @@ ask vpn-leaking-import ipv4-unicast M -/-
 ask vpn-leaking-export ipv4-unicast M -/-
 ask srv6-sid-export ipv4-unicast M -/-
 ask ip-prefix-routes ipv4-unicast M -/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
-ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 ask allow-own-as-policy ipv4-unreachability M external/-,internal/-
 ask rib-policy ipv4-multicast M -/-
 ask network ipv4-multicast,ipv4-labeled-unicast M -/-
@@ -342,8 +334,6 @@ ask vpn-leaking-import ipv6-unicast M -/-
 ask vpn-leaking-export ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
-ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
 ask aggregate ipv6-labeled-unicast M -/-
@@ -381,8 +371,6 @@ ask vpn-leaking-import ipv4-unicast M -/-
 ask vpn-leaking-export ipv4-unicast M -/-
 ask srv6-sid-export ipv4-unicast M -/-
 ask ip-prefix-routes ipv4-unicast M -/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
-ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 ask allow-own-as-policy ipv4-unreachability M external/-,internal/-
 ask rib-policy ipv4-multicast M -/-
 ask network ipv4-multicast,ipv4-labeled-unicast M -/-
@@ -702,7 +690,6 @@ ask suppress-policy ipv6-unicast M -/-
 ask redistribute ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
 ask aggregate ipv6-labeled-unicast M -/-
@@ -736,7 +723,6 @@ ask suppress-policy ipv6-unicast M -/-
 ask redistribute ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
-ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
 ask aggregate ipv6-labeled-unicast M -/-
@@ -2659,6 +2645,7 @@ ask rib-policy ipv4-unicast M -/-
 ask network ipv4-unicast M -/-
 ask aggregate ipv4-unicast M -/-
 ask redistribute ipv4-unicast M -/-
+ask import-policy ipv4-flowspec M external/4,external/6,internal/4,internal/6
 ask rib-policy ipv4-multicast M -/-
 ask network ipv4-multicast M -/-
 ask aggregate ipv4-multicast M -/-
@@ -2683,6 +2670,7 @@ ask vpn-leaking-import ipv6-unicast M -/-
 ask vpn-leaking-export ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
+ask import-policy ipv6-flowspec M external/4,external/6,internal/4,internal/6
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask default-originate ipv6-multicast M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
@@ -3125,6 +3113,7 @@ ask rib-policy ipv4-unicast M -/-
 ask network ipv4-unicast M -/-
 ask aggregate ipv4-unicast M -/-
 ask redistribute ipv4-unicast M -/-
+ask import-policy ipv4-flowspec M external/4,external/6,internal/4,internal/6
 ask rib-policy ipv4-multicast M -/-
 ask network ipv4-multicast M -/-
 ask aggregate ipv4-multicast M -/-
@@ -3149,6 +3138,7 @@ ask vpn-leaking-import ipv6-unicast M -/-
 ask vpn-leaking-export ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
+ask import-policy ipv6-flowspec M external/4,external/6,internal/4,internal/6
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask default-originate ipv6-multicast M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
@@ -3159,6 +3149,7 @@ case action bgp set-ipv4-nexthop: ipv4-nexthop : peer-address
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-ipv4-nexthop","rmap-set-action":{"frr-bgp-route-map:ipv4-nexthop":"peer-address"}}]}]}]}}
 new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","next-hop":{"peer-address":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy ipv4-unicast,ipv4-multicast M external/4,internal/4
+ask import-policy ipv4-flowspec M external/4,internal/4
 
 case action bgp set-ipv4-nexthop: ipv4-nexthop : peer-address/2
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-ipv4-nexthop","rmap-set-action":{"frr-bgp-route-map:ipv4-nexthop":"peer-address"}}]}]}]}}
@@ -3181,6 +3172,8 @@ ask vpn-leaking-import ipv6-unicast M -/-
 ask vpn-leaking-export ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
+ask import-policy ipv4-flowspec,ipv6-flowspec M external/6,internal/6
+ask import-policy ipv6-flowspec M external/4,internal/4
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask default-originate ipv6-multicast M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
@@ -3213,6 +3206,7 @@ ask vpn-leaking-import ipv6-unicast M -/-
 ask vpn-leaking-export ipv6-unicast M -/-
 ask srv6-sid-export ipv6-unicast M -/-
 ask ip-prefix-routes ipv6-unicast M -/-
+ask import-policy ipv6-flowspec M external/4,external/6,internal/4,internal/6
 ask allow-own-as-policy ipv6-unreachability M external/-,internal/-
 ask default-originate ipv6-multicast M external/-,internal/-
 ask network ipv6-multicast,ipv6-labeled-unicast M -/-
@@ -3236,6 +3230,7 @@ ask rib-policy ipv6-unicast M -/-
 ask network ipv6-unicast M -/-
 ask aggregate ipv6-unicast M -/-
 ask redistribute ipv6-unicast M -/-
+ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,external/6,internal/4,internal/6
 ask network ipv6-multicast M -/-
 
 case action bgp ipv6-prefer-global: preference :true
@@ -3247,12 +3242,18 @@ case action bgp ipv6-peer-address: preference :true
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:ipv6-peer-address","rmap-set-action":{"frr-bgp-route-map:preference":true}}]}]}]}}
 new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy ipv6-unicast,ipv6-multicast M external/4,internal/4
+ask import-policy ipv4-flowspec,ipv6-flowspec M external/4,internal/4
 
 case action bgp ipv6-peer-address: preference :true/2
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:ipv6-peer-address","rmap-set-action":{"frr-bgp-route-map:preference":true}}]}]}]}}
 new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","next-hop":{"self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask export-policy ipv6-unicast,ipv6-multicast M external/-,internal/-
 ask unsuppress-policy ipv6-unicast,ipv6-multicast M external/-,internal/-
+
+case action bgp ipv6-peer-address: preference :true/3
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:ipv6-peer-address","rmap-set-action":{"frr-bgp-route-map:preference":true}}]}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","next-hop":{"peer-address":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy ipv4-flowspec,ipv6-flowspec M external/6,internal/6
 
 case action bgp label-index: label-index :7
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:label-index","rmap-set-action":{"frr-bgp-route-map:label-index":7}}]}]}]}}

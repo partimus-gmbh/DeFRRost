@@ -69,7 +69,8 @@ ADDRESS_LEAVES = {
     "ipv6-prefer-global",
 }
 MAPPED = ipaddress.ip_network("::ffff:0:0/96")
-FAMILIES = policyfamilies.IPV4 + policyfamilies.IPV6 + policyfamilies.INSIDE
+FAMILIES = policyfamilies.IPV4 + policyfamilies.IPV6 + policyfamilies.EVPN
+FAMILIES += policyfamilies.FLOWSPEC
 
 # the kinds of communities: the word in /policy, the list of today
 COMMUNITY = "community"
@@ -1122,6 +1123,11 @@ class Map:
         for use in self.uses:
             table = policyfamilies.CONDITIONS.get(use.daemon, {})
             said = policyfamilies.answer(table, clause, use.family)
+            if said is None and use.family in policyfamilies.FLOWSPEC:
+                raise Refused(
+                    "it is never true for a rule of %s today, and would be in a policy"
+                    % use
+                )
             if said is None:
                 raise Refused("it asks the routes of %s in another way today" % use)
             if said == policyfamilies.NEVER and use.place == "default-originate":
@@ -1153,6 +1159,8 @@ class Map:
             said = policyfamilies.answer(policyfamilies.BGP_ACTIONS, clause, use.family)
             if clause == "ipv6-next-hop" and use.place in policyplaces.MADE:
                 said = policyfamilies.NEVER
+            if use.family in policyfamilies.FLOWSPEC and use.place != "import-policy":
+                said = None
             if said is None:
                 raise Refused("it changes the routes of %s in another way today" % use)
             if said == policyfamilies.NEVER:
@@ -1594,7 +1602,10 @@ class Map:
         if (
             name.startswith("ipv6-")
             and name != "ipv6-prefer-global"
-            and ("import-policy" in self.places)
+            and any(
+                u.place == "import-policy" and u.family not in policyfamilies.FLOWSPEC
+                for u in self.uses
+            )
         ):
             raise Refused(
                 "the link-local next hop of the neighbor stays beside it today"

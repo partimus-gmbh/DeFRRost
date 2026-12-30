@@ -1641,8 +1641,8 @@ def test_an_action_that_asks_for_the_route_first(identity, value, family, answer
     )
 
 
-# an address list does not see the prefix inside of a flowspec rule, and an
-# unreachable prefix has no next hop
+# an address list, a next hop and a source see nothing of a flowspec rule today,
+# and would in a policy. An unreachable prefix has no next hop
 OTHER_FAMILIES = (
     "ipv4-flowspec",
     "ipv6-flowspec",
@@ -1650,13 +1650,17 @@ OTHER_FAMILIES = (
     "ipv6-unreachability",
 )
 OTHER_CONDITIONS = [
-    (RM + "ipv4-address-list", ACL4, "family family same same"),
-    (RM + "ipv6-address-list", ACL6, "family family same same"),
+    (RM + "ipv4-address-list", ACL4, "no no same same"),
+    (RM + "ipv6-address-list", ACL6, "no no same same"),
     (RM + "ipv4-prefix-list", IP4, "same same same same"),
-    (RM + "ipv4-next-hop-prefix-list", IP4, "family family no family"),
-    (RM + "ipv6-next-hop-prefix-list", IP6, "family family family no"),
+    (RM + "ipv4-next-hop-list", ACL4, "no no no family"),
+    (RM + "ipv6-next-hop-list", ACL6, "no no family no"),
+    (RM + "ipv4-next-hop-prefix-list", IP4, "no no no family"),
+    (RM + "ipv6-next-hop-prefix-list", IP6, "no no family no"),
     (BGP + "ipv4-nexthop", {"ipv4-address": "192.0.2.9"}, "no no no family"),
-    (BGP + "ip-route-source-prefix-list", IP4, "family family same family"),
+    (BGP + "ipv6-nexthop", {"ipv6-address": "2001:db8::9"}, "no no no no"),
+    (BGP + "ip-route-source", ACL4, "no no same family"),
+    (BGP + "ip-route-source-prefix-list", IP4, "no no same family"),
     (RM + "match-metric", {"metric": 7}, "same same same same"),
 ]
 
@@ -1679,7 +1683,9 @@ def test_a_condition_in_flowspec_and_unreachability(identity, value, answers, fa
     docs = (guard_lists(), one, bound_beside(family))
     answer = answers.split()[OTHER_FAMILIES.index(family)]
     if answer == "no":
-        refusals(*docs)
+        (why,) = refusals(*docs)
+        never = "never true for a rule of import-policy %s today, and would be" % family
+        assert (never in why) == ("flowspec" in family)
         return
     doc, _, _ = convert(*docs)
     asked = statement(doc)["entry"][0]["from"].get("family", [family])
@@ -1695,11 +1701,56 @@ def test_an_action_in_flowspec():
     community = (BGP + "set-community", {BGP + "community-string": "1:1"})
     doc, _, _ = convert(a_map(entry(sets=[community])), use)
     assert statement(doc)["entry"][0]["action"]["community"]
-    (why,) = refusals(a_map(entry(sets=[NEXT_HOP4])), use)
-    assert "changes the routes of import-policy ipv4-flowspec in another way" in why
     distance = (BGP + "distance", {BGP + "distance": 7})
     (why,) = refusals(a_map(entry(sets=[distance])), use)
     assert "action/distance is refused at import-policy ipv4-flowspec" in why
+
+
+PREFER_GLOBAL = (BGP + "ipv6-prefer-global", {BGP + "preference": True})
+OVER_IPV6 = {"address": "2001:db8::2"}
+
+
+@pytest.mark.parametrize(
+    "clause, peer, in_ipv4, in_ipv6",
+    [
+        (NEXT_HOP4, {}, {"ipv4-address": "192.0.2.9"}, None),
+        (SELF, {}, {"peer-address": [None]}, None),
+        (SELF, OVER_IPV6, None, None),
+        (GLOBAL6, {}, {"ipv6-global": "2001:db8::9"}, {"ipv6-global": "2001:db8::9"}),
+        (SELF6, OVER_IPV6, {"peer-address": [None]}, {"peer-address": [None]}),
+        (SELF6, {}, None, None),
+        (UNCHANGED, {}, "next-hop/unchanged is refused", None),
+        (LOCAL6, {}, *["next-hop/ipv6-link-local is refused"] * 2),
+        (PREFER_GLOBAL, {}, *["next-hop/ipv6-prefer-global is refused"] * 2),
+    ],
+)
+def test_the_next_hop_of_a_flowspec_rule(clause, peer, in_ipv4, in_ipv6):
+    "An import says where the rule redirects packets to. None: a note says it goes."
+    one = a_map(entry(sets=[clause]))
+    for family, new in (("ipv4-flowspec", in_ipv4), ("ipv6-flowspec", in_ipv6)):
+        use = bound(family=family, **peer)
+        if isinstance(new, str):
+            (why,) = refusals(one, use)
+            assert new in why
+            continue
+        doc, notes, _ = convert(one, use)
+        action = statement(doc)["entry"][0]["action"]
+        assert action.get("next-hop") == new
+        assert any("does nothing" in n for n in notes) == (new is None)
+
+
+def test_the_next_hop_of_a_flowspec_rule_beside_others():
+    "At an export, and where an IPv6 route has a next hop that stays."
+    for clause in (NEXT_HOP4, GLOBAL6):
+        for family in ("ipv4-flowspec", "ipv6-flowspec"):
+            refusals(
+                a_map(entry(sets=[clause])), bound("export-route-map", family=family)
+            )
+    use = bound(family="ipv6-flowspec")
+    families = use[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"]
+    families["ipv6-unicast"] = {"import-route-map": "M"}
+    (why,) = refusals(a_map(entry(sets=[GLOBAL6])), use)
+    assert "the link-local next hop of the neighbor stays beside it today" in why
 
 
 def test_a_neighbor_with_the_routes_of_another_family():
