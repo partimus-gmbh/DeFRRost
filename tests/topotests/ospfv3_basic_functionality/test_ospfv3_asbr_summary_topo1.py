@@ -36,12 +36,11 @@ from lib.common_config import (
     verify_rib,
     create_static_routes,
     step,
-    create_route_maps,
     shutdown_bringup_interface,
-    create_prefix_lists,
-    create_route_maps,
     create_interfaces_cfg,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.topojson import build_config_from_json
 from lib.ospf import (
@@ -117,7 +116,7 @@ TOPOOLOGY =
 TESTCASES =
 1. OSPF summarisation functionality.
 2. OSPF summarisation with advertise and no advertise option
-3. OSPF summarisation with route map modification of metric type.
+3. OSPF summarisation with policy modification of metric type.
 4. OSPF CLI Show  verify ospf ASBR summary config and show commands behaviours.
 5. OSPF summarisation Chaos.
 """
@@ -2100,7 +2099,7 @@ def test_ospfv3_type5_summary_tc46_p0(request):
 
 
 def test_ospfv3_type5_summary_tc48_p0(request):
-    """OSPF summarisation with route map modification of metric type."""
+    """OSPF summarisation with policy modification of metric type."""
     tc_name = request.node.name
     write_test_header(tc_name)
     tgen = get_topogen()
@@ -2209,45 +2208,37 @@ def test_ospfv3_type5_summary_tc48_p0(request):
     ), "Testcase {} : Failed Error: Routes still present in RIB".format(tc_name)
 
     step(
-        "Configure route map and & rule to permit configured summary address,"
-        " redistribute static & connected routes with the route map."
+        "Configure policy and & rule to permit configured summary address,"
+        " redistribute static & connected routes with the policy."
     )
-    step("Configure prefixlist to permit the static routes, add to route map.")
+    step("Configure prefixlist to permit the static routes, add to policy.")
     # Create ip prefix list
     pfx_list = {
         "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 10, "network": "any", "action": "permit"}
-                    ]
-                }
+            "policy": {
+                "prefix-list": [prefix_list("pf_list_1_ipv6", ("::/0", "orlonger"))]
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "pf_list_1_ipv6"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_ipv6", entry(1, {"prefix-list": "pf_list_1_ipv6"}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     ospf_red_r1 = {
         "r0": {
             "ospf6": {
-                "redistribute": [{"redist_type": "static", "route_map": "rmap_ipv6"}]
+                "redistribute": [{"redist_type": "static", "policy": "rmap_ipv6"}]
             }
         }
     }
@@ -2286,22 +2277,25 @@ def test_ospfv3_type5_summary_tc48_p0(request):
         result is True
     ), "Testcase {} : Failed Error: Summary missing in OSPF DB".format(tc_name)
 
-    step("Configure metric type as 1 in route map.")
+    step("Configure metric type as 1 in policy.")
 
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "seq_id": "1",
-                        "action": "permit",
-                        "set": {"metric-type": "type-1"},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "rmap_ipv6",
+                        entry(
+                            1,
+                            {"prefix-list": "pf_list_1_ipv6"},
+                            {"metric-type": "type-1"},
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -2323,22 +2317,18 @@ def test_ospfv3_type5_summary_tc48_p0(request):
         result is True
     ), "Testcase {} : Failed Error: Summary missing in OSPF DB".format(tc_name)
 
-    step("Un configure metric type from route map.")
+    step("Un configure metric type from policy.")
 
     routemaps = {
         "r0": {
-            "route_maps": {
-                "rmap_ipv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "set": {"metric-type": "type-1", "delete": True},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement("rmap_ipv6", entry(1, {"prefix-list": "pf_list_1_ipv6"}))
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_policy(tgen, routemaps)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -2361,18 +2351,8 @@ def test_ospfv3_type5_summary_tc48_p0(request):
     ), "Testcase {} : Failed Error: Summary missing in OSPF DB".format(tc_name)
 
     step("Change rule from permit to deny in prefix list.")
-    pfx_list = {
-        "r0": {
-            "prefix_lists": {
-                "ipv6": {
-                    "pf_list_1_ipv6": [
-                        {"seqid": 10, "network": "any", "action": "deny"}
-                    ]
-                }
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, pfx_list)
+    pfx_list = {"r0": {"policy": {"prefix-list": [prefix_list("pf_list_1_ipv6")]}}}
+    result = create_policy(tgen, pfx_list)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
