@@ -183,3 +183,15 @@ tests_ospfd_test_ospf_default_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_default_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_default_SOURCES = tests/ospfd/test_ospf_default.c
 EXTRA_DIST += tests/ospfd/test_ospf_default.py
+
+# what ospfd asks the policies that a place holds
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_policy_ask
+endif
+tests_ospfd_test_ospf_policy_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_ask_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_policy_ask_SOURCES = \
+	tests/ospfd/test_ospf_policy_ask.c \
+	# end
+EXTRA_DIST += tests/ospfd/test_ospf_policy_ask.py

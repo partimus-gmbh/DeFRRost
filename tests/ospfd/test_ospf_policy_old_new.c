@@ -17,6 +17,7 @@
 #include "ospfd/ospf_lsa.h"
 #include "ospfd/ospf_policy_clauses.h"
 #include "ospfd/ospf_routemap_nb.h"
+#include "ospfd/ospf_zebra.h"
 
 #include "tests/lib/policy_old_new.h"
 
@@ -91,19 +92,27 @@ static struct old_new_meant wrapped = { "a sum of the metric that stops at 0 or 
 
 static struct old_new_meant *const all_meant[] = { &wrapped };
 
+/* The policies as a place holds them. */
+static struct policy_chain *chain_of(const struct old_new_ask *ask)
+{
+	const char *names[] = { ask->map };
+
+	return policy_chain_hold_names(POLICY_STATEMENT, names, array_size(names));
+}
+
 static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice, bool tell,
 		      struct old_new_answer *old, struct old_new_answer *new)
 {
-	struct policy_statement *chain[] = { ask->new };
+	struct policy_chain *chain = chain_of(ask);
 	const struct prefix *prefix = &prefixes[choice[PREFIX]];
 	struct external_info ei = { .ospf = &ospf, .type = ZEBRA_ROUTE_STATIC };
 	struct ospf_route_map_object was = { .ei = &ei, .max_metric = OSPF_LS_INFINITY };
-	struct ospf_policy_object object;
+	struct route_map_set_values set = { .metric = -1, .metric_type = -1 };
 	struct policy_result result = {};
-	struct policy_route asked;
-	int32_t metric, type;
+	route_tag_t tag = 0;
 	int entry;
 
+	prefix_copy(&ei.p, prefix);
 	ei.nexthop = next_hops[choice[NEXT_HOP]];
 	ei.ifindex = choice[INTERFACE] ? interfaces[choice[INTERFACE] - 1]->ifindex : 0;
 	ei.tag = ei.orig_tag = choice[TAG] ? numbers[choice[TAG] - 1] : 0;
@@ -115,44 +124,28 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	old->accept = route_map_apply_ext(ask->old, prefix, &was, &was, &entry) == RMAP_PERMITMATCH;
 	old->entry = old->accept && entry < 65536 ? entry : 0;
 
-	object = (struct ospf_policy_object){
-		.vrf_id = VRF_DEFAULT,
-		.ifindex = ei.ifindex,
-		.blackhole = !ei.nexthop.s_addr && !ei.ifindex,
-		.table_metric = ei.metric,
-		.default_metric = metric_value(&ospf, ei.type, ei.instance),
-		.tag = ei.orig_tag,
-	};
-	if (ei.nexthop.s_addr) {
-		SET_IPADDR_V4(&object.next_hop);
-		object.next_hop.ipaddr_v4 = ei.nexthop;
-	}
-	asked = (struct policy_route){ .family = ask->family,
-				       .prefix = prefix,
-				       .match = &object,
-				       .set = &object,
-				       .ops = &ospf_policy_route_ops };
-	new->accept = policy_apply(chain, 1, &asked, &result);
+	if (ask->place == POLICY_PLACE_OSPF_DEFAULT)
+		new->accept = ospf_default_originate_policy(chain, &ei, &result);
+	else
+		new->accept = ospf_redistribute_policy(chain, &ei, &set, &tag, &result);
+	policy_chain_release(chain);
 	if (new->accept && result.decider == POLICY_DECIDER_ENTRY && old->entry)
 		new->entry = strtoul(policy_statement_entry_name(ask->new, result.entry), NULL, 10);
-	metric = object.has_metric ? (int32_t)object.metric : -1;
-	/* EXTERNAL_METRIC_TYPE_1 is 0 */
-	type = (int32_t)object.metric_type - 1;
 	if (tell)
 		printfrr("      route %pFX by %pI4 on %u tag %u metric %u\n        old metric %d type %d tag %u\n        new metric %d type %d tag %u\n",
 			 prefix, &ei.nexthop, ei.ifindex, ei.tag, ei.metric,
-			 was.route_map_set.metric, was.route_map_set.metric_type, was.tag, metric,
-			 type, object.tag);
+			 was.route_map_set.metric, was.route_map_set.metric_type, was.tag,
+			 set.metric, set.metric_type, tag);
 	/* what it sets goes with the question about a default route */
 	if (!old->accept || !new->accept || ask->place == POLICY_PLACE_OSPF_DEFAULT)
 		return true;
-	if (was.route_map_set.metric != metric &&
+	if (was.route_map_set.metric != set.metric &&
 	    metric_sum_leaves(ask->old, ei.metric, 0, OSPF_LS_INFINITY)) {
 		wrapped.routes++;
-		metric = was.route_map_set.metric;
+		set.metric = was.route_map_set.metric;
 	}
-	return was.route_map_set.metric == metric && was.route_map_set.metric_type == type &&
-	       was.tag == object.tag;
+	return was.route_map_set.metric == set.metric &&
+	       was.route_map_set.metric_type == set.metric_type && was.tag == tag;
 }
 
 OLD_NEW_SCHEMA(zebra_clauses, "frr-zebra-route-map");
