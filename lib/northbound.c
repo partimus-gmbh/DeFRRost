@@ -1686,13 +1686,21 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 	int ret;
 
 	*edit = NULL;
+	root = nb_xpath_is_root(xpath);
+	if (!data) {
+		snprintfrr(errmsg, errmsg_len, "The edit of %s has no data", root ? "/" : xpath);
+		return NB_ERR;
+	}
+	/* libyang takes a format it does not know for data without a node */
+	if (format != LYD_JSON && format != LYD_XML && format != LYD_LYB) {
+		snprintfrr(errmsg, errmsg_len, "The data is in no known format (%d)", (int)format);
+		return NB_ERR;
+	}
 	err = ly_in_new_memory(data, &in);
 	if (err) {
 		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		return NB_ERR;
 	}
-
-	root = nb_xpath_is_root(xpath);
 
 	/* get parent xpath if xpath is not root */
 	if (!root) {
