@@ -62,6 +62,7 @@
 #include "bgpd/bgp_next_hop_sent.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_dpath_path.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
@@ -1452,6 +1453,12 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		}
 	}
 
+	new_pref = exist_pref = bgp->default_local_pref;
+	if (bgp_attr_exists(newattr, BGP_ATTR_LOCAL_PREF))
+		new_pref = newattr->local_pref;
+	if (bgp_attr_exists(existattr, BGP_ATTR_LOCAL_PREF))
+		exist_pref = existattr->local_pref;
+
 	/* 0. Admin distance check when one path is locally redistributed, and
 	 *    the other path is eligible for installation.
 	 */
@@ -1461,6 +1468,15 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	if (new_redist ||
 	    ((exist->peer == bgp->peer_self) && (exist->sub_type == BGP_ROUTE_REDISTRIBUTE) &&
 	     bgp_zebra_announce_eligible(new))) {
+		/* what is at home stays in front of what came through another domain */
+		ret = new_pref == exist_pref ? bgp_dpath_length_cmp(new, exist) : 0;
+		if (ret) {
+			*reason = bgp_path_selection_dpath;
+			if (debug)
+				zlog_debug("%s: %s %s %s due to D-PATH", pfx_buf, new_buf,
+					   ret < 0 ? "wins over" : "loses to", exist_buf);
+			return ret < 0;
+		}
 		ret = bgp_path_info_cmp_distance(bgp, new, exist, debug, pfx_buf, new_buf,
 						 exist_buf, afi, safi, new_redist);
 		if (ret >= 0) {
@@ -1492,13 +1508,6 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	}
 
 	/* 2. Local preference check. */
-	new_pref = exist_pref = bgp->default_local_pref;
-
-	if (bgp_attr_exists(newattr, BGP_ATTR_LOCAL_PREF))
-		new_pref = newattr->local_pref;
-	if (bgp_attr_exists(existattr, BGP_ATTR_LOCAL_PREF))
-		exist_pref = existattr->local_pref;
-
 	if (new_pref > exist_pref) {
 		*reason = bgp_path_selection_local_pref;
 		if (debug)
@@ -1517,6 +1526,16 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 				pfx_buf, new_buf, exist_buf, new_pref,
 				exist_pref);
 		return 0;
+	}
+
+	/* The domains that the route has passed, and which domain is the tenant's own */
+	ret = bgp_dpath_path_cmp(bgp, safi, new, exist);
+	if (ret) {
+		*reason = bgp_path_selection_dpath;
+		if (debug)
+			zlog_debug("%s: %s %s %s due to D-PATH", pfx_buf, new_buf,
+				   ret < 0 ? "wins over" : "loses to", exist_buf);
+		return ret < 0;
 	}
 
 	/* If a BGP speaker supports ACCEPT_OWN and is configured for the
