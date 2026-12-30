@@ -1368,7 +1368,7 @@ static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES
 #define G6 "\"ipv6\":{\"link-local\":\"fe80::1\"}"
 
 /* A commit with these groups */
-static void groups_are(const char *list)
+static void groups_config(const char *list)
 {
 	char data[2048];
 	struct lyd_node *tree = NULL;
@@ -1379,6 +1379,11 @@ static void groups_are(const char *list)
 		result("the groups can be read", false);
 	zvgrps_config(tree);
 	lyd_free_all(tree);
+}
+
+static void groups_are(const char *list)
+{
+	groups_config(list);
 	zsvc_vrrp_groups_changed();
 }
 
@@ -1791,6 +1796,8 @@ static struct sent {
 	struct ethaddr mac;
 	char prefixes[256];
 } *sent; /* darr */
+/* the event loop takes no /dev/null: a byte in the pipe is a packet that waits */
+static int ra_pipe[2];
 static int ra_sock = -1;
 
 ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
@@ -1821,6 +1828,63 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 				   ntohl(p->nd_opt_pi_valid_time));
 	}
 	return len;
+}
+
+/* the device on which a host has asked for a router */
+static ifindex_t solicited;
+
+ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
+{
+	const struct nd_router_solicit ask = { .nd_rs_type = ND_ROUTER_SOLICIT };
+	struct in6_pktinfo info = { .ipi6_ifindex = solicited };
+	const struct prefix host = addr("fe80::99/64");
+	struct sockaddr_in6 from = { .sin6_family = AF_INET6, .sin6_addr = host.u.prefix6 };
+	struct cmsghdr *c;
+	char byte;
+
+	if (fd < 0 || fd != ra_sock)
+		return syscall(SYS_recvmsg, fd, msg, flags);
+	if (read(fd, &byte, 1) != 1)
+		return -1;
+	solicited = 0;
+	memcpy(msg->msg_name, &from, sizeof(from));
+	memcpy(msg->msg_iov[0].iov_base, &ask, sizeof(ask));
+	msg->msg_controllen = CMSG_SPACE(sizeof(info));
+	c = CMSG_FIRSTHDR(msg);
+	c->cmsg_level = IPPROTO_IPV6;
+	c->cmsg_type = IPV6_PKTINFO;
+	c->cmsg_len = CMSG_LEN(sizeof(info));
+	memcpy(CMSG_DATA(c), &info, sizeof(info));
+	return sizeof(ask);
+}
+
+/* The socket can join the routers of a link */
+int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
+{
+	if (fd >= 0 && fd == ra_sock)
+		return 0;
+	return syscall(SYS_setsockopt, fd, level, name, value, len);
+}
+
+/* A host asks, and gets an answer from the device. No pass is asked for in the meantime */
+static bool answered(ifindex_t dev)
+{
+	struct event *t = NULL;
+	struct event event;
+	bool done = false;
+	unsigned int n;
+
+	/* what waits already goes first */
+	events();
+	n = darr_len(sent);
+	solicited = dev;
+	if (write(ra_pipe[1], "", 1) != 1)
+		return false;
+	event_add_timer_msec(zrouter.master, work_done, &done, 50, &t);
+	while (!done && event_fetch(zrouter.master, &event))
+		event_call(&event);
+	solicited = 0;
+	return darr_len(sent) > n && sent[n].from == dev;
 }
 
 static struct zebra_if *zif_of(ifindex_t ifindex)
@@ -1923,7 +1987,9 @@ static void a_group_that_advertises(void)
 	struct connected *c;
 	ifindex_t dev;
 
-	ra_sock = open("/dev/null", O_WRONLY);
+	if (pipe(ra_pipe))
+		exit(1);
+	ra_sock = ra_pipe[0];
 	((struct zebra_vrf *)vrf_info_lookup(VRF_DEFAULT))->rtadv.sock = ra_sock;
 	begin_groups(false);
 	plain_new("eth0");
@@ -1989,6 +2055,12 @@ static void a_group_that_advertises(void)
 	       silent() && later() && silent() && !darr_len(sent) && open_with(dev, "fe80::1/64"));
 	groups_are(GROUP("eth0", 10, G6RA("fe80::1", MAC_A, "\"admin-state\":\"enable\"")));
 	result("enable begins them again", rest() && advertises(dev, "fe80::1/64"));
+	result("a host that asks for a router gets an answer", answered(dev));
+	groups_config(GROUP("eth0", 10, "\"admin-state\":\"disable\"," G6RA("fe80::1", MAC_A, "")));
+	result("none from the commit on that disables the group, in front of any pass",
+	       !answered(dev) && silent());
+	zsvc_vrrp_groups_changed();
+	(void)rest();
 	groups_are(GROUP("eth0", 10, G6RA("fe80::3", MAC_A, "")));
 	darr_free(sent);
 	result("another link-local address: none before the device has it",

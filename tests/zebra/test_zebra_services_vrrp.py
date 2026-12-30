@@ -173,6 +173,8 @@ for case in [
     "a master once more sends them again",
     "admin-state disable stops them, the group goes on",
     "enable begins them again",
+    "a host that asks for a router gets an answer",
+    "none from the commit on that disables the group, in front of any pass",
     "another link-local address: none before the device has it",
     "and then from that one",
     "two groups on one interface: each one its own",
