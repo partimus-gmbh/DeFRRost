@@ -382,7 +382,9 @@ module frr-vrrp {
             description
               "The length that the address has on the device. Unset: that
                of the subnet of the interface that holds the address, else
-               32. With 32 a master has no route to its hosts from this
+               32. The network and the broadcast address of that subnet are
+               no gateway: a commit refuses them with this leaf, a group
+               without it waits. With 32 a master has no route to its hosts from this
                address: set the length where the interface has no address
                of the subnet, for example with advertisement-family
                ipv6.";

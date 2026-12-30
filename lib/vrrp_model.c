@@ -188,7 +188,21 @@ void vrrp_wait_text(char *buf, size_t size, const struct vrrp_wait *wait, const 
 
 bool vrrp_addr_no_gateway(char *buf, size_t size, const struct prefix *addr)
 {
-	return false;
+	struct prefix subnet = *addr;
+	const char *what;
+
+	if (addr->family != AF_INET || addr->prefixlen >= IPV4_MAX_BITLEN - 1)
+		return false;
+	apply_mask(&subnet);
+	if (addr->u.prefix4.s_addr == subnet.u.prefix4.s_addr)
+		what = "network";
+	else if (addr->u.prefix4.s_addr ==
+		 ipv4_broadcast_addr(subnet.u.prefix4.s_addr, subnet.prefixlen))
+		what = "broadcast";
+	else
+		return false;
+	snprintfrr(buf, size, "%pI4 is the %s address of %pFX", &addr->u.prefix4, what, &subnet);
+	return true;
 }
 
 /*
@@ -253,6 +267,36 @@ static void group_uses(const struct lyd_node *group, uint32_t user, struct vrrp_
 	yang_dnode_iterate(group_address, &to, group, "ipv6/address/ip");
 }
 
+struct subnet_end {
+	char *errmsg;
+	size_t errmsg_len;
+	bool found;
+};
+
+/* A length that is not configured is that of the interface's subnet, which is not known here */
+static int group_subnet_end(const struct lyd_node *dnode, void *arg)
+{
+	struct subnet_end *end = arg;
+	const struct lyd_node *group;
+	struct prefix addr = {};
+	char what[128];
+
+	if (!yang_dnode_exists(dnode, "prefix-length"))
+		return YANG_ITER_CONTINUE;
+	addr.family = AF_INET;
+	yang_dnode_get_ipv4(&addr.u.prefix4, dnode, "ip");
+	addr.prefixlen = yang_dnode_get_uint8(dnode, "prefix-length");
+	if (!vrrp_addr_no_gateway(what, sizeof(what), &addr))
+		return YANG_ITER_CONTINUE;
+	group = yang_dnode_get_parent(dnode, "group");
+	snprintfrr(end->errmsg, end->errmsg_len,
+		   "Group %u on %s: %s, no host can have it as its gateway",
+		   yang_dnode_get_uint8(group, "group-id"),
+		   yang_dnode_get_string(group, "interface"), what);
+	end->found = true;
+	return YANG_ITER_STOP;
+}
+
 static int group_collect(const struct lyd_node *dnode, void *arg)
 {
 	const struct lyd_node ***groups = arg;
@@ -287,11 +331,16 @@ int vrrp_model_validate_candidate(const struct nb_config *candidate,
 				  size_t errmsg_len)
 {
 	const struct lyd_node **groups = NULL;
+	struct subnet_end end = { .errmsg = errmsg, .errmsg_len = errmsg_len };
 	struct vrrp_use *uses = NULL;
 	struct vrrp_wait *waits;
 	int ret = NB_OK;
 	uint32_t user;
 
+	yang_dnode_iterate(group_subnet_end, &end, candidate->dnode,
+			   "/frr-vrrp:vrrp/group/ipv4/address");
+	if (end.found)
+		return NB_ERR_VALIDATION;
 	yang_dnode_iterate(group_collect, &groups, candidate->dnode, "/frr-vrrp:vrrp/group");
 	for (user = 0; user < darr_len(groups); user++)
 		group_uses(groups[user], user, &uses);
