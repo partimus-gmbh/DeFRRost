@@ -137,7 +137,66 @@ static struct {
 	struct bgp_path_info_extra_type5 type5;
 } route;
 
+/* The family of the place, as bgpd names it. */
+static const struct {
+	afi_t afi;
+	safi_t safi;
+} bound_in[] = {
+	[POLICY_FAMILY_IPV4_UNICAST] = { AFI_IP, SAFI_UNICAST },
+	[POLICY_FAMILY_IPV6_UNICAST] = { AFI_IP6, SAFI_UNICAST },
+	[POLICY_FAMILY_IPV4_MULTICAST] = { AFI_IP, SAFI_MULTICAST },
+	[POLICY_FAMILY_IPV6_MULTICAST] = { AFI_IP6, SAFI_MULTICAST },
+	[POLICY_FAMILY_IPV4_LABELED] = { AFI_IP, SAFI_LABELED_UNICAST },
+	[POLICY_FAMILY_IPV6_LABELED] = { AFI_IP6, SAFI_LABELED_UNICAST },
+	[POLICY_FAMILY_IPV4_VPN] = { AFI_IP, SAFI_MPLS_VPN },
+	[POLICY_FAMILY_IPV6_VPN] = { AFI_IP6, SAFI_MPLS_VPN },
+	[POLICY_FAMILY_EVPN] = { AFI_L2VPN, SAFI_EVPN },
+	[POLICY_FAMILY_IPV4_FLOWSPEC] = { AFI_IP, SAFI_FLOWSPEC },
+	[POLICY_FAMILY_IPV6_FLOWSPEC] = { AFI_IP6, SAFI_FLOWSPEC },
+	[POLICY_FAMILY_IPV4_UNREACHABILITY] = { AFI_IP, SAFI_UNREACH },
+	[POLICY_FAMILY_IPV6_UNREACHABILITY] = { AFI_IP6, SAFI_UNREACH },
+};
+
+static bool is_ipv6(enum policy_family family)
+{
+	return bound_in[family].afi == AFI_IP6;
+}
+
+static bool is_flowspec(enum policy_family family)
+{
+	return bound_in[family].safi == SAFI_FLOWSPEC;
+}
+
+/* What is announced as unreachable has no next hop. */
+static bool is_unreachable(enum policy_family family)
+{
+	return bound_in[family].safi == SAFI_UNREACH;
+}
+
 /* ---- the values ---- */
+
+/* The rule for all packets to destination, whose octets stay with the program. */
+static struct prefix flowspec_rule(const struct prefix *destination)
+{
+	const uint8_t size = PSIZE(destination->prefixlen);
+	struct prefix rule = { .family = AF_FLOWSPEC };
+	struct stream *s = stream_new(3 + size);
+	uint8_t *octets;
+
+	stream_putc(s, 1);
+	stream_putc(s, destination->prefixlen);
+	/* the offset of a prefix of IPv6 (RFC 8956, 3.1) */
+	if (destination->family == AF_INET6)
+		stream_putc(s, 0);
+	stream_put(s, &destination->u, size);
+	rule.u.prefix_flowspec.family = destination->family;
+	rule.u.prefix_flowspec.prefixlen = stream_get_endp(s);
+	octets = XMALLOC(MTYPE_TMP, stream_get_endp(s));
+	memcpy(octets, STREAM_DATA(s), stream_get_endp(s));
+	rule.u.prefix_flowspec.ptr = (uintptr_t)octets;
+	stream_free(s);
+	return rule;
+}
 
 static struct prefix evpn_prefix(uint8_t type, const struct ethaddr *mac, const struct ipaddr *ip,
 				 int length)
@@ -168,11 +227,16 @@ static void begin_prefixes(const struct old_new_values *values)
 
 	assert(!str2ipaddr("10.0.0.5", &ip4) && !str2ipaddr("2001:db8:a::5", &ip6));
 	assert(str2prefix("203.0.113.0/24", &prefix4) && str2prefix("2001:db8:c::/48", &prefix6));
-	for (enum policy_family family = 0; family < POLICY_FAMILY_EVPN; family++) {
-		*darr_append(prefixes[family]) = *plains[family % 2];
+	for (enum policy_family family = 0; family < POLICY_FAMILY_END; family++) {
+		const struct prefix *plain_one = plains[is_ipv6(family)];
+		const bool rule = is_flowspec(family);
+
+		if (family == POLICY_FAMILY_EVPN)
+			continue;
+		*darr_append(prefixes[family]) = rule ? flowspec_rule(plain_one) : *plain_one;
 		darr_foreach_p (values->prefixes, one)
-			if (one->family == plains[family % 2]->family)
-				*darr_append(prefixes[family]) = *one;
+			if (one->family == plain_one->family)
+				*darr_append(prefixes[family]) = rule ? flowspec_rule(one) : *one;
 	}
 	*darr_append(*evpn) = evpn_prefix(BGP_EVPN_MAC_IP_ROUTE, &plain, NULL, 0);
 	*darr_append(*evpn) = evpn_prefix(BGP_EVPN_MAC_IP_ROUTE, &plain, &ip4, 0);
@@ -574,6 +638,7 @@ static void values_drop(void)
 	struct lcommunity **large;
 	struct ecommunity **ext;
 	struct bgp **instance;
+	struct prefix *rule;
 
 	for (afi_t afi = 0; afi < AFI_MAX; afi++)
 		for (safi_t safi = 0; safi < SAFI_MAX; safi++)
@@ -592,8 +657,12 @@ static void values_drop(void)
 			ecommunity_unintern(ext);
 	darr_foreach_p (instances, instance)
 		XFREE(MTYPE_TMP, *instance);
-	for (enum policy_family family = 0; family < POLICY_FAMILY_END; family++)
+	for (enum policy_family family = 0; family < POLICY_FAMILY_END; family++) {
+		if (is_flowspec(family))
+			darr_foreach_p (prefixes[family], rule)
+				XFREE(MTYPE_TMP, *(void **)&rule->u.prefix_flowspec.ptr);
 		darr_free(prefixes[family]);
+	}
 	darr_free(next_hops4);
 	darr_free(next_hops6);
 	darr_free(as_paths);
@@ -610,11 +679,6 @@ static void values_drop(void)
 }
 
 /* ---- the places ---- */
-
-static bool is_ipv6(enum policy_family family)
-{
-	return family != POLICY_FAMILY_EVPN && family % 2;
-}
 
 static bool is_vpn(enum policy_family family)
 {
@@ -668,7 +732,9 @@ static unsigned int field_count(const struct old_new_ask *ask, unsigned int fiel
 	case PREFIX:
 		return darr_len(prefixes[ask->family]);
 	case NEXT_HOP:
-		return darr_len(is_ipv6(ask->family) ? next_hops6 : next_hops4);
+		return is_unreachable(ask->family) ? 1
+		       : is_ipv6(ask->family)	   ? darr_len(next_hops6)
+						   : darr_len(next_hops4);
 	case AS_PATH:
 		return darr_len(as_paths);
 	case COMMUNITY:
@@ -781,6 +847,8 @@ static void next_hop_be(const struct next_hop *hop, enum policy_family family)
 	struct attr *attr = &route.attr;
 	const bool evpn = family == POLICY_FAMILY_EVPN;
 
+	if (is_unreachable(family))
+		return;
 	attr->nexthop = hop->ipv4;
 	attr->mp_nexthop_len = hop->length;
 	attr->mp_nexthop_global = hop->global;
@@ -810,7 +878,7 @@ static void labels_be(const unsigned int *choice, enum policy_family family)
 	const bool vni = family == POLICY_FAMILY_EVPN && choice[ENCAPSULATION] < 2;
 	uint32_t both[2] = { first, choice[SECOND_LABEL] ? numbers[choice[SECOND_LABEL] - 1] : 0 };
 
-	if (family < POLICY_FAMILY_IPV4_LABELED)
+	if (family < POLICY_FAMILY_IPV4_LABELED || family > POLICY_FAMILY_EVPN)
 		return;
 	labels->num_labels = choice[SECOND_LABEL] ? 2 : 1;
 	for (unsigned int i = 0; i < labels->num_labels; i++)
@@ -939,22 +1007,11 @@ static void route_be(const struct old_new_ask *ask, const unsigned int *choice)
 					     ZEBRA_ROUTE_CONNECT, ZEBRA_ROUTE_KERNEL,
 					     ZEBRA_ROUTE_OSPF,	  ZEBRA_ROUTE_OSPF6,
 					     ZEBRA_ROUTE_ISIS,	  ZEBRA_ROUTE_PIM };
-	static const struct {
-		afi_t afi;
-		safi_t safi;
-	} rib[] = {
-		[POLICY_FAMILY_IPV4_UNICAST] = { AFI_IP, SAFI_UNICAST },
-		[POLICY_FAMILY_IPV6_UNICAST] = { AFI_IP6, SAFI_UNICAST },
-		[POLICY_FAMILY_IPV4_MULTICAST] = { AFI_IP, SAFI_MULTICAST },
-		[POLICY_FAMILY_IPV6_MULTICAST] = { AFI_IP6, SAFI_MULTICAST },
-		[POLICY_FAMILY_IPV4_LABELED] = { AFI_IP, SAFI_UNICAST },
-		[POLICY_FAMILY_IPV6_LABELED] = { AFI_IP6, SAFI_UNICAST },
-		[POLICY_FAMILY_IPV4_VPN] = { AFI_IP, SAFI_MPLS_VPN },
-		[POLICY_FAMILY_IPV6_VPN] = { AFI_IP6, SAFI_MPLS_VPN },
-		[POLICY_FAMILY_EVPN] = { AFI_L2VPN, SAFI_EVPN },
-	};
-	const afi_t afi = rib[ask->family].afi;
-	const safi_t safi = rib[ask->family].safi;
+	const afi_t afi = bound_in[ask->family].afi;
+	/* a labeled route stands in the table of the others */
+	const safi_t safi = bound_in[ask->family].safi == SAFI_LABELED_UNICAST
+				    ? SAFI_UNICAST
+				    : bound_in[ask->family].safi;
 	const struct neighbor *from = &neighbors[choice[SENDER]];
 
 	memset(&route, 0, sizeof(route));
@@ -1105,22 +1162,6 @@ static struct peer *side_be(struct side *side, const struct old_new_ask *ask,
 	}
 	return NULL;
 }
-
-/* The family of the place, as bgpd names it. */
-static const struct {
-	afi_t afi;
-	safi_t safi;
-} bound_in[] = {
-	[POLICY_FAMILY_IPV4_UNICAST] = { AFI_IP, SAFI_UNICAST },
-	[POLICY_FAMILY_IPV6_UNICAST] = { AFI_IP6, SAFI_UNICAST },
-	[POLICY_FAMILY_IPV4_MULTICAST] = { AFI_IP, SAFI_MULTICAST },
-	[POLICY_FAMILY_IPV6_MULTICAST] = { AFI_IP6, SAFI_MULTICAST },
-	[POLICY_FAMILY_IPV4_LABELED] = { AFI_IP, SAFI_LABELED_UNICAST },
-	[POLICY_FAMILY_IPV6_LABELED] = { AFI_IP6, SAFI_LABELED_UNICAST },
-	[POLICY_FAMILY_IPV4_VPN] = { AFI_IP, SAFI_MPLS_VPN },
-	[POLICY_FAMILY_IPV6_VPN] = { AFI_IP6, SAFI_MPLS_VPN },
-	[POLICY_FAMILY_EVPN] = { AFI_L2VPN, SAFI_EVPN },
-};
 
 /*
  * The function of the place. What it gives back is in set.attr and in the color,
@@ -1329,23 +1370,18 @@ struct told {
  */
 static struct told told_of(const struct old_new_ask *ask, const struct attr *attr, struct peer *to)
 {
-	const enum policy_family family = ask->family;
-	const afi_t afi = family == POLICY_FAMILY_EVPN ? AFI_L2VPN
-			  : is_ipv6(family)	       ? AFI_IP6
-						       : AFI_IP;
-	static const safi_t safis[] = { SAFI_UNICAST,	SAFI_UNICAST,	      SAFI_MULTICAST,
-					SAFI_MULTICAST, SAFI_LABELED_UNICAST, SAFI_LABELED_UNICAST,
-					SAFI_MPLS_VPN,	SAFI_MPLS_VPN,	      SAFI_EVPN };
-	struct bgp_rmap *out = &to->filter[afi][safis[family]].map[RMAP_OUT];
+	const afi_t afi = bound_in[ask->family].afi;
+	const safi_t safi = bound_in[ask->family].safi;
+	struct bgp_rmap *out = &to->filter[afi][safi].map[RMAP_OUT];
 	struct bgp_next_hop_field field;
 	struct told told;
 
 	/* the policy of an eBGP neighbor has a word about its next hop */
 	if (is_sending(ask->place) && (!out->name || !strmatch(out->name, ask->map)))
 		bgp_rmap_bind(out, ask->map);
-	field = bgp_next_hop_field_of(attr, to, afi, safis[family]);
+	field = bgp_next_hop_field_of(attr, to, afi, safi);
 	memset(&told, 0, sizeof(told));
-	told.sent = bgp_next_hop_sent(to, afi, safis[family], &field);
+	told.sent = bgp_next_hop_sent(to, afi, safi, &field);
 	told.afi = field.afi;
 	told.length = field.length;
 	if (!told.sent.session) {
