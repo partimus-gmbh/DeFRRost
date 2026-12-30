@@ -366,6 +366,16 @@ CASES = {
         ],
         [(8, NO_RA)],
     ),
+    "an address that the interface has itself": (
+        "interface eth0\n ip address 10.0.2.16/24\n ipv6 address fe80::5/64\n"
+        " vrrp 5 ip 10.0.2.16\n vrrp 5 ip 10.0.2.17\n" + IPV6_LINES + "exit\n!\n"
+        "interface eth1\n vrrp 5 ip 10.0.2.16\nexit\n!\n",
+        [
+            entry("eth0", 5, ["10.0.2.16", "10.0.2.17"], ipv6=IPV6),
+            entry("eth1", 5, ["10.0.2.16"]),
+        ],
+        [(4, "line 2"), (6, NO_RA), (7, "line 3")],
+    ),
     "defaults that no group took": (
         "vrrp default priority 60\nno vrrp default preempt\n"
         "vrrp default shutdown\nno vrrp default shutdown\n"
