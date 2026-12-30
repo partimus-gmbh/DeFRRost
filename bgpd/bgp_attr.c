@@ -3117,6 +3117,7 @@ bgp_attr_munge_as4_attrs(struct peer *const peer, struct attr *const attr,
 					"[AS4] %s BGP not AS4 capable peer send AS4_AGGREGATOR but no AGGREGATOR, will take it as if AGGREGATOR with AS_TRANS had been there",
 					peer->host);
 			attr->aggregator_as = as4_aggregator;
+			attr->aggregator_addr = *as4_aggregator_addr;
 			/* sweep it under the carpet and simulate a "good"
 			 * AGGREGATOR */
 			bgp_attr_set(attr, BGP_ATTR_AGGREGATOR);

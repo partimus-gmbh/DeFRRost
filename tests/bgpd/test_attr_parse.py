@@ -84,3 +84,5 @@ for case in (
     "LINK_STATE, malformed behind a good TLV",
 ):
     TestAttrParse.okfail(f"discarded, {case}")
+TestAttrParse.okfail("AS4_AGGREGATOR alone")
+TestAttrParse.okfail("AS4_AGGREGATOR beside an AGGREGATOR with AS 0")
