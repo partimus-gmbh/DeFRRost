@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A whole stored configuration of an older version: every part of it that has
+moved into the YANG section, one part behind the other, on the text that the
+part before left.
+
+A part never writes half of what it found. One refusal of any part refuses the
+file, so nothing is written unless each part has passed. Each refusal and each
+note has the line of the file it began with, not of the text in between.
+"""
+
+import bisect
+import collections
+import re
+
+import bfd
+import classic
+import conffile
+import model
+import policy
+import static
+import system
+import topolicy
+import zebra
+
+# what a part made of a text: the new one, or None where it changes nothing or
+# refuses it, and the lines that it refuses or tells of, (number, line, why)
+Step = collections.namedtuple("Step", "text refusals notes")
+
+# a setting that the old daemon did not use either
+WITHOUT_EFFECT = (bfd.AUTH_SBFD, bfd.SINGLE_HOP_TTL)
+# an object of the policies, by which its line in the text is found
+ENTRY = re.compile(r"route-map (\S+) entry (\d+): ")
+LIST = re.compile(r"([a-z-]+-list) (\S+): ")
+
+
+def _bgp(text):
+    "The lines of BGP with its policies, and those of the Ethernet segments."
+    new, res = conffile.convert_text(text)
+    notes = []
+    for note in res.notes:
+        lineno, said = note.split(": ", 1)
+        line, _, why = said.partition(": ")
+        notes.append((int(lineno), line, why))
+    return Step(new, [r[:3] for r in res.refusals if not r[3]], notes)
+
+
+def _lists(text):
+    "The route-maps and lists of a file without BGP."
+    res = policy.read(text, "")
+    if not res.lines or res.refusals:
+        return Step(None, res.refusals, [])
+    head, doc = conffile.split_section(policy.without_lines(text, res.lines))
+    doc = {k: v for k, v in (doc or {}).items() if k not in policy.MODULES}
+    doc.update(policy.modules(res.objects))
+    return Step(conffile.with_section(head, doc), [], [])
+
+
+def _bfd(text):
+    "The bfd block. It wants the section in the form that the parts write."
+    head, body, divider = conffile.split_text(text)
+    if body is not None and body.strip():
+        section = classic.section_data(body, divider)
+        lines = text.splitlines(True)[:divider]
+        text = "".join(lines) + model.dumps(section) + "\n"
+    new, res = bfd.convert_text(text)
+    if not res.block:
+        return Step(None, [], [])
+    refusals, notes = list(res.refusals), list(res.notes)
+    for one in res.unplaced:
+        (notes if one[2] in WITHOUT_EFFECT else refusals).append(one)
+    return Step(new, refusals, notes)
+
+
+def _static(text):
+    "The static routes."
+    new, res = static.convert_text(text)
+    if not res.hops:
+        return Step(None, [], [])
+    return Step(new, res.refusals + res.kept, [])
+
+
+def _zebra(text):
+    "The settings of zebra for the router and for each VRF."
+    return Step(*zebra.convert_text(text), [])
+
+
+def _system(text):
+    "The host, the logging and the key chains."
+    return Step(*system.convert_text(text), [])
+
+
+def _policy(text):
+    "The route-maps and lists of the section, and what binds them, to /policy."
+    new, res = topolicy.convert_text(text)
+    return Step(
+        None if new == text else new,
+        [(line, "", why) for line, why in res.refusals],
+        [(line, "", why) for line, why in res.notes],
+    )
+
+
+# Look at what the parts before them wrote, and tell nothing true where one of
+# those refused its lines.
+LAST = "policies"
+WAIT = "the policies are looked at when these lines are gone"
+
+# In this order. BGP takes a section with nothing but policies and services in
+# it, a static route reads the profiles of BFD, and the policies are asked for
+# by the bindings that all parts before them wrote.
+PARTS = (
+    ("BGP, the profile and the segments", _bgp),
+    ("route-maps and lists", _lists),
+    ("BFD", _bfd),
+    ("static routes", _static),
+    ("the settings of zebra", _zebra),
+    ("the host, logging and key chains", _system),
+    (LAST, _policy),
+)
+
+
+class Whole:
+    """A file converted: the new text or None, the parts that changed it, and
+    the refusals and notes as (the index of the line in the first text or None,
+    the line, why)."""
+
+    def __init__(self):
+        self.text = None
+        self.parts = []
+        self.refusals = []
+        self.notes = []
+
+
+def _begins(lines, why):
+    "The index of the line that begins the entry or the list that why names."
+    entry, one = ENTRY.match(why), LIST.match(why)
+    if entry:
+        begin = r"route-map %s (permit|deny) %s$" % (re.escape(entry[1]), entry[2])
+    elif one:
+        begin = r".*(list|standard|expanded) %s( |$)" % re.escape(one[2])
+        kind = {"as-path-list": "as-path access-list"}.get(one[1], one[1])
+        begin = "(?=.*%s )" % re.escape(kind) + begin
+    else:
+        return None
+    for at, line in enumerate(classic.text_lines("\n".join(lines))):
+        if re.match(begin, line.strip()):
+            return at
+    return None
+
+
+def _follow(old, new, origin):
+    """Where the lines of new, a text that a part made of old, come from: a
+    part takes lines out and leaves the others in their order. A section that
+    it changed comes from nowhere."""
+    (head, section, _), (now, changed, _) = map(conffile.split_text, (old, new))
+    head, now = head.splitlines(), now.splitlines()
+    places = {}
+    for at, line in enumerate(head):
+        places.setdefault(line, []).append(at)
+    out = []
+    last = -1
+    for line in now:
+        there = places.get(line, [])
+        at = bisect.bisect_right(there, last)
+        if at == len(there):
+            # a line that the part wrote
+            out.append(None)
+            continue
+        last = there[at]
+        out.append(origin[last])
+    out += [None] * (len(new.splitlines()) - len(out))
+    if section is not None and section == changed:
+        count = len(section.splitlines())
+        out[len(out) - count :] = origin[len(origin) - count :]
+    return out
+
+
+def convert_text(text):
+    "The Whole of a text."
+    whole = Whole()
+    first = text.splitlines()
+    origin = list(range(len(first)))
+    now = text
+
+    def said(found, kind):
+        for lineno, line, why in found:
+            index = None
+            if 0 < lineno <= len(origin):
+                index = origin[lineno - 1]
+            if not line and index is None:
+                index = _begins(first, why)
+            if index is not None:
+                line = first[index].strip()
+            if (index, line, why) not in kind:
+                kind.append((index, line, why))
+
+    for name, part in PARTS:
+        if name == LAST and whole.refusals:
+            whole.notes.append((None, "", WAIT))
+            break
+        try:
+            step = part(now)
+        except classic.SectionError as err:
+            step = Step(None, [(err.lineno, classic.DIVIDER, str(err))], [])
+        said(step.refusals, whole.refusals)
+        said(step.notes, whole.notes)
+        if step.refusals or step.text is None or step.text == now:
+            continue
+        origin = _follow(now, step.text, origin)
+        now = step.text
+        whole.parts.append(name)
+    if whole.refusals:
+        whole.parts = []
+    elif now != text:
+        whole.text = now
+    return whole

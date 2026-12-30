@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Convert the stored configuration of an older version of FRR.
+
+  frr-convert [--check | --in-place] [--unchecked] [--yang DIR] PATH
+
+PATH is the configuration of a router: frr.conf, or a directory with it or
+with the files of the daemons (zebra.conf, bgpd.conf, ...). Those become one
+file, frr.conf, because no daemon reads a file of its own any more.
+
+What an older version had as commands, or as route-maps and lists, goes into
+the YANG section at the end of the file. The rest of the text stays. Only what
+means the same is converted. Anything else is refused, each line with its
+reason, and then nothing is written. Change these lines and run it again.
+
+No file that was read is written over. The new one stands beside the old one as
+frr.conf.converted. With --in-place it takes the name frr.conf, and each old
+file stays as FILE.before-convert. --check writes nothing at all. A second run
+changes nothing. yanglint checks the file before and after, --unchecked goes on
+where it is not installed.
+
+Files of daemons that contradict each other, or frr.conf beside them, are
+refused with both lines: which one counts is not for this program to say.
+
+Exit status: 0 converted, or nothing to convert. 1 refused, nothing is
+written. 2 a wrong call.
+"""
+
+import argparse
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+sys.dont_write_bytecode = True
+
+import classic  # noqa: E402
+import daemonfiles  # noqa: E402
+import storedfile  # noqa: E402
+import wholefile  # noqa: E402
+
+BACKUP = ".before-convert"
+NEW = ".converted"
+HERE = os.path.dirname(os.path.realpath(__file__))
+# in the source tree, and beside the package's own directory
+YANG = [
+    os.path.join(HERE, os.pardir, os.pardir, "yang"),
+    os.path.join(HERE, os.pardir, os.pardir, os.pardir, "yang"),
+]
+NOT_UTF_8 = "a line that is not UTF-8"
+NOT_READ = "says nothing that frr.conf does not say, which is the one that is read"
+THERE = "is there already, move it away first"
+NO_YANGLINT = (
+    "yanglint is not installed. It checks the file before and after, "
+    "--unchecked goes on without it"
+)
+
+
+class Refused(Exception):
+    "The file stays as it is, for the reasons that were told."
+
+
+def tell(path, lineno, line, why):
+    where = "%s:%d" % (path, lineno) if lineno else path
+    print(": ".join(p for p in (where, line, why) if p), file=sys.stderr)
+
+
+def refuse(path, lineno, line, why):
+    tell(path, lineno, line, why)
+    raise Refused
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except UnicodeDecodeError as err:
+        lineno = err.object.count(b"\n", 0, err.start) + 1
+        return refuse(path, lineno, "", NOT_UTF_8)
+
+
+def convert(text, origin, check):
+    """The converted text of the lines whose files and numbers are origin, and
+    the parts that changed it. check(text, before) is asked for the reason why
+    a section is not valid."""
+
+    def say(index, line, why):
+        path, lineno = origin[index] if index is not None else (origin[0][0], 0)
+        tell(path, lineno, line, why)
+
+    why = check(text, True)
+    if why:
+        refuse(origin[0][0], 0, "", "the section is not valid as it is: " + why)
+    whole = wholefile.convert_text(text)
+    for index, line, why in whole.notes:
+        say(index, line, "note: " + why)
+    for index, line, why in whole.refusals:
+        say(index, line, why)
+    if whole.refusals:
+        raise Refused
+    if whole.text is None:
+        return text, []
+    why = check(whole.text, False)
+    if why:
+        refuse(origin[0][0], 0, "", "the converted section is not valid: " + why)
+    return whole.text, whole.parts
+
+
+def checker(unchecked, yang):
+    "What convert() asks for a section."
+
+    def check(text, before):
+        return None if unchecked else storedfile.invalid(text, yang, before)
+
+    return check
+
+
+def free(*paths):
+    "Refuse to write over a file."
+    for path in paths:
+        if os.path.lexists(path):
+            refuse(path, 0, "", THERE)
+
+
+def one_file(path, check, mode):
+    text = read(path)
+    origin = [(path, n + 1) for n in range(len(text.splitlines()))] or [(path, 0)]
+    new, parts = convert(text, origin, check)
+    if new == text:
+        print("%s: nothing to convert" % path)
+        return
+    done = "converted: %s" % ", ".join(parts)
+    if mode == "check":
+        print("%s: can be %s" % (path, done))
+    elif mode == "in-place":
+        free(path + BACKUP)
+        storedfile.replace(path, new, path + BACKUP)
+        print("%s: %s. The old file is %s" % (path, done, path + BACKUP))
+    else:
+        free(path + NEW)
+        storedfile.join([path], path + NEW, new)
+        print("%s: %s. It is %s as before" % (path + NEW, done, path))
+
+
+def daemon_files(directory, paths, check, mode):
+    "The files of the daemons to one frr.conf."
+    joined = daemonfiles.join([(p, read(p)) for p in paths])
+    for one in joined.refusals:
+        tell(*one)
+    if joined.refusals:
+        raise Refused
+    new, parts = convert(joined.text, joined.origin, check)
+    target = os.path.join(directory, daemonfiles.INTEGRATED)
+    done = "%s in one file" % ", ".join(os.path.basename(p) for p in paths)
+    if parts:
+        done += ", converted: " + ", ".join(parts)
+    if mode == "check":
+        print("%s: can be made of %s" % (target, done))
+    elif mode == "in-place":
+        free(*[p + BACKUP for p in paths])
+        storedfile.join(paths, target, new, BACKUP)
+        print("%s: %s. The old files are *%s" % (target, done, BACKUP))
+    else:
+        free(target + NEW)
+        storedfile.join(paths, target + NEW, new)
+        print("%s: %s. The old files are as before" % (target + NEW, done))
+
+
+def directory_of(directory, check, mode):
+    names = daemonfiles.names(os.listdir(directory))
+    paths = [os.path.join(directory, n) for n in names]
+    integrated = os.path.join(directory, daemonfiles.INTEGRATED)
+    if not os.path.exists(integrated):
+        if not paths:
+            refuse(directory, 0, "", "no configuration of a router is there")
+        daemon_files(directory, paths, check, mode)
+        return
+    files = [(p, read(p)) for p in paths]
+    refused = daemonfiles.beside((integrated, read(integrated)), files)
+    for one in refused:
+        tell(*one)
+    if refused:
+        raise Refused
+    for path in paths:
+        tell(path, 0, "", "note: " + NOT_READ)
+    one_file(integrated, check, mode)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="frr-convert",
+        description=__doc__.strip(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        usage="frr-convert [--check | --in-place] [--unchecked] [--yang DIR] PATH",
+    )
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--check",
+        dest="mode",
+        action="store_const",
+        const="check",
+        help="write nothing",
+    )
+    modes.add_argument(
+        "--in-place",
+        dest="mode",
+        action="store_const",
+        const="in-place",
+        help="give the new file the name frr.conf and keep each old one",
+    )
+    parser.add_argument(
+        "--unchecked", action="store_true", help="go on without yanglint"
+    )
+    parser.add_argument("--yang", metavar="DIR", help="the YANG modules of FRR")
+    parser.add_argument("path", metavar="PATH")
+    args = parser.parse_args()
+    yang = args.yang or next((d for d in YANG if os.path.isdir(d)), YANG[0])
+    check = checker(args.unchecked, yang)
+    try:
+        if not args.unchecked and shutil.which("yanglint") is None:
+            refuse(args.path, 0, "", NO_YANGLINT)
+        if os.path.isdir(args.path):
+            directory_of(args.path, check, args.mode)
+        else:
+            one_file(args.path, check, args.mode)
+    except Refused:
+        return 1
+    except classic.SectionError as err:
+        tell(args.path, 0, "", str(err))
+        return 1
+    except OSError as err:
+        tell(err.filename or args.path, 0, "", "%s" % err.strerror)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
