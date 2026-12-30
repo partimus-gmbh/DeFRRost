@@ -1601,6 +1601,7 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_fdb_wire.py \
 	tests/zebra/test_evpn_fdb_answer.h \
 	tests/zebra/test_evpn_l3_place.h \
+	tests/zebra/test_vown_kernel.h \
 	# end
 
 # what zebra makes of the rows of its bridges, from the kernel's message on
@@ -2082,7 +2083,8 @@ tests_zebra_test_vown_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqu
 	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
 	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_ctx_get_req_id \
 	-Wl,--wrap=dplane_ctx_get_intf_pd_seq -Wl,--wrap=zfdb_gw_ask \
-	-Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_count -Wl,--wrap=zfdb_gw_pass_ends
+	-Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_count -Wl,--wrap=zfdb_gw_pass_ends \
+	-Wl,--wrap=zebra_tc_filters_known_on
 tests_zebra_test_vown_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

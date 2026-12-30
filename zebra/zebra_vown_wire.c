@@ -1720,7 +1720,15 @@ static void run_told(ifindex_t parent, struct vown_ev *ev)
 		}
 }
 
-void zvown_role(ifindex_t parent, uint32_t run, enum vown_role role)
+void zvown_renewed(ifindex_t parent, uint32_t run)
+{
+}
+
+void zvown_runs(ifindex_t parent, uint32_t run, enum vown_role role, const struct zvown_want *what)
+{
+}
+
+void zvown_role(ifindex_t parent, uint32_t run, enum vown_role role, const char *why)
 {
 	run_told(parent, &(struct vown_ev){ .type = VOWN_EV_ROLE, .run = run, .role = role });
 }

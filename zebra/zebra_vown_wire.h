@@ -16,6 +16,7 @@
 #include "lib/json.h"
 #include "lib/prefix.h"
 #include "lib/vlan.h"
+#include "lib/zclient.h"
 
 #include "zebra/zebra_vown.h"
 
@@ -39,14 +40,17 @@ struct vty;
 /* An election as it is configured */
 struct zvown_want {
 	char name[ZVOWN_NAMSIZ]; /* no two on one parent have the same */
+	/* for vrrpd's show alone: the gateway of /services that it is for */
+	char vpls[ZAPI_SVC_NAMSIZ], tenant[ZAPI_SVC_NAMSIZ], set[ZAPI_SVC_NAMSIZ];
 	/* without the numbers of the lists, the ifindexes and soft: they are filled in here */
 	struct vown_want want;
 	struct prefix *addrs[VOWN_LEGS]; /* darr */
 	/* what vrrpd changes in a run that goes on */
 	uint8_t version;
 	uint8_t priority;
-	uint16_t interval;
+	uint16_t interval; /* centiseconds */
 	bool preempt;
+	bool checksum_pseudo;
 };
 
 /* One of the words for vrrpd. The number of a run is given once in the life of a zebra */
@@ -98,16 +102,47 @@ extern int zvown_filters_deleted(ifindex_t ifindex);
 /* The device is the owner's, and p is one of the addresses that it puts there */
 extern bool zvown_has(ifindex_t ifindex);
 extern bool zvown_has_addr(ifindex_t ifindex, const struct prefix *p);
+/* The device is one of the owner's: whether it is to be held, and is shown to be as wanted */
+extern bool zvown_hold(ifindex_t ifindex, bool *down, bool *so);
+/* What is below the parent with the MAC, the bridge's entry and the filter, is the owner's */
+extern bool zvown_has_mac(ifindex_t parent, const struct ethaddr *mac);
+/* The same by the handle of the filter on the parent */
+extern bool zvown_has_filter(ifindex_t parent, uint32_t handle);
+
+/* ---- what the gateways ask ---- */
+
+/* The election of the name, NULL: there is none */
+extern const struct vown_elect *zvown_elect(ifindex_t parent, const char *name);
+/* What vrrpd said why it is in initialize, or "" */
+extern const char *zvown_elect_why(ifindex_t parent, const char *name);
+
+/* What becomes of the frames for a virtual MAC on this node */
+enum zvown_frames {
+	ZVOWN_NONE,    /* the MAC is not the owner's */
+	ZVOWN_CLOSED,  /* no entry is asked for, or the filter is in */
+	ZVOWN_OPENING, /* the entry is asked for, or the filter is not shown to be out */
+	ZVOWN_ROUTES,  /* the entry is in and the filter is out, the device is held: a backup */
+	ZVOWN_SERVES,  /* and the device is open */
+};
+extern enum zvown_frames zvown_frames(ifindex_t parent, const struct ethaddr *mac);
+/* What the kernel refuses of the MAC and its device, into buf. False: nothing */
+extern bool zvown_trouble(ifindex_t parent, const struct ethaddr *mac, char *buf, size_t len);
 
 /* ---- vrrpd ---- */
 
-/* It is there and has said what it runs of the zebra before */
+/* It runs that of the zebra before: want of what, with the ifindexes, and its addresses */
+extern void zvown_runs(ifindex_t parent, uint32_t run, enum vown_role role,
+		       const struct zvown_want *what);
+/* It is there and has said all that it runs */
 extern void zvown_session(void);
 extern void zvown_session_lost(void);
 extern void zvown_vrrpd_ends(void);
-extern void zvown_role(ifindex_t parent, uint32_t run, enum vown_role role);
+/* why: it is in initialize for that, else "" */
+extern void zvown_role(ifindex_t parent, uint32_t run, enum vown_role role, const char *why);
 extern void zvown_ended(ifindex_t parent, uint32_t run);
-/* The master has not renewed its word in time */
+/* The master has sent an advertisement. One that says so no longer hangs, its device is closed */
+extern void zvown_renewed(ifindex_t parent, uint32_t run);
+/* It has not renewed its word in time */
 extern void zvown_silent(ifindex_t parent, uint32_t run);
 
 /* zebra ends: then() is called once each device is closed, or closed false after the wait */
@@ -131,11 +166,18 @@ struct zvown_file_entry {
 	vlanid_t vlan;
 };
 
+/* The drop filter of a MAC that is no VRRP MAC: the handle of one of those follows from it */
+struct zvown_file_filter {
+	struct ethaddr mac;
+	uint32_t handle;
+};
+
 /* What zebra has in the kernel below one parent: a file of its own, for the next zebra */
 struct zvown_file {
 	ifindex_t parent;
-	struct zvown_file_dev *devs;	  /* darr */
-	struct zvown_file_entry *entries; /* darr */
+	struct zvown_file_dev *devs;	   /* darr */
+	struct zvown_file_entry *entries;  /* darr */
+	struct zvown_file_filter *filters; /* darr */
 };
 
 /* a darr */

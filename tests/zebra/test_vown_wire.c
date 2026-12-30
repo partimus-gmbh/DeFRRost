@@ -60,25 +60,7 @@ void zebra_finalize(struct event *event)
 	_exit(1);
 }
 
-__typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
-__typeof__(dplane_intf_protodown) __wrap_dplane_intf_protodown;
-__typeof__(dplane_intf_protodown_bits) __wrap_dplane_intf_protodown_bits;
-__typeof__(dplane_intf_protodown_read) __wrap_dplane_intf_protodown_read;
-__typeof__(dplane_intf_addr_request) __wrap_dplane_intf_addr_request;
-__typeof__(dplane_tc_qdisc_install) __wrap_dplane_tc_qdisc_install;
-__typeof__(dplane_tc_filter_add) __wrap_dplane_tc_filter_add;
-__typeof__(dplane_tc_filter_delete) __wrap_dplane_tc_filter_delete;
-__typeof__(dplane_ctx_get_req_id) __wrap_dplane_ctx_get_req_id;
-__typeof__(dplane_ctx_get_intf_pd_seq) __wrap_dplane_ctx_get_intf_pd_seq;
-__typeof__(zfdb_gw_ask) __wrap_zfdb_gw_ask;
-__typeof__(zfdb_gw_find) __wrap_zfdb_gw_find;
-__typeof__(zfdb_gw_pass_ends) __wrap_zfdb_gw_pass_ends;
-__typeof__(zfdb_gw_count) __wrap_zfdb_gw_count;
-
-static int no_results(struct dplane_ctx_list_head *ctxs)
-{
-	return 0;
-}
+#include "tests/zebra/test_vown_kernel.h"
 
 static int failed;
 static unsigned int n_run, n_open, n_held, n_shut;
@@ -98,496 +80,14 @@ static void result(const char *name, bool ok)
 	json_object_free(json);
 }
 
-/* ---- the kernel ---- */
-
-#define DEVS 8
-#define BIT  (1u << FRR_PROTODOWN_REASON_DEFAULT_BIT)
-
-struct kaddr {
-	struct prefix p;
-	bool used;
-};
-
-/* a device, macvlans have a parent */
-static struct kdev {
-	bool there;
-	ifindex_t parent;
-	struct ethaddr mac;
-	bool up, down, carrier;
-	uint32_t reasons;
-	struct kaddr addrs[4];
-	struct interface *ifp;
-} kdev[DEVS];
-
-/* the filters and the bridge's entries, by the last byte of the MAC */
-static bool filter_in[DEVS][256];
-static struct {
-	bool in[256];
-	enum zfdb_gw_event_kind word[256];
-	bool asked[256];
-	struct zfdb_gw gw[256];
-} entries[3];
-
-enum rkind { R_HOLD, R_LOOK, R_ADDR, R_FILTER };
-
-struct request {
-	enum rkind kind;
-	ifindex_t ifindex;
-	bool on;
-	uint32_t mask, value, number;
-	struct prefix p;
-	uint32_t handle;
-	struct ethaddr mac;
-};
-
-/* the queue to the kernel, and what it says: a message or an answer */
-static struct request *queue; /* darr */
-
-struct says {
-	struct request r;
-	bool answer;
-	bool ok, down, carrier;
-	int error;
-	uint32_t reasons;
-	/* of a message about an address or a filter: it is there */
-	bool there;
-};
-static struct says *said; /* darr */
-
-/* faults: the next so many of a kind are refused, with that */
-static int refuse[R_FILTER + 1], refuse_errno;
-/* the answers wait until this is off, the messages do not */
-static bool answers_wait;
-static unsigned int n_hold[DEVS], n_addr, n_filter, n_foreign;
-static bool file_was_late, open_was_not_whole;
-
-static const struct ethaddr mac_a = { { 0, 0, 0x5e, 0, 1, 1 } };
-static const struct ethaddr mac_b = { { 0, 0, 0x5e, 0, 2, 2 } };
-#define SVI	 1
-#define DEV	 2
-#define OTHER	 3
-#define NEXT_SVI 4
-#define BRIDGE	 5
-
-static char *file_now(ifindex_t parent)
+static void filter_event(const struct zebra_tc_filter_event *ev)
 {
-	static char text[4096];
-	char path[MAXPATHLEN];
-	ssize_t len = 0;
-	int fd;
-
-	snprintfrr(path, sizeof(path), "%s/zebra-virtual-routers/%u", frr_runstatedir, parent);
-	fd = open(path, O_RDONLY);
-	if (fd >= 0) {
-		len = read(fd, text, sizeof(text) - 1);
-		close(fd);
-	}
-	text[MAX(len, 0)] = '\0';
-	return text;
+	(void)zvown_filter_told(ev);
 }
 
-/* A request leaves zebra: the file names the device, or the MAC of a filter, already */
-static void ask_kernel(const struct request *r)
+static void filter_result(const struct zebra_tc_result *res)
 {
-	ifindex_t parent = r->kind == R_FILTER ? r->ifindex : kdev[r->ifindex].parent;
-	char name[64];
-
-	if (r->kind == R_FILTER && !r->on)
-		snprintfrr(name, sizeof(name), ":%02x ", r->handle & 0xff);
-	else if (r->kind == R_FILTER)
-		snprintfrr(name, sizeof(name), "%pEA", &r->mac);
-	else
-		snprintfrr(name, sizeof(name), "device %u ", r->ifindex);
-	if (!parent)
-		n_foreign++;
-	else if (!strstr(file_now(parent), name))
-		file_was_late = true;
-	*darr_append(queue) = *r;
-}
-
-static struct interface *if_new(ifindex_t ifindex, enum zebra_iftype type)
-{
-	char name[IFNAMSIZ];
-	struct interface *ifp;
-	struct zebra_if *zif;
-
-	snprintfrr(name, sizeof(name), "dev%u", ifindex);
-	ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
-	zif = ifp->info;
-	if_set_index(ifp, ifindex);
-	zebra_ns_link_ifp(zebra_ns_get(), ifp);
-	zif->zif_type = type;
-	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
-	kdev[ifindex].ifp = ifp;
-	return ifp;
-}
-
-static struct zebra_dplane_ctx *reading(ifindex_t ifindex, bool ok, bool down, uint32_t reasons,
-					bool carrier)
-{
-	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-
-	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
-	dplane_ctx_set_ifindex(ctx, ifindex);
-	dplane_ctx_set_ifp_protodown_set(ctx, ok);
-	dplane_ctx_set_ifp_protodown(ctx, down);
-	dplane_ctx_set_ifp_rc_bitfield(ctx, reasons);
-	dplane_ctx_set_ifp_flags(ctx, IFF_UP | (carrier ? IFF_LOWER_UP : 0));
-	return ctx;
-}
-
-/* A link message: it is about the device as it is now */
-static void tell_link(ifindex_t ifindex)
-{
-	const struct kdev *k = &kdev[ifindex];
-	struct interface *ifp = k->ifp;
-	struct zebra_dplane_ctx *ctx;
-	struct connected *c;
-
-	if (!k->there) {
-		if (!ifp || ifp->ifindex != ifindex)
-			return;
-		while ((c = if_connected_first(ifp->connected))) {
-			if_connected_del(ifp->connected, c);
-			connected_free(&c);
-		}
-		zebra_ns_unlink_ifp(ifp);
-		if_set_index(ifp, IFINDEX_INTERNAL);
-		zvown_link_told(ifindex);
-		return;
-	}
-	if (ifp->ifindex != ifindex) {
-		if_set_index(ifp, ifindex);
-		zebra_ns_link_ifp(zebra_ns_get(), ifp);
-	}
-	((struct zebra_if *)ifp->info)->link_ifindex = k->parent;
-	memcpy(ifp->hw_addr, &k->mac, ETH_ALEN);
-	ifp->hw_addr_len = ETH_ALEN;
-	ifp->flags = (k->up ? IFF_UP : 0) | (k->carrier ? IFF_LOWER_UP : 0);
-	zvown_link_told(ifindex);
-	ctx = reading(ifindex, true, k->down, k->reasons, k->carrier);
-	zvown_hold_told(ctx);
-	dplane_ctx_fini(&ctx);
-}
-
-static void tell_addr(ifindex_t ifindex, const struct prefix *p, bool there)
-{
-	struct interface *ifp = kdev[ifindex].ifp;
-	uint32_t flags = p->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
-	struct connected *c, *found = NULL;
-
-	if (ifp->ifindex != ifindex)
-		return;
-	frr_each (if_connected, ifp->connected, c)
-		if (prefix_same(c->address, p))
-			found = c;
-	if (there && !found) {
-		c = connected_new();
-		c->ifp = ifp;
-		c->address = prefix_new();
-		prefix_copy(c->address, p);
-		c->flags = flags;
-		SET_FLAG(c->conf, ZEBRA_IFC_REAL);
-		if_connected_add_tail(ifp->connected, c);
-	} else if (!there && found) {
-		if_connected_del(ifp->connected, found);
-		connected_free(&found);
-	}
-	zvown_addr_told(ifindex, p, there, flags);
-}
-
-static void tell_filter(ifindex_t parent, uint32_t handle, const struct ethaddr *mac, bool there)
-{
-	struct tc_filter f = {
-		.ifindex = parent,
-		.parent = TC_FILTER_PARENT_CLSACT_INGRESS,
-		.handle = handle,
-		.priority = ZEBRA_TC_SVC_PREF,
-		.protocol = TC_PROTOCOL_ALL,
-		.kind = TC_FILTER_FLOWER,
-	};
-	const struct zebra_tc_filter_event ev = { .deleted = !there, .filter = &f };
-
-	f.u.flower.action = TC_FLOWER_ACTION_DROP;
-	f.u.flower.filter_bm = TC_FLOWER_DST_MAC;
-	if (mac)
-		f.u.flower.dst_mac = *mac;
-	(void)zvown_filter_told(&ev);
-}
-
-static struct kaddr *kaddr_find(struct kdev *k, const struct prefix *p)
-{
-	for (unsigned int i = 0; i < array_size(k->addrs); i++)
-		if (k->addrs[i].used && prefix_same(&k->addrs[i].p, p))
-			return &k->addrs[i];
-	return NULL;
-}
-
-static void kaddr_off(struct kdev *k, const struct prefix *p)
-{
-	struct kaddr *ka = kaddr_find(k, p);
-
-	if (ka)
-		ka->used = false;
-}
-
-static struct prefix addr(const char *s)
-{
-	struct prefix p;
-
-	assert(str2prefix(s, &p));
-	return p;
-}
-
-static bool has(ifindex_t ifindex, const char *a)
-{
-	struct prefix p = addr(a);
-
-	return kaddr_find(&kdev[ifindex], &p);
-}
-
-static bool kaddr_put(struct kdev *k, const struct prefix *p)
-{
-	if (kaddr_find(k, p))
-		return false;
-	for (unsigned int i = 0; i < array_size(k->addrs); i++)
-		if (!k->addrs[i].used) {
-			k->addrs[i] = (struct kaddr){ *p, true };
-			return true;
-		}
-	return false;
-}
-
-/* A device that is let go of with an address on it has its entry and no filter */
-static void whole_check(const struct request *r)
-{
-	const struct kdev *k = &kdev[r->ifindex];
-	uint8_t m = k->mac.octet[5];
-
-	if (r->kind == R_HOLD && !r->on && has(r->ifindex, "10.0.0.1/24") &&
-	    (filter_in[k->parent][m] || (!entries[1].in[m] && !entries[2].in[m])))
-		open_was_not_whole = true;
-}
-
-/* The kernel does the next request, tells everybody of it and answers */
-static void kernel_does(void)
-{
-	struct request r = queue[0];
-	struct says s = { .r = r, .ok = true }, a;
-	struct kdev *k = &kdev[r.ifindex];
-
-	darr_remove(queue, 0);
-	if (refuse[r.kind]) {
-		refuse[r.kind]--;
-		s.ok = false;
-		s.error = refuse_errno;
-	} else if (!k->there) {
-		s.ok = false;
-		s.error = ENODEV;
-	} else if (r.kind == R_HOLD) {
-		k->reasons = (k->reasons & ~r.mask) | (r.value & r.mask);
-		k->down = r.on || k->reasons;
-		k->carrier = !k->down;
-	} else if (r.kind == R_ADDR) {
-		struct kaddr *ka = kaddr_find(k, &r.p);
-
-		if (r.on ? !kaddr_put(k, &r.p) : !ka) {
-			s.ok = false;
-			s.error = r.on ? EEXIST : EADDRNOTAVAIL;
-		} else if (!r.on)
-			ka->used = false;
-	} else if (r.kind == R_FILTER) {
-		uint8_t m = r.handle & 0xff;
-
-		if (!r.on && !filter_in[r.ifindex][m]) {
-			s.ok = false;
-			s.error = ENOENT;
-		} else
-			filter_in[r.ifindex][m] = r.on;
-	}
-	whole_check(&r);
-	s.there = r.on;
-	s.down = k->down;
-	s.carrier = k->carrier;
-	s.reasons = k->reasons;
-	a = s;
-	a.answer = true;
-	if (r.kind != R_LOOK && s.ok)
-		*darr_append(said) = s;
-	if (r.kind != R_HOLD)
-		*darr_append(said) = a;
-}
-
-static uint32_t number_said;
-
-uint32_t __wrap_dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx)
-{
-	return number_said;
-}
-
-uint32_t __wrap_dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx)
-{
-	return number_said;
-}
-
-static void answer(const struct says *s)
-{
-	const struct request *r = &s->r;
-	struct zebra_dplane_ctx *ctx;
-
-	number_said = r->number;
-	if (r->kind == R_LOOK) {
-		ctx = reading(r->ifindex, s->ok, s->down, s->reasons, s->carrier);
-		(void)zvown_look_answer(ctx);
-		dplane_ctx_fini(&ctx);
-	} else if (r->kind == R_ADDR) {
-		ctx = dplane_ctx_alloc();
-		dplane_ctx_set_op(ctx, r->on ? DPLANE_OP_ADDR_INSTALL : DPLANE_OP_ADDR_UNINSTALL);
-		dplane_ctx_set_status(ctx, s->ok ? ZEBRA_DPLANE_REQUEST_SUCCESS
-						 : ZEBRA_DPLANE_REQUEST_FAILURE);
-		dplane_ctx_set_errno(ctx, s->error);
-		dplane_ctx_set_ifindex(ctx, r->ifindex);
-		dplane_ctx_set_intf_addr(ctx, &r->p);
-		(void)zvown_addr_answer(ctx);
-		dplane_ctx_fini(&ctx);
-	} else {
-		const struct tc_filter f = { .ifindex = r->ifindex, .handle = r->handle };
-		const struct zebra_tc_result res = {
-			.op = r->on ? DPLANE_OP_TC_FILTER_ADD : DPLANE_OP_TC_FILTER_DELETE,
-			.sock = ZEBRA_TC_OWNER_ZEBRA,
-			.req_id = r->number,
-			.done = s->ok,
-			.error = s->error,
-			.ifindex = r->ifindex,
-			.filter = &f,
-		};
-
-		(void)zvown_filter_answer(&res);
-	}
-}
-
-static void message(const struct says *s)
-{
-	const struct request *r = &s->r;
-
-	if (r->kind == R_HOLD) {
-		struct zebra_dplane_ctx *ctx;
-
-		zvown_link_told(r->ifindex);
-		ctx = reading(r->ifindex, true, s->down, s->reasons, s->carrier);
-		zvown_hold_told(ctx);
-		dplane_ctx_fini(&ctx);
-	} else if (r->kind == R_ADDR)
-		tell_addr(r->ifindex, &r->p, s->there);
-	else
-		tell_filter(r->ifindex, r->handle, r->on ? &r->mac : NULL, s->there);
-}
-
-/* ---- what zebra asks ---- */
-
-enum zebra_dplane_result __wrap_dplane_intf_protodown(const struct interface *ifp, bool down,
-						      bool frr_reason, uint32_t seq)
-{
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_intf_protodown_bits(const struct interface *ifp, bool down,
-							   uint32_t mask, uint32_t value,
-							   uint32_t seq)
-{
-	n_hold[ifp->ifindex]++;
-	ask_kernel(&(struct request){
-		.kind = R_HOLD, .ifindex = ifp->ifindex, .on = down, .mask = mask, .value = value });
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_intf_protodown_read(const struct interface *ifp,
-							   uint32_t number)
-{
-	ask_kernel(&(struct request){ .kind = R_LOOK, .ifindex = ifp->ifindex, .number = number });
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_intf_addr_request(const struct interface *ifp,
-							 const struct connected *ifc, bool install,
-							 bool nodad, uint32_t req_id,
-							 struct zreq_track *track)
-{
-	n_addr++;
-	ask_kernel(&(struct request){ .kind = R_ADDR,
-				      .ifindex = ifp->ifindex,
-				      .on = install,
-				      .number = req_id,
-				      .p = *ifc->address });
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_tc_qdisc_install(struct zebra_tc_qdisc *qdisc)
-{
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-static void filter_asked(const struct zebra_tc_filter *f, bool on)
-{
-	n_filter++;
-	ask_kernel(&(struct request){ .kind = R_FILTER,
-				      .ifindex = f->filter.ifindex,
-				      .on = on,
-				      .number = f->req_id,
-				      .handle = f->filter.handle,
-				      .mac = f->filter.u.flower.dst_mac });
-}
-
-enum zebra_dplane_result __wrap_dplane_tc_filter_add(struct zebra_tc_filter *f)
-{
-	filter_asked(f, true);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_tc_filter_delete(struct zebra_tc_filter *f)
-{
-	filter_asked(f, false);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-/* The object of the row does it at once, and the pass after that has the answer */
-bool __wrap_zfdb_gw_ask(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac,
-			enum zfdb_gw_event_kind word)
-{
-	uint8_t m = mac->octet[5];
-	bool same = entries[vlan].word[m] == word;
-
-	/* the first one to ask in a pass decides */
-	if (entries[vlan].asked[m] && !same)
-		return false;
-	entries[vlan].asked[m] = true;
-	entries[vlan].word[m] = word;
-	entries[vlan].in[m] = word == ZFDB_GW_EV_ON;
-	if (!same)
-		zsvc_irb_devices_schedule();
-	return same;
-}
-
-void __wrap_zfdb_gw_pass_ends(void)
-{
-	for (unsigned int i = 0; i < array_size(entries); i++)
-		memset(entries[i].asked, 0, sizeof(entries[i].asked));
-}
-
-const struct zfdb_gw *__wrap_zfdb_gw_find(ifindex_t bridge, vlanid_t vlan,
-					  const struct ethaddr *mac)
-{
-	return NULL;
-}
-
-unsigned int __wrap_zfdb_gw_count(void)
-{
-	return 0;
-}
-
-void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
-{
-	dplane_ctx_fini(ctx);
+	(void)zvown_filter_answer(res);
 }
 
 /* ---- vrrpd ---- */
@@ -645,56 +145,6 @@ static void vrrpd_answers(void)
 	darr_free(told);
 }
 
-/* ---- the course of things ---- */
-
-static void work_done(struct event *event)
-{
-	*(bool *)EVENT_ARG(event) = true;
-}
-
-static void events(void)
-{
-	struct event *t = NULL;
-	struct event event;
-	bool done = false;
-
-	event_add_event(zrouter.master, work_done, &done, 0, &t);
-	while (!done && event_fetch(zrouter.master, &event))
-		event_call(&event);
-}
-
-/* Until nothing is on its way. False: it never comes to rest */
-static bool rest(void)
-{
-	unsigned int quiet = 0;
-
-	for (unsigned int i = 0; i < 2000; i++) {
-		unsigned int s = 0;
-
-		events();
-		while (s < darr_len(said) && said[s].answer && answers_wait)
-			s++;
-		if (s < darr_len(said)) {
-			struct says one = said[s];
-
-			darr_remove(said, s);
-			if (one.answer)
-				answer(&one);
-			else
-				message(&one);
-		} else if (darr_len(queue)) {
-			kernel_does();
-		} else {
-			vrrpd_answers();
-			if (++quiet > 4)
-				return true;
-			continue;
-		}
-		quiet = 0;
-	}
-	return false;
-}
-
 /* The retry of a refusal, by the clock */
 static bool rest_until(bool (*so)(void), int64_t ms)
 {
@@ -708,31 +158,6 @@ static bool rest_until(bool (*so)(void), int64_t ms)
 		usleep(10000);
 	} while (zreq_now_ms() < end);
 	return false;
-}
-
-static void macvlan_new(ifindex_t ifindex, ifindex_t parent, struct ethaddr mac, bool up)
-{
-	struct interface *ifp = kdev[ifindex].ifp;
-
-	kdev[ifindex] = (struct kdev){
-		.there = true,
-		.parent = parent,
-		.mac = mac,
-		.up = up,
-		.carrier = up,
-		.ifp = ifp,
-	};
-	if (!ifp)
-		if_new(ifindex, ZEBRA_IF_MACVLAN);
-	tell_link(ifindex);
-}
-
-static void macvlan_gone(ifindex_t ifindex)
-{
-	struct interface *ifp = kdev[ifindex].ifp;
-
-	kdev[ifindex] = (struct kdev){ .ifp = ifp };
-	tell_link(ifindex);
 }
 
 static void configure(ifindex_t parent, vlanid_t vlan, const struct ethaddr *mac, const char *a1,
@@ -776,7 +201,7 @@ static bool serves(ifindex_t ifindex, const char *a)
 	uint8_t m = kdev[ifindex].mac.octet[5];
 
 	return kdev[ifindex].carrier && !kdev[ifindex].reasons && has(ifindex, a) &&
-	       entries[1].in[m] && !filter_in[kdev[ifindex].parent][m];
+	       entries[1].in[m] && !filter_in(kdev[ifindex].parent, m);
 }
 
 static bool closed(ifindex_t ifindex, const char *a)
@@ -784,12 +209,12 @@ static bool closed(ifindex_t ifindex, const char *a)
 	uint8_t m = kdev[ifindex].mac.octet[5];
 
 	return held(ifindex) && !has(ifindex, a) && !entries[1].in[m] &&
-	       filter_in[kdev[ifindex].parent][m];
+	       filter_in(kdev[ifindex].parent, m);
 }
 
 static bool nothing_left(ifindex_t parent, uint8_t m)
 {
-	return !filter_in[parent][m] && !entries[1].in[m] && !entries[2].in[m];
+	return !filter_in(parent, m) && !entries[1].in[m] && !entries[2].in[m];
 }
 
 static bool no_file(ifindex_t parent)
@@ -820,7 +245,8 @@ static void zebra_again(bool kernel_too)
 		for (unsigned int i = 0; i < DEVS; i++)
 			if (kdev[i].there && kdev[i].parent)
 				macvlan_gone(i);
-		memset(filter_in, 0, sizeof(filter_in));
+		for (unsigned int i = 0; i < DEVS; i++)
+			darr_free(filters_of[i]);
 		memset(entries, 0, sizeof(entries));
 		snprintfrr(cmd, sizeof(cmd), "%s/zebra-virtual-routers", frr_runstatedir);
 		for (unsigned int i = 0; i < DEVS; i++) {
@@ -841,10 +267,10 @@ static bool master(void)
 	zvown_session();
 	if (!rest() || !run_now)
 		return false;
-	zvown_role(run_parent, run_now, VOWN_BACKUP);
+	zvown_role(run_parent, run_now, VOWN_BACKUP, "");
 	if (!rest())
 		return false;
-	zvown_role(run_parent, run_now, VOWN_MASTER);
+	zvown_role(run_parent, run_now, VOWN_MASTER, "");
 	return rest();
 }
 
@@ -876,9 +302,9 @@ static void takes_over(void)
 	       master() && n_run == 1 && n_open == 1 && serves(DEV, "10.0.0.1/24") &&
 		       has(DEV, "2001:db8::1/64"));
 	result("and that took one request each", n_hold[DEV] == 2 && n_addr == 2 && n_filter == 2);
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	result("a backup is closed", rest() && closed(DEV, "10.0.0.1/24"));
-	zvown_role(SVI, run_now, VOWN_MASTER);
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
 	result("and serves again", rest() && serves(DEV, "10.0.0.1/24") && n_open == 2);
 	configure(0, 0, NULL, NULL, NULL);
 	result("a gateway that is removed: goodbye behind the hold, and nothing is left",
@@ -900,10 +326,16 @@ static void by_hand(void)
 	tell_addr(DEV, &p, false);
 	result("an address that is taken off by hand comes back",
 	       rest() && serves(DEV, "10.0.0.1/24") && n_addr == asked + 1);
-	filter_in[SVI][1] = true;
+	p = addr("10.0.0.1/32");
+	kaddr_put(&kdev[DEV], &p);
+	tell_addr(DEV, &p, true);
+	result("the gateway's address with another length goes",
+	       rest() && serves(DEV, "10.0.0.1/24") && !has(DEV, "10.0.0.1/32"));
+	p = addr("10.0.0.1/24");
+	filter_put(SVI, ZEBRA_TC_SVC_HANDLE_MIN | 0x101, &mac_a);
 	tell_filter(SVI, ZEBRA_TC_SVC_HANDLE_MIN | 0x101, &mac_a, true);
 	result("a filter that is put in by hand goes", rest() && serves(DEV, "10.0.0.1/24"));
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	(void)rest();
 	kdev[DEV].carrier = true;
 	tell_link(DEV);
@@ -918,7 +350,7 @@ static void no_interface(void)
 {
 	(void)begin();
 	answers_wait = true;
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	(void)rest();
 	/* the kernel has the requests, and the device goes before their answers are read */
 	macvlan_gone(DEV);
@@ -930,7 +362,7 @@ static void no_interface(void)
 	result("made again with its ifindex: closed, and a new run",
 	       rest() && n_run == 2 && closed(DEV, "10.0.0.1/24"));
 	/* a request is on its way when the device is made anew */
-	zvown_role(SVI, run_now, VOWN_MASTER);
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
 	events();
 	macvlan_gone(DEV);
 	macvlan_new(DEV, SVI, mac_a, true);
@@ -981,7 +413,7 @@ static void crossed(void)
 
 	(void)begin();
 	answers_wait = true;
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	(void)rest();
 	/* the look saw the hold, and it is taken off before its answer is read */
 	kdev[DEV].down = false;
@@ -992,7 +424,7 @@ static void crossed(void)
 	result("a message that crosses the answer: held again",
 	       rest() && closed(DEV, "10.0.0.1/24"));
 	answers_wait = true;
-	zvown_role(SVI, run_now, VOWN_MASTER);
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
 	(void)rest();
 	kaddr_off(&kdev[DEV], &p);
 	tell_addr(DEV, &p, false);
@@ -1016,7 +448,7 @@ static void already_so(void)
 	       master() && serves(DEV, "10.0.0.1/24") && has(DEV, "2001:db8::1/64"));
 	kaddr_off(&kdev[DEV], &p);
 	kaddr_off(&kdev[DEV], &q);
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	result("nor is one that is gone already", rest() && closed(DEV, "10.0.0.1/24"));
 }
 
@@ -1059,12 +491,12 @@ static void refusals(void)
 	/* a filter with other keys at the handle: the add, and not the delete, is refused */
 	refuse[R_FILTER] = 1;
 	refuse_errno = EINVAL;
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	result("a filter in the way goes first", rest() && closed(DEV, "10.0.0.1/24"));
-	zvown_role(SVI, run_now, VOWN_MASTER);
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
 	(void)rest();
 	refuse[R_LOOK] = 1;
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	(void)rest();
 	result("a hold that can not be read is no hold",
 	       shown_refused("\"refused\":\"hold\"") && rest_until(now_closed, 3000));
@@ -1122,7 +554,7 @@ static void other_reason(void)
 {
 	if_netlink_set_frr_protodown_r_bit(3);
 	(void)begin();
-	zvown_role(SVI, run_now, VOWN_BACKUP);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
 	(void)rest();
 	result("the hold has the bit that is configured", kdev[DEV].reasons == 1u << 3);
 	zebra_again(false);
@@ -1161,7 +593,7 @@ static void other_place(void)
 	macvlan_gone(DEV);
 	kdev[SVI].there = false;
 	tell_link(SVI);
-	memset(filter_in[SVI], 0, sizeof(filter_in[SVI]));
+	darr_free(filters_of[SVI]);
 	kdev[NEXT_SVI].there = true;
 	if (!kdev[NEXT_SVI].ifp)
 		if_new(NEXT_SVI, ZEBRA_IF_VLAN);
@@ -1220,9 +652,62 @@ static void vrrpd_goes(void)
 	(void)begin();
 	zvown_session_lost();
 	result("vrrpd goes: closed", rest() && closed(DEV, "10.0.0.1/24"));
-	zvown_role(SVI, run_now, VOWN_MASTER);
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
 	result("a word of a run that is over opens nothing", rest() && closed(DEV, "10.0.0.1/24"));
 	result("the next vrrpd has a new run", master() && serves(DEV, "10.0.0.1/24"));
+}
+
+static bool a_while_later(void)
+{
+	zvown_renewed(SVI, run_now);
+	return false;
+}
+
+/* What vrrpd says beside its role */
+static void vrrpd_speaks(void)
+{
+	static const struct ethaddr mac_own = { { 2, 0, 0, 0, 1, 1 } };
+	struct zvown_want what = {
+		.name = "gw",
+		.want = { .vrid = 1, .n = 1, .leg[0] = { .mac = mac_a, .ifindex = DEV } },
+	};
+	const char *text;
+
+	(void)begin();
+	(void)rest_until(a_while_later, 1500);
+	result("a master that renews its word goes on", rest() && serves(DEV, "10.0.0.1/24"));
+	result("one that hangs is closed before another node takes over",
+	       rest_until(now_closed, 1300) && n_held + n_shut > 0);
+
+	/* no file names the device, the address is still on it. Nor the place of the entry */
+	(void)begin();
+	zebra_again(false);
+	(void)zvown_file_write(SVI, NULL);
+	zvown_start();
+	*darr_append(what.addrs[0]) = addr("10.0.0.1/24");
+	*darr_append(what.addrs[0]) = addr("2001:db8::1/64");
+	run_now = 7;
+	n_held = 0;
+	zvown_runs(SVI, run_now, VOWN_MASTER, &what);
+	darr_free(what.addrs[0]);
+	zvown_session();
+	result("a run of the zebra before without a file: closed, goodbye",
+	       rest() && held(DEV) && !has(DEV, "10.0.0.1/24") && filter_in(SVI, 1) && n_held == 1);
+	gateway();
+	result("and the gateway has a new run",
+	       master() && run_now > 7 && serves(DEV, "10.0.0.1/24"));
+
+	/* the last octets of a MAC of the operator's are not its filter's handle */
+	zebra_again(true);
+	macvlan_new(DEV, SVI, mac_own, true);
+	zvown_start();
+	zvown_session();
+	configure(SVI, 1, &mac_own, "10.0.0.1/24", NULL);
+	(void)rest();
+	text = file_now(SVI);
+	result("the filter of a MAC of the operator's has a handle that is written down",
+	       text && strstr(text, "filter 02:00:00:00:01:01 1593835521"));
+	result("and the gateway serves", master() && serves(DEV, "10.0.0.1/24"));
 }
 
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
@@ -1276,6 +761,7 @@ int main(int argc, char **argv)
 	other_place();
 	zebra_ends_now();
 	vrrpd_goes();
+	vrrpd_speaks();
 
 	result("each device was in the file before the first request about it", !file_was_late);
 	result("no device was open that was not whole", !open_was_not_whole);
