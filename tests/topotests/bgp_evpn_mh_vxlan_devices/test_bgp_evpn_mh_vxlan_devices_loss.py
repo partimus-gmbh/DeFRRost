@@ -11,7 +11,7 @@ are a bond, with LACP or active-backup, and the segment is all-active or port-ac
 
 The links to the host never go down for that, but for a host without LACP at a
 port-active segment: the link is all that such a host can see. And leaf2 keeps the host
-off for the boot alone: the others do not serve it in place of a leaf that forwards.
+off for the boot, and for a stop that it is told of: leaf1 serves the segment too.
 """
 
 import functools
@@ -29,6 +29,7 @@ sys.path.append(CWD)
 from lib import topotest  # noqa: E402
 from lib.evpn import evpn_zebra_es  # noqa: E402
 from lib.mgmt_edit import config_loads_ok  # noqa: E402
+from lib.stop_script import file_is, segments_leave  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
 from mh_devices_common import (  # noqa: E402
@@ -128,7 +129,7 @@ def _zebra_dies(leaf, _mode):
 
 
 def _stops(leaf, _mode):
-    leaf.vtysh_cmd("write memory")
+    assert segments_leave(leaf) != "never"
     leaf.stop()
     topotest.sleep(5, "nobody is there")
     leaf.start()
@@ -174,6 +175,9 @@ def _limits(mode, es_mode, event):
             # the new zebra has its port closed until bgpd says anew who forwards: the host
             # hears that it is to go, and that it is to come back
             return (2 * LACP,) * 3
+        if event == "stop" and mode == "802.3ad":
+            # leaf1 opens while leaf2 still runs, and the host goes and comes back by LACP
+            return (3 * LACP,) * 3
         # leaf1 is elected and the host goes there, leaf2 is back and the host with it
         return (ELECTION + LACP + 2 * LACP,) * 3
     if event == "zebra":
@@ -182,12 +186,13 @@ def _limits(mode, es_mode, event):
     if mode == "active-backup":
         # it hears one of its links alone, and nobody tells it which one the others send to
         return None, None, None
-    # the forwarder for broadcasts goes, and is elected again when it is back
+    # leaf1 takes the broadcasts over at once. When leaf2 is back leaf1 ends at once, and
+    # leaf2 waits for the time of RFC 7432 before it forwards
     dark = ELECTION + LACP
     if event == "stop":
-        # nothing keeps the host off a node that is stopped: it loses what it sends there
-        # for as long as that lasts
-        return None, dark, ROUTES
+        # the node forwards what the host sends until the host has left, and the others send
+        # to it until they know
+        return LINK, dark, LACP
     return LINK, dark, ROUTES
 
 
@@ -206,6 +211,10 @@ def test_what_is_lost(mode, es_mode, event, record_property):
     leaf = running().gears["leaf2"]
     happens, seconds, leaves = EVENTS[event]
     host_uses_leaf2(mode)
+    if event == "stop":
+        leaf.vtysh_cmd("write memory")
+        # an all-active port whose host hears nothing goes on until zebra ends
+        file_is(leaf, (mode, es_mode) != ("active-backup", "all-active"))
     seen = {}
 
     def _count():
@@ -240,8 +249,9 @@ def test_what_is_lost(mode, es_mode, event, record_property):
         links = {"down": 1, "up": 1}
     if event != "boot":
         assert seen["links"] == links
-        # a port that is closed says so. One that forwards never does
-        assert any(seen["signs"]) == (closes and mode == "802.3ad")
+        # a port that is closed or is given up says so. One that goes on never does
+        tells = closes or event == "stop"
+        assert any(seen["signs"]) == (tells and mode == "802.3ad")
     sends, broadcasts, unicast = _limits(mode, es_mode, event)
     if (mode, es_mode) == ("active-backup", "all-active"):
         # leaf3 sends one flow to one of the leaves, whichever that is, and this host hears
@@ -260,6 +270,40 @@ def test_what_is_lost(mode, es_mode, event, record_property):
     assert 2 * flooded <= (ROUTES if event == "boot" else 0), flooded
     assert not any(twice.values()), twice
     leaf2_serves()
+
+
+def test_a_static_bond(record_property):
+    """Such a host speaks no LACP and hears nothing of a stop. It goes on sending to leaf2 in any
+    case, so zebra has nothing to give up, and leaf1 takes the broadcasts over behind the end.
+    """
+    leaf = running().gears["leaf2"]
+    host_bond("balance-xor")
+    set_delay(leaf, LONG)
+    PREFERENCE.update(leaf1=30000)
+    for name in ES_LEAVES:
+        entry_mode(name, "all-active")
+    leaf2_serves()
+    leaf.vtysh_cmd("write memory")
+    file_is(leaf, False)
+
+    def _event():
+        assert segments_leave(leaf) is None
+        leaf.stop()
+        topotest.sleep(5, "nobody is there")
+        leaf.start()
+        _serves(leaf)
+
+    out, back = traffic(40, _event, ES_LEAVES, back=True)
+    PREFERENCE.update(leaf1=50000)
+    lost = {
+        "%s %s" % (what, way): 2 * got[what]["lost"]
+        for way, got in (("from the host", out), ("to the host", back))
+        for what in ("broadcast", "unicast")
+    }
+    record_property("lost, ms", str(lost))
+    topotest.logger.info("balance-xor all-active stop: %s", lost)
+    assert lost["broadcast to the host"] <= LACP + LINK, lost
+    assert lost["unicast to the host"] <= ROUTES, lost
 
 
 if __name__ == "__main__":
