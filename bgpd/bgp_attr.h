@@ -546,6 +546,9 @@ extern void bgp_packet_mpattr_prefix(struct stream *s, afi_t afi, safi_t safi,
 				     uint32_t addpath_tx_id, struct attr *attr,
 				     struct bgp_ls_nlri *ls_nlri,
 				     struct bgp_path_info *path);
+/* The family of the next hop that goes to peer. */
+extern afi_t bgp_packet_nexthop_afi(struct peer *peer, afi_t afi, safi_t safi,
+				    const struct attr *attr);
 extern size_t bgp_packet_mpattr_prefix_size(afi_t afi, safi_t safi,
 					    const struct prefix *p);
 extern void bgp_packet_mpattr_end(struct stream *s, size_t sizep);

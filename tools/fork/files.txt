@@ -156,6 +156,8 @@ bgpd/bgp_model_rules.c
 bgpd/bgp_model_vpn.c
 bgpd/bgp_neighbor_cfg.c
 bgpd/bgp_neighbor_cfg.h
+bgpd/bgp_next_hop_sent.c
+bgpd/bgp_next_hop_sent.h
 bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
 bgpd/bgp_own_as.c

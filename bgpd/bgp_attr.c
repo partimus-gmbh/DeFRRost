@@ -5436,8 +5436,7 @@ void bgp_attr_extcom_tunnel_type(struct attr *attr,
  * for IPv4 with extended next hop and for the link-state family, the
  * family itself where there is no next hop, else the attribute's.
  */
-static afi_t bgp_packet_nexthop_afi(struct peer *peer, afi_t afi, safi_t safi,
-				    const struct attr *attr)
+afi_t bgp_packet_nexthop_afi(struct peer *peer, afi_t afi, safi_t safi, const struct attr *attr)
 {
 	if (afi == AFI_IP && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
 			      safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
