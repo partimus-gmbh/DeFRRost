@@ -46,22 +46,104 @@ static void value_free(void *value)
 	XFREE(MTYPE_BGP_POLICY_VALUE, value);
 }
 
+/*
+ * What says the next hop of the route: the path in the table until an action
+ * of the policy set another one.
+ */
+static const struct attr *next_hop_attr(const struct bgp_policy_object *obj)
+{
+	return obj->next_hop_set || !obj->stored ? obj->path.attr : obj->stored;
+}
+
+/* An address as the prefix of a host, an IPv4 address in the IPv6 form as IPv4. */
+static void address_as_prefix(const struct ipaddr *address, struct prefix *host)
+{
+	struct ipaddr plain = *address;
+
+	if (IS_IPADDR_V6(&plain) && IS_MAPPED_IPV6(&plain.ipaddr_v6)) {
+		ipv4_mapped_ipv6_to_ipv4(&address->ipaddr_v6, &plain.ipaddr_v4);
+		SET_IPADDR_V4(&plain);
+	}
+	memset(host, 0, sizeof(*host));
+	host->family = ipaddr_family(&plain);
+	host->prefixlen = ipaddr_family(&plain) == AF_INET ? IPV4_MAX_BITLEN : IPV6_MAX_BITLEN;
+	if (IS_IPADDR_V4(&plain))
+		host->u.prefix4 = plain.ipaddr_v4;
+	else
+		host->u.prefix6 = plain.ipaddr_v6;
+}
+
+/*
+ * The next hops of the route, by their own family: a global and a link-local
+ * address, or one IPv4 address. A route without a next hop has the address 0
+ * of the family of its prefix.
+ */
+static unsigned int next_hops(const struct prefix *prefix, const struct bgp_policy_object *obj,
+			      struct prefix hops[2])
+{
+	const struct attr *attr = next_hop_attr(obj);
+	bool local = (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL ||
+		      attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV6_GLOBAL_AND_LL) &&
+		     !IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_local);
+	bool global = !IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global);
+	struct ipaddr hop = {};
+	unsigned int count = 0;
+
+	/*
+	 * An attribute that this router made has the length of an IPv6 next hop
+	 * (bgp_attr_default_set()), also for an IPv4 route.
+	 */
+	if ((BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr) && (global || local)) ||
+	    (prefix->family == AF_INET6 && attr->nexthop.s_addr == INADDR_ANY &&
+	     attr->mp_nexthop_global_in.s_addr == INADDR_ANY)) {
+		SET_IPADDR_V6(&hop);
+		hop.ipaddr_v6 = attr->mp_nexthop_global;
+		address_as_prefix(&hop, &hops[count++]);
+		if (local) {
+			hop.ipaddr_v6 = attr->mp_nexthop_local;
+			address_as_prefix(&hop, &hops[count++]);
+		}
+		return count;
+	}
+
+	SET_IPADDR_V4(&hop);
+	hop.ipaddr_v4 = attr->mp_nexthop_global_in.s_addr != INADDR_ANY
+				? attr->mp_nexthop_global_in
+				: attr->nexthop;
+	address_as_prefix(&hop, &hops[0]);
+	return 1;
+}
+
 static bool next_hop_address_holds(const void *value, const struct prefix *prefix,
 				   const void *object)
 {
+	struct prefix hops[2], asked;
+	unsigned int count = next_hops(prefix, object, hops);
+
+	address_as_prefix(value, &asked);
+	while (count--)
+		if (prefix_same(&hops[count], &asked))
+			return true;
 	return false;
 }
 
 static bool next_hop_prefix_list_holds(const void *value, const struct prefix *prefix,
 				       const void *object)
 {
+	const struct policy_prefix_list *list = value;
+	struct prefix hops[2];
+	unsigned int count = next_hops(prefix, object, hops);
+
+	while (list->set && count--)
+		if (policy_prefix_set_match(list->set, &hops[count], false))
+			return true;
 	return false;
 }
 
 static bool next_hop_blackhole_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	return next_hop_attr(object)->nh_type == NEXTHOP_TYPE_BLACKHOLE;
 }
 
 const struct policy_condition_type bgp_policy_next_hop_address = {
