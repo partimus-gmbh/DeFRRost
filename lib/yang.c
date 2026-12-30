@@ -1221,8 +1221,16 @@ LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t o
 
 LY_ERR yang_config_insert_tree(struct lyd_node **root, struct lyd_node *tree)
 {
+	struct lyd_node *other;
 	LY_ERR err;
 
+	while (*root && (other = yang_dnode_other_case(*root, tree->schema))) {
+		if (CHECK_FLAG(tree->flags, LYD_DEFAULT)) {
+			lyd_free_tree(tree);
+			return LY_SUCCESS;
+		}
+		yang_dnode_take(other, root);
+	}
 	err = lyd_insert_sibling(*root, tree, root);
 	if (err)
 		lyd_free_tree(tree);
