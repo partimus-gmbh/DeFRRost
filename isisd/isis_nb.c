@@ -8,12 +8,23 @@
 
 #include "northbound.h"
 #include "libfrr.h"
+#include "routemap.h"
 
 #include "isisd/isis_nb.h"
+
+/* A redistribution names no map with a value that is for another daemon alone. */
+static int isis_validate_candidate(const struct nb_config *candidate,
+				   const struct nb_config_cbs *changes, char *errmsg,
+				   size_t errmsg_len)
+{
+	return route_map_values_check(candidate, changes, errmsg, errmsg_len) ? NB_OK
+									      : NB_ERR_VALIDATION;
+}
 
 /* clang-format off */
 const struct frr_yang_module_info frr_isisd_info = {
 	.name = "frr-isisd",
+	.validate_candidate = isis_validate_candidate,
 	.nodes = {
 		{
 			.xpath = "/frr-isisd:isis/instance",
