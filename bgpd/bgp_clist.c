@@ -971,8 +971,8 @@ bool lcommunity_list_valid(const char *community, int style)
 				invalid++;
 
 			if (style == LARGE_COMMUNITY_LIST_STANDARD) {
-				if (*splits[i] == '-')
-					/* Must not be negative */
+				if (!isdigit((unsigned char)*splits[i]))
+					/* strtoul() takes white space and a sign */
 					invalid++;
 				else if (strtoul(splits[i], &endptr, 10)
 					 > UINT_MAX)
