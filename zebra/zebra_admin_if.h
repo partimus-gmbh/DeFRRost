@@ -57,6 +57,8 @@ struct zebra_if_lacp {
 	/* of one of its members that has a carrier */
 	bool partner;	  /* it hears one */
 	bool host_takes;  /* the bond gives it frames, and the host says that it takes them */
+	/* the host says that it sends by it, or the kernel did not answer about one of them */
+	bool host_sends;
 };
 extern struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port);
 /* The same without a look at the members: nothing is said of them */

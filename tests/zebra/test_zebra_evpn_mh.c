@@ -44,10 +44,12 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
+#include "zebra/zebra_evpn_mh_leave_if.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_run_file.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -315,12 +317,14 @@ static void check_vlans(const char *name, const char *want)
 /* The entry of the segment, as a commit has it. NULL: all-active and enabled. */
 static const struct zebra_es_conf *configured;
 
-/* There is no kernel to ask for the bond: it speaks no LACP */
+/* There is no kernel to ask for the bond: it speaks no LACP, until a case has it otherwise */
+static struct zebra_if_lacp bond_lacp;
+
 __typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp;
 
 struct zebra_if_lacp __wrap_zebra_if_bond_lacp(const struct zebra_if *bond_port)
 {
-	return (struct zebra_if_lacp){};
+	return bond_lacp;
 }
 
 /* zebra has read the links that are there */
@@ -2245,6 +2249,156 @@ static void hold_rows(void)
 	told[0] = '\0';
 }
 
+/* What this node does with the port in front of a stop, and what bgpd and the script hear */
+static void check_stop(const char *name, const char *want)
+{
+	static const char *const says[] = {
+		[ZAPI_EVPN_ES_DOWN] = "down",
+		[ZAPI_EVPN_ES_UP] = "up",
+		[ZAPI_EVPN_ES_WAITS] = "waits",
+	};
+	const struct zebra_evpn_es *es = port->es_info.es;
+	char path[MAXPATHLEN];
+
+	for (unsigned int i = 0; i < 3; i++)
+		events_run();
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s, %s",
+		   zebra_evpn_es_is_held(es) ? "held" : "not held", says[es->link_told],
+		   access(zebra_run_file_path(path, ZEVPN_LEAVE_FILE), F_OK) ? "no file" : "file");
+	check(name, want);
+}
+
+/* The bond of the port gets a link, or loses it */
+static void link_set(struct zebra_if *link, bool joins)
+{
+	link->zif_slave_type = joins ? ZEBRA_IF_SLAVE_BOND : ZEBRA_IF_SLAVE_NONE;
+	link->bondslave_info.bond_if = joins ? port->ifp : NULL;
+	if (joins) {
+		port->bond_info.mbr_zifs = list_new();
+		listnode_add(port->bond_info.mbr_zifs, link);
+	} else {
+		list_delete(&port->bond_info.mbr_zifs);
+	}
+}
+
+/* What holds the link down, beside the reasons that were there */
+static void check_link(const char *name, const struct zebra_if *link, uint32_t before,
+		       const char *want)
+{
+	snprintfrr(told, sizeof(told), "%s",
+		   link->admin.reasons == before ? "no more reason" : "one more reason");
+	check(name, want);
+}
+
+/* A pass over the filters has ended, and has seen all closed */
+static void pass_ends(void)
+{
+	const struct zevpn_dp_facts facts = {};
+	const struct zevpn_dp_evidence evidence = { .qdiscs = ZEVPN_DP_QDISCS_READ };
+	const struct zevpn_dp_pass pass = { .ended = 1 };
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
+
+	zebra_evpn_es_hold_pass(&view, 0);
+}
+
+/* A stop is asked for. One request lasts longer than all of this */
+static void stop_rows(void)
+{
+	struct zserv client = bgpd_new(session);
+	static struct zebra_es_conf whole;
+	struct zebra_evpn_es *es;
+	struct zebra_if *link;
+	uint32_t reasons;
+
+	links_read = true;
+	zmh_info->startup_delay_time = 0;
+	zebra_evpn_mh_hold_look();
+	bond_lacp = (struct zebra_if_lacp){
+		.speaks = true, .partner = true, .host_takes = true, .host_sends = true
+	};
+	segment_new();
+	late_begins(L_FROM_OPEN);
+	peer(1, true);
+	zserv_client_list_add_tail(&zrouter.client_list, &client);
+	zebra_evpn_mh_leave_init();
+	check_stop("stop: another node serves it, and the host hears LACP", "not held, up, file");
+	es = port->es_info.es;
+	es->hold.no_lacp = true;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: nothing tells the host of a segment that all nodes serve",
+		   "not held, up, no file");
+
+	late_begins(L_FROM_SINGLE_ACTIVE);
+	peer(1, false);
+	check_stop("stop: nobody else has the segment, and zebra need not be asked",
+		   "not held, up, no file");
+	peer(1, true);
+	check_stop("stop: another node serves it too", "not held, up, file");
+	check_form("stop: its VLAN is open", "closed, locked, whole");
+
+	zebra_evpn_mh_leave_asked();
+	check_stop("stop: the port is given up, and announced until it is closed",
+		   "held, up, file");
+	check_form("stop: its VLANs close", "closed, locked");
+	pass_ends();
+	check_stop("stop: it was seen closed", "held, down, file");
+
+	configure(false, false);
+	check_stop("stop: all nodes serve it now, and the host sends here", "held, waits, file");
+	late_attach(&esi);
+	es = port->es_info.es;
+	check_stop("stop: a segment that comes while the script waits", "held, waits, file");
+	link = dev_new("member1", ZEBRA_IF_OTHER)->info;
+	link_set(link, true);
+	reasons = link->admin.reasons;
+	zebra_evpn_es_hold_run(es);
+	check_link("stop: its link is not touched", link, reasons, "no more reason");
+	/* one node serves the whole port now, which tells a host without LACP by its link */
+	whole = *configured;
+	whole.port_active = true;
+	configured = &whole;
+	es->hold.no_lacp = true;
+	zebra_evpn_es_hold_run(es);
+	check_link("stop: its link goes down for that", link, reasons, "one more reason");
+	whole.port_active = false;
+	es->hold.no_lacp = false;
+	zebra_evpn_es_hold_run(es);
+	check_link("stop: and up again for LACP", link, reasons, "no more reason");
+	link_set(link, false);
+
+	es->hold.looked = es->hold.rows = true;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: the kernel has the sign to the host, which still sends",
+		   "held, waits, file");
+	bond_lacp.host_sends = false;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: the host has left", "held, down, no file");
+	peer(1, false);
+	check_stop("stop: the other node goes, and this one is on its way", "held, down, no file");
+
+	es->hold.no_lacp = true;
+	zebra_evpn_es_hold_run(es);
+	check_stop("stop: its bond ends LACP, and it goes on until zebra ends",
+		   "not held, up, no file");
+
+	/* nobody waits for this one */
+	peer(1, true);
+	configure(true, false);
+	late_attach(&esi);
+	check_stop("stop: a segment that comes when the script has gone on",
+		   "not held, up, no file");
+	zebra_evpn_mh_leave_ends();
+	check_stop("stop: zebra ends", "not held, up, no file");
+
+	peer(1, false);
+	settle();
+	zserv_client_list_del(&zrouter.client_list, &client);
+	bond_lacp = (struct zebra_if_lacp){};
+	links_read = false;
+	told[0] = '\0';
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/test_zebra_evpn_mh.XXXXXX";
@@ -2297,9 +2451,10 @@ int main(int argc, char **argv)
 	word_of_before_rows();
 	segment_leaves_rows();
 	late_walk();
+	hold_rows();
+	stop_rows();
 	end_rows();
 	line_rows();
-	hold_rows();
 	fflush(stdout);
 	rmdir(dir);
 

@@ -54,7 +54,7 @@ extern bool zebra_evpn_es_is_held(const struct zebra_evpn_es *es);
 /* The rows for LACP that the device needs for it, if it is a member of the segment's bond */
 extern void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev *dev);
 /* A pass over the filters has ended. */
-extern void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view);
+extern void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view, int64_t now);
 
 /*
  * Something changed of what is the same for all segments: the start of zebra is over, the

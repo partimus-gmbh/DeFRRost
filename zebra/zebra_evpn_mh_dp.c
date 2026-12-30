@@ -667,7 +667,7 @@ static void dp_pass_end(void)
 	dp_judge(&view);
 	if (zebra_evpn_mh_dp_lines())
 		event_add_event(zrouter.master, dp_lines_due, NULL, 0, &dp.t_lines);
-	zebra_evpn_es_hold_pass(&view);
+	zebra_evpn_es_hold_pass(&view, dp.now);
 	zebra_evpn_es_signal_pass(&view, dp.now);
 	zebra_evpn_lease_pass(&view, dp.now);
 	zevpn_teach_pass(dp.loop.start_over);

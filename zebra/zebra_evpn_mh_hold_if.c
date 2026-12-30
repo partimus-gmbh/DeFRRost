@@ -250,7 +250,7 @@ static bool hold_rows_seen(const struct zevpn_dp_view *view, const struct zebra_
 	return true;
 }
 
-void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view)
+void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zebra_evpn_es *es;
 	struct listnode *node;
