@@ -12,8 +12,7 @@
 
 #include "command.h"
 #include "darr.h"
-#include "plist.h"
-#include "plist_int.h"
+#include "orf_prefix_list.h"
 #include "policy_prefix_set.h"
 #include "stream.h"
 

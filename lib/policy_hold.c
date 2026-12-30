@@ -45,7 +45,6 @@ void policy_hold_engine_set(enum policy_kind kind, bool on)
 
 void policy_hold_step_set(void (*step)(void))
 {
-	assert(!step || !prefix_list_hooked());
 	daemon_step = step;
 }
 
@@ -162,8 +161,6 @@ static void release_hooks(struct policy_hold_rec *taken, const struct lyd_node *
 			continue;
 		if (rec->kind == POLICY_ACCESS_LIST)
 			access_list_hold_release(rec->afi, rec->name);
-		else if (rec->kind == POLICY_PREFIX_LIST)
-			prefix_list_hold_release(rec->afi, rec->name);
 	}
 }
 

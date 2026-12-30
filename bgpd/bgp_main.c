@@ -19,7 +19,6 @@
 #include "sigevent.h"
 #include "zclient.h"
 #include "filter.h"
-#include "plist.h"
 #include "policy_config.h"
 #include "policy_module.h"
 #include "stream.h"

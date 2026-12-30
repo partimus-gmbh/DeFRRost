@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Prefix list functions.
+/* The outbound route filters that a BGP neighbor sends (RFC 5292), as prefix lists.
  * Copyright (C) 1999 Kunihiro Ishiguro
  */
 
@@ -8,19 +8,10 @@
 #include "prefix.h"
 #include "command.h"
 #include "memory.h"
-#include "plist.h"
-#include "sockunion.h"
-#include "buffer.h"
-#include "log.h"
+#include "orf_prefix_list.h"
+#include "policy_object.h"
 #include "lib/json.h"
-#include "libfrr.h"
 
-#include <typesafe.h>
-#include "plist_int.h"
-#include "filter.h"
-#include "darr.h"
-#include "policy_hold.h"
-#include "policy_hold_engines.h"
 
 DEFINE_MTYPE_STATIC(LIB, PREFIX_LIST, "Prefix List");
 DEFINE_MTYPE_STATIC(LIB, MPREFIX_LIST_STR, "Prefix List Str");
@@ -47,102 +38,40 @@ struct pltrie_table {
 	struct pltrie_entry entries[PLC_LEN];
 };
 
-/* The hooks and the last change of one address family and space. */
-struct prefix_master {
-	/* The latest update. */
-	struct prefix_list *recent;
+/* The list of a name (lib/policy_object.h). */
+struct prefix_list {
+	struct policy_object obj;
+	char *name;
 
-	/* Hook function which is executed when new prefix_list is added. */
-	void (*add_hook)(struct prefix_list *);
+	int count;
 
-	/* Hook function which is executed when prefix_list is deleted. */
-	void (*delete_hook)(struct prefix_list *);
+	struct prefix_list_entry *head;
+	struct prefix_list_entry *tail;
 
-	/* number of bytes that have a trie level */
-	size_t trie_depth;
+	struct pltrie_table *trie;
 };
 
-/* Static structure of IPv4 prefix_list's master. */
-static struct prefix_master prefix_master_ipv4 = {
-	NULL, NULL, NULL, PLC_MAXLEVELV4,
+struct prefix_list_entry {
+	int64_t seq;
+
+	int le;
+	int ge;
+
+	enum prefix_list_type type;
+
+	struct prefix prefix;
+
+	struct prefix_list_entry *next;
+	struct prefix_list_entry *prev;
+
+	/* up the chain for best match search */
+	struct prefix_list_entry *next_best;
 };
 
-/* Static structure of IPv6 prefix-list's master. */
-static struct prefix_master prefix_master_ipv6 = {
-	NULL, NULL, NULL, PLC_MAXLEVELV6,
-};
-
-/* The master of the IPv4 lists that daemons make. */
-static struct prefix_master prefix_master_made_v4 = {
-	.trie_depth = PLC_MAXLEVELV4,
-};
-
-/* The master of the IPv6 lists that daemons make. */
-static struct prefix_master prefix_master_made_v6 = {
-	.trie_depth = PLC_MAXLEVELV6,
-};
-
-static struct prefix_master *prefix_master_get(afi_t afi, unsigned int space)
+/* The number of bytes that have a trie level. */
+static size_t trie_depth(const struct prefix_list *plist)
 {
-	bool made = space != POLICY_SPACE_CONFIG;
-
-	if (afi == AFI_IP)
-		return made ? &prefix_master_made_v4 : &prefix_master_ipv4;
-	if (afi == AFI_IP6)
-		return made ? &prefix_master_made_v6 : &prefix_master_ipv6;
-	return NULL;
-}
-
-static struct prefix_master *plist_master(const struct prefix_list *plist)
-{
-	return prefix_master_get(plist->obj.afi, plist->obj.space);
-}
-
-/* A list the operator configured: the maps name it. */
-static bool plist_configured(const struct prefix_list *plist)
-{
-	return plist->obj.space == POLICY_SPACE_CONFIG;
-}
-
-/*
- * The daemon's hooks of a list. Under the policy hold they record a
- * configured list instead: the hold calls them once per list when it ends.
- * A list a daemon makes is not configuration, nobody is told about it.
- */
-static bool plist_held(struct prefix_list *plist)
-{
-	return policy_hold_tell(POLICY_PREFIX_LIST, plist->obj.afi, plist->name);
-}
-
-static void plist_hook_add(struct prefix_list *plist)
-{
-	if (!plist_configured(plist))
-		return;
-	if (!plist_held(plist) && plist_master(plist)->add_hook)
-		plist_master(plist)->add_hook(plist);
-}
-
-static void plist_hook_delete(struct prefix_list *plist)
-{
-	if (!plist_configured(plist))
-		return;
-	if (!plist_held(plist) && plist_master(plist)->delete_hook)
-		plist_master(plist)->delete_hook(plist);
-}
-
-const struct policy_object *prefix_list_object(const struct prefix_list *plist)
-{
-	return &plist->obj;
-}
-
-const char *prefix_list_name(struct prefix_list *plist)
-{
-	return plist->name;
-}
-
-afi_t prefix_list_afi(struct prefix_list *plist)
-{
-	return plist->obj.afi;
+	return plist->obj.afi == AFI_IP ? PLC_MAXLEVELV4 : PLC_MAXLEVELV6;
 }
 
 static struct prefix_list *prefix_list_of(struct policy_object *obj)
@@ -227,7 +156,9 @@ static void prefix_list_entry_exchange(struct policy_object *obj, void *out, voi
 
 static void prefix_list_part_free(struct policy_object *obj, void *part)
 {
-	prefix_list_entry_free(part);
+	struct prefix_list_entry *pentry = part;
+
+	XFREE(MTYPE_PREFIX_LIST_ENTRY, pentry);
 }
 
 /* A part of a list is one entry (struct prefix_list_entry). */
@@ -243,72 +174,26 @@ static void __attribute__((_CONSTRUCTOR(1000))) prefix_list_object_setup(void)
 	policy_object_ops_set(POLICY_PREFIX_LIST, &prefix_list_object_ops);
 }
 
-unsigned int prefix_list_space_new(void)
+struct prefix_list *prefix_bgp_orf_lookup(afi_t afi, const char *name)
 {
-	static unsigned int last = PREFIX_LIST_SPACE_ORF;
+	struct policy_object *obj = policy_object_find(POLICY_PREFIX_LIST, afi,
+						       POLICY_SPACE_CONFIG, name);
 
-	return ++last;
-}
-
-static struct prefix_list *prefix_list_find(afi_t afi, unsigned int space, const char *name)
-{
-	struct policy_object *obj;
-
-	if (!name)
-		return NULL;
-	obj = policy_object_find(POLICY_PREFIX_LIST, afi, space, name);
 	return obj && obj->present ? prefix_list_of(obj) : NULL;
 }
 
-struct prefix_list *prefix_list_lookup(afi_t afi, const char *name)
+/* The first list of afi in the order of the names. */
+static struct prefix_list *prefix_list_first(afi_t afi)
 {
-	return prefix_list_find(afi, POLICY_SPACE_CONFIG, name);
-}
-
-struct prefix_list *prefix_bgp_orf_lookup(afi_t afi, const char *name)
-{
-	return prefix_list_find(afi, PREFIX_LIST_SPACE_ORF, name);
-}
-
-struct prefix_list *prefix_list_hold(afi_t afi, const char *name)
-{
-	return prefix_list_of(
-		policy_object_hold_name(POLICY_PREFIX_LIST, afi, POLICY_SPACE_CONFIG, name));
-}
-
-void prefix_list_release(struct prefix_list *plist)
-{
-	if (plist)
-		policy_object_release(&plist->obj);
-}
-
-struct prefix_list *prefix_list_live(struct prefix_list *plist)
-{
-	return plist && plist->obj.present ? plist : NULL;
-}
-
-void prefix_list_bind(struct prefix_list **held, afi_t afi, const char *name)
-{
-	struct prefix_list *old = *held;
-
-	/* name can be the one in old */
-	*held = name && *name ? prefix_list_hold(afi, name) : NULL;
-	prefix_list_release(old);
-}
-
-/* The list behind plist in the order of the names, the first one for NULL. */
-static struct prefix_list *prefix_list_next(afi_t afi, unsigned int space,
-					    struct prefix_list *plist)
-{
-	struct policy_object *obj = plist ? &plist->obj : NULL;
+	struct policy_object *obj = NULL;
 
 	do
-		obj = policy_object_next(POLICY_PREFIX_LIST, afi, space, obj);
+		obj = policy_object_next(POLICY_PREFIX_LIST, afi, POLICY_SPACE_CONFIG, obj);
 	while (obj && !obj->present);
 	return prefix_list_of(obj);
 }
 
-struct prefix_list_entry *prefix_list_entry_new(void)
+static struct prefix_list_entry *prefix_list_entry_new(void)
 {
 	struct prefix_list_entry *new;
 
@@ -316,62 +201,38 @@ struct prefix_list_entry *prefix_list_entry_new(void)
 	return new;
 }
 
-void prefix_list_entry_free(struct prefix_list_entry *pentry)
+static void prefix_list_entry_free(struct prefix_list_entry *pentry)
 {
 	XFREE(MTYPE_PREFIX_LIST_ENTRY, pentry);
 }
 
-struct prefix_list *prefix_list_get(afi_t afi, unsigned int space, const char *name)
+static struct prefix_list *prefix_list_get(afi_t afi, const char *name)
 {
-	struct prefix_list *plist = prefix_list_find(afi, space, name);
+	struct prefix_list *plist = prefix_bgp_orf_lookup(afi, name);
 
-	if (plist || !prefix_master_get(afi, space))
+	if (plist || (afi != AFI_IP && afi != AFI_IP6))
 		return plist;
-	return prefix_list_of(policy_object_define(POLICY_PREFIX_LIST, afi, space, name));
+	return prefix_list_of(
+		policy_object_define(POLICY_PREFIX_LIST, afi, POLICY_SPACE_CONFIG, name));
 }
 
-/* Nothing defines the list any more. The object stays for whoever holds it. */
-void prefix_list_delete(struct prefix_list *plist)
+/* Nothing defines the list any more. */
+static void prefix_list_delete(struct prefix_list *plist)
 {
 	policy_object_hold(&plist->obj);
 	while (plist->head)
 		policy_object_edit(&plist->obj, plist->head, NULL);
 	policy_object_undefine(&plist->obj);
-
-	/* Make sure master's recent changed prefix-list information is
-	   cleared. */
-	plist_master(plist)->recent = NULL;
-
-	plist_hook_delete(plist);
 	policy_object_release(&plist->obj);
 }
 
-void prefix_list_hold_release(int afi, const char *name)
-{
-	struct prefix_master *master = prefix_master_get(afi, POLICY_SPACE_CONFIG);
-	struct prefix_list *plist = prefix_list_of(
-		policy_object_find(POLICY_PREFIX_LIST, afi, POLICY_SPACE_CONFIG, name));
-
-	/* the commit has a list in hand that went in it, so the hook reads its name */
-	if (!master || !plist)
-		return;
-	if (plist->obj.present) {
-		if (master->add_hook)
-			master->add_hook(plist);
-	} else if (master->delete_hook)
-		master->delete_hook(plist);
-}
-
-static struct prefix_list_entry *
-prefix_list_entry_make(struct prefix *prefix, enum prefix_list_type type,
-		       int64_t seq, int le, int ge, bool any)
+static struct prefix_list_entry *prefix_list_entry_make(struct prefix *prefix,
+							enum prefix_list_type type, int64_t seq,
+							int le, int ge)
 {
 	struct prefix_list_entry *pentry;
 
 	pentry = prefix_list_entry_new();
-
-	if (any)
-		pentry->any = true;
 
 	prefix_copy(&pentry->prefix, prefix);
 	pentry->type = type;
@@ -382,30 +243,8 @@ prefix_list_entry_make(struct prefix *prefix, enum prefix_list_type type,
 	return pentry;
 }
 
-/* Add hook function. */
-void prefix_list_add_hook(void (*func)(struct prefix_list *plist))
-{
-	policy_hold_hook_check(func);
-	prefix_master_ipv4.add_hook = func;
-	prefix_master_ipv6.add_hook = func;
-}
-
-/* Delete hook function. */
-void prefix_list_delete_hook(void (*func)(struct prefix_list *plist))
-{
-	policy_hold_hook_check(func);
-	prefix_master_ipv4.delete_hook = func;
-	prefix_master_ipv6.delete_hook = func;
-}
-
-/* the setters write the hooks of all families */
-bool prefix_list_hooked(void)
-{
-	return prefix_master_ipv4.add_hook || prefix_master_ipv4.delete_hook;
-}
-
 /* Calculate new sequential number. */
-int64_t prefix_new_seq_get(struct prefix_list *plist)
+static int64_t prefix_new_seq_get(struct prefix_list *plist)
 {
 	int64_t maxseq;
 	int64_t newseq;
@@ -423,10 +262,10 @@ int64_t prefix_new_seq_get(struct prefix_list *plist)
 	return (newseq > UINT_MAX) ? UINT_MAX : newseq;
 }
 
-struct prefix_list_entry *
-prefix_list_entry_lookup(struct prefix_list *plist, struct prefix *prefix,
-			 enum prefix_list_type type, int64_t seq,
-			 int le, int ge)
+static struct prefix_list_entry *prefix_list_entry_lookup(struct prefix_list *plist,
+							  struct prefix *prefix,
+							  enum prefix_list_type type, int64_t seq,
+							  int le, int ge)
 {
 	struct prefix_list_entry *pentry;
 
@@ -461,9 +300,8 @@ static void trie_walk_affected(size_t validbits, struct pltrie_table *table,
 	}
 
 	mask = (1 << (8 - validbits)) - 1;
-	for (bwalk = byte & ~mask; bwalk <= byte + mask; bwalk++) {
+	for (bwalk = byte & ~mask; bwalk <= byte + mask; bwalk++)
 		fn(object, &table->entries[bwalk].up_chain);
-	}
 }
 
 static void trie_uninstall_fn(struct prefix_list_entry *object,
@@ -479,6 +317,7 @@ static void trie_uninstall_fn(struct prefix_list_entry *object,
 static int trie_table_empty(struct pltrie_table *table)
 {
 	size_t i;
+
 	for (i = 0; i < PLC_LEN; i++)
 		if (table->entries[i].next_table || table->entries[i].up_chain)
 			return 0;
@@ -488,7 +327,7 @@ static int trie_table_empty(struct pltrie_table *table)
 static void prefix_list_trie_del(struct prefix_list *plist,
 				 struct prefix_list_entry *pentry)
 {
-	size_t depth, maxdepth = plist_master(plist)->trie_depth;
+	size_t depth, maxdepth = trie_depth(plist);
 	uint8_t *bytes = pentry->prefix.u.val;
 	size_t validbits = pentry->prefix.prefixlen;
 	struct pltrie_table *table, **tables[PLC_MAXLEVEL];
@@ -496,6 +335,7 @@ static void prefix_list_trie_del(struct prefix_list *plist,
 	table = plist->trie;
 	for (depth = 0; validbits > PLC_BITS && depth < maxdepth - 1; depth++) {
 		uint8_t byte = bytes[depth];
+
 		assert(table->entries[byte].next_table);
 
 		tables[depth + 1] = &table->entries[byte].next_table;
@@ -508,59 +348,8 @@ static void prefix_list_trie_del(struct prefix_list *plist,
 			   trie_uninstall_fn);
 
 	for (; depth > 0; depth--)
-		if (trie_table_empty(*tables[depth])) {
+		if (trie_table_empty(*tables[depth]))
 			XFREE(MTYPE_PREFIX_LIST_TRIE, *tables[depth]);
-		}
-}
-
-bool prefix_list_holds(const struct prefix_list *plist, const struct prefix *prefix)
-{
-	size_t depth, maxdepth = plist_master(plist)->trie_depth;
-	const struct pltrie_table *table = plist->trie;
-	const uint8_t *bytes = prefix->u.val;
-	const struct prefix_list_entry *pentry;
-	size_t validbits = prefix->prefixlen;
-	uint8_t byte;
-
-	for (depth = 0; validbits > PLC_BITS && depth < maxdepth - 1; depth++) {
-		byte = bytes[depth];
-		if (!table->entries[byte].next_table)
-			return false;
-
-		table = table->entries[byte].next_table;
-		validbits -= PLC_BITS;
-	}
-
-	byte = bytes[depth];
-	if (validbits > PLC_BITS)
-		pentry = table->entries[byte].final_chain;
-	else
-		pentry = table->entries[byte].up_chain;
-
-	for (; pentry; pentry = pentry->next_best)
-		if (prefix_same(&pentry->prefix, prefix))
-			return true;
-
-	return false;
-}
-
-void prefix_list_entry_delete(struct prefix_list *plist,
-			      struct prefix_list_entry *pentry,
-			      int update_list)
-{
-	if (plist == NULL || pentry == NULL)
-		return;
-
-	policy_object_edit(&plist->obj, pentry, NULL);
-
-	if (update_list) {
-		plist_hook_delete(plist);
-
-		if (!plist->head && !plist->obj.remark)
-			prefix_list_delete(plist);
-		else
-			plist_master(plist)->recent = plist;
-	}
 }
 
 static void trie_install_fn(struct prefix_list_entry *object,
@@ -588,7 +377,7 @@ static void trie_install_fn(struct prefix_list_entry *object,
 static void prefix_list_trie_add(struct prefix_list *plist,
 				 struct prefix_list_entry *pentry)
 {
-	size_t depth = plist_master(plist)->trie_depth;
+	size_t depth = trie_depth(plist);
 	uint8_t *bytes = pentry->prefix.u.val;
 	size_t validbits = pentry->prefix.prefixlen;
 	struct pltrie_table *table;
@@ -608,8 +397,8 @@ static void prefix_list_trie_add(struct prefix_list *plist,
 	trie_walk_affected(validbits, table, *bytes, pentry, trie_install_fn);
 }
 
-struct prefix_list_entry *prefix_list_entry_find(const struct prefix_list *plist,
-						 struct prefix_list_entry *from, int64_t seq)
+static struct prefix_list_entry *prefix_list_entry_find(const struct prefix_list *plist,
+							struct prefix_list_entry *from, int64_t seq)
 {
 	struct prefix_list_entry *pentry = from && from->seq <= seq ? from : plist->head;
 
@@ -618,12 +407,6 @@ struct prefix_list_entry *prefix_list_entry_find(const struct prefix_list *plist
 	while (pentry && pentry->seq < seq)
 		pentry = pentry->next;
 	return pentry && pentry->seq == seq ? pentry : NULL;
-}
-
-void prefix_list_changed(struct prefix_list *plist)
-{
-	plist_hook_add(plist);
-	plist_master(plist)->recent = plist;
 }
 
 static void prefix_list_entry_add(struct prefix_list *plist, struct prefix_list_entry *pentry)
@@ -637,7 +420,6 @@ static void prefix_list_entry_add(struct prefix_list *plist, struct prefix_list_
 	/* Is there any same seq prefix list entry? */
 	replace = prefix_list_entry_find(plist, NULL, pentry->seq);
 	policy_object_edit(&plist->obj, replace, pentry);
-	prefix_list_changed(plist);
 }
 
 
@@ -653,8 +435,7 @@ static const char *prefix_list_type_str(struct prefix_list_entry *pentry)
 	}
 }
 
-static int prefix_list_entry_match(struct prefix_list_entry *pentry,
-				   const struct prefix *p, bool address_mode)
+static int prefix_list_entry_match(struct prefix_list_entry *pentry, const struct prefix *p)
 {
 	int ret;
 
@@ -664,9 +445,6 @@ static int prefix_list_entry_match(struct prefix_list_entry *pentry,
 	ret = prefix_match(&pentry->prefix, p);
 	if (!ret)
 		return 0;
-
-	if (address_mode)
-		return 1;
 
 	/* In case of le nor ge is specified, exact match is performed. */
 	if (!pentry->le && !pentry->ge) {
@@ -684,11 +462,7 @@ static int prefix_list_entry_match(struct prefix_list_entry *pentry,
 	return 1;
 }
 
-enum prefix_list_type prefix_list_apply_ext(
-	struct prefix_list *plist,
-	const struct prefix_list_entry **which,
-	union prefixconstptr object,
-	bool address_mode)
+enum prefix_list_type prefix_list_apply(struct prefix_list *plist, union prefixconstptr object)
 {
 	struct prefix_list_entry *pentry, *pbest = NULL;
 
@@ -698,26 +472,20 @@ enum prefix_list_type prefix_list_apply_ext(
 	size_t validbits = p->prefixlen;
 	struct pltrie_table *table;
 
-	if (plist == NULL || !plist->obj.present) {
-		if (which)
-			*which = NULL;
+	if (plist == NULL || !plist->obj.present)
 		return PREFIX_DENY;
-	}
 
-	if (plist->count == 0) {
-		if (which)
-			*which = NULL;
+	if (plist->count == 0)
 		return PREFIX_PERMIT;
-	}
 
-	depth = plist_master(plist)->trie_depth;
+	depth = trie_depth(plist);
 	table = plist->trie;
 	while (1) {
 		for (pentry = table->entries[*byte].up_chain; pentry;
 		     pentry = pentry->next_best) {
 			if (pbest && pbest->seq < pentry->seq)
 				continue;
-			if (prefix_list_entry_match(pentry, p, address_mode))
+			if (prefix_list_entry_match(pentry, p))
 				pbest = pentry;
 		}
 
@@ -738,59 +506,20 @@ enum prefix_list_type prefix_list_apply_ext(
 		     pentry = pentry->next_best) {
 			if (pbest && pbest->seq < pentry->seq)
 				continue;
-			if (prefix_list_entry_match(pentry, p, address_mode))
+			if (prefix_list_entry_match(pentry, p))
 				pbest = pentry;
 		}
 		break;
 	}
 
-	if (which) {
-		if (pbest)
-			*which = pbest;
-		else
-			*which = NULL;
-	}
-
-	if (pbest == NULL)
-		return PREFIX_DENY;
-
-	pbest->hitcnt++;
-	return pbest->type;
-}
-
-static void __attribute__((unused)) prefix_list_print(struct prefix_list *plist)
-{
-	struct prefix_list_entry *pentry;
-
-	if (plist == NULL)
-		return;
-
-	printf("ip prefix-list %s: %d entries\n", plist->name, plist->count);
-
-	for (pentry = plist->head; pentry; pentry = pentry->next) {
-		if (pentry->any)
-			printf("any %s\n", prefix_list_type_str(pentry));
-		else {
-			struct prefix *p;
-
-			p = &pentry->prefix;
-
-			printf("  seq %lld %s %pFX", (long long)pentry->seq,
-			       prefix_list_type_str(pentry), p);
-			if (pentry->ge)
-				printf(" ge %d", pentry->ge);
-			if (pentry->le)
-				printf(" le %d", pentry->le);
-			printf("\n");
-		}
-	}
+	return pbest ? pbest->type : PREFIX_DENY;
 }
 
 /* Return 1 when plist already include pentry policy. */
 static struct prefix_list_entry *
 prefix_entry_dup_check(struct prefix_list *plist, struct prefix_list_entry *new)
 {
-	size_t depth, maxdepth = plist_master(plist)->trie_depth;
+	size_t depth, maxdepth = trie_depth(plist);
 	uint8_t byte, *bytes = new->prefix.u.val;
 	size_t validbits = new->prefix.prefixlen;
 	struct pltrie_table *table;
@@ -827,31 +556,6 @@ prefix_entry_dup_check(struct prefix_list *plist, struct prefix_list_entry *new)
 	return NULL;
 }
 
-struct stream *prefix_bgp_orf_entry(struct stream *s, struct prefix_list *plist,
-				    uint8_t init_flag, uint8_t permit_flag,
-				    uint8_t deny_flag)
-{
-	struct prefix_list_entry *pentry;
-
-	if (!plist)
-		return s;
-
-	for (pentry = plist->head; pentry; pentry = pentry->next) {
-		uint8_t flag = init_flag;
-		struct prefix *p = &pentry->prefix;
-
-		flag |= (pentry->type == PREFIX_PERMIT ? permit_flag
-						       : deny_flag);
-		stream_putc(s, flag);
-		stream_putl(s, (uint32_t)pentry->seq);
-		stream_putc(s, (uint8_t)pentry->ge);
-		stream_putc(s, (uint8_t)pentry->le);
-		stream_put_prefix(s, p);
-	}
-
-	return s;
-}
-
 int prefix_bgp_orf_set(char *name, afi_t afi, struct orf_prefix *orfp,
 		       int permit, int set)
 {
@@ -869,16 +573,15 @@ int prefix_bgp_orf_set(char *name, afi_t afi, struct orf_prefix *orfp,
 	if (orfp->ge && orfp->le == (afi == AFI_IP ? 32 : 128))
 		orfp->le = 0;
 
-	plist = prefix_list_get(afi, PREFIX_LIST_SPACE_ORF, name);
+	plist = prefix_list_get(afi, name);
 	if (!plist)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	apply_mask(&orfp->p);
 
 	if (set) {
-		pentry = prefix_list_entry_make(
-			&orfp->p, (permit ? PREFIX_PERMIT : PREFIX_DENY),
-			orfp->seq, orfp->le, orfp->ge, false);
+		pentry = prefix_list_entry_make(&orfp->p, (permit ? PREFIX_PERMIT : PREFIX_DENY),
+						orfp->seq, orfp->le, orfp->ge);
 
 		if (prefix_entry_dup_check(plist, pentry)) {
 			prefix_list_entry_free(pentry);
@@ -894,7 +597,10 @@ int prefix_bgp_orf_set(char *name, afi_t afi, struct orf_prefix *orfp,
 		if (!pentry)
 			return CMD_WARNING_CONFIG_FAILED;
 
-		prefix_list_entry_delete(plist, pentry, 1);
+		policy_object_edit(&plist->obj, pentry, NULL);
+		/* a filter without entries is none */
+		if (!plist->head)
+			prefix_list_delete(plist);
 	}
 
 	return CMD_SUCCESS;
@@ -980,32 +686,10 @@ int prefix_bgp_show_prefix_list(struct vty *vty, afi_t afi, char *name,
 	return plist->count;
 }
 
-static void prefix_list_reset_afi(afi_t afi, unsigned int space)
-{
-	struct prefix_master *master = prefix_master_get(afi, space);
-	struct prefix_list *plist;
-
-	while ((plist = prefix_list_next(afi, space, NULL)))
-		prefix_list_delete(plist);
-	master->recent = NULL;
-}
-
-void prefix_list_init(void)
-{
-	policy_hold_engine_set(POLICY_PREFIX_LIST, true);
-}
-
 void prefix_list_reset(void)
 {
-	prefix_list_reset_afi(AFI_IP, POLICY_SPACE_CONFIG);
-	prefix_list_reset_afi(AFI_IP6, POLICY_SPACE_CONFIG);
-	prefix_list_reset_afi(AFI_IP, PREFIX_LIST_SPACE_ORF);
-	prefix_list_reset_afi(AFI_IP6, PREFIX_LIST_SPACE_ORF);
-}
+	struct prefix_list *plist;
 
-void prefix_list_terminate(void)
-{
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
-	prefix_list_reset();
+	while ((plist = prefix_list_first(AFI_IP)) || (plist = prefix_list_first(AFI_IP6)))
+		prefix_list_delete(plist);
 }

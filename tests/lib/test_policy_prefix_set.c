@@ -3,7 +3,7 @@
  * A set of prefixes and an ordered list of prefixes (lib/policy_prefix_set.c)
  * against a plain list that is walked from its front to its end: every prefix
  * length with every type and every bound, sets of nested and neighboring
- * prefixes, and large ones. The ordered list also against a prefix-list.
+ * prefixes, and large ones.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -11,8 +11,6 @@
 #include <zebra.h>
 
 #include "darr.h"
-#include "plist.h"
-#include "plist_int.h"
 #include "policy_prefix_set.h"
 
 static bool failed;
@@ -587,26 +585,11 @@ static void random_numbered(struct plain *entry, unsigned int i)
 		entry->ge = random_below((entry->le ? entry->le : host) + 1);
 }
 
-/* The same entry in a prefix-list of today. */
-static void configure(struct prefix_list *plist, const struct plain *entry)
-{
-	struct prefix_list_entry *configured = prefix_list_entry_new();
-
-	configured->seq = entry->number;
-	configured->type = entry->permit ? PREFIX_PERMIT : PREFIX_DENY;
-	configured->prefix = entry->prefix;
-	configured->ge = entry->ge;
-	configured->le = entry->le;
-	policy_object_edit(&plist->obj, NULL, configured);
-}
-
-static void ask_numbered(struct policy_prefix_set *set, struct prefix_list *const plists[2],
-			 const struct plain *list, const struct prefix *prefix, bool address)
+static void ask_numbered(struct policy_prefix_set *set, const struct plain *list,
+			 const struct prefix *prefix, bool address)
 {
 	const struct plain *want = numbered_decider(list, prefix, address);
-	struct prefix_list *plist = plists[prefix->family == AF_INET6];
 	uint32_t index = policy_prefix_set_decider(set, prefix, address);
-	const struct prefix_list_entry *which;
 	struct policy_prefix_entry entry;
 	bool permit = want && want->permit;
 
@@ -619,20 +602,12 @@ static void ask_numbered(struct policy_prefix_set *set, struct prefix_list *cons
 	}
 	expect(policy_prefix_set_match(set, prefix, address) == permit,
 	       "the verb of the one that decides");
-	/* a prefix-list without entries takes every prefix */
-	if (!plist->count)
-		return;
-	expect((prefix_list_apply_ext(plist, &which, prefix, address) == PREFIX_PERMIT) == permit,
-	       "a prefix-list with the same entries");
-	expect(!which == !want && (!want || which->seq == want->number),
-	       "the entry of a prefix-list");
 }
 
 static void check_numbered(void)
 {
-	unsigned int space = prefix_list_space_new(), round, i, count;
+	unsigned int round, i, count;
 	struct policy_prefix_builder *builder;
-	struct prefix_list *plists[2];
 	struct policy_prefix_set *set;
 	struct plain *list, *entry;
 	struct prefix prefix;
@@ -640,8 +615,6 @@ static void check_numbered(void)
 	for (round = 0; round < 3000; round++) {
 		list = NULL;
 		builder = policy_prefix_builder_new_ordered();
-		plists[0] = prefix_list_get(AFI_IP, space, "made");
-		plists[1] = prefix_list_get(AFI_IP6, space, "made");
 		count = 1 + random_below(round % 10 ? 12 : 255);
 		for (i = 0; i < count; i++) {
 			entry = darr_append(list);
@@ -650,7 +623,6 @@ static void check_numbered(void)
 								  entry->permit, &entry->prefix,
 								  entry->ge, entry->le),
 			       "an entry with a number is refused");
-			configure(plists[entry->prefix.family == AF_INET6], entry);
 		}
 		set = policy_prefix_builder_finish(builder, NULL);
 		expect(policy_prefix_set_count(set) == count, "the count of an ordered list");
@@ -662,11 +634,9 @@ static void check_numbered(void)
 			}
 			if (i % 2)
 				prefix.prefixlen = host_length(&prefix);
-			ask_numbered(set, plists, list, &prefix, i % 2);
+			ask_numbered(set, list, &prefix, i % 2);
 		}
 		policy_prefix_set_free(set);
-		prefix_list_delete(plists[0]);
-		prefix_list_delete(plists[1]);
 		darr_free(list);
 	}
 }
@@ -710,10 +680,9 @@ static void check_numbered_edges(void)
 	policy_prefix_set_free(set);
 }
 
-/* A prefix-list that is there and has no entry takes every prefix, one that is not there none. */
+/* A list that is there and has no entry takes every prefix, one that is not there none. */
 static void check_numbered_empty(void)
 {
-	struct prefix_list *plist = prefix_list_get(AFI_IP, prefix_list_space_new(), "empty");
 	struct policy_prefix_set *set =
 		policy_prefix_builder_finish(policy_prefix_builder_new_ordered(), NULL);
 	struct policy_prefix_builder *builder = policy_prefix_builder_new_ordered();
@@ -723,9 +692,8 @@ static void check_numbered_empty(void)
 	(void)str2prefix("10.0.0.1/32", &four);
 	(void)str2prefix("2001:db8::1/128", &six);
 	for (address = 0; address < 2; address++) {
-		expect((prefix_list_apply_ext(plist, NULL, &four, address) == PREFIX_PERMIT) ==
-			       policy_prefix_set_match(set, &four, address),
-		       "another answer than that of an empty prefix-list");
+		expect(policy_prefix_set_match(set, &four, address),
+		       "a list without entries denies");
 		expect(policy_prefix_set_match(set, &six, address), "the other family is denied");
 		expect(!policy_prefix_set_match(NULL, &four, address), "no list permits");
 	}
@@ -741,7 +709,6 @@ static void check_numbered_empty(void)
 		       !policy_prefix_set_match(set, &six, false),
 	       "a list with an entry permits what it does not name");
 	policy_prefix_set_free(set);
-	prefix_list_delete(plist);
 }
 
 static uint64_t hits_of(const struct policy_prefix_set *set, uint8_t shortest, uint8_t longest)
@@ -824,11 +791,11 @@ int main(int argc, char **argv)
 	check_hits();
 	result("the hits of an entry survive a new set");
 	check_numbered();
-	result("the lowest number of an ordered list decides, as in a prefix-list");
+	result("the lowest number of an ordered list decides");
 	check_numbered_edges();
 	result("the numbers and bounds of an ordered list at their ends");
 	check_numbered_empty();
-	result("an ordered list without entries takes everything, as a prefix-list does");
+	result("an ordered list without entries takes everything");
 	check_hits_of_ranges();
 	result("the hits of two ranges of one prefix go by their bounds");
 	return failed;

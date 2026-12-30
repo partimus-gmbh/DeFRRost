@@ -17,7 +17,6 @@
 #include "memory.h"
 #include "filter.h"
 #include "log.h"
-#include "plist.h"
 #include "policy_hold.h"
 #include "policy_module.h"
 #include "linklist.h"
@@ -9581,7 +9580,6 @@ void bgp_init(void)
 	bgp_filter_init();
 
 	/* Prefix list initialize.*/
-	prefix_list_init();
 
 	/* What a commit changes of the policies and lists reaches bgpd in one step. */
 	policy_module_start(&bgp_policy_daemon, NULL);

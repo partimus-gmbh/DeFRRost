@@ -17,7 +17,6 @@
 #include "lib_vty.h"
 #include "linklist.h"
 #include "northbound.h"
-#include "plist.h"
 #include "policy_hold.h"
 #include "privs.h"
 #include "qobj.h"

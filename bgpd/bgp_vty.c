@@ -15,7 +15,6 @@
 #include "lib/zclient.h"
 #include "lib/printfrr.h"
 #include "prefix.h"
-#include "plist.h"
 #include "policy_vty.h"
 #include "buffer.h"
 #include "linklist.h"

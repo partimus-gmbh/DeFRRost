@@ -91,6 +91,7 @@ lib_libfrr_la_SOURCES = \
 	lib/model_driven.c \
 	lib/module.c \
 	lib/mpls.c \
+	lib/orf_prefix_list.c \
 	lib/srv6.c \
 	lib/netlink_parser.c \
 	lib/network.c \
@@ -105,7 +106,6 @@ lib_libfrr_la_SOURCES = \
 	lib/ntop.c \
 	lib/openbsd-tree.c \
 	lib/pid_output.c \
-	lib/plist.c \
 	lib/policy_chain.c \
 	lib/policy_change.c \
 	lib/policy_check.c \
@@ -303,6 +303,7 @@ nobase_pkginclude_HEADERS += \
 	lib/module.h \
 	lib/monotime.h \
 	lib/mpls.h \
+	lib/orf_prefix_list.h \
 	lib/srv6.h \
 	lib/netlink_parser.h \
 	lib/network.h \
@@ -315,7 +316,6 @@ nobase_pkginclude_HEADERS += \
 	lib/northbound_order.h \
 	lib/openbsd-queue.h \
 	lib/openbsd-tree.h \
-	lib/plist.h \
 	lib/policy_chain.h \
 	lib/policy_change.h \
 	lib/policy_check.h \
@@ -403,7 +403,6 @@ nobase_nodist_pkginclude_HEADERS += \
 noinst_HEADERS += \
 	lib/clippy.h \
 	lib/frregex_real.h \
-	lib/plist_int.h \
 	lib/policy_hold_engines.h \
 	lib/printf/printfcommon.h \
 	lib/printf/printflocal.h \

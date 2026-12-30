@@ -18,7 +18,6 @@
 #include "linklist.h"
 #include "memory.h"
 #include "northbound.h"
-#include "plist.h"
 #include "privs.h"
 #include "vrf.h"
 #include "vty.h"

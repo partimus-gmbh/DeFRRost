@@ -37,7 +37,7 @@
 #include "mgmt_be_client.h"
 #include "mgmt_be_daemon.h"
 #include "filter.h"
-#include "plist.h"
+#include "orf_prefix_list.h"
 
 #include "lib/config_paths.h"
 
@@ -1246,14 +1246,11 @@ void frr_early_fini(void)
 
 	/*
 	 * The daemon tears its state down next, and a list it deletes on the
-	 * way (AutoRP's group lists in pimd, BGP's ORF lists) must not call
-	 * back into that state: the lists' hooks end here, the lists themselves
-	 * in frr_fini().
+	 * way must not call back into that state: the hooks of the access lists
+	 * end here, the lists themselves in frr_fini().
 	 */
 	access_list_add_hook(NULL);
 	access_list_delete_hook(NULL);
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
 }
 
 void frr_fini(void)
@@ -1267,7 +1264,7 @@ void frr_fini(void)
 	 * (mgmtd sends them to every backend): it frees them here.
 	 */
 	access_list_terminate();
-	prefix_list_terminate();
+	prefix_list_reset();
 
 	frr_memory_fini();
 

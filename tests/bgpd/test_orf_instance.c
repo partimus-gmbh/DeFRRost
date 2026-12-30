@@ -10,7 +10,7 @@
 
 #include "frr_pthread.h"
 #include "memory.h"
-#include "plist.h"
+#include "orf_prefix_list.h"
 #include "privs.h"
 #include "sockunion.h"
 #include "stream.h"

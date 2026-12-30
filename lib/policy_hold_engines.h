@@ -30,7 +30,6 @@ extern void policy_hold_engine_set(enum policy_kind kind, bool on);
 extern void policy_hold_hook_check(bool set);
 /* A hook of the engine is set. */
 extern bool access_list_hooked(void);
-extern bool prefix_list_hooked(void);
 
 /*
  * The access-list afi/name changed: its add hook gets the list when it
@@ -38,8 +37,6 @@ extern bool prefix_list_hooked(void);
  * kept list is freed.
  */
 extern void access_list_hold_release(int afi, const char *name);
-/* The same for the prefix-list afi/name. */
-extern void prefix_list_hold_release(int afi, const char *name);
 
 #ifdef __cplusplus
 }

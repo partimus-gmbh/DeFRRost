@@ -1467,6 +1467,7 @@ static inline bool bgp_nexthop_has_link_local(const struct bgp_nexthop *nh)
 enum update_type { UPDATE_TYPE_NONE, UPDATE_TYPE_WITHDRAW, UPDATE_TYPE_ADVERTISE };
 
 #include "filter.h"
+#include "orf_prefix_list.h"
 
 /* BGP filter structure. */
 struct bgp_filter {

@@ -18,7 +18,6 @@
 #include "sockunion.h" /* for inet_ntop () */
 #include "sockopt.h"
 #include "linklist.h"
-#include "plist.h"
 #include "queue.h"
 #include "filter.h"
 #include "lib_errors.h"
