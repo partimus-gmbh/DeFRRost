@@ -329,3 +329,69 @@ void bgp_attr_evpn_na_flag(struct attr *attr, bool *proxy)
 		}
 	}
 }
+
+/* The next value of a type and sub-type from *index on, NULL for none. */
+static const uint8_t *next_of_kind(const struct ecommunity *ecom, uint32_t *index, uint8_t type,
+				   uint8_t sub_type)
+{
+	const uint8_t *octets;
+
+	while (ecom && *index < ecom->size) {
+		octets = ecom->val + (*index)++ * ECOMMUNITY_SIZE;
+		if (octets[0] == type && octets[1] == sub_type)
+			return octets;
+	}
+	return NULL;
+}
+
+/* Both are sorted. */
+static bool kind_differs(const struct ecommunity *a, const struct ecommunity *b, uint8_t type,
+			 uint8_t sub_type)
+{
+	uint32_t index_a = 0, index_b = 0;
+	const uint8_t *in_a, *in_b;
+
+	do {
+		in_a = next_of_kind(a, &index_a, type, sub_type);
+		in_b = next_of_kind(b, &index_b, type, sub_type);
+		if (!in_a != !in_b || (in_a && memcmp(in_a, in_b, ECOMMUNITY_SIZE)))
+			return true;
+	} while (in_a);
+	return false;
+}
+
+void bgp_attr_ecommunity_changed(struct attr *attr, const struct ecommunity *before)
+{
+	const struct ecommunity *now = bgp_attr_get_ecommunity(attr);
+	bgp_encap_types encap = now ? BGP_ENCAP_TYPE_VXLAN : BGP_ENCAP_TYPE_RESERVED;
+	struct ethaddr mac;
+	bool proxy = false;
+
+	if (kind_differs(before, now, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC))
+		bgp_attr_set_rmac(attr, bgp_attr_rmac(attr, &mac) ? &mac : NULL);
+
+	if (kind_differs(before, now, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY)) {
+		bgp_attr_set_evpn_flags(attr,
+					bgp_attr_get_evpn_flags(attr) & ~ATTR_EVPN_FLAG_STICKY);
+		bgp_attr_set_mm_seqnum(attr, bgp_attr_mac_mobility_seqnum(attr));
+	}
+
+	if (kind_differs(before, now, ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_EVPN_SUBTYPE_DEF_GW))
+		bgp_attr_default_gw(attr);
+
+	if (kind_differs(before, now, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ND)) {
+		bgp_attr_set_evpn_flags(attr,
+					bgp_attr_get_evpn_flags(attr) &
+						~(ATTR_EVPN_FLAG_ARP_ND | ATTR_EVPN_FLAG_ROUTER |
+						  ATTR_EVPN_FLAG_OVERRIDE |
+						  ATTR_EVPN_FLAG_IMMUTABLE));
+		bgp_attr_evpn_na_flag(attr, &proxy);
+		bgp_attr_set_es_flags(attr, (bgp_attr_get_es_flags(attr) & ~ATTR_ES_PROXY_ADVERT) |
+						    (proxy ? ATTR_ES_PROXY_ADVERT : 0));
+	}
+
+	if (kind_differs(before, now, ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP)) {
+		bgp_attr_extcom_tunnel_type(attr, &encap);
+		attr->encap_tunneltype = encap;
+	}
+}

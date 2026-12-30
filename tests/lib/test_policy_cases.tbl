@@ -935,3 +935,398 @@ bind rib-policy ipv4-unicast P
 case end-of-the-policy-that-is-asked
 data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"policy":"Q"},"action":{"type":"reject"}}],"default-action":{"type":"accept"}},{"name":"Q","entry":[{"name":"b","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind rib-policy ipv4-unicast P
+
+case ospf-metric-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":0}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+bind ospf6-redistribute ipv6-unicast P
+
+case ospf-metric-highest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":16777215}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+bind ospf6-redistribute ipv6-unicast P
+
+case ospf-metric-above-the-field-set
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf6-metric-above-the-field-set
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf-metric-above-the-field-add
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf6-metric-above-the-field-add
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf-metric-above-the-field-subtract
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"subtract":4294967295}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf6-metric-above-the-field-subtract
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"subtract":4294967295}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf-bounds
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"minimum":10,"maximum":16777215}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+
+case ospf-minimum-above-the-field
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"minimum":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused The metric of an external OSPF route ends at 16777215
+
+case ospf-maximum-above-the-field
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"maximum":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused The metric of an external OSPF route ends at 16777215
+
+case ospf-metric-set-igp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-set-aigp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"aigp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-set-rtt
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"round-trip-time"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-add-rtt
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":"round-trip-time"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-subtract-rtt
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"subtract":"round-trip-time"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf6-metric-set-igp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case isis-metric-set-igp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv6-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case igp-metric-beside-bgp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+bind export-policy ipv4-unicast P
+
+case ospf-metric-in-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"accept","metric":{"set":"igp"}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P": igp, aigp and round-trip-time are metrics of BGP
+
+case isis-metric-highest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":4261412864}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+bind isis-redistribute ipv6-unicast P
+
+case isis-metric-above-the-highest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":4261412865}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+refused The metric of an IS-IS route ends at 4261412864
+
+case isis-metric-in-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"accept","metric":{"set":4294967295}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+refused The metric of an IS-IS route ends at 4261412864
+
+case isis-metric-add
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+refused isisd sets the metric and changes nothing else
+
+case ospf6-metric-minimum
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"minimum":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6d changes the metric (set, add or subtract)
+
+case ospf-metric-of-an-asked-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"policy":"Q"},"action":{"type":"accept"}}]},{"name":"Q","entry":[{"name":"b","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a", policy "Q", entry "b": igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-for-another-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"family":["ipv6-unicast"]},"action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+
+case ospf-default-only-asks
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"tag":7,"next-hop":{"address":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-default-originate ipv4-unicast P
+
+case ospf-default-with-a-change
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":7}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-default-originate ipv4-unicast P
+refused This policy only decides
+
+case ospf-open-end
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"tag":7},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+bind ospf-default-originate ipv4-unicast P
+
+case multicast-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"192.0.2.1","group-address":"232.1.1.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+
+case multicast-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"2001:db8::1","group-address":"ff3e::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv6-multicast P
+
+case multicast-source-of-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"2001:db8::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+refused an IPv6 address is never one of them
+
+case multicast-group-of-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"group-address":"ff3e::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+refused an IPv6 address is never one of them
+
+case multicast-source-of-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv6-multicast P
+refused an IPv4 address is never one of them
+
+case multicast-group-of-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"group-address":"232.1.1.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv6-multicast P
+refused an IPv4 address is never one of them
+
+case multicast-condition-of-a-route
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"tag":1},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+refused A filter of multicast groups asks for multicast and policy
+
+case second-policy-that-is-asked
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"policy":"Q"},"action":{"type":"accept"}},{"name":"b","from":{"policy":"R"},"action":{"type":"accept"}}]},{"name":"Q","entry":[{"name":"q","from":{"tag":1},"action":{"type":"accept"}}]},{"name":"R","entry":[{"name":"r","from":{"protocol":"bgp"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused import-policy "P", entry "b", policy "R", entry "r": Every received route is from BGP.
+
+case ten-deep-with-the-longest-names
+data {"frr-policy:policy":{"policy-statement":[{"name":"P0-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e0-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P1-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P1-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e1-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P2-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P2-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e2-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P3-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P3-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e3-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P4-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P4-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e4-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P5-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P5-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e5-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P6-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P6-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e6-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P7-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P7-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e7-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P8-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P8-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e8-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P9-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P9-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e9-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"policy":"P10-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"},"action":{"type":"accept"}}]},{"name":"P10-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp","entry":[{"name":"e10-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","from":{"protocol":"bgp"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P0-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+refused import-policy "P0-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e0-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P1-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e1-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P2-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e2-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P3-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e3-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P4-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e4-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P5-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e5-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P6-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e6-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P7-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e7-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P8-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e8-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P9-ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e9-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", policy "P10-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", entry "e10-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": Every received route is from BGP.
+
+case received-from-group-like-local
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"received-from":{"group":"local"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case sent-to-group-like-local
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"sent-to":{"group":"local"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case received-from-interface-like-local
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"received-from":{"interface":"local"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case sent-to-interface-like-local
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"sent-to":{"interface":"local"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case received-from-group-like-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"received-from":{"group":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case sent-to-group-like-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"sent-to":{"group":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case received-from-interface-like-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"received-from":{"interface":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case sent-to-interface-like-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"sent-to":{"interface":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case received-from-group-like-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"received-from":{"group":"2001:db8::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case sent-to-group-like-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"sent-to":{"group":"2001:db8::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case received-from-interface-like-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"received-from":{"interface":"2001:db8::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case sent-to-interface-like-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"sent-to":{"interface":"2001:db8::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case source-address-this-host
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"0.0.0.0"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused No packet can have this source address
+
+case source-address-link-local-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.254.0.0"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused No packet can have this source address
+
+case source-address-link-local-ipv4-last
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.254.255.255"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused No packet can have this source address
+
+case source-address-before-link-local-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.253.255.255"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-behind-link-local-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.255.0.0"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-that-zebra-decides-loopback
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"127.0.0.1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-that-zebra-decides-multicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"224.0.0.1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-unspecified-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"::"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-loopback-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-behind-loopback-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"::2"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-link-local-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"fe80::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-link-local-ipv6-last
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"febf:ffff::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-before-link-local-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"fe7f::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-behind-link-local-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"fec0::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-multicast-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"ff02::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-multicast-ipv6-first
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"ff00::"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-before-multicast-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"feff::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-other-writing-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"FE80:0:0:0:0:0:0:1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-loopback-in-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept"}}],"default-action":{"type":"accept","source-address":"::1"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case link-bandwidth-of-100-gigabit
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value","bandwidth":100000}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case link-bandwidth-largest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value","bandwidth":4294967295}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case link-bandwidth-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{},"action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value","bandwidth":0}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema is out of the allowed range
+
+case default-originate-of-labeled-routes
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"set":5}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind default-originate ipv4-labeled-unicast P
+bind default-originate ipv6-labeled-unicast P
+
+case next-hop-on-default-originate-of-labeled-routes
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.9"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind default-originate ipv4-labeled-unicast P
+refused The next hop of the default route is this router.
+
+case label-index-on-default-originate-of-labeled-routes
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","label-index":7}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind default-originate ipv4-labeled-unicast P
+refused The default route has no such field.
+
+case ospf6-forwarding-address
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","forwarding-address":"2001:db8::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+
+case multicast-lists-and-interfaces
+data {"frr-policy:policy":{"prefix-list":[{"name":"SOURCES","prefix":[{"ip-prefix":"192.0.2.0/24","type":"orlonger"}]},{"name":"GROUPS","prefix":[{"ip-prefix":"232.0.0.0/8","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"multicast":{"source-prefix-list":"SOURCES","group-prefix-list":"GROUPS","interface":"eth0","source-interface":"eth1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+
+case every-attribute-asked
+data {"frr-policy:policy":{"as-path-list":[{"name":"AS","entry":[{"name":"b","action":"deny","regular-expression":"^64501$"},{"name":"a","action":"permit","regular-expression":"^645"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"metric":0},"action":{"type":"accept"}},{"name":"e2","from":{"metric":4294967295,"local-preference":200},"action":{"type":"accept"}},{"name":"e3","from":{"origin":"igp"},"action":{"type":"accept"}},{"name":"e4","from":{"origin":"egp"},"action":{"type":"accept"}},{"name":"e5","from":{"origin":"incomplete"},"action":{"type":"accept"}},{"name":"e6","from":{"as-path":{"list":"AS"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+
+case every-neighbor-asked
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"received-from":{"address":"192.0.2.1"}},"action":{"type":"accept"}},{"name":"e2","from":{"received-from":{"address":"2001:db8::1"}},"action":{"type":"accept"}},{"name":"e3","from":{"received-from":{"interface":"eth0"}},"action":{"type":"accept"}},{"name":"e4","from":{"received-from":{"group":"PEERS"}},"action":{"type":"accept"}},{"name":"e5","from":{"received-from":{"prefix-list":"V4"}},"action":{"type":"accept"}},{"name":"e6","from":{"received-from":{"this-router":[null]}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case every-validation-asked
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"rpki":"valid"},"action":{"type":"accept"}},{"name":"e2","from":{"rpki-extended-community":"valid"},"action":{"type":"accept"}},{"name":"e3","from":{"rpki":"invalid"},"action":{"type":"accept"}},{"name":"e4","from":{"rpki-extended-community":"invalid"},"action":{"type":"accept"}},{"name":"e5","from":{"rpki":"notfound"},"action":{"type":"accept"}},{"name":"e6","from":{"rpki-extended-community":"notfound"},"action":{"type":"accept"}},{"name":"e7","from":{"aspa":{"direction":"upstream","state":"valid"}},"action":{"type":"accept"}},{"name":"e8","from":{"aspa":{"direction":"upstream","state":"invalid"}},"action":{"type":"accept"}},{"name":"e9","from":{"aspa":{"direction":"upstream","state":"unknown"}},"action":{"type":"accept"}},{"name":"e10","from":{"aspa":{"direction":"downstream","state":"valid"}},"action":{"type":"accept"}},{"name":"e11","from":{"aspa":{"direction":"downstream","state":"invalid"}},"action":{"type":"accept"}},{"name":"e12","from":{"aspa":{"direction":"downstream","state":"unknown"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+
+case every-vpn-dataplane-asked
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"vpn-dataplane":"mpls"},"action":{"type":"accept"}},{"name":"e2","from":{"vpn-dataplane":"srv6"},"action":{"type":"accept"}},{"name":"e3","from":{"vpn-dataplane":"vxlan"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+
+case every-evpn-field-asked
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"evpn":{"gateway-ip":{"address":"192.0.2.9"}}},"action":{"type":"accept"}},{"name":"e2","from":{"evpn":{"gateway-ip":{"none":[null]}}},"action":{"type":"accept"}},{"name":"e3","from":{"evpn":{"route-type":["ethernet-ad"]}},"action":{"type":"accept"}},{"name":"e4","from":{"evpn":{"route-type":["inclusive-multicast","ethernet-segment"]}},"action":{"type":"accept"}},{"name":"e5","from":{"evpn":{"route-distinguisher":{"as2":{"administrator":64500,"assigned-number":100000}}}},"action":{"type":"accept"}},{"name":"e6","from":{"evpn":{"route-distinguisher":{"ipv4":{"administrator":"192.0.2.1","assigned-number":7}}}},"action":{"type":"accept"}},{"name":"e7","from":{"evpn":{"route-distinguisher":{"as4":{"administrator":4200000000,"assigned-number":8}}}},"action":{"type":"accept"}},{"name":"e8","from":{"evpn":{"rt2-mpls-label1":100}},"action":{"type":"accept"}},{"name":"e9","from":{"evpn":{"rt2-mpls-label2":101}},"action":{"type":"accept"}},{"name":"e10","from":{"evpn":{"rt2-mpls-label2":"none"}},"action":{"type":"accept"}},{"name":"e11","from":{"evpn":{"rt5-mpls-label":102}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy l2vpn-evpn P
+
+case every-community-changed
+data {"frr-policy:policy":{"community-list":[{"name":"CL","well-known":["no-export","blackhole"]}],"community-regex-list":[{"name":"CR","regular-expression":["^64500:"]}],"large-community-list":[{"name":"LL","large-community":[{"global-admin":64500,"local-data-1":1,"local-data-2":2}]}],"large-community-regex-list":[{"name":"LR","regular-expression":["^64500:1:"]}],"extended-community-list":[{"name":"EL","color":[7]}],"extended-community-regex-list":[{"name":"ER","regular-expression":["^RT:64500:"]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","community":{"set":{"community":[{"global-admin":64500,"local-admin":1}],"well-known":["no-export"],"list":"CL"}},"large-community":{"set":{"large-community":[{"global-admin":64500,"local-data-1":1,"local-data-2":2}],"list":"LL"}},"extended-community":{"set":{"route-target":{"as2":[{"global-admin":64500,"local-admin":100000}],"ipv4":[{"global-admin":"192.0.2.1","local-admin":2}],"as4":[{"global-admin":4200000000,"local-admin":3}]},"route-origin":{"as2":[{"global-admin":64500,"local-admin":4}],"ipv4":[{"global-admin":"192.0.2.2","local-admin":5}],"as4":[{"global-admin":4200000001,"local-admin":6}]},"node-target":{"router-id":["192.0.2.3"]},"color":[100],"raw":[{"type":"0x06","sub-type":"0x00","value":["0x000000000001"]}],"list":"EL"}}}},{"name":"e2","action":{"type":"accept","community":{"remove":{"community":[{"global-admin":64500,"local-admin":2}],"list":"CL","regex-list":"CR"},"add":{"well-known":["no-peer"],"list":"CL"}},"large-community":{"remove":{"large-community":[{"global-admin":64500,"local-data-1":3,"local-data-2":4}],"list":"LL","regex-list":"LR"},"add":{"large-community":[{"global-admin":64500,"local-data-1":5,"local-data-2":6}],"list":"LL"}},"extended-community":{"remove":{"route-target":{"as2":[{"global-admin":64500,"local-admin":100000}],"ipv4":[{"global-admin":"192.0.2.1","local-admin":2}],"as4":[{"global-admin":4200000000,"local-admin":3}]},"route-origin":{"as2":[{"global-admin":64500,"local-admin":4}],"ipv4":[{"global-admin":"192.0.2.2","local-admin":5}],"as4":[{"global-admin":4200000001,"local-admin":6}]},"node-target":{"router-id":["192.0.2.3"]},"color":[100],"raw":[{"type":"0x06","sub-type":"0x00","value":["0x000000000001"]}],"list":"EL","regex-list":"ER"},"add":{"route-target":{"as2":[{"global-admin":64500,"local-admin":100000}],"ipv4":[{"global-admin":"192.0.2.1","local-admin":2}],"as4":[{"global-admin":4200000000,"local-admin":3}]},"route-origin":{"as2":[{"global-admin":64500,"local-admin":4}],"ipv4":[{"global-admin":"192.0.2.2","local-admin":5}],"as4":[{"global-admin":4200000001,"local-admin":6}]},"node-target":{"router-id":["192.0.2.3"]},"color":[100],"raw":[{"type":"0x06","sub-type":"0x00","value":["0x000000000001"]}],"list":"EL"}}}},{"name":"e3","action":{"type":"accept","community":{"remove":{"all":[null]}},"large-community":{"remove":{"all":[null]}},"extended-community":{"remove":{"all":[null]}}}},{"name":"e4","action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"value","bandwidth":1000}}}},{"name":"e5","action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"cumulative"}}}},{"name":"e6","action":{"type":"accept","extended-community":{"link-bandwidth":{"type":"number-of-multipaths","non-transitive":[null]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+
+case every-number-changed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","metric":{"set":"igp"}}},{"name":"e2","action":{"type":"accept","metric":{"set":"aigp"}}},{"name":"e3","action":{"type":"accept","metric":{"set":"round-trip-time"}}},{"name":"e4","action":{"type":"accept","metric":{"set":10}}},{"name":"e5","action":{"type":"accept","metric":{"add":"round-trip-time"}}},{"name":"e6","action":{"type":"accept","metric":{"subtract":"round-trip-time"}}},{"name":"e7","action":{"type":"accept","local-preference":{"set":"round-trip-time"}}},{"name":"e8","action":{"type":"accept","local-preference":{"add":"round-trip-time"}}},{"name":"e9","action":{"type":"accept","local-preference":{"subtract":"round-trip-time"}}},{"name":"e10","action":{"type":"accept","metric":{"add":11}}},{"name":"e11","action":{"type":"accept","metric":{"subtract":11}}},{"name":"e12","action":{"type":"accept","local-preference":{"set":11}}},{"name":"e13","action":{"type":"accept","local-preference":{"add":11}}},{"name":"e14","action":{"type":"accept","local-preference":{"subtract":11}}},{"name":"e15","action":{"type":"accept","aigp-metric":{"set":"igp"}}},{"name":"e16","action":{"type":"accept","aigp-metric":{"set":"5000000000"}}},{"name":"e17","action":{"type":"accept","aigp-metric":{"add":"6000000000"}}},{"name":"e18","action":{"type":"accept","aigp-metric":{"remove":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+
+case every-attribute-changed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","origin":"igp"}},{"name":"e2","action":{"type":"accept","origin":"egp"}},{"name":"e3","action":{"type":"accept","origin":"incomplete"}},{"name":"e4","action":{"type":"accept","color":7,"table":100,"weight":3,"distance":9,"tag":5}},{"name":"e5","action":{"type":"accept","originator-id":"192.0.2.4","atomic-aggregate":[null],"aggregator":{"as-number":64500,"address":"192.0.2.5"}}},{"name":"e6","action":{"type":"accept","label-index":4}},{"name":"e7","action":{"type":"accept","l3vpn-encapsulation":"gre"}},{"name":"e8","action":{"type":"accept","l3vpn-encapsulation":"gretap"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+
+case every-evpn-field-changed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","evpn":{"l2vni":100,"l3vni":200,"router-mac":"02:00:00:00:00:01"}}},{"name":"e2","action":{"type":"accept","evpn":{"rt2-mpls-label1":100,"rt2-mpls-label2":101}}},{"name":"e3","action":{"type":"accept","evpn":{"rt2-mpls-label2":"none"}}},{"name":"e4","action":{"type":"accept","evpn":{"rt5-mpls-label":102}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+
+case every-as-path-change
+data {"frr-policy:policy":{"as-path-list":[{"name":"AS","entry":[{"name":"a","action":"permit","regular-expression":"^645"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","as-path":{"exclude":{"all":[null]}}}},{"name":"e2","action":{"type":"accept","as-path":{"exclude":{"as-number":[64501,4200000000]}}}},{"name":"e3","action":{"type":"accept","as-path":{"exclude":{"list":"AS"}}}},{"name":"e4","action":{"type":"accept","as-path":{"replace":{"any":[null],"with":"local-as"}}}},{"name":"e5","action":{"type":"accept","as-path":{"replace":{"as-number":64501,"with":64502}}}},{"name":"e6","action":{"type":"accept","as-path":{"replace":{"list":"AS","with":"local-as"}}}},{"name":"e7","action":{"type":"accept","as-path":{"prepend":{"as-number":64500,"repeat":3}}}},{"name":"e8","action":{"type":"accept","as-path":{"prepend":{"as-number":64500}}}},{"name":"e9","action":{"type":"accept","as-path":{"prepend":{"sequence":[{"name":"b","as-number":64503,"repeat":2},{"name":"a","as-number":64504}]}}}},{"name":"e10","action":{"type":"accept","as-path":{"prepend":{"last-as":[null]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P

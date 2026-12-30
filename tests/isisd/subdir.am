@@ -185,3 +185,46 @@ tests_isisd_test_isis_routemap_object_SOURCES = \
 	tests/lib/routemap_object.h \
 	# end
 EXTRA_DIST += tests/isisd/test_isis_routemap_object.py
+
+# the conditions and actions of isisd for a policy
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_clauses
+endif
+tests_isisd_test_isis_policy_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_isisd_test_isis_policy_clauses_SOURCES = \
+	tests/isisd/test_isis_policy_clauses.c \
+	tests/lib/policy_rows.h \
+	isisd/isis_policy_clauses.c \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_policy_clauses.py
+
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_render
+endif
+tests_isisd_test_isis_policy_render_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_render_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_render_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_isisd_test_isis_policy_render_SOURCES = \
+	tests/isisd/test_isis_policy_render.c \
+	tests/lib/policy_rows.h \
+	isisd/isis_policy_clauses.c \
+	# end
+nodist_tests_isisd_test_isis_policy_render_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/isisd/test_isis_policy_render.py
+
+# the route-maps of the daemon against the policies that the converter makes of them
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_old_new
+endif
+tests_isisd_test_isis_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_old_new_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_policy_old_new_SOURCES = \
+	tests/isisd/test_isis_policy_old_new.c \
+	tests/isisd/test_common.c \
+	tests/lib/policy_old_new.h \
+	# end
+nodist_tests_isisd_test_isis_policy_old_new_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/isisd/test_isis_policy_old_new.py

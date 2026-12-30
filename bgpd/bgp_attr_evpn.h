@@ -70,6 +70,14 @@ extern void bgp_attr_evpn_gateway_set(struct attr *attr, const struct ipaddr *ga
  * the Tunnel Encapsulation attribute does not count.
  */
 extern void bgp_attr_evpn_encaps(const struct attr *attr, bool *named, bool *vxlan);
+/*
+ * The extended communities of attr were before. What the receipt of a route
+ * reads from them into fields of the attribute is read anew: the router MAC,
+ * the number and the sticky flag of MAC Mobility, the flag of the default
+ * gateway, those of ARP/ND and the encapsulation. A field whose community is
+ * the same stays, a local route has fields that no community says yet.
+ */
+extern void bgp_attr_ecommunity_changed(struct attr *attr, const struct ecommunity *before);
 extern bool bgp_attr_esi_label(struct attr *attr, mpls_label_t *label);
 
 /* the flags octet of the ESI Label extended community */

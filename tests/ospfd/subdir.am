@@ -123,3 +123,45 @@ tests_ospfd_test_ospf_policy_lists_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_policy_lists_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_policy_lists_SOURCES = tests/ospfd/test_ospf_policy_lists.c
 EXTRA_DIST += tests/ospfd/test_ospf_policy_lists.py
+
+# the conditions and actions of ospfd for a policy
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_policy_clauses
+endif
+tests_ospfd_test_ospf_policy_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_ospfd_test_ospf_policy_clauses_SOURCES = \
+	tests/ospfd/test_ospf_policy_clauses.c \
+	tests/lib/policy_rows.h \
+	ospfd/ospf_policy_clauses.c \
+	# end
+EXTRA_DIST += tests/ospfd/test_ospf_policy_clauses.py
+
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_policy_render
+endif
+tests_ospfd_test_ospf_policy_render_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_render_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_render_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_ospfd_test_ospf_policy_render_SOURCES = \
+	tests/ospfd/test_ospf_policy_render.c \
+	tests/lib/policy_rows.h \
+	ospfd/ospf_policy_clauses.c \
+	# end
+nodist_tests_ospfd_test_ospf_policy_render_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/ospfd/test_ospf_policy_render.py
+
+# the route-maps of the daemon against the policies that the converter makes of them
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_policy_old_new
+endif
+tests_ospfd_test_ospf_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_old_new_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_policy_old_new_SOURCES = \
+	tests/ospfd/test_ospf_policy_old_new.c \
+	tests/lib/policy_old_new.h \
+	# end
+nodist_tests_ospfd_test_ospf_policy_old_new_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/ospfd/test_ospf_policy_old_new.py

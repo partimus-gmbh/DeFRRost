@@ -96,4 +96,22 @@ extern enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
 /* Refused where no list has the name. Else the list goes with its entries. */
 extern enum bgp_cfg_result bgp_as_path_list_unset(const char *name, struct bgp_cfg_out *out);
 
+/*
+ * The AS path lists of /policy (frr-policy), which are not those above: a name
+ * can be in both. No command shows them, and no route-map names one. Each of
+ * the three is for the commit that renders the policies (policy_render.h).
+ */
+
+/*
+ * The list has the entries, in their order and without a look at seq. A list
+ * without entries is there and denies. An expression that does not compile,
+ * which the check of the configuration refuses, is left out with a message.
+ */
+extern void bgp_policy_as_path_list_set(const char *name, const struct bgp_as_path_entry *entries,
+					size_t count);
+/* Nothing defines the list any more. Nothing, when nothing did. */
+extern void bgp_policy_as_path_list_unset(const char *name);
+/* As as_list_hold(). */
+extern struct as_list *bgp_policy_as_path_list_hold(const char *name);
+
 #endif /* _QUAGGA_BGP_FILTER_H */

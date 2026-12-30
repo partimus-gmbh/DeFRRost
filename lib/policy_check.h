@@ -41,6 +41,14 @@ enum policy_place {
 	POLICY_PLACE_INSTALL_FILTER,
 	POLICY_PLACE_NEXT_HOP_FILTER,
 	POLICY_PLACE_KERNEL_IMPORT,
+	/* the redistribution of ospfd, and its default route, which only asks for a route */
+	POLICY_PLACE_OSPF_REDISTRIBUTE,
+	POLICY_PLACE_OSPF_DEFAULT,
+	/* those of ospf6d and isisd, the default route among them */
+	POLICY_PLACE_OSPF6_REDISTRIBUTE,
+	POLICY_PLACE_ISIS_REDISTRIBUTE,
+	/* the joins, reports and announcements that pimd and pim6d take */
+	POLICY_PLACE_MULTICAST_FILTER,
 	POLICY_PLACE_END,
 };
 
@@ -84,7 +92,8 @@ extern const char *policy_check_leaf(const struct policy_binding *binding, const
 /*
  * Check the chain of count names for binding: its statements in the tree policy
  * (/frr-policy:policy) and each that one of their entries asks. False with the
- * place, the statement, the entry and the reason in errmsg.
+ * place, the statement, the entry and the reason in errmsg. It names each policy
+ * on the way: with names of the longest length up to 4 KB.
  *
  * A chain with an open end lets a route through to its end without a decision,
  * which rejects the route. It is refused at the routing table, the install

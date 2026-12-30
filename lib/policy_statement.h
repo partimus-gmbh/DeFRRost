@@ -28,10 +28,12 @@
 extern "C" {
 #endif
 
+struct policy_pattern_set;
 struct policy_prefix_set;
 struct policy_statement;
 struct policy_body;
 struct policy_builder;
+struct policy_value_set;
 
 /* How many calls (the condition `policy`) may stand behind each other. */
 #define POLICY_DEPTH_MAX 10
@@ -49,6 +51,8 @@ enum policy_question {
 	POLICY_ASK_RPKI,
 	/* an entry has a condition, not counting the family and what a called statement has */
 	POLICY_ASK_CONDITION,
+	/* a condition reads which neighbor the route is about to be sent to */
+	POLICY_ASK_RECEIVER,
 	/* the first value that is not a question */
 	POLICY_ASK_END,
 };
@@ -78,6 +82,21 @@ struct policy_action_type {
 /* The stable thing of a prefix list: the set (no ordered list) it has now, NULL for none. */
 struct policy_prefix_list {
 	struct policy_prefix_set *set;
+};
+
+/*
+ * The stable thing of a list of values, MAC addresses or communities of one
+ * kind: its values or its patterns, and neither of the two while it has no
+ * content.
+ */
+struct policy_value_list {
+	struct policy_value_set *values;
+	struct policy_pattern_set *patterns;
+};
+
+/* The stable thing of a VRF that a policy names: its name in Linux, NULL for none. */
+struct policy_vrf {
+	char *linux_name;
 };
 
 /*
@@ -122,6 +141,20 @@ extern struct policy_body *policy_builder_finish(struct policy_builder *builder)
 /* Free a builder that is not finished, NULL is none. */
 extern void policy_builder_free(struct policy_builder *builder);
 extern void policy_body_free(struct policy_body *body);
+
+/* What reads a content back, each function NULL for one that does not ask. */
+struct policy_body_reader {
+	/* what follows belongs to the entry. The default action is the last, without a name */
+	void (*entry)(void *arg, const char *name, enum policy_type type, uint32_t families,
+		      bool broken);
+	void (*condition)(void *arg, const struct policy_condition_type *type, const void *value);
+	void (*call)(void *arg, const struct policy_statement *called);
+	void (*action)(void *arg, const struct policy_action_type *type, const void *value);
+};
+
+/* The entries in their order, each with its conditions, its call, and its actions as they run. */
+extern void policy_body_read(const struct policy_body *body,
+			     const struct policy_body_reader *reader, void *arg);
 
 /* A statement without content. It rejects every route. */
 extern struct policy_statement *policy_statement_new(const char *name);
