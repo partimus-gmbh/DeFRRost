@@ -82,21 +82,21 @@ class Source:
         ) = [prefix % number for number in (1, 2, 3, 5, 6, 7, 8, 9)]
 
     def set(self, allow=None, gate=None, local_as=None, run=None):
-        """allow-own-as, allow-own-as-route-map, allow-own-as-only-consecutive
+        """allow-own-as, allow-own-as-policy, allow-own-as-only-consecutive
         (run) and the container local-as of the neighbor. None: unset."""
         family = "/address-family/" + self.family
         edits = [("remove", self.neighbor + "/local-as", None)]
         for holder in self.holders:
             edits += [
                 ("remove", holder + family + "/allow-own-as", None),
-                ("remove", holder + family + "/allow-own-as-route-map", None),
+                ("remove", holder + family + "/allow-own-as-policy", None),
                 ("remove", holder + family + "/allow-own-as-only-consecutive", None),
             ]
         leaves = {}
         if allow is not None:
             leaves["allow-own-as"] = allow
         if gate is not None:
-            leaves["allow-own-as-route-map"] = gate
+            leaves["allow-own-as-policy"] = [gate]
         if run is not None:
             leaves["allow-own-as-only-consecutive"] = run
         if leaves:

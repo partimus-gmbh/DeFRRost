@@ -104,7 +104,7 @@ def test_bgp_extcommunity_none():
                             {
                                 "address": "192.168.1.2",
                                 "address-family": {
-                                    "ipv4-unicast": {"import-route-map": "r2"}
+                                    "ipv4-unicast": {"import-policy": ["r2"]}
                                 },
                             }
                         ]

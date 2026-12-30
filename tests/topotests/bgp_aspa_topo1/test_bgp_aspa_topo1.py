@@ -34,11 +34,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, found, policy, running, statement
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topolog import logger
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -332,22 +332,14 @@ def test_aspa_direction_matters():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "ASPA-IN",
-                policy_model.entry(
-                    10,
-                    matches=[policy_model.match("aspa", aspa_direction="downstream")],
-                ),
-                policy_model.entry(
-                    20,
-                    matches=[policy_model.match("aspa", aspa_direction="downstream")],
-                ),
-                policy_model.entry(
-                    30,
-                    matches=[policy_model.match("aspa", aspa_direction="downstream")],
-                ),
+                *[
+                    entry(name, {"aspa": {"direction": "downstream"}})
+                    for name in (10, 20, 30)
+                ]
             )
         ),
     )
@@ -467,16 +459,12 @@ def test_aspa_match_survives_config_write():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    data = datastore(tgen.gears["r2"], "running", policy_model.ROUTE_MAPS)
-    assert policy_model.ROUTE_MAP in data, data
-    entry = policy_model.entry_at(data, "route-map", "ASPA-IN", 10)
-    assert entry is not None, "ASPA-IN 10 missing from running: {}".format(data)
-    conditions = policy_model.match_values(entry, "aspa")
-    want = policy_model.value_of(
-        policy_model.match("aspa", aspa_direction="downstream", aspa_state="valid")
-    )
-    assert conditions == [want], "'match aspa' of ASPA-IN 10 is {}, expected {}".format(
-        conditions, [want]
+    tree = running(tgen.gears["r2"])
+    held = found(tree, "policy-statement", "ASPA-IN", 10)
+    assert held is not None, "ASPA-IN 10 missing from running: {}".format(tree)
+    want = {"aspa": {"direction": "downstream", "state": "valid"}}
+    assert held["from"] == want, "ASPA-IN 10 asks {}, expected {}".format(
+        held["from"], want
     )
 
 

@@ -463,14 +463,14 @@ def test_refused_copy_leaves_its_entry(r1):
 def import_map(r1, name):
     """The import route-map of r4 in blue, None to unset it. r1 keeps the
     routes as received, r4 is not asked for them again."""
-    leaf = "import-route-map"
+    leaf = "import-policy"
     if name is None:
         path = "/neighbor[address='10.0.2.4']" + UNICAST + "/" + leaf
         edit_ok(r1, "remove", BLUE + path)
         return
     neighbor = {
         "address": "10.0.2.4",
-        "address-family": {"ipv4-unicast": {leaf: name}},
+        "address-family": {"ipv4-unicast": {leaf: [name]}},
     }
     edit_ok(r1, "merge", BLUE, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
 

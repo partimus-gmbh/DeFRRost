@@ -30,7 +30,7 @@ from lib.topogen import Topogen, get_topogen
 pytestmark = [pytest.mark.bgpd]
 
 PREFIX = "10.9.0.0/24"
-MAP = vrf_xpath("default", "/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map")
+MAP = vrf_xpath("default", "/frr-bgp:bgp/address-family/ipv4-unicast/rib-policy")
 R2, R3 = "10.255.0.2", "10.255.0.3"
 
 
@@ -54,7 +54,7 @@ def _table_map(value):
     if value is None:
         edit_ok(r1, "remove", MAP)
         return
-    family = {"address-family": {"ipv4-unicast": {"rib-route-map": value}}}
+    family = {"address-family": {"ipv4-unicast": {"rib-policy": [value]}}}
     entry = {"name": "default", "frr-bgp:bgp": family}
     edit_ok(r1, "merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]})
 

@@ -33,7 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, communities, entry, policy, statement
 from lib.common_config import (
     kill_router_daemons,
     required_linux_kernel_version,
@@ -58,7 +58,7 @@ TENANTS = {
 }
 VTEP = {"red": "10.0.0.2", "blue": "10.0.1.2"}
 BLUE_VLAN = 60
-RMAP = policy_model.ROUTE_MAPS
+RMAP = ROOT
 both_tenants = pytest.mark.parametrize("tenant", sorted(TENANTS, reverse=True))
 
 
@@ -262,7 +262,7 @@ def _networks(numbers, tenant, there):
     path = "/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='%s']"
     if there:
         networks = [
-            {"prefix": _prefix(number), "route-map": "%s-%d" % (tenant, number)}
+            {"prefix": _prefix(number), "policy": "%s-%d" % (tenant, number)}
             for number in numbers
         ]
         unicast = {"address-family": {"ipv4-unicast": {"network": networks}}}
@@ -303,14 +303,10 @@ def _start(tenant):
     return pe1, pe2
 
 
-def _set(pe2, tenant, number, action, value):
-    "pe2 sends its route of number in tenant with the value of action"
-    entry = policy_model.entry(
-        10, "permit", actions=[policy_model.action(action, value)]
-    )
+def _set(pe2, tenant, number, action):
+    "pe2 sends its route of number in tenant with what action sets"
     name = "%s-%d" % (tenant, number)
-    route_maps = policy_model.route_maps(policy_model.route_map(name, entry))
-    edit_ok(pe2, "merge", RMAP, route_maps)
+    edit_ok(pe2, "merge", RMAP, policy(statement(name, entry(10, {}, action))))
 
 
 def _metric(pe1, tenant, number):
@@ -323,7 +319,7 @@ def _metric(pe1, tenant, number):
 
 
 def _change_metric(pe1, pe2, tenant, number, metric):
-    _set(pe2, tenant, number, "set-metric", metric)
+    _set(pe2, tenant, number, {"metric": {"set": metric}})
     _expect(
         functools.partial(_metric, pe1, tenant, number),
         metric,
@@ -359,7 +355,7 @@ def test_metric_changes(tenant):
 @both_tenants
 def test_community_changes(tenant):
     pe1, pe2 = _start(tenant)
-    _set(pe2, tenant, 2, "set-community", "65000:77")
+    _set(pe2, tenant, 2, {"community": {"set": communities("65000:77")}})
     _expect(
         lambda: [p.get("community", {}).get("string") for p in _paths(pe1, tenant)],
         ["65000:77"],

@@ -203,7 +203,7 @@ def edit_network(router, prefix, present, route_map=None):
         return
     entry = {"prefix": prefix}
     if route_map:
-        entry["route-map"] = route_map
+        entry["policy"] = [route_map]
     edit_ok(
         router,
         "merge",
@@ -304,7 +304,7 @@ def next_hop_filter(r1, route_map):
     if route_map is None:
         edit_ok(r1, "remove", FILTER)
         return
-    entry = {"name": "bgp", "route-map": route_map}
+    entry = {"name": "bgp", "policy": [route_map]}
     edit_ok(
         r1,
         "merge",

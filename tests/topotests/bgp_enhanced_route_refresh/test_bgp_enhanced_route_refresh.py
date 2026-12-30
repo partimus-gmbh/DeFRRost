@@ -35,7 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
@@ -49,23 +49,10 @@ R2 = "192.168.1.2"
 def _refresh_map(router, **sets):
     """Set the sets of entry 10 of route-map REFRESH_TEST: local_pref and
     metric."""
-    actions = {
-        "local_pref": ("set-local-preference", str),
-        "metric": ("set-metric", int),
-    }
-    set_action = []
-    for name, value in sets.items():
-        action, kind = actions[name]
-        set_action.append(policy_model.action(action, kind(value)))
+    leaves = {"local_pref": "local-preference", "metric": "metric"}
+    action = {leaves[name]: {"set": int(value)} for name, value in sets.items()}
     edit_ok(
-        router,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "REFRESH_TEST", policy_model.entry(10, "permit", actions=set_action)
-            )
-        ),
+        router, "merge", ROOT, policy(statement("REFRESH_TEST", entry(10, {}, action)))
     )
 
 
@@ -267,7 +254,7 @@ def test_refresh_survives_unchanged_egress_attributes(change):
     )
 
     def network_with_map():
-        family = {"network": [{"prefix": prefix, "route-map": "REFRESH_TEST"}]}
+        family = {"network": [{"prefix": prefix, "policy": ["REFRESH_TEST"]}]}
         bgp = {"address-family": {"ipv4-unicast": family}}
         edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": bgp})])
 
@@ -362,8 +349,8 @@ def test_refresh_survives_unchanged_egress_attributes(change):
     finally:
         r1.vtysh_cmd("no bgp test updates disable neighbor {}".format(R2))
         network_with_map()
-        edit_ok(r1, "delete", vrf_xpath("default", network + "/route-map"))
-        edit_ok(r1, "delete", policy_model.at_route_map("REFRESH_TEST"))
+        edit_ok(r1, "delete", vrf_xpath("default", network + "/policy"))
+        edit_ok(r1, "delete", at_statement("REFRESH_TEST"))
 
 
 def test_memory_leak():

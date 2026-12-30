@@ -17,7 +17,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_prefix_list, policy, prefix_list
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -96,16 +96,8 @@ def test_bgp_addpath_disable_rx():
     edit_ok(
         r6,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4",
-                    "v4_our_to65200",
-                    policy_model.prefix(2, "permit", "10.0.0.0/24"),
-                )
-            ]
-        ),
+        ROOT,
+        policy(prefix_list("v4_our_to65200", "10.0.0.0/24")),
     )
 
     test_func = functools.partial(_bgp_check_aspath, "65200 65444")
@@ -118,7 +110,7 @@ def test_bgp_addpath_disable_rx():
     edit_ok(
         r6,
         "delete",
-        policy_model.at_prefix_list("ipv4", "v4_our_to65200", 2),
+        at_prefix_list("v4_our_to65200", "10.0.0.0/24"),
     )
 
     test_func = functools.partial(_bgp_check_aspath, "65100 65444 65444")

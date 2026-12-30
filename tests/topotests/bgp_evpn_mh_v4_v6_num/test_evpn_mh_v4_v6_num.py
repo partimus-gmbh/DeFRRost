@@ -44,7 +44,15 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    entry,
+    names,
+    policy,
+    running,
+    statement,
+)
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.evpn import (
     evpn_verify_bgp_es_vtep,
@@ -1697,36 +1705,35 @@ def move_hold_ead(router, hold):
     binding = [
         (
             DEFAULT_BGP
-            + "/neighbor[address='%s']/address-family/l2vpn-evpn/import-route-map"
+            + "/neighbor[address='%s']/address-family/l2vpn-evpn/import-policy"
             % address
         )
         for address in addresses
     ]
-    rmap_xpath = policy_model.at_route_map(MOVE_ROUTE_MAP)
+    rmap_xpath = at_statement(MOVE_ROUTE_MAP)
     if hold:
-        rmap = policy_model.route_map(
-            MOVE_ROUTE_MAP,
-            policy_model.entry(
-                10, "deny", matches=[policy_model.match("evpn-route-type", "ead")]
-            ),
-            policy_model.entry(20, "permit"),
-        )
         edits = [
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(rmap),
+                ROOT,
+                policy(
+                    statement(
+                        MOVE_ROUTE_MAP,
+                        entry(10, {"evpn": {"route-type": ["ethernet-ad"]}}, "reject"),
+                        entry(20, {}),
+                    )
+                ),
             )
         ]
         neighbors = [
             {
                 "address": address,
-                "address-family": {"l2vpn-evpn": {"import-route-map": MOVE_ROUTE_MAP}},
+                "address-family": {"l2vpn-evpn": {"import-policy": [MOVE_ROUTE_MAP]}},
             }
             for address in addresses
         ]
-        entry = {"name": "default", "frr-bgp:bgp": {"neighbor": neighbors}}
-        edits.append(("merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]}))
+        vrf = {"name": "default", "frr-bgp:bgp": {"neighbor": neighbors}}
+        edits.append(("merge", vrf_xpath("default"), {"frr-vrf:vrf": [vrf]}))
     else:
         # the bindings go with the map: a bound map is not deleted alone
         edits = [("remove", xpath, None) for xpath in binding]
@@ -1920,8 +1927,7 @@ def check_move_residual(tgen, saved):
 
     if MOVE_ROUTE_MAP in obs.vtysh_cmd("show running-config"):
         return "%s: route-map %s still bound" % (obs.name, MOVE_ROUTE_MAP)
-    maps = datastore(obs, "running", policy_model.ROUTE_MAPS)
-    if MOVE_ROUTE_MAP in policy_model.names(maps, "route-map"):
+    if MOVE_ROUTE_MAP in names(running(obs), "policy-statement"):
         return "%s: route-map %s still configured" % (obs.name, MOVE_ROUTE_MAP)
     for name, before in saved["debugging"].items():
         now = tgen.gears[name].vtysh_cmd("show debugging")

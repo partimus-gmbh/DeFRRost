@@ -23,7 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import prefix_list, written
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import (
@@ -184,15 +184,7 @@ def test_bgp_dynamic_capability_orf():
 
     edit_ok(
         r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "r2", policy_model.prefix(5, None, "10.10.10.20/32")
-                )
-            ]
-        ),
+        *written(prefix_list("r2", "10.10.10.20/32")),
     )
 
     def _bgp_check_if_we_send_correct_prefix():

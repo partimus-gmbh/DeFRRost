@@ -143,7 +143,7 @@ def _start_edit():
                         "ipv4-unicast": {
                             "vpn-leaking": {
                                 "import-from-instance": [{"instance": "default"}],
-                                "import-route-map": "rm-import",
+                                "import-policy": ["rm-import"],
                             }
                         }
                     }
@@ -244,7 +244,7 @@ def _switch_edit():
     imports = {
         "import-from-vpn": True,
         "import-route-target": VPN_RT,
-        "import-route-map": "rm-import",
+        "import-policy": ["rm-import"],
     }
     data = {"frr-vrf:vrf": [leaking("default", export), leaking("vrf2", imports)]}
     return vrf_edits("merge", typed(data))

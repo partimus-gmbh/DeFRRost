@@ -361,8 +361,9 @@ def test_import_of_two_next_hops(r1, next_hop):
 def test_import_with_next_hop_of_a_route_map(r1, vrf, leaf):
     "A route map that sets a next hop: for other routers too."
     leaking = "/address-family/ipv4-unicast/vpn-leaking"
-    leaf += "-route-map"
-    content = {"address-family": {"ipv4-unicast": {"vpn-leaking": {leaf: "next-hop"}}}}
+    leaf += "-policy"
+    bound = {"vpn-leaking": {leaf: ["next-hop"]}}
+    content = {"address-family": {"ipv4-unicast": bound}}
     edit_ok(r1, "merge", vrf_xpath(vrf, BGP), {"frr-bgp:bgp": content})
     try:
         if vrf == "blue":
@@ -410,30 +411,30 @@ GIVEN = [
     ("export-next-hop", IPV6_ELSEWHERE, IPV4, {PLAIN: None, EXTENDED: IPV6_ELSEWHERE}),
     # RFC 4659 3.2.1.2: a next hop of IPv4 goes with IPv6 in its mapped form
     ("export-next-hop", IPV4_ELSEWHERE, NETWORK6, {PLAIN: "::ffff:" + IPV4_ELSEWHERE}),
-    ("export-route-map", "metric", IPV4, {PLAIN: None, EXTENDED: None}),
+    ("export-policy", "metric", IPV4, {PLAIN: None, EXTENDED: None}),
     (
-        "export-route-map",
+        "export-policy",
         "ipv4-elsewhere",
         IPV4,
         {PLAIN: IPV4_ELSEWHERE, EXTENDED: None},
     ),
     (
-        "export-route-map",
+        "export-policy",
         "ipv6-elsewhere",
         IPV4,
         {PLAIN: None, EXTENDED: IPV6_ELSEWHERE},
     ),
-    ("export-route-map", "ipv6-elsewhere", IPV6, {PLAIN: IPV6_ELSEWHERE}),
-    ("import-route-map", "metric", IPV4, {RED_PLAIN: None, RED_EXTENDED: None}),
-    ("import-route-map", "metric", IPV6, {RED_EXTENDED: None}),
+    ("export-policy", "ipv6-elsewhere", IPV6, {PLAIN: IPV6_ELSEWHERE}),
+    ("import-policy", "metric", IPV4, {RED_PLAIN: None, RED_EXTENDED: None}),
+    ("import-policy", "metric", IPV6, {RED_EXTENDED: None}),
     (
-        "import-route-map",
+        "import-policy",
         "ipv4-elsewhere",
         IPV4,
         {RED_PLAIN: IPV4_ELSEWHERE, RED_EXTENDED: None},
     ),
     (
-        "import-route-map",
+        "import-policy",
         "ipv6-elsewhere",
         IPV4,
         {RED_PLAIN: None, RED_EXTENDED: IPV6_ELSEWHERE},

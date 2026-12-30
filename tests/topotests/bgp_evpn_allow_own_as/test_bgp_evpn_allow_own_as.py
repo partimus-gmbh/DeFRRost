@@ -58,7 +58,7 @@ NEIGHBOR = BGP + "/neighbor[address='%s']" % VTEP["r2"]
 GROUP = BGP + "/group[name='PEERS']"
 EVPN = "l2vpn-evpn"
 OTHERS = ("ipv4-unicast", "ipv6-unicast", "ipv4-vpn", "ipv6-vpn")
-LEAVES = ("allow-own-as", "allow-own-as-route-map", "allow-own-as-only-consecutive")
+LEAVES = ("allow-own-as", "allow-own-as-policy", "allow-own-as-only-consecutive")
 
 
 class Routes:

@@ -281,7 +281,7 @@ def test_static_flag_takes_them(tgen):
     "With the static flag of MAC mobility pe1 has them without a look at I."
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
     set_flag(pe2, "ignore")
-    edit_ok(pe1, "delete", SESSION + "/export-route-map")
+    edit_ok(pe1, "delete", SESSION + "/export-policy")
     announce(pe1, True)
     expect(check_received, pe2, True)
     expect(check_owner, pe2, "remote", GATEWAY_MAC)

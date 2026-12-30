@@ -187,7 +187,7 @@ class Leaf:
             # other one makes: then either of them may be the one that does it.
             unicast["vpn-leaking"] = {
                 "evpn-route-next-hop": "direct",
-                "import-route-map": "OWN_COPY",
+                "import-policy": ["OWN_COPY"],
             }
             if self.cfg["tenant"]["red"]:
                 unicast["vpn-leaking"]["import-from-instance"] = [{"instance": "red"}]
