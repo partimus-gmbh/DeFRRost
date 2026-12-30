@@ -1534,10 +1534,11 @@ until the line was written again.
 PIM
 ---
 
-A changed list of the dense mode range counts for the flows that are there. A flow whose group
-is not dense any more goes to the RP at once. A flow whose group has become dense is flooded
-only after its source was silent for the keep alive time, 210 s by default. A new RP for another
-range does not end a dense mode flow.
+A changed list of the dense mode range is asked again for the flows that are there. One whose
+group becomes sparse moves to the RP at once. One whose group becomes dense is not flooded at
+once: that begins when its source was silent for the keep alive time, 210 seconds by default, and
+sends again. Until then the joins of its neighbors run out, and new ones are refused. The same is
+true when the RP of a group goes. A new RP for another range does not end a dense mode flow.
 
 ``ipv6 multicast boundary oil`` filters joins and reports, and a list that is not there closes the
 interface for every group. *pim6d* took the line and did nothing. Look for it before the
@@ -1546,5 +1547,11 @@ upgrade.
 Receivers follow a changed prefix list of an RP, and lookups a changed list of the RPF lookup
 modes.
 
-Three lists still act on new groups only: the SSM range of IPv6, the embedded RP and the filter
-of the proxy.
+A changed SSM range, a changed list of the embedded RPs and a changed filter of the proxy act on
+the groups that are there. When a group with members of every source becomes one of SSM, *pimd*
+ends the membership. When it is none any more, the next IGMP report brings the members back, up
+to a query interval later. A smaller maximum of embedded RPs ends none that is there.
+
+A commit refuses candidate RPs that do not fit into one Auto-RP message: more than 255 RPs, more
+than 255 groups of one RP, or more than 65507 bytes. A candidate without a group is not
+announced. It went out for 0.0.0.0/0.
