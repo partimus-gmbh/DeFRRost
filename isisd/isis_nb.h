@@ -417,7 +417,9 @@ void default_info_origin_ipv4_apply_finish(struct nb_cb_apply_finish_args *args)
 void default_info_origin_ipv6_apply_finish(struct nb_cb_apply_finish_args *args);
 void redistribute_apply_finish(const struct lyd_node *dnode, int family);
 void redistribute_ipv4_apply_finish(struct nb_cb_apply_finish_args *args);
+void redistribute_ipv4_table_apply_finish(struct nb_cb_apply_finish_args *args);
 void redistribute_ipv6_apply_finish(struct nb_cb_apply_finish_args *args);
+void redistribute_ipv6_table_apply_finish(struct nb_cb_apply_finish_args *args);
 void isis_instance_segment_routing_srgb_apply_finish(struct nb_cb_apply_finish_args *args);
 void isis_instance_segment_routing_srlb_apply_finish(struct nb_cb_apply_finish_args *args);
 void isis_instance_segment_routing_prefix_sid_map_prefix_sid_apply_finish(

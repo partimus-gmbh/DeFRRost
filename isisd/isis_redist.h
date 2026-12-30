@@ -73,6 +73,8 @@ bool isis_redistribute_policy(const struct policy_chain *chain, const struct pre
 void isis_redist_update(struct isis_area *area, int level, int family, int type, uint16_t table);
 void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 		       uint16_t table);
+/* The redistribution of a type, with that of each table that it has. */
+void isis_redist_unset_all(struct isis_area *area, int level, int family, int type);
 
 void isis_redist_free(struct isis *isis);
 

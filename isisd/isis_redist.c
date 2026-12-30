@@ -574,6 +574,18 @@ void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 				      area->isis->vrf_id, table);
 }
 
+void isis_redist_unset_all(struct isis_area *area, int level, int family, int type)
+{
+	struct list *settings = area->redist_settings[redist_protocol(family)][type][level - 1];
+	struct listnode *node, *nnode;
+	struct isis_redist *redist;
+
+	if (!settings)
+		return;
+	for (ALL_LIST_ELEMENTS(settings, node, nnode, redist))
+		isis_redist_unset(area, level, family, type, redist->table);
+}
+
 void isis_redist_area_finish(struct isis_area *area)
 {
 	struct route_node *rn;

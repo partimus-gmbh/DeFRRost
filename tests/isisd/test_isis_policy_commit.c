@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The commits that name a policy or a prefix list in an instance of isisd: each
- * place holds the one of its leaf, changes it with the leaf and holds none
- * without it.
+ * place holds the one of its leaf, changes it with the leaf, asks it about the
+ * routes that are there and holds none without it.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -17,6 +17,7 @@
 #include "lib_vty.h"
 #include "linklist.h"
 #include "qobj.h"
+#include "srcdest_table.h"
 #include "vrf.h"
 #include "vty.h"
 #include "zclient.h"
@@ -37,34 +38,51 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_affinity_map_info, &frr_policy_info,    &frr_vrf_info,
 };
 
-/* A place that names a policy in a level. */
+#define V4 AREA "/redistribute/ipv4"
+#define V6 AREA "/redistribute/ipv6"
+#define DF AREA "/default-information-originate"
+
+/* A place that names a policy in a level, and a route that it is asked about. */
 static const struct place {
 	const char *name;
-	const char *xpath;
-	int protocol, type, level;
+	/* the entry of the protocol and the level, and what holds the policy */
+	const char *entry, *holder;
+	int family, type, level;
 	uint16_t table;
+	const char *prefix;
 } places[] = {
-	{ "redistribute ipv4", AREA "/redistribute/ipv4[protocol='static'][level='level-2']", 0,
-	  ZEBRA_ROUTE_STATIC, ISIS_LEVEL2, 0 },
-	{ "redistribute ipv6", AREA "/redistribute/ipv6[protocol='static'][level='level-1']", 1,
-	  ZEBRA_ROUTE_STATIC, ISIS_LEVEL1, 0 },
-	{ "default route ipv4", AREA "/default-information-originate/ipv4[level='level-2']", 0,
-	  DEFAULT_ROUTE, ISIS_LEVEL2, 0 },
-	{ "default route ipv6", AREA "/default-information-originate/ipv6[level='level-1']", 1,
-	  DEFAULT_ROUTE, ISIS_LEVEL1, 0 },
+	{ "redistribute ipv4", V4 "[protocol='static'][level='level-2']",
+	  V4 "[protocol='static'][level='level-2']", AF_INET, ZEBRA_ROUTE_STATIC, ISIS_LEVEL2, 0,
+	  "10.150.0.0/24" },
+	{ "redistribute ipv6", V6 "[protocol='static'][level='level-1']",
+	  V6 "[protocol='static'][level='level-1']", AF_INET6, ZEBRA_ROUTE_STATIC, ISIS_LEVEL1, 0,
+	  "2001:db8:150::/64" },
+	{ "a table of ipv4", V4 "[protocol='table'][level='level-2']",
+	  V4 "[protocol='table'][level='level-2']/table[table='10']", AF_INET, ZEBRA_ROUTE_TABLE,
+	  ISIS_LEVEL2, 10, "10.151.0.0/24" },
+	{ "a table of ipv6", V6 "[protocol='table'][level='level-1']",
+	  V6 "[protocol='table'][level='level-1']/table[table='10']", AF_INET6, ZEBRA_ROUTE_TABLE,
+	  ISIS_LEVEL1, 10, "2001:db8:151::/64" },
+	{ "default route ipv4", DF "/ipv4[level='level-2']", DF "/ipv4[level='level-2']", AF_INET,
+	  DEFAULT_ROUTE, ISIS_LEVEL2, 0, "0.0.0.0/0" },
+	{ "default route ipv6", DF "/ipv6[level='level-1']", DF "/ipv6[level='level-1']", AF_INET6,
+	  DEFAULT_ROUTE, ISIS_LEVEL1, 0, "::/0" },
 };
+
+static struct list *settings_of(const struct isis_area *area, const struct place *place)
+{
+	return area->redist_settings[place->family == AF_INET6][place->type][place->level - 1];
+}
 
 /* The policy that the area holds for place, NULL for none. */
 static const char *held(const struct isis_area *area, const struct place *place)
 {
-	struct list *settings =
-		area->redist_settings[place->protocol][place->type][place->level - 1];
 	const struct isis_redist *redist;
 	const struct listnode *node;
 
-	if (!settings)
+	if (!settings_of(area, place))
 		return NULL;
-	for (ALL_LIST_ELEMENTS_RO(settings, node, redist))
+	for (ALL_LIST_ELEMENTS_RO(settings_of(area, place), node, redist))
 		if (redist->table == place->table)
 			return redist->policy ? redist->policy->text : NULL;
 	return NULL;
@@ -78,13 +96,42 @@ static bool is_named(const char *held, const char *name)
 	return false;
 }
 
-static void place_case(const struct isis_area *area, const struct place *place)
+/* The route of place is told to the neighbors of the level. */
+static bool is_told(struct isis_area *area, const struct place *place, bool expected)
+{
+	struct route_table *told = get_ext_reach(area, place->family, place->level);
+	struct route_node *rn;
+	struct prefix p;
+	bool found;
+
+	assert(str2prefix(place->prefix, &p));
+	rn = told ? srcdest_rnode_lookup(told, &p, NULL) : NULL;
+	found = rn && rn->info;
+	if (rn)
+		route_unlock_node(rn);
+	if (found != expected)
+		printf("   %s is %stold\n", place->prefix, found ? "" : "not ");
+	return found == expected;
+}
+
+static void route_add(struct isis_area *area, const struct place *place)
+{
+	struct prefix p;
+
+	assert(str2prefix(place->prefix, &p));
+	/* zebra tells a default route with the type that it has */
+	isis_redist_add(area->isis, place->type == DEFAULT_ROUTE ? ZEBRA_ROUTE_KERNEL : place->type,
+			&p, NULL, 1, 10, 0, place->table);
+}
+
+/* Nothing defines FIRST and SECOND: a route that is asked about is not told. */
+static void place_case(struct isis_area *area, const struct place *place)
 {
 	char xpath[XPATH_MAXLEN];
 	char what[128];
 	bool ok;
 
-	snprintfrr(xpath, sizeof(xpath), "%s/policy", place->xpath);
+	snprintfrr(xpath, sizeof(xpath), "%s/policy", place->holder);
 	bind_edit(NB_OP_MODIFY, xpath, "FIRST");
 	ok = commits() && is_named(held(area, place), "FIRST");
 	bind_edit(NB_OP_MODIFY, xpath, "SECOND");
@@ -92,6 +139,26 @@ static void place_case(const struct isis_area *area, const struct place *place)
 	bind_edit(NB_OP_DESTROY, xpath, NULL);
 	ok = ok && commits() && is_named(held(area, place), NULL);
 	snprintfrr(what, sizeof(what), "%s: the policy of the leaf", place->name);
+	check(what, ok);
+
+	route_add(area, place);
+	ok = is_told(area, place, true);
+	bind_edit(NB_OP_MODIFY, xpath, "FIRST");
+	ok = commits() && ok && is_told(area, place, false);
+	bind_edit(NB_OP_DESTROY, xpath, NULL);
+	ok = commits() && ok && is_told(area, place, true);
+	snprintfrr(what, sizeof(what), "%s: a policy that changes alone is asked", place->name);
+	check(what, ok);
+
+	/* no other table than the one that the entry names */
+	ok = settings_of(area, place) && listcount(settings_of(area, place)) == 1;
+	bind_edit(NB_OP_MODIFY, xpath, "FIRST");
+	ok = commits() && ok;
+	bind_edit(NB_OP_DESTROY, place->entry, NULL);
+	ok = commits() && ok && is_told(area, place, false) &&
+	     (!settings_of(area, place) || !listcount(settings_of(area, place)));
+	snprintfrr(what, sizeof(what), "%s: one redistribution, which goes with its entry",
+		   place->name);
 	check(what, ok);
 }
 
@@ -122,7 +189,7 @@ static void list_case(const struct isis_area *area)
 
 int main(int argc, char **argv)
 {
-	const struct isis_area *area;
+	struct isis_area *area;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	qobj_init();

@@ -391,6 +391,7 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4/table",
 			.cbs = {
+				.apply_finish = redistribute_ipv4_table_apply_finish,
 				.create = isis_instance_redistribute_ipv4_table_create,
 				.destroy = isis_instance_redistribute_ipv4_table_destroy,
 			},
@@ -433,6 +434,7 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6/table",
 			.cbs = {
+				.apply_finish = redistribute_ipv6_table_apply_finish,
 				.create = isis_instance_redistribute_ipv6_table_create,
 				.destroy = isis_instance_redistribute_ipv6_table_destroy,
 			},

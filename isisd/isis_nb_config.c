@@ -1180,24 +1180,30 @@ int isis_instance_default_information_originate_ipv6_metric_modify(struct nb_cb_
 /*
  * XPath: /frr-isisd:isis/instance/redistribute/ipv4
  */
+/* What holder, the entry of a protocol or a table of it, says of the routes that it names. */
+static void redistribution_set(const struct lyd_node *entry, const struct lyd_node *holder,
+			       int family, uint16_t table)
+{
+	struct isis_area *area = nb_running_get_entry(entry, NULL, true);
+	unsigned long metric = 0;
+	const char *policy = NULL;
+
+	if (yang_dnode_exists(holder, "metric"))
+		metric = yang_dnode_get_uint32(holder, "metric");
+	if (yang_dnode_exists(holder, "policy"))
+		policy = yang_dnode_get_string(holder, "policy");
+
+	isis_redist_set(area, yang_dnode_get_enum(entry, "level"), family,
+			yang_dnode_get_enum(entry, "protocol"), metric, policy, 0, table);
+}
+
 void redistribute_apply_finish(const struct lyd_node *dnode, int family)
 {
 	assert(family == AF_INET || family == AF_INET6);
-	int type, level;
-	unsigned long metric = 0;
-	const char *policy = NULL;
-	struct isis_area *area;
 
-	type = yang_dnode_get_enum(dnode, "protocol");
-	level = yang_dnode_get_enum(dnode, "level");
-	area = nb_running_get_entry(dnode, NULL, true);
-
-	if (yang_dnode_exists(dnode, "metric"))
-		metric = yang_dnode_get_uint32(dnode, "metric");
-	if (yang_dnode_exists(dnode, "policy"))
-		policy = yang_dnode_get_string(dnode, "policy");
-
-	isis_redist_set(area, level, family, type, metric, policy, 0, 0);
+	/* each table of the entry is a redistribution of its own */
+	if (yang_dnode_get_enum(dnode, "protocol") != ZEBRA_ROUTE_TABLE)
+		redistribution_set(dnode, dnode, family, 0);
 }
 
 void redistribute_ipv4_apply_finish(struct nb_cb_apply_finish_args *args)
@@ -1210,6 +1216,40 @@ void redistribute_ipv6_apply_finish(struct nb_cb_apply_finish_args *args)
 	redistribute_apply_finish(args->dnode, AF_INET6);
 }
 
+void redistribute_ipv4_table_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	redistribution_set(lyd_parent(args->dnode), args->dnode, AF_INET,
+			   yang_dnode_get_uint16(args->dnode, "table"));
+}
+
+void redistribute_ipv6_table_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	redistribution_set(lyd_parent(args->dnode), args->dnode, AF_INET6,
+			   yang_dnode_get_uint16(args->dnode, "table"));
+}
+
+/* The entry of a protocol goes, and each table of it. */
+static int redistribute_destroy(const struct nb_cb_destroy_args *args, int family)
+{
+	if (args->event == NB_EV_APPLY)
+		isis_redist_unset_all(nb_running_get_entry(args->dnode, NULL, true),
+				      yang_dnode_get_enum(args->dnode, "level"), family,
+				      yang_dnode_get_enum(args->dnode, "protocol"));
+	return NB_OK;
+}
+
+static int redistribute_table_destroy(const struct nb_cb_destroy_args *args, int family)
+{
+	const struct lyd_node *entry = lyd_parent(args->dnode);
+
+	if (args->event == NB_EV_APPLY)
+		isis_redist_unset(nb_running_get_entry(entry, NULL, true),
+				  yang_dnode_get_enum(entry, "level"), family,
+				  yang_dnode_get_enum(entry, "protocol"),
+				  yang_dnode_get_uint16(args->dnode, "table"));
+	return NB_OK;
+}
+
 int isis_instance_redistribute_ipv4_create(struct nb_cb_create_args *args)
 {
 	/* It's all done by redistribute_apply_finish */
@@ -1218,18 +1258,7 @@ int isis_instance_redistribute_ipv4_create(struct nb_cb_create_args *args)
 
 int isis_instance_redistribute_ipv4_destroy(struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-	int level, type;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	area = nb_running_get_entry(args->dnode, NULL, true);
-	level = yang_dnode_get_enum(args->dnode, "level");
-	type = yang_dnode_get_enum(args->dnode, "protocol");
-	isis_redist_unset(area, level, AF_INET, type, 0);
-
-	return NB_OK;
+	return redistribute_destroy(args, AF_INET);
 }
 
 /*
@@ -1238,13 +1267,13 @@ int isis_instance_redistribute_ipv4_destroy(struct nb_cb_destroy_args *args)
  */
 int isis_instance_redistribute_ipv4_policy_modify(struct nb_cb_modify_args *args)
 {
-	/* It's all done by redistribute_apply_finish */
+	/* It's all done by the apply_finish of the entry or of the table */
 	return NB_OK;
 }
 
 int isis_instance_redistribute_ipv4_policy_destroy(struct nb_cb_destroy_args *args)
 {
-	/* It's all done by redistribute_apply_finish */
+	/* It's all done by the apply_finish of the entry or of the table */
 	return NB_OK;
 }
 
@@ -1254,7 +1283,7 @@ int isis_instance_redistribute_ipv4_policy_destroy(struct nb_cb_destroy_args *ar
  */
 int isis_instance_redistribute_ipv4_metric_modify(struct nb_cb_modify_args *args)
 {
-	/* It's all done by redistribute_apply_finish */
+	/* It's all done by the apply_finish of the entry or of the table */
 	return NB_OK;
 }
 
@@ -1269,45 +1298,13 @@ int isis_instance_redistribute_ipv4_metric_destroy(struct nb_cb_destroy_args *ar
  */
 int isis_instance_redistribute_ipv4_table_create(struct nb_cb_create_args *args)
 {
-	uint16_t table;
-	int type, level;
-	unsigned long metric = 0;
-	const char *policy = NULL;
-	struct isis_area *area;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	type = yang_dnode_get_enum(args->dnode, "../protocol");
-	level = yang_dnode_get_enum(args->dnode, "../level");
-	area = nb_running_get_entry(lyd_parent(args->dnode), NULL, true);
-
-	if (yang_dnode_exists(args->dnode, "metric"))
-		metric = yang_dnode_get_uint32(args->dnode, "metric");
-	if (yang_dnode_exists(args->dnode, "policy"))
-		policy = yang_dnode_get_string(args->dnode, "policy");
-
-	table = yang_dnode_get_uint16(args->dnode, "table");
-	isis_redist_set(area, level, AF_INET, type, metric, policy, 0, table);
-
+	/* It's all done by redistribute_ipv4_table_apply_finish */
 	return NB_OK;
 }
+
 int isis_instance_redistribute_ipv4_table_destroy(struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-	int level, type;
-	uint16_t table;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	area = nb_running_get_entry(lyd_parent(args->dnode), NULL, true);
-	level = yang_dnode_get_enum(args->dnode, "../level");
-	type = yang_dnode_get_enum(args->dnode, "../protocol");
-	table = yang_dnode_get_uint16(args->dnode, "table");
-	isis_redist_unset(area, level, AF_INET, type, table);
-
-	return NB_OK;
+	return redistribute_table_destroy(args, AF_INET);
 }
 
 /*
@@ -1321,41 +1318,32 @@ int isis_instance_redistribute_ipv6_create(struct nb_cb_create_args *args)
 
 int isis_instance_redistribute_ipv6_destroy(struct nb_cb_destroy_args *args)
 {
-	struct isis_area *area;
-	int level, type;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	area = nb_running_get_entry(args->dnode, NULL, true);
-	level = yang_dnode_get_enum(args->dnode, "level");
-	type = yang_dnode_get_enum(args->dnode, "protocol");
-	isis_redist_unset(area, level, AF_INET6, type, 0);
-
-	return NB_OK;
+	return redistribute_destroy(args, AF_INET6);
 }
 
 /*
  * XPath: /frr-isisd:isis/instance/redistribute/ipv6/policy
+ * XPath: /frr-isisd:isis/instance/redistribute/ipv6/table/policy
  */
 int isis_instance_redistribute_ipv6_policy_modify(struct nb_cb_modify_args *args)
 {
-	/* It's all done by redistribute_apply_finish */
+	/* It's all done by the apply_finish of the entry or of the table */
 	return NB_OK;
 }
 
 int isis_instance_redistribute_ipv6_policy_destroy(struct nb_cb_destroy_args *args)
 {
-	/* It's all done by redistribute_apply_finish */
+	/* It's all done by the apply_finish of the entry or of the table */
 	return NB_OK;
 }
 
 /*
  * XPath: /frr-isisd:isis/instance/redistribute/ipv6/metric
+ * XPath: /frr-isisd:isis/instance/redistribute/ipv6/table/metric
  */
 int isis_instance_redistribute_ipv6_metric_modify(struct nb_cb_modify_args *args)
 {
-	/* It's all done by redistribute_apply_finish */
+	/* It's all done by the apply_finish of the entry or of the table */
 	return NB_OK;
 }
 
@@ -1370,20 +1358,13 @@ int isis_instance_redistribute_ipv6_metric_destroy(struct nb_cb_destroy_args *ar
  */
 int isis_instance_redistribute_ipv6_table_create(struct nb_cb_create_args *args)
 {
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* TODO */
+	/* It's all done by redistribute_ipv6_table_apply_finish */
 	return NB_OK;
 }
 
 int isis_instance_redistribute_ipv6_table_destroy(struct nb_cb_destroy_args *args)
 {
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* TODO */
-	return NB_OK;
+	return redistribute_table_destroy(args, AF_INET6);
 }
 
 /*
