@@ -9656,7 +9656,6 @@ DEFUN_HIDDEN (show_bgp_state_text,
 	struct vrf *vrf;
 
 	bgp_state_text_write(vty);
-	bgp_as_path_lists_text(vty);
 	bgp_community_alias_write(vty);
 	/*
 	 * The BGP flags of every interface that has

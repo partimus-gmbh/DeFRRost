@@ -69,15 +69,15 @@ static void commit_unset(const char *name)
 
 int main(int argc, char **argv)
 {
-	/* the second hides a part of the third, whatever the numbers say */
+	/* the second hides a part of the third */
 	static const struct bgp_as_path_entry entries[] = {
-		{ 30, AS_FILTER_PERMIT, "^65001$" },
-		{ 20, AS_FILTER_DENY, "^6500[1-3]$" },
-		{ 10, AS_FILTER_PERMIT, "^6500[1-5]$" },
+		{ AS_FILTER_PERMIT, "^65001$" },
+		{ AS_FILTER_DENY, "^6500[1-3]$" },
+		{ AS_FILTER_PERMIT, "^6500[1-5]$" },
 	};
 	static const struct bgp_as_path_entry bad[] = {
-		{ 0, AS_FILTER_PERMIT, "^6500(" },
-		{ 0, AS_FILTER_PERMIT, "^65004$" },
+		{ AS_FILTER_PERMIT, "^6500(" },
+		{ AS_FILTER_PERMIT, "^65004$" },
 	};
 	struct as_list *list;
 
