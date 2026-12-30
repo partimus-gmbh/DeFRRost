@@ -25,7 +25,7 @@ every other download is checked against a sha256 recorded here.
 
 - `pins.conf`: Debian release and snapshot date, the builder container
   (by digest), the ExaBGP 6 Python version.
-- `inputs.lock`: libyang, ExaBGP 4 and 6, uv, with sha256 and URL.
+- `inputs.lock`: libyang, rtrlib, ExaBGP 4 and 6, uv, with sha256 and URL.
 - `kernels/<name>.lock`: the packages of one kernel, with sha256 and URL.
 - `packages.txt`: the Debian packages of the rootfs, following
   `tests/topotests/Dockerfile`. Its header lists the differences.
@@ -56,7 +56,7 @@ pinned Debian builder container with its apt sources pointed at the
 snapshot, and in it
 
 1. builds the rootfs with mmdebstrap from the snapshot, then builds
-   libyang and installs the pip packages, ExaBGP 4, and ExaBGP 6 with
+   libyang and rtrlib and installs the pip packages, ExaBGP 4, and ExaBGP 6 with
    Python 3.12 from uv, as the Dockerfile does,
 2. turns the rootfs tarball into `out/rootfs.img` (ext4, fixed UUID,
    hash seed and timestamps),

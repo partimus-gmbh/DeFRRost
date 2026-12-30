@@ -23,6 +23,20 @@ make -C /tmp/libyang/build -j "${BUILD_JOBS:-$(nproc)}" install
 ldconfig
 rm -rf /tmp/libyang
 
+# rtrlib with ASPA for bgpd's rpki module, which Debian's 0.8.0 lacks.
+# Only the library, its headers and its pkg-config file are kept.
+rtrlib=de65985c782ee747bf21a250f9565f019b70d766
+mkdir -p /tmp/rtrlib
+tar xzf "$B/rtrlib-$rtrlib.tar.gz" -C /tmp/rtrlib --strip-components=1
+cmake -S /tmp/rtrlib -B /tmp/rtrlib/build -DCMAKE_INSTALL_PREFIX=/usr/local \
+	-DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release
+make -C /tmp/rtrlib/build -j "${BUILD_JOBS:-$(nproc)}"
+make -C /tmp/rtrlib/build install DESTDIR=/tmp/rtrlib/root
+cp -r --preserve=links /tmp/rtrlib/root/usr/local/include /tmp/rtrlib/root/usr/local/lib /usr/local/
+echo "$rtrlib" > /usr/local/lib/rtrlib.commit
+ldconfig
+rm -rf /tmp/rtrlib
+
 # pytest, pytest-xdist, scapy, xmltodict at the versions of the docker
 # image, and pytest-asyncio, which pytest.ini configures (asyncio_mode)
 # and munet's test fixtures import. Every file checked against its hash.
