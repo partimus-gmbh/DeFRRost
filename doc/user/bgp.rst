@@ -2139,6 +2139,66 @@ route goes by its next hop in the source instance.
 Here ``t2`` leaks the EVPN routes of ``hub`` through hub's VRF device, those
 of ``dmz`` take their own EVPN forwarding.
 
+.. _bgp-vrf-leak-both-ways:
+
+Two tenants that import from each other
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Two tenants of an EVPN fabric can import each other's routes, each with an
+``import-from-instance`` entry for the other one or by the route targets of
+the VPN. When two or more leaves of an iBGP fabric do that, give each tenant an
+autonomous system of its own: the same on every leaf, different from the other
+tenant's and from the one of the default instance.
+
+.. code-block:: json
+
+   {"frr-vrf:vrf":[
+     {"name":"s","frr-bgp:bgp":{"autonomous-system":65010,
+       "address-family":{"ipv4-unicast":{"vpn-leaking":{
+         "import-from-instance":[{"instance":"t"}]}}}}},
+     {"name":"t","frr-bgp:bgp":{"autonomous-system":65100,
+       "address-family":{"ipv4-unicast":{"vpn-leaking":{
+         "import-from-instance":[{"instance":"s"}]}}}}}]}
+
+With the AS of the fabric in both tenants the AS path does not tell a route of
+one tenant from its copy that came back from the other one. That is not
+supported, two things go wrong:
+
+- Hosts can lose traffic to a prefix that is there. A tenant takes the EVPN
+  route and the copy from the other tenant as equal paths and uses both, and so
+  does the other tenant. A packet that one VRF of a leaf hands to the other one
+  and gets back is dropped there, between two leaves packets go round until
+  their hop limit ends them. Which flows are hit depends on their addresses.
+  ``clear bgp`` does not help.
+- A prefix that is withdrawn can stay, since each leaf learns it from the other
+  one, and packets to it go round. It goes when *bgpd* is restarted on one of
+  these leaves.
+
+``readvertise-evpn-routes disable`` of the ``ip-prefix-routes`` of both tenants,
+on all of these leaves or on all but one, ends the second and not the first. A
+leaf that has only one of the tenants and does not import by itself learns the
+prefixes of the other tenant from a leaf that announces them again: with
+``disable`` on all of them it does not learn them.
+
+With an AS of its own for each tenant a router of a customer peers with the
+AS of the tenant. Such a router in the same AS does not take the prefixes that
+come from another leaf, since its own AS is in their path. The route targets
+that are derived from the AS change with it.
+
+Both tenants can have the same prefix from a router of a customer each, a
+default route for example. Hosts reach it, but a tenant can leave by the router
+of the other tenant or by both routers, and can stay with the other one after an
+outage: the AS that the import puts in front of the path does not count in the
+comparison. With ``"best-path":{"use-imported-attributes":true}`` in both
+tenants it counts, and each one leaves by its own router, except on a leaf where
+only the other tenant has its router.
+
+Where these two routers are at different leaves and both tenants have
+``"best-path":{"multipath":{"allow-different-neighbor-as":true}}``, set
+``use-imported-attributes`` too, or ``"evpn-route-next-hop":"direct"`` in both
+imports. Without that a leaf that has none of the two routers takes both ways as
+equal, and its hosts lose a part of their flows.
+
 .. _bgp-l3-service-over-srv6:
 
 BGP-Based L3 Service over SRv6
@@ -2733,8 +2793,8 @@ same:
 - ``single-active``: one PE for each VLAN, the others drop each frame of the VLAN
   in both directions (RFC 7432 section 14.1.1). For a switch, or a network of
   switches, with a separate port to each PE. Never for a bundle: it would go on
-  sending a part of its flows to the PE that drops them. At the PE the port still has
-  to be a bond, one with one member (:ref:`evpn-es-plain-port`).
+  sending a part of its flows to the PE that drops them. At the PE no bond is needed
+  for one single port (:ref:`what the port can be <evpn-es-plain-port>`).
 - ``port-active``: one PE for all VLANs of the port (RFC 9786). For a host with one
   bond to all PEs, with LACP or in active-backup mode. The other PEs tell the host to
   send nothing to them, see :ref:`evpn-port-active-segments`.
@@ -3099,6 +3159,33 @@ the ports are as the network configuration of the host has left them.
 ``show evpn`` says whether the ports are held and whether the first routes are in,
 ``show interface`` has ``startup-delay`` as the reason at the link. One that was
 down before, or has ``shutdown``, stays down afterwards.
+
+.. _evpn-mh-stop:
+
+All-active ports when FRR is stopped
+""""""""""""""""""""""""""""""""""""
+They stay up, and a server with LACP goes on sending a part of its flows to this PE, about half
+with two PEs. **They are lost**: zebra takes the routes and MAC addresses of the others away.
+
+- All of FRR is stopped: for as long as it is away, 3 to 4 seconds in a plain restart. The
+  broadcasts of the overlay do not reach the server for 0.9 seconds then, and for about 3
+  seconds at a longer stop.
+- zebra alone is restarted: 1 second, and 0.6 seconds for the broadcasts.
+
+So take the ports out before a planned stop. **That cuts off a server with no other PE.**
+
+1. Give the segment a ``preference`` here that is worse than that of the other PE. That needs the
+   algorithm ``preference`` (the default) or ``lowest-preference`` at both, without ``evi-range``.
+   With another one leave this step out: the broadcasts are missing for 3 seconds in step 3 then.
+2. Set ``shutdown`` at each member of the bond and store the configuration. Stop FRR when
+   ``show evpn es ESI`` of the other PE has it as the DF and this PE is not in its list.
+3. After the start wait until ``show evpn`` has the first routes as ``in``. Then set ``no
+   shutdown``, and the old preference when the other PE lists this one again. Store that too.
+
+With two PEs a part of the flows is lost for up to 0.2 seconds when the ports go down and when
+they come up, and none in between. With the old preference broadcasts come twice for 0.05 seconds.
+``ip link set dev MEMBER down`` does the same, but with ``no shutdown`` in the configuration zebra
+sets the link up when it starts. With some transceivers a link needs some seconds to come up.
 
 .. _evpn-mh-lacp-up:
 

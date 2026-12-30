@@ -401,6 +401,8 @@ lib_access_list_entry_host_destroy(struct nb_cb_destroy_args *args)
 		return NB_OK;
 
 	f = nb_running_get_entry(args->dnode, NULL, true);
+	/* a destination alone matches nothing */
+	f->cisco = 0;
 	fc = &f->u.cfilter;
 	fc->ipv6 = false;
 	cisco_unset_addr_mask(&fc->addr, &fc->addr_mask);
@@ -426,6 +428,8 @@ static int lib_access_list_entry_network_destroy(struct nb_cb_destroy_args *args
 		return NB_OK;
 
 	f = nb_running_get_entry(args->dnode, NULL, true);
+	/* a destination alone matches nothing */
+	f->cisco = 0;
 	fc = &f->u.cfilter;
 	cisco_unset_addr_mask(&fc->addr, &fc->addr_mask);
 
@@ -506,6 +510,8 @@ lib_access_list_entry_source_any_destroy(struct nb_cb_destroy_args *args)
 		return NB_OK;
 
 	f = nb_running_get_entry(args->dnode, NULL, true);
+	/* a destination alone matches nothing */
+	f->cisco = 0;
 	fc = &f->u.cfilter;
 	fc->ipv6 = false;
 	cisco_unset_addr_mask(&fc->addr, &fc->addr_mask);
@@ -692,6 +698,8 @@ static int lib_access_list_entry_ipv6_host_destroy(struct nb_cb_destroy_args *ar
 		return NB_OK;
 
 	f = nb_running_get_entry(args->dnode, NULL, true);
+	/* a destination alone matches nothing */
+	f->cisco = 0;
 	fc = &f->u.cfilter;
 	fc->ipv6 = true;
 	memset(&fc->addr6, 0, sizeof(fc->addr6));
@@ -718,6 +726,8 @@ static int lib_access_list_entry_ipv6_network_destroy(struct nb_cb_destroy_args 
 		return NB_OK;
 
 	f = nb_running_get_entry(args->dnode, NULL, true);
+	/* a destination alone matches nothing */
+	f->cisco = 0;
 	fc = &f->u.cfilter;
 	fc->ipv6 = true;
 	fc->extended = 0;
@@ -797,6 +807,8 @@ static int lib_access_list_entry_ipv6_source_any_destroy(struct nb_cb_destroy_ar
 		return NB_OK;
 
 	f = nb_running_get_entry(args->dnode, NULL, true);
+	/* a destination alone matches nothing */
+	f->cisco = 0;
 	fc = &f->u.cfilter;
 	fc->ipv6 = true;
 	memset(&fc->addr6, 0, sizeof(fc->addr6));
@@ -864,9 +876,9 @@ static int lib_access_list_entry_ipv6_destination_network_destroy(struct nb_cb_d
 	f = nb_running_get_entry(args->dnode, NULL, true);
 	fc = &f->u.cfilter;
 	fc->ipv6 = true;
-	fc->extended = 1;
-	memset(&fc->addr6, 0, sizeof(fc->addr6_mask));
-	memset(&fc->addr6_mask, 0, sizeof(fc->addr6_mask));
+	fc->extended = 0;
+	memset(&fc->sadr6.dst, 0, sizeof(fc->sadr6.dst));
+	memset(&fc->sadr6.dst_mask, 0, sizeof(fc->sadr6.dst_mask));
 
 	return NB_OK;
 }
@@ -1440,7 +1452,8 @@ static int lib_prefix_list_entry_any_destroy(struct nb_cb_destroy_args *args)
 	/* Start prefix entry update procedure. */
 	prefix_list_entry_update_start(ple);
 
-	ple->any = false;
+	/* any filled the prefix and the lengths too */
+	prefix_list_entry_set_empty(ple);
 
 	return NB_OK;
 }

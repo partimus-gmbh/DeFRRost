@@ -128,6 +128,8 @@ def tgen(request):
     for command in (
         "ip link set h1-eth1 down",
         "ip link set h1-eth1 addrgenmode none",
+        # h1's address is at h1-eth0 alone
+        "ip link set h1-eth1 arp off",
         "ip link set h1-eth1 up",
         "ip link set h1-eth0 address %s" % H1_MAC,
         # h1 says nothing a test does not ask it to

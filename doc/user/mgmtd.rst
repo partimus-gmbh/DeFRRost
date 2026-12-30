@@ -275,7 +275,7 @@ Please refer to the MGMT Backend Client Developers Reference and Guide
 (coming soon) for more details.
 
 The First Configuration of a Backend
-------------------------------------
+""""""""""""""""""""""""""""""""""""
 
 A backend that connects gets its configuration from MGMTd as a whole, and
 replaces what it holds of the profile of defaults, the access- and

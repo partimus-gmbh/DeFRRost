@@ -2393,6 +2393,41 @@ master's advertisements and becomes master itself. Both gateways of a set
 must use the same value: an IPv4 instance and an IPv6 instance of one VRID
 never hear each other, and both become master.
 
+.. _evpn-irb-vrrp-stop:
+
+Stopping FRR on the master
+""""""""""""""""""""""""""
+
+Give the role to the other node first. One commit sets the ``priority`` of each
+vrrp set of this node below that of the other node, for example::
+
+   /configure services vpls "web" irb anycast "gw" vrrp priority 50
+
+The other node takes over after about 3 seconds, and no host loses a frame. Stop
+FRR when ``show vrrp`` of the other node reads ``Master``. Do not store the
+configuration in between, then the old priority is back with the next start. This
+needs ``preempt`` at the other node, which is the default. A node with all-active
+ports has to store it, for the ``shutdown`` at these ports (:ref:`evpn-mh-stop`):
+set and store the old priority by hand after the start, when the ports are up
+again.
+
+Without that:
+
+- When all of FRR is stopped, hosts lose about 0.6 seconds until the other node
+  serves them. The device of the set often stays up at this node until zebra runs
+  again and has its configuration. It routes nothing, zebra leaves a drop filter
+  there, but it answers ARP requests and neighbor solicitations beside the new
+  master. A switch that both nodes are connected to takes the MAC of the gateway
+  to this node then, until the next advertisement of the master. So each host
+  that is new on that segment costs all hosts on it up to 1 second, and in IPv6
+  up to three more gaps of that length. A host that knows the gateway already
+  asks it alone, and that costs nothing.
+- When zebra alone is restarted, no node serves the set for 1.6 to 4.5 seconds,
+  and for as long as zebra is away if that is longer.
+- When vrrpd alone is stopped, hosts lose about 0.6 seconds, once.
+
+A host that reaches this node alone has no gateway until FRR runs again.
+
 What a vrrp set promises
 """"""""""""""""""""""""
 
@@ -2443,7 +2478,8 @@ Out of scope:
   the old master until the withdraw or the hold timer, and the old
   master drops it (split horizon). Bounded by the BGP hold time. RFC 9135
   has no active and standby model, so no spec text covers it.
-- Hitless zebra restart on the master.
+- A stop of FRR or a restart of zebra on the master without loss, see
+  :ref:`evpn-irb-vrrp-stop` for what it costs and how to avoid it.
 - Coupling the two instances of a set.
 - For ``external-vrrp``: any state of the VRRP program other than the
   addresses on the device. A program that keeps the addresses on two
@@ -3721,6 +3757,10 @@ To have the broadcast of an all-active segment filtered, and the link up:
 - A segment can have up to 10 other nodes, counted by their Ethernet segment
   routes (Type 4). With more, only the DF role is enforced, zebra logs a warning,
   and the nexthop group of the segment has the first 10 next hops.
+- Keep ``es-host-routes-use-nexthop-group`` at its default, ``enable``, on a node that
+  routes to hosts behind a segment of more than one node. With ``disable`` it does not
+  ask whether a node is still on the segment: one that has lost its port goes on getting
+  the routed traffic of the hosts it advertised until it has withdrawn each of them.
 
 zebra reads the filters of the devices back: at each change it hears of, after
 its own writes, and 30 seconds after the last time. What it finds missing or
@@ -3979,6 +4019,25 @@ of them has closed: 1.4 to 1.5 seconds, measured at a start.
 is off by default, and SR OS then holds a change back for up to 30 seconds. A planned move left
 the VLANs dark for 7 to 28 seconds so, and for 0.06 seconds with the setting. The goodbye below
 is lost without it. ``min-route-advertisement 1`` is the second best, with about 1 second.
+
+**SR OS that reboots opens its VLANs when a timer ends, whether it has heard this node or not.**
+If it hears another node by then and not this one, both have the VLANs of the segment open, and
+frames go round at a switch with a port to each until the two have their session. Set the timer
+longer than SR OS needs from its start to its last BGP session. It is 10 seconds unless set::
+
+   /configure redundancy bgp-evpn ethernet-segment boot-timer 120
+
+This node serves the VLANs for that time, so nothing more is dark. SR OS takes its part back
+about 2 minutes after its start with 120. **The timer does not wait for a session:** when it ends
+before the two have one, both are open again.
+
+Set this here beside it. The time between two tries for a session doubles up to 120 seconds in the
+profile ``traditional``, so a neighbor that is back can wait that long for the next one::
+
+   /configure vrf "default" bgp neighbor-defaults timers connect-retry 1
+   /configure vrf "default" bgp neighbor-defaults timers connect-retry-backoff false
+
+A node of ours that starts waits for its neighbors itself (:ref:`evpn-mh-missing-neighbor`).
 
 **A node that gives a VLAN up says goodbye.** When its port goes down, with ``admin-state
 disable``, or when the VLAN leaves the port, the node closes the VLAN, looks at the filters of
