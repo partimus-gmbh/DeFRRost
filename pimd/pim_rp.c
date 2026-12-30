@@ -1370,6 +1370,10 @@ void pim_embedded_rp_enable(struct pim_instance *pim, bool enable)
 
 	/* Remove all learned embedded RPs and reallocate data structure. */
 	for (rn = route_top(pim->embedded_rp.table); rn; rn = route_next(rn)) {
+		/* a branch node of the table has no RP */
+		if (!rn->info)
+			continue;
+
 		pim_embedded_rp_free(pim, rn->info);
 		rn->info = NULL;
 	}
