@@ -9,6 +9,9 @@
  * is counted. The answer is no, rib_delete() is not done. A map that sets
  * something is bound at several places, the warnings in the log are counted.
  *
+ * Then the same with the policies of /policy, whose bindings are lists
+ * (zebra_policy_bind.h), and what a list says about a route.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -17,6 +20,7 @@
 #include <linux/rtnetlink.h>
 
 #include "command.h"
+#include "policy_config.h"
 #include "policy_hold.h"
 #include "privs.h"
 #include "qobj.h"
@@ -24,6 +28,8 @@
 #include "zebra/redistribute.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_policy_bind.h"
+#include "zebra/zebra_policy_clauses.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_routemap.h"
@@ -52,6 +58,8 @@ static unsigned int evaluated_multicast[2];
 /* the questions to the maps of the table imports, all and those of the last name */
 static unsigned int imports_asked;
 static char import_map[64];
+/* the table imports are bound to policies, not to route-maps */
+static bool by_policies;
 static int failed;
 
 void __wrap_rib_update_table(struct route_table *table, enum rib_update_event event, int rtype)
@@ -77,6 +85,35 @@ route_map_result_t __wrap_zebra_import_table_route_map_check(int family,
 	imports_asked++;
 	strlcpy(import_map, rmap_name, sizeof(import_map));
 	return RMAP_DENYMATCH;
+}
+
+bool __wrap_zebra_import_table_route_map_waits(afi_t afi, safi_t safi, uint32_t table)
+{
+	return by_policies ? zebra_policy_import_waits(afi, safi, table)
+			   : __real_zebra_import_table_route_map_waits(afi, safi, table);
+}
+
+const char *__wrap_zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
+{
+	return by_policies ? zebra_policy_import_names(afi, safi, table)
+			   : __real_zebra_get_import_table_route_map(afi, safi, table);
+}
+
+void __wrap_zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char *rmap_name,
+					     uint32_t table)
+{
+	if (by_policies)
+		zebra_policy_import_bind(afi, safi, table, rmap_name);
+	else
+		__real_zebra_add_import_table_route_map(afi, safi, rmap_name, table);
+}
+
+void __wrap_zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
+{
+	if (by_policies)
+		zebra_policy_import_bind(afi, safi, table, NULL);
+	else
+		__real_zebra_del_import_table_route_map(afi, safi, table);
 }
 
 void __wrap_rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsigned short instance,
@@ -288,6 +325,293 @@ static void binding_cases(void)
 	ip_nht_rm_add(&zvrfs[0], "TRACK-BGP", ZEBRA_ROUTE_BGP, AFI_IP);
 }
 
+/*
+ * The policy takes the type for a route with the tag (0: every route) and gives
+ * it the source, NULL for none. It leaves another route to the next policy.
+ */
+static void policy_define(const char *name, uint32_t tag, enum policy_type type, const char *source)
+{
+	struct policy_config *config = policy_config_define(POLICY_STATEMENT, name);
+	struct policy_builder *builder = policy_builder_new();
+	struct ipaddr *address;
+	uint32_t *value;
+
+	policy_builder_entry(builder, "one", type);
+	if (tag) {
+		value = zebra_policy_value_new(sizeof(*value));
+		*value = tag;
+		policy_builder_condition(builder, &zebra_policy_tag, value);
+	}
+	if (source) {
+		address = zebra_policy_value_new(sizeof(*address));
+		if (str2ipaddr(source, address))
+			failed = 1;
+		policy_builder_action(builder, &zebra_policy_set_source_address, address);
+	}
+	policy_config_statement_set(config, policy_builder_finish(builder), NULL);
+}
+
+/* A commit that writes the policies of the names anew. */
+static void policies_change(const char *one, const char *other)
+{
+	policy_hold_begin();
+	policy_define(one, 1, POLICY_ACCEPT, NULL);
+	if (other)
+		policy_define(other, 1, POLICY_ACCEPT, NULL);
+	policy_config_settle();
+	policy_hold_end(NULL, NULL);
+}
+
+static bool all_routes(unsigned int passes, unsigned int first, unsigned int second)
+{
+	return rib_updates[ZEBRA_ROUTE_ALL] == passes && counts(0, 0, first, second);
+}
+
+/* What follows from a change of a policy or of a binding. */
+static void policy_step_cases(void)
+{
+	struct zebra_vrf *zvrf = &zvrfs[0], *red = &zvrfs[1];
+
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, "FIRST SECOND");
+	counts_reset();
+	policies_change("SECOND", NULL);
+	drain();
+	check("the second policy of all protocols is one pass of all routes", all_routes(1, 0, 0));
+
+	counts_reset();
+	policies_change("FIRST", "SECOND");
+	drain();
+	check("both policies of all protocols are one pass", all_routes(1, 0, 0));
+	drain();
+	check("and none behind it", all_routes(1, 0, 0));
+
+	counts_reset();
+	policies_change("THIRD", NULL);
+	drain();
+	check("a policy that nothing names is no pass", all_routes(0, 0, 0));
+
+	counts_reset();
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, "FIRST SECOND");
+	check("the list that a binding has is no pass", all_routes(0, 0, 0));
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, "SECOND FIRST");
+	check("the same names in another order are one", all_routes(1, 0, 0));
+
+	counts_reset();
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, NULL);
+	check("the end of the binding is one", all_routes(1, 0, 0));
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, NULL);
+	policies_change("FIRST", "SECOND");
+	drain();
+	check("and nothing follows behind its end", all_routes(1, 0, 0));
+
+	counts_reset();
+	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_MAX, "FIRST SECOND");
+	zebra_policy_next_hop_bind(red, AFI_IP, ZEBRA_ROUTE_BGP, "SECOND");
+	check("a filter of next hops evaluates them", all_routes(0, 1, 1));
+	policies_change("SECOND", NULL);
+	drain();
+	check("its second policy evaluates them in each VRF that names it", all_routes(0, 2, 2));
+	policies_change("FIRST", "SECOND");
+	drain();
+	check("both policies evaluate them once", all_routes(0, 3, 3));
+
+	/* as a commit that takes away the filter and its policy before the binding ends */
+	counts_reset();
+	policies_change("SECOND", NULL);
+	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_MAX, NULL);
+	zebra_policy_next_hop_bind(red, AFI_IP, ZEBRA_ROUTE_BGP, NULL);
+	drain();
+	check("a policy without a binding in the end is not evaluated again", all_routes(0, 1, 1));
+}
+
+static void policy_import_cases(void)
+{
+	static struct nhg_hash_entry nhe;
+	static struct route_entry re = { .type = ZEBRA_ROUTE_KERNEL,
+					 .status = ROUTE_ENTRY_INSTALLED,
+					 .nhe = &nhe };
+	static rib_dest_t dest = { .selected_fib = &re };
+	struct route_node *rn;
+	struct prefix p;
+
+	str2prefix("10.2.0.0/16", &p);
+	rn = route_node_get(zebra_vrf_get_table_with_table_id(AFI_IP, SAFI_UNICAST, VRF_DEFAULT,
+							      10),
+			    &p);
+	rn->info = &dest;
+	zebra_import_table(AFI_IP, SAFI_MULTICAST, VRF_DEFAULT, 10, 15, "FIRST SECOND", true);
+
+	counts_reset();
+	policies_change("SECOND", NULL);
+	drain();
+	check("the second policy of a table import is asked again",
+	      all_routes(0, 0, 0) && imports_asked == 1 && !strcmp(import_map, "FIRST SECOND"));
+
+	counts_reset();
+	policies_change("THIRD", NULL);
+	drain();
+	check("another policy asks no import again", all_routes(0, 0, 0) && !imports_asked);
+
+	zebra_import_table(AFI_IP, SAFI_MULTICAST, VRF_DEFAULT, 10, 15, NULL, false);
+	counts_reset();
+	policies_change("SECOND", NULL);
+	drain();
+	check("the policies of an import that is over ask nothing",
+	      all_routes(0, 0, 0) && !imports_asked);
+	rn->info = NULL;
+	route_unlock_node(rn);
+}
+
+static void policy_delay_cases(void)
+{
+	struct zebra_vrf *zvrf = &zvrfs[0];
+
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, "FIRST SECOND");
+	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_BGP, "THIRD");
+	zebra_policy_bind_delay_set(1);
+	counts_reset();
+	policies_change("SECOND", NULL);
+	drain_for(600);
+	policies_change("THIRD", NULL);
+	drain_for(700);
+	check("each change of a policy starts the delay again", all_routes(0, 0, 0));
+	drain_for(600);
+	check("then what both changes are about is evaluated", all_routes(1, 1, 0));
+
+	counts_reset();
+	policies_change("SECOND", NULL);
+	drain_for(600);
+	policies_change("FOURTH", NULL);
+	drain_for(700);
+	check("a policy that nothing names does not start the delay again", all_routes(1, 0, 0));
+
+	zebra_policy_bind_delay_set(100);
+	counts_reset();
+	policies_change("SECOND", NULL);
+	drain();
+	check("a policy waits for the delay", all_routes(0, 0, 0));
+	policy_hold_begin();
+	zebra_policy_bind_delay_set(0);
+	check("no delay evaluates nothing inside of its commit", all_routes(0, 0, 0));
+	policy_hold_end(NULL, NULL);
+	drain();
+	check("behind that commit what waits is evaluated", all_routes(1, 0, 0));
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, NULL);
+	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_BGP, NULL);
+}
+
+/*
+ * What a list says about a route of the protocol with the tag: 1 accepted by the
+ * first policy, 2 by the second, which gives a source, 3 rejected by the second
+ * behind a source of the first, 4 by nobody.
+ */
+static void policy_ask_cases(void)
+{
+	struct nexthop nexthop = { .type = NEXTHOP_TYPE_IPV4, .vrf_id = VRF_DEFAULT };
+	struct route_entry re = { .type = ZEBRA_ROUTE_STATIC };
+	struct zebra_vrf *zvrf = &zvrfs[0];
+	const struct ipaddr source = { .ipa_type = IPADDR_V4,
+				       .ipaddr_v4.s_addr = htonl(0xc0000202) };
+	const union g_addr none = {};
+	union g_addr src, kept;
+	struct prefix p;
+	bool ok;
+
+	str2prefix("203.0.113.0/24", &p);
+	policy_hold_begin();
+	policy_define("FIRST", 1, POLICY_ACCEPT, NULL);
+	policy_define("SOURCE", 3, POLICY_NEXT_POLICY, "192.0.2.3");
+	policy_define("SECOND", 2, POLICY_ACCEPT, "192.0.2.2");
+	policy_define("THIRD", 3, POLICY_REJECT, NULL);
+	policy_config_settle();
+	policy_hold_end(NULL, NULL);
+	memset(&kept, 0xff, sizeof(kept));
+
+	src = kept;
+	re.tag = 4;
+	ok = zebra_policy_install_ask(zvrf, AFI_IP, &re, &p, &nexthop, &src);
+	check("without a binding a route is installed, with no source",
+	      ok && !memcmp(&src, &none, sizeof(src)));
+
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, "FIRST SOURCE SECOND THIRD");
+	src = kept;
+	re.tag = 1;
+	ok = zebra_policy_install_ask(zvrf, AFI_IP, &re, &p, &nexthop, &src);
+	check("the first policy of all protocols accepts", ok && !memcmp(&src, &none, sizeof(src)));
+	src = kept;
+	re.tag = 2;
+	ok = zebra_policy_install_ask(zvrf, AFI_IP, &re, &p, &nexthop, &src);
+	check("a route that it leaves open gets the source of a later one",
+	      ok && src.ipv4.s_addr == source.ipaddr_v4.s_addr);
+	src = kept;
+	re.tag = 3;
+	ok = !zebra_policy_install_ask(zvrf, AFI_IP, &re, &p, &nexthop, &src);
+	check("a reject behind a source gives none", ok && !memcmp(&src, &kept, sizeof(src)));
+	re.tag = 4;
+	check("a route that no policy decides is rejected",
+	      !zebra_policy_install_ask(zvrf, AFI_IP, &re, &p, &nexthop, &src));
+
+	re.tag = 1;
+	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_STATIC, "SECOND THIRD");
+	ok = !zebra_policy_install_ask(zvrf, AFI_IP, &re, &p, &nexthop, &src);
+	re.type = ZEBRA_ROUTE_BGP;
+	check("a protocol with a list of its own is not asked that of all protocols",
+	      ok && zebra_policy_install_ask(zvrf, AFI_IP, &re, &p, &nexthop, &src));
+
+	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_MAX, "FIRST SECOND");
+	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_OSPF, "SECOND THIRD");
+	re.tag = 2;
+	ok = zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_BGP, &re, &p, &nexthop);
+	re.tag = 3;
+	check("the second policy of all protocols decides about a next hop",
+	      ok && !zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_BGP, &re, &p, &nexthop));
+	re.tag = 1;
+	check("the own list of a client decides alone",
+	      !zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_OSPF, &re, &p, &nexthop));
+
+	zebra_policy_import_bind(AFI_IP, SAFI_UNICAST, 20, "FIRST SECOND");
+	ok = zebra_policy_import_ask(AFI_IP, SAFI_UNICAST, 20, &re, &p, &nexthop) &&
+	     zebra_policy_import_ask(AFI_IP, SAFI_MULTICAST, 20, &re, &p, &nexthop);
+	re.tag = 3;
+	check("a table import asks its own list",
+	      ok && !zebra_policy_import_ask(AFI_IP, SAFI_UNICAST, 20, &re, &p, &nexthop) &&
+		      zebra_policy_import_ask(AFI_IP, SAFI_MULTICAST, 20, &re, &p, &nexthop));
+
+	/* a commit takes the policies away, its bindings are still there */
+	policy_hold_begin();
+	policy_config_undefine(policy_config_find(POLICY_STATEMENT, "SECOND"));
+	policy_config_settle();
+	re.tag = 1;
+	ok = !zebra_policy_install_ask(zvrf, AFI_IP,
+				       &(struct route_entry){ .type = ZEBRA_ROUTE_STATIC,
+							      .tag = 2 },
+				       &p, &nexthop, &src);
+	check("without its policy no route of a protocol is installed", ok);
+	re.tag = 3;
+	check("a filter of next hops without its policy is none",
+	      zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_BGP, &re, &p, &nexthop));
+	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_MAX, "THIRD");
+	check("then that of all protocols is asked",
+	      !zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_OSPF, &re, &p, &nexthop));
+	policy_hold_end(NULL, NULL);
+}
+
+static void policy_cases(void)
+{
+	by_policies = true;
+	policy_hold_step_set(zebra_policy_bind_step);
+	zebra_policy_bind_delay_set(0);
+	policy_step_cases();
+	policy_import_cases();
+	policy_delay_cases();
+	policy_ask_cases();
+	drain();
+	for (unsigned int i = 0; i < array_size(zvrfs); i++)
+		zebra_policy_bind_vrf_delete(&zvrfs[i]);
+	zebra_policy_bind_finish();
+	policy_config_end();
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const maps[] = { "STATIC", "BGP",	     "TRACK-STATIC", "TRACK-BGP",
@@ -380,6 +704,7 @@ int main(int argc, char **argv)
 	for (i = 0; i < 2; i++)
 		zebra_routemap_vrf_delete(&zvrfs[i]);
 	zebra_routemap_finish();
+	policy_cases();
 	route_map_finish();
 	for (i = 0; i < 2; i++) {
 		route_table_finish(zvrfs[i].table[AFI_IP][SAFI_UNICAST]);

@@ -15,6 +15,7 @@
 #include "privs.h"
 
 #include "zebra/rib.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_policy_clauses.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_routemap.h"
@@ -51,7 +52,8 @@ static struct prefix *prefixes[2];
 /* IPADDR_NONE: an interface, then a route to nowhere */
 static struct ipaddr *next_hops;
 static struct interface **interfaces;
-static struct zebra_vrf zvrf;
+/* the bindings to route-maps, and those to policies */
+static struct zebra_vrf zvrf, zvrf_policies;
 
 static const uint8_t protocols[] = { ZEBRA_ROUTE_BGP,	 ZEBRA_ROUTE_STATIC, ZEBRA_ROUTE_CONNECT,
 				     ZEBRA_ROUTE_KERNEL, ZEBRA_ROUTE_OSPF,   ZEBRA_ROUTE_OSPF6,
@@ -165,6 +167,35 @@ static bool old_ask(const struct old_new_ask *ask, const struct route_entry *re,
 	return zebra_route_map_check(afi, re, prefix, nexthop, &zvrf, src) == RMAP_PERMITMATCH;
 }
 
+/*
+ * The same for the policy of the name. A source that nobody gave is to be
+ * cleared after an accept and to stay after a reject.
+ */
+static bool new_ask(const struct old_new_ask *ask, const struct route_entry *re,
+		    const struct prefix *prefix, const struct nexthop *nexthop, union g_addr *src)
+{
+	const afi_t afi = family2afi(prefix->family);
+	const char *name = ask->map;
+	const bool install = ask->place == POLICY_PLACE_INSTALL_FILTER;
+	struct policy_chain **chain = install ? &zvrf_policies.proto_rm[afi][ZEBRA_ROUTE_ALL].chain
+					      : &zvrf_policies.nht_rm[afi][ZEBRA_ROUTE_MAX].chain;
+	bool accept;
+
+	if (ask->place == POLICY_PLACE_KERNEL_IMPORT) {
+		zebra_policy_import_bind(afi, SAFI_UNICAST, 10, name);
+		accept = zebra_policy_import_ask(afi, SAFI_UNICAST, 10, re, prefix, nexthop);
+		zebra_policy_import_bind(afi, SAFI_UNICAST, 10, NULL);
+		return accept;
+	}
+	*chain = policy_chain_hold_names(POLICY_STATEMENT, &name, 1);
+	accept = install ? zebra_policy_install_ask(&zvrf_policies, afi, re, prefix, nexthop, src)
+			 : zebra_policy_next_hop_ask(&zvrf_policies, afi, ZEBRA_ROUTE_BGP, re,
+						     prefix, nexthop);
+	policy_chain_release(*chain);
+	*chain = NULL;
+	return accept;
+}
+
 /* The route-map saw no next hop there. */
 static struct old_new_meant mapped_next_hop = {
 	"a condition on the next hop, for a route that has it in the mapped form"
@@ -177,10 +208,7 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 {
 	struct prefix *prefix =
 		&prefixes[ask->family == POLICY_FAMILY_IPV6_UNICAST][choice[PREFIX]];
-	struct policy_statement *chain[] = { ask->new };
-	union g_addr src = {}, due = {};
-	struct zebra_policy_object object;
-	struct policy_route asked;
+	union g_addr src = {}, given;
 	struct route_entry re = {};
 	struct nexthop nexthop;
 
@@ -190,17 +218,12 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	next_hop_be(&nexthop, choice);
 
 	old->accept = old_ask(ask, &re, prefix, &nexthop, &src);
-	object = (struct zebra_policy_object){ .re = &re, .nexthop = &nexthop };
-	asked = (struct policy_route){ .family = ask->family,
-				       .prefix = prefix,
-				       .match = &object,
-				       .set = &object,
-				       .ops = &zebra_policy_route_ops };
-	new->accept = policy_apply(chain, 1, &asked, NULL);
+	memset(&given, 0xff, sizeof(given));
+	new->accept = new_ask(ask, &re, prefix, &nexthop, &given);
 	if (tell)
-		printfrr("      route %pFX by %pIA (type %u) on %u, protocol %u instance %u tag %u, source %pI4 and %pIA\n",
+		printfrr("      route %pFX by %pIA (type %u) on %u, protocol %u instance %u tag %u, source %pI6 and %pI6\n",
 			 prefix, &next_hops[choice[NEXT_HOP]], nexthop.type, nexthop.ifindex,
-			 re.type, re.instance, re.tag, &src.ipv4, &object.src);
+			 re.type, re.instance, re.tag, &src.ipv6, &given.ipv6);
 	else if (old->accept != new->accept && prefix->family == AF_INET &&
 		 (nexthop.type == NEXTHOP_TYPE_IPV6 || nexthop.type == NEXTHOP_TYPE_IPV6_IFINDEX) &&
 		 IS_MAPPED_IPV6(&nexthop.gate.ipv6)) {
@@ -209,11 +232,7 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	}
 	if (!old->accept || !new->accept || ask->place != POLICY_PLACE_INSTALL_FILTER)
 		return true;
-	if (IS_IPADDR_V4(&object.src))
-		due.ipv4 = object.src.ipaddr_v4;
-	else if (IS_IPADDR_V6(&object.src))
-		due.ipv6 = object.src.ipaddr_v6;
-	return !memcmp(&src, &due, sizeof(src));
+	return !memcmp(&src, &given, sizeof(src));
 }
 
 /* the defaults that zebra registers name leaves of it */
