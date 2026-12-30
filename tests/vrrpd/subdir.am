@@ -31,3 +31,18 @@ EXTRA_DIST += \
 	tests/vrrpd/test_vrrp_run.py \
 	# end
 
+# what vrrpd makes of zebra's words, all of vrrpd but its main()
+if VRRPD
+check_PROGRAMS += tests/vrrpd/test_vrrp_words
+endif
+tests_vrrpd_test_vrrp_words_CFLAGS = $(TESTS_CFLAGS)
+tests_vrrpd_test_vrrp_words_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vrrpd_test_vrrp_words_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=vrrp_zebra_report \
+	-Wl,--wrap=vrrp_zebra_subscribe -Wl,--wrap=vrrp_zebra_is_there
+tests_vrrpd_test_vrrp_words_LDADD = \
+	$(filter-out vrrpd/vrrp_main.$(OBJEXT),$(am_vrrpd_vrrpd_OBJECTS)) \
+	$(vrrpd_vrrpd_LDADD)
+tests_vrrpd_test_vrrp_words_SOURCES = tests/vrrpd/test_vrrp_words.c
+EXTRA_DIST += \
+	tests/vrrpd/test_vrrp_words.py \
+	# end

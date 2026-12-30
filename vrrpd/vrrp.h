@@ -152,6 +152,9 @@ struct vrrp_router {
 	/* why it is in initialize, NULL when it is not */
 	const char *idle_reason;
 
+	/* Why zebra lets it run nothing, "" when it runs or is of no gateway */
+	char shut[ZAPI_SVC_REASON_SIZE];
+
 	struct {
 		/* Total number of advertisements sent and received */
 		uint32_t adver_tx_cnt;
@@ -264,6 +267,8 @@ struct vrrp_vrouter *vrrp_vrouter_create(ifindex_t parent, const struct zapi_vrr
 /* A run begins on r, or what can change in it has */
 void vrrp_router_runs(struct vrrp_router *r, const struct zapi_vrrp_run *what);
 void vrrp_router_changes(struct vrrp_router *r, const struct zapi_vrrp_run *what);
+/* It is configured and runs nothing, for that reason. NULL: it is configured no more */
+void vrrp_router_shut(struct vrrp_router *r, const struct zapi_vrrp_run *what, const char *why);
 /* It does what vrrp_run_step() says. Behind the last word r can be gone */
 void vrrp_router_event(struct vrrp_router *r, enum vrrp_run_event ev);
 

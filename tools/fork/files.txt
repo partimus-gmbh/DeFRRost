@@ -914,6 +914,7 @@ tests/staticd/test_static_model_rules.c
 tests/staticd/test_static_publisher.c
 tests/vrrpd/test_vrrp_run.c
 tests/vrrpd/test_vrrp_tables.c
+tests/vrrpd/test_vrrp_words.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_input.c
 tests/vtysh/test_vtysh_load.c
