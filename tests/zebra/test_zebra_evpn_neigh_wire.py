@@ -416,6 +416,14 @@ for family in ("IPv4", "IPv6"):
         "nothing has come of what the kernel asks, zebra asks, writes",
         "nothing has come of what the kernel asks, the kernel asks again",
         "nothing has come of what the kernel asks, bgpd has it",
+        *itertools.chain.from_iterable(
+            (
+                "the dataplane stands still, " + how,
+                "the dataplane stands still, %s, no more are out" % how,
+                "the dataplane goes on, %s, the others are asked" % how,
+            )
+            for how in ("their time is over", "the kernel tells of them")
+        ),
         "two addresses of a MAC by the peer's word, bgpd has it",
         "the second one, bgpd has it",
         "the MAC is at another port, nobody was heard there, bgpd does not have it",

@@ -249,7 +249,7 @@ struct kernel_row {
 	struct zneigh_row row;
 };
 
-static struct kernel_row kernel[32];
+static struct kernel_row kernel[200];
 
 static struct kernel_row *kernel_find(ifindex_t ifindex, const struct ipaddr *addr)
 {
@@ -2328,6 +2328,136 @@ static void nothing_comes_of_what_the_kernel_asks(void)
 	told_is("nothing has come of what the kernel asks", 4, true);
 }
 
+static struct ipaddr one_of_many(unsigned int number)
+{
+	struct ipaddr addr = host(0);
+
+	if (ipv6) {
+		addr.ipaddr_v6.s6_addr[14] = number & 0xff;
+		addr.ipaddr_v6.s6_addr[13] = number >> 8;
+	} else {
+		addr.ipaddr_v4.s_addr = htonl(0x0a000000 + number);
+	}
+	return addr;
+}
+
+/* The operations with a question that the dataplane has not answered */
+static unsigned int questions_out(void)
+{
+	unsigned int count = 0;
+
+	for (unsigned int i = 0; i < n_asked; i++)
+		count += dplane_ctx_get_op(asked[i]) == DPLANE_OP_NEIGH_SET &&
+			 dplane_ctx_get_neigh_set(asked[i])->wish.question;
+	return count;
+}
+
+/* Several turns of the questions, and the dataplane stands still */
+static void turns_in_a_stall(void)
+{
+	struct event *t = NULL;
+	struct event event;
+	bool done = false;
+
+	event_add_timer_msec(zrouter.master, work_done, &done, 5 * ZASK_TURN_MSEC, &t);
+	while (!done && event_fetch(zrouter.master, &event))
+		event_call(&event);
+	work();
+}
+
+static void out_is(const char *name, unsigned int least)
+{
+	const unsigned int count = questions_out();
+	const bool ok = count >= least && count <= ZASK_AT_ONCE;
+
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	if (!ok)
+		printf("  %u questions are out, wanted: %u to %u\n", count, least, ZASK_AT_ONCE);
+	failed |= !ok;
+}
+
+/* Many hosts have answered and grow old. The place of a question is that of its operation */
+static void many_grow_old_in_a_stall(bool heard)
+{
+	const char *how = heard ? "the kernel tells of them" : "their time is over";
+	struct zneigh_row row = { .whose = ZNEIGH_HOSTS, .mac = mac_a };
+	struct ipaddr addr, out[ZASK_AT_ONCE];
+	unsigned int count = 0, asked_all = 0, left = 0;
+	char name[128];
+
+	zneigh_start_ends();
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	settle();
+	for (unsigned int i = 1; i <= 3 * ZASK_AT_ONCE; i++) {
+		addr = one_of_many(i);
+		row.state = NUD_REACHABLE;
+		kernel_put(svi10->ifindex, &addr, row);
+		row_told(svi10, &addr, &row, true);
+	}
+	settle();
+	row.state = NUD_STALE;
+	for (unsigned int i = 1; i <= 3 * ZASK_AT_ONCE; i++) {
+		addr = one_of_many(i);
+		kernel_put(svi10->ifindex, &addr, row);
+		row_told(svi10, &addr, &row, true);
+	}
+	turns_in_a_stall();
+	snprintfrr(name, sizeof(name), "the dataplane stands still, %s", how);
+	out_is(name, ZASK_AT_ONCE - 1);
+	for (unsigned int i = 0; i < n_asked && count < array_size(out); i++)
+		if (dplane_ctx_get_op(asked[i]) == DPLANE_OP_NEIGH_SET &&
+		    dplane_ctx_get_neigh_set(asked[i])->wish.question)
+			out[count++] = dplane_ctx_get_neigh_set(asked[i])->key.ip;
+	row.state = NUD_PROBE;
+	for (unsigned int i = 0; heard && i < count; i++)
+		row_told(svi10, &out[i], &row, true);
+	if (!heard)
+		clock_ahead += ZASK_LATE_MSEC / 1000 + 1;
+	turns_in_a_stall();
+	snprintfrr(name, sizeof(name), "the dataplane stands still, %s, no more are out", how);
+	out_is(name, ZASK_AT_ONCE - 1);
+
+	/* and goes on */
+	for (unsigned int i = 0; i < 12; i++) {
+		asked_all += questions_out();
+		answer_all();
+		turns_in_a_stall();
+	}
+	for (unsigned int i = 1; i <= 3 * ZASK_AT_ONCE; i++) {
+		addr = one_of_many(i);
+		if (zebra_evpn_neigh_lookup(evpn, &addr))
+			left += zebra_evpn_neigh_lookup(evpn, &addr)->ask.state == ZASK_DUE;
+	}
+	snprintfrr(name, sizeof(name), "the dataplane goes on, %s, the others are asked", how);
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name,
+	       !left && asked_all >= 3 * ZASK_AT_ONCE ? "OK" : "failed");
+	if (left || asked_all < 3 * ZASK_AT_ONCE)
+		printf("  %u asked, %u wait\n", asked_all, left);
+	failed |= left || asked_all < 3 * ZASK_AT_ONCE;
+}
+
+static void many_grow_old_and_are_late(void)
+{
+	many_grow_old_in_a_stall(false);
+}
+
+static void many_grow_old_and_are_heard(void)
+{
+	many_grow_old_in_a_stall(true);
+}
+
+/* Nobody has answered the kernel, and the row stays until the kernel clears it away */
+static void question_ends(const struct ipaddr *addr)
+{
+	const struct zneigh_row row = { .there = true, .state = NUD_FAILED };
+	struct kernel_row *at = kernel_find(svi10->ifindex, addr);
+
+	at->row = row;
+	row_told(svi10, addr, &row, true);
+	settle();
+}
+
 /* A peer of a segment speaks for the hosts there. One that is somewhere else has to be heard */
 static void leaves_the_segment(void)
 {
@@ -2904,17 +3034,6 @@ static void comes_with_its_mac(bool mark)
 }
 
 /* A port here hears the MAC, by the way that the bridge's message takes */
-/* Nobody has answered the kernel, and the row stays until the kernel clears it away */
-static void question_ends(const struct ipaddr *addr)
-{
-	const struct zneigh_row row = { .there = true, .state = NUD_FAILED };
-	struct kernel_row *at = kernel_find(svi10->ifindex, addr);
-
-	at->row = row;
-	row_told(svi10, addr, &row, true);
-	settle();
-}
-
 static void asked_again(const char *name, unsigned int before, unsigned int want)
 {
 	unsigned int count = neigh_uses - before;
@@ -4225,19 +4344,6 @@ static void more_than_are_out(void)
 #define MANY_CLAIMS 4000
 #define MANY_ADDRESSES 100000
 
-static struct ipaddr one_of_many(unsigned int number)
-{
-	struct ipaddr addr = host(0);
-
-	if (ipv6) {
-		addr.ipaddr_v6.s6_addr[14] = number & 0xff;
-		addr.ipaddr_v6.s6_addr[13] = number >> 8;
-	} else {
-		addr.ipaddr_v4.s_addr = htonl(0x0a000000 + number);
-	}
-	return addr;
-}
-
 /* A host that nobody else has is here by its row. zebra asks none of them at its start */
 static void start_with_many_hosts(void)
 {
@@ -5119,6 +5225,8 @@ int main(int argc, char **argv)
 		alone(last_word_ends);
 		alone(nothing_comes_of_a_question);
 		alone(nothing_comes_of_what_the_kernel_asks);
+		alone(many_grow_old_and_are_late);
+		alone(many_grow_old_and_are_heard);
 		alone(leaves_the_segment);
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);
