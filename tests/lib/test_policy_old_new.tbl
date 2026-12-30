@@ -469,9 +469,6 @@ new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10",
 ask condition-policy ipv4-unicast,ipv6-unicast,ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast,ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask default-originate ipv4-unicast,ipv6-unicast,ipv4-labeled-unicast,ipv6-labeled-unicast M external/-,internal/-
 ask rib-policy ipv4-unicast,ipv6-unicast M -/-
-ask network ipv4-unicast,ipv6-unicast M -/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
-ask aggregate ipv4-unicast,ipv6-unicast M -/-
 ask redistribute ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-export ipv4-unicast,ipv6-unicast M -/-
@@ -479,8 +476,6 @@ ask srv6-sid-export ipv4-unicast,ipv6-unicast M -/-
 ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
 ask default-originate ipv4-multicast,ipv6-multicast M external/-,internal/-
 ask rib-policy ipv4-multicast M -/-
-ask network ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
-ask aggregate ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 
 case from route interface: interface : eth7/2
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-route-map:interface","rmap-match-condition":{"interface":"eth7"}}]}]}]}}
@@ -755,7 +750,6 @@ ask unsuppress-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask allow-own-as-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask advertise-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask condition-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 
 case from bgp match-vpn-dataplane: vpn-dataplane : srv6
@@ -785,7 +779,6 @@ ask unsuppress-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask allow-own-as-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask advertise-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask condition-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 
 case from bgp match-vpn-dataplane: vpn-dataplane : vxlan
@@ -815,7 +808,6 @@ ask unsuppress-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask allow-own-as-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask advertise-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask condition-policy ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
 
 case from bgp match-local-preference: local-preference :0
@@ -1181,19 +1173,12 @@ new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10",
 ask export-policy ipv4-unicast,ipv6-unicast M external/-,internal/-
 ask unsuppress-policy ipv4-unicast,ipv6-unicast M external/-,internal/-
 ask advertise-policy ipv4-unicast,ipv6-unicast M external/-,internal/-
-ask condition-policy ipv4-unicast,ipv6-unicast,ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast,ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
+ask condition-policy ipv4-unicast,ipv6-unicast,ipv4-labeled-unicast,ipv6-labeled-unicast,ipv4-vpn,ipv6-vpn M external/-,internal/-
 ask default-originate ipv4-unicast,ipv6-unicast M external/-,internal/-
 ask rib-policy ipv4-unicast,ipv6-unicast M -/-
-ask network ipv4-unicast,ipv6-unicast M -/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
-ask aggregate ipv4-unicast,ipv6-unicast M -/-
-ask redistribute ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
-ask vpn-leaking-export ipv4-unicast,ipv6-unicast M -/-
 ask srv6-sid-export ipv4-unicast,ipv6-unicast M -/-
 ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
-ask network ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
-ask aggregate ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 
 case from bgp source-vrf: source-vrf : default
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-bgp-route-map:source-vrf","rmap-match-condition":{"frr-bgp-route-map:source-vrf":"default"}}]}]}]}}
@@ -1201,19 +1186,12 @@ new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10",
 ask export-policy ipv4-unicast,ipv6-unicast M external/-,internal/-
 ask unsuppress-policy ipv4-unicast,ipv6-unicast M external/-,internal/-
 ask advertise-policy ipv4-unicast,ipv6-unicast M external/-,internal/-
-ask condition-policy ipv4-unicast,ipv6-unicast,ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast,ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
+ask condition-policy ipv4-unicast,ipv6-unicast,ipv4-labeled-unicast,ipv6-labeled-unicast,ipv4-vpn,ipv6-vpn M external/-,internal/-
 ask default-originate ipv4-unicast,ipv6-unicast M external/-,internal/-
 ask rib-policy ipv4-unicast,ipv6-unicast M -/-
-ask network ipv4-unicast,ipv6-unicast M -/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
-ask aggregate ipv4-unicast,ipv6-unicast M -/-
-ask redistribute ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
-ask vpn-leaking-export ipv4-unicast,ipv6-unicast M -/-
 ask srv6-sid-export ipv4-unicast,ipv6-unicast M -/-
 ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
-ask network ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
-ask aggregate ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 
 case from bgp peer: peer-ipv4-address : 192.0.2.9
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","match-condition":[{"condition":"frr-bgp-route-map:peer","rmap-match-condition":{"frr-bgp-route-map:peer-ipv4-address":"192.0.2.9"}}]}]}]}}
@@ -1635,9 +1613,6 @@ ask advertise-policy ipv4-unicast,ipv6-unicast,ipv4-multicast,ipv6-multicast,ipv
 ask condition-policy ipv4-unicast,ipv6-unicast,ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast,ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask default-originate ipv4-unicast,ipv6-unicast,ipv4-labeled-unicast,ipv6-labeled-unicast M external/-,internal/-
 ask rib-policy ipv4-unicast,ipv6-unicast M -/-
-ask network ipv4-unicast,ipv6-unicast M -/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
-ask aggregate ipv4-unicast,ipv6-unicast M -/-
 ask suppress-policy ipv4-unicast,ipv6-unicast M -/-
 ask redistribute ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
@@ -1647,8 +1622,6 @@ ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
 ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 ask default-originate ipv4-multicast,ipv6-multicast M external/-,internal/-
 ask rib-policy ipv4-multicast M -/-
-ask network ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
-ask aggregate ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 ask suppress-policy ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 
 case from bgp source-protocol: source-protocol : bgp
@@ -1660,9 +1633,6 @@ ask advertise-policy ipv4-unicast,ipv6-unicast,ipv4-multicast,ipv6-multicast,ipv
 ask condition-policy ipv4-unicast,ipv6-unicast,ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast,ipv4-vpn,ipv6-vpn,l2vpn-evpn M external/-,internal/-
 ask default-originate ipv4-unicast,ipv6-unicast,ipv4-labeled-unicast,ipv6-labeled-unicast M external/-,internal/-
 ask rib-policy ipv4-unicast,ipv6-unicast M -/-
-ask network ipv4-unicast,ipv6-unicast M -/-
-ask static-route ipv4-vpn,ipv6-vpn M -/-
-ask aggregate ipv4-unicast,ipv6-unicast M -/-
 ask suppress-policy ipv4-unicast,ipv6-unicast M -/-
 ask redistribute ipv4-unicast,ipv6-unicast M -/-
 ask vpn-leaking-import ipv4-unicast,ipv6-unicast M -/-
@@ -1672,8 +1642,6 @@ ask ip-prefix-routes ipv4-unicast,ipv6-unicast M -/-
 ask export-policy ipv4-flowspec,ipv6-flowspec M external/-,internal/-
 ask default-originate ipv4-multicast,ipv6-multicast M external/-,internal/-
 ask rib-policy ipv4-multicast M -/-
-ask network ipv4-multicast,ipv6-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
-ask aggregate ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 ask suppress-policy ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 
 case from zebra ipv4-prefix-length: ipv4-prefix-length :24

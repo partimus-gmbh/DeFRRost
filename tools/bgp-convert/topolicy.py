@@ -1007,25 +1007,42 @@ class Map:
                 raise Refused(NOT_APPLIED % (identity.split(":", 1)[1], use))
 
     def _refused_here(self, new):
-        leaves = set()
+        leaves = {}
         for part in ("from", "action"):
-            for path, _, _ in policyplaces.walk(new.get(part, {})):
-                leaves.add(leaf_name((part,) + path, self.conv.known))
+            for path, value, _ in policyplaces.walk(new.get(part, {})):
+                leaves[leaf_name((part,) + path, self.conv.known)] = value
+        asked = {leaf for leaf in leaves if leaf.startswith("from/")}
         for use in self._asked(new.get("from", {})):
             refused = self.conv.refused.get((use.place, use.family))
             if refused is None:
                 if use.daemon in ("BGP", "ZEBRA"):
                     raise Refused("no policy can be bound at %s" % use)
                 continue
-            for leaf in sorted(leaves & refused):
-                raise Refused(REFUSED_AT % (leaf, use))
-            asked = {leaf for leaf in leaves if leaf.startswith("from/")}
             if use.place in policyplaces.ASKED_AS_OWN and any(
                 leaf.startswith("from/received-from/") for leaf in asked
             ):
                 raise Refused("%s is asked as a route of this router today" % use)
-            if asked - policyplaces.SEEN.get(use.place, asked):
-                raise Refused("%s sees no attribute of the route today" % use)
+            unseen = sorted(asked - policyplaces.SEEN.get(use.place, asked))
+            if unseen:
+                raise Refused(self._of_an_empty_route(use, unseen[0], leaves))
+            for leaf in sorted(refused & set(leaves)):
+                why = REFUSED_AT % (leaf, use)
+                if use.place in policyplaces.NOWHERE.get(leaf, ()):
+                    why += (
+                        ": no route has it there, the entry was never true. Bind a "
+                        "route-map without it"
+                    )
+                raise Refused(why)
+
+    @staticmethod
+    def _of_an_empty_route(use, leaf, leaves):
+        "What a condition said where the route-map saw an empty route."
+        why = "%s sees no attribute of the route today: %s " % (use, leaf)
+        if leaf not in policyplaces.EMPTY_ROUTE:
+            return why + "had the same answer for every route there"
+        if leaves[leaf] == policyplaces.EMPTY_ROUTE[leaf]:
+            return why + "was true for every route there. Write the entry without it"
+        return why + "was true for no route there. Bind a route-map without the entry"
 
     def _together(self, entry, into):
         "What two clauses of one entry cannot say, or say only today."

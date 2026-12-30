@@ -50,6 +50,23 @@ MADE = ("network", "static-route", "aggregate", "redistribute", "default-origina
 ASKED_AS_OWN = ("suppress-policy", "srv6-sid-export")
 # what a route-map sees of the route there, all else is empty
 SEEN = {"suppress-policy": {"from/family", "from/prefix-list", "from/protocol"}}
+# what such an empty route has: a condition on it was true for every one
+EMPTY_ROUTE = {
+    "from/origin": "igp",
+    "from/metric": 0,
+    "from/local-preference": 0,
+    "from/tag": 0,
+}
+# what no route has at a place, so that a condition on it was never true there
+_BY_HAND = ("network", "static-route", "aggregate")
+NOWHERE = {
+    "from/protocol": _BY_HAND,
+    "from/next-hop/type": _BY_HAND,
+    "from/next-hop/interface": _BY_HAND,
+    "from/source-vrf": _BY_HAND
+    + ("redistribute", "vpn-leaking-export", "condition-policy"),
+    "from/vpn-dataplane": ("static-route",),
+}
 SENDING = ("export-policy", "unsuppress-policy")
 # the routes of a neighbor as they come
 RECEIVING = ("import-policy", "allow-own-as-policy")
