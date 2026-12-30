@@ -352,10 +352,15 @@ def test_tc_fails_in_the_script(tgen, driver):
     with Ruler(tgen, VLANS) as ruler:
         ruler.passes("h3 hears h1", frames=100)
         send(leaf1, "zebra", signal.SIGKILL)
-        said = script(
-            leaf1,
-            'tc() { [ "$1" != -force ] && command tc "$@"; }; all_stop --reallyall',
-        )
+        # a program: the script gives each tc its time, and that runs no function
+        tools = os.path.join(leaf1.gearlogdir, "tools")
+        leaf1.cmd_raises("mkdir -p " + tools)
+        with open(os.path.join(tools, "tc"), "w", encoding="ascii") as out:
+            out.write(
+                '#!/bin/sh\n[ "$1" != -force ] || exit 1\nPATH=${PATH#*:}\nexec tc "$@"\n'
+            )
+        leaf1.cmd_raises("chmod 755 %s/tc" % tools)
+        said = script(leaf1, "PATH=%s:$PATH; all_stop --reallyall" % tools)
         assert "The links of port %s are down" % ES_PORT in said, said
         assert "they are closed now" not in said, said
         assert shut_in_kernel(leaf1), "tc has closed the port"
