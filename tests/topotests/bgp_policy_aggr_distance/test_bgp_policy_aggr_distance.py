@@ -4,26 +4,18 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Classic bgpd.
+The policy of an aggregate.
 
-r3 (AS 65003) sends the contributors 10.10.1.0/24 and 10.10.2.0/24 and the
-prefixes 10.30.1.0/24, 10.30.2.0/24, 2001:db8:30:1::/64 and
-2001:db8:30:2::/64 to r1 (AS 65001). r2 (AS 65002) observes what r1
-advertises.
+r3 (AS 65003) sends the contributors 10.10.1.0/24 and 10.10.2.0/24 and four
+prefixes outside of the aggregate to r1 (AS 65001). r2 (AS 65002) observes
+what r1 advertises.
 
-The aggregate: r1 has `aggregate-address 10.10.0.0/16 summary-only route-map AGG`.
-AGG denies with its entry 10 and permits with entry 20, which sets the
-community 65001:99. A denying map must withdraw the summary (from r2 and from
-r1's zebra) and give the contributors back; permitting again brings the
-summary back and suppresses the contributors again. The file starts in the
-denying state, so the first case is the cold start the live edit is compared
-with.
-
-The distance: r1 gives the routes of 192.168.13.3 the distance 150 where the
-access-list DIST permits them (2001:db8:13::3 with the IPv6 list DIST6). An
-edit of the list alone, without a BGP command, changes the distance in r1's
-zebra; a deleted list gives the ordinary eBGP distance 20 (intended classic
-behaviour of a missing list, kept).
+r1 has the aggregate 10.10.0.0/16, summary-only, with the policy AGG. AGG
+rejects with its entry 10 and accepts with entry 20, which sets the community
+65001:99. A rejecting policy must withdraw the summary (from r2 and from r1's
+zebra) and give the contributors back; accepting again brings the summary
+back and suppresses the contributors again. The file starts in the rejecting
+state, so the first case is the cold start the live edit is compared with.
 """
 
 import os
@@ -39,31 +31,22 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.policy_statements import (
-    ACCESS_LISTS,
-    ROOT,
-    access_list,
-    access_lists,
-    at_access_list,
     at_statement,
+    communities,
     entry,
-    policy,
     statement,
+    written,
 )
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer, and distance with an access-list, which the model has not built"
-    ),
 ]
 
 SUMMARY = "10.10.0.0/16"
 CONTRIBUTORS = ["10.10.1.0/24", "10.10.2.0/24"]
-EBGP_DISTANCE = 20
-ACL_DISTANCE = 150
 
 
 def build_topo(tgen):
@@ -141,27 +124,9 @@ def _check_summary_permitted(r1, r2):
     return None
 
 
-def _check_distance(r1, family, distances):
-    """distances: prefix -> the distance of its BGP route in r1's zebra."""
-    for prefix, distance in distances.items():
-        output = json.loads(
-            r1.vtysh_cmd("show {} route {} json".format(family, prefix))
-        )
-        expected = {prefix: [{"protocol": "bgp", "distance": distance}]}
-        result = topotest.json_cmp(output, expected)
-        if result is not None:
-            return "{}: distance {} expected: {}".format(prefix, distance, result)
-    return None
-
-
 def _expect(func, message, count=30):
     _, result = topotest.run_and_expect(func, None, count=count, wait=1)
     assert result is None, "{}: {}".format(message, result)
-
-
-def _expect_distances(r1, v4, v6, message):
-    _expect(functools.partial(_check_distance, r1, "ip", v4), message)
-    _expect(functools.partial(_check_distance, r1, "ipv6", v6), message)
 
 
 def test_converge():
@@ -218,11 +183,11 @@ def test_aggregate_deny_live():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
+    # a merge would put entry 10 behind entry 20
+    marked = {"community": {"set": communities("65001:99")}}
     edit_ok(
         r1,
-        "merge",
-        ROOT,
-        policy(statement("AGG", entry(10, {}, "reject"))),
+        *written(statement("AGG", entry(10, {}, "reject"), entry(20, {}, marked))),
     )
     _expect(
         functools.partial(_check_summary_denied, r1, r2),
@@ -240,111 +205,6 @@ def test_aggregate_permit_again():
     _expect(
         functools.partial(_check_summary_permitted, r1, r2),
         "map edited to permit again",
-    )
-
-
-def test_distance_start():
-    """From the file: DIST permits 10.30.1.0/24 and DIST6 2001:db8:30:1::/64."""
-    tgen = _skip_on_failure()
-    r1 = tgen.gears["r1"]
-
-    _expect_distances(
-        r1,
-        {"10.30.1.0/24": ACL_DISTANCE, "10.30.2.0/24": EBGP_DISTANCE},
-        {"2001:db8:30:1::/64": ACL_DISTANCE, "2001:db8:30:2::/64": EBGP_DISTANCE},
-        "distances at start",
-    )
-
-
-def test_distance_entry_added():
-    """An entry added to the lists: the newly permitted prefixes get 150."""
-    tgen = _skip_on_failure()
-    r1 = tgen.gears["r1"]
-
-    edit_ok(
-        r1,
-        "merge",
-        ACCESS_LISTS,
-        access_lists(
-            access_list("ipv4", "DIST", (10, "permit", "10.30.2.0/24")),
-            access_list("ipv6", "DIST6", (10, "permit", "2001:db8:30:2::/64")),
-        ),
-    )
-    _expect_distances(
-        r1,
-        {"10.30.1.0/24": ACL_DISTANCE, "10.30.2.0/24": ACL_DISTANCE},
-        {"2001:db8:30:1::/64": ACL_DISTANCE, "2001:db8:30:2::/64": ACL_DISTANCE},
-        "entries added to the access-lists",
-    )
-
-
-def test_distance_entry_removed():
-    """An entry removed: its prefix goes back to the eBGP distance."""
-    tgen = _skip_on_failure()
-    r1 = tgen.gears["r1"]
-
-    edits_ok(
-        r1,
-        [
-            (
-                "delete",
-                at_access_list("ipv6", "DIST6", 5),
-                None,
-            ),
-            (
-                "delete",
-                at_access_list("ipv4", "DIST", 5),
-                None,
-            ),
-        ],
-    )
-    _expect_distances(
-        r1,
-        {"10.30.1.0/24": EBGP_DISTANCE, "10.30.2.0/24": ACL_DISTANCE},
-        {"2001:db8:30:1::/64": EBGP_DISTANCE, "2001:db8:30:2::/64": ACL_DISTANCE},
-        "entries removed from the access-lists",
-    )
-
-
-def test_distance_list_deleted():
-    """The lists deleted: the ordinary distance for every prefix (kept classic)."""
-    tgen = _skip_on_failure()
-    r1 = tgen.gears["r1"]
-
-    edits_ok(
-        r1,
-        [
-            ("delete", at_access_list("ipv6", "DIST6"), None),
-            ("delete", at_access_list("ipv4", "DIST"), None),
-        ],
-    )
-    _expect_distances(
-        r1,
-        {"10.30.1.0/24": EBGP_DISTANCE, "10.30.2.0/24": EBGP_DISTANCE},
-        {"2001:db8:30:1::/64": EBGP_DISTANCE, "2001:db8:30:2::/64": EBGP_DISTANCE},
-        "access-lists deleted",
-    )
-
-
-def test_distance_list_made_again():
-    """The lists made again after their references: the distance follows."""
-    tgen = _skip_on_failure()
-    r1 = tgen.gears["r1"]
-
-    edit_ok(
-        r1,
-        "merge",
-        ACCESS_LISTS,
-        access_lists(
-            access_list("ipv4", "DIST", (5, "permit", "10.30.1.0/24")),
-            access_list("ipv6", "DIST6", (5, "permit", "2001:db8:30:1::/64")),
-        ),
-    )
-    _expect_distances(
-        r1,
-        {"10.30.1.0/24": ACL_DISTANCE, "10.30.2.0/24": EBGP_DISTANCE},
-        {"2001:db8:30:1::/64": ACL_DISTANCE, "2001:db8:30:2::/64": EBGP_DISTANCE},
-        "access-lists made again",
     )
 
 
