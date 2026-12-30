@@ -123,3 +123,17 @@ tests_ospfd_test_ospf_policy_lists_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_policy_lists_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_policy_lists_SOURCES = tests/ospfd/test_ospf_policy_lists.c
 EXTRA_DIST += tests/ospfd/test_ospf_policy_lists.py
+
+# the conditions and actions of ospfd for a policy
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_policy_clauses
+endif
+tests_ospfd_test_ospf_policy_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_ospfd_test_ospf_policy_clauses_SOURCES = \
+	tests/ospfd/test_ospf_policy_clauses.c \
+	tests/lib/policy_rows.h \
+	ospfd/ospf_policy_clauses.c \
+	# end
+EXTRA_DIST += tests/ospfd/test_ospf_policy_clauses.py

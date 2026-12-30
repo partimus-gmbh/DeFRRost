@@ -818,6 +818,7 @@ tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/ospf6d/test_lsa_type.c
 tests/ospf6d/test_ospf6_routemap_object.c
+tests/ospfd/test_ospf_policy_clauses.c
 tests/ospfd/test_ospf_policy_lists.c
 tests/ospfd/test_ospf_routemap_metric.c
 tests/ospfd/test_ospf_routemap_object.c
