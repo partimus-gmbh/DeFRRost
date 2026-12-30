@@ -12,6 +12,9 @@
 #   builds a pinned commit into /usr/local. One rtrlib only: both have
 #   the soname librtr.so.0 with another ABI. libssh-dev is for its SSH
 #   transport.
+# - keepalived is not here: the keepalived suites pin what 2.4.3 does,
+#   Debian has 2.3.3, whose package also enables a service.
+#   customize.sh builds it into /usr/local.
 # - The pip packages of the Dockerfile are in requirements-topotests.txt.
 # - The VM extras at the end replace what docker provides.
 # - The test tools at the end are used by suites but missing from the

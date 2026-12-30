@@ -37,6 +37,24 @@ echo "$rtrlib" > /usr/local/lib/rtrlib.commit
 ldconfig
 rm -rf /tmp/rtrlib
 
+# keepalived, the VRRP speaker beside vrrpd in the tests: VRRP only.
+# Only the program is kept, no service and no configuration: a test
+# starts it with its own file.
+mkdir -p /tmp/keepalived
+tar xzf "$B/keepalived-2.4.3.tar.gz" -C /tmp/keepalived --strip-components=1
+(
+	cd /tmp/keepalived
+	./autogen.sh
+	./configure --prefix=/usr/local --sysconfdir=/etc --disable-lvs \
+		--disable-iptables --disable-nftables --disable-track-process \
+		--disable-systemd
+	make -j "${BUILD_JOBS:-$(nproc)}"
+	make install DESTDIR=/tmp/keepalived/root
+)
+install -m 755 /tmp/keepalived/root/usr/local/sbin/keepalived /usr/local/sbin/keepalived
+echo "v2.4.3 53701f5648fb457fce5c3417fd309f286fbd1335" > /usr/local/lib/keepalived.commit
+rm -rf /tmp/keepalived
+
 # pytest, pytest-xdist, scapy, xmltodict at the versions of the docker
 # image, and pytest-asyncio, which pytest.ini configures (asyncio_mode)
 # and munet's test fixtures import. Every file checked against its hash.
