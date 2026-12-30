@@ -10426,9 +10426,10 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 
 	dest = bgp_node_get(table, p);
 
+	/* its live path: one that was replaced can still be in the list, also in front */
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP
-		    && pi->sub_type == BGP_ROUTE_AGGREGATE)
+		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
+		    pi->sub_type == BGP_ROUTE_AGGREGATE && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			break;
 
 	/*
