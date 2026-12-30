@@ -252,9 +252,9 @@ static void instance_finish(struct test_instance *instance)
 	rb_pim_upstream_fini(&instance->pim.upstream_head);
 }
 
-/* A mapping agent announces the RP with two ranges in this order. */
-static bool learn_ranges(struct test_instance *instance, struct autorp_pkt_grp first,
-			 struct autorp_pkt_grp second)
+/* A mapping agent announces the RP at the address with two ranges in this order. */
+static bool learn_rp(struct test_instance *instance, struct in_addr rp,
+		     struct autorp_pkt_grp first, struct autorp_pkt_grp second)
 {
 	struct {
 		struct autorp_pkt_hdr hdr;
@@ -265,15 +265,18 @@ static bool learn_ranges(struct test_instance *instance, struct autorp_pkt_grp f
 			 .version = AUTORP_VERSION,
 			 .rpcnt = 1,
 			 .holdtime = htons(180) },
-		.rp = { .pimver = AUTORP_PIM_V2, .grpcnt = 2 },
+		.rp = { .addr = rp.s_addr, .pimver = AUTORP_PIM_V2, .grpcnt = 2 },
 		.grp = { first, second },
 	};
-	struct in_addr agent, rp;
 
-	inet_aton(RP_ADDRESS, &rp);
-	msg.rp.addr = rp.s_addr;
-	inet_aton("10.0.0.9", &agent);
-	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg), agent);
+	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg),
+			       address("10.0.0.9"));
+}
+
+static bool learn_ranges(struct test_instance *instance, struct autorp_pkt_grp first,
+			 struct autorp_pkt_grp second)
+{
+	return learn_rp(instance, address(RP_ADDRESS), first, second);
 }
 
 /* The groups 224.FIRST.0.0/16 and 224.SECOND.0.0/MASKLEN. */
@@ -373,6 +376,55 @@ static void order_cases(void)
 								    rp_serves(&one, "224.1.2.1") &&
 								    rp_serves(&one, "224.1.3.1"));
 	expire(&one);
+}
+
+/* The memory that sets of ranges have, in pieces. */
+static int count_sets(void *arg, struct memgroup *group, struct memtype *type)
+{
+	if (type && strmatch(type->name, "Policy prefix set"))
+		*(size_t *)arg += type->n_alloc;
+	return 0;
+}
+
+static size_t sets(void)
+{
+	size_t n = 0;
+
+	qmem_walk(count_sets, &n);
+	return n;
+}
+
+/* An announcement with ranges that makes no mapping, and what it leaves behind. */
+static void refused_ranges_cases(void)
+{
+	const struct autorp_pkt_grp first = { .masklen = 16, .addr = htonl(0xe0010000) },
+				    second = { .masklen = 16, .addr = htonl(0xe0020000) };
+	struct test_instance vrf = { .vrf = { .name = "refused-ranges" } };
+	size_t before = sets(), full;
+	bool learned = true;
+
+	instance_start(&vrf);
+	check("an RP without an address is not learned with its ranges",
+	      !learn_rp(&vrf, address("0.0.0.0"), first, second) &&
+		      !pim_autorp_rp_count(&vrf.pim.autorp->discovery_rp_list) &&
+		      !rp_serves(&vrf, "224.1.0.1"));
+	check("the ranges of an RP without an address are gone", sets() == before);
+
+	for (uint32_t i = 0; i < PIM_AUTORP_MAX_LEARNED_RPS; i++)
+		learned &= learn_rp(&vrf, (struct in_addr){ htonl(0x0a010000 + i) }, first, second);
+	full = sets();
+	check("as many RPs as there can be are learned",
+	      learned && full > before &&
+		      pim_autorp_rp_count(&vrf.pim.autorp->discovery_rp_list) ==
+			      PIM_AUTORP_MAX_LEARNED_RPS);
+	check("one RP more is not learned with its ranges",
+	      !learn_ranges(&vrf, first, second) && !mappings(&vrf, RP_ADDRESS));
+	check("the ranges of one RP more are gone", sets() == full);
+	check("an RP among as many as there can be is announced again",
+	      learn_rp(&vrf, address("10.1.0.0"), second, first) &&
+		      mappings(&vrf, "10.1.0.0") == 1 && sets() == full);
+	instance_finish(&vrf);
+	check("the ranges end with their VRF", sets() == before);
 }
 
 static struct policy_config *list_define(const char *name, const char *group)
@@ -626,6 +678,7 @@ int main(int argc, char **argv)
 
 	learned_cases();
 	order_cases();
+	refused_ranges_cases();
 	candidate_cases();
 	refused_cases();
 	one_address_cases();

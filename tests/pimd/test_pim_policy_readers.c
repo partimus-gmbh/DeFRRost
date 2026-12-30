@@ -37,6 +37,7 @@
 #include "pimd/pim_dm.h"
 #include "pimd/pim_filter.h"
 #include "pimd/pim_iface.h"
+#include "pimd/pim_ifchannel.h"
 #include "pimd/pim_igmp.h"
 #include "pimd/pim_igmpv2.h"
 #include "pimd/pim_igmpv3.h"
@@ -452,6 +453,107 @@ static void state_cases(void)
 	undefine();
 }
 
+/*
+ * The groups that stay on the shared tree: the (*,G) of the others sends to the
+ * register interface, which hands its packets to the switch to the shortest path.
+ */
+static bool switches_over(const char *group)
+{
+	pim_sgaddr sg = { .grp = address(group) };
+	const struct pim_interface *reg_ifp = pim->regiface->info;
+	const struct pim_upstream *up = pim_upstream_find(pim, &sg);
+	const struct channel_oif *oif;
+
+	if (!up)
+		return false;
+	oif = channel_oil_oif_find(up->channel_oil, reg_ifp->mroute_vif_index);
+	return oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_GM);
+}
+
+static void member(const char *group, bool there)
+{
+	pim_sgaddr sg = { .grp = address(group) };
+
+	if (there)
+		pim_ifchannel_local_membership_add(eth0, &sg, false);
+	else
+		pim_ifchannel_local_membership_del(eth0, &sg);
+}
+
+static void shared_tree_cases(void)
+{
+	static const char who[] = "the shared tree of a group with members";
+	const struct reader *reader = readers;
+
+	while (reader->asks != shared_tree)
+		reader++;
+	edit(NB_OP_MODIFY, reader->enable, "PIM_SPT_IMMEDIATE");
+	commit();
+	member(IN, true);
+	check(who, "every group leaves it", switches_over(IN));
+	edit(NB_OP_MODIFY, reader->enable, reader->value);
+	commit();
+	check(who, "no group leaves it", !switches_over(IN));
+	bind_name(reader);
+	check(who, "with a list that nothing defines every group leaves it", switches_over(IN));
+	define(IN_PREFIX, "orlonger");
+	check(who, "the list has the group", !switches_over(IN));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "the list has another group", switches_over(IN));
+	member(OUT, true);
+	check(who, "a member comes for a group of the list", !switches_over(OUT));
+	member(IN, false);
+	member(IN, true);
+	check(who, "a member comes for a group that is not in the list", switches_over(IN));
+	define(IN_PREFIX, "orlonger");
+	check(who, "the list has the first group in the place of the second",
+	      !switches_over(IN) && switches_over(OUT));
+	undefine();
+	check(who, "the list goes", switches_over(IN) && switches_over(OUT));
+	unbind_name(reader);
+	check(who, "the binding goes", !switches_over(IN) && !switches_over(OUT));
+	member(IN, false);
+	member(OUT, false);
+}
+
+/* The commit is refused, and the refusal names the leaf and the policy. */
+static bool refused(const char *leaf, const char *policy)
+{
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	char errmsg[BUFSIZ] = "";
+	int ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
+
+	nb_config_free(candidate);
+	candidate = NULL;
+	printf("   %s\n", errmsg);
+	return ret == NB_ERR_VALIDATION && strstr(errmsg, strrchr(leaf, '/') + 1) &&
+	       strstr(errmsg, policy);
+}
+
+/* The leaf of a filter is changed to a policy that is there and has an action of a route. */
+static void refused_cases(void)
+{
+	static const char policy[] = "/frr-policy:policy/policy-statement[name='ROUTES']";
+	char xpath[XPATH_MAXLEN];
+
+	snprintf(xpath, sizeof(xpath), "%s/entry[name='ten']/action/metric/set", policy);
+	edit(NB_OP_MODIFY, xpath, "7");
+	define(IN_PREFIX, "orlonger");
+	/* the filters are the first three */
+	for (const struct reader *filter = readers; filter < readers + 3; filter++) {
+		edit(NB_OP_MODIFY, filter->leaf, "ROUTES");
+		check(filter->name, "a policy that it can not apply",
+		      refused(filter->leaf, "ROUTES") && says(filter, true, true));
+		bind_name(filter);
+		edit(NB_OP_MODIFY, filter->leaf, "ROUTES");
+		check(filter->name, "a policy that it can not apply in the place of its own",
+		      refused(filter->leaf, "ROUTES") && says(filter, true, false));
+		unbind_name(filter);
+	}
+	edit(NB_OP_DESTROY, policy, NULL);
+	undefine();
+}
+
 #if PIM_IPV == 4
 /* The lists of /policy have no verb: what a candidate RP says of their groups is yes. */
 static void candidate_groups_cases(void)
@@ -678,6 +780,18 @@ static void caller_cases(const struct caller *caller)
 	check(caller->name, "without a policy", caller->taken());
 }
 
+/* The register interface without its socket, and eth0 with an index: no route is written. */
+static void register_interface_start(void)
+{
+	struct pim_interface *reg_ifp;
+
+	pim->mroute_socket = -1;
+	pim_ifp->mroute_vif_index = 1;
+	pim->regiface = if_get_by_name("pimreg", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	reg_ifp = pim_if_new(pim->regiface, false, false, true, false);
+	reg_ifp->mroute_vif_index = 0;
+}
+
 /* The instance without what needs a socket. */
 static void instance_start(void)
 {
@@ -743,7 +857,10 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < array_size(readers); i++)
 		reader_cases(&readers[i]);
 	filter_cases();
+	refused_cases();
 	state_cases();
+	register_interface_start();
+	shared_tree_cases();
 #if PIM_IPV == 4
 	candidate_groups_cases();
 #endif
@@ -752,9 +869,6 @@ int main(int argc, char **argv)
 	proxy = if_lookup_by_name("eth1", VRF_DEFAULT);
 	assert(proxy);
 	pim_if_new(proxy, true, true, false, false);
-	/* a member makes a route, which no socket takes */
-	pim_ifp->mroute_vif_index = 1;
-	pim->mroute_socket = -1;
 	for (size_t i = 0; i < array_size(callers); i++)
 		caller_cases(&callers[i]);
 
