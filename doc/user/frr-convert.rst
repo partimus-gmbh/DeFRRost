@@ -16,7 +16,8 @@ of the routing policy is refused with a line that says so::
 
 ``frr-convert`` makes the new file. It needs Python, and ``yanglint`` of
 libyang for the check of the file before and after. No daemon has to run. In
-the Debian and the RPM packages it is a part of ``frr-pythontools``.
+the Debian and the RPM packages it is a part of ``frr-pythontools``, which needs
+``libyang-tools``.
 
 .. program:: frr-convert
 
@@ -56,8 +57,12 @@ It never writes over a file that it read.
 
    The new file gets the name ``frr.conf``. The old one stays beside it as
    ``frr.conf.before-convert``. Both have the owner and the mode of the old one.
-   Without this option the new file is ``frr.conf.converted`` and the old one
-   keeps its name.
+   Where ``frr.conf`` is a symbolic link it stays one, and the file that it leads
+   to has the new text. Without this option the new file is ``frr.conf.converted``
+   and the old one keeps its name.
+
+   When a step fails all files are as they were. When the program is killed or the
+   power goes, run it again: it ends what the first run began.
 
 .. option:: --unchecked
 
@@ -101,6 +106,10 @@ and so on. They are not read any more. Give the program their directory::
 It makes one ``frr.conf`` of them and converts that. With ``--in-place`` the
 old files are ``zebra.conf.before-convert`` and so on.
 
+The files have to belong to the same user and group, as the one file does. It is
+readable by those who could read each of them: with one file of mode 0600 it has
+0600.
+
 One file is for all daemons. So what two files say about the same thing has to be
 the same: a route-map or a list by its name, the host's name, the log, the
 passwords, the description of an interface. Where they contradict each other the
@@ -108,4 +117,5 @@ program stops and names both lines. The same holds for ``frr.conf`` beside files
 of daemons: each line of them that ``frr.conf`` does not have is named. Which one
 counts is for you to say: change the line, or move the file away. A route-map or
 a list that a daemon's file names and that only another daemon's file has is
-refused as well, because the daemon would use it now.
+refused as well, because the daemon would use it now. A list of the same name but of
+another kind does not count, and the YANG section of a file does.

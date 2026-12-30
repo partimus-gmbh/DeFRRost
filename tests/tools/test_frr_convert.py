@@ -754,32 +754,252 @@ def test_the_name_that_a_daemon_says():
         assert re.search(r'^#define CONVERTER "frr-convert"$', f.read(), re.M)
 
 
-@pytest.mark.parametrize("step", ["rename", "link", "chmod"])
-def test_a_directory_that_can_not_be_written(tmp_path, monkeypatch, capsys, step):
-    "All files are as they were when a step fails."
+def command():
     loader = importlib.machinery.SourceFileLoader("frr_convert", COMMAND)
     spec = importlib.util.spec_from_loader("frr_convert", loader)
     program = importlib.util.module_from_spec(spec)
     loader.exec_module(program)
+    return program
+
+
+# what changes a directory or a file in it, or waits for it
+STEPS = ("open", "link", "unlink", "replace", "rename", "chmod", "chown", "fsync")
+
+
+def in_a_child(where, path, before=None, after=None):
+    """The exit status of --in-place in a process of its own. before(n, step)
+    and after(n, step) are called around the step with the number n."""
+    child = os.fork()
+    if child:
+        return os.waitpid(child, 0)[1] >> 8
+    status = 99
+    try:
+        program = command()
+        number = [0]
+
+        def around(name, real):
+            def step(*args, **named):
+                number[0] += 1
+                mine = number[0]
+                if before:
+                    before(mine, name)
+                out = real(*args, **named)
+                if after:
+                    after(mine, name)
+                return out
+
+            return step
+
+        for name in STEPS:
+            setattr(os, name, around(name, getattr(os, name)))
+        os.umask(0)
+        sys.argv = ["frr-convert", "--unchecked", "--in-place", str(path)]
+        with open(os.devnull, "w", encoding="utf-8") as null:
+            sys.stdout = sys.stderr = null
+            status = program.main()
+            (where.parent / "steps").write_text(str(number[0]))
+    finally:
+        os._exit(status)
+
+
+def linked(where):
+    "frr.conf as a link to a file of another directory."
+    (where.parent / "real").mkdir()
+    real = where.parent / "real" / "router.conf"
+    real.write_text(ZEBRA + "ip route 10.9.0.0/16 192.0.2.1\n")
+    real.chmod(0o640)
+    (where / "frr.conf").symlink_to(real)
+
+
+def alone(where):
+    old_file(where, ZEBRA + "ip route 10.9.0.0/16 192.0.2.1\n").chmod(0o640)
+
+
+def three(where):
+    daemons(where, zebra=ZEBRA, bgpd=BGPD, staticd=STATICD)
+
+
+def both(where):
+    "What the directory holds, and the one that a link of it leads to."
+    out = everything(where)
+    real = where.parent / "real"
+    if real.exists():
+        out.update({"real/" + k: v for k, v in everything(real).items()})
+    return out
+
+
+@pytest.fixture(params=[three, alone, linked])
+def stored(request, tmp_path):
+    """make(): a new directory with files. The path of the command in it, and
+    what is there before and after a run that nothing disturbs."""
+    count = [0]
+
+    def make():
+        count[0] += 1
+        where = tmp_path / str(count[0]) / "etc"
+        where.mkdir(parents=True)
+        request.param(where)
+        return where, (where if request.param is three else where / "frr.conf")
+
+    where, path = make()
+    old = both(where)
+    assert in_a_child(where, path) == 0
+    new = both(where)
+    assert new != old and new["frr.conf"] != old.get("frr.conf")
+    make.steps = int((where.parent / "steps").read_text())
+    make.old, make.new = old, new
+    assert make.steps >= 5
+    return make
+
+
+def test_a_step_that_fails(stored):
+    "Each one: all files are as they were, and the next run does the work."
+    for bad in range(1, stored.steps + 1):
+        where, path = stored()
+
+        def before(number, _):
+            if number == bad:
+                raise OSError(28, "no space left")
+
+        assert in_a_child(where, path, before) == 1, bad
+        assert both(where) == stored.old, bad
+        assert in_a_child(where, path) == 0, bad
+        assert both(where) == stored.new, bad
+
+
+@pytest.mark.parametrize(
+    "how", ["killed before", "killed after", "all fail from there"]
+)
+def test_a_run_that_is_cut_off(stored, how):
+    """At each step: no text is lost, frr.conf is whole where it is there, and
+    the next run ends what this one began."""
+    for bad in range(1, stored.steps + 1):
+        where, path = stored()
+
+        def stop(number, _):
+            if number == bad and how.startswith("killed"):
+                os._exit(77)
+            if number >= bad and not how.startswith("killed"):
+                raise OSError(5, "input or output error")
+
+        around = {"after" if how == "killed after" else "before": stop}
+        assert in_a_child(where, path, **around) in (1, 77), bad
+        now = both(where)
+        assert set(stored.old.values()) <= set(now.values()), bad
+        wanted = {stored.old.get("frr.conf"), stored.new["frr.conf"], None}
+        assert now.get("frr.conf") in wanted, bad
+        assert in_a_child(where, path) == 0, bad
+        assert both(where) == stored.new, bad
+
+
+def test_the_text_is_for_no_more_readers(stored):
+    "Not for a moment, by the mode of any file with a part of it."
+    where, path = stored()
+
+    def look(number, name):
+        for directory in (where, where.parent / "real"):
+            for one in directory.iterdir() if directory.exists() else ():
+                if one.name in ("daemons", "vtysh.conf") or one.is_symlink():
+                    continue
+                mode = stat.S_IMODE(one.stat().st_mode)
+                assert not mode & ~0o640, (number, name, one, oct(mode))
+
+    assert in_a_child(where, path, look, look) == 0
+    look(0, "end")
+
+
+def test_a_link_stays_one(tmp_path):
     where = tmp_path / "etc"
     where.mkdir()
-    daemons(where, zebra=ZEBRA, bgpd=BGPD)
-    old = everything(where)
-    real = getattr(os, step)
+    linked(where)
+    path = where / "frr.conf"
+    old = path.read_text()
+    status, _, err = run(path, "--in-place")
+    assert status == 0, err
+    assert path.is_symlink()
+    real = tmp_path / "real" / "router.conf"
+    assert real.read_text() == path.read_text() != old
+    backup = where / "frr.conf.before-convert"
+    assert backup.read_text() == old and not backup.is_symlink()
+    assert stat.S_IMODE(real.stat().st_mode) == 0o640
 
-    def fails(first, *rest, **named):
-        if step != "rename" or str(first).endswith("bgpd.conf"):
-            raise OSError(28, "no space left")
-        return real(first, *rest, **named)
 
-    monkeypatch.setattr(sys, "argv", ["frr-convert", "--in-place", str(where)])
+def cut(where):
+    "What a run leaves that ends between the new file and the old names."
+    three(where)
+    joined = where / "frr.conf"
+    assert run(where)[0] == 0
+    os.rename(where / "frr.conf.converted", joined)
+    for name in ("zebra", "bgpd", "staticd"):
+        one = str(where / (name + ".conf"))
+        os.link(one, one + ".before-convert")
+    os.unlink(where / "zebra.conf")
+    return joined
+
+
+def test_a_run_that_was_cut_off_says_so(tmp_path):
+    "What looks at it alone writes nothing, and names the way out."
+    cut(tmp_path)
+    old = everything(tmp_path)
+    status, out, err = run(tmp_path, "--check")
+    assert status == 0 and "cut off" in out, err
+    status, _, err = run(tmp_path)
+    assert status == 1 and "--in-place ends it" in err and "remove" not in err
+    assert everything(tmp_path) == old
+    status, out, err = run(tmp_path, "--in-place")
+    assert status == 0, err
+    assert "zebra.conf" not in everything(tmp_path)
+
+
+def test_a_file_that_changed_after_a_run_was_cut_off(tmp_path):
+    joined = cut(tmp_path)
+    joined.write_text(joined.read_text().replace("192.0.2.10", "192.0.2.11"))
+    old = everything(tmp_path)
+    status, _, err = run(tmp_path, "--in-place")
+    assert status == 1
+    assert "remove staticd.conf, bgpd.conf to keep it, or move it away" in err
+    assert everything(tmp_path) == old
+    # one way out, and the other one
+    joined.rename(tmp_path / "away")
+    status, _, err = run(tmp_path, "--in-place")
+    assert status == 0, err
+    assert "192.0.2.10" in joined.read_text()
+    assert not (tmp_path / "bgpd.conf").exists()
+    assert (tmp_path / "zebra.conf.before-convert").read_text() == ZEBRA
+
+
+@pytest.mark.parametrize("args", [(), ("--in-place",)])
+def test_the_mode_of_the_one_file(tmp_path, args):
+    "It holds the text of all of them: that of the narrowest."
+    daemons(tmp_path, zebra=ZEBRA, bgpd=BGPD, staticd=STATICD)
+    (tmp_path / "zebra.conf").chmod(0o644)
+    (tmp_path / "bgpd.conf").chmod(0o600)
+    status, _, err = run(tmp_path, *args)
+    assert status == 0, err
+    made = tmp_path / ("frr.conf" if args else "frr.conf.converted")
+    assert stat.S_IMODE(made.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("args", [(), ("--in-place",), ("--check",)])
+def test_files_of_two_owners(tmp_path, monkeypatch, capsys, args):
+    daemons(tmp_path, zebra=ZEBRA, bgpd=BGPD)
+    old = everything(tmp_path)
+    program = command()
+    real = os.stat
+
+    def owned(path, **named):
+        held = list(real(path, **named))
+        if str(path).endswith("bgpd.conf"):
+            held[5] += 1
+        return os.stat_result(held)
+
+    monkeypatch.setattr(sys, "argv", ["frr-convert", *args, str(tmp_path)])
     with monkeypatch.context() as patch:
-        patch.setattr(program.storedfile.os, step, fails)
+        patch.setattr(program.storedfile.os, "stat", owned)
         assert program.main() == 1
-    assert "no space left" in capsys.readouterr().err
-    assert everything(where) == old
-    assert program.main() == 0
-    assert (where / "frr.conf").exists()
+    err = capsys.readouterr().err
+    assert "bgpd.conf: belongs to " in err and "zebra.conf to " in err
+    assert everything(tmp_path) == old
 
 
 @pytest.mark.parametrize("text", ["{ no\n", '{"frr-no-such:thing": {}}\n'])

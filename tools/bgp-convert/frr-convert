@@ -55,6 +55,15 @@ NOT_UTF_8 = "a line that is not UTF-8"
 NOT_READ = "says nothing that frr.conf does not say, which is the one that is read"
 NO_YANG = "no YANG modules of FRR there, --yang names their directory"
 THERE = "is there already, move it away first"
+CUT_OFF = "an --in-place before this one was cut off"
+ENDS_IT = CUT_OFF + ", --in-place ends it"
+OTHER = (
+    CUT_OFF + ", and this file does not hold what the others make: remove %s to keep "
+    "it, or move it away and run --in-place again"
+)
+OWNERS = (
+    "belongs to %s, and %s to %s. One file for all has one owner: give them the same"
+)
 NO_YANGLINT = (
     "yanglint is not installed. It checks the file before and after, "
     "--unchecked goes on without it"
@@ -138,7 +147,9 @@ def one_file(path, check, mode):
     if mode == "check":
         print("%s: can be %s" % (path, done))
     elif mode == "in-place":
-        free(path + BACKUP)
+        # the one of a run that was cut off is as good
+        if not storedfile.is_copy(path, path + BACKUP):
+            free(path + BACKUP)
         storedfile.replace(path, new, path + BACKUP)
         print("%s: %s. The old file is %s" % (path, done, path + BACKUP))
     else:
@@ -147,38 +158,70 @@ def one_file(path, check, mode):
         print("%s: %s. It is %s as before" % (path + NEW, done, path))
 
 
-def daemon_files(directory, paths, check, mode):
-    "The files of the daemons to one frr.conf."
-    joined = daemonfiles.join([(p, read(p)) for p in paths])
-    for one in joined.refusals:
-        tell(*one)
-    if joined.refusals:
+def joined(paths, check):
+    "The converted text of the files of the daemons, and the parts that changed it."
+    one = daemonfiles.join([(p, read(p)) for p in paths])
+    for refusal in one.refusals:
+        tell(*refusal)
+    if one.refusals:
         raise Refused
-    new, parts = convert(joined.text, joined.origin, check)
+    return convert(one.text, one.origin, check)
+
+
+def daemon_files(directory, paths, check, mode, cut):
+    """The files of the daemons to one frr.conf. cut: those of paths that have
+    both names, for a run before was cut off."""
     target = os.path.join(directory, daemonfiles.INTEGRATED)
+    made = bool(cut) and os.path.lexists(target)
+    there = [storedfile.held(p, BACKUP) for p in paths] if cut else paths
+    differ = storedfile.owners(there)
+    if differ:
+        refuse(differ[0], 0, "", OWNERS % differ[1:])
+    try:
+        new, parts = joined(there, check)
+        if made and read(target) != new:
+            raise Refused
+    except Refused:
+        if made:
+            left = ", ".join(os.path.basename(p) for p in cut)
+            tell(target, 0, "", OTHER % left)
+        raise
     done = "%s in one file" % ", ".join(os.path.basename(p) for p in paths)
     if parts:
         done += ", converted: " + ", ".join(parts)
     if mode == "check":
-        print("%s: can be made of %s" % (target, done))
+        print(
+            "%s: can be made of %s" % (target, done) + (". " + ENDS_IT if made else "")
+        )
     elif mode == "in-place":
-        free(*[p + BACKUP for p in paths])
-        storedfile.join(paths, target, new, BACKUP)
+        free(*[p + BACKUP for p in paths if os.path.lexists(p) and p not in cut])
+        storedfile.join(paths, target, new, BACKUP, made)
         print("%s: %s. The old files are *%s" % (target, done, BACKUP))
+    elif made:
+        refuse(target, 0, "", ENDS_IT)
     else:
         free(target + NEW)
-        storedfile.join(paths, target + NEW, new)
+        storedfile.join(there, target + NEW, new)
         print("%s: %s. The old files are as before" % (target + NEW, done))
 
 
 def directory_of(directory, check, mode):
-    names = daemonfiles.names(os.listdir(directory))
+    entries = os.listdir(directory)
+    names = daemonfiles.names(entries)
     paths = [os.path.join(directory, n) for n in names]
     integrated = os.path.join(directory, daemonfiles.INTEGRATED)
+    cut = storedfile.cut_off(paths, BACKUP)
+    if cut:
+        # some have lost their first name already
+        seconds = [n[: -len(BACKUP)] for n in entries if n.endswith(BACKUP)]
+        names = daemonfiles.names({*names, *seconds})
+        paths = [os.path.join(directory, n) for n in names]
+        daemon_files(directory, paths, check, mode, cut)
+        return
     if not os.path.exists(integrated):
         if not paths:
             refuse(directory, 0, "", "no configuration of a router is there")
-        daemon_files(directory, paths, check, mode)
+        daemon_files(directory, paths, check, mode, cut)
         return
     files = [(p, read(p)) for p in paths]
     refused = daemonfiles.beside((integrated, read(integrated)), files)
