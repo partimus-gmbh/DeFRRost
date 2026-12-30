@@ -3148,20 +3148,21 @@ void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 		return;
 	es->entry = entry;
 	evpn_port_entry(&es->port_lock, entry);
+	zebra_evpn_es_hold_mode(es);
 	es->covered = zevpn_dp_covered_form(es->covered, was_closed, zebra_evpn_es_dp_closed(es));
 	/* what bgpd said was said to the entry as it was */
 	zebra_evpn_es_df_life_begins(es);
 	zevpn_hosts_form_changed(es);
 	/* the form of the port goes by the entry too */
 	es->df_moved = true;
+	/* whether the port counts as up goes by the mode, for LACP and for the hold */
+	zebra_evpn_mh_bond_look(es->zif);
 	zebra_evpn_es_role_eval(es, __func__);
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
 		zebra_evpn_es_send_add_to_client(es);
 	zebra_evpn_es_bypass_update(es, es->zif->ifp, false);
-	/* what the host and bgpd hear of a port that is held goes by the mode */
+	/* what the host hears of a port that is held goes by the mode */
 	zebra_evpn_es_hold_run(es);
-	/* the mode decides whether the port waits for LACP */
-	zebra_evpn_mh_bond_look(es->zif);
 	zebra_evpn_lease_segments();
 }
 

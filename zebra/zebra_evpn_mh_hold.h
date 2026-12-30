@@ -140,11 +140,11 @@ struct zevpn_hold_facts {
 	bool down;
 	/* the host sends by one of its links here, by what it says in LACP */
 	bool host_sends;
-	/*
-	 * One node alone serves the segment, this one is announced for it, and the port was not
-	 * seen closed since: another node opens its own as soon as it hears that this one is gone
-	 */
-	bool open;
+	/* Where one node alone serves the segment: */
+	/* this one is announced for it, by all but the hold */
+	bool announced;
+	/* the port was seen closed since it was given up */
+	bool shut;
 };
 
 /* All zeros at first: the segment came to its port. */
@@ -159,6 +159,13 @@ struct zevpn_hold {
 	uint32_t served;
 	/* it is given up for the stop. The other node can go meanwhile, the stop is on its way */
 	bool given_up;
+	/*
+	 * The others have this node for one that serves the port, and it was not seen closed since.
+	 * Where one node alone serves it another one opens its own as soon as it hears that this
+	 * one is gone. It is kept here, since the mode can change behind the request: what all
+	 * nodes served is as open as what this one served alone
+	 */
+	bool open;
 };
 
 enum zevpn_hold_why {

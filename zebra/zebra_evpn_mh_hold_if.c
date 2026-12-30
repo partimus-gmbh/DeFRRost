@@ -123,7 +123,12 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 {
 	const struct zebra_if_marks marks = zebra_if_marks(port);
 	const bool asked = zebra_evpn_mh_leaves();
-	struct zevpn_hold_facts facts = {
+	struct zevpn_hold_facts facts;
+
+	/* in another mode the port has another form, and was not seen closed in that one */
+	if (es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE)
+		es->hold.shut = false;
+	facts = (struct zevpn_hold_facts){
 		.method = hold_setting(es),
 		.lacp = !es->hold.no_lacp,
 		.links_tell = zebra_evpn_es_whole_here(es),
@@ -136,8 +141,9 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 		.looked = es->hold.looked || es->hold.no_lacp,
 		.rows = es->hold.rows,
 		.down = marks.down,
-		.open = es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE &&
-			CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES) && !es->hold.shut,
+		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
+		/* a segment that is disabled is served by nobody */
+		.shut = es->hold.shut || es->entry == EVPN_ES_ENTRY_DISABLED,
 	};
 
 	/* a look at each link, and nothing else asks for it */
@@ -213,16 +219,14 @@ static void hold_given_up_moved(struct zebra_evpn_es *es)
 void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 {
 	const struct zevpn_hold_wish done = es->hold.done;
-	const bool was_given_up = es->hold.hold.given_up;
+	/* by what was carried out: the step can have been asked for bgpd alone meanwhile */
+	const bool was_given_up = done.why == ZEVPN_HOLD_STOP;
 	const struct zevpn_hold_wish *wish = &es->hold.wish;
 	struct zevpn_hold_facts facts;
 
 	if (!es->zif || zebra_router_in_shutdown())
 		return;
 	event_cancel(&es->hold.t_run);
-	/* in another mode the port has another form, and was not seen closed in that one */
-	if (es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE)
-		es->hold.shut = false;
 	facts = hold_step(es, es->zif);
 	es->hold.done = *wish;
 	if (es->hold.hold.given_up != was_given_up)
@@ -276,6 +280,12 @@ void zebra_evpn_es_hold_begin(struct zebra_evpn_es *es, const struct zebra_if *p
 {
 	zebra_evpn_es_hold_look(es, port);
 	(void)hold_step(es, port);
+}
+
+void zebra_evpn_es_hold_mode(struct zebra_evpn_es *es)
+{
+	if (es->zif && !zebra_router_in_shutdown())
+		(void)hold_step(es, es->zif);
 }
 
 void zebra_evpn_es_hold_confs(void)

@@ -46,6 +46,12 @@ struct zebra_evpn_es_hold {
 
 /* The segment comes to the port: what bgpd hears first stands on that. es->zif can be unset. */
 extern void zebra_evpn_es_hold_begin(struct zebra_evpn_es *es, const struct zebra_if *port);
+/*
+ * The segment has another mode. It is in front of all that is done or said for that: nothing is
+ * to go to bgpd by what the port was in the mode before. zebra_evpn_es_hold_run() is still to
+ * come, it carries out what follows for the port.
+ */
+extern void zebra_evpn_es_hold_mode(struct zebra_evpn_es *es);
 /* One look at all the facts, and the links, the rows and bgpd hear what follows. */
 extern void zebra_evpn_es_hold_run(struct zebra_evpn_es *es);
 /* Something at the port or its links has changed: does it still speak LACP? */

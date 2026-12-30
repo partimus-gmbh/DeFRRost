@@ -90,6 +90,7 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 		.gives = gives,
 		.says = serves ? ZAPI_EVPN_ES_UP : ZAPI_EVPN_ES_DOWN,
 	};
+	const bool was_given_up = hold->given_up;
 	bool held, left;
 
 	/* nothing was written before that, and no row before those that are there were read */
@@ -104,6 +105,10 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 		hold->served = FIRST_WAIT;
 	hold->found = true;
 	hold->given_up = to_give || (hold->given_up && facts->asked && gives);
+	if (!facts->all_active && !was_given_up)
+		hold->open = facts->announced;
+	if (!facts->all_active && facts->shut)
+		hold->open = false;
 
 	wish.known = true;
 	wish.left = true;
@@ -123,7 +128,7 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 
 	/* written is not enough, it has to be so */
 	left = facts->down || (facts->rows && !facts->host_sends);
-	if (hold->given_up && facts->open && !facts->down) {
+	if (hold->given_up && !facts->all_active && hold->open && !facts->down) {
 		/* nobody else opens beside it before it says that it is closed */
 		wish.left = false;
 		wish.says = ZAPI_EVPN_ES_UP;
@@ -134,6 +139,8 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	} else if (!held) {
 		wish.says = ZAPI_EVPN_ES_UP;
 	}
+	if (facts->all_active)
+		hold->open = wish.says != ZAPI_EVPN_ES_DOWN;
 	return wish;
 }
 

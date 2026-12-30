@@ -31,6 +31,7 @@ CASES = [
     "fault: a port that is given up stays announced",
     "fault: another node opens its port beside one that is open",
     "fault: the script goes on while a port is open",
+    "fault: a port counts as closed as its segment gets another mode",
     "fault: a port is given up, and its host is not told",
     "fault: a port that one node serves is kept, as its host is not told",
     "fault: the script goes on beside a port that is not read yet",

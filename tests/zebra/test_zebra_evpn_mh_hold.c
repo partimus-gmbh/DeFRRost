@@ -41,6 +41,7 @@ enum fault {
 	FAULT_STAYS_ANNOUNCED,
 	FAULT_OPEN_NOT_SEEN,
 	FAULT_LEFT_WHILE_OPEN,
+	FAULT_MODE_CLOSES,
 	FAULT_GIVEN_UP_UNTOLD,
 	FAULT_ONE_NODE_KEPT,
 	FAULT_UNKNOWN_IS_LEFT,
@@ -96,6 +97,7 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_STAYS_ANNOUNCED] = "fault: a port that is given up stays announced",
 	[FAULT_OPEN_NOT_SEEN] = "fault: another node opens its port beside one that is open",
 	[FAULT_LEFT_WHILE_OPEN] = "fault: the script goes on while a port is open",
+	[FAULT_MODE_CLOSES] = "fault: a port counts as closed as its segment gets another mode",
 	[FAULT_GIVEN_UP_UNTOLD] = "fault: a port is given up, and its host is not told",
 	[FAULT_ONE_NODE_KEPT] =
 		"fault: a port that one node serves is kept, as its host is not told",
@@ -168,13 +170,16 @@ struct port {
 	/* what is around it */
 	uint8_t host_sends, other;
 	/* what the step remembers. served: in the wait that runs */
-	uint8_t found, served, given_up;
+	uint8_t found, served, given_up, kept_open;
 
 	/* the second account: the routes are to be awaited in front of the first frame */
 	uint8_t owes;
 	/* the stop is on its way, and another node had the segment */
 	uint8_t gave;
-	/* one node serves it, and lets frames out: it was not seen closed since it served */
+	/*
+	 * The others have it for served here, and it was not seen closed since. Where all nodes
+	 * serve it that is what they heard last
+	 */
 	uint8_t open;
 	/* a write was refused, and is tried again with the next tick */
 	uint8_t refused;
@@ -232,6 +237,22 @@ static enum zevpn_hold_method port_method(const struct port *p)
 	return p->kind == KIND_PLAIN_WHOLE ? ZEVPN_HOLD_ADMIN_DOWN : ZEVPN_HOLD_NONE;
 }
 
+static uint8_t kind_other_mode(uint8_t kind)
+{
+	switch ((enum kind)kind) {
+	case KIND_LACP:
+		return KIND_LACP_SINGLE;
+	case KIND_LACP_SINGLE:
+		return KIND_LACP;
+	case KIND_PLAIN:
+		return KIND_PLAIN_WHOLE;
+	case KIND_PLAIN_WHOLE:
+	case KIND_MAX:
+		break;
+	}
+	return KIND_PLAIN;
+}
+
 static bool kind_shared(const struct port *p)
 {
 	return p->kind == KIND_LACP || p->kind == KIND_PLAIN;
@@ -286,13 +307,15 @@ static struct zevpn_hold_facts port_facts(const struct node *n, const struct por
 		.rows = n->looked && p->rows,
 		.down = p->down,
 		.host_sends = p->host_sends,
-		.open = p->open,
+		/* the node counts as one that serves until the port is held */
+		.announced = p->open && !p->given_up,
+		.shut = p->gave && !p->open && !kind_shared(p),
 	};
 
 	if (fault == FAULT_LONE_PORT_HELD)
 		facts.other = true;
 	if (fault == FAULT_OPEN_NOT_SEEN)
-		facts.open = false;
+		facts.shut = true;
 	if (fault == FAULT_ONE_NODE_KEPT && port_method(p) == ZEVPN_HOLD_NONE)
 		facts.asked = false;
 	if (fault == FAULT_SHARED_PORT_KEPT)
@@ -338,6 +361,8 @@ static struct zevpn_hold_wish port_step(struct zevpn_hold *hold, const struct ze
 	const struct zevpn_hold before = *hold;
 	struct zevpn_hold_wish wish;
 
+	if (fault == FAULT_MODE_CLOSES && !facts->all_active)
+		hold->open &= facts->announced;
 	wish = zevpn_hold_step(hold, node, facts);
 
 	if (fault == FAULT_TAKEN_BACK) {
@@ -368,7 +393,7 @@ static struct zevpn_hold_wish port_step(struct zevpn_hold *hold, const struct ze
 		wish.says = ZAPI_EVPN_ES_WAITS;
 	}
 	if (fault == FAULT_LEFT_WHILE_OPEN)
-		wish.left |= facts->open;
+		wish.left |= hold->open;
 	if (fault == FAULT_UNKNOWN_IS_LEFT)
 		wish.left |= !wish.known;
 	if (fault == FAULT_NEVER_LEFT)
@@ -450,7 +475,7 @@ static int64_t node_step(struct zevpn_hold_node *node, struct zevpn_hold_node_fa
 
 static void port_forgets(struct port *p)
 {
-	p->found = p->served = p->given_up = false;
+	p->found = p->served = p->given_up = p->kept_open = false;
 	p->gave = p->open = p->refused = false;
 }
 
@@ -520,7 +545,7 @@ static void port_check(const struct node *n, const struct port *p,
 	const enum zevpn_hold_method method = port_method(p);
 	const bool held = port_is_held(n, p);
 	/* a link that is down lets nothing out either */
-	const bool open = p->open && !p->down;
+	const bool open = !kind_shared(p) && p->open && !p->down;
 	/* the stop gives it up as soon as it is known */
 	const bool to_give = n->asked && !n->late && p->other && port_gives(p);
 
@@ -593,8 +618,10 @@ static void node_accounts(struct node *n)
 		if (!port_is_held(n, p) && port_is_judged(n, p))
 			p->owes = false;
 		/* its filters close with the request, and the second one is seen closed at once */
+		if (kind_shared(p))
+			continue;
 		if (!p->gave)
-			p->open = !kind_shared(p) && port_is_judged(n, p) && !port_is_held(n, p);
+			p->open = port_is_judged(n, p) && !port_is_held(n, p);
 		else if (i)
 			p->open = false;
 	}
@@ -634,6 +661,7 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 			.found = p->found,
 			.served = p->served ? was_wait : 0,
 			.given_up = p->given_up,
+			.open = p->kept_open,
 		};
 		struct zevpn_hold_wish wish, again;
 		struct zevpn_hold_facts asked;
@@ -688,6 +716,9 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 		p->found = hold.found;
 		p->served = hold.served && hold.served == node.wait;
 		p->given_up = hold.given_up;
+		p->kept_open = hold.open;
+		if (kind_shared(p))
+			p->open = wish.says != ZAPI_EVPN_ES_DOWN;
 		said[i] = wish.says;
 		n->waits |= !wish.left;
 	}
@@ -724,6 +755,7 @@ enum event {
 	EV_METHOD,
 	EV_NEW_DEVICE,
 	EV_SHUT,
+	EV_MODE,
 	/* of each port */
 	EV_OTHER,
 	EV_HOST_HEARS = EV_OTHER + PORTS,
@@ -846,9 +878,15 @@ static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 		port_is_new(&n->ports[0]);
 		break;
 	case EV_SHUT:
-		if (!n->ports[0].gave || !n->ports[0].open)
+		if (!n->ports[0].gave || !n->ports[0].open || kind_shared(&n->ports[0]))
 			return false;
 		n->ports[0].open = false;
+		break;
+	case EV_MODE:
+		/* with the same host. One that is given up alone: else it is a port as any other */
+		if (!n->ports[0].gave)
+			return false;
+		n->ports[0].kind = kind_other_mode(n->ports[0].kind);
 		break;
 	default:
 		if (ev < EV_HOST_HEARS) {
@@ -1113,7 +1151,7 @@ static bool one_node_by_hand(void)
 		.host_sends = true,
 		.other = true,
 		.asked = true,
-		.open = true,
+		.announced = true,
 	};
 	struct zevpn_hold hold = {};
 	struct zevpn_hold_wish wish;
@@ -1125,7 +1163,7 @@ static bool one_node_by_hand(void)
 	facts.host_sends = false;
 	wish = settle(&hold, &node, &facts);
 	check(!wish.left && wish.says == ZAPI_EVPN_ES_UP, "the host is gone, and it is open");
-	facts.open = false;
+	facts.shut = true;
 	wish = settle(&hold, &node, &facts);
 	check(wish.left && wish.says == ZAPI_EVPN_ES_DOWN, "it is closed");
 	facts.host_sends = true;
@@ -1134,11 +1172,11 @@ static bool one_node_by_hand(void)
 	      "it is closed first, and the others need not wait for the host");
 
 	hold = (struct zevpn_hold){};
-	facts = (struct zevpn_hold_facts){ .other = true, .asked = true, .open = true };
+	facts = (struct zevpn_hold_facts){ .other = true, .asked = true, .announced = true };
 	wish = settle(&hold, &node, &facts);
 	check(wish.way == ZEVPN_HOLD_NONE && !wish.left && wish.says == ZAPI_EVPN_ES_UP,
 	      "nothing tells the host, and it is open");
-	facts.open = false;
+	facts.shut = true;
 	wish = settle(&hold, &node, &facts);
 	check(wish.left && wish.says == ZAPI_EVPN_ES_DOWN, "nothing tells the host");
 
