@@ -223,6 +223,10 @@ struct zfdb_dev_result {
 	bool replaced;
 	/* a neighbor's row was left, and the kernel asks its host */
 	bool asked;
+	/* the question of the wish has gone out, see zneigh_wish.question */
+	bool questioned;
+	/* it has not, and nothing the kernel tells will say so: it is due again */
+	bool unasked;
 	/* refused: the errno of the write. Not known: the last answer's or 0 */
 	int err;
 };

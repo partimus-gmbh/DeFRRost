@@ -9,6 +9,9 @@
  * verdict (zebra_neigh.now), the hold timer and what bgpd has are written here alone. An
  * entry ends with the last word on it.
  *
+ * A host of a segment that says nothing is asked before its word ends, as
+ * zebra_evpn_neigh_ask.h decides. The questions of all addresses share one queue here.
+ *
  * So a look can free the entry, and the MAC that was there for it alone. Inside a walk
  * over the entries of a MAC or an instance an address is only noted, by name: its turn
  * comes behind the walk. An event of one address that is noted takes its turn first.
@@ -27,6 +30,7 @@
 #include "vlan.h"
 
 #include "zebra/zebra_evpn_addr_owner.h"
+#include "zebra/zebra_evpn_neigh_ask.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -132,6 +136,25 @@ extern bool zaddr_host_unheard(const struct zebra_neigh *n);
 
 /* The host of n has answered, and its MAC has come to no other place since */
 extern bool zaddr_host_answers(const struct zebra_neigh *n);
+
+/* Other nodes can speak for the host of n: it is asked before this one gives it up */
+extern bool zaddr_host_is_shared(const struct zebra_neigh *n);
+
+/* It has answered now. In front of the look */
+extern void zaddr_host_answered(struct zebra_neigh *n);
+
+/* The kernel has asked it and heard nothing. there: it has a row still */
+extern void zaddr_host_answers_not(struct zebra_evpn *zevpn, const struct ipaddr *ip, bool there);
+
+/* The row of n is gone, and that is no answer. In front of the look */
+extern void zaddr_row_ended(struct zebra_neigh *n);
+
+/* The operation with this question has ended: SENT, LEFT or FAILED */
+extern void zaddr_question_over(struct zebra_evpn *zevpn, const struct ipaddr *ip,
+				uint32_t question, enum zask_event event);
+
+/* Nobody asks for n any more, it goes or has another MAC */
+extern void zaddr_ask_ends(struct zebra_neigh *n);
 
 /* The MAC of n is at a port here that is up: an answer that comes otherwise is no host's here */
 extern bool zaddr_host_in_reach(const struct zebra_neigh *n);

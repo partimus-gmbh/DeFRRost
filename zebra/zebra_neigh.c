@@ -556,9 +556,10 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 			return;
 		}
 
+		/* a row that has failed is still there: the host did not answer */
 		zebra_neigh_del(ifp, &ip);
 		if (link_if)
-			zneigh_row_heard(ifp, &ip, &none);
+			zneigh_row_heard(ifp, &ip, row);
 		return;
 	}
 

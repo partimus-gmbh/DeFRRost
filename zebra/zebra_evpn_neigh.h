@@ -17,6 +17,7 @@
 #include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_base.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_neigh_ask.h"
 #include "zebra/zebra_evpn_neigh_row.h"
 
 #ifdef __cplusplus
@@ -45,6 +46,9 @@ struct l2vni_walk_ctx;
  * it is sufficient for zebra to maintain against the VNI. The correct
  * VNI will be obtained as zebra maintains the mapping (of VLAN to VNI).
  */
+PREDECL_RBTREE_UNIQ(zask_queue);
+PREDECL_DLIST(zask_turns);
+
 struct zebra_neigh {
 	struct zebra_neigh_db_item znd_item;
 
@@ -148,13 +152,24 @@ struct zebra_neigh {
 	uint64_t asked;
 	/* the row is an operator's word: it holds at each place, and nobody is asked for it */
 	bool host_permanent;
-	/* an active peer of the segment said this MAC, and is believed until the timer ends */
+	/*
+	 * a node of the segment said that the host answers there, and is believed until the
+	 * timer ends: an active peer, or this one before the host was silent (ask.own)
+	 */
 	bool held;
 	esi_t held_esi;
 	/* the ARP/ND community of its route, ZEBRA_MACIP_ARP_ND_*, and the R that it gave */
 	uint8_t held_arp_nd;
 	bool held_router;
 	struct event *hold_timer;
+
+	/* when a silent host is asked, and the place of its question in the queue */
+	struct zask ask;
+	struct zask_queue_item ask_item;
+	int64_t ask_at;
+	bool ask_queued;
+	struct zask_turns_item turn_item;
+	bool has_turn;
 
 	/*
 	 * Who has the address, and what the last look made of the words on it: ask is of that
