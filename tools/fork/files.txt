@@ -595,6 +595,7 @@ tests/bgpd/test_bgp_peer_family_clear.c
 tests/bgpd/test_bgp_peer_timers.c
 tests/bgpd/test_bgp_policy_acts.c
 tests/bgpd/test_bgp_policy_holders.c
+tests/bgpd/test_bgp_policy_object.c
 tests/bgpd/test_bgp_policy_step.c
 tests/bgpd/test_bgp_policy_step.h
 tests/bgpd/test_bgp_policy_walks.c
@@ -611,6 +612,14 @@ tests/bgpd/test_bgp_revalidate.c
 tests/bgpd/test_bgp_rib_iter.c
 tests/bgpd/test_bgp_rib_walk_model.c
 tests/bgpd/test_bgp_rib_walk_world.h
+tests/bgpd/test_bgp_policy_acts.c
+tests/bgpd/test_bgp_policy_clauses.c
+tests/bgpd/test_bgp_policy_clauses.h
+tests/bgpd/test_bgp_policy_holders.c
+tests/bgpd/test_bgp_policy_step.c
+tests/bgpd/test_bgp_policy_step.h
+tests/bgpd/test_bgp_policy_walks.c
+tests/bgpd/test_bgp_policy_walks.h
 tests/bgpd/test_bgp_routemap_clauses.c
 tests/bgpd/test_bgp_routemap_text.c
 tests/bgpd/test_bgp_schema.c
