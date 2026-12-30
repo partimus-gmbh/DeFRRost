@@ -146,6 +146,18 @@ static const struct option longopts[] =
 	{ 0 }
 };
 
+static void
+reload_reset(void)
+{
+	ldp_config_reset(vty_conf);
+}
+
+static void
+reload_apply(void)
+{
+	ldp_config_apply(NULL, vty_conf);
+}
+
 /* SIGHUP handler. */
 static void
 sighup(void)
@@ -156,9 +168,7 @@ sighup(void)
 	 * Do a full configuration reload. In other words, reset vty_conf
 	 * and build a new configuration from scratch.
 	 */
-	ldp_config_reset(vty_conf);
-	vty_read_config(NULL, ldpd_di.config_file, config_default);
-	ldp_config_apply(NULL, vty_conf);
+	vty_reload_config(ldpd_di.config_file, config_default, reload_reset, reload_apply);
 }
 
 /* SIGINT / SIGTERM handler. */

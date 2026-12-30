@@ -52,7 +52,7 @@ static void sighup(void)
 	zlog_info("SIGHUP received");
 
 	/* Reload config file. */
-	vty_read_config(NULL, pathd_di.config_file, config_default);
+	vty_reload_config(pathd_di.config_file, config_default, NULL, NULL);
 }
 
 /* SIGINT / SIGTERM handler. */
