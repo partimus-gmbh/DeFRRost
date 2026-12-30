@@ -124,6 +124,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_neighbor_cfg.c \
 	bgpd/bgp_policy_acts.c \
 	bgpd/bgp_policy_ask.c \
+	bgpd/bgp_policy_bind.c \
 	bgpd/bgp_policy_clauses.c \
 	bgpd/bgp_policy_object.c \
 	bgpd/bgp_policy_render.c \
