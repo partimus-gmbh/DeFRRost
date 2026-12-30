@@ -394,6 +394,7 @@ tests/bgpd/test_bgp_cfg_stored_neighbor_flags.c
 tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.c
 tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.c
 tests/bgpd/test_bgp_cfg_stored_neighbor_transport.c
+tests/bgpd/test_bgp_clause_next_hop.c
 tests/bgpd/test_bgp_cli_probe.c
 tests/bgpd/test_bgp_cli_probe.h
 tests/bgpd/test_bgp_cli_process.c
