@@ -336,6 +336,12 @@ const char *policy_check_leaf(const struct policy_binding *binding, const char *
 	return NULL;
 }
 
+/* A statement without a finding, and the calls on the longest way down from it. */
+struct right {
+	const char *name;
+	unsigned int below;
+};
+
 /* A check of one chain: the statements that asked for the present one. */
 struct check {
 	const struct lyd_node *policy;
@@ -344,6 +350,8 @@ struct check {
 	char *where;
 	const char *asked[POLICY_CHECK_DEPTH + 1];
 	unsigned int depth;
+	/* what was walked already for this binding (lib/darr.h) */
+	struct right *right;
 	char *errmsg;
 	size_t errmsg_len;
 };
@@ -546,12 +554,18 @@ static const char *metric_refused(const struct check *check, const struct lyd_no
 	return NULL;
 }
 
-static bool statement_check(struct check *check, const char *name);
+static bool statement_check(struct check *check, const char *name, unsigned int *below);
 
-/* The policy that an entry asks, with the way to it in the refusal. */
-static bool asked_check(struct check *check, const char *entry, const char *name)
+/*
+ * The policy that an entry asks, with the way to it in the refusal. One that was
+ * right on another way is right here too, unless this way is so long that the
+ * calls below are too many: it is walked again then, for the refusal.
+ */
+static bool asked_check(struct check *check, const char *entry, const char *name,
+			unsigned int *below)
 {
 	size_t len = darr_strlen(check->where);
+	const struct right *right;
 	unsigned int i;
 	bool ok;
 
@@ -561,8 +575,14 @@ static bool asked_check(struct check *check, const char *entry, const char *name
 				      "The policy that is asked here asks this one: a circle.");
 	if (check->depth > POLICY_CHECK_DEPTH)
 		return refuse(check, entry, "More than 10 policies ask each other.");
+	darr_foreach_p (check->right, right)
+		if (strmatch(right->name, name) &&
+		    check->depth + right->below <= POLICY_CHECK_DEPTH) {
+			*below = right->below;
+			return true;
+		}
 	darr_in_strcatf(check->where, ", entry \"%s\", policy \"%s\"", entry, name);
-	ok = statement_check(check, name);
+	ok = statement_check(check, name, below);
 	check->where[len] = '\0';
 	darr_strlen_fixup(check->where);
 	return ok;
@@ -586,12 +606,14 @@ static bool entry_applies(const struct check *check, const struct lyd_node *entr
 	return !named;
 }
 
-static bool entry_check(struct check *check, const struct lyd_node *entry)
+/* below becomes the calls on the way that the entry begins, 0 for one that asks nobody. */
+static bool entry_check(struct check *check, const struct lyd_node *entry, unsigned int *below)
 {
 	const struct lyd_node *from = node_at(entry, "from"), *action = node_at(entry, "action");
 	const char *name = value_at(entry, "name"), *asked = value_at(entry, "from/policy");
 	const char *reason = NULL;
 
+	*below = 0;
 	if (!entry_applies(check, entry))
 		return true;
 	if (from)
@@ -608,7 +630,12 @@ static bool entry_check(struct check *check, const struct lyd_node *entry)
 		reason = metric_refused(check, action);
 	if (reason)
 		return refuse(check, name, reason);
-	return !asked || asked_check(check, name, asked);
+	if (!asked)
+		return true;
+	if (!asked_check(check, name, asked, below))
+		return false;
+	(*below)++;
+	return true;
 }
 
 static bool default_check(struct check *check, const struct lyd_node *action)
@@ -626,25 +653,31 @@ static bool default_check(struct check *check, const struct lyd_node *action)
 }
 
 /* name is the last of check->where. */
-static bool statement_check(struct check *check, const char *name)
+static bool statement_check(struct check *check, const char *name, unsigned int *below)
 {
 	const struct lyd_node *statement, *child;
+	unsigned int calls;
 	bool ok = true;
 
 	statement = yang_dnode_getf(check->policy,
 				    "/frr-policy:policy/policy-statement[name=%pSX]", name);
 	if (!statement)
 		return refuse(check, NULL, "The policy does not exist.");
+	*below = 0;
 	check->asked[check->depth++] = name;
 	LY_LIST_FOR (lyd_child_no_keys(statement), child) {
-		if (strmatch(LYD_NAME(child), "entry"))
-			ok = entry_check(check, child);
-		else if (strmatch(LYD_NAME(child), "default-action"))
+		if (strmatch(LYD_NAME(child), "entry")) {
+			ok = entry_check(check, child, &calls);
+			*below = MAX(*below, calls);
+		} else if (strmatch(LYD_NAME(child), "default-action")) {
 			ok = default_check(check, child);
+		}
 		if (!ok)
 			break;
 	}
 	check->depth--;
+	if (ok)
+		*darr_append(check->right) = (struct right){ name, *below };
 	return ok;
 }
 
@@ -700,11 +733,12 @@ static bool place_needs_end(enum policy_place place)
 
 static bool chain_check(struct check *check, const char *const *chain, size_t count)
 {
+	unsigned int below;
 	size_t i;
 
 	for (i = 0; i < count; i++) {
 		darr_in_sprintf(check->where, "%s \"%s\"", check->binding->name, chain[i]);
-		if (!statement_check(check, chain[i]))
+		if (!statement_check(check, chain[i], &below))
 			return false;
 	}
 	if (!count || !place_needs_end(check->binding->place))
@@ -728,5 +762,6 @@ bool policy_check_chain(const struct lyd_node *policy, const struct policy_bindi
 	bool ok = chain_check(&check, chain, count);
 
 	darr_free(check.where);
+	darr_free(check.right);
 	return ok;
 }
