@@ -381,12 +381,13 @@ it follows the profile of defaults (see :ref:`profile`): on in
 ``traditional``, off in ``datacenter``. A change of the profile applies at
 once to every such VRF, including the default VRF.
 
-``next-hop-tracking ipv4-filter`` and ``ipv6-filter`` hold the route-maps
+``next-hop-tracking ipv4-filter`` and ``ipv6-filter`` hold the policies
 that decide which routes may resolve the nexthops a protocol tracks: one
 per protocol in the list ``protocol``, and ``all-protocols`` for every
-protocol without an entry. A route the route-map denies resolves none of
-the protocol's nexthops. Only the answer of the route-map counts here, what
-it sets has no effect, and ``zebra`` logs that.
+protocol without an entry. A route that the policy rejects resolves none of
+the protocol's nexthops, and no less specific route is tried. The policy only
+decides here: the commit refuses one that changes something, and one that leaves
+a route undecided (:ref:`policy-places`).
 
 The nexthop groups zebra creates are router wide settings
 (:ref:`zebra-router-model`). ``nexthop-group keep-time`` is the time zebra
@@ -432,10 +433,9 @@ not let go does not end by itself. It loses its neighbor after that time.
 
 .. clicmd:: show ip nht route-map [vrf <NAME|all>] [json]
 
-   This command displays route-map attach point to nexthop tracking and
-   displays list of protocol with its applied route-map.
-   When zebra considers sending NHT resolution, the notification only
-   sent to appropriate client protocol only after applying route-map filter.
+   This command displays the protocols with the policy of their
+   ``next-hop-tracking`` filter. When zebra considers sending NHT resolution, the
+   notification is only sent to the client protocol after it passed the policy.
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
 
@@ -729,7 +729,7 @@ again. Which of the two goes by VRF:
 
 - The IPv4 and IPv6 unicast routes of a VRF stay if the daemon has graceful restart
   in that VRF. Those are the routes of the VRF in every table, also in one that a
-  route map named by its number.
+  policy named by its number.
 - The EVPN state of bgpd stays if bgpd has graceful restart in the EVPN VRF: the
   hosts, tunnel endpoints and segment peers of other nodes. The routes that bgpd
   imports from EVPN into another VRF are routes of that VRF: without graceful restart
@@ -1392,50 +1392,39 @@ and this section also helps that case.
 zebra Route Filtering
 =====================
 
-Zebra supports :dfn:`prefix-list` s and :ref:`route-map` s to match routes
-received from other FRR components. The install filter of a VRF, in the
-router of its entry (:ref:`zebra-vrf-router`), decides with them which
-routes zebra installs in the kernel: ``install-filter ipv4`` and ``ipv6``
-hold one route-map per protocol in the list ``protocol``, and
-``all-protocols`` for every protocol without an entry. A route the
-route-map denies is not installed. A protocol is one of ``kernel``,
-``connected``, ``local``, ``static``, ``ospf``, ``isis``, ``bgp``,
-``table``, ``sharp`` and ``openfabric`` for IPv4, the same with ``ospf6``
-in place of ``ospf`` for IPv6.
+The install filter of a VRF, in the
+router of its entry (:ref:`zebra-vrf-router`), decides with routing policies
+(:ref:`policy`) which routes zebra installs in the kernel: ``install-filter ipv4``
+and ``ipv6`` hold the ``policy`` of each protocol in the list ``protocol``, and
+``all-protocols`` for every protocol without an entry. A next hop that the policy
+rejects is not used, and a route without a next hop left is not installed. A
+protocol is one of ``kernel``, ``connected``, ``local``, ``static``, ``ospf``,
+``isis``, ``bgp``, ``table``, ``sharp`` and ``openfabric`` for IPv4, the same with
+``ospf6`` in place of ``ospf`` for IPv6.
 
-.. clicmd:: set src ADDRESS
+A policy here can ask for the prefix, the protocol, the next hop and the tag, and can
+set the preferred source address of the packets with ``action source-address``. The
+commit refuses everything else, and a policy that leaves a route undecided
+(:ref:`policy-refusals-other`).
 
-   Within a route-map, set the preferred source address for matching routes
-   when installing in the kernel.
+This policy sets the preferred source address of all *ospf* routes of the default
+VRF::
 
+   /configure policy policy-statement "SOURCE" entry "all" action type accept
+   /configure policy policy-statement "SOURCE" entry "all" action source-address 10.0.0.1
+   /configure vrf "default" router install-filter ipv4 protocol ospf policy ["SOURCE"]
+   commit
 
-The following creates a prefix-list that matches all addresses, a route-map
-that sets the preferred source address, and applies the route-map to all
-*ospf* routes of the default VRF.
+And the same in IPv6 for OSPFv3. A route of the lab keeps the address that the
+kernel chooses::
 
-.. code-block:: frr
-
-   ip prefix-list ANY permit 0.0.0.0/0 le 32
-   route-map RM1 permit 10
-     match ip address prefix-list ANY
-     set src 10.0.0.1
-
-::
-
-   /configure vrf "default" router install-filter ipv4 protocol ospf route-map "RM1"
-
-IPv6 example for OSPFv3.
-
-.. code-block:: frr
-
-   ipv6 prefix-list ANY seq 10 permit any
-   route-map RM6 permit 10
-     match ipv6 address prefix-list ANY
-     set src 2001:db8:425:1000::3
-
-::
-
-   /configure vrf "default" router install-filter ipv6 protocol ospf6 route-map "RM6"
+   /configure policy prefix-list "LAB" prefix 2001:db8:1ab::/48 orlonger
+   /configure policy policy-statement "SOURCE6" entry "lab" from prefix-list "LAB"
+   /configure policy policy-statement "SOURCE6" entry "lab" action type accept
+   /configure policy policy-statement "SOURCE6" entry "others" action type accept
+   /configure policy policy-statement "SOURCE6" entry "others" action source-address 2001:db8:425:1000::3
+   /configure vrf "default" router install-filter ipv6 protocol ospf6 policy ["SOURCE6"]
+   commit
 
 
 .. note::
@@ -1447,7 +1436,7 @@ IPv6 example for OSPFv3.
    :ref:`sysctl option <zebra-sysctl>`.
 
 ``/configure router rib route-map-delay`` is the delay in seconds before a
-changed route-map is applied to the RIB, 5 by default. 0 applies it at
+changed policy is applied to the RIB, 5 by default. 0 applies it at
 once.
 
 
@@ -1466,9 +1455,9 @@ An entry of ``/configure router rib kernel-table-import``, keyed by the RIB
 and the kernel table, imports that table: ``ipv4-unicast`` or
 ``ipv6-unicast`` into the main URIB, ``ipv4-multicast`` or
 ``ipv6-multicast`` into the MRIB. ``distance`` overrides the default
-distance of the imported routes. ``route-map`` filters the routes that are
-imported, without it every route of the table is. Only the answer of the
-route-map counts, what it sets has no effect, and ``zebra`` logs that. The
+distance of the imported routes. ``policy`` filters the routes that are
+imported, without it every route of the table is. The policy only decides:
+the commit refuses one that changes something. The
 table is one of 1 to 251: the kernel reserves 252 to 255. ``distance`` is
 15 by default.
 A commit that imports the main table ``zebra`` runs with (its start option
@@ -1479,7 +1468,12 @@ it.
 
 ::
 
-   /configure router rib kernel-table-import ipv4-unicast 10 distance 50 route-map "RM"
+   /configure policy prefix-list "TABLE-10" prefix 198.51.100.0/24 orlonger
+   /configure policy policy-statement "FROM-TABLE-10" entry "nets" from prefix-list "TABLE-10"
+   /configure policy policy-statement "FROM-TABLE-10" entry "nets" action type accept
+   /configure router rib kernel-table-import ipv4-unicast 10 distance 50
+   /configure router rib kernel-table-import ipv4-unicast 10 policy ["FROM-TABLE-10"]
+   commit
 
 
 .. _zebra-fib-push-interface:
@@ -1633,7 +1627,8 @@ described for each.
    edit-config exclusive
    /configure vrf "default" router router-id 10.0.0.1
    /configure vrf "blue" router next-hop-tracking ipv4-resolve-via-default true
-   /configure vrf "blue" router install-filter ipv4 all-protocols "RM-INSTALL"
+   /configure policy policy-statement "INSTALL" default-action type accept
+   /configure vrf "blue" router install-filter ipv4 all-protocols ["INSTALL"]
    commit
    quit-config
 
@@ -1994,8 +1989,6 @@ zebra Terminal Mode Commands
    specified, it will display nexthop groups pointing out that interface.
 
    If the ``json`` option is specified, output is displayed in JSON format.
-
-.. clicmd:: show ip prefix-list [NAME]
 
 .. clicmd:: show ip protocol
 
