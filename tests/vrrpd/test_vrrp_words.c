@@ -1,21 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * What vrrpd makes of zebra's words: which virtual routers there are, what it says of each
- * run and when one is over. zebra is made here, no interface is known, so nothing is sent.
+ * run and when one is over. zebra is made here, and no run finds what it needs to begin by
+ * itself, so nothing is sent.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
+#include <netinet/ip.h>
+#include <sched.h>
+
+#include "lib/buffer.h"
+#include "lib/command.h"
 #include "lib/darr.h"
 #include "lib/frrevent.h"
 #include "lib/hash.h"
+#include "lib/if.h"
+#include "lib/json.h"
 #include "lib/linklist.h"
 #include "lib/memory.h"
+#include "lib/northbound.h"
 #include "lib/privs.h"
+#include "lib/vrf.h"
+#include "lib/vty.h"
 
 #include "vrrpd/vrrp.h"
+#include "vrrpd/vrrp_packet.h"
+#include "vrrpd/vrrp_vty.h"
 #include "vrrpd/vrrp_words.h"
 #include "vrrpd/vrrp_zebra.h"
 
@@ -27,6 +40,7 @@ DEFINE_MGROUP(VRRPD, "vrrpd");
 __typeof__(vrrp_zebra_report) __wrap_vrrp_zebra_report;
 __typeof__(vrrp_zebra_subscribe) __wrap_vrrp_zebra_subscribe;
 __typeof__(vrrp_zebra_is_there) __wrap_vrrp_zebra_is_there;
+__typeof__(vrrp_if_known) __wrap_vrrp_if_known;
 
 static int failed;
 /* what vrrpd has said since the last case */
@@ -58,6 +72,12 @@ bool __wrap_vrrp_zebra_is_there(void)
 	return true;
 }
 
+/* zebra has told of each one that has an ifindex */
+bool __wrap_vrrp_if_known(const struct interface *ifp)
+{
+	return ifp && ifp->ifindex != IFINDEX_INTERNAL;
+}
+
 static void gone(void)
 {
 	n_gone++;
@@ -77,32 +97,38 @@ static void result(const char *name, bool ok, const char *want)
 
 /* the IPv6 election decides for the IPv4 address too, with a MAC of its own */
 static bool for_both;
+/* and what else a word says */
+static ifindex_t parent = PARENT;
+static uint8_t version = 3, priority = 100;
+static uint16_t interval = 100;
+static const char *ipv4 = "10.0.0.1/24", *set = "gw";
 
 static void word(enum zapi_vrrp_word_kind kind, uint32_t run, int family, uint8_t vrid, bool ends)
 {
 	struct zapi_vrrp_word w = {
 		.kind = kind,
-		.parent = PARENT,
+		.parent = parent,
 		.run = run,
 		.ends = ends,
 		.what = { .family = family,
 			  .vrid = vrid,
 			  .n = 1,
-			  .version = 3,
-			  .priority = 100,
-			  .interval = 100 },
+			  .version = version,
+			  .priority = priority,
+			  .interval = interval },
 	};
 	struct prefix p;
 
-	snprintfrr(w.what.name, sizeof(w.what.name), "web//gw/ipv%u", family == AF_INET ? 4 : 6);
+	snprintfrr(w.what.name, sizeof(w.what.name), "web//%s/ipv%u", set,
+		   family == AF_INET ? 4 : 6);
 	strlcpy(w.what.vpls, "web", sizeof(w.what.vpls));
-	strlcpy(w.what.set, "gw", sizeof(w.what.set));
+	strlcpy(w.what.set, set, sizeof(w.what.set));
 	strlcpy(w.reason, "admin-state disable", sizeof(w.reason));
-	(void)str2prefix(family == AF_INET ? "10.0.0.1/24" : "2001:db8::1/64", &p);
+	(void)str2prefix(family == AF_INET ? ipv4 : "2001:db8::1/64", &p);
 	*darr_append(w.what.leg[0].addrs) = p;
 	w.what.leg[0].ifindex = 8;
 	if (for_both) {
-		(void)str2prefix("10.0.0.1/24", &p);
+		(void)str2prefix(ipv4, &p);
 		*darr_append(w.what.leg[1].addrs) = p;
 		w.what.leg[1].ifindex = 9;
 		w.what.n = 2;
@@ -126,12 +152,277 @@ static bool none(void)
 	return !hashcount(vrrp_vrouters_hash);
 }
 
+/* What the operator sees, to be freed */
+static char *shows(const char *command)
+{
+	struct vty *vty = vty_new();
+	char *text;
+
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	(void)cmd_execute(vty, command, NULL, 0);
+	text = buffer_getstr(vty->obuf);
+	buffer_reset(vty->obuf);
+	vty->type = VTY_FILE;
+	vty_close(vty);
+	return text;
+}
+
+static bool shows_that(const char *command, const char *what)
+{
+	char *text = shows(command);
+	bool so = strstr(text, what);
+
+	XFREE(MTYPE_TMP, text);
+	return so;
+}
+
+/* The addresses that are shown for a family, "v4" or "v6", are that one alone. NULL: none */
+static bool shows_address(const char *family, const char *a)
+{
+	char *text = shows("show vrrp json");
+	struct json_object *json = json_tokener_parse(text), *of = NULL, *list = NULL;
+	size_t n;
+
+	(void)json_object_object_get_ex(json_object_array_get_idx(json, 0), family, &of);
+	(void)json_object_object_get_ex(of, "addresses", &list);
+	n = json_object_array_length(list);
+	if (a && n == 1)
+		n = strcmp(json_object_get_string(json_object_array_get_idx(list, 0)), a);
+	else if (a)
+		n = 1;
+	json_object_free(json);
+	XFREE(MTYPE_TMP, text);
+	return !n;
+}
+
+/* ---- gateways that run nothing ---- */
+
+static void not_running(void)
+{
+	struct interface *ifp;
+
+	/* the bridge domains have no SVI */
+	parent = 0;
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 2, false);
+	set = "other";
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 3, false);
+	set = "gw";
+	result("two gateways without an interface are shown",
+	       shows_that("show vrrp", "admin-state disable") &&
+		       shows_that("show vrrp json", "\"vrid\":3") &&
+		       shows_that("show vrrp summary", " 3 "),
+	       "");
+	result("one that runs nothing is in Initialize",
+	       shows_that("show vrrp summary", "Initialize") &&
+		       !shows_that("show vrrp summary", "Backup"),
+	       "");
+	/* what does not run is zebra's to say anew */
+	vrrp_words_session();
+	said[0] = '\0';
+
+	parent = PARENT;
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 2, false);
+	ifp = if_get_by_name("irb7", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	if_set_index(ifp, PARENT);
+	vrrp_ifp_create(ifp);
+	result("an interface that zebra tells of later is shown",
+	       shows_that("show vrrp", "irb7") && shows_that("show vrrp summary", "irb7"), "");
+	vrrp_words_session();
+	said[0] = '\0';
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 2, false);
+	vrrp_ifp_destroy(ifp);
+	if_set_index(ifp, IFINDEX_INTERNAL);
+	if_delete(&ifp);
+	result("and no longer when it is gone",
+	       !shows_that("show vrrp", "irb7") && !shows_that("show vrrp json", "irb7") &&
+		       !shows_that("show vrrp summary", "irb7"),
+	       "");
+	vrrp_words_session();
+	said[0] = '\0';
+}
+
+/* ---- a backup ---- */
+
+/* A run that is backup, on sockets of its own that nobody hears. Returns the end to write to */
+static struct vrrp_router *backup(uint32_t run, int *peer)
+{
+	int rx[2], tx[2];
+	struct vrrp_router *r;
+
+	word(ZAPI_VRRP_RUN, run, AF_INET, 2, false);
+	assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, rx) && !socketpair(AF_UNIX, SOCK_DGRAM, 0, tx));
+	r = router()->v4;
+	r->sock_rx = rx[0];
+	r->sock_tx = tx[0];
+	close(tx[1]);
+	*peer = rx[1];
+	vrrp_router_event(r, VRRP_RUN_EV_CAN);
+	said[0] = '\0';
+	return r;
+}
+
+/* The timer of a backup ends in so many centiseconds, to a tenth of a second */
+static bool ends_in(const struct vrrp_router *r, unsigned int centi)
+{
+	unsigned long ms = event_timer_remain_msec(r->t_master_down_timer);
+
+	return ms <= centi * 10 + 10 && ms + 100 > centi * 10;
+}
+
+/* An advertisement of another router, with n addresses */
+static void hears(int peer, uint8_t prio, uint8_t n)
+{
+	struct ipaddr src = { .ipa_type = IPADDR_V4 }, addrs[4] = {}, *list[4];
+	struct {
+		struct ip ip;
+		uint8_t rest[256];
+	} msg = {};
+	struct vrrp_pkt *pkt;
+	struct event event;
+	ssize_t len;
+
+	src.ipaddr_v4.s_addr = htonl(0x0a0000fe);
+	for (unsigned int i = 0; i < array_size(list); i++) {
+		addrs[i].ipa_type = IPADDR_V4;
+		addrs[i].ipaddr_v4.s_addr = htonl(0x0a000001 + i);
+		list[i] = &addrs[i];
+	}
+	len = vrrp_pkt_adver_build(&pkt, &src, version, 2, prio, interval, n, list, false);
+	msg.ip = (struct ip){
+		.ip_v = IPVERSION,
+		.ip_hl = sizeof(msg.ip) >> 2,
+		.ip_len = htons(sizeof(msg.ip) + len),
+		.ip_ttl = 255,
+		.ip_p = IPPROTO_VRRP,
+		.ip_src = src.ipaddr_v4,
+		.ip_dst.s_addr = htonl(VRRP_MCASTV4_GROUP),
+	};
+	memcpy(msg.rest, pkt, len);
+	vrrp_pkt_free(pkt);
+	assert(write(peer, &msg, sizeof(msg.ip) + len) == (ssize_t)(sizeof(msg.ip) + len));
+	if (event_fetch(master, &event))
+		event_call(&event);
+}
+
+static void a_backup(void)
+{
+	struct vrrp_router *r;
+	uint32_t heard;
+	int peer;
+
+	version = 2;
+	r = backup(20, &peer);
+	result("a backup waits for three intervals and its skew",
+	       ends_in(r, 300 + (256 - 100) * 100 / 256), "");
+	interval = 200;
+	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
+	result("a longer interval counts at once", ends_in(r, 600 + 60), "");
+	interval = 100;
+	priority = 200;
+	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
+	result("and a shorter one with a better priority", ends_in(r, 300 + 21), "");
+	usleep(300000);
+	priority = 100;
+	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
+	result("from the last advertisement on", ends_in(r, 300 + 60 - 30), "");
+	heard = r->stats.adver_rx_cnt;
+	hears(peer, 120, 1);
+	result("a better master is heard",
+	       r->stats.adver_rx_cnt == heard + 1 && ends_in(r, 300 + 60), "");
+	hears(peer, 0, 1);
+	result("one that leaves is followed after the skew", ends_in(r, 60), "");
+	priority = 200;
+	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
+	result("which a better priority makes shorter", ends_in(r, 21), "");
+	priority = 100;
+	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
+	hears(peer, 120, 1);
+	usleep(300000);
+	heard = r->stats.adver_rx_cnt;
+	hears(peer, 120, 2);
+	result("version 2: one with another number of addresses is dropped",
+	       r->stats.adver_rx_cnt == heard && ends_in(r, 300 + 60 - 30), "");
+	hears(peer, 255, 2);
+	result("but for that of the owner of the addresses",
+	       r->stats.adver_rx_cnt == heard + 1 && ends_in(r, 300 + 60), "");
+	word(ZAPI_VRRP_SHUT, 20, AF_INET, 2, true);
+	close(peer);
+
+	version = 3;
+	r = backup(21, &peer);
+	interval = 200;
+	word(ZAPI_VRRP_RUN, 21, AF_INET, 2, false);
+	result("version 3: this node's interval counts until a master is heard",
+	       ends_in(r, 600 + (256 - 100) * 200 / 256), "");
+	interval = 100;
+	usleep(300000);
+	hears(peer, 120, 2);
+	result("version 3: it counts all the same, the nodes can be configured one by one",
+	       r->stats.adver_rx_cnt == 1 && ends_in(r, 300 + 60), "");
+	interval = 300;
+	word(ZAPI_VRRP_RUN, 21, AF_INET, 2, false);
+	result("and then the master's does", ends_in(r, 300 + 60), "");
+	vrrp_router_event(r, VRRP_RUN_EV_ALONE);
+	r->src.ipa_type = IPADDR_V4;
+	interval = 4000;
+	word(ZAPI_VRRP_RUN, 21, AF_INET, 2, false);
+	vrrp_router_event(r, VRRP_RUN_EV_OPEN);
+	interval = 100;
+	word(ZAPI_VRRP_RUN, 21, AF_INET, 2, false);
+	result("a master with a shorter interval sends by that one",
+	       event_timer_remain_msec(r->t_adver_timer) <= 1000, "role 21 ");
+	word(ZAPI_VRRP_SHUT, 21, AF_INET, 2, true);
+	said[0] = '\0';
+	close(peer);
+}
+
+/* ---- the kernel ---- */
+
+/*
+ * A run binds its socket to the parent's address, and once more when that is another one. It
+ * takes the right to open raw sockets. Where nobody gives it nothing is looked at.
+ */
+static bool bound_twice(int family, const char *first, const char *second)
+{
+	union sockunion a, b, is;
+	socklen_t len = sizeof(is);
+	int fd = socket(family, SOCK_RAW, IPPROTO_VRRP), on = 1;
+	bool ok;
+
+	if (fd < 0 && errno == EPERM && !unshare(CLONE_NEWUSER | CLONE_NEWNET))
+		fd = socket(family, SOCK_RAW, IPPROTO_VRRP);
+	if (fd < 0) {
+		printf("  no raw socket here: %s\n", safe_strerror(errno));
+		return true;
+	}
+	/* the addresses are on no interface of a new network namespace */
+	if (family == AF_INET)
+		(void)setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &on, sizeof(on));
+	else
+		(void)setsockopt(fd, IPPROTO_IPV6, IPV6_FREEBIND, &on, sizeof(on));
+	(void)str2sockunion(first, &a);
+	(void)str2sockunion(second, &b);
+	ok = !bind(fd, &a.sa, sockunion_sizeof(&a)) && !bind(fd, &a.sa, sockunion_sizeof(&a)) &&
+	     !bind(fd, &b.sa, sockunion_sizeof(&b)) && !getsockname(fd, &is.sa, &len) &&
+	     sockunion_same(&is, &b);
+	if (!ok)
+		printf("  %s\n", safe_strerror(errno));
+	close(fd);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	struct vrrp_vrouter *vr;
 
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	master = event_master_create("test");
 	vrrp_init();
+	cmd_init(1);
+	vty_init(master, false);
+	vrrp_vty_init();
+	(void)vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 
 	word(ZAPI_VRRP_RUN, 1, AF_INET, 2, false);
 	word(ZAPI_VRRP_RUN, 2, AF_INET6, 2, false);
@@ -185,13 +476,27 @@ int main(int argc, char **argv)
 	word(ZAPI_VRRP_RUN, 6, AF_INET6, 2, false);
 	for_both = false;
 	result("an election for both families has the addresses of both",
-	       listcount(router()->v4->addrs) == 1 && listcount(router()->v6->addrs) == 1,
-	       "role 6 ");
+	       shows_address("v4", "10.0.0.1") && shows_address("v6", "2001:db8::1"), "role 6 ");
 	word(ZAPI_VRRP_RUN, 3, AF_INET, 2, false);
 	word(ZAPI_VRRP_HELD, 6, AF_INET6, 2, true);
 	result("it ends behind the start of one for IPv4: that one keeps its address",
-	       listcount(router()->v4->addrs) == 1 && !listcount(router()->v6->addrs),
-	       "role 3 ended 6 ");
+	       shows_address("v4", "10.0.0.1") && shows_address("v6", NULL), "role 3 ended 6 ");
+	ipv4 = "10.0.0.2/24";
+	for_both = true;
+	word(ZAPI_VRRP_RUN, 7, AF_INET6, 2, false);
+	for_both = false;
+	word(ZAPI_VRRP_HELD, 3, AF_INET, 2, true);
+	result("one for both families begins before the one for IPv4 ends: it has its own alone",
+	       shows_address("v4", "10.0.0.2") && shows_address("v6", "2001:db8::1"),
+	       "role 7 ended 3 ");
+	word(ZAPI_VRRP_HELD, 7, AF_INET6, 2, true);
+	ipv4 = "10.0.0.1/24";
+	said[0] = '\0';
+
+	a_backup();
+	not_running();
+	word(ZAPI_VRRP_RUN, 3, AF_INET, 2, false);
+	said[0] = '\0';
 
 	vrrp_words_end(gone);
 	result("an end waits for the last word", !n_gone, "ends 0 ");
@@ -206,6 +511,12 @@ int main(int argc, char **argv)
 	vrrp_fini();
 	result("nothing is left behind the end", true, "ended 4 ");
 
+	result("a raw socket takes another address without being made anew",
+	       bound_twice(AF_INET, "192.0.2.1", "192.0.2.2") &&
+		       bound_twice(AF_INET6, "2001:db8::1", "2001:db8::2"),
+	       "");
+
 	printf("end.\n");
-	return failed;
+	/* what lib has of the commands and the interfaces stays */
+	_exit(failed);
 }

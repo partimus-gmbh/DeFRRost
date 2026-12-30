@@ -38,6 +38,7 @@ endif
 tests_vrrpd_test_vrrp_words_CFLAGS = $(TESTS_CFLAGS)
 tests_vrrpd_test_vrrp_words_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_vrrpd_test_vrrp_words_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=vrrp_zebra_report \
+	-Wl,--wrap=vrrp_if_known \
 	-Wl,--wrap=vrrp_zebra_subscribe -Wl,--wrap=vrrp_zebra_is_there
 tests_vrrpd_test_vrrp_words_LDADD = \
 	$(filter-out vrrpd/vrrp_main.$(OBJEXT),$(am_vrrpd_vrrpd_OBJECTS)) \
