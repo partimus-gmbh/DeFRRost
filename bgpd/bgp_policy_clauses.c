@@ -201,6 +201,20 @@ static void next_hop_clear(struct attr *attr)
 	memset(&attr->mp_nexthop_local, 0, sizeof(attr->mp_nexthop_local));
 }
 
+/*
+ * The next hop is an address that the policy gives, in the form that a route
+ * with a prefix of the family has it, and the attribute says so to who reads it
+ * behind the policy.
+ */
+static void next_hop_give(struct attr *attr, const struct prefix *hop, uint8_t family)
+{
+	bgp_attr_next_hop_set(attr, hop, family);
+	if (BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr))
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED);
+	else
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
+}
+
 /* The address is the one of the session, written into the packet of each neighbor. */
 static void next_hop_self(const void *value, const struct prefix *prefix, void *object)
 {
@@ -232,12 +246,8 @@ static void next_hop_keep_label(const void *value, const struct prefix *prefix, 
 
 	address_as_prefix(value, &hop);
 	/* an IPv6 route is told an IPv4 next hop in its mapped form, all others as it is */
-	bgp_attr_next_hop_set(attr, &hop, prefix->family == AF_INET6 ? AF_INET6 : hop.family);
+	next_hop_give(attr, &hop, prefix->family == AF_INET6 ? AF_INET6 : hop.family);
 	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED);
-	if (BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr))
-		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED);
-	else
-		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
 }
 
 const struct policy_action_type bgp_policy_set_next_hop_self = {
@@ -1624,7 +1634,8 @@ static void next_hop_to_ipv6(struct attr *attr)
 /*
  * The leaves with an address add up over the entries: one says the global
  * address and a later one the link-local one. An address of the other family
- * ends those before it, as any other word does.
+ * ends those before it, as any other word does. An IPv4 address says nothing
+ * of IPv6: it takes no preference from its own entry or from one before it.
  */
 static void next_hop_addresses(const void *value, const struct prefix *prefix, void *object)
 {
@@ -1634,10 +1645,10 @@ static void next_hop_addresses(const void *value, const struct prefix *prefix, v
 	struct bgp_policy_object *obj = object;
 	struct attr *attr = obj->path.attr;
 	struct prefix hop = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
-	const bool prefer_global =
-		set->ipv6_prefer_global ||
-		(obj->next_hop_addresses &&
-		 CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED));
+	const bool prefer_global = !ipv4 && (set->ipv6_prefer_global ||
+					     (obj->next_hop_addresses &&
+					      CHECK_FLAG(attr->rmap_change_flags,
+							 BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED)));
 
 	/* an IPv4 address alone says nothing about an IPv6 route */
 	if (!ipv4 && !ipv6 && !set->ipv6_prefer_global)
@@ -1649,8 +1660,7 @@ static void next_hop_addresses(const void *value, const struct prefix *prefix, v
 
 	if (ipv4) {
 		hop.u.prefix4 = set->ipv4;
-		bgp_attr_next_hop_set(attr, &hop, AF_INET);
-		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
+		next_hop_give(attr, &hop, AF_INET);
 	} else if (ipv6) {
 		next_hop_to_ipv6(attr);
 	}
@@ -1686,10 +1696,11 @@ static void next_hop_peer_address(const void *value, const struct prefix *prefix
 		next_hop_to_ipv6(attr);
 		attr->mp_nexthop_local = remote->sin6.sin6_addr;
 		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_LL_NHOP_CHANGED);
 		return;
 	}
 	sockunion2hostprefix(remote, &hop);
-	bgp_attr_next_hop_set(attr, &hop, hop.family);
+	next_hop_give(attr, &hop, hop.family);
 }
 
 /* For the neighbors of the VPN table. What this router does with the route stays. */
