@@ -1238,6 +1238,50 @@ def test_the_router_mac_that_goes_with_the_communities():
     convert(a_map(first, entry(20)), use)
 
 
+TAG = ("frr-route-map:match-tag", {"tag": 1})
+ONE_MORE = ("frr-route-map:set-metric", {"add-metric": 1})
+AT_LEAST = ("frr-route-map:set-min-metric", {"min-metric": 5})
+RM_HOPS = "frr-route-map:ipv4-next-hop-prefix-list"
+
+
+@pytest.mark.parametrize(
+    "one, two, use, head",
+    [
+        ([NEXT_HOP4], {"sets": [UNCHANGED]}, bound("export-route-map"), ""),
+        ([NEXT_HOP4], {"match": [(RM_HOPS, {"list-name": "L4"})]}, bound(), ""),
+        ([preference("0")], {"sets": [preference("-70")]}, bound(), ""),
+        ([NO_COMMUNITY], {"sets": [L3VNI]}, bound(family="l2vpn-evpn"), ""),
+        ([ONE_MORE], {"sets": [ONE_MORE]}, {}, OSPF),
+        ([AT_LEAST], {"sets": [ONE_MORE]}, {}, OSPF),
+    ],
+)
+def test_an_entry_that_no_route_comes_to(one, two, use, head):
+    "What an entry says that stands behind the end of every walk changes nothing."
+    goes_on = {"exit-policy": "next"}
+    later = entry(30, **two)
+
+    def refused(*entries):
+        text, result = topolicy.convert_text(
+            section(merged(guard_lists(), a_map(*entries), use), head)
+        )
+        assert (text is None) == bool(result.refusals)
+        return bool(result.refusals)
+
+    first = entry(10, sets=one, **goes_on)
+    assert refused(first, later)
+    # some routes pass the entry between them, or all of them do
+    assert refused(first, entry(20, match=[TAG]), later)
+    assert refused(first, entry(20, "deny", match=[TAG]), later)
+    assert refused(first, entry(20, **goes_on), later)
+    # none does, in the order of the numbers
+    assert not refused(first, entry(20), later)
+    assert not refused(first, entry(20, "deny"), later)
+    assert not refused(first, entry(20, "deny", **goes_on), later)
+    assert not refused(later, first, entry(20))
+    # none comes to the first one
+    assert not refused(entry(5), first, later)
+
+
 def test_the_igp_metric_beside_a_change_of_the_metric():
     "A route without one gives its metric, which is changed behind it today."
     igp = (BGP + "aigp-metric", {BGP + "aigp-metric": "igp-metric"})
