@@ -20,8 +20,8 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib.policy_statements import entry, policy, statement
 from lib import topotest
-from lib import policy_model
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import (
     VRF_LIST,
@@ -284,13 +284,12 @@ def restart_bgpd(router, *, peers):
 
 def announce_next_hop(router, peer, address):
     """router announces its routes to peer with the next hop address, set by
-    the export route-map NEXTHOP of peer's IPv4 unicast."""
-    action = policy_model.action("ipv4-next-hop", address)
-    entry = policy_model.entry(10, "permit", actions=[action])
-    family = {"ipv4-unicast": {"export-route-map": "NEXTHOP"}}
+    the export policy NEXTHOP of peer's IPv4 unicast."""
+    sets_next_hop = entry(10, {}, {"next-hop": {"ipv4-address": address}})
+    family = {"ipv4-unicast": {"export-policy": ["NEXTHOP"]}}
     bgp = {"neighbor": [{"address": peer, "address-family": family}]}
     tree = {
-        **policy_model.route_maps(policy_model.route_map("NEXTHOP", entry)),
+        **policy(statement("NEXTHOP", sets_next_hop)),
         "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}],
     }
     native_edit_ok(router, "merge", "/", typed_on(router, tree))

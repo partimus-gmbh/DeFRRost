@@ -34,7 +34,15 @@ import sys
 import pytest
 from lib import static_model
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT as POLICIES,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.mgmt_edit import (
     edit_ok,
     edit_refused,
@@ -1047,44 +1055,21 @@ def r2_static(r2, net, present):
     )
 
 
-def plist_match(name):
-    "A match-condition of the IPv4 prefix-list name."
-    return policy_model.match("ipv4-prefix-list", name)
-
-
 def gateway_ip_policy():
-    "The edits of r2's prefix-lists and route-maps of r2_gateway_ip()."
-    gw_nets = [
-        policy_model.prefix(5, "permit", GWIP_NET),
-        policy_model.prefix(10, "permit", VIA_GW_NET),
-    ]
-    via_gw = [policy_model.prefix(5, "permit", VIA_GW_NET)]
-    next_hop = policy_model.action("ipv4-next-hop", GW_IP)
-    maps = [
-        policy_model.route_map(
-            "GW_NETS",
-            policy_model.entry(10, "permit", matches=[plist_match("GW_NETS")]),
-        ),
-        policy_model.route_map(
-            "NO_VIA_GW",
-            policy_model.entry(10, "deny", matches=[plist_match("VIA_GW")]),
-            policy_model.entry(20, "permit"),
-        ),
-        policy_model.route_map(
+    "The edit of r2's prefix-lists and policies of r2_gateway_ip()."
+    sets_next_hop = {"next-hop": {"ipv4-address": GW_IP}}
+    made = policy(
+        prefix_list("GW_NETS", GWIP_NET, VIA_GW_NET),
+        prefix_list("VIA_GW", VIA_GW_NET),
+        statement("GW_NETS", entry(10, {"prefix-list": "GW_NETS"}), default="reject"),
+        statement("NO_VIA_GW", entry(10, {"prefix-list": "VIA_GW"}, "reject")),
+        statement(
             "VIA_GW",
-            policy_model.entry(
-                10, "permit", matches=[plist_match("VIA_GW")], actions=[next_hop]
-            ),
+            entry(10, {"prefix-list": "VIA_GW"}, sets_next_hop),
+            default="reject",
         ),
-    ]
-    plists = [
-        policy_model.prefix_list("ipv4", "GW_NETS", *gw_nets),
-        policy_model.prefix_list("ipv4", "VIA_GW", *via_gw),
-    ]
-    return [
-        ("merge", policy_model.FILTERS, policy_model.filters(prefix_lists=plists)),
-        ("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps)),
-    ]
+    )
+    return [("merge", POLICIES, made)]
 
 
 def r2_gateway_ip(r2, on):
@@ -1099,7 +1084,7 @@ def r2_gateway_ip(r2, on):
             "frr-bgp:bgp": {
                 "address-family": {
                     "ipv4-unicast": {
-                        "redistribute": [{"protocol": "static", "route-map": "GW_NETS"}]
+                        "redistribute": [{"protocol": "static", "policy": ["GW_NETS"]}]
                     }
                 },
                 "neighbor": [
@@ -1108,14 +1093,14 @@ def r2_gateway_ip(r2, on):
                         "address-family": {
                             "ipv4-unicast": {
                                 "admin-state": "enable",
-                                "export-route-map": "VIA_GW",
+                                "export-policy": ["VIA_GW"],
                             }
                         },
                     }
                 ],
             }
         }
-        ipv4 = {"ipv4": {"gateway-ip": "enable", "export-route-map": "NO_VIA_GW"}}
+        ipv4 = {"ipv4": {"gateway-ip": "enable", "export-policy": ["NO_VIA_GW"]}}
         edits_ok(
             r2,
             gateway_ip_policy() + [("merge", r2_bgp, bgp), ("merge", r2_ipv4, ipv4)],
@@ -1127,9 +1112,9 @@ def r2_gateway_ip(r2, on):
     edits_ok(
         r2,
         [
-            ("delete", r2_ipv4 + "/export-route-map", None),
+            ("delete", r2_ipv4 + "/export-policy", None),
             ("delete", r2_ipv4 + "/gateway-ip", None),
-            ("delete", neighbor_af + "/export-route-map", None),
+            ("delete", neighbor_af + "/export-policy", None),
             ("delete", neighbor_af + "/admin-state", None),
             (
                 "delete",
@@ -1138,13 +1123,13 @@ def r2_gateway_ip(r2, on):
             ),
         ]
         + [
-            ("delete", policy_model.at_route_map(name), None)
+            ("delete", at_statement(name), None)
             for name in ("VIA_GW", "NO_VIA_GW", "GW_NETS")
         ]
         + [
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", name),
+                at_prefix_list(name),
                 None,
             )
             for name in ("VIA_GW", "GW_NETS")

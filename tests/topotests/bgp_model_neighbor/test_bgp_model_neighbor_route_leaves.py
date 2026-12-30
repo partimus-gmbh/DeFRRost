@@ -34,7 +34,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import entry, prefix_list, statement
 from layers_lib import after_change, steps, write
 from neighbor_lib import (
     INSTANCE,
@@ -47,7 +47,7 @@ from neighbor_lib import (
     loads_ok,
     neighbor,
     peer,
-    policy,
+    policies,
     session,
     start,
     wait_for,
@@ -135,22 +135,26 @@ def test_the_routes_come(tgen):
             "address-family": {"ipv4-unicast": {"network": [{"prefix": OWN}]}},
         },
     )
-    loop = policy_model.prefix(5, "permit", LOOPED)
-    prepend = policy_model.entry(
-        10,
-        "permit",
-        matches=[policy_model.match("ipv4-prefix-list", "LOOP")],
-        actions=[policy_model.action("as-path-prepend", "65002")],
-    )
-    policy(
+    policies(
         r3,
-        [policy_model.route_map("OUT", prepend, policy_model.entry(20, "permit"))],
-        [policy_model.prefix_list("ipv4", "LOOP", loop)],
+        [
+            statement(
+                "OUT",
+                entry(
+                    10,
+                    {"prefix-list": "LOOP"},
+                    {"as-path": {"prepend": {"as-number": 65002}}},
+                ),
+                entry(20, {}),
+                default="reject",
+            )
+        ],
+        [prefix_list("LOOP", LOOPED)],
     )
     peer(
         r3,
         65003,
-        {"address-family": {"ipv4-unicast": {"export-route-map": "OUT"}}},
+        {"address-family": {"ipv4-unicast": {"export-policy": ["OUT"]}}},
         tree={
             "network-requires-rib-route": False,
             "address-family": {

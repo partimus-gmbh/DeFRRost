@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import entry, prefix_list, statement
 from neighbor_af_lib import (
     R1,
     R2,
@@ -46,7 +46,7 @@ from neighbor_af_lib import (
     neighbor,
     no_reset_beyond_the_plan,
     peer,
-    policy,
+    policies,
     put,
     same_tree,
     session,
@@ -126,17 +126,21 @@ def test_the_routes_come(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    own = policy_model.prefix(5, "permit", "10.1.0.0/16", le=24)
-    prepend = policy_model.entry(
-        10,
-        "permit",
-        matches=[policy_model.match("ipv4-prefix-list", "OWN")],
-        actions=[policy_model.action("as-path-prepend", "65001")],
-    )
-    policy(
+    policies(
         r2,
-        [policy_model.route_map("TO-R1", prepend, policy_model.entry(20, "permit"))],
-        [policy_model.prefix_list("ipv4", "OWN", own)],
+        [
+            statement(
+                "TO-R1",
+                entry(
+                    10,
+                    {"prefix-list": "OWN"},
+                    {"as-path": {"prepend": {"as-number": 65001}}},
+                ),
+                entry(20, {}),
+                default="reject",
+            )
+        ],
+        [prefix_list("OWN", ("10.1.0.0/16", "through", 24))],
     )
     networks = ["10.1.%d.0/24" % n for n in range(95)]
     networks += ["10.2.%d.0/24" % n for n in range(5)]
@@ -144,7 +148,7 @@ def test_the_routes_come(tgen):
         r2,
         65002,
         R1,
-        {"address-family": {"ipv4-unicast": {"export-route-map": "TO-R1"}}},
+        {"address-family": {"ipv4-unicast": {"export-policy": ["TO-R1"]}}},
         networks=networks,
     )
     put(r1, tree({"allow-own-as": 1}))

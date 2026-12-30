@@ -18,7 +18,7 @@ configured JSON of r1 alone.
 import json
 
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, policy
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config, config_loads_ok, edit_ok, edits_ok
 from lib.topogen import Topogen
@@ -138,16 +138,11 @@ def classic(router, text):
     config(router, "configure terminal\n" + text)
 
 
-def policy(router, route_maps, prefix_lists=()):
-    """Merge route_maps and prefix_lists (of lib/policy_model.py) into router's mgmtd in one commit. Every daemon of
-    router, a classic bgpd too, takes its policy from there."""
-    edits = []
-    if prefix_lists:
-        filters = policy_model.filters(prefix_lists=list(prefix_lists))
-        edits.append(("merge", policy_model.FILTERS, filters))
-    maps = policy_model.route_maps(*list(route_maps))
-    edits.append(("merge", policy_model.ROUTE_MAPS, maps))
-    edits_ok(router, edits)
+def policies(router, made, prefix_lists=()):
+    """The policies made and prefix_lists, both of lib/policy_statements.py,
+    go into router's mgmtd in one commit. Every daemon of router takes its
+    policy from there."""
+    edit_ok(router, "merge", ROOT, policy(*prefix_lists, *made))
 
 
 def merged(data, more):

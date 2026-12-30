@@ -336,7 +336,7 @@ def test_a_number_setting_reaches_the_instance(tgen, path, value, line):
 CHOICES = [
     ("neighbor-defaults/admin-state", [("disable", "bgp default shutdown")]),
     (
-        "default-originate/set-only-route-map",
+        "default-originate/set-only-policy",
         [("unconditional", "bgp default-originate set-only-unconditional")],
     ),
     (
