@@ -901,7 +901,10 @@ static bool vown_ended(const struct vown *u, bool *closed)
 	for (unsigned int i = 0; i < u->n_dev; i++) {
 		if (!u->dev[i].used)
 			continue;
-		*closed = *closed && (u->dev[i].surplus || vown_shut(&u->dev[i]) != VOWN_IS_OPEN);
+		/* one that is to be deleted is there until the kernel has told of its end */
+		*closed = *closed &&
+			  (u->dev[i].surplus ? !u->dev[i].there || !VOWN_RULE(SURPLUS_IS_TOLD)
+					     : vown_shut(&u->dev[i]) != VOWN_IS_OPEN);
 		rest = rest && !vown_asks(&u->dev[i]);
 	}
 	for (unsigned int e = 0; e < u->n_elect; e++)

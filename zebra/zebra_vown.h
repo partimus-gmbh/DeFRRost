@@ -194,7 +194,7 @@ enum vown_act_type {
 	VOWN_ACT_OPEN, /* elect, run */
 	VOWN_ACT_HELD, /* elect, run, ends */
 	VOWN_ACT_SHUT, /* elect, run, ends */
-	VOWN_ACT_END,  /* zebra can end. ok: no device was left open */
+	VOWN_ACT_END,  /* zebra can end. ok: no device was left open, or beside another one */
 };
 
 struct vown_act {
