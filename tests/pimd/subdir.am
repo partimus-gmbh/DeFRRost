@@ -16,9 +16,6 @@ PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_bind.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_readers.py
 endif
-# compares with route-maps, not built
-PYTEST_IGNORE += --ignore=pimd/test_pim_policy_old_new.py
-PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_old_new.py
 
 
 if PIMD

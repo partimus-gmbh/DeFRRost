@@ -1,8 +1,6 @@
 if !OSPFD
 PYTEST_IGNORE += --ignore=ospfd/
 endif
-# compares with route-maps, not built
-PYTEST_IGNORE += --ignore=ospfd/test_ospf_policy_old_new.py
 OSPFD_TEST_LDADD = ospfd/libfrrospf.a $(ALL_TESTS_LDADD)
 noinst_HEADERS += \
 	tests/ospfd/common.h \

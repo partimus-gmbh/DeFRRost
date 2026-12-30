@@ -2,7 +2,7 @@
 #
 # What the converter knows of the check of a commit (policycheck.py) against
 # that check itself: the cases of its table, and each policy that the converter
-# makes for the comparison, at every place and for every family.
+# made of a route-map, at every place and for every family.
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
@@ -134,11 +134,11 @@ def test_a_policy_that_many_entries_ask():
 
 
 def made():
-    "The policies of the comparison with the route-maps, each one time."
-    found = {}
-    for name, one in cases("test_policy_old_new.tbl"):
-        found.setdefault(one["new"][0], (name, []))[1].extend(one.get("ask", []))
-    return [(name, text, asks) for text, (name, asks) in found.items()]
+    "The policies that the converter made, each one time."
+    return [
+        (name, one["new"][0], one.get("ask", []))
+        for name, one in cases("test_policy_converted.tbl")
+    ]
 
 
 def test_the_converter_makes_what_a_commit_takes():

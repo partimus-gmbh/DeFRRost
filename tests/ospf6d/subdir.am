@@ -1,8 +1,6 @@
 if !OSPF6D
 PYTEST_IGNORE += --ignore=ospf6d/
 endif
-# compares with route-maps, not built
-PYTEST_IGNORE += --ignore=ospf6d/test_ospf6_policy_old_new.py
 OSPF6_TEST_LDADD = ospf6d/libospf6.a $(ALL_TESTS_LDADD)
 
 

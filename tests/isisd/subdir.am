@@ -1,8 +1,6 @@
 if !ISISD
 PYTEST_IGNORE += --ignore=isisd/
 endif
-# compares with route-maps, not built
-PYTEST_IGNORE += --ignore=isisd/test_isis_policy_old_new.py
 ISISD_TEST_LDADD = isisd/libisis.a $(ALL_TESTS_LDADD)
 noinst_HEADERS += \
 	tests/isisd/test_common.h \
