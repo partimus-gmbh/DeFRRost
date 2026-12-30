@@ -290,11 +290,46 @@ static bool message(void)
 {
 	const struct policy_file_old old = { .name = "frr-route-map:lib", .line = 12 };
 	char buf[512];
+	bool ok;
 
-	policy_file_say(buf, sizeof(buf), "/etc/frr/frr.conf", &old);
-	return strmatch(buf,
-			"/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of this file was loaded.\n"
-			"Convert it with: tools/bgp-convert/convert.py policy /etc/frr/frr.conf\n");
+	policy_file_say(buf, sizeof(buf), "/etc/frr/frr.conf", "/etc/frr/frr.conf", &old);
+	ok = strmatch(buf,
+		      "/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of it was loaded.\n"
+		      "Convert it with: tools/bgp-convert/convert.py policy /etc/frr/frr.conf");
+	policy_file_say(buf, sizeof(buf), "The commit 7", NULL, &old);
+	return ok &&
+	       strmatch(buf,
+			"The commit 7: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of it was loaded.");
+}
+
+/* Every case by the question of the readers, and a section by its own. */
+static bool readers(bool refuse)
+{
+	struct policy_file_old old;
+	enum policy_file_answer want;
+	bool ok = true;
+
+	policy_reader_refuse_old(refuse);
+	for (size_t i = 0; i < array_size(cases); i++) {
+		const struct file_case *one = &cases[i];
+
+		want = !refuse && one->answer == POLICY_FILE_OLD_FORMAT ? POLICY_FILE_READ
+									: one->answer;
+		ok &= policy_reader_ask(POLICY_TEXT_FILE, one->text,
+					one->text ? strlen(one->text) : 0, &old) == want;
+		if (want == POLICY_FILE_OLD_FORMAT)
+			ok &= strmatch(old.name, one->name) && old.line == one->line;
+	}
+	want = refuse ? POLICY_FILE_OLD_FORMAT : POLICY_FILE_READ;
+	ok &= policy_reader_ask(POLICY_TEXT_SECTION, "\n" OLD, strlen("\n" OLD), &old) == want;
+	if (refuse)
+		ok &= strmatch(old.name, "frr-route-map:lib") && old.line == 2;
+	/* no divider in a section, and none is needed in it */
+	ok &= policy_reader_ask(POLICY_TEXT_FILE, OLD, strlen(OLD), &old) == POLICY_FILE_READ;
+	ok &= policy_reader_ask(POLICY_TEXT_SECTION, NEW, strlen(NEW), &old) == POLICY_FILE_READ;
+	ok &= policy_reader_ask(POLICY_TEXT_SECTION, NULL, 0, &old) == POLICY_FILE_NOT_THERE;
+	policy_reader_refuse_old(false);
+	return ok;
 }
 
 static int failed;
@@ -349,5 +384,10 @@ int main(int argc, char **argv)
 	      policy_file_ask(NULL, 7, NULL) == POLICY_FILE_NOT_THERE);
 	check("a long name is none of them", long_name());
 	check("the message names the file and the place", message());
+	check("a reader takes every file at the start",
+	      policy_reader_ask(POLICY_TEXT_FILE, SECTION OLD, strlen(SECTION OLD), NULL) ==
+		      POLICY_FILE_READ);
+	check("a reader takes every file as long as no old one is refused", readers(false));
+	check("a reader gets every answer when old ones are refused", readers(true));
 	return failed;
 }

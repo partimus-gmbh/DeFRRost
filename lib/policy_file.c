@@ -211,10 +211,30 @@ enum policy_file_answer policy_file_ask(const char *text, size_t len, struct pol
 	return POLICY_FILE_READ;
 }
 
-int policy_file_say(char *buf, size_t size, const char *path, const struct policy_file_old *old)
+static bool refuse_old;
+
+void policy_reader_refuse_old(bool refuse)
+{
+	refuse_old = refuse;
+}
+
+enum policy_file_answer policy_reader_ask(enum policy_text kind, const char *text, size_t len,
+					  struct policy_file_old *old)
+{
+	if (!text)
+		return POLICY_FILE_NOT_THERE;
+	if (!refuse_old)
+		return POLICY_FILE_READ;
+	if (kind == POLICY_TEXT_FILE)
+		return policy_file_ask(text, len, old);
+	return policy_section_is_old(text, len, 1, old) ? POLICY_FILE_OLD_FORMAT : POLICY_FILE_READ;
+}
+
+int policy_file_say(char *buf, size_t size, const char *what, const char *path,
+		    const struct policy_file_old *old)
 {
 	return snprintfrr(buf, size,
-			  "%s: routing policy in the format before /policy (\"%s\" in line %u). Nothing of this file was loaded.\n"
-			  "Convert it with: " CONVERTER " %s\n",
-			  path, old->name, old->line, path);
+			  "%s: routing policy in the format before /policy (\"%s\" in line %u). Nothing of it was loaded.%s%s",
+			  what, old->name, old->line,
+			  path ? "\nConvert it with: " CONVERTER " " : "", path ?: "");
 }

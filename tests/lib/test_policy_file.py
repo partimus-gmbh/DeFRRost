@@ -28,6 +28,9 @@ for line in (
     "a length without a text is no file",
     "a long name is none of them",
     "the message names the file and the place",
+    "a reader takes every file at the start",
+    "a reader takes every file as long as no old one is refused",
+    "a reader gets every answer when old ones are refused",
 ):
     TestPolicyFile.okfail(line)
 TestPolicyFile.exit_cleanly()
