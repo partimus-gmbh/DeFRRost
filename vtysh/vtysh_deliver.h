@@ -214,6 +214,23 @@ extern int vtysh_command_stopped(int status, bool stopped, int *node);
  */
 extern bool vtysh_save_whole(unsigned int excluded, unsigned int unreachable);
 
+/*
+ * The daemons whose configuration is not whole in a save or a display:
+ * asked, a connection was open or the daemon has to run, and gave, all of
+ * its connections answered to the end. What a daemon had that went away
+ * while it answered is in no file, so a save ends for it whatever the file
+ * holds.
+ */
+extern unsigned int vtysh_save_broke(unsigned int asked, unsigned int gave);
+
+/*
+ * The daemons that a line of the file is lost for when a save replaces the
+ * file: those that take it (mask) when none of them gave its configuration.
+ * None for a line that a daemon takes that gave its own, and for one that no
+ * daemon takes.
+ */
+extern unsigned int vtysh_save_line_lost(unsigned int mask, unsigned int gave);
+
 enum vtysh_node_effect {
 	VTYSH_NODE_STAYS,
 	VTYSH_NODE_ENTERS, /* the line enters a node */
