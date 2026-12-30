@@ -176,3 +176,18 @@ nodist_tests_mgmtd_test_mgmt_policy_SOURCES = \
 	yang/frr-bgp.yang.c \
 	# end
 EXTRA_DIST += tests/mgmtd/test_mgmt_policy.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_mdcli_vrrp
+endif
+tests_mgmtd_test_mgmt_mdcli_vrrp_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_mdcli_vrrp_CPPFLAGS = $(TESTS_CPPFLAGS)
+# virtual routers typed in the MD-CLI, through mgmtd's command entry
+tests_mgmtd_test_mgmt_mdcli_vrrp_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_mdcli_vrrp_SOURCES = tests/mgmtd/test_mgmt_mdcli_vrrp.c
+nodist_tests_mgmtd_test_mgmt_mdcli_vrrp_SOURCES = \
+	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_mdcli_vrrp.py
