@@ -2571,6 +2571,7 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 	const int64_t now = monotime_ns() / 1000000;
 	int64_t look_at;
 
+	zebra_evpn_es_hold_look(es, zif);
 	/* a port that counts as up is not asked for LACP */
 	if (facts.link && !es->rise.up && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&
 	    !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS)) {
@@ -2686,6 +2687,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 
 	/* clear the es from the parent interface */
 	zebra_evpn_es_signal_end(es);
+	zebra_evpn_es_hold_end(es);
 	event_cancel(&es->t_rise);
 	es->rise = (struct zevpn_rise){};
 	zif->es_info.es = NULL;

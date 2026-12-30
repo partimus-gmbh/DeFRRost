@@ -262,18 +262,25 @@ bool zebra_if_bond_can_pass(const struct interface *ifp, bool members)
 	return members ? bond.monitors : bond.carrier;
 }
 
-struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
+struct zebra_if_lacp zebra_if_bond_speaks_lacp(const struct zebra_if *port)
 {
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
-	const struct zebra_if *link = NULL;
 	struct zebra_if_lacp lacp = {};
 	struct admin_bond bond = {};
-	struct admin_link now;
 
 	lacp.unknown = admin_talk(port->ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond);
-	if (lacp.unknown || !bond.lacp)
+	lacp.speaks = !lacp.unknown && bond.lacp;
+	return lacp;
+}
+
+struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
+{
+	struct zebra_if_lacp lacp = zebra_if_bond_speaks_lacp(port);
+	const struct zebra_if *link = NULL;
+	struct admin_link now;
+
+	if (!lacp.speaks)
 		return lacp;
-	lacp.speaks = true;
 	while ((link = zebra_evpn_port_link_next(port, link))) {
 		now = admin_look(link->ifp);
 		lacp.partner |= now.partner;

@@ -262,6 +262,7 @@ void zebra_evpn_es_signal_rows(struct zevpn_dp_dev *dev)
 	dev->out_of_sync = es->signal.wish.out_of_sync;
 	dev->short_timeout = es->signal.wish.short_timeout;
 	dev->sign_known = es->signal.wish.known;
+	zebra_evpn_es_hold_rows(es, dev);
 }
 
 bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, int64_t now)
