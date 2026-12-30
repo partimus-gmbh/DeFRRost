@@ -60,10 +60,6 @@ from bgp_rfc7606_attr_discard.cases import CASES, MUST_NOT_REACH_R2, MUST_REACH_
 
 pytestmark = [pytest.mark.bgpd]
 
-# (peer sort, case name) pairs where FRR knowingly departs from the clause the
-# case cites. Strict, so fixing bgpd turns the xpass into a failure here.
-KNOWN_DEVIATIONS = {}
-
 SHARED_FILES = (
     os.path.join(CWD, "cases.py"),
     os.path.join(CWD, "../lib/bgp_rfc7606.py"),
@@ -200,13 +196,7 @@ def _params():
     params = []
     for sort in ALL_SORTS:
         for case in cases_for(CASES, sort, DISCARD):
-            reason = KNOWN_DEVIATIONS.get((sort, case.name))
-            marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
-            params.append(
-                pytest.param(
-                    sort, case, id="{}-{}".format(sort, case.name), marks=marks
-                )
-            )
+            params.append(pytest.param(sort, case, id="{}-{}".format(sort, case.name)))
     return params
 
 
