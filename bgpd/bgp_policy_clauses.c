@@ -40,6 +40,7 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_POLICY_VALUE, "BGP policy value");
 #define RECEIVER  (1U << POLICY_ASK_RECEIVER)
 #define CHANGE	  (1U << POLICY_ASK_CHANGES)
 #define RPKI	  (1U << POLICY_ASK_RPKI)
+#define TARGET	  (1U << POLICY_ASK_ROUTE_TARGET)
 
 void *bgp_policy_value_new(size_t size)
 {
@@ -671,14 +672,14 @@ static bool removes_route_target(const struct policy_value_set *set)
 	return false;
 }
 
-/* set and add: whether a route target is among the values, by its octets */
+/* add: whether a route target is among the values, by its octets */
 static unsigned int written_answers(const void *value)
 {
 	const struct bgp_policy_community_change *change = value;
 
 	if (writes_route_target(change->values) ||
 	    (change->list && writes_route_target(change->list->values)))
-		return 1U << POLICY_ASK_ROUTE_TARGET;
+		return TARGET;
 	return 0;
 }
 
@@ -689,7 +690,7 @@ static unsigned int removed_answers(const void *value)
 
 	if (change->all || change->list || change->regex_list ||
 	    removes_route_target(change->values))
-		return 1U << POLICY_ASK_ROUTE_TARGET;
+		return TARGET;
 	return 0;
 }
 
@@ -786,8 +787,8 @@ const struct policy_action_type bgp_policy_set_extended_community = {
 	.rank = BGP_POLICY_RANK_COMMUNITY_ADD,
 	.change = extended_community_set,
 	.value_free = community_change_free,
-	.answers = CHANGE,
-	.answers_of = written_answers,
+	/* it takes off whatever the route has */
+	.answers = CHANGE | TARGET,
 };
 
 const struct policy_action_type bgp_policy_remove_extended_community = {
