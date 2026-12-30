@@ -1365,3 +1365,52 @@ case label-at-network-of-multicast
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"override-keep-label":"192.0.2.40"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind network ipv4-multicast P
 refused The routes of this family have no label.
+
+case flowspec-in-both-directions
+data {"frr-policy:policy":{"extended-community-list":[{"name":"COLOR","color":[7]}],"policy-statement":[{"name":"P","entry":[{"name":"other","from":{"family":["ipv4-unicast"],"rpki":"valid"},"action":{"type":"accept"}},{"name":"e","from":{"family":["ipv4-flowspec","ipv6-flowspec"],"extended-community":{"list":"COLOR","match":"any-member"}},"action":{"type":"accept","community":{"add":{"well-known":["no-export"]}}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-flowspec P
+bind import-policy ipv6-flowspec P
+bind export-policy ipv4-flowspec P
+bind export-policy ipv6-flowspec P
+
+case flowspec-redirect-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.1","ipv6-global":"2001:db8::1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-flowspec P
+bind import-policy ipv6-flowspec P
+
+case flowspec-next-hop-on-export
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-flowspec P
+refused A flowspec rule is sent without a next hop.
+
+case flowspec-rpki
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"rpki":"valid"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv6-flowspec P
+refused A flowspec rule has no RPKI state.
+
+case flowspec-in-a-table
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","table":100}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-flowspec P
+refused Nothing of this family goes into the routing table.
+
+case unreachability-in-both-directions
+data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"family":["ipv4-unreachability","ipv6-unreachability"],"prefix-list":"V4"},"action":{"type":"accept","local-preference":{"set":200}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unreachability P
+bind import-policy ipv6-unreachability P
+bind export-policy ipv4-unreachability P
+bind export-policy ipv6-unreachability P
+
+case unreachability-with-the-own-as
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"origin":"igp"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unreachability P
+bind allow-own-as-policy ipv6-unreachability P
+
+case unreachability-next-hop-asked
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"next-hop":{"address":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unreachability P
+refused An unreachable prefix has no next hop.
+
+case unreachability-next-hop-changed
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"self":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unreachability P
+refused An unreachable prefix has no next hop.

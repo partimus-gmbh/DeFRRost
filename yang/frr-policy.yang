@@ -1572,6 +1572,10 @@ module frr-policy {
               enum "ipv4-vpn";
               enum "ipv6-vpn";
               enum "l2vpn-evpn";
+              enum "ipv4-flowspec";
+              enum "ipv6-flowspec";
+              enum "ipv4-unreachability";
+              enum "ipv6-unreachability";
             }
             description
               "The address family of the binding is one of these. A binding of another family passes the entry over, and the entry is no error there.";

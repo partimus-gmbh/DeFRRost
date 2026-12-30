@@ -50,6 +50,10 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 	[POLICY_FAMILY_IPV4_VPN] = "ipv4-vpn",
 	[POLICY_FAMILY_IPV6_VPN] = "ipv6-vpn",
 	[POLICY_FAMILY_EVPN] = "l2vpn-evpn",
+	[POLICY_FAMILY_IPV4_FLOWSPEC] = "ipv4-flowspec",
+	[POLICY_FAMILY_IPV6_FLOWSPEC] = "ipv6-flowspec",
+	[POLICY_FAMILY_IPV4_UNREACHABILITY] = "ipv4-unreachability",
+	[POLICY_FAMILY_IPV6_UNREACHABILITY] = "ipv6-unreachability",
 };
 
 /* the policies that may ask each other below one of a chain */
@@ -87,17 +91,25 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 #define LABELED	 (F(IPV4_LABELED) | F(IPV6_LABELED))
 #define VPN	 (F(IPV4_VPN) | F(IPV6_VPN))
 #define NOT_EVPN (ANY & ~F(EVPN))
-#define IPV4	 (F(IPV4_UNICAST) | F(IPV4_MULTICAST) | F(IPV4_LABELED) | F(IPV4_VPN))
-#define IPV6	 (F(IPV6_UNICAST) | F(IPV6_MULTICAST) | F(IPV6_LABELED) | F(IPV6_VPN))
+/* what is announced here is no route to a prefix: a neighbor imports and exports it, no more */
+#define FLOWSPEC (F(IPV4_FLOWSPEC) | F(IPV6_FLOWSPEC))
+#define UNREACH	 (F(IPV4_UNREACHABILITY) | F(IPV6_UNREACHABILITY))
+#define ROUTES	 (ANY & ~(FLOWSPEC | UNREACH))
+#define IPV4                                                                                      \
+	(F(IPV4_UNICAST) | F(IPV4_MULTICAST) | F(IPV4_LABELED) | F(IPV4_VPN) | F(IPV4_FLOWSPEC) | \
+	 F(IPV4_UNREACHABILITY))
+#define IPV6                                                                                      \
+	(F(IPV6_UNICAST) | F(IPV6_MULTICAST) | F(IPV6_LABELED) | F(IPV6_VPN) | F(IPV6_FLOWSPEC) | \
+	 F(IPV6_UNREACHABILITY))
 
 /* The families that a place has routes of. */
 static const uint16_t place_families[POLICY_PLACE_END] = {
 	[POLICY_PLACE_IMPORT] = ANY,
 	[POLICY_PLACE_EXPORT] = ANY,
-	[POLICY_PLACE_UNSUPPRESS] = ANY,
-	[POLICY_PLACE_ALLOW_OWN_AS] = ANY,
-	[POLICY_PLACE_ADVERTISE] = ANY,
-	[POLICY_PLACE_CONDITION] = ANY,
+	[POLICY_PLACE_UNSUPPRESS] = ROUTES,
+	[POLICY_PLACE_ALLOW_OWN_AS] = ROUTES | UNREACH,
+	[POLICY_PLACE_ADVERTISE] = ROUTES,
+	[POLICY_PLACE_CONDITION] = ROUTES,
 	[POLICY_PLACE_DEFAULT_ORIGINATE] = UNICAST | LABELED,
 	[POLICY_PLACE_RIB] = UNICAST | F(IPV4_MULTICAST),
 	[POLICY_PLACE_NETWORK] = PLAIN | LABELED,
@@ -184,6 +196,8 @@ static const struct rule rules[] = {
 	  "A route that this router makes is not validated." },
 	{ BGP & ~SENT, ANY, "from/sent-to", "No neighbor is asked about here." },
 	{ BGP, F(EVPN), "from/rpki", "EVPN routes have no RPKI state." },
+	{ BGP, FLOWSPEC, "from/rpki", "A flowspec rule has no RPKI state." },
+	{ BGP, UNREACH, "from/next-hop", "An unreachable prefix has no next hop." },
 
 	/* actions */
 	{ ONLY_DECIDES, ANY, "action but action/type",
@@ -201,6 +215,13 @@ static const struct rule rules[] = {
 	{ P(RIB), ANY,
 	  "action but action/type action/metric/set action/metric/add action/metric/subtract action/tag " NEXT_HOP_ADDRESS " action/next-hop/ipv6-prefer-global",
 	  "rib-policy changes the metric, the tag and the next hop (an address or ipv6-prefer-global) of the route in the routing table and nothing else." },
+	{ BGP, UNREACH, "action/next-hop", "An unreachable prefix has no next hop." },
+	{ SENT, FLOWSPEC, "action/next-hop", "A flowspec rule is sent without a next hop." },
+	{ P(IMPORT), FLOWSPEC,
+	  "action/next-hop/ipv6-link-local action/next-hop/ipv6-prefer-global action/next-hop/override-keep-label",
+	  "The next hop of a flowspec rule is where it redirects packets to: ipv4-address, ipv6-global or peer-address." },
+	{ P(IMPORT), FLOWSPEC | UNREACH, "action/distance action/table action/color",
+	  "Nothing of this family goes into the routing table." },
 	{ BGP, ANY,
 	  "action/source-address action/forwarding-address action/metric-type action/metric/minimum action/metric/maximum",
 	  "BGP does not apply this action." },
