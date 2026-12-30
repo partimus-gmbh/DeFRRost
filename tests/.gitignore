@@ -168,6 +168,7 @@ frr_northbound*
 /bgpd/test_bgp_nht_told
 /bgpd/test_bgp_nht_search
 /bgpd/test_bgp_igp_metric
+/bgpd/test_bgp_community_alias
 /bgpd/test_bgp_nht_paths
 /bgpd/test_bgp_nht_readers
 /bgpd/test_bgp_nht_question

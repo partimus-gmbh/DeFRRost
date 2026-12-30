@@ -698,16 +698,12 @@ endif
 tests_bgpd_test_bgp_working_copy_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_working_copy_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_working_copy_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_working_copy_SOURCES = \
-	tests/bgpd/test_bgp_working_copy.c \
-	tests/bgpd/test_bgp_schema.c \
-	tests/bgpd/test_bgp_schema.h \
-	tests/lib/routemap_object.h \
-	# end
+tests_bgpd_test_bgp_working_copy_SOURCES = tests/bgpd/test_bgp_working_copy.c
 nodist_tests_bgpd_test_bgp_working_copy_SOURCES = \
 	yang/frr-bgp.yang.c \
 	yang/frr-bfd.yang.c \
 	yang/frr-bgp-policy.yang.c \
+	yang/frr-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_working_copy.py
@@ -3071,6 +3067,28 @@ tests_bgpd_test_bgp_ra_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_ra_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_ra_SOURCES = tests/bgpd/test_bgp_ra.c
 EXTRA_DIST += tests/bgpd/test_bgp_ra.py
+
+# the aliases of /policy, as the shows read them
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_community_alias
+endif
+tests_bgpd_test_bgp_community_alias_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_community_alias_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_community_alias_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_community_alias_SOURCES = \
+	tests/bgpd/test_bgp_community_alias.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_community_alias_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_community_alias.py
+
 
 # the IGP metric of a path and of its copies, as the selection reads it
 if BGPD

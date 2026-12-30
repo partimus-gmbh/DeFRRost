@@ -45,6 +45,7 @@ for name in (
     "alias: one name for a community and a large community is refused",
     "alias: two names for one community are refused",
     "alias: two names for one large community are refused",
+    "alias: thousands of each are taken in time",
     "alias: a well-known community by its name and by its number is one",
 ):
     TestMgmtPolicy.okfail(name)

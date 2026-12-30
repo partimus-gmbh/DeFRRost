@@ -28,6 +28,7 @@
 #include "lib/lib_errors.h"
 #include "lib/lib_vty.h"
 #include "lib/model_driven.h"
+#include "lib/monotime.h"
 #include "lib/northbound.h"
 #include "lib/policy_statement.h"
 #include "lib/vty.h"
@@ -284,9 +285,39 @@ static char *way_of(unsigned int calls)
 	return json;
 }
 
+/* As many aliases as a table of customers has, count of each kind. */
+static char *many_aliases(unsigned int count)
+{
+	char *json = NULL;
+	unsigned int i;
+
+	darr_in_strcat(json, "{\"frr-policy:policy\":{\"community-alias\":[");
+	for (i = 0; i < count; i++)
+		darr_in_strcatf(json,
+				"%s{\"name\":\"C%u\",\"value\":{\"community\":["
+				"{\"global-admin\":%u,\"local-admin\":%u}]}}",
+				i ? "," : "", i, i / 1000 + 1, i % 1000);
+	darr_in_strcat(json, "],\"large-community-alias\":[");
+	for (i = 0; i < count; i++)
+		darr_in_strcatf(json,
+				"%s{\"name\":\"L%u\",\"value\":{\"large-community\":["
+				"{\"global-admin\":1,\"local-data-1\":1,\"local-data-2\":%u}]}}",
+				i ? "," : "", i, i);
+	darr_in_strcat(json, "]}}");
+	return json;
+}
+
+/* MANY_LIMIT seconds are far above what a walk needs, and far below each beside each. */
+#define MANY	   20000
+#define MANY_LIMIT 30
+
 /* An alias has one community, and what a show prints for it says which one. */
 static void alias_cases(void)
 {
+	struct timeval start;
+	char *json;
+	bool ok;
+
 	check("alias: one for each community is taken",
 	      commit_json(TREE(ALIASES(ONE_ALIAS("GOLD",
 						 COMMUNITY("7")) "," ONE_ALIAS("SILVER",
@@ -325,6 +356,14 @@ static void alias_cases(void)
 										      LARGE("7"))),
 			       ""),
 			  "The aliases BIG and SMALL name one community"));
+	json = many_aliases(MANY);
+	monotime(&start);
+	ok = commit_json(json, NULL);
+	printf("   %d aliases of each kind: %" PRId64 " ms\n", MANY,
+	       monotime_since(&start, NULL) / 1000);
+	check("alias: thousands of each are taken in time",
+	      ok && monotime_since(&start, NULL) < MANY_LIMIT * 1000000LL);
+	darr_free(json);
 	check("alias: a well-known community by its name and by its number is one",
 	      commit_json(TREE(ALIASES(ONE_ALIAS("GOLD", "\"well-known\":[\"blackhole\"]") "," ONE_ALIAS(
 					       "SILVER", "\"community\":[{\"global-admin\":65535,"

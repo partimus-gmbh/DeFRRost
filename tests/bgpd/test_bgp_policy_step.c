@@ -442,6 +442,8 @@ static void session_down(void)
 	neighbor->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
 }
 
+#define PATHS "/frr-policy:policy/as-path-list[name='PATHS']/entry[name='10']"
+
 static void change_cases(void)
 {
 	unsigned int i;
@@ -474,6 +476,16 @@ static void change_cases(void)
 		      seen[AGGREGATE] == 2 && seen[SUPPRESS] == 1 && seen[TABLE] == 1 &&
 		      seen[RESEND] == 1 && seen[RESEND_INSTANCE] == 1 && seen[VPN_EXPORT] == 1 &&
 		      seen[VPN_IMPORT] == 1 && seen[TYPE5] == 1 && !too_early);
+
+	edit(NB_OP_MODIFY, "PATHS", POLICY "/entry[name='10']/action/as-path/exclude/list",
+	     "import-policy");
+	edit(NB_OP_MODIFY, "permit", PATHS "/action");
+	edit(NB_OP_MODIFY, "^65001", PATHS "/regular-expression");
+	commit();
+	check("change: a policy takes an AS path list", once(places[0].due));
+	edit(NB_OP_MODIFY, "^65002", PATHS "/regular-expression");
+	commit();
+	check("change: the AS path list of a policy", once(places[0].due));
 
 	policy_change("export-policy");
 	policy_change("unsuppress-policy");

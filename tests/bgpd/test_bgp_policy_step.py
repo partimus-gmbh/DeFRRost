@@ -35,6 +35,8 @@ for case in (
     "change: the policy of a network that is not announced",
     "change: a policy that no place names",
     "change: the policy that all others call is one act at each place",
+    "change: a policy takes an AS path list",
+    "change: the AS path list of a policy",
     "change: three policies of a group are one walk",
     "filter: a list that no neighbor was told is a replay",
     "filter: another list sends none",
