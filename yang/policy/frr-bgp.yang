@@ -1075,7 +1075,10 @@ module frr-bgp {
         type enumeration {
           enum unlimited {
             description
-              "Accepted in any number, wherever it stands.";
+              "Accepted in any number, wherever it stands. An eBGP peer is
+               then not sent the routes that came from it, as with
+               advertise-routes-back false: no end of the session would
+               refuse a route that goes to and fro.";
           }
           enum origin {
             description
