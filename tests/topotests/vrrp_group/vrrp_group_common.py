@@ -4,7 +4,7 @@
 #
 """
 The network of the suites about VRRP on interfaces: the routers r1 and r2 and the host
-h1 on four links, each another kind of interface at the routers. Nobody makes a macvlan
+h1 on six links, each another kind of interface at the routers. Nobody makes a macvlan
 or sets a sysctl here.
 
 - plain:   rN-eth0, 10.0.2.0/24 and 2001:db8:2::/64.
@@ -12,6 +12,9 @@ or sets a sysctl here.
 - blue:    rN-eth2 in the VRF blue, 10.0.3.0/24 and 2001:db8:3::/64.
 - vlan200: the SVI vlan200 of the VLAN-aware bridge br0 with the port rN-eth3, the
   host has the VLAN tagged. 10.0.200.0/24 and 2001:db8:200::/64.
+- tag300:  the VLAN interface tag300 on rN-eth4, without a bridge, the host has the VLAN
+  tagged. 10.0.30.0/24 and 2001:db8:30::/64.
+- bond0:   the bond bond0 with the member rN-eth5. 10.0.40.0/24 and 2001:db8:40::/64.
 """
 
 import functools
@@ -45,6 +48,12 @@ LINKS = {
         "2001:db8:200::1/64",
         None,
     ),
+    "tag300": Link(
+        11, 4, "10.0.30.", "10.0.30.1/24", "2001:db8:30::", "2001:db8:30::1/64", None
+    ),
+    "bond0": Link(
+        12, 5, "10.0.40.", "10.0.40.1/24", "2001:db8:40::", "2001:db8:40::1/64", None
+    ),
 }
 # what the last octet of a node's own addresses is: the virtual ones end with 1
 OWN = {"r1": 2, "r2": 3, "h1": 100}
@@ -61,8 +70,8 @@ def build_topo(tgen):
 
 def device(node, link):
     "The interface of node on the link."
-    if link == "vlan200":
-        return "vlan200"
+    if link in ("vlan200", "tag300") or (link == "bond0" and node.name in ROUTERS):
+        return link
     return "%s-eth%d" % (node.name, LINKS[link].eth)
 
 
@@ -83,6 +92,20 @@ def _vlan_link(node):
     node.cmd_raises("ip link add link br0 name vlan200 type vlan id 200")
 
 
+def tagged_link(node):
+    port = "%s-eth%d" % (node.name, LINKS["tag300"].eth)
+    node.cmd_raises("ip link add link %s name tag300 type vlan id 300" % port)
+
+
+def bond_link(node):
+    if node.name not in ROUTERS:
+        return
+    port = "%s-eth%d" % (node.name, LINKS["bond0"].eth)
+    node.cmd_raises("ip link add bond0 type bond mode active-backup miimon 100")
+    node.cmd_raises("ip link set %s down" % port)
+    node.cmd_raises("ip link set %s master bond0" % port)
+
+
 def _addresses(node, link):
     spec, dev = LINKS[link], device(node, link)
     if spec.vrf and node.name in ROUTERS:
@@ -100,20 +123,25 @@ def _addresses(node, link):
         )
 
 
-def start(mod):
-    "The network with FRR on both routers and no group."
+def start(mod, prepare=None, conf=CWD, daemons=("vrrpd",)):
+    """The network with FRR on both routers and no group. prepare(node) adds to the network
+    of a router in front of FRR, conf is the directory with the frr.conf of each."""
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for name in ROUTERS + ("h1",):
         node = tgen.gears[name]
         node.cmd_raises("sysctl -w net.ipv6.conf.all.disable_ipv6=0")
         _vlan_link(node)
+        tagged_link(node)
+        bond_link(node)
         for link in LINKS:
             _addresses(node, link)
     for name in ROUTERS:
         node = tgen.gears[name]
+        if prepare:
+            prepare(node)
         node.load_frr_config(
-            os.path.join(CWD, name, "frr.conf"), extra_daemons=["vrrpd"]
+            os.path.join(conf, name, "frr.conf"), extra_daemons=list(daemons)
         )
         # the addresses are the network's, frr.conf has none
         node.net.skip_remove_ips = True
