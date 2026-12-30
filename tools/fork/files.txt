@@ -225,6 +225,8 @@ bgpd/bgp_zebra_slot.h
 isisd/isis_cfg_hold.c
 isisd/isis_cfg_hold.h
 isisd/isis_nb_check.c
+isisd/isis_policy_clauses.c
+isisd/isis_policy_clauses.h
 lib/bfd_key.c
 lib/bfd_key.h
 lib/config_load.c
