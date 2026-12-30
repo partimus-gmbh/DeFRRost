@@ -2504,11 +2504,12 @@ static bool bgp_input_policy_denies(struct peer *peer, struct bgp_dest *dest,
 	return filtered || denied;
 }
 
+/* The route-map of a show over attr, a copy that the caller made for it and ends. */
 static int bgp_output_modifier(struct peer *peer, const struct prefix *p,
 			       struct attr *attr, afi_t afi, safi_t safi,
 			       const char *rmap_name)
 {
-	struct bgp_path_info rmap_path;
+	struct bgp_policy_object asked;
 	route_map_result_t ret;
 	struct route_map *rmap = NULL;
 	uint8_t rmap_type;
@@ -2535,24 +2536,18 @@ static int bgp_output_modifier(struct peer *peer, const struct prefix *p,
 	if (rmap == NULL)
 		return RMAP_DENY;
 
-	memset(&rmap_path, 0, sizeof(rmap_path));
 	/* Route map apply. */
-	/* Duplicate current value to new structure for modification. */
-	rmap_path.peer = peer;
-	bgp_path_info_attr_init(&rmap_path, attr);
+	bgp_policy_object_over(&asked, NULL, NULL, peer, NULL, attr);
 
 	rmap_type = peer->rmap_type;
 	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
 
 	/* Apply BGP route map to the attribute. */
-	ret = route_map_apply(rmap, p, &rmap_path);
+	ret = route_map_apply(rmap, p, &asked.path);
 
 	peer->rmap_type = rmap_type;
 
 	if (ret == RMAP_DENYMATCH)
-		/*
-		 * caller has multiple error paths with bgp_attr_flush()
-		 */
 		return RMAP_DENY;
 
 	return RMAP_PERMIT;
@@ -14898,18 +14893,12 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 			}
 			if (type == bgp_show_type_route_map) {
 				struct route_map *rmap = output_arg;
-				struct bgp_path_info path;
-				struct bgp_path_info_extra extra;
-				struct attr dummy_attr = {};
+				struct bgp_policy_object asked;
 				route_map_result_t ret;
 
-				bgp_attr_dup_into(&dummy_attr, pi->attr);
-
-				prep_for_rmap_apply(&path, &extra, dest, pi, pi->peer, NULL,
-						    &dummy_attr);
-
-				ret = route_map_apply(rmap, dest_p, &path);
-				bgp_attr_flush(&dummy_attr);
+				bgp_policy_object_make(&asked, dest, pi, pi->peer, NULL, pi->attr);
+				ret = route_map_apply(rmap, dest_p, &asked.path);
+				bgp_policy_object_drop(&asked);
 				if (ret == RMAP_DENYMATCH)
 					continue;
 			}
@@ -17853,7 +17842,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 	struct bgp_adj_out *adj = NULL;
 	struct bgp_dest *dest;
 	struct bgp *bgp;
-	struct attr attr, attr_unchanged;
+	struct attr attr, asked;
 	int ret;
 	struct update_subgroup *subgrp;
 	struct peer_af *paf = NULL;
@@ -17894,7 +17883,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 		    type == bgp_show_adj_route_filtered) {
 			for (ain = dest->adj_in; ain; ain = ain->next) {
 				if (ain->peer == peer) {
-					bgp_attr_dup_into(&attr, ain->attr);
+					bgp_attr_working_copy(&attr, ain->attr);
 					break;
 				}
 			}
@@ -17914,7 +17903,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 			RB_FOREACH (adj, bgp_adj_out_rb, &dest->adj_out) {
 				SUBGRP_FOREACH_PEER (adj->subgroup, paf) {
 					if (paf->peer == peer && adj->attr) {
-						bgp_attr_dup_into(&attr, adj->attr);
+						bgp_attr_working_copy(&attr, adj->attr);
 						peer_found = true;
 						break;
 					}
@@ -17939,12 +17928,12 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 			 * the inbound side as the full walk below asks it, on a
 			 * copy: the route shows as it came
 			 */
-			bgp_attr_dup_into(&attr_unchanged, ain->attr);
-			route_filtered = bgp_input_policy_denies(peer, dest, ain, &attr_unchanged,
-								 afi, safi, rmap_name);
-			bgp_attr_flush(&attr_unchanged);
+			bgp_attr_working_copy(&asked, ain->attr);
+			route_filtered = bgp_input_policy_denies(peer, dest, ain, &asked, afi,
+								 safi, rmap_name);
+			bgp_attr_working_copy_drop(&asked);
 			if (type == bgp_show_adj_route_filtered && !route_filtered) {
-				bgp_attr_flush(&attr);
+				bgp_attr_working_copy_drop(&attr);
 				bgp_dest_unlock_node(dest);
 				return;
 			}
@@ -17971,7 +17960,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 		} else
 			(*filtered_count)++;
 
-		bgp_attr_flush(&attr);
+		bgp_attr_working_copy_drop(&attr);
 		bgp_dest_unlock_node(dest);
 		return;
 	}
@@ -18035,21 +18024,20 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 					}
 				}
 
-				bgp_attr_dup_into(&attr, ain->attr);
-				bgp_attr_dup_into(&attr_unchanged, ain->attr);
-				/* the inbound policy as arrival runs it */
+				/* the inbound policy as arrival runs it, on a copy: the route
+				 * shows as it came
+				 */
 				const struct prefix *rn_p =
 					bgp_dest_get_prefix(dest);
-				route_filtered = bgp_input_policy_denies(peer, dest, ain, &attr,
+				bgp_attr_working_copy(&asked, ain->attr);
+				route_filtered = bgp_input_policy_denies(peer, dest, ain, &asked,
 									 afi, safi, rmap_name);
+				bgp_attr_working_copy_drop(&asked);
 				ret = route_filtered ? RMAP_DENY : RMAP_PERMIT;
 
-				if (type == bgp_show_adj_route_filtered &&
-					!route_filtered && ret != RMAP_DENY) {
-					bgp_attr_flush(&attr);
-					bgp_attr_extra_discard(&attr_unchanged);
+				if (type == bgp_show_adj_route_filtered && !route_filtered &&
+				    ret != RMAP_DENY)
 					continue;
-				}
 
 				if (type == bgp_show_adj_route_received
 				    && (route_filtered || ret == RMAP_DENY))
@@ -18066,9 +18054,10 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 
 					if (route_filtered ||
 					    ret == RMAP_DENY) {
-						bgp_path_info_attr_init(&pathi, &attr);
-						pathi.net = dest;
+						/* it has no path: one made for the show */
+						bgp_path_info_attr_init(&pathi, ain->attr);
 						pathi.peer = peer;
+						pathi.net = dest;
 						buildit.info = &pathi;
 
 						pass_in = &buildit;
@@ -18082,10 +18071,8 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 							json_ar, json_net,
 							"%pFX", rn_p);
 				} else
-					route_vty_out_tmp(vty, bgp, dest, rn_p, &attr_unchanged,
-							  safi, use_json, json_ar, wide);
-				bgp_attr_flush(&attr);
-				bgp_attr_extra_discard(&attr_unchanged);
+					route_vty_out_tmp(vty, bgp, dest, rn_p, ain->attr, safi,
+							  use_json, json_ar, wide);
 				(*output_count)++;
 			}
 		} else if (type == bgp_show_adj_route_advertised) {
@@ -18102,13 +18089,13 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 					const struct prefix *rn_p =
 						bgp_dest_get_prefix(dest);
 
-					bgp_attr_dup_into(&attr, adj->attr);
+					bgp_attr_working_copy(&attr, adj->attr);
 					ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi,
 								  rmap_name);
 
 					if (ret == RMAP_DENY) {
 						(*filtered_count)++;
-						bgp_attr_flush(&attr);
+						bgp_attr_working_copy_drop(&attr);
 						continue;
 					}
 
