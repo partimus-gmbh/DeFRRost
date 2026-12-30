@@ -533,21 +533,67 @@ const struct policy_condition_type bgp_policy_as_path_max_length = {
 	.answers = CONDITION,
 };
 
+/*
+ * The IP prefix that the route is about: its own, that of an ip-prefix route,
+ * the address of a mac-ip route, the destination of a FlowSpec route or else
+ * its source. False for a route that is about none.
+ */
+static bool ip_prefix_of(const struct prefix *prefix, struct prefix *ip)
+{
+	struct bgp_pbr_entry_main rules = {};
+
+	switch (prefix->family) {
+	case AF_INET:
+	case AF_INET6:
+		prefix_copy(ip, prefix);
+		return true;
+	case AF_EVPN:
+		return evpn_prefix2prefix(prefix, ip) == 0;
+	case AF_FLOWSPEC:
+		if (bgp_flowspec_match_rules_fill((uint8_t *)prefix->u.prefix_flowspec.ptr,
+						  prefix->u.prefix_flowspec.prefixlen, &rules,
+						  family2afi(prefix->u.prefix_flowspec.family)) < 0)
+			return false;
+		if (CHECK_FLAG(rules.match_bitmask | rules.match_bitmask_iprule,
+			       PREFIX_DST_PRESENT))
+			prefix_copy(ip, &rules.dst_prefix);
+		else if (CHECK_FLAG(rules.match_bitmask | rules.match_bitmask_iprule,
+				    PREFIX_SRC_PRESENT))
+			prefix_copy(ip, &rules.src_prefix);
+		else
+			return false;
+		return true;
+	default:
+		return false;
+	}
+}
+
 static bool ip_prefix_list_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct policy_prefix_list *list = value;
+	struct prefix ip;
+
+	return list->set && ip_prefix_of(prefix, &ip) &&
+	       policy_prefix_set_match(list->set, &ip, false);
+}
+
+static bool prefix_length_is(const uint32_t *length, const struct prefix *prefix, uint8_t family)
+{
+	struct prefix ip;
+
+	return ip_prefix_of(prefix, &ip) && ip.family == family && ip.prefixlen == *length;
 }
 
 static bool ipv4_prefix_length_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	return prefix_length_is(value, prefix, AF_INET);
 }
 
 static bool ipv6_prefix_length_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	return prefix_length_is(value, prefix, AF_INET6);
 }
 
 const struct policy_condition_type bgp_policy_prefix_list = {
