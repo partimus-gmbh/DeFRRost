@@ -336,6 +336,14 @@ static void a_backup(void)
 	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
 	result("which a better priority makes shorter", ends_in(r, 21), "");
 	priority = 100;
+	hears(peer, 120, 1);
+	interval = 25500;
+	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
+	result("version 2: the longest interval is waited for three times, too",
+	       ends_in(r, 76500 + 60) &&
+		       shows_that("show vrrp json", "\"masterDownInterval\":765600"),
+	       "");
+	interval = 100;
 	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
 	hears(peer, 120, 1);
 	usleep(300000);

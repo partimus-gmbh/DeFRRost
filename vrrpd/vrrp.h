@@ -132,7 +132,7 @@ struct vrrp_router {
 	 * Calculated as:
 	 * (3 * Master_Adver_Interval) + Skew_time
 	 */
-	uint16_t master_down_interval;
+	uint32_t master_down_interval;
 
 	/*
 	 * Since when a backup waits for the master, and whether that one has left
