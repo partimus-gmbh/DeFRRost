@@ -21,6 +21,8 @@ extern "C" {
 struct attr;
 struct bgp;
 struct bgp_path_info;
+struct json_object;
+struct vty;
 
 /* The way of path, one of the unicast table of an instance */
 extern enum bgp_dpath_way bgp_dpath_way_of(const struct bgp_path_info *path);
@@ -48,6 +50,15 @@ extern enum bgp_dpath_door bgp_dpath_path_leak(const struct bgp *source,
 
 /* Whether path, of the unicast table of tenant, is not announced into its fabric */
 extern bool bgp_dpath_path_stays(const struct bgp *tenant, const struct bgp_path_info *path);
+
+/*
+ * What a D-PATH says about path, shown with attr: into the object json_path, or as
+ * lines for NULL. safi is that of its table. With a domain id also which door is
+ * closed for a path of the tenant.
+ */
+extern void bgp_dpath_path_show(struct vty *vty, struct json_object *json_path,
+				const struct bgp *bgp, safi_t safi,
+				const struct bgp_path_info *path, const struct attr *attr);
 
 /*
  * The one writer of the domain id of an instance. A change asks its selections, its

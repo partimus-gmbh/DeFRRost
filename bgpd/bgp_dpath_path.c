@@ -7,10 +7,14 @@
 
 #include <zebra.h>
 
+#include "json.h"
+#include "vty.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_dpath_path.h"
+#include "bgpd/bgp_dpath_show.h"
 #include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_path.h"
@@ -114,6 +118,40 @@ static enum bgp_dpath_door dpath_path_announce(const struct bgp *tenant,
 bool bgp_dpath_path_stays(const struct bgp *tenant, const struct bgp_path_info *path)
 {
 	return dpath_path_announce(tenant, path) != BGP_DPATH_AS_IT_IS;
+}
+
+void bgp_dpath_path_show(struct vty *vty, struct json_object *json_path, const struct bgp *bgp,
+			 safi_t safi, const struct bgp_path_info *path, const struct attr *attr)
+{
+	/* a path that is not in a table is one that a neighbor sent or gets */
+	const bool of_tenant = safi == SAFI_UNICAST && path->net && bgp->dpath.has_id;
+	struct bgp_dpath_shown shown = { .wire = bgp_attr_get_dpath(attr) };
+	const char *not_announced = NULL, *not_leaked = NULL;
+	struct bgp_dpath_domain mark;
+	char *text;
+
+	if (of_tenant) {
+		shown.tenant = &bgp->dpath;
+		shown.from = bgp_dpath_from_of(path);
+		if (bgp_dpath_way_of(path) != BGP_DPATH_WAY_FABRIC)
+			not_announced = bgp_dpath_door_word(dpath_path_announce(bgp, path));
+		if (bgp_dpath_way_of(path) != BGP_DPATH_WAY_LEAKED)
+			not_leaked = bgp_dpath_door_word(bgp_dpath_leak(&bgp->dpath, &shown.from,
+									bgp_dpath_of(shown.wire),
+									&mark));
+	}
+	if (json_path) {
+		bgp_dpath_show_json(json_path, &shown);
+		if (not_announced)
+			json_object_string_add(json_path, "dPathNotAnnounced", not_announced);
+		if (not_leaked)
+			json_object_string_add(json_path, "dPathNotLeaked", not_leaked);
+		return;
+	}
+	text = bgp_dpath_show_text(&shown);
+	if (text)
+		vty_out(vty, "%s", text);
+	XFREE(MTYPE_TMP, text);
 }
 
 void bgp_dpath_tenant_set(struct bgp *tenant, const struct bgp_dpath_tenant *want)

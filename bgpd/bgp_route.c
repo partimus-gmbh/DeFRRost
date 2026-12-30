@@ -14238,6 +14238,8 @@ skip_nexthop:
 		vty_out(vty, "      Hides the gateway %pFXh, not %s\n", hidden,
 			path->sub_type == BGP_ROUTE_AGGREGATE ? "installed" : "used");
 
+	bgp_dpath_path_show(vty, json_paths ? json_path : NULL, bgp, safi, path, attr);
+
 	/* Line 4 display Community */
 	if (bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES)) {
 		if (json_paths) {
