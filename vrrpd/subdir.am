@@ -16,9 +16,15 @@ vrrpd_vrrpd_SOURCES = \
 	vrrpd/vrrp_ndisc.c \
 	vrrpd/vrrp_packet.c \
 	vrrpd/vrrp_run.c \
+	vrrpd/vrrp_state.c \
 	vrrpd/vrrp_vty.c \
 	vrrpd/vrrp_words.c \
 	vrrpd/vrrp_zebra.c \
+	# end
+
+nodist_vrrpd_vrrpd_SOURCES = \
+	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
 	# end
 
 noinst_HEADERS += \

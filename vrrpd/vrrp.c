@@ -116,6 +116,55 @@ struct interface *vrrp_if_ip4(const struct vrrp_router *r)
 					     : NULL;
 }
 
+const char *vrrp_if_name(const struct vrrp_vrouter *vr)
+{
+	const struct interface *ifp = vrrp_if_parent(vr);
+
+	return ifp ? ifp->name : vr->interface;
+}
+
+/* ---- the groups ---- */
+
+static int vrrp_group_cmp(const struct vrrp_vrouter *a, const struct vrrp_vrouter *b)
+{
+	return strcmp(a->interface, b->interface) ?: numcmp(a->vrid, b->vrid) ?: numcmp(b->made, a->made);
+}
+
+DECLARE_RBTREE_UNIQ(vrrp_groups, struct vrrp_vrouter, group, vrrp_group_cmp);
+static struct vrrp_groups_head vrrp_groups = INIT_RBTREE_UNIQ(vrrp_groups);
+
+bool vrrp_run_group(const struct zapi_vrrp_run *what, char interface[IFNAMSIZ])
+{
+	const char *end = !what->vpls[0] && what->name[0] == '/' ? strchr(what->name + 1, '/')
+								 : NULL;
+
+	if (!end || end - what->name - 1 >= IFNAMSIZ)
+		return false;
+	strlcpy(interface, what->name + 1, end - what->name);
+	return true;
+}
+
+static const struct vrrp_vrouter *group_from(const char *interface, uint32_t vrid, uint64_t made)
+{
+	struct vrrp_vrouter key = { .vrid = vrid, .made = made };
+
+	strlcpy(key.interface, interface, sizeof(key.interface));
+	return vrrp_groups_const_find_gteq(&vrrp_groups, &key);
+}
+
+const struct vrrp_vrouter *vrrp_group_find(const char *interface, uint32_t vrid)
+{
+	const struct vrrp_vrouter *vr = group_from(interface, vrid, UINT64_MAX);
+
+	return vr && vr->vrid == vrid && strmatch(vr->interface, interface) ? vr : NULL;
+}
+
+const struct vrrp_vrouter *vrrp_group_next(const struct vrrp_vrouter *vr)
+{
+	return vr ? group_from(vr->interface, vr->vrid + 1, UINT64_MAX)
+		  : vrrp_groups_const_first(&vrrp_groups);
+}
+
 const struct vrrp_router *vrrp_ip4_router(const struct vrrp_vrouter *vr)
 {
 	return !vr->v4->number && vr->v6->addrs4->count ? vr->v6 : vr->v4;
@@ -1094,6 +1143,8 @@ static void vrrp_router_over(struct vrrp_router *r)
 	if (vr->v4->number || vr->v6->number || vr->v4->shut[0] || vr->v6->shut[0])
 		return;
 	hash_release(vrrp_vrouters_hash, vr);
+	if (vr->interface[0])
+		vrrp_groups_del(&vrrp_groups, vr);
 	list_delete(&vr->v4->addrs);
 	list_delete(&vr->v4->addrs4);
 	list_delete(&vr->v6->addrs);
@@ -1246,6 +1297,7 @@ void vrrp_router_runs(struct vrrp_router *r, const struct zapi_vrrp_run *what)
 struct vrrp_vrouter *vrrp_vrouter_create(ifindex_t parent, const struct zapi_vrrp_run *of)
 {
 	struct vrrp_vrouter *vr = XCALLOC(MTYPE_VRRP_RTR, sizeof(*vr));
+	static uint64_t made;
 
 	vr->parent = parent;
 	vr->vrid = of->vrid;
@@ -1256,6 +1308,9 @@ struct vrrp_vrouter *vrrp_vrouter_create(ifindex_t parent, const struct zapi_vrr
 	vr->v4 = vrrp_router_create(vr, AF_INET);
 	vr->v6 = vrrp_router_create(vr, AF_INET6);
 	(void)hash_get(vrrp_vrouters_hash, vr, hash_alloc_intern);
+	vr->made = ++made;
+	if (vrrp_run_group(of, vr->interface))
+		vrrp_groups_add(&vrrp_groups, vr);
 	return vr;
 }
 

@@ -168,7 +168,8 @@ module frr-vrrp {
       config false;
       type inet:ip-address-no-zone;
       description
-        "The address of the interface that the advertisements leave from.";
+        "The address of the interface that the advertisements leave from.
+         Absent on a node that has sent none yet, as a backup.";
     }
     leaf effective-priority {
       config false;

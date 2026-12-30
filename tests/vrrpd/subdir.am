@@ -10,6 +10,7 @@ tests_vrrpd_test_vrrp_tables_CFLAGS = $(TESTS_CFLAGS)
 tests_vrrpd_test_vrrp_tables_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_vrrpd_test_vrrp_tables_LDADD = \
 	$(filter-out vrrpd/vrrp_main.$(OBJEXT),$(am_vrrpd_vrrpd_OBJECTS)) \
+	$(nodist_vrrpd_vrrpd_OBJECTS) \
 	$(vrrpd_vrrpd_LDADD)
 tests_vrrpd_test_vrrp_tables_SOURCES = tests/vrrpd/test_vrrp_tables.c
 EXTRA_DIST += \

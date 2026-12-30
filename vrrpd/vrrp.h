@@ -18,6 +18,7 @@
 #include "lib/northbound.h"
 #include "lib/privs.h"
 #include "lib/stream.h"
+#include "lib/typesafe.h"
 #include "lib/frrevent.h"
 #include "lib/vty.h"
 #include "lib/zclient.h"
@@ -181,6 +182,8 @@ struct vrrp_router {
 	struct event *t_look; /* what it needs is looked for again */
 };
 
+PREDECL_RBTREE_UNIQ(vrrp_groups);
+
 /*
  * VRRP Virtual Router.
  *
@@ -201,6 +204,10 @@ struct vrrp_router {
 struct vrrp_vrouter {
 	/* The gateway that it is for: the strings of the run alone */
 	struct zapi_vrrp_run of;
+	/* or the group of /frr-vrrp:vrrp: its interface, there or not. "": it is of a gateway */
+	char interface[IFNAMSIZ];
+	struct vrrp_groups_item group;
+	uint64_t made; /* of two of one group the later one counts, the other one ends */
 	ifindex_t parent;
 
 	/* Configured version; each instance speaks its own (r->version) */
@@ -243,6 +250,15 @@ struct vrrp_vrouter {
 	struct vrrp_router *v4;
 	struct vrrp_router *v6;
 };
+
+/* Of the groups, by interface and number */
+const struct vrrp_vrouter *vrrp_group_find(const char *interface, uint32_t vrid);
+const struct vrrp_vrouter *vrrp_group_next(const struct vrrp_vrouter *vr);
+
+/* The interface of an election's name when it is a group's, "/INTERFACE/NUMBER/FAMILY" */
+bool vrrp_run_group(const struct zapi_vrrp_run *what, char interface[IFNAMSIZ]);
+/* The one that it is on, or that the group is to be on. "": none */
+const char *vrrp_if_name(const struct vrrp_vrouter *vr);
 
 /*
  * Initialize VRRP global datastructures.

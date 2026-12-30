@@ -142,10 +142,23 @@ void vrrp_words_session(void)
 	end_look();
 }
 
-static bool same_set(const struct zapi_vrrp_run *a, const struct zapi_vrrp_run *b)
+/*
+ * The other family of the router is of the same gateway. A group goes by its interface's name:
+ * it can wait without the interface, and what runs of it can be on the interface of before.
+ */
+static bool same_gateway(const struct vrrp_vrouter *vr, const struct vrrp_router *other,
+			 const struct zapi_vrrp_word *word)
 {
-	return strmatch(a->vpls, b->vpls) && strmatch(a->tenant, b->tenant) &&
-	       strmatch(a->set, b->set);
+	const struct zapi_vrrp_run *a = &vr->of, *b = &word->what;
+	char interface[IFNAMSIZ];
+
+	if (vr->vrid != b->vrid)
+		return false;
+	if (vrrp_run_group(b, interface))
+		return strmatch(vr->interface, interface) &&
+		       (vr->parent == word->parent || !other->number);
+	return !vr->interface[0] && vr->parent == word->parent && strmatch(a->vpls, b->vpls) &&
+	       strmatch(a->tenant, b->tenant) && strmatch(a->set, b->set);
 }
 
 static struct vrrp_router *run_find(uint32_t run)
@@ -174,12 +187,13 @@ static struct vrrp_router *run_new(const struct zapi_vrrp_word *word)
 	struct listnode *ln;
 
 	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr))
-		if (vr->parent == word->parent && vr->vrid == word->what.vrid &&
-		    same_set(&vr->of, &word->what) && !(ipv6 ? vr->v6 : vr->v4)->number)
+		if (same_gateway(vr, ipv6 ? vr->v4 : vr->v6, word) &&
+		    !(ipv6 ? vr->v6 : vr->v4)->number)
 			into = vr;
 	list_delete(&vrs);
 	if (!into)
 		into = vrrp_vrouter_create(word->parent, &word->what);
+	into->parent = word->parent;
 	return ipv6 ? into->v6 : into->v4;
 }
 
