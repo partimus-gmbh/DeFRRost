@@ -2027,13 +2027,18 @@ def test_large_community_lists_with_rmap_match_regex(request):
             tc_name, result
         )
 
-    step("Take the routes that every pattern of EXP_ONE is true for")
+    step("Take the routes that every pattern of EXP_ONE is true for, mark the others")
     members = {"regex-list": "EXP_ONE", "match": "all-patterns"}
+    mark = {"large-community": {"add": large_communities("9:9:9")}}
     input_dict_5 = {
         "r4": {
             "policy": {
                 "policy-statement": [
-                    statement("RM_R4_IN", entry(20, {"large-community": members}))
+                    statement(
+                        "RM_R4_IN",
+                        entry(20, {"large-community": members}),
+                        entry(30, {}, mark),
+                    )
                 ]
             }
         }
@@ -2041,20 +2046,12 @@ def test_large_community_lists_with_rmap_match_regex(request):
     result = create_policy(tgen, input_dict_5)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("clear ip bgp")
-    result = clear_bgp_and_verify(tgen, topo, "r4")
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
-    step("Verify large-community-list")
-    dut = "r4"
-    input_dict_7 = {"largeCommunity": "1:1:1 1:1:2 2:1:3 2:1:4 2:1:5"}
+    step("One pattern is true for no value of the routes: they have the mark")
+    input_dict_7 = {"largeCommunity": "1:1:1 1:1:2 2:1:3 2:1:4 2:1:5 9:9:9"}
     for adt in ADDR_TYPES:
-        result = verify_bgp_community(
-            tgen, adt, dut, NETWORKS[adt], input_dict_7, expected=False
-        )
-        assert result is not True, (
-            "Testcase {} : Failed \n "
-            "largeCommunity is still present \n Error: {}".format(tc_name, result)
+        result = verify_bgp_community(tgen, adt, dut, NETWORKS[adt], input_dict_7)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
+            tc_name, result
         )
 
     write_test_footer(tc_name)

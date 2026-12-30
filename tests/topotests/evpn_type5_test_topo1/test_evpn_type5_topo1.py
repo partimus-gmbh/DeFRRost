@@ -66,6 +66,7 @@ from lib.bgp import (
     create_router_bgp,
     verify_best_path_as_per_bgp_attribute,
     verify_attributes_for_evpn_routes,
+    verify_bgp_attributes,
     verify_evpn_routes,
 )
 from lib.topojson import build_config_from_json
@@ -1611,8 +1612,9 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
         " below keywords: route-type: prefix"
     )
 
-    takes = statement("rmap_route_type", entry(10, attribute))
-    sends, lists = takes, []
+    sends, lists = statement("rmap_route_type", entry(10, attribute)), []
+    mark = {"local-preference": {"set": 321}}
+    takes = statement("rmap_route_type", entry(10, attribute, mark))
     if "extended-community" in attribute:
         target = {"as2": [{"global-admin": 300, "local-admin": 300}]}
         change = {"extended-community": {"add": {"route-target": target}}}
@@ -1681,6 +1683,20 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
         "Verify on router DCG-2 that EVPN routes corresponding to all "
         "VRFs are received. As all EVPN routes are type-5 only."
     )
+
+    for addr_type in ADDR_TYPES:
+        # what the policy of DCG-2 has taken, not what was there before
+        result = verify_bgp_attributes(
+            tgen,
+            addr_type,
+            "d2",
+            [NETWORK1_1[addr_type]],
+            {"locPrf": 321},
+            vrf="RED",
+        )
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
+            tc_name, result
+        )
 
     input_routes = {key: topo["routers"][key] for key in ["r1"]}
     result = verify_evpn_routes(tgen, topo, "d2", input_routes)
