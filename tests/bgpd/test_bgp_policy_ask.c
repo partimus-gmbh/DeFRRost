@@ -616,47 +616,132 @@ static bool leak_hops(void)
 
 /*
  * The next hop of a rule is where its packets are redirected to
- * (draft-ietf-idr-flowspec-redirect): bgp_pbr.c reads it by the family of the
- * rule, so that is what decides which address an import policy sets.
+ * (draft-ietf-idr-flowspec-redirect). bgp_pbr.c reads the address of the family
+ * of the rule, and of an IPv6 rule the length too: with 4 a redirect behind one
+ * to an IPv4 address goes to no address at all. So an IPv4 next hop leaves an
+ * IPv6 rule as it is.
  */
-static bool rule_hop(const char *what, afi_t afi, struct bgp_policy_next_hop_value set,
-		     const char *want4, const char *want6)
+struct rule_fields {
+	const char *ipv4;
+	const char *global;
+	uint8_t length;
+};
+
+static const struct {
+	const char *what;
+	afi_t afi;
+	struct rule_fields received;
+	/* what the policy says, NULL for nothing. peer: the address of the session */
+	const char *ipv4;
+	const char *global;
+	const char *peer;
+	struct rule_fields made;
+} rule_cases[] = {
+	{ .what = "IPv4 rule, IPv4 address",
+	  .afi = AFI_IP,
+	  .received = { "192.0.2.1" },
+	  .ipv4 = "198.51.100.9",
+	  .made = { "198.51.100.9", NULL, 4 } },
+	{ .what = "IPv4 rule, IPv6 address",
+	  .afi = AFI_IP,
+	  .received = { "192.0.2.1" },
+	  .global = "2001:db8:9::9",
+	  .made = { "192.0.2.1", "2001:db8:9::9", 16 } },
+	{ .what = "IPv4 rule, both",
+	  .afi = AFI_IP,
+	  .received = { "192.0.2.1" },
+	  .ipv4 = "198.51.100.9",
+	  .global = "2001:db8:9::9",
+	  .made = { "198.51.100.9", "2001:db8:9::9", 4 } },
+	{ .what = "IPv4 rule, an IPv4 session",
+	  .afi = AFI_IP,
+	  .received = { "192.0.2.1" },
+	  .peer = "192.0.2.77",
+	  .made = { "192.0.2.77" } },
+	{ .what = "IPv4 rule, an IPv6 session",
+	  .afi = AFI_IP,
+	  .received = { "192.0.2.1" },
+	  .peer = "2001:db8:9::77",
+	  .made = { "192.0.2.1", "2001:db8:9::77", 16 } },
+	{ .what = "IPv6 rule, IPv6 address",
+	  .afi = AFI_IP6,
+	  .received = { NULL, "2001:db8:1::1", 16 },
+	  .global = "2001:db8:9::9",
+	  .made = { NULL, "2001:db8:9::9", 16 } },
+	{ .what = "IPv6 rule, IPv4 address",
+	  .afi = AFI_IP6,
+	  .received = { NULL, "2001:db8:1::1", 16 },
+	  .ipv4 = "198.51.100.9",
+	  .made = { NULL, "2001:db8:1::1", 16 } },
+	{ .what = "IPv6 rule, both",
+	  .afi = AFI_IP6,
+	  .received = { NULL, "2001:db8:1::1", 16 },
+	  .ipv4 = "198.51.100.9",
+	  .global = "2001:db8:9::9",
+	  .made = { NULL, "2001:db8:9::9", 16 } },
+	{ .what = "IPv6 rule, an IPv6 session",
+	  .afi = AFI_IP6,
+	  .received = { NULL, "2001:db8:1::1", 32 },
+	  .peer = "2001:db8:9::77",
+	  .made = { NULL, "2001:db8:9::77", 32 } },
+	{ .what = "IPv6 rule, an IPv4 session",
+	  .afi = AFI_IP6,
+	  .received = { NULL, "2001:db8:1::1", 16 },
+	  .peer = "192.0.2.77",
+	  .made = { NULL, "2001:db8:1::1", 16 } },
+};
+
+static void rule_fields_put(struct attr *attr, const struct rule_fields *fields)
+{
+	inet_pton(AF_INET, fields->ipv4 ?: "0.0.0.0", &attr->nexthop);
+	inet_pton(AF_INET6, fields->global ?: "::", &attr->mp_nexthop_global);
+	attr->mp_nexthop_len = fields->length;
+	if (fields->ipv4)
+		bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
+}
+
+static bool rule_hop(size_t at)
 {
 	static const char *const names[] = { "first", "second" };
 	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, names, 2);
 	struct policy_builder *builder = policy_builder_new();
-	struct bgp_policy_next_hop_value *value = bgp_policy_value_new(sizeof(*value));
-	struct in6_addr global = {};
-	struct in_addr ipv4 = {};
-	struct attr attr;
+	struct bgp_policy_next_hop_value *value;
+	union sockunion remote;
+	struct attr attr, made = {};
 	char text[128];
 	bool ok = true;
 
-	*value = set;
 	policy_builder_entry(builder, "10", POLICY_ACCEPT);
-	policy_builder_action(builder, &bgp_policy_set_next_hop, value);
+	if (rule_cases[at].peer) {
+		assert(!str2sockunion(rule_cases[at].peer, &remote));
+		sender.connection->su_remote = &remote;
+		policy_builder_action(builder, &bgp_policy_set_next_hop_peer_address, NULL);
+	} else {
+		value = bgp_policy_value_new(sizeof(*value));
+		value->has_ipv4 = rule_cases[at].ipv4;
+		value->has_ipv6_global = rule_cases[at].global;
+		inet_pton(AF_INET, rule_cases[at].ipv4 ?: "0.0.0.0", &value->ipv4);
+		inet_pton(AF_INET6, rule_cases[at].global ?: "::", &value->ipv6_global);
+		policy_builder_action(builder, &bgp_policy_set_next_hop, value);
+	}
 	policy_is("second", builder);
 
 	route_new(KIND_FLOWSPEC, SAFI_UNICAST);
-	rule_be(afi);
-	/* as it is received */
-	route.stored.mp_nexthop_len = 0;
+	rule_be(rule_cases[at].afi);
+	rule_fields_put(&route.stored, &rule_cases[at].received);
+	rule_fields_put(&made, &rule_cases[at].made);
 	bgp_attr_working_copy(&attr, &route.stored);
-	if (!bgp_policy_ask_import(chain, afi, SAFI_FLOWSPEC, &sender, route.dest, NULL, &attr,
-				   NULL))
-		ok = fault("%s: rejected", what);
-	if (want4)
-		inet_pton(AF_INET, want4, &ipv4);
-	if (want6)
-		inet_pton(AF_INET6, want6, &global);
-	if (attr.nexthop.s_addr != ipv4.s_addr ||
-	    !IPV6_ADDR_SAME(&attr.mp_nexthop_global, &global)) {
-		snprintfrr(text, sizeof(text), "%pI4 and %pI6", &attr.nexthop,
-			   &attr.mp_nexthop_global);
-		ok = fault("%s: redirected to %s", what, text);
+	if (!bgp_policy_ask_import(chain, rule_cases[at].afi, SAFI_FLOWSPEC, &sender, route.dest,
+				   NULL, &attr, NULL))
+		ok = fault("%s: rejected", rule_cases[at].what);
+	if (attr.nexthop.s_addr != made.nexthop.s_addr ||
+	    !IPV6_ADDR_SAME(&attr.mp_nexthop_global, &made.mp_nexthop_global) ||
+	    attr.mp_nexthop_len != made.mp_nexthop_len) {
+		snprintfrr(text, sizeof(text), "%pI4 and %pI6 of length %u", &attr.nexthop,
+			   &attr.mp_nexthop_global, attr.mp_nexthop_len);
+		ok = fault("%s: redirected to %s", rule_cases[at].what, text);
 	}
-	if (!!BGP_ATTR_MP_NEXTHOP_LEN_IP6(&attr) != !!want6)
-		ok = fault("%s: the length is %u", what, attr.mp_nexthop_len);
+	sender.connection->su_remote = NULL;
 	bgp_attr_working_copy_drop(&attr);
 	route_end();
 	policy_chain_release(chain);
@@ -665,21 +750,10 @@ static bool rule_hop(const char *what, afi_t afi, struct bgp_policy_next_hop_val
 
 static bool rule_hops(void)
 {
-	struct bgp_policy_next_hop_value ipv4 = { .has_ipv4 = true };
-	struct bgp_policy_next_hop_value ipv6 = { .has_ipv6_global = true };
-	struct bgp_policy_next_hop_value both;
 	bool ok = true;
 
-	inet_pton(AF_INET, "198.51.100.9", &ipv4.ipv4);
-	inet_pton(AF_INET6, "2001:db8:9::9", &ipv6.ipv6_global);
-	both = ipv6;
-	both.has_ipv4 = true;
-	both.ipv4 = ipv4.ipv4;
-	ok &= rule_hop("IPv4 rule, IPv4 address", AFI_IP, ipv4, "198.51.100.9", NULL);
-	ok &= rule_hop("IPv4 rule, both", AFI_IP, both, "198.51.100.9", NULL);
-	ok &= rule_hop("IPv6 rule, IPv6 address", AFI_IP6, ipv6, NULL, "2001:db8:9::9");
-	ok &= rule_hop("IPv6 rule, both", AFI_IP6, both, NULL, "2001:db8:9::9");
-	ok &= rule_hop("IPv6 rule, IPv4 address", AFI_IP6, ipv4, NULL, NULL);
+	for (size_t i = 0; i < array_size(rule_cases); i++)
+		ok &= rule_hop(i);
 	return ok;
 }
 
