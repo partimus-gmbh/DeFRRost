@@ -424,6 +424,13 @@ for family in ("IPv4", "IPv6"):
             )
             for how in ("their time is over", "the kernel tells of them")
         ),
+        "it does not answer, its word is held",
+        "it does not answer, its row",
+        "it answers while its word is held",
+        "it answers while its word is held, bgpd has it",
+        "it answers, its row is the kernel's",
+        "it answers, its row stays fresh",
+        "it has answered, bgpd has it",
         "two addresses of a MAC by the peer's word, bgpd has it",
         "the second one, bgpd has it",
         "the MAC is at another port, nobody was heard there, bgpd does not have it",

@@ -2458,6 +2458,29 @@ static void question_ends(const struct ipaddr *addr)
 	settle();
 }
 
+/* The host answers while its node's own word is held: that ends with the answer */
+static void answers_while_its_word_is_held(void)
+{
+	ip = host(4);
+	zneigh_start_ends();
+	segment_in_vlan();
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	pause_over();
+	question_ends(&ip);
+	check("it does not answer, its word is held", "local a by the peer not active");
+	rows("it does not answer, its row", "svi10 4 sync a");
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	check("it answers while its word is held", "local a");
+	told_is("it answers while its word is held", 4, true);
+	settle();
+	rows("it answers, its row is the kernel's", "svi10 4 host a");
+	state_is("it answers, its row stays fresh", NUD_REACHABLE);
+	told_is("it has answered", 4, true);
+}
+
 /* A peer of a segment speaks for the hosts there. One that is somewhere else has to be heard */
 static void leaves_the_segment(void)
 {
@@ -5227,6 +5250,7 @@ int main(int argc, char **argv)
 		alone(nothing_comes_of_what_the_kernel_asks);
 		alone(many_grow_old_and_are_late);
 		alone(many_grow_old_and_are_heard);
+		alone(answers_while_its_word_is_held);
 		alone(leaves_the_segment);
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);
