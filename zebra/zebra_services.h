@@ -297,6 +297,12 @@ extern enum zsvc_vrrp_state zsvc_vrrp_elect_state(ifindex_t parent, const char *
 						  size_t whylen);
 extern const char *zsvc_vrrp_state_str(enum zsvc_vrrp_state state);
 extern void zsvc_vrrp_groups_changed(void);
+/*
+ * The interface has the address, and the kernel uses it. owned: as one that zebra has put
+ * there for a virtual router. plen 0: with whatever length
+ */
+extern bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen,
+			     bool owned);
 
 /*
  * The inventory of the EVPN instances declared in the tree of any node of

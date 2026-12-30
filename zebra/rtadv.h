@@ -421,10 +421,11 @@ struct rtadv_holding {
 
 /*
  * A router advertised from a device for an owner other than the device's
- * own configuration: an IRB of frr-services. The owner fills conf, claims
- * the device that carries the router's address and releases it again. A
- * claimed device sends the advertisements of its sender only, its own
- * "ipv6 nd" configuration rests meanwhile.
+ * own configuration: an IRB of frr-services, or a virtual router of
+ * frr-vrrp. The owner fills conf, claims the device that carries the
+ * router's address and releases it again. A claimed device sends the
+ * advertisements of its sender only, its own "ipv6 nd" configuration
+ * rests meanwhile.
  *
  * The sender and the device point at each other while the claim lasts.
  * Either side going away ends it: rtadv_sender_fini() and rtadv_if_fini().

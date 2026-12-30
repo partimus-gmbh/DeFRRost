@@ -48,6 +48,9 @@ extern void zvgrps_wants(const char *interface, struct interface *ifp, struct zv
 /* The bridge and the VLAN whose frames arrive on the interface, 0: it is not one of a bridge */
 extern void zvgrps_place(const struct interface *ifp, ifindex_t *bridge, vlanid_t *vlan);
 
+/* This node is the master of the group's IPv6 election. group: one of zvgrps_config() */
+extern bool zvgrps_ipv6_master(const struct zvgrp *group, ifindex_t *parent);
+
 #ifdef __cplusplus
 }
 #endif

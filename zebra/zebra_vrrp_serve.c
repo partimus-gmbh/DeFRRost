@@ -14,6 +14,7 @@
 
 #include "zebra/interface.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_vrrp_ra.h"
 #include "zebra/zebra_vrrp_serve.h"
 
 /* What the last pass found of the election that decides for a family of a group */
@@ -60,19 +61,26 @@ static size_t behind(size_t first)
 	return i;
 }
 
-void zvgrps_config(const struct lyd_node *tree)
-{
-	zvgrps_fini();
-	groups = zvgrp_read(tree);
-	for (size_t i = 0; i < darr_len(groups); i++)
-		darr_appendz(seen);
-}
-
-void zvgrps_fini(void)
+static void groups_free(void)
 {
 	zvgrp_free(groups);
 	groups = NULL;
 	darr_free(seen);
+}
+
+void zvgrps_config(const struct lyd_node *tree)
+{
+	groups_free();
+	groups = zvgrp_read(tree);
+	for (size_t i = 0; i < darr_len(groups); i++)
+		darr_appendz(seen);
+	zvgrps_ra_config(groups);
+}
+
+void zvgrps_fini(void)
+{
+	zvgrps_ra_config(NULL);
+	groups_free();
 }
 
 size_t zvgrps_count(void)
@@ -220,18 +228,34 @@ static const struct ethaddr *mac_of(const struct nb_cb_get_elem_args *args)
 	return g->shape.ipv4 ? &g->shape.mac4 : NULL;
 }
 
-static enum zsvc_vrrp_state state_of(const struct nb_cb_get_elem_args *args, char *why, size_t len)
+/* f: the family of the group, on parent */
+static enum zsvc_vrrp_state family_state(const struct zvgrp *g, const struct zvgrps_family *f,
+					 ifindex_t parent, char *why, size_t len)
 {
-	const struct zvgrps_family *f = family_of(args);
-	const struct zvgrp *g = args->list_entry;
-	enum zsvc_vrrp_state state;
-
 	if (!f->there || !f->able) {
 		strlcpy(why, f->there ? f->why : "it is about to be looked at", len);
 		return ZSVC_VRRP_INITIALIZE;
 	}
-	state = zsvc_vrrp_elect_state(parent_of(args), f->name, g->shape.vrid, f->macs, f->n, why,
-				      len);
+	return zsvc_vrrp_elect_state(parent, f->name, g->shape.vrid, f->macs, f->n, why, len);
+}
+
+bool zvgrps_ipv6_master(const struct zvgrp *group, ifindex_t *parent)
+{
+	const struct zvgrps_seen *s = &seen[group - groups];
+	char why[256];
+
+	*parent = s->parent;
+	return family_state(group, &s->ipv6, s->parent, why, sizeof(why)) == ZSVC_VRRP_MASTER;
+}
+
+static enum zsvc_vrrp_state state_of(const struct nb_cb_get_elem_args *args, char *why, size_t len)
+{
+	const struct zvgrps_family *f = family_of(args);
+	enum zsvc_vrrp_state state;
+
+	state = family_state(args->list_entry, f, parent_of(args), why, len);
+	if (!f->there || !f->able)
+		return state;
 	/* what the kernel refuses is why its devices are not closed */
 	for (uint8_t l = 0; state == ZSVC_VRRP_INITIALIZE && l < f->n; l++)
 		if (zvown_trouble(parent_of(args), &f->macs[l], why, len))

@@ -36,6 +36,7 @@
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_services_step.h"
 #include "zebra/zebra_vown_wire.h"
+#include "zebra/zebra_vrrp_ra.h"
 #include "zebra/zebra_vrrp_serve.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -1047,8 +1048,7 @@ static bool zsvc_addr_usable(const struct prefix *p, uint32_t flags, bool owned)
  * vrrp set's); plen 0 matches any prefix length. For another set one that
  * zebra put there for a vrrp set counts once that is settled.
  */
-static bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen,
-			     bool owned)
+bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen, bool owned)
 {
 	struct connected *c;
 
@@ -5137,6 +5137,7 @@ static void zsvc_delivery_sweep(void)
 	zsvc_kobj_sweep();
 	zsvc_vrrp_configure();
 	zvown_pass();
+	zvgrps_ra_pass();
 	/* a filter of one can be in the way of another */
 	frr_each (zsvc_deliveries, &zsvc_deliveries, d) {
 		enum zsvc_mac_delivery class = zsvc_delivery_state(d);
