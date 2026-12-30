@@ -375,9 +375,8 @@ DEFPY_YANG(vrrp_vrid_show_summary,
 			tt, "%s|%u|%hhu|%d|%d|%s|%s",
 			if_name(vrrp_if_parent(vr), ""), vr->vrid, vr->priority,
 			ip4->family == AF_INET ? ip4->addrs->count : ip4->addrs4->count,
-			vr->v6->addrs->count,
-			vr->v4->fsm.state == VRRP_STATE_MASTER ? "Master" : "Backup",
-			vr->v6->fsm.state == VRRP_STATE_MASTER ? "Master" : "Backup");
+			vr->v6->addrs->count, vrrp_state_names[vr->v4->fsm.state],
+			vrrp_state_names[vr->v6->fsm.state]);
 	}
 
 	char *table = ttable_dump(tt, "\n");
