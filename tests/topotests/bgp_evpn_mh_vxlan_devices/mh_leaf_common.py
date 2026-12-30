@@ -29,13 +29,13 @@ from lib.topogen import get_topogen  # noqa: E402
 from mh_devices_common import ES_IF, ES_LEAVES, ESI, running, vtep  # noqa: E402
 from mh_df_common import role  # noqa: E402
 from mh_host_common import HOST_BOND  # noqa: E402
-from mh_port_down_common import link, reasons  # noqa: E402
+from mh_port_down_common import OPEN, link, member, reasons  # noqa: E402
 
 START = "startup-delay"
 NO_UPLINK = "uplinks-down"
 OTHER_SERVES = "other-node-serves"
-HELD = ((False, 1), [START])
-CUT_OFF = ((False, 1), [NO_UPLINK])
+# a port that serves, as port_at() has it
+ON = OPEN + (None, False)
 # far longer than the routes need, and one that a test can wait for
 LONG = 120
 SHORT = 15
@@ -108,10 +108,61 @@ def knows_h3(node):
     return any(r["mac"] == address and r.get("dst") for r in fdb)
 
 
-def stays(node, want, seconds):
-    "It is so for as long, by the kernel and by zebra."
+def out_of_sync(node, name=None):
+    "The filter that has LACP tell the host to use its other links is at the member."
+    dev = name or member(node)
+    shown = node.cmd_raises("tc -j filter show dev %s egress" % dev)
+    return any("options" in row for row in json.loads(shown or "[]"))
+
+
+def off(mode, why):
+    """The port of an all-active segment while the node keeps its hosts off. The links stay
+    up whatever happens, and a host without LACP hears nothing: for it the port is on.
+    """
+    return OPEN + (why, True) if mode == "802.3ad" else ON
+
+
+def port_at(node, name=None, esi=ESI):
+    "The link and what holds it down, for what the hosts are kept off, and whether LACP says it."
+    held_for = evpn_zebra_es(node, esi).get("linkHeldFor")
+    return link(node, name), reasons(node, name), held_for, out_of_sync(node, name)
+
+
+def port_is(node, want, limit, name=None, esi=ESI):
+    topotest.expect_within(
+        lambda: port_at(node, name, esi), want, limit, "%s: the port" % node.name
+    )
+
+
+def _stays(look, want, seconds):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        now = link(node), reasons(node)
+        now = look()
         assert now == want, now
         topotest.sleep(0.5, "the port has to stay as it is")
+
+
+def port_stays(node, want, seconds):
+    "It is so for as long, by the kernel and by zebra."
+    _stays(lambda: port_at(node), want, seconds)
+
+
+def stays(node, want, seconds):
+    "The same of the link and what holds it down."
+    _stays(lambda: (link(node), reasons(node)), want, seconds)
+
+
+def signs(node, during):
+    "Whether out_of_sync() was so, looked at each 20 ms meanwhile."
+    look = (
+        "while :; do tc filter show dev %s egress | grep -q flower && echo 1 || echo 0;"
+        " sleep .02; done" % member(node)
+    )
+    watch = node.popen(["bash", "-c", look], text=True)
+    try:
+        during()
+    finally:
+        watch.terminate()
+        seen, _ = watch.communicate(timeout=10)
+    assert len(seen.split()) > 10, seen
+    return [one == "1" for one in seen.split()]
