@@ -111,6 +111,13 @@ def setup_module(mod):
 
     probe = tgen.gears["r2"].vtysh_cmd("show rpki aspa")
     if "Unknown command" in probe:
+        library = tgen.gears["r2"].run(
+            "/sbin/ldconfig -p | awk '/librtr[.]so/ {print $NF}'"
+            " | xargs -r grep -l rtr_mgr_add_aspa_support"
+        )
+        assert not library.strip(), (
+            "bgpd has no 'show rpki aspa', and librtr supports ASPA: %s" % library
+        )
         rtrd_process.kill()
         rtrd_process.wait()
         tgen.stop_topology()
