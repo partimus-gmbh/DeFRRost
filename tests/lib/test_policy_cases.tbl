@@ -1173,3 +1173,90 @@ bind export-policy ipv4-unicast P
 case sent-to-interface-like-ipv6
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"sent-to":{"interface":"2001:db8::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind export-policy ipv4-unicast P
+
+case source-address-this-host
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"0.0.0.0"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused No packet can have this source address
+
+case source-address-link-local-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.254.0.0"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused No packet can have this source address
+
+case source-address-link-local-ipv4-last
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.254.255.255"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+refused No packet can have this source address
+
+case source-address-before-link-local-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.253.255.255"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-behind-link-local-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"169.255.0.0"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-that-zebra-decides-loopback
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"127.0.0.1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-that-zebra-decides-multicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"224.0.0.1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv4-unicast P
+
+case source-address-unspecified-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"::"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-loopback-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-behind-loopback-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"::2"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-link-local-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"fe80::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-link-local-ipv6-last
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"febf:ffff::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-before-link-local-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"fe7f::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-behind-link-local-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"fec0::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-multicast-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"ff02::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-multicast-ipv6-first
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"ff00::"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-before-multicast-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"feff::1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+
+case source-address-other-writing-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","source-address":"FE80:0:0:0:0:0:0:1"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
+
+case source-address-loopback-in-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept"}}],"default-action":{"type":"accept","source-address":"::1"}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind install-filter ipv6-unicast P
+refused No packet can have this source address
