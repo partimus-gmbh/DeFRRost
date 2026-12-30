@@ -1232,7 +1232,7 @@ static const struct in_addr *rlfa_find_pq_node(struct isis_spftree *spftree_pc,
 
 		/*
 		 * A prefix-list that nothing defines denies every PQ node:
-		 * isis_prefix_list_update() runs when it arrives.
+		 * isis_policy_step() runs when it arrives.
 		 */
 		plist = area->rlfa_plist[level - 1];
 		if (plist) {

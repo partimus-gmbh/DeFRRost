@@ -23,6 +23,7 @@
 #include "sigevent.h"
 #include "filter.h"
 #include "plist.h"
+#include "policy_hold.h"
 #include "zclient.h"
 #include "vrf.h"
 #include "qobj.h"
@@ -124,6 +125,7 @@ static FRR_NORETURN void terminate(int i)
 	 * callback isis_vrf_disable iterates over im->isis which is finalized
 	 * by isis_master_terminate.
 	 */
+	policy_hold_step_set(NULL);
 	route_map_finish();
 	vrf_terminate();
 
@@ -376,12 +378,8 @@ int main(int argc, char **argv, char **envp)
 	isis_error_init();
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
-	access_list_add_hook(isis_filter_update);
-	access_list_delete_hook(isis_filter_update);
 	isis_vrf_init();
 	prefix_list_init();
-	prefix_list_add_hook(isis_prefix_list_update);
-	prefix_list_delete_hook(isis_prefix_list_update);
 	isis_init();
 	isis_circuit_init();
 #ifdef FABRICD

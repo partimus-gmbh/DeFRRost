@@ -212,56 +212,11 @@ static const struct route_map_rule_cmd route_set_metric_cmd = {
 	route_set_metric_free
 };
 
-static void isis_route_map_update(const char *name)
-{
-	struct isis *isis;
-	struct listnode *lnode;
-	struct isis_area *area;
-	int type;
-	int level;
-	int protocol;
-	struct isis_redist *redist;
-
-	frr_each (isis_instance_list, &im->isis, isis)
-		frr_each (isis_area_list, &isis->area_list, area)
-			for (protocol = 0; protocol < REDIST_PROTOCOL_COUNT; protocol++)
-				for (type = 0; type < ZEBRA_ROUTE_MAX + 1; type++)
-					for (level = 0; level < ISIS_LEVELS; level++) {
-						if (area->redist_settings[protocol][type][level] ==
-						    NULL)
-							continue;
-						for (ALL_LIST_ELEMENTS_RO(area->redist_settings
-										  [protocol][type]
-										  [level],
-									  lnode, redist)) {
-							if (redist->redist == 0)
-								continue;
-
-							if (redist->map &&
-							    strcmp(redist->map->name, name) == 0) {
-								/*
-								 * The map may have arrived, changed
-								 * or gone: an absent map denies.
-								 */
-								isis_redist_update(area, level + 1,
-										   afi_skt_for_redist_protocol(
-											   protocol),
-										   type,
-										   redist->table);
-							}
-						}
-					}
-}
-
 void isis_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
 	routemap_clauses_daemon_set(fabricd ? ROUTEMAP_DAEMON_FABRICD : ROUTEMAP_DAEMON_ISISD);
-
-	route_map_add_hook(isis_route_map_update);
-	route_map_delete_hook(isis_route_map_update);
-	route_map_event_hook(isis_route_map_update);
 
 	route_map_install_match(&route_match_ip_address_cmd);
 	route_map_install_match(&route_match_ip_address_prefix_list_cmd);
