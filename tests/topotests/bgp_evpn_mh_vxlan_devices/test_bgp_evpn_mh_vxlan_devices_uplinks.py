@@ -194,8 +194,9 @@ def test_the_host_leaves_a_node_without_uplinks(mode, leaf, record_property):
 
 def test_no_sign_to_the_host(mode, leaf):
     """Both leaves of an all-active segment serve the port, so neither tells the
-    host to use the other one: no filter for LACP is at a member and no hold but
-    that of the uplinks, whichever leaf is there."""
+    host to use the other one: no filter changes what a member sends, and there is no hold
+    but that of the uplinks, whichever leaf is there. With LACP the one that has the bond
+    read "each second" is at what it receives, for a sign that can come."""
     tgen = running()
     leaves = [tgen.gears[name] for name in ES_LEAVES]
 
@@ -215,16 +216,18 @@ def test_no_sign_to_the_host(mode, leaf):
         shown = json.loads(tgen.gears["hm"].cmd_raises("ip -d -j link show hmbond"))
         return shown[0]["linkinfo"]["info_data"].get("ad_info", {}).get("num_ports")
 
-    want = 2 if mode == "802.3ad" else None
+    lacp = mode == "802.3ad"
+    want = 2 if lacp else None
+    stands = [(node.name, "ingress") for node in leaves] if lacp else []
     topotest.expect_within(_bundle, want, 60, "the host uses both links")
-    assert _filters() == []
+    assert _filters() == stands
     _set(leaf, "down", "far0", "leaf2-eth0")
     is_now(leaf, HELD, AT_ONCE_S)
-    assert _filters() == []
+    assert _filters() == stands
     _set(leaf, "up", "far0", "leaf2-eth0")
     is_now(leaf, OPEN, AT_ONCE_S)
     topotest.expect_within(_bundle, want, 60, "the host uses both links again")
-    assert _filters() == []
+    assert _filters() == stands
     converged(tgen)
 
 
