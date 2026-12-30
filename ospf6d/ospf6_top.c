@@ -150,8 +150,7 @@ static void ospf6_set_redist_vrf_bitmaps(struct ospf6 *ospf6, bool set)
 					 ospf6->vrf_id);
 	}
 
-	red_list = ospf6->redist[DEFAULT_ROUTE];
-	if (red_list) {
+	if (ospf6->default_originate == DEFAULT_ORIGINATE_ZEBRA) {
 		if (set)
 			vrf_bitmap_set(&ospf6_zclient->default_information[AFI_IP6],
 				       ospf6->vrf_id);

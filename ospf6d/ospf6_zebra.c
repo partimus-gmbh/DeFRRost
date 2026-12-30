@@ -309,8 +309,22 @@ static int ospf6_zebra_read_route(ZAPI_CALLBACK_ARGS)
 			   nexthop, ifindex, api.tag);
 
 	memcpy(&p, &api.prefix, sizeof(p));
-	if (is_default_prefix6(&p))
-		api.type = DEFAULT_ROUTE;
+	if (is_default_prefix6(&p)) {
+		const struct ospf6_default_table table = {
+			.type = api.type,
+			.ifindex = ifindex,
+			.nexthop_num = api.nexthop_num,
+			.nexthop = *nexthop,
+			.tag = api.tag,
+			.metric = api.metric,
+		};
+
+		if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
+			ospf6_default_table_set(ospf6, &table);
+		else
+			ospf6_default_table_gone(ospf6);
+		return 0;
+	}
 
 	if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
 		ospf6_asbr_redistribute_add(api.type, ifindex, &api.prefix,

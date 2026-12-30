@@ -8,6 +8,7 @@
 
 #include "qobj.h"
 #include "routemap.h"
+#include "ospf6_default.h"
 struct ospf6_master {
 
 	/* OSPFv3 instance. */
@@ -152,6 +153,7 @@ struct ospf6 {
 #define DEFAULT_ORIGINATE_NONE 0
 #define DEFAULT_ORIGINATE_ZEBRA 1
 #define DEFAULT_ORIGINATE_ALWAYS 2
+	struct ospf6_default_table default_table;
 	/* LSA timer parameters */
 	unsigned int lsa_minarrival; /* LSA minimum arrival in milliseconds. */
 
