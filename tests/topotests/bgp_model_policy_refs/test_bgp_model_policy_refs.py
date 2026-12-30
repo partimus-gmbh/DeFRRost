@@ -101,9 +101,12 @@ def local_pref(value):
     return {"local-preference": {"set": value}}
 
 
+ASKED = {"list": "C", "match": "any-member"}
+
+
 def map_m():
     ours = {
-        "community": {"list": "C", "match": "any-member"},
+        "community": ASKED,
         "prefix-list": "P",
         "policy": "M2",
     }
@@ -375,7 +378,7 @@ def test_ospf_refuses_a_condition_of_bgp(tgen):
         r1,
         "merge",
         "/",
-        policy(map_o({"prefix-list": "Q", "community": {"list": "C"}})),
+        policy(map_o({"prefix-list": "Q", "community": ASKED})),
         'redistribute static route-map "O", entry "10": ospfd asks a route for '
         "prefix-list, next-hop, tag and policy and nothing else.",
         [ROOT],

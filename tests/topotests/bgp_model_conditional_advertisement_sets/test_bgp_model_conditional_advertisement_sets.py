@@ -362,7 +362,7 @@ def test_every_announcement(tgen):
 def test_reflected_route(tgen):
     """r5's advertise-map sets a community on C, reflected from r4, and on
     B, from r2: B carries it whatever apply-outbound-set-actions says, C
-    only while it is true."""
+    unless it is false."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -376,17 +376,17 @@ def test_reflected_route(tgen):
         conditional(R5, "ADV"),
     )
     wait_attributes(r5, B, community="65000:3")
-    wait_attributes(r5, C, holds=3, community=None, nexthop=R4)
+    wait_attributes(r5, C, community="65000:3")
 
+    outbound(r1, False)
+    wait_attributes(r5, C, holds=3, community=None, nexthop=R4)
+    wait_attributes(r5, B, community="65000:3")
     outbound(r1, True)
     wait_attributes(r5, C, community="65000:3")
     outbound(r1, False)
     wait_attributes(r5, C, holds=3, community=None)
-    wait_attributes(r5, B, community="65000:3")
-    outbound(r1, True)
-    wait_attributes(r5, C, community="65000:3")
     remove(tgen, OUTBOUND)
-    wait_attributes(r5, C, holds=3, community=None)
+    wait_attributes(r5, C, holds=3, community="65000:3")
     wait_attributes(r5, B, community="65000:3")
 
     remove(tgen, COND % R5)

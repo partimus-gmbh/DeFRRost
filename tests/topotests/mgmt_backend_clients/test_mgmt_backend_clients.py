@@ -148,6 +148,7 @@ EXPECTED = {
         "config": {
             FILTER,
             POLICY,
+            VRF + "/linux-vrf",
             DEFAULTS,
             SYSTEM,
             FRR_KEY_CHAINS,
@@ -158,6 +159,7 @@ EXPECTED = {
         "config": {
             FILTER,
             POLICY,
+            VRF + "/linux-vrf",
             DEFAULTS,
             SYSTEM,
             FRR_KEY_CHAINS,

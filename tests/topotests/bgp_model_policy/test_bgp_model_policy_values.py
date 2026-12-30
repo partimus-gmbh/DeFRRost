@@ -21,7 +21,7 @@ import os
 import sys
 
 import pytest
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok
 from lib.policy_statements import ROOT, at, listed, policy
 from lib.topogen import Topogen
 
@@ -131,10 +131,18 @@ def test_a_color_is_kept_with_its_color_only_bits(r1):
     ]
     assert sorted(value_lists(r1, KIND)["EC"]) == kept
 
-    # without its last value the list is there and takes nothing
-    for value in ((1, 100), (2, 200), (3, 4294967295)):
+    # the last member goes with its list alone
+    for value in ((1, 100), (2, 200)):
         edit_ok(r1, "delete", raw % octets(*value))
-    edit_ok(r1, "delete", raw.partition("/value[")[0])
-    assert value_lists(r1, KIND)["EC"] == []
+    last = [shown_raw(octets(3, 4294967295))]
+    edit_refused(
+        r1,
+        "delete",
+        raw.partition("/value[")[0],
+        None,
+        "The list has no member.",
+        ROOT,
+        unchanged=lambda: value_lists(r1, KIND)["EC"] == last,
+    )
     edit_ok(r1, "delete", at(KIND, "EC"))
     assert value_lists(r1, KIND) == {}

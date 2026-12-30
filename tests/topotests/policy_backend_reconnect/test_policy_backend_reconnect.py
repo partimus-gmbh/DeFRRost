@@ -244,8 +244,11 @@ def lsa_age(router):
 
 @retry(retry_timeout=30, retry_sleep=0.5)
 def wait_lsa_age(router, age):
+    "The LSA is older than age and is not on its way out (MaxAge)."
     now = lsa_age(router)
-    return None if now is not None and now >= age else "the LSA has age %s" % now
+    if now is not None and age <= now < 3600:
+        return None
+    return "the LSA has age %s" % now
 
 
 @retry(retry_timeout=30, retry_sleep=0.5)

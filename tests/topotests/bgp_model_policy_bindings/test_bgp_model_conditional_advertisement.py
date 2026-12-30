@@ -468,11 +468,9 @@ def test_condition_met_by_a_local_route(tgen):
         "remove",
         BGP + "/neighbor[address='%s']/address-family/ipv4-unicast/export-policy" % R3,
     )
+    native_edit_ok(r1, *written(prefix_list("PC", NET)))
     first = policy(
-        route_map("ADV", "PA"),
-        route_map("COND", "PC"),
-        prefix_list("PA", B),
-        prefix_list("PC", NET),
+        route_map("ADV", "PA"), route_map("COND", "PC"), prefix_list("PA", B)
     )
     first.update(
         conditional(

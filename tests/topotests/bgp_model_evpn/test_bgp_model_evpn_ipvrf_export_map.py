@@ -453,7 +453,7 @@ def test_map_without_advertise_refused(tgen):
     edits_refused(
         r1,
         with_base(tree, BASE),
-        "the map has no IP prefix route to judge",
+        "the policy has no IP prefix route to judge",
         ROOTS,
         nets_at_r2(tgen, [NET1, NET6_1, NET6_3]),
     )

@@ -381,9 +381,9 @@ def test_vpn_network_route_map(tgen):
     )
 
 
-def vpn_neighbor(leaf, name):
-    "r1's neighbor r2 with the binding leaf (naming name) in IPv4 VPN."
-    family = {"ipv4-vpn": {leaf: name}}
+def vpn_neighbor(leaf, value):
+    "r1's neighbor r2 with the binding leaf in IPv4 VPN."
+    family = {"ipv4-vpn": {leaf: value}}
     return bgp({"neighbor": [{"address": R2, "address-family": family}]})
 
 
@@ -411,7 +411,7 @@ def test_vpn_neighbor_route_map(tgen, leaf, router, rd, prefix):
         tgen,
         [
             (
-                merge(joined(metric_map("M", 50), vpn_neighbor(leaf, "M"))),
+                merge(joined(metric_map("M", 50), vpn_neighbor(leaf, ["M"]))),
                 [vpn_med_is(at, rd, prefix, 50), med_is(r2, N1, 0)],
             ),
             (merge(metric_map("M", 70)), [vpn_med_is(at, rd, prefix, 70)]),
@@ -710,7 +710,7 @@ def test_leaking_route_map(tgen, side, leaf):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     base, red = dict(SOURCE), dict(IMPORTER)
-    (red if side == "red" else base)[leaf] = "M"
+    (red if side == "red" else base)[leaf] = ["M"]
     binding = (RED_LEAK if side == "red" else BASE_LEAK) + "/" + leaf
     steps(
         tgen,
