@@ -50,6 +50,8 @@ for case in [
     "a run that ends is not the group's any more",
     "a group goes with its last run",
     "IPv4 elected for over IPv6 has the state of that election",
+    "and the show says so, with the family of the advertisements",
+    "an election over IPv4 advertises over IPv4",
     "the state of a gateway of a bridge domain is not here",
     "nothing is left of the groups",
     "an interface made anew, both families run: they stay one group",

@@ -424,6 +424,21 @@ static const char *groups_shown(const char *command)
 	return all;
 }
 
+/* What the show has of a family of the group eth0 5 */
+static const char *shown_of(const char *family, const char *key)
+{
+	char *text = shows("show vrrp interface eth0 5 json");
+	struct json_object *json = json_tokener_parse(text), *of = NULL, *value = NULL;
+	static char is[64];
+
+	(void)json_object_object_get_ex(json_object_array_get_idx(json, 0), family, &of);
+	(void)json_object_object_get_ex(of, key, &value);
+	strlcpy(is, value ? json_object_get_string(value) : "-", sizeof(is));
+	json_object_free(json);
+	XFREE(MTYPE_TMP, text);
+	return is;
+}
+
 static const struct frr_yang_module_info *const modules[] = { VRRP_YANG_MODULES };
 
 static const struct nb_callbacks *callbacks(const char *path)
@@ -693,14 +708,25 @@ static void groups(void)
 	       strmatch(state("eth0", "5", "ipv4/effective-priority"), "100") &&
 		       strmatch(state("eth0", "5", "ipv6/effective-priority"), "-"),
 	       "role 34 ");
+	result("and the show says so, with the family of the advertisements",
+	       strmatch(shown_of("v4", "effectivePriority"), "100") &&
+		       strmatch(shown_of("v4", "skewTime"), "600") &&
+		       strmatch(shown_of("v4", "version"), "3") &&
+		       strmatch(shown_of("v4", "advertisementFamily"), "ipv6") &&
+		       strmatch(shown_of("v6", "advertisementFamily"), "ipv6"),
+	       "");
 	for_both = bare = false;
 	word(ZAPI_VRRP_HELD, 34, AF_INET6, 5, true);
+	word(ZAPI_VRRP_RUN, 36, AF_INET, 5, false);
+	result("an election over IPv4 advertises over IPv4",
+	       strmatch(shown_of("v4", "advertisementFamily"), "ipv4"), "ended 34 role 36 ");
+	word(ZAPI_VRRP_HELD, 36, AF_INET, 5, true);
 
 	/* a set is no group */
 	group = NULL;
 	word(ZAPI_VRRP_RUN, 35, AF_INET, 5, false);
 	result("the state of a gateway of a bridge domain is not here",
-	       strmatch(listed(), "eth0 21 eth1 5 "), "ended 34 role 35 ");
+	       strmatch(listed(), "eth0 21 eth1 5 "), "ended 36 role 35 ");
 	word(ZAPI_VRRP_HELD, 35, AF_INET, 5, true);
 	parent = 0;
 	group = "eth0";
