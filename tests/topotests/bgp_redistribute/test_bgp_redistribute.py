@@ -37,17 +37,14 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import static_model
 from lib import topotest
 from lib.policy_statements import ROOT, entry, policy, prefix_list, statement
-from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.topolog import logger
+from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, edits_ok
+from .redistribution import not_redistributed, redistributed
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr.conf:14)"
-    ),
 ]
 
 
@@ -61,7 +58,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
-    router.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    router.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
 
     tgen.start_router()
 
@@ -147,14 +147,10 @@ def test_2b_add_existing_route_different_type():
 
     step("2b. Enable redistribute connected, add connected route for same prefix")
 
+    edit_ok(r1, *redistributed("connected"))
     r1.vtysh_cmd(
         """
         configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute connected
-        exit-address-family
-        exit
         interface lo
         ip address 10.0.0.1/24
         end
@@ -202,15 +198,7 @@ def test_2c_attribute_change_causes_routemap_deny():
         ROOT,
         policy(statement("RM_TAG100", entry(10, {"tag": 100}), default="reject")),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_TAG100
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_TAG100"]))
 
     step("2c-2. Verify route with tag 100 is in BGP")
 
@@ -250,12 +238,10 @@ def test_2c_attribute_change_causes_routemap_deny():
         configure terminal
         no ip route 10.0.0.0/24 Null0 tag 200
         ip route 10.0.0.0/24 Null0 tag 100
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
         end
         """,
     )
+    edit_ok(r1, *redistributed("static"))
 
     def _check_restored():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -295,15 +281,7 @@ def test_3_add_denied_by_routemap():
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_DENY
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_DENY"]))
 
     def _check():
         return check_bgp_route(r1, "10.0.0.0/24", False)
@@ -313,16 +291,7 @@ def test_3_add_denied_by_routemap():
 
     step("3b. Cleanup: remove route-map from redistribute config")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no redistribute static route-map RM_DENY
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
 
     def _check_back():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -392,15 +361,7 @@ def test_5a_routemap_permit_to_deny():
             )
         ),
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static route-map RM_PERMIT
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static", policy=["RM_PERMIT"]))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -456,15 +417,7 @@ def test_6a_no_redistribute():
 
     step("6a. Remove redistribute static, verify route withdrawn")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
 
     def _check_present():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -472,15 +425,7 @@ def test_6a_no_redistribute():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should be present"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *not_redistributed("static"))
 
     def _check_gone():
         return check_bgp_route(r1, "10.0.0.0/24", False)
@@ -499,15 +444,7 @@ def test_6b_redistribute_added():
 
     step("6b. Add redistribute static back, verify route appears")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
+    edit_ok(r1, *redistributed("static"))
 
     def _check():
         return check_bgp_route(r1, "10.0.0.0/24", True)
@@ -533,14 +470,10 @@ def test_7_multiple_redistribute_types():
         ip route 10.1.0.0/24 Null0
         interface lo
         ip address 10.2.0.1/24
-        exit
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        redistribute connected
         end
         """,
     )
+    edits_ok(r1, [redistributed("static"), redistributed("connected")])
 
     def _check_both():
         output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast json"))
@@ -559,15 +492,7 @@ def test_7_multiple_redistribute_types():
 
     step("7. Remove redistribute connected, static should remain")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no redistribute connected
-        end
-        """
-    )
+    edit_ok(r1, *not_redistributed("connected"))
 
     def _check_static_only():
         output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast json"))
