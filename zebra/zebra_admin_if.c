@@ -40,6 +40,7 @@ struct admin_link {
 	bool partner; /* it is in a bond with LACP and hears one */
 	bool host_takes; /* and the bond gives it frames, which that one takes */
 	bool host_sends; /* and that one sends by it */
+	bool host_unread; /* the answer does not say whether there is one, or whether it sends */
 	bool carrier;
 };
 
@@ -166,7 +167,10 @@ static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 	const struct rtattr *a;
 	uint8_t state, host = 0;
 
-	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond") || !info[IFLA_INFO_SLAVE_DATA])
+	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond"))
+		return;
+	link->host_unread = true;
+	if (!info[IFLA_INFO_SLAVE_DATA])
 		return;
 	netlink_parse_rtattr_nested(slave, IFLA_BOND_SLAVE_MAX, info[IFLA_INFO_SLAVE_DATA]);
 	a = slave[IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE];
@@ -176,6 +180,7 @@ static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 	/* the bonding driver speaks for itself while it hears nobody, and says so with these */
 	link->partner = !CHECK_FLAG(state, LACP_STATE_DEFAULTED | LACP_STATE_EXPIRED);
 	a = slave[IFLA_BOND_SLAVE_AD_PARTNER_OPER_PORT_STATE];
+	link->host_unread = link->partner && (!a || RTA_PAYLOAD(a) < sizeof(uint16_t));
 	if (a && RTA_PAYLOAD(a) >= sizeof(uint16_t))
 		host = *(uint16_t *)RTA_DATA(a);
 	link->host_takes = CHECK_FLAG(state, LACP_STATE_DISTRIBUTING) &&
@@ -278,14 +283,16 @@ struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
 	struct zebra_if_lacp lacp = zebra_if_bond_speaks_lacp(port);
 	const struct zebra_if *link = NULL;
 	struct admin_link now;
+	bool unread;
 
 	if (!lacp.speaks)
 		return lacp;
 	while ((link = zebra_evpn_port_link_next(port, link))) {
 		now = admin_look(link->ifp);
-		lacp.partner |= now.partner;
+		unread = !now.reading.ok || now.host_unread;
+		lacp.partner |= now.partner || unread;
 		lacp.host_takes |= now.host_takes;
-		lacp.host_sends |= now.host_sends || !now.reading.ok;
+		lacp.host_sends |= now.host_sends || unread;
 	}
 	return lacp;
 }

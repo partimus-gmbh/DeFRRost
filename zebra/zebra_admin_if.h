@@ -54,11 +54,13 @@ struct zebra_if_lacp {
 	/* it did not answer about the port: the others are false, and say nothing */
 	bool unknown;
 	bool speaks; /* the port is a bond with LACP */
-	/* of one of its members that has a carrier */
+	/*
+	 * Of one of its members that has a carrier. What the kernel did not say of a member counts
+	 * as a host that is there, sends by it, and takes nothing
+	 */
 	bool partner;	  /* it hears one */
 	bool host_takes;  /* the bond gives it frames, and the host says that it takes them */
-	/* the host says that it sends by it, or the kernel did not answer about one of them */
-	bool host_sends;
+	bool host_sends;  /* the host says that it sends by it */
 };
 extern struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port);
 /* The same without a look at the members: nothing is said of them */
