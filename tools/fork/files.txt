@@ -847,6 +847,7 @@ tests/ospf6d/test_ospf6_policy_clauses.c
 tests/ospf6d/test_ospf6_policy_old_new.c
 tests/ospf6d/test_ospf6_policy_render.c
 tests/ospf6d/test_ospf6_routemap_object.c
+tests/ospfd/test_ospf_default.c
 tests/ospfd/test_ospf_policy_clauses.c
 tests/ospfd/test_ospf_policy_lists.c
 tests/ospfd/test_ospf_policy_old_new.c
