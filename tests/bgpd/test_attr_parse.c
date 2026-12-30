@@ -844,6 +844,183 @@ static void as_zero_run(struct bgp *bgp, struct peer *peer)
 	}
 }
 
+/*
+ * An attribute that is discarded is one that was not there: the UPDATE gives the
+ * same attributes as without it.
+ */
+enum psid_tlv {
+	PSID_TLV_NONE,
+	PSID_TLV_LABEL_INDEX,
+	PSID_TLV_SHORT_LABEL_INDEX,
+	PSID_TLV_CUT_OFF,
+	PSID_TLV_VPN,
+	PSID_TLV_L3_SERVICE,
+	PSID_TLV_L2_SERVICE,
+};
+
+static const struct {
+	const uint8_t *data;
+	size_t len;
+} psid_tlvs[] = {
+	[PSID_TLV_LABEL_INDEX] = { ATTR_DATA(0x01, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+					     0x05) },
+	/* one octet less than a label index has */
+	[PSID_TLV_SHORT_LABEL_INDEX] = { ATTR_DATA(0x01, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
+						   0x05) },
+	/* the attribute ends behind the length */
+	[PSID_TLV_CUT_OFF] = { ATTR_DATA(0x01, 0x00, 0x07) },
+	/* 2001:db8:1::1 */
+	[PSID_TLV_VPN] = { ATTR_DATA(0x04, 0x00, 0x13, 0x00, 0x00, 0x00, 0x20, 0x01, 0x0d, 0xb8,
+				     0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x01) },
+	/* the SID 2001:db8:2::1, End.DT46 */
+	[PSID_TLV_L3_SERVICE] = { ATTR_DATA(0x05, 0x00, 0x19, 0x00, 0x01, 0x00, 0x15, 0x00, 0x20,
+					    0x01, 0x0d, 0xb8, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+					    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x14,
+					    0x00) },
+	/* the SID 2001:db8:2::1, End.DT2U */
+	[PSID_TLV_L2_SERVICE] = { ATTR_DATA(0x06, 0x00, 0x19, 0x00, 0x01, 0x00, 0x15, 0x00, 0x20,
+					    0x01, 0x0d, 0xb8, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+					    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x17,
+					    0x00) },
+};
+
+static const struct discard_test {
+	const char *name;
+	/* a neighbor with two octets for an AS number */
+	bool as2;
+	/* the attribute, or the TLVs of a PREFIX_SID */
+	const uint8_t *data;
+	size_t len;
+	enum psid_tlv psid[2];
+} discard_tests[] = {
+	{ .name = "AGGREGATOR with AS 0",
+	  ATTR_DATA(0xc0, 0x07, 0x08, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x09) },
+	{ .name = "AGGREGATOR with AS 0 in two octets",
+	  .as2 = true,
+	  ATTR_DATA(0xc0, 0x07, 0x06, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x09) },
+	{ .name = "AS4_AGGREGATOR with AS 0",
+	  .as2 = true,
+	  ATTR_DATA(0xc0, 0x12, 0x08, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x09) },
+	{ .name = "AGGREGATOR with a wrong length",
+	  ATTR_DATA(0xc0, 0x07, 0x07, 0x00, 0x00, 0xfd, 0xe9, 0x0a, 0x00, 0x00) },
+	{ .name = "ATOMIC_AGGREGATE with a value", ATTR_DATA(0x40, 0x06, 0x01, 0x00) },
+	{ .name = "PREFIX_SID with one malformed TLV", .psid = { PSID_TLV_SHORT_LABEL_INDEX } },
+	{ .name = "PREFIX_SID, malformed behind a label index",
+	  .psid = { PSID_TLV_LABEL_INDEX, PSID_TLV_SHORT_LABEL_INDEX } },
+	{ .name = "PREFIX_SID, malformed in front of a label index",
+	  .psid = { PSID_TLV_SHORT_LABEL_INDEX, PSID_TLV_LABEL_INDEX } },
+	{ .name = "PREFIX_SID, cut off behind a label index",
+	  .psid = { PSID_TLV_LABEL_INDEX, PSID_TLV_CUT_OFF } },
+	{ .name = "PREFIX_SID with two VPN SIDs", .psid = { PSID_TLV_VPN, PSID_TLV_VPN } },
+	{ .name = "PREFIX_SID, malformed behind an L3 service",
+	  .psid = { PSID_TLV_L3_SERVICE, PSID_TLV_SHORT_LABEL_INDEX } },
+	{ .name = "PREFIX_SID, malformed behind an L2 service",
+	  .psid = { PSID_TLV_L2_SERVICE, PSID_TLV_SHORT_LABEL_INDEX } },
+	/* IPv4 unicast, 10.0.0.9, one good TLV, one that is longer than the rest */
+	{ .name = "NHC, malformed behind a good TLV",
+	  ATTR_DATA(0xc0, 0x27, 0x14, 0x00, 0x01, 0x01, 0x04, 0x0a, 0x00, 0x00, 0x09, 0x00, 0x03,
+		    0x00, 0x04, 0x0a, 0x00, 0x00, 0x09, 0x00, 0x63, 0x00, 0x09) },
+	{ .name = "AIGP with a wrong length",
+	  ATTR_DATA(0x80, 0x1a, 0x05, 0x01, 0x00, 0x0b, 0x00, 0x00) },
+	{ .name = "LINK_STATE, malformed behind a good TLV",
+	  ATTR_DATA(0x80, 0x1d, 0x0c, 0x04, 0x47, 0x00, 0x03, 0x00, 0x00, 0x0a, 0x04, 0x47, 0x00,
+		    0x09, 0x00) },
+};
+
+static enum bgp_attr_parse_ret discard_parse(struct peer *peer, const struct discard_test *t,
+					     bool with, struct attr *attr)
+{
+	static const uint8_t before[] = {
+		0x40,
+		0x01,
+		0x01,
+		0x00, /* ORIGIN igp */
+		0x40,
+		0x05,
+		0x04,
+		0x00,
+		0x00,
+		0x00,
+		0x64, /* LOCAL_PREF */
+		/* MP_REACH_NLRI: IPv4 labeled unicast, 10.0.0.2, 198.51.100.0/24 label 16 */
+		0x80,
+		0x0e,
+		0x10,
+		0x00,
+		0x01,
+		0x04,
+		0x04,
+		0x0a,
+		0x00,
+		0x00,
+		0x02,
+		0x00,
+		0x30,
+		0x00,
+		0x01,
+		0x01,
+		0xc6,
+		0x33,
+		0x64,
+	};
+	struct bgp_nlri mp_update = {}, mp_withdraw = {};
+	struct stream *s = peer->connection->curr;
+	enum bgp_attr_parse_ret ret;
+
+	stream_reset(s);
+	stream_put(s, before, sizeof(before));
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_AS_PATH);
+	stream_putc(s, t->as2 ? 4 : 6);
+	stream_putc(s, AS_SEQUENCE);
+	stream_putc(s, 1);
+	put_as(s, t->as2, 65001);
+	if (with && t->psid[0]) {
+		stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+		stream_putc(s, BGP_ATTR_PREFIX_SID);
+		stream_putc(s, psid_tlvs[t->psid[0]].len + psid_tlvs[t->psid[1]].len);
+		for (size_t i = 0; i < array_size(t->psid) && t->psid[i]; i++)
+			stream_put(s, psid_tlvs[t->psid[i]].data, psid_tlvs[t->psid[i]].len);
+	} else if (with) {
+		stream_put(s, t->data, t->len);
+	}
+
+	if (t->as2)
+		UNSET_FLAG(peer->cap, PEER_CAP_AS4_RCV | PEER_CAP_AS4_ADV);
+	ret = bgp_attr_parse(peer->connection, attr, stream_get_endp(s), &mp_update, &mp_withdraw,
+			     false);
+	SET_FLAG(peer->cap, PEER_CAP_AS4_RCV | PEER_CAP_AS4_ADV);
+	return ret;
+}
+
+static void discard_run(struct peer *peer)
+{
+	peer->sort = BGP_PEER_IBGP;
+	peer->sub_sort = 0;
+	peer->as = 65000;
+	peer->local_as = 65000;
+	peer->as_type = AS_SPECIFIED;
+
+	for (size_t i = 0; i < array_size(discard_tests); i++) {
+		const struct discard_test *t = &discard_tests[i];
+		/* as an UPDATE begins in bgpd */
+		struct attr without = { .label_index = BGP_INVALID_LABEL_INDEX };
+		struct attr with = { .label_index = BGP_INVALID_LABEL_INDEX };
+		enum bgp_attr_parse_ret ret_without = discard_parse(peer, t, false, &without);
+		enum bgp_attr_parse_ret ret_with = discard_parse(peer, t, true, &with);
+		bool ok = ret_without == BGP_ATTR_PARSE_PROCEED &&
+			  ret_with == BGP_ATTR_PARSE_PROCEED && attrhash_cmp(&without, &with);
+
+		printf("  %s, flags %" PRIx64 " and %" PRIx64 "\n", parse_ret_str(ret_with),
+		       without.flag, with.flag);
+		printf("discarded, %s: %s\n", t->name, ok ? "OK" : "failed!");
+		failed += !ok;
+		bgp_attr_unintern_sub(&without);
+		bgp_attr_unintern_sub(&with);
+	}
+}
+
 static struct bgp *bgp;
 static as_t asn = 65000;
 
@@ -898,6 +1075,7 @@ int main(void)
 	for (i = 0; i < array_size(attr_tests); i++)
 		parse_test(peer, &attr_tests[i]);
 	as_zero_run(bgp, peer);
+	discard_run(peer);
 
 	printf("failures: %d\n", failed);
 	return failed;

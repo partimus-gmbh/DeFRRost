@@ -2941,6 +2941,7 @@ static int bgp_attr_aggregator(struct bgp_attr_parser_args *args)
 	struct peer *const peer = connection->peer;
 	struct attr *const attr = args->attr;
 	const bgp_size_t length = args->length;
+	struct in_addr aggregator_addr;
 	as_t aggregator_as;
 
 	int wantedlen = 6;
@@ -2967,8 +2968,7 @@ static int bgp_attr_aggregator(struct bgp_attr_parser_args *args)
 	else
 		aggregator_as = stream_getw(connection->curr);
 
-	attr->aggregator_as = aggregator_as;
-	attr->aggregator_addr.s_addr = stream_get_ipv4(connection->curr);
+	aggregator_addr.s_addr = stream_get_ipv4(connection->curr);
 
 	/* Codification of AS 0 Processing */
 	if (aggregator_as == BGP_AS_ZERO) {
@@ -2984,6 +2984,8 @@ static int bgp_attr_aggregator(struct bgp_attr_parser_args *args)
 			zlog_debug("%s: attributes: %s", __func__, str);
 		}
 	} else {
+		attr->aggregator_as = aggregator_as;
+		attr->aggregator_addr = aggregator_addr;
 		bgp_attr_set(attr, BGP_ATTR_AGGREGATOR);
 	}
 
@@ -4129,12 +4131,12 @@ static enum bgp_attr_parse_ret bgp_attr_srv6_service(struct bgp_attr_parser_args
 }
 
 /*
- * Read an individual SID value returning how much data we have read
- * Returns 0 if there was an error that needs to be passed up the stack
+ * One TLV of the PREFIX_SID attribute. *malformed becomes the subcode of the
+ * error for a TLV that makes the attribute a malformed one.
  */
-static enum bgp_attr_parse_ret
-bgp_attr_psid_sub(uint8_t type, uint16_t length,
-		  struct bgp_attr_parser_args *args)
+static enum bgp_attr_parse_ret bgp_attr_psid_sub(uint8_t type, uint16_t length,
+						 struct bgp_attr_parser_args *args,
+						 uint8_t *malformed)
 {
 	struct peer_connection *const connection = args->connection;
 	struct peer *const peer = connection->peer;
@@ -4162,8 +4164,8 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 		    type == BGP_PREFIX_SID_SRV6_L3_SERVICE)
 			return BGP_ATTR_PARSE_WITHDRAW;
 
-		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-					  args->total);
+		*malformed = BGP_NOTIFY_UPDATE_ATTR_LENG_ERR;
+		return BGP_ATTR_PARSE_PROCEED;
 	}
 
 	if (type == BGP_PREFIX_SID_LABEL_INDEX) {
@@ -4171,9 +4173,8 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 			flog_err(EC_BGP_ATTR_LEN,
 				 "Prefix SID label index length is %hu instead of %u",
 				 length, BGP_PREFIX_SID_LABEL_INDEX_LENGTH);
-			return bgp_attr_malformed(args,
-						  BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-						  args->total);
+			*malformed = BGP_NOTIFY_UPDATE_ATTR_LENG_ERR;
+			return BGP_ATTR_PARSE_PROCEED;
 		}
 
 		/* Ignore flags and reserved */
@@ -4182,9 +4183,10 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 
 		/* Fetch the label index and see if it is valid. */
 		label_index = stream_getl(connection->curr);
-		if (label_index == BGP_INVALID_LABEL_INDEX)
-			return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
-						  args->total);
+		if (label_index == BGP_INVALID_LABEL_INDEX) {
+			*malformed = BGP_NOTIFY_UPDATE_OPT_ATTR_ERR;
+			return BGP_ATTR_PARSE_PROCEED;
+		}
 
 		/* Store label index; subsequently, we'll check on
 		 * address-family */
@@ -4194,9 +4196,8 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 			flog_err(EC_BGP_ATTR_LEN,
 				 "Prefix SID IPv6 length is %hu instead of %u",
 				 length, BGP_PREFIX_SID_IPV6_LENGTH);
-			return bgp_attr_malformed(args,
-						  BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-						  args->total);
+			*malformed = BGP_NOTIFY_UPDATE_ATTR_LENG_ERR;
+			return BGP_ATTR_PARSE_PROCEED;
 		}
 
 		/* Ignore reserved */
@@ -4224,9 +4225,8 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 				"Prefix SID Originator SRGB length field claims length of %hu bytes, but the minimum for this TLV type is %u",
 				length,
 				2 + BGP_PREFIX_SID_ORIGINATOR_SRGB_LENGTH);
-			return bgp_attr_malformed(
-				args, BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-				args->total);
+			*malformed = BGP_NOTIFY_UPDATE_ATTR_LENG_ERR;
+			return BGP_ATTR_PARSE_PROCEED;
 		}
 
 		/*
@@ -4241,9 +4241,8 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 				EC_BGP_ATTR_LEN,
 				"Prefix SID Originator SRGB length field claims attribute SRGB sequence section is %hubytes, but it must be a multiple of %u",
 				length, BGP_PREFIX_SID_ORIGINATOR_SRGB_LENGTH);
-			return bgp_attr_malformed(
-				args, BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-				args->total);
+			*malformed = BGP_NOTIFY_UPDATE_ATTR_LENG_ERR;
+			return BGP_ATTR_PARSE_PROCEED;
 		}
 
 		srgb_count = length / BGP_PREFIX_SID_ORIGINATOR_SRGB_LENGTH;
@@ -4257,9 +4256,8 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 			flog_err(EC_BGP_ATTR_LEN,
 				 "Prefix SID VPN SID length is %hu instead of %u",
 				 length, BGP_PREFIX_SID_VPN_SID_LENGTH);
-			return bgp_attr_malformed(args,
-						  BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-						  args->total);
+			*malformed = BGP_NOTIFY_UPDATE_ATTR_LENG_ERR;
+			return BGP_ATTR_PARSE_PROCEED;
 		}
 
 		/* Parse VPN-SID Sub-TLV */
@@ -4278,8 +4276,8 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 		if (bgp_attr_get_srv6_vpn(attr)) {
 			flog_err(EC_BGP_ATTRIBUTE_REPEATED,
 				 "Prefix SID SRv6 VPN field repeated");
-			return bgp_attr_malformed(
-				args, BGP_NOTIFY_UPDATE_MAL_ATTR, args->total);
+			*malformed = BGP_NOTIFY_UPDATE_MAL_ATTR;
+			return BGP_ATTR_PARSE_PROCEED;
 		}
 		{
 			struct bgp_attr_srv6_vpn *vpn = XCALLOC(MTYPE_BGP_SRV6_VPN,
@@ -4331,6 +4329,26 @@ bgp_attr_psid_sub(uint8_t type, uint16_t length,
 	return BGP_ATTR_PARSE_PROCEED;
 }
 
+/* The attribute counts as a whole: nothing stays of the TLVs in front of the malformed one. */
+static enum bgp_attr_parse_ret bgp_attr_prefix_sid_malformed(struct bgp_attr_parser_args *args,
+							     uint8_t subcode)
+{
+	struct attr *const attr = args->attr;
+	struct bgp_attr_srv6_service *l2service = bgp_attr_get_srv6_l2service(attr);
+	struct bgp_attr_srv6_service *l3service = bgp_attr_get_srv6_l3service(attr);
+	struct bgp_attr_srv6_vpn *vpn = bgp_attr_get_srv6_vpn(attr);
+
+	attr->label_index = BGP_INVALID_LABEL_INDEX;
+	srv6_l2service_unintern(&l2service);
+	bgp_attr_set_srv6_l2service(attr, NULL);
+	srv6_l3service_unintern(&l3service);
+	bgp_attr_set_srv6_l3service(attr, NULL);
+	srv6_vpn_unintern(&vpn);
+	bgp_attr_set_srv6_vpn(attr, NULL);
+
+	return bgp_attr_malformed(args, subcode, args->total);
+}
+
 /* Prefix SID attribute
  * RFC 8669
  */
@@ -4349,6 +4367,7 @@ enum bgp_attr_parse_ret bgp_attr_prefix_sid(struct bgp_attr_parser_args *args)
 	bool srv6_l3_service_tlv_seen = false;
 	bool srv6_l2_service_tlv_seen = false;
 	bool *tlv_seen = NULL;
+	uint8_t malformed = 0;
 
 	if (peer->discard_attrs[args->type] || peer->withdraw_attrs[args->type])
 		goto prefix_sid_ignore;
@@ -4358,9 +4377,7 @@ enum bgp_attr_parse_ret bgp_attr_prefix_sid(struct bgp_attr_parser_args *args)
 			flog_err(EC_BGP_ATTR_LEN,
 				 "Malformed Prefix SID attribute - insufficient data (need %zu for attribute header, have %zu remaining in UPDATE)",
 				 headersz, STREAM_READABLE(connection->curr));
-			return bgp_attr_malformed(
-				args, BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-				args->total);
+			return bgp_attr_prefix_sid_malformed(args, BGP_NOTIFY_UPDATE_ATTR_LENG_ERR);
 		}
 
 		type = stream_getc(connection->curr);
@@ -4381,9 +4398,7 @@ enum bgp_attr_parse_ret bgp_attr_prefix_sid(struct bgp_attr_parser_args *args)
 			    type == BGP_PREFIX_SID_SRV6_L3_SERVICE)
 				return BGP_ATTR_PARSE_WITHDRAW;
 
-			return bgp_attr_malformed(args,
-						  BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
-						  args->total);
+			return bgp_attr_prefix_sid_malformed(args, BGP_NOTIFY_UPDATE_ATTR_LENG_ERR);
 		}
 
 		psid_parsed_length += tlv_total_len;
@@ -4409,10 +4424,12 @@ enum bgp_attr_parse_ret bgp_attr_prefix_sid(struct bgp_attr_parser_args *args)
 			*tlv_seen = true;
 		}
 
-		ret = bgp_attr_psid_sub(type, length, args);
+		ret = bgp_attr_psid_sub(type, length, args, &malformed);
 
 		if (ret != BGP_ATTR_PARSE_PROCEED)
 			return ret;
+		if (malformed)
+			return bgp_attr_prefix_sid_malformed(args, malformed);
 	}
 
 	bgp_attr_set(attr, BGP_ATTR_PREFIX_SID);
