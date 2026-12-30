@@ -357,9 +357,14 @@ void bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_select)
 
 void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
+	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
+	bgp_path_info_to_front(dest, pi);
+}
+
+void bgp_path_info_to_front(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
 	struct bgp_path_info *first = bgp_dest_get_bgp_path_info(dest);
 
-	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
 	if (pi == first)
 		return;
 	if (pi->next)

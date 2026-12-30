@@ -3908,6 +3908,52 @@ static void bgp_path_outdated_set(struct bgp_dest *dest, struct bgp_path_info *p
 	bgp_path_info_unsorted(dest, pi);
 }
 
+/*
+ * The administrative distance counts between a redistributed route and one of a
+ * neighbor alone, so three paths can beat each other in a circle, and which of them
+ * the sorted list has in front depends on which one came last. The best path is the
+ * better one of two: the best redistributed route and the best of all others. That
+ * is the first path of the list wherever one path beats all others.
+ */
+static struct bgp_path_info *bgp_best_of_two_kinds(struct bgp *bgp, struct bgp_dest *dest,
+						   struct bgp_path_info *first,
+						   struct bgp_maxpaths_cfg *mpath_cfg, afi_t afi,
+						   safi_t safi)
+{
+	struct bgp_path_info *best[2] = {}, *winner;
+	enum bgp_path_selection_reason reason = bgp_path_selection_none;
+	unsigned int count[2] = {};
+	char pfx_buf[] = "";
+	int equal;
+
+	for (struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (!BGP_PATH_HOLDDOWN(pi) && !bgp_path_peer_down(bgp, pi))
+			count[pi->sub_type == BGP_ROUTE_REDISTRIBUTE]++;
+	/* a circle has three paths, of both kinds */
+	if (!count[0] || !count[1] || count[0] + count[1] < 3)
+		return first;
+
+	for (struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		struct bgp_path_info **of = &best[pi->sub_type == BGP_ROUTE_REDISTRIBUTE];
+
+		if (BGP_PATH_HOLDDOWN(pi) || bgp_path_peer_down(bgp, pi))
+			continue;
+		if (!*of || bgp_path_info_cmp(bgp, pi, *of, &equal, mpath_cfg, false, pfx_buf, afi,
+					      safi, &reason))
+			*of = pi;
+	}
+	winner = bgp_path_info_cmp(bgp, best[1], best[0], &equal, mpath_cfg, false, pfx_buf, afi,
+				   safi, &reason)
+			 ? best[1]
+			 : best[0];
+	if (winner == first)
+		return first;
+
+	winner->reason = reason;
+	bgp_path_info_to_front(dest, winner);
+	return winner;
+}
+
 void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_maxpaths_cfg *mpath_cfg,
 			struct bgp_path_info_pair *result, afi_t afi,
@@ -4244,6 +4290,9 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 		 */
 		if (new_select && bgp_evpn_outdated(new_select))
 			new_select = NULL;
+		if (new_select)
+			new_select = bgp_best_of_two_kinds(bgp, dest, new_select, mpath_cfg, afi,
+							   safi);
 
 		if (new_select) {
 			if (new_select->reason == bgp_path_selection_none)
