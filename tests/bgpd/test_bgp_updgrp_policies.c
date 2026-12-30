@@ -39,7 +39,7 @@ static void check(const char *place, const char *what, bool ok)
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,  &frr_route_map_info,	 &frr_bgp_route_map_info,
-	&frr_bgp_cli_info, &frr_bgp_policy_info,
+	&frr_bgp_cli_info,
 };
 
 #define UNICAST4 "/address-family/ipv4-unicast"

@@ -1693,7 +1693,7 @@ static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
  * again in the new form (one UPDATE replaces a route whose source has a
  * next hop, a route without one stays as it is); readvertise-evpn-routes disable
  * withdraws the routes leaked in from EVPN only, enable advertises them;
- * a new, changed or removed export-route-map derives each route again
+ * a new, changed or removed export-policy derives each route again
  * through the map that holds now (a map's edit reaches the routes through
  * the release step, bgp_policy_step()). Inside the hold of the commit every announcement waits for its release,
  * which derives each route from the final sources: a route the commit adds
@@ -1713,9 +1713,7 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 	bool gw = adv && bgp_model_value_is(fam, "gateway-ip", "enable");
 	bool skip = adv && bgp_model_value_is(fam, "readvertise-evpn-routes", "disable");
 	bool dflt = fam && bgp_model_value_is(fam, "originate-default-route", "enable");
-	const char *rmap = fam && yang_dnode_exists(fam, "export-route-map")
-				   ? yang_dnode_get_string(fam, "export-route-map")
-				   : NULL;
+	const char *rmap = bgp_model_names(fam, "export-policy");
 	bool has_adv = CHECK_FLAG(flags, oi_none | oi_gw);
 
 	if (!adv) {

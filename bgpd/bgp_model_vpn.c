@@ -18,11 +18,9 @@
  * What the model does not build is refused by the shared rules before
  * anything is applied (bgpd/bgp_model_af_rules.c and bgp_model_rules.c):
  * the SRv6 SID, flowspec redirect, and an export without RD, route
- * target or label. The route-maps of the policy are written in the same
- * transition: import-route-map is the map of `route-map vpn import` and
- * of `import vrf route-map`, which share it. An edit of a map alone is
- * applied by the release step inside its commit
- * (bgp_policy_step()).
+ * target or label. export-policy and import-policy are written in the same
+ * transition. An edit of a policy alone is applied by the release step inside
+ * its commit (bgp_policy_step()).
  *
  * The import between instances (import-from-instance, classic
  * `import vrf NAME`) goes through the setters of `import vrf`
@@ -216,12 +214,8 @@ static void vpn_want_of(const struct lyd_node *vpn, struct bgp_vpn_policy_want *
 		want->label_auto = label_auto;
 		want->label = label_auto ? MPLS_LABEL_NONE : label;
 	}
-	if (bgp_model_written(vpn, "export-route-map"))
-		want->rmap_name[BGP_VPN_POLICY_DIR_TOVPN] =
-			yang_dnode_get_string(vpn, "export-route-map");
-	if (bgp_model_written(vpn, "import-route-map"))
-		want->rmap_name[BGP_VPN_POLICY_DIR_FROMVPN] =
-			yang_dnode_get_string(vpn, "import-route-map");
+	want->rmap_name[BGP_VPN_POLICY_DIR_TOVPN] = bgp_model_names(vpn, "export-policy");
+	want->rmap_name[BGP_VPN_POLICY_DIR_FROMVPN] = bgp_model_names(vpn, "import-policy");
 	want->label_per_nexthop = bgp_model_value_is(vpn, "export-label-allocation",
 						     "per-next-hop");
 	if (bgp_model_written(vpn, "export-next-hop")) {

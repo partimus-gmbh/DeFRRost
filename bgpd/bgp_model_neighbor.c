@@ -2680,6 +2680,7 @@ struct peer *bgp_model_dynamic_neighbor_make(struct bgp *bgp, const char *group,
 	/* its owners as for a configured neighbor; it has no session to act on yet */
 	bgp_session_hold_new(peer);
 	neighbor_owners_apply(bgp, &want);
+	bgp_model_names_end();
 	bgp_session_release();
 	/* never reset: the cause peer_create() gave only while it has no family */
 	if (peer_active(peer->connection) == BGP_PEER_ACTIVE)

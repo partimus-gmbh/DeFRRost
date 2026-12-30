@@ -38,7 +38,7 @@ static void check(const char *name, bool ok)
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,  &frr_route_map_info,	 &frr_bgp_route_map_info,
-	&frr_bgp_cli_info, &frr_bgp_policy_info,
+	&frr_bgp_cli_info,
 };
 
 #define BGP	 "/frr-vrf:vrf[name='default']/frr-bgp:bgp"

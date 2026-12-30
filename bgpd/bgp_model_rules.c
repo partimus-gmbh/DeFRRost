@@ -45,7 +45,6 @@
 #include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_dpath.h"
-#include "bgpd/bgp_model_policy_refs.h"
 #include "bgpd/bgp_regex.h"
 /* zebra's table of the EVPN service leaves */
 #include "zebra/zebra_services.h"
@@ -1005,13 +1004,13 @@ static const char *const addpath_others[] = {
 
 /* the condition goes with the advertise-map of its layer (unit_layers_validate()) */
 static const char *const cond_adv_keys[] = {
-	"conditional-advertisement/advertise-route-map",
+	"conditional-advertisement/advertise-policy",
 	NULL,
 };
 
 static const char *const cond_adv_others[] = {
 	"conditional-advertisement/condition",
-	"conditional-advertisement/condition-route-map",
+	"conditional-advertisement/condition-policy",
 	NULL,
 };
 
@@ -1108,8 +1107,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "send-unchanged/as-path", BGP_MODEL_PLAIN),                            \
 		AF_LEAF(f, "send-unchanged/next-hop", BGP_MODEL_NEXT_HOP),                        \
 		AF_LEAF(f, "send-unchanged/med", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "import-route-map", BGP_MODEL_PLAIN),                                  \
-		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN)
+		AF_LEAF(f, "import-policy", BGP_MODEL_PLAIN),                                     \
+		AF_LEAF(f, "export-policy", BGP_MODEL_PLAIN)
 /* unicast, multicast, labeled unicast, VPN and flowspec */
 #define AF_FILTERS(f)                                                                             \
 	AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                                       \
@@ -1126,7 +1125,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 	AF_LEAF(f, "next-hop-self/enabled", BGP_MODEL_NEXT_HOP),                                  \
 		AF_LEAF(f, "next-hop-self/force", BGP_MODEL_NEXT_HOP),                            \
 		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS),                               \
-		AF_LEAF(f, "allow-own-as-route-map", BGP_MODEL_ALLOW_OWN_AS),                     \
+		AF_LEAF(f, "allow-own-as-policy", BGP_MODEL_ALLOW_OWN_AS),                        \
 		AF_LEAF(f, "allow-own-as-only-consecutive", BGP_MODEL_ALLOW_OWN_AS),              \
 		AF_SOO(f, "as2/global-admin"), AF_SOO(f, "as2/local-admin"),                      \
 		AF_SOO(f, "ipv4/global-admin"), AF_SOO(f, "ipv4/local-admin"),                    \
@@ -1143,13 +1142,13 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),                           \
 		AF_LEAF(f, "import-access-list", BGP_MODEL_PLAIN),                                \
 		AF_LEAF(f, "export-access-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "unsuppress-route-map", BGP_MODEL_PLAIN),                              \
-		AF_COND_ADV(f, "advertise-route-map"), AF_COND_ADV(f, "condition"),               \
-		AF_COND_ADV(f, "condition-route-map")
+		AF_LEAF(f, "unsuppress-policy", BGP_MODEL_PLAIN),                                 \
+		AF_COND_ADV(f, "advertise-policy"), AF_COND_ADV(f, "condition"),                  \
+		AF_COND_ADV(f, "condition-policy")
 /* unicast, multicast and labeled unicast */
 #define AF_UNICAST(f)                                                                             \
 	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
-		AF_LEAF(f, "default-originate/route-map", BGP_MODEL_PLAIN),                       \
+		AF_LEAF(f, "default-originate/policy", BGP_MODEL_PLAIN),                          \
 		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
 		AF_LEAF(f, "orf-prefix-list/send", BGP_MODEL_PLAIN),                              \
 		AF_LEAF(f, "orf-prefix-list/receive", BGP_MODEL_PLAIN),                           \
@@ -1190,7 +1189,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 #define AF_UNREACH(f)                                                                             \
 	AF_PREFIX_LIMIT(f), AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),               \
 		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS),                               \
-		AF_LEAF(f, "allow-own-as-route-map", BGP_MODEL_ALLOW_OWN_AS),                     \
+		AF_LEAF(f, "allow-own-as-policy", BGP_MODEL_ALLOW_OWN_AS),                        \
 		AF_LEAF(f, "allow-own-as-only-consecutive", BGP_MODEL_ALLOW_OWN_AS)
 
 /*
@@ -2188,19 +2187,6 @@ bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family
 	return false;
 }
 
-/*
- * The settings the node of the classic CLI of a family has that bgpd does
- * not build in it: refused as not built. A direct prefix-list of flowspec
- * matches no route, whose prefix is the flowspec rule, not an address.
- */
-static const char *const neighbor_af_not_built[] = {
-	AF_PREFIX "ipv4-flowspec/import-prefix-list",
-	AF_PREFIX "ipv4-flowspec/export-prefix-list",
-	AF_PREFIX "ipv6-flowspec/import-prefix-list",
-	AF_PREFIX "ipv6-flowspec/export-prefix-list",
-	NULL,
-};
-
 bool bgp_model_neighbor_not_of_family(const char *path)
 {
 	size_t family = family_prefix_len(path);
@@ -2209,7 +2195,7 @@ bool bgp_model_neighbor_not_of_family(const char *path)
 	const char *name;
 	size_t i;
 
-	if (!family || path_among(neighbor_af_not_built, path))
+	if (!family)
 		return false;
 	/* a family of a neighbor in the table of the families */
 	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
@@ -2350,7 +2336,7 @@ static bool filter_conflict_refused(const struct bgp_model_layers *layers, const
  * remove-private-as, which bgpd applies toward an external session only,
  * external only), next-hop-unchanged against next-hop-self, a
  * prefix-list against an access-list of the same direction, the
- * route-maps of default-originate and allow-own-as only with
+ * policies of default-originate and allow-own-as only with
  * default-originate and allow-own-as, allow-own-as-only-consecutive too, and
  * dampening's suppress-threshold not below its reuse-threshold. A family
  * that is disabled counts: bgpd holds its settings all the same.
@@ -2401,19 +2387,18 @@ static bool family_rules_refused(const struct lyd_node *neighbor,
 								"next-hop-self/force"),
 					       text, size))
 			return true;
-		if (family_leaf_written(layers, family, "default-originate/route-map") &&
+		if (family_leaf_written(layers, family, "default-originate/policy") &&
 		    !family_leaf_true(layers, family, "default-originate/enabled")) {
 			snprintfrr(text, size,
-				   AF_PREFIX "%s/default-originate/route-map: "
+				   AF_PREFIX "%s/default-originate/policy: "
 					     "needs default-originate/enabled true",
 				   family);
 			return true;
 		}
-		if (family_leaf_written(layers, family, "allow-own-as-route-map") &&
+		if (family_leaf_written(layers, family, "allow-own-as-policy") &&
 		    !family_leaf_written(layers, family, "allow-own-as")) {
 			snprintfrr(text, size,
-				   AF_PREFIX "%s/allow-own-as-route-map: needs allow-own-as",
-				   family);
+				   AF_PREFIX "%s/allow-own-as-policy: needs allow-own-as", family);
 			return true;
 		}
 		if (family_leaf_true(layers, family, "allow-own-as-only-consecutive") &&
@@ -2561,7 +2546,7 @@ static bool cond_adv_alone_refused(const char *family, bool advertise, bool cond
 		return false;
 	snprintfrr(text, size,
 		   AF_PREFIX
-		   "%s/conditional-advertisement: condition and condition-route-map are set only beside advertise-route-map",
+		   "%s/conditional-advertisement: condition and condition-policy are set only beside advertise-policy",
 		   family);
 	return true;
 }
@@ -2570,7 +2555,7 @@ static bool cond_adv_alone_refused(const char *family, bool advertise, bool cond
  * The units of each neighbor (either kind) and group entry of inst,
  * layer by layer, whose other leaves the YANG takes without their key: no
  * option of prefix-limit/ without the maximum it belongs to, no condition
- * of conditional-advertisement/ without its advertise-route-map.
+ * of conditional-advertisement/ without its advertise-policy.
  */
 static int unit_layers_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
@@ -4616,7 +4601,7 @@ static const struct lyd_node *evpn_ipvrf_of(const struct lyd_node *vrf, const ch
 /*
  * One family of an IP-VRF (fam: ip-prefix-routes/ipv4 or ipv6): gateway-ip and
  * readvertise-evpn-routes shape the routes that advertise enable sends, so
- * each written (also with its unset value) needs it. export-route-map judges
+ * each written (also with its unset value) needs it. export-policy judges
  * other routes too: evpn_map_waits().
  */
 static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t errmsg_len)
@@ -4637,7 +4622,7 @@ static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t
 /* An IP-VRF with an export map that only the subnet of a bridge domain can give a route. */
 struct evpn_map_ask {
 	const struct lyd_node *ipvrf;
-	/* the first such export-route-map of it, and its place in the order of the tree */
+	/* the first such export-policy of it, and its place in the order of the tree */
 	const struct lyd_node *map;
 	uint order;
 	/* a bridge domain of the tenant advertises its subnet */
@@ -4645,17 +4630,17 @@ struct evpn_map_ask {
 };
 
 /*
- * The export-route-map of the family fam of an IP-VRF, where the family itself has
+ * The export-policy of the family fam of an IP-VRF, where the family itself has
  * no route for it: neither the routes of the tenant nor a default route. NULL for
  * none and where it has one.
  */
 static const struct lyd_node *evpn_map_waits(const struct lyd_node *fam)
 {
-	if (!fam || !yang_dnode_exists(fam, "export-route-map") ||
+	if (!fam || !yang_dnode_exists(fam, "export-policy") ||
 	    bgp_model_value_is(fam, "advertise", "enable") ||
 	    bgp_model_value_is(fam, "originate-default-route", "enable"))
 		return NULL;
-	return yang_dnode_get(fam, "export-route-map");
+	return bgp_model_item_next(fam, "export-policy", NULL);
 }
 
 static int evpn_map_ask_cmp(const void *a, const void *b)
@@ -5192,41 +5177,8 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, char *errmsg, size_
 	return ret;
 }
 
-/* The modules of the policy objects a binding names, in bgp_model_validate_on. */
-static const char *const policy_modules[] = {
-	"frr-route-map",
-	"frr-filter",
-	"frr-bgp-policy",
-};
-
 /*
- * Whether every change of changes (NULL: unknown) is of a policy object:
- * the rules of the instances read no policy object, so on such a commit
- * only the references of the bound maps can change their result.
- */
-static bool policy_changes_only(const struct nb_config_cbs *changes)
-{
-	struct nb_config_cb *cb;
-	const char *module;
-	size_t at;
-
-	if (!changes || RB_EMPTY(nb_config_cbs, changes))
-		return false;
-	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
-		module = lyd_owner_module(cb->dnode)->name;
-		for (at = 0; at < array_size(policy_modules); at++)
-			if (!strcmp(module, policy_modules[at]))
-				break;
-		if (at == array_size(policy_modules))
-			return false;
-	}
-	return true;
-}
-
-/*
- * The references of the maps the bindings name first
- * (bgp_model_policy_refs_validate()), alone on a commit that changes
- * policy objects only. Then /frr-bgp:bgp: what bgpd does not build of
+ * First /frr-bgp:bgp: what bgpd does not build of
  * all-instances, its interfaces, each view. Then the BGP of each vrf entry
  * (vrfs_validate()), the addresses and the ranges that vrf default and
  * the views share, the interface
@@ -5244,12 +5196,8 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	const struct lyd_node *base = bgp_model_base(tree);
 	const struct lyd_node *all = top ? yang_dnode_get(top, "all-instances") : NULL;
 	const struct lyd_node *view;
-	int ret;
+	int ret = NB_OK;
 
-	/* a binding not built yet is refused by its path after its map is found sound */
-	ret = bgp_model_policy_refs_validate(tree, errmsg, errmsg_len);
-	if (ret != NB_OK || policy_changes_only(changes))
-		return ret;
 	if (top) {
 		ret = mrt_dump_validate(all, errmsg, errmsg_len);
 		if (ret == NB_OK)
@@ -5296,10 +5244,9 @@ const char *const bgp_model_validate_on[] = {
 	BGP_MODEL_SERVICES "/evpn",
 	BGP_MODEL_SERVICES "/domain",
 	BGP_MODEL_SERVICES "/vpls",
-	/* the maps and lists a binding names (bgp_model_policy_refs_validate()) */
-	"/frr-route-map:lib",
-	"/frr-filter:lib",
-	"/frr-bgp-policy:bgp-policy",
+	/* the names that bgpd shows for a community (frr_bgp_info) */
+	"/frr-policy:policy/community-alias",
+	"/frr-policy:policy/large-community-alias",
 	NULL,
 };
 

@@ -284,7 +284,7 @@ static const struct place {
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,  &frr_route_map_info,	 &frr_bgp_route_map_info,
-	&frr_bgp_cli_info, &frr_bgp_policy_info,
+	&frr_bgp_cli_info,
 };
 
 #define MAP	 "/frr-route-map:lib/route-map[name=%pSX]"

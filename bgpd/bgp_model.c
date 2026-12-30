@@ -11,7 +11,7 @@
  * with the instances bgpd runs and calls the setters of the configuration
  * API (bgp_global_cfg.h) where they differ. What bgpd refuses is refused
  * by the validation of the candidate, before anything is applied. The
- * route-maps and lists of the transaction reach their hooks inside the
+ * policies and lists of the transaction reach their release step inside the
  * same commit, after the tree (bgp_model_transaction_applied()).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -31,8 +31,12 @@
 /* no label */
 #include "mpls.h"
 #include "northbound.h"
+#include "policy_change.h"
 #include "policy_hold.h"
+#include "policy_render.h"
+#include "policy_value_set.h"
 #include "printfrr.h"
+#include "stream.h"
 #include "vrf.h"
 #include "yang.h"
 
@@ -40,6 +44,7 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_dump.h"
 /* the malformed route handling of the process */
@@ -95,6 +100,38 @@ static bool written(const struct lyd_node *inst, const char *path)
 static bool written_itself(const struct lyd_node *inst, const char *path)
 {
 	return bgp_model_written_itself(inst, path);
+}
+
+/* the texts of more than one name, a dynamic array of dynamic arrays */
+static char **names_texts;
+
+const char *bgp_model_names(const struct lyd_node *inst, const char *path)
+{
+	const struct lyd_node *first = bgp_model_item_next(inst, path, NULL), *item;
+	char *text = NULL;
+
+	if (!first)
+		return NULL;
+	if (!bgp_model_item_next(inst, path, first))
+		return lyd_get_value(first);
+	for (item = first; item; item = bgp_model_item_next(inst, path, item))
+		darr_in_strcatf(text, "%s%s", item == first ? "" : " ", lyd_get_value(item));
+	*darr_append(names_texts) = text;
+	return text;
+}
+
+const char *bgp_model_inherited_names(const struct bgp_model_layers *layers, const char *path)
+{
+	return bgp_model_names(bgp_model_inherited(layers, path), path);
+}
+
+void bgp_model_names_end(void)
+{
+	uint i;
+
+	for (i = 0; i < darr_len(names_texts); i++)
+		darr_free(names_texts[i]);
+	darr_free(names_texts);
 }
 
 static uint32_t number(const struct lyd_node *inst, const char *path, uint32_t dflt)
@@ -487,7 +524,7 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .set_out = bgp_instance_client_to_client_reflection_unset,
 	  .unset_out = bgp_instance_client_to_client_reflection_set },
 	{ .path = "route-reflection/apply-outbound-set-actions",
-	  .dflt = false,
+	  .dflt = true,
 	  .flag = BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY,
 	  .set_out = bgp_instance_rr_allow_outbound_policy_set,
 	  .unset_out = bgp_instance_rr_allow_outbound_policy_unset },
@@ -896,7 +933,7 @@ static const struct bgp_model_choice bgp_model_choices[] = {
 	  .dflt = 0,
 	  .get = get_default_shutdown,
 	  .set = set_default_shutdown },
-	{ .path = "default-originate/set-only-route-map",
+	{ .path = "default-originate/set-only-policy",
 	  .names = { "require-route", "unconditional" },
 	  .dflt = 0,
 	  .get = get_setonly_unconditional,
@@ -2293,6 +2330,7 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_bmp_instances_apply(new);
 	/* RPKI: of the VRFs, whose instances run */
 	hook_call(bgp_model_rpki_apply, new);
+	bgp_model_names_end();
 }
 
 /* the commit of the transaction holds bgpd (bgp_model_commit_apply()) until it is applied */
@@ -2340,8 +2378,8 @@ static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_
 }
 
 /*
- * The transaction is applied: the route-maps and lists it changed reach
- * their hooks here, once per name (policy_hold_dispatch()), inside the
+ * The transaction is applied: the policies and lists it changed reach the
+ * release step here, all at once (policy_hold_dispatch()), inside the
  * hold of the commit, so that a session action they need (an inbound
  * replay, a reset where the peer can neither resend nor stores) is one
  * action with the other changes of the commit. A transaction of policy
@@ -2383,11 +2421,80 @@ static void bgp_model_object_finish(struct nb_cb_apply_finish_args *args)
 	bgp_model_commit_apply(running_config->dnode, args->tree, args->dnode);
 }
 
+/* The aliases of one list: its name, and its one value as text. */
+static struct community_alias_value *aliases_add(struct community_alias_value *values,
+						 const struct lyd_node *policy, const char *list,
+						 enum policy_kind kind)
+{
+	const struct lyd_node *entry;
+
+	LY_LIST_FOR (policy ? lyd_child(policy) : NULL, entry) {
+		struct community_alias_value *new;
+		struct policy_value_set *set;
+		uint32_t part[3];
+		uint16_t half[2];
+		const uint8_t *at;
+		bool open;
+
+		if (strcmp(entry->schema->name, list))
+			continue;
+		set = policy_render_communities(policy_render_child(entry, "value"), kind);
+		if (!set)
+			continue;
+		at = policy_value_set_member(set, 0, &open);
+		new = darr_append(values);
+		new->alias = policy_render_leaf(entry, "name");
+		if (kind == POLICY_LARGE_COMMUNITIES) {
+			at = ptr_get_be32(ptr_get_be32(at, &part[0]), &part[1]);
+			ptr_get_be32(at, &part[2]);
+			new->community = darr_sprintf("%u:%u:%u", part[0], part[1], part[2]);
+		} else {
+			ptr_get_be16(ptr_get_be16(at, &half[0]), &half[1]);
+			new->community = darr_sprintf("%u:%u", half[0], half[1]);
+		}
+		policy_value_set_free(set);
+	}
+	return values;
+}
+
+/*
+ * The names that a show prints for a community, before the first callback of a
+ * commit. A policy that asks for an alias has its value from /policy. They are
+ * built together: two of them can change places.
+ */
+static void bgp_model_apply_ahead(const struct nb_config_cbs *changes, const struct lyd_node *tree)
+{
+	struct policy_change *all = policy_names_gather(changes, tree, "frr-policy");
+	struct community_alias_value *values = NULL;
+	const struct lyd_node *policy;
+	bool aliases = false;
+	uint i;
+
+	for (i = 0; i < darr_len(all); i++) {
+		const char *list = all[i].policy->schema->name;
+
+		aliases |= !strcmp(list, "community-alias") ||
+			   !strcmp(list, "large-community-alias");
+	}
+	darr_free(all);
+	if (!aliases)
+		return;
+
+	policy = tree ? yang_dnode_get(tree, "/frr-policy:policy") : NULL;
+	values = aliases_add(values, policy, "community-alias", POLICY_COMMUNITIES);
+	values = aliases_add(values, policy, "large-community-alias", POLICY_LARGE_COMMUNITIES);
+	bgp_community_aliases_replace(values, darr_len(values));
+	for (i = 0; i < darr_len(values); i++)
+		darr_free(values[i].community);
+	darr_free(values);
+}
+
 const struct frr_yang_module_info frr_bgp_info = {
 	.name = "frr-bgp",
 	.validate_candidate = bgp_model_validate_candidate,
 	/* a vrf entry's identity is a node of frr-services */
 	.validate_on = bgp_model_validate_on,
+	.apply_ahead = bgp_model_apply_ahead,
 	.nodes = {
 		{
 			.xpath = BGP_MODEL_TOP,
@@ -2554,7 +2661,6 @@ const struct frr_yang_module_info frr_services_bgpd_info = {
  */
 static const char *const bgp_config_xpaths[] = {
 	BGP_MODEL_TOP,
-	"/frr-bgp-policy:bgp-policy",
 	BGP_MODEL_VRF "/linux-vrf",
 	/* the rules of the families and of the leaking read it, and the musts of the services */
 	BGP_MODEL_VRF "/type",

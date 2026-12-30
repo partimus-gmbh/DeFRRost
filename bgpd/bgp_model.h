@@ -237,8 +237,8 @@ enum bgp_model_unit {
 	BGP_MODEL_UNIT_PREFIX_LIMIT,
 	BGP_MODEL_UNIT_ADDPATH,
 	/*
-	 * Below a family container: conditional-advertisement/advertise-route-map
-	 * keys the condition and condition-route-map beside it (one classic
+	 * Below a family container: conditional-advertisement/advertise-policy
+	 * keys the condition and condition-policy beside it (one classic
 	 * command sets all three).
 	 */
 	BGP_MODEL_UNIT_COND_ADV,
@@ -374,6 +374,18 @@ extern bool bgp_model_inherited_is(const struct bgp_model_layers *layers, const 
  */
 extern const struct lyd_node *bgp_model_item_next(const struct lyd_node *layer, const char *path,
 						  const struct lyd_node *at);
+
+/*
+ * The names of the leaf-list at path below inst, in their order, as one text
+ * with a space between them: what a binding of bgpd holds (bgp_policy_bind.h).
+ * NULL where inst does not write it. It is there until the tree of the commit
+ * is applied (bgp_model_names_end()), bgpd/bgp_model.c.
+ */
+extern const char *bgp_model_names(const struct lyd_node *inst, const char *path);
+/* The same of the layer that a neighbor has the leaf-list from. */
+extern const char *bgp_model_inherited_names(const struct bgp_model_layers *layers,
+					     const char *path);
+extern void bgp_model_names_end(void);
 
 /*
  * The rules of a neighbor on its resolved values: whether they refuse, and
@@ -1009,9 +1021,9 @@ extern void bgp_model_evpn_waiting(const struct lyd_node *root,
 /* gateway-ip or readvertise-evpn-routes written while advertise is not enable */
 #define BGP_MODEL_EVPN_NO_ADVERTISE                                                               \
 	"this setting shapes the advertised IP prefix routes: write advertise enable in the family"
-/* export-route-map written where the family has no route for it (evpn_maps_validate()) */
+/* export-policy written where the family has no route for it (evpn_maps_validate()) */
 #define BGP_MODEL_EVPN_MAP_NO_ROUTE                                                               \
-	"the map has no IP prefix route to judge: write enable for advertise or "                 \
+	"the policy has no IP prefix route to judge: write enable for advertise or "              \
 	"originate-default-route in the family, or for advertise-subnet-prefix-route in a "       \
 	"bridge domain of the vrf"
 /* behind "rd RD is in A and in B: " */

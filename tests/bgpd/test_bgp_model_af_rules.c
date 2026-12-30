@@ -183,6 +183,11 @@ static void not_of_family(const char *name, const char *json, const char *node)
 }
 
 /* The BGP of vrf default with its AS and body. */
+/* the policy RM, which accepts every route */
+#define POLICY_RM                                                                                 \
+	"\"frr-policy:policy\":{\"policy-statement\":[{\"name\":\"RM\",\"entry\":["               \
+	"{\"name\":\"1\",\"action\":{\"type\":\"accept\"}}]}]}"
+
 #define BGP(body)                                                                                 \
 	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
 	"\"autonomous-system\":65001," body "}}]}"
@@ -574,12 +579,12 @@ static void walk_cases(void)
 	refused("walk: the default value written itself",
 		BGP(AF("\"ipv4-unicast\":{\"srv6-sid-export\":{\"behavior-dt46\":false}}")),
 		BASE_AF "ipv4-unicast/srv6-sid-export/behavior-dt46: " BGP_MODEL_NOT_BUILT);
-	refused("walk: the route-map of the SRv6 SID of the global table",
-		"{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM\"}]},"
+	refused("walk: the policy of the SRv6 SID of the global table",
+		"{" POLICY_RM ","
 		"\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001," AF(
-			"\"ipv4-unicast\":{\"srv6-sid-export\":{\"route-map\":\"RM\"}}") "}}]}",
-		BASE_AF "ipv4-unicast/srv6-sid-export/route-map: " BGP_MODEL_NOT_BUILT);
+			"\"ipv4-unicast\":{\"srv6-sid-export\":{\"policy\":[\"RM\"]}}") "}}]}",
+		BASE_AF "ipv4-unicast/srv6-sid-export/policy[.='RM']: " BGP_MODEL_NOT_BUILT);
 	accepted("walk: a network of vrf default with backdoor",
 		 BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")));
 	refused("walk: a leaf of a view",
@@ -690,11 +695,11 @@ static void host_bit_cases(void)
 	"\"network\":{\"" name "\":[{\"administrator\":" admin ",\"assigned-number\":7," p        \
 	",\"label\":100}]}"
 
-/* the leaf of a binding naming the route-map RM, which with_maps() puts into the tree */
-#define RMAP_RM ",\"route-map\":\"RM\""
+/* the leaf-list of a binding naming the policy RM, which with_policies() puts into the tree */
+#define NAMES_RM ",\"policy\":[\"RM\"]"
 #define RD_ENTRY_RM(name, admin, p)                                                               \
 	"\"network\":{\"" name "\":[{\"administrator\":" admin ",\"assigned-number\":7," p        \
-	",\"label\":100" RMAP_RM "}]}"
+	",\"label\":100" NAMES_RM "}]}"
 
 #define VPN_RD(kind, admin)                                                                       \
 	"\"vpn-leaking\":{\"export-route-distinguisher\":{\"" kind "\":{\"administrator\":" admin \
@@ -741,12 +746,12 @@ static const struct {
 	{ "unreachable-prefix-announcement/drop",
 	  "\"unreachable-prefix-announcement\":{\"drop\":true}" },
 	{ "prefer-global-next-hop", "\"prefer-global-next-hop\":true" },
-	{ "rib-route-map", "\"rib-route-map\":\"RM\"" },
+	{ "rib-policy", "\"rib-policy\":[\"RM\"]" },
 	{ "network", ENTRY4("network", ""), ENTRY6("network", ""), "network" },
 	{ "network/label-index", ENTRY4("network", ",\"label-index\":5"),
 	  ENTRY6("network", ",\"label-index\":5"), "network" },
 	{ "network/backdoor", ENTRY4("network", ",\"backdoor\":true"), NULL, "network" },
-	{ "network/route-map", ENTRY4("network", RMAP_RM), ENTRY6("network", RMAP_RM), "network" },
+	{ "network/policy", ENTRY4("network", NAMES_RM), ENTRY6("network", NAMES_RM), "network" },
 	{ "aggregate", ENTRY4("aggregate", ""), ENTRY6("aggregate", ""), "aggregate" },
 	{ "aggregate/as-set", ENTRY4("aggregate", ",\"as-set\":true"),
 	  ENTRY6("aggregate", ",\"as-set\":true"), "aggregate" },
@@ -756,10 +761,10 @@ static const struct {
 	  ENTRY6("aggregate", ",\"origin\":\"igp\""), "aggregate" },
 	{ "aggregate/matching-med-only", ENTRY4("aggregate", ",\"matching-med-only\":true"),
 	  ENTRY6("aggregate", ",\"matching-med-only\":true"), "aggregate" },
-	{ "aggregate/route-map", ENTRY4("aggregate", RMAP_RM), ENTRY6("aggregate", RMAP_RM),
+	{ "aggregate/policy", ENTRY4("aggregate", NAMES_RM), ENTRY6("aggregate", NAMES_RM),
 	  "aggregate" },
-	{ "aggregate/suppress-route-map", ENTRY4("aggregate", ",\"suppress-route-map\":\"RM\""),
-	  ENTRY6("aggregate", ",\"suppress-route-map\":\"RM\""), "aggregate" },
+	{ "aggregate/suppress-policy", ENTRY4("aggregate", ",\"suppress-policy\":[\"RM\"]"),
+	  ENTRY6("aggregate", ",\"suppress-policy\":[\"RM\"]"), "aggregate" },
 	{ "aggregate/unreachable-prefix-announcement/enabled", ENTRY4("aggregate", AGGR_UPA("")),
 	  ENTRY6("aggregate", AGGR_UPA("")), "aggregate" },
 	{ "aggregate/unreachable-prefix-announcement/drop",
@@ -785,15 +790,15 @@ static const struct {
 	{ "redistribute-table-direct/metric",
 	  REDIST("redistribute-table-direct", "\"table-id\":10"), NULL,
 	  "redistribute-table-direct" },
-	{ "redistribute/route-map", REDIST("redistribute", "\"protocol\":\"static\"" RMAP_RM),
-	  NULL, "redistribute" },
-	{ "redistribute-ospf-instance/route-map",
-	  REDIST("redistribute-ospf-instance", "\"instance\":2" RMAP_RM), NULL,
+	{ "redistribute/policy", REDIST("redistribute", "\"protocol\":\"static\"" NAMES_RM), NULL,
+	  "redistribute" },
+	{ "redistribute-ospf-instance/policy",
+	  REDIST("redistribute-ospf-instance", "\"instance\":2" NAMES_RM), NULL,
 	  "redistribute-ospf-instance" },
-	{ "redistribute-table/route-map", REDIST("redistribute-table", "\"table-id\":10" RMAP_RM),
+	{ "redistribute-table/policy", REDIST("redistribute-table", "\"table-id\":10" NAMES_RM),
 	  NULL, "redistribute-table" },
-	{ "redistribute-table-direct/route-map",
-	  REDIST("redistribute-table-direct", "\"table-id\":10" RMAP_RM), NULL,
+	{ "redistribute-table-direct/policy",
+	  REDIST("redistribute-table-direct", "\"table-id\":10" NAMES_RM), NULL,
 	  "redistribute-table-direct" },
 	{ "distance-by-source", ENTRY4("distance-by-source", ",\"distance\":100"),
 	  ENTRY6("distance-by-source", ",\"distance\":100"), "distance-by-source" },
@@ -824,11 +829,11 @@ static const struct {
 	{ "network/rd-as4/esi", NULL, NULL, NULL, EVPN_ENTRY_ESI("rd-as4", "65000", P6) },
 	{ "network/rd-as4/gateway-ip", NULL, NULL, NULL, EVPN_ENTRY("rd-as4", "65000", P6, GW6) },
 	{ "network/rd-as4/router-mac", NULL, NULL, NULL, EVPN_ENTRY("rd-as4", "65000", P6, GW6) },
-	{ "network/rd-as2/route-map", RD_ENTRY_RM("rd-as2", "65000", P4),
+	{ "network/rd-as2/policy", RD_ENTRY_RM("rd-as2", "65000", P4),
 	  RD_ENTRY_RM("rd-as2", "65000", P6), NULL },
-	{ "network/rd-ipv4/route-map", RD_ENTRY_RM("rd-ipv4", "\"192.0.2.1\"", P4),
+	{ "network/rd-ipv4/policy", RD_ENTRY_RM("rd-ipv4", "\"192.0.2.1\"", P4),
 	  RD_ENTRY_RM("rd-ipv4", "\"192.0.2.1\"", P6), NULL },
-	{ "network/rd-as4/route-map", RD_ENTRY_RM("rd-as4", "65000", P4),
+	{ "network/rd-as4/policy", RD_ENTRY_RM("rd-as4", "65000", P4),
 	  RD_ENTRY_RM("rd-as4", "65000", P6), NULL },
 	/* with what the rules ask beside each */
 	{ "vpn-leaking/export-to-vpn", VPN_EXPORT },
@@ -851,8 +856,8 @@ static const struct {
 	{ "vpn-leaking/export-label", "\"vpn-leaking\":{\"export-label\":100}" },
 	{ "vpn-leaking/export-label-allocation",
 	  "\"vpn-leaking\":{\"export-label-allocation\":\"per-vrf\"}" },
-	{ "vpn-leaking/export-route-map", "\"vpn-leaking\":{\"export-route-map\":\"RM\"}" },
-	{ "vpn-leaking/import-route-map", "\"vpn-leaking\":{\"import-route-map\":\"RM\"}" },
+	{ "vpn-leaking/export-policy", "\"vpn-leaking\":{\"export-policy\":[\"RM\"]}" },
+	{ "vpn-leaking/import-policy", "\"vpn-leaking\":{\"import-policy\":[\"RM\"]}" },
 	{ "vpn-leaking/evpn-route-next-hop",
 	  "\"vpn-leaking\":{\"evpn-route-next-hop\":\"direct\"}" },
 	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
@@ -924,15 +929,14 @@ static void first_node(const char *path, char *node, size_t size)
 }
 
 /*
- * json (a tree of one module, from its first brace on) with the route-map
+ * json (a tree of one module, from its first brace on) with the policy
  * RM beside it where it names RM, into buf.
  */
-static const char *with_maps(const char *json, char *buf, size_t size)
+static const char *with_policies(const char *json, char *buf, size_t size)
 {
 	if (!strstr(json, "\"RM\""))
 		return json;
-	snprintfrr(buf, size, "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM\"}]},%s",
-		   json + 1);
+	snprintfrr(buf, size, "{" POLICY_RM ",%s", json + 1);
 	return buf;
 }
 
@@ -987,7 +991,7 @@ static void built_cases(void)
 			if (has_row_in(bgp_model_af_built, built_leaves[i].path, af,
 				       BGP_MODEL_AF_IN_BASE)) {
 				snprintfrr(json, sizeof(json), BGP(AF("\"%s\":{%s}")), fam, data);
-				ok = rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+				ok = rules_on(with_policies(json, whole, sizeof(whole)), errmsg,
 					      sizeof(errmsg)) == NB_OK &&
 				     ok;
 				places++;
@@ -996,7 +1000,7 @@ static void built_cases(void)
 				       BGP_MODEL_AF_IN_VIEW)) {
 				snprintfrr(json, sizeof(json), TOP(VIEW(AF("\"%s\":{%s}"))), fam,
 					   data);
-				ok = rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+				ok = rules_on(with_policies(json, whole, sizeof(whole)), errmsg,
 					      sizeof(errmsg)) == NB_OK &&
 				     ok;
 				places++;
@@ -1006,7 +1010,7 @@ static void built_cases(void)
 				       BGP_MODEL_AF_IN_TENANT)) {
 				snprintfrr(json, sizeof(json), TENANT_RUNS(AF("\"%s\":{%s}")), fam,
 					   data);
-				ok = rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+				ok = rules_on(with_policies(json, whole, sizeof(whole)), errmsg,
 					      sizeof(errmsg)) == NB_OK &&
 				     ok;
 				places++;
@@ -1267,7 +1271,7 @@ static void labeled_cases(void)
 			places++;
 			snprintfrr(json, sizeof(json), TOP(VIEW(AF("\"%s\":{%s}"))), fam, data);
 			snprintfrr(node, sizeof(node), "view v1: " VIEW_AF "%s/%s", fam, below);
-			if (rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+			if (rules_on(with_policies(json, whole, sizeof(whole)), errmsg,
 				     sizeof(errmsg)) != NB_ERR_VALIDATION ||
 			    !strstr(errmsg, node) || !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
 				printf("%s in %s of a view: %s\n", built_leaves[i].path, fam,
@@ -1276,7 +1280,7 @@ static void labeled_cases(void)
 			}
 			snprintfrr(json, sizeof(json), TENANT(AF("\"%s\":{%s}")), fam, data);
 			snprintfrr(node, sizeof(node), TENANT_AF "%s/%s", fam, below);
-			if (rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+			if (rules_on(with_policies(json, whole, sizeof(whole)), errmsg,
 				     sizeof(errmsg)) != NB_ERR_VALIDATION ||
 			    !strstr(errmsg, node) || !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
 				printf("%s in %s of a tenant: %s\n", built_leaves[i].path, fam,

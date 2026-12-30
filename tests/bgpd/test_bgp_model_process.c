@@ -21,7 +21,7 @@
 #include "policy_hold.h"
 #include "privs.h"
 #include "qobj.h"
-#include "routemap.h"
+#include "policy_module.h"
 #include "vrf.h"
 #include "vty.h"
 #include "yang.h"
@@ -49,13 +49,12 @@ __attribute__((weak)) struct event_loop *master;
 
 /*
  * bgpd's rules, whose callbacks the commit runs by hand (model_applied()),
- * and the route-maps, whose callbacks of the library the northbound runs
- * as in bgpd.
+ * and the policies, whose callbacks of the library the northbound runs as in
+ * bgpd.
  */
 static const struct frr_yang_module_info *const modules[] = {
+	&frr_policy_info,
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
-	&frr_route_map_info,
 };
 
 static const struct frr_yang_module_info *const *modules_run = modules;

@@ -123,8 +123,11 @@ static void refused(const char *name, const char *json, const char *want)
 #define SVC_DOM(evpn)	   SVC_DOM_L3(evpn, UL)
 #define SVC_DOM_BASE(evpn) SVC_DOM_L3(evpn, BASE(""))
 #define TREE(a)		   "{" a "}"
-/* the route-map rm1, an empty one */
-#define RM1 "\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"rm1\"}]}"
+/* the policies rm1 and rm2, which accept every route */
+#define ACCEPTS(name)                                                                             \
+	"{\"name\":\"" name "\",\"entry\":["                                                      \
+	"{\"name\":\"1\",\"action\":{\"type\":\"accept\"}}]}"
+#define RM1 "\"frr-policy:policy\":{\"policy-statement\":[" ACCEPTS("rm1") "," ACCEPTS("rm2") "]}"
 /* the tenant t1, open for more */
 #define TENANT1 "{\"name\":\"t1\",\"type\":\"tenant\""
 /* the vrf t1 with body, beside vrf default as the underlay */
@@ -144,13 +147,13 @@ static void refused(const char *name, const char *json, const char *want)
 	"{\"name\":\"" name                                                                       \
 	"\",\"vrf\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":" vni evpn "}}]}"
 #define VPLS(list) ",\"vpls\":[" list "]"
-/* the IP-VRF of t1 with the map rm1 for IPv4, other leaves of it and the family IPv6 */
+/* the IP-VRF of t1 with the policy rm1 for IPv4, other leaves of it and the family IPv6 */
 #define MAP_IPVRF(leaves, ipv6)                                                                   \
 	IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{" leaves                           \
-	       "\"export-route-map\":\"rm1\"}" ipv6 "}")
+	       "\"export-policy\":[\"rm1\"]}" ipv6 "}")
 /* the text of the refusal of an export map that has nothing to judge */
 #define MAP_NO_ROUTE                                                                              \
-	"the map has no IP prefix route to judge: write enable for advertise or "                 \
+	"the policy has no IP prefix route to judge: write enable for advertise or "              \
 	"originate-default-route in the family, or for advertise-subnet-prefix-route in a "       \
 	"bridge domain of the vrf"
 
@@ -445,44 +448,49 @@ static void advertise_cases(void)
 				       "\"enable\",\"gateway-ip\":\"enable\"},\"ipv6\":{\"gateway-ip\":"
 				       "\"enable\"}}"))),
 		X_IPVRF "/evpn/ip-prefix-routes/ipv6/gateway-ip: " BGP_MODEL_EVPN_NO_ADVERTISE);
-	refused("advertise: export-route-map without advertise",
+	refused("advertise: export-policy without advertise",
 		TREE(RM1 "," SVC() BT1L(BASE(""),
 					IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
-					       "\"export-route-map\":\"rm1\"}}"))),
-		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
-	refused("advertise: export-route-map with advertise disable",
+					       "\"export-policy\":[\"rm1\"]}}"))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-policy[.='rm1']: " MAP_NO_ROUTE);
+	refused("advertise: export-policy of two names without advertise",
+		TREE(RM1 "," SVC() BT1L(BASE(""),
+					IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+					       "\"export-policy\":[\"rm1\",\"rm2\"]}}"))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-policy[.='rm1']: " MAP_NO_ROUTE);
+	refused("advertise: export-policy with advertise disable",
 		TREE(RM1 "," SVC() BT1L(BASE(""),
 					IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv6\":{"
 					       "\"advertise\":\"disable\","
-					       "\"export-route-map\":\"rm1\"}}"))),
-		X_IPVRF "/evpn/ip-prefix-routes/ipv6/export-route-map: " MAP_NO_ROUTE);
-	accepted("advertise: export-route-map with advertise enable, with and without gateway-ip",
+					       "\"export-policy\":[\"rm1\"]}}"))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv6/export-policy[.='rm1']: " MAP_NO_ROUTE);
+	accepted("advertise: export-policy with advertise enable, with and without gateway-ip",
 		 TREE(RM1 "," SVC()
 			      BT1L(BASE(""),
 				   IPVRF_("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
-					  "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"},"
+					  "\"advertise\":\"enable\",\"export-policy\":[\"rm1\"]},"
 					  "\"ipv6\":{\"advertise\":\"enable\",\"gateway-ip\":\"enable\","
-					  "\"export-route-map\":\"rm1\"}}"))));
-	accepted("advertise: export-route-map with originate-default-route alone",
+					  "\"export-policy\":[\"rm1\"]}}"))));
+	accepted("advertise: export-policy with originate-default-route alone",
 		 TREE(RM1 "," SVC() BT1L(BASE(""), MAP_IPVRF("\"originate-default-route\":"
 							     "\"enable\",",
 							     ""))));
-	refused("advertise: export-route-map, the default route is of the other family",
+	refused("advertise: export-policy, the default route is of the other family",
 		TREE(RM1 "," SVC() BT1L(BASE(""), MAP_IPVRF("", ",\"ipv6\":{\"originate-default-"
 								"route\":\"enable\"}"))),
-		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
-	accepted("advertise: export-route-map with the subnet of a bridge domain alone",
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-policy[.='rm1']: " MAP_NO_ROUTE);
+	accepted("advertise: export-policy with the subnet of a bridge domain alone",
 		 TREE(RM1 "," SVC(VPLS(BD("bd100", "100",
 					  ",\"advertise-subnet-prefix-route\":"
 					  "\"enable\"")))
-			      BT1L(BASE(""), MAP_IPVRF("", ",\"ipv6\":{\"export-route-map\":"
-							   "\"rm1\"}"))));
-	refused("advertise: export-route-map with a bridge domain that keeps its subnet",
+			      BT1L(BASE(""), MAP_IPVRF("", ",\"ipv6\":{\"export-policy\":"
+							   "[\"rm1\"]}"))));
+	refused("advertise: export-policy with a bridge domain that keeps its subnet",
 		TREE(RM1 "," SVC(VPLS(BD("bd100", "100",
 					 ",\"advertise-subnet-prefix-route\":"
 					 "\"disable\""))) BT1L(BASE(""), MAP_IPVRF("", ""))),
-		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
-	refused("advertise: export-route-map with the subnet of another tenant",
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-policy[.='rm1']: " MAP_NO_ROUTE);
+	refused("advertise: export-policy with the subnet of another tenant",
 		TREE(RM1 "," SVC(VPLS("{\"name\":\"bd100\",\"vrf\":\"default\",\"domain\":[{"
 				      "\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 				      "\"advertise-subnet-prefix-route\":\"enable\"}}]}"))
@@ -491,8 +499,8 @@ static void advertise_cases(void)
 					  "\"l3vni\":4000") "}}," TENANT1
 							    ",\"frr-services:l3vpn\":{" MAP_IPVRF(
 								    "", "") "}}")),
-		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map: " MAP_NO_ROUTE);
-	refused("advertise: gateway-ip with originate-default-route and an export-route-map",
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-policy[.='rm1']: " MAP_NO_ROUTE);
+	refused("advertise: gateway-ip with originate-default-route and an export-policy",
 		TREE(RM1 "," SVC() BT1L(BASE(""), MAP_IPVRF("\"originate-default-route\":\"enable\","
 							    "\"gateway-ip\":\"enable\",",
 							    ""))),

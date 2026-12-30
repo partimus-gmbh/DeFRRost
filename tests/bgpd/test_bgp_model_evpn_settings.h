@@ -109,8 +109,8 @@ static const struct setting settings[] = {
 	  "'route-target':{'export':{'auto-route-target-format':'rfc8365'}}", 1 },
 	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv4/advertise",
 	  "'ip-prefix-routes':{'ipv4':{'advertise':'enable'}}", 1 },
-	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-route-map",
-	  "'ip-prefix-routes':{'ipv4':{'advertise':'enable','export-route-map':'rm1'}}", 2 },
+	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-policy",
+	  "'ip-prefix-routes':{'ipv4':{'advertise':'enable','export-policy':['rm1']}}", 2 },
 	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv4/gateway-ip",
 	  "'ip-prefix-routes':{'ipv4':{'advertise':'enable','gateway-ip':'enable'}}", 2 },
 	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv4/readvertise-evpn-routes",
@@ -120,8 +120,8 @@ static const struct setting settings[] = {
 	  "'ip-prefix-routes':{'ipv4':{'originate-default-route':'enable'}}", 1 },
 	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv6/advertise",
 	  "'ip-prefix-routes':{'ipv6':{'advertise':'enable'}}", 1 },
-	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-route-map",
-	  "'ip-prefix-routes':{'ipv6':{'advertise':'enable','export-route-map':'rm1'}}", 2 },
+	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-policy",
+	  "'ip-prefix-routes':{'ipv6':{'advertise':'enable','export-policy':['rm1']}}", 2 },
 	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv6/gateway-ip",
 	  "'ip-prefix-routes':{'ipv6':{'advertise':'enable','gateway-ip':'enable'}}", 2 },
 	{ AT_IPVRF, "l3vpn/domain/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes",
@@ -248,7 +248,8 @@ static inline void tree_json(const struct tree *t, char *text, size_t size)
 		snprintfrr(entry, sizeof(entry), ",'domain':[{'name':'dc','evpn':{%s}%s}]",
 			   tree_setting(t, AT_IPVRF, ""), tree_setting(t, AT_IPVRF_ITSELF, ","));
 	snprintfrr(text, size,
-		   "{'frr-route-map:lib':{'route-map':[{'name':'rm1'}]},'frr-services:services':{"
+		   "{'frr-policy:policy':{'policy-statement':[{'name':'rm1','entry':["
+		   "{'name':'1','action':{'type':'accept'}}]}]},'frr-services:services':{"
 		   "'evpn':{%s}%s},'frr-vrf:vrf':[{"
 		   "'name':'default','type':'underlay'%s},{"
 		   "'name':'RED','type':'tenant'%s,'frr-services:l3vpn':{"
