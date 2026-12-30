@@ -17,7 +17,7 @@
 #include "log_vty.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_ds.h"
-#include "routemap.h"
+#include "mgmtd/mgmt_policy.h"
 #include "routing_nb.h"
 #include "srv6.h"
 #include "system_model.h"
@@ -192,9 +192,9 @@ static const struct frr_yang_module_info frr_test_config_info = {
  */
 /*
  * The BGP model. Its backend is a bgpd in model mode (bgpd --model), mgmtd
- * holds the configuration and has no callback of it. The rules of
- * frr-bgp and frr-bgp-policy that read only the candidate run here too
- * (frr_bgp_cli_info and frr_bgp_policy_cli_info, bgpd/bgp_model_rules.c).
+ * holds the configuration and has no callback of it. The rules of frr-bgp
+ * that read only the candidate run here too (frr_bgp_cli_info,
+ * bgpd/bgp_model_rules.c).
  */
 static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
@@ -202,7 +202,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_filter_cli_info,
 	&frr_system_nb_info,
 	&frr_interface_cli_info,
-	&frr_route_map_cli_info,
+	&frr_policy_cli_info,
 	&frr_routing_cli_info,
 	&frr_vrf_cli_info,
 	&frr_affinity_map_cli_info,
@@ -221,16 +221,10 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_isisd_cli_info,
 	&frr_services_cli_info,
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 	/* the BMP of the instances, which bgpd takes with its bmp module */
 	&frr_bgp_bmp_cli_info,
 	/* the RPKI of the l3vpns, which bgpd takes with its rpki module */
 	&frr_bgp_rpki_cli_info,
-	/*
-	 * The other augments of the route-maps and the lists, BGP's clauses
-	 * and community-lists among them, are loaded without callbacks by
-	 * nb_init().
-	 */
 	&frr_key_chain_nb_info,
 	&ietf_srv6_types_info,
 

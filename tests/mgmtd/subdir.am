@@ -106,7 +106,6 @@ nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES = \
 	yang/frr-isisd.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-bgp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/ietf/ietf-netconf.yang.c \

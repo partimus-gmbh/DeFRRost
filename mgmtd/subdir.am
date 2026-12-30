@@ -57,6 +57,7 @@ mgmtd_libmgmtd_a_SOURCES = \
 	mgmtd/mgmt_load_run.c \
 	mgmtd/mgmt_load_rx.c \
 	mgmtd/mgmt_memory.c \
+	mgmtd/mgmt_policy.c \
 	mgmtd/mgmt_policy_bindings.c \
 	mgmtd/mgmt_txn.c \
 	mgmtd/mgmt_txn_cfg.c \
@@ -89,6 +90,7 @@ noinst_HEADERS += \
 	mgmtd/mgmt_load_rx.h \
 	mgmtd/mgmt_mdcli.h \
 	mgmtd/mgmt_memory.h \
+	mgmtd/mgmt_policy.h \
 	mgmtd/mgmt_policy_bindings.h \
 	mgmtd/mgmt_owner.h \
 	mgmtd/mgmt_stage.h \
@@ -122,7 +124,6 @@ nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-isisd.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-bgp.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/ietf/ietf-netconf.yang.c \

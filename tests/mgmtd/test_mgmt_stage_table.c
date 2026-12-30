@@ -52,7 +52,6 @@
 #include "lib/model_driven.h"
 #include "lib/northbound.h"
 #include "lib/policy_file.h"
-#include "lib/routemap.h"
 #include "lib/routing_nb.h"
 #include "lib/srv6.h"
 #include "lib/system_model.h"
@@ -62,6 +61,7 @@
 #include "lib/yang.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_history.h"
+#include "mgmtd/mgmt_policy.h"
 #include "mgmtd/mgmt_stage_class.h"
 #include "mgmtd/mgmt_stage_lines.h"
 #include "bgpd/bgp_model.h"
@@ -94,7 +94,7 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_cli_info,
 	&frr_system_nb_info,
 	&frr_interface_cli_info,
-	&frr_route_map_cli_info,
+	&frr_policy_cli_info,
 	&frr_routing_cli_info,
 	&frr_vrf_cli_info,
 	&frr_affinity_map_cli_info,
@@ -108,7 +108,6 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_isisd_cli_info,
 	&frr_services_cli_info,
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 	&frr_bgp_bmp_cli_info,
 	&frr_bgp_rpki_cli_info,
 	&frr_key_chain_nb_info,
