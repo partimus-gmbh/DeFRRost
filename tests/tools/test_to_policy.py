@@ -2138,6 +2138,27 @@ def test_the_entries_of_the_routes_with_the_same_fields():
     ]
 
 
+def test_a_policy_that_a_commit_would_refuse(monkeypatch):
+    "The last step asks for each policy where it is bound, whatever made it."
+    data = a_map(entry(sets=[LABEL5]))
+    convert(*in_evpn(entry(sets=[LABEL5])))
+    monkeypatch.setattr(topolicy.Map, "_by_routes", lambda _, entry, new, types: [new])
+    use = bound("export-route-map", family="l2vpn-evpn")
+    text, result = topolicy.convert_text(section(merged(data, use)))
+    ((line, why),) = result.refusals
+    assert text is None
+    assert "export-route-map" in section(merged(data, use)).splitlines()[line - 1]
+    assert why == (
+        'bound at export-policy l2vpn-evpn: policy "M", entry "10": '
+        "The entry changes a field of ip-prefix routes."
+    )
+    # ospfd reads its line itself, and changes no default route
+    data = a_map(entry(sets=[MED7]))
+    head = "router ospf\n default-information originate route-map M\nexit\n"
+    _, notes, _ = convert(data, head=head)
+    assert any("action/metric/set is refused at ospf-default" in n for n in notes)
+
+
 @pytest.mark.parametrize("goes_on", [False, True])
 def test_the_gateway_at_a_neighbor_and_at_a_tenant(goes_on):
     """The routes of a tenant have no type yet when the map is asked, those of a
