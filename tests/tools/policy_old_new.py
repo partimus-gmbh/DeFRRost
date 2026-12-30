@@ -10,6 +10,7 @@
 #                              pairs 0/8 gives the first of eight parts
 #   policy_old_new.py pairs-others
 #                              the same at the places of the other daemons
+#   policy_old_new.py evpn     two and three fields of an EVPN route in one entry
 #   policy_old_new.py FILE...  the route-maps of files, at the places they have
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -539,12 +540,21 @@ OTHER = [
 ]
 
 
+def _instance(*parts):
+    "The entries of /vrf with an instance of BGP that has parts."
+    bgp = {"autonomous-system": AS}
+    for part in (KNOWN,) + parts:
+        for key, value in part.items():
+            bgp[key] = bgp.get(key, []) + value if key in bgp else value
+    red = {"name": "red", "linux-vrf": "vrf-red"}
+    return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}, red]}
+
+
 def contexts(places=None):
     """(place, family, the lines before the section, the entries of /vrf and others)
 
     places: the ones of BGP alone, and those of the other daemons unless it is
     PAIR_PLACES."""
-    red = {"name": "red", "linux-vrf": "vrf-red"}
     for place, families in _bgp_places():
         if places and place not in places:
             continue
@@ -554,13 +564,7 @@ def contexts(places=None):
             if (place, family) in NOT_BUILT:
                 continue
             for bound in bindings(place, family):
-                bgp = {"autonomous-system": AS}
-                for part in (KNOWN, bound):
-                    for key, value in part.items():
-                        bgp[key] = bgp.get(key, []) + value if key in bgp else value
-                yield place, family, "", {
-                    VRF: [{"name": "default", "frr-bgp:bgp": bgp}, red]
-                }
+                yield place, family, "", _instance(bound)
     if places == PAIR_PLACES:
         return
     for place, family, line in OTHER:
@@ -709,12 +713,72 @@ def chains():
     ], None
 
 
+EVPN_ACTIONS = [a for a in ACTIONS if "evpn" in a[1]]
+GOES_ON = {"exit-policy": "next"}
+
+
+def _fields(name):
+    "The actions on the fields of an EVPN route whose names end with name."
+    return next(a for a in EVPN_ACTIONS if a[1].endswith(name))
+
+
+def fields():
+    "Fields that some EVPN routes have both, and some one of them."
+    tag = (LIB, "set-tag", {"tag": 7})
+    mac = [_fields("rmac"), _fields("label1"), tag]
+    yield "evpn router-mac beside rt2-mpls-label1", [entry(10, [], mac)]
+    gateway = [_fields("ipv4"), _fields("l3vni"), tag]
+    yield "evpn gateway-ip beside l3vni, and on", [
+        entry(10, [], gateway, **GOES_ON),
+        entry(20),
+    ]
+
+
+def evpn():
+    "Two and three fields of an EVPN route in one entry, that ends or goes on."
+    types = [{"evpn-route-type": one} for one in ("macip", "prefix")]
+    asked = [[]] + [
+        [c]
+        for c in CONDITIONS
+        if c[1] in ("evpn-l3vni", "ipv4-prefix-list") or c[2] in types
+    ]
+    for count in (2, 3):
+        for some in itertools.combinations(EVPN_ACTIONS, count):
+            names = ", ".join(_named(a) for a in some)
+            for conditions in asked:
+                name = "%s%s" % (names, "".join(" of " + _named(c) for c in conditions))
+                yield "evpn " + name, document(entry(10, conditions, list(some)))
+                yield "evpn on " + name, document(
+                    entry(10, conditions, list(some), **GOES_ON), entry(20)
+                )
+
+
+def shared():
+    "One map at an EVPN neighbor and at the prefix routes of a tenant."
+    for version, more in itertools.product(("ipv4", "ipv6"), ({}, GOES_ON)):
+        family = version + "-unicast"
+        entries = [entry(10, [], [_fields(version)], **more), entry(20)]
+        doc = document(*entries[: 1 + len(more)])
+        groups = {}
+        for place in ("import-policy", "export-policy"):
+            for peer in bindings(place, "l2vpn-evpn"):
+                (tenant,) = bindings("ip-prefix-routes", family)
+                bound = _instance(peer, tenant)
+                new, made = convert(dict(copy.deepcopy(doc), **bound))
+                uses = [_use(u) for u in made.uses if u.kind == "route-map"]
+                groups.setdefault(new, []).extend(uses)
+        name = "evpn gateway-ip %s at a neighbor and a tenant" % version
+        yield from _case(name + (", and on" if more else ""), doc, groups)
+
+
 def singles():
     for clause in CONDITIONS:
         yield "from " + _named(clause), document(entry(10, [clause]))
     for clause in ACTIONS:
         yield "action " + _named(clause), document(entry(10, [], [clause]))
     for name, entries, _ in chains():
+        yield name, document(*entries)
+    for name, entries in fields():
         yield name, document(*entries)
 
 
@@ -748,27 +812,6 @@ def pairs(others):
             )
 
 
-IGP = {"OSPF": "ospf-", "OSPF6": "ospf6-", "ISIS": "isis-"}
-
-
-def _stored_use(use, head):
-    "The places of a use that a file has, by the names of the table."
-    if use.place == "PIM":
-        return [
-            _use(use, "multicast-filter", use.family.replace("unicast", "multicast"))
-        ]
-    if use.place not in IGP:
-        return [_use(use)]
-    line = head.splitlines()[use.line - 1]
-    place = IGP[use.place] + "redistribute"
-    if use.place == "OSPF" and "default-information" in line:
-        place = "ospf-default-originate"
-    families = [use.family] if use.family else ["ipv4-unicast", "ipv6-unicast"]
-    if not use.family and ("ipv4" in line) != ("ipv6" in line):
-        families = families[:1] if "ipv4" in line else families[1:]
-    return [_use(use, place, f) for f in families]
-
-
 def stored(path):
     "The route-maps of a file at the places that it binds them to."
     with open(path, encoding="utf-8") as f:
@@ -780,13 +823,20 @@ def stored(path):
     if new is None:
         return
     uses = [u for u in made.uses if u.kind == "route-map"]
-    asks = [a for u in uses if u.family or u.place in IGP for a in _stored_use(u, head)]
+    asks = [
+        _use(u, *site)
+        for u in uses
+        if u.family or u.place in policyplaces.IGP
+        for site in policyplaces.sites(u, head)
+    ]
     yield from _case(path, doc, {new: asks})
 
 
 def table(cases=None):
     for name, doc in cases or singles():
         yield from case(name, doc)
+    if not cases:
+        yield from shared()
 
 
 HEAD = "# Written by tests/tools/policy_old_new.py, read by tests/lib/policy_old_new.h."
@@ -803,6 +853,8 @@ def main(args):
         some = itertools.islice(pairs(others), part, None, parts)
         places = ("no place of BGP",) if others else PAIR_PLACES
         lines = (x for name, doc in some for x in case(name, doc, places))
+    elif args == ["evpn"]:
+        lines = (x for name, doc in evpn() for x in case(name, doc, PAIR_PLACES))
     else:
         lines = (line for path in args for line in stored(path))
     for line in lines:

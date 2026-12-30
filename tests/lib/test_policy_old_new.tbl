@@ -4716,3 +4716,41 @@ ask ospf-redistribute ipv4-unicast M -/-
 ask ospf-default-originate ipv4-unicast M -/-
 ask ospf6-redistribute ipv6-unicast M -/-
 
+case evpn router-mac beside rt2-mpls-label1
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-extcommunity-evpn-rmac","rmap-set-action":{"frr-bgp-route-map:extcommunity-evpn-rmac":"02:00:00:00:00:01"}},{"action":"frr-bgp-route-map:set-evpn-rt2-mpls-label1","rmap-set-action":{"frr-bgp-route-map:evpn-rt2-mpls-label1":300}},{"action":"frr-route-map:set-tag","rmap-set-action":{"tag":7}}]}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-mac-ip","action":{"type":"accept","tag":7,"evpn":{"router-mac":"02:00:00:00:00:01","rt2-mpls-label1":300}},"from":{"evpn":{"route-type":["mac-ip"]}}},{"name":"10-ip-prefix","action":{"type":"accept","tag":7,"evpn":{"router-mac":"02:00:00:00:00:01"}},"from":{"evpn":{"route-type":["ip-prefix"]}}},{"name":"10","action":{"type":"accept","tag":7}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+
+case evpn gateway-ip beside l3vni, and on
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","exit-policy":"next","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv4","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv4":"192.0.2.9"}},{"action":"frr-bgp-route-map:set-evpn-l3vni","rmap-set-action":{"frr-bgp-route-map:evpn-l3vni":5010}},{"action":"frr-route-map:set-tag","rmap-set-action":{"tag":7}}]},{"sequence":20,"action":"permit"}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-ip-prefix-ipv4","action":{"type":"next-entry","tag":7,"evpn":{"gateway-ip":"192.0.2.9","l3vni":5010}},"from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}}},{"name":"10-mac-ip","action":{"type":"next-entry","tag":7,"evpn":{"l3vni":5010}},"from":{"evpn":{"route-type":["mac-ip"]}}},{"name":"10-ip-prefix-ipv6","action":{"type":"next-entry","tag":7,"evpn":{"l3vni":5010}},"from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}}},{"name":"10","action":{"type":"next-entry","tag":7},"from":{"evpn":{"route-type":["inclusive-multicast","ethernet-ad","ethernet-segment"]}}},{"name":"20","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+
+case evpn gateway-ip ipv4 at a neighbor and a tenant
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv4","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv4":"192.0.2.9"}}]}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"gateway-ip":"192.0.2.9"}},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}}},{"name":"10-ipv4-unicast","action":{"type":"accept","evpn":{"gateway-ip":"192.0.2.9"}},"from":{"family":["ipv4-unicast"]}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+ask ip-prefix-routes ipv4-unicast M -/-
+ask export-policy l2vpn-evpn M external/-,internal/-
+
+case evpn gateway-ip ipv4 at a neighbor and a tenant, and on
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","exit-policy":"next","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv4","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv4":"192.0.2.9"}}]},{"sequence":20,"action":"permit"}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"next-entry","evpn":{"gateway-ip":"192.0.2.9"}},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}}},{"name":"10-ipv4-unicast","action":{"type":"next-entry","evpn":{"gateway-ip":"192.0.2.9"}},"from":{"family":["ipv4-unicast"]}},{"name":"10","action":{"type":"next-entry"},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["mac-ip","inclusive-multicast","ethernet-ad","ethernet-segment"]}}},{"name":"10-ip-prefix-ipv6","action":{"type":"next-entry"},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}}},{"name":"20","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+ask ip-prefix-routes ipv4-unicast M -/-
+ask export-policy l2vpn-evpn M external/-,internal/-
+
+case evpn gateway-ip ipv6 at a neighbor and a tenant
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv6","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv6":"2001:db8:2::9"}}]}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:2::9"}},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}}},{"name":"10-ipv6-unicast","action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:2::9"}},"from":{"family":["ipv6-unicast"]}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+ask ip-prefix-routes ipv6-unicast M -/-
+ask export-policy l2vpn-evpn M external/-,internal/-
+
+case evpn gateway-ip ipv6 at a neighbor and a tenant, and on
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","exit-policy":"next","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv6","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv6":"2001:db8:2::9"}}]},{"sequence":20,"action":"permit"}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"next-entry","evpn":{"gateway-ip":"2001:db8:2::9"}},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}}},{"name":"10-ipv6-unicast","action":{"type":"next-entry","evpn":{"gateway-ip":"2001:db8:2::9"}},"from":{"family":["ipv6-unicast"]}},{"name":"10","action":{"type":"next-entry"},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["mac-ip","inclusive-multicast","ethernet-ad","ethernet-segment"]}}},{"name":"10-ip-prefix-ipv4","action":{"type":"next-entry"},"from":{"family":["l2vpn-evpn"],"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}}},{"name":"20","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+ask ip-prefix-routes ipv6-unicast M -/-
+ask export-policy l2vpn-evpn M external/-,internal/-
+
