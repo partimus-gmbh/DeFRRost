@@ -209,16 +209,25 @@ int mgmt_history_record_read(const char *path, const char *cmtid, struct lyd_nod
 	size_t len;
 	LY_ERR err;
 	FILE *fp;
+	int error;
 
 	*tree = NULL;
 	snprintfrr(what, sizeof(what), "The commit %s", cmtid);
 	fp = fopen(path, "r");
 	if (fp) {
 		data = yang_config_read(fp, &len);
+		error = errno;
 		fclose(fp);
+		errno = error;
 	}
 	if (!data) {
 		snprintfrr(errmsg, errmsg_len, "%s could not be read: %m", what);
+		return -1;
+	}
+	/* libyang reads up to a NUL byte, the rest would be unseen */
+	if (memchr(data, '\0', len)) {
+		XFREE(MTYPE_TMP, data);
+		snprintfrr(errmsg, errmsg_len, "%s holds a NUL byte", what);
 		return -1;
 	}
 	if (policy_reader_ask(POLICY_TEXT_SECTION, data, len, &old) == POLICY_FILE_OLD_FORMAT) {
