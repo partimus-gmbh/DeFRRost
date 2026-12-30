@@ -240,6 +240,59 @@ def test_a_list_that_is_refused_has_its_line(tmp_path, line):
     assert "%s:3: %s: " % (path, line) in err, err
 
 
+GOTO = {"sequence": 10, "action": "permit", "exit-policy": "goto", "goto-value": 30}
+GONE = {"condition": "frr-bgp-route-map:probability", "rmap-match-condition": {}}
+SECTION = {
+    VRF: [
+        {"name": "blue", "linux-vrf": "blue"},
+        {"name": "red", "linux-vrf": "red"},
+    ],
+    "frr-route-map:lib": {
+        "route-map": [
+            {"name": "A", "entry": [{"sequence": 10, "action": "permit"}]},
+            {"name": "M", "entry": [{"sequence": 5, "action": "permit"}, GOTO]},
+            {"name": "N", "entry": [{"sequence": 10, "match-condition": [GONE]}]},
+        ]
+    },
+    "frr-filter:lib": {
+        "prefix-list": [
+            {
+                "type": "ipv4",
+                "name": "L",
+                "entry": [
+                    {"sequence": 5, "action": "deny", "ipv4-prefix": "10.1.0.0/16"},
+                    {"sequence": 10, "action": "permit", "ipv4-prefix": "10.0.0.0/8"},
+                ],
+            }
+        ]
+    },
+}
+ETH0 = "interface eth0\n ip address 192.0.2.10/24\nexit\n!\n"
+IN_FRONT = {
+    "bfd": ETH0 + "bfd\n peer 192.0.2.1\n exit\nexit\n!\n",
+    "static": "ip route 10.0.0.0/8 192.0.2.1\n!\n",
+    "in blue": "ip route 10.0.0.0/8 192.0.2.1 vrf blue\n!\n",
+    "the name": "hostname r1\n!\n",
+    "all": ETH0 + "hostname r1\n!\nbfd\n peer 192.0.2.1\n exit\nexit\n!\n"
+    "ip route 10.0.0.0/8 192.0.2.1\n!\n",
+}
+
+
+@pytest.mark.parametrize("front", IN_FRONT)
+@pytest.mark.parametrize(
+    "form", [{"indent": 2}, {"indent": 1}, {"separators": (",\n", ":")}]
+)
+def test_a_section_that_a_part_changed_has_its_lines(front, form):
+    "A refusal names the line of the file, also behind a part that wrote in it."
+    front = IN_FRONT[front]
+    section = classic.DIVIDER + "\n" + json.dumps(SECTION, **form) + "\n"
+    want = wholefile.convert_text("!\n" + section).refusals
+    assert len(want) == 3 and all(index for index, _, _ in want)
+    found = wholefile.convert_text(front + section).refusals
+    more = front.count("\n") - 1
+    assert found == [(index + more, line, why) for index, line, why in want]
+
+
 def test_a_section_that_is_no_configuration(tmp_path):
     text = "ip route 10.0.0.0/8 192.0.2.1\n!\n%s\n" % classic.DIVIDER
     path = old_file(tmp_path, text + "{ no\n")

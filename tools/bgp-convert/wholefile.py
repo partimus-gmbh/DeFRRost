@@ -14,6 +14,7 @@ note has the line of the file it began with, not of the text in between.
 
 import bisect
 import collections
+import json
 import re
 
 import bfd
@@ -21,6 +22,7 @@ import classic
 import conffile
 import model
 import policy
+import policyplaces
 import static
 import system
 import topolicy
@@ -159,10 +161,62 @@ class _Begins:
         return next(there, None)
 
 
+# what tells the entries of one list of a section apart
+KEYS = ("name", "type", "sequence", "address", "prefix", "afi-safi", "id", "interface")
+
+
+def _entry(node):
+    "The keys of an entry of a list, or the value that it is."
+    if not isinstance(node, dict):
+        return json.dumps(node)
+    plain = {policyplaces.plain(k): v for k, v in node.items()}
+    return tuple((k, json.dumps(plain[k])) for k in KEYS if k in plain)
+
+
+def _pairs(old, new, before=(), now=()):
+    """The nodes of new that old has too, by their paths in both: a member by
+    its name, an entry of a list by its keys, for a part puts its own before,
+    between or behind the others."""
+    yield before, now
+    if isinstance(old, dict) and isinstance(new, dict):
+        # two modules have a "lib", and a member may lack the name of its own
+        there = {policyplaces.plain(k): v for k, v in old.items()}
+        there.update(old)
+        for key, value in new.items():
+            name = policyplaces.plain(key)
+            key = key if key in there else name
+            if key in there:
+                yield from _pairs(there[key], value, before + (name,), now + (name,))
+    elif isinstance(old, list) and isinstance(new, list):
+        there = {}
+        for at, value in enumerate(old):
+            there.setdefault(_entry(value), []).append(at)
+        for number, value in enumerate(new):
+            same = there.get(_entry(value))
+            if same:
+                at = same.pop(0)
+                yield from _pairs(old[at], value, before + (at,), now + (number,))
+
+
+def _section_origin(old, new, origin):
+    "Where the lines of the section new come from, which a part made of old."
+    out = [None] * len(new.splitlines())
+    try:
+        both = json.loads(old), json.loads(new)
+    except ValueError:
+        return out
+    lines, there = policyplaces.lines_of(new), policyplaces.lines_of(old)
+    for before, now in _pairs(*both):
+        at = lines[now] - 1
+        if out[at] is None:
+            out[at] = origin[there[before] - 1]
+    return out
+
+
 def _follow(old, new, origin):
     """Where the lines of new, a text that a part made of old, come from: a
-    part takes lines out and leaves the others in their order. A section that
-    it changed comes from nowhere."""
+    part takes lines out and leaves the others in their order. In a section
+    that it changed a line comes from where the old one has the same thing."""
     (head, section, _), (now, changed, _) = map(conffile.split_text, (old, new))
     head, now = head.splitlines(), now.splitlines()
     places = {}
@@ -180,9 +234,13 @@ def _follow(old, new, origin):
         last = there[at]
         out.append(origin[last])
     out += [None] * (len(new.splitlines()) - len(out))
-    if section is not None and section == changed:
+    if section is not None and changed is not None:
         count = len(section.splitlines())
-        out[len(out) - count :] = origin[len(origin) - count :]
+        # the divider is the line before
+        before = origin[len(origin) - count - 1 :]
+        if section != changed:
+            before[1:] = _section_origin(section, changed, before[1:])
+        out[len(out) - len(before) :] = before
     return out
 
 
