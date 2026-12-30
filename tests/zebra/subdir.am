@@ -2122,6 +2122,20 @@ tests_zebra_test_zebra_evpn_mh_hold_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_mh_hold.py \
 	# end
+# when a stop is asked for, and what a script can read of it, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_leave
+endif
+tests_zebra_test_zebra_evpn_mh_leave_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_leave_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_leave_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_leave_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_leave.c \
+	zebra/zebra_evpn_mh_leave.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_leave.py \
+	# end
 # what zebra does about a device somebody wants protodown, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_pd

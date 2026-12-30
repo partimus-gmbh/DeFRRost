@@ -380,6 +380,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_mh_dp
 /zebra/test_zebra_evpn_mh_port
 /zebra/test_zebra_evpn_mh_hold
+/zebra/test_zebra_evpn_mh_leave
 /zebra/test_zebra_evpn_mh_hosts
 /zebra/test_zebra_evpn_mh_rise
 /zebra/test_zebra_evpn_mh_rows
