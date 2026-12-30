@@ -136,9 +136,11 @@ static int vrrp_ndisc_una_build(const struct ethaddr *mac, struct ipaddr *ip, ui
 int vrrp_ndisc_una_send(struct vrrp_router *r, struct ipaddr *ip)
 {
 	int ret = 0;
-	struct interface *ifp = r->mvl_ifp;
+	struct interface *ifp = vrrp_if_mvl(r);
 	uint8_t buf[VRRP_NDISC_SIZE];
 
+	if (!ifp)
+		return -1;
 	if (r->family != AF_INET6) {
 		zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 			  "Unable to send unsolicited Neighbor Advertisement on %s: not INET6",

@@ -69,24 +69,35 @@ static void vrrp_recalculate_timers(struct vrrp_router *r)
 	r->master_down_interval += r->skew_time;
 }
 
-/* Configuration controllers ----------------------------------------------- */
-
-
-/*
- * The macvlan that holds the IPv4 addresses r elects for, the device of its
- * gratuitous ARP. NULL for a router that elects for none.
- */
-static struct interface *vrrp_arp_ifp(const struct vrrp_router *r)
+/* The interface, while zebra has told of it in this session */
+static struct interface *vrrp_if_of(ifindex_t ifindex)
 {
-	if (r->family == AF_INET)
-		return r->vr->v4_on_v6 ? NULL : r->mvl_ifp;
-	return r->vr->v4_on_v6 ? r->mvl_ifp4 : NULL;
+	struct interface *ifp = ifindex ? if_lookup_by_index(ifindex, VRF_UNKNOWN) : NULL;
+
+	return vrrp_if_known(ifp) ? ifp : NULL;
 }
 
-/* The IPv4 addresses r elects for: the IPv4 router holds them for either. */
-static struct list *vrrp_arp_addrs(const struct vrrp_router *r)
+struct interface *vrrp_if_parent(const struct vrrp_vrouter *vr)
 {
-	return r->vr->v4->addrs;
+	return vrrp_if_of(vr->parent);
+}
+
+struct interface *vrrp_if_mvl(const struct vrrp_router *r)
+{
+	return r->number ? vrrp_if_of(r->what.leg[0].ifindex) : NULL;
+}
+
+struct interface *vrrp_if_ip4(const struct vrrp_router *r)
+{
+	if (r->family == AF_INET)
+		return vrrp_if_mvl(r);
+	return r->number && r->addrs4->count ? vrrp_if_of(r->what.leg[r->what.n - 1].ifindex)
+					     : NULL;
+}
+
+const struct vrrp_router *vrrp_ip4_router(const struct vrrp_vrouter *vr)
+{
+	return !vr->v4->number && vr->v6->addrs4->count ? vr->v6 : vr->v4;
 }
 
 /* Creation and destruction ------------------------------------------------ */
@@ -110,6 +121,8 @@ static struct vrrp_router *vrrp_router_create(struct vrrp_vrouter *vr,
 	r->vr = vr;
 	r->addrs = list_new();
 	r->addrs->del = vrrp_router_addr_list_del_cb;
+	r->addrs4 = list_new();
+	r->addrs4->del = vrrp_router_addr_list_del_cb;
 	r->version = 3;
 	r->fsm.state = VRRP_STATE_INITIALIZE;
 
@@ -139,7 +152,7 @@ static void vrrp_router_stops(struct vrrp_router *r, const char *why);
  */
 static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 {
-	struct interface *ifp = r->vr->ifp;
+	struct interface *ifp = vrrp_if_parent(r->vr), *mvl = vrrp_if_mvl(r);
 	/* the IPv6 packets leave through the macvlan, which does not have the address */
 	bool foreign = r->family == AF_INET6;
 
@@ -154,6 +167,8 @@ static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 	 */
 	struct connected *c = NULL;
 
+	if (!ifp || !mvl)
+		return -1;
 	frr_each (if_connected, ifp->connected, c)
 		if (c->address->family == r->family) {
 			if (r->family == AF_INET6
@@ -187,7 +202,7 @@ static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 		src.ipaddr_v6 = c->address->u.prefix6;
 		su.sin6.sin6_family = AF_INET6;
 		/* the packets leave through the macvlan, with its MAC */
-		su.sin6.sin6_scope_id = r->mvl_ifp->ifindex;
+		su.sin6.sin6_scope_id = mvl->ifindex;
 		su.sin6.sin6_addr = c->address->u.prefix6;
 		break;
 	}
@@ -246,8 +261,7 @@ static void vrrp_send_advertisement(struct vrrp_router *r)
 
 	if (!r->run.on_air || r->sock_tx < 0)
 		return;
-	if (r->src.ipa_type == IPADDR_NONE &&
-	    (!r->mvl_ifp || !r->vr->ifp || vrrp_bind_to_primary_connected(r) < 0))
+	if (r->src.ipa_type == IPADDR_NONE && vrrp_bind_to_primary_connected(r) < 0)
 		return;
 	pktsz = vrrp_adver_build(r, r->priority, &pkt);
 	if (DEBUG_MODE_CHECK(&vrrp_dbg_pkt, DEBUG_MODE_ALL))
@@ -621,14 +635,16 @@ done:
  */
 static int vrrp_socket(struct vrrp_router *r)
 {
+	/* the caller has looked for both */
+	struct interface *parent = vrrp_if_parent(r->vr), *mvl = vrrp_if_mvl(r);
 	int ret;
 	bool failed = false;
 
 	frr_with_privs(&vrrp_privs) {
-		r->sock_rx = vrf_socket(r->family, SOCK_RAW, IPPROTO_VRRP,
-					r->vr->ifp->vrf->vrf_id, NULL);
-		r->sock_tx = vrf_socket(r->family, SOCK_RAW, IPPROTO_VRRP,
-					r->vr->ifp->vrf->vrf_id, NULL);
+		r->sock_rx = vrf_socket(r->family, SOCK_RAW, IPPROTO_VRRP, parent->vrf->vrf_id,
+					NULL);
+		r->sock_tx = vrf_socket(r->family, SOCK_RAW, IPPROTO_VRRP, parent->vrf->vrf_id,
+					NULL);
 	}
 
 	if (r->sock_rx < 0 || r->sock_tx < 0) {
@@ -645,19 +661,16 @@ static int vrrp_socket(struct vrrp_router *r)
 	 * Bind Tx socket to macvlan device - necessary for VRF support,
 	 * otherwise the kernel will select the vrf device
 	 */
-	if (r->vr->ifp->vrf->vrf_id != VRF_DEFAULT) {
+	if (parent->vrf->vrf_id != VRF_DEFAULT) {
 		frr_with_privs (&vrrp_privs) {
-			ret = setsockopt(r->sock_tx, SOL_SOCKET,
-					 SO_BINDTODEVICE, r->mvl_ifp->name,
-					 strlen(r->mvl_ifp->name));
+			ret = setsockopt(r->sock_tx, SOL_SOCKET, SO_BINDTODEVICE, mvl->name,
+					 strlen(mvl->name));
 		}
 
 		if (ret < 0) {
-			zlog_warn(
-				VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-				"Failed to bind Tx socket to macvlan device '%s'",
-				r->vr->vrid, family2str(r->family),
-				r->mvl_ifp->name);
+			zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+				  "Failed to bind Tx socket to macvlan device '%s'",
+				  r->vr->vrid, family2str(r->family), mvl->name);
 			failed = true;
 			goto done;
 		}
@@ -684,22 +697,20 @@ static int vrrp_socket(struct vrrp_router *r)
 
 		/* Bind Rx socket to exact interface */
 		frr_with_privs(&vrrp_privs) {
-			ret = setsockopt(r->sock_rx, SOL_SOCKET,
-					 SO_BINDTODEVICE, r->vr->ifp->name,
-					 strlen(r->vr->ifp->name));
+			ret = setsockopt(r->sock_rx, SOL_SOCKET, SO_BINDTODEVICE, parent->name,
+					 strlen(parent->name));
 		}
 		if (ret) {
 			zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 				  "Failed to bind Rx socket to %s: %s",
-				  r->vr->vrid, family2str(r->family),
-				  r->vr->ifp->name, safe_strerror(errno));
+				  r->vr->vrid, family2str(r->family), parent->name,
+				  safe_strerror(errno));
 			failed = true;
 			goto done;
 		}
 		DEBUGD(&vrrp_dbg_sock,
-		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-		       "Bound Rx socket to %s",
-		       r->vr->vrid, family2str(r->family), r->vr->ifp->name);
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM "Bound Rx socket to %s",
+		       r->vr->vrid, family2str(r->family), parent->name);
 
 		/* Bind Rx socket to v4 multicast address */
 		struct sockaddr_in sa = {0};
@@ -724,24 +735,22 @@ static int vrrp_socket(struct vrrp_router *r)
 		struct connected *c;
 		struct in_addr v4;
 
-		frr_each (if_connected, r->vr->ifp->connected, c)
+		frr_each (if_connected, parent->connected, c)
 			if (c->address->family == AF_INET)
 				break;
 
 		if (c == NULL) {
 			zlog_err(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 				 "Failed to find valid INET address for interface %s",
-				 r->vr->vrid, family2str(r->family),
-				 r->vr->ifp->name);
+				 r->vr->vrid, family2str(r->family), parent->name);
 			failed = true;
 			goto done;
 		}
 
 		v4 = c->address->u.prefix4;
 
-		ret = setsockopt_ipv4_multicast(r->sock_rx, IP_ADD_MEMBERSHIP,
-						v4, htonl(VRRP_MCASTV4_GROUP),
-						r->vr->ifp->ifindex);
+		ret = setsockopt_ipv4_multicast(r->sock_rx, IP_ADD_MEMBERSHIP, v4,
+						htonl(VRRP_MCASTV4_GROUP), parent->ifindex);
 		if (ret < 0) {
 			zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID
 				  "Failed to join VRRP %s multicast group",
@@ -757,22 +766,20 @@ static int vrrp_socket(struct vrrp_router *r)
 		/* Set outgoing interface for advertisements */
 		struct ip_mreqn mreqn = {};
 
-		mreqn.imr_ifindex = r->mvl_ifp->ifindex;
+		mreqn.imr_ifindex = mvl->ifindex;
 		ret = setsockopt(r->sock_tx, IPPROTO_IP, IP_MULTICAST_IF,
 				 (void *)&mreqn, sizeof(mreqn));
 		if (ret < 0) {
-			zlog_warn(
-				VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-				"Could not set %s as outgoing multicast interface",
-				r->vr->vrid, family2str(r->family),
-				r->mvl_ifp->name);
+			zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+				  "Could not set %s as outgoing multicast interface",
+				  r->vr->vrid, family2str(r->family), mvl->name);
 			failed = true;
 			goto done;
 		}
 		DEBUGD(&vrrp_dbg_sock,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Set %s as outgoing multicast interface",
-		       r->vr->vrid, family2str(r->family), r->mvl_ifp->name);
+		       r->vr->vrid, family2str(r->family), mvl->name);
 
 		/* Select and bind source address */
 		if (vrrp_bind_to_primary_connected(r) < 0) {
@@ -821,22 +828,20 @@ static int vrrp_socket(struct vrrp_router *r)
 
 		/* Bind Rx socket to exact interface */
 		frr_with_privs(&vrrp_privs) {
-			ret = setsockopt(r->sock_rx, SOL_SOCKET,
-					 SO_BINDTODEVICE, r->vr->ifp->name,
-					 strlen(r->vr->ifp->name));
+			ret = setsockopt(r->sock_rx, SOL_SOCKET, SO_BINDTODEVICE, parent->name,
+					 strlen(parent->name));
 		}
 		if (ret) {
 			zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 				  "Failed to bind Rx socket to %s: %s",
-				  r->vr->vrid, family2str(r->family),
-				  r->vr->ifp->name, safe_strerror(errno));
+				  r->vr->vrid, family2str(r->family), parent->name,
+				  safe_strerror(errno));
 			failed = true;
 			goto done;
 		}
 		DEBUGD(&vrrp_dbg_sock,
-		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-		       "Bound Rx socket to %s",
-		       r->vr->vrid, family2str(r->family), r->vr->ifp->name);
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM "Bound Rx socket to %s",
+		       r->vr->vrid, family2str(r->family), parent->name);
 
 		/* Bind Rx socket to v6 multicast address */
 		struct sockaddr_in6 sa = {0};
@@ -862,7 +867,7 @@ static int vrrp_socket(struct vrrp_router *r)
 
 		inet_pton(AF_INET6, VRRP_MCASTV6_GROUP_STR,
 			  &mreq.ipv6mr_multiaddr);
-		mreq.ipv6mr_interface = r->vr->ifp->ifindex;
+		mreq.ipv6mr_interface = parent->ifindex;
 		ret = setsockopt(r->sock_rx, IPPROTO_IPV6, IPV6_JOIN_GROUP,
 				 &mreq, sizeof(mreq));
 		if (ret < 0) {
@@ -878,21 +883,19 @@ static int vrrp_socket(struct vrrp_router *r)
 		       r->vr->vrid, family2str(r->family));
 
 		/* Set outgoing interface for advertisements */
-		ret = setsockopt(r->sock_tx, IPPROTO_IPV6, IPV6_MULTICAST_IF,
-				 &r->mvl_ifp->ifindex, sizeof(ifindex_t));
+		ret = setsockopt(r->sock_tx, IPPROTO_IPV6, IPV6_MULTICAST_IF, &mvl->ifindex,
+				 sizeof(ifindex_t));
 		if (ret < 0) {
-			zlog_warn(
-				VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-				"Could not set %s as outgoing multicast interface",
-				r->vr->vrid, family2str(r->family),
-				r->mvl_ifp->name);
+			zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+				  "Could not set %s as outgoing multicast interface",
+				  r->vr->vrid, family2str(r->family), mvl->name);
 			failed = true;
 			goto done;
 		}
 		DEBUGD(&vrrp_dbg_sock,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Set %s as outgoing multicast interface",
-		       r->vr->vrid, family2str(r->family), r->mvl_ifp->name);
+		       r->vr->vrid, family2str(r->family), mvl->name);
 	}
 
 done:
@@ -931,20 +934,13 @@ static void vrrp_close_sockets(struct vrrp_router *r)
 	r->sock_rx = r->sock_tx = -1;
 }
 
-/* The interface, while zebra has told of it in this session */
-static struct interface *vrrp_if_of(ifindex_t ifindex)
-{
-	struct interface *ifp = ifindex ? if_lookup_by_index(ifindex, VRF_UNKNOWN) : NULL;
-
-	return vrrp_if_known(ifp) ? ifp : NULL;
-}
-
 /* An address of the parent that r can send from, or the one that it does */
-static bool vrrp_has_source(const struct vrrp_router *r, const struct ipaddr *src)
+static bool vrrp_has_source(const struct vrrp_router *r, const struct interface *parent,
+			    const struct ipaddr *src)
 {
-	struct connected *c;
+	const struct connected *c;
 
-	frr_each (if_connected, r->vr->ifp->connected, c) {
+	frr_each (if_connected_const, parent->connected, c) {
 		const struct prefix *p = c->address;
 
 		if (p->family != r->family)
@@ -956,19 +952,16 @@ static bool vrrp_has_source(const struct vrrp_router *r, const struct ipaddr *sr
 	return false;
 }
 
-/* The interfaces of r by their ifindexes: one that went, or has a new record, is no pointer */
-static const char *vrrp_router_interfaces(struct vrrp_router *r)
+/* What r lacks to run, NULL: nothing */
+static const char *vrrp_router_lacks(const struct vrrp_router *r)
 {
-	bool ipv4_too = r->family == AF_INET6 && r->vr->v4_on_v6;
+	const struct interface *parent = vrrp_if_parent(r->vr);
 
-	r->vr->ifp = vrrp_if_of(r->parent);
-	r->mvl_ifp = vrrp_if_of(r->what.leg[0].ifindex);
-	r->mvl_ifp4 = ipv4_too ? vrrp_if_of(r->what.leg[r->what.n - 1].ifindex) : NULL;
-	if (!r->vr->ifp)
+	if (!parent)
 		return "zebra has not told of the parent interface";
-	if (!r->mvl_ifp || (ipv4_too && !r->mvl_ifp4))
+	if (!vrrp_if_mvl(r) || (r->addrs4->count && !vrrp_if_ip4(r)))
 		return "zebra has not told of the device with the virtual MAC";
-	if (!vrrp_has_source(r, NULL))
+	if (!vrrp_has_source(r, parent, NULL))
 		return r->family == AF_INET ? "No primary IPv4 address"
 					    : "No IPv6 link-local on the base interface";
 	return NULL;
@@ -986,15 +979,16 @@ static void vrrp_router_look(struct vrrp_router *r)
 
 	if (!r->number)
 		return;
-	why = vrrp_router_interfaces(r);
+	why = vrrp_router_lacks(r);
 	if (r->run.on_air) {
 		/* the next advertisement chooses another source, if there is one */
-		if (!why && r->src.ipa_type != IPADDR_NONE && !vrrp_has_source(r, &r->src))
+		if (!why && r->src.ipa_type != IPADDR_NONE &&
+		    !vrrp_has_source(r, vrrp_if_parent(r->vr), &r->src))
 			memset(&r->src, 0, sizeof(r->src));
 		return;
 	}
 	if (!why && r->run.role == VRRP_RUN_IDLE) {
-		if ((r->family == AF_INET || r->mvl_ifp4) && !vrrp_garp_is_init())
+		if (vrrp_if_ip4(r) && !vrrp_garp_is_init())
 			vrrp_garp_init();
 		if (r->family == AF_INET6 && !vrrp_ndisc_is_init())
 			vrrp_ndisc_init();
@@ -1051,15 +1045,15 @@ static void vrrp_master_down_timer_expire(struct event *event)
 /* The devices serve: the advertisement, and the addresses, each from its own device */
 static void vrrp_announce(struct vrrp_router *r)
 {
-	struct interface *arp_ifp = vrrp_arp_ifp(r);
+	struct interface *ip4 = vrrp_if_ip4(r);
 
 	event_add_timer_msec(master, vrrp_adver_timer_expire, r,
 			     r->vr->advertisement_interval * CS2MS, &r->t_adver_timer);
 	vrrp_send_advertisement(r);
-	if (r->family == AF_INET6 && r->mvl_ifp)
+	if (r->family == AF_INET6 && vrrp_if_mvl(r))
 		vrrp_ndisc_una_send_all(r);
-	if (arp_ifp)
-		vrrp_garp_send_all(r, arp_ifp, vrrp_arp_addrs(r));
+	if (ip4)
+		vrrp_garp_send_all(r, ip4, r->family == AF_INET ? r->addrs : r->addrs4);
 }
 
 /* Nothing of what it was made of is left. The virtual router goes with the last of the two */
@@ -1071,20 +1065,16 @@ static void vrrp_router_over(struct vrrp_router *r)
 	r->number = 0;
 	r->idle_reason = NULL;
 	r->shut[0] = '\0';
-	r->mvl_ifp = r->mvl_ifp4 = NULL;
 	zapi_vrrp_run_fini(&r->what);
-	/* the IPv4 addresses are of the one that elects for them */
-	if (r->family == AF_INET6 || !vr->v4_on_v6)
-		list_delete_all_node(r->addrs);
-	if (r->family == AF_INET6 && vr->v4_on_v6) {
-		list_delete_all_node(vr->v4->addrs);
-		vr->v4_on_v6 = false;
-	}
+	list_delete_all_node(r->addrs);
+	list_delete_all_node(r->addrs4);
 	if (vr->v4->number || vr->v6->number || vr->v4->shut[0] || vr->v6->shut[0])
 		return;
 	hash_release(vrrp_vrouters_hash, vr);
 	list_delete(&vr->v4->addrs);
+	list_delete(&vr->v4->addrs4);
 	list_delete(&vr->v6->addrs);
+	list_delete(&vr->v6->addrs4);
 	XFREE(MTYPE_VRRP_RTR, vr->v4);
 	XFREE(MTYPE_VRRP_RTR, vr->v6);
 	XFREE(MTYPE_VRRP_RTR, vr);
@@ -1176,11 +1166,10 @@ static void vrrp_router_takes(struct vrrp_router *r, const struct zapi_vrrp_run 
 
 	zapi_vrrp_run_fini(&r->what);
 	list_delete_all_node(r->addrs);
+	list_delete_all_node(r->addrs4);
 	r->parent = vr->parent;
 	r->what = *what;
 	r->vmac = what->leg[0].mac;
-	/* an IPv4 election of its own: an IPv6 one that still ends has them no more */
-	vr->v4_on_v6 = false;
 	for (uint l = 0; l < what->n; l++) {
 		r->what.leg[l].addrs = NULL;
 		for (uint i = 0; i < darr_len(what->leg[l].addrs); i++) {
@@ -1190,14 +1179,9 @@ static void vrrp_router_takes(struct vrrp_router *r, const struct zapi_vrrp_run 
 			*darr_append(r->what.leg[l].addrs) = *p;
 			ip->ipa_type = p->family == AF_INET ? IPADDR_V4 : IPADDR_V6;
 			memcpy(&ip->ip, &p->u.prefix, family2addrsize(p->family));
-			if (p->family == r->family) {
-				listnode_add(r->addrs, ip);
-				continue;
-			}
-			/* it elects for the IPv4 addresses too */
-			vr->v4_on_v6 = true;
-			vr->v4->vmac = what->leg[l].mac;
-			listnode_add(vr->v4->addrs, ip);
+			if (p->family != r->family)
+				r->vmac4 = what->leg[l].mac;
+			listnode_add(p->family == r->family ? r->addrs : r->addrs4, ip);
 		}
 	}
 	vrrp_router_soft(r, what);
@@ -1228,7 +1212,6 @@ struct vrrp_vrouter *vrrp_vrouter_create(ifindex_t parent, const struct zapi_vrr
 	struct vrrp_vrouter *vr = XCALLOC(MTYPE_VRRP_RTR, sizeof(*vr));
 
 	vr->parent = parent;
-	vr->ifp = vrrp_if_of(parent);
 	vr->vrid = of->vrid;
 	strlcpy(vr->of.vpls, of->vpls, sizeof(vr->of.vpls));
 	strlcpy(vr->of.tenant, of->tenant, sizeof(vr->of.tenant));
@@ -1255,8 +1238,7 @@ void vrrp_if_change(struct interface *ifp)
 
 		for (uint i = 0; i < array_size(rs); i++) {
 			struct vrrp_router *r = rs[i];
-			bool uses = r->parent == ifp->ifindex || vr->ifp == ifp ||
-				    r->mvl_ifp == ifp || r->mvl_ifp4 == ifp;
+			bool uses = r->parent == ifp->ifindex;
 
 			for (uint l = 0; r->number && l < r->what.n; l++)
 				uses = uses || r->what.leg[l].ifindex == ifp->ifindex;

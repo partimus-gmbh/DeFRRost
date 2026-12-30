@@ -65,20 +65,10 @@ struct vrrp_router {
 	/* Whether we are the address owner */
 	bool is_owner;
 
-	/* Rx socket: Rx from parent of mvl_ifp */
+	/* Rx socket: Rx from the parent */
 	int sock_rx;
-	/* Tx socket; Tx from mvl_ifp */
+	/* Tx socket; Tx from the device with the virtual MAC */
 	int sock_tx;
-
-	/* macvlan interface */
-	struct interface *mvl_ifp;
-
-	/*
-	 * An IPv6 router that elects for the IPv4 addresses too
-	 * (vr->v4_on_v6): the macvlan of those addresses, which their
-	 * gratuitous ARP leaves from. NULL otherwise.
-	 */
-	struct interface *mvl_ifp4;
 
 	/* Source address for advertisements */
 	struct ipaddr src;
@@ -104,12 +94,19 @@ struct vrrp_router {
 	 * One or more IPvX addresses associated with this Virtual
 	 * Router. The first address must be the "primary" address this
 	 * Virtual Router is backing up in the case of IPv4. In the case of
-	 * IPv6 it must be the link-local address of vr->ifp.
+	 * IPv6 it must be the link-local address of the parent.
 	 *
 	 * Type: struct ipaddr *
 	 */
 	struct list *addrs;
 
+	/*
+	 * Of an IPv6 router that elects for IPv4 addresses too, a set with
+	 * vrrp/ipv4/advertisement-family ipv6: those, and their virtual MAC. The
+	 * IPv4 router has its own, and can still end while this one begins.
+	 */
+	struct list *addrs4;
+	struct ethaddr vmac4;
 
 	/*
 	 * Effective priority
@@ -195,17 +192,6 @@ struct vrrp_vrouter {
 	struct zapi_vrrp_run of;
 	ifindex_t parent;
 
-
-	/*
-	 * The IPv6 instance elects for the IPv4 addresses (v4->addrs) too and
-	 * the IPv4 instance never starts: a set with
-	 * vrrp/ipv4/advertisement-family ipv6.
-	 */
-	bool v4_on_v6;
-
-	/* The parent, NULL while zebra has not told of it */
-	struct interface *ifp;
-
 	/* Configured version; each instance speaks its own (r->version) */
 	uint8_t version;
 
@@ -283,7 +269,20 @@ extern const char *const vrrp_state_names[3];
 
 /* Interface Tracking ------------------------------------------------------ */
 
-/* zebra told something of ifp, or lib frees it: no router keeps a pointer to it then */
+/*
+ * The interfaces are known by their ifindexes and looked for at each use: one can go at any
+ * time. NULL: zebra has not told of it in this session, or of its end. The parent, the device
+ * with the virtual MAC of what r runs, and the one that has the IPv4 addresses that r elects
+ * for, which their gratuitous ARP leaves from.
+ */
+struct interface *vrrp_if_parent(const struct vrrp_vrouter *vr);
+struct interface *vrrp_if_mvl(const struct vrrp_router *r);
+struct interface *vrrp_if_ip4(const struct vrrp_router *r);
+
+/* zebra told something of ifp, or lib frees it */
 void vrrp_if_change(struct interface *ifp);
+
+/* The router of vr that has the IPv4 addresses, as they are shown */
+const struct vrrp_router *vrrp_ip4_router(const struct vrrp_vrouter *vr);
 
 #endif /* __VRRP_H__ */
