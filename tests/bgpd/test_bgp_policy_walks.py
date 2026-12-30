@@ -28,6 +28,12 @@ CASES = [
     "a route installed through a policy that accepts",
     "a route installed through a policy that rejects",
     "a refused route is shown as it came, in detail",
+    "the routes received, a refused one",
+    "the routes received, a refused one beside that of another neighbor",
+    "the routes received, two refused ones",
+    "the routes received, an accepted one",
+    "the routes received, an accepted one beside that of another neighbor",
+    "the routes received, two accepted ones",
 ]
 
 for case in CASES:

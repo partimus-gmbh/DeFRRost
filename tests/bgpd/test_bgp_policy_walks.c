@@ -21,6 +21,7 @@
 #include "buffer.h"
 #include "command.h"
 #include "frr_pthread.h"
+#include "json.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "privs.h"
@@ -57,6 +58,8 @@ struct event_loop *master;
 
 static struct bgp *bgp;
 static struct peer *peer;
+/* it sends routes in some cases and gets none */
+static struct peer *second;
 static bool case_failed;
 static int failed;
 
@@ -466,6 +469,138 @@ static void show_filtered_case(const char *form, const char *name)
 	bgp_attr_unintern(&stored);
 }
 
+/* What a neighbor sends in the cases about the received routes. */
+static void sends(struct peer *from, const char *prefix, uint32_t path_id, uint32_t metric)
+{
+	struct attr attr = {};
+	struct attr *stored;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	attr.nexthop = from->connection->su.sin.sin_addr;
+	attr.mp_nexthop_global_in = attr.nexthop;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	bgp_attr_set_med(&attr, metric);
+	stored = bgp_attr_intern(&attr);
+	aspath_unintern(&attr.aspath);
+	bgp_attr_dup_into(&attr, stored);
+	bgp_update(from, &p, path_id, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_unintern(&stored);
+}
+
+static void takes_back(struct peer *from, const char *prefix, uint32_t path_id)
+{
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_withdraw(from, &p, path_id, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		     NULL, NULL, 0);
+}
+
+/* each case has a prefix of its own: nobody takes the last case's paths away */
+static char received[] = "10.171.0.0/24";
+
+/*
+ * The paths that a show in detail prints for that prefix: their number, and the sum
+ * of the metrics as a mark for which ones. Each has to be of the neighbor.
+ */
+static void received_paths(const char *kind, const char *prefix, long *count, long *metrics)
+{
+	json_object *json, *routes, *route = NULL, *paths = NULL, *path, *value;
+	char command[160];
+	char *text;
+
+	*count = *metrics = 0;
+	snprintfrr(command, sizeof(command), "show bgp ipv4 unicast neighbors 192.0.2.2 %s %s json",
+		   kind, prefix ? prefix : "detail");
+	text = shown(command);
+	json = json_tokener_parse(text);
+	due("the show is JSON", !!json, true);
+	XFREE(MTYPE_TMP, text);
+	if (json && json_object_object_get_ex(json, "receivedRoutes", &routes) &&
+	    json_object_object_get_ex(routes, received, &route) &&
+	    json_object_object_get_ex(route, "paths", &paths))
+		*count = json_object_array_length(paths);
+	for (long i = 0; i < *count; i++) {
+		path = json_object_array_get_idx(paths, i);
+		if (json_object_object_get_ex(path, "metric", &value))
+			*metrics += json_object_get_int(value);
+		due("the path is one of the neighbor",
+		    json_object_object_get_ex(path, "peer", &value) &&
+			    json_object_object_get_ex(value, "peerId", &value) &&
+			    !strcmp(json_object_get_string(value), "192.0.2.2"),
+		    true);
+	}
+	json_object_free(json);
+}
+
+static long paths_in_table(const struct bgp_path_info *first)
+{
+	long count = 0;
+
+	for (; first; first = first->next)
+		count += !CHECK_FLAG(first->flags, BGP_PATH_REMOVED);
+	return count;
+}
+
+/*
+ * received-routes and filtered-routes in detail, of all prefixes and of one: the
+ * routes that the neighbor sent, each once and as it came, whether the policy
+ * takes them or not and whoever else has a route for the prefix.
+ */
+static void show_received_case(enum end end, bool beside, bool twice, const char *name)
+{
+	struct bgp_filter *filter = &peer->filter[AFI_IP][SAFI_UNICAST];
+	const long routes = twice ? 2 : 1, metrics = twice ? 5 + 6 : 5;
+	const bool refused = end != ACCEPTS;
+	/* the show of one prefix has all details by itself */
+	const char *const prefixes[] = { NULL, received };
+	long count, sum, held = 0;
+	struct prefix p;
+
+	policy_made(color_sets, end);
+	bgp_rmap_bind(&filter->map[RMAP_IN], ASKED);
+	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	sends(peer, received, 0, 5);
+	if (twice)
+		sends(peer, received, 1, 6);
+	if (beside)
+		sends(second, received, 0, 1000);
+	assert(str2prefix(received, &p));
+	due("the table has the routes that count",
+	    paths_in_table(path_of(AFI_IP, SAFI_UNICAST, &p, NULL)),
+	    (refused ? 0 : routes) + beside);
+
+	for (int round = 0; round < 2; round++) {
+		if (round == 1)
+			held = memory_held();
+		for (unsigned int i = 0; i < array_size(prefixes); i++) {
+			received_paths("received-routes", prefixes[i], &count, &sum);
+			due(i ? "routes received, of the prefix" : "routes received", count,
+			    routes);
+			due("their metrics", sum, metrics);
+			received_paths("filtered-routes", prefixes[i], &count, &sum);
+			due(i ? "routes refused, of the prefix" : "routes refused", count,
+			    refused ? routes : 0);
+			due("their metrics", sum, refused ? metrics : 0);
+		}
+	}
+	due("pieces of memory left by the shows", memory_held() - held, 0);
+	check(name);
+
+	takes_back(peer, received, 0);
+	if (twice)
+		takes_back(peer, received, 1);
+	if (beside)
+		takes_back(second, received, 0);
+	received[5]++;
+	UNSET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
+}
+
 /*
  * The policy of the installed routes. The commit refuses a color there: the walk
  * is asked behind that check, so that it stands without it.
@@ -515,6 +650,13 @@ static void neighbor(void)
 	update_group_adjust_peer(paf);
 	assert(subgroup());
 	event_cancel(&subgroup()->t_coalesce);
+
+	assert(str2sockunion("192.0.2.3", &su) == 0);
+	second = peer_create(&su, NULL, bgp, 65000, AS_SPECIFIED, NULL, true, NULL,
+			     CONNECTION_OUTGOING);
+	assert(second);
+	peer_activate(second, AFI_IP, SAFI_UNICAST);
+	second->connection->status = Established;
 }
 
 int main(void)
@@ -564,6 +706,14 @@ int main(void)
 	table_map_case(ACCEPTS, "a route installed through a policy that accepts");
 	table_map_case(LATER_REJECT, "a route installed through a policy that rejects");
 	show_filtered_case("detail json", "a refused route is shown as it came, in detail");
+	show_received_case(LATER_REJECT, false, false, "the routes received, a refused one");
+	show_received_case(LATER_REJECT, true, false,
+			   "the routes received, a refused one beside that of another neighbor");
+	show_received_case(LATER_REJECT, true, true, "the routes received, two refused ones");
+	show_received_case(ACCEPTS, false, false, "the routes received, an accepted one");
+	show_received_case(ACCEPTS, true, false,
+			   "the routes received, an accepted one beside that of another neighbor");
+	show_received_case(ACCEPTS, true, true, "the routes received, two accepted ones");
 
 	printf("failures: %d\n", failed);
 	return failed;
