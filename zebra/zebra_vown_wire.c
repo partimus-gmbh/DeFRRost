@@ -172,7 +172,7 @@ struct zvown {
 	/* what came in while a step was carried out */
 	bool busy;
 	struct vown_ev *next; /* darr */
-	char *written;	      /* darr: the file as it is */
+	char *written;	      /* darr: the file as it is, the last one that could be written */
 	bool starts;	      /* the records of the file are taken, it stays as it is */
 	int file_error;
 	struct event *t_retry, *t_again, *t_look, *t_tidy, *t_renew;
@@ -631,6 +631,52 @@ static const char *const obj_str[VOWN_OBJS] = {
 };
 
 /*
+ * What the next zebra has to find is in the file before it is in the kernel. Where that can
+ * not be written nothing is put in, and the device is held
+ */
+#define NOT_WRITTEN -2
+
+static bool file_has(const struct zvown *z, const char *line)
+{
+	return z->written && strstr(z->written, line);
+}
+
+static bool file_has_addr(const struct zvown *z, const struct ask *a, const struct prefix *p)
+{
+	char line[128];
+
+	snprintfrr(line, sizeof(line), "\naddress %u %pEA %pFX\n", a->ifindex, &a->mac, p);
+	return file_has(z, line);
+}
+
+static bool file_has_entry(const struct zvown *z, const struct ethaddr *mac, const struct place *at)
+{
+	char line[64];
+
+	snprintfrr(line, sizeof(line), "\nentry %pEA %u %u\n", mac, at->bridge, at->vlan);
+	return file_has(z, line);
+}
+
+static bool file_has_filter(const struct zvown *z, const struct ethaddr *mac, uint32_t handle)
+{
+	char line[64];
+
+	snprintfrr(line, sizeof(line), "\nfilter %pEA %u\n", mac, handle);
+	return file_has(z, line);
+}
+
+/* Why, for the operator */
+static const char *refusal_str(const struct zvown *z, int error, char *buf, size_t len)
+{
+	if (error == NOT_WRITTEN)
+		snprintfrr(buf, len, "it can not be written down: %s",
+			   safe_strerror(z->file_error));
+	else
+		strlcpy(buf, safe_strerror(error), len);
+	return buf;
+}
+
+/*
  * The request is over. clear false: what the kernel has is not known, the answer counts as
  * one that something has crossed
  */
@@ -648,13 +694,17 @@ static void ask_answered(struct zvown *z, struct ask *a, bool ok, bool clear, in
 	struct refusal *r = a->obj <= VOWN_ADDR ? (d ? &d->refused[a->obj] : NULL)
 						: (m ? &m->refused[a->obj] : NULL);
 	bool on = a->value;
+	char why[128];
 
 	/* a device that is not there refuses nothing */
 	if (r && !ok && error && error != ENODEV) {
 		if (r->error != error || r->on != on)
 			zlog_warn("virtual router: %pEA (device %u) below %u: %s the %s %s (%s), trying again",
-				  &a->mac, a->ifindex, z->parent, "the kernel refused",
-				  obj_str[a->obj], on ? "on" : "off", safe_strerror(error));
+				  &a->mac, a->ifindex, z->parent,
+				  error == NOT_WRITTEN ? "zebra does not ask for"
+						       : "the kernel refused",
+				  obj_str[a->obj], on ? "on" : "off",
+				  refusal_str(z, error, why, sizeof(why)));
 		*r = (struct refusal){ error, on };
 	} else if (r && ok && r->on == on)
 		r->error = 0;
@@ -860,6 +910,11 @@ static void addr_ask(struct zvown *z, struct ask *a)
 		c = addr_on(ifp, &list[i]);
 		if (c && addr_usable(&list[i], c->flags))
 			continue;
+		if (!file_has_addr(z, a, &list[i])) {
+			darr_free(a->ops);
+			ask_answered(z, a, false, true, NOT_WRITTEN);
+			return;
+		}
 		op_get(a, &list[i])->add = true;
 	}
 	addr_push(z, a);
@@ -977,6 +1032,8 @@ static void filter_ask(struct zvown *z, struct ask *a)
 	else if (!a->value && zsvc_mac_taken(z->parent, &a->mac))
 		/* it is that set's as it stands: no frame passes in between */
 		ask_answered(z, a, true, true, 0);
+	else if (a->value && !file_has_filter(z, &a->mac, filter_handle(z, &a->mac)))
+		ask_answered(z, a, false, true, NOT_WRITTEN);
 	else
 		filter_send(z, a, a->value);
 }
@@ -1118,6 +1175,8 @@ static int entry_say(const struct zvown *z, const struct mac_more *m, const stru
 		return word == ZFDB_GW_EV_OFF ? 0 : ENODEV;
 	if (word == ZFDB_GW_EV_OFF && entry_others(z, at, &m->mac, left))
 		return 0;
+	if (word == ZFDB_GW_EV_ON && !file_has_entry(z, &m->mac, at))
+		return NOT_WRITTEN;
 	if (zfdb_gw_ask(at->bridge, at->vlan, &m->mac, word))
 		return 0;
 	gw = zfdb_gw_find(at->bridge, at->vlan, &m->mac);
@@ -1218,6 +1277,20 @@ static void act_noted(struct zvown *z, const struct vown_act *act)
 	}
 }
 
+/* The file can be written again: what waited for that is asked for with the next step */
+static void file_is_written(struct zvown *z)
+{
+	z->file_error = 0;
+	for (unsigned int o = 0; o < VOWN_OBJS; o++) {
+		for (unsigned int i = 0; i < darr_len(z->devs); i++)
+			if (z->devs[i].refused[o].error == NOT_WRITTEN)
+				z->devs[i].refused[o].error = 0;
+		for (unsigned int i = 0; i < darr_len(z->macs); i++)
+			if (z->macs[i].refused[o].error == NOT_WRITTEN)
+				z->macs[i].refused[o].error = 0;
+	}
+}
+
 static void file_keep(struct zvown *z)
 {
 	struct zvown_file file = { .parent = z->parent };
@@ -1265,16 +1338,21 @@ static void file_keep(struct zvown *z)
 	darr_free(file.devs);
 	darr_free(file.entries);
 	darr_free(file.filters);
-	if (!z->file_error &&
-	    (text && z->written ? strmatch(text, z->written) : text == z->written)) {
+	if (text && z->written ? strmatch(text, z->written) : text == z->written) {
+		file_is_written(z);
 		darr_free(text);
 		return;
 	}
 	error = zvown_file_write(z->parent, text);
-	if (error && error != z->file_error)
-		zlog_warn("virtual router: what zebra has below %u can not be written down (%s), a restart would not know of it",
-			  z->parent, safe_strerror(error));
-	z->file_error = error;
+	if (error) {
+		if (error != z->file_error)
+			zlog_warn("virtual router: what zebra has below %u can not be written down (%s), nothing more is put there",
+				  z->parent, safe_strerror(error));
+		z->file_error = error;
+		darr_free(text);
+		return;
+	}
+	file_is_written(z);
 	darr_free(z->written);
 	z->written = text;
 }
@@ -1923,6 +2001,7 @@ bool zvown_trouble(ifindex_t parent, const struct ethaddr *mac, char *buf, size_
 	const struct vown_dev *d = z ? rec_mac(z, mac) : NULL;
 	const struct dev_more *more = d ? dev_find(z, d->ifindex, mac) : NULL;
 	const struct mac_more *m = d ? mac_find(z, mac) : NULL;
+	char why[128];
 
 	for (unsigned int o = 0; o < VOWN_LINK; o++) {
 		const struct refusal *r = o <= VOWN_ADDR ? (more ? &more->refused[o] : NULL)
@@ -1930,8 +2009,11 @@ bool zvown_trouble(ifindex_t parent, const struct ethaddr *mac, char *buf, size_
 
 		if (!r || !r->error)
 			continue;
-		snprintfrr(buf, len, "%s %s%s for %pEA (%s), retrying", "the kernel refused",
-			   r->on ? "" : "to take off ", what[o], mac, safe_strerror(r->error));
+		snprintfrr(buf, len, "%s %s%s for %pEA (%s), retrying",
+			   r->error == NOT_WRITTEN ? "zebra does not ask for"
+						   : "the kernel refused",
+			   r->on ? "" : "to take off ", what[o], mac,
+			   refusal_str(z, r->error, why, sizeof(why)));
 		return true;
 	}
 	return false;
@@ -2448,6 +2530,7 @@ static struct json_object *dev_json(const struct zvown *z, const struct vown_dev
 	const struct mac_more *m = mac_find(z, &d->mac);
 	const struct interface *ifp = d->there ? if_of(d->ifindex) : NULL;
 	struct json_object *js = json_object_new_object();
+	char why[128];
 
 	json_object_string_addf(js, "mac", "%pEA", &d->mac);
 	if (ifp)
@@ -2463,7 +2546,8 @@ static struct json_object *dev_json(const struct zvown *z, const struct vown_dev
 		if (!r || !r->error)
 			continue;
 		json_object_string_add(js, "refused", obj_name[o]);
-		json_object_string_add(js, "refusedReason", safe_strerror(r->error));
+		json_object_string_add(js, "refusedReason",
+				       refusal_str(z, r->error, why, sizeof(why)));
 		break;
 	}
 	if (more && darr_len(more->addrs)) {
