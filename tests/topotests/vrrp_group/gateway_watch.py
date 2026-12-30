@@ -31,9 +31,10 @@ step, targets, devs = json.loads(sys.argv[1])
 ALL, MEMBERSHIP, PROMISC = 3, 1, 1
 socks = {}
 for dev in devs:
-    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ALL))
+    # with a protocol from the start it hears all interfaces until it is bound to one
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
-    s.bind((dev, 0))
+    s.bind((dev, ALL))
     mreq = struct.pack("iHH8s", socket.if_nametoindex(dev), PROMISC, 0, b"")
     s.setsockopt(263, MEMBERSHIP, mreq)
     socks[dev] = s
@@ -313,9 +314,9 @@ class GatewayWatch:
 
 SENDERS = r"""
 import select, socket, sys, time
-s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
-s.bind((sys.argv[1], 0))
+s.bind((sys.argv[1], 3))
 macs = [bytes.fromhex(m.replace(":", "")) for m in sys.argv[2:]]
 # written at the end: a full pipe would hold the program, and the times would be late
 found = []
@@ -330,7 +331,8 @@ while True:
             continue
         vrrp = f[23] == 112 if f[12:14] == b"\x08\0" else f[12:14] == b"\x86\xdd" and f[20] == 112
         if a[2] == socket.PACKET_OUTGOING and f[6:12] in macs and not vrrp:
-            found.append("%f %s" % (time.monotonic(), f[6:12].hex(":")))
+            kind = "report" if f[:6] == b"\x33\x33\0\0\0\x16" else "other"
+            found.append("%f %s %s" % (time.monotonic(), f[6:12].hex(":"), kind))
     else:
         break
 print("\n".join(found))
@@ -365,18 +367,18 @@ class SenderWatch:
             out, err = proc.communicate(timeout=60)
             assert proc.returncode == 0 or kind, "watch on %s: %s" % (name, err)
             self.frames += [
-                (float(line.split()[0]), name, line.split()[1])
+                (float(line.split()[0]), name, *line.split()[1:])
                 for line in out.splitlines()
             ]
         self.frames.sort()
 
-    def senders(self, mac, within=0.05):
+    def senders(self, mac, within=0.05, reports=True):
         """The nodes that sent with mac one behind the other: a node is there for each turn.
         Two that both send for a moment, no longer than within seconds, are one change.
-        """
+        reports: whether the listener reports of the kernel count (MLDv2)."""
         turns = []
-        for time, name, src in self.frames:
-            if src != mac:
+        for time, name, src, kind in self.frames:
+            if src != mac or (kind == "report" and not reports):
                 continue
             if turns and turns[-1][0] == name:
                 turns[-1][2] = time

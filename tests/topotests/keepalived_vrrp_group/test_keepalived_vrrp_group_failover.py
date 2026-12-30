@@ -94,7 +94,9 @@ def test_frr_is_master(case):
         frr(case, interval)
         roles(case, "master", "BACKUP")
     one_holder(seen, "%s, frr leaves and comes" % case)
-    assert own.senders(macs[0]) == ["r1", "r2", "r1"]
+    # keepalived's device stays up on a backup, and the kernel reports there up to a second
+    # later that the addresses have left their groups
+    assert own.senders(macs[0], reports=False) == ["r1", "r2", "r1"]
 
 
 @pytest.mark.parametrize("case", CASES)
