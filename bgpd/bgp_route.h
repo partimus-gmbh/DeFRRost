@@ -1083,6 +1083,12 @@ extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,
  * the EVPN labels the outbound route-map set. A local label that is not
  * allocated yet is MPLS_INVALID_LABEL in labels[0].
  */
+/*
+ * What the module rpki says: an enum rpki_states of the prefix, an enum
+ * aspa_states of the AS path in a direction (BGP_ASPA_). 0 without the module.
+ */
+extern int bgp_prefix_rpki_state(struct peer *peer, struct attr *attr, const struct prefix *prefix);
+extern int bgp_path_aspa_state(struct peer *peer, struct attr *attr, int direction);
 extern void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
 				afi_t afi, safi_t safi, const struct attr *attr,
 				mpls_label_t *labels, uint8_t *num_labels);

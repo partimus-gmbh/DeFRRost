@@ -170,6 +170,16 @@ DEFINE_HOOK(bgp_rpki_prefix_status,
 DEFINE_HOOK(bgp_aspa_path_status, (struct peer *peer, struct attr *attr, int direction),
 	    (peer, attr, direction));
 
+int bgp_prefix_rpki_state(struct peer *peer, struct attr *attr, const struct prefix *prefix)
+{
+	return hook_call(bgp_rpki_prefix_status, peer, attr, prefix);
+}
+
+int bgp_path_aspa_state(struct peer *peer, struct attr *attr, int direction)
+{
+	return hook_call(bgp_aspa_path_status, peer, attr, direction);
+}
+
 DEFINE_HOOK(bgp_route_update,
 	    (struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *bn,
 	     struct bgp_path_info *old_route, struct bgp_path_info *new_route),

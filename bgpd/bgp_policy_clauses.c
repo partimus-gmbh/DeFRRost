@@ -1080,127 +1080,296 @@ const struct policy_action_type bgp_policy_replace_as_path = {
 	.answers = CHANGE,
 };
 
+/* Whether a row that has an uint32_t says the number. */
+static bool number_is(const void *value, uint32_t number)
+{
+	return *(const uint32_t *)value == number;
+}
 
 static bool metric_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return number_is(value, obj->path.attr->med);
 }
 
 static bool tag_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return number_is(value, obj->path.attr->tag);
 }
 
 static bool local_preference_holds(const void *value, const struct prefix *prefix,
 				   const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return number_is(value, obj->path.attr->local_pref);
 }
 
 static bool origin_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return number_is(value, obj->path.attr->origin);
 }
 
 static bool protocol_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return number_is(value, obj->path.type);
 }
 
 /* A leaked route has the instance that it came from. */
 static bool source_vrf_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct policy_vrf *vrf = value;
+	const struct bgp_policy_object *obj = object;
+	const struct bgp *from = obj->extra.vrfleak ? obj->extra.vrfleak->bgp_orig : NULL;
+
+	return from && vrf->linux_name && strmatch(from->name ?: VRF_DEFAULT_NAME, vrf->linux_name);
 }
 
 static bool next_hop_interface_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+	const struct attr *attr = next_hop_attr(obj);
+	const struct interface *ifp;
+
+	if (!attr->nh_ifindex)
+		return false;
+	ifp = if_lookup_by_name(value, obj->path.peer->bgp->vrf_id);
+	return ifp && ifp->ifindex == attr->nh_ifindex;
 }
 
 /* A list without content denies. */
 static bool as_path_list_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return as_list_apply((struct as_list *)value, obj->path.attr->aspath) == AS_FILTER_PERMIT;
 }
 
 static bool mac_list_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct policy_value_list *list = value;
+
+	return prefix->family == AF_EVPN &&
+	       prefix->u.prefix_evpn.route_type == BGP_EVPN_MAC_IP_ROUTE &&
+	       policy_mac_set_has(list->values, &prefix->u.prefix_evpn.macip_addr.mac);
 }
 
 /* An alias is a list of one value. */
 static bool community_alias_holds(const void *value, const struct prefix *prefix,
 				  const void *object)
 {
-	return false;
+	const struct policy_value_list *alias = value;
+	const struct bgp_policy_object *obj = object;
+	const struct community *com = bgp_attr_get_community(obj->path.attr);
+
+	return com && policy_value_set_any(alias->values, com->val, com->size);
 }
 
 static bool large_community_alias_holds(const void *value, const struct prefix *prefix,
 					const void *object)
 {
-	return false;
+	const struct policy_value_list *alias = value;
+	const struct bgp_policy_object *obj = object;
+	const struct lcommunity *com = bgp_attr_get_lcommunity(obj->path.attr);
+
+	return com && policy_value_set_any(alias->values, com->val, com->size);
 }
 
 static bool route_type_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const uint32_t *types = value;
+
+	return prefix->family == AF_EVPN &&
+	       CHECK_FLAG(*types, 1U << prefix->u.prefix_evpn.route_type);
 }
 
 static bool route_distinguisher_holds(const void *value, const struct prefix *prefix,
 				      const void *object)
 {
-	return false;
+	const struct prefix_rd *asked = value;
+	const struct bgp_policy_object *obj = object;
+	const struct prefix_rd *rd = bgp_dest_rd(obj->path.net);
+
+	return prefix->family == AF_EVPN && rd && !memcmp(rd->val, asked->val, sizeof(rd->val));
+}
+
+/* The leaves that name a label field of an EVPN route. The first two are for VXLAN alone. */
+enum evpn_field {
+	EVPN_L2VNI,
+	EVPN_L3VNI,
+	EVPN_RT2_LABEL1,
+	EVPN_RT2_LABEL2,
+	EVPN_RT5_LABEL,
+};
+
+static bool is_vxlan(const struct attr *attr)
+{
+	return attr->encap_tunneltype == BGP_ENCAP_TYPE_VXLAN;
+}
+
+/* The place of the field among the labels of the route, -1 for a route without it. */
+static int evpn_field_place(enum evpn_field field, const struct prefix *prefix, bool vxlan)
+{
+	bool mac_ip, ip_prefix;
+
+	if (prefix->family != AF_EVPN)
+		return -1;
+	mac_ip = prefix->u.prefix_evpn.route_type == BGP_EVPN_MAC_IP_ROUTE;
+	ip_prefix = prefix->u.prefix_evpn.route_type == BGP_EVPN_IP_PREFIX_ROUTE;
+	switch (field) {
+	case EVPN_L2VNI:
+		return vxlan && mac_ip ? 0 : -1;
+	case EVPN_L3VNI:
+		if (vxlan && mac_ip)
+			return 1;
+		return vxlan && ip_prefix ? 0 : -1;
+	case EVPN_RT2_LABEL1:
+		return mac_ip ? 0 : -1;
+	case EVPN_RT2_LABEL2:
+		return mac_ip ? 1 : -1;
+	case EVPN_RT5_LABEL:
+		return ip_prefix ? 0 : -1;
+	}
+	return -1;
+}
+
+/* The labels of the route as the actions so far left them. */
+static uint8_t evpn_labels(const struct bgp_policy_object *obj, mpls_label_t labels[BGP_MAX_LABELS])
+{
+	uint8_t count = MIN(BGP_PATH_INFO_NUM_LABELS(&obj->path), BGP_MAX_LABELS);
+
+	if (count)
+		memcpy(labels, obj->extra.labels->label, count * sizeof(*labels));
+	bgp_attr_evpn_labels_apply(obj->path.attr, labels, &count);
+	return count;
+}
+
+static bool evpn_field_holds(enum evpn_field field, const struct bgp_policy_evpn_label *asked,
+			     const struct prefix *prefix, const struct bgp_policy_object *obj)
+{
+	const bool vxlan = is_vxlan(obj->path.attr);
+	int place = evpn_field_place(field, prefix, vxlan);
+	mpls_label_t labels[BGP_MAX_LABELS];
+	uint8_t count = evpn_labels(obj, labels);
+
+	if (asked->none)
+		return place >= 0 && place >= count;
+	if (place < 0 || place >= count)
+		return false;
+	return asked->value == (vxlan ? label2vni(&labels[place]) : decode_label(&labels[place]));
+}
+
+/* An ethernet-ad per EVI has it as its label, an inclusive-multicast route in the tunnel. */
+static bool l2vni_of_a_segment_or_a_tunnel(uint32_t vni, const struct prefix *prefix,
+					   const struct bgp_policy_object *obj)
+{
+	const struct prefix_evpn *evpn = (const struct prefix_evpn *)prefix;
+	const struct attr *attr = obj->path.attr;
+	mpls_label_t labels[BGP_MAX_LABELS];
+
+	if (prefix->family != AF_EVPN || !is_vxlan(attr))
+		return false;
+	if (evpn->prefix.route_type == BGP_EVPN_AD_ROUTE)
+		return evpn->prefix.ead_addr.eth_tag != MAX_ET && evpn_labels(obj, labels) &&
+		       label2vni(&labels[0]) == vni;
+	return evpn->prefix.route_type == BGP_EVPN_IMET_ROUTE &&
+	       bgp_attr_exists(attr, BGP_ATTR_PMSI_TUNNEL) && label2vni(&attr->label) == vni;
 }
 
 static bool l2vni_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_evpn_label *asked = value;
+
+	return evpn_field_holds(EVPN_L2VNI, asked, prefix, object) ||
+	       l2vni_of_a_segment_or_a_tunnel(asked->value, prefix, object);
 }
 
 static bool l3vni_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	return evpn_field_holds(EVPN_L3VNI, value, prefix, object);
 }
 
 static bool rt2_label1_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	return evpn_field_holds(EVPN_RT2_LABEL1, value, prefix, object);
 }
 
 static bool rt2_label2_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	return evpn_field_holds(EVPN_RT2_LABEL2, value, prefix, object);
 }
 
 static bool rt5_label_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	return evpn_field_holds(EVPN_RT5_LABEL, value, prefix, object);
 }
 
 /* The path of a VPN or EVPN table. A route of any other has no such dataplane. */
 static bool vpn_dataplane_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const uint32_t *asked = value;
+	const struct bgp_policy_object *obj = object;
+	const struct attr *attr = obj->path.attr;
+	const struct bgp_table *table = obj->path.net ? bgp_dest_table(obj->path.net) : NULL;
+
+	if (table && table->safi == SAFI_EVPN)
+		return attr->encap_tunneltype == *asked;
+	if (!table || table->safi != SAFI_MPLS_VPN)
+		return false;
+	if (*asked == BGP_ENCAP_TYPE_MPLS)
+		return bgp_mplsvpn_path_uses_valid_mpls_label((struct bgp_path_info *)&obj->path);
+	return *asked == BGP_ENCAP_TYPE_SRV6 &&
+	       (bgp_attr_get_srv6_l3service(attr) || bgp_attr_get_srv6_vpn(attr));
 }
 
 /* Without the module nobody answers, and no state holds. */
 static bool rpki_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return number_is(value, bgp_prefix_rpki_state(obj->path.peer, obj->path.attr, prefix));
 }
 
 static bool aspa_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_aspa_value *asked = value;
+	const struct bgp_policy_object *obj = object;
+
+	return bgp_path_aspa_state(obj->path.peer, obj->path.attr, asked->direction) ==
+	       (int)asked->state;
 }
 
 /* The state is the last octet (RFC 8097, 2). */
 static bool rpki_extended_community_holds(const void *value, const struct prefix *prefix,
 					  const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+	const struct ecommunity *com = bgp_attr_get_ecommunity(obj->path.attr);
+	const struct ecommunity_val *state;
+
+	state = com ? ecommunity_lookup(com, ECOMMUNITY_ENCODE_OPAQUE_NON_TRANS,
+					ECOMMUNITY_ORIGIN_VALIDATION_STATE)
+		    : NULL;
+	if (!state)
+		return false;
+	switch (state->val[7]) {
+	case ECOMMUNITY_ORIGIN_VALIDATION_STATE_VALID:
+		return number_is(value, RPKI_VALID);
+	case ECOMMUNITY_ORIGIN_VALIDATION_STATE_NOTFOUND:
+		return number_is(value, RPKI_NOTFOUND);
+	case ECOMMUNITY_ORIGIN_VALIDATION_STATE_INVALID:
+		return number_is(value, RPKI_INVALID);
+	default:
+		return false;
+	}
 }
 
 static void metric_set(const void *value, const struct prefix *prefix, void *object)
