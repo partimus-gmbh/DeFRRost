@@ -209,6 +209,39 @@ static enum vown_shut vown_run_shut(const struct vown *u, const struct vown_elec
 	return least;
 }
 
+static int vown_leg(const struct vown_want *w, const struct vown_dev *d)
+{
+	for (unsigned int l = 0; l < w->n; l++)
+		if (vown_mac_same(&w->leg[l].mac, &d->mac))
+			return l;
+	return -1;
+}
+
+static bool vown_leg_standby(const struct vown_want *w, const struct vown_dev *d)
+{
+	int l = vown_leg(w, d);
+
+	return l >= 0 && w->leg[l].standby;
+}
+
+/* Nobody sends to its MAC: neither the bridge's entry nor the filter is needed */
+static bool vown_bare(const struct vown *u, const struct vown_dev *d)
+{
+	const struct vown_elect *e = vown_user(u, d);
+	int l = e ? vown_leg(&e->runs, d) : -1;
+
+	if (e)
+		return l >= 0 && e->runs.leg[l].bare;
+	for (unsigned int i = 0; i < u->n_elect; i++) {
+		const struct vown_want *w = &u->elect[i].want;
+
+		l = u->elect[i].used && w->on ? vown_leg(w, d) : -1;
+		if (l >= 0)
+			return w->leg[l].bare;
+	}
+	return false;
+}
+
 static enum vown_goal vown_goal(const struct vown *u, const struct vown_dev *d)
 {
 	const struct vown_elect *e = vown_user(u, d);
@@ -221,23 +254,22 @@ static enum vown_goal vown_goal(const struct vown *u, const struct vown_dev *d)
 		return VOWN_CLOSED;
 	if (e->role == VOWN_MASTER)
 		return VOWN_SERVES;
-	return e->role == VOWN_BACKUP && e->want.leg[0].standby ? VOWN_STANDBY : VOWN_CLOSED;
+	return e->role == VOWN_BACKUP && vown_leg_standby(&e->want, d) ? VOWN_STANDBY : VOWN_CLOSED;
 }
 
 static uint32_t vown_addrs(const struct vown_elect *e, const struct vown_dev *d)
 {
-	for (unsigned int l = 0; l < e->runs.n; l++)
-		if (vown_mac_same(&e->runs.leg[l].mac, &d->mac))
-			return e->runs.leg[l].addrs;
-	return 0;
+	int l = vown_leg(&e->runs, d);
+
+	return l < 0 ? 0 : e->runs.leg[l].addrs;
 }
 
 /* The device serves in full */
-static bool vown_open(const struct vown_elect *e, const struct vown_dev *d)
+static bool vown_open(const struct vown *u, const struct vown_elect *e, const struct vown_dev *d)
 {
 	return d->there && !d->obj[VOWN_HOLD].shown &&
-	       d->obj[VOWN_ADDR].shown == vown_addrs(e, d) && d->obj[VOWN_ENTRY].shown == 1 &&
-	       !d->obj[VOWN_FILTER].shown;
+	       d->obj[VOWN_ADDR].shown == vown_addrs(e, d) &&
+	       d->obj[VOWN_ENTRY].shown == !vown_bare(u, d) && !d->obj[VOWN_FILTER].shown;
 }
 
 static bool vown_run_open(const struct vown *u, const struct vown_elect *e)
@@ -249,7 +281,7 @@ static bool vown_run_open(const struct vown *u, const struct vown_elect *e)
 
 		if (!d->used || !vown_has(&e->runs, d))
 			continue;
-		if (vown_goal(u, d) != VOWN_SERVES || !vown_open(e, d))
+		if (vown_goal(u, d) != VOWN_SERVES || !vown_open(u, e, d))
 			return false;
 		n++;
 	}
@@ -335,20 +367,21 @@ static void vown_drive_open(struct vown *u, struct vown_dev *d, uint32_t addrs,
 			    struct vown_out *out)
 {
 	const struct vown_known *o = d->obj;
+	const uint32_t entry = !vown_bare(u, d);
 
 	if (!VOWN_RULE(REPAIR) && !o[VOWN_HOLD].shown)
 		return;
 	if (VOWN_RULE(HOLD_BEFORE_ADDRESS) && o[VOWN_HOLD].shown == VOWN_NONE &&
 	    o[VOWN_HOLD].no != 1 &&
-	    (o[VOWN_ADDR].shown != addrs || o[VOWN_ENTRY].shown != 1 || o[VOWN_FILTER].shown)) {
+	    (o[VOWN_ADDR].shown != addrs || o[VOWN_ENTRY].shown != entry || o[VOWN_FILTER].shown)) {
 		vown_ask(u, d, VOWN_HOLD, 1, out);
 		return;
 	}
 	vown_ask(u, d, VOWN_ADDR, addrs, out);
 	if (o[VOWN_ADDR].shown != addrs && VOWN_RULE(WHOLE_BEFORE_OPEN))
 		return;
-	vown_ask(u, d, VOWN_ENTRY, 1, out);
-	if (o[VOWN_ENTRY].shown != 1 && VOWN_RULE(WHOLE_BEFORE_OPEN))
+	vown_ask(u, d, VOWN_ENTRY, entry, out);
+	if (o[VOWN_ENTRY].shown != entry && VOWN_RULE(WHOLE_BEFORE_OPEN))
 		return;
 	vown_ask(u, d, VOWN_FILTER, 0, out);
 	if (!o[VOWN_FILTER].shown || !VOWN_RULE(WHOLE_BEFORE_OPEN))
@@ -388,9 +421,21 @@ static void vown_drive_closed(struct vown *u, struct vown_dev *d, bool standby,
 	const struct vown_known *o = d->obj;
 
 	vown_ask(u, d, VOWN_HOLD, 1, out);
-	/* with an address that stays it is no backup that could route */
-	if (standby && o[VOWN_HOLD].shown == 1 && o[VOWN_ADDR].no != 0) {
-		vown_drive_standby(u, d, out);
+	/*
+	 * A master that steps back goes on routing without a filter in between. With an
+	 * address that stays, or without the hold, it is no backup that could route
+	 */
+	if (standby && o[VOWN_HOLD].no != 1 && o[VOWN_ADDR].no != 0) {
+		if (o[VOWN_HOLD].shown == 1)
+			vown_drive_standby(u, d, out);
+		return;
+	}
+	if (vown_bare(u, d)) {
+		vown_ask(u, d, VOWN_ENTRY, 0, out);
+		if (!o[VOWN_ENTRY].shown)
+			vown_ask(u, d, VOWN_FILTER, 0, out);
+		if (o[VOWN_HOLD].shown == 1)
+			vown_ask(u, d, VOWN_ADDR, 0, out);
 		return;
 	}
 	vown_ask(u, d, VOWN_FILTER, 1, out);
@@ -846,8 +891,10 @@ unsigned int vown_step(struct vown *u, const struct vown_ev *ev, struct vown_act
 	for (unsigned int i = 0; i < u->n_dev; i++)
 		if (u->dev[i].used && (u->config || VOWN_RULE(START_CLOSES)))
 			vown_drive(u, &u->dev[i], &out);
+	/* before vrrpd's session a word is lost, and it would count as said */
 	for (unsigned int i = 0; i < u->n_elect; i++)
-		if (u->elect[i].used && u->elect[i].run)
+		if (u->elect[i].used && u->elect[i].run &&
+		    (u->session || !VOWN_RULE(WORDS_ARE_HEARD)))
 			vown_words(u, &u->elect[i], &out);
 	if (!u->ends)
 		return out.n;

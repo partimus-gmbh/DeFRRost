@@ -119,6 +119,7 @@ struct dev_more {
 	ifindex_t ifindex;
 	uint32_t reasons;     /* the bits of the protodown reason that can be zebra's */
 	struct prefix *addrs; /* darr: what zebra has put on it, or has asked for */
+	struct prefix *had;   /* darr: each address that was on it once, with its last length */
 	struct refusal refused[VOWN_OBJS];
 };
 
@@ -471,6 +472,26 @@ static struct connected *addr_on(struct interface *ifp, const struct prefix *p)
 	return NULL;
 }
 
+/* The same address, whatever its length */
+static struct prefix *addr_like(struct prefix *addrs, const struct prefix *p)
+{
+	for (unsigned int i = 0; i < darr_len(addrs); i++)
+		if (addrs[i].family == p->family &&
+		    !memcmp(&addrs[i].u.prefix, &p->u.prefix, prefix_blen(p)))
+			return &addrs[i];
+	return NULL;
+}
+
+static void addr_was_there(struct dev_more *d, const struct prefix *p)
+{
+	struct prefix *had = d ? addr_like(d->had, p) : NULL;
+
+	if (had)
+		had->prefixlen = p->prefixlen;
+	else if (d)
+		*darr_append(d->had) = *p;
+}
+
 /* ---- the requests ---- */
 
 static struct ask *ask_find(const struct zvown *z, enum vown_obj obj, ifindex_t ifindex,
@@ -720,7 +741,7 @@ static void addr_ask(struct zvown *z, struct ask *a)
 {
 	const struct prefix *list = list_of(z, a->value);
 	struct interface *ifp = zvown_if(z, a->ifindex);
-	const struct dev_more *d = dev_find(z, a->ifindex);
+	const struct dev_more *d = dev_get(z, a->ifindex);
 	struct connected *c;
 
 	if (!ifp) {
@@ -729,8 +750,11 @@ static void addr_ask(struct zvown *z, struct ask *a)
 	}
 	frr_each (if_connected, ifp->connected, c)
 		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && addr_zebras(z, a->ifindex, c->address) &&
-		    (!addrs_have(list, c->address) || !addr_usable(c->address, c->flags)))
+		    (!addrs_have(list, c->address) || !addr_usable(c->address, c->flags))) {
 			op_get(a, c->address)->del = true;
+			if (!addrs_have_host(list, c->address))
+				addr_was_there(dev_get(z, a->ifindex), c->address);
+		}
 	/* and what the kernel has not told of yet */
 	for (unsigned int i = 0; d && i < darr_len(d->addrs); i++)
 		if (!addrs_have(list, &d->addrs[i]))
@@ -805,6 +829,9 @@ void zvown_addr_told(ifindex_t ifindex, const struct prefix *p, bool present, ui
 	};
 	const struct ask *a;
 
+	/* beside zebra's own another length is one too many, else it is the operator's word */
+	if (z && present && !addrs_have_host(list_of(z, as), p))
+		addr_was_there(dev_find(z, ifindex), p);
 	if (as == VOWN_NONE)
 		return;
 	if (addrs_have(list_of(z, as), p)) {
@@ -1269,8 +1296,10 @@ static void zvown_free(struct zvown *z)
 		want_free(&z->wants[i]);
 	for (unsigned int i = 0; i < darr_len(z->lists); i++)
 		darr_free(z->lists[i].addrs);
-	for (unsigned int i = 0; i < darr_len(z->devs); i++)
+	for (unsigned int i = 0; i < darr_len(z->devs); i++) {
 		darr_free(z->devs[i].addrs);
+		darr_free(z->devs[i].had);
+	}
 	for (unsigned int i = 0; i < darr_len(z->macs); i++)
 		darr_free(z->macs[i].left);
 	darr_free(z->says);
@@ -1330,6 +1359,7 @@ static void tidy(struct zvown *z)
 			continue;
 		}
 		darr_free(z->devs[i].addrs);
+		darr_free(z->devs[i].had);
 		darr_remove(z->devs, i);
 	}
 	for (unsigned int i = 0; i < darr_len(z->macs);) {
@@ -1614,6 +1644,18 @@ bool zvown_has_addr(ifindex_t ifindex, const struct prefix *p)
 	return z && rec_there(z, ifindex) && addr_zebras(z, ifindex, p);
 }
 
+uint8_t zvown_addr_length(ifindex_t parent, const struct ethaddr *mac, const struct prefix *p)
+{
+	const struct zvown *z = zvown_find(parent);
+	const struct vown_dev *rec = z ? rec_mac(z, mac) : NULL;
+	const struct dev_more *d = rec ? dev_find(z, rec->ifindex) : NULL;
+	const struct prefix *had = d ? addr_like(d->had, p) : NULL;
+
+	if (!had && d)
+		had = addr_like(d->addrs, p);
+	return had ? had->prefixlen : 0;
+}
+
 bool zvown_hold(ifindex_t ifindex, bool *down, bool *so)
 {
 	const struct zvown_link *l = link_find(ifindex);
@@ -1710,8 +1752,8 @@ bool zvown_trouble(ifindex_t parent, const struct ethaddr *mac, char *buf, size_
 
 		if (!r || !r->error)
 			continue;
-		snprintfrr(buf, len, "the kernel refused %s %s for %pEA (%s), retrying", what[o],
-			   r->on ? "on" : "off", mac, safe_strerror(r->error));
+		snprintfrr(buf, len, "the kernel refused %s%s for %pEA (%s), retrying",
+			   r->on ? "" : "to take off ", what[o], mac, safe_strerror(r->error));
 		return true;
 	}
 	return false;
@@ -1767,6 +1809,7 @@ static void elect_want(struct zvown *z, const struct zvown_want *w)
 		for (unsigned int i = 0; i < darr_len(w->addrs[l]); i++)
 			*darr_append(now->addrs[l]) = w->addrs[l][i];
 		now->want.leg[l].addrs = list_number(z, w->addrs[l]);
+		now->want.leg[l].bare = !darr_len(w->addrs[l]);
 		now->want.leg[l].ifindex = mac_pick(z->parent, mac, mac_shown(z, mac));
 	}
 }
@@ -1819,6 +1862,35 @@ static void mac_moved(struct mac_more *m, const struct place *had, const struct 
 		*darr_append(m->left) = *had;
 }
 
+/* An address that somebody has put on a device became one of the lists' */
+static void addrs_look(struct zvown *z)
+{
+	for (unsigned int i = 0; i < z->u.n_dev; i++) {
+		const struct vown_dev *d = &z->u.dev[i];
+		const struct prefix *list = list_of(z, obj_as(d, VOWN_ADDR));
+		const struct vown_ev ev = {
+			.type = VOWN_EV_NEWS,
+			.obj = VOWN_ADDR,
+			.ifindex = d->ifindex,
+		};
+		struct interface *ifp;
+		struct connected *c;
+		bool other = false;
+
+		ifp = d->used && d->there && obj_as(d, VOWN_ADDR) != VOWN_NONE
+			      ? zvown_if(z, d->ifindex)
+			      : NULL;
+		if (!ifp)
+			continue;
+		frr_each (if_connected, ifp->connected, c)
+			other = other || (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) &&
+					  !addrs_have(list, c->address) &&
+					  addr_zebras(z, d->ifindex, c->address));
+		if (other)
+			zvown_feed(z, &ev);
+	}
+}
+
 void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
 		     const struct zvown_want *wants)
 {
@@ -1851,6 +1923,7 @@ void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
 	for (unsigned int i = 0; i < darr_len(wants); i++)
 		elect_want(z, &wants[i]);
 	wants_feed(z, before, n_before);
+	addrs_look(z);
 }
 
 void zvown_configured(void)
@@ -1968,6 +2041,7 @@ void zvown_runs(ifindex_t parent, uint32_t run, enum vown_role role, const struc
 		bool known = false;
 
 		runs.leg[l].addrs = list_number(z, what->addrs[l]);
+		runs.leg[l].bare = !darr_len(what->addrs[l]);
 		for (unsigned int i = 0; i < z->u.n_dev && !known; i++)
 			known = z->u.dev[i].used && z->u.dev[i].ifindex == found.ifindex &&
 				mac_same(&z->u.dev[i].mac, &found.mac);

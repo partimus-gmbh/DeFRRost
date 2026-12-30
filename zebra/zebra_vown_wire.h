@@ -102,6 +102,9 @@ extern int zvown_filters_deleted(ifindex_t ifindex);
 /* The device is the owner's, and p is one of the addresses that it puts there */
 extern bool zvown_has(ifindex_t ifindex);
 extern bool zvown_has_addr(ifindex_t ifindex, const struct prefix *p);
+/* The length that the address p had last on the device with the MAC, 0: it is not known */
+extern uint8_t zvown_addr_length(ifindex_t parent, const struct ethaddr *mac,
+				 const struct prefix *p);
 /* The device is one of the owner's: whether it is to be held, and is shown to be as wanted */
 extern bool zvown_hold(ifindex_t ifindex, bool *down, bool *so);
 /* What is below the parent with the MAC, the bridge's entry and the filter, is the owner's */

@@ -2130,8 +2130,8 @@ them on the node that becomes master and takes them off a node that is not, also
 off one that just started. zebra decides which addresses of the set are there: one
 that is on the macvlan already, as above, is taken off with the others and comes
 back with the role. An address gets the length of the subnet that holds it: from a
-unique address of the bridge domain, else from an address on the SVI, else ``/32`` or
-``/128``, which ``vrrp state-detail`` names, as the master then has no route to the
+unique address of the bridge domain, else from an address on the SVI, else the one it
+had last on the macvlan, for example from you, else ``/32`` or ``/128``, which ``vrrp state-detail`` names, as the master then has no route to the
 subnet from that address. IPv6 addresses go on without duplicate address detection,
 the set's and the virtual link-local alike, so a takeover never waits for it and
 cannot fail it. vrrpd needs none of them on a backup: its advertisements leave from
@@ -2750,12 +2750,6 @@ goes out. Each is tried again as long as it is wanted.
 backup does with the frames: ``closed`` without the setting, ``opening`` while a
 step waits, ``forwarding``, or ``blocked`` with the reason in ``state-detail``.
 ``advertise-state`` reads ``standby`` in all of them.
-
-If zebra stops on such a backup and the set is taken away, or gets another MAC,
-before it runs again, the bridge's own entry of the MAC stays: nothing tells zebra
-whose it was. The same can happen on a master. Remove it by hand,
-``bridge fdb del MAC dev BRIDGE self local vlan VID``, or bring the set back and
-take it away while zebra runs.
 
 .. _evpn-irb-keepalived:
 

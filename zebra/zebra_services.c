@@ -356,6 +356,14 @@ struct zsvc_vpls {
 	struct zsvc_br_vplss_item br_item;
 
 	uint vrrp_sets; /* its anycast sets with redundancy-mode vrrp */
+	/*
+	 * Where the devices of those are, also when the binding is lost: until it comes
+	 * back or the sets go they are held there
+	 */
+	struct {
+		ifindex_t svi, bridge;
+		vlanid_t vid;
+	} vrrp_at;
 	/* its anycast sets with redundancy-mode external-vrrp */
 	uint external_sets;
 };
@@ -1313,9 +1321,27 @@ static uint8_t zsvc_addr_subnet(const struct zsvc_vpls *vpls, struct interface *
 	return best;
 }
 
+/* The length the address has on the device with the MAC, or had last. 0: none */
+static uint8_t zsvc_vrrp_length(struct interface *svi, const struct ethaddr *mac,
+				const struct prefix *p)
+{
+	struct interface *dev = zsvc_set_device(svi, false, mac);
+	struct connected *c;
+	uint8_t len = zvown_addr_length(svi->ifindex, mac, p);
+
+	if (len || !dev)
+		return len;
+	frr_each (if_connected, dev->connected, c)
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && c->address->family == p->family &&
+		    !memcmp(&c->address->u.prefix, &p->u.prefix, prefix_blen(p)))
+			return c->address->prefixlen;
+	return 0;
+}
+
 /* One of a set's addresses for its device. In no subnet it is a host address */
 static void zsvc_vrrp_addr(struct prefix **addrs, const struct zsvc_vpls *vpls,
-			   struct interface *svi, int family, const void *addr)
+			   struct interface *svi, const struct ethaddr *mac, int family,
+			   const void *addr)
 {
 	struct prefix p = { .family = family };
 
@@ -1326,7 +1352,9 @@ static void zsvc_vrrp_addr(struct prefix **addrs, const struct zsvc_vpls *vpls,
 		p.prefixlen = IPV6_MAX_BITLEN;
 		memcpy(&p.u.prefix6, addr, sizeof(p.u.prefix6));
 	}
-	p.prefixlen = zsvc_addr_subnet(vpls, svi, &p) ?: p.prefixlen;
+	/* without a subnet that zebra knows the operator's length counts, or that of before */
+	p.prefixlen = zsvc_addr_subnet(vpls, svi, &p)
+			      ?: (zsvc_vrrp_length(svi, mac, &p) ?: p.prefixlen);
 	*darr_append(*addrs) = p;
 }
 
@@ -1338,13 +1366,13 @@ static struct prefix *zsvc_vrrp_addrs(const struct zsvc_anycast *set, struct int
 
 	if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN))
 		for (uint i = 0; i < darr_len(set->addr4); i++)
-			zsvc_vrrp_addr(&addrs, set->vpls, svi, AF_INET, &set->addr4[i]);
+			zsvc_vrrp_addr(&addrs, set->vpls, svi, mac, AF_INET, &set->addr4[i]);
 	if (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN)) {
 		/* RFC 5798 section 5.2.9: the first IPv6 address is the link-local */
 		if (set->has_ll)
-			zsvc_vrrp_addr(&addrs, set->vpls, svi, AF_INET6, &set->ll);
+			zsvc_vrrp_addr(&addrs, set->vpls, svi, mac, AF_INET6, &set->ll);
 		for (uint i = 0; i < darr_len(set->addr6); i++)
-			zsvc_vrrp_addr(&addrs, set->vpls, svi, AF_INET6, &set->addr6[i]);
+			zsvc_vrrp_addr(&addrs, set->vpls, svi, mac, AF_INET6, &set->addr6[i]);
 	}
 	return addrs;
 }
@@ -1480,7 +1508,7 @@ static void zsvc_vrrp_idles_sweep(void)
 	}
 }
 
-static bool zsvc_vrrp_may_route(const struct zsvc_vpls *vpls, const struct zsvc_vrrp_devs *inst);
+static bool zsvc_vrrp_may_route(const struct zsvc_vpls *vpls, const struct ethaddr *mac);
 
 /*
  * What the vrrp sets of a bridge domain want of the owner, behind those that are there.
@@ -1511,10 +1539,12 @@ static void zsvc_vrrp_wants(const struct zsvc_vpls *vpls, struct interface *svi,
 			w->want.n = insts[i].n;
 			for (uint j = 0; j < insts[i].n; j++) {
 				w->want.leg[j].mac = *insts[i].macs[j];
-				w->want.leg[j].standby = svi && set->standby_forwarding &&
-							 zsvc_vrrp_may_route(vpls, &insts[i]);
-				if (svi)
-					w->addrs[j] = zsvc_vrrp_addrs(set, svi, insts[i].macs[j]);
+				if (!svi)
+					continue;
+				w->addrs[j] = zsvc_vrrp_addrs(set, svi, insts[i].macs[j]);
+				w->want.leg[j].standby = set->standby_forwarding &&
+							 zsvc_vrrp_may_route(vpls,
+									     insts[i].macs[j]);
 			}
 			/* VRRP for IPv6 exists as version 3 only */
 			w->version = w->want.ipv6 ? 3 : set->vrrp_version4;
@@ -1537,43 +1567,66 @@ static void zsvc_vrrp_wants_free(struct zvown_want *wants)
 	darr_free(wants);
 }
 
+/* The bridge domain has an SVI, or had one that is still there and that no other one has */
+static struct interface *zsvc_vrrp_place(struct zsvc_vpls *vpls)
+{
+	struct interface *svi = zsvc_vpls_svi(vpls);
+
+	if (svi) {
+		vpls->vrrp_at.svi = svi->ifindex;
+		vpls->vrrp_at.bridge = vpls->binding.br_ifindex;
+		vpls->vrrp_at.vid = vpls->binding.vid;
+		return svi;
+	}
+	svi = vpls->vrrp_at.svi ? zsvc_if_lookup(vpls->vrrp_at.svi) : NULL;
+	if (!svi || zsvc_svi_vpls_next(svi->ifindex, NULL))
+		vpls->vrrp_at.svi = 0;
+	return vpls->vrrp_at.svi ? svi : NULL;
+}
+
+static int zsvc_vrrp_place_cmp(const void *a, const void *b)
+{
+	const struct zsvc_vpls *x = *(const struct zsvc_vpls *const *)a;
+	const struct zsvc_vpls *y = *(const struct zsvc_vpls *const *)b;
+
+	return numcmp(x->vrrp_at.svi, y->vrrp_at.svi) ?: strcmp(x->name, y->name);
+}
+
 /*
  * In each pass over every IRB: what the vrrp sets on each SVI want, all of one SVI at once.
  * Before mgmtd has applied the configuration the owner keeps closed what it found.
  */
 static void zsvc_vrrp_configure(void)
 {
-	struct zsvc_vpls *vpls;
+	struct zsvc_vpls *vpls, **at = NULL;
+	struct zvown_want *wants = NULL;
 
 	if (!zrouter.mgmt_config_ready)
 		return;
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
-		struct interface *svi = vpls->vrrp_sets ? zsvc_vpls_svi(vpls) : NULL;
-		struct zvown_want *wants = NULL;
-		struct zsvc_vpls *on;
-		bool first = true;
-
 		if (!vpls->vrrp_sets)
 			continue;
-		if (!svi) {
-			zsvc_vrrp_wants(vpls, NULL, &wants);
-			zsvc_vrrp_wants_free(wants);
+		if (zsvc_vrrp_place(vpls)) {
+			*darr_append(at) = vpls;
 			continue;
 		}
-		for (on = zsvc_svi_vpls_next(svi->ifindex, NULL); on;
-		     on = zsvc_svi_vpls_next(svi->ifindex, on)) {
-			if (!on->vrrp_sets)
-				continue;
-			if (first && on != vpls)
-				break;
-			first = false;
-			zsvc_vrrp_wants(on, svi, &wants);
-		}
-		if (!first)
-			zvown_configure(svi->ifindex, vpls->binding.br_ifindex, vpls->binding.vid,
-					wants);
+		zsvc_vrrp_wants(vpls, NULL, &wants);
 		zsvc_vrrp_wants_free(wants);
+		wants = NULL;
 	}
+	if (at)
+		qsort(at, darr_len(at), sizeof(*at), zsvc_vrrp_place_cmp);
+	for (uint i = 0; i < darr_len(at); i++) {
+		const ifindex_t svi = at[i]->vrrp_at.svi;
+
+		zsvc_vrrp_wants(at[i], zsvc_if_lookup(svi), &wants);
+		if (i + 1 < darr_len(at) && at[i + 1]->vrrp_at.svi == svi)
+			continue;
+		zvown_configure(svi, at[i]->vrrp_at.bridge, at[i]->vrrp_at.vid, wants);
+		zsvc_vrrp_wants_free(wants);
+		wants = NULL;
+	}
+	darr_free(at);
 	zsvc_vrrp_idles_sweep();
 	zvown_configured();
 }
@@ -4788,15 +4841,11 @@ static void zsvc_delivery_goal(struct zsvc_delivery *d)
 }
 
 /* No MAC of the election is kept from routing on a backup */
-static bool zsvc_vrrp_may_route(const struct zsvc_vpls *vpls, const struct zsvc_vrrp_devs *inst)
+static bool zsvc_vrrp_may_route(const struct zsvc_vpls *vpls, const struct ethaddr *mac)
 {
-	for (uint i = 0; i < inst->n; i++) {
-		const struct zsvc_delivery *d = zsvc_delivery_find(vpls, inst->macs[i]);
+	const struct zsvc_delivery *d = zsvc_delivery_find(vpls, mac);
 
-		if (!d || !d->bound || d->why != ZSVC_WHY_NOTHING)
-			return false;
-	}
-	return true;
+	return d && d->bound && d->why == ZSVC_WHY_NOTHING;
 }
 
 /*
@@ -5245,7 +5294,8 @@ static bool zsvc_vrrp_host_addr(const struct zsvc_vpls *vpls, const struct zsvc_
 	bool found = false;
 
 	for (uint i = 0; dev && i < darr_len(addrs) && !found; i++) {
-		found = !zsvc_addr_subnet(vpls, svi, &addrs[i]);
+		found = addrs[i].prefixlen == prefix_blen(&addrs[i]) * 8 &&
+			!zsvc_addr_subnet(vpls, svi, &addrs[i]);
 		if (found)
 			snprintfrr(buf, len,
 				   "%pFX is on %s as a host address: no unique address and no address of the SVI holds it",
