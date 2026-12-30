@@ -1186,6 +1186,7 @@ static struct ospf6_redist *ospf6_redist_add(struct ospf6 *ospf6, int type,
 
 	listnode_add(ospf6->redist[type], red);
 	ospf6->redistribute++;
+	ospf6_asbr_status_update(ospf6);
 
 	return red;
 }
@@ -1200,15 +1201,20 @@ static void ospf6_redist_del(struct ospf6 *ospf6, struct ospf6_redist *red,
 		}
 		XFREE(MTYPE_OSPF6_REDISTRIBUTE, red);
 		ospf6->redistribute--;
+		ospf6_asbr_status_update(ospf6);
 	}
 }
 
-/*Set the status of the ospf instance to ASBR based on the status parameter,
- * rechedule SPF calculation, originate router LSA*/
-void ospf6_asbr_status_update(struct ospf6 *ospf6, int status)
+/*
+ * The instance is an ASBR while it redistributes or translates the LSAs of an
+ * NSSA: whoever changes one of the two counts calls this. A change of the status
+ * schedules the SPF calculation and the router LSAs.
+ */
+void ospf6_asbr_status_update(struct ospf6 *ospf6)
 {
 	struct listnode *lnode, *lnnode;
 	struct ospf6_area *oa;
+	bool status = ospf6->redistribute || ospf6->nssa_translators;
 
 	zlog_info("ASBR[%s:Status:%d]: Update", ospf6->name, status);
 
@@ -1239,9 +1245,6 @@ void ospf6_asbr_status_update(struct ospf6 *ospf6, int status)
 static void ospf6_asbr_redistribute_set(struct ospf6 *ospf6, int type)
 {
 	ospf6_zebra_redistribute(type, ospf6->vrf_id);
-
-	++ospf6->redist_count;
-	ospf6_asbr_status_update(ospf6, ospf6->redist_count);
 }
 
 static void ospf6_asbr_redistribute_unset(struct ospf6 *ospf6,
@@ -1263,8 +1266,6 @@ static void ospf6_asbr_redistribute_unset(struct ospf6 *ospf6,
 	}
 
 	route_map_bind(&red->route_map, NULL);
-	--ospf6->redist_count;
-	ospf6_asbr_status_update(ospf6, ospf6->redist_count);
 }
 
 /* When an area is unstubified, flood all the external LSAs in the area */
@@ -1474,8 +1475,6 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 		match->path.origin.id = htonl(info->id);
 		ospf6_handle_external_lsa_origination(ospf6, match, prefix);
 
-		ospf6_asbr_status_update(ospf6, ospf6->redistribute);
-
 		return;
 	}
 
@@ -1522,9 +1521,6 @@ void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 
 	route = ospf6_route_add(route, ospf6->external_table);
 	ospf6_handle_external_lsa_origination(ospf6, route, prefix);
-
-	ospf6_asbr_status_update(ospf6, ospf6->redistribute);
-
 }
 
 static void ospf6_asbr_external_lsa_remove_by_id(struct ospf6 *ospf6,
@@ -1641,8 +1637,6 @@ void ospf6_asbr_redistribute_remove(int type, ifindex_t ifindex,
 
 	ospf6_route_remove(match, ospf6->external_table);
 	XFREE(MTYPE_OSPF6_EXTERNAL_INFO, info);
-
-	ospf6_asbr_status_update(ospf6, ospf6->redistribute);
 }
 
 DEFPY (ospf6_redistribute,

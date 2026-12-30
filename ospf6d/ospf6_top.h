@@ -210,7 +210,8 @@ struct ospf6 {
 	struct event *t_abr_task; /* ABR task timer. */
 	struct list *oi_write_q;
 
-	uint32_t redist_count;
+	/* NSSAs whose LSAs this router translates */
+	uint32_t nssa_translators;
 
 	/* Action for aggregation of external LSAs */
 	int aggr_action;
