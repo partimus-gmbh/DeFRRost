@@ -58,7 +58,6 @@ WELL_KNOWN = {
 }
 WELL_KNOWN_NAMES = {(0xFFFF, v): k for k, v in WELL_KNOWN.items()}
 
-BANDWIDTH_MAX = 25600
 IGP_METRIC_MAX = {"OSPF": 16777215, "OSPF6": 16777215, "ISIS": 4261412864}
 
 ADDRESS_LEAVES = {
@@ -1590,11 +1589,8 @@ class Map:
         kind = plain(value["lb-type"])
         into.put(into.action, path + ("type",), words[kind])
         if kind == "explicit-bandwidth":
-            if not 1 <= value["bandwidth"] <= BANDWIDTH_MAX:
-                raise Refused(
-                    "the bandwidth %d: /policy holds 1 to %d"
-                    % (value["bandwidth"], BANDWIDTH_MAX)
-                )
+            if not value["bandwidth"]:
+                raise Refused("the bandwidth 0")
             into.put(into.action, path + ("bandwidth",), value["bandwidth"])
         if value.get("two-octet-as-specific"):
             into.put(into.action, path + ("non-transitive",), [None])
