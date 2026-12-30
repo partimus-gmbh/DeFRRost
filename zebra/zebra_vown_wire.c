@@ -856,6 +856,9 @@ static void filter_ask(struct zvown *z, struct ask *a)
 	else if (!filter_handle(z, &a->mac))
 		/* it can be chosen once the filters of the parent are read. None was put in yet */
 		ask_answered(z, a, !a->value, true, EAGAIN);
+	else if (!a->value && zsvc_mac_taken(z->parent, &a->mac))
+		/* it is that set's as it stands: no frame passes in between */
+		ask_answered(z, a, true, true, 0);
 	else
 		filter_send(z, a, a->value);
 }

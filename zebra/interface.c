@@ -513,7 +513,7 @@ static struct zif_addr_if if_addr_facts(const struct interface *ifp, const struc
 	return (struct zif_addr_if){
 		.device = CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE),
 		.shutdown = zif && zif->shutdown == IF_ZEBRA_DATA_ON,
-		.of_set = zebra_services_has_addr(ifp, ifc->address),
+		.of_set = zvown_has_addr(ifp->ifindex, ifc->address),
 	};
 }
 
@@ -866,7 +866,7 @@ static void if_loses_device(struct interface **pifp, struct interface *renamed)
 	/* it has no MAC any more, configured or not */
 	zevpn_own_look(ifp->ifindex);
 	if (renamed) {
-		zebra_services_if_renamed(ifp);
+		zsvc_irb_devices_schedule();
 		if_pd_move(ifp, renamed);
 	} else
 		if_device_ended(ifp);
@@ -1821,7 +1821,7 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 					      addr->prefixlen);
 	}
 
-	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD, flags);
+	zsvc_irb_devices_schedule();
 	zvown_addr_told(ifp->ifindex, addr, op == DPLANE_OP_INTF_ADDR_ADD, flags);
 }
 
@@ -3528,6 +3528,17 @@ static void ifs_dump_brief_vty_json(json_object *json, struct vrf *vrf)
 	}
 }
 
+/* The reasons that zebra has for the protodown, with that of a virtual router's device */
+static uint32_t if_pd_reasons(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	bool down, so;
+
+	if (zvown_hold(ifp->ifindex, &down, &so) && down)
+		return zif->protodown_rc | ZEBRA_PROTODOWN_SERVICES;
+	return zif->protodown_rc;
+}
+
 const char *zebra_protodown_rc_str(uint32_t protodown_rc, char *pd_buf,
 				   uint32_t pd_buf_len)
 {
@@ -3565,20 +3576,26 @@ static void if_pd_show(struct vty *vty, json_object *json, const struct interfac
 	const char *dir = "down", *who = "nobody any more";
 	char trouble[160] = "";
 	int64_t ago = pd->read_at ? if_pd_now() - pd->read_at : 0;
-	bool held;
+	bool held, owned, down;
 
+	owned = zvown_hold(ifp->ifindex, &down, &held);
+	if (owned)
+		want = down ? ZEBRA_PD_IN : ZEBRA_PD_OUT;
 	if (want == ZEBRA_PD_NOBODY)
 		return;
 	if (want == ZEBRA_PD_OUT)
 		dir = "up";
 	else if (want == ZEBRA_PD_KEEP)
 		dir = "as it is";
-	if (pd->set != ZEBRA_PD_SET_NONE)
+	if (owned || pd->set != ZEBRA_PD_SET_NONE)
 		who = "frr-services";
 	else if (pd->client[ZEBRA_PD_SHARP].ask != ZEBRA_PD_ASK_NONE)
 		who = "sharpd";
-	held = pd->read_at && zebra_pd_as_wanted(want, &pd->reading, IS_ZEBRA_IF_MACVLAN(ifp));
-	(void)zebra_if_pd_trouble(ifp, trouble, sizeof(trouble));
+	if (!owned) {
+		held = pd->read_at &&
+		       zebra_pd_as_wanted(want, &pd->reading, IS_ZEBRA_IF_MACVLAN(ifp));
+		(void)zebra_if_pd_trouble(ifp, trouble, sizeof(trouble));
+	}
 
 	if (json) {
 		json_object *o = json_object_new_object();
@@ -3880,10 +3897,9 @@ static void if_dump_vty(struct vty *vty, struct interface *ifp)
 	vty_out(vty, "  protodown: %s %s\n",
 		(ZEBRA_IF_IS_PROTODOWN(zebra_if)) ? "on" : "off",
 		if_is_protodown_applicable(ifp) ? "" : "(n/a)");
-	if (zebra_if->protodown_rc)
+	if (if_pd_reasons(ifp))
 		vty_out(vty, "  protodown reasons: %s\n",
-			zebra_protodown_rc_str(zebra_if->protodown_rc, pd_buf,
-					       sizeof(pd_buf)));
+			zebra_protodown_rc_str(if_pd_reasons(ifp), pd_buf, sizeof(pd_buf)));
 	if_pd_show(vty, NULL, ifp);
 	zebra_if_admin_show(vty, ifp);
 
@@ -4237,11 +4253,10 @@ static void if_dump_vty_json(struct vty *vty, struct interface *ifp,
 		json_object_string_add(
 			json_if, "protodown",
 			(ZEBRA_IF_IS_PROTODOWN(zebra_if)) ? "on" : "off");
-		if (zebra_if->protodown_rc)
-			json_object_string_add(
-				json_if, "protodownReason",
-				zebra_protodown_rc_str(zebra_if->protodown_rc,
-						       pd_buf, sizeof(pd_buf)));
+		if (if_pd_reasons(ifp))
+			json_object_string_add(json_if, "protodownReason",
+					       zebra_protodown_rc_str(if_pd_reasons(ifp), pd_buf,
+								      sizeof(pd_buf)));
 		if_pd_show(NULL, json_if, ifp);
 	}
 	zebra_if_admin_show_json(json_if, ifp);

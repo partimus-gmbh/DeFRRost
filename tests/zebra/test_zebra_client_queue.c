@@ -257,7 +257,7 @@ static void send_messages(struct peer *p, unsigned int n, uint8_t cost)
 /* The messages of a command whose handler never queues anything. */
 static void send_direct(struct peer *p, unsigned int n)
 {
-	send_command(p, n, ZEBRA_SVC_VRRP_STATE, 0);
+	send_command(p, n, ZEBRA_VRRP_REPORT, 0);
 }
 
 /*

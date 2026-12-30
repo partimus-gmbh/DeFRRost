@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * What the gateway of a set with a standby has in the kernel.
+ * What the gateway of an external-vrrp set has in the kernel. That of a vrrp set has an
+ * owner of its own, test_zebra_services_vrrp.c.
  *
  * The bridge's own entry, which the services ask for and the bridge's row of
  * its MAC writes: what the node announces while the entry is on its way, is
@@ -11,7 +12,7 @@
  * zebra left, and what becomes of it when its bridge begins to filter by VLAN.
  * The bridge was the SVI, then each bridge domain has one above it, and all
  * their frames still pass the ingress of the bridge. The same the other way
- * back, and for vrrp sets, whose addresses and devices are zebra's too.
+ * back.
  *
  * The kernel is a stand-in, the interfaces and the table of the bridge's rows
  * are zebra's.
@@ -27,25 +28,7 @@
 
 #include "lib/printfrr.h"
 
-/* the kernel's reverse path filter of all devices, -1: it cannot be read */
-static int kernel_rp_filter;
-
-/* No other setting of the kernel can be read */
-static FILE *kernel_file(const char *path, const char *mode)
-{
-	static char value[16];
-
-	if (!strstr(path, "/ipv4/conf/") || !strstr(path, "/rp_filter") || kernel_rp_filter < 0) {
-		errno = ENOENT;
-		return NULL;
-	}
-	snprintfrr(value, sizeof(value), "%d\n", strstr(path, "/all/") ? kernel_rp_filter : 0);
-	return fmemopen(value, strlen(value), mode);
-}
-
-#define fopen kernel_file
 #include "zebra/zebra_services.c"
-#undef fopen
 
 #include "lib/command.h"
 #include "lib/debug.h"
@@ -84,9 +67,6 @@ __typeof__(dplane_tc_filter_delete) __wrap_dplane_tc_filter_delete;
 __typeof__(zebra_tc_filters_known) __wrap_zebra_tc_filters_known;
 __typeof__(zebra_tc_filters_known_on) __wrap_zebra_tc_filters_known_on;
 __typeof__(dplane_tc_filter_read) __wrap_dplane_tc_filter_read;
-__typeof__(dplane_intf_addr_request) __wrap_dplane_intf_addr_request;
-__typeof__(dplane_ctx_get_req_id) __real_dplane_ctx_get_req_id, __wrap_dplane_ctx_get_req_id;
-__typeof__(zebra_if_pd_set) __wrap_zebra_if_pd_set;
 __typeof__(zebra_evpn_adv_vni_ready) __wrap_zebra_evpn_adv_vni_ready;
 __typeof__(zserv_find_client) __wrap_zserv_find_client;
 __typeof__(zserv_send_message) __wrap_zserv_send_message;
@@ -153,84 +133,12 @@ enum zebra_dplane_result __wrap_dplane_tc_filter_read(ifindex_t ifindex)
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
-/*
- * One address of a set in the kernel, for the cases that take each request for it,
- * its answer and the kernel's messages apart
- */
-enum writer {
-	NOT_THERE,
-	/* zebra's add, done while the set was a vrrp set */
-	ZEBRAS,
-	/* zebra's add, done when it was none any more */
-	ZEBRAS_LATE,
-	ANOTHERS,
-};
-
-static struct {
-	bool on;
-	struct connected *c;
-	enum writer writer;
-	/* what the kernel has told of it and zebra has not read: there, or gone */
-	bool told[32];
-	unsigned int n_told;
-	/* the request that is out, and its answer once the kernel has got to it */
-	uint32_t req;
-	bool install, answered;
-	/* what it was asked about, and with which length */
-	struct prefix addr;
-	uint8_t len;
-	int error;
-	struct zreq_track *track;
-	/* the set is a vrrp set. If not, zebra may take the address off */
-	bool vrrp, may_take;
-	/* once a walk */
-	bool renamed;
-	const char *wrong;
-} hand;
-
-enum zebra_dplane_result __wrap_dplane_intf_addr_request(const struct interface *ifp,
-							 const struct connected *ifc, bool install,
-							 bool nodad, uint32_t req_id,
-							 struct zreq_track *track)
-{
-	if (!hand.on)
-		return ZEBRA_DPLANE_REQUEST_QUEUED;
-	assert(ifp == hand.c->ifp && !hand.req);
-	if (install && !hand.vrrp)
-		hand.wrong = "zebra adds the address of a set that is no vrrp set";
-	if (!install && !hand.vrrp && !hand.may_take)
-		hand.wrong = "zebra takes off what it has not put there late";
-	hand.req = req_id;
-	hand.install = install;
-	hand.addr = *ifc->address;
-	hand.len = ifc->address->prefixlen;
-	hand.answered = false;
-	hand.track = zreq_track_carry(track);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-uint32_t __wrap_dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx)
-{
-	return hand.on ? hand.req : __real_dplane_ctx_get_req_id(ctx);
-}
-
-/* The kernel does it at once */
-void __wrap_zebra_if_pd_set(struct interface *ifp, enum zebra_pd_set set)
-{
-	struct zebra_if *zif = ifp->info;
-
-	if (set == ZEBRA_PD_SET_HOLD)
-		SET_FLAG(zif->flags, ZIF_FLAG_PROTODOWN);
-	else if (set != ZEBRA_PD_SET_KEEP)
-		UNSET_FLAG(zif->flags, ZIF_FLAG_PROTODOWN);
-}
-
 bool __wrap_zebra_evpn_adv_vni_ready(vni_t vni)
 {
 	return true;
 }
 
-/* bgpd and vrrpd are connected */
+/* bgpd is connected */
 static struct zserv client;
 
 struct zserv *__wrap_zserv_find_client(uint8_t proto, unsigned short instance)
@@ -269,7 +177,6 @@ void __wrap_zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct 
 /* ---- bridge domains on a bridge ---- */
 
 #define HANDLE	(ZEBRA_TC_SVC_HANDLE_MIN | 0x10a)
-#define HANDLE6 (ZEBRA_TC_SVC_HANDLE_MIN | 0x20a)
 #define VNI	1010
 #define VLAN	10
 
@@ -418,7 +325,7 @@ static void filter_found(const struct interface *ifp, uint32_t handle, const str
 
 static struct zsvc_kobj *filter_at(const struct interface *ifp, uint32_t handle)
 {
-	struct zsvc_kobj key = { .kind = ZSVC_KF, .ifindex = ifp->ifindex, .handle = handle };
+	struct zsvc_kobj key = { .ifindex = ifp->ifindex, .handle = handle };
 
 	return zsvc_kobj_find(&key);
 }
@@ -436,8 +343,7 @@ static const char *missed;
 
 static const char *not_found(void)
 {
-	size_t reals = 0, bound = 0, insts = 0;
-	const struct zsvc_vrrp_inst *v;
+	size_t reals = 0, bound = 0;
 	struct zsvc_real *r, *at;
 	struct zsvc_delivery *d;
 	struct zsvc_vpls *bd, *on;
@@ -470,20 +376,9 @@ static const char *not_found(void)
 		if (!on)
 			return "a bridge domain by its bridge";
 	}
-	/* an instance is told of the end of a device by the deliveries that have it */
-	frr_each (zsvc_vrrp_insts_const, &zsvc_vrrp_insts, v) {
-		if (!v->bind.bound || v->stale)
-			continue;
-		insts++;
-		for (r = zsvc_dev_real_next(v->bind.device, NULL);
-		     r && !(strmatch(r->d->vpls, v->key.vpls) && r->svi == v->bind.parent);)
-			r = zsvc_dev_real_next(v->bind.device, r);
-		if (!r)
-			return "the delivery of an instance by its device";
-	}
 	if (zsvc_svi_reals_count(&zsvc_svi_reals) != reals ||
 	    zsvc_br_reals_count(&zsvc_br_reals) != reals ||
-	    zsvc_dev_reals_count(&zsvc_dev_reals) != reals || insts > reals)
+	    zsvc_dev_reals_count(&zsvc_dev_reals) != reals)
 		return "as many deliveries as there are";
 	if (zsvc_svi_vplss_count(&zsvc_svi_vplss) != bound ||
 	    zsvc_br_vplss_count(&zsvc_br_vplss) != bound)
@@ -501,18 +396,12 @@ static void pass(void)
 static void services_reset(void)
 {
 	struct zsvc_delivery *d;
-	struct zsvc_vrrp_inst *v;
-	struct zsvc_dev_wish *w;
 	struct zsvc_kobj *o;
 
 	while ((d = zsvc_deliveries_first(&zsvc_deliveries)))
 		zsvc_delivery_free(d);
 	while ((o = zsvc_kobjs_first(&zsvc_kobjs)))
 		zsvc_kobj_free(o);
-	while ((v = zsvc_vrrp_insts_first(&zsvc_vrrp_insts)))
-		zsvc_vrrp_inst_free(v);
-	while ((w = zsvc_dev_wishes_first(&zsvc_dev_wishes)))
-		zsvc_dev_wish_free(w);
 	rows_reset();
 	zsvc_vpls_bind(vpls, &(struct zsvc_binding){ .state = ZSVC_SVI_NO_VXLAN });
 	zrouter.mgmt_config_ready = false;
@@ -532,28 +421,21 @@ static struct {
 	struct zsvc_vpls *vpls;
 	struct interface *svi;
 	struct interface *dev;
-	/* its set's address on either device, of the family of the case and of both */
+	/* its set's address on either device */
 	struct connected *addrs[2];
-	struct connected *addrs4[2], *addrs6[2];
 } bds[N_BDS];
 static const struct ethaddr plain_mac = { { 0x02, 0x00, 0x00, 0x00, 0x20, 0x0a } };
-static const struct ethaddr vrrp_mac6 = { { 0x00, 0x00, 0x5e, 0x00, 0x02, 0x0a } };
 
 /* a case, and what the kernel has in it */
 static struct {
 	struct ethaddr mac;
 	unsigned int n;
-	/* the sets are vrrp sets, not external-vrrp ones */
-	bool vrrp;
-	int family;
 	/* the filter on the bridge is one of an earlier zebra */
 	bool left;
 	/* the SVI of the second bridge domain comes later */
 	bool late;
 
 	bool serves[N_BDS];
-	/* its set lets a backup route for the MAC */
-	bool standby[N_BDS];
 	/* its set was taken away */
 	bool gone[N_BDS];
 	/* it stands by or serves as it did before the switch */
@@ -564,10 +446,6 @@ static struct {
 	bool withdrawn[N_BDS], anew[N_BDS];
 	/* the kernel has refused something */
 	bool refused;
-	/* what it goes on refusing (REFUSES_*) */
-	unsigned int mood;
-	/* what a pass has asked for too early */
-	const char *early;
 
 	struct {
 		ifindex_t ifindex;
@@ -668,80 +546,25 @@ static void row_answers(int error, bool lost)
 	dplane_ctx_fini(&ctx);
 }
 
-static void kernel_address(const struct zsvc_kobj *o)
-{
-	for (unsigned int i = 0; i < N_BDS; i++)
-		for (unsigned int k = 0; k < 2; k++) {
-			struct connected *c = bds[i].addrs[k];
-
-			if (c->ifp->ifindex != o->ifindex || !prefix_same(c->address, &o->addr))
-				continue;
-			if (o->op_want)
-				SET_FLAG(c->conf, ZEBRA_IFC_REAL);
-			else
-				UNSET_FLAG(c->conf, ZEBRA_IFC_REAL);
-		}
-}
-
-/* The kernel does what it was asked first, or refuses it. False: it is asked nothing */
-enum refuses {
-	REFUSES_ENTRY_IN = 1,
-	REFUSES_ENTRY_OUT = 2,
-	REFUSES_FILTER_IN = 4,
-	REFUSES_FILTER_OUT = 8,
-	/* the filter on the bridge under the SVIs */
-	REFUSES_OLD_FILTER_OUT = 16,
-	REFUSES_ALL = 32,
-	/* that an address goes: no walk has it */
-	REFUSES_ADDRESS_OUT = 64,
-};
-/* the answer goes by kernel.mood */
-#define BY_MOOD -1
-
-/* o: a filter or an address. NULL: the oldest operation on a row of the bridge */
-static int mood_error(const struct zsvc_kobj *o)
-{
-	unsigned int bit = 0;
-
-	if (!o) {
-		enum zfdb_gw_ask ask = dplane_ctx_get_fdb_br(rows[0].ctx)->op.gateway;
-
-		bit = ask == ZFDB_GW_ASK_ON    ? REFUSES_ENTRY_IN
-		      : ask == ZFDB_GW_ASK_OFF ? REFUSES_ENTRY_OUT
-					       : 0;
-	} else if (o->kind == ZSVC_KF && o->op_want)
-		bit = REFUSES_FILTER_IN;
-	else if (o->kind == ZSVC_KF && kernel_drops(zsvc_if_lookup(o->ifindex)))
-		bit = o->ifindex == bridge->ifindex ? REFUSES_OLD_FILTER_OUT : REFUSES_FILTER_OUT;
-	else if (o->kind == ZSVC_KA && !o->op_want)
-		bit = REFUSES_ADDRESS_OUT;
-	return kernel.mood & bit ? EBUSY : 0;
-}
-
 static bool kernel_answers(int error)
 {
 	struct zsvc_kobj *first = NULL, *o;
 
 	frr_each (zsvc_kobjs, &zsvc_kobjs, o)
-		if (o->req.op && (!first || o->req.op < first->req.op) &&
-		    !(hand.on && o->kind == ZSVC_KA))
+		if (o->req.op && (!first || o->req.op < first->req.op))
 			first = o;
 	if (!first && !n_rows)
 		return false;
 	if (n_rows && (!first || rows[0].after < first->req.op))
 		first = NULL;
-	if (error == BY_MOOD)
-		error = mood_error(first);
 	kernel.refused = kernel.refused || error;
 	if (!first) {
 		row_answers(error, false);
 		return true;
 	}
-	if (!error && first->kind == ZSVC_KF)
+	if (!error)
 		kernel_filter(first->ifindex, first->handle,
 			      first->op_want ? &first->op_mac : NULL);
-	if (!error && first->kind == ZSVC_KA)
-		kernel_address(first);
 	zsvc_kobj_result(first, error);
 	return true;
 }
@@ -753,55 +576,9 @@ static bool bridge_filters(void)
 	return ((const struct zebra_if *)bridge->info)->l2info.br.bridge.vlan_aware;
 }
 
-/* On one SVI the sets of one MAC have one device: whether one of them serves on it */
-static bool device_serves(ifindex_t dev)
-{
-	for (unsigned int i = 0; i < kernel.n; i++) {
-		const struct zsvc_delivery *d = delivery_of(i);
-
-		if (d && d->bound && d->cur.dev == dev && d->goal == ZSVC_GOAL_SERVING)
-			return true;
-	}
-	return false;
-}
-
-/* What a pass may not ask for behind the request before, where a backup may route */
-static const char *standby_early(uint32_t before)
-{
-	const struct zsvc_kobj *o;
-
-	for (unsigned int i = 0; i < kernel.n; i++) {
-		const struct zsvc_delivery *d = delivery_of(i);
-		const struct zfdb_gw *e = d ? zsvc_real_e(&d->cur, &d->mac) : NULL;
-
-		if (!kernel.standby[i] || !d || !d->bound)
-			continue;
-		frr_each (zsvc_kobjs_const, &zsvc_kobjs, o) {
-			if (o->req.op <= before)
-				continue;
-			if (o->kind == ZSVC_KA && o->ifindex == d->cur.dev && o->op_want &&
-			    d->goal != ZSVC_GOAL_SERVING &&
-			    prefix_same(&o->addr, bds[i].addrs[0]->address))
-				return "a backup asks for an address of the set";
-			if (o->kind != ZSVC_KF || o->op_want)
-				continue;
-			if (o->ifindex == bridge->ifindex && bridge_filters() && !d->filter_due)
-				return "the old filter goes before each has its own";
-			if (o == zsvc_real_f(&d->cur) && d->goal == ZSVC_GOAL_FORWARDING &&
-			    !(o->error && !o->error_want) && (!e || e->known != ZFDB_GW_IN))
-				return "the filter goes before the entry is in";
-		}
-		if (d->goal != ZSVC_GOAL_SERVING && d->cur.dev && !device_serves(d->cur.dev) &&
-		    !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)zsvc_if_lookup(d->cur.dev)->info))
-			return "the device of a backup is let go";
-	}
-	return NULL;
-}
-
 /* A pass, and the pause of what was refused is over */
 static void pass_later(void)
 {
-	uint32_t before = zreq_number();
 	struct zsvc_kobj *o;
 
 	frr_each (zsvc_kobjs, &zsvc_kobjs, o)
@@ -810,25 +587,6 @@ static void pass_later(void)
 	zfdb_table_turn(zfdb_br_table());
 	zfdb_table_send_due(zfdb_br_table());
 	pass();
-	kernel.early = kernel.early ?: standby_early(before);
-}
-
-/* vrrpd tells of the binding it has. False: it has none now */
-static bool elects(unsigned int bd, bool master)
-{
-	const struct zsvc_anycast *set = &bds[bd].vpls->anycasts[0];
-	struct zapi_svc_vrrp_state st = {
-		.state = master ? ZAPI_SVC_VRRP_MASTER : ZAPI_SVC_VRRP_BACKUP,
-	};
-	const struct zsvc_vrrp_inst *inst;
-
-	zsvc_vrrp_key(&st.key, set, kernel.family);
-	inst = zsvc_vrrp_inst_find(&st.key);
-	if (!inst || !inst->bind.bound)
-		return false;
-	st.generation = inst->bind.generation;
-	zsvc_vrrp_state_report(&client, &st);
-	return true;
 }
 
 static void serves(unsigned int bd, bool on)
@@ -844,20 +602,6 @@ static void serves(unsigned int bd, bool on)
 static const struct zsvc_delivery *delivery_of(unsigned int bd)
 {
 	return zsvc_delivery_find(bds[bd].vpls, &kernel.mac);
-}
-
-/*
- * Whether the node routes what the bridge domain sends to the MAC: it is the
- * master, or a backup that may and can, and vrrpd has said so
- */
-static bool routes(unsigned int bd)
-{
-	char why[160];
-
-	return kernel.serves[bd] ||
-	       (kernel.standby[bd] && !(kernel_rp_filter && kernel.family == AF_INET) &&
-		zsvc_vrrp_state(&bds[bd].vpls->anycasts[0], kernel.family, why, sizeof(why)) ==
-			ZSVC_VRRP_BACKUP);
 }
 
 /* Whether a filter drops the frames of the bridge domain on their way */
@@ -879,28 +623,9 @@ static bool filter_asked(const struct interface *ifp, bool in)
 	const struct zsvc_kobj *o;
 
 	frr_each (zsvc_kobjs_const, &zsvc_kobjs, o)
-		if (o->kind == ZSVC_KF && o->ifindex == ifp->ifindex && o->req.op &&
-		    (!in || o->op_want))
+		if (o->ifindex == ifp->ifindex && o->req.op && (!in || o->op_want))
 			return true;
 	return false;
-}
-
-/*
- * The bridge domain of a vrrp set has another SVI: its virtual router begins
- * anew there, and the node stands by until vrrpd says that it is the master.
- */
-static void vrrp_serves(void)
-{
-	char why[160];
-
-	for (unsigned int i = 0; i < kernel.n && kernel.vrrp; i++) {
-		bool on = zsvc_vrrp_master(&bds[i].vpls->anycasts[0], kernel.family, why,
-					   sizeof(why));
-
-		if (on != kernel.serves[i])
-			kernel.constant[i] = false;
-		kernel.serves[i] = on;
-	}
 }
 
 /*
@@ -940,19 +665,14 @@ static const char *moment_wrong(void)
 {
 	bool all_serve = true;
 
-	vrrp_serves();
 	if (rows_wrong)
 		return "a row is asked for that no frame finds";
-	if (kernel.early)
-		return kernel.early;
 
 	for (unsigned int i = 0; i < kernel.n; i++) {
 		const char *why;
 
 		if (kernel.gone[i])
 			continue;
-		if (kernel.standby[i] && announces(i) && delivery_of(i)->goal != ZSVC_GOAL_SERVING)
-			return "a backup announces the MAC";
 		why = order_wrong(i);
 		if (why)
 			return why;
@@ -976,8 +696,6 @@ static const char *moment_wrong(void)
 static const char *one_svi_wrong(void)
 {
 	bool on = kernel.serves[0];
-	/* a backup leaves it to the master where two bridge domains have the MAC */
-	bool takes = kernel.n > 1 ? on : routes(0);
 
 	for (unsigned int i = 1; i < kernel.n; i++)
 		if (kernel.serves[i] != on)
@@ -986,17 +704,11 @@ static const char *one_svi_wrong(void)
 		if (announces(i) != on)
 			return on ? "a node that serves announces nothing"
 				  : "a node that stands by announces the MAC";
-		if (kernel.vrrp && !!CHECK_FLAG(bds[i].addrs[0]->conf, ZEBRA_IFC_REAL) != on)
-			return "the addresses on the device are not as the node";
-		if (kernel.vrrp && !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)bds[i].dev->info))
-			return "the device above the bridge is not held down";
 	}
-	if (kernel_drops(bridge) == takes)
+	if (kernel_drops(bridge) == on)
 		return "the filter of the SVI is not as the node";
-	if (kernel.entries[0] != takes)
+	if (kernel.entries[0] != on)
 		return "the bridge's own entry is not as the node";
-	if (kernel.vrrp && !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)on_bridge->info) != on)
-		return "the device is not as the node";
 	return NULL;
 }
 
@@ -1033,56 +745,14 @@ static const char *end_wrong(void)
 		if (announces(i) != kernel.serves[i])
 			return kernel.serves[i] ? "a node that serves announces nothing"
 						: "a node that stands by announces the MAC";
-		if (kernel_drops(bds[i].svi) == routes(i))
+		if (kernel_drops(bds[i].svi) == kernel.serves[i])
 			return "the filter of the SVI is not as the node";
-		if (kernel.entries[1 + i] != routes(i))
+		if (kernel.entries[1 + i] != kernel.serves[i])
 			return "the bridge's own entry is not as the node";
-		if (kernel.vrrp) {
-			/* the old place stays for its device, if zebra has seen that there */
-			if (!kernel.left &&
-			    !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)on_bridge->info))
-				return "the device on the bridge is not held down";
-			if (CHECK_FLAG(bds[i].addrs[0]->conf, ZEBRA_IFC_REAL))
-				return "the device on the bridge has an address of the set";
-			if (!!CHECK_FLAG(bds[i].addrs[1]->conf, ZEBRA_IFC_REAL) != kernel.serves[i])
-				return "the addresses on the device are not as the node";
-		} else if (darr_len(delivery_of(i)->retired))
+		if (darr_len(delivery_of(i)->retired))
 			return "the old place is never forgotten";
 	}
 	return NULL;
-}
-
-/*
- * What is there while the kernel goes on refusing the same. A bridge domain that
- * may route as a backup draws no frames that it drops, and keeps one of the two
- * places where they do not get lost.
- */
-static const char *refused_wrong(void)
-{
-	const char *why = NULL;
-
-	for (unsigned int n = 0; n < 12; n++) {
-		pass_later();
-		while (!kernel.early && kernel_answers(BY_MOOD))
-			;
-		if (kernel.early)
-			return kernel.early;
-	}
-	vrrp_serves();
-	for (unsigned int i = 0; i < kernel.n && !why; i++) {
-		const struct zsvc_delivery *d = delivery_of(i);
-		bool entry = kernel.entries[bridge_filters() ? 1 + i : 0];
-
-		if (!kernel.standby[i] || kernel.serves[i] || !d || !d->bound || kernel.gone[i] ||
-		    !if_is_operative(bds[i].svi) || (!bridge_filters() && kernel.n > 1))
-			continue;
-		if (entry && !(kernel.mood & REFUSES_ENTRY_OUT) &&
-		    (drops(i) || d->goal == ZSVC_GOAL_CLOSED))
-			why = "a node draws frames that it does not route";
-		else if (!entry && !drops(i) && !(kernel.mood & REFUSES_FILTER_IN))
-			why = "a node has neither the entry nor the filter";
-	}
-	return why;
 }
 
 enum step {
@@ -1093,20 +763,11 @@ enum step {
 	S_TURN,
 	S_TURN_SECOND,
 	S_SVI_COMES,
-	S_FIRST_GOES,
-	S_RP_FILTER,
 	STEP_MAX,
 };
 
 static const char *const step_names[] = {
-	"pass",
-	"answer",
-	"refusal",
-	"the first turns",
-	"the second turns",
-	"the second SVI comes",
-	"the first set goes",
-	"the reverse path filter changes",
+	"pass", "answer", "refusal", "the first turns", "the second turns", "the second SVI comes",
 };
 
 /* False: it cannot be now */
@@ -1129,10 +790,6 @@ static bool step_do(enum step step)
 		/* its filter goes, asked for while it served */
 		if (kernel.serves[bd])
 			kernel.guarded[bd] = false;
-		if (kernel.vrrp)
-			/* a virtual router that began anew says "backup" first */
-			return elects(bd,
-				      !kernel.serves[bd] && (!kernel.standby[bd] || routes(bd)));
 		/* on one SVI the filter of one is in the way of the other */
 		for (unsigned int i = 0; i < kernel.n; i++)
 			if (i == bd || !bridge_filters())
@@ -1143,19 +800,6 @@ static bool step_do(enum step step)
 		if (if_is_operative(bds[1].svi))
 			return false;
 		SET_FLAG(bds[1].svi->flags, IFF_UP | IFF_RUNNING);
-		return true;
-	case S_FIRST_GOES:
-		/* where a set has the setting, the other bridge domain has to be looked after */
-		if (kernel.gone[0] || kernel.n < N_BDS ||
-		    !(kernel.standby[0] || kernel.standby[1]) || !bridge_filters())
-			return false;
-		kernel.gone[0] = true;
-		bds[0].vpls->vrrp_sets = 0;
-		return true;
-	case S_RP_FILTER:
-		if (!kernel.standby[0] && !kernel.standby[1])
-			return false;
-		kernel_rp_filter = !kernel_rp_filter;
 		return true;
 	case STEP_MAX:
 		break;
@@ -1170,47 +814,29 @@ struct start {
 	unsigned int serving;
 	bool left;
 	bool late;
-	bool vrrp;
 	/* it has filtered, now it ends that */
 	bool back;
-	bool ipv6;
-	/* a bit for each bridge domain whose set lets a backup route */
-	unsigned int standby;
 };
 
 /* The kernel and zebra as they are when the bridge begins to filter */
 static void begin(const struct start *s)
 {
-	uint32_t handle = !zsvc_mac_vrrp(s->mac) ? ZSVC_TC_HANDLE_OTHER
-			  : s->ipv6		 ? HANDLE6
-						 : HANDLE;
+	uint32_t handle = zsvc_mac_vrrp(s->mac) ? HANDLE : ZSVC_TC_HANDLE_OTHER;
 
 	services_reset();
 	memset(&kernel, 0, sizeof(kernel));
-	kernel_rp_filter = 0;
 	kernel.mac = *s->mac;
 	kernel.n = s->n;
 	kernel.left = s->left;
 	kernel.late = s->late;
-	kernel.vrrp = s->vrrp;
-	kernel.family = s->ipv6 ? AF_INET6 : AF_INET;
 	UNSET_FLAG(((struct zebra_if *)on_bridge->info)->flags, ZIF_FLAG_PROTODOWN);
 	memcpy(on_bridge->hw_addr, s->mac, ETH_ALEN);
 	for (unsigned int i = 0; i < N_BDS; i++) {
 		memcpy(bds[i].dev->hw_addr, s->mac, ETH_ALEN);
-		bds[i].addrs[0] = s->ipv6 ? bds[i].addrs6[0] : bds[i].addrs4[0];
-		bds[i].addrs[1] = s->ipv6 ? bds[i].addrs6[1] : bds[i].addrs4[1];
-		bds[i].vpls->anycasts[0].has4 = !s->ipv6;
-		bds[i].vpls->anycasts[0].has6 = s->ipv6;
 		bds[i].vpls->anycasts[0].mac4 = *s->mac;
-		bds[i].vpls->anycasts[0].mac6 = *s->mac;
-		bds[i].vpls->anycasts[0].redundancy = s->vrrp ? ZSVC_VRRP : ZSVC_EXTERNAL_VRRP;
-		kernel.standby[i] = s->standby & (1 << i);
-		bds[i].vpls->anycasts[0].standby_forwarding = kernel.standby[i];
-		bds[i].vpls->external_sets = i < s->n && !s->vrrp;
-		bds[i].vpls->vrrp_sets = i < s->n && s->vrrp;
+		bds[i].vpls->external_sets = i < s->n;
 		UNSET_FLAG(((struct zebra_if *)bds[i].dev->info)->flags, ZIF_FLAG_PROTODOWN);
-		serves(i, !s->vrrp && s->serving & (1 << i));
+		serves(i, s->serving & (1 << i));
 	}
 	if (s->late)
 		UNSET_FLAG(bds[1].svi->flags, IFF_UP | IFF_RUNNING);
@@ -1229,11 +855,8 @@ static void begin(const struct start *s)
 /* zebra does what it has to on the bridge without filtering. Else what is wrong */
 static const char *settle(const struct start *s)
 {
-	bool elected = !s->vrrp;
-
 	while (true) {
 		pass();
-		vrrp_serves();
 		for (unsigned int i = 0; i < s->n; i++) {
 			if (!announces(i))
 				continue;
@@ -1242,219 +865,12 @@ static const char *settle(const struct start *s)
 			if (filter_asked(bridge, false))
 				return "a node announces the MAC and has no answer about a filter";
 		}
-		if (kernel_answers(0))
-			continue;
-		if (elected)
+		if (!kernel_answers(0))
 			return NULL;
-		for (unsigned int i = 0; i < s->n; i++)
-			(void)elects(i, s->serving & (1 << i));
-		elected = true;
 	}
-}
-
-/* What a backup of the first bridge domain shows, NULL: no reason */
-/* The show's one text on the first set, "" if it has none */
-static const char *detail_shown(void)
-{
-	static char text[1300];
-	struct nb_cb_get_elem_args args = {
-		.xpath = "/state-detail",
-		.list_entry = &bds[0].vpls->anycasts[0],
-	};
-	struct yang_data *data = zsvc_anycast_vrrp_state_detail_get_elem(&args);
-
-	strlcpy(text, data ? data->value : "", sizeof(text));
-	if (data)
-		yang_data_free(data);
-	return text;
-}
-
-static bool standby_shows(const char *state, const char *reason)
-{
-	const struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
-	const char *text = detail_shown();
-	enum zsvc_standby is;
-	char buf[640];
-	bool ok;
-
-	is = zsvc_standby_state(bds[0].vpls, set, false, buf, sizeof(buf));
-	ok = !strcmp(zsvc_standby_names[is], state) && !!text[0] == !!reason &&
-	     (!reason || (strstr(text, reason) && !strncmp(text, "IPv4: ", 6)));
-	if (!ok)
-		printf("shown: %s, %s, not %s, %s\n", zsvc_standby_names[is], text, state,
-		       reason ?: "-");
-	return ok;
-}
-
-/* Passes and answers until there is nothing more to it. The kernel goes on refusing mood */
-static void standby_goes_on(unsigned int mood)
-{
-	kernel.mood = mood;
-	for (unsigned int i = 0; i < 6; i++) {
-		pass_later();
-		while (kernel_answers(BY_MOOD))
-			;
-	}
-}
-
-static void standby_shown(void)
-{
-	static const struct start s = { .mac = &addr, .n = 1, .vrrp = true, .standby = 1 };
-	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
-	/* the bridge is the SVI here */
-	const unsigned int filter_stays = REFUSES_OLD_FILTER_OUT;
-
-	begin(&s);
-	say("a backup that routes", !settle(&s) && standby_shows("forwarding", NULL) &&
-					    kernel.entries[0] && !kernel_drops(bridge));
-	set->standby_forwarding = false;
-	standby_goes_on(0);
-	say("a backup without the setting",
-	    standby_shows("closed", NULL) && !kernel.entries[0] && kernel_drops(bridge));
-	set->standby_forwarding = true;
-	pass_later();
-	say("a backup on its way", standby_shows("opening", NULL));
-	standby_goes_on(0);
-
-	kernel_rp_filter = 2;
-	standby_goes_on(0);
-	say("a backup behind a reverse path filter",
-	    standby_shows("blocked", "net.ipv4.conf.all.rp_filter is 2") && kernel_drops(bridge));
-	kernel_rp_filter = -1;
-	event_cancel(&zsvc_retry_ev);
-	zsvc_retry_at = 0;
-	standby_goes_on(0);
-	say("a reverse path filter that cannot be read",
-	    standby_shows("blocked", "net.ipv4.conf.all.rp_filter cannot be read") &&
-		    zsvc_retry_ev);
-	kernel_rp_filter = 0;
-
-	standby_goes_on(REFUSES_ENTRY_IN);
-	say("a backup whose entry is refused",
-	    standby_shows("blocked", "refused the bridge's own entry") && kernel_drops(bridge));
-	standby_goes_on(filter_stays);
-	say("a backup whose filter does not go",
-	    standby_shows("blocked", "the kernel refused the drop filter") && !kernel.entries[0]);
-	standby_goes_on(0);
-	say("a backup that is let", standby_shows("forwarding", NULL));
-
-	kernel_rp_filter = 1;
-	standby_goes_on(REFUSES_FILTER_IN);
-	say("a backup that cannot route and gets no filter",
-	    standby_shows("blocked", "; the kernel refused the drop filter") && !kernel.entries[0]);
-	kernel_rp_filter = 0;
-	kernel.mood = 0;
 }
 
 /* ---- one set ---- */
-
-/* Whether the show's one text on the set has each of these, and not the other */
-static bool detail_has(const char *const want[2], const char *other)
-{
-	const char *text = detail_shown();
-	bool ok = strstr(text, want[0]) && strstr(text, want[1]) && !(other && strstr(text, other));
-
-	if (!ok)
-		printf("shown: %s\n", text);
-	return ok;
-}
-
-/* Whether a message about the reverse path filter of all devices starts a pass */
-static bool rp_filter_starts_pass(void)
-{
-	bool starts;
-
-	event_cancel(&zsvc_irb_devices_ev);
-	zebra_services_rp_filter_told(DPLANE_NETCONF_IFINDEX_ALL);
-	starts = zsvc_irb_devices_ev != NULL;
-	event_cancel(&zsvc_irb_devices_ev);
-	return starts;
-}
-
-/* Whether the show names the IPv4 address under IPv4 alone, the IPv6 one under IPv6 */
-static bool families_told_apart(void)
-{
-	char text[1300];
-	char *ipv6;
-	bool ok = false;
-
-	strlcpy(text, detail_shown(), sizeof(text));
-	ipv6 = strstr(text, "; IPv6: ");
-	if (ipv6) {
-		*ipv6++ = '\0';
-		ok = strstr(text, "10.0.0.1/") && !strstr(text, "2001:db8::1/") &&
-		     strstr(ipv6, "2001:db8::1/") && !strstr(ipv6, "10.0.0.1/");
-	}
-	if (!ok)
-		printf("shown: %s, %s\n", text, ipv6 ?: "-");
-	return ok;
-}
-
-/* What is shown where more than one thing is to be told */
-static void standby_shown_together(void)
-{
-	static const struct start one = { .mac = &addr, .n = 1, .vrrp = true, .standby = 1 };
-	static const struct start two = { .mac = &addr, .n = 2, .vrrp = true, .standby = 3 };
-	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
-	struct zsvc_delivery *other;
-	ifindex_t svi_of_other;
-
-	begin(&one);
-	(void)settle(&one);
-	say("a backup goes by the reverse path filter", rp_filter_starts_pass());
-	(void)elects(0, true);
-	standby_goes_on(0);
-	say("a master does not go by the reverse path filter",
-	    announces(0) && !rp_filter_starts_pass());
-
-	/* the address stays on the device of a backup that cannot route either */
-	(void)elects(0, false);
-	kernel_rp_filter = 2;
-	standby_goes_on(REFUSES_ADDRESS_OUT);
-	say("a blocked backup with an address that stays",
-	    detail_has((const char *const[]){ "rp_filter is 2", "10.0.0.1/32" }, NULL));
-	/* no device has the MAC of the other family, so that one is in initialize */
-	set->has6 = true;
-	set->mac6 = vrrp_mac6;
-	say("a blocked family beside one in initialize",
-	    detail_has((const char *const[]){ "IPv4: net.ipv4.conf.all.rp_filter is 2",
-					      "IPv6: no device with MAC" },
-		       NULL));
-	set->standby_forwarding = false;
-	say("without the setting the family in initialize is told of alone",
-	    detail_has((const char *const[]){ "no device with MAC", "" }, "IPv"));
-	kernel_rp_filter = 0;
-
-	/* one MAC for both families, IPv6 elects */
-	begin(&one);
-	set->has6 = set->vrrp_ipv4_over_ipv6 = true;
-	kernel.family = AF_INET6;
-	(void)settle(&one);
-	(void)elects(0, true);
-	standby_goes_on(0);
-	(void)elects(0, false);
-	standby_goes_on(REFUSES_ADDRESS_OUT);
-	say("one MAC, each family with its own address that stays",
-	    detail_has((const char *const[]){ "IPv4: the kernel refused", "; IPv6: the kernel" },
-		       NULL) &&
-		    families_told_apart());
-	set->vrrp_ipv4_over_ipv6 = false;
-
-	begin(&two);
-	(void)settle(&two);
-	say("two bridge domains with one MAC on one SVI",
-	    detail_has((const char *const[]){ "another bridge domain has", "on the same SVI" },
-		       NULL));
-	other = (struct zsvc_delivery *)delivery_of(1);
-	svi_of_other = other->cur.svi;
-	other->cur.svi = bds[1].svi->ifindex;
-	say("two bridge domains with one MAC in one VLAN of the bridge",
-	    detail_has((const char *const[]){ "another bridge domain has",
-					      "on the same bridge and VLAN" },
-		       "same SVI"));
-	other->cur.svi = svi_of_other;
-	kernel.mood = 0;
-}
 
 static const struct start one_serves = { &addr, 1, 1 };
 static const struct start one_stands_by = { &addr, 1, 0 };
@@ -1638,7 +1054,7 @@ static void queue_is_long(void)
 
 	o = request_out();
 	request = o ? o->req.op : 0;
-	say("a long queue: the filter's delete is out", o && o->kind == ZSVC_KF && !o->op_want);
+	say("a long queue: the filter's delete is out", o && !o->op_want);
 	for (int i = 0; i < 3; i++) {
 		clock_ahead += 11;
 		pass();
@@ -1675,7 +1091,7 @@ static const struct zsvc_kobj *delete_out(void)
 	row_answers(0, false);
 	pass();
 	carry = false;
-	assert(carried && request_out() && request_out()->kind == ZSVC_KF);
+	assert(carried && request_out());
 	return request_out();
 }
 
@@ -1892,72 +1308,6 @@ static void other_filter_beside_delete(void)
 	services_reset();
 }
 
-/* The kernel tells of an address of the first device, that is there or has gone */
-static void address_heard(struct connected *c, bool there)
-{
-	if (there)
-		SET_FLAG(c->conf, ZEBRA_IFC_REAL);
-	else
-		UNSET_FLAG(c->conf, ZEBRA_IFC_REAL);
-	c->flags = c->address->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
-	zebra_services_addr_seen(c->ifp, c->address, there, c->flags);
-}
-
-/*
- * Somebody takes the address of a vrrp set that serves off its device. The node
- * goes on taking the frames for the MAC, there is nobody else who does. That
- * the address is not advertised meanwhile goes by the address itself.
- */
-static void address_is_repaired(void)
-{
-	const struct start s = { &addr, 1, 1, .vrrp = true };
-
-	begin(&s);
-	(void)settle(&s);
-	work();
-	state_is("an address is taken off: the node was ready", ZSVC_MAC_READY);
-	say("an address is taken off: it was advertised", advertised(0));
-	address_heard(bds[0].addrs[0], false);
-	pass();
-	state_is("an address is taken off: the node still serves", ZSVC_MAC_READY);
-	say("an address is taken off: it is not advertised", !advertised(0));
-	kernel_answers(EBUSY);
-	pass();
-	state_is("an address is taken off: the kernel refuses it", ZSVC_MAC_READY);
-	work();
-	say("an address is taken off: it is back", advertised(0));
-	services_reset();
-}
-
-/* The interface configuration asks for no address that a vrrp set has on its device */
-static void address_of_the_set(void)
-{
-	struct start s = { &addr, 1, 1, .vrrp = true };
-	struct prefix other = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
-	const struct connected *c;
-
-	begin(&s);
-	c = bds[0].addrs[0];
-	(void)settle(&s);
-	work();
-	say("a vrrp set decides its address on its device",
-	    zebra_services_has_addr(c->ifp, c->address));
-	say("a vrrp set decides no other address", !zebra_services_has_addr(c->ifp, &other));
-	say("a vrrp set decides nothing on another device",
-	    !zebra_services_has_addr(bds[0].svi, c->address));
-	services_reset();
-	say("nobody decides an address without a set",
-	    !zebra_services_has_addr(c->ifp, c->address));
-	s.vrrp = false;
-	begin(&s);
-	(void)settle(&s);
-	work();
-	c = bds[0].addrs[0];
-	say("a set of another kind decides no address",
-	    !zebra_services_has_addr(c->ifp, c->address));
-	services_reset();
-}
-
 /* What is said of the frames behind a refusal is what is known of the key */
 static void refusal_text(void)
 {
@@ -1989,7 +1339,6 @@ static void refusal_text(void)
 
 	for (unsigned int i = 0; i < array_size(cases); i++) {
 		struct zsvc_kobj o = {
-			.kind = ZSVC_KF,
 			.ifindex = bridge->ifindex,
 			.handle = HANDLE,
 			.mac = addr,
@@ -2074,11 +1423,11 @@ static bool own_filter_in(uint32_t handle)
 /*
  * zebra starts again on a node that serves, and finds a filter that nobody
  * wants: it goes behind the same steps as one that zebra has put itself, or
- * once that one is in. A vrrp set stands by until vrrpd says otherwise
+ * once that one is in
  */
-static void filter_left_and_served(const char *name, bool vrrp, bool filters)
+static void filter_left_and_served(const char *name, bool filters)
 {
-	const struct start s = { &addr, 1, 1, .vrrp = vrrp };
+	const struct start s = { &addr, 1, 1 };
 	const uint32_t handle = HANDLE + 1;
 	bool early = false, asked = false;
 	char what[128];
@@ -2087,23 +1436,18 @@ static void filter_left_and_served(const char *name, bool vrrp, bool filters)
 	filtering(filters);
 	kernel_filter(bridge->ifindex, handle, &addr);
 	filter_found(bridge, handle, &addr);
-	for (bool elected = !vrrp;;) {
+	while (true) {
 		const struct connected *c = bds[0].addrs[filters];
 
 		pass();
-		vrrp_serves();
 		if (filter_goes(bridge, handle)) {
 			asked = true;
 			early = early || (!own_filter_in(handle) &&
 					  (!kernel.serves[0] || !kernel.entries[filters] ||
 					   !CHECK_FLAG(c->conf, ZEBRA_IFC_REAL)));
 		}
-		if (kernel_answers(0))
-			continue;
-		if (elected)
+		if (!kernel_answers(0))
 			break;
-		(void)elects(0, true);
-		elected = true;
 	}
 	snprintfrr(what, sizeof(what), "%s: it stays until the gateway is there", name);
 	say(what, !early);
@@ -2118,13 +1462,12 @@ static void filter_left_and_served(const char *name, bool vrrp, bool filters)
 /* Whether zebra still looks at the devices when no set is configured any more */
 static bool sets_gone_used(void)
 {
-	const uint external = zsvc_external_count, vrrp = zsvc_vrrp_count;
+	const uint external = zsvc_external_count;
 	bool used;
 
-	zsvc_external_count = zsvc_vrrp_count = 0;
+	zsvc_external_count = 0;
 	used = zsvc_irb_devices_used();
 	zsvc_external_count = external;
-	zsvc_vrrp_count = vrrp;
 	return used == (zfdb_gw_count() || zsvc_kobjs_count(&zsvc_kobjs) || zsvc_delivery_count());
 }
 
@@ -2425,7 +1768,7 @@ static bool gone_at_switch(const struct start *s, unsigned int passes, unsigned 
 		for (unsigned int i = 0; i < answers; i++)
 			(void)kernel_answers(0);
 	}
-	bds[0].vpls->external_sets = bds[0].vpls->vrrp_sets = 0;
+	bds[0].vpls->external_sets = 0;
 	for (unsigned int n = 0; n < 24; n++) {
 		if (n == 12)
 			filtering(true);
@@ -2433,12 +1776,11 @@ static bool gone_at_switch(const struct start *s, unsigned int passes, unsigned 
 		while (kernel_answers(0))
 			;
 	}
-	vrrp_serves();
 	return !kernel.entries[1] && !kernel_drops(bds[0].svi) && !kernel_drops(bridge) &&
 	       (s->n < N_BDS || kernel.entries[2] == kernel.serves[1]);
 }
 
-static void sets_gone_at_switch(bool vrrp, bool back, const char *name)
+static void sets_gone_at_switch(bool back, const char *name)
 {
 	bool ok = true;
 
@@ -2449,7 +1791,6 @@ static void sets_gone_at_switch(bool vrrp, bool back, const char *name)
 					.mac = &addr,
 					.n = n,
 					.serving = serving,
-					.vrrp = vrrp,
 					.back = back,
 				};
 
@@ -2462,13 +1803,10 @@ static void sets_gone_at_switch(bool vrrp, bool back, const char *name)
 	say(name, ok);
 }
 
-/* Every order of steps from there, and to the end, with a kernel that refuses mood. False if something is wrong */
-static bool walk(const struct start *s, unsigned int mood, unsigned long *n_walks)
+/* Every order of steps from there, and to the end. False if something is wrong */
+static bool walk(const struct start *s, unsigned long *n_walks)
 {
-	const unsigned int n_steps = mood	  ? STEPS - 3
-				     : s->standby ? STEPS - 2
-				     : s->back	  ? STEPS - 1
-						  : STEPS;
+	const unsigned int n_steps = s->back ? STEPS - 1 : STEPS;
 	enum step steps[STEPS] = {};
 
 	while (true) {
@@ -2494,11 +1832,7 @@ static bool walk(const struct start *s, unsigned int mood, unsigned long *n_walk
 			kernel.constant[i] = (!s->serving && !s->back) ||
 					     s->serving == (1u << s->n) - 1;
 			kernel.guarded[i] = !s->serving && !s->back && !(s->late && i == 1);
-			/* a backup that routes begins to and ends it */
-			if (s->standby)
-				kernel.constant[i] = kernel.guarded[i] = false;
 		}
-		kernel.mood = mood;
 		why = moment_wrong();
 		for (at = 0; at < n_steps && !why; at++) {
 			if (!step_do(steps[at]))
@@ -2506,12 +1840,11 @@ static bool walk(const struct start *s, unsigned int mood, unsigned long *n_walk
 			why = moment_wrong();
 		}
 		if (!why && at == n_steps)
-			why = mood ? refused_wrong() : end_wrong();
+			why = end_wrong();
 		(*n_walks)++;
 		if (why) {
-			printfrr("%s: %pEA, %u bridge domains, %s, serving 0x%x, standby 0x%x, refused 0x%x%s%s:",
-				 why, s->mac, s->n, s->vrrp ? "vrrp" : "external-vrrp", s->serving,
-				 s->standby, mood, s->left ? ", a filter is left" : "",
+			printfrr("%s: %pEA, %u bridge domains, serving 0x%x%s%s:", why, s->mac,
+				 s->n, s->serving, s->left ? ", a filter is left" : "",
 				 s->late   ? ", one SVI is late"
 				 : s->back ? ", back"
 					   : "");
@@ -2533,9 +1866,9 @@ static bool walk(const struct start *s, unsigned int mood, unsigned long *n_walk
 	}
 }
 
-static void filtering_changes(bool left, bool vrrp, bool back, bool ipv6, const char *name)
+static void filtering_changes(bool left, bool back, const char *name)
 {
-	const struct ethaddr *const macs[] = { ipv6 ? &vrrp_mac6 : &addr, &plain_mac };
+	const struct ethaddr *const macs[] = { &addr, &plain_mac };
 	unsigned long n_walks = 0;
 	bool ok = true;
 
@@ -2544,53 +1877,10 @@ static void filtering_changes(bool left, bool vrrp, bool back, bool ipv6, const 
 			for (unsigned int serving = 0; serving < 1u << n; serving++)
 				for (unsigned int late = 0; late < (back ? 1 : n); late++) {
 					const struct start s = {
-						macs[m], n, serving, left, late, vrrp, back, ipv6,
+						macs[m], n, serving, left, late, back,
 					};
 
-					/* no virtual router outlives zebra */
-					if (left && vrrp && serving)
-						continue;
-
-					ok = walk(&s, 0, &n_walks) && ok;
-				}
-	printf("%lu walks\n", n_walks);
-	say(name, ok);
-}
-
-/* The walks from s, and then while the kernel refuses one thing or two for good */
-static bool walk_refused(const struct start *s, unsigned long *n_walks)
-{
-	bool ok = true;
-
-	for (unsigned int mood = 0; mood < REFUSES_ALL; mood++)
-		if (__builtin_popcount(mood) <= 2)
-			ok = walk(s, mood, n_walks) && ok;
-	return ok;
-}
-
-/* The same with sets that let a backup route for the MAC, each of the two and both */
-static void filtering_changes_standby(bool left, bool back, const char *name)
-{
-	const struct ethaddr *const macs[] = { &addr, &plain_mac };
-	unsigned long n_walks = 0;
-	bool ok = true;
-
-	for (unsigned int m = 0; m < array_size(macs); m++)
-		for (unsigned int n = 1; n <= N_BDS; n++)
-			for (unsigned int standby = 1; standby < 1u << n; standby++)
-				for (unsigned int serving = 0; serving < (left ? 1 : 1u << n);
-				     serving++) {
-					const struct start s = {
-						.mac = macs[m],
-						.n = n,
-						.serving = serving,
-						.left = left,
-						.vrrp = true,
-						.back = back,
-						.standby = standby,
-					};
-
-					ok = walk_refused(&s, &n_walks) && ok;
+					ok = walk(&s, &n_walks) && ok;
 				}
 	printf("%lu walks\n", n_walks);
 	say(name, ok);
@@ -2601,15 +1891,6 @@ static struct connected *address_new(struct interface *ifp, uint8_t last)
 	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
 	p.u.prefix4.s_addr = htonl(0x0a000000 | last);
-	return connected_add_by_prefix(ifp, &p, NULL);
-}
-
-static struct connected *address6_new(struct interface *ifp, uint8_t last)
-{
-	struct prefix p = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
-
-	inet_pton(AF_INET6, "2001:db8::", &p.u.prefix6);
-	p.u.prefix6.s6_addr[15] = last;
 	return connected_add_by_prefix(ifp, &p, NULL);
 }
 
@@ -2632,7 +1913,6 @@ static void domain_declare(void)
 static void bds_new(void)
 {
 	domain_declare();
-	zsvc_vrrp_client = &client;
 
 	bds[0].vpls = vpls;
 	bds[0].svi = svi;
@@ -2647,552 +1927,18 @@ static void bds_new(void)
 		snprintfrr(name, sizeof(name), "gw1%u", i);
 		bds[i].dev = dev_new(name, ZEBRA_IF_MACVLAN, bds[i].svi);
 		bds[i].dev->hw_addr_len = ETH_ALEN;
-		bds[i].addrs4[0] = address_new(on_bridge, 1 + i);
-		bds[i].addrs4[1] = address_new(bds[i].dev, 1 + i);
-		bds[i].addrs6[0] = address6_new(on_bridge, 1 + i);
-		bds[i].addrs6[1] = address6_new(bds[i].dev, 1 + i);
+		bds[i].addrs[0] = address_new(on_bridge, 1 + i);
+		bds[i].addrs[1] = address_new(bds[i].dev, 1 + i);
 
 		set->vpls = bds[i].vpls;
 		strlcpy(set->name, "own", sizeof(set->name));
 		set->redundancy = ZSVC_EXTERNAL_VRRP;
-		*darr_append(set->addr4) = bds[i].addrs4[0]->address->u.prefix4;
-		*darr_append(set->addr6) = bds[i].addrs6[0]->address->u.prefix6;
+		set->has4 = true;
+		*darr_append(set->addr4) = bds[i].addrs[0]->address->u.prefix4;
 		strlcpy(bds[i].vpls->domains[0].name, "fabric",
 			sizeof(bds[i].vpls->domains[0].name));
 		zsvc_external_count++;
-		zsvc_vrrp_count++;
 	}
-}
-
-enum leaves {
-	/* the address is out of the set, which goes on */
-	ADDRESS_LEAVES,
-	/* the set goes */
-	SET_LEAVES,
-	/* it has the same address on, and needs no standby any more */
-	SET_LEAVES_VRRP,
-};
-
-/*
- * zebra has put the address of a vrrp set on its device, because the node
- * serves. What it no longer wants there goes, but for an address that the
- * device has to have for another set. What somebody puts there later is theirs.
- */
-static void address_leaves(const char *name, enum leaves how, bool ipv6, bool refused)
-{
-	const struct start s = { ipv6 ? &vrrp_mac6 : &addr, 1, 1, .vrrp = true, .ipv6 = ipv6 };
-	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
-	const struct in6_addr old6 = set->addr6[0];
-	const struct in_addr old4 = set->addr4[0];
-	struct connected *c;
-	char what[128];
-
-	begin(&s);
-	(void)settle(&s);
-	work();
-	c = bds[0].addrs[0];
-	snprintfrr(what, sizeof(what), "%s: the device has it", name);
-	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
-
-	switch (how) {
-	case ADDRESS_LEAVES:
-		darr_reset(set->addr4);
-		darr_reset(set->addr6);
-		break;
-	case SET_LEAVES:
-		set->has4 = set->has6 = false;
-		bds[0].vpls->vrrp_sets = 0;
-		break;
-	case SET_LEAVES_VRRP:
-		set->redundancy = ZSVC_ALL_ACTIVE;
-		bds[0].vpls->vrrp_sets = 0;
-		break;
-	}
-	pass();
-	if (refused) {
-		kernel_answers(EBUSY);
-		pass();
-	}
-	work();
-	snprintfrr(what, sizeof(what), "%s: %s", name,
-		   how == SET_LEAVES_VRRP ? "it stays" : "it goes");
-	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) == (how == SET_LEAVES_VRRP));
-
-	address_heard(c, false);
-	pass();
-	address_heard(c, true);
-	work();
-	snprintfrr(what, sizeof(what), "%s: one that somebody puts there stays", name);
-	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
-
-	if (!darr_len(set->addr4))
-		*darr_append(set->addr4) = old4;
-	if (!darr_len(set->addr6))
-		*darr_append(set->addr6) = old6;
-	services_reset();
-}
-
-static void addresses_leave(void)
-{
-	for (int ipv6 = 0; ipv6 < 2; ipv6++) {
-		address_leaves(ipv6 ? "an IPv6 address leaves a set" : "an address leaves a set",
-			       ADDRESS_LEAVES, ipv6, false);
-		address_leaves(ipv6 ? "a set with an IPv6 address goes" : "a set goes", SET_LEAVES,
-			       ipv6, false);
-		address_leaves(ipv6 ? "a set with an IPv6 address leaves vrrp"
-				    : "a set leaves vrrp",
-			       SET_LEAVES_VRRP, ipv6, false);
-	}
-	address_leaves("an address leaves a set, refused once", ADDRESS_LEAVES, false, true);
-}
-
-/* ---- an address changes hands ---- */
-
-/* what becomes of the vrrp set whose address zebra holds */
-enum change {
-	TO_EXTERNAL,
-	TO_ALL_ACTIVE,
-	/* nobody has the device any more */
-	SET_GONE,
-	MAC_MOVED,
-	CHANGE_MAX,
-};
-
-static const char *const change_names[] = {
-	[TO_EXTERNAL] = "to external-vrrp",
-	[TO_ALL_ACTIVE] = "to all-active",
-	[SET_GONE] = "the set goes",
-	[MAC_MOVED] = "the set has another MAC",
-};
-
-/* zebra's request for the address that is out at the change */
-enum out {
-	NOTHING_OUT,
-	ADD_OUT,
-	DELETE_OUT,
-	OUT_MAX,
-};
-
-static const char *const out_names[] = { "the address is in", "an add is out", "a delete is out" };
-
-enum hand_step {
-	/* the kernel gets to the request: does it, or refuses it */
-	H_DONE,
-	H_REFUSED,
-	/* its answer comes, or never does */
-	H_ANSWER,
-	H_LOST,
-	/* zebra reads the kernel's next message */
-	H_TOLD,
-	/* somebody else, who does what the kernel lets him */
-	H_OTHER_ADDS,
-	H_OTHER_TAKES,
-	H_PASS,
-	/* the set is a vrrp set again, or none again */
-	H_TURN,
-	/* the device gets another name */
-	H_RENAMED,
-	HAND_STEP_MAX,
-};
-
-static const char *const hand_step_names[] = {
-	[H_DONE] = "done",
-	[H_REFUSED] = "refused",
-	[H_ANSWER] = "answer",
-	[H_LOST] = "lost",
-	[H_TOLD] = "told",
-	[H_OTHER_ADDS] = "another adds",
-	[H_OTHER_TAKES] = "another takes",
-	[H_PASS] = "pass",
-	[H_TURN] = "turn",
-	[H_RENAMED] = "renamed",
-};
-
-static void hand_tell(bool there)
-{
-	assert(hand.n_told < array_size(hand.told));
-	hand.told[hand.n_told++] = there;
-}
-
-static void hand_pass(void)
-{
-	pass_later();
-	while (kernel_answers(0))
-		pass();
-}
-
-/* The set is a vrrp set, or what comes of it */
-static void hand_set(enum change change, bool vrrp)
-{
-	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
-	bool ipv6 = hand.c->address->family == AF_INET6;
-
-	hand.vrrp = vrrp;
-	/* an add that is out can still come in, whatever the kernel says of others */
-	hand.may_take = change >= SET_GONE || (hand.req && hand.install);
-	if (vrrp && hand.writer == ZEBRAS_LATE)
-		hand.writer = ZEBRAS;
-	set->redundancy = vrrp || change >= SET_GONE ? ZSVC_VRRP
-			  : change == TO_EXTERNAL    ? ZSVC_EXTERNAL_VRRP
-						     : ZSVC_ALL_ACTIVE;
-	bds[0].vpls->vrrp_sets = set->redundancy == ZSVC_VRRP;
-	bds[0].vpls->external_sets = set->redundancy == ZSVC_EXTERNAL_VRRP;
-	set->has4 = !ipv6 && (vrrp || change != SET_GONE);
-	set->has6 = ipv6 && (vrrp || change != SET_GONE);
-	set->mac4 = set->mac6 = !vrrp && change == MAC_MOVED ? plain_mac : kernel.mac;
-}
-
-/* False: there is nothing for the step to do */
-static bool hand_do(enum change change, enum hand_step step)
-{
-	struct zebra_dplane_ctx *ctx;
-
-	switch (step) {
-	case H_DONE:
-		if (!hand.req || hand.answered)
-			return false;
-		zreq_track_sent(hand.track);
-		hand.answered = true;
-		hand.error = 0;
-		if (hand.install && hand.writer != NOT_THERE) {
-			hand.error = EEXIST;
-		} else if (hand.install) {
-			hand.writer = hand.vrrp ? ZEBRAS : ZEBRAS_LATE;
-			hand_tell(true);
-		} else if (hand.writer != NOT_THERE) {
-			hand.writer = NOT_THERE;
-			hand_tell(false);
-		} else {
-			hand.error = EADDRNOTAVAIL;
-		}
-		return true;
-	case H_REFUSED:
-		if (!hand.req || hand.answered)
-			return false;
-		zreq_track_sent(hand.track);
-		hand.answered = true;
-		hand.error = EBUSY;
-		return true;
-	case H_ANSWER:
-		if (!hand.answered)
-			return false;
-		ctx = dplane_ctx_alloc();
-		dplane_ctx_set_op(ctx, hand.install ? DPLANE_OP_ADDR_INSTALL
-						    : DPLANE_OP_ADDR_UNINSTALL);
-		dplane_ctx_set_status(ctx, hand.error ? ZEBRA_DPLANE_REQUEST_FAILURE
-						      : ZEBRA_DPLANE_REQUEST_SUCCESS);
-		dplane_ctx_set_errno(ctx, hand.error);
-		dplane_ctx_set_ifindex(ctx, hand.c->ifp->ifindex);
-		dplane_ctx_set_intf_addr(ctx, &hand.addr);
-		zebra_services_addr_result(ctx);
-		dplane_ctx_fini(&ctx);
-		zreq_track_dropped(&hand.track);
-		hand.req = 0;
-		hand.answered = false;
-		/* it did not come in, or it is off again */
-		if (change < SET_GONE && (hand.install ? hand.error : hand.error != EBUSY))
-			hand.may_take = false;
-		return true;
-	case H_LOST:
-		if (!hand.req)
-			return false;
-		zreq_track_dropped(&hand.track);
-		hand.req = 0;
-		hand.answered = false;
-		/* zebra looks after it when its time comes, before anything else happens */
-		hand_pass();
-		return true;
-	case H_TOLD:
-		if (!hand.n_told)
-			return false;
-		address_heard(hand.c, hand.told[0]);
-		memmove(&hand.told[0], &hand.told[1], sizeof(hand.told) - sizeof(hand.told[0]));
-		hand.n_told--;
-		return true;
-	case H_OTHER_ADDS:
-		if (hand.writer != NOT_THERE)
-			return false;
-		hand.writer = ANOTHERS;
-		hand_tell(true);
-		return true;
-	case H_OTHER_TAKES:
-		if (hand.writer == NOT_THERE)
-			return false;
-		hand.writer = NOT_THERE;
-		hand_tell(false);
-		return true;
-	case H_PASS:
-		hand_pass();
-		return true;
-	case H_TURN:
-		hand_set(change, !hand.vrrp);
-		hand_pass();
-		return true;
-	case H_RENAMED:
-		if (hand.renamed)
-			return false;
-		hand.renamed = true;
-		zebra_services_if_renamed(hand.c->ifp);
-		return true;
-	case HAND_STEP_MAX:
-		break;
-	}
-	return false;
-}
-
-/* The kernel does what it is asked and tells of it, until nothing is asked any more */
-static void hand_quiet(enum change change)
-{
-	bool more;
-
-	do {
-		more = hand_do(change, H_DONE);
-		more = hand_do(change, H_ANSWER) || more;
-		while (hand_do(change, H_TOLD))
-			more = true;
-		hand_pass();
-	} while (more || hand.req);
-}
-
-/* A node that serves a vrrp set or begins to, with out what is asked about its address */
-static void hand_begin(enum out out, bool ipv6)
-{
-	const struct start s = { ipv6 ? &vrrp_mac6 : &addr, 1, .vrrp = true, .ipv6 = ipv6 };
-
-	memset(&hand, 0, sizeof(hand));
-	begin(&s);
-	hand.on = true;
-	hand.vrrp = true;
-	hand.c = bds[0].addrs[0];
-	hand_quiet(TO_EXTERNAL);
-	assert(hand.writer == NOT_THERE && elects(0, true));
-	hand_pass();
-	assert(hand.req && hand.install);
-	if (out == ADD_OUT)
-		return;
-	hand_quiet(TO_EXTERNAL);
-	assert(hand.writer == ZEBRAS && advertised(0));
-	if (out == NOTHING_OUT)
-		return;
-	assert(elects(0, false));
-	hand_pass();
-	hand_pass();
-	assert(hand.req && !hand.install);
-}
-
-static bool hand_counts(void)
-{
-	return zsvc_if_has_addr(hand.c->ifp, hand.c->address->family, &hand.c->address->u.prefix,
-				0, false);
-}
-
-/* What is wrong at any time, NULL: nothing */
-static const char *hand_moment_wrong(enum change change)
-{
-	if (hand.wrong)
-		return hand.wrong;
-	if (change < SET_GONE && !hand.vrrp && hand.writer == ZEBRAS_LATE && hand_counts())
-		return "the set serves with an address that zebra added late";
-	return NULL;
-}
-
-/* The same when all is answered and told */
-static const char *hand_end_wrong(enum change change)
-{
-	struct zsvc_kobj key = {
-		.kind = ZSVC_KA,
-		.ifindex = hand.c->ifp->ifindex,
-		.addr = *hand.c->address,
-	};
-	const struct zsvc_kobj *o = zsvc_kobj_find(&key);
-	const char *wrong = hand_moment_wrong(change);
-
-	if (wrong)
-		return wrong;
-	if (o && o->req.op)
-		return "a request is out";
-	if (hand.vrrp)
-		return hand.writer == NOT_THERE ? "the vrrp set has no address" : NULL;
-	if (o && o->claimed)
-		return "zebra holds the address still";
-	if (hand.writer == ZEBRAS_LATE)
-		return "what zebra added late is there";
-	if (change >= SET_GONE && hand.writer == ZEBRAS)
-		return "what zebra added is there and no set has it";
-	if (change < SET_GONE && hand_counts() != (hand.writer != NOT_THERE))
-		return "zebra does not know whether the address is there";
-	return NULL;
-}
-
-/*
- * The set changes, and then each sequence of steps_max steps happens, after which
- * the kernel answers and tells all that is left
- */
-static void changes_hands(enum change change, enum out out, bool ipv6, unsigned int steps_max)
-{
-	unsigned long walks = 1, done = 0;
-	const char *wrong = NULL;
-	char what[128];
-
-	for (unsigned int i = 0; i < steps_max; i++)
-		walks *= HAND_STEP_MAX;
-	for (unsigned long w = 0; !wrong && w < walks;) {
-		/* the walks that share the steps up to here, the first step weighs most */
-		unsigned long share = walks;
-		bool idle = false;
-
-		hand_begin(out, ipv6);
-		hand_set(change, false);
-		hand_pass();
-		while (!wrong && !idle && share > 1) {
-			share /= HAND_STEP_MAX;
-			/* other walks have the same steps without it */
-			idle = !hand_do(change, w / share % HAND_STEP_MAX);
-			wrong = hand_moment_wrong(change);
-		}
-		if (!idle && !wrong) {
-			done++;
-			hand_quiet(change);
-			if (hand.vrrp && elects(0, true))
-				hand_quiet(change);
-			wrong = hand_end_wrong(change);
-		}
-		if (wrong) {
-			printf("  %s, behind", wrong);
-			for (unsigned long s = walks / HAND_STEP_MAX; s >= share;
-			     s /= HAND_STEP_MAX)
-				printf(" %s,", hand_step_names[w / s % HAND_STEP_MAX]);
-			printf(" writer %d\n", hand.writer);
-		}
-		if (hand.track)
-			zreq_track_dropped(&hand.track);
-		hand_set(change, true);
-		services_reset();
-		/* on to the first one that differs in a step that was done */
-		w += share;
-	}
-	hand.on = false;
-	printf("%lu sequences\n", done);
-	snprintfrr(what, sizeof(what), "an %s changes hands, %s, %s",
-		   ipv6 ? "IPv6 address" : "address", change_names[change], out_names[out]);
-	say(what, !wrong && done);
-}
-
-/*
- * A set of another bridge domain has the same MAC and the same address. It stands
- * on a device of its own, so it keeps nothing on this one.
- */
-static void same_mac_elsewhere(enum zsvc_redundancy redundancy, const char *name)
-{
-	const struct start s = { &addr, 2, 3, .vrrp = true };
-	struct zsvc_anycast *here = &bds[0].vpls->anycasts[0], *there = &bds[1].vpls->anycasts[0];
-	const struct connected *c;
-	char what[128];
-
-	begin(&s);
-	filtering(true);
-	bds[1].vpls->vrrp_sets = 0;
-	bds[1].vpls->external_sets = redundancy == ZSVC_EXTERNAL_VRRP;
-	there->redundancy = redundancy;
-	*darr_append(there->addr4) = here->addr4[0];
-	work();
-	(void)elects(0, true);
-	work();
-	c = bds[0].addrs[1];
-	snprintfrr(what, sizeof(what), "%s: the device has the address", name);
-	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
-
-	here->has4 = false;
-	bds[0].vpls->vrrp_sets = 0;
-	work();
-	snprintfrr(what, sizeof(what), "%s: it goes with its own set", name);
-	say(what, !CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
-	darr_pop(there->addr4);
-	services_reset();
-}
-
-/*
- * The device has an address of the set with a length that no subnet gives. It
- * leaves, by itself or with its set, all is answered, and it comes back: with the
- * same length. The end of the device ends that.
- */
-static void length_is_kept(bool set_leaves, bool ipv6, const char *name)
-{
-	const struct start s = { ipv6 ? &vrrp_mac6 : &addr, 1, .vrrp = true, .ipv6 = ipv6 };
-	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
-	const struct in6_addr old6 = set->addr6[0];
-	const struct in_addr old4 = set->addr4[0];
-	const uint8_t len = ipv6 ? 64 : 24;
-	uint8_t old_len;
-	char what[128];
-
-	memset(&hand, 0, sizeof(hand));
-	begin(&s);
-	hand.on = true;
-	hand.vrrp = true;
-	hand.c = bds[0].addrs[0];
-	old_len = hand.c->address->prefixlen;
-	hand.c->address->prefixlen = len;
-	hand_quiet(TO_EXTERNAL);
-	hand_do(TO_EXTERNAL, H_OTHER_ADDS);
-	hand_do(TO_EXTERNAL, H_TOLD);
-	assert(elects(0, true));
-	hand_quiet(TO_EXTERNAL);
-	assert(hand.writer == ANOTHERS && advertised(0));
-
-	if (set_leaves) {
-		hand_set(SET_GONE, false);
-	} else {
-		darr_reset(set->addr4);
-		darr_reset(set->addr6);
-	}
-	hand_pass();
-	snprintfrr(what, sizeof(what), "%s: it goes with the length it has", name);
-	say(what, hand.req && !hand.install && hand.len == len);
-	hand_quiet(SET_GONE);
-	assert(hand.writer == NOT_THERE);
-
-	if (set_leaves) {
-		hand_set(SET_GONE, true);
-	} else {
-		*darr_append(set->addr4) = old4;
-		*darr_append(set->addr6) = old6;
-	}
-	hand_pass();
-	(void)elects(0, true);
-	for (unsigned int i = 0; !hand.req && i < 4; i++)
-		hand_pass();
-	snprintfrr(what, sizeof(what), "%s: it comes back with it", name);
-	say(what, hand.req && hand.install && hand.len == len);
-	hand_quiet(TO_EXTERNAL);
-
-	hand_set(SET_GONE, false);
-	hand_quiet(SET_GONE);
-	zebra_services_if_gone(hand.c->ifp);
-	snprintfrr(what, sizeof(what), "%s: nothing is known of a device that ended", name);
-	say(what, !zsvc_kobj_find(&(struct zsvc_kobj){
-			  .kind = ZSVC_KA,
-			  .ifindex = hand.c->ifp->ifindex,
-			  .addr = *hand.c->address,
-		  }));
-	hand_set(SET_GONE, true);
-	hand.c->address->prefixlen = old_len;
-	hand.on = false;
-	services_reset();
-}
-
-static void addresses_change_hands(void)
-{
-	for (enum change change = 0; change < CHANGE_MAX; change++)
-		for (enum out out = 0; out < OUT_MAX; out++) {
-			changes_hands(change, out, false, 5);
-			changes_hands(change, out, true, 3);
-		}
-	length_is_kept(false, false, "an address of another length leaves and comes back");
-	length_is_kept(false, true, "an IPv6 address of another length leaves and comes back");
-	length_is_kept(true, false, "a set with an address of another length goes and comes back");
-	same_mac_elsewhere(ZSVC_EXTERNAL_VRRP, "an external-vrrp set elsewhere");
-	same_mac_elsewhere(ZSVC_ALL_ACTIVE, "an all-active set elsewhere");
 }
 
 /*
@@ -3207,7 +1953,7 @@ static void refusal_behind_unclear(void)
 	begin(&one_stands_by);
 	pass();
 	frr_each (zsvc_kobjs, &zsvc_kobjs, i)
-		if (i->kind == ZSVC_KF && i->req.op && i->op_want)
+		if (i->req.op && i->op_want)
 			o = i;
 	if (o) {
 		zreq_track_sent(o->track);
@@ -3257,20 +2003,14 @@ int main(int argc, char **argv)
 	message_beside_request();
 	device_ends_behind_request();
 	other_filter_beside_delete();
-	address_is_repaired();
-	address_of_the_set();
 	refusal_text();
 	entry_unclear();
 	entry_other_way();
-	addresses_leave();
 	refusal_behind_unclear();
 	filter_of_unknown_match(false);
 	filter_of_unknown_match(true);
-	filter_left_and_served("a left filter and a set that serves", false, false);
-	filter_left_and_served("a left filter under the SVI and a set that serves", false, true);
-	filter_left_and_served("a left filter and a vrrp set that serves", true, false);
-	filter_left_and_served("a left filter under the SVI and a vrrp set that serves", true,
-			       true);
+	filter_left_and_served("a left filter and a set that serves", false);
+	filter_left_and_served("a left filter under the SVI and a set that serves", true);
 	set_goes("a set that serves goes", true, false);
 	set_goes("a set that stands by goes", false, false);
 	set_goes("a set that stands by goes, the bridge's address", false, true);
@@ -3279,36 +2019,12 @@ int main(int argc, char **argv)
 	every_key();
 	/* each refusal of the many below is a warning */
 	zlog_startup_end();
-	addresses_change_hands();
 	one_svi();
-	sets_gone_at_switch(false, false, "a set goes as the bridge begins to filter by VLAN");
-	sets_gone_at_switch(true, false, "a vrrp set goes as the bridge begins to filter by VLAN");
-	sets_gone_at_switch(false, true, "a set goes as the bridge ends to filter by VLAN");
-	sets_gone_at_switch(true, true, "a vrrp set goes as the bridge ends to filter by VLAN");
-	filtering_changes(false, false, false, false, "the bridge begins to filter by VLAN");
-	filtering_changes(true, false, false, false,
-			  "the bridge began to filter while zebra was away");
-	filtering_changes(false, false, true, false, "the bridge no longer filters by VLAN");
-	filtering_changes(false, true, false, false,
-			  "the bridge begins to filter by VLAN, vrrp sets");
-	filtering_changes(true, true, false, false,
-			  "the bridge began to filter while zebra was away, vrrp sets");
-	filtering_changes(false, true, true, false,
-			  "the bridge no longer filters by VLAN, vrrp sets");
-	filtering_changes(false, true, false, true,
-			  "the bridge begins to filter by VLAN, IPv6 vrrp sets");
-	filtering_changes(true, true, false, true,
-			  "the bridge began to filter while zebra was away, IPv6 vrrp sets");
-	filtering_changes(false, true, true, true,
-			  "the bridge no longer filters by VLAN, IPv6 vrrp sets");
-	standby_shown();
-	standby_shown_together();
-	filtering_changes_standby(false, false,
-				  "the bridge begins to filter by VLAN, backups that route");
-	filtering_changes_standby(true, false,
-				  "the bridge began to filter while zebra was away, backups that route");
-	filtering_changes_standby(false, true,
-				  "the bridge no longer filters by VLAN, backups that route");
+	sets_gone_at_switch(false, "a set goes as the bridge begins to filter by VLAN");
+	sets_gone_at_switch(true, "a set goes as the bridge ends to filter by VLAN");
+	filtering_changes(false, false, "the bridge begins to filter by VLAN");
+	filtering_changes(true, false, "the bridge began to filter while zebra was away");
+	filtering_changes(false, true, "the bridge no longer filters by VLAN");
 	if (missed)
 		printf("  not found: %s\n", missed);
 	say("what has a place is found there, before and behind each pass", !missed);

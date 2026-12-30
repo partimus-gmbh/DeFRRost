@@ -7002,7 +7002,6 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_ADDR_INSTALL:
 			case DPLANE_OP_ADDR_UNINSTALL:
 				zebra_if_addr_result(ctx);
-				zebra_services_addr_result(ctx);
 				(void)zvown_addr_answer(ctx);
 				break;
 

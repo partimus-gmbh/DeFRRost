@@ -54,6 +54,7 @@
 #include "zebra/table_manager.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_vown_wire.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/connected.h"
 #include "zebra/zebra_opaque.h"
@@ -1753,6 +1754,12 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
+	if (zvown_has(ifp->ifindex)) {
+		zlog_warn("Ignoring protodown %s for interface %s from %s: it is a virtual router's",
+			  down ? "on" : "off", ifp->name, zebra_route_string(client->proto));
+		return;
+	}
+
 	zebra_if_pd_client(ifp, ZEBRA_PD_SHARP, down ? ZEBRA_PD_EV_DOWN : ZEBRA_PD_EV_UP,
 			   client->number);
 
@@ -1760,23 +1767,23 @@ stream_failure:
 	return;
 }
 
-/* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd takes the bindings of the vrrp sets. */
+/* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd has said what it runs. */
 static void zread_svc_vrrp_subscribe(ZAPI_HANDLER_ARGS)
 {
 	zsvc_vrrp_subscribe(client);
 }
 
-/* ZEBRA_SVC_VRRP_STATE: vrrpd reports the state of a VRRP instance of a vrrp set. */
-static void zread_svc_vrrp_state(ZAPI_HANDLER_ARGS)
+static void zread_vrrp_report(ZAPI_HANDLER_ARGS)
 {
-	struct zapi_svc_vrrp_state st;
+	struct zapi_vrrp_report report;
 
-	if (zapi_svc_vrrp_state_decode(msg, &st) < 0) {
-		zlog_warn("%s: malformed VRRP state from %s", __func__,
+	if (zapi_vrrp_report_decode(msg, &report) < 0) {
+		zlog_warn("%s: malformed VRRP report from %s", __func__,
 			  zebra_route_string(client->proto));
 		return;
 	}
-	zsvc_vrrp_state_report(client, &st);
+	zsvc_vrrp_report(client, &report);
+	zapi_vrrp_run_fini(&report.what);
 }
 
 bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
@@ -4378,7 +4385,7 @@ static const struct zserv_handler zserv_handlers[] = {
 	[ZEBRA_SRV6_MANAGER_GET_SRV6_SID] = { zread_srv6_manager_request },
 	[ZEBRA_SRV6_MANAGER_RELEASE_SRV6_SID] = { zread_srv6_manager_request },
 	[ZEBRA_SVC_VRRP_SUBSCRIBE] = { zread_svc_vrrp_subscribe },
-	[ZEBRA_SVC_VRRP_STATE] = { zread_svc_vrrp_state },
+	[ZEBRA_VRRP_REPORT] = { zread_vrrp_report },
 	[ZEBRA_SRV6_MANAGER_GET_LOCATOR] = { zread_srv6_manager_request },
 	[ZEBRA_CLIENT_CAPABILITIES] = { zread_client_capabilities, .queues = true },
 	[ZEBRA_NEIGH_DISCOVER] = { zread_neigh_discover },
