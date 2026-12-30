@@ -341,10 +341,9 @@ A stored file with the line ``evpn mh redirect-off`` goes through
 daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing
 of the whole file.
 
-The same holds for every line ``vrrp ...`` of an interface.  The tool takes them
-out and prints each with its number on standard error.  It puts nothing in their
-place: FRR runs VRRP for the gateways of bridge domains alone, see
-:ref:`vrrp-on-an-interface`.
+The same holds for every line ``vrrp ...`` of an interface.  The tool makes
+entries of ``/frr-vrrp:vrrp`` of them, see :ref:`vrrp-on-an-interface` for what
+an entry cannot say.
 
 It also holds for the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
 ``evpn mh es-df-pref`` of an interface.  A node that starts with one of them

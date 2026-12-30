@@ -115,32 +115,57 @@ and the flag off, here with the default bit 7:
 
 .. _vrrp-on-an-interface:
 
-No VRRP on an interface
------------------------
+VRRP on an interface
+--------------------
 
-FRR runs no virtual router on an interface outside of a bridge domain. The
-commands ``vrrp (1-255) ...``, ``vrrp default ...`` and ``vrrp autoconfigure``
-do not exist, and neither does the YANG module ``frr-vrrpd``. Where hosts on
-such an interface need a virtual router, another program has to run it,
-keepalived for example.
+A virtual router on an interface outside of a bridge domain is an entry of
+``/frr-vrrp:vrrp/group``, with the interface and the number (VRID) as its key.
+FRR makes the devices with the virtual MACs. The commands ``vrrp (1-255) ...``,
+``vrrp default ...`` and ``vrrp autoconfigure`` do not exist, and neither does
+the YANG module ``frr-vrrpd``.
 
-**Before an upgrade** from a version that has these commands, take their lines
-out of the stored file. A line that is left keeps the whole file from loading:
-the node starts without interfaces, VRFs, BGP and services.
+**Before an upgrade** from a version that has these commands, convert the stored
+file. A line that is left keeps the whole file from loading: the node starts
+without interfaces, VRFs, BGP and services.
 
 #. Stop FRR and keep a copy of the old file. The way back needs it.
 #. Run ``tools/bgp-convert/convert.py file FILE`` of the FRR source and write
-   its output into a new file. The tool leaves out every line of a group, the
-   commands ``vrrp (1-255) ...`` below an interface, and prints each on
-   standard error with its number. The rest of the file stays, apart from what
-   the tool converts for other reasons. Take the lines ``vrrp default ...`` and
-   ``vrrp autoconfigure`` of an older file out by hand.
+   its output into a new file. The tool makes an entry of each group and prints
+   on standard error what the entry does not have, with the number of the line.
+   The rest of the file stays, apart from what the tool converts for other
+   reasons.
 #. Check the new file with ``vtysh -C``.
 #. The addresses of a group were on macvlans that were made outside of FRR
-   (``ifupdown2`` or ``ip link``). Remove these macvlans before the start, on
-   every router of the group. Nobody elects a master for them any more: a
-   macvlan that stays up answers for its address on every router that has it,
-   and one that was protodown stays down.
+   (``ifupdown2`` or ``ip link``). They can stay: the group uses a macvlan of its
+   interface that has the virtual MAC, and leaves it there when the group goes.
+
+An entry says what vrrpd did with the lines, in their order:
+
+- ``advertisement-interval`` was in milliseconds and is in centiseconds. vrrpd
+  cut the rest off, the tool does the same and prints it.
+- Without a line for the version a group has version 3. At version 2 vrrpd served
+  no IPv6 addresses: they are left out and printed.
+- ``checksum-with-ipv4-pseudoheader`` had an effect for IPv4 addresses at version
+  3 alone. Elsewhere it is left out and printed.
+- vrrpd sent IPv6 router advertisements while it was master. The entry sends none,
+  the container ``router-advertisement`` below ``ipv6`` turns them on.
+- Where a gateway set of a bridge domain in the same file has the number, the MAC
+  or an address of a group, the tool names the set. The group waits if its
+  interface is the one of that bridge domain.
+
+A file is refused when no entry can say what it says. The tool then prints no
+configuration, names the line on standard error and ends with status 1:
+
+- a group without an address,
+- IPv6 addresses without an ``fe80::`` address among them, or with two,
+- version 2 with an interval that is no whole number of seconds,
+- an address that no host can have as its gateway,
+- an address in two groups of one interface, or a group that the YANG section of
+  the file has already,
+- ``vrrp autoconfigure``: the groups came from the macvlans of the machine, and
+  the file does not name them,
+- a line ``vrrp default ...`` where a group has no line of its own for the
+  setting.
 
 .. _vrrp-router-advertisements:
 
