@@ -245,10 +245,15 @@ def with_member(text, name, data):
     if body is None:
         return with_section(text, {name: data})
     prefix = "".join(text.splitlines(True)[:lineno])
-    if not classic.section_data(body, lineno):
-        return prefix + model.dumps({name: data}) + "\n"
+    if not body.strip():
+        return prefix + model.dumps({name: data}) + "\n" + body
+    classic.section_data(body, lineno)
     value = model.dumps(data).replace("\n", "\n  ")
-    members, _ = _top_members(body)
+    members, opened = _top_members(body)
+    if not members:
+        end = "" if body[opened] == "\n" else "\n"
+        added = "\n  %s: %s%s" % (json.dumps(name), value, end)
+        return prefix + body[:opened] + added + body[opened:]
     for member, _, start, end in members:
         if member == name:
             return prefix + body[:start] + value + body[end:]
