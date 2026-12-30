@@ -592,24 +592,65 @@ zebra_answers() {
 	esac
 }
 
-# In front of a stop of all: zebra is not there to close the ports of its single-active Ethernet
-# segments, or it does not answer and will not do it. Another node opens its port 3 s behind the
-# end of the sessions of bgpd, so these are closed first. True for a zebra that hangs: $hangs
+# The kernel writes the core of process $pid: none of its threads runs any more
+core_is_written() {
+	grep -qs '^CoreDumping:[[:blank:]]*1' "/proc/$pid/status"
+}
+
+# The end of a zebra that does not answer, $pid and $began. One that hangs in the kernel does
+# not end by any signal, so it is not waited for: its threads do nothing more on their own
+# behind that. 4 s at most.
+zebra_end() {
+	local cnt=20 sig=KILL
+	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
+	proc_signal $sig "$pid" "$began"
+	until proc_ended "$pid" "$began" || core_is_written; do
+		sleep .1
+		[ $((cnt -= 1)) -gt 0 ] && continue
+		[ $sig = KILL ] && return
+		sig=KILL
+		cnt=20
+		proc_signal KILL "$pid" "$began"
+	done
+}
+
+# In front of a stop of all. Another node opens its port 3 s behind the end of the sessions of
+# bgpd, and zebra closes the ports of its single-active Ethernet segments when it ends. Where it
+# will not do that the script does it, before any other daemon gets its signal: zebra is dead,
+# it does not answer, or nobody can say who it is. That one gets no signal, and can open a port
+# again. What came of it is in $ports_are, and the stop goes on in any case. True: it was done.
 evpn_ports_first() {
 	local pid began fail
-	hangs=false
 	evpn_ports_open || return 1
+	is_user_root || return 1
 	daemon_of "$V_PATH/zebra.pid"
 	case $? in
-	0) zebra_answers && return 1 ;;
-	1) return 0 ;;
-	*) return 1 ;;
+	0)
+		zebra_answers && return 1
+		log_warning_msg "zebra does not answer, it is ended before the other daemons"
+		zebra_end
+		proc_ended "$pid" "$began" && log_success_msg "Stopped zebra" &&
+			pidfile_end "$V_PATH/zebra.pid" "$pid"
+		;;
+	1) ;;
+	*) log_warning_msg "The ports of single-active Ethernet segments are closed without zebra: $fail" ;;
 	esac
-	hangs=true
+	ports_are=closed
+	evpn_ports_close || ports_are=open
+}
+
+# The same behind the end of zebra, if it was not done in front of it
+evpn_ports_end() {
+	case "$ports_are" in
+	closed) return 0 ;;
+	open) return 1 ;;
+	esac
+	evpn_ports_close
 }
 
 # 3: a port may still be open, zebra left it open or still runs with it. Or nobody can say
 # whether the daemon runs: then nothing is done, it can be any process.
+# $ports_are: what evpn_ports_first() did, and zebra had its signal then
 daemon_stop() {
 	local dmninst daemon inst pidfile vtyfile pid began cnt fail closes killed closed left runs
 	daemon_inst "$1"
@@ -628,7 +669,7 @@ daemon_stop() {
 	vtyfile="$V_PATH/$daemon${inst:+-$inst}.vty"
 
 	if $all && [ ! -r "$pidfile" ]; then
-		$closes && { evpn_ports_close || return 3; }
+		$closes && { evpn_ports_end || return 3; }
 		return 0
 	fi
 	daemon_of "$pidfile"
@@ -641,18 +682,17 @@ daemon_stop() {
 	fi
 	if [ $runs -ne 0 ]; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Cannot stop $dmninst: $fail"
-		$closes && { evpn_ports_close || return 3; }
+		$closes && { evpn_ports_end || return 3; }
 		return 1
 	fi
 
+	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
 	killed=false
-	if $closes && [ "$hangs" = "true" ]; then
-		log_warning_msg "zebra does not answer, it is ended before the other daemons"
-		sig=KILL
+	if $closes && [ -n "$ports_are" ]; then
 		killed=true
+	else
+		proc_signal "$sig" "$pid" "$began"
 	fi
-	[ "$FRR_COLLECT_CORE" = "1" ] && { sig=ABRT; killed=false; }
-	proc_signal "$sig" "$pid" "$began"
 
 	cnt=1200
 	closed=false
@@ -660,13 +700,13 @@ daemon_stop() {
 	until proc_ended "$pid" "$began"; do
 		sleep .1
 		[ $(( cnt -= 1 )) -gt 0 ] || break
-		$closes && ! $killed && ! $closed && evpn_ports_open || continue
-		# no thread of it runs any more, and the core can take its time
-		if grep -qs '^CoreDumping:[[:blank:]]*1' "/proc/$pid/status"; then
-			evpn_ports_close || left=3
+		$closes && ! $closed && evpn_ports_open || continue
+		# the core can take its time
+		if core_is_written; then
+			evpn_ports_end || left=3
 			closed=true
 		# another node opens 3 s behind the end of bgpd
-		elif [ $cnt -le 1180 ]; then
+		elif ! $killed && [ $cnt -le 1180 ]; then
 			log_warning_msg "zebra did not close the ports of single-active Ethernet segments in 2 s, killing it"
 			proc_signal KILL "$pid" "$began"
 			killed=true
@@ -684,7 +724,7 @@ daemon_stop() {
 	else
 		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
 		pidfile_end "$pidfile" "$pid"
-		$closes && ! $closed && { evpn_ports_close || left=3; }
+		$closes && ! $closed && { evpn_ports_end || left=3; }
 		return $left
 	fi
 }
@@ -758,7 +798,7 @@ all_ended() {
 # 1: a port may still be open, zebra left it open or still runs with it, or a daemon that had
 # to end runs
 all_stop() {
-	local pids reversed open=0 hangs=false first until
+	local pids reversed open=0 ports_are= first
 
 	daemon_list enabled_daemons disabled_daemons
 	if [ "$1" = "--reallyall" ]; then
@@ -778,12 +818,6 @@ all_stop() {
 		daemon_stop zebra "$1" &
 		first=$!
 		pids=$first
-		# the work on the ports ends within that time. zebra itself can take longer, for its
-		# core or since the kernel does not let it go, and nobody waits for that here
-		until=$(($(uptime_now) + 1300))
-		while kill -0 $first 2> /dev/null && [ "$(uptime_now)" -lt $until ]; do
-			sleep .05
-		done
 	fi
 	for dmninst in $reversed; do
 		[ -n "$first" ] && [ "$dmninst" = "zebra" ] && continue
