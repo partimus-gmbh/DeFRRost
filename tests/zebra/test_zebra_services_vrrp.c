@@ -1602,6 +1602,71 @@ static void a_group_and_a_set(void)
 	(void)rest();
 }
 
+/* The addresses of a set that the device has, and what it leaves behind */
+static void a_group_and_a_set_of_ipv6(void)
+{
+	const struct prefix ll = addr("fe80::1/64");
+	struct zebra_if *zif;
+
+	begin_groups(false);
+	dev_new(GW, BR, &mac4);
+	dev_new(GW + 1, BR, &mac6);
+	set_new(0, &mac4);
+	bds[0].set->has6 = bds[0].set->has_ll = true;
+	bds[0].set->mac6 = mac6;
+	bds[0].set->ll = ll.u.prefix6;
+	groups_are(GROUP("dev1", 12, G6));
+	result("a set has its link-local address first, the group waits",
+	       rest() && elects(0, AF_INET6, true) && has(GW + 1, "fe80::1/64") &&
+		       !group_run(BR, 12) && idles("dev1/12", "anycast gw of vpls bd0"));
+
+	/* the kernel has given it one, from its MAC or as somebody has set it */
+	bds[0].set->has_ll = false;
+	bds[0].set->ll_auto = true;
+	bds[0].set->redundancy = ZSVC_ALL_ACTIVE;
+	bds[0].vpls->vrrp_sets = 0;
+	dev_gone(GW + 1);
+	again();
+	result("a set without its device has no such address", rest() && group_run(BR, 12));
+	dev_new(GW + 1, BR, &mac6);
+	svi_address(GW + 1, "fe80::1/64");
+	again();
+	result("also the one that is not configured but on its device",
+	       rest() && !group_run(BR, 12) && idles("dev1/12", "anycast gw of vpls bd0"));
+	svi_loses(GW + 1, "fe80::1/64");
+	again();
+	result("the group begins when the device has it no more",
+	       group_elects(BR, 12, true) && open_with(made_on(BR), "fe80::1/64"));
+	groups_are("");
+	set_out(0);
+	(void)rest();
+	dev_gone(GW);
+	dev_gone(GW + 1);
+
+	/* the SVI of the set and of the group is taken off the bridge */
+	begin_groups(true);
+	dev_new(GW, SVIS, &mac4);
+	set_new(0, &mac4);
+	groups_are(GROUP("dev2", 11, G6));
+	result("a group beside a set has its entry in the VLAN of the SVI",
+	       group_elects(SVIS, 11, true) && elects(0, AF_INET, true) && entries[1].in[11] &&
+		       entries[1].in[10]);
+	zif = kdev[SVIS].ifp->info;
+	zif->link = NULL;
+	kdev[SVIS].no_bridge = true;
+	again();
+	result("and none where the SVI was, once that is on no bridge",
+	       group_elects(SVIS, 11, true) && !entries[1].in[11] && !entries[1].in[10] &&
+		       open_with(made_on(SVIS), "fe80::1/64"));
+	zif->link = kdev[BR].ifp;
+	kdev[SVIS].no_bridge = false;
+	groups_are("");
+	set_out(0);
+	(void)rest();
+	dev_gone(GW);
+	filtering(false);
+}
+
 static void a_group_from_a_set(void)
 {
 	begin_groups(false);
@@ -1682,6 +1747,16 @@ static void a_group_changes(void)
 		       state_is("eth0", 10, "ipv4/state", "master") &&
 		       state_is("eth0", 10, "ipv6/state", NULL) &&
 		       state_is("eth0", 10, "ipv6/virtual-mac", "00:00:5e:00:02:0a"));
+	result("the device that has no address to serve does what it is for",
+	       state_is("eth0", 10, "ipv4/device/state", "serving") &&
+		       state_is("eth0", 10, "ipv6/device/state", "serving"));
+	groups_are("");
+	(void)rest();
+	((struct zebra_if *)kdev[PLAIN].ifp->info)->zif_type = ZEBRA_IF_MACVLAN;
+	groups_are(GROUP("eth0", 10, G4));
+	result("a group on a macvlan waits: the kernel would put its device beside that one",
+	       rest() && idles("eth0", "eth0 is a macvlan") && !made_on(PLAIN));
+	((struct zebra_if *)kdev[PLAIN].ifp->info)->zif_type = ZEBRA_IF_OTHER;
 	refuse[R_LINK] = 1000;
 	refuse_errno = EPERM;
 	groups_are(GROUP("eth0", 12, G4));
@@ -1758,6 +1833,7 @@ int main(int argc, char **argv)
 	a_group();
 	a_group_by_name();
 	a_group_and_a_set();
+	a_group_and_a_set_of_ipv6();
 	a_group_from_a_set();
 	a_group_on_a_vlan();
 	a_group_changes();
