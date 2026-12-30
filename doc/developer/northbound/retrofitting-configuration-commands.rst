@@ -247,7 +247,7 @@ of these daemons, with help of the ``FRR_DAEMON_INFO`` macro.
 
 When a YANG module is specific to a single daemon, like the frr-ripd
 module, then only the corresponding daemon should be updated. When the
-YANG module is related to a subset of libfrr (e.g. route-maps), then all
+YANG module is related to a subset of libfrr (e.g. access lists), then all
 FRR daemons that make use of that subset must be updated.
 
 Example:

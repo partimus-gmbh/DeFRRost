@@ -14,6 +14,7 @@ FRRouting Developer's Guide
    tracing
    testing
    mgmtd-dev
+   policy
    bgpd
    fpm
    ospf
