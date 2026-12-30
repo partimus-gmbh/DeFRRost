@@ -555,6 +555,8 @@ static const char *const P_FOREIGN = "zebra deletes a device that it did not mak
 static const char *const P_LOST = "a word is said that nobody hears";
 static const char *const P_CRASH = "vrrpd crashes";
 static const char *const P_TWICE = "two elections have one device, or vrrpd one election twice";
+static const char *const P_SAYS =
+	"zebra says that all is closed, and a device that it was to delete is there";
 
 static const char *red;	    /* the first promise that the event at hand broke */
 static const char *expects; /* only this one is looked for. NULL: all */
@@ -1048,6 +1050,9 @@ static void zebra_does(struct world *w, const struct vown_ev *ev)
 			break;
 		case VOWN_ACT_END:
 			ends = true;
+			for (uint32_t s = 1; acts[i].ok && s <= SLOTS; s++)
+				if (w->dev[s].surplus && w->dev[s].mac && w->dev[s].made)
+					breaks(P_SAYS);
 			break;
 		}
 	}
@@ -1615,6 +1620,7 @@ static void kernel_does(struct world *w, uint32_t key, uint32_t obj, bool refuse
 	uint32_t at;
 
 	if (obj == VOWN_OBJS) {
+		refuses = refuses || refused_for_ever(VOWN_LINK, 0);
 		w->dev[key].deletes = refuses ? PHASE_REFUSED : PHASE_OK;
 		if (!refuses && w->dev[key].mac)
 			device_goes(w, key);
@@ -2633,6 +2639,16 @@ static const struct walk walks[] = {
 	  .alone = true,
 	  .kinds = F_TWIN,
 	  .commit = { &c_none, &c_group } },
+	{ .name = "a device beside the operator's, and zebra ends while the kernel refuses to delete",
+	  .n_commit = 2,
+	  .commits = 1,
+	  .faults = 2,
+	  .empty = true,
+	  .twins = true,
+	  .refuse = REFUSE_DELETE,
+	  .alone = true,
+	  .kinds = F_TWIN | F_STOP,
+	  .commit = { &c_none, &c_group } },
 	{ .name = "the VRF, and the kernel refuses once or twice",
 	  .n_commit = 3,
 	  .commits = 1,
@@ -2712,6 +2728,7 @@ enum {
 	W_GROUP_FILE,
 	W_TWINS,
 	W_TWINS_REFUSED,
+	W_TWINS_END,
 	W_VRF_REFUSED,
 	W_EVER, /* and the refusal */
 };
@@ -2776,6 +2793,7 @@ static const struct {
 	  W_VRF, 0, 0, &P_REST },
 	{ "a device that zebra made stays beside that of the operator's", "SURPLUS_GOES", W_TWINS,
 	  0, 0, &P_REST },
+	{ "one that is beside it counts as closed", "SURPLUS_IS_TOLD", W_TWINS_END, 0, 0, &P_SAYS },
 };
 
 static struct walk one;
