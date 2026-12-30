@@ -83,6 +83,56 @@ def test_the_places_that_only_decide():
     assert deciding == set(policyplaces.DECIDING)
 
 
+def ways(asks):
+    "A policy for each name of asks, with an entry for each policy that it asks."
+    return {
+        "policy-statement": [
+            {
+                "name": name,
+                "entry": [
+                    {
+                        "name": str(at),
+                        "from": {"policy": asked},
+                        "action": {"type": "accept"},
+                    }
+                    for at, asked in enumerate(names)
+                ],
+            }
+            for name, names in asks.items()
+        ]
+    }
+
+
+def levels(first, last, width=1):
+    "first and so on up to last, each asks the next one in width entries."
+    return {chr(at): [chr(at + 1)] * width for at in range(ord(first), ord(last))}
+
+
+def test_a_policy_that_many_entries_ask():
+    "It is walked once, unless a longer way leads to it."
+
+    class Counted(policycheck.Check):
+        walked = 0
+
+        def _statement(self, *args):
+            self.walked += 1
+            return super()._statement(*args)
+
+    check = Counted(ways({**levels("A", "K", 4), "K": []}))
+    check.taken("import-policy", "ipv4-unicast", "A")
+    assert check.walked == 11
+    # a second binding has another place, and is asked for all again
+    check.taken("import-policy", "ipv4-unicast", "A", True)
+    assert check.walked == 22
+
+    # K is right on the short way, which is the first one
+    short = {**levels("B", "K"), "A": ["J", "B"], "K": []}
+    assert refusal(ways(short), "import-policy", "ipv4-unicast", "A", False) is None
+    long = {**levels("B", "L"), "A": ["K", "B"], "L": []}
+    why = refusal(ways(long), "import-policy", "ipv4-unicast", "A", False)
+    assert why is not None and "More than 10 policies" in why.reason
+
+
 def made():
     "The policies of the comparison with the route-maps, each one time."
     found = {}
