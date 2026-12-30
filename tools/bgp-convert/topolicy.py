@@ -718,7 +718,10 @@ class Lists:
                     word = next(k for k, v in KIND.items() if v == kind)
                     self.condition(word, key, "all")
             except Refused as err:
-                self.result.refuse(self.line[(kind, key)], str(err))
+                name = key if isinstance(key, str) else key[1]
+                self.result.refuse(
+                    self.line[(kind, key)], "%s %s: %s" % (kind, name, err)
+                )
 
 
 ROUTE_TYPE = {
@@ -1966,6 +1969,11 @@ def leaf_name(path, known):
     return "/".join(names)
 
 
+def _names(doc, kind):
+    "The names of the objects of a kind that /policy of doc has."
+    return {one["name"] for one in doc.get(TOP, {}).get(kind, [])}
+
+
 class Conversion:
     "One configuration on its way to /policy."
 
@@ -1991,7 +1999,16 @@ class Conversion:
             if policyplaces.CLASSIC_BGP.match(text):
                 why = "BGP in the classic format: convert.py file converts it first"
             self.result.refuse(line, "%s: %s" % (text, why))
-        self.uses = uses + lines_uses
+        # a line of a daemon can name what a run before has converted
+        there = {
+            "route-map": _names(doc, "policy-statement"),
+            "prefix-list": _names(doc, "prefix-list"),
+        }
+        self.uses = [
+            use
+            for use in uses + lines_uses
+            if use.name in names[use.kind] or use.name not in there[use.kind]
+        ]
         self.leaks = policyplaces.leaks(doc)
         self.uses_of = {}
         for use in self.uses:
