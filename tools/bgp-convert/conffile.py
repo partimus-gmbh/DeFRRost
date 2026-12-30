@@ -8,8 +8,8 @@ stay as they are, the BGP lines leave the text and come back as the YANG
 section at the end of the file (lib/model_driven.h, "yang-config json").
 A file whose section holds route-maps, lists and services already gets one
 section with those and its BGP, as if both had been converted together.
-Then the lines of Ethernet segments join the services (es.py), also in a
-file without BGP.
+Then the lines of Ethernet segments join the services (es.py), and those of
+VRRP groups the virtual routers (groups.py), also in a file without BGP.
 """
 
 import json
@@ -30,13 +30,16 @@ SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
 PROFILE_TOP = "frr-defaults:defaults"
 # the leaf in the container, with or without its module
 PROFILE_LEAF = {"profile", "frr-defaults:profile"}
-# what a section may hold that a conversion joins: the profile, policy and
-# the services, which no line of BGP makes
-JOINS = policy.MODULES | {PROFILE_TOP, es.TOP}
+# what a section may hold that a conversion joins: the profile, policy, and
+# the services and the virtual routers, which no line of BGP makes
+BESIDE_BGP = (es.TOP, groups.TOP)
+JOINS = policy.MODULES | {PROFILE_TOP} | set(BESIDE_BGP)
+NO_GROUPS = "dropped, FRR has no VRRP groups on an interface"
 PROFILE_SECTION_NOTE = "dropped, the YANG section after it sets the profile"
 POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
 STATEMENT_NOTE = "!\n! Policies and lists are the tree below.\n!\n"
 SERVICES_NOTE = "!\n! The services are the tree below.\n!\n"
+VRRP_NOTE = "!\n! The virtual routers are the tree below.\n!\n"
 
 
 class FileResult:
@@ -85,8 +88,9 @@ class FileResult:
                     for r in policy.undefined(self.policy.objects, self.result.refs)
                 ]
                 self.doc.update(policy.modules(self.policy.objects))
-            if es.TOP in (section or {}):
-                self.doc[es.TOP] = section[es.TOP]
+            for name in BESIDE_BGP:
+                if name in (section or {}):
+                    self.doc[name] = section[name]
             self.kept_text = _kept_text(kept)
         elif self.result.frr_lines:
             # no daemon takes the frr lines, a file without BGP loses them
@@ -179,6 +183,8 @@ def with_section(text, doc):
         note = STATEMENT_NOTE
     elif modules == {es.TOP}:
         note = SERVICES_NOTE
+    elif modules == {groups.TOP}:
+        note = VRRP_NOTE
     else:
         note = SECTION_NOTE
     if body.endswith("!\n"):
@@ -271,7 +277,13 @@ def split_text(text):
     for i, line in enumerate(lines):
         if classic.is_divider(line):
             head = "".join(lines[:i])
-            for note in (SECTION_NOTE, POLICY_NOTE, STATEMENT_NOTE, SERVICES_NOTE):
+            for note in (
+                SECTION_NOTE,
+                POLICY_NOTE,
+                STATEMENT_NOTE,
+                SERVICES_NOTE,
+                VRRP_NOTE,
+            ):
                 if head.endswith(note[2:]):
                     head = head[: -len(note[2:])]
                     break
@@ -308,10 +320,10 @@ def as_written(text, new):
     place of, or None where the file stays as it is, a note on each as (its
     line number in text, the line, why)). Every text of a file that is
     written goes through here."""
-    dropped = groups.read(text)
-    if dropped:
+    dropped = groups.tree(text)
+    if dropped.taken:
         new = groups.without_lines(text if new is None else new, dropped)
-    return new, [(n, line, groups.NOTE) for n, line in dropped.items()]
+    return new, [(n, line, NO_GROUPS) for n, line in dropped.taken.items()]
 
 
 def convert_text(text, path="<text>", skip_invalid_segments=False):
@@ -319,25 +331,26 @@ def convert_text(text, path="<text>", skip_invalid_segments=False):
     when the file was refused or has no line to convert: BGP, frr lines,
     those of an Ethernet segment or of a VRRP group on an interface. The
     line numbers of all notes and refusals are those of text: the segments
-    are read there and join the section that the BGP lines leave. A segment
-    that no entry can hold refuses the file, or is left out with
-    skip_invalid_segments."""
+    and the groups are read there and join the section that the BGP lines
+    leave. One that no entry can hold refuses the file, a segment is left out
+    with skip_invalid_segments."""
     fres = FileResult(path, text)
+    try:
+        section = split_section(text)[1] or {}
+    except classic.SectionError:
+        # refused already, the other lines are looked at without it
+        section = {}
     segments = es.read(text)
     entries = None
     if segments.taken:
-        try:
-            section = split_section(text)[1] or {}
-        except classic.SectionError:
-            # refused already, the segments are looked at without it
-            section = {}
         entries = es.join(segments, section, skip_invalid_segments)
     fres.skipped_segments = segments.skipped
-    fres.refusals += [r + (False,) for r in sorted(segments.refusals)]
-    notes = [
-        "%d: %s: %s" % (n, segments.taken[n].strip(), why) for n, why in segments.notes
-    ]
-    fres.notes += sorted(notes, key=lambda note: int(note.split(":")[0]))
+    vrrp = groups.tree(text)
+    routers = groups.join(vrrp, section)
+    fres.refusals += [r + (False,) for r in sorted(segments.refusals + vrrp.refusals)]
+    notes = [(n, segments.taken[n].strip(), why) for n, why in segments.notes]
+    notes = sorted(notes + vrrp.notes, key=lambda note: note[0])
+    fres.notes += ["%d: %s: %s" % note for note in notes]
     if not fres.ok:
         return None, fres
     new = with_section(fres.kept_text, fres.doc) if fres.converts else None
@@ -345,6 +358,8 @@ def convert_text(text, path="<text>", skip_invalid_segments=False):
         new = es.without_lines(text if new is None else new)
     if entries is not None:
         new = with_segments(new, entries)
-    new, dropped = as_written(text, new)
-    fres.notes += ["%d: %s: %s" % note for note in dropped]
+    if vrrp.taken:
+        new = groups.without_lines(text if new is None else new, vrrp)
+    if routers is not None:
+        new = with_member(new, groups.TOP, routers)
     return new, fres
