@@ -150,9 +150,12 @@ Show and Debug Commands
 .. clicmd:: show vrrp [interface INTERFACE] [(1-255)] [json]
 
    Shows VRRP status for some or all VRRP routers. Specifying an interface will
-   only show routers that run on that SVI. Specifying a VRID will only show
-   routers with that VRID. ``Services Set`` (``servicesSet`` in JSON) is the set
-   a router runs for. Specifying ``json`` will dump each router state in a JSON
+   only show routers that run on that SVI, and the groups that are configured on
+   it. Specifying a VRID will only show routers with that VRID. ``Services Set``
+   (``servicesSet`` in JSON) is the set a router runs for, ``Group``
+   (``group``) the group of an interface. Where the IPv4 addresses are elected
+   for over IPv6, what is shown for IPv4 is that election, and
+   ``advertisementFamily`` of ``v4`` is ``ipv6``. Specifying ``json`` will dump each router state in a JSON
    array.
 
 .. clicmd:: show zebra virtual-router [json]
