@@ -52,7 +52,12 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ACCESS_LISTS,
+    access_list,
+    access_lists,
+    at_access_list,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
@@ -402,15 +407,13 @@ def test_rib_ipv6_step7():
     edit_ok(
         tgen.gears["rt1"],
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv6",
-                    "CRITICAL_DESTINATIONS",
-                    policy_model.prefix(5, "permit", "2001:db8:1000::7/128"),
-                )
-            ]
+        ACCESS_LISTS,
+        access_lists(
+            access_list(
+                "ipv6",
+                "CRITICAL_DESTINATIONS",
+                (5, "permit", "2001:db8:1000::7/128"),
+            )
         ),
     )
 
@@ -441,7 +444,7 @@ def test_rib_ipv6_step8():
     edit_ok(
         tgen.gears["rt1"],
         "delete",
-        policy_model.at_access_list("ipv6", "CRITICAL_DESTINATIONS"),
+        at_access_list("ipv6", "CRITICAL_DESTINATIONS"),
     )
     tgen.net["rt1"].cmd(
         'vtysh -c "conf t" -c "router isis 1" -c "no fast-reroute priority-limit critical"'

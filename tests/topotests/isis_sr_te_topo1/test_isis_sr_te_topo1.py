@@ -75,7 +75,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
@@ -864,17 +864,10 @@ def test_srte_route_map_sr_policy_vs_routemap_order_step5():
     edit_ok(
         get_topogen().gears["rt1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "SET_SR_POLICY",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-sr-te-color", "2")]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("SET_SR_POLICY", entry(10, {}, {"color": 2}))),
     )
-    logger.info("route-map color was set to 2")
+    logger.info("policy color was set to 2")
     # show_running_cfg("rt1")
     # 220625 nexthop no longer becomes empty. Colored routes without
     # matching SR policies now fall back to their non-colored equivalent
@@ -887,17 +880,10 @@ def test_srte_route_map_sr_policy_vs_routemap_order_step5():
     edit_ok(
         get_topogen().gears["rt1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "SET_SR_POLICY",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-sr-te-color", "1")]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("SET_SR_POLICY", entry(10, {}, {"color": 1}))),
     )
-    logger.info("route-map color was set to 1")
+    logger.info("policy color was set to 1")
     # show_running_cfg("rt1")
 
     #
@@ -983,7 +969,7 @@ def test_srte_color_extended_community_step6():
     edit_ok(
         tgen.gears["rt1"],
         "delete",
-        policy_model.at_action("SET_SR_POLICY", 10, "set-sr-te-color"),
+        at_statement("SET_SR_POLICY", 10) + "/action/color",
     )
     logger.info("Without any color, the route should have no color")
     cmp_json_output_doesnt(
@@ -993,15 +979,11 @@ def test_srte_color_extended_community_step6():
     edit_ok(
         tgen.gears["rt6"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "COLOR",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-extcommunity-color", "00:1")],
-                ),
+                entry(10, {}, {"extended-community": {"add": {"color": [1]}}}),
             )
         ),
     )
@@ -1016,7 +998,7 @@ def test_srte_color_extended_community_step6():
                         {
                             "address": "1.1.1.1",
                             "address-family": {
-                                "ipv4-unicast": {"export-route-map": "COLOR"}
+                                "ipv4-unicast": {"export-policy": ["COLOR"]}
                             },
                         }
                     ]
@@ -1044,24 +1026,17 @@ def test_srte_color_extended_community_step6():
                 "delete",
                 BGP
                 + "/neighbor[address='1.1.1.1']/address-family/ipv4-unicast"
-                + "/export-route-map",
+                + "/export-policy",
                 None,
             ),
-            ("delete", policy_model.at_route_map("COLOR"), None),
+            ("delete", at_statement("COLOR"), None),
         ],
     )
     edit_ok(
         tgen.gears["rt1"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "SET_SR_POLICY",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-sr-te-color", "1")]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("SET_SR_POLICY", entry(10, {}, {"color": 1}))),
     )
 
 
@@ -1157,7 +1132,7 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
                             "address-family": {
                                 "ipv4-vpn": {
                                     "admin-state": "enable",
-                                    "import-route-map": "SET_SR_POLICY",
+                                    "import-policy": ["SET_SR_POLICY"],
                                 }
                             },
                         }
@@ -1217,7 +1192,7 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
 
 
 def test_pathd_lists_from_mgmtd():
-    "pathd takes the access- and prefix-lists from mgmtd, and no route-map."
+    "pathd takes the access lists from mgmtd, and no policy."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
