@@ -315,7 +315,7 @@ def md_refused(router, command, message):
     "command is refused with message, a commit behind it changes nothing."
     before = domains(router)
     out = md(router, ["edit-config exclusive", command, "commit", "quit-config"])
-    assert "%% " + message in out, out
+    assert "% " + message in out, out
     assert domains(router) == before
 
 
