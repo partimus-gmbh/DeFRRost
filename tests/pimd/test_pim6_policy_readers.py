@@ -85,6 +85,8 @@ for caller in (
     "a join",
     "a group for the proxy",
     "a source for the proxy",
+    "an MLD group for the proxy",
+    "an MLD source for the proxy",
 ):
     for case in (
         "a policy that nothing defines",

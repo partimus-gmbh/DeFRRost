@@ -58,6 +58,9 @@
 #include "pimd/pim_upstream.h"
 #include "pimd/pim_util.h"
 #include "pimd/pim_zebra.h"
+#if PIM_IPV == 6
+#include "pimd/pim6_mld.h"
+#endif
 
 #define PIM_XPATH                                                                                                                                                                              \
 	"/frr-routing:routing/control-plane-protocols/control-plane-protocol[type='frr-pim:pimd'][name='pim'][vrf='default']/frr-pim:pim/address-family[address-family='" FRR_PIM_AF_XPATH_VAL \
@@ -720,6 +723,40 @@ static bool proxied_source(void)
 	return proxied_member(address(SOURCE));
 }
 
+#if PIM_IPV == 6
+/* The same for a member that MLD heard on eth0. */
+static bool proxied_listener(pim_addr source)
+{
+	struct gm_if mld = {};
+	struct gm_sg member = {
+		.sgaddr = { .grp = address(IN), .src = source },
+		.iface = &mld,
+		.state = GM_SG_JOIN,
+		.tib_joined = true,
+	};
+	bool found = false;
+
+	gm_sgs_init(mld.sgs);
+	gm_sgs_add(mld.sgs, &member);
+	pim_ifp->mld = &mld;
+	tib_sg_downstream_ifaces_foreach(pim, member.sgaddr, proxy, NULL, member_found, &found);
+	pim_ifp->mld = NULL;
+	gm_sgs_del(mld.sgs, &member);
+	gm_sgs_fini(mld.sgs);
+	return found;
+}
+
+static bool proxied_mld_group(void)
+{
+	return proxied_listener(PIMADDR_ANY);
+}
+
+static bool proxied_mld_source(void)
+{
+	return proxied_listener(address(SOURCE));
+}
+#endif
+
 static const struct caller {
 	const char *name;
 	bool (*taken)(void);
@@ -736,6 +773,10 @@ static const struct caller {
 	{ "a join", joined, true, PIM_XPATH "pim-join-policy" },
 	{ "a group for the proxy", proxied_group, false, PROXY_GMP_XPATH "proxy-policy" },
 	{ "a source for the proxy", proxied_source, true, PROXY_GMP_XPATH "proxy-policy" },
+#if PIM_IPV == 6
+	{ "an MLD group for the proxy", proxied_mld_group, false, PROXY_GMP_XPATH "proxy-policy" },
+	{ "an MLD source for the proxy", proxied_mld_source, true, PROXY_GMP_XPATH "proxy-policy" },
+#endif
 };
 
 /* The policy decides by a list of groups or sources with this prefix. */
