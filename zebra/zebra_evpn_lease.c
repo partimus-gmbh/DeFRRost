@@ -27,6 +27,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_run_file.h"
 
@@ -231,7 +232,7 @@ void zebra_evpn_lease_segments(void)
 bool zebra_evpn_lease_opens(const struct zebra_evpn_es *es)
 {
 	return es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE ||
-	       (es->zif && zevpn_lease_holds(&zl.lease) &&
+	       (es->zif && !zebra_evpn_es_is_given_up(es) && zevpn_lease_holds(&zl.lease) &&
 		zevpn_closing_covers(&zl.closing, es->zif->ifp->ifindex));
 }
 
@@ -360,6 +361,8 @@ static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
 
 	if (zl.lease.ends)
 		snprintfrr(buf, len, "zebra ends");
+	else if (zebra_evpn_es_is_given_up(es))
+		snprintfrr(buf, len, "a stop is asked for");
 	else if (zl.reader.error == ESRCH)
 		snprintfrr(buf, len, "bgpd is gone");
 	else if (zl.reader.error)

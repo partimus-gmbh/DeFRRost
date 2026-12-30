@@ -2577,7 +2577,7 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 	struct zevpn_rise_facts facts = {
 		.link = up && zebra_evpn_es_port_link(zif),
 		.other = zebra_evpn_es_other_serves(es),
-		.held = zebra_evpn_es_is_held(es),
+		.held = zebra_evpn_es_hold_ends_up(es),
 	};
 	const int64_t now = monotime_ns() / 1000000;
 	int64_t look_at;
@@ -3158,6 +3158,8 @@ void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
 		zebra_evpn_es_send_add_to_client(es);
 	zebra_evpn_es_bypass_update(es, es->zif->ifp, false);
+	/* what the host and bgpd hear of a port that is held goes by the mode */
+	zebra_evpn_es_hold_run(es);
 	/* the mode decides whether the port waits for LACP */
 	zebra_evpn_mh_bond_look(es->zif);
 	zebra_evpn_lease_segments();
@@ -4108,22 +4110,30 @@ bool zebra_evpn_link_unjudged(const struct interface *ifp)
  */
 static void zebra_evpn_link_hold(struct zebra_if *zif)
 {
+	static const struct {
+		enum zevpn_hold_why why;
+		enum zebra_admin_reason reason;
+	} holds[] = {
+		{ ZEVPN_HOLD_NO_UPLINK, ZEBRA_ADMIN_UPLINKS },
+		{ ZEVPN_HOLD_START, ZEBRA_ADMIN_START_DELAY },
+		{ ZEVPN_HOLD_STOP, ZEBRA_ADMIN_STOP },
+	};
 	const struct zebra_evpn_es *es = zebra_evpn_link_es(zif->ifp);
 	const struct zevpn_hold_wish *hold = es && es->hold.wish.down ? &es->hold.wish : NULL;
-	bool uplinks_down = hold && hold->why == ZEVPN_HOLD_NO_UPLINK;
-	bool start = hold && hold->why == ZEVPN_HOLD_START;
 	bool sign = es && es->signal.wish.down;
 
 	/* each word costs a look at the link. The sign first: with the last one a link goes up */
 	if (sign != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_SIGNAL)))
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_SIGNAL, sign);
-	/* it takes over from the uplinks when they return */
-	if (start && !CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)))
-		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY, true);
-	if (uplinks_down != !!CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS)))
-		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS, uplinks_down);
-	if (!start && CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)))
-		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY, false);
+	/* the one that takes over from another is there before that ends */
+	for (size_t i = 0; i < array_size(holds); i++)
+		if (hold && hold->why == holds[i].why &&
+		    !CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(holds[i].reason)))
+			zebra_if_admin_want(zif->ifp, holds[i].reason, true);
+	for (size_t i = 0; i < array_size(holds); i++)
+		if (!(hold && hold->why == holds[i].why) &&
+		    CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(holds[i].reason)))
+			zebra_if_admin_want(zif->ifp, holds[i].reason, false);
 
 	if (!es)
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED, false);

@@ -33,7 +33,9 @@ struct zebra_evpn_es_hold {
 	struct zevpn_hold hold;
 	/* what the last step wants, and what was last carried out */
 	struct zevpn_hold_wish wish, done;
-	/* the port was held when it was last asked whether it counts as up */
+	/* the last answers: a link of the port still has frames of the host, and it was seen closed */
+	bool host_sends, shut;
+	/* what zebra_evpn_es_hold_ends_up() said when it was last asked whether it counts as up */
 	bool rise_held;
 	/* errno of the last write of the mark, 0: it went well */
 	int mark_error;
@@ -50,6 +52,14 @@ extern void zebra_evpn_es_hold_look(struct zebra_evpn_es *es, const struct zebra
 extern void zebra_evpn_es_hold_end(struct zebra_evpn_es *es);
 /* This node keeps the hosts off the port, by its links or with LACP */
 extern bool zebra_evpn_es_is_held(const struct zebra_evpn_es *es);
+/*
+ * The port does not count as up for that. In front of a stop it goes by what bgpd hears: a port
+ * that is still open is announced though its host is told, and one that one node serves is given
+ * up also where nothing tells the host.
+ */
+extern bool zebra_evpn_es_hold_ends_up(const struct zebra_evpn_es *es);
+/* A stop is asked for, and another node serves the segment */
+extern bool zebra_evpn_es_is_given_up(const struct zebra_evpn_es *es);
 
 /* The rows for LACP that the device needs for it, if it is a member of the segment's bond */
 extern void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev *dev);

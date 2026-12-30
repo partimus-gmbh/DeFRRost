@@ -49,6 +49,8 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_SIGNAL,
 	/* the first routes of the other nodes are not in, zebra_evpn_mh_hold.h */
 	ZEBRA_ADMIN_START_DELAY,
+	/* all daemons are about to stop, and another node serves the segment, the same */
+	ZEBRA_ADMIN_STOP,
 	ZEBRA_ADMIN_REASONS,
 };
 

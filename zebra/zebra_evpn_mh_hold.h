@@ -187,8 +187,9 @@ struct zevpn_hold_wish {
 	bool short_timeout;
 	/*
 	 * How the port may be announced at most. DOWN: the others take over whole. WAITS: they send
-	 * nothing here any more, and still know what the host sends here for its own. Not known
-	 * yet: UP for a port that the kernel goes on with as far as that was read, else DOWN.
+	 * nothing here any more, and still know what the host sends here for its own. A port that
+	 * one node serves is UP until it is closed, also when it is given up. Not known yet: UP
+	 * for a port that the kernel goes on with as far as that was read, else DOWN.
 	 */
 	enum zapi_evpn_es_link says;
 	/* nothing is left to be waited for: the host is off the port, or will not hear of it */

@@ -69,7 +69,7 @@ static bool signal_held_beside(const struct zebra_evpn_es *es)
 	const struct zebra_if *port = es->zif;
 	const struct zebra_if *link = zebra_evpn_port_link_next(port, NULL);
 
-	if (zebra_evpn_es_is_held(es))
+	if (zebra_evpn_es_is_held(es) || zebra_evpn_es_hold_ends_up(es))
 		return true;
 
 	/* a bond is down by itself, a port that is its own link can be by the sign */

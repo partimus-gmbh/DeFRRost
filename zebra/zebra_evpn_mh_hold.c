@@ -77,8 +77,15 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	const enum zevpn_hold_method method = hold_method(facts);
 	/* the kernel has gone on with a port that a zebra before had serve, as far as is known */
 	const bool serves = !hold->found && facts->mark && !facts->held_down && !facts->rows;
+	/*
+	 * Where all nodes serve the segment it is given up only if its host is told: one that is
+	 * not goes on sending here. Where one node does, with every method: there the service moves
+	 * to the other node by the VLANs and not by a word to the host.
+	 */
+	const bool gives = !facts->all_active || method != ZEVPN_HOLD_NONE;
 	struct zevpn_hold_wish wish = {
 		.left = true,
+		.gives = gives,
 		.says = serves ? ZAPI_EVPN_ES_UP : ZAPI_EVPN_ES_DOWN,
 	};
 	bool held, left;
@@ -94,7 +101,8 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	if (serves)
 		hold->served = FIRST_WAIT;
 	hold->found = true;
-	hold->given_up = facts->asked && (hold->given_up || (facts->other && !facts->asked_late));
+	hold->given_up = facts->asked && gives &&
+			 (hold->given_up || (facts->other && !facts->asked_late));
 
 	wish.known = true;
 	wish.way = method;
@@ -113,7 +121,11 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 
 	/* written is not enough, it has to be so */
 	left = facts->down || (facts->rows && !facts->host_sends);
-	if (hold->given_up) {
+	if (hold->given_up && facts->open && !facts->down) {
+		/* nobody else opens beside it before it says that it is closed */
+		wish.left = false;
+		wish.says = ZAPI_EVPN_ES_UP;
+	} else if (hold->given_up) {
 		wish.left = left || method == ZEVPN_HOLD_NONE;
 		/* while the host sends here, the others must not give it back what it sent */
 		wish.says = facts->all_active && !left ? ZAPI_EVPN_ES_WAITS : ZAPI_EVPN_ES_DOWN;

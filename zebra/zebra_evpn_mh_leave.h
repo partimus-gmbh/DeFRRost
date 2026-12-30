@@ -73,7 +73,7 @@ enum zevpn_leave_event {
 };
 
 struct zevpn_leave_facts {
-	/* bgpd is there, and another node serves a segment that is served here */
+	/* bgpd is there, and another node serves a segment that this one would give up */
 	bool wanted;
 	/* a segment is not given up, or bgpd has not been told of all that it has to hear */
 	bool owed;

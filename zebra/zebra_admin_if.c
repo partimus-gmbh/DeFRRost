@@ -39,6 +39,7 @@ struct admin_link {
 	bool served;  /* it has SERVED_MARK */
 	bool partner; /* it is in a bond with LACP and hears one */
 	bool host_takes; /* and the bond gives it frames, which that one takes */
+	bool host_sends; /* and that one sends by it */
 	bool carrier;
 };
 
@@ -179,6 +180,7 @@ static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 		host = *(uint16_t *)RTA_DATA(a);
 	link->host_takes = CHECK_FLAG(state, LACP_STATE_DISTRIBUTING) &&
 			   CHECK_FLAG(host, LACP_STATE_COLLECTING);
+	link->host_sends = link->partner && CHECK_FLAG(host, LACP_STATE_DISTRIBUTING);
 }
 
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
@@ -283,6 +285,7 @@ struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
 		now = admin_look(link->ifp);
 		lacp.partner |= now.partner;
 		lacp.host_takes |= now.host_takes;
+		lacp.host_sends |= now.host_sends || !now.reading.ok;
 	}
 	return lacp;
 }
@@ -483,6 +486,8 @@ static const char *admin_reason_str(enum zebra_admin_reason reason)
 		return "evpn-segment-not-a-bond";
 	case ZEBRA_ADMIN_START_DELAY:
 		return "startup-delay";
+	case ZEBRA_ADMIN_STOP:
+		return "stop";
 	case ZEBRA_ADMIN_UPLINKS:
 		return "uplinks-down";
 	case ZEBRA_ADMIN_SIGNAL:

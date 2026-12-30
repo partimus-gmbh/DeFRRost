@@ -14,6 +14,8 @@
 #include "lib/monotime.h"
 
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_hold_if.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_evpn_mh_leave.h"
 #include "zebra/zebra_evpn_mh_leave_if.h"
 #include "zebra/zebra_router.h"
@@ -60,9 +62,23 @@ static struct zevpn_leave_facts leave_facts(void)
 			continue;
 		/* the host can send by a port that waits for LACP too */
 		facts.wanted |= (CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES) || es->rise.since) &&
-				zebra_evpn_es_other_serves(es);
+				es->hold.wish.gives && zebra_evpn_es_other_serves(es);
+		/* each VLAN counts, so it is asked for only while somebody waits */
+		facts.owed |= zebra_evpn_es_is_given_up(es) &&
+			      (!es->hold.wish.left ||
+			       (es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && zevpn_hosts_owe(es)));
 	}
 	return facts;
+}
+
+/* The ports hear of the request, or that it is over. */
+static void leave_tell_ports(void)
+{
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		zebra_evpn_es_hold_run(es);
 }
 
 static bool leave_file(bool there)
@@ -102,6 +118,7 @@ static bool leave_do(enum zevpn_leave_op op)
 		else
 			zlog_warn("EVPN multihoming: no stop came in %d s, this node serves its Ethernet segments again",
 				  ZEVPN_LEAVE_LIMIT / 1000);
+		leave_tell_ports();
 		return true;
 	case ZEVPN_LEAVE_WRITE:
 		return leave_file(true);
@@ -124,6 +141,9 @@ static void leave_steps(enum zevpn_leave_event event)
 {
 	struct zevpn_leave_facts facts;
 
+	/* another node can have come since the request */
+	if (zlv.answer.leaves && !zlv.answer.late)
+		leave_tell_ports();
 	event_cancel(&zlv.t_bell);
 	event_cancel(&zlv.t_look);
 	do {
