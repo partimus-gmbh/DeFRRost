@@ -21,7 +21,7 @@ and find both parts again: the text part in the daemons, the YANG part in
 mgmtd's running datastore and in zebra's operational state. A section that
 does not parse, does not validate, holds a list key with a quote or holds a
 root that is not model-driven is refused whole: the text part still loads
-and the section is kept in frr.conf.yang-rejected. vtysh -C, vtysh -m and
+and no copy of the section is made. vtysh -C, vtysh -m and
 frr-reload.py know the section too.
 """
 
