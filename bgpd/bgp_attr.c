@@ -2779,6 +2779,26 @@ static int bgp_attr_as4_path(struct bgp_attr_parser_args *args,
 					  0);
 	}
 
+	/*
+	 * RFC 6793 section 6: the segments of a confederation MUST be discarded,
+	 * and this logged. The others count.
+	 */
+	if (aspath_confed_check(*as4_path)) {
+		struct aspath *others = aspath_delete_confed_seq(aspath_dup(*as4_path));
+
+		flog_warn(EC_BGP_ATTRIBUTE_PARSE_ERROR,
+			  "%pBP: AS4_PATH (%s) has segments of a confederation, discarding these",
+			  peer, (*as4_path)->str);
+		aspath_unintern(as4_path);
+		/* others can hold it still: this UPDATE has no part in it any more */
+		*as4_path = NULL;
+		if (!others->segments) {
+			aspath_free(others);
+			return BGP_ATTR_PARSE_PROCEED;
+		}
+		*as4_path = aspath_intern(others);
+	}
+
 	/* Set aspath attribute flag. */
 	bgp_attr_set(attr, BGP_ATTR_AS4_PATH);
 
