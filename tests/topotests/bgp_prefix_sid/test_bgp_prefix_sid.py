@@ -129,10 +129,9 @@ def test_peer2_receive_prefix_sid_type1():
     peer2 = tgen.gears["peer2"]
     logfile = "{}/{}-received.log".format(peer2.gearlogdir, peer2.name)
 
+    # the label is r1's own, out of its global block, so r1 is the next hop
     def _check_type1_peer2(prefix, label):
-        output = exabgp_get_update_prefix(
-            logfile, "ipv4 nlri-mpls", "10.0.0.101", prefix
-        )
+        output = exabgp_get_update_prefix(logfile, "ipv4 nlri-mpls", "10.0.0.1", prefix)
         expected = {
             "type": "update",
             "neighbor": {
@@ -143,7 +142,7 @@ def test_peer2_receive_prefix_sid_type1():
                     "update": {
                         "announce": {
                             "ipv4 nlri-mpls": {
-                                "10.0.0.101": [
+                                "10.0.0.1": [
                                     {
                                         "nlri": prefix,
                                         "label": [[label]],
