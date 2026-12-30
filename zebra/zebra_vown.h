@@ -78,6 +78,8 @@ struct vown_dev {
 	uint32_t vrf; /* it is in, of one that zebra made */
 	bool leaves; /* it is closed, nobody wants it: what is zebra's goes */
 	bool stuck;  /* its filter did not go when it was to, and has not gone since */
+	/* zebra made it, and another one is the one with the MAC: it is deleted, no more */
+	bool surplus;
 	struct vown_known obj[VOWN_OBJS];
 };
 
@@ -153,6 +155,11 @@ enum vown_ev_type {
 	 * name of zebra's and a MAC that is wanted, in front of VOWN_EV_WANT
 	 */
 	VOWN_EV_FOUND,
+	/*
+	 * ifindex, mac: a device that zebra made, which is no longer the one with the MAC
+	 * (VOWN_EV_LINK has told so), or never was. It is not open: the other one is up
+	 */
+	VOWN_EV_SURPLUS,
 	VOWN_EV_RETRY, /* the wait after a refusal is over */
 	VOWN_EV_ENDS,  /* zebra is told to end */
 	VOWN_EV_LATE,  /* and has waited for long enough */
@@ -173,6 +180,7 @@ struct vown_ev {
 	uint32_t ifindex;
 	struct ethaddr mac;
 	bool there, made, ok;
+	bool surplus; /* of LINK when it is gone, and of an answer: it is about such a device */
 	uint32_t vrf;
 	const struct vown_want *want;
 	unsigned int elect;

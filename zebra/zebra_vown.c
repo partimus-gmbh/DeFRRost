@@ -97,7 +97,7 @@ static struct vown_dev *vown_dev_of(const struct vown *u, const struct ethaddr *
 	for (unsigned int i = 0; i < u->n_dev; i++) {
 		struct vown_dev *d = &u->dev[i];
 
-		if (!d->used || !vown_mac_same(&d->mac, mac))
+		if (!d->used || d->surplus || !vown_mac_same(&d->mac, mac))
 			continue;
 		if (d->there)
 			return d;
@@ -214,7 +214,7 @@ static enum vown_shut vown_run_shut(const struct vown *u, const struct vown_elec
 	enum vown_shut least = VOWN_IS_HELD;
 
 	for (unsigned int i = 0; i < u->n_dev; i++)
-		if (u->dev[i].used && vown_has(&e->runs, &u->dev[i]))
+		if (u->dev[i].used && !u->dev[i].surplus && vown_has(&e->runs, &u->dev[i]))
 			least = MIN(least, vown_shut(&u->dev[i]));
 	return least;
 }
@@ -289,7 +289,7 @@ static bool vown_run_open(const struct vown *u, const struct vown_elect *e)
 	for (unsigned int i = 0; i < u->n_dev; i++) {
 		const struct vown_dev *d = &u->dev[i];
 
-		if (!d->used || !vown_has(&e->runs, d))
+		if (!d->used || d->surplus || !vown_has(&e->runs, d))
 			continue;
 		if (vown_goal(u, d) != VOWN_SERVES || !vown_open(u, e, d))
 			return false;
@@ -334,7 +334,8 @@ static void vown_check_broken(struct vown *u)
 		const struct vown_known *o = u->dev[i].obj;
 		struct vown_elect *e;
 
-		if (!u->dev[i].used || !u->dev[i].there || vown_goal(u, &u->dev[i]) != VOWN_SERVES)
+		if (!u->dev[i].used || u->dev[i].surplus || !u->dev[i].there ||
+		    vown_goal(u, &u->dev[i]) != VOWN_SERVES)
 			continue;
 		e = vown_user(u, &u->dev[i]);
 		if (o[VOWN_ADDR].no == vown_addrs(e, &u->dev[i]) || o[VOWN_ENTRY].no == 1 ||
@@ -496,6 +497,13 @@ static void vown_drive(struct vown *u, struct vown_dev *d, struct vown_out *out)
 	enum vown_goal goal = vown_goal(u, d);
 	const struct vown_known *o = d->obj;
 
+	if (d->surplus) {
+		if (d->there)
+			vown_ask(u, d, VOWN_LINK, 0, out);
+		else
+			d->used = vown_asks(d);
+		return;
+	}
 	if (vown_replaced(u, d)) {
 		vown_drive_leaves(u, d, out);
 		d->used = vown_strays(d);
@@ -549,7 +557,7 @@ static void vown_link(struct vown *u, const struct vown_ev *ev)
 	for (unsigned int i = 0; i < u->n_dev; i++) {
 		struct vown_dev *o = &u->dev[i];
 
-		if (!o->used || o->ifindex != ev->ifindex)
+		if (!o->used || o->surplus || o->ifindex != ev->ifindex)
 			continue;
 		if (vown_mac_same(&o->mac, &ev->mac))
 			d = o;
@@ -626,6 +634,21 @@ static void vown_link(struct vown *u, const struct vown_ev *ev)
 	d->obj[VOWN_LINK].no = VOWN_NONE;
 }
 
+/* What was asked of it before has its own record, as that of a device that is gone */
+static void vown_surplus(struct vown *u, const struct vown_ev *ev)
+{
+	struct vown_dev *d = NULL;
+
+	for (unsigned int i = 0; i < u->n_dev && !d; i++)
+		if (u->dev[i].used && u->dev[i].surplus && u->dev[i].ifindex == ev->ifindex)
+			d = &u->dev[i];
+	if (ev->type == VOWN_EV_SURPLUS && !d && VOWN_RULE(SURPLUS_GOES)) {
+		d = vown_dev_new(u, ev->ifindex, &ev->mac);
+		d->there = d->made = d->surplus = true;
+	} else if (ev->type == VOWN_EV_LINK && d)
+		d->there = false;
+}
+
 /* A record of the zebra before. One of a device that is gone knows nothing that another has */
 static void vown_found(struct vown *u, const struct vown_ev *ev)
 {
@@ -638,7 +661,8 @@ static void vown_found(struct vown *u, const struct vown_ev *ev)
 	}
 	for (unsigned int i = 0; i < u->n_dev; i++) {
 		device = device || (u->dev[i].used && u->dev[i].ifindex == ev->ifindex);
-		mac = mac || (u->dev[i].used && vown_mac_same(&u->dev[i].mac, &ev->mac));
+		mac = mac || (u->dev[i].used && !u->dev[i].surplus &&
+			      vown_mac_same(&u->dev[i].mac, &ev->mac));
 	}
 	d = vown_dev_new(u, ev->ifindex, &ev->mac);
 	if (device)
@@ -653,12 +677,15 @@ static struct vown_dev *vown_ev_dev(const struct vown *u, const struct vown_ev *
 	for (unsigned int i = 0; i < u->n_dev; i++) {
 		struct vown_dev *d = &u->dev[i];
 
-		if (!d->used || (asked && d->obj[ev->obj].asked == VOWN_NONE))
+		if (!d->used || d->surplus != ev->surplus ||
+		    (asked && d->obj[ev->obj].asked == VOWN_NONE))
 			continue;
 		if (ev->obj <= VOWN_ADDR
 			    ? d->ifindex == ev->ifindex &&
 				      (asked ? vown_mac_same(&d->mac, &ev->mac) : d->there)
-			    : vown_mac_same(&d->mac, &ev->mac) && (asked || !vown_replaced(u, d)))
+			    : vown_mac_same(&d->mac, &ev->mac) &&
+				      (!ev->surplus || d->ifindex == ev->ifindex) &&
+				      (asked || !vown_replaced(u, d)))
 			return d;
 	}
 	return NULL;
@@ -758,7 +785,13 @@ static void vown_take(struct vown *u, const struct vown_ev *ev)
 
 	switch (ev->type) {
 	case VOWN_EV_LINK:
-		vown_link(u, ev);
+		if (ev->surplus)
+			vown_surplus(u, ev);
+		else
+			vown_link(u, ev);
+		break;
+	case VOWN_EV_SURPLUS:
+		vown_surplus(u, ev);
 		break;
 	case VOWN_EV_NEWS:
 		vown_news(u, ev);
@@ -868,7 +901,7 @@ static bool vown_ended(const struct vown *u, bool *closed)
 	for (unsigned int i = 0; i < u->n_dev; i++) {
 		if (!u->dev[i].used)
 			continue;
-		*closed = *closed && vown_shut(&u->dev[i]) != VOWN_IS_OPEN;
+		*closed = *closed && (u->dev[i].surplus || vown_shut(&u->dev[i]) != VOWN_IS_OPEN);
 		rest = rest && !vown_asks(&u->dev[i]);
 	}
 	for (unsigned int e = 0; e < u->n_elect; e++)
