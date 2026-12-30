@@ -1111,7 +1111,8 @@ static const char *const guesses[] = {
  * options of prefix-limit beside its maximum, the options of local-as
  * beside its as-number, which is not the instance's AS (65001, a view's
  * 65010), the route-map of default-originate beside its enabled true,
- * the route-map of allow-own-as beside allow-own-as.
+ * the route-map of allow-own-as and its only-consecutive beside
+ * allow-own-as.
  */
 static const struct {
 	const char *leaf;
@@ -1127,6 +1128,7 @@ static const struct {
 	{ "local-as/dual-as", "local-as/as-number", "65003" },
 	{ "default-originate/route-map", "default-originate/enabled", "true" },
 	{ "allow-own-as-route-map", "allow-own-as", "1" },
+	{ "allow-own-as-only-consecutive", "allow-own-as", "1" },
 	{ "conditional-advertisement/condition-route-map",
 	  "conditional-advertisement/advertise-route-map", "M" },
 	{ "conditional-advertisement/condition", "conditional-advertisement/advertise-route-map",

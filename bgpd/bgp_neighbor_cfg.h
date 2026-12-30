@@ -1194,27 +1194,16 @@ extern enum bgp_cfg_result bgp_neighbor_af_soo_unset(struct peer *peer, afi_t af
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map RMAP_NAME$rmap_name] [<(1-10)$allow_num|origin$origin_kw>]
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map [RMAP_NAME]] [<(1-10)|origin>]
  *
- * The handler gives allow_num as the classic one did: 0 with origin, the
- * number typed, else BGP_ALLOWAS_IN_DEFAULT. rmap_name is the name typed,
- * NULL without route-map; the callee looks the route-map up by it.
+ * rmap_name is the name typed, NULL without route-map; the callee looks the
+ * route-map up by it.
  *
- * The set calls peer_allowas_in_set(). Its one refusal: without origin a
- * number outside 1 to 10, BGP_ERR_INVALID_VALUE, "% Invalid value",
- * BGP_CFG_REFUSED, before anything is read or written of peer. The
- * grammar gives no such number. Else it answers 0. Each write of the
- * number, of origin or of a changed route-map calls
- * peer_on_policy_change() inbound for that neighbor. Kept: on a group each
- * member without a setting of its own is given rmap_name again also when
- * it did not change.
- *
- * The removal calls peer_allowas_in_unset(), which answers 0 on every path:
- * no refusal. It does nothing when the flag is not set. Kept: the
- * route-map, the number and origin given to the removal are not looked at.
+ * Neither refuses anything. A neighbor whose value or route-map is another one
+ * then, each member of a group for itself, replays its routes inbound
+ * (peer_on_policy_change()). The removal does nothing when the flag is not set.
  */
-extern enum bgp_cfg_result bgp_neighbor_af_allowas_in_set(struct peer *peer, afi_t afi,
-							  safi_t safi, int allow_num, bool origin,
-							  const char *rmap_name,
-							  struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_allowas_in_set(struct peer *peer, afi_t afi, safi_t safi,
+							  const struct own_as_allowance *allowance,
+							  const char *rmap_name);
 extern enum bgp_cfg_result bgp_neighbor_af_allowas_in_unset(struct peer *peer, afi_t afi,
 							    safi_t safi);
 

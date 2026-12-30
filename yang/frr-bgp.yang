@@ -1082,10 +1082,12 @@ module frr-bgp {
       "Acceptance of routes that already carry this router's AS.";
     leaf allow-own-as {
       type union {
-        type uint8 {
-          range "1..10";
-        }
+        type uint8;
         type enumeration {
+          enum unlimited {
+            description
+              "Accepted in any number, wherever it stands.";
+          }
           enum origin {
             description
               "Accepted when this router's AS is the origin AS, in any
@@ -1095,7 +1097,19 @@ module frr-bgp {
       }
       description
         "Routes whose AS_PATH contains this router's AS up to this many
-         times are accepted. Unset: none (RFC 4271 loop detection).";
+         times are accepted: on receipt the AS of the instance, a
+         local-as and the confederation identifier, each for itself, and
+         at the import into a VRF the AS of that VRF. 0: none, also
+         where the group has a value. Unset: none (RFC 4271 loop
+         detection).";
+    }
+    leaf allow-own-as-only-consecutive {
+      type boolean;
+      description
+        "What allow-own-as allows is accepted only where the occurrences
+         of the AS stand side by side, as a prepend writes them: the
+         route came through that AS once. Needs allow-own-as. Unset:
+         false.";
     }
     leaf allow-own-as-route-map {
       type route-map-ref;
