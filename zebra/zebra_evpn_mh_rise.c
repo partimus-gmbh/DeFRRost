@@ -13,7 +13,7 @@ bool zevpn_rise_step(struct zevpn_rise *rise, const struct zevpn_rise_facts *fac
 		     int64_t *look_at)
 {
 	*look_at = 0;
-	if (!facts->link) {
+	if (!facts->link || facts->held) {
 		*rise = (struct zevpn_rise){};
 		return false;
 	}

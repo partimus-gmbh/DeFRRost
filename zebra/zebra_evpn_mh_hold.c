@@ -9,6 +9,9 @@
 
 #include "zebra/zebra_evpn_mh_hold.h"
 
+/* the wait of the start, by struct zevpn_hold_node */
+#define FIRST_WAIT 1
+
 /* How long the first routes are awaited at most. */
 static int64_t node_limit(const struct zevpn_hold_node *node,
 			  const struct zevpn_hold_node_facts *facts)
@@ -29,7 +32,7 @@ int64_t zevpn_hold_node_step(struct zevpn_hold_node *node,
 		return 0;
 	if (!node->since) {
 		node->since = now;
-		node->wait = 1;
+		node->wait = FIRST_WAIT;
 	}
 
 	node->cut_off = facts->uplinks == ZEVPN_HOLD_UPLINKS_DOWN;
@@ -72,18 +75,29 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 				       const struct zevpn_hold_facts *facts)
 {
 	const enum zevpn_hold_method method = hold_method(facts);
-	struct zevpn_hold_wish wish = { .left = true };
+	/* the kernel has gone on with a port that a zebra before had serve, as far as is known */
+	const bool serves = !hold->found && facts->mark && !facts->held_down && !facts->rows;
+	struct zevpn_hold_wish wish = {
+		.left = true,
+		.says = serves ? ZAPI_EVPN_ES_UP : ZAPI_EVPN_ES_DOWN,
+	};
 	bool held, left;
 
-	if (!node->wait)
+	/* nothing was written before that, and no row before those that are there were read */
+	hold->old |= !hold->found && (facts->mark || facts->held_down);
+	hold->old |= !hold->looked && facts->rows;
+	hold->looked |= facts->looked;
+
+	if (!node->wait || (serves && !facts->looked))
 		return wish;
-	/* the kernel has gone on with a port that a zebra before had serve */
-	if (!hold->found && facts->mark && !facts->held_down && !facts->rows)
-		hold->served = node->wait;
+	/* that ends the wait of the start for it, and none behind an outage of the uplinks */
+	if (serves)
+		hold->served = FIRST_WAIT;
 	hold->found = true;
 	hold->given_up = facts->asked && (hold->given_up || (facts->other && !facts->asked_late));
 
 	wish.known = true;
+	wish.way = method;
 	wish.why = hold_why(hold, node, method);
 	held = wish.why != ZEVPN_HOLD_NOT && method != ZEVPN_HOLD_NONE;
 	if (!held)
@@ -112,5 +126,5 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 enum zapi_evpn_es_link zevpn_hold_caps(const struct zevpn_hold_wish *wish,
 				       enum zapi_evpn_es_link link)
 {
-	return link;
+	return wish->says == ZAPI_EVPN_ES_UP ? link : wish->says;
 }
