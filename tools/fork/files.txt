@@ -316,6 +316,8 @@ lib/system_model.c
 lib/system_model.h
 lib/vrf_zapi.c
 lib/vrf_zapi.h
+lib/vrrp_model.c
+lib/vrrp_model.h
 lib/yang_constraints.c
 lib/yang_constraints.h
 lib/yang_enum.c

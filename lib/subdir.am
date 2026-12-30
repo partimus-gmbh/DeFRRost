@@ -154,6 +154,7 @@ lib_libfrr_la_SOURCES = \
 	lib/vrf.c \
 	lib/redist_zapi.c \
 	lib/vrf_zapi.c \
+	lib/vrrp_model.c \
 	lib/vty.c \
 	lib/wheel.c \
 	lib/workqueue.c \
@@ -373,6 +374,7 @@ nobase_pkginclude_HEADERS += \
 	lib/vrf_int.h \
 	lib/redist_zapi.h \
 	lib/vrf_zapi.h \
+	lib/vrrp_model.h \
 	lib/vty.h \
 	lib/vxlan.h \
 	lib/wheel.h \
