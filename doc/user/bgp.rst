@@ -3374,8 +3374,40 @@ servers leave and come back each time. The ports stay held while zebra is away.
 
 How a port is held
 """"""""""""""""""
-While a PE has no uplink, and while it is new and has no routes yet, it keeps the
-servers off the ports of its segments:
+While a PE has no uplink, while it is new and has no routes yet, and when FRR is stopped
+(:ref:`evpn-mh-stop-asked`), it keeps the servers off the ports of its segments. **A port whose
+server does not speak LACP stays up by default, and the server hears nothing.** For servers with a
+bond in mode ``active-backup`` set ``admin-down``: their links go down, and they use another
+PE. ``link-hold`` says how, for all segments of the PE or for one of them, whose own setting
+counts before that of the PE:
+
+.. code-block:: frr
+
+   /configure services evpn multihoming link-hold lacp-out-of-sync
+   /configure services ethernet-segment "rack7-old" link-hold admin-down
+   /configure services ethernet-segment "rack7-test" link-hold none
+
+``lacp-out-of-sync``
+   The default, see below. The links stay up.
+
+``admin-down``
+   The links are set down, whether the port speaks LACP or not. With some transceivers a link
+   needs seconds to minutes to come up again.
+
+``none``
+   The server is told nothing and goes on sending here. That is lost for as long as this PE has
+   no uplink or no routes.
+
+A change counts at once, also while a port is held: the new way is there before the old one ends.
+With ``none`` the port serves, and a start does not hold it again afterwards. No value is
+refused, since the kernel decides whether a port speaks LACP: ``show evpn es ESI`` says so where
+a setting has no effect.
+
+Two things do not go by the setting. A PE that does not serve a ``port-active`` segment tells its
+server at any time, without LACP by links that are down. And the links of a port that the filters
+of zebra can not cover are held down (:ref:`evpn-es-filters`), since a loop would follow.
+
+With ``lacp-out-of-sync``:
 
 - **The port is a bond with LACP** (mode ``802.3ad``): what it says in LACP is changed to "out
   of sync", and the server uses its other links within a second. The link stays up, so a
@@ -3398,9 +3430,10 @@ So use LACP to the servers where you can. A bond that hears its server by LACP r
 second" in all it hears, so that the server learns of a hold in time, also with
 ``lacp_rate slow``.
 
-``show evpn es ESI`` has the line ``Link hold``: how the port is held, for what, and for how long at
-most (in JSON ``linkHold``, ``linkHoldEffect``, ``linkHeldFor`` and ``linkHoldRemainingSec``, and
-``linkNotHeldFor`` where the port would be held if there was a way). ``show interface`` says
+``show evpn es ESI`` has the line ``Link hold``: the setting, what it comes to at this port, for what
+the port is held, and for how long at most (in JSON ``linkHold``, ``linkHoldEffect``,
+``linkHeldFor`` and ``linkHoldRemainingSec``, and ``linkNotHeldFor`` where the port would be held if
+there was a way). ``show interface`` says
 it of a link that is down for it. Such a link has the altname
 ``frr-held-INDEX``, described in :ref:`evpn-es-filters`. One that was down before stays down
 afterwards, and so does one with ``shutdown``.
@@ -3526,12 +3559,12 @@ zebra can give the segments up while all daemons still run, so that nothing of t
 lost. ``SIGUSR2`` to zebra asks for that. The scripts of FRR do not send it: a script of
 your own that stops all daemons can. For each segment that another PE serves too:
 
-- **All-active, with LACP**: the server is told to use its other links, as in
-  :ref:`evpn-mh-link-hold`. It leaves within a second or so. Until then this PE forwards what the
+- **All-active, with LACP** or with ``link-hold admin-down``: the server is told to use its other
+  links, as in :ref:`evpn-mh-link-hold`. It leaves within a second or so. Until then this PE forwards what the
   server sends, and the other PEs send nothing to it any more.
-- **All-active, without LACP**: nothing changes. No word reaches the server, and it goes on
-  sending here in any case, so the PE serves it until zebra ends. What it sends here behind that
-  is lost.
+- **All-active, and nothing tells the server**, without LACP or with ``link-hold none``: nothing
+  changes. The server goes on sending here in any case, so the PE serves it until zebra ends.
+  What it sends here behind that is lost.
 - **Single-active and port-active**: the port closes all its VLANs, the server is told where there
   is a way, and the other PEs hear of it when the kernel has the port closed. Then one of them
   takes over at once.
