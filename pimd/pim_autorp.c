@@ -510,13 +510,6 @@ static bool autorp_announcement_prescan_ok(struct pim_autorp *autorp, uint8_t rp
 		if (pre_rp->grpcnt == 0)
 			continue;
 
-		if (pre_rp->grpcnt > PIM_AUTORP_MAX_GROUPS_PER_RP) {
-			zlog_warn("%s: too many groups (%u > %u) in announcement for RP %pPA (prescan)",
-				  __func__, pre_rp->grpcnt, PIM_AUTORP_MAX_GROUPS_PER_RP,
-				  &pre_rp_addr);
-			return false;
-		}
-
 		for (j = 0; j < pre_rp->grpcnt; j++) {
 			struct autorp_pkt_grp *pre_grp;
 			struct prefix grp_pfx;
@@ -773,8 +766,6 @@ static bool autorp_recv_announcement(struct pim_autorp *autorp, uint8_t rpcnt, u
 				autorp_mapping_rp_restart_holdtimer(ma_rp, holdtime);
 			continue;
 		}
-
-		/* grpcnt already capped by autorp_announcement_prescan_ok for this RP */
 
 		if (!autorp_buf_advance(&offset, buf_size, AUTORP_GRPLEN)) {
 			zlog_warn("%s: Buffer underrun parsing groups for RP %pPA", __func__,
@@ -1242,25 +1233,6 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 			if (PIM_DEBUG_AUTORP)
 				zlog_debug("%s: Discovery message has no groups for RP %pPA",
 					   __func__, &rp_addr);
-			continue;
-		}
-
-		if (rp->grpcnt > PIM_AUTORP_MAX_GROUPS_PER_RP) {
-			zlog_warn("%s: too many groups (%u > %u) in discovery for RP %pPA",
-				  __func__, rp->grpcnt, PIM_AUTORP_MAX_GROUPS_PER_RP, &rp_addr);
-			/*
-			 * Skip this RP's group encodings so the rest of the message stays aligned;
-			 * do not return false (earlier RPs may already be installed).
-			 */
-			if (!autorp_buf_advance(&offset, buf_size,
-						AUTORP_GRPLEN * (size_t)rp->grpcnt)) {
-				zlog_warn("%s: discovery RP %pPA groups exceed buffer (%u < %u)",
-					  __func__, &rp_addr,
-					  (uint32_t)(offset > buf_size ? 0 : (buf_size - offset)),
-					  (uint32_t)(AUTORP_GRPLEN * rp->grpcnt));
-				return false;
-			}
-			success = false;
 			continue;
 		}
 
