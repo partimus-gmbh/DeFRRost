@@ -14,6 +14,7 @@ frr_northbound*
 /bgpd/test_bgp_attr_info
 /bgpd/test_bgp_attr_owner
 /bgpd/test_bgp_clause_fields
+/bgpd/test_bgp_clause_rows
 /bgpd/test_bgp_clause_writes
 /bgpd/test_bgp_label_next_hop
 /bgpd/test_bgp_clause_aigp

@@ -412,6 +412,7 @@ tests/bgpd/test_bgp_clause_neighbor.c
 tests/bgpd/test_bgp_clause_next_hop.c
 tests/bgpd/test_bgp_clause_next_hop_set.c
 tests/bgpd/test_bgp_clause_prefix.c
+tests/bgpd/test_bgp_clause_rows.c
 tests/bgpd/test_bgp_clause_writes.c
 tests/bgpd/test_bgp_cli_probe.c
 tests/bgpd/test_bgp_cli_probe.h

@@ -116,48 +116,99 @@ static inline bool place_takes(const enum policy_place *places, unsigned int cou
 	return false;
 }
 
+/* The leaves below the name of a row that reads more than one, by a space. */
+struct row_leaves {
+	/* below from or action, as the leaves of the table */
+	const char *row;
+	const char *leaves;
+};
+
+/* Whether word is one of words. */
+static inline bool is_among(const char *word, const char *words)
+{
+	const size_t length = strlen(word);
+
+	for (const char *at = words; (at = strstr(at, word)); at += length)
+		if ((at == words || at[-1] == ' ') && (!at[length] || at[length] == ' '))
+			return true;
+	return false;
+}
+
+/* Whether a row has the leaf: its name, or one of those that are told for it. */
+static inline bool row_has_leaf(const char *row, const char *leaf, const struct row_leaves *more)
+{
+	size_t length;
+
+	for (; more && more->row; more++) {
+		length = strlen(more->row);
+		if (!strmatch(more->row, row) || strncmp(leaf, row, length) || leaf[length] != '/')
+			continue;
+		return is_among(leaf + length + 1, more->leaves);
+	}
+	return strmatch(row, leaf);
+}
+
 /*
  * The daemon has a row for each leaf that the check takes at one of its places,
  * and for no other one. The leaves are those of test_policy_places.tbl, where
  * another program compares them with the schema. The engine has the family, the
- * policy that is asked and the type of the action.
+ * policy that is asked and the type of the action. more: the rows that read
+ * more than one leaf, ended by NULL. A leaf that the schema gets below them is
+ * none of theirs until it is told here.
  */
-static inline bool rows_as_checked(const enum policy_place *places, unsigned int count,
-				   const struct policy_condition_type *const *conditions,
-				   const struct policy_action_type *const *actions)
+static inline bool rows_as_checked_with(const enum policy_place *places, unsigned int count,
+					const struct policy_condition_type *const *conditions,
+					const struct policy_action_type *const *actions,
+					const struct row_leaves *more)
 {
 	FILE *file = fopen(getenv("POLICY_PLACES_TBL") ?: "../lib/test_policy_places.tbl", "r");
-	unsigned int rows = 0, leaves = 0, found = 0, i;
-	char *line = NULL;
+	unsigned int leaves = 0, rows = 0, found, i;
+	char row[128], *line = NULL;
+	/* whether row i, the actions behind the conditions, has a leaf */
+	bool used[256] = {};
 	size_t size = 0;
-	bool ok = true, has;
+	bool ok = true;
 
-	while (conditions[rows])
-		rows++;
-	for (i = 0; actions && actions[i]; i++)
-		rows++;
 	while (file && getline(&line, &size, file) >= 0) {
 		line[strcspn(line, "\n ")] = '\0';
 		if (!strchr(line, '/') || strmatch(line, "from/family") ||
 		    strmatch(line, "from/policy") || strmatch(line, "action/type"))
 			continue;
-		has = false;
-		for (i = 0; !strncmp(line, "from/", 5) && conditions[i]; i++)
-			has |= strmatch(line + 5, conditions[i]->name);
-		for (i = 0; !strncmp(line, "action/", 7) && actions && actions[i]; i++)
-			has |= strmatch(line + 7, actions[i]->name);
-		if (has != place_takes(places, count, line))
-			ok = fault("%s: the check %s it, the daemon has %s", line,
-				   has ? "refuses" : "takes", has ? "a row" : "none");
-		found += has;
+		found = 0;
+		for (rows = 0; conditions[rows]; rows++) {
+			snprintfrr(row, sizeof(row), "from/%s", conditions[rows]->name);
+			if (row_has_leaf(row, line, more)) {
+				used[rows] = true;
+				found++;
+			}
+		}
+		for (i = 0; actions && actions[i]; i++, rows++) {
+			snprintfrr(row, sizeof(row), "action/%s", actions[i]->name);
+			if (row_has_leaf(row, line, more)) {
+				used[rows] = true;
+				found++;
+			}
+		}
+		assert(rows < array_size(used));
+		if (found != place_takes(places, count, line))
+			ok = fault("%s: the check %s it, the daemon has %u rows", line,
+				   place_takes(places, count, line) ? "takes" : "refuses", found);
 		leaves++;
 	}
 	free(line);
 	if (file)
 		fclose(file);
-	if (!leaves || found != rows)
-		ok = fault("%u leaves, %u of %u rows are among them", leaves, found, rows);
-	return ok;
+	for (i = 0; i < rows; i++)
+		if (!used[i])
+			ok = fault("row %u, the actions behind the conditions, has no leaf", i);
+	return (leaves && ok) || fault("%u leaves", leaves);
+}
+
+static inline bool rows_as_checked(const enum policy_place *places, unsigned int count,
+				   const struct policy_condition_type *const *conditions,
+				   const struct policy_action_type *const *actions)
+{
+	return rows_as_checked_with(places, count, conditions, actions, NULL);
 }
 
 #endif /* _TEST_POLICY_ROWS_H */
