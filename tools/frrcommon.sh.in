@@ -800,12 +800,15 @@ all_stop() {
 }
 
 # All that runs, once watchfrr has ended and taken its commands along. One of a watchfrr that
-# was killed goes on, and is waited for.
+# was killed goes on, and is waited for. The status is that of all_stop().
 stop_daemons() {
+	local failed
 	daemons_lock -x $LOCK_WAIT_STOP ||
 		log_warning_msg "Another script is still at work on the daemons, they are stopped beside it"
 	all_stop --reallyall
+	failed=$?
 	daemons_unlock
+	return $failed
 }
 
 # What the init script stops
