@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -30,6 +31,7 @@ sys.path.insert(0, TOOLS)
 
 import classic  # noqa: E402
 import conffile  # noqa: E402
+import wholefile  # noqa: E402
 
 pytestmark = pytest.mark.skipif(shutil.which("yanglint") is None, reason="no yanglint")
 VRF = "frr-vrf:vrf"
@@ -104,6 +106,49 @@ def test_a_whole_file(tmp_path):
     for one in (path, backup):
         assert stat.S_IMODE(one.stat().st_mode) == 0o640
     assert "before-convert" in out
+
+
+def many(entries, kind):
+    "A file with entries of one kind, and a route-map that names one of them."
+    named = "ip address prefix-list L"
+    if kind == "prefixes":
+        form = "ip prefix-list L seq %d permit 10.%d.%d.0/24"
+        lines = [form % (n + 1, n >> 8, n & 255) for n in range(entries)]
+    elif kind == "lists":
+        form = "bgp community-list standard C%d seq 5 permit 65000:%d"
+        lines = [form % (n, n) for n in range(entries)]
+        named = "community C1"
+    else:
+        # an import takes no condition on an interface
+        what = "interface eth%d" if kind == "refused" else "tag %d"
+        form = "route-map N%d permit 10\n match " + what + "\nexit"
+        lines = [form % (n, n + 1) for n in range(entries)]
+        named = "tag 7"
+    lines += ["route-map M permit 10", " match " + named, "exit", "router bgp 65001"]
+    names = ["M"] if kind != "refused" else ["N%d" % n for n in range(entries)]
+    addresses = ["10.0.%d.%d" % (n >> 8, n & 255) for n in range(len(names))]
+    lines += [" neighbor %s remote-as 65002" % a for a in addresses]
+    lines += [" address-family ipv4 unicast"]
+    lines += ["  neighbor %s route-map %s in" % n for n in zip(addresses, names)]
+    lines += [" exit-address-family", "exit"]
+    return "\n".join(lines) + "\n"
+
+
+def seconds(text):
+    "The time of this process for text."
+    begun = time.process_time()
+    wholefile.convert_text(text)
+    return time.process_time() - begun
+
+
+@pytest.mark.parametrize(
+    "kind, entries",
+    [("prefixes", 2000), ("lists", 1000), ("maps", 500), ("refused", 500)],
+)
+def test_the_time_grows_with_the_file_and_not_by_its_square(kind, entries):
+    "Four times the entries take four times as long, by the square 16 times."
+    few = min(seconds(many(entries, kind)) for _ in range(5))
+    assert seconds(many(4 * entries, kind)) < 8 * few
 
 
 def test_a_second_run_changes_nothing(tmp_path):

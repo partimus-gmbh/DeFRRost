@@ -134,21 +134,29 @@ class Whole:
         self.notes = []
 
 
-def _begins(lines, why):
-    "The index of the line that begins the entry or the list that why names."
-    entry, one = ENTRY.match(why), LIST.match(why)
-    if entry:
-        begin = r"route-map %s (permit|deny) %s$" % (re.escape(entry[1]), entry[2])
-    elif one:
-        begin = r".*(list|standard|expanded) %s( |$)" % re.escape(one[2])
-        kind = {"as-path-list": "as-path access-list"}.get(one[1], one[1])
-        begin = "(?=.*%s )" % re.escape(kind) + begin
-    else:
-        return None
-    for at, line in enumerate(classic.text_lines("\n".join(lines))):
-        if re.match(begin, line.strip()):
-            return at
-    return None
+class _Begins:
+    "Where the entries of the route-maps and the lists of a text begin."
+
+    def __init__(self, lines):
+        self.lines = [line.strip() for line in classic.text_lines("\n".join(lines))]
+        self.entries, self.named = {}, {}
+        for at, line in enumerate(self.lines):
+            entry = re.fullmatch(r"route-map (\S+) (?:permit|deny) (\d+)", line)
+            if entry:
+                self.entries.setdefault((entry[1], entry[2]), at)
+            for one in re.finditer(r"(?:list|standard|expanded)(?= (\S+))", line):
+                self.named.setdefault(one[1], []).append(at)
+
+    def find(self, why):
+        "The index of the line that begins the entry or the list that why names."
+        entry, one = ENTRY.match(why), LIST.match(why)
+        if entry:
+            return self.entries.get((entry[1], entry[2]))
+        if not one:
+            return None
+        kind = {"as-path-list": "as-path access-list"}.get(one[1], one[1]) + " "
+        there = (at for at in self.named.get(one[2], []) if kind in self.lines[at])
+        return next(there, None)
 
 
 def _follow(old, new, origin):
@@ -184,17 +192,22 @@ def convert_text(text):
     first = text.splitlines()
     origin = list(range(len(first)))
     now = text
+    begins = None
+    known = set()
 
     def said(found, kind):
+        nonlocal begins
         for lineno, line, why in found:
             index = None
             if 0 < lineno <= len(origin):
                 index = origin[lineno - 1]
             if not line and index is None:
-                index = _begins(first, why)
+                begins = begins or _Begins(first)
+                index = begins.find(why)
             if index is not None:
                 line = first[index].strip()
-            if (index, line, why) not in kind:
+            if (id(kind), index, line, why) not in known:
+                known.add((id(kind), index, line, why))
                 kind.append((index, line, why))
 
     for name, part in PARTS:

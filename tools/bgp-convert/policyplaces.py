@@ -8,6 +8,7 @@ section and the classic lines, each with its place, its families and the
 line it stands on.
 """
 
+import bisect
 import functools
 import ipaddress
 import json
@@ -130,8 +131,10 @@ def lines_of(text, first=1):
     skip = re.compile(r"[\s,:]*")
     word = re.compile(r"[^\s,\]}]+")
 
+    ends = [m.start() for m in re.finditer("\n", text)]
+
     def line(pos):
-        return first + text.count("\n", 0, pos)
+        return first + bisect.bisect_left(ends, pos)
 
     def value(pos, path):
         pos = skip.match(text, pos).end()
