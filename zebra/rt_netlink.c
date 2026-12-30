@@ -34,8 +34,6 @@
 #include "if.h"
 #include "log.h"
 #include "prefix.h"
-#include "plist.h"
-#include "plist_int.h"
 #include "connected.h"
 #include "table.h"
 #include "memory.h"

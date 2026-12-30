@@ -13,7 +13,6 @@
 #include "lib/printfrr.h"
 #include "libfrr.h"
 #include "lib/command.h"
-#include "lib/routemap.h"
 #include "lib/system_model.h"
 #include "zebra/rtadv.h"
 #include "zebra/zebra_nb.h"

@@ -16,7 +16,6 @@
 #include "nexthop.h"
 #include "prefix.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "srcdest_table.h"
 #include "table.h"

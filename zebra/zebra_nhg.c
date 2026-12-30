@@ -10,7 +10,6 @@
 #include "lib/darr.h"
 #include "lib/nexthop.h"
 #include "lib/nexthop_group_private.h"
-#include "lib/routemap.h"
 #include "lib/mpls.h"
 #include "lib/jhash.h"
 #include "lib/debug.h"

@@ -15,7 +15,6 @@
 #include "vrf.h"
 #include "linklist.h"
 #include "mpls.h"
-#include "routemap.h"
 #include "srcdest_table.h"
 #include "vxlan.h"
 #include "termtable.h"

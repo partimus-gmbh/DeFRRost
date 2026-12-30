@@ -15,7 +15,6 @@
 #include "memory.h"
 #include "prefix.h"
 #include "log.h"
-#include "plist.h"
 #include "privs.h"
 #include "sigevent.h"
 #include "vrf.h"
@@ -567,7 +566,6 @@ int main(int argc, char **argv)
 	router_id_cmd_init();
 	zebra_vty_init();
 	access_list_init_new(true);
-	prefix_list_init();
 
 	rtadv_init();
 	rtadv_cmd_init();
