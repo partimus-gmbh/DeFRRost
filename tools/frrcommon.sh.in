@@ -308,23 +308,42 @@ proc_signal() {
 	kill "-$1" "$2" 2> /dev/null
 }
 
+# The file behind descriptor 8 as /proc/locks names it: DEVICE:NUMBER, and the device is that of
+# its mount. stat(1) can name another one, as for a file of a btrfs subvolume. Where the kernel
+# does not show the mount, as behind a chroot, any device does.
+lock_place() {
+	local key value mount= id device= line
+	while read -r key value; do
+		[ "$key" = "mnt_id:" ] && mount="$value"
+	done 2> /dev/null < "/proc/$BASHPID/fdinfo/8"
+	while read -r id _ line; do
+		[ "$id" = "$mount" ] && device="${line%% *}"
+	done 2> /dev/null < /proc/self/mountinfo
+	if [ -n "$device" ]; then
+		device="$(printf '%02x:%02x' "${device%:*}" "${device#*:}")"
+	else
+		device='[0-9a-f]+:[0-9a-f]+'
+	fi
+	id="$(stat -L -c %i /dev/fd/8 2> /dev/null)" && echo "$device:$id"
+}
+
 # The daemon of pidfile $1, in $pid and $began. A number in a file says little: it can be that of
 # any process by now. But a daemon locks its pidfile when it begins and holds the lock for life
 # (lib/pid_output.c), so who has the lock is the daemon of that name, instance and path space.
 # 0: it runs. 1: there is none, $fail says why. 2: nobody can say it, and $fail says that.
 daemon_of() {
-	local inode locks
+	local place locks
 	began=
 	pid="$(cat "$1" 2> /dev/null)" || { fail="pid file not found"; return 1; }
 	[ -n "$pid" ] || { fail="pid file is empty"; return 1; }
 	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || { fail="pid file names no process"; return 1; }
 	began="$(proc_began "$pid")"
 	proc_ended "$pid" "$began" && { fail="pid $pid not running"; return 1; }
-	inode="$(stat -L -c %i "$1" 2> /dev/null)" && locks="$(cat /proc/locks 2> /dev/null)" || {
+	place="$({ lock_place 8< "$1"; } 2> /dev/null)" && locks="$(cat /proc/locks 2> /dev/null)" || {
 		fail="nobody can say whether pid $pid is that daemon"
 		return 2
 	}
-	grep -qE "^[0-9]+: POSIX +[A-Z]+ +WRITE +$pid [^ ]*:$inode 0 EOF" <<< "$locks" || {
+	grep -qE "^[0-9]+: POSIX +[A-Z]+ +WRITE +$pid $place 0 EOF" <<< "$locks" || {
 		fail="pid $pid is another process"
 		return 1
 	}
