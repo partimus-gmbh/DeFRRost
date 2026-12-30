@@ -44,9 +44,6 @@ from lib.topolog import logger
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a VPN export without a label (r1/frr.conf:15)"
-    ),
 ]
 
 RD = "0:1000000"
@@ -73,7 +70,10 @@ def setup_module(mod):
     create_interface_in_kernel(tgen, "r1", "dummy0", "192.0.2.100/32", vrf="dummy-vrf")
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, rname, "frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, rname, "frr.conf"),
+            daemons=["zebra", ("bgpd", "--model")],
+        )
     tgen.start_router()
 
 
