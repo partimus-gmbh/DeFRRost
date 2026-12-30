@@ -17,11 +17,8 @@ import pytest
 from lib import bgp_model_config
 from lib.bgp import create_router_bgp
 from lib.common_config import (
-    create_bgp_community_lists,
     create_interfaces_cfg,
     create_policy,
-    create_prefix_lists,
-    create_route_maps,
     create_static_routes,
     create_vrf_cfg,
     load_config_to_routers,
@@ -328,9 +325,6 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=None):
             ("links", create_interfaces_cfg),
             ("static_routes", create_static_routes),
             ("policy", create_policy),
-            ("prefix_lists", create_prefix_lists),
-            ("bgp_community_list", create_bgp_community_lists),
-            ("route_maps", create_route_maps),
             ("pim", create_pim_config),
             ("igmp", create_igmp_config),
             ("mld", create_mld_config),
