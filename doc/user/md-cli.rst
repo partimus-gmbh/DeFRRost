@@ -479,7 +479,7 @@ section that does not parse or names a top-level node that is not
 model-driven, a
 commit that fails. A refused request changes neither datastore, and vtysh
 prints mgmtd's answer, one line with ``load-answer`` in it, and exits with
-an error. Half of mgmtd's share never takes effect. A file that holds a NUL
+an error. The file stays as it is, and no copy of a refused section is made. Half of mgmtd's share never takes effect. A file that holds a NUL
 byte is not loaded at all: vtysh says so and exits as for a file it cannot
 read.
 
