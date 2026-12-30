@@ -22,8 +22,8 @@ struct pim_ssm {
 	char *plist_name; /* prefix list of group ranges */
 };
 
-void pim_ssm_prefix_list_update(struct pim_instance *pim,
-				struct prefix_list *plist);
+/* What counts as SSM can be another range now. */
+void pim_ssm_range_reevaluate(struct pim_instance *pim);
 extern int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr);
 int pim_ssm_range_set(struct pim_instance *pim, vrf_id_t vrf_id,
 		      const char *plist_name);

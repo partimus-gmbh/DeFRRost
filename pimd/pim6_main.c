@@ -24,6 +24,7 @@
 #include "pim_iface.h"
 #include "pim_zebra.h"
 #include "pim_nb.h"
+#include "pim_policy_step.h"
 #include "pim6_cmd.h"
 #include "pim6_mld.h"
 #include "pim_zlookup.h"
@@ -162,8 +163,7 @@ int main(int argc, char **argv, char **envp)
 	 */
 	pim_error_init();
 	pim_vrf_init();
-	prefix_list_add_hook(pim_prefix_list_update);
-	prefix_list_delete_hook(pim_prefix_list_update);
+	pim_policy_step_init();
 	pim_route_map_init();
 	pim_init();
 	/*
@@ -197,6 +197,7 @@ static void pim6_terminate(void)
 	pim_vrf_terminate();
 	pim_router_terminate();
 
+	pim_policy_step_finish();
 	pim_route_map_terminate();
 
 	zclient = pim_zebra_zclient_get();

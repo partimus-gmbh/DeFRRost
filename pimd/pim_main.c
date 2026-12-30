@@ -35,6 +35,7 @@
 #include "pim_bfd.h"
 #include "pim_errors.h"
 #include "pim_nb.h"
+#include "pim_policy_step.h"
 
 extern struct host host;
 
@@ -121,8 +122,7 @@ int main(int argc, char **argv, char **envp)
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
 	prefix_list_init();
-	prefix_list_add_hook(pim_prefix_list_update);
-	prefix_list_delete_hook(pim_prefix_list_update);
+	pim_policy_step_init();
 
 	pim_route_map_init();
 	pim_init();

@@ -11,6 +11,9 @@
 
 #include <typesafe.h>
 
+#include "json.h"
+#include "pim_bsm.h"
+
 #define AUTORP_VERSION		 1
 #define AUTORP_ANNOUNCEMENT_TYPE 1
 #define AUTORP_DISCOVERY_TYPE	 2
@@ -99,6 +102,13 @@ struct pim_autorp_rp {
 	struct pim_autorp_rp_item item;
 };
 
+static inline int pim_autorp_rp_cmp(const struct pim_autorp_rp *l, const struct pim_autorp_rp *r)
+{
+	return IPV4_ADDR_CMP(&l->addr, &r->addr);
+}
+
+DECLARE_SORTLIST_UNIQ(pim_autorp_rp, struct pim_autorp_rp, item, pim_autorp_rp_cmp);
+
 struct pim_autorp_grppfix {
 	struct prefix grp;
 	struct in_addr rp;
@@ -173,7 +183,7 @@ struct pim_autorp {
 #define AUTORP_RPLEN  6
 #define AUTORP_HDRLEN 8
 
-void pim_autorp_prefix_list_update(struct pim_instance *pim, struct prefix_list *plist);
+void pim_autorp_new_announcement(struct pim_instance *pim);
 bool pim_autorp_rm_candidate_rp(struct pim_instance *pim, pim_addr rpaddr);
 void pim_autorp_add_candidate_rp_group(struct pim_instance *pim, pim_addr rpaddr,
 				       struct prefix group);

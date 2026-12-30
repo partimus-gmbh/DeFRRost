@@ -37,13 +37,6 @@ static const in_port_t PIM_AUTORP_PORT = 496;
 
 static bool autorp_config_loaded;
 
-static int pim_autorp_rp_cmp(const struct pim_autorp_rp *l, const struct pim_autorp_rp *r)
-{
-	return pim_addr_cmp(l->addr, r->addr);
-}
-
-DECLARE_SORTLIST_UNIQ(pim_autorp_rp, struct pim_autorp_rp, item, pim_autorp_rp_cmp);
-
 static int pim_autorp_grppfix_cmp(const struct pim_autorp_grppfix *l,
 				  const struct pim_autorp_grppfix *r)
 {
@@ -1479,7 +1472,6 @@ err:
 	return;
 }
 
-static void pim_autorp_new_announcement(struct pim_instance *pim);
 static bool pim_autorp_socket_enable(struct pim_autorp *autorp)
 {
 	int fd;
@@ -1770,7 +1762,7 @@ static int pim_autorp_new_announcement_rps(struct pim_autorp *autorp, uint8_t *b
 /* Build the new announcement packet. If there is a packet to send, restart the send timer
  * with a short wait
  */
-static void pim_autorp_new_announcement(struct pim_instance *pim)
+void pim_autorp_new_announcement(struct pim_instance *pim)
 {
 	struct pim_autorp *autorp = pim->autorp;
 	struct autorp_pkt_hdr *hdr;
@@ -1824,26 +1816,6 @@ static void pim_autorp_new_announcement(struct pim_instance *pim)
 		}
 		autorp_announcement_on(autorp);
 	}
-}
-
-void pim_autorp_prefix_list_update(struct pim_instance *pim, struct prefix_list *plist)
-{
-	struct pim_autorp_rp *rp = NULL;
-	struct pim_autorp *autorp = NULL;
-
-	autorp = pim->autorp;
-	if (autorp == NULL)
-		return;
-
-	/* Search for a candidate RP using this prefix list */
-	frr_each_safe (pim_autorp_rp, &(autorp->candidate_rp_list), rp) {
-		if (rp->plist == plist)
-			break;
-	}
-
-	/* If we broke out of the loop early because we found a match, then rebuild the announcement */
-	if (rp != NULL)
-		pim_autorp_new_announcement(pim);
 }
 
 bool pim_autorp_rm_candidate_rp(struct pim_instance *pim, pim_addr rpaddr)

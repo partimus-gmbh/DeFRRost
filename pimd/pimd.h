@@ -294,6 +294,5 @@ void pim_terminate(void);
 
 extern void pim_route_map_init(void);
 extern void pim_route_map_terminate(void);
-void pim_prefix_list_update(struct prefix_list *plist);
 
 #endif /* PIMD_H */

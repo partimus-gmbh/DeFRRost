@@ -35,8 +35,8 @@
 #include "pim_vxlan.h"
 #include "pim_zlookup.h"
 #include "pim_zebra.h"
-#include "pim_autorp.h"
 #include "pim_iface.h"
+#include "pim_policy_step.h"
 
 #if MAXVIFS > 256
 CPP_NOTICE("Work needs to be done to make this work properly via the pim mroute socket\n");
@@ -69,27 +69,9 @@ const pim_addr qpim_all_gmp_routers_addr = { .s6_addr = { 0xFF, 0x02, 0, 0, 0, 0
 							  0, 0, 0, 0x16 } };
 #endif
 
-void pim_prefix_list_update(struct prefix_list *plist)
-{
-	struct pim_instance *pim;
-	struct vrf *vrf;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		pim = vrf->info;
-		if (!pim)
-			continue;
-
-		pim_rp_prefix_list_update(pim, plist);
-		pim_ssm_prefix_list_update(pim, plist);
-		pim_upstream_spt_prefix_list_update(pim, plist);
-#if PIM_IPV == 4
-		pim_autorp_prefix_list_update(pim, plist);
-#endif
-	}
-}
-
 static void pim_free(void)
 {
+	pim_policy_step_finish();
 	pim_route_map_terminate();
 
 	zclient_lookup_free();

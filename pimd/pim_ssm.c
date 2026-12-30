@@ -18,7 +18,7 @@
 #include "pim_ssm.h"
 #include "pim_igmp.h"
 
-static void pim_ssm_range_reevaluate(struct pim_instance *pim)
+void pim_ssm_range_reevaluate(struct pim_instance *pim)
 {
 #if PIM_IPV == 4
 	/* 1. Setup register state for (S,G) entries if G has changed from SSM
@@ -41,20 +41,6 @@ static void pim_ssm_range_reevaluate(struct pim_instance *pim)
 	pim_upstream_register_reevaluate(pim);
 	igmp_source_forward_reevaluate_all(pim);
 #endif
-}
-
-void pim_ssm_prefix_list_update(struct pim_instance *pim,
-				struct prefix_list *plist)
-{
-	struct pim_ssm *ssm = pim->ssm_info;
-
-	if (!ssm->plist_name
-	    || strcmp(ssm->plist_name, prefix_list_name(plist))) {
-		/* not ours */
-		return;
-	}
-
-	pim_ssm_range_reevaluate(pim);
 }
 
 static int pim_is_grp_standard_ssm(struct prefix *group)

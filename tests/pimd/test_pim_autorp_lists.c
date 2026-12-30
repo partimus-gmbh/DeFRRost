@@ -418,15 +418,13 @@ static bool announces(const struct test_instance *instance)
 static void candidate_cases(void)
 {
 	struct pim_instance *pim = &one.pim;
-	struct prefix_list *plist;
 	struct in_addr addr;
 
 	inet_aton(RP_ADDRESS, &addr);
 	pim_autorp_add_candidate_rp_plist(pim, addr, LONG_LIST);
 	check("a candidate whose list nothing defines is not announced", !announces(&one));
 	list_define(LONG_LIST, "224.7.0.0/16");
-	plist = prefix_list_lookup(AFI_IP, LONG_LIST);
-	pim_autorp_prefix_list_update(pim, plist);
+	pim_autorp_new_announcement(pim);
 	check("a candidate is announced with its list, also with a long name", announces(&one));
 	pim_autorp_rm_candidate_rp_plist(pim, addr, LONG_LIST);
 	check("a candidate without its list is announced no more", !announces(&one));

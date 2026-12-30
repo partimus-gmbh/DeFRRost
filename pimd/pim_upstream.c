@@ -2555,16 +2555,6 @@ void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim)
 	}
 }
 
-void pim_upstream_spt_prefix_list_update(struct pim_instance *pim,
-					 struct prefix_list *pl)
-{
-	const char *pname = prefix_list_name(pl);
-
-	if (pim->spt.plist && strcmp(pim->spt.plist, pname) == 0) {
-		pim_upstream_remove_lhr_star_pimreg(pim, pname);
-	}
-}
-
 /*
  * nlist -> The new prefix list
  *

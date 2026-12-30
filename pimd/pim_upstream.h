@@ -348,9 +348,6 @@ void pim_upstream_add_lhr_star_pimreg(struct pim_instance *pim);
 void pim_upstream_remove_lhr_star_pimreg(struct pim_instance *pim,
 					 const char *nlist);
 
-void pim_upstream_spt_prefix_list_update(struct pim_instance *pim,
-					 struct prefix_list *pl);
-
 unsigned int pim_upstream_hash_key(const void *arg);
 bool pim_upstream_equal(const void *arg1, const void *arg2);
 struct pim_upstream *pim_upstream_keep_alive_timer_proc(

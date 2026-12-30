@@ -357,6 +357,8 @@ pbrd/pbr_rule_state.c
 pbrd/pbr_rule_state.h
 pimd/pim_policy_clauses.c
 pimd/pim_policy_clauses.h
+pimd/pim_policy_step.c
+pimd/pim_policy_step.h
 staticd/static_model.c
 staticd/static_model.h
 staticd/static_model_plan.c
