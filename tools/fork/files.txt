@@ -396,6 +396,7 @@ tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.c
 tests/bgpd/test_bgp_cfg_stored_neighbor_transport.c
 tests/bgpd/test_bgp_clause_counts.c
 tests/bgpd/test_bgp_clause_evpn.c
+tests/bgpd/test_bgp_clause_ext_community.c
 tests/bgpd/test_bgp_clause_next_hop.c
 tests/bgpd/test_bgp_clause_next_hop_set.c
 tests/bgpd/test_bgp_clause_prefix.c
