@@ -59,6 +59,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_next_hop_sent.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_advertise.h"
@@ -704,7 +705,7 @@ void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct
 	uint8_t i;
 
 	if (safi == SAFI_LABELED_UNICAST) {
-		bgp_adv_label(dest, pi, to, afi, safi, labels, num_labels);
+		bgp_adv_label(dest, pi, to, afi, safi, attr, labels, num_labels);
 		return;
 	}
 	if (bgp_path_adv_nh_bound_label(pi, to, afi, safi)) {
@@ -2796,6 +2797,44 @@ bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi)
 		 pi->extra->evpn->publisher.kind != BGP_EVPN_PUBLISHER_NONE);
 }
 
+/*
+ * The end of the announcement of a labeled route: the next hop is the one that
+ * goes out, so it says which label is due. Without that label the route waits.
+ */
+static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path_info *pi,
+					  struct update_subgroup *subgrp, const struct prefix *p,
+					  struct attr *attr)
+{
+	struct peer *peer = SUBGRP_PEER(subgrp);
+	const afi_t afi = SUBGRP_AFI(subgrp);
+	mpls_label_t labels[BGP_MAX_LABELS] = {};
+	char pfxprint[PREFIX2STR_BUFFER];
+	uint8_t num_labels = 0;
+
+	/*
+	 * A neighbor may send to either address. The link-local one of this
+	 * router does not go beside the next hop of another one, whose label
+	 * the route has.
+	 */
+	if (bgp_path_info_has_valid_label(pi) &&
+	    attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL &&
+	    IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_local) &&
+	    !bgp_next_hop_is_this_router(attr, peer, afi, SAFI_LABELED_UNICAST))
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+
+	bgp_path_adv_labels(dest, pi, peer, afi, SAFI_LABELED_UNICAST, attr, labels, &num_labels);
+	if (num_labels && bgp_is_valid_label(&labels[0]))
+		return true;
+
+	if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
+		zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - no label",
+			   subgrp->update_group->id, subgrp->id, p);
+	prefix2str(p, pfxprint, sizeof(pfxprint));
+	frrtrace(3, frr_bgp, upd_prefix_filtered_no_label, subgrp->update_group->id, subgrp->id,
+		 pfxprint);
+	return false;
+}
+
 bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			     struct update_subgroup *subgrp, const struct prefix *p,
 			     struct attr *attr)
@@ -2910,24 +2949,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	    pi->extra->labels->label[0] == BGP_PREVENT_VRF_2_VRF_LEAK)
 		return false;
 
-	/* If it's labeled safi, make sure the route has a valid label. */
-	if (safi == SAFI_LABELED_UNICAST) {
-		/* the labels of bgp_path_adv_labels() */
-		bgp_path_adv_labels(dest, pi, peer, afi, safi, NULL, labels, &num_labels);
-		if (!bgp_is_valid_label(&labels[0])) {
-			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
-				zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - no label",
-					   subgrp->update_group->id, subgrp->id, p);
-
-			char pfxprint[PREFIX2STR_BUFFER] = { 0 };
-
-			prefix2str(p, pfxprint, sizeof(pfxprint));
-			frrtrace(3, frr_bgp, upd_prefix_filtered_no_label,
-				 subgrp->update_group->id, subgrp->id, pfxprint);
-
-			return false;
-		}
-	} else if (bgp_path_adv_nh_bound_label(pi, peer, afi, safi)) {
+	if (safi != SAFI_LABELED_UNICAST && bgp_path_adv_nh_bound_label(pi, peer, afi, safi)) {
 		/* Redistributed mpls vpn route between distinct
 		 * peers from 'pi->peer' to 'to',
 		 * and an mpls label is used in this path,
@@ -3831,6 +3853,9 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	/* Handle "bgp max-med" */
 	if (bgp->maxmed_active)
 		bgp_attr_set_med(attr, bgp->maxmed_value);
+
+	if (safi == SAFI_LABELED_UNICAST)
+		return subgroup_announce_label_check(dest, pi, subgrp, p, attr);
 
 	return true;
 }
