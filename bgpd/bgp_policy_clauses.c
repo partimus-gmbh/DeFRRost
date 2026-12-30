@@ -1674,6 +1674,55 @@ static void next_hop_to_ipv6(struct attr *attr)
 }
 
 /*
+ * On a flowspec rule the address of each family has its own field beside the
+ * other one. bgp_pbr.c redirects to the one of the family of the rule, so an
+ * address of the other family leaves it as it is. An IPv4 address has the length
+ * 4 with it, by which bgp_pbr.c takes an IPv6 rule for one without a next hop:
+ * none is set there.
+ */
+static void rule_next_hop_ipv4(struct attr *attr, struct in_addr hop)
+{
+	bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
+	attr->nexthop = hop;
+}
+
+static void rule_next_hop_global(struct attr *attr, const struct in6_addr *hop)
+{
+	attr->mp_nexthop_global = *hop;
+	if (!attr->mp_nexthop_len)
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+}
+
+static void rule_next_hop_local(struct attr *attr, const struct in6_addr *hop)
+{
+	attr->mp_nexthop_local = *hop;
+	attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+}
+
+static void rule_next_hop_addresses(struct attr *attr, bool ipv4,
+				    const struct bgp_policy_next_hop_value *set)
+{
+	if (ipv4) {
+		rule_next_hop_ipv4(attr, set->ipv4);
+		attr->mp_nexthop_global_in = set->ipv4;
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
+	}
+	if (set->has_ipv6_global) {
+		rule_next_hop_global(attr, &set->ipv6_global);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED);
+	}
+	if (set->has_ipv6_link_local) {
+		rule_next_hop_local(attr, &set->ipv6_link_local);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_LL_NHOP_CHANGED);
+	}
+	if (set->ipv6_prefer_global) {
+		SET_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED);
+	}
+}
+
+/*
  * The leaves with an address add up over the entries: one says the global
  * address and a later one the link-local one. An address of the other family
  * ends those before it, as any other word does. An IPv4 address says nothing
@@ -1695,6 +1744,13 @@ static void next_hop_addresses(const void *value, const struct prefix *prefix, v
 	/* an IPv4 address alone says nothing about an IPv6 route */
 	if (!ipv4 && !ipv6 && !set->ipv6_prefer_global)
 		return;
+	if (prefix->family == AF_FLOWSPEC) {
+		if (!obj->next_hop_addresses)
+			next_hop_begin(obj);
+		obj->next_hop_addresses = true;
+		rule_next_hop_addresses(attr, ipv4, set);
+		return;
+	}
 	if (!obj->next_hop_addresses || ipv4 ||
 	    (ipv6 && CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED)))
 		next_hop_begin(obj);
@@ -1734,6 +1790,16 @@ static void next_hop_peer_address(const void *value, const struct prefix *prefix
 	/* no IPv6 route is reached over an IPv4 address */
 	if (!remote || (sockunion_family(remote) == AF_INET && address_family(prefix) == AF_INET6))
 		return;
+	if (prefix->family == AF_FLOWSPEC) {
+		attr = next_hop_begin(obj);
+		if (sockunion_family(remote) == AF_INET)
+			rule_next_hop_ipv4(attr, remote->sin.sin_addr);
+		else if (IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr))
+			rule_next_hop_local(attr, &remote->sin6.sin6_addr);
+		else
+			rule_next_hop_global(attr, &remote->sin6.sin6_addr);
+		return;
+	}
 	attr = next_hop_begin(obj);
 	if (sockunion_family(remote) == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr)) {
 		next_hop_to_ipv6(attr);
