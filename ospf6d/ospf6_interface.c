@@ -2521,7 +2521,7 @@ DEFUN (no_ipv6_ospf6_mtu_ignore,
 
 /*
  * Apply the advertise prefix-list of oi again: on a change of its name, and
- * when the list it names changes, arrives or goes (ospf6_plist_update()).
+ * when the list it names changes, arrives or goes (ospf6_area_policy_step()).
  * A list that nothing defines advertises no prefix.
  */
 void ospf6_interface_advertise_update(struct ospf6_interface *oi)

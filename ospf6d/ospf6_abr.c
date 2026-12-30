@@ -242,8 +242,8 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 
 		/*
 		 * A list that nothing defines denies every prefix: it may not
-		 * have arrived yet, and once it does its hook runs the ABR
-		 * again (ospf6_filter_update(), ospf6_plist_update()).
+		 * have arrived yet, and once it does the ABR runs again
+		 * (ospf6_filter_update(), ospf6_area_policy_step()).
 		 */
 		/* Check export-list */
 		if (route_area->export_list &&

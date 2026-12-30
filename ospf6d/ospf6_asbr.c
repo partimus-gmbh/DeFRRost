@@ -14,6 +14,8 @@
 #include "routemap_clauses.h"
 #include "table.h"
 #include "plist.h"
+#include "policy_hold.h"
+#include "policy_release.h"
 #include "frrevent.h"
 #include "frrstr.h"
 #include "linklist.h"
@@ -1077,76 +1079,34 @@ void ospf6_asbr_distribute_list_update(struct ospf6 *ospf6,
 			     OSPF_MIN_LS_INTERVAL, &ospf6->t_distribute_update);
 }
 
-void ospf6_asbr_routemap_update(const char *mapname)
+void ospf6_asbr_policy_step(struct ospf6 *ospf6)
 {
-	int type;
-	struct listnode *node, *nnode;
-	struct ospf6 *ospf6 = NULL;
 	struct ospf6_redist *red;
+	struct route_map *map;
 
-	if (om6 == NULL)
-		return;
-
-	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
-		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			red = ospf6_redist_lookup(ospf6, type, 0);
-			if (!red || (ROUTEMAP_NAME(red) == NULL))
-				continue;
-			if (strcmp(ROUTEMAP_NAME(red), mapname))
-				continue;
-			if (ROUTEMAP(red)) {
-				if (IS_OSPF6_DEBUG_ASBR)
-					zlog_debug(
-							"%s: route-map %s update, reset redist %s",
-							__func__,
-							mapname,
-							ZROUTE_NAME(
-								type));
-
-				ospf6_asbr_distribute_list_update(ospf6, red);
-			} else {
-				/*
-				* if the mapname matches a
-				* route-map on ospf6 but the
-				* map doesn't exist, it is
-				* being deleted. flush and then
-				* readvertise
-				*/
-				if (IS_OSPF6_DEBUG_ASBR)
-					zlog_debug(
-							"%s: route-map %s deleted, reset redist %s",
-							__func__,
-							mapname,
-							ZROUTE_NAME(
-								type));
-				if (type == DEFAULT_ROUTE) {
-					ospf6_default_update(ospf6);
-					continue;
-				}
-				ospf6_asbr_redistribute_unset(ospf6, red, type);
-				route_map_bind(&red->route_map, mapname);
-				ospf6_asbr_redistribute_set(ospf6, type);
-			}
+	for (int type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
+		red = ospf6_redist_lookup(ospf6, type, 0);
+		map = red ? red->route_map : NULL;
+		if (!map || !policy_release_touched(&map->obj))
+			continue;
+		if (IS_OSPF6_DEBUG_ASBR)
+			zlog_debug("%s: route-map %s %s, reset redist %s", __func__, map->name,
+				   ROUTEMAP(red) ? "update" : "deleted", ZROUTE_NAME(type));
+		if (ROUTEMAP(red)) {
+			ospf6_asbr_distribute_list_update(ospf6, red);
+			continue;
 		}
-	}
-}
-
-static void ospf6_asbr_routemap_event(const char *name)
-{
-	int type;
-	struct listnode *node, *nnode;
-	struct ospf6 *ospf6;
-	struct ospf6_redist *red;
-
-	if (om6 == NULL)
-		return;
-	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
-		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			red = ospf6_redist_lookup(ospf6, type, 0);
-			if (red && ROUTEMAP_NAME(red)
-			    && (strcmp(ROUTEMAP_NAME(red), name) == 0))
-				ospf6_asbr_distribute_list_update(ospf6, red);
+		/*
+		 * Nothing defines it any more: flush, then ask for the routes
+		 * again. The name stays, the set of the step holds the map.
+		 */
+		if (type == DEFAULT_ROUTE) {
+			ospf6_default_update(ospf6);
+			continue;
 		}
+		ospf6_asbr_redistribute_unset(ospf6, red, type);
+		route_map_bind(&red->route_map, map->name);
+		ospf6_asbr_redistribute_set(ospf6, type);
 	}
 }
 
@@ -2212,10 +2172,6 @@ static void ospf6_routemap_init(void)
 	route_map_init_new(true);
 	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPF6D);
 
-	route_map_add_hook(ospf6_asbr_routemap_update);
-	route_map_delete_hook(ospf6_asbr_routemap_update);
-	route_map_event_hook(ospf6_asbr_routemap_event);
-
 	route_map_install_match(
 		&ospf6_routemap_rule_match_address_prefixlist_cmd);
 	route_map_install_match(&ospf6_routemap_rule_match_interface_cmd);
@@ -2537,6 +2493,7 @@ void ospf6_asbr_redistribute_reset(struct ospf6 *ospf6)
 void ospf6_asbr_terminate(void)
 {
 	/* Cleanup route maps */
+	policy_hold_step_set(NULL);
 	route_map_finish();
 }
 

@@ -137,7 +137,8 @@ extern void ospf6_area_disable(struct ospf6_area *oa);
 extern void ospf6_area_show(struct vty *vty, struct ospf6_area *oa,
 			    json_object *json_areas, bool use_json);
 
-extern void ospf6_plist_update(struct prefix_list *plist);
+/* The part of the release step (ospf6d.c) for the prefix lists of areas and their interfaces. */
+extern void ospf6_area_policy_step(struct ospf6 *ospf6);
 extern void ospf6_filter_update(struct access_list *access);
 extern void ospf6_area_config_write(struct vty *vty, struct ospf6 *ospf6);
 extern void ospf6_area_init(void);

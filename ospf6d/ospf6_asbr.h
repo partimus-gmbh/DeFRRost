@@ -136,7 +136,8 @@ extern void ospf6_asbr_distribute_list_update(struct ospf6 *ospf6,
 					      struct ospf6_redist *red);
 struct ospf6_redist *ospf6_redist_lookup(struct ospf6 *ospf6, int type,
 					 unsigned short instance);
-extern void ospf6_asbr_routemap_update(const char *mapname);
+/* The part of the release step (ospf6d.c) for the route-maps of redistributions. */
+extern void ospf6_asbr_policy_step(struct ospf6 *ospf6);
 extern struct ospf6_lsa *
 ospf6_as_external_lsa_originate(struct ospf6_route *route,
 				struct ospf6 *ospf6);

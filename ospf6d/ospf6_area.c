@@ -15,6 +15,7 @@
 #include "prefix.h"
 #include "table.h"
 #include "plist.h"
+#include "policy_release.h"
 #include "filter.h"
 
 #include "ospf6_proto.h"
@@ -847,29 +848,29 @@ void ospf6_filter_update(struct access_list *access)
 	}
 }
 
-void ospf6_plist_update(struct prefix_list *plist)
+static bool plist_touched(const struct prefix_list *plist)
 {
-	struct listnode *node, *nnode;
+	return plist && policy_release_touched(prefix_list_object(plist));
+}
+
+void ospf6_area_policy_step(struct ospf6 *ospf6)
+{
 	struct ospf6_area *oa;
 	struct listnode *n, *ifn;
 	struct ospf6_interface *oi;
-	struct ospf6 *ospf6 = NULL;
+	bool update = false;
 
-	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
-		bool update = false;
+	for (ALL_LIST_ELEMENTS_RO(ospf6->area_list, n, oa)) {
+		for (ALL_LIST_ELEMENTS_RO(oa->if_list, ifn, oi))
+			if (plist_touched(oi->plist))
+				ospf6_interface_advertise_update(oi);
 
-		for (ALL_LIST_ELEMENTS_RO(ospf6->area_list, n, oa)) {
-			for (ALL_LIST_ELEMENTS_RO(oa->if_list, ifn, oi))
-				if (oi->plist == plist)
-					ospf6_interface_advertise_update(oi);
-
-			if (oa->plist_in == plist || oa->plist_out == plist)
-				update = true;
-		}
-
-		if (update && ospf6_check_and_set_router_abr(ospf6))
-			ospf6_schedule_abr_task(ospf6);
+		if (plist_touched(oa->plist_in) || plist_touched(oa->plist_out))
+			update = true;
 	}
+
+	if (update && ospf6_check_and_set_router_abr(ospf6))
+		ospf6_schedule_abr_task(ospf6);
 }
 
 DEFUN (area_import_list,
