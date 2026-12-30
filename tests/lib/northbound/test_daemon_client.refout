@@ -9,7 +9,9 @@
    first configuration awaited: no
    owned /frr-test-daemon:own/item[name='a']/v
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
-   not owned /frr-route-map:lib/route-map[name='m']
+   not owned /frr-policy:policy/policy-statement[name='m']
+   not owned /frr-vrf:vrf[name='red']/linux-vrf
+   not owned /frr-vrf:vrf[name='red']/type
    owned /frr-defaults:defaults/profile
    owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
@@ -19,9 +21,9 @@
    destroyed, first configuration awaited: no
    not owned /frr-test-daemon:own/item[name='a']/v
 
-== no paths of its own, the lists and the route-maps loaded
+== no paths of its own, the access lists and the policies loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-system:system
+   config: /frr-filter:lib /frr-policy:policy /frr-vrf:vrf/linux-vrf /frr-defaults:defaults /frr-system:system
    oper: none
    notify: none
    rpc: /frr-system
@@ -30,7 +32,9 @@
    first configuration awaited: yes
    not owned /frr-test-daemon:own/item[name='a']/v
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
-   owned /frr-route-map:lib/route-map[name='m']
+   owned /frr-policy:policy/policy-statement[name='m']
+   owned /frr-vrf:vrf[name='red']/linux-vrf
+   owned /frr-vrf:vrf[name='red']/type
    owned /frr-defaults:defaults/profile
    owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
@@ -51,7 +55,9 @@
    first configuration awaited: yes
    owned /frr-test-daemon:own/item[name='a']/v
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
-   not owned /frr-route-map:lib/route-map[name='m']
+   not owned /frr-policy:policy/policy-statement[name='m']
+   not owned /frr-vrf:vrf[name='red']/linux-vrf
+   not owned /frr-vrf:vrf[name='red']/type
    owned /frr-defaults:defaults/profile
    owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
@@ -72,7 +78,9 @@
    first configuration awaited: no
    owned /frr-test-daemon:own/item[name='a']/v
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
-   not owned /frr-route-map:lib/route-map[name='m']
+   not owned /frr-policy:policy/policy-statement[name='m']
+   not owned /frr-vrf:vrf[name='red']/linux-vrf
+   not owned /frr-vrf:vrf[name='red']/type
    owned /frr-defaults:defaults/profile
    owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
@@ -93,7 +101,9 @@
    first configuration awaited: yes
    not owned /frr-test-daemon:own/item[name='a']/v
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
-   not owned /frr-route-map:lib/route-map[name='m']
+   not owned /frr-policy:policy/policy-statement[name='m']
+   not owned /frr-vrf:vrf[name='red']/linux-vrf
+   not owned /frr-vrf:vrf[name='red']/type
    owned /frr-defaults:defaults/profile
    owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path

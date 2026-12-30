@@ -10,18 +10,17 @@
  *
  * Every such client subscribes to the roots of the table of
  * python/mgmt_backends.py, each where the process loaded its module: the
- * route-maps and the access- and prefix-lists (/frr-route-map:lib,
- * /frr-filter:lib), the profile of defaults, frr-system and the key
- * chains (/frr-key-chain:key-chains). Then to the daemon's own
- * configuration paths that are not among them. The paths
- * must be closed under their required references (a leafref that must
- * find its target) and hold what their musts and whens read: the process
- * does not start otherwise, see
+ * routing policy (/frr-policy:policy), the access lists (/frr-filter:lib),
+ * the profile of defaults, frr-system and the key chains
+ * (/frr-key-chain:key-chains). Then to the daemon's own configuration paths
+ * that are not among them. The paths must be closed under their required
+ * references (a leafref that must find its target) and hold what their musts
+ * and whens read: the process does not start otherwise, see
  * mgmt_be_roots_unreached(). It takes the logging RPCs and installs
  * the client's debug command. mgmtd owns these subtrees: the daemon
- * installs no commands for them (frr_init() for host and logging,
- * keychain_init(), route_map_init_new() and access_list_init_new() in a
- * backend), and vtysh sends those commands to mgmtd alone.
+ * installs no commands for them (frr_init() for host and logging and
+ * keychain_init() in a backend), and vtysh sends those commands to mgmtd
+ * alone.
  *
  * A daemon without a description has no paths of its own: it takes the
  * roots alone, asks for its full configuration first and forwards none of
