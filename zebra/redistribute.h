@@ -64,20 +64,19 @@ extern void zebra_interface_address_delete_update(struct interface *ifp,
 						  struct connected *c);
 extern void zebra_interface_parameters_update(struct interface *ifp);
 
+/* policies is the text of the binding (zebra_policy_bind.h), NULL for none. */
 extern int zebra_import_table(afi_t afi, safi_t safi, vrf_id_t vrf_id, uint32_t table_id,
-			      uint32_t distance, const char *rmap_name, bool add);
+			      uint32_t distance, const char *policies, bool add);
 
 extern int zebra_add_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct route_node *rn,
-					struct route_entry *re, const char *rmap_name);
+					struct route_entry *re);
 extern int zebra_del_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct route_node *rn,
 					struct route_entry *re);
 extern int is_zebra_import_table_enabled(afi_t afi, safi_t safi, vrf_id_t vrf_id,
 					 uint32_t table_id);
 
-extern int zebra_import_table_config(struct vty *vty, vrf_id_t vrf_id);
-
-/* The imported routes of the VRF whose map waits go through it again. */
-extern void zebra_import_table_rm_update(struct zebra_vrf *zvrf);
+/* The imported routes of the VRF whose policies wait go through them again. */
+extern void zebra_import_table_policies_update(struct zebra_vrf *zvrf);
 
 #ifdef __cplusplus
 }

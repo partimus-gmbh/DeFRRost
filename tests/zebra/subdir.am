@@ -2162,7 +2162,7 @@ tests_zebra_test_zebra_routemap_clauses_SOURCES = \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_routemap_clauses.py
 
-# what zebra does about the route-maps that a commit changed
+# what zebra does about the policies that a commit changed
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_policy_step
 endif
@@ -2170,17 +2170,11 @@ tests_zebra_test_zebra_policy_step_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_policy_step_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=rib_update_table \
 	-Wl,--wrap=zebra_evaluate_rnh \
-	-Wl,--wrap=zebra_import_table_route_map_check -Wl,--wrap=rib_delete \
-	-Wl,--wrap=zebra_import_table_route_map_waits \
-	-Wl,--wrap=zebra_get_import_table_route_map \
-	-Wl,--wrap=zebra_add_import_table_route_map \
-	-Wl,--wrap=zebra_del_import_table_route_map
+	-Wl,--wrap=rib_add_multipath -Wl,--wrap=rib_delete
 tests_zebra_test_zebra_policy_step_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
 tests_zebra_test_zebra_policy_step_SOURCES = \
 	tests/zebra/test_zebra_policy_step.c \
 	tests/zebra/test_zebra_policy_step.h \
-	zebra/zebra_policy_bind.c \
-	zebra/zebra_policy_bind.h \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_policy_step.py
 
@@ -2235,8 +2229,6 @@ tests_zebra_test_zebra_policy_old_new_LDADD = $(tests_zebra_test_zebra_tc_ident_
 tests_zebra_test_zebra_policy_old_new_SOURCES = \
 	tests/zebra/test_zebra_policy_old_new.c \
 	tests/lib/policy_old_new.h \
-	zebra/zebra_policy_bind.c \
-	zebra/zebra_policy_bind.h \
 	# end
 nodist_tests_zebra_test_zebra_policy_old_new_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/zebra/test_zebra_policy_old_new.py

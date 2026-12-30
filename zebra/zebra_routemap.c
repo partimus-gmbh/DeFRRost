@@ -1083,7 +1083,7 @@ static void zebra_route_map_update_timer(struct event *event)
 		if (!zvrf)
 			continue;
 		if (vrf_is_enabled(vrf))
-			zebra_import_table_rm_update(zvrf);
+			zebra_import_table_policies_update(zvrf);
 		zebra_rib_table_rm_update(zvrf);
 		zebra_nht_rm_update(zvrf);
 	}

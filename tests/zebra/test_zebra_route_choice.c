@@ -2057,7 +2057,7 @@ static bool mark_stays_out_of_a_copy(void)
 
 	daemon_marks(DEVICE_BIT(A), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
 	assert(rest());
-	assert(!zebra_add_import_table_entry(zvrf, SAFI_UNICAST, node(), entry(), NULL));
+	assert(!zebra_add_import_table_entry(zvrf, SAFI_UNICAST, node(), entry()));
 	assert(rest());
 	RNODE_FOREACH_RE (node(), re)
 		if (re->type == ZEBRA_ROUTE_TABLE)

@@ -209,7 +209,7 @@ static void evaluate(struct event *event)
 		if (!zvrf)
 			continue;
 		if (vrf_is_enabled(vrf))
-			zebra_import_table_rm_update(zvrf);
+			zebra_import_table_policies_update(zvrf);
 		vrf_routes_evaluate(zvrf);
 		vrf_next_hops_evaluate(zvrf);
 	}

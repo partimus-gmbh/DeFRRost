@@ -43,7 +43,6 @@
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_rib_update.h"
 #include "zebra/zebra_rnh.h"
-#include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vxlan.h"
@@ -2049,7 +2048,6 @@ static void rib_process_result_import_table_add(struct route_node *rn, struct ro
 {
 	struct zebra_vrf *zvrf;
 	rib_dest_t *dest;
-	const char *rmap_name;
 	afi_t afi;
 	safi_t safi;
 
@@ -2073,8 +2071,7 @@ static void rib_process_result_import_table_add(struct route_node *rn, struct ro
 		if (!is_zebra_import_table_enabled(afi, safi, re->vrf_id, re->table))
 			continue;
 
-		rmap_name = zebra_get_import_table_route_map(afi, safi, re->table);
-		zebra_add_import_table_entry(zvrf, safi, rn, re, rmap_name);
+		zebra_add_import_table_entry(zvrf, safi, rn, re);
 	}
 }
 

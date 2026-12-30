@@ -15,22 +15,9 @@ extern void __wrap_rib_update_table(struct route_table *table, enum rib_update_e
 				    int rtype);
 extern void __wrap_zebra_evaluate_rnh(struct zebra_vrf *zvrf, afi_t afi, int force,
 				      const struct prefix *p, safi_t safi);
-extern route_map_result_t __wrap_zebra_import_table_route_map_check(int family,
-								    const struct route_entry *re,
-								    const struct prefix *p,
-								    const struct nexthop *nexthop,
-								    const char *rmap_name);
-/* what zebra/redistribute.c asks about the binding of a table import */
-extern bool __wrap_zebra_import_table_route_map_waits(afi_t afi, safi_t safi, uint32_t table);
-extern bool __real_zebra_import_table_route_map_waits(afi_t afi, safi_t safi, uint32_t table);
-extern const char *__wrap_zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);
-extern const char *__real_zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);
-extern void __wrap_zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char *rmap_name,
-						    uint32_t table);
-extern void __real_zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char *rmap_name,
-						    uint32_t table);
-extern void __wrap_zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);
-extern void __real_zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);
+extern int __wrap_rib_add_multipath(afi_t afi, safi_t safi, struct prefix *p,
+				    struct prefix_ipv6 *src_p, struct route_entry *re,
+				    struct nexthop_group *ng, bool startup, bool deref);
 extern void __wrap_rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
 			      unsigned short instance, uint32_t flags, const struct prefix *p,
 			      const struct prefix_ipv6 *src_p, const struct nexthop *nh,

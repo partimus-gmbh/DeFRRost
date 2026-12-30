@@ -64,18 +64,20 @@ static void router_afi_safi(const char *name, afi_t *afi, safi_t *safi)
 static int router_kernel_table_import(const struct lyd_node *dnode, bool add)
 {
 	uint32_t table_id = yang_dnode_get_uint32(dnode, "table-id");
-	const char *rmap = NULL;
+	char *policies = NULL;
 	uint32_t distance = 0;
 	afi_t afi;
 	safi_t safi;
+	int ret;
 
 	router_afi_safi(yang_dnode_get_string(dnode, "afi-safi"), &afi, &safi);
 	if (add) {
 		distance = yang_dnode_get_uint8(dnode, "distance");
-		if (yang_dnode_exists(dnode, "route-map"))
-			rmap = yang_dnode_get_string(dnode, "route-map");
+		policies = zebra_router_policies(dnode, "policy");
 	}
-	return zebra_import_table(afi, safi, VRF_DEFAULT, table_id, distance, rmap, add);
+	ret = zebra_import_table(afi, safi, VRF_DEFAULT, table_id, distance, policies, add);
+	darr_free(policies);
+	return ret;
 }
 
 /*
@@ -164,6 +166,12 @@ static int router_leaf_modify(struct nb_cb_modify_args *args)
 }
 
 static int router_leaf_destroy(struct nb_cb_destroy_args *args)
+{
+	return NB_OK;
+}
+
+/* the same for a name of a leaf-list: another order of the names comes as creates */
+static int router_name_create(struct nb_cb_create_args *args)
 {
 	return NB_OK;
 }
@@ -554,9 +562,9 @@ const struct frr_yang_module_info frr_router_info = {
 			.cbs.modify = router_leaf_modify,
 		},
 		{
-			.xpath = ROUTER_MODEL_TOP "/rib/kernel-table-import/route-map",
+			.xpath = ROUTER_MODEL_TOP "/rib/kernel-table-import/policy",
 			.cbs = {
-				.modify = router_leaf_modify,
+				.create = router_name_create,
 				.destroy = router_leaf_destroy,
 			},
 		},
