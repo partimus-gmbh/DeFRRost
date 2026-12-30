@@ -1098,6 +1098,33 @@ def test_the_routes_of_this_router_behind_a_default_route():
     assert "every route at one binding" in why
 
 
+def leaked(*more, name="M"):
+    "The import of VPN routes into an instance, and the families more beside it."
+    leak = {"vpn-leaking": {"import-route-map": name}}
+    bgp = {"autonomous-system": AS, "address-family": {"ipv4-unicast": leak}}
+    if more:
+        families = {family: {"import-route-map": name} for family in more}
+        bgp["neighbor"] = [
+            {"address": "192.0.2.2", "remote-as": 65002, "address-family": families}
+        ]
+    return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
+
+
+def test_the_dataplane_of_a_path_that_a_vrf_imports():
+    "The path is one of the VPN table, and the policy is asked for unicast."
+    one = a_map(
+        entry(match=[(BGP + "match-vpn-dataplane", {BGP + "vpn-dataplane": "mpls"})])
+    )
+    for use in (leaked(), leaked("ipv4-vpn")):
+        doc, _, _ = convert(one, use)
+        assert statement(doc)["entry"][0]["from"] == {"vpn-dataplane": "mpls"}
+    # the same map at unicast routes, which have no such dataplane
+    (why,) = refusals(one, leaked("ipv4-unicast"))
+    assert "route-map M entry 10" in why
+    assert "never at import-policy ipv4-unicast" in why
+    assert "a route-map of its own" in why
+
+
 def asked_by_an_aggregate(leaf="suppress-route-map"):
     family = {"ipv4-unicast": {"aggregate": [{"prefix": "10.0.0.0/8", leaf: "M"}]}}
     bgp = {"autonomous-system": AS, "address-family": family}
