@@ -42,6 +42,7 @@
 #include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
+#include "zebra/zebra_evpn_mh_hold_if.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
@@ -320,6 +321,27 @@ __typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp;
 struct zebra_if_lacp __wrap_zebra_if_bond_lacp(const struct zebra_if *bond_port)
 {
 	return (struct zebra_if_lacp){};
+}
+
+/* zebra has read the links that are there */
+static bool links_read;
+
+__typeof__(zebra_if_admin_started) __wrap_zebra_if_admin_started;
+
+bool __wrap_zebra_if_admin_started(void)
+{
+	return links_read;
+}
+
+/* A load of the operator's text ends */
+static void (*load_ends)(struct vty *vty);
+
+__typeof__(cmd_init_config_callbacks) __wrap_cmd_init_config_callbacks;
+
+void __wrap_cmd_init_config_callbacks(void (*start)(struct vty *vty), void (*end)(struct vty *vty),
+				      void (*closes)(struct vty *vty))
+{
+	load_ends = end;
 }
 
 __typeof__(zebra_evpn_es_conf_find) __wrap_zebra_evpn_es_conf_find;
@@ -2161,6 +2183,68 @@ static void end_rows(void)
 	      "");
 }
 
+/* Whether the wait for the first routes ends within so many seconds, as the show has it */
+static bool waits_at_most(unsigned int seconds)
+{
+	struct json_object *json = json_object_new_object();
+	struct json_object *timer;
+	unsigned int hours, minutes, rest;
+	bool ok;
+
+	zebra_evpn_mh_hold_show_json(json);
+	ok = json_object_object_get_ex(json, "startupDelayTimer", &timer) &&
+	     sscanf(json_object_get_string(timer), "%u:%u:%u", &hours, &minutes, &rest) == 3 &&
+	     hours * 3600 + minutes * 60 + rest <= seconds;
+	json_object_free(json);
+	return ok;
+}
+
+/* What the node does with the hold of a port, by one look at each */
+static void hold_rows(void)
+{
+	struct zebra_evpn_es *es;
+
+	segment_new();
+	es = port->es_info.es;
+	zmh_info->startup_delay_time = 180;
+	links_read = true;
+	/*
+	 * A pass has read the row of an earlier zebra at the links, and nobody has asked the port
+	 * since: the first look at the node is the one that finds it.
+	 */
+	es->hold.looked = es->hold.rows = true;
+	load_ends(NULL);
+	events_run();
+	events_run();
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s", es->hold.hold.old ? "found" : "not found",
+		   waits_at_most(10) ? "10 s at most" : "longer");
+	check("hold: a port of an earlier zebra, found by the look that begins the wait",
+	      "found, 10 s at most");
+
+	/* the bond speaks no LACP: nothing keeps the hosts off it */
+	es->hold.no_lacp = true;
+	es->hold.rows = false;
+	zmh_info->uplinks = (struct zebra_admin_uplinks){ .configured = 1, .down = true };
+	zebra_evpn_mh_hold_look();
+	zebra_evpn_mh_bond_look(port);
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s", zebra_evpn_es_is_held(es) ? "held" : "not held",
+		   es->rise.up ? "up" : "down");
+	check("hold: no uplink, without LACP", "not held, up");
+	es->hold.no_lacp = false;
+	zebra_evpn_es_hold_run(es);
+	settle();
+	snprintfrr(told, sizeof(told), "%s, %s", zebra_evpn_es_is_held(es) ? "held" : "not held",
+		   es->rise.up ? "up" : "down");
+	check("hold: its bond speaks LACP meanwhile", "held, down");
+
+	zmh_info->uplinks = (struct zebra_admin_uplinks){};
+	zebra_evpn_es_detach(es);
+	settle();
+	told[0] = '\0';
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/test_zebra_evpn_mh.XXXXXX";
@@ -2215,6 +2299,7 @@ int main(int argc, char **argv)
 	late_walk();
 	end_rows();
 	line_rows();
+	hold_rows();
 	fflush(stdout);
 	rmdir(dir);
 

@@ -4558,6 +4558,48 @@ static bool port_shut(void)
 	return shut_is(&s, PORT, false) && ok;
 }
 
+/* listed: zebra has heard of the device that has the number of ACC now */
+static bool link_seen_is(struct scene *s, bool listed, bool want, bool want_row)
+{
+	struct seen_by v;
+	unsigned int count = 0;
+	bool seen, row;
+
+	scene_enter(s);
+	view_make(&v, s);
+	for (unsigned int i = 0; i < v.facts.dev_count; i++)
+		if (listed || v.devs[i].ifindex != ACC)
+			v.devs[count++] = v.devs[i];
+	v.facts.dev_count = count;
+	seen = zevpn_dp_link_seen(&v.view, ACC, &row);
+	darr_free(v.evidence.devs);
+	scene_fini(s);
+	return seen == want && row == want_row;
+}
+
+/* What a pass read at a link of the bond is said of the device that was read, and of no other */
+static bool link_seen(void)
+{
+	struct scene s = scene_member(true, true);
+	bool ok = link_seen_is(&s, true, true, false);
+
+	s = scene_member(true, true);
+	show_lacp(&s, ACC);
+	ok = link_seen_is(&s, true, true, true) && ok;
+	s = scene_member(true, true);
+	show_lacp(&s, ACC);
+	look_of(&s, ACC)->error = EIO;
+	ok = link_seen_is(&s, true, false, false) && ok;
+	s = scene_member(true, true);
+	show_lacp(&s, ACC);
+	s.remade = ACC;
+	ok = link_seen_is(&s, true, false, false) && ok;
+	/* the number is another device's already, and that one is not known yet */
+	s = scene_member(true, true);
+	show_lacp(&s, ACC);
+	return link_seen_is(&s, false, false, false) && ok;
+}
+
 static bool rows_seen_is(struct scene *s, bool want)
 {
 	struct zevpn_dp_verdict verdict;
@@ -6040,6 +6082,7 @@ int main(void)
 	check("verdict: a write that was refused", told_refused());
 	check("verdict: every set of reasons, in their order", told_in_order());
 	check("shut: a port whose VLANs are closed, all of them", port_shut());
+	check("link: the rows of LACP were read at this device", link_seen());
 	check("shut: a port that was closed before, none of its rows", port_left());
 	check("shut: a port that had no row, and that no pass asks", port_left_unasked());
 	check("shut: each VLAN of a closed port", port_vlans_closed());

@@ -268,5 +268,8 @@ for case in [
     "lines: a sub-interface of the port",
     "lines: of two passes, in their order, and the segment has gone",
     "lines: each once",
+    "hold: a port of an earlier zebra, found by the look that begins the wait",
+    "hold: no uplink, without LACP",
+    "hold: its bond speaks LACP meanwhile",
 ]:
     TestZebraEvpnMh.okfail(case)
