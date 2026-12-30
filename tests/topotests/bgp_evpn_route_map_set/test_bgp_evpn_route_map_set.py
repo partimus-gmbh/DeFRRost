@@ -56,6 +56,10 @@ def rt2_mac_only(vni):
     return "[2]:[0]:[48]:[{}]".format(L2VNIS[vni][1])
 
 
+# the inclusive multicast route, the same for each VNI but for its RD
+RT3 = "[3]:[0]:[32]:[10.0.0.2]"
+
+
 def rt5(prefix):
     addr, plen = prefix.split("/")
     return "[5]:[0]:[{}]:[{}]".format(plen, addr)
@@ -1299,9 +1303,10 @@ def _r2_received():
     return sorted(received)
 
 
-# match condition -> r1's routes it matches. The RT-3 routes match none.
+# match condition -> r1's routes it matches. An RT-3 route has its L2 VNI in the
+# tunnel, and no other label field.
 MATCH_LABEL = [
-    ({"l2vni": 20}, [rt2_macip(20), rt2_mac_only(20)]),
+    ({"l2vni": 20}, [rt2_macip(20), rt2_mac_only(20), RT3]),
     (
         {"l3vni": 10},
         [rt2_macip(20), rt2_macip(30)] + [rt5(p) for p in RT5_PREFIXES],
