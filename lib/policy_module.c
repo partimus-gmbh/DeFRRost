@@ -7,16 +7,27 @@
 
 #include <zebra.h>
 
+#include "libfrr.h"
 #include "northbound.h"
 #include "policy_hold.h"
 #include "policy_module.h"
 #include "policy_render.h"
+#include "policy_vty.h"
 
 static const struct policy_daemon *module_daemon;
 static policy_module_vote module_vote;
 
+/* The commands can be installed now, and no configuration is read yet. */
+static int module_late_init(struct event_loop *loop)
+{
+	policy_vty_init();
+	return 0;
+}
+
 void policy_module_start(const struct policy_daemon *daemon, policy_module_vote vote)
 {
+	if (!module_daemon)
+		hook_register(frr_late_init, module_late_init);
 	module_daemon = daemon;
 	module_vote = vote;
 }

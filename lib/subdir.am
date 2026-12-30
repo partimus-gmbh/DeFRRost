@@ -122,6 +122,7 @@ lib_libfrr_la_SOURCES = \
 	lib/policy_render.c \
 	lib/policy_statement.c \
 	lib/policy_value_set.c \
+	lib/policy_vty.c \
 	lib/prefix.c \
 	lib/privs.c \
 	lib/ptm_lib.c \
@@ -222,7 +223,7 @@ clippy_scan += \
 	lib/mgmt_fe_client.c \
 	lib/nexthop_group.c \
 	lib/northbound_cli.c \
-	lib/plist.c \
+	lib/policy_vty.c \
 	lib/routemap.c \
 	lib/event.c \
 	lib/vty.c \
@@ -344,6 +345,7 @@ nobase_pkginclude_HEADERS += \
 	lib/policy_render.h \
 	lib/policy_statement.h \
 	lib/policy_value_set.h \
+	lib/policy_vty.h \
 	lib/prefix.h \
 	lib/printfrr.h \
 	lib/privs.h \

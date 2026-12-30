@@ -12,8 +12,7 @@
 #include "buffer.h"
 #include "command.h"
 #include "json.h"
-#include "plist.h"
-#include "routemap.h"
+#include "policy_vty.h"
 
 #include "tests/lib/policy_render_test.h"
 
@@ -516,8 +515,7 @@ int main(int argc, char **argv)
 	struct event_loop *loop = event_master_create(NULL);
 
 	render_begin(loop, &test_daemon, NULL);
-	prefix_list_init();
-	route_map_init();
+	policy_vty_init();
 
 	statements_said();
 	statements_counted();
@@ -532,8 +530,6 @@ int main(int argc, char **argv)
 		      says_json("show ip prefix-list json", "{}"));
 
 	render_end();
-	route_map_finish();
-	prefix_list_reset();
 	check("no memory is left", !memory_is_left());
 	event_master_free(loop);
 	return failed;

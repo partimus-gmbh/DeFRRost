@@ -235,7 +235,9 @@ class CommandEntry:
             return {daemon_flags[defun_file]}
 
         v6_cmd = "ipv6" in self.name
-        if defun_file == "lib/plist.c":
+        if defun_file == "lib/policy_vty.c":
+            if "prefix_list_match" in self.name or "route_map" in self.name:
+                return {"VTYSH_RMAP_SHOW"}
             if v6_cmd:
                 return {
                     "VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIM6D|VTYSH_ISISD|VTYSH_FABRICD"

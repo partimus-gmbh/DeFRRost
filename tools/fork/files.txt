@@ -306,6 +306,8 @@ lib/policy_statement.c
 lib/policy_statement.h
 lib/policy_value_set.c
 lib/policy_value_set.h
+lib/policy_vty.c
+lib/policy_vty.h
 lib/routemap_clauses.c
 lib/routemap_clauses.h
 lib/routemap_walk.c

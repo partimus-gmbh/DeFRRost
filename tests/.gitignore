@@ -276,7 +276,6 @@ frr_northbound*
 /lib/test_nexthop_iter
 /lib/test_nhg_numbers
 /lib/test_ntop
-/lib/test_plist
 /lib/test_prefix2str
 /lib/test_printfrr
 /lib/test_ptm_lib
