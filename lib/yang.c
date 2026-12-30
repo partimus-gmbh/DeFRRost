@@ -1219,6 +1219,16 @@ LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t o
 	return err;
 }
 
+LY_ERR yang_config_insert_tree(struct lyd_node **root, struct lyd_node *tree)
+{
+	LY_ERR err;
+
+	err = lyd_insert_sibling(*root, tree, root);
+	if (err)
+		lyd_free_tree(tree);
+	return err;
+}
+
 /*
  * The first attribute of node that came with the data. libyang itself keeps
  * the index of a list that the system orders as one, which nobody sent.

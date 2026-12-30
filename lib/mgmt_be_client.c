@@ -868,9 +868,8 @@ static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
 			}
 			/* a whole tree: none like it is there any more */
 			if (!lyd_parent(dup)) {
-				if (!lyd_insert_sibling(*tree, dup, tree))
+				if (!yang_config_insert_tree(tree, dup))
 					continue;
-				lyd_free_tree(dup);
 				ly_set_free(set, NULL);
 				return false;
 			}

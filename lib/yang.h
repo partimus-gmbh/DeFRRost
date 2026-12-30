@@ -734,6 +734,15 @@ extern bool yang_cases_settle(struct lyd_node *const *root, const struct lyd_nod
 			      const struct lyd_node **two);
 
 /*
+ * Put the top-level tree into the configuration at *root, which has none of its
+ * instance. The tree itself goes in, no copy of it. A case of a choice at the
+ * top takes the nodes of the other cases out, as a merge of it does, and an
+ * implicit node does not stay beside one. *root is the first top-level node
+ * afterwards. tree is consumed, also when it fails.
+ */
+extern LY_ERR yang_config_insert_tree(struct lyd_node **root, struct lyd_node *tree);
+
+/*
  * Whether the configuration tree, freshly parsed with LYD_PARSE_ONLY from
  * what a client or a file gives, holds an attribute, which is no part of a
  * configuration. The first kind is a value marked as a default. RFC
