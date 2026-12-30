@@ -270,6 +270,18 @@ static bool divider_of_the_loader(void)
 	return ok && sections && none;
 }
 
+/* The line that is named is that of an editor, however long the ones in front are. */
+static bool line_behind_a_long_one(void)
+{
+	char *text = asprintfrr(MTYPE_TMP, "!%*s\n" SECTION OLD, 3 * VTY_BUFSIZ, "");
+	struct policy_file_old old = {};
+	bool ok = policy_file_ask(text, strlen(text), &old) == POLICY_FILE_OLD_FORMAT &&
+		  old.line == 3;
+
+	XFREE(MTYPE_TMP, text);
+	return ok;
+}
+
 static bool long_name(void)
 {
 	char text[512], name[300];
@@ -380,6 +392,7 @@ int main(int argc, char **argv)
 	check("every file has its answer", ok);
 	check("a cut file is old from the old name on", every_cut());
 	check("the divider is the loader's", divider_of_the_loader());
+	check("a long line in front counts as one", line_behind_a_long_one());
 	check("a length without a text is no file",
 	      policy_file_ask(NULL, 7, NULL) == POLICY_FILE_NOT_THERE);
 	check("a long name is none of them", long_name());

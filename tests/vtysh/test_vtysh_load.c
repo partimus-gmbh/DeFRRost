@@ -1311,6 +1311,8 @@ static bool check_input_refused(bool refuse_old)
 	} cases[] = {
 		{ "", 0, NULL },
 		{ "interface lo\nyang-config json\n{\"frr-policy:policy\": {}}\n", 0, NULL },
+		/* a name in front of the section is a word of a line */
+		{ "! \"import-route-map\": \"A\"\nyang-config json\n{}\n", 0, NULL },
 		{ "interface lo\n\0", 14,
 		  "Could not read the configuration file /etc/frr/frr.conf: it holds a NUL byte" },
 		{ OLD_INPUT, 0,

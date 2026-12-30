@@ -54,6 +54,8 @@ static const struct file_case cases[] = {
 	{ "a file without its last line end", "probe a\nprobe b", .lines = " a b" },
 	{ "an empty file", "" },
 	{ "a policy behind the lines", LINES SECTION NEW, .lines = " a b" },
+	{ "an old name in a line in front of the section",
+	  "! \"import-route-map\": \"A\"\n" LINES SECTION NEW, .lines = " a b" },
 	{ "a NUL byte in a line", "probe a\0 c\nprobe b\n", 19, .lines = " a b" },
 	{ "no file", .place = PLACE_NOWHERE, .answer = POLICY_FILE_NOT_THERE },
 	{ "a file that does not read", .place = PLACE_DIRECTORY,
