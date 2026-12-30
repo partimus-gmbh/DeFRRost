@@ -26,37 +26,64 @@ static void value_free(void *value)
 	XFREE(MTYPE_PIM_POLICY_VALUE, value);
 }
 
+/* An entry of the list takes the address whatever its lengths are. */
+static bool list_takes(const struct policy_prefix_list *list, const struct ipaddr *address)
+{
+	struct prefix host = { .family = ipaddr_family(address) };
+
+	if (IS_IPADDR_V4(address)) {
+		host.prefixlen = IPV4_MAX_BITLEN;
+		host.u.prefix4 = address->ipaddr_v4;
+	} else {
+		host.prefixlen = IPV6_MAX_BITLEN;
+		host.u.prefix6 = address->ipaddr_v6;
+	}
+	return policy_prefix_set_match(list->set, &host, true);
+}
+
 static bool source_address_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct pim_policy_object *obj = object;
+
+	return ipaddr_is_same(&obj->sg->src, value);
 }
 
 static bool group_address_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct pim_policy_object *obj = object;
+
+	return ipaddr_is_same(&obj->sg->grp, value);
 }
 
 static bool source_prefix_list_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	const struct pim_policy_object *obj = object;
+
+	return list_takes(value, &obj->sg->src);
 }
 
 static bool group_prefix_list_holds(const void *value, const struct prefix *prefix,
 				    const void *object)
 {
-	return false;
+	const struct pim_policy_object *obj = object;
+
+	return list_takes(value, &obj->sg->grp);
 }
 
 static bool interface_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct pim_policy_object *obj = object;
+
+	return obj->interface && strmatch(obj->interface->name, value);
 }
 
 static bool source_interface_holds(const void *value, const struct prefix *prefix,
 				   const void *object)
 {
-	return false;
+	const struct pim_policy_object *obj = object;
+
+	return obj->source_interface && strmatch(obj->source_interface->name, value);
 }
 
 const struct policy_condition_type pim_policy_source_address = {
