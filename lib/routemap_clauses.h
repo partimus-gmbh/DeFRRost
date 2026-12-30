@@ -136,6 +136,11 @@ struct routemap_clause {
 	const char *rule;
 	/* ROUTEMAP_DAEMON_*: the daemons that apply it */
 	unsigned int daemons;
+	/*
+	 * Those of them whose rule takes a part of the values alone that the
+	 * leaves of the clause can have. The rule of each other one takes all.
+	 */
+	unsigned int narrow;
 	/* the named object its value names, and that object's type */
 	enum routemap_list_kind list;
 	enum routemap_list_type list_type;
@@ -395,6 +400,13 @@ extern const struct routemap_process *routemap_process_find(const char *name);
 extern void routemap_clauses_daemon_set(unsigned int daemon);
 /* Whether the process applies row, false for a NULL row. */
 extern bool routemap_clause_applied_here(const struct routemap_clause *row);
+/*
+ * Whether another daemon that applies row takes each value of its leaves and
+ * the process does not (routemap_clause.narrow), false for a NULL row.
+ */
+extern bool routemap_clause_narrow_here(const struct routemap_clause *row);
+/* Whether the process has such a clause at all. */
+extern bool routemap_clauses_narrow_here(void);
 /*
  * The runtime check of a clause in the process: false with the reason in
  * errmsg when the process applies row and has not installed its rule (rpki
