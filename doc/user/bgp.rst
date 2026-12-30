@@ -3354,26 +3354,52 @@ been introduced for the express purpose of efficient ES failovers.
 Uplink/Core tracking
 """"""""""""""""""""
 When all the underlay links go down the PE no longer has access to the VxLAN
-overlay. What a server sends to it would be lost, so zebra sets the members of
-the bonds of all ESs down in the kernel, and a port that is no bond itself, and the
-server uses its links to the other PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
+overlay. What a server sends to it would be lost, so zebra keeps the servers off the
+ports of all ESs, as in :ref:`evpn-mh-link-hold`, and they use their links to the other
+PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
 uplink with the following zebra configuration -
 
 .. clicmd:: evpn mh uplink
 
 An uplink counts as good while its interface is up and has a carrier. zebra does
 not look at routes, at BGP sessions or at the peers: an uplink that is up and
-leads nowhere is good. The ports go down when no uplink is good, and stay as
+leads nowhere is good. The ports are held when no uplink is good, and stay as
 they are while one of several is.
 
 With the first uplink that is good again the ports wait for the routes of the
-neighbors, see :ref:`evpn-mh-startup-delay`. An uplink that flaps alone takes the
-ports with it each time.
+neighbors, see :ref:`evpn-mh-startup-delay`. An uplink that flaps alone has the
+servers leave and come back each time. The ports stay held while zebra is away.
 
-A member that was down before stays down afterwards, and so does one with
-``shutdown``. ``show evpn`` and ``show interface`` say that the ports are held.
-The altname ``frr-held-INDEX`` of a held link is described in
-:ref:`evpn-es-filters`. The ports stay down while zebra is away.
+.. _evpn-mh-link-hold:
+
+How a port is held
+""""""""""""""""""
+While a PE has no uplink, and while it is new and has no routes yet, it keeps the
+servers off the ports of its segments:
+
+- **The port is a bond with LACP** (mode ``802.3ad``): what it says in LACP is changed to "out
+  of sync", and the server uses its other links within a second. The link stays up, so a
+  transceiver keeps its light and needs no new training. A filter of zebra at the members does
+  that, ``tc filter show dev IFACE egress`` has it. A server that has no other link sends and
+  gets nothing meanwhile, and its bond still has a carrier.
+- **The port has no LACP**, as a bond in mode ``active-backup`` or a port that is no bond:
+  **nothing happens**, the link stays up. The server can go on sending to this PE, and that is
+  lost for as long as the PE has no uplink. zebra closes a port that serves none of its VLANs
+  by its filters as at any time, so at a segment that is not all-active another PE takes over
+  when it misses the routes of this one.
+- **The port has no LACP and the segment is ``port-active``**: its links are set down, since that
+  is how the mode tells such a server at any time.
+
+So use LACP to the servers where you can. A bond that hears its server by LACP reads "send each
+second" in all it hears, so that the server learns of a hold in time, also with
+``lacp_rate slow``.
+
+``show evpn es ESI`` has the line ``Link hold``: how the port is held, for what, and for how long at
+most (in JSON ``linkHold``, ``linkHoldEffect``, ``linkHeldFor`` and ``linkHoldRemainingSec``, and
+``linkNotHeldFor`` where the port would be held if there was a way). ``show interface`` says
+it of a link that is down for it. Such a link has the altname
+``frr-held-INDEX``, described in :ref:`evpn-es-filters`. One that was down before stays down
+afterwards, and so does one with ``shutdown``.
 
 Proxy advertisements
 """"""""""""""""""""
@@ -3410,9 +3436,9 @@ then on, so it is reached all the time.
 Startup delay
 """""""""""""
 A PE that boots has no routes yet, and what a server sends to it is lost while the
-other PEs of the segment would carry it. So zebra holds the members of the segments'
-bonds down, and a port that is no bond itself, until bgpd has the first routes of its
-EVPN neighbors, and the server uses its links to the other PEs. The startup delay is the longest such wait:
+other PEs of the segment would carry it. So zebra holds the ports of the segments, as in
+:ref:`evpn-mh-link-hold`, until bgpd has the first routes of its EVPN neighbors, and the
+server uses its links to the other PEs. The startup delay is the longest such wait:
 
 .. clicmd:: evpn mh startup-delay (0-3600)
 
@@ -3420,11 +3446,13 @@ In seconds, 180 unless set. 0: the ports are never held for this.
 
 The wait begins when
 
-- the PE is new: it was rebooted, its container has a new network, or the ports were
+- the port is new: the PE was rebooted, its container has a new network, or the port was
   made anew while FRR was stopped. zebra gives a port that serves the altname
-  ``frr-served-INDEX``, INDEX is its own number, and a new zebra that finds one at a
-  port of a segment lets all ports be. So the ports stay as they are when a daemon or
-  all of FRR is restarted.
+  ``frr-served-INDEX``, INDEX is its own number, and a new zebra lets a port be that has
+  it. So the ports stay as they are when a daemon or all of FRR is restarted. Each port
+  is looked at by itself.
+- zebra finds the port held by the zebra before it. If any port shows that the PE did not
+  boot, the wait is 10 seconds at most.
 - an uplink is good again and none was before (``evpn mh uplink``).
 
 It ends with the first of these:
@@ -3457,9 +3485,7 @@ What happens later begins no new wait, also when bgpd ends or loses all its neig
 The segments that are held are not announced. Between the boot and the start of zebra
 the ports are as the network configuration of the host has left them.
 
-``show evpn`` says whether the ports are held and whether the first routes are in,
-``show interface`` has ``startup-delay`` as the reason at the link. One that was
-down before, or has ``shutdown``, stays down afterwards.
+``show evpn`` says whether a port is held for that and whether the first routes are in.
 
 .. _evpn-mh-stop:
 
