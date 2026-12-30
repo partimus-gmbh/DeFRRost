@@ -15,8 +15,11 @@
 #include "lib/libfrr.h"
 #include "lib/network.h"
 #include "lib/printfrr.h"
+#include "lib/privs.h"
 
 #include "zebra/zebra_vown_wire.h"
+
+extern struct zebra_privs_t zserv_privs;
 
 #define FILE_DIR "zebra-virtual-routers"
 /* more than any parent has */
@@ -212,4 +215,41 @@ void zvown_file_each(void (*cb)(const struct zvown_file *file))
 		darr_free(names[i]);
 	}
 	darr_free(names);
+}
+
+/* ---- the settings of a device ---- */
+
+int zvown_sysctl_get(const char *ifname, const char *knob, int *value)
+{
+	char path[MAXPATHLEN];
+	int error = 0;
+	FILE *f;
+
+	snprintfrr(path, sizeof(path), "/proc/sys/net/ipv4/conf/%s/%s", ifname, knob);
+	f = fopen(path, "r");
+	if (!f)
+		return errno;
+	errno = 0;
+	if (fscanf(f, "%d", value) != 1)
+		error = errno ?: EINVAL;
+	fclose(f);
+	return error;
+}
+
+int zvown_sysctl_set(const char *ifname, const char *knob, int value)
+{
+	char path[MAXPATHLEN];
+	int error = 0;
+	FILE *f;
+
+	snprintfrr(path, sizeof(path), "/proc/sys/net/ipv4/conf/%s/%s", ifname, knob);
+	frr_with_privs (&zserv_privs) {
+		f = fopen(path, "w");
+		if (!f || fprintf(f, "%d\n", value) < 0)
+			error = errno;
+		/* what the kernel says of the value comes with the write that this does */
+		if (f && fclose(f) && !error)
+			error = errno;
+	}
+	return error;
 }

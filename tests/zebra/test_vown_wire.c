@@ -97,6 +97,8 @@ static void filter_result(const struct zebra_tc_result *res)
 static uint32_t run_now;
 static bool vrrpd_hangs;
 static bool held_was_open;
+/* a gateway serves beside the one that ends */
+static bool others_serve;
 
 /* the runs that vrrpd was told to end */
 static struct run_told {
@@ -121,7 +123,7 @@ static int word_said(const struct zvown_word *w)
 		for (unsigned int i = 0; i < DEVS; i++)
 			if (kdev[i].there && kdev[i].parent && kdev[i].up && kdev[i].carrier &&
 			    kdev[i].addrs[0].used)
-				held_was_open = true;
+				held_was_open = !others_serve || held_was_open;
 		break;
 	case VOWN_ACT_SHUT:
 		n_shut++;
@@ -227,7 +229,9 @@ static bool no_file(ifindex_t parent)
 /* The world anew, and with it zebra. The kernel can keep what it has */
 static void zebra_again(bool kernel_too)
 {
-	(void)rest();
+	/* one that is killed does nothing more */
+	if (kernel_too)
+		(void)rest();
 	zvown_terminate();
 	darr_free(queue);
 	darr_free(said);
@@ -934,6 +938,532 @@ static void vrrpd_speaks(void)
 	result("and the gateway serves", master() && serves(DEV, "10.0.0.1/24"));
 }
 
+/* ---- the devices that zebra makes ---- */
+
+#define VRF_RED 14
+static const char group_a[] = "/dev1/1/ipv4", group_b[] = "/dev1/2/ipv6";
+static const char v4[] = "198.51.100.1/24", v6[] = "fe80::1/64";
+
+static struct zvown_want *group_add(struct zvown_want **wants, const char *name, uint8_t number,
+				    const struct ethaddr *mac, const char *a)
+{
+	struct zvown_want *w = darr_appendz(*wants);
+
+	strlcpy(w->name, name, sizeof(w->name));
+	w->group = number;
+	w->want.able = w->want.make = true;
+	w->want.vrid = number;
+	w->want.ipv6 = !!strstr(name, "ipv6");
+	w->want.n = 1;
+	w->want.leg[0].mac = *mac;
+	*darr_append(w->addrs[0]) = addr(a);
+	w->priority = 100;
+	return w;
+}
+
+/* All that is on the parent, which is an ordinary interface: no bridge has an entry */
+static void groups_are(struct zvown_want *wants)
+{
+	zvown_configure(SVI, 0, 0, wants);
+	zvown_configured();
+	for (unsigned int i = 0; i < darr_len(wants); i++)
+		for (unsigned int l = 0; l < VOWN_LEGS; l++)
+			darr_free(wants[i].addrs[l]);
+	darr_free(wants);
+}
+
+static void group_is(vrf_id_t vrf)
+{
+	struct zvown_want *wants = NULL;
+
+	group_add(&wants, group_a, 1, &mac_a, v4)->want.vrf = vrf;
+	groups_are(wants);
+}
+
+static bool group_role(const char *name, enum vown_role role)
+{
+	const struct vown_elect *e;
+
+	(void)rest();
+	e = zvown_elect(SVI, name);
+	if (!e || !e->run)
+		return false;
+	zvown_role(SVI, e->run, role, "");
+	return rest();
+}
+
+static bool group_master(const char *name)
+{
+	return group_role(name, VOWN_BACKUP) && group_role(name, VOWN_MASTER);
+}
+
+/* The device that zebra made with the MAC, 0: none, or more */
+static ifindex_t made_with(const struct ethaddr *mac)
+{
+	ifindex_t found = 0;
+
+	for (unsigned int i = MADE; i < DEVS; i++)
+		if (kdev[i].there && !memcmp(&kdev[i].mac, mac, ETH_ALEN)) {
+			if (found)
+				return 0;
+			found = i;
+		}
+	return found;
+}
+
+static bool made_closed(const struct ethaddr *mac)
+{
+	ifindex_t i = made_with(mac);
+
+	return i && kdev[i].up && held(i) && !kdev[i].addrs[0].used &&
+	       filter_in(SVI, mac->octet[5]);
+}
+
+static bool made_serves(const struct ethaddr *mac, const char *a)
+{
+	ifindex_t i = made_with(mac);
+
+	return i && kdev[i].up && kdev[i].carrier && !kdev[i].reasons && has(i, a) &&
+	       !filter_in(SVI, mac->octet[5]);
+}
+
+static bool none_made(void)
+{
+	for (unsigned int i = MADE; i < DEVS; i++)
+		if (kdev[i].there)
+			return false;
+	return true;
+}
+
+static void groups_begin(void)
+{
+	zebra_again(true);
+	n_made = n_deleted = n_up = n_entry = 0;
+	for (unsigned int i = 0; i < DEVS; i++)
+		kdev[i].arp_ignore = kdev[i].rp_filter = 0;
+	zvown_start();
+	zvown_session();
+}
+
+static bool shows_refusal(const struct ethaddr *mac, const char *text)
+{
+	char why[256] = "";
+
+	return zvown_trouble(SVI, mac, why, sizeof(why)) && strstr(why, text);
+}
+
+static void a_group(void)
+{
+	ifindex_t dev, before;
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	result("zebra makes the device of a group, and holds it before it is up",
+	       rest() && made_closed(&mac_a) && n_made == 1 && n_up == 1 && n_run == 1 &&
+		       !up_was_open);
+	dev = made_with(&mac_a);
+	result("a master on an ordinary interface serves without an entry of a bridge",
+	       group_master(group_a) && made_serves(&mac_a, v4) && n_open == 1 && !n_entry);
+	result("its device and the interface answer for their own addresses alone",
+	       kdev[dev].arp_ignore == 1 && kdev[SVI].arp_ignore == 1);
+	group_is(VRF_RED);
+	result("the interface is in another VRF: the device is made anew there",
+	       rest() && n_deleted == 1 && n_made == 2 && made_closed(&mac_a) &&
+		       kdev[made_with(&mac_a)].vrf == VRF_RED && n_held == 1);
+	result("and serves", group_master(group_a) && made_serves(&mac_a, v4));
+	groups_are(NULL);
+	result("a group goes with its device, and nothing is left",
+	       rest() && none_made() && !filter_in(SVI, 1) && no_file(SVI) && !zvown_count());
+	result("the interface keeps its setting", kdev[SVI].arp_ignore == 1);
+
+	/* what the operator has set counts */
+	groups_begin();
+	kdev[0].arp_ignore = 2;
+	group_is(VRF_DEFAULT);
+	(void)rest();
+	dev = made_with(&mac_a);
+	kdev[dev].rp_filter = 1;
+	result("a setting for all is enough for ARP",
+	       group_master(group_a) && !kdev[dev].arp_ignore && !kdev[SVI].arp_ignore);
+	result("a strict reverse path filter is made loose on the device",
+	       kdev[dev].rp_filter == 2 && !kdev[SVI].rp_filter);
+	kdev[0].arp_ignore = 0;
+
+	/* by hand */
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	kdev[dev].up = kdev[dev].carrier = false;
+	tell_link(dev);
+	result("a device that somebody sets down is set up again",
+	       rest() && made_serves(&mac_a, v4) && made_with(&mac_a) == dev);
+	(void)group_role(group_a, VOWN_BACKUP);
+	kdev[dev].up = false;
+	tell_link(dev);
+	result("also one that is held", rest() && made_closed(&mac_a) && !up_was_open);
+	(void)group_role(group_a, VOWN_MASTER);
+	macvlan_gone(dev);
+	result("one that somebody deletes is made anew",
+	       rest() && made_closed(&mac_a) && group_master(group_a) && made_serves(&mac_a, v4));
+	before = n_made;
+	dev = made_with(&mac_a);
+	kdev[dev].mac = mac_b;
+	tell_link(dev);
+	result("one that gets another MAC goes, and another one is made",
+	       rest() && !made_with(&mac_b) && made_closed(&mac_a) &&
+		       n_made == (unsigned int)before + 1);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	kdev[dev].vrf = VRF_RED;
+	tell_link(dev);
+	result("one that is put into another VRF as well",
+	       rest() && made_closed(&mac_a) && kdev[made_with(&mac_a)].vrf == VRF_DEFAULT &&
+		       group_master(group_a) && made_serves(&mac_a, v4));
+	groups_are(NULL);
+	result("and nothing is left of all of them", rest() && none_made() && no_file(SVI));
+}
+
+static bool group_closed(void)
+{
+	return made_closed(&mac_a);
+}
+
+static bool group_serves(void)
+{
+	return made_serves(&mac_a, v4);
+}
+
+static void a_group_refused(void)
+{
+	struct ethaddr mac = mac_a;
+
+	groups_begin();
+	refuse[R_LINK] = 1;
+	refuse_errno = ENFILE;
+	group_is(VRF_DEFAULT);
+	(void)goes_on(20);
+	result("a device that can not be made is told of",
+	       !n_made && shows_refusal(&mac_a, "the device") && !n_run);
+	result("and tried again", rest_until(group_closed, 3000) && !shows_refusal(&mac_a, ""));
+	(void)group_role(group_a, VOWN_BACKUP);
+	sysctls_refused = true;
+	(void)group_role(group_a, VOWN_MASTER);
+	result("a setting that is refused keeps the device closed, and is told of",
+	       held(made_with(&mac)) && !n_open &&
+		       shows_refusal(&mac_a, "an address for 00:00:5e:00:01:01 (Read-only"));
+	sysctls_refused = false;
+	result("until it is taken", rest_until(group_serves, 3000));
+	refuse[R_LINK] = 1;
+	refuse_errno = EPERM;
+	groups_are(NULL);
+	result("a refused deletion is tried again",
+	       rest_until(none_made, 3000) && no_file(SVI) && nothing_left(SVI, 1));
+}
+
+/* zebra is another one, and the kernel has done what the one before asked for */
+static void zebra_is_killed(bool file)
+{
+	while (darr_len(queue))
+		kernel_does();
+	darr_free(said);
+	zebra_again(false);
+	/* the next one reads what is there */
+	for (unsigned int i = 0; i < DEVS; i++) {
+		struct interface *ifp = kdev[i].there ? kdev[i].ifp : NULL;
+		struct connected *c;
+
+		/* the one before may not have read that it went */
+		if (!kdev[i].there)
+			tell_link(i);
+		if (!ifp || !kdev[i].parent)
+			continue;
+		tell_link(i);
+		while ((c = if_connected_first(ifp->connected))) {
+			if_connected_del(ifp->connected, c);
+			connected_free(&c);
+		}
+		for (unsigned int a = 0; a < array_size(kdev[i].addrs); a++)
+			if (kdev[i].addrs[a].used)
+				tell_addr(i, &kdev[i].addrs[a].p, true);
+	}
+	if (!file)
+		(void)zvown_file_write(SVI, NULL);
+	zvown_start();
+	zvown_session();
+}
+
+static void ipv6_group_is(void)
+{
+	struct zvown_want *wants = NULL;
+
+	group_add(&wants, group_b, 2, &mac_b, v6);
+	groups_are(wants);
+}
+
+/* The kernel answers an ARP request on each device that it reaches, for any address it has */
+static void quiet_for_arp(void)
+{
+	groups_begin();
+	ipv6_group_is();
+	result("a device without an IPv4 address answers for none either",
+	       group_master(group_b) && kdev[made_with(&mac_b)].arp_ignore == 1 &&
+		       !kdev[SVI].arp_ignore);
+	groups_are(NULL);
+	(void)rest();
+}
+
+static bool link_is_asked(void)
+{
+	for (unsigned int i = 0; i < darr_len(queue); i++)
+		if (queue[i].kind == R_LINK)
+			return true;
+	return false;
+}
+
+static void a_group_restarts(void)
+{
+	ifindex_t dev;
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	zebra_is_killed(true);
+	result("a new zebra closes the device that the one before has made",
+	       rest() && made_closed(&mac_a));
+	group_is(VRF_DEFAULT);
+	result("and goes on with it",
+	       group_master(group_a) && made_serves(&mac_a, v4) && made_with(&mac_a) == dev);
+	zebra_is_killed(true);
+	groups_are(NULL);
+	result("or deletes it, when no group has it any more",
+	       rest() && none_made() && no_file(SVI));
+
+	/* killed when the request was out: the file has no ifindex */
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	for (unsigned int i = 0; i < 200 && !link_is_asked(); i++)
+		(void)goes_on(1);
+	zebra_is_killed(true);
+	result("a device that was made for a zebra that is gone is held",
+	       made_with(&mac_a) && rest() && made_closed(&mac_a));
+	groups_are(NULL);
+	result("and deleted without a group", rest() && none_made() && no_file(SVI));
+
+	/* the same behind a VRF: the file has the ifindex of the one that went */
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	group_is(VRF_RED);
+	for (unsigned int i = 0; i < 200 && n_made < 2; i++)
+		(void)goes_on(1);
+	zebra_is_killed(true);
+	groups_are(NULL);
+	result("one that was made in the place of another one, too",
+	       rest() && n_made == 2 && none_made() && no_file(SVI));
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	zebra_is_killed(false);
+	group_is(VRF_DEFAULT);
+	result("without a file a device with a name of zebra's is taken for one of its own",
+	       rest() && made_closed(&mac_a) && n_made == 1 && group_master(group_a));
+	groups_are(NULL);
+	result("and goes with the group", rest() && none_made() && no_file(SVI));
+
+	/* a MAC that nobody wants */
+	zebra_again(true);
+	next_name = "frr-v7";
+	macvlan_new(DEV, SVI, mac_b, true);
+	next_name = NULL;
+	zvown_start();
+	group_is(VRF_DEFAULT);
+	groups_are(NULL);
+	result("the name alone makes no device zebra's", rest() && kdev[DEV].there && none_made());
+}
+
+static void groups_together(void)
+{
+	struct zvown_want *wants = NULL, *w;
+	struct prefix p = addr("198.51.100.1/32");
+	ifindex_t dev;
+
+	groups_begin();
+	group_add(&wants, group_a, 1, &mac_a, v4);
+	group_add(&wants, group_b, 2, &mac_b, v6);
+	groups_are(wants);
+	result("two groups on one interface have a device each",
+	       rest() && made_closed(&mac_a) && made_closed(&mac_b) && n_made == 2);
+	result("and each is elected for by itself",
+	       group_master(group_b) && made_closed(&mac_a) && made_serves(&mac_b, v6) &&
+		       group_master(group_a) && made_serves(&mac_a, v4));
+	others_serve = true;
+	group_is(VRF_DEFAULT);
+	result("one goes, the other one stays",
+	       rest() && !made_with(&mac_b) && made_serves(&mac_a, v4));
+	others_serve = false;
+
+	/* an election with two devices */
+	groups_begin();
+	wants = NULL;
+	w = group_add(&wants, group_b, 2, &mac_b, v6);
+	w->want.n = 2;
+	w->want.leg[1].mac = mac_a;
+	*darr_append(w->addrs[1]) = addr(v4);
+	groups_are(wants);
+	(void)rest();
+	dev = made_with(&mac_b);
+	kaddr_put(&kdev[dev], &p);
+	tell_addr(dev, &p, true);
+	result("an address of a group is on none but its own device",
+	       rest() && !kaddr_find(&kdev[dev], &p));
+	result("IPv4 over IPv6: both devices serve",
+	       group_master(group_b) && made_serves(&mac_b, v6) && made_serves(&mac_a, v4) &&
+		       kdev[SVI].arp_ignore == 1);
+	groups_are(NULL);
+	result("and go", rest() && none_made() && no_file(SVI));
+}
+
+/* A macvlan that was there before the group */
+static void a_group_on_the_operators(void)
+{
+	ifindex_t dev;
+
+	groups_begin();
+	macvlan_new(DEV, SVI, mac_a, true);
+	group_is(VRF_DEFAULT);
+	result("a macvlan of the operator's with the MAC is taken",
+	       rest() && held(DEV) && !n_made && group_master(group_a) && kdev[DEV].carrier &&
+		       has(DEV, v4));
+	result("its own settings are let be, the interface answers for its own address",
+	       !kdev[DEV].arp_ignore && kdev[SVI].arp_ignore == 1);
+	groups_are(NULL);
+	result("and left without a hold and an address",
+	       rest() && kdev[DEV].there && !kdev[DEV].reasons && !has(DEV, v4) && no_file(SVI));
+
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	macvlan_gone(DEV);
+	result("zebra makes one when it goes",
+	       rest() && made_closed(&mac_a) && group_master(group_a) && made_serves(&mac_a, v4));
+	dev = made_with(&mac_a);
+	macvlan_new(DEV, SVI, mac_a, false);
+	result("one that comes beside it changes nothing",
+	       rest() && made_with(&mac_a) == dev && made_serves(&mac_a, v4) && !kdev[DEV].reasons);
+	groups_are(NULL);
+	result("the group goes, and with it the one that zebra made alone",
+	       rest() && none_made() && kdev[DEV].there && !kdev[DEV].reasons && no_file(SVI));
+}
+
+/* zebra has asked for the device, and the kernel has made it: it is not up yet */
+static void just_made(void)
+{
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	for (unsigned int i = 0; i < 200 && !n_made; i++)
+		(void)goes_on(1);
+}
+
+/* The step has one device for each MAC, zebra's is the one that goes */
+static void two_for_a_group(void)
+{
+	static const struct ethaddr *const macs[] = { &mac_a, &mac_b };
+	struct zvown_want *wants = NULL;
+	ifindex_t dev;
+
+	just_made();
+	macvlan_new(DEV, SVI, mac_a, true);
+	result("the operator's is up before that of zebra: it is taken, the other one goes",
+	       rest() && none_made() && n_deleted == 1 && held(DEV) && group_master(group_a) &&
+		       kdev[DEV].carrier && has(DEV, v4));
+	just_made();
+	macvlan_new(DEV, SVI, mac_a, true);
+	zebra_is_killed(true);
+	group_is(VRF_DEFAULT);
+	result("the same when zebra is killed in between",
+	       rest() && none_made() && held(DEV) && group_master(group_a) && has(DEV, v4));
+	groups_are(NULL);
+	(void)rest();
+
+	/* the kernel lets one that is down have a MAC that another one has */
+	groups_begin();
+	group_add(&wants, group_a, 1, macs[0], v4);
+	group_add(&wants, group_b, 2, macs[1], v6);
+	groups_are(wants);
+	(void)rest();
+	dev = made_with(macs[1]);
+	kdev[dev].up = kdev[dev].carrier = false;
+	kdev[dev].mac = *macs[0];
+	tell_link(dev);
+	result("one that gets the MAC of another group goes, and is made anew",
+	       rest() && made_closed(macs[0]) && made_closed(macs[1]) && n_made == 3 &&
+		       n_deleted == 1);
+	groups_are(NULL);
+	(void)rest();
+
+	/* and that while no zebra runs, with the operator's one up on it */
+	groups_begin();
+	macvlan_new(DEV, SVI, mac_a, true);
+	wants = NULL;
+	group_add(&wants, group_a, 1, macs[0], v4);
+	group_add(&wants, group_b, 2, macs[1], v6);
+	groups_are(wants);
+	for (unsigned int i = 0;
+	     i < 200 && !(made_with(macs[1]) && filter_in(SVI, macs[1]->octet[5])); i++)
+		(void)goes_on(1);
+	dev = made_with(macs[1]);
+	kdev[dev].up = kdev[dev].carrier = false;
+	kdev[dev].mac = *macs[0];
+	zebra_is_killed(true);
+	groups_are(NULL);
+	result("one that has got it while zebra was away: nothing is left of the MAC it had",
+	       rest() && none_made() && !filter_in(SVI, mac_a.octet[5]) &&
+		       !filter_in(SVI, mac_b.octet[5]) && no_file(SVI));
+}
+
+static void set_up_in_order(void)
+{
+	ifindex_t dev;
+
+	groups_begin();
+	refuse[R_HOLD] = 1000;
+	refuse_errno = EPERM;
+	group_is(VRF_DEFAULT);
+	(void)goes_on(100);
+	dev = made_with(&mac_a);
+	result("a device whose hold is refused is not set up", dev && !kdev[dev].up);
+	refuse[R_HOLD] = 0;
+	result("until it is taken", rest_until(group_closed, 3000));
+
+	just_made();
+	dev = made_with(&mac_a);
+	for (unsigned int i = 0; i < 200 && !kdev[dev].up; i++)
+		(void)goes_on(1);
+	kdev[dev].up = false;
+	tell_link(dev);
+	result("one that is set down before zebra has the answer is set up again",
+	       rest() && made_closed(&mac_a));
+	groups_are(NULL);
+	(void)rest();
+}
+
+static void a_group_without_a_file(void)
+{
+	directory_full(true);
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)goes_on(40);
+	result("no device is made that can not be written down",
+	       !n_made && shows_refusal(&mac_a, "zebra does not ask for the device"));
+	directory_full(false);
+	result("it is made once it can be", rest_until(group_closed, 3000));
+	groups_are(NULL);
+	(void)rest();
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 int main(int argc, char **argv)
@@ -965,6 +1495,7 @@ int main(int argc, char **argv)
 	zvrf = zebra_vrf_alloc(vrf);
 	table_manager_enable(zvrf);
 	vrf_enable(vrf);
+	(void)vrf_get(VRF_RED, "red");
 	if_netlink_unset_frr_protodown_r_bit();
 
 	hook_register(zvown_word, word_said);
@@ -989,6 +1520,15 @@ int main(int argc, char **argv)
 	zebra_ends_now();
 	vrrpd_goes();
 	vrrpd_speaks();
+	a_group();
+	a_group_refused();
+	quiet_for_arp();
+	a_group_restarts();
+	groups_together();
+	a_group_on_the_operators();
+	two_for_a_group();
+	set_up_in_order();
+	a_group_without_a_file();
 	/* the number is the last thing: no run begins behind it */
 	last_number();
 
@@ -996,6 +1536,8 @@ int main(int argc, char **argv)
 	result("each device was in the file before the first request about it", !file_was_late);
 	result("no device was open that was not whole", !open_was_not_whole);
 	result("no goodbye went before the hold", !held_was_open);
+	result("no device was set up without a hold", !up_was_open);
+	result("no device of the operator's was deleted", !foreign_deleted);
 
 	snprintfrr(cmd, sizeof(cmd), "rm -r %s", dir);
 	if (system(cmd))

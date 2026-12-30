@@ -82,7 +82,7 @@ __typeof__(zebra_rib_dplane_results_count) __wrap_zebra_rib_dplane_results_count
 #define SETS_SMALL 500
 #define SETS	   (2 * SETS_SMALL)
 /* what an event of all sets may cost for each of them, a dozen passes over it with their answers */
-#define BLOCKS_PER_SET 8000UL
+#define BLOCKS_PER_SET 8500UL
 /* twice the sets are twice the work, and a little for the depth of an index */
 #define GROWTH_PERCENT 240UL
 

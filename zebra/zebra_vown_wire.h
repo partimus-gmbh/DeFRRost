@@ -42,6 +42,8 @@ struct zvown_want {
 	char name[ZVOWN_NAMSIZ]; /* no two on one parent have the same */
 	/* for vrrpd's show alone: the gateway of /services that it is for */
 	char vpls[ZAPI_SVC_NAMSIZ], tenant[ZAPI_SVC_NAMSIZ], set[ZAPI_SVC_NAMSIZ];
+	/* or the number of the group of /vrrp on the parent, 0: it is no group's */
+	uint8_t group;
 	/* without the numbers of the lists, the ifindexes and soft: they are filled in here */
 	struct vown_want want;
 	struct prefix *addrs[VOWN_LEGS]; /* darr */
@@ -94,6 +96,7 @@ extern void zvown_addr_told(ifindex_t ifindex, const struct prefix *p, bool pres
 /* The answers to requests. True: it was one of the owner's */
 extern bool zvown_look_answer(const struct zebra_dplane_ctx *ctx);
 extern bool zvown_addr_answer(const struct zebra_dplane_ctx *ctx);
+extern void zvown_link_answer(const struct zebra_dplane_ctx *ctx);
 /* Of the hooks of zebra_tc.h */
 extern int zvown_filter_answer(const struct zebra_tc_result *r);
 extern int zvown_filter_told(const struct zebra_tc_filter_event *ev);
@@ -156,7 +159,7 @@ extern void zvown_show(struct vty *vty, struct json_object *json);
 /* ---- the files, zebra_vown_file.c ---- */
 
 struct zvown_file_dev {
-	ifindex_t ifindex;
+	ifindex_t ifindex; /* 0: of one that zebra made, or was about to, and not heard of */
 	struct ethaddr mac;
 	char name[IFNAMSIZ]; /* empty: not known */
 	bool made;
@@ -193,6 +196,10 @@ extern void zvown_file_free(struct zvown_file *file);
 extern int zvown_file_write(ifindex_t parent, const char *text);
 /* Each file that there is, one that is not whole is told of and left */
 extern void zvown_file_each(void (*cb)(const struct zvown_file *file));
+
+/* net.ipv4.conf.IFNAME.KNOB, of the kernel. 0 or the errno */
+extern int zvown_sysctl_get(const char *ifname, const char *knob, int *value);
+extern int zvown_sysctl_set(const char *ifname, const char *knob, int value);
 
 #ifdef __cplusplus
 }

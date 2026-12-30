@@ -2091,7 +2091,8 @@ tests_zebra_test_vown_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqu
 	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_ctx_get_req_id \
 	-Wl,--wrap=dplane_ctx_get_intf_pd_seq -Wl,--wrap=zfdb_gw_ask \
 	-Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_count -Wl,--wrap=zfdb_gw_pass_ends \
-	-Wl,--wrap=zebra_tc_filters_known_on
+	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=dplane_macvlan_ask \
+	-Wl,--wrap=zvown_sysctl_get -Wl,--wrap=zvown_sysctl_set
 tests_zebra_test_vown_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

@@ -25,6 +25,9 @@ __typeof__(zfdb_gw_ask) __wrap_zfdb_gw_ask;
 __typeof__(zfdb_gw_find) __wrap_zfdb_gw_find;
 __typeof__(zfdb_gw_pass_ends) __wrap_zfdb_gw_pass_ends;
 __typeof__(zfdb_gw_count) __wrap_zfdb_gw_count;
+__typeof__(dplane_macvlan_ask) __wrap_dplane_macvlan_ask;
+__typeof__(zvown_sysctl_get) __wrap_zvown_sysctl_get;
+__typeof__(zvown_sysctl_set) __wrap_zvown_sysctl_set;
 
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
@@ -37,7 +40,9 @@ static int no_results(struct dplane_ctx_list_head *ctxs)
 static void filter_event(const struct zebra_tc_filter_event *ev);
 static void filter_result(const struct zebra_tc_result *res);
 
-#define DEVS 16
+#define DEVS 64
+/* the devices that zebra makes have the ifindexes from here on, and no other one */
+#define MADE 12
 #define BIT  (1u << FRR_PROTODOWN_REASON_DEFAULT_BIT)
 
 struct kaddr {
@@ -51,7 +56,12 @@ static struct kdev {
 	ifindex_t parent;
 	struct ethaddr mac;
 	bool up, down, carrier;
+	bool made;   /* by zebra: from MADE on */
+	bool let_go; /* its hold was asked to go last */
+	vrf_id_t vrf;
 	uint32_t reasons;
+	/* of net.ipv4.conf, those of "all" are the ones of the device 0 */
+	int arp_ignore, rp_filter;
 	struct kaddr addrs[4];
 	struct interface *ifp;
 } kdev[DEVS];
@@ -71,7 +81,7 @@ static struct {
 	struct zfdb_gw gw[256];
 } entries[3];
 
-enum rkind { R_HOLD, R_LOOK, R_ADDR, R_FILTER };
+enum rkind { R_HOLD, R_LOOK, R_ADDR, R_FILTER, R_LINK };
 
 struct request {
 	enum rkind kind;
@@ -81,6 +91,7 @@ struct request {
 	struct prefix p;
 	uint32_t handle;
 	struct ethaddr mac;
+	struct dplane_macvlan_ask link;
 };
 
 /* the queue to the kernel, and what it says: a message or an answer */
@@ -89,7 +100,7 @@ static struct request *queue; /* darr */
 struct says {
 	struct request r;
 	bool answer;
-	bool ok, down, carrier;
+	bool ok, down, carrier, up;
 	int error;
 	uint32_t reasons;
 	/* of a message about an address or a filter: it is there */
@@ -98,7 +109,13 @@ struct says {
 static struct says *said; /* darr */
 
 /* faults: the next so many of a kind are refused, with that */
-static int refuse[R_FILTER + 1], refuse_errno;
+static int refuse[R_LINK + 1], refuse_errno;
+/* a sysctl can not be set */
+static bool sysctls_refused;
+/* the kernel makes devices with the MAC all the same, one of them can be up */
+static unsigned int n_made, n_deleted, n_up;
+/* one of the operator's was asked to go, or one was set up without a hold */
+static bool foreign_deleted, up_was_open;
 /* the entries that are to come are refused */
 static bool entry_refused;
 /* the entries of BRIDGE are the owner's alone, so each has its line */
@@ -147,6 +164,14 @@ static void ask_kernel(const struct request *r)
 	ifindex_t parent = r->kind == R_FILTER ? r->ifindex : kdev[r->ifindex].parent;
 	char name[128];
 
+	if (r->kind == R_LINK) {
+		snprintfrr(name, sizeof(name), " %pEA made ", &r->mac);
+		if (r->link.act == DPLANE_MACVLAN_MAKE && !strstr(file_now(r->link.parent), name))
+			file_was_silent = true;
+		*darr_append(queue) = *r;
+		return;
+	}
+
 	if (r->kind == R_FILTER) {
 		for (unsigned int i = 0; i < darr_len(numbers); i++)
 			number_twice = number_twice || numbers[i] == r->number;
@@ -162,7 +187,7 @@ static void ask_kernel(const struct request *r)
 	if (!parent)
 		n_foreign++;
 	else if (!strstr(file_now(parent), name) && (r->kind != R_HOLD || !r->on) &&
-		 r->kind != R_LOOK && (r->kind != R_ADDR || r->on))
+		 r->kind != R_LOOK && ((r->kind != R_ADDR && r->kind != R_FILTER) || r->on))
 		file_was_late = true;
 	if (parent && r->on && r->kind == R_ADDR) {
 		const struct ethaddr *mac = &kdev[r->ifindex].mac;
@@ -200,7 +225,7 @@ static struct interface *if_new(ifindex_t ifindex, enum zebra_iftype type)
 }
 
 static struct zebra_dplane_ctx *reading(ifindex_t ifindex, bool ok, bool down, uint32_t reasons,
-					bool carrier)
+					bool carrier, bool up)
 {
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
@@ -209,7 +234,7 @@ static struct zebra_dplane_ctx *reading(ifindex_t ifindex, bool ok, bool down, u
 	dplane_ctx_set_ifp_protodown_set(ctx, ok);
 	dplane_ctx_set_ifp_protodown(ctx, down);
 	dplane_ctx_set_ifp_rc_bitfield(ctx, reasons);
-	dplane_ctx_set_ifp_flags(ctx, IFF_UP | (carrier ? IFF_LOWER_UP : 0));
+	dplane_ctx_set_ifp_flags(ctx, (up ? IFF_UP : 0) | (carrier ? IFF_LOWER_UP : 0));
 	return ctx;
 }
 
@@ -254,8 +279,10 @@ static void tell_link(ifindex_t ifindex)
 	memcpy(ifp->hw_addr, &k->mac, ETH_ALEN);
 	ifp->hw_addr_len = ETH_ALEN;
 	record(ifindex);
+	if (ifp->vrf->vrf_id != k->vrf)
+		if_update_to_new_vrf(ifp, k->vrf);
 	zvown_link_told(ifindex);
-	ctx = reading(ifindex, true, k->down, k->reasons, k->carrier);
+	ctx = reading(ifindex, true, k->down, k->reasons, k->carrier, k->up);
 	zvown_hold_told(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -396,6 +423,86 @@ static void whole_check(const struct request *r)
 		open_was_not_whole = true;
 }
 
+static void kernel_makes(const struct request *r, struct says *s)
+{
+	char name[IFNAMSIZ];
+	/* as the kernel does: an ifindex is not given again before all others were */
+	static ifindex_t last = MADE - 1;
+	unsigned int n = 0;
+	ifindex_t i = last;
+
+	do {
+		i = i + 1 < DEVS ? i + 1 : MADE;
+		assert(i != last);
+	} while (kdev[i].there);
+	last = i;
+	do {
+		bool used = false;
+
+		snprintfrr(name, sizeof(name), "frr-v%u", n++);
+		for (unsigned int k = 0; k < DEVS; k++)
+			used = used ||
+			       (kdev[k].there && kdev[k].ifp && strmatch(kdev[k].ifp->name, name));
+		if (!used)
+			break;
+	} while (true);
+	assert(strmatch(r->link.name, "frr-v%d"));
+	kdev[i] = (struct kdev){
+		.there = true,
+		.made = true,
+		.parent = r->link.parent,
+		.mac = r->link.mac,
+		.vrf = r->link.master,
+	};
+	next_name = name;
+	if_new(i, ZEBRA_IF_MACVLAN);
+	next_name = NULL;
+	/* zebra does not know of it before it reads the message */
+	zebra_ns_unlink_ifp(kdev[i].ifp);
+	if_set_index(kdev[i].ifp, IFINDEX_INTERNAL);
+	s->r.ifindex = i;
+	n_made++;
+}
+
+/* One with the MAC is up on the parent already */
+static bool mac_in_use(ifindex_t ifindex)
+{
+	for (unsigned int i = 0; i < DEVS; i++)
+		if (i != (unsigned int)ifindex && kdev[i].there && kdev[i].up &&
+		    kdev[i].parent == kdev[ifindex].parent &&
+		    !memcmp(&kdev[i].mac, &kdev[ifindex].mac, ETH_ALEN))
+			return true;
+	return false;
+}
+
+static void kernel_link(const struct request *r, struct says *s)
+{
+	struct kdev *k = &kdev[r->ifindex];
+
+	if (r->link.act == DPLANE_MACVLAN_MAKE) {
+		kernel_makes(r, s);
+		return;
+	}
+	if (!k->there) {
+		s->ok = false;
+		s->error = ENODEV;
+		return;
+	}
+	if (r->link.act == DPLANE_MACVLAN_UP) {
+		n_up++;
+		s->ok = !mac_in_use(r->ifindex);
+		s->error = s->ok ? 0 : EADDRINUSE;
+		k->up = s->ok;
+		k->carrier = k->up && !k->down;
+		up_was_open = up_was_open ||
+			      (k->carrier && !k->let_go && filter_in(k->parent, k->mac.octet[5]));
+		return;
+	}
+	foreign_deleted = foreign_deleted || !k->made;
+	n_deleted++;
+	*k = (struct kdev){ .ifp = k->ifp };
+}
+
 /* The kernel does the next request, tells everybody of it and answers */
 static void kernel_does(void)
 {
@@ -408,13 +515,17 @@ static void kernel_does(void)
 		refuse[r.kind]--;
 		s.ok = false;
 		s.error = refuse_errno;
+	} else if (r.kind == R_LINK) {
+		kernel_link(&r, &s);
+		k = &kdev[s.r.ifindex];
 	} else if (!k->there) {
 		s.ok = false;
 		s.error = ENODEV;
 	} else if (r.kind == R_HOLD) {
 		k->reasons = (k->reasons & ~r.mask) | (r.value & r.mask);
+		k->let_go = !r.on;
 		k->down = r.on || k->reasons;
-		k->carrier = !k->down;
+		k->carrier = !k->down && (k->up || !k->made);
 	} else if (r.kind == R_ADDR) {
 		struct kaddr *ka = kaddr_find(k, &r.p);
 
@@ -441,6 +552,7 @@ static void kernel_does(void)
 	s.there = r.on;
 	s.down = k->down;
 	s.carrier = k->carrier;
+	s.up = k->up;
 	s.reasons = k->reasons;
 	a = s;
 	a.answer = true;
@@ -469,8 +581,17 @@ static void answer(const struct says *s)
 
 	number_said = r->number;
 	if (r->kind == R_LOOK) {
-		ctx = reading(r->ifindex, s->ok, s->down, s->reasons, s->carrier);
+		ctx = reading(r->ifindex, s->ok, s->down, s->reasons, s->carrier, s->up);
 		(void)zvown_look_answer(ctx);
+		dplane_ctx_fini(&ctx);
+	} else if (r->kind == R_LINK) {
+		ctx = dplane_ctx_alloc();
+		dplane_ctx_set_op(ctx, DPLANE_OP_MACVLAN);
+		dplane_ctx_set_status(ctx, s->ok ? ZEBRA_DPLANE_REQUEST_SUCCESS
+						 : ZEBRA_DPLANE_REQUEST_FAILURE);
+		dplane_ctx_set_errno(ctx, s->error);
+		*(struct dplane_macvlan_ask *)dplane_ctx_get_macvlan(ctx) = r->link;
+		zvown_link_answer(ctx);
 		dplane_ctx_fini(&ctx);
 	} else if (r->kind == R_ADDR) {
 		ctx = dplane_ctx_alloc();
@@ -507,10 +628,12 @@ static void message(const struct says *s)
 
 		record(r->ifindex);
 		zvown_link_told(r->ifindex);
-		ctx = reading(r->ifindex, true, s->down, s->reasons, s->carrier);
+		ctx = reading(r->ifindex, true, s->down, s->reasons, s->carrier, s->up);
 		zvown_hold_told(ctx);
 		dplane_ctx_fini(&ctx);
-	} else if (r->kind == R_ADDR)
+	} else if (r->kind == R_LINK)
+		tell_link(r->ifindex);
+	else if (r->kind == R_ADDR)
 		tell_addr(r->ifindex, &r->p, s->there);
 	else
 		tell_filter(r->ifindex, r->handle, r->on ? &r->mac : NULL, s->there);
@@ -553,6 +676,48 @@ enum zebra_dplane_result __wrap_dplane_intf_addr_request(const struct interface 
 				      .number = req_id,
 				      .p = *ifc->address });
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_macvlan_ask(const struct dplane_macvlan_ask *ask)
+{
+	ask_kernel(&(struct request){ .kind = R_LINK,
+				      .ifindex = ask->ifindex,
+				      .number = ask->number,
+				      .mac = ask->mac,
+				      .link = *ask });
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+static int *sysctl_of(const char *ifname, const char *knob)
+{
+	unsigned int i = 0;
+
+	while (i < DEVS && !strmatch(ifname, "all") &&
+	       !(kdev[i].there && kdev[i].ifp && strmatch(kdev[i].ifp->name, ifname)))
+		i++;
+	if (i == DEVS)
+		return NULL;
+	return strmatch(knob, "arp_ignore") ? &kdev[i].arp_ignore : &kdev[i].rp_filter;
+}
+
+int __wrap_zvown_sysctl_get(const char *ifname, const char *knob, int *value)
+{
+	const int *is = sysctl_of(ifname, knob);
+
+	if (!is)
+		return ENOENT;
+	*value = *is;
+	return 0;
+}
+
+int __wrap_zvown_sysctl_set(const char *ifname, const char *knob, int value)
+{
+	int *is = sysctl_of(ifname, knob);
+
+	if (!is || sysctls_refused)
+		return is ? EROFS : ENOENT;
+	*is = value;
+	return 0;
 }
 
 bool __wrap_zebra_tc_filters_known_on(ifindex_t ifindex)
