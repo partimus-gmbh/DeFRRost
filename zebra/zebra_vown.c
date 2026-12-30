@@ -158,6 +158,15 @@ static bool vown_has(const struct vown_want *w, const struct vown_dev *d)
 	return false;
 }
 
+/*
+ * It is not in the VRF of the parent. The kernel would move it with its addresses and its
+ * carrier, so one that zebra made is made anew
+ */
+static bool vown_astray(const struct vown_want *w, const struct vown_dev *d)
+{
+	return d->there && d->made && d->vrf != w->vrf && VOWN_RULE(VRF_OF_PARENT);
+}
+
 /* The configuration has the MAC, with this device or before there is one */
 static bool vown_wanted(const struct vown *u, const struct vown_dev *d)
 {
@@ -165,7 +174,7 @@ static bool vown_wanted(const struct vown *u, const struct vown_dev *d)
 		const struct vown_want *w = &u->elect[e].want;
 
 		for (unsigned int l = 0; u->elect[e].used && w->on && l < w->n; l++)
-			if (vown_mac_same(&w->leg[l].mac, &d->mac) &&
+			if (vown_mac_same(&w->leg[l].mac, &d->mac) && !vown_astray(w, d) &&
 			    (w->leg[l].ifindex ? w->leg[l].ifindex == d->ifindex : w->make))
 				return true;
 	}
@@ -188,7 +197,8 @@ static bool vown_goes_on(const struct vown *u, const struct vown_elect *e)
 
 	/* the last word can not be taken back */
 	if (e->end || (e->end_told && VOWN_RULE(LAST_WORD_COUNTS)) || u->ends || u->vrrpd_ends ||
-	    !a->on || !a->able || a->vrid != b->vrid || a->ipv6 != b->ipv6 || a->n != b->n)
+	    !a->on || !a->able || a->vrid != b->vrid || a->ipv6 != b->ipv6 || a->n != b->n ||
+	    (a->vrf != b->vrf && VOWN_RULE(VRF_OF_PARENT)))
 		return false;
 	for (unsigned int l = 0; l < a->n; l++)
 		if (!vown_mac_same(&a->leg[l].mac, &b->leg[l].mac) ||
@@ -305,7 +315,7 @@ static bool vown_can_run(const struct vown *u, const struct vown_elect *e)
 		const struct vown_dev *d = vown_dev_of(u, &w->leg[l].mac);
 
 		if (!d || !d->there || d->ifindex != w->leg[l].ifindex || d->leaves ||
-		    (VOWN_RULE(ONE_RUN_PER_DEVICE) && vown_user(u, d)))
+		    vown_astray(w, d) || (VOWN_RULE(ONE_RUN_PER_DEVICE) && vown_user(u, d)))
 			return false;
 	}
 	for (unsigned int i = 0; VOWN_RULE(ONE_RUN_PER_DEVICE) && i < u->n_elect; i++) {
@@ -588,6 +598,7 @@ static void vown_link(struct vown *u, const struct vown_ev *ev)
 	}
 	d->there = true;
 	d->made = ev->made;
+	d->vrf = ev->vrf;
 	d->leaves = false;
 	vown_unknown(&d->obj[VOWN_HOLD]);
 	vown_unknown(&d->obj[VOWN_ADDR]);

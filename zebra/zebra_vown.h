@@ -75,6 +75,7 @@ struct vown_dev {
 	struct ethaddr mac;
 	bool there;  /* the kernel has told of it, and not of its end */
 	bool made;   /* zebra made it and deletes it. An operator's is let go of */
+	uint32_t vrf; /* it is in, of one that zebra made */
 	bool leaves; /* it is closed, nobody wants it: what is zebra's goes */
 	bool stuck;  /* its filter did not go when it was to, and has not gone since */
 	struct vown_known obj[VOWN_OBJS];
@@ -85,6 +86,8 @@ struct vown_want {
 	bool on;   /* it is configured */
 	bool able; /* and can run: the parent, its source address and what else it needs are there */
 	bool make; /* zebra makes a device that is not there */
+	/* the parent's. One that zebra made is deleted and made anew in it, an operator's stays */
+	uint32_t vrf;
 	bool ipv6; /* it advertises over IPv6. Each family has its own group numbers */
 	uint8_t vrid;
 	uint8_t n;
@@ -136,8 +139,8 @@ struct vown {
 enum vown_ev_type {
 	/* the kernel */
 	/*
-	 * ifindex, mac, there, made: a device of the parent came, went or has another MAC.
-	 * made: it has the name that zebra gave it
+	 * ifindex, mac, there, made, vrf: a device of the parent came, went, or has another MAC
+	 * or VRF. made: it has the name that zebra gave it
 	 */
 	VOWN_EV_LINK,
 	VOWN_EV_NEWS,	/* obj, ifindex or mac: it is no longer what was shown or asked */
@@ -145,8 +148,9 @@ enum vown_ev_type {
 	/* zebra */
 	VOWN_EV_WANT, /* want: of each election, all of one commit */
 	/*
-	 * ifindex, mac, there, made: a record of the zebra before. Also a device that no
-	 * record names and that vrrpd still runs on, in front of VOWN_EV_RUNS
+	 * ifindex, mac, there, made, vrf: a record of the zebra before. Also a device that no
+	 * record names and that vrrpd still runs on, in front of VOWN_EV_RUNS, or that has a
+	 * name of zebra's and a MAC that is wanted, in front of VOWN_EV_WANT
 	 */
 	VOWN_EV_FOUND,
 	VOWN_EV_RETRY, /* the wait after a refusal is over */
@@ -169,6 +173,7 @@ struct vown_ev {
 	uint32_t ifindex;
 	struct ethaddr mac;
 	bool there, made, ok;
+	uint32_t vrf;
 	const struct vown_want *want;
 	unsigned int elect;
 	uint32_t run;
