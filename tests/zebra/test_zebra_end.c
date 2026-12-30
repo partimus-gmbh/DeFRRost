@@ -40,6 +40,8 @@
 #include "zebra/zserv.h"
 
 int zebra_main(int argc, char **argv);
+__typeof__(rib_sweep_client) __wrap_rib_sweep_client;
+__typeof__(rib_sweep_client_queued) __wrap_rib_sweep_client_queued;
 
 static char done[1024];
 
@@ -100,12 +102,42 @@ void devices_end(void (*then)(bool closed))
 
 #undef main
 
-static struct vrf vrf = { .name = "default" };
-static struct zebra_vrf zvrf;
+/* that of before the signal, and one that is made while zebra waits */
+static struct vrf vrf = { .name = "default", .vrf_id = VRF_DEFAULT };
+static struct vrf late = { .name = "late", .vrf_id = 5 };
+static struct zebra_vrf zvrf, zvrf_late;
 
-static bool kept(void)
+static void vrf_comes(struct vrf *is, struct zebra_vrf *with)
 {
-	return CHECK_FLAG(zvrf.flags, ZEBRA_VRF_RETAIN);
+	is->info = with;
+	with->vrf = is;
+	RB_INSERT(vrf_name_head, &vrfs_by_name, is);
+	RB_INSERT(vrf_id_head, &vrfs_by_id, is);
+}
+
+/* The sweep of the routes of a client that ends: whether those of the VRF are among them */
+static vrf_id_t asked;
+static bool swept;
+
+unsigned long __wrap_rib_sweep_client(const struct rib_sweep *sweep, unsigned long max)
+{
+	swept = swept || sweep->of_vrf(sweep, asked);
+	return 0;
+}
+
+void __wrap_rib_sweep_client_queued(const struct rib_sweep *sweep)
+{
+}
+
+static bool stay(const struct vrf *of)
+{
+	const struct zebra_gr_sessions said = {};
+	struct zserv client = { .proto = ZEBRA_ROUTE_SHARP };
+
+	asked = of->vrf_id;
+	swept = false;
+	(void)zebra_gr_client_routes_end(&client, &said);
+	return !swept;
 }
 
 static void gets(int signal)
@@ -134,12 +166,18 @@ static bool ends(int signal, bool open, bool closed, bool retain)
 
 	port_is_open = open;
 	retain_mode = retain;
-	vrf.info = &zvrf;
-	RB_INSERT(vrf_name_head, &vrfs_by_name, &vrf);
+	vrf_comes(&vrf, &zvrf);
 	zserv_client_list_init(&zrouter.client_list);
 
+	ok = !stay(&vrf);
 	gets(signal);
-	ok = kept() == retain && !zebra_router_in_shutdown();
+	ok = ok && stay(&vrf) == retain && !zebra_router_in_shutdown();
+	vrf_comes(&late, &zvrf_late);
+	if (stay(&late) != retain) {
+		printf("  the routes of a VRF that is made while zebra waits: %s\n",
+		       retain ? "swept" : "kept");
+		ok = false;
+	}
 	if (open) {
 		ok = did("leave ports ") && ok;
 		gets(SIGINT);
@@ -156,7 +194,8 @@ static bool ends(int signal, bool open, bool closed, bool retain)
 	if (!behind_devices)
 		return false;
 	behind_devices(closed);
-	ok = did(last) && ok && zebra_router_in_shutdown() && kept() == retain;
+	ok = did(last) && ok && zebra_router_in_shutdown() && stay(&vrf) == retain &&
+	     stay(&late) == retain;
 	gets(SIGTERM);
 	return did("") && ok;
 }
