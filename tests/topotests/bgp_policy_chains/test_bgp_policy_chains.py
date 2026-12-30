@@ -27,7 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -192,6 +192,14 @@ def test_community_alias():
         ],
     )
     expect(shown, {"string": "SIETE"}, "another alias")
+    edit_refused(
+        r1,
+        "replace",
+        alias % "EMPTY",
+        {"frr-policy:community-alias": [{"name": "EMPTY"}]},
+        "An alias stands for exactly one value",
+        POLICY,
+    )
 
 
 def test_export_sent_to():
@@ -218,7 +226,10 @@ def test_export_sent_to():
     expect_metrics("r2", {"10.1.0.0/24": 22}, "nobody is asked for")
     expect_metrics("r3", {"10.1.0.0/24": 22}, "nobody is asked for")
 
-    # and asks again
+    # and asks again, while r2 has an update group of its own for another reason
+    back = BGP + "/neighbor[address='192.0.2.2']/advertise-routes-back"
+    edit_ok(r1, "replace", back, {"frr-bgp:advertise-routes-back": False})
+    expect_metrics("r2", {"10.1.0.0/24": 22}, "a group of its own")
     sent_to = {"prefix-list": "P1", "sent-to": {"address": "192.0.2.2"}}
     other = {
         "name": "second",
@@ -234,6 +245,8 @@ def test_export_sent_to():
     )
     expect_metrics("r2", {"10.1.0.0/24": 22}, "OUT again")
     expect_metrics("r3", {"10.1.0.0/24": None}, "OUT again")
+    edit_ok(r1, "delete", back)
+    expect_metrics("r2", {"10.1.0.0/24": 22}, "a group by OUT alone")
 
 
 def test_default_originate():
@@ -303,6 +316,16 @@ def test_leak_between_vrfs():
     expect(blue, {"10.51.0.0/24": None, "10.52.0.0/24": None}, "the import changes")
     edits_ok(r1, [("replace", export, {LIST: "P51"}), ("replace", into, {LIST: "P52"})])
     expect(blue, want, "both as before")
+    # the export needs a route target of its own, whatever a policy gives
+    leaking = "/address-family/ipv4-unicast/vpn-leaking"
+    edit_refused(
+        r1,
+        "delete",
+        vrf_xpath("RED", "/frr-bgp:bgp") + leaking + "/export-route-target",
+        None,
+        "VPN export needs a route target to export with",
+        vrf_xpath("RED"),
+    )
 
 
 def test_chain_changes():
