@@ -3935,17 +3935,33 @@ ask aggregate ipv4-multicast,ipv4-labeled-unicast,ipv6-labeled-unicast M -/-
 
 case action bgp set-evpn-gateway-ip-ipv4: evpn-gateway-ip-ipv4 : 192.0.2.9
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv4","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv4":"192.0.2.9"}}]}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"gateway-ip":"192.0.2.9"}},"from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv4"}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+ask export-policy l2vpn-evpn M external/-,internal/-
+ask unsuppress-policy l2vpn-evpn M external/-,internal/-
+ask advertise-policy l2vpn-evpn M external/-,internal/-
+
+case action bgp set-evpn-gateway-ip-ipv4: evpn-gateway-ip-ipv4 : 192.0.2.9/2
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv4","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv4":"192.0.2.9"}}]}]}]}}
 new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"gateway-ip":"192.0.2.9"}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask ip-prefix-routes ipv4-unicast M -/-
 
 case action bgp set-evpn-gateway-ip-ipv6: evpn-gateway-ip-ipv6 : 2001:db8:2::9
+old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv6","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv6":"2001:db8:2::9"}}]}]}]}}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:2::9"}},"from":{"evpn":{"route-type":["ip-prefix"],"ip-family":"ipv6"}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+ask export-policy l2vpn-evpn M external/-,internal/-
+ask unsuppress-policy l2vpn-evpn M external/-,internal/-
+ask advertise-policy l2vpn-evpn M external/-,internal/-
+
+case action bgp set-evpn-gateway-ip-ipv6: evpn-gateway-ip-ipv6 : 2001:db8:2::9/2
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-gateway-ip-ipv6","rmap-set-action":{"frr-bgp-route-map:evpn-gateway-ip-ipv6":"2001:db8:2::9"}}]}]}]}}
 new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"gateway-ip":"2001:db8:2::9"}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask ip-prefix-routes ipv6-unicast M -/-
 
 case action bgp set-extcommunity-evpn-rmac: extcommunity-evpn-rmac : 02:00:00:00:00:01
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-extcommunity-evpn-rmac","rmap-set-action":{"frr-bgp-route-map:extcommunity-evpn-rmac":"02:00:00:00:00:01"}}]}]}]}}
-new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"router-mac":"02:00:00:00:00:01"}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"router-mac":"02:00:00:00:00:01"}},"from":{"evpn":{"route-type":["mac-ip","ip-prefix"]}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
 ask export-policy l2vpn-evpn M external/-,internal/-
 ask unsuppress-policy l2vpn-evpn M external/-,internal/-
@@ -3953,7 +3969,7 @@ ask advertise-policy l2vpn-evpn M external/-,internal/-
 
 case action bgp set-evpn-l2vni: evpn-l2vni :5010
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-l2vni","rmap-set-action":{"frr-bgp-route-map:evpn-l2vni":5010}}]}]}]}}
-new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"l2vni":5010}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"l2vni":5010}},"from":{"evpn":{"route-type":["mac-ip"]}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
 ask export-policy l2vpn-evpn M external/-,internal/-
 ask unsuppress-policy l2vpn-evpn M external/-,internal/-
@@ -3961,7 +3977,7 @@ ask advertise-policy l2vpn-evpn M external/-,internal/-
 
 case action bgp set-evpn-l3vni: evpn-l3vni :5010
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-l3vni","rmap-set-action":{"frr-bgp-route-map:evpn-l3vni":5010}}]}]}]}}
-new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"l3vni":5010}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"l3vni":5010}},"from":{"evpn":{"route-type":["mac-ip","ip-prefix"]}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
 ask export-policy l2vpn-evpn M external/-,internal/-
 ask unsuppress-policy l2vpn-evpn M external/-,internal/-
@@ -3969,7 +3985,7 @@ ask advertise-policy l2vpn-evpn M external/-,internal/-
 
 case action bgp set-evpn-rt2-mpls-label1: evpn-rt2-mpls-label1 :300
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-rt2-mpls-label1","rmap-set-action":{"frr-bgp-route-map:evpn-rt2-mpls-label1":300}}]}]}]}}
-new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"rt2-mpls-label1":300}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"rt2-mpls-label1":300}},"from":{"evpn":{"route-type":["mac-ip"]}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
 ask export-policy l2vpn-evpn M external/-,internal/-
 ask unsuppress-policy l2vpn-evpn M external/-,internal/-
@@ -3977,7 +3993,7 @@ ask advertise-policy l2vpn-evpn M external/-,internal/-
 
 case action bgp set-evpn-rt2-mpls-label2: evpn-rt2-mpls-label2 :300
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-rt2-mpls-label2","rmap-set-action":{"frr-bgp-route-map:evpn-rt2-mpls-label2":300}}]}]}]}}
-new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"rt2-mpls-label2":300}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"rt2-mpls-label2":300}},"from":{"evpn":{"route-type":["mac-ip"]}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
 ask export-policy l2vpn-evpn M external/-,internal/-
 ask unsuppress-policy l2vpn-evpn M external/-,internal/-
@@ -3985,7 +4001,7 @@ ask advertise-policy l2vpn-evpn M external/-,internal/-
 
 case action bgp set-evpn-rt2-mpls-label2: evpn-rt2-mpls-label2 : none
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-rt2-mpls-label2","rmap-set-action":{"frr-bgp-route-map:evpn-rt2-mpls-label2":"none"}}]}]}]}}
-new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"rt2-mpls-label2":"none"}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"rt2-mpls-label2":"none"}},"from":{"evpn":{"route-type":["mac-ip"]}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
 ask export-policy l2vpn-evpn M external/-,internal/-
 ask unsuppress-policy l2vpn-evpn M external/-,internal/-
@@ -3993,7 +4009,7 @@ ask advertise-policy l2vpn-evpn M external/-,internal/-
 
 case action bgp set-evpn-rt5-mpls-label: evpn-rt5-mpls-label :300
 old {"frr-route-map:lib":{"route-map":[{"name":"M","entry":[{"sequence":10,"action":"permit","set-action":[{"action":"frr-bgp-route-map:set-evpn-rt5-mpls-label","rmap-set-action":{"frr-bgp-route-map:evpn-rt5-mpls-label":300}}]}]}]}}
-new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","action":{"type":"accept","evpn":{"rt5-mpls-label":300}}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10-evpn","action":{"type":"accept","evpn":{"rt5-mpls-label":300}},"from":{"evpn":{"route-type":["ip-prefix"]}}},{"name":"10","action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
 ask export-policy l2vpn-evpn M external/-,internal/-
 ask unsuppress-policy l2vpn-evpn M external/-,internal/-

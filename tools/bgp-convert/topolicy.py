@@ -39,6 +39,7 @@ TWICE = "entries %s and %s are the same prefix with the same kind of length"
 NO_WORD = "%s has no word in /policy"
 REFUSED_AT = "%s is refused at %s, where the map is bound"
 NOT_APPLIED = "%s does nothing at %s, where the map is bound"
+OTHER_GATEWAY = "a gateway IP of the other family than the prefix"
 SKIPS_IBGP = "set as-path %s works for external neighbors alone today, and %s"
 
 WELL_KNOWN = {
@@ -725,6 +726,18 @@ ROUTE_TYPE = {
     "ead": "ethernet-ad",
     "es": "ethernet-segment",
 }
+ROUTE_TYPES = tuple(ROUTE_TYPE.values())
+
+# the types of the EVPN routes that have what an action changes
+HAVE_FIELD = {
+    "gateway-ip": {"ip-prefix"},
+    "l2vni": {"mac-ip"},
+    "l3vni": {"mac-ip", "ip-prefix"},
+    "router-mac": {"mac-ip", "ip-prefix"},
+    "rt2-mpls-label1": {"mac-ip"},
+    "rt2-mpls-label2": {"mac-ip"},
+    "rt5-mpls-label": {"ip-prefix"},
+}
 
 
 class Entry:
@@ -770,8 +783,7 @@ class Map:
         out = []
         for at, (index, entry) in enumerate(entries):
             new = self._entry(entry, ("entry", index), at == len(entries) - 1)
-            if new is not None:
-                out.append(new)
+            out.extend(new)
         data = {}
         if "description" in self.data:
             data["description"] = self.data["description"]
@@ -806,10 +818,10 @@ class Map:
         for word in ("call", "goto-value"):
             if word in entry:
                 self._refuse(where, sequence, NOT_CALLED % word.split("-")[0])
-                return None
+                return []
         if entry.get("exit-policy") == "goto":
             self._refuse(where, sequence, NOT_CALLED % "goto")
-            return None
+            return []
         into = Entry()
         good = True
         for kind, leaf, value in (
@@ -832,17 +844,52 @@ class Map:
                     self._refuse(where + (kind, at), sequence, "%s: %s" % (short, text))
                     good = False
         if not good:
-            return None
+            return []
         if into.cond:
             new["from"] = into.cond
         new["action"] = dict({"type": self._type(entry, where, last)}, **into.action)
         try:
             self._together(entry, into)
             self._refused_here(new)
-            _no_route_has(into.cond, into.action)
+            types = _no_route_has(into.cond, into.action)
+            if any(u.family == "l2vpn-evpn" for u in self._asked(into.cond)):
+                return self._of_evpn(entry, new, types)
         except Refused as err:
             self._refuse(where, sequence, str(err))
-        return new
+        return [new]
+
+    def _of_evpn(self, entry, new, types):
+        """The entry new for a binding of EVPN, which wants the type of the
+        route, and its family, beside a field that not every route has. types
+        are those that its conditions take. The routes without the field get
+        an entry behind that one."""
+        change = new["action"].get("evpn")
+        if not change:
+            return [new]
+        have = set.intersection(*(HAVE_FIELD[leaf] for leaf in change)) & types
+        if not have:
+            raise Refused("changes of fields that no route has together")
+        asks = {"route-type": [t for t in ROUTE_TYPES if t in have]}
+        family = None
+        if "gateway-ip" in change:
+            asks["ip-family"] = "ipv6" if ":" in change["gateway-ip"] else "ipv4"
+            for name in _conditions(entry) & {"ipv4-prefix-list", "ipv6-prefix-list"}:
+                family = name[:4]
+            if family not in (None, asks["ip-family"]):
+                raise Refused(OTHER_GATEWAY)
+        one = copy.deepcopy(new)
+        one.setdefault("from", {}).setdefault("evpn", {}).update(asks)
+        if have == types and family == asks.get("ip-family"):
+            return [one]
+        if new["action"]["type"] == "next-entry":
+            raise Refused(
+                "it changes a field that some routes have, asks for no route-type "
+                "or family of them, and goes on"
+            )
+        one["name"] += "-evpn"
+        rest = copy.deepcopy(new)
+        del rest["action"]["evpn"]
+        return [one, rest]
 
     def _type(self, entry, where, last):
         exits = entry.get("exit-policy")
@@ -958,12 +1005,10 @@ class Map:
             for c in entry.get("set-action", [])
             if "set-evpn-gateway-ip" in c["action"]
         ]
-        if gateway and any(u.family == "l2vpn-evpn" for u in self.uses):
-            raise Refused("a gateway IP for the routes of both families of EVPN")
         for name in gateway:
             family = name.rsplit("-", 1)[1]
             for use in self.uses:
-                if not (use.family or family).startswith(family):
+                if not (use.family or family).startswith((family, "l2vpn")):
                     raise Refused("a gateway IP of %s at %s" % (family, use))
 
     def _entries_behind(self, entry):
@@ -1770,7 +1815,8 @@ def _reads_encapsulation(names):
 
 
 def _no_route_has(cond, action):
-    "Refuse what the schema refuses: no route can have both of two conditions."
+    """Refuse what the schema refuses: no route can have both of two conditions.
+    The types of the EVPN routes that cond takes."""
     for key, what in (("next-hop", "next hop"), ("received-from", "neighbor")):
         if len(set(cond.get(key, {})) - {"interface"}) > 1 or (
             key == "received-from" and len(cond.get(key, {})) > 1
@@ -1780,11 +1826,16 @@ def _no_route_has(cond, action):
         raise Refused("two conditions on the prefix length in one entry")
     if {"ipv6-link-local", "ipv6-prefer-global"} <= set(action.get("next-hop", {})):
         raise Refused("a link-local next hop beside prefer-global in one entry")
+    if "vpn-export-next-hop" in action and action.get("next-hop"):
+        raise Refused("the next hop of an export into the VPN beside the next hop")
     evpn, change = cond.get("evpn", {}), action.get("evpn", {})
+    if "gateway-ip" in change:
+        other = "ipv4" if ":" in change["gateway-ip"] else "ipv6"
+        if other + "-prefix-length" in cond:
+            raise Refused(OTHER_GATEWAY)
     if evpn and cond.get("family", ["l2vpn-evpn"]) != ["l2vpn-evpn"]:
         raise Refused("no route is of the family that both conditions ask for")
-    types = {"ethernet-ad", "mac-ip", "inclusive-multicast", "ethernet-segment"}
-    types = (types | {"ip-prefix"}) & set(evpn.get("route-type", types | {"ip-prefix"}))
+    types = set(evpn.get("route-type", ROUTE_TYPES))
     asked = set(evpn) | ({"mac-list"} & set(cond))
     for leaves, have in (
         ({"mac-list", "rt2-mpls-label1", "rt2-mpls-label2"}, {"mac-ip"}),
@@ -1796,15 +1847,10 @@ def _no_route_has(cond, action):
             types &= have
     if not types:
         raise Refused("no route is of the type that both conditions ask for")
-    for leaves, have in (
-        ({"gateway-ip", "rt5-mpls-label"}, {"ip-prefix"}),
-        ({"l2vni", "rt2-mpls-label1", "rt2-mpls-label2"}, {"mac-ip"}),
-        ({"l3vni", "router-mac"}, {"mac-ip", "ip-prefix"}),
-    ):
-        if leaves & set(change) and "route-type" in evpn and types - have:
+    for leaf in sorted(change):
+        if "route-type" in evpn and types - HAVE_FIELD[leaf]:
             raise Refused(
-                "no route is of the type that %s changes and the entry asks for"
-                % ", ".join(sorted(leaves & set(change)))
+                "no route is of the type that %s changes and the entry asks for" % leaf
             )
     if {"l2vni", "rt2-mpls-label1"} <= set(change) or (
         "l3vni" in change and {"rt2-mpls-label2", "rt5-mpls-label"} & set(change)
@@ -1815,6 +1861,7 @@ def _no_route_has(cond, action):
         "replace" in path or "last-as" in path.get("prepend", {})
     ):
         raise Refused("an AS of the path behind the exclude of all")
+    return types
 
 
 def _is_address(action):
