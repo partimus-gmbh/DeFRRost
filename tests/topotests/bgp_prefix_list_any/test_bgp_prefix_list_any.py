@@ -18,9 +18,6 @@ import functools
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: a prefix-list bound before it exists"
-    ),
 ]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -42,7 +39,8 @@ def setup_module(mod):
 
     for _, (rname, router) in enumerate(router_list.items(), 1):
         router.load_frr_config(
-            os.path.join(CWD, "{}/frr.conf".format(rname)), daemons=["zebra", "bgpd"]
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", ("bgpd", "--model")],
         )
 
     tgen.start_router()
@@ -150,7 +148,7 @@ def test_bgp_route_map_prefix_list():
     assert result is None, "More or less prefixes advertised to r1, MUST be 4"
 
 
-def test_prefix_list_created_after_inbound_binding():
+def test_prefix_list_entry_created_after_inbound_binding():
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
@@ -190,7 +188,9 @@ def test_prefix_list_created_after_inbound_binding():
 
     test_func = functools.partial(_route_present, r1, False)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)
-    assert result is None, "Route should be filtered while test-inbound is undefined"
+    assert (
+        result is None
+    ), "Route should be filtered while test-inbound has another prefix alone"
 
     edit_ok(
         r1,
@@ -209,7 +209,9 @@ def test_prefix_list_created_after_inbound_binding():
 
     test_func = functools.partial(_route_present, r1, True)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assert result is None, "Route was not re-evaluated after creating test-inbound"
+    assert (
+        result is None
+    ), "Route was not re-evaluated after an entry was added to test-inbound"
 
 
 if __name__ == "__main__":

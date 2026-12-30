@@ -30,9 +30,6 @@ from lib.mgmt_edit import edit_ok
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/bgpd.conf:11)"
-    ),
 ]
 
 
@@ -58,7 +55,7 @@ def setup_module(mod):
     for _, (rname, router) in enumerate(router_list.items(), 1):
         router.load_frr_config(
             os.path.join(CWD, "{}/frr.conf".format(rname)),
-            ["zebra", "bgpd"],
+            ["zebra", ("bgpd", "--model")],
         )
 
     tgen.start_router()
@@ -155,6 +152,21 @@ def test_bgp_set_aspath_replace_access_list():
     edit_ok(
         r1,
         "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "FIRST",
+                        "entry": [{"sequence": 5, "action": "permit", "regex": "^65"}],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r1,
+        "merge",
         policy_model.ROUTE_MAPS,
         policy_model.route_maps(
             policy_model.route_map(
@@ -169,12 +181,6 @@ def test_bgp_set_aspath_replace_access_list():
                 ),
             )
         ),
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        bgp as-path access-list FIRST permit ^65
-        """
     )
 
     expected = {
@@ -196,6 +202,21 @@ def test_bgp_set_aspath_replace_access_list():
     edit_ok(
         r1,
         "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "SECOND",
+                        "entry": [{"sequence": 5, "action": "permit", "regex": "2"}],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r1,
+        "merge",
         policy_model.ROUTE_MAPS,
         policy_model.route_maps(
             policy_model.route_map(
@@ -210,12 +231,6 @@ def test_bgp_set_aspath_replace_access_list():
                 ),
             )
         ),
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        bgp as-path access-list SECOND permit 2
-        """
     )
 
     expected = {
@@ -233,6 +248,25 @@ def test_bgp_set_aspath_replace_access_list():
     edit_ok(
         r1,
         "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "TER",
+                        "entry": [{"sequence": 5, "action": "permit", "regex": "3"}],
+                    },
+                    {
+                        "name": "ZTER",
+                        "entry": [{"sequence": 5, "action": "permit", "regex": "2"}],
+                    },
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r1,
+        "merge",
         policy_model.ROUTE_MAPS,
         policy_model.route_maps(
             policy_model.route_map(
@@ -247,13 +281,6 @@ def test_bgp_set_aspath_replace_access_list():
                 ),
             )
         ),
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        bgp as-path access-list TER permit 3
-        bgp as-path access-list ZTER permit 2
-        """
     )
     expected = {
         "routes": {

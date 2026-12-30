@@ -60,13 +60,12 @@ from lib import topotest
 from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, vrf_xpath
+
+UNICAST = vrf_xpath("default", "/frr-bgp:bgp/address-family/ipv4-unicast")
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr.conf:16)"
-    ),
 ]
 
 
@@ -86,7 +85,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -466,27 +465,27 @@ def test_bgp_suppress_duplicates_tc4():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "BGP force update not received at r2"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-         address-family ipv4 unicast
-          no network 10.5.5.5/32 route-map rmap-network
-    """
-    )
+    edit_ok(r1, "delete", UNICAST + "/network[prefix='10.5.5.5/32']")
 
     # For route-map to take effect
     test_func = functools.partial(_bgp_check_route_non_exist, r1, "10.5.5.5/32")
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "bgp route not removed"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-         address-family ipv4 unicast
-          network 10.5.5.5/32 route-map rmap-network
-    """
+    edit_ok(
+        r1,
+        "merge",
+        UNICAST,
+        {
+            "frr-bgp:ipv4-unicast": {
+                "network": [
+                    {
+                        "prefix": "10.5.5.5/32",
+                        "route-map": "rmap-network",
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
