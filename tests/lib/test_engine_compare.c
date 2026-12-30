@@ -56,6 +56,20 @@ LY_ERR lyd_dup_siblings(const struct lyd_node *node, struct lyd_node *parent, ui
 	return real(node, parent, options, dup);
 }
 
+static unsigned int differences;
+
+LY_ERR lyd_diff_tree(const struct lyd_node *first, const struct lyd_node *second, uint16_t options,
+		     struct lyd_node **diff)
+{
+	static LY_ERR (*real)(const struct lyd_node *, const struct lyd_node *, uint16_t,
+			      struct lyd_node **);
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "lyd_diff_tree");
+	differences++;
+	return real(first, second, options, diff);
+}
+
 /* clang-format off */
 static struct yang_module_embed embeds[] = {
 	{ .mod_name = "test-line", .format = LYS_IN_YANG, .data =
@@ -240,6 +254,39 @@ static void test_compare(void)
 		lyd_free_all(trees[count]);
 }
 
+/* The whole difference is not made where one node says it. */
+static void test_plain(void)
+{
+	static const char *const pairs[][2] = {
+		{ "{\"test-tree:box\":{\"a\":\"1\"}}", "{\"test-tree:box\":{\"a\":\"2\"}}" },
+		{ "{\"test-tree:box\":{\"a\":\"1\"}}", "{\"test-tree:box\":{}}" },
+		{ "{\"test-tree:box\":{\"d\":4}}", "{\"test-tree:box\":{\"d\":5}}" },
+		{ "{\"test-tree:box\":{\"set\":[\"x\",\"z\"]}}",
+		  "{\"test-tree:box\":{\"set\":[\"x\",\"y\",\"z\"]}}" },
+		{ "{\"test-tree:box\":{\"in\":[{\"name\":\"a\"},{\"name\":\"b\"}]}}",
+		  "{\"test-tree:box\":{\"in\":[{\"name\":\"a\"},{\"name\":\"b\",\"v\":\"1\"}]}}" },
+		{ "{\"test-tree:box\":{\"in\":[{\"name\":\"a\"},{\"name\":\"c\"}]}}",
+		  "{\"test-tree:box\":{\"in\":[{\"name\":\"a\"},{\"name\":\"b\"},{\"name\":\"c\"}]}}" },
+	};
+	bool ok = true;
+
+	differences = 0;
+	for (size_t at = 0; at < array_size(pairs); at++) {
+		struct lyd_node *a = tree_of(pairs[at][0], false);
+		struct lyd_node *b = tree_of(pairs[at][1], false);
+
+		if (!yang_dnode_engine_differs(a, b, CLI_ENGINE_MD, false) ||
+		    !yang_dnode_engine_differs(b, a, CLI_ENGINE_MD, false) || differences) {
+			printf("   pair %zu: %u differences made\n", at, differences);
+			differences = 0;
+			ok = false;
+		}
+		lyd_free_all(a);
+		lyd_free_all(b);
+	}
+	check("a value or an entry that differs is found without the whole difference", ok);
+}
+
 /* Whether a and b with their siblings are the same nodes in one order, their flags too. */
 static bool same_state(const struct lyd_node *a, const struct lyd_node *b)
 {
@@ -356,6 +403,7 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	test_compare();
+	test_plain();
 	test_take_over();
 	test_target();
 

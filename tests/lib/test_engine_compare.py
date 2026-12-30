@@ -13,6 +13,7 @@ class TestEngineCompare(frrtest.TestMultiOut):
 CHECKS = [
     "the answer is that of libyang over copies, for every pair",
     "a comparison of two that are the same copies nothing",
+    "a value or an entry that differs is found without the whole difference",
     "the trees taken over are those of the source, their flags too",
     "the trees of the other engine stay",
     "what is there already is not copied",
