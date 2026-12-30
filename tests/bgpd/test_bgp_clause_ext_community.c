@@ -372,16 +372,18 @@ static bool route_target(void)
 	struct policy_value_list list = {}, patterns = {};
 	bool due, ok = true;
 
-	for (unsigned int n = 0; n < WORDS * 4 * array_size(values); n++) {
-		unsigned int word = n % WORDS, form = n / WORDS % 4, bit = 1U << (n / WORDS / 4);
+	/* values, a list, all, patterns, then an open member as a value and in a list */
+	for (unsigned int n = 0; n < WORDS * 6 * array_size(values); n++) {
+		unsigned int word = n % WORDS, form = n / WORDS % 6, bit = 1U << (n / WORDS / 6);
 		struct bgp_policy_community_change *asked = bgp_policy_value_new(sizeof(*asked));
 		struct policy_statement *statement = policy_statement_new("TEST");
 		struct policy_builder *builder = policy_builder_new();
-		struct policy_value_set *in_list = set_of(bit, false);
+		struct policy_value_set *in_list = set_of(bit, form == 5);
+		const bool is_target = bit & (BIT_RT | BIT_RTIP);
 
-		if (form == 0)
-			asked->values = set_of(bit, false);
-		else if (form == 1)
+		if (form == 0 || form == 4)
+			asked->values = set_of(bit, form == 4);
+		else if (form == 1 || form == 5)
 			asked->list = &list;
 		else if (form == 2)
 			asked->all = true;
@@ -392,8 +394,9 @@ static bool route_target(void)
 		policy_builder_action(builder, types[word], asked);
 		policy_statement_exchange(statement, policy_builder_finish(builder));
 		policy_statements_answer(&statement, 1);
-		due = word == REMOVE ? form == 1 || form == 3
-				     : form < 2 && (bit & (BIT_RT | BIT_RTIP));
+		/* what a list or a pattern takes off is not looked at, an open member writes nothing */
+		due = word == REMOVE ? is_target || (form != 0 && form != 4)
+				     : form < 2 && is_target;
 		ok &= policy_chain_answer(&statement, 1, POLICY_ASK_ROUTE_TARGET, 0) == due ||
 		      fault("%s, form %u, value %#x: %s", names[word], form, bit,
 			    due ? "no" : "yes");
