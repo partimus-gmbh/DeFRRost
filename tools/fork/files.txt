@@ -847,6 +847,7 @@ tests/lib/test_vrf_lib_nodes.c
 tests/lib/test_vrf_model_names.c
 tests/lib/test_vrf_model_yang.c
 tests/lib/test_vrf_zapi_add_case.c
+tests/lib/test_vrrp_model.c
 tests/lib/test_vty_backup.c
 tests/lib/test_vty_old_file.c
 tests/lib/test_vty_stage.c
@@ -866,6 +867,7 @@ tests/lib/test_zclient_vrf_end.c
 tests/lib/test_zclient_vrf_session.c
 tests/lib/test_zclient_vrf_step.c
 tests/lib/test_zlog_5424_config.c
+tests/lib/vrrp_cases.h
 tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c

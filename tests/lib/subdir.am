@@ -891,6 +891,18 @@ EXTRA_DIST += \
 	tests/lib/test_vrrp_model.py \
 	# end
 
+# who has a number, a MAC and an address of VRRP, over all pairs of groups and sets
+check_PROGRAMS += tests/lib/test_vrrp_users
+tests_lib_test_vrrp_users_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrrp_users_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vrrp_users_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_vrrp_users_SOURCES = tests/lib/test_vrrp_users.c
+nodist_tests_lib_test_vrrp_users_SOURCES = \
+	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
+	# end
+EXTRA_DIST += tests/lib/test_vrrp_users.py
+
 # frr-system applied by lib, commit by commit
 check_PROGRAMS += tests/lib/test_system_model
 tests_lib_test_system_model_CFLAGS = $(TESTS_CFLAGS)
