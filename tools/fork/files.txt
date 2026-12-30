@@ -628,6 +628,7 @@ tests/bgpd/test_bgp_policy_clauses.c
 tests/bgpd/test_bgp_policy_clauses.h
 tests/bgpd/test_bgp_policy_holders.c
 tests/bgpd/test_bgp_policy_object.c
+tests/bgpd/test_bgp_policy_old_new.c
 tests/bgpd/test_bgp_policy_render.c
 tests/bgpd/test_bgp_policy_step.c
 tests/bgpd/test_bgp_policy_step.h
@@ -735,6 +736,7 @@ tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
 tests/lib/policy_cases.h
+tests/lib/policy_old_new.h
 tests/lib/policy_render_cases.h
 tests/lib/policy_render_test.h
 tests/lib/policy_rows.h
