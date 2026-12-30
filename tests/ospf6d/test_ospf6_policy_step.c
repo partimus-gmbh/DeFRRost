@@ -107,6 +107,8 @@ static void instance_new(struct ospf6 *ospf6, const char *name)
 	ospf6->lsdb_self = ospf6_lsdb_create(ospf6);
 	ospf6->external_table = OSPF6_ROUTE_TABLE_CREATE(GLOBAL, EXTERNAL_ROUTES);
 	ospf6->external_table->scope = ospf6;
+	ospf6->rt_aggr_tbl = route_table_init();
+	ospf6->external_id = OSPF6_EXT_INIT_LS_ID;
 	for (uint32_t id = 0; id < 2; id++)
 		SET_FLAG(ospf6_area_create(htonl(id), ospf6, OSPF6_AREA_FMT_DOTTEDQUAD)->flag,
 			 OSPF6_AREA_ENABLE);
@@ -153,6 +155,54 @@ static void commit_cases(struct ospf6 *ospf6, struct ospf6_interface *oi, struct
 							   !red->policy->policies[0]->present);
 }
 
+/* The cost of the default route in the external table, 0 for no route. */
+static uint32_t default_cost(struct ospf6 *ospf6)
+{
+	struct prefix p = { .family = AF_INET6 };
+	struct ospf6_route *route = ospf6_route_lookup(&p, ospf6->external_table);
+
+	return route ? route->path.cost : 0;
+}
+
+/* The commit of what was edited gives the default route this cost, and zebra is not asked. */
+static bool default_gives(struct ospf6 *ospf6, enum routes when, uint32_t cost)
+{
+	struct event event;
+	bool ok;
+
+	withdrawn = asked = 0;
+	ok = commits() && event_is_scheduled(ospf6->t_distribute_update) == (when == LATER);
+	/* the timer of the policies alone: this instance has no routes for a calculation */
+	while (event_is_scheduled(ospf6->t_distribute_update) && event_fetch(master, &event))
+		if (!event_is_scheduled(ospf6->t_distribute_update))
+			event_call(&event);
+	printf("   %u withdrawn, %u asked, cost %u\n", withdrawn, asked, default_cost(ospf6));
+	return ok && !withdrawn && !asked && default_cost(ospf6) == cost;
+}
+
+/* The default route is of no protocol that zebra knows: its policy is asked about it here. */
+static void default_cases(struct ospf6 *ospf6)
+{
+	static struct ospf6_redist red = { .dmetric = { .type = 2, .value = 20 } };
+
+	ospf6->default_originate = DEFAULT_ORIGINATE_ALWAYS;
+	ospf6->redist[DEFAULT_ROUTE] = list_new();
+	listnode_add(ospf6->redist[DEFAULT_ROUTE], &red);
+	ospf6_policy_bind(&red.policy, "DEFAULT");
+
+	policy_edit("DEFAULT", "ten", "action/metric/set", "4");
+	check("default: a policy that arrives originates it", default_gives(ospf6, LATER, 4));
+	policy_edit("DEFAULT", "ten", "action/metric/set", "5");
+	check("default: a policy that changes gives it other values",
+	      default_gives(ospf6, LATER, 5));
+	policy_edit("DEFAULT", "ten", "from/tag", "99");
+	check("default: a policy that rejects it takes it away", default_gives(ospf6, LATER, 0));
+	policy_edit("DEFAULT", "ten", "from/tag", "0");
+	check("default: a policy that accepts it again", default_gives(ospf6, LATER, 5));
+	policy_remove("DEFAULT");
+	check("default: a policy that goes takes it away at once", default_gives(ospf6, NOW, 0));
+}
+
 int main(int argc, char **argv)
 {
 	static struct ospf6 ospf6, other;
@@ -186,5 +236,6 @@ int main(int argc, char **argv)
 	listnode_add(ospf6.redist[ZEBRA_ROUTE_STATIC], &red);
 
 	commit_cases(&ospf6, &oi, &red);
+	default_cases(&other);
 	return failed ? 1 : 0;
 }

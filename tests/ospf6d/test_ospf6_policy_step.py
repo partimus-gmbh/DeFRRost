@@ -24,6 +24,11 @@ for case in (
     "lists that go are told like a change",
     "a policy that goes takes the routes with it at once",
     "the redistribution still names it",
+    "default: a policy that arrives originates it",
+    "default: a policy that changes gives it other values",
+    "default: a policy that rejects it takes it away",
+    "default: a policy that accepts it again",
+    "default: a policy that goes takes it away at once",
 ):
     TestOspf6PolicyStep.okfail(case)
 TestOspf6PolicyStep.exit_cleanly()
