@@ -17,6 +17,8 @@
 #include "zclient.h"
 #include "filter.h"
 #include "plist.h"
+#include "policy_check.h"
+#include "policy_config.h"
 #include "policy_hold.h"
 #include "policy_release.h"
 #include "log.h"
@@ -36,6 +38,7 @@
 #include "ospfd/ospf_route.h"
 #include "ospfd/ospf_lsdb.h"
 #include "ospfd/ospf_neighbor.h"
+#include "ospfd/ospf_policy_clauses.h"
 #include "ospfd/ospf_nsm.h"
 #include "ospfd/ospf_zebra.h"
 #include "ospfd/ospf_te.h"
@@ -1047,6 +1050,58 @@ static void ospf_route_map_object_init(struct ospf_route_map_object *obj,
 		.max_metric = OSPF_LS_INFINITY,
 	};
 	ospf_reset_route_map_set_values(&obj->route_map_set);
+}
+
+/* The policies of a chain about ei, whose tag is the one that a condition reads. */
+static bool ospf_policy_ask(const struct policy_chain *chain, const struct external_info *ei,
+			    route_tag_t tag, struct ospf_policy_object *object,
+			    struct policy_result *result)
+{
+	struct policy_route route = {
+		.family = POLICY_FAMILY_IPV4_UNICAST,
+		.prefix = (const struct prefix *)&ei->p,
+		.match = object,
+		.set = object,
+		.ops = &ospf_policy_route_ops,
+	};
+
+	*object = (struct ospf_policy_object){
+		.vrf_id = ei->ospf->vrf_id,
+		.ifindex = ei->ifindex,
+		.blackhole = ei->nexthop.s_addr == INADDR_ANY && !ei->ifindex,
+		.table_metric = ei->metric,
+		.default_metric = metric_value(ei->ospf, ei->type, ei->instance),
+		.tag = tag,
+	};
+	if (ei->nexthop.s_addr != INADDR_ANY) {
+		SET_IPADDR_V4(&object->next_hop);
+		object->next_hop.ipaddr_v4 = ei->nexthop;
+	}
+	return policy_chain_apply(chain, &route, result);
+}
+
+bool ospf_redistribute_policy(const struct policy_chain *chain, const struct external_info *ei,
+			      struct route_map_set_values *set, route_tag_t *tag,
+			      struct policy_result *result)
+{
+	struct ospf_policy_object object;
+
+	/* the route as zebra gave it, whatever an earlier walk set */
+	if (!ospf_policy_ask(chain, ei, ei->orig_tag, &object, result))
+		return false;
+	set->metric = object.has_metric ? (int32_t)object.metric : -1;
+	/* EXTERNAL_METRIC_TYPE_1 is 0 */
+	set->metric_type = object.metric_type ? object.metric_type - 1 : -1;
+	*tag = object.tag;
+	return true;
+}
+
+bool ospf_default_originate_policy(const struct policy_chain *chain,
+				   const struct external_info *ei, struct policy_result *result)
+{
+	struct ospf_policy_object object;
+
+	return ospf_policy_ask(chain, ei, ei->tag, &object, result);
 }
 
 /*

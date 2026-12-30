@@ -7,6 +7,9 @@
 #ifndef _ZEBRA_OSPF_ABR_H
 #define _ZEBRA_OSPF_ABR_H
 
+struct policy_config;
+struct prefix_ipv4;
+
 #define OSPF_ABR_TASK_DELAY 	5
 #define OSPF_ABR_DNA_TIMER 10
 /* Delay in announcing Non-DNA routers
@@ -68,6 +71,8 @@ extern int ospf_act_bb_connection(struct ospf *ospf);
 extern void ospf_check_abr_status(struct ospf *ospf);
 extern void ospf_abr_task(struct ospf *ospf);
 extern void ospf_abr_nssa_task(struct ospf *ospf);
+/* The set of an area's filter takes the prefix, no filter (NULL) takes every one. */
+extern bool ospf_abr_prefixes_permit(struct policy_config *prefixes, const struct prefix_ipv4 *p);
 extern void ospf_schedule_abr_task(struct ospf *ospf);
 
 extern void ospf_abr_announce_network_to_area(struct prefix_ipv4 *p, uint32_t cost,

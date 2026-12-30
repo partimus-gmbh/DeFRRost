@@ -20,6 +20,8 @@
 #include "bfd.h"
 #include "ldp_sync.h"
 #include "plist.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
 
 #include "ospfd/ospfd.h"
 #include "ospfd/ospf_bfd.h"
@@ -69,6 +71,14 @@ int ospf_interface_neighbor_count(struct ospf_interface *oi)
 	return count;
 }
 
+
+bool ospf_neighbor_prefixes_permit(struct policy_config *prefixes, struct in_addr address)
+{
+	struct prefix host = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
+
+	host.u.prefix4 = address;
+	return !prefixes || policy_prefix_set_match(prefixes->prefixes.set, &host, false);
+}
 
 /*
  * Kill the neighbors the configured neighbor filter does not permit. A

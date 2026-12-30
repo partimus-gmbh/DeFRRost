@@ -16,6 +16,8 @@
 #include "vty.h"
 #include "filter.h"
 #include "plist.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
 #include "log.h"
 
 #include "ospfd/ospfd.h"
@@ -798,6 +800,12 @@ static int ospf_abr_nexthops_belong_to_area(struct ospf_route * or,
 static int ospf_abr_should_accept(struct prefix_ipv4 *p, struct ospf_area *area)
 {
 	return !area->import_list || access_list_apply(area->import_list, p) != FILTER_DENY;
+}
+
+bool ospf_abr_prefixes_permit(struct policy_config *prefixes, const struct prefix_ipv4 *p)
+{
+	return !prefixes ||
+	       policy_prefix_set_match(prefixes->prefixes.set, (const struct prefix *)p, false);
 }
 
 static int ospf_abr_plist_in_check(struct ospf_area *area,

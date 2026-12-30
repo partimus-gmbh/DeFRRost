@@ -10,6 +10,11 @@
 #include "vty.h"
 #include "hook.h"
 
+struct external_info;
+struct policy_chain;
+struct policy_result;
+struct route_map_set_values;
+
 #define EXTERNAL_METRIC_TYPE_1      0
 #define EXTERNAL_METRIC_TYPE_2      1
 
@@ -34,6 +39,23 @@ extern void ospf_zebra_add_discard(struct ospf *ospf, struct prefix_ipv4 *p);
 extern void ospf_zebra_delete_discard(struct ospf *ospf, struct prefix_ipv4 *p);
 
 extern int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei, int *changed);
+/*
+ * Ask the policies of a redistribution, a chain that is not NULL, about the
+ * route ei as zebra gave it. An accept writes what they leave: the tag, and in
+ * set -1 for a value that no action gave. A reject writes neither. result can
+ * be NULL.
+ */
+extern bool ospf_redistribute_policy(const struct policy_chain *chain,
+				     const struct external_info *ei,
+				     struct route_map_set_values *set, route_tag_t *tag,
+				     struct policy_result *result);
+/*
+ * Whether the policies let ei, with the values of its own redistribution, have
+ * the default route originated. What an action gives goes nowhere.
+ */
+extern bool ospf_default_originate_policy(const struct policy_chain *chain,
+					  const struct external_info *ei,
+					  struct policy_result *result);
 extern int ospf_distribute_check_connected(struct ospf *ospf, struct external_info *ei);
 extern void ospf_distribute_list_update(struct ospf *ospf, int type, unsigned short instance);
 

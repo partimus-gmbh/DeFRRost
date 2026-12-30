@@ -16,6 +16,8 @@
 #include <ospfd/ospf_flood.h>
 #include <ospfd/ospf_nsm.h>
 
+struct policy_config;
+
 #define IF_OSPF_IF_INFO(I) ((struct ospf_if_info *)((I)->info))
 #define IF_DEF_PARAMS(I) (IF_OSPF_IF_INFO (I)->def_params)
 #define IF_OIFS(I)  (IF_OSPF_IF_INFO (I)->oifs)
@@ -241,7 +243,6 @@ struct ospf_adj_pacing {
 	uint32_t low_water;	    /* L: lower threshold for U(t) */
 	struct event *t_dyn_adjust; /* timer to schedule deferred adjustment */
 };
-
 
 #define OSPF_VL_MAX_COUNT 256
 #define OSPF_VL_MTU	  1500
@@ -473,6 +474,8 @@ extern void ospf_crypt_key_add(struct list *list, struct crypt_key *key);
 extern int ospf_crypt_key_delete(struct list *list, uint8_t key_id);
 extern uint8_t ospf_default_iftype(struct interface *ifp);
 extern int ospf_interface_neighbor_count(struct ospf_interface *oi);
+/* The set of a neighbor filter takes the address as a host, no filter (NULL) takes every one. */
+extern bool ospf_neighbor_prefixes_permit(struct policy_config *prefixes, struct in_addr address);
 extern void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi);
 
 /* Set all multicast memberships appropriately based on the type and
