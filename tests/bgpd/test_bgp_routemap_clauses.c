@@ -1678,10 +1678,37 @@ static void rd_cases(void)
 	check("bgpd: a commit with a route distinguisher that bgpd cannot read is refused", ok);
 }
 
+/* Whether an entry that matches the alias sees what the entry in front of it sets. */
+static bool alias_of_set(const char *name, const char *set, const char *value)
+{
+	struct route_map *map = route_map_get(name);
+	struct route_map_index *sets = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct route_map_index *matches = route_map_index_get(map, RMAP_PERMIT, 20);
+	struct lcommunity *lcom;
+	struct community *com;
+	struct label_path lp;
+
+	sets->exitpolicy = RMAP_NEXT;
+	assert(route_map_add_set(sets, set, value) == RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_match(matches, "alias", "made", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_set(matches, "metric", "7") == RMAP_COMPILE_SUCCESS);
+
+	label_path_init(&lp, UNICAST);
+	route_map_apply(map, &lp.prefix, &lp.path);
+	com = bgp_attr_get_community(&lp.attr);
+	lcom = bgp_attr_get_lcommunity(&lp.attr);
+	community_free(&com);
+	lcommunity_free(&lcom);
+	route_map_delete(map);
+	return lp.attr.med == 7;
+}
+
 /* match alias reads the aliases, not the communities that have none */
 static void alias_cases(void)
 {
 	static const struct community_alias_value made = { "made", "65001:1" };
+	static const struct community_alias_value made_large = { "made", "65001:1:1" };
 	struct community *com;
 	struct label_path lp;
 
@@ -1697,6 +1724,11 @@ static void alias_cases(void)
 	      answer_about("alias", "made", FAMILY_ROUTE4, false, &lp) == RMAP_MATCH);
 	check("bgpd: match alias is false for the text of a community that has an alias",
 	      answer_about("alias", "65001:1", FAMILY_ROUTE4, false, &lp) == RMAP_NOMATCH);
+	check("bgpd: match alias takes the alias of a community that an entry before it sets",
+	      alias_of_set("ALIAS-SET", "community", "65001:1"));
+	bgp_community_aliases_replace(&made_large, 1);
+	check("bgpd: match alias takes the alias of a large community that an entry before it sets",
+	      alias_of_set("ALIAS-SET-LARGE", "large-community", "65001:1:1"));
 	bgp_community_alias_finish();
 	community_unintern(&com);
 }
