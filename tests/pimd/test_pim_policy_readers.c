@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What pimd and pim6d do about the policies and the prefix lists that their
+ * configuration names, from the leaf of the binding to the question that the
+ * daemon asks. Each binding goes the same way: nothing is bound, the name is
+ * bound while nothing defines it, it arrives, loses its prefix, changes, goes
+ * and comes back, and the binding goes. What a name means that nothing defines
+ * is not the same for all of them.
+ *
+ * The modules have the callbacks of the daemon, so a callback for a leaf that
+ * is not there, and a leaf without its callback, end the program at its start.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "filter.h"
+#include "frrevent.h"
+#include "if.h"
+#include "northbound.h"
+#include "plist.h"
+#include "policy_config.h"
+#include "policy_module.h"
+#include "printfrr.h"
+#include "privs.h"
+#include "routing_nb.h"
+#include "vrf.h"
+#include "yang.h"
+
+#include "pimd/pimd.h"
+#include "pimd/pim_autorp.h"
+#include "pimd/pim_bsm.h"
+#include "pimd/pim_dm.h"
+#include "pimd/pim_filter.h"
+#include "pimd/pim_iface.h"
+#include "pimd/pim_instance.h"
+#include "pimd/pim_nb.h"
+#include "pimd/pim_nht.h"
+#include "pimd/pim_oil.h"
+#include "pimd/pim_policy_ask.h"
+#include "pimd/pim_policy_bind.h"
+#include "pimd/pim_policy_clauses.h"
+#include "pimd/pim_policy_step.h"
+#include "pimd/pim_rp.h"
+#include "pimd/pim_ssm.h"
+#include "pimd/pim_upstream.h"
+#include "pimd/pim_util.h"
+#include "pimd/pim_zebra.h"
+
+#define PIM_XPATH                                                                                                                                                                              \
+	"/frr-routing:routing/control-plane-protocols/control-plane-protocol[type='frr-pim:pimd'][name='pim'][vrf='default']/frr-pim:pim/address-family[address-family='" FRR_PIM_AF_XPATH_VAL \
+	"']/"
+#define IF_XPATH "/frr-interface:lib/interface[name='eth0']"
+#define IF_PIM_XPATH                                                                              \
+	IF_XPATH "/frr-pim:pim/address-family[address-family='" FRR_PIM_AF_XPATH_VAL "']/"
+#define IF_GMP_XPATH                                                                              \
+	IF_XPATH "/frr-gmp:gmp/address-family[address-family='" FRR_PIM_AF_XPATH_VAL "']/"
+
+#if PIM_IPV == 4
+#define IN_PREFIX  "239.1.0.0/16"
+#define IN	   "239.1.1.1"
+#define OUT_PREFIX "239.2.0.0/16"
+#define OUT	   "239.2.1.1"
+#define RP_ADDRESS "10.0.0.1"
+#else
+#define IN_PREFIX  "ff1e:1::/32"
+#define IN	   "ff1e:1::1"
+#define OUT_PREFIX "ff1e:2::/32"
+#define OUT	   "ff1e:2::1"
+#define RP_ADDRESS "2001:db8::1"
+#endif
+
+struct zebra_privs_t pimd_privs;
+
+static struct pim_instance *pim;
+static struct pim_interface *pim_ifp;
+static struct nb_config *candidate;
+static int failed;
+
+static void check(const char *who, const char *what, bool ok)
+{
+	printf("%s: %s: %s\n", who, what, ok ? "OK" : "failed!");
+	if (!ok)
+		failed++;
+}
+
+static void edit(enum nb_operation op, const char *xpath, const char *value)
+{
+	if (!candidate)
+		candidate = nb_config_dup(running_config);
+	if (nb_candidate_edit_config_change(candidate, op, xpath, value, false) != NB_CHANGE_OK) {
+		printf("   not edited: %s\n", xpath);
+		failed++;
+	}
+}
+
+static void commit(void)
+{
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	char errmsg[BUFSIZ] = "";
+
+	if (nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg)) != NB_OK) {
+		printf("   refused: %s\n", errmsg);
+		failed++;
+	}
+	nb_config_free(candidate);
+	candidate = NULL;
+}
+
+/*
+ * The questions. Each says yes for an address that the name lets through, that
+ * is a group everywhere but at the neighbors, the RPs and the sources: a list
+ * does not care what its prefixes are.
+ */
+static pim_addr address(const char *text)
+{
+	pim_addr addr;
+
+	assert(inet_pton(PIM_AF, text, &addr) == 1);
+	return addr;
+}
+
+static bool filter_takes(const struct pim_filter_ref *filter, const char *text)
+{
+	const pim_sgaddr sg = { .grp = address(text) };
+	struct prefix_sg prefix;
+
+	pim_sg_to_prefix(&sg, &prefix);
+	return pim_filter_match(filter, &prefix, pim_ifp->pim->regiface, NULL);
+}
+
+static bool join_taken(const char *text)
+{
+	return filter_takes(&pim->join_filter, text);
+}
+
+static bool report_taken(const char *text)
+{
+	return filter_takes(&pim_ifp->gmp_filter, text);
+}
+
+static bool proxied(const char *text)
+{
+	return filter_takes(&pim_ifp->gm_proxy_filter, text);
+}
+
+static bool neighbor(const char *text)
+{
+	return pim_is_neighbor_allowed(pim_ifp, address(text));
+}
+
+static bool ssm(const char *text)
+{
+	return pim_is_grp_ssm(pim, address(text));
+}
+
+static bool shared_tree(const char *text)
+{
+	return !pim_is_spt_immediate(pim, address(text));
+}
+
+static bool dense(const char *text)
+{
+	return pim_is_dm_prefix_filter(pim, address(text));
+}
+
+static bool registers(const char *text)
+{
+	return pim_is_register_accepted(pim, address(text));
+}
+
+static bool allowed_rp(const char *text)
+{
+	pim_addr rp = address(text);
+
+	return pim_is_rp_allowed(pim_ifp, &rp);
+}
+
+static bool group_lookup(const char *text)
+{
+	return pim_get_lookup_mode(pim, address(text), PIMADDR_ANY) == MCAST_URIB_ONLY;
+}
+
+static bool source_lookup(const char *text)
+{
+	return pim_get_lookup_mode(pim, PIMADDR_ANY, address(text)) == MCAST_URIB_ONLY;
+}
+
+static bool served(const char *text)
+{
+	const struct pim_rpf *rp = pim_rp_g(pim, address(text));
+
+	return rp && !pim_rpf_addr_is_inaddr_any(rp);
+}
+
+#if PIM_IPV == 4
+static bool crosses_boundary(const char *text)
+{
+	pim_addr group = address(text);
+
+	return !pim_is_group_filtered(pim_ifp, &group, NULL);
+}
+
+/* The message has one RP: the header, the RP and its groups. */
+static bool announced(const char *text)
+{
+	const struct pim_autorp *autorp = pim->autorp;
+	const struct autorp_pkt_grp *groups;
+	const struct autorp_pkt_rp *rp;
+	struct prefix prefix = { .family = AF_INET }, host;
+
+	if (autorp->announce_pkt_sz < MIN_AUTORP_PKT_SZ)
+		return false;
+	rp = (const struct autorp_pkt_rp *)(autorp->announce_pkt + AUTORP_HDRLEN);
+	groups = (const struct autorp_pkt_grp *)(rp + 1);
+	pim_addr_to_prefix(&host, address(text));
+	for (unsigned int i = 0; i < rp->grpcnt; i++) {
+		prefix.prefixlen = groups[i].masklen;
+		prefix.u.prefix4.s_addr = groups[i].addr;
+		if (prefix_match(&prefix, &host))
+			return true;
+	}
+	return false;
+}
+#else
+static bool embedded(const char *text)
+{
+	pim_addr group = address(text);
+
+	return !pim_embedded_rp_filter_match(pim, &group);
+}
+#endif
+
+struct reader {
+	const char *name;
+	bool (*asks)(const char *text);
+	/* the leaf that names, or the list entry with the leaf that has a value */
+	const char *leaf, *entry_value;
+	/* what the question says while nothing is bound, and while nothing defines the name */
+	bool unbound, undefined;
+	/* it asks for a prefix of the length of a host, and for one that covers the address */
+	bool host;
+	/* a leaf that has to have a value first */
+	const char *enable, *value;
+};
+
+/* The names are those of the readers. */
+static const struct reader readers[] = {
+	{ "the filter of joins", join_taken, PIM_XPATH "pim-join-policy", .unbound = true },
+	{ "the filter of reports", report_taken, IF_GMP_XPATH "policy", .unbound = true },
+	{ "the filter of the proxy", proxied, IF_GMP_XPATH "proxy-policy", .unbound = true },
+	{ "the neighbors", neighbor, IF_PIM_XPATH "neighbor-filter-prefix-list", .unbound = true },
+	{ "the range of SSM", ssm, PIM_XPATH "ssm-prefix-list" },
+	{ "the shared tree", shared_tree, PIM_XPATH "spt-switchover/spt-infinity-prefix-list",
+	  .unbound = true, .enable = PIM_XPATH "spt-switchover/spt-action",
+	  .value = "PIM_SPT_INFINITY" },
+	{ "the dense mode", dense, PIM_XPATH "dm-prefix-list", .unbound = true, .undefined = true },
+	{ "the sources of registers", registers, PIM_XPATH "register-accept-list",
+	  .unbound = true },
+#if PIM_IPV == 4
+	{ "the boundary", crosses_boundary, IF_PIM_XPATH "multicast-boundary-oil",
+	  .unbound = true },
+#endif
+	{ "the foreign RPs", allowed_rp, IF_PIM_XPATH "allow-rp-rp-list", .unbound = true,
+	  .host = true, .enable = IF_PIM_XPATH "allow-rp", .value = "true" },
+	{ "the RPF lookup of a group", group_lookup,
+	  PIM_XPATH "mcast-rpf-lookup[group-list='NAME'][source-list='']/mode", "urib-only",
+	  .host = true },
+	{ "the RPF lookup of a source", source_lookup,
+	  PIM_XPATH "mcast-rpf-lookup[group-list=''][source-list='NAME']/mode", "urib-only",
+	  .host = true },
+#if PIM_IPV == 6
+	{ "the embedded RPs", embedded, PIM_XPATH "frr-pim-rp:rp/embedded-rp/group-list",
+	  .unbound = true, .undefined = true },
+#endif
+	{ "the groups of an RP", served,
+	  PIM_XPATH "frr-pim-rp:rp/static-rp/rp-list[rp-address='" RP_ADDRESS "']/prefix-list" },
+#if PIM_IPV == 4
+	{ "the groups of a candidate RP", announced,
+	  PIM_XPATH "frr-pim-rp:rp/auto-rp/candidate-rp-list[rp-address='" RP_ADDRESS
+		    "']/prefix-list" },
+#endif
+};
+
+/* A policy that accepts the groups of the list with its name, and the list. NULL: the list is empty. */
+static void define(const char *prefix, const char *type)
+{
+	char xpath[XPATH_MAXLEN];
+
+	edit(NB_OP_MODIFY,
+	     "/frr-policy:policy/policy-statement[name='NAME']/entry[name='ten']/action/type",
+	     "accept");
+	edit(NB_OP_MODIFY,
+	     "/frr-policy:policy/policy-statement[name='NAME']/entry[name='ten']/from/multicast/group-prefix-list",
+	     "NAME");
+	if (yang_dnode_exists(running_config->dnode, "/frr-policy:policy/prefix-list[name='NAME']"))
+		edit(NB_OP_DESTROY, "/frr-policy:policy/prefix-list[name='NAME']", NULL);
+	edit(NB_OP_CREATE, "/frr-policy:policy/prefix-list[name='NAME']", NULL);
+	if (prefix) {
+		snprintfrr(xpath, sizeof(xpath),
+			   "/frr-policy:policy/prefix-list[name='NAME']/prefix[ip-prefix='%s'][type='%s']",
+			   prefix, type);
+		edit(NB_OP_CREATE, xpath, NULL);
+	}
+	commit();
+}
+
+static void undefine(void)
+{
+	edit(NB_OP_DESTROY, "/frr-policy:policy/policy-statement[name='NAME']", NULL);
+	edit(NB_OP_DESTROY, "/frr-policy:policy/prefix-list[name='NAME']", NULL);
+	commit();
+}
+
+static void bind_name(const struct reader *reader)
+{
+	edit(NB_OP_MODIFY, reader->leaf, reader->entry_value ? reader->entry_value : "NAME");
+	commit();
+}
+
+static void unbind_name(const struct reader *reader)
+{
+	char xpath[XPATH_MAXLEN];
+
+	strlcpy(xpath, reader->leaf, sizeof(xpath));
+	/* an entry goes with its keys */
+	if (reader->entry_value)
+		*strrchr(xpath, '/') = '\0';
+	edit(NB_OP_DESTROY, xpath, NULL);
+	commit();
+}
+
+static bool says(const struct reader *reader, bool in, bool out)
+{
+	bool said_in = reader->asks(IN), said_out = reader->asks(OUT);
+
+	if (said_in == in && said_out == out)
+		return true;
+	printf("   %d and %d for %d and %d\n", said_in, said_out, in, out);
+	return false;
+}
+
+static void reader_cases(const struct reader *reader)
+{
+	if (reader->enable) {
+		edit(NB_OP_MODIFY, reader->enable, reader->value);
+		commit();
+	}
+	check(reader->name, "without a name", says(reader, reader->unbound, reader->unbound));
+	bind_name(reader);
+	check(reader->name, "with a name that nothing defines",
+	      says(reader, reader->undefined, reader->undefined));
+	define(IN_PREFIX, "orlonger");
+	check(reader->name, "the name arrives", says(reader, true, false));
+	define(NULL, NULL);
+	check(reader->name, "a list without a prefix", says(reader, false, false));
+	define(OUT_PREFIX, "orlonger");
+	check(reader->name, "another prefix", says(reader, false, true));
+	define(OUT_PREFIX, "exact");
+	check(reader->name, "a prefix of one length", says(reader, false, !reader->host));
+	undefine();
+	check(reader->name, "the name goes", says(reader, reader->undefined, reader->undefined));
+	define(IN_PREFIX, "orlonger");
+	check(reader->name, "the name comes back", says(reader, true, false));
+	unbind_name(reader);
+	check(reader->name, "the binding goes", says(reader, reader->unbound, reader->unbound));
+	bind_name(reader);
+	check(reader->name, "a name that is there", says(reader, true, false));
+	unbind_name(reader);
+	undefine();
+}
+
+/* An access list is asked beside the policy, and both take what no filter takes. */
+static void filter_cases(void)
+{
+	static const char who[] = "a filter with an access list";
+	struct access_list *access;
+
+	bind_name(&readers[0]);
+	define(IN_PREFIX, "orlonger");
+	access_list_bind(&pim->join_filter.alist, PIM_AFI, "ACCESS");
+	access = pim->join_filter.alist;
+	check(who, "the list refuses what the policy takes",
+	      access && says(&readers[0], false, false));
+	access_list_bind(&pim->join_filter.alist, PIM_AFI, NULL);
+	check(who, "the policy alone", says(&readers[0], true, false));
+	define(PIM_IPV == 4 ? "0.0.0.0/0" : "::/0", "orlonger");
+	check(who, "a group that is none",
+	      join_taken(OUT) && !join_taken(PIM_IPV == 4 ? "10.1.1.1" : "2001:db8::2"));
+	unbind_name(&readers[0]);
+	undefine();
+}
+
+/* The instance without what needs a socket. */
+static void instance_start(void)
+{
+	struct vrf *vrf;
+
+	router = XCALLOC(MTYPE_TMP, sizeof(*router));
+	router->master = event_master_create(NULL);
+	zprivs_preinit(&pimd_privs);
+	vrf_init(NULL, NULL, NULL, NULL);
+	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	pim_zebra_init();
+
+	pim = XCALLOC(MTYPE_TMP, sizeof(*pim));
+	pim->vrf = vrf;
+	vrf->info = pim;
+	multicast_interface_list_init(&pim->mif_list);
+	pim_ssm_init(pim);
+	pim_dm_init(pim);
+	pim_nht_init(pim);
+	pim_rp_init(pim);
+	pim_oil_init(pim);
+	pim_upstream_init(pim);
+#if PIM_IPV == 4
+	pim_autorp_init(pim);
+#endif
+}
+
+/* clang-format off */
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_filter_info,
+	&frr_interface_info,
+	&frr_policy_info,
+	&frr_vrf_info,
+	&frr_routing_info,
+	&frr_pim_info,
+	&frr_pim_rp_info,
+	&frr_pim_candidate_info,
+	&frr_gmp_info,
+};
+/* clang-format on */
+
+int main(int argc, char **argv)
+{
+	struct interface *ifp;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	cmd_init(1);
+	debug_init();
+	access_list_init_new(true);
+	prefix_list_init();
+	policy_module_start(&pim_policy_daemon, pim_policy_vote);
+	pim_policy_step_init();
+	instance_start();
+	nb_init(router->master, modules, array_size(modules), false);
+	routing_control_plane_protocols_register_vrf_dependency();
+
+	edit(NB_OP_CREATE, IF_XPATH, NULL);
+	commit();
+	ifp = if_lookup_by_name("eth0", VRF_DEFAULT);
+	assert(ifp);
+	pim_ifp = pim_if_new(ifp, true, true, false, false);
+	edit(NB_OP_MODIFY, IF_PIM_XPATH "pim-enable", "true");
+	commit();
+
+	for (size_t i = 0; i < array_size(readers); i++)
+		reader_cases(&readers[i]);
+	filter_cases();
+
+	printf("end.\n");
+	/* the instance, its timers and its sessions go with the program */
+	fflush(stdout);
+	_exit(failed ? 1 : 0);
+}

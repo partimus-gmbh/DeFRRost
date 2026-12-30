@@ -9,6 +9,7 @@ PYTEST_IGNORE += --ignore=pimd/test_pim_autorp_lists.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_bind.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_readers.py
 endif
 if !PIM6D
 PYTEST_IGNORE += --ignore=pimd/test_mld_query.py
@@ -17,6 +18,7 @@ PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_old_new.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_bind.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_readers.py
 endif
 
 
@@ -278,3 +280,31 @@ nodist_tests_pimd_test_pim6_policy_bind_SOURCES = \
 	yang/frr-pim.yang.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim6_policy_bind.py
+
+# what the daemon does about the policies and lists that its configuration names
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_policy_readers
+endif
+tests_pimd_test_pim_policy_readers_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_policy_readers_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_policy_readers_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim_policy_readers_SOURCES = \
+	tests/pimd/test_pim_policy_readers.c \
+	$(pim_ipv4) \
+	# end
+nodist_tests_pimd_test_pim_policy_readers_SOURCES = $(nodist_pimd_pimd_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim_policy_readers.py
+
+# what the daemon does about the policies and lists that its configuration names
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_policy_readers
+endif
+tests_pimd_test_pim6_policy_readers_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_policy_readers_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_policy_readers_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim6_policy_readers_SOURCES = \
+	tests/pimd/test_pim_policy_readers.c \
+	$(pim_ipv6) \
+	# end
+nodist_tests_pimd_test_pim6_policy_readers_SOURCES = $(nodist_pimd_pim6d_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim6_policy_readers.py
