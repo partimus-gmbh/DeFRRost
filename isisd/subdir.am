@@ -45,7 +45,6 @@ noinst_HEADERS += \
 	isisd/isis_policy_clauses.h \
 	isisd/isis_redist.h \
 	isisd/isis_route.h \
-	isisd/isis_routemap.h \
 	isisd/isis_spf.h \
 	isisd/isis_spf_private.h \
 	isisd/isis_sr.h \
@@ -84,7 +83,6 @@ LIBISIS_SOURCES = \
 	isisd/isis_policy_clauses.c \
 	isisd/isis_redist.c \
 	isisd/isis_route.c \
-	isisd/isis_routemap.c \
 	isisd/isis_spf.c \
 	isisd/isis_sr.c \
 	isisd/isis_flex_algo.c \
