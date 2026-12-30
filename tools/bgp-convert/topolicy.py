@@ -946,6 +946,20 @@ class Map:
                     "two entries that both change the metric: the second replaces "
                     "the first today, and adds to it afterwards"
                 )
+        names = {name for name, _ in _actions(entry)}
+        if "set-extcommunity-none" in names:
+            read = _reads_encapsulation(names)
+            for later in self.data["entry"]:
+                goes_on = entry.get("exit-policy") == "next"
+                if goes_on and later["sequence"] > sequence:
+                    read = read or _reads_encapsulation(
+                        {name for name, _ in _actions(later)} | _conditions(later)
+                    )
+            if read:
+                raise Refused(
+                    "a label or the dataplane, by the encapsulation that goes with "
+                    "the extended communities: today it stays"
+                )
         if entry.get("exit-policy") == "next":
             self._behind(entry)
         aigp = dict(_actions(entry)).get("aigp-metric", {})
@@ -996,11 +1010,7 @@ class Map:
                         "entry %d says another encapsulation: both count today"
                         % later["sequence"]
                     )
-            asked = {
-                c["condition"].split(":", 1)[1]
-                for c in later.get("match-condition", [])
-            }
-            if hops and asked & NEXT_HOP_CONDITIONS:
+            if hops and _conditions(later) & NEXT_HOP_CONDITIONS:
                 raise Refused(
                     "entry %d asks for the next hop that an entry before it set"
                     % later["sequence"]
@@ -1728,6 +1738,20 @@ def _actions(entry):
         (c["action"].split(":", 1)[1], _plain_keys(c.get("rmap-set-action", {})))
         for c in entry.get("set-action", [])
     ]
+
+
+def _conditions(entry):
+    "The conditions of an entry of today, without modules."
+    return {c["condition"].split(":", 1)[1] for c in entry.get("match-condition", [])}
+
+
+def _reads_encapsulation(names):
+    "Whether one of the clauses says or asks for a label, a VNI by VXLAN alone."
+    return any(
+        name == "match-vpn-dataplane"
+        or re.fullmatch(r"(set-)?evpn-(l[23]vni|rt[25]-mpls-label\d?)", name)
+        for name in names
+    )
 
 
 def _no_route_has(cond, action):
