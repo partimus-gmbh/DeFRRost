@@ -194,7 +194,7 @@ def test_goodbye(what):
 def test_groups_go_while_zebra_is_away():
     "The next zebra finds what the last one made, and that nobody wants it any more."
     r1 = node_of("r1")
-    for how in ("kill", "stop"):
+    for how in ("stop", "kill"):
         everywhere(KINDS)
         master_is("r1", KINDS)
         end(r1, ["zebra"], how)
