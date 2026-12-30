@@ -707,7 +707,7 @@ def test_the_kernel_does_not_say_when_zebra_began(daemon):
 
 def outlives_the_stop(daemon):
     "A zebra that hangs in the kernel does not even end when it is killed."
-    daemon.common("kill -KILL", "true")
+    daemon.common("proc_signal KILL", "true")
     daemon.common("cnt=1200", "cnt=25")
     daemon.start("zebra", STANDS)
     daemon.port_open()
