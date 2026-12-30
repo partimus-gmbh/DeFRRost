@@ -1535,6 +1535,33 @@ static void left_rows(void)
 }
 
 /* Two bgpd that are there at once count alike */
+/* What bgpd hears of the port, one after the other, without what is only said again */
+static char links_said[64];
+
+static const char *const link_says[] = {
+	[ZAPI_EVPN_ES_DOWN] = "down",
+	[ZAPI_EVPN_ES_UP] = "up",
+	[ZAPI_EVPN_ES_WAITS] = "waits",
+};
+
+static void link_said(struct stream *msg)
+{
+	const char *last = strrchr(links_said, ' ');
+	const char *says;
+	struct ipaddr from;
+	uint8_t link;
+
+	stream_forward_getp(msg, sizeof(esi_t));
+	if (!stream_get_ipaddr(msg, &from))
+		assert(!"a segment without an address");
+	link = stream_getc(msg);
+	assert(link < array_size(link_says));
+	says = link_says[link];
+	if (!strmatch(last ? last + 1 : links_said, says))
+		snprintfrr(links_said + strlen(links_said), sizeof(links_said) - strlen(links_said),
+			   "%s%s", links_said[0] ? ", " : "", says);
+}
+
 /* What bgpd is sent, in its order: the end of a host, of an address, and the word that a VLAN is closed */
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 {
@@ -1542,6 +1569,8 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 
 	if (!zapi_parse_header(msg, &hdr))
 		assert(!"a message without a header");
+	if (hdr.command == ZEBRA_LOCAL_ES_ADD)
+		link_said(msg);
 	if (hosts_too && (hdr.command == ZEBRA_MACIP_DEL || hdr.command == ZEBRA_EVPN_ES_CLOSED))
 		snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%s",
 			   told[0] ? " | " : "",
@@ -2403,11 +2432,6 @@ static void setting_rows(void)
 /* What this node does with the port in front of a stop, and what bgpd and the script hear */
 static void check_stop(const char *name, const char *want)
 {
-	static const char *const says[] = {
-		[ZAPI_EVPN_ES_DOWN] = "down",
-		[ZAPI_EVPN_ES_UP] = "up",
-		[ZAPI_EVPN_ES_WAITS] = "waits",
-	};
 	const struct zebra_evpn_es *es = port->es_info.es;
 	char path[MAXPATHLEN];
 
@@ -2415,8 +2439,20 @@ static void check_stop(const char *name, const char *want)
 		events_run();
 	settle();
 	snprintfrr(told, sizeof(told), "%s, %s, %s",
-		   zebra_evpn_es_is_held(es) ? "held" : "not held", says[es->link_told],
+		   zebra_evpn_es_is_held(es) ? "held" : "not held", link_says[es->link_told],
 		   access(zebra_run_file_path(path, ZEVPN_LEAVE_FILE), F_OK) ? "no file" : "file");
+	check(name, want);
+}
+
+/* The mode of a segment that is given up changes: all that bgpd hears of the port meanwhile */
+static void check_mode(const char *name, bool single_active, const char *want)
+{
+	links_said[0] = '\0';
+	configure(single_active, false);
+	for (unsigned int i = 0; i < 3; i++)
+		events_run();
+	settle();
+	strlcpy(told, links_said, sizeof(told));
 	check(name, want);
 }
 
@@ -2504,8 +2540,15 @@ static void stop_rows(void)
 	setting(ZEVPN_HOLD_LACP_OUT_OF_SYNC);
 	check_stop("stop: LACP again", "held, down, file");
 
-	configure(false, false);
+	check_mode("stop: all nodes serve it now, and bgpd hears that the host sends here", false,
+		   "waits");
 	check_stop("stop: all nodes serve it now, and the host sends here", "held, waits, file");
+	check_mode("stop: one node does again, and bgpd hears that its VLANs are not closed", true,
+		   "up");
+	pass_ends();
+	check_stop("stop: they are closed", "held, down, file");
+	check_mode("stop: all nodes do again, and bgpd hears of the host once more", false,
+		   "waits");
 	port_marks.served = true;
 	late_attach(&esi);
 	es = port->es_info.es;
@@ -2558,6 +2601,10 @@ static void stop_rows(void)
 	check_stop("stop: another request, and it is given up too", "held, up, file");
 	pass_ends();
 	check_stop("stop: it was seen closed too", "held, down, file");
+	es = port->es_info.es;
+	es->hold.looked = es->hold.rows = true;
+	check_mode("stop: all nodes serve that one now, and the host is gone", false, "down");
+	check_mode("stop: one node does, and what its host has left stays so", true, "down");
 	zebra_evpn_mh_leave_ends();
 	check_stop("stop: zebra ends", "held, down, no file");
 
