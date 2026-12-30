@@ -22,6 +22,10 @@ communicating using the PCEP protocol (:rfc:`5440`).
 Configuration
 =============
 
+A *pathd* that reads a configuration file of its own (``-f``) reads it
+again at a SIGHUP, and adds what it reads to the configuration that it runs. When
+the file is not there or cannot be read, *pathd* logs that and changes nothing.
+
 Explicit Segment Lists
 ----------------------
 

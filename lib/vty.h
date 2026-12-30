@@ -427,8 +427,9 @@ extern void vty_pass_fd(struct vty *vty, int fd);
 extern FILE *vty_open_config(const char *config_file, char *config_default_dir);
 /*
  * Read the configuration file and run its lines. The file is read whole before
- * the first of them, and none is run when it is refused (POLICY_FILE_OLD_FORMAT,
- * the log says why). A backup takes the place of a file that is not there.
+ * the first of them, and none is run for another answer than POLICY_FILE_READ,
+ * the log says why. After a read error the lines in front of it are run. A
+ * backup takes the place of a file that is not there.
  */
 extern enum policy_file_answer vty_load_config(struct nb_config *config, const char *config_file,
 					       char *config_default_dir);
@@ -438,7 +439,8 @@ extern bool vty_read_config(struct nb_config *config, const char *config_file,
 /*
  * The same file again while the daemon runs. before() makes room for the new
  * configuration and after() puts it into force, both may be NULL. Neither is
- * called for a file that is refused: what runs goes on.
+ * called when the file is not there, is not read to its end or is refused: what
+ * runs goes on.
  */
 extern void vty_reload_config(const char *config_file, char *config_default_dir,
 			      void (*before)(void), void (*after)(void));

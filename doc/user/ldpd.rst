@@ -34,6 +34,12 @@ The *zebra* daemon must be running before *ldpd* is invoked.
 
 .. include:: config-include.rst
 
+An *ldpd* that reads a configuration file of its own (``-f``) reads it
+again at a SIGHUP. The new file is then its whole configuration. When the file
+is not there, neither the file nor its backup, or when it cannot be read, *ldpd*
+logs that and keeps the configuration that it runs. An *ldpd* that gets its
+configuration from :file:`frr.conf` keeps it at a SIGHUP too.
+
 .. _understanding-ldp:
 
 Understanding LDP principles
