@@ -2150,7 +2150,12 @@ a step that a master needs, the node gives the role away.
 
 A commit that changes the MACs, the addresses, the group-id or the devices of a set
 ends its election and begins another one. Priority, interval, version and ``preempt``
-change in the election that runs.
+change in the election that runs, and a backup waits for the master by them at once.
+
+An advertisement with another number of addresses than the set has here is logged. In
+version 2 it is dropped, as RFC 3768 section 7.1 asks for, but for that of priority 255. Change
+the addresses of a version 2 set on all nodes at once: until then each may be master. In
+version 3 it counts (RFC 5798 section 7.1), so the nodes can be changed one by one.
 
 When a set goes or turns to ``all-active`` or ``external-vrrp``, zebra's addresses go
 from the macvlan. Where another program is to serve the set from then on, start it
@@ -2160,7 +2165,13 @@ place all the time.
 
 What zebra has on the devices is written down in one file for each SVI, in
 ``zebra-virtual-routers`` in FRR's run directory. A zebra that starts again closes
-from there what an earlier one left, also of a set that is gone by then.
+from there what an earlier one left, also of a set that is gone by then. An address, an
+entry of the bridge or a drop filter is written there before the kernel is asked for it.
+Where the directory takes nothing, because its file system is full, no new one is put in:
+the device stays held, the node gives the role away, and ``vrrp state-detail`` says that
+it can not be written down. zebra tries again, and closes a device in any case. A device
+is known there by its ifindex with its MAC or its name. One that has the ifindex, and
+neither of the two, is another device: zebra leaves what is on it and logs that.
 ``show zebra virtual-router [json]`` shows each election and device.
 
 The states of a vrrp set
