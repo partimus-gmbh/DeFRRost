@@ -129,7 +129,7 @@ static int ospf6_vrf_delete(struct vrf *vrf)
 	return 0;
 }
 
-static void ospf6_set_redist_vrf_bitmaps(struct ospf6 *ospf6, bool set)
+void ospf6_set_redist_vrf_bitmaps(struct ospf6 *ospf6, bool set)
 {
 	int type;
 	struct list *red_list;

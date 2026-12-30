@@ -2261,14 +2261,13 @@ static int ospf_vrf_delete(struct vrf *vrf)
 	return 0;
 }
 
-static void ospf_set_redist_vrf_bitmaps(struct ospf *ospf, bool set)
+void ospf_set_redist_vrf_bitmaps(struct ospf *ospf, bool set)
 {
 	int type;
-	struct list *red_list;
 
 	for (type = 0; type < ZEBRA_ROUTE_MAX; type++) {
-		red_list = ospf->redist[type];
-		if (!red_list)
+		/* the zclient keeps the numbered instances in a list of its own */
+		if (!ospf_redist_lookup(ospf, type, 0))
 			continue;
 		if (IS_DEBUG_OSPF_EVENT)
 			zlog_debug(
@@ -2282,8 +2281,7 @@ static void ospf_set_redist_vrf_bitmaps(struct ospf *ospf, bool set)
 					 ospf->vrf_id);
 	}
 
-	red_list = ospf->redist[DEFAULT_ROUTE];
-	if (red_list) {
+	if (ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0)) {
 		if (set)
 			vrf_bitmap_set(&ospf_zclient->default_information[AFI_IP],
 				       ospf->vrf_id);

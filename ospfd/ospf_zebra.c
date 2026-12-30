@@ -1999,6 +1999,20 @@ int ospf_zebra_label_manager_connect(void)
 	return 0;
 }
 
+/*
+ * The zclient forgot the registrations of redistribution (zclient_stop()). They
+ * are what the configuration says also while zebra is away: a line that is
+ * entered then finds them, and the next connection sends them.
+ */
+static void ospf_zebra_disconnected(struct zclient *zclient)
+{
+	struct ospf *ospf;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(om->ospf, node, ospf))
+		ospf_set_redist_vrf_bitmaps(ospf, true);
+}
+
 static void ospf_zebra_connected(struct zclient *zclient)
 {
 	struct ospf *ospf;
@@ -2010,6 +2024,9 @@ static void ospf_zebra_connected(struct zclient *zclient)
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 
 	for (ALL_LIST_ELEMENTS_RO(om->ospf, node, ospf)) {
+		if (ospf->vrf_id != VRF_DEFAULT)
+			ospf_zebra_vrf_register(ospf);
+
 		/* Replay existing OSPF routes to the (re)connected Zebra so a
 		 * restarted Zebra rebuilds its OSPF RIB state.
 		 */
@@ -2099,6 +2116,7 @@ void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 				   array_size(ospf_handlers));
 	zclient_init(ospf_zclient, ZEBRA_ROUTE_OSPF, instance, &ospfd_privs);
 	ospf_zclient->zebra_connected = ospf_zebra_connected;
+	ospf_zclient->zebra_disconnected = ospf_zebra_disconnected;
 	ospf_zclient->nexthop_update = ospf_zebra_import_check_update;
 
 	/* Initialize special zclient for synchronous message exchanges. */

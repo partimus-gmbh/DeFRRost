@@ -250,6 +250,8 @@ void ospf6_restart_spf(struct ospf6 *ospf6);
 extern void ospf6_maxage_remove(struct ospf6 *o);
 extern struct ospf6 *ospf6_instance_create(const char *name);
 void ospf6_vrf_link(struct ospf6 *ospf6, struct vrf *vrf);
+/* Mark in the zclient what the instance redistributes, or take the marks out. */
+void ospf6_set_redist_vrf_bitmaps(struct ospf6 *ospf6, bool set);
 void ospf6_vrf_unlink(struct ospf6 *ospf6, struct vrf *vrf);
 struct ospf6 *ospf6_lookup_by_vrf_id(vrf_id_t vrf_id);
 struct ospf6 *ospf6_lookup_by_vrf_name(const char *name);
