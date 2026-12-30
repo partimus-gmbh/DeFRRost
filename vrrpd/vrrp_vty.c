@@ -83,6 +83,8 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 	ipaddr2str(&vr->v4->src, sipstr4, sizeof(sipstr4));
 	json_object_string_add(v4, "primaryAddress", sipstr4);
 	json_object_string_add(v4, "status", stastr4);
+	if (vr->v4->shut[0])
+		json_object_string_add(v4, "shutdownReason", vr->v4->shut);
 	/* the instances speak versions of their own */
 	json_object_int_add(v4, "version", vr->v4->version);
 	json_object_int_add(v4, "effectivePriority", vr->v4->priority);
@@ -118,6 +120,8 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 		strlcat(sipstr6, "::", sizeof(sipstr6));
 	json_object_string_add(v6, "primaryAddress", sipstr6);
 	json_object_string_add(v6, "status", stastr6);
+	if (vr->v6->shut[0])
+		json_object_string_add(v6, "shutdownReason", vr->v6->shut);
 	json_object_int_add(v6, "version", vr->v6->version);
 	json_object_int_add(v6, "effectivePriority", vr->v6->priority);
 	json_object_int_add(v6, "masterAdverInterval",
@@ -177,6 +181,10 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 	ttable_add_row(tt, "%s|IPv4 %hhu, IPv6 %hhu", "Protocol Version", vr->v4->version,
 		       vr->v6->version);
 	ttable_add_row(tt, "%s|%s", "Shutdown", vr->v4->number || vr->v6->number ? "No" : "Yes");
+	if (vr->v4->shut[0])
+		ttable_add_row(tt, "%s|%s", "Shutdown Reason (v4)", vr->v4->shut);
+	if (vr->v6->shut[0])
+		ttable_add_row(tt, "%s|%s", "Shutdown Reason (v6)", vr->v6->shut);
 	ttable_add_row(tt, "%s|%s", "Interface", (vr->ifp ? vr->ifp->name : ""));
 	prefix_mac2str(&vr->v4->vmac, ethstr4, sizeof(ethstr4));
 	prefix_mac2str(&vr->v6->vmac, ethstr6, sizeof(ethstr6));

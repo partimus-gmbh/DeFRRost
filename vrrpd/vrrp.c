@@ -1070,12 +1070,13 @@ static void vrrp_router_over(struct vrrp_router *r)
 	event_cancel(&r->t_look);
 	r->number = 0;
 	r->idle_reason = NULL;
+	r->shut[0] = '\0';
 	r->mvl_ifp = r->mvl_ifp4 = NULL;
 	zapi_vrrp_run_fini(&r->what);
 	list_delete_all_node(r->addrs);
 	if (r->family == AF_INET6 && vr->v4_on_v6)
 		list_delete_all_node(vr->v4->addrs);
-	if (vr->v4->number || vr->v6->number)
+	if (vr->v4->number || vr->v6->number || vr->v4->shut[0] || vr->v6->shut[0])
 		return;
 	hash_release(vrrp_vrouters_hash, vr);
 	list_delete(&vr->v4->addrs);
@@ -1198,9 +1199,20 @@ static void vrrp_router_takes(struct vrrp_router *r, const struct zapi_vrrp_run 
 	vrrp_router_soft(r, what);
 }
 
+void vrrp_router_shut(struct vrrp_router *r, const struct zapi_vrrp_run *what, const char *why)
+{
+	if (!what) {
+		vrrp_router_over(r);
+		return;
+	}
+	vrrp_router_takes(r, what);
+	strlcpy(r->shut, why, sizeof(r->shut));
+}
+
 void vrrp_router_runs(struct vrrp_router *r, const struct zapi_vrrp_run *what)
 {
 	r->run = (struct vrrp_run_state){};
+	r->shut[0] = '\0';
 	vrrp_router_takes(r, what);
 	DEBUGD(&vrrp_dbg_proto, VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM "run %u of %s",
 	       r->vr->vrid, family2str(r->family), r->number, what->name);

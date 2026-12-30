@@ -105,6 +105,25 @@ void vrrp_words_renew(const struct vrrp_router *r)
 	report(r, ZAPI_VRRP_RENEW);
 }
 
+/* What does not run is zebra's to say, anew in each session */
+static void each_idle_goes(void)
+{
+	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		struct vrrp_router *v6 = vr->v6->shut[0] ? vr->v6 : NULL;
+
+		/* it goes with the last of the two */
+		if (vr->v4->shut[0])
+			vrrp_router_shut(vr->v4, NULL, NULL);
+		if (v6)
+			vrrp_router_shut(v6, NULL, NULL);
+	}
+	list_delete(&vrs);
+}
+
 static void run_again(struct vrrp_router *r)
 {
 	report(r, ZAPI_VRRP_RUNS);
@@ -112,6 +131,7 @@ static void run_again(struct vrrp_router *r)
 
 void vrrp_words_session(void)
 {
+	each_idle_goes();
 	each_run(run_again);
 	vrrp_zebra_subscribe();
 	if (words_gone) {
@@ -163,6 +183,38 @@ static struct vrrp_router *run_new(const struct zapi_vrrp_word *word)
 	return ipv6 ? into->v6 : into->v4;
 }
 
+/* A gateway that runs nothing, by the name of its election */
+static struct vrrp_router *idle_find(const char *name)
+{
+	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
+	struct vrrp_router *found = NULL;
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		if (vr->v4->shut[0] && strmatch(vr->v4->what.name, name))
+			found = vr->v4;
+		if (vr->v6->shut[0] && strmatch(vr->v6->what.name, name))
+			found = vr->v6;
+	}
+	list_delete(&vrs);
+	return found;
+}
+
+static void idle_word(const struct zapi_vrrp_word *word)
+{
+	struct vrrp_router *r = idle_find(word->what.name);
+
+	if (r && (word->ends || r->parent != word->parent || r->vr->vrid != word->what.vrid)) {
+		vrrp_router_shut(r, NULL, NULL);
+		r = NULL;
+	}
+	if (word->ends)
+		return;
+	vrrp_router_shut(r ?: run_new(word), &word->what,
+			 word->reason[0] ? word->reason : "zebra lets it run nothing");
+}
+
 static void run_word(const struct zapi_vrrp_word *word)
 {
 	struct vrrp_router *r = run_find(word->run);
@@ -181,6 +233,10 @@ void vrrp_words_read(const struct zapi_vrrp_word *word)
 
 	if (word->kind == ZAPI_VRRP_RUN) {
 		run_word(word);
+		return;
+	}
+	if (word->kind == ZAPI_VRRP_IDLE) {
+		idle_word(word);
 		return;
 	}
 	r = run_find(word->run);
