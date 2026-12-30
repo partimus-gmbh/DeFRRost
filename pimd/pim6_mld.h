@@ -360,6 +360,8 @@ struct gm_if {
 extern void gm_ifp_update(struct interface *ifp);
 extern void gm_ifp_teardown(struct interface *ifp);
 extern void gm_group_delete(struct interface *ifp);
+/* What counts as SSM can be another range now: the (*,G) of the listeners follow it. */
+void gm_ssm_range_reevaluate(struct pim_instance *pim);
 #else
 static inline void gm_ifp_update(struct interface *ifp)
 {

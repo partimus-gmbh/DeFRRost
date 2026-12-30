@@ -17,17 +17,19 @@
 #include "pim_instance.h"
 #include "pim_ssm.h"
 #include "pim_igmp.h"
+#include "pim_ifchannel.h"
+#include "pim6_mld.h"
 #include "pim_policy_ask.h"
 
 void pim_ssm_range_reevaluate(struct pim_instance *pim)
 {
-#if PIM_IPV == 4
 	/* 1. Setup register state for (S,G) entries if G has changed from SSM
 	 * to
 	 *    ASM.
-	 * 2. check existing (*,G) IGMP registrations to see if they are
+	 * 2. check existing (*,G) IGMP and MLD registrations to see if they are
 	 * still ASM. if they are now SSM delete them.
-	 * 3. Allow channel setup for IGMP (*,G) members if G is now ASM
+	 * 3. Allow channel setup for the (*,G) members if G is now ASM, those
+	 *    of static groups too
 	 * 4. I could tear down all (*,G), (S,G,rpt) states. But that is an
 	 * unnecessary sladge hammer and may not be particularly useful as it is
 	 * likely the SPT switchover has already happened for flows along such
@@ -40,8 +42,12 @@ void pim_ssm_range_reevaluate(struct pim_instance *pim)
 	 */
 	pim_upstream_dense_reevaluate(pim);
 	pim_upstream_register_reevaluate(pim);
+#if PIM_IPV == 4
 	igmp_source_forward_reevaluate_all(pim);
+#else
+	gm_ssm_range_reevaluate(pim);
 #endif
+	pim_ifchannel_ssm_reevaluate(pim);
 }
 
 int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)

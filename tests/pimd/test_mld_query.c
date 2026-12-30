@@ -91,6 +91,10 @@ void pim_upstream_register_reevaluate(struct pim_instance *pim)
 {
 }
 
+void pim_ifchannel_ssm_reevaluate(struct pim_instance *pim)
+{
+}
+
 #define TEST_SOCKET 1000
 
 /* Last query captured by sendmsg() */

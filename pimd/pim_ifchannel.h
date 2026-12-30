@@ -113,6 +113,8 @@ static inline bool pim_ifchannel_is_sg_rpt(const struct pim_ifchannel *ch)
 
 void pim_ifchannel_delete(struct pim_ifchannel *origch);
 void pim_ifchannel_delete_all(struct interface *ifp);
+/* The range of SSM has changed: the (*,G) of its groups go, those of static groups outside it come. */
+void pim_ifchannel_ssm_reevaluate(struct pim_instance *pim);
 void pim_ifchannel_membership_clear(struct interface *ifp);
 void pim_ifchannel_delete_on_noinfo(struct interface *ifp);
 void pim_ifchannel_find(struct interface *ifp, pim_sgaddr *sg, struct pim_ifchannel **ch,

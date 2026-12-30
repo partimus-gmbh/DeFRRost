@@ -28,6 +28,7 @@
 #include "pimd/pim_memory.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_iface.h"
+#include "pimd/pim_ssm.h"
 #include "pimd/pim6_cmd.h"
 #include "pimd/pim_cmd_common.h"
 #include "pimd/pim_util.h"
@@ -510,7 +511,12 @@ static void gm_sg_update(struct gm_sg *sg, bool has_expired)
 	prev = sg->state;
 	sg->state = desired;
 
-	if (in6_multicast_nofwd(&sg->sgaddr.grp) || gm_ifp->stopping)
+	/*
+	 * An SSM group has no (*,G) (RFC 4604): what its listeners said is kept
+	 * and is not forwarded, until the range changes.
+	 */
+	if (in6_multicast_nofwd(&sg->sgaddr.grp) || gm_ifp->stopping ||
+	    (pim_addr_is_any(sg->sgaddr.src) && pim_is_grp_ssm(gm_ifp->pim, sg->sgaddr.grp)))
 		new_join = false;
 	else
 		new_join = gm_sg_state_want_join(desired);
@@ -579,6 +585,23 @@ static void gm_sg_update(struct gm_sg *sg, bool has_expired)
 }
 
 /****************************************************************************/
+
+void gm_ssm_range_reevaluate(struct pim_instance *pim)
+{
+	struct interface *ifp;
+
+	FOR_ALL_INTERFACES (pim->vrf, ifp) {
+		const struct pim_interface *pim_ifp = ifp->info;
+		struct gm_sg *sg;
+
+		if (!pim_ifp || !pim_ifp->mld)
+			continue;
+
+		frr_each_safe (gm_sgs, pim_ifp->mld->sgs, sg)
+			if (pim_addr_is_any(sg->sgaddr.src))
+				gm_sg_update(sg, false);
+	}
+}
 
 /* the following bunch of functions deals with transferring state from
  * received packets into gm_packet_state.  As a reminder, the querier is

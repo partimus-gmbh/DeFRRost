@@ -220,6 +220,24 @@ void pim_ifchannel_delete(struct pim_ifchannel *origch)
 		pim_upstream_update_join_desired(pim_ifp->pim, up);
 }
 
+void pim_ifchannel_ssm_reevaluate(struct pim_instance *pim)
+{
+	struct interface *ifp;
+
+	FOR_ALL_INTERFACES (pim->vrf, ifp) {
+		struct pim_interface *pim_ifp = ifp->info;
+		struct pim_ifchannel *ch, *next;
+
+		if (!pim_ifp)
+			continue;
+
+		RB_FOREACH_SAFE (ch, pim_ifchannel_rb, &pim_ifp->ifchannel_rb, next)
+			if (pim_addr_is_any(ch->sg.src) && pim_is_grp_ssm(pim, ch->sg.grp))
+				pim_ifchannel_delete(ch);
+		pim_if_static_group_replay(ifp);
+	}
+}
+
 void pim_ifchannel_delete_all(struct interface *ifp)
 {
 	struct pim_interface *pim_ifp;
