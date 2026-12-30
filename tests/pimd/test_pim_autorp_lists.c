@@ -382,6 +382,20 @@ static void refused_cases(void)
 	check("an RP takes one of its groups in the place of all",
 	      learn_one(&vrf, 2) && !rp_serves(&vrf, "224.1.0.1") &&
 		      rp_serves(&vrf, "224.2.0.1") && mappings(&vrf, RP_ADDRESS) == 1);
+	check("an RP takes another group in the place of its one",
+	      learn_one(&vrf, 3) && !rp_serves(&vrf, "224.2.0.1") &&
+		      rp_serves(&vrf, "224.3.0.1") && mappings(&vrf, RP_ADDRESS) == 1);
+	check("an RP whose other group is refused keeps its one",
+	      !learn_one(&vrf, 8) && rp_serves(&vrf, "224.3.0.1"));
+	expire(&vrf);
+	check("an RP that had one group and then another is gone", !mappings(&vrf, RP_ADDRESS));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	configure_group(&vrf, RP_ADDRESS, "224.8.0.0/16");
+	check("a configured RP takes a second group beside its first",
+	      configure_group(&vrf, RP_ADDRESS, "224.9.0.0/16") == PIM_SUCCESS &&
+		      rp_serves(&vrf, "224.8.0.1") && rp_serves(&vrf, "224.9.0.1"));
 	instance_finish(&vrf);
 
 	instance_start(&vrf);
