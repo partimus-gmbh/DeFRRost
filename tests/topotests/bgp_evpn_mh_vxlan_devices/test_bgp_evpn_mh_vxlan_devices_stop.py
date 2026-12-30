@@ -6,8 +6,8 @@
 
 """
 A stop of all daemons on leaf2 is asked for. It gives up what leaf1 serves too: the host
-hears by LACP that it is to use its other link, or by the link itself where a port-active
-segment has no other sign, and bgpd tells the other leaves. What nobody else has goes on,
+hears by LACP that it is to use its other link, or by the link itself where that is set or a
+port-active segment has no other sign, and bgpd tells the other leaves. What nobody else has goes on,
 and so does an all-active port whose host hears nothing of it.
 A request without a stop is over after 10 s, and zebra that ends alone gives nothing up.
 """
@@ -42,26 +42,30 @@ from mh_devices_common import (  # noqa: E402
     stop,
 )
 from mh_df_common import role  # noqa: E402
-from mh_host_common import host_bond, told, traffic  # noqa: E402
+from mh_host_common import told, traffic  # noqa: E402
 from mh_leaf_common import (  # noqa: E402
+    ADMIN_DOWN,
     LONG,
+    MODES,
     ON,
     PREFERENCE,
     START,
     entry_mode,
+    host_and_hold,
     kill,
     leaf2_serves,
+    off,
     out_of_sync,
     port_is,
     set_delay,
     signs,
     start_again,
 )
-from mh_port_down_common import OPEN  # noqa: E402
+from mh_port_down_common import OPEN, link  # noqa: E402
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
-MODES = ["all-active", "single-active", "port-active"]
+ES_MODES = ["all-active", "single-active", "port-active"]
 LAN, LAN_MEMBER, LAN_ESI = "lanbond", "lan0", "03:44:38:39:ff:ff:02:00:00:02"
 # how long a request lasts that no stop follows
 REQUEST = 10
@@ -81,10 +85,9 @@ def teardown_module(_mod):
     stop()
 
 
-@pytest.fixture(scope="module", params=["active-backup", "802.3ad"])
+@pytest.fixture(scope="module", params=MODES)
 def mode(request):
-    running()
-    host_bond(request.param)
+    host_and_hold(request.param)
     return request.param
 
 
@@ -121,12 +124,12 @@ def _held(node, esi=ESI):
 def _given_up(mode, es_mode):
     if mode == "802.3ad":
         return "stop", None, "lacp-out-of-sync"
-    if es_mode == "port-active":
+    if es_mode == "port-active" or mode == ADMIN_DOWN:
         return "stop", None, "admin-down"
     return None, "stop", "none"
 
 
-@pytest.mark.parametrize("es_mode", MODES)
+@pytest.mark.parametrize("es_mode", ES_MODES)
 def test_no_stop_comes(mode, leaf, es_mode):
     "The ports are given up for 10 s, and then they are as they were."
     _serves(es_mode)
@@ -160,7 +163,7 @@ def test_no_stop_comes(mode, leaf, es_mode):
     seen["signs"] = signs(leaf, _links)
     if es_mode != "all-active":
         leaf2_serves()
-    by_link = int(mode == "active-backup" and es_mode == "port-active")
+    by_link = int(_given_up(mode, es_mode)[2] == "admin-down")
     assert seen["links"] == {"down": by_link, "up": by_link}
     assert any(seen["signs"]) == (mode == "802.3ad")
 
@@ -192,8 +195,8 @@ def shared_beside(leaf):
             tgen.gears[name].cmd_raises("ip link del %s" % LAN_MEMBER)
 
 
-@pytest.mark.parametrize("es_mode", MODES)
-def test_a_segment_that_nobody_else_has(shared_beside, es_mode, record_property):
+@pytest.mark.parametrize("es_mode", ES_MODES)
+def test_a_segment_that_nobody_else_has(mode, shared_beside, es_mode, record_property):
     "Its host has no other way, so it goes on beside the shared one that is given up."
     leaf = shared_beside
     entry_mode(leaf.name, es_mode)
@@ -207,7 +210,11 @@ def test_a_segment_that_nobody_else_has(shared_beside, es_mode, record_property)
 
     def _asked():
         ask(leaf)
-        port_is(leaf, OPEN + ("stop", True), 5, LAN_MEMBER, LAN_ESI)
+        # this one speaks LACP whatever the host does
+        gone = OPEN + ("stop", True)
+        if mode == ADMIN_DOWN:
+            gone = ((False, 1), ["stop"], "stop", False)
+        port_is(leaf, gone, 5, LAN_MEMBER, LAN_ESI)
         file_is(leaf, False, 5)
         assert _held(leaf)[:2] == (None, None)
 
@@ -226,7 +233,7 @@ def test_a_segment_that_nobody_else_has(shared_beside, es_mode, record_property)
 
 def _gives(mode):
     "At an all-active segment there is something to give up if the host can hear of it."
-    return mode == "802.3ad"
+    return mode != "active-backup"
 
 
 def test_nobody_has_to_ask(mode, leaf):
@@ -266,20 +273,22 @@ def test_the_other_leaf_is_gone_at_the_start(mode, leaf):
     """leaf1 dies while leaf2 is stopped. The next zebra finds the port held, and does not
     wait for the routes of a dead neighbor for longer than 10 s, whatever the delay is.
     """
-    if mode != "802.3ad":
+    if mode == "active-backup":
         pytest.skip("nothing is held at the port of this host")
+    lacp = mode == "802.3ad"
     leaf1 = running().gears["leaf1"]
     file_is(leaf, True)
     leaf.vtysh_cmd("write memory")
     assert segments_leave(leaf) != "never"
     leaf.stop()
     try:
-        assert out_of_sync(leaf), "nobody has let the host come back"
+        assert out_of_sync(leaf) == lacp, "nobody has let the host come back"
+        assert link(leaf)[0] == lacp
         kill(leaf1, "zebra", "bgpd")
     finally:
         leaf.start()
     try:
-        port_is(leaf, OPEN + (START, True), 10)
+        port_is(leaf, off(mode, START), 10)
         port_is(leaf, ON, 25)
     finally:
         start_again(leaf1, "zebra", "bgpd")

@@ -30,7 +30,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
 from lib.evpn import evpn_bgp_es, evpn_zebra_es  # noqa: E402
-from lib.mgmt_edit import config, config_loads_ok, edit_ok, vtysh_ok  # noqa: E402
+from lib.mgmt_edit import config, config_loads_ok, edit_ok  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
 from mh_devices_common import (  # noqa: E402
@@ -51,12 +51,13 @@ from mh_host_common import (  # noqa: E402
     HOST_BOND,
     bond,
     flows_to_host,
-    host_bond,
     told,
     traffic,
 )
 from mh_leaf_common import (  # noqa: E402
+    ADMIN_DOWN,
     LONG,
+    MODES,
     NO_UPLINK,
     ON,
     OTHER_SERVES,
@@ -64,21 +65,26 @@ from mh_leaf_common import (  # noqa: E402
     SHORT,
     START,
     UPLINK,
+    bond_mode,
     entry_mode,
+    host_and_hold,
     host_uses_leaf2,
     kill,
     knows_h3,
     leaf2_serves,
+    no_second_uplink,
     off,
     out_of_sync,
     port_is,
     port_stays,
     says,
+    second_uplink,
     set_delay,
     set_uplink,
     signs,
     start_again,
     stays,
+    uplink_counts,
 )
 from mh_port_down_common import (  # noqa: E402
     AT_ONCE_S,
@@ -117,10 +123,9 @@ def teardown_module(_mod):
     stop()
 
 
-@pytest.fixture(scope="module", params=["active-backup", "802.3ad"])
+@pytest.fixture(scope="module", params=MODES)
 def mode(request):
-    running()
-    host_bond(request.param)
+    host_and_hold(request.param)
     return request.param
 
 
@@ -134,11 +139,11 @@ def leaf(mode):  # pylint: disable=unused-argument
     converged(running())
     yield node
     set_uplink(node, "up")
-    _uplink_counts(node, False)
+    uplink_counts(node, False)
 
 
-def needs_lacp(mode):
-    if mode != "802.3ad":
+def needs_a_hold(mode):
+    if mode == "active-backup":
         pytest.skip("nobody can tell this host to keep off, so its port is not held")
 
 
@@ -147,33 +152,11 @@ def needs_lacp(mode):
 #
 
 
-def _uplink_counts(node, on):
-    line = "%sevpn mh uplink" % ("" if on else "no ")
-    status, out, err = node.net.cmd_status(
-        "vtysh -c 'configure terminal' -c 'interface %s' -c '%s'" % (UPLINK, line),
-        warn=False,
-    )
-    vtysh_ok(node, line, status, out + err)
-
-
-def _second_uplink(node):
-    "uplink0 is good, and leads nowhere."
-    config(node, "configure terminal\ninterface uplink0\n evpn mh uplink\n")
-    node.cmd_raises("ip link set far0 up")
-    node.cmd_raises("ip link set uplink0 up")
-
-
-def _no_second_uplink(node):
-    "An uplink that is configured and is not there counts as one without a link."
-    config(node, "configure terminal\ninterface uplink0\n no evpn mh uplink\n")
-    node.cmd_raises("ip link del uplink0 || true")
-
-
 def _devices_anew(node, mode):
     clear(node)
     node.cmd_raises("ip link del %s" % ES_IF)
     node.cmd_raises("ip link add %s type bond miimon 100" % ES_IF)
-    bond(node, ES_IF, [member(node)], mode)
+    bond(node, ES_IF, [member(node)], bond_mode(mode))
     build(node, "external")
 
 
@@ -226,7 +209,7 @@ def test_a_node_that_boots(mode, leaf, daemons, record_property):
     seen = {}
 
     def _open():
-        up = not out_of_sync(leaf)
+        up = link(leaf)[0] and not out_of_sync(leaf)
         if up and not seen:
             seen["knows"] = knows_h3(leaf)
         return up
@@ -257,7 +240,7 @@ def test_what_the_host_loses_at_a_boot(mode, leaf, record_property):
         topotest.expect_within(
             lambda: says(leaf), (False, "in"), 60, "the first routes are in"
         )
-        if mode == "active-backup":
+        if mode != "802.3ad":
             topotest.expect_within(
                 lambda: "hm-eth1"
                 in hm.cmd_raises("cat /proc/net/bonding/%s" % HOST_BOND)
@@ -459,7 +442,7 @@ def test_a_host_with_one_leaf(mode, leaf, what, limit, record_property):
 
 def test_no_word_until_the_limit(mode, leaf):
     "No session comes up: the port opens when the time is over, and not before."
-    needs_lacp(mode)
+    needs_a_hold(mode)
     set_delay(leaf, SHORT)
     _boots(leaf, mode)
     port_is(leaf, off(mode, START), 60)
@@ -483,7 +466,7 @@ def test_an_evpn_neighbor_is_gone(
     when the delay is over and not before. That is so whether leaf2 restarts gracefully
     by its configuration as a route reflector, which has a table that holds all routes
     back for a time of its own, or reflects nothing and no table waits."""
-    needs_lacp(mode)
+    needs_a_hold(mode)
     restart = {"mode": "restarter", "select-defer-time": defer}
     gone = {
         "address": GONE,
@@ -531,7 +514,7 @@ def _hears(leaf, peer):
 def test_the_one_that_serves_comes_late(mode, leaf):
     """leaf3 is heard at once and leaf1, which serves, 20 seconds later. The port waits
     for it, or the host has its broadcasts of both."""
-    needs_lacp(mode)
+    needs_a_hold(mode)
     rules = ("INPUT -p tcp -s %s -j DROP", "OUTPUT -p tcp -d %s -j DROP")
     rules = [rule % vtep("leaf1") for rule in rules]
     _boots(leaf, mode)
@@ -558,7 +541,7 @@ def test_the_one_that_serves_comes_late(mode, leaf):
 def test_a_missing_neighbor_that_can_not_serve(mode, leaf, reflects):
     """Another neighbor never comes. It has 10 seconds, whatever the delay: leaf3 is a
     route reflector and names who serves, or the underlay has no route to it."""
-    needs_lacp(mode)
+    needs_a_hold(mode)
     leaf3 = running().gears["leaf3"]
     clients = [NEIGHBOR % vtep(n) + "/address-family/l2vpn-evpn" for n in ES_LEAVES]
     clients = clients if reflects else []
@@ -584,7 +567,7 @@ def test_a_missing_neighbor_that_can_not_serve(mode, leaf, reflects):
 
 
 def test_bgpd_never_starts(mode, leaf):
-    needs_lacp(mode)
+    needs_a_hold(mode)
     set_delay(leaf, SHORT)
     _boots(leaf, mode, "zebra")
     try:
@@ -625,7 +608,7 @@ def test_the_load_comes_late(mode, leaf, file_is):
     until then, and that is no word on the neighbors. mgmtd holds the first
     configuration back while the file waits to be loaded. Without a file it gives
     an empty one, and what is loaded then is the real one."""
-    needs_lacp(mode)
+    needs_a_hold(mode)
     kill(leaf, *ALL)
     set_uplink(leaf, "down")
     _devices_anew(leaf, mode)
@@ -747,7 +730,7 @@ def test_a_segment_is_announced_while_no_domain_runs(leaf):
 def test_the_last_range_goes(mode, leaf):
     """The node has a range of neighbors alone, and none comes: the port waits. Then
     the range goes too, and there is nobody to wait for."""
-    needs_lacp(mode)
+    needs_a_hold(mode)
     neighbors = [vtep(name) for name in LEAVES if name != leaf.name]
     for address in neighbors:
         edit_ok(leaf, "delete", NEIGHBOR % address)
@@ -815,7 +798,7 @@ def _stays_open_from_the_start(node):
 
 def test_the_delay_is_changed_meanwhile(mode, leaf):
     "It counts from the same moment, and 0 ends the hold at once."
-    needs_lacp(mode)
+    needs_a_hold(mode)
     _boots(leaf, mode)
     port_is(leaf, off(mode, START), 60)
     set_delay(leaf, LONG * 2)
@@ -869,7 +852,7 @@ def test_an_end_in_order(mode, leaf, record_property):
 @pytest.mark.parametrize("daemon", ["zebra", "bgpd"])
 def test_a_daemon_dies_in_the_hold(mode, leaf, daemon):
     "The host stays off until the routes are in, also while the daemon is away."
-    needs_lacp(mode)
+    needs_a_hold(mode)
     _boots(leaf, mode)
     port_is(leaf, off(mode, START), 60)
 
@@ -879,7 +862,11 @@ def test_a_daemon_dies_in_the_hold(mode, leaf, daemon):
         port_is(leaf, off(mode, START), 60)
         port_stays(leaf, off(mode, START), 3)
 
-    assert all(signs(leaf, _anew)), "the host was let in"
+    if mode == "802.3ad":
+        assert all(signs(leaf, _anew)), "the host was let in"
+    else:
+        got = told(leaf, _anew)
+        assert got == {"down": 0, "up": 0}, "the host was let in"
     set_uplink(leaf, "up")
     port_is(leaf, ON, 60)
     assert says(leaf) == (False, "in")
@@ -901,14 +888,14 @@ def test_the_neighbors_go(leaf):
 
 def test_the_uplinks_return(mode, leaf, record_property):
     "The port follows the routes and not the link."
-    needs_lacp(mode)
-    _uplink_counts(leaf, True)
+    needs_a_hold(mode)
+    uplink_counts(leaf, True)
     leaf.cmd_raises("ip link add uplink0 type veth peer name far0")
     try:
         set_uplink(leaf, "down")
         port_is(leaf, off(mode, NO_UPLINK), AT_ONCE_S)
         # one that leads nowhere
-        _second_uplink(leaf)
+        second_uplink(leaf)
         port_is(leaf, off(mode, START), AT_ONCE_S)
         port_stays(leaf, off(mode, START), 5)
         begin = time.monotonic()
@@ -917,14 +904,14 @@ def test_the_uplinks_return(mode, leaf, record_property):
         record_property("the port opens behind the uplink, s", time.monotonic() - begin)
         assert _knows_flood(leaf)
     finally:
-        _no_second_uplink(leaf)
+        nosecond_uplink(leaf)
 
 
 def test_the_word_goes_behind_the_routes(mode, leaf, record_property):
     """The uplink is back before the sessions are over: the answer for an address
     brings the neighbor back, and takes up the routes that go there. zebra hears of
     the routes first, and then that they are in."""
-    needs_lacp(mode)
+    needs_a_hold(mode)
     path = os.path.join(leaf.gearlogdir, "zebra.log")
 
     def _sessions():
@@ -943,7 +930,7 @@ def test_the_word_goes_behind_the_routes(mode, leaf, record_property):
             if address.count(".") == 3
         }
 
-    _uplink_counts(leaf, True)
+    uplink_counts(leaf, True)
     # behind an outage a session can still run out of its hold time: TCP tries less often then
     before = _keepalives()
     topotest.expect_within(
@@ -980,26 +967,26 @@ def _knows_flood(node):
 
 
 def test_the_time_begins_with_the_return(mode, leaf):
-    needs_lacp(mode)
+    needs_a_hold(mode)
     set_delay(leaf, SHORT)
-    _uplink_counts(leaf, True)
+    uplink_counts(leaf, True)
     leaf.cmd_raises("ip link add uplink0 type veth peer name far0")
     try:
         set_uplink(leaf, "down")
         port_is(leaf, off(mode, NO_UPLINK), AT_ONCE_S)
         port_stays(leaf, off(mode, NO_UPLINK), 5)
-        _second_uplink(leaf)
+        second_uplink(leaf)
         port_is(leaf, off(mode, START), AT_ONCE_S)
         begin = time.monotonic()
         port_is(leaf, ON, SHORT + 10)
         assert time.monotonic() - begin > SHORT - 3
     finally:
-        _no_second_uplink(leaf)
+        nosecond_uplink(leaf)
 
 
 def test_what_the_host_loses_with_the_uplinks(mode, leaf, record_property):
     "The uplinks go and come back while the host sends."
-    _uplink_counts(leaf, True)
+    uplink_counts(leaf, True)
     host_uses_leaf2(mode)
 
     def _flap():
@@ -1011,7 +998,7 @@ def test_what_the_host_loses_with_the_uplinks(mode, leaf, record_property):
 
     got = traffic(35, _flap)
     record_property("the uplinks go and return", str(got))
-    if mode != "802.3ad":
+    if mode == "active-backup":
         # nobody can tell this host, and it sends here for as long as they are away
         return
     for what in ("broadcast", "unicast"):
@@ -1026,13 +1013,16 @@ def test_what_the_host_loses_with_the_uplinks(mode, leaf, record_property):
 
 def test_a_shutdown_meanwhile(mode, leaf):
     "The operator's word stands behind the hold."
-    needs_lacp(mode)
+    needs_a_hold(mode)
     _boots(leaf, mode)
     port_is(leaf, off(mode, START), 60)
     name = member(leaf)
     config(leaf, "configure terminal\ninterface %s\n shutdown\n" % name)
     try:
-        port_is(leaf, DOWN + (START, True), AT_ONCE_S)
+        shut = DOWN + (START, True)
+        if mode == ADMIN_DOWN:
+            shut = ((False, 1), ["shutdown", START], START, False)
+        port_is(leaf, shut, AT_ONCE_S)
         set_uplink(leaf, "up")
         port_is(leaf, DOWN + (None, False), 60)
     finally:
@@ -1049,8 +1039,8 @@ def test_a_segment_with_one_open_node(mode, leaf, es_mode):
         for name in ES_LEAVES:
             entry_mode(name, es_mode)
         _boots(leaf, mode)
-        if mode == "active-backup" and es_mode == "port-active":
-            # the mode has the links tell a host that LACP can not reach
+        if mode != "802.3ad" and es_mode == "port-active":
+            # the links tell a host that LACP can not reach
             topotest.expect_within(
                 lambda: (link(leaf)[0], START in reasons(leaf)),
                 (False, True),
@@ -1084,7 +1074,7 @@ def test_the_link_of_a_port_active_segment(mode, leaf, what, server, record_prop
     would send into a port that is closed. One with LACP reads it in the frames. leaf2
     boots, or it loses its only uplink for a while."""
     PREFERENCE.update(leaf1=30000 if server == "leaf2" else 50000)
-    never = mode == "active-backup" and server == "leaf1"
+    never = mode != "802.3ad" and server == "leaf1"
     lacp = mode == "802.3ad"
     want = ((False, 1), [OTHER_SERVES]) if never else OPEN
 
@@ -1122,7 +1112,7 @@ def test_the_link_of_a_port_active_segment(mode, leaf, what, server, record_prop
         if what == "boot":
             _is_cut_off(leaf, mode)
         else:
-            _uplink_counts(leaf, True)
+            uplink_counts(leaf, True)
             is_now(leaf, want, 60)
         got = told(leaf, _anew)
     finally:

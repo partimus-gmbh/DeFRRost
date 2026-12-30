@@ -37,6 +37,7 @@ from mode_lab import (
     within,
     zebra_segment,
 )
+from lib.evpn_segment import link_hold_ok
 from lib.mgmt_edit import config
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -84,6 +85,10 @@ def held(leaf, want):
         return None if good else "up %s, held by %s" % (up, have)
 
     return check
+
+
+# What the node sets for its ports without LACP. None: nothing, and nobody is told anything
+SETTINGS = pytest.mark.parametrize("link_hold", (None, "admin-down"))
 
 
 def settings(leaf, delay, uplink=None):
@@ -254,16 +259,18 @@ def test_zebra_starts_again(tgen, driver, sig, name):
 #
 
 
+@SETTINGS
 @pytest.mark.parametrize("delay", (0, LONG))
-def test_link_that_was_held(tgen, driver, delay):
+def test_link_that_was_held(tgen, driver, delay, link_hold):
     """A node starts and finds the port as a zebra leaves it that held the link: down, with
-    the mark, and without filters. The other node serves. The port has no LACP and no setting
-    asks for its link to be down, so it does not wait for the first routes, whatever the
-    startup delay is. The link comes up behind the filters, and no frame goes round."""
+    the mark, and without filters. The other node serves. The port has no LACP, so it waits
+    for the first routes only where its link is to be down for that, and there is a startup
+    delay. The link comes up behind the filters, and no frame goes round."""
     leaf1 = tgen.gears["leaf1"]
     cases.start(tgen, driver, "single-active")
     within(20, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
     settings(leaf1, delay)
+    link_hold_ok(leaf1, link_hold)
 
     def let_go():
         shown = kernel_link(leaf1)
@@ -286,7 +293,11 @@ def test_link_that_was_held(tgen, driver, delay):
             )
             ruler.passes("leaf2 serves", frames=100, to_end=True)
             cases.start_daemons(tgen, "leaf1", ["zebra", "bgpd"])
-            # nobody asks for a link that is down, and a port without LACP has no other sign
+            if delay and link_hold:
+                within(30, held(leaf1, ["startup-delay"]), "the port waits for routes")
+                time.sleep(5)
+                assert held(leaf1, ["startup-delay"])() is None, "no route came"
+                leaf1.cmd_raises("ip link set %s up" % UPLINK)
             within(60, let_go, "the link is let go")
             leaf1.cmd_raises("ip link set %s up" % UPLINK)
             within(90, one_forwarder(tgen, "leaf1"), "leaf1 is the forwarder again")
@@ -296,37 +307,49 @@ def test_link_that_was_held(tgen, driver, delay):
     finally:
         leaf1.cmd_raises("ip link set %s up" % UPLINK)
         settings(leaf1, 0)
+        link_hold_ok(leaf1, None)
 
 
-def test_uplinks(tgen, driver):
+@SETTINGS
+def test_uplinks(tgen, driver, link_hold):
     """A port without LACP has no way to keep the network behind it off but its link, and that
-    stays up without an uplink: leaf2 takes over when it misses leaf1."""
+    stays up without an uplink unless it is set otherwise: leaf2 takes over when it misses
+    leaf1. A link that is down waits for the routes of the others then, as at a start.
+    """
     leaf1 = tgen.gears["leaf1"]
     cases.start(tgen, driver, "single-active")
     within(20, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
     settings(leaf1, LONG, uplink=True)
+    link_hold_ok(leaf1, link_hold)
     try:
         with Ruler(tgen, VLANS) as ruler:
             ruler.passes("h3 hears h1", frames=100)
             leaf1.cmd_raises("ip link set %s down" % UPLINK)
+            within(10, held(leaf1, ["uplinks-down"] if link_hold else []), "the link")
             ruler.passes("leaf2 takes over", frames=100, to_end=True)
             leaf1.cmd_raises("ip link set %s up" % UPLINK)
+            within(60, held(leaf1, []), "the link is up")
             within(60, one_forwarder(tgen, "leaf1"), "the forwarder is back")
             ruler.passes("leaf1 returns", frames=300, to_end=True)
         cases.quiet(ruler)
     finally:
         leaf1.cmd_raises("ip link set %s up" % UPLINK)
         settings(leaf1, 0, uplink=False)
+        link_hold_ok(leaf1, None)
 
 
-def test_node_that_boots(tgen, driver):
+@SETTINGS
+def test_node_that_boots(tgen, driver, link_hold):
     """No zebra has let the port serve since the boot, and its link is up and stays so: the
-    port is closed by its filters until leaf1 is elected. A zebra that starts anew
-    afterwards leaves the link as it is."""
+    port is closed by its filters until leaf1 is elected. Where that is set, the link is down
+    until the first routes are in. A zebra that starts anew afterwards leaves it as it is.
+    """
     leaf1 = tgen.gears["leaf1"]
     cases.start(tgen, driver, "single-active")
     within(20, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
     settings(leaf1, LONG)
+    link_hold_ok(leaf1, link_hold)
+    want = ["startup-delay"] if link_hold else []
     try:
         with Ruler(tgen, VLANS) as ruler:
             ruler.passes("h3 hears h1", frames=100)
@@ -338,9 +361,11 @@ def test_node_that_boots(tgen, driver):
             run(leaf1, "ip link property del dev %s altname %s" % (ES_PORT, served))
             ruler.passes("leaf2 serves", frames=100, to_end=True)
             cases.start_daemons(tgen, "leaf1", ["zebra", "bgpd"])
+            within(30, held(leaf1, want), "the link of a new node")
             time.sleep(5)
-            assert held(leaf1, [])() is None, "no route came"
+            assert held(leaf1, want)() is None, "no route came"
             leaf1.cmd_raises("ip link set %s up" % UPLINK)
+            within(60, held(leaf1, []), "the first routes are in")
             within(60, one_forwarder(tgen, "leaf1"), "leaf1 is the forwarder again")
             ruler.passes("h3 hears h1 again", frames=300, to_end=True)
         cases.quiet(ruler)
@@ -358,6 +383,7 @@ def test_node_that_boots(tgen, driver):
     finally:
         leaf1.cmd_raises("ip link set %s up" % UPLINK)
         settings(leaf1, 0)
+        link_hold_ok(leaf1, None)
 
 
 #

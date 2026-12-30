@@ -56,13 +56,16 @@ from mh_devices_common import (  # noqa: E402
 )
 from mh_host_common import (  # noqa: E402
     HOST_BOND,
-    host_bond,
     told,
     traffic,
 )
 from mh_leaf_common import (  # noqa: E402
+    ADMIN_DOWN,
+    MODES,
     NO_UPLINK,
     ON,
+    bond_mode,
+    host_and_hold,
     off,
     out_of_sync,
     port_at,
@@ -121,10 +124,10 @@ def _uplinks(node, names, on=True):
     vtysh_ok(node, "the uplinks %s" % (names,), status, out + err)
 
 
-@pytest.fixture(scope="module", params=["active-backup", "802.3ad"])
+@pytest.fixture(scope="module", params=MODES)
 def mode(request):
     "The host's bond, and the bonds of leaf1 and leaf2 that it ends in."
-    host_bond(request.param)
+    host_and_hold(request.param)
     return request.param
 
 
@@ -168,7 +171,7 @@ def test_the_start():
 def test_the_host_leaves_a_node_without_uplinks(mode, leaf, record_property):
     """All uplinks of leaf2 go while the host sends: LACP tells it to use leaf1, and its
     link to leaf2 stays up. They come back, and so does the host. One without LACP hears
-    nothing: what it loses is written down only."""
+    nothing, and what it loses is written down only, unless its link is to go down."""
     tgen = running()
     converged(tgen)
     hm = tgen.gears["hm"]
@@ -177,7 +180,7 @@ def test_the_host_leaves_a_node_without_uplinks(mode, leaf, record_property):
         shown = json.loads(hm.cmd_raises("ip -d -j link show %s" % HOST_BOND))[0]
         return shown["linkinfo"]["info_data"].get("ad_info", {}).get("num_ports")
 
-    if mode == "active-backup":
+    if mode != "802.3ad":
         hm.cmd_raises("ip link set %s type bond active_slave hm-eth1" % HOST_BOND)
     else:
         topotest.expect_within(_links_in_use, 2, 60, "the host's bundle has both links")
@@ -190,7 +193,7 @@ def test_the_host_leaves_a_node_without_uplinks(mode, leaf, record_property):
     got = traffic(12, _gone)
     record_property("the uplinks go", str(got))
     assert _node_says(leaf) == (True, 0, 2)
-    for what in ("broadcast", "unicast") if mode == "802.3ad" else ():
+    for what in () if mode == "active-backup" else ("broadcast", "unicast"):
         # the host hears it within a second, and LACP settles after that
         assert got[what]["ms"] < 3000, (what, got)
         assert got[what]["twice"] == 0, (what, got)
@@ -262,8 +265,9 @@ def test_one_of_two_goes(leaf):
     assert port_at(leaf) == ON
 
 
-def test_the_uplinks_flap(leaf):
-    "Down and up five times in 10 s: the links stay up, and the port ends open."
+def test_the_uplinks_flap(mode, leaf):
+    """Down and up five times in 10 s: the links stay up, or follow each time where that is
+    set, and the port ends open."""
 
     def _flaps():
         for _ in range(5):
@@ -273,7 +277,8 @@ def test_the_uplinks_flap(leaf):
             time.sleep(1)
 
     got = told(leaf, _flaps)
-    assert got == {"down": 0, "up": 0}
+    times = 5 if mode == ADMIN_DOWN else 0
+    assert got == {"down": times, "up": times}
     port_is(leaf, ON, AT_ONCE_S)
 
 
@@ -295,9 +300,10 @@ def _seen_by_the_bond(node):
     return data["mii_status"], data["link_failure_count"]
 
 
-def test_the_bond_keeps_its_member(leaf):
+def test_the_bond_keeps_its_member(mode, leaf):
     """The uplinks are away for 30 ms, ten times: the bond loses no member for that, and
-    with LACP it keeps an active aggregator."""
+    with LACP it keeps an active aggregator. A link that is set down for it comes back.
+    """
 
     def _is_up():
         return _seen_by_the_bond(leaf)[0]
@@ -314,8 +320,11 @@ def test_the_bond_keeps_its_member(leaf):
             topotest.expect_within(_is_up, "UP", AT_ONCE_S, "the bond has it again")
 
     got = told(leaf, _blinks)
-    assert got == {"down": 0, "up": 0}
-    assert _seen_by_the_bond(leaf)[1] == begin
+    if mode == ADMIN_DOWN:
+        assert got["down"] > 0 and got["down"] == got["up"], got
+    else:
+        assert got == {"down": 0, "up": 0}
+        assert _seen_by_the_bond(leaf)[1] == begin
 
     def _carrier():
         shown = json.loads(leaf.cmd_raises("ip -j link show %s" % ES_IF))[0]
@@ -373,6 +382,8 @@ def test_beside_the_hold_of_the_segment(mode, leaf):
     host is let in with the end of the second, in either order."""
     uncovered = ((False, 1), [REASON])
     both = uncovered + off(mode, NO_UPLINK)[2:]
+    if mode == ADMIN_DOWN:
+        both = ((False, 1), [REASON, NO_UPLINK], NO_UPLINK, False)
     for first in ("segment", "uplinks"):
         in_form(leaf, "per-vni")
         port_is(leaf, uncovered + (None, False), JUDGED_S)
@@ -439,7 +450,7 @@ def test_the_uplinks_beside_the_filters_of_a_peer(mode, leaf, record_property):
     the host is let in at once, and the port opens a second later without it, and
     says so. They go again, while the port waits and when it is open: the host is kept
     off, and that alone is said."""
-    if mode != "802.3ad":
+    if mode == "active-backup":
         pytest.skip("nobody can tell this host to keep off, so its port is not held")
     held = (NO_UPLINK, "nonDF", None, "-")
     peer = vtep("leaf1")
@@ -564,7 +575,7 @@ def test_a_segment_without_an_evpn_vlan(mode, leaf, place):
     def _port(want, what):
         topotest.expect_within(lambda: port_at(leaf, "apart0", esi), want, 10, what)
 
-    leaf.cmd_raises("ip link add apart type bond mode %s miimon 100" % mode)
+    leaf.cmd_raises("ip link add apart type bond mode %s miimon 100" % bond_mode(mode))
     leaf.cmd_raises("ip link add apart0 type dummy")
     leaf.cmd_raises("ip link set apart0 master apart")
     leaf.cmd_raises("ip link set apart up")
@@ -613,6 +624,9 @@ def test_a_restart_meanwhile(mode, leaf, daemon):
 
     if mode == "802.3ad":
         assert all(signs(leaf, _held)), "the host was let in"
+    elif mode == ADMIN_DOWN:
+        got = told(leaf, _held)
+        assert got == {"down": 0, "up": 0}, "the host was let in"
     _restart(lambda: _set(leaf, "up", *UPLINKS))
     port_is(leaf, ON, 60)
     # and with good uplinks no start takes the port down
