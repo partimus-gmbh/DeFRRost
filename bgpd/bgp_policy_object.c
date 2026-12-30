@@ -33,6 +33,8 @@ void bgp_policy_object_over(struct bgp_policy_object *obj, struct bgp_dest *dest
 	obj->sent_to = from ? peer : NULL;
 	obj->stored = NULL;
 	obj->next_hop_set = false;
+	obj->next_hop_addresses = false;
+	obj->came_known = false;
 	if (source) {
 		bgp_path_info_flags_copy(&obj->path, source);
 		obj->path.type = source->type;
@@ -97,6 +99,8 @@ static void object_take(void *object, void *copy)
 	bgp_attr_working_copy_take(obj->path.attr, &from->attr);
 	obj->extra.srte_color = from->extra.srte_color;
 	obj->next_hop_set = from->next_hop_set;
+	obj->next_hop_addresses = from->next_hop_addresses;
+	obj->came_known = from->came_known;
 	obj->came = from->came;
 	XFREE(MTYPE_BGP_POLICY_OBJECT, from);
 }

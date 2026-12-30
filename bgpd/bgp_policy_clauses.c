@@ -171,21 +171,24 @@ const struct policy_condition_type bgp_policy_next_hop_blackhole = {
 };
 
 /*
- * An action that sets the next hop begins with the one the route came with, so
- * nothing is left of what an earlier entry set. Returns the attribute.
+ * Each word of the next hop begins here, with the one the route came with: what
+ * an earlier word left is over, its addresses, their length and what it said of
+ * them. Returns the attribute.
  */
 static struct attr *next_hop_begin(struct bgp_policy_object *obj)
 {
 	struct attr *attr = obj->path.attr;
 
 	UNSET_FLAG(attr->rmap_change_flags, BATTR_RMAP_OF_A_NEXT_HOP | BATTR_RMAP_LABEL_RECEIVED);
-	if (obj->next_hop_set) {
+	if (obj->came_known) {
 		bgp_attr_next_hop_copy(attr, &obj->came);
 	} else {
 		obj->came = (struct attr){};
 		bgp_attr_next_hop_copy(&obj->came, attr);
 	}
+	obj->came_known = true;
 	obj->next_hop_set = true;
+	obj->next_hop_addresses = false;
 	return attr;
 }
 
@@ -1605,21 +1608,6 @@ static void rt5_label_set(const void *value, const struct prefix *prefix, void *
 	evpn_field_set(EVPN_RT5_LABEL, value, prefix, object);
 }
 
-/*
- * Addresses add up over the entries, one says the global address and a later one
- * the link-local one. Any other word before them is over.
- */
-static struct attr *next_hop_addresses_begin(struct bgp_policy_object *obj)
-{
-	struct attr *attr = obj->path.attr;
-
-	if (obj->next_hop_set &&
-	    !CHECK_FLAG(attr->rmap_change_flags,
-			BATTR_RMAP_NEXTHOP_PEER_ADDRESS | BATTR_RMAP_LABEL_RECEIVED))
-		return attr;
-	return next_hop_begin(obj);
-}
-
 /* An IPv4 next hop is over, an IPv6 one stays with the link-local address beside it. */
 static void next_hop_to_ipv6(struct attr *attr)
 {
@@ -1632,30 +1620,49 @@ static void next_hop_to_ipv6(struct attr *attr)
 	attr->mp_nexthop_global_in.s_addr = INADDR_ANY;
 }
 
+/*
+ * The leaves with an address add up over the entries: one says the global
+ * address and a later one the link-local one. An address of the other family
+ * ends those before it, as any other word does.
+ */
 static void next_hop_addresses(const void *value, const struct prefix *prefix, void *object)
 {
 	const struct bgp_policy_next_hop_value *set = value;
-	struct attr *attr = next_hop_addresses_begin(object);
+	const bool ipv4 = prefix->family == AF_INET && set->has_ipv4;
+	const bool ipv6 = !ipv4 && (set->has_ipv6_global || set->has_ipv6_link_local);
+	struct bgp_policy_object *obj = object;
+	struct attr *attr = obj->path.attr;
 	struct prefix hop = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
+	const bool prefer_global =
+		set->ipv6_prefer_global ||
+		(obj->next_hop_addresses &&
+		 CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED));
 
-	if (prefix->family == AF_INET && set->has_ipv4) {
+	/* an IPv4 address alone says nothing about an IPv6 route */
+	if (!ipv4 && !ipv6 && !set->ipv6_prefer_global)
+		return;
+	if (!obj->next_hop_addresses || ipv4 ||
+	    (ipv6 && CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED)))
+		next_hop_begin(obj);
+	obj->next_hop_addresses = true;
+
+	if (ipv4) {
 		hop.u.prefix4 = set->ipv4;
 		bgp_attr_next_hop_set(attr, &hop, AF_INET);
 		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
-		return;
-	}
-	if (set->has_ipv6_global) {
+	} else if (ipv6) {
 		next_hop_to_ipv6(attr);
+	}
+	if (ipv6 && set->has_ipv6_global) {
 		attr->mp_nexthop_global = set->ipv6_global;
 		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED);
 	}
-	if (set->has_ipv6_link_local) {
-		next_hop_to_ipv6(attr);
+	if (ipv6 && set->has_ipv6_link_local) {
 		attr->mp_nexthop_local = set->ipv6_link_local;
 		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
 		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_LL_NHOP_CHANGED);
 	}
-	if (set->ipv6_prefer_global) {
+	if (prefer_global) {
 		SET_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
 		SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED);
 	}
@@ -1689,10 +1696,9 @@ static void vpn_export_next_hop(const void *value, const struct prefix *prefix, 
 {
 	const struct ipaddr *hop = value;
 	struct bgp_policy_object *obj = object;
-	struct attr *attr = obj->path.attr;
+	struct attr *attr = next_hop_begin(obj);
 
-	UNSET_FLAG(attr->rmap_change_flags,
-		   BATTR_RMAP_VPNV4_NHOP_CHANGED | BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED);
+	obj->next_hop_set = false;
 	if (IS_IPADDR_V4(hop)) {
 		attr->mp_nexthop_global_in = hop->ipaddr_v4;
 		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;

@@ -49,11 +49,15 @@ struct bgp_policy_object {
 	 * is made for the session already, this one is as the route has it.
 	 */
 	const struct attr *stored;
+	/* An action set the next hop, which a condition behind it reads. */
+	bool next_hop_set;
+	/* The last word of the next hop was one of its address leaves, which add up. */
+	bool next_hop_addresses;
 	/*
-	 * An action set the next hop. came has the one before the first did,
+	 * A word of the next hop ran. came has the one before the first did,
 	 * those fields alone (bgp_attr_next_hop_copy()).
 	 */
-	bool next_hop_set;
+	bool came_known;
 	struct attr came;
 
 	/* for route_map_apply() */
