@@ -26,6 +26,13 @@ extern "C" {
 extern bool mgmt_policy_is_binding(const struct lysc_node *snode);
 
 /*
+ * The place and the family of the leaf snode into binding. False where the
+ * place has no routes of that family. The entry of a kernel table names its
+ * family by a value, so its leaf counts as one for IPv4 here.
+ */
+extern bool mgmt_policy_site_of(const struct lysc_node *snode, struct policy_binding *binding);
+
+/*
  * The place and the family of the binding node into binding. False with the
  * reason in why where no place is described: a family without routes there.
  */
@@ -34,8 +41,8 @@ extern bool mgmt_policy_binding_of(const struct lyd_node *node, struct policy_bi
 
 /*
  * Check every chain that tree binds against the policies of tree. A chain that
- * a neighbor of another AS takes, from a group or the defaults as well, is
- * checked as one toward such a neighbor. False with the path of the binding and
+ * a neighbor of another AS takes, from its group as well, is checked as one
+ * toward such a neighbor. False with the path of the binding and
  * the reason in errmsg.
  */
 extern bool mgmt_policy_bindings_check(const struct lyd_node *tree, char *errmsg,

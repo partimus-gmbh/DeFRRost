@@ -14,6 +14,11 @@ bool mgmt_policy_is_binding(const struct lysc_node *snode)
 	return false;
 }
 
+bool mgmt_policy_site_of(const struct lysc_node *snode, struct policy_binding *binding)
+{
+	return false;
+}
+
 bool mgmt_policy_binding_of(const struct lyd_node *node, struct policy_binding *binding,
 			    const char **why)
 {
