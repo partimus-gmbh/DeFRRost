@@ -153,6 +153,8 @@ PAIRS = {
         "tenants": EVERYWHERE,
         "best_path": {"compare-router-id": True},
     },
+    "at-leaf1-disable": {"origin": "leaf1", "readvertise": BOTH},
+    "at-leaf2-disable": {"origin": "leaf2", "readvertise": BOTH},
 }
 # The pairs of customers.py: each tenant has the prefix from a router of a customer.
 CUSTOMERS = {"origin": None, "as": OWN_ASES}

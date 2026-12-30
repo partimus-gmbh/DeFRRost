@@ -15,11 +15,13 @@ compare-router-id that can be the copy, and the own route shares the load with i
 In the other tenant of the leaf the own route has to be the best one then, else
 each would send packets to the other.
 
-Between iBGP leaves the pair "everywhere" is not asked. A leaf whose best path is a
-copy for a moment announces it again, and that route wins by a lower router ID at
-the next leaf: leaf1 and leaf2 can keep each other's copies the best ones. It hangs
-on the order in which the routes of the two tenants come. With eBGP the path of a
-route that is announced again is longer.
+Between iBGP leaves the tenants do not announce again what they have from EVPN
+(readvertise-evpn-routes disable). Else a leaf whose best path is a copy announces
+it again, and that route wins by a lower router ID at the next leaf: leaf1 and leaf2
+can keep each other's copies the best ones, or announce and withdraw them in turn,
+without end. The LAN of leaf3, that is in s alone, is enough for that. It hangs on the
+order in which the routes come. With eBGP the path of a route that is announced again
+is longer, and the pairs without the setting are asked there.
 """
 
 from bgp_evpn_leak_dead_prefix.cases import mixed, ways_back
@@ -36,8 +38,14 @@ from bgp_evpn_leak_dead_prefix.fabric import (
     tenants_on_the_way,
 )
 
-PAIRS = ("everywhere-disable", "at-leaf1", "at-leaf2")
-EXTERNAL_PAIRS = PAIRS + ("everywhere", "everywhere-router-id")
+INTERNAL_PAIRS = ("everywhere-disable", "at-leaf1-disable", "at-leaf2-disable")
+EXTERNAL_PAIRS = (
+    "everywhere-disable",
+    "at-leaf1",
+    "at-leaf2",
+    "everywhere",
+    "everywhere-router-id",
+)
 # the routes come for the first time, all at once again on one leaf, and from their origin
 STEPS = ("come", "reset", "again")
 
