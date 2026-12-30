@@ -109,8 +109,16 @@ struct frr_signal_t vrrp_signals[] = {
 
 static const struct frr_yang_module_info *const vrrp_yang_modules[] = { VRRP_YANG_MODULES };
 
-/* The policy roots alone: the virtual routers are zebra's, which says what to run */
-static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {};
+static const char *const vrrp_oper_xpaths[] = { "/frr-vrrp:vrrp" };
+
+/*
+ * Of the configuration the policy roots alone: the virtual routers are zebra's, which says what
+ * to run. Of the state of the groups what the protocol knows
+ */
+static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {
+	.oper_xpaths = vrrp_oper_xpaths,
+	.noper_xpaths = array_size(vrrp_oper_xpaths),
+};
 
 /* clang-format off */
 FRR_DAEMON_INFO(vrrpd, VRRP,
