@@ -117,7 +117,7 @@ static bool counts(void)
 /* Every list against every number of values, with and without a maximum. */
 static bool lists(void)
 {
-	struct bgp_policy_community_list list = {};
+	struct policy_value_list list = {};
 	struct bgp_policy_community_value value = { .list = &list };
 	struct policy_value_set *set;
 	bool due, ok = true;
@@ -174,7 +174,7 @@ static bool patterns(void)
 		{ EXTENDED, { "^RT:64500:1$", "^RT:64500:2$" }, 0x6, 0x4 },
 		{ EXTENDED, { "^SoO:", ":2$" }, 0x4, 0x0 },
 	};
-	struct bgp_policy_community_list list = {};
+	struct policy_value_list list = {};
 	struct bgp_policy_community_value value = { .list = &list };
 	struct policy_pattern_set *set;
 	size_t bad;

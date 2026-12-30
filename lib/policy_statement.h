@@ -28,10 +28,12 @@
 extern "C" {
 #endif
 
+struct policy_pattern_set;
 struct policy_prefix_set;
 struct policy_statement;
 struct policy_body;
 struct policy_builder;
+struct policy_value_set;
 
 /* How many calls (the condition `policy`) may stand behind each other. */
 #define POLICY_DEPTH_MAX 10
@@ -80,6 +82,21 @@ struct policy_action_type {
 /* The stable thing of a prefix list: the set (no ordered list) it has now, NULL for none. */
 struct policy_prefix_list {
 	struct policy_prefix_set *set;
+};
+
+/*
+ * The stable thing of a list of values, MAC addresses or communities of one
+ * kind: its values or its patterns, and neither of the two while it has no
+ * content.
+ */
+struct policy_value_list {
+	struct policy_value_set *values;
+	struct policy_pattern_set *patterns;
+};
+
+/* The stable thing of a VRF that a policy names: its name in Linux, NULL for none. */
+struct policy_vrf {
+	char *linux_name;
 };
 
 /*

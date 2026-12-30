@@ -177,7 +177,7 @@ static const char *const names[WORDS] = { "set", "remove", "add" };
  */
 static bool every_value(unsigned int word)
 {
-	struct bgp_policy_community_list list = {};
+	struct policy_value_list list = {};
 	struct bgp_policy_community_change *asked;
 	struct policy_value_set *in_list;
 	struct ecommunity *interned;
@@ -234,7 +234,7 @@ static bool remove_others(void)
 {
 	static const uint8_t other[] = { 0xfb, 0xf4, 0, 0, 0, 9 };
 	struct bgp_policy_community_change asked = { .all = true };
-	struct bgp_policy_community_list list = {};
+	struct policy_value_list list = {};
 	struct policy_value_builder *builder;
 	struct policy_value_set *open;
 	size_t bad;
@@ -369,7 +369,7 @@ static bool another_value(void)
 /* What the export of a VRF asks before it has a route. */
 static bool route_target(void)
 {
-	struct bgp_policy_community_list list = {}, patterns = {};
+	struct policy_value_list list = {}, patterns = {};
 	bool due, ok = true;
 
 	for (unsigned int n = 0; n < WORDS * 4 * array_size(values); n++) {

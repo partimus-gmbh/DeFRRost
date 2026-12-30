@@ -43,19 +43,10 @@ enum bgp_policy_rank {
 	BGP_POLICY_RANK_AIGP_METRIC,
 };
 
-/*
- * The stable thing of a list of communities of one kind: its values or its
- * patterns, and neither of the two while it has no content.
- */
-struct bgp_policy_community_list {
-	const struct policy_value_set *values;
-	const struct policy_pattern_set *patterns;
-};
-
 /* from community, large-community, extended-community */
 struct bgp_policy_community_value {
 	/* NULL: the counts alone are asked */
-	const struct bgp_policy_community_list *list;
+	const struct policy_value_list *list;
 	enum policy_community_match match;
 	uint16_t min_count;
 	uint16_t max_count;
@@ -69,9 +60,9 @@ struct bgp_policy_community_change {
 	/* the values that the entry has itself, NULL for none. Freed with the value */
 	struct policy_value_set *values;
 	/* NULL for none */
-	const struct bgp_policy_community_list *list;
+	const struct policy_value_list *list;
 	/* remove alone, NULL for none */
-	const struct bgp_policy_community_list *regex_list;
+	const struct policy_value_list *regex_list;
 };
 
 /* action aigp-metric set */
