@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpToldBack(frrtest.TestMultiOut):
+    program = "./test_bgp_told_back"
+
+
+# The cases in the order the program prints them.
+for case in [
+    "unset",
+    "a number",
+    "origin",
+    "unlimited",
+    "unlimited, side by side",
+]:
+    TestBgpToldBack.okfail("told back, %s" % case)
