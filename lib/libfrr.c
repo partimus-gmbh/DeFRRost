@@ -955,16 +955,16 @@ static void frr_daemonize(void)
 }
 
 /*
- * A daemon that starts with a file of an old format, of which no line is run,
- * would take all it has away from the network. It ends instead: the log has the
- * file and how to convert it.
+ * A daemon that starts with a file of which no line is run, because it has an
+ * old format or cannot be read whole, would take all it has away from the
+ * network. It ends instead: the log has the file and what is wrong with it.
  */
 static enum policy_file_answer config_file_read(const char *file)
 {
 	enum policy_file_answer answer = vty_load_config(vty_shared_candidate_config, file,
 							 config_default);
 
-	if (answer == POLICY_FILE_OLD_FORMAT) {
+	if (answer == POLICY_FILE_OLD_FORMAT || answer == POLICY_FILE_NOT_READ) {
 		zlog_tls_buffer_flush();
 		exit(1);
 	}

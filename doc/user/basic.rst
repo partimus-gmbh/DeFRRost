@@ -614,7 +614,10 @@ These options apply to all |PACKAGE_NAME| daemons.
 
 .. option:: -f, --config_file <file>
 
-   Set configuration file name.
+   Set configuration file name. A daemon starts without a file that is not
+   there. One that is there and cannot be read to its end is not run at all, not
+   in part either: the daemon logs the error and ends, and so it does with a file
+   whose routing policy has the format before ``/policy``.
 
 .. option:: -h, --help
 

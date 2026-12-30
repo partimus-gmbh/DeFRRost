@@ -2982,9 +2982,6 @@ static void config_text_read(struct config_text *text, FILE *confp)
 	if (!ferror(confp))
 		return;
 	text->error = errno;
-	/* the line that the error cut is not run */
-	while (text->len && text->data[text->len - 1] != '\n')
-		text->len--;
 }
 
 /* Both lines of it, each as one of the log. */
@@ -3177,14 +3174,15 @@ tmp_free_and_out:
 }
 
 /* What is said of a read that ended early. */
-static void config_text_cut(const struct config_text *text)
+static void config_text_cut(const char *path, const struct config_text *text)
 {
 	unsigned int lines = 0;
 
 	for (size_t i = 0; i < text->len; i++)
 		lines += text->data[i] == '\n';
-	flog_err_sys(EC_LIB_SYSTEM_CALL, "Could not read the configuration file after line %u: %s",
-		     lines, safe_strerror(text->error));
+	flog_err_sys(EC_LIB_SYSTEM_CALL,
+		     "Could not read the configuration file %s after line %u, nothing of it is run: %s",
+		     path, lines, safe_strerror(text->error));
 }
 
 static void config_text_close(struct config_text *text)
@@ -3208,6 +3206,11 @@ static enum policy_file_answer config_text_open(struct config_text *text, const 
 		return answer;
 	config_text_read(text, confp);
 	fclose(confp);
+	if (text->error) {
+		config_text_cut(host_config_get(), text);
+		config_text_close(text);
+		return POLICY_FILE_NOT_READ;
+	}
 	answer = policy_file_ask(text->data, text->len, &old);
 	if (answer != POLICY_FILE_READ) {
 		config_text_refuse(host_config_get(), &old);
@@ -3229,8 +3232,6 @@ static enum policy_file_answer config_text_open(struct config_text *text, const 
 static void config_text_run(struct config_text *text, struct nb_config *config)
 {
 	vty_read_file(config, text->fp);
-	if (text->error)
-		config_text_cut(text);
 	config_text_close(text);
 }
 
@@ -3258,12 +3259,6 @@ void vty_reload_config(const char *config_file, char *config_default_dir, void (
 	enum policy_file_answer answer;
 
 	answer = config_text_open(&text, config_file, config_default_dir);
-	/* a part of a file must not take the place of the whole one that runs */
-	if (answer == POLICY_FILE_READ && text.error) {
-		config_text_cut(&text);
-		config_text_close(&text);
-		answer = POLICY_FILE_NOT_READ;
-	}
 	if (answer != POLICY_FILE_READ) {
 		zlog_warn("The configuration is not loaded again, what runs stays");
 		return;
