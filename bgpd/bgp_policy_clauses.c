@@ -8,6 +8,7 @@
 
 #include <zebra.h>
 
+#include "if.h"
 #include "memory.h"
 #include "policy_prefix_set.h"
 #include "policy_value_set.h"
@@ -24,9 +25,12 @@
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_mpath.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_policy_clauses.h"
+#include "bgpd/bgp_rpki.h"
 #include "bgpd/bgp_table.h"
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_POLICY_VALUE, "BGP policy value");
@@ -35,6 +39,7 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_POLICY_VALUE, "BGP policy value");
 #define CONDITION (1U << POLICY_ASK_CONDITION)
 #define RECEIVER  (1U << POLICY_ASK_RECEIVER)
 #define CHANGE	  (1U << POLICY_ASK_CHANGES)
+#define RPKI	  (1U << POLICY_ASK_RPKI)
 
 void *bgp_policy_value_new(size_t size)
 {
@@ -1075,6 +1080,688 @@ const struct policy_action_type bgp_policy_replace_as_path = {
 	.answers = CHANGE,
 };
 
+
+static bool metric_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool tag_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool local_preference_holds(const void *value, const struct prefix *prefix,
+				   const void *object)
+{
+	return false;
+}
+
+static bool origin_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool protocol_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+/* A leaked route has the instance that it came from. */
+static bool source_vrf_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool next_hop_interface_holds(const void *value, const struct prefix *prefix,
+				     const void *object)
+{
+	return false;
+}
+
+/* A list without content denies. */
+static bool as_path_list_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool mac_list_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+/* An alias is a list of one value. */
+static bool community_alias_holds(const void *value, const struct prefix *prefix,
+				  const void *object)
+{
+	return false;
+}
+
+static bool large_community_alias_holds(const void *value, const struct prefix *prefix,
+					const void *object)
+{
+	return false;
+}
+
+static bool route_type_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool route_distinguisher_holds(const void *value, const struct prefix *prefix,
+				      const void *object)
+{
+	return false;
+}
+
+static bool l2vni_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool l3vni_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool rt2_label1_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool rt2_label2_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool rt5_label_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+/* The path of a VPN or EVPN table. A route of any other has no such dataplane. */
+static bool vpn_dataplane_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+/* Without the module nobody answers, and no state holds. */
+static bool rpki_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+static bool aspa_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return false;
+}
+
+/* The state is the last octet (RFC 8097, 2). */
+static bool rpki_extended_community_holds(const void *value, const struct prefix *prefix,
+					  const void *object)
+{
+	return false;
+}
+
+static void metric_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void metric_add(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void metric_subtract(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void local_preference_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void local_preference_add(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void local_preference_subtract(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void tag_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+/* The path has an extra part that is made for the question. */
+static void color_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void weight_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void distance_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void table_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void origin_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void originator_id_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void label_index_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void atomic_aggregate_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void aggregator_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+/* One tunnel, the last entry that names one decides. */
+static void l3vpn_encapsulation_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void l2vni_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void l3vni_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void rt2_label1_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void rt2_label2_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void rt5_label_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void next_hop_addresses(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+/* The address of the session with the neighbor that sent the route. */
+static void next_hop_peer_address(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+/* For the neighbors of the VPN table. What this router does with the route stays. */
+static void vpn_export_next_hop(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void community_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void community_add(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void community_remove(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void large_community_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void large_community_add(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void large_community_remove(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+static void as_path_prepend_free(void *value)
+{
+	struct bgp_policy_as_path_prepend *prepend = value;
+
+	aspath_free(prepend->as_numbers);
+	value_free(prepend);
+}
+
+static void as_path_prepend(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+/*
+ * It takes the place of the one that the route has. The AS is this router's
+ * towards the neighbor, the packet for another one gets that one's.
+ */
+static void link_bandwidth_set(const void *value, const struct prefix *prefix, void *object)
+{
+}
+
+const struct policy_condition_type bgp_policy_protocol = {
+	.name = "protocol",
+	.holds = protocol_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_source_vrf = {
+	.name = "source-vrf",
+	.holds = source_vrf_holds,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_next_hop_interface = {
+	.name = "next-hop/interface",
+	.holds = next_hop_interface_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_metric = {
+	.name = "metric",
+	.holds = metric_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_tag = {
+	.name = "tag",
+	.holds = tag_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_local_preference = {
+	.name = "local-preference",
+	.holds = local_preference_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_origin = {
+	.name = "origin",
+	.holds = origin_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_as_path_list = {
+	.name = "as-path/list",
+	.holds = as_path_list_holds,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_mac_list = {
+	.name = "mac-list",
+	.holds = mac_list_holds,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_community_alias = {
+	.name = "community-alias",
+	.holds = community_alias_holds,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_large_community_alias = {
+	.name = "large-community-alias",
+	.holds = large_community_alias_holds,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_route_type = {
+	.name = "evpn/route-type",
+	.holds = route_type_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_route_distinguisher = {
+	.name = "evpn/route-distinguisher",
+	.holds = route_distinguisher_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_l2vni = {
+	.name = "evpn/l2vni",
+	.holds = l2vni_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_l3vni = {
+	.name = "evpn/l3vni",
+	.holds = l3vni_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_rt2_label1 = {
+	.name = "evpn/rt2-mpls-label1",
+	.holds = rt2_label1_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_rt2_label2 = {
+	.name = "evpn/rt2-mpls-label2",
+	.holds = rt2_label2_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_rt5_label = {
+	.name = "evpn/rt5-mpls-label",
+	.holds = rt5_label_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_vpn_dataplane = {
+	.name = "vpn-dataplane",
+	.holds = vpn_dataplane_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_rpki = {
+	.name = "rpki",
+	.holds = rpki_holds,
+	.value_free = value_free,
+	.answers = CONDITION | RPKI,
+};
+
+const struct policy_condition_type bgp_policy_aspa = {
+	.name = "aspa",
+	.holds = aspa_holds,
+	.value_free = value_free,
+	.answers = CONDITION | RPKI,
+};
+
+const struct policy_condition_type bgp_policy_rpki_extended_community = {
+	.name = "rpki-extended-community",
+	.holds = rpki_extended_community_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_action_type bgp_policy_set_metric = {
+	.name = "metric/set",
+	.rank = BGP_POLICY_RANK_METRIC,
+	.change = metric_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_add_metric = {
+	.name = "metric/add",
+	.rank = BGP_POLICY_RANK_METRIC,
+	.change = metric_add,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_subtract_metric = {
+	.name = "metric/subtract",
+	.rank = BGP_POLICY_RANK_METRIC,
+	.change = metric_subtract,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_local_preference = {
+	.name = "local-preference/set",
+	.rank = BGP_POLICY_RANK_METRIC,
+	.change = local_preference_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_add_local_preference = {
+	.name = "local-preference/add",
+	.rank = BGP_POLICY_RANK_METRIC,
+	.change = local_preference_add,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_subtract_local_preference = {
+	.name = "local-preference/subtract",
+	.rank = BGP_POLICY_RANK_METRIC,
+	.change = local_preference_subtract,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_tag = {
+	.name = "tag",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = tag_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_color = {
+	.name = "color",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = color_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_weight = {
+	.name = "weight",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = weight_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_distance = {
+	.name = "distance",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = distance_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_table = {
+	.name = "table",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = table_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_origin = {
+	.name = "origin",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = origin_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_originator_id = {
+	.name = "originator-id",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = originator_id_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_label_index = {
+	.name = "label-index",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = label_index_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_atomic_aggregate = {
+	.name = "atomic-aggregate",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = atomic_aggregate_set,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_aggregator = {
+	.name = "aggregator",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = aggregator_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_l3vpn_encapsulation = {
+	.name = "l3vpn-encapsulation",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = l3vpn_encapsulation_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_l2vni = {
+	.name = "evpn/l2vni",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = l2vni_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_l3vni = {
+	.name = "evpn/l3vni",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = l3vni_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_rt2_label1 = {
+	.name = "evpn/rt2-mpls-label1",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = rt2_label1_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_rt2_label2 = {
+	.name = "evpn/rt2-mpls-label2",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = rt2_label2_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_rt5_label = {
+	.name = "evpn/rt5-mpls-label",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = rt5_label_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_next_hop = {
+	.name = "next-hop",
+	.rank = BGP_POLICY_RANK_NEXT_HOP,
+	.change = next_hop_addresses,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_next_hop_peer_address = {
+	.name = "next-hop/peer-address",
+	.rank = BGP_POLICY_RANK_NEXT_HOP,
+	.change = next_hop_peer_address,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_vpn_export_next_hop = {
+	.name = "vpn-export-next-hop",
+	.rank = BGP_POLICY_RANK_NEXT_HOP,
+	.change = vpn_export_next_hop,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_community = {
+	.name = "community/set",
+	.rank = BGP_POLICY_RANK_COMMUNITY_ADD,
+	.change = community_set,
+	.value_free = community_change_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_remove_community = {
+	.name = "community/remove",
+	.rank = BGP_POLICY_RANK_COMMUNITY_REMOVE,
+	.change = community_remove,
+	.value_free = community_change_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_add_community = {
+	.name = "community/add",
+	.rank = BGP_POLICY_RANK_COMMUNITY_ADD,
+	.change = community_add,
+	.value_free = community_change_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_large_community = {
+	.name = "large-community/set",
+	.rank = BGP_POLICY_RANK_COMMUNITY_ADD,
+	.change = large_community_set,
+	.value_free = community_change_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_remove_large_community = {
+	.name = "large-community/remove",
+	.rank = BGP_POLICY_RANK_COMMUNITY_REMOVE,
+	.change = large_community_remove,
+	.value_free = community_change_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_add_large_community = {
+	.name = "large-community/add",
+	.rank = BGP_POLICY_RANK_COMMUNITY_ADD,
+	.change = large_community_add,
+	.value_free = community_change_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_prepend_as_path = {
+	.name = "as-path/prepend",
+	.rank = BGP_POLICY_RANK_AS_PATH_PREPEND,
+	.change = as_path_prepend,
+	.value_free = as_path_prepend_free,
+	.answers = CHANGE,
+};
+
+const struct policy_action_type bgp_policy_set_link_bandwidth = {
+	.name = "extended-community/link-bandwidth",
+	.rank = BGP_POLICY_RANK_LINK_BANDWIDTH,
+	.change = link_bandwidth_set,
+	.value_free = value_free,
+	.answers = CHANGE,
+};
+
 const struct policy_condition_type *const bgp_policy_condition_types[] = {
 	&bgp_policy_prefix_list,
 	&bgp_policy_ipv4_prefix_length,
@@ -1099,15 +1786,77 @@ const struct policy_condition_type *const bgp_policy_condition_types[] = {
 	&bgp_policy_sent_to_address,
 	&bgp_policy_sent_to_interface,
 	&bgp_policy_sent_to_group,
+	&bgp_policy_protocol,
+	&bgp_policy_source_vrf,
+	&bgp_policy_next_hop_interface,
+	&bgp_policy_metric,
+	&bgp_policy_tag,
+	&bgp_policy_local_preference,
+	&bgp_policy_origin,
+	&bgp_policy_as_path_list,
+	&bgp_policy_mac_list,
+	&bgp_policy_community_alias,
+	&bgp_policy_large_community_alias,
+	&bgp_policy_route_type,
+	&bgp_policy_route_distinguisher,
+	&bgp_policy_l2vni,
+	&bgp_policy_l3vni,
+	&bgp_policy_rt2_label1,
+	&bgp_policy_rt2_label2,
+	&bgp_policy_rt5_label,
+	&bgp_policy_vpn_dataplane,
+	&bgp_policy_rpki,
+	&bgp_policy_aspa,
+	&bgp_policy_rpki_extended_community,
 	NULL,
 };
 
 const struct policy_action_type *const bgp_policy_action_types[] = {
-	&bgp_policy_exclude_as_path,	    &bgp_policy_replace_as_path,
-	&bgp_policy_set_gateway_ip,	    &bgp_policy_set_router_mac,
-	&bgp_policy_set_extended_community, &bgp_policy_remove_extended_community,
-	&bgp_policy_add_extended_community, &bgp_policy_set_next_hop_self,
-	&bgp_policy_set_next_hop_unchanged, &bgp_policy_set_next_hop_keep_label,
-	&bgp_policy_set_aigp_metric,	    &bgp_policy_add_aigp_metric,
-	&bgp_policy_remove_aigp_metric,	    NULL,
+	&bgp_policy_exclude_as_path,
+	&bgp_policy_replace_as_path,
+	&bgp_policy_set_gateway_ip,
+	&bgp_policy_set_router_mac,
+	&bgp_policy_set_extended_community,
+	&bgp_policy_remove_extended_community,
+	&bgp_policy_add_extended_community,
+	&bgp_policy_set_next_hop_self,
+	&bgp_policy_set_next_hop_unchanged,
+	&bgp_policy_set_next_hop_keep_label,
+	&bgp_policy_set_aigp_metric,
+	&bgp_policy_add_aigp_metric,
+	&bgp_policy_remove_aigp_metric,
+	&bgp_policy_set_metric,
+	&bgp_policy_add_metric,
+	&bgp_policy_subtract_metric,
+	&bgp_policy_set_local_preference,
+	&bgp_policy_add_local_preference,
+	&bgp_policy_subtract_local_preference,
+	&bgp_policy_set_tag,
+	&bgp_policy_set_color,
+	&bgp_policy_set_weight,
+	&bgp_policy_set_distance,
+	&bgp_policy_set_table,
+	&bgp_policy_set_origin,
+	&bgp_policy_set_originator_id,
+	&bgp_policy_set_label_index,
+	&bgp_policy_set_atomic_aggregate,
+	&bgp_policy_set_aggregator,
+	&bgp_policy_set_l3vpn_encapsulation,
+	&bgp_policy_set_l2vni,
+	&bgp_policy_set_l3vni,
+	&bgp_policy_set_rt2_label1,
+	&bgp_policy_set_rt2_label2,
+	&bgp_policy_set_rt5_label,
+	&bgp_policy_set_next_hop,
+	&bgp_policy_set_next_hop_peer_address,
+	&bgp_policy_set_vpn_export_next_hop,
+	&bgp_policy_set_community,
+	&bgp_policy_remove_community,
+	&bgp_policy_add_community,
+	&bgp_policy_set_large_community,
+	&bgp_policy_remove_large_community,
+	&bgp_policy_add_large_community,
+	&bgp_policy_prepend_as_path,
+	&bgp_policy_set_link_bandwidth,
+	NULL,
 };
