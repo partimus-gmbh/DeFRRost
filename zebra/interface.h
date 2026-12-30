@@ -356,11 +356,9 @@ extern void cli_show_affinity(struct vty *vty, const struct lyd_node *dnode,
 			      bool show_defaults);
 
 /*
- * Who wants ifp's device protodown, see zebra/zebra_pd.h. The set of
- * frr-services that has the device, decided by a whole pass over the sets,
- * and a client in its session: ZEBRA_PD_EV_DOWN, _UP or _SESSION_END.
+ * A client wants ifp's device protodown in its session, or no more, see
+ * zebra/zebra_pd.h: ZEBRA_PD_EV_DOWN, _UP or _SESSION_END.
  */
-extern void zebra_if_pd_set(struct interface *ifp, enum zebra_pd_set set);
 extern void zebra_if_pd_client(struct interface *ifp, enum zebra_pd_client client,
 			       enum zebra_pd_event_type says, uint32_t session);
 extern void zebra_if_pd_look_result(struct zebra_dplane_ctx *ctx);

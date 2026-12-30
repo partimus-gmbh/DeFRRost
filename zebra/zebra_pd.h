@@ -29,14 +29,6 @@ extern "C" {
  * same way until a reading shows it once. After that nothing is sent.
  */
 
-/* what the gateway set that has the device wants of it */
-enum zebra_pd_set {
-	ZEBRA_PD_SET_NONE,
-	ZEBRA_PD_SET_HOLD, /* down */
-	ZEBRA_PD_SET_FREE, /* up. While a pass over the sets is due it counts as KEEP */
-	ZEBRA_PD_SET_KEEP, /* nothing for now, neither a release nor a hold */
-};
-
 /* the clients that can ask */
 enum zebra_pd_client {
 	ZEBRA_PD_SHARP,
@@ -61,7 +53,6 @@ enum zebra_pd_last {
  */
 enum zebra_pd_want {
 	ZEBRA_PD_NOBODY,
-	ZEBRA_PD_KEEP,
 	ZEBRA_PD_IN,
 	ZEBRA_PD_OUT,
 };
@@ -76,7 +67,6 @@ struct zebra_pd_reading {
 };
 
 struct zebra_pd {
-	enum zebra_pd_set set;
 	struct {
 		enum zebra_pd_ask ask;
 		uint32_t session; /* the client's session that said it */
@@ -84,7 +74,7 @@ struct zebra_pd {
 	/* only while nobody asks */
 	enum zebra_pd_last last;
 
-	/* the direction wanted last, IN or OUT. KEEP does not change it */
+	/* the direction wanted last, IN or OUT */
 	enum zebra_pd_want dir;
 
 	/*
@@ -116,7 +106,6 @@ struct zebra_pd {
 enum zebra_pd_event_type {
 	ZEBRA_PD_EV_CHECK,	 /* nothing new but what struct zebra_pd_env says */
 	ZEBRA_PD_EV_TIMER,	 /* the timer fired */
-	ZEBRA_PD_EV_SET,	 /* a whole pass over the sets decided: set */
 	ZEBRA_PD_EV_DOWN,	 /* client, session */
 	ZEBRA_PD_EV_UP,		 /* client: it asks no more, what it held is let go */
 	ZEBRA_PD_EV_SESSION_END, /* client, session: the connection closed */
@@ -129,7 +118,6 @@ enum zebra_pd_event_type {
 
 struct zebra_pd_event {
 	enum zebra_pd_event_type type;
-	enum zebra_pd_set set;
 	enum zebra_pd_client client;
 	uint32_t session;
 	/* the device was last seen with FRR's reason */
@@ -140,10 +128,9 @@ struct zebra_pd_event {
 
 /* what is around the record when the event comes */
 struct zebra_pd_env {
-	bool open;     /* zebra's start is over and its end has not begun */
-	bool port;     /* a link of an Ethernet segment: the segment's code writes */
-	bool macvlan;  /* its carrier follows its protodown */
-	bool pass_due; /* a pass over the sets is about to run */
+	bool open;    /* zebra's start is over and its end has not begun */
+	bool port;    /* a link of an Ethernet segment: the segment's code writes */
+	bool macvlan; /* its carrier follows its protodown */
 	/* the number a look gets: never 0, never one that was used in this run */
 	uint32_t next_look;
 };
@@ -155,7 +142,7 @@ struct zebra_pd_action {
 };
 
 /* what is wanted of the device now */
-extern enum zebra_pd_want zebra_pd_want(const struct zebra_pd *pd, bool pass_due);
+extern enum zebra_pd_want zebra_pd_want(const struct zebra_pd *pd);
 
 /* whether a reading shows what want, IN or OUT, asks for. No reading never does */
 extern bool zebra_pd_as_wanted(enum zebra_pd_want want, const struct zebra_pd_reading *r,

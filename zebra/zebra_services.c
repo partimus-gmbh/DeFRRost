@@ -5371,11 +5371,6 @@ static void zsvc_irb_devices_run(struct event *ev)
 	zsvc_delivery_sweep();
 }
 
-bool zebra_services_pass_due(void)
-{
-	return zsvc_irb_devices_ev != NULL;
-}
-
 static void zsvc_irb_devices_schedule_run(void)
 {
 	zsvc_irb_devices_waits = 0;

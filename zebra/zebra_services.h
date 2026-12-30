@@ -251,12 +251,6 @@ extern bool zsvc_vni_arp_nd_hosts(vni_t vni);
 extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
 
 /*
- * Whether a pass over the devices of the sets is about to run. What it is due
- * for can be the end of a set's service: until it ran, no device is let go.
- */
-extern bool zebra_services_pass_due(void);
-
-/*
  * The handle for a drop filter of zebra's on the SVI for a MAC that is no VRRP MAC: that of
  * the one that is there, or one that nobody has. 0: the filters are not read yet
  */

@@ -1385,7 +1385,7 @@ uint32_t zebra_if_pd_look_next(void)
 }
 
 /* What the sets and the clients want of a device's protodown, in the shown reasons. */
-#define PD_ASKED_REASONS (ZEBRA_PROTODOWN_SHARP | ZEBRA_PROTODOWN_SERVICES)
+#define PD_ASKED_REASONS ZEBRA_PROTODOWN_SHARP
 
 /* zebra's start: the kernel's links are read, mgmtd's configuration is applied */
 static bool pd_links_known, pd_config_known;
@@ -1419,7 +1419,6 @@ static void if_pd_event(struct interface *ifp, const struct zebra_pd_event *ev)
 		.open = pd_links_known && pd_config_known && !zebra_router_in_shutdown(),
 		.macvlan = IS_ZEBRA_IF_MACVLAN(ifp),
 		.port = !!zebra_evpn_link_es(ifp),
-		.pass_due = zebra_services_pass_due(),
 		.next_look = pd_look_last + 1 ?: 1,
 	};
 	enum zebra_pd_want before = zif->pd.dir;
@@ -1539,22 +1538,12 @@ static void if_pd_wish(struct interface *ifp, const struct zebra_pd_event *ev)
 	if (ifp->ifindex == IFINDEX_INTERNAL)
 		return;
 	if_pd_event(ifp, ev);
-	if (pd->set == ZEBRA_PD_SET_HOLD)
-		rc |= ZEBRA_PROTODOWN_SERVICES;
-	else if (pd->set == ZEBRA_PD_SET_NONE &&
-		 pd->client[ZEBRA_PD_SHARP].ask == ZEBRA_PD_ASK_DOWN)
+	if (pd->client[ZEBRA_PD_SHARP].ask == ZEBRA_PD_ASK_DOWN)
 		rc |= ZEBRA_PROTODOWN_SHARP;
 	if (zebra_evpn_link_es(ifp))
 		(void)zebra_if_update_protodown_rc(ifp, rc != 0, rc);
 	else
 		zif->protodown_rc = rc;
-}
-
-void zebra_if_pd_set(struct interface *ifp, enum zebra_pd_set set)
-{
-	const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_SET, .set = set };
-
-	if_pd_wish(ifp, &ev);
 }
 
 void zebra_if_pd_client(struct interface *ifp, enum zebra_pd_client client,
@@ -1598,7 +1587,7 @@ bool zebra_if_pd_trouble(const struct interface *ifp, char *buf, size_t len)
 {
 	const struct zebra_if *zif = ifp->info;
 	const struct zebra_pd *pd = &zif->pd;
-	enum zebra_pd_want want = zebra_pd_want(pd, false);
+	enum zebra_pd_want want = zebra_pd_want(pd);
 	const char *dir = want == ZEBRA_PD_IN ? "on" : "off";
 
 	if ((want != ZEBRA_PD_IN && want != ZEBRA_PD_OUT) || !pd->write_at ||
@@ -3572,7 +3561,7 @@ static void if_pd_show(struct vty *vty, json_object *json, const struct interfac
 {
 	const struct zebra_if *zif = ifp->info;
 	const struct zebra_pd *pd = &zif->pd;
-	enum zebra_pd_want want = zebra_pd_want(pd, false);
+	enum zebra_pd_want want = zebra_pd_want(pd);
 	const char *dir = "down", *who = "nobody any more";
 	char trouble[160] = "";
 	int64_t ago = pd->read_at ? if_pd_now() - pd->read_at : 0;
@@ -3585,9 +3574,7 @@ static void if_pd_show(struct vty *vty, json_object *json, const struct interfac
 		return;
 	if (want == ZEBRA_PD_OUT)
 		dir = "up";
-	else if (want == ZEBRA_PD_KEEP)
-		dir = "as it is";
-	if (owned || pd->set != ZEBRA_PD_SET_NONE)
+	if (owned)
 		who = "frr-services";
 	else if (pd->client[ZEBRA_PD_SHARP].ask != ZEBRA_PD_ASK_NONE)
 		who = "sharpd";
