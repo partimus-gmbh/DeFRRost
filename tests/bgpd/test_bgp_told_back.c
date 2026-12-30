@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * Which neighbor is sent the routes that came from it: every one but a neighbor
+ * with advertise-routes-back false, and one in another AS with allow-own-as
+ * unlimited.
+ *
+ * Two neighbors in two other ASes and one in the own AS, a route from each. Their
+ * settings go through every sequence of STEPS changes. After each one a neighbor has all routes but its own where it is
+ * not told it, a change of the answer alone announces its routes again, and the
+ * first two share an update group as long as both are told all.
+ *
+ * A neighbor that has to be alone in its update group is kept apart from another
+ * one with the same settings by the comparison of the two groups too, not by the
+ * hash alone, which can be the same for both.
+ */
+
+#include <zebra.h>
+
+#include "frr_pthread.h"
+#include "frrevent.h"
+#include "memory.h"
+#include "privs.h"
+#include "sockunion.h"
+#include "vrf.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_advertise.h"
+#include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_network.h"
+#include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_updgrp.h"
+#include "tests/bgpd/test_bgp_schema.h"
+
+/* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
+struct zebra_privs_t bgpd_privs = {};
+struct event_loop *master;
+
+#define NEIGHBORS 3
+#define STEPS	  3
+
+static const struct {
+	const char *address;
+	as_t as;
+} neighbors[NEIGHBORS] = {
+	{ "192.0.2.1", 65001 },
+	{ "192.0.2.2", 65002 },
+	{ "192.0.2.3", 65000 },
+};
+
+static const struct own_as_allowance settings[] = {
+	{ .kind = OWN_AS_NONE },
+	{ .kind = OWN_AS_COUNT, .number = 3 },
+	{ .kind = OWN_AS_ORIGIN },
+	{ .kind = OWN_AS_UNLIMITED },
+	{ .kind = OWN_AS_UNLIMITED, .only_consecutive = true },
+};
+
+static as_t asn = 65000;
+static struct bgp *bgp;
+static struct peer *peers[NEIGHBORS];
+static struct bgp_dest *dests[NEIGHBORS];
+
+static bool told_back(size_t neighbor, enum own_as_kind kind)
+{
+	return neighbors[neighbor].as == asn || kind != OWN_AS_UNLIMITED;
+}
+
+static struct peer_af *paf_of(size_t neighbor)
+{
+	return peer_af_find(peers[neighbor], AFI_IP, SAFI_UNICAST);
+}
+
+/* Whether the neighbor has the route once the queue is sent. */
+static bool has(size_t neighbor, size_t route)
+{
+	struct bgp_adj_out *adj;
+
+	RB_FOREACH (adj, bgp_adj_out_rb, &dests[route]->adj_out)
+		if (adj->subgroup == PAF_SUBGRP(paf_of(neighbor)))
+			return adj->adv ? !!adj->adv->baa : !!adj->attr;
+	return false;
+}
+
+/* The timer that the change of a setting starts, at its end. */
+static bool announced_again(size_t neighbor)
+{
+	struct peer_af *paf = paf_of(neighbor);
+	bool due = event_is_scheduled(paf->t_announce_route);
+
+	event_cancel(&paf->t_announce_route);
+	if (due)
+		subgroup_announce_table(PAF_SUBGRP(paf));
+	return due;
+}
+
+static bool as_wanted(const enum own_as_kind kinds[NEIGHBORS])
+{
+	bool one_group = PAF_SUBGRP(paf_of(0))->update_group == PAF_SUBGRP(paf_of(1))->update_group;
+	bool ok = one_group == (told_back(0, kinds[0]) && told_back(1, kinds[1]));
+
+	for (size_t i = 0; i < NEIGHBORS; i++)
+		for (size_t route = 0; route < NEIGHBORS; route++)
+			ok &= has(i, route) == (i != route || told_back(i, kinds[i]));
+	return ok;
+}
+
+static void setting_write(size_t neighbor, const struct own_as_allowance *allowance)
+{
+	if (allowance->kind == OWN_AS_NONE)
+		peer_allowas_in_unset(peers[neighbor], AFI_IP, SAFI_UNICAST);
+	else
+		peer_allowas_in_set(peers[neighbor], AFI_IP, SAFI_UNICAST, allowance, NULL);
+}
+
+/* Every sequence that begins with first at the first neighbor. */
+static bool run_all(size_t first)
+{
+	const size_t events = NEIGHBORS * array_size(settings);
+	size_t total = 1, wrong = 0;
+
+	for (size_t i = 1; i < STEPS; i++)
+		total *= events;
+	for (size_t number = 0; number < total; number++) {
+		enum own_as_kind kinds[NEIGHBORS] = {};
+		size_t event = first, rest = number;
+		bool ok = true;
+
+		for (size_t i = 0; i < NEIGHBORS; i++) {
+			setting_write(i, &settings[0]);
+			announced_again(i);
+		}
+		ok &= as_wanted(kinds);
+		for (size_t i = 0; i < STEPS; i++, event = rest % events, rest /= events) {
+			size_t neighbor = event / array_size(settings);
+			const struct own_as_allowance *to = &settings[event % array_size(settings)];
+			bool before = told_back(neighbor, kinds[neighbor]);
+
+			kinds[neighbor] = to->kind;
+			setting_write(neighbor, to);
+			ok &= announced_again(neighbor) ==
+			      (told_back(neighbor, to->kind) != before);
+			ok &= as_wanted(kinds);
+		}
+		wrong += !ok;
+	}
+	if (wrong)
+		printf("  %zu of %zu sequences\n", wrong, total);
+	return !wrong;
+}
+
+enum reason {
+	ALONE_UNLIMITED,
+	ALONE_LONESOUL,
+	ALONE_MAX_PREFIX_OUT,
+	ALONE_GRACEFUL_SHUTDOWN,
+	ALONE_ORF,
+	ALONE_COUNT
+};
+
+static const char *const reasons[ALONE_COUNT] = {
+	[ALONE_UNLIMITED] = "allow-own-as unlimited",
+	[ALONE_LONESOUL] = "advertise-routes-back false",
+	[ALONE_MAX_PREFIX_OUT] = "a maximum of prefixes",
+	[ALONE_GRACEFUL_SHUTDOWN] = "graceful shutdown",
+	[ALONE_ORF] = "a prefix list from the neighbor",
+};
+
+static void reason_write(struct peer *peer, enum reason reason, bool on)
+{
+	uint64_t *af_flags = &peer->af_flags[AFI_IP][SAFI_UNICAST];
+	const uint16_t orf = PEER_CAP_ORF_PREFIX_RM_ADV | PEER_CAP_ORF_PREFIX_SM_RCV;
+
+	switch (reason) {
+	case ALONE_UNLIMITED:
+		peer->own_as[AFI_IP][SAFI_UNICAST].allowance.kind = on ? OWN_AS_UNLIMITED
+								       : OWN_AS_NONE;
+		break;
+	case ALONE_LONESOUL:
+		COND_FLAG(peer->flags, PEER_FLAG_LONESOUL, on);
+		break;
+	case ALONE_MAX_PREFIX_OUT:
+		COND_FLAG(*af_flags, PEER_FLAG_MAX_PREFIX_OUT, on);
+		peer->pmax_out[AFI_IP][SAFI_UNICAST] = on ? 10 : 0;
+		break;
+	case ALONE_GRACEFUL_SHUTDOWN:
+		COND_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN, on);
+		break;
+	case ALONE_ORF:
+		COND_FLAG(peer->af_cap[AFI_IP][SAFI_UNICAST], orf, on);
+		break;
+	case ALONE_COUNT:
+		break;
+	}
+}
+
+/* The groups of the first two neighbors, which have the same settings, as the table compares them. */
+static bool groups_match(void)
+{
+	struct peer_af *paf = paf_of(0);
+
+	for (size_t i = 0; i < 2; i++)
+		update_group_adjust_peer(paf_of(i));
+	return bgp->update_groups[paf->afid]->hash_cmp(PAF_SUBGRP(paf)->update_group,
+						       PAF_SUBGRP(paf_of(1))->update_group);
+}
+
+static bool alone(enum reason reason)
+{
+	bool ok;
+
+	for (size_t i = 0; i < 2; i++) {
+		setting_write(i, &settings[0]);
+		event_cancel(&paf_of(i)->t_announce_route);
+		reason_write(peers[i], reason, false);
+	}
+	ok = groups_match();
+	for (size_t i = 0; i < 2; i++)
+		reason_write(peers[i], reason, true);
+	ok &= !groups_match();
+	for (size_t i = 0; i < 2; i++)
+		reason_write(peers[i], reason, false);
+	return ok & groups_match();
+}
+
+static void route_make(size_t i)
+{
+	struct bgp_path_info *path;
+	struct attr attr = {};
+	struct prefix p;
+
+	str2prefix("10.0.0.0/24", &p);
+	p.u.prefix4.s_addr |= htonl((i + 1) << 8);
+	dests[i] = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	aspath_unintern(&attr.aspath);
+	attr.aspath = aspath_intern(aspath_str2aspath("65100", ASNOTATION_PLAIN));
+	inet_pton(AF_INET, neighbors[i].address, &attr.nexthop);
+	SET_FLAG(attr.flag, ATTR_FLAG_BIT(BGP_ATTR_NEXT_HOP));
+	attr.mp_nexthop_global_in = attr.nexthop;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	path = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peers[i], bgp_attr_intern(&attr),
+			 dests[i]);
+	bgp_path_info_flags_init(path, BGP_PATH_VALID);
+	bgp_path_info_add(dests[i], path);
+	bgp_dest_select(dests[i], path);
+}
+
+static void start(void)
+{
+	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
+		exit(2);
+	UNSET_FLAG(bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		as_t as = neighbors[i].as;
+		union sockunion su;
+
+		str2sockunion(neighbors[i].address, &su);
+		peers[i] = peer_create(&su, NULL, bgp, as, AS_SPECIFIED, NULL, true, NULL,
+				       CONNECTION_OUTGOING);
+		assert(peers[i]);
+		peer_activate(peers[i], AFI_IP, SAFI_UNICAST);
+		/* what it sent is asked for here, and not of a session */
+		SET_FLAG(peers[i]->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+		/* the route of the neighbor in the own AS goes to the others, theirs to it */
+		SET_FLAG(peers[i]->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_REFLECTOR_CLIENT);
+		peers[i]->afc_nego[AFI_IP][SAFI_UNICAST] = 1;
+		peers[i]->connection->status = Established;
+	}
+	for (size_t i = 0; i < NEIGHBORS; i++)
+		route_make(i);
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		update_group_adjust_peer(paf_of(i));
+		subgroup_announce_table(PAF_SUBGRP(paf_of(i)));
+	}
+}
+
+static bool result(const char *name, bool ok)
+{
+	printf("told back, %s: %s\n", name, ok ? "OK" : "failed");
+	return ok;
+}
+
+int main(int argc, char **argv)
+{
+	static const char *const names[] = { "unset", "a number", "origin", "unlimited",
+					     "unlimited, side by side" };
+	bool ok = true;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	qobj_init();
+	cmd_init(1);
+	zlog_aux_init("NONE: ", LOG_ERR);
+	master = event_master_create(NULL);
+	bgp_test_schema_load();
+	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
+	bgp_option_set(BGP_OPT_NO_LISTEN);
+	vrf_init(NULL, NULL, NULL, NULL);
+	frr_pthread_init();
+	bgp_init();
+	bgp_pthreads_run();
+	start();
+
+	for (size_t i = 0; i < array_size(settings); i++)
+		ok &= result(names[i], run_all(i));
+	for (enum reason reason = 0; reason < ALONE_COUNT; reason++) {
+		bool apart = alone(reason);
+
+		printf("alone in its group, %s: %s\n", reasons[reason], apart ? "OK" : "failed");
+		ok &= apart;
+	}
+
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		update_group_remove_peer_afs(peers[i]);
+		peers[i]->connection->status = Idle;
+		bgp_dest_unlock_node(dests[i]);
+	}
+	bgp_delete(bgp);
+	bgp_pthreads_finish();
+	return !ok;
+}

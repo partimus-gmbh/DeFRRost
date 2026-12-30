@@ -38,6 +38,7 @@
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_membership.h"
+#include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_filter.h"
@@ -139,6 +140,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	dst->flags = src->flags;
 	dst->af_flags[afi][safi] = src->af_flags[afi][safi];
 	dst->pmax_out[afi][safi] = src->pmax_out[afi][safi];
+	dst->own_as[afi][safi].allowance = src->own_as[afi][safi].allowance;
 	dst->max_packet_size = src->max_packet_size;
 	XFREE(MTYPE_BGP_PEER_HOST, dst->host);
 
@@ -269,7 +271,8 @@ static void *updgrp_hash_alloc(void *p)
  *       12. Unsuppress map name (neighbor unsuppress-map <>)
  *       13. default rmap name (neighbor default-originate route-map <>)
  *       14. encoding of IPv6 next hops (global and link-local, link-local only)
- *       15. If peer is configured to be a lonesoul, peer ip address
+ *       15. If peer is not told its own routes (a lonesoul, or allow-own-as
+ *             unlimited toward another AS), peer ip address
  *       16. Local-as should match, if configured.
  *       17. maximum-prefix-out
  *       18. Local-role should also match, if configured.
@@ -323,6 +326,20 @@ static uint32_t updgrp_chain_key(const struct bgp_rmap *bind, uint32_t key)
 	return bind->chain ? jhash_1word(policy_chain_hash(bind->chain, SEED1), key) : key;
 }
 
+/*
+ * The peers that must have an update group each: those that are not told the
+ * routes that came from them, those with a maximum-prefix-out, those with
+ * graceful shutdown, and those that send us an ORF.
+ */
+static bool updgrp_is_alone(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return !bgp_peer_told_back(peer, afi, safi) ||
+	       CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) ||
+	       CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN) ||
+	       (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) &&
+		CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV));
+}
+
 static unsigned int updgrp_hash_key_make(const void *p)
 {
 	const struct update_group *updgrp;
@@ -365,13 +382,7 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	key = jhash_1word(peer->addpath_paths_limit[afi][safi].receive, key);
 	key = jhash_1word(peer->addpath_paths_limit[afi][safi].send, key);
 	key = jhash_1word((peer->cap & PEER_UPDGRP_CAP_FLAGS), key);
-	key = jhash_1word((peer->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS),
-			  key);
-	/* A peer sending ORF to us must get its own update-group. */
-	if (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV)
-	    && CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV))
-		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2),
-				  key);
+	key = jhash_1word((peer->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS), key);
 	key = jhash_1word(peer->v_routeadv, key);
 	key = jhash_1word(peer->change_local_as, key);
 	key = jhash_1word(peer->max_packet_size, key);
@@ -422,18 +433,9 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	 * link-local address: the peers of a group agree on it.
 	 */
 	key = jhash_1word(updgrp_nexthop_encoding(peer, afi, safi), key);
-	/*
-	 * There are certain peers that must get their own update-group:
-	 * - lonesoul peers
-	 * - maximum-prefix-out is set
-	 */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL)
-	    || CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT))
-		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2),
-				  key);
-
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN))
-		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED3), key);
+	/* by the host, which conf_copy() copies: updgrp_hash_cmp() asks the same */
+	if (updgrp_is_alone(peer, afi, safi))
+		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2), key);
 
 	/*
 	 * Multiple sessions with the same neighbor should get their own
@@ -518,10 +520,10 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   peer->default_rmap[afi][safi].name ? peer->default_rmap[afi][safi].name
 							      : "(NONE)",
 			   updgrp_nexthop_encoding(peer, afi, safi));
-		zlog_debug("%pBP Update Group Hash: Lonesoul: %d ORF prefix: %u max prefix out: %ju",
+		zlog_debug("%pBP Update Group Hash: Lonesoul: %d told back: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
-			   CHECK_FLAG(peer->af_cap[afi][safi],
-				      PEER_CAP_ORF_PREFIX_SM_RCV),
+			   bgp_peer_told_back(peer, afi, safi),
+			   CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV),
 			   (intmax_t)CHECK_FLAG(peer->af_flags[afi][safi],
 						PEER_FLAG_MAX_PREFIX_OUT));
 		zlog_debug("%pBP Update Group Hash: local role: %s AIGP: %d SOO: %s", peer,
@@ -611,12 +613,9 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	    != (pe2->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS))
 		return false;
 
-	/* A peer sending ORF to us cannot share an update-group. */
-	if (((CHECK_FLAG(pe1->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV)
-	      && CHECK_FLAG(pe1->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV))
-	     || (CHECK_FLAG(pe2->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV)
-		 && CHECK_FLAG(pe2->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV)))
-	    && !sockunion_same(&pe1->connection->su, &pe2->connection->su))
+	/* a hash that two neighbors have in common does not make them one */
+	if (updgrp_is_alone(pe1, afi, safi) != updgrp_is_alone(pe2, afi, safi) ||
+	    (updgrp_is_alone(pe1, afi, safi) && !strmatch(pe1->host, pe2->host)))
 		return false;
 
 	if (pe1->v_routeadv != pe2->v_routeadv)
@@ -669,10 +668,6 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	if (updgrp_nexthop_encoding(pe1, afi, safi) != updgrp_nexthop_encoding(pe2, afi, safi))
 		return false;
 
-	if (CHECK_FLAG(pe1->flags, PEER_FLAG_LONESOUL)
-	    && !sockunion_same(&pe1->connection->su, &pe2->connection->su))
-		return false;
-
 	if (afi == AFI_IP6 &&
 	    (CHECK_FLAG(flags1, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED) ||
 	     CHECK_FLAG(flags2, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)) &&
@@ -683,6 +678,19 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 		return false;
 
 	return true;
+}
+
+bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL))
+		return false;
+	/*
+	 * Between two ASes a route that is sent back ends where an AS in its path
+	 * is refused. With unlimited this router does not refuse it, and the peer
+	 * can have the same: a withdrawn route would go to and fro for ever.
+	 */
+	return peer->sort == BGP_PEER_IBGP ||
+	       peer->own_as[afi][safi].allowance.kind != OWN_AS_UNLIMITED;
 }
 
 static void peer_lonesoul_or_not(struct peer *peer, int set)

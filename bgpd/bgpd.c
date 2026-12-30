@@ -7730,8 +7730,14 @@ void peer_interface_unset(struct peer *peer)
 static void peer_own_as_change(struct peer *peer, afi_t afi, safi_t safi,
 			       const struct own_as_allowance *allowance, const char *rmap_name)
 {
-	if (peer_own_as_write(peer, afi, safi, allowance, rmap_name))
-		peer_on_policy_change(peer, afi, safi, 0);
+	bool told_back = bgp_peer_told_back(peer, afi, safi);
+
+	if (!peer_own_as_write(peer, afi, safi, allowance, rmap_name))
+		return;
+	peer_on_policy_change(peer, afi, safi, 0);
+	/* the routes that came from it are withdrawn from it, or sent to it again */
+	if (bgp_peer_told_back(peer, afi, safi) != told_back)
+		bgp_peer_out_redo(peer, afi, safi, false);
 }
 
 /* The same for the members of a group that have no setting of their own. */

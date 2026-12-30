@@ -1385,11 +1385,16 @@ occurrences stand side by side, as prepending writes them. ``unlimited`` with
 it means that the route came through the AS once, prepended as often as it
 likes.
 
-Do not set ``unlimited`` at both ends of an eBGP session. A neighbor is told the
-routes that came from it too, and what ends such a round is the end that refuses
-its own AS. Without one a prefix that is withdrawn stays, its AS path grows and
-the UPDATE messages do not stop, in every address family. In a fabric set it at
-the leaves and not at the spines, or give one of the two a number.
+An eBGP neighbor with ``unlimited`` is not told the routes that came from it, as
+with ``advertise-routes-back`` false: where both ends have it no one would refuse
+a route that goes to and fro. Such a neighbor is alone in its update group.
+
+Do not set ``unlimited`` at every router of a network with rings. What ends the way
+of a route round a ring is a router that refuses its own AS. Without one a prefix
+that is withdrawn can stay: its AS path grows and the UPDATE messages do not stop,
+in every address family. It is so for example in a fabric of two spines and four
+leaves with ``unlimited`` on all of them. Set it at the leaves and not at the
+spines, or give one of the two a number.
 
 Each AS of this router is asked for by itself: on receipt the AS of the
 instance, a ``local-as`` toward the neighbor and the confederation identifier,
