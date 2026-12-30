@@ -156,12 +156,15 @@ static int dpath_pair_validate(const struct dpath_user *one, const struct dpath_
 	return NB_ERR_VALIDATION;
 }
 
-/* A leak with vrf default is none between two tenants, unless both have an id */
+/* Vrf default is a tenant like every other once it has an id */
+static bool dpath_no_tenant(const struct dpath_user *user)
+{
+	return !user->facts.tenant.has_id && !strcmp(user->name, BGP_MODEL_VRF_DEFAULT);
+}
+
 static bool dpath_leak_counts(const struct dpath_user *one, const struct dpath_user *other)
 {
-	return (strcmp(one->name, BGP_MODEL_VRF_DEFAULT) &&
-		strcmp(other->name, BGP_MODEL_VRF_DEFAULT)) ||
-	       (one->facts.tenant.has_id && other->facts.tenant.has_id);
+	return !dpath_no_tenant(one) && !dpath_no_tenant(other);
 }
 
 /* The imports of user, each with its source out of users (sorted by name) */
