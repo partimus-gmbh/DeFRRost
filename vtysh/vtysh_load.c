@@ -9,6 +9,7 @@
 
 #include "config_load.h"
 #include "memory.h"
+#include "policy_file.h"
 #include "printfrr.h"
 #include "vtysh/vtysh_load.h"
 
@@ -491,9 +492,15 @@ bool vtysh_load_input_whole(const char *data, size_t len)
 bool vtysh_load_input_refused(const char *path, const char *data, size_t len, char *why,
 			      size_t size)
 {
+	struct policy_file_old old;
+
 	if (!vtysh_load_input_whole(data, len)) {
 		snprintfrr(why, size,
 			   "Could not read the configuration file %s: it holds a NUL byte", path);
+		return true;
+	}
+	if (policy_reader_ask(POLICY_TEXT_FILE, data, len, &old) == POLICY_FILE_OLD_FORMAT) {
+		policy_file_say(why, size, path, path, &old);
 		return true;
 	}
 	return false;
