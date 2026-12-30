@@ -1512,6 +1512,12 @@ static bool static_group_activate(struct interface *ifp, struct static_group *st
 	sg.src = stgrp->source_addr;
 	sg.grp = stgrp->group_addr;
 
+	if (pim_is_star_g_ssm(pim_ifp->pim, &sg)) {
+		if (stgrp->oilp)
+			tib_sg_gm_prune(pim_ifp->pim, sg, ifp, &stgrp->oilp);
+		return false;
+	}
+
 	if (!pim_ifp->pim_enable) {
 		tib_sg_proxy_join_prune_check(pim_ifp->pim, sg, ifp, true);
 		return false;
@@ -1812,6 +1818,8 @@ static void gm_proxy_member(struct interface *proxy_ifp, struct interface *ifp, 
 	const pim_sgaddr sg = { .src = source, .grp = group };
 	struct gm_join *ij;
 
+	if (pim_is_star_g_ssm(pim_proxy->pim, &sg))
+		return;
 	if (!pim_filter_match(&pim_proxy->gm_proxy_filter, &sg, proxy_ifp, ifp)) {
 		if (PIM_DEBUG_GM_TRACE)
 			zlog_debug("%s: proxy join for SG%pSG from %s to %s filtered due to route-map",

@@ -436,7 +436,7 @@ static const char *const gm_states[] = {
 static bool gm_sg_wants_join(const struct gm_sg *sg)
 {
 	if (in6_multicast_nofwd(&sg->sgaddr.grp) || sg->iface->stopping ||
-	    (pim_addr_is_any(sg->sgaddr.src) && pim_is_grp_ssm(sg->iface->pim, sg->sgaddr.grp)))
+	    pim_is_star_g_ssm(sg->iface->pim, &sg->sgaddr))
 		return false;
 	return gm_sg_state_want_join(sg->state);
 }

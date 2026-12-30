@@ -18,11 +18,14 @@
 #include "pim_ssm.h"
 #include "pim_igmp.h"
 #include "pim_ifchannel.h"
+#include "pim_iface.h"
 #include "pim6_mld.h"
 #include "pim_policy_ask.h"
 
 void pim_ssm_range_reevaluate(struct pim_instance *pim)
 {
+	struct interface *ifp;
+
 	/* 1. Setup register state for (S,G) entries if G has changed from SSM
 	 * to
 	 *    ASM.
@@ -48,6 +51,9 @@ void pim_ssm_range_reevaluate(struct pim_instance *pim)
 	gm_ssm_range_reevaluate(pim);
 #endif
 	pim_ifchannel_ssm_reevaluate(pim);
+	/* a static group of an interface without PIM, or with another DR, has a proxy alone */
+	FOR_ALL_INTERFACES (pim->vrf, ifp)
+		pim_if_gm_proxy_reevaluate(ifp);
 }
 
 int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)
@@ -55,6 +61,11 @@ int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)
 	const struct policy_config *plist = pim->ssm_info->plist;
 
 	return plist ? pim_policy_list_covers(plist, group_addr) : pim_addr_ssm(group_addr);
+}
+
+bool pim_is_star_g_ssm(struct pim_instance *pim, const pim_sgaddr *sg)
+{
+	return pim_addr_is_any(sg->src) && pim_is_grp_ssm(pim, sg->grp);
 }
 
 int pim_ssm_range_set(struct pim_instance *pim, vrf_id_t vrf_id,
