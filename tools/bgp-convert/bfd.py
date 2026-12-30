@@ -684,7 +684,11 @@ def _convert(text):
         if not doc:
             return kept, res
         return _with_section(kept, doc), res
-    section = classic.section_data(body, divider)
+    try:
+        section = classic.section_data(body, divider)
+    except classic.SectionError as err:
+        res.refusals.append((err.lineno, DIVIDER, str(err)))
+        return None, res
     if body.strip() and model.dumps(section) != body.strip():
         res.refusals.append((divider, DIVIDER, SECTION_NOT_TREE))
         return None, res
