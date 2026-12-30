@@ -34,7 +34,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lists_lib import is_held, wait_backend, wait_held
+from model_lists import is_held, wait_backend, wait_held
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 

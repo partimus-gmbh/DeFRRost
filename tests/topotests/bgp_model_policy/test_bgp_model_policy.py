@@ -48,7 +48,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lists_lib import (
+from model_lists import (
     aliases,
     as_path_lists,
     everything,
