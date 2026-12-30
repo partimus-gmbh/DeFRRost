@@ -108,25 +108,22 @@ from lib.policy_statements import (
 )
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer"
-    ),
 ]
 
 PFX = "10.10.10.0/24"
 Q = "10.20.20.0/24"
 R = "10.30.30.0/24"
 BUSY = "10.40.40.0/24"
-ASN = {"a1": 65001, "a2": 65002}
 A1 = "192.168.1.1"
 A2 = "192.168.2.1"
 C = "192.168.3.2"
 D = "192.168.3.3"
 E = "192.168.3.4"
+BGP = vrf_xpath("default", "/frr-bgp:bgp")
 GSHUT = {"aspath": "65001", "community": "graceful-shutdown", "locprf": 0}
 
 
@@ -154,7 +151,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", ("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -294,14 +294,15 @@ def _check_established(b, nbr, up):
 
 
 def _shutdown(tgen, nbr, enable):
-    tgen.gears["b"].vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65000
-          {}neighbor {} shutdown
-        """.format(
-            "" if enable else "no ", nbr
-        )
+    edit_ok(
+        tgen.gears["b"],
+        "merge",
+        BGP + "/neighbor[address='%s']" % nbr,
+        {
+            "frr-bgp:neighbor": [
+                {"address": nbr, "admin-state": "disable" if enable else "enable"}
+            ]
+        },
     )
 
 
@@ -344,23 +345,19 @@ def _wait_all(tgen, prefix, expected):
             _wait(_check, router, prefix, expected)
 
 
-def _test_commands_built(router):
-    """Release the meta queue hold. False if bgpd was built without the
-    "bgp test" commands."""
-    return "Unknown command" not in router.vtysh_cmd("no bgp test metaq disable")
+def _need_test_commands(router):
+    """Release the meta queue hold. Skips the test when bgpd was built without
+    the "bgp test" commands."""
+    topotest.need_development_command(router, "no bgp test metaq disable")
 
 
 def _network(tgen, rname, prefix, enable):
-    tgen.gears[rname].vtysh_cmd(
-        """
-        configure terminal
-         router bgp {}
-          address-family ipv4 unicast
-           {}network {}
-        """.format(
-            ASN[rname], "" if enable else "no ", prefix
-        )
-    )
+    xpath = BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % prefix
+    if enable:
+        data = {"frr-bgp:network": [{"prefix": prefix}]}
+        edit_ok(tgen.gears[rname], "merge", xpath, data)
+    else:
+        edit_ok(tgen.gears[rname], "remove", xpath)
 
 
 def _a2_network(tgen, prefix, enable):
@@ -394,18 +391,15 @@ def _community(tgen, router, rmap, community):
 
 
 def _strip_community(tgen, enable):
-    tgen.gears["b"].vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65000
-          address-family ipv4 unicast
-           {0}neighbor {1} route-map TO-CD out
-           {0}neighbor {2} route-map TO-CD out
-           {0}neighbor {3} route-map TO-CD out
-        """.format(
-            "" if enable else "no ", C, D, E
-        )
-    )
+    edits = []
+    for nbr in [C, D, E]:
+        xpath = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % nbr
+        if enable:
+            data = {"frr-bgp:ipv4-unicast": {"export-policy": ["TO-CD"]}}
+            edits.append(("merge", xpath, data))
+        else:
+            edits.append(("remove", xpath + "/export-policy", None))
+    edits_ok(tgen.gears["b"], edits)
 
 
 def _route_map_out(b, nbr):
@@ -472,8 +466,7 @@ def test_new_subgroup_finishes_first():
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("a2 advertises Q, c and d both get it")
@@ -504,8 +497,7 @@ def test_busy_subgroup_finishes_last():
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("Plug UPDATEs to d, then a2 advertises Q: c gets it, d does not")
@@ -543,8 +535,7 @@ def test_merge_after_non_best_path_best_path():
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("Plug the meta queue on b, then a2 adds 65002:1 to its non-best path")
@@ -574,8 +565,7 @@ def test_merge_after_suppressed_best_path():
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("Strip communities towards c, d and e with an outbound route-map")
@@ -608,8 +598,7 @@ def test_merge_without_pending_best_path():
         pytest.skip(tgen.errors)
 
     b = tgen.gears["b"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("Soft outbound clear to c with nothing pending: c merges back")
@@ -646,8 +635,7 @@ def test_three_subgroups_merge_after_best_path():
         pytest.skip(tgen.errors)
 
     b = tgen.gears["b"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     _split_three_ways(tgen)
@@ -667,8 +655,7 @@ def test_waiting_subgroup_deleted_before_best_path():
         pytest.skip(tgen.errors)
 
     b = tgen.gears["b"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     _split_three_ways(tgen)
@@ -700,8 +687,7 @@ def test_unsent_pending_route_does_not_block_merge():
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("Plug the meta queue on b, then a2 advertises R: R has no best path")
@@ -729,8 +715,7 @@ def test_pending_withdraw():
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("a2 advertises Q, c and d both get it")
@@ -765,8 +750,7 @@ def test_graceful_shutdown_removal_reaches_held_peer():
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("Only a1 sends PFX, with graceful-shutdown: c and d get local-pref 0")
@@ -812,8 +796,7 @@ def test_new_peer_waits_for_best_path():
         pytest.skip(tgen.errors)
 
     b, c, d, e = (tgen.gears[rname] for rname in ["b", "c", "d", "e"])
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     step("Shut down the session to e")
@@ -987,8 +970,7 @@ def test_matrix(event, trigger, order):
         pytest.skip(tgen.errors)
 
     b, c, d = tgen.gears["b"], tgen.gears["c"], tgen.gears["d"]
-    if not _test_commands_built(b):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    _need_test_commands(b)
     _reset(tgen)
 
     setup, change, held, prefix, expected = EVENTS[event]
