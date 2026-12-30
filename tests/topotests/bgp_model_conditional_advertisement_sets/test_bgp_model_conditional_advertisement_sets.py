@@ -35,6 +35,7 @@ import time
 
 import pytest
 from lib.policy_statements import (
+    ROOT,
     at_prefix_list,
     at_statement,
     communities,
@@ -44,7 +45,12 @@ from lib.policy_statements import (
     statement,
     written,
 )
-from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edits_ok,
+    native_edit_ok,
+    native_edit_refused,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -551,8 +557,8 @@ def _wait_next_hop_set(router, prefix):
 
 def default_next_hop(tgen, router, neighbor, afi, binding, own):
     """r1 sends router (its session neighbor) the default route of the
-    family afi with a default-originate route-map that matches A (A6) and
-    sets a next hop r1 shares no subnet with, beside the policy binding
+    family afi with a default-originate policy that takes A (A6) and sets a
+    MED, beside the policy binding
     ("export", "unsuppress", "advertise" or None) of the same neighbor.
     None if router gets the default with the next hop own, or with some
     next hop where own is None (and still has it a little later), else
@@ -560,8 +566,7 @@ def default_next_hop(tgen, router, neighbor, afi, binding, own):
     v4 = afi == "ipv4"
     default = "0.0.0.0/0" if v4 else "::/0"
     held = prefixes(router, afi)
-    set_action = next_hop(OFF_LINK) if v4 else next_hop_v6(OFF_LINK_V6)
-    maps = [route_map("DEF", "PD", set_action)]
+    maps = [route_map("DEF", "PD", {"metric": {"set": 77}})]
     plists = [prefix_list("PD", A if v4 else A6)]
     data = {"default-originate": {"enabled": True, "policy": ["DEF"]}}
     if binding == "export":
@@ -604,14 +609,29 @@ def default_next_hop(tgen, router, neighbor, afi, binding, own):
 
 
 def test_default_originate_next_hop(tgen):
-    """The default r1 originates with a route-map that sets a next hop
-    comes with a next hop: to r5, its iBGP neighbor, and to r3, its eBGP
-    neighbor, with no policy binding, an export route-map, an
-    unsuppress-map or an advertise-map, over IPv4 and IPv6. Over IPv4 the
-    next hop is r1, the route-map's is reset as for next-hop-self."""
+    """The default r1 originates comes with a next hop: to r5, its iBGP
+    neighbor, and to r3, its eBGP neighbor, with no policy binding, an
+    export route-map, an unsuppress-map or an advertise-map, over IPv4 and
+    IPv6. Over IPv4 the next hop is r1. A policy of the default that sets
+    another one is refused."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r3, r5 = tgen.gears["r3"], tgen.gears["r5"]
+    r1, r3, r5 = tgen.gears["r1"], tgen.gears["r3"], tgen.gears["r5"]
+    wanted = {"default-originate": {"enabled": True, "policy": ["DEF"]}}
+    for sets, afi, neighbor in (
+        (next_hop(OFF_LINK), "ipv4", R3),
+        (next_hop_v6(OFF_LINK_V6), "ipv6", R3_V6),
+    ):
+        data = policy(statement("DEF", entry(10, {}, sets), default="reject"))
+        data.update(family(neighbor, wanted, afi))
+        native_edit_refused(
+            r1,
+            "merge",
+            "/",
+            data,
+            "The next hop of the default route is this router.",
+            [ROOT, BGP],
+        )
     cases = [(r5, R5, "ipv4", None, "192.0.2.1")]
     for binding in (None, "export", "unsuppress", "advertise"):
         cases.append((r3, R3, "ipv4", binding, "192.0.2.1"))

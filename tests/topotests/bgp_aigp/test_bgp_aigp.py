@@ -411,7 +411,7 @@ def test_bgp_aigp_running_config():
     ), "r7, neighbor 192.168.7.101 aigp not in running: {}".format(bgp)
 
     tree = running(r7)
-    for name, value in ((10, "igp-metric"), (20, 72)):
+    for name, value in ((10, "igp"), (20, 72)):
         held = found(tree, "policy-statement", "rmap", name)
         assert held is not None, "r7, rmap {} not in running: {}".format(name, tree)
         got = held["action"].get("aigp-metric", {}).get("set")

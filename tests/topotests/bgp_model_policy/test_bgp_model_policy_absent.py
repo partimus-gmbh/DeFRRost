@@ -108,7 +108,7 @@ REFUSED = {
     ),
     "aliases-collide": (
         policy(
-            alias("65001:100", "PEER"),
+            alias("65001:300", "PEER"),
             listed(
                 "large-community-alias", "PEER", value=large_communities("65001:2:2")
             ),

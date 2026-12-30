@@ -421,7 +421,7 @@ def test_refusals_with_the_daemons_stopped(tgen):
         "merge",
         "/",
         policy(map_m2(300, {"policy": "M"})),
-        "The policy that is asked here asks this one: a circle.",
+        "each asks the next one, a circle.",
         [ROOT],
     )
     native_edit_refused(

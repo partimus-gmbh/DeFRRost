@@ -102,7 +102,7 @@ def test_circle_of_policies(tgen):
         "merge",
         ROOT,
         policy(*circle),
-        "The policy that is asked here asks this one: a circle.",
+        "each asks the next one, a circle.",
         ROOT,
     )
     expect_routes(r2, SECOND)

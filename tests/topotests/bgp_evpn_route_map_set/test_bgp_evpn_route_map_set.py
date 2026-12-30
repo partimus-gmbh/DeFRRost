@@ -1200,7 +1200,7 @@ def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
     r1_sends(130, 114)
     expect("with the L2VNI of r2 and a new L3VNI of r1", 120, 114)
 
-    r2_sets(l3vni=110)
+    r2_sets(l2vni=120, l3vni=110)
     expect("with both labels of r2", 120, 110)
 
     r1_sends(140, 115)
