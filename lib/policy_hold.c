@@ -22,6 +22,8 @@ struct policy_hold_rec {
 	enum policy_kind kind;
 	int afi;
 	char *name;
+	/* a hook had it, whatever that hook did to the hooks: it is not the step's */
+	bool told;
 };
 
 /* the begins not ended yet */
@@ -84,6 +86,7 @@ static void record_add(struct policy_hold_rec **to, enum policy_kind kind, int a
 	rec->kind = kind;
 	rec->afi = afi;
 	rec->name = XSTRDUP(MTYPE_POLICY_HOLD, name);
+	rec->told = false;
 }
 
 /*
@@ -165,12 +168,13 @@ static bool has_hook(const struct policy_hold_rec *rec)
 }
 
 /* What the hooks are told: once per name, the lists first. */
-static void release_hooks(const struct policy_hold_rec *taken, const struct lyd_node *old_tree)
+static void release_hooks(struct policy_hold_rec *taken, const struct lyd_node *old_tree)
 {
-	const struct policy_hold_rec *rec;
+	struct policy_hold_rec *rec;
 
 	darr_foreach_p (taken, rec) {
-		if (!has_hook(rec))
+		rec->told = has_hook(rec);
+		if (!rec->told)
 			continue;
 		if (rec->kind == POLICY_ACCESS_LIST)
 			access_list_hold_release(rec->afi, rec->name);
@@ -178,18 +182,18 @@ static void release_hooks(const struct policy_hold_rec *taken, const struct lyd_
 			prefix_list_hold_release(rec->afi, rec->name);
 	}
 	darr_foreach_p (taken, rec)
-		if (rec->kind == POLICY_ROUTE_MAP && has_hook(rec))
+		if (rec->kind == POLICY_ROUTE_MAP && rec->told)
 			route_map_hold_release(rec->name, map_in_tree(old_tree, rec->name));
 }
 
-/* The one step of a daemon that has it, over the objects no hook is told. */
+/* The one step of a daemon that has it, over the objects no hook was told. */
 static void release_step(const struct policy_hold_rec *taken)
 {
 	const struct policy_hold_rec *rec;
 	struct policy_object *obj;
 
 	darr_foreach_p (taken, rec) {
-		if (has_hook(rec))
+		if (rec->told)
 			continue;
 		/* what went in the commit is there until its end */
 		obj = policy_object_find(rec->kind, rec->afi, POLICY_SPACE_CONFIG, rec->name);
