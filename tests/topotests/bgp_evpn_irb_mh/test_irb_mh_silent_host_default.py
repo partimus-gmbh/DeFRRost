@@ -35,7 +35,7 @@ from irb_mh_common import (
     start,
     stop,
 )
-from silent_host import (
+from irb_mh_silent_host import (
     AGE,
     configure_silent,
     heard_by,

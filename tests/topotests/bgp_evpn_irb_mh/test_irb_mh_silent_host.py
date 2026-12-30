@@ -45,7 +45,7 @@ from irb_mh_common import (
     stop,
     vip6,
 )
-from silent_host import (
+from irb_mh_silent_host import (
     ADDRESSES,
     AGE,
     ANSWER,
