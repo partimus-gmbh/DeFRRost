@@ -1,0 +1,450 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+tools/bgp-convert/frr-convert: the whole configuration of an older version in
+one call, one file or the files of the daemons. Nothing is written unless every
+part has passed, and what is refused is named by its line in the old file.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+
+import pytest
+
+SRCDIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TOOLS = os.path.join(SRCDIR, "tools", "bgp-convert")
+COMMAND = os.path.join(TOOLS, "frr-convert")
+OLD = os.path.join(
+    SRCDIR, "tests", "topotests", "frr_convert_old_file", "r1", "frr.conf.old"
+)
+sys.path.insert(0, TOOLS)
+
+import classic  # noqa: E402
+import conffile  # noqa: E402
+
+pytestmark = pytest.mark.skipif(shutil.which("yanglint") is None, reason="no yanglint")
+VRF = "frr-vrf:vrf"
+
+
+def run(path, *args):
+    "The exit status of the command, what it prints and what it complains of."
+    done = subprocess.run(
+        [sys.executable, COMMAND] + list(args) + [str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        check=False,
+    )
+    assert "Traceback" not in done.stderr, done.stderr
+    return done.returncode, done.stdout, done.stderr
+
+
+def old_file(tmp_path, text=None):
+    path = tmp_path / "frr.conf"
+    if text is None:
+        shutil.copy(OLD, path)
+    else:
+        path.write_text(text)
+    return path
+
+
+def everything(tmp_path):
+    "Each file of the directory with what it holds."
+    return {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+def vrf(doc, name):
+    return next(v for v in doc[VRF] if v["name"] == name)
+
+
+def test_a_whole_file(tmp_path):
+    path = old_file(tmp_path)
+    old = path.read_text()
+    path.chmod(0o640)
+    status, out, err = run(path, "--in-place")
+    assert status == 0, err
+    for part in ("BGP", "BFD", "static routes", "zebra", "host", "policies"):
+        assert part in out
+    head, doc = conffile.split_section(path.read_text())
+    # the lines of what other daemons read stay
+    for line in (" ip ospf area 0", "router ospf", "debug bgp neighbor-events"):
+        assert line in head.splitlines()
+    for word in ("ip route", "router bgp", "hostname", "ip prefix-list", "key chain"):
+        assert word not in head
+    named = [line.strip() for line in head.splitlines() if "route-map" in line]
+    assert named == [
+        "redistribute static route-map TO-OSPF",
+        "join-filter route-map JOINS",
+    ]
+    default = vrf(doc, "default")
+    assert set(default) - {"name"} == {
+        "frr-bgp:bgp",
+        "frr-bfd:bfd",
+        "frr-static:static-routes",
+        "frr-router:router",
+    }
+    assert "frr-static:static-routes" in vrf(doc, "red")
+    assert doc["frr-system:system"]["name"] == "edge1"
+    names = [p["name"] for p in doc["frr-policy:policy"]["policy-statement"]]
+    assert sorted(names) == ["FROM-OSPF", "FROM-PEER", "JOINS", "TO-OSPF", "TO-PEER"]
+    assert doc["frr-key-chain:key-chains"]["key-chain"][0]["name"] == "OSPF"
+    assert "ethernet-segment" in json.dumps(doc["frr-services:services"])
+    # the old one is beside it, both with the mode
+    backup = tmp_path / "frr.conf.before-convert"
+    assert backup.read_text() == old
+    for one in (path, backup):
+        assert stat.S_IMODE(one.stat().st_mode) == 0o640
+    assert "before-convert" in out
+
+
+def test_a_second_run_changes_nothing(tmp_path):
+    path = old_file(tmp_path)
+    assert run(path, "--in-place")[0] == 0
+    before = everything(tmp_path)
+    status, out, err = run(path)
+    assert (status, err) == (0, "")
+    assert "nothing to convert" in out
+    assert everything(tmp_path) == before
+
+
+def test_check_writes_nothing(tmp_path):
+    path = old_file(tmp_path)
+    before = everything(tmp_path)
+    status, out, _ = run(path, "--check")
+    assert status == 0 and "can be converted" in out
+    assert everything(tmp_path) == before
+
+
+REFUSED = {
+    "BGP": ("router bgp 65001\n neighbor 192.0.2.1 nothing\nexit\n", 2),
+    "a list": ("ip prefix-list A seq 5 permit 10.0.0.0/8 le nine\n", 1),
+    "BFD": ("bfd\n peer 203.0.113.9\n exit\nexit\n", 2),
+    "a setting of BFD": ("bfd\n profile A\n  no-such 3\n exit\nexit\n", 3),
+    "a static route": ("ip route 10.0.0.0/8 192.0.2.1 vrf %s\n" % ("x" * 20), 1),
+    "zebra": ("ptm-enable\n", 1),
+    "the log": ("log file bgpd.log\n", 1),
+    "a policy": ("route-map M permit 10\n match probability 5\nexit\n", 2),
+}
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_one_refusal_writes_nothing(tmp_path, name):
+    "The line is that of the old file, whatever the parts before took out."
+    lines, at = REFUSED[name]
+    old = "hostname r1\nip route 10.9.0.0/16 192.0.2.1\n!\nrouter bgp 65001\nexit\n!\n"
+    if name == "BGP":
+        old = "hostname r1\nip route 10.9.0.0/16 192.0.2.1\n!\n"
+    at += old.count("\n")
+    path = old_file(tmp_path, old + lines)
+    before = everything(tmp_path)
+    status, _, err = run(path)
+    assert status == 1
+    assert everything(tmp_path) == before
+    said = (old + lines).splitlines()[at - 1].strip()
+    assert "%s:%d: %s: " % (path, at, said) in err, err
+
+
+def test_every_part_is_asked(tmp_path):
+    "The refusals of all parts in one run, the policies wait for the others."
+    text = "".join(lines for lines, _ in list(REFUSED.values())[1:7])
+    status, _, err = run(old_file(tmp_path, text))
+    assert status == 1
+    for word in ("le nine", "203.0.113.9", "no-such", "ptm-enable", "bgpd.log"):
+        assert word in err
+    assert "policies are looked at when these lines are gone" in err
+
+
+def test_a_policy_that_is_refused_has_its_line(tmp_path):
+    "It left the text before the policies were asked for."
+    text = (
+        "hostname r1\n!\nroute-map A permit 10\nexit\n!\n"
+        "route-map M permit 10\n set as-path exclude all\nexit\n!\n"
+        "route-map M permit 20\n on-match goto 40\nexit\n!\n"
+        "route-map M permit 40\nexit\n"
+    )
+    path = old_file(tmp_path, text)
+    status, _, err = run(path)
+    assert status == 1
+    assert "%s:10: route-map M permit 20: " % path in err, err
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ip prefix-list A seq 5 deny 10.1.0.0/16",
+        "ipv6 prefix-list A seq 5 deny 2001:db8::/32",
+    ],
+)
+def test_a_list_that_is_refused_has_its_line(tmp_path, line):
+    more = line.replace("seq 5 deny", "seq 10 permit").replace("/16", "/8")
+    text = "hostname r1\n!\n%s\n%s\n" % (line, more.replace("/32", "/16"))
+    text += "route-map M permit 10\nexit\n"
+    path = old_file(tmp_path, text)
+    status, _, err = run(path)
+    assert status == 1
+    assert "%s:3: %s: " % (path, line) in err, err
+
+
+def test_a_section_that_is_no_configuration(tmp_path):
+    text = "ip route 10.0.0.0/8 192.0.2.1\n!\n%s\n" % classic.DIVIDER
+    path = old_file(tmp_path, text + "{ no\n")
+    before = everything(tmp_path)
+    assert run(path, "--unchecked")[0] == 1
+    assert everything(tmp_path) == before
+
+
+def test_a_section_and_lines_together(tmp_path):
+    "One written by hand, with what the lines come to stand beside."
+    held = {VRF: [{"name": "blue", "linux-vrf": "blue"}]}
+    text = "interface eth0\n ip address 192.0.2.10/24\nexit\n!\n"
+    text += "bfd\n peer 192.0.2.1\n exit\nexit\n!\nip route 10.0.0.0/8 192.0.2.1\n!\n"
+    path = old_file(tmp_path, text + classic.DIVIDER + "\n" + json.dumps(held) + "\n")
+    status, _, err = run(path, "--in-place")
+    assert status == 0, err
+    _, doc = conffile.split_section(path.read_text())
+    assert vrf(doc, "blue") == held[VRF][0]
+    assert "frr-bfd:bfd" in vrf(doc, "default")
+
+
+@pytest.mark.parametrize(
+    "mode, name", [([], "converted"), (["--in-place"], "before-convert")]
+)
+def test_the_file_of_a_run_before_stays(tmp_path, mode, name):
+    path = old_file(tmp_path)
+    (tmp_path / ("frr.conf." + name)).write_text("mine\n")
+    before = everything(tmp_path)
+    status, _, err = run(path, *mode)
+    assert status == 1 and "is there already" in err
+    assert everything(tmp_path) == before
+
+
+def test_no_file_that_was_read_is_written_over(tmp_path):
+    "The new file stands beside it, and is what the call in place writes."
+    path = old_file(tmp_path)
+    path.chmod(0o640)
+    old = everything(tmp_path)
+    status, out, err = run(path)
+    assert status == 0, err
+    assert "frr.conf.converted: converted: " in out
+    now = everything(tmp_path)
+    new = now.pop("frr.conf.converted")
+    assert now == old
+    assert stat.S_IMODE((tmp_path / "frr.conf.converted").stat().st_mode) == 0o640
+    assert run(path, "--in-place")[0] == 0
+    assert path.read_bytes() == new
+    assert (tmp_path / "frr.conf.before-convert").read_bytes() == old["frr.conf"]
+    assert run(path, "--check", "--in-place")[0] == 2
+
+
+def test_a_path_that_is_not_there(tmp_path):
+    status, _, err = run(tmp_path / "none.conf")
+    assert status == 1 and "none.conf" in err
+    status, _, err = run(tmp_path)
+    assert status == 1 and "no configuration of a router" in err
+
+
+ZEBRA = (
+    "frr version 10.5\nhostname r1\nlog syslog informational\n!\n"
+    "ip prefix-list LAN seq 5 permit 10.0.0.0/8 le 24\n!\n"
+    "interface eth0\n ip address 192.0.2.10/24\nexit\n!\nend\n"
+)
+BGPD = (
+    "frr version 10.5\nhostname r1\nlog syslog informational\n!\n"
+    "ip prefix-list LAN seq 5 permit 10.0.0.0/8 le 24\n!\n"
+    "route-map IN permit 10\n match ip address prefix-list LAN\nexit\n!\n"
+    "router bgp 65001\n neighbor 192.0.2.1 remote-as 65002\n !\n"
+    " address-family ipv4 unicast\n  neighbor 192.0.2.1 route-map IN in\n"
+    " exit-address-family\nexit\n!\nend\n"
+)
+OSPFD = "hostname r1\n!\ninterface eth0\n ip ospf area 0\nexit\n!\nrouter ospf\nexit\n"
+STATICD = "ip route 10.9.0.0/16 192.0.2.1\n"
+
+
+def daemons(tmp_path, **files):
+    for name, text in files.items():
+        (tmp_path / (name + ".conf")).write_text(text)
+        (tmp_path / (name + ".conf")).chmod(0o640)
+    (tmp_path / "daemons").write_text("bgpd=yes\n")
+    (tmp_path / "vtysh.conf").write_text("hostname r1\n")
+
+
+def test_the_files_of_the_daemons(tmp_path):
+    "One file for all, with what two of them say alike one time."
+    daemons(tmp_path, bgpd=BGPD, zebra=ZEBRA, ospfd=OSPFD, staticd=STATICD)
+    old = everything(tmp_path)
+    status, out, err = run(tmp_path, "--check")
+    assert status == 0, err
+    assert everything(tmp_path) == old
+    status, out, err = run(tmp_path)
+    assert status == 0, err
+    beside = everything(tmp_path)
+    made = beside.pop("frr.conf.converted")
+    assert beside == old
+    status, out, err = run(tmp_path, "--in-place")
+    assert status == 0, err
+    assert "zebra.conf, staticd.conf, bgpd.conf, ospfd.conf in one file" in out
+    assert (tmp_path / "frr.conf").read_bytes() == made
+    (tmp_path / "frr.conf.converted").unlink()
+    now = everything(tmp_path)
+    new = now.pop("frr.conf").decode()
+    assert now == {
+        name
+        + (
+            ".before-convert" if name.endswith("d.conf") or "zebra" in name else ""
+        ): text
+        for name, text in old.items()
+    }
+    assert stat.S_IMODE((tmp_path / "frr.conf").stat().st_mode) == 0o640
+    head, doc = conffile.split_section(new)
+    lines = head.splitlines()
+    assert lines.count("interface eth0") == 2 and "end" not in lines
+    assert lines.index(" ip address 192.0.2.10/24") < lines.index(" ip ospf area 0")
+    assert doc["frr-system:system"]["name"] == "r1"
+    (peer,) = vrf(doc, "default")["frr-bgp:bgp"]["neighbor"]
+    assert peer["address-family"]["ipv4-unicast"]["import-policy"] == ["IN"]
+    assert [p["name"] for p in doc["frr-policy:policy"]["prefix-list"]] == ["LAN"]
+    # and the one file is what the next run looks at
+    status, out, err = run(tmp_path, "--in-place")
+    assert (status, err) == (0, ""), err
+    assert "frr.conf: nothing to convert" in out
+
+
+@pytest.mark.parametrize(
+    "bgpd, line, why",
+    [
+        (
+            BGPD.replace("le 24", "le 28"),
+            5,
+            "zebra.conf says it in another way (line 5)",
+        ),
+        (BGPD.replace("hostname r1", "hostname r2"), 2, "in another way (line 2)"),
+        (BGPD.replace("informational", "debugging"), 3, "in another way (line 3)"),
+        (
+            BGPD.replace("ip prefix-list LAN seq 5 permit 10.0.0.0/8 le 24\n", "!\n"),
+            8,
+            "LAN is not in this file",
+        ),
+    ],
+    ids=["a list", "the name", "the log", "a list that the daemon did not have"],
+)
+def test_files_of_daemons_that_differ(tmp_path, bgpd, line, why):
+    daemons(tmp_path, zebra=ZEBRA, bgpd=bgpd)
+    old = everything(tmp_path)
+    status, _, err = run(tmp_path)
+    assert status == 1
+    assert everything(tmp_path) == old
+    (said,) = [one for one in err.splitlines() if why in one]
+    assert said.startswith("%s:%d: " % (tmp_path / "bgpd.conf", line))
+
+
+def test_a_refusal_in_the_file_of_a_daemon(tmp_path):
+    "Named by the file and the line that it is from."
+    daemons(tmp_path, zebra=ZEBRA, staticd=STATICD + "ptm-enable\n")
+    status, _, err = run(tmp_path)
+    assert status == 1
+    assert "%s:2: ptm-enable: " % (tmp_path / "staticd.conf") in err
+
+
+def test_two_sections(tmp_path):
+    section = "%s\n{}\n" % classic.DIVIDER
+    daemons(tmp_path, zebra=ZEBRA + section, staticd=STATICD + section)
+    status, _, err = run(tmp_path)
+    assert status == 1 and "a YANG section too" in err
+
+
+def test_frr_conf_beside_the_files_of_daemons(tmp_path):
+    "It is the configuration where the others say nothing else."
+    daemons(tmp_path, zebra=ZEBRA)
+    old_file(tmp_path, ZEBRA + "ip route 10.9.0.0/16 192.0.2.1\n")
+    status, out, err = run(tmp_path, "--in-place")
+    assert status == 0 and "frr.conf: converted" in out, err
+    assert "zebra.conf: note: says nothing that frr.conf does not say" in err
+    assert (tmp_path / "zebra.conf").read_text() == ZEBRA
+
+
+@pytest.mark.parametrize(
+    "text, line, why",
+    [
+        (
+            ZEBRA.replace("le 24", "le 28"),
+            5,
+            "frr.conf says it in another way (line 5)",
+        ),
+        (ZEBRA.replace("hostname r1", "hostname r2"), 2, "another way (line 2)"),
+        (ZEBRA.replace(".10/24", ".11/24"), 8, "frr.conf has no such line"),
+        (ZEBRA + "ip forwarding\n", 12, "frr.conf has no such line"),
+        (ZEBRA + classic.DIVIDER + "\n{}\n", 12, "frr.conf has no such line"),
+        (
+            ZEBRA.replace("ip prefix-list LAN seq 5 permit 10.0.0.0/8 le 24\n", "!\n"),
+            None,
+            "",
+        ),
+    ],
+    ids=["a list", "the name", "an address", "one more", "a section", "one less"],
+)
+def test_frr_conf_and_a_file_that_says_something_else(tmp_path, text, line, why):
+    "No file wins: the call stops and names the line, and the one in frr.conf."
+    daemons(tmp_path, zebra=text)
+    old_file(tmp_path, ZEBRA)
+    old = everything(tmp_path)
+    status, _, err = run(tmp_path, "--in-place")
+    if line is None:
+        assert status == 0, err
+        return
+    assert status == 1
+    assert everything(tmp_path) == old
+    (said,) = [one for one in err.splitlines() if why in one]
+    assert said.startswith("%s:%d: " % (tmp_path / "zebra.conf", line))
+
+
+@pytest.mark.parametrize(
+    "ours, line, theirs",
+    [
+        ("interface eth0\n description uplink\nexit\n", 2, 9),
+        ("interface eth0\n no ip address 192.0.2.10/24\nexit\n", 2, 8),
+    ],
+)
+def test_lines_of_one_interface_in_two_files(tmp_path, ours, line, theirs):
+    zebra = ZEBRA.replace("0/24\nexit", "0/24\n description to the core\nexit")
+    daemons(tmp_path, zebra=zebra, ospfd=ours)
+    status, _, err = run(tmp_path)
+    assert status == 1
+    want = "%s:%d: " % (tmp_path / "ospfd.conf", line)
+    assert [one.startswith(want) for one in err.splitlines()] == [True]
+    assert "zebra.conf says it in another way (line %d)" % theirs in err
+
+
+@pytest.mark.parametrize("step", ["rename", "link", "chmod"])
+def test_a_directory_that_can_not_be_written(tmp_path, monkeypatch, capsys, step):
+    "All files are as they were when a step fails."
+    loader = importlib.machinery.SourceFileLoader("frr_convert", COMMAND)
+    spec = importlib.util.spec_from_loader("frr_convert", loader)
+    program = importlib.util.module_from_spec(spec)
+    loader.exec_module(program)
+    where = tmp_path / "etc"
+    where.mkdir()
+    daemons(where, zebra=ZEBRA, bgpd=BGPD)
+    old = everything(where)
+    real = getattr(os, step)
+
+    def fails(first, *rest, **named):
+        if step != "rename" or str(first).endswith("bgpd.conf"):
+            raise OSError(28, "no space left")
+        return real(first, *rest, **named)
+
+    monkeypatch.setattr(sys, "argv", ["frr-convert", "--in-place", str(where)])
+    with monkeypatch.context() as patch:
+        patch.setattr(program.storedfile.os, step, fails)
+        assert program.main() == 1
+    assert "no space left" in capsys.readouterr().err
+    assert everything(where) == old
+    assert program.main() == 0
+    assert (where / "frr.conf").exists()
