@@ -9,10 +9,12 @@ Many hosts behind one device that say nothing by themselves and answer when aske
 
 argv: device, seconds. An ARP request or neighbor solicitation to the MAC of a host is
 answered with that MAC, whatever address it asks for. Prints how many came in each
-second, as JSON, when the seconds are over.
+second and how many frames came at all, as JSON, when the seconds are over or it is
+told to end (SIGTERM).
 """
 
 import json
+import signal
 import socket
 import struct
 import sys
@@ -20,7 +22,9 @@ import time
 
 ARP = b"\x08\x06"
 IP6 = b"\x86\xdd"
-PREFIX = bytes.fromhex("02000001")
+# asm-generic/socket.h
+SO_RCVBUFFORCE = 33
+PREFIX = bytes.fromhex("0200000a")
 
 
 def checksum(data):
@@ -50,28 +54,41 @@ def answer(frame):
     return None
 
 
+class Ends(Exception):
+    pass
+
+
+def ends(_signum, _frame):
+    raise Ends
+
+
 def main():
+    signal.signal(signal.SIGTERM, ends)
     sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUFFORCE, 1 << 24)
+    sock.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, 1 << 24)
     sock.bind((sys.argv[1], 0))
     # the frames are not for the MAC of the device: struct packet_mreq, PACKET_MR_PROMISC
     mreq = struct.pack("IHH8s", socket.if_nametoindex(sys.argv[1]), 1, 0, b"")
     sock.setsockopt(263, 1, mreq)
     sock.settimeout(0.2)
-    seconds = [0] * int(sys.argv[2])
+    seconds, seen = [0] * int(sys.argv[2]), 0
     begin = time.monotonic()
-    while time.monotonic() - begin < len(seconds):
-        try:
-            frame, where = sock.recvfrom(2048)
-        except socket.timeout:
-            continue
-        if where[2] == socket.PACKET_OUTGOING:
-            continue
-        reply = answer(frame)
-        if reply:
-            sock.send(reply)
-            seconds[min(int(time.monotonic() - begin), len(seconds) - 1)] += 1
-    print(json.dumps(seconds))
+    try:
+        while time.monotonic() - begin < len(seconds):
+            try:
+                frame, where = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            if where[2] == socket.PACKET_OUTGOING:
+                continue
+            seen += 1
+            reply = answer(frame)
+            if reply:
+                sock.send(reply)
+                seconds[min(int(time.monotonic() - begin), len(seconds) - 1)] += 1
+    except Ends:
+        pass
+    print(json.dumps({"asked": seconds, "seen": seen}))
 
 
 if __name__ == "__main__":
