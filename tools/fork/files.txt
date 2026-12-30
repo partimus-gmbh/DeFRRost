@@ -406,6 +406,7 @@ tests/bgpd/test_bgp_dpath_net.c
 tests/bgpd/test_bgp_dpath_net.h
 tests/bgpd/test_bgp_dpath_orders.c
 tests/bgpd/test_bgp_dpath_orders.h
+tests/bgpd/test_bgp_dpath_show.c
 tests/bgpd/test_bgp_dpath_walk.c
 tests/bgpd/test_bgp_dpath_wire.c
 tests/bgpd/test_bgp_eor_refresh.c

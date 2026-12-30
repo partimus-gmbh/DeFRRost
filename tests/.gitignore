@@ -82,6 +82,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_nlri_label
 /bgpd/test_bgp_adv_labels
 /bgpd/test_bgp_dpath
+/bgpd/test_bgp_dpath_show
 /bgpd/test_bgp_dpath_walk
 /bgpd/test_bgp_dpath_wire
 /bgpd/test_bgp_model_dpath
