@@ -240,6 +240,63 @@ static void test_compare(void)
 		lyd_free_all(trees[count]);
 }
 
+/* Whether a and b with their siblings are the same nodes in one order, their flags too. */
+static bool same_state(const struct lyd_node *a, const struct lyd_node *b)
+{
+	for (; a && b; a = a->next, b = b->next)
+		if (a->schema != b->schema || a->flags != b->flags ||
+		    (CHECK_FLAG(a->schema->nodetype, LYS_LEAF | LYS_LEAFLIST)
+			     ? strcmp(lyd_get_value(a), lyd_get_value(b)) != 0
+			     : !same_state(lyd_child(a), lyd_child(b))))
+			return false;
+	return !a && !b;
+}
+
+/* A datastore takes the trees of an engine from another one. */
+static void test_take_over(void)
+{
+	unsigned int wrong = 0, wasted = 0, kept = 0;
+	struct lyd_node *dst, *want, *part;
+	struct lyd_node **trees;
+	enum cli_engine engine;
+	bool rest = true;
+	size_t count;
+
+	trees = all_trees(&count);
+	for (size_t a = 0; a < count; a++) {
+		for (size_t b = 0; b < count; b++) {
+			for (engine = 0; engine < CLI_ENGINE_COUNT; engine++) {
+				dst = trees[a] ? yang_dnode_dup(trees[a]) : NULL;
+				want = yang_dnode_dup_engine(trees[b], engine);
+				part = yang_dnode_dup_engine(trees[a], !engine);
+				copied = 0;
+				yang_dnode_copy_engine(&dst, trees[b], engine);
+				kept += !copied;
+				if (a == b && copied && wasted++ < 5)
+					printf("   tree %zu copied, %s\n", a,
+					       cli_engine_name(engine));
+				if (dst && dst != lyd_first_sibling(dst))
+					wrong++;
+				rest = rest && !differs_by_copies(dst, part, !engine, true);
+				lyd_free_all(part);
+				part = yang_dnode_dup_engine(dst, engine);
+				if (!same_state(part, want) && wrong++ < 5)
+					printf("   tree %zu takes %s from %zu\n", a,
+					       cli_engine_name(engine), b);
+				lyd_free_all(part);
+				lyd_free_all(want);
+				lyd_free_all(dst);
+			}
+		}
+	}
+	printf("   %zu trees, %u taken over without a copy, %u wrong\n", count, kept, wrong);
+	check("the trees taken over are those of the source, their flags too", !wrong);
+	check("the trees of the other engine stay", rest);
+	check("what is there already is not copied", !wasted && kept > count);
+	while (count--)
+		lyd_free_all(trees[count]);
+}
+
 static void test_target(void)
 {
 	static const char base_json[] = "{\"test-line:line\":{\"a\":\"1\"},"
@@ -299,6 +356,7 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	test_compare();
+	test_take_over();
 	test_target();
 
 	cmd_terminate();
