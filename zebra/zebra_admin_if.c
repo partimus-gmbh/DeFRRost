@@ -38,8 +38,8 @@ struct admin_link {
 	struct zebra_admin_reading reading;
 	bool served;  /* it has SERVED_MARK */
 	bool partner; /* it is in a bond with LACP and hears one */
-	bool host_takes; /* and the bond gives it frames, which that one takes */
-	bool host_sends; /* and that one sends by it */
+	bool host_takes;  /* and the bond gives it frames, which that one takes */
+	bool host_sends;  /* and that one sends by it */
 	bool host_unread; /* the answer does not say whether there is one, or whether it sends */
 	bool carrier;
 };

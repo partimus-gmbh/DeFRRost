@@ -51,20 +51,31 @@ _TOOL = os.path.join(
     "bgp-convert",
     "model.py",
 )
-_spec = importlib.util.spec_from_file_location("bgp_convert_model", _TOOL)
-tool_model = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(tool_model)
+
+
+def _load_tool(name, path):
+    """A file of the converter. It finds the others in its own directory."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    directory = os.path.dirname(path)
+    sys.path.insert(0, directory)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(directory)
+    return module
+
+
+tool_model = _load_tool("bgp_convert_model", _TOOL)
 
 
 def _load_classic():
     """The converter's classic.py, which imports model.py as model."""
     path = os.path.join(os.path.dirname(_TOOL), "classic.py")
-    spec = importlib.util.spec_from_file_location("bgp_convert_classic", path)
-    module = importlib.util.module_from_spec(spec)
     saved = sys.modules.get("model")
     sys.modules["model"] = tool_model
     try:
-        spec.loader.exec_module(module)
+        module = _load_tool("bgp_convert_classic", path)
     finally:
         if saved is None:
             del sys.modules["model"]
