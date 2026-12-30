@@ -260,6 +260,20 @@ def test_a_section_and_lines_together(tmp_path):
     assert "frr-bfd:bfd" in vrf(doc, "default")
 
 
+def test_an_old_section_with_a_clause_of_bgp(tmp_path):
+    "It is checked by the modules that the format had."
+    clause = "frr-bgp-route-map:match-origin"
+    value = {"frr-bgp-route-map:origin": "igp"}
+    one = {"condition": clause, "rmap-match-condition": value}
+    entry = {"sequence": 10, "action": "permit", "match-condition": [one]}
+    old = {"frr-route-map:lib": {"route-map": [{"name": "M", "entry": [entry]}]}}
+    path = old_file(tmp_path, conffile.with_section("hostname r1\n", old))
+    status, _, said = run(path)
+    assert status == 0, said
+    text = (tmp_path / "frr.conf.converted").read_text()
+    assert '"origin": "igp"' in text
+
+
 def test_a_classic_map_at_a_neighbor_of_the_section(tmp_path):
     "An import filter of EVPN by the MAC address and by the origin."
     neighbor = {
@@ -518,6 +532,9 @@ def installed(tmp_path):
 def test_the_installed_command(tmp_path):
     "It finds its modules and the YANG modules without the source tree."
     prefix = installed(tmp_path)
+    old = os.path.join("bgp-convert", "old-format", "yang")
+    there = os.listdir(str(prefix / "share" / "frr" / "convert" / old))
+    assert sorted(there) == sorted(os.listdir(os.path.join(SRCDIR, "tools", old)))
     old_file(tmp_path)
     done = subprocess.run(
         [str(prefix / "bin" / "frr-convert"), str(tmp_path / "frr.conf")],

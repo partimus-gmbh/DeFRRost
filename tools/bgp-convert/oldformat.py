@@ -33,6 +33,7 @@ LIVE_PLACES = os.path.join(TREE, "tests", "lib", "test_policy_places.tbl")
 
 # the modules that /policy has replaced, and those that name a policy
 GONE = (
+    "frr-bgp-filter",
     "frr-bgp-policy",
     "frr-bgp-route-map",
     "frr-ospf-route-map",
