@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-vrrp {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/vrrp";
+  prefix frr-vrrp;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-yang-types {
+    prefix yang;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-services {
+    prefix frr-svc;
+  }
+  import frr-vrf {
+    prefix frr-vrf;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Virtual routers (VRRP, RFC 3768 and RFC 9568) on interfaces outside
+     of bridge domains. The gateway of a bridge domain is an anycast set
+     with redundancy-mode vrrp in frr-services. A setting that both have
+     has the same name in both.
+
+     A group is one virtual router on one interface: an instance for its
+     IPv4 addresses and one for its IPv6 addresses, with one number,
+     priority and interval. FRR makes the device of each virtual MAC,
+     gives it the addresses, holds it down while another node is master
+     and deletes it with the group.
+
+     A MAC, a number and an address belong to one user on an interface.
+     Two groups on one interface that share one are refused, also when a
+     group has admin-state disable. The same value on two interfaces is
+     accepted. A bridge domain does not name its interface, so a commit
+     cannot see that a group and an anycast set share one: the set has
+     it, the group waits and names the set in its state-detail.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-30 {
+    description
+      "Initial revision.";
+    reference
+      "RFC 3768, RFC 9568.";
+  }
+
+  /*
+   * Types.
+   */
+
+  typedef gateway-ipv4 {
+    type inet:ipv4-address-no-zone;
+    description
+      "An IPv4 address that hosts can have as their gateway: not in
+       0.0.0.0/8 or 127.0.0.0/8, no multicast and no broadcast address.";
+  }
+
+  typedef gateway-ipv6 {
+    type inet:ipv6-address-no-zone;
+    description
+      "An IPv6 address that hosts can have as their gateway: not ::, not
+       ::1, no multicast and no IPv4-mapped address.";
+  }
+
+  typedef device-state {
+    type enumeration {
+      enum none {
+        description
+          "There is no device, and none is wanted.";
+      }
+      enum waiting {
+        description
+          "The group cannot have the device yet, see the state-detail of
+           the family.";
+      }
+      enum preparing {
+        description
+          "The device is made and gets what it needs, it answers for
+           nothing yet.";
+      }
+      enum held {
+        description
+          "The device is held down: this node is not master.";
+      }
+      enum serving {
+        description
+          "The device is up with the addresses: this node is master.";
+      }
+      enum leaving {
+        description
+          "The device is not wanted any more and is on its way out.";
+      }
+      enum not-held {
+        description
+          "The device has to be held down and the kernel does not show
+           that it is: this node may answer beside the master.";
+      }
+    }
+    description
+      "What the kernel shows of a device with a virtual MAC.";
+  }
+
+  /*
+   * Groupings.
+   */
+
+  grouping instance-state {
+    description
+      "The state of one family of a group.";
+    leaf state {
+      config false;
+      type frr-svc:vrrp-state;
+      description
+        "The state of the instance that elects for the addresses of the
+         family. Absent without addresses.";
+    }
+    leaf state-detail {
+      config false;
+      type string;
+      description
+        "Why the instance is in initialize: for example the interface that
+         is not there, or the anycast set that has the MAC, the number or
+         an address on the interface.";
+    }
+    leaf virtual-mac {
+      config false;
+      type yang:mac-address;
+      description
+        "The virtual MAC in use, also while there is no device. For IPv6
+         also in a group without IPv6 addresses that advertises over
+         IPv6.";
+    }
+    leaf source-address {
+      config false;
+      type inet:ip-address-no-zone;
+      description
+        "The address of the interface that the advertisements leave from.";
+    }
+    leaf effective-priority {
+      config false;
+      type uint8;
+      description
+        "The priority in the advertisements.";
+    }
+    leaf master-advertisement-interval {
+      config false;
+      type uint16;
+      units "centiseconds";
+      description
+        "The interval of the master as it advertises it.";
+    }
+    leaf skew-time {
+      config false;
+      type uint16;
+      units "centiseconds";
+      description
+        "How much later than after three intervals a backup takes over.";
+    }
+    container counters {
+      config false;
+      description
+        "Counters since the instance was made.";
+      leaf state-transitions {
+        type yang:counter64;
+        description
+          "Changes of the state.";
+      }
+      leaf advertisements-sent {
+        type yang:counter64;
+        description
+          "Advertisements sent.";
+      }
+      leaf advertisements-received {
+        type yang:counter64;
+        description
+          "Advertisements received.";
+      }
+    }
+    container device {
+      config false;
+      description
+        "The device with the virtual MAC.";
+      leaf name {
+        type frr-vrf:linux-ifname;
+        description
+          "Its name.";
+      }
+      leaf state {
+        type device-state;
+        description
+          "What the kernel shows of it.";
+      }
+      leaf detail {
+        type string;
+        description
+          "What the kernel refused.";
+      }
+    }
+  }
+
+  /*
+   * The tree.
+   */
+
+  container vrrp {
+    description
+      "Virtual routers on interfaces outside of bridge domains.";
+    list group {
+      key "interface group-id";
+      description
+        "One virtual router on one interface.";
+
+      leaf interface {
+        type frr-vrf:linux-ifname;
+        description
+          "The interface that the hosts are on. It need not exist: the
+           group starts when it is there. The VRF of the group is that of
+           the interface.";
+      }
+      leaf group-id {
+        type uint8 {
+          range "1..255";
+        }
+        description
+          "The virtual router ID (VRID) of both instances, and the last
+           octet of the automatic MACs. It belongs to the interface: the
+           same number can be used on another one. Must equal the VRID of
+           the peer routers.";
+      }
+      leaf admin-state {
+        type frr-svc:admin-state;
+        default "enable";
+        description
+          "disable: the instances stop, a master gives up its role first
+           (priority 0).";
+      }
+      leaf priority {
+        type uint8 {
+          range "1..254";
+        }
+        default "100";
+        description
+          "Priority in the election: the highest wins. 255, the address
+           owner, is not offered.";
+      }
+      leaf preempt {
+        type boolean;
+        default "true";
+        description
+          "true: a node with a higher priority takes over from a master
+           with a lower one.";
+      }
+      leaf advertisement-interval {
+        type uint16 {
+          range "1..4095";
+        }
+        units "centiseconds";
+        default "100";
+        description
+          "Interval between the master's advertisements. The master down
+           interval is three of them plus the skew time. With VRRP version
+           2 a whole number of seconds, which must equal the peers'
+           interval.";
+      }
+      leaf checksum-ipv4-pseudo-header {
+        type boolean;
+        default "true";
+        description
+          "Whether the VRRPv3 checksum of IPv4 advertisements covers the
+           IPv4 pseudo-header, on send and receive (RFC 9568 section
+           5.2.8). false only for an IPv4 instance at version 3. Interop:
+           some implementations compute the VRRPv3 IPv4 checksum without
+           the pseudo-header.";
+      }
+      container ipv4 {
+        description
+          "The IPv4 addresses and their instance.";
+        list address {
+          key "ip";
+          description
+            "The virtual addresses.";
+          leaf ip {
+            type gateway-ipv4;
+            description
+              "The address.";
+          }
+          leaf prefix-length {
+            type uint8 {
+              range "1..32";
+            }
+            description
+              "The length that the address has on the device. Unset: that
+               of the subnet of the interface that holds the address, else
+               32. With 32 a master has no route to its hosts from this
+               address: set the length where the interface has no address
+               of the subnet, for example with advertisement-family
+               ipv6.";
+          }
+        }
+        leaf version {
+          type enumeration {
+            enum 2 {
+              description
+                "VRRPv2 (RFC 3768).";
+            }
+            enum 3 {
+              description
+                "VRRPv3 (RFC 9568).";
+            }
+          }
+          default "3";
+          description
+            "The VRRP version of the IPv4 instance. IPv6 always speaks 3.
+             Interop: SR OS speaks only VRRPv2 for IPv4.";
+        }
+        leaf advertisement-family {
+          type enumeration {
+            enum ipv4 {
+              description
+                "The IPv4 instance elects for the IPv4 addresses. Its
+                 advertisements leave from the IPv4 address of the
+                 interface.";
+            }
+            enum ipv6 {
+              description
+                "No IPv4 instance. The IPv6 instance (version 3) elects
+                 for the IPv4 addresses too and its advertisements leave
+                 from the IPv6 link-local of the interface, which needs no
+                 IPv4 address. The IPv4 addresses keep their own MAC
+                 unless mac is ipv6. Without IPv6 addresses an
+                 advertisement lists none, against RFC 9568 section 5.2.5:
+                 only a node in this mode hears it. Interop: keepalived
+                 with an IPv6 instance and virtual_ipaddress_excluded.";
+            }
+          }
+          default "ipv4";
+          description
+            "Over which address family the IPv4 addresses are advertised.";
+        }
+        leaf mac {
+          type union {
+            type enumeration {
+              enum auto {
+                description
+                  "00:00:5e:00:01:<group-id> (RFC 9568 section 7.3).";
+              }
+              enum ipv6 {
+                description
+                  "The MAC of the IPv6 addresses (../../ipv6/mac): one
+                   device for both families. Needs advertisement-family
+                   ipv6: with a master per family one device would have to
+                   be up for the one and down for the other.";
+              }
+            }
+            type frr-svc:station-mac-address;
+          }
+          default "auto";
+          description
+            "Virtual MAC of the IPv4 addresses. Every node of the virtual
+             router must have the same setting, else hosts see the MAC
+             change at each failover.";
+        }
+        uses instance-state;
+      }
+      container ipv6 {
+        description
+          "The IPv6 addresses and their instance, which always speaks
+           version 3.";
+        leaf link-local {
+          type inet:ipv6-address-no-zone;
+          description
+            "The link-local address of the virtual router, the first one
+             in its advertisements (RFC 9568 section 5.2.9) and the source
+             of its router advertisements. Another one than that of the
+             interface.";
+        }
+        list address {
+          key "ip";
+          description
+            "Further virtual addresses.";
+          leaf ip {
+            type gateway-ipv6;
+            description
+              "The address.";
+          }
+          leaf prefix-length {
+            type uint8 {
+              range "1..128";
+            }
+            description
+              "The length that the address has on the device. Unset: that
+               of the subnet of the interface that holds the address, else
+               128.";
+          }
+        }
+        leaf mac {
+          type frr-svc:auto-or-mac;
+          default "auto";
+          description
+            "Virtual MAC of the IPv6 addresses, and of the device that the
+             advertisements of a group without them leave from with
+             ipv4/advertisement-family ipv6. auto:
+             00:00:5e:00:02:<group-id> (RFC 9568 section 7.3). Every node
+             of the virtual router must have the same setting, else hosts
+             see the MAC change at each failover.";
+        }
+        container router-advertisement {
+          presence "The master sends IPv6 router advertisements.";
+          description
+            "Router advertisements from link-local while this node is
+             master, with the values of RFC 4861. Without this container
+             none are sent, as for a bridge domain, and hosts get their
+             default route from elsewhere. RFC 9568 section 6.4.3 has
+             every master send them.";
+          leaf admin-state {
+            type frr-svc:admin-state;
+            default "enable";
+            description
+              "disable stops the advertisements.";
+          }
+        }
+        uses instance-state;
+      }
+    }
+  }
+}
