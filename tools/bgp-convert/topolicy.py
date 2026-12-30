@@ -1006,6 +1006,10 @@ class Map:
             said = policyfamilies.answer(table, clause, use.family)
             if said is None:
                 raise Refused("it asks the routes of %s in another way today" % use)
+            if said == policyfamilies.NEVER and use.place == "default-originate":
+                # the entry is for no route there, and its condition counts today:
+                # the map is asked about the routes of the table
+                raise Refused("it is never true at %s" % use)
             never = never or said == policyfamilies.NEVER
         if not never:
             return
@@ -1347,6 +1351,7 @@ class Map:
             self._set_communities(into, name[len("set-") :], value)
         elif name == "set-extcommunity-none":
             if value["extcommunity-none"]:
+                self._says_target()
                 put(act, (EXTENDED, "remove", "all"), [None])
         elif name in (
             "set-extcommunity-rt",
@@ -1586,6 +1591,20 @@ class Map:
             return
         word = "add" if name.endswith("-add") else "set"
         into.put(into.action, (kind, word, "list"), self.lists.given(listed))
+
+    def _says_target(self):
+        """Refuse the end of all extended communities as the only word of an
+        export about route targets, which it is afterwards."""
+        words = {
+            c["action"].split(":", 1)[1]
+            for e in self.data["entry"]
+            for c in e.get("set-action", [])
+        }
+        if "vpn-leaking-export" in self.places and not words & {
+            "set-extcommunity-rt",
+            "extended-comm-list-delete",
+        }:
+            raise Refused("an export without a route target stays off today")
 
     def _set_communities(self, into, kind, value):
         if value.get(kind + "-none"):
