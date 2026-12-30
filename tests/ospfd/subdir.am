@@ -95,7 +95,10 @@ endif
 tests_ospfd_test_ospf_routemap_metric_CFLAGS = $(TESTS_CFLAGS)
 tests_ospfd_test_ospf_routemap_metric_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_routemap_metric_LDADD = $(OSPFD_TEST_LDADD)
-tests_ospfd_test_ospf_routemap_metric_SOURCES = tests/ospfd/test_ospf_routemap_metric.c
+tests_ospfd_test_ospf_routemap_metric_SOURCES = \
+	tests/ospfd/test_ospf_routemap_metric.c \
+	tests/lib/routemap_takers.h \
+	# end
 EXTRA_DIST += tests/ospfd/test_ospf_routemap_metric.py
 
 # what ospfd keeps of a route-map it asked about a route
