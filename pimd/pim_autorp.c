@@ -1862,6 +1862,12 @@ bool pim_autorp_rm_candidate_rp(struct pim_instance *pim, pim_addr rpaddr)
 	return true;
 }
 
+/* 0.0.0.0/0 is no group. Without a family it would be one that is announced. */
+static void candidate_group_clear(struct pim_autorp_rp *rp)
+{
+	rp->grp = (struct prefix){ .family = AF_INET };
+}
+
 void pim_autorp_add_candidate_rp_group(struct pim_instance *pim, pim_addr rpaddr,
 				       struct prefix group)
 {
@@ -1896,7 +1902,7 @@ bool pim_autorp_rm_candidate_rp_group(struct pim_instance *pim, pim_addr rpaddr,
 	if (!rp)
 		return false;
 
-	memset(&(rp->grp), 0, sizeof(rp->grp));
+	candidate_group_clear(rp);
 	pim_autorp_new_announcement(pim);
 	return true;
 }
@@ -1918,8 +1924,7 @@ void pim_autorp_add_candidate_rp_plist(struct pim_instance *pim, pim_addr rpaddr
 
 	prefix_list_bind(&rp->plist, AFI_IP, plist);
 	/* A new group prefix list implies that any previous group prefix is now invalid */
-	memset(&(rp->grp), 0, sizeof(rp->grp));
-	rp->grp.family = AF_INET;
+	candidate_group_clear(rp);
 
 	pim_autorp_new_announcement(pim);
 }
