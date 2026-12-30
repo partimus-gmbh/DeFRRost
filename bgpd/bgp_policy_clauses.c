@@ -825,51 +825,100 @@ const struct policy_action_type bgp_policy_remove_aigp_metric = {
 	.answers = CHANGE,
 };
 
+/* The address of the session with the neighbor, false where there is none. */
+static bool neighbor_address(const struct peer *peer, struct prefix *address)
+{
+	const union sockunion *su = peer && peer->connection ? &peer->connection->su : NULL;
+
+	if (!su || (sockunion_family(su) != AF_INET && sockunion_family(su) != AF_INET6))
+		return false;
+	return sockunion2hostprefix(su, address);
+}
+
+static bool neighbor_has_address(const struct peer *peer, const struct ipaddr *asked)
+{
+	struct prefix address, host;
+
+	address_as_prefix(asked, &host);
+	return neighbor_address(peer, &address) && prefix_same(&address, &host);
+}
+
+static bool neighbor_on_interface(const struct peer *peer, const char *name)
+{
+	return peer && peer->conf_if && strmatch(peer->conf_if, name);
+}
+
+static bool neighbor_in_group(const struct peer *peer, const char *name)
+{
+	const char *group = peer ? peer_group_name(peer) : NULL;
+
+	return group && strmatch(group, name);
+}
+
 static bool received_from_address_holds(const void *value, const struct prefix *prefix,
 					const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return neighbor_has_address(obj->received_from, value);
 }
 
 static bool received_from_interface_holds(const void *value, const struct prefix *prefix,
 					  const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return neighbor_on_interface(obj->received_from, value);
 }
 
 static bool received_from_group_holds(const void *value, const struct prefix *prefix,
 				      const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return neighbor_in_group(obj->received_from, value);
 }
 
 static bool received_from_prefix_list_holds(const void *value, const struct prefix *prefix,
 					    const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+	const struct policy_prefix_list *list = value;
+	struct prefix address;
+
+	return list->set && neighbor_address(obj->received_from, &address) &&
+	       policy_prefix_set_match(list->set, &address, false);
 }
 
 static bool received_from_this_router_holds(const void *value, const struct prefix *prefix,
 					    const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return obj->received_from && obj->received_from == obj->received_from->bgp->peer_self;
 }
 
 static bool sent_to_address_holds(const void *value, const struct prefix *prefix,
 				  const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return neighbor_has_address(obj->sent_to, value);
 }
 
 static bool sent_to_interface_holds(const void *value, const struct prefix *prefix,
 				    const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return neighbor_on_interface(obj->sent_to, value);
 }
 
 static bool sent_to_group_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct bgp_policy_object *obj = object;
+
+	return neighbor_in_group(obj->sent_to, value);
 }
 
 const struct policy_condition_type bgp_policy_received_from_address = {
