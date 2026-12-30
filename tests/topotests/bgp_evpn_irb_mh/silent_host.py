@@ -23,15 +23,17 @@ from irb_mh_common import (
     HM_IP,
     HM_IP6,
     HM_MAC,
+    LEAF_LO,
     LEAVES,
     case_config,
     check_claimed,
     ecomm,
     expect,
     hm_announce,
-    host_paths,
+    paths,
     ping,
     set_active,
+    type2,
     vip6,
 )
 
@@ -62,10 +64,13 @@ def configure_silent(tgen, seconds):
 
 
 def words(tgen, ip):
-    "What each leaf says of ip: None, proxy or active"
+    """What each leaf says of ip by the routes of the spine: None, proxy or active. A leaf
+    whose bgpd is away is not asked for its route distinguisher."""
     said = {}
     for leaf in LEAVES:
-        ps = host_paths(tgen, leaf, 100, HM_MAC, ip)
+        rd = "%s:100" % LEAF_LO[leaf]
+        routes = type2(tgen.gears["spine"], tgen.gears[leaf], 100, rd=rd) or {}
+        ps = paths(routes.get((HM_MAC, ip), {}))
         said[leaf] = None
         if ps:
             proxy = all("Proxy" in ecomm(p) for p in ps)
@@ -127,6 +132,7 @@ def stays_announced(tgen, seconds, what, until=None):
         longest,
         "\n".join(log),
     )
+    return log
 
 
 def answers(tgen, on):
@@ -137,24 +143,38 @@ def answers(tgen, on):
     )
 
 
+def restarts_gracefully(leaf):
+    spine = LEAF_LO["spine"]
+    shown = leaf.vtysh_cmd("show bgp neighbors %s json" % spine, isjson=True)
+    peer = shown.get(spine, {})
+    able = peer.get("neighborCapabilities", {}).get("gracefulRestart")
+    got = (peer.get("bgpState"), able)
+    return None if got == ("Established", "advertisedAndReceived") else str(got)
+
+
 def graceful(leaf, on):
     "bgpd's routes stay at the spine while it restarts, or they do not."
     if on:
         restart = {"mode": "restarter", "preserve-forwarding-state": True}
         tree = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restart}}}
         edit_ok(leaf, "merge", "/frr-bgp:bgp", tree)
+        # the change starts the session anew
+        expect(restarts_gracefully, leaf, count=60)
         return
     for name in ("mode", "preserve-forwarding-state"):
         edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
 
 
-def restart(tgen, name, daemons, away, seconds):
-    "The daemons of the leaf are away for away seconds. The hold time is not stored."
+def restart(tgen, name, daemons, away, seconds, kept=False):
+    """The daemons of the leaf are away for away seconds. The hold time is not stored.
+    kept: the spine keeps the routes of the leaf meanwhile."""
     kill_router_daemons(tgen, name, daemons, save_config=False)
     try:
         log = stays_announced(tgen, away, "%s of %s are away" % (daemons, name))
+        gone = [line for line in log if "'%s': None" % name in line]
+        assert bool(gone) != kept, "what the spine has of %s: %s" % (name, log)
     finally:
         start_router_daemons(tgen, name, daemons)
-    if "zebra" in daemons:
-        hold_time(tgen.gears[name], seconds)
+        if "zebra" in daemons:
+            hold_time(tgen.gears[name], seconds)
     return log

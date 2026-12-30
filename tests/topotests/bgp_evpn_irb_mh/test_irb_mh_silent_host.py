@@ -136,7 +136,7 @@ def test_the_other_leaf_restarts(daemons, kept):
     try:
         # the row of hm is old, or is being asked for
         stays_announced(tgen, AGE, "hm is silent")
-        restart(tgen, "leaf1", daemons, 10, HOLD)
+        restart(tgen, "leaf1", daemons, 10, HOLD, kept)
         stays_announced(tgen, AGE + HOLD + 2 * ANSWER, "leaf1 is back")
         expect(check_es_both, tgen)
         expect(heard_by, tgen, "leaf1", count=60)
