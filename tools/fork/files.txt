@@ -355,6 +355,8 @@ ospfd/ospf_policy_clauses.c
 ospfd/ospf_policy_clauses.h
 pbrd/pbr_rule_state.c
 pbrd/pbr_rule_state.h
+pimd/pim_policy_ask.c
+pimd/pim_policy_ask.h
 pimd/pim_policy_clauses.c
 pimd/pim_policy_clauses.h
 pimd/pim_policy_step.c

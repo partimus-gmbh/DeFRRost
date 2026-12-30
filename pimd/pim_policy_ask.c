@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What pimd and pim6d ask the policies and the prefix lists of /policy.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "policy_check.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
+#include "prefix.h"
+
+#include "pimd/pimd.h"
+#include "pimd/pim_autorp.h"
+#include "pimd/pim_policy_ask.h"
+#include "pimd/pim_policy_clauses.h"
+#include "pimd/pim_util.h"
+
+bool pim_policy_ask_filter(const struct policy_chain *chain, const struct prefix_sg *sg,
+			   const struct interface *interface,
+			   const struct interface *source_interface)
+{
+	/* a join has no prefix, its addresses are those of the object */
+	const struct prefix prefix = { .family = PIM_AF };
+	const struct pim_policy_object object = {
+		.sg = sg,
+		.interface = interface,
+		.source_interface = source_interface,
+	};
+	const struct policy_route asked = {
+		.family = PIM_IPV == 4 ? POLICY_FAMILY_IPV4_MULTICAST
+				       : POLICY_FAMILY_IPV6_MULTICAST,
+		.prefix = &prefix,
+		.match = &object,
+	};
+
+	return policy_chain_apply(chain, &asked, NULL);
+}
+
+static bool list_match(const struct policy_config *list, pim_addr addr, bool address)
+{
+	struct prefix host;
+
+	pim_addr_to_prefix(&host, addr);
+	return policy_prefix_set_match(list->prefixes.set, &host, address);
+}
+
+bool pim_policy_list_covers(const struct policy_config *list, pim_addr addr)
+{
+	return list_match(list, addr, true);
+}
+
+bool pim_policy_list_takes(const struct policy_config *list, pim_addr addr)
+{
+	return list_match(list, addr, false);
+}
+
+bool pim_policy_ask_dense(const struct policy_config *list, pim_addr group)
+{
+	return !list->obj.present || pim_policy_list_covers(list, group);
+}
+
+bool pim_policy_ask_rp(const struct policy_config *list, const struct prefix *group,
+		       uint8_t *length)
+{
+	struct policy_prefix_entry entry;
+
+	/* it counts the hit */
+	if (!policy_prefix_set_match(list->prefixes.set, group, true))
+		return false;
+	policy_prefix_set_entry(list->prefixes.set,
+				policy_prefix_set_decider(list->prefixes.set, group, true), &entry);
+	*length = entry.prefix.prefixlen;
+	return true;
+}
+
+#if PIM_IPV == 4
+uint8_t pim_policy_candidate_groups(const struct policy_config *list,
+				    struct autorp_pkt_grp groups[PIM_POLICY_CANDIDATE_GROUPS])
+{
+	const struct policy_prefix_set *set = list->prefixes.set;
+	uint32_t count = policy_prefix_set_count_afi(set, AFI_IP);
+	struct policy_prefix_entry entry;
+	unsigned int written = 0;
+
+	/* all groups are 224.0.0.0/4. A prefix has an entry for each type, one behind the other */
+	for (unsigned int length = IPV4_MAX_BITLEN; length >= 4; length--) {
+		const struct autorp_pkt_grp *last = NULL;
+
+		for (uint32_t i = 0; i < count; i++) {
+			policy_prefix_set_entry(set, i, &entry);
+			if (entry.prefix.prefixlen != length ||
+			    !pim_addr_is_multicast(entry.prefix.u.prefix4))
+				continue;
+			if (last && last->addr == entry.prefix.u.prefix4.s_addr)
+				continue;
+			if (written == PIM_POLICY_CANDIDATE_GROUPS)
+				return written;
+			groups[written] = (struct autorp_pkt_grp){
+				.masklen = length,
+				.addr = entry.prefix.u.prefix4.s_addr,
+			};
+			last = &groups[written++];
+		}
+	}
+	return written;
+}
+#else
+bool pim_policy_refuses_embedded_rp(const struct policy_config *list, pim_addr group)
+{
+	return list->obj.present && !pim_policy_list_covers(list, group);
+}
+#endif

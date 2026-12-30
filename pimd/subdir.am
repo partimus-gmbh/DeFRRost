@@ -55,6 +55,7 @@ pim_common = \
 	pimd/pim_zebra.c \
 	pimd/pim_zlookup.c \
 	pimd/pim_vxlan.c \
+	pimd/pim_policy_ask.c \
 	pimd/pim_policy_clauses.c \
 	pimd/pim_policy_step.c \
 	pimd/pim_register.c \
@@ -132,6 +133,7 @@ noinst_HEADERS += \
 	pimd/pim_nht.h \
 	pimd/pim_oil.h \
 	pimd/pim_pim.h \
+	pimd/pim_policy_ask.h \
 	pimd/pim_policy_clauses.h \
 	pimd/pim_policy_step.h \
 	pimd/pim_register.h \
