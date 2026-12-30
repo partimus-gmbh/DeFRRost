@@ -5,9 +5,8 @@
 The classic lines the BGP, prefix-list, route-map and community-list
 helpers of the topotest library (tests/topotests/lib/bgp.py and
 common_config.py) wrote for an input, before they wrote model data only.
-test_helper_bgp.py and test_policy_helpers.py read them with the
-converter and hold lib/bgp_model_config.py and lib/policy_model.py
-against them.
+test_helper_bgp.py reads those of BGP with the converter and holds
+lib/bgp_model_config.py against them.
 """
 
 import ipaddress

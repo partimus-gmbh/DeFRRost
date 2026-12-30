@@ -32,7 +32,7 @@ the root "/" changes the modules of every engine in one commit: a
 route-map, its lists and the BGP binding that names the map, say, which
 no front end of vtysh puts into one commit. native_edit_result() is the
 one exception to the rule above: it is for a library helper that returns
-a refusal to its caller as the classic helpers do (lib/policy_model.py),
+a refusal to its caller as the JSON helpers do (lib/policy_statements.py),
 never for a test.
 
 backend_init_held() holds up the configuration mgmtd sends a backend

@@ -150,7 +150,6 @@ EXTRA_DIST += \
 	tools/bgp-convert/test_es.py \
 	tools/bgp-convert/test_helper_bgp.py \
 	tools/bgp-convert/test_policy.py \
-	tools/bgp-convert/test_policy_helpers.py \
 	tools/bgp-convert/test_policyedit.py \
 	tools/bgp-convert/test_runtime.py \
 	tools/bgp-convert/test_runtime_policy.py \
