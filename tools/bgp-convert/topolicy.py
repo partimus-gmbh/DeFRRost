@@ -923,6 +923,8 @@ class Map:
         bounds = {"minimum", "maximum"} & set(metric)
         if bounds and isinstance(metric.get("set"), int):
             raise Refused("a bound beside a fixed metric")
+        if len(bounds) == 2 and metric["minimum"] > metric["maximum"]:
+            raise Refused("a minimum above the maximum of the metric")
         sequence = entry["sequence"]
         later = [
             c["action"].split(":", 1)[1]
