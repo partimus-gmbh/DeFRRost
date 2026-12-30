@@ -441,6 +441,24 @@ def classic_uses(head, names):
     return uses, unknown
 
 
+def sites(use, head):
+    """The places of use by the names of the check at the commit: (place,
+    family) each, two where a line of IS-IS is for both families. head: the
+    text that a classic use stands in."""
+    if use.place == "PIM":
+        return [("multicast-filter", use.family.replace("unicast", "multicast"))]
+    if use.place not in IGP:
+        return [(use.place, use.family)]
+    line = head.splitlines()[use.line - 1]
+    place = use.place.lower() + "-redistribute"
+    if use.place == "OSPF" and "default-information" in line:
+        place = "ospf-default-originate"
+    families = [use.family] if use.family else ["ipv4-unicast", "ipv6-unicast"]
+    if not use.family and ("ipv4" in line) != ("ipv6" in line):
+        families = families[:1] if "ipv4" in line else families[1:]
+    return [(place, family) for family in families]
+
+
 @functools.lru_cache()
 def refused_leaves(path=oldformat.PLACES):
     """{(place, family): the leaves of an entry that it refuses}, and

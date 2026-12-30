@@ -22,6 +22,7 @@ import model
 import oldformat
 import policy
 import policyfamilies
+import policycheck
 import policyplaces
 from policyplaces import plain
 
@@ -2090,6 +2091,9 @@ class Conversion:
         self.lists.rest()
         if self.result.refusals:
             return None
+        self._taken()
+        if self.result.refusals:
+            return None
         doc = {
             k: copy.deepcopy(v)
             for k, v in self.doc.items()
@@ -2112,6 +2116,24 @@ class Conversion:
                 0, "%s: apply-outbound-set-actions false, as it was unset" % path
             )
         return self._head(), doc
+
+    def _taken(self):
+        """Refuse a file with a policy that a commit refuses where it is bound,
+        whatever the reason: the last step, over what was made. A daemon that
+        reads the binding out of a line of its own takes the policy."""
+        check = policycheck.Check(self.lists.tree.data())
+        for use in self.uses:
+            if use.kind != "route-map":
+                continue
+            for place, family in policyplaces.sites(use, self.head):
+                try:
+                    check.taken(place, family, use.name, use.peer is not False)
+                except policycheck.NotTaken as err:
+                    text = "bound at %s %s: %s" % (place, family, err)
+                    if place in policycheck.BY_DAEMON:
+                        self.result.note(use.line, text + ", without effect as today")
+                    else:
+                        self.result.refuse(use.line, text)
 
     def _head(self):
         lines = self.head.splitlines(True)
