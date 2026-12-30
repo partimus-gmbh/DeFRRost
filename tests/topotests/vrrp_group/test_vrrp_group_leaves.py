@@ -258,9 +258,27 @@ def _slowly():
             node = node_of(name)
             entry = dict(leaves, advertisement_interval=25500)
             configure(node, [group(node, link, **entry) for link in DUAL])
-        begin, what = states(node_of("r1")), "advertisements-sent"
-        until(_counted, "r1", DUAL, ("ipv4",), begin, 1, what, limit=5)
+        # the timer of the second that runs ends once more, and what goes out then has the
+        # new interval: r1 has done that when it sends no more every second
+        until(_Quiet("r1").is_not, limit=10)
     return seen
+
+
+class _Quiet:
+    "Whether a router has sent nothing for longer than the interval of a second."
+
+    def __init__(self, name):
+        self.name, self.sent, self.since = name, None, None
+
+    def is_not(self):
+        now = states(node_of(self.name))
+        sent = [
+            now[key]["ipv4"]["counters"]["advertisements-sent"] for key in sorted(now)
+        ]
+        if sent != self.sent:
+            self.sent, self.since = sent, time.monotonic()
+        quiet = time.monotonic() - self.since
+        return None if quiet > 1.5 else "sent %s, %.1f s ago" % (sent, quiet)
 
 
 def test_version_2_slowly():
