@@ -22,7 +22,6 @@
 #include "bfddp_packet.h"
 #include "lib/version.h"
 #include "lib/command.h"
-#include "lib/plist.h"
 #include "lib/hook.h"
 #include "lib/keychain.h"
 #include "lib/network.h"
@@ -309,7 +308,6 @@ int main(int argc, char *argv[])
 
 	/* mgmtd owns the lists, the access-class of the vty reads them */
 	access_list_init_new(true);
-	prefix_list_init();
 
 	/* mgmtd owns the key chains */
 	keychain_init();

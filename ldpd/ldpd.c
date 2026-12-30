@@ -37,7 +37,6 @@
 #include "lib_errors.h"
 #include "zlog_recirculate.h"
 #include "libagentx.h"
-#include "plist.h"
 
 static void		 ldpd_shutdown(void);
 static pid_t		 start_child(enum ldpd_process, char *, int, int, int);
@@ -323,9 +322,9 @@ main(int argc, char *argv[])
 		ldpe();
 
 	/*
-	 * The route-maps and the access- and prefix-lists come from mgmtd, to
-	 * the parent alone: lde and ldpe, which run frr_init() as well, ask
-	 * the parent to apply a list (ldp_acl_request()).
+	 * The access-lists come from mgmtd, to the parent alone: lde and
+	 * ldpe, which run frr_init() as well, ask the parent to apply a list
+	 * (ldp_acl_request()).
 	 */
 	ldpd_di.flags |= FRR_POLICY_BACKEND;
 
@@ -391,7 +390,6 @@ main(int argc, char *argv[])
 	vrf_init(NULL, NULL, NULL, NULL);
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
-	prefix_list_init();
 	ldp_vty_init();
 	ldp_zebra_init(master);
 

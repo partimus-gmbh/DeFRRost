@@ -16,7 +16,6 @@
 #include "vty.h"
 #include "command.h"
 #include "filter.h"
-#include "plist.h"
 #include "stream.h"
 #include "log.h"
 #include "memory.h"
@@ -25,7 +24,6 @@
 #include "zclient.h"
 #include "keychain.h"
 #include "libfrr.h"
-#include "routemap.h"
 #include "nexthop.h"
 #include "nexthop_group.h"
 
