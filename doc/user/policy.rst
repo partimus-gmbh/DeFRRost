@@ -929,7 +929,7 @@ gateway IP should carry the label 0 (:rfc:`9136`). So an ``l3vni`` in an entry t
 misses such routes.
 
 The ``export-policy`` of a tenant's ``ip-prefix-routes`` is asked about the prefix before it
-is an EVPN route. It takes no ``from evpn``, and of the changes ``gateway-ip`` alone. See
+is an EVPN route. It takes no ``from evpn``, and of ``action evpn`` the ``gateway-ip`` alone. See
 :ref:`bgp-evpn-export-policy`.
 
 .. _policy-multicast:
