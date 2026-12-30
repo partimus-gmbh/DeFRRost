@@ -38,6 +38,8 @@ for name in (
     "object: one for large communities that does not is refused",
     "object: one for extended communities that does not is refused",
     "alias: one for each community is taken",
+    "alias: one without a value is refused",
+    "alias: one for a large community without a value is refused",
     "alias: the name of a well-known community is refused",
     "alias: a name that reads as a community is refused",
     "alias: one name for a community and a large community is refused",

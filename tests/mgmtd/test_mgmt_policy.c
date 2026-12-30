@@ -290,6 +290,13 @@ static void alias_cases(void)
 	check("alias: one for each community is taken",
 	      commit_json(TREE(ALIASES(ALIAS("GOLD", COMMUNITY("7")) "," ALIAS("SILVER", COMMUNITY("8")),
 		      ALIAS("BIG", LARGE("7")) "," ALIAS("SMALL", LARGE("8"))), ""), NULL));
+	/* the container with the value is there without a word of it, and its must is asked */
+	check("alias: one without a value is refused",
+	      commit_json(TREE(ALIASES("{\"name\":\"GOLD\"}", ""), ""),
+			  "An alias stands for exactly one value"));
+	check("alias: one for a large community without a value is refused",
+	      commit_json(TREE(ALIASES("", "{\"name\":\"GOLD\"}"), ""),
+			  "An alias stands for exactly one value"));
 	check("alias: the name of a well-known community is refused",
 	      commit_json(TREE(ALIASES(ALIAS("no-export", COMMUNITY("7")), ""), ""),
 			       "The alias no-export reads as a community"));

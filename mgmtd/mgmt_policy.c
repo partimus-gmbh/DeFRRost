@@ -225,7 +225,10 @@ static struct alias *alias_new(const struct lyd_node *entry)
 	set = policy_render_communities(policy_render_child(entry, "value"),
 					alias->large ? POLICY_LARGE_COMMUNITIES
 						     : POLICY_COMMUNITIES);
-	/* the model has exactly one value in it */
+	/*
+	 * The must of the container has exactly one value in it, also for an alias
+	 * without a word of it (test_mgmt_policy, "one without a value is refused").
+	 */
 	memcpy(alias->value, policy_value_set_member(set, 0, &open),
 	       alias->large ? sizeof(alias->value) : sizeof(uint32_t));
 	policy_value_set_free(set);
