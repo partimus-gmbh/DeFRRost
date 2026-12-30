@@ -764,7 +764,8 @@ static struct aspath_tests {
 	{
 		"4b AS4_PATH: confed",
 		&test_segments[6],
-		"8466 (123 456 789)",
+		/* nothing is left of the AS4_PATH: RFC 6793 section 6 */
+		"8466 3 52737 4096",
 		AS4_DATA,
 		0,
 		PEER_CAP_AS4_ADV,
@@ -940,7 +941,7 @@ static struct aspath_tests {
 		&test_segments[0],
 		BGP_ATTR_AS4_PATH,
 	},
-	{NULL, NULL, NULL, 0, 0, 0, {0}, 0},
+	{ NULL, NULL, NULL, 0, 0, 0, { 0 }, 0 },
 };
 
 /* prepending tests */

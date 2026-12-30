@@ -66,6 +66,16 @@ for neighbor in ("internal", "external", "OAD", "confederation"):
         "two octets, AS4_AGGREGATOR",
     ):
         TestAttrParse.okfail(f"AS 0, {neighbor} neighbor, {case}")
+    for case in (
+        "AS_CONFED_SEQUENCE in front",
+        "AS_CONFED_SET in front",
+        "AS_CONFED_SEQUENCE in the middle",
+        "AS_CONFED_SET at the end",
+        "AS_CONFED_SET with reject-as-sets",
+        "nothing but AS_CONFED_SEQUENCE",
+        "AS_CONFED_SEQUENCE with AS 0",
+    ):
+        TestAttrParse.okfail(f"AS4_PATH, {neighbor} neighbor, {case}")
 for case in (
     "AGGREGATOR with AS 0",
     "AGGREGATOR with AS 0 in two octets",

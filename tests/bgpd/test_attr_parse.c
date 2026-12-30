@@ -644,6 +644,8 @@ static void parse_test(struct peer *peer, const struct attr_test *t)
 /* an AS that a two-octet speaker writes as it is */
 #define TRANSIT 64500
 #define FAR_AS	70000
+/* a member of the neighbor's confederation */
+#define OTHER_MEMBER 70100
 
 static const struct as_zero_neighbor {
 	const char *name;
@@ -669,10 +671,14 @@ static const struct as_zero_test {
 	/* AS4_PATH, 0 long for none */
 	int as4_len;
 	as_t as4[AS_ZERO_PATH_MAX];
+	/* a segment for each AS of AS4_PATH, one AS_SEQUENCE for all where it is unset */
+	uint8_t as4_segment[AS_ZERO_PATH_MAX];
 	bool aggregator;
 	as_t aggregator_as;
 	bool as4_aggregator;
 	as_t as4_aggregator_as;
+	/* without reject-as-sets, which is on where nobody says otherwise */
+	bool takes_sets;
 	/* the path behind the AS of the neighbor, WITHDRAWN for a withdrawal */
 	const char *want_path;
 	as_t want_aggregator;
@@ -736,6 +742,71 @@ static const struct as_zero_test {
 	  .want_aggregator = BGP_AS_TRANS },
 };
 
+/*
+ * A neighbor with two octets for an AS number passes on an AS4_PATH that has
+ * segments of a confederation: they are left out, the others count.
+ */
+static const struct as_zero_test as4_confed_tests[] = {
+	{ .name = "AS_CONFED_SEQUENCE in front",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 2,
+	  .as4 = { OTHER_MEMBER, FAR_AS },
+	  .as4_segment = { AS_CONFED_SEQUENCE, AS_SEQUENCE },
+	  .want_path = "64500 70000" },
+	{ .name = "AS_CONFED_SET in front",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 2,
+	  .as4 = { OTHER_MEMBER, FAR_AS },
+	  .as4_segment = { AS_CONFED_SET, AS_SEQUENCE },
+	  .takes_sets = true,
+	  .want_path = "64500 70000" },
+	{ .name = "AS_CONFED_SEQUENCE in the middle",
+	  .as2 = true,
+	  .path_len = 3,
+	  .path = { TRANSIT, BGP_AS_TRANS, BGP_AS_TRANS },
+	  .as4_len = 3,
+	  .as4 = { FAR_AS, OTHER_MEMBER, FAR_AS + 1 },
+	  .as4_segment = { AS_SEQUENCE, AS_CONFED_SEQUENCE, AS_SEQUENCE },
+	  .want_path = "64500 70000 70001" },
+	{ .name = "AS_CONFED_SET at the end",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 2,
+	  .as4 = { FAR_AS, OTHER_MEMBER },
+	  .as4_segment = { AS_SEQUENCE, AS_CONFED_SET },
+	  .takes_sets = true,
+	  .want_path = "64500 70000" },
+	{ .name = "AS_CONFED_SET with reject-as-sets",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 2,
+	  .as4 = { OTHER_MEMBER, FAR_AS },
+	  .as4_segment = { AS_CONFED_SET, AS_SEQUENCE },
+	  .want_path = WITHDRAWN },
+	{ .name = "nothing but AS_CONFED_SEQUENCE",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 1,
+	  .as4 = { OTHER_MEMBER },
+	  .as4_segment = { AS_CONFED_SEQUENCE },
+	  .want_path = "64500 23456" },
+	{ .name = "AS_CONFED_SEQUENCE with AS 0",
+	  .as2 = true,
+	  .path_len = 2,
+	  .path = { TRANSIT, BGP_AS_TRANS },
+	  .as4_len = 2,
+	  .as4 = { 0, FAR_AS },
+	  .as4_segment = { AS_CONFED_SEQUENCE, AS_SEQUENCE },
+	  .want_path = "64500 23456" },
+};
+
 static void put_as(struct stream *s, bool as2, as_t as)
 {
 	if (as2)
@@ -776,7 +847,16 @@ static size_t as_zero_put(struct stream *s, const struct as_zero_neighbor *from,
 		put_as(s, t->as2, t->aggregator_as);
 		stream_putl(s, 0x0a000001);
 	}
-	if (t->as4_len) {
+	if (t->as4_len && t->as4_segment[0]) {
+		stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+		stream_putc(s, BGP_ATTR_AS4_PATH);
+		stream_putc(s, t->as4_len * 6);
+		for (int i = 0; i < t->as4_len; i++) {
+			stream_putc(s, t->as4_segment[i]);
+			stream_putc(s, 1);
+			stream_putl(s, t->as4[i]);
+		}
+	} else if (t->as4_len) {
 		stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
 		stream_putc(s, BGP_ATTR_AS4_PATH);
 		stream_putc(s, 2 + t->as4_len * 4);
@@ -818,7 +898,9 @@ static bool as_zero_test(struct peer *peer, const struct as_zero_neighbor *from,
 	len = as_zero_put(peer->connection->curr, from, t);
 	if (t->as2)
 		UNSET_FLAG(peer->cap, PEER_CAP_AS4_RCV | PEER_CAP_AS4_ADV);
+	peer->bgp->reject_as_sets = !t->takes_sets;
 	ret = bgp_attr_parse(peer->connection, &attr, len, &mp_update, &mp_withdraw, true);
+	peer->bgp->reject_as_sets = true;
 	SET_FLAG(peer->cap, PEER_CAP_AS4_RCV | PEER_CAP_AS4_ADV);
 
 	if (attr.aspath)
@@ -848,6 +930,13 @@ static void as_zero_run(struct bgp *bgp, struct peer *peer)
 
 			printf("AS 0, %s neighbor, %s: %s\n", as_zero_neighbors[n].name,
 			       as_zero_tests[i].name, ok ? "OK" : "failed!");
+			failed += !ok;
+		}
+		for (size_t i = 0; i < array_size(as4_confed_tests); i++) {
+			bool ok = as_zero_test(peer, &as_zero_neighbors[n], &as4_confed_tests[i]);
+
+			printf("AS4_PATH, %s neighbor, %s: %s\n", as_zero_neighbors[n].name,
+			       as4_confed_tests[i].name, ok ? "OK" : "failed!");
 			failed += !ok;
 		}
 	}
