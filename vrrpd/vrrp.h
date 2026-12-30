@@ -20,6 +20,9 @@
 #include "lib/stream.h"
 #include "lib/frrevent.h"
 #include "lib/vty.h"
+#include "lib/zclient.h"
+
+#include "vrrp_run.h"
 
 /* Global definitions */
 #define VRRP_PRIO_MASTER 255
@@ -53,10 +56,11 @@ extern struct hash *vrrp_vrouters_hash;
  * in a Virtual Router for either IPv4 or IPv6.
  */
 struct vrrp_router {
-	/*
-	 * Whether this VRRP Router is active.
-	 */
-	bool is_active;
+	/* What it runs of an election, by zebra's word (vrrp_words.h). 0: nothing */
+	uint32_t number;
+	ifindex_t parent;
+	struct zapi_vrrp_run what;
+	struct vrrp_run_state run;
 
 	/* Whether we are the address owner */
 	bool is_owner;
@@ -106,26 +110,6 @@ struct vrrp_router {
 	 */
 	struct list *addrs;
 
-	/*
-	 * This flag says whether we are waiting on an interface up
-	 * notification from Zebra before we send an ADVERTISEMENT.
-	 */
-	bool advert_pending;
-
-	/*
-	 * Whether we are waiting on an interface up notification from Zebra
-	 * before we send gratuitous ARP packets for the IPv4 addresses this
-	 * router elects for: an IPv4 router's own, or those of an IPv6
-	 * router with vr->v4_on_v6.
-	 */
-	bool garp_pending;
-	/*
-	 * If this is an IPv6 VRRP router, this flag says whether we are
-	 * waiting on an interface up notification from Zebra before we send
-	 * Unsolicited Neighbor Advertisement packets for all our addresses.
-	 * Should never be true if family == AF_INET.
-	 */
-	bool ndisc_pending;
 
 	/*
 	 * Effective priority
@@ -165,7 +149,7 @@ struct vrrp_router {
 		int state;
 	} fsm;
 
-	/* why vrrp_check_start() left it in initialize, NULL when it started */
+	/* why it is in initialize, NULL when it is not */
 	const char *idle_reason;
 
 	struct {
@@ -183,7 +167,7 @@ struct vrrp_router {
 	struct event *t_master_down_timer;
 	struct event *t_adver_timer;
 	struct event *t_read;
-	struct event *t_write;
+	struct event *t_look; /* what it needs is looked for again */
 };
 
 /*
@@ -203,18 +187,11 @@ struct vrrp_router {
  * v6 instances. This corresponds to the choice made by other industrial
  * implementations.
  */
-struct vrrp_svc_set;
-
 struct vrrp_vrouter {
-	/*
-	 * The redundancy-mode vrrp set of frr-services this virtual router
-	 * runs for (vrrp_services.c). Its macvlans come from zebra's binding.
-	 * zebra opens and holds them by the states it reports.
-	 */
-	struct vrrp_svc_set *services;
+	/* The gateway that it is for: the strings of the run alone */
+	struct zapi_vrrp_run of;
+	ifindex_t parent;
 
-	/* Whether this VRRP router is in administrative shutdown */
-	bool shutdown;
 
 	/*
 	 * The IPv6 instance elects for the IPv4 addresses (v4->addrs) too and
@@ -223,7 +200,7 @@ struct vrrp_vrouter {
 	 */
 	bool v4_on_v6;
 
-	/* Interface */
+	/* The parent, NULL while zebra has not told of it */
 	struct interface *ifp;
 
 	/* Configured version; each instance speaks its own (r->version) */
@@ -281,150 +258,27 @@ void vrrp_init(void);
 void vrrp_fini(void);
 
 
-/* Creation and destruction ------------------------------------------------ */
+/* The runs, by zebra's words ----------------------------------------------- */
 
-/*
- * Create the virtual router of a vrrp set of frr-services on ifp (the
- * SVI). version is the IPv4 instance's, the IPv6 instance speaks 3. NULL if
- * version is not 2 or 3, or another set's router holds vrid on ifp.
- */
-struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, uint8_t version,
-					 struct vrrp_svc_set *set);
-
-/*
- * Destroy a VRRP Virtual Router, freeing all its resources.
- *
- * If there are any running VRRP instances, these are stopped and destroyed.
- */
-void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
-
-/* Configuration controllers ----------------------------------------------- */
-
-/*
- * Check if a Virtual Router ought to be started, and if so, start it.
- *
- * vr
- *    Virtual Router to checkstart
- */
-void vrrp_check_start(struct vrrp_vrouter *vr);
-
-/*
- * Change the configured priority of a VRRP Virtual Router.
- *
- * Note that this only changes the configured priority of the Virtual Router.
- * The currently effective priority will not be changed; to change the
- * effective priority, the Virtual Router must be restarted by issuing a
- * VRRP_EVENT_SHUTDOWN followed by a VRRP_EVENT_STARTUP.
- *
- * vr
- *    Virtual Router to change priority of
- *
- * priority
- *    New priority
- */
-void vrrp_set_priority(struct vrrp_vrouter *vr, uint8_t priority);
-
-/*
- * Set Advertisement Interval on this Virtual Router.
- *
- * vr
- *    Virtual Router to change priority of
- *
- * advertisement_interval
- *    New advertisement interval
- */
-void vrrp_set_advertisement_interval(struct vrrp_vrouter *vr,
-				     uint16_t advertisement_interval);
-
-/*
- * Add an IPvX address to a VRRP Virtual Router.
- *
- * vr
- *    Virtual Router to add IPvx address to
- *
- * ip
- *    Address to add
- *
- * activate
- *    Whether to automatically start the VRRP router if this is the first IP
- *    address added.
- *
- * Returns:
- *    -1 on error
- *     0 otherwise
- */
-int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip);
-
-/*
- * Remove an IP address from a VRRP Virtual Router.
- *
- * vr
- *    Virtual Router to remove IP address from
- *
- * ip
- *    Address to remove
- *
- * deactivate
- *    Whether to automatically stop the VRRP router if removing v4 would leave
- *    us with an empty address list. If this is not true and ip is the only IP
- *    address backed up by this virtual router, this function will not remove
- *    the address and return failure.
- *
- * Returns:
- *    -1 on error
- *     0 otherwise
- */
-int vrrp_del_ip(struct vrrp_vrouter *vr, struct ipaddr *ip);
+struct vrrp_vrouter *vrrp_vrouter_create(ifindex_t parent, const struct zapi_vrrp_run *of);
+/* A run begins on r, or what can change in it has */
+void vrrp_router_runs(struct vrrp_router *r, const struct zapi_vrrp_run *what);
+void vrrp_router_changes(struct vrrp_router *r, const struct zapi_vrrp_run *what);
+/* It does what vrrp_run_step() says. Behind the last word r can be gone */
+void vrrp_router_event(struct vrrp_router *r, enum vrrp_run_event ev);
 
 /* State machine ----------------------------------------------------------- */
 
 #define VRRP_STATE_INITIALIZE 0
 #define VRRP_STATE_MASTER 1
-#define VRRP_STATE_BACKUP 2
-#define VRRP_EVENT_STARTUP 0
-#define VRRP_EVENT_SHUTDOWN 1
+#define VRRP_STATE_BACKUP     2
 
 extern const char *const vrrp_state_names[3];
 
-/*
- * This hook called whenever the state of a Virtual Router changes, after the
- * specific internal state handlers have run.
- *
- * Use this if you need to react to state changes to perform non-critical
- * tasks. Critical tasks should go in the internal state change handlers.
- */
-DECLARE_HOOK(vrrp_change_state_hook, (struct vrrp_router *r, int to), (r, to));
-
-/*
- * Trigger a VRRP event on a given Virtual Router..
- *
- * vr
- *    Virtual Router to operate on
- *
- * event
- *    Event to kick off. All event related processing will have completed upon
- *    return of this function.
- *
- * Returns:
- *    < 0 if the event created an error
- *      0 otherwise
- */
-int vrrp_event(struct vrrp_router *r, int event);
 
 /* Interface Tracking ------------------------------------------------------ */
 
-void vrrp_if_add(struct interface *ifp);
-void vrrp_if_del(struct interface *ifp);
-/* lib frees ifp: no router keeps a pointer to it */
-void vrrp_if_freed(struct interface *ifp);
-void vrrp_if_up(struct interface *ifp);
-void vrrp_if_down(struct interface *ifp);
-void vrrp_if_address_add(struct interface *ifp);
-void vrrp_if_address_del(struct interface *ifp);
-
-/* Other ------------------------------------------------------------------- */
-
-/* Find the VRRP Virtual Router that holds vrid on the interface named as ifp. */
-struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid);
+/* zebra told something of ifp, or lib frees it: no router keeps a pointer to it then */
+void vrrp_if_change(struct interface *ifp);
 
 #endif /* __VRRP_H__ */

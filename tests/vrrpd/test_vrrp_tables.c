@@ -38,7 +38,6 @@ struct zebra_privs_t vrrp_privs;
 struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = { VRRP_YANG_MODULES };
-static const char *const config_xpaths[] = { VRRP_CONFIG_XPATHS };
 
 struct client_root {
 	const char *module;
@@ -79,11 +78,6 @@ static uint unknown_paths(void)
 				count++;
 			}
 	}
-	for (size_t i = 0; i < array_size(config_xpaths); i++)
-		if (!yang_find_snode(ly_native_ctx, config_xpaths[i], 0)) {
-			fprintf(stderr, "unknown path: %s\n", config_xpaths[i]);
-			count++;
-		}
 	return count;
 }
 
@@ -109,8 +103,6 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < array_size(client_config); i++)
 		if (yang_module_find(client_config[i].module))
 			darr_push(xpaths, client_config[i].xpath);
-	for (size_t i = 0; i < array_size(config_xpaths); i++)
-		darr_push(xpaths, config_xpaths[i]);
 	count = mgmt_be_roots_unreached(xpaths, darr_len(xpaths), report_unreached, NULL);
 	check("the configuration paths hold what they need", count == 0);
 	darr_free(xpaths);

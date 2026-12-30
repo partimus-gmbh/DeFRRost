@@ -26,10 +26,11 @@ extern int vrrp_ifp_up(struct interface *ifp);
 extern int vrrp_ifp_down(struct interface *ifp);
 extern int vrrp_ifp_destroy(struct interface *ifp);
 
-struct zapi_svc_vrrp_state;
-/* ask zebra for the bindings of the vrrp sets */
-extern void vrrp_zebra_svc_subscribe(void);
-/* report the state of a services instance, -1 if it could not be sent */
-extern int vrrp_zebra_svc_state_send(const struct zapi_svc_vrrp_state *st);
+struct zapi_vrrp_report;
+/* vrrpd has said all that it runs, zebra gives its words from now on */
+extern void vrrp_zebra_subscribe(void);
+extern void vrrp_zebra_report(const struct zapi_vrrp_report *report);
+/* There is a session */
+extern bool vrrp_zebra_is_there(void);
 
 #endif /* __VRRP_ZEBRA_H__ */

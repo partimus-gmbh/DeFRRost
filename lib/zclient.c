@@ -3115,12 +3115,6 @@ static int zclient_redistribute_given(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
-bool zapi_svc_vrrp_key_same(const struct zapi_svc_vrrp_key *a, const struct zapi_svc_vrrp_key *b)
-{
-	return a->family == b->family && !strcmp(a->vpls, b->vpls) &&
-	       !strcmp(a->tenant, b->tenant) && !strcmp(a->set, b->set);
-}
-
 /* A string as its length (one byte) and its bytes. */
 static void zapi_svc_put_name(struct stream *s, const char *name, size_t size)
 {
@@ -3145,29 +3139,6 @@ stream_failure:
 	return -1;
 }
 
-static void zapi_svc_vrrp_key_put(struct stream *s, const struct zapi_svc_vrrp_key *k)
-{
-	zapi_svc_put_name(s, k->vpls, sizeof(k->vpls));
-	zapi_svc_put_name(s, k->tenant, sizeof(k->tenant));
-	zapi_svc_put_name(s, k->set, sizeof(k->set));
-	stream_putc(s, k->family);
-}
-
-static int zapi_svc_vrrp_key_get(struct stream *s, struct zapi_svc_vrrp_key *k)
-{
-	if (zapi_svc_get_name(s, k->vpls, sizeof(k->vpls)) ||
-	    zapi_svc_get_name(s, k->tenant, sizeof(k->tenant)) ||
-	    zapi_svc_get_name(s, k->set, sizeof(k->set)))
-		return -1;
-	STREAM_GETC(s, k->family);
-	if (k->family != AF_INET && k->family != AF_INET6)
-		return -1;
-	return 0;
-
-stream_failure:
-	return -1;
-}
-
 enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
@@ -3176,84 +3147,6 @@ enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient)
 	zclient_create_header(s, ZEBRA_SVC_VRRP_SUBSCRIBE, VRF_DEFAULT);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	return zclient_send_message(zclient);
-}
-
-int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_binding *b)
-{
-	stream_reset(s);
-	zclient_create_header(s, ZEBRA_SVC_VRRP_BINDING, VRF_DEFAULT);
-	zapi_svc_vrrp_key_put(s, &b->key);
-	stream_putl(s, b->generation);
-	stream_putc(s, b->bound);
-	if (b->bound) {
-		stream_putl(s, b->parent);
-		stream_putl(s, b->device);
-		stream_putl(s, b->device4);
-		stream_putc(s, b->vrid);
-		stream_put(s, b->mac.octet, sizeof(b->mac.octet));
-		stream_put(s, b->mac4.octet, sizeof(b->mac4.octet));
-	} else
-		zapi_svc_put_name(s, b->reason, sizeof(b->reason));
-	stream_putw_at(s, 0, stream_get_endp(s));
-	return 0;
-}
-
-int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding *b)
-{
-	uint8_t bound;
-
-	memset(b, 0, sizeof(*b));
-	if (zapi_svc_vrrp_key_get(s, &b->key))
-		return -1;
-	STREAM_GETL(s, b->generation);
-	STREAM_GETC(s, bound);
-	b->bound = !!bound;
-	if (b->bound) {
-		STREAM_GETL(s, b->parent);
-		STREAM_GETL(s, b->device);
-		STREAM_GETL(s, b->device4);
-		STREAM_GETC(s, b->vrid);
-		STREAM_GET(b->mac.octet, s, sizeof(b->mac.octet));
-		STREAM_GET(b->mac4.octet, s, sizeof(b->mac4.octet));
-	} else if (zapi_svc_get_name(s, b->reason, sizeof(b->reason)))
-		return -1;
-	return 0;
-
-stream_failure:
-	return -1;
-}
-
-enum zclient_send_status zapi_svc_vrrp_state_send(struct zclient *zclient,
-						  const struct zapi_svc_vrrp_state *st)
-{
-	struct stream *s = zclient->obuf;
-
-	stream_reset(s);
-	zclient_create_header(s, ZEBRA_SVC_VRRP_STATE, VRF_DEFAULT);
-	zapi_svc_vrrp_key_put(s, &st->key);
-	stream_putl(s, st->generation);
-	stream_putc(s, st->state);
-	zapi_svc_put_name(s, st->reason, sizeof(st->reason));
-	stream_putw_at(s, 0, stream_get_endp(s));
-	return zclient_send_message(zclient);
-}
-
-int zapi_svc_vrrp_state_decode(struct stream *s, struct zapi_svc_vrrp_state *st)
-{
-	uint8_t state;
-
-	memset(st, 0, sizeof(*st));
-	if (zapi_svc_vrrp_key_get(s, &st->key))
-		return -1;
-	STREAM_GETL(s, st->generation);
-	STREAM_GETC(s, state);
-	if (state > ZAPI_SVC_VRRP_MASTER)
-		return -1;
-	st->state = state;
-	return zapi_svc_get_name(s, st->reason, sizeof(st->reason));
-
-stream_failure:
-	return -1;
 }
 
 void zapi_vrrp_run_fini(struct zapi_vrrp_run *run)

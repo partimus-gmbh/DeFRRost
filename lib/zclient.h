@@ -338,20 +338,12 @@ typedef enum {
 	 */
 	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE = 151,
 	/*
-	 * The VRRP instances of the redundancy-mode vrrp sets of frr-services
-	 * (struct zapi_svc_vrrp_key). vrrpd asks for the bindings with
-	 * ZEBRA_SVC_VRRP_SUBSCRIBE (no body) at every connect. zebra answers
-	 * with a ZEBRA_SVC_VRRP_BINDING of every instance it has, then one for
-	 * each change. vrrpd sends ZEBRA_SVC_VRRP_STATE at every state change
-	 * of an instance it knows from mgmtd.
+	 * The elections of the virtual routers. zebra has their configuration and is the one
+	 * owner of their devices, vrrpd speaks the protocol. At each connect vrrpd says what
+	 * it runs, one ZEBRA_VRRP_REPORT for each run, and ZEBRA_SVC_VRRP_SUBSCRIBE behind
+	 * them. zebra's words are struct zapi_vrrp_word, vrrpd's struct zapi_vrrp_report.
 	 */
 	ZEBRA_SVC_VRRP_SUBSCRIBE,
-	ZEBRA_SVC_VRRP_BINDING,
-	ZEBRA_SVC_VRRP_STATE,
-	/*
-	 * What zebra lets vrrpd run and what vrrpd says of it: struct zapi_vrrp_word and
-	 * struct zapi_vrrp_report
-	 */
 	ZEBRA_VRRP_WORD,
 	ZEBRA_VRRP_REPORT,
 	/*
@@ -1403,72 +1395,14 @@ extern int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, 
 #define ZAPI_SVC_NAMSIZ	     65
 #define ZAPI_SVC_REASON_SIZE 160
 
-/*
- * A VRRP instance of a redundancy-mode vrrp set: the set by its model key,
- * the tenant its bridge domain names and the address family of the
- * instance (AF_INET, AF_INET6), which is not always the family of the
- * addresses it carries. The tenant is a fixed value of a bridge domain: a
- * bridge domain that names another one is another bridge domain, and its
- * sets are other sets, with other bindings and other states.
- */
-struct zapi_svc_vrrp_key {
-	char vpls[ZAPI_SVC_NAMSIZ];
-	char tenant[ZAPI_SVC_NAMSIZ]; /* vpls/vrf, "" for none */
-	char set[ZAPI_SVC_NAMSIZ];
-	uint8_t family;
-};
-
-/*
- * ZEBRA_SVC_VRRP_BINDING: where an instance runs. bound: parent is the
- * SVI (the VRRP parent), device the macvlan the instance advertises from,
- * device4 0 or the macvlan of the set's IPv4 addresses that an IPv6
- * instance carries. vrid is the group-id zebra bound for, mac and mac4 are
- * the virtual MACs it found device and device4 by: an interface keeps its
- * index when its MAC changes. Not bound: the instance cannot run, reason
- * says why.
- */
-struct zapi_svc_vrrp_binding {
-	struct zapi_svc_vrrp_key key;
-	/*
-	 * zebra's number of this binding, new for every change of it and for
-	 * every new subscriber. vrrpd echoes it in its state reports: zebra
-	 * takes a report only for the binding it sent last.
-	 */
-	uint32_t generation;
-	bool bound;
-	ifindex_t parent;
-	ifindex_t device;
-	ifindex_t device4;
-	uint8_t vrid;
-	struct ethaddr mac;
-	struct ethaddr mac4;
-	char reason[ZAPI_SVC_REASON_SIZE];
-};
-
-/* ZEBRA_SVC_VRRP_STATE: the RFC 5798 state of an instance */
+/* The RFC 5798 state of an election on this node */
 enum zapi_svc_vrrp_fsm {
 	ZAPI_SVC_VRRP_INITIALIZE = 0,
 	ZAPI_SVC_VRRP_BACKUP = 1,
 	ZAPI_SVC_VRRP_MASTER = 2,
 };
 
-struct zapi_svc_vrrp_state {
-	struct zapi_svc_vrrp_key key;
-	uint32_t generation; /* of the binding the instance runs on */
-	enum zapi_svc_vrrp_fsm state;
-	/* why the instance is in initialize, "" otherwise */
-	char reason[ZAPI_SVC_REASON_SIZE];
-};
-
-extern bool zapi_svc_vrrp_key_same(const struct zapi_svc_vrrp_key *a,
-				   const struct zapi_svc_vrrp_key *b);
 extern enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient);
-extern int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_binding *b);
-extern int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding *b);
-extern enum zclient_send_status zapi_svc_vrrp_state_send(struct zclient *zclient,
-							 const struct zapi_svc_vrrp_state *st);
-extern int zapi_svc_vrrp_state_decode(struct stream *s, struct zapi_svc_vrrp_state *st);
-
 #define ZAPI_VRRP_NAMSIZ 256
 /* An IPv6 election can elect for IPv4 too, with another MAC */
 #define ZAPI_VRRP_LEGS 2

@@ -26,8 +26,8 @@
 
 #include "vrrp.h"
 #include "vrrp_backend.h"
+#include "vrrp_words.h"
 #include "vrrp_debug.h"
-#include "vrrp_services.h"
 #include "vrrp_vty.h"
 #include "vrrp_zebra.h"
 
@@ -62,11 +62,9 @@ static void sighup(void)
 	zlog_info("SIGHUP received and ignored");
 }
 
-/* SIGINT / SIGTERM handler. */
-static void __attribute__((noreturn)) sigint(void)
+/* Each run has its last word, or there is no zebra to say one */
+static void vrrp_ends(void)
 {
-	zlog_notice("Terminating on signal");
-
 	vrrp_fini();
 	vrrp_zebra_terminate();
 	vrf_terminate();
@@ -74,6 +72,14 @@ static void __attribute__((noreturn)) sigint(void)
 	frr_fini();
 
 	exit(0);
+}
+
+/* SIGINT / SIGTERM handler. zebra closes the devices before vrrpd says goodbye */
+static void sigint(void)
+{
+	zlog_notice("Terminating on signal");
+
+	vrrp_words_end(vrrp_ends);
 }
 
 /* SIGUSR1 handler. */
@@ -103,13 +109,8 @@ struct frr_signal_t vrrp_signals[] = {
 
 static const struct frr_yang_module_info *const vrrp_yang_modules[] = { VRRP_YANG_MODULES };
 
-/* Besides the policy roots, see vrrp_backend.h */
-static const char *const vrrp_mgmt_config_xpaths[] = { VRRP_CONFIG_XPATHS };
-
-static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {
-	.config_xpaths = vrrp_mgmt_config_xpaths,
-	.nconfig_xpaths = array_size(vrrp_mgmt_config_xpaths),
-};
+/* The policy roots alone: the virtual routers are zebra's, which says what to run */
+static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {};
 
 /* clang-format off */
 FRR_DAEMON_INFO(vrrpd, VRRP,
@@ -127,7 +128,7 @@ FRR_DAEMON_INFO(vrrpd, VRRP,
 	/* mgmtd reads vrrpd's file (python/mgmt_backends.py, "owned") */
 	.flags = FRR_NO_SPLIT_CONFIG,
 
-	/* the access- and prefix-lists and the vrrp sets come from mgmtd */
+	/* the access- and prefix-lists come from mgmtd */
 	.mgmt_backend = &vrrp_mgmt_backend,
 );
 /* clang-format on */

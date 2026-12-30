@@ -16,12 +16,7 @@
 #include "lib/vrf.h"
 
 #include "vrrp.h"
-#include "vrrp_services.h"
 
-#define VRRP_YANG_MODULES                                                                         \
-	&frr_filter_info, &frr_vrf_info, &frr_interface_info, &frr_services_vrrpd_info
-
-/* The sets of redundancy-mode vrrp */
-#define VRRP_CONFIG_XPATHS VRRP_SERVICES_CONFIG_XPATHS
+#define VRRP_YANG_MODULES &frr_filter_info, &frr_vrf_info, &frr_interface_info
 
 #endif /* __VRRP_BACKEND_H__ */
