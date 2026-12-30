@@ -14,7 +14,7 @@ key chain OSPF
  exit
 exit
 !
-ip router-id 10.255.0.1
+ip router-id 10.255.0.11
 ip forwarding
 ipv6 forwarding
 !
@@ -70,6 +70,7 @@ exit-vrf
 interface lo
  ip address 10.255.0.1/32
  ip ospf area 0
+ ip pim
 exit
 !
 interface r1-eth0
@@ -117,7 +118,6 @@ router bgp 65001
 exit
 !
 router ospf
- ospf router-id 10.255.0.1
  redistribute static route-map TO-OSPF
 exit
 !
