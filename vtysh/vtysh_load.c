@@ -489,19 +489,19 @@ bool vtysh_load_input_whole(const char *data, size_t len)
 	return !len || !memchr(data, '\0', len);
 }
 
-bool vtysh_load_input_refused(const char *path, const char *data, size_t len, char *why,
-			      size_t size)
+enum vtysh_input_answer vtysh_load_input_ask(const char *path, const char *data, size_t len,
+					     char *why, size_t size)
 {
 	struct policy_file_old old;
 
 	if (!vtysh_load_input_whole(data, len)) {
 		snprintfrr(why, size,
 			   "Could not read the configuration file %s: it holds a NUL byte", path);
-		return true;
+		return VTYSH_INPUT_NOT_READ;
 	}
 	if (policy_file_ask(data, len, &old) == POLICY_FILE_OLD_FORMAT) {
 		policy_file_say(why, size, path, path, &old);
-		return true;
+		return VTYSH_INPUT_OLD_FORMAT;
 	}
-	return false;
+	return VTYSH_INPUT_TAKEN;
 }

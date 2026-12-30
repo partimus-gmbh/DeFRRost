@@ -1305,27 +1305,30 @@ static bool check_input_refused(void)
 		const char *data;
 		size_t len;
 		const char *why;
+		enum vtysh_input_answer answer;
 	} cases[] = {
 		{ "", 0, NULL },
 		{ "interface lo\nyang-config json\n{\"frr-policy:policy\": {}}\n", 0, NULL },
 		/* a name in front of the section is a word of a line */
 		{ "! \"import-route-map\": \"A\"\nyang-config json\n{}\n", 0, NULL },
 		{ "interface lo\n\0", 14,
-		  "Could not read the configuration file /etc/frr/frr.conf: it holds a NUL byte" },
+		  "Could not read the configuration file /etc/frr/frr.conf: it holds a NUL byte",
+		  VTYSH_INPUT_NOT_READ },
 		{ OLD_INPUT, 0,
 		  "/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 3). Nothing of it was loaded.\n"
-		  "Convert it with: frr-convert /etc/frr/frr.conf" },
+		  "Convert it with: frr-convert /etc/frr/frr.conf",
+		  VTYSH_INPUT_OLD_FORMAT },
 	};
 	unsigned long hits = 0;
 	char why[1024];
 
 	for (size_t i = 0; i < array_size(cases); i++) {
 		const size_t len = cases[i].len ?: strlen(cases[i].data);
-		const bool want = !!cases[i].why;
-		bool refused = vtysh_load_input_refused("/etc/frr/frr.conf", cases[i].data, len,
-							why, sizeof(why));
+		enum vtysh_input_answer answer = vtysh_load_input_ask("/etc/frr/frr.conf",
+								      cases[i].data, len, why,
+								      sizeof(why));
 
-		if (refused != want || (want && !strmatch(why, cases[i].why))) {
+		if (answer != cases[i].answer || (cases[i].why && !strmatch(why, cases[i].why))) {
 			if (!hits)
 				printf("  first: case %zu\n", i);
 			hits++;

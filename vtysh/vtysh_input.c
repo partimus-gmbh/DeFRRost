@@ -10,7 +10,6 @@
 #include "command.h"
 #include "memory.h"
 #include "vtysh/vtysh_input.h"
-#include "vtysh/vtysh_load.h"
 
 int vtysh_input_read(const char *path, struct vtysh_input *in)
 {
@@ -19,6 +18,7 @@ int vtysh_input_read(const char *path, struct vtysh_input *in)
 	FILE *fp;
 
 	in->len = 0;
+	in->answer = VTYSH_INPUT_NOT_READ;
 	fp = fopen(path, "r");
 	if (fp == NULL) {
 		fprintf(stderr, "%% Can't open configuration file %s due to '%s'.\n", path,
@@ -41,12 +41,22 @@ int vtysh_input_read(const char *path, struct vtysh_input *in)
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	fclose(fp);
-	if (vtysh_load_input_refused(path, in->data, in->len, why, sizeof(why))) {
+	in->answer = vtysh_load_input_ask(path, in->data, in->len, why, sizeof(why));
+	if (in->answer != VTYSH_INPUT_TAKEN) {
 		fprintf(stderr, "%% %s\n", why);
 		XFREE(MTYPE_TMP, in->data);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	return CMD_SUCCESS;
+}
+
+enum vtysh_input_answer vtysh_input_check(const char *path)
+{
+	struct vtysh_input in = {};
+
+	vtysh_input_read(path, &in);
+	XFREE(MTYPE_TMP, in.data);
+	return in.answer;
 }
 
 /* A stream over the input; an empty one has no bytes to give fmemopen(). */
