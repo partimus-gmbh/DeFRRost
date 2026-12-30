@@ -72,6 +72,7 @@ for case in [
     "the same with one that did not run before",
     "the same with one that does not run after",
     "the same with one that never runs",
+    "what runs and what does not is what zebra said last, in each order",
     "a group is shown by the name that it is configured with",
     "two gateways without an interface are shown",
     "one that runs nothing is in Initialize",

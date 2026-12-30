@@ -1361,6 +1361,7 @@ static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES
 /* ---- the groups of frr-vrrp ---- */
 
 #define PLAIN	10
+#define ANEW	11 /* the ifindex of one that was made anew */
 #define VRF_RED 14
 #define GROUP(interface, id, more)                                                                \
 	"{\"interface\":\"" interface "\",\"group-id\":" #id "," more "}"
@@ -1388,20 +1389,25 @@ static void groups_are(const char *list)
 }
 
 /* An interface that is no bridge's */
-static void plain_new(const char *name)
+static void plain_new_at(ifindex_t at, const char *name)
 {
 	next_name = name;
-	kdev[PLAIN].there = kdev[PLAIN].no_bridge = true;
-	if_new(PLAIN, ZEBRA_IF_OTHER)->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	kdev[at].there = kdev[at].no_bridge = true;
+	if_new(at, ZEBRA_IF_OTHER)->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
 	next_name = NULL;
-	svi_address(PLAIN, "10.0.0.2/24");
-	svi_address(PLAIN, "fe80::2/64");
+	svi_address(at, "10.0.0.2/24");
+	svi_address(at, "fe80::2/64");
 	zsvc_irb_devices_schedule();
 }
 
-static void plain_gone(void)
+static void plain_new(const char *name)
 {
-	struct interface *ifp = kdev[PLAIN].ifp;
+	plain_new_at(PLAIN, name);
+}
+
+static void plain_gone_at(ifindex_t at)
+{
+	struct interface *ifp = kdev[at].ifp;
 	struct connected *c;
 
 	while ((c = if_connected_first(ifp->connected))) {
@@ -1409,9 +1415,14 @@ static void plain_gone(void)
 		connected_free(&c);
 	}
 	for (unsigned int i = MADE; i < DEVS; i++)
-		if (kdev[i].there && kdev[i].parent == PLAIN)
+		if (kdev[i].there && kdev[i].parent == at)
 			dev_gone(i);
-	dev_gone(PLAIN);
+	dev_gone(at);
+}
+
+static void plain_gone(void)
+{
+	plain_gone_at(PLAIN);
 }
 
 /* The bridge domain has no set with an address, a MAC or a number any more */
@@ -1574,6 +1585,40 @@ static void a_group_by_name(void)
 	plain_gone();
 	groups_are("");
 	(void)rest();
+}
+
+/*
+ * vrrpd finds what does not run by the name of the election alone: there is one entry for each
+ * name, it is told again with another interface, and nothing is said of the one before
+ */
+static void a_group_that_waits_moves(void)
+{
+	begin_groups(false);
+	plain_new("eth0");
+	groups_are(GROUP("eth0", 10, "\"admin-state\":\"disable\"," G4));
+	(void)rest();
+	n_idle_said = 0;
+	plain_gone_at(PLAIN);
+	plain_new_at(ANEW, "eth0");
+	result("an interface made anew under a group that waits: one word, with the new one",
+	       rest() && n_idle_said == 1 && darr_len(idle) == 1 && idle[0].parent == ANEW);
+	n_idle_said = 0;
+	plain_gone_at(ANEW);
+	result("the same while it is away: one word without an interface",
+	       rest() && n_idle_said == 1 && darr_len(idle) == 1 && !idle[0].parent);
+	plain_new("eth0");
+	result("and one when it is there again",
+	       rest() && n_idle_said == 2 && darr_len(idle) == 1 && idle[0].parent == PLAIN);
+	groups_are(GROUP("eth0", 10, G4));
+	(void)group_elects(PLAIN, 10, true);
+	n_idle_said = 0;
+	plain_gone_at(PLAIN);
+	plain_new_at(ANEW, "eth0");
+	result("under one that runs: no word but of the runs",
+	       group_elects(ANEW, 10, true) && darr_len(runs) == 1 && !n_idle_said);
+	groups_are("");
+	plain_gone_at(ANEW);
+	result("and none is left", rest() && !darr_len(idle) && !darr_len(runs));
 }
 
 static void a_group_and_a_set(void)
@@ -2173,6 +2218,7 @@ int main(int argc, char **argv)
 	place_changes(true);
 	a_group();
 	a_group_by_name();
+	a_group_that_waits_moves();
 	a_group_and_a_set();
 	a_group_and_a_set_of_ipv6();
 	a_group_from_a_set();

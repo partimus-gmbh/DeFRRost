@@ -708,6 +708,172 @@ static void groups_made_anew(void)
 	       each_order(AF_INET, false, false) && each_order(AF_INET6, false, false), "");
 }
 
+/*
+ * What zebra can say of one election while its group's interface changes: a run at a time on an
+ * interface, and one entry of what does not run for the name, which is told again with another
+ * interface and ends by the name alone
+ */
+enum turn { RUN_A, RUN_B, END_A, END_B, IDLE_A, IDLE_B, IDLE_END, TURNS };
+
+#define MOST_TURNS 7
+
+/* What there is by the words so far. 0: nothing, else when it was said */
+struct course {
+	unsigned int run[2], idle[2];
+	bool told; /* zebra has an entry of what does not run */
+};
+
+static bool may_say(const struct course *c, enum turn t)
+{
+	switch (t) {
+	case RUN_A:
+	case RUN_B:
+		return !c->run[t - RUN_A];
+	case END_A:
+	case END_B:
+		return c->run[t - END_A];
+	case IDLE_A:
+	case IDLE_B:
+		return !c->run[t - IDLE_A];
+	case IDLE_END:
+		return c->told;
+	case TURNS:
+		break;
+	}
+	return false;
+}
+
+static void says(struct course *c, enum turn t, unsigned int when)
+{
+	const unsigned int at = t % 2;
+
+	parent = t == IDLE_END ? 0 : PARENT + at;
+	switch (t) {
+	case RUN_A:
+	case RUN_B:
+		word(ZAPI_VRRP_RUN, 50 + at, AF_INET, 5, false);
+		c->run[at] = when;
+		c->idle[0] = c->idle[1] = 0;
+		break;
+	case END_A:
+	case END_B:
+		word(when % 2 ? ZAPI_VRRP_HELD : ZAPI_VRRP_SHUT, 50 + at, AF_INET, 5, true);
+		c->run[at] = 0;
+		break;
+	case IDLE_A:
+	case IDLE_B:
+		word(ZAPI_VRRP_IDLE, 0, AF_INET, 5, false);
+		c->idle[at] = when;
+		c->idle[!at] = 0;
+		c->told = true;
+		break;
+	case IDLE_END:
+		word(ZAPI_VRRP_IDLE, 0, AF_INET, 5, true);
+		c->idle[0] = c->idle[1] = 0;
+		c->told = false;
+		break;
+	case TURNS:
+		break;
+	}
+}
+
+/* Each entry of the election is one that was said and goes on, and none is missing */
+static bool as_said(const struct course *c, bool beside)
+{
+	const struct vrrp_vrouter *shown = vrrp_group_find("eth0", 5);
+	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
+	unsigned int want = 0, there = 0, last = 0, is = 0;
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+	bool ok = true;
+
+	for (unsigned int at = 0; at < 2; at++) {
+		want += !!c->run[at] + !!c->idle[at];
+		last = MAX(last, MAX(c->run[at], c->idle[at]));
+	}
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		const unsigned int at = vr->v4->parent - PARENT;
+		unsigned int when;
+
+		if (!vr->v4->number && !vr->v4->shut[0])
+			continue;
+		there++;
+		when = at > 1 ? 0 : vr->v4->number ? c->run[at] : c->idle[at];
+		ok = ok && when && !(vr->v4->number && vr->v4->shut[0]) &&
+		     (!vr->v4->number || vr->v4->number == 50 + at);
+		if (vr == shown)
+			is = when;
+	}
+	list_delete(&vrs);
+	/* with the other family beside it the group is two for a while, and the later one is shown */
+	return ok && there == want && (beside || is == last);
+}
+
+/* The words in the order that the digits of nr have. 0: zebra does not say that, -1: wrong */
+static int one_course(unsigned int nr, ifindex_t beside)
+{
+	struct course c = {};
+	bool ok = true;
+
+	for (unsigned int i = 0, rest = nr; i < MOST_TURNS; i++, rest /= TURNS) {
+		const enum turn t = rest % TURNS;
+
+		if (!may_say(&c, t))
+			return 0;
+		if (t <= RUN_B)
+			c.run[t] = 1;
+		else if (t <= END_B)
+			c.run[t - END_A] = 0;
+		else
+			c.told = t != IDLE_END;
+	}
+	group = "eth0";
+	parent = beside;
+	if (beside)
+		word(ZAPI_VRRP_RUN, 60, AF_INET6, 5, false);
+	c = (struct course){};
+	for (unsigned int i = 0, rest = nr; i < MOST_TURNS; i++, rest /= TURNS) {
+		says(&c, rest % TURNS, i + 1);
+		ok = ok && as_said(&c, beside);
+	}
+	for (enum turn t = END_A; t <= END_B; t++)
+		if (may_say(&c, t))
+			says(&c, t, MOST_TURNS + 1);
+	if (c.told)
+		says(&c, IDLE_END, MOST_TURNS + 1);
+	parent = beside;
+	if (beside)
+		word(ZAPI_VRRP_SHUT, 60, AF_INET6, 5, true);
+	ok = ok && none();
+	group = NULL;
+	parent = PARENT;
+	said[0] = '\0';
+	return ok ? 1 : -1;
+}
+
+/* An election runs or does not, on one interface and on another one of the same name */
+static void idle_in_each_order(void)
+{
+	unsigned int all = 1, n_courses = 0, bad = 0;
+
+	for (unsigned int i = 0; i < MOST_TURNS; i++)
+		all *= TURNS;
+	for (unsigned int nr = 0; nr < all; nr++) {
+		for (unsigned int i = 0; i < 3; i++) {
+			const int is = one_course(nr, i ? PARENT + i - 1 : 0);
+
+			if (!is)
+				break;
+			n_courses++;
+			if (is < 0 && !bad++)
+				printf("  course %u, the other family %u\n", nr, i);
+		}
+	}
+	printf("  %u courses, %u wrong\n", n_courses, bad);
+	result("what runs and what does not is what zebra said last, in each order",
+	       !bad && n_courses > 10000, "");
+}
+
 /* The interface has another name before zebra has ended what runs for the old one */
 static void group_renamed(void)
 {
@@ -941,6 +1107,7 @@ int main(int argc, char **argv)
 	a_master();
 	groups();
 	groups_made_anew();
+	idle_in_each_order();
 	group_renamed();
 	not_running();
 	word(ZAPI_VRRP_RUN, 3, AF_INET, 2, false);
