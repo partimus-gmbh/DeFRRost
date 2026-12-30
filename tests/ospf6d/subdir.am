@@ -59,3 +59,17 @@ tests_ospf6d_test_ospf6_routemap_object_SOURCES = \
 	tests/lib/routemap_takers.h \
 	# end
 EXTRA_DIST += tests/ospf6d/test_ospf6_routemap_object.py
+
+# the conditions and actions of ospf6d for a policy
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_clauses
+endif
+tests_ospf6d_test_ospf6_policy_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_ospf6d_test_ospf6_policy_clauses_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_clauses.c \
+	tests/lib/policy_rows.h \
+	ospf6d/ospf6_policy_clauses.c \
+	# end
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_clauses.py
