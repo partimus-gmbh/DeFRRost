@@ -2747,19 +2747,16 @@ static bool bgp_advmap_apply(struct route_map *amap, struct peer *peer, struct p
 			     struct bgp_dest *dest, struct bgp_path_info *pi,
 			     const struct prefix *p, struct attr *attr)
 {
-	struct bgp_path_info match_path, set_path;
-	struct bgp_path_info_extra match_extra, set_extra;
-	struct attr match_attr;
+	struct bgp_policy_object match, set;
 	route_map_result_t ret;
 
-	bgp_attr_dup_into(&match_attr, pi->attr);
-	RESET_FLAG(match_attr.rmap_change_flags);
-	prep_for_rmap_apply(&match_path, &match_extra, dest, pi, pi->peer, NULL, &match_attr);
-	prep_for_rmap_apply(&set_path, &set_extra, dest, pi, peer, from, attr);
+	bgp_policy_object_make(&match, dest, pi, pi->peer, NULL, pi->attr);
+	RESET_FLAG(match.attr.rmap_change_flags);
+	bgp_policy_object_over(&set, dest, pi, peer, from, attr);
 	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
-	ret = route_map_apply_ext(amap, p, &match_path, &set_path, NULL);
+	ret = route_map_apply_ext(amap, p, &match.path, &set.path, NULL);
 	peer->rmap_type = 0;
-	bgp_attr_flush(&match_attr);
+	bgp_policy_object_drop(&match);
 	return ret == RMAP_PERMITMATCH;
 }
 
@@ -2769,11 +2766,11 @@ bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct bgp_de
 	struct attr attr;
 	bool permits;
 
-	bgp_attr_dup_into(&attr, pi->attr);
+	bgp_attr_working_copy(&attr, pi->attr);
 	RESET_FLAG(attr.rmap_change_flags);
 	permits = bgp_advmap_apply(amap, peer, pi->peer, dest, pi, bgp_dest_get_prefix(dest),
 				   &attr);
-	bgp_attr_flush(&attr);
+	bgp_attr_working_copy_drop(&attr);
 	return permits;
 }
 
@@ -3117,7 +3114,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	}
 
 	/* For modify attribute, copy it to temporary structure. */
-	bgp_attr_dup_into(attr, piattr);
+	bgp_attr_working_copy(attr, piattr);
 
 	/* don't confuse inbound and outbound setting */
 	RESET_FLAG(attr->rmap_change_flags);
@@ -3250,55 +3247,49 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	if (amap) {
 		struct attr amap_attr;
 
-		bgp_attr_dup_into(&amap_attr, attr);
+		bgp_attr_working_copy(&amap_attr, attr);
 		in_amap = bgp_advmap_apply(amap, peer, from, dest, pi, p, &amap_attr);
 		if (in_amap && filter->advmap.update_type == UPDATE_TYPE_WITHDRAW) {
-			bgp_attr_flush(&amap_attr);
+			bgp_attr_working_copy_drop(&amap_attr);
 			return false;
 		}
-		if (in_amap && !(ibgp_to_ibgp &&
-				 !CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY))) {
-			/* attr holds only interned parts of piattr here */
-			bgp_attr_extra_discard(attr);
-			*attr = amap_attr;
-		} else
-			bgp_attr_flush(&amap_attr);
+		if (in_amap &&
+		    !(ibgp_to_ibgp && !CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)))
+			bgp_attr_working_copy_take(attr, &amap_attr);
+		else
+			bgp_attr_working_copy_drop(&amap_attr);
 	}
 
 	/* Route map & unsuppress-map apply. */
 	if (!in_amap && (ROUTE_MAP_OUT_NAME(filter) || bgp_path_suppressed(pi))) {
-		struct bgp_path_info rmap_path = {0};
-		struct bgp_path_info_extra dummy_rmap_path_extra;
-		struct attr dummy_attr = {0};
+		struct bgp_policy_object asked;
+		bool reflected;
 
-		/* Fill temp path_info.
+		/*
 		 * Inject the peer structure of the source peer (from).
 		 * This is useful for e.g. `match peer ...` in outgoing
 		 * direction.
-		 */
-		prep_for_rmap_apply(&rmap_path, &dummy_rmap_path_extra, dest, pi, peer, from, attr);
-
-		/*
+		 *
 		 * The route reflector is not allowed to modify the attributes
-		 * of the reflected IBGP routes unless explicitly allowed.
+		 * of the reflected IBGP routes unless explicitly allowed: the
+		 * map sets a copy then, which goes with the question.
 		 */
-		if ((from->sort == BGP_PEER_IBGP && peer->sort == BGP_PEER_IBGP)
-		    && !CHECK_FLAG(bgp->flags,
-				   BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
-			bgp_attr_dup_into(&dummy_attr, attr);
-			bgp_path_info_attr_init(&rmap_path, &dummy_attr);
-		}
+		reflected = from->sort == BGP_PEER_IBGP && peer->sort == BGP_PEER_IBGP &&
+			    !CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
+		if (reflected)
+			bgp_policy_object_make(&asked, dest, pi, peer, from, attr);
+		else
+			bgp_policy_object_over(&asked, dest, pi, peer, from, attr);
 
 		SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
 
 		if (bgp_path_suppressed(pi))
-			ret = route_map_apply(UNSUPPRESS_MAP(filter), p,
-					      &rmap_path);
+			ret = route_map_apply(UNSUPPRESS_MAP(filter), p, &asked.path);
 		else
-			ret = route_map_apply(ROUTE_MAP_OUT(filter), p,
-					      &rmap_path);
+			ret = route_map_apply(ROUTE_MAP_OUT(filter), p, &asked.path);
 
-		bgp_attr_flush(&dummy_attr);
+		if (reflected)
+			bgp_policy_object_drop(&asked);
 		peer->rmap_type = 0;
 
 		if (ret == RMAP_DENYMATCH) {
@@ -3313,7 +3304,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				 bgp_path_suppressed(pi) ? UNSUPPRESS_MAP_NAME(filter)
 							 : ROUTE_MAP_OUT_NAME(filter));
 
-			bgp_attr_flush(rmap_path.attr);
+			bgp_attr_working_copy_drop(attr);
 			return false;
 		}
 	}
