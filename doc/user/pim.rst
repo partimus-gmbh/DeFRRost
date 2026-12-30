@@ -107,7 +107,8 @@ PIM Routers
 
    Configure the router to advertise itself as a candidate PIM-SM RP via AutoRP.
    The supported groups can be defined as a single group range, or multiple
-   group ranges can be defined via a prefix list.
+   group ranges can be defined via a prefix list of ``/policy``. The ranges are the
+   prefixes of the list.
 
 .. clicmd:: autorp announce {scope (1-255) | interval (1-65535) | holdtime (0-65535)}
 
@@ -186,18 +187,15 @@ PIM Routers
 .. clicmd:: register-accept-list PLIST
 
    When PIM receives a register packet the source of the packet will be compared
-   to the prefix-list specified, PLIST, and if a permit is received normal
-   processing continues.  If a deny is returned for the source address of the
-   register packet a register stop message is sent to the source.
+   to the prefix list specified, PLIST. If it is in the list normal
+   processing continues.  If it is not, a register stop message is sent to the source.
 
 .. clicmd:: spt-switchover infinity-and-beyond [prefix-list PLIST]
    :daemon: pim
 
-   On the last hop router if it is desired to not switch over to the SPT tree
-   configure this command. Optional parameter prefix-list can be use to control
-   which groups to switch or not switch. If a group is PERMIT as per the
-   PLIST, then the SPT switchover does not happen for it and if it is DENY,
-   then the SPT switchover happens. This command is VRF-aware.
+   On the last hop router if it is desired to not switch over to the SPT tree configure this
+   command. The optional prefix list says for which groups: for a group in PLIST the SPT
+   switchover does not happen, for any other it does. This command is VRF-aware.
 
 .. clicmd:: ecmp
 
@@ -255,24 +253,33 @@ PIM Routers
 .. clicmd:: ssm prefix-list WORD
    :daemon: pim
 
-   Specify a range of group addresses via a prefix-list that forces PIM to
+   Specify a range of group addresses via a prefix list that forces PIM to
    never do SM over. This command is VRF-aware.
 
 .. clicmd:: join-filter route-map RMAP_NAME
 
-   Specify a route-map name to use for filtering incoming PIM joins.
+   Only the PIM joins that the policy statement RMAP_NAME of ``/policy`` accepts are taken. A
+   policy that is not there takes none.
 
-   The following route-map match statements can be used:
+   The policy asks for the source and the group with ``from multicast``, and it only
+   decides, see :ref:`policy-multicast`. This takes joins for 239.1.0.0/16 from one source,
+   and all others for 232.0.0.0/8::
 
-   * match ip multicast-group A.B.C.D
+      /configure policy prefix-list "SITE-GROUPS" prefix 239.1.0.0/16 orlonger
+      /configure policy prefix-list "SSM-GROUPS" prefix 232.0.0.0/8 orlonger
+      /configure policy policy-statement "JOINS"
+      entry "site" from multicast group-prefix-list "SITE-GROUPS"
+      entry "site" from multicast source-address 10.0.20.2
+      entry "site" action type accept
+      entry "ssm" from multicast group-prefix-list "SSM-GROUPS"
+      entry "ssm" action type accept
+      default-action type reject
+      commit
 
-   * match ip multicast-group prefix-list IPV4-PREFIX-LIST
+   .. code-block:: frr
 
-   * match ip multicast-source A.B.C.D
-
-   * match ip multicast-source prefix-list IPV4-PREFIX-LIST
-
-   * match multicast-interface INTERFACE-NAME
+      router pim
+       join-filter route-map JOINS
 
 .. clicmd:: rpf-lookup-mode MODE [group-list PREFIX_LIST] [source-list PREFIX_LIST]
 
@@ -326,6 +333,26 @@ PIM Routers
    Disable the PIM instance while retaining all configuration and remove
    all state.
 
+
+.. _pim-prefix-lists:
+
+Prefix Lists of PIM
+===================
+
+The commands above and below name prefix lists of ``/policy``, see
+:ref:`policy-prefix-list`. A name whose list is not there matches nothing. A list says which
+addresses are in it, and not which are denied.
+
+Write a range of groups or sources with ``orlonger``::
+
+   /configure policy prefix-list "GROUPS" prefix 239.0.0.0/8 orlonger
+   commit
+
+This means the same at every command. Most of them, and the conditions ``group-prefix-list``
+and ``source-prefix-list`` of a policy, look at the prefix of an entry alone and take each
+address in it, also where the entry says ``exact``. ``rpf-lookup-mode`` and
+``ip pim allow-rp`` compare the address as a prefix of full length, so ``239.0.0.0/8 exact``
+takes none there.
 
 .. _pim-global-configuration:
 
@@ -425,8 +452,8 @@ keyword at the end.
    address for that group. The RP specified in the source list entry is ignored
    and our RP address is used to join that group.
 
-   Optionally, a prefix-list may be specified; only RP addresses permitted by
-   this prefix-list will be accepted.
+   Optionally, a prefix list may be specified; only RP addresses in this list will be
+   accepted.
 
 .. clicmd:: ip pim bsm
 
@@ -485,13 +512,13 @@ keyword at the end.
 
    ``dm``
    Dense mode. All groups are forwarded following PIM-DM protocol only.
-   If a dm prefix-list is configured, then groups not matching the prefix
+   If a dm prefix list is configured, then groups not matching the prefix
    list will not be forwarded.
 
    ``sm-dm``
    Sparse-dense mode. If a group has a RP discovered/configured, then
    it is forwarded using PIM-SM (even if the RP is currently unreachable),
-   otherwise it is forwarded using PIM-DM. If a dm prefix-list is configured,
+   otherwise it is forwarded using PIM-DM. If a dm prefix list is configured,
    then groups not matching the list will still be forwarded using PIM-SM
    even if no RP is available.
 
@@ -509,15 +536,15 @@ keyword at the end.
 
 .. clicmd:: ip pim dm prefix-list PREFIX_LIST
 
-   Limit dense mode multicast to the range configured with prefix-list. By default
+   Limit dense mode multicast to the groups in the prefix list. By default
    there is no limit. This is primarily used for interfaces in sparse-dense mode to
    limit which groups are forwarded in dense mode when no RP is available for the group.
    If this list is configured and an interface is in dense mode only, it will not forward
-   groups that do not match the prefix list.
+   groups that are not in the prefix list.
 
 .. clicmd:: ip pim allowed-neighbors prefix-list PREFIX_LIST
 
-   Only establish sessions with PIM neighbors allowed by the prefix-list.
+   Only establish sessions with PIM neighbors whose address is in the prefix list.
 
 .. clicmd:: ip pim use-source A.B.C.D
 
@@ -559,86 +586,66 @@ keyword at the end.
 
 .. clicmd:: ip igmp proxy route-map ROUTE-MAP
 
-   Apply a route-map to filter which multicast (S,G) entries are forwarded
-   via IGMP proxy on this interface. Only groups permitted by the route-map
-   will be proxied; all others are silently dropped.
+   Only the multicast (S,G) entries that the policy statement ROUTE-MAP of ``/policy``
+   accepts are proxied on this interface. All others are silently dropped.
 
    This is evaluated at proxy join time: on initial proxy setup
    (``ip igmp proxy``) and each time a new IGMP report arrives on another
-   interface. Changing the route-map takes effect on the next proxy
+   interface. A changed policy takes effect on the next proxy
    enable/disable cycle.
 
-   The following ``match`` statements are supported:
-
-   * ``match ip multicast-group A.B.C.D``
-   * ``match ip multicast-group prefix-list PREFIX-LIST``
-   * ``match ip multicast-source A.B.C.D``
-   * ``match ip multicast-source prefix-list PREFIX-LIST``
-   * ``match multicast-interface INTERFACE-NAME``
-   * ``match multicast-source-interface INTERFACE-NAME``
-
-   ``match multicast-source-interface`` matches against the inbound
-   interface for the filter decision. In a proxy filter that is the
-   interface where the IGMP/MLD report was **received** (the
-   upstream/listener-facing interface), which is distinct from the proxy
-   output interface. In a regular ``ip/ipv6 igmp/mld route-map`` (or a
-   PIM ``join-filter``) it is the interface processing the report or
-   join, in which case it behaves the same as ``match multicast-interface``.
+   The conditions are those below ``from multicast``, see :ref:`policy-multicast`.
+   ``source-interface`` is the interface where the IGMP/MLD report was
+   **received** (the upstream/listener-facing interface), which is distinct from
+   the proxy output interface. In a filter of IGMP or MLD reports and in a PIM
+   ``join-filter`` it is the interface processing the report or
+   join, in which case it is the same as ``interface``.
 
    This allows filtering proxy joins per source interface::
 
-      route-map PROXY_FILTER permit 10
-       match multicast-source-interface eth0
+      /configure policy policy-statement "PROXY-ETH0" entry "eth0" from multicast source-interface eth0
+      /configure policy policy-statement "PROXY-ETH0" entry "eth0" action type accept
+      commit
+
+   .. code-block:: frr
 
       interface eth1
        ip igmp proxy
-       ip igmp proxy route-map PROXY_FILTER
+       ip igmp proxy route-map PROXY-ETH0
 
    With this configuration, only groups reported on ``eth0`` are proxied
    out ``eth1``.
 
    **Indirect IGMPv2 vs IGMPv3 filtering**
 
-   There is no explicit ``match igmp-version`` condition, but IGMP version
+   There is no condition for the IGMP version, but it
    can be distinguished indirectly through the source address:
 
    * IGMPv2 joins and IGMPv3 ASM ``(*,G)`` reports both produce entries
      with source ``0.0.0.0`` (wildcard).
    * IGMPv3 SSM ``(S,G)`` reports carry a specific non-zero source address.
 
-   To proxy **only** IGMPv3 SSM joins (deny any-source entries)::
+   To proxy **only** IGMPv3 SSM joins, reject any-source entries and accept the
+   rest::
 
-      ip prefix-list ANY_SOURCE seq 5 permit 0.0.0.0/32
+      /configure policy policy-statement "PROXY-SSM-ONLY" entry "any-source" from multicast source-address 0.0.0.0
+      /configure policy policy-statement "PROXY-SSM-ONLY" entry "any-source" action type reject
+      /configure policy policy-statement "PROXY-SSM-ONLY" default-action type accept
+      commit
 
-      route-map PROXY_SSM_ONLY deny 10
-       match ip multicast-source prefix-list ANY_SOURCE
-      route-map PROXY_SSM_ONLY permit 20
+   To proxy **only** ASM / IGMPv2-style ``(*,G)`` entries, accept these and
+   nothing else::
 
-      interface eth1
-       ip igmp proxy
-       ip igmp proxy route-map PROXY_SSM_ONLY
+      /configure policy policy-statement "PROXY-ASM-ONLY" entry "any-source" from multicast source-address 0.0.0.0
+      /configure policy policy-statement "PROXY-ASM-ONLY" entry "any-source" action type accept
+      commit
 
-   To proxy **only** ASM / IGMPv2-style ``(*,G)`` entries (deny SSM)::
+   To proxy only groups in 239.0.0.0/8::
 
-      ip prefix-list ANY_SOURCE seq 5 permit 0.0.0.0/32
-
-      route-map PROXY_ASM_ONLY permit 10
-       match ip multicast-source prefix-list ANY_SOURCE
-
-      interface eth1
-       ip igmp proxy
-       ip igmp proxy route-map PROXY_ASM_ONLY
-
-   Example — proxy only groups in 239.0.0.0/8::
-
-      ip prefix-list PROXY_GROUPS seq 5 permit 239.0.0.0/8 le 32
-
-      route-map PROXY_FILTER permit 10
-       match ip multicast-group prefix-list PROXY_GROUPS
-
-      interface eth1
-       ip igmp proxy
-       ip igmp proxy route-map PROXY_FILTER
+      /configure policy prefix-list "PROXY-GROUPS" prefix 239.0.0.0/8 orlonger
+      /configure policy policy-statement "PROXY-FILTER" entry "groups" from multicast group-prefix-list "PROXY-GROUPS"
+      /configure policy policy-statement "PROXY-FILTER" entry "groups" action type accept
+      commit
 
 .. clicmd:: ip igmp immediate-leave
 
@@ -667,21 +674,24 @@ keyword at the end.
 
 .. clicmd:: ip multicast boundary oil WORD
 
-   Set a PIM multicast boundary, based upon the WORD prefix-list. If a PIM join
-   or IGMP report is received on this interface and the group is denied by the
-   prefix-list, PIM will ignore the join or report.
+   Set a PIM multicast boundary, based upon the prefix list WORD of ``/policy``. If a PIM join
+   or IGMP report is received on this interface and the group is not in the list, PIM will
+   ignore the join or report::
+
+      /configure policy prefix-list "BOUNDARY" prefix 232.1.1.1/32 exact
+      /configure policy prefix-list "BOUNDARY" prefix 239.0.0.0/8 orlonger
+      commit
 
    .. code-block:: frr
 
-      prefix-list multicast-acl seq 5 permit 232.1.1.1/32
-      prefix-list multicast-acl seq 10 deny 232.1.1.0/24
-      prefix-list multicast-acl seq 15 permit any
-      !
       interface r1-eth0
        ip pim
        ip igmp
-       ip multicast boundary oil multicast-acl
+       ip multicast boundary oil BOUNDARY
       exit
+
+   A list has no ``deny``. For all groups but some, write the prefixes that are left
+   (:ref:`policy-prefix-list`), or use an access list with the command below.
 
 .. clicmd:: ip multicast boundary ACCESS-LIST
 
@@ -691,9 +701,8 @@ keyword at the end.
 
    To filter on both source and group, the extended access-list syntax must be used.
 
-   If both a prefix-list and access-list are configured for multicast boundaries,
-   the prefix-list will be evaluated first (and must have a terminating "permit any"
-   in order to also evaluate against the access-list).
+   If both a prefix list and an access list are configured for multicast boundaries,
+   a group has to be in the prefix list, and then the access list is asked too.
 
    .. code-block:: frr
 
@@ -736,55 +745,8 @@ keyword at the end.
 
 .. clicmd:: ip igmp route-map ROUTE-MAP
 
-   Apply the indicated route map to filter incoming IGMP joins.
-
-   The following match statements can be used:
-
-   * match ip multicast-group A.B.C.D
-
-   * match ip multicast-group prefix-list IPV4-PREFIX-LIST
-
-   * match ip multicast-source A.B.C.D
-
-   * match ip multicast-source prefix-list IPV4-PREFIX-LIST
-
-   * match multicast-interface INTERFACE-NAME
-
-.. seealso::
-
-   :ref:`bfd-pim-peer-config`
-
-.. _msdp-configuration:
-
-Multicast Source Discovery Protocol (MSDP) Configuration
-========================================================
-
-MSDP can be setup in different ways:
-
-* MSDP meshed-group: where all peers are connected with each other creating
-  a fully meshed network. SAs (source active) messages are not forwarded in
-  this mode because the origin is able to send SAs to all members.
-
-  This setup is commonly used with anycast.
-
-* MSDP peering: when there is one or more peers that are not fully meshed. SAs
-  may be forwarded depending on the result of filtering and RPF checks.
-
-  This setup is commonly consistent with BGP peerings (for RPF checks).
-
-* MSDP default peer: there is only one peer and all SAs will be forwarded
-  there.
-
-.. note::
-
-   MSDP default peer is not implemented.
-
-Commands available for MSDP
----------------------------
-
-.. note::
-
-   MSDP configuration is available under 'router pim'.
+   Only the IGMP joins that the policy statement ROUTE-MAP of ``/policy`` accepts are taken. The
+   conditions are those below ``from multicast``, see :ref:`policy-multicast`.
 
 .. clicmd:: msdp timers (1-65535) (1-65535) [(1-65535)]
 

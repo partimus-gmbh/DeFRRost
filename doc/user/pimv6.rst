@@ -71,7 +71,7 @@ PIMv6 Router
 .. clicmd:: rp X:X::X:X prefix-list WORD
 
    This CLI helps in configuring RP address for a range of groups specified
-   by the prefix-list.
+   by the prefix list, see :ref:`pim-prefix-lists`.
 
 .. clicmd:: rp keep-alive-timer (1-65535)
    :daemon: pimv6
@@ -133,8 +133,7 @@ PIMv6 Router
 
 .. clicmd:: embedded-rp group-list PREFIX_LIST_NAME
 
-   Restrict the embedded RP prefix range using only the permitted groups
-   provided by the prefix-list.
+   Restrict the embedded RP to the groups in the prefix list.
 
    This is useful to restrict what RP addresses can be used.
 
@@ -146,10 +145,8 @@ PIMv6 Router
    :daemon: pimv6
 
    On the last hop router if it is desired to not switch over to the SPT tree
-   configure this command. Optional parameter prefix-list can be use to control
-   which groups to switch or not switch. If a group is PERMIT as per the
-   PLIST, then the SPT switchover does not happen for it and if it is DENY,
-   then the SPT switchover happens.
+   configure this command. The optional prefix list says for which groups: for a group
+   in PLIST the SPT switchover does not happen, for any other it does.
    This command is VRF-aware.
 
 .. clicmd:: join-prune-interval (1-65535)
@@ -203,25 +200,24 @@ PIMv6 Router
 .. clicmd:: ssm prefix-list WORD
    :daemon: pimv6
 
-   Specify a range of group addresses via a prefix-list that forces pim to
+   Specify a range of group addresses via a prefix list that forces pim to
    never do SM over. This command is VRF-aware.
 
 .. clicmd:: join-filter route-map RMAP_NAME
    :daemon: pimv6
 
-   Specify a route-map name to use for filtering incoming PIM joins.
+   Only the PIM joins that the policy statement RMAP_NAME of ``/policy`` accepts are taken. The
+   conditions are those below ``from multicast``, see :ref:`policy-multicast`::
 
-   The following route-map match statements can be used:
+      /configure policy prefix-list "GROUPS6" prefix ff3e::/32 orlonger
+      /configure policy policy-statement "JOINS6" entry "groups" from multicast group-prefix-list "GROUPS6"
+      /configure policy policy-statement "JOINS6" entry "groups" action type accept
+      commit
 
-   * match ipv6 multicast-group X:X::X:X
+   .. code-block:: frr
 
-   * match ipv6 multicast-group prefix-list IPV6-PREFIX-LIST
-
-   * match ipv6 multicast-source X:X::X:X
-
-   * match ipv6 multicast-source prefix-list IPV6-PREFIX-LIST
-
-   * match multicast-interface INTERFACE-NAME
+      router pim6
+       join-filter route-map JOINS6
 
 .. clicmd:: ssmpingd [X:X::X:X]
 
@@ -266,7 +262,7 @@ keyword at the end.
 
 .. clicmd:: ipv6 pim allowed-neighbors prefix-list PREFIX_LIST
 
-   Only establish sessions with PIM neighbors allowed by the prefix-list.
+   Only establish sessions with PIM neighbors whose address is in the prefix list.
 
 .. clicmd:: ipv6 pim use-source X:X::X:X
 
@@ -332,9 +328,9 @@ keyword at the end.
 
 .. clicmd:: ipv6 multicast boundary oil WORD
 
-   Set a PIMv6 multicast boundary, based upon the WORD prefix-list. If a PIMv6
-   join or MLD report is received on this interface and the Group is denied by
-   the prefix-list, PIMv6 will ignore the join or report.
+   Set a PIMv6 multicast boundary, based upon the prefix list WORD. If a PIMv6
+   join or MLD report is received on this interface and the group is not in
+   the prefix list, PIMv6 will ignore the join or report.
 
 .. clicmd:: ipv6 mld robustness (1-255)
 
@@ -359,19 +355,8 @@ keyword at the end.
 
 .. clicmd:: ipv6 mld route-map ROUTE-MAP
 
-   Apply the indicated route map to filter incoming MLD joins.
-
-   The following match statements can be used:
-
-   * match ipv6 multicast-group X:X::X:X
-
-   * match ipv6 multicast-group prefix-list IPV6-PREFIX-LIST
-
-   * match ipv6 multicast-source X:X::X:X
-
-   * match ipv6 multicast-source prefix-list IPV6-PREFIX-LIST
-
-   * match multicast-interface INTERFACE-NAME
+   Only the MLD joins that the policy statement ROUTE-MAP of ``/policy`` accepts are taken. The
+   conditions are those below ``from multicast``, see :ref:`policy-multicast`.
 
 .. clicmd:: ipv6 mroute INTERFACE X:X::X:X [Y:Y::Y:Y]
 
