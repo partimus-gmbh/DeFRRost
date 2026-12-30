@@ -804,11 +804,18 @@ static void ospf6_db_clear(struct ospf6 *ospf6)
 	struct interface *ifp;
 	struct vrf *vrf = vrf_lookup_by_id(ospf6->vrf_id);
 	struct listnode *node, *nnode;
+	struct ospf6_neighbor *on;
 	struct ospf6_area *oa;
 
 	FOR_ALL_INTERFACES (vrf, ifp) {
 		if (if_is_operative(ifp) && ifp->info != NULL) {
 			oi = (struct ospf6_interface *)ifp->info;
+			/*
+			 * An LSA that waits for an acknowledgement counts on the one
+			 * in the database. A new one can get its ID.
+			 */
+			for (ALL_LIST_ELEMENTS_RO(oi->neighbor_list, node, on))
+				ospf6_neighbor_clear_ls_lists(on);
 			ospf6_lsdb_remove_all(oi->lsdb);
 			ospf6_lsdb_remove_all(oi->lsdb_self);
 			ospf6_lsdb_remove_all(oi->lsupdate_list);

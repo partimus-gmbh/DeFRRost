@@ -103,7 +103,7 @@ struct ospf6_neighbor *ospf6_area_neighbor_lookup(struct ospf6_area *area,
 	return NULL;
 }
 
-static void ospf6_neighbor_clear_ls_lists(struct ospf6_neighbor *on)
+void ospf6_neighbor_clear_ls_lists(struct ospf6_neighbor *on)
 {
 	struct ospf6_lsa *lsa;
 	struct ospf6_lsa *lsanext;
