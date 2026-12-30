@@ -445,12 +445,8 @@ static bool lcommunity_text_valid(const char *community)
 		frrstr_split(communities[j], ":", &splits, &num);
 
 		for (int i = 0; i < num; i++) {
-			if (strlen(splits[i]) == 0)
-				/* There is no digit to check */
-				invalid++;
-
-			if (*splits[i] == '-')
-				/* Must not be negative */
+			if (!isdigit((unsigned char)*splits[i]))
+				/* strtoul() takes white space and a sign */
 				invalid++;
 			else if (strtoul(splits[i], &endptr, 10) > UINT_MAX)
 				/* Larger than 4 octets */
