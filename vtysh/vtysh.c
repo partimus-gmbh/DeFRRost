@@ -45,6 +45,7 @@
 #include "base64.h"
 #include "model_driven.h"
 #include "policy_file.h"
+#include "policy_object.h"
 #include "vtysh/vtysh_mdcli.h"
 #include "vtysh/vtysh_deliver.h"
 #include "vtysh/vtysh_load.h"
@@ -3607,9 +3608,12 @@ DEFUN (vtysh_show_running_config,
 	return vtysh_write_terminal(self, vty, argc, argv);
 }
 
+/* Room for a show of a policy or a list, the words around its name are fewer than 64. */
+#define SHOW_NAME_LINE (64 + POLICY_NAME_MAX)
+
 static void show_route_map_send(const char *route_map, bool unused, bool json)
 {
-	char command_line[128];
+	char command_line[SHOW_NAME_LINE];
 
 	if (unused)
 		snprintf(command_line, sizeof(command_line), "do show route-map-unused ");
@@ -3649,11 +3653,10 @@ DEFPY (show_route_map_unused,
 	return CMD_SUCCESS;
 }
 
-static void show_prefix_list_send(afi_t afi, const char *prefix_list,
-				  const char *seq, enum display_type dtype,
+static void show_prefix_list_send(afi_t afi, const char *prefix_list, enum display_type dtype,
 				  bool json)
 {
-	char command_line[128];
+	char command_line[SHOW_NAME_LINE];
 
 	if (afi == AFI_IP)
 		snprintf(command_line, sizeof(command_line),
@@ -3667,10 +3670,6 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 		strlcat(command_line, "summary ", sizeof(command_line));
 	if (prefix_list)
 		strlcat(command_line, prefix_list, sizeof(command_line));
-	if (dtype == sequential_display) {
-		strlcat(command_line, " seq ", sizeof(command_line));
-		strlcat(command_line, seq, sizeof(command_line));
-	}
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
@@ -3679,21 +3678,14 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 
 DEFPY (show_ip_prefix_list,
        show_ip_prefix_list_cmd,
-       "show ip prefix-list [PREFIXLIST4_NAME$name [seq$dseq (1-4294967295)$arg]] [json$uj]",
+       "show ip prefix-list [PREFIXLIST4_NAME$name] [json$uj]",
        SHOW_STR
        IP_STR
        PREFIX_LIST_STR
        "Name of a prefix list\n"
-       "sequence number of an entry\n"
-       "Sequence number\n"
        JSON_STR)
 {
-	enum display_type dtype = normal_display;
-
-	if (dseq)
-		dtype = sequential_display;
-
-	show_prefix_list_send(AFI_IP, name, arg_str, dtype, !!uj);
+	show_prefix_list_send(AFI_IP, name, normal_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3707,7 +3699,7 @@ DEFPY (show_ip_prefix_list_summary,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP, name, NULL, summary_display, !!uj);
+	show_prefix_list_send(AFI_IP, name, summary_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3721,27 +3713,20 @@ DEFPY (show_ip_prefix_list_detail,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP, name, NULL, detail_display, !!uj);
+	show_prefix_list_send(AFI_IP, name, detail_display, !!uj);
 	return CMD_SUCCESS;
 }
 
 DEFPY (show_ipv6_prefix_list,
        show_ipv6_prefix_list_cmd,
-       "show ipv6 prefix-list [PREFIXLIST6_NAME$name [seq$dseq (1-4294967295)$arg]] [json$uj]",
+       "show ipv6 prefix-list [PREFIXLIST6_NAME$name] [json$uj]",
        SHOW_STR
        IPV6_STR
        PREFIX_LIST_STR
        "Name of a prefix list\n"
-       "sequence number of an entry\n"
-       "Sequence number\n"
        JSON_STR)
 {
-	enum display_type dtype = normal_display;
-
-	if (dseq)
-		dtype = sequential_display;
-
-	show_prefix_list_send(AFI_IP6, name, arg_str, dtype, !!uj);
+	show_prefix_list_send(AFI_IP6, name, normal_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3755,7 +3740,7 @@ DEFPY (show_ipv6_prefix_list_summary,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP6, name, NULL, summary_display, !!uj);
+	show_prefix_list_send(AFI_IP6, name, summary_display, !!uj);
 	return CMD_SUCCESS;
 }
 
@@ -3769,7 +3754,7 @@ DEFPY (show_ipv6_prefix_list_detail,
        "Name of a prefix list\n"
        JSON_STR)
 {
-	show_prefix_list_send(AFI_IP6, name, NULL, detail_display, !!uj);
+	show_prefix_list_send(AFI_IP6, name, detail_display, !!uj);
 	return CMD_SUCCESS;
 }
 

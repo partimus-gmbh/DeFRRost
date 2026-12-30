@@ -68,6 +68,9 @@ enum policy_kind {
 	POLICY_KIND_END,
 };
 
+/* The longest name of frr-policy (object-name), without the end of the text. */
+#define POLICY_NAME_MAX 128
+
 /* The space of the names an operator configures. */
 #define POLICY_SPACE_CONFIG 0
 /* Those of /policy, for a kind that other configuration names too. */
