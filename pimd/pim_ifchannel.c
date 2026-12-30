@@ -209,9 +209,7 @@ void pim_ifchannel_delete(struct pim_ifchannel *origch)
 			   PIM_DEBUG_VRF(origch->interface->vrf), origch->sg_str, ifp->name);
 
 #if PIM_IPV == 6
-	/* Embedded RPs learned via PIM join/connected source are freed here */
-	if (pim_embedded_rp_is_embedded(&origch->sg.grp))
-		pim_embedded_rp_delete(pim_ifp->pim, &origch->sg.grp);
+	pim_embedded_rp_holder_gone(pim_ifp->pim, &origch->sg.grp);
 #endif /* PIM_IPV == 6 */
 
 	XFREE(MTYPE_PIM_IFCHANNEL, origch);

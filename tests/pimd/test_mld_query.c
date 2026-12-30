@@ -44,7 +44,7 @@ void pim_embedded_rp_new(struct pim_instance *pim, const pim_addr *group, const 
 {
 }
 
-void pim_embedded_rp_delete(struct pim_instance *pim, const pim_addr *group)
+void pim_embedded_rp_holder_gone(struct pim_instance *pim, const pim_addr *group)
 {
 }
 

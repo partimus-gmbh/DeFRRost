@@ -122,8 +122,11 @@ void pim_embedded_rp_new(struct pim_instance *pim, const pim_addr *group, const 
  */
 void pim_embedded_rp_reevaluate(struct pim_instance *pim) __attribute__((nonnull(1)));
 
-/** Remove and free allocated embedded RP. */
-void pim_embedded_rp_delete(struct pim_instance *pim, const pim_addr *group)
+/**
+ * A flow, a join or a member of the group is gone. The RP goes when it was the last
+ * one, not before the caller returns.
+ */
+extern void pim_embedded_rp_holder_gone(struct pim_instance *pim, const pim_addr *group)
 	__attribute__((nonnull(1, 2)));
 
 /** Free memory allocated by embedded RP information. */

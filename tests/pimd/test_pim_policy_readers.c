@@ -1115,6 +1115,54 @@ static void proxy_cases(void)
 	static_group(OUT, NB_OP_DESTROY);
 }
 
+#if PIM_IPV == 6
+/* An event asks which embedded RPs are used, when a holder said that it goes. */
+static bool embedded_rp_is_there(void)
+{
+	pim_addr group = address(EMBEDDED);
+	const struct pim_rpf *rp;
+
+	if (event_is_scheduled(pim->embedded_rp.t_holder_gone)) {
+		event_cancel(&pim->embedded_rp.t_holder_gone);
+		pim_embedded_rp_reevaluate(pim);
+	}
+	rp = RP(pim, group);
+	return pim->embedded_rp.rp_count == 1 && rp &&
+	       !pim_addr_cmp(rp->rpf_addr, address(EMBEDDED_RP));
+}
+
+static void embedded_rp_holder_cases(void)
+{
+	static const char who[] = "the holders of an embedded RP";
+	pim_sgaddr group = { .grp = address(EMBEDDED) };
+	pim_sgaddr flow = { .src = address(SOURCE), .grp = group.grp };
+	const pim_addr rp = address(EMBEDDED_RP);
+	struct pim_interface *proxy_pim = proxy->info;
+	struct pim_upstream *up;
+
+	proxy_pim->mroute_vif_index = 2;
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "true");
+	commit();
+	pim_embedded_rp_new(pim, &group.grp, &rp);
+	pim_ifchannel_local_membership_add(eth0, &group, false);
+	pim_ifchannel_local_membership_add(proxy, &group, false);
+	check(who, "two interfaces have members", embedded_rp_is_there());
+	pim_ifchannel_local_membership_del(eth0, &group);
+	check(who, "one of them has none any more", embedded_rp_is_there());
+	pim_ifchannel_local_membership_del(proxy, &group);
+	check(who, "none has members", !embedded_rp_is_there());
+	pim_embedded_rp_new(pim, &group.grp, &rp);
+	up = pim_upstream_add(pim, &flow, NULL, 0, __func__, NULL);
+	check(who, "a source has it learned", embedded_rp_is_there());
+	pim_upstream_del(pim, up, __func__);
+	check(who, "the source is gone", !embedded_rp_is_there());
+	pim_embedded_rp_new(pim, &group.grp, &rp);
+	check(who, "nobody came after all", !embedded_rp_is_there());
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "false");
+	commit();
+}
+#endif
+
 /* The policy decides by a list of groups or sources with this prefix. */
 static void decide(const char *condition, const char *prefix, const char *action, bool others)
 {
@@ -1268,6 +1316,9 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < array_size(callers); i++)
 		caller_cases(&callers[i]);
 	proxy_cases();
+#if PIM_IPV == 6
+	embedded_rp_holder_cases();
+#endif
 
 	printf("end.\n");
 	/* the instance, its timers and its sessions go with the program */

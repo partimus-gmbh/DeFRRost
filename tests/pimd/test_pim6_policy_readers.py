@@ -149,4 +149,13 @@ for case in (
     "a list that changes behind its end",
 ):
     TestPim6PolicyReaders.okfail("a proxy whose members are there: {}".format(case))
+for case in (
+    "two interfaces have members",
+    "one of them has none any more",
+    "none has members",
+    "a source has it learned",
+    "the source is gone",
+    "nobody came after all",
+):
+    TestPim6PolicyReaders.okfail("the holders of an embedded RP: {}".format(case))
 TestPim6PolicyReaders.exit_cleanly()

@@ -408,8 +408,7 @@ static void gm_expiry_calc(struct gm_query_timers *timers)
 
 static void gm_sg_free(struct gm_sg *sg)
 {
-	if (pim_embedded_rp_is_embedded(&sg->sgaddr.grp))
-		pim_embedded_rp_delete(sg->iface->pim, &sg->sgaddr.grp);
+	pim_embedded_rp_holder_gone(sg->iface->pim, &sg->sgaddr.grp);
 
 	/* t_sg_expiry is handled before this is reached */
 	event_cancel(&sg->t_sg_query);

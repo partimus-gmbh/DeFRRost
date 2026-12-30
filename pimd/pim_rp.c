@@ -39,6 +39,7 @@
 #include "pim_util.h"
 #include "pim_ssm.h"
 #include "pim_policy_ask.h"
+#include "pim6_mld.h"
 #include "termtable.h"
 
 static void pim_rp_info_free(struct rp_info *rp_info)
@@ -112,6 +113,7 @@ void pim_rp_free(struct pim_instance *pim)
 #if PIM_IPV == 6
 	struct route_node *rn;
 
+	event_cancel(&pim->embedded_rp.t_holder_gone);
 	pim_policy_list_bind(&pim->embedded_rp.group_list, NULL);
 
 	for (rn = route_top(pim->embedded_rp.table); rn; rn = route_next(rn)) {
@@ -1565,6 +1567,8 @@ void pim_embedded_rp_new(struct pim_instance *pim, const pim_addr *group, const 
 	pim_zebra_update_all_interfaces(pim);
 	pim_rp_refresh_group_to_rp_mapping(pim);
 	embedded_rp_track(pim, rp_info);
+	/* the join that asked for it can be refused, or be for another router */
+	pim_embedded_rp_holder_gone(pim, group);
 }
 
 /* The configuration lets the group have the RP of its address. */
@@ -1572,6 +1576,41 @@ static bool embedded_rp_wanted(const struct pim_instance *pim, const pim_addr *g
 {
 	return pim->embedded_rp.enable && pim_embedded_rp_extract(group, rp) &&
 	       !pim_embedded_rp_filter_match(pim, group);
+}
+
+/* The group has a flow, a join or a member: each of them has it learn the RP. */
+static bool embedded_rp_used(const struct pim_instance *pim, const pim_addr *group)
+{
+	const struct pim_upstream *up;
+	struct interface *ifp;
+
+	frr_each (rb_pim_upstream_const, &pim->upstream_head, up)
+		if (!pim_addr_cmp(up->sg.grp, *group))
+			return true;
+	FOR_ALL_INTERFACES (pim->vrf, ifp) {
+		const struct pim_interface *pim_ifp = ifp->info;
+		const struct gm_sg *sg;
+
+		if (!pim_ifp || !pim_ifp->mld)
+			continue;
+		frr_each (gm_sgs_const, pim_ifp->mld->sgs, sg)
+			if (!pim_addr_cmp(sg->sgaddr.grp, *group))
+				return true;
+	}
+	return false;
+}
+
+static void embedded_rp_on_holder_gone(struct event *t)
+{
+	pim_embedded_rp_reevaluate(EVENT_ARG(t));
+}
+
+void pim_embedded_rp_holder_gone(struct pim_instance *pim, const pim_addr *group)
+{
+	/* the table goes before the last holders when the instance ends */
+	if (pim->embedded_rp.table && pim_embedded_rp_is_embedded(group))
+		event_add_event(router->master, embedded_rp_on_holder_gone, pim, 0,
+				&pim->embedded_rp.t_holder_gone);
 }
 
 void pim_embedded_rp_reevaluate(struct pim_instance *pim)
@@ -1585,7 +1624,8 @@ void pim_embedded_rp_reevaluate(struct pim_instance *pim)
 	for (rn = route_top(pim->embedded_rp.table); rn; rn = route_next(rn)) {
 		rp_info = rn->info;
 		/* a branch node of the table has no RP */
-		if (!rp_info || embedded_rp_wanted(pim, &rn->p.u.prefix6, &rp))
+		if (!rp_info || (embedded_rp_wanted(pim, &rn->p.u.prefix6, &rp) &&
+				 embedded_rp_used(pim, &rn->p.u.prefix6)))
 			continue;
 		pim_embedded_rp_free(pim, rp_info);
 		rn->info = NULL;
@@ -1607,31 +1647,6 @@ void pim_embedded_rp_reevaluate(struct pim_instance *pim)
 
 	if (changed)
 		pim_rp_refresh_group_to_rp_mapping(pim);
-}
-
-void pim_embedded_rp_delete(struct pim_instance *pim, const pim_addr *group)
-{
-	struct route_node *rnode;
-	struct prefix group_prefix = {
-		.family = PIM_AF,
-		.prefixlen = PIM_MAX_BITLEN,
-		.u.prefix6 = *group,
-	};
-
-	/* Avoid NULL accesses during shutdown */
-	if (pim->embedded_rp.table == NULL)
-		return;
-
-	rnode = route_node_lookup(pim->embedded_rp.table, &group_prefix);
-	if (rnode == NULL)
-		return;
-
-	pim_embedded_rp_free(pim, rnode->info);
-	rnode->info = NULL;
-
-	/* Unlock twice to remove the node */
-	route_unlock_node(rnode);
-	route_unlock_node(rnode);
 }
 
 void pim_embedded_rp_free(struct pim_instance *pim, struct rp_info *rp_info)
