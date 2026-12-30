@@ -358,6 +358,9 @@ static bool same_nodes(const struct lyd_node *dst, const struct lyd_node *src)
 
 	if (!dst->schema || dst->schema != src->schema || has_metadata(dst) || has_metadata(src))
 		return false;
+	/* flags inside of a payload would stay the old ones */
+	if (CHECK_FLAG(dst->schema->nodetype, LYD_NODE_ANY))
+		return false;
 	if (!CHECK_FLAG(dst->schema->nodetype, LYS_CONTAINER | LYS_LIST))
 		return !lyd_compare_single(dst, src, LYD_COMPARE_FULL_RECURSION);
 	for (a = lyd_child(dst), b = lyd_child(src); a && b; a = a->next, b = b->next)
