@@ -7,6 +7,8 @@
 
 #include <zebra.h>
 
+#include "policy_statement.h"
+
 #include "bgpd/bgp_policy_object.h"
 
 void bgp_policy_object_over(struct bgp_policy_object *obj, struct bgp_dest *dest,
@@ -22,6 +24,11 @@ void bgp_policy_object_over(struct bgp_policy_object *obj, struct bgp_dest *dest
 	obj->path.net = dest;
 	obj->path.extra = &obj->extra;
 	bgp_path_info_attr_init(&obj->path, working);
+	/* a neighbor beside the sender is the receiver */
+	obj->received_from = from ? from : peer;
+	obj->sent_to = from ? peer : NULL;
+	obj->stored = NULL;
+	obj->next_hop_set = false;
 	if (source) {
 		bgp_path_info_flags_copy(&obj->path, source);
 		obj->path.type = source->type;
@@ -59,3 +66,22 @@ void bgp_policy_object_drop(struct bgp_policy_object *obj)
 	assert(obj->path.attr == &obj->attr);
 	bgp_attr_working_copy_drop(&obj->attr);
 }
+
+static void *object_copy(const void *object)
+{
+	return (void *)object;
+}
+
+static void object_take(void *object, void *copy)
+{
+}
+
+static void object_drop(void *copy)
+{
+}
+
+const struct policy_route_ops bgp_policy_route_ops = {
+	.copy = object_copy,
+	.take = object_take,
+	.drop = object_drop,
+};

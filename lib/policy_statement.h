@@ -49,6 +49,8 @@ enum policy_question {
 	POLICY_ASK_RPKI,
 	/* an entry has a condition, not counting the family and what a called statement has */
 	POLICY_ASK_CONDITION,
+	/* a condition reads which neighbor the route is about to be sent to */
+	POLICY_ASK_RECEIVER,
 	/* the first value that is not a question */
 	POLICY_ASK_END,
 };

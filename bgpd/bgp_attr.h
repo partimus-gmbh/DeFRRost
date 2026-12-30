@@ -383,6 +383,14 @@ struct attr {
 #define BATTR_RMAP_VPNV4_NHOP_CHANGED (1 << 9)
 #define BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED (1 << 10)
 #define BATTR_RMAP_L3VPN_ACCEPT_GRETAP	      (1 << 11)
+/*
+ * The label of a labeled route goes with the next hop that a policy set, and
+ * not with the settings of the neighbor (bgp_path_adv_labels()): this router
+ * is the next hop, or the label is the one the route came with.
+ */
+#define BATTR_RMAP_LABEL_OWN	  (1 << 12)
+#define BATTR_RMAP_LABEL_RECEIVED (1 << 13)
+#define BATTR_RMAP_OF_A_LABEL	  (BATTR_RMAP_LABEL_OWN | BATTR_RMAP_LABEL_RECEIVED)
 
 /* Router Reflector related structure. */
 struct cluster_list {
