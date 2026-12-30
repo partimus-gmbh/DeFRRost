@@ -1226,6 +1226,9 @@ static void vrrp_router_soft(struct vrrp_router *r, const struct zapi_vrrp_run *
 	vr->preempt_mode = what->preempt;
 	vr->checksum_with_ipv4_pseudoheader = what->checksum_pseudo;
 	vr->advertisement_interval = what->interval;
+	/* a master that speaks the other version is not heard any more */
+	if (r->version != what->version)
+		r->master_heard = false;
 	r->version = what->version;
 	if (r->family == AF_INET || !vr->v4->number)
 		vr->version = what->version;
@@ -1234,8 +1237,11 @@ static void vrrp_router_soft(struct vrrp_router *r, const struct zapi_vrrp_run *
 	r->what.checksum_pseudo = what->checksum_pseudo;
 	r->what.interval = what->interval;
 	r->what.version = what->version;
-	/* until a master was heard its interval is taken for this node's */
-	if (!r->master_heard)
+	/*
+	 * Until a master was heard its interval is taken for this node's. In version 2 it always
+	 * is: one with another interval is not listened to.
+	 */
+	if (r->version == 2 || !r->master_heard)
 		r->master_adver_interval = what->interval;
 	vrrp_recalculate_timers(r);
 	if (r->t_master_down_timer)
