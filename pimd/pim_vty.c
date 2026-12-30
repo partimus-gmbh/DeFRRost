@@ -275,8 +275,8 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 		vty_out(vty, " ssm prefix-list %s\n", prefix_list_name(ssm->plist));
 		++writes;
 	}
-	if (dm->plist_name) {
-		vty_out(vty, " dm prefix-list %s\n", dm->plist_name);
+	if (dm->plist) {
+		vty_out(vty, " dm prefix-list %s\n", dm->plist->obj.name);
 		++writes;
 	}
 	if (pim->register_plist) {
