@@ -69,6 +69,27 @@ static void vrrp_recalculate_timers(struct vrrp_router *r)
 	r->master_down_interval += r->skew_time;
 }
 
+static void vrrp_master_down_timer_expire(struct event *event);
+
+/* It counts from the last word of the master on, whatever has changed since */
+static void vrrp_master_down_arm(struct vrrp_router *r)
+{
+	int64_t left = -monotime_since(&r->waits_since, NULL) / 1000;
+
+	left += (r->master_left ? r->skew_time : r->master_down_interval) * CS2MS;
+	event_cancel(&r->t_master_down_timer);
+	event_add_timer_msec(master, vrrp_master_down_timer_expire, r, MAX(left, 0),
+			     &r->t_master_down_timer);
+}
+
+/* The master has said something, or begins to be waited for. left: it leaves */
+static void vrrp_master_waits(struct vrrp_router *r, bool left)
+{
+	monotime(&r->waits_since);
+	r->master_left = left;
+	vrrp_master_down_arm(r);
+}
+
 /* The interface, while zebra has told of it in this session */
 static struct interface *vrrp_if_of(ifindex_t ifindex)
 {
@@ -131,7 +152,6 @@ static struct vrrp_router *vrrp_router_create(struct vrrp_vrouter *vr,
 
 /* Network ----------------------------------------------------------------- */
 
-static void vrrp_master_down_timer_expire(struct event *event);
 static void vrrp_adver_timer_expire(struct event *event);
 static void vrrp_router_stops(struct vrrp_router *r, const char *why);
 
@@ -480,12 +500,9 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 				/* Limit to 12 bits */
 				r->master_adver_interval &= 0x0FFF;
 			}
+			r->master_heard = true;
 			vrrp_recalculate_timers(r);
-			event_cancel(&r->t_master_down_timer);
-			event_add_timer_msec(master,
-					     vrrp_master_down_timer_expire, r,
-					     r->master_down_interval * CS2MS,
-					     &r->t_master_down_timer);
+			vrrp_master_waits(r, false);
 			vrrp_router_event(r, VRRP_RUN_EV_BETTER);
 		} else {
 			/* Discard advertisement */
@@ -498,10 +515,7 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 		break;
 	case VRRP_STATE_BACKUP:
 		if (pkt->hdr.priority == 0) {
-			event_cancel(&r->t_master_down_timer);
-			event_add_timer_msec(
-				master, vrrp_master_down_timer_expire, r,
-				r->skew_time * CS2MS, &r->t_master_down_timer);
+			vrrp_master_waits(r, true);
 		} else if (!r->vr->preempt_mode
 			   || pkt->hdr.priority >= r->priority) {
 			if (r->version == 3) {
@@ -510,12 +524,9 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 				/* Limit to 12 bits */
 				r->master_adver_interval &= 0x0FFF;
 			}
+			r->master_heard = true;
 			vrrp_recalculate_timers(r);
-			event_cancel(&r->t_master_down_timer);
-			event_add_timer_msec(master,
-					     vrrp_master_down_timer_expire, r,
-					     r->master_down_interval * CS2MS,
-					     &r->t_master_down_timer);
+			vrrp_master_waits(r, false);
 		} else if (r->vr->preempt_mode
 			   && pkt->hdr.priority < r->priority) {
 			/* Discard advertisement */
@@ -1107,11 +1118,12 @@ void vrrp_router_event(struct vrrp_router *r, enum vrrp_run_event ev)
 	if (is != VRRP_RUN_BACKUP)
 		event_cancel(&r->t_master_down_timer);
 	else if (!r->t_master_down_timer) {
-		if (was == VRRP_RUN_IDLE)
+		if (was == VRRP_RUN_IDLE) {
+			r->master_heard = false;
 			r->master_adver_interval = r->vr->advertisement_interval;
+		}
 		vrrp_recalculate_timers(r);
-		event_add_timer_msec(master, vrrp_master_down_timer_expire, r,
-				     r->master_down_interval * CS2MS, &r->t_master_down_timer);
+		vrrp_master_waits(r, false);
 	}
 	if (is == VRRP_RUN_IDLE)
 		vrrp_close_sockets(r);
@@ -1151,7 +1163,18 @@ static void vrrp_router_soft(struct vrrp_router *r, const struct zapi_vrrp_run *
 	r->what.checksum_pseudo = what->checksum_pseudo;
 	r->what.interval = what->interval;
 	r->what.version = what->version;
+	/* until a master was heard its interval is taken for this node's */
+	if (!r->master_heard)
+		r->master_adver_interval = what->interval;
 	vrrp_recalculate_timers(r);
+	if (r->t_master_down_timer)
+		vrrp_master_down_arm(r);
+	/* the others wait by the interval that they have by now */
+	if (r->t_adver_timer && event_timer_remain_msec(r->t_adver_timer) > what->interval * CS2MS) {
+		event_cancel(&r->t_adver_timer);
+		event_add_timer_msec(master, vrrp_adver_timer_expire, r, what->interval * CS2MS,
+				     &r->t_adver_timer);
+	}
 }
 
 void vrrp_router_changes(struct vrrp_router *r, const struct zapi_vrrp_run *what)

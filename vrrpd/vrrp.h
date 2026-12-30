@@ -135,6 +135,14 @@ struct vrrp_router {
 	uint16_t master_down_interval;
 
 	/*
+	 * Since when a backup waits for the master, and whether that one has left
+	 * (priority 0), which makes it wait for the skew alone
+	 */
+	struct timeval waits_since;
+	bool master_left;
+	bool master_heard;
+
+	/*
 	 * The MAC address used for the source MAC address in VRRP
 	 * advertisements, advertised in ARP requests/responses, and advertised
 	 * in ND Neighbor Advertisements. It is the one zebra bound the
