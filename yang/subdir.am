@@ -49,18 +49,6 @@ dist_yangmodels_DATA += yang/ietf/ietf-netconf-with-defaults.yang
 dist_yangmodels_DATA += yang/ietf/ietf-srv6-types.yang
 dist_yangmodels_DATA += yang/ietf/ietf-syslog-types.yang
 
-# The modules that name a policy, as the converter compares them.
-# tests/tools/test_policy_forms.py reads them.
-EXTRA_DIST += yang/policy/frr-bgp.yang
-EXTRA_DIST += yang/policy/frr-filter.yang
-EXTRA_DIST += yang/policy/frr-gmp.yang
-EXTRA_DIST += yang/policy/frr-isisd.yang
-EXTRA_DIST += yang/policy/frr-ospfd.yang
-EXTRA_DIST += yang/policy/frr-pim-rp.yang
-EXTRA_DIST += yang/policy/frr-pim.yang
-EXTRA_DIST += yang/policy/frr-router.yang
-EXTRA_DIST += yang/policy/frr-services.yang
-
 # Models that the models of another daemon import: installed whichever
 # daemons are built, so that no installed model misses an import.
 dist_yangmodels_DATA += yang/frr-bfd.yang
