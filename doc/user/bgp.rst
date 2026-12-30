@@ -518,7 +518,8 @@ bottom until one of the factors can be used.
    aggregated or received from another BGP speaker, prefer the route with a
    lower admin distance. Where the two have the same local preference and have
    passed a different number of domains, the one with the fewer domains is
-   preferred before that (:ref:`bgp-domain-path`). The best of the redistributed
+   preferred before that (:ref:`bgp-domain-path`), unless the other one has the
+   higher weight. The best of the redistributed
    routes is compared with the best of all others.
 
 1. **Weight check**
@@ -2341,6 +2342,10 @@ have the ids ``4001:1`` and ``4002:1``, and an id that is written goes before:
 
 With an id
 
+- a tenant prefers its own route to one that this leaf leaked into it, and that one to
+  one that another leaf leaked, where the three have passed as many domains. That is
+  a step of this router beside "locally originated first" and not one of :rfc:`10039`.
+  A tenant without an id has it not;
 - a leaf writes the id only where a route leaks from one tenant to another. A route
   that a tenant announces into its own fabric has no mark of it;
 - a route that has been in a tenant before is used there when nothing better is
@@ -2348,14 +2353,18 @@ With an id
 - with ``gateway-ip`` a tenant announces each route of its own, and of the leaked
   ones only the best route;
 - an aggregate has the domains of its routes if all of them have passed the same
-  ones. Else it stays on this leaf, and its routes are announced on their own, also
-  with ``summary-only``. A tenant that has ``10.1.0.0/24`` itself and
-  ``10.1.1.0/24`` from another tenant announces both and not ``10.1.0.0/16``.
+  ones. Else it goes to no other domain: not into the fabric, not into the VPN and not
+  into another tenant. Its routes are announced beside it, also with ``summary-only``,
+  and a router of a customer gets both. A tenant that has ``10.1.0.0/24`` itself and
+  ``10.1.1.0/24`` from another tenant announces both into the fabric and not
+  ``10.1.0.0/16``.
 
 A commit is refused where
 
 - an id is ``0:0``, or two tenants of a node have the same one;
-- one of two tenants that leak to each other has an id and the other one has none;
+- one of two tenants that leak to each other has an id and the other one has none.
+  The default VRF counts as a tenant once it has an id. Without one it is none, and
+  a leak with it is taken;
 - a tenant with an id leaks by the VPN table: ``import-from-vpn`` or
   ``export-to-vpn``.
 
@@ -2365,10 +2374,10 @@ What an id does not do:
   does no harm. With two of them all is as without ids: withdrawn prefixes can stay
   and hosts can lose traffic. No commit sees what another leaf has, nor that ``s``
   is ``65000:101`` on one leaf and ``65000:111`` on the next one.
-- **A route map that sets the local preference** of leaked or announced routes stands
-  in front of the domains. If leaf 1 makes what leaf 2 leaked the better route, and
-  leaf 2 what leaf 1 leaked, the two can prefer each other, change their routes for
-  ever and lose packets. Set the same local preference on both, or none.
+- **A route map that sets the local preference or the weight** of leaked or announced
+  routes stands in front of the domains. If leaf 1 makes what leaf 2 leaked the better
+  route, and leaf 2 what leaf 1 leaked, the two can prefer each other, change their
+  routes for ever and lose packets. Set the same on both, or none.
 - Two leaves that redistribute one prefix from an IGP into a tenant and hear each other
   by eBGP can go on changing their best route, with and without ids: a route by eBGP
   has distance 20, one of OSPF 110. That takes no leak. Set the distances so that
@@ -2395,7 +2404,8 @@ In JSON a path has ``dPath``, and in a VRF with an id ``dPathOrigin`` (``home``,
 ``thisDomain``, ``leakedHere`` or ``gateway``). ``dPathLoopedBy`` names the id of this VRF
 where the route has it already. ``dPathNotAnnounced`` and ``dPathNotLeaked`` say why it
 does not go out: ``domainPathLoop``, ``domainPathNotBest`` for a leaked route that is not
-the best one, or ``domainPathNotKnown`` for an aggregate of different domains.
+the best one, or ``domainPathNotKnown`` for an aggregate of different domains. The text has
+the same words in a line ``D-PATH keeps it here``.
 
 An UPDATE whose D-PATH is malformed, or that has one beside a route that is neither of
 EVPN nor of an IP VPN, is treated as a withdrawal of its routes. The session stays. The

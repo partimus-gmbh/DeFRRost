@@ -53,7 +53,9 @@ extern void bgp_dpath_contributors_clear(struct bgp_dpath_contributors *all);
 
 /*
  * The contributors have passed different domains: in a tenant with an id the
- * aggregate stays on this node, so its routes go out on their own.
+ * aggregate goes to no other domain, not into the fabric, not into the VPN and not
+ * into another tenant, and its routes go out beside it. A neighbor in IPv4 or IPv6
+ * unicast, who gets no D-PATH from anybody, gets it like every aggregate.
  */
 extern bool bgp_dpath_contributors_differ(const struct bgp_dpath_contributors *all);
 

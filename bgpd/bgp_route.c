@@ -10679,8 +10679,8 @@ static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate, struct b
 
 /*
  * Whether the summary of aggregate stands for its contributors. With different MEDs
- * there is none. With different domains it does not leave this node, in a tenant that
- * has a domain id.
+ * there is none. With different domains it goes to no other domain, in a tenant that
+ * has a domain id, so the contributors have to.
  */
 static bool aggr_suppresses(const struct bgp *bgp, const struct bgp_aggregate *aggregate)
 {
