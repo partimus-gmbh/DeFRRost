@@ -34,5 +34,5 @@ while kill -0 "$watchfrr" 2>/dev/null; do
         status=$?
 done
 trap '' TERM INT
-all_stop --reallyall
+stop_daemons
 exit $status

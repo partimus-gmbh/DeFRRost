@@ -737,14 +737,19 @@ all_stop() {
 	return $open
 }
 
-# What the init script stops. watchfrr goes first and takes its commands along. One of a
-# watchfrr that was killed goes on, and is waited for.
-stop_frr() {
-	daemon_stop watchfrr
+# All that runs, once watchfrr has ended and taken its commands along. One of a watchfrr that
+# was killed goes on, and is waited for.
+stop_daemons() {
 	daemons_lock -x $LOCK_WAIT_STOP ||
 		log_warning_msg "Another script is still at work on the daemons, they are stopped beside it"
 	all_stop --reallyall
 	daemons_unlock
+}
+
+# What the init script stops
+stop_frr() {
+	daemon_stop watchfrr
+	stop_daemons
 }
 
 all_status() {
