@@ -7,6 +7,7 @@ How tools/frrcommon.sh stops a zebra with single-active Ethernet segments: the
 file of zebra closes their ports, once zebra is gone. zebra and tc are stand-ins.
 """
 
+import fcntl
 import os
 import shutil
 import signal
@@ -161,16 +162,29 @@ class Daemon:
             % (down if works else "exit 2\n"),
         )
 
-    def start(self, name, does):
+    def start(self, name, does, locks=True, collected=True):
+        """
+        It locks its pidfile as a daemon does, but for locks=False: then the file is an old one,
+        and its number has gone to this process. collected=False: nobody asks how it ended.
+        """
         ready = self.path / "ready"
+        pidfile = os.open(self.path / ("%s.pid" % name), os.O_RDWR | os.O_CREAT, 0o644)
+
+        def begin():
+            # a shell sets no trap for a signal that was ignored when it began
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            if locks:
+                fcntl.lockf(pidfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
         self.process = subprocess.Popen(
             ["bash", "-c", "%s; touch ready; while :; do sleep .1; done" % does],
             cwd=self.path,
-            # a shell sets no trap for a signal that was ignored when it began
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            preexec_fn=begin,
+            pass_fds=(pidfile,),
         )
-        # it is collected when it ends, else the script sees it for ever
-        threading.Thread(target=self.process.wait, daemon=True).start()
+        os.close(pidfile)
+        if collected:
+            threading.Thread(target=self.process.wait, daemon=True).start()
         while not ready.exists():
             time.sleep(0.01)
         for path in ("started", "%s.pid" % name):
@@ -193,9 +207,12 @@ class Daemon:
 
     def stop(self, *args):
         "The exit code of the script, what it said, and how long it took."
+        return self.script('daemon_stop "$@"', *args)
+
+    def script(self, words, *args):
         begin = time.monotonic()
         done = subprocess.run(
-            ["bash", "-c", '. ./frrcommon.sh; daemon_stop "$@"', "bash"] + list(args),
+            ["bash", "-c", ". ./frrcommon.sh; " + words, "bash"] + list(args),
             cwd=self.path,
             env={"PATH": os.environ["PATH"], "FRR_NO_ROOT": "yes"},
             stdout=subprocess.PIPE,
@@ -461,9 +478,9 @@ def test_a_port_is_gone_and_another_device_has_its_name(daemon):
 
 @pytest.mark.parametrize("how", [(), ("--quiet",), ("--reallyall",)])
 def test_another_process_has_the_number_of_a_dead_zebra(daemon, how):
-    "It gets no signal, and the ports close at once."
-    daemon.start("zebra", "trap 'touch signalled' INT")
-    daemon.port_open(began=daemon.began() - 1)
+    "It does not hold the pidfile. It gets no signal, and the ports close at once."
+    daemon.start("zebra", "trap 'touch signalled' INT", locks=False)
+    daemon.port_open(began=daemon.began())
     code, said, seconds = daemon.stop("zebra", *how)
     assert daemon.lives()
     assert not (daemon.path / "signalled").exists()
@@ -471,6 +488,55 @@ def test_another_process_has_the_number_of_a_dead_zebra(daemon, how):
     assert ("is another process" in said) == (how != ("--quiet",))
     assert code == 1
     assert seconds < 2
+
+
+@pytest.mark.parametrize("name", ["bgpd", "zebra"])
+def test_nobody_can_say_who_holds_the_pidfile(daemon, name):
+    "Then nobody gets a signal, no port is touched, and the stop does not count as done."
+    daemon.start(name, "trap 'touch signalled; exit 0' INT")
+    (daemon.path / "frrcommon.sh").write_text(
+        (daemon.path / "frrcommon.sh")
+        .read_text()
+        .replace("/proc/locks", "%s/none" % daemon.path)
+    )
+    daemon.port_open()
+    code, said, seconds = daemon.stop(name)
+    assert not (daemon.path / "signalled").exists()
+    assert daemon.lives()
+    assert daemon.tc_calls() == []
+    assert ("may still be OPEN" in said) == (name == "zebra")
+    assert code == 3
+    assert seconds < 2
+
+
+@pytest.mark.parametrize("text", ["zebra", "no number"])
+def test_a_pidfile_without_a_number(daemon, text):
+    (daemon.path / "bgpd.pid").write_text(text + "\n")
+    code, said, _ = daemon.stop("bgpd")
+    assert "names no process" in said
+    assert code == 1
+
+
+def test_nobody_asks_how_a_daemon_ended(daemon):
+    "In a container without an init its entry stays for ever. It has ended all the same."
+    daemon.common("cnt=1200", "cnt=30")
+    daemon.start("bgpd", "trap 'exit 0' INT", collected=False)
+    code, said, _ = daemon.stop("bgpd")
+    assert "Stopped bgpd" in said
+    assert code == 0
+
+
+@pytest.mark.parametrize("who", ["daemon", "another", "unknown"])
+def test_the_status_is_that_of_the_daemon(daemon, who):
+    daemon.start("bgpd", STANDS, locks=who != "another")
+    if who == "unknown":
+        (daemon.path / "frrcommon.sh").write_text(
+            (daemon.path / "frrcommon.sh")
+            .read_text()
+            .replace("/proc/locks", "%s/none" % daemon.path)
+        )
+    code, _, _ = daemon.script("daemon_status bgpd")
+    assert code == {"daemon": 0, "another": 1, "unknown": 4}[who]
 
 
 def test_the_next_zebra_has_the_number_of_the_one_before(daemon):
@@ -616,18 +682,27 @@ def test_the_state_of_a_link_cannot_be_read(daemon, told):
     assert stop_all(daemon, told) == 1
 
 
-@pytest.mark.parametrize("unknown", ["file", "kernel"])
-def test_nobody_knows_when_zebra_began(daemon, unknown):
-    "Then its number alone says who it is: it gets its signal, and the script waits for its end."
-    if unknown == "kernel":
-        daemon.common("/proc/$1/stat", "%s/none" % daemon.path)
+def test_the_file_does_not_say_when_zebra_began(daemon):
+    "The pidfile says who zebra is, the file with the commands is not needed for that."
     daemon.start("zebra", CLOSES.replace("rm", "sleep 1; rm"))
-    daemon.port_open(began=False if unknown == "file" else None)
+    daemon.port_open(began=False)
     code, said, _ = daemon.stop("zebra")
     assert "another process" not in said
     assert not daemon.lives()
     assert daemon.tc_calls() == []
     assert code == 0
+
+
+def test_the_kernel_does_not_say_when_zebra_began(daemon):
+    "The number alone says nothing about who has it at the next signal."
+    daemon.common("/proc/$1/stat", "%s/none" % daemon.path)
+    daemon.start("zebra", "trap 'touch signalled; exit 0' INT")
+    daemon.port_open()
+    code, said, _ = daemon.stop("zebra")
+    assert not (daemon.path / "signalled").exists()
+    assert daemon.lives()
+    assert "may still be OPEN" in said
+    assert code == 3
 
 
 def outlives_the_stop(daemon):
