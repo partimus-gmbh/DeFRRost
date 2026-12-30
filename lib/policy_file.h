@@ -11,8 +11,7 @@
  * route-map where a list of policies belongs. A section with a syntax error
  * is asked up to its end all the same, its reader says what is wrong with it.
  *
- * The readers ask by policy_reader_ask() alone. It lets every text pass as long
- * as the daemons obey the old format.
+ * A reader asks in front of the first line that it gives to anybody.
  *
  * No I/O and no log.
  *
@@ -55,23 +54,6 @@ extern enum policy_file_answer policy_file_ask(const char *text, size_t len,
 /* The same for a YANG section alone, line: the number of its first line. */
 extern bool policy_section_is_old(const char *json, size_t len, unsigned int line,
 				  struct policy_file_old *old);
-
-enum policy_text {
-	/* as policy_file_ask() takes it */
-	POLICY_TEXT_FILE,
-	/* JSON alone, its first line is line 1 */
-	POLICY_TEXT_SECTION,
-};
-
-/*
- * The question of a reader, in front of the first line that it gives to
- * anybody. Never POLICY_FILE_OLD_FORMAT unless old files are refused.
- */
-extern enum policy_file_answer policy_reader_ask(enum policy_text kind, const char *text,
-						 size_t len, struct policy_file_old *old);
-
-/* Whether old files are refused, false at the start. */
-extern void policy_reader_refuse_old(bool refuse);
 
 /*
  * What is said about the text that is called what: one line, and with path, the

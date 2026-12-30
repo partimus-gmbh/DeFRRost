@@ -131,7 +131,7 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		return -1;
 	}
 	/* libyang says of an old policy that it does not know the name */
-	if (policy_reader_ask(POLICY_TEXT_SECTION, data, len, &old) == POLICY_FILE_OLD_FORMAT) {
+	if (policy_section_is_old(data, len, 1, &old)) {
 		policy_file_say(errmsg, errmsg_len, what, "FILE", &old);
 		return -1;
 	}

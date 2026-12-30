@@ -3173,7 +3173,7 @@ static enum policy_file_answer config_text_open(struct config_text *text, const 
 		return POLICY_FILE_NOT_THERE;
 	config_text_read(text, confp);
 	fclose(confp);
-	answer = policy_reader_ask(POLICY_TEXT_FILE, text->data, text->len, &old);
+	answer = policy_file_ask(text->data, text->len, &old);
 	if (answer != POLICY_FILE_READ) {
 		config_text_refuse(&old);
 		config_text_close(text);

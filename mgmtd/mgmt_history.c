@@ -230,7 +230,7 @@ int mgmt_history_record_read(const char *path, const char *cmtid, struct lyd_nod
 		snprintfrr(errmsg, errmsg_len, "%s holds a NUL byte", what);
 		return -1;
 	}
-	if (policy_reader_ask(POLICY_TEXT_SECTION, data, len, &old) == POLICY_FILE_OLD_FORMAT) {
+	if (policy_section_is_old(data, len, 1, &old)) {
 		XFREE(MTYPE_TMP, data);
 		/* a record is not converted: it is of this node's own history */
 		policy_file_say(errmsg, errmsg_len, what, NULL, &old);
