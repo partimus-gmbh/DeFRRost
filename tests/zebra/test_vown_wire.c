@@ -1162,13 +1162,17 @@ static void a_group_refused(void)
 }
 
 /* zebra is another one, and the kernel has done what the one before asked for */
-static void zebra_is_killed(bool file)
+static void zebra_goes(void)
 {
 	while (darr_len(queue))
 		kernel_does();
 	darr_free(said);
 	zebra_again(false);
-	/* the next one reads what is there */
+}
+
+/* The next one reads what is there */
+static void zebra_comes(bool file)
+{
 	for (unsigned int i = 0; i < DEVS; i++) {
 		struct interface *ifp = kdev[i].there ? kdev[i].ifp : NULL;
 		struct connected *c;
@@ -1191,6 +1195,12 @@ static void zebra_is_killed(bool file)
 		(void)zvown_file_write(SVI, NULL);
 	zvown_start();
 	zvown_session();
+}
+
+static void zebra_is_killed(bool file)
+{
+	zebra_goes();
+	zebra_comes(file);
 }
 
 static void ipv6_group_is(void)
@@ -1424,6 +1434,115 @@ static void two_for_a_group(void)
 		       !filter_in(SVI, mac_b.octet[5]) && no_file(SVI));
 }
 
+/*
+ * Another device has the ifindex, the MAC and all else of one, or somebody has given it another
+ * name. read: zebra has the message
+ */
+static void macvlan_named(ifindex_t ifindex, const char *name, bool read)
+{
+	struct interface *was = kdev[ifindex].ifp;
+	struct connected *c;
+
+	kdev[ifindex].made = false;
+	strlcpy(kdev[ifindex].name, name, sizeof(kdev[ifindex].name));
+	if (!read)
+		return;
+	zebra_ns_unlink_ifp(was);
+	if_set_index(was, IFINDEX_INTERNAL);
+	next_name = name;
+	if_new(ifindex, ZEBRA_IF_MACVLAN);
+	next_name = NULL;
+	kdev[ifindex].name[0] = '\0';
+	while ((c = if_connected_first(was->connected))) {
+		if_connected_del(was->connected, c);
+		c->ifp = kdev[ifindex].ifp;
+		if_connected_add_tail(c->ifp->connected, c);
+	}
+	tell_link(ifindex);
+}
+
+/* An operator's device has all that one of zebra's had but the name */
+static void not_zebras_any_more(void)
+{
+	ifindex_t dev;
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	macvlan_named(dev, "mine0", true);
+	result("a device that somebody gives another name is the operator's from then on",
+	       rest() && n_made == 1 && group_master(group_a) && made_serves(&mac_a, v4));
+	groups_are(NULL);
+	result("and stays without the group",
+	       rest() && kdev[dev].there && !kdev[dev].reasons && !has(dev, v4) && no_file(SVI));
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	zebra_goes();
+	macvlan_named(dev, "mine1", true);
+	zebra_comes(true);
+	group_is(VRF_DEFAULT);
+	result("the same while no zebra runs",
+	       rest() && n_made == 1 && group_master(group_a) && made_serves(&mac_a, v4));
+	groups_are(NULL);
+	result("and it stays, too",
+	       rest() && kdev[dev].there && !kdev[dev].reasons && !has(dev, v4) && no_file(SVI));
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	zebra_goes();
+	macvlan_named(dev, "mine2", true);
+	zebra_comes(true);
+	groups_are(NULL);
+	result("another one with its ifindex and its MAC is asked nothing",
+	       rest() && kdev[dev].there && !n_hold[dev] && !n_addr && !filter_in(SVI, 1) &&
+		       no_file(SVI));
+
+	/* between the request and the kernel */
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	groups_are(NULL);
+	for (unsigned int i = 0; i < 200 && !link_is_asked(); i++)
+		(void)goes_on(1);
+	macvlan_named(dev, "mine3", false);
+	(void)goes_on(40);
+	macvlan_named(dev, "mine3", true);
+	result("nor is one deleted that gets the ifindex while the request is out",
+	       rest() && kdev[dev].there && !kdev[dev].reasons && no_file(SVI) && !zvown_count());
+
+	just_made();
+	dev = made_with(&mac_a);
+	for (unsigned int i = 0; i < 200 && !link_is_asked(); i++)
+		(void)goes_on(1);
+	macvlan_named(dev, "mine4", false);
+	(void)goes_on(40);
+	macvlan_named(dev, "mine4", true);
+	result("nor set up", kdev[dev].there && !kdev[dev].up);
+	groups_are(NULL);
+	(void)rest();
+
+	/* the one beside that of the operator's */
+	just_made();
+	dev = made_with(&mac_a);
+	refuse[R_LINK] = 1000;
+	refuse_errno = EBUSY;
+	macvlan_new(DEV, SVI, mac_a, true);
+	(void)goes_on(100);
+	macvlan_named(dev, "mine5", true);
+	refuse[R_LINK] = 0;
+	groups_are(NULL);
+	result("one beside another one that gets a name is left",
+	       rest() && kdev[dev].there && kdev[DEV].there && !n_deleted && !kdev[DEV].reasons &&
+		       no_file(SVI));
+}
+
 static void set_up_in_order(void)
 {
 	ifindex_t dev;
@@ -1527,6 +1646,7 @@ int main(int argc, char **argv)
 	groups_together();
 	a_group_on_the_operators();
 	two_for_a_group();
+	not_zebras_any_more();
 	set_up_in_order();
 	a_group_without_a_file();
 	/* the number is the last thing: no run begins behind it */

@@ -61,6 +61,7 @@ static struct kdev {
 	bool let_go;	/* its hold was asked to go last */
 	vrf_id_t vrf;
 	uint32_t reasons;
+	char name[IFNAMSIZ]; /* that zebra has not read of yet, or empty */
 	/* of net.ipv4.conf, those of "all" are the ones of the device 0 */
 	int arp_ignore, rp_filter;
 	struct kaddr addrs[4];
@@ -478,22 +479,35 @@ static bool mac_in_use(ifindex_t ifindex)
 	return false;
 }
 
+static ifindex_t kernel_name(const char *name)
+{
+	for (unsigned int i = 0; i < DEVS; i++)
+		if (kdev[i].there &&
+		    strmatch(kdev[i].name[0] || !kdev[i].ifp ? kdev[i].name : kdev[i].ifp->name,
+			     name))
+			return i;
+	return 0;
+}
+
+/* A device that is there is told by its name, an ifindex can be another one's by now */
 static void kernel_link(const struct request *r, struct says *s)
 {
-	struct kdev *k = &kdev[r->ifindex];
+	const ifindex_t ifindex = kernel_name(r->link.name);
+	struct kdev *k = &kdev[ifindex];
 
 	if (r->link.act == DPLANE_MACVLAN_MAKE) {
 		kernel_makes(r, s);
 		return;
 	}
-	if (!k->there) {
+	if (!ifindex) {
 		s->ok = false;
 		s->error = ENODEV;
 		return;
 	}
+	s->r.ifindex = ifindex;
 	if (r->link.act == DPLANE_MACVLAN_UP) {
 		n_up++;
-		s->ok = !mac_in_use(r->ifindex);
+		s->ok = !mac_in_use(ifindex);
 		s->error = s->ok ? 0 : EADDRINUSE;
 		k->up = s->ok;
 		k->carrier = k->up && !k->down;

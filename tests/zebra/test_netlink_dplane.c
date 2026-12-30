@@ -7953,8 +7953,8 @@ static void macvlan_messages(void)
 		  .master = 32,
 		  .mac = mvl_mac,
 		  .number = 2 },
-		{ .act = DPLANE_MACVLAN_UP, .ifindex = 33, .number = 3 },
-		{ .act = DPLANE_MACVLAN_DELETE, .ifindex = 34, .number = 4 },
+		{ .act = DPLANE_MACVLAN_UP, .name = "frr-v3", .ifindex = 33, .number = 3 },
+		{ .act = DPLANE_MACVLAN_DELETE, .name = "frr-v4", .ifindex = 34, .number = 4 },
 	};
 	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1], *data[IFLA_MACVLAN_MAX + 1],
 		*af[AF_INET6 + 1], *inet6[IFLA_INET6_MAX + 1];
@@ -7993,14 +7993,18 @@ static void macvlan_messages(void)
 		netlink_parse_rtattr_nested(data, IFLA_MACVLAN_MAX, info[IFLA_INFO_DATA]);
 		assert(*(uint32_t *)RTA_DATA(data[IFLA_MACVLAN_MODE]) == MACVLAN_MODE_BRIDGE);
 	}
-	assert(mvl_asked[2].h.nlmsg_type == RTM_SETLINK && mvl_asked[2].ifi.ifi_index == 33);
+	/* by the name: another device can have the ifindex. With both the kernel gives it the name */
+	assert(mvl_asked[2].h.nlmsg_type == RTM_SETLINK && !mvl_asked[2].ifi.ifi_index);
 	assert(mvl_asked[2].ifi.ifi_flags == IFF_UP && mvl_asked[2].ifi.ifi_change == IFF_UP);
 	mvl_attrs(2, tb);
+	assert(!strcmp(RTA_DATA(tb[IFLA_IFNAME]), "frr-v3"));
 	/* the kernel gives it no link-local of its own once it has a carrier */
 	netlink_parse_rtattr_nested(af, AF_INET6, tb[IFLA_AF_SPEC]);
 	netlink_parse_rtattr_nested(inet6, IFLA_INET6_MAX, af[AF_INET6]);
 	assert(*(uint8_t *)RTA_DATA(inet6[IFLA_INET6_ADDR_GEN_MODE]) == IN6_ADDR_GEN_MODE_NONE);
-	assert(mvl_asked[3].h.nlmsg_type == RTM_DELLINK && mvl_asked[3].ifi.ifi_index == 34);
+	assert(mvl_asked[3].h.nlmsg_type == RTM_DELLINK && !mvl_asked[3].ifi.ifi_index);
+	mvl_attrs(3, tb);
+	assert(!strcmp(RTA_DATA(tb[IFLA_IFNAME]), "frr-v4"));
 	for (size_t i = 0; i < array_size(asks); i++) {
 		assert(dplane_ctx_get_op(r[i]) == DPLANE_OP_MACVLAN);
 		assert(dplane_ctx_get_status(r[i]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
