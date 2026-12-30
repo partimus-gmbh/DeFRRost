@@ -2793,6 +2793,7 @@ struct bgp_nlri {
 #define BGP_ATTR_LINK_STATE                     29 /* BGP-LS Attribute (RFC 9552) */
 #define BGP_ATTR_LARGE_COMMUNITIES              32
 #define BGP_ATTR_OTC                            35
+#define BGP_ATTR_D_PATH				 36 /* RFC 10039 */
 #define BGP_ATTR_NHC                            39
 #define BGP_ATTR_PREFIX_SID                     40
 

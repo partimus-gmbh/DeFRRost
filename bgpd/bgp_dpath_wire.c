@@ -13,7 +13,7 @@
 #include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_memory.h"
 
-DEFINE_MTYPE_STATIC(BGPD, BGP_DPATH, "BGP D-PATH");
+DEFINE_MTYPE(BGPD, BGP_DPATH, "BGP D-PATH");
 
 static int dpath_wire_cmp(const struct bgp_dpath_wire *a, const struct bgp_dpath_wire *b)
 {

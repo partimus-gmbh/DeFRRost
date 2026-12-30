@@ -15,11 +15,14 @@
 #include <zebra.h>
 
 #include "bgpd/bgp_dpath.h"
+#include "lib/memory.h"
 #include "lib/typesafe.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+DECLARE_MTYPE(BGP_DPATH);
 
 /* A domain in a segment, and the shortest attribute: one segment of one domain */
 #define BGP_DPATH_DOMAIN_SIZE 7

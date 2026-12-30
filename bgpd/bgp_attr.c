@@ -49,6 +49,7 @@
 #include "bgpd/bgp_unreach.h"
 
 /* Attribute strings for logging. */
+/* clang-format off */
 static const struct message attr_str[] = {
 	{BGP_ATTR_ORIGIN, "ORIGIN"},
 	{BGP_ATTR_AS_PATH, "AS_PATH"},
@@ -72,9 +73,11 @@ static const struct message attr_str[] = {
 	{BGP_ATTR_PREFIX_SID, "PREFIX_SID"},
 	{BGP_ATTR_IPV6_EXT_COMMUNITIES, "IPV6_EXT_COMMUNITIES"},
 	{BGP_ATTR_AIGP, "AIGP"},
+	{BGP_ATTR_D_PATH, "D_PATH"},
 	{BGP_ATTR_NHC, "Next Hop Dependent Characteristics"},
 	{BGP_ATTR_LINK_STATE, "BGP-LS Attribute"},
 	{0}};
+/* clang-format on */
 
 static const struct message attr_flag_str[] = {
 	{BGP_ATTR_FLAG_OPTIONAL, "Optional"},
