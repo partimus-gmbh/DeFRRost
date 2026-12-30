@@ -3,6 +3,7 @@ PYTEST_IGNORE += --ignore=pimd/test_pim_jp_encode.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_staterefresh.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_routemap_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_clauses.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_render.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_autorp_lists.py
 endif
 if !PIM6D
@@ -114,3 +115,18 @@ tests_pimd_test_pim_policy_clauses_SOURCES = \
 	pimd/pim_policy_clauses.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim_policy_clauses.py
+
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_policy_render
+endif
+tests_pimd_test_pim_policy_render_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_policy_render_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_policy_render_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_pimd_test_pim_policy_render_SOURCES = \
+	tests/pimd/test_pim_policy_render.c \
+	tests/lib/policy_rows.h \
+	pimd/pim_memory.c \
+	pimd/pim_policy_clauses.c \
+	# end
+nodist_tests_pimd_test_pim_policy_render_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/pimd/test_pim_policy_render.py

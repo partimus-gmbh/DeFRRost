@@ -199,3 +199,17 @@ tests_isisd_test_isis_policy_clauses_SOURCES = \
 	isisd/isis_policy_clauses.c \
 	# end
 EXTRA_DIST += tests/isisd/test_isis_policy_clauses.py
+
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_render
+endif
+tests_isisd_test_isis_policy_render_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_render_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_render_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_isisd_test_isis_policy_render_SOURCES = \
+	tests/isisd/test_isis_policy_render.c \
+	tests/lib/policy_rows.h \
+	isisd/isis_policy_clauses.c \
+	# end
+nodist_tests_isisd_test_isis_policy_render_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/isisd/test_isis_policy_render.py

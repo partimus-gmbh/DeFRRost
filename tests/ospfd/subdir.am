@@ -137,3 +137,17 @@ tests_ospfd_test_ospf_policy_clauses_SOURCES = \
 	ospfd/ospf_policy_clauses.c \
 	# end
 EXTRA_DIST += tests/ospfd/test_ospf_policy_clauses.py
+
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_policy_render
+endif
+tests_ospfd_test_ospf_policy_render_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_render_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_render_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_ospfd_test_ospf_policy_render_SOURCES = \
+	tests/ospfd/test_ospf_policy_render.c \
+	tests/lib/policy_rows.h \
+	ospfd/ospf_policy_clauses.c \
+	# end
+nodist_tests_ospfd_test_ospf_policy_render_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/ospfd/test_ospf_policy_render.py

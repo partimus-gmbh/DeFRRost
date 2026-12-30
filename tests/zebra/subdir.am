@@ -2204,3 +2204,17 @@ tests_zebra_test_zebra_policy_clauses_SOURCES = \
 	zebra/zebra_policy_clauses.c \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_policy_clauses.py
+
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_policy_render
+endif
+tests_zebra_test_zebra_policy_render_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_policy_render_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_policy_render_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_policy_render_SOURCES = \
+	tests/zebra/test_zebra_policy_render.c \
+	tests/lib/policy_rows.h \
+	zebra/zebra_policy_clauses.c \
+	# end
+nodist_tests_zebra_test_zebra_policy_render_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/zebra/test_zebra_policy_render.py
