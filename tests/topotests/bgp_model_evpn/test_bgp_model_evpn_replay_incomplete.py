@@ -230,8 +230,7 @@ def test_incomplete_replay_keeps_then_complete_replay_drops(tgen):
     again, with no other event: a full replay completes, and the MAC zebra
     no longer has is gone at r2."""
     r1 = tgen.gears["r1"]
-    if "Unknown command" in r1.vtysh_cmd("no " + FAIL_READS):
-        pytest.skip("zebra has no EVPN replay test command (no development build)")
+    topotest.need_development_command(r1, "no " + FAIL_READS)
 
     bgpd_at = len(log_of(r1, "bgpd"))
     r1.net.killRouterDaemons(["zebra"])

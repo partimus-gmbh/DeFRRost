@@ -4554,10 +4554,9 @@ def evpn_zebra_replay_ask(router, what):
     vrf NAME, with id ID or without): test bgp evpn zebra-replay. The test
     command exists in a development build only: without it the test is
     skipped. Returns the command's output."""
-    out = router.vtysh_cmd("test bgp evpn zebra-replay %s" % what)
-    if "Unknown command" in out:
-        pytest.skip("bgpd has no EVPN replay test command (no development build)")
-    return out
+    return topotest.need_development_command(
+        router, "test bgp evpn zebra-replay %s" % what
+    )
 
 
 def evpn_zebra_replay_barrier(router, vrf=None, vni=None, count=30, wait=1):

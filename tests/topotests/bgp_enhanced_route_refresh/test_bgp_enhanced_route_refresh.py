@@ -245,8 +245,7 @@ def test_refresh_survives_unchanged_egress_attributes(change):
         pytest.skip(tgen.errors)
 
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    if "Unknown command" in r1.vtysh_cmd("no bgp test updates disable"):
-        pytest.skip("the bgp test commands need --enable-dev-build")
+    topotest.need_development_command(r1, "no bgp test updates disable")
 
     prefix = "10.0.0.1/32"
     network = "/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='{}']".format(

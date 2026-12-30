@@ -31,6 +31,8 @@ from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
 
+import pytest
+
 import lib.topolog as topolog
 from lib.micronet_compat import Node
 from lib.topolog import logger
@@ -971,6 +973,23 @@ def is_linux():
     if os.uname()[0] == "Linux":
         return True
     return False
+
+
+def development_build(router):
+    "Whether the FRR that router runs was configured with --enable-dev-build."
+    return "--enable-dev-build" in router.vtysh_cmd("show version")
+
+
+def need_development_command(router, command):
+    """Give router command, which development builds alone have. Skips the test
+    in another build. In a development build the command must be there: one that
+    is gone fails the test. Returns the command's output."""
+    out = router.vtysh_cmd(command)
+    if "Unknown command" in out:
+        lost = "%s: a development build has lost '%s'" % (router.name, command)
+        assert not development_build(router), lost
+        pytest.skip("'%s' needs --enable-dev-build" % command)
+    return out
 
 
 def platform_has_vrf():

@@ -52,9 +52,9 @@ def setup_module(mod):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
     start(mod, ES_LEAVES)
-    out = get_topogen().gears["spine"].vtysh_cmd("no bgp test updates disable")
-    if "Unknown command" in out:
-        pytest.skip("bgpd is no development build")
+    topotest.need_development_command(
+        get_topogen().gears["spine"], "no bgp test updates disable"
+    )
 
 
 def teardown_module(_mod):
