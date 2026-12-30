@@ -1209,7 +1209,13 @@ static ssize_t netlink_macvlan_msg_encoder(struct zebra_dplane_ctx *ctx, void *b
 	memset(req, 0, sizeof(*req));
 	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
 	req->n.nlmsg_flags = NLM_F_REQUEST;
-	req->ifi.ifi_index = ask->ifindex;
+
+	/*
+	 * One that is there is told by its name, which is zebra's own. By the time that the
+	 * kernel reads this another device can have the ifindex.
+	 */
+	if (!nl_attr_put(&req->n, buflen, IFLA_IFNAME, ask->name, strlen(ask->name) + 1))
+		return 0;
 
 	switch (ask->act) {
 	case DPLANE_MACVLAN_DELETE:
@@ -1229,9 +1235,7 @@ static ssize_t netlink_macvlan_msg_encoder(struct zebra_dplane_ctx *ctx, void *b
 	case DPLANE_MACVLAN_MAKE:
 		req->n.nlmsg_type = RTM_NEWLINK;
 		req->n.nlmsg_flags |= NLM_F_CREATE | NLM_F_EXCL;
-		req->ifi.ifi_index = 0;
-		if (!nl_attr_put(&req->n, buflen, IFLA_IFNAME, ask->name, strlen(ask->name) + 1) ||
-		    !nl_attr_put32(&req->n, buflen, IFLA_LINK, ask->parent) ||
+		if (!nl_attr_put32(&req->n, buflen, IFLA_LINK, ask->parent) ||
 		    !nl_attr_put(&req->n, buflen, IFLA_ADDRESS, &ask->mac, sizeof(ask->mac)) ||
 		    (ask->master && !nl_attr_put32(&req->n, buflen, IFLA_MASTER, ask->master)))
 			return 0;

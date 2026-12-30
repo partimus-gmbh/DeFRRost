@@ -1222,9 +1222,9 @@ enum dplane_macvlan_act {
 struct dplane_macvlan_ask {
 	enum dplane_macvlan_act act;
 	uint32_t number;   /* of the request, it comes back with the answer */
-	ifindex_t ifindex; /* the device: not known before it is made */
+	ifindex_t ifindex; /* for the log alone, the kernel is told the name */
+	char name[IFNAMSIZ]; /* of one that is made: it takes the next free number for a %d */
 	/* what is to be made */
-	char name[IFNAMSIZ]; /* the kernel takes the next free number for a %d */
 	struct ethaddr mac;
 	ifindex_t parent;
 	ifindex_t master; /* the device of the VRF, 0: the default one */
