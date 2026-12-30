@@ -1675,11 +1675,12 @@ static enum route_map_cmd_result_t
 route_match_alias(void *rule, const struct prefix *prefix, void *object)
 {
 	struct bgp_path_info *path = object;
-	const struct community *com = bgp_attr_get_community(path->attr);
-	const struct lcommunity *lcom = bgp_attr_get_lcommunity(path->attr);
+	struct community *com = bgp_attr_get_community(path->attr);
+	struct lcommunity *lcom = bgp_attr_get_lcommunity(path->attr);
 
-	if ((com && communities_have_alias(com->str, rule)) ||
-	    (lcom && communities_have_alias(lcom->str, rule)))
+	/* a list that an entry before this one made has no text yet */
+	if ((com && communities_have_alias(community_str(com, false), rule)) ||
+	    (lcom && communities_have_alias(lcommunity_str(lcom, false), rule)))
 		return RMAP_MATCH;
 	return RMAP_NOMATCH;
 }
