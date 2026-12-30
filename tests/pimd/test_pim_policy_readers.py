@@ -44,4 +44,17 @@ for case in (
     "a group that is none",
 ):
     TestPimPolicyReaders.okfail("a filter with an access list: {}".format(case))
+for case in (
+    "without an RP",
+    "an RP whose list nothing defines",
+    "the list arrives",
+    "the list has another prefix",
+    "the list has the prefix again",
+    "the list goes",
+    "the list comes back",
+    "the RP goes",
+):
+    TestPimPolicyReaders.okfail("a receiver that is there: {}".format(case))
+for case in ("a changed list", "a list that no mode has"):
+    TestPimPolicyReaders.okfail("an RPF lookup that is there: {}".format(case))
 TestPimPolicyReaders.exit_cleanly()

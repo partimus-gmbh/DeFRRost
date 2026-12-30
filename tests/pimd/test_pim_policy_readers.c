@@ -394,6 +394,52 @@ static void filter_cases(void)
 	undefine();
 }
 
+/* The RP that the (*,G) has, which nobody asks again. */
+static bool upstream_has_rp(const struct pim_upstream *up)
+{
+	return !pim_addr_cmp(up->upstream_addr, address(RP_ADDRESS));
+}
+
+/* What was made from a list follows it while the binding stays. */
+static void state_cases(void)
+{
+	static const char receiver[] = "a receiver that is there",
+			  lookup[] = "an RPF lookup that is there";
+	const struct reader *rp = &readers[array_size(readers) - (PIM_IPV == 4 ? 2 : 1)], *mode;
+	pim_sgaddr sg = { .grp = address(IN) };
+	struct pim_upstream *up;
+
+	up = pim_upstream_add(pim, &sg, NULL, 0, __func__, NULL);
+	check(receiver, "without an RP", pim_addr_is_any(up->upstream_addr));
+	bind_name(rp);
+	check(receiver, "an RP whose list nothing defines", pim_addr_is_any(up->upstream_addr));
+	define(IN_PREFIX, "orlonger");
+	check(receiver, "the list arrives", upstream_has_rp(up));
+	define(OUT_PREFIX, "orlonger");
+	check(receiver, "the list has another prefix", pim_addr_is_any(up->upstream_addr));
+	define(IN_PREFIX, "orlonger");
+	check(receiver, "the list has the prefix again", upstream_has_rp(up));
+	undefine();
+	check(receiver, "the list goes", pim_addr_is_any(up->upstream_addr));
+	define(IN_PREFIX, "orlonger");
+	check(receiver, "the list comes back", upstream_has_rp(up));
+	unbind_name(rp);
+	check(receiver, "the RP goes", pim_addr_is_any(up->upstream_addr));
+
+	for (mode = readers; mode->asks != source_lookup; mode++)
+		;
+	bind_name(mode);
+	/* the time from which every lookup is an old one */
+	pim->last_route_change_time = 0;
+	define(OUT_PREFIX, "orlonger");
+	check(lookup, "a changed list", pim->last_route_change_time != 0);
+	unbind_name(mode);
+	pim->last_route_change_time = 0;
+	define(IN_PREFIX, "orlonger");
+	check(lookup, "a list that no mode has", pim->last_route_change_time == 0);
+	undefine();
+}
+
 /* The instance without what needs a socket. */
 static void instance_start(void)
 {
@@ -461,6 +507,7 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < array_size(readers); i++)
 		reader_cases(&readers[i]);
 	filter_cases();
+	state_cases();
 
 	printf("end.\n");
 	/* the instance, its timers and its sessions go with the program */
