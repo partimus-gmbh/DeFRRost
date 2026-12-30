@@ -3387,6 +3387,10 @@ servers off the ports of its segments:
   lost for as long as the PE has no uplink. zebra closes a port that serves none of its VLANs
   by its filters as at any time, so at a segment that is not all-active another PE takes over
   when it misses the routes of this one.
+  **A bond in mode ``active-backup`` belongs to a ``port-active`` or ``single-active`` segment.** It
+  takes frames from one of its links alone, and the PEs of an all-active segment send by any of
+  them: there it loses frames at any time. No PE can tell it from a static bond
+  (``balance-xor``), which takes frames from each link.
 - **The port has no LACP and the segment is ``port-active``**: its links are set down, since that
   is how the mode tells such a server at any time.
 
@@ -3513,6 +3517,40 @@ With two PEs a part of the flows is lost for up to 0.2 seconds when the ports go
 they come up, and none in between. With the old preference broadcasts come twice for 0.05 seconds.
 ``ip link set dev MEMBER down`` does the same, but with ``no shutdown`` in the configuration zebra
 sets the link up when it starts. With some transceivers a link needs some seconds to come up.
+
+.. _evpn-mh-stop-asked:
+
+A stop that zebra is asked for
+""""""""""""""""""""""""""""""
+zebra can give the segments up while all daemons still run, so that nothing of the above is
+lost. ``SIGUSR2`` to zebra asks for that. The scripts of FRR do not send it: a script of
+your own that stops all daemons can. For each segment that another PE serves too:
+
+- **All-active, with LACP**: the server is told to use its other links, as in
+  :ref:`evpn-mh-link-hold`. It leaves within a second or so. Until then this PE forwards what the
+  server sends, and the other PEs send nothing to it any more.
+- **All-active, without LACP**: nothing changes. No word reaches the server, and it goes on
+  sending here in any case, so the PE serves it until zebra ends. What it sends here behind that
+  is lost.
+- **Single-active and port-active**: the port closes all its VLANs, the server is told where there
+  is a way, and the other PEs hear of it when the kernel has the port closed. Then one of them
+  takes over at once.
+
+A segment that no other PE serves stays as it is: its server has no other way. If the other PE
+goes away behind the request the port stays held, since the stop is on its way.
+
+While there is something to give up the file ``evpn-served`` is in the run directory of FRR. It
+names the zebra that has written it: ``# process PID START``, the start as in field 22 of
+``/proc/PID/stat``. Send the signal only when it is there and names the zebra that runs. It is
+deleted when all is given up and bgpd is told. The routes of bgpd need up to 1.5 seconds more. Do
+not wait for more than 3 seconds in all, as a server may not follow.
+
+The ports stay held while FRR is stopped, and the next zebra lets the servers back as in
+:ref:`evpn-mh-startup-delay`. If this PE is elected again the broadcasts of the overlay do not reach
+the servers of an all-active segment for about 3 seconds then, as behind a boot: the PE that comes
+back waits that long before it forwards them (RFC 7432). When no stop comes within 10 seconds the PE serves its segments
+again. When zebra alone ends nothing is given up. ``show evpn es ESI`` has ``stop`` as what the
+port is held for, and what is still awaited (in JSON ``linkHoldAwaits``).
 
 .. _evpn-mh-lacp-up:
 
