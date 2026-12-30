@@ -52,6 +52,7 @@ static FILE *kernel_file(const char *path, const char *mode)
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_vrrp_ra.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -1881,6 +1882,37 @@ static ifindex_t made_with(ifindex_t parent, uint8_t last)
 	return 0;
 }
 
+/* Each state of what decides: one is enough to keep the router silent, in this order */
+static void what_decides(void)
+{
+	static const enum zvgrp_ra_state without[] = {
+		ZVGRP_RA_STANDBY,
+		ZVGRP_RA_CLOSED,
+		ZVGRP_RA_NOT_WHOLE,
+		ZVGRP_RA_NO_SOURCE,
+	};
+	bool ok = true;
+
+	for (unsigned int is = 0; is < 16; is++) {
+		const struct zvgrp_ra_now now = {
+			.master = is & 1,
+			.open = is & 2,
+			.whole = is & 4,
+			.source = is & 8,
+		};
+		enum zvgrp_ra_state want = ZVGRP_RA_SENDING;
+
+		for (unsigned int i = array_size(without); i-- > 0;)
+			if (!(is & (1u << i)))
+				want = without[i];
+		if (zvgrp_ra_decide(&now) == want)
+			continue;
+		printf("  %u: %u, not %u\n", is, zvgrp_ra_decide(&now), want);
+		ok = false;
+	}
+	result("a router is advertised by a master with an open and whole device alone", ok);
+}
+
 #define P1 "2001:db8:1::/64=2592000 "
 #define P2 "2001:db8:2::/64=2592000 "
 
@@ -2074,6 +2106,7 @@ int main(int argc, char **argv)
 	a_group_from_a_set();
 	a_group_on_a_vlan();
 	a_group_changes();
+	what_decides();
 	a_group_that_advertises();
 
 	result("each word and each report can be read", !words_wrong);

@@ -156,6 +156,7 @@ for case in [
     "a group on a macvlan waits: the kernel would put its device beside that one",
     "the state says what the kernel refuses",
     "and nothing is left",
+    "a router is advertised by a master with an open and whole device alone",
     "a master without the container sends no router advertisement",
     "none before there is a role",
     "none from a backup",
