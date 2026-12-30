@@ -27,11 +27,16 @@ static void value_free(void *value)
 
 static bool tag_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct isis_ext_info *info = object;
+
+	return info->tag == *(const uint32_t *)value;
 }
 
 static void metric_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct isis_ext_info *info = object;
+
+	info->metric = *(const uint32_t *)value;
 }
 
 const struct policy_condition_type isis_policy_tag = {
