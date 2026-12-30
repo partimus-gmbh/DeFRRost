@@ -24,6 +24,13 @@ struct zebra_if;
 struct zevpn_dp_dev;
 struct zevpn_dp_view;
 
+/* What a segment asks of the rows for LACP at the links of its port */
+struct zebra_evpn_es_hold_rows {
+	bool short_timeout, out_of_sync;
+	/* else a row that is there and not asked for stays */
+	bool known;
+};
+
 /* Of one segment at its port, zebra_evpn_mh_hold.h decides. Written here alone. */
 struct zebra_evpn_es_hold {
 	/* the setting that the last step went by */
@@ -35,6 +42,8 @@ struct zebra_evpn_es_hold {
 	struct zevpn_hold hold;
 	/* what the last step wants, and what was last carried out */
 	struct zevpn_hold_wish wish, done;
+	/* what the filters were last told to look at */
+	struct zebra_evpn_es_hold_rows rows_told;
 	/* the last answers: a link of the port still has frames of the host, and it was seen closed */
 	bool host_sends, shut;
 	/* what zebra_evpn_es_hold_ends_up() said when it was last asked whether it counts as up */

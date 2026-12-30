@@ -216,6 +216,30 @@ static void hold_given_up_moved(struct zebra_evpn_es *es)
 	zebra_evpn_mh_dp_look();
 }
 
+/* The host is asked for a frame each second also before it is known what the port was found in. */
+static struct zebra_evpn_es_hold_rows hold_rows_wanted(const struct zebra_evpn_es *es)
+{
+	return (struct zebra_evpn_es_hold_rows){
+		.short_timeout = !es->hold.no_lacp &&
+				 es->hold.method == ZEVPN_HOLD_LACP_OUT_OF_SYNC,
+		.out_of_sync = es->hold.wish.out_of_sync,
+		.known = es->hold.wish.known,
+	};
+}
+
+/* The filters hear of each change of that, whatever it comes from. */
+static void hold_rows_tell(struct zebra_evpn_es *es)
+{
+	const struct zebra_evpn_es_hold_rows told = es->hold.rows_told;
+	const struct zebra_evpn_es_hold_rows want = hold_rows_wanted(es);
+
+	if (told.short_timeout == want.short_timeout && told.out_of_sync == want.out_of_sync &&
+	    told.known == want.known)
+		return;
+	es->hold.rows_told = want;
+	zebra_evpn_mh_dp_es_changed(es);
+}
+
 void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 {
 	const struct zevpn_hold_wish done = es->hold.done;
@@ -239,13 +263,11 @@ void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 						       : "not held",
 			   hold_why_text(wish->why), hold_way_text(wish->way),
 			   wish->down ? ", its links are down" : "");
+	/* in front of the first release: a zebra that ends in between has let it serve */
+	if (wish->known && wish->mark && !facts.mark)
+		hold_mark(es);
+	hold_rows_tell(es);
 	if (wish->known) {
-		/* in front of the first release: a zebra that ends in between has let it serve */
-		if (wish->mark && !facts.mark)
-			hold_mark(es);
-		if (done.out_of_sync != wish->out_of_sync ||
-		    done.short_timeout != wish->short_timeout || done.known != wish->known)
-			zebra_evpn_mh_dp_es_changed(es);
 		if (done.known != wish->known || done.why != wish->why || done.way != wish->way ||
 		    done.down != wish->down) {
 			/* a link that is let go has its sign to the host before that */
@@ -320,10 +342,12 @@ void zebra_evpn_es_hold_end(struct zebra_evpn_es *es)
  */
 void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev *dev)
 {
-	dev->short_timeout |= !es->hold.no_lacp && es->hold.method == ZEVPN_HOLD_LACP_OUT_OF_SYNC;
-	dev->out_of_sync |= es->hold.wish.out_of_sync;
+	const struct zebra_evpn_es_hold_rows want = hold_rows_wanted(es);
+
+	dev->short_timeout |= want.short_timeout;
+	dev->out_of_sync |= want.out_of_sync;
 	/* a row that an earlier zebra left says how the port was held, until that was read */
-	dev->sign_known &= es->hold.wish.known;
+	dev->sign_known &= want.known;
 }
 
 /* False: a link was not looked at. rows: each link has the row that takes it out of sync */
