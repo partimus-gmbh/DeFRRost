@@ -773,14 +773,33 @@ const struct policy_action_type bgp_policy_add_extended_community = {
 
 static void aigp_metric_set(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_aigp_value *set = value;
+	const struct bgp_policy_object *obj = object;
+	uint64_t metric = set->metric;
+
+	/* without an IGP metric of the next hop it is the metric of the route */
+	if (set->igp)
+		metric = bgp_path_igp_entry(&obj->path) ? bgp_path_igp_metric(&obj->path)
+							: obj->path.attr->med;
+	bgp_attr_set_aigp_metric(obj->path.attr, metric);
 }
 
 static void aigp_metric_add(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_object *obj = object;
+
+	/* a route without the attribute has 0 */
+	bgp_attr_set_aigp_metric(obj->path.attr,
+				 bgp_aigp_metric_add(bgp_attr_get_aigp_metric(obj->path.attr),
+						     *(const uint64_t *)value));
 }
 
 static void aigp_metric_remove(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_object *obj = object;
+
+	if (bgp_attr_exists(obj->path.attr, BGP_ATTR_AIGP))
+		bgp_attr_unset_aigp_metric(obj->path.attr);
 }
 
 const struct policy_action_type bgp_policy_set_aigp_metric = {
