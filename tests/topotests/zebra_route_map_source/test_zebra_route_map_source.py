@@ -4,19 +4,18 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The source address of a route-map (set src) and the routes of a group.
+The source address of a policy and the routes of a group.
 
 Routes over one next hop share one group in zebra. r1 has two such routes in
-the main table and two in table 10. zebra asks a route-map about a next hop
+the main table and two in table 10. zebra asks a policy about a next hop
 of the group for two users that are not the route itself: the next hop
 tracking of a protocol (sharpd tracks an address that 10.50.1.0/24
-resolves) and the import of table 10. Whether that map accepts or denies
-behind the entry with the set src, the source address appears on no route
-that shares the group.
+resolves) and the import of table 10. Both ask for the answer alone. A policy
+with a source address is refused there, when it is bound and when a bound one
+gets the address, and no route that shares the group has a source.
 
-Both ask for the answer alone: the source is neither on what zebra tracks nor
-on the routes that the import makes. Only the map of a route's own protocol
-gives it a source.
+Only the policy of a route's own protocol gives it a source, also when a later
+entry than the one with the source rejects.
 """
 
 import functools
@@ -24,15 +23,17 @@ import json
 import os
 
 import pytest
-from lib import policy_model
-from lib.mgmt_edit import edit_ok
+from lib.policy_statements import ROOT, entry, policy, statement
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok
 from lib.router_model import (
+    TOP,
+    VRF,
     install_filter,
     install_filter_xpath,
     table_import,
     table_import_delete,
     vrf_router_delete,
-    vrf_router_merge,
+    vrf_router_xpath,
 )
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -48,6 +49,9 @@ TABLE = 10
 MAIN = [("10.50.1.0/24", None), ("10.50.2.0/24", None)]
 IMPORTED = ["10.1.0.0/24", "10.2.0.0/24"]
 SHARED = MAIN + [(prefix, TABLE) for prefix in IMPORTED]
+ONLY_DECIDES = "This policy only decides. It changes no route."
+# a policy with a source address
+SETS = "ACCEPT-PROTO"
 SHARP_FILTER = "/next-hop-tracking/ipv4-filter/protocol[name='sharp']"
 
 
@@ -72,7 +76,7 @@ def tgen(request):
         os.path.join(CWD, "r1/frr.conf"), extra_daemons=["sharpd", "staticd"]
     )
     tgen.start_router()
-    make_maps(r1)
+    make_policies(r1)
     yield tgen
     tgen.stop_topology()
 
@@ -84,26 +88,23 @@ def fixture_r1(tgen):
     return tgen.gears["r1"]
 
 
-def make_maps(r1):
-    """ACCEPT-* set the source and permit, DENY-* set it and go on to an
-    entry that denies. One pair for each user, so that the count of a map's
-    walks is that of its user."""
-    source = [policy_model.action("src-address", SOURCE)]
-    maps = []
-    for user in ("NHT", "IMPORT", "PROTO"):
-        maps.append(
-            policy_model.route_map(
-                "ACCEPT-" + user, policy_model.entry(10, "permit", actions=source)
-            )
-        )
-        maps.append(
-            policy_model.route_map(
-                "DENY-" + user,
-                policy_model.entry(10, "permit", actions=source, exit_policy="next"),
-                policy_model.entry(20, "deny"),
-            )
-        )
-    edit_ok(r1, "merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))
+def make_policies(r1):
+    """ACCEPT-* accept, DENY-* go on to an entry that rejects, those of the
+    protocol with the source in the first entry. One pair for each user, so
+    that the count of a policy's walks is that of its user."""
+    made = []
+    for user, source in (
+        ("NHT", {}),
+        ("IMPORT", {}),
+        ("PROTO", {"source-address": SOURCE}),
+    ):
+        accepts = {"type": "accept", **source}
+        goes_on = {"type": "next-entry", **source}
+        made += [
+            statement("ACCEPT-" + user, entry(10, {}, accepts)),
+            statement("DENY-" + user, entry(10, {}, goes_on), entry(20, {}, "reject")),
+        ]
+    edit_ok(r1, "merge", ROOT, policy(*made))
 
 
 def routes(r1, prefix, table=None):
@@ -136,7 +137,7 @@ def expect_group(r1):
 
 @awaited
 def expect_asked(r1, name):
-    "zebra asked the map."
+    "zebra asked the policy."
 
     def invoked(value):
         if isinstance(value, dict):
@@ -160,7 +161,7 @@ def expect_imported(r1, present):
 
 
 def check_no_source(r1):
-    "No route of the group has a source of a route-map, nor another group."
+    "No route of the group has a source of a policy, nor another group."
     found = {
         "%s table %s" % (prefix, table or "main"): sources(selected(r1, prefix, table))
         for prefix, table in SHARED
@@ -174,46 +175,91 @@ def test_before(r1):
     check_no_source(r1)
 
 
+def tracking(name):
+    bound = {"name": "sharp", "policy": [name]}
+    return {"next-hop-tracking": {"ipv4-filter": {"protocol": [bound]}}}
+
+
+def bind(r1, path, tree):
+    """Merge tree into the router of the default VRF and take what is bound at
+    path away, one commit: a merge alone puts a policy behind those that are
+    bound."""
+    vrf = "%s[name='default']" % VRF
+    edits_ok(
+        r1,
+        [
+            ("remove", vrf_router_xpath("default", path), None),
+            (
+                "merge",
+                vrf,
+                {"frr-vrf:vrf": [{"name": "default", "frr-router:router": tree}]},
+            ),
+        ],
+    )
+
+
 def track(r1, name):
-    entry = {"name": "sharp", "route-map": name}
-    tree = {"next-hop-tracking": {"ipv4-filter": {"protocol": [entry]}}}
-    vrf_router_merge(r1, "default", tree)
+    bind(r1, SHARP_FILTER, tracking(name))
     expect_asked(r1, name)
+
+
+def check_source_refused(r1, bound):
+    """The policy bound, whose user asks for the answer alone, does not get a
+    source address."""
+    edit_refused(
+        r1,
+        "merge",
+        ROOT,
+        policy(statement(bound, entry(10, {}, {"source-address": SOURCE}))),
+        'policy "%s", entry "10": %s' % (bound, ONLY_DECIDES),
+        ROOT,
+        unchanged=lambda: check_no_source(r1),
+    )
 
 
 @awaited
 def expect_tracked(r1, resolved):
     out = r1.vtysh_cmd("show ip nht json", isjson=True)
-    entry = out.get("default", {}).get("ipv4", {}).get(TRACKED, {})
-    if not entry:
+    held = out.get("default", {}).get("ipv4", {}).get(TRACKED, {})
+    if not held:
         return "%s is not tracked: %s" % (TRACKED, out)
     filtered = [
         client.get("filtered")
-        for resolution in entry.get("resolutions", [])
+        for resolution in held.get("resolutions", [])
         for client in resolution.get("clientList", [])
         if client.get("protocol") == "sharp"
     ]
-    return None if filtered == [not resolved] else "%s: %s" % (TRACKED, entry)
+    return None if filtered == [not resolved] else "%s: %s" % (TRACKED, held)
 
 
 def check_tracked_source(r1):
-    "The next hop that zebra tracks for sharpd has no source of a route-map."
+    "The next hop that zebra tracks for sharpd has no source of a policy."
     out = r1.vtysh_cmd("show ip nht json", isjson=True)
     (resolution,) = out["default"]["ipv4"][TRACKED]["resolutions"]
     assert sources(resolution) == [None]
 
 
 def test_tracking_accepts(r1):
-    "The map of sharpd's next hop tracking sets a source and permits."
+    "The policy of sharpd's next hop tracking accepts and can set no source."
     r1.vtysh_cmd("sharp watch nexthop %s" % TRACKED)
+    vrf = "%s[name='default']" % VRF
+    edit_refused(
+        r1,
+        "merge",
+        vrf,
+        {"frr-vrf:vrf": [{"name": "default", "frr-router:router": tracking(SETS)}]},
+        'policy "%s", entry "10": %s' % (SETS, ONLY_DECIDES),
+        vrf,
+    )
     track(r1, "ACCEPT-NHT")
     expect_tracked(r1, True)
+    check_source_refused(r1, "ACCEPT-NHT")
     check_tracked_source(r1)
     check_no_source(r1)
 
 
 def test_tracking_denies(r1):
-    "The map sets a source and a later entry denies."
+    "A later entry of the policy rejects."
     track(r1, "DENY-NHT")
     expect_tracked(r1, False)
     check_tracked_source(r1)
@@ -223,18 +269,27 @@ def test_tracking_denies(r1):
 
 
 def test_import_accepts(r1):
-    "The map of the import sets a source and permits."
-    table_import(r1, "ipv4-unicast", TABLE, route_map="ACCEPT-IMPORT")
+    "The policy of the import accepts and can set no source."
+    entry_of_table = {"afi-safi": "ipv4-unicast", "table-id": TABLE, "policy": [SETS]}
+    edit_refused(
+        r1,
+        "merge",
+        TOP,
+        {"frr-router:router": {"rib": {"kernel-table-import": [entry_of_table]}}},
+        'policy "%s", entry "10": %s' % (SETS, ONLY_DECIDES),
+        TOP,
+    )
+    table_import(r1, "ipv4-unicast", TABLE, policies=["ACCEPT-IMPORT"])
     expect_asked(r1, "ACCEPT-IMPORT")
     expect_imported(r1, True)
-    check_no_source(r1)
+    check_source_refused(r1, "ACCEPT-IMPORT")
     imported = [selected(r1, prefix) for prefix in IMPORTED]
     assert [sources(route) for route in imported] == [[None], [None]]
 
 
 def test_import_denies(r1):
-    "The map sets a source and a later entry denies: nothing is imported."
-    table_import(r1, "ipv4-unicast", TABLE, route_map="DENY-IMPORT")
+    "A later entry of the policy rejects: nothing is imported."
+    table_import(r1, "ipv4-unicast", TABLE, policies=["DENY-IMPORT"])
     expect_asked(r1, "DENY-IMPORT")
     expect_imported(r1, False)
     check_no_source(r1)
@@ -243,7 +298,7 @@ def test_import_denies(r1):
 
 @awaited
 def expect_static(r1, active, source):
-    "What the map of the protocol leaves of the static routes."
+    "What the policy of the protocol leaves of the static routes."
     for prefix, _ in MAIN:
         found = [
             (nexthop.get("active", False), nexthop.get("rmapSource"))
@@ -256,12 +311,13 @@ def expect_static(r1, active, source):
 
 
 def test_protocol(r1):
-    """The map of the static routes themselves gives them the source when it
-    permits. One that denies leaves them inactive and without a source."""
-    vrf_router_merge(r1, "default", install_filter("static", "ACCEPT-PROTO"))
+    """The policy of the static routes themselves gives them the source when it
+    accepts. One that rejects leaves them inactive and without a source."""
+    static = install_filter_xpath("static")
+    bind(r1, static, install_filter("static", ["ACCEPT-PROTO"]))
     expect_static(r1, True, SOURCE)
-    vrf_router_merge(r1, "default", install_filter("static", "DENY-PROTO"))
+    bind(r1, static, install_filter("static", ["DENY-PROTO"]))
     expect_static(r1, False, None)
-    vrf_router_delete(r1, "default", install_filter_xpath("static"))
+    vrf_router_delete(r1, "default", static)
     expect_static(r1, True, None)
     expect_group(r1)

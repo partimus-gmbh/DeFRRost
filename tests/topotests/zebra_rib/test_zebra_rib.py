@@ -28,11 +28,18 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
-from lib import policy_model
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_edits
+from lib.policy_statements import (
+    ROOT,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
 from time import sleep
 
 
@@ -441,30 +448,22 @@ def test_zebra_kernel_override():
     assert result is None, '"r1" JSON output mismatches'
 
 
-def access_list(name, prefix):
-    "The data of an IPv4 access-list with one permit entry, sequence 5."
-    return policy_model.prefix_list(
-        "ipv4", name, policy_model.prefix(5, "permit", prefix)
-    )
+def source(address):
+    "What an entry does that gives the next hop the source address."
+    return {"source-address": address}
 
 
-def route_map(name, *entries):
-    """The data of a route-map of entries (sequence, action, the access-list
-    it matches or None, the source address it sets or None)."""
-    data = []
-    for seq, action, acl, src in entries:
-        matches = actions = None
-        if acl is not None:
-            matches = [policy_model.match("ipv4-address-list", acl)]
-        if src is not None:
-            actions = [policy_model.action("src-address", src)]
-        data.append(policy_model.entry(seq, action, matches=matches, actions=actions))
-    return policy_model.route_map(name, *data)
+def shown(name):
+    "How often zebra asked the policy name, and each of its entries."
+    out = get_topogen().gears["r1"].vtysh_cmd("show route-map json", isjson=True)
+    held = out.get("zebra", {}).get(name, {})
+    asked = {rule["name"]: rule["invoked"] for rule in held.get("rules", [])}
+    return held.get("invoked"), asked
 
 
-def test_route_map_usage():
-    "Test that FRR only reruns over routes associated with the routemap"
-    logger.info("Test that FRR runs on selected re's on route-map changes")
+def test_policy_usage():
+    "Test that FRR only reruns over routes associated with the policy"
+    logger.info("Test that FRR runs on selected re's on policy changes")
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip("Skipped because of previous test failure")
@@ -479,40 +478,19 @@ def test_route_map_usage():
         "/frr-router:router",
         {"frr-router:router": {"rib": {"route-map-delay": 1}}},
     )
-    edits_ok(
-        r1,
-        [
-            (
-                "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    route_map("static", (10, "permit", None, "192.168.215.1"))
-                ),
-            ),
-            (
-                "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    access_lists=[
-                        access_list("5", "10.0.0.44/32"),
-                        access_list("10", "10.0.1.0/24"),
-                    ]
-                ),
-            ),
-        ],
-    )
+    late = entry(20, {}, source("192.168.213.1"))
+    listed = entry(10, {"prefix-list": "NET"}, source("192.168.214.1"))
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            route_map(
-                "sharp",
-                (10, "permit", "10", "192.168.214.1"),
-                (20, "permit", None, "192.168.213.1"),
-            )
+        ROOT,
+        policy(
+            statement("static", entry(10, {}, source("192.168.215.1"))),
+            prefix_list("HOST", "10.0.0.44/32"),
+            prefix_list("NET", ("10.0.1.0/24", "orlonger")),
         ),
     )
+    edit_ok(r1, *written(statement("sharp", listed, late)))
     edits_ok(
         r1,
         vrf_edits(
@@ -525,8 +503,8 @@ def test_route_map_usage():
                             "install-filter": {
                                 "ipv4": {
                                     "protocol": [
-                                        {"name": "static", "route-map": "static"},
-                                        {"name": "sharp", "route-map": "sharp"},
+                                        {"name": "static", "policy": ["static"]},
+                                        {"name": "sharp", "policy": ["sharp"]},
                                     ]
                                 }
                             }
@@ -567,63 +545,23 @@ def test_route_map_usage():
     test_func = partial(check_initial_routes_installed, r1)
     _, result = topotest.run_and_expect(test_func, None, count=40, wait=1)
 
-    static_rmapfile = "%s/r1/static_rmap.ref" % (thisDir)
-    expected = open(static_rmapfile).read().rstrip()
-    expected = ("\n".join(expected.splitlines()) + "\n").rstrip()
-    logger.info(
-        "Does the show route-map static command run the correct number of times"
-    )
-
-    def check_static_map_correct_runs():
-        actual = r1.vtysh_cmd("show route-map static")
-        actual = re.sub(r"\([0-9].* milli", "(X milli", actual)
-        actual = ("\n".join(actual.splitlines()) + "\n").rstrip()
-        return topotest.get_textdiff(
-            actual,
-            expected,
-            title1="Actual Route-map output",
-            title2="Expected Route-map output",
-        )
-
-    ok, result = topotest.run_and_expect(
-        check_static_map_correct_runs, "", count=10, wait=1
-    )
-    assert ok, result
-
-    sharp_rmapfile = "%s/r1/sharp_rmap.ref" % (thisDir)
-    expected = open(sharp_rmapfile).read().rstrip()
-    expected = ("\n".join(expected.splitlines()) + "\n").rstrip()
-    logger.info("Does the show route-map sharp command run the correct number of times")
-
-    def check_sharp_map_correct_runs():
-        actual = r1.vtysh_cmd("show route-map sharp")
-        actual = re.sub(r"\([0-9].* milli", "(X milli", actual)
-        actual = ("\n".join(actual.splitlines()) + "\n").rstrip()
-        return topotest.get_textdiff(
-            actual,
-            expected,
-            title1="Actual Route-map output",
-            title2="Expected Route-map output",
-        )
-
-    ok, result = topotest.run_and_expect(
-        check_sharp_map_correct_runs, "", count=10, wait=1
-    )
-    assert ok, result
+    logger.info("Did zebra ask the policies the correct number of times")
+    for name, count in (
+        ("static", (2, {"10": 2})),
+        ("sharp", (500, {"10": 500, "20": 256})),
+    ):
+        ok, result = topotest.run_and_expect(partial(shown, name), count, 10, 1)
+        assert ok, "%s: %s, not %s" % (name, result, count)
 
     logger.info(
-        "Add a extension to the static route-map to see the static route go away"
+        "Add a extension to the sharp policy to see a route of sharpd go away"
         " and test that the routes installed are correct"
     )
 
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(route_map("sharp", (5, "deny", "5", None))),
-    )
+    first = entry(5, {"prefix-list": "HOST"}, "reject")
+    edit_ok(r1, *written(statement("sharp", first, listed, late)))
     # we are only checking the kernel here as that this will give us the implied
-    # testing of both the route-map and staticd withdrawing the route
+    # testing of both the policy and staticd withdrawing the route
     # let's spot check that the routes were installed correctly
     # in the kernel
     sharp_ipfile = "%s/r1/iproute.ref" % (thisDir)
@@ -636,7 +574,7 @@ def test_route_map_usage():
 
 
 def test_unused_nexthop_has_no_source():
-    """The source that a route-map gave a next hop goes when the route is decided
+    """The source that a policy gave a next hop goes when the route is decided
     again and nothing leads to that next hop any more."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -664,17 +602,15 @@ def test_unused_nexthop_has_no_source():
             (active, source),
         )
 
-    def source_is(source):
-        "Each change of the route-map decides the routes of sharpd again."
-        entries = policy_model.route_maps(
-            route_map("sharp", (20, "permit", None, source))
-        )
-        edit_ok(r1, "merge", policy_model.ROUTE_MAPS, entries)
+    def source_is(address):
+        "Each change of the policy decides the routes of sharpd again."
+        changed = statement("sharp", entry(20, {}, source(address)))
+        edit_ok(r1, "merge", ROOT, policy(changed))
 
     static_model.vtysh_cmd(r1, "conf\n%s" % way)
     r1.vtysh_cmd("sharp install route 10.20.0.1 nexthop 10.20.0.9 1")
     try:
-        # the entry 20 of the route-map sharp
+        # the entry 20 of the policy sharp
         expect(True, "192.168.213.1")
         static_model.vtysh_cmd(r1, "conf\nno %s" % way)
         source_is("192.168.212.1")

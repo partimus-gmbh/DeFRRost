@@ -16,10 +16,16 @@ from pathlib import Path
 
 import pytest
 from lib import topotest
-from lib import policy_model
 from lib.common_config import retry, step
 from lib.mgmt_edit import datastore, edit_ok
-from lib.policy_model import running
+from lib.policy_statements import (
+    at_statement,
+    entry,
+    names,
+    running,
+    statement,
+    written,
+)
 from lib.router_model import check_table_imports
 from lib.topogen import Topogen, TopoRouter
 
@@ -58,16 +64,9 @@ def router(tgen):
     return tgen.gears["r1"]
 
 
-def route_maps(router):
-    "The names of the route-maps in mgmtd's running data."
-    return policy_model.names(running(router, policy_model.ROUTE_MAP), "route-map")
-
-
-def import_filter():
-    "The data of route-map IMPORT-FILTER, one permit entry."
-    return policy_model.route_maps(
-        policy_model.route_map("IMPORT-FILTER", policy_model.entry(10, "permit"))
-    )
+def policies(router):
+    "The names of the policies in mgmtd's running data."
+    return names(running(router), "policy-statement")
 
 
 RIB = "/frr-router:router/rib"
@@ -84,9 +83,9 @@ def cleanup_config(router):
 
     if rib(router):
         edit_ok(router, "delete", RIB)
-    edit_ok(router, "remove", policy_model.at_route_map("IMPORT-FILTER"))
+    edit_ok(router, "remove", at_statement("IMPORT-FILTER"))
     assert rib(router) == {}
-    assert "IMPORT-FILTER" not in route_maps(router)
+    assert "IMPORT-FILTER" not in policies(router)
 
 
 def expect_table_imports(router, present):
@@ -105,14 +104,14 @@ def test_zebra_import_table_file(r1, router, confdir):
         router,
         [("ipv4-unicast", 10, None, None), ("ipv6-multicast", 10, None, None)],
     )
-    assert "IMPORT-FILTER" not in route_maps(router)
+    assert "IMPORT-FILTER" not in policies(router)
 
 
-def test_zebra_import_table_route_map_file(r1, router, confdir):
-    step("create route-map IMPORT-FILTER in mgmtd")
-    edit_ok(router, "merge", policy_model.ROUTE_MAPS, import_filter())
+def test_zebra_import_table_policy_file(r1, router, confdir):
+    step("create policy IMPORT-FILTER in mgmtd")
+    edit_ok(router, *written(statement("IMPORT-FILTER", entry(10, {}))))
 
-    conf = "import-table-route-map-frr.conf"
+    conf = "import-table-policy-frr.conf"
     step(f"load {conf} file with vtysh -f ")
     output = r1.cmd_nostatus(f"vtysh -f {confdir / conf}")
     print(output)
@@ -120,11 +119,11 @@ def test_zebra_import_table_route_map_file(r1, router, confdir):
     expect_table_imports(
         router,
         [
-            ("ipv4-unicast", 11, None, "IMPORT-FILTER"),
-            ("ipv6-multicast", 11, None, "IMPORT-FILTER"),
+            ("ipv4-unicast", 11, None, ["IMPORT-FILTER"]),
+            ("ipv6-multicast", 11, None, ["IMPORT-FILTER"]),
         ],
     )
-    assert "IMPORT-FILTER" in route_maps(router)
+    assert "IMPORT-FILTER" in policies(router)
 
 
 def test_zebra_mgmt_frontend_smoke(router):

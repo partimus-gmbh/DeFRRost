@@ -20,9 +20,9 @@ and in red:
   next hop only the default route covers; unset it follows the profile of
   defaults, also when the profile changes;
 - the nexthop filter by zebra's show and the route over the connected
-  next hop, which a route-map that denies all leaves unresolved; a
-  protocol's route-map before that of all protocols; a change of a
-  route-map that two VRFs use reaches both;
+  next hop, which a policy that rejects all leaves unresolved; a
+  protocol's policies before those of all protocols; a change of a
+  policy that two VRFs use reaches both;
 - the install filter by zebra's show and the route over the connected
   next hop, which zebra does not select while it is denied;
 - mpls-fec-nexthop-resolution by zebra's log of the change (debug zebra
@@ -40,7 +40,8 @@ import os
 import re
 
 import pytest
-from lib import policy_model, topotest
+from lib import topotest
+from lib.policy_statements import at_statement, entry, statement, written
 from lib.md_cli import md_ok
 from lib.mgmt_edit import (
     datastore,
@@ -200,16 +201,16 @@ def route(node, vrf, prefix, family):
     )
 
 
-def nht_route_maps(node, vrf, family):
-    "zebra's nexthop filters of vrf: {protocol: route-map or 'none'}."
+def nht_policies(node, vrf, family):
+    "zebra's nexthop filters of vrf: {protocol: policy or 'none'}."
     out = node.vtysh_cmd(
         "show %s nht route-map vrf %s json" % (IP[family], vrf), isjson=True
     )
     return out.get("vrfs", {}).get(vrf, {}).get("protocols", {})
 
 
-def install_route_maps(node, vrf, family):
-    "zebra's install filters of vrf: {protocol: route-map}, without 'none'."
+def install_policies(node, vrf, family):
+    "zebra's install filters of vrf: {protocol: policy}, without 'none'."
     out = node.vtysh_cmd("show %s protocol vrf %s" % (IP[family], vrf))
     maps = {}
     for line in out.splitlines():
@@ -265,15 +266,15 @@ def check_direct(node, vrf, family, selected):
 
 
 def check_nht_maps(node, vrf, family, want):
-    "zebra's nexthop filters of vrf hold want: {protocol: route-map or 'none'}."
-    maps = nht_route_maps(node, vrf, family)
+    "zebra's nexthop filters of vrf hold want: {protocol: policy or 'none'}."
+    maps = nht_policies(node, vrf, family)
     wrong = {p: maps.get(p) for p, rmap in want.items() if maps.get(p) != rmap}
     return "nexthop filters of %s: %s" % (vrf, maps) if wrong else None
 
 
 def check_install_maps(node, vrf, family, want):
-    "zebra's install filters of vrf are want: {protocol: route-map}."
-    maps = install_route_maps(node, vrf, family)
+    "zebra's install filters of vrf are want: {protocol: policy}."
+    maps = install_policies(node, vrf, family)
     return (
         None
         if maps == want
@@ -296,8 +297,8 @@ def zebra_view(node, vrf):
         view[family] = (
             router_id(node, vrf, family),
             nht_resolve_via_default(node, vrf, family),
-            nht_route_maps(node, vrf, family),
-            install_route_maps(node, vrf, family),
+            nht_policies(node, vrf, family),
+            install_policies(node, vrf, family),
         )
     return view
 
@@ -382,20 +383,20 @@ def test_resolve_via_default(r1, vrf, family):
 @pytest.mark.parametrize("family", [4, 6])
 @pytest.mark.parametrize("vrf", VRFS)
 def test_nht_filter(r1, vrf, family):
-    """The nexthop filter: a route-map that denies all leaves staticd's
-    connected next hop unresolved, one that permits all resolves it. A
-    protocol's route-map comes before that of all protocols."""
+    """The nexthop filter: a policy that rejects all leaves staticd's
+    connected next hop unresolved, one that accepts all resolves it. A
+    protocol's policies come before those of all protocols."""
     filt = "%s next-hop-tracking ipv%d-filter" % (router(vrf), family)
     proto = filt + " protocol static"
     expect(check_nht_maps, r1, vrf, family, {"static": "none", "any": "none"})
     expect(check_direct, r1, vrf, family, True)
-    configure(r1, [proto + ' route-map "DENY"'])
+    configure(r1, [proto + " policy [DENY]"])
     expect(check_nht_maps, r1, vrf, family, {"static": "DENY", "any": "none"})
     expect(check_direct, r1, vrf, family, False)
-    configure(r1, [proto + ' route-map "PERMIT"'])
+    configure(r1, [proto + " policy [PERMIT]"])
     expect(check_nht_maps, r1, vrf, family, {"static": "PERMIT"})
     expect(check_direct, r1, vrf, family, True)
-    configure(r1, [filt + ' all-protocols "DENY"'])
+    configure(r1, [filt + " all-protocols [DENY]"])
     expect(check_nht_maps, r1, vrf, family, {"static": "PERMIT", "any": "DENY"})
     expect(check_direct, r1, vrf, family, True)
     configure(r1, ["delete " + proto])
@@ -410,47 +411,42 @@ def test_nht_filter(r1, vrf, family):
 
 @pytest.mark.parametrize("family", [4, 6])
 def test_nht_filter_shared_by_vrfs(r1, family):
-    """One route-map as the nexthop filter of two VRFs: a change of the map
+    """One policy as the nexthop filter of two VRFs: a change of the policy
     reaches the next hops of both."""
     filters = [
         "%s next-hop-tracking ipv%d-filter" % (router(vrf), family) for vrf in VRFS
     ]
 
     def shared(verdict):
-        entry = policy_model.entry(10, verdict)
-        maps = policy_model.route_maps(policy_model.route_map("SHARED", entry))
-        edit_ok(r1, "merge", policy_model.ROUTE_MAPS, maps)
+        edit_ok(r1, *written(statement("SHARED", entry(10, {}, verdict))))
 
-    shared("permit")
-    configure(r1, [filt + ' protocol static route-map "SHARED"' for filt in filters])
+    shared("accept")
+    configure(r1, [filt + " protocol static policy [SHARED]" for filt in filters])
     for vrf in VRFS:
         expect(check_nht_maps, r1, vrf, family, {"static": "SHARED"})
         expect(check_direct, r1, vrf, family, True)
-    shared("deny")
+    shared("reject")
     for vrf in VRFS:
         expect(check_direct, r1, vrf, family, False)
-    shared("permit")
+    shared("accept")
     for vrf in VRFS:
         expect(check_direct, r1, vrf, family, True)
     configure(r1, ["delete %s next-hop-tracking" % router(vrf) for vrf in VRFS])
-    edit_ok(r1, "delete", policy_model.at_route_map("SHARED"))
+    edit_ok(r1, "delete", at_statement("SHARED"))
     for vrf in VRFS:
         assert router_config(r1, vrf) == {}
 
 
 @pytest.mark.parametrize("family", [4, 6])
 @pytest.mark.parametrize("vrf", VRFS)
-def test_nht_filter_goes_with_its_map(r1, vrf, family):
-    """The nexthop filter and its route-map deleted in one commit: the next
-    hops that the route-map denied are resolved again."""
-    maps = policy_model.route_maps(
-        policy_model.route_map("GOES", policy_model.entry(10, "deny"))
-    )
-    edit_ok(r1, "merge", policy_model.ROUTE_MAPS, maps)
+def test_nht_filter_goes_with_its_policy(r1, vrf, family):
+    """The nexthop filter and its policy deleted in one commit: the next
+    hops that the policy rejected are resolved again."""
+    edit_ok(r1, *written(statement("GOES", entry(10, {}, "reject"))))
     configure(
         r1,
         [
-            '%s next-hop-tracking ipv%d-filter protocol static route-map "GOES"'
+            "%s next-hop-tracking ipv%d-filter protocol static policy [GOES]"
             % (router(vrf), family)
         ],
     )
@@ -461,7 +457,7 @@ def test_nht_filter_goes_with_its_map(r1, vrf, family):
         r1,
         [
             ("delete", tracking, None),
-            ("delete", policy_model.at_route_map("GOES"), None),
+            ("delete", at_statement("GOES"), None),
         ],
     )
     expect(check_nht_maps, r1, vrf, family, {"static": "none"})
@@ -473,20 +469,20 @@ def test_nht_filter_goes_with_its_map(r1, vrf, family):
 @pytest.mark.parametrize("vrf", VRFS)
 def test_install_filter(r1, vrf, family):
     """The install filter: zebra does not select a static route a
-    protocol's route-map denies, and selects it again when the route-map
-    permits or goes. The route-map of all protocols applies where a
+    protocol's policy rejects, and selects it again when the policy
+    accepts or goes. The policies of all protocols apply where a
     protocol has none."""
     filt = "%s install-filter ipv%d" % (router(vrf), family)
     proto = filt + " protocol static"
     expect(check_install_maps, r1, vrf, family, {})
     expect(check_direct, r1, vrf, family, True)
-    configure(r1, [proto + ' route-map "DENY"'])
+    configure(r1, [proto + " policy [DENY]"])
     expect(check_install_maps, r1, vrf, family, {"static": "DENY"})
     expect(check_direct, r1, vrf, family, False)
-    configure(r1, [proto + ' route-map "PERMIT"'])
+    configure(r1, [proto + " policy [PERMIT]"])
     expect(check_install_maps, r1, vrf, family, {"static": "PERMIT"})
     expect(check_direct, r1, vrf, family, True)
-    configure(r1, ["delete " + proto, filt + ' all-protocols "DENY"'])
+    configure(r1, ["delete " + proto, filt + " all-protocols [DENY]"])
     expect(check_install_maps, r1, vrf, family, {"any": "DENY"})
     expect(check_direct, r1, vrf, family, False)
     configure(r1, ["delete " + filt])
