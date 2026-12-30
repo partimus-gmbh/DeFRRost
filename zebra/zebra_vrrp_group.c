@@ -306,5 +306,14 @@ void zvgrp_elects_free(struct zvgrp_elect *elects)
 
 const char *zvgrp_device_state(const struct zvgrp_elect *e, const struct zvgrp_shown *shown)
 {
-	return "none";
+	const bool answers = shown->there && shown->up && !shown->held;
+
+	if (!shown->there)
+		return !e ? "none" : e->able ? "preparing" : "waiting";
+	/* an open device that is not whole, or not the master's, should be held */
+	if (answers)
+		return e && e->able && shown->serves && shown->whole ? "serving" : "not-held";
+	if (!e)
+		return "leaving";
+	return shown->up && !shown->serves ? "held" : "preparing";
 }
