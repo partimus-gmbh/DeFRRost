@@ -7,6 +7,7 @@
 ldpd and pathd with a configuration file of their own (-f), read at the start
 and again at a SIGHUP. For ldpd the new file is the whole configuration, nothing
 of the one before stays. pathd adds the lines of the new file to what it runs.
+A SIGHUP without a file leaves what runs.
 
 r1 alone, with two interfaces.
 """
@@ -114,6 +115,30 @@ def test_reload(tgen, daemon, start, reloads):
         put(r1, daemon, text)
         r1.signal_locked_pidfile(f"/var/run/frr/{daemon}.pid", signal.SIGHUP)
         wait_for(r1, daemon, names)
+
+
+@pytest.mark.parametrize(
+    "daemon, names",
+    [("ldpd", ["r1-eth0"]), ("pathd", ["A", "B", "C"])],
+    ids=["ldpd", "pathd"],
+)
+def test_reload_without_a_file(tgen, daemon, names):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    wait_for(r1, daemon, names)
+    r1.cmd_raises(f"rm {FILES[daemon]}")
+    r1.signal_locked_pidfile(f"/var/run/frr/{daemon}.pid", signal.SIGHUP)
+    log = os.path.join(r1.net.logdir, r1.name, daemon + ".log")
+    expect_within(
+        lambda: "can't open configuration file" in r1.cmd_raises(f"cat {log}"),
+        True,
+        30,
+        f"{daemon} looked for its file",
+    )
+    # the configuration is read and applied in one event of the daemon, whose
+    # vty answers behind it
+    assert SHOWN[daemon](r1) == names
 
 
 def test_memory_leak(tgen):
