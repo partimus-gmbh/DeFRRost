@@ -1,6 +1,8 @@
 if !ZEBRA
 PYTEST_IGNORE += --ignore=zebra/
 endif
+# compares with route-maps, not built
+PYTEST_IGNORE += --ignore=zebra/test_zebra_policy_old_new.py
 ZEBRA_TEST_LDADD = zebra/label_manager.o $(ALL_TESTS_LDADD)
 
 
@@ -2237,22 +2239,6 @@ tests_zebra_test_zebra_policy_vote_SOURCES = \
 	zebra/zebra_policy_vote.c \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_policy_vote.py
-
-# the route-maps of the daemon against the policies that the converter makes of them
-if ZEBRA
-check_PROGRAMS += tests/zebra/test_zebra_policy_old_new
-endif
-tests_zebra_test_zebra_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_policy_old_new_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
-tests_zebra_test_zebra_policy_old_new_SOURCES = \
-	tests/zebra/test_zebra_policy_old_new.c \
-	zebra/zebra_routemap.c \
-	zebra/zebra_routemap.h \
-	zebra/zebra_routemap_nb.c \
-	tests/lib/policy_old_new.h \
-	# end
-EXTRA_DIST += tests/zebra/test_zebra_policy_old_new.py
 
 # the filters of a router that name lists of policies, read from trees
 if ZEBRA

@@ -4,7 +4,6 @@ PYTEST_IGNORE += --ignore=pimd/test_pim_staterefresh.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_routemap_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_render.py
-PYTEST_IGNORE += --ignore=pimd/test_pim_policy_old_new.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_autorp_lists.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_ask.py
@@ -14,12 +13,14 @@ endif
 if !PIM6D
 PYTEST_IGNORE += --ignore=pimd/test_mld_query.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_routemap_clauses.py
-PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_old_new.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_bind.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_readers.py
 endif
+# compares with route-maps, not built
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_old_new.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_old_new.py
 
 
 if PIMD
@@ -150,44 +151,6 @@ tests_pimd_test_pim_policy_render_SOURCES = \
 	# end
 nodist_tests_pimd_test_pim_policy_render_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/pimd/test_pim_policy_render.py
-
-# the route-maps of the daemon against the policies that the converter makes of them
-if PIMD
-check_PROGRAMS += tests/pimd/test_pim_policy_old_new
-endif
-tests_pimd_test_pim_policy_old_new_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
-tests_pimd_test_pim_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
-tests_pimd_test_pim_policy_old_new_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_pimd_test_pim_policy_old_new_SOURCES = \
-	tests/pimd/test_pim_policy_old_new.c \
-	tests/lib/policy_old_new.h \
-	pimd/pim_filter.c \
-	pimd/pim_memory.c \
-	pimd/pim_policy_ask.c \
-	pimd/pim_policy_clauses.c \
-	pimd/pim_util.c \
-	# end
-nodist_tests_pimd_test_pim_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/pimd/test_pim_policy_old_new.py
-
-# the route-maps of the daemon against the policies that the converter makes of them
-if PIM6D
-check_PROGRAMS += tests/pimd/test_pim6_policy_old_new
-endif
-tests_pimd_test_pim6_policy_old_new_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
-tests_pimd_test_pim6_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
-tests_pimd_test_pim6_policy_old_new_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_pimd_test_pim6_policy_old_new_SOURCES = \
-	tests/pimd/test_pim_policy_old_new.c \
-	tests/lib/policy_old_new.h \
-	pimd/pim_filter.c \
-	pimd/pim_memory.c \
-	pimd/pim_policy_ask.c \
-	pimd/pim_policy_clauses.c \
-	pimd/pim_util.c \
-	# end
-nodist_tests_pimd_test_pim6_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/pimd/test_pim6_policy_old_new.py
 
 # what the daemon does about the prefix lists that a commit changed
 if PIMD

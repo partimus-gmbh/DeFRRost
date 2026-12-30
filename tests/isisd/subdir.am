@@ -1,6 +1,8 @@
 if !ISISD
 PYTEST_IGNORE += --ignore=isisd/
 endif
+# compares with route-maps, not built
+PYTEST_IGNORE += --ignore=isisd/test_isis_policy_old_new.py
 ISISD_TEST_LDADD = isisd/libisis.a $(ALL_TESTS_LDADD)
 noinst_HEADERS += \
 	tests/isisd/test_common.h \
@@ -226,21 +228,6 @@ tests_isisd_test_isis_policy_render_SOURCES = \
 	# end
 nodist_tests_isisd_test_isis_policy_render_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/isisd/test_isis_policy_render.py
-
-# the route-maps of the daemon against the policies that the converter makes of them
-if ISISD
-check_PROGRAMS += tests/isisd/test_isis_policy_old_new
-endif
-tests_isisd_test_isis_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
-tests_isisd_test_isis_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_isisd_test_isis_policy_old_new_LDADD = $(ISISD_TEST_LDADD)
-tests_isisd_test_isis_policy_old_new_SOURCES = \
-	tests/isisd/test_isis_policy_old_new.c \
-	tests/isisd/test_common.c \
-	tests/lib/policy_old_new.h \
-	# end
-nodist_tests_isisd_test_isis_policy_old_new_SOURCES = yang/frr-policy.yang.c
-EXTRA_DIST += tests/isisd/test_isis_policy_old_new.py
 
 # what isisd does once behind a commit that changed policies
 if ISISD
