@@ -1211,10 +1211,6 @@ static void hooks_none(void)
 	prefix_list_delete_hook(NULL);
 }
 
-static void access_hook(struct access_list *access)
-{
-}
-
 static void rmap_add_set(void)
 {
 	route_map_add_hook(rmap_add);
@@ -1228,16 +1224,6 @@ static void rmap_delete_set(void)
 static void rmap_event_set(void)
 {
 	route_map_event_hook(rmap_event);
-}
-
-static void access_add_set(void)
-{
-	access_list_add_hook(access_hook);
-}
-
-static void access_delete_set(void)
-{
-	access_list_delete_hook(access_hook);
 }
 
 static void plist_add_set(void)
@@ -1255,7 +1241,10 @@ static void step_take(void)
 	policy_hold_step_set(step);
 }
 
-/* A daemon has one step or hooks: the second of the two ends it where it starts. */
+/*
+ * A daemon has one step or hooks for its maps and prefix lists: the second of
+ * the two ends it where it starts.
+ */
 static void step_or_hooks_cases(void)
 {
 	static const struct {
@@ -1265,8 +1254,6 @@ static void step_or_hooks_cases(void)
 		{ "add of a map", rmap_add_set },
 		{ "delete of a map", rmap_delete_set },
 		{ "event of a map", rmap_event_set },
-		{ "add of an access list", access_add_set },
-		{ "delete of an access list", access_delete_set },
 		{ "add of a prefix list", plist_add_set },
 		{ "delete of a prefix list", plist_delete_set },
 	};

@@ -87,8 +87,6 @@ HOOKS = [
     "add of a map",
     "delete of a map",
     "event of a map",
-    "add of an access list",
-    "delete of an access list",
     "add of a prefix list",
     "delete of a prefix list",
 ]

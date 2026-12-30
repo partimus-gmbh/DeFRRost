@@ -799,6 +799,7 @@ tests/lib/test_policy_prefix_set.c
 tests/lib/test_policy_reach.c
 tests/lib/test_policy_release.c
 tests/lib/test_policy_render_changes.c
+tests/lib/test_policy_step_access.c
 tests/lib/test_policy_value_set.c
 tests/lib/test_profile_reader.c
 tests/lib/test_profile_show.c

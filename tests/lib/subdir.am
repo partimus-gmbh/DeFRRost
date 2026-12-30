@@ -932,6 +932,13 @@ tests_lib_test_policy_release_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_release_SOURCES = tests/lib/test_policy_release.c
 EXTRA_DIST += tests/lib/test_policy_release.py
 
+check_PROGRAMS += tests/lib/test_policy_step_access
+tests_lib_test_policy_step_access_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_step_access_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_step_access_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_step_access_SOURCES = tests/lib/test_policy_step_access.c
+EXTRA_DIST += tests/lib/test_policy_step_access.py
+
 check_PROGRAMS += tests/lib/test_policy_render_changes
 tests_lib_test_policy_render_changes_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_render_changes_CPPFLAGS = $(TESTS_CPPFLAGS)
