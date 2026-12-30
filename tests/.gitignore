@@ -18,6 +18,7 @@ frr_northbound*
 /bgpd/test_bgp_clause_evpn
 /bgpd/test_bgp_clause_next_hop
 /bgpd/test_bgp_clause_next_hop_set
+/bgpd/test_bgp_clause_prefix
 /bgpd/test_bgp_ls_attr
 /bgpd/test_bgp_pbr
 /bgpd/test_bgp_cfg_out
