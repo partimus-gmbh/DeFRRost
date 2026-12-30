@@ -2657,6 +2657,16 @@ static int bgp_attr_aspath(struct bgp_attr_parser_args *args)
 					  0);
 	}
 
+	/*
+	 * RFC 7607 section 2: AS 0 makes the attribute malformed, whoever sent
+	 * it. It is asked here, AS4_PATH can take the place of the AS later.
+	 */
+	if (aspath_check_as_zero(attr->aspath)) {
+		flog_err(EC_BGP_ATTR_MAL_AS_PATH,
+			 "Malformed AS path, AS number is 0 in the path from %s", peer->host);
+		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_MAL_AS_PATH, 0);
+	}
+
 	/* Set aspath attribute flag. */
 	bgp_attr_set(attr, BGP_ATTR_AS_PATH);
 
@@ -2702,15 +2712,6 @@ static enum bgp_attr_parse_ret bgp_attr_aspath_check(struct peer *const peer,
 				 peer->host, peer->as);
 			return BGP_ATTR_PARSE_WITHDRAW;
 		}
-	}
-
-	/* Codification of AS 0 Processing */
-	if (peer->sort == BGP_PEER_EBGP && aspath_check_as_zero(attr->aspath)) {
-		flog_err(
-			EC_BGP_ATTR_MAL_AS_PATH,
-			"Malformed AS path, AS number is 0 in the path from %s",
-			peer->host);
-		return BGP_ATTR_PARSE_WITHDRAW;
 	}
 
 	/* local-as prepend */
@@ -2771,6 +2772,10 @@ static int bgp_attr_as4_path(struct bgp_attr_parser_args *args,
 	*as4_path = aspath_parse(connection->curr, length, 1, asnotation);
 	if (!*as4_path)
 		return bgp_attr_as4_discard(args, "is malformed");
+
+	/* RFC 7607 section 2, by the procedures of RFC 6793 section 6 */
+	if (aspath_check_as_zero(*as4_path))
+		return bgp_attr_as4_discard(args, "contains AS 0");
 
 	/* Conformant BGP speakers SHOULD NOT send BGP
 	 * UPDATE messages containing AS_SET or AS_CONFED_SET.  Upon receipt of
