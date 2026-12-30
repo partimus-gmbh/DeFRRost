@@ -779,6 +779,7 @@ tests/lib/test_policy_apply.c
 tests/lib/test_policy_chain.c
 tests/lib/test_policy_check.c
 tests/lib/test_policy_community_set.c
+tests/lib/test_policy_file.c
 tests/lib/test_policy_flow.c
 tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c
