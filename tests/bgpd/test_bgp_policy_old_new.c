@@ -2,7 +2,8 @@
 /*
  * The route-maps of bgpd against the policies that the converter makes of them
  * (tests/lib/policy_old_new.h): the verdict, the entry that gave it, and the
- * whole attribute of each route, asked as each place of bgpd asks.
+ * whole attribute of each route. Of the policy each place is asked by its own
+ * function (bgpd/bgp_policy_ask.h), of the route-map as that place asks today.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -15,6 +16,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_community.h"
+#include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -25,6 +27,7 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_next_hop_sent.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_policy_render.h"
 #include "bgpd/bgp_rd.h"
@@ -72,6 +75,8 @@ enum field {
 	AGGREGATOR,
 	REFLECTED,
 	DISTANCE,
+	/* the domains of the route (RFC 10039), which no clause reads or writes */
+	D_PATH,
 	/* a default route: of a route of the table, or made alone */
 	WAY,
 	FIELDS,
@@ -711,6 +716,7 @@ static unsigned int field_count(const struct old_new_ask *ask, unsigned int fiel
 		return 3;
 	case REFLECTED:
 	case DISTANCE:
+	case D_PATH:
 		return 2;
 	case WAY:
 		/* a map with a condition is asked about the routes of the table alone */
@@ -724,6 +730,11 @@ static unsigned int field_count(const struct old_new_ask *ask, unsigned int fiel
 }
 
 /* ---- a route ---- */
+
+static const struct bgp_dpath_domain domain = {
+	.id = { .global_admin = 65001, .local_admin = 1 },
+	.isf = BGP_DPATH_ISF_EVPN,
+};
 
 static void neighbor_be(struct peer *peer, unsigned int at, const struct neighbor *neighbor,
 			const struct old_new_ask *ask)
@@ -913,6 +924,8 @@ static void attr_be(const struct old_new_ask *ask, const unsigned int *choice)
 	if (choice[REFLECTED])
 		bgp_attr_set_originator_id(attr, (struct in_addr){ htonl(0xc6336402) });
 	attr->distance = choice[DISTANCE] ? 77 : 0;
+	if (choice[D_PATH])
+		bgp_attr_set_dpath(attr, bgp_dpath_wire_prepend(NULL, &domain));
 	/* a route to redistribute that has neither an address nor an interface is one to nowhere */
 	if (ask->place == POLICY_PLACE_REDISTRIBUTE && !attr->nh_ifindex &&
 	    !attr->nexthop.s_addr && IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global))
@@ -998,8 +1011,12 @@ struct side {
 	struct bgp_policy_object match;
 	struct bgp_policy_object set;
 	bool two;
+	/* the next hop that a leak gives others */
+	struct prefix hop;
 	/* what set became, in the table of all attributes */
 	struct attr *interned;
+	/* what set is a copy of, whose parts it names */
+	struct attr *mapped;
 };
 
 /* As the place asks today. The peer whose rmap_type is set, NULL for none. */
@@ -1089,12 +1106,142 @@ static struct peer *side_be(struct side *side, const struct old_new_ask *ask,
 	return NULL;
 }
 
+/* The family of the place, as bgpd names it. */
+static const struct {
+	afi_t afi;
+	safi_t safi;
+} bound_in[] = {
+	[POLICY_FAMILY_IPV4_UNICAST] = { AFI_IP, SAFI_UNICAST },
+	[POLICY_FAMILY_IPV6_UNICAST] = { AFI_IP6, SAFI_UNICAST },
+	[POLICY_FAMILY_IPV4_MULTICAST] = { AFI_IP, SAFI_MULTICAST },
+	[POLICY_FAMILY_IPV6_MULTICAST] = { AFI_IP6, SAFI_MULTICAST },
+	[POLICY_FAMILY_IPV4_LABELED] = { AFI_IP, SAFI_LABELED_UNICAST },
+	[POLICY_FAMILY_IPV6_LABELED] = { AFI_IP6, SAFI_LABELED_UNICAST },
+	[POLICY_FAMILY_IPV4_VPN] = { AFI_IP, SAFI_MPLS_VPN },
+	[POLICY_FAMILY_IPV6_VPN] = { AFI_IP6, SAFI_MPLS_VPN },
+	[POLICY_FAMILY_EVPN] = { AFI_L2VPN, SAFI_EVPN },
+};
+
+/*
+ * The function of the place. What it gives back is in set.attr and in the color,
+ * as in the object that a route-map set.
+ */
+static bool place_ask(struct side *side, const struct old_new_ask *ask, const unsigned int *choice,
+		      const struct policy_chain *chain, struct policy_result *result)
+{
+	const afi_t afi = bound_in[ask->family].afi;
+	const safi_t safi = bound_in[ask->family].safi;
+	struct attr *attr = &side->set.attr, told;
+	uint32_t *color = &side->set.extra.srte_color;
+	const struct bgp_path_info *path = &route.path;
+	bool accept;
+
+	memset(side, 0, sizeof(*side));
+	bgp_attr_working_copy(attr, &route.attr);
+	bgp_path_info_attr_init(&side->set.path, attr);
+	switch (ask->place) {
+	case POLICY_PLACE_IMPORT:
+		return bgp_policy_ask_import(chain, afi, safi, &sender, route.dest,
+					     route.extra.labels, attr, color);
+	case POLICY_PLACE_ALLOW_OWN_AS:
+		return bgp_policy_ask_own_as(chain, afi, safi, &sender, route.dest,
+					     route.extra.labels, &route.attr);
+	case POLICY_PLACE_EXPORT:
+	case POLICY_PLACE_UNSUPPRESS:
+		return bgp_policy_ask_export(chain, afi, safi, &receiver, path->peer, route.dest,
+					     path, false, attr);
+	case POLICY_PLACE_ADVERTISE:
+		return bgp_policy_ask_advertise(chain, afi, safi, &receiver, path->peer,
+						route.dest, path, attr);
+	case POLICY_PLACE_CONDITION:
+		return bgp_policy_ask_path(chain, afi, safi, route.dest, path);
+	case POLICY_PLACE_RIB:
+		accept = bgp_policy_ask_rib(chain, afi, safi, path, &told);
+		bgp_attr_working_copy_drop(attr);
+		bgp_attr_working_copy(attr, &told);
+		return accept;
+	case POLICY_PLACE_DEFAULT_ORIGINATE:
+		if (choice[WAY])
+			return bgp_policy_ask_made(chain, afi, safi, &bgp, &route.prefix, 0, attr,
+						   NULL);
+		bgp_attr_working_copy_drop(attr);
+		return bgp_policy_ask_default(chain, afi, safi, &bgp, route.dest, path,
+					      &route.attr, attr, result);
+	case POLICY_PLACE_NETWORK:
+	case POLICY_PLACE_VPN_STATIC:
+		return bgp_policy_ask_made(chain, afi, safi, &bgp, &route.prefix, 0, attr, color);
+	case POLICY_PLACE_AGGREGATE:
+		return bgp_policy_ask_made(chain, afi, safi, &bgp, &route.prefix, 0, attr, NULL);
+	case POLICY_PLACE_REDISTRIBUTE:
+		return bgp_policy_ask_made(chain, afi, safi, &bgp, &route.prefix, path->type, attr,
+					   color);
+	case POLICY_PLACE_SUPPRESS:
+		return bgp_policy_ask_suppress(chain, afi, safi, &bgp, path);
+	case POLICY_PLACE_SRV6_SID:
+		return bgp_policy_ask_srv6_sid(chain, afi, safi, &bgp, route.dest, path);
+	case POLICY_PLACE_LEAK_IMPORT:
+	case POLICY_PLACE_LEAK_EXPORT:
+		return bgp_policy_ask_leak(chain, afi, safi, path->peer, path, attr, &side->hop,
+					   color);
+	case POLICY_PLACE_TENANT_EXPORT:
+		accept = bgp_policy_ask_tenant_export(chain, afi, safi, &bgp, &route.prefix,
+						      route.dest, path, &route.attr, &side->mapped);
+		if (side->mapped) {
+			bgp_attr_working_copy_drop(attr);
+			bgp_attr_working_copy(attr, side->mapped);
+		}
+		return accept;
+	case POLICY_PLACE_INSTALL_FILTER:
+	case POLICY_PLACE_NEXT_HOP_FILTER:
+	case POLICY_PLACE_KERNEL_IMPORT:
+	case POLICY_PLACE_OSPF_REDISTRIBUTE:
+	case POLICY_PLACE_OSPF_DEFAULT:
+	case POLICY_PLACE_OSPF6_REDISTRIBUTE:
+	case POLICY_PLACE_ISIS_REDISTRIBUTE:
+	case POLICY_PLACE_MULTICAST_FILTER:
+	case POLICY_PLACE_END:
+		assert(!"no place of bgpd");
+	}
+	return false;
+}
+
+/* What the place makes of the route-map's answer, which the functions above have in them. */
+static void place_take(struct side *side, const struct old_new_ask *ask)
+{
+	struct attr *attr = &side->set.attr;
+	struct attr told;
+
+	if (ask->place == POLICY_PLACE_RIB) {
+		told = *route.path.attr;
+		bgp_attr_next_hop_copy(&told, attr);
+		if (bgp_attr_exists(attr, BGP_ATTR_MULTI_EXIT_DISC))
+			bgp_attr_set_med(&told, attr->med);
+		told.tag = attr->tag;
+		bgp_attr_working_copy_drop(attr);
+		bgp_attr_working_copy(attr, &told);
+	}
+	if (is_leak(ask->place)) {
+		bgp_attr_next_hop_given(attr, route.prefix.family, &side->hop);
+		if (side->hop.family == AF_UNSPEC)
+			bgp_attr_next_hop_copy(attr, &route.attr);
+		else
+			bgp_attr_next_hop_set(attr, &side->hop, route.prefix.family);
+	}
+	/* an aggregate, a sent route and one for zebra have no color of a policy */
+	if (ask->place != POLICY_PLACE_IMPORT && ask->place != POLICY_PLACE_NETWORK &&
+	    ask->place != POLICY_PLACE_VPN_STATIC && ask->place != POLICY_PLACE_REDISTRIBUTE &&
+	    !is_leak(ask->place))
+		side->set.extra.srte_color = 0;
+}
+
 static void side_drop(struct side *side)
 {
 	/* an interned attribute has its parts, the drop leaves those */
 	bgp_policy_object_drop(&side->set);
 	if (side->interned)
 		bgp_attr_unintern(&side->interned);
+	if (side->mapped)
+		bgp_attr_unintern(&side->mapped);
 	if (side->two)
 		bgp_policy_object_drop(&side->match);
 }
@@ -1350,7 +1497,7 @@ static bool sides_same(const struct old_new_ask *ask, struct side *old, struct s
 	struct side *const both[] = { old, new };
 
 	if (old->set.extra.srte_color != new->set.extra.srte_color ||
-	    old->set.attr.label != new->set.attr.label)
+	    old->set.attr.label != new->set.attr.label || prefix_cmp(&old->hop, &new->hop))
 		return false;
 	/* the label of the route goes out in place of the one of this router */
 	if (CHECK_FLAG(new->set.attr.rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED) &&
@@ -1378,16 +1525,43 @@ static bool sides_same(const struct old_new_ask *ask, struct side *old, struct s
 	return old->interned == new->interned;
 }
 
+/*
+ * Two verdicts that differ: whether an entry read what one before it left, in
+ * the object as the place shows it, which its function does not give back.
+ */
+static bool verdicts_meant(const struct old_new_ask *ask, const unsigned int *choice,
+			   const struct side *old)
+{
+	struct policy_statement *chain[] = { ask->new };
+	struct policy_route asked;
+	struct side side;
+	uint8_t type;
+	bool meant;
+
+	side_be(&side, ask, choice, &type);
+	asked = (struct policy_route){ .family = ask->family,
+				       .prefix = &route.prefix,
+				       .match = side.two ? &side.match : &side.set,
+				       .set = &side.set,
+				       .ops = &bgp_policy_route_ops };
+	policy_apply(chain, 1, &asked, NULL);
+	meant = verdict_meant(&old->set.attr, &side.set.attr);
+	side_drop(&side);
+	return meant;
+}
+
 static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice, bool tell,
 		      struct old_new_answer *old, struct old_new_answer *new)
 {
-	struct policy_statement *chain[] = { ask->new };
+	const char *const name = ask->map;
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, &name, 1);
+	/* the entry counts where a default route takes the first of those that accept */
+	const bool has_entry = ask->place == POLICY_PLACE_DEFAULT_ORIGINATE && !choice[WAY];
 	struct policy_result result = {};
 	struct side one, two;
-	struct policy_route asked;
 	struct peer *peer;
 	uint8_t type = 0;
-	bool same = true, at_the_end;
+	bool same = true;
 	struct in6_addr hop;
 	int entry;
 
@@ -1399,25 +1573,15 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 					  one.two ? &one.match.path : &one.set.path, &one.set.path,
 					  &entry) == RMAP_PERMITMATCH;
 	/* 65536: the end of the map accepts behind an entry that goes on */
-	old->entry = old->accept && entry < 65536 ? entry : 0;
-	at_the_end = old->accept && !old->entry && ask->place != POLICY_PLACE_DEFAULT_ORIGINATE;
+	old->entry = has_entry && old->accept && entry < 65536 ? entry : 0;
 	if (peer)
 		peer->rmap_type = 0;
 
 	hop = route.attr.mp_nexthop_global;
-	side_be(&two, ask, choice, &type);
-	asked = (struct policy_route){ .family = ask->family,
-				       .prefix = &route.prefix,
-				       .match = two.two ? &two.match : &two.set,
-				       .set = &two.set,
-				       .ops = &bgp_policy_route_ops };
-	new->accept = policy_apply(chain, 1, &asked, &result);
+	new->accept = place_ask(&two, ask, choice, chain, &result);
 	new->entry = 0;
-	if (new->accept && result.decider == POLICY_DECIDER_ENTRY)
+	if (has_entry && new->accept && result.decider == POLICY_DECIDER_ENTRY)
 		new->entry = strtoul(policy_statement_entry_name(ask->new, result.entry), NULL, 10);
-	/* which entry it was is read by default-originate alone */
-	if (at_the_end)
-		new->entry = 0;
 	if (old->accept != new->accept && IS_MAPPED_IPV6(&route.attr.mp_nexthop_global) &&
 	    route.prefix.family != AF_INET6 && !tell) {
 		mapped_next_hop.routes++;
@@ -1425,15 +1589,18 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 		old->accept = new->accept = false;
 	}
 
+	if (old->accept != new->accept && !tell && verdicts_meant(ask, choice, &one))
+		*old = *new = (struct old_new_answer){};
+	if (old->accept)
+		place_take(&one, ask);
 	if (tell)
 		sides_tell(ask, &one, &two);
-	else if (old->accept != new->accept && verdict_meant(&one.set.attr, &two.set.attr))
-		*old = *new = (struct old_new_answer){};
 	else if (old->accept && new->accept && !only_decides(ask->place))
 		same = sides_same(ask, &one, &two);
 	side_drop(&one);
 	side_drop(&two);
 	route_drop();
+	policy_chain_release(chain);
 	/* the entry behind it decides, or none */
 	if (!tell && old->accept && !new->accept && ask->place == POLICY_PLACE_REDISTRIBUTE &&
 	    (route.prefix.family == AF_INET) && !IN6_IS_ADDR_UNSPECIFIED(&hop) &&
