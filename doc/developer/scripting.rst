@@ -535,4 +535,4 @@ For a complete code example of loading a script and calling a function with a
 custom type, look at ``rib_process_dplane_results()`` in *zebra/zebra_rib.c*,
 which calls the function ``on_rib_process_dplane_results`` of a script with each
 context that comes back from the dataplane. *zebra/zebra_script.c* encodes that
-context for Lua. :ref:`scripting-user` has a script for this call.
+context for Lua. The page on scripting of the user's guide has a script for this call.
