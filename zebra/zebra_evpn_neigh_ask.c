@@ -137,6 +137,8 @@ struct zask_do zask_step(struct zask *ask, const struct zask_facts *facts, enum 
 		break;
 	case ZASK_EV_ANSWERED:
 		give_up(ask);
+		/* the word is no assumption any more */
+		todo.hold_ends = facts->held && ask->own;
 		ask->over = false;
 		ask->unanswered = false;
 		break;
