@@ -16,16 +16,16 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.policy_statements import ROOT, at_statement, entry, policy, statement
-from lib.mgmt_edit import edit_ok
+from lib.policy_statements import ROOT, entry, policy, statement
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: SRv6 (sid export auto route-map, r1/frr.conf:15)"
-    ),
 ]
+
+
+BGP = vrf_xpath("default", "/frr-bgp:bgp")
 
 
 def setup_module(mod):
@@ -36,7 +36,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(daemons=["zebra", ("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -77,7 +77,6 @@ def test_route_map_check_unused():
                         "setClauses": [],
                     }
                 ],
-                "defaultAction": {"type": "reject", "invoked": 0, "setClauses": []},
             }
 
         return topotest.json_cmp(output, expected, exact=True)
@@ -92,53 +91,52 @@ def route_map(name, weight):
     return policy(statement(name, entry(10, {}, {"weight": weight})))
 
 
-def test_route_map_bound_before_it_exists():
-    """bgpd counts a route-map that comes after its binding: test3 and
-    test4 deleted and added again, and test5 bound before it exists."""
+def test_counts_follow_the_bindings():
+    """bgpd counts the bindings of a policy: test4 and test5, which comes with
+    its binding, change places at a redistribution, and test3 is bound there too."""
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-
-    for name in ("test3", "test4"):
-        edit_ok(r1, "delete", at_statement(name))
-    r1.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65000
-     address-family ipv4 unicast
-      neighbor r1-eth0 route-map test5 out
-    """
+    connected = BGP + (
+        "/address-family/ipv4-unicast/redistribute[protocol='connected']"
     )
-    for name, weight in (("test3", 3), ("test4", 4), ("test5", 5)):
-        edit_ok(r1, "merge", ROOT, route_map(name, weight))
 
-    def _bgpd_unused():
-        output = json.loads(r1.vtysh_cmd("show route-map-unused json"))
-        if "bgpd" not in output:
-            return "no bgpd in show route-map-unused: %s" % output
-        unused = {"test3", "test4", "test5"} & set(output["bgpd"])
-        return "bgpd lists %s unused" % sorted(unused) if unused else None
+    def _redistributed(*names):
+        data = {"protocol": "connected", "policy": list(names)}
+        return "replace", connected, {"frr-bgp:redistribute": [data]}
 
-    _, result = topotest.run_and_expect(_bgpd_unused, None, count=20, wait=1)
-    assert result is None, result
-
-    def _bgpd_uses():
+    def _bgpd_counts(want):
+        unused = json.loads(r1.vtysh_cmd("show route-map-unused json"))
+        if "bgpd" not in unused:
+            return "no bgpd in show route-map-unused: %s" % unused
+        listed = {name for name in want if name in unused["bgpd"]}
+        if listed != {name for name in want if not want[name]}:
+            return "bgpd lists %s unused, not as in %s" % (sorted(listed), want)
         output = r1.vtysh_cmd("show route-map json", isjson=True, daemon="bgpd")
         if not isinstance(output, dict) or "bgpd" not in output:
             return "bgpd did not answer: %s" % output
-        uses = {}
-        for name in ("test3", "test4", "test5"):
-            if name not in output["bgpd"]:
-                return "bgpd has no route-map %s: %s" % (name, output)
-            uses[name] = output["bgpd"][name].get("useCount")
-        want = {"test3": 1, "test4": 1, "test5": 1}
+        held = output["bgpd"]
+        uses = {name: held.get(name, {}).get("useCount") for name in want}
         return None if uses == want else "bgpd counts %s, not %s" % (uses, want)
 
-    _, result = topotest.run_and_expect(_bgpd_uses, None, count=20, wait=1)
-    assert result is None, result
+    def _expect(**want):
+        test_func = functools.partial(_bgpd_counts, want)
+        _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
+        assert result is None, result
+
+    _expect(test1=1, test2=1, test3=1, test4=1)
+
+    edits_ok(
+        r1,
+        [("merge", ROOT, route_map("test5", 5)), _redistributed("test5", "test3")],
+    )
+    _expect(test1=1, test2=1, test3=2, test4=0, test5=1)
+
+    edit_ok(r1, *_redistributed("test4"))
+    _expect(test1=1, test2=1, test3=1, test4=1, test5=0)
 
 
 if __name__ == "__main__":
