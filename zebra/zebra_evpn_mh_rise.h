@@ -25,9 +25,10 @@ extern "C" {
  * frame from the link: both have to agree on it first. So such a port counts as up
  * when the host takes frames from one of its links.
  *
- * That holds back a port that comes up and no other: one that counts as up stays so
- * for as long as it has a link, whatever becomes of LACP and of the other nodes. A host that speaks none is
- * waited for as long as for its answer to the sign of a port-active segment.
+ * That holds back a port that comes up and no other: one that counts as up stays so for as
+ * long as it has a link and this node does not keep the host off it, whatever becomes of LACP
+ * and of the other nodes. A host that speaks none is waited for as long as for its answer to
+ * the sign of a port-active segment.
  *
  * The function asks nothing but its arguments. Times are monotonic, in ms and never 0.
  */
@@ -60,12 +61,17 @@ struct zevpn_rise_facts {
 	bool host_takes;
 	/* the kernel did not say whether it is one with LACP, the two are false */
 	bool unknown;
+	/*
+	 * This node keeps the host off the port (zebra_evpn_mh_hold.h), also where the link stays
+	 * up. The host has to come back behind that as behind a link that was down.
+	 */
+	bool held;
 };
 
 /* All zeros at first: the segment came to the port */
 struct zevpn_rise {
 	bool up;
-	/* since when it has a link and does not count as up, 0: neither */
+	/* since when the host could use it and it does not count as up, 0: neither */
 	int64_t since;
 };
 

@@ -14,6 +14,7 @@ CASES = [
     "by hand",
     "beside another node",
     "without an answer of the kernel",
+    "behind a hold",
     "every sequence of facts and times",
     "fault: the port counts as up with the link",
     "fault: the port goes down with LACP",
@@ -30,6 +31,9 @@ CASES = [
     "fault: no answer of the kernel counts as no LACP",
     "fault: the kernel is asked once and then after the limit",
     "fault: the host is looked at once and then after the limit",
+    "fault: a port counts as up while this node keeps the host off it",
+    "fault: the time runs while this node keeps the host off",
+    "fault: bgpd hears that LACP is awaited while the port is held",
 ]
 
 for case in CASES:

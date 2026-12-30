@@ -75,7 +75,7 @@ struct zevpn_hold_node_facts {
 	/* zebra has read all links, and the configuration or that there is none */
 	bool ready;
 	/*
-	 * A device of a segment has something of an earlier zebra, so the machine did not boot.
+	 * A port has old set in struct zevpn_hold, so the machine did not boot.
 	 * The segments can come one by one, and one is enough
 	 */
 	bool old;
@@ -127,6 +127,11 @@ struct zevpn_hold_facts {
 	bool mark;
 	/* a link of the port has the mark of one that zebra has set down */
 	bool held_down;
+	/*
+	 * The rows of each link were read since the segment came to the port. Else rows is false,
+	 * and says nothing
+	 */
+	bool looked;
 	/* each link has the row that takes it out of sync */
 	bool rows;
 	/* each link is set down */
@@ -139,6 +144,10 @@ struct zevpn_hold_facts {
 struct zevpn_hold {
 	/* it is known what the port was found in */
 	bool found;
+	/* the rows of its links were read once */
+	bool looked;
+	/* it had something of an earlier zebra. What this one writes to it does not count */
+	bool old;
 	/* the last wait in which it served, by struct zevpn_hold_node. It is not held for that one */
 	uint32_t served;
 	/* it is given up for the stop. The other node can go meanwhile, the stop is on its way */
@@ -153,10 +162,12 @@ enum zevpn_hold_why {
 };
 
 struct zevpn_hold_wish {
-	/* else nothing is written and nothing said: what an earlier zebra left stays */
+	/* else nothing is written: what an earlier zebra left stays */
 	bool known;
 	/* there is a reason to hold the port, whatever the operator has set for that */
 	enum zevpn_hold_why why;
+	/* what the setting comes to at this port */
+	enum zevpn_hold_method way;
 	/* the mark of a port that was served. In front of what else is written */
 	bool mark;
 	/* for each link: the row for what LACP sends, and to have the link down */
@@ -169,7 +180,8 @@ struct zevpn_hold_wish {
 	bool short_timeout;
 	/*
 	 * How the port may be announced at most. DOWN: the others take over whole. WAITS: they send
-	 * nothing here any more, and still know what the host sends here for its own.
+	 * nothing here any more, and still know what the host sends here for its own. Not known
+	 * yet: UP for a port that the kernel goes on with as far as that was read, else DOWN.
 	 */
 	enum zapi_evpn_es_link says;
 	/* nothing is left to be waited for: the host is off the port, or will not hear of it */
@@ -179,6 +191,10 @@ struct zevpn_hold_wish {
 extern struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold,
 					      const struct zevpn_hold_node *node,
 					      const struct zevpn_hold_facts *facts);
+
+/* What bgpd hears of the port. link: what it would hear without a hold */
+extern enum zapi_evpn_es_link zevpn_hold_caps(const struct zevpn_hold_wish *wish,
+					      enum zapi_evpn_es_link link);
 
 #ifdef __cplusplus
 }

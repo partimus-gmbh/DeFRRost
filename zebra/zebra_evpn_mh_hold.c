@@ -108,3 +108,9 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	}
 	return wish;
 }
+
+enum zapi_evpn_es_link zevpn_hold_caps(const struct zevpn_hold_wish *wish,
+				       enum zapi_evpn_es_link link)
+{
+	return link;
+}

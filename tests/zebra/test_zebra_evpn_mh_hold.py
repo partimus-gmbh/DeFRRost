@@ -12,6 +12,8 @@ class TestZebraEvpnMhHold(frrtest.TestMultiOut):
 # the checks of the program, in the order it runs them
 CASES = [
     "by hand",
+    "what is of an earlier zebra",
+    "what bgpd hears",
     "every event in every state",
     "fault: a stop holds a port that no other node serves",
     "fault: a stop leaves a port that another node serves",
@@ -42,6 +44,9 @@ CASES = [
     "fault: a port that serves has no mark",
     "fault: a port that never served has the mark",
     "fault: a verdict before all is read",
+    "fault: a verdict before the rows are read",
+    "fault: a new port is announced before the verdict",
+    "fault: a port that goes on is withdrawn until the verdict",
     "fault: the word of bgpd ends no wait",
     "fault: a word that is taken back begins a wait",
     "fault: a wait without a word never ends",
