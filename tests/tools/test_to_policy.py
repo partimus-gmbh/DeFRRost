@@ -1091,6 +1091,93 @@ def test_the_suppress_map_sees_an_empty_route(match):
     assert "sees no attribute of the route today" in why
 
 
+NEXT_HOP4 = ("frr-route-map:ipv4-next-hop", {"ipv4-address": "192.0.2.9"})
+UNCHANGED = (BGP + "set-ipv4-nexthop", {BGP + "ipv4-nexthop": "unchanged"})
+SELF = (BGP + "set-ipv4-nexthop", {BGP + "ipv4-nexthop": "peer-address"})
+GLOBAL6 = (BGP + "ipv6-nexthop-global", {BGP + "ipv6-address": "2001:db8::9"})
+LOCAL6 = ("frr-route-map:ipv6-next-hop", {"ipv6-address": "fe80::9"})
+SELF6 = (BGP + "ipv6-peer-address", {BGP + "preference": True})
+ENCAPSULATION = BGP + "l3vpn-nexthop-encapsulation"
+
+
+def preference(text):
+    return (BGP + "set-local-preference", {BGP + "local-pref": text})
+
+
+def encapsulation(word):
+    return (BGP + "set-l3vpn-nexthop-encapsulation", {ENCAPSULATION: word})
+
+
+@pytest.mark.parametrize(
+    "one, two, family, text",
+    [
+        (NEXT_HOP4, UNCHANGED, "ipv4-unicast", "what the first one said stays"),
+        (UNCHANGED, SELF, "ipv4-unicast", "what the first one said stays"),
+        (SELF, NEXT_HOP4, "ipv4-unicast", "what the first one said stays"),
+        (GLOBAL6, SELF6, "ipv6-unicast", "what the first one said stays"),
+        (SELF6, LOCAL6, "ipv6-unicast", "what the first one said stays"),
+        (GLOBAL6, LOCAL6, "ipv6-unicast", None),
+        (NEXT_HOP4, NEXT_HOP4, "ipv4-unicast", None),
+        (preference("-70"), preference("+70"), None, "0 counts as none"),
+        (preference("0"), preference("-70"), None, "0 counts as none"),
+        (preference("-70"), preference("70"), None, None),
+        (preference("+70"), preference("+70"), None, None),
+        (encapsulation("gre"), encapsulation("gretap"), "import", "both count"),
+        (encapsulation("gre"), encapsulation("gre"), "import", None),
+    ],
+)
+def test_an_action_behind_one_that_goes_on(one, two, family, text):
+    use = bound(
+        "export-route-map", family=family or "ipv4-unicast", **{"remote-as": AS}
+    )
+    if family == "import":
+        use = bound(family="ipv4-vpn")
+    both = [
+        entry(sets=[one], **{"exit-policy": "next"}),
+        entry(20, sets=[two]),
+    ]
+    if text is None:
+        convert(a_map(*both), use)
+        return
+    (why,) = refusals(a_map(*both), use)
+    assert text in why
+    # the first one ends the walk
+    both = [entry(match=[("frr-route-map:match-tag", {"tag": 1})], sets=[one]), both[1]]
+    convert(a_map(*both), use)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        (BGP + "ipv6-nexthop", {BGP + "ipv6-address": "2001:db8::9"}),
+        ("frr-route-map:interface", {"interface": "eth0"}),
+        ("frr-route-map:ipv4-next-hop-prefix-list", {"list-name": "L4"}),
+    ],
+)
+def test_the_next_hop_that_an_entry_before_set(asked):
+    entries = [
+        entry(sets=[NEXT_HOP4], **{"exit-policy": "next"}),
+        entry(20, match=[asked]),
+    ]
+    use = originated() if "interface" in asked[0] else bound()
+    (why,) = refusals(guard_lists(), a_map(*entries), use)
+    assert "the next hop that an entry before it set" in why
+    entries[0].pop("exit-policy")
+    entries[0]["match-condition"] = entry(
+        match=[("frr-route-map:match-tag", {"tag": 1})]
+    )["match-condition"]
+    convert(guard_lists(), a_map(*entries), use)
+
+
+def test_the_igp_metric_beside_a_change_of_the_metric():
+    "A route without one gives its metric, which is changed behind it today."
+    igp = (BGP + "aigp-metric", {BGP + "aigp-metric": "igp-metric"})
+    metric = ("frr-route-map:set-metric", {"value": 7})
+    (why,) = refusals(a_map(entry(sets=[igp, metric])), bound())
+    assert "the AIGP metric from the IGP beside a change of the metric" in why
+    convert(a_map(entry(sets=[igp])), bound())
+
+
 def test_a_condition_that_only_counts_behind_a_default_route():
     "A map with a condition never sends the default route on its own."
     match = [("frr-route-map:ipv4-next-hop-prefix-list", {"list-name": "L4"})]
