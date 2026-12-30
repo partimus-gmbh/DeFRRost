@@ -25,9 +25,8 @@ bool zevpn_rise_step(struct zevpn_rise *rise, const struct zevpn_rise_facts *fac
 	if (rise->up)
 		rise->since = 0;
 	else
-		*look_at = rise->since + ZEVPN_RISE_WAIT;
-	if (*look_at && facts->unknown)
-		*look_at = MIN(*look_at, now + ZEVPN_RISE_ASK);
+		*look_at = MIN(rise->since + ZEVPN_RISE_WAIT,
+			       now + (facts->unknown ? ZEVPN_RISE_ASK : ZEVPN_RISE_LOOK));
 	return rise->up;
 }
 

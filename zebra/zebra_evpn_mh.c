@@ -2577,7 +2577,7 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 		const struct zebra_if_lacp lacp = zebra_if_bond_lacp(zif);
 
 		facts.waits = lacp.speaks;
-		facts.host_takes = lacp.distributes;
+		facts.host_takes = lacp.host_takes;
 		facts.unknown = lacp.unknown;
 	}
 	up = zevpn_rise_step(&es->rise, &facts, now, &look_at);

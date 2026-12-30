@@ -56,7 +56,7 @@ struct zebra_if_lacp {
 	bool speaks; /* the port is a bond with LACP */
 	/* of one of its members that has a carrier */
 	bool partner;	  /* it hears one */
-	bool distributes; /* the bond gives it frames */
+	bool host_takes;  /* the bond gives it frames, and the host says that it takes them */
 };
 extern struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port);
 
