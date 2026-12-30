@@ -1282,6 +1282,12 @@ struct bgp_model_session_in {
  * one-administrative-domain, the external-only attribute codes) asks it.
  */
 extern enum bgp_model_session bgp_model_session_of(const struct bgp_model_session_in *in);
+/*
+ * The session type of neighbor, an entry of either kind with its layers, from
+ * the values it resolves to. BGP_MODEL_SESSION_NO_AS also without a remote-as.
+ */
+extern enum bgp_model_session bgp_model_neighbor_session(const struct lyd_node *neighbor,
+							 const struct bgp_model_layers *layers);
 
 /*
  * Why session is not external, as the end of a refusal text; NULL where

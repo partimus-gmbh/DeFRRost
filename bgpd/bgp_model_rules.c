@@ -2039,6 +2039,17 @@ static enum bgp_model_session neighbor_session(const struct lyd_node *inst, cons
 	return bgp_model_session_of(&in);
 }
 
+enum bgp_model_session bgp_model_neighbor_session(const struct lyd_node *neighbor,
+						  const struct bgp_model_layers *layers)
+{
+	const char *remote = bgp_model_inherited_string(layers, "remote-as", NULL);
+
+	if (!remote)
+		return BGP_MODEL_SESSION_NO_AS;
+	return neighbor_session(lyd_parent(neighbor), remote,
+				bgp_model_inherited_number(layers, "local-as/as-number", 0));
+}
+
 /*
  * The rules on the resolved values of a neighbor: local-as not
  * the instance's AS, the capability match, the strict mode of the role,
