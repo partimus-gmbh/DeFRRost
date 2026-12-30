@@ -1594,6 +1594,67 @@ def test_an_action_that_asks_for_the_route_first(identity, value, family, answer
     )
 
 
+# an address list does not see the prefix inside of a flowspec rule, and an
+# unreachable prefix has no next hop
+OTHER_FAMILIES = (
+    "ipv4-flowspec",
+    "ipv6-flowspec",
+    "ipv4-unreachability",
+    "ipv6-unreachability",
+)
+OTHER_CONDITIONS = [
+    (RM + "ipv4-address-list", ACL4, "family family same same"),
+    (RM + "ipv6-address-list", ACL6, "family family same same"),
+    (RM + "ipv4-prefix-list", IP4, "same same same same"),
+    (RM + "ipv4-next-hop-prefix-list", IP4, "family family no family"),
+    (RM + "ipv6-next-hop-prefix-list", IP6, "family family family no"),
+    (BGP + "ipv4-nexthop", {"ipv4-address": "192.0.2.9"}, "no no no family"),
+    (BGP + "ip-route-source-prefix-list", IP4, "family family same family"),
+    (RM + "match-metric", {"metric": 7}, "same same same same"),
+]
+
+
+def bound_beside(family):
+    "The map M at an IPv4 unicast neighbor and at one of family."
+    use = bound(family="ipv4-unicast")
+    leaf = "import-route-map"
+    if "unreachability" in family:
+        leaf = "allow-own-as-route-map"
+    families = use[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"]
+    families[family] = {leaf: "M"}
+    return use
+
+
+@pytest.mark.parametrize("identity, value, answers", OTHER_CONDITIONS)
+@pytest.mark.parametrize("family", OTHER_FAMILIES)
+def test_a_condition_in_flowspec_and_unreachability(identity, value, answers, family):
+    one = a_map(entry(match=[(identity, in_module(identity, value))]))
+    docs = (guard_lists(), one, bound_beside(family))
+    answer = answers.split()[OTHER_FAMILIES.index(family)]
+    if answer == "no":
+        refusals(*docs)
+        return
+    doc, _, _ = convert(*docs)
+    asked = statement(doc)["entry"][0]["from"].get("family", [family])
+    assert (family in asked) == (answer == "same")
+    # a family is named where the map is bound in it
+    assert not set(asked) & (set(OTHER_FAMILIES) - {family})
+    peer = doc[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"][family]
+    assert peer in ({"import-policy": ["M"]}, {"allow-own-as-policy": ["M"]})
+
+
+def test_an_action_in_flowspec():
+    use = bound(family="ipv4-flowspec")
+    community = (BGP + "set-community", {BGP + "community-string": "1:1"})
+    doc, _, _ = convert(a_map(entry(sets=[community])), use)
+    assert statement(doc)["entry"][0]["action"]["community"]
+    (why,) = refusals(a_map(entry(sets=[NEXT_HOP4])), use)
+    assert "changes the routes of import-policy ipv4-flowspec in another way" in why
+    distance = (BGP + "distance", {BGP + "distance": 7})
+    (why,) = refusals(a_map(entry(sets=[distance])), use)
+    assert "action/distance is refused at import-policy ipv4-flowspec" in why
+
+
 def test_a_neighbor_with_the_routes_of_another_family():
     match = [(BGP + "ip-route-source-prefix-list", {BGP + "list-name": "L4"})]
     one = a_map(entry(match=match))
@@ -1875,8 +1936,9 @@ def test_the_import_of_a_kernel_table():
     sets = [("frr-zebra-route-map:src-address", value)]
     (why,) = refusals(a_map(entry(sets=sets)), use)
     assert "action/source-address is refused at kernel-table-import ipv4-unicast" in why
-    (why,) = refusals(a_map(entry()), bound(family="ipv4-flowspec"))
-    assert "no policy can be bound at import-policy ipv4-flowspec" in why
+    nowhere = bound("unsuppress-route-map", family="ipv4-flowspec")
+    (why,) = refusals(a_map(entry()), nowhere)
+    assert "no policy can be bound at unsuppress-policy ipv4-flowspec" in why
 
 
 def test_the_local_preference_for_an_external_neighbor():
