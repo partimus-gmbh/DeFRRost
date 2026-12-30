@@ -64,6 +64,10 @@ DEFAULTS = {
 }
 
 GONE = "takes the group away, no entry is made of the lines in front of it"
+REPLACED = "dropped, line %d says it again and that one counts"
+TAKEN_BACK = "dropped, line %d takes the address back"
+TAKES_BACK = "takes the address of line %d back, the entry is without it"
+NO_SUCH = "dropped, the group has not this address"
 CUT = "vrrpd cut the interval to %d ms, the entry has that"
 NO_CHECKSUM = (
     "dropped, vrrpd used the setting for IPv4 addresses at version 3 alone, which "
@@ -187,11 +191,18 @@ def _change(res, held, key, lineno, no, words):
             res.note(lineno, GONE)
         return
     if no and name in ("ip", "ipv6"):
+        addresses = {}
         if key in held:
             addresses = held[key].ipv4 if name == "ip" else held[key].ipv6
-            addresses.pop(words[1], None)
+        given = addresses.pop(words[1], None)
+        if given is None:
+            res.note(lineno, NO_SUCH)
+        else:
+            res.note(given, TAKEN_BACK % lineno)
+            res.note(lineno, TAKES_BACK % given)
         return
     group = held.setdefault(key, _Group(key[0], key[1], lineno))
+    before = group.own.get(name)
     if name == "ip":
         group.ipv4.setdefault(words[1], lineno)
     elif name == "ipv6":
@@ -202,6 +213,8 @@ def _change(res, held, key, lineno, no, words):
         # the number without a version sets the default one
         value = words[1] if len(words) > 1 and not no else DEFAULTS[name]
         group.own[name] = (value, lineno)
+    if before and before[0] != group.own[name][0]:
+        res.note(before[1], REPLACED % lineno)
 
 
 def _defaults(res, lines, groups):
