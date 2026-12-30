@@ -231,8 +231,7 @@ static void entry_cases(void)
 	candidate = nb_config_dup(running_config);
 	edit(candidate, NB_OP_DESTROY, ACCESS4("E"), NULL);
 	commit(candidate);
-	check("entry: a deleted list is gone",
-	      !access_list_lookup(AFI_IP, "E"));
+	check("entry: a deleted list is gone", !access_list_lookup(AFI_IP, "E"));
 }
 
 /*
@@ -255,16 +254,14 @@ static void fails_cases(void)
 		      yang_dnode_exists(running_config->dnode, AFFINITY("f")) &&
 		      yang_dnode_exists(running_config->dnode, ACCESS4("G")));
 	check("fails: the lists are those of the running tree",
-	      access_list_lookup(AFI_IP, "G") &&
-		      access_permits(AFI_IP, "G", "10.2.0.0/16"));
+	      access_list_lookup(AFI_IP, "G") && access_permits(AFI_IP, "G", "10.2.0.0/16"));
 	check("fails: no transaction is open", !nb_transaction_open());
 
 	candidate = nb_config_dup(running_config);
 	edit(candidate, NB_OP_DESTROY, AFFINITY("f"), NULL);
 	edit(candidate, NB_OP_DESTROY, ACCESS4("G"), NULL);
 	check("fails: the next commit is taken", commit(candidate) == NB_OK);
-	check("fails: the next commit has its effect",
-	      !access_list_lookup(AFI_IP, "G"));
+	check("fails: the next commit has its effect", !access_list_lookup(AFI_IP, "G"));
 }
 
 int main(int argc, char **argv)

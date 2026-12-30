@@ -49,7 +49,7 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-#define ACL(type, name)	  "/frr-filter:lib/access-list[type='" type "'][name='" name "']"
+#define ACL(type, name) "/frr-filter:lib/access-list[type='" type "'][name='" name "']"
 /* a name with an apostrophe, quoted the other way */
 #define QUOTED_ACL "/frr-filter:lib/access-list[type='ipv4'][name=\"O'Brien\"]"
 
@@ -210,8 +210,7 @@ static void callback_cases(void)
 	      strstr(errmsg, "duplicated access list value: the entry of sequence 5");
 	v6 = validate_built(build_v6_beside_v4, errmsg, sizeof(errmsg)) == NB_OK;
 	good = validate_built(build_good, errmsg, sizeof(errmsg)) == NB_OK;
-	check("callbacks: a duplicate is refused with its text, a good tree taken",
-	      dup && good);
+	check("callbacks: a duplicate is refused with its text, a good tree taken", dup && good);
 	check("callbacks: an ipv6 cisco-style entry beside the ipv4 list of its name is taken", v6);
 }
 

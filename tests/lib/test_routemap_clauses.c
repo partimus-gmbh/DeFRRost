@@ -57,8 +57,13 @@ HELD(zebra_held, "frr-zebra-route-map");
 
 /* the route-maps without callbacks */
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_filter_cli_info, &frr_route_map_cli_info, &bgp_held,   &ospf_held,
-	&ospf6_held,	      &pim_held,	       &zebra_held,
+	&frr_filter_cli_info,
+	&frr_route_map_cli_info,
+	&bgp_held,
+	&ospf_held,
+	&ospf6_held,
+	&pim_held,
+	&zebra_held,
 };
 
 /* frr-route-map and the modules that augment it with clauses */
@@ -1631,7 +1636,7 @@ int main(int argc, char **argv)
 		mgmtd_chain_cases();
 		mgmtd_label_field_cases();
 		replace_pair_case();
-			printf("end.\n");
+		printf("end.\n");
 	}
 
 	cmd_terminate();

@@ -62,7 +62,7 @@ static bool commit(struct nb_config *candidate)
 	return ret == NB_OK;
 }
 
-#define PL    "/frr-policy:policy/prefix-list[name='P']/prefix[ip-prefix='10.0.1.0/24'][type='exact']"
+#define PL		"/frr-policy:policy/prefix-list[name='P']/prefix[ip-prefix='10.0.1.0/24'][type='exact']"
 #define AL    "/frr-filter:lib/access-list[type='ipv4'][name='A']"
 #define STATEMENT(name) "/frr-policy:policy/policy-statement[name='" name "']"
 
