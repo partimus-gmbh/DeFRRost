@@ -792,8 +792,8 @@ static int ospf_abr_nexthops_belong_to_area(struct ospf_route * or,
 
 /*
  * An area filter whose list nothing defines denies every prefix: the list
- * may not have arrived yet, and once it does its hook makes the ABR run
- * again (ospf_filter_update(), ospf_prefix_list_update()).
+ * may not have arrived yet, and once it does the ABR runs again
+ * (ospf_filter_update(), ospf_policy_step()).
  */
 static int ospf_abr_should_accept(struct prefix_ipv4 *p, struct ospf_area *area)
 {

@@ -17,6 +17,8 @@
 #include "zclient.h"
 #include "filter.h"
 #include "plist.h"
+#include "policy_hold.h"
+#include "policy_release.h"
 #include "log.h"
 #include "route_opaque.h"
 #include "lib/bfd.h"
@@ -1708,113 +1710,69 @@ static void ospf_filter_update(struct access_list *access)
 {
 	struct ospf *ospf;
 	int type;
-	int abr_inv = 0;
 	struct ospf_area *area;
 	struct listnode *node, *n1;
 
-	/* If OSPF instance does not exist, return right now. */
-	if (listcount(om->ospf) == 0)
-		return;
-
 	/* Iterate all ospf [VRF] instances */
 	for (ALL_LIST_ELEMENTS_RO(om->ospf, n1, ospf)) {
-		/* Update distribute-list, and apply filter. */
-		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			struct list *red_list;
-			struct ospf_redist *red;
+		bool named = false;
 
-			red_list = ospf->redist[type];
-			if (red_list)
-				for (ALL_LIST_ELEMENTS_RO(red_list, node,
-							  red)) {
-					if (ROUTEMAP(red)) {
-						/* if route-map is not NULL it
-						 * may be
-						 * using this access list */
-						ospf_distribute_list_update(
-							ospf, type,
-							red->instance);
-					}
-				}
-
-			/* There is place for route-map for default-information
-			 * (ZEBRA_ROUTE_MAX),
-			 * but no distribute list. */
-			if (type == ZEBRA_ROUTE_MAX)
-				break;
-
+		/* a route-map that names the list is told by the step */
+		for (type = 0; type < ZEBRA_ROUTE_MAX; type++)
 			if (ospf->distribute_list[type] == access)
 				ospf_distribute_list_update(ospf, type, 0);
-		}
 
-		/* Update Area access-list. */
-		for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area)) {
+		for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area))
 			if (area->export_list == access || area->import_list == access)
-				abr_inv++;
-		}
+				named = true;
 
 		/* Schedule ABR tasks -- this will be changed -- takada. */
-		if (IS_OSPF_ABR(ospf) && abr_inv)
+		if (IS_OSPF_ABR(ospf) && named)
 			ospf_schedule_abr_task(ospf);
 	}
 }
 
-/* If prefix-list is updated, do some updates. */
-static void ospf_prefix_list_update(struct prefix_list *plist)
+static bool ospf_plist_touched(const struct prefix_list *plist)
 {
-	struct ospf *ospf = NULL;
-	int type;
-	int abr_inv = 0;
+	return plist && policy_release_touched(prefix_list_object(plist));
+}
+
+/*
+ * The policies that a commit changed, arrived and gone ones too, once for all
+ * of them: the routes of a redistribution whose route-map is one of them, the
+ * areas that filter with one, the neighbors of an interface that does.
+ */
+static void ospf_policy_step(void)
+{
+	struct ospf *ospf;
 	struct ospf_area *area;
 	struct ospf_interface *oi;
-	struct listnode *node, *n1;
+	struct ospf_redist *red;
+	struct listnode *n1, *node;
+	int type;
 
-	/* If OSPF instatnce does not exist, return right now. */
-	if (listcount(om->ospf) == 0)
-		return;
-
-	/* Iterate all ospf [VRF] instances */
 	for (ALL_LIST_ELEMENTS_RO(om->ospf, n1, ospf)) {
+		bool named = false;
 
-		/* Update all route-maps which are used
-		 * as redistribution filters.
-		 * They might use prefix-list.
-		 */
 		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			struct list *red_list;
-			struct ospf_redist *red;
-
-			red_list = ospf->redist[type];
-			if (!red_list)
+			if (!ospf->redist[type])
 				continue;
-
-			for (ALL_LIST_ELEMENTS_RO(red_list, node, red)) {
-				if (ROUTEMAP(red)) {
-					/* if route-map is not NULL
-					 * it may be using
-					 * this prefix list */
-					ospf_distribute_list_update(
-						ospf, type, red->instance);
-				}
-			}
+			for (ALL_LIST_ELEMENTS_RO(ospf->redist[type], node, red))
+				if (red->route_map && policy_release_touched(&red->route_map->obj))
+					ospf_distribute_list_update(ospf, type, red->instance);
 		}
 
-		/* Update area filter-lists. */
-		for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area)) {
-			if (area->plist_in == plist || area->plist_out == plist)
-				abr_inv++;
-		}
+		for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area))
+			if (ospf_plist_touched(area->plist_in) ||
+			    ospf_plist_touched(area->plist_out))
+				named = true;
 
-		/*
-		 * Update interface neighbor-filter lists. The list may be gone:
-		 * it admits no neighbor then.
-		 */
+		/* a list that is gone admits no neighbor */
 		for (ALL_LIST_ELEMENTS_RO(ospf->oiflist, node, oi))
-			if (OSPF_IF_PARAM(oi, nbr_filter) == plist)
+			if (ospf_plist_touched(OSPF_IF_PARAM(oi, nbr_filter)))
 				ospf_intf_neighbor_filter_apply(oi);
 
-		/* Schedule ABR task. */
-		if (IS_OSPF_ABR(ospf) && abr_inv)
+		if (IS_OSPF_ABR(ospf) && named)
 			ospf_schedule_abr_task(ospf);
 	}
 }
@@ -2133,8 +2091,7 @@ void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 
 	access_list_add_hook(ospf_filter_update);
 	access_list_delete_hook(ospf_filter_update);
-	prefix_list_add_hook(ospf_prefix_list_update);
-	prefix_list_delete_hook(ospf_prefix_list_update);
+	policy_hold_step_set(ospf_policy_step);
 }
 
 void ospf_zebra_send_arp(const struct interface *ifp, const struct prefix *p)

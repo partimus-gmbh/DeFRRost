@@ -29,63 +29,6 @@
 #include "ospfd/ospf_zebra.h"
 #include "ospfd/ospf_errors.h"
 
-/* Hook function for updating route_map assignment. */
-static void ospf_route_map_update(const char *name)
-{
-	struct ospf *ospf;
-	int type;
-	struct listnode *n1 = NULL;
-
-	/* If OSPF instatnce does not exist, return right now. */
-	if (listcount(om->ospf) == 0)
-		return;
-
-	for (ALL_LIST_ELEMENTS_RO(om->ospf, n1, ospf)) {
-		/* Update route-map */
-		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			struct list *red_list;
-			struct listnode *node;
-			struct ospf_redist *red;
-
-			red_list = ospf->redist[type];
-			if (!red_list)
-				continue;
-
-			for (ALL_LIST_ELEMENTS_RO(red_list, node, red)) {
-				if (red->route_map && strcmp(red->route_map->name, name) == 0)
-					ospf_distribute_list_update(ospf, type, red->instance);
-			}
-		}
-	}
-}
-
-static void ospf_route_map_event(const char *name)
-{
-	struct ospf *ospf;
-	int type;
-	struct listnode *n1 = NULL;
-
-	for (ALL_LIST_ELEMENTS_RO(om->ospf, n1, ospf)) {
-		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			struct list *red_list;
-			struct listnode *node;
-			struct ospf_redist *red;
-
-			red_list = ospf->redist[type];
-			if (!red_list)
-				continue;
-
-			for (ALL_LIST_ELEMENTS_RO(red_list, node, red)) {
-				if (ROUTEMAP_NAME(red) && ROUTEMAP(red)
-				    && !strcmp(ROUTEMAP_NAME(red), name)) {
-					ospf_distribute_list_update(
-						ospf, type, red->instance);
-				}
-			}
-		}
-	}
-}
-
 /* `match ip netxthop ' */
 /* Match function return 1 if match is success else return zero. */
 static enum route_map_cmd_result_t
@@ -591,10 +534,6 @@ void ospf_route_map_init(void)
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
 	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPFD);
-
-	route_map_add_hook(ospf_route_map_update);
-	route_map_delete_hook(ospf_route_map_update);
-	route_map_event_hook(ospf_route_map_event);
 
 	route_map_install_match(&route_match_ip_nexthop_cmd);
 	route_map_install_match(&route_match_ip_next_hop_prefix_list_cmd);

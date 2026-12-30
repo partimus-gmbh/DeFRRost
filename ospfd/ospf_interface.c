@@ -74,7 +74,7 @@ int ospf_interface_neighbor_count(struct ospf_interface *oi)
  * Kill the neighbors the configured neighbor filter does not permit. A
  * filter whose prefix-list nothing defines permits none, as ospf_read()
  * drops their packets: the list may not have arrived yet,
- * and ospf_prefix_list_update() applies it when it does.
+ * and ospf_policy_step() applies it when it does.
  */
 void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi)
 {

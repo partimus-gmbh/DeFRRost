@@ -19,6 +19,7 @@
 #include "zclient.h"
 #include "routemap.h"
 #include "plist.h"
+#include "policy_hold.h"
 #include "sockopt.h"
 #include "bfd.h"
 #include "libfrr.h"
@@ -673,6 +674,7 @@ void ospf_terminate(void)
 	ospf_gr_helper_stop();
 
 	/* Cleanup route maps */
+	policy_hold_step_set(NULL);
 	route_map_finish();
 
 	/* Cleanup vrf info */
