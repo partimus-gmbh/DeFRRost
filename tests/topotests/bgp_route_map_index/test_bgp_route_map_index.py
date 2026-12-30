@@ -4,20 +4,26 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The prefix index of a route-map changes the speed of the map and nothing
-else. r1 sends 10.1.0.0/24 and 10.2.0.0/24, r2 imports them through RM_IN:
-entry 10 denies the routes of the prefix list DENIED, entry 20 permits the
-rest. With optimization-disabled unset, true and false r2 has the same
-routes, also after DENIED gets an entry and loses all of them.
+A prefix list that an entry of a policy asks is followed when it changes. r1
+sends 10.1.0.0/24 and 10.2.0.0/24, r2 imports them through RM_IN: entry 10
+rejects the routes of the prefix list DENIED, entry 20 accepts the rest, also
+after DENIED gets a prefix and loses all of them.
 
-Two maps that call each other are refused, whoever binds them.
+Two policies that ask each other are refused, whoever binds them.
 """
 
 import json
 import os
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib import topotest
 from lib.mgmt_edit import edit_ok, edit_refused
 from lib.topogen import Topogen
@@ -28,7 +34,6 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 FIRST = "10.1.0.0/24"
 SECOND = "10.2.0.0/24"
-OPTIMIZATION = policy_model.at_route_map("RM_IN") + "/optimization-disabled"
 
 
 @pytest.fixture(scope="module")
@@ -65,77 +70,39 @@ def merge_list(router, *entries):
     edit_ok(
         router,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[policy_model.prefix_list("ipv4", "DENIED", *entries)]
-        ),
+        ROOT,
+        policy(prefix_list("DENIED", *entries)),
     )
 
 
-def set_optimization(router, disabled):
-    if disabled is None:
-        edit_ok(router, "delete", OPTIMIZATION)
-        return
-    edit_ok(
-        router,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM_IN", optimization_disabled=disabled)
-        ),
-    )
-
-
-def check_lists(router):
+def test_list_is_followed(tgen):
     "The denied route is not there, and a change of the list is followed."
+    router = tgen.gears["r2"]
     expect_routes(router, SECOND)
-    merge_list(router, policy_model.prefix(10, "permit", SECOND))
+    merge_list(router, SECOND)
     expect_routes(router)
-    edit_ok(router, "delete", policy_model.at_prefix_list("ipv4", "DENIED", 10))
+    edit_ok(router, "delete", at_prefix_list("DENIED", SECOND))
     expect_routes(router, SECOND)
     # a list without an entry matches nothing
-    edit_ok(router, "delete", policy_model.at_prefix_list("ipv4", "DENIED", 5))
+    edit_ok(router, "delete", at_prefix_list("DENIED", FIRST))
     expect_routes(router, FIRST, SECOND)
-    merge_list(router, policy_model.prefix(5, "permit", FIRST))
+    merge_list(router, FIRST)
     expect_routes(router, SECOND)
 
 
-def test_optimization_unset(tgen):
-    check_lists(tgen.gears["r2"])
-
-
-def test_optimization_disabled(tgen):
+def test_circle_of_policies(tgen):
+    "ONE asks TWO, TWO asks ONE: refused, though nothing binds them."
     r2 = tgen.gears["r2"]
-    set_optimization(r2, True)
-    check_lists(r2)
-
-
-def test_optimization_enabled(tgen):
-    r2 = tgen.gears["r2"]
-    set_optimization(r2, False)
-    check_lists(r2)
-
-
-def test_optimization_unset_again(tgen):
-    r2 = tgen.gears["r2"]
-    set_optimization(r2, True)
-    set_optimization(r2, None)
-    check_lists(r2)
-
-
-def test_circle_of_maps(tgen):
-    "ONE calls TWO, TWO calls ONE: refused, though nothing binds them."
-    r2 = tgen.gears["r2"]
-    maps = [
-        policy_model.route_map(name, policy_model.entry(10, "permit", call=called))
-        for name, called in (("ONE", "TWO"), ("TWO", "ONE"))
+    circle = [
+        statement(name, entry(10, {"policy": asked}))
+        for name, asked in (("ONE", "TWO"), ("TWO", "ONE"))
     ]
     edit_refused(
         r2,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(*maps),
-        "closes a circle of maps",
-        policy_model.ROUTE_MAPS,
+        ROOT,
+        policy(*circle),
+        "The policy that is asked here asks this one: a circle.",
+        ROOT,
     )
     expect_routes(r2, SECOND)

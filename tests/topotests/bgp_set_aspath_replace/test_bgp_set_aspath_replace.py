@@ -23,7 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, as_path_list, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
@@ -66,6 +66,12 @@ def teardown_module(mod):
     tgen.stop_topology()
 
 
+def _replace(router, name, what):
+    "Entry name of the policy r2 replaces what in the AS path."
+    changed = entry(name, {}, {"as-path": {"replace": what}})
+    edit_ok(router, "merge", ROOT, policy(statement("r2", changed)))
+
+
 def test_bgp_set_aspath_replace_test1():
     tgen = get_topogen()
 
@@ -95,32 +101,8 @@ def test_bgp_set_aspath_replace_test2():
         pytest.skip(tgen.errors)
     logger.info("Configuring r1 to replace the matching AS with a configured ASN")
     router = tgen.gears["r1"]
-    edit_ok(
-        router,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    10, actions=[policy_model.action("as-path-replace", "65003 65500")]
-                ),
-            )
-        ),
-    )
-    edit_ok(
-        router,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    20, actions=[policy_model.action("as-path-replace", "any 65501")]
-                ),
-            )
-        ),
-    )
+    _replace(router, 10, {"as-number": 65003, "with": 65500})
+    _replace(router, 20, {"any": [None], "with": 65501})
 
     def _bgp_converge(router):
         output = json.loads(router.vtysh_cmd("show bgp ipv4 unicast json"))
@@ -149,39 +131,9 @@ def test_bgp_set_aspath_replace_access_list():
     rname = "r1"
     r1 = tgen.gears[rname]
 
-    edit_ok(
-        r1,
-        "merge",
-        "/frr-bgp-policy:bgp-policy",
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "as-path-list": [
-                    {
-                        "name": "FIRST",
-                        "entry": [{"sequence": 5, "action": "permit", "regex": "^65"}],
-                    }
-                ]
-            }
-        },
-    )
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    20,
-                    actions=[
-                        policy_model.action(
-                            "as-path-replace", "as-path-access-list FIRST 65002"
-                        )
-                    ],
-                ),
-            )
-        ),
-    )
+    lists = [as_path_list("FIRST", (5, "permit", "^65"))]
+    edit_ok(r1, "merge", ROOT, policy(*lists))
+    _replace(r1, 20, {"list": "FIRST", "with": 65002})
 
     expected = {
         "routes": {
@@ -199,39 +151,9 @@ def test_bgp_set_aspath_replace_access_list():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)
 
     assert result is None, "Failed overriding incoming AS-PATH with regex 1 route-map"
-    edit_ok(
-        r1,
-        "merge",
-        "/frr-bgp-policy:bgp-policy",
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "as-path-list": [
-                    {
-                        "name": "SECOND",
-                        "entry": [{"sequence": 5, "action": "permit", "regex": "2"}],
-                    }
-                ]
-            }
-        },
-    )
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action(
-                            "as-path-replace", "as-path-access-list SECOND 65001"
-                        )
-                    ],
-                ),
-            )
-        ),
-    )
+    lists = [as_path_list("SECOND", (5, "permit", "2"))]
+    edit_ok(r1, "merge", ROOT, policy(*lists))
+    _replace(r1, 10, {"list": "SECOND", "with": 65001})
 
     expected = {
         "routes": {
@@ -245,43 +167,12 @@ def test_bgp_set_aspath_replace_access_list():
 
     assert result is None, "Failed overriding incoming AS-PATH with regex 2 route-map"
 
-    edit_ok(
-        r1,
-        "merge",
-        "/frr-bgp-policy:bgp-policy",
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "as-path-list": [
-                    {
-                        "name": "TER",
-                        "entry": [{"sequence": 5, "action": "permit", "regex": "3"}],
-                    },
-                    {
-                        "name": "ZTER",
-                        "entry": [{"sequence": 5, "action": "permit", "regex": "2"}],
-                    },
-                ]
-            }
-        },
-    )
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action(
-                            "as-path-replace", "as-path-access-list TER"
-                        )
-                    ],
-                ),
-            )
-        ),
-    )
+    lists = [
+        as_path_list("TER", (5, "permit", "3")),
+        as_path_list("ZTER", (5, "permit", "2")),
+    ]
+    edit_ok(r1, "merge", ROOT, policy(*lists))
+    _replace(r1, 10, {"list": "TER", "with": "local-as"})
     expected = {
         "routes": {
             "172.16.255.31/32": [{"path": "65002 65001"}],

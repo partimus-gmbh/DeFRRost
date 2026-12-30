@@ -21,7 +21,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -112,6 +112,12 @@ def bgp_route_present(router, prefix):
     return None if prefix in output.get("routes", {}) else "missing"
 
 
+def _exclude(router, what):
+    "Entry 6 of the policy r2 takes what out of the AS path."
+    changed = entry(6, {}, {"as-path": {"exclude": what}})
+    edit_ok(router, "merge", ROOT, policy(statement("r2", changed)))
+
+
 def test_bgp_set_aspath_exclude():
     tgen = get_topogen()
 
@@ -134,24 +140,7 @@ def test_bgp_set_aspath_exclude_access_list():
     r1 = tgen.gears[rname]
     # tgen.mininet_cli()
 
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    6,
-                    actions=[
-                        policy_model.action(
-                            "as-path-exclude", "as-path-access-list FIRST"
-                        )
-                    ],
-                ),
-            )
-        ),
-    )
+    _exclude(r1, {"list": "FIRST"})
     r1.vtysh_cmd(
         """
         conf
@@ -169,24 +158,7 @@ clear bgp *
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
 
     assert result is None, "Failed change of exclude rule in route map"
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    6,
-                    actions=[
-                        policy_model.action(
-                            "as-path-exclude", "as-path-access-list SECOND"
-                        )
-                    ],
-                ),
-            )
-        ),
-    )
+    _exclude(r1, {"list": "SECOND"})
 
     # tgen.mininet_cli()
     test_func = functools.partial(bgp_converge, tgen.gears["r1"], expected_1)
@@ -240,19 +212,7 @@ clear bgp *
 
     assert result is None, "Failed to renegotiate with peers 2"
 
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    6, actions=[policy_model.action("as-path-exclude", "65555")]
-                ),
-            )
-        ),
-    )
+    _exclude(r1, {"as-number": [65555]})
 
     r1.vtysh_cmd(
         """
@@ -265,24 +225,7 @@ clear bgp *
 
     assert result is None, "Failed to renegotiate with peers 2"
 
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    6,
-                    actions=[
-                        policy_model.action(
-                            "as-path-exclude", "as-path-access-list NON-EXISTING"
-                        )
-                    ],
-                ),
-            )
-        ),
-    )
+    _exclude(r1, {"list": "NON-EXISTING"})
 
     r1.vtysh_cmd(
         """
@@ -308,24 +251,7 @@ def test_no_bgp_aspath_exclude_full_access_list_delete():
     # Reference a dedicated ACL from the route-map, then delete the entire
     # ACL. The full-delete path must orphan the route-map reference instead
     # of leaving a dangling exclude_aspath_acl pointer behind.
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    6,
-                    actions=[
-                        policy_model.action(
-                            "as-path-exclude", "as-path-access-list FULL"
-                        )
-                    ],
-                ),
-            )
-        ),
-    )
+    _exclude(r1, {"list": "FULL"})
     r1.vtysh_cmd(
         """
         conf
