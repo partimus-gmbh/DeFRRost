@@ -2110,7 +2110,8 @@ def test_the_command(tmp_path):
     convert_py = os.path.join(SRCDIR, "tools", "bgp-convert", "convert.py")
     good = tmp_path / "frr.conf"
     # a default of frr-system is an identity of a module it imports
-    old = section(merged(a_map(entry()), {"frr-system:system": {"name": "r1"}}))
+    system = {"frr-system:system": {"name": "r1"}}
+    old = section(merged(a_map(entry()), bound(), system))
     good.write_text(old)
 
     def run(*args):
