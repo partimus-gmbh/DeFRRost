@@ -159,26 +159,82 @@ bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
 	return true;
 }
 
-bool yang_dnode_engine_differs(const struct lyd_node *a, const struct lyd_node *b,
-			       enum cli_engine engine, bool defaults)
+/* The first top-level tree of engine at or behind node, NULL for none. */
+static const struct lyd_node *engine_tree(const struct lyd_node *node, enum cli_engine engine)
 {
-	struct lyd_node *pa = yang_dnode_dup_engine(a, engine);
-	struct lyd_node *pb = yang_dnode_dup_engine(b, engine);
+	while (node && yang_dnode_engine(node) != engine)
+		node = node->next;
+	return node;
+}
+
+/* The top-level tree in front of node of the same schema node, NULL for none. */
+static const struct lyd_node *tree_before(const struct lyd_node *node)
+{
+	/* the first of all siblings has the last one as its prev */
+	return node->prev->next && node->prev->schema == node->schema ? node->prev : NULL;
+}
+
+/* Whether the entry in front of a is that in front of b, in a list that the user orders. */
+static bool same_place(const struct lyd_node *a, const struct lyd_node *b)
+{
+	const struct lyd_node *pa, *pb;
+
+	if (!a->schema || !lysc_is_userordered(a->schema))
+		return true;
+	pa = tree_before(a);
+	pb = tree_before(b);
+	return pa && pb ? !lyd_compare_single(pa, pb, 0) : pa == pb;
+}
+
+/* Whether the top-level trees a and b, of the same instance, differ. */
+static bool tree_differs(const struct lyd_node *a, const struct lyd_node *b, bool defaults)
+{
 	struct lyd_node *diff = NULL;
 	bool differs;
 
+	if (!lyd_compare_single(a, b, LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS))
+		return false;
 	if (defaults)
-		differs = (!pa) != (!pb) ||
-			  (pa && lyd_compare_siblings(pa, pb,
-						      LYD_COMPARE_FULL_RECURSION |
-							      LYD_COMPARE_DEFAULTS));
-	else
-		differs = lyd_diff_siblings(pa, pb, 0, &diff) || diff;
-	ly_err_clean(ly_native_ctx, NULL);
+		return true;
+	/* an implicit node on one side alone, or another order, may be all of it */
+	differs = lyd_diff_tree(a, b, 0, &diff) || diff;
 	lyd_free_all(diff);
-	lyd_free_all(pa);
-	lyd_free_all(pb);
+	ly_err_clean(LYD_CTX(a), NULL);
 	return differs;
+}
+
+/*
+ * Whether a tree of engine in a has none like it in b. Without defaults a tree
+ * of implicit nodes alone is as good as none.
+ */
+static bool tree_missing(const struct lyd_node *a, const struct lyd_node *b,
+			 enum cli_engine engine, bool defaults)
+{
+	const struct lyd_node *node;
+	struct lyd_node *match;
+
+	for (node = engine_tree(a, engine); node; node = engine_tree(node->next, engine))
+		if ((defaults || !CHECK_FLAG(node->flags, LYD_DEFAULT)) &&
+		    lyd_find_sibling_first(b, node, &match))
+			return true;
+	return false;
+}
+
+bool yang_dnode_engine_differs(const struct lyd_node *a, const struct lyd_node *b,
+			       enum cli_engine engine, bool defaults)
+{
+	const struct lyd_node *node;
+	struct lyd_node *match;
+
+	a = a ? lyd_first_sibling(a) : NULL;
+	b = b ? lyd_first_sibling(b) : NULL;
+	if (tree_missing(a, b, engine, defaults) || tree_missing(b, a, engine, defaults))
+		return true;
+	for (node = engine_tree(a, engine); node; node = engine_tree(node->next, engine))
+		if (!lyd_find_sibling_first(b, node, &match) &&
+		    (!same_place(node, match) || tree_differs(node, match, defaults)))
+			return true;
+	return false;
 }
 
 unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b)
@@ -265,11 +321,16 @@ struct nb_config *nb_config_dup_engines(const struct nb_config *base, const stru
 					unsigned int engines)
 {
 	struct nb_config *dup;
+	enum cli_engine engine;
 
 	if (engines == CLI_ENGINE_ALL)
 		return nb_config_dup(src);
-	dup = nb_config_dup(base);
-	nb_config_copy_engines(dup, src, engines);
+	dup = nb_config_new(NULL);
+	/* each tree is copied once, from where it comes */
+	FOREACH_CLI_ENGINE (engine)
+		yang_dnode_copy_engine(&dup->dnode,
+				       engines & CLI_ENGINE_BIT(engine) ? src->dnode : base->dnode,
+				       engine);
 	dup->version = src->version;
 	return dup;
 }
