@@ -1517,6 +1517,170 @@ static void retry_time_case(void)
 	end();
 }
 
+/* the event loop for some milliseconds */
+static void time_passes(unsigned long ms)
+{
+	struct event event;
+	bool reached = false;
+
+	event_add_timer_msec(bm->master, mark_reached, &reached, ms, NULL);
+	while (!reached) {
+		assert(event_fetch(bm->master, &event));
+		event_call(&event);
+	}
+}
+
+/* the event loop until peer has dialled count times, for ten seconds at most */
+static bool dialled_by_then(const struct peer *peer, unsigned int count)
+{
+	struct timeval begin;
+
+	monotime(&begin);
+	while (dials(peer) < count && monotime_since(&begin, NULL) < 10 * 1000000LL)
+		time_passes(20);
+	return dials(peer) == count;
+}
+
+/* the time to the next dial or start, none is due: 0 */
+static unsigned long next_dial(const struct peer *peer)
+{
+	const struct peer_connection *connection = peer->connection;
+
+	return event_timer_remain_msec(connection->status == Idle ? connection->t_start
+								  : connection->t_connect);
+}
+
+/*
+ * The time between two dials has doubled while there was no way to the neighbor.
+ * idle: its connection is, else it waits in Active.
+ */
+static void wait_anew_case(bool idle)
+{
+	struct peer *peer;
+	uint32_t first;
+
+	begin(idle ? "an idle neighbor is reachable again: the time between dials starts anew"
+		   : "a neighbor is reachable again: the time between dials starts anew");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	first = peer_cfg_connect_retry(peer);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	starts(peer);
+	check("the neighbor waits", !dials(peer) && peer->connection->status == Active);
+	if (idle) {
+		event_cancel(&peer->connection->t_connect);
+		peer->connection->status = Idle;
+	}
+	peer->v_connect = BGP_MAX_CONNECT_RETRY;
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("it dials at once", dials(peer) == 1);
+	check("the time is the first one",
+	      first < BGP_MAX_CONNECT_RETRY && peer->v_connect == first);
+	check("the next dial is due by then",
+	      next_dial(peer) > 0 && next_dial(peer) <= first * 1000UL);
+	end();
+}
+
+/* A route that flaps is no reason for a dial each time. */
+static void flapping_route_case(bool idle)
+{
+	struct timeval dialled;
+	struct peer *peer;
+
+	begin(idle ? "an idle neighbor's route flaps: one dial for each first wait"
+		   : "a neighbor's route flaps: one dial for each first wait");
+	fixture(MULTIHOP ",\"timers\":{\"connect-retry\":2}");
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	starts(peer);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("the neighbor dials", dials(peer) == 1);
+	monotime(&dialled);
+	for (int i = 0; i < 5; i++) {
+		reached_by(NEIGHBOR, NO_ROUTE);
+		if (idle) {
+			event_cancel(&peer->connection->t_connect);
+			event_cancel(&peer->connection->t_start);
+			peer->connection->status = Idle;
+		}
+		reached_by(NEIGHBOR, OTHER_ROUTE);
+		events_run();
+	}
+	check("it does not for the flaps", dials(peer) == 1);
+	check("the next dial is due", next_dial(peer) > 0 && next_dial(peer) <= 2000);
+	check("it comes", dialled_by_then(peer, 2));
+	check("the first wait behind the one before", monotime_since(&dialled, NULL) >= 1900000);
+	check("the time is still the first one", peer->v_connect == 2);
+	end();
+}
+
+/*
+ * The next hop comes back a moment after a dial and is lost before the next one is
+ * due, and that time passes. The neighbor is dialled as soon as it comes again.
+ */
+static void deadline_without_dial_case(bool idle)
+{
+	struct peer *peer;
+
+	begin(idle ? "an idle neighbor's dial is due without a route: the next route is a dial at once"
+		   : "a neighbor's dial is due without a route: the next route is a dial at once");
+	fixture(MULTIHOP ",\"timers\":{\"connect-retry\":2}");
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	starts(peer);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("the neighbor dials", dials(peer) == 1);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	if (idle) {
+		event_cancel(&peer->connection->t_connect);
+		event_cancel(&peer->connection->t_start);
+		peer->connection->status = Idle;
+	}
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("the next dial is due", next_dial(peer) > 0 && next_dial(peer) <= 2000);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	time_passes(2500);
+	check("it is not made without a route", dials(peer) == 1);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("the next route is a dial at once", dials(peer) == 2);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("which counts for the one behind it",
+	      dials(peer) == 2 && next_dial(peer) > 0 && next_dial(peer) <= 2000);
+	end();
+}
+
+/* The next hop is lost again before the start that it has queued. */
+static void word_without_dial_case(bool idle)
+{
+	struct peer *peer;
+
+	begin(idle ? "an idle neighbor's route is gone before the start: the next one is a dial at once"
+		   : "a neighbor's route is gone before the dial: the next one is a dial at once");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	starts(peer);
+	if (idle) {
+		event_cancel(&peer->connection->t_connect);
+		peer->connection->status = Idle;
+	}
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	events_run();
+	check("it is not dialled without a route", dials(peer) == 0);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("the next route is a dial at once", dials(peer) == 1);
+	end();
+}
+
 /*
  * A link-local next hop is known from its interface, first when the neighbor
  * asks and then by the interface's events.
@@ -1627,6 +1791,12 @@ int main(void)
 	refused_hop_limit_case();
 	lost_answer_case();
 	retry_time_case();
+	for (int idle = 0; idle < 2; idle++) {
+		wait_anew_case(idle);
+		flapping_route_case(idle);
+		deadline_without_dial_case(idle);
+		word_without_dial_case(idle);
+	}
 	link_local_case();
 	view_case();
 
