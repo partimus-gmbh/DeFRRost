@@ -1604,9 +1604,13 @@ static struct interface *zsvc_vrrp_place(struct zsvc_vpls *vpls)
 		return svi;
 	}
 	svi = vpls->vrrp_at.svi ? zsvc_if_lookup(vpls->vrrp_at.svi) : NULL;
-	if (!svi || zsvc_svi_vpls_next(svi->ifindex, NULL))
+	if (!svi || zsvc_svi_vpls_next(svi->ifindex, NULL)) {
 		vpls->vrrp_at.svi = 0;
-	return vpls->vrrp_at.svi ? svi : NULL;
+		return NULL;
+	}
+	/* it can be on another bridge by now, or on none */
+	zvgrps_place(svi, &vpls->vrrp_at.bridge, &vpls->vrrp_at.vid);
+	return svi;
 }
 
 static int zsvc_vrrp_place_cmp(const void *a, const void *b)
@@ -1618,8 +1622,8 @@ static int zsvc_vrrp_place_cmp(const void *a, const void *b)
 }
 
 /* What the sets of a bridge domain use on its SVI, and what each is called to a group */
-static void zsvc_vrrp_uses(const struct zsvc_vpls *vpls, const char *svi, struct vrrp_use **uses,
-			   char ***names)
+static void zsvc_vrrp_uses(const struct zsvc_vpls *vpls, struct interface *svi,
+			   struct vrrp_use **uses, char ***names)
 {
 	const struct zsvc_anycast *set;
 
@@ -1633,19 +1637,39 @@ static void zsvc_vrrp_uses(const struct zsvc_vpls *vpls, const char *svi, struct
 			.mac4 = set->mac4,
 			.mac6 = set->mac6,
 		};
+		struct interface *dev = set->has6 && set->ll_auto
+						? zsvc_set_device(svi, false, &set->mac6)
+						: NULL;
 		const uint32_t user = darr_len(*names);
+		struct connected *c;
 		struct ipaddr a;
 
 		*darr_append(*names) = asprintfrr(MTYPE_TMP, "anycast %s of vpls %s", set->name,
 						  vpls->name);
-		vrrp_uses_add_shape(uses, user, svi, &shape);
+		vrrp_uses_add_shape(uses, user, svi->name, &shape);
 		for (uint i = 0; set->has4 && i < darr_len(set->addr4); i++) {
 			a = (struct ipaddr){ .ipa_type = IPADDR_V4, .ipaddr_v4 = set->addr4[i] };
-			vrrp_uses_add_address(uses, user, svi, &a);
+			vrrp_uses_add_address(uses, user, svi->name, &a);
 		}
 		for (uint i = 0; set->has6 && i < darr_len(set->addr6); i++) {
 			a = (struct ipaddr){ .ipa_type = IPADDR_V6, .ipaddr_v6 = set->addr6[i] };
-			vrrp_uses_add_address(uses, user, svi, &a);
+			vrrp_uses_add_address(uses, user, svi->name, &a);
+		}
+		if (set->has6 && set->has_ll) {
+			a = (struct ipaddr){ .ipa_type = IPADDR_V6, .ipaddr_v6 = set->ll };
+			vrrp_uses_add_address(uses, user, svi->name, &a);
+		}
+		/* with auto it has those that are on its device: the kernel's, or somebody's */
+		if (!dev)
+			continue;
+		frr_each (if_connected, dev->connected, c) {
+			if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) ||
+			    c->address->family != AF_INET6 ||
+			    !IN6_IS_ADDR_LINKLOCAL(&c->address->u.prefix6))
+				continue;
+			a = (struct ipaddr){ .ipa_type = IPADDR_V6,
+					     .ipaddr_v6 = c->address->u.prefix6 };
+			vrrp_uses_add_address(uses, user, svi->name, &a);
 		}
 	}
 }
@@ -1665,11 +1689,11 @@ static void zsvc_vrrp_groups(const char *name, struct interface *ifp, struct zsv
 	char **names = NULL;
 	struct zvgrp_if on;
 
-	for (uint i = 0; i < n_at; i++)
+	for (uint i = 0; ifp && i < n_at; i++)
 		if (at[i]->binding.svi_ifindex != ifindex)
-			zsvc_vrrp_uses(at[i], name, &uses, &names);
+			zsvc_vrrp_uses(at[i], ifp, &uses, &names);
 	while (ifp && (vpls = zsvc_svi_vpls_next(ifindex, vpls)))
-		zsvc_vrrp_uses(vpls, name, &uses, &names);
+		zsvc_vrrp_uses(vpls, ifp, &uses, &names);
 	while (ifp && (m = zsvc_macvlan_next(ifindex, m))) {
 		const struct interface *dev = zsvc_if_lookup(m->ifindex);
 		struct zvgrp_dev *d;

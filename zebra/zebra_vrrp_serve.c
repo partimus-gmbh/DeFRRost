@@ -152,6 +152,7 @@ void zvgrps_wants(const char *interface, struct interface *ifp, struct zvgrp_if 
 
 	on->there = !!ifp;
 	on->up = ifp && CHECK_FLAG(ifp->flags, IFF_UP);
+	on->macvlan = ifp && IS_ZEBRA_IF_MACVLAN(ifp);
 	on->vrf = ifp ? ifp->vrf->vrf_id : VRF_UNKNOWN;
 	on->addrs = addrs;
 	on->n_addrs = darr_len(addrs);
@@ -167,7 +168,7 @@ void zvgrps_wants(const char *interface, struct interface *ifp, struct zvgrp_if 
 		strlcpy(w->name, e->name, sizeof(w->name));
 		w->group = e->group->shape.vrid;
 		w->want.able = e->able;
-		w->want.make = true;
+		w->want.make = !on->macvlan;
 		w->want.ipv6 = e->ipv6;
 		w->want.vrid = e->group->shape.vrid;
 		w->want.vrf = on->vrf;

@@ -67,6 +67,8 @@ struct zvgrp_dev {
 struct zvgrp_if {
 	bool there;
 	bool up; /* administratively */
+	/* the kernel puts a macvlan that is asked for on it beside it, on the interface below */
+	bool macvlan;
 	vrf_id_t vrf;
 	const struct zvgrp_addr *addrs;
 	size_t n_addrs;

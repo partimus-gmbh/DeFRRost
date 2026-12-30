@@ -202,6 +202,9 @@ static void why_not(struct zvgrp_elect *e, const struct zvgrp_if *on, const stru
 		strlcpy(e->why, "admin-state disable", sizeof(e->why));
 	else if (!on->there)
 		snprintfrr(e->why, sizeof(e->why), "there is no interface %s", interface);
+	else if (on->macvlan)
+		snprintfrr(e->why, sizeof(e->why),
+			   "%s is a macvlan, the kernel puts no other one on it", interface);
 	else if (wait->holder != VRRP_NO_HOLDER)
 		vrrp_wait_text(e->why, sizeof(e->why), wait,
 			       wait->holder < on->n_sets ? on->sets[wait->holder]
