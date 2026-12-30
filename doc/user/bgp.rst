@@ -3602,7 +3602,8 @@ goes away behind the request the port stays held, since the stop is on its way.
 While there is something to give up the file ``evpn-served`` is in the run directory of FRR. It
 names the zebra that has written it: ``# process PID START``, the start as in field 22 of
 ``/proc/PID/stat``. Send the signal only when it is there and names the zebra that runs. It is
-deleted when all is given up and bgpd is told. The routes of bgpd need up to 1.5 seconds more. Do
+deleted when all is given up and bgpd is told. A segment that comes behind that is not given up
+in this stop: what its server sends here is lost as without the request. The routes of bgpd need up to 1.5 seconds more. Do
 not wait for more than 3 seconds in all, as a server may not follow.
 
 The ports stay held while FRR is stopped, and the next zebra lets the servers back as in
