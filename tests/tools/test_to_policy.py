@@ -26,7 +26,6 @@ sys.path.insert(0, os.path.join(SRCDIR, "tools", "bgp-convert"))
 import conffile  # noqa: E402
 import convert as convert_tool  # noqa: E402
 import model  # noqa: E402
-import policyforms  # noqa: E402
 import topolicy  # noqa: E402
 
 RMAP = "frr-route-map:lib"
@@ -2727,7 +2726,7 @@ def test_all_that_the_cases_made_is_valid(tmp_path):
     "The new modules take every document that the cases above made."
     if not MADE:
         convert(a_map(entry()), bound())
-    dirs = convert_tool.modules(os.path.join(SRCDIR, "yang"), policyforms.FORMS)
+    dirs = convert_tool.modules(os.path.join(SRCDIR, "yang"))
     command = ["yanglint", "-t", "config"]
     for directory in dirs:
         command += ["-p", directory]

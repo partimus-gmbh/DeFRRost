@@ -17,16 +17,13 @@ import tempfile
 import conffile
 import model
 import oldformat
-import policyforms
 
 SECTION_SPLIT = "\n" + conffile.DIVIDER + "\n"
 
 
-def modules(yang, *before):
-    "The directories below yang that are there, those named before first."
-    dirs = [os.path.join(yang, name) for name in before]
-    dirs += [yang, os.path.join(yang, "ietf")]
-    return [d for d in dirs if os.path.isdir(d)]
+def modules(yang):
+    "yang and the directory below it with modules, where they are there."
+    return [d for d in (yang, os.path.join(yang, "ietf")) if os.path.isdir(d)]
 
 
 def replace(path, text, backup):
@@ -124,10 +121,10 @@ def invalid(text, yang, before):
     file has until it is converted."""
     if SECTION_SPLIT not in text:
         return None
-    now = modules(yang, policyforms.FORMS)
+    now = modules(yang)
     if not before:
         return validate(text, now)
-    error = validate(text, [oldformat.YANG] + modules(yang))
+    error = validate(text, [oldformat.YANG] + now)
     if error and validate(text, now) is None:
         return None
     return error

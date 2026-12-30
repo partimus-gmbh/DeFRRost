@@ -8,7 +8,6 @@ EXTRA_DIST += \
 	tests/lib/test_policy_old_new.tbl \
 	tests/tools/policy_old_new.py \
 	tests/tools/test_policy_check_same.py \
-	tests/tools/test_policy_forms.py \
 	tests/tools/test_policy_old_new.py \
 	tests/tools/test_to_policy.py \
 	tests/tools/test_to_policy_alone.py \
