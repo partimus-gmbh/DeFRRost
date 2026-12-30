@@ -203,7 +203,7 @@ static bool source_lookup(const char *text)
 
 static bool served(const char *text)
 {
-	const struct pim_rpf *rp = pim_rp_g(pim, address(text));
+	struct pim_rpf *rp = pim_rp_g(pim, address(text));
 
 	return rp && !pim_rpf_addr_is_inaddr_any(rp);
 }

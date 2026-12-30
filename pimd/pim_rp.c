@@ -811,7 +811,7 @@ static int pim_rp_del_mapping(struct pim_instance *pim, struct rp_info *rp_info)
 {
 	const pim_addr rp_addr = rp_info->rp.rpf_addr;
 	const enum rp_source rp_src_flag = rp_info->rp_src;
-	const struct prefix group = rp_info->group;
+	struct prefix group = rp_info->group;
 	const bool was_plist = pim_rp_has_list(rp_info);
 	struct rp_info *rp_all;
 	pim_addr nht_p;

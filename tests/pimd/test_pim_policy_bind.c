@@ -26,9 +26,8 @@
 #include "pimd/pim_policy_clauses.h"
 
 #define PIM_XPATH                                                                                 \
-	"/frr-routing:routing/control-plane-protocols/control-plane-protocol[type='frr-pim:pimd'][name='pim'][vrf='default']/frr-pim:pim/address-family[address-family='%s']/%s"
-#define GMP_XPATH                                                                                 \
-	"/frr-interface:lib/interface[name='eth0']/frr-gmp:gmp/address-family[address-family='%s']/%s"
+	"/frr-routing:routing/control-plane-protocols/control-plane-protocol[type='frr-pim:pimd'][name='pim'][vrf='default']/frr-pim:pim"
+#define GMP_XPATH   "/frr-interface:lib/interface[name='eth0']/frr-gmp:gmp"
 #define ENTRY_XPATH "/frr-policy:policy/policy-statement[name='%s']/entry[name='ten']/%s"
 
 #define OTHER_AF (PIM_IPV == 4 ? "frr-routing:ipv6" : "frr-routing:ipv4")
@@ -52,9 +51,9 @@ static const struct frr_yang_module_info *const modules[] = {
 	&routing_module,  &pim_module,	     &gmp_module,
 };
 
-/* A binding, and the leaf as a refusal names it. */
+/* A binding: what has it for each address family, and the leaf as a refusal names it. */
 static const struct binding {
-	const char *name, *format, *leaf;
+	const char *name, *parent, *leaf;
 } bindings[] = {
 	{ "the filter of joins", PIM_XPATH, "pim-join-policy" },
 	{ "the filter of reports", GMP_XPATH, "policy" },
@@ -100,12 +99,19 @@ static void policy_remove(const char *policy)
 	edit(NB_OP_DESTROY, xpath, NULL);
 }
 
+static void binding_xpath(const struct binding *binding, const char *family, char *xpath,
+			  size_t len)
+{
+	snprintfrr(xpath, len, "%s/address-family[address-family='%s']/%s", binding->parent,
+		   family, binding->leaf);
+}
+
 /* NULL takes the binding away. */
 static void bind_edit(const struct binding *binding, const char *family, const char *policy)
 {
 	char xpath[XPATH_MAXLEN];
 
-	snprintfrr(xpath, sizeof(xpath), binding->format, family, binding->leaf);
+	binding_xpath(binding, family, xpath, sizeof(xpath));
 	edit(policy ? NB_OP_MODIFY : NB_OP_DESTROY, xpath, policy);
 }
 
@@ -150,7 +156,7 @@ static bool binding_taken(const struct binding *binding)
 	char xpath[XPATH_MAXLEN], errmsg[BUFSIZ] = "";
 	bool ok;
 
-	snprintfrr(xpath, sizeof(xpath), binding->format, FRR_PIM_AF_XPATH_VAL, binding->leaf);
+	binding_xpath(binding, FRR_PIM_AF_XPATH_VAL, xpath, sizeof(xpath));
 	ok = pim_policy_binding_check(yang_dnode_get(candidate->dnode, xpath), errmsg,
 				      sizeof(errmsg));
 	if (!ok && !strstr(errmsg, binding->leaf)) {
