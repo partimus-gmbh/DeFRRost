@@ -77,33 +77,42 @@ class Check:
             for one in policy.get("prefix-list", [])
         }
         self.leaves, _ = policyplaces.refused_leaves()
+        # the statements without a finding for the present binding, each with
+        # the calls on the longest way down from it
+        self.right = {}
 
     def taken(self, place, family, name, external=False):
         """Raise NotTaken where a commit refuses the policy name as the only one
         of a binding at place for the routes of family."""
         if (place, family) not in self.leaves:
             raise NotTaken(name, None, "no policy is bound at %s %s" % (place, family))
+        self.right = {}
         self._statement(name, (place, family, external), ())
         if place in policyplaces.CLOSED and self._is_open(name, family):
             raise NotTaken(name, None, "The chain has an open end")
 
     def _statement(self, name, at, asked):
+        "The calls on the longest way down from the policy name."
         if name not in self.statements:
             raise NotTaken(name, None, "The policy does not exist.")
         one = self.statements[name]
+        below = 0
         for entry in one.get("entry", []):
-            self._entry(name, entry, at, asked + (name,))
+            below = max(below, self._entry(name, entry, at, asked + (name,)))
         if "default-action" in one:
             self._default(name, one["default-action"], at)
+        self.right[name] = below
+        return below
 
     @staticmethod
     def _applies(entry, family):
         return family in entry.get("from", {}).get("family", [family])
 
     def _entry(self, name, entry, at, asked):
+        "The calls on the way that the entry begins, 0 for one that asks nobody."
         place, family, _ = at
         if not self._applies(entry, family):
-            return
+            return 0
         cond, action = entry.get("from", {}), entry.get("action", {})
         self._leaves(name, entry["name"], "from", cond, at)
         self._leaves(name, entry["name"], "action", action, at)
@@ -119,12 +128,16 @@ class Check:
         if reason:
             raise NotTaken(name, entry["name"], reason)
         if "policy" not in cond:
-            return
+            return 0
         if cond["policy"] in asked:
             raise NotTaken(name, entry["name"], "a circle")
         if len(asked) > DEPTH:
             raise NotTaken(name, entry["name"], "More than 10 policies ask each other.")
-        self._statement(cond["policy"], at, asked)
+        # right on another way is right here too, unless this way is too long
+        below = self.right.get(cond["policy"])
+        if below is None or len(asked) + below > DEPTH:
+            below = self._statement(cond["policy"], at, asked)
+        return below + 1
 
     def _default(self, name, action, at):
         self._leaves(name, None, "action", action, at)
