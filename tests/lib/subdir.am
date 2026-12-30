@@ -953,6 +953,13 @@ noinst_HEADERS += tests/lib/policy_render_cases.h
 noinst_HEADERS += tests/lib/policy_render_test.h
 EXTRA_DIST += tests/lib/test_policy_render_changes.py
 
+check_PROGRAMS += tests/lib/test_policy_vty
+tests_lib_test_policy_vty_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_vty_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_vty_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_vty_SOURCES = tests/lib/test_policy_vty.c
+EXTRA_DIST += tests/lib/test_policy_vty.py
+
 check_PROGRAMS += tests/lib/test_policy_reach
 tests_lib_test_policy_reach_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_reach_CPPFLAGS = $(TESTS_CPPFLAGS)
