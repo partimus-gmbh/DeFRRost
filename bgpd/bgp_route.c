@@ -18,6 +18,7 @@
 #include "filter.h"
 #include "log.h"
 #include "buffer.h"
+#include "darr.h"
 #include "sockunion.h"
 #include "frrevent.h"
 #include "workqueue.h"
@@ -17748,6 +17749,87 @@ static void show_adj_route_header(struct vty *vty, struct peer *peer,
 	}
 }
 
+/* The path of the table that the route ain of dest became, NULL if it is in none. */
+static struct bgp_path_info *adj_in_path(struct bgp_dest *dest, const struct bgp_adj_in *ain)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == ain->peer && pi->addpath_rx_id == ain->addpath_rx_id &&
+		    pi->type == ZEBRA_ROUTE_BGP &&
+		    (pi->sub_type == BGP_ROUTE_NORMAL || vpn_path_is_accept_own_admission(pi)) &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			return pi;
+	return NULL;
+}
+
+/*
+ * The routes that peer sent for dest, as it sent them, for a show in detail: a
+ * darr with a path for each, which the caller frees. The paths of dest are not
+ * those: they are of all neighbors, have what the policies set, and a refused
+ * route has none. An accepted one says what the table says of it beside its
+ * attributes, that it is the best path for example. refused counts the refused
+ * ones, refused_only leaves the others out.
+ */
+static struct bgp_path_info *adj_in_shown_paths(struct peer *peer, struct bgp_dest *dest,
+						afi_t afi, safi_t safi, bool refused_only,
+						const struct policy_chain *shown,
+						unsigned long *refused)
+{
+	struct bgp_path_info *paths = NULL, *path, *pi;
+	struct bgp_adj_in *ain;
+	struct attr asked;
+	unsigned int i;
+	bool denied;
+
+	for (ain = dest->adj_in; ain; ain = ain->next) {
+		if (ain->peer != peer)
+			continue;
+		/* the inbound policy as arrival runs it, on a copy */
+		bgp_attr_working_copy(&asked, ain->attr);
+		denied = bgp_input_policy_denies(peer, dest, ain, &asked, afi, safi, shown);
+		bgp_attr_working_copy_drop(&asked);
+		*refused += denied;
+		if (refused_only && !denied)
+			continue;
+
+		pi = denied ? NULL : adj_in_path(dest, ain);
+		path = darr_appendz(paths);
+		if (pi) {
+			bgp_path_info_copy_for_eval(path, pi, ain->attr);
+			continue;
+		}
+		bgp_path_info_attr_init(path, ain->attr);
+		path->peer = peer;
+		path->net = dest;
+		path->type = ZEBRA_ROUTE_BGP;
+		path->sub_type = BGP_ROUTE_NORMAL;
+		path->addpath_rx_id = ain->addpath_rx_id;
+		path->uptime = ain->uptime;
+	}
+	for (i = 1; i < darr_len(paths); i++)
+		paths[i - 1].next = &paths[i];
+	return paths;
+}
+
+/* Prints paths, the routes of dest from adj_in_shown_paths(), and frees them. */
+static void show_adj_in_paths(struct vty *vty, struct bgp *bgp, struct bgp_dest *dest, afi_t afi,
+			      safi_t safi, struct bgp_path_info *paths, json_object *json_ar,
+			      int *display, uint16_t show_flags)
+{
+	const bool use_json = CHECK_FLAG(show_flags, BGP_SHOW_OPT_JSON);
+	json_object *json_net = use_json ? json_object_new_object() : NULL;
+	struct bgp_dest with_paths = *dest;
+
+	/* a copy of the entry that is in no table */
+	with_paths.info = paths;
+	bgp_show_path_info(NULL, &with_paths, vty, bgp, afi, safi, json_net, BGP_PATH_SHOW_ALL,
+			   display, RPKI_NOT_BEING_USED, NULL, show_flags);
+	if (json_net)
+		json_object_object_addf(json_ar, json_net, "%pFX", bgp_dest_get_prefix(dest));
+	darr_free(paths);
+}
+
 static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table *table, afi_t afi,
 			   safi_t safi, enum bgp_show_adj_route_type type, const char *policy,
 			   json_object *json, json_object *json_ar, uint16_t show_flags,
@@ -17764,7 +17846,10 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 	bool accepted;
 	struct update_subgroup *subgrp;
 	struct peer_af *paf = NULL;
+	struct bgp_path_info *received;
+	unsigned long refused;
 	bool route_filtered;
+	const bool refused_only = type == bgp_show_adj_route_filtered;
 	bool detail = CHECK_FLAG(show_flags, BGP_SHOW_OPT_ROUTES_DETAIL);
 	bool use_json = CHECK_FLAG(show_flags, BGP_SHOW_OPT_JSON);
 	bool wide = CHECK_FLAG(show_flags, BGP_SHOW_OPT_WIDE);
@@ -17799,12 +17884,9 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 
 		if (type == bgp_show_adj_route_received ||
 		    type == bgp_show_adj_route_filtered) {
-			for (ain = dest->adj_in; ain; ain = ain->next) {
-				if (ain->peer == peer) {
-					bgp_attr_working_copy(&attr, ain->attr);
+			for (ain = dest->adj_in; ain; ain = ain->next)
+				if (ain->peer == peer)
 					break;
-				}
-			}
 			/* bail out if if adj_out is empty, or
 			 * if the prefix isn't in this peer's
 			 * adj_in
@@ -17842,25 +17924,20 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 		}
 
 		if (type == bgp_show_adj_route_received || type == bgp_show_adj_route_filtered) {
-			/*
-			 * the inbound side as the full walk below asks it, on a
-			 * copy: the route shows as it came
-			 */
-			bgp_attr_working_copy(&asked, ain->attr);
-			route_filtered = bgp_input_policy_denies(peer, dest, ain, &asked, afi,
-								 safi, shown);
-			bgp_attr_working_copy_drop(&asked);
-			if (type == bgp_show_adj_route_filtered && !route_filtered) {
-				bgp_attr_working_copy_drop(&attr);
-				bgp_dest_unlock_node(dest);
-				return;
+			received = adj_in_shown_paths(peer, dest, afi, safi, refused_only, shown,
+						      filtered_count);
+			if (received) {
+				show_adj_route_header(vty, peer, table, header1, header2, json,
+						      wide, detail);
+				*output_count += darr_len(received);
+				show_adj_in_paths(vty, bgp, dest, afi, safi, received, json_ar,
+						  &display, show_flags);
 			}
-			if (route_filtered)
-				(*filtered_count)++;
-			accepted = true;
-		} else
-			accepted = bgp_shown_accepted(peer, rn_p, &attr, afi, safi, shown);
+			bgp_dest_unlock_node(dest);
+			return;
+		}
 
+		accepted = bgp_shown_accepted(peer, rn_p, &attr, afi, safi, shown);
 		if (accepted) {
 			show_adj_route_header(vty, peer, table, header1,
 					      header2, json, wide, detail);
@@ -17942,6 +18019,22 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 					}
 				}
 
+				if (detail) {
+					refused = 0;
+					received = adj_in_shown_paths(peer, dest, afi, safi,
+								      refused_only, shown,
+								      &refused);
+					if (type == bgp_show_adj_route_received)
+						*filtered_count += refused;
+					*output_count += darr_len(received);
+					if (received)
+						show_adj_in_paths(vty, bgp, dest, afi, safi,
+								  received, json_ar, &display,
+								  show_flags);
+					/* that were all routes of peer for dest */
+					break;
+				}
+
 				/* the inbound policy as arrival runs it, on a copy: the route
 				 * shows as it came
 				 */
@@ -17958,35 +18051,8 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 				if (type == bgp_show_adj_route_received && route_filtered)
 					(*filtered_count)++;
 
-				if (detail) {
-					if (use_json)
-						json_net =
-							json_object_new_object();
-
-					struct bgp_path_info pathi = {};
-					struct bgp_dest buildit = *dest;
-					struct bgp_dest *pass_in;
-
-					if (route_filtered) {
-						/* it has no path: one made for the show */
-						bgp_path_info_attr_init(&pathi, ain->attr);
-						pathi.peer = peer;
-						pathi.net = dest;
-						buildit.info = &pathi;
-
-						pass_in = &buildit;
-					} else
-						pass_in = dest;
-					bgp_show_path_info(NULL, pass_in, vty, bgp, afi, safi,
-							   json_net, BGP_PATH_SHOW_ALL, &display,
-							   RPKI_NOT_BEING_USED, NULL, show_flags);
-					if (use_json)
-						json_object_object_addf(
-							json_ar, json_net,
-							"%pFX", rn_p);
-				} else
-					route_vty_out_tmp(vty, bgp, dest, rn_p, ain->attr, safi,
-							  use_json, json_ar, wide);
+				route_vty_out_tmp(vty, bgp, dest, rn_p, ain->attr, safi, use_json,
+						  json_ar, wide);
 				(*output_count)++;
 			}
 		} else if (type == bgp_show_adj_route_advertised) {
