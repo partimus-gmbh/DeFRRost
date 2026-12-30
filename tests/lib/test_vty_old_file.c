@@ -173,6 +173,23 @@ static bool said(const struct file_case *one)
 	return ok;
 }
 
+/* A backup takes the place of its file unless it is refused, which leaves both as they were. */
+static bool placed(const struct file_case *one, const char *how)
+{
+	const bool refused = one->answer == POLICY_FILE_OLD_FORMAT;
+	bool ok;
+
+	if (one->place != PLACE_BACKUP)
+		return true;
+	ok = !access(saved, F_OK) && !access(path, F_OK) == !refused;
+	if (refused)
+		ok = ok && strstr(logged, saved) && !strstr(logged, "can't open");
+	if (!ok)
+		printf("   %s, %s: the file is %sthere, said \"%s\"\n", one->what, how,
+		       access(path, F_OK) ? "not " : "", logged);
+	return ok;
+}
+
 static bool case_holds(const struct file_case *one)
 {
 	const char *lines = one->lines ?: "";
@@ -185,7 +202,7 @@ static bool case_holds(const struct file_case *one)
 	no_stream = one->place == PLACE_NO_STREAM;
 	trace[0] = logged[0] = '\0';
 	answer = vty_load_config(NULL, path, NULL);
-	ok = ran(one, "a start", lines) & said(one);
+	ok = ran(one, "a start", lines) & said(one) & placed(one, "a start");
 	if (answer != one->answer) {
 		printf("   %s: answer %d\n", one->what, answer);
 		ok = false;
@@ -195,7 +212,7 @@ static bool case_holds(const struct file_case *one)
 		snprintfrr(around, sizeof(around), " before%s after", lines);
 	trace[0] = logged[0] = '\0';
 	vty_reload_config(path, NULL, before, after);
-	ok &= ran(one, "a reload", around) & said(one);
+	ok &= ran(one, "a reload", around) & said(one) & placed(one, "a reload");
 	if (!!strstr(logged, "what runs stays") == again) {
 		printf("   %s, a reload: said \"%s\"\n", one->what, logged);
 		ok = false;
