@@ -218,7 +218,7 @@ def install_policies(node, vrf, family):
         if (
             len(cells) == 2
             and cells[0] != "VRF"
-            and cells[1] not in ("none", "route-map")
+            and cells[1] not in ("none", "policies")
         ):
             maps[cells[0]] = cells[1]
     return maps

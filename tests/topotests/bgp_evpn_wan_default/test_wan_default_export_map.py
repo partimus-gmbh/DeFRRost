@@ -64,7 +64,7 @@ L3VNI = 4001
 SUBNET = {"ipv4": "10.0.100.0/24", "ipv6": "2001:db8:100::/64"}
 OTHER = {"ipv4": "10.0.100.99", "ipv6": "2001:db8:100::99"}
 NONE = dict.fromkeys(FAMILIES)
-NEEDS = "the map has no IP prefix route to judge"
+NEEDS = "the policy has no IP prefix route to judge"
 
 
 def setup_module(mod):
@@ -330,7 +330,8 @@ def _warnings(fw1):
     return {
         family: sum(
             "originate-default-route is enabled" in line
-            and "LIST%s denies %s:" % (family[-1], DEFAULT[family]) in line
+            and "export-policy LIST%s rejects %s:" % (family[-1], DEFAULT[family])
+            in line
             for line in text.splitlines()
         )
         for family in FAMILIES
@@ -437,9 +438,18 @@ def test_subnet_alone(fw1):
     _expect(subnet=FLOATING)
     edits_ok(fw1, _advertises("LIST"))
     _expect(subnet=NONE)
-    entry = entry(5, {}, "reject")
-    maps = [_named("LIST", family, entry) for family in FAMILIES]
-    edits_ok(fw1, [("merge", ROOT, policy(*maps))])
+    in_front = [
+        written(
+            _named(
+                "LIST",
+                family,
+                entry(5, {}, "reject"),
+                entry(10, {"prefix-list": "LIST" + family[-1]}),
+            )
+        )
+        for family in FAMILIES
+    ]
+    edits_ok(fw1, in_front)
     _expect()
     edits_ok(
         fw1,
@@ -449,7 +459,7 @@ def test_subnet_alone(fw1):
 
 
 def test_map_without_a_route_to_judge(fw1):
-    """export-route-map needs one of advertise, originate-default-route and a subnet of
+    """export-policy needs one of advertise, originate-default-route and a subnet of
     a bridge domain of the tenant. The last one that goes is refused as the map is."""
     roots = [EVPN, BRIDGE_DOMAIN]
     edits_refused(fw1, _advertises("GATEWAY"), NEEDS, roots)

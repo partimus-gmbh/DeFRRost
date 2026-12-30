@@ -172,6 +172,7 @@ EXPECTED = {
             SYSTEM,
             "/frr-isisd:isis",
             "/frr-interface:lib",
+            VRF + "/linux-vrf",
             FRR_KEY_CHAINS,
             "/frr-affinity-map:lib",
         },

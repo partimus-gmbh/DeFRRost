@@ -1639,8 +1639,8 @@ vtysh(["configure", "interface lo", "description caf\u00e9 direct"])
 def test_frr_reload_c_locale_text(tgen):
     """Nothing frr-reload reads or writes depends on the locale of its
     process. In the C locale with Python's UTF-8 mode off, with text that is
-    not ASCII (a description, a string of the section, the names of a
-    prefix list and a policy of the section, a comment in vtysh.conf):
+    not ASCII (a description, a string of the section, the names of two
+    access lists of the section, a comment in vtysh.conf):
     --test prints the text's delta and the replace, a reload adds the three
     (the description by the file of lines to add, the lists by the
     section), a reload removes them again, neither with a logging error,
@@ -1650,17 +1650,21 @@ def test_frr_reload_c_locale_text(tgen):
     text = text_part(r1)
     desc = "description caf\u00e9 uplink"
     name = "caf\u00e9"
-    plist = policy_statements.at_prefix_list(name)
-    rmap = policy_statements.at_statement(name)
+    lists = [policy_statements.at_access_list(kind, name) for kind in ("ipv4", "ipv6")]
     more = text.replace("interface lo\n", "interface lo\n " + desc + "\n", 1)
     assert more != text, text
     data = copy(EXPECTED)
     data["frr-test-config:frr-test-config"] = {"test-value": "caf\u00e9"}
     section = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     old_section = json.dumps(EXPECTED, indent=2) + "\n"
-    policy = copy(EXPECTED)
-    policy.update(some_policy(name, name))
-    policy_section = json.dumps(policy, indent=2, ensure_ascii=False) + "\n"
+    with_lists = copy(EXPECTED)
+    with_lists.update(
+        policy_statements.access_lists(
+            policy_statements.access_list("ipv4", name, (5, "permit", "10.0.0.0/8")),
+            policy_statements.access_list("ipv6", name, (5, "permit", "any")),
+        )
+    )
+    list_section = json.dumps(with_lists, indent=2, ensure_ascii=False) + "\n"
     path = "/tmp/locale-text.conf"
     vtysh_conf = "/etc/frr/vtysh.conf"
     saved = r1.cmd("cat %s 2>/dev/null" % vtysh_conf)
@@ -1671,10 +1675,10 @@ def test_frr_reload_c_locale_text(tgen):
         return r1.vtysh_cmd("show running-config").splitlines()
 
     def held():
-        """The objects of plist and rmap that mgmtd's running datastore
-        holds. It shows an absent one as (null)."""
+        """Those of lists that mgmtd's running datastore holds. It shows an
+        absent one as (null)."""
         found = []
-        for xpath in (plist, rmap):
+        for xpath in lists:
             cmd = "show mgmt datastore-contents running xpath %s json" % xpath
             out = r1.vtysh_cmd(cmd).strip()
             if out != "(null)" and json.loads(out):
@@ -1708,9 +1712,9 @@ def test_frr_reload_c_locale_text(tgen):
                 % (status, out, r1.cmd("cat /tmp/locale-test.err"))
             )
 
-        reload("reload that adds", "\n".join([more, DIVIDER, policy_section]))
+        reload("reload that adds", "\n".join([more, DIVIDER, list_section]))
         now = running()
-        if " " + desc not in now or held() != [plist, rmap]:
+        if " " + desc not in now or held() != lists:
             problems.append(
                 "the reload did not add a line or a list: %s\n%s"
                 % (held(), "\n".join(now))

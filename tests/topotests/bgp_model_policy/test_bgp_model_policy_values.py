@@ -134,6 +134,7 @@ def test_a_color_is_kept_with_its_color_only_bits(r1):
     # without its last value the list is there and takes nothing
     for value in ((1, 100), (2, 200), (3, 4294967295)):
         edit_ok(r1, "delete", raw % octets(*value))
+    edit_ok(r1, "delete", raw.partition("/value[")[0])
     assert value_lists(r1, KIND)["EC"] == []
     edit_ok(r1, "delete", at(KIND, "EC"))
     assert value_lists(r1, KIND) == {}

@@ -19,9 +19,8 @@ reconnects. staticd, which outlived mgmtd with its SID, keeps it after a
 refused load, not in sync, until a load is applied. The checks:
 
 - zebra refuses a policy with a source address that no packet can have,
-- bgpd without -M rpki refuses a condition on rpki: a check of what the
-  process can apply, which a first configuration does not make (the
-  entry then never matches),
+- bgpd without -M snmp refuses to answer as an AgentX subagent: a check of
+  what the process can apply,
 - zebra refuses a text line that gives an interface a multicast address.
 
 The same files loaded at run time by `vtysh -f` are refused the same way.
@@ -67,8 +66,10 @@ LOOPBACK_WHY = (
     'policy "LOOPBACK", entry "10": no packet can have the source address 127.0.0.1'
 )
 
-RPKI = policy(statement("RPKI", entry(5, {"rpki": "notfound"})))
-RPKI_WHY = "its module is not loaded: bgpd -M rpki"
+AGENTX = {
+    "frr-bgp:bgp": {"all-instances": {"snmp": {"agentx": True}}},
+}
+AGENTX_WHY = "bgpd was started without the snmp module (-M snmp)"
 
 MULTICAST_ADDRESS = TEXT + "interface lo\n ip address %s/32\nexit\n" % MULTICAST
 MULTICAST_WHY = "invalid address %s/32" % MULTICAST
@@ -202,7 +203,7 @@ def test_mgmtd_alone_with_a_section_bgpd_cannot_apply(tgen):
     sid_loaded(r1)
     restart_mgmtd(r1)
     wait_connected(r1, DAEMONS)
-    section_refused(r1, "vtysh -b", FRR_CONF, RPKI, RPKI_WHY)
+    section_refused(r1, "vtysh -b", FRR_CONF, AGENTX, AGENTX_WHY)
     survivors_kept(r1)
 
 
@@ -241,7 +242,7 @@ def test_load_at_run_time(tgen):
     r1 = tgen.gears["r1"]
     path = "/tmp/refused.conf"
     try:
-        for section, why in ((LOOPBACK, LOOPBACK_WHY), (RPKI, RPKI_WHY)):
+        for section, why in ((LOOPBACK, LOOPBACK_WHY), (AGENTX, AGENTX_WHY)):
             section_refused(r1, "vtysh -f " + path, path, section, why)
             assert policies(r1) == ["RM"]
         text_refused(r1, "vtysh -f " + path, path)

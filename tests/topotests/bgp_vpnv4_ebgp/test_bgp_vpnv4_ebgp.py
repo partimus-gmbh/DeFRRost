@@ -775,7 +775,14 @@ def test_export_route_map_match_community_from_ce():
             ),
         ],
     )
-    bgp_merge(router, "vrf1", leaking({"export-policy": ["RMAP_CE"]}))
+    leaves = leaking({"export-policy": ["RMAP_CE"]})
+    edits_ok(
+        router,
+        [
+            ("remove", vrf_xpath("vrf1", LEAKING + "/export-policy"), None),
+            typed_merge(router, "vrf1", {"frr-bgp:bgp": leaves}),
+        ],
+    )
 
     prefix = "198.51.100.1/32"
     logger.info("r1, check that exported prefix {} is present".format(prefix))

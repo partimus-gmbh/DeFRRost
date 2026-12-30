@@ -42,6 +42,7 @@ from lib.policy_statements import (
     policy,
     prefix_list,
     statement,
+    written,
 )
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok
 from lib.topogen import Topogen
@@ -327,7 +328,8 @@ def test_every_announcement(tgen):
     wait_attributes(r3, B, holds=3, community="65000:1", aspath="65001 65002")
 
     # an edit of the set clause
-    merge(tgen, policies([route_map("ADV", "PB", community("65000:2"))], []))
+    changed = route_map("ADV", "PB", community("65000:2"))
+    native_edit_ok(tgen.gears["r1"], *written(changed))
     wait_attributes(r3, B, community="65000:2")
 
     # the sense of the condition
