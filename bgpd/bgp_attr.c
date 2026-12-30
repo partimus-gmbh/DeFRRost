@@ -2024,6 +2024,9 @@ struct attr *bgp_attr_aggregate_intern(
 		attr.mp_nexthop_len = IPV4_MAX_BYTELEN;
 	}
 
+	/* all contributors have passed the same domains, and so has the aggregate */
+	bgp_attr_set_dpath(&attr, aggregate->dpath.path);
+
 	/* Apply route-map. The color it sets is none of an attribute, and goes. */
 	if (aggregate->rmap.name) {
 		struct bgp_policy_object asked;

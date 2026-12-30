@@ -15,6 +15,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
 
 enum bgp_dpath_way bgp_dpath_way_of(const struct bgp_path_info *path)
 {
@@ -37,8 +38,29 @@ enum bgp_dpath_way bgp_dpath_way_of(const struct bgp_path_info *path)
 	return BGP_DPATH_WAY_NOT_KNOWN;
 }
 
+/* The aggregate of path knows it from its contributors. One that is gone does not. */
+static struct bgp_dpath_from dpath_from_aggregate(const struct bgp_path_info *path)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+	struct bgp_dpath_from from = { .origin = BGP_DPATH_NOT_KNOWN };
+	const struct bgp_aggregate *aggregate;
+	struct bgp_dest *dest;
+
+	dest = bgp_node_lookup(table->bgp->aggregate[table->afi][table->safi],
+			       bgp_dest_get_prefix(path->net));
+	if (!dest)
+		return from;
+	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
+	if (aggregate)
+		from = aggregate->dpath.from;
+	bgp_dest_unlock_node(dest);
+	return from;
+}
+
 struct bgp_dpath_from bgp_dpath_from_of(const struct bgp_path_info *path)
 {
+	if (path->sub_type == BGP_ROUTE_AGGREGATE)
+		return dpath_from_aggregate(path);
 	return bgp_dpath_from(bgp_dpath_way_of(path), bgp_dpath_of(bgp_attr_get_dpath(path->attr)));
 }
 
@@ -101,6 +123,7 @@ void bgp_dpath_tenant_set(struct bgp *tenant, const struct bgp_dpath_tenant *wan
 	    tenant->dpath.id.local_admin == want->id.local_admin)
 		return;
 	tenant->dpath = *want;
+	bgp_aggregate_domain_changed(tenant);
 	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		/* the selection asks the announcement into the fabric again */
 		bgp_recalculate_afi_safi_bestpaths(tenant, afi, SAFI_UNICAST);

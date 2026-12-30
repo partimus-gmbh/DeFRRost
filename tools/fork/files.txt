@@ -50,6 +50,8 @@ bgpd/bgp_copy.c
 bgpd/bgp_copy.h
 bgpd/bgp_dpath.c
 bgpd/bgp_dpath.h
+bgpd/bgp_dpath_aggregate.c
+bgpd/bgp_dpath_aggregate.h
 bgpd/bgp_dpath_path.c
 bgpd/bgp_dpath_path.h
 bgpd/bgp_dpath_show.c
