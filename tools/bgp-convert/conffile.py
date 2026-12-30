@@ -34,6 +34,7 @@ PROFILE_LEAF = {"profile", "frr-defaults:profile"}
 JOINS = policy.MODULES | {PROFILE_TOP, es.TOP}
 PROFILE_SECTION_NOTE = "dropped, the YANG section after it sets the profile"
 POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
+STATEMENT_NOTE = "!\n! Policies and lists are the tree below.\n!\n"
 SERVICES_NOTE = "!\n! The services are the tree below.\n!\n"
 
 
@@ -171,6 +172,10 @@ def with_section(text, doc):
         note = "!\n"
     elif modules <= policy.MODULES:
         note = POLICY_NOTE
+    elif "frr-policy:policy" in modules and not any(
+        "frr-bgp:bgp" in entry for entry in doc.get("frr-vrf:vrf", [])
+    ):
+        note = STATEMENT_NOTE
     elif modules == {es.TOP}:
         note = SERVICES_NOTE
     else:
@@ -258,7 +263,7 @@ def split_text(text):
     for i, line in enumerate(lines):
         if classic.is_divider(line):
             head = "".join(lines[:i])
-            for note in (SECTION_NOTE, POLICY_NOTE, SERVICES_NOTE):
+            for note in (SECTION_NOTE, POLICY_NOTE, STATEMENT_NOTE, SERVICES_NOTE):
                 if head.endswith(note[2:]):
                     head = head[: -len(note[2:])]
                     break
