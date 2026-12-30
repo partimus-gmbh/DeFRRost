@@ -257,8 +257,8 @@ for family in FAMILIES:
     for case in (
         "the group ends, zebra is told of its host",
         "the group starts, zebra is told of its host",
-        "the groups off, the segment leaves the tenant: not a word",
-        "the groups off, the segment joins the tenant: not a word",
+        "the groups off, the segment leaves the tenant: zebra is told",
+        "the groups off, the segment joins the tenant: zebra is told",
     ):
         TestBgpEvpnTenantImport.okfail("%s: %s:" % (family, case))
 for family in FAMILIES:

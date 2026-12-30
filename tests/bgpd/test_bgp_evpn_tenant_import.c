@@ -1858,8 +1858,8 @@ static void segment_choice_cases(esi_t *esi, bool v6)
 	withdraw(&host[1]);
 }
 
-/* A copy says whether its next hop is the group of its host's segment. */
-static bool copy_uses_group(const struct route *r)
+/* A copy says whether it goes to the members of its host's segment, by their group or not. */
+static bool copy_by_members(const struct route *r)
 {
 	const struct bgp_path_info *copy = copy_in(red, r);
 
@@ -1867,6 +1867,15 @@ static bool copy_uses_group(const struct route *r)
 	/* its VTEP has a router MAC entry by it exactly then */
 	return copy->extra->evpn && copy->extra->evpn->mh_info &&
 	       copy->extra->evpn->mh_info->nh_info && copy->extra->evpn->mh_info->nh_info->nh;
+}
+
+/* The host has a copy, and it goes to the group of its segment, which is in zebra. */
+static bool uses_active_group(const struct route *r)
+{
+	struct bgp_path_info *copy = copy_in(red, r);
+	uint32_t id;
+
+	return copy && bgp_evpn_path_es_use_nhg(red, copy, &id) && id;
 }
 
 /* The segment joins RED and leaves it, and the groups are off and on again. */
@@ -1883,28 +1892,28 @@ static void segment_group_cases(esi_t *esi, bool v6)
 	receive(&bad);
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: used", family);
-	check(name, copy_uses_group(&r));
+	check(name, copy_by_members(&r));
 	bgp_evpn_local_es_evi_del(base, esi, L2VNI);
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the segment leaves the tenant",
 		   family);
-	check(name, !copy_uses_group(&r));
+	check(name, !copy_by_members(&r));
 	bgp_evpn_local_es_evi_add(base, esi, L2VNI, &(struct zapi_evpn_es_evi){ .number = 1 });
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the segment joins the tenant",
 		   family);
-	check(name, copy_uses_group(&r));
+	check(name, copy_by_members(&r));
 	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the groups off", family);
-	check(name, !copy_uses_group(&r));
+	check(name, copy_by_members(&r) && !uses_active_group(&r));
 	snprintfrr(name, sizeof(name),
 		   "a segment's group, %s: the groups off, a host without a router MAC", family);
 	check(name, !copy_in(red, &bad));
 	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the groups on", family);
-	check(name, copy_uses_group(&r));
+	check(name, copy_by_members(&r));
 	snprintfrr(name, sizeof(name),
 		   "a segment's group, %s: the groups on, a host without a router MAC", family);
 	check(name, !copy_in(red, &bad));
@@ -1948,7 +1957,7 @@ static void segment_one_update_cases(const esi_t *esi, bool v6)
 			   "a segment's group, %s: a prefix route %s a host in one UPDATE", family,
 			   order ? "before" : "after");
 		check(name,
-		      copy_uses_group(&host) && !copy_uses_group(&net) && paths_of_vtep(v6) == 1);
+		      copy_by_members(&host) && !copy_by_members(&net) && paths_of_vtep(v6) == 1);
 		drain_all();
 		withdraw(&host);
 		withdraw(&net);
@@ -1996,15 +2005,6 @@ static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
 {
 	ad_tag_set(esi, r, 0, there);
 	ad_tag_set(esi, r, BGP_EVPN_AD_ES_ETH_TAG, there);
-}
-
-/* The host has a copy, and it goes to the group of its segment, which is in zebra. */
-static bool uses_active_group(const struct route *r)
-{
-	struct bgp_path_info *copy = copy_in(red, r);
-	uint32_t id;
-
-	return copy && bgp_evpn_path_es_use_nhg(red, copy, &id) && id;
 }
 
 /*
@@ -2059,7 +2059,8 @@ static void segment_member_cases(void)
 		MEMBER_CHECK("its Ethernet A-D route comes back",
 			     group_active(&esi, v6) && uses_active_group(&second));
 		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
-		MEMBER_CHECK("the groups off", !copy_uses_group(&second) && !paths_of_vtep(v6));
+		MEMBER_CHECK("the groups off", copy_by_members(&second) && paths_of_vtep(v6) &&
+						       !uses_active_group(&second));
 		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 		MEMBER_CHECK("the groups on", group_active(&esi, v6) && uses_active_group(&second));
 		red_asks_again();
@@ -2147,7 +2148,7 @@ static void segment_said_cases(void)
 
 /*
  * Zebra is told of a host route again when it goes by another way: with the
- * group of its own family, and not when the groups are off.
+ * group of its own family, and with the segment also when the groups are off.
  */
 static void segment_told_cases(void)
 {
@@ -2187,13 +2188,16 @@ static void segment_told_cases(void)
 		ad_route_set(&esi, &carrier, false);
 		given("the segment out of the tenant", !listcount(es->es_vrf_list));
 		snprintfrr(name, sizeof(name),
-			   "%s: the groups off, the segment leaves the tenant: not a word", family);
-		check(name, copy_in(red, &host) && !red_told[v6]);
+			   "%s: the groups off, the segment leaves the tenant: zebra is told",
+			   family);
+		check(name, copy_in(red, &host) && red_told[v6]);
+		red_told[v6] = 0;
 		ad_route_set(&esi, &carrier, true);
 		given("the segment in the tenant", listcount(es->es_vrf_list) == 1);
 		snprintfrr(name, sizeof(name),
-			   "%s: the groups off, the segment joins the tenant: not a word", family);
-		check(name, copy_in(red, &host) && !red_told[v6]);
+			   "%s: the groups off, the segment joins the tenant: zebra is told",
+			   family);
+		check(name, copy_in(red, &host) && red_told[v6]);
 		bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 		withdraw(&host);
 		ad_route_set(&esi, &carrier, false);
@@ -2442,7 +2446,7 @@ static void segment_zero_cases(void)
 			snprintfrr(name, sizeof(name),
 				   "an Ethernet A-D route with an ESI of zero, %s: the %s route",
 				   v6 ? "IPv6" : "IPv4", usable[j].name);
-			check(name, !copy_uses_group(&r) && !paths_of_vtep(v6));
+			check(name, !copy_by_members(&r) && !paths_of_vtep(v6));
 			drain_all();
 			withdraw(&r);
 		}
@@ -2598,8 +2602,8 @@ static void segment_number_cases(void)
 	receive(&second);
 	drain_all();
 	check("no numbers for groups yet: the hosts of two segments go by next hop",
-	      copy_in(red, &host) && !copy_uses_group(&host) && copy_in(red, &second) &&
-		      !copy_uses_group(&second) && !paths_of_vtep(false) && !told_groups);
+	      copy_by_members(&host) && copy_by_members(&second) && !uses_active_group(&host) &&
+		      !uses_active_group(&second) && paths_of_vtep(false) == 2 && !told_groups);
 
 	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
 	drain_all();

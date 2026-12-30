@@ -216,9 +216,8 @@ def zebra_route(leaf):
 def group_is(leaf3, use, active):
     """A check: h1's host route at leaf3 asks for the segment's group (use),
     which is there (active), and zebra has the route by it. Where it asks for
-    no group zebra has the route by its own next hop. The segment has active
-    VTEPs or not (active) all the same, its group in RED is active in use
-    only."""
+    no group zebra has the route with the active VTEPs as next hops. Without
+    one (active) it has no route. The group in RED is active in use only."""
 
     def check():
         out = leaf3.vtysh_cmd("show bgp l2vpn evpn es-vrf %s json" % ESI, isjson=True)
@@ -235,7 +234,7 @@ def group_is(leaf3, use, active):
         if (path.get("l3nhg"), path.get("l3nhgActive")) != (use, use and active):
             return "the host route of h1: %s" % json.dumps(path)
         route = zebra_route(leaf3)
-        if use and not active:
+        if not active:
             return "zebra has %s" % json.dumps(route) if route else None
         if not route or not route.get("installed"):
             return "zebra has %s" % json.dumps(route)

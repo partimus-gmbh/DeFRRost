@@ -30,6 +30,8 @@ struct world {
 	bool closed;
 	/* the EAD routes of the one peer */
 	bool ead_es, ead_evi;
+	/* another node is a member all along, and has its second Router's MAC */
+	bool other, mac;
 	/* host routes go by groups, zebra has said which numbers are free */
 	bool setting, numbers;
 	/* the next hop of host 1, the site of origin of host 3 */
@@ -44,7 +46,7 @@ enum { HOST_NEXTHOP, HOST_STEADY, HOST_SITE, HOSTS };
 /* The hosts of this node: one that no peer has, one that a peer has too */
 enum { OWN_ALONE, OWN_SHARED, OWNS };
 
-enum message { SAID_NOTHING, SAID_ROUTE, SAID_SYNC, SAID_GROUP };
+enum message { SAID_NOTHING, SAID_ROUTE, SAID_SYNC, SAID_GROUP, SAID_LISTED };
 
 struct host {
 	/* the global table: its selection waits, the answer it was sorted by */
@@ -55,6 +57,8 @@ struct host {
 	/* the tenant: the same, and the entry of the Router's MAC */
 	bool in_tenant, tenant_due, router_mac;
 	enum message tenant;
+	/* with SAID_LISTED: the next hops, members() */
+	unsigned int hops;
 };
 
 struct own {
@@ -86,6 +90,9 @@ enum event_kind {
 	E_EAD_ES_GOES,
 	E_EAD_EVI,
 	E_EAD_EVI_GOES,
+	E_OTHER,
+	E_OTHER_GOES,
+	E_MAC,
 	E_SETTING_ON,
 	E_SETTING_OFF,
 	E_NUMBERS,
@@ -113,6 +120,9 @@ static const char *const event_names[E_COUNT] = {
 	[E_EAD_ES_GOES] = "EAD per ES goes",
 	[E_EAD_EVI] = "EAD per EVI",
 	[E_EAD_EVI_GOES] = "EAD per EVI goes",
+	[E_OTHER] = "another member",
+	[E_OTHER_GOES] = "the other member goes",
+	[E_MAC] = "the other member has another Router's MAC",
 	[E_SETTING_ON] = "groups on",
 	[E_SETTING_OFF] = "groups off",
 	[E_NUMBERS] = "numbers told",
@@ -137,7 +147,8 @@ enum fault {
 	F_SETTING_NOT_ASKED,
 	F_NUMBERS_NOT_ASKED,
 	F_TENANT_END_NOT_ASKED,
-	F_ASK_WITH_GROUPS_OFF,
+	F_MEMBERS_NOT_ASKED,
+	F_ASK_WITH_GROUPS_ON,
 	F_DEFERRED_LOST,
 	F_COUNT
 };
@@ -152,7 +163,8 @@ static const char *const fault_names[F_COUNT] = {
 	[F_SETTING_NOT_ASKED] = "the setting changes without an ask",
 	[F_NUMBERS_NOT_ASKED] = "the group gets its numbers without an ask",
 	[F_TENANT_END_NOT_ASKED] = "the segment leaves the tenant without an ask",
-	[F_ASK_WITH_GROUPS_OFF] = "the group's hosts are asked with groups off",
+	[F_MEMBERS_NOT_ASKED] = "the hosts that name the members are not asked for others",
+	[F_ASK_WITH_GROUPS_ON] = "the hosts that name a group are asked for its members",
 	[F_DEFERRED_LOST] = "the selection at the end of a restart skips the hosts asked in it",
 };
 
@@ -175,7 +187,7 @@ static bool local(const struct node *n)
 
 static enum bgp_evpn_es_tenant tenant(const struct node *n)
 {
-	if (n->w.ead_es && n->w.ead_evi)
+	if ((n->w.ead_es && n->w.ead_evi) || n->w.other)
 		return BGP_EVPN_ES_TENANT_ACTIVE;
 	if (n->w.ead_es || n->w.ead_evi || (n->w.local && n->w.evi))
 		return BGP_EVPN_ES_TENANT_WAITING;
@@ -185,6 +197,12 @@ static enum bgp_evpn_es_tenant tenant(const struct node *n)
 static enum bgp_evpn_es_group group(const struct node *n)
 {
 	return bgp_evpn_es_answer_group(n->w.setting, true, tenant(n), n->w.numbers);
+}
+
+/* Who the members are, and with which Router's MAC. */
+static unsigned int members(const struct node *n)
+{
+	return (n->w.ead_es && n->w.ead_evi) | n->w.other << 1 | (n->w.other && n->w.mac) << 2;
 }
 
 /* The model of bgpd. */
@@ -282,12 +300,15 @@ static void hosts_ask_group(struct node *n)
 static void group_event(struct node *n, const struct world *to, enum fault without)
 {
 	enum bgp_evpn_es_group before = group(n);
+	unsigned int had = members(n);
+	bool others;
 
 	n->w = *to;
 	if (fault == without)
 		return;
-	if (bgp_evpn_es_ask_group(before, group(n)) ||
-	    (fault == F_ASK_WITH_GROUPS_OFF && !n->w.setting))
+	others = members(n) != had;
+	if (bgp_evpn_es_ask_group(before, group(n), others && fault != F_MEMBERS_NOT_ASKED) ||
+	    (fault == F_ASK_WITH_GROUPS_ON && others))
 		hosts_ask_group(n);
 }
 
@@ -328,11 +349,14 @@ static void serve(struct node *n)
 		if (host->bd_due)
 			host->bd = !host->in_bd ? SAID_NOTHING : local(n) ? SAID_SYNC : SAID_ROUTE;
 		host->bd_due = false;
-		if (host->tenant_due)
-			host->tenant = !host->in_tenant			    ? SAID_NOTHING
-				       : group(n) == BGP_EVPN_ES_GROUP_USED ? SAID_GROUP
-				       : group(n) == BGP_EVPN_ES_GROUP_WAIT ? SAID_NOTHING
-									    : SAID_ROUTE;
+		if (host->tenant_due) {
+			host->tenant = !host->in_tenant			      ? SAID_NOTHING
+				       : group(n) == BGP_EVPN_ES_GROUP_USED   ? SAID_GROUP
+				       : group(n) == BGP_EVPN_ES_GROUP_LISTED ? SAID_LISTED
+				       : group(n) == BGP_EVPN_ES_GROUP_WAIT   ? SAID_NOTHING
+									      : SAID_ROUTE;
+			host->hops = host->tenant == SAID_LISTED ? members(n) : 0;
+		}
 		host->tenant_due = false;
 	}
 	for (own = n->owns; own < n->owns + OWNS; own++) {
@@ -393,6 +417,16 @@ static void step(struct node *n, enum event_kind e)
 	case E_EAD_EVI:
 	case E_EAD_EVI_GOES:
 		to.ead_evi = e == E_EAD_EVI;
+		group_event(n, &to, F_TENANT_END_NOT_ASKED);
+		return;
+	case E_OTHER:
+	case E_OTHER_GOES:
+		to.other = e == E_OTHER;
+		to.mac &= to.other;
+		group_event(n, &to, F_TENANT_END_NOT_ASKED);
+		return;
+	case E_MAC:
+		to.mac = to.other && !to.mac;
 		group_event(n, &to, F_TENANT_END_NOT_ASKED);
 		return;
 	case E_SETTING_ON:
@@ -460,6 +494,7 @@ static bool same(const struct node *is, const struct node *due)
 
 		ok &= a->in_bd == b->in_bd && a->bd == b->bd;
 		ok &= a->in_tenant == b->in_tenant && a->tenant == b->tenant;
+		ok &= a->hops == b->hops;
 		ok &= a->router_mac == b->router_mac;
 		ok &= a->sorted_local == b->sorted_local;
 	}
@@ -473,10 +508,11 @@ static bool same(const struct node *is, const struct node *due)
 static bool step_quiet(struct node *n, enum event_kind e)
 {
 	enum bgp_evpn_es_group before = group(n);
-	unsigned int again = n->again;
+	unsigned int again = n->again, had = members(n);
 
 	step(n, e);
-	return n->again == again || group(n) != before || e == E_END;
+	return n->again == again || group(n) != before || e == E_END ||
+	       (before == BGP_EVPN_ES_GROUP_LISTED && members(n) != had);
 }
 
 /*
@@ -505,15 +541,16 @@ static bool run(const struct world *w, enum event_kind first, bool between, enum
 	ok &= same(&n, &due);
 	if (ok || fault != NO_FAULT)
 		return ok;
-	printf("  local %d up %d bypass %d closed %d evi %d, ead %d %d, setting %d numbers %d, reachable %d let in %d deferred %d: %s, %s%s\n",
-	       w->local, w->up, w->bypass, w->closed, w->evi, w->ead_es, w->ead_evi, w->setting,
-	       w->numbers, w->reachable, w->let_in, w->deferred, event_names[first],
-	       between ? "served, " : "", second == E_COUNT ? "" : event_names[second]);
+	printf("  local %d up %d bypass %d closed %d evi %d, ead %d %d, other %d mac %d, setting %d numbers %d, reachable %d let in %d deferred %d: %s, %s%s\n",
+	       w->local, w->up, w->bypass, w->closed, w->evi, w->ead_es, w->ead_evi, w->other,
+	       w->mac, w->setting, w->numbers, w->reachable, w->let_in, w->deferred,
+	       event_names[first], between ? "served, " : "",
+	       second == E_COUNT ? "" : event_names[second]);
 	return false;
 }
 
 /* The states a run can start in: bit by bit, those that contradict themselves left out. */
-#define WORLDS (1U << 12)
+#define WORLDS (1U << 14)
 
 static bool world(unsigned int bits, struct world *w)
 {
@@ -530,7 +567,11 @@ static bool world(unsigned int bits, struct world *w)
 		.let_in = bits & 1 << 9,
 		.deferred = bits & 1 << 10,
 		.closed = bits & 1 << 11,
+		.other = bits & 1 << 12,
+		.mac = bits & 1 << 13,
 	};
+	if (w->mac && !w->other)
+		return false;
 	return w->local || (!w->up && !w->bypass && !w->evi && !w->closed);
 }
 
@@ -573,13 +614,14 @@ static void group_table(void)
 {
 	static const struct {
 		enum bgp_evpn_es_tenant tenant;
-		enum bgp_evpn_es_group group;
+		/* with the setting on and numbers, else */
+		enum bgp_evpn_es_group group, list;
 	} rows[] = {
-		{ BGP_EVPN_ES_TENANT_NONE, BGP_EVPN_ES_GROUP_NONE },
-		{ BGP_EVPN_ES_TENANT_WAITING, BGP_EVPN_ES_GROUP_WAIT },
-		{ BGP_EVPN_ES_TENANT_ACTIVE, BGP_EVPN_ES_GROUP_USED },
+		{ BGP_EVPN_ES_TENANT_NONE, BGP_EVPN_ES_GROUP_NONE, BGP_EVPN_ES_GROUP_NONE },
+		{ BGP_EVPN_ES_TENANT_WAITING, BGP_EVPN_ES_GROUP_WAIT, BGP_EVPN_ES_GROUP_WAIT },
+		{ BGP_EVPN_ES_TENANT_ACTIVE, BGP_EVPN_ES_GROUP_USED, BGP_EVPN_ES_GROUP_LISTED },
 	};
-	bool on = true, off = true;
+	bool on = true, off = true, other = true;
 
 	for (unsigned int i = 0; i < array_size(rows); i++)
 		for (int bits = 0; bits < 8; bits++) {
@@ -589,11 +631,14 @@ static void group_table(void)
 
 			if (bits == 7)
 				on &= got == rows[i].group;
+			else if (bits & 2)
+				off &= got == rows[i].list;
 			else
-				off &= got == BGP_EVPN_ES_GROUP_NONE;
+				other &= got == BGP_EVPN_ES_GROUP_NONE;
 		}
 	result("the group of a host route", on);
-	result("no group: the setting off, no MAC/IP route or no numbers", off);
+	result("the setting off or no numbers: a host route has the members of the group", off);
+	result("no MAC/IP route: the segment is not asked", other);
 }
 
 static void ask_table(void)
@@ -601,9 +646,13 @@ static void ask_table(void)
 	bool ok = bgp_evpn_es_ask_local(false, true) && bgp_evpn_es_ask_local(true, false) &&
 		  !bgp_evpn_es_ask_local(false, false) && !bgp_evpn_es_ask_local(true, true);
 
-	for (int before = BGP_EVPN_ES_GROUP_NONE; before <= BGP_EVPN_ES_GROUP_USED; before++)
-		for (int after = BGP_EVPN_ES_GROUP_NONE; after <= BGP_EVPN_ES_GROUP_USED; after++)
-			ok &= bgp_evpn_es_ask_group(before, after) == (before != after);
+	for (int before = BGP_EVPN_ES_GROUP_NONE; before <= BGP_EVPN_ES_GROUP_LISTED; before++)
+		for (int after = BGP_EVPN_ES_GROUP_NONE; after <= BGP_EVPN_ES_GROUP_LISTED;
+		     after++) {
+			ok &= bgp_evpn_es_ask_group(before, after, false) == (before != after);
+			ok &= bgp_evpn_es_ask_group(before, after, true) ==
+			      (before != after || after == BGP_EVPN_ES_GROUP_LISTED);
+		}
 	result("the hosts are asked when an answer is another one", ok);
 }
 

@@ -24,19 +24,25 @@
 enum bgp_evpn_es_tenant {
 	/* no bridge domain of the tenant has it */
 	BGP_EVPN_ES_TENANT_NONE = 0,
-	/* its nexthop group has no member and is not in zebra */
+	/* no other node is a member of it */
 	BGP_EVPN_ES_TENANT_WAITING,
 	BGP_EVPN_ES_TENANT_ACTIVE,
 };
 
-/* What a host route of a tenant does about the nexthop group of its segment. */
+/*
+ * What a host route of a tenant does about its segment. Behind one it goes to the
+ * members of the segment, whoever sent the route. How zebra hears of them is the
+ * only thing that a nexthop group, or none, decides.
+ */
 enum bgp_evpn_es_group {
 	/* it goes by its own next hops */
 	BGP_EVPN_ES_GROUP_NONE = 0,
-	/* it waits for the group and is not in zebra */
+	/* it waits for a member and is not in zebra */
 	BGP_EVPN_ES_GROUP_WAIT,
-	/* it goes by the group */
+	/* it names the group of the members */
 	BGP_EVPN_ES_GROUP_USED,
+	/* it has each member as a next hop */
+	BGP_EVPN_ES_GROUP_LISTED,
 };
 
 /*
@@ -49,8 +55,8 @@ extern bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool c
 
 /*
  * setting: host routes go by the groups of their segments. macip: the route is
- * made of a MAC/IP route, no other type has a group. numbered: the group has
- * its numbers. Without them there is none to wait for.
+ * made of a MAC/IP route, no other type asks the segment. numbered: the group has
+ * its numbers. Without them zebra can not have it yet.
  */
 extern enum bgp_evpn_es_group
 bgp_evpn_es_answer_group(bool setting, bool macip, enum bgp_evpn_es_tenant tenant, bool numbered);
@@ -82,8 +88,13 @@ struct bgp_evpn_es_host_facts {
 extern enum bgp_evpn_es_host_fate
 bgp_evpn_es_host_fate_decide(const struct bgp_evpn_es_host_facts *facts);
 
-/* Whether the hosts of a segment are told again: an answer was before and is after an event. */
+/*
+ * Whether the hosts of a segment are told again: an answer was before and is after
+ * an event. members: the event has changed the members or the router MAC of one. A
+ * group brings that to its hosts by itself.
+ */
 extern bool bgp_evpn_es_ask_local(bool before, bool after);
-extern bool bgp_evpn_es_ask_group(enum bgp_evpn_es_group before, enum bgp_evpn_es_group after);
+extern bool bgp_evpn_es_ask_group(enum bgp_evpn_es_group before, enum bgp_evpn_es_group after,
+				  bool members);
 
 #endif /* _FRR_BGP_EVPN_ES_ANSWER_H */

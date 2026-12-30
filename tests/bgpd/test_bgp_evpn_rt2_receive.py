@@ -217,9 +217,21 @@ CHECKS += [
     "groups off: a tenant's hosts go where the nodes say",
     "groups off: no route names a group zebra does not have",
     "groups off: a host keeps its route while the group gets another member",
+]
+CHECKS += [
+    "groups %s: %s" % (groups, what)
+    for groups in ("on", "off")
+    for what in (
+        "a host goes to both nodes of its segment",
+        "a node has left the segment, no host goes there",
+        "no node has the segment, its hosts have no route",
+        "a node is back on the segment, its hosts go there",
+    )
+]
+CHECKS += [
     "single-active: the setting for the groups goes on and off",
     "single-active: no group is left when it is off",
-    "single-active: no number for a group, each host by its reporter's next hop",
+    "single-active: no number for a group, each host by next hop",
     "single-active: the numbers come, each host by its group",
     "single-active: numbers for one forwarder, the hosts of the others by next hop",
     "single-active: a forwarder ends and another one gets its numbers",

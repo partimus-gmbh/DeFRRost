@@ -164,8 +164,9 @@ enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, 
 		 * to pass it: a session that a setting or a failure ended over
 		 * a good next hop waits for the timer.
 		 */
-		return up && listener->may_start && !listener->was_up ? BGP_NHT_REACT_START
-								      : BGP_NHT_REACT_NOTHING;
+		if (!up || !listener->may_start || listener->was_up)
+			return BGP_NHT_REACT_NOTHING;
+		return listener->early ? BGP_NHT_REACT_LATER : BGP_NHT_REACT_START;
 	case Connect:
 		return up ? BGP_NHT_REACT_NOTHING : BGP_NHT_REACT_END;
 	case Active:
@@ -173,10 +174,10 @@ enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, 
 		 * A passive neighbor makes no attempt: Active is where it waits,
 		 * without a connect timer (bgp_timer_set()).
 		 */
-		return up && !listener->has_socket && !listener->retry_queued &&
-				       !listener->passive && !listener->bfd_held
-			       ? BGP_NHT_REACT_RETRY
-			       : BGP_NHT_REACT_NOTHING;
+		if (!up || listener->has_socket || listener->retry_queued || listener->passive ||
+		    listener->bfd_held)
+			return BGP_NHT_REACT_NOTHING;
+		return listener->early ? BGP_NHT_REACT_LATER : BGP_NHT_REACT_RETRY;
 	case OpenSent:
 	case OpenConfirm:
 	case Established:
@@ -546,6 +547,8 @@ void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 		event_cancel(&peer->t_nht_request);
 	/* what it was told was about the other entry */
 	bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
+	/* a new question is no flap of the route: its answer is worth a dial at once */
+	peer->dial_back = (struct bgp_dial_back){};
 	bgp_evpn_lease_session(peer);
 	if (same_hop)
 		return;

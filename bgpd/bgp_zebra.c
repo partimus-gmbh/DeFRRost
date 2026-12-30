@@ -1472,12 +1472,13 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	struct bgp_route_evpn *bre = NULL;
 
 	/*
-	 * EVPN MAC-IP routes are installed with a L3 NHG id. The table-map
+	 * EVPN MAC-IP routes go to the members of their segment, with a L3 NHG id
+	 * or with each member as a next hop. The table-map
 	 * decides on the best path before the group is used: the loop below,
-	 * which applies it per path, is skipped for a group. A denied best path
-	 * takes the ordinary way, as with use-es-l3nhg off, so the knob changes
-	 * how the nexthops reach zebra, never which routes do or with which
-	 * metric and tag. Off the group *nhg_id is 0: bgp_evpn_path_es_use_nhg()
+	 * which applies it per path, is skipped for them. A denied best path
+	 * takes the ordinary way, so the knob use-es-l3nhg changes how the
+	 * nexthops reach zebra, never which routes do or with which metric and
+	 * tag. Off the group *nhg_id is 0: bgp_evpn_path_es_use_nhg()
 	 * can return false with the group's id set, and an id without a group
 	 * would keep bgp_zebra_announce_actual() from withdrawing a route the
 	 * map denies on every path.
@@ -1485,8 +1486,12 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	if (nhg_id && bgp_evpn_path_es_use_nhg(bgp, info, nhg_id) &&
 	    bgp_zebra_nhg_table_map_permits(bgp, afi, safi, p, info, metric, tag)) {
 		mpinfo = NULL;
-		zapi_route_set_nhg_id(api, nhg_id);
-		/* the group stands for the best path */
+		if (*nhg_id)
+			zapi_route_set_nhg_id(api, nhg_id);
+		else
+			*valid_nh_count = bgp_evpn_path_es_members(info, api->nexthops,
+								   multipath_num);
+		/* the group, or its members, stand for the best path */
 		from[0] = bgp_zebra_path_from(info);
 		bgp_zebra_gateway_source(bgp, p, safi, from, 1, api);
 	} else {

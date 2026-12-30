@@ -17,8 +17,7 @@ bgpd, zebra and the kernel:
   route: r2 is a VTEP of the segment at r1 (zebra's segment, the MAC of
   h2 in the kernel, the host route) only with the setting off;
 - ead-evi-receive with es-host-routes-use-nexthop-group off: the host
-  route goes through r2 whether r2 is an active VTEP or not, the MAC
-  only when it is.
+  route goes through r2 only when r2 is an active VTEP, as the MAC does.
 - the MAC/IP routes RED receives stripped (rt2-irb-model receive), with
   es-host-routes-use-nexthop-group on and off: no host route of h2, h2's
   MAC stays behind the segment, also after r2 left the segment and came
@@ -505,10 +504,11 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
     return check
 
 
-def no_host_route(tgen, before=None):
-    """A check: bgpd selects h2's host route through the segment's group,
-    which is not active, so neither zebra nor the kernel has the route, nor
-    the group, nor bgpd's group before the edit (before)."""
+def no_host_route(tgen, use=True, before=None):
+    """A check: bgpd selects h2's host route, which asks for the segment's
+    group (use) or not. The segment has no active VTEP, so neither zebra
+    nor the kernel has the route, nor the group, nor bgpd's group before
+    the edit (before)."""
     r1 = tgen.gears["r1"]
 
     def check():
@@ -531,7 +531,7 @@ def no_host_route(tgen, before=None):
         if not path:
             return "bgpd has no selected path of h2"
         flags = (path.get("l3nhg"), path.get("l3nhgActive"))
-        if flags != (True, False):
+        if flags != (use, False):
             return "bgpd's path of h2: l3nhg, l3nhgActive %s" % (flags,)
         route = zebra_host_route(r1)
         if route is NO_ANSWER:
@@ -692,15 +692,15 @@ def r2_is_vtep(tgen, active, evi_sent, check_fdb, use=True, before=None):
     segment at r1, or not (active): in bgpd's segment, in zebra's segment
     and its next hop group, the kernel's FDB entry of h2's MAC through that
     group (check_fdb) or none. zebra has h2's MAC behind the segment either
-    way. h2's host route: with the segment's group in use (use), through
-    the group when r2 is active, else none; without it, through r2 as a
-    next hop of its own whether r2 is active or not. bgpd's group before
-    the edit (before) is gone unless it is the group now and in use."""
+    way. h2's host route: none when r2 is not active, else through the
+    segment's group (use), or through r2 as a next hop of its own without
+    it. bgpd's group before the edit (before) is gone unless it is the
+    group now and in use."""
     r1 = tgen.gears["r1"]
     mac = h2_mac(tgen)
     want_flags = ["ead-per-es", "ead-per-evi"] if evi_sent else ["ead-per-es"]
-    if use and not active:
-        host_route = no_host_route(tgen, before)
+    if not active:
+        host_route = no_host_route(tgen, use, before)
     else:
         host_route = host_route_through_group(tgen, use, active, before)
 
@@ -763,12 +763,10 @@ def test_ead_evi_receive(tgen):
 
 def test_ead_evi_receive_without_nexthop_group(tgen):
     """r2 sends no EAD per EVI route. es-host-routes-use-nexthop-group
-    disable: the host route goes in through r2 as a next hop of its own
-    although r2 is no active VTEP of the segment (the group is the only
-    place the receive setting reaches a host route), h2's MAC stays out of
-    the kernel. Then ead-evi-receive disable: r2 active, the MAC through
-    the segment's group, the route unchanged; enable: inactive again;
-    unset: inactive. Each live, the session not reset. Both unset and r2
+    disable: r2 is no active VTEP of the segment, so the host route stays
+    out as h2's MAC does. Then ead-evi-receive disable: r2 active, the MAC
+    through the segment's group, the route through r2 as a next hop of its
+    own; enable: inactive again; unset: inactive. Each live, the session not reset. Both unset and r2
     sending its EAD per EVI route again: active, the route through the
     group."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]

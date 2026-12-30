@@ -694,13 +694,22 @@ static bool attempt_goes_on(void)
 	return false;
 }
 
+/* the neighbor was dialled for a next hop that came: for the next one it is due by timer */
+static bool later(const struct event *timer)
+{
+	return peer->dial_back.made && event_is_scheduled((struct event *)timer) &&
+	       event_timer_remain_msec((struct event *)timer) <=
+		       peer_cfg_connect_retry(peer) * 1000UL;
+}
+
 /* an attempt that is owed another one does not end in Active with a good next hop */
 static void quiet_check(void)
 {
 	struct peer_connection *own = peer->connection;
 
 	if (!nqueue && own->status == Active && own->fd < 0 && owed)
-		check("a good next hop is not missed while an attempt runs", known() != BGP_NHT_UP);
+		check("a good next hop is not missed while an attempt runs",
+		      known() != BGP_NHT_UP || later(own->t_connect));
 }
 
 /* ------------------------------------------------------------------ */
@@ -723,6 +732,8 @@ static void world_begins(bool seen)
 	event_cancel(&own->t_start);
 	own->dir = CONNECTION_OUTGOING;
 	own->nht_ask_again = false;
+	own->nht_back = false;
+	peer->dial_back = (struct bgp_dial_back){};
 	if (path->nexthop)
 		bgp_unlink_nexthop(path);
 	bgp_nht_peer_release(peer);
@@ -752,8 +763,10 @@ static uint32_t signature(uint32_t seed)
 	unsigned int n = 0;
 
 	words[n++] = own->dial_waits << 17 | own->status << 8 | (own->fd >= 0) << 4 |
-		     own->nht_ask_again << 3 | !!own->t_nht_retry << 2 | owed << 1 |
-		     !!path->nexthop | needs_connected() << 16;
+		     own->nht_back << 18 | !!peer->dial_back.made << 19 |
+		     peer->dial_back.pending << 20 | own->nht_ask_again << 3 |
+		     !!own->t_nht_retry << 2 | owed << 1 | !!path->nexthop |
+		     needs_connected() << 16;
 	words[n++] = incoming ? incoming->connection->status : 0;
 	words[n++] = peer->nht_told << 8 | peer->nht_was_up << 2 | is_at(0) << 1 | is_at(1);
 	words[n++] = zebra_up << 3 | zebra_seen << 2 | vrf_there << 1 | !!peer->nht_entry;
@@ -803,6 +816,7 @@ static void step(enum act act, bool checked, bool *fits)
 			     (queue[0].event == ConnectRetry_timer_expired && status == Active)));
 	bool starts = next_starts && !is_at(-1) && vrf_there;
 	bool requested = peer->t_nht_request;
+	bool dialled = peer->dial_back.made;
 	bool settles = act == RUN && nqueue && queue[0].fn && !queue[0].connection;
 
 	if (entry_before)
@@ -828,11 +842,17 @@ static void step(enum act act, bool checked, bool *fits)
 			   requested, settles);
 	if (another_hop(entry_before ? &hop_before : NULL))
 		was_up = false;
+	/* a new question */
+	if (peer->nht_entry != entry_before || requested)
+		dialled = false;
 	/* a word to an idle connection, whose start timer runs */
 	if (checked && peer->connection == own && status == Idle && own->status == Idle &&
-	    told_of(own, true))
+	    told_of(own, true)) {
 		check("only a next hop that comes passes the start timer",
-		      starts_queued(own) == starts_before + !was_up);
+		      starts_queued(own) == starts_before + (!was_up && !dialled));
+		check("it is not missed either, a moment after the last one",
+		      was_up || !dialled || later(own->t_start));
+	}
 	if (peer->nht_told != BGP_NHT_UNKNOWN)
 		was_up = peer->nht_told == BGP_NHT_UP;
 	if (checked) {

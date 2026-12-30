@@ -1582,7 +1582,9 @@ module frr-services {
             description
               "Host routes behind a remote Ethernet segment share one
                next hop group per segment, so a change of the segment's
-               VTEPs updates them all at once. Unset: enable.";
+               VTEPs updates them all at once. disable: each of the
+               routes has these VTEPs as next hops of its own, and a
+               change updates every route. Unset: enable.";
           }
           leaf ead-evi-receive {
             type enable-disable;
