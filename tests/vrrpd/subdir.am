@@ -29,3 +29,18 @@ tests_vrrpd_test_vrrp_services_vpls_SOURCES = tests/vrrpd/test_vrrp_services_vpl
 EXTRA_DIST += \
 	tests/vrrpd/test_vrrp_services_vpls.py \
 	# end
+
+# what a run of an election does, without I/O
+if VRRPD
+check_PROGRAMS += tests/vrrpd/test_vrrp_run
+endif
+tests_vrrpd_test_vrrp_run_CFLAGS = $(TESTS_CFLAGS)
+tests_vrrpd_test_vrrp_run_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vrrpd_test_vrrp_run_LDADD = $(ALL_TESTS_LDADD)
+tests_vrrpd_test_vrrp_run_SOURCES = \
+	tests/vrrpd/test_vrrp_run.c \
+	vrrpd/vrrp_run.c \
+	# end
+EXTRA_DIST += \
+	tests/vrrpd/test_vrrp_run.py \
+	# end

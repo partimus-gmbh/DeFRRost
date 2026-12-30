@@ -15,6 +15,7 @@ vrrpd_vrrpd_SOURCES = \
 	vrrpd/vrrp_main.c \
 	vrrpd/vrrp_ndisc.c \
 	vrrpd/vrrp_packet.c \
+	vrrpd/vrrp_run.c \
 	vrrpd/vrrp_services.c \
 	vrrpd/vrrp_vty.c \
 	vrrpd/vrrp_zebra.c \
@@ -27,6 +28,7 @@ noinst_HEADERS += \
 	vrrpd/vrrp_debug.h \
 	vrrpd/vrrp_ndisc.h \
 	vrrpd/vrrp_packet.h \
+	vrrpd/vrrp_run.h \
 	vrrpd/vrrp_services.h \
 	vrrpd/vrrp_vty.h \
 	vrrpd/vrrp_zebra.h \
