@@ -12,6 +12,8 @@
 
 #include <net/if.h>
 #include <linux/if.h>
+#include <linux/if_bonding.h>
+#include <linux/if_link.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/command.h"
@@ -21,6 +23,7 @@
 #include "lib/if.h"
 #include "lib/lib_vty.h"
 #include "lib/libfrr.h"
+#include "lib/netlink_parser.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
@@ -29,6 +32,7 @@
 #include "lib/yang.h"
 
 #include "zebra/interface.h"
+#include "zebra/kernel_netlink.h"
 #include "zebra/rib.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_admin_if.h"
@@ -321,7 +325,7 @@ static const struct zebra_es_conf *configured;
 /* There is no kernel to ask for the bond: it speaks no LACP, until a case has it otherwise */
 static struct zebra_if_lacp bond_lacp;
 
-__typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp;
+__typeof__(zebra_if_bond_lacp) __wrap_zebra_if_bond_lacp, __real_zebra_if_bond_lacp;
 
 struct zebra_if_lacp __wrap_zebra_if_bond_lacp(const struct zebra_if *bond_port)
 {
@@ -2456,6 +2460,102 @@ static void check_mode(const char *name, bool single_active, const char *want)
 	check(name, want);
 }
 
+/* What the kernel says of the member of a bond with LACP. A state below 0 is not in its answer */
+struct member_says {
+	const char *name;
+	bool elsewhere; /* the member is in no bond */
+	bool no_data;	/* nor is any other value of the bond's port */
+	int here, host;
+	const char *want;
+};
+
+static const struct member_says *kernel_says;
+
+__typeof__(netlink_talk) __wrap_netlink_talk, __real_netlink_talk;
+
+int __wrap_netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n,
+			enum netlink_expect expect, struct nlsock *nl, struct zebra_ns *zns,
+			bool startup, void *arg, int *nl_err)
+{
+	const struct member_says *says = kernel_says;
+	struct {
+		struct nlmsghdr n;
+		struct ifinfomsg ifi;
+		char buf[256];
+	} answer = {
+		.n = { .nlmsg_len = NLMSG_LENGTH(sizeof(answer.ifi)), .nlmsg_type = RTM_NEWLINK },
+		.ifi = { .ifi_flags = IFF_UP | IFF_LOWER_UP },
+	};
+	struct rtattr *info, *data;
+
+	if (!says)
+		return __real_netlink_talk(filter, n, expect, nl, zns, startup, arg, nl_err);
+	assert(n->nlmsg_type == RTM_GETLINK);
+	answer.ifi.ifi_index = ((struct ifinfomsg *)NLMSG_DATA(n))->ifi_index;
+	info = nl_attr_nest(&answer.n, sizeof(answer), IFLA_LINKINFO);
+	if (answer.ifi.ifi_index == port->ifp->ifindex) {
+		nl_attr_put(&answer.n, sizeof(answer), IFLA_INFO_KIND, "bond", sizeof("bond"));
+		data = nl_attr_nest(&answer.n, sizeof(answer), IFLA_INFO_DATA);
+		nl_attr_put8(&answer.n, sizeof(answer), IFLA_BOND_MODE, BOND_MODE_8023AD);
+		nl_attr_nest_end(&answer.n, data);
+	} else if (!says->elsewhere) {
+		nl_attr_put(&answer.n, sizeof(answer), IFLA_INFO_SLAVE_KIND, "bond",
+			    sizeof("bond"));
+		data = says->no_data
+			       ? NULL
+			       : nl_attr_nest(&answer.n, sizeof(answer), IFLA_INFO_SLAVE_DATA);
+		if (says->here >= 0)
+			nl_attr_put8(&answer.n, sizeof(answer),
+				     IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE, says->here);
+		if (says->host >= 0)
+			nl_attr_put16(&answer.n, sizeof(answer),
+				      IFLA_BOND_SLAVE_AD_PARTNER_OPER_PORT_STATE, says->host);
+		if (data)
+			nl_attr_nest_end(&answer.n, data);
+	}
+	nl_attr_nest_end(&answer.n, info);
+	return filter(&answer.n, 0, arg);
+}
+
+/* What is not known of a host counts as one that is there and sends */
+static void host_sends_rows(void)
+{
+	static const struct member_says rows[] = {
+		{ "host: it sends by the link", false, false, 0, LACP_STATE_DISTRIBUTING,
+		  "is there, sends" },
+		{ "host: it has left the link", false, false, 0, 0, "is there, does not send" },
+		{ "host: nobody is heard, and the last state is a default", false, false,
+		  LACP_STATE_DEFAULTED, LACP_STATE_DISTRIBUTING, "is not there, does not send" },
+		{ "host: the link is in no bond yet", true, true, -1, -1,
+		  "is not there, does not send" },
+		{ "host: its state is not in the answer", false, false, 0, -1, "is there, sends" },
+		{ "host: nobody is heard, and there is no state of one", false, false,
+		  LACP_STATE_DEFAULTED, -1, "is not there, does not send" },
+		{ "host: the state of the bond's own port is not in the answer", false, false, -1,
+		  0, "is there, sends" },
+		{ "host: the bond says nothing of the link", false, true, -1, -1,
+		  "is there, sends" },
+	};
+	struct zebra_if *link = dev_new("member3", ZEBRA_IF_OTHER)->info;
+	const int sock = zebra_ns_get()->netlink_cmd.sock;
+
+	link_set(link, true);
+	for (size_t i = 0; i < array_size(rows); i++) {
+		struct zebra_if_lacp lacp;
+
+		kernel_says = &rows[i];
+		zebra_ns_get()->netlink_cmd.sock = 0;
+		lacp = __real_zebra_if_bond_lacp(port);
+		zebra_ns_get()->netlink_cmd.sock = sock;
+		kernel_says = NULL;
+		snprintfrr(told, sizeof(told), "%s, %s", lacp.partner ? "is there" : "is not there",
+			   lacp.host_sends ? "sends" : "does not send");
+		check(rows[i].name, rows[i].want);
+	}
+	link_set(link, false);
+	told[0] = '\0';
+}
+
 /* What holds the link down, beside the reasons that were there */
 static void check_link(const char *name, const struct zebra_if *link, uint32_t before,
 		       const char *want)
@@ -2670,6 +2770,7 @@ int main(int argc, char **argv)
 	late_walk();
 	hold_rows();
 	setting_rows();
+	host_sends_rows();
 	stop_rows();
 	end_rows();
 	line_rows();
