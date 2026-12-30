@@ -431,6 +431,131 @@ def test_files_of_daemons_that_differ(tmp_path, bgpd, line, why):
     assert said.startswith("%s:%d: " % (tmp_path / "bgpd.conf", line))
 
 
+OTHER_KIND = "ip prefix-list RM seq 5 permit any\n"
+RM = "route-map RM permit 10\nexit\n"
+PEER = (
+    "router bgp 65001\n neighbor 192.0.2.1 remote-as 65002\n"
+    " address-family %s unicast\n  neighbor 192.0.2.1 %s in\n exit-address-family\nexit\n"
+)
+OLD_MAP = {"frr-route-map:lib": {"route-map": [{"name": "RM"}]}}
+
+
+def in_section(doc, text=""):
+    return conffile.with_section(text, doc)
+
+
+def list_of(family, kind="prefix-list"):
+    one = {"type": family, "name": "RM"}
+    return {"frr-filter:lib": {kind: [one]}}
+
+
+def instance(**peer):
+    peer = dict({"address": "192.0.2.1", "remote-as": 65002}, **peer)
+    bgp = {"autonomous-system": 65001, "neighbor": [peer]}
+    return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
+
+
+BINDS = instance(**{"address-family": {"ipv4-unicast": {"import-route-map": "RM"}}})
+ASKED_BY = {
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": "M",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "frr-route-map:ipv4-prefix-list",
+                                "rmap-match-condition": {"list-name": "RM"},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+}
+MAP4 = PEER % ("ipv4", "route-map RM")
+LIST4, LIST6 = PEER % ("ipv4", "prefix-list RM"), PEER % ("ipv6", "prefix-list RM")
+P6 = "ipv6 prefix-list RM seq 5 permit any\n"
+A4 = "access-list RM seq 5 permit any\n"
+MATCH = "route-map M permit 10\n match %s\nexit\n"
+
+
+@pytest.mark.parametrize(
+    "bgpd, zebra, refused",
+    [
+        # a name of another kind is not what the line asks for
+        (OTHER_KIND + MAP4, RM, 5),
+        (MAP4, RM, 4),
+        (RM + MAP4, OTHER_KIND, None),
+        (RM + LIST4, OTHER_KIND, 6),
+        # nor is that of the other family
+        (OTHER_KIND + LIST4, P6, None),
+        (OTHER_KIND + LIST6, P6, 5),
+        (P6 + LIST4, OTHER_KIND, 5),
+        (OTHER_KIND + MATCH % "ip address RM", A4, 3),
+        (A4 + MATCH % "ip address prefix-list RM", OTHER_KIND, 3),
+        (MATCH % "ip next-hop RM", "ipv6 access-list RM seq 5 permit any\n", None),
+        (OTHER_KIND + MATCH % "community RM", OTHER_KIND, None),
+        # each command that asks for a map
+        ("router bgp 65001\n table-map RM\nexit\n", RM, 2),
+        (MATCH % "tag 5" + "route-map M permit 20\n call RM\nexit\n", RM, 5),
+        ("router bgp 65001\n neighbor A advertise-map RM exist-map X\nexit\n", RM, 2),
+        ("router bgp 65001\n neighbor A advertise-map X exist-map RM\nexit\n", RM, 2),
+        # a word that is no name, and a text for people
+        ("interface eth0\n description see route-map RM\nexit\n", RM, None),
+        ("interface RM\nexit\n", RM, None),
+        ("mac access-list RM seq 5 permit any\n", A4, None),
+        ("pbr-map RM seq 5\nexit\n", RM, None),
+        ("router bgp 65001\n neighbor A peer-group RM\nexit\n", RM, None),
+        (
+            MATCH % "tag 5" + "route-map M permit 20\n set comm-list RM delete\nexit\n",
+            "bgp community-list standard RM seq 5 permit 1:1\n",
+            5,
+        ),
+        # a command that nobody here knows
+        ("router x\n other-map RM\nexit\n", OTHER_KIND, 2),
+        # the YANG section of either file
+        (MAP4, in_section(OLD_MAP), 4),
+        (in_section(OLD_MAP, MAP4), RM, None),
+        (LIST4, in_section(list_of("ipv4")), 4),
+        (LIST4, in_section(list_of("ipv6")), None),
+        (in_section(BINDS), RM, '"import-route-map": "RM"'),
+        (in_section(dict(BINDS, **list_of("ipv4"))), RM, '"import-route-map": "RM"'),
+        (in_section(dict(BINDS, **OLD_MAP)), OTHER_KIND, None),
+        (in_section(ASKED_BY), OTHER_KIND, "{"),
+        (in_section(ASKED_BY), P6, None),
+    ],
+)
+def test_a_name_that_only_another_daemon_has(bgpd, zebra, refused):
+    "By the kind of what the line asks for: a daemon gets no map that it did not have."
+    joined = daemonfiles.join([("zebra.conf", zebra), ("bgpd.conf", bgpd)])
+    found = [
+        r
+        for r in joined.refusals
+        if r[3] == daemonfiles.ELSEWHERE % ("RM", "zebra.conf")
+    ]
+    if refused is None:
+        assert joined.refusals == []
+        return
+    ((name, lineno, line, _),) = found
+    assert name == "bgpd.conf"
+    assert bgpd.splitlines()[lineno - 1].strip() == line
+    assert refused in (lineno, line.rstrip(","))
+
+
+@pytest.mark.parametrize(
+    "doc", [{"frr-route-map:lib": []}, {"frr-filter:lib": {"prefix-list": [{}]}}]
+)
+def test_a_section_of_another_form(doc):
+    joined = daemonfiles.join([("zebra.conf", ZEBRA), ("bgpd.conf", in_section(doc))])
+    ((_, lineno, line, _),) = joined.refusals
+    assert (lineno, line) == (4, classic.DIVIDER)
+
+
 @pytest.mark.parametrize("before", ["", "log record-priority\n"])
 def test_a_line_that_comes_again_in_one_file(before):
     "The last one counts, a file before does not take it away."
