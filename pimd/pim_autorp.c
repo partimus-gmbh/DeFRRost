@@ -59,6 +59,19 @@ static const char *autorp_list_name(struct pim_autorp_rp *rp)
 	return rp->plist ? rp->plist->obj.name : rp->learned ? "learned" : "NONE";
 }
 
+/* The RP for the address, new in a list of autorp that has none for it. It has no groups yet. */
+static struct pim_autorp_rp *pim_autorp_rp_new(struct pim_autorp *autorp,
+					       struct pim_autorp_rp_head *head, pim_addr addr)
+{
+	struct pim_autorp_rp *rp = XCALLOC(MTYPE_PIM_AUTORP_RP, sizeof(*rp));
+
+	rp->autorp = autorp;
+	rp->addr = addr;
+	pim_autorp_grppfix_init(&rp->grp_pfix_list);
+	assert(pim_autorp_rp_add(head, rp) == NULL);
+	return rp;
+}
+
 static void pim_autorp_rp_free(struct pim_autorp_rp *rp, bool installed)
 {
 	struct pim_instance *pim = rp->autorp->pim;
@@ -593,12 +606,7 @@ static bool autorp_mapping_rp_get_or_create(struct pim_autorp *autorp, pim_addr 
 		return false;
 	}
 
-	rp = XCALLOC(MTYPE_PIM_AUTORP_RP, sizeof(*rp));
-	memcpy(&(rp->addr), &rp_addr, sizeof(pim_addr));
-	rp->autorp = autorp;
-	memset(&(rp->grp), 0, sizeof(rp->grp));
-	pim_autorp_grppfix_init(&rp->grp_pfix_list);
-	assert(pim_autorp_rp_add(&(autorp->mapping_rp_list), rp) == NULL);
+	rp = pim_autorp_rp_new(autorp, &autorp->mapping_rp_list, rp_addr);
 	if (PIM_DEBUG_AUTORP)
 		zlog_debug("%s: New candidate RP learned (%pPA)", __func__, &rp_addr);
 
@@ -804,7 +812,6 @@ static bool pim_autorp_add_rp(struct pim_autorp *autorp, pim_addr rpaddr, struct
 			      struct policy_prefix_set *learned, uint16_t holdtime)
 {
 	struct pim_autorp_rp find = { .addr = rpaddr };
-	struct pim_autorp_rp *rp;
 	struct pim_autorp_rp *trp = NULL;
 	int ret;
 
@@ -830,14 +837,7 @@ static bool pim_autorp_add_rp(struct pim_autorp *autorp, pim_addr rpaddr, struct
 
 	trp = pim_autorp_rp_find(&(autorp->discovery_rp_list), &find);
 	if (!trp) {
-		rp = XCALLOC(MTYPE_PIM_AUTORP_RP, sizeof(*rp));
-		rp->autorp = autorp;
-		memcpy(&(rp->addr), &rpaddr, sizeof(pim_addr));
-		trp = pim_autorp_rp_add(&(autorp->discovery_rp_list), rp);
-		assert(trp == NULL);
-		trp = rp;
-		/* Make sure the timer is NULL so the cancel below doesn't mess up */
-		trp->hold_timer = NULL;
+		trp = pim_autorp_rp_new(autorp, &autorp->discovery_rp_list, rpaddr);
 		zlog_info("%s: Added new AutoRP learned RP addr=%pI4, grp=(%s:%u:%u)%pFX, grplist=%s",
 			  __func__, &rpaddr, PIM_DEBUG_VRF(autorp->pim->vrf), &grp,
 			  learned ? "learned" : "NONE");
@@ -893,7 +893,6 @@ static size_t autorp_build_disc_rps(struct pim_autorp *autorp, uint8_t *buf, siz
 	 */
 
 	struct pim_autorp_rp *rp;
-	struct pim_autorp_rp *trp;
 	struct pim_autorp_grppfix *grp;
 	struct pim_autorp_grppfix *grp2;
 	struct pim_autorp_grppfix *tgrp;
@@ -929,21 +928,11 @@ static size_t autorp_build_disc_rps(struct pim_autorp *autorp, uint8_t *buf, siz
 
 	/* Now loop the unique group prefixes and put it back into an RP list */
 	frr_each (pim_autorp_grppfix, &grplist, grp) {
-		rp = XCALLOC(MTYPE_PIM_AUTORP_RP, sizeof(struct pim_autorp_rp));
-		rp->addr = grp->rp;
-		trp = pim_autorp_rp_add(&autorp->advertised_rp_list, rp);
-		if (trp == NULL) {
-			/* RP was brand new, finish initializing */
-			rp->autorp = NULL;
-			rp->holdtime = 0;
-			rp->hold_timer = NULL;
-			memset(&(rp->grp), 0, sizeof(rp->grp));
-			pim_autorp_grppfix_init(&rp->grp_pfix_list);
-		} else {
-			/* Returned an existing entry, free allocated RP */
-			XFREE(MTYPE_PIM_AUTORP_RP, rp);
-			rp = trp;
-		}
+		struct pim_autorp_rp find = { .addr = grp->rp };
+
+		rp = pim_autorp_rp_find(&autorp->advertised_rp_list, &find);
+		if (!rp)
+			rp = pim_autorp_rp_new(autorp, &autorp->advertised_rp_list, grp->rp);
 
 		/* Groups are in order from least specific to most, so go through the existing
 		 * groups for this RP and see if the current group is within the prefix of one that
@@ -1785,13 +1774,8 @@ void pim_autorp_add_candidate_rp_group(struct pim_instance *pim, pim_addr rpaddr
 	struct pim_autorp_rp find = { .addr = rpaddr };
 
 	rp = pim_autorp_rp_find(&(autorp->candidate_rp_list), (const struct pim_autorp_rp *)&find);
-	if (!rp) {
-		rp = XCALLOC(MTYPE_PIM_AUTORP_RP, sizeof(*rp));
-		memset(rp, 0, sizeof(struct pim_autorp_rp));
-		rp->autorp = autorp;
-		memcpy(&(rp->addr), &rpaddr, sizeof(pim_addr));
-		pim_autorp_rp_add(&(autorp->candidate_rp_list), rp);
-	}
+	if (!rp)
+		rp = pim_autorp_rp_new(autorp, &autorp->candidate_rp_list, rpaddr);
 
 	apply_mask(&group);
 	prefix_copy(&(rp->grp), &group);
@@ -1823,13 +1807,8 @@ void pim_autorp_add_candidate_rp_plist(struct pim_instance *pim, pim_addr rpaddr
 	struct pim_autorp_rp find = { .addr = rpaddr };
 
 	rp = pim_autorp_rp_find(&(autorp->candidate_rp_list), (const struct pim_autorp_rp *)&find);
-	if (!rp) {
-		rp = XCALLOC(MTYPE_PIM_AUTORP_RP, sizeof(*rp));
-		memset(rp, 0, sizeof(struct pim_autorp_rp));
-		rp->autorp = autorp;
-		memcpy(&(rp->addr), &rpaddr, sizeof(pim_addr));
-		pim_autorp_rp_add(&(autorp->candidate_rp_list), rp);
-	}
+	if (!rp)
+		rp = pim_autorp_rp_new(autorp, &autorp->candidate_rp_list, rpaddr);
 
 	pim_policy_list_bind(&rp->plist, plist);
 	/* A new group prefix list implies that any previous group prefix is now invalid */
