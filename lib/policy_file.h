@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * A configuration file whose routing policy has the format before /policy.
+ *
+ * Whoever opens a configuration asks here about the text that it goes on to
+ * read, and loads no part of a file with such a policy: the lines of the other
+ * daemons would name a policy that is nowhere.
+ *
+ * Asked are the members of the YANG section: the containers of the old
+ * modules, the old names of the bindings, and a binding that names one
+ * route-map where a list of policies belongs. A section with a syntax error
+ * is asked up to its end all the same, its reader says what is wrong with it.
+ *
+ * No I/O and no log.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_POLICY_FILE_H
+#define _FRR_POLICY_FILE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum policy_file_answer {
+	/* nothing speaks against reading it */
+	POLICY_FILE_READ,
+	POLICY_FILE_NOT_THERE,
+	POLICY_FILE_OLD_FORMAT,
+};
+
+/* The first member of the old format. */
+struct policy_file_old {
+	/* with its module, when the file has it. A long name is cut. */
+	char name[64];
+	unsigned int line;
+};
+
+/*
+ * text: the whole file, NULL for one that is not there. old may be NULL, it is
+ * written for POLICY_FILE_OLD_FORMAT alone.
+ */
+extern enum policy_file_answer policy_file_ask(const char *text, size_t len,
+					       struct policy_file_old *old);
+
+/* The same for a YANG section alone, line: the number of its first line. */
+extern bool policy_section_is_old(const char *json, size_t len, unsigned int line,
+				  struct policy_file_old *old);
+
+/* What is said about the file at path, two lines. Returns as snprintfrr(). */
+extern int policy_file_say(char *buf, size_t size, const char *path,
+			   const struct policy_file_old *old);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_POLICY_FILE_H */

@@ -280,6 +280,8 @@ lib/policy_community_set.c
 lib/policy_community_set.h
 lib/policy_config.c
 lib/policy_config.h
+lib/policy_file.c
+lib/policy_file.h
 lib/policy_flow.h
 lib/policy_hold.c
 lib/policy_hold.h
