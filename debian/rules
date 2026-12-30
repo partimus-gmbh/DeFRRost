@@ -85,6 +85,7 @@ override_dh_auto_configure:
 override_dh_auto_install:
 	dh_auto_install
 
+	sed -e '1c #!/usr/bin/python3' -i debian/tmp/usr/share/frr/convert/bgp-convert/frr-convert
 	sed -e '1c #!/usr/bin/python3' -i debian/tmp/usr/lib/frr/frr-reload.py
 	sed -e '1c #!/usr/bin/python3' -i debian/tmp/usr/lib/frr/generate_support_bundle.py
 	sed -e '1c #!/usr/bin/python3' -i debian/tmp/usr/lib/frr/frr_babeltrace.py

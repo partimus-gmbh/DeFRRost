@@ -14,7 +14,7 @@
 #include "vty.h"
 
 /* converts the file that is named behind it */
-#define CONVERTER "tools/bgp-convert/convert.py policy"
+#define CONVERTER "frr-convert"
 
 #define FILTERS	       "frr-filter:lib"
 #define BINDING	       "route-map"

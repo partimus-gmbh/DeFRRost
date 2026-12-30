@@ -53,6 +53,7 @@ YANG = [
 ]
 NOT_UTF_8 = "a line that is not UTF-8"
 NOT_READ = "says nothing that frr.conf does not say, which is the one that is read"
+NO_YANG = "no YANG modules of FRR there, --yang names their directory"
 THERE = "is there already, move it away first"
 NO_YANGLINT = (
     "yanglint is not installed. It checks the file before and after, "
@@ -218,9 +219,11 @@ def main():
     parser.add_argument("--yang", metavar="DIR", help="the YANG modules of FRR")
     parser.add_argument("path", metavar="PATH")
     args = parser.parse_args()
-    yang = args.yang or next((d for d in YANG if os.path.isdir(d)), YANG[0])
+    yang = args.yang or next((d for d in YANG if os.path.isdir(d)), "")
     check = checker(args.unchecked, yang)
     try:
+        if not args.unchecked and not os.path.isdir(yang):
+            refuse(yang or args.path, 0, "", NO_YANG)
         if not args.unchecked and shutil.which("yanglint") is None:
             refuse(args.path, 0, "", NO_YANGLINT)
         if os.path.isdir(args.path):
