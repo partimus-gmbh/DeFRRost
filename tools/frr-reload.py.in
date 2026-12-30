@@ -777,6 +777,13 @@ class Vtysh(object):
             sys.stderr.write(err)
             sys.stderr.flush()
 
+    def check_format(self, filename):
+        """Why nobody reads filename, which has to be converted first or can
+        not be read. None when nothing speaks against it."""
+        child = self._call(["--check-format", filename], stderr=subprocess.PIPE)
+        said = child.communicate()[1].decode("UTF-8", errors="replace")
+        return said.strip() if child.returncode else None
+
     def mark_file(self, filename, stdin=None):
         child = self._call(
             ["-m", "-f", filename],
@@ -3249,6 +3256,13 @@ if __name__ == "__main__":
         sys.exit(1)
 
     log.info(f'Called via "{args}"')
+
+    # Asked about the file itself: a reload loads a copy, which is no file to
+    # convert.
+    refused = vtysh.check_format(args.filename)
+    if refused:
+        say(refused)
+        sys.exit(1)
 
     if args.reload:
         sys.exit(run_reload_of_file(vtysh, args))
