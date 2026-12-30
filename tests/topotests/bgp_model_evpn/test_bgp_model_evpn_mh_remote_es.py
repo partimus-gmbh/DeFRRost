@@ -57,6 +57,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.policy_statements import ROOT as POLICIES
 from lib.policy_statements import at_statement, entry, policy, statement
 from lib.evpn import (
     evpn_bgp_macip_esis,
@@ -942,7 +943,7 @@ def r2_med(r2, on):
     )
     if on:
         maps = policy(statement("MED50", entry(10, {}, {"metric": {"set": 50}})))
-        edit_ok(r2, "merge", ROOT, maps)
+        edit_ok(r2, "merge", POLICIES, maps)
         evpn = {"l2vpn-evpn": {"export-policy": ["MED50"]}}
         neighbor = {"address": "192.168.1.1", "address-family": evpn}
         edit_ok(r2, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})

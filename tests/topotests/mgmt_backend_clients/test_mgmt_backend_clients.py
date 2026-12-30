@@ -71,6 +71,7 @@ EXPECTED = {
             FILTER,
             SYSTEM,
             POLICY,
+            VRF + "/linux-vrf",
             "/frr-router:router",
             "/frr-interface:lib",
             "/frr-vrf:lib",
