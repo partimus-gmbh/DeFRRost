@@ -50,7 +50,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import at_prefix_list, prefix_list, written
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -82,24 +82,13 @@ source = None
 
 
 def rp_plist_create(r1, prefix):
-    "Prefix-list RP-PLIST of r1: entry 5 permits prefix, le 32."
-    edit_ok(
-        r1,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "RP-PLIST", policy_model.prefix(5, "permit", prefix, le=32)
-                )
-            ]
-        ),
-    )
+    "Prefix-list RP-PLIST of r1 has prefix and every group inside of it."
+    edit_ok(r1, *written(prefix_list("RP-PLIST", (prefix, "orlonger"))))
 
 
 def rp_plist_delete(r1):
     "Delete prefix-list RP-PLIST of r1."
-    edit_ok(r1, "delete", policy_model.at_prefix_list("ipv4", "RP-PLIST"))
+    edit_ok(r1, "delete", at_prefix_list("RP-PLIST"))
 
 
 def build_topo(tgen):

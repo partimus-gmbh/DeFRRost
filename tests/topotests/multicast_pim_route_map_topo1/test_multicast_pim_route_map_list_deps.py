@@ -5,15 +5,15 @@
 #
 
 """
-An edit of a prefix-list reaches the joins that a PIM route-map with a match
-on it filters.
+An edit of a prefix list reaches the joins that a PIM filter whose policy asks
+it refuses or takes.
 
 The topology and configuration are those of this suite: r2 is the RP, its
-join filter pim-filter (pim6-filter for PIMv6) permits the groups of the
-prefix-list allowed-pim-groups (allowed-pim6-groups). r1 joins a group the
+join filter pim-filter (pim6-filter for PIMv6) accepts the groups of the
+prefix list allowed-pim-groups (allowed-pim6-groups). r1 joins a group the
 list does not permit; then r2's list is edited to permit it.
 
-No filter of PIM keeps a result of its map: each join or report is asked anew
+No filter of PIM keeps a result of its policy: each join or report is asked anew
 when it arrives. So the (*,G) state at the RP follows the edit with r1's next
 periodic join.
 """
@@ -29,7 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, policy, prefix_list
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -106,8 +106,8 @@ def test_ospf_convergence():
 def check_list_edit(join, permitted, plist, command, group):
     """
     r1 joins group, which r2's join filter does not permit yet, and then
-    permitted, which it does; plist (family, name, sequence, prefix), a new
-    entry of a prefix-list of r2, permits group, and r2 then holds its join.
+    permitted, which it does; plist (name, prefix), a prefix more for a list
+    of r2, permits group, and r2 then holds its join.
     """
     tgen = get_topogen()
     r1 = tgen.gears["r1"]
@@ -129,19 +129,7 @@ def check_list_edit(join, permitted, plist, command, group):
         group not in held
     ), "r2 holds the join of {}, which its filter refuses".format(group)
 
-    family, name, sequence, prefix = plist
-    edit_ok(
-        r2,
-        "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    family, name, policy_model.prefix(sequence, "permit", prefix)
-                )
-            ]
-        ),
-    )
+    edit_ok(r2, "merge", ROOT, policy(prefix_list(*plist)))
 
     # r1 joins again with its next periodic join (60 s by default)
     wait_for(
@@ -160,7 +148,7 @@ def test_pim_list_edit_reaches_the_map():
     check_list_edit(
         "ip igmp join",
         "225.0.0.2",
-        ("ipv4", "allowed-pim-groups", 15, "225.0.0.3/32"),
+        ("allowed-pim-groups", "225.0.0.3/32"),
         "show ip pim join json",
         "225.0.0.3",
     )
@@ -175,7 +163,7 @@ def test_pim6_list_edit_reaches_the_map():
     check_list_edit(
         "ipv6 mld join",
         "ff05::200",
-        ("ipv6", "allowed-pim6-groups", 15, "ff05::300/128"),
+        ("allowed-pim6-groups", "ff05::300/128"),
         "show ipv6 pim join json",
         "ff05::300",
     )
