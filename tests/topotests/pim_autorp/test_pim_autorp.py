@@ -21,7 +21,7 @@ from lib.topogen import Topogen, topotest, get_topogen
 from lib.topolog import logger
 from lib.pim import verify_pim_rp_info
 from lib.common_config import step, write_test_header
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edit_refused
 
 from time import sleep
 
@@ -1159,6 +1159,56 @@ def test_pim_autorp_discovery_other_groups(request):
 
     step("Announce several groups again")
     announced(several, listed)
+
+
+def test_pim_autorp_candidates_of_one_message(request):
+    "The candidate RPs of a router are one message, and no commit has more of them"
+    tgen = get_topogen()
+    tc_name = request.node.name
+    write_test_header(tc_name)
+
+    if tgen.routers_have_failure():
+        pytest.skip("skipped because of router(s) failure")
+
+    r3 = tgen.gears["r3"]
+
+    def candidates(first, end, verb="autorp"):
+        "The lines of the candidates from first up to end"
+        return ["conf", "router pim"] + [
+            "{} announce 10.77.{}.{} 239.77.0.0/16".format(verb, i // 256, i % 256)
+            for i in range(first, end)
+        ]
+
+    def configured():
+        return r3.vtysh_cmd("show running-config").count("autorp announce 10.77.")
+
+    # with 10.0.1.3 and its list
+    step("255 candidates are taken")
+    r3.vtysh_cmd("\n".join(candidates(0, 254)))
+    assert configured() == 254
+
+    step("One more is refused")
+    output = r3.vtysh_cmd("\n".join(candidates(254, 255)))
+    assert "256 candidate RPs" in output and "255" in output, output
+    assert configured() == 254
+
+    step("A list with 255 groups is taken, and none with more")
+    r3.vtysh_cmd("\n".join(candidates(0, 254, "no autorp")))
+    assert configured() == 0
+    groups = ["239.{}.{}.0/24".format(i // 256, i % 256) for i in range(256)]
+    edit_ok(r3, *written(prefix_list("MYLIST", *groups[:50])))
+    # A command has no room for all of them
+    for first in range(50, 255, 50):
+        _, xpath, some = written(
+            prefix_list("MYLIST", *groups[first : min(first + 50, 255)])
+        )
+        edit_ok(r3, "merge", xpath, some)
+    _, xpath, one_more = written(prefix_list("MYLIST", groups[255]))
+    edit_refused(
+        r3, "merge", xpath, one_more, message="256 groups", root="/frr-policy:policy"
+    )
+
+    edit_ok(r3, *written(prefix_list("MYLIST", "225.0.0.0/8", "226.0.0.0/8")))
 
 
 def test_pim_autorp_discovery_static(request):

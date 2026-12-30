@@ -61,6 +61,15 @@ for case in (
     "an RP with 128 groups is taken",
     "an RP with 129 groups is taken",
     "an RP with 255 groups is taken",
+    "a mapping agent sends 255 RPs",
+    "a mapping agent sends the first 255 of 256 RPs",
+    "a mapping agent sends 42 RPs with 255 groups",
+    "a mapping agent sends the first 42 of 60 RPs with 255 groups",
+    "255 candidates are announced",
+    "256 candidates are the first 255",
+    "300 candidates are the first 255",
+    "42 candidates with 255 groups are announced",
+    "100 candidates with 255 groups are the first 42",
 ):
     TestPimAutorpLists.okfail(case)
 TestPimAutorpLists.exit_cleanly()
