@@ -113,29 +113,32 @@ def fixture_source(request):
 
 @pytest.fixture(name="clause")
 def fixture_clause(source, request):
-    """What the export policy of the tenant sets: "next-hop", as in frr.conf, which
-    gateway-ip enable makes the gateway IP of the route, or "gateway-ip" itself,
-    without gateway-ip enable."""
-    if request.param == "gateway-ip":
+    """What the export policy of the tenant sets: "gateway-ip", as in frr.conf and
+    here without gateway-ip enable, or "next-hop", which gateway-ip enable makes the
+    gateway IP of the route."""
+    if request.param == "next-hop":
         maps = [
             policy_model.route_map(
-                "GATEWAY" + family[-1],
-                policy_model.entry(10, "permit", actions=[_set_gateway(family)]),
+                "HOP" + family[-1],
+                policy_model.entry(10, "permit", actions=[_set_next_hop(family)]),
             )
             for family in FAMILIES
         ]
-        edits_ok(
-            source,
-            [("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))]
-            + _families("gateway-ip", "disable")
-            + _families("export-route-map", "GATEWAY%s"),
-        )
+        edits = [("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps))]
+        edits_ok(source, edits + _families("export-route-map", "HOP%s"))
+    else:
+        edits_ok(source, _families("gateway-ip", "disable"))
     yield request.param
-    if request.param == "gateway-ip":
-        edits_ok(
-            source,
-            _families("gateway-ip", "enable") + _families("export-route-map", "WAN%s"),
-        )
+    if request.param == "next-hop":
+        edits_ok(source, _families("export-route-map", "WAN%s"))
+    else:
+        edits_ok(source, _families("gateway-ip", "enable"))
+
+
+def _set_next_hop(family):
+    "The clause that sets the floating address as next hop."
+    name = "ipv4-next-hop" if family == "ipv4" else "ipv6-nexthop-global"
+    return policy_model.action(name, FLOATING[family])
 
 
 def _set_gateway(family):

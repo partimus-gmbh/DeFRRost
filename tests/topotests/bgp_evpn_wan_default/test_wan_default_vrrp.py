@@ -9,8 +9,8 @@ redundancy-mode vrrp, vrrpd holds the election, see wan_default_common.py for th
 topology. fw1 is the active one.
 
 Each has a static default route to the router in the WAN. The export policy of the
-tenant gives it the floating address as next hop, and that is the gateway IP it is
-advertised with, by the active and by the standby one alike.
+tenant gives it the floating address as gateway IP, and it is advertised with that
+by the active and by the standby one alike.
 """
 
 import os
