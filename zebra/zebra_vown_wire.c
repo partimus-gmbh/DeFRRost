@@ -1220,7 +1220,8 @@ static void entry_pass(struct zvown *z)
 				continue;
 			m->out = false;
 			ask_answered(z, a, !is[i].error, true, is[i].error);
-		} else if (m && !a && is[i].error) {
+		} else if (m && !a && is[i].error &&
+			   obj_as(rec_mac(z, &is[i].mac), VOWN_ENTRY) != VOWN_NONE) {
 			const struct vown_ev ev = {
 				.type = VOWN_EV_NEWS,
 				.obj = VOWN_ENTRY,
