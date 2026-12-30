@@ -784,6 +784,23 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
 	return ret;
 }
 
+/* Whether the client's drop paths take the top-level tree node as a whole. */
+static bool be_client_owns_tree(struct mgmt_be_client *client, const struct lyd_node *node)
+{
+	const struct lysc_node *snode;
+	char **xpath;
+
+	darr_foreach_p (client->drop_xpaths, xpath) {
+		/* one entry of a list, or everything: be_client_subtree_drop() does it */
+		if (strchr(*xpath, '[') || strmatch(*xpath, "/"))
+			continue;
+		snode = yang_find_snode(ly_native_ctx, *xpath, 0);
+		if (snode && snode == node->schema)
+			return true;
+	}
+	return false;
+}
+
 /*
  * running_config has two writers in a daemon that is a backend and keeps
  * commands of the classic CLI that edit its own datastore (bgpd --model:
@@ -805,8 +822,9 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
  * behind stays behind: another writer changed running outside the subtrees
  * copied here, and the vty must still take running for it.
  *
- * The new tree is made on a copy. Where a step fails (a lookup, a copy of a
- * subtree, a merge) the copy goes, the candidate stays as it was with its
+ * The new tree is made beside the candidate's, each tree of it copied once,
+ * from the candidate or from running. Where a step fails (a lookup, a copy of
+ * a subtree, a merge) the new one goes, the candidate stays as it was with its
  * older version, and the failure is logged. The candidate's own subtrees are
  * then older than running's, so it is never committed as it is: the vty
  * replaces it by running before its next command, and commands of a batch
@@ -815,11 +833,24 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
  * (nb_cli_pending_commit_check()). Returns false on a failure.
  */
 static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
+					       const struct lyd_node *candidate,
 					       struct lyd_node **tree)
 {
 	const uint32_t dup_flags = LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS | LYD_DUP_WITH_FLAGS;
+	const struct lyd_node *node;
 	struct lyd_node *dup;
 	struct ly_set *set;
+
+	LY_LIST_FOR (candidate ? lyd_first_sibling(candidate) : NULL, node) {
+		if (be_client_owns_tree(client, node))
+			continue;
+		if (lyd_dup_single(node, NULL, dup_flags, &dup))
+			return false;
+		if (lyd_insert_sibling(*tree, dup, tree)) {
+			lyd_free_tree(dup);
+			return false;
+		}
+	}
 
 	for (uint i = 0; i < darr_len(client->drop_xpaths); i++) {
 		const char *xpath = client->drop_xpaths[i];
@@ -832,6 +863,14 @@ static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
 			return false;
 		for (uint32_t k = 0; k < set->count; k++) {
 			if (lyd_dup_single(set->dnodes[k], NULL, dup_flags, &dup)) {
+				ly_set_free(set, NULL);
+				return false;
+			}
+			/* a whole tree: none like it is there any more */
+			if (!lyd_parent(dup)) {
+				if (!lyd_insert_sibling(*tree, dup, tree))
+					continue;
+				lyd_free_tree(dup);
 				ly_set_free(set, NULL);
 				return false;
 			}
@@ -853,12 +892,11 @@ static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
 static void be_client_shared_candidate_sync(struct mgmt_be_client *client, uint64_t before)
 {
 	struct nb_config *candidate = vty_shared_candidate_config;
-	struct lyd_node *tree;
+	struct lyd_node *tree = NULL;
 
 	if (!candidate)
 		return;
-	tree = candidate->dnode ? yang_dnode_dup(candidate->dnode) : NULL;
-	if (!be_client_shared_candidate_rebuild(client, &tree)) {
+	if (!be_client_shared_candidate_rebuild(client, candidate->dnode, &tree)) {
 		if (tree)
 			yang_dnode_free(tree);
 		log_err_be_client("client %s: shared candidate not synchronised, kept until the vty replaces it by running",
