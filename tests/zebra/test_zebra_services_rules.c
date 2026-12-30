@@ -147,9 +147,9 @@ static void not_built(const char *name, const char *json, const char *xpath)
 
 /* a tree: the entries of /frr-vrf:vrf (members of a JSON array), the body of services */
 #define TREE(vrfs, body) "{\"frr-vrf:vrf\":[" vrfs "],\"frr-services:services\":{" body "}}"
-/* the same with the route-map rm1, which export-route-map names */
+/* the same with the policy rm1, which export-policy names */
 #define TREE_RM1(vrfs, body)                                                                      \
-	"{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"rm1\"}]},"                            \
+	"{\"frr-policy:policy\":{\"policy-statement\":[{\"name\":\"rm1\"}]},"                     \
 	"\"frr-vrf:vrf\":[" vrfs "],\"frr-services:services\":{" body "}}"
 /* the default VRF, the underlay of the domains */
 #define VRF_DFLT_ENTRY "{\"name\":\"default\",\"type\":\"shared\"}"
@@ -198,21 +198,21 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	"\"flooding\":\"disable\""
 
 /* The IP-VRF of t1 with every leaf it has. */
-#define BUILT_IPVRF                                                                                   \
-	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                                  \
-	"\"receive\":\"strip-symmetric\"}},"                                                          \
-	"\"domain\":[{\"name\":\"dc\",\"endpoint\":\"a\","                                            \
-	"\"domain-path-id\":{\"global-admin\":65000,\"local-admin\":4001},\"evpn\":{\"l3vni\":4001,"  \
-	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                        \
-	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}},"    \
-	"\"ip-prefix-routes\":{"                                                                      \
-	"\"ipv4\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"enable\","  \
-	"\"readvertise-evpn-routes\":\"disable\",\"originate-default-route\":\"enable\"},"            \
-	"\"ipv6\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"disable\"," \
-	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"},"            \
-	"\"gateway-ip-resolution\":{\"mode\":\"extended\"}},"                                         \
-	"\"advertise-primary-ip\":{\"advertise\":\"enable\",\"address\":\"192.0.2.1\","               \
-	"\"mac\":\"02:00:00:00:00:01\"},"                                                             \
+#define BUILT_IPVRF                                                                                  \
+	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                                 \
+	"\"receive\":\"strip-symmetric\"}},"                                                         \
+	"\"domain\":[{\"name\":\"dc\",\"endpoint\":\"a\","                                           \
+	"\"domain-path-id\":{\"global-admin\":65000,\"local-admin\":4001},\"evpn\":{\"l3vni\":4001," \
+	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                       \
+	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}},"   \
+	"\"ip-prefix-routes\":{"                                                                     \
+	"\"ipv4\":{\"advertise\":\"enable\",\"export-policy\":[\"rm1\"],\"gateway-ip\":\"enable\","  \
+	"\"readvertise-evpn-routes\":\"disable\",\"originate-default-route\":\"enable\"},"           \
+	"\"ipv6\":{\"advertise\":\"enable\",\"export-policy\":[\"rm1\"],\"gateway-ip\":\"disable\"," \
+	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"},"           \
+	"\"gateway-ip-resolution\":{\"mode\":\"extended\"}},"                                        \
+	"\"advertise-primary-ip\":{\"advertise\":\"enable\",\"address\":\"192.0.2.1\","              \
+	"\"mac\":\"02:00:00:00:00:01\"},"                                                            \
 	"\"rt2-irb-model\":{\"send\":\"prefer-symmetric\",\"receive\":\"accept-symmetric\"}}}]"
 
 /* non-revertive and a range do not go together on one segment */
@@ -485,13 +485,13 @@ static void not_built_rows(void)
 	accepted("built: the defaults of the node's rt2-irb-model written themselves",
 		 SVC("\"evpn\":{\"rt2-irb-model\":{"
 		     "\"send\":\"prefer-symmetric\",\"receive\":\"accept-symmetric\"}}"));
-	accepted("built: the export route-map of each family beside the other leaves",
+	accepted("built: the export policy of each family beside the other leaves",
 		 IPVRF_RM1("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
-			   "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"},"
-			   "\"ipv6\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\"}}"));
-	check("yang: an export route-map that names no route-map is refused",
+			   "\"advertise\":\"enable\",\"export-policy\":[\"rm1\"]},"
+			   "\"ipv6\":{\"advertise\":\"enable\",\"export-policy\":[\"rm1\"]}}"));
+	check("yang: an export policy that names no policy is refused",
 	      !parsed(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
-			    "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"}}")));
+			    "\"advertise\":\"enable\",\"export-policy\":[\"rm1\"]}}")));
 }
 
 /*
