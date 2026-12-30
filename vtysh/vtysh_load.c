@@ -9,6 +9,7 @@
 
 #include "config_load.h"
 #include "memory.h"
+#include "printfrr.h"
 #include "vtysh/vtysh_load.h"
 
 void vtysh_load_capture_init(struct vtysh_load_capture *c)
@@ -485,4 +486,15 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 bool vtysh_load_input_whole(const char *data, size_t len)
 {
 	return !len || !memchr(data, '\0', len);
+}
+
+bool vtysh_load_input_refused(const char *path, const char *data, size_t len, char *why,
+			      size_t size)
+{
+	if (!vtysh_load_input_whole(data, len)) {
+		snprintfrr(why, size,
+			   "Could not read the configuration file %s: it holds a NUL byte", path);
+		return true;
+	}
+	return false;
 }

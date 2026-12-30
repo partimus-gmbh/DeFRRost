@@ -285,6 +285,13 @@ extern int vtysh_load_status(bool request, int request_exit, bool other, int oth
  */
 extern bool vtysh_load_input_whole(const char *data, size_t len);
 
+/*
+ * Whether nothing of the input of the file at path is loaded, by mgmtd or by
+ * any other daemon, and why, without a line end.
+ */
+extern bool vtysh_load_input_refused(const char *path, const char *data, size_t len, char *why,
+				     size_t size);
+
 #ifdef __cplusplus
 }
 #endif
