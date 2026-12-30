@@ -3,10 +3,10 @@
  * A daemon with one step for its policies and hooks for its access lists.
  *
  * An access list that changed is told to the hooks, once in a commit and
- * before the step, and is in no set of the step. What /policy has is the
- * step's, in a commit that changed nothing else too. Without such hooks an
- * access list is the step's as well. A daemon that dispatches the hold in its
- * applied hook has all of it there.
+ * before the step, and is in no set of the step, also when a hook takes the
+ * hooks away while it is told. What /policy has is the step's, in a commit that
+ * changed nothing else too. Without such hooks an access list is the step's as
+ * well. A daemon that dispatches the hold in its applied hook has all of it there.
  *
  * And what the module frr-policy asks the daemon before a commit, and which path
  * of mgmtd it refuses.
@@ -92,6 +92,14 @@ static void step(void)
 	for (unsigned int i = 0; i < array_size(held); i++)
 		if (policy_release_touched(held[i]))
 			set |= 1 << i;
+}
+
+/* A hook that is the last one: it takes both away. */
+static void access_last(struct access_list *access)
+{
+	access_hook(access, '+');
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
 }
 
 static void hooks_set(void)
@@ -225,6 +233,14 @@ static void beside_cases(void)
 	check("beside: an access list that goes is told by its name and is not found",
 	      gives("-s", STATEMENT) && !strcmp(last_name, "A") && !last_found);
 
+	access_list_add_hook(access_last);
+	edit(NB_OP_MODIFY, ACCESS("ipv4", "A") ENTRY("5") "/action", "permit");
+	edit(NB_OP_MODIFY, ACCESS("ipv4", "A") ENTRY("5") "/ipv4-prefix", "10.0.5.0/24");
+	check("beside: a list that a hook was told is not the step's when the hook takes the hooks away",
+	      gives("+", 0));
+	hooks_set();
+	edit(NB_OP_DESTROY, ACCESS("ipv4", "A"), NULL);
+	check("beside: the hooks are back", gives("-", 0));
 }
 
 /* The applied hook of a daemon: a, the dispatch, d. */
@@ -280,10 +296,13 @@ static void hold_cases(void)
 }
 
 static unsigned int votes;
+static bool vote_allows;
 
 static bool vote(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	votes++;
+	vote_allows = yang_dnode_exists(tree, "/frr-system:system/allow-reserved-ranges") &&
+		      yang_dnode_get_bool(tree, "/frr-system:system/allow-reserved-ranges");
 	return true;
 }
 
@@ -298,6 +317,11 @@ static void vote_cases(void)
 {
 	check("vote: the daemon is asked when the name of a VRF in Linux changes",
 	      votes_on("/frr-vrf:vrf[name='red']/linux-vrf", "crimson", 1));
+	/* 127/8 and 224/4 as the source address of a policy hang on it */
+	check("vote: the daemon is asked when the reserved ranges are allowed",
+	      votes_on("/frr-system:system/allow-reserved-ranges", "true", 1) && vote_allows);
+	check("vote: the daemon is asked when they are not any more",
+	      votes_on("/frr-system:system/allow-reserved-ranges", "false", 1) && !vote_allows);
 	check("vote: it is not asked for another change",
 	      votes_on("/frr-system:system/domain-name", "example.net", 0));
 }
