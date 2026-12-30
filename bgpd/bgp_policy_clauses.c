@@ -79,6 +79,12 @@ static void address_as_prefix(const struct ipaddr *address, struct prefix *host)
 		host->u.prefix6 = plain.ipaddr_v6;
 }
 
+/* The family of the addresses that a route is about. A flowspec rule has that of its packets. */
+static uint8_t address_family(const struct prefix *prefix)
+{
+	return prefix->family == AF_FLOWSPEC ? prefix->u.prefix_flowspec.family : prefix->family;
+}
+
 /*
  * The next hops of the route, by their own family: a global and a link-local
  * address, or one IPv4 address. A route without a next hop has the address 0
@@ -100,7 +106,7 @@ static unsigned int next_hops(const struct prefix *prefix, const struct bgp_poli
 	 * (bgp_attr_default_set()), also for an IPv4 route.
 	 */
 	if ((BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr) && (global || local)) ||
-	    (prefix->family == AF_INET6 && attr->nexthop.s_addr == INADDR_ANY &&
+	    (address_family(prefix) == AF_INET6 && attr->nexthop.s_addr == INADDR_ANY &&
 	     attr->mp_nexthop_global_in.s_addr == INADDR_ANY)) {
 		SET_IPADDR_V6(&hop);
 		hop.ipaddr_v6 = attr->mp_nexthop_global;
@@ -246,7 +252,7 @@ static void next_hop_keep_label(const void *value, const struct prefix *prefix, 
 
 	address_as_prefix(value, &hop);
 	/* an IPv6 route is told an IPv4 next hop in its mapped form, all others as it is */
-	next_hop_give(attr, &hop, prefix->family == AF_INET6 ? AF_INET6 : hop.family);
+	next_hop_give(attr, &hop, address_family(prefix) == AF_INET6 ? AF_INET6 : hop.family);
 	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED);
 }
 
@@ -1640,7 +1646,7 @@ static void next_hop_to_ipv6(struct attr *attr)
 static void next_hop_addresses(const void *value, const struct prefix *prefix, void *object)
 {
 	const struct bgp_policy_next_hop_value *set = value;
-	const bool ipv4 = prefix->family == AF_INET && set->has_ipv4;
+	const bool ipv4 = address_family(prefix) == AF_INET && set->has_ipv4;
 	const bool ipv6 = !ipv4 && (set->has_ipv6_global || set->has_ipv6_link_local);
 	struct bgp_policy_object *obj = object;
 	struct attr *attr = obj->path.attr;
@@ -1689,7 +1695,7 @@ static void next_hop_peer_address(const void *value, const struct prefix *prefix
 	struct attr *attr;
 
 	/* no IPv6 route is reached over an IPv4 address */
-	if (!remote || (sockunion_family(remote) == AF_INET && prefix->family == AF_INET6))
+	if (!remote || (sockunion_family(remote) == AF_INET && address_family(prefix) == AF_INET6))
 		return;
 	attr = next_hop_begin(obj);
 	if (sockunion_family(remote) == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr)) {
