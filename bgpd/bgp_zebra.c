@@ -62,6 +62,7 @@
 #include "bgpd/bgp_labelpool.h"
 #include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_pbr.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_irb.h"
@@ -985,14 +986,26 @@ bgp_path_info_to_ipv6_nexthop(struct bgp_path_info *path, ifindex_t *ifindex)
 	return nexthop;
 }
 
+/*
+ * The table-map's answer about path. told is what zebra is told of a permitted
+ * path: its attribute with the metric, the tag and the next hop of the map. It
+ * names the parts of the path's attribute and is there to read. The path stays
+ * as it is.
+ */
 static bool bgp_table_map_apply(struct route_map *map, const struct prefix *p,
-				struct bgp_path_info *path)
+				struct bgp_path_info *path, struct attr *told)
 {
+	struct bgp_policy_object asked;
 	route_map_result_t ret;
 
-	ret = route_map_apply(map, p, path);
-	bgp_attr_flush(path->attr);
-	bgp_attr_extra_discard(path->attr);
+	bgp_policy_object_make(&asked, path->net, path, path->peer, path->from, path->attr);
+	ret = route_map_apply(map, p, &asked.path);
+	*told = *path->attr;
+	bgp_attr_next_hop_copy(told, &asked.attr);
+	if (bgp_attr_exists(&asked.attr, BGP_ATTR_MULTI_EXIT_DISC))
+		bgp_attr_set_med(told, asked.attr.med);
+	told->tag = asked.attr.tag;
+	bgp_policy_object_drop(&asked);
 
 	if (ret != RMAP_DENYMATCH)
 		return true;
@@ -1028,21 +1041,18 @@ static bool bgp_zebra_nhg_table_map_permits(struct bgp *bgp, afi_t afi, safi_t s
 					    const struct prefix *p, struct bgp_path_info *path,
 					    uint32_t *metric, route_tag_t *tag)
 {
-	struct bgp_path_info local_info;
-	struct attr local_attr;
+	struct attr told;
 
 	if (!bgp->table_map[afi][safi].name)
 		return true;
 
-	bgp_attr_dup_into(&local_attr, path->attr);
-	bgp_path_info_copy_for_eval(&local_info, path, &local_attr);
-	if (!bgp_table_map_apply(bgp_rmap_map(&bgp->table_map[afi][safi]), p, &local_info))
+	if (!bgp_table_map_apply(bgp_rmap_map(&bgp->table_map[afi][safi]), p, path, &told))
 		return false;
 
 	if (metric)
-		*metric = bgp_med_value(&local_attr, bgp);
+		*metric = bgp_med_value(&told, bgp);
 	if (tag)
-		*tag = local_attr.tag;
+		*tag = told.tag;
 	return true;
 }
 
@@ -1552,13 +1562,10 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		}
 
 		if (bgp->table_map[afi][safi].name) {
-			/* Copy info and attributes, so the route-map
-			   apply doesn't modify the BGP route info. */
-			bgp_attr_dup_into(&local_attr, mpinfo->attr);
-			bgp_path_info_attr_init(mpinfo_cp, &local_attr);
 			if (!bgp_table_map_apply(bgp_rmap_map(&bgp->table_map[afi][safi]), p,
-						 mpinfo_cp))
+						 mpinfo, &local_attr))
 				continue;
+			bgp_path_info_attr_init(mpinfo_cp, &local_attr);
 
 			/* metric/tag is only allowed to be
 			 * overridden on 1st nexthop */
