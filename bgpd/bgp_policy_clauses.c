@@ -624,17 +624,42 @@ static void community_change_free(void *value)
 	value_free(change);
 }
 
-static bool has_route_target(const struct policy_value_set *set)
+/* The octets of a member that can be written. An open one is no value: NULL. */
+static const uint8_t *written_member(const struct policy_value_set *set, uint32_t index)
+{
+	bool open;
+	const uint8_t *octets = policy_value_set_member(set, index, &open);
+
+	return open ? NULL : octets;
+}
+
+static bool is_route_target(const uint8_t *octets)
+{
+	return octets[0] <= ECOMMUNITY_ENCODE_AS4 && octets[1] == ECOMMUNITY_ROUTE_TARGET;
+}
+
+static bool writes_route_target(const struct policy_value_set *set)
 {
 	uint32_t count = set ? policy_value_set_count(set) : 0;
 	const uint8_t *octets;
-	bool open;
 
 	for (uint32_t i = 0; i < count; i++) {
-		octets = policy_value_set_member(set, i, &open);
-		if (octets[0] <= ECOMMUNITY_ENCODE_AS4 && octets[1] == ECOMMUNITY_ROUTE_TARGET)
+		octets = written_member(set, i);
+		if (octets && is_route_target(octets))
 			return true;
 	}
+	return false;
+}
+
+/* An open member takes off every value of its type. */
+static bool removes_route_target(const struct policy_value_set *set)
+{
+	uint32_t count = set ? policy_value_set_count(set) : 0;
+	bool open;
+
+	for (uint32_t i = 0; i < count; i++)
+		if (is_route_target(policy_value_set_member(set, i, &open)))
+			return true;
 	return false;
 }
 
@@ -643,17 +668,21 @@ static unsigned int written_answers(const void *value)
 {
 	const struct bgp_policy_community_change *change = value;
 
-	if (has_route_target(change->values) ||
-	    (change->list && has_route_target(change->list->values)))
+	if (writes_route_target(change->values) ||
+	    (change->list && writes_route_target(change->list->values)))
 		return 1U << POLICY_ASK_ROUTE_TARGET;
 	return 0;
 }
 
+/* Any list and any pattern can take one off. */
 static unsigned int removed_answers(const void *value)
 {
 	const struct bgp_policy_community_change *change = value;
 
-	return change->list || change->regex_list ? 1U << POLICY_ASK_ROUTE_TARGET : 0;
+	if (change->all || change->list || change->regex_list ||
+	    removes_route_target(change->values))
+		return 1U << POLICY_ASK_ROUTE_TARGET;
+	return 0;
 }
 
 /* made becomes the extended communities of the route, and what was read from them is read anew. */
@@ -677,11 +706,10 @@ static void values_add(struct ecommunity *made, const struct policy_value_set *s
 	uint32_t count = set ? policy_value_set_count(set) : 0;
 	struct ecommunity_val value;
 	const uint8_t *octets;
-	bool open;
 
 	for (uint32_t i = 0; i < count; i++) {
-		octets = policy_value_set_member(set, i, &open);
-		if (open)
+		octets = written_member(set, i);
+		if (!octets)
 			continue;
 		memcpy(value.val, octets, sizeof(value.val));
 		ecommunity_add_val(made, &value, false, false);
