@@ -238,10 +238,11 @@ def description(router):
     [
         "vtysh -f %s/frr.conf",
         "vtysh -C -f %s/frr.conf",
+        "vtysh -m -f %s/frr.conf",
         "vtysh --config_dir %s -b",
         "$FRR/frr-reload.py --reload --stdout %s/frr.conf",
     ],
-    ids=["file", "dry-run", "boot", "frr-reload"],
+    ids=["file", "dry-run", "mark", "boot", "frr-reload"],
 )
 def test_vtysh_with_an_old_file(tgen, command):
     "vtysh loads nothing of an old frr.conf, no line in front of its section either."
