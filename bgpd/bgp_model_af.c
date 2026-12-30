@@ -18,8 +18,8 @@
  *
  * A route-map an entry names is written through the entry's setter, as
  * the classic command gives it. An edit of the map alone is applied by
- * bgpd's route-map hooks inside the commit that carries it
- * (bgp_route_map_process_update()).
+ * bgpd's release step inside the commit that carries it
+ * (bgp_policy_step()).
  *
  * An entry of a list is compared with the entry bgpd holds for its key.
  * One apply (bgp_model_af_apply()) runs in two passes: first every

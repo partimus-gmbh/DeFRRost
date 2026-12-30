@@ -160,7 +160,11 @@ bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
 bgpd/bgp_own_as.c
 bgpd/bgp_own_as.h
+bgpd/bgp_policy_acts.c
+bgpd/bgp_policy_acts.h
 bgpd/bgp_policy_bind.h
+bgpd/bgp_policy_release.c
+bgpd/bgp_policy_release.h
 bgpd/bgp_path.c
 bgpd/bgp_path.h
 bgpd/bgp_path_nht.c
@@ -249,6 +253,8 @@ lib/policy_hold.h
 lib/policy_hold_engines.h
 lib/policy_object.c
 lib/policy_object.h
+lib/policy_release.c
+lib/policy_release.h
 lib/routemap_clauses.c
 lib/routemap_clauses.h
 lib/routemap_walk.c
@@ -546,7 +552,10 @@ tests/bgpd/test_bgp_revalidate.c
 tests/bgpd/test_bgp_rib_iter.c
 tests/bgpd/test_bgp_rib_walk_model.c
 tests/bgpd/test_bgp_rib_walk_world.h
+tests/bgpd/test_bgp_policy_acts.c
 tests/bgpd/test_bgp_policy_holders.c
+tests/bgpd/test_bgp_policy_step.c
+tests/bgpd/test_bgp_policy_step.h
 tests/bgpd/test_bgp_routemap_clauses.c
 tests/bgpd/test_bgp_routemap_text.c
 tests/bgpd/test_bgp_schema.c
@@ -668,6 +677,7 @@ tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c
 tests/lib/test_policy_hold_no_engine.c
 tests/lib/test_policy_object.c
+tests/lib/test_policy_release.c
 tests/lib/test_profile_reader.c
 tests/lib/test_profile_show.c
 tests/lib/test_routemap_build.c
@@ -848,6 +858,8 @@ tests/zebra/test_zebra_redist_told.c
 tests/zebra/test_zebra_redist_told.h
 tests/zebra/test_zebra_req_clock.c
 tests/zebra/test_zebra_rnh_ask.c
+tests/zebra/test_zebra_policy_step.c
+tests/zebra/test_zebra_policy_step.h
 tests/zebra/test_zebra_rnh_key.c
 tests/zebra/test_zebra_rnh_key.h
 tests/zebra/test_zebra_rnh_word.c

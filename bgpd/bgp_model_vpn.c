@@ -21,8 +21,8 @@
  * target or label. The route-maps of the policy are written in the same
  * transition: import-route-map is the map of `route-map vpn import` and
  * of `import vrf route-map`, which share it. An edit of a map alone is
- * applied by the route-map hooks inside its commit
- * (vpn_policy_routemap_event()).
+ * applied by the release step inside its commit
+ * (bgp_policy_step()).
  *
  * The import between instances (import-from-instance, classic
  * `import vrf NAME`) goes through the setters of `import vrf`

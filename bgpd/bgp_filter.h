@@ -62,14 +62,6 @@ static inline struct as_list *as_list_live(struct as_list *aslist)
 	return aslist && aslist->obj.present ? aslist : NULL;
 }
 
-/*
- * Called with the name of a list that was made or changed, and of one that
- * went. In a commit once for each list, when every list and map is there. The
- * route-maps that name the list are told by the list itself.
- */
-extern void as_list_add_hook(void (*func)(char *));
-extern void as_list_delete_hook(void (*func)(const char *));
-
 /* The AS path lists as the text of the classic commands, and how many lines. */
 struct vty;
 extern int bgp_as_path_lists_text(struct vty *vty);

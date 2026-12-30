@@ -206,11 +206,6 @@ struct bgp_master {
 	struct event *t_gr_look_again;
 	uint32_t gr_look_pause;
 
-	/* timer to dampen route map changes */
-	struct event *t_rmap_update; /* Handle route map updates */
-	uint32_t rmap_update_timer;   /* Route map update timer */
-#define RMAP_DEFAULT_UPDATE_TIMER 5 /* disabled by default */
-
 	/* dynamic mpls label allocation pool */
 	struct labelpool labelpool;
 
@@ -2984,16 +2979,6 @@ enum bgp_create_error_code {
 	BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE = -37
 };
 
-/*
- * Enumeration of different policy kinds a peer can be configured with.
- */
-enum bgp_policy_type {
-	BGP_POLICY_ROUTE_MAP,
-	BGP_POLICY_FILTER_LIST,
-	BGP_POLICY_PREFIX_LIST,
-	BGP_POLICY_DISTRIBUTE_LIST,
-};
-
 /* peer_flag_change_type. */
 enum peer_change_type {
 	peer_change_none,
@@ -4078,11 +4063,12 @@ extern void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
  * the inbound policy again. From the routes the peer's storage keeps
  * (soft-reconfiguration inbound), else by a ROUTE-REFRESH, else by a reset
  * of the session: a peer that can replay nothing sends its routes again
- * only in a new session. refill: the storage itself is filled anew
- * (soft-reconfiguration just turned on), the peer is asked also where
- * routes are stored. Nothing where the session is not Established, did
- * not negotiate the family (bgp_peer_in_negotiated()) or the family's
- * receive is disabled.
+ * only in a new session. causes (enum bgp_in_cause, bgp_policy_acts.h) say
+ * why, bgp_policy_in_way() decides which of these it is: where the storage
+ * itself is filled anew, or the filter that the peer was told changed, the
+ * peer is asked also where routes are stored. Nothing where the session is
+ * not Established, did not negotiate the family (bgp_peer_in_negotiated())
+ * or the family's receive is disabled.
  */
 enum bgp_in_replay {
 	/* nothing to replay, or the session is not Established */
@@ -4100,9 +4086,9 @@ enum bgp_in_replay {
 };
 
 extern enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
-					     bool refill);
+					     unsigned int causes);
 /* Whether bgp_peer_in_replay() could replay without a reset. */
-extern bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refill);
+extern bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, unsigned int causes);
 /*
  * Whether a route the inbound settings of afi and safi decide can come
  * from the peer: the session negotiated the family, or, for unicast,

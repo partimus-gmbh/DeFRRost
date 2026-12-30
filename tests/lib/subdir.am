@@ -871,6 +871,13 @@ tests_lib_test_policy_object_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_object_SOURCES = tests/lib/test_policy_object.c
 EXTRA_DIST += tests/lib/test_policy_object.py
 
+check_PROGRAMS += tests/lib/test_policy_release
+tests_lib_test_policy_release_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_release_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_release_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_release_SOURCES = tests/lib/test_policy_release.c
+EXTRA_DIST += tests/lib/test_policy_release.py
+
 check_PROGRAMS += tests/lib/test_policy_hold
 tests_lib_test_policy_hold_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_hold_CPPFLAGS = $(TESTS_CPPFLAGS)

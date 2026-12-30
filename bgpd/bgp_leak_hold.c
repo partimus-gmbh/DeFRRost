@@ -20,6 +20,7 @@
 #include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
@@ -733,7 +734,7 @@ void vpn_leak_hold_release(void)
 		for (ALL_LIST_ELEMENTS_RO(bgp_vpn->peer, pnode, peer))
 			if (peer->afc[afi][SAFI_MPLS_VPN] &&
 			    CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN))
-				bgp_peer_in_replay(peer, afi, SAFI_MPLS_VPN, false);
+				bgp_peer_in_replay(peer, afi, SAFI_MPLS_VPN, BGP_IN_CAUSE_REPLAY);
 	}
 
 	/* 4. the SNMP statistics of every instance follow its final policy */

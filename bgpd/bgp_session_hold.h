@@ -60,7 +60,8 @@
  * neighbor and family what they would do (bgp_session_record_af(),
  * bgp_session_record_capability()) instead of doing it:
  * - IN, bgp_peer_in_replay(): the inbound replay (REFILL: one that must ask
- *   the peer, the storage being filled anew);
+ *   the peer, the storage being filled anew, FILTER: one behind a change of
+ *   the prefix list that the peer was told as its filter);
  * - OUT, bgp_peer_out_redo(): the update group adjusted and the table
  *   announced (OUT_FORCE: forced);
  * - CAP, bgp_capability_send(): a dynamic capability message;
@@ -79,7 +80,7 @@
  *    UNSET); a family act that sending one asks for (the extended next
  *    hop's OUT) joins the neighbor's acts below;
  * 2. per family, OUT once (forced where any record was);
- * 3. IN once (REFILL where any record was);
+ * 3. IN once (REFILL and FILTER where any record was);
  * 4. PMAX_CHECK: with an IN the check waits from before the replay starts
  *    (bgp_maximum_prefix_defer()) until the replay ends: the end of the
  *    walk of the stored routes (before the replay returns for the
@@ -172,6 +173,7 @@ enum bgp_session_af_act {
 	BGP_SESSION_AF_OUT_FORCE = 1 << 3,
 	BGP_SESSION_AF_PMAX_CHECK = 1 << 4,
 	BGP_SESSION_AF_PMAX_CLEAR = 1 << 5,
+	BGP_SESSION_AF_FILTER = 1 << 6,
 };
 
 /*

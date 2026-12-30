@@ -37,6 +37,7 @@ from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.mgmt_edit import (
     edit_ok,
+    edits_ok,
     vrf_xpath,
 )
 
@@ -331,6 +332,120 @@ def test_bgp_orf_reattach_neighbor_plist():
     test_func = functools.partial(_r2_receives_filtered)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "r2 did not receive filtered routes after ORF re-attach"
+
+
+def test_bgp_orf_stored_routes():
+    """
+    r2 stores the routes as they came (keep-pre-policy-routes) and names other
+    prefix-lists for r1, one after the other. What it stores is what the filter
+    of before let through, so each change has to reach r1.
+    """
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+
+    def _family(leaves):
+        return {
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.1",
+                                "address-family": {"ipv4-unicast": leaves},
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+
+    def _routes(expected):
+        output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast json"))
+        return topotest.json_cmp(
+            output,
+            {
+                "routes": {
+                    "10.10.10.{}/32".format(i): [{"valid": True}] if there else None
+                    for i, there in expected.items()
+                }
+            },
+        )
+
+    def _expect(what, first, second):
+        test_func = functools.partial(_routes, {1: first, 2: second})
+        _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
+        assert result is None, "{}: {}".format(what, result)
+
+    edit_ok(
+        r2,
+        "merge",
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "second", policy_model.prefix(5, "permit", "10.10.10.2/32")
+                )
+            ]
+        ),
+    )
+    edit_ok(
+        r2,
+        "merge",
+        vrf_xpath("default"),
+        _family({"keep-pre-policy-routes": True}),
+    )
+    _expect("the routes are stored", True, False)
+
+    edit_ok(
+        r2, "merge", vrf_xpath("default"), _family({"import-prefix-list": "second"})
+    )
+    _expect("another prefix-list", False, True)
+
+    edit_ok(
+        r2,
+        "merge",
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "second", policy_model.prefix(10, "permit", "10.10.10.1/32")
+                )
+            ]
+        ),
+    )
+    _expect("one more entry in it", True, True)
+
+    edit_ok(r2, "delete", policy_model.at_prefix_list("ipv4", "second", 5))
+    _expect("one entry less", True, False)
+
+    leaf = vrf_xpath(
+        "default",
+        "/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast"
+        "/import-prefix-list",
+    )
+    edit_ok(r2, "delete", leaf)
+    _expect("no prefix-list", True, True)
+
+    edit_ok(
+        r2, "merge", vrf_xpath("default"), _family({"import-prefix-list": "second"})
+    )
+    _expect("the prefix-list again", True, False)
+
+    # the prefix-list and the leaf that names it go in one commit
+    edits_ok(
+        r2,
+        [
+            ("delete", leaf, None),
+            ("delete", policy_model.at_prefix_list("ipv4", "second"), None),
+        ],
+    )
+    _expect("the prefix-list and its name gone", True, True)
 
 
 if __name__ == "__main__":

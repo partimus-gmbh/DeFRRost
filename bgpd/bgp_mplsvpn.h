@@ -632,7 +632,8 @@ static inline bool is_srv6_vpn_enabled(struct bgp *bgp)
 	return false;
 }
 
-extern void vpn_policy_routemap_event(const char *rmap_name);
+/* The map of the VPN import or export of bgp changed: its routes are leaked again. */
+extern void vpn_leak_policy_changed(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir);
 
 /*
  * The peer the import policy sees of a path of the VPN table: of a local

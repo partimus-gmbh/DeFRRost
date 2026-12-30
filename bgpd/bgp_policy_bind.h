@@ -43,6 +43,12 @@ static inline struct route_map *bgp_rmap_map(const struct bgp_rmap *bind)
 	return route_map_live(bind->held);
 }
 
+/* What the binding holds, for the release step (bgp_policy_release.c). NULL without a name. */
+static inline const struct policy_object *bgp_rmap_object(const struct bgp_rmap *bind)
+{
+	return bind->held ? &bind->held->obj : NULL;
+}
+
 /*
  * The binding of an update group: it holds the map that the neighbor it was
  * made of is bound to, and is no user of it (route_map_hold() counts those,
@@ -79,6 +85,11 @@ static inline struct access_list *bgp_dlist_list(const struct bgp_dlist *bind)
 	return access_list_live(bind->held);
 }
 
+static inline const struct policy_object *bgp_dlist_object(const struct bgp_dlist *bind)
+{
+	return bind->held ? &bind->held->obj : NULL;
+}
+
 struct bgp_plist {
 	const char *name;
 	struct prefix_list *held;
@@ -93,6 +104,11 @@ static inline void bgp_plist_bind(struct bgp_plist *bind, afi_t afi, const char 
 static inline struct prefix_list *bgp_plist_list(const struct bgp_plist *bind)
 {
 	return prefix_list_live(bind->held);
+}
+
+static inline const struct policy_object *bgp_plist_object(const struct bgp_plist *bind)
+{
+	return bind->held ? prefix_list_object(bind->held) : NULL;
 }
 
 /* The AS path list of a filter-list. */
@@ -110,6 +126,11 @@ static inline void bgp_aslist_bind(struct bgp_aslist *bind, const char *name)
 static inline struct as_list *bgp_aslist_list(const struct bgp_aslist *bind)
 {
 	return as_list_live(bind->held);
+}
+
+static inline const struct policy_object *bgp_aslist_object(const struct bgp_aslist *bind)
+{
+	return bind->held ? &bind->held->obj : NULL;
 }
 
 #endif /* _FRR_BGP_POLICY_BIND_H */

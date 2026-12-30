@@ -75,6 +75,11 @@ struct policy_object {
 	char *remark;
 	/* the holders, and the edits of the commit that is open */
 	unsigned int holds;
+	/*
+	 * In the set of the release step that is open, in that of the next one,
+	 * in one that is kept for a later reader (policy_release.h).
+	 */
+	bool touched, waiting, kept;
 };
 
 struct policy_object_ops {

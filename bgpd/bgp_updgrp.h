@@ -303,10 +303,6 @@ struct updwalk_context {
 	struct bgp_path_info *pi;
 	uint64_t updgrp_id;
 	uint64_t subgrp_id;
-	enum bgp_policy_type policy_type;
-	const char *policy_name;
-	int policy_event_start_flag;
-	bool policy_route_update;
 	updgrp_walkcb cb;
 	void *context;
 	uint8_t flags;
@@ -382,10 +378,6 @@ extern void update_subgroup_split_peer(struct peer_af *paf, struct update_group 
 extern bool update_subgroup_check_merge(struct update_subgroup *subgrp, const char *reason);
 extern bool update_subgroup_trigger_merge_check(struct update_subgroup *subgrp, int force);
 extern void update_group_retry_merges(struct bgp *bgp);
-extern void update_group_policy_update(struct bgp *bgp,
-				       enum bgp_policy_type ptype,
-				       const char *pname, bool route_update,
-				       int start_event);
 extern void update_group_af_walk(struct bgp *bgp, afi_t afi, safi_t safi,
 				 updgrp_walkcb cb, void *ctx);
 extern void update_group_walk(struct bgp *bgp, updgrp_walkcb cb, void *ctx);

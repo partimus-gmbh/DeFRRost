@@ -1683,7 +1683,7 @@ static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
  * withdraws the routes leaked in from EVPN only, enable advertises them;
  * a new, changed or removed export-route-map derives each route again
  * through the map that holds now (a map's edit reaches the routes through
- * the update of the map, bgp_route_map_process_update()). Inside the hold of the commit every announcement waits for its release,
+ * the release step, bgp_policy_step()). Inside the hold of the commit every announcement waits for its release,
  * which derives each route from the final sources: a route the commit adds
  * while it turns the family off is never announced.
  */

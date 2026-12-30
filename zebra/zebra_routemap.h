@@ -14,7 +14,10 @@ extern "C" {
 #endif
 
 extern void zebra_route_map_init(void);
-extern char *zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);
+/* The name of the map of a table import, NULL for none. */
+extern const char *zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);
+/* That map changed, and the imported routes did not go through it since. */
+extern bool zebra_import_table_route_map_waits(afi_t afi, safi_t safi, uint32_t table);
 extern void zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char *rmap_name,
 					     uint32_t table);
 extern void zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);

@@ -689,6 +689,42 @@ nodist_tests_bgpd_test_bgp_list_build_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_list_build.py
 
+# what bgpd does about the policies that a commit changed
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_policy_step
+endif
+tests_bgpd_test_bgp_policy_step_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_policy_step_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_policy_step_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_session_record_af \
+	-Wl,--wrap=bgp_route_refresh_send \
+	-Wl,--wrap=subgroup_announce_route \
+	-Wl,--wrap=subgroup_default_originate \
+	-Wl,--wrap=bgp_static_update \
+	-Wl,--wrap=bgp_aggregate_route \
+	-Wl,--wrap=bgp_aggregate_toggle_suppressed \
+	-Wl,--wrap=bgp_zebra_announce_table \
+	-Wl,--wrap=bgp_redistribute_resend \
+	-Wl,--wrap=bgp_redistribute_set \
+	-Wl,--wrap=vpn_leak_hold_note \
+	-Wl,--wrap=bgp_evpn_type5_vrf_pass \
+	-Wl,--wrap=bgp_conditional_adv_config_changed \
+	# end
+tests_bgpd_test_bgp_policy_step_SOURCES = \
+	tests/bgpd/test_bgp_policy_step.c \
+	tests/bgpd/test_bgp_policy_step.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+nodist_tests_bgpd_test_bgp_policy_step_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_policy_step.py
+
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_policy_holders
 endif
@@ -3669,6 +3705,16 @@ tests_bgpd_test_bgp_nht_told_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_nht_told_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_nht_told_SOURCES = tests/bgpd/test_bgp_nht_told.c
 EXTRA_DIST += tests/bgpd/test_bgp_nht_told.py
+
+# what a changed policy means to each place that names one
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_policy_acts
+endif
+tests_bgpd_test_bgp_policy_acts_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_policy_acts_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_policy_acts_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_policy_acts_SOURCES = tests/bgpd/test_bgp_policy_acts.c
+EXTRA_DIST += tests/bgpd/test_bgp_policy_acts.py
 
 # where an AS of this router stands in a path and what is allowed, every short path
 if BGPD

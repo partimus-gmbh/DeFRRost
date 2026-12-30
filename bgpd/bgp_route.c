@@ -7959,6 +7959,18 @@ static void bgp_soft_reconfig_table(struct peer *peer, afi_t afi, safi_t safi,
 		}
 }
 
+/* The stored routes of peer in the family went through its policies again. */
+static void soft_reconfig_ended(struct peer *peer, afi_t afi, safi_t safi)
+{
+	/*
+	 * The condition of a conditional advertisement reads every path, also one
+	 * that is not the best and whose change announces nothing: the next scan
+	 * evaluates it, as behind a received UPDATE.
+	 */
+	peer->advmap_table_change = true;
+	bgp_maximum_prefix_defer_end(peer, afi, safi);
+}
+
 /* Do soft reconfig table per bgp table.
  * Walk on SOFT_RECONFIG_TASK_MAX_PREFIX bgp_dest,
  * when BGP_NODE_SOFT_RECONFIG is set,
@@ -8031,7 +8043,7 @@ static void bgp_soft_reconfig_table_task(struct event *event)
 
 		listnode_delete(table->soft_reconfig_peers, peer);
 		bgp_announce_route(peer, table->afi, rx_safi, false);
-		bgp_maximum_prefix_defer_end(peer, table->afi, rx_safi);
+		soft_reconfig_ended(peer, table->afi, rx_safi);
 	}
 
 	list_delete(&table->soft_reconfig_peers);
@@ -8165,7 +8177,7 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 		}
 	/* the walk of the RD tables ran here: the replay ended (else at the end of the task) */
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN)
-		bgp_maximum_prefix_defer_end(peer, afi, safi);
+		soft_reconfig_ended(peer, afi, safi);
 
 	return true;
 }
@@ -10768,10 +10780,8 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi, NULL);
 
 	/*
-	 * Reset the totals: we might've been called from route map
-	 * update so in that case we must retest all more specific routes.
-	 *
-	 * \see `bgp_route_map_process_update`.
+	 * Reset the totals: we might've been called for a changed policy
+	 * (bgp_policy_step()), so we must retest all more specific routes.
 	 */
 	bgp_aggregate_totals_reset(aggregate);
 
@@ -19138,40 +19148,6 @@ void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t afi, safi_t safi
 			   __func__, afi, safi);
 	bgp_zebra_announce_table(bgp, afi, safi);
 }
-
-/*
- * The access-list name changed (an entry added or removed, the list made or
- * deleted): bgp_distance_apply() asks it for every route it gives
- * zebra, so every family of bgp whose distances of an IP source prefix name
- * it goes to zebra again, once, as after a change of the distance itself. A
- * missing list gives the ordinary distance (bgp_distance_apply()), so a
- * deleted list is a change too. The hook does not tell an IPv4 list from an
- * IPv6 list of the same name (a deleted list is out of its master already),
- * so a family naming the other kind's list is told once more without need.
- */
-void bgp_distance_access_list_update(struct bgp *bgp, const char *name)
-{
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_distance *bdistance;
-
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (!bgp->distance_table[afi][safi])
-			continue;
-		for (dest = bgp_table_top(bgp->distance_table[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			bdistance = bgp_dest_get_bgp_distance_info(dest);
-			if (!bdistance || !bdistance->access_list.name ||
-			    !strmatch(bdistance->access_list.name, name))
-				continue;
-			bgp_dest_unlock_node(dest);
-			bgp_announce_routes_distance_update(bgp, afi, safi);
-			break;
-		}
-	}
-}
-
 
 /* Display specified route of BGP table. */
 /*
