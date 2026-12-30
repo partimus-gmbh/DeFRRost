@@ -62,7 +62,6 @@ import model  # noqa: E402
 import suite  # noqa: E402
 import topolicy  # noqa: E402
 from storedfile import (  # noqa: E402
-    SECTION_SPLIT,
     invalid,
     modules,
     replace,
@@ -185,10 +184,9 @@ def cmd_suites(args):
             # the refusal goes to the conversion that wrote the section
             res = sres if sres.ok else sres.policy_only
             for rel, text in sres.written.items():
-                if SECTION_SPLIT in text:
-                    err = validate(text, yang_dirs)
-                    if err:
-                        res.refuse(rel, 0, "", "yanglint: " + err.splitlines()[0])
+                err = validate(text, yang_dirs)
+                if err:
+                    res.refuse(rel, 0, "", "yanglint: " + err.splitlines()[0])
         results.append(sres)
         if sres.written and (args.output or args.write):
             base = (

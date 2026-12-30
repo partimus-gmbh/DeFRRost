@@ -7,18 +7,16 @@ A stored configuration file: written in one step with the old one kept
 beside it, and its YANG section checked with yanglint.
 """
 
-import json
 import os
 import shutil
 import stat
 import subprocess
 import tempfile
 
+import classic
 import conffile
 import model
 import oldformat
-
-SECTION_SPLIT = "\n" + conffile.DIVIDER + "\n"
 
 
 def modules(yang):
@@ -87,11 +85,14 @@ def join(paths, target, text, ending=None):
 
 
 def validate(text, yang_dirs):
-    """yanglint's complaint about a section, or None when it validates. A
+    """yanglint's complaint about the section of text, or None when it validates
+    or there is none. classic.SectionError for one that is no configuration. A
     section that holds a top-level node that is not model-driven is
     refused before, as mgmtd refuses it, whatever the schema says."""
-    doc = text.split(SECTION_SPLIT, 1)[1]
-    data = json.loads(doc)
+    _, doc, divider = conffile.split_text(text)
+    data = classic.section_data(doc or "", divider)
+    if not data:
+        return None
     legacy = sorted(top for top in data if not model.model_driven(top, yang_dirs))
     if legacy:
         return "the section holds configuration of %s, not model-driven" % ", ".join(
@@ -119,8 +120,6 @@ def invalid(text, yang, before):
     """What is wrong with the section of text, or None: by the modules of today,
     and before a conversion by those of the format before /policy too, which a
     file has until it is converted."""
-    if SECTION_SPLIT not in text:
-        return None
     now = modules(yang)
     if not before:
         return validate(text, now)

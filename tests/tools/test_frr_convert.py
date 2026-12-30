@@ -780,3 +780,13 @@ def test_a_directory_that_can_not_be_written(tmp_path, monkeypatch, capsys, step
     assert everything(where) == old
     assert program.main() == 0
     assert (where / "frr.conf").exists()
+
+
+@pytest.mark.parametrize("text", ["{ no\n", '{"frr-no-such:thing": {}}\n'])
+def test_a_divider_on_the_first_line(tmp_path, text):
+    "The section behind it is checked as any other."
+    path = old_file(tmp_path, classic.DIVIDER + "\n" + text)
+    before = everything(tmp_path)
+    status, _, err = run(path)
+    assert status == 1 and err
+    assert everything(tmp_path) == before
