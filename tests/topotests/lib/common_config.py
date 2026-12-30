@@ -782,9 +782,11 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
 
     logger.debug("Entering API: load_config_to_routers")
 
-    from lib import policy_model, static_model
+    from lib import policy_model, policy_statements, static_model
 
-    flushed, _ = policy_model.flush(tgen, routers)
+    flushed = policy_statements.flush(tgen, routers)
+    if flushed is True:
+        flushed, _ = policy_model.flush(tgen, routers)
     if flushed is not True:
         logger.error("Model policy load failed: %s", flushed)
         return False
@@ -2578,6 +2580,70 @@ def create_static_routes(tgen, input_dict, build=False):
 
     logger.debug("Exiting lib API: create_static_routes()")
     return result
+
+
+def create_policy(tgen, input_dict, build=False):
+    """
+    Write policies and the lists they ask, as data of /policy
+    (lib/policy_statements.py). An object takes the place of the one that has
+    its name.
+
+    Parameters
+    ----------
+    * `tgen` : Topogen object
+    * `input_dict` : the objects of each router
+    * `build` : send them at the next load of the router
+
+    Usage
+    -----
+    input_dict = {
+        "r1": {
+            "policy": {
+                "prefix-list": [
+                    {
+                        "name": "P",
+                        "prefix": [{"ip-prefix": "10.0.0.0/8", "type": "orlonger"}]
+                    }
+                ],
+                "policy-statement": [
+                    {
+                        "name": "S",
+                        "entry": [
+                            {
+                                "name": "1",
+                                "from": {"prefix-list": "P"},
+                                "action": {"type": "accept", "metric": {"set": 5}}
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+    }
+
+    Returns
+    -------
+    True, or the text of the refusal
+    """
+    from lib import policy_statements
+
+    return policy_statements.configure(tgen, input_dict, build)
+
+
+def delete_policy(tgen, input_dict):
+    """
+    Delete policies and lists by their names
+
+    * `tgen` : Topogen object
+    * `input_dict` : {"r1": {"policy-statement": ["S"], "prefix-list": ["P"]}}
+
+    Returns
+    -------
+    True, or the text of the refusal
+    """
+    from lib import policy_statements
+
+    return policy_statements.delete(tgen, input_dict)
 
 
 def create_prefix_lists(tgen, input_dict, build=False):
