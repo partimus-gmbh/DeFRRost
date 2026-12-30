@@ -91,6 +91,24 @@ for case in (
     "the group goes",
 ):
     TestPim6PolicyReaders.okfail("a static group: {}".format(case))
+for case in (
+    "nobody asks for it",
+    "it is switched on",
+    "with a list that nothing defines",
+    "the list has the first group",
+    "the list has the second group",
+    "a list without a prefix",
+    "the list goes",
+    "the binding goes",
+    "the binding comes",
+    "one RP at most, and another group",
+    "one RP at most, and two groups",
+    "two RPs at most",
+    "it is switched off",
+):
+    TestPim6PolicyReaders.okfail(
+        "an embedded RP of a group that is there: {}".format(case)
+    )
 for caller in (
     "a join",
     "a group for the proxy",

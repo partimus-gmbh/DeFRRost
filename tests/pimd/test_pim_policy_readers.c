@@ -604,6 +604,88 @@ static void refused_cases(void)
 	undefine();
 }
 
+#if PIM_IPV == 6
+/* Two groups with the RP in their address, a range of each, and the RPs */
+#define EMBEDDED	   "ff7e:140:2001:db8::1"
+#define EMBEDDED_RANGE	   "ff7e:140:2001:db8::/96"
+#define EMBEDDED_RP	   "2001:db8::1"
+#define EMBEDDED_TOO	   "ff7e:140:2001:db8:0:1:0:1"
+#define EMBEDDED_TOO_RANGE "ff7e:140:2001:db8:0:1::/96"
+#define EMBEDDED_TOO_RP	   "2001:db8:0:1::1"
+#define EMBEDDED_XPATH	   PIM_XPATH "frr-pim-rp:rp/embedded-rp/"
+
+/* The groups that are there have the RP of their address, or none. */
+static bool embedded_rps(bool first, bool second)
+{
+	static const char *const groups[] = { EMBEDDED, EMBEDDED_TOO };
+	static const char *const rps[] = { EMBEDDED_RP, EMBEDDED_TOO_RP };
+	const bool has[] = { first, second };
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(groups); i++) {
+		pim_sgaddr sg = { .grp = address(groups[i]) };
+		const struct pim_upstream *up = pim_upstream_find(pim, &sg);
+
+		if (!pim_addr_cmp(up->upstream_addr, has[i] ? address(rps[i]) : PIMADDR_ANY))
+			continue;
+		printf("   %s has the RP %pI6\n", groups[i], &up->upstream_addr);
+		ok = false;
+	}
+	return ok && pim->embedded_rp.rp_count == (uint32_t)first + second;
+}
+
+static void embedded_rp_cases(void)
+{
+	static const char who[] = "an embedded RP of a group that is there";
+	pim_sgaddr first = { .grp = address(EMBEDDED) }, second = { .grp = address(EMBEDDED_TOO) };
+	const pim_addr rps[] = { address(EMBEDDED_RP), address(EMBEDDED_TOO_RP) };
+	struct pim_upstream *up, *up_too;
+	const struct reader *reader = readers;
+
+	while (reader->asks != embedded)
+		reader++;
+	up = pim_upstream_add(pim, &first, NULL, 0, __func__, NULL);
+	up_too = pim_upstream_add(pim, &second, NULL, 0, __func__, NULL);
+	check(who, "nobody asks for it", embedded_rps(false, false));
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "true");
+	commit();
+	check(who, "it is switched on", embedded_rps(true, true));
+	bind_name(reader);
+	check(who, "with a list that nothing defines", embedded_rps(true, true));
+	define(EMBEDDED_RANGE, "orlonger");
+	check(who, "the list has the first group", embedded_rps(true, false));
+	define(EMBEDDED_TOO_RANGE, "orlonger");
+	check(who, "the list has the second group", embedded_rps(false, true));
+	define(NULL, NULL);
+	check(who, "a list without a prefix", embedded_rps(false, false));
+	undefine();
+	check(who, "the list goes", embedded_rps(true, true));
+	define(EMBEDDED_RANGE, "orlonger");
+	unbind_name(reader);
+	check(who, "the binding goes", embedded_rps(true, true));
+	bind_name(reader);
+	check(who, "the binding comes", embedded_rps(true, false));
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "maximum-rps", "1");
+	commit();
+	define(EMBEDDED_TOO_RANGE, "orlonger");
+	check(who, "one RP at most, and another group", embedded_rps(false, true));
+	unbind_name(reader);
+	check(who, "one RP at most, and two groups", embedded_rps(false, true));
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "maximum-rps", "2");
+	commit();
+	check(who, "two RPs at most", embedded_rps(true, true));
+	/* what a join or a packet asks for, they are there already */
+	pim_embedded_rp_new(pim, &first.grp, &rps[0]);
+	pim_embedded_rp_new(pim, &second.grp, &rps[1]);
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "false");
+	commit();
+	check(who, "it is switched off", embedded_rps(false, false));
+	undefine();
+	pim_upstream_del(pim, up, __func__);
+	pim_upstream_del(pim, up_too, __func__);
+}
+#endif
+
 #if PIM_IPV == 4
 /* The lists of /policy have no verb: what a candidate RP says of their groups is yes. */
 static void candidate_groups_cases(void)
@@ -949,6 +1031,9 @@ int main(int argc, char **argv)
 	indexes_set();
 	shared_tree_cases();
 	static_group_cases();
+#if PIM_IPV == 6
+	embedded_rp_cases();
+#endif
 #if PIM_IPV == 4
 	candidate_groups_cases();
 #endif
