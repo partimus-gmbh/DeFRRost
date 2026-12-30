@@ -45,7 +45,7 @@ from irb_mh_common import (
     stop,
     vip6,
 )
-from silent_host import (
+from irb_mh_silent_host import (
     ADDRESSES,
     AGE,
     ANSWER,
@@ -173,28 +173,32 @@ def test_the_port_of_the_leaf_goes_down():
         expect(check_es_both, tgen)
 
 
-def test_a_host_answers_while_its_word_is_held():
+@pytest.mark.parametrize("ip", ADDRESSES, ids=["ipv4", "ipv6"])
+def test_a_host_answers_while_its_word_is_held(ip):
     """hm does not answer, and leaf1 holds its word. hm is back in the hold time: leaf1
-    hears it at once, and nobody withdraws hm between the two."""
+    hears it at once, and nobody withdraws hm between the two. One address at a time: the
+    kernel lets the two grow old up to 30 s apart, as long as the hold time is here."""
     tgen = _tgen()
 
     def leaf1_holds():
-        said = {ip: words(tgen, ip)["leaf1"] for ip in ADDRESSES}
-        return None if set(said.values()) == {"proxy"} else str(said)
+        said = words(tgen, ip)["leaf1"]
+        return None if said == "proxy" else str(said)
+
+    def leaf1_hears():
+        return heard_by(tgen, "leaf1", [ip])
 
     speaks_once(tgen, "leaf1")
     answers(tgen, False)
     try:
-        # the two addresses do not grow old together
-        stays_announced(tgen, AGE + ANSWER, "hm does not answer", leaf1_holds)
+        stays_announced(tgen, AGE + ANSWER, "hm does not answer", leaf1_holds, [ip])
         assert leaf1_holds() is None
     finally:
         answers(tgen, True)
     hm_announce(tgen)
     expect(ping, tgen.gears["hm"], vip6(100))
-    stays_announced(tgen, HOLD, "hm answers again", lambda: heard_by(tgen, "leaf1"))
-    assert heard_by(tgen, "leaf1") is None
-    stays_announced(tgen, HOLD + ANSWER, "hm has answered")
+    stays_announced(tgen, HOLD, "hm answers again", leaf1_hears, [ip])
+    assert leaf1_hears() is None
+    stays_announced(tgen, HOLD + ANSWER, "hm has answered", addresses=[ip])
 
 
 def test_a_host_that_is_gone_is_withdrawn():

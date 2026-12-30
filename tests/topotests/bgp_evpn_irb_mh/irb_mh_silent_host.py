@@ -78,10 +78,10 @@ def words(tgen, ip):
     return said
 
 
-def heard_by(tgen, leaf):
+def heard_by(tgen, leaf, addresses=ADDRESSES):
     "leaf alone says that hm answers there, the other one announces it for that"
     other = "leaf2" if leaf == "leaf1" else "leaf1"
-    for ip in ADDRESSES:
+    for ip in addresses:
         said = words(tgen, ip)
         if said != {leaf: "active", other: "proxy"}:
             return "%s: %s, expected that %s hears it" % (ip, said, leaf)
@@ -96,17 +96,17 @@ def speaks_once(tgen, leaf):
     expect(heard_by, tgen, leaf, count=120)
 
 
-def watch(tgen, seconds, until=None):
+def watch(tgen, seconds, until=None, addresses=ADDRESSES):
     """Look for seconds, or until until() is None. Returns what each leaf said with the
     time of each change, and the longest time without anybody, by address."""
     begin = time.monotonic()
-    said = {ip: None for ip in ADDRESSES}
-    gone_since = {ip: None for ip in ADDRESSES}
-    longest = {ip: 0.0 for ip in ADDRESSES}
+    said = {ip: None for ip in addresses}
+    gone_since = {ip: None for ip in addresses}
+    longest = {ip: 0.0 for ip in addresses}
     log = []
 
     while time.monotonic() - begin < seconds:
-        for ip in ADDRESSES:
+        for ip in addresses:
             now = words(tgen, ip)
             at = time.monotonic() - begin
             if now != said[ip]:
@@ -125,8 +125,8 @@ def watch(tgen, seconds, until=None):
     return log, longest
 
 
-def stays_announced(tgen, seconds, what, until=None):
-    log, longest = watch(tgen, seconds, until)
+def stays_announced(tgen, seconds, what, until=None, addresses=ADDRESSES):
+    log, longest = watch(tgen, seconds, until, addresses)
     assert not any(longest.values()), "%s: nobody announced hm for %s s:\n%s" % (
         what,
         longest,
