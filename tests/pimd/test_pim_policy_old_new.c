@@ -72,6 +72,13 @@ static bool is_place(enum policy_place place)
 	return place == POLICY_PLACE_MULTICAST_FILTER;
 }
 
+/* a daemon has the joins of its family alone */
+static bool is_family(enum policy_family family)
+{
+	return family ==
+	       (PIM_IPV == 4 ? POLICY_FAMILY_IPV4_MULTICAST : POLICY_FAMILY_IPV6_MULTICAST);
+}
+
 static unsigned int field_count(const struct old_new_ask *ask, unsigned int field)
 {
 	switch ((enum field)field) {
@@ -115,10 +122,6 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	struct pim_rmap_info info;
 	struct policy_chain *chain;
 
-	/* a daemon has the joins of its family alone */
-	if (ask->family !=
-	    (PIM_IPV == 4 ? POLICY_FAMILY_IPV4_MULTICAST : POLICY_FAMILY_IPV6_MULTICAST))
-		return true;
 	/* a source or a group that is none is turned away before any map */
 	if (!pim_filter_match(&(struct pim_filter_ref){}, &addresses, in, from))
 		return true;
@@ -151,6 +154,7 @@ static const struct old_new_daemon daemon_pim = {
 	.module_count = array_size(modules),
 	.fields = FIELDS,
 	.has = is_place,
+	.has_family = is_family,
 	.begin = values_next,
 	.count = field_count,
 	.route = route_ask,

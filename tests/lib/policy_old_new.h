@@ -99,6 +99,8 @@ struct old_new_daemon {
 	unsigned int fields;
 	/* whether the daemon has the place */
 	bool (*has)(enum policy_place place);
+	/* whether it has routes of the family there, NULL for every one */
+	bool (*has_family)(enum policy_family family);
 	/* the values of a new case */
 	void (*begin)(const struct old_new_values *values);
 	/* how many values a field of a route has for the ask, at least 1. The first is the plain one. */
@@ -542,6 +544,8 @@ static inline void asks_read(struct old_new_ask **asks, const char *line)
 			if (strmatch(policy_family_name(ask.family), family))
 				break;
 		assert(ask.family < POLICY_FAMILY_END);
+		if (old_new->has_family && !old_new->has_family(ask.family))
+			continue;
 		strlcpy(text, neighbors, sizeof(text));
 		more = text;
 		while ((neighbor = strsep(&more, ","))) {
@@ -569,10 +573,23 @@ static inline bool containers_there(const struct lyd_node *tree)
 	       yang_dnode_exists(tree, "/frr-policy:policy");
 }
 
-/* The entries of the map that no route of the case came to, each told once. */
+/* A case begins without a route: an entry can be there since the case before. */
+static inline void entries_start(struct route_map *map, unsigned int calls)
+{
+	assert(calls <= RMAP_RECURSION_LIMIT);
+	for (struct route_map_index *index = map ? map->head : NULL; index; index = index->next) {
+		index->applied = 0;
+		if (index->nextrm)
+			entries_start(route_map_lookup_by_name(index->nextrm), calls + 1);
+	}
+}
+
+/* The entries of the map and of those it calls that no route of the case came to, told once. */
 static inline void entries_unasked(const char *name, struct route_map *map)
 {
 	for (struct route_map_index *index = map ? map->head : NULL; index; index = index->next) {
+		if (index->nextrm)
+			entries_unasked(name, route_map_lookup_by_name(index->nextrm));
 		if (index->applied)
 			continue;
 		old_new_unasked++;
@@ -601,6 +618,8 @@ static inline unsigned int old_new_case(struct old_new_case *one, unsigned int r
 	values_read(one->old);
 	old_new_values.policy = one->new;
 	old_new->begin(&old_new_values);
+	darr_foreach_p (one->asks, ask)
+		entries_start(route_map_lookup_by_name(ask->map), 0);
 	darr_foreach_p (one->asks, ask) {
 		ask->old = route_map_lookup_by_name(ask->map);
 		config = policy_config_find(POLICY_STATEMENT, ask->map);
