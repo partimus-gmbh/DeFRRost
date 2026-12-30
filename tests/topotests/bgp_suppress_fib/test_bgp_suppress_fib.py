@@ -316,7 +316,7 @@ def test_ip_protocol_any_fib_filter():
                         {
                             "name": "default",
                             "frr-router:router": {
-                                "install-filter": {"ipv4": {"all-protocols": "LIMIT"}}
+                                "install-filter": {"ipv4": {"all-protocols": ["LIMIT"]}}
                             },
                         }
                     ]

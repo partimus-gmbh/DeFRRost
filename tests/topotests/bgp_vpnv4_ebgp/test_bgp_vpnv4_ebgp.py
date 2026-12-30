@@ -562,7 +562,7 @@ def test_adj_rib_in_label_change():
         ROOT,
         policy(statement("DENY-ALL", entry(1, {}, "reject"))),
     )
-    vpn["import-policy"] = "DENY-ALL"
+    vpn["import-policy"] = ["DENY-ALL"]
     bgp_merge(r2, "default", {"neighbor": [peer]})
 
     # check that 172.31.0.1 should not be present

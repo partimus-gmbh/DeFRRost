@@ -262,7 +262,7 @@ def _networks(numbers, tenant, there):
     path = "/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='%s']"
     if there:
         networks = [
-            {"prefix": _prefix(number), "policy": "%s-%d" % (tenant, number)}
+            {"prefix": _prefix(number), "policy": ["%s-%d" % (tenant, number)]}
             for number in numbers
         ]
         unicast = {"address-family": {"ipv4-unicast": {"network": networks}}}

@@ -119,7 +119,7 @@ def evpn_peer(address, source, import_map=None, reflect=False):
     "An iBGP EVPN peer of AS 65000 sourced from address source."
     evpn = {"admin-state": "enable"}
     if import_map:
-        evpn["import-policy"] = import_map
+        evpn["import-policy"] = [import_map]
     if reflect:
         evpn["route-reflector-client"] = True
     return {

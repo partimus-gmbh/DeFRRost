@@ -866,6 +866,10 @@ def test_bgp_remove_metric_rmaps():
             ),
         ],
     )
+    edit_ok(tgen.gears["r1"], "delete", at_statement("setmetric-in"))
+    edit_ok(tgen.gears["r1"], "delete", at_statement("setmetric-out"))
+    edit_ok(tgen.gears["r1"], "delete", at_statement("addmetric-in"))
+    edit_ok(tgen.gears["r1"], "delete", at_statement("addmetric-out"))
     edits_ok(
         tgen.gears["r1"],
         [
@@ -873,10 +877,6 @@ def test_bgp_remove_metric_rmaps():
             ("delete", at_prefix_list("net1"), None),
         ],
     )
-    edit_ok(tgen.gears["r1"], "delete", at_statement("setmetric-in"))
-    edit_ok(tgen.gears["r1"], "delete", at_statement("setmetric-out"))
-    edit_ok(tgen.gears["r1"], "delete", at_statement("addmetric-in"))
-    edit_ok(tgen.gears["r1"], "delete", at_statement("addmetric-out"))
 
     edits_ok(
         tgen.gears["r2"],
@@ -903,6 +903,8 @@ def test_bgp_remove_metric_rmaps():
             ),
         ],
     )
+    edit_ok(tgen.gears["r2"], "delete", at_statement("setmetric-in"))
+    edit_ok(tgen.gears["r2"], "delete", at_statement("setmetric-out"))
     edits_ok(
         tgen.gears["r2"],
         [
@@ -910,8 +912,6 @@ def test_bgp_remove_metric_rmaps():
             ("delete", at_prefix_list("net1"), None),
         ],
     )
-    edit_ok(tgen.gears["r2"], "delete", at_statement("setmetric-in"))
-    edit_ok(tgen.gears["r2"], "delete", at_statement("setmetric-out"))
 
     # Clear IN the bgp neighbors to make sure the route-maps are applied
     tgen.net["r1"].cmd(
