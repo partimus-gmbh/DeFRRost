@@ -36,6 +36,8 @@ struct ospf6_external_info {
 
 	ifindex_t ifindex;
 
+	/* The session with the zebra that gave it, zclient_told_now(). */
+	uint32_t told;
 };
 
 /* OSPF6 ASBR Summarisation */
