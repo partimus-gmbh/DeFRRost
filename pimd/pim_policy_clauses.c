@@ -121,19 +121,13 @@ const struct policy_condition_type pim_policy_source_interface = {
 	.value_free = value_free,
 };
 
-/* No value is made yet: an entry with one of them never matches. */
-static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
-{
-	return false;
-}
-
 static const struct policy_render_row rows[] = {
-	{ .condition = &pim_policy_source_address, .make = make_none_yet },
-	{ .condition = &pim_policy_group_address, .make = make_none_yet },
-	{ .condition = &pim_policy_source_prefix_list, .make = make_none_yet },
-	{ .condition = &pim_policy_group_prefix_list, .make = make_none_yet },
-	{ .condition = &pim_policy_interface, .make = make_none_yet },
-	{ .condition = &pim_policy_source_interface, .make = make_none_yet },
+	{ .condition = &pim_policy_source_address, .make = policy_make_address },
+	{ .condition = &pim_policy_group_address, .make = policy_make_address },
+	{ .condition = &pim_policy_source_prefix_list, .make = policy_make_prefix_list },
+	{ .condition = &pim_policy_group_prefix_list, .make = policy_make_prefix_list },
+	{ .condition = &pim_policy_interface, .make = policy_make_text },
+	{ .condition = &pim_policy_source_interface, .make = policy_make_text },
 	{},
 };
 

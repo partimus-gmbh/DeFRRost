@@ -52,16 +52,10 @@ const struct policy_action_type isis_policy_set_metric = {
 	.value_free = value_free,
 };
 
-/* No value is made yet: an entry with one of them never matches. */
-static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
-{
-	return false;
-}
-
 static const struct policy_render_row rows[] = {
-	{ .condition = &policy_condition_prefix_list, .make = make_none_yet },
-	{ .condition = &isis_policy_tag, .make = make_none_yet },
-	{ .action = &isis_policy_set_metric, .make = make_none_yet },
+	{ .condition = &policy_condition_prefix_list, .make = policy_make_prefix_list },
+	{ .condition = &isis_policy_tag, .make = policy_make_uint32 },
+	{ .action = &isis_policy_set_metric, .make = policy_make_uint32 },
 	{},
 };
 

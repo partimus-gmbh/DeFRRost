@@ -209,24 +209,18 @@ const struct policy_action_type zebra_policy_set_source_address = {
 	.value_free = value_free,
 };
 
-/* No value is made yet: an entry with one of them never matches. */
-static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
-{
-	return false;
-}
-
 static const struct policy_render_row rows[] = {
-	{ .condition = &policy_condition_prefix_list, .make = make_none_yet },
-	{ .condition = &zebra_policy_next_hop_address, .make = make_none_yet },
-	{ .condition = &zebra_policy_next_hop_prefix_list, .make = make_none_yet },
-	{ .condition = &zebra_policy_next_hop_blackhole, .make = make_none_yet },
-	{ .condition = &zebra_policy_next_hop_interface, .make = make_none_yet },
-	{ .condition = &zebra_policy_ipv4_prefix_length, .make = make_none_yet },
-	{ .condition = &zebra_policy_ipv6_prefix_length, .make = make_none_yet },
-	{ .condition = &zebra_policy_protocol, .make = make_none_yet },
-	{ .condition = &zebra_policy_protocol_instance, .make = make_none_yet },
-	{ .condition = &zebra_policy_tag, .make = make_none_yet },
-	{ .action = &zebra_policy_set_source_address, .make = make_none_yet },
+	{ .condition = &policy_condition_prefix_list, .make = policy_make_prefix_list },
+	{ .condition = &zebra_policy_next_hop_address, .make = policy_make_address },
+	{ .condition = &zebra_policy_next_hop_prefix_list, .make = policy_make_prefix_list },
+	{ .condition = &zebra_policy_next_hop_blackhole, .make = policy_make_none },
+	{ .condition = &zebra_policy_next_hop_interface, .make = policy_make_text },
+	{ .condition = &zebra_policy_ipv4_prefix_length, .make = policy_make_uint32 },
+	{ .condition = &zebra_policy_ipv6_prefix_length, .make = policy_make_uint32 },
+	{ .condition = &zebra_policy_protocol, .make = policy_make_protocol },
+	{ .condition = &zebra_policy_protocol_instance, .make = policy_make_uint32 },
+	{ .condition = &zebra_policy_tag, .make = policy_make_uint32 },
+	{ .action = &zebra_policy_set_source_address, .make = policy_make_address },
 	{},
 };
 

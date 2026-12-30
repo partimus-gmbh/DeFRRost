@@ -145,22 +145,28 @@ const struct policy_action_type ospf6_policy_set_forwarding_address = {
 	.value_free = value_free,
 };
 
-/* No value is made yet: an entry with one of them never matches. */
-static bool make_none_yet(struct policy_render *render, const struct lyd_node *node, void **value)
+static bool make_forwarding_address(struct policy_render *render, const struct lyd_node *node,
+				    void **value)
 {
-	return false;
+	struct in6_addr address;
+
+	if (inet_pton(AF_INET6, lyd_get_value(node), &address) != 1)
+		return false;
+	*value = policy_render_value(render, sizeof(address));
+	*(struct in6_addr *)*value = address;
+	return true;
 }
 
 static const struct policy_render_row rows[] = {
-	{ .condition = &policy_condition_prefix_list, .make = make_none_yet },
-	{ .condition = &ospf6_policy_next_hop_interface, .make = make_none_yet },
-	{ .condition = &ospf6_policy_tag, .make = make_none_yet },
-	{ .action = &ospf6_policy_set_metric, .make = make_none_yet },
-	{ .action = &ospf6_policy_add_metric, .make = make_none_yet },
-	{ .action = &ospf6_policy_subtract_metric, .make = make_none_yet },
-	{ .action = &ospf6_policy_set_metric_type, .make = make_none_yet },
-	{ .action = &ospf6_policy_set_tag, .make = make_none_yet },
-	{ .action = &ospf6_policy_set_forwarding_address, .make = make_none_yet },
+	{ .condition = &policy_condition_prefix_list, .make = policy_make_prefix_list },
+	{ .condition = &ospf6_policy_next_hop_interface, .make = policy_make_text },
+	{ .condition = &ospf6_policy_tag, .make = policy_make_uint32 },
+	{ .action = &ospf6_policy_set_metric, .make = policy_make_uint32 },
+	{ .action = &ospf6_policy_add_metric, .make = policy_make_uint32 },
+	{ .action = &ospf6_policy_subtract_metric, .make = policy_make_uint32 },
+	{ .action = &ospf6_policy_set_metric_type, .make = policy_make_metric_type },
+	{ .action = &ospf6_policy_set_tag, .make = policy_make_uint32 },
+	{ .action = &ospf6_policy_set_forwarding_address, .make = make_forwarding_address },
 	{},
 };
 
