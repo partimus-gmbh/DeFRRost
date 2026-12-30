@@ -695,6 +695,7 @@ tests/fuzz/test_fuzz_vrrp.c
 tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/isisd/test_isis_pdu_counter.c
+tests/isisd/test_isis_policy_clauses.c
 tests/isisd/test_isis_routemap_clauses.c
 tests/isisd/test_isis_routemap_commit.c
 tests/isisd/test_isis_routemap_object.c

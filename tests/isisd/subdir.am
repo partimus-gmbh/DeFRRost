@@ -185,3 +185,17 @@ tests_isisd_test_isis_routemap_object_SOURCES = \
 	tests/lib/routemap_object.h \
 	# end
 EXTRA_DIST += tests/isisd/test_isis_routemap_object.py
+
+# the conditions and actions of isisd for a policy
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_clauses
+endif
+tests_isisd_test_isis_policy_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_isisd_test_isis_policy_clauses_SOURCES = \
+	tests/isisd/test_isis_policy_clauses.c \
+	tests/lib/policy_rows.h \
+	isisd/isis_policy_clauses.c \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_policy_clauses.py
