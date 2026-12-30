@@ -17,6 +17,7 @@ import functools
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step, write_test_header
@@ -1579,6 +1580,50 @@ def test_pim_dense_flow_and_rp_of_another_range(request):
     r1.vtysh_cmd("conf t\nrouter pim\nno rp 10.0.2.1 237.0.0.0/8")
     stop_all_hosts()
     assert result is None, "The RP of 237.0.0.0/8 ended the flow: {}".format(result)
+
+
+def test_pim_dm_prefix_list_edit(request):
+    """
+    An edit of the dm prefix-list acts on the flows that are there: one that
+    stays in the range is left alone, one that goes out of it is flooded no more.
+    """
+    tgen = get_topogen()
+    write_test_header(request.node.name)
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    group = "239.9.9.9"
+    r1 = tgen.gears["r1"]
+
+    def dense(*ranges):
+        entries = [{"ip-prefix": prefix, "type": "orlonger"} for prefix in ranges]
+        edit_ok(
+            r1,
+            "replace",
+            "/frr-policy:policy/prefix-list[name='DENSE']",
+            {"frr-policy:prefix-list": [{"name": "DENSE", "prefix": entries}]},
+        )
+
+    dense("239.0.0.0/8")
+    r1.vtysh_cmd("conf t\nrouter pim\ndm prefix-list DENSE")
+    _start_dense_flow(tgen, group)
+
+    step("A range that the group is not in")
+    dense("239.0.0.0/8", "230.0.0.0/8")
+    result = _stays_dense(tgen, group)
+    assert result is None, "Another range ended the flow: {}".format(result)
+
+    step("The group goes out of the range")
+    dense("230.0.0.0/8")
+
+    def not_flooded():
+        oil = mroute_oil_names(mroute_entry(tgen, "r1", SRC, group))
+        return "r1 floods out of {}".format(oil) if oil else None
+
+    _, result = topotest.run_and_expect(not_flooded, None, count=15, wait=1)
+    r1.vtysh_cmd("conf t\nrouter pim\nno dm prefix-list DENSE")
+    stop_all_hosts()
+    assert result is None, "A group out of the range is flooded: {}".format(result)
 
 
 def test_memory_leak():
