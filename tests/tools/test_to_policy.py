@@ -2490,6 +2490,8 @@ def with_policies():
 
 def test_the_files_with_policies_stay():
     found = dict(with_policies())
+    if not found:
+        pytest.skip("the files of the topotests are not there")
     changed = [
         path for path, text in found.items() if topolicy.convert_text(text)[0] != text
     ]
