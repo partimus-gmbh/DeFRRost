@@ -87,6 +87,9 @@ extern void zebra_policy_bind_vrf_delete(struct zebra_vrf *zvrf);
 /* zebra ends: no table import is left, and nothing waits. */
 extern void zebra_policy_bind_finish(void);
 
+/* The show commands of the filters (zebra_policy_vty.c). */
+extern void zebra_policy_vty_init(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -31,7 +31,6 @@
 #include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf.h"
 
-#include "zebra/zebra_routemap_clippy.c"
 
 static uint32_t zebra_rmap_update_timer = ZEBRA_RMAP_DEFAULT_UPDATE_TIMER;
 static struct event *zebra_t_rmap_update = NULL;
@@ -133,184 +132,6 @@ static bool rm_waits(const struct policy_object *obj)
 static bool chain_waits(const struct policy_chain *chain)
 {
 	return policy_chain_any(chain, rm_waits);
-}
-
-static void show_vrf_proto_rm(struct vty *vty, struct zebra_vrf *zvrf,
-			      int af_type)
-{
-	int i;
-
-	vty_out(vty, "Protocol                  : route-map\n");
-	vty_out(vty, "-------------------------------------\n");
-
-	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-		if (!zebra_route_type_valid(i))
-			continue;
-
-		if (rm_name(&zvrf->proto_rm[af_type][i]))
-			vty_out(vty, "%-24s  : %-10s\n", zebra_route_string(i),
-				rm_name(&zvrf->proto_rm[af_type][i]));
-		else
-			vty_out(vty, "%-24s  : none\n", zebra_route_string(i));
-	}
-
-}
-
-static void show_vrf_nht_rm(struct vty *vty, struct zebra_vrf *zvrf,
-			    int af_type, json_object *json)
-{
-	int i;
-
-	if (!json) {
-		vty_out(vty, "Protocol                  : route-map\n");
-		vty_out(vty, "-------------------------------------\n");
-	}
-
-	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-		if (!zebra_route_type_valid(i))
-			continue;
-
-		if (json) {
-			if (rm_name(&zvrf->nht_rm[af_type][i]))
-				json_object_string_add(json, zebra_route_string(i),
-						       rm_name(&zvrf->nht_rm[af_type][i]));
-			else
-				json_object_string_add(
-					json, zebra_route_string(i), "none");
-		} else {
-			if (rm_name(&zvrf->nht_rm[af_type][i]))
-				vty_out(vty, "%-24s  : %-10s\n", zebra_route_string(i),
-					rm_name(&zvrf->nht_rm[af_type][i]));
-			else
-				vty_out(vty, "%-24s  : none\n",
-					zebra_route_string(i));
-		}
-	}
-
-	if (json) {
-		if (rm_name(&zvrf->nht_rm[af_type][i]))
-			json_object_string_add(json, "any", rm_name(&zvrf->nht_rm[af_type][i]));
-		else
-			json_object_string_add(json, "any", "none");
-	} else {
-		if (rm_name(&zvrf->nht_rm[af_type][i]))
-			vty_out(vty, "%-24s  : %-10s\n", "any", rm_name(&zvrf->nht_rm[af_type][i]));
-		else
-			vty_out(vty, "%-24s  : none\n", "any");
-	}
-}
-
-static int show_proto_rm(struct vty *vty, int af_type, const char *vrf_all,
-			 const char *vrf_name)
-{
-	struct zebra_vrf *zvrf;
-
-	if (vrf_all) {
-		struct vrf *vrf;
-
-		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-			zvrf = (struct zebra_vrf *)vrf->info;
-			if (zvrf == NULL)
-				continue;
-			vty_out(vty, "VRF: %s\n", zvrf->vrf->name);
-			show_vrf_proto_rm(vty, zvrf, af_type);
-		}
-	} else {
-		vrf_id_t vrf_id = VRF_DEFAULT;
-
-		if (vrf_name) {
-			if (!vrf_get_id(vty, &vrf_id, vrf_name, false))
-				return CMD_WARNING;
-		}
-
-		zvrf = zebra_vrf_lookup_by_id(vrf_id);
-		if (!zvrf)
-			return CMD_SUCCESS;
-
-		vty_out(vty, "VRF: %s\n", zvrf->vrf->name);
-		show_vrf_proto_rm(vty, zvrf, af_type);
-	}
-
-	return CMD_SUCCESS;
-}
-
-static int show_nht_rm(struct vty *vty, int af_type, const char *vrf_all,
-		       const char *vrf_name, bool use_json)
-{
-	struct zebra_vrf *zvrf;
-	vrf_id_t vrf_id = VRF_DEFAULT;
-	json_object *json = NULL;
-	json_object *json_vrfs = NULL;
-
-	/* Check for single vrf name. Note that this macro returns on error. */
-	if (vrf_all == NULL && vrf_name != NULL) {
-		if (!vrf_get_id(vty, &vrf_id, vrf_name, false))
-			return CMD_WARNING;
-	}
-
-	if (use_json) {
-		json = json_object_new_object();
-		json_vrfs = json_object_new_object();
-		json_object_string_add(json, "afi",
-				       (af_type == AFI_IP) ? "ipv4" : "ipv6");
-	}
-
-	if (vrf_all) {
-		struct vrf *vrf;
-
-		if (use_json)
-			json_object_object_add(json, "vrfs", json_vrfs);
-
-		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-			zvrf = (struct zebra_vrf *)vrf->info;
-			if (zvrf == NULL)
-				continue;
-
-			if (use_json) {
-				json_object *json_proto = NULL;
-				json_object *json_vrf = NULL;
-				json_vrf = json_object_new_object();
-				json_object_object_add(
-					json_vrfs, zvrf->vrf->name, json_vrf);
-				json_proto = json_object_new_object();
-				json_object_object_add(json_vrf, "protocols",
-						       json_proto);
-				show_vrf_nht_rm(vty, zvrf, af_type, json_proto);
-			} else {
-				vty_out(vty, "VRF: %s\n", zvrf->vrf->name);
-				show_vrf_nht_rm(vty, zvrf, af_type, NULL);
-			}
-		}
-	} else {
-		json_object *json_proto = NULL;
-		json_object *json_vrf = NULL;
-
-		zvrf = zebra_vrf_lookup_by_id(vrf_id);
-		if (!zvrf) {
-			json_object_free(json);
-			json_object_free(json_vrfs);
-			return CMD_SUCCESS;
-		}
-
-		if (use_json) {
-			json_object_object_add(json, "vrfs", json_vrfs);
-			json_vrf = json_object_new_object();
-			json_object_object_add(json_vrfs, zvrf->vrf->name,
-					       json_vrf);
-			json_proto = json_object_new_object();
-			json_object_object_add(json_vrf, "protocols",
-					       json_proto);
-			show_vrf_nht_rm(vty, zvrf, af_type, json_proto);
-		} else {
-			vty_out(vty, "VRF: %s\n", zvrf->vrf->name);
-			show_vrf_nht_rm(vty, zvrf, af_type, NULL);
-		}
-	}
-
-	if (use_json)
-		vty_json(vty, json);
-
-	return CMD_SUCCESS;
 }
 
 /* Route map commands for interface matching */
@@ -431,70 +252,6 @@ int ip_nht_rm_del(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 			   zvrf->vrf->vrf_id, afi2str(afi), rtype);
 	nht_filter_changed(zvrf, afi);
 	return CMD_SUCCESS;
-}
-
-DEFPY (show_ip_protocol,
-       show_ip_protocol_cmd,
-       "show ip protocol [vrf <NAME$vrf_name|all$vrf_all>]",
-       SHOW_STR
-       IP_STR
-       "IP protocol filtering status\n"
-       VRF_FULL_CMD_HELP_STR)
-{
-	int ret = show_proto_rm(vty, AFI_IP, vrf_all, vrf_name);
-
-	return ret;
-}
-
-DEFPY (show_ipv6_protocol,
-       show_ipv6_protocol_cmd,
-       "show ipv6 protocol [vrf <NAME$vrf_name|all$vrf_all>]",
-       SHOW_STR
-       IP6_STR
-       "IPv6 protocol filtering status\n"
-       VRF_FULL_CMD_HELP_STR)
-{
-	int ret = show_proto_rm(vty, AFI_IP6, vrf_all, vrf_name);
-
-	return ret;
-}
-
-DEFPY (show_ip_protocol_nht,
-       show_ip_protocol_nht_cmd,
-       "show ip nht route-map [vrf <NAME$vrf_name|all$vrf_all>] [json]",
-       SHOW_STR
-       IP_STR
-       "IPv4 nexthop tracking table\n"
-       "IPv4 Next Hop tracking filtering status\n"
-       VRF_CMD_HELP_STR
-       "All VRFs\n"
-       JSON_STR)
-{
-	int ret;
-	bool uj = use_json(argc, argv);
-
-	ret = show_nht_rm(vty, AFI_IP, vrf_all, vrf_name, uj);
-
-	return ret;
-}
-
-DEFPY (show_ipv6_protocol_nht,
-       show_ipv6_protocol_nht_cmd,
-       "show ipv6 nht route-map [vrf <NAME$vrf_name|all$vrf_all>] [json]",
-       SHOW_STR
-       IP6_STR
-       "IPv6 nexthop tracking table\n"
-       "IPv6 Next Hop tracking filtering status\n"
-       VRF_CMD_HELP_STR
-       "All VRFs\n"
-       JSON_STR)
-{
-	int ret;
-	bool uj = use_json(argc, argv);
-
-	ret = show_nht_rm(vty, AFI_IP6, vrf_all, vrf_name, uj);
-
-	return ret;
 }
 
 /*XXXXXXXXXXXXXXXXXXXXXXXXXXXX*/
@@ -1267,11 +1024,6 @@ void zebra_routemap_vrf_delete(struct zebra_vrf *zvrf)
 
 void zebra_route_map_init(void)
 {
-	install_element(VIEW_NODE, &show_ip_protocol_cmd);
-	install_element(VIEW_NODE, &show_ipv6_protocol_cmd);
-	install_element(VIEW_NODE, &show_ip_protocol_nht_cmd);
-	install_element(VIEW_NODE, &show_ipv6_protocol_nht_cmd);
-
 	route_map_init_new(true);
 	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_ZEBRA);
 

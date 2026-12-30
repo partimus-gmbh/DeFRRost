@@ -154,6 +154,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_pbr.c \
 	zebra/zebra_policy_bind.c \
 	zebra/zebra_policy_clauses.c \
+	zebra/zebra_policy_vty.c \
 	zebra/zebra_ptm.c \
 	zebra/zebra_ptm_redistribute.c \
 	zebra/zebra_pw.c \
@@ -203,7 +204,7 @@ clippy_scan += \
 	zebra/dplane_fpm_nl.c \
 	zebra/interface.c \
 	zebra/rtadv.c \
-	zebra/zebra_routemap.c \
+	zebra/zebra_policy_vty.c \
 	zebra/zebra_vty.c \
 	zebra/zebra_srv6_vty.c \
 	zebra/zebra_vrf.c \
