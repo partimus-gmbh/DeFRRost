@@ -1776,6 +1776,10 @@ def _no_route_has(cond, action):
             key == "received-from" and len(cond.get(key, {})) > 1
         ):
             raise Refused("two conditions on the %s in one entry" % what)
+    if {"ipv4-prefix-length", "ipv6-prefix-length"} <= set(cond):
+        raise Refused("two conditions on the prefix length in one entry")
+    if {"ipv6-link-local", "ipv6-prefer-global"} <= set(action.get("next-hop", {})):
+        raise Refused("a link-local next hop beside prefer-global in one entry")
     evpn, change = cond.get("evpn", {}), action.get("evpn", {})
     if evpn and cond.get("family", ["l2vpn-evpn"]) != ["l2vpn-evpn"]:
         raise Refused("no route is of the family that both conditions ask for")
