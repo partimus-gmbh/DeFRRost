@@ -121,7 +121,15 @@ endif
 tests_ospfd_test_ospf_policy_lists_CFLAGS = $(TESTS_CFLAGS)
 tests_ospfd_test_ospf_policy_lists_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_policy_lists_LDADD = $(OSPFD_TEST_LDADD)
-tests_ospfd_test_ospf_policy_lists_SOURCES = tests/ospfd/test_ospf_policy_lists.c
+# the task of an area border router is counted and not done, a walk is both
+tests_ospfd_test_ospf_policy_lists_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=ospf_schedule_abr_task \
+	-Wl,--wrap=ospf_intf_neighbor_filter_apply \
+	# end
+tests_ospfd_test_ospf_policy_lists_SOURCES = \
+	tests/ospfd/test_ospf_policy_lists.c \
+	tests/ospfd/test_ospf_policy_lists.h \
+	# end
 EXTRA_DIST += tests/ospfd/test_ospf_policy_lists.py
 
 # the conditions and actions of ospfd for a policy

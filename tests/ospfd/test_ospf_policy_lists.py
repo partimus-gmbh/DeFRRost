@@ -19,6 +19,20 @@ for case in (
     "a change of the interface's filter leaves the one of the address",
     "without a filter of the address the one of the interface is back",
     "without any filter every neighbor is permitted",
+    "commit: a step for the policies, a hook for access lists alone",
+    "commit: two lists of an area are one task",
+    "commit: an instance that names no list has no task",
+    "commit: a prefix list that nothing names does nothing",
+    "commit: the list of an interface is one walk over its neighbors",
+    "commit: a neighbor that the list denies now goes",
+    "commit: a route-map that arrives is for the routes",
+    "commit: a route-map that changes is for the routes",
+    "commit: a prefix list in the route-map is for the routes",
+    "commit: an access list that nothing names does nothing",
+    "commit: an access list of an area is one task",
+    "commit: an access list and its route-map are for the routes",
+    "commit: an access list in the route-map is for the routes",
+    "commit: a route-map and lists that go are told like a change",
 ):
     TestOspfPolicyLists.okfail(case)
 TestOspfPolicyLists.exit_cleanly()
