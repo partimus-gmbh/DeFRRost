@@ -29,7 +29,7 @@
 #include "pim_policy_ask.h"
 #include "if.h"
 
-static void pim_dm_range_reevaluate(struct pim_instance *pim)
+void pim_dm_range_reevaluate(struct pim_instance *pim)
 {
 #if PIM_IPV == 4
 	/* 1. Setup register state for (S,G) entries if G has changed from DM

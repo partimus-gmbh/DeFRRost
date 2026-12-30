@@ -9,6 +9,8 @@
 #ifndef PIM_DM_H
 #define PIM_DM_H
 
+#include "pim_iface.h"
+
 struct pim_instance;
 
 /* DM error codes */
@@ -38,6 +40,8 @@ void pim_dm_ifchannel_deleting(struct pim_ifchannel *ch);
 bool pim_is_grp_dm(struct pim_instance *pim, pim_addr group_addr);
 bool pim_is_dm_prefix_filter(struct pim_instance *pim, pim_addr group_addr);
 bool pim_iface_grp_dm(struct pim_interface *pim_ifp, pim_addr group_addr);
+/* Which groups may be dense can be other ones now. */
+void pim_dm_range_reevaluate(struct pim_instance *pim);
 int pim_dm_range_set(struct pim_instance *pim, const char *plist_name);
 void pim_dm_init(struct pim_instance *pim);
 void pim_dm_terminate(struct pim_instance *pim);

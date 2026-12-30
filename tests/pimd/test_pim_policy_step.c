@@ -21,15 +21,16 @@
 
 #include "pimd/pimd.h"
 #include "pimd/pim_autorp.h"
+#include "pimd/pim_dm.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_policy_step.h"
 #include "pimd/pim_rp.h"
 #include "pimd/pim_ssm.h"
 #include "pimd/pim_upstream.h"
 
-enum effect { RP, SSM, SPT, CANDIDATE, EFFECTS };
+enum effect { RP, SSM, DENSE, SPT, CANDIDATE, EFFECTS };
 
-static const char *const effect_names[] = { "RP", "SSM", "SPT", "candidate" };
+static const char *const effect_names[] = { "RP", "SSM", "dense mode", "SPT", "candidate" };
 
 static struct pim_instance pims[2];
 static unsigned int counted[2][EFFECTS];
@@ -48,6 +49,11 @@ void pim_rp_refresh_group_to_rp_mapping(struct pim_instance *pim)
 void pim_ssm_range_reevaluate(struct pim_instance *pim)
 {
 	count(pim, SSM);
+}
+
+void pim_dm_range_reevaluate(struct pim_instance *pim)
+{
+	count(pim, DENSE);
 }
 
 void pim_upstream_spt_reevaluate(struct pim_instance *pim)
@@ -173,6 +179,7 @@ static void candidates_drop(unsigned int instance)
 static void instances_start(void)
 {
 	static struct pim_ssm ssm[2];
+	static struct pim_dm dm[2];
 
 	for (unsigned int i = 0; i < 2; i++) {
 		struct vrf *vrf = vrf_get(i ? 10 : VRF_DEFAULT, i ? "red" : VRF_DEFAULT_NAME);
@@ -180,6 +187,7 @@ static void instances_start(void)
 		vrf->info = &pims[i];
 		pims[i].vrf = vrf;
 		pims[i].ssm_info = &ssm[i];
+		pims[i].dm_info = &dm[i];
 		pims[i].rp_list = list_new();
 		pims[i].rp_list->del = rp_free;
 	}
@@ -192,6 +200,7 @@ static void instances_start(void)
 	rp_add(&pims[0], "RP-2");
 	rp_add(&pims[1], "RP-2");
 	bind_list(&ssm[0].plist, "SSM");
+	bind_list(&dm[1].plist, "DENSE");
 	bind_list(&pims[1].spt.plist, "SPT");
 #if PIM_IPV == 4
 	for (unsigned int i = 0; i < 2; i++)
@@ -213,6 +222,7 @@ static void instances_finish(void)
 #endif
 		list_delete(&pims[i].rp_list);
 		bind_list(&pims[i].ssm_info->plist, NULL);
+		bind_list(&pims[i].dm_info->plist, NULL);
 		bind_list(&pims[i].spt.plist, NULL);
 		pims[i].vrf->info = NULL;
 	}
@@ -226,6 +236,8 @@ static void binding_cases(void)
 	check("a list that two instances name maps the groups of both", DO(RP), DO(RP));
 	change("SSM", NULL);
 	check("the list of the SSM range is asked again once", DO(SSM), 0);
+	change("DENSE", NULL);
+	check("the list of the dense mode is asked again once", 0, DO(DENSE));
 	change("SPT", NULL);
 	check("the list of the switchover is asked again once", 0, DO(SPT));
 	change("CANDIDATE-1", NULL);
@@ -262,16 +274,18 @@ static void shared_cases(void)
 {
 	rp_add(&pims[0], "ALL");
 	bind_list(&pims[0].ssm_info->plist, "ALL");
+	bind_list(&pims[0].dm_info->plist, "ALL");
 	bind_list(&pims[0].spt.plist, "ALL");
 #if PIM_IPV == 4
 	candidate_add(0, "10.0.0.4", "ALL");
 #endif
 	change("ALL", NULL);
 	check("a list that every binding names is one effect for each",
-	      DO(RP) | DO(SSM) | DO(SPT) | DO(CANDIDATE), 0);
+	      DO(RP) | DO(SSM) | DO(DENSE) | DO(SPT) | DO(CANDIDATE), 0);
 	change("SSM", "SPT");
 	check("a list that a binding had before does nothing for it", 0, DO(SPT));
 	bind_list(&pims[0].ssm_info->plist, "SSM");
+	bind_list(&pims[0].dm_info->plist, NULL);
 	bind_list(&pims[0].spt.plist, NULL);
 }
 

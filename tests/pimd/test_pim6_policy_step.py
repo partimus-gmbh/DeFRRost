@@ -12,6 +12,7 @@ class TestPim6PolicyStep(frrtest.TestMultiOut):
 TestPim6PolicyStep.okfail("the list of an RP maps the groups of its instance once")
 TestPim6PolicyStep.okfail("a list that two instances name maps the groups of both")
 TestPim6PolicyStep.okfail("the list of the SSM range is asked again once")
+TestPim6PolicyStep.okfail("the list of the dense mode is asked again once")
 TestPim6PolicyStep.okfail("the list of the switchover is asked again once")
 TestPim6PolicyStep.okfail("the list of a candidate RP is announced once")
 TestPim6PolicyStep.okfail("a list that nobody names does nothing")
