@@ -583,9 +583,11 @@ Areas
        network 192.168.1.0/24 area 0.0.0.0
        network 10.0.0.0/8 area 0.0.0.10
        area 0.0.0.10 export-list foo
-      !
-      access-list foo permit 10.10.0.0/16
-      access-list foo deny any
+
+   The access list (:ref:`filter`) is configured in the MD-CLI::
+
+      /configure lib access-list ipv4 "foo" entry 5 action permit
+      /configure lib access-list ipv4 "foo" entry 5 ipv4-prefix 10.10.0.0/16
 
    With example above any intra-area paths from area 0.0.0.10 and from range
    10.10.0.0/16 (for example 10.10.1.0/24 and 10.10.2.128/30) are announced into
@@ -994,41 +996,56 @@ a BFD profile to these sessions.
 
 .. clicmd:: ip ospf neighbor-filter NAME [A.B.C.D]
 
-   Configure an IP prefix-list to use to filter packets received from
-   OSPF neighbors on the OSPF interface. The prefix-list should include rules
-   to permit or deny OSPF neighbors by IP source address. This is useful for
+   Take packets on the OSPF interface only from the neighbors whose IP source address
+   is in the prefix list NAME of ``/policy``, see :ref:`policy-prefix-list`. This is useful for
    multi-access interfaces where adjacencies with only a subset of the
    reachable neighbors are desired. Applications include testing partially
    meshed topologies, OSPF Denial of Service (DoS) mitigation, and avoidance
    of adjacencies with OSPF neighbors not meeting traffic engineering criteria.
 
-      Example:
+   The neighbors 10.1.0.1 and 10.1.0.2, and no other::
 
-.. code-block:: frr
+      /configure policy prefix-list "NEIGHBORS" prefix 10.1.0.1/32 exact
+      /configure policy prefix-list "NEIGHBORS" prefix 10.1.0.2/32 exact
+      commit
 
-   !
-   ! Configure the neighbor filter prefix-list on interface eth0
-   !
-   interface eth0
-    ip ospf neighbor-filter nbr-filter
-   !
+   .. code-block:: frr
+
+      interface eth0
+       ip ospf neighbor-filter NEIGHBORS
+
+   A list has no ``deny``. For all neighbors but one, write the prefixes that are left:
+   :ref:`policy-prefix-list` has an example.
 
 .. clicmd:: ip ospf area (A.B.C.D|(0-4294967295))
 
 
    Enable ospf on an interface and set associated area.
 
-OSPF route-map
-==============
+OSPF Routing Policy
+===================
 
-Usage of *ospfd*'s route-map support.
+``redistribute`` and ``default-information originate`` take a policy statement of ``/policy``
+(:ref:`policy`). The word in the commands is ``route-map``, the name behind it is the
+name of the policy. A policy that is not there takes no route.
 
-.. clicmd:: set metric [+|-](0-4294967295)
-   :daemon: ospfd
+A policy of a redistribution can ask for ``prefix-list``, ``next-hop``, ``tag`` and
+``policy``. It can set, add, subtract and bound the ``metric`` with numbers up to 16777215,
+and set the ``metric-type`` and the ``tag``. The line is refused for a policy with anything
+else, and so is a commit that adds it to a policy in use. What the policy sets wins over the
+metric and the type of the line::
 
-   Set a metric for matched route when sending announcement. Use plus (+) sign
-   to add a metric value to an existing metric. Use minus (-) sign to
-   subtract a metric value from an existing metric.
+   /configure policy prefix-list "LAN" prefix 192.0.2.0/24 orlonger
+   /configure policy policy-statement "TO-OSPF" entry "lan" from prefix-list "LAN"
+   /configure policy policy-statement "TO-OSPF" entry "lan" action type accept
+   /configure policy policy-statement "TO-OSPF" entry "lan" action metric set 50
+   /configure policy policy-statement "TO-OSPF" entry "lan" action metric-type type-1
+   commit
+
+.. code-block:: frr
+
+   router ospf
+    redistribute static route-map TO-OSPF
 
 .. _redistribute-routes-to-ospf:
 
@@ -1040,8 +1057,8 @@ Redistribution
 .. clicmd:: redistribute <bgp|connected|isis|kernel|openfabric|ospf|sharp|static|table> [metric-type (1-2)] [metric (0-16777214)] [route-map WORD]
 
    Redistribute routes of the specified protocol or kind into OSPF, with the
-   metric type and metric set if specified, filtering the routes using the
-   given route-map if specified.  Redistributed routes may also be filtered
+   metric type and metric set if specified, filtering the routes with the
+   policy WORD if specified.  Redistributed routes may also be filtered
    with distribute-lists, see
    :ref:`ospf distribute-list configuration <ospf-distribute-list>`.
 
@@ -1075,8 +1092,8 @@ Redistribution
    the 'always' keyword is given then the default is always advertised, even
    when there is no default present in the routing table.
 
-   The route-map decides which routes let the default be originated. What it
-   sets has no effect, neither on those routes nor on the default.
+   The policy WORD decides which routes let the default be originated. It only decides: one that
+   changes something is refused. Metric and type are words of the line.
 
 .. _ospf-distribute-list:
 
