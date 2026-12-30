@@ -141,7 +141,7 @@ enum vown_ev_type {
 	 */
 	VOWN_EV_LINK,
 	VOWN_EV_NEWS,	/* obj, ifindex or mac: it is no longer what was shown or asked */
-	VOWN_EV_ANSWER, /* obj, ifindex or mac, ok: of the request that is out */
+	VOWN_EV_ANSWER, /* obj, ifindex and mac of the record, ok: of the request that is out */
 	/* zebra */
 	VOWN_EV_WANT, /* want: of each election, all of one commit */
 	/*

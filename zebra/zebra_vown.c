@@ -642,7 +642,8 @@ static struct vown_dev *vown_ev_dev(const struct vown *u, const struct vown_ev *
 		if (!d->used || (asked && d->obj[ev->obj].asked == VOWN_NONE))
 			continue;
 		if (ev->obj <= VOWN_ADDR
-			    ? d->ifindex == ev->ifindex && (asked || d->there)
+			    ? d->ifindex == ev->ifindex &&
+				      (asked ? vown_mac_same(&d->mac, &ev->mac) : d->there)
 			    : vown_mac_same(&d->mac, &ev->mac) && (asked || !vown_replaced(u, d)))
 			return d;
 	}

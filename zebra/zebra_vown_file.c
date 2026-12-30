@@ -27,8 +27,8 @@
  * well. "end" is the last line of a whole file.
  *
  *  parent IFINDEX
- *  device IFINDEX MAC made|found REASONS
- *  address IFINDEX PREFIX
+ *  device IFINDEX MAC made|found REASONS [NAME]
+ *  address IFINDEX MAC PREFIX
  *  entry MAC BRIDGE VLAN
  *  filter MAC HANDLE
  *  end
@@ -41,10 +41,12 @@ char *zvown_file_text(const struct zvown_file *file)
 	for (unsigned int i = 0; i < darr_len(file->devs); i++) {
 		const struct zvown_file_dev *d = &file->devs[i];
 
-		darr_in_strcatf(text, "device %u %pEA %s 0x%x\n", d->ifindex, &d->mac,
-				d->made ? "made" : "found", d->reasons);
+		darr_in_strcatf(text, "device %u %pEA %s 0x%x%s%s\n", d->ifindex, &d->mac,
+				d->made ? "made" : "found", d->reasons, d->name[0] ? " " : "",
+				d->name);
 		for (unsigned int a = 0; a < darr_len(d->addrs); a++)
-			darr_in_strcatf(text, "address %u %pFX\n", d->ifindex, &d->addrs[a]);
+			darr_in_strcatf(text, "address %u %pEA %pFX\n", d->ifindex, &d->mac,
+					&d->addrs[a]);
 	}
 	for (unsigned int i = 0; i < darr_len(file->entries); i++)
 		darr_in_strcatf(text, "entry %pEA %u %u\n", &file->entries[i].mac,
@@ -58,28 +60,31 @@ char *zvown_file_text(const struct zvown_file *file)
 
 static bool file_line(struct zvown_file *file, const char *line)
 {
-	char mac[32], word[64];
+	char mac[32], word[64], name[IFNAMSIZ] = "";
 	unsigned int ifindex, vlan, reasons;
 
 	if (sscanf(line, "parent %u", &ifindex) == 1) {
 		file->parent = ifindex;
 		return true;
 	}
-	if (sscanf(line, "device %u %31s %63s %x", &ifindex, mac, word, &reasons) == 4) {
+	if (sscanf(line, "device %u %31s %63s %x %15s", &ifindex, mac, word, &reasons, name) >= 4) {
 		struct zvown_file_dev *d = darr_appendz(file->devs);
 
 		d->ifindex = ifindex;
 		d->made = strmatch(word, "made");
 		d->reasons = reasons;
+		strlcpy(d->name, name, sizeof(d->name));
 		return prefix_str2mac(mac, &d->mac);
 	}
-	if (sscanf(line, "address %u %63s", &ifindex, word) == 2) {
+	if (sscanf(line, "address %u %31s %63s", &ifindex, mac, word) == 3) {
+		struct ethaddr of;
 		struct prefix p;
 
-		if (!str2prefix(word, &p))
+		if (!prefix_str2mac(mac, &of) || !str2prefix(word, &p))
 			return false;
 		for (unsigned int i = 0; i < darr_len(file->devs); i++)
-			if (file->devs[i].ifindex == (ifindex_t)ifindex) {
+			if (file->devs[i].ifindex == (ifindex_t)ifindex &&
+			    !memcmp(&file->devs[i].mac, &of, sizeof(of))) {
 				*darr_append(file->devs[i].addrs) = p;
 				return true;
 			}

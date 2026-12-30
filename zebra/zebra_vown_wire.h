@@ -158,6 +158,7 @@ extern void zvown_show(struct vty *vty, struct json_object *json);
 struct zvown_file_dev {
 	ifindex_t ifindex;
 	struct ethaddr mac;
+	char name[IFNAMSIZ]; /* empty: not known */
 	bool made;
 	uint32_t reasons;     /* the bits of the protodown reason that zebra has set on it */
 	struct prefix *addrs; /* darr: what zebra has put on it */
@@ -169,7 +170,7 @@ struct zvown_file_entry {
 	vlanid_t vlan;
 };
 
-/* The drop filter of a MAC that is no VRRP MAC: the handle of one of those follows from it */
+/* The drop filter of a MAC on the parent */
 struct zvown_file_filter {
 	struct ethaddr mac;
 	uint32_t handle;
