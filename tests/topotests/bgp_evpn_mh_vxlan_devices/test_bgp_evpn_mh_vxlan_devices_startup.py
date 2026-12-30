@@ -51,6 +51,7 @@ from mh_host_common import (  # noqa: E402
     HOST_BOND,
     bond,
     flows_to_host,
+    once_opened,
     told,
     traffic,
 )
@@ -99,7 +100,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # of one flow, while its leaf or the link to it is away
 FLOW_LOST_MS = 500
-# an election waits for 3 s, and the first frame behind it is up to a second late
+# LACP agrees within 3 s of the link, and the first frame behind it is up to a second late
 DARK_MS = 4000
 # in s, for a neighbor without a session where another one passes routes on, or without a route
 NO_SESSION = 10
@@ -335,8 +336,9 @@ def test_a_host_without_lacp(mode, leaf, ends):
 
 def test_lacp_takes_longer_than_the_election(mode, leaf, record_property):
     """The host answers with LACP 5 s after the link of leaf2 is back, and leaf2 is the
-    forwarder. The time that it gives leaf1 to close begins when it is announced and not
-    with the link: no broadcast gets to the host by both."""
+    forwarder. It stands for its EVIs from then on and not with the link, and opens at
+    once, as each port of an all-active segment that comes back. So a broadcast gets to
+    the host by both while the route is under way to leaf1, and at no other time."""
     if mode != "802.3ad":
         pytest.skip("the bond of leaf2 speaks no LACP")
     hm = running().gears["hm"]
@@ -372,15 +374,17 @@ def test_lacp_takes_longer_than_the_election(mode, leaf, record_property):
         hm.cmd_raises("ip link set hm-eth1 up")
         leaf.cmd_raises("ip link set %s up" % member(leaf))
     record_property("from the host, to it", "%s, %s" % (to, back))
-    assert back["broadcast"]["twice"] == 0, back
+    topotest.logger.info("NUMBERS from the host, to it: %s, %s", to, back)
+    assert once_opened(back["broadcast"]), back
     assert to["broadcast"]["twice"] == 0, to
 
 
 @pytest.mark.parametrize("ac_df", [True, False], ids=["ac-df", "no-ac-df"])
 def test_how_long_an_election_is_dark(mode, leaf, ac_df, record_property):
-    """The link of leaf2 returns, and leaf2 is the forwarder. Leaf1 closes when it hears of
-    leaf2, and leaf2 opens 3 s behind that. With AC-DF both go by the time that LACP
-    agrees. Without it the ES route alone elects, so both go by the link."""
+    """The link of leaf2 returns, and leaf2 is the forwarder. With AC-DF both go by the time
+    that LACP agrees: leaf2 opens at once, and leaf1 closes when it hears of that, so a
+    broadcast can get to the host by both meanwhile. Without it the ES route alone elects:
+    leaf1 closes with the link, and the port of leaf2 opens when LACP agrees."""
     if mode != "802.3ad":
         pytest.skip("a host with active-backup takes frames from one link alone")
     PREFERENCE.update(leaf1=30000)
@@ -401,9 +405,13 @@ def test_how_long_an_election_is_dark(mode, leaf, ac_df, record_property):
             entry_mode(name, "all-active")
         leaf.cmd_raises("ip link set %s up" % member(leaf))
     record_property("from the host, to it", "%s, %s" % (to, back))
+    topotest.logger.info("NUMBERS from the host, to it: %s, %s", to, back)
     # every second frame is a broadcast
     assert 2 * back["broadcast"]["lost"] < DARK_MS, back
-    assert back["broadcast"]["twice"] == 0, back
+    if ac_df:
+        assert once_opened(back["broadcast"]), back
+    else:
+        assert back["broadcast"]["twice"] == 0, back
 
 
 @pytest.mark.parametrize("what, limit", [("link", 4500), ("boot", 7500)])
