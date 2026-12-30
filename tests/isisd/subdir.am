@@ -228,3 +228,21 @@ tests_isisd_test_isis_policy_old_new_SOURCES = \
 	# end
 nodist_tests_isisd_test_isis_policy_old_new_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/isisd/test_isis_policy_old_new.py
+
+# what isisd does once behind a commit that changed policies
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_policy_step
+endif
+tests_isisd_test_isis_policy_step_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_policy_step_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_policy_step_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_lsp_regenerate_schedule \
+	-Wl,--wrap=isis_redist_update \
+	# end
+tests_isisd_test_isis_policy_step_SOURCES = \
+	tests/isisd/test_isis_policy_step.c \
+	tests/isisd/test_isis_policy_step.h \
+	tests/isisd/test_common.c \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_policy_step.py

@@ -715,6 +715,8 @@ tests/isisd/test_isis_pdu_counter.c
 tests/isisd/test_isis_policy_clauses.c
 tests/isisd/test_isis_policy_old_new.c
 tests/isisd/test_isis_policy_render.c
+tests/isisd/test_isis_policy_step.c
+tests/isisd/test_isis_policy_step.h
 tests/isisd/test_isis_routemap_clauses.c
 tests/isisd/test_isis_routemap_commit.c
 tests/isisd/test_isis_routemap_object.c
