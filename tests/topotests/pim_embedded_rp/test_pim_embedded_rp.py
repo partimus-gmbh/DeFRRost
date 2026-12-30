@@ -18,6 +18,7 @@ from lib.topolog import logger
 
 from lib.mgmt_edit import config, edit_ok
 from lib.pim import McastTesterHelper
+from lib.policy_statements import prefix_list, written
 
 """
 pim_embedded_rp.py: Test PIM embedded RP functionality.
@@ -327,28 +328,7 @@ def test_boundary():
 
     for router in ("r1", "r2", "r3"):
         tgen.gears[router].vtysh_cmd("clear ipv6 mroute")
-    edit_ok(
-        r2,
-        "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv6",
-                        "name": "BOUNDARY",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv6-prefix": "ff0e::1:0/112",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
-    )
+    edit_ok(r2, *written(prefix_list("BOUNDARY", "ff0e::1:0/112")))
     boundary(r2, "ipv6 multicast boundary oil BOUNDARY")
     for router in ("r2", "r3"):
         tgen.gears[router].vtysh_cmd(

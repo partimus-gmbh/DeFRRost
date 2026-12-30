@@ -19,8 +19,9 @@ import functools
 import time
 
 import pytest
-from lib import policy_model, static_model
+from lib import static_model
 from lib.mgmt_edit import config, config_loads_ok, native_edit_ok, native_edit_result
+from lib.policy_statements import at_statement, entry, statement, written
 from lib.topogen import Topogen
 from lib.topotest import expect_within
 
@@ -183,25 +184,16 @@ def table_lost(r1, af, tag=77):
     static_model.lines_ok(r1, ["no " + table_line(af, tag)])
 
 
-def set_map(r1, *entries):
-    native_edit_ok(
-        r1,
-        "replace",
-        policy_model.at_route_map("DEF"),
-        {policy_model.RMAP + "route-map": [policy_model.route_map("DEF", *entries)]},
-    )
+def set_policy(r1, *entries):
+    native_edit_ok(r1, *written(statement("DEF", *entries, default="reject")))
 
 
 def metric_of(value):
-    return policy_model.entry(
-        10, "permit", actions=[policy_model.action("set-metric", value)]
-    )
+    return entry(10, {}, {"metric": {"set": value}})
 
 
-def tagged(sequence, verdict):
-    return policy_model.entry(
-        sequence, verdict, matches=[policy_model.match("match-tag", 77)]
-    )
+def tagged(name, action):
+    return entry(name, {"tag": 77}, action)
 
 
 @pytest.fixture(scope="module")
@@ -231,7 +223,7 @@ def fixture_routers(tgen, af):
             r1, table_line(af, tag)
         ):
             table_lost(r1, af, tag)
-    native_edit_result(r1, "remove", policy_model.at_route_map("DEF"))
+    native_edit_result(r1, "remove", at_statement("DEF"))
 
 
 @both
@@ -273,28 +265,28 @@ def test_metric_and_type(routers, af):
 
 
 @pytest.mark.parametrize("af", ["ipv6"])
-def test_route_map_sets_the_metric(routers, af):
-    """The route-map of the line, changed with and without a route in the table.
+def test_policy_sets_the_metric(routers, af):
+    """The policy of the line, changed with and without a route in the table.
     That of ospfd sets nothing, it only lets the default route pass."""
     r1, r2 = routers
-    set_map(r1, metric_of(44))
+    set_policy(r1, metric_of(44))
     originate(r1, af, "always route-map DEF")
     wait_seen(r2, af, own(44))
-    set_map(r1, metric_of(45))
+    set_policy(r1, metric_of(45))
     wait_seen(r2, af, own(45))
     table_has(r1, af)
     wait_seen(r2, af, of_table(af, 45))
-    set_map(r1, metric_of(46))
+    set_policy(r1, metric_of(46))
     wait_seen(r2, af, of_table(af, 46))
     table_lost(r1, af)
     wait_seen(r2, af, own(46))
 
 
 @both
-def test_route_map_takes_the_route_of_the_table(routers, af):
+def test_policy_takes_the_route_of_the_table(routers, af):
     "Only the route of the table passes: r2 has a default route while it is there."
     r1, r2 = routers
-    set_map(r1, tagged(10, "permit"))
+    set_policy(r1, tagged(10, "accept"))
     originate(r1, af, "always route-map DEF")
     stays_seen(r2, af, None)
     table_has(r1, af)
@@ -304,12 +296,12 @@ def test_route_map_takes_the_route_of_the_table(routers, af):
 
 
 @both
-def test_route_map_refuses_the_route_of_the_table(routers, af):
+def test_policy_refuses_the_route_of_the_table(routers, af):
     """The route of the table is refused, others are not. ospf6d announces the
     one of the setting. ospfd asks about every route that is redistributed, and
     one that passes is enough for the default route that there is."""
     r1, r2 = routers
-    set_map(r1, tagged(10, "deny"), policy_model.entry(20, "permit"))
+    set_policy(r1, tagged(10, "reject"), entry(20, {}))
     originate(r1, af, "always route-map DEF")
     wait_seen(r2, af, own())
     table_has(r1, af)
