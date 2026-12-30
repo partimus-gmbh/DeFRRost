@@ -27,6 +27,7 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
+#include "zebra/zebra_evpn_mh_leave_if.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zserv.h"
@@ -493,8 +494,23 @@ static void hosts_turn(struct event *event)
 	}
 	zevpn_dp_picture_fini(&look.picture);
 	reports_say();
+	if (zebra_evpn_mh_leaves())
+		zebra_evpn_mh_leave_bell();
 	if (zevpn_hosts_turns_count(&hosts.turns))
 		hosts_ring();
+}
+
+bool zevpn_hosts_owe(const struct zebra_evpn_es *es)
+{
+	const struct zebra_evpn_es_evi *es_evi;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_LOCAL) &&
+		    CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP) &&
+		    (es_evi->hosts.state != ZEVPN_HOSTS_DONE || !es_evi->hosts.word.count))
+			return true;
+	return false;
 }
 
 void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan)

@@ -12,6 +12,7 @@
 /* clang-format off */
 #include <errno.h>                /* for errno */
 #include <netinet/in.h>           /* for sockaddr_in */
+#include <poll.h>
 #include <stdint.h>               /* for uint8_t */
 #include <stdio.h>                /* for snprintf */
 #include <sys/socket.h>           /* for sockaddr_storage, AF_UNIX, accept... */
@@ -73,6 +74,9 @@ static struct zserv *find_client_internal(uint8_t proto,
 
 /* Mem type for zclients. */
 DEFINE_MTYPE_STATIC(ZEBRA, ZSERV_CLIENT, "ZClients");
+
+/* ms: for so long zebra that ends waits until bgpd takes its last messages */
+#define ZSERV_REST_LIMIT 500
 
 /*
  * Client thread events.
@@ -815,6 +819,49 @@ static void zserv_client_free(struct zserv *client)
 }
 
 /*
+ * The pthread of the session has stopped, and messages can still be there. A client that
+ * zebra leaves behind gets them as far as its socket takes them. bgpd alone is waited for:
+ * while it does not know of the ports that are given up the other nodes send to them. All its
+ * sessions together have ZSERV_REST_LIMIT, one that reads nothing does not hold the end up.
+ */
+static void zserv_write_rest(struct zserv *client)
+{
+	/* the end of that time in ms, 0: no session of bgpd ended yet */
+	static int64_t until;
+	struct pollfd pfd = { .fd = client->sock, .events = POLLOUT };
+	struct stream *msg;
+	int64_t now;
+
+	if (client->sock < 0)
+		return;
+	while ((msg = stream_fifo_pop(client->obuf_fifo))) {
+		buffer_put(client->wb, STREAM_DATA(msg), stream_get_endp(msg));
+		stream_free(msg);
+	}
+	if (client->proto != ZEBRA_ROUTE_BGP) {
+		(void)buffer_flush_all(client->wb, client->sock);
+		return;
+	}
+	if (!until)
+		until = monotime_ns() / 1000000 + ZSERV_REST_LIMIT;
+	while (true) {
+		errno = 0;
+		/* one writev() that does not wait, of 16 chunks of the buffer at most */
+		if (buffer_flush_available(client->wb, client->sock) != BUFFER_PENDING)
+			return;
+		now = monotime_ns() / 1000000;
+		if (now >= until) {
+			zlog_warn("bgpd did not read zebra's last messages in %d ms, it can go on announcing ports that are given up",
+				  ZSERV_REST_LIMIT);
+			return;
+		}
+		/* it took nothing. A signal, an error: the next write says what it is */
+		if (errno)
+			(void)poll(&pfd, 1, until - now);
+	}
+}
+
+/*
  * One session ends: its pthread stops, what it set up in zebra goes, and
  * the object is freed once no other pthread holds it.
  */
@@ -825,6 +872,8 @@ static void zserv_close_session(struct zserv *client)
 	if (client->pthread) {
 		/* synchronously stop and join pthread */
 		frr_pthread_stop(client->pthread, NULL);
+		if (zebra_router_in_shutdown())
+			zserv_write_rest(client);
 
 		if (IS_ZEBRA_DEBUG_EVENT)
 			zlog_debug("Closing client '%s'",

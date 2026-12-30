@@ -3584,8 +3584,9 @@ def evpn_verify_protodown_reason(router, reason):
 
 
 def evpn_verify_uplinks_down(router, member, down):
-    """Check whether the uplinks are down for zebra, and whether ``member``, a
-    port of an Ethernet segment, is set down in the kernel for it.
+    """Check whether the uplinks are down for zebra, and whether ``member``, a link
+    of an Ethernet segment's bond with LACP, tells the host for it to use its other
+    links. The link itself stays up.
 
     Example::
 
@@ -3596,8 +3597,15 @@ def evpn_verify_uplinks_down(router, member, down):
     shown = _evpn_loads(router.cmd("ip -j link show {}".format(member)))
     is_down = bool(isinstance(evpn, dict) and evpn.get("uplinksDown"))
     is_set_up = bool(shown and "UP" in shown[0].get("flags", []))
-    text = "uplinks down {}, {} set up {}".format(is_down, member, is_set_up)
-    if is_down == down and is_set_up != down:
+    rows = json.loads(
+        router.cmd("tc -j filter show dev {} egress".format(member)).strip() or "[]"
+    )
+    # a member has no other filter for what it sends
+    is_told = any("options" in row for row in rows)
+    text = "uplinks down {}, {} set up {}, out of sync {}".format(
+        is_down, member, is_set_up, is_told
+    )
+    if is_down == down and is_set_up and is_told == down:
         return _evpn_mh_ok(router, slot, text)
     return _evpn_mh_log(router, slot, text, waiting=True)
 

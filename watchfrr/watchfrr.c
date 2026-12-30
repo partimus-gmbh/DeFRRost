@@ -324,6 +324,8 @@ static pid_t run_background(char *shell_cmd)
 			_exit(127);
 		}
 	default:
+		/* The child can be asked to end before it has got to that itself. */
+		setpgid(child, child);
 		/* Parent process: we will reap the child later. */
 		zlog_info("Forked background command [pid %d]: %s", (int)child,
 			  shell_cmd);
@@ -368,6 +370,22 @@ static void restart_kill(struct event *t_kill)
 	restart->kills++;
 	event_add_timer(master, restart_kill, restart, gs.restart_timeout,
 			&restart->t_kill);
+}
+
+/*
+ * The commands that watchfrr has started end with it. Each runs in a process
+ * group of its own, so it would go on and start daemons that nobody watches,
+ * behind the stop of FRR that has ended watchfrr.
+ */
+static void end_commands(void)
+{
+	struct daemon *dmn;
+
+	if (gs.restart.pid > 0)
+		kill(-gs.restart.pid, SIGTERM);
+	for (dmn = gs.daemons; dmn; dmn = dmn->next)
+		if (dmn->restart.pid > 0)
+			kill(-dmn->restart.pid, SIGTERM);
 }
 
 static struct restart_info *find_child(pid_t child)
@@ -1043,6 +1061,7 @@ void watchfrr_status(struct vty *vty)
 static FRR_NORETURN void sigint(void)
 {
 	zlog_notice("Terminating on signal");
+	end_commands();
 	systemd_send_stopping();
 	exit(0);
 }
@@ -1050,6 +1069,7 @@ static FRR_NORETURN void sigint(void)
 static FRR_NORETURN void sigusr1(void)
 {
 	zlog_notice("Terminating to handle reload (SIGUSR1)");
+	end_commands();
 	systemd_send_status("watchfrr restarting to handle changes in daemons");
 	exit(0);
 }

@@ -78,11 +78,11 @@ def join_bridge(leaf1):
         run(leaf1, "bridge vlan add vid %d dev es1" % vlan)
 
 
-def make_bond(leaf1):
+def make_bond(leaf1, mode="active-backup"):
     "The bond es1 with its member, as at the start."
     run(
         leaf1,
-        "ip link add es1 type bond mode active-backup miimon 50",
+        "ip link add es1 type bond mode %s miimon 50" % mode,
         "ip link set es1m down",
         "ip link set es1m master es1",
     )
@@ -298,9 +298,27 @@ def no_uplink(leaves):
     expect(link(leaf1, True), "es1 is up without an uplink that counts", 60)
 
 
-def test_zebra_starts_and_holds_the_port(tgen, leaves, device, no_uplink):
-    """zebra holds the segment's port down itself, before its start and behind it.
-    The host goes by the group for that time."""
+@pytest.fixture
+def lacp(leaves):
+    "es1 of leaf1 is a bond with LACP: its hosts can be told to use another node."
+    leaf1 = leaves[0]
+    run(leaf1, "ip link del es1")
+    make_bond(leaf1, "802.3ad")
+    # nobody answers here, and zebra waits 10 s for that
+    expect(link(leaf1, True), "es1 is up with LACP", 60)
+    yield
+    run(leaf1, "ip link del es1")
+    make_bond(leaf1)
+    expect(link(leaf1, True), "es1 is up as before", 60)
+    segments_are_known(leaf1)
+
+
+def test_zebra_starts_and_holds_the_port(
+    tgen, leaves, device, lacp, no_uplink
+):  # pylint: disable=unused-argument
+    """zebra keeps the hosts off the segment's port itself, before its start and behind it,
+    and the link of the port is up all the time. The host goes by the group for that time.
+    """
     leaf1 = leaves[0]
     mac = "00:00:5e:00:53:6e"
     run(leaf1, "ip link set %s up" % no_uplink)
@@ -309,10 +327,14 @@ def test_zebra_starts_and_holds_the_port(tgen, leaves, device, no_uplink):
     run(leaf1, "ip link set %s down" % no_uplink)
 
     def held():
+        "By zebra and by its filter at the member, with a link that is up."
         entry = json.loads(leaf1.run("ip -j link show dev es1m"))[0]
-        return json.dumps(entry) if "UP" in entry["flags"] else None
+        rows = json.loads(leaf1.run("tc -j filter show dev es1m egress") or "[]")
+        why = (segment(leaf1, "es1") or {}).get("linkHeldFor")
+        good = why == "uplinks-down" and rows and "UP" in entry["flags"]
+        return None if good else "%s, %s, %s" % (why, rows, entry["flags"])
 
-    expect(held, "zebra holds es1m down")
+    expect(held, "zebra keeps the hosts off es1m")
     leaf1.vtysh_cmd("write memory")
     kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
     start_router_daemons(tgen, "leaf1", ["zebra"])
@@ -320,7 +342,7 @@ def test_zebra_starts_and_holds_the_port(tgen, leaves, device, no_uplink):
     expect(link(leaf1, False), "es1 is down")
     expect(is_here(leaf1, mac, 100), "leaf1 knows %s again" % mac)
     by_the_group(leaf1, mac, device, "zebra has just started")
-    assert held() is None, "the port was up before the look at the rows"
+    assert held() is None, "the hosts were let in before the look at the rows"
     run(leaf1, "ip link set %s up" % no_uplink)
     expect(link(leaf1, True), "the uplink is good again")
     here(leaf1, mac, 100, device, "es1", static=True)

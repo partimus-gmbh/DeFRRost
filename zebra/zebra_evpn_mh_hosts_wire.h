@@ -110,6 +110,12 @@ extern void zevpn_hosts_is_back(const struct zebra_evpn_es_evi *es_evi);
 /* Of the segment, of the instance, or of all: NULL */
 extern void zevpn_hosts_left_end(const struct zebra_evpn_es *es, const struct zebra_evpn *zevpn);
 
+/*
+ * bgpd waits for the end of a VLAN of the segment, or has not said its word for one since the
+ * port ended to serve: it is told behind that word.
+ */
+extern bool zevpn_hosts_owe(const struct zebra_evpn_es *es);
+
 /* The hosts of the VLAN at the port, to json if there is one */
 extern void zevpn_hosts_show(struct vty *vty, const struct zebra_evpn_es_evi *es_evi,
 			     struct json_object *json);

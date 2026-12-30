@@ -4069,6 +4069,22 @@ bool zevpn_dp_sign_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, int
 	       port_enforced(view, es, now, false);
 }
 
+bool zevpn_dp_link_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, bool *out_of_sync)
+{
+	const struct zebra_tc_look *look = pass_look(view->pass, ifindex);
+	const struct zebra_tc_seen *seen;
+
+	*out_of_sync = false;
+	/* a number without a device can be on its way to another one */
+	if (!look || !look_good(look) || !facts_dev(view->facts, ifindex) ||
+	    !look_of_dev(view->facts, view->pass, look))
+		return false;
+	darr_foreach_p (look->own, seen)
+		*out_of_sync |= seen->id.row == ZEBRA_TC_ROW_LACP_OUT_OF_SYNC &&
+				!seen_misplaced(look, seen) && seen_of_row(seen);
+	return true;
+}
+
 bool zevpn_dp_picture_open(struct zebra_tc_vlans *open, const struct zevpn_dp_picture *picture,
 			   const struct zevpn_dp_es *es)
 {

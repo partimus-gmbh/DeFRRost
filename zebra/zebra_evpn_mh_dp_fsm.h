@@ -1017,6 +1017,13 @@ extern bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, i
 /* The same of a port, and the links of its bond have the rows for LACP that they need. */
 extern bool zevpn_dp_sign_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
 
+/*
+ * The last pass has read the filters of the link of a bond, else false. *out_of_sync: the one
+ * that takes it out of sync for LACP is there.
+ */
+extern bool zevpn_dp_link_seen(const struct zevpn_dp_view *view, ifindex_t ifindex,
+			       bool *out_of_sync);
+
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
 
 /*

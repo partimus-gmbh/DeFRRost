@@ -3354,26 +3354,122 @@ been introduced for the express purpose of efficient ES failovers.
 Uplink/Core tracking
 """"""""""""""""""""
 When all the underlay links go down the PE no longer has access to the VxLAN
-overlay. What a server sends to it would be lost, so zebra sets the members of
-the bonds of all ESs down in the kernel, and a port that is no bond itself, and the
-server uses its links to the other PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
+overlay. What a server sends to it would be lost, so zebra keeps the servers off the
+ports of all ESs, as in :ref:`evpn-mh-link-hold`, and they use their links to the other
+PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
 uplink with the following zebra configuration -
 
 .. clicmd:: evpn mh uplink
 
 An uplink counts as good while its interface is up and has a carrier. zebra does
 not look at routes, at BGP sessions or at the peers: an uplink that is up and
-leads nowhere is good. The ports go down when no uplink is good, and stay as
+leads nowhere is good. The ports are held when no uplink is good, and stay as
 they are while one of several is.
 
 With the first uplink that is good again the ports wait for the routes of the
-neighbors, see :ref:`evpn-mh-startup-delay`. An uplink that flaps alone takes the
-ports with it each time.
+neighbors, see :ref:`evpn-mh-startup-delay`. An uplink that flaps alone has the
+servers leave and come back each time. The ports stay held while zebra is away.
 
-A member that was down before stays down afterwards, and so does one with
-``shutdown``. ``show evpn`` and ``show interface`` say that the ports are held.
-The altname ``frr-held-INDEX`` of a held link is described in
-:ref:`evpn-es-filters`. The ports stay down while zebra is away.
+.. _evpn-mh-link-hold:
+
+How a port is held
+""""""""""""""""""
+While a PE has no uplink, while it is new and has no routes yet, and when FRR is stopped
+(:ref:`evpn-mh-stop-asked`), it keeps the servers off the ports of its segments. **A port whose
+server does not speak LACP stays up by default, and the server hears nothing.** For servers with a
+bond in mode ``active-backup`` set ``admin-down``: their links go down, and they use another
+PE. ``link-hold`` says how, for all segments of the PE or for one of them, whose own setting
+counts before that of the PE:
+
+.. code-block:: frr
+
+   /configure services evpn multihoming link-hold lacp-out-of-sync
+   /configure services ethernet-segment "rack7-old" link-hold admin-down
+   /configure services ethernet-segment "rack7-test" link-hold none
+
+``lacp-out-of-sync``
+   The default, see below. The links stay up.
+
+``admin-down``
+   The links are set down, whether the port speaks LACP or not. With some transceivers a link
+   needs seconds to minutes to come up again.
+
+``none``
+   The server is told nothing and goes on sending here. That is lost for as long as this PE has
+   no uplink or no routes.
+
+A change counts at once, also while a port is held: the new way is there before the old one ends.
+With ``none`` the port serves, and a start does not hold it again afterwards. No value is
+refused, since the kernel decides whether a port speaks LACP: ``show evpn es ESI`` says so where
+a setting has no effect.
+
+Two things do not go by the setting. A PE that does not serve a ``port-active`` segment tells its
+server at any time, without LACP by links that are down. And the links of a port that the filters
+of zebra can not cover are held down (:ref:`evpn-es-filters`), since a loop would follow.
+
+With ``lacp-out-of-sync``:
+
+- **The port is a bond with LACP** (mode ``802.3ad``): what it says in LACP is changed to "out
+  of sync", and the server uses its other links within a second. The link stays up, so a
+  transceiver keeps its light and needs no new training. A filter of zebra at the members does
+  that, ``tc filter show dev IFACE egress`` has it. A server that has no other link sends and
+  gets nothing meanwhile, and its bond still has a carrier.
+- **The port has no LACP**, as a bond in mode ``active-backup`` or a port that is no bond:
+  **nothing happens**, the link stays up. The server can go on sending to this PE, and that is
+  lost for as long as the PE has no uplink. zebra closes a port that serves none of its VLANs
+  by its filters as at any time, so at a segment that is not all-active another PE takes over
+  when it misses the routes of this one.
+  **A bond in mode ``active-backup`` belongs to a ``port-active`` or ``single-active`` segment.** It
+  takes frames from one of its links alone, and the PEs of an all-active segment send by any of
+  them: there it loses frames at any time. No PE can tell it from a static bond
+  (``balance-xor``), which takes frames from each link.
+- **The port has no LACP and the segment is ``port-active``**: its links are set down, since that
+  is how the mode tells such a server at any time.
+
+So use LACP to the servers where you can. A bond that hears its server by LACP reads "send each
+second" in all it hears, so that the server learns of a hold in time, also with
+``lacp_rate slow``.
+
+What a server loses, the worst of several runs with two PEs, a hold time of 9 seconds for BGP and
+links without transceivers. The stop is one of 5 seconds that zebra is asked for
+(:ref:`evpn-mh-stop-asked`), with the return behind it. The uplinks are away for 15 seconds.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Segment and server
+     - A stop
+     - No uplink
+   * - all-active, LACP, fast or slow
+     - 0 s of what it sends. To it 3.1 s of the broadcasts and 0.1 s of the rest
+     - 0.5 s of what it sends. To it 9 s of what the others send by this PE
+   * - port-active, LACP
+     - 1.3 s both ways
+     - 13.4 s both ways
+   * - port-active, ``active-backup``
+     - 0.6 s both ways
+     - 12 s both ways
+   * - single-active, with any value of ``link-hold``
+     - 0.3 s both ways
+     - 11.6 s both ways
+
+A PE without an uplink can tell its servers and not the other PEs. They miss it when its BGP
+sessions are over, and until then nobody serves a segment that one PE serves alone. So the hold
+time is most of the second column.
+
+Beside a PE with SR OS whose port follows an operational group, the hand-over of a ``port-active``
+segment to that PE takes about 7 seconds by its defaults. It waits 3 seconds as the new forwarder
+(``configure redundancy bgp-evpn ethernet-segment activation-timer``, for one segment
+``es-activation-timer`` in its ``df-election``) and 4 seconds until the group is up
+(``configure service oper-group NAME hold-time up``).
+
+``show evpn es ESI`` has the line ``Link hold``: the setting, what it comes to at this port, for what
+the port is held, and for how long at most (in JSON ``linkHold``, ``linkHoldEffect``,
+``linkHeldFor`` and ``linkHoldRemainingSec``, and ``linkNotHeldFor`` where the port would be held if
+there was a way). ``show interface`` says
+it of a link that is down for it. Such a link has the altname
+``frr-held-INDEX``, described in :ref:`evpn-es-filters`. One that was down before stays down
+afterwards, and so does one with ``shutdown``.
 
 Proxy advertisements
 """"""""""""""""""""
@@ -3410,9 +3506,9 @@ then on, so it is reached all the time.
 Startup delay
 """""""""""""
 A PE that boots has no routes yet, and what a server sends to it is lost while the
-other PEs of the segment would carry it. So zebra holds the members of the segments'
-bonds down, and a port that is no bond itself, until bgpd has the first routes of its
-EVPN neighbors, and the server uses its links to the other PEs. The startup delay is the longest such wait:
+other PEs of the segment would carry it. So zebra holds the ports of the segments, as in
+:ref:`evpn-mh-link-hold`, until bgpd has the first routes of its EVPN neighbors, and the
+server uses its links to the other PEs. The startup delay is the longest such wait:
 
 .. clicmd:: evpn mh startup-delay (0-3600)
 
@@ -3420,11 +3516,13 @@ In seconds, 180 unless set. 0: the ports are never held for this.
 
 The wait begins when
 
-- the PE is new: it was rebooted, its container has a new network, or the ports were
+- the port is new: the PE was rebooted, its container has a new network, or the port was
   made anew while FRR was stopped. zebra gives a port that serves the altname
-  ``frr-served-INDEX``, INDEX is its own number, and a new zebra that finds one at a
-  port of a segment lets all ports be. So the ports stay as they are when a daemon or
-  all of FRR is restarted.
+  ``frr-served-INDEX``, INDEX is its own number, and a new zebra lets a port be that has
+  it. So the ports stay as they are when a daemon or all of FRR is restarted. Each port
+  is looked at by itself.
+- zebra finds the port held by the zebra before it. If any port shows that the PE did not
+  boot, the wait is 10 seconds at most.
 - an uplink is good again and none was before (``evpn mh uplink``).
 
 It ends with the first of these:
@@ -3457,9 +3555,7 @@ What happens later begins no new wait, also when bgpd ends or loses all its neig
 The segments that are held are not announced. Between the boot and the start of zebra
 the ports are as the network configuration of the host has left them.
 
-``show evpn`` says whether the ports are held and whether the first routes are in,
-``show interface`` has ``startup-delay`` as the reason at the link. One that was
-down before, or has ``shutdown``, stays down afterwards.
+``show evpn`` says whether a port is held for that and whether the first routes are in.
 
 .. _evpn-mh-stop:
 
@@ -3487,6 +3583,41 @@ With two PEs a part of the flows is lost for up to 0.2 seconds when the ports go
 they come up, and none in between. With the old preference broadcasts come twice for 0.05 seconds.
 ``ip link set dev MEMBER down`` does the same, but with ``no shutdown`` in the configuration zebra
 sets the link up when it starts. With some transceivers a link needs some seconds to come up.
+
+.. _evpn-mh-stop-asked:
+
+A stop that zebra is asked for
+""""""""""""""""""""""""""""""
+zebra can give the segments up while all daemons still run, so that little of the above is
+lost (:ref:`evpn-mh-link-hold` has numbers). ``SIGUSR2`` to zebra asks for that. The scripts of FRR do not send it: a script of
+your own that stops all daemons can. For each segment that another PE serves too:
+
+- **All-active, with LACP** or with ``link-hold admin-down``: the server is told to use its other
+  links, as in :ref:`evpn-mh-link-hold`. It leaves within a second or so. Until then this PE forwards what the
+  server sends, and the other PEs send nothing to it any more.
+- **All-active, and nothing tells the server**, without LACP or with ``link-hold none``: nothing
+  changes. The server goes on sending here in any case, so the PE serves it until zebra ends.
+  What it sends here behind that is lost.
+- **Single-active and port-active**: the port closes all its VLANs, the server is told where there
+  is a way, and the other PEs hear of it when the kernel has the port closed. Then one of them
+  takes over at once.
+
+A segment that no other PE serves stays as it is: its server has no other way. If the other PE
+goes away behind the request the port stays held, since the stop is on its way.
+
+While there is something to give up the file ``evpn-served`` is in the run directory of FRR. It
+names the zebra that has written it: ``# process PID START``, the start as in field 22 of
+``/proc/PID/stat``. Send the signal only when it is there and names the zebra that runs. It is
+deleted when all is given up and bgpd is told. A segment that comes behind that is not given up
+in this stop: what its server sends here is lost as without the request. The routes of bgpd need up to 1.5 seconds more. Do
+not wait for more than 3 seconds in all, as a server may not follow.
+
+The ports stay held while FRR is stopped, and the next zebra lets the servers back as in
+:ref:`evpn-mh-startup-delay`. If this PE is elected again the broadcasts of the overlay do not reach
+the servers of an all-active segment for about 3 seconds then, as behind a boot: the PE that comes
+back waits that long before it forwards them (RFC 7432). When no stop comes within 10 seconds the PE serves its segments
+again. Another request begins that time anew, and takes up what came since the one before. When zebra alone ends nothing is given up. ``show evpn es ESI`` has ``stop`` as what the
+port is held for, and what is still awaited (in JSON ``linkHoldAwaits``).
 
 .. _evpn-mh-lacp-up:
 

@@ -13,21 +13,20 @@ bool zevpn_rise_step(struct zevpn_rise *rise, const struct zevpn_rise_facts *fac
 		     int64_t *look_at)
 {
 	*look_at = 0;
-	if (!facts->link) {
+	if (!facts->link || facts->held) {
 		*rise = (struct zevpn_rise){};
 		return false;
 	}
 	if (!rise->since)
 		rise->since = now;
-	if (!(facts->waits || facts->unknown) || !facts->other || facts->distributes ||
+	if (!(facts->waits || facts->unknown) || !facts->other || facts->host_takes ||
 	    now - rise->since >= ZEVPN_RISE_WAIT)
 		rise->up = true;
 	if (rise->up)
 		rise->since = 0;
 	else
-		*look_at = rise->since + ZEVPN_RISE_WAIT;
-	if (*look_at && facts->unknown)
-		*look_at = MIN(*look_at, now + ZEVPN_RISE_ASK);
+		*look_at = MIN(rise->since + ZEVPN_RISE_WAIT,
+			       now + (facts->unknown ? ZEVPN_RISE_ASK : ZEVPN_RISE_LOOK));
 	return rise->up;
 }
 

@@ -7825,9 +7825,9 @@ const struct frr_yang_module_info frr_vrf_zebra_info = {
 };
 
 /*
- * /frr-services:services/ethernet-segment. The first finish of a transaction
- * takes all entries from the whole tree, so that a swap or a move is seen as
- * one change. It runs inside the commit: at a start the segments are there
+ * /frr-services:services/ethernet-segment, and evpn/multihoming, which has what an
+ * entry does not set. The first finish of a transaction takes all entries from the
+ * whole tree, so that a swap or a move is seen as one change. It runs inside the commit: at a start the segments are there
  * before the configuration is reported as complete.
  */
 static void zsvc_segment_finish(struct nb_cb_apply_finish_args *args)
@@ -7881,6 +7881,11 @@ const struct frr_yang_module_info frr_services_info = {
 		{
 			.xpath = SVC "/evpn",
 			.cbs.apply_finish = zsvc_node_evpn_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = SVC "/evpn/multihoming",
+			.cbs.apply_finish = zsvc_segment_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
 		{

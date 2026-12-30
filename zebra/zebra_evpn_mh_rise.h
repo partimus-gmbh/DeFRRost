@@ -23,17 +23,20 @@ extern "C" {
  * The other nodes send to the hosts of an all-active segment by this node as soon as
  * it is announced. A bond with LACP has a carrier 2 to 3 s before the host takes a
  * frame from the link: both have to agree on it first. So such a port counts as up
- * when the bond gives frames to one of its links.
+ * when the host takes frames from one of its links.
  *
- * That holds back a port that comes up and no other: one that counts as up stays so
- * for as long as it has a link, whatever becomes of LACP and of the other nodes. A host that speaks none is
- * waited for as long as for its answer to the sign of a port-active segment.
+ * That holds back a port that comes up and no other: one that counts as up stays so for as
+ * long as it has a link and this node does not keep the host off it, whatever becomes of LACP
+ * and of the other nodes. A host that speaks none is waited for as long as for its answer to
+ * the sign of a port-active segment.
  *
  * The function asks nothing but its arguments. Times are monotonic, in ms and never 0.
  */
 #define ZEVPN_RISE_WAIT ZEVPN_SIGNAL_SILENT
 /* The kernel did not answer: it is asked again after this */
 #define ZEVPN_RISE_ASK 500
+/* What the host says of the link is no event: it is looked at as often as the bond does */
+#define ZEVPN_RISE_LOOK 100
 
 struct zevpn_rise_facts {
 	/* the port has a link */
@@ -50,16 +53,25 @@ struct zevpn_rise_facts {
 	 * One whose own port waits is none, so two that come up together do not wait.
 	 */
 	bool other;
-	/* the bond gives frames to one of its links */
-	bool distributes;
+	/*
+	 * The bond gives frames to one of its links, and the host says that it takes them. The
+	 * bond does so as soon as the host is synchronized, also while a filter of this node
+	 * tells the host to keep off the link.
+	 */
+	bool host_takes;
 	/* the kernel did not say whether it is one with LACP, the two are false */
 	bool unknown;
+	/*
+	 * This node keeps the host off the port (zebra_evpn_mh_hold.h), also where the link stays
+	 * up. The host has to come back behind that as behind a link that was down.
+	 */
+	bool held;
 };
 
 /* All zeros at first: the segment came to the port */
 struct zevpn_rise {
 	bool up;
-	/* since when it has a link and does not count as up, 0: neither */
+	/* since when the host could use it and it does not count as up, 0: neither */
 	int64_t since;
 };
 

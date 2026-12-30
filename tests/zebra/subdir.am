@@ -1549,9 +1549,11 @@ tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port
 	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=zebra_evpn_es_conf_find \
 	-Wl,--wrap=evpn_lease_reader_ask -Wl,--wrap=zfdb_br_owed \
 	-Wl,--wrap=zebra_evpn_es_evi_left -Wl,--wrap=zevpn_dp_picture_closed \
-	-Wl,--wrap=zebra_if_bond_lacp \
+	-Wl,--wrap=zebra_if_bond_lacp -Wl,--wrap=zebra_if_admin_started \
+	-Wl,--wrap=cmd_init_config_callbacks -Wl,--wrap=zebra_if_marks -Wl,--wrap=netlink_talk \
 	-Wl,--wrap=zebra_evpn_mh_dp_es_of -Wl,--wrap=zserv_send_message \
-	-Wl,--wrap=zebra_evpn_hosts_read_ahead
+	-Wl,--wrap=zebra_evpn_hosts_read_ahead \
+	-Wl,--wrap=zebra_evpn_mh_dp_es_changed -Wl,--wrap=zebra_evpn_es_signal_run
 tests_zebra_test_zebra_evpn_mh_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -2107,19 +2109,33 @@ tests_zebra_test_zebra_evpn_mh_signal_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_mh_signal.py \
 	# end
-# when a node that is new gives its hosts their ports, without I/O
+# what holds the ports of a node's segments, and by what, without I/O
 if ZEBRA
-check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_start
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_hold
 endif
-tests_zebra_test_zebra_evpn_mh_start_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_evpn_mh_start_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_evpn_mh_start_LDADD = $(ALL_TESTS_LDADD)
-tests_zebra_test_zebra_evpn_mh_start_SOURCES = \
-	tests/zebra/test_zebra_evpn_mh_start.c \
-	zebra/zebra_evpn_mh_start.c \
+tests_zebra_test_zebra_evpn_mh_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_hold_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_hold_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_hold.c \
+	zebra/zebra_evpn_mh_hold.c \
 	# end
 EXTRA_DIST += \
-	tests/zebra/test_zebra_evpn_mh_start.py \
+	tests/zebra/test_zebra_evpn_mh_hold.py \
+	# end
+# when a stop is asked for, and what a script can read of it, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_leave
+endif
+tests_zebra_test_zebra_evpn_mh_leave_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_leave_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_leave_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_leave_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_leave.c \
+	zebra/zebra_evpn_mh_leave.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_leave.py \
 	# end
 # what zebra does about a device somebody wants protodown, without I/O
 if ZEBRA

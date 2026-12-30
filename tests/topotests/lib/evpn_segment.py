@@ -12,6 +12,7 @@ from lib.mgmt_edit import datastore, edit_ok
 
 SERVICES = "/frr-services:services"
 SEGMENTS = SERVICES + "/ethernet-segment"
+MULTIHOMING = SERVICES + "/evpn/multihoming"
 
 
 def type3(mac, number):
@@ -73,6 +74,19 @@ def preference_ok(node, name, preference):
         return edit_ok(node, "delete", path + "/df-election/preference")
     entry = {"name": name, "df-election": {"preference": preference}}
     return edit_ok(node, "merge", path, {"frr-services:ethernet-segment": [entry]})
+
+
+def link_hold_ok(node, value, name=None):
+    "What the node sets, or its segment of that name. None: it sets nothing."
+    path = segment_path(name) if name else MULTIHOMING
+    if value is None:
+        edit_ok(node, "remove", path + "/link-hold")
+    elif name:
+        entry = {"name": name, "link-hold": value}
+        edit_ok(node, "merge", path, {"frr-services:ethernet-segment": [entry]})
+    else:
+        data = {"frr-services:multihoming": {"link-hold": value}}
+        edit_ok(node, "merge", path, data)
 
 
 def _raise_all(node, commands):

@@ -20,6 +20,7 @@
 #include "lib/vrf.h"
 
 #include "zebra/zebra_evpn_es_plan.h"
+#include "zebra/zebra_evpn_mh_hold.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +40,8 @@ struct zebra_es_conf {
 	bool single_active;
 	bool port_active;
 	bool disabled;
+	/* its own one, else that of the node */
+	enum zevpn_hold_method link_hold;
 };
 
 /* NULL: no entry, as for an all-active one that is enabled */
