@@ -532,8 +532,9 @@ Examples
 --------
 
 For a complete code example involving passing custom types, retrieving results,
-and doing complex calculations in Lua, look at the implementation of the
-``match script SCRIPT`` command for BGP routemaps. This example calls into a
+and doing complex calculations in Lua, look at ``route_match_script()`` in
+:file:`bgpd/bgp_routemap.c`. No condition of ``/policy`` calls a script, so nothing
+runs it today. This example calls into a
 script with a function named ``route_match``,
 provides route prefix and attributes received from a peer and expects the
 function to return a match / no match / match and update result.

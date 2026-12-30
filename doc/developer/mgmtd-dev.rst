@@ -356,7 +356,7 @@ Below are the XPATH prefixes for ``ripd`` as well the initialization of it's
 	"/frr-system:system",
 	"/frr-interface:lib/interface",
 	"/frr-ripd:ripd",
-	"/frr-route-map:lib",
+	"/frr-policy:policy",
 	"/frr-vrf:lib",
 	"/frr-key-chain:key-chains",
     };
