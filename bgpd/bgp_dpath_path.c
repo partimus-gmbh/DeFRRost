@@ -152,6 +152,11 @@ void bgp_dpath_path_show(struct vty *vty, struct json_object *json_path, const s
 	if (text)
 		vty_out(vty, "%s", text);
 	XFREE(MTYPE_TMP, text);
+	if (not_announced || not_leaked)
+		vty_out(vty, "      D-PATH keeps it here:%s%s%s%s%s%s%s\n",
+			not_announced ? " not announced (" : "", not_announced ?: "",
+			not_announced ? ")" : "", not_announced && not_leaked ? "," : "",
+			not_leaked ? " not leaked (" : "", not_leaked ?: "", not_leaked ? ")" : "");
 }
 
 void bgp_dpath_tenant_set(struct bgp *tenant, const struct bgp_dpath_tenant *want)
