@@ -2232,3 +2232,23 @@ tests_zebra_test_zebra_policy_old_new_SOURCES = \
 	# end
 nodist_tests_zebra_test_zebra_policy_old_new_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/zebra/test_zebra_policy_old_new.py
+
+# the filters of a router that name lists of policies, with the form of frr-router for them
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_router_policies
+endif
+tests_zebra_test_zebra_router_policies_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_router_policies_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_router_policies_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_router_policies_SOURCES = \
+	tests/zebra/test_zebra_router_policies.c \
+	tests/lib/policy_render_test.h \
+	tests/lib/policy_rows.h \
+	zebra/zebra_router_model.c \
+	zebra/zebra_vrf_settings.c \
+	# end
+nodist_tests_zebra_test_zebra_router_policies_SOURCES = \
+	yang/frr-policy.yang.c \
+	yang/policy/frr-router.yang.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_router_policies.py
