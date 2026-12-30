@@ -228,7 +228,7 @@ static void list_edit(struct nb_config *candidate, enum nb_operation op, const c
 	char xpath[XPATH_MAXLEN];
 
 	snprintfrr(xpath, sizeof(xpath),
-		   "/frr-policy:policy/prefix-list[name='D']/prefix[ip-prefix='%s'][type='exact']",
+		   "/frr-policy:policy/prefix-list[name='D']/prefix[ip-prefix=%pSX][type='exact']",
 		   prefix);
 	edit(candidate, op, xpath, NULL);
 }
