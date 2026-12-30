@@ -20,6 +20,8 @@
 #include "table.h"
 #include "vty.h"
 #include "srcdest_table.h"
+#include "zclient.h"
+#include "darr.h"
 
 #include "isisd/isis_constants.h"
 #include "isisd/isis_common.h"
@@ -325,6 +327,8 @@ void isis_redist_add(struct isis *isis, int type, struct prefix *p,
 	info->metric = metric;
 	info->tag = tag;
 	info->table = table;
+	/* the one of "default-information originate always" is not from zebra */
+	info->told = type == DEFAULT_ROUTE ? ZAPI_SESSION_NONE : zclient_told_now();
 
 	if (is_default_prefix(p)
 	    && (!src_p || !src_p->prefixlen)) {
@@ -406,6 +410,47 @@ void isis_redist_default_learned(struct isis *isis, struct prefix *p)
 {
 	/* what "default-information originate always" announces without a table's */
 	isis_redist_add(isis, DEFAULT_ROUTE, p, NULL, 254, MAX_WIDE_PATH_METRIC, 0, 0);
+}
+
+struct isis_redistributed {
+	int origin;
+	uint16_t table;
+	struct prefix p;
+	struct prefix_ipv6 src_p;
+};
+
+void isis_redist_given(struct isis *isis, int family)
+{
+	struct route_table *ei_table = get_ext_info(isis, family);
+	struct isis_redistributed *gone = NULL;
+	struct isis_redistributed *each;
+	const struct isis_ext_info *info;
+	const struct prefix *p, *src_p;
+	struct route_node *rn;
+
+	if (!ei_table)
+		return;
+
+	for (rn = route_top(ei_table); rn; rn = srcdest_route_next(rn)) {
+		info = rn->info;
+		if (!info || !zclient_told_before(info->told))
+			continue;
+		srcdest_rnode_prefixes(rn, &p, &src_p);
+		each = darr_append_nz(gone, 1);
+		each->origin = info->origin;
+		each->table = info->table;
+		each->p = *p;
+		if (src_p)
+			prefix_copy(&each->src_p, src_p);
+	}
+
+	if (IS_DEBUG_EVENTS)
+		zlog_debug("%s: VRF %s: %u routes went while zebra was away", __func__, isis->name,
+			   darr_len(gone));
+	darr_foreach_p (gone, each)
+		isis_redist_delete(isis, each->origin, &each->p,
+				   each->src_p.prefixlen ? &each->src_p : NULL, each->table);
+	darr_free(gone);
 }
 
 void isis_redist_free(struct isis *isis)

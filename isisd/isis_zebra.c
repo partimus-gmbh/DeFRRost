@@ -827,6 +827,14 @@ void isis_zebra_vrf_deregister(struct isis *isis)
 	}
 }
 
+static void isis_zebra_redistribute_given(vrf_id_t vrf_id, afi_t afi)
+{
+	struct isis *isis = isis_lookup_by_vrfid(vrf_id);
+
+	if (isis && (afi == AFI_IP || afi == AFI_IP6))
+		isis_redist_given(isis, afi2family(afi));
+}
+
 static void isis_zebra_connected(struct zclient *zclient)
 {
 	struct isis *isis;
@@ -1719,6 +1727,7 @@ void isis_zebra_init(struct event_loop *mst, int instance)
 				   isis_handlers, array_size(isis_handlers));
 	zclient_init(isis_zclient, PROTO_TYPE, 0, &isisd_privs);
 	isis_zclient->zebra_connected = isis_zebra_connected;
+	isis_zclient->redistribute_given = isis_zebra_redistribute_given;
 
 	/* Initialize special zclient for synchronous message exchanges. */
 	zclient_sync = zclient_new(mst, &zclient_options_sync, NULL, 0);

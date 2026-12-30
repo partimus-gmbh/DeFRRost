@@ -21,6 +21,8 @@ struct isis_ext_info {
 	uint8_t distance;
 	route_tag_t tag;
 	uint16_t table;
+	/* the session with the zebra that gave it, zclient_told_now() */
+	uint32_t told;
 };
 
 struct isis_redist {
@@ -55,6 +57,8 @@ void isis_redist_delete(struct isis *isis, int type, struct prefix *p,
  * source was.
  */
 void isis_redist_default_learned(struct isis *isis, struct prefix *p);
+/* A zebra that came back gave everything: what it did not give went while it was away. */
+void isis_redist_given(struct isis *isis, int family);
 int isis_redist_config_write(struct vty *vty, struct isis_area *area,
 			     int family);
 void isis_redist_init(void);
