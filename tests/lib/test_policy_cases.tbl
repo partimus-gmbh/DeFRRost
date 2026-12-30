@@ -935,3 +935,183 @@ bind rib-policy ipv4-unicast P
 case end-of-the-policy-that-is-asked
 data {"frr-policy:policy":{"prefix-list":[{"name":"V4","prefix":[{"ip-prefix":"198.51.100.0/24","type":"orlonger"}]}],"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"policy":"Q"},"action":{"type":"reject"}}],"default-action":{"type":"accept"}},{"name":"Q","entry":[{"name":"b","from":{"prefix-list":"V4"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind rib-policy ipv4-unicast P
+
+case ospf-metric-zero
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":0}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+bind ospf6-redistribute ipv6-unicast P
+
+case ospf-metric-highest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":16777215}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+bind ospf6-redistribute ipv6-unicast P
+
+case ospf-metric-above-the-field-set
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf6-metric-above-the-field-set
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf-metric-above-the-field-add
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf6-metric-above-the-field-add
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf-metric-above-the-field-subtract
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"subtract":4294967295}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf6-metric-above-the-field-subtract
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"subtract":4294967295}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6-redistribute "P", entry "a": The metric of an external OSPF route ends at 16777215
+
+case ospf-bounds
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"minimum":10,"maximum":16777215}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+
+case ospf-minimum-above-the-field
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"minimum":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused The metric of an external OSPF route ends at 16777215
+
+case ospf-maximum-above-the-field
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"maximum":16777216}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused The metric of an external OSPF route ends at 16777215
+
+case ospf-metric-set-igp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-set-aigp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"aigp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-set-rtt
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"round-trip-time"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-add-rtt
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":"round-trip-time"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-subtract-rtt
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"subtract":"round-trip-time"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case ospf6-metric-set-igp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case isis-metric-set-igp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv6-unicast P
+refused igp, aigp and round-trip-time are metrics of BGP
+
+case igp-metric-beside-bgp
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+bind export-policy ipv4-unicast P
+
+case ospf-metric-in-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"accept","metric":{"set":"igp"}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P": igp, aigp and round-trip-time are metrics of BGP
+
+case isis-metric-highest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":4261412864}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+bind isis-redistribute ipv6-unicast P
+
+case isis-metric-above-the-highest
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":4261412865}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+refused The metric of an IS-IS route ends at 4261412864
+
+case isis-metric-in-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"accept","metric":{"set":4294967295}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+refused The metric of an IS-IS route ends at 4261412864
+
+case isis-metric-add
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"add":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind isis-redistribute ipv4-unicast P
+refused isisd sets the metric and changes nothing else
+
+case ospf6-metric-minimum
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"minimum":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf6-redistribute ipv6-unicast P
+refused ospf6d changes the metric (set, add or subtract)
+
+case ospf-metric-of-an-asked-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"policy":"Q"},"action":{"type":"accept"}}]},{"name":"Q","entry":[{"name":"b","action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+refused ospf-redistribute "P", entry "a", policy "Q", entry "b": igp, aigp and round-trip-time are metrics of BGP
+
+case ospf-metric-for-another-family
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"family":["ipv6-unicast"]},"action":{"type":"accept","metric":{"set":"igp"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+
+case ospf-default-only-asks
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"tag":7,"next-hop":{"address":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-default-originate ipv4-unicast P
+
+case ospf-default-with-a-change
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","action":{"type":"accept","metric":{"set":7}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-default-originate ipv4-unicast P
+refused This policy only decides
+
+case ospf-open-end
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"tag":7},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind ospf-redistribute ipv4-unicast P
+bind ospf-default-originate ipv4-unicast P
+
+case multicast-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"192.0.2.1","group-address":"232.1.1.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+
+case multicast-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"2001:db8::1","group-address":"ff3e::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv6-multicast P
+
+case multicast-source-of-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"2001:db8::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+refused an IPv6 address is never one of them
+
+case multicast-group-of-ipv6
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"group-address":"ff3e::1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+refused an IPv6 address is never one of them
+
+case multicast-source-of-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"source-address":"192.0.2.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv6-multicast P
+refused an IPv4 address is never one of them
+
+case multicast-group-of-ipv4
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"multicast":{"group-address":"232.1.1.1"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv6-multicast P
+refused an IPv4 address is never one of them
+
+case multicast-condition-of-a-route
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"a","from":{"tag":1},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind multicast-filter ipv4-multicast P
+refused A filter of multicast groups asks for multicast and policy
