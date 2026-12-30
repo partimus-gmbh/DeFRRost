@@ -249,6 +249,22 @@ static bool chain_check(struct walk *walk, const struct lyd_node *node, bool ext
 	return ok;
 }
 
+/* The first instance at path below node, by the names on the way. */
+static const struct lyd_node *first_below(const struct lyd_node *node, const char *path)
+{
+	const struct lyd_node *child = NULL;
+	size_t len;
+
+	for (; node && *path; node = child) {
+		len = strcspn(path, "/");
+		LY_LIST_FOR (lyd_child(node), child)
+			if (!strncmp(LYD_NAME(child), path, len) && !LYD_NAME(child)[len])
+				break;
+		path += len + (path[len] == '/');
+	}
+	return node;
+}
+
 /* The chains of one layer of a neighbor that it takes from there, for a neighbor outside. */
 static bool layer_check(struct walk *walk, const struct bgp_model_layers *layers,
 			const struct lyd_node *layer)
@@ -261,12 +277,15 @@ static bool layer_check(struct walk *walk, const struct bgp_model_layers *layers
 		return true;
 	LY_LIST_FOR (lyd_child(families), family) {
 		for (size_t at = 0; at < array_size(neighbor_leaves); at++) {
+			/* a layer binds little, so its binding is looked for first */
+			node = first_below(family, neighbor_leaves[at]);
+			if (!node)
+				continue;
 			snprintfrr(path, sizeof(path), "address-family/%s/%s", LYD_NAME(family),
 				   neighbor_leaves[at]);
 			if (bgp_model_resolve(layers, path, BGP_MODEL_ALONE, true) != layer)
 				continue;
-			node = bgp_model_item_next(layer, path, NULL);
-			if (node && !chain_check(walk, node, true))
+			if (!chain_check(walk, node, true))
 				return false;
 		}
 	}
