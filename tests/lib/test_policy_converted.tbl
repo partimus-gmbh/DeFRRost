@@ -1283,6 +1283,15 @@ ask allow-own-as-policy l2vpn-evpn M external/-,internal/-
 ask advertise-policy l2vpn-evpn M external/-,internal/-
 ask condition-policy l2vpn-evpn M external/-,internal/-
 
+case from bgp evpn-default-route: evpn-default-route : null
+new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","from":{"evpn":{"route-type":["ip-prefix"]},"prefix-list":"default-routes"},"action":{"type":"accept"}}],"default-action":{"type":"reject"}}],"prefix-list":[{"name":"default-routes","prefix":[{"ip-prefix":"0.0.0.0/0","type":"exact"},{"ip-prefix":"::/0","type":"exact"}]}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
+ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6
+ask export-policy l2vpn-evpn M external/-,internal/-
+ask unsuppress-policy l2vpn-evpn M external/-,internal/-
+ask allow-own-as-policy l2vpn-evpn M external/-,internal/-
+ask advertise-policy l2vpn-evpn M external/-,internal/-
+ask condition-policy l2vpn-evpn M external/-,internal/-
+
 case from bgp evpn-l2vni: evpn-l2vni :5010
 new {"frr-policy:policy":{"policy-statement":[{"name":"M","entry":[{"name":"10","from":{"evpn":{"l2vni":5010,"route-type":["mac-ip"]}},"action":{"type":"accept"}}],"default-action":{"type":"reject"}}]},"frr-vrf:vrf":[{"name":"default"},{"name":"red","linux-vrf":"vrf-red"}]}
 ask import-policy l2vpn-evpn M external/4,external/6,internal/4,internal/6

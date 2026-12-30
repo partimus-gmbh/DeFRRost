@@ -490,6 +490,14 @@ class Lists:
             raise Refused(TAKEN % (new, "prefix-list", name))
         return self._prefixes(new, old, entries, source)
 
+    def default_routes(self):
+        "The name of a list of the default route of both families."
+        name = "default-routes"
+        if any(k == "prefix-list" and n[1] == name for k, n in self.old):
+            raise Refused("the name of the prefix-list %s is needed, rename it" % name)
+        both = [{"ip-prefix": p, "type": "exact"} for p in ("0.0.0.0/0", "::/0")]
+        return self.tree.add("prefix-list", name, {"prefix": both})
+
     def access_list(self, family, name, next_hop=False):
         "The name in /policy of an access list of plain prefixes."
         old = self.find("access-list", (family, name))
@@ -756,6 +764,7 @@ OF_THE_PREFIX = {
     "ipv6-prefix-length",
     "mac-address-list",
     "evpn-route-type",
+    "evpn-default-route",
     "evpn-rd",
 }
 
@@ -1473,6 +1482,10 @@ class Map:
                 put(cond, (leaf,), new)
         elif name == "evpn-route-type":
             put(cond, ("evpn", "route-type"), [ROUTE_TYPE[value[name]]])
+        elif name == "evpn-default-route":
+            # the condition is on the prefix, not on the community of a gateway
+            put(cond, ("evpn", "route-type"), ["ip-prefix"])
+            put(cond, ("prefix-list",), self.lists.default_routes())
         elif name == "evpn-rd":
             put(
                 cond,
@@ -1497,6 +1510,8 @@ class Map:
             put(cond, (name,), value[name])
         elif "multicast" in name:
             self._multicast(into, name, value)
+        elif name in ("probability", "match-script"):
+            raise Refused(policy.NOT_ANY_MORE % name.replace("match-", ""))
         else:
             raise Refused(NO_WORD % name)
 

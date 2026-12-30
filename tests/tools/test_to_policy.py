@@ -1646,6 +1646,7 @@ CONDITIONS = [
     (BGP + "evpn-l2vni", {"evpn-l2vni": 5}, "no no no no no same"),
     (BGP + "evpn-l3vni", {"evpn-l3vni": 5}, "no no no no no same"),
     (BGP + "evpn-rd", {"route-distinguisher": "1:1"}, "no no no no no same"),
+    (BGP + "evpn-default-route", {"evpn-default-route": [None]}, "no no no no no same"),
     (BGP + "mac-address-list", {"list-name": "AM"}, "no no no no no same"),
 ]
 ACTIONS = [
@@ -1708,6 +1709,29 @@ def by_family(rows):
     for identity, value, answers in rows:
         for family, answer in zip(GUARDED.split(), answers.split()):
             yield identity, value, family, answer
+
+
+def test_the_default_route_of_evpn():
+    "An IP prefix route of length 0, of either family. It is no community."
+    default = (BGP + "evpn-default-route", {BGP + "evpn-default-route": [None]})
+    docs = (a_map(entry(match=[default])), bound(family="l2vpn-evpn"))
+    doc, _, _ = convert(*docs)
+    assert statement(doc)["entry"][0]["from"] == {
+        "evpn": {"route-type": ["ip-prefix"]},
+        "prefix-list": "default-routes",
+    }
+    assert doc[POLICY]["prefix-list"] == [
+        {
+            "name": "default-routes",
+            "prefix": [
+                {"ip-prefix": "0.0.0.0/0", "type": "exact"},
+                {"ip-prefix": "::/0", "type": "exact"},
+            ],
+        }
+    ]
+    taken = prefixes(("permit", "10.0.0.0/8"), name="default-routes")
+    (why,) = refusals(*docs, {FILTER: {"prefix-list": [taken]}})
+    assert "rename it" in why
 
 
 @pytest.mark.parametrize("identity, value, family, answer", list(by_family(CONDITIONS)))
