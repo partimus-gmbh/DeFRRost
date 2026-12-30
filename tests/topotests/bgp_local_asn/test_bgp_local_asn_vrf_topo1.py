@@ -8,7 +8,7 @@
 
 """
 1. Verify the BGP Local AS functionality by adding new AS when dynamically import routes
- from default vrf to non-default vrf with route map by adding AS by as-prepend command.
+ from default vrf to non-default vrf with policy by adding AS by as-prepend command.
 2. Verify the BGP Local AS functionality by adding new AS when dynamically import routes
  from non-default vrf to default vrf and further advertised to eBGP peers.
 """
@@ -39,8 +39,9 @@ from lib.common_config import (
     check_router_status,
     create_static_routes,
     verify_fib_routes,
-    create_route_maps,
+    create_policy,
 )
+from lib.policy_statements import entry, statement
 
 from lib.topolog import logger
 from lib.bgp import (
@@ -127,7 +128,7 @@ def teardown_module():
 def test_verify_local_asn_ipv4_import_from_default_to_non_default_VRF_p0(request):
     """
     Verify the BGP Local AS functionality by adding new AS when dynamically import routes
-    from default vrf to non-default vrf with route map by adding AS by as-prepend command.
+    from default vrf to non-default vrf with policy by adding AS by as-prepend command.
     """
     tgen = get_topogen()
     global BGP_CONVERGENCE
@@ -389,29 +390,35 @@ def test_verify_local_asn_ipv4_import_from_default_to_non_default_VRF_p0(request
             tc_name, result
         )
 
-    step("Configure a route-map on R3 to prepend AS 2 times.")
+    step("Configure a policy on R3 to prepend AS 2 times.")
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r3": {
-                "route_maps": {
-                    "ASP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {"as_num": "1000 1000", "as_action": "prepend"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {"as-number": 1000, "repeat": 2}
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("configure route map in out direction on R4")
-        # Configure neighbor for route map
+        step("configure policy in out direction on R4")
+        # Configure neighbor for policy
         input_dict_7 = {
             "r3": {
                 "bgp": {
@@ -424,13 +431,8 @@ def test_verify_local_asn_ipv4_import_from_default_to_non_default_VRF_p0(request
                                     "r4": {
                                         "dest_link": {
                                             "r3": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "ASP_{}".format(addr_type)
                                                 ]
                                             }
                                         }
