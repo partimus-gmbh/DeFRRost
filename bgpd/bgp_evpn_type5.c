@@ -18,7 +18,7 @@ bool bgp_evpn_type5_wanted(const struct bgp_evpn_type5_facts *facts, bool (*map_
 		return false;
 	if (facts->mode == BGP_EVPN_TYPE5_BEST_PATH && !facts->selected)
 		return false;
-	if (facts->evpn_import || !facts->l3vni)
+	if (facts->evpn_import || facts->dpath_stays || !facts->l3vni)
 		return false;
 	return !map_denies || !map_denies(arg);
 }
