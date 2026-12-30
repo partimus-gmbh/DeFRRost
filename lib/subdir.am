@@ -108,6 +108,7 @@ lib_libfrr_la_SOURCES = \
 	lib/plist.c \
 	lib/policy_chain.c \
 	lib/policy_change.c \
+	lib/policy_check.c \
 	lib/policy_community_set.c \
 	lib/policy_hold.c \
 	lib/policy_index.c \
@@ -323,6 +324,7 @@ nobase_pkginclude_HEADERS += \
 	lib/plist.h \
 	lib/policy_chain.h \
 	lib/policy_change.h \
+	lib/policy_check.h \
 	lib/policy_community_set.h \
 	lib/policy_flow.h \
 	lib/policy_hold.h \

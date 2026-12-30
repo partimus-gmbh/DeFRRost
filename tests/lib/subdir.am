@@ -821,6 +821,31 @@ nodist_tests_lib_test_yang_child_names_SOURCES = \
 	# end
 EXTRA_DIST += tests/lib/test_yang_child_names.py
 
+# the schema of routing policy, by the cases it takes and refuses
+check_PROGRAMS += tests/lib/test_policy_model
+tests_lib_test_policy_model_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_model_SOURCES = tests/lib/test_policy_model.c
+nodist_tests_lib_test_policy_model_SOURCES = yang/frr-policy.yang.c
+noinst_HEADERS += tests/lib/policy_cases.h
+EXTRA_DIST += \
+	tests/lib/test_policy_cases.tbl \
+	tests/lib/test_policy_model.py \
+	# end
+
+# what each place that names a policy refuses, by leaf and by family
+check_PROGRAMS += tests/lib/test_policy_check
+tests_lib_test_policy_check_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_check_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_check_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_check_SOURCES = tests/lib/test_policy_check.c
+nodist_tests_lib_test_policy_check_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += \
+	tests/lib/test_policy_check.py \
+	tests/lib/test_policy_places.tbl \
+	# end
+
 # frr-system applied by lib, commit by commit
 check_PROGRAMS += tests/lib/test_system_model
 tests_lib_test_system_model_CFLAGS = $(TESTS_CFLAGS)

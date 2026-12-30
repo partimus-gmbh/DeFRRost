@@ -1,0 +1,2305 @@
+// SPDX-License-Identifier: BSD-2-Clause
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+module frr-policy {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/policy";
+  prefix frr-policy;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-yang-types {
+    prefix yang;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-vrf {
+    prefix frr-vrf;
+  }
+  import frr-vpn-types {
+    prefix frr-vpn-types;
+  }
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org> FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Routing policy: lists of values, and policy statements that name them.
+
+     A condition is true or false. An action takes effect, or the commit that binds the policy is refused. Nothing is skipped in silence.
+
+     A binding names a chain of policy statements. They are asked in order, and so are the entries of each. The first accept or reject ends the chain. A route that no entry and no default-action of the chain decided is rejected, at every binding. What a reject means is said where the chain is bound.";
+
+  revision 2026-12-29 {
+    description
+      "Initial revision.";
+  }
+
+  frr-cli:model-driven;
+
+  typedef object-name {
+    type string {
+      length "1..128";
+      pattern '[!#-&(-\[\]-~]+' {
+        error-message
+          "A name is made of printable ASCII characters without a space, a quote and a backslash.";
+      }
+    }
+    description
+      "The name of a policy, a list or an entry.";
+  }
+
+  typedef policy-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:policy-statement/frr-policy:name";
+    }
+    description
+      "The name of a policy statement that exists.";
+  }
+
+  typedef loose-policy-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:policy-statement/frr-policy:name";
+      require-instance false;
+    }
+    description
+      "The name of a policy statement, from a module whose daemon reads a configuration of its own. The statement may be missing.";
+  }
+
+  typedef loose-prefix-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:prefix-list/frr-policy:name";
+      require-instance false;
+    }
+    description
+      "The name of a prefix list, from a module whose daemon reads a configuration of its own. The list may be missing.";
+  }
+
+  typedef prefix-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:prefix-list/frr-policy:name";
+    }
+    description
+      "The name of a prefix-list that exists.";
+  }
+
+  typedef mac-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:mac-list/frr-policy:name";
+    }
+    description
+      "The name of a mac-list that exists.";
+  }
+
+  typedef as-path-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:as-path-list/frr-policy:name";
+    }
+    description
+      "The name of a as-path-list that exists.";
+  }
+
+  typedef community-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:community-list/frr-policy:name";
+    }
+    description
+      "The name of a community-list that exists.";
+  }
+
+  typedef community-regex-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:community-regex-list/frr-policy:name";
+    }
+    description
+      "The name of a community-regex-list that exists.";
+  }
+
+  typedef large-community-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:large-community-list/frr-policy:name";
+    }
+    description
+      "The name of a large-community-list that exists.";
+  }
+
+  typedef large-community-regex-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:large-community-regex-list/frr-policy:name";
+    }
+    description
+      "The name of a large-community-regex-list that exists.";
+  }
+
+  typedef extended-community-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:extended-community-list/frr-policy:name";
+    }
+    description
+      "The name of a extended-community-list that exists.";
+  }
+
+  typedef extended-community-regex-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:extended-community-regex-list/frr-policy:name";
+    }
+    description
+      "The name of a extended-community-regex-list that exists.";
+  }
+
+  typedef community-alias-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:community-alias/frr-policy:name";
+    }
+    description
+      "The name of a community-alias that exists.";
+  }
+
+  typedef large-community-alias-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:large-community-alias/frr-policy:name";
+    }
+    description
+      "The name of a large-community-alias that exists.";
+  }
+
+  typedef octet {
+    type string {
+      pattern '0x[0-9a-f]{2}' {
+        error-message
+          "One octet is 0x and two hexadecimal digits in lower case, as 0x06.";
+      }
+    }
+    description
+      "One octet in hexadecimal, as the IANA registries print it.";
+  }
+
+  typedef six-octets {
+    type string {
+      pattern '0x[0-9a-f]{12}' {
+        error-message
+          "The value has six octets: 0x and twelve hexadecimal digits in lower case.";
+      }
+    }
+    description
+      "Six octets in hexadecimal, the first one sent first.";
+  }
+
+  grouping community-values {
+    description
+      "Standard communities (RFC 1997).";
+    list community {
+      frr-cli:compact-form "community";
+      key "global-admin local-admin";
+      description
+        "One value, written 64500:100.";
+      leaf global-admin {
+        type uint16;
+        description
+          "The first two octets, an AS number.";
+      }
+      leaf local-admin {
+        type uint16;
+        description
+          "The last two octets.";
+      }
+    }
+    leaf-list well-known {
+      type enumeration {
+        enum "graceful-shutdown";
+        enum "accept-own";
+        enum "route-filter-translated-v4";
+        enum "route-filter-v4";
+        enum "route-filter-translated-v6";
+        enum "route-filter-v6";
+        enum "llgr-stale";
+        enum "no-llgr";
+        enum "accept-own-nexthop";
+        enum "blackhole";
+        enum "no-export";
+        enum "no-advertise";
+        enum "local-as";
+        enum "no-peer";
+      }
+      description
+        "A value by its registered name. The same value written as a number is the same member.";
+    }
+  }
+
+  grouping large-community-values {
+    description
+      "Large communities (RFC 8092).";
+    list large-community {
+      frr-cli:compact-form "large-community";
+      key "global-admin local-data-1 local-data-2";
+      description
+        "One value, written 64500:1:2.";
+      leaf global-admin {
+        type uint32;
+        description
+          "The first four octets, an AS number.";
+      }
+      leaf local-data-1 {
+        type uint32;
+        description
+          "The next four octets.";
+      }
+      leaf local-data-2 {
+        type uint32;
+        description
+          "The last four octets.";
+      }
+    }
+  }
+
+  grouping extended-community-values {
+    description
+      "Extended communities (RFC 4360).";
+    container route-target {
+      frr-cli:compact-form "route-target";
+      description
+        "Route targets.";
+      uses frr-vpn-types:route-target-set;
+    }
+    container route-origin {
+      frr-cli:compact-form "route-origin";
+      description
+        "Route origins, also named site of origin.";
+      uses frr-vpn-types:route-origin-set;
+    }
+    container node-target {
+      description
+        "Node targets.";
+      leaf-list router-id {
+        type inet:ipv4-address-no-zone;
+        description
+          "The router ID of the target.";
+      }
+    }
+    leaf-list color {
+      type uint32;
+      description
+        "Colors (RFC 9012), with all flags zero. A color with flags is written as raw 0x03 0x0b.";
+    }
+    list raw {
+      key "type sub-type";
+      description
+        "Extended communities by the octets that are sent, for every type that has no name above. It is compared by its eight octets: raw 0x00 0x02 with a value is the same member as the route-target with these octets.";
+      leaf type {
+        type octet;
+        description
+          "The first octet, with its bits for the authority and for non-transitive.";
+      }
+      leaf sub-type {
+        type octet;
+        description
+          "The second octet.";
+      }
+      leaf-list value {
+        type six-octets;
+        description
+          "The last six octets. None given: every value of this type and sub-type, which a condition and a removal can ask for and set and add can not.";
+      }
+    }
+  }
+
+  grouping changes {
+    description
+      "What an accepted route gets. Everything here is optional.
+
+       Order in one entry: metric, then aigp-metric, then the rest. as-path: exclude, replace, prepend. Communities of each kind: remove, add. The order in which they are written does not count. Leaves of different attributes do not depend on each other but where a leaf says so.";
+    container metric {
+      must "not(minimum) or not(maximum) or minimum <= maximum" {
+        error-message
+          "minimum is above maximum.";
+      }
+      must "not(minimum or maximum) or not(set) or re-match(string(set), '[a-z-]+')" {
+        error-message
+          "minimum and maximum beside a fixed value say nothing: set the value that you want.";
+      }
+      description
+        "The metric, in BGP the MED. Order: set, add or subtract first, then minimum and maximum. It is changed before aigp-metric, so metric set aigp beside aigp-metric remove moves the value.";
+      choice change {
+        description
+          "One change of the metric.";
+        leaf set {
+          type union {
+            type uint32;
+            type enumeration {
+              enum "igp" {
+                description
+                  "The IGP metric of the next hop.";
+              }
+              enum "aigp" {
+                description
+                  "The AIGP metric of the route, 0 where it has none.";
+              }
+              enum "round-trip-time" {
+                description
+                  "The round trip time of the session in milliseconds.";
+              }
+            }
+          }
+          description
+            "The new value.";
+        }
+        leaf add {
+          type union {
+            type uint32 {
+              range "1..max";
+            }
+            type enumeration {
+              enum "round-trip-time" {
+                description
+                  "The round trip time of the session in milliseconds.";
+              }
+            }
+          }
+          description
+            "Added to the value of the route. The sum stops at the highest value.";
+        }
+        leaf subtract {
+          type union {
+            type uint32 {
+              range "1..max";
+            }
+            type enumeration {
+              enum "round-trip-time" {
+                description
+                  "The round trip time of the session in milliseconds.";
+              }
+            }
+          }
+          description
+            "Taken from the value of the route. The difference stops at 0.";
+        }
+      }
+      leaf minimum {
+        type uint32;
+        description
+          "A lower metric becomes this one. Alone, it bounds the metric that the route has.";
+      }
+      leaf maximum {
+        type uint32;
+        description
+          "A higher metric becomes this one. Alone, it bounds the metric that the route has.";
+      }
+    }
+    container local-preference {
+      description
+        "The local preference.";
+      choice change {
+        description
+          "One change of the local preference.";
+        leaf set {
+          type union {
+            type uint32;
+            type enumeration {
+              enum "round-trip-time" {
+                description
+                  "The round trip time of the session in milliseconds.";
+              }
+            }
+          }
+          description
+            "The new value.";
+        }
+        leaf add {
+          type union {
+            type uint32 {
+              range "1..max";
+            }
+            type enumeration {
+              enum "round-trip-time" {
+                description
+                  "The round trip time of the session in milliseconds.";
+              }
+            }
+          }
+          description
+            "Added to the value of the route. The sum stops at the highest value.";
+        }
+        leaf subtract {
+          type union {
+            type uint32 {
+              range "1..max";
+            }
+            type enumeration {
+              enum "round-trip-time" {
+                description
+                  "The round trip time of the session in milliseconds.";
+              }
+            }
+          }
+          description
+            "Taken from the value of the route. The difference stops at 0.";
+        }
+      }
+    }
+    leaf metric-type {
+      type enumeration {
+        enum "type-1" {
+          description
+            "External type 1.";
+        }
+        enum "type-2" {
+          description
+            "External type 2.";
+        }
+      }
+      description
+        "The type of an external OSPF route.";
+    }
+    leaf tag {
+      type uint32;
+      description
+        "The tag of the route. BGP does not send it.";
+    }
+    leaf color {
+      type uint32;
+      description
+        "The color that picks an SR-TE policy in this router. To send a color use extended-community.";
+    }
+    container aigp-metric {
+      description
+        "The accumulated IGP metric (RFC 7311). It is changed after metric.";
+      choice change {
+        description
+          "One change of the AIGP metric.";
+        leaf set {
+          type union {
+            type uint64;
+            type enumeration {
+              enum "igp" {
+                description
+                  "The IGP metric of the next hop. Where there is none, the metric of the route.";
+              }
+            }
+          }
+          description
+            "The new value. A route without the attribute gets it.";
+        }
+        leaf add {
+          type uint64 {
+            range "1..max";
+          }
+          description
+            "Added to the value of the route, 0 where it has none. The sum stops at the highest value.";
+        }
+        leaf remove {
+          type empty;
+          description
+            "The attribute is taken off. A route without it stays as it is.";
+        }
+      }
+    }
+    leaf weight {
+      type uint32;
+      description
+        "The weight, a preference in this router alone.";
+    }
+    leaf distance {
+      type uint8 {
+        range "1..255";
+      }
+      description
+        "The administrative distance in this router. 255: not used for forwarding.";
+    }
+    leaf origin {
+      type enumeration {
+        enum "igp";
+        enum "egp";
+        enum "incomplete";
+      }
+      description
+        "The origin attribute.";
+    }
+    leaf originator-id {
+      type inet:ipv4-address-no-zone;
+      description
+        "The originator ID of a reflected route.";
+    }
+    leaf table {
+      type uint32 {
+        range "1..max";
+      }
+      description
+        "The kernel table this router puts the route into.";
+    }
+    leaf label-index {
+      type uint32 {
+        range "0..1048560";
+      }
+      description
+        "The label index of the prefix SID.";
+    }
+    leaf atomic-aggregate {
+      type empty;
+      description
+        "The atomic aggregate attribute is put on.";
+    }
+    container aggregator {
+      must "not(as-number) = not(address)" {
+        error-message
+          "aggregator needs as-number and address.";
+      }
+      description
+        "The aggregator attribute, both parts of it.";
+      leaf as-number {
+        frr-cli:compact-form "as-number";
+        type uint32 {
+          range "1..max";
+        }
+        description
+          "The AS that made the aggregate.";
+      }
+      leaf address {
+        type inet:ipv4-address-no-zone;
+        description
+          "The router that made the aggregate.";
+      }
+    }
+    container next-hop {
+      description
+        "The next hop. One of self, unchanged, peer-address, override-keep-label or the addresses.";
+      choice next-hop {
+        description
+          "They exclude each other.";
+        leaf self {
+          type empty;
+          description
+            "This router's address on the session. On the way out.";
+        }
+        leaf unchanged {
+          type empty;
+          description
+            "As received, whatever the settings of the neighbor say. On the way out.";
+        }
+        leaf peer-address {
+          type empty;
+          description
+            "The address of the neighbor that sent the route. On the way in.";
+        }
+        leaf override-keep-label {
+          type inet:ip-address-no-zone;
+          must "not(re-match(string(.), '0[.]0[.]0[.]0|127[.].*|(22[4-9]|2[3-5][0-9])[.].*|::|::1|[fF][fF][0-9a-fA-F]{2}:.*|[fF][eE][89abAB][0-9a-fA-F]:.*'))" {
+            error-message
+              "A next hop is a unicast address that is not link-local.";
+          }
+          description
+            "For labeled unicast, VPN and EVPN routes alone. The next hop becomes this address, and the label or VNI stays the one that the old next hop gave out. Packets arrive only where the new next hop knows that label. Where a route has no label, use an address leaf.";
+        }
+        case address {
+          description
+            "Addresses for routes without a label. An IPv4 route takes ipv4-address, an IPv6 route the IPv6 leaves.";
+          leaf ipv4-address {
+            type inet:ipv4-address-no-zone;
+            must "not(re-match(string(.), '0[.]0[.]0[.]0|127[.].*|(22[4-9]|2[3-5][0-9])[.].*|::|::1|[fF][fF][0-9a-fA-F]{2}:.*|[fF][eE][89abAB][0-9a-fA-F]:.*'))" {
+              error-message
+                "A next hop is a unicast address that is not link-local.";
+            }
+            description
+              "For IPv4 routes.";
+          }
+          leaf ipv6-global {
+            type inet:ipv6-address-no-zone;
+            must "not(re-match(string(.), '0[.]0[.]0[.]0|127[.].*|(22[4-9]|2[3-5][0-9])[.].*|::|::1|[fF][fF][0-9a-fA-F]{2}:.*|[fF][eE][89abAB][0-9a-fA-F]:.*'))" {
+              error-message
+                "A next hop is a unicast address that is not link-local.";
+            }
+            description
+              "For IPv6 routes. Also for an IPv4 route where no ipv4-address stands beside it (RFC 8950).";
+          }
+          leaf ipv6-link-local {
+            type inet:ipv6-address-no-zone;
+            must "re-match(string(.), '[fF][eE][89abAB][0-9a-fA-F]:.*')" {
+              error-message
+                "Not a link-local address.";
+            }
+            description
+              "The link-local next hop that goes with the global one.";
+          }
+          leaf ipv6-prefer-global {
+            type empty;
+            must "not(../ipv6-link-local)" {
+              error-message
+                "ipv6-prefer-global does not use the link-local address that is set here.";
+            }
+            description
+              "Of a received global and link-local address this router uses the global one. On the way in.";
+          }
+        }
+      }
+    }
+    leaf vpn-export-next-hop {
+      type inet:ip-address-no-zone;
+      must "not(re-match(string(.), '0[.]0[.]0[.]0|127[.].*|(22[4-9]|2[3-5][0-9])[.].*|::|::1|[fF][fF][0-9a-fA-F]{2}:.*|[fF][eE][89abAB][0-9a-fA-F]:.*'))" {
+        error-message
+          "A next hop is a unicast address that is not link-local.";
+      }
+      must "not(../next-hop/*)" {
+        error-message
+          "No binding applies both: vpn-export-next-hop belongs to the export of a VRF, next-hop to a neighbor.";
+      }
+      description
+        "The next hop that neighbors are told for a route that a VRF exports to the VPN table. Packets of this router do not follow it.";
+    }
+    container community {
+      must "not(set/*) or not(remove/* or add/*)" {
+        error-message
+          "set gives the whole attribute, remove and add beside it say nothing.";
+      }
+      description
+        "Changes of the standard communities. Order in one entry: remove, then add. set stands alone.";
+      container set {
+        description
+          "The attribute becomes exactly these values: the ones written here and the members of the list.";
+        uses community-values;
+        leaf list {
+          type community-list-ref;
+          description
+            "The members of this list.";
+        }
+      }
+      container remove {
+        description
+          "Values that are taken off, before add puts any on.";
+        choice value {
+          description
+            "Everything, or what is named.";
+          leaf all {
+            type empty;
+            description
+              "The whole attribute.";
+          }
+          case members {
+            uses community-values;
+            leaf list {
+              type community-list-ref;
+              description
+                "Every value that is a member of this list.";
+            }
+            leaf regex-list {
+              type community-regex-list-ref;
+              description
+                "Every value that one of the patterns matches.";
+            }
+          }
+        }
+      }
+      container add {
+        description
+          "Values that are put on, beside those the route has.";
+        uses community-values;
+        leaf list {
+          type community-list-ref;
+          description
+            "The members of this list.";
+        }
+      }
+    }
+    container large-community {
+      must "not(set/*) or not(remove/* or add/*)" {
+        error-message
+          "set gives the whole attribute, remove and add beside it say nothing.";
+      }
+      description
+        "Changes of the large communities. Order in one entry: remove, then add. set stands alone.";
+      container set {
+        description
+          "The attribute becomes exactly these values: the ones written here and the members of the list.";
+        uses large-community-values;
+        leaf list {
+          type large-community-list-ref;
+          description
+            "The members of this list.";
+        }
+      }
+      container remove {
+        description
+          "Values that are taken off, before add puts any on.";
+        choice value {
+          description
+            "Everything, or what is named.";
+          leaf all {
+            type empty;
+            description
+              "The whole attribute.";
+          }
+          case members {
+            uses large-community-values;
+            leaf list {
+              type large-community-list-ref;
+              description
+                "Every value that is a member of this list.";
+            }
+            leaf regex-list {
+              type large-community-regex-list-ref;
+              description
+                "Every value that one of the patterns matches.";
+            }
+          }
+        }
+      }
+      container add {
+        description
+          "Values that are put on, beside those the route has.";
+        uses large-community-values;
+        leaf list {
+          type large-community-list-ref;
+          description
+            "The members of this list.";
+        }
+      }
+    }
+    container extended-community {
+      must "not(set/list or set/color or set/raw or set/route-target/* or set/route-origin/* or set/node-target/*) or not(remove/all or remove/regex-list or remove/list or remove/color or remove/raw or remove/route-target/* or remove/route-origin/* or remove/node-target/* or add/list or add/color or add/raw or add/route-target/* or add/route-origin/* or add/node-target/*)" {
+        error-message
+          "set gives the whole attribute, remove and add beside it say nothing.";
+      }
+      description
+        "Changes of the extended communities. Order in one entry: remove, then add. set stands alone. link-bandwidth is written last.";
+      container set {
+        must "not(raw[not(value)])" {
+          error-message
+            "set writes values. This raw member names a type without a value.";
+        }
+        must "not(list) or not(deref(list)/../raw[not(value)])" {
+          error-message
+            "set writes values. The list has a raw member that names a type without a value.";
+        }
+        description
+          "The attribute becomes exactly these values: the ones written here and the members of the list.";
+        uses extended-community-values;
+        leaf list {
+          type extended-community-list-ref;
+          description
+            "The members of this list.";
+        }
+      }
+      container remove {
+        description
+          "Values that are taken off, before add puts any on.";
+        choice value {
+          description
+            "Everything, or what is named.";
+          leaf all {
+            type empty;
+            description
+              "The whole attribute. Route targets go with it.";
+          }
+          case members {
+            uses extended-community-values;
+            leaf list {
+              type extended-community-list-ref;
+              description
+                "Every value that is a member of this list.";
+            }
+            leaf regex-list {
+              type extended-community-regex-list-ref;
+              description
+                "Every value that one of the patterns matches.";
+            }
+          }
+        }
+      }
+      container add {
+        must "not(raw[not(value)])" {
+          error-message
+            "add writes values. This raw member names a type without a value.";
+        }
+        must "not(list) or not(deref(list)/../raw[not(value)])" {
+          error-message
+            "add writes values. The list has a raw member that names a type without a value.";
+        }
+        description
+          "Values that are put on, beside those the route has.";
+        uses extended-community-values;
+        leaf list {
+          type extended-community-list-ref;
+          description
+            "The members of this list.";
+        }
+      }
+      container link-bandwidth {
+        must "not(type = 'value') or bandwidth" {
+          error-message
+            "type value needs bandwidth.";
+        }
+        description
+          "The link bandwidth extended community. It replaces the one the route has.";
+        leaf type {
+          type enumeration {
+            enum "value" {
+              description
+                "The number in bandwidth.";
+            }
+            enum "cumulative" {
+              description
+                "The sum of the bandwidths of all multipaths.";
+            }
+            enum "number-of-multipaths" {
+              description
+                "The number of multipaths.";
+            }
+          }
+          description
+            "Where the bandwidth comes from.";
+        }
+        leaf bandwidth {
+          when "../type = 'value'";
+          type uint32 {
+            range "1..25600";
+          }
+          units "Mbps";
+          description
+            "The bandwidth.";
+        }
+        leaf non-transitive {
+          when "../type";
+          type empty;
+          description
+            "Written in the non-transitive form.";
+        }
+      }
+    }
+    container as-path {
+      must "not(exclude/all and replace/*)" {
+        error-message
+          "Nothing is left to replace after exclude all.";
+      }
+      must "not(exclude/all and prepend/last-as)" {
+        error-message
+          "No AS is left to repeat after exclude all.";
+      }
+      description
+        "Changes of the AS path. Order: exclude, then replace, then prepend. So a prepended AS is neither excluded nor replaced.";
+      container exclude {
+        description
+          "ASes that are taken out of the path.";
+        choice value {
+          description
+            "All of them, or those that are named.";
+          leaf all {
+            type empty;
+            description
+              "Every AS.";
+          }
+          leaf-list as-number {
+            frr-cli:compact-form "as-number";
+            type uint32 {
+              range "1..max";
+            }
+            description
+              "These ASes, wherever they stand.";
+          }
+          leaf list {
+            type as-path-list-ref;
+            must "not(deref(.)/../entry[action = 'deny'])" {
+              error-message
+                "exclude takes every entry of the list, a deny would be ignored.";
+            }
+            description
+              "Every AS that one of the expressions matches. Each AS is compared alone.";
+          }
+        }
+      }
+      container replace {
+        must "not(any or as-number or list) = not(with)" {
+          error-message
+            "replace needs what is replaced and with.";
+        }
+        description
+          "ASes that become another one.";
+        choice value {
+          description
+            "Which ASes.";
+          leaf any {
+            type empty;
+            description
+              "Every AS.";
+          }
+          leaf as-number {
+            frr-cli:compact-form "as-number";
+            type uint32 {
+              range "1..max";
+            }
+            description
+              "This AS, wherever it stands.";
+          }
+          leaf list {
+            type as-path-list-ref;
+            must "not(deref(.)/../entry[action = 'deny'])" {
+              error-message
+                "replace takes every entry of the list, a deny would be ignored.";
+            }
+            description
+              "Every AS that one of the expressions matches. Each AS is compared alone.";
+          }
+        }
+        leaf with {
+          frr-cli:compact-form "as-number";
+          type union {
+            type uint32 {
+              range "1..max";
+            }
+            type enumeration {
+              enum "local-as" {
+                description
+                  "The AS that this router uses towards the neighbor.";
+              }
+            }
+          }
+          description
+            "The new AS.";
+        }
+      }
+      container prepend {
+        must "not(last-as) or repeat <= 10" {
+          error-message
+            "The most recent AS is prepended at most 10 times.";
+        }
+        description
+          "ASes that are put in front.";
+        choice value {
+          description
+            "What is put in front.";
+          leaf as-number {
+            frr-cli:compact-form "as-number";
+            type uint32 {
+              range "1..max";
+            }
+            description
+              "This AS.";
+          }
+          leaf last-as {
+            type empty;
+            description
+              "The leftmost AS of the path, as exclude and replace left it.";
+          }
+          list sequence {
+            key "name";
+            ordered-by user;
+            description
+              "Several ASes. The first one becomes the leftmost.";
+            leaf name {
+              type object-name;
+              description
+                "The name of the step.";
+            }
+            leaf as-number {
+              frr-cli:compact-form "as-number";
+              type uint32 {
+                range "1..max";
+              }
+              mandatory true;
+              description
+                "The AS.";
+            }
+            leaf repeat {
+              type uint8 {
+                range "1..max";
+              }
+              default "1";
+              description
+                "How often.";
+            }
+          }
+        }
+        leaf repeat {
+          when "../as-number or ../last-as";
+          type uint8 {
+            range "1..max";
+          }
+          default "1";
+          description
+            "How often.";
+        }
+      }
+    }
+    container evpn {
+      must "not(l2vni and rt2-mpls-label1) and not(l3vni and (rt2-mpls-label2 or rt5-mpls-label))" {
+        error-message
+          "Two leaves write the same label field.";
+      }
+      description
+        "Fields of an EVPN route. Each leaf belongs to the route types that have the field.";
+      leaf gateway-ip {
+        type inet:ip-address-no-zone;
+        must "not(re-match(string(.), '0[.]0[.]0[.]0|127[.].*|(22[4-9]|2[3-5][0-9])[.].*|::|::1|[fF][fF][0-9a-fA-F]{2}:.*|[fF][eE][89abAB][0-9a-fA-F]:.*'))" {
+          error-message
+            "A gateway IP is a unicast address that is not link-local.";
+        }
+        description
+          "The gateway IP of an ip-prefix route. It becomes the overlay index of the route. A router MAC that the route has is taken off, unless this entry sets one: with a gateway IP a receiver ignores the router MAC (RFC 9136 section 3.2).";
+      }
+      leaf router-mac {
+        type yang:mac-address;
+        must "not(re-match(string(.), '.[13579bBdDfF]:.*|00:00:00:00:00:00'))" {
+          error-message
+            "The router MAC is a unicast address.";
+        }
+        description
+          "The router MAC of a mac-ip or ip-prefix route. It is allowed beside gateway-ip and both are sent then. A receiver has to ignore the router MAC of such a route (RFC 9136 section 3.2), and some do not install the route.";
+      }
+      leaf l2vni {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "The L2 VNI of a mac-ip route with VXLAN.";
+      }
+      leaf l3vni {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "The L3 VNI of a mac-ip or ip-prefix route with VXLAN.";
+      }
+      leaf rt2-mpls-label1 {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "The field MPLS Label1 of a mac-ip route, all 24 bits.";
+      }
+      leaf rt2-mpls-label2 {
+        type union {
+          type uint32 {
+            range "0..16777215";
+          }
+          type enumeration {
+            enum "none" {
+              description
+                "The field is taken off.";
+            }
+          }
+        }
+        description
+          "The field MPLS Label2 of a mac-ip route, all 24 bits.";
+      }
+      leaf rt5-mpls-label {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "The field MPLS Label of an ip-prefix route, all 24 bits.";
+      }
+    }
+    leaf l3vpn-encapsulation {
+      type enumeration {
+        enum "gre" {
+          description
+            "GRE.";
+        }
+        enum "gretap" {
+          description
+            "GRE with an Ethernet header.";
+        }
+      }
+      description
+        "The tunnel that may carry the packets of a VPN route instead of MPLS.";
+    }
+    leaf forwarding-address {
+      type inet:ipv6-address-no-zone;
+      description
+        "The forwarding address of an OSPFv3 external route.";
+    }
+    leaf source-address {
+      type inet:ip-address-no-zone;
+      description
+        "The source address of packets that this router sends over the route.";
+    }
+  }
+
+  container policy {
+    description
+      "Lists and policy statements.";
+    list prefix-list {
+      key "name";
+      description
+        "A set of prefixes of both families. No order, no verb. A list without a prefix of a family matches no route of that family, and an empty list matches nothing.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      list prefix {
+        must "(type = 'through' or type = 'range') = boolean(max-length)" {
+          error-message
+            "max-length belongs to the types through and range, which need it.";
+        }
+        must "(type = 'range') = boolean(min-length)" {
+          error-message
+            "min-length belongs to the type range, which needs it.";
+        }
+        must "not(max-length) or contains(ip-prefix, ':') or max-length <= 32" {
+          error-message
+            "An IPv4 prefix has at most 32 bits.";
+        }
+        must "not(max-length) or max-length >= number(substring-after(ip-prefix, '/'))" {
+          error-message
+            "max-length is shorter than the prefix.";
+        }
+        must "not(min-length) or (min-length >= number(substring-after(ip-prefix, '/')) and min-length <= max-length)" {
+          error-message
+            "min-length lies between the length of the prefix and max-length.";
+        }
+        must "type != 'longer' or number(substring-after(ip-prefix, '/')) < 32 or (contains(ip-prefix, ':') and not(contains(ip-prefix, '/128')))" {
+          error-message
+            "Nothing is longer than a host prefix.";
+        }
+        key "ip-prefix type";
+        description
+          "A prefix and the lengths that count.";
+        leaf ip-prefix {
+          type inet:ip-prefix;
+          description
+            "The prefix.";
+        }
+        leaf type {
+          type enumeration {
+            enum "exact" {
+              description
+                "This length only.";
+            }
+            enum "orlonger" {
+              description
+                "This length and every longer one.";
+            }
+            enum "longer" {
+              description
+                "Every longer one, not this length.";
+            }
+            enum "through" {
+              description
+                "This length up to max-length.";
+            }
+            enum "range" {
+              description
+                "min-length up to max-length.";
+            }
+          }
+          description
+            "Which lengths count.";
+        }
+        leaf min-length {
+          type uint8 {
+            range "0..128";
+          }
+          description
+            "The shortest length.";
+        }
+        leaf max-length {
+          type uint8 {
+            range "0..128";
+          }
+          description
+            "The longest length.";
+        }
+        leaf description {
+          type string;
+          description
+            "Free text.";
+        }
+      }
+    }
+    list mac-list {
+      key "name";
+      description
+        "A set of MAC addresses. No order, no verb.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      list mac {
+        key "address";
+        description
+          "One address.";
+        leaf address {
+          type yang:mac-address;
+          description
+            "The whole address.";
+        }
+        leaf description {
+          type string;
+          description
+            "Free text.";
+        }
+      }
+    }
+    list as-path-list {
+      key "name";
+      description
+        "Regular expressions in order. The first that matches decides.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      list entry {
+        key "name";
+        min-elements 1;
+        ordered-by user;
+        description
+          "One expression.";
+        leaf name {
+          type object-name;
+          description
+            "The name of the entry.";
+        }
+        leaf action {
+          type enumeration {
+            enum "permit" {
+              description
+                "The path is in the list.";
+            }
+            enum "deny" {
+              description
+                "The path is not in the list.";
+            }
+          }
+          mandatory true;
+          description
+            "What a match means.";
+        }
+        leaf regular-expression {
+          type string {
+            length "1..max";
+          }
+          mandatory true;
+          description
+            "A POSIX extended regular expression, where _ stands for a separator.";
+        }
+      }
+    }
+    list community-list {
+      must "community or well-known" {
+        error-message
+          "The list has no member.";
+      }
+      key "name";
+      description
+        "A set of standard communities. No order, no verb.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      uses community-values;
+    }
+    list community-regex-list {
+      key "name";
+      description
+        "A set of patterns for standard communities. Each pattern is compared with one value at a time, never with the whole attribute. No order, no verb. The condition that names it says how the patterns count.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      leaf-list regular-expression {
+        type string {
+          length "1..max";
+        }
+        min-elements 1;
+        description
+          "A POSIX extended regular expression.";
+      }
+    }
+    list large-community-list {
+      must "large-community" {
+        error-message
+          "The list has no member.";
+      }
+      key "name";
+      description
+        "A set of large communities. No order, no verb.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      uses large-community-values;
+    }
+    list large-community-regex-list {
+      key "name";
+      description
+        "A set of patterns for large communities. Each pattern is compared with one value at a time, never with the whole attribute. No order, no verb. The condition that names it says how the patterns count.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      leaf-list regular-expression {
+        type string {
+          length "1..max";
+        }
+        min-elements 1;
+        description
+          "A POSIX extended regular expression.";
+      }
+    }
+    list extended-community-list {
+      must "color or raw or route-target/* or route-origin/* or node-target/*" {
+        error-message
+          "The list has no member.";
+      }
+      key "name";
+      description
+        "A set of extended communities. No order, no verb.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      uses extended-community-values;
+    }
+    list extended-community-regex-list {
+      key "name";
+      description
+        "A set of patterns for extended communities. Each pattern is compared with one value at a time, never with the whole attribute. No order, no verb. The condition that names it says how the patterns count.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      leaf-list regular-expression {
+        type string {
+          length "1..max";
+        }
+        min-elements 1;
+        description
+          "A POSIX extended regular expression.";
+      }
+    }
+    list community-alias {
+      key "name";
+      description
+        "A name for one standard community.";
+      leaf name {
+        type object-name;
+        description
+          "The alias.";
+      }
+      container value {
+        must "count(community) + count(well-known) = 1" {
+          error-message
+            "An alias stands for exactly one value.";
+        }
+        description
+          "The value.";
+        uses community-values;
+      }
+    }
+    list large-community-alias {
+      key "name";
+      description
+        "A name for one large community.";
+      leaf name {
+        type object-name;
+        description
+          "The alias.";
+      }
+      container value {
+        must "count(large-community) = 1" {
+          error-message
+            "An alias stands for exactly one value.";
+        }
+        description
+          "The value.";
+        uses large-community-values;
+      }
+    }
+    list policy-statement {
+      key "name";
+      description
+        "Entries in order, and what happens to a route that none of them decided.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the policy.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      list entry {
+        must "not(action/evpn/gateway-ip or action/evpn/rt5-mpls-label) or not(from/evpn/route-type[. != 'ip-prefix'])" {
+          error-message
+            "The entry changes a field of ip-prefix routes and names another type.";
+        }
+        must "not(action/evpn/l2vni or action/evpn/rt2-mpls-label1 or action/evpn/rt2-mpls-label2) or not(from/evpn/route-type[. != 'mac-ip'])" {
+          error-message
+            "The entry changes a field of mac-ip routes and names another type.";
+        }
+        must "not(action/evpn/l3vni or action/evpn/router-mac) or not(from/evpn/route-type[. != 'mac-ip' and . != 'ip-prefix'])" {
+          error-message
+            "Only mac-ip and ip-prefix routes have the field that the entry changes.";
+        }
+        must "not(action/evpn/gateway-ip) or contains(action/evpn/gateway-ip, ':') or not(from/evpn/ip-family = 'ipv6' or from/ipv6-prefix-length)" {
+          error-message
+            "The gateway IP is an IPv4 address and the entry asks for IPv6 prefixes. An ip-prefix route has one family.";
+        }
+        must "not(action/evpn/gateway-ip) or not(contains(action/evpn/gateway-ip, ':')) or not(from/evpn/ip-family = 'ipv4' or from/ipv4-prefix-length)" {
+          error-message
+            "The gateway IP is an IPv6 address and the entry asks for IPv4 prefixes. An ip-prefix route has one family.";
+        }
+        key "name";
+        max-elements 65535;
+        ordered-by user;
+        description
+          "Conditions and what happens to a route for which all of them are true. Each entry is asked at most once, in order.";
+        leaf name {
+          type object-name;
+          description
+            "The name of the entry.";
+        }
+        leaf description {
+          type string;
+          description
+            "Free text.";
+        }
+        container from {
+          must "not(ipv4-prefix-length and ipv6-prefix-length)" {
+            error-message
+              "A route has one family: no route has both lengths.";
+          }
+          must "not(mac-list or evpn/rt2-mpls-label1 or evpn/rt2-mpls-label2) or not(evpn/route-type[. != 'mac-ip'])" {
+            error-message
+              "Only mac-ip routes have what this entry matches.";
+          }
+          must "not(evpn/gateway-ip/* or evpn/rt5-mpls-label) or not(evpn/route-type[. != 'ip-prefix'])" {
+            error-message
+              "Only ip-prefix routes have what this entry matches.";
+          }
+          must "not(evpn/l3vni) or not(evpn/route-type[. != 'mac-ip' and . != 'ip-prefix'])" {
+            error-message
+              "Only mac-ip and ip-prefix routes have an L3 VNI.";
+          }
+          must "not(evpn/l2vni) or not(evpn/route-type[. = 'ethernet-segment' or . = 'ip-prefix'])" {
+            error-message
+              "Only ethernet-ad, mac-ip and inclusive-multicast routes have an L2 VNI.";
+          }
+          must "not(evpn/ip-family) or not(evpn/route-type[. != 'mac-ip' and . != 'ip-prefix'])" {
+            error-message
+              "ip-family is asked of mac-ip and ip-prefix routes alone.";
+          }
+          must "not((mac-list or evpn/l2vni or evpn/rt2-mpls-label1 or evpn/rt2-mpls-label2) and (evpn/gateway-ip/* or evpn/rt5-mpls-label))" {
+            error-message
+              "No route has both: one is of mac-ip routes, the other of ip-prefix routes.";
+          }
+          must "not(evpn/ip-family = 'ipv4') or not(ipv6-prefix-length or contains(evpn/gateway-ip/address, ':'))" {
+            error-message
+              "ip-family ipv4 and a condition for IPv6 in one entry: no route has both.";
+          }
+          must "not(evpn/ip-family = 'ipv6') or not(ipv4-prefix-length or (evpn/gateway-ip/address and not(contains(evpn/gateway-ip/address, ':'))))" {
+            error-message
+              "ip-family ipv6 and a condition for IPv4 in one entry: no route has both.";
+          }
+          must "not(evpn/ip-family = 'ipv4' and prefix-list) or not(deref(prefix-list)/../prefix) or deref(prefix-list)/../prefix[not(contains(ip-prefix, ':'))]" {
+            error-message
+              "ip-family is ipv4 and the prefix list has IPv6 prefixes alone: no route has both.";
+          }
+          must "not(evpn/ip-family = 'ipv6' and prefix-list) or not(deref(prefix-list)/../prefix) or deref(prefix-list)/../prefix[contains(ip-prefix, ':')]" {
+            error-message
+              "ip-family is ipv6 and the prefix list has IPv4 prefixes alone: no route has both.";
+          }
+          must "not(family and (evpn/route-type or evpn/ip-family or evpn/route-distinguisher/* or evpn/l2vni or evpn/l3vni or evpn/rt2-mpls-label1 or evpn/rt2-mpls-label2 or evpn/rt5-mpls-label or evpn/gateway-ip/*)) or (family = 'l2vpn-evpn' and count(family) = 1)" {
+            error-message
+              "evpn conditions beside family: the family is l2vpn-evpn and no other.";
+          }
+          description
+            "The conditions. All must be true. Without a condition the entry takes every route. policy is asked last.";
+          leaf-list family {
+            type enumeration {
+              enum "ipv4-unicast";
+              enum "ipv6-unicast";
+              enum "ipv4-multicast";
+              enum "ipv6-multicast";
+              enum "ipv4-labeled-unicast";
+              enum "ipv6-labeled-unicast";
+              enum "ipv4-vpn";
+              enum "ipv6-vpn";
+              enum "l2vpn-evpn";
+            }
+            description
+              "The address family of the binding is one of these. A binding of another family passes the entry over, and the entry is no error there.";
+          }
+          leaf prefix-list {
+            type prefix-list-ref;
+            description
+              "The prefix of the route is in the list. In an EVPN route the prefix of an ip-prefix route or the IP address of a mac-ip route.";
+          }
+          leaf ipv4-prefix-length {
+            type uint8 {
+              range "0..32";
+            }
+            description
+              "An IPv4 prefix of this length.";
+          }
+          leaf ipv6-prefix-length {
+            type uint8 {
+              range "0..128";
+            }
+            description
+              "An IPv6 prefix of this length.";
+          }
+          leaf mac-list {
+            type mac-list-ref;
+            description
+              "The MAC address of a mac-ip route is in the list.";
+          }
+          leaf protocol {
+            type enumeration {
+              enum "bgp";
+              enum "static";
+              enum "connected";
+              enum "kernel";
+              enum "ospf";
+              enum "ospf6";
+              enum "isis";
+              enum "rip";
+              enum "ripng";
+              enum "eigrp";
+              enum "babel";
+              enum "openfabric";
+              enum "table";
+              enum "sharp";
+            }
+            description
+              "The protocol the route came from.";
+          }
+          leaf protocol-instance {
+            type uint16;
+            description
+              "The instance of the protocol, or the number of the table.";
+          }
+          leaf source-vrf {
+            type leafref {
+              path "/frr-vrf:vrf/frr-vrf:name";
+            }
+            description
+              "The VRF a leaked route came from.";
+          }
+          container received-from {
+            description
+              "The neighbor that sent the route to this router. It means the same at every binding.";
+            choice neighbor {
+              description
+                "One of these.";
+              leaf address {
+                type inet:ip-address-no-zone;
+                description
+                  "The address of the neighbor.";
+              }
+              leaf interface {
+                type string {
+                  length "1..15";
+                }
+                description
+                  "The interface of an unnumbered neighbor.";
+              }
+              leaf group {
+                type string {
+                  length "1..max";
+                }
+                description
+                  "The peer group the neighbor is in.";
+              }
+              leaf prefix-list {
+                type prefix-list-ref;
+                description
+                  "A list that has the address of the neighbor.";
+              }
+              leaf this-router {
+                type empty;
+                description
+                  "This router made the route: a network, an aggregate, a redistribution or a default route.";
+              }
+            }
+          }
+          container sent-to {
+            description
+              "The neighbor the route is about to be sent to.";
+            choice neighbor {
+              description
+                "One of these.";
+              leaf address {
+                type inet:ip-address-no-zone;
+                description
+                  "The address of the neighbor.";
+              }
+              leaf interface {
+                type string {
+                  length "1..15";
+                }
+                description
+                  "The interface of an unnumbered neighbor.";
+              }
+              leaf group {
+                type string {
+                  length "1..max";
+                }
+                description
+                  "The peer group the neighbor is in.";
+              }
+            }
+          }
+          container next-hop {
+            description
+              "The next hop, compared by its own family and not by that of the route. In an EVPN route it is the VTEP. Where a route has a global and a link-local address, either one counts. An IPv4 address in the IPv6 form ::ffff:192.0.2.1 is compared as 192.0.2.1.";
+            choice value {
+              description
+                "One of these.";
+              leaf address {
+                type inet:ip-address-no-zone;
+                must "not(re-match(string(.), '::[fF]{4}:[0-9.]+'))" {
+                  error-message
+                    "Write the IPv4 address. A next hop in the form ::ffff:192.0.2.1 is compared as 192.0.2.1.";
+                }
+                description
+                  "This address.";
+              }
+              leaf prefix-list {
+                type prefix-list-ref;
+                description
+                  "An address in the list, as a prefix of full length.";
+              }
+              leaf type {
+                type enumeration {
+                  enum "blackhole" {
+                    description
+                      "The route drops packets.";
+                  }
+                }
+                description
+                  "What kind of next hop it is.";
+              }
+            }
+            leaf interface {
+              type string {
+                length "1..15";
+              }
+              description
+                "The interface of the next hop.";
+            }
+          }
+          leaf metric {
+            type uint32;
+            description
+              "The metric, in BGP the MED.";
+          }
+          leaf tag {
+            type uint32;
+            description
+              "The tag. A received BGP route has 0 until an earlier entry sets it.";
+          }
+          leaf local-preference {
+            type uint32;
+            description
+              "The local preference.";
+          }
+          leaf origin {
+            type enumeration {
+              enum "igp";
+              enum "egp";
+              enum "incomplete";
+            }
+            description
+              "The origin attribute.";
+          }
+          container as-path {
+            must "not(min-length) or not(max-length) or min-length <= max-length" {
+              error-message
+                "min-length is above max-length.";
+            }
+            description
+              "The AS path.";
+            leaf list {
+              type as-path-list-ref;
+              description
+                "The first expression of the list that matches is a permit.";
+            }
+            leaf min-length {
+              type uint16 {
+                range "1..max";
+              }
+              description
+                "The path has at least this many ASes, counted as in max-length.";
+            }
+            leaf max-length {
+              type uint16;
+              description
+                "The path has at most this many ASes. Repeated ASes count each time, an AS set counts as one, ASes of a confederation do not count. 0: an empty path.";
+            }
+          }
+          container community {
+            must "not(list or regex-list) or match" {
+              error-message
+                "Say how the members count. With list: match any-member, all-members or exactly-these. With regex-list: match any-member or all-patterns.";
+            }
+            must "not(match) or list or regex-list" {
+              error-message
+                "match says how the members of a list or a regex-list count. None is named.";
+            }
+            must "not(match = 'all-patterns') or not(list)" {
+              error-message
+                "all-patterns belongs to a regex-list. For a list say all-members.";
+            }
+            must "not(match = 'all-members' or match = 'exactly-these') or not(regex-list)" {
+              error-message
+                "all-members and exactly-these belong to a list. For a regex-list say any-member or all-patterns.";
+            }
+            must "not(min-count) or not(max-count) or min-count <= max-count" {
+              error-message
+                "min-count is above max-count.";
+            }
+            description
+              "The standard communities of the route. A route without any has a count of 0 and matches no list.";
+            choice value {
+              description
+                "A set of values or a set of patterns.";
+              leaf list {
+                type community-list-ref;
+                description
+                  "Compared as match says.";
+              }
+              leaf regex-list {
+                type community-regex-list-ref;
+                description
+                  "Each value of the route is compared alone, as match says.";
+              }
+            }
+            leaf match {
+              type enumeration {
+                enum "any-member" {
+                  description
+                    "At least one value of the route is a member of the list, or is matched by one of the patterns.";
+                }
+                enum "all-members" {
+                  description
+                    "The route has every member of the list. It may have others.";
+                }
+                enum "exactly-these" {
+                  description
+                    "The route has every member of the list and no other value.";
+                }
+                enum "all-patterns" {
+                  description
+                    "Each pattern matches at least one value of the route. One value may serve several patterns, and the route may have values that no pattern matches.";
+                }
+              }
+              description
+                "How the members of the list count. There is no default.";
+            }
+            leaf min-count {
+              type uint16 {
+                range "1..max";
+              }
+              description
+                "The route has at least this many values.";
+            }
+            leaf max-count {
+              type uint16;
+              description
+                "The route has at most this many values. 0: it has none.";
+            }
+          }
+          container large-community {
+            must "not(list or regex-list) or match" {
+              error-message
+                "Say how the members count. With list: match any-member, all-members or exactly-these. With regex-list: match any-member or all-patterns.";
+            }
+            must "not(match) or list or regex-list" {
+              error-message
+                "match says how the members of a list or a regex-list count. None is named.";
+            }
+            must "not(match = 'all-patterns') or not(list)" {
+              error-message
+                "all-patterns belongs to a regex-list. For a list say all-members.";
+            }
+            must "not(match = 'all-members' or match = 'exactly-these') or not(regex-list)" {
+              error-message
+                "all-members and exactly-these belong to a list. For a regex-list say any-member or all-patterns.";
+            }
+            must "not(min-count) or not(max-count) or min-count <= max-count" {
+              error-message
+                "min-count is above max-count.";
+            }
+            description
+              "The large communities of the route. A route without any has a count of 0 and matches no list.";
+            choice value {
+              description
+                "A set of values or a set of patterns.";
+              leaf list {
+                type large-community-list-ref;
+                description
+                  "Compared as match says.";
+              }
+              leaf regex-list {
+                type large-community-regex-list-ref;
+                description
+                  "Each value of the route is compared alone, as match says.";
+              }
+            }
+            leaf match {
+              type enumeration {
+                enum "any-member" {
+                  description
+                    "At least one value of the route is a member of the list, or is matched by one of the patterns.";
+                }
+                enum "all-members" {
+                  description
+                    "The route has every member of the list. It may have others.";
+                }
+                enum "exactly-these" {
+                  description
+                    "The route has every member of the list and no other value.";
+                }
+                enum "all-patterns" {
+                  description
+                    "Each pattern matches at least one value of the route. One value may serve several patterns, and the route may have values that no pattern matches.";
+                }
+              }
+              description
+                "How the members of the list count. There is no default.";
+            }
+            leaf min-count {
+              type uint16 {
+                range "1..max";
+              }
+              description
+                "The route has at least this many values.";
+            }
+            leaf max-count {
+              type uint16;
+              description
+                "The route has at most this many values. 0: it has none.";
+            }
+          }
+          container extended-community {
+            must "not(list or regex-list) or match" {
+              error-message
+                "Say how the members count. With list: match any-member, all-members or exactly-these. With regex-list: match any-member or all-patterns.";
+            }
+            must "not(match) or list or regex-list" {
+              error-message
+                "match says how the members of a list or a regex-list count. None is named.";
+            }
+            must "not(match = 'all-patterns') or not(list)" {
+              error-message
+                "all-patterns belongs to a regex-list. For a list say all-members.";
+            }
+            must "not(match = 'all-members' or match = 'exactly-these') or not(regex-list)" {
+              error-message
+                "all-members and exactly-these belong to a list. For a regex-list say any-member or all-patterns.";
+            }
+            must "not(min-count) or not(max-count) or min-count <= max-count" {
+              error-message
+                "min-count is above max-count.";
+            }
+            description
+              "The extended communities of the route. A route without any has a count of 0 and matches no list. The IPv6 ones (RFC 5701) are in the count.";
+            choice value {
+              description
+                "A set of values or a set of patterns.";
+              leaf list {
+                type extended-community-list-ref;
+                description
+                  "Compared as match says.";
+              }
+              leaf regex-list {
+                type extended-community-regex-list-ref;
+                description
+                  "Each value of the route is compared alone, as match says.";
+              }
+            }
+            leaf match {
+              type enumeration {
+                enum "any-member" {
+                  description
+                    "At least one value of the route is a member of the list, or is matched by one of the patterns.";
+                }
+                enum "all-members" {
+                  description
+                    "The route has every member of the list. It may have others.";
+                }
+                enum "exactly-these" {
+                  description
+                    "The route has every member of the list and no other value.";
+                }
+                enum "all-patterns" {
+                  description
+                    "Each pattern matches at least one value of the route. One value may serve several patterns, and the route may have values that no pattern matches.";
+                }
+              }
+              description
+                "How the members of the list count. There is no default.";
+            }
+            leaf min-count {
+              type uint16 {
+                range "1..max";
+              }
+              description
+                "The route has at least this many values.";
+            }
+            leaf max-count {
+              type uint16;
+              description
+                "The route has at most this many values. 0: it has none.";
+            }
+          }
+          leaf community-alias {
+            type community-alias-ref;
+            description
+              "The route has the standard community with this alias.";
+          }
+          leaf large-community-alias {
+            type large-community-alias-ref;
+            description
+              "The route has the large community with this alias.";
+          }
+          leaf rpki {
+            type enumeration {
+              enum "valid";
+              enum "invalid";
+              enum "notfound";
+            }
+            description
+              "The origin validation state of the route.";
+          }
+          leaf rpki-extended-community {
+            type enumeration {
+              enum "valid";
+              enum "invalid";
+              enum "notfound";
+            }
+            description
+              "The state that the extended community of RFC 8097 has.";
+          }
+          container aspa {
+            must "not(direction) = not(state)" {
+              error-message
+                "aspa needs direction and state.";
+            }
+            description
+              "The state of the AS path by ASPA.";
+            leaf direction {
+              type enumeration {
+                enum "upstream" {
+                  description
+                    "From a customer or a peer.";
+                }
+                enum "downstream" {
+                  description
+                    "From a provider.";
+                }
+              }
+              description
+                "Which way the route came.";
+            }
+            leaf state {
+              type enumeration {
+                enum "valid";
+                enum "invalid";
+                enum "unknown";
+              }
+              description
+                "The result.";
+            }
+          }
+          container evpn {
+            description
+              "Fields of an EVPN route. A route whose type has no such field does not match.";
+            leaf-list route-type {
+              type enumeration {
+                enum "ethernet-ad" {
+                  description
+                    "Type 1.";
+                }
+                enum "mac-ip" {
+                  description
+                    "Type 2.";
+                }
+                enum "inclusive-multicast" {
+                  description
+                    "Type 3.";
+                }
+                enum "ethernet-segment" {
+                  description
+                    "Type 4.";
+                }
+                enum "ip-prefix" {
+                  description
+                    "Type 5.";
+                }
+              }
+              description
+                "The route is of one of these types.";
+            }
+            leaf ip-family {
+              type enumeration {
+                enum "ipv4" {
+                  description
+                    "IPv4.";
+                }
+                enum "ipv6" {
+                  description
+                    "IPv6.";
+                }
+              }
+              description
+                "The family of the prefix of an ip-prefix route or of the IP address of a mac-ip route. A mac-ip route without an IP address matches neither.";
+            }
+            container route-distinguisher {
+              frr-cli:compact-form "route-distinguisher";
+              presence "One route distinguisher.";
+              description
+                "The route distinguisher, type and all.";
+              uses frr-vpn-types:route-distinguisher;
+            }
+            leaf l2vni {
+              type uint32 {
+                range "0..16777215";
+              }
+              description
+                "The L2 VNI of a route with VXLAN: of ethernet-ad per EVI, mac-ip and inclusive-multicast routes.";
+            }
+            leaf l3vni {
+              type uint32 {
+                range "0..16777215";
+              }
+              description
+                "The L3 VNI of a mac-ip or ip-prefix route with VXLAN.";
+            }
+            leaf rt2-mpls-label1 {
+              type uint32 {
+                range "0..16777215";
+              }
+              description
+                "The field MPLS Label1 of a mac-ip route, all 24 bits.";
+            }
+            leaf rt2-mpls-label2 {
+              type union {
+                type uint32 {
+                  range "0..16777215";
+                }
+                type enumeration {
+                  enum "none" {
+                    description
+                      "The route has no second label.";
+                  }
+                }
+              }
+              description
+                "The field MPLS Label2 of a mac-ip route, all 24 bits.";
+            }
+            leaf rt5-mpls-label {
+              type uint32 {
+                range "0..16777215";
+              }
+              description
+                "The field MPLS Label of an ip-prefix route, all 24 bits.";
+            }
+            container gateway-ip {
+              description
+                "The gateway IP of an ip-prefix route, not its next hop.";
+              choice value {
+                description
+                  "One of these.";
+                leaf address {
+                  type inet:ip-address-no-zone;
+                  description
+                    "This address.";
+                }
+                leaf prefix-list {
+                  type prefix-list-ref;
+                  description
+                    "An address in the list, as a prefix of full length.";
+                }
+                leaf none {
+                  type empty;
+                  description
+                    "The route has no gateway IP.";
+                }
+              }
+            }
+          }
+          leaf vpn-dataplane {
+            type enumeration {
+              enum "mpls" {
+                description
+                  "MPLS.";
+              }
+              enum "srv6" {
+                description
+                  "SRv6.";
+              }
+              enum "vxlan" {
+                description
+                  "VXLAN.";
+              }
+            }
+            description
+              "How the packets of the route are carried.";
+          }
+          container multicast {
+            description
+              "Fields of a multicast join or announcement.";
+            leaf source-address {
+              type inet:ip-address-no-zone;
+              description
+                "This source.";
+            }
+            leaf source-prefix-list {
+              type prefix-list-ref;
+              description
+                "A source in the list.";
+            }
+            leaf group-address {
+              type inet:ip-address-no-zone;
+              description
+                "This group.";
+            }
+            leaf group-prefix-list {
+              type prefix-list-ref;
+              description
+                "A group in the list.";
+            }
+            leaf interface {
+              type string {
+                length "1..15";
+              }
+              description
+                "The interface it came in on.";
+            }
+            leaf source-interface {
+              type string {
+                length "1..15";
+              }
+              description
+                "The interface towards the source.";
+            }
+          }
+          leaf policy {
+            type policy-ref;
+            description
+              "The named policy accepts the route, which then keeps the changes of that policy. Rejected or not decided: this entry does not match, and nothing of that policy is kept.";
+          }
+        }
+        container action {
+          must "type != 'reject' or not(metric/* or local-preference/* or metric-type or tag or color or aigp-metric/* or weight or distance or origin or originator-id or table or label-index or atomic-aggregate or aggregator/* or next-hop/* or vpn-export-next-hop or community/*/* or large-community/*/* or extended-community/remove/all or extended-community/remove/regex-list or extended-community/remove/list or extended-community/remove/color or extended-community/remove/raw or extended-community/remove/route-target/* or extended-community/remove/route-origin/* or extended-community/remove/node-target/* or extended-community/set/list or extended-community/set/color or extended-community/set/raw or extended-community/set/route-target/* or extended-community/set/route-origin/* or extended-community/set/node-target/* or extended-community/add/list or extended-community/add/color or extended-community/add/raw or extended-community/add/route-target/* or extended-community/add/route-origin/* or extended-community/add/node-target/* or extended-community/link-bandwidth/* or as-path/*/* or evpn/* or l3vpn-encapsulation or forwarding-address or source-address)" {
+            error-message
+              "An entry that rejects changes nothing.";
+          }
+          description
+            "What happens to a route for which the conditions are true.";
+          leaf type {
+            type enumeration {
+              enum "accept" {
+                description
+                  "The chain ends, the route is taken with its changes.";
+              }
+              enum "reject" {
+                description
+                  "The chain ends, the route is refused.";
+              }
+              enum "next-entry" {
+                description
+                  "The changes are kept and the next entry is asked. After the last entry the default-action follows.";
+              }
+              enum "next-policy" {
+                description
+                  "The changes are kept and the next policy of the chain is asked. The default-action of this one is not read.";
+              }
+            }
+            mandatory true;
+            description
+              "The verdict.";
+          }
+          uses changes;
+        }
+      }
+      container default-action {
+        must "type != 'reject' or not(metric/* or local-preference/* or metric-type or tag or color or aigp-metric/* or weight or distance or origin or originator-id or table or label-index or atomic-aggregate or aggregator/* or next-hop/* or vpn-export-next-hop or community/*/* or large-community/*/* or extended-community/remove/all or extended-community/remove/regex-list or extended-community/remove/list or extended-community/remove/color or extended-community/remove/raw or extended-community/remove/route-target/* or extended-community/remove/route-origin/* or extended-community/remove/node-target/* or extended-community/set/list or extended-community/set/color or extended-community/set/raw or extended-community/set/route-target/* or extended-community/set/route-origin/* or extended-community/set/node-target/* or extended-community/add/list or extended-community/add/color or extended-community/add/raw or extended-community/add/route-target/* or extended-community/add/route-origin/* or extended-community/add/node-target/* or extended-community/link-bandwidth/* or as-path/*/* or evpn/* or l3vpn-encapsulation or forwarding-address or source-address)" {
+          error-message
+            "A default action that rejects changes nothing.";
+        }
+        presence "What happens to a route that no entry decided.";
+        description
+          "What happens to a route that no entry of this policy decided. Without it the next policy of the chain is asked, and behind the last one the route is rejected. That rejects in every binding, also where a policy only changes some routes and lets the rest be: write type accept here to keep the rest. For routes on their way into the kernel (rib-policy, the install filter, the next hop filter) the commit refuses a chain that lets a route through to its end like this.";
+        leaf type {
+          type enumeration {
+            enum "accept" {
+              description
+                "The route is taken with its changes.";
+            }
+            enum "reject" {
+              description
+                "The route is refused.";
+            }
+            enum "next-policy" {
+              description
+                "The changes are kept and the next policy of the chain is asked.";
+            }
+          }
+          mandatory true;
+          description
+            "The verdict.";
+        }
+        uses changes;
+      }
+    }
+  }
+}
