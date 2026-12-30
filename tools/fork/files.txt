@@ -1038,6 +1038,7 @@ tests/zebra/test_zebra_route_device.c
 tests/zebra/test_zebra_route_device.h
 tests/zebra/test_zebra_router_policies.c
 tests/zebra/test_zebra_router_rules.c
+tests/zebra/test_zebra_rtadv_packets.c
 tests/zebra/test_zebra_services_addr.c
 tests/zebra/test_zebra_services_commit.c
 tests/zebra/test_zebra_services_deliveries.c
