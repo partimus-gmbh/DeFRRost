@@ -288,7 +288,9 @@ static inline void encode_lb_extcomm(as_t as, uint64_t bw, bool non_trans,
 				     struct ecommunity_val *eval,
 				     bool disable_ieee_floating)
 {
-	uint64_t bandwidth = disable_ieee_floating ? bw : uint64_to_ieee_float_uint32(bw);
+	/* bytes a second: a whole number of 32 bits ends at 34 Gbps */
+	uint32_t bandwidth = disable_ieee_floating ? MIN(bw, UINT32_MAX)
+						   : uint64_to_ieee_float_uint32(bw);
 
 	memset(eval, 0, sizeof(*eval));
 	eval->val[0] = ECOMMUNITY_ENCODE_AS;
