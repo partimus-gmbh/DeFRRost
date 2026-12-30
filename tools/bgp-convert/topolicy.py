@@ -19,6 +19,7 @@ import re
 import classic
 import conffile
 import model
+import oldformat
 import policy
 import policyfamilies
 import policyplaces
@@ -1851,7 +1852,7 @@ class Conversion:
         self.head = head
         self.doc = doc
         self.lines = lines
-        self.rows, _ = policy.clause_table()
+        self.rows, _ = oldformat.clause_table()
         self.refused, self.known = policyplaces.refused_leaves()
         self.lists = Lists(doc, lines, self.result)
         maps = doc.get(policy.RMAP, {}).get("route-map", [])

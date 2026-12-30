@@ -11,20 +11,11 @@ line it stands on.
 import functools
 import ipaddress
 import json
-import os
 import re
 from json.decoder import scanstring
 
+import oldformat
 import policyforms
-
-PLACES_TABLE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..",
-    "..",
-    "tests",
-    "lib",
-    "test_policy_places.tbl",
-)
 
 # leaves of a neighbor, a group or the defaults of all neighbors
 NEIGHBOR = {
@@ -451,7 +442,7 @@ def classic_uses(head, names):
 
 
 @functools.lru_cache()
-def refused_leaves(path=PLACES_TABLE):
+def refused_leaves(path=oldformat.PLACES):
     """{(place, family): the leaves of an entry that it refuses}, and
     {leaf} of all, out of the table the check at the commit is held to."""
     places, out, known = [], {}, set()

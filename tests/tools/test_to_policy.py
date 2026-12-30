@@ -2166,9 +2166,7 @@ def test_all_that_the_cases_made_is_valid(tmp_path):
     "The new modules take every document that the cases above made."
     if not MADE:
         convert(a_map(entry()), bound())
-    yang = os.path.join(SRCDIR, "yang")
-    forms = os.path.join(yang, policyforms.FORMS)
-    dirs = [forms, yang, os.path.join(yang, "ietf")]
+    dirs = convert_tool.modules(os.path.join(SRCDIR, "yang"), policyforms.FORMS)
     command = ["yanglint", "-t", "config"]
     for directory in dirs:
         command += ["-p", directory]

@@ -60,6 +60,7 @@ import bfd  # noqa: E402
 import classic  # noqa: E402
 import conffile  # noqa: E402
 import model  # noqa: E402
+import oldformat  # noqa: E402
 import policyforms  # noqa: E402
 import suite  # noqa: E402
 import topolicy  # noqa: E402
@@ -115,9 +116,8 @@ def cmd_policy(args):
             file=sys.stderr,
         )
         return 1
-    live = [args.yang, os.path.join(args.yang, "ietf")]
     if not args.unchecked and SECTION_SPLIT in text:
-        error = validate(text, live)
+        error = validate(text, [oldformat.YANG] + modules(args.yang))
         if error:
             complain(0, "the file is not valid as it is: %s" % error)
             return 1
@@ -136,8 +136,7 @@ def cmd_policy(args):
         print("%s: nothing to convert" % args.file, file=sys.stderr)
         return 0
     if not args.unchecked and SECTION_SPLIT in new:
-        forms = os.path.join(args.yang, policyforms.FORMS)
-        error = validate(new, [forms] + live)
+        error = validate(new, modules(args.yang, policyforms.FORMS))
         if error:
             complain(0, "the converted file is not valid: %s" % error)
             return 1
@@ -152,6 +151,13 @@ def cmd_policy(args):
         print("%s: not written: %s" % (args.file, err), file=sys.stderr)
         return 1
     return 0
+
+
+def modules(yang, *before):
+    "The directories below yang that are there, those named before first."
+    dirs = [os.path.join(yang, name) for name in before]
+    dirs += [yang, os.path.join(yang, "ietf")]
+    return [d for d in dirs if os.path.isdir(d)]
 
 
 def replace(path, text, backup):

@@ -13,12 +13,12 @@ object in several files is one object when the data is equal. Every daemon
 takes route-maps and lists from mgmtd: its file loses their text.
 """
 
-import functools
 import ipaddress
 import os
 import re
 
 import classic
+import oldformat
 
 RMAP = "frr-route-map:lib"
 FILTER = "frr-filter:lib"
@@ -45,10 +45,6 @@ ORDER = (
 )
 # The order in which the model runs the set clauses of one attribute.
 RANKS = {"CLEAR": 1, "REPLACE": 2, "ADD": 3}
-
-CLAUSES_C = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "routemap_clauses.c"
-)
 
 _SEQ = r"(?: seq (\d+))?"
 _ACT = r"(permit|deny)"
@@ -847,7 +843,7 @@ def _order(res):
     entry on the same attribute (lib/routemap_clauses.h: per attribute the
     clauses that clear it, then those that replace it, then those that add
     to it), where classic runs the sets in the order of the text."""
-    rows, _ = clause_table()
+    rows, _ = oldformat.clause_table()
     for (kind, name), obj in res.objects.items():
         if kind != "route-map":
             continue
@@ -1245,56 +1241,19 @@ def collect(reads):
     return objects, refusals
 
 
-@functools.lru_cache()
-def clause_table(path=CLAUSES_C):
-    """The rows of lib/routemap_clauses.c, the inventory the model checks a
-    bound map with: ({"module:identity": (set clause, daemons, flags, rank,
-    attribute, classic rule)}, {context name: the set clauses it keeps:
-    ALL, NONE or RIB})."""
-    with open(path) as f:
-        text = re.sub(r"/\*.*?\*/", "", f.read(), flags=re.S)
-    mods = dict(re.findall(r'#define (MOD_\w+)\s+"([^"]+)"', text))
-    rows = {}
-    body = text[text.index("routemap_clauses[] = {") :]
-    body = body[: body.index("\n};")]
-    for row in re.split(r"\n\s*\{ (?=MOD_)", body)[1:]:
-        m = re.match(
-            r'(MOD_\w+), "([^"]+)", (CL_MATCH|CL_SET),\s*"([^"]*)",\s*([^,]+),', row
-        )
-        if not m:
-            continue
-        daemons = set(re.findall(r"D_(\w+)", m[5]))
-        flags = set(re.findall(r"\.flags = (\w+)", row))
-        rank = re.search(r'RANK\((\w+), "([^"]+)"\)', row)
-        rows["%s:%s" % (mods[m[1]], m[2])] = (
-            m[3] == "CL_SET",
-            daemons,
-            flags,
-            rank[1] if rank else None,
-            rank[2] if rank else None,
-            m[4],
-        )
-    contexts = dict(
-        re.findall(
-            r'\[ROUTEMAP_CTX_\w+\] = \{ "([^"]+)", \w+, ROUTEMAP_SETS_(\w+)', text
-        )
-    )
-    return rows, contexts
-
-
 def classic_rule(identity):
     """The classic rule of a clause: route_map_add_match() and
     route_map_add_set() replace the clause of an entry with the same rule,
     which may be another identity of the model (set ip next-hop A.B.C.D and
     set ip next-hop peer-address)."""
-    row = clause_table()[0].get(identity)
+    row = oldformat.clause_table()[0].get(identity)
     return row[5] if row else identity
 
 
 def _not_applied(row, context):
     """Whether a binding of context drops the clause of row, as
     routemap_clause_honoured() decides for the daemon of the context."""
-    rows, contexts = clause_table()
+    rows, contexts = oldformat.clause_table()
     is_set, daemons, flags = row[:3]
     if "BGP" not in daemons:
         return True
@@ -1313,7 +1272,7 @@ def undefined(objects, refs):
     binding does not apply. Each at the first binding line that reaches
     it."""
     out, seen = [], set()
-    rows, _ = clause_table()
+    rows, _ = oldformat.clause_table()
 
     def refuse(what, lineno, text, reason):
         if what not in seen:

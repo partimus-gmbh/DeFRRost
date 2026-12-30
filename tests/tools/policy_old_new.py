@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(SRCDIR, "tools", "bgp-convert"))
 
 import classic  # noqa: E402
 import conffile  # noqa: E402
+import oldformat  # noqa: E402
 import policy  # noqa: E402
 import policyplaces  # noqa: E402
 import topolicy  # noqa: E402
@@ -462,7 +463,7 @@ NOT_BUILT = [
 
 
 def _bgp_places():
-    with open(policyplaces.PLACES_TABLE, encoding="utf-8") as f:
+    with open(oldformat.PLACES, encoding="utf-8") as f:
         for line in f:
             words = line.split()
             if words[:1] == ["place"] and "-filter" not in words[1]:

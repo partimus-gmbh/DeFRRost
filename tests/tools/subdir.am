@@ -7,5 +7,6 @@ EXTRA_DIST += \
 	tests/tools/test_policy_forms.py \
 	tests/tools/test_policy_old_new.py \
 	tests/tools/test_to_policy.py \
+	tests/tools/test_to_policy_alone.py \
 	tests/tools/test_vrf_migrate.py \
 	# end

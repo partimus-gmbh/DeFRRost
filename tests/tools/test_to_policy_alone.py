@@ -9,23 +9,24 @@ all cases of test_to_policy.py in a tree that has /policy alone, and the
 copies beside what they are copies of while that is there.
 """
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 
+import pytest
+
 SRCDIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 YANG = os.path.join(SRCDIR, "yang")
 CASES = os.path.join("tests", "tools", "test_to_policy.py")
-GONE = (
-    "frr-bgp-policy",
-    "frr-bgp-route-map",
-    "frr-ospf-route-map",
-    "frr-ospf6-route-map",
-    "frr-pim-route-map",
-    "frr-route-map",
-    "frr-zebra-route-map",
-)
+sys.path.insert(0, os.path.join(SRCDIR, "tools", "bgp-convert"))
+
+import oldformat  # noqa: E402
+import policyforms  # noqa: E402
+
+
+AGAIN = "write the copies again: tools/bgp-convert/oldformat.py"
 
 
 def with_policy_alone(top):
@@ -38,7 +39,7 @@ def with_policy_alone(top):
         for new in forms.iterdir():
             new.replace(top / "yang" / new.name)
         forms.rmdir()
-    for name in GONE:
+    for name in oldformat.GONE:
         path = top / "yang" / (name + ".yang")
         if path.exists():
             path.unlink()
@@ -57,3 +58,37 @@ def test_the_cases_in_a_tree_with_policy_alone(tmp_path):
         check=False,
     )
     assert proc.returncode == 0, proc.stdout[-3000:]
+
+
+@pytest.mark.parametrize("module", oldformat.MODULES)
+def test_a_module_is_the_live_one(module):
+    if not os.path.isdir(os.path.join(YANG, policyforms.FORMS)):
+        pytest.skip("the live modules have the new form")
+    assert text_of(oldformat.YANG, module) == text_of(YANG, module), AGAIN
+
+
+def text_of(directory, module):
+    with open(os.path.join(directory, module + ".yang"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_the_modules_are_all_that_differ():
+    names = {name + ".yang" for name in oldformat.MODULES}
+    assert set(os.listdir(oldformat.YANG)) == names
+
+
+def test_the_clauses_are_the_live_ones():
+    if not os.path.exists(oldformat.LIVE_CLAUSES):
+        pytest.skip("the table of the clauses is gone")
+    live = oldformat.read_clauses(oldformat.LIVE_CLAUSES)
+    assert live["clauses"] and live["contexts"]
+    with open(oldformat.CLAUSES, encoding="utf-8") as f:
+        assert json.load(f) == live, AGAIN
+
+
+def test_the_places_are_the_live_ones():
+    "The check at a commit is held to that table and refuses what it refuses."
+    with open(oldformat.PLACES, encoding="utf-8") as f:
+        copy = f.read()
+    with open(oldformat.LIVE_PLACES, encoding="utf-8") as f:
+        assert copy == f.read(), AGAIN
