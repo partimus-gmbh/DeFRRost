@@ -925,24 +925,12 @@ class Map:
             raise Refused("a bound beside a fixed metric")
         if len(bounds) == 2 and metric["minimum"] > metric["maximum"]:
             raise Refused("a minimum above the maximum of the metric")
-        sequence = entry["sequence"]
-        later = [
-            c["action"].split(":", 1)[1]
-            for e in self.data["entry"]
-            if e["sequence"] > sequence
-            for c in e.get("set-action", [])
-        ]
-        if entry.get("exit-policy") == "next" and any(
-            u.daemon in policyplaces.IGP for u in self.uses
-        ):
-            if bounds and "set-metric" in later:
+        behind = self._entries_behind(entry)
+        if any(u.daemon in policyplaces.IGP for u in self.uses):
+            later = [a for e in behind for a in _actions(e)]
+            if bounds and "set-metric" in dict(later):
                 raise Refused("a bound before an entry that changes the metric again")
-            sums = any(
-                name == "set-metric" and "value" not in value
-                for e in self.data["entry"]
-                if e["sequence"] > sequence
-                for name, value in _actions(e)
-            )
+            sums = any(n == "set-metric" and "value" not in v for n, v in later)
             if {"set", "add", "subtract"} & set(metric) and sums:
                 raise Refused(
                     "two entries that both change the metric: the second replaces "
@@ -951,19 +939,16 @@ class Map:
         names = {name for name, _ in _actions(entry)}
         if "set-extcommunity-none" in names:
             read = _reads_encapsulation(names)
-            for later in self.data["entry"]:
-                goes_on = entry.get("exit-policy") == "next"
-                if goes_on and later["sequence"] > sequence:
-                    read = read or _reads_encapsulation(
-                        {name for name, _ in _actions(later)} | _conditions(later)
-                    )
+            for later in behind:
+                read = read or _reads_encapsulation(
+                    {name for name, _ in _actions(later)} | _conditions(later)
+                )
             if read:
                 raise Refused(
                     "a label or the dataplane, by the encapsulation that goes with "
                     "the extended communities: today it stays"
                 )
-        if entry.get("exit-policy") == "next":
-            self._behind(entry)
+        self._builds_on(entry, behind)
         aigp = dict(_actions(entry)).get("aigp-metric", {})
         if metric and aigp.get("aigp-metric") == "igp-metric":
             raise Refused("the AIGP metric from the IGP beside a change of the metric")
@@ -980,9 +965,20 @@ class Map:
                 if not (use.family or family).startswith(family):
                     raise Refused("a gateway IP of %s at %s" % (family, use))
 
-    def _behind(self, entry):
-        """Refuse a later entry that builds on what this one, which goes on,
-        set in one of several fields."""
+    def _entries_behind(self, entry):
+        "The entries that a route can come to after entry changed it."
+        behind = []
+        if _goes_on(entry):
+            for one in sorted(self.data["entry"], key=lambda e: e["sequence"]):
+                if one["sequence"] > entry["sequence"]:
+                    behind.append(one)
+                if _ends_every_walk(one):
+                    break
+        return behind
+
+    def _builds_on(self, entry, behind):
+        """Refuse an entry behind this one that builds on what this one set in
+        one of several fields."""
         hops = [_is_address(c) for c in _actions(entry) if c[0] in NEXT_HOP_ACTIONS]
         ends_at_0 = any(
             name == "set-local-preference"
@@ -991,9 +987,7 @@ class Map:
         )
         words = [v for n, v in _actions(entry) if n == ENCAPSULATION]
         router_mac = "set-extcommunity-evpn-rmac" in dict(_actions(entry))
-        for later in self.data["entry"]:
-            if later["sequence"] <= entry["sequence"]:
-                continue
+        for later in behind:
             for one in _actions(later):
                 name, value = one
                 if hops and name in NEXT_HOP_ACTIONS:
@@ -1748,6 +1742,16 @@ def _actions(entry):
         (c["action"].split(":", 1)[1], _plain_keys(c.get("rmap-set-action", {})))
         for c in entry.get("set-action", [])
     ]
+
+
+def _goes_on(entry):
+    "Whether a route goes on to the next entry behind this one, which took it."
+    return entry["action"] == "permit" and entry.get("exit-policy") == "next"
+
+
+def _ends_every_walk(entry):
+    "Whether no route passes entry: it has no condition, and decides."
+    return not entry.get("match-condition") and not _goes_on(entry)
 
 
 def _conditions(entry):
