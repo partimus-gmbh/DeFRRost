@@ -461,7 +461,7 @@ parameter name/type list:
 
 ::
 
-   lib/clippy python/clidef.py --all-defun --show lib/plist.c > /dev/null
+   lib/clippy python/clidef.py --all-defun --show lib/filter.c > /dev/null
 
 The generated code is printed to stdout, the info dump to stderr. The
 ``--all-defun`` argument will make it process DEFUN blocks as well as DEFPYs,
