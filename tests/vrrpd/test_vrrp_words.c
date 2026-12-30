@@ -42,6 +42,7 @@ __typeof__(vrrp_zebra_report) __wrap_vrrp_zebra_report;
 __typeof__(vrrp_zebra_subscribe) __wrap_vrrp_zebra_subscribe;
 __typeof__(vrrp_zebra_is_there) __wrap_vrrp_zebra_is_there;
 __typeof__(vrrp_if_known) __wrap_vrrp_if_known;
+__typeof__(sendto) __wrap_sendto;
 
 static int failed;
 /* what vrrpd has said since the last case */
@@ -77,6 +78,17 @@ bool __wrap_vrrp_zebra_is_there(void)
 bool __wrap_vrrp_if_known(const struct interface *ifp)
 {
 	return ifp && ifp->ifindex != IFINDEX_INTERNAL;
+}
+
+/* The advertisements that went out, and what the last one said */
+static unsigned int n_sent, sent_priority;
+
+ssize_t __wrap_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *to,
+		      socklen_t tolen)
+{
+	n_sent++;
+	sent_priority = ((const struct vrrp_pkt *)buf)->hdr.priority;
+	return len;
 }
 
 static void gone(void)
@@ -387,10 +399,77 @@ static void a_backup(void)
 	interval = 100;
 	word(ZAPI_VRRP_RUN, 21, AF_INET, 2, false);
 	result("a master with a shorter interval sends by that one",
-	       event_timer_remain_msec(r->t_adver_timer) <= 1000, "role 21 ");
+	       event_timer_remain_msec(r->t_adver_timer) <= 1000, "role 21 renew 21 ");
 	word(ZAPI_VRRP_SHUT, 21, AF_INET, 2, true);
 	said[0] = '\0';
 	close(peer);
+}
+
+/* ---- a master ---- */
+
+/* So many advertisements with the priority are heard, one for each answer goes out */
+static bool answers(int peer, uint8_t prio, unsigned int n, bool answer)
+{
+	bool ok = true;
+
+	for (unsigned int i = 0; i < n; i++) {
+		n_sent = 0;
+		hears(peer, prio, 1);
+		ok = ok && n_sent == answer && (!answer || sent_priority == 100);
+	}
+	return ok;
+}
+
+static const char *versioned(const char *what)
+{
+	static char name[128];
+
+	snprintfrr(name, sizeof(name), "version %u: %s", version, what);
+	return name;
+}
+
+/* Version 3 answers a lower priority, version 2 drops it and does nothing */
+static void a_master(void)
+{
+	struct vrrp_router *r;
+	unsigned long left;
+	int peer;
+
+	interval = 1000;
+	for (version = 2; version <= 3; version++) {
+		const bool v3 = version == 3;
+
+		r = backup(30, &peer);
+		result(versioned("a backup lets a lower priority be"),
+		       answers(peer, 50, 1, false) && r->fsm.state == VRRP_STATE_BACKUP, "");
+		vrrp_router_event(r, VRRP_RUN_EV_ALONE);
+		/* that of the other one is 10.0.0.254 */
+		r->src = (struct ipaddr){ .ipa_type = IPADDR_V4,
+					  .ipaddr_v4.s_addr = htonl(0x0a000100) };
+		result(versioned("a master whose devices do not serve yet sends nothing"),
+		       answers(peer, 50, 1, false) && r->fsm.state == VRRP_STATE_MASTER,
+		       "role 30 ");
+		vrrp_router_event(r, VRRP_RUN_EV_OPEN);
+		said[0] = '\0';
+		usleep(300000);
+		left = event_timer_remain_msec(r->t_adver_timer);
+		result(versioned("what a master does with three of a lower priority"),
+		       answers(peer, 50, 3, v3) && r->fsm.state == VRRP_STATE_MASTER,
+		       v3 ? "renew 30 renew 30 renew 30 " : "");
+		result(versioned("its own next one is sent when it was to be"),
+		       left <= 9700 && event_timer_remain_msec(r->t_adver_timer) <= left, "");
+		result(versioned("the same priority with a lower address is a lower one"),
+		       answers(peer, 100, 1, v3) && r->fsm.state == VRRP_STATE_MASTER,
+		       v3 ? "renew 30 " : "");
+		result(versioned("a higher one is followed and not answered"),
+		       answers(peer, 101, 1, false) && r->fsm.state == VRRP_STATE_BACKUP,
+		       "role 30 ");
+		word(ZAPI_VRRP_SHUT, 30, AF_INET, 2, true);
+		said[0] = '\0';
+		close(peer);
+	}
+	version = 3;
+	interval = 100;
 }
 
 /* ---- the kernel ---- */
@@ -849,6 +928,7 @@ int main(int argc, char **argv)
 	said[0] = '\0';
 
 	a_backup();
+	a_master();
 	groups();
 	groups_made_anew();
 	group_renamed();
