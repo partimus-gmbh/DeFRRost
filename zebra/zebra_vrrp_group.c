@@ -301,3 +301,10 @@ void zvgrp_elects_free(struct zvgrp_elect *elects)
 			darr_free(e->leg[l].addrs);
 	darr_free(elects);
 }
+
+/* ---- the state ---- */
+
+const char *zvgrp_device_state(const struct zvgrp_elect *e, const struct zvgrp_shown *shown)
+{
+	return "none";
+}

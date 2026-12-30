@@ -101,6 +101,18 @@ extern struct zvgrp_elect *zvgrp_decide(const struct zvgrp *groups, size_t n,
 					const struct zvgrp_if *on);
 extern void zvgrp_elects_free(struct zvgrp_elect *elects);
 
+/* What the kernel has shown of the device of one MAC, and what it is for now */
+struct zvgrp_shown {
+	bool there;
+	bool up;     /* administratively. One that is down answers for nothing */
+	bool held;   /* FRR's protodown is on, and it has no carrier */
+	bool whole;  /* it has the addresses, and what arrives for the MAC gets to it */
+	bool serves; /* this node is the master, and the device is to be open */
+};
+
+/* The value of ipv4/device/state and ipv6/device/state. e: NULL when no group has the MAC */
+extern const char *zvgrp_device_state(const struct zvgrp_elect *e, const struct zvgrp_shown *shown);
+
 #ifdef __cplusplus
 }
 #endif
