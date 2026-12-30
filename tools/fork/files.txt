@@ -707,6 +707,7 @@ tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/isisd/test_isis_pdu_counter.c
 tests/isisd/test_isis_policy_clauses.c
+tests/isisd/test_isis_policy_old_new.c
 tests/isisd/test_isis_policy_render.c
 tests/isisd/test_isis_routemap_clauses.c
 tests/isisd/test_isis_routemap_commit.c
@@ -840,10 +841,12 @@ tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/ospf6d/test_lsa_type.c
 tests/ospf6d/test_ospf6_policy_clauses.c
+tests/ospf6d/test_ospf6_policy_old_new.c
 tests/ospf6d/test_ospf6_policy_render.c
 tests/ospf6d/test_ospf6_routemap_object.c
 tests/ospfd/test_ospf_policy_clauses.c
 tests/ospfd/test_ospf_policy_lists.c
+tests/ospfd/test_ospf_policy_old_new.c
 tests/ospfd/test_ospf_policy_render.c
 tests/ospfd/test_ospf_routemap_metric.c
 tests/ospfd/test_ospf_routemap_object.c
@@ -853,6 +856,7 @@ tests/pathd/test_srte_policy_name.c
 tests/pbrd/test_pbr_rule_state.c
 tests/pimd/test_pim_autorp_lists.c
 tests/pimd/test_pim_policy_clauses.c
+tests/pimd/test_pim_policy_old_new.c
 tests/pimd/test_pim_policy_render.c
 tests/pimd/test_pim_routemap_clauses.c
 tests/staticd/test_static_backend.c
@@ -980,6 +984,7 @@ tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c
 tests/zebra/test_zebra_pd.c
 tests/zebra/test_zebra_policy_clauses.c
+tests/zebra/test_zebra_policy_old_new.c
 tests/zebra/test_zebra_policy_render.c
 tests/zebra/test_zebra_policy_step.c
 tests/zebra/test_zebra_policy_step.h
