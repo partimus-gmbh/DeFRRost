@@ -105,13 +105,14 @@ struct bgp_policy_row {
 
 extern const struct bgp_policy_row bgp_policy_table[BGP_PLACE_END];
 
-/* A binding: the place, and the object it holds, NULL when it names nothing. */
+/* A binding: the place, and the list or the chain it holds, both NULL when it names nothing. */
 struct bgp_policy_binding {
 	enum bgp_policy_place place;
 	const struct policy_object *object;
+	const struct policy_chain *chain;
 };
 
-/* What is due for bindings, each act once: those whose object is in the set that is open. */
+/* What is due for bindings, each act once: those that hold something of the set that is open. */
 extern unsigned int bgp_policy_due(const struct bgp_policy_binding *bindings, size_t count);
 /* The same behind the steps, for the sets they kept (policy_release_keep()). */
 extern unsigned int bgp_policy_due_behind(const struct bgp_policy_binding *bindings, size_t count);

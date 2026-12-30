@@ -744,6 +744,26 @@ nodist_tests_bgpd_test_bgp_policy_holders_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_policy_holders.py
 
+# which policies of two neighbors make them two update groups
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_updgrp_policies
+endif
+tests_bgpd_test_bgp_updgrp_policies_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_updgrp_policies_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_updgrp_policies_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_updgrp_policies_SOURCES = \
+	tests/bgpd/test_bgp_updgrp_policies.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+nodist_tests_bgpd_test_bgp_updgrp_policies_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_updgrp_policies.py
+
 if BGPD
 check_PROGRAMS += tests/bgpd/test_rmap_set_words
 endif
