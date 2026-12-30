@@ -68,6 +68,14 @@ struct event *nb_notif_timer;
 void *nb_notif_walk;
 bool nb_notif_running;
 
+/*
+ * Whether mgmtd is connected. What is noted, the timer, the walk and the
+ * retry belong to the connection and end with it. A new connection asks for
+ * the state it wants (nb_notif_get_state()) and gets it as it is then, so
+ * nothing is kept for it.
+ */
+static bool nb_notif_connected;
+
 /* Set and read only in main mgmt thread, so not lock protected. */
 const char **nb_notif_filters;
 
@@ -329,7 +337,8 @@ void nb_notif_add(const char *path)
 	if (nb_notif_lock)
 		pthread_mutex_lock(nb_notif_lock);
 
-	__op_change_add_del(path, &nb_notif_adds, &nb_notif_dels);
+	if (nb_notif_connected)
+		__op_change_add_del(path, &nb_notif_adds, &nb_notif_dels);
 
 	if (nb_notif_lock)
 		pthread_mutex_unlock(nb_notif_lock);
@@ -355,7 +364,8 @@ void nb_notif_delete(const char *path)
 	if (nb_notif_lock)
 		pthread_mutex_lock(nb_notif_lock);
 
-	__op_change_add_del(path, &nb_notif_dels, &nb_notif_adds);
+	if (nb_notif_connected)
+		__op_change_add_del(path, &nb_notif_dels, &nb_notif_adds);
 
 	if (nb_notif_lock)
 		pthread_mutex_unlock(nb_notif_lock);
@@ -791,6 +801,7 @@ void nb_notif_enable_multi_thread(void)
 void nb_notif_init(struct event_loop *tm)
 {
 	nb_notif_master = tm;
+	nb_notif_connected = true;
 	op_changes_queue_init(&op_changes_queue);
 }
 
@@ -819,28 +830,41 @@ static void _nb_notif_cancel_walk(void)
 	nb_notif_running = false;
 }
 
-void nb_notif_cancel_walk(void)
-{
-	if (nb_notif_lock)
-		pthread_mutex_lock(nb_notif_lock);
-
-	_nb_notif_cancel_walk();
-
-	if (nb_notif_lock)
-		pthread_mutex_unlock(nb_notif_lock);
-}
-
-void nb_notif_terminate(void)
+/* The lock must be held during this call. */
+static void _nb_notif_drop_all(void)
 {
 	struct op_changes_group *group;
-
-	if (nb_notif_lock)
-		pthread_mutex_lock(nb_notif_lock);
 
 	_nb_notif_cancel_walk();
 
 	while ((group = _op_changes_group_next()))
 		op_changes_group_free(group);
+}
+
+void nb_notif_set_connected(bool connected)
+{
+	if (nb_notif_lock)
+		pthread_mutex_lock(nb_notif_lock);
+
+	nb_notif_connected = connected;
+	if (!connected)
+		_nb_notif_drop_all();
+
+	if (nb_notif_lock)
+		pthread_mutex_unlock(nb_notif_lock);
+}
+
+void nb_notif_cancel_walk(void)
+{
+	nb_notif_set_connected(false);
+}
+
+void nb_notif_terminate(void)
+{
+	nb_notif_set_connected(false);
+
+	if (nb_notif_lock)
+		pthread_mutex_lock(nb_notif_lock);
 
 	darr_free_free(nb_notif_filters);
 
