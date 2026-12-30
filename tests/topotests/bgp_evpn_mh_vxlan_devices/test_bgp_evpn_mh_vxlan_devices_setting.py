@@ -323,10 +323,8 @@ def test_the_lines(leaf):
     esi = "03:44:38:39:ff:ff:01:00:00:%02x"
     lines = ["/configure services evpn multihoming link-hold lacp-out-of-sync"]
     for number, name in ((7, "web"), (8, "old"), (9, "test")):
-        lines.append(
-            es % ("rack7-" + name)
-            + ' esi %s interface "bond%d"' % (esi % number, number)
-        )
+        lines.append(es % ("rack7-" + name) + " esi " + esi % number)
+        lines.append(es % ("rack7-" + name) + ' interface "bond%d"' % number)
     lines.append(es % "rack7-old" + " link-hold admin-down")
     lines.append(es % "rack7-test" + " link-hold none")
     names = ["rack7-web", "rack7-old", "rack7-test"]

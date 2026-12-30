@@ -64,7 +64,6 @@ from mh_leaf_common import (  # noqa: E402
     PREFERENCE,
     SHORT,
     START,
-    UPLINK,
     bond_mode,
     entry_mode,
     host_and_hold,
@@ -904,7 +903,7 @@ def test_the_uplinks_return(mode, leaf, record_property):
         record_property("the port opens behind the uplink, s", time.monotonic() - begin)
         assert _knows_flood(leaf)
     finally:
-        nosecond_uplink(leaf)
+        no_second_uplink(leaf)
 
 
 def test_the_word_goes_behind_the_routes(mode, leaf, record_property):
@@ -981,7 +980,7 @@ def test_the_time_begins_with_the_return(mode, leaf):
         port_is(leaf, ON, SHORT + 10)
         assert time.monotonic() - begin > SHORT - 3
     finally:
-        nosecond_uplink(leaf)
+        no_second_uplink(leaf)
 
 
 def test_what_the_host_loses_with_the_uplinks(mode, leaf, record_property):
