@@ -619,6 +619,7 @@ tests/bgpd/test_bgp_path_set.c
 tests/bgpd/test_bgp_peer_family_clear.c
 tests/bgpd/test_bgp_peer_timers.c
 tests/bgpd/test_bgp_policy_acts.c
+tests/bgpd/test_bgp_policy_as_path_list.c
 tests/bgpd/test_bgp_policy_clauses.c
 tests/bgpd/test_bgp_policy_clauses.h
 tests/bgpd/test_bgp_policy_holders.c
