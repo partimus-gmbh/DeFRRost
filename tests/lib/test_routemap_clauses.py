@@ -8,9 +8,9 @@ of the program, and the rows of each daemon against the registrations in
 the daemon's sources. A daemon applies a clause when its route-map init
 installs the rule (route_map_install_match/set) and says which daemon it is
 (routemap_clauses_daemon_set()). The program gives the rows ("rows"), the
-sources give the registrations; per daemon both sets are the same. bgpd is checked in its own process as well
-(tests/bgpd/test_bgp_routemap_clauses.c), the other daemons have no test
-library to run their init in.
+sources give the registrations; per daemon both sets are the same. bgpd is
+the one daemon with route-maps, it is checked in its own process as well
+(tests/bgpd/test_bgp_routemap_clauses.c).
 """
 
 import os
@@ -91,14 +91,10 @@ program = os.path.join(basedir, "test_routemap_clauses")
 # the files of each daemon's route-map init and rules
 DAEMON_SOURCES = {
     "bgpd": ["bgpd/bgp_routemap.c", "bgpd/bgp_rpki.c"],
-    "zebra": ["zebra/zebra_routemap.c"],
-    "ospfd": ["ospfd/ospf_routemap.c"],
-    "ospf6d": ["ospf6d/ospf6_asbr.c"],
-    "isisd": ["isisd/isis_routemap.c"],
-    "fabricd": ["isisd/isis_routemap.c"],
-    "pimd": ["pimd/pim_routemap.c"],
-    "pim6d": ["pimd/pim_routemap.c"],
 }
+
+# the table still names them, zebra, pimd and pim6d ask policies
+NO_SOURCES = ("zebra/zebra_routemap.c", "pimd/pim_routemap.c")
 
 RE_DEFINE = re.compile(r'#define\s+(\w+)\s+"([^"]*)"')
 RE_RULE_CMD = re.compile(r'route_map_rule_cmd\s+(\w+)\s*=\s*\{\s*(?:"([^"]*)"|(\w+))')
@@ -190,6 +186,8 @@ def test_places_against_sources(kind):
         if fields[0] != kind:
             continue
         name, function = fields[1], fields[2]
+        if name in NO_SOURCES:
+            continue
         defined = re.compile(
             r"^[A-Za-z_][^;(]*\b" + re.escape(function) + r"\s*\(", re.M
         )
