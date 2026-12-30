@@ -21,5 +21,8 @@ for line in (
     "a row for each leaf of the schema",
     "every cell",
     "every chain is taken, or refused for its reason",
+    "ways: a policy that many entries ask is walked once",
+    "ways: a second way of 10 calls is taken",
+    "ways: a second way of 11 calls is refused behind a short one",
 ):
     TestPolicyCheck.okfail(line)
