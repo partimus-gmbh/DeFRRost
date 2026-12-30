@@ -984,12 +984,51 @@ static void as_path_exclude_free(void *value)
 	value_free(exclude);
 }
 
+/* The AS path of the route to change: its own, or a copy of an interned one. */
+static struct aspath *as_path_own(const struct attr *attr)
+{
+	return attr->aspath->refcnt ? aspath_dup(attr->aspath) : attr->aspath;
+}
+
 static void as_path_exclude(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_as_path_exclude *exclude = value;
+	struct bgp_policy_object *obj = object;
+	struct attr *attr = obj->path.attr;
+
+	if (!attr->aspath)
+		return;
+	/* each of them frees the path it is given, and a list not there has no entry */
+	if (exclude->all)
+		attr->aspath = aspath_filter_exclude_all(as_path_own(attr));
+	else if (exclude->list)
+		attr->aspath = aspath_filter_exclude_acl(as_path_own(attr), exclude->list);
+	else if (exclude->as_numbers)
+		attr->aspath = aspath_filter_exclude(as_path_own(attr), exclude->as_numbers);
 }
 
 static void as_path_replace(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct bgp_policy_as_path_replace *replace = value;
+	struct bgp_policy_object *obj = object;
+	const struct peer *peer = obj->path.peer;
+	struct attr *attr = obj->path.attr;
+	struct aspath *path;
+	as_t with = replace->with;
+
+	if (!attr->aspath)
+		return;
+	if (!with)
+		with = peer->change_local_as ? peer->change_local_as : peer->local_as;
+	path = as_path_own(attr);
+	/* each of them makes a path and leaves the one it is given */
+	if (replace->any)
+		attr->aspath = aspath_replace_all_asn(path, with);
+	else if (replace->list)
+		attr->aspath = aspath_replace_regex_asn(path, replace->list, with);
+	else
+		attr->aspath = aspath_replace_specific_asn(path, replace->as_number, with);
+	aspath_free(path);
 }
 
 const struct policy_action_type bgp_policy_exclude_as_path = {
