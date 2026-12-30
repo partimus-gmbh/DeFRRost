@@ -2104,6 +2104,16 @@ EXTRA_DIST += \
 	tests/zebra/test_vown_wire.py \
 	# end
 
+# what zebra waits for when it ends, its main() in the program's own file
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_end
+endif
+tests_zebra_test_zebra_end_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_end_LDADD = $(tests_zebra_test_vown_wire_LDADD)
+tests_zebra_test_zebra_end_SOURCES = tests/zebra/test_zebra_end.c
+EXTRA_DIST += tests/zebra/test_zebra_end.py
+
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
 endif

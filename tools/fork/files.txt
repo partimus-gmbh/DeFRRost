@@ -976,6 +976,7 @@ tests/zebra/test_zebra_connected.c
 tests/zebra/test_zebra_connected_rib.c
 tests/zebra/test_zebra_device_told.c
 tests/zebra/test_zebra_device_walks.c
+tests/zebra/test_zebra_end.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_adapter.c
 tests/zebra/test_zebra_evpn_bgpd.c
