@@ -1882,11 +1882,6 @@ char *ecommunity_ecom2str(struct ecommunity *ecom, int format, int filter)
 	return _ecommunity_ecom2str(ecom, format, filter, -1);
 }
 
-char *ecommunity_ecom2str_one(struct ecommunity *ecom, int format, int number)
-{
-	return _ecommunity_ecom2str(ecom, format, 0, number);
-}
-
 bool ecommunity_include_one(struct ecommunity *ecom, uint8_t *ptr)
 {
 	uint32_t i;
@@ -2127,46 +2122,6 @@ struct ecommunity *ecommunity_filter(struct ecommunity *ecom,
 	new->val = new_val;
 
 	return new;
-}
-
-/*
- * Remove specified extended community value from extended community.
- * Returns 1 if value was present (and hence, removed), 0 otherwise.
- */
-bool ecommunity_del_val(struct ecommunity *ecom, struct ecommunity_val *eval)
-{
-	uint8_t *p;
-	uint32_t c, found = 0;
-
-	/* Make sure specified value exists. */
-	if (ecom == NULL || ecom->val == NULL)
-		return false;
-	c = 0;
-	for (p = ecom->val; c < ecom->size; p += ecom->unit_size, c++) {
-		if (!memcmp(p, eval->val, ecom->unit_size)) {
-			found = 1;
-			break;
-		}
-	}
-	if (found == 0)
-		return false;
-
-	/* Delete the selected value */
-	ecom->size--;
-	if (ecom->size) {
-		p = XMALLOC(MTYPE_ECOMMUNITY_VAL, ecom->size * ecom->unit_size);
-		if (c != 0)
-			memcpy(p, ecom->val, c * ecom->unit_size);
-		if ((ecom->size - c) != 0)
-			memcpy(p + (c)*ecom->unit_size,
-			       ecom->val + (c + 1) * ecom->unit_size,
-			       (ecom->size - c) * ecom->unit_size);
-		XFREE(MTYPE_ECOMMUNITY_VAL, ecom->val);
-		ecom->val = p;
-	} else
-		XFREE(MTYPE_ECOMMUNITY_VAL, ecom->val);
-
-	return true;
 }
 
 int ecommunity_fill_pbr_action(struct ecommunity_val *ecom_eval,

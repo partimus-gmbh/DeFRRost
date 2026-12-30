@@ -25,7 +25,6 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_dump.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_filter.h"
@@ -84,7 +83,6 @@ void cli_process_shutdown(void)
 	access_list_reset();
 	bgp_filter_reset();
 	prefix_list_reset();
-	community_list_terminate();
 	vrf_terminate();
 	bgp_zebra_destroy();
 

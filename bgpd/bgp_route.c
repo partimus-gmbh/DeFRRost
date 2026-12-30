@@ -50,7 +50,6 @@
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_lcommunity.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_filter.h"

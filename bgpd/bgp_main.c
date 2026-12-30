@@ -39,7 +39,6 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_regex.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_filter.h"
@@ -263,8 +262,6 @@ static FRR_NORETURN void bgp_exit(int status)
 
 	/* reverse bgp_filter_init */
 	bgp_filter_reset();
-
-	community_list_terminate();
 
 	bgp_vrf_terminate();
 	bgp_zebra_destroy();

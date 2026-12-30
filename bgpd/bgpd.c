@@ -46,7 +46,6 @@
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_regex.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_gr_words.h"

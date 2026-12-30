@@ -9638,7 +9638,6 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 }
 
 static int bgp_state_text_write(struct vty *vty);
-static int community_lists_text(struct vty *vty);
 /* the BGP flags of the interfaces */
 static int config_write_interface_one(struct vty *vty, struct vrf *vrf);
 
@@ -9658,7 +9657,6 @@ DEFUN_HIDDEN (show_bgp_state_text,
 
 	bgp_state_text_write(vty);
 	bgp_as_path_lists_text(vty);
-	community_lists_text(vty);
 	bgp_community_alias_write(vty);
 	/*
 	 * The BGP flags of every interface that has
@@ -10636,42 +10634,11 @@ DEFPY(show_bgp_neighbor_upa, show_bgp_neighbor_upa_cmd,
 
 #include "memory.h"
 #include "bgp_regex.h"
-#include "bgp_clist.h"
 #include "bgp_ecommunity.h"
 
 /* VTY functions.  */
 
 /* Direction value to string conversion.  */
-static const char *community_direct_str(int direct)
-{
-	switch (direct) {
-	case COMMUNITY_DENY:
-		return "deny";
-	case COMMUNITY_PERMIT:
-		return "permit";
-	default:
-		return "unknown";
-	}
-}
-
-/* "community-list" keyword help string.  */
-#define COMMUNITY_LIST_STR "Add a community list entry\n"
-
-/* Return configuration string of community-list entry.  */
-static const char *community_list_config_str(const struct community_entry *entry)
-{
-	const char *str;
-
-	if (entry->style == COMMUNITY_LIST_STANDARD)
-		str = community_str(entry->u.com, false);
-	else if (entry->style == LARGE_COMMUNITY_LIST_STANDARD)
-		str = lcommunity_str(entry->u.lcom, false);
-	else
-		str = entry->config;
-
-	return str;
-}
-
 DEFUN (show_community_list,
        show_bgp_community_list_cmd,
        "show bgp community-list",
@@ -10738,37 +10705,6 @@ DEFUN (show_extcommunity_list_arg,
 	return policy_vty_show_lists(vty, POLICY_EXT_COMMUNITIES, argv[3]->arg, false);
 }
 
-/* The lists of master as the lines of the command "bgp WORD", and how many. */
-static int community_lists_master_text(struct vty *vty, int master, const char *word)
-{
-	struct community_list **lists = community_lists(master);
-	const struct community_entry *entry;
-	int write = 0;
-
-	for (unsigned int i = 0; i < darr_len(lists); i++)
-		for (entry = lists[i]->head; entry; entry = entry->next) {
-			vty_out(vty, "bgp %s ", word);
-			if (!community_list_numbered(lists[i]))
-				vty_out(vty, "%s ",
-					community_entry_standard(entry) ? "standard" : "expanded");
-			vty_out(vty, "%s seq %" PRId64 " %s %s\n", lists[i]->name, entry->seq,
-				community_direct_str(entry->direct),
-				community_list_config_str(entry));
-			write++;
-		}
-	darr_free(lists);
-	return write;
-}
-
-/* Display community-list and extcommunity-list configuration.  */
-static int community_lists_text(struct vty *vty)
-{
-	return community_lists_master_text(vty, COMMUNITY_LIST_MASTER, "community-list") +
-	       community_lists_master_text(vty, EXTCOMMUNITY_LIST_MASTER, "extcommunity-list") +
-	       community_lists_master_text(vty, LARGE_COMMUNITY_LIST_MASTER,
-					   "large-community-list");
-}
-
 static void community_list_vty(void)
 {
 	/* Community-list.  */
@@ -10782,6 +10718,4 @@ static void community_list_vty(void)
 	/* Large Community List */
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_arg_cmd);
-
-	bgp_community_list_command_completion_setup();
 }
