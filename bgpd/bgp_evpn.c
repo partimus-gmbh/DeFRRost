@@ -2272,21 +2272,6 @@ void bgp_evpn_type5_source_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
 	bgp_evpn_hold_note_type5(table->bgp, table->afi, bgp_dest_get_prefix(dest));
 }
 
-/*
- * The attributes of a route that a tenant originates, copied from its source,
- * give up what they say of a received EVPN route the source descends from:
- * the overlay index and the segment lead to the VTEP or the gateway of that
- * route, the tenant's own route leads to this node. In front of the export map,
- * so an index behind it is the one that "set evpn gateway-ip" gave. The index
- * itself stays the source's.
- */
-static void evpn_type5_attr_disown(struct attr *attr)
-{
-	bgp_attr_set_evpn_overlay(attr, NULL);
-	bgp_attr_set_esi(attr, NULL);
-	bgp_attr_set_es_flags(attr, 0);
-}
-
 /* Where the packets of source go, into hops. */
 static void type5_source_hops(const struct bgp_path_info *source, struct bgp_evpn_type5_hops *hops)
 {
@@ -2413,7 +2398,7 @@ static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *e
 	struct ipaddr gateway = {};
 
 	bgp_attr_dup_into(&attr, ask->mapped ? ask->mapped : type5_attr_base(ask));
-	evpn_type5_attr_disown(&attr);
+	bgp_attr_evpn_disown(&attr);
 	type5_attr_drop_local(&attr);
 
 	/* Advertise Primary IP (PIP) is enabled, send individual
@@ -2584,7 +2569,7 @@ static bool type5_map_denies(void *arg)
 	bgp_policy_object_make(&asked, ask->source_dest, ask->source,
 			       ask->source ? ask->source->peer : ask->bgp_vrf->peer_self, NULL,
 			       type5_attr_base(ask));
-	evpn_type5_attr_disown(&asked.attr);
+	bgp_attr_evpn_disown(&asked.attr);
 	if (!ask->source) {
 		asked.path.type = ZEBRA_ROUTE_BGP;
 		asked.path.sub_type = BGP_ROUTE_STATIC;

@@ -64,6 +64,15 @@ extern bool bgp_attr_rmac(struct attr *attr, struct ethaddr *rmac);
  */
 extern void bgp_attr_evpn_gateway_set(struct attr *attr, const struct ipaddr *gateway);
 /*
+ * The attributes of a route that a tenant originates, copied from its source,
+ * give up what they say of a received EVPN route the source descends from:
+ * the overlay index and the segment lead to the VTEP or the gateway of that
+ * route, the tenant's own route leads to this node. In front of the export map,
+ * so an index behind it is the one that "set evpn gateway-ip" gave. The index
+ * itself stays the source's.
+ */
+extern void bgp_attr_evpn_disown(struct attr *attr);
+/*
  * The encapsulations a route names in its Encapsulation extended communities
  * (RFC 8365 5.1.3), the one meaning for all who ask. named: at least one.
  * vxlan: VXLAN is among them. Tunnel type 0 is reserved and names nothing, and

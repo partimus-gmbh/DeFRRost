@@ -115,6 +115,13 @@ static void attr_evpn_router_mac_drop(struct attr *attr)
 		ecommunity_free(&old);
 }
 
+void bgp_attr_evpn_disown(struct attr *attr)
+{
+	bgp_attr_set_evpn_overlay(attr, NULL);
+	bgp_attr_set_esi(attr, NULL);
+	bgp_attr_set_es_flags(attr, 0);
+}
+
 void bgp_attr_evpn_gateway_set(struct attr *attr, const struct ipaddr *gateway)
 {
 	struct bgp_route_evpn *old = bgp_attr_get_evpn_overlay(attr);
