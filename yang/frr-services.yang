@@ -3189,8 +3189,8 @@ module frr-services {
                    of vrrp: only the master serves and advertises the
                    addresses. zebra holds the set's devices protodown
                    on every node that is not master, also while no
-                   vrrpd is connected. The addresses stay on the
-                   devices in every VRRP state.";
+                   vrrpd is connected. The addresses are on the
+                   devices of the master alone.";
               }
             }
             default "all-active";

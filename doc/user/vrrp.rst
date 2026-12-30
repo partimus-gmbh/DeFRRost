@@ -85,23 +85,28 @@ Configuring VRRP
 A virtual router of FRR is the gateway of a bridge domain: an anycast set of
 frr-services with ``redundancy-mode vrrp``. It is configured in the IRB of the
 bridge domain, where also its devices, its states and its settings are
-described, see :ref:`evpn-irb-vrrp`. vrrpd takes the sets from mgmtd as a
-backend, and zebra tells it the SVI and the macvlans of each instance. vrrpd's
-own vty takes no configuration of a virtual router. mgmtd also holds vrrpd's
-host and logging settings, which it takes from :file:`frr.conf`. Neither mgmtd
-nor vrrpd reads ``vrrpd.conf``.
+described, see :ref:`evpn-irb-vrrp`. vrrpd speaks the protocol and has no
+configuration of a virtual router: zebra tells it which elections to run, on
+which devices, with which addresses and settings, and when to end them. mgmtd
+holds vrrpd's host and logging settings, which it takes from :file:`frr.conf`.
+Neither mgmtd nor vrrpd reads ``vrrpd.conf``.
+
+``show vrrp`` lists each set that is configured. One that cannot run, for example
+with ``admin-state disable``, reads ``Shutdown Yes`` with the reason
+(``shutdown`` and ``shutdownReason`` in the JSON form).
 
 An instance sends its IPv4 advertisements from the primary IPv4 address of the
 SVI and its IPv6 advertisements from the SVI's link-local. The protodown of the
 macvlans and the router advertisements are zebra's, vrrpd asks for neither.
 
 zebra keeps a macvlan of a set in the state the set needs: it looks at the
-device after each change and at least every 30 seconds, and asks the kernel
-again if it is not so. ``show interface`` says what is wanted, by whom, and
-whether the kernel holds it.
+device after each change that the kernel tells of, and asks the kernel again if
+it is not so. ``show interface`` says what is wanted, by whom, and whether the
+kernel holds it, ``show zebra virtual-router`` has all of the device.
 
-zebra never lets a macvlan go at its own start: one whose set was removed while
-zebra was away stays down. To release it by hand, take the reason bit of FRR
+A macvlan whose set was removed while zebra was away is let go of at the next
+start, from the file that zebra has written about it. Without that file it stays
+down. To release it by hand, take the reason bit of FRR
 and the flag off, here with the default bit 7:
 
 .. code-block:: shell
