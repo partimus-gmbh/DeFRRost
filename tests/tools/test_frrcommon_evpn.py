@@ -144,7 +144,7 @@ class Daemon:
                 self.kernel_has("%d.%s" % (number, hook), rows)
         self.put_tool(
             "tc",
-            'if [ "$1 $2 $3" = "filter show dev" ]; then cat "rows.$5"; exit; fi\n'
+            'if [ "$1 $2 $3" = "filter show dev" ]; then echo "$5" >> dumps.log; cat "rows.$5"; exit; fi\n'
             'kill -0 "$(cat started)" 2> /dev/null && echo alive >> tc.log\n'
             'echo "$1 $2" >> tc.log\n'
             'cat -- "$3" > batch\n'
@@ -402,6 +402,67 @@ def test_tc_does_not_close(daemon, leaves):
     assert "links of port bond1 are down" in said
     # as with each zebra that is found dead
     assert code == 1
+
+
+def test_the_kernel_is_asked_once_for_each_hook(daemon):
+    "Not once for each filter: a node can have many ports."
+    dead_with_an_open_port(daemon)
+    daemon.stop("zebra")
+    assert sorted(daemon.calls("dumps")) == ["egress", "ingress"]
+
+
+HANGS = "trap '' TERM\necho hangs >> hangs.log\nwhile :; do sleep 1; done\n"
+
+
+def test_tc_hangs(daemon):
+    "It is ended, and there is time left for the links."
+    daemon.put_tool("tc", HANGS)
+    dead_with_an_open_port(daemon)
+    code, said, seconds = daemon.stop("zebra")
+    assert daemon.calls("ip") == LINKS_DOWN
+    assert "links of port bond1 are down" in said
+    assert code == 1
+    assert seconds < 9
+
+
+@pytest.mark.parametrize("what", ["dump", "links"])
+def test_ip_hangs(daemon, what):
+    "The work ends all the same, and nobody says that the ports are closed."
+    daemon.put_tc((OPEN, OPEN))
+    if what == "links":
+        for name, ifindex in (("bond2", 12), ("bond3", 13)):
+            daemon.put_link(name, ifindex)
+        daemon.put_tool(
+            "ip", 'if [ "$*" = "-o link" ]; then cat links; exit; fi\n' + HANGS
+        )
+    else:
+        daemon.put_tool("ip", HANGS)
+    dead_with_an_open_port(daemon)
+    closing = daemon.path / "evpn-closed.tc"
+    text = closing.read_text()
+    for number in (2, 3) if what == "links" else ():
+        port = text.replace("bond1", "bond%d" % number)
+        closing.write_text(
+            closing.read_text() + port.replace("port 7 ", "port 1%d " % number)
+        )
+    code, said, seconds = daemon.stop("zebra")
+    assert "may still be OPEN" in said
+    assert "they are closed now" not in said
+    assert code == 3
+    assert seconds < 13
+
+
+def test_a_port_without_commands(daemon):
+    "What the file does not say is not done."
+    dead_with_an_open_port(daemon)
+    closing = daemon.path / "evpn-closed.tc"
+    lines = closing.read_text().splitlines()
+    closing.write_text(
+        "".join("%s\n" % line for line in lines if not line.startswith("filter"))
+    )
+    _, said, _ = daemon.stop("zebra")
+    assert "they are closed now" not in said
+    assert daemon.calls("ip") == LINKS_DOWN
 
 
 def test_the_members_of_a_bond_go_down(daemon):
