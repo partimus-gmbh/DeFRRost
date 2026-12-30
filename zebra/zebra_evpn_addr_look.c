@@ -7,6 +7,8 @@
 
 #include <zebra.h>
 
+#include <linux/neighbour.h>
+
 #include "lib/darr.h"
 #include "lib/frrevent.h"
 #include "lib/memory.h"
@@ -473,9 +475,6 @@ void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route
 
 /* ---- the questions to silent hosts ---- */
 
-/* An operation that nobody has heard of for so long has lost its place in the pace */
-#define ASK_LOST_USEC (60 * 1000000LL)
-
 static int ask_queue_cmp(const struct zebra_neigh *a, const struct zebra_neigh *b)
 {
 	int ret = numcmp(a->ask_at, b->ask_at);
@@ -489,12 +488,16 @@ DECLARE_DLIST(zask_turns, struct zebra_neigh, turn_item);
 static struct {
 	/* the addresses whose question is due, by the time from which on it is */
 	struct zask_queue_head queue;
-	/* those whose question has its turn: ask_at is when it got that */
+	/* those whose question has its turn, and those whose host the kernel asks: the oldest first */
 	struct zask_turns_head turns;
+	struct zask_turns_head out;
 	struct event *turn;
+	struct event *late;
 	int64_t last_turn;
 	uint32_t last_number;
-} asks = { .queue = INIT_RBTREE_UNIQ(asks.queue), .turns = INIT_DLIST(asks.turns) };
+} asks = { .queue = INIT_RBTREE_UNIQ(asks.queue),
+	   .turns = INIT_DLIST(asks.turns),
+	   .out = INIT_DLIST(asks.out) };
 
 static int64_t usec_now(void)
 {
@@ -517,13 +520,66 @@ static void ask_plan_turn(void)
 			     &asks.turn);
 }
 
+static bool ask_is_late(const struct zebra_neigh *n, int64_t now)
+{
+	return now - n->ask_at >= ZASK_LATE_MSEC * 1000LL;
+}
+
+static void ask_late(struct event *event);
+
+static void ask_plan_late(void)
+{
+	const struct zebra_neigh *n = zask_turns_const_first(&asks.out);
+	int64_t left;
+
+	if (!n || event_is_scheduled(asks.late) || zebra_router_in_shutdown())
+		return;
+	left = n->ask_at + ZASK_LATE_MSEC * 1000LL - usec_now();
+	event_add_timer_msec(zrouter.master, ask_late, NULL, left > 0 ? left / 1000 + 1 : 0,
+			     &asks.late);
+}
+
 static void ask_leaves(struct zebra_neigh *n)
 {
-	if (n->ask_queued)
+	switch (n->ask_in) {
+	case ZASK_NONE:
+		break;
+	case ZASK_DUE:
 		zask_queue_del(&asks.queue, n);
-	if (n->has_turn)
+		break;
+	case ZASK_TURN:
 		zask_turns_del(&asks.turns, n);
-	n->ask_queued = n->has_turn = false;
+		break;
+	case ZASK_OUT:
+	case ZASK_WAITS:
+		zask_turns_del(&asks.out, n);
+		break;
+	}
+	n->ask_in = ZASK_NONE;
+}
+
+/* later: not at once, see struct zask_do */
+static void ask_enters(struct zebra_neigh *n, bool later)
+{
+	n->ask_in = n->ask.state;
+	n->ask_at = usec_now();
+	switch (n->ask_in) {
+	case ZASK_NONE:
+		break;
+	case ZASK_DUE:
+		n->ask_at += later ? ZASK_PAUSE_MSEC * 1000 : 0;
+		zask_queue_add(&asks.queue, n);
+		break;
+	case ZASK_TURN:
+		zask_turns_add_tail(&asks.turns, n);
+		break;
+	case ZASK_OUT:
+	case ZASK_WAITS:
+		zask_turns_add_tail(&asks.out, n);
+		break;
+	}
+	ask_plan_turn();
+	ask_plan_late();
 }
 
 void zaddr_ask_ends(struct zebra_neigh *n)
@@ -575,19 +631,9 @@ static bool ask_event(struct zebra_neigh *n, enum zask_event event, uint32_t num
 	if (todo.hold_ends)
 		zaddr_hold_ends(n);
 
-	if (todo.queue || n->ask_queued != (n->ask.state == ZASK_DUE) ||
-	    n->has_turn != (n->ask.state == ZASK_TURN)) {
+	if (todo.queue || n->ask_in != n->ask.state) {
 		ask_leaves(n);
-		if (n->ask.state == ZASK_DUE) {
-			n->ask_at = usec_now() + (todo.later ? ZASK_PAUSE_MSEC * 1000 : 0);
-			n->ask_queued = true;
-			zask_queue_add(&asks.queue, n);
-		} else if (n->ask.state == ZASK_TURN) {
-			n->ask_at = usec_now();
-			n->has_turn = true;
-			zask_turns_add_tail(&asks.turns, n);
-		}
-		ask_plan_turn();
+		ask_enters(n, todo.later);
 	}
 	return todo.own_ends || todo.hold || todo.hold_ends;
 }
@@ -599,7 +645,8 @@ static void ask_turn(struct event *event)
 	uint32_t room;
 
 	asks.last_turn = now;
-	while ((n = zask_turns_first(&asks.turns)) && now - n->ask_at > ASK_LOST_USEC)
+	/* an operation that nobody hears of has lost its place in the pace */
+	while ((n = zask_turns_first(&asks.turns)) && ask_is_late(n, now))
 		ask_event(n, ZASK_EV_FAILED, n->ask.number, true);
 	room = zask_room(zask_turns_count(&asks.turns));
 	while (room && (n = zask_queue_first(&asks.queue)) && n->ask_at <= now) {
@@ -619,6 +666,27 @@ static void ask_turn(struct event *event)
 		zneigh_kick(zevpn->binding, &ip);
 	}
 	ask_plan_turn();
+}
+
+/* The kernel has more to tell than its socket holds, or a question has got lost otherwise */
+static void ask_late(struct event *event)
+{
+	const int64_t now = usec_now();
+	struct zebra_neigh *n;
+
+	while ((n = zask_turns_first(&asks.out)) && ask_is_late(n, now)) {
+		const struct ipaddr ip = n->ip;
+		struct zebra_evpn *zevpn = n->zevpn;
+
+		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
+			zlog_debug("silent host vni %u ip %pIA mac %pEA: nothing has come of the question",
+				   zevpn->vni, &ip, &n->emac);
+		/* the kernel can be at something else by now than it told last */
+		n->heard.state = NUD_STALE;
+		if (ask_event(n, ZASK_EV_LATE, 0, true))
+			zaddr_look(zevpn, &ip);
+	}
+	ask_plan_late();
 }
 
 void zaddr_question_over(struct zebra_evpn *zevpn, const struct ipaddr *addr, uint32_t question,
@@ -957,7 +1025,9 @@ void zaddr_terminate(void)
 	event_cancel(&segments.turn);
 	darr_free(segments.esis);
 	event_cancel(&asks.turn);
-	while ((n = zask_queue_first(&asks.queue)) || (n = zask_turns_first(&asks.turns)))
+	event_cancel(&asks.late);
+	while ((n = zask_queue_first(&asks.queue)) || (n = zask_turns_first(&asks.turns)) ||
+	       (n = zask_turns_first(&asks.out)))
 		zaddr_ask_ends(n);
 }
 

@@ -163,13 +163,15 @@ struct zebra_neigh {
 	bool held_router;
 	struct event *hold_timer;
 
-	/* when a silent host is asked, and the place of its question in the queue */
+	/*
+	 * when a silent host is asked. ask_in: the state of the question for which the entry is
+	 * in the queue or in a list, ask_at: when that began, or from when on it is due
+	 */
 	struct zask ask;
-	struct zask_queue_item ask_item;
+	enum zask_state ask_in;
 	int64_t ask_at;
-	bool ask_queued;
+	struct zask_queue_item ask_item;
 	struct zask_turns_item turn_item;
-	bool has_turn;
 
 	/*
 	 * Who has the address, and what the last look made of the words on it: ask is of that
