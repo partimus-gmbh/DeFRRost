@@ -58,9 +58,15 @@ static bool keeps_policy_next_hop(const struct peer *peer, afi_t afi, safi_t saf
 	return ROUTE_MAP_OUT(filter) || UNSUPPRESS_MAP(filter) || ADVERTISE_MAP(filter);
 }
 
-/* A next hop that nobody named goes to an eBGP neighbor on its own link alone. */
-static bool is_third_party(struct peer *peer, const struct bgp_next_hop_field *field)
+/*
+ * A next hop that nobody named goes to an eBGP neighbor on its own link alone.
+ * Not that of a labeled route: the label is one for the whole update group,
+ * whose neighbors may be on several links.
+ */
+static bool is_third_party(struct peer *peer, safi_t safi, const struct bgp_next_hop_field *field)
 {
+	if (safi == SAFI_LABELED_UNICAST)
+		return false;
 	if (field->afi == AFI_IP)
 		return bgp_multiaccess_check_v4(field->ipv4, peer);
 	return bgp_multiaccess_check_v6(field->global, peer);
@@ -87,9 +93,10 @@ struct bgp_next_hop_sent bgp_next_hop_sent(struct peer *peer, afi_t afi, safi_t 
 		sent.session = CHECK_FLAG(field->flags, BPKT_ATTRVEC_FLAGS_RMAP_NH_PEER_ADDRESS);
 	else
 		sent.session = unspecified ||
-			       (peer->sort == BGP_PEER_EBGP && !is_third_party(peer, field) &&
+			       (peer->sort == BGP_PEER_EBGP &&
 				!CHECK_FLAG(field->flags, BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED) &&
-				!peer_af_flag_check(peer, afi, safi, PEER_FLAG_NEXTHOP_UNCHANGED));
+				!peer_af_flag_check(peer, afi, safi, PEER_FLAG_NEXTHOP_UNCHANGED) &&
+				!is_third_party(peer, safi, field));
 	if (ipv4)
 		return sent;
 

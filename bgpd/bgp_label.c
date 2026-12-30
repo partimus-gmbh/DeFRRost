@@ -22,6 +22,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_next_hop_sent.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
@@ -200,12 +201,10 @@ int bgp_parse_fec_update(void)
 }
 
 void bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to, afi_t afi,
-		   safi_t safi, mpls_label_t *labels, uint8_t *num_labels)
+		   safi_t safi, const struct attr *attr, mpls_label_t *labels, uint8_t *num_labels)
 {
-	struct peer *from;
-	int reflect;
+	const bool by_evpn = pi && bgp_path_forwards_by_evpn(pi);
 	uint8_t i;
-	bool use_local_label = true;
 
 	labels[0] = MPLS_INVALID_LABEL;
 	if (!dest || !pi || !to) {
@@ -213,24 +212,18 @@ void bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer 
 		return;
 	}
 
-	from = pi->peer;
-	reflect =
-		((from->sort == BGP_PEER_IBGP) && (to->sort == BGP_PEER_IBGP));
-
-	if (reflect
-	    && !CHECK_FLAG(to->af_flags[afi][safi],
-			   PEER_FLAG_FORCE_NEXTHOP_SELF))
-		use_local_label = false;
-
-	if (CHECK_FLAG(to->af_flags[afi][safi], PEER_FLAG_NEXTHOP_UNCHANGED))
-		use_local_label = false;
-
-	if (use_local_label) {
+	/*
+	 * A label goes with the next hop of the router that gave it out. The label
+	 * of a path that came without one is a null label, right for any next hop
+	 * but the end of an EVPN tunnel.
+	 */
+	if (bgp_next_hop_is_this_router(attr, to, afi, safi) ||
+	    (!by_evpn && !bgp_path_info_has_valid_label(pi))) {
 		*num_labels = 1;
 		labels[0] = dest->local_label;
 	} else {
 		/* what the label field of a path that forwards by EVPN holds is a VNI */
-		*num_labels = bgp_path_forwards_by_evpn(pi) ? 0 : BGP_PATH_INFO_NUM_LABELS(pi);
+		*num_labels = by_evpn ? 0 : BGP_PATH_INFO_NUM_LABELS(pi);
 		for (i = 0; i < *num_labels; i++)
 			labels[i] = pi->extra->labels->label[i];
 	}
