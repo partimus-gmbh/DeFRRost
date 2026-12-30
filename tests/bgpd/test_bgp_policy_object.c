@@ -87,6 +87,8 @@ static void all_set(const void *value, const struct prefix *prefix, void *object
 		community_free(&old);
 	obj->path.extra->srte_color = 7;
 	obj->next_hop_set = true;
+	obj->next_hop_addresses = true;
+	obj->came_known = true;
 	obj->came.mp_nexthop_len = 7;
 }
 
@@ -141,8 +143,10 @@ static bool called(bool accepts, enum kind kind)
 	ok &= strmatch(text, accepts ? "65001:7" : "65001:1") || fault("the community is %s", text);
 	ok &= route.obj.extra.srte_color == (accepts ? 7 : 0) ||
 	      fault("the color is %u", route.obj.extra.srte_color);
-	ok &= route.obj.next_hop_set == accepts &&
-	      route.obj.came.mp_nexthop_len == (accepts ? 7 : 0);
+	ok &= (route.obj.next_hop_set == accepts && route.obj.next_hop_addresses == accepts &&
+	       route.obj.came_known == accepts &&
+	       route.obj.came.mp_nexthop_len == (accepts ? 7 : 0)) ||
+	      fault("the next hop");
 	ok &= route.obj.path.attr == &route.working && route.obj.path.extra == &route.obj.extra;
 	/* the route in the table is asked for nothing */
 	text = community_str(bgp_attr_get_community(&route.stored), false);
