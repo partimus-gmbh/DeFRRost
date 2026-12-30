@@ -323,8 +323,9 @@ def prefix_entry(entry, family):
     high = entry.get(family + "-prefix-length-lesser-or-equal") or 0
     if not low and not high:
         low = high = prefix.prefixlen
-    low = low or prefix.prefixlen
-    high = high or prefix.max_prefixlen
+    else:
+        low = low or prefix.prefixlen
+        high = high or prefix.max_prefixlen
     return dict({"ip-prefix": str(prefix)}, **length_type(prefix, low, high))
 
 
