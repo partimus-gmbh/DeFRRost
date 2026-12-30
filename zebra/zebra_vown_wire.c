@@ -1058,8 +1058,11 @@ int zvown_filter_answer(const struct zebra_tc_result *r)
 	/* EINVAL: the device has no qdisc that a filter could be in */
 	if (del && (error == ENOENT || error == EINVAL || error == ENODEV))
 		error = 0;
-	if (error && !del && !a->again) {
-		/* one with other keys can be there, which the kernel does not change in place */
+	if (!del && !a->again && (error == EINVAL || error == EEXIST)) {
+		/*
+		 * One with other keys can be there, which the kernel does not change in place.
+		 * What stands at a preference and a handle of zebra's is zebra's to replace
+		 */
 		a->again = true;
 		filter_send(z, a, false);
 	} else if (del && a->value && !error)
