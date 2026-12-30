@@ -2384,11 +2384,14 @@ static void check_shown(const char *name, const char *text, const char *json)
 static void setting_rows(void)
 {
 	struct zebra_if *link = dev_new("member2", ZEBRA_IF_OTHER)->info;
+	struct zevpn_dp_dev dev = { .sign_known = true };
+	struct zebra_evpn_es *es;
 
 	links_read = true;
 	zmh_info->startup_delay_time = 0;
 	zebra_evpn_mh_hold_look();
 	segment_new();
+	es = port->es_info.es;
 	configure(false, false);
 	link_set(link, true);
 	check_setting("setting: the port serves, and the host is asked each second", link,
@@ -2422,6 +2425,23 @@ static void setting_rows(void)
 	check_shown("setting: shown without an effect",
 		    " Link hold: lacp-out-of-sync, no effect: the port does not speak LACP, not held though: uplinks-down",
 		    "{\"linkHold\":\"lacp-out-of-sync\",\"linkHoldEffect\":\"none\",\"linkNotHeldFor\":\"uplinks-down\"}");
+
+	es->hold.no_lacp = false;
+	es->hold.looked = es->hold.rows = true;
+	check_setting("setting: LACP, and the kernel has the row", link,
+		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "held, out of sync, each second, filters, sign");
+	check_setting("setting: admin-down, and the row stays until the link is down", link,
+		      ZEVPN_HOLD_ADMIN_DOWN, "held, links down, out of sync, filters, sign");
+	port_marks.down = true;
+	filters_asked = false;
+	zebra_if_admin_event(link->ifp, ZEBRA_ADMIN_EV_LINK);
+	events_run();
+	events_run();
+	zebra_evpn_es_hold_rows(es, &dev);
+	snprintfrr(told, sizeof(told), "%s%s%s", zebra_evpn_es_is_held(es) ? "held" : "not held",
+		   dev.out_of_sync ? ", out of sync" : "", filters_asked ? ", filters" : "");
+	check("setting: the kernel tells that the link is down, and the row goes", "held, filters");
+	port_marks.down = false;
 
 	zmh_info->uplinks = (struct zebra_admin_uplinks){};
 	zebra_evpn_mh_hold_look();
