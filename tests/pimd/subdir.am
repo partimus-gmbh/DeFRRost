@@ -6,11 +6,13 @@ PYTEST_IGNORE += --ignore=pimd/test_pim_policy_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_render.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_old_new.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_autorp_lists.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_policy_step.py
 endif
 if !PIM6D
 PYTEST_IGNORE += --ignore=pimd/test_mld_query.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_routemap_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_old_new.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_step.py
 endif
 
 
@@ -166,3 +168,29 @@ tests_pimd_test_pim6_policy_old_new_SOURCES = \
 	# end
 nodist_tests_pimd_test_pim6_policy_old_new_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/pimd/test_pim6_policy_old_new.py
+
+# what the daemon does about the prefix lists that a commit changed
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_policy_step
+endif
+tests_pimd_test_pim_policy_step_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_policy_step_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim_policy_step_SOURCES = \
+	tests/pimd/test_pim_policy_step.c \
+	pimd/pim_policy_step.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim_policy_step.py
+
+# what the daemon does about the prefix lists that a commit changed
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_policy_step
+endif
+tests_pimd_test_pim6_policy_step_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_policy_step_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_policy_step_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim6_policy_step_SOURCES = \
+	tests/pimd/test_pim_policy_step.c \
+	pimd/pim_policy_step.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim6_policy_step.py

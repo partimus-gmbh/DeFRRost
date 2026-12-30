@@ -882,6 +882,7 @@ tests/pimd/test_pim_autorp_lists.c
 tests/pimd/test_pim_policy_clauses.c
 tests/pimd/test_pim_policy_old_new.c
 tests/pimd/test_pim_policy_render.c
+tests/pimd/test_pim_policy_step.c
 tests/pimd/test_pim_routemap_clauses.c
 tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
