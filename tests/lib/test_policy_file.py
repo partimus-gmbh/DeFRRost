@@ -24,6 +24,8 @@ class TestPolicyFile(frrtest.TestMultiOut):
 for line in (
     "every file has its answer",
     "a cut file is old from the old name on",
+    "the divider is the loader's",
+    "a length without a text is no file",
     "a long name is none of them",
     "the message names the file and the place",
 ):
