@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(SRCDIR, "tools", "bgp-convert"))
 import conffile  # noqa: E402
 import convert as convert_tool  # noqa: E402
 import model  # noqa: E402
+import policyplaces  # noqa: E402
 import topolicy  # noqa: E402
 
 RMAP = "frr-route-map:lib"
@@ -1131,18 +1132,91 @@ def asked_by_an_aggregate(leaf="suppress-route-map"):
     return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
 
 
+EVERY = "was true for every route there"
+NO_ROUTE = "was true for no route there"
+SAME = "had the same answer for every route there"
+
+
 @pytest.mark.parametrize(
-    "match",
+    "match, was",
     [
-        ("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"}),
-        (BGP + "match-local-preference", {BGP + "local-preference": 0}),
-        (BGP + "match-community", {BGP + "comm-list": {"comm-list-name": "C"}}),
+        (("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"}), SAME),
+        ((BGP + "match-local-preference", {BGP + "local-preference": 0}), EVERY),
+        ((BGP + "match-local-preference", {BGP + "local-preference": 9}), NO_ROUTE),
+        ((BGP + "match-origin", {BGP + "origin": "igp"}), EVERY),
+        ((BGP + "match-origin", {BGP + "origin": "egp"}), NO_ROUTE),
+        (("frr-route-map:match-metric", {"metric": 0}), EVERY),
+        (("frr-route-map:match-metric", {"metric": 7}), NO_ROUTE),
+        (("frr-route-map:match-tag", {"tag": 7}), NO_ROUTE),
+        ((BGP + "match-community", {BGP + "comm-list": {"comm-list-name": "C"}}), SAME),
     ],
 )
-def test_the_suppress_map_sees_an_empty_route(match):
+def test_the_suppress_map_sees_an_empty_route(match, was):
     lists = [guard_lists(), communities(("permit", "1:1"))]
     (why,) = refusals(*lists, a_map(entry(match=[match])), asked_by_an_aggregate())
-    assert "sees no attribute of the route today" in why
+    assert "route-map M entry 10" in why
+    assert "suppress-policy ipv4-unicast sees no attribute of the route today" in why
+    assert was in why
+
+
+def at_a_place(place, family="ipv4-unicast"):
+    "The map M at a place that makes, leaks or asks for routes."
+    one = {"prefix": "10.0.0.0/8", "route-map": "M"}
+    inside = {
+        "network": {"network": [one]},
+        "aggregate": {"aggregate": [one]},
+        "redistribute": {"redistribute": [{"protocol": "static", "route-map": "M"}]},
+        "vpn-leaking-export": {"vpn-leaking": {"export-route-map": "M"}},
+    }[place]
+    bgp = {"autonomous-system": AS, "address-family": {family: inside}}
+    return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
+
+
+OF_A_VRF = (BGP + "source-vrf", {BGP + "source-vrf": "default"})
+STATIC = (BGP + "source-protocol", {BGP + "source-protocol": "static"})
+LINK = ("frr-route-map:interface", {"interface": "eth0"})
+
+
+@pytest.mark.parametrize(
+    "place, match",
+    [
+        (place, match)
+        for place in ("network", "aggregate")
+        for match in (OF_A_VRF, STATIC, LINK)
+    ]
+    + [("redistribute", OF_A_VRF), ("vpn-leaking-export", OF_A_VRF)],
+)
+def test_a_condition_on_what_no_route_has_there(place, match):
+    (why,) = refusals(a_map(entry(match=[match])), at_a_place(place))
+    assert "route-map M entry 10" in why
+    assert "is refused at %s ipv4-unicast" % place in why
+    assert "no route has it there, the entry was never true" in why
+
+
+def test_the_interface_of_a_route_to_redistribute():
+    doc, _, _ = convert(a_map(entry(match=[LINK])), at_a_place("redistribute"))
+    assert statement(doc)["entry"][0]["from"] == {"next-hop": {"interface": "eth0"}}
+
+
+@pytest.mark.parametrize("place", ["aggregate", "redistribute", "vpn-leaking-export"])
+def test_the_dataplane_where_the_path_is_of_no_vpn(place):
+    "The entry is for no route there, before and afterwards."
+    match = (BGP + "match-vpn-dataplane", {BGP + "vpn-dataplane": "mpls"})
+    doc, _, _ = convert(a_map(entry(match=[match])), at_a_place(place))
+    assert statement(doc)["entry"][0]["from"] == {
+        "vpn-dataplane": "mpls",
+        "family": ["ipv4-vpn", "ipv6-vpn", "l2vpn-evpn"],
+    }
+
+
+def test_the_places_that_have_no_other_vrf():
+    refused, _ = policyplaces.refused_leaves()
+    families = {
+        family
+        for (place, family), leaves in refused.items()
+        if place == "condition-policy" and "from/source-vrf" in leaves
+    }
+    assert families == {"ipv4-multicast", "ipv6-multicast", "l2vpn-evpn"}
 
 
 NEXT_HOP4 = ("frr-route-map:ipv4-next-hop", {"ipv4-address": "192.0.2.9"})
@@ -1216,7 +1290,7 @@ def test_the_next_hop_that_an_entry_before_set(asked):
         entry(sets=[NEXT_HOP4], **{"exit-policy": "next"}),
         entry(20, match=[asked]),
     ]
-    use = originated() if "interface" in asked[0] else bound()
+    use = at_a_place("redistribute") if "interface" in asked[0] else bound()
     (why,) = refusals(guard_lists(), a_map(*entries), use)
     assert "the next hop that an entry before it set" in why
     entries[0].pop("exit-policy")
@@ -1434,8 +1508,7 @@ def test_two_conditions_that_a_route_can_have():
     vni = (BGP + "evpn-l3vni", {BGP + "evpn-l3vni": 5010})
     convert(a_map(entry(match=[vni, TYPE_PREFIX])), bound(family="l2vpn-evpn"))
     hop = ("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"})
-    link = ("frr-route-map:interface", {"interface": "eth0"})
-    convert(guard_lists(), a_map(entry(match=[hop, link])), originated())
+    convert(guard_lists(), a_map(entry(match=[hop, LINK])), at_a_place("redistribute"))
 
 
 def test_no_community_of_a_list_is_left_behind_none():
