@@ -2201,6 +2201,10 @@ class Conversion:
             if a["type"] != "mac"
         ]
         doc.pop(policy.FILTER, None)
+        for path in policyplaces.keep_reflected(doc):
+            self.result.note(
+                0, "%s: apply-outbound-set-actions false, as it was unset" % path
+            )
         moved = {use.path: use.new for use in self.uses if use.path and use.new}
         doc = policyplaces.rebind(doc, renamed, moved)
         if kept:
@@ -2208,10 +2212,6 @@ class Conversion:
         tree = self.lists.tree.data()
         if tree:
             doc[TOP] = tree
-        for path in policyplaces.keep_reflected(doc):
-            self.result.note(
-                0, "%s: apply-outbound-set-actions false, as it was unset" % path
-            )
         return self._head(), doc
 
     def _taken(self):

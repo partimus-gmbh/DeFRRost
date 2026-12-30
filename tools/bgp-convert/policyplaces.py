@@ -526,16 +526,17 @@ def rebind(doc, renamed, moved):
 
 
 def keep_reflected(doc):
-    """Write apply-outbound-set-actions false where it is unset and an
-    export policy is bound: unset is true from now on. The paths of the
-    instances it was written in."""
+    """Write apply-outbound-set-actions false where it is unset and a
+    route-map is bound at the export: unset is true from now on. The paths of
+    the instances it was written in. doc is the one before rebind(): with an
+    export policy unset was true already."""
     done = []
 
     def names_export(node):
         return any(
-            "export-policy" in p and p[-2] == "export-policy"
+            p[-1] == "export-route-map"
             for p, _, _ in walk(node)
-            if len(p) > 1 and any(n in p for n in NEIGHBORS)
+            if any(n in p for n in NEIGHBORS)
         )
 
     def inside(node, path):
