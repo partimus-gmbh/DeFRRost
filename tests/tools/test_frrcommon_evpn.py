@@ -9,6 +9,7 @@ file of zebra closes their ports, once zebra is gone. zebra and tc are stand-ins
 
 import fcntl
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -19,6 +20,8 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "..", "tools", "frrcommon.sh.in")
+INIT = os.path.join(HERE, "..", "..", "tools", "frrinit.sh.in")
+INIT_STOP = "bash ./frrinit.sh stop"
 
 # the file of zebra, for one port
 CLOSING = """# zebra: closes the ports of single-active Ethernet segments
@@ -68,11 +71,15 @@ class Daemon:
             text = script.read()
         for name in ("e_frr_sysconfdir", "e_frr_runstatedir"):
             text = text.replace("@%s@" % name, str(path))
+        text = text.replace("@e_sbindir@", str(path / "bin"))
+        text = text.replace("@MGMT_ALWAYS_STARTED@", "")
         text = text.replace("PATH=/bin:", "PATH=%s/bin:/bin:" % path)
         text = text.replace("/sys/class/net", "%s/net" % path)
         text = text.replace("/proc/$pid/status", "%s/status" % path)
         self.put_link("bond1", 7)
         (path / "frrcommon.sh").write_text(LOGS + text)
+        with open(INIT) as script:
+            (path / "frrinit.sh").write_text(script.read())
 
     def put_tool(self, name, text):
         tool = self.path / "bin" / name
@@ -85,6 +92,12 @@ class Daemon:
         text = script.read_text()
         assert old in text
         script.write_text(text.replace(old, new))
+
+    def short_waits(self):
+        "Nobody waits for long until another script has done its work"
+        script = self.path / "frrcommon.sh"
+        text = re.sub("(?m)^(LOCK_WAIT_[A-Z]*)=[0-9]*", r"\1=1", script.read_text())
+        script.write_text(text)
 
     def put_dump(self):
         "What the kernel says of all devices. One on top of another has that one in it."
@@ -168,6 +181,7 @@ class Daemon:
         and its number has gone to this process. collected=False: nobody asks how it ended.
         """
         ready = self.path / "ready"
+        self.put_tool(name.partition("-")[0], "exit 1")
         pidfile = os.open(self.path / ("%s.pid" % name), os.O_RDWR | os.O_CREAT, 0o644)
 
         def begin():
@@ -703,6 +717,112 @@ def test_the_kernel_does_not_say_when_zebra_began(daemon):
     assert daemon.lives()
     assert "may still be OPEN" in said
     assert code == 3
+
+
+class Meanwhile:
+    "The words run in the script while the test does something else."
+
+    def __init__(self, daemon, words):
+        self.done = None
+        self.thread = threading.Thread(target=self.run, args=(daemon, words))
+        self.thread.start()
+
+    def run(self, daemon, words):
+        self.done = daemon.script(words)
+
+    def ended(self):
+        return self.done is not None
+
+    def result(self):
+        self.thread.join()
+        return self.done
+
+
+@pytest.fixture
+def at_work(daemon):
+    "Another script works on the daemons: at_work(fcntl.LOCK_SH) on one, LOCK_EX on all"
+    fd = os.open(daemon.path, os.O_RDONLY)
+
+    def work(how):
+        fcntl.flock(fd, how | fcntl.LOCK_NB)
+
+    yield work
+    os.close(fd)
+
+
+def test_the_stop_waits_for_a_start_that_is_under_way(daemon, at_work):
+    "What that one starts is stopped too."
+    at_work(fcntl.LOCK_SH)
+    stop = Meanwhile(daemon, INIT_STOP)
+    time.sleep(1)
+    assert not stop.ended()
+    daemon.start("bgpd", "trap 'exit 0' INT")
+    at_work(fcntl.LOCK_UN)
+    code, said, _ = stop.result()
+    assert "Stopped bgpd" in said
+    assert not daemon.lives()
+    assert code == 0
+
+
+def test_the_stop_does_not_wait_for_ever(daemon, at_work):
+    "Whoever holds the lock: the daemons that run are stopped, and that is told."
+    at_work(fcntl.LOCK_SH)
+    daemon.short_waits()
+    daemon.start("bgpd", "trap 'exit 0' INT")
+    code, said, seconds = daemon.script(INIT_STOP)
+    assert "still at work" in said
+    assert not daemon.lives()
+    assert code == 0
+    assert seconds < 5
+
+
+@pytest.mark.parametrize("words", ["start bgpd", "restart bgpd", "restart all"])
+@pytest.mark.parametrize("held", [fcntl.LOCK_SH, fcntl.LOCK_EX], ids=["one", "all"])
+def test_a_start_beside_another_script(daemon, at_work, held, words):
+    "Two that work on one daemon each go beside each other, all others one by one."
+    daemon.put_tool("bgpd", "[ -e /proc/$$/fd/9 ] && touch inherited; touch begun")
+    daemon.short_waits()
+    at_work(held)
+    daemon.script("frrcommon_main " + words)
+    beside = held == fcntl.LOCK_SH and words != "restart all"
+    assert (daemon.path / "begun").exists() == beside
+    at_work(fcntl.LOCK_UN)
+    daemon.script("frrcommon_main " + words)
+    assert (daemon.path / "begun").exists()
+    # else it would hold the lock for as long as it runs
+    assert not (daemon.path / "inherited").exists()
+
+
+def test_a_daemon_that_begins_behind_the_stop(daemon):
+    "Its pidfile stays, and the stop does not count as done."
+    daemon.start("bgpd", "trap 'rm bgpd.pid; sleep 2; exit 0' INT")
+    stop = Meanwhile(daemon, INIT_STOP)
+    while (daemon.path / "bgpd.pid").exists() and not stop.ended():
+        time.sleep(0.05)
+    daemon.start("bgpd", "trap 'touch signalled' INT")
+    code, said, _ = stop.result()
+    assert daemon.lives()
+    assert (daemon.path / "bgpd.pid").exists()
+    assert "bgpd runs" in said
+    assert code == 1
+
+
+def test_a_daemon_that_does_not_end(daemon):
+    daemon.common("cnt=1200", "cnt=25")
+    daemon.start("bgpd", STANDS)
+    code, said, _ = daemon.script(INIT_STOP)
+    assert "bgpd runs" in said
+    assert (daemon.path / "bgpd.pid").exists()
+    assert code == 1
+
+
+def test_an_instance_that_is_not_configured_any_more(daemon):
+    daemon.start("ospfd-2", "trap 'exit 0' INT")
+    (daemon.path / "daemons").write_text("ospfd=yes\nospfd_instances=1\n")
+    code, said, _ = daemon.script(INIT_STOP)
+    assert "Stopped ospfd-2" in said
+    assert not daemon.lives()
+    assert code == 0
 
 
 def outlives_the_stop(daemon):
