@@ -3164,7 +3164,7 @@ int lib_interface_pim_address_family_multicast_boundary_oil_modify(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		prefix_list_bind(&pim_ifp->boundary_oil_plist, AFI_IP,
+		prefix_list_bind(&pim_ifp->boundary_oil_plist, PIM_AFI,
 				 yang_dnode_get_string(args->dnode, NULL));
 
 		break;
@@ -3195,7 +3195,7 @@ int lib_interface_pim_address_family_multicast_boundary_oil_destroy(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		prefix_list_bind(&pim_ifp->boundary_oil_plist, AFI_IP, NULL);
+		prefix_list_bind(&pim_ifp->boundary_oil_plist, PIM_AFI, NULL);
 		break;
 	}
 

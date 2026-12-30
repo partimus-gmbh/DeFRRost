@@ -293,6 +293,20 @@ static bool gm_sg_filter_match(const struct gm_if *gm_if, const pim_addr source,
 }
 
 /*
+ * The boundary of the interface refuses the group: what a listener reports about it
+ * is not heard, as with IGMP, and state from before it ends with its timers.
+ */
+static bool gm_boundary_refuses(const struct gm_if *gm_ifp, pim_addr group)
+{
+	if (!pim_is_group_filtered(gm_ifp->ifp->info, &group, NULL))
+		return false;
+	if (PIM_DEBUG_GM_TRACE)
+		zlog_debug("%s: group %pPA on interface %s filtered due to multicast boundary",
+			   __func__, &group, gm_ifp->ifp->name);
+	return true;
+}
+
+/*
  * interface -> packets, sorted by expiry (because add_tail insert order)
  */
 
@@ -1015,6 +1029,9 @@ static void gm_handle_v2_report(struct gm_if *gm_ifp,
 		data += record_size;
 		len -= record_size;
 
+		if (gm_boundary_refuses(gm_ifp, rechdr->grp))
+			continue;
+
 		gm_handle_v2_pass1(pkt, rechdr, n_src);
 	}
 
@@ -1075,6 +1092,9 @@ static void gm_handle_v1_report(struct gm_if *gm_ifp, const struct sockaddr_in6 
 		gm_ifp->stats.rx_drop_malformed++;
 		return;
 	}
+
+	if (gm_boundary_refuses(gm_ifp, hdr->grp))
+		return;
 
 	if (gm_sg_filter_match(gm_ifp, PIMADDR_ANY, hdr->grp))
 		return;
