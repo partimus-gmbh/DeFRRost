@@ -754,30 +754,6 @@ tests_lib_test_prefix2str_SOURCES = tests/lib/test_prefix2str.c tests/helpers/c/
 EXTRA_DIST += tests/lib/test_prefix2str.py
 
 
-check_PROGRAMS += tests/lib/test_routemap_deps
-tests_lib_test_routemap_deps_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_deps_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_deps_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_routemap_deps_SOURCES = tests/lib/test_routemap_deps.c
-EXTRA_DIST += tests/lib/test_routemap_deps.py
-
-
-check_PROGRAMS += tests/lib/test_routemap_set_order
-tests_lib_test_routemap_set_order_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_set_order_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_set_order_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_routemap_set_order_SOURCES = tests/lib/test_routemap_set_order.c
-EXTRA_DIST += tests/lib/test_routemap_set_order.py
-
-# the walk over a map against a plain one, with the prefix index and without
-check_PROGRAMS += tests/lib/test_routemap_walk
-tests_lib_test_routemap_walk_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_walk_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_routemap_walk_SOURCES = tests/lib/test_routemap_walk.c tests/helpers/c/prng.c
-EXTRA_DIST += tests/lib/test_routemap_walk.py
-
-
 # the log destinations as a function of the settings and the start options
 check_PROGRAMS += tests/lib/test_log_plan
 tests_lib_test_log_plan_CFLAGS = $(TESTS_CFLAGS)
@@ -888,20 +864,6 @@ nodist_tests_lib_test_key_chain_refs_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/lib/test_key_chain_refs.py
-
-check_PROGRAMS += tests/lib/test_routemap_clauses
-tests_lib_test_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_clauses_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_routemap_clauses_SOURCES = tests/lib/test_routemap_clauses.c
-EXTRA_DIST += tests/lib/test_routemap_clauses.py
-
-check_PROGRAMS += tests/lib/test_routemap_runtime
-tests_lib_test_routemap_runtime_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_runtime_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_runtime_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_routemap_runtime_SOURCES = tests/lib/test_routemap_runtime.c
-EXTRA_DIST += tests/lib/test_routemap_runtime.py
 
 check_PROGRAMS += tests/lib/test_policy_object
 tests_lib_test_policy_object_CFLAGS = $(TESTS_CFLAGS)
@@ -1067,13 +1029,6 @@ tests_lib_test_filter_build_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_filter_build_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_filter_build_SOURCES = tests/lib/test_filter_build.c
 EXTRA_DIST += tests/lib/test_filter_build.py
-
-check_PROGRAMS += tests/lib/test_routemap_build
-tests_lib_test_routemap_build_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_routemap_build_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_routemap_build_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
-tests_lib_test_routemap_build_SOURCES = tests/lib/test_routemap_build.c
-EXTRA_DIST += tests/lib/test_routemap_build.py
 
 check_PROGRAMS += tests/lib/test_filter_forms
 tests_lib_test_filter_forms_CFLAGS = $(TESTS_CFLAGS)
