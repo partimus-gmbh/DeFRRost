@@ -248,6 +248,11 @@ void policy_body_free(struct policy_body *body)
 	XFREE(MTYPE_POLICY_STATEMENT, body);
 }
 
+void policy_body_read(const struct policy_body *body, const struct policy_body_reader *reader,
+		      void *arg)
+{
+}
+
 /* Until the answers are made the safe one is yes: a called statement works on a copy. */
 static void statement_answer_all(struct policy_statement *statement)
 {

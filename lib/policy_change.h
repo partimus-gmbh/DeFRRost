@@ -50,6 +50,13 @@ extern bool policy_change_get(const struct nb_config_cb *cb, const struct lyd_no
  */
 extern struct policy_change *policy_changes_gather(const struct nb_config_cbs *changes,
 						   const struct lyd_node *tree, const char *module);
+/*
+ * The policies of a module that builds each of them as a whole: one change for
+ * each that a commit changes, with the sequence -1. The text of a `description`
+ * is no change. A dynamic array as above, in no order.
+ */
+extern struct policy_change *policy_names_gather(const struct nb_config_cbs *changes,
+						 const struct lyd_node *tree, const char *module);
 /* The changes of the policy that begin at from end before the returned place. */
 extern size_t policy_changes_end(const struct policy_change *changes, size_t from);
 

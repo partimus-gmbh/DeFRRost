@@ -276,6 +276,8 @@ lib/policy_check.c
 lib/policy_check.h
 lib/policy_community_set.c
 lib/policy_community_set.h
+lib/policy_config.c
+lib/policy_config.h
 lib/policy_flow.h
 lib/policy_hold.c
 lib/policy_hold.h
@@ -290,6 +292,8 @@ lib/policy_reach.c
 lib/policy_reach.h
 lib/policy_release.c
 lib/policy_release.h
+lib/policy_render.c
+lib/policy_render.h
 lib/policy_statement.c
 lib/policy_statement.h
 lib/policy_value_set.c

@@ -142,6 +142,20 @@ extern struct policy_body *policy_builder_finish(struct policy_builder *builder)
 extern void policy_builder_free(struct policy_builder *builder);
 extern void policy_body_free(struct policy_body *body);
 
+/* What reads a content back, each function NULL for one that does not ask. */
+struct policy_body_reader {
+	/* what follows belongs to the entry. The default action is the last, without a name */
+	void (*entry)(void *arg, const char *name, enum policy_type type, uint32_t families,
+		      bool broken);
+	void (*condition)(void *arg, const struct policy_condition_type *type, const void *value);
+	void (*call)(void *arg, const struct policy_statement *called);
+	void (*action)(void *arg, const struct policy_action_type *type, const void *value);
+};
+
+/* The entries in their order, each with its conditions, its call, and its actions as they run. */
+extern void policy_body_read(const struct policy_body *body,
+			     const struct policy_body_reader *reader, void *arg);
+
 /* A statement without content. It rejects every route. */
 extern struct policy_statement *policy_statement_new(const char *name);
 /* With its content. Nobody calls it any more. */

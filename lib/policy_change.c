@@ -101,6 +101,12 @@ struct policy_change *policy_changes_gather(const struct nb_config_cbs *changes,
 	return all;
 }
 
+struct policy_change *policy_names_gather(const struct nb_config_cbs *changes,
+					  const struct lyd_node *tree, const char *module)
+{
+	return NULL;
+}
+
 size_t policy_changes_end(const struct policy_change *changes, size_t from)
 {
 	size_t to = from + 1;

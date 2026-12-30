@@ -50,12 +50,28 @@ enum policy_kind {
 	POLICY_LARGE_COMMUNITY_LIST,
 	POLICY_EXT_COMMUNITY_LIST,
 	POLICY_COMMUNITY_ALIAS,
+	/* the names of /policy (policy_config.h) */
+	POLICY_STATEMENT,
+	POLICY_PREFIXES,
+	POLICY_MACS,
+	POLICY_COMMUNITIES,
+	POLICY_COMMUNITY_PATTERNS,
+	POLICY_COMMUNITY_NAMED,
+	POLICY_LARGE_COMMUNITIES,
+	POLICY_LARGE_COMMUNITY_PATTERNS,
+	POLICY_LARGE_COMMUNITY_NAMED,
+	POLICY_EXT_COMMUNITIES,
+	POLICY_EXT_COMMUNITY_PATTERNS,
+	/* the Linux name of a VRF that a statement asks for */
+	POLICY_VRF,
 	/* the first value that is not a kind */
 	POLICY_KIND_END,
 };
 
 /* The space of the names an operator configures. */
 #define POLICY_SPACE_CONFIG 0
+/* Those of /policy, for a kind that other configuration names too. */
+#define POLICY_SPACE_POLICY 1
 
 PREDECL_RBTREE_UNIQ(policy_objects);
 
