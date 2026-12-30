@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * What a daemon does with the lines of its configuration file, at its start
- * and at a reload, whatever the file is: read, not there, or with a routing
- * policy in the format before /policy. No line of the last one is run, in
- * front of its section or not. A reload leaves what runs unless the file is
- * there, was read whole and is not refused.
+ * and at a reload, whatever the file is: read, read in part, not there, or with
+ * a routing policy in the format before /policy. No line of the last one is run,
+ * in front of its section or not, and none of a file that was not read whole. A
+ * reload leaves what runs unless the file is there, was read whole and is not
+ * refused.
  *
- * fmemopen() below takes the place of libc's for libfrr, and fails when asked to.
+ * fmemopen() and fread() below take the place of libc's for libfrr, and fail
+ * when asked to.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -29,6 +31,7 @@
 #define LINES	"probe a\nprobe b\n"
 #define SECTION "yang-config json\n"
 #define OLD	"{\"frr-route-map:lib\": {\"route-map\": [{\"name\": \"A\"}]}}\n"
+#define CUT_SAID "/ldpd.conf after line 1, nothing of it is run: Bad file descriptor"
 #define NEW	"{\"frr-policy:policy\": {\"policy-statement\": [{\"name\": \"A\"}]}}\n"
 
 enum place {
@@ -38,6 +41,8 @@ enum place {
 	PLACE_NOWHERE,
 	/* it opens and does not read */
 	PLACE_DIRECTORY,
+	/* it reads until the middle of its second line */
+	PLACE_CUT,
 	/* it reads, and there is no stream over what was read */
 	PLACE_NO_STREAM,
 };
@@ -64,8 +69,12 @@ static const struct file_case cases[] = {
 	  "! \"import-route-map\": \"A\"\n" LINES SECTION NEW, .lines = " a b" },
 	{ "a NUL byte in a line", "probe a\0 c\nprobe b\n", 19, .lines = " a b" },
 	{ "no file", .place = PLACE_NOWHERE, .answer = POLICY_FILE_NOT_THERE },
-	{ "a file that does not read", .place = PLACE_DIRECTORY,
-	  .said = "Could not read the configuration file after line 0: " },
+	{ "a file that does not read", .place = PLACE_DIRECTORY, .answer = POLICY_FILE_NOT_READ,
+	  .said = "/ldpd.conf after line 0, nothing of it is run: Is a directory" },
+	{ "a file that reads in part", LINES, .place = PLACE_CUT, .answer = POLICY_FILE_NOT_READ,
+	  .said = CUT_SAID },
+	{ "a file with an old policy that reads in part", LINES SECTION OLD, .place = PLACE_CUT,
+	  .answer = POLICY_FILE_NOT_READ, .said = CUT_SAID },
 	{ "a file without a stream", LINES, .place = PLACE_NO_STREAM,
 	  .answer = POLICY_FILE_NOT_READ, .said = "/ldpd.conf: Cannot allocate memory" },
 	{ "a backup", LINES, .place = PLACE_BACKUP, .lines = " a b" },
@@ -82,6 +91,8 @@ static char dir[MAXPATHLEN], path[MAXPATHLEN + 16], saved[MAXPATHLEN + 32];
 static char trace[256];
 static char logged[4096];
 static bool no_stream;
+/* what the next file gives before it fails, 0: all of it */
+static size_t cut;
 
 FILE *fmemopen(void *buf, size_t size, const char *mode)
 {
@@ -93,6 +104,23 @@ FILE *fmemopen(void *buf, size_t size, const char *mode)
 		return real(buf, size, mode);
 	errno = ENOMEM;
 	return NULL;
+}
+
+size_t fread(void *buf, size_t size, size_t n, FILE *fp)
+{
+	static size_t (*real)(void *, size_t, size_t, FILE *);
+	size_t got;
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "fread");
+	if (!cut || size != 1)
+		return real(buf, size, n, fp);
+	setvbuf(fp, NULL, _IONBF, 0);
+	got = real(buf, 1, cut, fp);
+	cut = 0;
+	/* each read behind this one fails */
+	close(fileno(fp));
+	return got;
 }
 
 DEFUN_HIDDEN(probe, probe_cmd,
@@ -141,6 +169,7 @@ static void put_file(const struct file_case *one)
 	case PLACE_FILE:
 	case PLACE_BACKUP:
 	case PLACE_NO_STREAM:
+	case PLACE_CUT:
 		break;
 	}
 	fp = fopen(one->place == PLACE_BACKUP ? saved : path, "w");
@@ -193,7 +222,8 @@ static bool placed(const struct file_case *one, const char *how)
 static bool case_holds(const struct file_case *one)
 {
 	const char *lines = one->lines ?: "";
-	const bool again = one->answer == POLICY_FILE_READ && one->place != PLACE_DIRECTORY;
+	const size_t part = one->place == PLACE_CUT ? strlen("probe a\nprob") : 0;
+	const bool again = one->answer == POLICY_FILE_READ;
 	enum policy_file_answer answer;
 	char around[256] = "";
 	bool ok;
@@ -201,6 +231,7 @@ static bool case_holds(const struct file_case *one)
 	put_file(one);
 	no_stream = one->place == PLACE_NO_STREAM;
 	trace[0] = logged[0] = '\0';
+	cut = part;
 	answer = vty_load_config(NULL, path, NULL);
 	ok = ran(one, "a start", lines) & said(one) & placed(one, "a start");
 	if (answer != one->answer) {
@@ -211,6 +242,7 @@ static bool case_holds(const struct file_case *one)
 	if (again)
 		snprintfrr(around, sizeof(around), " before%s after", lines);
 	trace[0] = logged[0] = '\0';
+	cut = part;
 	vty_reload_config(path, NULL, before, after);
 	ok &= ran(one, "a reload", around) & said(one) & placed(one, "a reload");
 	if (!!strstr(logged, "what runs stays") == again) {
@@ -219,11 +251,13 @@ static bool case_holds(const struct file_case *one)
 	}
 
 	trace[0] = '\0';
+	cut = part;
 	vty_reload_config(path, NULL, NULL, NULL);
 	ok &= ran(one, "a reload with nothing around it", lines);
 
 	/* false is what lets a daemon look for a backup */
 	trace[0] = '\0';
+	cut = part;
 	ok &= vty_read_config(NULL, path, NULL) == (one->answer != POLICY_FILE_NOT_THERE);
 	no_stream = false;
 

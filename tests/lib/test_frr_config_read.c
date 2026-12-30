@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Whether a daemon goes on behind its configuration file (frr_config_fork()):
- * with one that it reads, and without one. A file with a routing policy in the
- * format before /policy ends it before its first line, and so does a backup in
- * that format. The backup takes the place of a file that is not there, never of
- * one that is refused.
+ * with one that it reads, an empty one too, and without one. A file with a routing
+ * policy in the format before /policy ends it before its first line, and so does a
+ * backup in that format, and a file that is there and cannot be read whole. The
+ * backup takes the place of a file that is not there, never of another one.
+ *
+ * fread() below takes the place of libc's for libfrr, and fails when asked to.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -43,10 +46,15 @@ static const struct config_case {
 	/* the lines that are run, then "." for a daemon that goes on */
 	const char *trace;
 	int status;
+	/* the octets that the file gives before it fails, 0: all of them */
+	size_t cut;
 } cases[] = {
 	{ "a daemon goes on with a file that it reads", READ, NULL, "a.", 0 },
 	{ "its backup is not read beside the file", READ, SAVED, "a.", 0 },
 	{ "it goes on without a file", NULL, NULL, ".", 0 },
+	{ "it goes on with an empty file", "", NULL, ".", 0 },
+	{ "a file that reads in part ends it, with no line run", READ READ, NULL, "", 1, 10 },
+	{ "no backup takes the place of a file that reads in part", READ READ, SAVED, "", 1, 10 },
 	{ "the backup is read in place of a file that is not there", NULL, SAVED, "b.", 0 },
 	{ "a file in the old format ends it, with no line run", READ SECTION OLD, NULL, "", 1 },
 	{ "no backup takes the place of a file in the old format", READ SECTION OLD, SAVED, "", 1 },
@@ -55,6 +63,24 @@ static const struct config_case {
 
 static char dir[MAXPATHLEN], file[MAXPATHLEN + 16], backup[MAXPATHLEN + 16];
 static int trace_fd;
+static size_t cut;
+
+size_t fread(void *buf, size_t size, size_t n, FILE *fp)
+{
+	static size_t (*real)(void *, size_t, size_t, FILE *);
+	size_t got;
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "fread");
+	if (!cut || size != 1)
+		return real(buf, size, n, fp);
+	setvbuf(fp, NULL, _IONBF, 0);
+	got = real(buf, 1, cut, fp);
+	cut = 0;
+	/* each read behind this one fails */
+	close(fileno(fp));
+	return got;
+}
 
 static void traced(const char *what)
 {
@@ -128,6 +154,7 @@ static bool case_holds(const struct config_case *one, char **argv)
 	if (child == 0) {
 		close(fds[0]);
 		trace_fd = fds[1];
+		cut = one->cut;
 		daemon_run(argv);
 	}
 	close(fds[1]);
