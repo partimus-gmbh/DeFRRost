@@ -62,13 +62,13 @@ static void wanted(const char *name, const char *json, const char *want)
 	struct zvs_setting *list = NULL, *s;
 	char **texts = NULL, *made = darr_strdup("");
 
-	zebra_router_policies_wanted(tree, &list, &texts);
+	zebra_router_wanted(tree, &list, &texts);
 	darr_foreach_p (list, s)
 		darr_in_strcatf(made, "%s %s %s '%s' %s\n", s->vrf, kinds[s->kind],
 				s->ipv6 ? "ipv6" : "ipv4", s->protocol, s->value);
 	if (!strmatch(made, want))
 		printf("   made:\n%s   due:\n%s", made, want);
-	zebra_router_policies_free(&list, &texts);
+	zebra_router_wanted_free(&list, &texts);
 	check(name, strmatch(made, want) && !list && !texts);
 	darr_free(made);
 	lyd_free_all(tree);

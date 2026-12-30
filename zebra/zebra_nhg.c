@@ -22,7 +22,7 @@
 #include "zebra/zebra_nhg_life.h"
 #include "zebra/zebra_nhg_private.h"
 #include "zebra/zebra_rnh.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_srte.h"
 #include "zebra/zserv.h"
 #include "zebra/rt.h"
@@ -1390,7 +1390,7 @@ static void nhg_fib_given(struct nhg_hash_entry *nhe);
 
 /*
  * Which nexthops of a route are active is decided when the route is processed
- * (nexthop_active_check()): what is reachable, what a route map permits and how
+ * (nexthop_active_check()): what is reachable, what the install filter takes and how
  * many there may be. A device that goes takes its nexthops from those, and
  * gives back what it took and nothing else.
  */
@@ -2685,7 +2685,7 @@ const char *zebra_nhg_evpn_no_way(const struct nexthop *nexthop, const struct ro
 	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
 	struct evpn_way_by by;
 
-	/* one that a route map or the limit of paths took out has an interface */
+	/* one that the install filter or the limit of paths took out has an interface */
 	if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED) ||
 	    CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) || nexthop->ifindex)
 		return NULL;
@@ -3374,7 +3374,7 @@ done_with_match:
  * in nexthop->flags field. The nexthop->ifindex will be updated
  * appropriately as well.
  *
- * An existing route map can turn an otherwise active nexthop into inactive,
+ * An install filter can turn an otherwise active nexthop into inactive,
  * but not vice versa.
  *
  * The return value is the final value of 'ACTIVE' flag.
@@ -3384,13 +3384,13 @@ static unsigned nexthop_active_check(struct route_node *rn,
 				     struct nexthop *nexthop,
 				     struct nhg_hash_entry *nhe)
 {
-	route_map_result_t ret = RMAP_PERMITMATCH;
 	afi_t family;
 	const struct prefix *p, *src_p;
 	struct zebra_vrf *zvrf;
 	uint32_t mtu = 0;
 	vrf_id_t vrf_id;
 	union g_addr rmap_src = {};
+	bool accepted;
 
 	srcdest_rnode_prefixes(rn, &p, &src_p);
 
@@ -3509,14 +3509,13 @@ skip_check:
 		return CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
 	}
 
-	ret = zebra_route_map_check(family, re, p, nexthop, zvrf, &rmap_src);
-	/* of the map that accepts it, none after a deny */
+	accepted = zebra_policy_install_ask(zvrf, family, re, p, nexthop, &rmap_src);
+	/* of the policies that accept it, none after a reject */
 	nexthop->rmap_src = rmap_src;
-	if (ret == RMAP_DENYMATCH) {
+	if (!accepted) {
 		if (IS_ZEBRA_DEBUG_RIB) {
-			zlog_debug(
-				"(%s:%u:%u)%pRN: Filtering out with NH %pNHv due to route map",
-				zvrf_name(zvrf), re->vrf_id, re->table, rn, nexthop);
+			zlog_debug("(%s:%u:%u)%pRN: Filtering out with NH %pNHv due to the install filter",
+				   zvrf_name(zvrf), re->vrf_id, re->table, rn, nexthop);
 		}
 		UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
 	}
@@ -3662,7 +3661,7 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 			new_active = 0;
 		}
 
-		/* the source that a route-map gave is that of a next hop in use */
+		/* the source that a policy gave is that of a next hop in use */
 		if (new_active)
 			counter++;
 		else

@@ -22,12 +22,12 @@
 #include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_pw.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zserv.h"
 
 extern __typeof__(zebra_dplane_init) __real_zebra_dplane_init;
 extern __typeof__(zebra_dplane_init) __wrap_zebra_dplane_init;
-extern __typeof__(zebra_route_map_check) __wrap_zebra_route_map_check;
+extern __typeof__(zebra_policy_install_ask) __wrap_zebra_policy_install_ask;
 extern __typeof__(nexthop_active_update) __real_nexthop_active_update;
 extern __typeof__(nexthop_active_update) __wrap_nexthop_active_update;
 extern __typeof__(zebra_nhg_way_may_be_back) __real_zebra_nhg_way_may_be_back;

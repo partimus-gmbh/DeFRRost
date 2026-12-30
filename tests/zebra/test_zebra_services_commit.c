@@ -402,29 +402,30 @@ static void rows_settings(void)
 {
 	struct zvs_setting *wanted = NULL, *at;
 	struct nb_config *candidate;
+	char **texts = NULL;
 	char text[1024] = {};
 	size_t used = 0;
 
-	/* as it is: the route-maps are not there */
+	/* as it is: the policies are not there */
 	candidate = candidate_of(
 		"{\"frr-vrf:vrf\":[{\"name\":\"none\"},{\"name\":\"all\",\"linux-vrf\":\"v1\",\"frr-router:router\":{"
 		"\"router-id\":\"1.1.1.1\",\"ipv6-router-id\":\"1::1\",\"next-hop-tracking\":{"
 		"\"ipv4-resolve-via-default\":true,\"ipv6-resolve-via-default\":false,"
-		"\"ipv4-filter\":{\"all-protocols\":\"a\",\"protocol\":[{\"name\":\"bgp\",\"route-map\":\"b\"}]},"
-		"\"ipv6-filter\":{\"protocol\":[{\"name\":\"static\",\"route-map\":\"c\"}]}},"
-		"\"install-filter\":{\"ipv4\":{\"protocol\":[{\"name\":\"bgp\",\"route-map\":\"d\"},{\"name\":\"static\",\"route-map\":\"e\"}]},"
-		"\"ipv6\":{\"all-protocols\":\"f\"}},\"mpls-fec-nexthop-resolution\":true}},"
+		"\"ipv4-filter\":{\"all-protocols\":[\"a\",\"b\"],\"protocol\":[{\"name\":\"bgp\",\"policy\":[\"b\"]}]},"
+		"\"ipv6-filter\":{\"protocol\":[{\"name\":\"static\",\"policy\":[\"c\"]}]}},"
+		"\"install-filter\":{\"ipv4\":{\"protocol\":[{\"name\":\"bgp\",\"policy\":[\"d\"]},{\"name\":\"static\",\"policy\":[\"e\"]}]},"
+		"\"ipv6\":{\"all-protocols\":[\"f\"]}},\"mpls-fec-nexthop-resolution\":true}},"
 		"{\"name\":\"v2\",\"frr-router:router\":{\"router-id\":\"2.2.2.2\"}}]}",
 		true);
-	zebra_router_wanted(candidate->dnode, &wanted);
+	zebra_router_wanted(candidate->dnode, &wanted, &texts);
 	darr_foreach_p (wanted, at)
 		used += snprintfrr(text + used, sizeof(text) - used, "%s%s %d %s%s%s %s",
 				   used ? ", " : "", at->vrf, at->kind, at->ipv6 ? "6" : "4",
 				   at->protocol[0] ? " " : "", at->protocol, at->value);
-	darr_free(wanted);
+	zebra_router_wanted_free(&wanted, &texts);
 	nb_config_free(candidate);
 	check("every setting of a router, on its entry's Linux VRF", text,
-	      "v1 0 4 1.1.1.1, v1 0 6 1::1, v1 1 4 true, v1 1 6 false, v1 2 4 any a, v1 2 4 bgp b, v1 2 6 static c, v1 3 4 static e, v1 3 4 bgp d, v1 3 6 any f, v1 4 4 true, v2 0 4 2.2.2.2");
+	      "v1 0 4 1.1.1.1, v1 0 6 1::1, v1 1 4 true, v1 1 6 false, v1 2 4 any a b, v1 2 4 bgp b, v1 2 6 static c, v1 3 4 static e, v1 3 4 bgp d, v1 3 6 any f, v1 4 4 true, v2 0 4 2.2.2.2");
 }
 
 /* How each segment's port is held, and what the commit made of the rest */

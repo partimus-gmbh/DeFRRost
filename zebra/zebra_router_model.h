@@ -41,18 +41,13 @@ extern void zebra_router_vrf_terminate(void);
 /*
  * zebra's settings of the VRFs in the tree root, appended to the darr *list:
  * those of the router of every vrf entry, each on the entry's Linux VRF and
- * with its value in the tree.
+ * with its value in the tree. The policies of a leaf-list are one setting, whose
+ * value is the text of a binding (zebra_policy_bind.h). It is in the darr *texts,
+ * so zebra_router_wanted_free() ends the two together.
  */
-extern void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list);
-
-/*
- * The same for a tree whose filters name policies. All of a leaf-list are one
- * setting, whose value is the text of a binding (zebra_policy_bind.h). It is in
- * the darr *texts, so zebra_router_policies_free() ends the two together.
- */
-extern void zebra_router_policies_wanted(const struct lyd_node *root, struct zvs_setting **list,
-					 char ***texts);
-extern void zebra_router_policies_free(struct zvs_setting **list, char ***texts);
+extern void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list,
+				char ***texts);
+extern void zebra_router_wanted_free(struct zvs_setting **list, char ***texts);
 /*
  * The policies in the leaf-list name of parent as the text of a binding: a darr
  * for the caller to free, NULL for none.

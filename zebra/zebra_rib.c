@@ -1555,16 +1555,14 @@ static void rib_process(struct route_node *rn)
 					 * and fib route, or only selected
 					 * or only fib
 					 *
-					 * This entry was denied by the 'ip
-					 * protocol
-					 * table' route-map, we need to delete
-					 * it */
+					 * This entry was rejected by the install
+					 * filter of the protocol table, we need to
+					 * delete it */
 					if (re != old_selected) {
 						if (IS_ZEBRA_DEBUG_RIB)
-							zlog_debug(
-								"%s: (%s:%u:%u)%pRN: imported via import-table but denied by the ip protocol table route-map",
-								__func__, VRF_LOGNAME(vrf),
-								vrf_id, re->table, rn);
+							zlog_debug("%s: (%s:%u:%u)%pRN: imported via import-table but rejected by the install filter of the protocol table",
+								   __func__, VRF_LOGNAME(vrf),
+								   vrf_id, re->table, rn);
 						rib_unlink(rn, re);
 						continue;
 					} else

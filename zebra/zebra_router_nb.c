@@ -34,7 +34,7 @@
 #include "zebra/zebra_nb.h"
 #include "zebra/zebra_pw.h"
 #include "zebra/zebra_rnh.h"
-#include "zebra/zebra_routemap.h"
+#include "zebra/zebra_policy_bind.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_vrf.h"
@@ -377,6 +377,7 @@ static void router_vrf_setting(const struct zvs_setting *s, const char *name, bo
 	struct zebra_vrf *zvrf = vrf ? vrf->info : NULL;
 	afi_t afi = s->ipv6 ? AFI_IP6 : AFI_IP;
 	enum zebra_rnh_default_route rvd;
+	const char *policies = set ? s->value : NULL;
 	struct prefix p = {};
 
 	/* the plan sets and takes back only on a VRF zebra has */
@@ -395,18 +396,12 @@ static void router_vrf_setting(const struct zvs_setting *s, const char *name, bo
 		rnh_resolve_via_default_set(zvrf, afi, rvd);
 		break;
 	case ZVS_NHT_FILTER:
-		if (set)
-			ip_nht_rm_add(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_MAX), afi);
-		else
-			ip_nht_rm_del(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_MAX), afi);
+		zebra_policy_next_hop_bind(zvrf, afi, router_filter_type(s, ZEBRA_ROUTE_MAX),
+					   policies);
 		break;
 	case ZVS_INSTALL_FILTER:
-		if (set)
-			ip_protocol_rm_add(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_ALL),
-					   afi, SAFI_UNICAST);
-		else
-			ip_protocol_rm_del(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_ALL),
-					   afi, SAFI_UNICAST);
+		zebra_policy_install_bind(zvrf, afi, router_filter_type(s, ZEBRA_ROUTE_ALL),
+					  policies);
 		break;
 	case ZVS_FEC_NEXTHOP_RESOLUTION:
 		zebra_mpls_fec_nexthop_resolution_set(zvrf, set && strmatch(s->value, "true"));
@@ -420,9 +415,10 @@ static void router_vrf_reconcile(const struct lyd_node *tree)
 	struct zvs_vrf *vrfs = router_vrfs();
 	struct zvs_op *ops = NULL;
 	const struct zvs_op *op;
+	char **texts = NULL;
 
 	if (tree)
-		zebra_router_wanted(tree, &wanted);
+		zebra_router_wanted(tree, &wanted, &texts);
 	zvs_plan(wanted, vrfs, router_vrf_applied, &ops);
 	darr_foreach_p (ops, op) {
 		switch (op->kind) {
@@ -439,7 +435,7 @@ static void router_vrf_reconcile(const struct lyd_node *tree)
 	zvs_applied_update(&router_vrf_applied, wanted, vrfs, ops);
 	darr_free(ops);
 	darr_free(vrfs);
-	darr_free(wanted);
+	zebra_router_wanted_free(&wanted, &texts);
 }
 
 static void router_vrf_reconcile_event(struct event *event)

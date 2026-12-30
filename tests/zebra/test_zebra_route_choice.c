@@ -240,16 +240,14 @@ int __wrap_nexthop_active_update(struct route_node *rn, struct route_entry *re,
 	return __real_nexthop_active_update(rn, re, old_re);
 }
 
-route_map_result_t __wrap_zebra_route_map_check(afi_t family, const struct route_entry *re,
-						const struct prefix *p,
-						const struct nexthop *nexthop,
-						struct zebra_vrf *zvrf, union g_addr *src)
+bool __wrap_zebra_policy_install_ask(const struct zebra_vrf *zvrf, afi_t family,
+				     const struct route_entry *re, const struct prefix *p,
+				     const struct nexthop *nexthop, union g_addr *src)
 {
 	/* the device of a gateway alone is not known while there is no way to it */
 	if (!nexthop->ifindex)
-		return RMAP_PERMITMATCH;
-	return CHECK_FLAG(denied, DEVICE_BIT(nexthop->ifindex - IFINDEX(0))) ? RMAP_DENYMATCH
-									     : RMAP_PERMITMATCH;
+		return true;
+	return !CHECK_FLAG(denied, DEVICE_BIT(nexthop->ifindex - IFINDEX(0)));
 }
 
 static struct object *object_find(uint32_t id)
