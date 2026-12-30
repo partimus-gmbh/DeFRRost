@@ -215,7 +215,7 @@ CASES = {
     "the number alone goes back to version 3": (
         ETH0 % " vrrp 5 version 2\n vrrp 5 ip 10.0.2.16\n vrrp 5\n",
         [entry("eth0", 5, ["10.0.2.16"])],
-        [],
+        [(3, "line 5")],
     ),
     "the later line counts": (
         ETH0
@@ -224,7 +224,7 @@ CASES = {
             " no vrrp 5 priority\n no vrrp 5 shutdown\n vrrp 5 version 2\n"
         ),
         [entry("eth0", 5, ["10.0.2.16"], ipv4={"version": "2"})],
-        [],
+        [(4, "line 6"), (5, "line 7")],
     ),
     "an address taken away and one twice": (
         ETH0
@@ -233,7 +233,7 @@ CASES = {
             " no vrrp 5 ip 10.0.2.16\n vrrp 5 ip 10.0.2.17\n"
         ),
         [entry("eth0", 5, ["10.0.2.17"])],
-        [],
+        [(3, "line 5"), (5, "line 3")],
     ),
     "no vrrp behind the lines": (
         ETH0 % " vrrp 5\n vrrp 5 ip 10.0.2.16\n vrrp 6 ip 10.0.2.17\n no vrrp 5\n",
@@ -394,6 +394,40 @@ CASES = {
             (5, "nothing"),
         ],
     ),
+    "a default that another line took back before the group": (
+        "vrrp default priority 60\nvrrp default shutdown\n"
+        "no vrrp default priority 60\nno vrrp default shutdown\n"
+        + ETH0 % " vrrp 5 ip 10.0.2.16\n",
+        [entry("eth0", 5, ["10.0.2.16"])],
+        [(n, "no group") for n in range(1, 5)],
+    ),
+    "an address that was taken back": (
+        ETH0
+        % (
+            " vrrp 5 ip 10.0.2.16\n vrrp 5 ip 10.0.2.17\n"
+            " no vrrp 5 ip 10.0.2.16\n no vrrp 5 ip 10.0.2.18\n"
+        ),
+        [entry("eth0", 5, ["10.0.2.17"])],
+        [(3, "line 5"), (5, "line 3"), (6, "has not")],
+    ),
+    "a setting that another line replaced": (
+        ETH0
+        % (
+            " vrrp 5 ip 10.0.2.16\n vrrp 5 priority 200\n vrrp 5 priority 150\n"
+            " no vrrp 5 preempt\n vrrp 5 preempt\n vrrp 5 version 3\n vrrp 5\n"
+        ),
+        [entry("eth0", 5, ["10.0.2.16"], priority=150)],
+        [(4, "line 5"), (6, "line 7")],
+    ),
+    "the address of the interface that was taken back": (
+        ETH0
+        % (
+            " ip address 10.0.2.16/24\n no ip address 10.0.2.16/24\n"
+            " vrrp 5 ip 10.0.2.16\n"
+        ),
+        [entry("eth0", 5, ["10.0.2.16"])],
+        [],
+    ),
 }
 
 
@@ -497,6 +531,17 @@ REFUSED = {
         + ETH0 % " vrrp 5 ip 10.0.2.16\n",
         [(n, "eth0") for n in range(1, 6)],
     ),
+    "a default that no line took back before the group": (
+        "vrrp default priority 60\nno vrrp default priority 60\n"
+        "vrrp default priority 70\n" + ETH0 % " vrrp 5 ip 10.0.2.16\n",
+        [(3, "eth0")],
+    ),
+    "a default taken back behind the group": (
+        "vrrp default priority 60\n"
+        + ETH0 % " vrrp 5 ip 10.0.2.16\n"
+        + "no vrrp default priority 60\n",
+        [(1, "eth0")],
+    ),
     "a default behind an interface without an exit": (
         "interface eth0\n vrrp 5 ip 10.0.2.16\n!\nvrrp default priority 60\n",
         [(4, "eth0")],
@@ -586,6 +631,18 @@ def test_a_section_with_groups_gets_more():
     before, after = (GROUP + tail).split("%s")
     before = before.replace(" vrrp 5\n vrrp 5 ip 10.0.2.16\n", "")
     assert new.startswith(before) and new.endswith(after)
+
+
+@pytest.mark.parametrize("empty", ["{}", "{ }", "{\n\n}\n", "\n  {\n}\n\n", "\n\n"])
+def test_an_empty_section_with_groups_keeps_its_spacing(empty):
+    tail = "!\n%s\n%s" % (conffile.DIVIDER, empty)
+    new, fres = conffile.convert_text(GROUP + tail)
+    assert fres.refusals == []
+    assert groups_of(new) == [entry("eth1", 5, ["10.0.2.16"])]
+    before, _, after = empty.partition("{")
+    if after:
+        assert new.split(conffile.DIVIDER + "\n")[1].startswith(before + "{\n  ")
+    assert new.endswith(after or before)
 
 
 @pytest.mark.parametrize("bgp", ["", BGP], ids=["", "BGP"])
