@@ -12,8 +12,9 @@ Basics
    extlog
    vtysh
    md-cli
+   policy
+   policy-rewrite
    filter
-   routemap
    affinitymap
    ipv6
    kernel

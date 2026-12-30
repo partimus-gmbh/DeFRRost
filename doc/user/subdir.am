@@ -32,7 +32,8 @@ user_RSTFILES = \
 	doc/user/pim.rst \
 	doc/user/pimv6.rst \
 	doc/user/pbr.rst \
-	doc/user/routemap.rst \
+	doc/user/policy.rst \
+	doc/user/policy-rewrite.rst \
 	doc/user/routeserver.rst \
 	doc/user/rpki.rst \
 	doc/user/scripting.rst \

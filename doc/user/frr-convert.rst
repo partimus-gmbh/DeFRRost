@@ -81,10 +81,10 @@ part of the file alone::
 
    /etc/frr/frr.conf:6: route-map IN permit 20: route-map IN entry 20: a goto is not converted: write what it does as entries
 
-Examples are ``call`` and ``on-match goto`` of a route-map, a prefix list whose
-order counts, and a static route in a VRF whose name is longer than the kernel
-takes. A line of BGP for the address family ``l2vpn evpn`` is refused too: EVPN
-belongs to the services, see :ref:`evpn`.
+Examples are ``call`` and ``on-match goto`` of a route-map, a prefix list whose order counts
+(:ref:`policy-rewrite` has the new line for each old one), and a static route in a VRF whose
+name is longer than the kernel takes. A line of BGP for the address family ``l2vpn evpn`` is
+refused too: EVPN belongs to the services, see :ref:`evpn`.
 
 A line with ``note:`` is no refusal. It tells of a line that is dropped because
 it did nothing, or of a setting that had to be written because its default is
