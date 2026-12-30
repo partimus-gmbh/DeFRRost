@@ -58,6 +58,9 @@ for case in (
     "a mapping agent stops behind one with a higher address",
     "a mapping agent that begins again sends the candidate",
     "a mapping agent ends with what it sent",
+    "an RP with 128 groups is taken",
+    "an RP with 129 groups is taken",
+    "an RP with 255 groups is taken",
 ):
     TestPimAutorpLists.okfail(case)
 TestPimAutorpLists.exit_cleanly()

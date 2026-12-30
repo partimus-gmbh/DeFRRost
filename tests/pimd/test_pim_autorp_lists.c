@@ -666,6 +666,67 @@ static void agent_cases(void)
 	check("a mapping agent ends with what it sent", !agent.pim.autorp);
 }
 
+/* the RPs of these cases have the addresses from this one on */
+#define FIRST_RP 0x0a020000
+
+static pim_addr many_rp(unsigned int i)
+{
+	return (pim_addr){ htonl(FIRST_RP + i) };
+}
+
+/* The router hears RP number i with this number of groups, that no other RP has. */
+static bool hears(struct test_instance *instance, uint8_t type, unsigned int i, unsigned int groups)
+{
+	struct {
+		struct autorp_pkt_hdr hdr;
+		struct autorp_pkt_rp rp;
+		struct autorp_pkt_grp grps[UINT8_MAX];
+	} __attribute__((__packed__)) msg = {
+		.hdr = { .type = type,
+			 .version = AUTORP_VERSION,
+			 .rpcnt = 1,
+			 .holdtime = htons(180) },
+		.rp = { .addr = many_rp(i).s_addr, .pimver = AUTORP_PIM_V2, .grpcnt = groups },
+	};
+
+	for (unsigned int j = 0; j < groups; j++)
+		msg.grps[j] = (struct autorp_pkt_grp){
+			.masklen = 24,
+			.addr = htonl(225U << 24 | (i * groups + j) << 8),
+		};
+	return autorp_recv_msg(instance->pim.autorp, (char *)&msg,
+			       sizeof(msg.hdr) + sizeof(msg.rp) + groups * sizeof(msg.grps[0]),
+			       many_rp(i));
+}
+
+/* The last of the groups is one of the RP. The count of a message can say 255. */
+static bool groups_taken(unsigned int groups)
+{
+	struct test_instance vrf = { .vrf = { .name = "many-groups" } };
+	const struct pim_autorp_rp *rp;
+	struct pim_autorp_rp find = { .addr = many_rp(0) };
+	char last[INET_ADDRSTRLEN];
+	bool ok;
+
+	instance_start(&vrf);
+	vrf.pim.autorp->send_rp_discovery = true;
+	ok = hears(&vrf, AUTORP_ANNOUNCEMENT_TYPE, 0, groups);
+	rp = pim_autorp_rp_find(&vrf.pim.autorp->mapping_rp_list, &find);
+	ok = ok && rp && pim_autorp_grppfix_count(&rp->grp_pfix_list) == groups;
+	ok = hears(&vrf, AUTORP_DISCOVERY_TYPE, 0, groups) && ok;
+	snprintfrr(last, sizeof(last), "225.0.%u.1", groups - 1);
+	ok = ok && served_by(&vrf, last, "10.2.0.0");
+	instance_finish(&vrf);
+	return ok;
+}
+
+static void groups_cases(void)
+{
+	check("an RP with 128 groups is taken", groups_taken(128));
+	check("an RP with 129 groups is taken", groups_taken(129));
+	check("an RP with 255 groups is taken", groups_taken(255));
+}
+
 int main(int argc, char **argv)
 {
 	/* a crash loses no line */
@@ -684,6 +745,7 @@ int main(int argc, char **argv)
 	one_address_cases();
 	two_addresses_cases();
 	agent_cases();
+	groups_cases();
 
 	instance_finish(&one);
 	instance_finish(&two);
