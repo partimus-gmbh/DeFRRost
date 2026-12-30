@@ -387,6 +387,37 @@ struct rp_info *pim_rp_get_root(struct pim_instance *pim)
 	return rpi;
 }
 
+/* Each (*,G) that is there gets the RP that its group has now, or none. */
+static void pim_rp_move_upstreams(struct pim_instance *pim)
+{
+	bool moved = false;
+	struct pim_upstream *up;
+	pim_addr rp;
+
+	/* the instance ends */
+	if (!pim->rp_table)
+		return;
+
+	frr_each (rb_pim_upstream, &pim->upstream_head, up) {
+		if (!pim_addr_is_any(up->sg.src))
+			continue;
+		pim_rp_set_upstream_addr(pim, &rp, up->sg.src, up->sg.grp);
+		if (!pim_addr_cmp(up->upstream_addr, rp))
+			continue;
+		if (pim_addr_is_any(rp)) {
+			pim_nht_delete_tracked_upstream(pim, up->upstream_addr, up);
+			pim_upstream_rpf_clear(pim, up);
+			up->upstream_addr = PIMADDR_ANY;
+		} else {
+			pim_upstream_update(pim, up);
+			moved = true;
+		}
+	}
+
+	if (moved)
+		pim_zebra_update_all_interfaces(pim);
+}
+
 /*
  * When the user makes "ip pim rp" configuration changes or if they change the
  * prefix-list(s) used by these statements we must tickle the upstream state
@@ -407,6 +438,7 @@ void pim_rp_refresh_group_to_rp_mapping(struct pim_instance *pim)
 	pim_upstream_dense_reevaluate(pim);
 	pim_upstream_reeval_use_rpt(pim);
 	pim_upstream_register_reevaluate(pim);
+	pim_rp_move_upstreams(pim);
 }
 
 static int pim_rp_check_interface_addrs(struct rp_info *rp_info,
@@ -788,7 +820,6 @@ static int pim_rp_del_mapping(struct pim_instance *pim, struct rp_info *rp_info)
 	struct pim_upstream *up;
 	struct bsgrp_node *bsgrp = NULL;
 	struct bsm_rpinfo *bsrp = NULL;
-	bool upstream_updated = false;
 
 	pim_policy_list_bind(&rp_info->plist, NULL);
 	rp_info->learned = NULL;
@@ -885,40 +916,6 @@ static int pim_rp_del_mapping(struct pim_instance *pim, struct rp_info *rp_info)
 	}
 
 	pim_rp_refresh_group_to_rp_mapping(pim);
-
-	frr_each (rb_pim_upstream, &pim->upstream_head, up) {
-		/* Find the upstream (*, G) whose upstream address is same as
-		 * the deleted RP
-		 */
-		pim_addr rpf_addr;
-
-		rpf_addr = rp_info->rp.rpf_addr;
-		if (!pim_addr_cmp(up->upstream_addr, rpf_addr) &&
-		    pim_addr_is_any(up->sg.src)) {
-			struct prefix grp;
-
-			pim_addr_to_prefix(&grp, up->sg.grp);
-			trp_info = pim_rp_find_match_group(pim, &grp);
-
-			/* RP not found for the group grp */
-			if (!trp_info || pim_rpf_addr_is_inaddr_any(&trp_info->rp)) {
-				pim_nht_delete_tracked_upstream(pim, rpf_addr, up);
-				pim_upstream_rpf_clear(pim, up);
-				pim_rp_set_upstream_addr(
-					pim, &up->upstream_addr, up->sg.src,
-					up->sg.grp);
-			}
-
-			/* RP found for the group grp */
-			else {
-				pim_upstream_update(pim, up);
-				upstream_updated = true;
-			}
-		}
-	}
-
-	if (upstream_updated)
-		pim_zebra_update_all_interfaces(pim);
 
 	XFREE(MTYPE_PIM_RP, rp_info);
 	return PIM_SUCCESS;
