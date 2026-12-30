@@ -253,35 +253,110 @@ const struct policy_action_type bgp_policy_set_next_hop_keep_label = {
 	.answers = CHANGE,
 };
 
+static bool is_ip_prefix_route(const struct prefix *prefix)
+{
+	return prefix->family == AF_EVPN &&
+	       prefix->u.prefix_evpn.route_type == BGP_EVPN_IP_PREFIX_ROUTE;
+}
+
+/* The gateway IP of an ip-prefix route. False for a route without one. */
+static bool gateway_ip_of(const struct prefix *prefix, const struct bgp_policy_object *obj,
+			  struct prefix *gateway)
+{
+	const struct bgp_route_evpn *overlay = bgp_attr_get_evpn_overlay(obj->path.attr);
+
+	if (!is_ip_prefix_route(prefix) || !overlay || overlay->type != OVERLAY_INDEX_GATEWAY_IP ||
+	    ipaddr_is_zero(&overlay->gw_ip))
+		return false;
+	address_as_prefix(&overlay->gw_ip, gateway);
+	return true;
+}
+
 static bool gateway_ip_address_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	struct prefix gateway, asked;
+
+	address_as_prefix(value, &asked);
+	return gateway_ip_of(prefix, object, &gateway) && prefix_same(&gateway, &asked);
 }
 
 static bool gateway_ip_prefix_list_holds(const void *value, const struct prefix *prefix,
 					 const void *object)
 {
-	return false;
+	const struct policy_prefix_list *list = value;
+	struct prefix gateway;
+
+	return list->set && gateway_ip_of(prefix, object, &gateway) &&
+	       policy_prefix_set_match(list->set, &gateway, false);
 }
 
 static bool gateway_ip_none_holds(const void *value, const struct prefix *prefix,
 				  const void *object)
 {
-	return false;
+	struct prefix gateway;
+
+	return is_ip_prefix_route(prefix) && !gateway_ip_of(prefix, object, &gateway);
 }
 
+/* Of the prefix of an ip-prefix route, or of the address of a mac-ip route that has one. */
 static bool ip_family_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const uint32_t *family = value;
+	struct prefix ip;
+
+	return prefix->family == AF_EVPN && evpn_prefix2prefix(prefix, &ip) == 0 &&
+	       ip.family == *family;
 }
 
+/*
+ * The family of an ip-prefix route, AF_UNSPEC for any other. The export of a
+ * tenant asks about the prefix as the tenant has it, with a path that says
+ * that such a route is made of it.
+ */
+static int ip_prefix_route_family(const struct prefix *prefix, const struct bgp_policy_object *obj)
+{
+	if (is_ip_prefix_route(prefix))
+		return is_evpn_prefix_ipaddr_v4((const struct prefix_evpn *)prefix) ? AF_INET
+										    : AF_INET6;
+	if ((prefix->family == AF_INET || prefix->family == AF_INET6) && obj->extra.evpn &&
+	    obj->extra.evpn->type5)
+		return prefix->family;
+	return AF_UNSPEC;
+}
+
+/* It takes the router MAC off (bgp_attr_evpn_gateway_set()). router-mac runs behind it. */
 static void gateway_ip_set(const void *value, const struct prefix *prefix, void *object)
 {
+	const struct ipaddr *gateway = value;
+	struct bgp_policy_object *obj = object;
+
+	if (ip_prefix_route_family(prefix, obj) == ipaddr_family(gateway))
+		bgp_attr_evpn_gateway_set(obj->path.attr, gateway);
 }
 
 static void router_mac_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct bgp_policy_object *obj = object;
+	struct ecommunity *old = bgp_attr_get_ecommunity(obj->path.attr);
+	struct ecommunity *made;
+	struct ecommunity_val octets;
+	struct ethaddr mac = *(const struct ethaddr *)value;
+
+	if (prefix->family != AF_EVPN ||
+	    (prefix->u.prefix_evpn.route_type != BGP_EVPN_MAC_IP_ROUTE &&
+	     prefix->u.prefix_evpn.route_type != BGP_EVPN_IP_PREFIX_ROUTE))
+		return;
+
+	made = old ? ecommunity_dup(old) : ecommunity_new();
+	ecommunity_strip(made, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC);
+	encode_rmac_extcomm(&octets, &mac);
+	ecommunity_add_val(made, &octets, true, true);
+	bgp_attr_set_ecommunity(obj->path.attr, made);
+	/* a part that is not interned belongs to the attribute */
+	if (old && !old->refcnt)
+		ecommunity_free(&old);
+	bgp_attr_set_rmac(obj->path.attr, &mac);
 }
 
 const struct policy_condition_type bgp_policy_gateway_ip_address = {
