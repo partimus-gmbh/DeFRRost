@@ -16,7 +16,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-from lib.mgmt_edit import config
+from lib.mgmt_edit import config, edit_ok
 from lib.pim import McastTesterHelper
 
 """
@@ -141,6 +141,39 @@ def expect_pim_rp(router, rp, group, interface=None, missing=False):
         assert result is not None, f'"{router}" convergence failure'
     else:
         assert result is None, f'"{router}" convergence failure'
+
+
+def boundary(router, line):
+    "Configure the boundary of both interfaces with receivers behind them"
+    for interface in ("r2-eth1", "r2-eth2"):
+        router.vtysh_cmd("configure terminal\ninterface {}\n{}".format(interface, line))
+
+
+def expect_forwarded(router, expected):
+    "Wait until router forwards each group to these of r2-eth1 and r2-eth2"
+
+    def forwarded():
+        state = router.vtysh_cmd("show ipv6 pim state json", isjson=True)
+        out = {}
+        for group in expected:
+            interfaces = set()
+            for incoming in state.get(group, {}).values():
+                for outgoing in incoming.values():
+                    if isinstance(outgoing, dict):
+                        interfaces |= set(outgoing) & {"r2-eth1", "r2-eth2"}
+            out[group] = sorted(interfaces)
+        return out
+
+    _, result = topotest.run_and_expect(forwarded, expected, count=90, wait=1)
+    assert result == expected, "{} forwards {}".format(router.name, result)
+    # A group that is refused could have come later than the other one
+    changed, result = topotest.run_and_expect_type(
+        lambda: None if forwarded() == expected else forwarded(),
+        dict,
+        count=10,
+        wait=1,
+    )
+    assert not changed, "{} forwards {} later".format(router.name, result)
 
 
 def test_embedded_rp_mld_join():
@@ -278,6 +311,79 @@ def test_embedded_rp_switched_off():
     _, result = topotest.run_and_expect(learned, [], count=30, wait=1)
     assert not tgen.routers_have_failure(), tgen.errors
     assert result == [], "r3 has the RPs of %s" % result
+
+
+def test_boundary():
+    """
+    A boundary of r2 refuses a group: no member that MLD hears there and no
+    PIM join of r3 gets its traffic. A group that the list has gets both.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r2 = tgen.gears["r2"]
+    taken, refused = "ff0e::1:1", "ff0e::2:1"
+
+    for router in ("r1", "r2", "r3"):
+        tgen.gears[router].vtysh_cmd("clear ipv6 mroute")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv6",
+                        "name": "BOUNDARY",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv6-prefix": "ff0e::1:0/112",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    boundary(r2, "ipv6 multicast boundary oil BOUNDARY")
+    for router in ("r2", "r3"):
+        tgen.gears[router].vtysh_cmd(
+            "configure terminal\nrouter pim6\nrp 2001:db8:ffff::2 ff0e::/16"
+        )
+
+    # The refused group first, so it was heard when the other one is there
+    for group in (refused, taken):
+        app_helper.run("h1", [group, "h1-eth0"])
+        app_helper.run("h2", ["--send=0.7", group, "h2-eth0"])
+    expect_forwarded(r2, {taken: ["r2-eth2"], refused: []})
+
+    app_helper.stop_all_hosts()
+    for group in (refused, taken):
+        app_helper.run("h2", [group, "h2-eth0"])
+    expect_forwarded(r2, {taken: ["r2-eth1"], refused: []})
+
+    # Without the boundary both are heard again
+    boundary(r2, "no ipv6 multicast boundary oil")
+    expect_forwarded(r2, {taken: ["r2-eth1"], refused: ["r2-eth1"]})
+    app_helper.stop_all_hosts()
+
+
+def test_end_with_an_embedded_rp():
+    """
+    The last state of r2 has an embedded RP: pim6d has to end with it, which the
+    end of the module checks. Nothing behind this may take the RP away.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    group = "ff75:130:2001:db8:ffff::700"
+    app_helper.run("h1", ["--send=0.7", group, "h1-eth0"])
+    expect_pim_rp("r2", "2001:db8:ffff::1", group, interface="r2-eth0")
 
 
 def test_memory_leak():
