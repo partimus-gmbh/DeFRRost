@@ -1475,8 +1475,22 @@ static struct old_new_meant communities_read = {
 	"what is read out of extended communities that changed"
 };
 
-static struct old_new_meant *const all_meant[] = { &local_preference_0, &mapped_next_hop,
-						   &no_blackhole, &communities_read };
+/*
+ * The length 4 went with the address, and by it bgp_pbr.c left a redirect that
+ * stands behind one to an IPv4 address without its own address.
+ */
+static struct old_new_meant ipv4_hop_of_an_ipv6_rule = {
+	"an IPv4 next hop on an IPv6 flowspec rule, which sent a redirect to nowhere"
+};
+/* The announcement clears the flag, and nothing reads it before. */
+static struct old_new_meant unchanged_rule = {
+	"the word unchanged at the import of a flowspec rule, which nobody reads"
+};
+
+static struct old_new_meant *const all_meant[] = {
+	&local_preference_0, &mapped_next_hop,		&no_blackhole,
+	&communities_read,   &ipv4_hop_of_an_ipv6_rule, &unchanged_rule
+};
 
 static bool has_encapsulation(const struct attr *attr)
 {
@@ -1527,6 +1541,31 @@ static void meant_take(struct attr *old, struct attr *new)
 	}
 }
 
+/* The two of a flowspec rule, each by the one mark that the route-map left. */
+static void rules_meant_take(const struct old_new_ask *ask, struct attr *old, struct attr *new)
+{
+	const uint32_t unchanged = BATTR_RMAP_NEXTHOP_UNCHANGED;
+
+	if (!is_flowspec(ask->family) || !is_receipt(ask->place))
+		return;
+	if (CHECK_FLAG(old->rmap_change_flags, unchanged) &&
+	    !CHECK_FLAG(new->rmap_change_flags, unchanged)) {
+		unchanged_rule.routes++;
+		UNSET_FLAG(old->rmap_change_flags, unchanged);
+	}
+	if (is_ipv6(ask->family) && old->nexthop.s_addr != route.attr.nexthop.s_addr &&
+	    new->nexthop.s_addr == route.attr.nexthop.s_addr) {
+		ipv4_hop_of_an_ipv6_rule.routes++;
+		old->nexthop = new->nexthop;
+		old->mp_nexthop_global_in = new->mp_nexthop_global_in;
+		COND_FLAG(old->flag, ATTR_FLAG_BIT(BGP_ATTR_NEXT_HOP),
+			  bgp_attr_exists(new, BGP_ATTR_NEXT_HOP));
+		UNSET_FLAG(old->rmap_change_flags, BATTR_RMAP_IPV4_NHOP_CHANGED);
+		if (old->mp_nexthop_len == BGP_ATTR_NHLEN_IPV4)
+			old->mp_nexthop_len = new->mp_nexthop_len;
+	}
+}
+
 /* The attribute of each is as good as the other one: they are one in the table of all. */
 static bool sides_same(const struct old_new_ask *ask, struct side *old, struct side *new)
 {
@@ -1540,6 +1579,7 @@ static bool sides_same(const struct old_new_ask *ask, struct side *old, struct s
 	    is_vpn(ask->family) && is_sending(ask->place))
 		return false;
 	UNSET_FLAG(new->set.attr.rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED);
+	rules_meant_take(ask, &old->set.attr, &new->set.attr);
 	if (!next_hops_same(ask, &old->set.attr, &new->set.attr))
 		return false;
 	ext_communities_order(&old->set.attr);
