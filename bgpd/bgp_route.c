@@ -95,6 +95,7 @@
 #include "bgpd/bgp_flowspec.h"
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_pbr.h"
+#include "bgpd/bgp_policy_object.h"
 
 #include "bgpd/bgp_route_clippy.c"
 
@@ -2412,17 +2413,17 @@ static bool bgp_check_role_applicability(afi_t afi, safi_t safi)
 	return ((afi == AFI_IP || afi == AFI_IP6) && safi == SAFI_UNICAST);
 }
 
+/*
+ * The inbound route-map (rmap_name: another one) over attr, a copy that the
+ * caller made for it and ends. color: the color of SR-TE that the map set, not
+ * written without one that accepts, NULL for a caller that has no use for it.
+ */
 static int bgp_input_modifier(struct peer *peer, const struct prefix *p, struct attr *attr,
 			      afi_t afi, safi_t safi, const char *rmap_name, mpls_label_t *label,
-			      uint8_t num_labels, struct bgp_dest *dest,
-			      struct bgp_path_info *bpi)
+			      uint8_t num_labels, struct bgp_dest *dest, uint32_t *color)
 {
 	struct bgp_filter *filter;
-	struct bgp_path_info local_path = {};
-	struct bgp_path_info_extra local_extra = {};
-	struct bgp_path_info *path = bpi ? bpi : &local_path;
-	struct bgp_path_info_extra *extra = (bpi && bpi->extra) ? bpi->extra
-									  : &local_extra;
+	struct bgp_policy_object asked;
 	struct bgp_labels bgp_labels = {};
 	route_map_result_t ret;
 	struct route_map *rmap = NULL;
@@ -2441,9 +2442,9 @@ static int bgp_input_modifier(struct peer *peer, const struct prefix *p, struct 
 
 	/* Route map apply. */
 	if (rmap) {
-		prep_for_rmap_apply(path, extra, dest, NULL, peer, NULL, attr);
+		bgp_policy_object_over(&asked, dest, NULL, peer, NULL, attr);
 
-		extra->labels = &bgp_labels;
+		asked.extra.labels = &bgp_labels;
 
 		bgp_labels.num_labels = num_labels;
 		if (label && num_labels && num_labels <= BGP_MAX_LABELS)
@@ -2453,12 +2454,14 @@ static int bgp_input_modifier(struct peer *peer, const struct prefix *p, struct 
 		SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_IN);
 
 		/* Apply BGP route map to the attribute. */
-		ret = route_map_apply(rmap, p, path);
+		ret = route_map_apply(rmap, p, &asked.path);
 
 		peer->rmap_type = 0;
 
 		if (ret == RMAP_DENYMATCH)
 			return RMAP_DENY;
+		if (color)
+			*color = asked.extra.srte_color;
 	}
 	return RMAP_PERMIT;
 }
@@ -6276,10 +6279,10 @@ static uint32_t bgp_filtered_routes_count_table(struct peer *peer, afi_t afi, sa
 			if (ain->peer != peer || bgp_adj_in_counted(dest, ain))
 				continue;
 
-			bgp_attr_dup_into(&attr, ain->attr);
+			bgp_attr_working_copy(&attr, ain->attr);
 			if (bgp_input_policy_denies(peer, dest, ain, &attr, afi, safi, NULL))
 				count++;
-			bgp_attr_flush(&attr);
+			bgp_attr_working_copy_drop(&attr);
 		}
 	}
 
@@ -7095,7 +7098,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			goto filtered;
 		}
 
-	bgp_attr_dup_into(&new_attr, attr);
+	bgp_attr_working_copy(&new_attr, attr);
 	/*
 	 * The EVPN overlay of a received route goes to new_attr here. At a
 	 * replay it is part of attr, the stored attributes, and new_attr has
@@ -7114,10 +7117,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	 * intern
 	 * the attr (which takes over the memory references) */
 	if (bgp_input_modifier(peer, p, &new_attr, afi, orig_safi, NULL, label, num_labels, dest,
-			       &rmap_bpi) == RMAP_DENY) {
+			       &rmap_extra.srte_color) == RMAP_DENY) {
 		peer->stat_pfx_filter++;
 		reason = "route-map;";
-		bgp_attr_flush(&new_attr);
+		bgp_attr_working_copy_drop(&new_attr);
 		bgp_maximum_prefix_rejected_check(peer, afi, orig_safi);
 		goto filtered;
 	}
