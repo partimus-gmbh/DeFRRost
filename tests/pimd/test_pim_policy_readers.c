@@ -42,6 +42,7 @@
 #include "pimd/pim_igmpv3.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_join.h"
+#include "pimd/pim_msdp.h"
 #include "pimd/pim_msg.h"
 #include "pimd/pim_nb.h"
 #include "pimd/pim_neighbor.h"
@@ -100,6 +101,12 @@ static struct interface *eth0;
 static struct pim_interface *pim_ifp;
 static struct nb_config *candidate;
 static int failed;
+
+/* The kernel takes each route. */
+int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
+{
+	return 0;
+}
 
 static void check(const char *who, const char *what, bool ok)
 {
@@ -484,6 +491,17 @@ static bool has_state(const char *group)
 	return ch;
 }
 
+/* The route of the (*,G) sends to eth0 for members. */
+static bool has_output(const char *group)
+{
+	pim_sgaddr sg = { .grp = address(group) };
+	struct channel_oil *oil = pim_find_channel_oil(pim, &sg);
+	const struct channel_oif *oif = oil ? channel_oil_oif_find(oil, pim_ifp->mroute_vif_index)
+					    : NULL;
+
+	return oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_GM);
+}
+
 static void member(const char *group, bool there)
 {
 	pim_sgaddr sg = { .grp = address(group) };
@@ -531,38 +549,90 @@ static void shared_tree_cases(void)
 	member(OUT_TOO, false);
 }
 
+static void static_group(const char *group, enum nb_operation op)
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath),
+		   IF_GMP_XPATH "static-group[group-addr=%pSX][source-addr=%pSX]", group,
+		   PIM_IPV == 4 ? "0.0.0.0" : "::");
+	edit(op, xpath, NULL);
+	commit();
+}
+
+/* The static group IN has its (*,G) on eth0 and the output of it, or none of both. */
+static bool static_state(bool there)
+{
+	if (has_state(IN) == there && has_output(IN) == there)
+		return true;
+	printf("   the channel is %d, the output %d\n", has_state(IN), has_output(IN));
+	return false;
+}
+
 /* A static group has its (*,G) while the range of SSM does not have the group. */
 static void static_group_cases(void)
 {
 	static const char who[] = "a static group";
-	char xpath[XPATH_MAXLEN];
 	const struct reader *reader = readers;
 
 	while (reader->asks != ssm)
 		reader++;
-	snprintfrr(xpath, sizeof(xpath),
-		   IF_GMP_XPATH "static-group[group-addr=%pSX][source-addr=%pSX]", IN,
-		   PIM_IPV == 4 ? "0.0.0.0" : "::");
-	edit(NB_OP_CREATE, xpath, NULL);
-	commit();
-	check(who, "without a list", has_state(IN));
+	static_group(IN, NB_OP_CREATE);
+	check(who, "without a list", static_state(true));
 	bind_name(reader);
 	define(IN_PREFIX, "orlonger");
-	check(who, "the range has the group", !has_state(IN));
+	check(who, "the range has the group", static_state(false));
 	define(OUT_PREFIX, "orlonger");
-	check(who, "the range has another group", has_state(IN));
+	check(who, "the range has another group", static_state(true));
 	define(IN_PREFIX, "orlonger");
 	unbind_name(reader);
-	check(who, "the binding goes", has_state(IN));
+	check(who, "the binding goes", static_state(true));
 	bind_name(reader);
-	check(who, "the binding comes", !has_state(IN));
+	check(who, "the binding comes", static_state(false));
+	static_group(IN, NB_OP_DESTROY);
+	static_group(IN, NB_OP_CREATE);
+	check(who, "it comes while the range has the group", static_state(false));
+	pim_if_static_group_replay(eth0);
+	check(who, "the interface asks for it again", static_state(false));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "it is there and the range has another group", static_state(true));
+	define(IN_PREFIX, "orlonger");
+	check(who, "the range has the group again", static_state(false));
 	undefine();
-	check(who, "the list goes", has_state(IN));
+	check(who, "the list goes", static_state(true));
 	unbind_name(reader);
-	edit(NB_OP_DESTROY, xpath, NULL);
-	commit();
-	check(who, "the group goes", !has_state(IN));
+	static_group(IN, NB_OP_DESTROY);
+	check(who, "the group goes", static_state(false));
 }
+
+#if PIM_IPV == 4
+/* A source that stays while its group leaves the range of SSM and comes back holds one route. */
+static void ssm_source_case(void)
+{
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+	struct in_addr source = address("10.0.9.1");
+	pim_sgaddr sg = { .src = source, .grp = address(IN) };
+	/* another holder of the route */
+	struct pim_upstream *up = pim_upstream_add(pim, &sg, NULL, 0, __func__, NULL);
+	const struct reader *reader = readers;
+	bool held;
+
+	while (reader->asks != ssm)
+		reader++;
+	bind_name(reader);
+	define(IN_PREFIX, "orlonger");
+	igmpv3_report_isin(&igmp, source, sg.grp, 1, &source);
+	define(OUT_PREFIX, "orlonger");
+	define(IN_PREFIX, "orlonger");
+	held = up->channel_oil->oil_ref_count == 2;
+	igmp_group_delete(find_group_by_addr(&igmp, sg.grp));
+	check("a source of SSM", "its group is another kind for a while",
+	      held && pim_find_channel_oil(pim, &sg) && up->channel_oil->oil_ref_count == 1);
+	undefine();
+	unbind_name(reader);
+	pim_upstream_del(pim, up, __func__);
+}
+#endif
 
 /* The commit is refused, and the refusal names the leaf and the policy. */
 static bool refused(const char *leaf, const char *policy)
@@ -960,16 +1030,29 @@ static void listener(const char *group, bool there)
 #endif
 }
 
-static void static_group(const char *group, enum nb_operation op)
+#if PIM_IPV == 4
+/* Another router is the DR of eth0: nothing is forwarded, and the proxy asks for the source. */
+static bool proxied_behind_another_dr(void)
 {
-	char xpath[XPATH_MAXLEN];
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+	struct in_addr source = address(SOURCE);
+	const pim_addr dr = pim_ifp->pim_dr_addr;
+	struct gm_group *group;
+	bool asked, forwards;
 
-	snprintfrr(xpath, sizeof(xpath),
-		   IF_GMP_XPATH "static-group[group-addr=%pSX][source-addr=%pSX]", group,
-		   PIM_IPV == 4 ? "0.0.0.0" : "::");
-	edit(op, xpath, NULL);
-	commit();
+	pim_ifp->pim_dr_addr = address(RP_ADDRESS);
+	igmpv3_report_isin(&igmp, source, address(OUT_TOO), 1, &source);
+	group = find_group_by_addr(&igmp, address(OUT_TOO));
+	asked = joined_for_others(OUT_TOO);
+	forwards =
+		IGMP_SOURCE_TEST_FORWARDING(igmp_find_source_by_addr(group, source)->source_flags);
+	pim_if_gm_proxy_reevaluate(proxy);
+	asked &= joined_for_others(OUT_TOO);
+	igmp_group_delete(group);
+	pim_ifp->pim_dr_addr = dr;
+	return asked && !forwards && !joined_for_others(OUT_TOO);
 }
+#endif
 
 /* eth0 has members for IN, IN_TOO and OUT before eth1 is a proxy. */
 static void proxy_cases(void)
@@ -977,7 +1060,10 @@ static void proxy_cases(void)
 	static const char who[] = "a proxy whose members are there";
 	const pim_addr out = address(OUT);
 	const struct pim_interface *proxy_pim = proxy->info;
+	const struct reader *reader = readers;
 
+	while (reader->asks != ssm)
+		reader++;
 	static_group(IN, NB_OP_CREATE);
 	static_group(OUT, NB_OP_CREATE);
 	listener(IN_TOO, true);
@@ -985,6 +1071,15 @@ static void proxy_cases(void)
 	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy", "true");
 	commit();
 	check(who, "it begins", joins(true, true, true));
+	bind_name(reader);
+	define(OUT_PREFIX, "orlonger");
+	check(who, "a static group is in the range of SSM", joins(true, true, false));
+#if PIM_IPV == 4
+	check(who, "a source where another router forwards", proxied_behind_another_dr());
+#endif
+	undefine();
+	unbind_name(reader);
+	check(who, "no static group is in the range of SSM", joins(true, true, true));
 	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy-policy", "NAME");
 	commit();
 	check(who, "with a policy that nothing defines", joins(false, false, false));
@@ -1074,7 +1169,7 @@ static void caller_cases(const struct caller *caller)
 	check(caller->name, "without a policy", caller->taken());
 }
 
-/* eth0 and the register interface have an index, and no socket takes a route. */
+/* eth0 and the register interface have an index. */
 static void indexes_set(void)
 {
 	struct pim_interface *reg_ifp;
@@ -1109,6 +1204,7 @@ static void instance_start(void)
 	pim_oil_init(pim);
 	pim_upstream_init(pim);
 #if PIM_IPV == 4
+	pim_msdp_init(pim, router->master);
 	pim_autorp_init(pim);
 #endif
 }
@@ -1154,6 +1250,9 @@ int main(int argc, char **argv)
 	state_cases();
 	indexes_set();
 	shared_tree_cases();
+#if PIM_IPV == 4
+	ssm_source_case();
+#endif
 	static_group_cases();
 #if PIM_IPV == 6
 	embedded_rp_cases();

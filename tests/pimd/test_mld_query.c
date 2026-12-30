@@ -96,6 +96,10 @@ void pim_ifchannel_ssm_reevaluate(struct pim_instance *pim)
 {
 }
 
+void pim_if_gm_proxy_reevaluate(struct interface *proxy_ifp)
+{
+}
+
 #define TEST_SOCKET 1000
 
 /* Last query captured by sendmsg() */

@@ -88,6 +88,10 @@ for case in (
     "the range has another group",
     "the binding goes",
     "the binding comes",
+    "it comes while the range has the group",
+    "the interface asks for it again",
+    "it is there and the range has another group",
+    "the range has the group again",
     "the list goes",
     "the group goes",
 ):
@@ -131,6 +135,8 @@ for caller in (
 for case in (
     "it is none yet",
     "it begins",
+    "a static group is in the range of SSM",
+    "no static group is in the range of SSM",
     "with a policy that nothing defines",
     "the policy arrives",
     "its list has another prefix",
