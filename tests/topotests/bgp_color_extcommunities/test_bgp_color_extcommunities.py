@@ -123,7 +123,6 @@ def test_bgp_color_extended_communities():
 
 
 POLICY = policy_model.BGP_LISTS
-MODULE = policy_model.BGP_POLICY
 
 
 def color_list(name, co_bits, value):
@@ -170,7 +169,8 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
 
     # mgmtd's running data of a list, given back under a new name, makes
     # the same list in bgpd
-    running = datastore(r1, "running", POLICY)[MODULE]["extended-community-list"]
+    data = datastore(r1, "running", POLICY)
+    running = policy_model.listed(data, "extended-community-list")
     for name in ("COLOR1", "COLOR2"):
         got = [copy.deepcopy(lst) for lst in running if lst["name"] == name]
         assert len(got) == 1, "running data of {}: {}".format(name, running)

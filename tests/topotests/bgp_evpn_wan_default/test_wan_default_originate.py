@@ -38,7 +38,6 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 PREFIX_ROUTES = "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/"
 STATIC = vrf_xpath("T10", "/frr-static:static-routes")
-EVPN_DEFAULT = "frr-bgp-route-map:evpn-default-route"
 OUT = vrf_xpath(
     "default",
     "/frr-bgp:bgp/neighbor[address='10.10.10.3']/address-family/l2vpn-evpn",
@@ -141,10 +140,7 @@ def fixture_clause(source, request):
 
 def _set_gateway(family):
     "The clause that sets the floating address as gateway IP."
-    return policy_model.change(
-        "frr-bgp-route-map:set-evpn-gateway-ip-" + family,
-        {"frr-bgp-route-map:evpn-gateway-ip-" + family: FLOATING[family]},
-    )
+    return policy_model.action("set-evpn-gateway-ip-" + family, FLOATING[family])
 
 
 @pytest.mark.parametrize("clause", ["next-hop", "gateway-ip"], indirect=True)
@@ -159,7 +155,7 @@ def test_export_policy_names_the_gateway(source, clause):
 def fixture_neighbor_policy(source):
     "The policy towards the spine sets the gateway of a default route."
     actions = [_set_gateway(family) for family in FAMILIES]
-    default = policy_model.condition(EVPN_DEFAULT, {EVPN_DEFAULT: [None]})
+    default = policy_model.match("evpn-default-route", [None])
     policy = policy_model.route_map(
         "FLOATING",
         policy_model.entry(10, "permit", matches=[default], actions=actions),

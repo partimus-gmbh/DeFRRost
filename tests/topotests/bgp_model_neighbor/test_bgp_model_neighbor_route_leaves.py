@@ -42,7 +42,6 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
-    bgp_set,
     commit,
     established,
     loads_ok,
@@ -141,7 +140,7 @@ def test_the_routes_come(tgen):
         10,
         "permit",
         matches=[policy_model.match("ipv4-prefix-list", "LOOP")],
-        actions=[bgp_set("as-path-prepend", "prepend-as-path", "65002")],
+        actions=[policy_model.action("as-path-prepend", "65002")],
     )
     policy(
         r3,

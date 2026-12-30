@@ -717,12 +717,20 @@ ZEBRA = "frr-zebra-route-map:"
 MATCHES = {
     "as-path-list": (BGP, "list-name"),
     "aspa": (BGP, None),
+    "evpn-default-route": (BGP, "evpn-default-route"),
+    "evpn-l2vni": (BGP, "evpn-l2vni"),
+    "evpn-l3vni": (BGP, "evpn-l3vni"),
     "evpn-route-type": (BGP, "evpn-route-type"),
+    "evpn-rt2-mpls-label1": (BGP, "evpn-rt2-mpls-label1"),
+    "evpn-rt2-mpls-label2": (BGP, "evpn-rt2-mpls-label2"),
+    "evpn-rt5-mpls-label": (BGP, "evpn-rt5-mpls-label"),
     "evpn-vni": (BGP, "evpn-vni"),
     "ipv4-address-list": (RMAP, "list-name"),
     "ipv4-multicast-group-prefix-list": (PIM, "list-name"),
+    "ipv4-next-hop-prefix-list": (RMAP, "list-name"),
     "ipv4-nexthop": (BGP, "ipv4-address"),
     "ipv4-prefix-list": (RMAP, "list-name"),
+    "ipv6-multicast-group-prefix-list": (PIM, "list-name"),
     "ipv6-prefix-list": (RMAP, "list-name"),
     "mac-address-list": (BGP, "list-name"),
     "match-as-path-count": (BGP, "as-path-count"),
@@ -745,20 +753,33 @@ SETS = {
     "as-path-exclude": (BGP, "exclude-as-path"),
     "as-path-prepend": (BGP, "prepend-as-path"),
     "as-path-replace": (BGP, "replace-as-path"),
+    "comm-list-add": (BGP, "comm-list-name-add"),
+    "comm-list-delete": (BGP, "comm-list-name-delete"),
+    "comm-list-replace": (BGP, "comm-list-name-replace"),
     "extended-comm-list-delete": (BGP, "comm-list-name"),
     "forwarding-address": (OSPF6, "ipv6-address"),
     "ipv4-next-hop": (RMAP, "ipv4-address"),
     "ipv6-next-hop": (RMAP, "ipv6-address"),
     "ipv6-nexthop-global": (BGP, "ipv6-address"),
+    "ipv6-peer-address": (BGP, "preference"),
+    "ipv6-prefer-global": (BGP, "preference"),
+    "large-comm-list-delete": (BGP, "comm-list-name"),
     "metric-type": (OSPF, "metric-type"),
     "set-community": (BGP, "community-string"),
     "set-evpn-gateway-ip-ipv4": (BGP, "evpn-gateway-ip-ipv4"),
     "set-evpn-gateway-ip-ipv6": (BGP, "evpn-gateway-ip-ipv6"),
+    "set-evpn-l2vni": (BGP, "evpn-l2vni"),
+    "set-evpn-l3vni": (BGP, "evpn-l3vni"),
+    "set-evpn-rt2-mpls-label1": (BGP, "evpn-rt2-mpls-label1"),
+    "set-evpn-rt2-mpls-label2": (BGP, "evpn-rt2-mpls-label2"),
+    "set-evpn-rt5-mpls-label": (BGP, "evpn-rt5-mpls-label"),
     "set-extcommunity-color": (BGP, "extcommunity-color"),
     "set-extcommunity-evpn-rmac": (BGP, "extcommunity-evpn-rmac"),
     "set-extcommunity-lb": (BGP, "extcommunity-lb"),
     "set-extcommunity-none": (BGP, "extcommunity-none"),
     "set-extcommunity-rt": (BGP, "extcommunity-rt"),
+    "set-extcommunity-soo": (BGP, "extcommunity-soo"),
+    "set-large-community": (BGP, "large-community-string"),
     "set-local-preference": (BGP, "local-pref"),
     "set-metric": (RMAP, "value"),
     "set-origin": (BGP, "origin"),
@@ -794,9 +815,19 @@ def value_of(clause):
     return clause.get("rmap-match-condition") or clause.get("rmap-set-action") or {}
 
 
+def match_name(name):
+    "The name of a condition in the model, as a show command gives it too."
+    return MATCHES[name][0] + name
+
+
+def action_name(name):
+    "The name of a change in the model, as a show command gives it too."
+    return SETS[name][0] + name
+
+
 def match(name, value=None, **leaves):
     "A condition of a route-map entry."
-    return _cond(MATCHES[name][0] + name, _value(MATCHES, name, value, leaves))
+    return _cond(match_name(name), _value(MATCHES, name, value, leaves))
 
 
 def match_list(name, comm_list, **modifiers):
@@ -809,7 +840,7 @@ def match_list(name, comm_list, **modifiers):
 
 def action(name, value=None, **leaves):
     "A change a route-map entry makes."
-    return _set(SETS[name][0] + name, _value(SETS, name, value, leaves))
+    return _set(action_name(name), _value(SETS, name, value, leaves))
 
 
 def entry(sequence, verdict=None, matches=None, actions=None, **values):
@@ -839,8 +870,13 @@ def prefix(sequence, verdict, network, ge=None, le=None):
     return entry(sequence, verdict, **data)
 
 
-def route_map(name, *entries):
-    return {"name": name, "entry": list(entries)}
+def route_map(name, *entries, **values):
+    "A route-map with entries and what else it holds by name."
+    data = {"name": name}
+    if entries or not values:
+        data["entry"] = list(entries)
+    data.update({key.replace("_", "-"): value for key, value in values.items()})
+    return data
 
 
 def prefix_list(family, name, *entries):
@@ -849,6 +885,12 @@ def prefix_list(family, name, *entries):
 
 def access_list(family, name, *entries):
     return {"type": family, "name": name, "entry": list(entries)}
+
+
+def filter_list(kind, family, name, *entries):
+    "A list of kind: prefix-list or access-list."
+    build = {"prefix-list": prefix_list, "access-list": access_list}[kind]
+    return build(family, name, *entries)
 
 
 def as_path_list(name, *entries):
@@ -902,6 +944,40 @@ def bgp_lists(
     )
 
 
+# The root that holds each kind of list or map.
+KINDS = {
+    "route-map": ROUTE_MAP,
+    "prefix-list": FILTER,
+    "access-list": FILTER,
+    "as-path-list": BGP_POLICY,
+    "community-list": BGP_POLICY,
+    "large-community-list": BGP_POLICY,
+    "extended-community-list": BGP_POLICY,
+    "community-alias": BGP_POLICY,
+    "large-community-alias": BGP_POLICY,
+}
+
+
+def of_kind(kind, *objects):
+    "The data of a merge at the root that holds objects of kind."
+    return {KINDS[kind]: {kind: list(objects)}}
+
+
+def _named(kind, node):
+    "The name of node in a tree that starts below the root that holds kind."
+    return "%s:%s" % (KINDS[kind].split(":")[0], node)
+
+
+def alone(kind, *objects):
+    "The data of a merge or replace at the path of one list of kind itself."
+    return {_named(kind, kind): list(objects)}
+
+
+def entry_alone(kind, data):
+    "The data of a merge at the path of one entry of a list of kind."
+    return {_named(kind, "entry"): [data]}
+
+
 def together(*data):
     "The data of several of them, for one edit at the root."
     return {key: value for part in data for key, value in part.items()}
@@ -922,14 +998,14 @@ def at_route_map(name, sequence=None):
 def at_match(name, sequence, condition):
     return "%s/match-condition[condition='%s']" % (
         at_route_map(name, sequence),
-        MATCHES[condition][0] + condition,
+        match_name(condition),
     )
 
 
 def at_action(name, sequence, change):
     return "%s/set-action[action='%s']" % (
         at_route_map(name, sequence),
-        SETS[change][0] + change,
+        action_name(change),
     )
 
 
@@ -941,9 +1017,103 @@ def at_access_list(family, name, sequence=None):
     return _at(FILTERS, "access-list", [("type", family), ("name", name)], sequence)
 
 
+def at_filter_list(kind, family, name, sequence=None):
+    at = {"prefix-list": at_prefix_list, "access-list": at_access_list}[kind]
+    return at(family, name, sequence)
+
+
 def at_as_path_list(name, sequence=None):
     return _at(BGP_LISTS, "as-path-list", [("name", name)], sequence)
 
 
 def at_community_list(name, sequence=None, kind="community-list"):
     return _at(BGP_LISTS, kind, [("name", name)], sequence)
+
+
+def at_community_alias(admin, local):
+    keys = [("global-admin", admin), ("local-admin", local)]
+    return _at(BGP_LISTS, "community-alias", keys, None)
+
+
+def at_every(kind):
+    "The path of all lists or maps of kind."
+    return "/%s/%s" % (KINDS[kind], kind)
+
+
+def words_at_prefix_list(family, name, sequence=None):
+    "A prefix-list or its entry in a line of the MD-CLI, below /configure."
+    words = '%s prefix-list %s "%s"' % (FILTER, family, name)
+    return words if sequence is None else "%s entry %d" % (words, sequence)
+
+
+# ---------------------------------------------- the policy a test reads back
+#
+# data is a whole tree, as datastore() gives it, what running() gives of the
+# one root, or what datastore() gives at the path of one list.
+
+
+def listed(data, kind):
+    "The lists or maps of kind."
+    inside = data.get(KINDS[kind], data)
+    return inside[kind] if kind in inside else inside.get(_named(kind, kind), [])
+
+
+def names(data, kind):
+    "The names of the lists or maps of kind, sorted."
+    return sorted(obj["name"] for obj in listed(data, kind))
+
+
+def entries(data, kind, name):
+    "The entries of list or map name, None when it is not there."
+    for obj in listed(data, kind):
+        if obj["name"] == name:
+            return obj.get("entry", [])
+    return None
+
+
+def sequences(data, kind, name):
+    "The sequence numbers of list or map name, None when it is not there."
+    found = entries(data, kind, name)
+    return None if found is None else sorted(e["sequence"] for e in found)
+
+
+def entry_at(data, kind, name, sequence):
+    "An entry of list or map name, None when it is not there."
+    for found in entries(data, kind, name) or []:
+        if found["sequence"] == sequence:
+            return found
+    return None
+
+
+def match_names(data):
+    "The conditions of a route-map entry by their names in the model."
+    return [identity(c["condition"]) for c in data.get("match-condition", [])]
+
+
+def action_names(data):
+    "The changes of a route-map entry by their names in the model."
+    return [identity(c["action"]) for c in data.get("set-action", [])]
+
+
+def match_values(data, name):
+    "What each condition name of a route-map entry holds."
+    return [
+        value_of(c)
+        for c in data.get("match-condition", [])
+        if identity(c["condition"]) == match_name(name)
+    ]
+
+
+def action_values(data, name):
+    "What each change name of a route-map entry holds."
+    return [
+        value_of(c)
+        for c in data.get("set-action", [])
+        if identity(c["action"]) == action_name(name)
+    ]
+
+
+def drop(data, kind, *gone):
+    "Take the lists or maps of kind named in gone out of data."
+    kept = [obj for obj in listed(data, kind) if obj["name"] not in gone]
+    data.get(KINDS[kind], data)[kind] = kept

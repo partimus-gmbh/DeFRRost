@@ -946,8 +946,8 @@ def r2_med(r2, on):
         med = policy_model.entry(
             10, "permit", actions=[policy_model.action("set-metric", 50)]
         )
-        maps = {"route-map": [policy_model.route_map("MED50", med)]}
-        edit_ok(r2, "merge", policy_model.ROUTE_MAPS, {policy_model.ROUTE_MAP: maps})
+        maps = policy_model.route_maps(policy_model.route_map("MED50", med))
+        edit_ok(r2, "merge", policy_model.ROUTE_MAPS, maps)
         evpn = {"l2vpn-evpn": {"export-route-map": "MED50"}}
         neighbor = {"address": "192.168.1.1", "address-family": evpn}
         edit_ok(r2, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})

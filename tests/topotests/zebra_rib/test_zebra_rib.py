@@ -453,12 +453,12 @@ def route_map(name, *entries):
     it matches or None, the source address it sets or None)."""
     data = []
     for seq, action, acl, src in entries:
-        entry = {"sequence": seq, "action": action}
+        matches = actions = None
         if acl is not None:
-            entry["match-condition"] = [policy_model.match("ipv4-address-list", acl)]
+            matches = [policy_model.match("ipv4-address-list", acl)]
         if src is not None:
-            entry["set-action"] = [policy_model.action("src-address", src)]
-        data.append(entry)
+            actions = [policy_model.action("src-address", src)]
+        data.append(policy_model.entry(seq, action, matches=matches, actions=actions))
     return policy_model.route_map(name, *data)
 
 

@@ -156,9 +156,7 @@ state = {
 
 def route_map_permit(leaf, name, set_action=()):
     "Make route-map name on leaf: entry 10 permits, with set_action."
-    entry = {"sequence": 10, "action": "permit"}
-    if set_action:
-        entry["set-action"] = list(set_action)
+    entry = policy_model.entry(10, "permit", actions=list(set_action) or None)
     edit_ok(
         leaf,
         "merge",

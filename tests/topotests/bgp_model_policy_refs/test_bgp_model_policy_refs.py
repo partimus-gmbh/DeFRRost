@@ -55,7 +55,6 @@ D = "203.0.115.0/24"
 ROUTER_IDS = {"r1": "1.1.1.1", "r2": "2.2.2.2"}
 
 RMAP = policy_model.ROUTE_MAPS
-FILTER = policy_model.FILTERS
 POLICY = policy_model.BGP_LISTS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R2
@@ -89,19 +88,12 @@ def tgen(request):
 # The policy objects, as JSON of their modules.
 
 
-def match(condition, value):
-    return policy_model.condition(condition, value)
-
-
 def comm_list(name):
-    return match(
-        "frr-bgp-route-map:match-community",
-        {"frr-bgp-route-map:comm-list": {"comm-list-name": name}},
-    )
+    return policy_model.match_list("match-community", name)
 
 
 def prefix_list(name):
-    return match("frr-route-map:ipv4-prefix-list", {"list-name": name})
+    return policy_model.match("ipv4-prefix-list", name)
 
 
 def local_pref(value):
@@ -124,9 +116,9 @@ def map_m():
     )
 
 
-def map_m2(preference, *more):
+def map_m2(preference, *more, **values):
     sets = [local_pref(preference)] + list(more)
-    return route_map("M2", [policy_model.entry(10, "permit", actions=sets)])
+    return route_map("M2", [policy_model.entry(10, "permit", actions=sets, **values)])
 
 
 def plist(name, prefixes):
@@ -354,11 +346,11 @@ def test_policy_without_binding(tgen):
     assert isinstance(out, dict) and "bgpd" in out, "bgpd did not answer: %s" % out
     assert sorted(out["bgpd"]) == ["M", "M2"], out
     for xpath in (
-        RMAP + "/route-map[name='M']",
-        RMAP + "/route-map[name='M2']",
-        FILTER + "/prefix-list[type='ipv4'][name='P']",
-        FILTER + "/prefix-list[type='ipv4'][name='Q']",
-        POLICY + "/community-list[name='C']",
+        policy_model.at_route_map("M"),
+        policy_model.at_route_map("M2"),
+        policy_model.at_prefix_list("ipv4", "P"),
+        policy_model.at_prefix_list("ipv4", "Q"),
+        policy_model.at_community_list("C"),
     ):
         native_edit_ok(r1, "remove", xpath)
     wait_externals(r2, [], ["10.99.1.0", "10.99.2.0"])
@@ -395,8 +387,8 @@ def test_list_edit_moves_bgp_only(tgen):
     edit_ok(
         r1,
         "merge",
-        POLICY + "/community-list[name='C']",
-        {"frr-bgp-policy:community-list": [clist(1, 2)]},
+        policy_model.at_community_list("C"),
+        policy_model.alone("community-list", clist(1, 2)),
     )
     wait_routes(r1, {A: 200, B: 200})
     assert externals(r2, ROUTER_IDS["r1"]) == before
@@ -426,13 +418,12 @@ def test_refusals_with_the_daemons_stopped(tgen):
     edit_refused(
         r1,
         "delete",
-        POLICY + "/community-list[name='C']",
+        policy_model.at_community_list("C"),
         None,
         "route-map M entry 10 names community-list C, which does not exist",
         POLICY,
     )
-    cycle = map_m2(300)
-    cycle["entry"][0]["call"] = "M"
+    cycle = map_m2(300, call="M")
     native_edit_refused(
         r1,
         "merge",
@@ -451,10 +442,9 @@ def test_refusals_with_the_daemons_stopped(tgen):
         "in a bgp-import map",
         [RMAP],
     )
-    own_as = policy_model.route_maps(route_map("M3", []))
-    own_as[policy_model.ROUTE_MAP]["route-map"][0]["entry"] = [
-        policy_model.entry(10, "permit", actions=[local_pref(50)])
-    ]
+    own_as = policy_model.route_maps(
+        route_map("M3", [policy_model.entry(10, "permit", actions=[local_pref(50)])])
+    )
     own_as.update(binding({"allow-own-as": 1, "allow-own-as-route-map": "M3"}))
     native_edit_refused(
         r1,
@@ -482,11 +472,7 @@ def test_rpki_without_module(tgen):
             policy_model.entry(
                 5,
                 "permit",
-                matches=[
-                    match(
-                        "frr-bgp-route-map:rpki", {"frr-bgp-route-map:rpki": "notfound"}
-                    )
-                ],
+                matches=[policy_model.match("rpki", "notfound")],
                 actions=[local_pref(999)],
             )
         ],
@@ -505,8 +491,8 @@ def test_rpki_without_module(tgen):
     native_edit_ok(r1, "merge", "/", data)
     start(r1, ["bgpd"])
     wait_routes(r1, REFUSED_HELD)
-    assert inactive(r1, "bgpd", "M", 5) == ["frr-bgp-route-map:rpki"]
-    native_edit_ok(r1, "remove", RMAP + "/route-map[name='M']/entry[sequence='5']")
+    assert inactive(r1, "bgpd", "M", 5) == [policy_model.match_name("rpki")]
+    native_edit_ok(r1, "remove", policy_model.at_route_map("M", 5))
     wait_routes(r1, REFUSED_HELD)
 
 
@@ -520,13 +506,13 @@ def test_one_commit_with_the_daemons_stopped(tgen):
     native_edit_ok(r1, "remove", FAMILY + "/import-route-map")
     wait_routes(r1, ALL)
     for xpath in (
-        RMAP + "/route-map[name='M']",
-        RMAP + "/route-map[name='M2']",
-        FILTER + "/prefix-list[type='ipv4'][name='P']",
-        FILTER + "/prefix-list[type='ipv4'][name='Q']",
+        policy_model.at_route_map("M"),
+        policy_model.at_route_map("M2"),
+        policy_model.at_prefix_list("ipv4", "P"),
+        policy_model.at_prefix_list("ipv4", "Q"),
     ):
         native_edit_ok(r1, "remove", xpath)
-    edit_ok(r1, "delete", POLICY + "/community-list[name='C']")
+    edit_ok(r1, "delete", policy_model.at_community_list("C"))
     wait_externals(r2, [], ["10.99.1.0", "10.99.2.0"])
     stop(r1, ["bgpd", "ospfd"])
     native_edit_ok(r1, "merge", "/", copy.deepcopy(whole_policy()))

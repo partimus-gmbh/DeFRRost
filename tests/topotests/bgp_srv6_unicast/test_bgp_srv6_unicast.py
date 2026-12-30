@@ -394,8 +394,7 @@ def test_bgp_srv6_sid_rmap_update():
                         policy_model.prefix_list(
                             "ipv4",
                             "BLOCK2",
-                            policy_model.prefix(1, "deny", "10.0.0.1/32"),
-                            policy_model.prefix(255, "permit", "any"),
+                            policy_model.prefix(1, "permit", "10.0.0.1/32"),
                         )
                     ]
                 ),
@@ -407,10 +406,11 @@ def test_bgp_srv6_sid_rmap_update():
                     policy_model.route_map(
                         "filter2",
                         policy_model.entry(
-                            20,
-                            "permit",
+                            10,
+                            "deny",
                             matches=[policy_model.match("ipv4-prefix-list", "BLOCK2")],
                         ),
+                        policy_model.entry(20, "permit"),
                     )
                 ),
             ),

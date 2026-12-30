@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.ospfd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, Z = "10.0.1.0", "10.0.2.0", "10.0.5.0"
-INACTIVE = "frr-zebra-route-map:src-address: not applied by this daemon"
+INACTIVE = policy_model.action_name("src-address") + ": not applied by this daemon"
 
 
 @pytest.fixture(scope="module")
@@ -116,7 +116,7 @@ def test_both_instances_follow_mgmtd(tgen):
         rules = {rule["sequenceNumber"]: rule for rule in shown[process]["RS"]["rules"]}
         assert rules[5].get("inactiveClauses") == [
             {
-                "clause": "frr-zebra-route-map:src-address",
+                "clause": policy_model.action_name("src-address"),
                 "reason": "not applied by this daemon",
             }
         ], (process, rules)

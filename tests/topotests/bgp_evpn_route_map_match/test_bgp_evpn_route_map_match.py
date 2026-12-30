@@ -213,8 +213,7 @@ def test_bgp_evpn_route_map_match_route_type2():
         [
             (
                 "delete",
-                rt2
-                + "/match-condition[condition='frr-bgp-route-map:mac-address-list']",
+                policy_model.at_match("rt2", 30, "mac-address-list"),
                 None,
             ),
             (

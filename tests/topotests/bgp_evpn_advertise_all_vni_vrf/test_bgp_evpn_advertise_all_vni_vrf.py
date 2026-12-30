@@ -1557,7 +1557,7 @@ def _stop_vpn_route(pe1):
             ("delete", _export_map_path(pe1), None),
         ],
     )
-    edit_ok(pe1, "delete", RT_MAP_PATH + f"/route-map[name='{RT_MAP}']")
+    edit_ok(pe1, "delete", policy_model.at_route_map(RT_MAP))
 
 
 def _vpn_route_paths(router):

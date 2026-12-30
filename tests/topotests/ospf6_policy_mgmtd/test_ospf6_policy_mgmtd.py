@@ -42,9 +42,9 @@ RS = policy_model.route_map(
 )
 
 
-def xpath(kind, name):
-    "The xpath of the IPv6 list kind (prefix-list, access-list) name."
-    return "%s/%s[type='ipv6'][name='%s']" % (policy_model.FILTERS, kind, name)
+def xpath(kind, name, sequence=None):
+    "The xpath of the IPv6 list kind (prefix-list, access-list) name or its entry."
+    return policy_model.at_filter_list(kind, "ipv6", name, sequence)
 
 
 def ipv6_list(name, *entries):
@@ -146,8 +146,8 @@ def test_list_edit_changes_routes(tgen):
     assert (
         wait_routes(r2, {A: "E1", B: "E1", C: "E1", L30: "IE", L31: "IE"}, []) is None
     )
-    native_edit_ok(r1, "remove", xpath("prefix-list", "PL") + "/entry[sequence='15']")
-    native_edit_ok(r1, "remove", xpath("access-list", "EX") + "/entry[sequence='10']")
+    native_edit_ok(r1, "remove", xpath("prefix-list", "PL", 15))
+    native_edit_ok(r1, "remove", xpath("access-list", "EX", 10))
     assert wait_routes(r2, {A: "E1", C: "E1", L30: "IE"}, [B, L31]) is None
 
 
@@ -175,7 +175,7 @@ def test_advertise_list_edit(tgen):
     """An entry of r3's AP removed through r3's mgmtd: r3 no longer
     advertises lo 31. Back: r1 gets it again."""
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    native_edit_ok(r3, "remove", xpath("prefix-list", "AP") + "/entry[sequence='10']")
+    native_edit_ok(r3, "remove", xpath("prefix-list", "AP", 10))
     assert wait_routes(r1, {L30: "IA"}, [L31]) is None
     native_edit_ok(
         r3,

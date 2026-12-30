@@ -99,13 +99,12 @@ def wait_ospfd_sets(router, name, expected):
     assert all(sets == expected for sets in got), "ospfd sets %s in %s" % (got, name)
 
 
-def names(node, module, kind):
-    "The names of the objects of kind (route-map, prefix-list) in running."
-    return sorted(obj["name"] for obj in running(node, module).get(kind, []))
-
-
 def policy_in_running(node):
-    return names(node, ROUTE_MAP, "route-map"), names(node, FILTER, "prefix-list")
+    "The names of the route-maps and of the prefix-lists in running."
+    return (
+        policy_model.names(running(node, ROUTE_MAP), "route-map"),
+        policy_model.names(running(node, FILTER), "prefix-list"),
+    )
 
 
 def running_config(node):
@@ -258,16 +257,15 @@ def test_reload(tgen):
     r2 = tgen.gears["r2"]
     conf = "/etc/frr/frr.conf"
     _, section = running_config(r2)
-    entries = section[FILTER]["prefix-list"][0]["entry"]
-    entries.append(pl_entry(second(r2))[FILTER]["prefix-list"][0]["entry"][0])
+    (added,) = policy_model.entries(pl_entry(second(r2)), "prefix-list", "PL")
+    policy_model.entries(section, "prefix-list", "PL").append(added)
+    metric = policy_model.value_of(policy_model.action("set-metric", 88))
     changed = 0
-    for rmap in section[ROUTE_MAP]["route-map"]:
-        for entry in rmap["entry"]:
-            for action in entry.get("set-action", []):
-                # an identity of the leaf's own module prints without it
-                if action["action"] in ("set-metric", "frr-route-map:set-metric"):
-                    policy_model.value_of(action)["value"] = 88
-                    changed += 1
+    for name in policy_model.names(section, "route-map"):
+        for entry in policy_model.entries(section, "route-map", name):
+            for value in policy_model.action_values(entry, "set-metric"):
+                value.update(metric)
+                changed += 1
     assert changed == 1, section[ROUTE_MAP]
     write_file(r2, conf, saved_file(r2, conf, section))
     r2.cmd_raises("%s --reload %s" % (RELOAD, conf))
@@ -347,7 +345,7 @@ def test_rejected_section(tgen):
         node = tgen.gears[name]
         path = SAVED[name]
         _, section = running_config(node)
-        entry = section[FILTER]["prefix-list"][0]["entry"][0]
+        entry = policy_model.entries(section, "prefix-list", "PL")[0]
         entry["ipv4-prefix-length-greater-or-equal"] = 16
         node.cmd("rm -f %s.yang-rejected" % path)
         write_file(node, path, saved_file(node, path, section))

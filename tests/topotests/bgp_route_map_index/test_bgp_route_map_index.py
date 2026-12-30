@@ -80,11 +80,9 @@ def set_optimization(router, disabled):
         router,
         "merge",
         policy_model.ROUTE_MAPS,
-        {
-            policy_model.ROUTE_MAP: {
-                "route-map": [{"name": "RM_IN", "optimization-disabled": disabled}]
-            }
-        },
+        policy_model.route_maps(
+            policy_model.route_map("RM_IN", optimization_disabled=disabled)
+        ),
     )
 
 
