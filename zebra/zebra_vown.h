@@ -84,15 +84,17 @@ struct vown_dev {
 struct vown_want {
 	bool on;   /* it is configured */
 	bool able; /* and can run: the parent, its source address and what else it needs are there */
-	bool make;    /* zebra makes a device that is not there */
-	bool standby; /* a backup routes what is sent to the MAC */
-	bool ipv6;    /* it advertises over IPv6. Each family has its own group numbers */
+	bool make; /* zebra makes a device that is not there */
+	bool ipv6; /* it advertises over IPv6. Each family has its own group numbers */
 	uint8_t vrid;
 	uint8_t n;
 	struct {
 		struct ethaddr mac;
 		uint32_t addrs;	  /* the number of its list of addresses, never 0 */
 		uint32_t ifindex; /* of the device the kernel has with the MAC, 0: none */
+		bool standby;	  /* a backup routes what is sent to the MAC */
+		/* it has no address: the advertisements come from it, no host sends to the MAC */
+		bool bare;
 	} leg[VOWN_LEGS];
 	uint32_t soft; /* what vrrpd changes in a run that goes on: priority, interval and the like */
 };

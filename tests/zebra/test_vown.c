@@ -194,10 +194,9 @@ static const struct commit c_unable = {
 static const struct commit c_standby = { "standby forwarding, a lower priority",
 					 { { .on = true,
 					     .able = true,
-					     .standby = true,
 					     .vrid = 1,
 					     .n = 1,
-					     .leg = { { MAC(1), 1, 0 } },
+					     .leg = { { MAC(1), 1, 0, .standby = true } },
 					     .soft = 1 } } };
 static const struct commit c_group = { "a group in its place", { {}, GROUP(1, 1, 1) } };
 static const struct commit c_groups = { "two groups", { GROUP(1, 1, 1), GROUP(2, 1, 2) } };
@@ -226,12 +225,30 @@ static const struct commit c_both_set = { "a gateway, IPv4 over IPv6",
 					      .n = 2,
 					      .leg = { { MAC(1), 1, 0 }, { MAC(2), 1, 0 } } } } };
 
+static const struct commit c_one_standby = {
+	"IPv4 over IPv6, standby forwarding for one MAC, a lower priority",
+	{ { .on = true,
+	    .able = true,
+	    .vrid = 1,
+	    .n = 2,
+	    .leg = { { MAC(1), 1, 0, .standby = true }, { MAC(2), 1, 0 } },
+	    .soft = 1 } }
+};
+static const struct commit c_bare = {
+	"IPv4 over IPv6, and no IPv6 address",
+	{ { .on = true,
+	    .able = true,
+	    .vrid = 1,
+	    .n = 2,
+	    .leg = { { MAC(1), 1, 0 }, { MAC(2), 2, 0, .bare = true } } } }
+};
+
 static const struct walk *walk;
 static bool today, long_run;
 
 /* ---- a state in few bits ---- */
 
-#define PACKED 48
+#define PACKED 52
 
 struct bits {
 	uint8_t b[PACKED + 1];
@@ -288,7 +305,6 @@ static void pack_want(struct bits *s, struct vown_want *w)
 		return;
 	FIELD(s, w->able, 1);
 	FIELD(s, w->make, 1);
-	FIELD(s, w->standby, 1);
 	FIELD(s, w->ipv6, 1);
 	FIELD(s, w->vrid, 2);
 	FIELD(s, w->n, 2);
@@ -297,6 +313,8 @@ static void pack_want(struct bits *s, struct vown_want *w)
 		pack_mac(s, &w->leg[l].mac);
 		FIELD(s, w->leg[l].addrs, 2);
 		FIELD(s, w->leg[l].ifindex, 2);
+		FIELD(s, w->leg[l].standby, 1);
+		FIELD(s, w->leg[l].bare, 1);
 	}
 }
 
@@ -459,6 +477,7 @@ static const char *const P_REST = "it comes to rest with something else than wha
 static const char *const P_ROUND = "it never comes to rest";
 static const char *const P_SHOWN = "a refusal that nobody is shown";
 static const char *const P_DRAWS = "the bridge hands over frames that nobody routes";
+static const char *const P_LOST = "a word is said that nobody hears";
 static const char *const P_CRASH = "vrrpd crashes";
 static const char *const P_TWICE = "two elections have one device, or vrrpd one election twice";
 
@@ -498,12 +517,22 @@ static bool answers(const struct world *w, uint32_t mac)
 	return i && !w->dev[i].held && w->dev[i].addr;
 }
 
+/* No host sends to the MAC of the run's device */
+static bool bare(const struct world *w, uint32_t mac)
+{
+	for (uint32_t e = 0; e < ELECTS; e++)
+		for (unsigned int l = 0; w->router[e].run && l < w->router[e].has.n; l++)
+			if (w->router[e].has.leg[l].mac.octet[5] == mac)
+				return w->router[e].has.leg[l].bare;
+	return false;
+}
+
 /* All is there that a frame to the MAC and an answer need */
 static bool ready(const struct world *w, uint32_t mac)
 {
 	uint32_t i = dev_with(w, mac);
 
-	return i && w->dev[i].addr && w->mac[mac].entry && !w->mac[mac].filter;
+	return i && w->dev[i].addr && w->mac[mac].entry == !bare(w, mac) && !w->mac[mac].filter;
 }
 
 /* The other node's router that a MAC belongs to */
@@ -778,6 +807,8 @@ static void zebra_does(struct world *w, const struct vown_ev *ev)
 		case VOWN_ACT_OPEN:
 		case VOWN_ACT_HELD:
 		case VOWN_ACT_SHUT:
+			if (!w->own.session)
+				breaks(P_LOST);
 			to_vrrpd(w, &acts[i]);
 			break;
 		case VOWN_ACT_END:
@@ -1491,7 +1522,7 @@ static bool whole(const struct world *w, uint32_t mac, uint32_t addrs)
 	uint32_t i = dev_with(w, mac);
 
 	return i && !w->dev[i].held && (addrs ? w->dev[i].addr == addrs : w->dev[i].addr) &&
-	       w->mac[mac].entry && !w->mac[mac].filter;
+	       w->mac[mac].entry == !bare(w, mac) && !w->mac[mac].filter;
 }
 
 static void check_always(const struct world *w)
@@ -1548,8 +1579,8 @@ static bool draws(const struct world *w, const struct commit *c, uint32_t mac)
 
 	for (uint32_t e = 0; e < ELECTS; e++)
 		for (unsigned int l = 0; c->want[e].on && l < c->want[e].n; l++)
-			routes = routes ||
-				 (c->want[e].standby && c->want[e].leg[l].mac.octet[5] == mac);
+			routes = routes || (c->want[e].leg[l].standby &&
+					    c->want[e].leg[l].mac.octet[5] == mac);
 	return w->mac[mac].entry && (w->mac[mac].filter || !routes);
 }
 
@@ -1578,7 +1609,10 @@ static void check_end(const struct world *w)
 				all = false;
 			if (want->make && w->zebra == RUNS && !i)
 				all = false;
-			if (can && !wins && want->standby && (!w->mac[m].entry || w->mac[m].filter))
+			if (can && !wins && want->leg[l].standby &&
+			    (!w->mac[m].entry || w->mac[m].filter))
+				all = false;
+			if (can && want->leg[l].bare && (w->mac[m].entry || w->mac[m].filter))
 				all = false;
 		}
 		if (!walk->alone && w->other[group_of(want->leg[0].mac.octet[5])] == wins)
@@ -2059,6 +2093,10 @@ static const struct walk walks[] = {
 	  .alone = true,
 	  .kinds = F_STOP | F_KILL | F_HAND,
 	  .commit = { &c_none, &c_set, &c_low } },
+	{ .name = "one election with two devices, and a difference between them",
+	  .n_commit = 4,
+	  .commits = 2,
+	  .commit = { &c_none, &c_both_set, &c_one_standby, &c_bare } },
 };
 
 static const struct {
@@ -2163,6 +2201,7 @@ static const struct {
 	  "vrrpd: ends its router with a device", W_TWO_DEVICES_FAULTS, 0, 0, &P_GOODBYE },
 	{ "vrrpd ends at once when it is told to", "vrrpd: ends at once", W_DAEMONS, 0, 0,
 	  &P_GOODBYE },
+	{ "a word is said before vrrpd's session", "WORDS_ARE_HEARD", W_DAEMONS, 0, 0, &P_LOST },
 	{ "the last word of a run is taken back", "LAST_WORD_COUNTS", W_START, 0, 0, &P_GOODBYE },
 	{ "a router told to step back is opened again before it did", "BACK_IS_ANSWERED",
 	  W_REFUSED, 2, F_HAND, &P_GOODBYE },

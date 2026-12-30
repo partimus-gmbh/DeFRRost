@@ -1506,13 +1506,13 @@ static void zsvc_vrrp_wants(const struct zsvc_vpls *vpls, struct interface *svi,
 			strlcpy(w->tenant, zsvc_vpls_tenant(vpls), sizeof(w->tenant));
 			strlcpy(w->set, set->name, sizeof(w->set));
 			w->want.able = zsvc_vrrp_able(set, svi, &insts[i], why, sizeof(why));
-			w->want.standby = svi && set->standby_forwarding &&
-					  zsvc_vrrp_may_route(vpls, &insts[i]);
 			w->want.ipv6 = insts[i].family == AF_INET6;
 			w->want.vrid = set->vrrp_vrid;
 			w->want.n = insts[i].n;
 			for (uint j = 0; j < insts[i].n; j++) {
 				w->want.leg[j].mac = *insts[i].macs[j];
+				w->want.leg[j].standby = svi && set->standby_forwarding &&
+							 zsvc_vrrp_may_route(vpls, &insts[i]);
 				if (svi)
 					w->addrs[j] = zsvc_vrrp_addrs(set, svi, insts[i].macs[j]);
 			}

@@ -221,7 +221,7 @@ static enum vown_goal vown_goal(const struct vown *u, const struct vown_dev *d)
 		return VOWN_CLOSED;
 	if (e->role == VOWN_MASTER)
 		return VOWN_SERVES;
-	return e->role == VOWN_BACKUP && e->want.standby ? VOWN_STANDBY : VOWN_CLOSED;
+	return e->role == VOWN_BACKUP && e->want.leg[0].standby ? VOWN_STANDBY : VOWN_CLOSED;
 }
 
 static uint32_t vown_addrs(const struct vown_elect *e, const struct vown_dev *d)

@@ -75,6 +75,9 @@ static void result(const char *name, bool ok, const char *want)
 
 #define PARENT 7
 
+/* the IPv6 election decides for the IPv4 address too, with a MAC of its own */
+static bool for_both;
+
 static void word(enum zapi_vrrp_word_kind kind, uint32_t run, int family, uint8_t vrid, bool ends)
 {
 	struct zapi_vrrp_word w = {
@@ -98,6 +101,12 @@ static void word(enum zapi_vrrp_word_kind kind, uint32_t run, int family, uint8_
 	(void)str2prefix(family == AF_INET ? "10.0.0.1/24" : "2001:db8::1/64", &p);
 	*darr_append(w.what.leg[0].addrs) = p;
 	w.what.leg[0].ifindex = 8;
+	if (for_both) {
+		(void)str2prefix("10.0.0.1/24", &p);
+		*darr_append(w.what.leg[1].addrs) = p;
+		w.what.leg[1].ifindex = 9;
+		w.what.n = 2;
+	}
 	vrrp_words_read(&w);
 	zapi_vrrp_run_fini(&w.what);
 }
@@ -170,10 +179,32 @@ int main(int argc, char **argv)
 	result("a session with both", router() && !router()->v6->shut[0],
 	       "runs 3 web//gw/ipv4 session ");
 
+	word(ZAPI_VRRP_HELD, 3, AF_INET, 2, true);
+	said[0] = '\0';
+	for_both = true;
+	word(ZAPI_VRRP_RUN, 6, AF_INET6, 2, false);
+	for_both = false;
+	result("an election for both families has the addresses of both",
+	       listcount(router()->v4->addrs) == 1 && listcount(router()->v6->addrs) == 1,
+	       "role 6 ");
+	word(ZAPI_VRRP_RUN, 3, AF_INET, 2, false);
+	word(ZAPI_VRRP_HELD, 6, AF_INET6, 2, true);
+	result("it ends behind the start of one for IPv4: that one keeps its address",
+	       listcount(router()->v4->addrs) == 1 && !listcount(router()->v6->addrs),
+	       "role 3 ended 6 ");
+
 	vrrp_words_end(gone);
 	result("an end waits for the last word", !n_gone, "ends 0 ");
 	word(ZAPI_VRRP_HELD, 3, AF_INET, 2, true);
 	result("and goes on behind it", n_gone == 1 && none(), "ended 3 ");
+
+	/* zebra has said no last word, vrrpd ends all the same */
+	word(ZAPI_VRRP_RUN, 4, AF_INET, 2, false);
+	word(ZAPI_VRRP_IDLE, 0, AF_INET6, 2, false);
+	word(ZAPI_VRRP_IDLE, 0, AF_INET6, 4, false);
+	said[0] = '\0';
+	vrrp_fini();
+	result("nothing is left behind the end", true, "ended 4 ");
 
 	printf("end.\n");
 	return failed;

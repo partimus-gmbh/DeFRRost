@@ -22,8 +22,11 @@ for case in [
     "one with another number is another virtual router",
     "a run takes the place of what did not run",
     "a session with both",
+    "an election for both families has the addresses of both",
+    "it ends behind the start of one for IPv4: that one keeps its address",
     "an end waits for the last word",
     "and goes on behind it",
+    "nothing is left behind the end",
 ]:
     TestVrrpWords.okfail(case)
 

@@ -690,6 +690,7 @@ static void vrrpd_speaks(void)
 	n_held = 0;
 	zvown_runs(SVI, run_now, VOWN_MASTER, &what);
 	darr_free(what.addrs[0]);
+	result("a word waits for vrrpd's session", rest() && held(DEV) && !n_held);
 	zvown_session();
 	result("a run of the zebra before without a file: closed, goodbye",
 	       rest() && held(DEV) && !has(DEV, "10.0.0.1/24") && filter_in(SVI, 1) && n_held == 1);

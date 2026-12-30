@@ -782,7 +782,7 @@ static void backup_routes(void)
 	rp_filter = 0;
 	again();
 	result("a backup whose filter does not go is told of",
-	       dropped(0, &mac4) && shows("blocked", "refused the drop filter"));
+	       dropped(0, &mac4) && shows("blocked", "refused to take off the drop filter"));
 	refuse[R_FILTER] = 0;
 	result("until it goes", later() && routes() && shows("forwarding", NULL));
 
@@ -868,6 +868,38 @@ static void told_together(void)
 	refuse[R_ADDR] = 0;
 	result("until it goes", later() && !has(GW, gw4) && !has(GW, "2001:db8::1/128"));
 
+	/* a MAC and a device for each family, the IPv6 election decides for both */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	dev_new(GW + 1, BR, &mac6);
+	set_new(0, &mac4);
+	set->has6 = set->vrrp_ipv4_over_ipv6 = set->standby_forwarding = true;
+	set->mac6 = mac6;
+	*darr_append(set->addr6) = p.u.prefix6;
+	result("one election with two MACs: the backup routes for both",
+	       rest() && darr_len(runs) == 1 && elects(0, AF_INET6, false) && entry_in(0, &mac4) &&
+		       entry_in(0, &mac6) && !dropped(0, &mac4) && !dropped(0, &mac6));
+	rp_filter = 2;
+	again();
+	result("what keeps it from routing for one leaves the other",
+	       dropped(0, &mac4) && !entry_in(0, &mac4) && entry_in(0, &mac6) &&
+		       !dropped(0, &mac6));
+	rp_filter = 0;
+
+	/* the device that the IPv6 election speaks from has no address of the set */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	dev_new(GW + 1, BR, &mac6);
+	set_new(0, &mac4);
+	set->vrrp_ipv4_over_ipv6 = true;
+	set->mac6 = mac6;
+	result("a set without IPv6 addresses, the IPv6 election decides: it serves",
+	       rest() && darr_len(runs) == 1 && elects(0, AF_INET6, true) && serves(0, GW) &&
+		       !kdev[GW + 1].down);
+	result("the bridge has nothing for the MAC without an address", nothing_of(&mac6));
+	result("nor has it on a backup", elects(0, AF_INET6, false) && stands_by(0, GW) &&
+						 kdev[GW + 1].down && nothing_of(&mac6));
+
 	/* two bridge domains on the one SVI */
 	begin(false);
 	dev_new(GW, BR, &mac4);
@@ -903,6 +935,9 @@ static void addresses(void)
 {
 	struct prefix p = addr(gw4), other = addr("10.0.0.9/24");
 	struct zsvc_anycast *set = bds[0].set;
+	const struct vown_elect *e;
+	uint32_t before;
+	bool kept;
 
 	begin(false);
 	dev_new(GW, BR, &mac4);
@@ -933,6 +968,30 @@ static void addresses(void)
 	result("an address that somebody puts there then stays",
 	       rest() && later() && has(GW, gw4) && !zvown_has_addr(GW, &p));
 
+	/* the operator's length, where no address of the SVI says one */
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	p = addr("192.0.2.1/24");
+	(void)kaddr_put(&kdev[GW], &p);
+	tell_addr(GW, &p, true);
+	set_new(0, &mac4);
+	inet_pton(AF_INET, "192.0.2.1", &set->addr4[0]);
+	result("an address in no subnet has the length that the operator gave it",
+	       rest() && elects(0, AF_INET, false) && !has(GW, "192.0.2.1/24") &&
+		       elects(0, AF_INET, true) && has(GW, "192.0.2.1/24") && !told_of_set()[0]);
+
+	before = runs[0].word.run;
+	p = addr("192.0.2.1/32");
+	(void)kaddr_put(&kdev[GW], &p);
+	tell_addr(GW, &p, true);
+	/* the pass can come before the kernel has taken it off */
+	zsvc_vrrp_configure();
+	e = zvown_elect(BR, "bd0//gw/ipv4");
+	kept = e && e->want.leg[0].addrs == e->runs.leg[0].addrs;
+	result("another length beside it on a master goes, and the master stays",
+	       kept && rest() && later() && has(GW, "192.0.2.1/24") && !has(GW, "192.0.2.1/32") &&
+		       runs[0].word.run == before && runs[0].open);
+
 	/* an address in no subnet, and then the SVI has one */
 	begin(false);
 	dev_new(GW, BR, &mac4);
@@ -958,6 +1017,34 @@ static void addresses(void)
 	       rest() && elects(0, AF_INET, false) && !has(GW, "10.0.0.1/32") && stands_by(0, GW));
 	result("nor beside the set's on a master",
 	       elects(0, AF_INET, true) && !has(GW, "10.0.0.1/32") && serves(0, GW));
+
+	/* or before the set has the address */
+	(void)elects(0, AF_INET, false);
+	p = addr("10.0.0.9/24");
+	(void)kaddr_put(&kdev[GW], &p);
+	tell_addr(GW, &p, true);
+	(void)rest();
+	*darr_append(set->addr4) = p.u.prefix4;
+	again();
+	result("nor one that the set gets later",
+	       rest() && elects(0, AF_INET, false) && !has(GW, "10.0.0.9/24") && stands_by(0, GW));
+
+	/* the VNI leaves the VLAN of the SVI, whose devices stay */
+	begin(true);
+	dev_new(GW, SVIS, &mac4);
+	set_new(0, &mac4);
+	(void)rest();
+	(void)elects(0, AF_INET, true);
+	((struct zebra_if *)kdev[VXLAN].ifp->info)->l2info.vxl.vni_info.vni.access_vlan = 99;
+	again();
+	(void)rest();
+	result("a bridge domain that lost its SVI holds the devices that are there",
+	       !zsvc_vpls_svi(bds[0].vpls) && !darr_len(runs) && kdev[GW].down && !has(GW, gw4) &&
+		       filter_in(SVIS, 10) && !entries[1].in[10]);
+	((struct zebra_if *)kdev[VXLAN].ifp->info)->l2info.vxl.vni_info.vni.access_vlan = 1;
+	again();
+	result("and serves with them once it has it again",
+	       rest() && elects(0, AF_INET, true) && serves(0, GW));
 
 	/* two bridge domains with one address, each on an SVI of its own */
 	begin(true);

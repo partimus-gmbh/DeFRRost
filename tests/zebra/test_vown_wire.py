@@ -68,6 +68,7 @@ for case in [
     "the next vrrpd has a new run",
     "a master that renews its word goes on",
     "one that hangs is closed before another node takes over",
+    "a word waits for vrrpd's session",
     "a run of the zebra before without a file: closed, goodbye",
     "and the gateway has a new run",
     "the filter of a MAC of the operator's has a handle that is written down",
