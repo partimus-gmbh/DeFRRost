@@ -8,23 +8,12 @@
 
 #include "northbound.h"
 #include "libfrr.h"
-#include "routemap.h"
 
 #include "isisd/isis_nb.h"
-
-/* A redistribution names no map with a value that is for another daemon alone. */
-static int isis_validate_candidate(const struct nb_config *candidate,
-				   const struct nb_config_cbs *changes, char *errmsg,
-				   size_t errmsg_len)
-{
-	return route_map_values_check(candidate, changes, errmsg, errmsg_len) ? NB_OK
-									      : NB_ERR_VALIDATION;
-}
 
 /* clang-format off */
 const struct frr_yang_module_info frr_isisd_info = {
 	.name = "frr-isisd",
-	.validate_candidate = isis_validate_candidate,
 	.nodes = {
 		{
 			.xpath = "/frr-isisd:isis/instance",
@@ -338,10 +327,10 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv4/route-map",
+			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv4/policy",
 			.cbs = {
-				.destroy = isis_instance_default_information_originate_ipv4_route_map_destroy,
-				.modify = isis_instance_default_information_originate_ipv4_route_map_modify,
+				.destroy = isis_instance_default_information_originate_ipv4_policy_destroy,
+				.modify = isis_instance_default_information_originate_ipv4_policy_modify,
 			},
 		},
 		{
@@ -365,10 +354,10 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv6/route-map",
+			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv6/policy",
 			.cbs = {
-				.destroy = isis_instance_default_information_originate_ipv6_route_map_destroy,
-				.modify = isis_instance_default_information_originate_ipv6_route_map_modify,
+				.destroy = isis_instance_default_information_originate_ipv6_policy_destroy,
+				.modify = isis_instance_default_information_originate_ipv6_policy_modify,
 			},
 		},
 		{
@@ -386,10 +375,10 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4/route-map",
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4/policy",
 			.cbs = {
-				.destroy = isis_instance_redistribute_ipv4_route_map_destroy,
-				.modify = isis_instance_redistribute_ipv4_route_map_modify,
+				.destroy = isis_instance_redistribute_ipv4_policy_destroy,
+				.modify = isis_instance_redistribute_ipv4_policy_modify,
 			},
 		},
 		{
@@ -407,10 +396,10 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4/table/route-map",
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4/table/policy",
 			.cbs = {
-				.destroy = isis_instance_redistribute_ipv4_route_map_destroy,
-				.modify = isis_instance_redistribute_ipv4_route_map_modify,
+				.destroy = isis_instance_redistribute_ipv4_policy_destroy,
+				.modify = isis_instance_redistribute_ipv4_policy_modify,
 			},
 		},
 		{
@@ -428,10 +417,10 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6/route-map",
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6/policy",
 			.cbs = {
-				.destroy = isis_instance_redistribute_ipv6_route_map_destroy,
-				.modify = isis_instance_redistribute_ipv6_route_map_modify,
+				.destroy = isis_instance_redistribute_ipv6_policy_destroy,
+				.modify = isis_instance_redistribute_ipv6_policy_modify,
 			},
 		},
 		{
@@ -449,10 +438,10 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6/table/route-map",
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6/table/policy",
 			.cbs = {
-				.destroy = isis_instance_redistribute_ipv6_route_map_destroy,
-				.modify = isis_instance_redistribute_ipv6_route_map_modify,
+				.destroy = isis_instance_redistribute_ipv6_policy_destroy,
+				.modify = isis_instance_redistribute_ipv6_policy_modify,
 			},
 		},
 		{

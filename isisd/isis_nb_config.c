@@ -15,7 +15,6 @@
 #include "log.h"
 #include "bfd.h"
 #include "filter.h"
-#include "plist.h"
 #include "spf_backoff.h"
 #include "lib_errors.h"
 #include "vrf.h"
@@ -1038,7 +1037,7 @@ void default_info_origin_apply_finish(const struct lyd_node *dnode, int family)
 {
 	int originate_type = DEFAULT_ORIGINATE;
 	unsigned long metric = 0;
-	const char *routemap = NULL;
+	const char *policy = NULL;
 	struct isis_area *area = nb_running_get_entry(dnode, NULL, true);
 	int level = yang_dnode_get_enum(dnode, "level");
 
@@ -1051,10 +1050,10 @@ void default_info_origin_apply_finish(const struct lyd_node *dnode, int family)
 
 	if (yang_dnode_exists(dnode, "metric"))
 		metric = yang_dnode_get_uint32(dnode, "metric");
-	if (yang_dnode_exists(dnode, "route-map"))
-		routemap = yang_dnode_get_string(dnode, "route-map");
+	if (yang_dnode_exists(dnode, "policy"))
+		policy = yang_dnode_get_string(dnode, "policy");
 
-	isis_redist_set(area, level, family, DEFAULT_ROUTE, metric, routemap, originate_type, 0);
+	isis_redist_set(area, level, family, DEFAULT_ROUTE, metric, policy, originate_type, 0);
 }
 
 void default_info_origin_ipv4_apply_finish(struct nb_cb_apply_finish_args *args)
@@ -1098,16 +1097,15 @@ int isis_instance_default_information_originate_ipv4_always_modify(struct nb_cb_
 }
 
 /*
- * XPath: /frr-isisd:isis/instance/default-information-originate/ipv4/route-map
+ * XPath: /frr-isisd:isis/instance/default-information-originate/ipv4/policy
  */
-int isis_instance_default_information_originate_ipv4_route_map_modify(struct nb_cb_modify_args *args)
+int isis_instance_default_information_originate_ipv4_policy_modify(struct nb_cb_modify_args *args)
 {
 	/* It's all done by default_info_origin_apply_finish */
 	return NB_OK;
 }
 
-int isis_instance_default_information_originate_ipv4_route_map_destroy(
-	struct nb_cb_destroy_args *args)
+int isis_instance_default_information_originate_ipv4_policy_destroy(struct nb_cb_destroy_args *args)
 {
 	/* It's all done by default_info_origin_apply_finish */
 	return NB_OK;
@@ -1156,16 +1154,15 @@ int isis_instance_default_information_originate_ipv6_always_modify(struct nb_cb_
 }
 
 /*
- * XPath: /frr-isisd:isis/instance/default-information-originate/ipv6/route-map
+ * XPath: /frr-isisd:isis/instance/default-information-originate/ipv6/policy
  */
-int isis_instance_default_information_originate_ipv6_route_map_modify(struct nb_cb_modify_args *args)
+int isis_instance_default_information_originate_ipv6_policy_modify(struct nb_cb_modify_args *args)
 {
 	/* It's all done by default_info_origin_apply_finish */
 	return NB_OK;
 }
 
-int isis_instance_default_information_originate_ipv6_route_map_destroy(
-	struct nb_cb_destroy_args *args)
+int isis_instance_default_information_originate_ipv6_policy_destroy(struct nb_cb_destroy_args *args)
 {
 	/* It's all done by default_info_origin_apply_finish */
 	return NB_OK;
@@ -1188,7 +1185,7 @@ void redistribute_apply_finish(const struct lyd_node *dnode, int family)
 	assert(family == AF_INET || family == AF_INET6);
 	int type, level;
 	unsigned long metric = 0;
-	const char *routemap = NULL;
+	const char *policy = NULL;
 	struct isis_area *area;
 
 	type = yang_dnode_get_enum(dnode, "protocol");
@@ -1197,10 +1194,10 @@ void redistribute_apply_finish(const struct lyd_node *dnode, int family)
 
 	if (yang_dnode_exists(dnode, "metric"))
 		metric = yang_dnode_get_uint32(dnode, "metric");
-	if (yang_dnode_exists(dnode, "route-map"))
-		routemap = yang_dnode_get_string(dnode, "route-map");
+	if (yang_dnode_exists(dnode, "policy"))
+		policy = yang_dnode_get_string(dnode, "policy");
 
-	isis_redist_set(area, level, family, type, metric, routemap, 0, 0);
+	isis_redist_set(area, level, family, type, metric, policy, 0, 0);
 }
 
 void redistribute_ipv4_apply_finish(struct nb_cb_apply_finish_args *args)
@@ -1236,16 +1233,16 @@ int isis_instance_redistribute_ipv4_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-isisd:isis/instance/redistribute/ipv4/route-map
- * XPath: /frr-isisd:isis/instance/redistribute/ipv4/table/route-map
+ * XPath: /frr-isisd:isis/instance/redistribute/ipv4/policy
+ * XPath: /frr-isisd:isis/instance/redistribute/ipv4/table/policy
  */
-int isis_instance_redistribute_ipv4_route_map_modify(struct nb_cb_modify_args *args)
+int isis_instance_redistribute_ipv4_policy_modify(struct nb_cb_modify_args *args)
 {
 	/* It's all done by redistribute_apply_finish */
 	return NB_OK;
 }
 
-int isis_instance_redistribute_ipv4_route_map_destroy(struct nb_cb_destroy_args *args)
+int isis_instance_redistribute_ipv4_policy_destroy(struct nb_cb_destroy_args *args)
 {
 	/* It's all done by redistribute_apply_finish */
 	return NB_OK;
@@ -1275,7 +1272,7 @@ int isis_instance_redistribute_ipv4_table_create(struct nb_cb_create_args *args)
 	uint16_t table;
 	int type, level;
 	unsigned long metric = 0;
-	const char *routemap = NULL;
+	const char *policy = NULL;
 	struct isis_area *area;
 
 	if (args->event != NB_EV_APPLY)
@@ -1287,11 +1284,11 @@ int isis_instance_redistribute_ipv4_table_create(struct nb_cb_create_args *args)
 
 	if (yang_dnode_exists(args->dnode, "metric"))
 		metric = yang_dnode_get_uint32(args->dnode, "metric");
-	if (yang_dnode_exists(args->dnode, "route-map"))
-		routemap = yang_dnode_get_string(args->dnode, "route-map");
+	if (yang_dnode_exists(args->dnode, "policy"))
+		policy = yang_dnode_get_string(args->dnode, "policy");
 
 	table = yang_dnode_get_uint16(args->dnode, "table");
-	isis_redist_set(area, level, AF_INET, type, metric, routemap, 0, table);
+	isis_redist_set(area, level, AF_INET, type, metric, policy, 0, table);
 
 	return NB_OK;
 }
@@ -1339,15 +1336,15 @@ int isis_instance_redistribute_ipv6_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-isisd:isis/instance/redistribute/ipv6/route-map
+ * XPath: /frr-isisd:isis/instance/redistribute/ipv6/policy
  */
-int isis_instance_redistribute_ipv6_route_map_modify(struct nb_cb_modify_args *args)
+int isis_instance_redistribute_ipv6_policy_modify(struct nb_cb_modify_args *args)
 {
 	/* It's all done by redistribute_apply_finish */
 	return NB_OK;
 }
 
-int isis_instance_redistribute_ipv6_route_map_destroy(struct nb_cb_destroy_args *args)
+int isis_instance_redistribute_ipv6_policy_destroy(struct nb_cb_destroy_args *args)
 {
 	/* It's all done by redistribute_apply_finish */
 	return NB_OK;

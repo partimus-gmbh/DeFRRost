@@ -107,31 +107,27 @@ int isis_instance_domain_password_authenticate_snp_modify(struct nb_cb_modify_ar
 int isis_instance_default_information_originate_ipv4_create(struct nb_cb_create_args *args);
 int isis_instance_default_information_originate_ipv4_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_default_information_originate_ipv4_always_modify(struct nb_cb_modify_args *args);
-int isis_instance_default_information_originate_ipv4_route_map_modify(
-	struct nb_cb_modify_args *args);
-int isis_instance_default_information_originate_ipv4_route_map_destroy(
-	struct nb_cb_destroy_args *args);
+int isis_instance_default_information_originate_ipv4_policy_modify(struct nb_cb_modify_args *args);
+int isis_instance_default_information_originate_ipv4_policy_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_default_information_originate_ipv4_metric_modify(struct nb_cb_modify_args *args);
 int isis_instance_default_information_originate_ipv6_create(struct nb_cb_create_args *args);
 int isis_instance_default_information_originate_ipv6_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_default_information_originate_ipv6_always_modify(struct nb_cb_modify_args *args);
-int isis_instance_default_information_originate_ipv6_route_map_modify(
-	struct nb_cb_modify_args *args);
-int isis_instance_default_information_originate_ipv6_route_map_destroy(
-	struct nb_cb_destroy_args *args);
+int isis_instance_default_information_originate_ipv6_policy_modify(struct nb_cb_modify_args *args);
+int isis_instance_default_information_originate_ipv6_policy_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_default_information_originate_ipv6_metric_modify(struct nb_cb_modify_args *args);
 int isis_instance_redistribute_ipv4_create(struct nb_cb_create_args *args);
 int isis_instance_redistribute_ipv4_destroy(struct nb_cb_destroy_args *args);
-int isis_instance_redistribute_ipv4_route_map_modify(struct nb_cb_modify_args *args);
-int isis_instance_redistribute_ipv4_route_map_destroy(struct nb_cb_destroy_args *args);
+int isis_instance_redistribute_ipv4_policy_modify(struct nb_cb_modify_args *args);
+int isis_instance_redistribute_ipv4_policy_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_redistribute_ipv4_metric_modify(struct nb_cb_modify_args *args);
 int isis_instance_redistribute_ipv4_metric_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_redistribute_ipv4_table_create(struct nb_cb_create_args *args);
 int isis_instance_redistribute_ipv4_table_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_redistribute_ipv6_create(struct nb_cb_create_args *args);
 int isis_instance_redistribute_ipv6_destroy(struct nb_cb_destroy_args *args);
-int isis_instance_redistribute_ipv6_route_map_modify(struct nb_cb_modify_args *args);
-int isis_instance_redistribute_ipv6_route_map_destroy(struct nb_cb_destroy_args *args);
+int isis_instance_redistribute_ipv6_policy_modify(struct nb_cb_modify_args *args);
+int isis_instance_redistribute_ipv6_policy_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_redistribute_ipv6_metric_modify(struct nb_cb_modify_args *args);
 int isis_instance_redistribute_ipv6_metric_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_redistribute_ipv6_table_create(struct nb_cb_create_args *args);

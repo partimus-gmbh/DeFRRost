@@ -256,7 +256,7 @@ struct isis_area {
 	enum spf_prefix_priority lfa_priority_limit[ISIS_LEVELS];
 	struct lfa_tiebreaker_tree_head lfa_tiebreakers[ISIS_LEVELS];
 	/* held, also while nothing defines it, NULL for none */
-	struct prefix_list *rlfa_plist[ISIS_LEVELS];
+	struct policy_config *rlfa_prefixes[ISIS_LEVELS];
 	size_t rlfa_protected_links[ISIS_LEVELS];
 	size_t tilfa_protected_links[ISIS_LEVELS];
 	/* MPLS LDP-IGP Sync */

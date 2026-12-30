@@ -12,7 +12,6 @@
 #include "vrf.h"
 #include "table.h"
 #include "srcdest_table.h"
-#include "plist.h"
 #include "policy_config.h"
 #include "policy_prefix_set.h"
 #include "zclient.h"
@@ -1218,7 +1217,6 @@ static const struct in_addr *rlfa_find_pq_node(struct isis_spftree *spftree_pc,
 	if (is_pnode && is_qnode) {
 		const struct in_addr *rtr_id_pq;
 		uint32_t max_metric;
-		struct prefix_list *plist = NULL;
 
 		rtr_id_pq = rlfa_pq_node_rtr_id(spftree_pc, vertex);
 		if (!rtr_id_pq) {
@@ -1244,19 +1242,11 @@ static const struct in_addr *rlfa_find_pq_node(struct isis_spftree *spftree_pc,
 		 * A prefix-list that nothing defines denies every PQ node:
 		 * isis_policy_step() runs when it arrives.
 		 */
-		plist = area->rlfa_plist[level - 1];
-		if (plist) {
-			struct prefix p;
-
-			p.family = AF_INET;
-			p.prefixlen = IPV4_MAX_BITLEN;
-			p.u.prefix4 = *rtr_id_pq;
-			if (prefix_list_apply(plist, &p) == PREFIX_DENY) {
-				if (IS_DEBUG_LFA)
-					zlog_debug("ISIS-LFA: PQ node %pI4 filtered by prefix-list",
-						   rtr_id_pq);
-				goto parents;
-			}
+		if (!isis_rlfa_prefixes_permit(area->rlfa_prefixes[level - 1], rtr_id_pq)) {
+			if (IS_DEBUG_LFA)
+				zlog_debug("ISIS-LFA: PQ node %pI4 filtered by prefix-list",
+					   rtr_id_pq);
+			goto parents;
 		}
 
 		if (IS_DEBUG_LFA)

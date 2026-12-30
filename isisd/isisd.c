@@ -20,10 +20,10 @@
 #include "if.h"
 #include "hash.h"
 #include "filter.h"
-#include "plist.h"
+#include "policy_chain.h"
+#include "policy_config.h"
 #include "policy_hold.h"
 #include "policy_release.h"
-#include "routemap.h"
 #include "stream.h"
 #include "prefix.h"
 #include "table.h"
@@ -59,6 +59,7 @@
 #include "isisd/isis_flex_algo.h"
 #include "isisd/fabricd.h"
 #include "isisd/isis_nb.h"
+#include "isisd/isis_policy_bind.h"
 
 /* For debug statement. */
 unsigned long debug_adj_pkt;
@@ -638,7 +639,7 @@ void isis_area_destroy(struct isis_area *area)
 	area_mt_finish(area);
 
 	for (int level = ISIS_LEVEL1; level <= ISIS_LEVELS; level++)
-		prefix_list_bind(&area->rlfa_plist[level - 1], AFI_IP, NULL);
+		isis_prefixes_bind(&area->rlfa_prefixes[level - 1], NULL);
 
 	XFREE(MTYPE_ISIS_AREA, area);
 
@@ -805,7 +806,7 @@ void isis_area_spf_priority_list_set(struct isis_area *area, enum spf_prefix_pri
 
 void isis_area_rlfa_list_set(struct isis_area *area, int level, const char *name)
 {
-	prefix_list_bind(&area->rlfa_plist[level - 1], AFI_IP, name);
+	isis_prefixes_bind(&area->rlfa_prefixes[level - 1], name);
 	lsp_regenerate_schedule(area, area->is_type, 0);
 }
 
@@ -830,12 +831,12 @@ static void isis_filter_update(struct access_list *access)
 	}
 }
 
-static bool plist_touched(const struct prefix_list *plist)
+static bool prefixes_touched(const struct policy_config *prefixes)
 {
-	return plist && policy_release_touched(prefix_list_object(plist));
+	return prefixes && policy_release_touched(&prefixes->obj);
 }
 
-/* The redistributions of an area whose route-map is in the set of the step. */
+/* The redistributions of an area whose policy is in the set of the step. */
 static void area_redist_step(struct isis_area *area, int protocol, int type, int level)
 {
 	struct list *settings = area->redist_settings[protocol][type][level - 1];
@@ -845,7 +846,7 @@ static void area_redist_step(struct isis_area *area, int protocol, int type, int
 	if (!settings)
 		return;
 	for (ALL_LIST_ELEMENTS_RO(settings, node, redist))
-		if (redist->redist && redist->map && policy_release_touched(&redist->map->obj))
+		if (redist->redist && policy_chain_any(redist->policy, policy_release_touched))
 			isis_redist_update(area, level, afi_skt_for_redist_protocol(protocol),
 					   type, redist->table);
 }
@@ -853,7 +854,7 @@ static void area_redist_step(struct isis_area *area, int protocol, int type, int
 /*
  * The policies that a commit changed, arrived and gone ones too, once for all
  * of them: the LSPs of an area that chooses remote LFAs with one, the routes
- * of a redistribution whose route-map is one.
+ * of a redistribution whose policy is one.
  */
 static void isis_policy_step(void)
 {
@@ -862,8 +863,8 @@ static void isis_policy_step(void)
 
 	frr_each (isis_instance_list, &im->isis, isis) {
 		frr_each (isis_area_list, &isis->area_list, area) {
-			if (plist_touched(area->rlfa_plist[ISIS_LEVEL1 - 1]) ||
-			    plist_touched(area->rlfa_plist[ISIS_LEVEL2 - 1]))
+			if (prefixes_touched(area->rlfa_prefixes[ISIS_LEVEL1 - 1]) ||
+			    prefixes_touched(area->rlfa_prefixes[ISIS_LEVEL2 - 1]))
 				lsp_regenerate_schedule(area, area->is_type, 0);
 
 			for (int protocol = 0; protocol < REDIST_PROTOCOL_COUNT; protocol++)

@@ -22,7 +22,6 @@
 #include "privs.h"
 #include "sigevent.h"
 #include "filter.h"
-#include "plist.h"
 #include "policy_config.h"
 #include "policy_hold.h"
 #include "policy_module.h"
@@ -45,6 +44,7 @@
 #include "isisd/isis_dynhn.h"
 #include "isisd/isis_spf.h"
 #include "isisd/isis_route.h"
+#include "isisd/isis_policy_bind.h"
 #include "isisd/isis_policy_clauses.h"
 #include "isisd/isis_zebra.h"
 #include "isisd/isis_te.h"
@@ -360,7 +360,12 @@ int main(int argc, char **argv, char **envp)
 	snprintf(state_compat_path, sizeof(state_compat_path),
 		 ISISD_COMPAT_STATE_NAME);
 
+#ifdef FABRICD
+	policy_module_start(&isis_policy_daemon, isis_policy_vote);
+#else
+	/* mgmtd has the bindings of isisd and checks them */
 	policy_module_start(&isis_policy_daemon, NULL);
+#endif /* ifdef FABRICD */
 
 	/* thread master */
 	isis_master_init(frr_init());
@@ -382,7 +387,6 @@ int main(int argc, char **argv, char **envp)
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
 	isis_vrf_init();
-	prefix_list_init();
 	isis_init();
 	isis_circuit_init();
 #ifdef FABRICD
