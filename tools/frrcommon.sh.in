@@ -434,10 +434,37 @@ evpn_closing_commands() {
 	done
 }
 
+# The file is as zebra has written it: its last line is there, and each port has the commands for
+# both hooks that drop what is tagged and all the rest, and that take the accepts away. With one
+# that is cut nobody knows what is missing, and so it closes no port.
+evpn_file_is_whole() {
+	local line index= hook what
+	local put='^filter replace dev [^ ]+ (ingress|egress) chain [0-9]+ protocol (802\.1Q|all) pref [0-9]+ handle 0x[0-9a-f]+ flower action drop$'
+	local del='^filter del dev [^ ]+ (ingress|egress) chain [0-9]+ protocol [^ ]+ pref [0-9]+$'
+	local -A has
+	[ "${#closing[@]}" -gt 0 ] && [ "${closing[-1]}" = "# end" ] || return 1
+	for line in "${closing[@]}"; do
+		if [[ "$line" =~ ^#\ port\ ([0-9]+)\  ]]; then
+			index="${BASH_REMATCH[1]}"
+		elif [[ "$line" =~ $put ]]; then
+			has["$index ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"]=1
+		elif [[ "$line" =~ $del ]]; then
+			has["$index ${BASH_REMATCH[1]} del"]=1
+		fi
+	done
+	for index in "${ports[@]}"; do
+		for hook in ingress egress; do
+			for what in 802.1Q all del; do
+				[ -n "${has["$index $hook $what"]}" ] || return 1
+			done
+		done
+	done
+}
+
 # The kernel has each filter that the file puts at the port with index $1, and none that it
 # deletes, or it has no such port any more. What is not known in time is not so. $2: no later
 evpn_port_closed() {
-	local line words hook commands puts=0
+	local line words hook commands
 	local -A shown
 	evpn_port_is_gone "$1" && return 0
 	[ -n "${names[$1]}" ] || return 1
@@ -455,10 +482,8 @@ evpn_port_closed() {
 		else
 			grep -qE " pref ${words[10]} flower chain ${words[6]} handle ${words[12]}( |$)" \
 				<<< "${shown[${words[4]}]}" || return 1
-			puts=1
 		fi
 	done
-	[ $puts -eq 1 ] || return 1
 	# tc knows the port by its name alone
 	evpn_has_name "$1" "${names[$1]}"
 }
@@ -486,13 +511,16 @@ evpn_port_down() {
 	return $down
 }
 
-# False if a port may still be open. It takes 10 s at most, whatever the kernel does, and half
-# of that is kept for the links of the ports that tc does not close.
+# False if a port may still be open. Whatever the kernel does it has an end: 5 s for the filters,
+# 5 more for the links of the ports that tc does not close, and 3 to ask once more for a link
+# that is not down then. The last command can take 1 s longer.
 evpn_ports_close() {
-	local index dev line ports=() open try left=0 unnamed closing commands filters_by links_by
+	local index dev line ports=() open still try whole=true unnamed closing commands
+	local filters_by links_by last_by
 	local -A names
 	filters_by=$(($(uptime_now) + 500))
 	links_by=$((filters_by + 500))
+	last_by=$((links_by + 300))
 	evpn_ports_open || return 0
 	# once: the file can go or change meanwhile
 	mapfile -t closing < "$V_PATH/evpn-closed.tc"
@@ -505,7 +533,10 @@ evpn_ports_close() {
 	fi
 	evpn_read_names $filters_by
 	open=("${ports[@]}")
-	if ! command -v tc > /dev/null 2>&1; then
+	evpn_file_is_whole || whole=false
+	if ! $whole; then
+		log_warning_msg "$V_PATH/evpn-closed.tc is not whole, so the links of the ports that it names go down"
+	elif ! command -v tc > /dev/null 2>&1; then
 		log_warning_msg "zebra left the ports of single-active Ethernet segments open, and there is no tc to close them"
 	else
 		for try in 1 2; do
@@ -525,19 +556,31 @@ evpn_ports_close() {
 		log_warning_msg "zebra left the ports of single-active Ethernet segments open, they are closed now"
 		return 0
 	fi
-	# the time for tc can have ended within the last dump
-	[ $unnamed -eq 0 ] || evpn_read_names $links_by
+	for try in 1 2; do
+		# the time for tc can have ended within the last dump
+		[ $unnamed -eq 0 ] || evpn_read_names $links_by
+		still=()
+		for index in "${open[@]}"; do
+			dev="${names[$index]}"
+			evpn_port_is_gone "$index" && continue
+			if [ -n "$dev" ] && evpn_port_down "$dev" $links_by; then
+				log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
+			else
+				still+=("$index")
+			fi
+		done
+		open=("${still[@]}")
+		[ "${#open[@]}" -gt 0 ] && [ $try -eq 1 ] || break
+		sleep .2
+		links_by=$last_by
+		unnamed=1
+	done
 	for index in "${open[@]}"; do
 		dev="${names[$index]}"
-		evpn_port_is_gone "$index" && continue
-		if [ -n "$dev" ] && evpn_port_down "$dev" $links_by; then
-			log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
-		else
-			log_failure_msg "The port ${dev:-with index $index} of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop. Set its links down"
-			left=1
-		fi
+		log_failure_msg "The port ${dev:-with index $index} of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop. Set its links down"
 	done
-	return $left
+	$whole || log_failure_msg "$V_PATH/evpn-closed.tc was cut: a port of a single-active Ethernet segment that it does not name any more may still be OPEN"
+	$whole && [ "${#open[@]}" -eq 0 ]
 }
 
 # Whether zebra answers within 2 s. A vtysh that is not there or fails says nothing of zebra.
