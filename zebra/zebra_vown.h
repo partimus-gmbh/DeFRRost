@@ -76,6 +76,7 @@ struct vown_dev {
 	bool there;  /* the kernel has told of it, and not of its end */
 	bool made;   /* zebra made it and deletes it. An operator's is let go of */
 	bool leaves; /* it is closed, nobody wants it: what is zebra's goes */
+	bool stuck;  /* its filter did not go when it was to, and has not gone since */
 	struct vown_known obj[VOWN_OBJS];
 };
 

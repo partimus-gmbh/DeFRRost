@@ -378,6 +378,7 @@ static void pack(struct bits *s, struct world *w)
 		FIELD(s, d->there, 1);
 		FIELD(s, d->made, 1);
 		FIELD(s, d->leaves, 1);
+		FIELD(s, d->stuck, 1);
 		for (unsigned int o = 0; o < VOWN_OBJS; o++) {
 			field_known(s, &d->obj[o].shown);
 			field_known(s, &d->obj[o].asked);

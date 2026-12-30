@@ -356,8 +356,31 @@ static void vown_drive_open(struct vown *u, struct vown_dev *d, uint32_t addrs,
 }
 
 /*
+ * A backup that may route takes the frames without an address. The bridge hands them over
+ * before the filter goes, so that none is lost, but not to a filter that stays.
+ */
+static void vown_drive_standby(struct vown *u, struct vown_dev *d, struct vown_out *out)
+{
+	const struct vown_known *o = d->obj;
+
+	vown_ask(u, d, VOWN_ADDR, 0, out);
+	if (o[VOWN_ADDR].shown)
+		return;
+	if (d->stuck) {
+		vown_ask(u, d, VOWN_ENTRY, 0, out);
+		if (!o[VOWN_ENTRY].shown)
+			vown_ask(u, d, VOWN_FILTER, 0, out);
+		return;
+	}
+	vown_ask(u, d, VOWN_ENTRY, 1, out);
+	if (o[VOWN_ENTRY].shown == 1)
+		vown_ask(u, d, VOWN_FILTER, 0, out);
+}
+
+/*
  * The hold and the filter at once: a macvlan takes the frames for its MAC without a
- * carrier too. The rest behind them, and without the hold only behind the filter.
+ * carrier too. The rest behind them, and without the hold only behind the filter. A
+ * filter that is refused does not keep the entry: what the bridge hands over is lost.
  */
 static void vown_drive_closed(struct vown *u, struct vown_dev *d, bool standby,
 			      struct vown_out *out)
@@ -365,17 +388,13 @@ static void vown_drive_closed(struct vown *u, struct vown_dev *d, bool standby,
 	const struct vown_known *o = d->obj;
 
 	vown_ask(u, d, VOWN_HOLD, 1, out);
-	if (standby && o[VOWN_HOLD].shown == 1) {
-		vown_ask(u, d, VOWN_ADDR, 0, out);
-		if (o[VOWN_ADDR].shown)
-			return;
-		vown_ask(u, d, VOWN_ENTRY, 1, out);
-		if (o[VOWN_ENTRY].shown == 1)
-			vown_ask(u, d, VOWN_FILTER, 0, out);
+	/* with an address that stays it is no backup that could route */
+	if (standby && o[VOWN_HOLD].shown == 1 && o[VOWN_ADDR].no != 0) {
+		vown_drive_standby(u, d, out);
 		return;
 	}
 	vown_ask(u, d, VOWN_FILTER, 1, out);
-	if (o[VOWN_FILTER].shown == 1)
+	if (o[VOWN_FILTER].shown == 1 || o[VOWN_FILTER].no == 1)
 		vown_ask(u, d, VOWN_ENTRY, 0, out);
 	if (o[VOWN_HOLD].shown == 1 || (o[VOWN_HOLD].no == 1 && o[VOWN_FILTER].shown == 1))
 		vown_ask(u, d, VOWN_ADDR, 0, out);
@@ -607,6 +626,8 @@ static void vown_answer(struct vown *u, const struct vown_ev *ev)
 		return;
 	}
 	k->crossed = false;
+	if (ev->obj == VOWN_FILTER)
+		d->stuck = !asked && !ev->ok;
 	if (ev->ok) {
 		k->shown = asked;
 		k->no = VOWN_NONE;
