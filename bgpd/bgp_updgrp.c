@@ -173,7 +173,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 
 	bgp_rmap_copy(&dst->default_rmap[afi][safi], &src->default_rmap[afi][safi]);
 	bgp_dlist_bind(&dstfilter->dlist[FILTER_OUT], afi, DISTRIBUTE_OUT_NAME(srcfilter));
-	bgp_plist_bind(&dstfilter->plist[FILTER_OUT], afi, PREFIX_LIST_OUT_NAME(srcfilter));
+	bgp_plist_bind(&dstfilter->plist[FILTER_OUT], PREFIX_LIST_OUT_NAME(srcfilter));
 	bgp_aslist_bind(&dstfilter->aslist[FILTER_OUT], FILTER_LIST_OUT_NAME(srcfilter));
 	bgp_rmap_copy(&dstfilter->map[RMAP_OUT], &srcfilter->map[RMAP_OUT]);
 	bgp_rmap_copy(&dstfilter->usmap, &srcfilter->usmap);
@@ -194,7 +194,7 @@ static void conf_release(struct peer *src, afi_t afi, safi_t safi)
 
 	bgp_rmap_copy_end(&src->default_rmap[afi][safi]);
 	bgp_dlist_bind(&srcfilter->dlist[FILTER_OUT], afi, NULL);
-	bgp_plist_bind(&srcfilter->plist[FILTER_OUT], afi, NULL);
+	bgp_plist_bind(&srcfilter->plist[FILTER_OUT], NULL);
 	bgp_aslist_bind(&srcfilter->aslist[FILTER_OUT], NULL);
 	bgp_rmap_copy_end(&srcfilter->map[RMAP_OUT]);
 	bgp_rmap_copy_end(&srcfilter->usmap);

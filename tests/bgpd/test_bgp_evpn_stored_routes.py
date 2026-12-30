@@ -22,7 +22,7 @@ CHECKS = [
     "the last word of an UPDATE on a route counts",
     "a gateway the UPDATE takes back is gone",
     "two paths of a prefix keep each its gateway",
-    "a route-map sets the gateway of the path",
+    "a policy sets the gateway of the path",
     "without it the path has the gateway received",
     "a refused replay leaves the stored route",
     "the replay without the filter brings the path back",

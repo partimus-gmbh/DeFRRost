@@ -5176,7 +5176,7 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 
 			if (p->default_rmap[afi][safi].name)
 				vty_out(vty, " default route-map %s%s,",
-					bgp_rmap_map(&p->default_rmap[afi][safi]) ? "*" : "",
+					bgp_rmap_defined(&p->default_rmap[afi][safi]) ? "*" : "",
 					p->default_rmap[afi][safi].name);
 			if (paf && PAF_SUBGRP(paf) && PAF_SUBGRP(paf)->default_originate_attr)
 				vty_out(vty, " default sent\n");
@@ -5201,11 +5201,11 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		/* prefix-list */
 		if (filter->plist[FILTER_IN].name)
 			vty_out(vty, "  Incoming update prefix filter list is %s%s\n",
-				bgp_plist_list(&filter->plist[FILTER_IN]) ? "*" : "",
+				bgp_plist_defined(&filter->plist[FILTER_IN]) ? "*" : "",
 				filter->plist[FILTER_IN].name);
 		if (filter->plist[FILTER_OUT].name)
 			vty_out(vty, "  Outgoing update prefix filter list is %s%s\n",
-				bgp_plist_list(&filter->plist[FILTER_OUT]) ? "*" : "",
+				bgp_plist_defined(&filter->plist[FILTER_OUT]) ? "*" : "",
 				filter->plist[FILTER_OUT].name);
 
 		/* distribute-list */
@@ -5231,11 +5231,11 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		/* route-map. */
 		if (filter->map[RMAP_IN].name)
 			vty_out(vty, "  Route map for incoming advertisements is %s%s\n",
-				bgp_rmap_map(&filter->map[RMAP_IN]) ? "*" : "",
+				bgp_rmap_defined(&filter->map[RMAP_IN]) ? "*" : "",
 				filter->map[RMAP_IN].name);
 		if (filter->map[RMAP_OUT].name)
 			vty_out(vty, "  Route map for outgoing advertisements is %s%s\n",
-				bgp_rmap_map(&filter->map[RMAP_OUT]) ? "*" : "",
+				bgp_rmap_defined(&filter->map[RMAP_OUT]) ? "*" : "",
 				filter->map[RMAP_OUT].name);
 
 		/* ebgp-requires-policy (inbound) */
@@ -5251,16 +5251,16 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		/* unsuppress-map */
 		if (filter->usmap.name)
 			vty_out(vty, "  Route map for selective unsuppress is %s%s\n",
-				bgp_rmap_map(&filter->usmap) ? "*" : "", filter->usmap.name);
+				bgp_rmap_defined(&filter->usmap) ? "*" : "", filter->usmap.name);
 
 		/* advertise-map */
 		if (filter->advmap.amap.name && filter->advmap.cmap.name)
 			vty_out(vty,
 				"  Condition %s, Condition-map %s%s, Advertise-map %s%s, status: %s\n",
 				filter->advmap.condition ? "EXIST" : "NON_EXIST",
-				bgp_rmap_map(&filter->advmap.cmap) ? "*" : "",
+				bgp_rmap_defined(&filter->advmap.cmap) ? "*" : "",
 				filter->advmap.cmap.name,
-				bgp_rmap_map(&filter->advmap.amap) ? "*" : "",
+				bgp_rmap_defined(&filter->advmap.amap) ? "*" : "",
 				filter->advmap.amap.name,
 				filter->advmap.update_type == UPDATE_TYPE_WITHDRAW ? "Withdraw"
 										   : "Advertise");

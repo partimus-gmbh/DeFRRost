@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Who uses a route-map or a list in bgpd: each place of the configuration that
+ * Who uses a policy or a list in bgpd: each place of the configuration that
  * names one is a user of it from the commit that names it to the one that ends
  * it, also when that one takes the neighbor, the group or the instance away.
  *
@@ -12,9 +12,9 @@
 #include "command.h"
 #include "filter.h"
 #include "northbound.h"
-#include "policy_object.h"
+#include "policy_config.h"
+#include "policy_module.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "vty.h"
 #include "yang.h"
@@ -23,7 +23,6 @@
 #include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_model.h"
-#include "bgpd/bgp_routemap_nb.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -37,7 +36,7 @@ static void check(const char *name, bool ok)
 }
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_filter_info,  &frr_route_map_info,	 &frr_bgp_route_map_info,
+	&frr_policy_info,
 	&frr_bgp_cli_info,
 };
 
@@ -56,28 +55,28 @@ struct place {
 	} beside[2];
 };
 
-static const struct place neighbor_maps[] = {
-	{ "import-route-map" },
-	{ "export-route-map" },
-	{ "allow-own-as-route-map", { { "allow-own-as", "1" } } },
-	{ "unsuppress-route-map" },
-	{ "conditional-advertisement/advertise-route-map",
+static const struct place neighbor_places[] = {
+	{ "import-policy" },
+	{ "export-policy" },
+	{ "allow-own-as-policy", { { "allow-own-as", "1" } } },
+	{ "unsuppress-policy" },
+	{ "conditional-advertisement/advertise-policy",
 	  { { "conditional-advertisement/condition", "exist" },
-	    { "conditional-advertisement/condition-route-map", "BESIDE" } } },
-	{ "conditional-advertisement/condition-route-map",
+	    { "conditional-advertisement/condition-policy[.='BESIDE']", NULL } } },
+	{ "conditional-advertisement/condition-policy",
 	  { { "conditional-advertisement/condition", "exist" },
-	    { "conditional-advertisement/advertise-route-map", "BESIDE" } } },
-	{ "default-originate/route-map", { { "default-originate/enabled", "true" } } },
+	    { "conditional-advertisement/advertise-policy[.='BESIDE']", NULL } } },
+	{ "default-originate/policy", { { "default-originate/enabled", "true" } } },
 };
 
-static const struct place instance_maps[] = {
-	{ "rib-route-map" },
-	{ "network[prefix='10.1.0.0/16']/route-map" },
-	{ "aggregate[prefix='10.2.0.0/16']/route-map" },
-	{ "aggregate[prefix='10.3.0.0/16']/suppress-route-map" },
-	{ "redistribute[protocol='static']/route-map" },
-	{ "vpn-leaking/import-route-map" },
-	{ "vpn-leaking/export-route-map" },
+static const struct place instance_places[] = {
+	{ "rib-policy" },
+	{ "network[prefix='10.1.0.0/16']/policy" },
+	{ "aggregate[prefix='10.2.0.0/16']/policy" },
+	{ "aggregate[prefix='10.3.0.0/16']/suppress-policy" },
+	{ "redistribute[protocol='static']/policy" },
+	{ "vpn-leaking/import-policy" },
+	{ "vpn-leaking/export-policy" },
 };
 
 static void edit(struct nb_config *candidate, enum nb_operation op, const char *xpath,
@@ -108,8 +107,9 @@ static void commit(struct nb_config *candidate)
 	"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002},"                          \
 	"{\"address\":\"192.0.2.3\",\"group\":\"G\"}]}}]}"
 
+/* The place names the policy name, and from no more (NULL: it named none). */
 static void place_edit(struct nb_config *candidate, const char *owner, const struct place *place,
-		       const char *name)
+		       const char *from, const char *name)
 {
 	char xpath[XPATH_MAXLEN];
 
@@ -118,34 +118,39 @@ static void place_edit(struct nb_config *candidate, const char *owner, const str
 			   place->beside[i].leaf);
 		edit(candidate, NB_OP_MODIFY, xpath, place->beside[i].value);
 	}
-	snprintfrr(xpath, sizeof(xpath), BGP "%s" UNICAST4 "/%s", owner, place->leaf);
-	edit(candidate, NB_OP_MODIFY, xpath, name);
+	if (from) {
+		snprintfrr(xpath, sizeof(xpath), BGP "%s" UNICAST4 "/%s[.=%pSX]", owner,
+			   place->leaf, from);
+		edit(candidate, NB_OP_DESTROY, xpath, NULL);
+	}
+	snprintfrr(xpath, sizeof(xpath), BGP "%s" UNICAST4 "/%s[.=%pSX]", owner, place->leaf, name);
+	edit(candidate, NB_OP_CREATE, xpath, NULL);
 }
 
-static void map_edit(struct nb_config *candidate, const char *name, bool there)
+static void policy_edit(struct nb_config *candidate, const char *name, bool there)
 {
 	char xpath[XPATH_MAXLEN];
 
-	snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map[name=%pSX]", name);
+	snprintfrr(xpath, sizeof(xpath), "/frr-policy:policy/policy-statement[name=%pSX]", name);
 	if (!there) {
 		edit(candidate, NB_OP_DESTROY, xpath, NULL);
 		return;
 	}
-	strlcat(xpath, "/entry[sequence='10']/action", sizeof(xpath));
-	edit(candidate, NB_OP_MODIFY, xpath, "permit");
+	strlcat(xpath, "/entry[name='10']/action/type", sizeof(xpath));
+	edit(candidate, NB_OP_MODIFY, xpath, "accept");
 }
 
-/* The users that "show route-map" gives for the map, 0 when there is none. */
-static unsigned int map_users(const char *name)
+/* The holders of the policy, 0 when it is not there. */
+static unsigned int policy_users(const char *name)
 {
-	const struct route_map *map = route_map_lookup_by_name(name);
+	const struct policy_config *policy = policy_config_find(POLICY_STATEMENT, name);
 
-	return map ? map->holders : 0;
+	return policy ? policy->obj.holds : 0;
 }
 
 /*
- * A map that a place names: the commit that names it, one that makes the map
- * anew, one that names another map, and the end of the whole instance.
+ * A policy that a place names: the commit that names it, one that makes the
+ * policy anew, one that names another one, and the end of the whole instance.
  */
 static void place_case(const char *what, const char *owner, const struct place *place)
 {
@@ -153,27 +158,28 @@ static void place_case(const char *what, const char *owner, const struct place *
 	unsigned int before, again, after;
 	char name[192];
 
-	map_edit(candidate, "M", true);
-	map_edit(candidate, "N", true);
-	map_edit(candidate, "BESIDE", true);
-	place_edit(candidate, owner, place, "M");
+	policy_edit(candidate, "M", true);
+	policy_edit(candidate, "N", true);
+	policy_edit(candidate, "BESIDE", true);
+	place_edit(candidate, owner, place, NULL, "M");
 	commit(candidate);
-	before = map_users("M");
+	before = policy_users("M");
 
 	candidate = nb_config_dup(running_config);
-	map_edit(candidate, "M", false);
-	map_edit(candidate, "M", true);
+	policy_edit(candidate, "M", false);
+	policy_edit(candidate, "M", true);
 	edit(candidate, NB_OP_MODIFY,
-	     "/frr-route-map:lib/route-map[name='M']/entry[sequence='20']/action", "deny");
+	     "/frr-policy:policy/policy-statement[name='M']/entry[name='20']/action/type",
+	     "reject");
 	commit(candidate);
-	again = map_users("M");
+	again = policy_users("M");
 
 	candidate = nb_config_dup(running_config);
-	place_edit(candidate, owner, place, "N");
+	place_edit(candidate, owner, place, "M", "N");
 	commit(candidate);
-	after = map_users("M");
+	after = policy_users("M");
 	if (!before || before != again || after)
-		printf("   users: %u, of the map made anew %u, after the place %u\n", before,
+		printf("   users: %u, of the policy made anew %u, after the place %u\n", before,
 		       again, after);
 	snprintfrr(name, sizeof(name), "users: %s %s", what, place->leaf);
 	check(name, before && before == again && !after);
@@ -181,55 +187,50 @@ static void place_case(const char *what, const char *owner, const struct place *
 	candidate = nb_config_dup(running_config);
 	edit(candidate, NB_OP_DESTROY, "/frr-vrf:vrf[name='default']/frr-bgp:bgp", NULL);
 	commit(candidate);
-	after = map_users("N") + map_users("BESIDE");
+	after = policy_users("N") + policy_users("BESIDE");
 	if (after)
 		printf("   users behind the instance: %u\n", after);
 	snprintfrr(name, sizeof(name), "end: %s %s", what, place->leaf);
 	check(name, !after);
 }
 
-/* One map at three places has three users, each place ends one of them. */
+/* Three places with one policy hold its one chain, until the last of them ends. */
 static void shared_case(void)
 {
 	struct nb_config *candidate = nb_config_new(model_parsed(INSTANCE));
 	unsigned int users[3];
 
-	map_edit(candidate, "M", true);
-	map_edit(candidate, "N", true);
-	place_edit(candidate, ALONE, &neighbor_maps[0], "M");
-	place_edit(candidate, ALONE, &neighbor_maps[1], "M");
-	place_edit(candidate, "", &instance_maps[0], "M");
+	policy_edit(candidate, "M", true);
+	policy_edit(candidate, "N", true);
+	place_edit(candidate, ALONE, &neighbor_places[0], NULL, "M");
+	place_edit(candidate, ALONE, &neighbor_places[1], NULL, "M");
+	place_edit(candidate, "", &instance_places[0], NULL, "M");
 	commit(candidate);
-	users[0] = map_users("M");
+	users[0] = policy_users("M");
 
 	candidate = nb_config_dup(running_config);
-	place_edit(candidate, ALONE, &neighbor_maps[1], "N");
+	place_edit(candidate, ALONE, &neighbor_places[1], "M", "N");
 	commit(candidate);
-	users[1] = map_users("M");
+	users[1] = policy_users("M");
 
 	candidate = nb_config_dup(running_config);
 	edit(candidate, NB_OP_DESTROY, "/frr-vrf:vrf[name='default']/frr-bgp:bgp", NULL);
 	commit(candidate);
-	users[2] = map_users("M");
-	if (users[0] != 3 || users[1] != 2 || users[2])
+	users[2] = policy_users("M");
+	if (users[0] != 1 || users[1] != 1 || users[2])
 		printf("   users: %u, %u, %u\n", users[0], users[1], users[2]);
-	check("shared: a map has a user for each place that names it",
-	      users[0] == 3 && users[1] == 2 && !users[2]);
+	check("shared: a policy is held until the last place that names it ends",
+	      users[0] == 1 && users[1] == 1 && !users[2]);
 }
 
-static void list_edit(struct nb_config *candidate, const char *type, const char *leaf,
-		      const char *prefix)
+static void list_edit(struct nb_config *candidate, enum nb_operation op, const char *prefix)
 {
 	char xpath[XPATH_MAXLEN];
 
 	snprintfrr(xpath, sizeof(xpath),
-		   "/frr-filter:lib/prefix-list[type=%pSX][name='D']/entry[sequence='5']/action",
-		   type);
-	edit(candidate, NB_OP_MODIFY, xpath, "permit");
-	snprintfrr(xpath, sizeof(xpath),
-		   "/frr-filter:lib/prefix-list[type=%pSX][name='D']/entry[sequence='5']/%s", type,
-		   leaf);
-	edit(candidate, NB_OP_MODIFY, xpath, prefix);
+		   "/frr-policy:policy/prefix-list[name='D']/prefix[ip-prefix='%s'][type='exact']",
+		   prefix);
+	edit(candidate, op, xpath, NULL);
 }
 
 static bool debugged(const char *pfx)
@@ -256,20 +257,20 @@ static void debug_case(void)
 	check("debug: a list that is not there gives nothing", ok && !debugged("10.1.0.0/16"));
 
 	candidate = nb_config_dup(running_config);
-	list_edit(candidate, "ipv4", "ipv4-prefix", "10.1.0.0/16");
-	list_edit(candidate, "ipv6", "ipv6-prefix", "2001:db8::/32");
+	list_edit(candidate, NB_OP_CREATE, "10.1.0.0/16");
+	list_edit(candidate, NB_OP_CREATE, "2001:db8::/32");
 	commit(candidate);
 	check("debug: the list comes",
 	      debugged("10.1.0.0/16") && !debugged("10.2.0.0/16") && debugged("2001:db8::/32"));
 
 	candidate = nb_config_dup(running_config);
-	list_edit(candidate, "ipv4", "ipv4-prefix", "10.2.0.0/16");
+	list_edit(candidate, NB_OP_DESTROY, "10.1.0.0/16");
+	list_edit(candidate, NB_OP_CREATE, "10.2.0.0/16");
 	commit(candidate);
 	check("debug: the list changes", !debugged("10.1.0.0/16") && debugged("10.2.0.0/16"));
 
 	candidate = nb_config_dup(running_config);
-	edit(candidate, NB_OP_DESTROY, "/frr-filter:lib/prefix-list[type='ipv4'][name='D']", NULL);
-	edit(candidate, NB_OP_DESTROY, "/frr-filter:lib/prefix-list[type='ipv6'][name='D']", NULL);
+	edit(candidate, NB_OP_DESTROY, "/frr-policy:policy/prefix-list[name='D']", NULL);
 	commit(candidate);
 	check("debug: the list goes", !debugged("10.2.0.0/16") && !debugged("2001:db8::/32"));
 	cmd_execute(vty, "no debug bgp updates in 192.0.2.2 prefix-list D", NULL, 0);
@@ -317,12 +318,12 @@ int main(void)
 	model_process_modules_set(modules, array_size(modules));
 	model_process_startup();
 
-	for (i = 0; i < array_size(neighbor_maps); i++) {
-		place_case("neighbor", ALONE, &neighbor_maps[i]);
-		place_case("group", GROUP, &neighbor_maps[i]);
+	for (i = 0; i < array_size(neighbor_places); i++) {
+		place_case("neighbor", ALONE, &neighbor_places[i]);
+		place_case("group", GROUP, &neighbor_places[i]);
 	}
-	for (i = 0; i < array_size(instance_maps); i++)
-		place_case("instance", "", &instance_maps[i]);
+	for (i = 0; i < array_size(instance_places); i++)
+		place_case("instance", "", &instance_places[i]);
 	shared_case();
 	debug_case();
 	distance_case();

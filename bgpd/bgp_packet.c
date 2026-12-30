@@ -1315,7 +1315,7 @@ void bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_
 	stream_putc(s, pkt_safi);
 
 	if (orf_type == ORF_TYPE_PREFIX)
-		if (remove || PREFIX_LIST_IN(filter)) {
+		if (remove || bgp_plist_defined(&filter->plist[FILTER_IN])) {
 			uint16_t orf_len;
 			unsigned long orfp;
 
@@ -1342,8 +1342,15 @@ void bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_
 			} else {
 				SET_FLAG(peer->af_sflags[afi][safi],
 					 PEER_STATUS_ORF_PREFIX_SEND);
-				prefix_bgp_orf_entry(s, PREFIX_LIST_IN(filter), ORF_COMMON_PART_ADD,
-						     ORF_COMMON_PART_PERMIT, ORF_COMMON_PART_DENY);
+				if (!policy_prefix_set_orf(bgp_plist_set(&filter->plist[FILTER_IN]),
+							   afi, s, ORF_COMMON_PART_ADD,
+							   ORF_COMMON_PART_PERMIT,
+							   ORF_COMMON_PART_DENY)) {
+					/* this router filters what comes, all the same */
+					zlog_warn("%pBP: import-prefix-list %s has no room in one message, the neighbor is told no filter",
+						  peer, filter->plist[FILTER_IN].name);
+					stream_putc(s, ORF_COMMON_PART_REMOVE_ALL);
+				}
 				if (bgp_debug_neighbor_events(peer))
 					zlog_debug(
 						"%pBP sending REFRESH_REQ with pfxlist ORF(%d) (%s) for afi/safi: %s/%s",

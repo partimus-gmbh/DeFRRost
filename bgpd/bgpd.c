@@ -3321,7 +3321,7 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_PREFIX_LIST)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[in], afi,
+		bgp_plist_bind(&peer->filter[afi][safi].plist[in],
 			       group->conf->filter[afi][safi].plist[in].name);
 	}
 
@@ -3340,7 +3340,7 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_PREFIX_LIST)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[out], afi,
+		bgp_plist_bind(&peer->filter[afi][safi].plist[out],
 			       group->conf->filter[afi][safi].plist[out].name);
 	}
 
@@ -3938,7 +3938,7 @@ int peer_delete(struct peer *peer)
 
 		for (i = FILTER_IN; i < FILTER_MAX; i++) {
 			bgp_dlist_bind(&filter->dlist[i], afi, NULL);
-			bgp_plist_bind(&filter->plist[i], afi, NULL);
+			bgp_plist_bind(&filter->plist[i], NULL);
 			bgp_aslist_bind(&filter->aslist[i], NULL);
 		}
 
@@ -8244,7 +8244,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 	filter = &peer->filter[afi][safi];
 	if (filter->dlist[direct].name)
 		return BGP_ERR_PEER_FILTER_CONFLICT;
-	bgp_plist_bind(&filter->plist[direct], afi, name);
+	bgp_plist_bind(&filter->plist[direct], name);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -8269,7 +8269,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 		/* Set configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], afi, name);
+		bgp_plist_bind(&filter->plist[direct], name);
 
 		/* Process peer route updates. */
 		peer_prefix_list_act(member, afi, safi, direct);
@@ -8294,12 +8294,12 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 
 	/* Inherit configuration from peer-group if peer is member. */
 	if (peer_group_active(peer)) {
-		bgp_plist_bind(&peer->filter[afi][safi].plist[direct], afi,
+		bgp_plist_bind(&peer->filter[afi][safi].plist[direct],
 			       peer->group->conf->filter[afi][safi].plist[direct].name);
 	} else {
 		/* Otherwise remove configuration from peer. */
 		filter = &peer->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], afi, NULL);
+		bgp_plist_bind(&filter->plist[direct], NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -8323,7 +8323,7 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 
 		/* Remove configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		bgp_plist_bind(&filter->plist[direct], afi, NULL);
+		bgp_plist_bind(&filter->plist[direct], NULL);
 
 		/* Process peer route updates. */
 		peer_prefix_list_act(member, afi, safi, direct);
@@ -9213,7 +9213,7 @@ int peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi,
 			struct bgp_filter *filter = &peer->filter[afi][safi];
 			uint8_t prefix_type = ORF_TYPE_PREFIX;
 
-			if (PREFIX_LIST_IN(filter)) {
+			if (bgp_plist_defined(&filter->plist[FILTER_IN])) {
 				if (CHECK_FLAG(peer->af_sflags[afi][safi],
 					       PEER_STATUS_ORF_PREFIX_SEND))
 					bgp_route_refresh_send(peer->connection, afi, safi,

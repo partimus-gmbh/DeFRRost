@@ -10,23 +10,23 @@ class TestBgpPolicyHolders(frrtest.TestMultiOut):
 
 
 NEIGHBOR = [
-    "import-route-map",
-    "export-route-map",
-    "allow-own-as-route-map",
-    "unsuppress-route-map",
-    "conditional-advertisement/advertise-route-map",
-    "conditional-advertisement/condition-route-map",
-    "default-originate/route-map",
+    "import-policy",
+    "export-policy",
+    "allow-own-as-policy",
+    "unsuppress-policy",
+    "conditional-advertisement/advertise-policy",
+    "conditional-advertisement/condition-policy",
+    "default-originate/policy",
 ]
 
 INSTANCE = [
-    "rib-route-map",
-    "network[prefix='10.1.0.0/16']/route-map",
-    "aggregate[prefix='10.2.0.0/16']/route-map",
-    "aggregate[prefix='10.3.0.0/16']/suppress-route-map",
-    "redistribute[protocol='static']/route-map",
-    "vpn-leaking/import-route-map",
-    "vpn-leaking/export-route-map",
+    "rib-policy",
+    "network[prefix='10.1.0.0/16']/policy",
+    "aggregate[prefix='10.2.0.0/16']/policy",
+    "aggregate[prefix='10.3.0.0/16']/suppress-policy",
+    "redistribute[protocol='static']/policy",
+    "vpn-leaking/import-policy",
+    "vpn-leaking/export-policy",
 ]
 
 
@@ -42,7 +42,9 @@ for place in places():
     TestBgpPolicyHolders.okfail("users: " + place)
     TestBgpPolicyHolders.okfail("end: " + place)
 
-TestBgpPolicyHolders.okfail("shared: a map has a user for each place that names it")
+TestBgpPolicyHolders.okfail(
+    "shared: a policy is held until the last place that names it ends"
+)
 
 for case in ["is not there gives nothing", "comes", "changes", "goes"]:
     TestBgpPolicyHolders.okfail(

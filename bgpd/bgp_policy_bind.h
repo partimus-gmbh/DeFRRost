@@ -25,10 +25,9 @@
 #define _FRR_BGP_POLICY_BIND_H
 
 #include "filter.h"
-#include "plist.h"
 #include "policy_chain.h"
 #include "policy_config.h"
-#include "routemap.h"
+#include "policy_prefix_set.h"
 
 #include "bgpd/bgp_filter.h"
 
@@ -44,12 +43,6 @@ extern void bgp_rmap_bind(struct bgp_rmap *bind, const char *names);
 static inline const struct policy_chain *bgp_rmap_chain(const struct bgp_rmap *bind)
 {
 	return bind->chain;
-}
-
-/* No place names a route-map. */
-static inline struct route_map *bgp_rmap_map(const struct bgp_rmap *bind)
-{
-	return NULL;
 }
 
 /*
@@ -106,28 +99,50 @@ static inline const struct policy_object *bgp_dlist_object(const struct bgp_dlis
 	return bind->held ? &bind->held->obj : NULL;
 }
 
+/* A prefix list, which has the prefixes of both families. */
 struct bgp_plist {
 	const char *name;
-	struct prefix_list *held;
+	struct policy_object *held;
 };
 
-static inline void bgp_plist_bind(struct bgp_plist *bind, afi_t afi, const char *name)
+static inline void bgp_plist_bind(struct bgp_plist *bind, const char *name)
 {
-	prefix_list_bind(&bind->held, afi, name);
-	bind->name = bind->held ? prefix_list_name(bind->held) : NULL;
-}
+	struct policy_object *old = bind->held;
 
-static inline struct prefix_list *bgp_plist_list(const struct bgp_plist *bind)
-{
-	return prefix_list_live(bind->held);
+	/* name can be the one in old */
+	bind->held = name && *name ? policy_object_hold_name(POLICY_PREFIXES, 0,
+							     POLICY_SPACE_CONFIG, name)
+				   : NULL;
+	bind->name = bind->held ? bind->held->name : NULL;
+	policy_object_release(old);
 }
 
 static inline const struct policy_object *bgp_plist_object(const struct bgp_plist *bind)
 {
-	return bind->held ? prefix_list_object(bind->held) : NULL;
+	return bind->held;
 }
 
-/* The AS path list of a filter-list. */
+/* The prefixes, NULL for none, also while nothing defines the list. */
+static inline struct policy_prefix_set *bgp_plist_set(const struct bgp_plist *bind)
+{
+	return bind->held ? policy_config_of(bind->held)->prefixes.set : NULL;
+}
+
+/* Something defines the list, which can be one without prefixes. */
+static inline bool bgp_plist_defined(const struct bgp_plist *bind)
+{
+	return bind->held && bind->held->present;
+}
+
+/* The prefix is in the list. */
+static inline bool bgp_plist_permits(const struct bgp_plist *bind, const struct prefix *p)
+{
+	struct policy_prefix_set *set = bgp_plist_set(bind);
+
+	return set && policy_prefix_set_match(set, p, false);
+}
+
+/* An AS path list. */
 struct bgp_aslist {
 	const char *name;
 	struct as_list *held;
@@ -135,8 +150,12 @@ struct bgp_aslist {
 
 static inline void bgp_aslist_bind(struct bgp_aslist *bind, const char *name)
 {
-	as_list_bind(&bind->held, name);
+	struct as_list *old = bind->held;
+
+	/* name can be the one in old */
+	bind->held = name && *name ? bgp_policy_as_path_list_hold(name) : NULL;
 	bind->name = bind->held ? bind->held->name : NULL;
+	as_list_release(old);
 }
 
 static inline struct as_list *bgp_aslist_list(const struct bgp_aslist *bind)

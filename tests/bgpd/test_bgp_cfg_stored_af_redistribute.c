@@ -137,7 +137,7 @@ static void redistribute_entry_due(struct bgp *bgp, const char *rmap_name, uint3
 	if (red->rmap.name)
 		stored_due("the route-map's name being another", strcmp(red->rmap.name, rmap_name),
 			   0);
-	stored_due("the route-map found", bgp_rmap_map(&red->rmap) != NULL, false);
+	stored_due("the route-map found", bgp_rmap_defined(&red->rmap), false);
 	stored_due("the metric's flag", red->redist_metric_flag, 1);
 	stored_due("the metric", red->redist_metric, metric);
 }

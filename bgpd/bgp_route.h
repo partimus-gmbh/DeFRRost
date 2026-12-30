@@ -726,31 +726,27 @@ struct bgp_aggregate {
 #define DISTRIBUTE_OUT_NAME(F)  ((F)->dlist[FILTER_OUT].name)
 #define DISTRIBUTE_OUT(F)	bgp_dlist_list(&(F)->dlist[FILTER_OUT])
 
-#define PREFIX_LIST_IN_NAME(F)  ((F)->plist[FILTER_IN].name)
-#define PREFIX_LIST_IN(F)	bgp_plist_list(&(F)->plist[FILTER_IN])
+#define PREFIX_LIST_IN_NAME(F)	((F)->plist[FILTER_IN].name)
 #define PREFIX_LIST_OUT_NAME(F) ((F)->plist[FILTER_OUT].name)
-#define PREFIX_LIST_OUT(F)	bgp_plist_list(&(F)->plist[FILTER_OUT])
 
-#define FILTER_LIST_IN_NAME(F)  ((F)->aslist[FILTER_IN].name)
-#define FILTER_LIST_IN(F)	bgp_aslist_list(&(F)->aslist[FILTER_IN])
+#define FILTER_LIST_IN_NAME(F)	((F)->aslist[FILTER_IN].name)
 #define FILTER_LIST_OUT_NAME(F) ((F)->aslist[FILTER_OUT].name)
-#define FILTER_LIST_OUT(F)	bgp_aslist_list(&(F)->aslist[FILTER_OUT])
 
 #define ROUTE_MAP_IN_NAME(F)    ((F)->map[RMAP_IN].name)
-#define ROUTE_MAP_IN(F)		bgp_rmap_map(&(F)->map[RMAP_IN])
+#define ROUTE_MAP_IN(F)		bgp_rmap_chain(&(F)->map[RMAP_IN])
 #define ROUTE_MAP_OUT_NAME(F)   ((F)->map[RMAP_OUT].name)
-#define ROUTE_MAP_OUT(F)	bgp_rmap_map(&(F)->map[RMAP_OUT])
+#define ROUTE_MAP_OUT(F)	bgp_rmap_chain(&(F)->map[RMAP_OUT])
 
 #define UNSUPPRESS_MAP_NAME(F)  ((F)->usmap.name)
-#define UNSUPPRESS_MAP(F)	bgp_rmap_map(&(F)->usmap)
+#define UNSUPPRESS_MAP(F)	bgp_rmap_chain(&(F)->usmap)
 
 #define ADVERTISE_MAP_NAME(F) ((F)->advmap.amap.name)
-#define ADVERTISE_MAP(F)      bgp_rmap_map(&(F)->advmap.amap)
+#define ADVERTISE_MAP(F)      bgp_rmap_chain(&(F)->advmap.amap)
 
 #define ADVERTISE_CONDITION(F)	((F)->advmap.condition)
 
 #define CONDITION_MAP_NAME(F) ((F)->advmap.cmap.name)
-#define CONDITION_MAP(F)      bgp_rmap_map(&(F)->advmap.cmap)
+#define CONDITION_MAP(F)      bgp_rmap_chain(&(F)->advmap.cmap)
 
 /* path PREFIX (addpath rxid NUMBER) */
 #define PATH_ADDPATH_STR_BUFFER PREFIX2STR_BUFFER + 32
@@ -1302,12 +1298,12 @@ extern bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info 
 				    struct update_subgroup *subgrp, const struct prefix *p,
 				    struct attr *attr);
 /*
- * The advertise-map amap of peer permits pi, the path of dest, as
- * subgroup_announce_check() decides it: on the attributes pi was received
- * with and the neighbor it came from.
+ * The policies of advertise-policy of peer, bound in afi and safi, accept pi, the
+ * path of dest, as subgroup_announce_check() decides it: on the attributes pi was
+ * received with and the neighbor it came from.
  */
-extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct bgp_dest *dest,
-			       struct bgp_path_info *pi);
+extern bool bgp_advmap_permits(const struct policy_chain *amap, afi_t afi, safi_t safi,
+			       struct peer *peer, struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /* for encap/vpn */
 extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi,

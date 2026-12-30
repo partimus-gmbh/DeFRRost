@@ -29,7 +29,6 @@
 #include "frrevent.h"
 #include "memory.h"
 #include "privs.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "vrf.h"
 
@@ -41,6 +40,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
@@ -126,15 +126,6 @@ static struct peer *family_peer(struct bgp *bgp, const char *addr, safi_t safi)
 	return peer;
 }
 
-/* The route-map name of one entry of type: permits or denies every route. */
-static struct route_map *every_route(const char *name, enum route_map_type type)
-{
-	struct route_map *map = route_map_get(name);
-
-	route_map_index_get(map, type, 10);
-	return map;
-}
-
 /* One scan of bgp's conditional advertisement, as its event runs it. */
 static void scan(struct bgp *bgp)
 {
@@ -164,7 +155,6 @@ int main(int argc, char **argv)
 	struct peer *peer, *labeled_peer;
 	struct bgp_filter *filter;
 	struct update_subgroup *subgrp;
-	struct route_map *permit;
 	struct bgp_dest *condition, *advertised, *unicast, *labeled;
 
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -183,9 +173,9 @@ int main(int argc, char **argv)
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
 		return 1;
 
-	every_route("A", RMAP_PERMIT);
-	permit = every_route("C", RMAP_PERMIT);
-	every_route("N", RMAP_DENY);
+	policy_put("A", "accept");
+	policy_put("C", "accept");
+	policy_put("N", "reject");
 
 	/*
 	 * Labeled unicast: 10.3.3.0/24 learned (in the unicast RIB) and
@@ -233,11 +223,11 @@ int main(int argc, char **argv)
 	      filter->advmap.update_type == UPDATE_TYPE_WITHDRAW);
 
 	/*
-	 * A route-map that is neither family's advertise-map nor condition
-	 * map leaves their configuration as the scans left it.
+	 * A policy that is neither family's advertise-policy nor
+	 * condition-policy leaves their configuration as the scans left it.
 	 */
-	every_route("U", RMAP_PERMIT);
-	check("another route-map: no family's conditional configuration is changed",
+	policy_changed("U", "accept");
+	check("another policy: no family's conditional configuration is changed",
 	      !peer->advmap_config_change[AFI_IP][SAFI_MPLS_VPN] &&
 		      !labeled_peer->advmap_config_change[AFI_IP][SAFI_LABELED_UNICAST]);
 
@@ -245,8 +235,7 @@ int main(int argc, char **argv)
 	 * C denies every route from now: the exist condition of labeled
 	 * unicast fails, the non-exist condition of the VPN family is met.
 	 */
-	route_map_index_get(permit, RMAP_DENY, 5);
-	route_map_notify_event("C");
+	policy_changed("C", "reject");
 	scan(bgp);
 	check("the condition map edited: labeled unicast withdraws",
 	      labeled_peer->filter[AFI_IP][SAFI_LABELED_UNICAST].advmap.update_type ==

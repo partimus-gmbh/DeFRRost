@@ -497,6 +497,37 @@ static bool community_holds(const void *value, const struct prefix *prefix, cons
 			   POLICY_COMMUNITY_SIZE, community_text);
 }
 
+struct policy_config *bgp_policy_community_list_find(const char *name, bool large, bool exact)
+{
+	struct policy_config *list =
+		policy_config_find(large ? POLICY_LARGE_COMMUNITIES : POLICY_COMMUNITIES, name);
+
+	if (list || exact)
+		return list;
+	return policy_config_find(large ? POLICY_LARGE_COMMUNITY_PATTERNS
+					: POLICY_COMMUNITY_PATTERNS,
+				  name);
+}
+
+bool bgp_policy_community_list_has(const struct policy_config *list, const struct attr *attr,
+				   bool exact)
+{
+	const bool large = list->obj.kind == POLICY_LARGE_COMMUNITIES ||
+			   list->obj.kind == POLICY_LARGE_COMMUNITY_PATTERNS;
+	const struct lcommunity *lcom = bgp_attr_get_lcommunity(attr);
+	const struct community *com = bgp_attr_get_community(attr);
+	const struct bgp_policy_community_value asked = {
+		.list = &list->values,
+		.match = exact ? POLICY_COMMUNITY_EXACTLY_THESE : POLICY_COMMUNITY_ANY_MEMBER,
+	};
+
+	if (large)
+		return values_hold(&asked, lcom ? lcom->val : NULL, lcom ? lcom->size : 0,
+				   POLICY_LARGE_COMMUNITY_SIZE, large_community_text);
+	return values_hold(&asked, com ? com->val : NULL, com ? com->size : 0,
+			   POLICY_COMMUNITY_SIZE, community_text);
+}
+
 static bool large_community_holds(const void *value, const struct prefix *prefix,
 				  const void *object)
 {

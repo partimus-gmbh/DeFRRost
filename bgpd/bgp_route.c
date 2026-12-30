@@ -97,7 +97,8 @@
 #include "bgpd/bgp_flowspec.h"
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_pbr.h"
-#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_ask.h"
+#include "bgpd/bgp_policy_clauses.h"
 
 #include "bgpd/bgp_route_clippy.c"
 
@@ -2242,56 +2243,26 @@ int bgp_evpn_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 				 pfx_buf, AFI_L2VPN, SAFI_EVPN, &reason);
 }
 
-/* Compare two bgp route entity.  Return -1 if new is preferred, 1 if exist
- * is preferred, or 0 if they are the same (usually will only occur if
- * multipath is enabled
- * This version is compatible with */
-static enum filter_type bgp_input_filter(struct peer *peer,
-					 const struct prefix *p,
-					 struct attr *attr, afi_t afi,
-					 safi_t safi)
+/* The lists of a direction: the route has to pass each that is named. */
+static enum filter_type bgp_lists_ask(const struct bgp_filter *filter, int direct,
+				      const struct prefix *p, struct attr *attr)
 {
-	struct bgp_filter *filter;
-	enum filter_type ret = FILTER_PERMIT;
+	if (filter->dlist[direct].name &&
+	    access_list_apply(bgp_dlist_list(&filter->dlist[direct]), p) == FILTER_DENY)
+		return FILTER_DENY;
+	if (filter->plist[direct].name && !bgp_plist_permits(&filter->plist[direct], p))
+		return FILTER_DENY;
+	if (filter->aslist[direct].name && as_list_apply(bgp_aslist_list(&filter->aslist[direct]),
+							 attr->aspath) == AS_FILTER_DENY)
+		return FILTER_DENY;
+	return FILTER_PERMIT;
+}
 
-	filter = &peer->filter[afi][safi];
+static enum filter_type bgp_input_filter(struct peer *peer, const struct prefix *p,
+					 struct attr *attr, afi_t afi, safi_t safi)
+{
+	enum filter_type ret = bgp_lists_ask(&peer->filter[afi][safi], FILTER_IN, p, attr);
 
-#define FILTER_EXIST_WARN(F, f, filter)                                        \
-	if (BGP_DEBUG(update, UPDATE_IN) && !(F##_IN(filter)))                 \
-		zlog_debug("%s: Could not find configured input %s-list %s!",  \
-			   peer->host, #f, F##_IN_NAME(filter));
-
-	if (DISTRIBUTE_IN_NAME(filter)) {
-		FILTER_EXIST_WARN(DISTRIBUTE, distribute, filter);
-
-		if (access_list_apply(DISTRIBUTE_IN(filter), p)
-		    == FILTER_DENY) {
-			ret = FILTER_DENY;
-			goto done;
-		}
-	}
-
-	if (PREFIX_LIST_IN_NAME(filter)) {
-		FILTER_EXIST_WARN(PREFIX_LIST, prefix, filter);
-
-		if (prefix_list_apply(PREFIX_LIST_IN(filter), p)
-		    == PREFIX_DENY) {
-			ret = FILTER_DENY;
-			goto done;
-		}
-	}
-
-	if (FILTER_LIST_IN_NAME(filter)) {
-		FILTER_EXIST_WARN(FILTER_LIST, as, filter);
-
-		if (as_list_apply(FILTER_LIST_IN(filter), attr->aspath)
-		    == AS_FILTER_DENY) {
-			ret = FILTER_DENY;
-			goto done;
-		}
-	}
-
-done:
 	if (frrtrace_enabled(frr_bgp, input_filter)) {
 		char pfxprint[PREFIX2STR_BUFFER] = { 0 };
 
@@ -2301,53 +2272,12 @@ done:
 	}
 
 	return ret;
-#undef FILTER_EXIST_WARN
 }
 
-static enum filter_type bgp_output_filter(struct peer *peer,
-					  const struct prefix *p,
-					  struct attr *attr, afi_t afi,
-					  safi_t safi)
+static enum filter_type bgp_output_filter(struct peer *peer, const struct prefix *p,
+					  struct attr *attr, afi_t afi, safi_t safi)
 {
-	struct bgp_filter *filter;
-	enum filter_type ret = FILTER_PERMIT;
-
-	filter = &peer->filter[afi][safi];
-
-#define FILTER_EXIST_WARN(F, f, filter)                                        \
-	if (BGP_DEBUG(update, UPDATE_OUT) && !(F##_OUT(filter)))               \
-		zlog_debug("%s: Could not find configured output %s-list %s!", \
-			   peer->host, #f, F##_OUT_NAME(filter));
-
-	if (DISTRIBUTE_OUT_NAME(filter)) {
-		FILTER_EXIST_WARN(DISTRIBUTE, distribute, filter);
-
-		if (access_list_apply(DISTRIBUTE_OUT(filter), p)
-		    == FILTER_DENY) {
-			ret = FILTER_DENY;
-			goto done;
-		}
-	}
-
-	if (PREFIX_LIST_OUT_NAME(filter)) {
-		FILTER_EXIST_WARN(PREFIX_LIST, prefix, filter);
-
-		if (prefix_list_apply(PREFIX_LIST_OUT(filter), p)
-		    == PREFIX_DENY) {
-			ret = FILTER_DENY;
-			goto done;
-		}
-	}
-
-	if (FILTER_LIST_OUT_NAME(filter)) {
-		FILTER_EXIST_WARN(FILTER_LIST, as, filter);
-
-		if (as_list_apply(FILTER_LIST_OUT(filter), attr->aspath)
-		    == AS_FILTER_DENY) {
-			ret = FILTER_DENY;
-			goto done;
-		}
-	}
+	enum filter_type ret = bgp_lists_ask(&peer->filter[afi][safi], FILTER_OUT, p, attr);
 
 	if (frrtrace_enabled(frr_bgp, output_filter)) {
 		char pfxprint[PREFIX2STR_BUFFER] = { 0 };
@@ -2357,9 +2287,7 @@ static enum filter_type bgp_output_filter(struct peer *peer,
 			 ret == FILTER_PERMIT ? "permit" : "deny");
 	}
 
-done:
 	return ret;
-#undef FILTER_EXIST_WARN
 }
 
 /* If community attribute includes no_export then return 1. */
@@ -2452,56 +2380,29 @@ static bool bgp_check_role_applicability(afi_t afi, safi_t safi)
 }
 
 /*
- * The inbound route-map (rmap_name: another one) over attr, a copy that the
- * caller made for it and ends. color: the color of SR-TE that the map set, not
- * written without one that accepts, NULL for a caller that has no use for it.
+ * The import policies (shown: others) over attr, a copy that the caller made for
+ * it and ends. color: the color of SR-TE that a policy set, not written without
+ * an accept, NULL for a caller that has no use for it.
  */
-static int bgp_input_modifier(struct peer *peer, const struct prefix *p, struct attr *attr,
-			      afi_t afi, safi_t safi, const char *rmap_name, mpls_label_t *label,
+static int bgp_input_modifier(struct peer *peer, struct attr *attr, afi_t afi, safi_t safi,
+			      const struct policy_chain *shown, mpls_label_t *label,
 			      uint8_t num_labels, struct bgp_dest *dest, uint32_t *color)
 {
-	struct bgp_filter *filter;
-	struct bgp_policy_object asked;
+	const struct policy_chain *chain = shown ? shown : ROUTE_MAP_IN(&peer->filter[afi][safi]);
 	struct bgp_labels bgp_labels = {};
-	route_map_result_t ret;
-	struct route_map *rmap = NULL;
-
-	filter = &peer->filter[afi][safi];
 
 	/* Apply default weight value. */
 	if (peer->weight[afi][safi])
 		attr->weight = peer->weight[afi][safi];
 
-	if (rmap_name || ROUTE_MAP_IN_NAME(filter)) {
-		rmap = rmap_name ? route_map_lookup_by_name(rmap_name) : ROUTE_MAP_IN(filter);
-		if (!rmap)
-			return RMAP_DENY;
-	}
-
-	/* Route map apply. */
-	if (rmap) {
-		bgp_policy_object_over(&asked, dest, NULL, peer, NULL, attr);
-
-		asked.extra.labels = &bgp_labels;
-
-		bgp_labels.num_labels = num_labels;
-		if (label && num_labels && num_labels <= BGP_MAX_LABELS)
-			memcpy(bgp_labels.label, label,
-			       num_labels * sizeof(mpls_label_t));
-
-		SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_IN);
-
-		/* Apply BGP route map to the attribute. */
-		ret = route_map_apply(rmap, p, &asked.path);
-
-		peer->rmap_type = 0;
-
-		if (ret == RMAP_DENYMATCH)
-			return RMAP_DENY;
-		if (color)
-			*color = asked.extra.srte_color;
-	}
-	return RMAP_PERMIT;
+	if (!chain)
+		return RMAP_PERMIT;
+	bgp_labels.num_labels = num_labels;
+	if (label && num_labels && num_labels <= BGP_MAX_LABELS)
+		memcpy(bgp_labels.label, label, num_labels * sizeof(mpls_label_t));
+	return bgp_policy_ask_import(chain, afi, safi, peer, dest, &bgp_labels, attr, color)
+		       ? RMAP_PERMIT
+		       : RMAP_DENY;
 }
 
 /*
@@ -2518,16 +2419,16 @@ static bool bgp_input_policy_missing(struct peer *peer, afi_t afi, safi_t safi)
 /*
  * Whether the inbound side of peer in afi and safi (the wire family)
  * rejects a route stored as it came (ain at dest): a required policy that
- * is missing, the input filter and the route-map rmap_name (NULL: the
- * inbound one), given what bgp_update() gives them, the destination (in
+ * is missing, the input filter and the policies shown (NULL: the import
+ * policies), given what bgp_update() gives them, the destination (in
  * the table of its RD for the families of RDs, which match rd reads) and
- * the labels (match vni). Filter and route-map both run, so that attr
- * holds what the route-map made of it. The count of rejected routes and
+ * the labels (match vni). Filter and policies both run, so that attr
+ * holds what the policies made of it. The count of rejected routes and
  * the show of them ask this, so that they reject what arrival does.
  */
 static bool bgp_input_policy_denies(struct peer *peer, struct bgp_dest *dest,
 				    struct bgp_adj_in *ain, struct attr *attr, afi_t afi,
-				    safi_t safi, const char *rmap_name)
+				    safi_t safi, const struct policy_chain *shown)
 {
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	struct bgp_labels *labels = ain->labels;
@@ -2536,59 +2437,26 @@ static bool bgp_input_policy_denies(struct peer *peer, struct bgp_dest *dest,
 	if (bgp_input_policy_missing(peer, afi, safi))
 		return true;
 	filtered = bgp_input_filter(peer, p, attr, afi, safi) == FILTER_DENY;
-	denied = bgp_input_modifier(peer, p, attr, afi, safi, rmap_name,
-				    labels ? labels->label : NULL, labels ? labels->num_labels : 0,
-				    dest, NULL) == RMAP_DENY;
+	denied = bgp_input_modifier(peer, attr, afi, safi, shown, labels ? labels->label : NULL,
+				    labels ? labels->num_labels : 0, dest, NULL) == RMAP_DENY;
 	return filtered || denied;
 }
 
-/* The route-map of a show over attr, a copy that the caller made for it and ends. */
-static int bgp_output_modifier(struct peer *peer, const struct prefix *p,
-			       struct attr *attr, afi_t afi, safi_t safi,
-			       const char *rmap_name)
+/*
+ * The policies of a show, NULL for none, over attr, a copy that the caller made
+ * for it and ends. Without them the show has the route as it is.
+ */
+static int bgp_output_modifier(struct peer *peer, const struct prefix *p, struct attr *attr,
+			       afi_t afi, safi_t safi, const struct policy_chain *shown)
 {
-	struct bgp_policy_object asked;
-	route_map_result_t ret;
-	struct route_map *rmap = NULL;
-	uint8_t rmap_type;
-
-	/*
-	 * So if we get to this point and have no rmap_name
-	 * we want to just show the output as it currently
-	 * exists.
-	 */
-	if (!rmap_name)
+	if (!shown)
 		return RMAP_PERMIT;
 
 	/* Apply default weight value. */
 	if (peer->weight[afi][safi])
 		attr->weight = peer->weight[afi][safi];
 
-	rmap = route_map_lookup_by_name(rmap_name);
-
-	/*
-	 * If we have a route map name and we do not find
-	 * the routemap that means we have an implicit
-	 * deny.
-	 */
-	if (rmap == NULL)
-		return RMAP_DENY;
-
-	/* Route map apply. */
-	bgp_policy_object_over(&asked, NULL, NULL, peer, NULL, attr);
-
-	rmap_type = peer->rmap_type;
-	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
-
-	/* Apply BGP route map to the attribute. */
-	ret = route_map_apply(rmap, p, &asked.path);
-
-	peer->rmap_type = rmap_type;
-
-	if (ret == RMAP_DENYMATCH)
-		return RMAP_DENY;
-
-	return RMAP_PERMIT;
+	return bgp_policy_ask_shown(shown, afi, safi, peer, p, attr) ? RMAP_PERMIT : RMAP_DENY;
 }
 
 /* If this is an EBGP peer with remove-private-AS */
@@ -2769,40 +2637,15 @@ void subgroup_announce_reset_nhop(uint8_t family, struct attr *attr)
 		memset(&attr->mp_nexthop_global_in, 0, BGP_ATTR_NHLEN_IPV4);
 }
 
-/*
- * The advertise-map amap on pi, the path of dest: whether amap permits pi,
- * decided on the attributes pi was received with and the neighbor it came
- * from, the same for the scan of the condition and for every announcement;
- * the set clauses of amap applied to attr, the attributes of pi on their
- * way to peer, as the outbound route-map of peer sets them.
- */
-static bool bgp_advmap_apply(struct route_map *amap, struct peer *peer, struct peer *from,
-			     struct bgp_dest *dest, struct bgp_path_info *pi,
-			     const struct prefix *p, struct attr *attr)
-{
-	struct bgp_policy_object match, set;
-	route_map_result_t ret;
-
-	bgp_policy_object_make(&match, dest, pi, pi->peer, NULL, pi->attr);
-	RESET_FLAG(match.attr.rmap_change_flags);
-	bgp_policy_object_over(&set, dest, pi, peer, from, attr);
-	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
-	ret = route_map_apply_ext(amap, p, &match.path, &set.path, NULL);
-	peer->rmap_type = 0;
-	bgp_policy_object_drop(&match);
-	return ret == RMAP_PERMITMATCH;
-}
-
-bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct bgp_dest *dest,
-			struct bgp_path_info *pi)
+bool bgp_advmap_permits(const struct policy_chain *amap, afi_t afi, safi_t safi, struct peer *peer,
+			struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	struct attr attr;
 	bool permits;
 
 	bgp_attr_working_copy(&attr, pi->attr);
 	RESET_FLAG(attr.rmap_change_flags);
-	permits = bgp_advmap_apply(amap, peer, pi->peer, dest, pi, bgp_dest_get_prefix(dest),
-				   &attr);
+	permits = bgp_policy_ask_advertise(amap, afi, safi, peer, pi->peer, dest, pi, &attr);
 	bgp_attr_working_copy_drop(&attr);
 	return permits;
 }
@@ -2882,7 +2725,6 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	struct peer *onlypeer;
 	struct bgp *bgp;
 	struct attr *piattr;
-	route_map_result_t ret;
 	int transparent;
 	int ibgp_to_ibgp;
 	afi_t afi;
@@ -2892,7 +2734,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	bool nh_reset = false;
 	uint64_t cum_bw;
 	bool global_and_ll = false;
-	struct route_map *amap;
+	const struct policy_chain *amap;
 	bool in_amap = false;
 	uint8_t num_labels;
 	mpls_label_t labels[BGP_MAX_LABELS] = { MPLS_INVALID_LABEL };
@@ -3301,7 +3143,9 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		struct attr amap_attr;
 
 		bgp_attr_working_copy(&amap_attr, attr);
-		in_amap = bgp_advmap_apply(amap, peer, from, dest, pi, p, &amap_attr);
+		in_amap = bgp_policy_ask_advertise(amap, afi, safi,
+						   update_subgroup_receiver(subgrp), from, dest,
+						   pi, &amap_attr);
 		if (in_amap && filter->advmap.update_type == UPDATE_TYPE_WITHDRAW) {
 			bgp_attr_working_copy_drop(&amap_attr);
 			return false;
@@ -3313,43 +3157,24 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			bgp_attr_working_copy_drop(&amap_attr);
 	}
 
-	/* Route map & unsuppress-map apply. */
+	/* The export policies, for a suppressed route those of unsuppress-policy. */
 	if (!in_amap && (ROUTE_MAP_OUT_NAME(filter) || bgp_path_suppressed(pi))) {
-		struct bgp_policy_object asked;
+		const struct policy_chain *chain = bgp_path_suppressed(pi) ? UNSUPPRESS_MAP(filter)
+									   : ROUTE_MAP_OUT(filter);
 		bool reflected;
 
 		/*
-		 * Inject the peer structure of the source peer (from).
-		 * This is useful for e.g. `match peer ...` in outgoing
-		 * direction.
-		 *
 		 * The route reflector is not allowed to modify the attributes
-		 * of the reflected IBGP routes unless explicitly allowed: the
-		 * map sets a copy then, which goes with the question.
+		 * of the reflected IBGP routes unless explicitly allowed.
 		 */
 		reflected = from->sort == BGP_PEER_IBGP && peer->sort == BGP_PEER_IBGP &&
 			    !CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
-		if (reflected)
-			bgp_policy_object_make(&asked, dest, pi, peer, from, attr);
-		else
-			bgp_policy_object_over(&asked, dest, pi, peer, from, attr);
-
-		SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
-
-		if (bgp_path_suppressed(pi))
-			ret = route_map_apply(UNSUPPRESS_MAP(filter), p, &asked.path);
-		else
-			ret = route_map_apply(ROUTE_MAP_OUT(filter), p, &asked.path);
-
-		if (reflected)
-			bgp_policy_object_drop(&asked);
-		peer->rmap_type = 0;
-
-		if (ret == RMAP_DENYMATCH) {
+		if (!bgp_policy_ask_export(chain, afi, safi, update_subgroup_receiver(subgrp),
+					   from, dest, pi, reflected, attr)) {
 			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
-				zlog_debug("%pBP [Update:SEND] %pFX is filtered by route-map (%s) '%s'",
+				zlog_debug("%pBP [Update:SEND] %pFX is refused by the %s policy '%s'",
 					   peer, p,
-					   bgp_path_suppressed(pi) ? "unsuppress-map" : "out",
+					   bgp_path_suppressed(pi) ? "unsuppress" : "export",
 					   bgp_path_suppressed(pi) ? UNSUPPRESS_MAP_NAME(filter)
 								   : ROUTE_MAP_OUT_NAME(filter));
 
@@ -4585,7 +4410,7 @@ static void bgp_process_vpn_export(struct bgp *bgp, afi_t afi, safi_t safi,
 	if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF && bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
 		return;
 
-	if (!bgp_rmap_map(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]))
+	if (!bgp_rmap_chain(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]))
 		return;
 
 	if (old_select && old_select != new_select &&
@@ -7212,10 +7037,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	 * commands, so we need bgp_attr_flush in the error paths, until we
 	 * intern
 	 * the attr (which takes over the memory references) */
-	if (bgp_input_modifier(peer, p, &new_attr, afi, orig_safi, NULL, label, num_labels, dest,
+	if (bgp_input_modifier(peer, &new_attr, afi, orig_safi, NULL, label, num_labels, dest,
 			       &rmap_extra.srte_color) == RMAP_DENY) {
 		peer->stat_pfx_filter++;
-		reason = "route-map;";
+		reason = "import policy;";
 		bgp_attr_working_copy_drop(&new_attr);
 		bgp_maximum_prefix_rejected_check(peer, afi, orig_safi);
 		goto filtered;
@@ -7223,7 +7048,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	/*
 	 * Without retain-all, a VPN route is kept where an importer wants it as
-	 * it is stored: after the inbound route-map, as the prune asks
+	 * it is stored: after the import policies, as the prune asks
 	 * (vpn_leak_no_retain()). Asked of the route as sent, receipt would
 	 * keep a route whose route-targets a map rewrote, and the next prune
 	 * would remove it.
@@ -9285,7 +9110,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	struct attr attr;
 	struct attr *attr_new;
 	struct aspath *aspath;
-	route_map_result_t ret;
 	uint8_t num_labels = 0;
 	struct bgp_labels labels = {};
 	uint8_t nh_length = IPV6_MAX_BYTELEN;
@@ -9376,27 +9200,13 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 		}
 	}
 
-	/* Apply route-map. */
-	if (bgp_static->rmap.name) {
-		struct bgp_policy_object asked;
-
-		bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, &attr);
-
-		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_NETWORK);
-
-		ret = route_map_apply(bgp_rmap_map(&bgp_static->rmap), p, &asked.path);
-
-		bgp->peer_self->rmap_type = 0;
-
-		if (ret == RMAP_DENYMATCH) {
-			bgp_policy_object_drop(&asked);
-			bgp_attr_flush(&attr);
-			aspath_unintern(&aspath);
-			bgp_static_withdraw(bgp, p, afi, safi, &bgp_static->prd);
-			return;
-		}
-		rmap_extra.srte_color = asked.extra.srte_color;
-		bgp_policy_object_take(&asked, &attr);
+	if (bgp_static->rmap.name &&
+	    !bgp_policy_ask_made(bgp_rmap_chain(&bgp_static->rmap), afi, safi, bgp, p, 0, &attr,
+				 &rmap_extra.srte_color)) {
+		bgp_attr_flush(&attr);
+		aspath_unintern(&aspath);
+		bgp_static_withdraw(bgp, p, afi, safi, &bgp_static->prd);
+		return;
 	}
 
 	bgp_nhc_add_bgpid_tlv(bgp, &attr, afi, safi, nh_length);
@@ -10316,39 +10126,15 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
  * ============================================================================
  */
 
-/**
- * Helper function to avoid repeated code: prepare variables for a
- * `route_map_apply` call.
- *
- * \returns `true` on route map match, otherwise `false`.
- */
+/* Whether the policies of suppress-policy accept the path. */
 static bool aggr_suppress_map_test(struct bgp *bgp,
 				   struct bgp_aggregate *aggregate,
 				   struct bgp_path_info *pi)
 {
-	const struct prefix *p = bgp_dest_get_prefix(pi->net);
-	route_map_result_t rmr = RMAP_DENYMATCH;
-	struct bgp_policy_object asked;
-	struct attr attr = {};
-	struct aspath *aspath;
+	const struct policy_chain *chain = bgp_rmap_chain(&aggregate->suppress_map);
+	const struct bgp_table *table = bgp_dest_table(pi->net);
 
-	/* No route map entries created, just don't match. */
-	if (!bgp_rmap_map(&aggregate->suppress_map))
-		return false;
-
-	/* the reference is given back by this pointer: the map may replace attr's */
-	aspath = aspath_empty(bgp->asnotation);
-	attr.aspath = aspath;
-	bgp_policy_object_make(&asked, pi->net, pi, bgp->peer_self, NULL, &attr);
-
-	SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
-	rmr = route_map_apply(bgp_rmap_map(&aggregate->suppress_map), p, &asked.path);
-	bgp->peer_self->rmap_type = 0;
-
-	bgp_policy_object_drop(&asked);
-	aspath_unintern(&aspath);
-
-	return rmr == RMAP_PERMITMATCH;
+	return chain && bgp_policy_ask_suppress(chain, table->afi, table->safi, bgp, pi);
 }
 
 /** Test whether the aggregation has suppressed this path or not. */
@@ -10541,10 +10327,10 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 		 * no need to re-install it again.
 		 */
 		attr = bgp_attr_aggregate_intern(bgp, origin, aspath, community, ecommunity,
-						 lcommunity, aggregate, atomic_aggregate, p);
+						 lcommunity, aggregate, atomic_aggregate, p, safi);
 		if (!attr) {
 			/*
-			 * The aggregate's route-map denies the summary: the
+			 * The aggregate's policy rejects the summary: the
 			 * summary leaves, the contributors it suppressed come
 			 * back (bgp_aggregate_delete()).
 			 */
@@ -11582,7 +11368,6 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 	struct attr *new_attr;
 	struct aspath *aspath;
 	afi_t afi;
-	route_map_result_t ret;
 	struct bgp_redist *red;
 	struct interface *ifp;
 
@@ -11689,29 +11474,13 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 		if (red->redist_metric_flag)
 			attr.med = red->redist_metric;
 
-		/* Apply route-map. */
-		if (red->rmap.name) {
-			struct bgp_policy_object asked;
-
-			bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, &attr);
-			asked.path.type = type;
-
-			SET_FLAG(bgp->peer_self->rmap_type,
-				 PEER_RMAP_TYPE_REDISTRIBUTE);
-
-			ret = route_map_apply(bgp_rmap_map(&red->rmap), p, &asked.path);
-
-			bgp->peer_self->rmap_type = 0;
-
-			if (ret == RMAP_DENYMATCH) {
-				bgp_policy_object_drop(&asked);
-				bgp_attr_flush(&attr);
-				aspath_unintern(&aspath);
-				bgp_redistribute_delete(bgp, p, type, instance);
-				return;
-			}
-			rmap_extra.srte_color = asked.extra.srte_color;
-			bgp_policy_object_take(&asked, &attr);
+		if (red->rmap.name &&
+		    !bgp_policy_ask_made(bgp_rmap_chain(&red->rmap), afi, SAFI_UNICAST, bgp, p,
+					 type, &attr, &rmap_extra.srte_color)) {
+			bgp_attr_flush(&attr);
+			aspath_unintern(&aspath);
+			bgp_redistribute_delete(bgp, p, type, instance);
+			return;
 		}
 
 		if (bgp_in_graceful_shutdown(bgp))
@@ -15050,10 +14819,10 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 					continue;
 			}
 			if (type == bgp_show_type_prefix_list) {
-				struct prefix_list *plist = output_arg;
+				struct policy_config *list = output_arg;
 
-				if (prefix_list_apply(plist, dest_p)
-				    != PREFIX_PERMIT)
+				if (!list->prefixes.set ||
+				    !policy_prefix_set_match(list->prefixes.set, dest_p, false))
 					continue;
 			}
 			if (type == bgp_show_type_access_list) {
@@ -15070,17 +14839,9 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				    != AS_FILTER_PERMIT)
 					continue;
 			}
-			if (type == bgp_show_type_route_map) {
-				struct route_map *rmap = output_arg;
-				struct bgp_policy_object asked;
-				route_map_result_t ret;
-
-				bgp_policy_object_make(&asked, dest, pi, pi->peer, NULL, pi->attr);
-				ret = route_map_apply(rmap, dest_p, &asked.path);
-				bgp_policy_object_drop(&asked);
-				if (ret == RMAP_DENYMATCH)
-					continue;
-			}
+			if (type == bgp_show_type_route_map &&
+			    !bgp_policy_ask_path(output_arg, afi, safi, dest, pi))
+				continue;
 			if (type == bgp_show_type_neighbor
 			    || type == bgp_show_type_flap_neighbor
 			    || type == bgp_show_type_damp_neighbor) {
@@ -15125,18 +14886,11 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				if (!picomm || !community_cmp(picomm, com))
 					continue;
 			}
-			if (type == bgp_show_type_community_list) {
-				struct community_list *list = output_arg;
-
-				if (!community_list_match(picomm, list))
-					continue;
-			}
-			if (type == bgp_show_type_community_list_exact) {
-				struct community_list *list = output_arg;
-
-				if (!community_list_exact_match(picomm, list))
-					continue;
-			}
+			if ((type == bgp_show_type_community_list ||
+			     type == bgp_show_type_community_list_exact) &&
+			    !bgp_policy_community_list_has(output_arg, pi->attr,
+							   type == bgp_show_type_community_list_exact))
+				continue;
 			if (type == bgp_show_type_lcommunity) {
 				struct lcommunity *lcom = output_arg;
 
@@ -15156,23 +14910,11 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 					    lcom))
 					continue;
 			}
-			if (type == bgp_show_type_lcommunity_list) {
-				struct community_list *list = output_arg;
-
-				if (!lcommunity_list_match(
-					    bgp_attr_get_lcommunity(pi->attr),
-					    list))
-					continue;
-			}
-			if (type
-			    == bgp_show_type_lcommunity_list_exact) {
-				struct community_list *list = output_arg;
-
-				if (!lcommunity_list_exact_match(
-					    bgp_attr_get_lcommunity(pi->attr),
-					    list))
-					continue;
-			}
+			if ((type == bgp_show_type_lcommunity_list ||
+			     type == bgp_show_type_lcommunity_list_exact) &&
+			    !bgp_policy_community_list_has(output_arg, pi->attr,
+							   type == bgp_show_type_lcommunity_list_exact))
+				continue;
 			if (type == bgp_show_type_lcommunity_all) {
 				if (!bgp_attr_get_lcommunity(pi->attr))
 					continue;
@@ -16210,14 +15952,14 @@ static int bgp_show_lcommunity_list(struct vty *vty, struct bgp *bgp,
 				    const char *lcom, bool exact, afi_t afi,
 				    safi_t safi, bool uj)
 {
-	struct community_list *list;
+	struct policy_config *list;
 	uint16_t show_flags = 0;
 
 	if (uj)
 		SET_FLAG(show_flags, BGP_SHOW_OPT_JSON);
 
 
-	list = community_list_lookup(LARGE_COMMUNITY_LIST_MASTER, lcom);
+	list = bgp_policy_community_list_find(lcom, true, exact);
 	if (list == NULL) {
 		vty_out(vty, "%% %s is not a valid large-community-list name\n",
 			lcom);
@@ -16589,6 +16331,7 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 	enum rpki_states rpki_target_state = RPKI_NOT_BEING_USED;
 	struct bgp_aspa_show_filter aspa_filter = {};
 	/* the version filter's threshold: table versions are 64 bit */
+	BGP_POLICY_SHOWN shown = NULL;
 	uint64_t min_version = 0;
 	struct prefix p;
 
@@ -16658,12 +16401,12 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 
 	if (argv_find(argv, argc, "community-list", &idx)) {
 		const char *clist_number_or_name = argv[++idx]->arg;
-		struct community_list *list;
+		struct policy_config *list;
 
 		if (argv_find(argv, argc, "exact-match", &idx))
 			match_p = 1;
 
-		list = community_list_lookup(COMMUNITY_LIST_MASTER, clist_number_or_name);
+		list = bgp_policy_community_list_find(clist_number_or_name, false, match_p);
 		if (list == NULL) {
 			vty_out(vty, "%% %s community-list not found\n",
 				clist_number_or_name);
@@ -16679,10 +16422,11 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 
 	if (argv_find(argv, argc, "filter-list", &idx)) {
 		const char *filter = argv[++idx]->arg;
-		struct as_list *as_list;
+		struct policy_object *as_list;
 
-		as_list = as_list_lookup(filter);
-		if (as_list == NULL) {
+		/* a struct as_list, whose first member it is */
+		as_list = policy_object_find(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY, filter);
+		if (!as_list || !as_list->present) {
 			vty_out(vty, "%% %s AS-path access-list not found\n",
 				filter);
 			return CMD_WARNING;
@@ -16694,9 +16438,9 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 
 	if (argv_find(argv, argc, "prefix-list", &idx)) {
 		const char *prefix_list_str = argv[++idx]->arg;
-		struct prefix_list *plist;
+		struct policy_config *plist;
 
-		plist = prefix_list_lookup(afi, prefix_list_str);
+		plist = policy_config_find(POLICY_PREFIXES, prefix_list_str);
 		if (plist == NULL) {
 			vty_out(vty, "%% %s prefix-list not found\n",
 				prefix_list_str);
@@ -16723,17 +16467,16 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 	}
 
 	if (argv_find(argv, argc, "route-map", &idx)) {
-		const char *rmap_str = argv[++idx]->arg;
-		struct route_map *rmap;
+		const char *policy = argv[++idx]->arg;
 
-		rmap = route_map_lookup_by_name(rmap_str);
-		if (!rmap) {
-			vty_out(vty, "%% %s route-map not found\n", rmap_str);
+		if (!policy_config_find(POLICY_STATEMENT, policy)) {
+			vty_out(vty, "%% %s policy not found\n", policy);
 			return CMD_WARNING;
 		}
 
 		sh_type = bgp_show_type_route_map;
-		output_arg = rmap;
+		shown = bgp_policy_shown(policy);
+		output_arg = shown;
 	}
 
 	if (argv_find(argv, argc, "rpki", &idx)) {
@@ -18011,12 +17754,13 @@ static void show_adj_route_header(struct vty *vty, struct peer *peer,
 }
 
 static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table *table, afi_t afi,
-			   safi_t safi, enum bgp_show_adj_route_type type, const char *rmap_name,
+			   safi_t safi, enum bgp_show_adj_route_type type, const char *policy,
 			   json_object *json, json_object *json_ar, uint16_t show_flags,
 			   int *header1, int *header2, char *rd_str, const struct prefix *match,
 			   unsigned long *output_count, unsigned long *filtered_count,
 			   unsigned long *paths_count)
 {
+	BGP_POLICY_SHOWN shown = bgp_policy_shown(policy);
 	struct bgp_adj_in *ain = NULL;
 	struct bgp_adj_out *adj = NULL;
 	struct bgp_dest *dest;
@@ -18109,7 +17853,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 			 */
 			bgp_attr_working_copy(&asked, ain->attr);
 			route_filtered = bgp_input_policy_denies(peer, dest, ain, &asked, afi,
-								 safi, rmap_name);
+								 safi, shown);
 			bgp_attr_working_copy_drop(&asked);
 			if (type == bgp_show_adj_route_filtered && !route_filtered) {
 				bgp_attr_working_copy_drop(&attr);
@@ -18120,7 +17864,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 				(*filtered_count)++;
 			ret = RMAP_PERMIT;
 		} else
-			ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi, rmap_name);
+			ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi, shown);
 
 		if (ret != RMAP_DENY) {
 			show_adj_route_header(vty, peer, table, header1,
@@ -18210,7 +17954,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 					bgp_dest_get_prefix(dest);
 				bgp_attr_working_copy(&asked, ain->attr);
 				route_filtered = bgp_input_policy_denies(peer, dest, ain, &asked,
-									 afi, safi, rmap_name);
+									 afi, safi, shown);
 				bgp_attr_working_copy_drop(&asked);
 				ret = route_filtered ? RMAP_DENY : RMAP_PERMIT;
 
@@ -18270,7 +18014,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 
 					bgp_attr_working_copy(&attr, adj->attr);
 					ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi,
-								  rmap_name);
+								  shown);
 
 					if (ret == RMAP_DENY) {
 						(*filtered_count)++;
