@@ -1152,8 +1152,11 @@ def test_an_action_behind_one_that_goes_on(one, two, family, text):
     (why,) = refusals(a_map(*both), use)
     assert text in why
     # the first one ends the walk
-    both = [entry(match=[("frr-route-map:match-tag", {"tag": 1})], sets=[one]), both[1]]
-    convert(a_map(*both), use)
+    ends = entry(match=[("frr-route-map:match-tag", {"tag": 1})], sets=[one])
+    convert(a_map(ends, both[1]), use)
+    # and the one that goes on stands behind it
+    goes_on = entry(20, sets=[two], **{"exit-policy": "next"})
+    convert(a_map(ends, goes_on, entry(30)), use)
 
 
 @pytest.mark.parametrize(
@@ -1179,8 +1182,8 @@ def test_the_next_hop_that_an_entry_before_set(asked):
     convert(guard_lists(), a_map(*entries), use)
 
 
-NO_COMMUNITY = (BGP + "set-extcommunity-none", {BGP + "extcommunity-none": True})
 L3VNI = (BGP + "set-evpn-l3vni", {BGP + "evpn-l3vni": 5010})
+NO_COMMUNITY = (BGP + "set-extcommunity-none", {BGP + "extcommunity-none": True})
 
 
 @pytest.mark.parametrize(
@@ -1200,6 +1203,9 @@ def test_the_encapsulation_that_goes_with_the_communities(later):
     (why,) = refusals(a_map(first, later), use)
     assert "the encapsulation that goes with the extended communities" in why
     convert(a_map(later), use)
+    # the first one ends the walk
+    ends = entry(match=[("frr-route-map:match-tag", {"tag": 1})], sets=[NO_COMMUNITY])
+    convert(a_map(ends, later), use)
     if "set-action" in later:
         (why,) = refusals(a_map(entry(sets=[NO_COMMUNITY, L3VNI])), use)
         assert "the encapsulation that goes with the extended communities" in why
@@ -1276,8 +1282,24 @@ TYPE_PREFIX = (BGP + "evpn-route-type", {BGP + "evpn-route-type": "prefix"})
         (
             [],
             [
+                L3VNI,
+                (BGP + "set-evpn-rt5-mpls-label", {BGP + "evpn-rt5-mpls-label": 300}),
+            ],
+            "two changes of one label",
+        ),
+        (
+            [],
+            [
                 (BGP + "as-path-exclude", {BGP + "exclude-as-path": "all"}),
                 (BGP + "as-path-prepend", {BGP + "last-as": 2}),
+            ],
+            "behind the exclude of all",
+        ),
+        (
+            [],
+            [
+                (BGP + "as-path-exclude", {BGP + "exclude-as-path": "all"}),
+                (BGP + "as-path-replace", {BGP + "replace-as-path": "65003"}),
             ],
             "behind the exclude of all",
         ),
@@ -1291,6 +1313,27 @@ def test_an_entry_that_the_schema_does_not_take(match, sets, text):
     # each alone stands
     for one in [entry(match=[m]) for m in match] + [entry(sets=[s]) for s in sets]:
         convert(guard_lists(), a_map(one), bound(family=family))
+
+
+def test_a_list_beside_the_interface_of_a_neighbor():
+    use = bound()
+    bgp = use[VRF][0]["frr-bgp:bgp"]
+    bgp["interface-neighbor"] = [{"interface": "eth7", "remote-as": 65002}]
+    match = [
+        (BGP + "ip-route-source", {BGP + "list-name": "A4"}),
+        (BGP + "peer", {BGP + "peer-interface": "eth7"}),
+    ]
+    (why,) = refusals(guard_lists(), a_map(entry(match=match)), use)
+    assert "two conditions on the neighbor" in why
+    convert(guard_lists(), a_map(entry(match=match[1:])), use)
+
+
+def test_two_conditions_that_a_route_can_have():
+    vni = (BGP + "evpn-l3vni", {BGP + "evpn-l3vni": 5010})
+    convert(a_map(entry(match=[vni, TYPE_PREFIX])), bound(family="l2vpn-evpn"))
+    hop = ("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"})
+    link = ("frr-route-map:interface", {"interface": "eth0"})
+    convert(guard_lists(), a_map(entry(match=[hop, link])), originated())
 
 
 def test_no_community_of_a_list_is_left_behind_none():
