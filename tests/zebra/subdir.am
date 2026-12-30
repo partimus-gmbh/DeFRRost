@@ -1550,7 +1550,7 @@ tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port
 	-Wl,--wrap=evpn_lease_reader_ask -Wl,--wrap=zfdb_br_owed \
 	-Wl,--wrap=zebra_evpn_es_evi_left -Wl,--wrap=zevpn_dp_picture_closed \
 	-Wl,--wrap=zebra_if_bond_lacp -Wl,--wrap=zebra_if_admin_started \
-	-Wl,--wrap=cmd_init_config_callbacks \
+	-Wl,--wrap=cmd_init_config_callbacks -Wl,--wrap=zebra_if_marks \
 	-Wl,--wrap=zebra_evpn_mh_dp_es_of -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=zebra_evpn_hosts_read_ahead \
 	-Wl,--wrap=zebra_evpn_mh_dp_es_changed -Wl,--wrap=zebra_evpn_es_signal_run

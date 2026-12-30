@@ -328,6 +328,16 @@ struct zebra_if_lacp __wrap_zebra_if_bond_lacp(const struct zebra_if *bond_port)
 	return bond_lacp;
 }
 
+/* What the port and its links have of an earlier zebra: nothing, until a case has it otherwise */
+static struct zebra_if_marks port_marks;
+
+__typeof__(zebra_if_marks) __wrap_zebra_if_marks;
+
+struct zebra_if_marks __wrap_zebra_if_marks(const struct zebra_if *bond_port)
+{
+	return port_marks;
+}
+
 /* zebra has read the links that are there */
 static bool links_read;
 
@@ -2465,7 +2475,10 @@ static void stop_rows(void)
 	check_stop("stop: and is told again", "not held, up, file");
 	es->hold.no_lacp = true;
 
+	/* it served for a zebra before this one, and whether it has a row is not read yet */
+	port_marks.served = true;
 	late_begins(L_FROM_SINGLE_ACTIVE);
+	es = port->es_info.es;
 	peer(1, false);
 	check_stop("stop: nobody else has the segment, and zebra need not be asked",
 		   "not held, up, no file");
@@ -2474,6 +2487,10 @@ static void stop_rows(void)
 	check_form("stop: its VLAN is open", "closed, locked, whole");
 
 	zebra_evpn_mh_leave_asked();
+	check_stop("stop: the script waits for a port that is not read yet", "not held, up, file");
+	es->hold.looked = true;
+	zebra_evpn_es_hold_run(es);
+	port_marks.served = false;
 	check_stop("stop: the port is given up, and announced until it is closed",
 		   "held, up, file");
 	check_form("stop: its VLANs close", "closed, locked");
@@ -2489,6 +2506,12 @@ static void stop_rows(void)
 
 	configure(false, false);
 	check_stop("stop: all nodes serve it now, and the host sends here", "held, waits, file");
+	port_marks.served = true;
+	late_attach(&esi);
+	es = port->es_info.es;
+	check_stop("stop: a segment comes to a port that served, while the script waits",
+		   "not held, up, file");
+	port_marks.served = false;
 	late_attach(&esi);
 	es = port->es_info.es;
 	check_stop("stop: a segment that comes while the script waits", "held, waits, file");
@@ -2531,8 +2554,12 @@ static void stop_rows(void)
 	late_attach(&esi);
 	check_stop("stop: a segment that comes when the script has gone on",
 		   "not held, up, no file");
+	zebra_evpn_mh_leave_asked();
+	check_stop("stop: another request, and it is given up too", "held, up, file");
+	pass_ends();
+	check_stop("stop: it was seen closed too", "held, down, file");
 	zebra_evpn_mh_leave_ends();
-	check_stop("stop: zebra ends", "not held, up, no file");
+	check_stop("stop: zebra ends", "held, down, no file");
 
 	peer(1, false);
 	settle();

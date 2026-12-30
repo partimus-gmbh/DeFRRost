@@ -33,6 +33,7 @@ CASES = [
     "fault: the script goes on while a port is open",
     "fault: a port is given up, and its host is not told",
     "fault: a port that one node serves is kept, as its host is not told",
+    "fault: the script goes on beside a port that is not read yet",
     "fault: a link without LACP goes down, and nobody asked",
     "fault: a link with LACP goes down, and nobody asked",
     "fault: a port is held that is never to be",

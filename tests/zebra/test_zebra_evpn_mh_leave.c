@@ -38,6 +38,7 @@ enum fault {
 	FAULT_NOBODY_COMES_BACK,
 	FAULT_OLD_FILE_LEFT,
 	FAULT_LATE_NOT_SAID,
+	FAULT_SECOND_TAKES_UP_NOTHING,
 	FAULT_MAX,
 };
 
@@ -61,6 +62,8 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_NOBODY_COMES_BACK] = "fault: nobody looks when the time is over",
 	[FAULT_OLD_FILE_LEFT] = "fault: the file of an earlier zebra is left",
 	[FAULT_LATE_NOT_SAID] = "fault: the script goes on, and a segment is still given up",
+	[FAULT_SECOND_TAKES_UP_NOTHING] =
+		"fault: a second request leaves what came behind the first one",
 };
 
 static enum fault fault;
@@ -73,10 +76,13 @@ static struct zevpn_leave_answer step(struct zevpn_leave *leave, enum zevpn_leav
 
 	if (fault == FAULT_NOT_HEARD && event == ZEVPN_LEAVE_EV_ASKED)
 		event = ZEVPN_LEAVE_EV_LOOK;
+	if (fault == FAULT_SECOND_TAKES_UP_NOTHING && event == ZEVPN_LEAVE_EV_ASKED &&
+	    before.until && !before.ended) {
+		leave->until = now + ZEVPN_LEAVE_LIMIT;
+		event = ZEVPN_LEAVE_EV_LOOK;
+	}
 	if (fault == FAULT_NO_LIMIT && before.until)
 		leave->until = now + ZEVPN_LEAVE_LIMIT;
-	if (fault == FAULT_FILE_GOES_BEFORE_THE_PORTS && event == ZEVPN_LEAVE_EV_ASKED)
-		leave->over = !facts.owed;
 	if (fault == FAULT_FILE_GOES_WHILE_OWED)
 		facts.owed = false;
 	if (fault == FAULT_FILE_STAYS)
@@ -99,6 +105,9 @@ static struct zevpn_leave_answer step(struct zevpn_leave *leave, enum zevpn_leav
 
 	answer = zevpn_leave_step(leave, event, &facts, now);
 
+	if (fault == FAULT_FILE_GOES_BEFORE_THE_PORTS && event == ZEVPN_LEAVE_EV_ASKED &&
+	    !before.ended)
+		leave->over = !facts.owed;
 	if (fault == FAULT_LIMIT_FROM_THE_FIRST && event == ZEVPN_LEAVE_EV_ASKED && before.until &&
 	    !before.ended) {
 		leave->until = before.until;
@@ -128,6 +137,7 @@ struct node {
 	bool there;    /* the file */
 	bool given_up; /* what the ports do */
 	bool wanted, owed;
+	bool missed; /* a segment came when no script waited: it is not given up */
 	/* the second account: ticks since the last request, and whether all was given up since */
 	uint8_t asked_ago;
 	bool was_done;
@@ -143,6 +153,7 @@ enum event {
 	EV_NOT_WANTED,
 	EV_OWED,
 	EV_NOT_OWED,
+	EV_CAME,
 	EV_MAX,
 };
 
@@ -173,16 +184,24 @@ static bool node_leaves(const struct node *n)
 	return n->asked_ago < LIMIT;
 }
 
-static bool node_does(struct node *n, enum zevpn_leave_op op, const struct way *way)
+static bool node_does(struct node *n, const struct zevpn_leave_answer *answer,
+		      const struct way *way)
 {
-	switch (op) {
+	const bool more = n->missed && !answer->late;
+
+	switch (answer->op) {
 	case ZEVPN_LEAVE_TELL_PORTS:
 		if (fault == FAULT_PORTS_NOT_TOLD && node_leaves(n))
 			return true;
 		if (fault == FAULT_PORTS_NOT_GIVEN_BACK && !node_leaves(n))
 			return true;
+		/* what is given up already stays so with another request */
+		if (!n->given_up || !node_leaves(n))
+			n->owed = !node_leaves(n) || !way->at_once;
+		else if (more)
+			n->owed |= !way->at_once;
 		n->given_up = node_leaves(n);
-		n->owed = !n->given_up || !way->at_once;
+		n->missed &= !more;
 		return true;
 	case ZEVPN_LEAVE_WRITE:
 		check(n->wanted || node_leaves(n), "a file, and nobody can take over");
@@ -223,12 +242,12 @@ static void node_acts(struct node *n, enum zevpn_leave_event event, const struct
 		facts = (struct zevpn_leave_facts){ .wanted = n->wanted, .owed = n->owed };
 		if (!node_leaves(n))
 			n->was_done = false;
-		else if (n->given_up && !n->owed && !was_ended)
+		else if (n->given_up && !n->owed && !n->missed && !was_ended)
 			n->was_done = true;
 		answer = step(&leave, event, facts, now);
 		if (answer.op == ZEVPN_LEAVE_NOTHING || failed)
 			break;
-		event = node_does(n, answer.op, way) ? ZEVPN_LEAVE_EV_DONE : ZEVPN_LEAVE_EV_FAILED;
+		event = node_does(n, &answer, way) ? ZEVPN_LEAVE_EV_DONE : ZEVPN_LEAVE_EV_FAILED;
 		if (++ops > OPS) {
 			check(false, "the step comes to no end");
 			break;
@@ -254,6 +273,7 @@ static void node_acts(struct node *n, enum zevpn_leave_event event, const struct
 		check(answer.look_at || !leave.until, "a time that nobody waits for");
 		check(node_leaves(n) || !answer.look_at || n->refused,
 		      "somebody comes for nothing");
+		check(!n->missed || answer.late, "the script waits, and not for all segments");
 	}
 	check(answer.late == (n->ended || (node_leaves(n) && n->was_done)),
 	      "whether the script waits is said wrong");
@@ -277,8 +297,10 @@ static bool node_event(struct node *n, enum event ev, const struct way *way)
 	switch (ev) {
 	case EV_ASKED:
 		event = ZEVPN_LEAVE_EV_ASKED;
-		if (!n->ended)
+		if (!n->ended) {
 			n->asked_ago = 0;
+			n->was_done = false;
+		}
 		break;
 	case EV_ENDS:
 		if (n->ended)
@@ -303,6 +325,11 @@ static bool node_event(struct node *n, enum event ev, const struct way *way)
 	case EV_OWED:
 	case EV_NOT_OWED:
 		n->owed = ev == EV_OWED;
+		break;
+	case EV_CAME:
+		if (!node_leaves(n) || !n->was_done)
+			return false;
+		n->missed = true;
 		break;
 	case EV_LOOK:
 	case EV_MAX:
@@ -329,10 +356,11 @@ static uint32_t pack(const struct node *n)
 	key = key * 2 + n->owed;
 	key = key * (NOT_ASKED + 1) + n->asked_ago;
 	key = key * 2 + n->was_done;
+	key = key * 2 + n->missed;
 	return key * 2 + n->refused;
 }
 
-#define KEYS   ((LIMIT + 2) * 4 * 2 * 2 * 2 * 3 * 2 * 2 * 2 * 2 * (NOT_ASKED + 1) * 2 * 2)
+#define KEYS   ((LIMIT + 2) * 4 * 2 * 2 * 2 * 3 * 2 * 2 * 2 * 2 * (NOT_ASKED + 1) * 2 * 2 * 2)
 #define STATES 20000
 
 static bool known[KEYS];
@@ -355,8 +383,9 @@ static void found(const struct node *n)
 /* Every state and every event, behind each of them every way. False: a check failed. */
 static bool search(bool tells)
 {
-	static const char *const names[EV_MAX] = { "look",   "asked",	   "ends", "tick",
-						   "wanted", "not wanted", "owed", "not owed" };
+	static const char *const names[EV_MAX] = { "look", "asked",    "ends",
+						   "tick", "wanted",   "not wanted",
+						   "owed", "not owed", "another segment comes" };
 	const struct node begins[] = {
 		{ .asked_ago = NOT_ASKED, .owed = true },
 		/* the file of an earlier zebra */

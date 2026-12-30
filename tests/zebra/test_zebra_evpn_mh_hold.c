@@ -43,6 +43,7 @@ enum fault {
 	FAULT_LEFT_WHILE_OPEN,
 	FAULT_GIVEN_UP_UNTOLD,
 	FAULT_ONE_NODE_KEPT,
+	FAULT_UNKNOWN_IS_LEFT,
 	/* how */
 	FAULT_DOWN_WITHOUT_LACP,
 	FAULT_DOWN_IN_PLACE_OF_LACP,
@@ -98,6 +99,7 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_GIVEN_UP_UNTOLD] = "fault: a port is given up, and its host is not told",
 	[FAULT_ONE_NODE_KEPT] =
 		"fault: a port that one node serves is kept, as its host is not told",
+	[FAULT_UNKNOWN_IS_LEFT] = "fault: the script goes on beside a port that is not read yet",
 	[FAULT_DOWN_WITHOUT_LACP] = "fault: a link without LACP goes down, and nobody asked",
 	[FAULT_DOWN_IN_PLACE_OF_LACP] = "fault: a link with LACP goes down, and nobody asked",
 	[FAULT_NONE_HOLDS] = "fault: a port is held that is never to be",
@@ -185,6 +187,8 @@ struct node {
 	/* looked: the running zebra has read which rows the links have */
 	uint8_t runs, ready, looked, uplinks, word;
 	uint8_t asked, late;
+	/* a port says that the script has to wait, so it does not go on */
+	uint8_t waits;
 	/* what the step remembers, since as an age in ticks */
 	uint8_t since_set, since, old, cut_off, returned, over;
 	/* in ticks from now, the time that the step has named */
@@ -365,6 +369,8 @@ static struct zevpn_hold_wish port_step(struct zevpn_hold *hold, const struct ze
 	}
 	if (fault == FAULT_LEFT_WHILE_OPEN)
 		wish.left |= facts->open;
+	if (fault == FAULT_UNKNOWN_IS_LEFT)
+		wish.left |= !wish.known;
 	if (fault == FAULT_NEVER_LEFT)
 		wish.left &= !hold->given_up;
 	if (fault == FAULT_ECHO && wish.says == ZAPI_EVPN_ES_WAITS)
@@ -457,7 +463,7 @@ static void node_dies(struct node *n)
 		port_forgets(p);
 		p->owes = port_shut(p) || !p->mark || p->held;
 	}
-	n->runs = n->ready = n->looked = n->word = n->asked = n->late = false;
+	n->runs = n->ready = n->looked = n->word = n->asked = n->late = n->waits = false;
 	n->since_set = n->since = n->old = n->cut_off = n->returned = n->over = false;
 	n->waited = n->wait_over = n->was_returned = false;
 	n->look = NO_LOOK;
@@ -515,9 +521,13 @@ static void port_check(const struct node *n, const struct port *p,
 	const bool held = port_is_held(n, p);
 	/* a link that is down lets nothing out either */
 	const bool open = p->open && !p->down;
+	/* the stop gives it up as soon as it is known */
+	const bool to_give = n->asked && !n->late && p->other && port_gives(p);
 
 	if (!wish->known) {
-		check(wish->left, "the script waits for a port that serves nothing");
+		check(wish->left == !to_give,
+		      to_give ? "the script does not wait for a port that nobody knows yet"
+			      : "the script waits for a port that is not given up");
 		check(wish->says == ZAPI_EVPN_ES_DOWN || (p->mark && !p->held),
 		      "a port is announced that nobody knows to serve");
 		check(wish->says == ZAPI_EVPN_ES_UP || !p->mark || p->held || port_shut(p),
@@ -616,6 +626,7 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 
 	node_accounts(n);
 	look_at = node_step(&node, facts);
+	n->waits = false;
 
 	for (unsigned int i = 0; i < PORTS; i++) {
 		struct port *p = &n->ports[i];
@@ -678,6 +689,7 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 		p->served = hold.served && hold.served == node.wait;
 		p->given_up = hold.given_up;
 		said[i] = wish.says;
+		n->waits |= !wish.left;
 	}
 	check(node.over == n->wait_over || node_cut(n), "the wait is over at the wrong time");
 	check(!look_at || look_at > now, "a time that is over");
@@ -810,8 +822,14 @@ static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 		n->late = false;
 		break;
 	case EV_LATE:
-		if (!n->asked || n->late)
+		if (!n->asked || n->late || n->waits)
 			return false;
+		for (unsigned int i = 0; i < PORTS; i++) {
+			const struct port *p = &n->ports[i];
+
+			check(p->gave || !p->other || !port_gives(p),
+			      "the script goes on, and a port stays that another node serves");
+		}
 		n->late = true;
 		break;
 	case EV_NO_STOP:

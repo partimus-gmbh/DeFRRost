@@ -31,6 +31,7 @@ CASES = [
     "fault: nobody looks when the time is over",
     "fault: the file of an earlier zebra is left",
     "fault: the script goes on, and a segment is still given up",
+    "fault: a second request leaves what came behind the first one",
 ]
 
 for case in CASES:
