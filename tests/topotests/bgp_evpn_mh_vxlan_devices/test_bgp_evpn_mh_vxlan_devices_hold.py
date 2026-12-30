@@ -11,7 +11,6 @@ gives the sign itself, by a filter at the port of leaf2.
 """
 
 import os
-import re
 import sys
 import time
 
@@ -26,14 +25,18 @@ from lib import topotest  # noqa: E402
 from lib.mgmt_edit import config_loads_ok  # noqa: E402
 
 from mh_devices_common import (
-    ES_IF,
     ES_LEAVES,
     LEAVES,
     running,
     start,
     stop,
 )  # noqa: E402
-from mh_host_common import HOST_BOND, flows_to_host, host_bond  # noqa: E402
+from mh_host_common import (  # noqa: E402
+    flows_to_host,
+    host_bond,
+    host_sends,
+    lacp_rate,
+)
 from mh_leaf_common import entry_mode, leaf2_serves, set_delay  # noqa: E402
 from mh_port_down_common import member  # noqa: E402
 
@@ -41,7 +44,6 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # what the port sends by LACP: not synchronized, not collecting, not distributing
 SIGN = "pref 900 protocol 0x8809 matchall action pedit munge offset 18 u8 set 0 retain 0x38"
-DISTRIBUTING = 0x20
 
 
 def setup_module(mod):
@@ -67,30 +69,6 @@ def _sign(leaf, on):
         leaf.cmd_raises("tc filter add dev %s egress %s" % (dev, SIGN))
     else:
         leaf.cmd_raises("tc filter del dev %s egress pref 900" % dev)
-
-
-def _host_sends(leaf):
-    "What the host says of itself in LACP on the link to leaf."
-    text = leaf.cmd_raises("cat /proc/net/bonding/%s" % ES_IF)
-    state = re.search(r"details partner lacp pdu:.*?port state: (\d+)", text, re.S)
-    return bool(int(state.group(1)) & DISTRIBUTING)
-
-
-def _rate(node, dev, rate):
-    node.cmd_raises("ip link set %s down" % dev)
-    node.cmd_raises("ip link set %s type bond lacp_rate %s" % (dev, rate))
-    node.cmd_raises("ip link set %s up" % dev)
-
-
-def _rates(rate):
-    _rate(running().gears["hm"], HOST_BOND, rate)
-    for name in ES_LEAVES:
-        _rate(running().gears[name], ES_IF, rate)
-    for name in ES_LEAVES:
-        leaf = running().gears[name]
-        topotest.expect_within(
-            lambda leaf=leaf: _host_sends(leaf), True, 60, "the host sends by " + name
-        )
 
 
 def _port_returns(leaf):
@@ -120,9 +98,9 @@ def test_the_port_counts_when_the_host_takes_frames():
 @pytest.fixture
 def slow():
     "The host asks for a frame each 30 s, which is what Linux does unless it is told otherwise."
-    _rates("slow")
+    lacp_rate("slow")
     yield
-    _rates("fast")
+    lacp_rate("fast")
 
 
 def test_a_slow_host_hears_of_it_in_time(slow):  # pylint: disable=unused-argument
@@ -134,7 +112,7 @@ def test_a_slow_host_hears_of_it_in_time(slow):  # pylint: disable=unused-argume
         _sign(leaf, not want)
         begin = time.monotonic()
         topotest.expect_within(
-            lambda want=want: _host_sends(leaf) == want, True, 5, "the host has heard"
+            lambda want=want: host_sends(leaf) == want, True, 5, "the host has heard"
         )
         topotest.logger.info("%s after %.2f s", want, time.monotonic() - begin)
 
