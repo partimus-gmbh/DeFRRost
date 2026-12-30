@@ -9,6 +9,7 @@
 #include "md5.h"
 #include "frrevent.h"
 #include "model_driven.h"
+#include "policy_file.h"
 #include "xref.h"
 #include "yang.h"
 
@@ -203,6 +204,7 @@ int mgmt_history_record_read(const char *path, const char *cmtid, struct lyd_nod
 			     char *errmsg, size_t errmsg_len)
 {
 	char buf[BUFSIZ], what[64];
+	struct policy_file_old old;
 	char *data = NULL;
 	size_t len;
 	LY_ERR err;
@@ -217,6 +219,12 @@ int mgmt_history_record_read(const char *path, const char *cmtid, struct lyd_nod
 	}
 	if (!data) {
 		snprintfrr(errmsg, errmsg_len, "%s could not be read: %m", what);
+		return -1;
+	}
+	if (policy_reader_ask(POLICY_TEXT_SECTION, data, len, &old) == POLICY_FILE_OLD_FORMAT) {
+		XFREE(MTYPE_TMP, data);
+		/* a record is not converted: it is of this node's own history */
+		policy_file_say(errmsg, errmsg_len, what, NULL, &old);
 		return -1;
 	}
 	err = lyd_parse_data_mem(ly_native_ctx, data, LYD_JSON,
