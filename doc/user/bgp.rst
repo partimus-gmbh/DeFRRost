@@ -3430,6 +3430,33 @@ So use LACP to the servers where you can. A bond that hears its server by LACP r
 second" in all it hears, so that the server learns of a hold in time, also with
 ``lacp_rate slow``.
 
+What a server loses, the worst of several runs with two PEs, a hold time of 9 seconds for BGP and
+links without transceivers. The stop is one of 5 seconds that zebra is asked for
+(:ref:`evpn-mh-stop-asked`), with the return behind it. The uplinks are away for 15 seconds.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Segment and server
+     - A stop
+     - No uplink
+   * - all-active, LACP, fast or slow
+     - 0 s of what it sends. To it 3.1 s of the broadcasts and 0.1 s of the rest
+     - 0.5 s of what it sends. To it 9 s of what the others send by this PE
+   * - port-active, LACP
+     - 1.3 s both ways
+     - 13.4 s both ways
+   * - port-active, ``active-backup``
+     - 0.6 s both ways
+     - 12 s both ways
+   * - single-active, with any value of ``link-hold``
+     - 0.3 s both ways
+     - 11.6 s both ways
+
+A PE without an uplink can tell its servers and not the other PEs. They miss it when its BGP
+sessions are over, and until then nobody serves a segment that one PE serves alone. So the hold
+time is most of the second column.
+
 ``show evpn es ESI`` has the line ``Link hold``: the setting, what it comes to at this port, for what
 the port is held, and for how long at most (in JSON ``linkHold``, ``linkHoldEffect``,
 ``linkHeldFor`` and ``linkHoldRemainingSec``, and ``linkNotHeldFor`` where the port would be held if
@@ -3555,8 +3582,8 @@ sets the link up when it starts. With some transceivers a link needs some second
 
 A stop that zebra is asked for
 """"""""""""""""""""""""""""""
-zebra can give the segments up while all daemons still run, so that nothing of the above is
-lost. ``SIGUSR2`` to zebra asks for that. The scripts of FRR do not send it: a script of
+zebra can give the segments up while all daemons still run, so that little of the above is
+lost (:ref:`evpn-mh-link-hold` has numbers). ``SIGUSR2`` to zebra asks for that. The scripts of FRR do not send it: a script of
 your own that stops all daemons can. For each segment that another PE serves too:
 
 - **All-active, with LACP** or with ``link-hold admin-down``: the server is told to use its other
@@ -3582,7 +3609,7 @@ The ports stay held while FRR is stopped, and the next zebra lets the servers ba
 :ref:`evpn-mh-startup-delay`. If this PE is elected again the broadcasts of the overlay do not reach
 the servers of an all-active segment for about 3 seconds then, as behind a boot: the PE that comes
 back waits that long before it forwards them (RFC 7432). When no stop comes within 10 seconds the PE serves its segments
-again. When zebra alone ends nothing is given up. ``show evpn es ESI`` has ``stop`` as what the
+again. Another request begins that time anew, and takes up what came since the one before. When zebra alone ends nothing is given up. ``show evpn es ESI`` has ``stop`` as what the
 port is held for, and what is still awaited (in JSON ``linkHoldAwaits``).
 
 .. _evpn-mh-lacp-up:
