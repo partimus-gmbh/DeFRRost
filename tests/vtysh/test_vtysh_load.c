@@ -44,6 +44,7 @@
 #include <time.h>
 
 #include "config_load.h"
+#include "policy_file.h"
 #include "printfrr.h"
 #include "vtysh/vtysh_load.h"
 
@@ -1297,6 +1298,49 @@ static bool check_input_whole(void)
 	return report("input", "one that holds a NUL byte is not loaded, any other is", hits);
 }
 
+/* What is said of an input that nobody gets, an old policy among them when it is refused */
+static bool check_input_refused(bool refuse_old)
+{
+#define OLD_INPUT "interface lo\nyang-config json\n{\"frr-route-map:lib\": {}}\n"
+	static const struct {
+		const char *data;
+		size_t len;
+		const char *why;
+		/* its refusal hangs on that of the old format */
+		bool old;
+	} cases[] = {
+		{ "", 0, NULL },
+		{ "interface lo\nyang-config json\n{\"frr-policy:policy\": {}}\n", 0, NULL },
+		{ "interface lo\n\0", 14,
+		  "Could not read the configuration file /etc/frr/frr.conf: it holds a NUL byte" },
+		{ OLD_INPUT, 0,
+		  "/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 3). Nothing of it was loaded.\n"
+		  "Convert it with: tools/bgp-convert/convert.py policy /etc/frr/frr.conf",
+		  .old = true },
+	};
+	unsigned long hits = 0;
+	char why[1024];
+
+	policy_reader_refuse_old(refuse_old);
+	for (size_t i = 0; i < array_size(cases); i++) {
+		const size_t len = cases[i].len ?: strlen(cases[i].data);
+		const bool want = cases[i].why && (!cases[i].old || refuse_old);
+		bool refused = vtysh_load_input_refused("/etc/frr/frr.conf", cases[i].data, len,
+							why, sizeof(why));
+
+		if (refused != want || (want && !strmatch(why, cases[i].why))) {
+			if (!hits)
+				printf("  first: case %zu\n", i);
+			hits++;
+		}
+	}
+	policy_reader_refuse_old(false);
+	return report("input",
+		      refuse_old ? "one with an old policy goes to nobody, and why is said"
+				 : "one with an old policy is loaded as long as none is refused",
+		      hits);
+}
+
 /* ------------------------------------------------------------------ */
 /* The commands before the file's lines                                */
 /* ------------------------------------------------------------------ */
@@ -1420,6 +1464,8 @@ int main(void)
 	ok &= check_order();
 	ok &= walk_read();
 	ok &= check_input_whole();
+	ok &= check_input_refused(false);
+	ok &= check_input_refused(true);
 	ok &= check_pre();
 	return ok ? 0 : 1;
 }
