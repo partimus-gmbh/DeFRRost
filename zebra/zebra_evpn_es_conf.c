@@ -233,6 +233,7 @@ static void es_conf_pass(void)
 		}
 	}
 	zebra_evpn_es_signal_confs();
+	zebra_evpn_es_hold_confs();
 
 	darr_free(steps);
 	darr_free(segments);
@@ -241,9 +242,11 @@ static void es_conf_pass(void)
 	darr_free(walk.entries);
 }
 
+/* arg: what the node sets for how a port is held */
 static int es_conf_load(const struct lyd_node *dnode, void *arg)
 {
 	struct zebra_es_conf *entry = darr_append(es_confs);
+	const enum zevpn_hold_method *node = arg;
 
 	memset(entry, 0, sizeof(*entry));
 	strlcpy(entry->name, yang_dnode_get_string(dnode, "name"), sizeof(entry->name));
@@ -256,16 +259,23 @@ static int es_conf_load(const struct lyd_node *dnode, void *arg)
 	entry->single_active = entry->port_active ||
 			       !strcmp(yang_dnode_get_string(dnode, "mode"), "single-active");
 	entry->disabled = !strcmp(yang_dnode_get_string(dnode, "admin-state"), "disable");
+	entry->link_hold = *node;
+	if (yang_dnode_exists(dnode, "link-hold"))
+		entry->link_hold = yang_dnode_get_enum(dnode, "link-hold");
 	return YANG_ITER_CONTINUE;
 }
 
 void zebra_evpn_es_conf_commit(const struct lyd_node *tree)
 {
+	static const char node_hold[] = "/frr-services:services/evpn/multihoming/link-hold";
+	enum zevpn_hold_method hold = ZEVPN_HOLD_LACP_OUT_OF_SYNC;
 	struct zebra_es_conf *before = es_confs;
 
 	es_confs = NULL;
+	if (tree && yang_dnode_exists(tree, node_hold))
+		hold = yang_dnode_get_enum(tree, node_hold);
 	if (tree)
-		yang_dnode_iterate(es_conf_load, NULL, tree,
+		yang_dnode_iterate(es_conf_load, &hold, tree,
 				   "/frr-services:services/ethernet-segment");
 	if (es_confs)
 		qsort(es_confs, darr_len(es_confs), sizeof(*es_confs), es_conf_cmp);

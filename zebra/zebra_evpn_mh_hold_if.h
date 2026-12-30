@@ -26,6 +26,8 @@ struct zevpn_dp_view;
 
 /* Of one segment at its port, zebra_evpn_mh_hold.h decides. Written here alone. */
 struct zebra_evpn_es_hold {
+	/* the setting that the last step went by */
+	enum zevpn_hold_method method;
 	/* the last answer of the kernel: the port is no bond that speaks LACP. None yet: it is */
 	bool no_lacp;
 	/* a pass over the filters has read the rows of each link, and what it saw */
@@ -48,6 +50,8 @@ extern void zebra_evpn_es_hold_begin(struct zebra_evpn_es *es, const struct zebr
 extern void zebra_evpn_es_hold_run(struct zebra_evpn_es *es);
 /* Something at the port or its links has changed: does it still speak LACP? */
 extern void zebra_evpn_es_hold_look(struct zebra_evpn_es *es, const struct zebra_if *port);
+/* What the segments are configured with was read anew: how their ports are held can be another way */
+extern void zebra_evpn_es_hold_confs(void);
 /* The segment leaves the port. */
 extern void zebra_evpn_es_hold_end(struct zebra_evpn_es *es);
 /* This node keeps the hosts off the port, by its links or with LACP */

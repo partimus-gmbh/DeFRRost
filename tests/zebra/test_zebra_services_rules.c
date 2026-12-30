@@ -219,6 +219,7 @@ static void not_built(const char *name, const char *json, const char *xpath)
 #define BUILT_SEGMENTS                                                                            \
 	SEG("s1", "01",                                                                           \
 	    SEG_AT("bond1") ",\"mode\":\"single-active\",\"admin-state\":\"disable\","            \
+			    "\"link-hold\":\"admin-down\","                                       \
 			    "\"df-election\":{\"preference\":5,\"algorithm\":\"preference\","     \
 			    "\"ac-influenced\":false,\"evi-range\":[{\"start\":1,\"end\":2}]}")   \
 	"," SEG("s2", "02",                                                                       \
@@ -247,7 +248,8 @@ static void not_built(const char *name, const char *json, const char *xpath)
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \
-			"\"receive\":\"strip-symmetric\"}",                                       \
+			"\"receive\":\"strip-symmetric\"},"                                       \
+			"\"multihoming\":{\"link-hold\":\"none\"}",                               \
 			"\"underlay-vrf\":\"underlay\","                                          \
 			"\"auto-domain-path-id\":{\"from-l3vni\":{\"local-admin\":1}},",          \
 			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\","     \
@@ -270,10 +272,6 @@ static const struct {
 	const char *json;
 	const char *xpath;
 } not_built_cases[] = {
-	{ "evpn/multihoming/link-hold", SVC("\"evpn\":{\"multihoming\":{\"link-hold\":\"none\"}}"),
-	  X_SVC "/evpn/multihoming/link-hold" },
-	{ "ethernet-segment/link-hold", SEGMENTS(SEG("s1", "01", ",\"link-hold\":\"none\"")),
-	  X_SVC "/ethernet-segment[name='s1']/link-hold" },
 	{ NULL },
 };
 

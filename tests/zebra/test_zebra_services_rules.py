@@ -10,7 +10,7 @@ class TestZebraServicesRules(frrtest.TestMultiOut):
 
 
 # the rows of zebra/zebra_services_model.c that are not built, in table order
-NOT_BUILT = ["evpn/multihoming/link-hold", "ethernet-segment/link-hold"]
+NOT_BUILT = []
 
 CASES = [
     "table: every node of configuration below the EVPN parts is in exactly one row",

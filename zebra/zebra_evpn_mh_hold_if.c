@@ -16,6 +16,7 @@
 #include "zebra/debug.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_admin_if.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
@@ -109,13 +110,21 @@ static void node_bell(void)
 	event_add_timer_msec(zrouter.master, node_timer, NULL, 0, &mhh.t_look);
 }
 
+/* What the operator has set for the segment, or for all of the node */
+static enum zevpn_hold_method hold_setting(const struct zebra_evpn_es *es)
+{
+	const struct zebra_es_conf *entry = zebra_evpn_es_conf_find(&es->esi);
+
+	return entry ? entry->link_hold : ZEVPN_HOLD_LACP_OUT_OF_SYNC;
+}
+
 /* What is to be done for the port, by what the kernel says now. Nothing is done yet. */
 static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct zebra_if *port)
 {
 	const struct zebra_if_marks marks = zebra_if_marks(port);
 	const bool asked = zebra_evpn_mh_leaves();
 	struct zevpn_hold_facts facts = {
-		.method = ZEVPN_HOLD_LACP_OUT_OF_SYNC,
+		.method = hold_setting(es),
 		.lacp = !es->hold.no_lacp,
 		.links_tell = zebra_evpn_es_whole_here(es),
 		.all_active = es->entry == EVPN_ES_ENTRY_ALL_ACTIVE,
@@ -137,6 +146,7 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 
 		facts.host_sends = lacp.host_sends || lacp.unknown;
 	}
+	es->hold.method = facts.method;
 	es->hold.host_sends = facts.host_sends;
 	es->hold.wish = zevpn_hold_step(&es->hold.hold, &mhh.node, &facts);
 	if (!mhh.old && es->hold.hold.old) {
@@ -229,9 +239,11 @@ void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 		/* in front of the first release: a zebra that ends in between has let it serve */
 		if (wish->mark && !facts.mark)
 			hold_mark(es);
-		if (done.out_of_sync != wish->out_of_sync || done.known != wish->known)
+		if (done.out_of_sync != wish->out_of_sync ||
+		    done.short_timeout != wish->short_timeout || done.known != wish->known)
 			zebra_evpn_mh_dp_es_changed(es);
-		if (done.known != wish->known || done.why != wish->why || done.down != wish->down) {
+		if (done.known != wish->known || done.why != wish->why || done.way != wish->way ||
+		    done.down != wish->down) {
 			/* a link that is let go has its sign to the host before that */
 			zebra_evpn_es_signal_run(es);
 			zebra_evpn_port_links_hold(es->zif);
@@ -266,6 +278,16 @@ void zebra_evpn_es_hold_begin(struct zebra_evpn_es *es, const struct zebra_if *p
 	(void)hold_step(es, port);
 }
 
+void zebra_evpn_es_hold_confs(void)
+{
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		if (es->hold.method != hold_setting(es))
+			zebra_evpn_es_hold_run(es);
+}
+
 void zebra_evpn_es_hold_end(struct zebra_evpn_es *es)
 {
 	event_cancel(&es->hold.t_run);
@@ -280,7 +302,7 @@ void zebra_evpn_es_hold_end(struct zebra_evpn_es *es)
  */
 void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev *dev)
 {
-	dev->short_timeout |= !es->hold.no_lacp;
+	dev->short_timeout |= !es->hold.no_lacp && es->hold.method == ZEVPN_HOLD_LACP_OUT_OF_SYNC;
 	dev->out_of_sync |= es->hold.wish.out_of_sync;
 	/* a row that an earlier zebra left says how the port was held, until that was read */
 	dev->sign_known &= es->hold.wish.known;
@@ -560,8 +582,7 @@ void zebra_evpn_es_hold_show(struct vty *vty, const struct zebra_evpn_es *es,
 	const int64_t left = wish->why == ZEVPN_HOLD_START ? mhh.ends_at - hold_now() : 0;
 
 	if (json) {
-		json_object_string_add(json, "linkHold",
-				       hold_way_text(ZEVPN_HOLD_LACP_OUT_OF_SYNC));
+		json_object_string_add(json, "linkHold", hold_way_text(es->hold.method));
 		if (!wish->known)
 			return;
 		json_object_string_add(json, "linkHoldEffect", hold_way_text(wish->way));
@@ -574,12 +595,12 @@ void zebra_evpn_es_hold_show(struct vty *vty, const struct zebra_evpn_es *es,
 			json_object_string_add(json, "linkHoldAwaits", hold_awaits_text(es));
 		return;
 	}
-	vty_out(vty, " Link hold: %s", hold_way_text(ZEVPN_HOLD_LACP_OUT_OF_SYNC));
+	vty_out(vty, " Link hold: %s", hold_way_text(es->hold.method));
 	if (!wish->known)
 		vty_out(vty, ", not decided yet");
-	else if (wish->way == ZEVPN_HOLD_NONE)
+	else if (wish->way != es->hold.method && wish->way == ZEVPN_HOLD_NONE)
 		vty_out(vty, ", no effect: the port does not speak LACP");
-	else if (wish->way != ZEVPN_HOLD_LACP_OUT_OF_SYNC)
+	else if (wish->way != es->hold.method)
 		vty_out(vty, ", by %s: the port does not speak LACP", hold_way_text(wish->way));
 	if (wish->known && wish->why != ZEVPN_HOLD_NOT)
 		vty_out(vty, ", %s: %s", held ? "held for" : "not held though",

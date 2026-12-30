@@ -683,7 +683,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "evpn/arp-nd-community/anycast-override-flag", SVC_Z },
 	{ "evpn/rt2-irb-model/send", SVC_B },
 	{ "evpn/rt2-irb-model/receive", SVC_B },
-	{ "evpn/multihoming/link-hold", SVC_Z, .not_built = true },
+	{ "evpn/multihoming/link-hold", SVC_Z },
 
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
@@ -714,7 +714,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "ethernet-segment/mode", SVC_Z | SVC_B },
 	{ "ethernet-segment/admin-state", SVC_Z | SVC_B },
 	{ "ethernet-segment/interface", SVC_Z },
-	{ "ethernet-segment/link-hold", SVC_Z, .not_built = true },
+	{ "ethernet-segment/link-hold", SVC_Z },
 	{ "ethernet-segment/df-election/preference", SVC_B },
 	{ "ethernet-segment/df-election/algorithm", SVC_B },
 	{ "ethernet-segment/df-election/ac-influenced", SVC_B },
