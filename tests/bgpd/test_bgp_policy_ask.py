@@ -40,6 +40,7 @@ CASES = [
     "prefixes of ipv6-unreachability",
     "a name that names nothing",
     "the next hop of a leak",
+    "the next hop of a flowspec rule",
     "which path a default route is made of",
     "the questions without a route",
 ]

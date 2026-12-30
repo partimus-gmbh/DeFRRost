@@ -614,6 +614,75 @@ static bool leak_hops(void)
 	return ok;
 }
 
+/*
+ * The next hop of a rule is where its packets are redirected to
+ * (draft-ietf-idr-flowspec-redirect): bgp_pbr.c reads it by the family of the
+ * rule, so that is what decides which address an import policy sets.
+ */
+static bool rule_hop(const char *what, afi_t afi, struct bgp_policy_next_hop_value set,
+		     const char *want4, const char *want6)
+{
+	static const char *const names[] = { "first", "second" };
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, names, 2);
+	struct policy_builder *builder = policy_builder_new();
+	struct bgp_policy_next_hop_value *value = bgp_policy_value_new(sizeof(*value));
+	struct in6_addr global = {};
+	struct in_addr ipv4 = {};
+	struct attr attr;
+	char text[128];
+	bool ok = true;
+
+	*value = set;
+	policy_builder_entry(builder, "10", POLICY_ACCEPT);
+	policy_builder_action(builder, &bgp_policy_set_next_hop, value);
+	policy_is("second", builder);
+
+	route_new(KIND_FLOWSPEC, SAFI_UNICAST);
+	rule_be(afi);
+	/* as it is received */
+	route.stored.mp_nexthop_len = 0;
+	bgp_attr_working_copy(&attr, &route.stored);
+	if (!bgp_policy_ask_import(chain, afi, SAFI_FLOWSPEC, &sender, route.dest, NULL, &attr,
+				   NULL))
+		ok = fault("%s: rejected", what);
+	if (want4)
+		inet_pton(AF_INET, want4, &ipv4);
+	if (want6)
+		inet_pton(AF_INET6, want6, &global);
+	if (attr.nexthop.s_addr != ipv4.s_addr ||
+	    !IPV6_ADDR_SAME(&attr.mp_nexthop_global, &global)) {
+		snprintfrr(text, sizeof(text), "%pI4 and %pI6", &attr.nexthop,
+			   &attr.mp_nexthop_global);
+		ok = fault("%s: redirected to %s", what, text);
+	}
+	if (!!BGP_ATTR_MP_NEXTHOP_LEN_IP6(&attr) != !!want6)
+		ok = fault("%s: the length is %u", what, attr.mp_nexthop_len);
+	bgp_attr_working_copy_drop(&attr);
+	route_end();
+	policy_chain_release(chain);
+	return ok;
+}
+
+static bool rule_hops(void)
+{
+	struct bgp_policy_next_hop_value ipv4 = { .has_ipv4 = true };
+	struct bgp_policy_next_hop_value ipv6 = { .has_ipv6_global = true };
+	struct bgp_policy_next_hop_value both;
+	bool ok = true;
+
+	inet_pton(AF_INET, "198.51.100.9", &ipv4.ipv4);
+	inet_pton(AF_INET6, "2001:db8:9::9", &ipv6.ipv6_global);
+	both = ipv6;
+	both.has_ipv4 = true;
+	both.ipv4 = ipv4.ipv4;
+	ok &= rule_hop("IPv4 rule, IPv4 address", AFI_IP, ipv4, "198.51.100.9", NULL);
+	ok &= rule_hop("IPv4 rule, both", AFI_IP, both, "198.51.100.9", NULL);
+	ok &= rule_hop("IPv6 rule, IPv6 address", AFI_IP6, ipv6, NULL, "2001:db8:9::9");
+	ok &= rule_hop("IPv6 rule, both", AFI_IP6, both, NULL, "2001:db8:9::9");
+	ok &= rule_hop("IPv6 rule, IPv4 address", AFI_IP6, ipv4, NULL, NULL);
+	return ok;
+}
+
 /* Of the paths in the table the one counts whose entry is furthest to the front. */
 static bool default_order(void)
 {
@@ -683,6 +752,7 @@ int main(void)
 		check(families_of[i].name, family_asked(i));
 	check("a name that names nothing", absent());
 	check("the next hop of a leak", leak_hops());
+	check("the next hop of a flowspec rule", rule_hops());
 	check("which path a default route is made of", default_order());
 	check("the questions without a route", answers());
 	policy_config_end();
