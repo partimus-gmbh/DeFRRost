@@ -53,6 +53,10 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 /* the policies that may ask each other below one of a chain */
 #define POLICY_CHECK_DEPTH 10
 
+/* the highest metric of an external OSPF route (24 bits) and of IS-IS (RFC 3787) */
+#define OSPF_METRIC_MAX 16777215
+#define ISIS_METRIC_MAX 4261412864
+
 #define P(place)  (1U << POLICY_PLACE_##place)
 #define F(family) (1U << POLICY_FAMILY_##family)
 
@@ -74,7 +78,7 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 /* the verdict alone counts */
 #define ONLY_DECIDES                                                                              \
 	(P(ALLOW_OWN_AS) | P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) |        \
-	 P(KERNEL_IMPORT))
+	 P(KERNEL_IMPORT) | P(OSPF_DEFAULT) | P(MULTICAST_FILTER))
 
 #define UNICAST	 (F(IPV4_UNICAST) | F(IPV6_UNICAST))
 #define PLAIN	 (UNICAST | F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
@@ -142,6 +146,15 @@ struct rule {
 /* The first rule that refuses a leaf gives the reason. */
 static const struct rule rules[] = {
 	/* conditions */
+	{ OSPF, ANY, "from but from/family from/prefix-list from/next-hop from/tag from/policy",
+	  "ospfd asks a route for prefix-list, next-hop, tag and policy and nothing else." },
+	{ P(OSPF6_REDISTRIBUTE), ANY,
+	  "from but from/family from/prefix-list from/next-hop/interface from/tag from/policy",
+	  "ospf6d asks a route for prefix-list, next-hop interface, tag and policy and nothing else." },
+	{ P(ISIS_REDISTRIBUTE), ANY, "from but from/family from/prefix-list from/tag from/policy",
+	  "isisd asks a route for prefix-list, tag and policy and nothing else." },
+	{ P(MULTICAST_FILTER), ANY, "from but from/family from/multicast from/policy",
+	  "A filter of multicast groups asks for multicast and policy and nothing else." },
 	{ P(TENANT_EXPORT), ANY, EVPN_CONDITIONS,
 	  "The policy is asked before the route is an EVPN route. The type is always ip-prefix." },
 	{ EVERY_PLACE, NOT_EVPN, EVPN_CONDITIONS,
@@ -172,6 +185,14 @@ static const struct rule rules[] = {
 	/* actions */
 	{ ONLY_DECIDES, ANY, "action but action/type",
 	  "This policy only decides. It changes no route." },
+	{ P(OSPF_REDISTRIBUTE), ANY,
+	  "action but action/type action/metric action/metric-type action/tag",
+	  "ospfd changes the metric, its type and the tag and nothing else." },
+	{ P(OSPF6_REDISTRIBUTE), ANY,
+	  "action but action/type action/metric/set action/metric/add action/metric/subtract action/metric-type action/tag action/forwarding-address",
+	  "ospf6d changes the metric (set, add or subtract), its type, the tag and the forwarding address and nothing else." },
+	{ P(ISIS_REDISTRIBUTE), ANY, "action but action/type action/metric/set",
+	  "isisd sets the metric and changes nothing else." },
 	{ P(INSTALL_FILTER), ANY, "action but action/type action/source-address",
 	  "The install filter applies source-address and no other action." },
 	{ P(RIB), ANY,
@@ -435,6 +456,50 @@ static const char *family_refused(const struct check *check, const struct lyd_no
 	return NULL;
 }
 
+/* An address in from that no group of the filter has, for its family. */
+static const char *condition_refused(const struct check *check, const struct lyd_node *from)
+{
+	static const char *const leaves[] = { "multicast/source-address",
+					      "multicast/group-address" };
+	const bool ipv6 = CHECK_FLAG(IPV6, 1U << check->binding->family);
+	const char *address;
+	size_t i;
+
+	if (check->binding->place != POLICY_PLACE_MULTICAST_FILTER)
+		return NULL;
+	for (i = 0; i < array_size(leaves); i++) {
+		address = value_at(from, leaves[i]);
+		if (address && !strchr(address, ':') == ipv6)
+			return ipv6 ? "The groups of this filter are IPv6 groups, an IPv4 address is never one of them."
+				    : "The groups of this filter are IPv4 groups, an IPv6 address is never one of them.";
+	}
+	return NULL;
+}
+
+/* A metric in action that an IGP cannot advertise. */
+static const char *metric_refused(const struct check *check, const struct lyd_node *action)
+{
+	static const char *const leaves[] = { "metric/set", "metric/add", "metric/subtract",
+					      "metric/minimum", "metric/maximum" };
+	const bool isis = check->binding->place == POLICY_PLACE_ISIS_REDISTRIBUTE;
+	const char *value;
+	size_t i;
+
+	if (!CHECK_FLAG(IGP, 1U << check->binding->place))
+		return NULL;
+	for (i = 0; i < array_size(leaves); i++) {
+		value = value_at(action, leaves[i]);
+		if (!value)
+			continue;
+		if (!isdigit((unsigned char)value[0]))
+			return "igp, aigp and round-trip-time are metrics of BGP. Give a number.";
+		if (strtoul(value, NULL, 10) > (isis ? ISIS_METRIC_MAX : OSPF_METRIC_MAX))
+			return isis ? "The metric of an IS-IS route ends at 4261412864."
+				    : "The metric of an external OSPF route ends at 16777215.";
+	}
+	return NULL;
+}
+
 static bool statement_check(struct check *check, const char *name);
 
 /* The policy that an entry asks, with the way to it in the refusal. */
@@ -491,6 +556,10 @@ static bool entry_check(struct check *check, const struct lyd_node *entry)
 		reason = evpn_refused(check, entry);
 	if (!reason && action)
 		reason = family_refused(check, action);
+	if (!reason && from)
+		reason = condition_refused(check, from);
+	if (!reason && action)
+		reason = metric_refused(check, action);
 	if (reason)
 		return refuse(check, name, reason);
 	return !asked || asked_check(check, name, asked);
@@ -505,6 +574,8 @@ static bool default_check(struct check *check, const struct lyd_node *action)
 		reason = "A default-action takes routes of every type. Change an EVPN field in an entry with from evpn route-type.";
 	if (!reason)
 		reason = family_refused(check, action);
+	if (!reason)
+		reason = metric_refused(check, action);
 	return !reason || refuse(check, NULL, reason);
 }
 
