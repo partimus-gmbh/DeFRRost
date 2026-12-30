@@ -24,6 +24,7 @@
 #include "policy_community_set.h"
 #include "policy_config.h"
 #include "policy_hold.h"
+#include "policy_module.h"
 #include "policy_prefix_set.h"
 #include "policy_release.h"
 #include "policy_render.h"
@@ -652,35 +653,20 @@ static inline void render_step_none(void)
 {
 }
 
-/* The daemon that the program is. */
-static const struct policy_daemon *render_daemon;
-
-static void render_ahead(const struct nb_config_cbs *changes, const struct lyd_node *tree)
-{
-	policy_render_commit(render_daemon, changes, tree);
-}
-
-static const char *const render_on[] = { "/frr-vrf:vrf/linux-vrf", NULL };
-
-static const struct frr_yang_module_info render_policy_info = {
-	.name = "frr-policy",
-	.ignore_cfg_cbs = true,
-	.validate_on = render_on,
-	.apply_ahead = render_ahead,
-	.nodes = { { .xpath = NULL } },
-};
+/* the name that the programs with a list of modules of their own have for it */
+#define render_policy_info frr_policy_info
 
 /* more: another module that the process has to know, NULL for none */
 static inline void render_begin(struct event_loop *loop, const struct policy_daemon *daemon,
 				const struct frr_yang_module_info *more)
 {
-	const struct frr_yang_module_info *const modules[] = { &frr_vrf_info, &render_policy_info,
+	const struct frr_yang_module_info *const modules[] = { &frr_vrf_info, &frr_policy_info,
 							       more };
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	cmd_init(1);
 	debug_init();
-	render_daemon = daemon;
+	policy_module_start(daemon, NULL);
 	policy_hold_step_set(render_step_none);
 	nb_init(loop, modules, more ? 3 : 2, false);
 	ly_log_options(LY_LOSTORE);

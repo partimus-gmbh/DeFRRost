@@ -626,6 +626,43 @@ static void change(const struct state *from, const struct state *to, const struc
 	darr_free(text);
 }
 
+static unsigned int votes;
+static bool vote_takes;
+
+static bool vote(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
+{
+	votes++;
+	if (!vote_takes)
+		strlcpy(errmsg, "this daemon cannot apply it", errmsg_len);
+	return vote_takes;
+}
+
+/* A daemon that refuses a policy keeps what it has, and no step runs. */
+static unsigned int vote_wrong(const struct lyd_node *tree)
+{
+	unsigned int wrong = 0;
+	char *before = text_now(), *after;
+
+	policy_module_start(&test_daemon, vote);
+	votes = steps = 0;
+	vote_takes = false;
+	wrong += render_commit(tree) || votes != 1 || steps;
+	after = text_now();
+	wrong += strcmp(before, after) != 0;
+	darr_free(after);
+
+	vote_takes = true;
+	wrong += !render_commit(tree) || votes != 2 || steps != 1;
+	after = text_now();
+	wrong += strcmp(before, after) == 0;
+	darr_free(after);
+	darr_free(before);
+
+	wrong += !render_commit(NULL) || votes != 3;
+	policy_module_start(&test_daemon, NULL);
+	return wrong;
+}
+
 int main(int argc, char **argv)
 {
 	struct event_loop *loop = event_master_create(NULL);
@@ -654,6 +691,8 @@ int main(int argc, char **argv)
 	check("nothing is left of an empty configuration", left);
 	memory = memory_is_left();
 	check("no memory is left of it", memory);
+
+	check("a daemon that refuses a policy keeps what it has", vote_wrong(*darr_last(trees)));
 
 	held = policy_object_hold_name(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, "FIRST");
 	if (!render_commit(trees[0]))

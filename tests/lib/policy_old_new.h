@@ -702,7 +702,7 @@ static inline bool old_new_run(const struct old_new_daemon *daemon)
 	bool same;
 
 	old_new = daemon;
-	render_daemon = daemon->policy;
+	policy_module_start(daemon->policy, NULL);
 	/* nobody acts on a map that changed */
 	route_map_add_hook(NULL);
 	route_map_delete_hook(NULL);

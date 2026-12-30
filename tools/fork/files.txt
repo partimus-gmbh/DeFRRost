@@ -288,6 +288,8 @@ lib/policy_hold.h
 lib/policy_hold_engines.h
 lib/policy_index.c
 lib/policy_index.h
+lib/policy_module.c
+lib/policy_module.h
 lib/policy_object.c
 lib/policy_object.h
 lib/policy_prefix_set.c
