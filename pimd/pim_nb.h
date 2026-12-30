@@ -8,7 +8,6 @@
 #define _FRR_PIM_NB_H_
 
 extern const struct frr_yang_module_info frr_pim_info;
-extern const struct frr_yang_module_info frr_pim_route_map_info;
 extern const struct frr_yang_module_info frr_pim_rp_info;
 extern const struct frr_yang_module_info frr_pim_candidate_info;
 extern const struct frr_yang_module_info frr_gmp_info;

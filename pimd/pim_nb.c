@@ -490,16 +490,6 @@ const struct frr_yang_module_info frr_pim_info = {
 	}
 };
 
-const struct frr_yang_module_info frr_pim_route_map_info = {
-	.name = "frr-pim-route-map",
-	.ignore_cfg_cbs = true,
-	.nodes = {
-		{
-			.xpath = NULL,
-		},
-	},
-};
-
 /* clang-format off */
 const struct frr_yang_module_info frr_pim_rp_info = {
 	.name = "frr-pim-rp",

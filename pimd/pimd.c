@@ -18,6 +18,7 @@
 #include "lib_errors.h"
 #include "bfd.h"
 #include "filter.h"
+#include "policy_config.h"
 
 #include "pimd.h"
 #if PIM_IPV == 4
@@ -73,6 +74,7 @@ static void pim_free(void)
 {
 	pim_policy_step_finish();
 	pim_route_map_terminate();
+	policy_config_end();
 
 	zclient_lookup_free();
 }
