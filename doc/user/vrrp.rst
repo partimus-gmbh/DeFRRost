@@ -149,6 +149,8 @@ An entry says what vrrpd did with the lines, in their order:
   3 alone. Elsewhere it is left out and printed.
 - vrrpd sent IPv6 router advertisements while it was master. The entry sends none,
   the container ``router-advertisement`` below ``ipv6`` turns them on.
+- A group waits when its interface has one of its addresses itself. The tool names
+  the line of the address where the file has it.
 - Where a gateway set of a bridge domain in the same file has the number, the MAC
   or an address of a group, the tool names the set. The group waits if its
   interface is the one of that bridge domain.

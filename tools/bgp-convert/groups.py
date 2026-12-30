@@ -78,6 +78,9 @@ ON_SVI = (
     "anycast %s of vpls %s has %s too: if %s is the interface of that bridge "
     "domain, the group waits as long as the set has it"
 )
+ON_INTERFACE = (
+    "%s has the address itself (line %d): the group waits as long as it has it"
+)
 AUTO_OFF = "dropped, nothing made groups by itself"
 UNUSED = "dropped, no group of the file took the default"
 
@@ -163,6 +166,8 @@ class Lines:
 
     def __init__(self):
         self.taken = {}
+        # the addresses of the interfaces: {(interface, address): line number}
+        self.addresses = {}
         self.entries = []
         self.notes = []
         self.refusals = []
@@ -212,6 +217,19 @@ def _defaults(res, lines, groups):
             res.note(lineno, UNUSED)
         else:
             res.refuse(lineno, TAKEN % (took[0].number, took[0].ifname))
+
+
+def _own_address(line):
+    "The address that a line gives to its interface, or None."
+    words = line.split()
+    if len(words) < 3 or words[0] not in ("ip", "ipv6"):
+        return None
+    if not "address".startswith(words[1]):
+        return None
+    try:
+        return ipaddress.ip_interface(words[2]).ip
+    except ValueError:
+        return None
 
 
 def _is_gateway(address):
@@ -297,6 +315,10 @@ def _entry(res, group):
             out["ipv4"]["version"] = "2"
     if group.ipv6:
         out["ipv6"] = _ipv6(res, group)
+    for address, lineno in list(group.ipv4.items()) + list(group.ipv6.items()):
+        own = res.addresses.get((group.ifname, address))
+        if own is not None:
+            res.note(lineno, ON_INTERFACE % (group.ifname, own))
     return out
 
 
@@ -329,6 +351,8 @@ def tree(text):
             res.taken[lineno] = raw.strip()
             no, words = found
             _change(res, held, (ifname, words[1]), lineno, no, words[2:])
+        elif _own_address(raw):
+            res.addresses[(ifname, _own_address(raw))] = lineno
     _defaults(res, defaults, list(held.values()))
     for group in held.values():
         res.entries.append((group.lineno, _entry(res, group)))
