@@ -654,7 +654,8 @@ def _asks(uses):
 def _use(use, place=None, family=None):
     sort = {None: "-", True: "external", False: "internal"}[use.peer]
     neighbor = "%s/%s" % (sort, use.session or "-")
-    return (place or use.place, family or use.family, use.name, neighbor)
+    name = use.new or use.name
+    return (place or use.place, family or use.family, name, neighbor)
 
 
 def _case(name, old, groups):

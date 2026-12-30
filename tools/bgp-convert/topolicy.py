@@ -39,7 +39,7 @@ BEFORE = "entry %s denies before entry %s permits: a set has no order"
 TWICE = "entries %s and %s are the same prefix with the same kind of length"
 NO_WORD = "%s has no word in /policy"
 REFUSED_AT = "%s is refused at %s, where the map is bound"
-NOT_APPLIED = "%s does nothing at %s, where the map is bound"
+NOT_APPLIED = "%s is no clause of %s, where the map is bound"
 OTHER_GATEWAY = "a gateway IP of the other family than the prefix"
 SKIPS_IBGP = "set as-path %s works for external neighbors alone today, and %s"
 
@@ -746,6 +746,18 @@ HAVE_FIELD = {
 
 
 EVPN = "l2vpn-evpn"
+# conditions of today on the prefix of a route, which no action changes
+OF_THE_PREFIX = {
+    "ipv4-prefix-list",
+    "ipv6-prefix-list",
+    "ipv4-address-list",
+    "ipv6-address-list",
+    "ipv4-prefix-length",
+    "ipv6-prefix-length",
+    "mac-address-list",
+    "evpn-route-type",
+    "evpn-rd",
+}
 
 
 class Entry:
@@ -769,13 +781,14 @@ class Entry:
 class Map:
     "One route-map of today and the statement it becomes."
 
-    def __init__(self, conv, data, path):
+    def __init__(self, conv, data, path, uses):
         self.conv = conv
         self.lists = conv.lists
         self.data = data
         self.path = path
+        # the policy, which is not the map where the map becomes two
         self.name = data["name"]
-        self.uses = conv.uses_of.get(self.name, [])
+        self.uses = uses
         self.places = {u.place for u in self.uses}
 
     def line(self, *more):
@@ -783,6 +796,48 @@ class Map:
         while path and path not in self.conv.lines:
             path = path[:-1]
         return self.conv.lines.get(path, 0)
+
+    def only_decides(self):
+        """Take the actions out: a place of the map changes no route, and a
+        commit refuses them there. Not where an entry behind can read what an
+        action wrote, its answer would be another one."""
+        old = self.data["name"]
+        self.data = copy.deepcopy(self.data)
+        entries = self.data.get("entry", [])
+        behind = {e["sequence"]: self._entries_behind(e) for e in entries}
+        for at, entry in enumerate(entries):
+            sequence = entry["sequence"]
+            asks = [
+                e["sequence"]
+                for e in behind[sequence]
+                if _conditions(e) - OF_THE_PREFIX
+            ]
+            for one in entry.get("set-action", []):
+                name = one["action"].split(":", 1)[1]
+                try:
+                    # a map with a clause that the daemon does not have takes
+                    # no route, it is not one without the clause
+                    self._applied(one["action"])
+                    if asks and name != "src-address":
+                        raise Refused(
+                            "entry %d can ask for what %s wrote, and %s takes no "
+                            "action" % (asks[0], name, self.uses[0])
+                        )
+                except Refused as err:
+                    self._refuse(("entry", at), sequence, str(err))
+                    continue
+                self.conv.result.note(
+                    self.line("entry", at),
+                    "route-map %s entry %d: %s does nothing at %s: left out"
+                    % (old, sequence, name, self._sites()),
+                )
+        for entry in entries:
+            entry.pop("set-action", None)
+
+    def _sites(self):
+        "The places of the map in words."
+        found = [s for u in self.uses for s in policyplaces.sites(u, self.conv.head)]
+        return ", ".join("%s %s" % site for site in dict.fromkeys(found))
 
     def convert(self):
         entries = sorted(
@@ -2016,10 +2071,34 @@ class Conversion:
                 self.uses_of.setdefault(use.name, []).append(use)
                 if use.name not in names["route-map"]:
                     self.result.refuse(use.line, UNDEFINED % ("route-map", use.name))
-        self.maps = [
-            Map(self, _plain_keys(m), ("lib", "route-map", at))
-            for at, m in enumerate(maps)
+        self.maps = []
+        for at, data in enumerate(maps):
+            self._add_map(_plain_keys(data), ("lib", "route-map", at))
+
+    def _add_map(self, data, path):
+        """The map data as one policy, or as two where one place of it changes
+        routes by it and another one only decides."""
+        name = data["name"]
+        uses = self.uses_of.get(name, [])
+        decides = [
+            use
+            for use in uses
+            if policyplaces.sites(use, self.head)[0][0] in policyplaces.DECIDING
         ]
+        if not any(_actions(entry) for entry in data.get("entry", [])):
+            decides = []
+        others = [use for use in uses if use not in decides]
+        if others or not decides:
+            self.maps.append(Map(self, data, path, others))
+        if not decides:
+            return
+        two = Map(self, data, path, decides)
+        two.only_decides()
+        if others:
+            two.name += "-decides"
+            for use in decides:
+                use.new = two.name
+        self.maps.append(two)
 
     def neighbor_names(self, name):
         "Whether name is an interface or a group of a neighbor: a set."
@@ -2122,7 +2201,8 @@ class Conversion:
             if a["type"] != "mac"
         ]
         doc.pop(policy.FILTER, None)
-        doc = policyplaces.rebind(doc, renamed)
+        moved = {use.path: use.new for use in self.uses if use.path and use.new}
+        doc = policyplaces.rebind(doc, renamed, moved)
         if kept:
             doc[policy.FILTER] = {"access-list": copy.deepcopy(kept)}
         tree = self.lists.tree.data()
@@ -2136,27 +2216,25 @@ class Conversion:
 
     def _taken(self):
         """Refuse a file with a policy that a commit refuses where it is bound,
-        whatever the reason: the last step, over what was made. A daemon that
-        reads the binding out of a line of its own takes the policy."""
+        whatever the reason: the last step, over what was made."""
         check = policycheck.Check(self.lists.tree.data())
         for use in self.uses:
             if use.kind != "route-map":
                 continue
             for place, family in policyplaces.sites(use, self.head):
                 try:
-                    check.taken(place, family, use.name, use.peer is not False)
+                    name = use.new or use.name
+                    check.taken(place, family, name, use.peer is not False)
                 except policycheck.NotTaken as err:
-                    text = "bound at %s %s: %s" % (place, family, err)
-                    if place in policycheck.BY_DAEMON:
-                        self.result.note(use.line, text + ", without effect as today")
-                    else:
-                        self.result.refuse(use.line, text)
+                    self.result.refuse(
+                        use.line, "bound at %s %s: %s" % (place, family, err)
+                    )
 
     def _head(self):
         lines = self.head.splitlines(True)
         for use in self.uses:
-            new = getattr(use, "new", use.name)
-            if new != use.name:
+            new = use.new or use.name
+            if new != use.name and not use.path:
                 start, length = use.span
                 raw = lines[use.line - 1]
                 lines[use.line - 1] = raw[:start] + new + raw[start + length :]

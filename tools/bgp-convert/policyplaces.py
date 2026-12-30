@@ -58,6 +58,17 @@ SENT = SENDING + ("advertise-policy",)
 # a route that nothing decides empties the kernel there
 CLOSED = ("rib-policy", "install-filter", "next-hop-filter")
 IGP = ("OSPF", "OSPF6", "ISIS")
+# a policy says yes or no there, and what else it does is lost (sites())
+DECIDING = (
+    "allow-own-as-policy",
+    "condition-policy",
+    "suppress-policy",
+    "srv6-sid-export",
+    "next-hop-filter",
+    "kernel-table-import",
+    "ospf-default-originate",
+    "multicast-filter",
+)
 
 IPV4 = "ipv4"
 IPV6 = "ipv6"
@@ -77,6 +88,8 @@ class Use:
         self.path = path
         self.peer = peer
         self.session = None
+        # the policy or list that it names afterwards, where that is another one
+        self.new = None
 
     @property
     def daemon(self):
@@ -482,9 +495,10 @@ def refused_leaves(path=oldformat.PLACES):
     return out, known
 
 
-def rebind(doc, renamed):
-    """The section doc with every binding in its new form. renamed gives
-    the new name of a prefix list by (family, name)."""
+def rebind(doc, renamed, moved):
+    """The section doc with every binding in its new form. renamed gives the
+    new name of a prefix list by (family, name), moved that of the policy of a
+    binding by its path."""
 
     def inside(node, path):
         if isinstance(node, list):
@@ -497,6 +511,7 @@ def rebind(doc, renamed):
             leaf = plain(key)
             if leaf == "all-protocols" or leaf.endswith("route-map"):
                 new = policyforms.new_name(key)
+                value = moved.get(here, value)
                 if leaf != "set-only-route-map" and _strict(here):
                     value = [value]
                 out[new] = value

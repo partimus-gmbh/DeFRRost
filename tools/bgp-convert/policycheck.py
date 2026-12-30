@@ -25,13 +25,6 @@ IGP = {
     "ospf6-redistribute": OSPF_METRIC_MAX,
     "isis-redistribute": ISIS_METRIC_MAX,
 }
-# named by a line of the daemon, which no commit checks
-BY_DAEMON = (
-    "ospf-redistribute",
-    "ospf-default-originate",
-    "ospf6-redistribute",
-    "multicast-filter",
-)
 MAC_IP_FIELDS = {"l2vni", "rt2-mpls-label1", "rt2-mpls-label2"}
 DECIDES = ("accept", "reject")
 
