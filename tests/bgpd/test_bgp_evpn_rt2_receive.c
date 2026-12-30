@@ -2262,9 +2262,8 @@ static void segment_group_cases(void)
 			receive(&ad_routes[1]);
 			copy = tenant_copy(host);
 			given("the copy with the A-D routes", !!copy);
-			given("the group of the segment",
-			      bgp_evpn_path_es_use_nhg(red, copy, &nhg) == !!with &&
-				      !!nhg == !!with);
+			given("the members of the segment, by its group or not",
+			      bgp_evpn_path_es_use_nhg(red, copy, &nhg) && !!nhg == !!with);
 			snprintfrr(name, sizeof(name),
 				   "%s, the segment %s: the age of a host route as the group comes",
 				   setting, state);

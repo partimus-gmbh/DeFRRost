@@ -342,9 +342,10 @@ struct bgp_evpn_es_vrf {
 
 /*
  * How the hosts of a tenant on a single-active ES are reached that go one way
- * (lib/evpn_es_forward.h). It is there while such a host route uses
- * groups, also when nobody forwards for them. Its two groups have one member
- * each, so a change of the VTEPs is one message and none about a host.
+ * (lib/evpn_es_forward.h). It is there while there is such a host route, also
+ * when nobody forwards for them. Its two groups have one member each, so a change
+ * of the VTEPs is one message and none about a host. Without the groups each host
+ * route names the member itself.
  */
 struct bgp_evpn_es_fwd {
 	struct bgp_evpn_es_vrf *es_vrf;
@@ -355,7 +356,7 @@ struct bgp_evpn_es_fwd {
 	uint32_t nhg_id;
 	uint32_t v6_nhg_id;
 	struct bgp_nhg_waiter nhg_waiter;
-	/* the gateway in zebra's group for them, none: zebra does not have the group */
+	/* the gateway for them, in zebra's group if there is one. none: nobody forwards */
 	struct ipaddr member;
 	struct ipaddr v6_member;
 
@@ -605,6 +606,7 @@ extern int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni);
 /* It has left the port, and zebra saw that none of its frames passes there any more. */
 extern int bgp_evpn_local_es_evi_left(struct bgp *bgp, esi_t *esi, vni_t vni);
 struct zapi_evpn_es_closed;
+struct zapi_nexthop;
 extern void bgp_evpn_local_es_evi_closed(struct bgp *bgp, const esi_t *esi,
 					 const struct zapi_evpn_es_closed *closed);
 /* The A-D per EVI route of a local EVI is there, and it is the VNI's: no goodbye. */
@@ -716,6 +718,8 @@ extern void bgp_evpn_es_hosts_leave(struct bgp *bgp);
 extern bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi);
 extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,
 				     struct bgp_path_info *pi, uint32_t *nhg_p);
+extern unsigned int bgp_evpn_path_es_members(struct bgp_path_info *pi, struct zapi_nexthop *hops,
+					     unsigned int max);
 extern void bgp_evpn_es_vrf_show(struct vty *vty, bool uj,
 				 struct bgp_evpn_es *es);
 extern void bgp_evpn_es_vrf_show_esi(struct vty *vty, esi_t *esi, bool uj);
