@@ -623,6 +623,14 @@ static void candidate_cases(void)
 	inet_aton(RP_ADDRESS, &addr);
 	pim_autorp_add_candidate_rp_plist(pim, addr, LONG_LIST);
 	check("a candidate whose list nothing defines is not announced", !announces(&one));
+	pim_autorp_rm_candidate_rp_plist(pim, addr, LONG_LIST);
+	pim_autorp_add_candidate_rp_group(pim, addr, range("224.7.0.0/16"));
+	check("a candidate is announced with its group", announces(&one));
+	pim_autorp_rm_candidate_rp_group(pim, addr, range("224.7.0.0/16"));
+	check("a candidate without its group is announced no more", !announces(&one));
+	pim_autorp_add_candidate_rp_plist(pim, addr, LONG_LIST);
+	pim_autorp_rm_candidate_rp_group(pim, addr, range("224.7.0.0/16"));
+	check("a list in the place of a group is the list alone", !announces(&one));
 	list_define(LONG_LIST, "224.7.0.0/16");
 	pim_autorp_new_announcement(pim);
 	check("a candidate is announced with its list, also with a long name", announces(&one));
