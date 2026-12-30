@@ -2708,8 +2708,9 @@ static void router_that_is_held(void)
 	shown_is("held, and by proxy it is no router", 4, "arpNdCommunity", "false");
 	segment_peer_ends(&addr, &mac_a);
 	settle();
-	rows("held, the word by proxy ends", "svi10 4 sync a");
-	shown_is("held, the word by proxy ends", 4, "arpNdCommunity", "false");
+	/* what is held is the word of the peer that heard it, whatever was said by proxy since */
+	rows("held, the word by proxy ends", router);
+	shown_is("held, the word by proxy ends", 4, "arpNdCommunity", "true");
 }
 
 /* The MAC of a host elsewhere is a duplicate: the address is one with the next number */
