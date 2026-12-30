@@ -8,3 +8,4 @@ class TestCommunity(frrtest.TestMultiOut):
 
 TestCommunity.okfail("large-community-not-truncated")
 TestCommunity.okfail("alias-name-rule")
+TestCommunity.okfail("large-community-text")
