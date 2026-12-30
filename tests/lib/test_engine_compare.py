@@ -17,6 +17,7 @@ CHECKS = [
     "the trees taken over are those of the source, their flags too",
     "the trees of the other engine stay",
     "what is there already is not copied",
+    "a tree with an anydata is copied",
     "a target has the trees of the engines from the candidate, the others from running",
     "a target copies each of its trees once",
 ]

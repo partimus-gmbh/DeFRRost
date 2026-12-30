@@ -86,7 +86,7 @@ static struct yang_module_embed embeds[] = {
 "  container box { leaf a { type string; } leaf d { type uint8; default 3; }\n"
 "    container p { presence \"p\"; }\n"
 "    list in { key name; ordered-by user; leaf name { type string; } leaf v { type string; } }\n"
-"    leaf-list set { type string; } }\n"
+"    leaf-list set { type string; } anydata any; }\n"
 "  list sys { key name; leaf name { type string; } leaf v { type string; } }\n"
 "  list usr { key name; ordered-by user; leaf name { type string; } leaf v { type string; } }\n"
 "}\n" },
@@ -344,6 +344,20 @@ static void test_take_over(void)
 		lyd_free_all(trees[count]);
 }
 
+/* The flags inside of an anydata are not those of the tree, so it is copied. */
+static void test_payload(void)
+{
+	static const char json[] =
+		"{\"test-tree:box\":{\"any\":{\"test-tree:box\":{\"a\":\"1\"}}}}";
+	struct lyd_node *src = tree_of(json, false), *dst = yang_dnode_dup(src);
+
+	copied = 0;
+	yang_dnode_copy_engine(&dst, src, CLI_ENGINE_MD);
+	check("a tree with an anydata is copied", copied > 0);
+	lyd_free_all(src);
+	lyd_free_all(dst);
+}
+
 static void test_target(void)
 {
 	static const char base_json[] = "{\"test-line:line\":{\"a\":\"1\"},"
@@ -405,6 +419,7 @@ int main(int argc, char **argv)
 	test_compare();
 	test_plain();
 	test_take_over();
+	test_payload();
 	test_target();
 
 	cmd_terminate();
