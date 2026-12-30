@@ -56,6 +56,7 @@
 #include "zebra/zebra_evpn_flood_wire.h"
 #include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh_dp.h"
+#include "zebra/zebra_evpn_mh_leave_if.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 
 #define ZEBRA_PTM_SUPPORT
@@ -235,6 +236,8 @@ static void sigint(void)
 
 	zlog_notice("Terminating on signal");
 
+	/* from here on no port opens again because a stop did not come */
+	zebra_evpn_mh_leave_ends();
 	if (!zebra_evpn_lease_end(zebra_ends))
 		zebra_ends();
 }
@@ -297,6 +300,12 @@ static void sigusr1(void)
 	zlog_rotate();
 }
 
+/* SIGUSR2 handler. */
+static void sigusr2(void)
+{
+	zebra_evpn_mh_leave_asked();
+}
+
 struct frr_signal_t zebra_signals[] = {
 	{
 		.signal = SIGHUP,
@@ -305,6 +314,10 @@ struct frr_signal_t zebra_signals[] = {
 	{
 		.signal = SIGUSR1,
 		.handler = &sigusr1,
+	},
+	{
+		.signal = SIGUSR2,
+		.handler = &sigusr2,
 	},
 	{
 		.signal = SIGINT,
@@ -548,6 +561,7 @@ int main(int argc, char **argv)
 	/* the first read of the kernel's qdiscs tells it of its devices */
 	zebra_evpn_mh_dp_init();
 	zebra_evpn_lease_init();
+	zebra_evpn_mh_leave_init();
 
 	/*
 	 * Initialize the namespace (and implicitly the VRF module), and make

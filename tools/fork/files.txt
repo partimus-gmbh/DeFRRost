@@ -1082,6 +1082,8 @@ zebra/zebra_evpn_mh_hosts_wire.c
 zebra/zebra_evpn_mh_hosts_wire.h
 zebra/zebra_evpn_mh_leave.c
 zebra/zebra_evpn_mh_leave.h
+zebra/zebra_evpn_mh_leave_if.c
+zebra/zebra_evpn_mh_leave_if.h
 zebra/zebra_evpn_mh_rise.c
 zebra/zebra_evpn_mh_rise.h
 zebra/zebra_evpn_mh_rows.c

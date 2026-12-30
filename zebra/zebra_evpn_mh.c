@@ -48,6 +48,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_leave_if.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
@@ -1963,6 +1964,7 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 	else
 		zebra_evpn_mh_dp_es_changed(es);
 	es->df_moved = false;
+	zebra_evpn_mh_leave_bell();
 
 	if (zevpn_role_too_many_peers(&es->role) && !zevpn_role_too_many_peers(&was))
 		zlog_warn("es %s vtep count %u exceeds filter cnt %d", es->esi_str,
@@ -2291,6 +2293,7 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 	if (old_ready == new_ready)
 		return;
 
+	zebra_evpn_mh_leave_bell();
 	zaddr_segment_changed(es);
 	if (new_ready) {
 		es->df_told = zebra_evpn_es_number_draw(es);
@@ -3285,11 +3288,14 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 {
 	struct zebra_evpn_es *es = zif->es_info.es;
 	bool old_up = !!(es->flags & ZEBRA_EVPNES_OPER_UP);
+	const bool waited = es->rise.since;
 	struct zebra_mac *mac;
 	struct listnode *node;
 
 	up = zebra_evpn_es_port_up(es, zif, up);
 	if (old_up == up) {
+		if (waited != !!es->rise.since)
+			zebra_evpn_mh_leave_bell();
 		zebra_evpn_es_link_say(es);
 		return;
 	}
