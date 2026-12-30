@@ -38,9 +38,15 @@ struct zevpn_leave_answer zevpn_leave_step(struct zevpn_leave *leave, enum zevpn
 
 	switch (event) {
 	case ZEVPN_LEAVE_EV_ASKED:
-		/* each request has its whole time: the last script is the one that goes on */
-		if (!leave->ended)
-			leave->until = now + ZEVPN_LEAVE_LIMIT;
+		if (leave->ended)
+			break;
+		/*
+		 * Each request has its whole time, and all of the work: a segment can have come
+		 * since the script before went on. What is given up stays so.
+		 */
+		leave->until = now + ZEVPN_LEAVE_LIMIT;
+		leave->told = false;
+		leave->over = false;
 		break;
 	case ZEVPN_LEAVE_EV_ENDS:
 		leave->ended = true;

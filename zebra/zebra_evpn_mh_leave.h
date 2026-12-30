@@ -50,9 +50,9 @@ enum zevpn_leave_op {
 struct zevpn_leave {
 	/* the segments are given up until then, in ms, 0: they are not */
 	int64_t until;
-	/* what the ports were told last */
+	/* what the ports were told last, false: they hear of another request too */
 	bool told;
-	/* all was given up once since the first request: its script went on, and waits no more */
+	/* all was given up once since the last request: its script went on, and waits no more */
 	bool over;
 	/* zebra ends */
 	bool ended;
