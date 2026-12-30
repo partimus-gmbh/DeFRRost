@@ -165,6 +165,7 @@ static const char *const models[] = {
 	"frr-pim-candidate",
 	"frr-pim-route-map",
 	"frr-pim-rp",
+	"frr-policy",
 	"frr-route-map",
 	"frr-route-types",
 	"frr-routing",
