@@ -1062,7 +1062,11 @@ def gateway_ip_policy():
         prefix_list("GW_NETS", GWIP_NET, VIA_GW_NET),
         prefix_list("VIA_GW", VIA_GW_NET),
         statement("GW_NETS", entry(10, {"prefix-list": "GW_NETS"}), default="reject"),
-        statement("NO_VIA_GW", entry(10, {"prefix-list": "VIA_GW"}, "reject")),
+        statement(
+            "NO_VIA_GW",
+            entry(10, {"prefix-list": "VIA_GW"}, "reject"),
+            default="accept",
+        ),
         statement(
             "VIA_GW",
             entry(10, {"prefix-list": "VIA_GW"}, sets_next_hop),

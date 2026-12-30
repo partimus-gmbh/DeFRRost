@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.policy_statements import (
+    ACCESS_LISTS,
     ROOT,
     access_list,
     access_lists,
@@ -263,7 +264,7 @@ def test_distance_entry_added():
     edit_ok(
         r1,
         "merge",
-        ROOT,
+        ACCESS_LISTS,
         access_lists(
             access_list("ipv4", "DIST", (10, "permit", "10.30.2.0/24")),
             access_list("ipv6", "DIST6", (10, "permit", "2001:db8:30:2::/64")),
@@ -333,7 +334,7 @@ def test_distance_list_made_again():
     edit_ok(
         r1,
         "merge",
-        ROOT,
+        ACCESS_LISTS,
         access_lists(
             access_list("ipv4", "DIST", (5, "permit", "10.30.1.0/24")),
             access_list("ipv6", "DIST6", (5, "permit", "2001:db8:30:1::/64")),

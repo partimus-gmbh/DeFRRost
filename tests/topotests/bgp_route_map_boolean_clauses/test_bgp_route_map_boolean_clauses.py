@@ -37,7 +37,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 EMPTY = [None]
 # what libyang says to false where a leaf has no value, and where it is one of
 # several types
-NO_VALUE = "Invalid non-empty-encoded"
+NO_VALUE = "Invalid empty value size"
 NO_TYPE = "no matching subtype found"
 
 # name, the word by its path below the entry, what it holds, the refusal

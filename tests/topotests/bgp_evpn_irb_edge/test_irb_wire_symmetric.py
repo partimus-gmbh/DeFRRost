@@ -63,6 +63,13 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import evpn_wire as wire
+from lib.policy_statements import (
+    ROOT as POLICIES,
+    at_statement,
+    entry,
+    policy,
+    statement,
+)
 from lib.policy_statements import at_statement, entry, policy, statement
 from lib.topogen import get_topogen
 from lib.topolog import logger
@@ -156,7 +163,7 @@ state = {
 
 def route_map_permit(leaf, name, action="accept"):
     "Make route-map name on leaf: entry 10 accepts all, with action."
-    edit_ok(leaf, "merge", ROOT, policy(statement(name, entry(10, {}, action))))
+    edit_ok(leaf, "merge", POLICIES, policy(statement(name, entry(10, {}, action))))
 
 
 def route_map_delete(leaf, name):

@@ -159,7 +159,7 @@ def test_both_sessions_come_up(tgen):
         r2,
         [
             statement(
-                "AIGP", entry(10, {}, {"aigp-metric": {"set": 10}}), default="reject"
+                "AIGP", entry(10, {}, {"aigp-metric": {"set": "10"}}), default="reject"
             )
         ],
     )

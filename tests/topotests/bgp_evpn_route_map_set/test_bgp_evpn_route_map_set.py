@@ -422,7 +422,7 @@ def _r2_rt5_overlay():
     }
 
 
-@pytest.mark.parametrize("first", ["both", "gateway", "rmac"])
+@pytest.mark.parametrize("first", ["both", "gateway-ip", "router-mac"])
 def test_bgp_evpn_route_map_set_gateway_ip_and_rmac(first):
     """One entry of r1's outbound route-map sets a gateway IP and an RMAC. The gateway IP
     takes r1's own RMAC from a route, the RMAC that the entry names goes with it,
@@ -451,7 +451,7 @@ def test_bgp_evpn_route_map_set_gateway_ip_and_rmac(first):
                 *_binding(R1_R2_EVPN, "export-policy", "gw-and-rmac"),
             ],
         )
-        expect((gateway, None) if first == "gateway" else ("0.0.0.0", rmac))
+        expect((gateway, None) if first == "gateway-ip" else ("0.0.0.0", rmac))
     edits_ok(
         r1,
         [

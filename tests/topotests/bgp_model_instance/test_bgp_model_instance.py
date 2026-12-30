@@ -226,11 +226,6 @@ ONOFF = [
         "no bgp client-to-client reflection",
     ),
     (
-        "route-reflection/apply-outbound-set-actions",
-        True,
-        "bgp route-reflector allow-outbound-policy",
-    ),
-    (
         "ebgp-next-hop-connected-check",
         False,
         "bgp disable-ebgp-connected-route-check",
@@ -267,6 +262,23 @@ def test_an_on_off_setting_reaches_the_instance(tgen, path, value, line):
     assert line in state_lines(r1), state_lines(r1)
     edit_ok(r1, "delete", "%s/%s" % (BGP, path))
     assert line not in state_lines(r1), state_lines(r1)
+
+
+def test_a_reflector_that_keeps_the_attributes(tgen):
+    """The actions of an export policy change reflected routes unless
+    apply-outbound-set-actions is false: written with each value, and not
+    written."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    path = "route-reflection/apply-outbound-set-actions"
+    line = "bgp route-reflector allow-outbound-policy"
+    assert line in state_lines(r1), state_lines(r1)
+    for value in (False, True, False):
+        edit_ok(r1, "merge", BGP, {MODULE: nested(path, value)})
+        assert (line in state_lines(r1)) == value, state_lines(r1)
+    edit_ok(r1, "delete", "%s/%s" % (BGP, path))
+    assert line in state_lines(r1), state_lines(r1)
 
 
 # The number and value settings of the instance: the leaf, a value that is

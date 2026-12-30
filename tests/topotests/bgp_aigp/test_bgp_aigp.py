@@ -436,7 +436,7 @@ def test_bgp_aigp_metric_zero():
         r7,
         "merge",
         ROOT,
-        policy(statement("rmap", entry(20, {}, {"aigp-metric": {"set": 0}}))),
+        policy(statement("rmap", entry(20, {}, {"aigp-metric": {"set": "0"}}))),
     )
 
     result = check_aigp_metric(r6, "10.0.0.72/32", 0)
@@ -475,7 +475,9 @@ def test_bgp_aigp_outbound_route_map():
         r6,
         "merge",
         ROOT,
-        policy(statement("set-nexthop", entry(10, {}, {"aigp-metric": {"set": 100}}))),
+        policy(
+            statement("set-nexthop", entry(10, {}, {"aigp-metric": {"set": "100"}}))
+        ),
     )
 
     result = check_aigp_metric(r4, "10.0.0.71/32", 100)

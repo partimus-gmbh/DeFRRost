@@ -37,7 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok, vrf_xpath
+from lib.mgmt_edit import edit_ok, edit_refused, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -357,27 +357,45 @@ def test_import_of_two_next_hops(r1, next_hop):
         expect(partial(goes_like_its_source, r1, IPV6_BOTH), count=15)
 
 
-@pytest.mark.parametrize("vrf, leaf", [("blue", "export"), ("red", "import")])
-def test_import_with_next_hop_of_a_route_map(r1, vrf, leaf):
-    "A route map that sets a next hop: for other routers too."
+def test_export_with_next_hop_of_a_policy(r1):
+    "A policy of the export that names a next hop: for other routers too."
     leaking = "/address-family/ipv4-unicast/vpn-leaking"
-    leaf += "-policy"
-    bound = {"vpn-leaking": {leaf: ["next-hop"]}}
+    bound = {"vpn-leaking": {"export-policy": ["own-address"]}}
     content = {"address-family": {"ipv4-unicast": bound}}
-    edit_ok(r1, "merge", vrf_xpath(vrf, BGP), {"frr-bgp:bgp": content})
+    edit_ok(r1, "merge", BLUE, {"frr-bgp:bgp": content})
     try:
-        if vrf == "blue":
-            expect(partial(same, partial(told, IPV4, PLAIN), ["10.0.3.1"]))
-        else:
-
-            def shown():
-                path = paths(r1, "red", IPV4)[0]
-                return [hop["ip"] for hop in path["nexthops"]]
-
-            expect(partial(same, shown, ["10.0.3.1"]))
+        expect(partial(same, partial(told, IPV4, PLAIN), ["10.0.3.1"]))
         expect(partial(goes_like_its_source, r1, IPV4), count=15)
     finally:
-        edit_ok(r1, "remove", vrf_xpath(vrf, BGP) + leaking + "/" + leaf)
+        edit_ok(r1, "remove", BLUE + leaking + "/export-policy")
+
+
+STEERS = "Packets go where the exported route goes."
+IN_VAIN = "A next hop set here does not steer packets."
+REFUSED = [
+    ("blue", "export-policy", "next-hop", STEERS),
+    ("red", "import-policy", "next-hop", IN_VAIN),
+    ("red", "import-policy", "ipv4-elsewhere", IN_VAIN),
+    ("red", "import-policy", "ipv6-elsewhere", IN_VAIN),
+]
+
+
+@pytest.mark.parametrize("vrf, leaf, name, why", REFUSED)
+def test_a_next_hop_that_steers_nothing_is_refused(r1, vrf, leaf, name, why):
+    """No policy of the leaking sets the next hop of the packets, and an import
+    says nothing about what other routers are told: the copies stay."""
+    here = vrf_xpath(vrf, BGP)
+    bound = {"vpn-leaking": {leaf: [name]}}
+    content = {"address-family": {"ipv4-unicast": bound}}
+    edit_refused(
+        r1,
+        "merge",
+        here,
+        {"frr-bgp:bgp": content},
+        why,
+        here,
+        unchanged=partial(goes_like_its_source, r1, IPV4),
+    )
 
 
 #
@@ -427,18 +445,6 @@ GIVEN = [
     ("export-policy", "ipv6-elsewhere", IPV6, {PLAIN: IPV6_ELSEWHERE}),
     ("import-policy", "metric", IPV4, {RED_PLAIN: None, RED_EXTENDED: None}),
     ("import-policy", "metric", IPV6, {RED_EXTENDED: None}),
-    (
-        "import-policy",
-        "ipv4-elsewhere",
-        IPV4,
-        {RED_PLAIN: IPV4_ELSEWHERE, RED_EXTENDED: None},
-    ),
-    (
-        "import-policy",
-        "ipv6-elsewhere",
-        IPV4,
-        {RED_PLAIN: None, RED_EXTENDED: IPV6_ELSEWHERE},
-    ),
 ]
 
 
@@ -461,7 +467,8 @@ def test_told_what_the_copy_was_given(r1, leaf, value, prefix, sessions):
     vrf = "red" if leaf.startswith("import") else "blue"
     here = vrf_xpath(vrf, BGP)
     leaking = "/address-family/%s-unicast/vpn-leaking" % family(prefix)
-    content = {"%s-unicast" % family(prefix): {"vpn-leaking": {leaf: value}}}
+    held = value if leaf == "export-next-hop" else [value]
+    content = {"%s-unicast" % family(prefix): {"vpn-leaking": {leaf: held}}}
     edit_ok(r1, "merge", here, {"frr-bgp:bgp": {"address-family": content}})
     wanted = {session: hop or session for session, hop in sessions.items()}
     if family(prefix) == "ipv6" and wanted.get(PLAIN) == PLAIN:
@@ -482,7 +489,7 @@ def test_told_what_the_copy_was_given(r1, leaf, value, prefix, sessions):
 
 
 def copy_has(r1, vrf, prefix, leaf, value):
-    "None when the copy was written with the setting. Each route map sets a metric."
+    "None when the copy was written with the setting. Each policy sets a metric."
     copies = paths(r1, "vpn" if vrf == "blue" else vrf, prefix)
     if not copies:
         return "no copy of " + prefix
