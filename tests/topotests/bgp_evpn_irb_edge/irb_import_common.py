@@ -31,11 +31,12 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.mgmt_edit import edit_refused
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import get_topogen
 from lib.topotest import expect_within
 
-from irb_edge_common import bgp_merge, edit_ok, expect, neighbor_set
+from irb_edge_common import edit_ok, expect, neighbor_set
 from irb_receive_common import (
     INJ_IP,
     INJ_RD,
@@ -54,7 +55,7 @@ BROADCAST = "ff:ff:ff:ff:ff:ff"
 # tunnel types of the encapsulation community
 RESERVED, GRE, VXLAN, MPLS = 0, 2, 8, 10
 
-IMPORT_MAP = "address-family/l2vpn-evpn/import-route-map"
+IMPORT_MAP = "address-family/l2vpn-evpn/import-policy"
 
 # what new_hosts() and new_prefixes() gave out, for each test file: its topology is new
 given = {}
@@ -262,36 +263,26 @@ def check_tenant(prefix, present):
 
 @pytest.fixture
 def import_map():
-    """import_map(route_type, (leaf, value), ...) lets the injector's routes of
-    route_type ("macip", "prefix") through a route-map that sets each leaf to
-    its value, in this order. The other routes pass unchanged."""
+    """import_map(route_type, action) lets the injector's routes of route_type
+    ("mac-ip", "ip-prefix") through a route-map that does action to them. The
+    other routes pass unchanged. With refused, the text of it, the commit of
+    the route-map is refused."""
     # the neighbor is there, and has no route
     offer([], marker=False)
     name = "set-at-import"
+    bound = []
 
-    def bind(route_type, *sets):
-        entries = [
-            policy_model.entry(
-                10 * number,
-                "permit",
-                exit_policy="next",
-                matches=[policy_model.match("evpn-route-type", route_type)],
-                actions=[policy_model.action("set-" + leaf, value)],
-            )
-            for number, (leaf, value) in enumerate(sets, 1)
-        ]
-        entries.append(policy_model.entry(1000, "permit"))
-        edit_ok(
-            leaf2(),
-            "merge",
-            policy_model.ROUTE_MAPS,
-            policy_model.route_maps(policy_model.route_map(name, *entries)),
-        )
-        family = {"l2vpn-evpn": {"import-route-map": name}}
-        bgp_merge(
-            leaf2(), {"neighbor": [{"address": INJ_IP, "address-family": family}]}
-        )
+    def bind(route_type, action, refused=None):
+        changed = entry(10, {"evpn": {"route-type": [route_type]}}, action)
+        made = policy(statement(name, changed, entry(1000, {})))
+        if refused:
+            edit_refused(leaf2(), "merge", ROOT, made, refused, ROOT)
+            return
+        edit_ok(leaf2(), "merge", ROOT, made)
+        bound.append(name)
+        neighbor_set(leaf2(), INJ_IP, IMPORT_MAP, [name])
 
     yield bind
-    neighbor_set(leaf2(), INJ_IP, IMPORT_MAP, None)
-    edit_ok(leaf2(), "delete", policy_model.at_route_map(name))
+    if bound:
+        neighbor_set(leaf2(), INJ_IP, IMPORT_MAP, None)
+        edit_ok(leaf2(), "delete", at_statement(name))

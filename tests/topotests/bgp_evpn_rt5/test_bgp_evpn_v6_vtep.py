@@ -77,7 +77,7 @@ def remove_export_maps(node, name):
     edits_ok(
         node,
         [
-            ("remove", prefix_routes_xpath(name, fam) + "/export-route-map", None)
+            ("remove", prefix_routes_xpath(name, fam) + "/export-policy", None)
             for fam in ("ipv4", "ipv6")
         ],
     )
@@ -98,7 +98,7 @@ def evpn_peer(address, source, import_map=None, reflect=False):
     "An iBGP EVPN peer of AS 65000 sourced from address source."
     evpn = {"admin-state": "enable"}
     if import_map:
-        evpn["import-route-map"] = import_map
+        evpn["import-policy"] = [import_map]
     if reflect:
         evpn["route-reflector-client"] = True
     return {

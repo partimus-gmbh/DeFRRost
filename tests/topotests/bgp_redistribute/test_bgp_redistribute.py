@@ -36,7 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import static_model
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, prefix_list, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
@@ -199,15 +199,8 @@ def test_2c_attribute_change_causes_routemap_deny():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_TAG100",
-                policy_model.entry(
-                    10, "permit", matches=[policy_model.match("match-tag", 100)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("RM_TAG100", entry(10, {"tag": 100}), default="reject")),
     )
     r1.vtysh_cmd(
         """
@@ -286,29 +279,17 @@ def test_3_add_denied_by_routemap():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "PL_DENY",
-                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("PL_DENY", "10.0.0.0/24")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "RM_DENY",
-                        policy_model.entry(
-                            10,
-                            "deny",
-                            matches=[policy_model.match("ipv4-prefix-list", "PL_DENY")],
-                        ),
-                        policy_model.entry(20, "permit"),
+                        entry(10, {"prefix-list": "PL_DENY"}, "reject"),
+                        entry(20, {}),
                     )
                 ),
             ),
@@ -404,15 +385,10 @@ def test_5a_routemap_permit_to_deny():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM_PERMIT",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    matches=[policy_model.match("ipv4-prefix-list", "PL_DENY")],
-                ),
+        ROOT,
+        policy(
+            statement(
+                "RM_PERMIT", entry(10, {"prefix-list": "PL_DENY"}), default="reject"
             )
         ),
     )
@@ -435,10 +411,8 @@ def test_5a_routemap_permit_to_deny():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM_PERMIT", policy_model.entry(10, "deny"))
-        ),
+        ROOT,
+        policy(statement("RM_PERMIT", entry(10, {}, "reject"))),
     )
 
     def _check_gone():
@@ -461,10 +435,8 @@ def test_5b_routemap_deny_to_permit():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("RM_PERMIT", policy_model.entry(10, "permit"))
-        ),
+        ROOT,
+        policy(statement("RM_PERMIT", entry(10, {}))),
     )
 
     def _check():

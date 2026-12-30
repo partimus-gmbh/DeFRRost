@@ -79,7 +79,15 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
@@ -939,43 +947,38 @@ def _check_evpn_rd_prefix_route_lookup(router, prefix, missing_prefix):
     return None
 
 
-def _plist(afi, name, prefix):
-    "Prefix-list name of afi with one entry: seq 10 permits prefix."
-    return policy_model.prefix_list(
-        afi, name, policy_model.prefix(10, "permit", prefix)
-    )
-
-
-def _entry(seq, action, plist=None, afi="ipv4", prepend=None, exclude=None):
-    """A route-map entry: match the prefix-list plist of afi, set as-path
-    prepend or exclude."""
-    matches = actions = None
-    if plist:
-        matches = [policy_model.match("%s-prefix-list" % afi, plist)]
+def _entry(name, action, plist=None, prepend=None, exclude=None):
+    """A route-map entry: match the prefix-list plist, set as-path prepend or
+    exclude, both AS numbers with a space between two."""
+    changes = {}
     if prepend:
-        actions = [policy_model.action("as-path-prepend", prepend)]
+        path = enumerate(prepend.split(), 1)
+        path = [{"name": str(at), "as-number": int(asn)} for at, asn in path]
+        changes["prepend"] = {"sequence": path}
     if exclude:
-        actions = [policy_model.action("as-path-exclude", exclude)]
-    return policy_model.entry(seq, action, matches=matches, actions=actions)
+        changes["exclude"] = {"as-number": [int(asn) for asn in exclude.split()]}
+    if changes:
+        action = {"type": action, "as-path": changes}
+    return entry(name, {"prefix-list": plist} if plist else {}, action)
 
 
 def _policy_add(router, prefix_lists, route_maps):
-    """Make prefix_lists (_plist()) and route_maps, name -> entries
+    """Make prefix_lists and route_maps, name -> entries
     (_entry()), in one commit."""
     edits_ok(
         router,
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(prefix_lists=list(prefix_lists)),
+                ROOT,
+                policy(*prefix_lists),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
+                ROOT,
+                policy(
                     *[
-                        policy_model.route_map(name, *entries)
+                        statement(name, *entries, default="reject")
                         for name, entries in route_maps.items()
                     ]
                 ),
@@ -991,11 +994,11 @@ def _policy_remove(router, route_maps, prefix_lists, unbind=()):
     edits_ok(
         router,
         list(unbind)
-        + [("remove", policy_model.at_route_map(name), None) for name in route_maps]
+        + [("remove", at_statement(name), None) for name in route_maps]
         + [
             (
                 "remove",
-                policy_model.at_prefix_list(afi, name),
+                at_prefix_list(name),
                 None,
             )
             for afi, name in prefix_lists
@@ -1076,7 +1079,7 @@ def _redistribute_static(vrf, family, route_map=None):
     "A merge of the redistribution of static routes, through route_map."
     entry = {"protocol": "static"}
     if route_map:
-        entry["route-map"] = route_map
+        entry["policy"] = [route_map]
     return _af_merge(vrf, family, {"redistribute": [entry]})
 
 
@@ -1087,9 +1090,9 @@ def _redistribute_static_xpath(vrf, family, leaf=None):
 
 
 def _neighbor_map(vrf, address, family, leaf, route_map):
-    """A merge of route_map as the neighbor's leaf (import-route-map,
-    export-route-map) in family (ipv4-unicast, l2vpn-evpn)."""
-    neighbor = {"address": address, "address-family": {family: {leaf: route_map}}}
+    """A merge of route_map as the neighbor's leaf (import-policy,
+    export-policy) in family (ipv4-unicast, l2vpn-evpn)."""
+    neighbor = {"address": address, "address-family": {family: {leaf: [route_map]}}}
     return _bgp_merge(vrf, {"neighbor": [neighbor]})
 
 
@@ -1105,7 +1108,7 @@ def _vrf_import(importer, source, family, route_map=None):
     (import-from-instance), through route_map. The source gets its RD."""
     leaking = {"import-from-instance": [{"instance": source}]}
     if route_map:
-        leaking["import-route-map"] = route_map
+        leaking["import-policy"] = [route_map]
     return [
         _af_merge(
             source,
@@ -1137,7 +1140,7 @@ def _vrf_unimport(importer, source, family, route_map=False):
     family, with the source's RD and, with route_map, the import map."""
     edits = [("remove", _vrf_import_xpath(importer, source, family), None)]
     if route_map:
-        xpath = _af_xpath(importer, family, "vpn-leaking/import-route-map")
+        xpath = _af_xpath(importer, family, "vpn-leaking/import-policy")
         edits.append(("remove", xpath, None))
     edits.append(
         (
@@ -1262,37 +1265,35 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
     static_model.vtysh_cmd(tor21, cmd_string)
 
     # Configure AS path prepending
-    afi, suffix, prefix = (
-        ("ipv4", "", "203.0.118.0/24")
+    suffix, prefix = (
+        ("", "203.0.118.0/24")
         if ip_version == "ipv4"
-        else ("ipv6", "-v6", "2001:db8:99:250::/64")
+        else ("-v6", "2001:db8:99:250::/64")
     )
     _policy_add(
         tor21,
         [
-            _plist(afi, "TEST-ROUTE-VRF1" + suffix, prefix),
-            _plist(afi, "TEST-ROUTE-VRF2" + suffix, prefix),
+            prefix_list("TEST-ROUTE-VRF1" + suffix, prefix),
+            prefix_list("TEST-ROUTE-VRF2" + suffix, prefix),
         ],
         {
             "PREPEND-VRF1": [
                 _entry(
                     10,
-                    "permit",
+                    "accept",
                     "TEST-ROUTE-VRF1" + suffix,
-                    afi,
                     prepend="4200000001 4200000188 4200000002 4200000002 4200000002",
                 ),
-                _entry(20, "permit"),
+                _entry(20, "accept"),
             ],
             "PREPEND-VRF2": [
                 _entry(
                     10,
-                    "permit",
+                    "accept",
                     "TEST-ROUTE-VRF2" + suffix,
-                    afi,
                     prepend="4200000000 4200000034 4200000188",
                 ),
-                _entry(20, "permit"),
+                _entry(20, "accept"),
             ],
         },
     )
@@ -1316,11 +1317,11 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
     # Filter tor-22 from advertising the route
     _policy_add(
         tor22,
-        [_plist("ipv4", "BLOCK-TEST-ROUTE", "203.0.118.0/24")],
+        [prefix_list("BLOCK-TEST-ROUTE", "203.0.118.0/24")],
         {
             "FILTER-OUT": [
-                _entry(10, "deny", "BLOCK-TEST-ROUTE"),
-                _entry(99, "permit"),
+                _entry(10, "reject", "BLOCK-TEST-ROUTE"),
+                _entry(99, "accept"),
             ]
         },
     )
@@ -1330,7 +1331,7 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
             tor22,
             [
                 _neighbor_map(
-                    "default", peer, "l2vpn-evpn", "export-route-map", "FILTER-OUT"
+                    "default", peer, "l2vpn-evpn", "export-policy", "FILTER-OUT"
                 )
                 for peer in TOR22_SPINES
             ],
@@ -1339,11 +1340,11 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
     # Filter leaf-12 on bordertor-11
     _policy_add(
         bordertor11,
-        [_plist("ipv4", "BLOCK-TEST-ROUTE", "203.0.118.0/24")],
+        [prefix_list("BLOCK-TEST-ROUTE", "203.0.118.0/24")],
         {
             "FILTER-LEAF12": [
-                _entry(10, "deny", "BLOCK-TEST-ROUTE"),
-                _entry(99, "permit"),
+                _entry(10, "reject", "BLOCK-TEST-ROUTE"),
+                _entry(99, "accept"),
             ]
         },
     )
@@ -1352,7 +1353,7 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
             bordertor11,
             [
                 _neighbor_map(
-                    "default", LEAF12, "l2vpn-evpn", "import-route-map", "FILTER-LEAF12"
+                    "default", LEAF12, "l2vpn-evpn", "import-policy", "FILTER-LEAF12"
                 )
             ],
         )
@@ -1369,18 +1370,14 @@ def configure_import_vrf_test(bordertor11, ip_version):
     test_route = "203.0.118.0/24" if ip_version == "ipv4" else "2001:db8:99:250::/64"
 
     # Configure route-map for import
-    afi, plist = (
-        ("ipv4", "LEAKED-ROUTES")
-        if ip_version == "ipv4"
-        else ("ipv6", "LEAKED-ROUTES-v6")
-    )
+    plist = "LEAKED-ROUTES" if ip_version == "ipv4" else "LEAKED-ROUTES-v6"
     _policy_add(
         bordertor11,
-        [_plist(afi, plist, test_route)],
+        [prefix_list(plist, test_route)],
         {
             "LEAK-VRF1-TO-VRF2": [
-                _entry(10, "permit", plist, afi, exclude=AS_EXCLUDE),
-                _entry(20, "permit"),
+                _entry(10, "accept", plist, exclude=AS_EXCLUDE),
+                _entry(20, "accept"),
             ]
         },
     )
@@ -1415,18 +1412,14 @@ def configure_export_vrf_test(bordertor11, ip_version):
     test_route = "203.0.118.0/24" if ip_version == "ipv4" else "2001:db8:99:250::/64"
 
     # Configure route-map for export on VRF1
-    afi, plist = (
-        ("ipv4", "EXPORT-ROUTES")
-        if ip_version == "ipv4"
-        else ("ipv6", "EXPORT-ROUTES-v6")
-    )
+    plist = "EXPORT-ROUTES" if ip_version == "ipv4" else "EXPORT-ROUTES-v6"
     _policy_add(
         bordertor11,
-        [_plist(afi, plist, test_route)],
+        [prefix_list(plist, test_route)],
         {
             "VPN-EXPORT-EXCLUDE": [
-                _entry(10, "permit", plist, afi, exclude=AS_EXCLUDE),
-                _entry(20, "permit"),
+                _entry(10, "accept", plist, exclude=AS_EXCLUDE),
+                _entry(20, "accept"),
             ]
         },
     )
@@ -1438,7 +1431,7 @@ def configure_export_vrf_test(bordertor11, ip_version):
             _af_merge(
                 "vrf1",
                 ip_version,
-                {"vpn-leaking": {"export-route-map": "VPN-EXPORT-EXCLUDE"}},
+                {"vpn-leaking": {"export-policy": ["VPN-EXPORT-EXCLUDE"]}},
             )
         ]
         + _vrf_import("vrf2", "vrf1", ip_version),
@@ -1458,7 +1451,7 @@ def cleanup_export_vrf_test(bordertor11, ip_version):
     plist = "EXPORT-ROUTES" if ip_version == "ipv4" else "EXPORT-ROUTES-v6"
     unbind = _vrf_unimport("vrf2", "vrf1", ip_version)
     unbind.append(
-        ("remove", _af_xpath("vrf1", ip_version, "vpn-leaking/export-route-map"), None)
+        ("remove", _af_xpath("vrf1", ip_version, "vpn-leaking/export-policy"), None)
     )
     _policy_remove(
         bordertor11, ["VPN-EXPORT-EXCLUDE"], [(ip_version, plist)], unbind=unbind
@@ -1713,7 +1706,7 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
     # Step 2: Remove filters from bordertor-11 and tor-22 with their bindings
     unbind = []
     if ip_version == "ipv4":
-        xpath = _neighbor_map_xpath("default", LEAF12, "l2vpn-evpn", "import-route-map")
+        xpath = _neighbor_map_xpath("default", LEAF12, "l2vpn-evpn", "import-policy")
         unbind = [("remove", xpath, None)]
     _policy_remove(
         bordertor11, ["FILTER-LEAF12"], [("ipv4", "BLOCK-TEST-ROUTE")], unbind=unbind
@@ -1723,7 +1716,7 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
         unbind = [
             (
                 "remove",
-                _neighbor_map_xpath("default", peer, "l2vpn-evpn", "export-route-map"),
+                _neighbor_map_xpath("default", peer, "l2vpn-evpn", "export-policy"),
                 None,
             )
             for peer in TOR22_SPINES
@@ -1739,7 +1732,7 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
         ["PREPEND-VRF1", "PREPEND-VRF2"],
         [(afi, "TEST-ROUTE-VRF1" + suffix), (afi, "TEST-ROUTE-VRF2" + suffix)],
         unbind=[
-            ("remove", _redistribute_static_xpath(vrf, ip_version, "route-map"), None)
+            ("remove", _redistribute_static_xpath(vrf, ip_version, "policy"), None)
             for vrf in ("vrf1", "vrf2")
         ],
     )
@@ -3207,15 +3200,15 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         )
         _policy_add(
             ext1,
-            [_plist("ipv4", "TEST-PREPEND", "203.0.119.0/24")],
+            [prefix_list("TEST-PREPEND", "203.0.119.0/24")],
             {
                 "PREPEND-TO-BORDERTOR": [
-                    _entry(10, "permit", "TEST-PREPEND", prepend=as_prepend),
-                    _entry(20, "permit"),
+                    _entry(10, "accept", "TEST-PREPEND", prepend=as_prepend),
+                    _entry(20, "accept"),
                 ],
                 "BLOCK-TEST-ROUTE": [
-                    _entry(10, "deny", "TEST-PREPEND"),
-                    _entry(20, "permit"),
+                    _entry(10, "reject", "TEST-PREPEND"),
+                    _entry(20, "accept"),
                 ],
             },
         )
@@ -3223,7 +3216,7 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
             ext1,
             [_redistribute_static("default", "ipv4", "PREPEND-TO-BORDERTOR")]
             + [
-                _neighbor_map("default", peer, "ipv4-unicast", "export-route-map", rmap)
+                _neighbor_map("default", peer, "ipv4-unicast", "export-policy", rmap)
                 for peer, rmap in EXT1_PEER_MAPS
             ],
         )
@@ -3235,11 +3228,11 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         )
         _policy_add(
             bordertor11,
-            [_plist("ipv4", "EXT1-ROUTES", "203.0.119.0/24")],
+            [prefix_list("EXT1-ROUTES", "203.0.119.0/24")],
             {
                 "LEAK-STRIP-AS": [
-                    _entry(10, "permit", "EXT1-ROUTES", exclude=str(as_to_strip)),
-                    _entry(20, "permit"),
+                    _entry(10, "accept", "EXT1-ROUTES", exclude=str(as_to_strip)),
+                    _entry(20, "accept"),
                 ]
             },
         )
@@ -3435,7 +3428,7 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
                 unbind=[
                     (
                         "remove",
-                        _redistribute_static_xpath("default", "ipv4", "route-map"),
+                        _redistribute_static_xpath("default", "ipv4", "policy"),
                         None,
                     )
                 ]
@@ -3443,7 +3436,7 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
                     (
                         "remove",
                         _neighbor_map_xpath(
-                            "default", peer, "ipv4-unicast", "export-route-map"
+                            "default", peer, "ipv4-unicast", "export-policy"
                         ),
                         None,
                     )

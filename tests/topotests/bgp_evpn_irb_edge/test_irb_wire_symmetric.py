@@ -63,7 +63,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import evpn_wire as wire
-from lib import policy_model
+from lib.policy_statements import at_statement, entry, policy, statement
 from lib.topogen import get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import VRF, datastore, edit_ok, edits_ok, vrf_edits
@@ -154,19 +154,13 @@ state = {
 }
 
 
-def route_map_permit(leaf, name, set_action=()):
-    "Make route-map name on leaf: entry 10 permits, with set_action."
-    entry = policy_model.entry(10, "permit", actions=list(set_action) or None)
-    edit_ok(
-        leaf,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(policy_model.route_map(name, entry)),
-    )
+def route_map_permit(leaf, name, action="accept"):
+    "Make route-map name on leaf: entry 10 accepts all, with action."
+    edit_ok(leaf, "merge", ROOT, policy(statement(name, entry(10, {}, action))))
 
 
 def route_map_delete(leaf, name):
-    edit_ok(leaf, "delete", policy_model.at_route_map(name))
+    edit_ok(leaf, "delete", at_statement(name))
 
 
 def dataplane_symmetric(leaf):
@@ -368,7 +362,7 @@ def networks(add, remove, route_map=None, leaves=LEAVES):
         for p in add:
             net = {"prefix": p}
             if route_map:
-                net["route-map"] = route_map
+                net["policy"] = [route_map]
             families.setdefault(af_of(p), {"network": []})["network"].append(net)
         entry = {"name": "T10", "frr-bgp:bgp": {"address-family": families}}
         edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [entry]}))
@@ -907,11 +901,8 @@ def test_router_id_change_with_one_prefix_from_two_sources():
     check_state()
 
     for leaf in LEAVES:
-        route_map_permit(
-            tgen.gears[leaf],
-            "LP200",
-            [policy_model.action("set-local-preference", "200")],
-        )
+        preferred = {"local-preference": {"set": 200}}
+        route_map_permit(tgen.gears[leaf], "LP200", preferred)
     networks(v100, [], route_map="LP200")
     state["rt5"] = v100
     check_state()
@@ -1017,7 +1008,7 @@ def test_prefix_routes_wait_for_the_l3vni():
     for leaf in LEAVES:
         route_map_permit(tgen.gears[leaf], "RT5ALL")
     rt5all = {
-        "ip-prefix-routes/%s/export-route-map" % f: "RT5ALL" for f in ("ipv4", "ipv6")
+        "ip-prefix-routes/%s/export-policy" % f: ["RT5ALL"] for f in ("ipv4", "ipv6")
     }
     tenant(rt5all)
     advertise_subnet("leaf1", True)

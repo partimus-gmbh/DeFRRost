@@ -20,7 +20,17 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    rebind,
+    statement,
+    written,
+)
 from lib.mgmt_edit import edits_ok, edits_refused
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
@@ -162,72 +172,53 @@ R2_R1_EVPN = SESSION.format("10.0.0.2")
 
 
 def _binding(session, leaf, name):
-    "The edit that puts route-map name into leaf of session, None for no route-map."
+    """The edits that put route-map name into leaf of session in place of the
+    one that is there, None for no route-map."""
     if name is None:
-        return ("delete", session + "/" + leaf, None)
-    return ("merge", session, {"frr-bgp:l2vpn-evpn": {leaf: name}})
+        return [("remove", session + "/" + leaf, None)]
+    return rebind(session, "/" + leaf, {"frr-bgp:l2vpn-evpn": {leaf: [name]}})
 
 
 def _r1_export_route_map(name):
     "Send to r2 with route-map name, None for no route-map."
-    edits_ok(
-        get_topogen().gears["r1"], [_binding(R1_R2_EVPN, "export-route-map", name)]
-    )
+    edits_ok(get_topogen().gears["r1"], _binding(R1_R2_EVPN, "export-policy", name))
 
 
 def _route_map(name, entries):
-    "The edit that adds route-map name with entries."
-    return (
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(policy_model.route_map(name, *entries)),
-    )
+    "The edit that makes route-map name out of entries, in place of an old one."
+    return written(statement(name, *entries, default="reject"))
 
 
 def _no_route_map(name):
     "The edit that deletes route-map name."
-    return ("delete", policy_model.at_route_map(name), None)
+    return ("delete", at_statement(name), None)
 
 
-def _entry(sequence, matches=(), rmac=None, nexthop=None, gateway=None):
-    """A permit entry of a route-map with the conditions matches, rmac,
-    nexthop and gateway the set actions, None for none."""
-    actions = []
+def _entry(name, conditions, rmac=None, nexthop=None):
+    """An entry of a route-map that sets rmac as router MAC and nexthop as next
+    hop of the routes it takes, None for as they are. The VNI stays r1's."""
+    action = {}
     if rmac:
-        actions.append(policy_model.action("set-extcommunity-evpn-rmac", rmac))
+        action["evpn"] = {"router-mac": rmac}
     if nexthop:
-        actions.append(policy_model.action("ipv4-next-hop", nexthop))
-    if gateway:
-        actions.append(policy_model.action("set-evpn-gateway-ip-ipv4", gateway))
-    return policy_model.entry(
-        sequence, "permit", matches=list(matches) or None, actions=actions or None
-    )
+        action["next-hop"] = {"override-keep-label": nexthop}
+    return entry(name, conditions, action)
 
 
-def _match_route_type(route_type):
-    return policy_model.match("evpn-route-type", route_type)
+def _of_type(*types):
+    "The condition on a route of one of the EVPN route types."
+    return {"evpn": {"route-type": list(types)}}
 
 
-def _match_vni(vni):
-    return policy_model.match("evpn-vni", vni)
-
-
-def _match_prefix_list(name):
-    return policy_model.match("ipv4-prefix-list", name)
+def _gateway(fields):
+    "The entry for the IPv4 prefix routes that sets the EVPN fields given."
+    prefixes = {"route-type": ["ip-prefix"], "ip-family": "ipv4"}
+    return entry("10-prefix", {"evpn": prefixes}, {"evpn": fields})
 
 
 def _set_gateway(name, gateway):
     "The edit that adds route-map name, which sets gateway as gateway IP."
-    return _route_map(
-        name,
-        [
-            policy_model.entry(
-                10,
-                "permit",
-                actions=[policy_model.action("set-evpn-gateway-ip-ipv4", gateway)],
-            )
-        ],
-    )
+    return _route_map(name, [_gateway({"gateway-ip": gateway}), entry(10, {})])
 
 
 def _r2_rt5_nexthops():
@@ -366,12 +357,12 @@ def _check_route_map_set(
             _route_map(
                 "set-evpn",
                 [
-                    _entry(10, [_match_route_type("macip")], rmac_rt2, nh_rt2),
-                    _entry(20, [_match_route_type("prefix")], rmac_rt5, nh_rt5),
-                    _entry(30),
+                    _entry(10, _of_type("mac-ip"), rmac_rt2, nh_rt2),
+                    _entry(20, _of_type("ip-prefix"), rmac_rt5, nh_rt5),
+                    entry(30, {}),
                 ],
             ),
-            _binding(session, leaf, "set-evpn"),
+            *_binding(session, leaf, "set-evpn"),
         ],
     )
     expect(
@@ -383,14 +374,14 @@ def _check_route_map_set(
     )
 
     logger.info("Remove route-map set-evpn on %s", router.name)
-    edits_ok(router, [_binding(session, leaf, before), _no_route_map("set-evpn")])
+    edits_ok(router, [*_binding(session, leaf, before), _no_route_map("set-evpn")])
     expect(r1_rmac, r1_nh, None, None, r1_nh)
 
 
 # r1 already sends to r2 with route-map set-gw-ip. The outbound tests swap
 # it for set-evpn and put set-gw-ip back afterwards.
-OUT_ON_R1 = {"session": R1_R2_EVPN, "leaf": "export-route-map", "before": "set-gw-ip"}
-IN_ON_R2 = {"session": R2_R1_EVPN, "leaf": "import-route-map", "before": None}
+OUT_ON_R1 = {"session": R1_R2_EVPN, "leaf": "export-policy", "before": "set-gw-ip"}
+IN_ON_R2 = {"session": R2_R1_EVPN, "leaf": "import-policy", "before": None}
 
 
 def test_bgp_evpn_route_map_set_rmac_out():
@@ -443,7 +434,7 @@ def test_bgp_evpn_route_map_set_gateway_ip_and_rmac(first):
     r1: TopoRouter = tgen.gears["r1"]
     r1_rmac = r1.vtysh_cmd("show evpn vni 10 json", isjson=True)["routerMac"]
     gateway, rmac = "192.168.40.7", "02:66:00:00:00:01"
-    values = {"gateway": gateway, "rmac": rmac}
+    values = {"gateway-ip": gateway, "router-mac": rmac}
 
     def expect(want):
         want = {prefix: [want] for prefix in RT5_PREFIXES}
@@ -456,16 +447,16 @@ def test_bgp_evpn_route_map_set_gateway_ip_and_rmac(first):
         edits_ok(
             r1,
             [
-                _route_map("gw-and-rmac", [_entry(10, **{first: values[first]})]),
-                _binding(R1_R2_EVPN, "export-route-map", "gw-and-rmac"),
+                _route_map("gw-and-rmac", [_gateway({first: values[first]})]),
+                *_binding(R1_R2_EVPN, "export-policy", "gw-and-rmac"),
             ],
         )
         expect((gateway, None) if first == "gateway" else ("0.0.0.0", rmac))
     edits_ok(
         r1,
         [
-            _route_map("gw-and-rmac", [_entry(10, **values)]),
-            _binding(R1_R2_EVPN, "export-route-map", "gw-and-rmac"),
+            _route_map("gw-and-rmac", [_gateway(values)]),
+            *_binding(R1_R2_EVPN, "export-policy", "gw-and-rmac"),
         ],
     )
     expect((gateway, rmac))
@@ -576,30 +567,21 @@ def test_bgp_evpn_route_map_set_rmac_nexthop_install():
     for vni, (rmac, nh) in pairs.items():
         name = "vni{}-subnet".format(vni)
         prefix = "{}.0/24".format(L2VNIS[vni][0])
-        prefix_lists.append(
-            policy_model.prefix_list(
-                "ipv4", name, policy_model.prefix(5, "permit", prefix)
-            )
-        )
+        prefix_lists.append(prefix_list(name, prefix))
         entries += [
-            _entry(vni, [_match_route_type("macip"), _match_vni(vni)], rmac, nh),
-            _entry(
-                vni + 1,
-                [_match_route_type("prefix"), _match_prefix_list(name)],
-                rmac,
-                nh,
-            ),
+            _entry(vni, {"evpn": {"route-type": ["mac-ip"], "l2vni": vni}}, rmac, nh),
+            _entry(vni + 1, {**_of_type("ip-prefix"), "prefix-list": name}, rmac, nh),
         ]
     edits_ok(
         r1,
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(prefix_lists=prefix_lists),
+                ROOT,
+                policy(*prefix_lists),
             ),
-            _route_map("set-evpn-vni", entries + [_entry(100)]),
-            _binding(R1_R2_EVPN, "export-route-map", "set-evpn-vni"),
+            _route_map("set-evpn-vni", entries + [entry(100, {})]),
+            *_binding(R1_R2_EVPN, "export-policy", "set-evpn-vni"),
         ],
     )
     _expect_installed("install with a pair per L2VNI", state(pairs))
@@ -608,16 +590,16 @@ def test_bgp_evpn_route_map_set_rmac_nexthop_install():
     edits_ok(
         r1,
         [
-            _binding(R1_R2_EVPN, "export-route-map", None),
+            *_binding(R1_R2_EVPN, "export-policy", None),
             _no_route_map("set-evpn-vni"),
         ]
         + [
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", prefix_list["name"]),
+                at_prefix_list(held["name"]),
                 None,
             )
-            for prefix_list in prefix_lists
+            for held in prefix_lists
         ],
     )
     _expect_installed("install with r1's own values", state({}))
@@ -842,22 +824,33 @@ def _expect_labels(what, expected, name="r2"):
     )
 
 
-def _label_entry(sequence, match=None, sets=None, following=False):
-    """A permit entry of a route-map that matches on the label fields match and
-    sets the label fields sets, both {field: value}. following: the next entry
-    is evaluated after it."""
-    matches = [
-        policy_model.match("evpn-" + field, value)
-        for field, value in (match or {}).items()
-    ]
-    actions = [
-        policy_model.action("set-evpn-" + field, value)
-        for field, value in (sets or {}).items()
-    ]
-    after = {"exit_policy": "next"} if following else {}
-    return policy_model.entry(
-        sequence, "permit", matches=matches or None, actions=actions or None, **after
-    )
+# the label fields that a route of a type has
+LABEL_FIELDS = {
+    "mac-ip": {"l2vni", "l3vni", "rt2-mpls-label1", "rt2-mpls-label2"},
+    "ip-prefix": {"l3vni", "rt5-mpls-label"},
+}
+
+
+def _label_entries(name, match=None, sets=None, following=False):
+    """The entries of a route-map that match on the label fields match and set
+    the label fields sets, both {field: value}: one for each route type that
+    has a field of sets, and one for the routes that keep their labels.
+    following: the next entry is evaluated after them."""
+    match = match or {}
+    kind = "next-entry" if following else "accept"
+    entries = []
+    for route_type, fields in LABEL_FIELDS.items():
+        changed = {field: sets[field] for field in fields & set(sets or {})}
+        if changed and set(match) <= fields:
+            entries.append(
+                entry(
+                    "{}-{}".format(name, route_type),
+                    {"evpn": {"route-type": [route_type], **match}},
+                    {"type": kind, "evpn": changed},
+                )
+            )
+    entries.append(entry(name, {"evpn": match} if match else {}, kind))
+    return entries
 
 
 def _check_route_map_set_labels(router, session, leaf, before, sets, expected):
@@ -878,15 +871,17 @@ def _check_route_map_set_labels(router, session, leaf, before, sets, expected):
     edits_ok(
         router,
         [
-            _route_map("set-evpn-label", [_label_entry(10, sets=sets)]),
-            _binding(session, leaf, "set-evpn-label"),
+            _route_map("set-evpn-label", _label_entries(10, sets=sets)),
+            *_binding(session, leaf, "set-evpn-label"),
         ],
     )
     _expect_labels("with {}".format(sets), expected)
     _expect_labels("with {} on {}".format(sets, router.name), R1_LABELS, "r1")
 
     logger.info("Revert route-map set-evpn-label on %s", router.name)
-    edits_ok(router, [_binding(session, leaf, before), _no_route_map("set-evpn-label")])
+    edits_ok(
+        router, [*_binding(session, leaf, before), _no_route_map("set-evpn-label")]
+    )
     _expect_labels("after revert", R1_LABELS)
 
 
@@ -969,22 +964,10 @@ def test_bgp_evpn_route_map_set_mpls_label2_none_in():
 
 # Two set clauses that write one label field of one route, and the field.
 LABEL_PAIRS = [
-    (
-        {"l2vni": 120, "rt2-mpls-label1": 121},
-        "the MPLS Label1 of EVPN type-2 routes",
-    ),
-    (
-        {"l3vni": 110, "rt2-mpls-label2": 111},
-        "the MPLS Label2 of EVPN type-2 routes",
-    ),
-    (
-        {"l3vni": 110, "rt2-mpls-label2": "none"},
-        "the MPLS Label2 of EVPN type-2 routes",
-    ),
-    (
-        {"l3vni": 110, "rt5-mpls-label": 112},
-        "the MPLS Label of EVPN type-5 routes",
-    ),
+    {"l2vni": 120, "rt2-mpls-label1": 121},
+    {"l3vni": 110, "rt2-mpls-label2": 111},
+    {"l3vni": 110, "rt2-mpls-label2": "none"},
+    {"l3vni": 110, "rt5-mpls-label": 112},
 ]
 
 
@@ -1001,22 +984,18 @@ def test_bgp_evpn_route_map_set_label_pairs():
     r1 = tgen.gears["r1"]
     name = "label-pair"
 
-    for sets, field in LABEL_PAIRS:
+    message = "Two leaves write the same label field."
+    for sets in LABEL_PAIRS:
         logger.info("Refuse the set clauses %s in one entry", sets)
-        message = "route-map {} sequence 10: {} both set {}".format(
-            name,
-            " and ".join(
-                policy_model.action_name("set-evpn-" + label) for label in sets
-            ),
-            field,
-        )
-        both = _route_map(name, [_label_entry(10, sets=sets)])
-        edits_refused(r1, [both], message, [policy_model.ROUTE_MAPS])
+        # the second clause joins an entry that is there, or makes a new one
+        both = policy(statement(name, *_label_entries(10, sets=sets)))
+        both = ("merge", ROOT, both)
+        edits_refused(r1, [both], message, [ROOT])
 
         for label, value in sets.items():
-            alone = _route_map(name, [_label_entry(10, sets={label: value})])
+            alone = _route_map(name, _label_entries(10, sets={label: value}))
             edits_ok(r1, [alone])
-            edits_refused(r1, [both], message, [policy_model.ROUTE_MAPS])
+            edits_refused(r1, [both], message, [ROOT])
             edits_ok(r1, [_no_route_map(name)])
 
     for sets in (
@@ -1024,7 +1003,7 @@ def test_bgp_evpn_route_map_set_label_pairs():
         {"l2vni": 120, "l3vni": 110},
     ):
         logger.info("Take the set clauses %s in one entry", sets)
-        edits_ok(r1, [_route_map(name, [_label_entry(10, sets=sets)])])
+        edits_ok(r1, [_route_map(name, _label_entries(10, sets=sets))])
         edits_ok(r1, [_no_route_map(name)])
 
 
@@ -1101,7 +1080,7 @@ def test_bgp_evpn_route_map_labels_follow_the_map(keep):
 
     def set_vnis(l2vni, l3vni):
         sets = {"l2vni": l2vni, "l3vni": l3vni}
-        return _route_map("set-evpn-label", [_label_entry(10, sets=sets)])
+        return _route_map("set-evpn-label", _label_entries(10, sets=sets))
 
     edits_ok(
         r2,
@@ -1119,7 +1098,7 @@ def test_bgp_evpn_route_map_labels_follow_the_map(keep):
         r2,
         [
             set_vnis(120, 110),
-            _binding(R2_R1_EVPN, "import-route-map", "set-evpn-label"),
+            *_binding(R2_R1_EVPN, "import-policy", "set-evpn-label"),
         ],
     )
     _expect_received("with the map", *all_with(120, 110))
@@ -1130,12 +1109,8 @@ def test_bgp_evpn_route_map_labels_follow_the_map(keep):
     edits_ok(
         r2,
         [
-            (
-                "delete",
-                policy_model.at_action("set-evpn-label", 10, "set-evpn-" + field),
-                None,
-            )
-            for field in ("l2vni", "l3vni")
+            ("delete", at_statement("set-evpn-label", name) + "/action/evpn", None)
+            for name in ("10-mac-ip", "10-ip-prefix")
         ],
     )
     _expect_received("without the sets", *received)
@@ -1143,7 +1118,7 @@ def test_bgp_evpn_route_map_labels_follow_the_map(keep):
     edits_ok(r2, [set_vnis(130, 113)])
     _expect_received("with the sets again", *all_with(130, 113))
 
-    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", None)])
+    edits_ok(r2, _binding(R2_R1_EVPN, "import-policy", None))
     _expect_received("without the map", *received)
 
     edits_ok(
@@ -1180,7 +1155,7 @@ def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
     def r1_sends(l2vni, l3vni):
         sets = {"l2vni": l2vni, "l3vni": l3vni}
         received = _r2_updates_received()
-        edits_ok(r1, [_route_map("r1-labels", [_label_entry(10, sets=sets)])])
+        edits_ok(r1, [_route_map("r1-labels", _label_entries(10, sets=sets))])
 
         def _more_updates():
             return _r2_updates_received() > received
@@ -1189,7 +1164,7 @@ def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
         assert result is True, "r2 has no UPDATE with r1's labels {}".format(sets)
 
     def r2_sets(**sets):
-        edits_ok(r2, [_route_map("r2-labels", [_label_entry(10, sets=sets)])])
+        edits_ok(r2, [_route_map("r2-labels", _label_entries(10, sets=sets))])
 
     def expect(what, l2vni, l3vni):
         rt2 = "{}/{}".format(l2vni, l3vni)
@@ -1201,9 +1176,9 @@ def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
         r1,
         [
             _route_map(
-                "r1-labels", [_label_entry(10, sets={"l2vni": 130, "l3vni": 113})]
+                "r1-labels", _label_entries(10, sets={"l2vni": 130, "l3vni": 113})
             ),
-            _binding(R1_R2_EVPN, "export-route-map", "r1-labels"),
+            *_binding(R1_R2_EVPN, "export-policy", "r1-labels"),
         ],
     )
     edits_ok(
@@ -1219,7 +1194,7 @@ def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
     expect("as r1 sends them", 130, 113)
 
     r2_sets(l2vni=120)
-    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", "r2-labels")])
+    edits_ok(r2, _binding(R2_R1_EVPN, "import-policy", "r2-labels"))
     expect("with the L2VNI of r2", 120, 113)
 
     r1_sends(130, 114)
@@ -1231,7 +1206,7 @@ def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
     r1_sends(140, 115)
     expect("with both labels of r2 and new ones of r1", 120, 110)
 
-    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", None)])
+    edits_ok(r2, _binding(R2_R1_EVPN, "import-policy", None))
     expect("without the map of r2", 140, 115)
 
     edits_ok(
@@ -1244,7 +1219,7 @@ def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
     edits_ok(
         r1,
         [
-            _binding(R1_R2_EVPN, "export-route-map", "set-gw-ip"),
+            *_binding(R1_R2_EVPN, "export-policy", "set-gw-ip"),
             _no_route_map("r1-labels"),
         ],
     )
@@ -1266,7 +1241,7 @@ def test_bgp_evpn_route_map_labels_per_peer():
 
     def set_vnis(name, l2vni, l3vni):
         sets = {"l2vni": l2vni, "l3vni": l3vni}
-        return _route_map(name, [_label_entry(10, sets=sets)])
+        return _route_map(name, _label_entries(10, sets=sets))
 
     _expect_labels("before", R1_LABELS)
     _expect_labels("before", R1_LABELS, "r3")
@@ -1276,14 +1251,14 @@ def test_bgp_evpn_route_map_labels_per_peer():
         [
             set_vnis("labels-a", 120, 110),
             set_vnis("labels-b", 130, 113),
-            _binding(R1_R2_EVPN, "export-route-map", "labels-a"),
-            _binding(r1_r3, "export-route-map", "labels-b"),
+            *_binding(R1_R2_EVPN, "export-policy", "labels-a"),
+            *_binding(r1_r3, "export-policy", "labels-b"),
         ],
     )
     _expect_labels("of its map", _every_label("120/110", "110"))
     _expect_labels("of its map", _every_label("130/113", "113"), "r3")
 
-    edits_ok(r1, [_binding(r1_r3, "export-route-map", "labels-a")])
+    edits_ok(r1, _binding(r1_r3, "export-policy", "labels-a"))
     _expect_labels("of the shared map", _every_label("120/110", "110"))
     _expect_labels("of the shared map", _every_label("120/110", "110"), "r3")
 
@@ -1291,7 +1266,7 @@ def test_bgp_evpn_route_map_labels_per_peer():
     _expect_labels("of the changed map", _every_label("140/114", "114"))
     _expect_labels("of the changed map", _every_label("140/114", "114"), "r3")
 
-    edits_ok(r1, [_binding(r1_r3, "export-route-map", None)])
+    edits_ok(r1, _binding(r1_r3, "export-policy", None))
     _expect_labels("without a map", R1_LABELS, "r3")
     _expect_labels("of the map r3 left", _every_label("140/114", "114"))
     _expect_labels("in its own table", R1_LABELS, "r1")
@@ -1299,7 +1274,7 @@ def test_bgp_evpn_route_map_labels_per_peer():
     edits_ok(
         r1,
         [
-            _binding(R1_R2_EVPN, "export-route-map", "set-gw-ip"),
+            *_binding(R1_R2_EVPN, "export-policy", "set-gw-ip"),
             _no_route_map("labels-a"),
             _no_route_map("labels-b"),
         ],
@@ -1357,8 +1332,8 @@ def _check_route_map_match_labels(router, session, leaf, before):
         edits_ok(
             router,
             [
-                _route_map(name, [_label_entry(10, match=match)]),
-                _binding(session, leaf, name),
+                _route_map(name, _label_entries(10, match=match)),
+                *_binding(session, leaf, name),
             ],
         )
         expected = sorted(prefixes)
@@ -1370,7 +1345,7 @@ def _check_route_map_match_labels(router, session, leaf, before):
     logger.info("Revert route-map match-evpn-label on %s", router.name)
     edits_ok(
         router,
-        [_binding(session, leaf, before)]
+        _binding(session, leaf, before)
         + [
             _no_route_map("match-evpn-label-{}".format(field))
             for match, _ in MATCH_LABEL
@@ -1398,16 +1373,16 @@ def test_bgp_evpn_route_map_match_label_in():
 # - 10 sets the L2VNI of all RT-2 to 120 and removes their Label2.
 # - 20 must see L2VNI 120 and sets MPLS Label1 121.
 # - 30 must not see the removed Label2 10, or it would set Label1 999.
-# - 40 must see VNI 121 with evpn-vni and adds Label2 7.
+# - 40 must see L2VNI 121 and adds Label2 7.
 # The RT-5 routes only match 10 and 50 and keep their label.
 MATCH_AFTER_SET = [
-    _label_entry(10, sets={"l2vni": 120, "rt2-mpls-label2": "none"}, following=True),
-    _label_entry(
+    *_label_entries(10, sets={"l2vni": 120, "rt2-mpls-label2": "none"}, following=True),
+    *_label_entries(
         20, match={"l2vni": 120}, sets={"rt2-mpls-label1": 121}, following=True
     ),
-    _label_entry(30, match={"rt2-mpls-label2": 10}, sets={"rt2-mpls-label1": 999}),
-    _label_entry(40, match={"vni": 121}, sets={"rt2-mpls-label2": 7}),
-    _label_entry(50),
+    *_label_entries(30, match={"rt2-mpls-label2": 10}, sets={"rt2-mpls-label1": 999}),
+    *_label_entries(40, match={"l2vni": 121}, sets={"rt2-mpls-label2": 7}),
+    entry(50, {}),
 ]
 
 
@@ -1427,14 +1402,14 @@ def _check_route_map_match_after_set(router, session, leaf, before):
         router,
         [
             _route_map("match-after-set", MATCH_AFTER_SET),
-            _binding(session, leaf, "match-after-set"),
+            *_binding(session, leaf, "match-after-set"),
         ],
     )
     _expect_labels("with match-after-set", _every_label("121/7", "10"))
 
     logger.info("Revert route-map match-after-set on %s", router.name)
     edits_ok(
-        router, [_binding(session, leaf, before), _no_route_map("match-after-set")]
+        router, [*_binding(session, leaf, before), _no_route_map("match-after-set")]
     )
     _expect_labels("after revert", R1_LABELS)
 
