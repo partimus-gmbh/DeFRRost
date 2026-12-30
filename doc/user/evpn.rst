@@ -4020,6 +4020,25 @@ is off by default, and SR OS then holds a change back for up to 30 seconds. A pl
 the VLANs dark for 7 to 28 seconds so, and for 0.06 seconds with the setting. The goodbye below
 is lost without it. ``min-route-advertisement 1`` is the second best, with about 1 second.
 
+**SR OS that reboots opens its VLANs when a timer ends, whether it has heard this node or not.**
+If it hears another node by then and not this one, both have the VLANs of the segment open, and
+frames go round at a switch with a port to each until the two have their session. Set the timer
+longer than SR OS needs from its start to its last BGP session. It is 10 seconds unless set::
+
+   /configure redundancy bgp-evpn ethernet-segment boot-timer 120
+
+This node serves the VLANs for that time, so nothing more is dark. SR OS takes its part back
+about 2 minutes after its start with 120. **The timer does not wait for a session:** when it ends
+before the two have one, both are open again.
+
+Set this here beside it. The time between two tries for a session doubles up to 120 seconds in the
+profile ``traditional``, so a neighbor that is back can wait that long for the next one::
+
+   /configure vrf "default" bgp neighbor-defaults timers connect-retry 1
+   /configure vrf "default" bgp neighbor-defaults timers connect-retry-backoff false
+
+A node of ours that starts waits for its neighbors itself (:ref:`evpn-mh-missing-neighbor`).
+
 **A node that gives a VLAN up says goodbye.** When its port goes down, with ``admin-state
 disable``, or when the VLAN leaves the port, the node closes the VLAN, looks at the filters of
 its kernel, and says in the route of each VLAN that it is closed and asks before it opens again.
