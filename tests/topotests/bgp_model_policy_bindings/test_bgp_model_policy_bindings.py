@@ -538,6 +538,105 @@ def _wait_route_map_uses(r1, want):
     return None if got == want else "bgpd counts %s, not %s" % (got, want)
 
 
+def test_group_route_maps(tgen):
+    """r3 and r4 are of group G. r3 writes the export route-map that G has:
+    it is its own and stays when G gets another one, which r4 follows. r3
+    without it has G's. A default-originate of G that loses its route-map
+    has none at the members."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    def group(data):
+        "data as the IPv4 unicast settings of group G."
+        return bgp({"group": [{"name": "G", "address-family": {"ipv4-unicast": data}}]})
+
+    group_family = BGP + "/group[name='G']/address-family/ipv4-unicast/"
+    with_default = ALL | {DEFAULT}
+    steps(
+        tgen,
+        [
+            (
+                merge(
+                    joined(
+                        route_map("X", "PX"),
+                        route_map("Y", "PY"),
+                        route_map("O", "PO"),
+                        prefix_list("PX", A),
+                        prefix_list("PY", B),
+                        prefix_list("PO", ABSENT),
+                        group({"export-route-map": "X"}),
+                        bgp(
+                            {
+                                "neighbor": [
+                                    {"address": R3, "group": "G"},
+                                    {"address": R4, "group": "G"},
+                                ]
+                            }
+                        ),
+                    )
+                ),
+                {"r3": {A}, "r4": {A}},
+            ),
+            (merge(family(R3, {"export-route-map": "X"})), {"r3": {A}, "r4": {A}}),
+            (merge(group({"export-route-map": "Y"})), {"r4": {B}, "r3": {A}}),
+            (remove(leaf_xpath(R3, "export-route-map")), {"r3": {B}, "r4": {B}}),
+            (remove(group_family + "export-route-map"), {"r3": ALL, "r4": ALL}),
+            (
+                merge(group({"default-originate": {"enabled": True}})),
+                {"r3": with_default, "r4": with_default},
+            ),
+            (
+                merge(group({"default-originate": {"route-map": "O"}})),
+                {"r3": ALL, "r4": ALL},
+            ),
+            (
+                remove(group_family + "default-originate/route-map"),
+                {"r3": with_default, "r4": with_default},
+            ),
+            (
+                remove(
+                    group_family + "default-originate",
+                    BGP + "/neighbor[address='%s']/group" % R3,
+                    BGP + "/neighbor[address='%s']/group" % R4,
+                    BGP + "/group[name='G']",
+                    map_xpath("X"),
+                    map_xpath("Y"),
+                    map_xpath("O"),
+                    plist_xpath("PX"),
+                    plist_xpath("PY"),
+                    plist_xpath("PO"),
+                ),
+                {"r3": ALL, "r4": ALL},
+            ),
+        ],
+    )
+
+
+def test_list_in_use_stays(tgen):
+    "mgmtd refuses to delete the access-list that filters r2's routes."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    native_edit_ok(
+        r1,
+        "merge",
+        "/",
+        joined(access_list("USED", A), family(R2, {"import-access-list": "USED"})),
+    )
+    wait_prefixes(r1, {A})
+    native_edit_refused(
+        r1,
+        "remove",
+        alist_xpath("USED"),
+        None,
+        "USED",
+        ROOTS,
+        lambda: _wait_prefixes(r1, {A}),
+    )
+    remove(leaf_xpath(R2, "import-access-list"), alist_xpath("USED"))(r1)
+    wait_prefixes(r1, ALL)
+
+
 def test_deleted_neighbor_releases_route_maps(tgen):
     """A neighbor deleted with its bindings releases the route-maps they
     counted: its import, export and advertise maps count one binding

@@ -50,8 +50,6 @@ void pim_rp_free(struct pim_instance *pim);
 /* The RP holds plist (NULL: the RP is for group) itself, as long as it needs it. */
 int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	       struct prefix_list *plist, enum rp_source rp_src_flag);
-void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr, const char *group,
-		       struct prefix_list *plist);
 int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	       struct prefix_list *plist, enum rp_source rp_src_flag);
 int pim_rp_change(struct pim_instance *pim, pim_addr new_rp_addr,

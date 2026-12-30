@@ -31,6 +31,8 @@ CASES = [
     "a next hop without a route-map has an answer at a repeated register",
     "a next hop without a route-map has an answer for each question",
     "a route-map of another protocol denies nothing",
+    "a next hop follows the filter that comes, changes and goes",
+    "a next hop of multicast routing follows the filter that comes, changes and goes",
     "a register of the question not asked last answers each question of the session",
     "a register of the question not asked last reaches the other registrations",
     "a repeated register reaches no other registration",

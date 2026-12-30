@@ -154,6 +154,25 @@ static bool pim_autorp_group_prefix_valid(const struct prefix *grp)
 	       pim_addr_is_multicast(grp->u.prefix4) && grp->prefixlen >= 4;
 }
 
+/* All the groups that a discovery message has for the RP are groups. */
+static bool autorp_groups_valid(const struct pim_autorp *autorp, const struct autorp_pkt_grp *grps,
+				unsigned int count, pim_addr rp_addr)
+{
+	struct prefix grppfix = { .family = AF_INET };
+
+	for (unsigned int i = 0; i < count; i++) {
+		grppfix.prefixlen = grps[i].masklen;
+		grppfix.u.prefix4.s_addr = grps[i].addr;
+		if (pim_autorp_group_prefix_valid(&grppfix))
+			continue;
+		if (PIM_DEBUG_AUTORP)
+			zlog_debug("%s: invalid discovery group prefix (%s:%u:%u)%pFX for RP %pPA",
+				   __func__, PIM_DEBUG_VRF(autorp->pim->vrf), &grppfix, &rp_addr);
+		return false;
+	}
+	return true;
+}
+
 static void autorp_announce_abort_parse(struct pim_autorp *autorp, struct pim_autorp_rp *ma_rp,
 					bool ma_rp_new, struct pim_autorp_grppfix_head *new_grps)
 {
@@ -840,7 +859,7 @@ static bool pim_autorp_add_rp(struct pim_autorp *autorp, pim_addr rpaddr, struct
 		/* The RP is mapped by this list already: its entries may be others now. */
 		pim_rp_prefix_list_update(autorp->pim, plist);
 	} else {
-		/* pim_rp_new() above took the RP away from the list it had. */
+		/* pim_rp_new() above took the RP away from the groups it had. */
 		if (trp->plist) {
 			autorp_learned_list_delete(autorp, trp->plist);
 			prefix_list_release(trp->plist);
@@ -1294,22 +1313,19 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 		/* Don't add to offset yet to make the multiple group loop easier */
 		grp = (struct autorp_pkt_grp *)(buf + offset);
 
+		/* An RP with a group that is none keeps what it has, the RPs behind it are read */
+		if (!autorp_groups_valid(autorp, grp, rp->grpcnt, rp_addr)) {
+			offset += AUTORP_GRPLEN * (size_t)rp->grpcnt;
+			success = false;
+			continue;
+		}
+
 		if (rp->grpcnt == 1 && grp->negprefix == 0) {
 			/* Only one group with positive prefix, we can use the standard RP API */
 			offset += AUTORP_GRPLEN;
 			grppfix.family = AF_INET;
 			grppfix.prefixlen = grp->masklen;
 			grppfix.u.prefix4.s_addr = grp->addr;
-
-			if (!pim_autorp_group_prefix_valid(&grppfix)) {
-				if (PIM_DEBUG_AUTORP)
-					zlog_debug("%s: invalid discovery group prefix (%s:%u:%u)%pFX for RP %pPA",
-						   __func__, PIM_DEBUG_VRF(autorp->pim->vrf),
-						   &grppfix, &rp_addr);
-				/* Same as multi-group path: do not abort the whole message */
-				success = false;
-				continue;
-			}
 
 			if (PIM_DEBUG_AUTORP)
 				zlog_debug("%s: Parsing group %s(%s:%u:%u)%pFX for RP %pI4",
@@ -1319,8 +1335,6 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 			if (!pim_autorp_add_rp(autorp, rp_addr, grppfix, NULL, holdtime))
 				success = false;
 		} else {
-			bool grp_parse_ok = true;
-
 			/* More than one grp, or the only group is a negative prefix.
 			 * Need to make a prefix list for this RP
 			 */
@@ -1344,16 +1358,6 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 				grppfix.family = AF_INET;
 				grppfix.prefixlen = grp->masklen;
 				grppfix.u.prefix4.s_addr = grp->addr;
-				if (!pim_autorp_group_prefix_valid(&grppfix)) {
-					if (PIM_DEBUG_AUTORP)
-						zlog_debug("%s: invalid discovery group prefix (%s:%u:%u)%pFX for RP %pPA",
-							   __func__,
-							   PIM_DEBUG_VRF(autorp->pim->vrf),
-							   &grppfix, &rp_addr);
-					grp_parse_ok = false;
-					break;
-				}
-
 				ple = prefix_list_entry_new();
 				ple->seq = seq;
 				seq += 5;
@@ -1370,27 +1374,6 @@ static bool autorp_recv_discovery(struct pim_autorp *autorp, uint8_t rpcnt, uint
 						   PIM_DEBUG_VRF(autorp->pim->vrf), &ple->prefix,
 						   &rp_addr);
 			}
-			if (!grp_parse_ok) {
-				autorp_learned_list_delete(autorp, pl);
-				success = false;
-				/* Inner loop stopped early; consume the rest of this RP's groups */
-				if ((size_t)j + 1 < (size_t)rp->grpcnt) {
-					size_t skip = AUTORP_GRPLEN *
-						      ((size_t)rp->grpcnt - (size_t)j - 1);
-
-					if (!autorp_buf_advance(&offset, buf_size, skip)) {
-						zlog_warn("%s: discovery RP %pPA tail groups exceed buffer (%u < %u)",
-							  __func__, &rp_addr,
-							  (uint32_t)(offset > buf_size
-									     ? 0
-									     : (buf_size - offset)),
-							  (uint32_t)skip);
-						return false;
-					}
-				}
-				continue;
-			}
-
 			if (!pim_autorp_add_rp(autorp, rp_addr, grppfix, pl, holdtime)) {
 				autorp_learned_list_delete(autorp, pl);
 				success = false;

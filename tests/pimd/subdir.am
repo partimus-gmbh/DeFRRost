@@ -78,6 +78,7 @@ tests_pimd_test_pim_autorp_lists_LDADD = $(ALL_TESTS_LDADD)
 tests_pimd_test_pim_autorp_lists_SOURCES = \
 	tests/pimd/test_pim_autorp_lists.c \
 	pimd/pim_memory.c \
+	pimd/pim_rp.c \
 	pimd/pim_util.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim_autorp_lists.py

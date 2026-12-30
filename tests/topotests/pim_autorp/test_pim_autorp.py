@@ -21,7 +21,7 @@ from lib.topogen import Topogen, topotest, get_topogen
 from lib.topolog import logger
 from lib.pim import verify_pim_rp_info
 from lib.common_config import step, write_test_header
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 from time import sleep
 
@@ -1088,6 +1088,64 @@ def test_pim_autorp_discovery_neg_prefixes(request):
         assert result is None, "{} does not have correct autorp configuration".format(
             rtr
         )
+
+
+def check_rp_mappings(router, rp, expected):
+    "The mappings that pimd of router has for rp, all of them: None when they are expected."
+    rps = router.vtysh_cmd("show ip pim rp-info json", isjson=True)
+    keys = ("group", "prefixList", "source")
+    found = [
+        {key: entry[key] for key in keys if key in entry} for entry in rps.get(rp, [])
+    ]
+    return None if found == expected else "%s has %s" % (rp, found)
+
+
+def test_pim_autorp_discovery_other_groups(request):
+    "An RP announced with one group in the place of several, and with several again"
+    tgen = get_topogen()
+    tc_name = request.node.name
+    write_test_header(tc_name)
+
+    if tgen.routers_have_failure():
+        pytest.skip("skipped because of router(s) failure")
+
+    def announced(entries, mapping):
+        edits_ok(
+            tgen.routers()["r3"],
+            [
+                ("delete", policy_model.at_prefix_list("ipv4", "MYLIST"), None),
+                (
+                    "merge",
+                    policy_model.FILTERS,
+                    policy_model.filters(
+                        prefix_lists=[
+                            policy_model.prefix_list("ipv4", "MYLIST", *entries)
+                        ]
+                    ),
+                ),
+            ],
+        )
+        for rtr in ["r1", "r2", "r3", "r4"]:
+            test_func = partial(
+                check_rp_mappings, tgen.gears[rtr], "10.0.1.3", [mapping]
+            )
+            _, result = topotest.run_and_expect(test_func, None)
+            assert result is None, "{}: {}".format(rtr, result)
+
+    several = [
+        policy_model.prefix(5, "permit", "225.0.0.0/8"),
+        policy_model.prefix(10, "permit", "226.0.0.0/8"),
+    ]
+    listed = {"prefixList": "__AUTORP_10.0.1.3__", "source": "AutoRP"}
+
+    step("Announce one group that the list of before does not have")
+    announced(
+        [policy_model.prefix(5, "permit", "227.0.0.0/8")],
+        {"group": "227.0.0.0/8", "source": "AutoRP"},
+    )
+
+    step("Announce several groups again")
+    announced(several, listed)
 
 
 def test_pim_autorp_discovery_static(request):
