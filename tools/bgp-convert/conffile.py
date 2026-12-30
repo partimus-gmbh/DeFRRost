@@ -232,28 +232,35 @@ def with_profile_in_place(text, container):
     return prefix + body[:opened] + member + body[opened:]
 
 
+def with_member(text, name, data):
+    """A file's text whose section has data as its top-level member name.
+    The rest of the section stays as it is, byte for byte. A file without a
+    section gets one."""
+    _, body, lineno = split_text(text)
+    if body is None:
+        return with_section(text, {name: data})
+    prefix = "".join(text.splitlines(True)[:lineno])
+    if not classic.section_data(body, lineno):
+        return prefix + model.dumps({name: data}) + "\n"
+    value = model.dumps(data).replace("\n", "\n  ")
+    members, _ = _top_members(body)
+    for member, _, start, end in members:
+        if member == name:
+            return prefix + body[:start] + value + body[end:]
+    end = members[-1][3]
+    added = ",\n  %s: %s" % (json.dumps(name), value)
+    return prefix + body[:end] + added + body[end:]
+
+
 def with_segments(text, entries):
-    """A file's text whose section has entries as its Ethernet segments.
-    The rest of the section stays as it is, byte for byte but for the
-    services, which are written again. A file without a section gets one."""
-    head, body, lineno = split_text(text)
+    """A file's text whose section has entries as its Ethernet segments. Of
+    the section the services alone are written again."""
+    _, body, lineno = split_text(text)
     section = classic.section_data(body, lineno) if body is not None else {}
     services = dict(section.get(es.TOP, {}))
     held = "frr-services:" + es.LIST
     services[held if held in services else es.LIST] = entries
-    if body is None:
-        return with_section(text, {es.TOP: services})
-    prefix = "".join(text.splitlines(True)[:lineno])
-    if not section:
-        return prefix + model.dumps({es.TOP: services}) + "\n"
-    value = model.dumps(services).replace("\n", "\n  ")
-    members, _ = _top_members(body)
-    for name, _, start, end in members:
-        if name == es.TOP:
-            return prefix + body[:start] + value + body[end:]
-    end = members[-1][3]
-    member = ",\n  %s: %s" % (json.dumps(es.TOP), value)
-    return prefix + body[:end] + member + body[end:]
+    return with_member(text, es.TOP, services)
 
 
 def split_text(text):
