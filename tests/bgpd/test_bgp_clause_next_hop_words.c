@@ -5,11 +5,13 @@
  *
  * The last word counts, as if it stood alone. The leaves with an address add up
  * with those before them, up to a word that is none: one entry with all of them
- * says the same. An address of the other family ends those before it, too. A
- * word that says nothing about the route is as if it was not there.
+ * says the same. An address of the other family ends those before it, too, and
+ * an IPv4 address the preference among the IPv6 ones. A word that says nothing
+ * about the route is as if it was not there.
  *
  * Compared: the fields of the attribute with what is said of them, and the next
- * hop that a packet gets from it.
+ * hop that a packet gets from it. Told by the words themselves: the preference,
+ * and the address that a reader behind the policy finds as the given one.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -53,6 +55,9 @@ static const struct word {
 	{ "ipv6-prefer-global", PREFER },
 	{ "ipv4-address ipv6-global", IPV4 | GLOBAL },
 	{ "ipv6-global ipv6-link-local", GLOBAL | LOCAL },
+	{ "ipv6-global ipv6-prefer-global", GLOBAL | PREFER },
+	{ "ipv4-address ipv6-prefer-global", IPV4 | PREFER },
+	{ "ipv4-address ipv6-global ipv6-prefer-global", IPV4 | GLOBAL | PREFER },
 };
 #define WORDS array_size(words)
 
@@ -121,19 +126,71 @@ static void due_add(struct due *due, const struct word *word, enum kind kind)
 		*due = (struct due){ .word = word };
 		return;
 	}
-	/* the route has one family, and an IPv4 address goes before the IPv6 one */
+	/* the route has one family, and an IPv4 address goes before all of IPv6 */
 	if (kind == KIND_IPV6)
 		leaves &= ~IPV4;
 	else if (leaves & IPV4)
-		leaves &= ~(GLOBAL | LOCAL);
+		leaves = IPV4;
 	if (!leaves)
 		return;
 	due->word = NULL;
 	if (leaves & IPV4)
-		due->leaves &= ~(GLOBAL | LOCAL);
+		due->leaves = 0;
 	if (leaves & (GLOBAL | LOCAL))
 		due->leaves &= ~IPV4;
 	due->leaves |= leaves;
+}
+
+/* What is left of the words, run without the others. */
+static void due_run(const struct due *due)
+{
+	if (due->word) {
+		word_run(due->word);
+		return;
+	}
+	/* a preference that is left beside an IPv4 address was said behind it */
+	if (due->leaves & IPV4)
+		leaves_run(IPV4);
+	if (due->leaves & ~IPV4)
+		leaves_run(due->leaves & ~IPV4);
+}
+
+/* The address that a word gives, NULL for a word without one and for a link-local one. */
+static const char *due_given(const struct due *due, enum kind kind)
+{
+	const char *text;
+
+	if (!due->word)
+		return due->leaves & IPV4     ? "192.0.2.77"
+		       : due->leaves & GLOBAL ? "2001:db8:77::1"
+					      : NULL;
+	text = due->word->address ?: due->word->remote;
+	if (!text || !strncmp(text, "fe80:", 5))
+		return NULL;
+	/* in the packet of an IPv6 route, and the label is that of the received one */
+	if (kind == KIND_IPV6 && due->word->type == &bgp_policy_set_next_hop_keep_label &&
+	    !strchr(text, ':'))
+		return "::ffff:192.0.2.40";
+	return text;
+}
+
+/* The attribute says what the words said: the preference, and the address they gave. */
+static bool says_so(const struct due *due, enum kind kind)
+{
+	const struct attr *attr = &route.working;
+	const bool prefer = !due->word && due->leaves & PREFER;
+	const bool local = due->word ? due->word->remote && !strncmp(due->word->remote, "fe80:", 5)
+				     : due->leaves & LOCAL;
+	const char *text = due_given(due, kind);
+	struct prefix given, want = {};
+
+	bgp_attr_next_hop_given(attr, kind == KIND_IPV6 ? AF_INET6 : AF_INET, &given);
+	assert(!text || str2prefix(text, &want));
+	return !CHECK_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL) == !prefer &&
+	       !CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED) ==
+		       !prefer &&
+	       !CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_LL_NHOP_CHANGED) == !local &&
+	       given.family == want.family && (!text || prefix_same(&given, &want));
 }
 
 static void came_new(const struct came *came)
@@ -206,20 +263,19 @@ static bool order(const struct came *came, const size_t *at, unsigned int count,
 		due_add(&due, &words[at[i]], came->kind);
 	}
 	next_hop_text(made, sizeof(made));
-	ok = named_is_there();
+	ok = named_is_there() && says_so(&due, came->kind);
 	ask_end();
 	ask_export();
-	if (due.word)
-		word_run(due.word);
-	else if (due.leaves)
-		leaves_run(due.leaves);
+	due_run(&due);
 	next_hop_text(alone, sizeof(alone));
 	ask_end();
 	route_end();
 	if (ok && strmatch(made, alone))
 		return true;
-	return say && fault("%s: %s, %s, %s: '%s', not '%s'", came->name, words[at[0]].name,
-			    words[at[1]].name, count > 2 ? words[at[2]].name : "-", made, alone);
+	return say &&
+	       fault("%s: %s, %s, %s: '%s', %s '%s'", came->name, words[at[0]].name,
+		     count > 1 ? words[at[1]].name : "-", count > 2 ? words[at[2]].name : "-",
+		     made, ok ? "not" : "which says it wrong, against", alone);
 }
 
 static bool every_order(unsigned int count)
@@ -229,7 +285,7 @@ static bool every_order(unsigned int count)
 
 	for (size_t c = 0; c < array_size(cames); c++)
 		for (at[0] = 0; at[0] < WORDS; at[0]++)
-			for (at[1] = 0; at[1] < WORDS; at[1]++)
+			for (at[1] = 0; at[1] < (count > 1 ? WORDS : 1); at[1]++)
 				for (at[2] = 0; at[2] < (count > 2 ? WORDS : 1); at[2]++) {
 					asked++;
 					/* the first ones say enough */
@@ -241,12 +297,16 @@ static bool every_order(unsigned int count)
 
 int main(void)
 {
-	const size_t global = 10, ipv4 = 9;
+	const size_t global = 10, ipv4 = 9, both = 14, prefer = 15;
 
 	setup("test bgp clause next hop words");
 	assert(words[global].leaves == GLOBAL && words[ipv4].leaves == IPV4);
+	assert(words[both].leaves == (GLOBAL | LOCAL) && words[prefer].leaves == (GLOBAL | PREFER));
 	check("an IPv4 address behind an IPv6 one",
 	      order(&cames[0], (const size_t[]){ global, ipv4 }, 2, true));
+	check("an IPv4 address ends the preference among IPv6 ones",
+	      order(&cames[0], (const size_t[]){ prefer, ipv4, both }, 3, true));
+	check("one word says what it gives", every_order(1));
 	check("two words", every_order(2));
 	check("three words", every_order(3));
 	return finish();

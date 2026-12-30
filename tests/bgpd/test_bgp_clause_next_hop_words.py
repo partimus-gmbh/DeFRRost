@@ -10,5 +10,7 @@ class TestBgpClauseNextHopWords(frrtest.TestMultiOut):
 
 
 TestBgpClauseNextHopWords.okfail("an IPv4 address behind an IPv6 one")
+TestBgpClauseNextHopWords.okfail("an IPv4 address ends the preference among IPv6 ones")
+TestBgpClauseNextHopWords.okfail("one word says what it gives")
 TestBgpClauseNextHopWords.okfail("two words")
 TestBgpClauseNextHopWords.okfail("three words")
