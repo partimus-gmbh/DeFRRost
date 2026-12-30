@@ -2216,8 +2216,23 @@ tests_zebra_test_zebra_policy_render_SOURCES = \
 	tests/lib/policy_rows.h \
 	zebra/zebra_policy_clauses.c \
 	# end
-nodist_tests_zebra_test_zebra_policy_render_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/zebra/test_zebra_policy_render.py
+
+# the source addresses that zebra refuses
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_policy_vote
+endif
+tests_zebra_test_zebra_policy_vote_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_policy_vote_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_policy_vote_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_policy_vote_SOURCES = \
+	tests/zebra/test_zebra_policy_vote.c \
+	tests/lib/policy_render_test.h \
+	tests/lib/policy_rows.h \
+	zebra/zebra_policy_clauses.c \
+	zebra/zebra_policy_vote.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_policy_vote.py
 
 # the route-maps of the daemon against the policies that the converter makes of them
 if ZEBRA
@@ -2230,10 +2245,9 @@ tests_zebra_test_zebra_policy_old_new_SOURCES = \
 	tests/zebra/test_zebra_policy_old_new.c \
 	tests/lib/policy_old_new.h \
 	# end
-nodist_tests_zebra_test_zebra_policy_old_new_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/zebra/test_zebra_policy_old_new.py
 
-# the filters of a router that name lists of policies, with the form of frr-router for them
+# the filters of a router that name lists of policies, read from trees
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_router_policies
 endif
@@ -2247,8 +2261,5 @@ tests_zebra_test_zebra_router_policies_SOURCES = \
 	zebra/zebra_router_model.c \
 	zebra/zebra_vrf_settings.c \
 	# end
-nodist_tests_zebra_test_zebra_router_policies_SOURCES = \
-	yang/frr-policy.yang.c \
-	yang/policy/frr-router.yang.c \
-	# end
+nodist_tests_zebra_test_zebra_router_policies_SOURCES = yang/frr-router.yang.c
 EXTRA_DIST += tests/zebra/test_zebra_router_policies.py

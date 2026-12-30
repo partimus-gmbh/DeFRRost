@@ -154,6 +154,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_pbr.c \
 	zebra/zebra_policy_bind.c \
 	zebra/zebra_policy_clauses.c \
+	zebra/zebra_policy_vote.c \
 	zebra/zebra_policy_vty.c \
 	zebra/zebra_ptm.c \
 	zebra/zebra_ptm_redistribute.c \
@@ -336,6 +337,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_pbr.h \
 	zebra/zebra_policy_bind.h \
 	zebra/zebra_policy_clauses.h \
+	zebra/zebra_policy_vote.h \
 	zebra/zebra_ptm.h \
 	zebra/zebra_ptm_redistribute.h \
 	zebra/zebra_pw.h \
