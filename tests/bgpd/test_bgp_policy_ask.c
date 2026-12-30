@@ -24,6 +24,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_policy_ask.h"
+#include "bgpd/bgp_table.h"
 
 #include "tests/bgpd/test_bgp_policy_clauses.h"
 
@@ -463,6 +464,89 @@ static bool families(void)
 	return ok;
 }
 
+/*
+ * The tables of bgpd and the names that an entry has for them. A neighbor binds
+ * a policy in each, for its own AS in all but those of flowspec.
+ */
+static const struct {
+	const char *name;
+	enum policy_family family;
+	afi_t afi;
+	safi_t safi;
+	enum kind kind;
+} families_of[] = {
+	{ "routes of ipv4-unicast", POLICY_FAMILY_IPV4_UNICAST, AFI_IP, SAFI_UNICAST, KIND_IPV4 },
+	{ "routes of ipv6-unicast", POLICY_FAMILY_IPV6_UNICAST, AFI_IP6, SAFI_UNICAST, KIND_IPV6 },
+	{ "routes of ipv4-multicast", POLICY_FAMILY_IPV4_MULTICAST, AFI_IP, SAFI_MULTICAST,
+	  KIND_IPV4 },
+	{ "routes of ipv6-multicast", POLICY_FAMILY_IPV6_MULTICAST, AFI_IP6, SAFI_MULTICAST,
+	  KIND_IPV6 },
+	{ "routes of ipv4-labeled-unicast", POLICY_FAMILY_IPV4_LABELED, AFI_IP,
+	  SAFI_LABELED_UNICAST, KIND_IPV4 },
+	{ "routes of ipv6-labeled-unicast", POLICY_FAMILY_IPV6_LABELED, AFI_IP6,
+	  SAFI_LABELED_UNICAST, KIND_IPV6 },
+	{ "routes of ipv4-vpn", POLICY_FAMILY_IPV4_VPN, AFI_IP, SAFI_MPLS_VPN, KIND_IPV4 },
+	{ "routes of ipv6-vpn", POLICY_FAMILY_IPV6_VPN, AFI_IP6, SAFI_MPLS_VPN, KIND_IPV6 },
+	{ "routes of l2vpn-evpn", POLICY_FAMILY_EVPN, AFI_L2VPN, SAFI_EVPN, KIND_IPV4 },
+	{ "rules of ipv4-flowspec", POLICY_FAMILY_IPV4_FLOWSPEC, AFI_IP, SAFI_FLOWSPEC,
+	  KIND_FLOWSPEC },
+	{ "rules of ipv6-flowspec", POLICY_FAMILY_IPV6_FLOWSPEC, AFI_IP6, SAFI_FLOWSPEC,
+	  KIND_FLOWSPEC },
+	{ "prefixes of ipv4-unreachability", POLICY_FAMILY_IPV4_UNREACHABILITY, AFI_IP,
+	  SAFI_UNREACH, KIND_IPV4 },
+	{ "prefixes of ipv6-unreachability", POLICY_FAMILY_IPV6_UNREACHABILITY, AFI_IP6,
+	  SAFI_UNREACH, KIND_IPV6 },
+};
+
+/* The route of the fixture is in a table of prefixes, a rule is in its own one. */
+static void rule_be(afi_t afi)
+{
+	static struct bgp_table *tables[AFI_MAX];
+	struct prefix rule = route.prefix;
+
+	if (!tables[afi])
+		tables[afi] = bgp_table_init(&bgp, afi, SAFI_FLOWSPEC);
+	rule.u.prefix_flowspec.family = afi2family(afi);
+	bgp_dest_unlock_node(route.dest);
+	route.dest = bgp_node_get(tables[afi], &rule);
+	route.path.net = route.dest;
+}
+
+/* An entry for the family takes the route at each place of a neighbor, one for all others not. */
+static bool family_asked(size_t at)
+{
+	static const char *const names[] = { "first", "second" };
+	const afi_t afi = families_of[at].afi;
+	const safi_t safi = families_of[at].safi;
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, names, 2);
+	bool ok = true;
+
+	for (unsigned int own = 0; own < 2; own++) {
+		const bool want = own;
+		struct attr attr;
+
+		second_be(NULL, NULL,
+			  own ? 1U << families_of[at].family : ~(1U << families_of[at].family));
+		route_new(families_of[at].kind, SAFI_UNICAST);
+		if (safi == SAFI_FLOWSPEC)
+			rule_be(afi);
+		bgp_attr_working_copy(&attr, &route.stored);
+		if (bgp_policy_ask_import(chain, afi, safi, &sender, route.dest, NULL, &attr,
+					  NULL) != want)
+			ok = fault("import: an entry for %s", own ? "it" : "all others");
+		if (bgp_policy_ask_own_as(chain, afi, safi, &sender, route.dest, NULL,
+					  &route.stored) != want)
+			ok = fault("allow-own-as: an entry for %s", own ? "it" : "all others");
+		if (bgp_policy_ask_export(chain, afi, safi, &receiver, &sender, route.dest,
+					  &route.path, false, &attr) != want)
+			ok = fault("export: an entry for %s", own ? "it" : "all others");
+		bgp_attr_working_copy_drop(&attr);
+		route_end();
+	}
+	policy_chain_release(chain);
+	return ok;
+}
+
 /* A name that names nothing rejects, behind a policy that goes on. */
 static bool absent(void)
 {
@@ -595,6 +679,8 @@ int main(void)
 	for (size_t i = 0; i < array_size(places); i++)
 		check(places[i].name, place_shows(&places[i]));
 	check("an entry for other families", families());
+	for (size_t i = 0; i < array_size(families_of); i++)
+		check(families_of[i].name, family_asked(i));
 	check("a name that names nothing", absent());
 	check("the next hop of a leak", leak_hops());
 	check("which path a default route is made of", default_order());
