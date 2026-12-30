@@ -81,6 +81,8 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 #define NEIGHBOR (SENT | P(IMPORT))
 /* this router makes the route */
 #define MADE (P(NETWORK) | P(VPN_STATIC) | P(AGGREGATE) | P(REDISTRIBUTE))
+/* and it has no source but the configuration of bgpd */
+#define OWN (P(NETWORK) | P(VPN_STATIC) | P(AGGREGATE))
 /* the verdict alone counts */
 #define ONLY_DECIDES                                                                              \
 	(P(ALLOW_OWN_AS) | P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) |        \
@@ -88,6 +90,7 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 
 #define UNICAST	 (F(IPV4_UNICAST) | F(IPV6_UNICAST))
 #define PLAIN	 (UNICAST | F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
+#define MULTICAST (F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
 #define LABELED	 (F(IPV4_LABELED) | F(IPV6_LABELED))
 #define VPN	 (F(IPV4_VPN) | F(IPV6_VPN))
 #define NOT_EVPN (ANY & ~F(EVPN))
@@ -187,14 +190,28 @@ static const struct rule rules[] = {
 	{ RECEIVED, ANY, "from/protocol", "Every received route is from BGP." },
 	{ RECEIVED, ANY, "from/source-vrf", "A received route is not leaked yet." },
 	{ RECEIVED, ANY, "from/next-hop/type", "A received route is no blackhole." },
+	{ BGP, F(EVPN) | FLOWSPEC, "from/next-hop/type", "No route of this family is a blackhole." },
 	{ RECEIVED | SENT, ANY, "from/next-hop/interface",
 	  "BGP knows the interface of a link-local next hop alone. Use received-from interface." },
 	{ SENT | P(DEFAULT_ORIGINATE) | P(RIB), ANY & ~UNICAST, "from/source-vrf", "No route of this family is leaked from a VRF." },
+	{ P(CONDITION) | P(SUPPRESS), MULTICAST | F(EVPN), "from/source-vrf", "No route of this family is leaked from a VRF." },
+	{ P(LEAK_EXPORT), ANY, "from/source-vrf", "A leaked route is not exported again." },
+	{ MADE, ANY, "from/source-vrf", "This router makes the route: it is not leaked from a VRF." },
+	{ OWN, ANY, "from/protocol", "This router makes the route: it is from no other protocol." },
+	{ OWN, ANY, "from/next-hop/type from/next-hop/interface",
+	  "This router makes the route: it is no blackhole, and its next hop has no interface." },
 	{ MADE, ANY, "from/received-from from/sent-to",
 	  "This router makes the route: no neighbor sent it, and it is not sent yet." },
 	{ P(NETWORK) | P(VPN_STATIC), ANY, "from/rpki from/aspa",
 	  "A route that this router makes is not validated." },
 	{ BGP & ~SENT, ANY, "from/sent-to", "No neighbor is asked about here." },
+	{ P(SUPPRESS), ANY,
+	  "from/metric from/tag from/local-preference from/origin from/as-path from/community from/large-community from/extended-community from/community-alias from/large-community-alias from/rpki from/rpki-extended-community from/aspa",
+	  "suppress-policy sees the prefix, the protocol, the next hop and the source of a route and not its attributes." },
+	{ P(VPN_STATIC), ANY, "from/vpn-dataplane",
+	  "This router makes the route: it has no label and no SID yet." },
+	{ BGP & ~P(LEAK_IMPORT), ANY & ~(VPN | F(EVPN)), "from/vpn-dataplane",
+	  "The routes of this family are no VPN routes." },
 	{ BGP, F(EVPN), "from/rpki", "EVPN routes have no RPKI state." },
 	{ BGP, FLOWSPEC, "from/rpki", "A flowspec rule has no RPKI state." },
 	{ BGP, UNREACH, "from/next-hop", "An unreachable prefix has no next hop." },

@@ -548,6 +548,36 @@ data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1"
 bind redistribute ipv4-unicast P
 refused BGP has no such condition.
 
+case protocol-on-network
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"protocol":"static"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind network ipv4-unicast P
+refused This router makes the route: it is from no other protocol.
+
+case metric-on-suppress-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"metric":5},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind suppress-policy ipv4-unicast P
+refused suppress-policy sees the prefix, the protocol, the next hop and the source
+
+case blackhole-on-aggregate
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"next-hop":{"type":"blackhole"}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind aggregate ipv4-unicast P
+refused it is no blackhole, and its next hop has no interface.
+
+case source-vrf-on-network
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"source-vrf":"default"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind network ipv4-unicast P
+refused it is not leaked from a VRF.
+
+case source-vrf-on-leak-export
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"source-vrf":"default"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind vpn-leaking-export ipv4-unicast P
+refused A leaked route is not exported again.
+
+case vpn-dataplane-on-unicast
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"vpn-dataplane":"mpls"},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy ipv4-unicast P
+refused The routes of this family are no VPN routes.
+
 case protocol-on-import
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","from":{"protocol":"static"},"action":{"type":"reject"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind import-policy ipv4-unicast P
