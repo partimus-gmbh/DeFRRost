@@ -503,6 +503,13 @@ static void begin_communities(const struct old_new_values *values)
 		octets = (struct ecommunity_val){ { 0x43, 0x00, 0, 0, 0, 0, 0, state } };
 		ecommunity_add_val(made, &octets, false, false);
 		*darr_append(ext_communities) = ecommunity_intern(made);
+		darr_foreach_p (ext, one) {
+			made = ecommunity_str2com(*one, 0, 1);
+			if (!made)
+				continue;
+			ecommunity_add_val(made, &octets, false, false);
+			*darr_append(ext_communities) = ecommunity_intern(made);
+		}
 	}
 	static const uint8_t others[][ECOMMUNITY_SIZE] = {
 		/* bandwidth: transitive or not, as a float */
@@ -624,6 +631,14 @@ static void values_begin(const struct old_new_values *values)
 			*darr_append(distinguishers) = rd;
 	}
 	numbers = values_edges(values, 90);
+	/* a value that is asked for behind one that was added or subtracted */
+	for (int i = 0; i < (int)MIN(darr_len(values->numbers), 4u); i++)
+		for (int j = 0; j < i; j++) {
+			const uint32_t a = values->numbers[i], b = values->numbers[j];
+
+			*darr_append(numbers) = a + b;
+			*darr_append(numbers) = MAX(a, b) - MIN(a, b);
+		}
 	begin_prefixes(values);
 	begin_next_hops(values);
 	begin_as_paths(values);
@@ -721,10 +736,19 @@ static bool is_place(enum policy_place place)
 	return place < POLICY_PLACE_INSTALL_FILTER;
 }
 
+/* The family of the table that has the path: a VRF takes in those of the VPN table. */
+static enum policy_family path_family(const struct old_new_ask *ask)
+{
+	if (ask->place != POLICY_PLACE_LEAK_IMPORT)
+		return ask->family;
+	return ask->family == POLICY_FAMILY_IPV4_UNICAST ? POLICY_FAMILY_IPV4_VPN
+							 : POLICY_FAMILY_IPV6_VPN;
+}
+
 static unsigned int field_count(const struct old_new_ask *ask, unsigned int field)
 {
 	const bool evpn = ask->family == POLICY_FAMILY_EVPN;
-	const bool labels = evpn || is_vpn(ask->family) ||
+	const bool labels = evpn || is_vpn(path_family(ask)) ||
 			    ask->family == POLICY_FAMILY_IPV4_LABELED ||
 			    ask->family == POLICY_FAMILY_IPV6_LABELED;
 
@@ -774,7 +798,7 @@ static unsigned int field_count(const struct old_new_ask *ask, unsigned int fiel
 	case SOURCE_VRF:
 		return is_made(ask->place) || is_receipt(ask->place) ? 1 : 1 + darr_len(instances);
 	case DISTINGUISHER:
-		return evpn || is_vpn(ask->family) ? darr_len(distinguishers) : 1;
+		return evpn || is_vpn(path_family(ask)) ? darr_len(distinguishers) : 1;
 	case VALIDATION:
 	case PATH_VALIDATION:
 		return 4;
@@ -954,7 +978,7 @@ static void attr_be(const struct old_new_ask *ask, const unsigned int *choice)
 	bgp_attr_set(attr, BGP_ATTR_AS_PATH);
 	next_hop_be(is_ipv6(ask->family) ? &next_hops6[choice[NEXT_HOP]]
 					 : &next_hops4[choice[NEXT_HOP]],
-		    ask->family);
+		    path_family(ask));
 	if (communities[choice[COMMUNITY]])
 		bgp_attr_set_community(attr, community_dup(communities[choice[COMMUNITY]]));
 	if (large_communities[choice[LARGE_COMMUNITY]])
@@ -1011,19 +1035,19 @@ static void route_be(const struct old_new_ask *ask, const unsigned int *choice)
 	/* a labeled route stands in the table of the others */
 	const safi_t safi = bound_in[ask->family].safi == SAFI_LABELED_UNICAST
 				    ? SAFI_UNICAST
-				    : bound_in[ask->family].safi;
+				    : bound_in[path_family(ask)].safi;
 	const struct neighbor *from = &neighbors[choice[SENDER]];
 
 	memset(&route, 0, sizeof(route));
 	route.prefix = prefixes[ask->family][choice[PREFIX]];
 	if (!tables[afi][safi])
-		tables[afi][safi] = is_vpn(ask->family) || ask->family == POLICY_FAMILY_EVPN
+		tables[afi][safi] = is_vpn(path_family(ask)) || ask->family == POLICY_FAMILY_EVPN
 					    ? bgp_rd_root_init(&bgp, afi, safi)
 					    : bgp_table_init(&bgp, afi, safi);
 	route.dest = bgp_afi_node_get(tables[afi][safi], afi, safi, &route.prefix,
 				      &distinguishers[choice[DISTINGUISHER]]);
 	attr_be(ask, choice);
-	labels_be(choice, ask->family);
+	labels_be(choice, path_family(ask));
 
 	neighbor_be(&sender, 1, from, is_receipt(ask->place) ? ask : NULL);
 	neighbor_be(&receiver, 2, &neighbors[choice[RECEIVER]],
