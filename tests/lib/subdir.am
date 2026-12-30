@@ -841,7 +841,6 @@ tests_lib_test_policy_model_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_model_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_model_SOURCES = tests/lib/test_policy_model.c
-nodist_tests_lib_test_policy_model_SOURCES = yang/frr-policy.yang.c
 noinst_HEADERS += tests/lib/policy_cases.h
 EXTRA_DIST += \
 	tests/lib/test_policy_cases.tbl \
@@ -862,7 +861,6 @@ tests_lib_test_policy_check_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_check_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_check_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_check_SOURCES = tests/lib/test_policy_check.c
-nodist_tests_lib_test_policy_check_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += \
 	tests/lib/test_policy_check.py \
 	tests/lib/test_policy_places.tbl \
@@ -951,7 +949,6 @@ tests_lib_test_policy_render_changes_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_render_changes_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_render_changes_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_render_changes_SOURCES = tests/lib/test_policy_render_changes.c
-nodist_tests_lib_test_policy_render_changes_SOURCES = yang/frr-policy.yang.c
 noinst_HEADERS += tests/lib/policy_render_cases.h
 noinst_HEADERS += tests/lib/policy_render_test.h
 EXTRA_DIST += tests/lib/test_policy_render_changes.py

@@ -16,12 +16,12 @@ module frr-ospfd {
     prefix frr-interface;
   }
 
-  import frr-route-map {
-    prefix frr-route-map;
-  }
-
   import frr-route-types {
     prefix frr-route-types;
+  }
+
+  import frr-policy {
+    prefix frr-policy;
   }
 
   organization
@@ -70,12 +70,6 @@ module frr-ospfd {
   }
 
   /* Policy types to be removed later, once policy Yang finalized */
-  typedef plist-ref {
-    type string;
-
-    description
-      "Reference to a policy list.";
-  }
 
   typedef access-list-ref {
     type string;
@@ -397,7 +391,7 @@ module frr-ospfd {
             "Container for filter list configuration.";
 
           leaf prefix {
-            type plist-ref;
+            type frr-policy:loose-prefix-list-ref;
             description
               "Filter networks between OSPF areas.";
           }
@@ -533,10 +527,12 @@ module frr-ospfd {
         "Metric type (1/2).";
     }
 
-    leaf route-map {
-      type frr-route-map:route-map-ref;
+    leaf policy {
+      type frr-policy:loose-policy-ref;
       description
-        "Route map reference.";
+        "The policy that a route passes before it is originated, with what
+         it changes. A route that it does not accept is not originated.
+         Unset: every route.";
     }
   }
 

@@ -26,6 +26,7 @@ dist_yangmodels_DATA += yang/frr-filter.yang
 dist_yangmodels_DATA += yang/frr-key-chain.yang
 dist_yangmodels_DATA += yang/frr-module-translator.yang
 dist_yangmodels_DATA += yang/frr-nexthop.yang
+dist_yangmodels_DATA += yang/frr-policy.yang
 dist_yangmodels_DATA += yang/frr-system.yang
 dist_yangmodels_DATA += yang/frr-test-module.yang
 dist_yangmodels_DATA += yang/frr-test-config.yang
@@ -48,11 +49,8 @@ dist_yangmodels_DATA += yang/ietf/ietf-netconf-with-defaults.yang
 dist_yangmodels_DATA += yang/ietf/ietf-srv6-types.yang
 dist_yangmodels_DATA += yang/ietf/ietf-syslog-types.yang
 
-# The model of routing policy: no daemon loads it yet, so it is not installed.
-EXTRA_DIST += yang/frr-policy.yang
-
-# The modules that name a policy, in their form for that model. No daemon
-# loads them, tests/tools/test_policy_forms.py holds each to its live one.
+# The modules that name a policy, as the converter compares them.
+# tests/tools/test_policy_forms.py reads them.
 EXTRA_DIST += yang/policy/frr-bgp.yang
 EXTRA_DIST += yang/policy/frr-filter.yang
 EXTRA_DIST += yang/policy/frr-gmp.yang
