@@ -57,8 +57,9 @@ enum fault {
 	FAULT_WORD_FREES,
 	/* one lost end is the last that anybody asks */
 	FAULT_LOST_STOPS,
-	/* an answer leaves the node's own word that is held */
+	/* an answer leaves the word that is held, or the one of a peer alone */
 	FAULT_ANSWER_KEEPS,
+	FAULT_ANSWER_KEEPS_PEERS,
 	/* a question that is out has no limit */
 	FAULT_NO_LIMIT,
 };
@@ -196,17 +197,19 @@ static void new_time(struct state *s)
 static struct zask_do tell(struct state *s, enum zask_event event, uint32_t number)
 {
 	struct zask_facts facts = facts_of(s);
-	const bool over = s->ask.over;
+	const bool over = s->ask.over, own = s->ask.own;
 	struct zask_do todo;
 
 	if (event == ZASK_EV_NO_ANSWER && fault == FAULT_ANY_DECIDES && over) {
 		s->ask.state = ZASK_OUT;
 		s->ask.decides = true;
 	}
-	if ((event == ZASK_EV_ENDED && fault == FAULT_DELETED_KEEPS) ||
-	    (event == ZASK_EV_ANSWERED && fault == FAULT_ANSWER_KEEPS))
+	if (event == ZASK_EV_ENDED && fault == FAULT_DELETED_KEEPS)
 		s->ask.own = false;
 	todo = zask_step(&s->ask, &facts, event, number);
+	if (event == ZASK_EV_ANSWERED &&
+	    (fault == FAULT_ANSWER_KEEPS || (fault == FAULT_ANSWER_KEEPS_PEERS && !own)))
+		todo.hold_ends = false;
 	if (event == ZASK_EV_FAILED && fault == FAULT_FAILED_FORGETS && todo.later) {
 		s->ask.state = ZASK_NONE;
 		s->ask.number = 0;
@@ -285,8 +288,8 @@ static void message_read(struct state *s)
 		s->heard = ROW_REACHABLE;
 		s->active = true;
 		tell(s, ZASK_EV_ANSWERED, 0);
-		if (own && s->held)
-			wrong = "the own word is held behind an answer";
+		if (s->held)
+			wrong = "a word is held behind an answer";
 		break;
 	case TOLD_NO_ANSWER:
 		s->heard = ROW_STALE;
@@ -810,7 +813,8 @@ static const struct {
 	{ FAULT_ANY_DECIDES, "an older question decides" },
 	{ FAULT_NO_NUMBER, "a result has no number" },
 	{ FAULT_DELETED_KEEPS, "a deleted row leaves the own word" },
-	{ FAULT_ANSWER_KEEPS, "an answer leaves the own word held" },
+	{ FAULT_ANSWER_KEEPS, "an answer leaves the word held" },
+	{ FAULT_ANSWER_KEEPS_PEERS, "an answer leaves the word of a peer held" },
 };
 
 int main(int argc, char **argv)
