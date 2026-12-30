@@ -78,12 +78,14 @@
 #define IN	   "239.1.1.1"
 #define OUT_PREFIX "239.2.0.0/16"
 #define OUT	   "239.2.1.1"
+#define OUT_TOO	   "239.2.1.2"
 #define RP_ADDRESS "10.0.0.1"
 #else
 #define IN_PREFIX  "ff1e:1::/32"
 #define IN	   "ff1e:1::1"
 #define OUT_PREFIX "ff1e:2::/32"
 #define OUT	   "ff1e:2::1"
+#define OUT_TOO	   "ff1e:2::2"
 #define RP_ADDRESS "2001:db8::1"
 #endif
 
@@ -470,6 +472,13 @@ static bool switches_over(const char *group)
 	return oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_GM);
 }
 
+static bool has_state(const char *group)
+{
+	pim_sgaddr sg = { .grp = address(group) };
+
+	return pim_upstream_find(pim, &sg);
+}
+
 static void member(const char *group, bool there)
 {
 	pim_sgaddr sg = { .grp = address(group) };
@@ -498,13 +507,13 @@ static void shared_tree_cases(void)
 	check(who, "with a list that nothing defines every group leaves it", switches_over(IN));
 	define(IN_PREFIX, "orlonger");
 	check(who, "the list has the group", !switches_over(IN));
-	define(OUT_PREFIX, "orlonger");
-	check(who, "the list has another group", switches_over(IN));
 	member(OUT, true);
-	check(who, "a member comes for a group of the list", !switches_over(OUT));
-	member(IN, false);
-	member(IN, true);
-	check(who, "a member comes for a group that is not in the list", switches_over(IN));
+	check(who, "a member comes for a group that is not in the list", switches_over(OUT));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "the list has another group", switches_over(IN) && !switches_over(OUT));
+	member(OUT_TOO, true);
+	check(who, "a member comes for a group of the list",
+	      has_state(OUT_TOO) && !switches_over(OUT_TOO));
 	define(IN_PREFIX, "orlonger");
 	check(who, "the list has the first group in the place of the second",
 	      !switches_over(IN) && switches_over(OUT));
@@ -514,6 +523,7 @@ static void shared_tree_cases(void)
 	check(who, "the binding goes", !switches_over(IN) && !switches_over(OUT));
 	member(IN, false);
 	member(OUT, false);
+	member(OUT_TOO, false);
 }
 
 /* The commit is refused, and the refusal names the leaf and the policy. */
@@ -536,6 +546,8 @@ static void refused_cases(void)
 	static const char policy[] = "/frr-policy:policy/policy-statement[name='ROUTES']";
 	char xpath[XPATH_MAXLEN];
 
+	snprintf(xpath, sizeof(xpath), "%s/entry[name='ten']/action/type", policy);
+	edit(NB_OP_MODIFY, xpath, "accept");
 	snprintf(xpath, sizeof(xpath), "%s/entry[name='ten']/action/metric/set", policy);
 	edit(NB_OP_MODIFY, xpath, "7");
 	define(IN_PREFIX, "orlonger");
@@ -780,16 +792,16 @@ static void caller_cases(const struct caller *caller)
 	check(caller->name, "without a policy", caller->taken());
 }
 
-/* The register interface without its socket, and eth0 with an index: no route is written. */
-static void register_interface_start(void)
+/* eth0 and the register interface have an index, and no socket takes a route. */
+static void indexes_set(void)
 {
 	struct pim_interface *reg_ifp;
 
-	pim->mroute_socket = -1;
-	pim_ifp->mroute_vif_index = 1;
-	pim->regiface = if_get_by_name("pimreg", VRF_DEFAULT, VRF_DEFAULT_NAME);
-	reg_ifp = pim_if_new(pim->regiface, false, false, true, false);
+	assert(pim->regiface);
+	reg_ifp = pim->regiface->info;
 	reg_ifp->mroute_vif_index = 0;
+	pim_ifp->mroute_vif_index = 1;
+	pim->mroute_socket = -1;
 }
 
 /* The instance without what needs a socket. */
@@ -859,7 +871,7 @@ int main(int argc, char **argv)
 	filter_cases();
 	refused_cases();
 	state_cases();
-	register_interface_start();
+	indexes_set();
 	shared_tree_cases();
 #if PIM_IPV == 4
 	candidate_groups_cases();

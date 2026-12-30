@@ -43,6 +43,16 @@ for case in (
     "a group that is none",
 ):
     TestPim6PolicyReaders.okfail("a filter with an access list: {}".format(case))
+for reader in (
+    "the filter of joins",
+    "the filter of reports",
+    "the filter of the proxy",
+):
+    for case in (
+        "a policy that it can not apply",
+        "a policy that it can not apply in the place of its own",
+    ):
+        TestPim6PolicyReaders.okfail("{}: {}".format(reader, case))
 for case in (
     "without an RP",
     "an RP whose list nothing defines",
@@ -56,6 +66,21 @@ for case in (
     TestPim6PolicyReaders.okfail("a receiver that is there: {}".format(case))
 for case in ("a changed list", "a list that no mode has"):
     TestPim6PolicyReaders.okfail("an RPF lookup that is there: {}".format(case))
+for case in (
+    "every group leaves it",
+    "no group leaves it",
+    "with a list that nothing defines every group leaves it",
+    "the list has the group",
+    "a member comes for a group that is not in the list",
+    "the list has another group",
+    "a member comes for a group of the list",
+    "the list has the first group in the place of the second",
+    "the list goes",
+    "the binding goes",
+):
+    TestPim6PolicyReaders.okfail(
+        "the shared tree of a group with members: {}".format(case)
+    )
 for caller in (
     "a join",
     "a group for the proxy",
