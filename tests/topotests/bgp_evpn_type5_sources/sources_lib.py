@@ -176,7 +176,8 @@ def set_mode(tgen, family, mode):
 def announce(router, prefix, route_map="MED10"):
     "The customer router announces prefix with the attributes of route_map."
     network = {"network": [{"prefix": prefix, "policy": [route_map]}]}
-    merge(router, family_of(prefix).unicast, "default", network)
+    gone = ["network[prefix='%s']/policy" % prefix]
+    merge(router, family_of(prefix).unicast, "default", network, gone)
 
 
 def withdraw(router, prefix):

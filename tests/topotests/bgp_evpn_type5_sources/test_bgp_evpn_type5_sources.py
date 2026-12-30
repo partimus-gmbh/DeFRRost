@@ -274,10 +274,10 @@ def test_suppress_map(tgen, family):
         r1,
         "merge",
         ROOT,
-        policy(prefix_list("SUPPRESS", first)),
+        policy(prefix_list("SUPPRESS-" + family.name, first)),
     )
     try:
-        aggregate(tgen, summary, suppress_route_map="SUPPRESS-" + family.name)
+        aggregate(tgen, summary, suppress_policy=["SUPPRESS-" + family.name])
         source_is(tgen, first, suppressed=True)
         source_is(tgen, second, suppressed=None)
         not_exported(tgen, first, "suppressed by the map")
