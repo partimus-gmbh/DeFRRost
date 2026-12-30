@@ -39,6 +39,18 @@ bool pim_policy_ask_filter(const struct policy_chain *chain, const struct prefix
 	return policy_chain_apply(chain, &asked, NULL);
 }
 
+void pim_policy_list_bind(struct policy_config **list, const char *name)
+{
+	struct policy_config *old = *list;
+
+	/* the new one first: it can be the old one */
+	*list = name ? policy_config_of(policy_object_hold_name(POLICY_PREFIXES, 0,
+								POLICY_SPACE_CONFIG, name))
+		     : NULL;
+	if (old)
+		policy_object_release(&old->obj);
+}
+
 static bool list_match(const struct policy_config *list, pim_addr addr, bool address)
 {
 	struct prefix host;

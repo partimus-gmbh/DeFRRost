@@ -73,8 +73,8 @@ struct pim_instance {
 		struct prefix_list *plist;
 	} spt;
 
-	/* The name of the register-accept prefix-list */
-	char *register_plist;
+	/* The list of the sources of Register messages, held. NULL: every source */
+	struct policy_config *register_plist;
 
 	struct hash *nht_hash;
 	struct pim_lookup_mode_head rpf_mode;

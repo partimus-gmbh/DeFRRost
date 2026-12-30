@@ -24,6 +24,12 @@ struct prefix;
 struct prefix_sg;
 
 /*
+ * The list of the binding is that of the name, NULL for none. It is held, also
+ * while nothing defines it.
+ */
+extern void pim_policy_list_bind(struct policy_config **list, const char *name);
+
+/*
  * Whether a filter lets the join or the report through. The source is the
  * address 0 for a (*,G). interface: where it came in. source_interface: the one
  * towards the source. NULL for none.

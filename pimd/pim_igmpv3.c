@@ -9,8 +9,7 @@
 #include "memory.h"
 #include "if.h"
 #include "lib_errors.h"
-#include "plist.h"
-#include "plist_int.h"
+#include "policy_config.h"
 
 #include "pimd.h"
 #include "pim_instance.h"
@@ -1783,7 +1782,7 @@ static bool igmp_pkt_grp_addr_ok(struct interface *ifp, struct in_addr from, str
 			zlog_debug("Filtering IGMPv3 group record %pI4 from %pI4s on %s per prefix-list %s or access-list %s",
 				   &grp.s_addr, &from, ifp->name,
 				   (pim_ifp->boundary_oil_plist
-					    ? prefix_list_name(pim_ifp->boundary_oil_plist)
+					    ? pim_ifp->boundary_oil_plist->obj.name
 					    : "(not found)"),
 				   (pim_ifp->boundary_acl ? pim_ifp->boundary_acl->name
 							  : "(not found)"));

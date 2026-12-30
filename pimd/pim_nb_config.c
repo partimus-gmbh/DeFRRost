@@ -16,6 +16,7 @@
 #include "pim_pim.h"
 #include "pim_bfd.h"
 #include "pim_msdp_socket.h"
+#include "pim_policy_ask.h"
 #include "pim_policy_bind.h"
 #include "pimd/pim_rp.h"
 #include "pim_static.h"
@@ -2081,8 +2082,7 @@ int routing_control_plane_protocols_control_plane_protocol_pim_address_family_re
 		pim = vrf->info;
 		plist = yang_dnode_get_string(args->dnode, NULL);
 
-		XFREE(MTYPE_PIM_PLIST_NAME, pim->register_plist);
-		pim->register_plist = XSTRDUP(MTYPE_PIM_PLIST_NAME, plist);
+		pim_policy_list_bind(&pim->register_plist, plist);
 
 		break;
 	}
@@ -2105,7 +2105,7 @@ int routing_control_plane_protocols_control_plane_protocol_pim_address_family_re
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		pim = vrf->info;
 
-		XFREE(MTYPE_PIM_PLIST_NAME, pim->register_plist);
+		pim_policy_list_bind(&pim->register_plist, NULL);
 		break;
 	}
 
@@ -2547,8 +2547,7 @@ int lib_interface_pim_address_family_nbr_plist_modify(struct nb_cb_modify_args *
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
 
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->nbr_plist);
-		pim_ifp->nbr_plist = XSTRDUP(MTYPE_PIM_PLIST_NAME, plist);
+		pim_policy_list_bind(&pim_ifp->nbr_plist, plist);
 		break;
 	}
 
@@ -2568,7 +2567,7 @@ int lib_interface_pim_address_family_nbr_plist_destroy(struct nb_cb_destroy_args
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->nbr_plist);
+		pim_policy_list_bind(&pim_ifp->nbr_plist, NULL);
 		break;
 	}
 
@@ -2955,7 +2954,7 @@ int lib_interface_pim_address_family_allow_rp_modify(struct nb_cb_modify_args *a
 		pim_ifp = ifp->info;
 		pim_ifp->allow_rp = yang_dnode_get_bool(args->dnode, NULL);
 		if (!pim_ifp->allow_rp)
-			XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->allow_rp_plist);
+			pim_policy_list_bind(&pim_ifp->allow_rp_plist, NULL);
 		break;
 	}
 
@@ -2981,8 +2980,7 @@ int lib_interface_pim_address_family_allow_rp_rp_list_modify(struct nb_cb_modify
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->allow_rp_plist);
-		pim_ifp->allow_rp_plist = XSTRDUP(MTYPE_PIM_PLIST_NAME, plist);
+		pim_policy_list_bind(&pim_ifp->allow_rp_plist, plist);
 		break;
 	}
 
@@ -3002,7 +3000,7 @@ int lib_interface_pim_address_family_allow_rp_rp_list_destroy(struct nb_cb_destr
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		XFREE(MTYPE_PIM_PLIST_NAME, pim_ifp->allow_rp_plist);
+		pim_policy_list_bind(&pim_ifp->allow_rp_plist, NULL);
 		break;
 	}
 
@@ -3153,8 +3151,8 @@ int lib_interface_pim_address_family_multicast_boundary_oil_modify(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		prefix_list_bind(&pim_ifp->boundary_oil_plist, PIM_AFI,
-				 yang_dnode_get_string(args->dnode, NULL));
+		pim_policy_list_bind(&pim_ifp->boundary_oil_plist,
+				     yang_dnode_get_string(args->dnode, NULL));
 
 		break;
 	}
@@ -3184,7 +3182,7 @@ int lib_interface_pim_address_family_multicast_boundary_oil_destroy(
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		pim_ifp = ifp->info;
-		prefix_list_bind(&pim_ifp->boundary_oil_plist, PIM_AFI, NULL);
+		pim_policy_list_bind(&pim_ifp->boundary_oil_plist, NULL);
 		break;
 	}
 
