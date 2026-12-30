@@ -4075,7 +4075,9 @@ bool zevpn_dp_link_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, boo
 	const struct zebra_tc_seen *seen;
 
 	*out_of_sync = false;
-	if (!look || !look_good(look) || !look_of_dev(view->facts, view->pass, look))
+	/* a number without a device can be on its way to another one */
+	if (!look || !look_good(look) || !facts_dev(view->facts, ifindex) ||
+	    !look_of_dev(view->facts, view->pass, look))
 		return false;
 	darr_foreach_p (look->own, seen)
 		*out_of_sync |= seen->id.row == ZEBRA_TC_ROW_LACP_OUT_OF_SYNC &&
