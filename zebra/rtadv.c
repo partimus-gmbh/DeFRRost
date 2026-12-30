@@ -509,34 +509,92 @@ static bool rtadv_tx(int sock, struct interface *ifp, const struct in6_addr *src
 }
 
 /*
+ * An advertisement in the making: as many packets as its options take, each
+ * with the same header and some of them [RFC 4861 6.2.3].
+ */
+struct rtadv_packets {
+	int sock;
+	struct interface *ifp;
+	const struct in6_addr *src;
+	const struct in6_addr *dst;
+	/* of the packet in the making, which is all zero behind len */
+	uint8_t buf[RTADV_MSG_SIZE];
+	size_t len;
+	size_t max_len;
+	uint sent;
+	/* one did not go out, and none follows it */
+	bool failed;
+	/* The flush entries whose option the packet in the making has, and those that went out. */
+	uint16_t flush_in_packet;
+	uint16_t flushed;
+};
+
+static void rtadv_packet_ends(struct rtadv_packets *out)
+{
+	if (out->failed)
+		return;
+	if (!rtadv_tx(out->sock, out->ifp, out->src, out->dst, out->buf, out->len)) {
+		out->failed = true;
+		return;
+	}
+	out->sent++;
+	out->flushed |= out->flush_in_packet;
+}
+
+/*
+ * The place for an option of opt_len octets, all zero: in the packet in the
+ * making, or in the next one when that is full. NULL when no packet has room
+ * for it, or when none goes out any more. what names the option in the log.
+ */
+static uint8_t *rtadv_option(struct rtadv_packets *out, size_t opt_len, const char *what)
+{
+	const size_t header = sizeof(struct nd_router_advert);
+	const struct interface *ifp = out->ifp;
+	uint8_t *opt;
+
+	if (header + opt_len > out->max_len) {
+		zlog_warn("%s(%s:%u): Tx RA: the MTU leaves no room for a %s option, omitting it",
+			  ifp->name, ifp->vrf->name, ifp->ifindex, what);
+		return NULL;
+	}
+	if (out->len + opt_len > out->max_len) {
+		rtadv_packet_ends(out);
+		memset(out->buf + header, 0, out->len - header);
+		out->len = header;
+		out->flush_in_packet = 0;
+	}
+	if (out->failed)
+		return NULL;
+	opt = out->buf + out->len;
+	out->len += opt_len;
+	return opt;
+}
+
+/*
  * Send a router advertisement of ra from ifp: to dst or to all nodes, from
- * src or from the link-local the kernel picks. Returns whether it went out,
- * and in flushed the flush entries whose option it carried. The flush and
+ * src or from the link-local the kernel picks, in as many packets as it
+ * takes. Returns whether all of it went out, in packets how many did, and in
+ * flushed the flush entries whose option they carried. The flush and
  * retract state belongs to the interface's own configuration and only
  * goes into its advertisements.
  *
  * holds (NULL: the interface's own configuration) and part: see enum
- * rtadv_part. What the advertisement tells hosts to drop of holds is
- * marked in_packet there. RFC 4861 6.2.3 lets a router spread its options
- * over advertisements.
+ * rtadv_part. What the last packet tells hosts to drop of holds is
+ * marked in_packet there.
  */
 static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		       const struct in6_addr *src, const struct in6_addr *dst,
 		       enum ipv6_nd_suppress_ra_status stop, uint16_t *flushed,
-		       struct rtadv_holding *holds, enum rtadv_part part)
+		       struct rtadv_holding *holds, enum rtadv_part part, uint *packets)
 {
-	unsigned char buf[RTADV_MSG_SIZE] = { 0 };
-
+	struct rtadv_packets out = { .sock = sock, .ifp = ifp, .src = src, .dst = dst };
 	struct nd_router_advert *rtadv;
-	bool sent;
-	int len = 0;
 	struct zebra_if *zif;
 	struct rtadv_prefix *rprefix;
 	struct listnode *node;
 	uint16_t pkt_RouterLifetime, out_RouterLifetime;
-	/* Which flush entries got a prefix option into this packet. */
-	uint16_t flush_done = 0;
 	uint8_t fidx;
+	uint8_t *room;
 	bool own;
 	/* the options of the configuration, as opposed to what hosts are to drop */
 	bool live = part <= RTADV_PART_ALL;
@@ -559,7 +617,7 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 	}
 
 	/* Make router advertisement message. */
-	rtadv = (struct nd_router_advert *)buf;
+	rtadv = (struct nd_router_advert *)out.buf;
 
 	rtadv->nd_ra_type = ND_ROUTER_ADVERT;
 	rtadv->nd_ra_code = 0;
@@ -597,15 +655,25 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 	rtadv->nd_ra_reachable = htonl(ra->AdvReachableTime);
 	rtadv->nd_ra_retransmit = htonl(ra->AdvRetransTimer);
 
-	len = sizeof(struct nd_router_advert);
+	out.len = sizeof(struct nd_router_advert);
+	/*
+	 * There is no limit on the number of configurable prefixes, routes,
+	 * recursive DNS servers or search list entries, and flushed prefixes
+	 * add options of their own. A packet must neither exceed the link's
+	 * MTU (risking fragmentation) nor its buffer.
+	 */
+	out.max_len = MIN(ifp->mtu6 - 40, sizeof(out.buf));
 
 	/* If both the Home Agent Preference and Home Agent Lifetime are set to
 	 * their default values specified above, this option SHOULD NOT be
 	 * included in the Router Advertisement messages sent by this home
 	 * agent. -- RFC6275, 7.4 */
-	if (ra->AdvHomeAgentFlag && (ra->HomeAgentPreference || ra->HomeAgentLifetime != -1)) {
-		struct nd_opt_homeagent_info *ndopt_hai =
-			(struct nd_opt_homeagent_info *)(buf + len);
+	struct nd_opt_homeagent_info *ndopt_hai = NULL;
+
+	if (ra->AdvHomeAgentFlag && (ra->HomeAgentPreference || ra->HomeAgentLifetime != -1))
+		ndopt_hai = (struct nd_opt_homeagent_info *)rtadv_option(&out, sizeof(*ndopt_hai),
+									 "home agent");
+	if (ndopt_hai) {
 		ndopt_hai->nd_opt_hai_type = ND_OPT_HA_INFORMATION;
 		ndopt_hai->nd_opt_hai_len = 1;
 		ndopt_hai->nd_opt_hai_reserved = 0;
@@ -622,33 +690,23 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		ndopt_hai->nd_opt_hai_lifetime = htons(ra->HomeAgentLifetime != -1
 							       ? ra->HomeAgentLifetime
 							       : MAX(1, pkt_RouterLifetime));
-		len += sizeof(struct nd_opt_homeagent_info);
 	}
 
-	if (ra->AdvIntervalOption) {
-		struct nd_opt_adv_interval *ndopt_adv =
-			(struct nd_opt_adv_interval *)(buf + len);
+	struct nd_opt_adv_interval *ndopt_adv = NULL;
+
+	if (ra->AdvIntervalOption)
+		ndopt_adv = (struct nd_opt_adv_interval *)rtadv_option(&out, sizeof(*ndopt_adv),
+								       "interval");
+	if (ndopt_adv) {
 		ndopt_adv->nd_opt_ai_type = ND_OPT_ADV_INTERVAL;
 		ndopt_adv->nd_opt_ai_len = 1;
 		ndopt_adv->nd_opt_ai_reserved = 0;
 		ndopt_adv->nd_opt_ai_interval = htonl(ra->MaxRtrAdvInterval);
-		len += sizeof(struct nd_opt_adv_interval);
 	}
 
 	/*
-	 * There is no limit on the number of configurable recursive DNS
-	 * servers or search list entries, and flushed prefixes add options of
-	 * their own. We don't want the RA message to exceed the link's MTU
-	 * (risking fragmentation) or even blow the stack buffer allocated for
-	 * it.
-	 */
-	size_t max_len = MIN(ifp->mtu6 - 40, sizeof(buf));
-
-	/*
-	 * Every pending flush goes in ahead of the advertised prefixes.  Behind
-	 * them, an interface carrying enough prefixes to fill the packet would
-	 * leave no room under max_len for some of the flush options, which is
-	 * exactly the case the flush exists to handle.  The prefix loop below
+	 * Every pending flush goes in ahead of the advertised prefixes, so that
+	 * no packet of them can fail in front of it.  The prefix loop below
 	 * skips the ones that went in here.
 	 *
 	 * A flushed prefix this interface advertises keeps its own flags.  One
@@ -667,17 +725,15 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		struct rtadv_prefix ref = {};
 		struct nd_opt_prefix_info *pinfo;
 
-		if (len + sizeof(struct nd_opt_prefix_info) > max_len) {
-			zlog_err("%s(%s:%u): Tx RA: no room for flush of %pFX, prefix not retired",
-				 ifp->name, ifp->vrf->name, ifp->ifindex,
-				 (const struct prefix *)&flush->prefix);
-			goto no_more_opts;
-		}
+		room = rtadv_option(&out, sizeof(*pinfo), "prefix information");
+		if (!room)
+			break;
+		out.flush_in_packet |= 1U << fidx;
 
 		ref.prefix = flush->prefix;
 		rprefix = rtadv_prefixes_find(zif->rtadv.prefixes, &ref);
 
-		pinfo = (struct nd_opt_prefix_info *)(buf + len);
+		pinfo = (struct nd_opt_prefix_info *)room;
 
 		pinfo->nd_opt_pi_type = ND_OPT_PREFIX_INFORMATION;
 		pinfo->nd_opt_pi_len = 4;
@@ -690,9 +746,6 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		pinfo->nd_opt_pi_reserved2 = 0;
 
 		IPV6_ADDR_COPY(&pinfo->nd_opt_pi_prefix, &flush->prefix.prefix);
-
-		len += sizeof(struct nd_opt_prefix_info);
-		flush_done |= 1U << fidx;
 
 		if (IS_ZEBRA_DEBUG_SEND)
 			zlog_debug("%s(%s:%u): Tx RA: flushing %s %pFX, valid %u preferred %u",
@@ -713,15 +766,11 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		if (own && rtadv_flush_find(zif, &rprefix->prefix))
 			continue;
 
-		/* Flush options go in first, so the prefixes can run out of room too. */
-		if (len + sizeof(struct nd_opt_prefix_info) > max_len) {
-			zlog_warn("%s(%s:%u): Tx RA: prefix %pFX would exceed MTU, omitting it and the rest",
-				  ifp->name, ifp->vrf->name, ifp->ifindex,
-				  (const struct prefix *)&rprefix->prefix);
-			goto no_more_opts;
-		}
+		room = rtadv_option(&out, sizeof(*pinfo), "prefix information");
+		if (!room)
+			break;
 
-		pinfo = (struct nd_opt_prefix_info *)(buf + len);
+		pinfo = (struct nd_opt_prefix_info *)room;
 
 		pinfo->nd_opt_pi_type = ND_OPT_PREFIX_INFORMATION;
 		pinfo->nd_opt_pi_len = 4;
@@ -734,51 +783,33 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 			htonl(rprefix->AdvPreferredLifetime);
 		pinfo->nd_opt_pi_reserved2 = 0;
 
-		IPV6_ADDR_COPY(&pinfo->nd_opt_pi_prefix,
-			       &rprefix->prefix.prefix);
-
-		len += sizeof(struct nd_opt_prefix_info);
+		IPV6_ADDR_COPY(&pinfo->nd_opt_pi_prefix, &rprefix->prefix.prefix);
 	}
 
 	/* Hardware address */
 	if (ifp->hw_addr_len != 0) {
-		size_t opt_len = ((ifp->hw_addr_len + 9) >> 3) << 3;
-
-		if (len + opt_len > max_len) {
-			zlog_warn("%s(%s:%u): Tx RA: link-layer address option would exceed MTU, omitting it",
-				  ifp->name, ifp->vrf->name, ifp->ifindex);
-			goto no_more_opts;
-		}
-
-		buf[len++] = ND_OPT_SOURCE_LINKADDR;
-
 		/* Option length should be rounded up to next octet if
 		   the link address does not end on an octet boundary. */
-		buf[len++] = (ifp->hw_addr_len + 9) >> 3;
+		size_t opt_len = ((ifp->hw_addr_len + 9) >> 3) << 3;
 
-		memcpy(buf + len, ifp->hw_addr, ifp->hw_addr_len);
-		len += ifp->hw_addr_len;
-
-		/* Pad option to end on an octet boundary. */
-		memset(buf + len, 0, -(ifp->hw_addr_len + 2) & 0x7);
-		len += -(ifp->hw_addr_len + 2) & 0x7;
+		room = rtadv_option(&out, opt_len, "link-layer address");
+		if (room) {
+			room[0] = ND_OPT_SOURCE_LINKADDR;
+			room[1] = opt_len / 8;
+			memcpy(room + 2, ifp->hw_addr, ifp->hw_addr_len);
+		}
 	}
 
 	/* MTU */
-	if (live && ra->AdvLinkMTU) {
-		struct nd_opt_mtu *opt = (struct nd_opt_mtu *)(buf + len);
+	struct nd_opt_mtu *mtu = NULL;
 
-		if (len + sizeof(*opt) > max_len) {
-			zlog_warn("%s(%s:%u): Tx RA: MTU option would exceed MTU, omitting it",
-				  ifp->name, ifp->vrf->name, ifp->ifindex);
-			goto no_more_opts;
-		}
-
-		opt->nd_opt_mtu_type = ND_OPT_MTU;
-		opt->nd_opt_mtu_len = 1;
-		opt->nd_opt_mtu_reserved = 0;
-		opt->nd_opt_mtu_mtu = htonl(ra->AdvLinkMTU);
-		len += sizeof(struct nd_opt_mtu);
+	if (live && ra->AdvLinkMTU)
+		mtu = (struct nd_opt_mtu *)rtadv_option(&out, sizeof(*mtu), "MTU");
+	if (mtu) {
+		mtu->nd_opt_mtu_type = ND_OPT_MTU;
+		mtu->nd_opt_mtu_len = 1;
+		mtu->nd_opt_mtu_reserved = 0;
+		mtu->nd_opt_mtu_mtu = htonl(ra->AdvLinkMTU);
 	}
 
 	/* Recursive DNS servers */
@@ -791,13 +822,10 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		if (!live)
 			break;
 
-		if (len + opt_len > max_len) {
-			zlog_warn(
-				"%s(%s:%u): Tx RA: RDNSS option would exceed MTU, omitting it",
-				ifp->name, ifp->vrf->name, ifp->ifindex);
-			goto no_more_opts;
-		}
-		struct nd_opt_rdnss *opt = (struct nd_opt_rdnss *)(buf + len);
+		room = rtadv_option(&out, opt_len, "RDNSS");
+		if (!room)
+			break;
+		struct nd_opt_rdnss *opt = (struct nd_opt_rdnss *)room;
 
 		opt->nd_opt_rdnss_type = ND_OPT_RDNSS;
 		opt->nd_opt_rdnss_len = opt_len / 8;
@@ -806,10 +834,7 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 			htonl(rdnss->lifetime_set ? rdnss->lifetime
 						  : MAX(1, 0.003 * ra->MaxRtrAdvInterval));
 
-		len += sizeof(struct nd_opt_rdnss);
-
-		IPV6_ADDR_COPY(buf + len, &rdnss->addr);
-		len += sizeof(struct in6_addr);
+		IPV6_ADDR_COPY(room + sizeof(*opt), &rdnss->addr);
 	}
 
 	/* DNS search list */
@@ -822,13 +847,11 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		if (!live)
 			break;
 
-		if (len + opt_len > max_len) {
-			zlog_warn(
-				"%s(%u): Tx RA: DNSSL option would exceed MTU, omitting it",
-				ifp->name, ifp->ifindex);
-			goto no_more_opts;
-		}
-		struct nd_opt_dnssl *opt = (struct nd_opt_dnssl *)(buf + len);
+		room = rtadv_option(&out, opt_len, "DNSSL");
+		/* a shorter one can have room */
+		if (!room)
+			continue;
+		struct nd_opt_dnssl *opt = (struct nd_opt_dnssl *)room;
 
 		opt->nd_opt_dnssl_type = ND_OPT_DNSSL;
 		opt->nd_opt_dnssl_len = opt_len / 8;
@@ -837,14 +860,8 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 			htonl(dnssl->lifetime_set ? dnssl->lifetime
 						  : MAX(1, 0.003 * ra->MaxRtrAdvInterval));
 
-		len += sizeof(struct nd_opt_dnssl);
-
-		memcpy(buf + len, dnssl->encoded_name, dnssl->encoded_len);
-		len += dnssl->encoded_len;
-
-		/* Zero-pad to 8-octet boundary */
-		while (len % 8)
-			buf[len++] = '\0';
+		/* zero-padded to an 8-octet boundary */
+		memcpy(room + sizeof(*opt), dnssl->encoded_name, dnssl->encoded_len);
 	}
 
 	/* Routes through this router [RFC 4191 2.3] */
@@ -857,12 +874,9 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		if (!live)
 			break;
 
-		if (len + opt_len > max_len) {
-			zlog_warn("%s(%s:%u): Tx RA: route %pFX would exceed MTU, omitting it and the rest",
-				  ifp->name, ifp->vrf->name, ifp->ifindex,
-				  (const struct prefix *)&route->prefix);
-			goto no_more_opts;
-		}
+		room = rtadv_option(&out, opt_len, "route information");
+		if (!room)
+			continue;
 
 		/* a router that leaves takes its routes along */
 		if (stop == RA_SUPPRESS)
@@ -872,15 +886,13 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		else
 			lifetime = MAX(1, 0.003 * ra->MaxRtrAdvInterval);
 
-		memset(buf + len, 0, opt_len);
-		buf[len] = ND_OPT_ROUTE_INFORMATION;
-		buf[len + 1] = opt_len / 8;
-		buf[len + 2] = route->prefix.prefixlen;
-		buf[len + 3] = (route->preference & 0x3) << 3;
+		room[0] = ND_OPT_ROUTE_INFORMATION;
+		room[1] = opt_len / 8;
+		room[2] = route->prefix.prefixlen;
+		room[3] = (route->preference & 0x3) << 3;
 		lifetime = htonl(lifetime);
-		memcpy(buf + len + 4, &lifetime, sizeof(lifetime));
-		memcpy(buf + len + 8, &route->prefix.prefix, opt_len - 8);
-		len += opt_len;
+		memcpy(room + 4, &lifetime, sizeof(lifetime));
+		memcpy(room + 8, &route->prefix.prefix, opt_len - 8);
 	}
 
 	struct pref64_adv *pref64_adv;
@@ -893,11 +905,9 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		if (!live)
 			break;
 
-		if (len + opt_len > max_len) {
-			zlog_warn("%s(%u): Tx RA: NAT64 option would exceed MTU, omitting it",
-				  ifp->name, ifp->ifindex);
-			goto no_more_opts;
-		}
+		room = rtadv_option(&out, opt_len, "PREF64");
+		if (!room)
+			break;
 
 		if (pref64_adv->lifetime == PREF64_LIFETIME_AUTO) {
 			/* starting in msec, so won't fit in 16bit */
@@ -918,28 +928,25 @@ static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
 		lifetime_plc = MIN(lifetime_plc + 0x7, 0xffffU) & ~0x7U;
 		lifetime_plc |= pref64_get_plc(&pref64_adv->p);
 
-		opt = (struct nd_opt_pref64__frr *)(buf + len);
-		memset(opt, 0, opt_len);
-
+		opt = (struct nd_opt_pref64__frr *)room;
 		opt->nd_opt_pref64_type = ND_OPT_PREF64;
 		opt->nd_opt_pref64_len = opt_len / 8;
 		opt->nd_opt_pref64_lifetime_plc = htons(lifetime_plc);
 		memcpy(opt->nd_opt_pref64_prefix, &pref64_adv->p.prefix,
 		       sizeof(opt->nd_opt_pref64_prefix));
-
-		len += opt_len;
 	}
 
 	/* What hosts are to drop, with lifetime 0. */
-	if (holds && part != RTADV_PART_CONF)
-		len += rtadv_put_due(buf + len, max_len - len, holds->held, live ? ra : NULL);
+	if (holds && part != RTADV_PART_CONF && !out.failed)
+		out.len += rtadv_put_due(out.buf + out.len, out.max_len - out.len, holds->held,
+					 live ? ra : NULL);
 
-no_more_opts:
-
-	sent = rtadv_tx(sock, ifp, src, dst, buf, len);
+	rtadv_packet_ends(&out);
 	if (flushed)
-		*flushed = sent ? flush_done : 0;
-	return sent;
+		*flushed = out.flushed;
+	if (packets)
+		*packets = out.sent;
+	return !out.failed;
 }
 
 /*
@@ -956,7 +963,7 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 
 	if (rtadv_if_rests(ifp))
 		return 0;
-	rtadv_send(sock, ifp, &zif->rtadv, NULL, NULL, stop, &flushed, NULL, RTADV_PART_CONF);
+	rtadv_send(sock, ifp, &zif->rtadv, NULL, NULL, stop, &flushed, NULL, RTADV_PART_CONF, NULL);
 	return flushed;
 }
 
@@ -1014,8 +1021,7 @@ static void rtadv_flush_timer(struct event *event)
 
 	/*
 	 * Drop entries past their backstop.  An entry is only charged once its
-	 * prefix option reaches the wire, so one that never fits -- the RA is
-	 * already at the MTU/buffer limit -- or whose sends keep failing would
+	 * prefix option reaches the wire, so one whose sends keep failing would
 	 * hold its slot indefinitely and emit stale zero-lifetime RAs if the
 	 * prefix were later re-added.  Interface down and RA suppression clear
 	 * the queue outright, so they do not rely on this.
@@ -3638,20 +3644,27 @@ void rtadv_sender_set_conf(struct rtadv_sender *sender, struct rtadvconf *conf)
 		rtadv_sender_multicast_soon(sender, 0);
 }
 
-/* One packet of the claimed router, made of part: to dst or to all nodes. */
+/*
+ * The packets of the claimed router with part: to dst or to all nodes. Returns
+ * whether all of them went out, and in any whether one did.
+ */
 static bool rtadv_sender_tx(struct rtadv_sender *sender, int sock, const struct in6_addr *dst,
-			    enum rtadv_part part)
+			    enum rtadv_part part, bool *any)
 {
-	if (!rtadv_send(sock, sender->ifp, &sender->conf, &sender->src, dst, RA_ENABLE, NULL,
-			&sender->holds, part))
-		return false;
-	sender->sent++;
-	sender->last_sent = time(NULL);
-	return true;
+	uint packets;
+	bool whole;
+
+	whole = rtadv_send(sock, sender->ifp, &sender->conf, &sender->src, dst, RA_ENABLE, NULL,
+			   &sender->holds, part, &packets);
+	sender->sent += packets;
+	if (packets)
+		sender->last_sent = time(NULL);
+	*any = packets != 0;
+	return whole;
 }
 
 /*
- * The advertisement to all nodes of a turn. Its first packet has what the
+ * The advertisement to all nodes of a turn. Its first packets have what the
  * configuration has, in every turn: nothing hosts are to keep waits for
  * what they are to drop. That follows behind it as far as it fits and in
  * packets of its own for the rest, in the same turn: an advertisement is
@@ -3666,7 +3679,7 @@ static void rtadv_sender_multicast(struct rtadv_sender *sender)
 	enum rtadv_part part = RTADV_PART_ALL;
 	struct rtadv_held *held;
 	bool taught = false;
-	bool sent;
+	bool sent, any;
 	uint left = 0;
 	uint told;
 
@@ -3680,12 +3693,13 @@ static void rtadv_sender_multicast(struct rtadv_sender *sender)
 	}
 
 	for (;;) {
-		sent = rtadv_sender_tx(sender, zvrf->rtadv.sock, NULL, part);
+		sent = rtadv_sender_tx(sender, zvrf->rtadv.sock, NULL, part, &any);
 		told = rtadv_held_packet_done(sender->holds.held, sent);
 		left -= told;
+		/* hosts hold what any packet had, also when the others did not go out */
 		if (part == RTADV_PART_ALL)
-			taught = sent;
-		/* the first packet may be full of the configuration, a later one is not */
+			taught = any;
+		/* the last packet may be full of the configuration, a later one is not */
 		if (!sent || !left || (part == RTADV_PART_WITHDRAWN && !told))
 			break;
 		part = RTADV_PART_WITHDRAWN;
@@ -3869,6 +3883,7 @@ static void rtadv_sender_multicast_soon(struct rtadv_sender *sender, uint32_t wa
 static void rtadv_sender_rx(struct rtadv_sender *sender, uint8_t type, const struct in6_addr *from)
 {
 	struct zebra_vrf *zvrf;
+	bool any;
 
 	if (type == ND_ROUTER_ADVERT) {
 		sender->adverts_rcvd++;
@@ -3883,8 +3898,10 @@ static void rtadv_sender_rx(struct rtadv_sender *sender, uint8_t type, const str
 		return;
 	}
 	zvrf = rtadv_interface_get_zvrf(sender->ifp);
-	if (zvrf && zvrf->rtadv.sock >= 0 && if_is_operative(sender->ifp) &&
-	    rtadv_sender_tx(sender, zvrf->rtadv.sock, from, RTADV_PART_CONF))
+	if (!zvrf || zvrf->rtadv.sock < 0 || !if_is_operative(sender->ifp))
+		return;
+	rtadv_sender_tx(sender, zvrf->rtadv.sock, from, RTADV_PART_CONF, &any);
+	if (any)
 		rtadv_sender_record(sender);
 }
 
