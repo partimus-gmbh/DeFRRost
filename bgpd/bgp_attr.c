@@ -656,6 +656,22 @@ static void stream_put_bgp_aigp_tlv_metric(struct stream *s, uint64_t aigp)
 	stream_putq(s, aigp);
 }
 
+static void bgp_packet_dpath_attribute(struct stream *s, const struct attr *attr)
+{
+	const struct bgp_dpath_wire *dpath = bgp_attr_get_dpath(attr);
+	const bool extended = dpath->size > UINT8_MAX;
+
+	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS |
+			       (extended ? BGP_ATTR_FLAG_EXTLEN : 0) |
+			       bgp_attr_partial(attr, BGP_ATTR_D_PATH));
+	stream_putc(s, BGP_ATTR_D_PATH);
+	if (extended)
+		stream_putw(s, dpath->size);
+	else
+		stream_putc(s, dpath->size);
+	stream_put(s, dpath->octets, dpath->size);
+}
+
 static void bgp_packet_aigp_attribute(struct stream *s, uint8_t flags, const struct attr *attr)
 {
 	struct bgp_aigp_tlvs *tlvs = bgp_attr_get_aigp_tlvs(attr);
@@ -2383,6 +2399,7 @@ bgp_attr_malformed(struct bgp_attr_parser_args *args, uint8_t subcode,
 	case BGP_ATTR_PMSI_TUNNEL:
 	case BGP_ATTR_ENCAP:
 	case BGP_ATTR_OTC:
+	case BGP_ATTR_D_PATH:
 		return BGP_ATTR_PARSE_WITHDRAW;
 
 	/* Reached on Attribute Flags errors (RFC 7606 section 3) and on
@@ -2467,19 +2484,16 @@ const uint8_t attr_flags_values[] = {
 	[BGP_ATTR_CLUSTER_LIST] = BGP_ATTR_FLAG_OPTIONAL,
 	[BGP_ATTR_MP_REACH_NLRI] = BGP_ATTR_FLAG_OPTIONAL,
 	[BGP_ATTR_MP_UNREACH_NLRI] = BGP_ATTR_FLAG_OPTIONAL,
-	[BGP_ATTR_EXT_COMMUNITIES] =
-		BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
+	[BGP_ATTR_EXT_COMMUNITIES] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_AS4_PATH] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
-	[BGP_ATTR_AS4_AGGREGATOR] =
-		BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
+	[BGP_ATTR_AS4_AGGREGATOR] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_PMSI_TUNNEL] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
-	[BGP_ATTR_LARGE_COMMUNITIES] =
-		BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
+	[BGP_ATTR_LARGE_COMMUNITIES] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_OTC] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_PREFIX_SID] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
-	[BGP_ATTR_IPV6_EXT_COMMUNITIES] =
-		BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
+	[BGP_ATTR_IPV6_EXT_COMMUNITIES] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_AIGP] = BGP_ATTR_FLAG_OPTIONAL,
+	[BGP_ATTR_D_PATH] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_NHC] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_ENCAP] = BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS,
 	[BGP_ATTR_LINK_STATE] = BGP_ATTR_FLAG_OPTIONAL,
@@ -4767,6 +4781,29 @@ otc_ignore:
 	return bgp_attr_ignore(peer, args->type);
 }
 
+/* D-PATH (RFC 10039). For which routes it may be is asked behind the last attribute. */
+static enum bgp_attr_parse_ret bgp_attr_dpath(struct bgp_attr_parser_args *args)
+{
+	struct stream *const s = BGP_INPUT(args->connection);
+	struct peer *const peer = args->connection->peer;
+	const uint8_t *octets = stream_pnt(s);
+	const enum bgp_dpath_fault fault = bgp_dpath_wire_check(octets, args->length);
+
+	if (peer->discard_attrs[args->type] || peer->withdraw_attrs[args->type]) {
+		stream_forward_getp(s, args->length);
+		return bgp_attr_ignore(peer, args->type);
+	}
+	if (fault != BGP_DPATH_SOUND) {
+		flog_err(EC_BGP_ATTR_LEN, "%s: D_PATH attribute of %u octets: %s", peer->host,
+			 args->length, bgp_dpath_fault_str(fault));
+		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR, args->total);
+	}
+	bgp_attr_set_dpath(args->attr,
+			   bgp_dpath_wire_intern(bgp_dpath_wire_read(octets, args->length)));
+	stream_forward_getp(s, args->length);
+	return BGP_ATTR_PARSE_PROCEED;
+}
+
 /* BGP-LS attribute (rfc9552) */
 static enum bgp_attr_parse_ret bgp_attr_ls(struct bgp_attr_parser_args *args)
 {
@@ -4926,15 +4963,33 @@ static int bgp_attr_check(struct peer *peer, struct attr *attr, bgp_size_t lengt
 	return BGP_ATTR_PARSE_PROCEED;
 }
 
+/* A D-PATH beside a route of a family that has none (RFC 10039 section 4) */
+static bool bgp_attr_dpath_refused(const struct peer *peer, const struct attr *attr, bool has_nlri,
+				   const struct bgp_nlri *mp_update)
+{
+	const struct bgp_dpath_update update = {
+		.nlri = has_nlri,
+		.mp_reach = bgp_attr_exists(attr, BGP_ATTR_MP_REACH_NLRI),
+		.afi = mp_update->afi,
+		.safi = mp_update->safi,
+	};
+
+	if (!bgp_dpath_update_refused(&update))
+		return false;
+	flog_warn(EC_BGP_ATTRIBUTE_PARSE_WITHDRAW,
+		  "%s: D_PATH attribute with a route that is neither of EVPN nor of an IP VPN - treating as withdrawal",
+		  peer->host);
+	return true;
+}
+
 /*
  * What the attributes select once the walk over them is done and none of
  * them made the UPDATE a withdrawal: the checks that need all of them.
  */
-static enum bgp_attr_parse_ret bgp_attr_parse_finish(struct peer_connection *connection,
-						     struct attr *attr, bgp_size_t length,
-						     bool has_nlri, struct aspath *as4_path,
-						     as_t as4_aggregator,
-						     struct in_addr *as4_aggregator_addr)
+static enum bgp_attr_parse_ret
+bgp_attr_parse_finish(struct peer_connection *connection, struct attr *attr, bgp_size_t length,
+		      bool has_nlri, const struct bgp_nlri *mp_update, struct aspath *as4_path,
+		      as_t as4_aggregator, struct in_addr *as4_aggregator_addr)
 {
 	struct peer *peer = connection->peer;
 	enum bgp_attr_parse_ret ret;
@@ -4962,6 +5017,9 @@ static enum bgp_attr_parse_ret bgp_attr_parse_finish(struct peer_connection *con
 	ret = bgp_attr_check(peer, attr, length, has_nlri);
 	if (ret < 0)
 		return ret;
+	if (bgp_attr_exists(attr, BGP_ATTR_D_PATH) &&
+	    bgp_attr_dpath_refused(peer, attr, has_nlri, mp_update))
+		return BGP_ATTR_PARSE_WITHDRAW;
 
 	/*
 	 * At this place we can see whether we got AS4_PATH and/or
@@ -5265,6 +5323,9 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 		case BGP_ATTR_AIGP:
 			ret = bgp_attr_aigp(&attr_args);
 			break;
+		case BGP_ATTR_D_PATH:
+			ret = bgp_attr_dpath(&attr_args);
+			break;
 		case BGP_ATTR_NHC:
 			ret = bgp_attr_nhc(&attr_args);
 			break;
@@ -5367,8 +5428,8 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 	if (walk_ret != BGP_ATTR_PARSE_PROCEED)
 		ret = walk_ret;
 	else
-		ret = bgp_attr_parse_finish(connection, attr, length, has_nlri, as4_path,
-					    as4_aggregator, &as4_aggregator_addr);
+		ret = bgp_attr_parse_finish(connection, attr, length, has_nlri, mp_update,
+					    as4_path, as4_aggregator, &as4_aggregator_addr);
 done:
 	/* A walk that lost the attribute boundaries stopped early without
 	 * consuming all attribute bytes.  RFC 7606 s.5.1 requires using
@@ -6662,6 +6723,10 @@ bgp_size_t bgp_packet_attribute(struct bgp *bgp, struct peer *peer, struct strea
 	/* AIGP */
 	if (bgp_attr_exists(attr, BGP_ATTR_AIGP) && AIGP_TRANSMIT_ALLOWED(peer))
 		bgp_packet_aigp_attribute(s, BGP_ATTR_FLAG_OPTIONAL, attr);
+
+	/* D-PATH: as it is, a neighbor of any other family gets none */
+	if (bgp_attr_exists(attr, BGP_ATTR_D_PATH) && bgp_dpath_family(afi, safi))
+		bgp_packet_dpath_attribute(s, attr);
 
 	/* BGP-LS Attribute (Type 29) - RFC 9552 Section 4 */
 	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS && bgp_attr_get_ls_attr(attr))
