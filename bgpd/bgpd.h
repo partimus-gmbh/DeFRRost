@@ -2514,6 +2514,12 @@ struct peer {
 	uint32_t pmax_out[AFI_MAX][SAFI_MAX];
 
 	/*
+	 * A policy on the way out asks who gets the route, as the peer was put
+	 * into its update group (update_group_adjust_peer()).
+	 */
+	bool receiver_asked[AFI_MAX][SAFI_MAX];
+
+	/*
 	 * allow-own-as. PEER_FLAG_ALLOWAS_IN says that there is a setting, also
 	 * one that allows nothing. Only peer_own_as_write() writes it.
 	 */

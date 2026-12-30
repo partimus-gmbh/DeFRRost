@@ -37,6 +37,7 @@
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_updgrp.h"
@@ -140,6 +141,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	dst->flags = src->flags;
 	dst->af_flags[afi][safi] = src->af_flags[afi][safi];
 	dst->pmax_out[afi][safi] = src->pmax_out[afi][safi];
+	dst->receiver_asked[afi][safi] = src->receiver_asked[afi][safi];
 	dst->own_as[afi][safi].allowance = src->own_as[afi][safi].allowance;
 	dst->max_packet_size = src->max_packet_size;
 	XFREE(MTYPE_BGP_PEER_HOST, dst->host);
@@ -329,13 +331,15 @@ static uint32_t updgrp_chain_key(const struct bgp_rmap *bind, uint32_t key)
 /*
  * The peers that must have an update group each: those that are not told the
  * routes that came from them, those with a maximum-prefix-out, those with
- * graceful shutdown, and those that send us an ORF.
+ * graceful shutdown, those that send us an ORF, and those with a policy that
+ * asks who gets the route.
  */
 static bool updgrp_is_alone(const struct peer *peer, afi_t afi, safi_t safi)
 {
 	return !bgp_peer_told_back(peer, afi, safi) ||
 	       CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) ||
 	       CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN) ||
+	       peer->receiver_asked[afi][safi] ||
 	       (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) &&
 		CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV));
 }
@@ -516,9 +520,11 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			ADVERTISE_MAP_NAME(filter) ? ADVERTISE_MAP_NAME(filter)
 						   : "(NONE)",
 			filter->advmap.update_type);
-		zlog_debug("%pBP Update Group Hash: default rmap: %s next hop encoding: %u", peer,
+		zlog_debug("%pBP Update Group Hash: default rmap: %s receiver asked: %d next hop encoding: %u",
+			   peer,
 			   peer->default_rmap[afi][safi].name ? peer->default_rmap[afi][safi].name
 							      : "(NONE)",
+			   peer->receiver_asked[afi][safi],
 			   updgrp_nexthop_encoding(peer, afi, safi));
 		zlog_debug("%pBP Update Group Hash: Lonesoul: %d told back: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
@@ -1934,6 +1940,43 @@ void update_group_show_stats(struct bgp *bgp, struct vty *vty)
 		bgp->update_group_stats.merge_checks_triggered);
 }
 
+/* Whether a policy of peer on the way out asks who gets the route. */
+static bool policies_ask_receiver(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	const struct bgp_filter *filter = &peer->filter[afi][safi];
+	const struct policy_chain *const chains[] = {
+		bgp_rmap_chain(&filter->map[RMAP_OUT]),
+		bgp_rmap_chain(&filter->usmap),
+		bgp_rmap_chain(&filter->advmap.amap),
+		bgp_rmap_chain(&peer->default_rmap[afi][safi]),
+	};
+	size_t i;
+
+	for (i = 0; i < array_size(chains); i++)
+		if (bgp_policy_answers(chains[i], POLICY_ASK_RECEIVER, afi, safi))
+			return true;
+	return false;
+}
+
+void update_group_policies_changed(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct peer_af *paf = peer_af_find(peer, afi, safi);
+
+	if (paf && paf->subgroup &&
+	    policies_ask_receiver(peer, afi, safi) != peer->receiver_asked[afi][safi])
+		update_group_adjust_peer(paf);
+}
+
+struct peer *update_subgroup_receiver(const struct update_subgroup *subgrp)
+{
+	struct peer *conf = SUBGRP_PEER(subgrp);
+	const struct peer_af *paf = LIST_FIRST(&subgrp->peers);
+
+	if (paf && conf->receiver_asked[SUBGRP_AFI(subgrp)][SUBGRP_SAFI(subgrp)])
+		return paf->peer;
+	return conf;
+}
+
 /*
  * update_group_adjust_peer
  */
@@ -1959,6 +2002,9 @@ void update_group_adjust_peer(struct peer_af *paf)
 		return;
 	}
 
+	/* the group has a copy: a policy that changes leaves the groups as they are found */
+	peer->receiver_asked[paf->afi][paf->safi] = policies_ask_receiver(peer, paf->afi,
+									  paf->safi);
 	updgrp = update_group_find(paf);
 	if (!updgrp)
 		updgrp = update_group_create(paf);
