@@ -778,7 +778,8 @@ static void pim_upstream_transition_dm_to_sm(struct pim_instance *pim, struct pi
 	struct interface *ifp = NULL;
 	struct pim_interface *pim_ifp = NULL;
 
-	if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags) || !RP(pim, up->sg.grp))
+	/* RP() is never NULL for a group: without one it has the address 0 */
+	if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags) || pim_is_grp_dm(pim, up->sg.grp))
 		return;
 
 	if (PIM_DEBUG_PIM_EVENTS)
