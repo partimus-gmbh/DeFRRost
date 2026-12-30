@@ -129,6 +129,10 @@ struct zask_do zask_step(struct zask *ask, const struct zask_facts *facts, enum 
 			return todo;
 		operation_over(ask, facts, event, &todo);
 		break;
+	case ZASK_EV_LATE:
+		if (ask->state == ZASK_OUT || ask->state == ZASK_WAITS)
+			give_up(ask);
+		break;
 	case ZASK_EV_ANSWERED:
 		give_up(ask);
 		ask->over = false;

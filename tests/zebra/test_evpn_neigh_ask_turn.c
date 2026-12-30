@@ -9,6 +9,10 @@
  * can wait. The entry can become that of another host, a peer can say that it hears it, the
  * port can go down and the row can be deleted at any time.
  *
+ * The kernel can have more to tell than its socket holds. Then what was told is lost, zebra
+ * reads the row as it is, and nobody says what came of a question. So one that is out has a
+ * limit. It can be over at any time here, as if the kernel were as slow as that.
+ *
  * What each message is about is known to the walk and not to the rule: whether the question
  * began behind the end of the hold time, and whether the operation is of this entry. What
  * the kernel told in front of the end of an operation is read in front of it, as zebra's
@@ -48,6 +52,8 @@ enum fault {
 	FAULT_DELETED_KEEPS,
 	/* an operation that has not ended has no place in the pace */
 	FAULT_FREE_AT_ONCE,
+	/* a question that is out has no limit */
+	FAULT_NO_LIMIT,
 };
 
 static enum fault fault;
@@ -118,6 +124,7 @@ enum happening {
 	EV_ANSWERS,
 	EV_IS_SILENT,
 	EV_AGES,
+	EV_LATE,
 	BY_ITSELF,
 	/* and the rest */
 	EV_OP_FAILS = BY_ITSELF,
@@ -129,6 +136,7 @@ enum happening {
 	EV_PORT_DOWN,
 	EV_PORT_UP,
 	EV_ANOTHER_ENTRY,
+	EV_OVERRUN,
 	EV_MAX,
 };
 
@@ -143,6 +151,7 @@ static const char *const names[] = {
 	[EV_IS_SILENT] = "no answer",
 	[EV_OP_FAILS] = "fails",
 	[EV_AGES] = "row grows old",
+	[EV_LATE] = "too late",
 	[EV_TRAFFIC] = "traffic",
 	[EV_DELETED] = "row deleted",
 	[EV_HOLD_OVER] = "hold over",
@@ -151,6 +160,7 @@ static const char *const names[] = {
 	[EV_PORT_DOWN] = "port down",
 	[EV_PORT_UP] = "port up",
 	[EV_ANOTHER_ENTRY] = "another entry",
+	[EV_OVERRUN] = "messages lost, row read",
 };
 
 /* What the rule did wrong, NULL if nothing */
@@ -354,6 +364,17 @@ static bool step(struct state *s, enum happening ev)
 		s->row = ev == EV_ANSWERS ? ROW_REACHABLE : ROW_STALE;
 		message(s, ev == EV_ANSWERS ? TOLD_ANSWER : TOLD_NO_ANSWER);
 		break;
+	case EV_LATE:
+		if ((s->ask.state != ZASK_OUT && s->ask.state != ZASK_WAITS) ||
+		    fault == FAULT_NO_LIMIT)
+			return false;
+		/* what zebra has read of the row is out of date */
+		s->heard = ROW_STALE;
+		tell(s, ZASK_EV_LATE, 0);
+		if (s->ask.over && s->ask.state != ZASK_DUE)
+			wrong = "a question is too late and nobody asks again";
+		look(s);
+		break;
 	case EV_OP_FAILS:
 		if (s->op != OP_SENT && s->op != OP_LOOKED)
 			return false;
@@ -415,6 +436,16 @@ static bool step(struct state *s, enum happening ev)
 		s->pipe[0] = s->pipe[1] = (struct message){};
 		s->op_behind = 0;
 		look(s);
+		break;
+	case EV_OVERRUN:
+		if (!s->pipe[0].told)
+			return false;
+		s->pipe[0] = s->pipe[1] = (struct message){};
+		message(s, s->row == ROW_ASKED	     ? TOLD_ASKS
+			   : s->row == ROW_REACHABLE ? TOLD_ANSWER
+						     : TOLD_AGED);
+		/* the rows are read by a question of their own */
+		s->op_behind = 0;
 		break;
 	case EV_MAX:
 		return false;
@@ -535,7 +566,7 @@ static bool walk_all(bool verbose)
 }
 
 /* From each state in which the hold time is over there is a way to its answer without luck */
-static bool all_are_decided(void)
+static bool all_are_decided(bool verbose)
 {
 	bool more = true;
 
@@ -553,7 +584,8 @@ static bool all_are_decided(void)
 	}
 	for (uint32_t at = 0; at < walk.count; at++)
 		if (!walk.mark[at]) {
-			print_way(at);
+			if (verbose)
+				print_way(at);
 			return false;
 		}
 	return true;
@@ -650,7 +682,7 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	check("a question is neither lost nor taken for another one", walk_all(true));
 	printf("  %u states\n", walk.count);
-	check("behind the hold time a question decides", all_are_decided());
+	check("behind the hold time a question decides", all_are_decided(true));
 	for (size_t i = 0; i < sizeof(planted) / sizeof(planted[0]); i++) {
 		char name[96];
 
@@ -658,6 +690,9 @@ int main(int argc, char **argv)
 		snprintfrr(name, sizeof(name), "fault is found: %s", planted[i].name);
 		check(name, !walk_all(false));
 	}
+	fault = FAULT_NO_LIMIT;
+	check("fault is found: a question that is out has no limit",
+	      walk_all(false) && !all_are_decided(false));
 	fault = FAULT_NONE;
 	check("the kernel gets no more questions than the pace has", pace_holds());
 	fault = FAULT_FREE_AT_ONCE;

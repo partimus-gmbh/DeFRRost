@@ -15,5 +15,6 @@ TestEvpnNeighAskTurn.okfail("fault is found: a failed operation forgets the ques
 TestEvpnNeighAskTurn.okfail("fault is found: an older question decides")
 TestEvpnNeighAskTurn.okfail("fault is found: a result has no number")
 TestEvpnNeighAskTurn.okfail("fault is found: a deleted row leaves the own word")
+TestEvpnNeighAskTurn.okfail("fault is found: a question that is out has no limit")
 TestEvpnNeighAskTurn.okfail("the kernel gets no more questions than the pace has")
 TestEvpnNeighAskTurn.okfail("fault is found: a turn is free at once")

@@ -19,7 +19,8 @@
  * A question waits for its turn (DUE), is part of the wish for the row (TURN), and is out
  * once the kernel has taken it (OUT). It is due until it was sent or its reason has
  * ended. What comes back names the question by its number: with another number it is
- * about one that nobody waits for any more.
+ * about one that nobody waits for any more. The kernel can lose what it tells, so nobody
+ * waits for longer than ZASK_LATE_MSEC: then it is due again.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -98,6 +99,11 @@ enum zask_event {
 	ZASK_EV_FAILED,
 	/* the host has answered here */
 	ZASK_EV_ANSWERED,
+	/*
+	 * nothing has come of it for too long, neither from the kernel that asks the host nor of
+	 * what that had to find out. What zebra has read of the row is out of date then
+	 */
+	ZASK_EV_LATE,
 	/* the kernel has asked, for zebra or by itself, and has heard nothing */
 	ZASK_EV_NO_ANSWER,
 	/* somebody has deleted the row */
@@ -142,6 +148,11 @@ extern enum zaddr_host zask_host(enum zaddr_host was, enum zask_event event, boo
 #define ZASK_AT_ONCE   50
 /* a question that has failed waits so long before it is due again */
 #define ZASK_PAUSE_MSEC 1000
+/*
+ * The kernel needs some 10 s at most to find out about a host, unless it is told to try more
+ * often. If it was slower than this, the next question finds it at that
+ */
+#define ZASK_LATE_MSEC 60000
 
 /* How many questions can have their turn now, out: those whose operation has not ended */
 static inline uint32_t zask_room(uint32_t out)
