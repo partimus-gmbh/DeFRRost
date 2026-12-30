@@ -71,7 +71,13 @@ void ospf6_default_update(struct ospf6 *ospf6)
 void ospf6_default_table_set(struct ospf6 *ospf6, const struct ospf6_default_table *table)
 {
 	ospf6->default_table = *table;
-	ospf6->default_table.there = true;
+	/*
+	 * The one that OSPFv3 brought into the table is another router's:
+	 * announced from here as well, it would hold that router's own, learned
+	 * from here, when nobody else has one any more. For OSPFv3 the table has
+	 * none then.
+	 */
+	ospf6->default_table.there = table->type != ZEBRA_ROUTE_OSPF6;
 	ospf6_default_update(ospf6);
 }
 
