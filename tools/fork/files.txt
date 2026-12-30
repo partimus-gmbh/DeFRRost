@@ -50,6 +50,8 @@ bgpd/bgp_copy.c
 bgpd/bgp_copy.h
 bgpd/bgp_dpath.c
 bgpd/bgp_dpath.h
+bgpd/bgp_dpath_show.c
+bgpd/bgp_dpath_show.h
 bgpd/bgp_dpath_wire.c
 bgpd/bgp_dpath_wire.h
 bgpd/bgp_evpn_attach.c
