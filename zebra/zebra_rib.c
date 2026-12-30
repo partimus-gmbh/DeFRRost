@@ -6385,8 +6385,8 @@ void rib_sweep_route(struct event *t)
 	zebra_evpn_nh_sweep();
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 
-	/* the owners had their grace to add their routes back */
-	zsend_redistribute_snapshot_ends_release();
+	/* behind the last withdrawal of a stale route */
+	zsend_redistribute_ends_swept();
 }
 
 static bool rib_sweep_is_for(const struct rib_sweep *sweep, afi_t afi, safi_t safi)

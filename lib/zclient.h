@@ -330,9 +330,9 @@ typedef enum {
 	 *
 	 * zebra has sent the routes of a registration's snapshot
 	 * (ZEBRA_REDISTRIBUTE_ADD): every route it has for that VRF, family,
-	 * type and instance came before this message. While zebra's startup
-	 * grace runs (zebra -K) it comes at the end of the grace, after the
-	 * routes their owners added back in it. Body as in
+	 * type and instance came before this message. A zebra that starts
+	 * holds it until the owners of routes had their time to add them back
+	 * (zebra_redist_ends.h). Body as in
 	 * zapi_redistribute_snapshot_done_encode().
 	 */
 	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE = 151,

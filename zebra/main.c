@@ -27,6 +27,7 @@
 #include "libagentx.h"
 
 #include "zebra/zebra_backend.h"
+#include "zebra/zapi_msg.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/rib.h"
@@ -403,6 +404,8 @@ void zebra_main_router_started(void)
 				&zrouter.t_rib_sweep);
 		zfdb_look_start(gr_cleanup_time);
 	}
+
+	zsend_redistribute_ends_start();
 
 	/* before a client can connect, behind the flag that says what a row of the kernel is */
 	zebra_evpn_start();

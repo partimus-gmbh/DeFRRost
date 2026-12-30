@@ -33,6 +33,12 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
    The time may be attached or be the next word: ``-K120``, ``-K 120``,
    ``--graceful_restart=120`` and ``--graceful_restart 120`` are the same.
 
+   A daemon that redistributes routes keeps announcing them over a restart of
+   Zebra. A route that is not there any more is withdrawn when the sweep is done,
+   and not earlier than 10 seconds behind the start of Zebra, also without the
+   option: the other daemons have that time to connect again and to add their
+   routes.
+
 .. option:: -a, --allow_delete
 
    Allow other processes to delete zebra routes. This option enables zebra to

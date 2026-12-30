@@ -1764,6 +1764,20 @@ tests_zebra_test_zebra_services_step_SOURCES = \
 EXTRA_DIST += tests/zebra/test_zebra_services_step.py
 
 
+# when the clients that redistribute are told that they have every route, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_redist_ends
+endif
+tests_zebra_test_zebra_redist_ends_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_redist_ends_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_redist_ends_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_redist_ends_SOURCES = \
+	tests/zebra/test_zebra_redist_ends.c \
+	zebra/zebra_redist_ends.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_redist_ends.py
+
+
 # what the clients that redistribute are to be told of a prefix, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_redist_step

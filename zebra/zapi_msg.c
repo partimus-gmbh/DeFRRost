@@ -33,6 +33,7 @@
 #include "zebra/zebra_vrf.h"
 #include "zebra/router-id.h"
 #include "zebra/redistribute.h"
+#include "zebra/zebra_redist_ends.h"
 #include "zebra/debug.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/interface.h"
@@ -513,31 +514,11 @@ int zsend_interface_update(int cmd, struct zserv *client, struct interface *ifp)
 	return zserv_send_message(client, s);
 }
 
-/*
- * The end of the snapshot of a registration of the client. While zebra's
- * startup grace runs (zebra -K), the owners of routes it did not keep may
- * still be adding them back, and each one they add reaches the client as
- * an update: the end waits with the client until the grace is over
- * (zsend_redistribute_snapshot_ends_release()), so that the client does
- * not take back a route that comes back within the grace.
- */
-int zsend_redistribute_snapshot_done(struct zserv *client, vrf_id_t vrf_id, afi_t afi, int type,
-				     unsigned short instance)
-{
-	/* the header, then afi, type and instance */
-	struct stream *s = stream_new(ZEBRA_HEADER_SIZE + 4);
+/* Whether zebra has the routes of their owners again: zebra_redist_ends.h. */
+static struct zebra_redist_hold redist_hold;
+static struct event *t_redist_owners;
 
-	zapi_redistribute_snapshot_done_encode(s, vrf_id, afi, type, instance);
-	if (!event_is_scheduled(zrouter.t_rib_sweep))
-		return zserv_send_message(client, s);
-	if (!client->redist_snapshot_ends)
-		client->redist_snapshot_ends = stream_fifo_new();
-	stream_fifo_push(client->redist_snapshot_ends, s);
-	return 0;
-}
-
-/* zebra's startup grace is over: the ends that waited for it go out. */
-void zsend_redistribute_snapshot_ends_release(void)
+static void redistribute_ends_release(void)
 {
 	struct zserv *client;
 	struct stream *s;
@@ -550,6 +531,48 @@ void zsend_redistribute_snapshot_ends_release(void)
 		stream_fifo_free(client->redist_snapshot_ends);
 		client->redist_snapshot_ends = NULL;
 	}
+}
+
+static void redistribute_owners_over(struct event *event)
+{
+	if (zebra_redist_ends_step(&redist_hold, ZEBRA_REDIST_ENDS_OWNERS) ==
+	    ZEBRA_REDIST_ENDS_RELEASE)
+		redistribute_ends_release();
+}
+
+void zsend_redistribute_ends_swept(void)
+{
+	if (zebra_redist_ends_step(&redist_hold, ZEBRA_REDIST_ENDS_SWEPT) ==
+	    ZEBRA_REDIST_ENDS_RELEASE)
+		redistribute_ends_release();
+}
+
+void zsend_redistribute_ends_start(void)
+{
+	event_add_timer(zrouter.master, redistribute_owners_over, NULL, ZEBRA_REDIST_OWNERS_SEC,
+			&t_redist_owners);
+}
+
+/*
+ * The end of the snapshot of a registration of the client. While zebra
+ * starts, the owners of routes may still be adding them back, and each one
+ * they add reaches the client as an update: the end waits with the client
+ * until they had their time, so that the client does not take back a route
+ * that comes back.
+ */
+int zsend_redistribute_snapshot_done(struct zserv *client, vrf_id_t vrf_id, afi_t afi, int type,
+				     unsigned short instance)
+{
+	/* the header, then afi, type and instance */
+	struct stream *s = stream_new(ZEBRA_HEADER_SIZE + 4);
+
+	zapi_redistribute_snapshot_done_encode(s, vrf_id, afi, type, instance);
+	if (zebra_redist_ends_step(&redist_hold, ZEBRA_REDIST_ENDS_GIVEN) == ZEBRA_REDIST_ENDS_SEND)
+		return zserv_send_message(client, s);
+	if (!client->redist_snapshot_ends)
+		client->redist_snapshot_ends = stream_fifo_new();
+	stream_fifo_push(client->redist_snapshot_ends, s);
+	return 0;
 }
 
 static void redistribute_counted(struct zserv *client, afi_t afi, bool add)
