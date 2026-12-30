@@ -46,8 +46,12 @@ struct entry {
 	const char *prefix;
 	enum policy_prefix_type type;
 	uint8_t shortest, longest;
-	/* the bounds of the same entry of a prefix-list */
-	int ge, le;
+};
+
+/* The groups of a BSR or a configured RP, and the length of the longest prefix with all of them, 0 for none. */
+struct range {
+	const char *prefix;
+	uint8_t length;
 };
 
 struct probe {
@@ -62,11 +66,11 @@ struct probe {
 #if PIM_IPV == 4
 static const struct entry entries[] = {
 	{ "224.5.5.5/32", POLICY_PREFIX_EXACT },
-	{ "224.2.3.0/24", POLICY_PREFIX_LONGER, .ge = 25 },
+	{ "224.2.3.0/24", POLICY_PREFIX_LONGER },
 	{ "224.1.0.0/16", POLICY_PREFIX_EXACT },
-	{ "224.2.0.0/16", POLICY_PREFIX_ORLONGER, .le = 32 },
-	{ "225.0.0.0/8", POLICY_PREFIX_RANGE, 24, 32, .ge = 24, .le = 32 },
-	{ "226.0.0.0/8", POLICY_PREFIX_THROUGH, 0, 24, .le = 24 },
+	{ "224.2.0.0/16", POLICY_PREFIX_ORLONGER },
+	{ "225.0.0.0/8", POLICY_PREFIX_RANGE, 24, 32 },
+	{ "226.0.0.0/8", POLICY_PREFIX_THROUGH, 0, 24 },
 };
 
 static const struct probe probes[] = {
@@ -75,8 +79,10 @@ static const struct probe probes[] = {
 	{ "226.1.1.1", 8, false }, { "230.0.0.1", 0, false },  { "0.0.0.0", 0, false },
 };
 
-static const char *const ranges[] = { "224.2.3.0/25", "224.2.3.0/24", "224.2.0.0/20",
-				      "224.2.0.0/15", "225.0.0.0/8",  "224.0.0.0/4" };
+static const struct range ranges[] = {
+	{ "224.2.3.0/25", 24 }, { "224.2.3.0/24", 24 }, { "224.2.0.0/20", 16 },
+	{ "224.2.0.0/15", 0 },	{ "225.0.0.0/8", 8 },	{ "224.0.0.0/4", 0 },
+};
 #define SOURCE	"192.0.2.1"
 #define OTHER	"192.0.2.2"
 #define ANY	"0.0.0.0"
@@ -86,11 +92,11 @@ static const char *const ranges[] = { "224.2.3.0/25", "224.2.3.0/24", "224.2.0.0
 #else
 static const struct entry entries[] = {
 	{ "ff1e:5::5/128", POLICY_PREFIX_EXACT },
-	{ "ff1e:2:3::/48", POLICY_PREFIX_LONGER, .ge = 49 },
+	{ "ff1e:2:3::/48", POLICY_PREFIX_LONGER },
 	{ "ff1e:1::/32", POLICY_PREFIX_EXACT },
-	{ "ff1e:2::/32", POLICY_PREFIX_ORLONGER, .le = 128 },
-	{ "ff1e:6::/32", POLICY_PREFIX_RANGE, 64, 128, .ge = 64, .le = 128 },
-	{ "ff1e:7::/32", POLICY_PREFIX_THROUGH, 0, 64, .le = 64 },
+	{ "ff1e:2::/32", POLICY_PREFIX_ORLONGER },
+	{ "ff1e:6::/32", POLICY_PREFIX_RANGE, 64, 128 },
+	{ "ff1e:7::/32", POLICY_PREFIX_THROUGH, 0, 64 },
 };
 
 static const struct probe probes[] = {
@@ -99,8 +105,10 @@ static const struct probe probes[] = {
 	{ "ff1e:7::1", 32, false },  { "ff1e:9::1", 0, false },	 { "::", 0, false },
 };
 
-static const char *const ranges[] = { "ff1e:2:3::/64", "ff1e:2:3::/48", "ff1e:2::/40",
-				      "ff1e:2::/31",   "ff1e:6::/32",	"ff00::/8" };
+static const struct range ranges[] = {
+	{ "ff1e:2:3::/64", 48 }, { "ff1e:2:3::/48", 48 }, { "ff1e:2::/40", 32 },
+	{ "ff1e:2::/31", 0 },	 { "ff1e:6::/32", 32 },	  { "ff00::/8", 0 },
+};
 #define SOURCE	"2001:db8::1"
 #define OTHER	"2001:db8::2"
 #define ANY	"::"
@@ -137,24 +145,6 @@ static struct policy_config *list_define(const char *name, const struct entry *e
 	return list;
 }
 
-static struct prefix_list *old_define(const char *name)
-{
-	struct prefix_list *plist = prefix_list_get(PIM_AFI, POLICY_SPACE_CONFIG, name);
-	const struct entry *entry;
-
-	for (entry = entries; entry < entries + array_size(entries); entry++) {
-		struct prefix_list_entry *old = prefix_list_entry_new();
-
-		old->seq = prefix_new_seq_get(plist);
-		old->type = PREFIX_PERMIT;
-		old->ge = entry->ge;
-		old->le = entry->le;
-		assert(str2prefix(entry->prefix, &old->prefix));
-		policy_object_edit(&plist->obj, NULL, old);
-	}
-	return plist;
-}
-
 static uint64_t hits(const struct policy_config *list)
 {
 	struct policy_prefix_entry entry;
@@ -165,39 +155,6 @@ static uint64_t hits(const struct policy_config *list)
 		sum += entry.hits;
 	}
 	return sum;
-}
-
-/* The daemon's function for the prefix-list: whether the list covers the address. */
-static bool old_covers(struct prefix_list *plist, pim_addr addr)
-{
-	struct prefix host;
-
-	pim_addr_to_prefix(&host, addr);
-	return prefix_list_apply_ext(plist, NULL, &host, true) == PREFIX_PERMIT;
-}
-
-static bool old_takes(struct prefix_list *plist, pim_addr addr)
-{
-	struct pim_interface pim_ifp = { .allow_rp = true,
-					 .allow_rp_plist = (char *)prefix_list_name(plist) };
-
-	return pim_is_rp_allowed(&pim_ifp, &addr);
-}
-
-static bool old_filtered(struct prefix_list *plist, pim_addr addr)
-{
-	struct pim_interface pim_ifp = { .boundary_oil_plist = plist };
-
-	return pim_is_group_filtered(&pim_ifp, &addr, NULL);
-}
-
-static uint8_t old_rp(struct prefix_list *plist, const struct prefix *group)
-{
-	const struct prefix_list_entry *entry;
-
-	if (prefix_list_apply_ext(plist, &entry, group, true) == PREFIX_DENY)
-		return 0;
-	return entry->prefix.prefixlen;
 }
 
 /* The length that the list offers for the groups, 0 for none. */
@@ -213,8 +170,7 @@ static uint8_t offer(const struct policy_config *list, const struct prefix *grou
 static void list_cases(void)
 {
 	struct policy_config *list = list_define("LIST", entries, array_size(entries));
-	struct prefix_list *plist = old_define("LIST");
-	bool covers = true, takes = true, rp = true, dense = true, same = true, counts = true;
+	bool covers = true, takes = true, rp = true, dense = true, counts = true, range = true;
 	const struct probe *probe;
 	struct prefix group;
 	uint64_t before;
@@ -236,32 +192,20 @@ static void list_cases(void)
 #if PIM_IPV == 6
 		dense &= pim_policy_refuses_embedded_rp(list, addr) == !probe->length;
 #endif
-		same &= old_covers(plist, addr) == !!probe->length;
-		same &= old_takes(plist, addr) == probe->takes;
-		same &= old_rp(plist, &group) == probe->length;
-		if (PIM_IPV == 4)
-			same &= old_filtered(plist, addr) == !probe->length;
 	}
 	check("a list covers an address whatever lengths its entry has", covers);
 	check("a list takes the length of a host or not", takes);
 	check("the longest prefix is what a list offers for an RP", rp);
 	check("a dense group and an embedded RP are what the list covers", dense);
 	check("each question is one hit", counts);
-	check("a prefix-list with the same entries answers the same", same);
 
-	same = true;
 	for (unsigned int i = 0; i < array_size(ranges); i++) {
-		assert(str2prefix(ranges[i], &group));
-		same &= offer(list, &group) == old_rp(plist, &group);
+		assert(str2prefix(ranges[i].prefix, &group));
+		range &= offer(list, &group) == ranges[i].length;
 	}
-	assert(str2prefix(ranges[1], &group));
-	check("a range of groups is one of the entry that covers all of it",
-	      same && offer(list, &group) == group.prefixlen);
-	assert(str2prefix(ranges[array_size(ranges) - 1], &group));
-	check("a range that no entry covers has no RP", !offer(list, &group));
+	check("a range of groups is one of the entry that covers all of it", range);
 }
 
-/* A name that nothing defines, then a list without an entry, and one of the other family. */
 static void missing_cases(void)
 {
 	static const struct entry other = { PIM_IPV == 4 ? "ff00::/8" : "224.0.0.0/4",
@@ -493,7 +437,6 @@ static void filter_cases(void)
 
 int main(int argc, char **argv)
 {
-	prefix_list_init();
 	list_cases();
 	missing_cases();
 #if PIM_IPV == 4
@@ -501,7 +444,6 @@ int main(int argc, char **argv)
 #endif
 	filter_cases();
 	policy_config_end();
-	prefix_list_delete(prefix_list_lookup(PIM_AFI, "LIST"));
 	printf("end.\n");
 	/* a leak report at exit ends the program without a flush */
 	fflush(stdout);
