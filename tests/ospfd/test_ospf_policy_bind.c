@@ -54,7 +54,7 @@ int main(int argc, char **argv)
 	struct ospf *ospf, *red;
 
 	master = event_master_create(NULL);
-	bind_begin(master, &ospf_policy_daemon, ospf_policy_vote);
+	bind_begin(master, &ospf_policy_daemon, ospf_policy_vote, NULL);
 	vty_init(master, false);
 	lib_cmd_init();
 	vrf_init(NULL, NULL, NULL, NULL);

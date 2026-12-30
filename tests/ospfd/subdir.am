@@ -88,31 +88,17 @@ tests_ospfd_test_ospf_lsa_examin_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_lsa_examin_SOURCES = tests/ospfd/test_ospf_lsa_examin.c
 EXTRA_DIST += tests/ospfd/test_ospf_lsa_examin.py
 
-# the metric of a redistributed route and its bounds, through ospfd's own clauses
+# what ospfd keeps of a policy it asked about a route
 if OSPFD
-check_PROGRAMS += tests/ospfd/test_ospf_routemap_metric
+check_PROGRAMS += tests/ospfd/test_ospf_policy_routes
 endif
-tests_ospfd_test_ospf_routemap_metric_CFLAGS = $(TESTS_CFLAGS)
-tests_ospfd_test_ospf_routemap_metric_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_ospfd_test_ospf_routemap_metric_LDADD = $(OSPFD_TEST_LDADD)
-tests_ospfd_test_ospf_routemap_metric_SOURCES = \
-	tests/ospfd/test_ospf_routemap_metric.c \
-	tests/lib/routemap_takers.h \
+tests_ospfd_test_ospf_policy_routes_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_policy_routes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_policy_routes_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_policy_routes_SOURCES = \
+	tests/ospfd/test_ospf_policy_routes.c \
 	# end
-EXTRA_DIST += tests/ospfd/test_ospf_routemap_metric.py
-
-# what ospfd keeps of a route-map it asked about a route
-if OSPFD
-check_PROGRAMS += tests/ospfd/test_ospf_routemap_object
-endif
-tests_ospfd_test_ospf_routemap_object_CFLAGS = $(TESTS_CFLAGS)
-tests_ospfd_test_ospf_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_ospfd_test_ospf_routemap_object_LDADD = $(OSPFD_TEST_LDADD)
-tests_ospfd_test_ospf_routemap_object_SOURCES = \
-	tests/ospfd/test_ospf_routemap_object.c \
-	tests/lib/routemap_object.h \
-	# end
-EXTRA_DIST += tests/ospfd/test_ospf_routemap_object.py
+EXTRA_DIST += tests/ospfd/test_ospf_policy_routes.py
 
 # the policies that the lines of ospfd name, and why one of them is refused
 if OSPFD
@@ -141,6 +127,7 @@ tests_ospfd_test_ospf_policy_lists_LDFLAGS = $(AM_LDFLAGS) \
 	# end
 tests_ospfd_test_ospf_policy_lists_SOURCES = \
 	tests/ospfd/test_ospf_policy_lists.c \
+	tests/ospfd/policy_bind_test.h \
 	tests/ospfd/test_ospf_policy_lists.h \
 	# end
 EXTRA_DIST += tests/ospfd/test_ospf_policy_lists.py

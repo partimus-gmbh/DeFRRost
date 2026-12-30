@@ -14,7 +14,6 @@
 #include "table.h"
 #include "vty.h"
 #include "command.h"
-#include "plist.h"
 #include "log.h"
 #include "zclient.h"
 #include <lib/json.h>

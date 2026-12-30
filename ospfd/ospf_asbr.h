@@ -38,7 +38,7 @@ struct external_info {
 
 	uint32_t metric;
 
-	/* What the route-map of the redistribution set at its last accept. */
+	/* What the policy of the redistribution set at its last accept. */
 	struct route_map_set_values route_map_set;
 #define ROUTEMAP_METRIC(E) (E)->route_map_set.metric
 #define ROUTEMAP_METRIC_TYPE(E) (E)->route_map_set.metric_type

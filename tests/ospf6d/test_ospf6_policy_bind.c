@@ -67,7 +67,7 @@ int main(int argc, char **argv)
 	struct ospf6 *ospf6, *red;
 
 	master = event_master_create(NULL);
-	bind_begin(master, &ospf6_policy_daemon, ospf6_policy_vote);
+	bind_begin(master, &ospf6_policy_daemon, ospf6_policy_vote, NULL);
 	vty_init(master, false);
 	lib_cmd_init();
 	vrf_init(NULL, NULL, NULL, NULL);

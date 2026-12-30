@@ -10,13 +10,12 @@
 #include "command.h"
 #include "network.h"
 #include "prefix.h"
-#include "routemap.h"
 #include "table.h"
 #include "stream.h"
 #include "memory.h"
 #include "zclient.h"
 #include "filter.h"
-#include "plist.h"
+#include "policy_chain.h"
 #include "policy_check.h"
 #include "policy_config.h"
 #include "policy_hold.h"
@@ -802,7 +801,7 @@ void ospf_redist_del(struct ospf *ospf, uint8_t type, unsigned short instance)
 		if (!ospf->redist[type]->count) {
 			list_delete(&ospf->redist[type]);
 		}
-		route_map_release(red->route_map);
+		policy_chain_release(red->policy);
 		XFREE(MTYPE_OSPF_REDISTRIBUTE, red);
 	}
 }
@@ -1040,18 +1039,6 @@ int ospf_distribute_check_connected(struct ospf *ospf, struct external_info *ei)
 }
 
 
-/* What a walk about ei starts with, tag is the one its clauses match. */
-static void ospf_route_map_object_init(struct ospf_route_map_object *obj,
-				       const struct external_info *ei, route_tag_t tag)
-{
-	*obj = (struct ospf_route_map_object){
-		.ei = ei,
-		.tag = tag,
-		.max_metric = OSPF_LS_INFINITY,
-	};
-	ospf_reset_route_map_set_values(&obj->route_map_set);
-}
-
 /* The policies of a chain about ei, whose tag is the one that a condition reads. */
 static bool ospf_policy_ask(const struct policy_chain *chain, const struct external_info *ei,
 			    route_tag_t tag, struct ospf_policy_object *object,
@@ -1105,27 +1092,21 @@ bool ospf_default_originate_policy(const struct policy_chain *chain,
 }
 
 /*
- * Whether the route ei lets the default route be originated. The route-map
- * is a condition on ei: what it sets goes neither to ei, which has the
+ * Whether the route ei lets the default route be originated. The policy is
+ * a condition on ei: what it changes goes neither to ei, which has the
  * values of its own redistribution, nor to the default route, which has
  * those of its configuration.
  */
 int ospf_external_info_apply_default_routemap(struct ospf *ospf, const struct external_info *ei,
 					      const struct external_info *default_ei)
 {
-	struct ospf_route_map_object obj;
 	struct ospf_redist *red;
 
 	if (!ospf_external_lsa_originate_check(ospf, default_ei))
 		return 0;
 
 	red = ospf_redist_lookup(ospf, default_ei->type, ospf->instance);
-	if (!red || !red->route_map)
-		return 1;
-
-	ospf_route_map_object_init(&obj, ei, ei->tag);
-	return route_map_apply(red->route_map, (const struct prefix *)&ei->p, &obj) !=
-	       RMAP_DENYMATCH;
+	return !red || !red->policy || ospf_default_originate_policy(red->policy, ei, NULL);
 }
 
 
@@ -1228,7 +1209,9 @@ static bool ospf_external_lsa_default_routemap_apply(struct ospf *ospf,
 int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei,
 			    int *changed)
 {
-	struct ospf_route_map_object obj;
+	/* without a policy the route has its own values, as zebra gave it */
+	struct route_map_set_values set = { .metric = -1, .metric_type = -1 };
+	route_tag_t tag = ei->orig_tag;
 	struct prefix_ipv4 *p = &ei->p;
 	struct ospf_redist *red;
 	uint8_t type = is_default_prefix4(&ei->p) ? DEFAULT_ROUTE : ei->type;
@@ -1251,8 +1234,8 @@ int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei,
 
 	/*
 	 * A distribute-list that nothing defines denies every route, and so
-	 * does a route-map that nothing defines: the list may not have arrived
-	 * yet, and ospf_filter_update() applies it when it does.
+	 * does a policy that nothing defines: it may not have arrived yet, and
+	 * ospf_filter_update() or ospf_policy_step() applies it when it does.
 	 */
 	if (!DEFAULT_ROUTE_TYPE(type) && ospf->distribute_list[type] &&
 	    access_list_apply(ospf->distribute_list[type], p) == FILTER_DENY) {
@@ -1262,25 +1245,20 @@ int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei,
 		return 0;
 	}
 
-	/* the route as zebra gave it, whatever an earlier walk set */
-	ospf_route_map_object_init(&obj, ei, ei->orig_tag);
-
-	/* apply route-map if needed */
 	red = ospf_redist_lookup(ospf, type, instance);
-	if (red && red->route_map &&
-	    route_map_apply(red->route_map, (struct prefix *)p, &obj) == RMAP_DENYMATCH) {
+	if (red && red->policy && !ospf_redistribute_policy(red->policy, ei, &set, &tag, NULL)) {
 		if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
-			zlog_debug("Redistribute[%s]: (%s:%u:%u)%pFX filtered by route-map.",
-				   ospf_redist_string(type), OSPF_DEBUG_VRF(ospf), p);
+			zlog_debug("Redistribute[%s]: (%s:%u:%u)%pFX rejected by policy %s.",
+				   ospf_redist_string(type), OSPF_DEBUG_VRF(ospf), p,
+				   red->policy->text);
 		return 0;
 	}
 
-	/* also without a route-map: the route may have the values of one that is gone */
+	/* also without a policy: the route may have the values of one that is gone */
 	if (changed)
-		*changed = !ospf_route_map_set_compare(&ei->route_map_set, &obj.route_map_set) ||
-			   ei->tag != obj.tag;
-	ei->route_map_set = obj.route_map_set;
-	ei->tag = obj.tag;
+		*changed = !ospf_route_map_set_compare(&ei->route_map_set, &set) || ei->tag != tag;
+	ei->route_map_set = set;
+	ei->tag = tag;
 
 	return 1;
 }
@@ -1772,7 +1750,6 @@ static void ospf_filter_update(struct access_list *access)
 	for (ALL_LIST_ELEMENTS_RO(om->ospf, n1, ospf)) {
 		bool named = false;
 
-		/* a route-map that names the list is told by the step */
 		for (type = 0; type < ZEBRA_ROUTE_MAX; type++)
 			if (ospf->distribute_list[type] == access)
 				ospf_distribute_list_update(ospf, type, 0);
@@ -1787,14 +1764,14 @@ static void ospf_filter_update(struct access_list *access)
 	}
 }
 
-static bool ospf_plist_touched(const struct prefix_list *plist)
+static bool prefixes_touched(const struct policy_config *prefixes)
 {
-	return plist && policy_release_touched(prefix_list_object(plist));
+	return prefixes && policy_release_touched(&prefixes->obj);
 }
 
 /*
  * The policies that a commit changed, arrived and gone ones too, once for all
- * of them: the routes of a redistribution whose route-map is one of them, the
+ * of them: the routes of a redistribution whose policy is one of them, the
  * areas that filter with one, the neighbors of an interface that does.
  */
 static void ospf_policy_step(void)
@@ -1813,18 +1790,18 @@ static void ospf_policy_step(void)
 			if (!ospf->redist[type])
 				continue;
 			for (ALL_LIST_ELEMENTS_RO(ospf->redist[type], node, red))
-				if (red->route_map && policy_release_touched(&red->route_map->obj))
+				if (policy_chain_any(red->policy, policy_release_touched))
 					ospf_distribute_list_update(ospf, type, red->instance);
 		}
 
 		for (ALL_LIST_ELEMENTS_RO(ospf->areas, node, area))
-			if (ospf_plist_touched(area->plist_in) ||
-			    ospf_plist_touched(area->plist_out))
+			if (prefixes_touched(area->prefixes_in) ||
+			    prefixes_touched(area->prefixes_out))
 				named = true;
 
 		/* a list that is gone admits no neighbor */
 		for (ALL_LIST_ELEMENTS_RO(ospf->oiflist, node, oi))
-			if (ospf_plist_touched(OSPF_IF_PARAM(oi, nbr_filter)))
+			if (prefixes_touched(OSPF_IF_PARAM(oi, nbr_filter)))
 				ospf_intf_neighbor_filter_apply(oi);
 
 		if (IS_OSPF_ABR(ospf) && named)

@@ -16,6 +16,15 @@
 
 struct lyd_node;
 struct ospf;
+struct policy_chain;
+struct policy_config;
+
+/*
+ * Hold the policy or the prefix list of the name, NULL for none, in place of
+ * the one that is held. A name that nothing defines is held as well.
+ */
+extern void ospf_policy_bind(struct policy_chain **policy, const char *name);
+extern void ospf_prefixes_bind(struct policy_config **prefixes, const char *name);
 
 /*
  * Whether the redistribution of a type and an instance, DEFAULT_ROUTE for the

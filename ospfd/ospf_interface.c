@@ -19,7 +19,6 @@
 #include "zclient.h"
 #include "bfd.h"
 #include "ldp_sync.h"
-#include "plist.h"
 #include "policy_config.h"
 #include "policy_prefix_set.h"
 
@@ -32,6 +31,7 @@
 #include "ospfd/ospf_lsa.h"
 #include "ospfd/ospf_lsdb.h"
 #include "ospfd/ospf_neighbor.h"
+#include "ospfd/ospf_policy_bind.h"
 #include "ospfd/ospf_nsm.h"
 #include "ospfd/ospf_packet.h"
 #include "ospfd/ospf_flood.h"
@@ -90,7 +90,6 @@ void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi)
 {
 	struct route_node *rn;
 	struct ospf_neighbor *nbr = NULL;
-	struct prefix nbr_src_prefix = { AF_INET, IPV4_MAX_BITLEN, { 0 } };
 
 	if (!OSPF_IF_PARAM(oi, nbr_filter))
 		return;
@@ -102,12 +101,9 @@ void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi)
 	 */
 	for (rn = route_top(oi->nbrs); rn; rn = route_next(rn)) {
 		nbr = rn->info;
-		if (nbr && nbr != oi->nbr_self && nbr->state != NSM_Down) {
-			nbr_src_prefix.u.prefix4 = nbr->src;
-			if (prefix_list_apply(OSPF_IF_PARAM(oi, nbr_filter),
-					      (struct prefix *)&(nbr_src_prefix)) != PREFIX_PERMIT)
-				OSPF_NSM_EVENT_EXECUTE(nbr, NSM_KillNbr);
-		}
+		if (nbr && nbr != oi->nbr_self && nbr->state != NSM_Down &&
+		    !ospf_neighbor_prefixes_permit(OSPF_IF_PARAM(oi, nbr_filter), nbr->src))
+			OSPF_NSM_EVENT_EXECUTE(nbr, NSM_KillNbr);
 	}
 }
 
@@ -757,7 +753,7 @@ static void ospf_del_if_params(struct interface *ifp,
 {
 	list_delete(&oip->auth_crypt);
 	XFREE(MTYPE_OSPF_IF_PARAMS, oip->keychain_name);
-	prefix_list_release(oip->nbr_filter);
+	ospf_prefixes_bind(&oip->nbr_filter, NULL);
 	ospf_interface_disable_bfd(ifp, oip);
 	ldp_sync_info_free(&(oip->ldp_sync_info));
 	XFREE(MTYPE_OSPF_IF_PARAMS, oip);

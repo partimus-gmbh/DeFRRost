@@ -28,13 +28,13 @@
 #include "lib/memory.h"
 #include "lib/prefix.h"
 #include "lib/privs.h"
-#include "lib/routemap.h"
 #include "lib/table.h"
 #include "lib/vrf.h"
 
 #include "ospfd/ospfd.h"
 #include "ospfd/ospf_asbr.h"
 #include "ospfd/ospf_lsa.h"
+#include "ospfd/ospf_policy_bind.h"
 #include "ospfd/ospf_zebra.h"
 
 struct event_loop *master;
@@ -272,7 +272,6 @@ static void test_unlink_uses_recorded_owner(void)
 {
 	struct ospf_external_aggr_rt *wide, *narrow;
 	struct ospf_redist *red;
-	struct route_map *deny;
 	struct external_info *ei;
 	struct ospf *ospf;
 	struct prefix_ipv4 p;
@@ -286,16 +285,9 @@ static void test_unlink_uses_recorded_owner(void)
 	if (!wide || !narrow)
 		return;
 
-	/*
-	 * Make redistribution deny this route: a route map with a name but an
-	 * empty (or missing) rule set makes route_map_apply() return
-	 * RMAP_DENYMATCH, which is what the CLI reaches when the last
-	 * "route-map <name> permit" entry is removed.
-	 */
-	deny = route_map_get("DENY_SUMMARY_TEST");
-	check(deny != NULL, "denying route map is available");
+	/* the redistribution rejects the route: nothing defines its policy */
 	red = ospf_redist_add(ospf, ZEBRA_ROUTE_STATIC, 0);
-	route_map_bind(&red->route_map, "DENY_SUMMARY_TEST");
+	ospf_policy_bind(&red->policy, "ABSENT");
 
 	str2prefix_ipv4("10.153.1.0/24", &p);
 
@@ -326,7 +318,7 @@ static void test_unlink_uses_recorded_owner(void)
 
 /*
  * The routes redistributed from an instance above 255 are refreshed as those of
- * any other: the refresh of the instance takes a route its route map rejects
+ * any other: the refresh of the instance takes a route its policy rejects
  * from the aggregate, and leaves the route of the instance whose number has the
  * same low octet.
  */
@@ -336,19 +328,17 @@ static void test_refresh_of_a_large_instance(void)
 	static const char *const prefixes[] = { "10.155.1.0/24", "10.155.2.0/24" };
 	struct ospf_external_aggr_rt *aggr;
 	struct ospf_redist *red;
-	struct route_map *deny;
 	struct external_info *ei[2];
 	struct ospf *ospf;
 
 	ospf = test_ospf_new();
 	aggr = test_aggr_add(ospf, "10.155.0.0/16");
-	deny = route_map_get("DENY_INSTANCE_TEST");
-	check(aggr != NULL && deny != NULL, "aggregate 10.155.0.0/16 is configured");
-	if (!aggr || !deny)
+	check(aggr != NULL, "aggregate 10.155.0.0/16 is configured");
+	if (!aggr)
 		return;
 	for (size_t i = 0; i < array_size(instances); i++) {
 		red = ospf_redist_add(ospf, ZEBRA_ROUTE_OSPF, instances[i]);
-		route_map_bind(&red->route_map, "DENY_INSTANCE_TEST");
+		ospf_policy_bind(&red->policy, "ABSENT");
 		ei[i] = test_member_add(ospf, aggr, prefixes[i], ZEBRA_ROUTE_OSPF, instances[i], 0);
 	}
 	check(ei[0] && ei[1] && OSPF_EXTERNAL_RT_COUNT(aggr) == 2,
@@ -370,7 +360,6 @@ int main(int argc, char **argv)
 	master = event_master_create(NULL);
 	cmd_init(1);
 	zlog_aux_init("NONE: ", ZLOG_DISABLED);
-	route_map_init();
 
 	printf("OSPF ASBR summary member lifetime tests\n\n");
 

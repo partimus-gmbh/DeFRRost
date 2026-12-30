@@ -22,10 +22,11 @@ static inline void check(const char *what, bool ok)
 		failed++;
 }
 
+/* more: another module that the program edits, NULL for none */
 static inline void bind_begin(struct event_loop *loop, const struct policy_daemon *daemon,
-			      policy_module_vote vote)
+			      policy_module_vote vote, const struct frr_yang_module_info *more)
 {
-	render_begin(loop, daemon, NULL);
+	render_begin(loop, daemon, more);
 	policy_module_start(daemon, vote);
 }
 
@@ -61,6 +62,45 @@ static inline void policy_remove(const char *policy)
 
 	snprintfrr(xpath, sizeof(xpath), "/frr-policy:policy/policy-statement[name=%pSX]", policy);
 	bind_edit(NB_OP_DESTROY, xpath, NULL);
+}
+
+/* A prefix list that has this prefix alone, with every longer one. NULL: an empty one. */
+static inline void prefixes_edit(const char *list, const char *prefix)
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath), "/frr-policy:policy/prefix-list[name=%pSX]", list);
+	if (yang_dnode_exists(candidate ? candidate->dnode : running_config->dnode, xpath))
+		bind_edit(NB_OP_DESTROY, xpath, NULL);
+	if (prefix)
+		snprintfrr(xpath, sizeof(xpath),
+			   "/frr-policy:policy/prefix-list[name=%pSX]/prefix[ip-prefix=%pSX][type='orlonger']",
+			   list, prefix);
+	bind_edit(NB_OP_CREATE, xpath, NULL);
+}
+
+static inline void prefixes_remove(const char *list)
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath), "/frr-policy:policy/prefix-list[name=%pSX]", list);
+	bind_edit(NB_OP_DESTROY, xpath, NULL);
+}
+
+/* An entry of an access list, "ipv4" or "ipv6". */
+static inline void access_edit(const char *family, const char *list, const char *prefix,
+			       const char *action)
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath),
+		   "/frr-filter:lib/access-list[type=%pSX][name=%pSX]/entry[sequence='5']/action",
+		   family, list);
+	bind_edit(NB_OP_MODIFY, xpath, action);
+	snprintfrr(xpath, sizeof(xpath),
+		   "/frr-filter:lib/access-list[type=%pSX][name=%pSX]/entry[sequence='5']/%s-prefix",
+		   family, list, family);
+	bind_edit(NB_OP_MODIFY, xpath, prefix);
 }
 
 /* Commit what was edited, which is over with it. The reason of a refusal is in errmsg. */

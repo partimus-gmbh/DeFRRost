@@ -8,7 +8,9 @@
 #include <zebra.h>
 
 #include "linklist.h"
+#include "policy_chain.h"
 #include "policy_check.h"
+#include "policy_config.h"
 #include "printfrr.h"
 #include "yang.h"
 #include "zclient.h"
@@ -16,6 +18,26 @@
 #include "ospfd/ospfd.h"
 #include "ospfd/ospf_policy_bind.h"
 #include "ospfd/ospf_zebra.h"
+
+void ospf_policy_bind(struct policy_chain **policy, const char *name)
+{
+	struct policy_chain *held = *policy;
+
+	/* the new hold first: the names can be the same */
+	*policy = name ? policy_chain_hold_names(POLICY_STATEMENT, &name, 1) : NULL;
+	policy_chain_release(held);
+}
+
+void ospf_prefixes_bind(struct policy_config **prefixes, const char *name)
+{
+	struct policy_config *held = *prefixes;
+
+	*prefixes = name ? policy_config_of(policy_object_hold_name(POLICY_PREFIXES, 0,
+								    POLICY_SPACE_CONFIG, name))
+			 : NULL;
+	if (held)
+		policy_object_release(&held->obj);
+}
 
 /* The line of a redistribution, as a refusal names it. */
 static void binding_name(char *buf, size_t size, const struct ospf *ospf, int type,
@@ -69,9 +91,9 @@ bool ospf_policy_vote(const struct lyd_node *tree, char *errmsg, size_t errmsg_l
 			if (!ospf->redist[type])
 				continue;
 			for (ALL_LIST_ELEMENTS_RO(ospf->redist[type], node, red))
-				if (ROUTEMAP_NAME(red) &&
+				if (red->policy &&
 				    !ospf_policy_binding_check(tree, ospf, type, red->instance,
-							       ROUTEMAP_NAME(red), errmsg,
+							       red->policy->text, errmsg,
 							       errmsg_len))
 					return false;
 		}

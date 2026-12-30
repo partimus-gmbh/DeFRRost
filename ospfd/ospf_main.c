@@ -17,7 +17,6 @@
 #include "vty.h"
 #include "command.h"
 #include "filter.h"
-#include "plist.h"
 #include "stream.h"
 #include "log.h"
 #include "memory.h"
@@ -276,7 +275,6 @@ int main(int argc, char **argv)
 
 	/* mgmtd owns the lists and the key chains: no commands of their own */
 	access_list_init_new(true);
-	prefix_list_init();
 	keychain_init();
 
 	/* Configuration processing callback initialization. */

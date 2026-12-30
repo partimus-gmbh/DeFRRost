@@ -164,7 +164,7 @@ struct ospf_if_params {
 	 * The prefix-list for packet source address filtering: held, also
 	 * while nothing defines it.
 	 */
-	DECLARE_IF_PARAM(struct prefix_list *, nbr_filter);
+	DECLARE_IF_PARAM(struct policy_config *, nbr_filter);
 	/* RFC4222 Inactivity */
 	DECLARE_IF_PARAM(bool,
 			 dead_timer_any); /* when true, All received packets reset inactivity */
