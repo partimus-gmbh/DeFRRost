@@ -1575,9 +1575,84 @@ struct nb_edit_data {
 	bool root;
 	/* the data below its parents, not in a candidate yet */
 	struct lyd_node *tree;
-	/* the first node of the data, empty for no data */
+	/* the first node of the data, empty for no data, which only the root takes */
 	char xpath[XPATH_MAXLEN];
 };
+
+/*
+ * Create the node at xpath, the parent of the data of an edit, in a tree of
+ * its own. libyang's parsers take only a container or a list entry for it:
+ * data without a node below any other node makes the JSON one use a list of
+ * children that is not there.
+ */
+static int nb_edit_parent_new(const char *xpath, struct lyd_node **tree, struct lyd_node **parent,
+			      char *errmsg, size_t errmsg_len)
+{
+	const struct lysc_node *snode = lys_find_path(ly_native_ctx, NULL, xpath, 0);
+
+	if (snode && !(snode->nodetype & (LYS_CONTAINER | LYS_LIST))) {
+		snprintfrr(errmsg, errmsg_len, "%s is a %s, no data has a place below it", xpath,
+			   lys_nodetype2str(snode->nodetype));
+		return NB_ERR;
+	}
+	if (yang_new_path2(NULL, ly_native_ctx, xpath, NULL, 0, 0, tree, parent)) {
+		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
+		return NB_ERR;
+	}
+	assert(*parent);
+	return NB_OK;
+}
+
+/*
+ * Whether the parsed data is what an edit of xpath takes. dnode is the first
+ * node of it, tree holds it with parent, which the xpath made.
+ */
+static int nb_edit_data_check(enum nb_operation operation, const char *xpath, bool root,
+			      const struct lyd_node *tree, const struct lyd_node *parent,
+			      const struct lyd_node *dnode, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *child;
+
+	/*
+	 * RFC 8040 4.4.1 and 4.5: the data is an instance of the resource, an
+	 * empty container is written as one. For the root it is all there is,
+	 * and nothing is an answer to that, but no node to create.
+	 */
+	if (!dnode && (!root || operation == NB_OP_CREATE_EXCL)) {
+		snprintfrr(errmsg, errmsg_len, "The data holds no node for %s", root ? "/" : xpath);
+		return NB_ERR;
+	}
+	/* the xpath gave the keys of the parent */
+	LY_LIST_FOR (parent ? lyd_child(parent) : NULL, child) {
+		if (!lysc_is_key(child->schema))
+			break;
+		if (child->next && child->next->schema == child->schema) {
+			snprintfrr(errmsg, errmsg_len, "The data repeats the key %s of %s",
+				   LYD_NAME(child), xpath);
+			return NB_ERR;
+		}
+	}
+	if (root || (operation != NB_OP_REPLACE && operation != NB_OP_MODIFY) ||
+	    !lyd_find_path(tree, xpath, 0, NULL))
+		return NB_OK;
+	/*
+	 * lyd_find_path fails for two distinct reasons: the xpath names a
+	 * schema node that does not exist (typo), or the xpath resolves but
+	 * its key predicates diverge from the keys carried in the payload.
+	 * Distinguish them via a schema-only lookup so the operator sees which
+	 * case happened.
+	 *
+	 * lys_find_path (not yang_resolve_snode_xpath) is intentional:
+	 * edit-config xpaths are canonical instance-identifiers (vtysh,
+	 * NETCONF, RESTCONF, gNMI), not arbitrary XPath expressions, so the
+	 * two-step fallback in yang_resolve_snode_xpath is unnecessary here.
+	 */
+	if (!lys_find_path(ly_native_ctx, NULL, xpath, 0))
+		snprintfrr(errmsg, errmsg_len, "Unknown schema node in xpath: %s", xpath);
+	else
+		snprintfrr(errmsg, errmsg_len, "List keys in xpath and data tree are different");
+	return NB_ERR;
+}
 
 int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const char *xpath,
 		       const char *data, struct nb_edit_data **edit, char *errmsg,
@@ -1610,7 +1685,7 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 		if (operation != NB_OP_CREATE_EXCL) {
 			ret = yang_xpath_pop_node(parent_xpath);
 			if (ret) {
-				snprintf(errmsg, errmsg_len, "Invalid xpath");
+				snprintfrr(errmsg, errmsg_len, "Invalid xpath");
 				goto done;
 			}
 
@@ -1625,20 +1700,14 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 	 * merged later with candidate.
 	 */
 	if (parent_xpath) {
-		err = yang_new_path2(NULL, ly_native_ctx, parent_xpath, NULL, 0, 0, &tree, &parent);
-		if (err) {
-			yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
-			ret = NB_ERR;
+		ret = nb_edit_parent_new(parent_xpath, &tree, &parent, errmsg, errmsg_len);
+		if (ret)
 			goto done;
-		}
-		assert(parent);
 	}
 
 	/* parse data */
-	err = yang_lyd_parse_data(ly_native_ctx, parent, in, format,
-				  LYD_PARSE_ONLY | LYD_PARSE_STRICT |
-					  LYD_PARSE_NO_STATE,
-				  0, &dnode);
+	err = lyd_parse_data(ly_native_ctx, parent, in, format,
+			     LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, &dnode);
 	/* set the tree if we created a top-level node */
 	if (!err && !parent)
 		tree = dnode;
@@ -1650,34 +1719,9 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 		goto done;
 	}
 
-	/* verify that list keys are the same in the xpath and the data tree */
-	if (!root && (operation == NB_OP_REPLACE || operation == NB_OP_MODIFY)) {
-		if (lyd_find_path(tree, xpath, 0, NULL)) {
-			/*
-			 * lyd_find_path fails for two distinct reasons: the
-			 * xpath names a schema node that does not exist (typo),
-			 * or the xpath resolves but its key predicates diverge
-			 * from the keys carried in the payload. Distinguish
-			 * them via a schema-only lookup so the operator sees
-			 * which case happened.
-			 *
-			 * lys_find_path (not yang_resolve_snode_xpath) is
-			 * intentional: edit-config xpaths are canonical
-			 * instance-identifiers (vtysh, NETCONF, RESTCONF,
-			 * gNMI), not arbitrary XPath expressions, so the
-			 * two-step fallback in yang_resolve_snode_xpath is
-			 * unnecessary here.
-			 */
-			if (!lys_find_path(ly_native_ctx, NULL, xpath, 0))
-				snprintf(errmsg, errmsg_len, "Unknown schema node in xpath: %s",
-					 xpath);
-			else
-				snprintf(errmsg, errmsg_len,
-					 "List keys in xpath and data tree are different");
-			ret = NB_ERR;
-			goto done;
-		}
-	}
+	ret = nb_edit_data_check(operation, xpath, root, tree, parent, dnode, errmsg, errmsg_len);
+	if (ret)
+		goto done;
 
 	*edit = XCALLOC(MTYPE_NB_EDIT_DATA, sizeof(**edit));
 	(*edit)->operation = operation;
@@ -1771,7 +1815,7 @@ int nb_candidate_edit_data(struct nb_config *candidate, const struct nb_edit_dat
 		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		return NB_ERR;
 	}
-	if (!existing)
+	if (!existing && edit->xpath[0])
 		*created = true;
 	return NB_OK;
 }

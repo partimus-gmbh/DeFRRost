@@ -1032,11 +1032,6 @@ extern LY_ERR yang_lyd_new_list(struct lyd_node *parent, const struct lys_module
 				const char *name, const struct yang_list_keys *keys,
 				struct lyd_node **nodes);
 extern LY_ERR yang_lyd_trim_xpath(struct lyd_node **rootp, const char *xpath);
-extern LY_ERR yang_lyd_parse_data(const struct ly_ctx *ctx,
-				  struct lyd_node *parent, struct ly_in *in,
-				  LYD_FORMAT format, uint32_t parse_options,
-				  uint32_t validate_options,
-				  struct lyd_node **tree);
 
 
 /*

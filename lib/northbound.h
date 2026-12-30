@@ -1273,7 +1273,9 @@ extern enum nb_error nb_candidate_move(struct nb_config *candidate, const char *
  *    For create, it must be the parent.
  *
  * data
- *    New data tree for the node.
+ *    New data tree for the node. It holds a node: data without one is
+ *    refused. The root takes it, but for a create exclusive: a replace by
+ *    nothing empties the candidate, a create and a modify change nothing.
  *
  * created
  *    OUT param set accordingly if a node was created or just updated
