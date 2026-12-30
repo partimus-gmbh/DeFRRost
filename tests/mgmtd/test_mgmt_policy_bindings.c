@@ -95,25 +95,19 @@ static bool is_built_in(const char *family, const char *leaf)
 }
 
 /*
- * Whether bgpd's model builds the binding at the data path. Its tables have the
- * leaf with the name for a route-map. What stands in no address family of BGP
- * is in none of the tables and counts as built.
+ * Whether bgpd's model builds the binding at the data path. What stands in no
+ * address family of BGP is in none of its tables and counts as built.
  */
 static bool is_built(const char *path)
 {
 	static const char *const neighbors[] = { "/neighbor/", "/interface-neighbor/", "/group/",
 						 "/neighbor-defaults/" };
 	const char *families = strstr(path, "/address-family/");
-	char row[XPATH_MAXLEN], family[64], *leaf, *policy;
+	char row[XPATH_MAXLEN], family[64], *leaf;
 
 	if (!families)
 		return true;
 	strlcpy(row, families + 1, sizeof(row));
-	policy = strrchr(row, '/');
-	policy = strstr(policy, "policy");
-	assert(policy);
-	*policy = '\0';
-	strlcat(row, "route-map", sizeof(row));
 	for (size_t i = 0; i < array_size(neighbors); i++)
 		if (strstr(path, neighbors[i]) && strstr(path, neighbors[i]) < families)
 			return bgp_model_neighbor_leaf(row) != NULL;
