@@ -311,6 +311,8 @@ void isis_master_terminate(void);
 int isis_option_set(int flag);
 int isis_option_check(int flag);
 void isis_vrf_link(struct isis *isis, struct vrf *vrf);
+/* Mark in the zclient what the instance redistributes, or take the marks out. */
+void isis_set_redist_vrf_bitmaps(struct isis *isis, bool set);
 void isis_vrf_unlink(struct isis *isis, struct vrf *vrf);
 struct isis *isis_lookup_by_vrfid(vrf_id_t vrf_id);
 struct isis *isis_lookup_by_vrfname(const char *vrfname);
