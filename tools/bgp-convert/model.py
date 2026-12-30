@@ -20,6 +20,8 @@ import json
 import os
 import re
 
+import yangtree
+
 # The root list of VRFs (frr-vrf), which holds every instance but views.
 VRF = "frr-vrf:vrf"
 # The vrf entry that holds the instance of the default VRF.
@@ -564,4 +566,31 @@ def module_files(doc, yang_dirs):
             path = name + ".yang"
         if path is not None and path not in files:
             files.append(path)
+    for path in list(files):
+        for name in default_identities(path):
+            found = _module_file(name, yang_dirs)
+            if found is not None and found not in files:
+                # the module of an identity comes before the one that needs it
+                files.insert(0, found)
     return files
+
+
+def default_identities(path):
+    """The modules of the identities that a module has as defaults: libyang
+    takes such a default only when the module of the identity is loaded for
+    itself, not as an import alone."""
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        tree = yangtree.parse(f.read())
+    names = {}
+    for stmt in tree.all("import"):
+        names[stmt.one("prefix").arg] = stmt.arg
+    out = {
+        names[stmt.arg.split(":", 1)[0]]
+        for _, stmt in yangtree.walk(tree)
+        if stmt.keyword == "default"
+        and ":" in stmt.arg
+        and stmt.arg.split(":", 1)[0] in names
+    }
+    return sorted(out)
