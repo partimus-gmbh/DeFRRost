@@ -486,6 +486,15 @@ def test_ases_are_taken_out_for_external_neighbors_alone():
     doc, notes, _ = convert(one, bound("export-route-map", **{"remote-as": AS}))
     assert statement(doc)["entry"][0]["action"] == ACCEPT
     assert any("does nothing for an internal neighbor" in n for n in notes)
+    # the default route is one of this router, whoever gets it
+    default = bound()
+    default[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"] = {
+        "ipv4-unicast": {"default-originate": {"enabled": True, "route-map": "M"}}
+    }
+    for own in (default, originated()):
+        doc, notes, _ = convert(one, own)
+        assert statement(doc)["entry"][0]["action"] == ACCEPT
+        assert any("a route of this router" in n for n in notes)
     peers = [bound("export-route-map") for _ in range(3)]
     del peers[0][VRF][0]["frr-bgp:bgp"]["neighbor"][0]["remote-as"]
     # another AS on the session, or a member AS, may make it internal
@@ -1044,6 +1053,76 @@ def test_the_routes_of_this_router():
     )
     (why,) = refusals(one, bound())
     assert "pass no such binding" in why
+
+
+def test_the_routes_of_this_router_behind_a_default_route():
+    "The condition is asked about the routes of the table there."
+    one = a_map(entry(match=peer_match("peer", peer_local=True)))
+    use = bound()
+    neighbor = use[VRF][0]["frr-bgp:bgp"]["neighbor"]
+    default = {"default-originate": {"enabled": True, "route-map": "M"}}
+    neighbor[0]["address-family"] = {"ipv4-unicast": default}
+    doc, _, _ = convert(one, use)
+    asked = statement(doc)["entry"][0]["from"]
+    assert asked == {"received-from": {"this-router": [None]}}
+    use = originated()
+    use[VRF][0]["frr-bgp:bgp"]["neighbor"] = neighbor
+    (why,) = refusals(one, use)
+    assert "every route at one binding" in why
+
+
+def asked_by_an_aggregate(leaf="suppress-route-map"):
+    family = {"ipv4-unicast": {"aggregate": [{"prefix": "10.0.0.0/8", leaf: "M"}]}}
+    bgp = {"autonomous-system": AS, "address-family": family}
+    return {VRF: [{"name": "default", "frr-bgp:bgp": bgp}]}
+
+
+@pytest.mark.parametrize(
+    "match",
+    [
+        ("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"}),
+        (BGP + "match-local-preference", {BGP + "local-preference": 0}),
+        (BGP + "match-community", {BGP + "comm-list": {"comm-list-name": "C"}}),
+    ],
+)
+def test_the_suppress_map_sees_an_empty_route(match):
+    lists = [guard_lists(), communities(("permit", "1:1"))]
+    (why,) = refusals(*lists, a_map(entry(match=[match])), asked_by_an_aggregate())
+    assert "sees no attribute of the route today" in why
+
+
+def test_the_suppress_map_sees_the_prefix():
+    match = [(RM + "ipv4-prefix-list", {"list-name": "L"})]
+    lists = {FILTER: {"prefix-list": [prefixes(("permit", "10.0.0.0/8"))]}}
+    doc, _, _ = convert(lists, a_map(entry(match=match)), asked_by_an_aggregate())
+    assert statement(doc)["entry"][0]["from"] == {"prefix-list": "L"}
+
+
+@pytest.mark.parametrize("place", ["suppress", "sid"])
+def test_the_neighbor_where_this_router_asks(place):
+    one = a_map(entry(match=peer_match("peer", peer_ipv4_address="192.0.2.9")))
+    use = asked_by_an_aggregate()
+    if place == "sid":
+        family = {"ipv4-unicast": {"srv6-sid-export": {"route-map": "M"}}}
+        use[VRF][0]["frr-bgp:bgp"]["address-family"] = family
+    (why,) = refusals(one, use)
+    assert "is asked as a route of this router today" in why
+
+
+def test_a_link_local_next_hop_of_a_made_route():
+    "The rule wants a route of a table."
+    sets = [(RM + "ipv6-next-hop", {"ipv6-address": "fe80::1"})]
+    six = {"network": [{"prefix": "2001:db8::/32", "route-map": "M"}]}
+    use = originated()
+    use[VRF][0]["frr-bgp:bgp"]["address-family"] = {"ipv6-unicast": six}
+    doc, notes, _ = convert(a_map(entry(sets=sets)), use)
+    assert "next-hop" not in statement(doc)["entry"][0]["action"]
+    assert any("does nothing" in n and "ipv6-next-hop" in n for n in notes)
+    neighbor = [{"address": "2001:db8::2", "remote-as": 65002}]
+    neighbor[0]["address-family"] = {"ipv6-unicast": {"export-route-map": "M"}}
+    use[VRF][0]["frr-bgp:bgp"]["neighbor"] = neighbor
+    (why,) = refusals(a_map(entry(sets=sets)), use)
+    assert "works at another" in why
 
 
 def test_the_word_for_the_next_hop_by_the_binding():
