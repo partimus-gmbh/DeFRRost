@@ -720,7 +720,7 @@ def make_suite(root, files):
     ],
     ids=["nothing else", "BGP", "a prefix list", "BGP that is refused"],
 )
-def test_the_mode_suites_takes_groups_out(tmp_path, monkeypatch, capsys, rest, state):
+def test_the_mode_suites_converts_groups(tmp_path, monkeypatch, capsys, rest, state):
     "Whatever else the file has, and also of a file that has nothing else."
     report = tmp_path / "report"
     root = tmp_path / "topotests"
@@ -728,7 +728,7 @@ def test_the_mode_suites_takes_groups_out(tmp_path, monkeypatch, capsys, rest, s
         root,
         {
             "r1/frr.conf": INTERFACE % GROUP_LINES + rest,
-            "r2/frr.conf": INTERFACE % GROUP_LINES,
+            "r2/frr.conf": INTERFACE % (GROUP_LINES + " vrrp default preempt\n"),
             "r3/frr.conf": INTERFACE % "",
             "test_s.py": PROGRAM,
         },
@@ -736,48 +736,138 @@ def test_the_mode_suites_takes_groups_out(tmp_path, monkeypatch, capsys, rest, s
     run_mode(monkeypatch, capsys, "suites", root, "--report", str(report))
     said = report.read_text()
     assert "- s: %s" % state in said
-    r1 = (root / "s/r1/frr.conf").read_text()
-    assert r1.startswith(INTERFACE % ""), r1
-    assert "vrrp" not in r1
-    assert (root / "s/r2/frr.conf").read_text() == INTERFACE % ""
-    assert (root / "s/r3/frr.conf").read_text() == INTERFACE % ""
     for name in ("r1", "r2"):
-        assert "note: %s/frr.conf: 3: vrrp 5: dropped" % name in said
-        assert "note: %s/frr.conf: 4: vrrp 5 ip 10.0.2.16: dropped" % name in said
+        text = (root / "s" / name / "frr.conf").read_text()
+        assert text.startswith(INTERFACE % ""), text
+        assert "vrrp" not in conffile.split_text(text)[0]
+        assert groups_of(text) == [entry("eth0", 5, ["10.0.2.16"])]
+    assert (root / "s/r3/frr.conf").read_text() == INTERFACE % ""
+    assert "note: r2/frr.conf: 5: vrrp default preempt: dropped" in said
+    assert said.count("vrrp") == 1
 
 
-def test_the_mode_suites_takes_groups_out_of_daemon_files(
-    tmp_path, monkeypatch, capsys
-):
-    "The groups are in zebra.conf, which gets the section of bgpd.conf's BGP."
-    root = tmp_path / "topotests"
-    program = PROGRAM.replace(
-        'router.load_frr_config("frr.conf")',
-        'router.load_config(TopoRouter.RD_ZEBRA, "%s/zebra.conf" % name)\n'
-        '        router.load_config(TopoRouter.RD_BGP, "%s/bgpd.conf" % name)',
+def daemon_program(*names):
+    "A test program that loads each daemon's own file."
+    calls = [
+        'router.load_config(TopoRouter.RD_%s, "%%s/%s.conf" %% name)' % (n.upper(), n)
+        for n in names
+    ]
+    return PROGRAM.replace(
+        'router.load_frr_config("frr.conf")', "\n        ".join(calls)
     )
+
+
+OF_VRRPD = "interface eth1\n vrrp 7 ip 10.0.3.16\nexit\n!\n"
+
+
+@pytest.mark.parametrize("bgp", ["", BGP], ids=["", "BGP"])
+def test_the_mode_suites_and_the_files_of_daemons(tmp_path, monkeypatch, capsys, bgp):
+    "The groups of all of them go into the section of zebra.conf."
+    root = tmp_path / "topotests"
     make_suite(
         root,
         {
             "r1/zebra.conf": INTERFACE % GROUP_LINES,
-            "r1/bgpd.conf": BGP,
-            "test_s.py": program,
+            "r1/bgpd.conf": bgp or "hostname r1\n",
+            "r1/vrrpd.conf": OF_VRRPD,
+            "test_s.py": daemon_program("zebra", "bgpd", "vrrpd"),
         },
     )
-    out = run_mode(monkeypatch, capsys, "suites", root)
-    assert "1 converted" in out, out
+    run_mode(monkeypatch, capsys, "suites", root)
     text = (root / "s/r1/zebra.conf").read_text()
-    assert text.startswith(INTERFACE % "") and "vrrp" not in text
-    assert conffile.DIVIDER in text
+    assert text.startswith(INTERFACE % "")
+    assert "vrrp" not in conffile.split_text(text)[0]
+    found = groups_of(text)
+    assert sorted(found, key=lambda e: e["interface"]) == [
+        entry("eth0", 5, ["10.0.2.16"]),
+        entry("eth1", 7, ["10.0.3.16"]),
+    ]
+    assert (root / "s/r1/vrrpd.conf").read_text() == "interface eth1\nexit\n!\n"
+    assert bool(bgp) == ("frr-vrf:vrf" in section(text))
 
 
-def test_the_mode_bfd_takes_groups_out(tmp_path, monkeypatch, capsys):
-    "A file whose bfd block it converts has no line left that nothing takes."
+def test_what_the_section_of_zebra_conf_holds_stays(tmp_path, monkeypatch, capsys):
+    "The BGP of bgpd.conf joins the services and the groups that are there."
+    root = tmp_path / "topotests"
+    held = dict(gateway(**VRRP_5), **{TOP: {"group": [HELD]}})
+    make_suite(
+        root,
+        {
+            "r1/zebra.conf": "%s!\n%s\n%s\n"
+            % (INTERFACE % "", conffile.DIVIDER, json.dumps(held)),
+            "r1/bgpd.conf": BGP,
+            "test_s.py": daemon_program("zebra", "bgpd"),
+        },
+    )
+    assert "1 converted" in run_mode(monkeypatch, capsys, "suites", root)
+    doc = section((root / "s/r1/zebra.conf").read_text())
+    assert "frr-vrf:vrf" in doc
+    assert {name: doc.get(name) for name in held} == held
+
+
+@pytest.mark.parametrize("bgp", ["", BGP], ids=["", "BGP"])
+@pytest.mark.parametrize(
+    "files, where",
+    [
+        ({"r1/frr.conf": INTERFACE % " vrrp 5\n"}, "r1/frr.conf:3: `vrrp 5`"),
+        (
+            {
+                "r1/zebra.conf": INTERFACE % GROUP_LINES,
+                "r1/vrrpd.conf": INTERFACE % GROUP_LINES,
+            },
+            "r1/zebra.conf:3: `vrrp 5`",
+        ),
+        ({"r1/vrrpd.conf": INTERFACE % GROUP_LINES}, "r1/vrrpd.conf:3: `vrrp 5`"),
+        ({"r1-vrrpd.conf": INTERFACE % GROUP_LINES}, "r1-vrrpd.conf:3: `vrrp 5`"),
+        (
+            {"r1/frr.conf": INTERFACE % GROUP_LINES + conffile.DIVIDER + "\n{ no"},
+            "r1/frr.conf:",
+        ),
+    ],
+    ids=["no address", "one group twice", "no zebra.conf", "no router", "no JSON"],
+)
+def test_the_mode_suites_leaves_a_suite_with_a_refused_group(
+    tmp_path, monkeypatch, capsys, files, where, bgp
+):
+    "No file of the suite is written, and the report has the line."
     report = tmp_path / "report"
     root = tmp_path / "topotests"
-    make_suite(root, {"r1/frr.conf": INTERFACE % GROUP_LINES + BFD})
+    files = dict(files, **{"r2/frr.conf": INTERFACE % GROUP_LINES + bgp})
+    files["test_s.py"] = PROGRAM
+    make_suite(root, files)
+    run_mode(monkeypatch, capsys, "suites", root, "--report", str(report))
+    said = report.read_text()
+    assert "- s: refused" in said
+    assert where in said
+    for name, text in files.items():
+        assert (root / "s" / name).read_text() == text
+
+
+def test_the_mode_bfd_converts_groups(tmp_path, monkeypatch, capsys):
+    "One section has the block of bfd and the groups."
+    report = tmp_path / "report"
+    root = tmp_path / "topotests"
+    lines = GROUP_LINES + " vrrp 5 advertisement-interval 1505\n"
+    make_suite(root, {"r1/frr.conf": INTERFACE % lines + BFD})
     run_mode(monkeypatch, capsys, "bfd", root, "--report", str(report))
     text = (root / "s/r1/frr.conf").read_text()
-    assert text.startswith(INTERFACE % "") and "vrrp" not in text
-    assert "frr-bfd:bfd" in text
-    assert "note r1/frr.conf:3: vrrp 5: dropped" in report.read_text()
+    assert text.startswith(INTERFACE % "")
+    assert "vrrp" not in conffile.split_text(text)[0]
+    assert "frr-bfd:bfd" in section(text)
+    assert groups_of(text) == [
+        entry("eth0", 5, ["10.0.2.16"], advertisement_interval=150)
+    ]
+    assert "note r1/frr.conf:5: vrrp 5 advertisement-interval 1505" in (
+        report.read_text()
+    )
+
+
+def test_the_mode_bfd_leaves_a_file_with_a_refused_group(tmp_path, monkeypatch, capsys):
+    report = tmp_path / "report"
+    root = tmp_path / "topotests"
+    text = INTERFACE % " vrrp 5\n" + BFD
+    make_suite(root, {"r1/frr.conf": text})
+    out = run_mode(monkeypatch, capsys, "bfd", root, "--report", str(report))
+    assert "1 refused" in out
+    assert (root / "s/r1/frr.conf").read_text() == text
+    assert "REFUSED r1/frr.conf:3: vrrp 5: " in report.read_text()
