@@ -9,7 +9,6 @@
 #include "northbound.h"
 #include "libfrr.h"
 #include "vrf.h"
-#include "routemap.h"
 #include "pimd/pim_nb.h"
 
 /* clang-format off */

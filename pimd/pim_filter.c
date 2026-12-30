@@ -31,7 +31,8 @@ void pim_filter_policy_bind(struct pim_filter_ref *ref, const char *name)
 	ref->policy = policy;
 }
 
-void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix)
+/* The object of a policy: both addresses have their type. */
+static void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix)
 {
 	prefix->family = PIM_AF;
 

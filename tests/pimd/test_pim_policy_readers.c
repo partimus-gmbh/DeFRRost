@@ -22,7 +22,6 @@
 #include "frrevent.h"
 #include "if.h"
 #include "northbound.h"
-#include "plist.h"
 #include "policy_config.h"
 #include "policy_module.h"
 #include "printfrr.h"
@@ -892,7 +891,6 @@ int main(int argc, char **argv)
 	cmd_init(1);
 	debug_init();
 	access_list_init_new(true);
-	prefix_list_init();
 	policy_module_start(&pim_policy_daemon, pim_policy_vote);
 	pim_policy_step_init();
 	instance_start();

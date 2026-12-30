@@ -38,7 +38,6 @@ pim_common = \
 	pimd/pim_nht.c \
 	pimd/pim_oil.c \
 	pimd/pim_pim.c \
-	pimd/pim_routemap.c \
 	pimd/pim_rp.c \
 	pimd/pim_rpf.c \
 	pimd/pim_sock.c \

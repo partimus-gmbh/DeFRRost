@@ -34,9 +34,6 @@ extern void pim_filter_policy_bind(struct pim_filter_ref *ref, const char *name)
 extern bool pim_filter_match(const struct pim_filter_ref *ref, const pim_sgaddr *sg,
 			     struct interface *interface, struct interface *source_interface);
 
-/* The one place that makes the object of a policy: both addresses have their type. */
-extern void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix);
-
 extern void pim_filter_ref_fini(struct pim_filter_ref *ref);
 
 #endif /* _PIM_FILTER_H */
