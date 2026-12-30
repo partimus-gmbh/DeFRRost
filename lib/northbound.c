@@ -21,6 +21,7 @@
 #include "policy_hold.h"
 #include "northbound_cli.h"
 #include "frrstr.h"
+#include "yang_constraints.h"
 #include "yang_enum.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
@@ -2352,11 +2353,36 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 		return NB_ERR_VALIDATION;
 	}
 
-	/* every commit of a daemon and of mgmtd passes here */
+	/* every commit of a daemon and of mgmtd passes here or below */
 	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
 		return NB_ERR_VALIDATION;
 
 	return NB_OK;
+}
+
+int nb_candidate_validate_yang_asked(struct nb_config *candidate, char *errmsg, size_t errmsg_len)
+{
+	uint32_t options = LYD_VALIDATE_NO_STATE | LYD_VALIDATE_MULTI_ERROR;
+
+	if (lyd_validate_all(&candidate->dnode, ly_native_ctx, options | LYD_VALIDATE_NOT_FINAL,
+			     NULL) ||
+	    !yang_constraints_hold(candidate->dnode, false, options)) {
+		/* all errors of the candidate, as mgmtd would tell them */
+		ly_err_clean(ly_native_ctx, NULL);
+		return nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len);
+	}
+	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
+		return NB_ERR_VALIDATION;
+	return NB_OK;
+}
+
+static int nb_candidate_validate_yang_of(const struct nb_context *context,
+					 struct nb_config *candidate, char *errmsg,
+					 size_t errmsg_len)
+{
+	return context->constraints_asked
+		       ? nb_candidate_validate_yang_asked(candidate, errmsg, errmsg_len)
+		       : nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len);
 }
 
 /*
@@ -2533,8 +2559,7 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 	struct nb_config_cbs changes;
 
 	if (!skip_validate &&
-	    nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len) !=
-		    NB_OK) {
+	    nb_candidate_validate_yang_of(&context, candidate, errmsg, errmsg_len) != NB_OK) {
 		flog_warn(EC_LIB_NB_CANDIDATE_INVALID,
 			  "%s: failed to validate candidate configuration",
 			  __func__);

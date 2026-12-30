@@ -854,6 +854,13 @@ struct nb_context {
 	 * is committed, so the process cannot tell what the transaction adds.
 	 */
 	bool connect_proposed;
+
+	/*
+	 * mgmtd asked the final constraints of the whole configuration that
+	 * the transaction leads to, so this process asks only those that
+	 * mgmtd cannot answer for it (lib/yang_constraints.h).
+	 */
+	bool constraints_asked;
 };
 
 /* What a check that depends on the process does with a configuration. */
@@ -1525,6 +1532,15 @@ extern void nb_config_diff(const struct nb_config *reference,
 extern int nb_candidate_validate_yang(struct nb_config *candidate,
 				      bool no_state, char *errmsg,
 				      size_t errmsg_len);
+
+/*
+ * The same for a candidate without state whose final constraints mgmtd has
+ * asked (nb_context.constraints_asked): those that mgmtd decides are not
+ * asked again. A candidate that is refused is refused with the errors of
+ * nb_candidate_validate_yang().
+ */
+extern int nb_candidate_validate_yang_asked(struct nb_config *candidate, char *errmsg,
+					    size_t errmsg_len);
 
 /*
  * Perform code-level validation using the northbound callbacks.
