@@ -26,6 +26,14 @@
  * best path that is GREEN's own, one that came from EVPN or from the VPN
  * included. With a leaked best path every equal path shares it.
  *
+ * With a domain id of D-PATH at GREEN a leaked route is worse than each of
+ * GREEN's own that has the same preference, whatever the later steps say, and
+ * the two never share the load.
+ *
+ * The administrative distance counts between a redistributed route and one of
+ * a neighbor alone. So three paths can beat each other in a circle, and the best
+ * redistributed one is compared with the best of the others.
+ *
  * The second table is the one of the MACs of a VNI: the paths of a MAC by
  * next hop, sequence number, proxy and sticky mark, and Ethernet segment.
  *
@@ -48,6 +56,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_binding.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -107,6 +116,8 @@ struct recipe {
 	uint8_t sub_type;
 	/* an import from another tenant of this router */
 	bool leaked;
+	/* NULL: equal_attr */
+	struct attr *attr;
 };
 
 static struct recipe recipes[PATHS_MAX];
@@ -179,14 +190,24 @@ static void recipe_add(const char *name, struct peer *peer, uint8_t type, uint8_
 	r->path_id = path_id;
 	r->parent = parent;
 	r->leaked = false;
+	r->attr = NULL;
 }
 
 static struct bgp_path_info *cook(struct bgp_dest *dest, const struct recipe *r)
 {
+	enum bgp_copy_kind kind = BGP_COPY_VRF_IMPORT;
+	struct attr *plain = equal_attr;
+	struct bgp_path_info *pi;
+
+	if (r->parent && bgp_dest_table(r->parent->net)->safi == SAFI_EVPN)
+		kind = BGP_COPY_EVPN_IMPORT;
+	if (r->attr)
+		equal_attr = r->attr;
 	/* the destination is held once for each of its paths */
 	bgp_dest_lock_node(dest);
-	return path_add(dest, r->peer, r->type, r->sub_type, r->path_id, r->parent,
-			BGP_COPY_VRF_IMPORT, 0);
+	pi = path_add(dest, r->peer, r->type, r->sub_type, r->path_id, r->parent, kind, 0);
+	equal_attr = plain;
+	return pi;
 }
 
 static struct prefix the_prefix;
@@ -307,6 +328,8 @@ struct state {
 	bool stale_first;
 	/* the attribute with the community LLGR_STALE */
 	bool llgr;
+	/* GREEN has a domain id of D-PATH */
+	bool domain;
 };
 
 static const struct state states[] = {
@@ -321,6 +344,10 @@ static const struct state states[] = {
 	{ .name = "sessions down", .stale = true },
 	{ .name = "one session of each type down", .stale_first = true },
 	{ .name = "LLGR_STALE", .llgr = true },
+	{ .name = "a domain id", .domain = true },
+	{ .name = "a domain id and load sharing across types",
+	  .bgp_flags = BGP_FLAG_ASPATH_MULTIPATH_RELAX | BGP_FLAG_PEERTYPE_MULTIPATH_RELAX,
+	  .domain = true },
 };
 
 static void session(struct peer *peer, uint32_t id, bool down)
@@ -344,6 +371,10 @@ static void state_set(const struct state *s)
 	unsigned int i;
 
 	green->flags |= s->bgp_flags;
+	green->dpath = (struct bgp_dpath_tenant){
+		.has_id = s->domain,
+		.id = { .global_admin = 65000, .local_admin = 101 },
+	};
 	/* both of a type with one identifier: their addresses are left */
 	for (i = 0; i < 2; i++) {
 		bool down = s->stale || (s->stale_first && i == 0);
@@ -412,7 +443,7 @@ struct used {
 /*
  * What a destination with these n paths uses, one put in behind the other. A path
  * shares the load if it is equal to the best one, but for a leaked one beside a
- * best path that is not.
+ * best path that is not. With a domain id no two share it where one alone is leaked.
  */
 static struct used used_of(const struct recipe *const *r, unsigned int n, uint16_t maxpaths)
 {
@@ -447,7 +478,9 @@ static struct used used_of(const struct recipe *const *r, unsigned int n, uint16
 		}
 		bgp_path_info_cmp(green, pi[i], result.new, &equal, &mpath, false, buf, AFI_IP,
 				  SAFI_UNICAST, &reason);
-		due = maxpaths > 1 && equal && (used.best->leaked || !r[i]->leaked);
+		due = maxpaths > 1 && equal &&
+		      (green->dpath.has_id ? used.best->leaked == r[i]->leaked
+					   : used.best->leaked || !r[i]->leaked);
 		if (shares != due)
 			bad("%s %s the load with %s", r[i]->name,
 			    shares ? "shares" : "does not share", used.best->name);
@@ -681,6 +714,209 @@ static void choices_case(void)
 		path_drop(pi[i]);
 	bgp_dest_unlock_node(dest);
 	end("which path wins where only its source is left");
+}
+
+/* domains: how many the route has passed */
+static struct attr *attr_of(uint8_t distance, uint32_t local_pref, unsigned int domains)
+{
+	struct attr attr;
+
+	bgp_attr_dup_into(&attr, equal_attr);
+	attr.distance = distance;
+	if (local_pref) {
+		bgp_attr_set(&attr, BGP_ATTR_LOCAL_PREF);
+		attr.local_pref = local_pref;
+	}
+	for (unsigned int i = 0; i < domains; i++) {
+		const struct bgp_dpath_domain domain = { { 65000, 201 + i }, BGP_DPATH_ISF_LOCAL };
+		struct bgp_dpath_wire *in = bgp_attr_get_dpath(&attr);
+
+		bgp_attr_set_dpath(&attr, bgp_dpath_wire_prepend(in, &domain));
+		bgp_dpath_wire_unintern(&in);
+	}
+	return bgp_attr_intern(&attr);
+}
+
+/* What a domain id says about a route of the tenant and one that leaked into it. */
+static void domain_case(void)
+{
+	static const struct {
+		const char *own;
+		const char *leaked;
+		/* why the leaked one is better without an id, NULL: it is not */
+		const char *without;
+	} rows[] = {
+		{ "evpn of ibgp 1, rd :5", "ebgp 1 of RED", "Peer Type" },
+		{ "ibgp 2", "ebgp 1 of RED", "Peer Type" },
+		{ "ebgp 1, id 1", "ebgp 1 of RED", NULL },
+		{ "evpn of ibgp 1, rd :5", "the evpn route over RED", NULL },
+		{ "network", "a network of RED", NULL },
+		{ "redistributed static", "a network of RED", NULL },
+	};
+	struct bgp_path_info *pi[PATHS_MAX], *preferred;
+	enum bgp_path_selection_reason reason;
+	struct attr *liked = attr_of(0, 200, 0);
+	const struct recipe *own;
+	struct recipe leaked;
+	struct bgp_dest *dest;
+	unsigned int i;
+
+	for (unsigned int id = 0; id < 2; id++) {
+		green->dpath.has_id = id;
+		dest = bgp_node_get(table, &the_prefix);
+		for (i = 0; i < n_recipes; i++)
+			pi[i] = cook(dest, &recipes[i]);
+		for (i = 0; i < array_size(rows); i++) {
+			own = recipe_of(rows[i].own);
+			leaked = *recipe_of(rows[i].leaked);
+			if (id)
+				choice(pi, rows[i].own, rows[i].leaked, "D-PATH");
+			else if (rows[i].without)
+				choice(pi, rows[i].leaked, rows[i].own, rows[i].without);
+			else if (!better(green, pi[own - recipes],
+					 pi[recipe_of(rows[i].leaked) - recipes], AFI_IP,
+					 SAFI_UNICAST, &reason))
+				bad("without an id %s loses to %s", rows[i].own, rows[i].leaked);
+
+			/* the preference stands before it */
+			leaked.attr = liked;
+			preferred = cook(dest, &leaked);
+			if (own->sub_type != BGP_ROUTE_REDISTRIBUTE &&
+			    (!better(green, preferred, pi[own - recipes], AFI_IP, SAFI_UNICAST,
+				     &reason) ||
+			     reason != bgp_path_selection_local_pref))
+				bad("%s with a higher LOCAL_PREF against %s: %s", rows[i].leaked,
+				    rows[i].own, bgp_path_selection_reason2str(reason));
+			path_drop(preferred);
+		}
+		for (i = 0; i < n_recipes; i++)
+			path_drop(pi[i]);
+		bgp_dest_unlock_node(dest);
+	}
+	green->dpath.has_id = false;
+	bgp_attr_unintern(&liked);
+	end("a tenant with a domain id prefers its own routes");
+}
+
+/*
+ * A redistributed route of distance 110, one of an external neighbor (20) and one
+ * of an internal neighbor (200) with a higher LOCAL_PREF: each beats another one. The
+ * best of the neighbors is the internal one, and the redistributed one beats it.
+ */
+static void circle_case(void)
+{
+	static const uint8_t orders[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
+					      { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+	struct recipe set[3] = { *recipe_of("redistributed ospf"), *recipe_of("ebgp 1, id 1"),
+				 *recipe_of("ibgp 1, id 1") };
+	struct bgp_maxpaths_cfg one = { .maxpaths_ebgp = 1, .maxpaths_ibgp = 1 };
+	struct bgp_path_info *pi[3];
+	struct bgp_dest *dest;
+
+	set[0].attr = attr_of(110, 0, 0);
+	set[1].attr = attr_of(0, 100, 0);
+	set[2].attr = attr_of(0, 200, 0);
+	for (unsigned int o = 0; o < array_size(orders); o++) {
+		const uint8_t *order = orders[o];
+		struct bgp_path_info_pair result = {};
+
+		dest = bgp_node_get(table, &the_prefix);
+		for (unsigned int i = 0; i < 3; i++) {
+			pi[order[i]] = cook(dest, &set[order[i]]);
+			bgp_best_selection(green, dest, &one, &result, AFI_IP, SAFI_UNICAST);
+			bgp_dest_select(dest, result.new);
+		}
+		if (result.new != pi[0])
+			bad("%s, %s, %s: not the redistributed one", set[order[0]].name,
+			    set[order[1]].name, set[order[2]].name);
+		if (result.new != bgp_dest_get_bgp_path_info(dest))
+			bad("%s, %s, %s: the best path is not the first one", set[order[0]].name,
+			    set[order[1]].name, set[order[2]].name);
+		bgp_dest_select(dest, NULL);
+		for (unsigned int i = 0; i < 3; i++)
+			path_drop(pi[i]);
+		bgp_dest_unlock_node(dest);
+	}
+	for (unsigned int i = 0; i < 3; i++)
+		bgp_attr_unintern(&set[i].attr);
+	end("a redistributed route and two neighbors, in every order");
+}
+
+/*
+ * The number of domains that a route has passed counts behind LOCAL_PREF and before the
+ * administrative distance, with an id and without one.
+ */
+static void length_case(void)
+{
+	static const struct {
+		const char *winner, *loser;
+		uint32_t winner_pref, loser_pref;
+		uint8_t winner_domains, loser_domains;
+		enum bgp_path_selection_reason reason;
+		/* with an id this node's leak stands in front of another gateway's */
+		bool turns;
+	} rows[] = {
+		{ "evpn of ibgp 1, rd :5", "evpn of ebgp 1, rd :5", 0, 0, 0, 1,
+		  bgp_path_selection_dpath },
+		{ "evpn of ibgp 1, rd :5", "evpn of ebgp 1, rd :5", 0, 0, 1, 2,
+		  bgp_path_selection_dpath },
+		{ "evpn of ebgp 1, rd :5", "evpn of ibgp 1, rd :5", 0, 0, 2, 2,
+		  bgp_path_selection_peer },
+		{ "evpn of ebgp 1, rd :5", "evpn of ibgp 1, rd :5", 200, 100, 3, 0,
+		  bgp_path_selection_local_pref },
+		/* a leaked one that is shorter, and one of the same length */
+		{ "a network of RED", "evpn of ebgp 1, rd :5", 0, 0, 1, 2,
+		  bgp_path_selection_dpath },
+		{ "evpn of ebgp 1, rd :5", "ibgp 2 of BLUE", 0, 0, 1, 1, bgp_path_selection_peer,
+		  true },
+		/* the redistributed one has distance 110, the other one 20 */
+		{ "redistributed ospf", "evpn of ebgp 1, rd :5", 0, 0, 0, 1,
+		  bgp_path_selection_dpath },
+		{ "evpn of ebgp 1, rd :5", "redistributed ospf", 0, 0, 0, 0,
+		  bgp_path_selection_admin_distance },
+		{ "evpn of ebgp 1, rd :5", "redistributed ospf", 200, 100, 1, 0,
+		  bgp_path_selection_admin_distance },
+	};
+	struct bgp_maxpaths_cfg all = { .maxpaths_ebgp = 64, .maxpaths_ibgp = 64 };
+
+	for (unsigned int id = 0; id < 2; id++) {
+		green->dpath.has_id = id;
+		for (unsigned int i = 0; i < array_size(rows); i++) {
+			const uint8_t ospf = 110;
+			const bool turned = id && rows[i].turns;
+			struct recipe winner = *recipe_of(turned ? rows[i].loser : rows[i].winner);
+			struct recipe loser = *recipe_of(turned ? rows[i].winner : rows[i].loser);
+			enum bgp_path_selection_reason reason;
+			struct bgp_path_info_pair result = {};
+			struct bgp_path_info *w, *l;
+			struct bgp_dest *dest = bgp_node_get(table, &the_prefix);
+
+			winner.attr = attr_of(winner.sub_type == BGP_ROUTE_REDISTRIBUTE ? ospf : 0,
+					      rows[i].winner_pref, rows[i].winner_domains);
+			loser.attr = attr_of(loser.sub_type == BGP_ROUTE_REDISTRIBUTE ? ospf : 0,
+					     rows[i].loser_pref, rows[i].loser_domains);
+			l = cook(dest, &loser);
+			w = cook(dest, &winner);
+			if (!better(green, w, l, AFI_IP, SAFI_UNICAST, &reason) ||
+			    better(green, l, w, AFI_IP, SAFI_UNICAST, &reason) ||
+			    reason != (turned ? bgp_path_selection_dpath : rows[i].reason))
+				bad("row %u, id %u: %s and %s: %s", i, id, winner.name, loser.name,
+				    bgp_path_selection_reason2str(reason));
+			bgp_best_selection(green, dest, &all, &result, AFI_IP, SAFI_UNICAST);
+			if (result.new != w)
+				bad("row %u, id %u: %s is not selected", i, id, winner.name);
+			if (rows[i].winner_domains != rows[i].loser_domains &&
+			    CHECK_FLAG(l->flags, BGP_PATH_MULTIPATH))
+				bad("row %u, id %u: %s shares the load", i, id, loser.name);
+			path_drop(w);
+			path_drop(l);
+			bgp_dest_unlock_node(dest);
+			bgp_attr_unintern(&winner.attr);
+			bgp_attr_unintern(&loser.attr);
+		}
+	}
+	green->dpath.has_id = false;
+	end("the fewer domains before the distance");
 }
 
 /* The paths of a MAC in the table of a VNI. */
@@ -1106,6 +1342,9 @@ int main(void)
 	recipes_make();
 
 	choices_case();
+	domain_case();
+	circle_case();
+	length_case();
 	sharing_case();
 	unicast_cases();
 	mac_cases();
