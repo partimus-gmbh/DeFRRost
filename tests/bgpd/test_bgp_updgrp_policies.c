@@ -28,6 +28,7 @@
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_updgrp.h"
 
@@ -350,6 +351,147 @@ static void receiver_cases(void)
 	receiver_check("no neighbor names a policy: one group", shared());
 }
 
+#define ROUTES_BACK                                                                               \
+	"/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address=%pSX]/advertise-routes-back"
+
+/* A neighbor that is alone for another reason stays so. Its policies are asked with it, or not. */
+static void lonesoul_cases(void)
+{
+	const struct place *export = &places[0];
+
+	place_name(0, export, "FIRST");
+	place_name(1, export, "FIRST");
+	commit();
+	edit(NB_OP_MODIFY, "false", ROUTES_BACK, address[0]);
+	commit();
+	assert(CHECK_FLAG(neighbor[0]->flags, PEER_FLAG_LONESOUL));
+	group_of(neighbor[0]);
+	receiver_check("alone for another reason: the policy is asked for nobody",
+		       !one_group_left() && !alone(0));
+
+	policy_asks("FIRST", "192.0.2.2");
+	commit();
+	receiver_check("alone already, the policy begins to ask: with the neighbor", alone(0));
+
+	policy_asks("FIRST", NULL);
+	commit();
+	receiver_check("alone already, the policy asks no more: for nobody",
+		       !one_group_left() && !alone(0));
+
+	edit(NB_OP_DESTROY, NULL, ROUTES_BACK, address[0]);
+	commit();
+	assert(!CHECK_FLAG(neighbor[0]->flags, PEER_FLAG_LONESOUL));
+	group_of(neighbor[0]);
+	receiver_check("alone for no reason any more: one group", shared());
+	place_name(0, export, NULL);
+	place_name(1, export, NULL);
+	commit();
+}
+
+/* Make the settings of an update group others in one thing. False: there is no such row. */
+static bool other_in(unsigned int row, struct peer *conf, const char **what)
+{
+	const afi_t afi = AFI_IP;
+	const safi_t safi = SAFI_UNICAST;
+	struct ecommunity_val soo = { .val = { 0, ECOMMUNITY_SITE_ORIGIN, 1, 2, 3, 4, 5, 6 } };
+
+	switch (row) {
+	case 0:
+		*what = "the kind of session";
+		conf->sort = BGP_PEER_IBGP;
+		return true;
+	case 1:
+		*what = "one administrative domain";
+		conf->sub_sort = BGP_PEER_EBGP_OAD;
+		return true;
+	case 2:
+		*what = "the size of a message";
+		conf->max_packet_size = BGP_EXTENDED_MESSAGE_MAX_PACKET_SIZE;
+		return true;
+	case 3:
+		*what = "the site of origin";
+		conf->soo[afi][safi] = ecommunity_new();
+		ecommunity_add_val(conf->soo[afi][safi], &soo, false, false);
+		return true;
+	case 4:
+		*what = "the capability for link-local next hops, sent";
+		SET_FLAG(conf->cap, PEER_CAP_LINK_LOCAL_ADV);
+		return true;
+	case 5:
+		*what = "the capability for link-local next hops, received";
+		SET_FLAG(conf->cap, PEER_CAP_LINK_LOCAL_RCV);
+		return true;
+	case 6:
+		*what = "the receiver";
+		conf->receiver_asked[afi][safi] = true;
+		return true;
+	case 7:
+		*what = "BGP-LS of IPv4";
+		SET_FLAG(conf->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4);
+		return true;
+	case 8:
+		*what = "BGP-LS of IPv6";
+		SET_FLAG(conf->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6);
+		return true;
+	case 9:
+		*what = "the paths sent of a prefix";
+		conf->pmax_out[afi][safi] = 7;
+		return true;
+	case 10:
+		*what = "the interval of the updates";
+		conf->v_routeadv = 7;
+		return true;
+	case 11:
+		*what = "a role";
+		SET_FLAG(conf->flags, PEER_FLAG_ROLE);
+		return true;
+	case 12:
+		*what = "an AS of its own";
+		conf->change_local_as = 65009;
+		return true;
+	case 13:
+		*what = "a flag of the family";
+		SET_FLAG(conf->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT);
+		return true;
+	case 14:
+		*what = "a limit of the paths";
+		conf->addpath_paths_limit[afi][safi].send = 7;
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+ * Two groups that differ in one thing are two for the hash and for the comparison:
+ * two hashes can be the same by chance.
+ */
+static void key_cases(void)
+{
+	struct update_group *group = group_of(neighbor[0]);
+	const struct hash *groups = group->bgp->update_groups[group->afid];
+	struct update_group other = *group;
+	struct peer *conf = XMALLOC(MTYPE_TMP, sizeof(*conf));
+	const char *what;
+	char text[128];
+
+	other.conf = conf;
+	memcpy(conf, group->conf, sizeof(*conf));
+	check("key", "a copy is the same group",
+	      groups->hash_cmp(group, &other) &&
+		      groups->hash_key(group) == groups->hash_key(&other));
+	for (unsigned int row = 0; other_in(row, conf, &what); row++) {
+		snprintfrr(text, sizeof(text), "%s makes another group", what);
+		check("key", text,
+		      !groups->hash_cmp(group, &other) &&
+			      groups->hash_key(group) != groups->hash_key(&other));
+		if (conf->soo[AFI_IP][SAFI_UNICAST] != group->conf->soo[AFI_IP][SAFI_UNICAST])
+			ecommunity_free(&conf->soo[AFI_IP][SAFI_UNICAST]);
+		memcpy(conf, group->conf, sizeof(*conf));
+	}
+	XFREE(MTYPE_TMP, conf);
+}
+
 /* The groups are gone, nothing names a policy any more: none is held. */
 static void end_case(void)
 {
@@ -403,6 +545,8 @@ int main(void)
 	for (i = 0; i < array_size(places); i++)
 		place_case(&places[i]);
 	receiver_cases();
+	lonesoul_cases();
+	key_cases();
 
 	for (i = 0; i < 2; i++)
 		session_down(i);

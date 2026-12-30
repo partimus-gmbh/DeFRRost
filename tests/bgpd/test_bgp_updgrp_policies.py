@@ -49,5 +49,31 @@ for case in (
     "no neighbor names a policy: one group",
 ):
     TestBgpUpdgrpPolicies.okfail("receiver: " + case)
+for case in (
+    "alone for another reason: the policy is asked for nobody",
+    "alone already, the policy begins to ask: with the neighbor",
+    "alone already, the policy asks no more: for nobody",
+    "alone for no reason any more: one group",
+):
+    TestBgpUpdgrpPolicies.okfail("receiver: " + case)
+TestBgpUpdgrpPolicies.okfail("key: a copy is the same group")
+for what in (
+    "the kind of session",
+    "one administrative domain",
+    "the size of a message",
+    "the site of origin",
+    "the capability for link-local next hops, sent",
+    "the capability for link-local next hops, received",
+    "the receiver",
+    "BGP-LS of IPv4",
+    "BGP-LS of IPv6",
+    "the paths sent of a prefix",
+    "the interval of the updates",
+    "a role",
+    "an AS of its own",
+    "a flag of the family",
+    "a limit of the paths",
+):
+    TestBgpUpdgrpPolicies.okfail("key: " + what + " makes another group")
 TestBgpUpdgrpPolicies.okfail("end: no group holds a policy that is gone")
 TestBgpUpdgrpPolicies.exit_cleanly()
