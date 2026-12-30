@@ -10,8 +10,10 @@
 #include "command.h"
 #include "debug.h"
 #include "json.h"
+#include "policy_community_set.h"
 #include "policy_config.h"
 #include "policy_prefix_set.h"
+#include "policy_value_set.h"
 #include "policy_vty.h"
 
 #include "lib/policy_vty_clippy.c"
@@ -622,6 +624,115 @@ DEFPY (debug_prefix_list_match,
 	prefix_say(vty, &entry);
 	vty_out(vty, "\n");
 	return CMD_SUCCESS;
+}
+
+/* ---- the lists of a daemon's own commands ---- */
+
+static void mac_say(const void *value, bool open, char *buf, size_t len)
+{
+	snprintfrr(buf, len, "%pEA", (const struct ethaddr *)value);
+}
+
+static void community_say(const void *value, bool open, char *buf, size_t len)
+{
+	policy_community_say(value, buf, len);
+}
+
+static void large_community_say(const void *value, bool open, char *buf, size_t len)
+{
+	policy_large_community_say(value, buf, len);
+}
+
+/* A list is what the module calls it, and has members or, without a say, patterns. */
+static const struct list_kind {
+	enum policy_kind kind;
+	/* of the values that the patterns are for */
+	enum policy_kind values;
+	const char *word;
+	void (*say)(const void *value, bool open, char *buf, size_t len);
+} list_kinds[] = {
+	{ POLICY_MACS, POLICY_MACS, "mac-list", mac_say },
+	{ POLICY_COMMUNITIES, POLICY_COMMUNITIES, "community-list", community_say },
+	{ POLICY_COMMUNITY_PATTERNS, POLICY_COMMUNITIES, "community-regex-list" },
+	{ POLICY_COMMUNITY_NAMED, POLICY_COMMUNITY_NAMED, "community-alias", community_say },
+	{ POLICY_LARGE_COMMUNITIES, POLICY_LARGE_COMMUNITIES, "large-community-list",
+	  large_community_say },
+	{ POLICY_LARGE_COMMUNITY_PATTERNS, POLICY_LARGE_COMMUNITIES, "large-community-regex-list" },
+	{ POLICY_LARGE_COMMUNITY_NAMED, POLICY_LARGE_COMMUNITY_NAMED, "large-community-alias",
+	  large_community_say },
+	{ POLICY_EXT_COMMUNITIES, POLICY_EXT_COMMUNITIES, "extended-community-list",
+	  policy_ext_community_say },
+	{ POLICY_EXT_COMMUNITY_PATTERNS, POLICY_EXT_COMMUNITIES, "extended-community-regex-list" },
+};
+
+/* lists is NULL for the text. */
+static void list_show(struct vty *vty, const struct list_kind *kind,
+		      const struct policy_config *config, json_object *lists)
+{
+	const struct policy_value_list *held = &config->values;
+	const char *members = kind->say ? "members" : "patterns", *text;
+	uint32_t count = policy_pattern_set_count(held->patterns);
+	json_object *json = NULL, *array = NULL;
+	char buf[POLICY_COMMUNITY_TEXT_MAX];
+	const uint8_t *value;
+	bool open;
+
+	if (kind->say)
+		count = held->values ? policy_value_set_count(held->values) : 0;
+	if (lists) {
+		json = json_object_new_object();
+		array = json_object_new_array();
+		json_object_object_add(lists, config->obj.name, json);
+		json_object_int_add(json, "count", count);
+		json_object_object_add(json, members, array);
+	} else {
+		vty_out(vty, "%s %s: %u %s\n", kind->word, config->obj.name, count, members);
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (kind->say) {
+			value = policy_value_set_member(held->values, i, &open);
+			kind->say(value, open, buf, sizeof(buf));
+			text = buf;
+		} else {
+			text = policy_pattern_set_text(held->patterns, i);
+		}
+		if (lists)
+			json_array_string_add(array, text);
+		else
+			vty_out(vty, "    %s\n", text);
+	}
+}
+
+int policy_vty_show_lists(struct vty *vty, enum policy_kind kind, const char *name, bool uj)
+{
+	json_object *json = uj ? json_object_new_object() : NULL, *lists = NULL;
+	const struct list_kind *shown;
+	const char *word = NULL;
+	struct policy_object *obj;
+	bool found = false;
+
+	for (size_t i = 0; i < array_size(list_kinds); i++) {
+		shown = &list_kinds[i];
+		if (shown->values != kind)
+			continue;
+		if (!word)
+			word = shown->word;
+		if (json) {
+			lists = json_object_new_object();
+			json_object_object_add(json, shown->word, lists);
+		}
+		for (obj = name_next(shown->kind, NULL); obj; obj = name_next(shown->kind, obj)) {
+			if (name && !strmatch(obj->name, name))
+				continue;
+			found = true;
+			list_show(vty, shown, policy_config_of(obj), lists);
+		}
+	}
+	assert(word);
+	if (name && !found && !json)
+		vty_out(vty, "%% Can't find %s %s\n", word, name);
+	vty_json(vty, json);
+	return name && !found ? CMD_WARNING : CMD_SUCCESS;
 }
 
 /* ---- names ---- */
