@@ -33,6 +33,9 @@
 extern "C" {
 #endif
 
+/* The most names of a chain, as every leaf-list of the configuration that is one has it. */
+#define POLICY_CHAIN_MAX 16
+
 PREDECL_RBTREE_UNIQ(policy_chains);
 
 struct policy_chain {
