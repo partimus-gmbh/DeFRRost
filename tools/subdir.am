@@ -139,7 +139,6 @@ uninstall-hook:
 EXTRA_DIST += \
 	tools/bgp-convert/convert.py \
 	tools/bgp-convert/flow.py \
-	tools/bgp-convert/helper_lines.py \
 	tools/bgp-convert/policyedit.py \
 	tools/bgp-convert/runtime.py \
 	tools/bgp-convert/sites.py \
@@ -148,7 +147,6 @@ EXTRA_DIST += \
 	tools/bgp-convert/test_bfd.py \
 	tools/bgp-convert/test_convert.py \
 	tools/bgp-convert/test_es.py \
-	tools/bgp-convert/test_helper_bgp.py \
 	tools/bgp-convert/test_policy.py \
 	tools/bgp-convert/test_policyedit.py \
 	tools/bgp-convert/test_runtime.py \
