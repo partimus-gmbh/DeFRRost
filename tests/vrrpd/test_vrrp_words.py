@@ -33,6 +33,8 @@ for case in [
     "one that leaves is followed after the skew",
     "which a better priority makes shorter",
     "version 2: the longest interval is waited for three times, too",
+    "and shown as that of the master, who has no other one",
+    "version 3 from then on: this node's counts until a master of it is heard",
     "version 2: one with another number of addresses is dropped",
     "but for that of the owner of the addresses",
     "version 3: this node's interval counts until a master is heard",

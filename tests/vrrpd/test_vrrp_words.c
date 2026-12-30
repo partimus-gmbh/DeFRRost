@@ -363,6 +363,16 @@ static void a_backup(void)
 	       ends_in(r, 76500 + 60) &&
 		       shows_that("show vrrp json", "\"masterDownInterval\":765600"),
 	       "");
+	result("and shown as that of the master, who has no other one",
+	       shows_that("show vrrp json", "\"masterAdverInterval\":255000"), "");
+	hears(peer, 120, 1);
+	version = 3;
+	interval = 100;
+	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
+	result("version 3 from then on: this node's counts until a master of it is heard",
+	       ends_in(r, 300 + 60) && shows_that("show vrrp json", "\"masterAdverInterval\":1000"),
+	       "");
+	version = 2;
 	interval = 100;
 	word(ZAPI_VRRP_RUN, 20, AF_INET, 2, false);
 	hears(peer, 120, 1);
