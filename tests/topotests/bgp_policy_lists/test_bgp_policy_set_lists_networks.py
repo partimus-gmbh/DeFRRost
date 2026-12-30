@@ -5,38 +5,32 @@
 #
 
 """
-Classic bgpd.
+An action that names a community list makes its policy depend on the list, as
+a condition does: an edit of the list that takes communities away, adds or
+sets them, or takes large or extended communities away, reaches the routes
+that the policy shaped.
 
-A set clause that names a community list makes its
-route-map depend on the list, as a match does: the five rules
-`set comm-list delete|add|replace`, `set large-comm-list delete` and
-`set extended-comm-list delete` declare the dependency, so an edit of the
-list reaches the route-map and the routes it shaped change.
+The networks of a VPN family (each under the table of its RD) follow their
+policy like the networks of the unicast families.
 
-The networks of a VPN family (each under the table of its
-RD) follow their route-map like the networks of the unicast families.
-
-r1 (AS 65001, classic) sends to r2 (AS 65002), where every promise is
+r1 (AS 65001) sends to r2 (AS 65002), where every promise is
 observed:
 
 - the five networks 10.1.0.1-5/32 through the export map OUT, one set
   clause on a list of its own per network;
 - 10.2.0.1/32 of VRF RED, exported to the VPN under RD 65001:1 through
-  VPNOUT (`set comm-list delete CLV`);
+  VPNOUT, which takes the communities of CLV away;
 - 10.3.0.1/32 as a VPN network under RD 65001:31 and 65001:32, both with
-  the route-map VNET, which does not exist at the start.
+  the policy VNET, which rejects them at the start.
 
 The tests run in this order:
 
 - the start state;
-- with bgp route-map delay-timer unset (5 s), each of the six lists edited:
-  the routes at r2 change, the export map and the VPN export map alike;
-- VNET made after the networks: both RDs reach r2 with its community;
-  VNET edited: both change; VNET deleted: both leave r2;
-- bgp route-map delay-timer 0: an edit of CLV reaches the VPN export at r2
-  (delay 0 runs the VPN export maps at once). With delay 0 classic does
-  not evaluate neighbor maps again on a change (intended),
-  so the export map OUT is not observed there.
+- a community added to each of the six lists: the routes at r2 change, by
+  the export policy and the one of the VPN export alike;
+- a community taken from CLV again: the VPN export changes back;
+- VNET accepts the networks: both RDs reach r2 with its community; VNET
+  edited: both change; VNET rejects again: both leave r2.
 """
 
 import functools
@@ -47,9 +41,11 @@ import pytest
 from lib import topotest
 from lib.policy_statements import (
     ROOT,
-    at_statement,
+    community_list,
     communities,
     entry,
+    large_community_list,
+    listed,
     policy,
     statement,
     written,
@@ -59,9 +55,6 @@ from lib.mgmt_edit import edit_ok
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a VPN export without a label (r1/frr.conf:62)"
-    ),
 ]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -93,7 +86,8 @@ def setup_module(mod):
 
     for rname in ["r1", "r2"]:
         tgen.gears[rname].load_frr_config(
-            os.path.join(CWD, "{}/frr.conf".format(rname))
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", ("bgpd", "--model")],
         )
     tgen.start_router()
 
@@ -106,11 +100,6 @@ def wait_for(check, what, count=60):
     "Wait for check to answer None, else fail with what."
     _, result = topotest.run_and_expect(check, None, count=count, wait=1)
     assert result is None, "{}: {}".format(what, result)
-
-
-def configure(router, text):
-    "The lines of text in one configuration session of vtysh."
-    router.vtysh_cmd("configure terminal\n" + text)
 
 
 def vtysh_json(router, command):
@@ -195,7 +184,7 @@ OUT_EDITED = {
 
 
 def test_start():
-    "r2 has the start state of every route of r1; no VPN network (VNET is missing)."
+    "r2 has the start state of every route of r1; no VPN network (VNET rejects)."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -208,33 +197,47 @@ def test_start():
 
 def test_set_list_edits_reach_the_peer():
     """
-    bgp route-map delay-timer unset (5 s). One entry added to each of the six
-    lists: every route at r2 follows its list, through the export map and
-    through the VPN export map.
+    One community added to each of the six lists: every route at r2 follows
+    its list, through the export policy and through that of the VPN export.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    configure(
+    target = {"global-admin": 65001, "local-admin": 2}
+    edit_ok(
         tgen.gears["r1"],
-        """
-bgp community-list standard CLD seq 10 permit 65001:2
-bgp community-list standard CLA seq 10 permit 65001:20
-bgp community-list standard CLR seq 10 permit 65001:40
-bgp large-community-list standard LCL seq 10 permit 65001:2:2
-bgp extcommunity-list standard ECL seq 10 permit rt 65001:2
-bgp community-list standard CLV seq 10 permit 65001:2
-""",
+        "merge",
+        ROOT,
+        policy(
+            community_list("CLD", "65001:2"),
+            community_list("CLA", "65001:20"),
+            community_list("CLR", "65001:40"),
+            community_list("CLV", "65001:2"),
+            large_community_list("LCL", "65001:2:2"),
+            listed("extended-community-list", "ECL", route_target={"as2": [target]}),
+        ),
     )
     expect_out_map(OUT_EDITED)
     wait_for(r2_vpn(RED_RD, RED_NET, {"65001:3"}), "RED's export at r2 after CLV")
 
 
-def test_vpn_networks_follow_their_map():
+def test_set_list_loses_a_community():
+    "A community taken from CLV: RED's VPN export at r2 has it again."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    edit_ok(tgen.gears["r1"], *written(community_list("CLV", "65001:1")))
+    wait_for(
+        r2_vpn(RED_RD, RED_NET, {"65001:2", "65001:3"}), "RED's export at r2 after CLV"
+    )
+
+
+def test_vpn_networks_follow_their_policy():
     """
-    VNET made after the two VPN networks: both RDs reach r2 with its
-    community. VNET edited: both change. VNET deleted: both leave r2.
+    VNET accepts the two VPN networks: both RDs reach r2 with its community.
+    VNET edited: both change. VNET rejects again: both leave r2.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -243,9 +246,7 @@ def test_vpn_networks_follow_their_map():
     r1 = tgen.gears["r1"]
     edit_ok(
         r1,
-        "merge",
-        ROOT,
-        policy(
+        *written(
             statement(
                 "VNET", entry(10, {}, {"community": {"set": communities("65001:50")}})
             )
@@ -265,28 +266,9 @@ def test_vpn_networks_follow_their_map():
     for rd in VPN_RDS:
         wait_for(r2_vpn(rd, VPN_NET, {"65001:60"}), "{} with VNET edited".format(rd))
 
-    edit_ok(r1, "delete", at_statement("VNET"))
+    edit_ok(r1, *written(statement("VNET", entry(10, {}, "reject"))))
     for rd in VPN_RDS:
-        wait_for(r2_vpn(rd, VPN_NET, None), "{} without VNET".format(rd))
-
-
-def test_set_list_edit_with_delay_zero():
-    """
-    bgp route-map delay-timer 0: an entry of CLV removed reaches RED's VPN
-    export at r2 without the timer. The delay is unset again after.
-    """
-    tgen = get_topogen()
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-
-    r1 = tgen.gears["r1"]
-    configure(r1, "router bgp 65001\n bgp route-map delay-timer 0\n")
-    configure(r1, "no bgp community-list standard CLV seq 10 permit 65001:2")
-    wait_for(
-        r2_vpn(RED_RD, RED_NET, {"65001:2", "65001:3"}),
-        "RED's export at r2 after CLV, delay 0",
-    )
-    configure(r1, "router bgp 65001\n no bgp route-map delay-timer\n")
+        wait_for(r2_vpn(rd, VPN_NET, None), "{} rejected again".format(rd))
 
 
 def test_memory_leak():
