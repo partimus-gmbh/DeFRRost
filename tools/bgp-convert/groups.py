@@ -242,8 +242,9 @@ def _defaults(res, lines, groups):
 
 
 def _own_address(line):
-    "The address that a line gives to its interface, or None."
+    "The address that a line gives to its interface or takes away, or None."
     words = line.split()
+    words = words[words[:1] == ["no"] :]
     if len(words) < 3 or words[0] not in ("ip", "ipv6"):
         return None
     if not "address".startswith(words[1]):
@@ -375,6 +376,8 @@ def tree(text):
             _change(res, held, (ifname, words[1]), lineno, no, words[2:])
         elif _own_address(raw):
             res.addresses[(ifname, _own_address(raw))] = lineno
+            if raw.split()[0] == "no":
+                del res.addresses[(ifname, _own_address(raw))]
     _defaults(res, defaults, list(held.values()))
     for group in held.values():
         res.entries.append((group.lineno, _entry(res, group)))
