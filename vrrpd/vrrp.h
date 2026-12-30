@@ -142,6 +142,9 @@ struct vrrp_router {
 	bool master_left;
 	bool master_heard;
 
+	/* the wrong address count that was told of last, -1: none */
+	int naddr_told;
+
 	/*
 	 * The MAC address used for the source MAC address in VRRP
 	 * advertisements, advertised in ARP requests/responses, and advertised

@@ -144,6 +144,7 @@ static struct vrrp_router *vrrp_router_create(struct vrrp_vrouter *vr,
 	r->addrs->del = vrrp_router_addr_list_del_cb;
 	r->addrs4 = list_new();
 	r->addrs4->del = vrrp_router_addr_list_del_cb;
+	r->naddr_told = -1;
 	r->version = 3;
 	r->fsm.state = VRRP_STATE_INITIALIZE;
 
@@ -466,13 +467,24 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 	}
 
 
-	/* Check that # IPs received matches our # configured IPs */
-	if (pkt->hdr.naddr != r->addrs->count)
-		DEBUGD(&vrrp_dbg_proto,
-		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-		       "Datagram has %hhu addresses, but this VRRP instance has %u",
-		       r->vr->vrid, family2str(r->family), pkt->hdr.naddr,
-		       r->addrs->count);
+	/*
+	 * Another number of addresses than here. RFC 3768 section 7.1: dropped, but for
+	 * that of the owner of the addresses. RFC 5798 section 7.1 has the check and
+	 * no drop: nodes that get a new address one after the other elect one master.
+	 */
+	if (pkt->hdr.naddr != r->addrs->count) {
+		bool drop = r->version == 2 && pkt->hdr.priority != VRRP_PRIO_MASTER;
+
+		if (r->naddr_told != pkt->hdr.naddr)
+			zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+				  "Advertisement from %s has %hhu addresses, but this VRRP instance has %u%s",
+				  r->vr->vrid, family2str(r->family), sipstr, pkt->hdr.naddr,
+				  r->addrs->count, drop ? ": dropped" : "");
+		r->naddr_told = pkt->hdr.naddr;
+		if (drop)
+			return -1;
+	} else
+		r->naddr_told = -1;
 
 	++r->stats.adver_rx_cnt;
 
@@ -1190,6 +1202,7 @@ static void vrrp_router_takes(struct vrrp_router *r, const struct zapi_vrrp_run 
 	zapi_vrrp_run_fini(&r->what);
 	list_delete_all_node(r->addrs);
 	list_delete_all_node(r->addrs4);
+	r->naddr_told = -1;
 	r->parent = vr->parent;
 	r->what = *what;
 	r->vmac = what->leg[0].mac;
