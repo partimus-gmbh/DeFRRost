@@ -460,7 +460,7 @@ struct bgp_path_info {
  */
 #define BGP_PATH_MULTIPATH_NEW (1 << 20)
 /*
- * A copy for evaluation (bgp_path_info_copy_for_eval(), prep_for_rmap_apply())
+ * A copy for evaluation (bgp_path_info_copy_for_eval(), bgp_policy_object.h)
  * of the path that was selected when it was made: never a path in a table,
  * bgp_path_is_selected() reads it.
  */
@@ -848,6 +848,10 @@ static inline bool is_pi_family_matching(const struct bgp_path_info *pi, afi_t a
 
 extern struct bgp_path_info_extra *bgp_path_info_extra_get(struct bgp_path_info *path);
 
+/*
+ * The path for a route-map whose set clauses the configuration refuses. Any
+ * other gets a struct bgp_policy_object, in which a set clause finds all parts.
+ */
 static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
 				       struct bgp_path_info_extra *dst_pie, struct bgp_dest *dest,
 				       struct bgp_path_info *src_pi, struct peer *peer,
