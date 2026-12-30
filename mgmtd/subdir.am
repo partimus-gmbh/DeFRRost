@@ -122,6 +122,7 @@ nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-isisd.yang.c \
 	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-bgp-rpki.yang.c \

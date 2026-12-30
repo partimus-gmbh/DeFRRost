@@ -29,6 +29,7 @@
 #include "bfdd/bfd_model.h"
 #include "isisd/isis_nb.h"
 #include "zebra/zebra_services.h"
+#include "vrrp_model.h"
 
 /* mgmt options, we use GNU getopt library. */
 static const struct option longopts[] = { { "skip_runas", no_argument, NULL, 'S' },
@@ -218,6 +219,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_bfd_cli_info,
 	&frr_isisd_cli_info,
 	&frr_services_cli_info,
+	&frr_vrrp_cli_info,
 	&frr_bgp_cli_info,
 	/* the BMP of the instances, which bgpd takes with its bmp module */
 	&frr_bgp_bmp_cli_info,

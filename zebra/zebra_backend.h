@@ -37,11 +37,11 @@ extern "C" {
 
 #define ZEBRA_CONFIG_XPATHS                                                                       \
 	"/frr-affinity-map:lib", "/frr-router:router", "/frr-interface:lib", "/frr-vrf:lib",      \
-		"/frr-vrf:vrf", "/frr-services:services"
+		"/frr-vrf:vrf", "/frr-services:services", "/frr-vrrp:vrrp"
 
 #define ZEBRA_OPER_XPATHS                                                                         \
 	"/frr-backend:clients", "/frr-interface:lib/interface", "/frr-vrf:lib/vrf",               \
-		"/frr-vrf:vrf", "/frr-router:router", "/frr-services:services"
+		"/frr-vrf:vrf", "/frr-router:router", "/frr-services:services", "/frr-vrrp:vrrp"
 
 #ifdef __cplusplus
 }
