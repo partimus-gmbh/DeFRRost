@@ -99,7 +99,9 @@ def test_the_domain_of_the_running_state_is_kept():
 
 
 def test_advertise_with_a_policy_and_its_removal():
-    doc, removes = _edits({"advertise": {"ipv4": {"unicast": {"route-map": "RM"}}}})
+    doc, removes = _edits(
+        {"advertise": {"ipv4": {"unicast": {"export-policy": ["RM"]}}}}
+    )
     assert _tenant(doc, "default")["ip-prefix-routes"]["ipv4"] == {
         "advertise": "enable",
         "export-policy": ["RM"],
@@ -259,7 +261,7 @@ def test_neighbor_activation_in_l2vpn_evpn():
 
 
 def test_neighbor_policy_and_next_hop_self_in_l2vpn_evpn():
-    link = {"route_maps": [{"name": "RM", "direction": "out"}], "next_hop_self": True}
+    link = {"export-policy": ["RM"], "next_hop_self": True}
     doc, removes = _edits({"neighbor": {"r2": {"ipv4": {"r1": link}}}})
     (peer,) = _vrf(doc, "default")["frr-bgp:bgp"]["neighbor"]
     assert peer["address-family"] == {

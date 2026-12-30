@@ -218,8 +218,8 @@ def __create_ospf_global(tgen, input_dict, router, build, load_config, ospf):
             else:
                 cmd = "redistribute {}".format(redistribute["redist_type"])
                 for red_type in redistribute_data:
-                    if "route_map" in red_type:
-                        cmd = cmd + " route-map {}".format(red_type["route_map"])
+                    if "policy" in red_type:
+                        cmd = cmd + " route-map {}".format(red_type["policy"])
                 del_action = redistribute.setdefault("delete", False)
                 if del_action:
                     cmd = "no {}".format(cmd)
@@ -266,8 +266,8 @@ def __create_ospf_global(tgen, input_dict, router, build, load_config, ospf):
             if "metric-type" in def_rte_data:
                 cmd = cmd + " metric-type {}".format(def_rte_data["metric-type"])
 
-            if "route-map" in def_rte_data:
-                cmd = cmd + " route-map {}".format(def_rte_data["route-map"])
+            if "policy" in def_rte_data:
+                cmd = cmd + " route-map {}".format(def_rte_data["policy"])
 
             del_action = def_rte_data.setdefault("delete", False)
             if del_action:
@@ -539,7 +539,7 @@ def redistribute_ospf(tgen, topo, dut, route_type, **kwargs):
     Usage
     -----
     redistribute_ospf(tgen, topo, "r0", "static", delete=True)
-    redistribute_ospf(tgen, topo, "r0", "static", route_map="rmap_ipv4")
+    redistribute_ospf(tgen, topo, "r0", "static", policy="rmap_ipv4")
     """
 
     ospf_red = {dut: {"ospf": {"redistribute": [{"redist_type": route_type}]}}}

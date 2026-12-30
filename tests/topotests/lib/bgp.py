@@ -70,7 +70,7 @@ def create_router_bgp(
                             "default_originate": {
                                 "neighbor": "R2",
                                 "add_type": "lo",
-                                "route_map": "rm",
+                                "policy": ["rm"],
                             },
                             "redistribute": [
                                 {
@@ -100,18 +100,8 @@ def create_router_bgp(
                                             "allowas-in": {
                                                 "number_occurences": 2,
                                             },
-                                            "prefix_lists": [
-                                                {
-                                                    "name": "pf_list_1",
-                                                    "direction": "in",
-                                                },
-                                            ],
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_MED_R3",
-                                                    "direction": "in",
-                                                },
-                                            ],
+                                            "import-prefix-list": "pf_list_1",
+                                            "import-policy": ["RMAP_MED_R3"],
                                             "next_hop_self": True,
                                         },
                                         "r1": {"graceful-restart-helper": True},
@@ -1352,54 +1342,19 @@ def verify_bgp_timers_and_functionality(tgen, topo, input_dict):
 
 @retry(retry_timeout=16)
 def verify_bgp_attributes(
-    tgen,
-    addr_type,
-    dut,
-    static_routes,
-    rmap_name=None,
-    input_dict=None,
-    seq_id=None,
-    vrf=None,
-    nexthop=None,
-    expected=True,
+    tgen, addr_type, dut, routes, attributes, vrf=None, expected=True
 ):
     """
-    API will verify BGP attributes set by Route-map for given prefix and
-    DUT. it will run "show bgp ipv4/ipv6 {prefix_address} json" command
-    in DUT to verify BGP attributes set by route-map, Set attributes
-    values will be read from input_dict and verified with command output.
+    Each route has a path with each of the attributes, in the words of
+    "show bgp ipv4|ipv6 PREFIX json".
 
     * `tgen`: topogen object
     * `addr_type` : ip type, ipv4/ipv6
     * `dut`: Device Under Test
-    * `static_routes`: Static Routes for which BGP set attributes needs to be
-                       verified
-    * `rmap_name`: route map name for which set criteria needs to be verified
-    * `input_dict`: defines for which router, AS numbers needs
-    * `seq_id`: sequence number of rmap, default is None
+    * `routes`: the prefixes to look at
+    * `attributes`: what a path shows: {"locPrf": 150, "metric": 30}
+    * `vrf`: the VRF of the routes, None for the default one
     * `expected` : expected results from API, by-default True
-
-    Usage
-    -----
-    # To verify BGP attribute "localpref" set to 150 and "med" set to 30
-    for prefix 10.0.20.1/32 in router r3.
-    input_dict = {
-        "r3": {
-            "route_maps": {
-                "rmap_match_pf_list1": [
-                    {
-                        "action": "PERMIT",
-                        "match": {"prefix_list": "pf_list_1"},
-                        "set": {"localpref": 150, "med": 30}
-                    }
-                ],
-            },
-            "as_path": "500 400"
-        }
-    }
-    static_routes (list) = ["10.0.20.1/32"]
-
-
 
     Returns
     -------
@@ -1407,88 +1362,20 @@ def verify_bgp_attributes(
     """
 
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    for router, rnode in tgen.routers().items():
-        if router != dut:
-            continue
-
-        logger.info("Verifying BGP set attributes for dut {}:".format(router))
-
-        for static_route in static_routes:
-            if vrf:
-                cmd = "show bgp vrf {} {} {} json".format(vrf, addr_type, static_route)
-            else:
-                cmd = "show bgp {} {} json".format(addr_type, static_route)
-            show_bgp_json = run_frr_cmd(rnode, cmd, isjson=True)
-
-            dict_to_test = []
-            tmp_list = []
-
-            dict_list = list(input_dict.values())[0]
-
-            if "route_maps" in dict_list:
-                for rmap_router in input_dict.keys():
-                    for rmap, values in input_dict[rmap_router]["route_maps"].items():
-                        if rmap == rmap_name:
-                            dict_to_test = values
-                            for rmap_dict in values:
-                                if seq_id is not None:
-                                    if not isinstance(seq_id, list):
-                                        seq_id = [seq_id]
-
-                                    if "seq_id" in rmap_dict:
-                                        rmap_seq_id = rmap_dict["seq_id"]
-                                        for _seq_id in seq_id:
-                                            if _seq_id == rmap_seq_id:
-                                                tmp_list.append(rmap_dict)
-                            if tmp_list:
-                                dict_to_test = tmp_list
-
-                            value = None
-                            for rmap_dict in dict_to_test:
-                                if "set" in rmap_dict:
-                                    for criteria in rmap_dict["set"].keys():
-                                        found = False
-                                        for path in show_bgp_json["paths"]:
-                                            if criteria not in path:
-                                                continue
-
-                                            if criteria == "aspath":
-                                                value = path[criteria]["string"]
-                                            else:
-                                                value = path[criteria]
-
-                                            if rmap_dict["set"][criteria] == value:
-                                                found = True
-                                                logger.info(
-                                                    "Verifying BGP "
-                                                    "attribute {} for"
-                                                    " route: {} in "
-                                                    "router: {}, found"
-                                                    " expected value:"
-                                                    " {}".format(
-                                                        criteria,
-                                                        static_route,
-                                                        dut,
-                                                        value,
-                                                    )
-                                                )
-                                                break
-
-                                        if not found:
-                                            errormsg = (
-                                                "Failed: Verifying BGP "
-                                                "attribute {} for route:"
-                                                " {} in router: {}, "
-                                                " expected value: {} but"
-                                                " found: {}".format(
-                                                    criteria,
-                                                    static_route,
-                                                    dut,
-                                                    rmap_dict["set"][criteria],
-                                                    value,
-                                                )
-                                            )
-                                            return errormsg
+    rnode = tgen.routers()[dut]
+    where = "vrf {} {}".format(vrf, addr_type) if vrf else addr_type
+    for route in routes:
+        shown = run_frr_cmd(
+            rnode, "show bgp {} {} json".format(where, route), isjson=True
+        )
+        paths = shown.get("paths", [])
+        for name, value in attributes.items():
+            held = [path[name] for path in paths if name in path]
+            held = [one["string"] if isinstance(one, dict) else one for one in held]
+            if value not in held:
+                return "{} of {} on {}: expected {}, found {}".format(
+                    name, route, dut, value, held
+                )
 
     logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
     return True

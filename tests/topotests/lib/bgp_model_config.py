@@ -134,10 +134,10 @@ EVPN_OFF_REASON = (
 EVPN_VRF_REASON = "advertise-all-vni of a VRF instance: classic refuses it too"
 EVPN_NEIGHBOR_REASON = (
     "l2vpn evpn neighbor %s: activate, deactivate, next_hop_self and"
-    " route_maps are built"
+    " export-policy are built"
 )
 # The keys of an l2vpn evpn neighbor the classic helper reads.
-EVPN_PEER_KEYS = {"next_hop_self", "route_maps"}
+EVPN_PEER_KEYS = {"next_hop_self", "import-policy", "export-policy"}
 RD_RT_REASON = "%s: %s"
 
 # The EVPN domain the helper declares where the router has none: a node
@@ -392,12 +392,13 @@ class _Instance:
         if family is not None and not peer.af[family]:
             del peer.af[family]
 
-    def peer_bind(self, peer, leaf, name):
-        """Bind one policy to peer in the family at hand, in the place of all that
-        are bound: a merge alone puts it behind them. The tree of the family."""
+    def peer_bind(self, peer, leaf, names):
+        """Bind the policies to peer in the family at hand, in the place of all that
+        are bound: a merge alone puts them behind. The tree of the family."""
         self.peer_remove(peer, leaf, self.cur())
         tree = peer.af.setdefault(self.cur(), {})
-        tree[leaf] = [name]
+        if names:
+            tree[leaf] = list(names)
         return tree
 
     def af_remove(self, family, lst, key):
@@ -590,10 +591,10 @@ class _Reader:
                     inst.evpn_remove(path)
                     continue
                 _put(inst.evpn, path + "/advertise", "enable")
-                if value.get("route-map"):
+                if value.get("export-policy"):
                     leaf = path + "/export-policy"
                     inst.evpn_remove(leaf)
-                    _put(inst.evpn, leaf, [value["route-map"]])
+                    _put(inst.evpn, leaf, list(value["export-policy"]))
         for name, links in (evpn.get("neighbor") or {}).items():
             for addr_type, actions in links.items():
                 for link, action in (actions or {}).items():
@@ -750,15 +751,13 @@ class _Reader:
         imp = addr_data.get("import") or {}
         if not imp:
             return
-        name = imp["vrf"]
-        words = name.split()
-        if len(words) == 2 and words[0] == "route-map":
-            # `import vrf route-map NAME`: the policy of every import
+        if "import-policy" in imp:
             leaf = "vpn-leaking/import-policy"
             inst.af_remove_leaf(family, leaf)
-            if not imp.get("delete", False):
-                _put(inst.af_tree(family), leaf, [words[1]])
+            if imp["import-policy"]:
+                _put(inst.af_tree(family), leaf, list(imp["import-policy"]))
             return
+        name = imp["vrf"]
         if imp.get("delete", False):
             inst.removes.append(
                 (
@@ -819,20 +818,13 @@ class _Reader:
             entry = {"protocol": REDIST[proto]}
             attr = red.get("attribute")
             if attr:
-                words = []
-                if isinstance(attr, dict):
-                    for key, value in attr.items():
-                        words += [str(key), str(value)]
-                else:
-                    words = str(attr).split()
-                pairs = dict(zip(words[::2], words[1::2]))
-                if len(words) % 2 or len(pairs) != len(words) // 2:
+                if not isinstance(attr, dict):
                     raise NotBuilt("attribute", OPTION_REASON % ("attribute", attr))
-                for key, value in pairs.items():
+                for key, value in attr.items():
                     if key == "metric":
                         entry["metric"] = int(value)
-                    elif key == "route-map":
-                        entry["policy"] = [value]
+                    elif key == "policy":
+                        entry["policy"] = list(value)
                     else:
                         raise NotBuilt("attribute", OPTION_REASON % ("attribute", attr))
             if red.get("delete", False):
@@ -1011,16 +1003,15 @@ class _Reader:
             inst.family = family
             p = inst.peer(key)
             if peer_dict.get("delete"):
-                # classic: the no form drops the route-map with the setting
+                # the policy goes with the setting
                 inst.peer_remove(p, "default-originate", family)
             else:
                 leaf = "default-originate/policy"
-                if "route_map" in peer_dict:
-                    inst.peer_remove(p, leaf, family)
+                inst.peer_remove(p, leaf, family)
                 tree = p.af.setdefault(family, {})
                 _put(tree, "default-originate/enabled", True)
-                if "route_map" in peer_dict:
-                    _put(tree, leaf, [peer_dict["route_map"]])
+                if peer_dict.get("policy"):
+                    _put(tree, leaf, list(peer_dict["policy"]))
 
     def neighbor_families(self, inst, data, addr_type):
         """The family settings (classic __create_bgp_unicast_address_family)."""
@@ -1099,28 +1090,18 @@ class _Reader:
             tree = p.af.setdefault(inst.cur(), {})
         if "shutdown" in peer:
             p.leaves["admin-state"] = "disable" if peer["shutdown"] else "enable"
-        for kind in ("prefix_lists", "route_maps"):
-            for binding in peer.get(kind) or []:
-                if not binding.get("name"):
-                    continue
-                direction = binding.get("direction", "in")
-                if direction not in ("in", "out"):
-                    raise NotBuilt(kind, OPTION_REASON % ("direction", direction))
-                leaf = "%s-%s" % (
-                    "import" if direction == "in" else "export",
-                    "prefix-list" if kind == "prefix_lists" else "policy",
-                )
-                if binding.get("delete", False):
-                    inst.peer_remove(p, leaf, inst.cur())
-                    tree = p.af.setdefault(inst.cur(), {})
-                elif kind == "prefix_lists":
-                    tree[leaf] = binding["name"]
-                else:
-                    tree = inst.peer_bind(p, leaf, binding["name"])
+        for leaf in ("import-prefix-list", "export-prefix-list"):
+            if peer.get(leaf):
+                tree[leaf] = peer[leaf]
+            elif leaf in peer:
+                inst.peer_remove(p, leaf, inst.cur())
+                tree = p.af.setdefault(inst.cur(), {})
+        for leaf in ("import-policy", "export-policy"):
+            if leaf in peer:
+                tree = inst.peer_bind(p, leaf, peer[leaf])
         allowas = peer.get("allowas-in")
         if allowas:
-            # a line without a route-map takes the route-map away, the no
-            # form takes both (bgp_neighbor_af_allowas_in_set(), _unset())
+            # an input without a policy takes the policy away, a deletion both
             if allowas.get("delete", False):
                 inst.peer_remove(p, "allow-own-as", inst.cur())
                 inst.peer_remove(p, "allow-own-as-policy", inst.cur())
@@ -1130,13 +1111,7 @@ class _Reader:
                     tree["allow-own-as"] = "origin"
                 else:
                     tree["allow-own-as"] = _allow(allowas.get("number_occurences"))
-                if allowas.get("route_map"):
-                    tree = inst.peer_bind(
-                        p, "allow-own-as-policy", allowas["route_map"]
-                    )
-                else:
-                    inst.peer_remove(p, "allow-own-as-policy", inst.cur())
-                    tree = p.af.setdefault(inst.cur(), {})
+                tree = inst.peer_bind(p, "allow-own-as-policy", allowas.get("policy"))
         if not tree:
             p.af.pop(inst.cur(), None)
 

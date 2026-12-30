@@ -2646,6 +2646,57 @@ def delete_policy(tgen, input_dict):
     return policy_statements.delete(tgen, input_dict)
 
 
+# How a daemon shows the objects of a kind: the command, and whether it has JSON.
+SHOWN_POLICY = {
+    "policy-statement": (("show route-map", True),),
+    "prefix-list": (("show ip prefix-list", True), ("show ipv6 prefix-list", True)),
+    "community-list": (("show bgp community-list", False),),
+    "community-regex-list": (("show bgp community-list", False),),
+    "large-community-list": (("show bgp large-community-list", False),),
+    "large-community-regex-list": (("show bgp large-community-list", False),),
+}
+
+
+def _shown_policy(rnode, kind):
+    "The names of the objects of a kind that a daemon of rnode shows."
+    names = set()
+    for command, has_json in SHOWN_POLICY[kind]:
+        if has_json:
+            out = rnode.vtysh_cmd(command + " json", isjson=True)
+            for daemon in out.values():
+                names |= set(daemon)
+        else:
+            words = rnode.vtysh_cmd(command).split()
+            names |= {word.rstrip(":") for word in words}
+    return names
+
+
+@retry(retry_timeout=12)
+def verify_policy(tgen, input_dict, deleted=False, expected=True):
+    """
+    Each policy and each list is shown by a daemon of its router, or by none
+    with deleted.
+
+    * `tgen` : Topogen object
+    * `input_dict` : {"r1": {"policy-statement": ["S"], "prefix-list": ["P"]}}
+    * `deleted` : no daemon has them
+    * `expected` : expected results from API, by-default True
+
+    Returns
+    -------
+    errormsg(str) or True
+    """
+    for router, kinds in input_dict.items():
+        for kind, names in kinds.items():
+            shown = _shown_policy(tgen.routers()[router], kind)
+            for name in names:
+                if (name in shown) == deleted:
+                    return "{}: {} {} is {}".format(
+                        router, kind, name, "there" if deleted else "not there"
+                    )
+    return True
+
+
 def create_prefix_lists(tgen, input_dict, build=False):
     """
     Create ip prefix lists as per the config provided in input
