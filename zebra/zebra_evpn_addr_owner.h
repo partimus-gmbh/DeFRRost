@@ -30,6 +30,11 @@ enum zaddr_host {
 	ZADDR_HOST_WRITTEN,
 	/* a host has spoken here, but not lately */
 	ZADDR_HOST_OLD,
+	/*
+	 * the host had answered at a segment and has said nothing for a while. No question to
+	 * it has ended without an answer since, see zebra_evpn_neigh_ask.h
+	 */
+	ZADDR_HOST_SILENT,
 	/* a host has only said that it has the address, no answer of it was heard yet */
 	ZADDR_HOST_CLAIMED,
 	/* the same, and a route from another node had the address with another MAC */

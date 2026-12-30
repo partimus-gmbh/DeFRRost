@@ -985,6 +985,35 @@ tests_zebra_test_evpn_addr_owner_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_addr_owner.py \
 	# end
+# a silent host at a segment, every order of events at two nodes, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_ask
+endif
+tests_zebra_test_evpn_neigh_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_ask_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_ask_SOURCES = \
+	tests/zebra/test_evpn_neigh_ask.c \
+	zebra/zebra_evpn_addr_owner.c \
+	zebra/zebra_evpn_neigh_ask.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_ask.py \
+	# end
+# the way of one question to a silent host, and the pace of them, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_ask_turn
+endif
+tests_zebra_test_evpn_neigh_ask_turn_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_ask_turn_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_ask_turn_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_ask_turn_SOURCES = \
+	tests/zebra/test_evpn_neigh_ask_turn.c \
+	zebra/zebra_evpn_neigh_ask.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_ask_turn.py \
+	# end
 # what a gateway set asks of the bridge's row, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_gw

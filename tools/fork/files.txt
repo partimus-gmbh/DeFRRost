@@ -828,6 +828,8 @@ tests/zebra/test_evpn_flood.c
 tests/zebra/test_evpn_l3_place.h
 tests/zebra/test_evpn_mac_owner.c
 tests/zebra/test_evpn_neigh_claim.c
+tests/zebra/test_evpn_neigh_ask.c
+tests/zebra/test_evpn_neigh_ask_turn.c
 tests/zebra/test_evpn_neigh_here.c
 tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
@@ -1084,6 +1086,8 @@ zebra/zebra_evpn_mh_start.c
 zebra/zebra_evpn_mh_start.h
 zebra/zebra_evpn_mh_start_if.c
 zebra/zebra_evpn_mh_start_if.h
+zebra/zebra_evpn_neigh_ask.c
+zebra/zebra_evpn_neigh_ask.h
 zebra/zebra_evpn_neigh_row.c
 zebra/zebra_evpn_neigh_row.h
 zebra/zebra_evpn_neigh_wire.c

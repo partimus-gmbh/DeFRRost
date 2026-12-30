@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestEvpnNeighAskTurn(frrtest.TestMultiOut):
+    program = "./test_evpn_neigh_ask_turn"
+
+
+TestEvpnNeighAskTurn.okfail("a question is neither lost nor taken for another one")
+TestEvpnNeighAskTurn.okfail("behind the hold time a question decides")
+TestEvpnNeighAskTurn.okfail("fault is found: a failed operation forgets the question")
+TestEvpnNeighAskTurn.okfail("fault is found: an older question decides")
+TestEvpnNeighAskTurn.okfail("fault is found: a result has no number")
+TestEvpnNeighAskTurn.okfail("fault is found: a deleted row leaves the own word")
+TestEvpnNeighAskTurn.okfail("the kernel gets no more questions than the pace has")
+TestEvpnNeighAskTurn.okfail("fault is found: a turn is free at once")
