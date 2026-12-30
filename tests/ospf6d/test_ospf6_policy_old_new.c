@@ -174,6 +174,7 @@ int main(void)
 	/* the node of the commands that ospf6_asbr_init() installs */
 	ospf6_top_init();
 	ospf6_asbr_init();
+	ospf6_routemap_init();
 	ospf6_instance.vrf_id = VRF_DEFAULT;
 	check("every route is decided and changed alike", old_new_run(&daemon_ospf6));
 	values_drop();

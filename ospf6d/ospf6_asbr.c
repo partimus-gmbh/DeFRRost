@@ -2210,7 +2210,7 @@ static const struct route_map_rule_cmd ospf6_routemap_rule_set_tag_cmd = {
 	route_map_rule_tag_free,
 };
 
-static void ospf6_routemap_init(void)
+void ospf6_routemap_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
@@ -2471,8 +2471,6 @@ static struct ospf6_lsa_handler nssa_external_handler = {
 
 void ospf6_asbr_init(void)
 {
-	ospf6_routemap_init();
-
 	ospf6_install_lsa_handler(&as_external_handler);
 	ospf6_install_lsa_handler(&nssa_external_handler);
 
@@ -2536,9 +2534,9 @@ void ospf6_asbr_redistribute_reset(struct ospf6 *ospf6)
 
 void ospf6_asbr_terminate(void)
 {
-	/* Cleanup route maps */
+	/* nothing asks a policy any more */
 	policy_hold_step_set(NULL);
-	route_map_finish();
+	policy_config_end();
 }
 
 DEFUN (debug_ospf6_asbr,

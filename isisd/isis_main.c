@@ -23,12 +23,13 @@
 #include "sigevent.h"
 #include "filter.h"
 #include "plist.h"
+#include "policy_config.h"
 #include "policy_hold.h"
+#include "policy_module.h"
 #include "zclient.h"
 #include "vrf.h"
 #include "qobj.h"
 #include "libfrr.h"
-#include "routemap.h"
 #include "affinitymap.h"
 #include "keychain.h"
 #include "libagentx.h"
@@ -44,7 +45,7 @@
 #include "isisd/isis_dynhn.h"
 #include "isisd/isis_spf.h"
 #include "isisd/isis_route.h"
-#include "isisd/isis_routemap.h"
+#include "isisd/isis_policy_clauses.h"
 #include "isisd/isis_zebra.h"
 #include "isisd/isis_te.h"
 #include "isisd/isis_errors.h"
@@ -126,7 +127,7 @@ static FRR_NORETURN void terminate(int i)
 	 * by isis_master_terminate.
 	 */
 	policy_hold_step_set(NULL);
-	route_map_finish();
+	policy_config_end();
 	vrf_terminate();
 
 #ifndef FABRICD
@@ -204,7 +205,7 @@ static const struct frr_yang_module_info *const isisd_yang_modules[] = {
 	&frr_key_chain_nb_info,
 	&frr_isisd_info,
 #endif /* ifndef FABRICD */
-	&frr_route_map_info,
+	&frr_policy_info,
 	&frr_affinity_map_info,
 	&frr_vrf_info,
 };
@@ -288,7 +289,7 @@ FRR_DAEMON_INFO(
 	.copyright = "Copyright (c) 2001-2002 Sampo Saaristo, Ofer Wald and Hannes Gredler",
 
 #ifdef FABRICD
-	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	/* the policies and the access lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
 #else
 	/* mgmtd reads isisd's file (python/mgmt_backends.py, "owned") */
@@ -359,6 +360,8 @@ int main(int argc, char **argv, char **envp)
 	snprintf(state_compat_path, sizeof(state_compat_path),
 		 ISISD_COMPAT_STATE_NAME);
 
+	policy_module_start(&isis_policy_daemon, NULL);
+
 	/* thread master */
 	isis_master_init(frr_init());
 	master = im->master;
@@ -391,7 +394,6 @@ int main(int argc, char **argv, char **envp)
 #endif /* ifndef FABRICD */
 	isis_spf_init();
 	isis_redist_init();
-	isis_route_map_init();
 	isis_mpls_te_init();
 	isis_sr_init();
 	isis_srv6_init();

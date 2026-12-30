@@ -19,6 +19,8 @@
 #include "zclient.h"
 #include "routemap.h"
 #include "plist.h"
+#include "mgmt_be_daemon.h"
+#include "policy_config.h"
 #include "policy_hold.h"
 #include "sockopt.h"
 #include "bfd.h"
@@ -667,15 +669,18 @@ void ospf_terminate(void)
 
 	SET_FLAG(om->options, OSPF_MASTER_SHUTDOWN);
 
+	/* no commit finds an instance or a policy that is gone */
+	mgmt_be_daemon_client_destroy();
+
 	for (ALL_LIST_ELEMENTS(om->ospf, node, nnode, ospf))
 		ospf_finish(ospf);
 
 	/* Cleanup GR */
 	ospf_gr_helper_stop();
 
-	/* Cleanup route maps */
+	/* nothing asks a policy any more */
 	policy_hold_step_set(NULL);
-	route_map_finish();
+	policy_config_end();
 
 	/* Cleanup vrf info */
 	ospf_vrf_terminate();

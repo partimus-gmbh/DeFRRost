@@ -121,6 +121,7 @@ int main(int argc, char **argv)
 	/* the node of the commands that ospf6_asbr_init() installs */
 	ospf6_top_init();
 	ospf6_asbr_init();
+	ospf6_routemap_init();
 
 	ospf6.name = XSTRDUP(MTYPE_TMP, VRF_DEFAULT_NAME);
 	ospf6.area_list = list_new();

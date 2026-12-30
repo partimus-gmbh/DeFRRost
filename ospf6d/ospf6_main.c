@@ -17,7 +17,9 @@
 #include "if.h"
 #include "filter.h"
 #include "prefix.h"
+#include "mgmt_be_daemon.h"
 #include "plist.h"
+#include "policy_module.h"
 #include "privs.h"
 #include "sigevent.h"
 #include "zclient.h"
@@ -34,7 +36,8 @@
 #include "ospf6_lsa.h"
 #include "ospf6_interface.h"
 #include "ospf6_zebra.h"
-#include "ospf6_routemap_nb.h"
+#include "ospf6_policy_bind.h"
+#include "ospf6_policy_clauses.h"
 
 /* Default configuration file name for ospf6d. */
 #define OSPF6_DEFAULT_CONFIG       "ospf6d.conf"
@@ -76,6 +79,9 @@ static void __attribute__((noreturn)) ospf6_exit(int status)
 	struct interface *ifp;
 	struct ospf6 *ospf6;
 	struct listnode *node, *nnode;
+
+	/* no commit finds an instance or a policy that is gone */
+	mgmt_be_daemon_client_destroy();
 
 	frr_early_fini();
 
@@ -156,8 +162,8 @@ struct frr_signal_t ospf6_signals[] = {
 };
 
 static const struct frr_yang_module_info *const ospf6d_yang_modules[] = {
-	&frr_filter_info,	  &frr_interface_info,	     &frr_route_map_info,    &frr_vrf_info,
-	&frr_ospf_route_map_info, &frr_ospf6_route_map_info, &frr_key_chain_nb_info,
+	&frr_filter_info, &frr_interface_info,	  &frr_policy_info,
+	&frr_vrf_info,	  &frr_key_chain_nb_info,
 };
 
 /* actual paths filled in main() */
@@ -246,6 +252,8 @@ int main(int argc, char *argv[], char *envp[])
 	snprintf(state_path, sizeof(state_path), OSPF6D_STATE_NAME);
 	snprintf(state_compat_path, sizeof(state_compat_path),
 		 OSPF6D_COMPAT_STATE_NAME);
+
+	policy_module_start(&ospf6_policy_daemon, ospf6_policy_vote);
 
 	/* OSPF6 master init. */
 	ospf6_master_init(frr_init());

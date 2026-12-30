@@ -26,7 +26,7 @@
 #include "zclient.h"
 #include "vrf.h"
 #include "libfrr.h"
-#include "routemap.h"
+#include "policy_module.h"
 #include "keychain.h"
 #include "libagentx.h"
 
@@ -44,7 +44,8 @@
 #include "ospfd/ospf_gr.h"
 #include "ospfd/ospf_errors.h"
 #include "ospfd/ospf_ldp_sync.h"
-#include "ospfd/ospf_routemap_nb.h"
+#include "ospfd/ospf_policy_bind.h"
+#include "ospfd/ospf_policy_clauses.h"
 #include "ospfd/ospf_apiserver.h"
 
 #define OSPFD_STATE_NAME	 "%s/ospfd.json", frr_libstatedir
@@ -134,8 +135,8 @@ struct frr_signal_t ospf_signals[] = {
 };
 
 static const struct frr_yang_module_info *const ospfd_yang_modules[] = {
-	&frr_filter_info, &frr_interface_info,	    &frr_route_map_info,
-	&frr_vrf_info,	  &frr_ospf_route_map_info, &frr_key_chain_nb_info,
+	&frr_filter_info, &frr_interface_info,	  &frr_policy_info,
+	&frr_vrf_info,	  &frr_key_chain_nb_info,
 };
 
 /* actual paths filled in main() */
@@ -260,6 +261,8 @@ int main(int argc, char **argv)
 		state_paths[2] = NULL;
 	}
 
+	policy_module_start(&ospf_policy_daemon, ospf_policy_vote);
+
 	/* OSPF master init. */
 	ospf_master_init(frr_init());
 
@@ -294,7 +297,6 @@ int main(int argc, char **argv)
 	/* OSPF LDP IGP Sync init */
 	ospf_ldp_sync_init();
 
-	ospf_route_map_init();
 	ospf_opaque_init();
 	ospf_gr_init();
 	ospf_gr_helper_init();
