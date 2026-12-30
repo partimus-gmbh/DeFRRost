@@ -521,6 +521,31 @@ evpn_ports_close() {
 	return $left
 }
 
+# Whether zebra answers within 2 s. A vtysh that is not there or fails says nothing of zebra.
+zebra_answers() {
+	[ -x "$VTYSH" ] || return 0
+	timeout -k 1 2 "$VTYSH" $nsopt -d zebra -c "show ip router-id" > /dev/null 2>&1
+	case $? in
+	124 | 137) return 1 ;;
+	esac
+}
+
+# In front of a stop of all: zebra is not there to close the ports of its single-active Ethernet
+# segments, or it does not answer and will not do it. Another node opens its port 3 s behind the
+# end of the sessions of bgpd, so these are closed first. True for a zebra that hangs: $hangs
+evpn_ports_first() {
+	local pid began fail
+	hangs=false
+	evpn_ports_open || return 1
+	daemon_of "$V_PATH/zebra.pid"
+	case $? in
+	0) zebra_answers && return 1 ;;
+	1) return 0 ;;
+	*) return 1 ;;
+	esac
+	hangs=true
+}
+
 # 3: a port may still be open, zebra left it open or still runs with it. Or nobody can say
 # whether the daemon runs: then nothing is done, it can be any process.
 daemon_stop() {
@@ -558,11 +583,16 @@ daemon_stop() {
 		return 1
 	fi
 
-	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
+	killed=false
+	if $closes && [ "$hangs" = "true" ]; then
+		log_warning_msg "zebra does not answer, it is ended before the other daemons"
+		sig=KILL
+		killed=true
+	fi
+	[ "$FRR_COLLECT_CORE" = "1" ] && { sig=ABRT; killed=false; }
 	proc_signal "$sig" "$pid" "$began"
 
 	cnt=1200
-	killed=false
 	closed=false
 	left=0
 	until proc_ended "$pid" "$began"; do
@@ -666,7 +696,7 @@ all_ended() {
 # 1: a port may still be open, zebra left it open or still runs with it, or a daemon that had
 # to end runs
 all_stop() {
-	local pids reversed open=0
+	local pids reversed open=0 hangs=false first until
 
 	daemon_list enabled_daemons disabled_daemons
 	if [ "$1" = "--reallyall" ]; then
@@ -682,7 +712,19 @@ all_stop() {
 		reversed="$dmninst $reversed"
 	done
 
+	if evpn_ports_first; then
+		daemon_stop zebra "$1" &
+		first=$!
+		pids=$first
+		# the work on the ports ends within that time. zebra itself can take longer, for its
+		# core or since the kernel does not let it go, and nobody waits for that here
+		until=$(($(uptime_now) + 1300))
+		while kill -0 $first 2> /dev/null && [ "$(uptime_now)" -lt $until ]; do
+			sleep .05
+		done
+	fi
 	for dmninst in $reversed; do
+		[ -n "$first" ] && [ "$dmninst" = "zebra" ] && continue
 		daemon_stop "$dmninst" "$1" &
 		pids="$pids $!"
 	done
