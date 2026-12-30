@@ -457,6 +457,7 @@ static const char *const P_NOBODY = "something of zebra's in the kernel that nob
 static const char *const P_REST = "it comes to rest with something else than what is wanted";
 static const char *const P_ROUND = "it never comes to rest";
 static const char *const P_SHOWN = "a refusal that nobody is shown";
+static const char *const P_DRAWS = "the bridge hands over frames that nobody routes";
 static const char *const P_CRASH = "vrrpd crashes";
 static const char *const P_TWICE = "two elections have one device, or vrrpd one election twice";
 
@@ -1539,6 +1540,18 @@ static void check_rest(const struct world *w, bool later)
 				breaks(P_SILENT);
 }
 
+/* Whether the bridge hands over what is sent to the MAC, and it is dropped or not taken */
+static bool draws(const struct world *w, const struct commit *c, uint32_t mac)
+{
+	bool routes = whole(w, mac, 0);
+
+	for (uint32_t e = 0; e < ELECTS; e++)
+		for (unsigned int l = 0; c->want[e].on && l < c->want[e].n; l++)
+			routes = routes ||
+				 (c->want[e].standby && c->want[e].leg[l].mac.octet[5] == mac);
+	return w->mac[mac].entry && (w->mac[mac].filter || !routes);
+}
+
 /* Nothing comes any more by itself: what is there has to be what is wanted */
 static void check_end(const struct world *w)
 {
@@ -1585,6 +1598,9 @@ static void check_end(const struct world *w)
 		if (!dev && w->dev[i].mac && (w->dev[i].held || w->dev[i].addr || w->dev[i].made))
 			all = false;
 	}
+	for (uint32_t m = 1; m <= SLOTS && w->zebra == RUNS && !w->lost; m++)
+		if (walk->refuse != REFUSE_ENTRY_OUT && draws(w, c, m))
+			breaks(P_DRAWS);
 	if (all)
 		return;
 	if (walk->refuse <= REFUSE_ONCE)
@@ -2071,7 +2087,16 @@ static const struct walk refused[] = {
 	  .kinds = F_STOP | F_KILL | F_FLAP | F_HAND,
 	  .empty = true,
 	  .commit = { &c_none, &c_group } },
+	{ .n_commit = 3,
+	  .commits = 1,
+	  .all_commits = 2,
+	  .faults = 1,
+	  .at_rest = true,
+	  .kinds = F_FLAP | F_HAND,
+	  .commit = { &c_none, &c_standby, &c_set } },
 };
+
+static const char *const refused_names[] = { "a gateway", "a group", "a backup that routes" };
 
 /* ---- a rule left out ---- */
 
@@ -2152,9 +2177,9 @@ static const struct {
 static struct walk one;
 
 /* A device of the operator's, or one that zebra makes */
-static const struct walk *walk_ever(enum refusals refuse, bool group)
+static const struct walk *walk_ever(enum refusals refuse, unsigned int of)
 {
-	one = refused[group];
+	one = refused[of];
 	one.name = for_ever[refuse - REFUSE_HOLD].name;
 	one.refuse = refuse;
 	return &one;
@@ -2214,17 +2239,19 @@ int main(int argc, char **argv)
 		r = walk_all();
 		ok = report(walk->name, &r) && ok;
 	}
-	for (unsigned int i = 0; i < 2 * array_size(for_ever) && only < 0 && plant < 0; i++) {
+	for (unsigned int i = 0;
+	     i < array_size(refused) * array_size(for_ever) && only < 0 && plant < 0; i++) {
+		const unsigned int of = i % array_size(refused);
 		struct result r;
 		char what[96];
 
 		/* zebra makes and deletes no device of a gateway */
-		if (for_ever[i / 2].refuse >= REFUSE_MAKE && i % 2 == 0)
+		if (for_ever[i / array_size(refused)].refuse >= REFUSE_MAKE && of != 1)
 			continue;
 
-		walk = walk_ever(for_ever[i / 2].refuse, i % 2);
+		walk = walk_ever(for_ever[i / array_size(refused)].refuse, of);
 		snprintfrr(what, sizeof(what), "%s refused for ever, %s", walk->name,
-			   i % 2 ? "a group" : "a gateway");
+			   refused_names[of]);
 		r = walk_all();
 		ok = report(what, &r) && ok;
 	}
@@ -2233,7 +2260,7 @@ int main(int argc, char **argv)
 		if (plant >= 0 && (int)i != plant)
 			continue;
 		if (without[i].walk == W_EVER)
-			walk = walk_ever(without[i].faults, false);
+			walk = walk_ever(without[i].faults, 0);
 		else {
 			one = walks[without[i].walk];
 			one.faults = without[i].faults ?: one.faults;
