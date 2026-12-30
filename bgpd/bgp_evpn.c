@@ -58,7 +58,7 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
-#include "bgpd/bgp_policy_object.h"
+#include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -2552,39 +2552,19 @@ static void type5_settle(struct type5_ask *ask, bool wanted)
 }
 
 /*
- * The export map of the family. Its set clauses make members of its copy of
- * the attribute that no one else holds: interned, they belong to the interned
- * attribute, which goes with the question. To its match clauses a route without
- * a path is one that this node originates, as a network is.
+ * export-policy of the family. What it makes is interned and goes with the
+ * question. To its conditions a route without a path is one that this node
+ * originates, as a network is.
  */
 static bool type5_map_denies(void *arg)
 {
 	struct type5_ask *ask = arg;
-	struct route_map *map = bgp_rmap_map(&ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST]);
-	struct bgp_path_info_extra_type5 made = { .from_path = ask->source != NULL };
-	struct bgp_policy_object asked;
+	const struct policy_chain *chain =
+		bgp_rmap_chain(&ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST]);
 
-	if (!map)
-		return false;
-	bgp_policy_object_make(&asked, ask->source_dest, ask->source,
-			       ask->source ? ask->source->peer : ask->bgp_vrf->peer_self, NULL,
-			       type5_attr_base(ask));
-	bgp_attr_evpn_disown(&asked.attr);
-	if (!ask->source) {
-		asked.path.type = ZEBRA_ROUTE_BGP;
-		asked.path.sub_type = BGP_ROUTE_STATIC;
-	}
-	/* to its set clauses the path is an IP prefix route */
-	asked.evpn.type5 = &made;
-	asked.extra.evpn = &asked.evpn;
-	RESET_FLAG(asked.attr.rmap_change_flags);
-	if (route_map_apply(map, ask->p, &asked.path) == RMAP_DENYMATCH) {
-		bgp_policy_object_drop(&asked);
-		return true;
-	}
-	/* the interned attribute takes over what the map made */
-	ask->mapped = bgp_attr_intern(&asked.attr);
-	return false;
+	return chain && !bgp_policy_ask_tenant_export(chain, ask->afi, SAFI_UNICAST, ask->bgp_vrf,
+						      ask->p, ask->source_dest, ask->source,
+						      type5_attr_base(ask), &ask->mapped);
 }
 
 /*
@@ -2651,7 +2631,7 @@ static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *des
 			    struct bgp_path_info *only, bool setting,
 			    const struct bgp_path_info *mark_taken)
 {
-	bool map = bgp_rmap_map(&bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST]);
+	bool map = bgp_rmap_chain(&bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST]);
 	struct bgp *bgp_evpn = bgp_evpn_tenant_transport(bgp_vrf);
 	struct bgp_evpn_type5_facts family, facts;
 	struct bgp_path_info *pi;
@@ -2750,13 +2730,13 @@ static bool type5_unsourced_there(const struct type5_ask *ask)
 }
 
 /*
- * The map takes a default route away that originate-default-route asks for, two
+ * The policy takes a default route away that originate-default-route asks for, two
  * settings that say the opposite: told at each question, so at each commit that
  * touches one of them.
  */
 static void type5_default_denied_log(const struct type5_ask *ask)
 {
-	zlog_warn("VRF %s: originate-default-route is enabled, but export-route-map %s denies %pFX: no IP prefix route is advertised for it",
+	zlog_warn("VRF %s: originate-default-route is enabled, but export-policy %s rejects %pFX: no IP prefix route is advertised for it",
 		  ask->bgp_vrf->name_pretty,
 		  ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST].name, ask->p);
 }

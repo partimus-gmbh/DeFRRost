@@ -299,7 +299,7 @@ void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst,
 		bgp_vpn_policy_get(bgp, afi, &cur);
 		vpn_want_of(vpn, &want, rts, rd_pretty, sizeof(rd_pretty), &cur,
 			    vrf_import_named(bgp, afi), source);
-		bgp_vpn_policy_apply(bgp, afi, &want, false, &out);
+		bgp_vpn_policy_apply(bgp, afi, &want, &out);
 		for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
 			if (rts[dir])
 				ecommunity_free(&rts[dir]);

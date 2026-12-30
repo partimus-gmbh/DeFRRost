@@ -39,7 +39,6 @@
 #include "memory.h"
 #include "prefix.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "vrf.h"
 #include "workqueue.h"
 
@@ -65,6 +64,7 @@
 #include "bgpd/bgp_vrf_import.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_vpn_import_inputs.h"
 
 #define PEER2	 "192.0.2.2"
@@ -79,7 +79,7 @@ static struct bgp *def, *red, *target[TARGETS];
 static struct prefix_rd rd, rd2, red_rd, def_rd;
 static struct prefix p, longer, outside, returned, network, red_route, def_net, def_route;
 static struct peer *red_peer;
-static struct route_map *other;
+static const char other[] = "OTHER";
 static int failed, bad;
 
 /* What the tree of the fixture has beside its fixed part. */
@@ -156,6 +156,14 @@ static bool planted_in_walk(enum fault_kind kind)
 	return planted(kind) && CHECK_FLAG(asked, 1U << fault->input);
 }
 
+/* The state of a policy's map: does it read the inputs, and where. */
+enum map_state { NO_MAP, READS_NOTHING, READS_IT, CALLS_IT, MAP_STATES };
+
+static const char *const map_state_names[MAP_STATES] = { "no map", "a map without the clauses",
+							 "a map with them",
+							 "a map that calls one" };
+static const char *const map_of[MAP_STATES] = { NULL, other, "READS-ALL", "CALLS" };
+
 /* What an event is writing, and what was there: for the question before the write. */
 static struct {
 	struct peer *peer;
@@ -229,16 +237,15 @@ void __wrap_vpn_leak_map_input_changed(enum bgp_vpn_map_input input)
 
 bool __wrap_vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input)
 {
-	const struct route_map *map =
-		bgp_rmap_map(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN]);
+	const char *name = bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name;
 
-	if (planted(CALLED_MAP) && map && map->head && map->head->nextrm)
+	if (planted(CALLED_MAP) && name && strmatch(name, map_of[CALLS_IT]))
 		return false;
 	return __real_vpn_leak_import_reads(bgp, afi, input);
 }
 
 unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
-					 const struct bgp_vpn_policy_want *want, bool note_missing,
+					 const struct bgp_vpn_policy_want *want,
 					 struct bgp_cfg_out *out)
 {
 	struct bgp_vpn_policy_want with = *want;
@@ -247,7 +254,7 @@ unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
 		if (!with.rmap_name[dir])
 			with.rmap_name[dir] = bgp->vpn_policy[afi].rmap[dir].name;
-	return __real_bgp_vpn_policy_apply(bgp, afi, &with, note_missing, out);
+	return __real_bgp_vpn_policy_apply(bgp, afi, &with, out);
 }
 
 bool __wrap_vpn_leak_copy_forwards(struct bgp_path_info *copy)
@@ -584,24 +591,9 @@ static uint64_t bandwidth(const struct bgp_path_info *pi)
 	return bw;
 }
 
-static struct route_map *map_new(const char *name, const char *match, const char *match_arg,
-				 const char *set, const char *set_arg)
+static void policy(enum target to, const char *name)
 {
-	struct route_map *map = route_map_get(name);
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
-
-	if (match)
-		assert(route_map_add_match(index, match, match_arg, RMAP_EVENT_MATCH_ADDED) ==
-		       RMAP_COMPILE_SUCCESS);
-	if (set)
-		assert(route_map_add_set(index, set, set_arg) == RMAP_COMPILE_SUCCESS);
-	return map;
-}
-
-static void policy(enum target to, struct route_map *map)
-{
-	bgp_rmap_bind(&target[to]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-		      map ? map->name : NULL);
+	bgp_rmap_bind(&target[to]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], name);
 }
 
 /* The state every case starts in and leaves. */
@@ -628,37 +620,16 @@ enum validator { OF_DEFAULT, OF_RED, VALIDATORS };
 
 static bool invalid[VALIDATORS];
 
-/* The match of the rpki module, for the validators above. */
-static enum route_map_cmd_result_t rpki_match(void *rule, const struct prefix *prefix, void *object)
+/* The answer of the rpki module, by the validators above. */
+static int rpki_answer(struct peer *peer, struct attr *attr, const struct prefix *prefix)
 {
-	const struct bgp *bgp = bgp_path_rpki_bgp(object);
+	const struct bgp *bgp = peer->bgp;
 
 	return prefix_match(&covers, prefix) && ((bgp == def && invalid[OF_DEFAULT]) ||
 						 (bgp == red && invalid[OF_RED]))
-		       ? RMAP_MATCH
-		       : RMAP_NOMATCH;
+		       ? RPKI_INVALID
+		       : RPKI_NOTFOUND;
 }
-
-static void *rpki_match_compile(const char *arg)
-{
-	return XSTRDUP(MTYPE_TMP, arg);
-}
-
-static void rpki_match_free(void *rule)
-{
-	XFREE(MTYPE_TMP, rule);
-}
-
-static const struct route_map_rule_cmd rpki_match_cmd = { "rpki", rpki_match, rpki_match_compile,
-							  rpki_match_free };
-
-/* The state of a policy's map: does it read the inputs, and where. */
-enum map_state { NO_MAP, READS_NOTHING, READS_IT, CALLS_IT, MAP_STATES };
-
-static const char *const map_state_names[MAP_STATES] = { "no map", "a map without the clauses",
-							 "a map with them",
-							 "a map that calls one" };
-static struct route_map *map_of[MAP_STATES];
 
 /* What the program set, of vrf default and of RED: the inputs, by the policy peer's instance. */
 static struct {
@@ -1244,10 +1215,8 @@ static void matrix_run(const struct event_kind *first, const struct event_kind *
 	fault = NULL;
 	inputs_start(from);
 	policy(READS, map_of[import_map]);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
-		      map_of[export_map] ? map_of[export_map]->name : NULL);
-	bgp_rmap_bind(&def->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
-		      map_of[export_map] ? map_of[export_map]->name : NULL);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map_of[export_map]);
+	bgp_rmap_bind(&def->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map_of[export_map]);
 	vpn_leak_from_vrf_update_all(def, red, AFI_IP);
 	vpn_leak_from_vrf_update_all(def, def, AFI_IP);
 	import_all_again();
@@ -1364,24 +1333,15 @@ static void matrix_cases(void)
 		{ CALLED_MAP, 0, "a called map reads nothing" },
 		{ PATHS_OWN_PEER, 0, "the validator of the path's own peer" },
 	};
-	struct route_map_index *index;
+	char rpki[80];
 	unsigned int runs, found = 0;
 	size_t r;
 
-	route_map_install_match(&rpki_match_cmd);
-	map_of[READS_NOTHING] = other;
-	map_of[READS_IT] = route_map_get("READS-ALL");
-	index = route_map_index_get(map_of[READS_IT], RMAP_DENY, 10);
-	assert(route_map_add_match(index, "rpki", "invalid", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
-	index = route_map_index_get(map_of[READS_IT], RMAP_DENY, 20);
-	assert(route_map_add_match(index, "peer", "GOLD", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
-	index = route_map_index_get(map_of[READS_IT], RMAP_PERMIT, 30);
-	assert(route_map_add_set(index, "local-preference", "+10") == RMAP_COMPILE_SUCCESS);
-	map_of[CALLS_IT] = route_map_get("CALLS");
-	index = route_map_index_get(map_of[CALLS_IT], RMAP_PERMIT, 10);
-	index->nextrm = XSTRDUP(MTYPE_ROUTE_MAP_NAME, "READS-ALL");
+	hook_register(bgp_rpki_prefix_status, rpki_answer);
+	snprintfrr(rpki, sizeof(rpki),
+		   "reject rpki %d reject group GOLD accept add-local-preference 10", RPKI_INVALID);
+	policy_put("READS-ALL", rpki);
+	policy_put("CALLS", "accept call READS-ALL");
 
 	label_reserved(red);
 	loopback(true);
@@ -1432,21 +1392,6 @@ static uint32_t preference(const struct bgp_path_info *pi)
 }
 
 /* A map that wants the mark takes the route when it has it. */
-static struct route_map *map_of_marked(void)
-{
-	struct community_list_value value = {
-		.seq = COMMUNITY_SEQ_NUMBER_AUTO,
-		.direct = COMMUNITY_PERMIT,
-	};
-	struct community *com = community_new();
-
-	community_add_val(com, COMMUNITY_LLGR_STALE);
-	value.value = com;
-	community_list_replace(COMMUNITY_LIST_MASTER, "MARKED", COMMUNITY_LIST_STANDARD, &value, 1);
-	assert(!value.ret);
-	return map_new("ONLY-MARKED", "community", "MARKED", NULL, NULL);
-}
-
 /*
  * The routes of peer2 become long-lived stale. READS wants marked routes
  * alone: it takes the route that it refused.
@@ -1454,9 +1399,10 @@ static struct route_map *map_of_marked(void)
 static void stale_case(void)
 {
 	struct peer *peer2 = peer_of(PEER2), *peer3 = peer_of(PEER3);
-	struct route_map *map = map_of_marked();
 
-	policy(READS, map);
+	policy_put_communities("MARKED", "llgr-stale");
+	policy_put("ONLY-MARKED", "accept communities MARKED");
+	policy(READS, "ONLY-MARKED");
 	receive(peer2, 0);
 	receive(peer3, 0);
 	run_queues();
@@ -1472,18 +1418,17 @@ static void stale_case(void)
 	check(!import(READS, peer3), "nor is it where the mark is wanted");
 	end_case("a neighbor's routes become long-lived stale");
 	restart();
-	route_map_delete(map);
-	community_list_replace(COMMUNITY_LIST_MASTER, "MARKED", COMMUNITY_LIST_STANDARD, NULL, 0);
+	policy_gone("ONLY-MARKED");
 }
 
 /* The group of peer2 before and after a commit, and whether ONLY-GOLD takes its route then. */
 static void group_case(const char *name, const char *before, const char *after, bool want)
 {
-	struct route_map *map = map_new("ONLY-GOLD", "peer", "GOLD", NULL, NULL);
 	struct peer *peer2 = peer_of(PEER2);
 
+	policy_put("ONLY-GOLD", "accept group GOLD");
 	policy(PLAIN, other);
-	policy(READS, map);
+	policy(READS, "ONLY-GOLD");
 	group2 = before;
 	tree_apply();
 	receive(peer2, 0);
@@ -1498,16 +1443,16 @@ static void group_case(const char *name, const char *before, const char *after, 
 	check(!!import(PLAIN, peer2), "an import whose map reads no group stays");
 	end_case(name);
 	restart();
-	route_map_delete(map);
+	policy_gone("ONLY-GOLD");
 }
 
 /* The default local preference before and after a commit, 0 for not set. */
 static void local_pref_case(const char *name, uint32_t before, uint32_t after)
 {
-	struct route_map *map = map_new("PREFER", NULL, NULL, "local-preference", "+10");
 	struct peer *peer2 = peer_of(PEER2);
 
-	policy(READS, map);
+	policy_put("PREFER", "accept add-local-preference 10");
+	policy(READS, "PREFER");
 	local_pref = before;
 	tree_apply();
 	receive(peer2, 0);
@@ -1523,16 +1468,16 @@ static void local_pref_case(const char *name, uint32_t before, uint32_t after)
 	check(!!import(PLAIN, peer2), "an import without a map stays");
 	end_case(name);
 	restart();
-	route_map_delete(map);
+	policy_gone("PREFER");
 }
 
 /* Both inputs of one map change in one commit. */
 static void one_commit_case(void)
 {
-	struct route_map *map = map_new("GOLD-PREFER", "peer", "GOLD", "local-preference", "+10");
 	struct peer *peer2 = peer_of(PEER2);
 
-	policy(READS, map);
+	policy_put("GOLD-PREFER", "accept group GOLD add-local-preference 10");
+	policy(READS, "GOLD-PREFER");
 	receive(peer2, 0);
 	run_queues();
 	check(!import(READS, peer2), "before: no import");
@@ -1544,7 +1489,7 @@ static void one_commit_case(void)
 	check(preference(import(READS, peer2)) == 210, "imported with both values of now");
 	end_case("the group and the default local preference in one commit");
 	restart();
-	route_map_delete(map);
+	policy_gone("GOLD-PREFER");
 }
 
 /*
@@ -1555,14 +1500,13 @@ static void one_commit_case(void)
  */
 static void selection_case(void)
 {
-	struct route_map *map = map_new("SHARE", NULL, NULL, "extcommunity bandwidth",
-					"num-multipaths");
 	struct peer *peer2 = peer_of(PEER2), *peer3 = peer_of(PEER3);
 
+	policy_put("SHARE", "accept set-bandwidth multipaths");
 	/* a path is selected only while its neighbor has a session */
 	peer2->connection->status = Established;
 	peer3->connection->status = Established;
-	policy(READS, map);
+	policy(READS, "SHARE");
 	receive(peer2, 20);
 	check(import(READS, peer2) && !bandwidth(import(READS, peer2)),
 	      "a route that is not selected has no bandwidth");
@@ -1588,7 +1532,7 @@ static void selection_case(void)
 	peer2->connection->status = Idle;
 	peer3->connection->status = Idle;
 	restart();
-	route_map_delete(map);
+	policy_gone("SHARE");
 }
 
 /* The loopback of the default VRF is down: which copies need it. */
@@ -1658,8 +1602,7 @@ static void label_case(void)
 	loopback(true);
 	def_imports = true;
 	export_default();
-	bgp_rmap_bind(&def->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-		      map_of[READS_IT] ? map_of[READS_IT]->name : NULL);
+	bgp_rmap_bind(&def->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map_of[READS_IT]);
 	vpn_leak_hold_take();
 	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, def);
 	vpn_leak_hold_release();
@@ -1730,8 +1673,7 @@ static void answer_case(const char *name, struct bgp *from, struct peer *sender,
 
 	label_reserved(from);
 	receive_unicast(sender, prefix);
-	bgp_rmap_bind(&from->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
-		      map_of[READS_IT] ? map_of[READS_IT]->name : NULL);
+	bgp_rmap_bind(&from->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map_of[READS_IT]);
 	vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);
 	run_queues();
 	check(is_valid(export_of(from, its, prefix)), "before: the export is valid");
@@ -1806,7 +1748,7 @@ int main(void)
 	assert(str2prefix("10.5.0.0/24", &def_net));
 	assert(str2prefix("10.1.8.0/24", &def_route));
 	assert(str2prefix("10.2.0.0/24", &outside));
-	other = map_new("OTHER", NULL, NULL, "weight", "7");
+	policy_put(other, "accept set-weight 7");
 
 	matrix_cases();
 	stale_case();

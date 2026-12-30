@@ -77,7 +77,7 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * the changed fields written (an RD between the two calls of the hook
  * bgp_route_distinguisher_update; the label that goes released, the manual
  * or the automatic one; a route-map looked up, and when there is none and
- * note_missing, "The route-map 'NAME' does not exist." to out), a manual
+ * "The route-map 'NAME' does not exist." to out), a manual
  * label reserved (bgp_vpn_label_reserve(), bgp_vpn_label.h), then
  * vpn_leak_postchange() for each changed direction that is not switched
  * off by this transition. The prune of the release is noted by the
@@ -91,7 +91,7 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * once for the families of the instance (vpn_leak_hold_note_snmp()).
  */
 extern unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
-					 const struct bgp_vpn_policy_want *want, bool note_missing,
+					 const struct bgp_vpn_policy_want *want,
 					 struct bgp_cfg_out *out);
 /*
  * The SNMP statistics of a VRF exist while it leaks to or from the VPN

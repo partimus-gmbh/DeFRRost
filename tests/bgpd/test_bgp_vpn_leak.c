@@ -36,7 +36,6 @@
 #include "json.h"
 #include "prefix.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "srv6.h"
 #include "workqueue.h"
 #include "sockunion.h"
@@ -77,6 +76,7 @@
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_vpn_leak.h"
 
 #define FAKE_VRF_ID 4242
@@ -255,7 +255,7 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 }
 
 unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
-					 const struct bgp_vpn_policy_want *want, bool note_missing,
+					 const struct bgp_vpn_policy_want *want,
 					 struct bgp_cfg_out *out)
 {
 	struct bgp_vpn_policy_want with = *want;
@@ -264,7 +264,7 @@ unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
 		if (!with.rmap_name[dir])
 			with.rmap_name[dir] = bgp->vpn_policy[afi].rmap[dir].name;
-	return __real_bgp_vpn_policy_apply(bgp, afi, &with, note_missing, out);
+	return __real_bgp_vpn_policy_apply(bgp, afi, &with, out);
 }
 
 /* The callback of the last request for RED's IPv4 export label, NULL for none. */
@@ -667,23 +667,17 @@ static void prune_one_source_case(void)
  */
 static void prune_import_map_case(void)
 {
-	struct route_map *map = route_map_get("BLUE-IMPORTS");
-
-	route_map_index_get(map, RMAP_PERMIT, 10);
+	policy_put("BLUE-IMPORTS", "accept");
 	retain = false;
 	leak[I_BLUE] = IMPORT_RT(RT(9)) "," IMPORT_ON;
 	tree_setup();
-	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], "BLUE-IMPORTS");
 	blue->vrf_id = FAKE_VRF_ID;
 
 	probe_call("the import map of BLUE goes");
 	probe_session(NULL, NULL, 0, NULL);
 	probe_set_running(true);
-	vpn_leak_hold_take();
-	policy_hold_begin();
-	route_map_delete(map);
-	policy_hold_end(NULL, running_config->dnode);
-	vpn_leak_hold_release();
+	policy_ends("BLUE-IMPORTS");
 	probe_set_running(false);
 	probe_due("after it", "the prune of the VPN table", calls_of(0, "vpn_leak_no_retain", def),
 		  1);
@@ -1564,20 +1558,16 @@ static bool waiting_for_label(const char *prefix)
 
 static void source_wait_case(void)
 {
-	struct route_map *map = route_map_get("RED-EXPORT");
-	struct route_map_index *deny = route_map_index_get(map, RMAP_DENY, 10);
 	struct bgp_path_info *network, *redist;
 	struct bgp_dest *dest;
 	struct attr attr;
 	struct prefix p;
 
-	assert(route_map_add_match(deny, "origin", "incomplete", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
-	route_map_index_get(map, RMAP_PERMIT, 20);
+	policy_put("RED-EXPORT", "reject origin incomplete accept");
 	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], "RED-EXPORT");
 	unicast[I_RED] = NETWORKS(NETWORK("10.14.1.0/24"));
 	tree_setup();
 	network = red_path("10.14.1.0/24", BGP_ROUTE_STATIC);
@@ -2478,7 +2468,7 @@ static struct bgp_path_info *seq_source(unsigned int n)
 	return NULL;
 }
 
-static void seq_event(struct route_map *deny, unsigned int ev)
+static void seq_event(const char *deny, unsigned int ev)
 {
 	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
 	struct bgp_path_info *pi;
@@ -2522,7 +2512,7 @@ static void seq_event(struct route_map *deny, unsigned int ev)
 	case 7:
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
 		bgp_rmap_bind(&policy->rmap[BGP_VPN_POLICY_DIR_TOVPN],
-			      policy->rmap[BGP_VPN_POLICY_DIR_TOVPN].name ? NULL : deny->name);
+			      policy->rmap[BGP_VPN_POLICY_DIR_TOVPN].name ? NULL : deny);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
 		return;
 	case 8:
@@ -2603,11 +2593,11 @@ static void seq_end(void)
 
 static void oracle_sequences(void)
 {
-	struct route_map *deny = route_map_get("RED-DENY");
+	static const char deny[] = "RED-DENY";
 	unsigned int seed = 20261221, failed = 0;
 	char after[64];
 
-	route_map_index_get(deny, RMAP_DENY, 10);
+	policy_put(deny, "reject");
 	printf("the oracle: seed %u\n", seed);
 	srandom(seed);
 	seq_tree_reset();
@@ -2642,40 +2632,27 @@ static void oracle_sequences(void)
 	probe_end_case("the oracle", "200 seeded sequences");
 }
 
-/*
- * The match of the rpki module, by a stand-in: a validator says invalid of
- * every prefix or of none.
- */
+/* What the rpki module answers: a validator says invalid of every prefix or of none. */
 static bool rpki_def_invalid, rpki_red_invalid;
 
-static enum route_map_cmd_result_t rpki_match(void *rule, const struct prefix *prefix, void *object)
+static int rpki_answer(struct peer *peer, struct attr *attr, const struct prefix *prefix)
 {
-	const struct bgp *bgp = bgp_path_rpki_bgp(object);
-
-	return (bgp == def && rpki_def_invalid) || (bgp == red && rpki_red_invalid) ? RMAP_MATCH
-										    : RMAP_NOMATCH;
+	return (peer->bgp == def && rpki_def_invalid) || (peer->bgp == red && rpki_red_invalid)
+		       ? RPKI_INVALID
+		       : RPKI_NOTFOUND;
 }
 
-static void *rpki_match_compile(const char *arg)
-{
-	return XSTRDUP(MTYPE_TMP, arg);
-}
-
-static void rpki_match_free(void *rule)
-{
-	XFREE(MTYPE_TMP, rule);
-}
-
-static const struct route_map_rule_cmd rpki_match_cmd = { "rpki", rpki_match, rpki_match_compile,
-							  rpki_match_free };
-
-static void rpki_match_install(void)
+/* The policy name refuses what a validator says is invalid. */
+static void rpki_policy(const char *name)
 {
 	static bool installed;
+	char text[32];
 
 	if (!installed)
-		route_map_install_match(&rpki_match_cmd);
+		hook_register(bgp_rpki_prefix_status, rpki_answer);
 	installed = true;
+	snprintfrr(text, sizeof(text), "reject rpki %d accept", RPKI_INVALID);
+	policy_put(name, text);
 }
 
 /*
@@ -2762,7 +2739,8 @@ static struct {
 } imp;
 
 static struct bgp *imp_purple;
-static struct route_map *imp_maps[5];
+static const char *const imp_maps[] = { NULL, "PURPLE-DENY", "PURPLE-PERMIT", "PURPLE-NOT-INVALID",
+					"PURPLE-NOT-GOLD" };
 static struct prefix imp_p;
 static struct prefix_rd imp_rd;
 /* the imports compared, so a run that compares none shows */
@@ -3282,7 +3260,7 @@ static void imp_event(unsigned int ev)
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
 		imp.purple_map = (imp.purple_map + 1 + n) % 5;
 		bgp_rmap_bind(&imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-			      imp_maps[imp.purple_map] ? imp_maps[imp.purple_map]->name : NULL);
+			      imp_maps[imp.purple_map]);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
 		return;
 	case 12:
@@ -3424,25 +3402,13 @@ static unsigned int imp_flagged_wanted(void)
 
 static void import_sequences(void)
 {
-	static const char *const map_names[] = { NULL, "PURPLE-DENY", "PURPLE-PERMIT",
-						 "PURPLE-NOT-INVALID", "PURPLE-NOT-GOLD" };
-	static const enum route_map_type map_types[] = { 0, RMAP_DENY, RMAP_PERMIT, RMAP_DENY,
-							 RMAP_DENY };
 	unsigned int seed = 20261222, failed = 0, kept = 0;
 	char after[80];
 
-	for (unsigned int i = 1; i < array_size(imp_maps); i++) {
-		imp_maps[i] = route_map_get(map_names[i]);
-		route_map_index_get(imp_maps[i], map_types[i], 10);
-	}
-	rpki_match_install();
-	assert(route_map_add_match(route_map_index_get(imp_maps[3], RMAP_DENY, 10), "rpki",
-				   "invalid", RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-	route_map_index_get(imp_maps[3], RMAP_PERMIT, 20);
-	assert(route_map_add_match(route_map_index_get(imp_maps[4], RMAP_DENY, 10), "peer", "GOLD",
-				   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(route_map_index_get(imp_maps[4], RMAP_PERMIT, 20),
-				 "local-preference", "+10") == RMAP_COMPILE_SUCCESS);
+	policy_put(imp_maps[1], "reject");
+	policy_put(imp_maps[2], "accept");
+	rpki_policy(imp_maps[3]);
+	policy_put(imp_maps[4], "reject group GOLD accept add-local-preference 10");
 	assert(str2prefix("10.21.2.0/24", &imp_p) && str2prefix_rd("65001:7", &imp_rd));
 	made[I_PURPLE] = true;
 	made[I_ORANGE] = false;
@@ -3466,7 +3432,7 @@ static void import_sequences(void)
 		imp.purple = n % 2;
 		imp.purple_map = n % 2 ? 4 : 0;
 		bgp_rmap_bind(&imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-			      imp_maps[imp.purple_map] ? imp_maps[imp.purple_map]->name : NULL);
+			      imp_maps[imp.purple_map]);
 		export_walks = import_walks = true;
 		red->vrf_id = FAKE_VRF_ID;
 		blue->vrf_id = FAKE_VRF_ID + 1;
@@ -3562,8 +3528,7 @@ static void refused_import_case(void)
  */
 static void import_aspath_case(void)
 {
-	struct route_map *map = route_map_get("PURPLE-IMPORT-AS");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char policy[] = "PURPLE-IMPORT-AS";
 	struct bgp_path_info *pi, *copy, *import;
 	struct prefix_rd *rd;
 	struct bgp *purple;
@@ -3581,7 +3546,7 @@ static void import_aspath_case(void)
 	assert(copy);
 	rd = (struct prefix_rd *)bgp_dest_rd(copy->net);
 	assert(rd && str2prefix("10.18.1.0/24", &own_p));
-	assert(route_map_add_set(index, "as-path prepend", "65030") == RMAP_COMPILE_SUCCESS);
+	policy_put(policy, "accept prepend 65030");
 
 	probe_call("RED's network imported by PURPLE without a map, then again");
 	vpn_leak_to_vrf_update(def, copy, rd, NULL);
@@ -3598,7 +3563,7 @@ static void import_aspath_case(void)
 		  copy->attr->aspath->refcnt > 0, true);
 	probe_end_case("the AS path of an import", "another AS, no import map");
 
-	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], policy);
 	probe_call("RED's network imported by PURPLE through a map that prepends, then again");
 	vpn_leak_to_vrf_update(def, copy, rd, NULL);
 	run_queues();
@@ -3613,7 +3578,6 @@ static void import_aspath_case(void)
 	probe_end_case("the AS path of an import", "another AS, the import map prepends");
 
 	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
-	route_map_index_delete(index, 0);
 	red_end();
 	purple = bgp_lookup_by_name("PURPLE");
 	if (purple)
@@ -4005,23 +3969,12 @@ static void rt_of_rd_case(void)
  */
 static void export_map_rt_case(void)
 {
-	struct community_list_value rt9 = {
-		.seq = COMMUNITY_SEQ_NUMBER_AUTO,
-		.direct = COMMUNITY_PERMIT,
-		.value = ecommunity_str2com("65001:9", ECOMMUNITY_ROUTE_TARGET, 0),
-	};
-	struct route_map *map = route_map_get("RED-EXPORT-EC");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char policy[] = "RED-EXPORT-EC";
 	struct bgp_path_info *pi = red_network_exported("10.17.1.0/24");
 
-	assert(pi && rt9.value);
-	community_list_replace(EXTCOMMUNITY_LIST_MASTER, "RED-RT9", EXTCOMMUNITY_LIST_STANDARD,
-			       &rt9, 1);
-	assert(rt9.ret == 0);
-	assert(route_map_add_set(index, "extcommunity soo", "65001:6") == RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(index, "extended-comm-list", "RED-RT9 delete") ==
-	       RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
+	assert(pi);
+	policy_put(policy, "accept add-soo 65001:6 remove-rt 65001:9");
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], policy);
 
 	probe_call("RED's network exported through a map that deletes the route target");
 	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 1);
@@ -4034,9 +3987,6 @@ static void export_map_rt_case(void)
 	probe_end_case("the extended communities of an export", "the map deletes the route target");
 
 	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
-	route_map_index_delete(index, 0);
-	community_list_replace(EXTCOMMUNITY_LIST_MASTER, "RED-RT9", EXTCOMMUNITY_LIST_STANDARD,
-			       NULL, 0);
 	red_end();
 }
 
@@ -4046,14 +3996,13 @@ static void export_map_rt_case(void)
  */
 static void export_map_none_case(void)
 {
-	struct route_map *map = route_map_get("RED-EXPORT-EC");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char policy[] = "RED-EXPORT-EC";
 	struct bgp_path_info *pi = red_network_exported("10.17.2.0/24");
 	size_t lists;
 
 	assert(pi);
-	assert(route_map_add_set(index, "extcommunity", "none") == RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
+	policy_put(policy, "accept set-extended-community none");
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], policy);
 	vpn_leak_from_vrf_update(def, red, pi);
 	run_queues();
 
@@ -4068,7 +4017,6 @@ static void export_map_none_case(void)
 	probe_end_case("the extended communities of an export", "the map sets none");
 
 	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
-	route_map_index_delete(index, 0);
 	red_end();
 }
 
@@ -4935,14 +4883,13 @@ static void next_hop_answer(struct bgp_nexthop_cache *bnc, uint32_t metric, uint
 
 static void next_hop_metric_case(void)
 {
-	struct route_map *map = route_map_get("RED-EXPORT-IGP");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char policy[] = "RED-EXPORT-IGP";
 	struct bgp_nexthop_cache *bnc;
 	struct bgp_path_info *pi;
 
-	assert(route_map_add_set(index, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	policy_put(policy, "accept set-metric igp");
 	red_with_neighbor();
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], policy);
 	pi = red_receive("10.23.1.0/24", NULL, NULL);
 	run_queues();
 	assert(pi && pi->nexthop && LIST_EMPTY(&pi->nexthop->peers));
@@ -4978,7 +4925,6 @@ static void next_hop_metric_case(void)
 	probe_due("after it", "the passes of the export", export_passes, 1);
 	probe_end_case("the metric of a next hop", "changed, no export map");
 
-	route_map_index_delete(index, 0);
 	red_withdraw("10.23.1.0/24");
 	red_end();
 }
@@ -5039,14 +4985,13 @@ static void next_hop_metric_network_case(void)
 
 static void next_hop_answered_away_case(void)
 {
-	struct route_map *map = route_map_get("RED-EXPORT-IGP");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char policy[] = "RED-EXPORT-IGP";
 	struct community *com = community_new();
 	struct bgp_nexthop_cache *bnc;
 	struct bgp_path_info *pi;
 
 	community_add_val(com, 0xfde90001);
-	assert(route_map_add_set(index, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	policy_put(policy, "accept set-metric igp");
 	leak[I_RED] = RED_LEAKS;
 	more[I_RED] = RED_EBGP_NEIGHBOR;
 	unicast[I_RED] = DAMPING_HISTORY;
@@ -5054,7 +4999,7 @@ static void next_hop_answered_away_case(void)
 	red->vrf_id = FAKE_VRF_ID;
 	red_peer = lookup(red, "192.0.2.9");
 	assert(red_peer && red_peer->sort == BGP_PEER_EBGP);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], policy);
 	pi = red_receive("10.25.1.0/24", NULL, NULL);
 	run_queues();
 	assert(pi && pi->nexthop && LIST_EMPTY(&pi->nexthop->peers));
@@ -5094,7 +5039,7 @@ static void next_hop_answered_away_case(void)
 	unicast[I_RED] = "";
 	tree_setup();
 	run_queues();
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], policy);
 
 	probe_call(
 		"no dampening, a path withdrawn, the metric to 40, another announcement before its reap");
@@ -5112,7 +5057,6 @@ static void next_hop_answered_away_case(void)
 	probe_end_case("a path back from its withdrawal", "before its reap, a new metric");
 
 	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
-	route_map_index_delete(index, 0);
 	red_withdraw("10.25.2.0/24");
 	red_end();
 }
@@ -5738,26 +5682,19 @@ static uint64_t rpki_all_changed(void)
 
 static void rpki_answer_case(void)
 {
-	struct route_map *map = route_map_get("RED-EXPORT-RPKI"), *plain, *calls;
-	struct route_map_index *deny = route_map_index_get(map, RMAP_DENY, 10);
-	struct route_map_index *call;
-	static char called[] = "RED-EXPORT-RPKI";
+	static const char policy[] = "RED-EXPORT-RPKI", plain[] = "RED-EXPORT-PLAIN",
+			  calls[] = "RED-EXPORT-CALLS";
 	struct type5_import im, blue_im;
 	struct bgp_path_info *network;
 
-	rpki_match_install();
-	assert(route_map_add_match(deny, "rpki", "invalid", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
-	route_map_index_get(map, RMAP_PERMIT, 20);
-	plain = route_map_get("RED-EXPORT-PLAIN");
-	route_map_index_get(plain, RMAP_PERMIT, 10);
-	calls = route_map_get("RED-EXPORT-CALLS");
-	call = route_map_index_get(calls, RMAP_PERMIT, 10);
+	rpki_policy(policy);
+	policy_put(plain, "accept");
+	policy_put(calls, "accept call RED-EXPORT-RPKI");
 
 	leak[I_BLUE] = RD(8) "," EXPORT_RT(RT(8)) "," LABEL_BLUE "," EXPORT_ON;
 	network = red_network_exported("10.24.2.0/24");
 	blue->vrf_id = FAKE_VRF_ID + 1;
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], policy);
 	im = type5_import_make(red, "10.24.1.0/24", "65001:3");
 	blue_im = type5_import_make(blue, "10.24.3.0/24", "65001:3");
 	vpn_leak_from_vrf_update(def, red, im.pi);
@@ -5804,8 +5741,7 @@ static void rpki_answer_case(void)
 	probe_end_case("an RPKI answer", "of the exporting instance");
 
 	probe_call("the base's validator says invalid, RED's export map calls the one that asks");
-	call->nextrm = called;
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], calls->name);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], calls);
 	rpki_def_invalid = true;
 	probe_due("after it", "the passes of the export", rpki_all_changed(), 2);
 	probe_due("after it", "the import's copy", red_copies(im.pi), 0);
@@ -5813,10 +5749,9 @@ static void rpki_answer_case(void)
 	rpki_all_changed();
 	probe_due("after its end", "the import's copy", red_copies(im.pi), 1);
 	probe_end_case("an RPKI answer", "read in a called map");
-	call->nextrm = NULL;
 
 	probe_call("the base's validator changes, RED's export map does not ask it");
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], plain->name);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], plain);
 	probe_due("after it", "the passes of the export", rpki_all_changed(), 0);
 	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	probe_due("after it, no export map", "the passes of the export", rpki_all_changed(), 0);
@@ -5824,7 +5759,6 @@ static void rpki_answer_case(void)
 
 	type5_import_end(blue, &blue_im);
 	type5_import_end(red, &im);
-	route_map_index_delete(deny, 0);
 	blue->vrf_id = VRF_UNKNOWN;
 	red_end();
 }
@@ -5841,39 +5775,33 @@ static void rpki_answer_case(void)
  */
 #define ONE_PATH_BW 125000
 
-static struct route_map *selection_map;
-static struct route_map_index *selection_index;
+static const char selection_policy[] = "RED-EXPORT-LB";
 
-/* RED's export map sets the link bandwidth to what ("num-multipaths", "cumulative"). */
+/* RED's export policy sets the link bandwidth to what ("multipaths", "cumulative"). */
 static void selection_map_set(const char *what)
 {
-	selection_map = route_map_get("RED-EXPORT-LB");
-	if (selection_index)
-		route_map_index_delete(selection_index, 0);
-	selection_index = route_map_index_get(selection_map, RMAP_PERMIT, 10);
-	assert(route_map_add_set(selection_index, "extcommunity bandwidth", what) ==
-	       RMAP_COMPILE_SUCCESS);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
-		      selection_map ? selection_map->name : NULL);
+	char text[48];
+
+	snprintfrr(text, sizeof(text), "accept set-bandwidth %s", what);
+	policy_put(selection_policy, text);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], selection_policy);
 }
 
 static void selection_map_end(void)
 {
 	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
-	route_map_index_delete(selection_index, 0);
-	selection_index = NULL;
 }
 
 /* A commit of RED's IPv4 unicast, its export map as it was. */
 static void red_unicast_commit(const char *members)
 {
-	struct route_map *map =
-		bgp_rmap_map(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN]);
+	struct bgp_rmap kept = {};
 
+	bgp_rmap_bind(&kept, red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN].name);
 	unicast[I_RED] = members;
 	tree_setup();
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
-		      map ? map->name : NULL);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], kept.name);
+	bgp_rmap_bind(&kept, NULL);
 }
 
 /* The processing of every instance, the sources it passes noted. */
@@ -5952,7 +5880,7 @@ static void export_selection_case(void)
 	leak[I_RED] = RED_LEAKS;
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
-	selection_map_set("num-multipaths");
+	selection_map_set("multipaths");
 	red_unicast_commit(SELECTION_NETWORK);
 	network = red_path("10.26.1.0/24", BGP_ROUTE_STATIC);
 	assert(network);
@@ -6088,7 +6016,7 @@ static void export_selection_multipath_case(void)
 	probe_end_case("the multipath of an exported prefix", "the bandwidth of a member");
 
 	probe_call("the map sets the bandwidth of the count, a third path");
-	selection_map_set("num-multipaths");
+	selection_map_set("multipaths");
 	vpn_leak_from_vrf_update(def, red, best);
 	probe_due("before it", "the bandwidth of the selected path's copy", copy_bandwidth(best),
 		  2 * ONE_PATH_BW);
@@ -6189,8 +6117,7 @@ static void export_selection_unchanged_case(void)
 /* more queue runs than any sequence that ends takes */
 #define RUNS_LIMIT 40
 
-static void reciprocal_setup(struct route_map *export, struct route_map *red_import,
-			     struct route_map *blue_import)
+static void reciprocal_setup(const char *export, const char *red_import, const char *blue_import)
 {
 	leak[I_RED] = RED_LEAKS;
 	leak[I_BLUE] = BLUE_LEAKS;
@@ -6199,14 +6126,10 @@ static void reciprocal_setup(struct route_map *export, struct route_map *red_imp
 	blue->vrf_id = FAKE_VRF_ID + 1;
 	unicast[I_RED] = unicast[I_BLUE] = NETWORKS(NETWORK(RECIPROCAL_PREFIX));
 	tree_setup();
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
-		      export ? export->name : NULL);
-	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
-		      export ? export->name : NULL);
-	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-		      red_import ? red_import->name : NULL);
-	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-		      blue_import ? blue_import->name : NULL);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], export);
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], export);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], red_import);
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], blue_import);
 }
 
 /* No export map reads the selection anymore: the queues run empty. */
@@ -6247,15 +6170,11 @@ static void bandwidth_given(struct bgp *bgp, struct bgp_path_info *pi, uint64_t 
  */
 static void reciprocal_imports_case(void)
 {
-	struct route_map *permit = route_map_get("RECIPROCAL-EXPORT");
-	struct route_map_index *permit_index = route_map_index_get(permit, RMAP_PERMIT, 10);
-	struct route_map *import = route_map_get("RECIPROCAL-IMPORT");
-	struct route_map_index *import_index = route_map_index_get(import, RMAP_PERMIT, 10);
+	static const char permit[] = "RECIPROCAL-EXPORT", import[] = "RECIPROCAL-IMPORT";
 	struct bgp_path_info *red_net, *blue_net;
 
-	assert(route_map_add_set(import_index, "weight", "1") == RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(import_index, "extcommunity bandwidth", "8") ==
-	       RMAP_COMPILE_SUCCESS);
+	policy_put(permit, "accept");
+	policy_put(import, "accept set-weight 1 set-bandwidth 8");
 	reciprocal_setup(permit, import, import);
 	red_net = path_in(red, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC);
 	blue_net = path_in(blue, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC);
@@ -6294,8 +6213,6 @@ static void reciprocal_imports_case(void)
 	probe_end_case("two VRFs that import each other's network", "nothing changed");
 
 	reciprocal_end();
-	route_map_index_delete(permit_index, 0);
-	route_map_index_delete(import_index, 0);
 }
 
 /*
@@ -6308,22 +6225,14 @@ static void reciprocal_imports_case(void)
  */
 static void contradicting_imports_case(void)
 {
-	struct route_map *with = route_map_get("IMPORT-WITH-BANDWIDTH");
-	struct route_map_index *with_deny = route_map_index_get(with, RMAP_DENY, 10);
-	struct route_map_index *with_permit = route_map_index_get(with, RMAP_PERMIT, 20);
-	struct route_map *without = route_map_get("IMPORT-WITHOUT-BANDWIDTH");
-	struct route_map_index *without_permit = route_map_index_get(without, RMAP_PERMIT, 10);
+	static const char with[] = "IMPORT-WITH-BANDWIDTH", without[] = "IMPORT-WITHOUT-BANDWIDTH";
 
-	assert(route_map_add_match(with_deny, "extcommunity-limit", "1", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(with_permit, "weight", "40000") == RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_match(without_permit, "extcommunity-limit", "1",
-				   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-	assert(route_map_add_set(without_permit, "weight", "40000") == RMAP_COMPILE_SUCCESS);
-	selection_map_set("num-multipaths");
+	policy_put(with, "reject max-extended-communities 1 accept set-weight 40000");
+	policy_put(without, "accept max-extended-communities 1 set-weight 40000");
+	selection_map_set("multipaths");
 
 	probe_call("RED imports a network only with a bandwidth, BLUE only without");
-	reciprocal_setup(selection_map, with, without);
+	reciprocal_setup(selection_policy, with, without);
 	vpn_leak_from_vrf_update(def, red, path_in(red, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC));
 	vpn_leak_from_vrf_update(def, blue, path_in(blue, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC));
 	probe_due("after it", "the queues still busy",
@@ -6332,9 +6241,6 @@ static void contradicting_imports_case(void)
 
 	selection_map_end();
 	reciprocal_end();
-	route_map_index_delete(with_deny, 0);
-	route_map_index_delete(with_permit, 0);
-	route_map_index_delete(without_permit, 0);
 }
 
 /*
@@ -6352,7 +6258,7 @@ static void export_selection_deferred_case(void)
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
 	table = red->rib[AFI_IP][SAFI_UNICAST];
-	selection_map_set("num-multipaths");
+	selection_map_set("multipaths");
 	redist = red_redistributed("10.26.3.0/24");
 	run_queues();
 	assert(is_selected(redist));
@@ -6394,7 +6300,7 @@ static void export_selection_cleared_case(void)
 	struct bgp_path_info *network, *pi;
 
 	red_with_neighbor();
-	selection_map_set("num-multipaths");
+	selection_map_set("multipaths");
 	session_up(red_peer, true);
 	pi = red_receive("10.26.4.0/24", NULL, NULL);
 	run_queues();
@@ -6440,7 +6346,7 @@ static void export_selection_upa_case(void)
 	struct bgp_path_info *pi;
 
 	red_with_neighbor();
-	selection_map_set("num-multipaths");
+	selection_map_set("multipaths");
 	session_up(red_peer, true);
 
 	probe_call("a UPA path selected");
@@ -6464,7 +6370,7 @@ static void export_selection_entry_case(void)
 	struct bgp_path_info *pi;
 
 	red_with_neighbor();
-	selection_map_set("num-multipaths");
+	selection_map_set("multipaths");
 	session_up(red_peer, true);
 	red_unicast_commit(NETWORKS(NETWORK("10.26.6.0/24")));
 	pi = red_receive("10.26.6.0/24", NULL, NULL);
@@ -6857,15 +6763,14 @@ static bool bandwidth_of_as(const struct bgp_path_info *pi, const char *as)
 
 static void static_route_peer_case(void)
 {
-	struct route_map *map = route_map_get("PURPLE-BANDWIDTH");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char policy[] = "PURPLE-BANDWIDTH";
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	struct bgp *purple;
 	struct attr attr;
 	struct bgp_attr_section section;
 
-	assert(route_map_add_set(index, "extcommunity bandwidth", "100") == RMAP_COMPILE_SUCCESS);
+	policy_put(policy, "accept set-bandwidth 100");
 	made[I_PURPLE] = true;
 	inst_as[I_PURPLE] = 65002;
 	leak[I_PURPLE] = IMPORT_RT(RT(1)) "," IMPORT_ON;
@@ -6873,7 +6778,7 @@ static void static_route_peer_case(void)
 	purple = bgp_lookup_by_name("PURPLE");
 	assert(purple);
 	purple->vrf_id = FAKE_VRF_ID + 1;
-	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], policy);
 	assert(str2prefix_rd("65001:1", &own_rd) && str2prefix("10.22.9.0/24", &own_p));
 
 	probe_call("a static VPN route imported at its receipt, then by the walk of PURPLE");
@@ -6903,7 +6808,6 @@ static void static_route_peer_case(void)
 	bgp_dest_unlock_node(dest);
 	run_queues();
 	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
-	route_map_index_delete(index, 0);
 	purple->vrf_id = VRF_UNKNOWN;
 	tree_reset();
 	run_queues();
@@ -6926,12 +6830,13 @@ static void static_route_peer_case(void)
 #define BLUE_LEAKS_NO_IMPORT                                                                      \
 	RD(8) "," EXPORT_RT(RT(1)) ",\"export-label\":108," EXPORT_ON "," IMPORT_RT(RT(9))
 
-static struct route_map *covering_map;
-static struct route_map_index *covering_deny, *covering_permit;
+static const char covering[] = "COVERING-DENY";
 
 /* RED's import map denies what has the MED denied. NULL: no map. */
 static void covering_setup(const char *blue_leaks, const char *blue_unicast, const char *denied)
 {
+	char text[32];
+
 	import_walks = export_walks = true;
 	leak[I_RED] = RED_LEAKS;
 	leak[I_BLUE] = blue_leaks;
@@ -6939,13 +6844,9 @@ static void covering_setup(const char *blue_leaks, const char *blue_unicast, con
 	red->vrf_id = FAKE_VRF_ID;
 	blue->vrf_id = FAKE_VRF_ID + 1;
 	if (denied) {
-		covering_map = route_map_get("COVERING-DENY");
-		covering_deny = route_map_index_get(covering_map, RMAP_DENY, 10);
-		covering_permit = route_map_index_get(covering_map, RMAP_PERMIT, 20);
-		assert(route_map_add_match(covering_deny, "metric", denied,
-					   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-		bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
-			      covering_map ? covering_map->name : NULL);
+		snprintfrr(text, sizeof(text), "reject metric %s accept", denied);
+		policy_put(covering, text);
+		bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], covering);
 	}
 	unicast[I_RED] = RED_ONE_MED;
 	unicast[I_BLUE] = blue_unicast;
@@ -6957,12 +6858,7 @@ static void covering_end(void)
 {
 	acts_watch(NULL);
 	run_queues();
-	if (covering_map) {
-		bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
-		route_map_index_delete(covering_deny, 0);
-		route_map_index_delete(covering_permit, 0);
-		covering_map = NULL;
-	}
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
 	unicast[I_RED] = unicast[I_BLUE] = "";
 	tree_setup();
 	run_queues();
@@ -7417,7 +7313,7 @@ static void summed_med_case(void)
 	struct bgp_path_info *other;
 
 	summed_setup(SUMMED_Y);
-	assert(route_map_add_set(covering_permit, "metric", "10") == RMAP_COMPILE_SUCCESS);
+	policy_put(covering, "reject metric 0 accept set-metric 10");
 	ce_route_med(blue, summed_z, 30);
 	run_queues();
 	probe_call("one MED");
@@ -7514,18 +7410,16 @@ static void summed_again_case(void)
  */
 static void summed_denied_case(void)
 {
-	struct route_map *map = route_map_get("SUMMARY-IGP");
-	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	static const char policy[] = "SUMMARY-IGP";
 	struct bgp_path_info *incomplete;
 	struct bgp_aggregate *aggregate;
 	struct prefix p;
 
-	assert(route_map_add_match(index, "origin", "igp", RMAP_EVENT_MATCH_ADDED) ==
-	       RMAP_COMPILE_SUCCESS);
+	policy_put(policy, "accept origin igp");
 	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
 	summed_aggregate("\"aggregate\":[{\"prefix\":\"10.30.0.0/15\"}]");
 	aggregate = red_aggregate(&p);
-	bgp_rmap_bind(&aggregate->rmap, "SUMMARY-IGP");
+	bgp_rmap_bind(&aggregate->rmap, policy);
 	summed_x = summed_route(red, SUMMED_X, 10, BGP_ORIGIN_IGP, true);
 	incomplete = summed_route(red, SUMMED_Y, 10, BGP_ORIGIN_INCOMPLETE, false);
 	run_queues();
@@ -7542,7 +7436,6 @@ static void summed_denied_case(void)
 	ce_route_lost(red, summed_x);
 	run_queues();
 	covering_end();
-	route_map_index_delete(index, 0);
 }
 
 /*

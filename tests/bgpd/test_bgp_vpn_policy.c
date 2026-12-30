@@ -18,8 +18,8 @@
  * neighbors 192.0.2.2 (accept-own in IPv4 VPN) and 192.0.2.3, both
  * enabled in IPv4 VPN; the vrfs RED, BLUE and GREEN with BGP, whose VRFs
  * do not exist. A case that needs RED to import gives it a VRF ID for the
- * commit under test. The route-map RM1 permit 10 is part of the tree,
- * made by the route-maps' northbound. Every commit writes the whole tree: the leak policy of each
+ * commit under test. The policy P1, which accepts every route, is part of
+ * the tree. Every commit writes the whole tree: the leak policy of each
  * vrf's IPv4 unicast as the case last set it.
  *
  * Each case says what is due independently of the code: the calls in
@@ -32,7 +32,6 @@
 #include "linklist.h"
 #include "memory.h"
 #include "printfrr.h"
-#include "routemap.h"
 #include "sockunion.h"
 #include "vrf.h"
 #include "vty.h"
@@ -49,6 +48,7 @@
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_vpn_policy.h"
 
 #define FAKE_VRF_ID 4242
@@ -270,8 +270,8 @@ static bool rts_are(const struct ecommunity *list, const char *const *values, si
 #define EXPORT_ON	  "\"export-to-vpn\":true"
 #define LABEL		  "\"export-label\":100"
 #define NEXTHOP		  "\"export-next-hop\":\"192.0.2.9\""
-#define RMAP_EXPORT	  "\"export-route-map\":\"RM1\""
-#define RMAP_IMPORT	  "\"import-route-map\":\"RM1\""
+#define POLICY_EXPORT	  "\"export-policy\":[\"P1\"]"
+#define POLICY_IMPORT	  "\"import-policy\":[\"P1\"]"
 
 enum { L_RED, L_BLUE, L_GREEN };
 static const char *const names[] = { "RED", "BLUE", "GREEN" };
@@ -314,7 +314,7 @@ static const char *tree_text(void)
 		   retain ? ""
 			  : ",\"address-family\":{\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}}");
 	snprintfrr(text, sizeof(text),
-		   "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM1\",\"entry\":[{\"sequence\":10,\"action\":\"permit\"}]}]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"%s}%s%s%s]}",
+		   "{\"frr-policy:policy\":{\"policy-statement\":[{\"name\":\"P1\",\"entry\":[{\"name\":\"10\",\"action\":{\"type\":\"accept\"}}]}]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"%s}%s%s%s]}",
 		   default_made ? base : "", red_made ? inst[L_RED] : "", inst[L_BLUE],
 		   green_made ? inst[L_GREEN] : "");
 	return text;
@@ -376,8 +376,8 @@ static void same_again_case(void)
 	same_again_one(RED_IMPORTS "," RED_EXPORTS,
 		       "the export route-targets and the label, while RED leaks");
 	same_again_one(RED_IMPORTS "," RED_EXPORTS "," NEXTHOP, "the next hop, while RED leaks");
-	same_again_one(RED_IMPORTS "," RED_EXPORTS "," NEXTHOP "," RMAP_EXPORT,
-		       "the route-map, while RED leaks");
+	same_again_one(RED_IMPORTS "," RED_EXPORTS "," NEXTHOP "," POLICY_EXPORT,
+		       "the policy, while RED leaks");
 
 	leak[L_RED] = "";
 	tree_setup();
@@ -449,7 +449,7 @@ static void stats_apply_af(afi_t afi, bool export_vpn, bool import_vpn, bool per
 	want.export_vpn = export_vpn;
 	want.import_vpn = import_vpn;
 	want.label_per_nexthop = per_nexthop;
-	bgp_vpn_policy_apply(red, afi, &want, false, NULL);
+	bgp_vpn_policy_apply(red, afi, &want, NULL);
 }
 
 /* The policy of RED in IPv4 applied as a model bgpd applies it. */
@@ -601,10 +601,10 @@ static void hold_case(void)
 	bgp_vpn_policy_get(blue, AFI_IP, &want);
 	want.import_vpn = true;
 	want.rt[BGP_VPN_POLICY_DIR_FROMVPN] = import_rt;
-	bgp_vpn_policy_apply(blue, AFI_IP, &want, false, NULL);
+	bgp_vpn_policy_apply(blue, AFI_IP, &want, NULL);
 	bgp_vpn_policy_get(red, AFI_IP, &want);
 	want.rt[BGP_VPN_POLICY_DIR_TOVPN] = export_rt;
-	bgp_vpn_policy_apply(red, AFI_IP, &want, false, NULL);
+	bgp_vpn_policy_apply(red, AFI_IP, &want, NULL);
 	for (i = first; i < probe_calls_total(); i++)
 		installed = installed || is_install(probe_logged(i));
 	probe_due("while held", "an install", installed, false);
@@ -727,7 +727,7 @@ static void fixture_find(void)
  * imports from BLUE, RED imports from the VPN exactly while
  * import-from-vpn is on, its import route targets are BLUE's while it
  * imports from BLUE and the tree's while it imports from the VPN, none
- * else, its import route-map is the tree's, and a default instance that
+ * else, its import policy is the tree's, and a default instance that
  * ends is gone from the process.
  */
 enum walk_state { W_NONE, W_FROM, W_FROM_MAP, W_VPN, W_VPN_MAP, W_MAP, W_STATES };
@@ -739,12 +739,12 @@ static const struct {
 } walk_states[] = {
 	[W_NONE] = { "no import", "" },
 	[W_FROM] = { "the import from BLUE", IMPORT_FROM(FROM("BLUE")) },
-	[W_FROM_MAP] = { "the import from BLUE with a route-map",
-			 IMPORT_FROM(FROM("BLUE")) "," RMAP_IMPORT },
+	[W_FROM_MAP] = { "the import from BLUE with a policy",
+			 IMPORT_FROM(FROM("BLUE")) "," POLICY_IMPORT },
 	[W_VPN] = { "the import from the VPN", IMPORT_RT(RT(9)) "," IMPORT_ON },
-	[W_VPN_MAP] = { "the import from the VPN with a route-map",
-			IMPORT_RT(RT(9)) "," IMPORT_ON "," RMAP_IMPORT },
-	[W_MAP] = { "an import route-map alone", RMAP_IMPORT },
+	[W_VPN_MAP] = { "the import from the VPN with a policy",
+			IMPORT_RT(RT(9)) "," IMPORT_ON "," POLICY_IMPORT },
+	[W_MAP] = { "an import policy alone", POLICY_IMPORT },
 };
 
 #define WALK_SOURCE  RD(8) "," EXPORT_RT(RT(2))
@@ -769,7 +769,7 @@ static bool walk_by_vpn(int state)
 	return state == W_VPN || state == W_VPN_MAP;
 }
 
-static bool walk_route_map(int state)
+static bool walk_policy(int state)
 {
 	return state == W_FROM_MAP || state == W_VPN_MAP || state == W_MAP;
 }
@@ -817,10 +817,9 @@ static void walk_due(const char *when, int state)
 			  !rts_are(rt, vpn_rt, array_size(vpn_rt)), false);
 	else
 		probe_due(when, "RED having import route targets", rt != NULL, false);
-	probe_due(when, "RED having an import route-map", map != NULL, walk_route_map(state));
+	probe_due(when, "RED having an import policy", map != NULL, walk_policy(state));
 	if (map)
-		probe_due(when, "RED's import route-map being another", strcmp(map, "RM1") != 0,
-			  false);
+		probe_due(when, "RED's import policy being another", strcmp(map, "P1") != 0, false);
 }
 
 /* RED ends and is made again, with no leaking. */
@@ -948,14 +947,67 @@ static void hold_generation_case(void)
 	probe_end_case("the leak hold", "an instance made at the address of one that ended");
 }
 
+/*
+ * What a policy of a VRF reads that changes without the route. Who changes one
+ * asks the VPN policies that read it, so an input that is not found here is an
+ * import or an export that stays as it was.
+ */
+static void policy_inputs_case(void)
+{
+#define GROUP	   (1U << BGP_VPN_MAP_PEER_GROUP)
+#define LOCAL_PREF (1U << BGP_VPN_MAP_LOCAL_PREF)
+#define RPKI	   (1U << BGP_VPN_MAP_RPKI)
+#define IGP_METRIC (1U << BGP_VPN_MAP_IGP_METRIC)
+	static const struct {
+		const char *text;
+		unsigned int inputs;
+	} policies[] = {
+		{ "accept", 0 },
+		{ "accept metric 7 set-metric 8 set-local-preference 9 set-aigp 10", 0 },
+		{ "accept neighbor 192.0.2.1", 0 },
+		{ "accept group GOLD", GROUP },
+		{ "reject rpki 1", RPKI },
+		{ "accept add-local-preference 5", LOCAL_PREF },
+		{ "accept set-metric igp", IGP_METRIC },
+		{ "accept set-local-preference igp", IGP_METRIC },
+		{ "accept set-aigp igp", IGP_METRIC },
+		{ "next-entry set-metric 1 accept group GOLD set-metric igp", GROUP | IGP_METRIC },
+		{ "accept call CALLED", GROUP | LOCAL_PREF | RPKI | IGP_METRIC },
+	};
+	const enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_FROMVPN;
+	struct vpn_policy policy = {};
+	unsigned int said, input;
+
+	policy_put("CALLED", "accept");
+	policy_put("PLAIN", "next-policy");
+	probe_call("what a policy reads beside the route");
+	for (size_t i = 0; i < array_size(policies); i++) {
+		policy_put("READS", policies[i].text);
+		/* also behind a policy that reads nothing */
+		for (int second = 0; second < 2; second++) {
+			bgp_rmap_bind(&policy.rmap[dir], second ? "PLAIN READS" : "READS");
+			said = 0;
+			for (input = 0; input < 32; input++)
+				if (((GROUP | LOCAL_PREF | RPKI | IGP_METRIC) >> input & 1) &&
+				    bgp_vpn_policy_reads(&policy, dir, input))
+					said |= 1U << input;
+			probe_due(policies[i].text, second ? "read behind another one" : "read",
+				  said, policies[i].inputs);
+		}
+	}
+	bgp_rmap_bind(&policy.rmap[dir], NULL);
+	probe_due("no policy", "read", bgp_vpn_policy_reads(&policy, dir, BGP_VPN_MAP_RPKI), false);
+	probe_end_case("the inputs of a VPN policy", "each action and condition that reads one");
+	policy_gone("READS");
+	policy_gone("PLAIN");
+	policy_gone("CALLED");
+}
+
 int main(void)
 {
 	model_process_startup();
 	tree_setup();
-	/* the tree's RM1, as its northbound made it */
-	assert(route_map_lookup_by_name("RM1") && route_map_lookup_by_name("RM1")->head &&
-	       route_map_lookup_by_name("RM1")->head->pref == 10 &&
-	       route_map_lookup_by_name("RM1")->head->type == RMAP_PERMIT);
+	assert(policy_config_find(POLICY_STATEMENT, "P1"));
 
 	fixture_find();
 	assert(CHECK_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL));
@@ -968,6 +1020,7 @@ int main(void)
 	accept_own_case();
 	prune_case();
 	import_walk_case();
+	policy_inputs_case();
 	/* last, it replaces GREEN */
 	hold_generation_case();
 
