@@ -116,6 +116,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_global_cfg.c \
 	bgpd/bgp_neighbor_cfg.c \
 	bgpd/bgp_policy_acts.c \
+	bgpd/bgp_policy_object.c \
 	bgpd/bgp_policy_release.c \
 	bgpd/bgp_session_hold.c \
 	bgpd/bgp_leak_hold.c \
@@ -238,6 +239,7 @@ noinst_HEADERS += \
 	bgpd/bgp_own_as.h \
 	bgpd/bgp_policy_acts.h \
 	bgpd/bgp_policy_bind.h \
+	bgpd/bgp_policy_object.h \
 	bgpd/bgp_policy_release.h \
 	bgpd/bgp_packet.h \
 	bgpd/bgp_path.h \

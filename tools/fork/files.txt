@@ -171,6 +171,8 @@ bgpd/bgp_path_nht.c
 bgpd/bgp_path_nht.h
 bgpd/bgp_path_walk.c
 bgpd/bgp_path_walk.h
+bgpd/bgp_policy_object.c
+bgpd/bgp_policy_object.h
 bgpd/bgp_profile.c
 bgpd/bgp_profile.h
 bgpd/bgp_ra.c
