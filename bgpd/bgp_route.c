@@ -9179,6 +9179,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	struct bgp_path_info rmap_path = { .extra = &rmap_extra };
 	struct attr attr;
 	struct attr *attr_new;
+	struct aspath *aspath;
 	route_map_result_t ret;
 	uint8_t num_labels = 0;
 	struct bgp_labels labels = {};
@@ -9201,6 +9202,8 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 				&bgp_static->prd);
 
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	/* the reference is given back by this pointer: the map may replace attr's */
+	aspath = attr.aspath;
 
 	if (afi == AFI_IP) {
 		nh_length = IPV4_MAX_BYTELEN;
@@ -9270,43 +9273,33 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 
 	/* Apply route-map. */
 	if (bgp_static->rmap.name) {
-		struct attr attr_tmp;
+		struct bgp_policy_object asked;
 
-		bgp_attr_dup_into(&attr_tmp, &attr);
-
-		rmap_path.peer = bgp->peer_self;
-		bgp_path_info_attr_init(&rmap_path, &attr_tmp);
+		bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, &attr);
 
 		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_NETWORK);
 
-		ret = route_map_apply(bgp_rmap_map(&bgp_static->rmap), p, &rmap_path);
+		ret = route_map_apply(bgp_rmap_map(&bgp_static->rmap), p, &asked.path);
 
 		bgp->peer_self->rmap_type = 0;
 
 		if (ret == RMAP_DENYMATCH) {
-			/* Free uninterned attribute. */
-			bgp_attr_flush(&attr_tmp);
-
-			/* Unintern original. */
-			aspath_unintern(&attr.aspath);
+			bgp_policy_object_drop(&asked);
+			bgp_attr_flush(&attr);
+			aspath_unintern(&aspath);
 			bgp_static_withdraw(bgp, p, afi, safi, &bgp_static->prd);
 			return;
 		}
-
-		bgp_nhc_add_bgpid_tlv(bgp, &attr_tmp, afi, safi, nh_length);
-
-		if (bgp_in_graceful_shutdown(bgp))
-			bgp_attr_add_gshut_community(&attr_tmp);
-
-		attr_new = bgp_attr_intern(&attr_tmp);
-	} else {
-		bgp_nhc_add_bgpid_tlv(bgp, &attr, afi, safi, nh_length);
-
-		if (bgp_in_graceful_shutdown(bgp))
-			bgp_attr_add_gshut_community(&attr);
-
-		attr_new = bgp_attr_intern(&attr);
+		rmap_extra.srte_color = asked.extra.srte_color;
+		bgp_policy_object_take(&asked, &attr);
 	}
+
+	bgp_nhc_add_bgpid_tlv(bgp, &attr, afi, safi, nh_length);
+
+	if (bgp_in_graceful_shutdown(bgp))
+		bgp_attr_add_gshut_community(&attr);
+
+	attr_new = bgp_attr_intern(&attr);
 
 	pi = bgp_static_path(bgp, dest);
 
@@ -9324,7 +9317,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 		    attrhash_cmp(pi->attr, attr_new) && bgp_path_info_extra_same(pi, &rmap_path) &&
 		    labels_same) {
 			bgp_attr_unintern(&attr_new);
-			aspath_unintern(&attr.aspath);
+			aspath_unintern(&aspath);
 			return;
 		} else {
 			/* Rewrite BGP route information. */
@@ -9354,7 +9347,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 
 			bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, pi);
 
-			aspath_unintern(&attr.aspath);
+			aspath_unintern(&aspath);
 			return;
 		}
 	}
@@ -9396,7 +9389,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, new);
 
 	/* Unintern original. */
-	aspath_unintern(&attr.aspath);
+	aspath_unintern(&aspath);
 }
 
 void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, safi_t safi,
@@ -10230,9 +10223,8 @@ static bool aggr_suppress_map_test(struct bgp *bgp,
 {
 	const struct prefix *p = bgp_dest_get_prefix(pi->net);
 	route_map_result_t rmr = RMAP_DENYMATCH;
-	struct bgp_path_info rmap_path = {};
+	struct bgp_policy_object asked;
 	struct attr attr = {};
-	struct bgp_path_info_extra path_extra;
 	struct aspath *aspath;
 
 	/* No route map entries created, just don't match. */
@@ -10241,14 +10233,14 @@ static bool aggr_suppress_map_test(struct bgp *bgp,
 
 	/* the reference is given back by this pointer: the map may replace attr's */
 	aspath = aspath_empty(bgp->asnotation);
-	prep_for_rmap_apply(&rmap_path, &path_extra, pi->net, pi, bgp->peer_self, NULL, &attr);
 	attr.aspath = aspath;
+	bgp_policy_object_make(&asked, pi->net, pi, bgp->peer_self, NULL, &attr);
 
 	SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
-	rmr = route_map_apply(bgp_rmap_map(&aggregate->suppress_map), p, &rmap_path);
+	rmr = route_map_apply(bgp_rmap_map(&aggregate->suppress_map), p, &asked.path);
 	bgp->peer_self->rmap_type = 0;
 
-	bgp_attr_flush(&attr);
+	bgp_policy_object_drop(&asked);
 	aspath_unintern(&aspath);
 
 	return rmr == RMAP_PERMITMATCH;
@@ -11418,6 +11410,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 	struct bgp_path_info *bpi;
 	struct attr attr;
 	struct attr *new_attr;
+	struct aspath *aspath;
 	afi_t afi;
 	route_map_result_t ret;
 	struct bgp_redist *red;
@@ -11437,6 +11430,8 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 	 * This must not be NULL to satisfy Coverity SA
 	 */
 	assert(attr.aspath);
+	/* the reference is given back by this pointer: the map may replace attr's */
+	aspath = attr.aspath;
 
 	switch (nhtype) {
 	case NEXTHOP_TYPE_IFINDEX:
@@ -11518,51 +11513,48 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 		if (bpi)
 			bgp_redistribute_delete(bgp, p, type, instance);
 	} else {
-		struct attr attr_new;
 		struct bgp_path_info_extra rmap_extra = {};
 		struct bgp_path_info rmap_path = { .extra = &rmap_extra };
 
-		/* Copy attribute for modification. */
-		attr_new = attr;
-
 		if (red->redist_metric_flag)
-			attr_new.med = red->redist_metric;
+			attr.med = red->redist_metric;
 
 		/* Apply route-map. */
 		if (red->rmap.name) {
-			rmap_path.peer = bgp->peer_self;
-			bgp_path_info_attr_init(&rmap_path, &attr_new);
-			rmap_path.type = type;
+			struct bgp_policy_object asked;
+
+			bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, &attr);
+			asked.path.type = type;
 
 			SET_FLAG(bgp->peer_self->rmap_type,
 				 PEER_RMAP_TYPE_REDISTRIBUTE);
 
-			ret = route_map_apply(bgp_rmap_map(&red->rmap), p, &rmap_path);
+			ret = route_map_apply(bgp_rmap_map(&red->rmap), p, &asked.path);
 
 			bgp->peer_self->rmap_type = 0;
 
 			if (ret == RMAP_DENYMATCH) {
-				/* Free uninterned attribute. */
-				bgp_attr_flush(&attr_new);
-
-				/* Unintern original. */
-				aspath_unintern(&attr.aspath);
+				bgp_policy_object_drop(&asked);
+				bgp_attr_flush(&attr);
+				aspath_unintern(&aspath);
 				bgp_redistribute_delete(bgp, p, type, instance);
 				return;
 			}
+			rmap_extra.srte_color = asked.extra.srte_color;
+			bgp_policy_object_take(&asked, &attr);
 		}
 
 		if (bgp_in_graceful_shutdown(bgp))
-			bgp_attr_add_gshut_community(&attr_new);
+			bgp_attr_add_gshut_community(&attr);
 
-		new_attr = bgp_attr_intern(&attr_new);
+		new_attr = bgp_attr_intern(&attr);
 
 		if (bpi) {
 			if (!CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) &&
 			    attrhash_cmp(bpi->attr, new_attr) &&
 			    bgp_path_info_extra_same(bpi, &rmap_path)) {
 				bgp_attr_unintern(&new_attr);
-				aspath_unintern(&attr.aspath);
+				aspath_unintern(&aspath);
 				return;
 			} else {
 				/* Rewrite BGP route information. */
@@ -11573,7 +11565,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 
 				/* Process change. */
 				bgp_process(bgp, bn, bpi, afi, SAFI_UNICAST);
-				aspath_unintern(&attr.aspath);
+				aspath_unintern(&aspath);
 
 				if ((bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 				    || (bgp->inst_type
@@ -11607,7 +11599,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 	}
 
 	/* Unintern original. */
-	aspath_unintern(&attr.aspath);
+	aspath_unintern(&aspath);
 }
 
 void bgp_redistribute_delete(struct bgp *bgp, struct prefix *p, uint8_t type,
