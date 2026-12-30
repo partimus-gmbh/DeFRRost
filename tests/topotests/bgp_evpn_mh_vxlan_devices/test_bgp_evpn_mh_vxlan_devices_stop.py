@@ -224,19 +224,27 @@ def test_a_segment_that_nobody_else_has(shared_beside, es_mode, record_property)
     file_is(leaf, True)
 
 
-def test_nobody_has_to_ask(leaf):
+def _gives(mode):
+    "At an all-active segment there is something to give up if the host can hear of it."
+    return mode == "802.3ad"
+
+
+def test_nobody_has_to_ask(mode, leaf):
     "leaf2 alone has the segment of the host, and no other one: nothing is waited for."
     leaf1 = running().gears["leaf1"]
     edit_ok(leaf1, "remove", segment_path(ES_IF))
     file_is(leaf, False, 20)
     assert segments_leave(leaf) is None
     entry_mode("leaf1", "all-active")
-    file_is(leaf, True, 30)
+    topotest.expect_within(
+        lambda: len(evpn_zebra_es(leaf, ESI).get("vteps", [])), 1, 30, "leaf1 is back"
+    )
+    file_is(leaf, _gives(mode))
 
 
-def test_zebra_ends_alone(mode, leaf):  # pylint: disable=unused-argument
+def test_zebra_ends_alone(mode, leaf):
     "bgpd goes on, and so does the port: no request, no sign to the host."
-    file_is(leaf, True)
+    file_is(leaf, _gives(mode))
     leaf.vtysh_cmd("write memory")
 
     def _ends():
@@ -245,7 +253,8 @@ def test_zebra_ends_alone(mode, leaf):  # pylint: disable=unused-argument
         file_is(leaf, False, 5)
         topotest.sleep(2, "the kernel goes on forwarding")
         start_again(leaf, "zebra")
-        file_is(leaf, True, 60)
+        port_is(leaf, ON, 60)
+        file_is(leaf, _gives(mode), 60)
 
     seen = {}
     seen["links"] = told(leaf, lambda: seen.update(signs=signs(leaf, _ends)))
