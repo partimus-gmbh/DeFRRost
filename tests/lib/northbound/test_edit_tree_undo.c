@@ -46,6 +46,7 @@ static const char test_module[] =
 	"    choice c {\n"
 	"      case one { leaf one { type uint8; } }\n"
 	"      case two { container two { leaf t { type uint8; } } }\n"
+	"      case three { leaf-list cu { type string; ordered-by user; } leaf cv { type uint8; } }\n"
 	"    }\n"
 	"    anydata any;\n"
 	"    container in {\n"
@@ -157,6 +158,8 @@ static const struct start starts[] = {
 	{ "the last user-ordered entry",
 	  "{\"" M "a\":{\"in\":{\"o\":[{\"name\":\"z\",\"v\":1},{\"name\":\"k\",\"v\":2}]}}}",
 	  false },
+	{ "a case with values in the order of the user",
+	  "{\"" M "a\":{\"n\":1,\"cu\":[\"z\",\"k\",\"a\"],\"cv\":3}}", false },
 };
 
 struct shape {
@@ -335,6 +338,12 @@ static bool undone(enum nb_operation op, const struct shape *shape, const struct
 		/* it ran through, or it was refused before its merge */
 		if (ret == NB_OK || !merging)
 			return ok;
+		/* no step was made to fail: the edit itself is refused */
+		if (k > steps) {
+			printf("   %s of %s on %s: refused\n", nb_operation_name(op), shape->name,
+			       start->name);
+			return false;
+		}
 	}
 }
 
