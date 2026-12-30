@@ -26,6 +26,21 @@ for case in (
     "an RP takes one of its groups in the place of all",
     "a configured RP whose one group is refused keeps its list",
     "a configured RP takes a group of its list in the place of the list",
+    "a configured group stays beside learned ones",
+    "a configured group stays when the learned ones expire",
+    "a group is configured beside a learned list that has it",
+    "a group configured after the learned list stays when that expires",
+    "a configured group that goes leaves the learned ones",
+    "a configured group stays when the same learned one expires",
+    "a group configured after the same learned one stays when that expires",
+    "a configured group stays when the bootstrap router has no RP for it",
+    "a learned group stays beside a list that is configured",
+    "a configured list stays when the learned group expires",
+    "a configured list stays when the learned one expires",
+    "a group of a configured RP goes to no learned one",
+    "a configured RP takes the group of a learned one",
+    "a configured RP keeps the group when the learned one expires",
+    "a group is configured for another RP than the learned list that has it",
 ):
     TestPimAutorpLists.okfail(case)
 TestPimAutorpLists.exit_cleanly()

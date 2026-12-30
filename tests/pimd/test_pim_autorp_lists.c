@@ -8,7 +8,9 @@
  * groups of a list of the configuration, whatever the length of its name.
  *
  * The mappings themselves are those of pim_rp.c: other groups that are refused
- * leave an RP the ones it has.
+ * leave an RP the ones it has. What a message says ends or changes no mapping of
+ * the configuration, whichever of the two was there first, and a mapping of the
+ * configuration that goes leaves the learned one.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -416,6 +418,121 @@ static void candidate_cases(void)
 	check("a candidate without its list is announced no more", !announces(&one));
 }
 
+static int unconfigure_group(struct test_instance *instance, const char *rp, const char *group)
+{
+	return pim_rp_del(&instance->pim, address(rp), range(group), NULL, RP_SRC_STATIC);
+}
+
+/* The configuration maps the group to the RP. */
+static bool configured(struct test_instance *instance, const char *rp, const char *group)
+{
+	struct prefix p = range(group);
+	const struct rp_info *found;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(instance->pim.rp_list, node, found))
+		if (found->rp_src == RP_SRC_STATIC && !found->plist &&
+		    prefix_same(&found->group, &p) &&
+		    !pim_addr_cmp(found->rp.rpf_addr, address(rp)))
+			return true;
+	return false;
+}
+
+/* The RP of the configuration and the learned one have one address. */
+static void one_address_cases(void)
+{
+	struct test_instance vrf = { .vrf = { .name = "one-address" } };
+	struct prefix_list *nine = prefix_list_lookup(AFI_IP, "NINE");
+
+	instance_start(&vrf);
+	configure_group(&vrf, RP_ADDRESS, "224.3.0.0/16");
+	check("a configured group stays beside learned ones",
+	      learn(&vrf, 1, 2) && rp_serves(&vrf, "224.1.0.1") &&
+		      configured(&vrf, RP_ADDRESS, "224.3.0.0/16"));
+	expire(&vrf);
+	check("a configured group stays when the learned ones expire",
+	      !rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.3.0.1") &&
+		      configured(&vrf, RP_ADDRESS, "224.3.0.0/16"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn(&vrf, 1, 2);
+	check("a group is configured beside a learned list that has it",
+	      configure_group(&vrf, RP_ADDRESS, "224.1.0.0/16") == PIM_SUCCESS &&
+		      configured(&vrf, RP_ADDRESS, "224.1.0.0/16") && rp_serves(&vrf, "224.2.0.1"));
+	expire(&vrf);
+	check("a group configured after the learned list stays when that expires",
+	      rp_serves(&vrf, "224.1.0.1") && !rp_serves(&vrf, "224.2.0.1"));
+	learn(&vrf, 1, 2);
+	check("a configured group that goes leaves the learned ones",
+	      unconfigure_group(&vrf, RP_ADDRESS, "224.1.0.0/16") == PIM_SUCCESS &&
+		      rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.2.0.1"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	configure_group(&vrf, RP_ADDRESS, "224.1.0.0/16");
+	learn_one(&vrf, 1);
+	expire(&vrf);
+	check("a configured group stays when the same learned one expires",
+	      configured(&vrf, RP_ADDRESS, "224.1.0.0/16"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn_one(&vrf, 1);
+	configure_group(&vrf, RP_ADDRESS, "224.1.0.0/16");
+	expire(&vrf);
+	check("a group configured after the same learned one stays when that expires",
+	      configured(&vrf, RP_ADDRESS, "224.1.0.0/16"));
+	pim_rp_del(&vrf.pim, address(RP_ADDRESS), range("224.1.0.0/16"), NULL, RP_SRC_BSR);
+	check("a configured group stays when the bootstrap router has no RP for it",
+	      configured(&vrf, RP_ADDRESS, "224.1.0.0/16"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn_one(&vrf, 1);
+	configure(&vrf, RP_ADDRESS, nine);
+	check("a learned group stays beside a list that is configured",
+	      rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.9.0.1"));
+	expire(&vrf);
+	check("a configured list stays when the learned group expires",
+	      !rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.9.0.1"));
+	learn(&vrf, 1, 2);
+	expire(&vrf);
+	check("a configured list stays when the learned one expires",
+	      !rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.9.0.1"));
+	instance_finish(&vrf);
+}
+
+/* A learned RP and one of the configuration at another address have the same group. */
+static void two_addresses_cases(void)
+{
+	struct test_instance vrf = { .vrf = { .name = "two-addresses" } };
+
+	instance_start(&vrf);
+	configure_group(&vrf, OTHER_RP, "224.1.0.0/16");
+	check("a group of a configured RP goes to no learned one",
+	      !learn_one(&vrf, 1) && configured(&vrf, OTHER_RP, "224.1.0.0/16") &&
+		      served_by(&vrf, "224.1.0.1", OTHER_RP));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn_one(&vrf, 1);
+	check("a configured RP takes the group of a learned one",
+	      configure_group(&vrf, OTHER_RP, "224.1.0.0/16") == PIM_SUCCESS &&
+		      served_by(&vrf, "224.1.0.1", OTHER_RP));
+	expire(&vrf);
+	check("a configured RP keeps the group when the learned one expires",
+	      configured(&vrf, OTHER_RP, "224.1.0.0/16") && served_by(&vrf, "224.1.0.1", OTHER_RP));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn(&vrf, 1, 2);
+	check("a group is configured for another RP than the learned list that has it",
+	      configure_group(&vrf, OTHER_RP, "224.1.0.0/16") == PIM_SUCCESS &&
+		      configured(&vrf, OTHER_RP, "224.1.0.0/16"));
+	instance_finish(&vrf);
+}
+
 int main(int argc, char **argv)
 {
 	router->master = event_master_create(NULL);
@@ -428,6 +545,8 @@ int main(int argc, char **argv)
 	learned_cases();
 	candidate_cases();
 	refused_cases();
+	one_address_cases();
+	two_addresses_cases();
 
 	instance_finish(&one);
 	instance_finish(&two);
