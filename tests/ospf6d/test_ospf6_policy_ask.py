@@ -15,7 +15,7 @@ for case in (
     "redistribute: a policy adds to the metric of the table",
     "redistribute: a route that no entry takes is rejected",
     "redistribute: a name that nothing defines rejects",
-    "prefixes: a set takes what a prefix list with the same entry permits",
+    "prefixes: a set takes what its entry says, by prefix and length",
     "prefixes: no filter takes every one",
     "prefixes: a name that nothing defines takes none",
     "prefixes: a set without an entry takes none",

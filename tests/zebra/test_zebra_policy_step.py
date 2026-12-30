@@ -53,6 +53,7 @@ for case in (
     "without its policy no route of a protocol is installed",
     "a filter of next hops without its policy is none",
     "then that of all protocols is asked",
+    "no filter and no import changed the next hop",
 ):
     TestZebraPolicyStep.okfail(case)
 TestZebraPolicyStep.exit_cleanly()

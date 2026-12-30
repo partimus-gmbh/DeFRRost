@@ -30,6 +30,7 @@ TestPim6PolicyAsk.okfail(
     "a list of groups covers an address whatever lengths its entry has"
 )
 TestPim6PolicyAsk.okfail("a list of sources is not asked for the group")
+TestPim6PolicyAsk.okfail("a list of sources has the source 0 of a join for all sources")
 TestPim6PolicyAsk.okfail("where the join came in")
 TestPim6PolicyAsk.okfail("where the source is")
 TestPim6PolicyAsk.okfail("the family is that of the daemon")

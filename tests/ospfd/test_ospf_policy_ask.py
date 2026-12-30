@@ -21,7 +21,7 @@ for case in (
     "default: a condition reads the tag that the redistribution gave",
     "default: the route is the same behind a policy that sets",
     "default: a name that nothing defines rejects",
-    "prefixes: a set takes what a prefix list with the same entry permits",
+    "prefixes: a set takes what its entry says, by prefix and length",
     "prefixes: no filter takes every one",
     "prefixes: a name that nothing defines takes none",
     "prefixes: a set without an entry takes none",

@@ -446,10 +446,13 @@ static void policy_ask_cases(void)
 				       .ipaddr_v4.s_addr = htonl(0xc0000202) };
 	const union g_addr none = {};
 	union g_addr src, kept;
+	struct nexthop before;
 	struct prefix p;
 	bool ok;
 
 	str2prefix("203.0.113.0/24", &p);
+	nexthop.gate.ipv4.s_addr = htonl(0xc0000201);
+	memcpy(&before, &nexthop, sizeof(before));
 	policy_hold_begin();
 	policy_define("FIRST", 1, POLICY_ACCEPT, NULL);
 	policy_define("SOURCE", 3, POLICY_NEXT_POLICY, "192.0.2.3");
@@ -525,6 +528,8 @@ static void policy_ask_cases(void)
 	zebra_policy_next_hop_bind(zvrf, AFI_IP, ZEBRA_ROUTE_MAX, "THIRD");
 	check("then that of all protocols is asked",
 	      !zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_OSPF, &re, &p, &nexthop));
+	check("no filter and no import changed the next hop",
+	      !memcmp(&nexthop, &before, sizeof(before)));
 	policy_hold_end(NULL, NULL);
 }
 

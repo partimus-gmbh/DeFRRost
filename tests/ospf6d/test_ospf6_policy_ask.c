@@ -12,7 +12,6 @@
 
 #include "command.h"
 #include "frrevent.h"
-#include "plist.h"
 #include "policy_check.h"
 #include "policy_config.h"
 #include "policy_prefix_set.h"
@@ -142,20 +141,21 @@ static void chain_cases(void)
 	check("redistribute: a name that nothing defines rejects", !redistributed("ABSENT"));
 }
 
-/* An entry of a set of prefixes, and of a list with the same meaning. */
+/* An entry of a set of prefixes, and what it takes of the prefixes below. */
 static const struct form {
 	const char *prefix;
 	enum policy_prefix_type type;
 	uint8_t min, max;
-	uint8_t ge, le;
+	/* a digit for each of asked, 1 for one that the set takes */
+	const char *taken;
 } forms[] = {
-	{ "2001:db8:1::/48", POLICY_PREFIX_EXACT },
-	{ "2001:db8:1::/48", POLICY_PREFIX_ORLONGER, .le = 128 },
-	{ "2001:db8:1::/48", POLICY_PREFIX_LONGER, .ge = 49 },
-	{ "2001:db8:1::/48", POLICY_PREFIX_THROUGH, .max = 64, .le = 64 },
-	{ "2001:db8:1::/48", POLICY_PREFIX_RANGE, .min = 64, .max = 80, .ge = 64, .le = 80 },
-	{ "2001:db8:1:2::/64", POLICY_PREFIX_EXACT },
-	{ "::/0", POLICY_PREFIX_ORLONGER, .le = 128 },
+	{ "2001:db8:1::/48", POLICY_PREFIX_EXACT, .taken = "10000000" },
+	{ "2001:db8:1::/48", POLICY_PREFIX_ORLONGER, .taken = "11111000" },
+	{ "2001:db8:1::/48", POLICY_PREFIX_LONGER, .taken = "01111000" },
+	{ "2001:db8:1::/48", POLICY_PREFIX_THROUGH, .max = 64, .taken = "11100000" },
+	{ "2001:db8:1::/48", POLICY_PREFIX_RANGE, .min = 64, .max = 80, .taken = "01101000" },
+	{ "2001:db8:1:2::/64", POLICY_PREFIX_EXACT, .taken = "01100000" },
+	{ "::/0", POLICY_PREFIX_ORLONGER, .taken = "11111111" },
 };
 
 /* what is asked, with and without the bits of a host */
@@ -195,38 +195,22 @@ static void prefixes_cases(void)
 {
 	struct policy_object *absent = policy_object_hold_name(POLICY_PREFIXES, 0,
 							       POLICY_SPACE_CONFIG, "ABSENT");
-	unsigned int taken = 0, left = 0;
 	bool same = true;
 
 	for (size_t i = 0; i < array_size(forms); i++) {
-		struct orf_prefix orf = { .seq = 5, .ge = forms[i].ge, .le = forms[i].le };
 		struct policy_config *set = prefixes_new("SET", &forms[i]);
-		char name[] = "list";
-		struct prefix_list *list;
-		struct prefix prefix;
 
-		assert(str2prefix(forms[i].prefix, &orf.p));
-		assert(prefix_bgp_orf_set(name, AFI_IP6, &orf, 1, 1) == CMD_SUCCESS);
-		list = prefix_bgp_orf_lookup(AFI_IP6, name);
+		assert(strlen(forms[i].taken) == array_size(asked));
 		for (size_t k = 0; k < array_size(asked); k++) {
 			bool answer = takes(set, asked[k]);
 
-			assert(str2prefix(asked[k], &prefix));
-			if (answer)
-				taken++;
-			else
-				left++;
-			if (answer != (prefix_list_apply(list, &prefix) == PREFIX_PERMIT)) {
-				printf("   entry %zu, %s: %s\n", i, asked[k],
-				       answer ? "taken" : "left");
-				same = false;
-			}
+			if (answer == (forms[i].taken[k] == '1'))
+				continue;
+			printf("   entry %zu, %s: %s\n", i, asked[k], answer ? "taken" : "left");
+			same = false;
 		}
-		prefix_bgp_orf_remove_all(AFI_IP6, name);
 	}
-	printf("   %u taken, %u left\n", taken, left);
-	check("prefixes: a set takes what a prefix list with the same entry permits",
-	      same && taken && left);
+	check("prefixes: a set takes what its entry says, by prefix and length", same);
 	check("prefixes: no filter takes every one", takes(NULL, asked[0]));
 	check("prefixes: a name that nothing defines takes none",
 	      !takes(policy_config_of(absent), asked[0]));

@@ -12,8 +12,6 @@
 
 #include "if.h"
 #include "memory.h"
-#include "plist.h"
-#include "plist_int.h"
 #include "policy_chain.h"
 #include "policy_check.h"
 #include "policy_config.h"
@@ -384,6 +382,8 @@ static struct policy_chain *chain_of(const char *first, const char *second)
 
 static void filter_cases(void)
 {
+	static const struct entry any = { PIM_IPV == 4 ? ANY "/32" : ANY "/128",
+					  POLICY_PREFIX_EXACT };
 	struct policy_chain *chain = chain_of("FILTER", NULL), *two;
 
 	check("a name that nothing defines lets nothing through",
@@ -409,6 +409,11 @@ static void filter_cases(void)
 	define("FILTER", &(struct content){ .source_list = "LIST" });
 	check("a list of sources is not asked for the group",
 	      !passes(chain, SOURCE, GROUP, NULL, NULL) && passes(chain, GROUP, GROUP, NULL, NULL));
+
+	list_define("ANY", &any, 1);
+	define("FILTER", &(struct content){ .source_list = "ANY" });
+	check("a list of sources has the source 0 of a join for all sources",
+	      passes(chain, ANY, GROUP, NULL, NULL) && !passes(chain, SOURCE, GROUP, NULL, NULL));
 
 	define("FILTER", &(struct content){ .interface = "in" });
 	check("where the join came in", passes(chain, SOURCE, GROUP, &in, &from) &&
