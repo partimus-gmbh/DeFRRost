@@ -1318,6 +1318,8 @@ zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
 zebra/zebra_vrrp_group.c
 zebra/zebra_vrrp_group.h
+zebra/zebra_vrrp_serve.c
+zebra/zebra_vrrp_serve.h
 zebra/zserv_turn.c
 zebra/zserv_turn.h
 # also

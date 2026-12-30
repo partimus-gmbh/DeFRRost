@@ -319,6 +319,8 @@ static struct run {
 	bool open, ends;
 } *runs; /* darr */
 static bool words_wrong;
+/* a run named no device, or one with another MAC */
+static bool no_device_told;
 /* and what it was told of that does not run */
 static struct zapi_vrrp_word *idle; /* darr */
 static unsigned int n_idle_said;
@@ -362,6 +364,13 @@ int __wrap_zserv_send_message(struct zserv *to, struct stream *msg)
 		if (run->word.run == word.run && run->word.parent == word.parent)
 			is = run;
 	if (word.kind == ZAPI_VRRP_RUN) {
+		for (unsigned int l = 0; l < word.what.n; l++) {
+			ifindex_t dev = word.what.leg[l].ifindex;
+
+			no_device_told = no_device_told || !dev || dev >= DEVS ||
+					 !kdev[dev].there ||
+					 memcmp(&kdev[dev].mac, &word.what.leg[l].mac, ETH_ALEN);
+		}
 		if (is)
 			zapi_vrrp_run_fini(&is->word.what);
 		else
@@ -1346,6 +1355,347 @@ static void place_forgotten(void)
 
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+/* ---- the groups of frr-vrrp ---- */
+
+#define PLAIN	10
+#define VRF_RED 14
+#define GROUP(interface, id, more)                                                                \
+	"{\"interface\":\"" interface "\",\"group-id\":" #id "," more "}"
+#define G4 "\"ipv4\":{\"address\":[{\"ip\":\"10.0.0.1\"}]}"
+#define G6 "\"ipv6\":{\"link-local\":\"fe80::1\"}"
+
+/* A commit with these groups */
+static void groups_are(const char *list)
+{
+	char data[2048];
+	struct lyd_node *tree = NULL;
+
+	snprintfrr(data, sizeof(data), "{\"frr-vrrp:vrrp\":{\"group\":[%s]}}", list);
+	if (lyd_parse_data_mem(ly_native_ctx, data, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &tree) != LY_SUCCESS)
+		result("the groups can be read", false);
+	zvgrps_config(tree);
+	lyd_free_all(tree);
+	zsvc_vrrp_groups_changed();
+}
+
+/* An interface that is no bridge's */
+static void plain_new(const char *name)
+{
+	next_name = name;
+	kdev[PLAIN].there = kdev[PLAIN].no_bridge = true;
+	if_new(PLAIN, ZEBRA_IF_OTHER)->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	next_name = NULL;
+	svi_address(PLAIN, "10.0.0.2/24");
+	svi_address(PLAIN, "fe80::2/64");
+	zsvc_irb_devices_schedule();
+}
+
+static void plain_gone(void)
+{
+	struct interface *ifp = kdev[PLAIN].ifp;
+	struct connected *c;
+
+	while ((c = if_connected_first(ifp->connected))) {
+		if_connected_del(ifp->connected, c);
+		connected_free(&c);
+	}
+	for (unsigned int i = MADE; i < DEVS; i++)
+		if (kdev[i].there && kdev[i].parent == PLAIN)
+			dev_gone(i);
+	dev_gone(PLAIN);
+}
+
+/* The bridge domain has no set with an address, a MAC or a number any more */
+static void set_out(unsigned int bd)
+{
+	bds[bd].set->has4 = bds[bd].set->has6 = false;
+	set_goes(bd);
+}
+
+static void begin_groups(bool filters)
+{
+	groups_are("");
+	begin(filters);
+	for (unsigned int i = 0; i < N_BDS; i++)
+		set_out(i);
+}
+
+static struct run *group_run(ifindex_t parent, uint8_t vrid)
+{
+	struct run *run;
+
+	darr_foreach_p (runs, run)
+		if (!run->ends && run->word.parent == parent && run->word.what.vrid == vrid &&
+		    !run->word.what.vpls[0] && !run->word.what.set[0])
+			return run;
+	return NULL;
+}
+
+static bool group_elects(ifindex_t parent, uint8_t vrid, bool master)
+{
+	struct run *run = rest() ? group_run(parent, vrid) : NULL;
+
+	if (!run)
+		return false;
+	run->role = master ? ZAPI_SVC_VRRP_MASTER : ZAPI_SVC_VRRP_BACKUP;
+	reports(run, ZAPI_VRRP_ROLE);
+	return rest();
+}
+
+/* The device that zebra has made */
+static ifindex_t made_on(ifindex_t parent)
+{
+	for (unsigned int i = MADE; i < DEVS; i++)
+		if (kdev[i].there && kdev[i].made && kdev[i].parent == parent)
+			return i;
+	return 0;
+}
+
+static bool open_with(ifindex_t dev, const char *a)
+{
+	return dev && kdev[dev].carrier && !kdev[dev].down && has(dev, a) &&
+	       !filter_in(kdev[dev].parent, kdev[dev].mac.octet[5]);
+}
+
+static bool idles(const char *interface, const char *why)
+{
+	for (unsigned int i = 0; i < darr_len(idle); i++)
+		if (strstr(idle[i].what.name, interface) && strstr(idle[i].reason, why))
+			return true;
+	return false;
+}
+
+/* What the state of the group has at a leaf. NULL: it is absent */
+static bool state_is(const char *interface, uint8_t vrid, const char *leaf, const char *is)
+{
+	struct yang_list_keys keys = { .num = 2 };
+	struct nb_cb_lookup_entry_args find = { .keys = &keys };
+	char path[XPATH_MAXLEN];
+	const void *entry = NULL;
+	bool so = false;
+
+	strlcpy(keys.key[0], interface, sizeof(keys.key[0]));
+	snprintfrr(keys.key[1], sizeof(keys.key[1]), "%u", vrid);
+	snprintfrr(path, sizeof(path), "/frr-vrrp:vrrp/group/%s", leaf);
+	for (unsigned int i = 0; frr_vrrp_info.nodes[i].xpath; i++) {
+		const struct nb_callbacks *cbs = &frr_vrrp_info.nodes[i].cbs;
+		struct nb_cb_get_elem_args get = { .xpath = path };
+		struct yang_data *data;
+
+		if (cbs->lookup_entry)
+			entry = cbs->lookup_entry(&find);
+		if (!entry || !strmatch(frr_vrrp_info.nodes[i].xpath, path))
+			continue;
+		get.list_entry = entry;
+		data = cbs->get_elem(&get);
+		so = is ? data && strstr(data->value, is) : !data;
+		if (!so)
+			printf("  %s: %s\n", leaf, data ? data->value : "-");
+		if (data)
+			yang_data_free(data);
+	}
+	return so;
+}
+
+static void a_group(void)
+{
+	begin_groups(false);
+	plain_new("eth0");
+	/* the kernel of this program goes by the last byte of a MAC */
+	groups_are(GROUP("eth0", 10,
+			 G4 ",\"ipv6\":{\"link-local\":\"fe80::1\","
+			    "\"mac\":\"02:00:00:00:20:0c\"}"));
+	result("a group: vrrpd gets both families, and no names of a set",
+	       rest() && darr_len(runs) == 2 && group_run(PLAIN, 10) &&
+		       strmatch(runs[0].word.what.name, "/eth0/10/ipv4") &&
+		       runs[0].word.what.leg[0].addrs[0].prefixlen == 24);
+	result("a group: zebra makes a device for each, and holds it",
+	       n_made == 2 && made_on(PLAIN) && kdev[made_on(PLAIN)].down && filter_in(PLAIN, 10));
+	result("a group: the state before a role",
+	       state_is("eth0", 10, "ipv4/state", "initialize") &&
+		       state_is("eth0", 10, "ipv4/state-detail", "vrrpd") &&
+		       state_is("eth0", 10, "ipv4/virtual-mac", "00:00:5e:00:01:0a") &&
+		       state_is("eth0", 10, "ipv6/virtual-mac", "02:00:00:00:20:0c"));
+	result("a group: the master serves",
+	       group_elects(PLAIN, 10, true) && open_with(made_on(PLAIN), gw4) &&
+		       state_is("eth0", 10, "ipv4/state", "master") &&
+		       state_is("eth0", 10, "ipv4/state-detail", NULL) &&
+		       state_is("eth0", 10, "ipv4/device/name", "frr-v") &&
+		       state_is("eth0", 10, "ipv4/device/state", "serving") &&
+		       state_is("eth0", 10, "ipv4/device/detail", NULL));
+	result("a group: a backup stands by",
+	       group_elects(PLAIN, 10, false) && kdev[made_on(PLAIN)].down &&
+		       state_is("eth0", 10, "ipv4/state", "backup") &&
+		       state_is("eth0", 10, "ipv4/device/state", "held"));
+	groups_are("");
+	result("a group goes: nothing of it is left",
+	       rest() && !darr_len(runs) && !made_on(PLAIN) && nothing_of(&mac4) &&
+		       !zvown_count() && !darr_len(idle));
+}
+
+static void a_group_by_name(void)
+{
+	begin_groups(false);
+	groups_are(GROUP("eth0", 10, G4));
+	result("a group on an interface that is not there waits",
+	       rest() && !darr_len(runs) && !zvown_count() && darr_len(idle) == 1 &&
+		       !idle[0].parent && idles("eth0", "no interface eth0") &&
+		       state_is("eth0", 10, "ipv4/state", "initialize") &&
+		       state_is("eth0", 10, "ipv4/state-detail", "no interface eth0") &&
+		       state_is("eth0", 10, "ipv4/device/state", "waiting"));
+	plain_new("eth0");
+	result("it runs when the interface comes",
+	       group_elects(PLAIN, 10, true) && open_with(made_on(PLAIN), gw4) && !darr_len(idle));
+	UNSET_FLAG(kdev[PLAIN].ifp->flags, IFF_UP);
+	again();
+	result("it waits while the interface is down",
+	       rest() && !darr_len(runs) && idles("eth0", "administratively down") &&
+		       kdev[made_on(PLAIN)].down);
+	SET_FLAG(kdev[PLAIN].ifp->flags, IFF_UP);
+	again();
+	(void)group_elects(PLAIN, 10, true);
+	plain_gone();
+	result("it ends with the interface",
+	       rest() && !darr_len(runs) && !zvown_count() && idles("eth0", "no interface"));
+	plain_new("eth1");
+	result("and does not run on one with another name", rest() && !darr_len(runs));
+	groups_are(GROUP("eth1", 10, G4));
+	result("but that one has groups of its own",
+	       group_elects(PLAIN, 10, true) && open_with(made_on(PLAIN), gw4));
+	plain_gone();
+	groups_are("");
+	(void)rest();
+}
+
+static void a_group_and_a_set(void)
+{
+	begin_groups(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	groups_are(GROUP("dev1", 10, G4) "," GROUP("dev1", 11, G6));
+	result("a set has its number first, the group waits",
+	       rest() && elects(0, AF_INET, true) && serves(0, GW) && !group_run(BR, 10) &&
+		       idles("dev1/10", "anycast gw of vpls bd0") &&
+		       state_is("dev1", 10, "ipv4/state-detail", "anycast gw of vpls bd0"));
+	result("another group on the SVI runs beside it",
+	       group_elects(BR, 11, true) && open_with(made_on(BR), "fe80::1/64") &&
+		       serves(0, GW) && entries[0].in[11]);
+	set_out(0);
+	dev_gone(GW);
+	result("the group begins by itself when the set goes",
+	       group_elects(BR, 10, true) && nothing_of(&plain) && entries[0].in[10] &&
+		       state_is("dev1", 10, "ipv4/device/state", "serving"));
+	set_new(0, &plain);
+	bds[0].set->redundancy = ZSVC_ALL_ACTIVE;
+	bds[0].vpls->vrrp_sets = 0;
+	again();
+	result("a set without an election has its address first, too",
+	       rest() && !group_run(BR, 10) && idles("dev1/10", "anycast gw of vpls bd0"));
+	/* nobody has asked for the SVI of the bridge domain yet */
+	zsvc_vpls_bind(bds[0].vpls, &(struct zsvc_binding){});
+	again();
+	result("also when nothing else has bound its bridge domain",
+	       rest() && !group_run(BR, 10) && idles("dev1/10", "anycast gw of vpls bd0"));
+	groups_are("");
+	set_out(0);
+	(void)rest();
+}
+
+static void a_group_from_a_set(void)
+{
+	begin_groups(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	(void)rest();
+	(void)elects(0, AF_INET, true);
+	set_out(0);
+	groups_are(GROUP("dev1", 10, G4));
+	result("a set becomes a group in one commit: the operator's device goes on",
+	       group_elects(BR, 10, true) && open_with(GW, gw4) && !made_on(BR) &&
+		       darr_len(runs) == 1 && runs[0].word.what.leg[0].ifindex == GW);
+	kdev[GW].up = false;
+	tell_link(GW);
+	again();
+	result("a group waits for the operator's device that is down",
+	       idles("dev1/10", "dev6 is administratively down"));
+	kdev[GW].up = true;
+	tell_link(GW);
+	groups_are("");
+	result("the operator's device stays when the group goes",
+	       rest() && kdev[GW].there && !kdev[GW].down && !has(GW, gw4) && nothing_of(&mac4));
+	dev_gone(GW);
+}
+
+static void a_group_on_a_vlan(void)
+{
+	begin_groups(true);
+	groups_are(GROUP("dev3", 10, G4));
+	result("a group on a VLAN of the bridge has its entry in that VLAN",
+	       group_elects(SVIS + 1, 10, true) && open_with(made_on(SVIS + 1), gw4) &&
+		       entries[2].in[10] && !entries[1].in[10] && !entries[0].in[10]);
+	groups_are("");
+	result("and takes it back", rest() && nothing_of(&mac4));
+	filtering(false);
+}
+
+static void a_group_changes(void)
+{
+	ifindex_t dev;
+
+	begin_groups(false);
+	plain_new("eth0");
+	groups_are(GROUP("eth0", 10, G4));
+	(void)group_elects(PLAIN, 10, true);
+	dev = made_on(PLAIN);
+	svi_loses(PLAIN, "10.0.0.2/24");
+	svi_address(PLAIN, "10.0.0.2/22");
+	again();
+	result("an address follows the length of the interface's subnet",
+	       group_elects(PLAIN, 10, true) && open_with(made_on(PLAIN), "10.0.0.1/22") &&
+		       !has(made_on(PLAIN), gw4));
+	svi_address(PLAIN, "10.0.0.1/22");
+	again();
+	result("a group waits while the interface itself has the address",
+	       idles("eth0", "eth0 itself has address 10.0.0.1"));
+	svi_loses(PLAIN, "10.0.0.1/22");
+	again();
+	(void)group_elects(PLAIN, 10, true);
+	dev = made_on(PLAIN);
+	if_update_to_new_vrf(kdev[PLAIN].ifp, VRF_RED);
+	again();
+	result("an interface that changes its VRF takes the device with it: it is made anew",
+	       group_elects(PLAIN, 10, true) && made_on(PLAIN) && made_on(PLAIN) != dev &&
+		       kdev[made_on(PLAIN)].vrf == VRF_RED &&
+		       open_with(made_on(PLAIN), "10.0.0.1/22"));
+	if_update_to_new_vrf(kdev[PLAIN].ifp, VRF_DEFAULT);
+	groups_are(GROUP("eth0", 10, "\"admin-state\":\"disable\"," G4));
+	result("a group with admin-state disable ends, and says so",
+	       rest() && !darr_len(runs) && idles("eth0", "admin-state disable") &&
+		       state_is("eth0", 10, "ipv4/state-detail", "admin-state disable"));
+	groups_are(GROUP("eth0", 10,
+			 "\"ipv4\":{\"address\":[{\"ip\":\"10.0.0.1\"}],"
+			 "\"advertisement-family\":\"ipv6\",\"mac\":\"02:00:00:00:20:0c\"}"));
+	result("IPv4 elected over IPv6: one run with two devices",
+	       group_elects(PLAIN, 10, true) && darr_len(runs) == 1 && runs[0].word.what.n == 2 &&
+		       runs[0].word.what.family == AF_INET6 &&
+		       state_is("eth0", 10, "ipv4/state", "master") &&
+		       state_is("eth0", 10, "ipv6/state", NULL) &&
+		       state_is("eth0", 10, "ipv6/virtual-mac", "00:00:5e:00:02:0a"));
+	refuse[R_LINK] = 1000;
+	refuse_errno = EPERM;
+	groups_are(GROUP("eth0", 12, G4));
+	result("the state says what the kernel refuses",
+	       rest() && state_is("eth0", 12, "ipv4/state", "initialize") &&
+		       state_is("eth0", 12, "ipv4/state-detail", "refused the device") &&
+		       state_is("eth0", 12, "ipv4/device/detail", "refused the device"));
+	refuse[R_LINK] = 0;
+	groups_are("");
+	(void)later();
+	result("and nothing is left", !zvown_count() && !made_on(PLAIN));
+	plain_gone();
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/test_services_vrrp.XXXXXX", cmd[64];
@@ -1373,6 +1723,7 @@ int main(int argc, char **argv)
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	table_manager_enable(zebra_vrf_alloc(vrf));
 	vrf_enable(vrf);
+	(void)vrf_get(VRF_RED, "red");
 	if_netlink_unset_frr_protodown_r_bit();
 	zlog_startup_end();
 
@@ -1404,8 +1755,15 @@ int main(int argc, char **argv)
 	before_the_session();
 	place_changes(false);
 	place_changes(true);
+	a_group();
+	a_group_by_name();
+	a_group_and_a_set();
+	a_group_from_a_set();
+	a_group_on_a_vlan();
+	a_group_changes();
 
 	result("each word and each report can be read", !words_wrong);
+	result("each run is told with the devices that have its MACs", !no_device_told);
 	result("each request for a filter has a number of its own", !number_twice);
 	result("no device of a vrrp set was open that was not whole", !open_was_not_whole);
 

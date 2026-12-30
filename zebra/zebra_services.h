@@ -19,6 +19,7 @@
 /* the inventory's entries */
 #include "zebra/zebra_evpn_fdb_br.h"
 #include "zebra/zebra_evpn_inst.h"
+#include "zebra/zebra_services_step.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -289,6 +290,13 @@ struct zserv;
 extern void zsvc_vrrp_subscribe(struct zserv *client);
 struct zapi_vrrp_report;
 extern void zsvc_vrrp_report(struct zserv *client, const struct zapi_vrrp_report *r);
+
+/* What this node is in an election of the owner's, with why it is in initialize into why */
+extern enum zsvc_vrrp_state zsvc_vrrp_elect_state(ifindex_t parent, const char *name, uint8_t vrid,
+						  const struct ethaddr *macs, uint8_t n, char *why,
+						  size_t whylen);
+extern const char *zsvc_vrrp_state_str(enum zsvc_vrrp_state state);
+extern void zsvc_vrrp_groups_changed(void);
 
 /*
  * The inventory of the EVPN instances declared in the tree of any node of

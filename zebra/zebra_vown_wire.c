@@ -2269,6 +2269,41 @@ bool zvown_hold(ifindex_t ifindex, bool *down, bool *so)
 	return true;
 }
 
+bool zvown_made(ifindex_t ifindex)
+{
+	return dev_made(ifindex);
+}
+
+/* The device has the addresses that the run with the MAC is of. It can be of none */
+static bool addrs_whole(const struct zvown *z, const struct vown_dev *d)
+{
+	for (unsigned int i = 0; i < z->u.n_elect; i++) {
+		const struct vown_elect *e = &z->u.elect[i];
+
+		for (unsigned int l = 0; e->used && e->run && l < e->runs.n; l++)
+			if (mac_same(&e->runs.leg[l].mac, &d->mac))
+				return d->obj[VOWN_ADDR].shown == e->runs.leg[l].addrs;
+	}
+	return false;
+}
+
+bool zvown_shown(ifindex_t parent, const struct ethaddr *mac, struct zvown_shown *shown)
+{
+	const struct zvown *z = zvown_find(parent);
+	const struct vown_dev *d = z ? rec_mac(z, mac) : NULL;
+
+	*shown = (struct zvown_shown){};
+	if (!d)
+		return false;
+	if (d->there) {
+		shown->ifindex = d->ifindex;
+		shown->held = d->obj[VOWN_HOLD].shown == 1;
+		shown->whole = addrs_whole(z, d) && d->obj[VOWN_ENTRY].shown == 1 &&
+			       !d->obj[VOWN_FILTER].shown;
+	}
+	return true;
+}
+
 bool zvown_has_mac(ifindex_t parent, const struct ethaddr *mac)
 {
 	const struct zvown *z = zvown_find(parent);

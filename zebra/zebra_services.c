@@ -36,6 +36,7 @@
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_services_step.h"
 #include "zebra/zebra_vown_wire.h"
+#include "zebra/zebra_vrrp_serve.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_errors.h"
@@ -631,7 +632,7 @@ static void zsvc_vrrp_idles_forget(void);
 static bool zsvc_irb_devices_used(void)
 {
 	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count || zsvc_delivery_count() ||
-	       zsvc_kobj_count() || zvown_count() || zsvc_vrrp_idle_count();
+	       zsvc_kobj_count() || zvown_count() || zsvc_vrrp_idle_count() || zvgrps_count();
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -741,6 +742,7 @@ void zebra_services_terminate(void)
 	zebra_evpn_es_conf_terminate();
 	zsvc_delivery_terminate();
 	zsvc_vrrp_idles_forget();
+	zvgrps_fini();
 	zvown_terminate();
 	hook_unregister(zvown_word, zsvc_vrrp_word);
 	hook_unregister(zebra_tc_filter_event, zsvc_tc_filter_event);
@@ -1615,17 +1617,131 @@ static int zsvc_vrrp_place_cmp(const void *a, const void *b)
 	return numcmp(x->vrrp_at.svi, y->vrrp_at.svi) ?: strcmp(x->name, y->name);
 }
 
+/* What the sets of a bridge domain use on its SVI, and what each is called to a group */
+static void zsvc_vrrp_uses(const struct zsvc_vpls *vpls, const char *svi, struct vrrp_use **uses,
+			   char ***names)
+{
+	const struct zsvc_anycast *set;
+
+	darr_foreach_p (vpls->anycasts, set) {
+		const bool vrrp = set->redundancy == ZSVC_VRRP;
+		const struct vrrp_shape shape = {
+			.ipv4 = set->has4,
+			.ipv6 = set->has6,
+			.ipv4_over_ipv6 = vrrp && set->vrrp_ipv4_over_ipv6,
+			.vrid = vrrp ? set->vrrp_vrid : 0,
+			.mac4 = set->mac4,
+			.mac6 = set->mac6,
+		};
+		const uint32_t user = darr_len(*names);
+		struct ipaddr a;
+
+		*darr_append(*names) = asprintfrr(MTYPE_TMP, "anycast %s of vpls %s", set->name,
+						  vpls->name);
+		vrrp_uses_add_shape(uses, user, svi, &shape);
+		for (uint i = 0; set->has4 && i < darr_len(set->addr4); i++) {
+			a = (struct ipaddr){ .ipa_type = IPADDR_V4, .ipaddr_v4 = set->addr4[i] };
+			vrrp_uses_add_address(uses, user, svi, &a);
+		}
+		for (uint i = 0; set->has6 && i < darr_len(set->addr6); i++) {
+			a = (struct ipaddr){ .ipa_type = IPADDR_V6, .ipaddr_v6 = set->addr6[i] };
+			vrrp_uses_add_address(uses, user, svi, &a);
+		}
+	}
+}
+
 /*
- * In each pass over every IRB: what the vrrp sets on each SVI want, all of one SVI at once.
- * Before mgmtd has applied the configuration the owner keeps closed what it found.
+ * The groups on an interface want theirs behind the sets of the bridge domains whose SVI it
+ * is, at first those with vrrp sets, that can be bound no more and have their devices there.
+ */
+static void zsvc_vrrp_groups(const char *name, struct interface *ifp, struct zsvc_vpls *const *at,
+			     uint n_at, struct zvown_want **wants)
+{
+	const ifindex_t ifindex = ifp ? ifp->ifindex : 0;
+	const struct zsvc_macvlan *m = NULL;
+	struct zvgrp_dev *devs = NULL;
+	struct vrrp_use *uses = NULL;
+	struct zsvc_vpls *vpls = NULL;
+	char **names = NULL;
+	struct zvgrp_if on;
+
+	for (uint i = 0; i < n_at; i++)
+		if (at[i]->binding.svi_ifindex != ifindex)
+			zsvc_vrrp_uses(at[i], name, &uses, &names);
+	while (ifp && (vpls = zsvc_svi_vpls_next(ifindex, vpls)))
+		zsvc_vrrp_uses(vpls, name, &uses, &names);
+	while (ifp && (m = zsvc_macvlan_next(ifindex, m))) {
+		const struct interface *dev = zsvc_if_lookup(m->ifindex);
+		struct zvgrp_dev *d;
+
+		if (!dev)
+			continue;
+		d = darr_appendz(devs);
+		strlcpy(d->name, dev->name, sizeof(d->name));
+		d->mac = m->mac;
+		d->made = zvown_made(m->ifindex);
+		d->up = if_is_up(dev);
+		d->isolated = zsvc_macvlan_isolated(dev);
+		d->vrf = dev->vrf->vrf_id;
+	}
+	on = (struct zvgrp_if){
+		.devs = devs,
+		.n_devs = darr_len(devs),
+		.uses = uses,
+		.n_uses = darr_len(uses),
+		.sets = (const char *const *)names,
+		.n_sets = darr_len(names),
+	};
+	zvgrps_wants(name, ifp, &on, wants, zsvc_vrrp_idle_says);
+	for (uint i = 0; i < darr_len(names); i++)
+		XFREE(MTYPE_TMP, names[i]);
+	darr_free(names);
+	darr_free(uses);
+	darr_free(devs);
+}
+
+/* An interface of its own: no vrrp set has a device on it */
+static bool zsvc_vrrp_groups_alone(struct zsvc_vpls *const *at, const struct interface *ifp)
+{
+	uint from = 0, to = darr_len(at);
+
+	while (ifp && from < to) {
+		uint mid = from + (to - from) / 2;
+
+		if (at[mid]->vrrp_at.svi == ifp->ifindex)
+			return false;
+		if (at[mid]->vrrp_at.svi < ifp->ifindex)
+			from = mid + 1;
+		else
+			to = mid;
+	}
+	return true;
+}
+
+/* A commit has changed the groups of frr-vrrp */
+void zsvc_vrrp_groups_changed(void)
+{
+	if (!zsvc_irb_devices_ev)
+		zsvc_irb_devices_schedule_run();
+}
+
+/*
+ * In each pass over every IRB: what the vrrp sets on each SVI and the groups on each
+ * interface want, all of one interface at once. Before mgmtd has applied the configuration
+ * the owner keeps closed what it found.
  */
 static void zsvc_vrrp_configure(void)
 {
 	struct zsvc_vpls *vpls, **at = NULL;
 	struct zvown_want *wants = NULL;
+	const char *name;
+	uint n = 0;
 
 	if (!zrouter.mgmt_config_ready)
 		return;
+	/* a set without an election has its address before a group, too: whose SVI is it on */
+	if (zvgrps_count())
+		zsvc_vplss_resolve_all();
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
 		if (!vpls->vrrp_sets) {
 			/* where the next set is follows from its own SVI */
@@ -1644,11 +1760,31 @@ static void zsvc_vrrp_configure(void)
 		qsort(at, darr_len(at), sizeof(*at), zsvc_vrrp_place_cmp);
 	for (uint i = 0; i < darr_len(at); i++) {
 		const ifindex_t svi = at[i]->vrrp_at.svi;
+		struct interface *ifp = zsvc_if_lookup(svi);
 
-		zsvc_vrrp_wants(at[i], zsvc_if_lookup(svi), &wants);
+		zsvc_vrrp_wants(at[i], ifp, &wants);
+		n++;
 		if (i + 1 < darr_len(at) && at[i + 1]->vrrp_at.svi == svi)
 			continue;
+		if (ifp && zvgrps_on(ifp->name))
+			zsvc_vrrp_groups(ifp->name, ifp, &at[i + 1 - n], n, &wants);
 		zvown_configure(svi, at[i]->vrrp_at.bridge, at[i]->vrrp_at.vid, wants);
+		zsvc_vrrp_wants_free(wants);
+		wants = NULL;
+		n = 0;
+	}
+	for (name = zvgrps_interface_next(NULL); name; name = zvgrps_interface_next(name)) {
+		struct interface *ifp = if_lookup_by_name_per_ns(zebra_ns_get(), name);
+		ifindex_t bridge;
+		vlanid_t vlan;
+
+		if (!zsvc_vrrp_groups_alone(at, ifp))
+			continue;
+		zsvc_vrrp_groups(name, ifp, NULL, 0, &wants);
+		if (ifp) {
+			zvgrps_place(ifp, &bridge, &vlan);
+			zvown_configure(ifp->ifindex, bridge, vlan, wants);
+		}
 		zsvc_vrrp_wants_free(wants);
 		wants = NULL;
 	}
@@ -1815,6 +1951,45 @@ static int zsvc_vrrp_client_close(struct zserv *client)
 }
 
 /*
+ * What this node is in an election that can run, with why it is in initialize into why.
+ * Only what vrrpd said of the run with this number and these MACs counts.
+ */
+enum zsvc_vrrp_state zsvc_vrrp_elect_state(ifindex_t parent, const char *name, uint8_t vrid,
+					   const struct ethaddr *macs, uint8_t n, char *why,
+					   size_t whylen)
+{
+	const struct vown_elect *e = zvown_elect(parent, name);
+
+	why[0] = '\0';
+	if (!zsvc_vrrp_client) {
+		snprintfrr(why, whylen, "vrrpd is not connected");
+		return ZSVC_VRRP_INITIALIZE;
+	}
+	if (!e || !e->run || e->end || e->runs.vrid != vrid || e->runs.n != n) {
+		snprintfrr(why, whylen, "its devices are not closed yet, or it is about to begin");
+		return ZSVC_VRRP_INITIALIZE;
+	}
+	for (uint i = 0; i < n; i++)
+		if (memcmp(&e->runs.leg[i].mac, &macs[i], ETH_ALEN)) {
+			snprintfrr(why, whylen, "it still runs with another MAC");
+			return ZSVC_VRRP_INITIALIZE;
+		}
+	if (e->role == VOWN_MASTER)
+		return ZSVC_VRRP_MASTER;
+	if (e->role == VOWN_BACKUP)
+		return ZSVC_VRRP_BACKUP;
+	strlcpy(why, zvown_elect_why(parent, name), whylen);
+	if (!why[0])
+		snprintfrr(why, whylen, "vrrpd has not said its state yet");
+	return ZSVC_VRRP_INITIALIZE;
+}
+
+const char *zsvc_vrrp_state_str(enum zsvc_vrrp_state state)
+{
+	return zsvc_vrrp_state_names[state];
+}
+
+/*
  * What this node is in the election that decides a vrrp set's family, with
  * why it is in initialize into why. With vrrp/ipv4/advertisement-family
  * ipv6 the IPv6 election decides both families. Only what vrrpd said of the run of
@@ -1827,10 +2002,10 @@ static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int 
 {
 	struct interface *svi = zsvc_vpls_svi(set->vpls);
 	int decides = zsvc_vrrp_inst_family(set, family);
-	const struct vown_elect *e = NULL;
 	const struct zsvc_vrrp_devs *inst = NULL;
 	struct zsvc_vrrp_devs insts[2];
 	uint n = zsvc_vrrp_instances(set, insts);
+	struct ethaddr macs[VOWN_LEGS];
 	char name[ZVOWN_NAMSIZ];
 
 	why[0] = '\0';
@@ -1843,25 +2018,11 @@ static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int 
 			inst = &insts[i];
 	if (!inst || !zsvc_vrrp_able(set, svi, inst, why, whylen))
 		return ZSVC_VRRP_INITIALIZE;
-	(void)zsvc_vrrp_name(set, decides, name, sizeof(name));
-	e = zvown_elect(svi->ifindex, name);
-	if (!e || !e->run || e->end || e->runs.vrid != set->vrrp_vrid || e->runs.n != inst->n) {
-		snprintfrr(why, whylen, "its devices are not closed yet, or it is about to begin");
-		return ZSVC_VRRP_INITIALIZE;
-	}
 	for (uint i = 0; i < inst->n; i++)
-		if (memcmp(&e->runs.leg[i].mac, inst->macs[i], ETH_ALEN)) {
-			snprintfrr(why, whylen, "it still runs with another MAC");
-			return ZSVC_VRRP_INITIALIZE;
-		}
-	if (e->role == VOWN_MASTER)
-		return ZSVC_VRRP_MASTER;
-	if (e->role == VOWN_BACKUP)
-		return ZSVC_VRRP_BACKUP;
-	strlcpy(why, zvown_elect_why(svi->ifindex, name), whylen);
-	if (!why[0])
-		snprintfrr(why, whylen, "vrrpd has not said its state yet");
-	return ZSVC_VRRP_INITIALIZE;
+		macs[i] = *inst->macs[i];
+	(void)zsvc_vrrp_name(set, decides, name, sizeof(name));
+	return zsvc_vrrp_elect_state(svi->ifindex, name, set->vrrp_vrid, macs, inst->n, why,
+				     whylen);
 }
 
 /* Whether this node is the VRRP master of a vrrp set's family. */

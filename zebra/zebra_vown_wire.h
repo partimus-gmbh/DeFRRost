@@ -112,6 +112,15 @@ extern uint8_t zvown_addr_length(ifindex_t parent, const struct ethaddr *mac,
 extern bool zvown_hold(ifindex_t ifindex, bool *down, bool *so);
 /* What is below the parent with the MAC, the bridge's entry and the filter, is the owner's */
 extern bool zvown_has_mac(ifindex_t parent, const struct ethaddr *mac);
+/* The device is one that zebra made for a virtual router */
+extern bool zvown_made(ifindex_t ifindex);
+/* What the kernel has shown of the device with the MAC, false: the owner has none for it */
+struct zvown_shown {
+	ifindex_t ifindex; /* 0: there is no device */
+	bool held;	   /* FRR's protodown is on */
+	bool whole;	   /* it has the addresses, the entry is in and the filter is out */
+};
+extern bool zvown_shown(ifindex_t parent, const struct ethaddr *mac, struct zvown_shown *shown);
 /* The same by the handle of the filter on the parent */
 extern bool zvown_has_filter(ifindex_t parent, uint32_t handle);
 

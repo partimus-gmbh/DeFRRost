@@ -56,8 +56,9 @@ static struct kdev {
 	ifindex_t parent;
 	struct ethaddr mac;
 	bool up, down, carrier;
-	bool made;   /* by zebra: from MADE on */
-	bool let_go; /* its hold was asked to go last */
+	bool made;	/* by zebra: from MADE on */
+	bool no_bridge; /* no entry belongs to what is stacked on it */
+	bool let_go;	/* its hold was asked to go last */
 	vrf_id_t vrf;
 	uint32_t reasons;
 	/* of net.ipv4.conf, those of "all" are the ones of the device 0 */
@@ -276,6 +277,8 @@ static void tell_link(ifindex_t ifindex)
 		zebra_ns_link_ifp(zebra_ns_get(), ifp);
 	}
 	((struct zebra_if *)ifp->info)->link_ifindex = k->parent;
+	if (k->made)
+		((struct zebra_if *)ifp->info)->link = kdev[k->parent].ifp;
 	memcpy(ifp->hw_addr, &k->mac, ETH_ALEN);
 	ifp->hw_addr_len = ETH_ALEN;
 	record(ifindex);
@@ -418,8 +421,8 @@ static void whole_check(const struct request *r)
 	uint8_t m = k->mac.octet[5];
 
 	if (r->kind == R_HOLD && !r->on && has(r->ifindex, "10.0.0.1/24") &&
-	    (filter_in(k->parent, m) ||
-	     (!entries[0].in[m] && !entries[1].in[m] && !entries[2].in[m])))
+	    (filter_in(k->parent, m) || (!kdev[k->parent].no_bridge && !entries[0].in[m] &&
+					 !entries[1].in[m] && !entries[2].in[m])))
 		open_was_not_whole = true;
 }
 
