@@ -7357,13 +7357,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				}
 			}
 
-			if (held_back && safi == SAFI_UNICAST &&
-			    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-			     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
-			else if (held_back && safi == SAFI_MPLS_VPN &&
-				 bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-				vpn_leak_to_vrf_update(bgp, pi, prd, peer);
+			if (held_back)
+				vpn_leak_received_ask(pi);
 
 			bgp_dest_unlock_node(dest);
 			bgp_attr_unintern(&attr_new);
@@ -7523,6 +7518,9 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		if (safi == SAFI_EVPN) {
 			bgp_evpn_waiting_copies_select(pi);
 			bgp_path_dest_selections_release();
+			/* what changed can be nothing that a copy has */
+			if (held_back)
+				vpn_leak_received_ask(pi);
 		}
 
 		/* The path may have been counted again above

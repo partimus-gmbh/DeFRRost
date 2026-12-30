@@ -13,13 +13,21 @@
  * 65001, the one of vrf default) and FAR (AS 65030, in no path), which import
  * 65002:10, and RED (AS 65020), which exports the routes of its neighbor
  * 192.0.2.9 with that route-target. vrf default does the same with those of its
- * IPv4 unicast neighbor 192.0.2.4. Every neighbor sends a route for each path
- * of paths[]. Their VRFs do not exist: they get a VRF ID by hand and a device
- * from the stand-in. The neighbors have no session: no route comes again but by
- * the program's own hand, as with a neighbor that is away.
+ * IPv4 unicast neighbor 192.0.2.4. Two neighbors of vrf default send IP prefix
+ * routes of EVPN: 192.0.2.5 those of IPv6 without an encapsulation, which have
+ * a copy in the VPN table, and 192.0.2.6 those of IPv4 over VXLAN for the L3VNI
+ * of RED, which exports what it imports of them. Every neighbor sends a route
+ * for each path of paths[]. The VRFs of the importers do not exist: they get a
+ * VRF ID by hand and a device from the stand-in. The neighbors have no session:
+ * no route comes again but by the program's own hand, as with a neighbor that
+ * is away.
  *
- * The matrix: every ordered pair of events, one after the other and both in one
- * leak hold, from each start. The answer it compares with is written here and
+ * The number in EVPN is about the AS of vrf default, which has the EVPN neighbors.
+ * BLUE, which has another one, takes no EVPN route with its AS, whatever the
+ * setting is, also where its AS is the local-as of the neighbor.
+ *
+ * The matrix: ordered pairs of events (pair_is_due()), one after the other and
+ * both in one leak hold, from each start. The answer it compares with is written here and
  * reads the paths as text. The faults run the same matrix with one call
  * swallowed or one answer wrong: it has to find each.
  */
@@ -38,8 +46,13 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_encap_types.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_import_pass.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_own_as.h"
@@ -51,6 +64,8 @@
 #include "tests/bgpd/test_bgp_vpn_own_as.h"
 
 #define VRF_ID_FIRST 4242
+#define RED_ID	     (VRF_ID_FIRST + IMPORTERS)
+#define L3VNI	     4000
 
 enum importer { BLUE, SAME, FAR, IMPORTERS };
 static const struct {
@@ -78,7 +93,12 @@ static struct sender {
 	/* of the instance that receives */
 	const char *as;
 	const char *rd;
+	/* the local-as of the neighbor, NULL: none */
+	const char *local_as;
+	afi_t afi;
 	safi_t safi;
+	/* the family of the VRFs that import the routes */
+	afi_t vrf_afi;
 	struct bgp *bgp;
 	struct peer *peer;
 	size_t setting;
@@ -86,15 +106,20 @@ static struct sender {
 	bool there[PATHS];
 	bool judged[PATHS];
 } senders[] = {
-	{ "192.0.2.2", "65001", "65002:2", SAFI_MPLS_VPN },
-	{ "192.0.2.3", "65001", "65002:3", SAFI_MPLS_VPN },
-	{ "192.0.2.9", "65020", "65001:7", SAFI_UNICAST },
-	{ "192.0.2.4", "65001", "65001:5", SAFI_UNICAST },
+	{ "192.0.2.2", "65001", "65002:2", NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
+	{ "192.0.2.3", "65001", "65002:3", NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
+	{ "192.0.2.9", "65020", "65001:7", NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
+	{ "192.0.2.4", "65001", "65001:5", NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
+	{ "192.0.2.5", "65001", "65002:6", NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP6 },
+	{ "192.0.2.6", "65001", "65002:7", NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP },
 };
 #define SENDERS array_size(senders)
 /* the one of RED, and the one of vrf default in unicast */
 #define OF_RED 2
 #define OF_DEF 3
+/* by EVPN: with a copy in the VPN table, and by RED */
+#define OF_COPY	 4
+#define OF_L3VNI 5
 static struct bgp *def, *red;
 
 static const struct setting {
@@ -145,6 +170,7 @@ enum fault {
 	NOT_NOTED,
 	NOTED_BEFORE_THE_WRITE,
 	NO_WALK,
+	WALK_OF_ONE_FAMILY,
 	SAME_VERSION,
 	WALK_ASKS_THE_VRFS_ALONE,
 	IMPORT_ASKS_THE_VRF_ALONE,
@@ -154,6 +180,7 @@ static const char *const fault_names[] = {
 	[NOT_NOTED] = "a change is not noted",
 	[NOTED_BEFORE_THE_WRITE] = "a change is noted in front of the write",
 	[NO_WALK] = "the release walks over nothing",
+	[WALK_OF_ONE_FAMILY] = "the release walks over the routes of IPv4 alone",
 	[SAME_VERSION] = "a changed setting keeps its version",
 	[WALK_ASKS_THE_VRFS_ALONE] = "the walk asks no receipt",
 	[IMPORT_ASKS_THE_VRF_ALONE] = "an import asks no receipt",
@@ -179,7 +206,7 @@ void __wrap_vpn_leak_allowance_changed(struct peer *peer, afi_t afi, safi_t safi
 
 void __wrap_vpn_leak_allowance_walk(afi_t afi, uint32_t first)
 {
-	if (fault != NO_WALK)
+	if (fault != NO_WALK && (fault != WALK_OF_ONE_FAMILY || afi == AFI_IP))
 		__real_vpn_leak_allowance_walk(afi, first);
 }
 
@@ -243,13 +270,15 @@ static void end_case(const char *name)
 /* what vrf default, its neighbors and that of RED have besides */
 static const char *def_more = "";
 static const char *red_more = "";
-static const char *more_of[SENDERS] = { "", "", "", "" };
+static const char *more_of[SENDERS] = { "", "", "", "", "", "" };
 /* leaves of the family of each */
-static const char *leaves_of[SENDERS] = { "", "", "", "" };
+static const char *leaves_of[SENDERS] = { "", "", "", "", "", "" };
 static bool without_first;
 
 static const char *family_of(size_t s)
 {
+	if (senders[s].safi == SAFI_EVPN)
+		return "l2vpn-evpn";
 	return senders[s].safi == SAFI_UNICAST ? "ipv4-unicast" : "ipv4-vpn";
 }
 
@@ -272,13 +301,24 @@ static void add_export(struct fbuf *text, unsigned int rd)
 	bprintfrr(text, "\"global-admin\":65002,\"local-admin\":10}]}}}}");
 }
 
+/* BLUE and the others import 65002:10. */
+static void add_import(struct fbuf *text, const char *family, bool on)
+{
+	bprintfrr(text, "\"%s\":{\"vpn-leaking\":{\"import-from-vpn\":%s,", family,
+		  on ? "true" : "false");
+	bprintfrr(text, "\"import-route-target\":");
+	bprintfrr(text, "{\"as2\":[{\"global-admin\":65002,\"local-admin\":10}]}}}");
+}
+
 static bool tree_committed(void)
 {
 	char buf[8192];
 	struct fbuf text = { .buf = buf, .pos = buf, .len = sizeof(buf) - 1 };
 	size_t i;
 
-	bprintfrr(&text, "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",");
+	bprintfrr(&text, "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",");
+	bprintfrr(&text, "\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]},");
+	bprintfrr(&text, "\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",");
 	bprintfrr(&text, "\"frr-bgp:bgp\":{\"autonomous-system\":65001,");
 	bprintfrr(&text, "\"router-id\":\"192.0.2.1\",\"ebgp-requires-policy\":false,%s", def_more);
 	bprintfrr(&text, "\"neighbor\":[");
@@ -289,17 +329,21 @@ static bool tree_committed(void)
 	add_neighbor(&text, 1);
 	bprintfrr(&text, ",");
 	add_neighbor(&text, OF_DEF);
+	bprintfrr(&text, ",");
+	add_neighbor(&text, OF_COPY);
+	bprintfrr(&text, ",");
+	add_neighbor(&text, OF_L3VNI);
 	bprintfrr(&text, "],");
 	add_export(&text, 5);
 	bprintfrr(&text, "}}");
 	for (i = 0; i < IMPORTERS; i++) {
 		bprintfrr(&text, ",{\"name\":\"%s\",\"type\":\"tenant\",\"frr-bgp:bgp\":{",
 			  importers[i].name);
-		bprintfrr(&text, "\"autonomous-system\":%s,\"address-family\":{\"ipv4-unicast\":{",
-			  importers[i].as);
-		bprintfrr(&text, "\"vpn-leaking\":{\"import-from-vpn\":%s,\"import-route-target\":",
-			  i == BLUE && blue_off ? "false" : "true");
-		bprintfrr(&text, "{\"as2\":[{\"global-admin\":65002,\"local-admin\":10}]}}}}}}");
+		bprintfrr(&text, "\"autonomous-system\":%s,\"address-family\":{", importers[i].as);
+		add_import(&text, "ipv4-unicast", i != BLUE || !blue_off);
+		bprintfrr(&text, ",");
+		add_import(&text, "ipv6-unicast", i != BLUE || !blue_off);
+		bprintfrr(&text, "}}}");
 	}
 	bprintfrr(&text, ",{\"name\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{");
 	bprintfrr(&text, "\"autonomous-system\":65020,\"router-id\":\"192.0.2.7\",");
@@ -307,7 +351,9 @@ static bool tree_committed(void)
 	add_neighbor(&text, OF_RED);
 	bprintfrr(&text, "],");
 	add_export(&text, 7);
-	bprintfrr(&text, "}}]}");
+	bprintfrr(&text, "},\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{");
+	bprintfrr(&text, "\"l3vni\":%u,\"route-target\":{\"import\":{\"as2\":[{", L3VNI);
+	bprintfrr(&text, "\"global-admin\":65001,\"local-admin\":%u}]}}}}]}}]}", L3VNI);
 	*text.pos = '\0';
 	return model_committed(buf);
 }
@@ -341,9 +387,30 @@ static struct prefix prefix_of(size_t s, size_t path)
 	char text[PREFIX_STRLEN];
 	struct prefix prefix;
 
-	snprintfrr(text, sizeof(text), "10.%zu.%zu.0/24", s + 1, path);
+	snprintfrr(text, sizeof(text),
+		   senders[s].vrf_afi == AFI_IP6 ? "2001:db8:%zu:%zu::/64" : "10.%zu.%zu.0/24",
+		   s + 1, path);
 	assert(str2prefix(text, &prefix));
 	return prefix;
+}
+
+/* The key of the route in the table that receives it. */
+static struct prefix received_prefix(size_t s, size_t path)
+{
+	struct prefix prefix = prefix_of(s, path);
+	struct prefix_evpn evpn = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+	struct prefix key = {};
+
+	if (senders[s].safi != SAFI_EVPN)
+		return prefix;
+	evpn.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
+	evpn.prefix.prefix_addr.ip_prefix_length = prefix.prefixlen;
+	if (prefix.family == AF_INET6)
+		ipaddr_set_v6(&evpn.prefix.prefix_addr.ip, &prefix.u.prefix6);
+	else
+		ipaddr_set_v4(&evpn.prefix.prefix_addr.ip, prefix.u.prefix4);
+	prefix_copy(&key, (struct prefix *)&evpn);
+	return key;
 }
 
 static void path_text(char *text, size_t len, size_t s, size_t path)
@@ -362,12 +429,12 @@ static void path_text(char *text, size_t len, size_t s, size_t path)
 static struct bgp_dest *dest_of(size_t s, size_t path)
 {
 	const struct sender *from = &senders[s];
-	struct prefix prefix = prefix_of(s, path);
+	struct prefix prefix = received_prefix(s, path);
 	struct prefix_rd rd;
 
 	assert(str2prefix_rd(from->rd, &rd));
-	return bgp_safi_node_lookup(from->bgp->rib[AFI_IP][from->safi], from->safi, &prefix,
-				    from->safi == SAFI_MPLS_VPN ? &rd : NULL);
+	return bgp_safi_node_lookup(from->bgp->rib[from->afi][from->safi], from->safi, &prefix,
+				    from->safi != SAFI_UNICAST ? &rd : NULL);
 }
 
 static struct bgp_path_info *received(size_t s, size_t path)
@@ -384,17 +451,52 @@ static struct bgp_path_info *received(size_t s, size_t path)
 	return pi;
 }
 
+/* the EVPN neighbor whose routes have a copy in the VPN table sends a router MAC too */
+static bool router_mac_too;
+
+/* The communities of a route by s: over VXLAN it says so, with a router MAC. */
+static struct ecommunity *communities_of(size_t s)
+{
+	const struct ethaddr rmac = { .octet = { 0x02, 0, 0, 0, 3, 1 } };
+	struct ecommunity_val val;
+	struct ecommunity *ecom;
+
+	ecom = ecommunity_str2com(s == OF_L3VNI ? "65001:4000" : "65002:10",
+				  ECOMMUNITY_ROUTE_TARGET, 0);
+	if (s == OF_L3VNI) {
+		encode_encap_extcomm(BGP_ENCAP_TYPE_VXLAN, &val);
+		ecommunity_add_val(ecom, &val, true, true);
+	}
+	if (s == OF_L3VNI || (s == OF_COPY && router_mac_too)) {
+		encode_rmac_extcomm(&val, &rmac);
+		ecommunity_add_val(ecom, &val, true, true);
+	}
+	return ecom;
+}
+
+static void label_of(size_t s, mpls_label_t *label)
+{
+	if (s == OF_L3VNI) {
+		vni2label(L3VNI, label);
+		return;
+	}
+	encode_label(100, label);
+	bgp_set_valid_label(label);
+}
+
 /* The neighbor sends the route. Nobody answers for its next hop: it is reachable. */
 static void send_route(size_t s, size_t path)
 {
 	struct sender *from = &senders[s];
-	struct prefix prefix = prefix_of(s, path);
-	const bool had = !!received(s, path), vpn = from->safi == SAFI_MPLS_VPN;
+	struct prefix prefix = received_prefix(s, path);
+	const bool had = !!received(s, path), vpn = from->safi != SAFI_UNICAST;
+	const bool evpn = from->safi == SAFI_EVPN;
 	struct bgp_attr_section section;
 	struct bgp_path_info *pi;
 	struct prefix_rd rd;
 	struct bgp_dest *dest;
 	struct attr attr;
+	struct ethaddr rmac;
 	mpls_label_t label = 0;
 	char text[100];
 
@@ -407,22 +509,20 @@ static void send_route(size_t s, size_t path)
 	attr.aspath = aspath_intern(aspath_str2aspath(text, ASNOTATION_PLAIN));
 	if (vpn) {
 		attr.mp_nexthop_global_in.s_addr = htonl(0xc000020a);
-		attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+		attr.mp_nexthop_len = evpn ? BGP_ATTR_NHLEN_IPV4 : BGP_ATTR_NHLEN_VPNV4;
 		attr.nexthop = attr.mp_nexthop_global_in;
-		bgp_attr_set_ecommunity(&attr,
-					ecommunity_intern(
-						ecommunity_str2com("65002:10",
-								   ECOMMUNITY_ROUTE_TARGET, 0)));
+		bgp_attr_set_ecommunity(&attr, ecommunity_intern(communities_of(s)));
+		if (bgp_attr_rmac(&attr, &rmac))
+			bgp_attr_set_rmac(&attr, &rmac);
 	} else {
 		attr.nexthop = from->peer->connection->su.sin.sin_addr;
 		bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
 		attr.mp_nexthop_len = 0;
 	}
 	bgp_attr_section_begin(&section, &attr);
-	encode_label(100, &label);
-	bgp_set_valid_label(&label);
+	label_of(s, &label);
 	sending = true;
-	bgp_update(from->peer, &prefix, 0, &attr, AFI_IP, from->safi, ZEBRA_ROUTE_BGP,
+	bgp_update(from->peer, &prefix, 0, &attr, from->afi, from->safi, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn ? 1 : 0, 0, NULL,
 		   NULL);
 	sending = false;
@@ -434,24 +534,25 @@ static void send_route(size_t s, size_t path)
 		return;
 	dest = dest_of(s, path);
 	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
-	/* a new one was not reachable when its export was asked for */
+	/* a new one was not reachable when its copies were asked for */
 	if (!had && !vpn)
 		vpn_leak_from_vrf_update(def, from->bgp, pi);
+	if (!had && evpn)
+		bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	bgp_dest_unlock_node(dest);
 }
 
 static void withdraw_route(size_t s, size_t path)
 {
 	const struct sender *from = &senders[s];
-	struct prefix prefix = prefix_of(s, path);
+	struct prefix prefix = received_prefix(s, path);
 	struct prefix_rd rd;
 	mpls_label_t label = 0;
 
 	assert(str2prefix_rd(from->rd, &rd));
-	encode_label(100, &label);
-	bgp_set_valid_label(&label);
-	bgp_withdraw(from->peer, &prefix, 0, AFI_IP, from->safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
-		     &rd, &label, 1);
+	label_of(s, &label);
+	bgp_withdraw(from->peer, &prefix, 0, from->afi, from->safi, ZEBRA_ROUTE_BGP,
+		     BGP_ROUTE_NORMAL, &rd, &label, 1);
 }
 
 /* The processing of every instance, until no destination waits. */
@@ -511,25 +612,33 @@ static bool receipt_accepts(size_t s, size_t path)
 	char text[100];
 
 	path_text(text, sizeof(text), s, path);
-	return text_accepted(text, senders[s].as, denied ? &nothing : &setting->allowance);
+	return text_accepted(text, senders[s].as, denied ? &nothing : &setting->allowance) &&
+	       (!senders[s].local_as ||
+		text_accepted(text, senders[s].local_as, denied ? &nothing : &setting->allowance));
 }
 
-/* What a VRF says: it does not know what the route-map permits, and takes no origin then. */
+/*
+ * What a VRF says: it does not know what the route-map permits, and takes no
+ * origin then. In EVPN nothing is allowed but for the AS that receives.
+ */
 static bool importer_accepts(enum importer to, size_t s, size_t path)
 {
 	const struct setting *setting = &settings[senders[s].setting];
 	static const struct own_as_allowance nothing = {};
 	bool unknown = setting->gate && setting->allowance.kind == OWN_AS_ORIGIN;
+	const char *as = importers[to].as;
+	bool foreign = senders[s].safi == SAFI_EVPN && !strmatch(as, senders[s].as);
 	char text[100];
 
 	path_text(text, sizeof(text), s, path);
-	return text_accepted(text, importers[to].as, unknown ? &nothing : &setting->allowance);
+	return text_accepted(text, as, unknown || foreign ? &nothing : &setting->allowance);
 }
 
 static bool is_imported(enum importer to, size_t s, size_t path)
 {
 	struct prefix prefix = prefix_of(s, path);
-	struct bgp_dest *dest = bgp_node_lookup(target[to]->rib[AFI_IP][SAFI_UNICAST], &prefix);
+	struct bgp_table *table = target[to]->rib[senders[s].vrf_afi][SAFI_UNICAST];
+	struct bgp_dest *dest = bgp_node_lookup(table, &prefix);
 	struct bgp_path_info *pi;
 
 	if (!dest)
@@ -604,21 +713,23 @@ static void setting_write(size_t s, size_t to)
 	allowance_before = settings[senders[s].setting].allowance;
 	setting_is(s, to);
 	if (settings[to].allowance.kind == OWN_AS_NONE)
-		bgp_neighbor_af_allowas_in_unset(from->peer, AFI_IP, from->safi);
+		bgp_neighbor_af_allowas_in_unset(from->peer, from->afi, from->safi);
 	else
-		bgp_neighbor_af_allowas_in_set(from->peer, AFI_IP, from->safi,
+		bgp_neighbor_af_allowas_in_set(from->peer, from->afi, from->safi,
 					       &settings[to].allowance, settings[to].gate);
 }
 
 /* Every import is taken away and made again. */
 static void import_all(void)
 {
+	afi_t afi;
 	int to;
 
-	for (to = 0; to < IMPORTERS; to++) {
-		vpn_leak_to_vrf_withdraw_all(target[to], AFI_IP);
-		vpn_leak_to_vrf_update_all(target[to], def, AFI_IP);
-	}
+	for (to = 0; to < IMPORTERS; to++)
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			vpn_leak_to_vrf_withdraw_all(target[to], afi);
+			vpn_leak_to_vrf_update_all(target[to], def, afi);
+		}
 }
 
 enum { CHANGE, SEND = CHANGE + SENDERS * IN_MATRIX, IMPORT = SEND + SENDERS, EXPORT, EVENTS };
@@ -703,21 +814,44 @@ static void matrix_run(unsigned int first, unsigned int second, bool held, size_
 	compare("after a new import", "after a new import and the queues");
 }
 
+static bool is_by_evpn(unsigned int event)
+{
+	return event < IMPORT && (event < SEND ? event / IN_MATRIX : event - SEND) >= OF_COPY;
+}
+
+static bool is_of_first(unsigned int event)
+{
+	return event == SEND || event / IN_MATRIX == 0;
+}
+
+/* The neighbors by EVPN go with each other and with the first one of the others. */
+static bool pair_is_due(unsigned int first, unsigned int second)
+{
+	if (is_by_evpn(first) == is_by_evpn(second))
+		return true;
+	if (is_by_evpn(second))
+		return is_of_first(first) || first >= IMPORT;
+	return is_of_first(second) || second >= IMPORT;
+}
+
 /* Every run, or up to the first wrong one. */
 static unsigned int matrix(bool up_to_first)
 {
 	const unsigned int runs = EVENTS * EVENTS * 2 * array_size(starts);
-	unsigned int run, pair;
+	unsigned int run, pair, done = 0;
 
 	wrong = 0;
 	for (run = 0; run < runs; run++) {
 		pair = run / 2 / array_size(starts);
+		if (!pair_is_due(pair / EVENTS, pair % EVENTS))
+			continue;
+		done++;
 		matrix_run(pair / EVENTS, pair % EVENTS, run % 2,
 			   starts[run / 2 % array_size(starts)]);
 		if (up_to_first && wrong)
-			return run + 1;
+			break;
 	}
-	return runs;
+	return done;
 }
 
 /* But for the one of a duplicate, which needs an import policy: duplicate_case(). */
@@ -780,6 +914,7 @@ static void policies_set(void)
 			assert(route_map_add_match(index, "asked", arg, RMAP_EVENT_MATCH_ADDED) ==
 			       RMAP_COMPILE_SUCCESS);
 		target[to]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+		target[to]->vpn_policy[AFI_IP6].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
 	}
 }
 
@@ -824,12 +959,17 @@ static void commit(size_t s, size_t to, const char *when)
 #define ONE    "\"allow-own-as\":1,"
 #define TWO    "\"allow-own-as\":2,"
 
-/* The route of every neighbor goes from "origin" to 1: receipt refuses it, a VRF accepts it. */
+/*
+ * The route of every neighbor goes from "origin" to 1: receipt refuses it, a VRF
+ * accepts it. By EVPN that is one whose AS is not in the path.
+ */
 static void two_answers_case(void)
 {
+	enum importer to;
 	size_t s;
 
 	for (s = 0; s < SENDERS; s++) {
+		to = senders[s].safi == SAFI_EVPN ? FAR : BLUE;
 		restart();
 		leaves_of[s] = ORIGIN;
 		commit(s, 3, "origin is set");
@@ -837,12 +977,13 @@ static void two_answers_case(void)
 		run_queues();
 		check(!!received(s, 3), "receipt takes its AS at the origin");
 		check(!is_imported(BLUE, s, 3), "a VRF whose AS stands in the middle does not");
+		check(is_imported(FAR, s, 3), "a VRF whose AS is not in it has the route");
 		leaves_of[s] = ONE;
 		commit(s, 1, "from origin to 1");
-		check(!is_imported(BLUE, s, 3), "a route that receipt refuses now is not imported");
+		check(!is_imported(to, s, 3), "a route that receipt refuses now is not imported");
 		leaves_of[s] = TWO;
 		commit(s, 2, "from 1 to 2");
-		check(is_imported(BLUE, s, 3), "a route that receipt accepts again is imported");
+		check(is_imported(to, s, 3), "a route that receipt accepts again is imported");
 	}
 	end_case("receipt and a VRF answer a change differently");
 }
@@ -1011,6 +1152,60 @@ static void labeled_case(void)
 	end_case("the value of labeled unicast");
 }
 
+/* A route by EVPN is under the setting of that family, no other one says anything. */
+static void other_families_case(void)
+{
+	static const char *const others = "\"admin-state\":\"enable\"},\"ipv4-unicast\":{" TWO
+					  "\"admin-state\":\"enable\"},\"ipv6-unicast\":{" TWO
+					  "\"admin-state\":\"enable\"},\"ipv4-vpn\":{" TWO
+					  "\"admin-state\":\"enable\"},\"ipv6-vpn\":{" TWO;
+	char all[400];
+	size_t s;
+
+	for (s = OF_COPY; s <= OF_L3VNI; s++) {
+		restart();
+		leaves_of[s] = others;
+		commit(s, 0, "2 in unicast and VPN, unset in EVPN");
+		send_all(s);
+		run_queues();
+		commit(s, 0, "the routes come again");
+		snprintfrr(all, sizeof(all), "%s%s", TWO, others);
+		leaves_of[s] = all;
+		commit(s, 2, "and 2 in EVPN");
+		leaves_of[s] = TWO;
+		commit(s, 2, "2 in EVPN alone");
+	}
+	end_case("the setting of EVPN alone holds for a route by EVPN");
+}
+
+/* Receipt asks for the local-as of an EVPN neighbor too, a VRF that has it as its AS is another one. */
+static void local_as_case(void)
+{
+	size_t s;
+
+	for (s = OF_COPY; s <= OF_L3VNI; s++) {
+		restart();
+		leaves_of[s] = TWO;
+		commit(s, 2, "2 without a local-as");
+		send_all(s);
+		run_queues();
+		more_of[s] = "\"local-as\":{\"as-number\":65010,\"prepend-on-receive\":false},";
+		tree_apply();
+		senders[s].local_as = importers[BLUE].as;
+		send_all(s);
+		run_queues();
+		commit(s, 2, "2 with a local-as");
+		check_of(!!received(s, 1) && is_imported(FAR, s, 1), s,
+			 "receipt takes the local-as in the path");
+		check_of(!is_imported(BLUE, s, 1), s, "the number says nothing to BLUE");
+		check_of(is_imported(SAME, s, 4), s, "it does to the AS of vrf default");
+		leaves_of[s] = "";
+		commit(s, 0, "no number with a local-as");
+		senders[s].local_as = NULL;
+	}
+	end_case("the local-as of an EVPN neighbor");
+}
+
 /* A neighbor is taken away and made again, with another setting: another neighbor. */
 static void again_case(void)
 {
@@ -1069,8 +1264,8 @@ static void duplicate_case(void)
 			route_map_delete_set(index, "as-path prepend",
 					     index->set_list.head->rule_str);
 		assert(route_map_add_set(index, "as-path prepend", own) == RMAP_COMPILE_SUCCESS);
-		assert(bgp_neighbor_af_route_map_set(senders[s].peer, AFI_IP, senders[s].safi,
-						     RMAP_IN, "WRITES-OWN", map,
+		assert(bgp_neighbor_af_route_map_set(senders[s].peer, senders[s].afi,
+						     senders[s].safi, RMAP_IN, "WRITES-OWN", map,
 						     &out) == BGP_CFG_OK);
 		send_route(s, 0);
 		run_queues();
@@ -1088,6 +1283,17 @@ static void duplicate_case(void)
 		run_queues();
 		check_of(is_imported(FAR, s, 0), s, "and is imported again");
 
+		if (s == OF_COPY) {
+			setting_write(s, 6);
+			run_queues();
+			check_of(!is_imported(FAR, s, 0), s, "it is held back once more");
+			router_mac_too = true;
+			send_route(s, 0);
+			run_queues();
+			check_of(is_imported(FAR, s, 0), s,
+				 "it comes with a community that its copy has not");
+		}
+
 		setting_write(s, 0);
 		fault = DUPLICATE_LEFT_ALONE;
 		send_route(s, 0);
@@ -1095,11 +1301,28 @@ static void duplicate_case(void)
 		check_of(!is_imported(FAR, s, 0), s, "a duplicate that is left alone is found");
 		fault = NO_FAULT;
 
-		assert(bgp_neighbor_af_route_map_unset(senders[s].peer, AFI_IP, senders[s].safi,
-						       RMAP_IN, &out) == BGP_CFG_OK);
+		assert(bgp_neighbor_af_route_map_unset(senders[s].peer, senders[s].afi,
+						       senders[s].safi, RMAP_IN,
+						       &out) == BGP_CFG_OK);
 		setting_write(s, 0);
+		router_mac_too = false;
 	}
 	end_case("a route that is held back comes again as it was");
+}
+
+/* zebra has the L3VNI of RED */
+static struct zapi_evpn_name l3vni_name;
+
+static void l3vni_said(void)
+{
+	struct zapi_evpn_l3_said said = { .own = { .octet = { 0x02, 0, 0, 0, 2, 1 } } };
+
+	assert(red->vrf_id == RED_ID);
+	str2ipaddr("192.0.2.1", &said.source);
+	zapi_evpn_name_l3(&l3vni_name, "dc", "RED", L3VNI);
+	bgp_model_evpn_l3vni_add(&l3vni_name, RED_ID, &said);
+	bgp_evpn_import_finish(def);
+	assert(red->l3vni == L3VNI);
 }
 
 int main(void)
@@ -1108,6 +1331,7 @@ int main(void)
 	int i;
 
 	model_process_startup();
+	vrf_enable(vrf_get(RED_ID, "RED"));
 	tree_apply();
 	def = bgp_get_default();
 	red = bgp_lookup_by_name("RED");
@@ -1118,7 +1342,7 @@ int main(void)
 		assert(target[i]);
 		target[i]->vrf_id = VRF_ID_FIRST + i;
 	}
-	red->vrf_id = VRF_ID_FIRST + IMPORTERS;
+	l3vni_said();
 	/* zebra would have answered: the labels of the exports are reserved */
 	SET_FLAG(red->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
 	SET_FLAG(def->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
@@ -1139,14 +1363,17 @@ int main(void)
 	group_case();
 	leaves_case();
 	labeled_case();
+	other_families_case();
+	local_as_case();
 	again_case();
 	duplicate_case();
 
 	for (i = 0; i < IMPORTERS; i++) {
 		target[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+		target[i]->vpn_policy[AFI_IP6].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
 		target[i]->vrf_id = VRF_UNKNOWN;
 	}
-	red->vrf_id = VRF_UNKNOWN;
+	bgp_model_evpn_l3vni_del(&l3vni_name, RED_ID);
 	model_process_shutdown();
 	return failed ? 1 : 0;
 }
