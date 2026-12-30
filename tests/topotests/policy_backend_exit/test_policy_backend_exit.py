@@ -4,12 +4,12 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Every daemon that gets its route-maps, access-lists and prefix-lists from
+Every daemon that gets its policies, access lists and prefix lists from
 mgmtd frees them when it exits.
 
 r1 runs mgmtd and every daemon that takes the policy objects from it. Its
-configuration holds IPv4, IPv6 and MAC access-lists, IPv4 and IPv6
-prefix-lists and a route-map. The last entry of the access-list EMPTIED is
+configuration holds IPv4 and IPv6 access lists, a MAC list, prefix lists
+and a policy. The last entry of the access-list EMPTIED is
 deleted, which leaves the list without entries in every daemon. Then r1
 stops: every daemon exits cleanly through its memory report (debug
 memstats-at-exit logs it, the logging subsystem's own allocations at the
@@ -20,8 +20,8 @@ import os
 import re
 
 import pytest
-from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, config_subscribers, native_edit_ok
+from lib.policy_statements import ACCESS_LISTS, ROOT, at_access_list
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -47,15 +47,17 @@ DAEMON_ARGS = {"bgpd": "--model"}
 # The daemons that take the lists from mgmtd.
 LIST_HOLDERS = ["zebra"] + DAEMONS
 
-FILTER = policy_model.FILTERS
-EMPTIED_ENTRY = policy_model.at_access_list("ipv4", "EMPTIED", 5)
+# Those that take the policies: the others ask none.
+POLICY_HOLDERS = [d for d in LIST_HOLDERS if d not in ("pbrd", "pathd")]
+
+EMPTIED_ENTRY = at_access_list("ipv4", "EMPTIED", 5)
 
 # The line of a memory report at exit (lib/memory.c, log_memstats()).
 MEMSTATS_REPORT = "showing active allocations in memory group"
 
-# The memory types of the access-list, prefix-list and route-map engines.
+# The memory types of the access lists and of what /policy becomes.
 POLICY_MTYPE = re.compile(
-    r"memstats:\s+(Access List|Access Filter|Prefix List|Route map)[^:]*:"
+    r"memstats:\s+(Access List|Access Filter|Prefix List|[^:]*[Pp]olicy)[^:]*:"
 )
 
 
@@ -75,11 +77,10 @@ def tgen(request):
 @retry(retry_timeout=60, retry_sleep=1)
 def _wait_subscribed(r1):
     subscribers = config_subscribers(r1)
-    missing = [
-        name for name in LIST_HOLDERS if name not in subscribers.get(FILTER, set())
-    ]
-    if missing:
-        return "not subscribed to %s: %s (%s)" % (FILTER, missing, subscribers)
+    for root, holders in ((ACCESS_LISTS, LIST_HOLDERS), (ROOT, POLICY_HOLDERS)):
+        missing = [d for d in holders if d not in subscribers.get(root, set())]
+        if missing:
+            return "not subscribed to %s: %s (%s)" % (root, missing, subscribers)
     return None
 
 
@@ -97,7 +98,7 @@ def test_lists_held(tgen):
 
 def test_exit_frees_policy(tgen):
     """r1 stops: every daemon reaches its memory report, none reports a
-    list, a list entry or a route-map at its exit."""
+    list, a list entry or a policy at its exit."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]

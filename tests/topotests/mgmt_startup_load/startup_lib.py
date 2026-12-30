@@ -18,8 +18,8 @@ whole: a load of a file that was applied. A backend tells by `mgmt backend test 
 and has its first configuration (initialConfig).
 
 r1 runs mgmtd, zebra and staticd. r1/frr.conf holds a static SID of
-staticd, the profile datacenter, a prefix-list and a route-map that uses
-it.
+staticd, the profile datacenter, an access list, and a policy with the prefix
+list that it asks.
 """
 
 import json
@@ -27,7 +27,7 @@ import os
 import re
 
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ACCESS
 from lib.mgmt_apply_order import apply_state
 from lib.static_sids import has_sid, staticd_sids
 
@@ -47,8 +47,9 @@ NOT_IN_SYNC = "not in sync"
 WHOLE = "whole"
 NOT_WHOLE = "not whole"
 
-# the roots of zebra and staticd the callbacks are looked for in
-ROOTS = ("frr-defaults:defaults", policy_model.FILTER, policy_model.ROUTE_MAP)
+# the roots of zebra and staticd the callbacks are looked for in. A policy has
+# none, a daemon builds it from the whole tree.
+ROOTS = ("frr-defaults:defaults", ACCESS)
 
 
 def adapters_text(router):

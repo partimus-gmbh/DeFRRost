@@ -12,7 +12,7 @@ file. zebra then applies the profile once and deletes nothing.
 Then mgmtd restarts alone under zebra and staticd, and `vtysh -b -d
 mgmtd`, as the service script and watchfrr run it for mgmtd alone, loads
 the file again: they apply nothing under the roots they replace on a new
-connection, the profile, the lists and the route-maps. They validate each
+connection, the profile, the lists and the policies. They validate each
 commit of the load as the whole configuration it would give them, what
 they prepare of it is aborted.
 

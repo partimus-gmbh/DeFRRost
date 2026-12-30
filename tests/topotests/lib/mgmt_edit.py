@@ -699,10 +699,10 @@ def wait_lists_only_backend(node, daemon):
     and for no route-map: it loads no route-map module."""
     subscribers = config_subscribers(node)
     lists = subscribers.get("/frr-filter:lib", set())
-    maps = subscribers.get("/frr-route-map:lib", set())
-    if daemon in lists and daemon not in maps:
+    policies = subscribers.get("/frr-policy:policy", set())
+    if daemon in lists and daemon not in policies:
         return None
-    return "%s: lists to %s, route-maps to %s" % (node.name, lists, maps)
+    return "%s: lists to %s, policies to %s" % (node.name, lists, policies)
 
 
 def mgmtd_asan_reports(node):

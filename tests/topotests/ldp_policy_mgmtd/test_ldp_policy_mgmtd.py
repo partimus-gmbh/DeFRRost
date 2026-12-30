@@ -17,7 +17,7 @@ the labels it gets from r2.
 import os
 
 import pytest
-from lib import policy_model
+from lib.policy_statements import access_list, access_lists, at_access_list
 from lib.mgmt_edit import native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -27,20 +27,13 @@ pytestmark = [pytest.mark.ldpd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 FIRST, SECOND = "2.2.2.2/32", "2.2.2.22/32"
-ADV_XPATH = policy_model.at_access_list("ipv4", "ADV")
+ADV_XPATH = at_access_list("ipv4", "ADV")
 
 
 def adv(*entries):
     "The access-list ADV with entries, (sequence, prefix) each, as model data."
-    return policy_model.filters(
-        access_lists=[
-            policy_model.access_list(
-                "ipv4",
-                "ADV",
-                *[policy_model.prefix(seq, "permit", prefix) for seq, prefix in entries]
-            )
-        ]
-    )
+    held = [(seq, "permit", prefix) for seq, prefix in entries]
+    return access_lists(access_list("ipv4", "ADV", *held))
 
 
 @pytest.fixture(scope="module")
@@ -97,7 +90,7 @@ def test_list_edit_changes_labels(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     native_edit_ok(r2, "merge", "/", adv((10, SECOND)))
     assert wait_labels(r1, [FIRST, SECOND], []) is None
-    native_edit_ok(r2, "remove", policy_model.at_access_list("ipv4", "ADV", 10))
+    native_edit_ok(r2, "remove", at_access_list("ipv4", "ADV", 10))
     assert wait_labels(r1, [FIRST], [SECOND]) is None
 
 

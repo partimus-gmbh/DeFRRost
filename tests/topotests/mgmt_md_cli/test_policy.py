@@ -5,124 +5,101 @@
 #
 
 """
-Route-maps and access- and prefix-lists in the MD-CLI.
+Policies, prefix lists and access lists in the MD-CLI.
 
-frr-route-map and frr-filter are model-driven, and both have a top-level
-container lib. The clauses of a route-map come from augment modules, and
-several of them add a leaf of the same name below the same parent (list-name,
-source-protocol, ipv4-address, ipv6-address, metric-type), or an identity of
-the same name to the same base (source-protocol, metric-type). A name that
-several modules carry in one place is typed and shown as module:name, a bare
-name there is refused with the choices. A name only one module carries there
-is typed and shown bare.
+/policy has every sort of node: lists with a key and with two, entries that
+the user orders, leaf-lists, leaves without a value, choices and containers
+that are there or not. Each is typed as a line of its own, and shown so that
+what is shown can be typed again.
+
+Several modules have a top-level container lib. A name that several modules
+carry in one place is typed and shown as module:name, a bare name there is
+refused with the choices. A name only one module carries there is typed and
+shown bare.
 """
 
 import json
 import os
 
 import pytest
-from lib import policy_model
 from lib.md_cli import body, md_ok, terminal
-from lib.mgmt_edit import datastore
+from lib.policy_statements import (
+    ACCESS,
+    POLICY,
+    access_list,
+    access_lists,
+    found,
+    names,
+    policy,
+    prefix_list,
+    running,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-RMAP = "/configure " + policy_model.ROUTE_MAP
-FILTER = "/configure " + policy_model.FILTER
-RM = RMAP + ' route-map "RM"'
+TOP = "/configure policy"
+FILTER = "/configure " + ACCESS
+RM = TOP + ' policy-statement "RM"'
+ENTRY = RM + ' entry "ten"'
 
-# One clause per entry: (sequence, list, identity as typed, module of the
-# value leaf, leaf as typed, value). The identity's module is the one before
-# the colon, frr-route-map without one.
-CLAUSES = [
-    (10, "match-condition", "ipv4-prefix-list", "frr-route-map", "list-name", "PL"),
-    (
-        20,
-        "match-condition",
-        "frr-bgp-route-map:as-path-list",
-        "frr-bgp-route-map",
-        "list-name",
-        "ASP",
-    ),
-    (
-        30,
-        "match-condition",
-        "frr-pim-route-map:ipv4-multicast-source-prefix-list",
-        "frr-pim-route-map",
-        "list-name",
-        "PL",
-    ),
-    (
-        40,
-        "match-condition",
-        "frr-bgp-route-map:source-protocol",
-        "frr-bgp-route-map",
-        "source-protocol",
-        "static",
-    ),
-    (
-        50,
-        "match-condition",
-        "frr-zebra-route-map:source-protocol",
-        "frr-zebra-route-map",
-        "source-protocol",
-        "static",
-    ),
-    (60, "set-action", "ipv4-next-hop", "frr-route-map", "ipv4-address", "192.0.2.1"),
-    (
-        70,
-        "set-action",
-        "frr-bgp-route-map:ipv4-vpn-address",
-        "frr-bgp-route-map",
-        "ipv4-address",
-        "192.0.2.2",
-    ),
-    # the daemons take a link-local address only here
-    (80, "set-action", "ipv6-next-hop", "frr-route-map", "ipv6-address", "fe80::1"),
-    (
-        90,
-        "set-action",
-        "frr-bgp-route-map:ipv6-nexthop-global",
-        "frr-bgp-route-map",
-        "ipv6-address",
-        "2001:db8::2",
-    ),
-    (
-        100,
-        "set-action",
-        "frr-ospf6-route-map:forwarding-address",
-        "frr-ospf6-route-map",
-        "ipv6-address",
-        "2001:db8::3",
-    ),
-    (
-        110,
-        "set-action",
-        "frr-ospf-route-map:metric-type",
-        "frr-ospf-route-map",
-        "metric-type",
-        "type-1",
-    ),
-    (
-        120,
-        "set-action",
-        "frr-ospf6-route-map:metric-type",
-        "frr-ospf6-route-map",
-        "metric-type",
-        "type-2",
-    ),
+# One node of each sort below an entry of RM.
+NODES = [
+    # a reference, a leaf-list whole and with one value more
+    "from prefix-list PL",
+    "from family [ipv4-unicast ipv6-unicast]",
+    "from family l2vpn-evpn",
+    # a leaf without a value, a container with two leaves
+    "from received-from this-router",
+    "from community list CL",
+    "from community match any-member",
+    "action type next-entry",
+    # the second case of a choice in the place of the first
+    "action metric set 5",
+    "action metric add 7",
+    "action next-hop self",
+    # a list with two keys, and one inside of a container that is there or not
+    "action community add community 65001 5",
+    "action community add well-known no-export",
+    "action as-path prepend as-number 65001",
+    "action as-path prepend repeat 3",
 ]
+MADE = {
+    "name": "ten",
+    "from": {
+        "prefix-list": "PL",
+        "family": ["ipv4-unicast", "ipv6-unicast", "l2vpn-evpn"],
+        "received-from": {"this-router": [None]},
+        "community": {"list": "CL", "match": "any-member"},
+    },
+    "action": {
+        "type": "next-entry",
+        "metric": {"add": 7},
+        "next-hop": {"self": [None]},
+        "community": {
+            "add": {
+                "community": [{"global-admin": 65001, "local-admin": 5}],
+                "well-known": ["no-export"],
+            }
+        },
+        "as-path": {"prepend": {"as-number": 65001, "repeat": 3}},
+    },
+}
 
-# The lists the clauses name, typed bare where only one module has the name.
 LISTS = [
-    FILTER + " prefix-list ipv4 PL entry 10 action permit",
-    FILTER + " prefix-list ipv4 PL entry 10 ipv4-prefix 10.0.0.0/8",
+    TOP + " prefix-list PL prefix 10.0.0.0/8 orlonger",
+    TOP + " prefix-list PL prefix 10.0.0.0/8 through max-length 16",
+    TOP + " community-list CL community 65001 1",
     FILTER + " access-list ipv4 AL entry 10 action deny",
     FILTER + " access-list ipv4 AL entry 10 ipv4-prefix 10.1.0.0/16",
 ]
+LINES = (
+    LISTS
+    + [ENTRY + " " + words for words in NODES]
+    + [RM + " entry last action type reject"]
+)
 
 
 @pytest.fixture(scope="module")
@@ -150,12 +127,10 @@ def skip_on_failure(tgen):
 #
 
 
-def policy(node, name="running"):
-    "The route-maps and lists of a datastore, {} for none."
-    data = {}
-    for xpath in (policy_model.ROUTE_MAPS, policy_model.FILTERS):
-        data.update(datastore(node, name, xpath))
-    return data
+def held(node):
+    "The policies and access lists of running, {} for none."
+    data = {POLICY: running(node), ACCESS: running(node, ACCESS)}
+    return {root: tree for root, tree in data.items() if tree}
 
 
 def configure(node, lines):
@@ -164,16 +139,11 @@ def configure(node, lines):
 
 
 def clear(node):
-    "Remove every route-map and list."
-    lines = []
-    data = policy(node)
-    if policy_model.ROUTE_MAP in data:
-        lines.append("delete " + RMAP)
-    if policy_model.FILTER in data:
-        lines.append("delete " + FILTER)
+    "Remove every policy and list."
+    lines = ["delete /configure " + root for root in held(node)]
     if lines:
         configure(node, lines)
-    assert policy(node) == {}
+    assert held(node) == {}
 
 
 def session(node, lines):
@@ -193,107 +163,50 @@ def refusal(out):
     return None
 
 
-def clause_line(clause):
-    "The line of a clause, its value leaf named module:name."
-    seq, lst, ident, module, leaf, value = clause
-    return "%s entry %d %s %s rmap-%s %s:%s %s" % (
-        RM,
-        seq,
-        lst,
-        ident,
-        lst,
-        module,
-        leaf,
-        value,
-    )
-
-
-def entry_line(seq):
-    return "%s entry %d action permit" % (RM, seq)
-
-
-def entries(data):
-    "The entries of route-map RM by sequence."
-    maps = data.get(policy_model.ROUTE_MAP, {}).get("route-map", [])
-    rm = [m for m in maps if m["name"] == "RM"]
-    assert len(rm) == 1, data
-    return {e["sequence"]: e for e in rm[0].get("entry", [])}
-
-
-def qualified(module, name):
-    "A name as JSON writes it below a node of frr-route-map."
-    return name if module == "frr-route-map" else module + ":" + name
-
-
 #
 # tests
 #
 
 
-def test_qualified_names(tgen):
-    """Each of the five names that several modules add below one parent is
-    reached as module:name in each module that has it, committed, and is
-    in running under that module."""
+def test_every_sort_of_node(tgen):
+    "Each line makes its node in running, and the entries stand as typed."
     r1 = tgen.gears["r1"]
     clear(r1)
-    lines = list(LISTS)
-    for clause in CLAUSES:
-        lines += [entry_line(clause[0]), clause_line(clause)]
-    configure(r1, lines)
-
-    got = entries(policy(r1))
-    for seq, lst, ident, module, leaf, value in CLAUSES:
-        entry = got.get(seq)
-        assert entry, (seq, got)
-        clauses = entry.get(lst, [])
-        key = "condition" if lst == "match-condition" else "action"
-        assert len(clauses) == 1, entry
-        assert clauses[0][key] == ident, (ident, clauses)
-        values = clauses[0]["rmap-" + lst]
-        assert values == {qualified(module, leaf): value}, (seq, values)
+    configure(r1, LINES)
+    tree = running(r1)
+    assert found(tree, "policy-statement", "RM", "ten") == MADE
+    assert found(tree, "policy-statement", "RM")["entry"][1] == {
+        "name": "last",
+        "action": {"type": "reject"},
+    }
+    want = prefix_list("PL", ("10.0.0.0/8", "orlonger"), ("10.0.0.0/8", "through", 16))
+    assert found(tree, "prefix-list", "PL") == want
     clear(r1)
 
 
 def test_bare_names(tgen):
     """A bare name that several modules carry in one place is refused with
     a message that names the qualified choices. A bare name only one module
-    carries there works as before."""
+    carries there works, and the same with its module."""
     r1 = tgen.gears["r1"]
     clear(r1)
     out = session(
         r1,
         [
             "/configure lib",
-            entry_line(10),
-            RM + " entry 10 match-condition ipv4-prefix-list rmap-match-condition"
-            " list-name PL",
-            RM + " entry 10 set-action frr-ospf-route-map:metric-type"
-            " rmap-set-action metric-type type-1",
-            RM + " entry 10 match-condition frr-bgp-route-map:match-community"
-            " rmap-match-condition comm-list comm-list-name CL",
+            RM + " entry a action type accept",
+            "/configure " + POLICY + ' policy-statement "RM" entry a action tag 5',
             "info " + RM,
         ],
     )
-    for text, names in (
-        (out[0], [policy_model.ROUTE_MAP, policy_model.FILTER]),
-        (
-            out[2],
-            [
-                "frr-route-map:list-name",
-                "frr-bgp-route-map:list-name",
-                "frr-pim-route-map:list-name",
-            ],
-        ),
-        (out[3], ["frr-ospf-route-map:metric-type", "frr-ospf6-route-map:metric-type"]),
-    ):
-        line = refusal(text)
-        assert line and "ambiguous" in line, text
-        for name in names:
-            assert name in line, (name, line)
+    line = refusal(out[0])
+    assert line and "ambiguous" in line, out[0]
+    for name in (ACCESS, "frr-interface:lib", "frr-vrf:lib"):
+        assert name in line, (name, line)
     assert refusal(out[1]) is None, out[1]
-    assert refusal(out[4]) is None, out[4]
-    assert "comm-list-name CL" in out[5], out[5]
-    assert policy(r1) == {}
+    assert refusal(out[2]) is None, out[2]
+    assert "type accept" in out[3] and "tag 5" in out[3], out[3]
+    assert held(r1) == {}
 
 
 def test_info_round_trip(tgen):
@@ -302,51 +215,36 @@ def test_info_round_trip(tgen):
     tree. info as a tree and compare print the same names."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    lines = list(LISTS)
-    for clause in CLAUSES:
-        lines += [entry_line(clause[0]), clause_line(clause)]
     out = md_ok(
         r1,
         ["edit-config exclusive"]
-        + lines
+        + LINES
         + ["compare", "compare flat", "commit", "quit-config"],
     )
-    for name in (
-        "frr-route-map:lib {",
-        "frr-filter:lib {",
-        "frr-ospf-route-map:metric-type type-1",
-        "frr-ospf6-route-map:metric-type type-2",
-        "frr-bgp-route-map:list-name ASP",
-        "frr-zebra-route-map:source-protocol static",
-    ):
+    for name in ("policy {", "frr-filter:lib {", "add 7", "this-router"):
         assert name in out, (name, out)
-    original = policy(r1)
+    original = held(r1)
     data = {}
-    for place in (RMAP, FILTER):
+    for place in (TOP, FILTER):
         data.update(json.loads(body(md_ok(r1, ["info json " + place]))))
     assert data == original, data
 
     flat = body(md_ok(r1, ["info flat /configure"])).splitlines()
     tree = body(md_ok(r1, ["info /configure"]))
-    for name in (
-        "frr-route-map:lib {",
-        "frr-filter:lib {",
-        "frr-ospf6-route-map:ipv6-address 2001:db8::3",
-        "frr-pim-route-map:list-name PL",
-    ):
+    for name in ("policy {", "frr-filter:lib {", "well-known", "repeat 3"):
         assert name in tree, (name, tree)
     assert not any(line.startswith("    lib ") for line in flat), flat
     flat = [
         line.strip()
         for line in flat
-        if line.startswith(("    frr-route-map:lib ", "    frr-filter:lib "))
+        if line.startswith(("    policy ", "    frr-filter:lib "))
     ]
-    assert any(line.startswith("frr-route-map:lib ") for line in flat), flat
+    assert any(line.startswith("policy ") for line in flat), flat
     assert any(line.startswith("frr-filter:lib ") for line in flat), flat
 
     clear(r1)
     configure(r1, ["/configure " + line for line in flat])
-    assert policy(r1) == original
+    assert held(r1) == original
     clear(r1)
 
 
@@ -355,165 +253,107 @@ def socket_errors(r1):
     return r1.net.getLog("log", "mgmtd").count("write error to fd")
 
 
-def test_identities(tgen):
-    """A clause identity of an augment module is typed bare where only one
-    module has it, as module:name where several do, and completion offers
-    it in the form info prints, or qualified where the word typed is. The
-    help of a list's first key logs no error in mgmtd."""
+def test_completion(tgen):
+    """? names what can stand below a node, a tab completes a name, bare or
+    behind its module, and the help of a list's first key logs no error in
+    mgmtd."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    entry = RM + " entry 10"
+    entry = RM + " entry a"
     errors = socket_errors(r1)
     res = terminal(
         r1,
         [
             {"send": "/!md-cli"},
             {"send": "edit-config exclusive"},
-            {"send": entry + " action permit"},
+            {"send": entry + " action type accept"},
+            {"send": entry + " from ?", "end": "", "until": "vpn-dataplane"},
+            {"send": "\x15" + entry + " action ?", "end": "", "until": "weight"},
+            {"send": "\x15" + entry + " from as-p\t", "end": "", "until": "as-path "},
             {
-                "send": entry + " match-condition as-path-list rmap-match-condition"
-                " frr-bgp-route-map:list-name ASP"
-            },
-            {"send": entry + " match-condition source-protocol"},
-            {"send": "info " + entry},
-            {"send": entry + " match-condition ?", "end": "", "until": "as-path-list"},
-            {
-                "send": "\x15" + entry + " set-action ?",
+                "send": "\x15" + entry + " frr-policy:acti\t",
                 "end": "",
-                "until": "metric-type",
+                "until": "frr-policy:action ",
             },
             {
-                "send": "\x15" + entry + " match-condition as-pa\t",
+                "send": "\x15" + TOP + " policy-statement ?",
                 "end": "",
-                "until": "as-path-list ",
+                "until": "RM",
             },
-            {
-                "send": "\x15" + entry + " match-condition frr-bgp-route-map:as-pa\t",
-                "end": "",
-                "until": "frr-bgp-route-map:as-path-list ",
-            },
-            {
-                "send": "\x15" + entry + " frr-route-map:acti\t",
-                "end": "",
-                "until": "frr-route-map:action ",
-            },
-            {"send": "\x15" + RMAP + " route-map ?", "end": "", "until": "RM"},
             {"send": "\x15discard"},
             {"send": "exit all"},
             {"send": "quit-config"},
         ],
     )
-    assert refusal(res[3]) is None, res[3]
-    line = refusal(res[4])
-    assert line and "ambiguous" in line, res[4]
-    assert "frr-bgp-route-map:source-protocol" in line, line
-    assert "frr-zebra-route-map:source-protocol" in line, line
-    assert 'match-condition "as-path-list" {' in res[5], res[5]
-
-    help_match = res[6].splitlines()
-    assert any(line.strip().startswith("as-path-list ") for line in help_match), res[6]
-    assert any(
-        line.strip().startswith("ipv4-prefix-list ") for line in help_match
-    ), res[6]
-    for name in (
-        "frr-bgp-route-map:source-protocol",
-        "frr-zebra-route-map:source-protocol",
-    ):
-        assert any(line.strip().startswith(name + " ") for line in help_match), res[6]
-    help_set = res[7].splitlines()
-    for name in ("frr-ospf-route-map:metric-type", "frr-ospf6-route-map:metric-type"):
-        assert any(line.strip().startswith(name + " ") for line in help_set), res[7]
-    assert "as-path-list " in res[8], res[8]
-    assert "frr-bgp-route-map:as-path-list " in res[9], res[9]
-    assert "frr-route-map:action " in res[10], res[10]
-    assert "RM" in res[11], res[11]
+    conditions = [line.strip() for line in res[3].splitlines()]
+    for name in ("as-path", "prefix-list", "received-from"):
+        assert any(line.startswith(name + " ") for line in conditions), res[3]
+    changes = [line.strip() for line in res[4].splitlines()]
+    for name in ("as-path", "metric", "metric-type"):
+        assert any(line.startswith(name + " ") for line in changes), res[4]
+    assert "as-path " in res[5], res[5]
+    assert "frr-policy:action " in res[6], res[6]
+    assert "RM" in res[7], res[7]
     assert socket_errors(r1) == errors, "mgmtd logged a socket write error"
-    assert policy(r1) == {}
+    assert held(r1) == {}
 
 
 def test_lists(tgen):
-    """A prefix-list and an access-list created, shown, compared, committed
+    """A prefix list and an access list created, shown, compared, committed
     and deleted."""
     r1 = tgen.gears["r1"]
     clear(r1)
     out = md_ok(
         r1,
         ["edit-config exclusive"]
-        + LISTS
-        + [
-            "compare",
-            "info " + FILTER,
-            "commit",
-            "info " + FILTER + " prefix-list ipv4 PL entry 10 ipv4-prefix",
-            "quit-config",
-        ],
+        + LISTS[:1]
+        + LISTS[3:]
+        + ["compare", "info " + TOP, "info " + FILTER, "commit", "quit-config"],
     )
+    assert "+   policy {" in out, out
+    assert '+       prefix-list "PL" {' in out, out
     assert "+   frr-filter:lib {" in out, out
-    assert '+       prefix-list ipv4 "PL" {' in out, out
     assert '+       access-list ipv4 "AL" {' in out, out
-    assert "    ipv4-prefix 10.0.0.0/8" in out, out
-    data = policy(r1)
-    assert data == policy_model.filters(
-        access_lists=[
-            policy_model.access_list(
-                "ipv4", "AL", policy_model.prefix(10, "deny", "10.1.0.0/16")
-            ),
-        ],
-        prefix_lists=[
-            policy_model.prefix_list(
-                "ipv4", "PL", policy_model.prefix(10, "permit", "10.0.0.0/8")
-            ),
-        ],
-    ), data
+    assert "    ipv4-prefix 10.1.0.0/16" in out, out
+    want = policy(prefix_list("PL", ("10.0.0.0/8", "orlonger")))
+    want.update(access_lists(access_list("ipv4", "AL", (10, "deny", "10.1.0.0/16"))))
+    assert held(r1) == want
 
     out = md_ok(
         r1,
         [
             "edit-config exclusive",
-            "delete " + FILTER + " prefix-list ipv4 PL",
+            "delete " + TOP + " prefix-list PL",
             "delete " + FILTER + " access-list ipv4 AL",
             "compare",
             "commit",
             "quit-config",
         ],
     )
-    assert '-       prefix-list ipv4 "PL" {' in out, out
+    assert '-       prefix-list "PL" {' in out, out
     assert '-       access-list ipv4 "AL" {' in out, out
-    assert policy(r1) == {}
+    assert held(r1) == {}
 
 
-def test_three_modules(tgen):
-    """A route-map with clauses of three modules in one commit, then one
-    clause deleted."""
+def test_a_part_of_an_entry_deleted(tgen):
+    """A policy with the lists that it asks in one commit, then one condition
+    and one change deleted. The list that is asked can not go."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    entry = RM + " entry 10"
+    configure(r1, LINES)
+    assert names(running(r1), "policy-statement") == ["RM"]
     configure(
         r1,
-        LISTS[:2]
-        + [
-            entry + " action permit",
-            entry + " match-condition ipv4-prefix-list rmap-match-condition"
-            " frr-route-map:list-name PL",
-            entry + " match-condition as-path-list rmap-match-condition"
-            " frr-bgp-route-map:list-name ASP",
-            entry + " set-action frr-ospf-route-map:metric-type rmap-set-action"
-            " frr-ospf-route-map:metric-type type-1",
-        ],
+        ["delete " + ENTRY + " from community", "delete " + ENTRY + " action metric"],
     )
-    got = entries(policy(r1))[10]
-    assert sorted(c["condition"] for c in got["match-condition"]) == [
-        "frr-bgp-route-map:as-path-list",
-        "ipv4-prefix-list",
-    ], got
-    assert [c["action"] for c in got["set-action"]] == [
-        "frr-ospf-route-map:metric-type"
-    ], got
-
-    configure(r1, ["delete " + entry + " match-condition as-path-list"])
-    got = entries(policy(r1))[10]
-    assert [c["condition"] for c in got["match-condition"]] == ["ipv4-prefix-list"], got
-    assert len(got["set-action"]) == 1, got
+    want = json.loads(json.dumps(MADE))
+    del want["from"]["community"]
+    del want["action"]["metric"]
+    assert found(running(r1), "policy-statement", "RM", "ten") == want
+    configure(r1, ["delete " + TOP + " community-list CL"])
+    out = session(r1, ["delete " + TOP + " prefix-list PL", "validate"])
+    assert "PL" in (refusal(out[1]) or ""), out[1]
+    assert names(running(r1), "prefix-list") == ["PL"]
     clear(r1)
 
 

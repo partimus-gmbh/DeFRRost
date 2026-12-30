@@ -5,14 +5,13 @@
 #
 """
 A daemon that keeps running while mgmtd restarts alone ends the reconnect
-with exactly the route-maps, access-lists and prefix-lists that mgmtd
-holds, whatever client it has: zebra subscribes to the policy roots with
-its own client, ospfd gets them through the policy client of the library.
+with exactly the policies, access lists and prefix lists that mgmtd holds.
 
-r1 runs mgmtd, zebra, staticd and ospfd from one frr.conf.
+r1 runs mgmtd, zebra, staticd and ospfd from one frr.conf. Its policy RM lets
+the static route 10.0.1.0/24 into the kernel and into OSPF.
 mgmtd is stopped, frr.conf changed and mgmtd started again, the other
 daemons keep running. Each one's own show output must then follow the
-file: an entry deleted from a list, a route-map deleted, and at last no
+file: an entry deleted from a list, a policy deleted, and at last no
 policy at all. mgmtd restarted with the file they hold, they apply
 nothing in between.
 """
@@ -23,8 +22,9 @@ import re
 
 import pytest
 from lib import topotest
-from lib import policy_model
 from lib.mgmt_edit import config_loads_ok
+from lib.policy_statements import ACCESS, POLICY, found
+from lib.route_watch import RouteWatch
 from lib.topogen import Topogen, get_topogen
 from munet.testing.util import retry
 
@@ -36,8 +36,7 @@ pytestmark = [
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 DIVIDER = "yang-config json"
-FILTER = policy_model.FILTER
-ROUTE_MAP = policy_model.ROUTE_MAP
+ROUTE = "10.0.1.0/24"
 
 # the daemons that outlive mgmtd's restart and hold the policy
 SURVIVORS = ["zebra", "ospfd"]
@@ -45,9 +44,9 @@ SURVIVORS = ["zebra", "ospfd"]
 # what each survivor holds after the start, as held() reports it
 STARTED = {
     "access-list": {"ACL": [5, 10]},
-    "prefix-list": {"PL": [5, 10]},
-    "ipv6 prefix-list": {"PL6": [5, 10]},
-    "route-map": {"GONE": [10], "RM": [10]},
+    "prefix-list": {"PL": [ROUTE, "10.0.2.0/24"]},
+    "ipv6 prefix-list": {"PL6": ["2001:db8:1::/64", "2001:db8:2::/64"]},
+    "route-map": {"GONE": ["10"], "RM": ["10"]},
 }
 NOTHING = {
     "access-list": {},
@@ -56,11 +55,12 @@ NOTHING = {
     "route-map": {},
 }
 
+# the command, where its objects have their entries, and what names an entry
 SHOW = {
-    "access-list": ("show ip access-list json", "rules"),
-    "prefix-list": ("show ip prefix-list json", "entries"),
-    "ipv6 prefix-list": ("show ipv6 prefix-list json", "entries"),
-    "route-map": ("show route-map json", "rules"),
+    "access-list": ("show ip access-list json", "rules", "sequenceNumber"),
+    "prefix-list": ("show ip prefix-list json", "entries", "prefix"),
+    "ipv6 prefix-list": ("show ipv6 prefix-list json", "entries", "prefix"),
+    "route-map": ("show route-map json", "rules", "name"),
 }
 
 
@@ -79,10 +79,10 @@ def tgen(request):
 
 def held(router, daemon):
     """What daemon's own show commands report: for each kind of object
-    its names with their sequence numbers. Fails on a daemon that does
+    its names with what names their entries. Fails on a daemon that does
     not answer."""
     got = {}
-    for kind, (cmd, key) in SHOW.items():
+    for kind, (cmd, key, word) in SHOW.items():
         text = router.vtysh_cmd(cmd, daemon=daemon)
         try:
             out = json.loads(text)
@@ -91,7 +91,7 @@ def held(router, daemon):
         assert isinstance(out, dict), "%s did not answer %s: %r" % (daemon, cmd, text)
         objects = out.get(daemon, out)
         got[kind] = {
-            name: sorted(entry["sequenceNumber"] for entry in obj[key])
+            name: sorted(entry[word] for entry in obj[key])
             for name, obj in objects.items()
         }
     return got
@@ -146,20 +146,21 @@ def restart_mgmtd(router, text):
     assert not restarted, "restarted with mgmtd: %s" % restarted
 
 
-def drop_entries_and_map(doc):
-    "The first entry of each list and the route-map GONE go."
-    for kind, name in (
-        ("access-list", "ACL"),
-        ("prefix-list", "PL"),
-        ("prefix-list", "PL6"),
-    ):
-        policy_model.entries(doc, kind, name).pop(0)
-    policy_model.drop(doc, "route-map", "GONE")
+def drop_entries_and_policy(doc):
+    "The last entry of each list and the policy GONE go."
+    doc[ACCESS]["access-list"][0]["entry"].pop()
+    for name in ("PL", "PL6"):
+        found(doc[POLICY], "prefix-list", name)["prefix"].pop()
+    doc[POLICY]["policy-statement"].remove(
+        found(doc[POLICY], "policy-statement", "GONE")
+    )
 
 
 def drop_policy(doc):
-    doc.pop(FILTER)
-    doc.pop(ROUTE_MAP)
+    "Every list and policy goes, and what names one."
+    doc.pop(ACCESS)
+    doc.pop(POLICY)
+    doc["frr-vrf:vrf"][0].pop("frr-router:router")
 
 
 def test_started(tgen):
@@ -171,21 +172,21 @@ def test_started(tgen):
 
 
 def test_entries_deleted_while_mgmtd_down(tgen):
-    """Entries and a route-map deleted from the file while mgmtd is down
+    """Entries and a policy deleted from the file while mgmtd is down
     are gone from every daemon after the reconnect."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     saved = r1.cmd_raises("cat /etc/frr/frr.conf")
     try:
-        restart_mgmtd(r1, changed(saved, drop_entries_and_map))
+        restart_mgmtd(r1, changed(saved, drop_entries_and_policy))
         wait_held(
             r1,
             {
-                "access-list": {"ACL": [10]},
-                "prefix-list": {"PL": [10]},
-                "ipv6 prefix-list": {"PL6": [10]},
-                "route-map": {"RM": [10]},
+                "access-list": {"ACL": [5]},
+                "prefix-list": {"PL": [ROUTE]},
+                "ipv6 prefix-list": {"PL6": ["2001:db8:1::/64"]},
+                "route-map": {"RM": ["10"]},
             },
         )
     finally:
@@ -193,7 +194,7 @@ def test_entries_deleted_while_mgmtd_down(tgen):
 
 
 def test_all_policy_deleted_while_mgmtd_down(tgen):
-    """A file without any route-map or list: every daemon drops all it
+    """A file without any policy or list: every daemon drops all it
     held after the reconnect."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -216,32 +217,63 @@ def test_policy_back_after_restart(tgen):
     wait_held(r1, STARTED)
 
 
-def policy_callbacks(router, daemon, offset):
+def list_callbacks(router, daemon, offset):
     """The northbound callbacks daemon logged after offset of its log for
-    a node under a route-map or list root, as (event, op, xpath)."""
+    a node of the access lists, as (event, op, xpath)."""
     with open(os.path.join(router.gearlogdir, daemon + ".log"), "rb") as log:
         log.seek(offset)
         text = log.read().decode("utf-8", "replace")
     return re.findall(
         r"northbound callback: event \[(\w+)\] op \[(\w+)\] "
-        r"xpath \[(/(?:%s|%s)[^\]]*)\]" % (FILTER, ROUTE_MAP),
+        r"xpath \[(/%s[^\]]*)\]" % ACCESS,
         text,
     )
 
 
+def lsa_age(router):
+    "The age of the LSA that ospfd has for ROUTE, None when there is none."
+    out = router.vtysh_cmd("show ip ospf database external json", isjson=True)
+    assert "routerId" in out, "no database in %s" % out
+    ages = [
+        lsa["lsaAge"]
+        for lsa in out.get("asExternalLinkStates", [])
+        if lsa["linkStateId"] == ROUTE.split("/", maxsplit=1)[0]
+    ]
+    return ages[0] if ages else None
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_lsa_age(router, age):
+    now = lsa_age(router)
+    return None if now is not None and now >= age else "the LSA has age %s" % now
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_installed(router):
+    out = router.vtysh_cmd("show ip route %s json" % ROUTE, isjson=True)
+    held = out.get(ROUTE, [{}])[0].get("installed")
+    return None if held else "%s is not in the kernel: %s" % (ROUTE, out)
+
+
 def test_policy_kept_across_restart_of_mgmtd(tgen):
     """mgmtd restarts alone with the file every daemon holds: none of them
-    drops a route-map or a list and creates it again, not even for a
-    moment. Each daemon logs every callback it runs, a flap of any length
-    shows as an apply callback. A daemon that is back before the load's
+    drops a policy or a list and creates it again, not even for a
+    moment. What RM takes would go and come back: the kernel reports no
+    change of the route, and the LSA of ospfd grows older than it was. Each
+    daemon logs every callback it runs, a flap of an access list of any
+    length shows as an apply callback. A daemon that is back before the load's
     first commit validates each commit of the load as the whole
     configuration it would give it, the text part without the section's
-    policy objects among them: those validation callbacks are by design,
+    lists among them: those validation callbacks are by design,
     nothing of them is applied."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     wait_held(r1, STARTED)
+    assert wait_installed(r1) is None
+    assert wait_lsa_age(r1, 2) is None
+    age = lsa_age(r1)
+    routes = RouteWatch(r1)
     debug = "debug northbound callbacks configuration"
     offsets = {}
     for daemon in SURVIVORS:
@@ -254,13 +286,16 @@ def test_policy_kept_across_restart_of_mgmtd(tgen):
         for daemon in SURVIVORS:
             found = [
                 cb
-                for cb in policy_callbacks(r1, daemon, offsets[daemon])
+                for cb in list_callbacks(r1, daemon, offsets[daemon])
                 if cb[0] == "apply"
             ]
             if found:
                 flapped[daemon] = found
         assert not flapped, "apply callbacks across the restart of mgmtd: %s" % flapped
+        assert routes.changes(ROUTE) == []
+        assert lsa_age(r1) >= age, "ospfd made the LSA again"
     finally:
+        routes.stop()
         for daemon in SURVIVORS:
             r1.vtysh_cmd("no " + debug, daemon=daemon)
 

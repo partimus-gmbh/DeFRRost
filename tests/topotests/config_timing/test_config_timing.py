@@ -38,7 +38,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import policy_model
+from lib.policy_statements import (
+    POLICY,
+    at_prefix_list,
+    policy,
+    prefix,
+    prefix_list,
+)
 from lib.md_cli import md_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -282,41 +288,28 @@ def test_static_timing(tgen):
 
 CONFIGURE = "/configure "
 
+
 # A model-driven list as the line gate uses it: the data of entries
 # first..first+count-1 for a load, the path line and the edit line that add
 # entry n, the line that removes them all. Another list (static routes, BGP neighbors) is
 # another such table.
+def scale_net(n):
+    return "10.%d.%d.0/24" % (n // 256 % 256, n % 256)
+
+
+SCALE_WORDS = CONFIGURE + '%s prefix-list "SCALE"' % POLICY
 PREFIX_LIST = {
     "name": "prefix-list entries",
-    "data": lambda first, count: policy_model.filters(
-        prefix_lists=[
-            policy_model.prefix_list(
-                "ipv4",
-                "SCALE",
-                *[
-                    policy_model.prefix(
-                        n, "permit", "10.%d.%d.0/24" % (n // 256 % 256, n % 256)
-                    )
-                    for n in range(first, first + count)
-                ]
-            )
-        ]
+    "data": lambda first, count: policy(
+        prefix_list("SCALE", *[scale_net(n) for n in range(first, first + count)])
     ),
-    "line": lambda n: CONFIGURE
-    + policy_model.words_at_prefix_list("ipv4", "SCALE", n)
-    + " action permit",
-    "edit_merge": lambda n: "edit merge %s "
-    % policy_model.at_prefix_list("ipv4", "SCALE", n)
+    "line": lambda n: SCALE_WORDS + " prefix %s exact description line" % scale_net(n),
+    "edit_merge": lambda n: "edit merge %s " % at_prefix_list("SCALE", scale_net(n))
     + json.dumps(
-        policy_model.entry_alone(
-            "prefix-list", policy_model.prefix(n, "permit", "11.0.0.0/8")
-        )
+        {"frr-policy:prefix": [{**prefix(scale_net(n)), "description": "edit"}]}
     ),
-    "edit_remove": lambda n: "edit remove "
-    + policy_model.at_prefix_list("ipv4", "SCALE", n),
-    "remove": "delete "
-    + CONFIGURE
-    + policy_model.words_at_prefix_list("ipv4", "SCALE"),
+    "edit_remove": lambda n: "edit remove " + at_prefix_list("SCALE", scale_net(n)),
+    "remove": "delete " + SCALE_WORDS,
 }
 
 LOAD_FILE = "/tmp/line-cost.json"
