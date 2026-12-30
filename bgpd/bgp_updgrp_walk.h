@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_BGP_UPDGRP_WALK_H
+#define _FRR_BGP_UPDGRP_WALK_H
+
+#include "typesafe.h"
+
+/*
+ * The walk of a table for one group of receivers, in pieces: who owes the
+ * whole table, how far it is, and what may only happen behind its end. No
+ * table, timer or packet is touched here. bgp_walk_step() says what the
+ * caller has to do, bgp_walk_piece() asks the caller for the destinations.
+ */
+
+PREDECL_DLIST(bgp_walk_turns);
+
+enum bgp_walk_state {
+	/* the group has the whole table, or was never asked for it */
+	BGP_WALK_NONE,
+	/* the table is owed, a timer runs before the first piece */
+	BGP_WALK_WAIT,
+	/* the table is owed, the walk has its place in the turns */
+	BGP_WALK_OPEN,
+};
+
+struct bgp_walk {
+	enum bgp_walk_state state;
+	/* something went out for the group before this walk: a change is not left to it */
+	bool told;
+	/* what the group has already is sent again (a refresh), until the end */
+	bool force;
+	/* a destination was visited since the walk stood before the first one */
+	bool moved;
+	/*
+	 * The table was asked for again on the way: the walk goes on to the
+	 * end of the table, then from its start (wrapped) to the mark, the
+	 * place where it stood. So a request never sends it back, and
+	 * requests that come faster than a walk ends keep no destination
+	 * from its turn.
+	 */
+	bool marked;
+	bool wrapped;
+
+	struct bgp_walk_turns_item turn;
+};
+
+DECLARE_DLIST(bgp_walk_turns, struct bgp_walk, turn);
+
+enum bgp_walk_event {
+	/* the whole table is asked for, as it and the policies are now */
+	BGP_WALK_ASK,
+	/* the same, and what the group has already is sent again */
+	BGP_WALK_ASK_FORCE,
+	/* the same as BGP_WALK_ASK for a group that waits for more receivers first */
+	BGP_WALK_ASK_LATER,
+	/*
+	 * The group was split off or came under other policies: what it was
+	 * told is another group's. It owes the table, asked for or not.
+	 */
+	BGP_WALK_MOVED,
+	/* the timer ran out */
+	BGP_WALK_TIMER,
+	/* what bgp_walk_piece() returns: the piece is over before its walk, */
+	BGP_WALK_PIECE,
+	/* there is no destination behind it, */
+	BGP_WALK_END,
+	/* it is at the mark again */
+	BGP_WALK_ROUND,
+	/* the group or its table goes */
+	BGP_WALK_STOP,
+};
+#define BGP_WALK_EVENTS (BGP_WALK_STOP + 1)
+
+/* What the caller does, in this order. */
+#define BGP_WALK_DO_TIMER_STOP	(1 << 0)
+#define BGP_WALK_DO_TIMER_START (1 << 1)
+/* the place of the walk is where the mark is from now on, a mark before goes */
+#define BGP_WALK_DO_MARK (1 << 2)
+/* the walk stands before the first destination */
+#define BGP_WALK_DO_REWIND (1 << 3)
+/* the walk goes behind all others in the turns, or out of them */
+#define BGP_WALK_DO_JOIN  (1 << 4)
+#define BGP_WALK_DO_LEAVE (1 << 5)
+/*
+ * All is walked: the version of the group is the table's, its receivers are
+ * written to (End-of-RIB and EoRR may be all that is left), the merge check.
+ */
+#define BGP_WALK_DO_FINISH (1 << 6)
+/* the event has no meaning in this state, nothing has changed */
+#define BGP_WALK_INVALID (1 << 7)
+
+/* told: the group starts with the routes of another one (a split) */
+extern void bgp_walk_init(struct bgp_walk *walk, bool told);
+extern unsigned int bgp_walk_step(struct bgp_walk *walk, enum bgp_walk_event event);
+
+/*
+ * The table is owed: the group merges with no other one, in neither
+ * direction, and gets no End-of-RIB and no EoRR. Its version says nothing
+ * meanwhile: the newest destination may be one of the first.
+ */
+static inline bool bgp_walk_owes(const struct bgp_walk *walk)
+{
+	return walk->state != BGP_WALK_NONE;
+}
+
+/*
+ * Whether a change of the best path goes to the group now. All do, before
+ * and behind the place of the walk: the walk reads the table when it comes
+ * by, so it repeats a change and never takes it back. Only a group that was
+ * told nothing yet leaves an announcement to the walk it waits for.
+ */
+static inline bool bgp_walk_takes_change(const struct bgp_walk *walk, bool withdrawal)
+{
+	return withdrawal || walk->state != BGP_WALK_WAIT || walk->told;
+}
+
+/* The table as a piece sees it. The place of the walk is with the caller. */
+struct bgp_walk_table {
+	/*
+	 * To the first destination behind the place of the walk, false
+	 * without one. *behind: it is behind the mark, too.
+	 */
+	bool (*next)(void *arg, bool *behind);
+	/* the destination there, as it is now, to the group */
+	void (*visit)(void *arg);
+	/* the time of the piece is over */
+	bool (*spent)(void *arg);
+};
+
+/*
+ * One piece of an open walk: at least one destination, if there is one.
+ * Returns the event for bgp_walk_step(). Nothing is held between two pieces.
+ */
+extern enum bgp_walk_event bgp_walk_piece(const struct bgp_walk *walk,
+					  const struct bgp_walk_table *table, void *arg);
+
+#endif /* _FRR_BGP_UPDGRP_WALK_H */

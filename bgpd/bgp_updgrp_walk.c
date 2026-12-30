@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The walk of a table for one group of receivers, in pieces.
+ *
+ * A walk of a large table takes seconds, and many groups can owe one at the
+ * same time. So each walk goes in pieces, and the walks of the whole daemon
+ * take turns: one piece of one walk between two looks at the sockets.
+ *
+ * Between two pieces everything can happen to the table and to the group.
+ * What makes that safe is that a walk has no copy of anything: it sends what
+ * the table says when it comes by. A change in between is sent when it
+ * happens, wherever the walk stands. What the group has been sent is right
+ * for each destination that was visited or has changed since the last
+ * request, and for all of them at the end.
+ */
+
+#include <zebra.h>
+
+#include "bgpd/bgp_updgrp_walk.h"
+
+void bgp_walk_init(struct bgp_walk *walk, bool told)
+{
+	memset(walk, 0, sizeof(*walk));
+	walk->told = told;
+}
+
+static unsigned int walk_open(struct bgp_walk *walk)
+{
+	walk->state = BGP_WALK_OPEN;
+	walk->moved = false;
+	walk->marked = false;
+	walk->wrapped = false;
+	return BGP_WALK_DO_REWIND | BGP_WALK_DO_JOIN;
+}
+
+static unsigned int walk_wait(struct bgp_walk *walk)
+{
+	walk->state = BGP_WALK_WAIT;
+	return BGP_WALK_DO_TIMER_START;
+}
+
+/* No table is owed any more. Its place in the turns is the caller's to give back. */
+static void walk_close(struct bgp_walk *walk)
+{
+	if (walk->state == BGP_WALK_OPEN)
+		walk->told = true;
+	walk->state = BGP_WALK_NONE;
+	walk->force = false;
+	walk->moved = false;
+	walk->marked = false;
+	walk->wrapped = false;
+}
+
+/* The whole table once more from where the walk stands. */
+static unsigned int walk_again(struct bgp_walk *walk)
+{
+	walk->wrapped = false;
+	walk->marked = walk->moved;
+	return walk->marked ? BGP_WALK_DO_MARK : 0;
+}
+
+static unsigned int step_none(struct bgp_walk *walk, enum bgp_walk_event event)
+{
+	switch (event) {
+	case BGP_WALK_ASK:
+	case BGP_WALK_ASK_FORCE:
+		return walk_open(walk);
+	case BGP_WALK_ASK_LATER:
+	case BGP_WALK_MOVED:
+		return walk_wait(walk);
+	case BGP_WALK_STOP:
+		return 0;
+	case BGP_WALK_TIMER:
+	case BGP_WALK_PIECE:
+	case BGP_WALK_END:
+	case BGP_WALK_ROUND:
+		break;
+	}
+	return BGP_WALK_INVALID;
+}
+
+static unsigned int step_wait(struct bgp_walk *walk, enum bgp_walk_event event)
+{
+	switch (event) {
+	case BGP_WALK_ASK:
+	case BGP_WALK_ASK_FORCE:
+		return BGP_WALK_DO_TIMER_STOP | walk_open(walk);
+	case BGP_WALK_TIMER:
+		return walk_open(walk);
+	case BGP_WALK_ASK_LATER:
+	case BGP_WALK_MOVED:
+		return 0;
+	case BGP_WALK_STOP:
+		walk_close(walk);
+		return BGP_WALK_DO_TIMER_STOP;
+	case BGP_WALK_PIECE:
+	case BGP_WALK_END:
+	case BGP_WALK_ROUND:
+		break;
+	}
+	return BGP_WALK_INVALID;
+}
+
+static unsigned int step_open(struct bgp_walk *walk, enum bgp_walk_event event)
+{
+	switch (event) {
+	case BGP_WALK_ASK:
+	case BGP_WALK_ASK_FORCE:
+	case BGP_WALK_ASK_LATER:
+	case BGP_WALK_MOVED:
+		return walk_again(walk);
+	case BGP_WALK_PIECE:
+		walk->moved = true;
+		return BGP_WALK_DO_JOIN;
+	case BGP_WALK_END:
+		if (walk->marked && !walk->wrapped) {
+			walk->wrapped = true;
+			walk->moved = false;
+			return BGP_WALK_DO_REWIND | BGP_WALK_DO_JOIN;
+		}
+		walk_close(walk);
+		return BGP_WALK_DO_FINISH;
+	case BGP_WALK_ROUND:
+		if (!walk->wrapped)
+			break;
+		walk_close(walk);
+		return BGP_WALK_DO_FINISH;
+	case BGP_WALK_STOP:
+		walk_close(walk);
+		return BGP_WALK_DO_LEAVE;
+	case BGP_WALK_TIMER:
+		break;
+	}
+	return BGP_WALK_INVALID;
+}
+
+unsigned int bgp_walk_step(struct bgp_walk *walk, enum bgp_walk_event event)
+{
+	if (event == BGP_WALK_ASK_FORCE)
+		walk->force = true;
+
+	switch (walk->state) {
+	case BGP_WALK_NONE:
+		return step_none(walk, event);
+	case BGP_WALK_WAIT:
+		return step_wait(walk, event);
+	case BGP_WALK_OPEN:
+		return step_open(walk, event);
+	}
+	return BGP_WALK_INVALID;
+}
+
+enum bgp_walk_event bgp_walk_piece(const struct bgp_walk *walk, const struct bgp_walk_table *table,
+				   void *arg)
+{
+	bool behind;
+
+	do {
+		behind = false;
+		if (!table->next(arg, &behind))
+			return BGP_WALK_END;
+		if (walk->wrapped && behind)
+			return BGP_WALK_ROUND;
+		table->visit(arg);
+	} while (!table->spent(arg));
+	return BGP_WALK_PIECE;
+}
