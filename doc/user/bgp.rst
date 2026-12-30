@@ -1318,7 +1318,7 @@ OSPFv3 supports IPv6.
 
    Display the current redistribution configuration for the specified BGP
    instance. Shows which protocols are being redistributed into BGP along with
-   their associated metrics, instances, and route-maps if configured.
+   their associated metrics, instances, and policies if configured.
 
 .. clicmd:: show bgp [<view|vrf> VRFNAME] <ipv4|ipv6> unicast aggregate-address [A.B.C.D/M|X:X::X:X/M] [json]
 
@@ -1330,7 +1330,7 @@ OSPFv3 supports IPv6.
    - Origin (IGP/EGP/incomplete)
    - Matching route count and origin breakdown (incomplete, EGP counts)
    - MED state (match enabled, initialized, mismatched, value)
-   - Route-map and suppress-map names if configured
+   - The names of ``policy`` and ``suppress-policy`` if configured
    - Aggregated attributes (community, extended community, large community, AS path)
 
    Example output::
@@ -1466,14 +1466,13 @@ In a confederation this router sends no neighbor a route whose path holds the
 confederation identifier outside of confederation segments, whatever the
 receiver allows.
 
-``allow-own-as-route-map`` limits ``allow-own-as`` to the routes the
-route-map permits; the route-map only matches, its set actions are refused. It
-is asked on receipt. A VRF does not know its answer: it takes a number or
-``unlimited`` as it stands, and ``origin`` beside a route-map allows nothing
-there. The route-map and ``allow-own-as-only-consecutive`` need
-``allow-own-as``, written at the neighbor or inherited from its group, and a
-route-map that is bound cannot be deleted. A group's values reach its members, a
-member's own value wins.
+``allow-own-as-policy`` limits ``allow-own-as`` to the routes that the policies
+accept. They only decide: a commit refuses an entry with a change. They are asked on
+receipt. A VRF does not know their answer: it takes a number or ``unlimited`` as it
+stands, and ``origin`` beside a policy allows nothing there. The policy and
+``allow-own-as-only-consecutive`` need ``allow-own-as``, written at the neighbor or
+inherited from its group, and a policy that is bound cannot be deleted. A group's
+values reach its members, a member's own value wins.
 
 ``orf-prefix-list`` of a neighbor's unicast, multicast or labeled unicast
 family is the address prefix Outbound Route Filtering capability (RFC 5291,
@@ -1587,20 +1586,23 @@ and will share updates.
 
 .. _bgp-as-path-access-lists:
 
-AS Path Access Lists
---------------------
+AS Path Lists
+-------------
 
-AS path access list is user defined AS path.
+An ``as-path-list`` of ``/policy`` holds regular expressions in order, see
+:ref:`policy-as-path-list`. A policy asks for one with ``from as-path list``. A
+neighbor takes one per family without a policy, in ``import-as-path-list`` and
+``export-as-path-list``.
 
 .. clicmd:: show bgp as-path-access-list [json]
 
-   Display all BGP AS Path access lists.
+   Display all AS path lists.
 
    If the ``json`` option is specified, output is displayed in JSON format.
 
 .. clicmd:: show bgp as-path-access-list WORD [json]
 
-   Display the specified BGP AS Path access list.
+   Display the AS path list with the name.
 
    If the ``json`` option is specified, output is displayed in JSON format.
 
@@ -1728,39 +1730,28 @@ attribute are ignored and value is sorted in numerical order.
 
 Community Lists
 ^^^^^^^^^^^^^^^
-Community lists are user defined lists of community attribute values. These
-lists can be used for matching or manipulating the communities attribute in
-UPDATE messages.
-
-There are two types of community list:
-
-standard
-   This type accepts an explicit value for the attribute.
-
-expanded
-   This type accepts a regular expression. Because the regex must be
-   interpreted on each use expanded community lists are slower than standard
-   lists.
+A ``community-list`` of ``/policy`` is a set of values, a ``community-regex-list`` a set of
+regular expressions, see :ref:`policy-community-list` and :ref:`policy-regex-list`. A
+condition compares them with the communities of a route, an action sets, adds or removes
+them. Because a regular expression has to be interpreted on each use, a list of patterns is
+slower than a list of values.
 
 .. clicmd:: show bgp community-list [NAME detail]
 
-   Displays community list information. When ``NAME`` is specified the
-   specified community list's information is shown.
+   Display the community lists, the lists of patterns and the aliases. When ``NAME`` is
+   specified, those with the name.
 
    ::
 
        # show bgp community-list
-       Named Community standard list CLIST
-       permit 7675:80 7675:100 no-export
-       deny internet
-         Named Community expanded list EXPAND
-       permit :
-
-         # show bgp community-list CLIST detail
-         Named Community standard list CLIST
-       permit 7675:80 7675:100 no-export
-       deny internet
-
+       community-list NO-TRANSIT: 3 members
+           64500:20
+           64500:30
+           no-export
+       community-regex-list OUR-VALUES: 1 patterns
+           ^64500:
+       community-alias CUSTOMER: 1 members
+           64500:100
 
 .. _bgp-community-alias:
 
@@ -1770,20 +1761,32 @@ Community alias
 BGP community aliases are useful to quickly identify what communities are set
 for a specific prefix in a human-readable format. Especially handy for a huge
 amount of communities. Accurately defined aliases can help you faster spot
-things on the wire.
+things on the wire. An alias is a ``community-alias`` or ``large-community-alias`` of
+``/policy``, see :ref:`policy-alias`.
 
 .. clicmd:: show bgp [afi] [safi] [all] alias WORD [wide|json]
 
    Display prefixes with matching BGP community alias.
 
-.. _bgp-using-communities-in-route-map:
+.. _bgp-using-communities-in-policy:
 
-Using Communities in Route Maps
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Using Communities in a Policy
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-In :ref:`route-map` we can match on or set the BGP communities attribute. Using
-this feature network operator can implement their network policy based on BGP
-communities attribute.
+A policy asks for communities with ``from community`` and changes them with ``action
+community``: :ref:`policy-match` and :ref:`policy-change-communities`. The policy here
+prefers what a customer marks as his backup less, and marks all that he sends::
+
+   /configure policy community-list "BACKUP" community 64501 80
+   /configure policy policy-statement "FROM-64501"
+   entry "backup" from community list "BACKUP"
+   entry "backup" from community match any-member
+   entry "backup" action type next-entry
+   entry "backup" action local-preference set 80
+   entry "all" action type accept
+   entry "all" action community add community 64500 100
+   /configure vrf "default" bgp neighbor 198.51.100.2 address-family ipv4-unicast import-policy ["FROM-64501"]
+   commit
 
 .. _bgp-extended-communities-attribute:
 
@@ -1824,47 +1827,31 @@ the other is IP address based format.
 Extended Community Lists
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-Extended community lists are user-defined lists of extended community values.
-They are used to match routes in route-maps or to remove selected extended
-communities from a route.
+An ``extended-community-list`` of ``/policy`` holds extended communities: ``route-target``,
+``route-origin``, ``node-target``, ``color``, and every other one by its octets as ``raw``. See
+:ref:`policy-community-list`. They are compared as they are encoded, so a ``route-target`` and a
+``route-origin`` with the same numbers are two values.
 
-There are two types of extended community list:
+``color 100`` has no Color-Only bits. A color with the bits 01 is another value, and
+``raw 0x03 0x0b value 0x400000000064`` writes it.
 
-standard
-   This type accepts explicit extended community values. Each value must be
-   prefixed with a type keyword: ``rt``, ``soo``, ``nt``, or ``color``. The
-   value itself uses either AS-based (``AS:VAL``) or IP-based
-   (``IP-Address:VAL``) format. Multiple values may be specified on one line.
-   Matching is done on the encoded extended community, so ``rt 65001:100`` and
-   ``soo 65001:100`` are different values.
-
-expanded
-   This type accepts a regular expression (:ref:`bgp-regular-expressions`).
-   Because the regex must be interpreted on each use, expanded lists are slower
-   than standard lists. Do not prefix values with ``rt`` or ``soo``; the regex
-   is matched against each extended community on the route individually (for
-   example against strings such as ``RT:65001:100`` or ``SoO:10.0.0.1:1``).
-
-In the model an extended community list is an ``extended-community-list`` of
-``frr-bgp-policy``. An entry of a standard list holds typed values: route
-targets in ``route-target``, route origins in ``route-origin`` and colors in
-the list ``color``, whose keys are ``co-bits`` (the Color-Only bits, 0 to 3)
-and ``value`` (the color). The classic ``color 01:100`` is ``co-bits`` 1 and
-``value`` 100, ``color 100`` without its bits is read with the bits 01. A
-color with other bits is another value: an entry that holds ``co-bits`` 0
-does not match a route whose color carries the bits 01. An entry of an expanded
-list holds its ``regex`` and no values.
+An ``extended-community-regex-list`` holds regular expressions
+(:ref:`bgp-regular-expressions`). Each is compared with one community at a time, as a text
+like ``RT:65001:100`` or ``SoO:10.0.0.1:1``.
 
 .. clicmd:: show bgp extcommunity-list [NAME detail]
 
-   This command displays current extcommunity-list information. When ``NAME`` is
-   specified the community list's information is shown.
+   Display the extended community lists and their lists of patterns. When ``NAME`` is
+   specified, those with the name.
 
 
-.. _bgp-extended-communities-in-route-map:
+.. _bgp-extended-communities-in-policy:
 
-BGP Extended Communities in Route Map
-"""""""""""""""""""""""""""""""""""""
+Extended Communities in a Policy
+""""""""""""""""""""""""""""""""
+
+A policy sets, adds and removes extended communities as it does the others, see
+:ref:`policy-change-communities`. The Color-Only bits of a color:
 
 ``CO:COLOR``
    This is a format to define colors value. ``CO`` part is always 00 (default),
@@ -1881,52 +1868,37 @@ BGP Extended Communities in Route Map
    - ``10`` Can match on a specific endpoint, null endpoint or any endpoint.
    - ``11`` Reserved for future use and should not be used.
 
-``frr-bgp-route-map:set-extcommunity-evpn-rmac``
-   This set action sets the EVPN Router's MAC extended community
-   (``extcommunity-evpn-rmac``). It is applied to EVPN type-5 (IP Prefix) and
-   type-2 (MAC/IP Advertisement) routes. On type-2 routes it applies whether or
-   not the route carries an IP address or an MPLS Label2 (L3VNI). All other
-   route types are left unchanged. A type-5 route with a gateway IP has no
-   Router's MAC, and one that this action gives it is sent beside the gateway IP:
-   some receivers do not install such a route.
+A policy at the family ``l2vpn-evpn`` of a neighbor also changes fields of the route, with
+the words below ``action evpn`` (:ref:`policy-evpn`):
 
-``frr-bgp-route-map:set-evpn-l2vni``
-   This set action sets the L2VNI (``evpn-l2vni``), the MPLS Label1 field of
-   EVPN type-2 routes. Only VXLAN routes are changed.
+``router-mac``
+   The Router's MAC extended community of ``ip-prefix`` (type 5) and ``mac-ip`` (type 2)
+   routes, on type 2 routes whether or not they carry an IP address or a second label. A
+   type 5 route with a gateway IP has no Router's MAC, and one that is set here is sent
+   beside the gateway IP: some receivers do not install such a route.
 
-``frr-bgp-route-map:set-evpn-l3vni``
-   This set action sets the L3VNI (``evpn-l3vni``), the MPLS Label2 field of
-   EVPN type-2 routes and the MPLS Label field of EVPN type-5 routes. Only
-   VXLAN routes are changed. A type-2 route without MPLS Label2 gets one.
+``l2vni``
+   The MPLS Label1 field of type 2 routes with VXLAN.
 
-``frr-bgp-route-map:set-evpn-rt2-mpls-label1``, ``frr-bgp-route-map:set-evpn-rt2-mpls-label2``, ``frr-bgp-route-map:set-evpn-rt5-mpls-label``
-   These set actions set the MPLS Label1 or MPLS Label2 field of EVPN type-2
-   routes, or the MPLS Label field of EVPN type-5 routes
-   (``evpn-rt2-mpls-label1``, ``evpn-rt2-mpls-label2``,
-   ``evpn-rt5-mpls-label``), on routes of every encapsulation. The value is a
-   VNI on VXLAN routes (:rfc:`8365`) and an MPLS label on all other routes. An
-   MPLS label has 20 bits: a value above 1048575 leaves a route that is not a
-   VXLAN route unchanged. A type-2 route without MPLS Label2 gets one.
+``l3vni``
+   The MPLS Label2 field of type 2 routes and the MPLS Label field of type 5 routes, with
+   VXLAN. A type 2 route without MPLS Label2 gets one.
 
-   With the value ``none``, ``evpn-rt2-mpls-label2`` omits the MPLS Label2
-   field, as on routes for asymmetric IRB (:rfc:`9135`). This differs from the
-   value 0, which keeps the field and sets it to 0.
+``rt2-mpls-label1``, ``rt2-mpls-label2``, ``rt5-mpls-label``
+   The same fields on routes of every encapsulation. The value is a VNI on VXLAN routes
+   (:rfc:`8365`) and an MPLS label on all other routes. An MPLS label has 20 bits: a value
+   above 1048575 leaves a route that is not a VXLAN route unchanged.
 
-   For all five label actions, the value is a number from (0-16777215) and is
-   written as is, 0 included. Other route types are left unchanged, and so are
-   IPv4 and IPv6 routes: a route map that exports them into EVPN sets no label.
-   A type-2 route gets an MPLS Label2 whether or not it carries an IP address.
-   On a type-5 route, :rfc:`9136` reserves label 0 for routes resolved via an
-   overlay index such as a gateway IP. A label condition, ``evpn-vni``
-   included, in a later entry of the same route-map sees the labels set by
-   earlier entries, for example with the exit policy ``next``. The label of
-   an outbound route-map is only sent to that peer. The label of an inbound
-   route-map replaces the received one, and the route is installed with it. The
-   received one comes back when the route-map no longer sets it. A commit is
-   refused if one entry holds two label actions that write the same field:
-   ``set-evpn-l2vni`` with ``set-evpn-rt2-mpls-label1``, or
-   ``set-evpn-l3vni`` with ``set-evpn-rt2-mpls-label2`` or
-   ``set-evpn-rt5-mpls-label``.
+   ``rt2-mpls-label2 none`` omits the field, as on routes for asymmetric IRB (:rfc:`9135`).
+   This differs from the value 0, which keeps the field and sets it to 0.
+
+For all five labels the value is a number from 0 to 16777215 and is written as it is. On a
+type 5 route, :rfc:`9136` reserves label 0 for routes that are resolved by an overlay index
+such as a gateway IP. A condition for a label in a later entry sees the labels that an
+earlier entry with ``type next-entry`` set. The label of an ``export-policy`` is only sent to
+that peer. The label of an ``import-policy`` replaces the received one, and the route is
+installed with it. The received one comes back when the policy no longer sets it. A commit
+is refused if one entry has two words for the same field.
 
 .. seealso:: :ref:`wecmp_linkbw`
 
@@ -1963,27 +1935,29 @@ below is now 4 octets wide allowing seamless use in networks using 4-byte ASNs.
 Large Community Lists
 """""""""""""""""""""
 
-Two types of large community lists are supported, namely `standard` and
-`expanded`.
+A ``large-community-list`` of ``/policy`` is a set of values, a
+``large-community-regex-list`` a set of regular expressions, see
+:ref:`policy-community-list` and :ref:`policy-regex-list`.
 
 .. clicmd:: show bgp large-community-list
 
 .. clicmd:: show bgp large-community-list NAME detail
 
-   This command display current large-community-list information. When
-   `name` is specified the community list information is shown.
+   Display the large community lists, the lists of patterns and the aliases. When
+   ``NAME`` is specified, those with the name.
 
 .. clicmd:: show ip bgp large-community-info
 
    This command displays the current large communities in use.
 
-.. _bgp-large-communities-in-route-map:
+.. _bgp-large-communities-in-policy:
 
-Large Communities in Route Map
-""""""""""""""""""""""""""""""
+Large Communities in a Policy
+"""""""""""""""""""""""""""""
 
-Note that the large expanded community is only used for `match` rule, not for
-`set` actions.
+A policy asks for them with ``from large-community`` and changes them with ``action
+large-community``. A list of patterns can be asked for and removed. It adds nothing, because a
+pattern is no value.
 
 .. _bgp-roles-and-only-to-customers:
 
@@ -2066,8 +2040,8 @@ In MPLS-VPN or SRv6-VPN, an L3VPN next-hop entry requires that the path
 chosen respectively contains a labelled path or a valid SID IPv6 address.
 Otherwise the L3VPN entry will not be installed. It is possible to ignore
 that check when the path chosen by the next-hop uses a GRE interface, and
-an inbound route-map of the ipv4-vpn or ipv6-vpn address family sets the
-L3VPN next-hop encapsulation to GRE.
+the ``import-policy`` of a neighbor's family ``ipv4-vpn`` or ``ipv6-vpn`` sets
+``l3vpn-encapsulation gre``.
 
 The incoming BGP L3VPN entry is accepted, provided that the next hop of the
 L3VPN entry uses a path that takes chosen tunnel kind. The remote endpoint
@@ -2136,16 +2110,15 @@ instance of this router, has two next hops:
   route has in its own VRF, or by the one that a VPN neighbor sent. No setting of
   the export or the import changes that.
 - Neighbors are told the next hop that the copy was given:
-  ``export-next-hop`` of the family, else the one that ``export-route-map`` sets,
-  and for an import the one that ``import-route-map`` sets. Without one they are
-  told this router.
+  ``export-next-hop`` of the family, else the one that the ``export-policy`` of
+  ``vpn-leaking`` sets with ``vpn-export-next-hop``. Without one they are told this
+  router.
 
-So ``set ip next-hop`` in the route-map of an import does not steer packets. It
-is what the neighbors of the importing VRF hear. A next hop can be of the other
-address family: an IPv4 one goes with an IPv6 route in its IPv4-mapped form, and
-an IPv6 one with an IPv4 route needs the extended next hop capability. A neighbor
-without room for it is told this router. A link-local address, ``unchanged``,
-``peer-address`` and ``prefer-global`` give a copy no next hop.
+A policy cannot set a next hop at the import: it would not steer packets, and the commit
+refuses it. Set what the neighbors of the importing VRF hear in the ``export-policy`` of these
+neighbors. A next hop can be of the other address family: an IPv4 one goes with an IPv6 route
+in its IPv4-mapped form, and an IPv6 one with an IPv4 route needs the extended next hop
+capability. A neighbor without room for it is told this router.
 
 .. _bgp-vrf-leak-evpn-routes:
 
@@ -2197,9 +2170,8 @@ Several paths of the source route give one next hop ``dev SOURCE`` in
 needs no reachability of a VTEP of its own: it is withdrawn with the source
 route and is invalid while the source's VRF device is down. An importer that
 advertises EVPN IP prefix routes announces the copy with its own VTEP as next
-hop and its own router MAC, in both ways. A route-map on the import
-(``match source-vrf``, ``set ... next-hop``) sees the copy with the next hop
-it gets from the setting.
+hop and its own router MAC, in both ways. A policy on the import sees the copy
+with the next hop it gets from the setting, and can ask for ``source-vrf``.
 
 A source in the default VRF has no VRF device: its EVPN routes are leaked
 ``direct``, whatever the setting says, with the default VRF's L3VNI SVI or
@@ -2378,7 +2350,7 @@ What an id does not do:
   does no harm. With two of them all is as without ids: withdrawn prefixes can stay
   and hosts can lose traffic. No commit sees what another leaf has, nor that ``s``
   is ``65000:101`` on one leaf and ``65000:111`` on the next one.
-- **A route map that sets the local preference or the weight** of leaked or announced
+- **A policy that sets the local preference or the weight** of leaked or announced
   routes stands in front of the domains. If leaf 1 makes what leaf 2 leaked the better
   route, and leaf 2 what leaf 1 leaked, the two can prefer each other, change their
   routes for ever and lose packets. Set the same on both, or none.
@@ -2737,12 +2709,12 @@ Once the feature is disabled for a bgp vrf instance or MAC-VLAN interface is
 not configured, all the routes follow
 the same behavior of using same next-hop and RMAC values.
 
-.. _bgp-evpn-export-route-map:
+.. _bgp-evpn-export-policy:
 
 Export policy of a tenant's IP prefix routes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The ``export-route-map`` of a family in the ``ip-prefix-routes`` of a tenant judges
+The ``export-policy`` of a family in the ``ip-prefix-routes`` of a tenant judges
 every IP prefix route of the family that the tenant originates:
 
 - the routes of the tenant, with ``advertise enable``,
@@ -2750,24 +2722,22 @@ every IP prefix route of the family that the tenant originates:
 - the subnets of the tenant's bridge domains with
   ``advertise-subnet-prefix-route enable``.
 
-The map needs one of the three, else the commit is refused. The match clauses see
+The policy needs one of the three, else the commit is refused. Its conditions see
 the prefix as the tenant has it. A default route and a subnet are routes of this
 node to them, as a ``network`` is: they have no next hop, no metric and an empty AS
-path. A route that no entry permits is not advertised, so a map that permits a
-list of prefixes has to name the default route and the subnets too. Where the map
-denies the default route of ``originate-default-route``, *bgpd* writes a warning
+path. A route that no entry accepts is not advertised, so a policy that accepts a
+list of prefixes has to name the default route and the subnets too. Where the policy
+rejects the default route of ``originate-default-route``, *bgpd* writes a warning
 into its log at each commit that touches one of the two.
 
 A gateway IP comes from the first of these that is there:
 
-1. the address that the map sets with ``set-evpn-gateway-ip-ipv4`` or
-   ``set-evpn-gateway-ip-ipv6``, whatever ``gateway-ip`` says. The one of the other
-   family does nothing. A link-local or an unspecified address gives the route
-   none,
-2. with ``gateway-ip enable`` the next hop that the map sets, where 0.0.0.0 and
-   ``::`` give the route none,
-3. with ``gateway-ip enable`` the next hop of the route. A default route of
+1. the address that the policy sets with ``action evpn gateway-ip``, whatever the leaf
+   ``gateway-ip`` says. It has to be of the family of the binding,
+2. with ``gateway-ip enable`` the next hop of the route. A default route of
    ``originate-default-route`` and a subnet have none.
+
+A policy cannot set the next hop of these routes: it is this VTEP.
 
 This is a tenant with a pair of firewalls, one of them active. The active one has
 the floating address 10.0.100.1, and its VTEP advertises the MAC/IP route of it.
@@ -2778,22 +2748,17 @@ default routes stay as they are:
 .. code-block:: json
 
    {
-     "frr-route-map:lib": {
-       "route-map": [
+     "frr-policy:policy": {
+       "policy-statement": [
          {
            "name": "FLOATING",
            "entry": [
              {
-               "sequence": 10,
-               "action": "permit",
-               "set-action": [
-                 {
-                   "action": "frr-bgp-route-map:set-evpn-gateway-ip-ipv4",
-                   "rmap-set-action": {
-                     "frr-bgp-route-map:evpn-gateway-ip-ipv4": "10.0.100.1"
-                   }
-                 }
-               ]
+               "name": "all",
+               "action": {
+                 "type": "accept",
+                 "evpn": { "gateway-ip": "10.0.100.1" }
+               }
              }
            ]
          }
@@ -2812,7 +2777,7 @@ default routes stay as they are:
                  "ip-prefix-routes": {
                    "ipv4": {
                      "originate-default-route": "enable",
-                     "export-route-map": "FLOATING"
+                     "export-policy": ["FLOATING"]
                    }
                  }
                }
@@ -2917,13 +2882,14 @@ route with gateway IP.
    attribute, the SRv6 SID is propagated to the EVPN type-5 route. The gateway
    IP overlay index is not supported for this export.
 
-2. A route-map that sets the EVPN gateway IP, as the ``export-route-map`` of the
+2. A policy with ``action evpn gateway-ip``, as the ``export-policy`` of the
    family in the tenant's ``ip-prefix-routes``: see
-   :ref:`bgp-evpn-export-route-map`. It counts with the gateway IP option and
+   :ref:`bgp-evpn-export-policy`. It counts with the gateway IP option and
    without it.
 
-3. A route-map that sets the EVPN gateway IP, applied as outbound policy in
-   BGP, sets the gateway-ip in the EVPN type-5 NLRI that this neighbor gets.
+3. A policy with ``action evpn gateway-ip``, as the ``export-policy`` of a neighbor in the
+   family ``l2vpn-evpn``, sets the gateway-ip in the EVPN type-5 NLRI that this neighbor
+   gets.
 
 Each of them takes the Router's MAC from the route (RFC 9136 Table 1).
 
@@ -3770,32 +3736,48 @@ The conditional BGP announcements are sent in addition to the normal
 announcements that a BGP router sends to its peer.
 
 In the model, the conditional advertisement of a neighbor's address family
-is ``conditional-advertisement`` under the family: ``advertise-route-map``,
-``condition`` (``exist`` or ``non-exist``) and ``condition-route-map``. The
-set clauses of the advertise-map follow one rule: while the condition is
-met, the advertise-map takes the place of the neighbor's export route-map
-(or unsuppress-map) for the selected routes it permits, wherever such a
+is ``conditional-advertisement`` under the family: ``advertise-policy``,
+``condition`` (``exist`` or ``non-exist``) and ``condition-policy``. The
+changes of the ``advertise-policy`` follow one rule: while the condition is
+met, it takes the place of the neighbor's ``export-policy`` (or
+``unsuppress-policy``) for the routes it accepts, wherever such a
 route is announced to the neighbor: by the scan of the condition, by an
 ordinary update after a new best path, and by a full announcement of the
-table. Its set clauses then have the limits an export route-map has:
+table. Its changes then have the limits those of an ``export-policy`` have:
 
-- a reflected route keeps its attributes unless
-  ``route-reflection/apply-outbound-set-actions`` of the instance is
-  ``true``; the advertise-map still decides whether the route is sent;
+- a reflected route keeps its attributes where
+  ``route-reflection apply-outbound-set-actions`` of the instance is
+  ``false``; the policy still decides whether the route is sent;
 - a MED it sets reaches an eBGP neighbor, and a next hop it sets is kept
-  beside ``next-hop-self``, as from an export route-map.
+  beside ``next-hop-self``.
 
-The export route-map is not applied to those routes. While the condition
-is not met, the routes the advertise-map permits are not sent. Until the
-condition was evaluated for the neighbor for the first time, the
-advertise-map does not act and the export route-map applies.
+The ``export-policy`` is not applied to those routes. While the condition
+is not met, the routes that the ``advertise-policy`` accepts are not sent. Until
+the condition was evaluated for the neighbor for the first time, the
+``export-policy`` applies.
 
-Which routes the advertise-map permits is decided on the attributes a
-route was received with and on the neighbor it came from (``match peer``),
+Which routes the ``advertise-policy`` accepts is decided on the attributes a
+route was received with and on the neighbor it came from (``received-from``),
 the same for the scan and for every announcement: a MED the announcement
-to an eBGP neighbor drops still matches. Its set clauses apply to the
-attributes that are sent, and a later entry of the map matches the
+to an eBGP neighbor drops still matches. Its changes apply to the
+attributes that are sent, and the conditions of a later entry see the
 received attributes, not what an earlier entry set.
+
+This sends the default route of the backup provider to a customer while no default route
+of the other one is there::
+
+   /configure policy prefix-list "DEFAULT-ROUTE" prefix 0.0.0.0/0 exact
+   /configure policy policy-statement "IS-DEFAULT" entry "default" from prefix-list "DEFAULT-ROUTE"
+   /configure policy policy-statement "IS-DEFAULT" entry "default" action type accept
+   /configure policy policy-statement "DEFAULT-OF-64999"
+   entry "default" from prefix-list "DEFAULT-ROUTE"
+   entry "default" from received-from address 203.0.113.9
+   entry "default" action type accept
+   /configure vrf "default" bgp neighbor 198.51.100.2 address-family ipv4-unicast conditional-advertisement
+   advertise-policy ["IS-DEFAULT"]
+   condition non-exist
+   condition-policy ["DEFAULT-OF-64999"]
+   commit
 
 The conditional advertisement process is triggered by the BGP scanner process,
 which runs every 60 by default. This means that the maximum time for the
@@ -4360,7 +4342,7 @@ incoming/outgoing directions.
 
 .. clicmd:: show [ip] bgp [afi] [safi] [all] route-map WORD [wide|json]
 
-   Display routes that match the specified route-map.
+   Display the routes that the policy statement accepts.
 
    If ``wide`` option is specified, then the prefix table's width is increased
    to fully display the prefix and the nexthop.

@@ -550,11 +550,21 @@ Utility Commands
    normal reconnection process. No configuration is changed.
 
 
-Usage with BGP route-maps
-=========================
+Usage with BGP
+==============
 
 It is possible to steer traffic 'into' a segment routing policy for routes
-learned through BGP using route-maps.
+learned through BGP: the ``import-policy`` of the neighbor gives the routes a color with
+``action color`` (:ref:`policy`), and the color and the BGP next hop select the segment
+routing policy::
+
+   /configure policy prefix-list "VIA-SR" prefix 198.51.100.0/24 orlonger
+   /configure policy policy-statement "COLOR" entry "sr" from prefix-list "VIA-SR"
+   /configure policy policy-statement "COLOR" entry "sr" action type accept
+   /configure policy policy-statement "COLOR" entry "sr" action color 1
+   /configure policy policy-statement "COLOR" default-action type accept
+   /configure vrf "default" bgp neighbor 192.0.2.1 address-family ipv4-unicast import-policy ["COLOR"]
+   commit
 
 
 Sample configuration

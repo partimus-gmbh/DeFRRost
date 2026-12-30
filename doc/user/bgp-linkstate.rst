@@ -73,7 +73,8 @@ has no link-state family:
 
 While the export runs, bgpd also takes every IPv6 route of zebra, so that the
 static SRv6 SIDs reach BGP-LS. The routes go to the neighbors whose link-state
-family is enabled. A route-map of a neighbor's link-state family is refused.
+family is enabled. An ``import-policy`` or ``export-policy`` of a
+neighbor's link-state family is refused.
 
 Example of a speaker that exports its fabric topology with instance id 100 to
 the collector 10.255.1.2:

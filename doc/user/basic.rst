@@ -112,9 +112,8 @@ whole again (see :ref:`mgmtd`).
 
 .. clicmd:: debug routemap [detail]
 
-   This command turns on debugging of routemaps.  When detail is specified
-   more data is provided to the operator about the reasoning about what
-   is going on in the routemap code.
+   This command turns on debugging of routing policies (:ref:`policy`). The log
+   has a line for each route with the policy and the entry that decided it.
 
 .. clicmd:: service password-encryption
 
@@ -312,12 +311,12 @@ write the settings whose old value you rely on into the configuration.  For
 generated configurations, write every setting the deployment relies on
 rather than relying on its default.
 
-A next hop that the route-map of a VRF's VPN import or export sets, or
-``export-next-hop``, moves no packets between the VRFs of a node any more. It is
-what neighbors are told, see :ref:`bgp-vrf-leak-next-hop`. A configuration that
-steered packets with it needs a route in the VRF for that. An aggregate or a
-network that a VRF imports from another one is installed, and leads into that
-VRF, whatever next hop its export has.
+The next hop of a VRF's VPN export, by ``export-next-hop`` or by the ``vpn-export-next-hop``
+of its policy, moves no packets between the VRFs of a node any more. It is what neighbors
+are told, and a policy at the import can set none, see :ref:`bgp-vrf-leak-next-hop`. A
+configuration that steered packets with it needs a route in the VRF for that. An aggregate
+or a network that a VRF imports from another one is installed, and leads into that VRF,
+whatever next hop its export has.
 
 A VPN route with an SRv6 SID and an IPv4 next hop is imported as a valid route
 only while the router has an IPv6 route to the SID, as one with an IPv6 next hop
@@ -326,15 +325,15 @@ route to the SID look at ``ipv6-resolve-via-default``: where it is false, as in
 the profile ``datacenter``, such an import worked and does not any more, see
 :ref:`bgp-srv6-sid-reachability`.
 
-The ``export-route-map`` of a tenant's ``ip-prefix-routes`` judges the default
+The ``export-policy`` of a tenant's ``ip-prefix-routes`` judges the default
 route of ``originate-default-route`` and the subnets of
-``advertise-subnet-prefix-route`` too, see :ref:`bgp-evpn-export-route-map`. They
-went past it before. A map that permits a list takes them away when the list does
+``advertise-subnet-prefix-route`` too, see :ref:`bgp-evpn-export-policy`. They
+went past it before. A policy that accepts a list takes them away when the list does
 not name them: before the upgrade, add ``0.0.0.0/0``, ``::/0`` and the subnets to
-the list where they are to stay. For a default route that the map denies *bgpd*
-writes a warning into its log, for a subnet it writes none. The set clauses of the
-map reach these routes as well, a ``set-evpn-gateway-ip-ipv4`` or ``-ipv6`` of it,
-which did nothing before, reaches every route it permits.
+the list where they are to stay. For a default route that the policy rejects *bgpd*
+writes a warning into its log, for a subnet it writes none. The changes of the
+policy reach these routes as well: an ``action evpn gateway-ip``,
+which did nothing before, reaches every route it accepts.
 
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
