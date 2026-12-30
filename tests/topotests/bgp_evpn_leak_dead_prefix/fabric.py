@@ -22,6 +22,9 @@ How the leaves hear each other's EVPN routes is the fabric's kind:
   ebgp       every leaf has an AS of its own, eBGP to a spine
   own-as     the same, and every node takes routes with its own AS (allow-own-as)
   one-as     all leaves have one AS, eBGP to a spine, and take routes with it
+
+Which tenants have a domain id of D-PATH (RFC 10039) is the fabric's as well, see
+IDS. An id is that of the tenant on all leaves that have one.
 """
 
 import json
@@ -48,6 +51,9 @@ OTHER_AS = 65100
 TENANT_AS = 65010
 OWN_ASES = {"s": TENANT_AS, "t": OTHER_AS}
 OWN_AS_TAKEN = 3
+# all tenants, those on the leaves that leak alone, those of leaf1 alone, or all by
+# the L3VNI
+IDS = ("all", "leaking", "leaf1", "auto")
 
 # What a pair has other than the defaults: the tenants of each leaf, the setting
 # readvertise-evpn-routes of a leaf (unset without one), which tenants import on a
@@ -201,7 +207,22 @@ CUSTOMER_PAIRS = {
         ONE_LEAF, tenants=EVERYWHERE, customer_as=ONE_AS, longer="s"
     ),
 }
-ALL_PAIRS = dict(PAIRS, **CUSTOMER_PAIRS)
+# The same with gateway-ip, where each path of a prefix is announced: only with ids.
+GATEWAY = {"gateway_ip": "enable"}
+GATEWAY_PAIRS = {
+    "one-leaf-third-gateway-ip": dict(ONE_LEAF, tenants=EVERYWHERE, **GATEWAY),
+    "two-leaves-gateway-ip": dict(TWO_LEAVES, tenants=TWO, **GATEWAY),
+    "two-leaves-third-gateway-ip": dict(TWO_LEAVES, tenants=EVERYWHERE, **GATEWAY),
+    "two-leaves-third-gateway-ip-one-as": dict(
+        TWO_LEAVES, tenants=EVERYWHERE, customer_as=ONE_AS, **GATEWAY
+    ),
+    "two-leaves-third-gateway-ip-direct": dict(
+        TWO_LEAVES, tenants=EVERYWHERE, next_hop="direct", **GATEWAY
+    ),
+}
+# a tenant with an id does not leak by the VPN table
+ID_PAIRS = tuple(pair for pair in PAIRS if PAIRS[pair].get("way") != "vpn")
+ALL_PAIRS = dict(PAIRS, **CUSTOMER_PAIRS, **GATEWAY_PAIRS)
 NUMBER = {name: n for n, name in enumerate(ALL_PAIRS, 1)}
 
 
@@ -251,8 +272,9 @@ def host_side(pair, leaf):
 
 
 class Fabric:
-    def __init__(self, kind, pairs=tuple(PAIRS)):
+    def __init__(self, kind, pairs=tuple(PAIRS), ids=None):
         self.kind = kind
+        self.ids = ids
         self.pairs = tuple(pairs)
         self.external = kind in ("ebgp", "own-as", "one-as")
         self.nodes = LEAVES + (() if kind == "mesh" else (MIDDLE,))
@@ -334,6 +356,17 @@ class Fabric:
             out["import-route-target"] = target(other)
         return out
 
+    def domain(self, pair, side, leaf, evpn):
+        "The l3vpn domain of a tenant."
+        out = {"name": "dc", "evpn": evpn}
+        leaking = len(sides(pair, leaf)) > 1
+        if self.ids in ("all", leaf) or self.ids == "leaking" and leaking:
+            out["domain-path-id"] = {
+                "global-admin": AS,
+                "local-admin": vni(pair, side),
+            }
+        return out
+
     def tenant(self, pair, side, leaf):
         "The entry of a tenant in /frr-vrf:vrf."
         number = setting(pair, "as").get(side, self.number(leaf))
@@ -367,7 +400,7 @@ class Fabric:
         entry = {
             "name": vrf(pair, side),
             "type": "tenant",
-            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]},
+            "frr-services:l3vpn": {"domain": [self.domain(pair, side, leaf, evpn)]},
             "frr-bgp:bgp": {
                 "autonomous-system": number,
                 "router-id": ADDRESS[leaf],
@@ -418,6 +451,8 @@ class Fabric:
                 "underlay-vrf": "default",
                 "transport": {"vxlan": {}},
             }
+            if self.ids == "auto":
+                domain["auto-domain-path-id"] = {"from-l3vni": {"local-admin": 1}}
             tree["frr-services:services"] = {"domain": [domain]}
         return (
             "interface %s-eth0\n ip address %s/24\nexit\n!\nyang-config json\n%s\n"
@@ -569,10 +604,18 @@ class Fabric:
     def places(self, pair):
         "The leaves and tenants that have the prefix of pair while it is there."
         out = {(leaf, side) for leaf in LEAVES for side in sides(pair, leaf)}
-        if self.external:
-            # what a leaf announces again has the AS of the spine: it does not pass it
+        if self.own_as_ends_it(pair):
             out -= {(leaf, "t") for leaf in LEAVES if self.hears_of_it(pair, leaf)}
         return out - set(setting(pair, "without"))
+
+    def own_as_ends_it(self, pair):
+        """Whether what a leaf announces again has the AS of the one that it would go
+        to in its path: of the spine, or of the other leaves where the fabric has
+        one AS and s, with that AS, leaks to a t of another one."""
+        if self.external:
+            return self.kind != "own-as"
+        numbers = setting(pair, "as")
+        return numbers.get("s", AS) == AS != numbers.get("t", AS)
 
     @staticmethod
     def hears_of_it(pair, leaf):

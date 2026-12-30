@@ -107,8 +107,8 @@ def leads_to_the_other(ways, pair):
 
 
 class Customers(fabric.Fabric):
-    def __init__(self, pairs):
-        super().__init__("mesh", pairs)
+    def __init__(self, pairs, ids=None):
+        super().__init__("mesh", pairs, ids)
         self.answers = None
 
     def routers(self, leaf=None):
@@ -152,6 +152,20 @@ class Customers(fabric.Fabric):
         return setting(pair, "customer_as") or CUSTOMER_AS[side]
 
     @staticmethod
+    def host_routes(pair, side):
+        "The address of a customer router, over the link to it."
+        return {
+            "route": [
+                {
+                    "prefix": "%s/%d"
+                    % (link(pair, side, family, 2), 32 if family == "ipv4" else 128),
+                    "interface": [{"name": "l" + router(pair, side)}],
+                }
+                for family in FAMILIES
+            ]
+        }
+
+    @staticmethod
     def external_bgp():
         timers = {"keepalive": 3, "holdtime": 9, "connect-retry": 1}
         return {"ebgp-requires-policy": False, "neighbor-defaults": {"timers": timers}}
@@ -164,6 +178,11 @@ class Customers(fabric.Fabric):
             bgp["neighbor"] = self.neighbors(
                 pair, side, 2, self.customer_as(pair, side), {}
             )
+            if setting(pair, "gateway_ip"):
+                # the gateway of its routes: the other leaves look for a host route
+                entry["frr-static:static-routes"] = self.host_routes(pair, side)
+                for family in bgp["address-family"].values():
+                    family["redistribute"].append({"protocol": "static"})
         paths = setting(pair, "maximum_paths")
         if paths:
             for family in bgp["address-family"].values():
