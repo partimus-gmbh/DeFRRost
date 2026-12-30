@@ -750,7 +750,7 @@ static void ospf_finish_final(struct ospf *ospf)
 	red = ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0);
 	if (red) {
 		ospf_redist_del(ospf, DEFAULT_ROUTE, 0);
-		ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE, 0, 0);
+		ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE);
 	}
 
 	for (ALL_LIST_ELEMENTS(ospf->areas, node, nnode, area))
