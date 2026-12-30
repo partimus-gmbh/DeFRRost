@@ -3155,6 +3155,17 @@ void zapi_vrrp_run_fini(struct zapi_vrrp_run *run)
 		darr_free(run->leg[l].addrs);
 }
 
+/*
+ * The model lets a vrrp set have 255 addresses of a family. With all of them, and with the
+ * longest names and reason, a message is one of zebra's
+ */
+#define VRRP_RUN_MOST                                                                             \
+	(ZAPI_VRRP_NAMSIZ + 3 * ZAPI_SVC_NAMSIZ + 9 + ZAPI_VRRP_LEGS * (ETH_ALEN + 4 + 2) +       \
+	 255 * (2 + IPV4_MAX_BYTELEN) + 255 * (2 + IPV6_MAX_BYTELEN))
+_Static_assert(ZEBRA_HEADER_SIZE + 10 + ZAPI_SVC_REASON_SIZE + VRRP_RUN_MOST <=
+		       ZEBRA_MAX_PACKET_SIZ,
+	       "the largest word about a run fits in a message");
+
 static void vrrp_run_put(struct stream *s, const struct zapi_vrrp_run *run)
 {
 	zapi_svc_put_name(s, run->name, sizeof(run->name));
@@ -3260,10 +3271,11 @@ int zapi_vrrp_word_decode(struct stream *s, struct zapi_vrrp_word *word)
 	word->ends = ends;
 	if (kind == ZAPI_VRRP_IDLE) {
 		if (!word->run && vrrp_run_get(s, &word->what) &&
-		    !zapi_svc_get_name(s, word->reason, sizeof(word->reason)))
+		    !zapi_svc_get_name(s, word->reason, sizeof(word->reason)) &&
+		    !STREAM_READABLE(s))
 			return 0;
 	} else if (kind <= ZAPI_VRRP_SHUT && word->run &&
-		   (kind != ZAPI_VRRP_RUN || vrrp_run_get(s, &word->what)))
+		   (kind != ZAPI_VRRP_RUN || vrrp_run_get(s, &word->what)) && !STREAM_READABLE(s))
 		return 0;
 
 stream_failure:
@@ -3299,7 +3311,7 @@ int zapi_vrrp_report_decode(struct stream *s, struct zapi_vrrp_report *report)
 	if (kind <= ZAPI_VRRP_ENDS && (report->run || kind == ZAPI_VRRP_ENDS) &&
 	    role <= ZAPI_SVC_VRRP_MASTER &&
 	    !zapi_svc_get_name(s, report->reason, sizeof(report->reason)) &&
-	    (kind != ZAPI_VRRP_RUNS || vrrp_run_get(s, &report->what)))
+	    (kind != ZAPI_VRRP_RUNS || vrrp_run_get(s, &report->what)) && !STREAM_READABLE(s))
 		return 0;
 
 stream_failure:
