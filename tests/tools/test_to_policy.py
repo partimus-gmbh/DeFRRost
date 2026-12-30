@@ -840,6 +840,16 @@ def test_the_metric_of_ospf():
     )
     (why,) = refusals(twice, head=OSPF)
     assert "both change the metric" in why
+    seven = ("frr-route-map:set-metric", {"value": 7})
+    onto = a_map(
+        entry(10, sets=[seven], **{"exit-policy": "next"}), entry(20, sets=[one])
+    )
+    (why,) = refusals(onto, head=OSPF)
+    assert "both change the metric" in why
+    over = a_map(
+        entry(10, sets=[one], **{"exit-policy": "next"}), entry(20, sets=[seven])
+    )
+    convert(over, head=OSPF)
     convert(twice)
 
 
@@ -1176,6 +1186,110 @@ def test_the_igp_metric_beside_a_change_of_the_metric():
     (why,) = refusals(a_map(entry(sets=[igp, metric])), bound())
     assert "the AIGP metric from the IGP beside a change of the metric" in why
     convert(a_map(entry(sets=[igp])), bound())
+
+
+TYPE_PREFIX = (BGP + "evpn-route-type", {BGP + "evpn-route-type": "prefix"})
+
+
+@pytest.mark.parametrize(
+    "match, sets, text",
+    [
+        (
+            [
+                ("frr-route-map:ipv4-next-hop-list", {"list-name": "A4"}),
+                (BGP + "ipv4-nexthop", {BGP + "ipv4-address": "192.0.2.9"}),
+            ],
+            [],
+            "two conditions on the next hop",
+        ),
+        (
+            [
+                (BGP + "ip-route-source", {BGP + "list-name": "A4"}),
+                (BGP + "peer", {BGP + "peer-ipv4-address": "192.0.2.9"}),
+            ],
+            [],
+            "two conditions on the neighbor",
+        ),
+        (
+            [
+                (BGP + "ip-route-source", {BGP + "list-name": "A4"}),
+                (BGP + "evpn-l3vni", {BGP + "evpn-l3vni": 5010}),
+            ],
+            [],
+            "no route is of the family",
+        ),
+        (
+            [
+                (BGP + "evpn-rt2-mpls-label1", {BGP + "evpn-rt2-mpls-label1": 300}),
+                TYPE_PREFIX,
+            ],
+            [],
+            "no route is of the type",
+        ),
+        (
+            [
+                (BGP + "evpn-rt2-mpls-label1", {BGP + "evpn-rt2-mpls-label1": 300}),
+                (BGP + "evpn-rt5-mpls-label", {BGP + "evpn-rt5-mpls-label": 300}),
+            ],
+            [],
+            "no route is of the type",
+        ),
+        (
+            [TYPE_PREFIX],
+            [(BGP + "set-evpn-l2vni", {BGP + "evpn-l2vni": 5010})],
+            "no route is of the type",
+        ),
+        (
+            [],
+            [
+                (BGP + "set-evpn-l2vni", {BGP + "evpn-l2vni": 5010}),
+                (BGP + "set-evpn-rt2-mpls-label1", {BGP + "evpn-rt2-mpls-label1": 300}),
+            ],
+            "two changes of one label",
+        ),
+        (
+            [],
+            [
+                (BGP + "as-path-exclude", {BGP + "exclude-as-path": "all"}),
+                (BGP + "as-path-prepend", {BGP + "last-as": 2}),
+            ],
+            "behind the exclude of all",
+        ),
+    ],
+)
+def test_an_entry_that_the_schema_does_not_take(match, sets, text):
+    family = "l2vpn-evpn" if "evpn" in str([match, sets]) else "ipv4-unicast"
+    data = merged(guard_lists(), a_map(entry(match=match, sets=sets)))
+    (why,) = refusals(data, bound(family=family))
+    assert text in why
+    # each alone stands
+    for one in [entry(match=[m]) for m in match] + [entry(sets=[s]) for s in sets]:
+        convert(guard_lists(), a_map(one), bound(family=family))
+
+
+def test_no_community_of_a_list_is_left_behind_none():
+    entries = entry(
+        sets=[
+            (BGP + "set-extcommunity-none", {BGP + "extcommunity-none": True}),
+            (BGP + "extended-comm-list-delete", {BGP + "comm-list-name": "E"}),
+        ]
+    )
+    target = {"global-admin": 65001, "local-admin": 1}
+    target = {"route-target": {"as2": [target]}}
+    lists = {
+        LISTS: {
+            "extended-community-list": [
+                {
+                    "name": "E",
+                    "type": "standard",
+                    "entry": [dict({"sequence": 5, "action": "permit"}, **target)],
+                }
+            ]
+        }
+    }
+    doc, _, _ = convert(lists, a_map(entries), bound())
+    action = statement(doc)["entry"][0]["action"]
+    assert action["extended-community"] == {"remove": {"all": [None]}}
 
 
 def test_a_condition_that_only_counts_behind_a_default_route():
