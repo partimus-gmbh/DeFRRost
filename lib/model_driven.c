@@ -186,6 +186,39 @@ static bool same_place(const struct lyd_node *a, const struct lyd_node *b)
 	return pa && pb ? !lyd_compare_single(pa, pb, 0) : pa == pb;
 }
 
+/* Whether node was set and is not among siblings. */
+static bool set_and_missing(const struct lyd_node *node, const struct lyd_node *siblings)
+{
+	struct lyd_node *match;
+
+	return node && !CHECK_FLAG(node->flags, LYD_DEFAULT) &&
+	       lyd_find_sibling_first(siblings, node, &match);
+}
+
+/*
+ * Whether one node says that a and b, of the same instance, differ: a value
+ * that is another one, or a node that was set and is not in the other tree.
+ * False says nothing: they may still differ.
+ */
+static bool plainly_differs(const struct lyd_node *a, const struct lyd_node *b)
+{
+	const struct lyd_node *x = lyd_child(a), *y = lyd_child(b);
+
+	if (!a->schema || !b->schema)
+		return false;
+	if (!CHECK_FLAG(a->schema->nodetype, LYS_CONTAINER | LYS_LIST))
+		return !CHECK_FLAG(a->flags & b->flags, LYD_DEFAULT) && lyd_compare_single(a, b, 0);
+	/* side by side as long as they go together */
+	for (; x && y && x->schema && x->schema == y->schema; x = x->next, y = y->next) {
+		if (CHECK_FLAG(x->schema->nodetype, LYS_LIST | LYS_LEAFLIST) &&
+		    lyd_compare_single(x, y, 0))
+			break;
+		if (plainly_differs(x, y))
+			return true;
+	}
+	return set_and_missing(x, lyd_child(b)) || set_and_missing(y, lyd_child(a));
+}
+
 /* Whether the top-level trees a and b, of the same instance, differ. */
 static bool tree_differs(const struct lyd_node *a, const struct lyd_node *b, bool defaults)
 {
@@ -194,7 +227,7 @@ static bool tree_differs(const struct lyd_node *a, const struct lyd_node *b, boo
 
 	if (!lyd_compare_single(a, b, LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS))
 		return false;
-	if (defaults)
+	if (defaults || plainly_differs(a, b))
 		return true;
 	/* an implicit node on one side alone, or another order, may be all of it */
 	differs = lyd_diff_tree(a, b, 0, &diff) || diff;
