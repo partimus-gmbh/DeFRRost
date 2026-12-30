@@ -10,8 +10,8 @@
 Following tests are covered.
 1. Verify BGP default-originate route with IBGP peer
 2. Verify BGP default-originate route with EBGP peer
-3. Verify BGP default route when default-originate configured with route-map over IBGP peer
-4. Verify BGP default route when default-originate configured with route-map over EBGP peer"
+3. Verify BGP default route when default-originate configured with policy over IBGP peer
+4. Verify BGP default route when default-originate configured with policy over EBGP peer"
 
 """
 import os
@@ -36,12 +36,10 @@ from lib.bgp import (
     verify_rib_default_route,
 )
 from lib.common_config import (
-    verify_prefix_lists,
+    verify_policy,
     verify_fib_routes,
     step,
     required_linux_kernel_version,
-    create_route_maps,
-    create_prefix_lists,
     get_frr_ipv6_linklocal,
     start_topology,
     write_test_header,
@@ -50,8 +48,10 @@ from lib.common_config import (
     reset_config_on_routers,
     create_static_routes,
     check_router_status,
-    delete_route_maps,
+    delete_policy,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 
 
 pytestmark = [
@@ -1112,39 +1112,15 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
     )
     input_dict_3 = {
         "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "permit",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "permit",
-                        },
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK1_1["ipv4"], NETWORK2_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK1_1["ipv6"], NETWORK2_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed  to configure the prefix list \n Error: {}".format(
@@ -1152,37 +1128,27 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
     )
 
     step(
-        "Configure IPV4 and IPv6 route-map (RMv4 and RMv6 ) matching prefix-list (Pv4 and Pv6) respectively on R1"
+        "Configure IPV4 and IPv6 policy (RMv4 and RMv6 ) matching prefix-list (Pv4 and Pv6) respectively on R1"
     )
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv4", entry(1, {"prefix-list": "Pv4"})),
+                    statement("RMv6", entry(1, {"prefix-list": "Pv6"})),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route map  \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy  \n Error: {}".format(
         tc_name, result
     )
 
     step(
-        "Configure default-originate with route-map (RMv4 and RMv6) on R1, on BGP IPv4 and IPv6 address family "
+        "Configure default-originate with policy (RMv4 and RMv6) on R1, on BGP IPv4 and IPv6 address family "
     )
     local_as = get_dut_as_number(tgen, dut="r1")
     default_originate_config = {
@@ -1191,10 +1157,10 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv4"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv4"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv6"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv6"]}}}
                     },
                 },
             }
@@ -1248,8 +1214,8 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
         ), "Testcase {} : Failed...!   Expected default route from R1 not found in RIB  \n Error: {}".format(
             tc_name, result
         )
-    step("Remove route-map RMv4 and RMv6 from default-originate command in R1")
-    NOTE = """ Configuring the default-originate should remove the  previously applied default originate with condtional route-map"""
+    step("Remove policy RMv4 and RMv6 from default-originate command in R1")
+    NOTE = """ Configuring the default-originate should remove the  previously applied default originate with condtional policy"""
     local_as = get_dut_as_number(tgen, dut="r1")
     default_originate_config = {
         "r1": {
@@ -1265,12 +1231,12 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
     result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert (
         result is True
-    ), "Testcase {} : Failed  to remove the  default originate conditional route-map \n Error: {}".format(
+    ), "Testcase {} : Failed  to remove the  default originate conditional policy \n Error: {}".format(
         tc_name, result
     )
 
     step(
-        "Verify BGP RIB and FIB After removing route-map , default route still present on R2"
+        "Verify BGP RIB and FIB After removing policy , default route still present on R2"
     )
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
     for addr_type in ADDR_TYPES:
@@ -1311,7 +1277,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             tc_name, result
         )
 
-    step("Configure default-originate with route-map (RMv4 and RMv6) on R1 ")
+    step("Configure default-originate with policy (RMv4 and RMv6) on R1 ")
     local_as = get_dut_as_number(tgen, dut="r1")
     default_originate_config = {
         "r1": {
@@ -1322,7 +1288,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
                         "unicast": {
                             "default_originate": {
                                 "r2": {
-                                    "route_map": "RMv4",
+                                    "policy": ["RMv4"],
                                 }
                             }
                         }
@@ -1331,7 +1297,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
                         "unicast": {
                             "default_originate": {
                                 "r2": {
-                                    "route_map": "RMv6",
+                                    "policy": ["RMv6"],
                                 }
                             }
                         }
@@ -1343,7 +1309,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
     result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the Default originate route-map \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the Default originate policy \n Error: {}".format(
         tc_name, result
     )
 
@@ -1388,42 +1354,11 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             tc_name, result
         )
 
-    step("Turn the entries of the prefix lists to deny")
+    step("Take the prefixes out of the prefix lists")
     input_dict_3 = {
-        "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "deny",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "deny",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "deny",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "deny",
-                        },
-                    ]
-                },
-            }
-        }
+        "r1": {"policy": {"prefix-list": [prefix_list("Pv4"), prefix_list("Pv6")]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed to change the prefix list  Error: {}".format(
@@ -1476,39 +1411,15 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
     step("Turn the entries of the prefix lists back to permit")
     input_dict_3 = {
         "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "permit",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "permit",
-                        },
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK1_1["ipv4"], NETWORK2_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK1_1["ipv6"], NETWORK2_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the prefix lists Error: {}".format(
@@ -1516,7 +1427,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
     )
 
     step(
-        "After configuring the Prefixlist cross checking the BGP Default route is configured again , before deleting the route map"
+        "After configuring the Prefixlist cross checking the BGP Default route is configured again , before deleting the policy"
     )
 
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
@@ -1559,7 +1470,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             tc_name, result
         )
 
-    step("Remove default-originate from R1, then delete the route-maps it named")
+    step("Remove default-originate from R1, then delete the policies it named")
     local_as = get_dut_as_number(tgen, dut="r1")
     default_originate_config = {
         "r1": {
@@ -1578,16 +1489,14 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
     }
     result = create_router_bgp(tgen, topo, default_originate_config, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-    input_dict = {"r1": {"route_maps": ["RMv4", "RMv6"]}}
-    result = delete_route_maps(tgen, input_dict)
+    input_dict = {"r1": {"policy-statement": ["RMv4", "RMv6"]}}
+    result = delete_policy(tgen, input_dict)
     assert (
         result is True
-    ), "Testcase {} : Failed to delete the Route-map \n Error: {}".format(
-        tc_name, result
-    )
+    ), "Testcase {} : Failed to delete the Policy \n Error: {}".format(tc_name, result)
 
     step(
-        "Verify BGP RIB and FIB ,After deleting route-map , verify IPv4 and IPv6 default route got removed from DUT"
+        "Verify BGP RIB and FIB ,After deleting policy , verify IPv4 and IPv6 default route got removed from DUT"
     )
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
     for addr_type in ADDR_TYPES:
@@ -1612,7 +1521,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
         )
         assert (
             result is not True
-        ), "Testcase {} : Failed \n After deleteing  route-map default route is not expected in FIB \nError: {}".format(
+        ), "Testcase {} : Failed \n After deleteing  policy default route is not expected in FIB \nError: {}".format(
             tc_name, result
         )
 
@@ -1626,7 +1535,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
         )
         assert (
             result is not True
-        ), "Testcase {} : Failed \n After deleteing route-map default route is not expected in RIB \n Error: {}".format(
+        ), "Testcase {} : Failed \n After deleteing policy default route is not expected in RIB \n Error: {}".format(
             tc_name, result
         )
 
@@ -1800,29 +1709,15 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     )
     input_dict_3 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK3_1["ipv4"],
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK3_1["ipv6"],
-                            "action": "permit",
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK3_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK3_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the prefix lists \n Error: {}".format(
@@ -1830,8 +1725,8 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     )
 
     step("verify IPv4 and IPv6 Prefix list got configured on R3")
-    input_dict = {"r3": {"prefix_lists": ["Pv4", "Pv6"]}}
-    result = verify_prefix_lists(tgen, input_dict)
+    input_dict = {"r3": {"prefix-list": ["Pv4", "Pv6"]}}
+    result = verify_policy(tgen, input_dict)
     assert (
         result is True
     ), "Testcase {} : Failed ..! configured  prefix lists {}  are not found  \n Error: {}".format(
@@ -1839,41 +1734,29 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     )
 
     step(
-        "Configure IPv4 and IPv6 route-map ( RMv4 and RMv6 ) matching prefix-list (Pv4 and Pv6 ) respectively on R3"
+        "Configure IPv4 and IPv6 policy ( RMv4 and RMv6 ) matching prefix-list (Pv4 and Pv6 ) respectively on R3"
     )
     input_dict_3 = {
         "r3": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv4", entry(1, {"prefix-list": "Pv4"})),
+                    statement("RMv6", entry(1, {"prefix-list": "Pv6"})),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route-map \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy \n Error: {}".format(
         tc_name, result
     )
     step(
         "Taking the snapshot of the prefix count before configuring the default originate"
     )
     snapshot1 = get_prefix_count_route(tgen, topo, dut="r2", peer="r3")
-    step(
-        "Configure default-originate with IPv4 and IPv6  route-map (RMv4 and RMv6) on R3"
-    )
+    step("Configure default-originate with IPv4 and IPv6  policy (RMv4 and RMv6) on R3")
     local_as = get_dut_as_number(tgen, dut="r3")
     default_originate_config = {
         "r3": {
@@ -1881,10 +1764,10 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv4"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv4"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv6"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv6"]}}}
                     },
                 },
             }
@@ -1944,39 +1827,15 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     step("Add route Sv41, Sv42, IPv6 route Sv61 Sv62 on prefix list Pv4 and Pv6")
     input_dict_3 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "permit",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "permit",
-                        },
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK1_1["ipv4"], NETWORK2_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK1_1["ipv6"], NETWORK2_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed  to configure the prefix lists Error: {}".format(
@@ -2025,40 +1884,9 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
 
     step("Deny route  Sv41, Sv42, IPv6 route Sv61 Sv62 on prefix list Pv4 and Pv6")
     input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "deny",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "deny",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "deny",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "deny",
-                        },
-                    ]
-                },
-            }
-        }
+        "r3": {"policy": {"prefix-list": [prefix_list("Pv4"), prefix_list("Pv6")]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed to remove prefix-lists from R3 Error: {}".format(
@@ -2111,39 +1939,15 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     step(" Add route Sv41, Sv42, IPv6 route Sv61 Sv62 on prefix list Pv4 and Pv6")
     input_dict_3 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "permit",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "permit",
-                        },
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK1_1["ipv4"], NETWORK2_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK1_1["ipv6"], NETWORK2_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     step("Verify BGP default route for IPv4 and IPv6 is received on R2")
@@ -2184,24 +1988,9 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
 
     step("Change IPv4 and IPv6 prefix-list permit and deny ")
     input_dict_3 = {
-        "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {"seqid": "1", "network": NETWORK1_1["ipv4"], "action": "deny"},
-                        {"seqid": "2", "network": NETWORK2_1["ipv4"], "action": "deny"},
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {"seqid": "1", "network": NETWORK1_1["ipv6"], "action": "deny"},
-                        {"seqid": "2", "network": NETWORK2_1["ipv6"], "action": "deny"},
-                    ]
-                },
-            }
-        }
+        "r3": {"policy": {"prefix-list": [prefix_list("Pv4"), prefix_list("Pv6")]}}
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     step("Verify BGP default route for IPv4 and IPv6 is not received on R2")
@@ -2249,39 +2038,15 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     step("Change IPv4 and IPv6 prefix-list deny to permit ")
     input_dict_3 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv4"],
-                            "action": "permit",
-                        },
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        },
-                        {
-                            "seqid": "2",
-                            "network": NETWORK2_1["ipv6"],
-                            "action": "permit",
-                        },
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK1_1["ipv4"], NETWORK2_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK1_1["ipv6"], NETWORK2_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     step("Verify BGP default route for IPv4 and IPv6 is  received on R2")
@@ -2345,32 +2110,22 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     )
 
     step(
-        "Configure another IPv4 and IPv6 route-map and match same prefix-list (Sv41, Sv42, IPv6 route Sv61 Sv62) with deny statement "
+        "Configure another IPv4 and IPv6 policy and match same prefix-list (Sv41, Sv42, IPv6 route Sv61 Sv62) with deny statement "
     )
     input_dict_3 = {
         "r3": {
-            "route_maps": {
-                "RMv41": [
-                    {
-                        "action": "deny",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv61": [
-                    {
-                        "action": "deny",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv41", entry(1, {"prefix-list": "Pv4"}, "reject")),
+                    statement("RMv61", entry(1, {"prefix-list": "Pv6"}, "reject")),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    step("Attach route-map on IPv4 and IP6 BGP neighbor on fly")
+    step("Attach policy on IPv4 and IP6 BGP neighbor on fly")
     local_as = get_dut_as_number(tgen, dut="r3")
     default_originate_config = {
         "r3": {
@@ -2378,10 +2133,10 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv41"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv41"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv61"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv61"]}}}
                     },
                 },
             }
@@ -2391,7 +2146,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "After attaching route-map verify IPv4 and IPv6 default route is withdrawn from the R2"
+        "After attaching policy verify IPv4 and IPv6 default route is withdrawn from the R2"
     )
     for addr_type in ADDR_TYPES:
         static_routes_input = {
@@ -2432,25 +2187,15 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     step("Change the recently added Routemap from deny to permit")
     input_dict_3 = {
         "r3": {
-            "route_maps": {
-                "RMv41": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv61": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv41", entry(1, {"prefix-list": "Pv4"})),
+                    statement("RMv61", entry(1, {"prefix-list": "Pv6"})),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify IPv4 and IPv6 default route is advertised from the R2")
@@ -2489,7 +2234,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
         )
 
     step(
-        "Delete default-originate route-map command while configuring ( neighbor x.x.x default-originate) for IPv4 and IPv6 BGP neighbor "
+        "Delete default-originate policy command while configuring ( neighbor x.x.x default-originate) for IPv4 and IPv6 BGP neighbor "
     )
     """ Configuring the Default originate on neighbor  must remove the previously assigned  deault-originate with routemap config  """
     local_as = get_dut_as_number(tgen, dut="r3")
@@ -2508,7 +2253,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "Verify in running config from BGP that default-originate with route-map command is removed and default-originate command is still present and default route for IPv4 and IPv6 present in RIB and FIB"
+        "Verify in running config from BGP that default-originate with policy command is removed and default-originate command is still present and default route for IPv4 and IPv6 present in RIB and FIB"
     )
     for addr_type in ADDR_TYPES:
         static_routes_input = {
@@ -2545,7 +2290,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
         )
 
     step(
-        "Configure default-originate with conditional route-map command on IPv4 and IPv6 address family  "
+        "Configure default-originate with conditional policy command on IPv4 and IPv6 address family  "
     )
     local_as = get_dut_as_number(tgen, dut="r3")
     default_originate_config = {
@@ -2554,10 +2299,10 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv41"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv41"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv61"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv61"]}}}
                     },
                 },
             }
@@ -2567,7 +2312,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
-        "Verify in running config from BGP that default-originate with route-map command is present and default route for IPv4 and IPv6 present"
+        "Verify in running config from BGP that default-originate with policy command is present and default route for IPv4 and IPv6 present"
     )
     for addr_type in ADDR_TYPES:
         static_routes_input = {

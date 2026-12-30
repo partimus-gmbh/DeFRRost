@@ -14,7 +14,7 @@ Following tests are covered to test BGP Multi-VRF Dynamic Route Leaking:
     to iBGP peers(peer in cluster).
 2. Verify matching a prefix based on community attribute and
     importing it by stripping off this value
-3. Verify the route-map operation along with dynamic import command.
+3. Verify the policy operation along with dynamic import command.
 4. Verifying the JSON outputs for all supported commands
 """
 
@@ -42,15 +42,14 @@ from lib.common_config import (
     check_address_types,
     write_test_footer,
     step,
-    create_route_maps,
     create_static_routes,
-    create_prefix_lists,
-    create_bgp_community_lists,
     create_interface_in_kernel,
     check_router_status,
     verify_cli_json,
     verify_fib_routes,
+    create_policy,
 )
+from lib.policy_statements import communities, entry, prefix_list, regex_list, statement
 
 from lib.topolog import logger
 from lib.bgp import (
@@ -172,7 +171,7 @@ def teardown_module():
 
 def disable_route_map_to_prefer_global_next_hop(tgen, topo):
     """
-    This API is to remove prefer global route-map applied on neighbors
+    This API is to remove prefer global policy applied on neighbors
 
     Parameter:
     ----------
@@ -197,17 +196,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r1-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -221,17 +210,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r3": {
-                                        "dest_link": {
-                                            "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r1-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -245,17 +224,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r4": {
-                                        "dest_link": {
-                                            "r1-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r1-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -274,17 +243,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r1": {
-                                        "dest_link": {
-                                            "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r2-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -298,17 +257,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r3": {
-                                        "dest_link": {
-                                            "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r2-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -322,17 +271,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r4": {
-                                        "dest_link": {
-                                            "r2-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r2-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -350,17 +289,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r1": {
-                                        "dest_link": {
-                                            "r3-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r3-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -374,17 +303,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r3-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r3-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -402,17 +321,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r1": {
-                                        "dest_link": {
-                                            "r4-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r4-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -426,17 +335,7 @@ def disable_route_map_to_prefer_global_next_hop(tgen, topo):
                             "unicast": {
                                 "neighbor": {
                                     "r2": {
-                                        "dest_link": {
-                                            "r4-link1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_global",
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
+                                        "dest_link": {"r4-link1": {"import-policy": []}}
                                     }
                                 }
                             }
@@ -755,71 +654,63 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
 
     for addr_type in ADDR_TYPES:
         step(
-            "Configure route-map to set community attribute for a specific"
+            "Configure policy to set community attribute for a specific"
             "prefix on R1 in vrf ISR"
         )
 
         input_dict_pf = {
             "r1": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pflist_ABC_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK1_1[addr_type],
-                                "action": "permit",
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pflist_ABC_{}".format(addr_type), NETWORK1_1[addr_type]
+                        )
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_pf)
+        result = create_policy(tgen, input_dict_pf)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     input_dict_cl = {
         "r1": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "expanded",
-                    "action": "permit",
-                    "name": "COMM",
-                    "value": "100:100",
-                }
-            ]
+            "policy": {
+                "community-regex-list": [
+                    regex_list("community-regex-list", "COMM", "100:100")
+                ]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict_cl)
+    result = create_policy(tgen, input_dict_cl)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_XYZ_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pflist_ABC_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"community": {"num": "100:100"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_XYZ_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pflist_ABC_{}".format(addr_type)},
+                                {"community": {"set": communities("100:100")}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     for addr_type in ADDR_TYPES:
         step(
-            "Apply this route-map on R1 to vrf ISR while redistributing the"
+            "Apply this policy on R1 to vrf ISR while redistributing the"
             " prefixes into BGP"
         )
 
@@ -843,7 +734,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                                     {
                                         "redist_type": "static",
                                         "attribute": {
-                                            "route-map": "rmap_XYZ_{}".format(addr_type)
+                                            "policy": ["rmap_XYZ_{}".format(addr_type)]
                                         },
                                     }
                                 ]
@@ -860,31 +751,39 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
 
     for addr_type in ADDR_TYPES:
         step(
-            "Configure another route-map for filtering the prefixes based on"
+            "Configure another policy for filtering the prefixes based on"
             " community attribute while importing into default vrf"
         )
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_IMP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {"community_list": {"id": "COMM"}},
-                            "set": {"community": {"num": "none"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_IMP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "regex-list": "COMM",
+                                        "match": "any-member",
+                                    }
+                                },
+                                {"community": {"remove": {"all": [None]}}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     for addr_type in ADDR_TYPES:
         step(
-            "Apply the route-map while Importing vrf ISR's prefixes into "
+            "Apply the policy while Importing vrf ISR's prefixes into "
             "default vrf on router R1:"
         )
 
@@ -915,7 +814,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                         addr_type: {
                             "unicast": {
                                 "import": {
-                                    "vrf": "route-map rmap_IMP_{}".format(addr_type)
+                                    "import-policy": ["rmap_IMP_{}".format(addr_type)]
                                 }
                             }
                         }
@@ -965,7 +864,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Remove/re-add route-map XYZ from redistribution.")
+        step("Remove/re-add policy XYZ from redistribution.")
 
         input_dict_1 = {}
         DUT = ["r1"]
@@ -987,7 +886,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                                     {
                                         "redist_type": "static",
                                         "attribute": {
-                                            "route-map": "rmap_XYZ_{}".format(addr_type)
+                                            "policy": ["rmap_XYZ_{}".format(addr_type)]
                                         },
                                         "delete": True,
                                     }
@@ -1006,8 +905,8 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
     for addr_type in ADDR_TYPES:
         step(
             "Verify that all the routes disappear from vrf default when "
-            "route-map is removed from redistribution, and appear again "
-            "when route-map is re-added to redistribution in vrf ISR."
+            "policy is removed from redistribution, and appear again "
+            "when policy is re-added to redistribution in vrf ISR."
         )
 
         input_routes_r1 = {
@@ -1046,7 +945,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                                     {
                                         "redist_type": "static",
                                         "attribute": {
-                                            "route-map": "rmap_XYZ_{}".format(addr_type)
+                                            "policy": ["rmap_XYZ_{}".format(addr_type)]
                                         },
                                     }
                                 ]
@@ -1076,7 +975,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Remove/re-add route-map IMP form import statement.")
+        step("Remove/re-add policy IMP form import statement.")
 
         input_dict_isr = {}
         DUT = ["r1"]
@@ -1105,8 +1004,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                         addr_type: {
                             "unicast": {
                                 "import": {
-                                    "vrf": "route-map rmap_IMP_{}".format(addr_type),
-                                    "delete": True,
+                                    "import-policy": [],
                                 }
                             }
                         }
@@ -1121,8 +1019,8 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
 
     for addr_type in ADDR_TYPES:
         step(
-            "Verify that when route-map IMP is removed all the prefixes of"
-            " vrf ISR are imported to vrf default. However when route-map "
+            "Verify that when policy IMP is removed all the prefixes of"
+            " vrf ISR are imported to vrf default. However when policy "
             "IMP is re-added only 11.11.11.1 and 11:11::1 (with community "
             "value) are imported."
         )
@@ -1168,7 +1066,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                         addr_type: {
                             "unicast": {
                                 "import": {
-                                    "vrf": "route-map rmap_IMP_{}".format(addr_type)
+                                    "import-policy": ["rmap_IMP_{}".format(addr_type)]
                                 }
                             }
                         }
@@ -1196,26 +1094,18 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        # The route-maps and lists are in use, so they cannot be deleted: they stop
+        # The policies and lists are in use, so they cannot be deleted: they stop
         # permitting the prefix and permit it again.
         step("Deny/permit again in prefix-list ABC.")
 
         input_dict_pf = {
             "r1": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pflist_ABC_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK1_1[addr_type],
-                                "action": "deny",
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [prefix_list("pflist_ABC_{}".format(addr_type))]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_pf)
+        result = create_policy(tgen, input_dict_pf)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1235,11 +1125,19 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        input_dict_pf["r1"]["prefix_lists"][addr_type][
-            "pflist_ABC_{}".format(addr_type)
-        ][0]["action"] = "permit"
+        input_dict_pf = {
+            "r1": {
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pflist_ABC_{}".format(addr_type), NETWORK1_1[addr_type]
+                        )
+                    ]
+                }
+            }
+        }
 
-        result = create_prefix_lists(tgen, input_dict_pf)
+        result = create_policy(tgen, input_dict_pf)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1253,24 +1151,14 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
 
         input_dict_cl = {
             "r1": {
-                "bgp_community_lists": [
-                    {
-                        "community_type": "expanded",
-                        "action": "permit",
-                        "name": "COMM",
-                        "value": "100:100",
-                        "delete": True,
-                    },
-                    {
-                        "community_type": "expanded",
-                        "action": "permit",
-                        "name": "COMM",
-                        "value": "500:500",
-                    },
-                ]
+                "policy": {
+                    "community-regex-list": [
+                        regex_list("community-regex-list", "COMM", "500:500")
+                    ]
+                }
             }
         }
-        result = create_bgp_community_lists(tgen, input_dict_cl)
+        result = create_policy(tgen, input_dict_cl)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1282,9 +1170,17 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        input_dict_cl["r1"]["bgp_community_lists"][0]["delete"] = False
+        input_dict_cl = {
+            "r1": {
+                "policy": {
+                    "community-regex-list": [
+                        regex_list("community-regex-list", "COMM", "100:100")
+                    ]
+                }
+            }
+        }
 
-        result = create_bgp_community_lists(tgen, input_dict_cl)
+        result = create_policy(tgen, input_dict_cl)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1294,27 +1190,25 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        step("Deny/permit again in route-map XYZ.")
+        step("Deny/permit again in policy XYZ.")
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_XYZ_{}".format(addr_type): [
-                        {
-                            "action": "deny",
-                            "seq_id": 10,
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pflist_ABC_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"community": {"num": "100:100"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_XYZ_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pflist_ABC_{}".format(addr_type)},
+                                "reject",
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1326,11 +1220,24 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        input_dict_rm["r1"]["route_maps"]["rmap_XYZ_{}".format(addr_type)][0][
-            "action"
-        ] = "permit"
+        input_dict_rm = {
+            "r1": {
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_XYZ_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pflist_ABC_{}".format(addr_type)},
+                                {"community": {"set": communities("100:100")}},
+                            ),
+                        )
+                    ]
+                }
+            }
+        }
 
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1340,23 +1247,30 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        step("Deny/permit again in route-map IMP.")
+        step("Deny/permit again in policy IMP.")
 
         input_dict_rm2 = {
             "r1": {
-                "route_maps": {
-                    "rmap_IMP_{}".format(addr_type): [
-                        {
-                            "action": "deny",
-                            "seq_id": 10,
-                            "match": {"community_list": {"id": "COMM"}},
-                            "set": {"community": {"num": "none"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_IMP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "regex-list": "COMM",
+                                        "match": "any-member",
+                                    }
+                                },
+                                "reject",
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm2)
+        result = create_policy(tgen, input_dict_rm2)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1368,11 +1282,29 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        input_dict_rm2["r1"]["route_maps"]["rmap_IMP_{}".format(addr_type)][0][
-            "action"
-        ] = "permit"
+        input_dict_rm2 = {
+            "r1": {
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_IMP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "regex-list": "COMM",
+                                        "match": "any-member",
+                                    }
+                                },
+                                {"community": {"remove": {"all": [None]}}},
+                            ),
+                        )
+                    ]
+                }
+            }
+        }
 
-        result = create_route_maps(tgen, input_dict_rm2)
+        result = create_policy(tgen, input_dict_rm2)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1389,7 +1321,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
 def test_routemap_operatons_with_dynamic_import_p0(request):
     """
     TC8_FUNC_8:
-    1.5.8. Verify the route-map operation along with dynamic import command.
+    1.5.8. Verify the policy operation along with dynamic import command.
     """
 
     tgen = get_topogen()
@@ -1402,71 +1334,63 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
 
     for addr_type in ADDR_TYPES:
         step(
-            "Configure route-map to set community attribute for a specific"
+            "Configure policy to set community attribute for a specific"
             "prefix on R1 in vrf ISR"
         )
 
         input_dict_pf = {
             "r1": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pflist_ABC_{}".format(addr_type): [
-                            {
-                                "seqid": 10,
-                                "network": NETWORK1_1[addr_type],
-                                "action": "permit",
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pflist_ABC_{}".format(addr_type), NETWORK1_1[addr_type]
+                        )
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_pf)
+        result = create_policy(tgen, input_dict_pf)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     input_dict_cl = {
         "r1": {
-            "bgp_community_lists": [
-                {
-                    "community_type": "expanded",
-                    "action": "permit",
-                    "name": "COMM",
-                    "value": "100:100",
-                }
-            ]
+            "policy": {
+                "community-regex-list": [
+                    regex_list("community-regex-list", "COMM", "100:100")
+                ]
+            }
         }
     }
-    result = create_bgp_community_lists(tgen, input_dict_cl)
+    result = create_policy(tgen, input_dict_cl)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_XYZ_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {
-                                addr_type: {
-                                    "prefix_lists": "pflist_ABC_{}".format(addr_type)
-                                }
-                            },
-                            "set": {"community": {"num": "100:100"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_XYZ_{}".format(addr_type),
+                            entry(
+                                10,
+                                {"prefix-list": "pflist_ABC_{}".format(addr_type)},
+                                {"community": {"set": communities("100:100")}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     for addr_type in ADDR_TYPES:
         step(
-            "Apply this route-map on R1 to vrf ISR while redistributing the"
+            "Apply this policy on R1 to vrf ISR while redistributing the"
             " prefixes into BGP"
         )
 
@@ -1490,7 +1414,7 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
                                     {
                                         "redist_type": "static",
                                         "attribute": {
-                                            "route-map": "rmap_XYZ_{}".format(addr_type)
+                                            "policy": ["rmap_XYZ_{}".format(addr_type)]
                                         },
                                     }
                                 ]
@@ -1507,31 +1431,39 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
 
     for addr_type in ADDR_TYPES:
         step(
-            "Configure another route-map for filtering the prefixes based on"
+            "Configure another policy for filtering the prefixes based on"
             " community attribute while importing into default vrf"
         )
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_IMP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "match": {"community_list": {"id": "COMM"}},
-                            "set": {"community": {"num": "500:500"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_IMP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "regex-list": "COMM",
+                                        "match": "any-member",
+                                    }
+                                },
+                                {"community": {"set": communities("500:500")}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
     for addr_type in ADDR_TYPES:
         step(
-            "Apply the route-map while Importing vrf ISR's prefixes into "
+            "Apply the policy while Importing vrf ISR's prefixes into "
             "default vrf on router R1:"
         )
 
@@ -1562,7 +1494,7 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
                         addr_type: {
                             "unicast": {
                                 "import": {
-                                    "vrf": "route-map rmap_IMP_{}".format(addr_type)
+                                    "import-policy": ["rmap_IMP_{}".format(addr_type)]
                                 }
                             }
                         }
@@ -1596,9 +1528,9 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Applying route-map first followed by import VRF command.")
+        step("Applying policy first followed by import VRF command.")
         step(
-            "Apply the route-map while Importing vrf ISR's prefixes into "
+            "Apply the policy while Importing vrf ISR's prefixes into "
             "default vrf on router R1:"
         )
 
@@ -1631,7 +1563,7 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
                         addr_type: {
                             "unicast": {
                                 "import": {
-                                    "vrf": "route-map rmap_IMP_{}".format(addr_type)
+                                    "import-policy": ["rmap_IMP_{}".format(addr_type)]
                                 }
                             }
                         }
@@ -1694,7 +1626,7 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
                         addr_type: {
                             "unicast": {
                                 "import": {
-                                    "vrf": "route-map rmap_IMP_{}".format(addr_type)
+                                    "import-policy": ["rmap_IMP_{}".format(addr_type)]
                                 }
                             }
                         }
@@ -1787,26 +1719,33 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
 
     for addr_type in ADDR_TYPES:
         step(
-            "Delete and re-configure route-map IMP from global config when "
-            "import and route-maps are applied in a ISR vrf."
+            "Delete and re-configure policy IMP from global config when "
+            "import and policies are applied in a ISR vrf."
         )
 
         input_dict_rm = {
             "r1": {
-                "route_maps": {
-                    "rmap_IMP_{}".format(addr_type): [
-                        {
-                            "action": "deny",
-                            "seq_id": 10,
-                            "match": {"community_list": {"id": "COMM"}},
-                            "set": {"community": {"num": "500:500"}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_IMP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "regex-list": "COMM",
+                                        "match": "any-member",
+                                    }
+                                },
+                                "reject",
+                            ),
+                        )
                     ]
                 }
             }
         }
 
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -1826,11 +1765,29 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
             tc_name, result
         )
 
-        input_dict_rm["r1"]["route_maps"]["rmap_IMP_{}".format(addr_type)][0][
-            "action"
-        ] = "permit"
+        input_dict_rm = {
+            "r1": {
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_IMP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {
+                                    "community": {
+                                        "regex-list": "COMM",
+                                        "match": "any-member",
+                                    }
+                                },
+                                {"community": {"set": communities("500:500")}},
+                            ),
+                        )
+                    ]
+                }
+            }
+        }
 
-        result = create_route_maps(tgen, input_dict_rm)
+        result = create_policy(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )

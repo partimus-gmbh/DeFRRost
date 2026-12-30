@@ -36,7 +36,7 @@ from lib.bgp import (
 )
 from lib.common_config import (
     interface_status,
-    verify_prefix_lists,
+    verify_policy,
     verify_fib_routes,
     kill_router_daemons,
     start_router_daemons,
@@ -45,8 +45,6 @@ from lib.common_config import (
     required_linux_kernel_version,
     stop_router,
     start_router,
-    create_route_maps,
-    create_prefix_lists,
     get_frr_ipv6_linklocal,
     start_topology,
     write_test_header,
@@ -56,7 +54,9 @@ from lib.common_config import (
     create_static_routes,
     check_router_status,
     retry,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -595,29 +595,15 @@ def test_verify_default_originate_after_BGP_and_FRR_restart_p2(request):
     step("Configure IPv4 and IPv6 prefix-list on R1 for (Sv4 , Sv6) route")
     input_dict_3 = {
         "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "Pv4": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv4"],
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "Pv6": [
-                        {
-                            "seqid": "1",
-                            "network": NETWORK1_1["ipv6"],
-                            "action": "permit",
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("Pv4", NETWORK1_1["ipv4"]),
+                    prefix_list("Pv6", NETWORK1_1["ipv6"]),
+                ]
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the prefix lists \n Error: {}".format(
@@ -625,44 +611,34 @@ def test_verify_default_originate_after_BGP_and_FRR_restart_p2(request):
     )
 
     step("Verify the Prefix - lists")
-    input_dict = {"r3": {"prefix_lists": ["Pv4", "Pv6"]}}
-    result = verify_prefix_lists(tgen, input_dict)
+    input_dict = {"r1": {"prefix-list": ["Pv4", "Pv6"]}}
+    result = verify_policy(tgen, input_dict)
     assert (
         result is True
-    ), "Testcase {} : Failed to verify the prefix lists in router R3 \n Error: {}".format(
+    ), "Testcase {} : Failed to verify the prefix lists in router R1 \n Error: {}".format(
         tc_name, result
     )
 
-    step("Configure IPv4 (RMv4)  and IPv6 (RMv6)  route-map on R1")
+    step("Configure IPv4 (RMv4)  and IPv6 (RMv6)  policy on R1")
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMv4": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv4": {"prefix_lists": "Pv4"}},
-                    },
-                ],
-                "RMv6": [
-                    {
-                        "action": "permit",
-                        "seq_id": "1",
-                        "match": {"ipv6": {"prefix_lists": "Pv6"}},
-                    },
-                ],
+            "policy": {
+                "policy-statement": [
+                    statement("RMv4", entry(1, {"prefix-list": "Pv4"})),
+                    statement("RMv6", entry(1, {"prefix-list": "Pv6"})),
+                ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert (
         result is True
-    ), "Testcase {} : Failed to configure the route-map \n Error: {}".format(
+    ), "Testcase {} : Failed to configure the policy \n Error: {}".format(
         tc_name, result
     )
 
     step(
-        "Configure default originate with route-map RMv4 and RMv6 for IPv4 and IPv6 bgp neighbors on R1 ( R1-R2) "
+        "Configure default originate with policy RMv4 and RMv6 for IPv4 and IPv6 bgp neighbors on R1 ( R1-R2) "
     )
     local_as = get_dut_as_number(tgen, dut="r1")
     default_originate_config = {
@@ -671,10 +647,10 @@ def test_verify_default_originate_after_BGP_and_FRR_restart_p2(request):
                 "local_as": local_as,
                 "address_family": {
                     "ipv4": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv4"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv4"]}}}
                     },
                     "ipv6": {
-                        "unicast": {"default_originate": {"r2": {"route_map": "RMv6"}}}
+                        "unicast": {"default_originate": {"r2": {"policy": ["RMv6"]}}}
                     },
                 },
             }
