@@ -2846,13 +2846,30 @@ def test_service_script_profile_check_first(tgen):
 
 
 # watchfrr for the service script (watchfrr_wrap of the daemons file): a
-# process that the signal of a stop (INT, which a background job of sh
-# ignores) or of a reload (USR1) ends, named in watchfrr's pidfile
-FAKE_WATCHFRR = r"""#!/bin/sh
-python3 -c 'import signal, time
+# process that the signal of a stop (INT) or of a reload (USR1) ends. It is
+# named in watchfrr's pidfile and holds the lock on it, as a daemon does
+FAKE_WATCHFRR = r"""#!/usr/bin/env python3
+import fcntl
+import os
+import signal
+import sys
+import time
+
+ready, begun = os.pipe()
+if os.fork():
+    os.close(begun)
+    sys.exit(os.read(ready, 1) != b"1")
+os.setsid()
 signal.signal(signal.SIGINT, signal.SIG_DFL)
-time.sleep(300)' < /dev/null > /dev/null 2>&1 &
-echo $! > RUNDIR/watchfrr.pid
+pidfile = open("RUNDIR/watchfrr.pid", "a+")
+fcntl.lockf(pidfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
+pidfile.truncate(0)
+print(os.getpid(), file=pidfile, flush=True)
+null = os.open(os.devnull, os.O_RDWR)
+for fd in (0, 1, 2):
+    os.dup2(null, fd)
+os.write(begun, b"1")
+time.sleep(300)
 """
 
 # the reload tool of the service scripts (RELOAD_SCRIPT of the daemons
