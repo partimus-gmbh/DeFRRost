@@ -481,6 +481,151 @@ static const char *listed(void)
 	return all;
 }
 
+/* What zebra says when an interface is made anew: each of them once, in any order */
+enum anew { OLD_A_ENDS, OLD_B_ENDS, NEW_A, NEW_B, ANEW };
+
+#define NEW_PARENT (PARENT + 1)
+
+static bool one_with(const char *a, bool has_a, const char *b, bool has_b, const char *among)
+{
+	char leaf[64];
+	bool ok = strmatch(listed(), among);
+
+	snprintfrr(leaf, sizeof(leaf), "%s/effective-priority", a);
+	ok = ok && (!has_a || strmatch(state("eth0", "5", leaf), "90"));
+	snprintfrr(leaf, sizeof(leaf), "%s/effective-priority", b);
+	return ok && (!has_b || strmatch(state("eth0", "5", leaf), "90"));
+}
+
+/*
+ * One family runs on the old interface and on the new one. The other one runs or does not, on
+ * each of them. more: so many other groups, a different place in the hash for each router
+ */
+static bool made_anew(const enum anew *order, int family, bool old_runs, bool new_runs,
+		      unsigned int more)
+{
+	const int other = family == AF_INET ? AF_INET6 : AF_INET;
+	const char *a = family == AF_INET ? "ipv4" : "ipv6";
+	const char *b = family == AF_INET ? "ipv6" : "ipv4";
+	bool has_a = false, has_b = false, ok = true;
+	char among[256] = "eth0 5 ";
+
+	group = "eth0";
+	parent = PARENT;
+	priority = 100;
+	word(ZAPI_VRRP_RUN, 41, family, 5, false);
+	word(old_runs ? ZAPI_VRRP_RUN : ZAPI_VRRP_IDLE, old_runs ? 42 : 0, other, 5, false);
+	parent = 0;
+	group = "eth9";
+	for (unsigned int i = 0; i < more; i++) {
+		word(ZAPI_VRRP_IDLE, 0, AF_INET, 100 + i, false);
+		snprintfrr(among + strlen(among), sizeof(among) - strlen(among), "eth9 %u ",
+			   100 + i);
+	}
+	group = "eth0";
+	priority = 90;
+	for (unsigned int i = 0; i < ANEW; i++) {
+		parent = order[i] == NEW_A || order[i] == NEW_B ? NEW_PARENT : PARENT;
+		switch (order[i]) {
+		case OLD_A_ENDS:
+			word(ZAPI_VRRP_HELD, 41, family, 5, true);
+			break;
+		case OLD_B_ENDS:
+			if (old_runs)
+				word(ZAPI_VRRP_HELD, 42, other, 5, true);
+			else if (new_runs) /* else the entry goes on, by its name */
+				word(ZAPI_VRRP_IDLE, 0, other, 5, true);
+			break;
+		case NEW_A:
+			word(ZAPI_VRRP_RUN, 43, family, 5, false);
+			has_a = true;
+			break;
+		case NEW_B:
+			word(new_runs ? ZAPI_VRRP_RUN : ZAPI_VRRP_IDLE, new_runs ? 44 : 0, other,
+			     5, false);
+			has_b = new_runs;
+			break;
+		case ANEW:
+			break;
+		}
+		if (has_a || has_b)
+			ok = one_with(a, has_a, b, has_b, among) && ok;
+	}
+	ok = ok && hashcount(vrrp_vrouters_hash) == more + 1;
+	parent = NEW_PARENT;
+	word(ZAPI_VRRP_HELD, 43, family, 5, true);
+	if (new_runs)
+		word(ZAPI_VRRP_HELD, 44, other, 5, true);
+	else
+		word(ZAPI_VRRP_IDLE, 0, other, 5, true);
+	parent = 0;
+	group = "eth9";
+	for (unsigned int i = 0; i < more; i++)
+		word(ZAPI_VRRP_IDLE, 0, AF_INET, 100 + i, true);
+	ok = none() && ok;
+	group = NULL;
+	parent = PARENT;
+	priority = 100;
+	said[0] = '\0';
+	return ok;
+}
+
+static bool each_order(int family, bool old_runs, bool new_runs)
+{
+	unsigned int bad = 0;
+
+	for (unsigned int n = 0; n < ANEW * ANEW * ANEW * ANEW; n++) {
+		const enum anew order[ANEW] = { n % ANEW, n / ANEW % ANEW, n / (ANEW * ANEW) % ANEW,
+						n / (ANEW * ANEW * ANEW) };
+		unsigned int once = 0;
+
+		for (unsigned int i = 0; i < ANEW; i++)
+			once |= 1u << order[i];
+		for (unsigned int more = 0; once == 15 && more < 8; more++) {
+			if (made_anew(order, family, old_runs, new_runs, more))
+				continue;
+			if (!bad++)
+				printf("  order %d %d %d %d beside %u others\n", order[0],
+				       order[1], order[2], order[3], more);
+		}
+	}
+	return !bad;
+}
+
+static void groups_made_anew(void)
+{
+	result("an interface made anew, both families run: they stay one group",
+	       each_order(AF_INET, true, true), "");
+	result("the same with one that did not run before",
+	       each_order(AF_INET, false, true) && each_order(AF_INET6, false, true), "");
+	result("the same with one that does not run after",
+	       each_order(AF_INET, true, false) && each_order(AF_INET6, true, false), "");
+	result("the same with one that never runs",
+	       each_order(AF_INET, false, false) && each_order(AF_INET6, false, false), "");
+}
+
+/* The interface has another name before zebra has ended what runs for the old one */
+static void group_renamed(void)
+{
+	struct interface *ifp = if_get_by_name("lan0", VRF_DEFAULT, VRF_DEFAULT_NAME);
+
+	if_set_index(ifp, PARENT);
+	vrrp_ifp_create(ifp);
+	group = "eth0";
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 5, false);
+	result("a group is shown by the name that it is configured with",
+	       strmatch(groups_shown("show vrrp interface eth0 json"), "eth0 5 ") &&
+		       strmatch(groups_shown("show vrrp interface lan0 json"), "") &&
+		       shows_that("show vrrp summary", "eth0"),
+	       "");
+	word(ZAPI_VRRP_IDLE, 0, AF_INET, 5, true);
+	group = NULL;
+	vrrp_ifp_destroy(ifp);
+	if_set_index(ifp, IFINDEX_INTERNAL);
+	if_delete(&ifp);
+	said[0] = '\0';
+}
+
 /* The groups on interfaces, which have no set's names */
 static void groups(void)
 {
@@ -679,6 +824,8 @@ int main(int argc, char **argv)
 
 	a_backup();
 	groups();
+	groups_made_anew();
+	group_renamed();
 	not_running();
 	word(ZAPI_VRRP_RUN, 3, AF_INET, 2, false);
 	said[0] = '\0';
