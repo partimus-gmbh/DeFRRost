@@ -58,4 +58,24 @@ for case in (
 for case in ("a changed list", "a list that no mode has"):
     TestPimPolicyReaders.okfail("an RPF lookup that is there: {}".format(case))
 TestPimPolicyReaders.okfail("the groups of a candidate RP: none is a negative prefix")
+for caller in (
+    "an IGMPv2 report",
+    "an IGMPv3 report for a group",
+    "an IGMPv3 change to a group",
+    "an IGMPv3 report with a source",
+    "a join",
+    "a group for the proxy",
+    "a source for the proxy",
+):
+    for case in (
+        "a policy that nothing defines",
+        "its group",
+        "another group",
+        "a list of sources",
+        "every source",
+        "only what has a source",
+        "only what has no source",
+        "without a policy",
+    ):
+        TestPimPolicyReaders.okfail("{}: {}".format(caller, case))
 TestPimPolicyReaders.exit_cleanly()

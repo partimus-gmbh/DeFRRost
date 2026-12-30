@@ -15,6 +15,7 @@
 
 #include <zebra.h>
 
+#include "checksum.h"
 #include "command.h"
 #include "debug.h"
 #include "filter.h"
@@ -36,8 +37,14 @@
 #include "pimd/pim_dm.h"
 #include "pimd/pim_filter.h"
 #include "pimd/pim_iface.h"
+#include "pimd/pim_igmp.h"
+#include "pimd/pim_igmpv2.h"
+#include "pimd/pim_igmpv3.h"
 #include "pimd/pim_instance.h"
+#include "pimd/pim_join.h"
+#include "pimd/pim_msg.h"
 #include "pimd/pim_nb.h"
+#include "pimd/pim_neighbor.h"
 #include "pimd/pim_nht.h"
 #include "pimd/pim_oil.h"
 #include "pimd/pim_policy_ask.h"
@@ -46,6 +53,7 @@
 #include "pimd/pim_policy_step.h"
 #include "pimd/pim_rp.h"
 #include "pimd/pim_ssm.h"
+#include "pimd/pim_tib.h"
 #include "pimd/pim_upstream.h"
 #include "pimd/pim_util.h"
 #include "pimd/pim_zebra.h"
@@ -58,6 +66,11 @@
 	IF_XPATH "/frr-pim:pim/address-family[address-family='" FRR_PIM_AF_XPATH_VAL "']/"
 #define IF_GMP_XPATH                                                                              \
 	IF_XPATH "/frr-gmp:gmp/address-family[address-family='" FRR_PIM_AF_XPATH_VAL "']/"
+
+/* the proxy interface */
+#define PROXY_XPATH "/frr-interface:lib/interface[name='eth1']"
+#define PROXY_GMP_XPATH                                                                           \
+	PROXY_XPATH "/frr-gmp:gmp/address-family[address-family='" FRR_PIM_AF_XPATH_VAL "']/"
 
 #if PIM_IPV == 4
 #define IN_PREFIX  "239.1.0.0/16"
@@ -76,6 +89,7 @@
 struct zebra_privs_t pimd_privs;
 
 static struct pim_instance *pim;
+static struct interface *eth0;
 static struct pim_interface *pim_ifp;
 static struct nb_config *candidate;
 static int failed;
@@ -465,6 +479,207 @@ static void candidate_groups_cases(void)
 }
 #endif
 
+/*
+ * Who asks a filter. Each caller has a message or a member for the group IN with
+ * the source SOURCE or without a source, and says whether the filter took it.
+ */
+#if PIM_IPV == 4
+#define SOURCE	   "10.0.9.1"
+#define SOURCES	   "10.0.9.0/24"
+#define NO_SOURCE  "0.0.0.0/32"
+#define ALL_SOURCE "0.0.0.0/0"
+#else
+#define SOURCE	   "2001:db8:9::1"
+#define SOURCES	   "2001:db8:9::/64"
+#define NO_SOURCE  "::/128"
+#define ALL_SOURCE "::/0"
+#endif
+
+#if PIM_IPV == 4
+/* The group of the reports has the source and forgets it. */
+static bool group_goes(struct gm_sock *igmp, const char *source)
+{
+	struct gm_group *group = find_group_by_addr(igmp, address(IN));
+	bool had = group && igmp_find_source_by_addr(group, address(source));
+
+	if (group)
+		igmp_group_delete(group);
+	return had;
+}
+
+static bool reported_v2(void)
+{
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+	struct {
+		uint8_t type, code;
+		uint16_t checksum;
+		struct in_addr group;
+	} msg = { .type = PIM_IGMP_V2_MEMBERSHIP_REPORT, .group = address(IN) };
+
+	msg.checksum = in_cksum(&msg, sizeof(msg));
+	igmp_v2_recv_report(&igmp, address(SOURCE), address(IN), (char *)&msg, sizeof(msg));
+	return group_goes(&igmp, "0.0.0.0");
+}
+
+static bool reported_exclude(void)
+{
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+
+	igmpv3_report_isex(&igmp, address(SOURCE), address(IN), 0, NULL, 0);
+	return group_goes(&igmp, "0.0.0.0");
+}
+
+static bool reported_to_exclude(void)
+{
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+
+	igmpv3_report_toex(&igmp, address(SOURCE), address(IN), 0, NULL);
+	return group_goes(&igmp, "0.0.0.0");
+}
+
+static bool reported_source(void)
+{
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+	struct in_addr source = address(SOURCE);
+
+	igmpv3_report_isin(&igmp, address(SOURCE), address(IN), 1, &source);
+	return group_goes(&igmp, SOURCE);
+}
+#endif
+
+/* The join is for an upstream that is another router: it is counted and makes no state. */
+static bool joined(void)
+{
+	struct {
+		pim_encoded_unicast upstream;
+		uint8_t reserved, groups;
+		uint16_t holdtime;
+		pim_encoded_group group;
+		uint16_t joins, prunes;
+		pim_encoded_source source;
+	} __attribute__((packed)) msg = {
+		.upstream = { .family = PIM_MSG_ADDRESS_FAMILY, .addr = address(RP_ADDRESS) },
+		.groups = 1,
+		.holdtime = htons(210),
+		.group = { .family = PIM_MSG_ADDRESS_FAMILY,
+			   .mask = PIM_MAX_BITLEN,
+			   .addr = address(IN) },
+		.joins = htons(1),
+		.source = { .family = PIM_MSG_ADDRESS_FAMILY,
+			    .bits = PIM_ENCODE_SPARSE_BIT,
+			    .mask = PIM_MAX_BITLEN,
+			    .addr = address(SOURCE) },
+	};
+	struct pim_neighbor neighbor = { .source_addr = address(SOURCE) };
+	uint32_t before = pim_ifp->pim_ifstat_join_recv;
+
+	pim_joinprune_recv(eth0, &neighbor, neighbor.source_addr, (uint8_t *)&msg, sizeof(msg));
+	return pim_ifp->pim_ifstat_join_recv != before;
+}
+
+static struct interface *proxy;
+
+static void member_found(struct interface *ifp, void *arg)
+{
+	*(bool *)arg = true;
+}
+
+/* eth0 has a member, the proxy interface asks who has one that its filter takes. */
+static bool proxied_member(pim_addr source)
+{
+	struct static_group member = { .group_addr = address(IN), .source_addr = source };
+	pim_sgaddr sg = { .src = source, .grp = member.group_addr };
+	bool found = false;
+
+	pim_ifp->static_group_list = list_new();
+	listnode_add(pim_ifp->static_group_list, &member);
+	tib_sg_downstream_ifaces_foreach(pim, sg, proxy, NULL, member_found, &found);
+	list_delete(&pim_ifp->static_group_list);
+	return found;
+}
+
+static bool proxied_group(void)
+{
+	return proxied_member(PIMADDR_ANY);
+}
+
+static bool proxied_source(void)
+{
+	return proxied_member(address(SOURCE));
+}
+
+static const struct caller {
+	const char *name;
+	bool (*taken)(void);
+	bool has_source;
+	/* the leaf that names its policy */
+	const char *leaf;
+} callers[] = {
+#if PIM_IPV == 4
+	{ "an IGMPv2 report", reported_v2, false, IF_GMP_XPATH "policy" },
+	{ "an IGMPv3 report for a group", reported_exclude, false, IF_GMP_XPATH "policy" },
+	{ "an IGMPv3 change to a group", reported_to_exclude, false, IF_GMP_XPATH "policy" },
+	{ "an IGMPv3 report with a source", reported_source, true, IF_GMP_XPATH "policy" },
+#endif
+	{ "a join", joined, true, PIM_XPATH "pim-join-policy" },
+	{ "a group for the proxy", proxied_group, false, PROXY_GMP_XPATH "proxy-policy" },
+	{ "a source for the proxy", proxied_source, true, PROXY_GMP_XPATH "proxy-policy" },
+};
+
+/* The policy decides by a list of groups or sources with this prefix. */
+static void decide(const char *condition, const char *prefix, const char *action, bool others)
+{
+	static const char entry[] =
+		"/frr-policy:policy/policy-statement[name='CALLER']/entry[name='%s']/%s%s";
+	char xpath[XPATH_MAXLEN];
+
+	if (yang_dnode_exists(running_config->dnode,
+			      "/frr-policy:policy/policy-statement[name='CALLER']")) {
+		edit(NB_OP_DESTROY, "/frr-policy:policy/policy-statement[name='CALLER']", NULL);
+		edit(NB_OP_DESTROY, "/frr-policy:policy/prefix-list[name='CALLER']", NULL);
+	}
+	snprintfrr(xpath, sizeof(xpath),
+		   "/frr-policy:policy/prefix-list[name='CALLER']/prefix[ip-prefix='%s'][type='orlonger']",
+		   prefix);
+	edit(NB_OP_CREATE, xpath, NULL);
+	snprintfrr(xpath, sizeof(xpath), entry, "ten", "from/multicast/", condition);
+	edit(NB_OP_MODIFY, xpath, "CALLER");
+	snprintfrr(xpath, sizeof(xpath), entry, "ten", "action/", "type");
+	edit(NB_OP_MODIFY, xpath, action);
+	if (others) {
+		snprintfrr(xpath, sizeof(xpath), entry, "twenty", "action/", "type");
+		edit(NB_OP_MODIFY, xpath, "accept");
+	}
+	commit();
+}
+
+static void caller_cases(const struct caller *caller)
+{
+	const bool source = caller->has_source;
+
+	edit(NB_OP_MODIFY, caller->leaf, "CALLER");
+	commit();
+	check(caller->name, "a policy that nothing defines", !caller->taken());
+	decide("group-prefix-list", IN_PREFIX, "accept", false);
+	check(caller->name, "its group", caller->taken());
+	decide("group-prefix-list", OUT_PREFIX, "accept", false);
+	check(caller->name, "another group", !caller->taken());
+	decide("source-prefix-list", SOURCES, "accept", false);
+	check(caller->name, "a list of sources", caller->taken() == source);
+	decide("source-prefix-list", ALL_SOURCE, "accept", false);
+	check(caller->name, "every source", caller->taken());
+	/* the two policies of the manual */
+	decide("source-prefix-list", NO_SOURCE, "reject", true);
+	check(caller->name, "only what has a source", caller->taken() == source);
+	decide("source-prefix-list", NO_SOURCE, "accept", false);
+	check(caller->name, "only what has no source", caller->taken() == !source);
+	edit(NB_OP_DESTROY, caller->leaf, NULL);
+	edit(NB_OP_DESTROY, "/frr-policy:policy/policy-statement[name='CALLER']", NULL);
+	edit(NB_OP_DESTROY, "/frr-policy:policy/prefix-list[name='CALLER']", NULL);
+	commit();
+	check(caller->name, "without a policy", caller->taken());
+}
+
 /* The instance without what needs a socket. */
 static void instance_start(void)
 {
@@ -508,8 +723,6 @@ static const struct frr_yang_module_info *const modules[] = {
 
 int main(int argc, char **argv)
 {
-	struct interface *ifp;
-
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	cmd_init(1);
 	debug_init();
@@ -523,9 +736,9 @@ int main(int argc, char **argv)
 
 	edit(NB_OP_CREATE, IF_XPATH, NULL);
 	commit();
-	ifp = if_lookup_by_name("eth0", VRF_DEFAULT);
-	assert(ifp);
-	pim_ifp = pim_if_new(ifp, true, true, false, false);
+	eth0 = if_lookup_by_name("eth0", VRF_DEFAULT);
+	assert(eth0);
+	pim_ifp = pim_if_new(eth0, true, true, false, false);
 	edit(NB_OP_MODIFY, IF_PIM_XPATH "pim-enable", "true");
 	commit();
 
@@ -536,6 +749,16 @@ int main(int argc, char **argv)
 #if PIM_IPV == 4
 	candidate_groups_cases();
 #endif
+	edit(NB_OP_CREATE, PROXY_XPATH, NULL);
+	commit();
+	proxy = if_lookup_by_name("eth1", VRF_DEFAULT);
+	assert(proxy);
+	pim_if_new(proxy, true, true, false, false);
+	/* a member makes a route, which no socket takes */
+	pim_ifp->mroute_vif_index = 1;
+	pim->mroute_socket = -1;
+	for (size_t i = 0; i < array_size(callers); i++)
+		caller_cases(&callers[i]);
 
 	printf("end.\n");
 	/* the instance, its timers and its sessions go with the program */

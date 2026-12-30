@@ -56,4 +56,20 @@ for case in (
     TestPim6PolicyReaders.okfail("a receiver that is there: {}".format(case))
 for case in ("a changed list", "a list that no mode has"):
     TestPim6PolicyReaders.okfail("an RPF lookup that is there: {}".format(case))
+for caller in (
+    "a join",
+    "a group for the proxy",
+    "a source for the proxy",
+):
+    for case in (
+        "a policy that nothing defines",
+        "its group",
+        "another group",
+        "a list of sources",
+        "every source",
+        "only what has a source",
+        "only what has no source",
+        "without a policy",
+    ):
+        TestPim6PolicyReaders.okfail("{}: {}".format(caller, case))
 TestPim6PolicyReaders.exit_cleanly()
