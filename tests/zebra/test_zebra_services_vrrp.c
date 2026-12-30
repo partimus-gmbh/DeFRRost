@@ -196,6 +196,19 @@ static void svi_address(ifindex_t ifindex, const char *a)
 	SET_FLAG(connected_add_by_prefix(kdev[ifindex].ifp, &p, NULL)->conf, ZEBRA_IFC_REAL);
 }
 
+static void svi_loses(ifindex_t ifindex, const char *a)
+{
+	struct interface *ifp = kdev[ifindex].ifp;
+	struct prefix p = addr(a);
+	struct connected *c;
+
+	frr_each_safe (if_connected, ifp->connected, c)
+		if (prefix_same(c->address, &p)) {
+			if_connected_del(ifp->connected, c);
+			connected_free(&c);
+		}
+}
+
 static void set_kind(unsigned int bd, enum zsvc_redundancy redundancy)
 {
 	bds[bd].set->redundancy = redundancy;
@@ -1174,6 +1187,53 @@ static void not_running(void)
 	result("one that is configured no more is not", rest() && !darr_len(idle));
 }
 
+/* The set's address as it is with the length of the SVI's subnet */
+static void ends_of_a_subnet(void)
+{
+	struct zsvc_anycast *set = bds[0].set;
+
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	svi_address(BR, "198.51.100.2/24");
+	set_new(0, &mac4);
+	inet_pton(AF_INET, "198.51.100.255", &set->addr4[0]);
+	result("a set on the broadcast address of its subnet waits, and says so",
+	       rest() && idle_is("198.51.100.255 is the broadcast address of 198.51.100.0/24") &&
+		       kdev[GW].down);
+	inet_pton(AF_INET, "198.51.100.0", &set->addr4[0]);
+	again();
+	result("and one on the network address",
+	       rest() && idle_is("198.51.100.0 is the network address of 198.51.100.0/24") &&
+		       kdev[GW].down);
+	inet_pton(AF_INET, "198.51.100.0", darr_append(set->addr4));
+	inet_pton(AF_INET, "198.51.100.1", &set->addr4[0]);
+	again();
+	result("also as one of its addresses", rest() && idle_is("198.51.100.0 is the network"));
+	darr_remove(set->addr4, 0);
+	svi_address(BR, "198.51.100.1/31");
+	again();
+	result("a subnet of two addresses has neither", rest() && elects(0, AF_INET, true) &&
+								runs[0].open && !kdev[GW].down &&
+								has(GW, "198.51.100.0/31"));
+	svi_loses(BR, "198.51.100.1/31");
+	again();
+	result("a master ends when the SVI's subnet becomes such a one",
+	       rest() && idle_is("198.51.100.0 is the network") && kdev[GW].down &&
+		       !has(GW, "198.51.100.0/31"));
+	svi_loses(BR, "198.51.100.2/24");
+	svi_address(BR, "198.51.98.2/24");
+	inet_pton(AF_INET, "198.51.98.255", &set->addr4[0]);
+	again();
+	(void)rest();
+	svi_loses(BR, "198.51.98.2/24");
+	svi_address(BR, "198.51.98.2/22");
+	again();
+	result("and it serves once the SVI has a length in which it is neither",
+	       rest() && !darr_len(idle) && elects(0, AF_INET, true) && runs[0].open &&
+		       !kdev[GW].down && has(GW, "198.51.98.255/22"));
+	svi_loses(BR, "198.51.98.2/22");
+}
+
 /* A message of vrrpd's or of zebra's has one body, and nothing behind it */
 static bool longer_is_refused(void)
 {
@@ -1210,7 +1270,7 @@ static void the_most_addresses(void)
 	set->vrrp_ipv4_over_ipv6 = true;
 	darr_free(set->addr4);
 	for (unsigned int i = 0; i < 255; i++) {
-		struct prefix p = addr("10.0.0.0/24"), q = addr("2001:db8::/64");
+		struct prefix p = addr("203.0.113.0/32"), q = addr("2001:db8::/64");
 
 		p.u.prefix4.s_addr |= htonl(i);
 		q.u.prefix6.s6_addr[15] = i;
@@ -1337,6 +1397,7 @@ int main(int argc, char **argv)
 	told_together();
 	addresses();
 	not_running();
+	ends_of_a_subnet();
 	result("a message with something behind its end is refused", longer_is_refused());
 	the_most_addresses();
 	place_forgotten();

@@ -53,6 +53,7 @@
 #include "zebra/zserv.h"
 #include "jhash.h"
 #include "lib_errors.h"
+#include "vrrp_model.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRF, "frr-vrf entry");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRRP_IDLE, "frr-services VRRP election that cannot run");
@@ -1229,66 +1230,6 @@ static bool zsvc_vrrp_source(struct interface *svi, int family)
 }
 
 /*
- * Whether an election of the set can run, else why not. A set that cannot serve takes no
- * part: a master would keep the role from a node that can. Each device is stacked on the
- * SVI, is in its VRF, is no macvlan in mode private or source and is administratively up.
- */
-static bool zsvc_vrrp_able(const struct zsvc_anycast *set, struct interface *svi,
-			   const struct zsvc_vrrp_devs *inst, char *why, size_t len)
-{
-	const struct zsvc_vpls *vpls = set->vpls;
-	const struct zsvc_vpls_domain *dom = darr_len(vpls->domains) ? &vpls->domains[0] : NULL;
-	enum zsvc_adv_state gate;
-
-	why[0] = '\0';
-	if (!dom) {
-		strlcpy(why, "the bridge domain is in no domain", len);
-		return false;
-	}
-	gate = zsvc_vpls_gate(vpls, dom);
-	if (gate == ZSVC_ADV_DOMAIN_DOWN)
-		snprintfrr(why, len, "domain %s is down", dom->name);
-	else if (gate == ZSVC_ADV_NOT_BOUND)
-		snprintfrr(why, len, "the bridge domain has no SVI (%s)",
-			   zsvc_svi_state_names[vpls->binding.state]);
-	else if (gate != ZSVC_ADV_ADVERTISED)
-		strlcpy(why, "EVPN is not ready", len);
-	else if (!set->vrrp_enabled)
-		strlcpy(why, "admin-state disable", len);
-	/* EVPN runs without bgpd, nothing is advertised */
-	else if (!zserv_find_client(ZEBRA_ROUTE_BGP, 0))
-		strlcpy(why, "bgpd is not connected", len);
-	else if (!zsvc_vrrp_source(svi, inst->family))
-		snprintfrr(why, len, "%s has no %s", svi->name,
-			   inst->family == AF_INET6 ? "IPv6 link-local" : "IPv4 address");
-	for (uint i = 0; !why[0] && i < inst->n; i++) {
-		struct interface *dev = zsvc_set_device(svi, false, inst->macs[i]);
-
-		if (!dev)
-			snprintfrr(why, len, "no device with MAC %pEA is stacked on %s",
-				   inst->macs[i], svi->name);
-		else if (dev->vrf != svi->vrf)
-			snprintfrr(why, len, "%s is in VRF %s, %s in %s", dev->name,
-				   dev->vrf->name, svi->name, svi->vrf->name);
-		/*
-		 * vrrpd listens on the SVI: a macvlan in mode private or source
-		 * takes the master's advertisements for itself. zebra changes no
-		 * setting of the operator's device.
-		 */
-		else if (zsvc_macvlan_isolated(dev))
-			snprintfrr(why, len,
-				   "%s is a macvlan in mode %s, %s cannot receive the master's advertisements",
-				   dev->name,
-				   zebra_macvlan_mode_str(
-					   ((struct zebra_if *)dev->info)->l2info.mvl.mode),
-				   svi->name);
-		else if (!if_is_up(dev))
-			snprintfrr(why, len, "%s is administratively down", dev->name);
-	}
-	return !why[0];
-}
-
-/*
  * The length a vrrp set's address is added with: that of the subnet that
  * holds it, from a unique address of the bridge domain, else from an
  * address on the SVI, the longest that holds it. 0 when none does.
@@ -1377,6 +1318,86 @@ static struct prefix *zsvc_vrrp_addrs(const struct zsvc_anycast *set, struct int
 			zsvc_vrrp_addr(&addrs, set->vpls, svi, mac, AF_INET6, &set->addr6[i]);
 	}
 	return addrs;
+}
+
+/*
+ * The subnet, and with it the length, can be known on the SVI alone, and is looked for in
+ * each pass: only for an address that some subnet begins or ends with
+ */
+static void zsvc_vrrp_no_gateway(const struct zsvc_anycast *set, struct interface *svi,
+				 const struct in_addr *a, char *why, size_t len)
+{
+	const uint32_t low = ntohl(a->s_addr) & 3;
+	struct prefix *addrs = NULL;
+
+	if (low != 0 && low != 3)
+		return;
+	zsvc_vrrp_addr(&addrs, set->vpls, svi, &set->mac4, AF_INET, a);
+	(void)vrrp_addr_no_gateway(why, len, &addrs[0]);
+	darr_free(addrs);
+}
+
+/*
+ * Whether an election of the set can run, else why not. A set that cannot serve takes no
+ * part: a master would keep the role from a node that can. Each device is stacked on the
+ * SVI, is in its VRF, is no macvlan in mode private or source and is administratively up.
+ */
+static bool zsvc_vrrp_able(const struct zsvc_anycast *set, struct interface *svi,
+			   const struct zsvc_vrrp_devs *inst, char *why, size_t len)
+{
+	const struct zsvc_vpls *vpls = set->vpls;
+	const struct zsvc_vpls_domain *dom = darr_len(vpls->domains) ? &vpls->domains[0] : NULL;
+	enum zsvc_adv_state gate;
+
+	why[0] = '\0';
+	if (!dom) {
+		strlcpy(why, "the bridge domain is in no domain", len);
+		return false;
+	}
+	gate = zsvc_vpls_gate(vpls, dom);
+	if (gate == ZSVC_ADV_DOMAIN_DOWN)
+		snprintfrr(why, len, "domain %s is down", dom->name);
+	else if (gate == ZSVC_ADV_NOT_BOUND)
+		snprintfrr(why, len, "the bridge domain has no SVI (%s)",
+			   zsvc_svi_state_names[vpls->binding.state]);
+	else if (gate != ZSVC_ADV_ADVERTISED)
+		strlcpy(why, "EVPN is not ready", len);
+	else if (!set->vrrp_enabled)
+		strlcpy(why, "admin-state disable", len);
+	/* EVPN runs without bgpd, nothing is advertised */
+	else if (!zserv_find_client(ZEBRA_ROUTE_BGP, 0))
+		strlcpy(why, "bgpd is not connected", len);
+	else if (!zsvc_vrrp_source(svi, inst->family))
+		snprintfrr(why, len, "%s has no %s", svi->name,
+			   inst->family == AF_INET6 ? "IPv6 link-local" : "IPv4 address");
+	for (uint i = 0; !why[0] && set->has4 && i < darr_len(set->addr4); i++)
+		if (inst->family == AF_INET || inst->ipv4_too)
+			zsvc_vrrp_no_gateway(set, svi, &set->addr4[i], why, len);
+	for (uint i = 0; !why[0] && i < inst->n; i++) {
+		struct interface *dev = zsvc_set_device(svi, false, inst->macs[i]);
+
+		if (!dev)
+			snprintfrr(why, len, "no device with MAC %pEA is stacked on %s",
+				   inst->macs[i], svi->name);
+		else if (dev->vrf != svi->vrf)
+			snprintfrr(why, len, "%s is in VRF %s, %s in %s", dev->name,
+				   dev->vrf->name, svi->name, svi->vrf->name);
+		/*
+		 * vrrpd listens on the SVI: a macvlan in mode private or source
+		 * takes the master's advertisements for itself. zebra changes no
+		 * setting of the operator's device.
+		 */
+		else if (zsvc_macvlan_isolated(dev))
+			snprintfrr(why, len,
+				   "%s is a macvlan in mode %s, %s cannot receive the master's advertisements",
+				   dev->name,
+				   zebra_macvlan_mode_str(
+					   ((struct zebra_if *)dev->info)->l2info.mvl.mode),
+				   svi->name);
+		else if (!if_is_up(dev))
+			snprintfrr(why, len, "%s is administratively down", dev->name);
+	}
+	return !why[0];
 }
 
 /* What is wanted of an election as vrrpd is told it. The addresses are only read */
