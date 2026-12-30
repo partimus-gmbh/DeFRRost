@@ -875,6 +875,22 @@ EXTRA_DIST += \
 	tests/lib/test_policy_places.tbl \
 	# end
 
+# the schema of the virtual routers on interfaces, by the cases it accepts and refuses
+check_PROGRAMS += tests/lib/test_vrrp_model
+tests_lib_test_vrrp_model_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrrp_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vrrp_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_vrrp_model_SOURCES = tests/lib/test_vrrp_model.c
+nodist_tests_lib_test_vrrp_model_SOURCES = \
+	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
+	# end
+noinst_HEADERS += tests/lib/vrrp_cases.h
+EXTRA_DIST += \
+	tests/lib/test_vrrp_cases.tbl \
+	tests/lib/test_vrrp_model.py \
+	# end
+
 # frr-system applied by lib, commit by commit
 check_PROGRAMS += tests/lib/test_system_model
 tests_lib_test_system_model_CFLAGS = $(TESTS_CFLAGS)

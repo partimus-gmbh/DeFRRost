@@ -1,0 +1,317 @@
+# Groups of frr-vrrp, and what becomes of them. A case has a line "group JSON" for
+# each group and "set JSON" for each anycast set of a bridge domain beside them, or
+# "ipv4-addresses COUNT" / "ipv6-addresses COUNT" for one group with so many. Then
+# "schema TEXT" where the schema refuses it, or "commit TEXT" where the check of the
+# commit does. The text is a part of the message. Neither: the commit is accepted.
+
+# What a group may say.
+
+case one ipv4 group
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case a priority
+group {"interface":"eth0","group-id":5,"priority":150,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case the lowest and the highest priority
+group {"interface":"eth0","group-id":5,"priority":1,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+group {"interface":"eth1","group-id":5,"priority":254,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case each setting at its default
+group {"interface":"eth0","group-id":5,"admin-state":"enable","priority":100,"preempt":true,"advertisement-interval":100,"checksum-ipv4-pseudo-header":true,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"3","advertisement-family":"ipv4","mac":"auto"}}
+
+case admin-state disable
+group {"interface":"eth0","group-id":5,"admin-state":"disable","ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case no preemption
+group {"interface":"eth0","group-id":5,"preempt":false,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case the shortest and the longest interval
+group {"interface":"eth0","group-id":5,"advertisement-interval":1,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+group {"interface":"eth1","group-id":5,"advertisement-interval":4095,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case version 2
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
+
+case version 2 with three seconds
+group {"interface":"eth0","group-id":5,"advertisement-interval":300,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
+
+case version 2 beside ipv6
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+
+case a checksum without the pseudo-header
+group {"interface":"eth0","group-id":5,"checksum-ipv4-pseudo-header":false,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case a checksum without the pseudo-header beside ipv6
+group {"interface":"eth0","group-id":5,"checksum-ipv4-pseudo-header":false,"ipv4":{"address":[{"ip":"10.0.2.1"}]},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+
+case several addresses, with and without a length
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"},{"ip":"10.0.2.9","prefix-length":24},{"ip":"192.0.2.1","prefix-length":32}]}}
+
+case the edges of the ipv4 addresses
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"1.0.0.1"},{"ip":"126.0.0.1"},{"ip":"128.0.0.1"},{"ip":"223.255.255.254"},{"ip":"240.0.0.1"}]}}
+
+case an own ipv4 MAC
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"02:00:00:00:04:05"}}
+
+case one ipv6 group
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+
+case a link-local address alone
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5"}}
+
+case the edges of the ipv6 addresses
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"::2"},{"ip":"ff::1"},{"ip":"fd00::1","prefix-length":64},{"ip":"2001:db8::1","prefix-length":128}]}}
+
+case an own ipv6 MAC
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"mac":"02:00:00:00:06:05"}}
+
+case router advertisements
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"router-advertisement":{}}}
+
+case router advertisements on
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"router-advertisement":{"admin-state":"enable"}}}
+
+case router advertisements off
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"router-advertisement":{"admin-state":"disable"}}}
+
+case both families
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}]},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+
+case both families with own MACs
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"02:00:00:00:04:05"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"mac":"02:00:00:00:06:05"}}
+
+case ipv4 over ipv6, a MAC for each family
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.7.1","prefix-length":24}],"advertisement-family":"ipv6"}}
+
+case ipv4 over ipv6, one MAC
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"advertisement-family":"ipv6","mac":"ipv6"}}
+
+case ipv4 over ipv6, one own MAC by name
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"advertisement-family":"ipv6","mac":"ipv6"},"ipv6":{"mac":"02:00:00:00:06:05"}}
+
+case ipv4 over ipv6, one own MAC by value
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"advertisement-family":"ipv6","mac":"02:00:00:00:06:05"},"ipv6":{"mac":"02:00:00:00:06:05"}}
+
+case ipv4 over ipv6 beside ipv6 addresses
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"advertisement-family":"ipv6"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+
+# What no group may say.
+
+case a group without an address
+group {"interface":"eth0","group-id":5,"priority":150}
+schema A group needs at least one address.
+
+case ipv6 addresses without a link-local
+group {"interface":"eth0","group-id":5,"ipv6":{"address":[{"ip":"2001:db8:2::1"}]}}
+schema VRRPv3 needs an IPv6 link-local for further IPv6 addresses.
+
+case a link-local that is none
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"2001:db8::5","address":[{"ip":"2001:db8:2::1"}]}}
+schema link-local must be an fe80:: address.
+
+case router advertisements without ipv6
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}]},"ipv6":{"router-advertisement":{}}}
+schema router-advertisement needs an IPv6 link-local.
+
+case ipv4 address 0.0.0.0
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"0.0.0.0"}]}}
+schema No host can have this address as its gateway.
+
+case ipv4 address 0.1.2.3
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"0.1.2.3"}]}}
+schema No host can have this address as its gateway.
+
+case ipv4 address 127.0.0.1
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"127.0.0.1"}]}}
+schema No host can have this address as its gateway.
+
+case ipv4 address 224.0.0.1
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"224.0.0.1"}]}}
+schema No host can have this address as its gateway.
+
+case ipv4 address 239.255.255.255
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"239.255.255.255"}]}}
+schema No host can have this address as its gateway.
+
+case ipv4 address 255.255.255.255
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"255.255.255.255"}]}}
+schema No host can have this address as its gateway.
+
+case ipv6 address ::
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"::"}]}}
+schema No host can have this address as its gateway.
+
+case ipv6 address ::1
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"::1"}]}}
+schema No host can have this address as its gateway.
+
+case ipv6 address 0:0::1
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"0:0::1"}]}}
+schema No host can have this address as its gateway.
+
+case ipv6 address ff02::1
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"ff02::1"}]}}
+schema No host can have this address as its gateway.
+
+case ipv6 address ffff::1
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"ffff::1"}]}}
+schema No host can have this address as its gateway.
+
+case ipv6 address ::ffff:10.0.2.1
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"::ffff:10.0.2.1"}]}}
+schema No host can have this address as its gateway.
+
+case 256 ipv4 addresses
+ipv4-addresses 256
+schema A group has at most 255 IPv4 addresses
+
+case 255 ipv4 addresses
+ipv4-addresses 255
+
+case 255 ipv6 addresses and the link-local
+ipv6-addresses 255
+schema A group has at most 255 IPv6 addresses
+
+case 254 ipv6 addresses and the link-local
+ipv6-addresses 254
+
+case priority 0
+group {"interface":"eth0","group-id":5,"priority":0,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+schema Unsatisfied range
+
+case priority 255
+group {"interface":"eth0","group-id":5,"priority":255,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+schema Unsatisfied range
+
+case number 0
+group {"interface":"eth0","group-id":0,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+schema Unsatisfied range
+
+case interval 0
+group {"interface":"eth0","group-id":5,"advertisement-interval":0,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+schema Unsatisfied range
+
+case interval 4096
+group {"interface":"eth0","group-id":5,"advertisement-interval":4096,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+schema Unsatisfied range
+
+case version 2 with a part of a second
+group {"interface":"eth0","group-id":5,"advertisement-interval":150,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
+schema VRRP version 2 carries the interval in seconds.
+
+case version 2 without ipv4
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]},"ipv4":{"version":"2"}}
+schema ipv4 version 2 needs IPv4 addresses.
+
+case a checksum without the pseudo-header of version 2
+group {"interface":"eth0","group-id":5,"checksum-ipv4-pseudo-header":false,"ipv4":{"address":[{"ip":"10.0.2.1"}],"version":"2"}}
+schema checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4.
+
+case a checksum without the pseudo-header without ipv4
+group {"interface":"eth0","group-id":5,"checksum-ipv4-pseudo-header":false,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+schema checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4.
+
+case a checksum without the pseudo-header over ipv6
+group {"interface":"eth0","group-id":5,"checksum-ipv4-pseudo-header":false,"ipv4":{"address":[{"ip":"10.0.2.1"}],"advertisement-family":"ipv6"}}
+schema checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4.
+
+case over ipv6 with version 2
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"advertisement-family":"ipv6","version":"2"}}
+schema ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance speaks version 3.
+
+case over ipv6 without ipv4
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]},"ipv4":{"advertisement-family":"ipv6"}}
+schema ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance speaks version 3.
+
+case the ipv6 MAC for two elections
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"ipv6"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+schema ipv4 mac ipv6 needs ipv4 advertisement-family ipv6.
+
+case an ipv4 MAC without ipv4
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]},"ipv4":{"mac":"02:00:00:00:04:05"}}
+schema ipv4 mac needs IPv4 addresses.
+
+case an ipv6 MAC without ipv6
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}]},"ipv6":{"mac":"02:00:00:00:06:05"}}
+schema ipv6 mac needs IPv6 addresses or ipv4 advertisement-family ipv6.
+
+case a multicast MAC
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"01:00:5e:00:00:05"}}
+schema A broadcast or multicast MAC is no station's.
+
+case a broadcast MAC
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"mac":"ff:ff:ff:ff:ff:ff"}}
+schema A broadcast or multicast MAC is no station's.
+
+case a zero MAC
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"mac":"00:00:00:00:00:00"}}
+schema The zero MAC is no station's.
+
+# What two families of a group, two groups, and a group and a set say together.
+
+case one MAC for two elections
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"02:00:00:00:04:05"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"mac":"02:00:00:00:04:05"}}
+commit Group 5 on eth0 has one MAC for both address families: with ipv4 advertisement-family ipv4 each family elects its own master, so each needs its own MAC
+
+case one MAC for two elections in capitals
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"02:00:00:00:AA:05"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"mac":"02:00:00:00:aa:05"}}
+commit Group 5 on eth0 has one MAC for both address families
+
+case the automatic MAC of the other family
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"00:00:5e:00:02:05"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+commit Group 5 on eth0 has one MAC for both address families
+
+case the link-local twice
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"fe80::5"}]}}
+commit Group 5 on eth0 has address fe80::5 twice
+
+case two groups
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}]},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+group {"interface":"eth0","group-id":7,"ipv4":{"address":[{"ip":"10.0.2.7"}]},"ipv6":{"link-local":"fe80::7"}}
+
+case the same group on two interfaces
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"02:00:00:00:04:05"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+group {"interface":"eth1","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"02:00:00:00:04:05"},"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+
+case a MAC of two groups
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"mac":"00:00:5e:00:01:07"}}
+group {"interface":"eth0","group-id":7,"ipv4":{"address":[{"ip":"10.0.2.7"}]}}
+commit Groups 5 and 7 on eth0 both use MAC 00:00:5e:00:01:07
+
+case the MAC that only carries advertisements
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}],"advertisement-family":"ipv6"}}
+group {"interface":"eth0","group-id":7,"ipv4":{"address":[{"ip":"10.0.2.7"}],"mac":"00:00:5e:00:02:05"}}
+commit Groups 5 and 7 on eth0 both use MAC 00:00:5e:00:02:05
+
+case an ipv4 address of two groups
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+group {"interface":"eth0","group-id":7,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+commit Groups 5 and 7 on eth0 both use address 10.0.2.1
+
+case an ipv4 address of two groups with two lengths
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1","prefix-length":24}]}}
+group {"interface":"eth0","group-id":7,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+commit Groups 5 and 7 on eth0 both use address 10.0.2.1
+
+case an ipv6 address of two groups
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+group {"interface":"eth0","group-id":7,"ipv6":{"link-local":"fe80::7","address":[{"ip":"2001:DB8:2:0::1"}]}}
+commit Groups 5 and 7 on eth0 both use address 2001:db8:2::1
+
+case a link-local of two groups
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}]}}
+group {"interface":"eth0","group-id":7,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::7"}]}}
+commit Groups 5 and 7 on eth0 both use address fe80::5
+
+case an address of a group that is off
+group {"interface":"eth0","group-id":5,"admin-state":"disable","ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+group {"interface":"eth0","group-id":7,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+commit Groups 5 and 7 on eth0 both use address 10.0.2.1
+
+case a set with the number, MAC and address of a group
+set {"name":"gw","redundancy-mode":"vrrp","vrrp":{"group-id":5},"ipv4":["10.0.2.1"]}
+group {"interface":"vlan100","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"}]}}
+
+case a set beside another group
+set {"name":"gw","redundancy-mode":"vrrp","vrrp":{"group-id":5},"ipv4":["10.0.2.1"]}
+group {"interface":"vlan100","group-id":7,"ipv4":{"address":[{"ip":"10.0.2.7"}]}}

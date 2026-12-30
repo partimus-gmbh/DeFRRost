@@ -305,6 +305,7 @@ frr_northbound*
 /lib/test_vrf_model_names
 /lib/test_vrf_model_yang
 /lib/test_vrf_zapi_add_case
+/lib/test_vrrp_model
 /lib/test_zapi_evpn
 /lib/test_zclient_inventory
 /lib/test_zclient_opaque_notify
