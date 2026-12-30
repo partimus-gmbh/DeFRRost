@@ -11,6 +11,8 @@
 #include "if.h"
 #include "linklist.h"
 #include "memory.h"
+#include "policy_check.h"
+#include "policy_config.h"
 #include "prefix.h"
 #include "routemap.h"
 #include "stream.h"
@@ -25,6 +27,7 @@
 #include "isisd/isis_circuit.h"
 #include "isisd/isisd.h"
 #include "isisd/isis_lsp.h"
+#include "isisd/isis_policy_clauses.h"
 #include "isisd/isis_route.h"
 #include "isisd/isis_zebra.h"
 
@@ -187,6 +190,21 @@ static void isis_redist_uninstall(struct isis_area *area, int level,
 	XFREE(MTYPE_ISIS_EXT_INFO, er_node->info);
 	route_unlock_node(er_node);
 	lsp_regenerate_schedule(area, level, 0);
+}
+
+bool isis_redistribute_policy(const struct policy_chain *chain, const struct prefix *prefix,
+			      struct isis_ext_info *info, struct policy_result *result)
+{
+	struct policy_route route = {
+		.family = prefix->family == AF_INET ? POLICY_FAMILY_IPV4_UNICAST
+						    : POLICY_FAMILY_IPV6_UNICAST,
+		.prefix = prefix,
+		.match = info,
+		.set = info,
+		.ops = &isis_policy_route_ops,
+	};
+
+	return policy_chain_apply(chain, &route, result);
 }
 
 /* Update external reachability info of area for a given level

@@ -13,6 +13,8 @@
 #include "table.h"
 #include "srcdest_table.h"
 #include "plist.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
 #include "zclient.h"
 
 #include "isis_common.h"
@@ -1180,6 +1182,14 @@ static struct in_addr *rlfa_pq_node_rtr_id(struct isis_spftree *spftree,
 		return NULL;
 
 	return &lsp->tlvs->router_cap->router_id;
+}
+
+bool isis_rlfa_prefixes_permit(struct policy_config *prefixes, const struct in_addr *rtr_id)
+{
+	struct prefix host = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
+
+	host.u.prefix4 = *rtr_id;
+	return !prefixes || policy_prefix_set_match(prefixes->prefixes.set, &host, false);
 }
 
 /* Find PQ node by intersecting the P/Q spaces. This is a recursive function. */

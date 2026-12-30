@@ -1,3 +1,7 @@
+
+struct policy_chain;
+struct policy_result;
+struct prefix;
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * IS-IS Rout(e)ing protocol - isis_redist.h
@@ -60,6 +64,14 @@ void isis_redist_area_finish(struct isis_area *area);
 void isis_redist_set(struct isis_area *area, int level, int family, int type,
 		     uint32_t metric, const char *routemap, int originate_type,
 		     uint16_t table);
+/*
+ * Ask the policies of a redistribution, a chain that is not NULL, about a route.
+ * info is a copy made for this question, with the metric of the redistribution:
+ * on an accept it is what the policies leave, after a reject nothing reads it.
+ * result can be NULL.
+ */
+bool isis_redistribute_policy(const struct policy_chain *chain, const struct prefix *prefix,
+			      struct isis_ext_info *info, struct policy_result *result);
 void isis_redist_update(struct isis_area *area, int level, int family, int type, uint16_t table);
 void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 		       uint16_t table);
