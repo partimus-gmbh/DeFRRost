@@ -794,6 +794,7 @@ def test_the_typed_values_of_bgp(clause, value, want):
     "clause, value, text",
     [
         ("aigp-metric", {"aigp-metric": "12x"}, "is not a number"),
+        ("aigp-metric", {"aigp-metric": "+7"}, "no route without the attribute"),
         ("set-local-preference", {"local-pref": "+0"}, "add 0"),
         ("set-community", {"community-string": "blue"}, "the community 'blue'"),
         ("as-path-prepend", {"prepend-as-path": "{1,2}"}, "is not an AS number"),

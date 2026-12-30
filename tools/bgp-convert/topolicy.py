@@ -1580,6 +1580,11 @@ class Map:
             self._local_preference(into, value["local-pref"])
         elif name == "aigp-metric":
             text = value["aigp-metric"]
+            if re.fullmatch(r"\+\d+", text):
+                raise Refused(
+                    "it changes no route without the attribute, and aigp-metric add "
+                    "gives it to every one"
+                )
             new = "igp" if text == "igp-metric" else str(_number(text, 2**64 - 1))
             put(act, ("aigp-metric", "set"), new)
         elif name in (
