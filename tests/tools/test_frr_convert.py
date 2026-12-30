@@ -31,6 +31,7 @@ sys.path.insert(0, TOOLS)
 
 import classic  # noqa: E402
 import conffile  # noqa: E402
+import daemonfiles  # noqa: E402
 import wholefile  # noqa: E402
 
 pytestmark = pytest.mark.skipif(shutil.which("yanglint") is None, reason="no yanglint")
@@ -428,6 +429,19 @@ def test_files_of_daemons_that_differ(tmp_path, bgpd, line, why):
     assert everything(tmp_path) == old
     (said,) = [one for one in err.splitlines() if why in one]
     assert said.startswith("%s:%d: " % (tmp_path / "bgpd.conf", line))
+
+
+@pytest.mark.parametrize("before", ["", "log record-priority\n"])
+def test_a_line_that_comes_again_in_one_file(before):
+    "The last one counts, a file before does not take it away."
+    name = "log record-priority\n"
+    text = daemonfiles.join([("zebra.conf", before), ("bgpd.conf", name * 2)]).text
+    assert text.count(name) == (1 if before else 2)
+    joined = daemonfiles.join(
+        [("zebra.conf", "!\n"), ("bgpd.conf", name + "no " + name + name)]
+    )
+    lines = [one for one in joined.lines if one != "!"]
+    assert lines == [name.strip(), "no " + name.strip(), name.strip()]
 
 
 def test_a_refusal_in_the_file_of_a_daemon(tmp_path):

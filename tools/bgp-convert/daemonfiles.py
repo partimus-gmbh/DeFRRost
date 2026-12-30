@@ -126,6 +126,7 @@ def join(files):
         _elsewhere(out, name, blocks, about, read)
         _opposite(out, name, blocks, said)
         drop = set()
+        alone = set()
         for key, some in about.items():
             before = held.setdefault(key, (name, some))
             if before[1] is some:
@@ -139,10 +140,11 @@ def join(files):
             if lineno in drop or (len(lines) == 1 and line in single):
                 continue
             if len(lines) == 1:
-                single.add(line)
+                alone.add(line)
             for number, raw in lines:
                 out.lines.append(raw)
                 out.origin.append((name, number))
+        single |= alone
         out.lines.append("!")
         out.origin.append((name, 0))
         _, body, divider = conffile.split_text(text)
