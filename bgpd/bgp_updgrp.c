@@ -315,7 +315,6 @@ enum updgrp_text {
 	UPDGRP_DLIST,
 	UPDGRP_PLIST,
 	UPDGRP_ASLIST,
-	UPDGRP_SOO,
 	/* the neighbor itself, when it has a group of its own */
 	UPDGRP_HOST,
 	UPDGRP_TEXTS,
@@ -354,6 +353,8 @@ struct updgrp_key {
 		bool receiver_asked;
 	} numbers;
 	const char *texts[UPDGRP_TEXTS];
+	/* the site of origin by its octets: two encodings can have one text. NULL for none */
+	const struct ecommunity *soo;
 };
 
 static void updgrp_key_read(struct updgrp_key *key, const struct update_group *updgrp)
@@ -416,10 +417,14 @@ static void updgrp_key_read(struct updgrp_key *key, const struct update_group *u
 	key->texts[UPDGRP_DLIST] = filter->dlist[FILTER_OUT].name;
 	key->texts[UPDGRP_PLIST] = filter->plist[FILTER_OUT].name;
 	key->texts[UPDGRP_ASLIST] = filter->aslist[FILTER_OUT].name;
-	if (peer->soo[afi][safi])
-		key->texts[UPDGRP_SOO] = ecommunity_str(peer->soo[afi][safi]);
+	key->soo = peer->soo[afi][safi];
 	if (updgrp_is_alone(peer, afi, safi))
 		key->texts[UPDGRP_HOST] = peer->host;
+}
+
+static uint32_t soo_octets(const struct ecommunity *soo)
+{
+	return soo ? soo->size * soo->unit_size : 0;
 }
 
 static unsigned int updgrp_hash_key_make(const void *p)
@@ -439,6 +444,8 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	for (i = 0; i < array_size(read.texts); i++)
 		if (read.texts[i])
 			key = jhash(read.texts[i], strlen(read.texts[i]), key + i);
+	if (read.soo)
+		key = jhash(read.soo->val, soo_octets(read.soo), key);
 
 	/* what is added to struct updgrp_key goes here too */
 	if (bgp_debug_neighbor_events(peer)) {
@@ -523,7 +530,8 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 		if (!one.texts[i] != !other.texts[i] ||
 		    (one.texts[i] && !strmatch(one.texts[i], other.texts[i])))
 			return false;
-	return true;
+	return soo_octets(one.soo) == soo_octets(other.soo) &&
+	       (!one.soo || !memcmp(one.soo->val, other.soo->val, soo_octets(one.soo)));
 }
 
 bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi)

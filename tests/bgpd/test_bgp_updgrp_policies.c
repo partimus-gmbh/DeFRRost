@@ -388,12 +388,21 @@ static void lonesoul_cases(void)
 	commit();
 }
 
+static void soo_set(struct peer *conf, const struct ecommunity_val *soo)
+{
+	struct ecommunity_val value = *soo;
+
+	conf->soo[AFI_IP][SAFI_UNICAST] = ecommunity_new();
+	ecommunity_add_val(conf->soo[AFI_IP][SAFI_UNICAST], &value, false, false);
+}
+
 /* Make the settings of an update group others in one thing. False: there is no such row. */
 static bool other_in(unsigned int row, struct peer *conf, const char **what)
 {
 	const afi_t afi = AFI_IP;
 	const safi_t safi = SAFI_UNICAST;
-	struct ecommunity_val soo = { .val = { 0, ECOMMUNITY_SITE_ORIGIN, 1, 2, 3, 4, 5, 6 } };
+	const struct ecommunity_val soo = { .val = { 0, ECOMMUNITY_SITE_ORIGIN, 1, 2, 3, 4, 5,
+						     6 } };
 
 	switch (row) {
 	case 0:
@@ -410,8 +419,7 @@ static bool other_in(unsigned int row, struct peer *conf, const char **what)
 		return true;
 	case 3:
 		*what = "the site of origin";
-		conf->soo[afi][safi] = ecommunity_new();
-		ecommunity_add_val(conf->soo[afi][safi], &soo, false, false);
+		soo_set(conf, &soo);
 		return true;
 	case 4:
 		*what = "the capability for link-local next hops, sent";
@@ -470,6 +478,11 @@ static void key_cases(void)
 {
 	struct update_group *group = group_of(neighbor[0]);
 	const struct hash *groups = group->bgp->update_groups[group->afid];
+	/* 65000:1 with an AS of two octets and with one of four */
+	const struct ecommunity_val as2 = { .val = { ECOMMUNITY_ENCODE_AS, ECOMMUNITY_SITE_ORIGIN,
+						     0xfd, 0xe8, 0, 0, 0, 1 } };
+	const struct ecommunity_val as4 = { .val = { ECOMMUNITY_ENCODE_AS4, ECOMMUNITY_SITE_ORIGIN,
+						     0, 0, 0xfd, 0xe8, 0, 1 } };
 	struct update_group other = *group;
 	struct peer *conf = XMALLOC(MTYPE_TMP, sizeof(*conf));
 	const char *what;
@@ -489,6 +502,15 @@ static void key_cases(void)
 			ecommunity_free(&conf->soo[AFI_IP][SAFI_UNICAST]);
 		memcpy(conf, group->conf, sizeof(*conf));
 	}
+	soo_set(group->conf, &as2);
+	soo_set(conf, &as4);
+	check("key", "two encodings of one site of origin make two groups",
+	      strmatch(ecommunity_str(group->conf->soo[AFI_IP][SAFI_UNICAST]),
+		       ecommunity_str(conf->soo[AFI_IP][SAFI_UNICAST])) &&
+		      !groups->hash_cmp(group, &other) &&
+		      groups->hash_key(group) != groups->hash_key(&other));
+	ecommunity_free(&group->conf->soo[AFI_IP][SAFI_UNICAST]);
+	ecommunity_free(&conf->soo[AFI_IP][SAFI_UNICAST]);
 	XFREE(MTYPE_TMP, conf);
 }
 

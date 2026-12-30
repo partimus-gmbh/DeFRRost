@@ -75,5 +75,6 @@ for what in (
     "a limit of the paths",
 ):
     TestBgpUpdgrpPolicies.okfail("key: " + what + " makes another group")
+TestBgpUpdgrpPolicies.okfail("key: two encodings of one site of origin make two groups")
 TestBgpUpdgrpPolicies.okfail("end: no group holds a policy that is gone")
 TestBgpUpdgrpPolicies.exit_cleanly()
