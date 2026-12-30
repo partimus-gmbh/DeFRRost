@@ -26,7 +26,8 @@ struct bgp_dpath_group {
 	enum bgp_dpath_way way;
 	/* one reference of its own, NULL: without a D-PATH */
 	struct bgp_dpath_wire *path;
-	unsigned long count;
+	/* and of these the ones with the Partial bit */
+	unsigned long count, partial;
 };
 
 /* Zeroed memory: no contributor */
@@ -36,16 +37,18 @@ struct bgp_dpath_contributors {
 	/* the aggregate: where it comes from, and the D-PATH of one of the groups */
 	struct bgp_dpath_from from;
 	struct bgp_dpath_wire *path;
+	/* the D-PATH of a contributor has the Partial bit, and so has the one of the aggregate */
+	bool partial;
 	/* what the aggregate in the table was made with */
 	struct bgp_dpath_from installed;
 };
 
-/* path is a shared one or NULL */
+/* path is a shared one or NULL, partial its Partial bit */
 extern void bgp_dpath_contributor_add(struct bgp_dpath_contributors *all, enum bgp_dpath_way way,
-				      struct bgp_dpath_wire *path);
+				      struct bgp_dpath_wire *path, bool partial);
 /* One that was added with the same way and the same path */
-extern void bgp_dpath_contributor_remove(struct bgp_dpath_contributors *all,
-					 enum bgp_dpath_way way, struct bgp_dpath_wire *path);
+extern void bgp_dpath_contributor_remove(struct bgp_dpath_contributors *all, enum bgp_dpath_way way,
+					 struct bgp_dpath_wire *path, bool partial);
 extern void bgp_dpath_contributors_clear(struct bgp_dpath_contributors *all);
 
 /*

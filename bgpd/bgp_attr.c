@@ -2042,6 +2042,8 @@ struct attr *bgp_attr_aggregate_intern(
 
 	/* all contributors have passed the same domains, and so has the aggregate */
 	bgp_attr_set_dpath(&attr, aggregate->dpath.path);
+	if (aggregate->dpath.partial)
+		bgp_attr_set_partial_attrs(&attr, 1ull << (BGP_ATTR_D_PATH - 1));
 
 	/* Apply route-map. The color it sets is none of an attribute, and goes. */
 	if (aggregate->rmap.name) {

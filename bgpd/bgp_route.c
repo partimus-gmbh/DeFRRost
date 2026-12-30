@@ -10807,7 +10807,8 @@ static void bgp_aggregate_totals_add(struct bgp_aggregate *aggregate,
 	else if (pi->attr->origin == BGP_ORIGIN_EGP)
 		aggregate->egp_origin_count++;
 	bgp_dpath_contributor_add(&aggregate->dpath, bgp_dpath_way_of(pi),
-				  bgp_attr_get_dpath(pi->attr));
+				  bgp_attr_get_dpath(pi->attr),
+				  !!bgp_attr_partial(pi->attr, BGP_ATTR_D_PATH));
 
 	if (!aggregate->as_set)
 		return;
@@ -11021,7 +11022,8 @@ static void bgp_add_route_to_aggregate(struct bgp *bgp,
 
 	aggregate->count++;
 	bgp_dpath_contributor_add(&aggregate->dpath, bgp_dpath_way_of(pinew),
-				  bgp_attr_get_dpath(pinew->attr));
+				  bgp_attr_get_dpath(pinew->attr),
+				  !!bgp_attr_partial(pinew->attr, BGP_ATTR_D_PATH));
 
 	/*
 	 * This must be called before `summary` check to avoid
@@ -11161,7 +11163,8 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 	if (aggregate->count > 0)
 		aggregate->count--;
 	bgp_dpath_contributor_remove(&aggregate->dpath, bgp_dpath_way_of(pi),
-				     bgp_attr_get_dpath(pi->attr));
+				     bgp_attr_get_dpath(pi->attr),
+				     !!bgp_attr_partial(pi->attr, BGP_ATTR_D_PATH));
 
 	if (pi->attr->origin == BGP_ORIGIN_INCOMPLETE)
 		aggregate->incomplete_origin_count--;
