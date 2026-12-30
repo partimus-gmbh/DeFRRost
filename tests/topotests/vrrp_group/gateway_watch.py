@@ -317,6 +317,8 @@ s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
 s.bind((sys.argv[1], 0))
 macs = [bytes.fromhex(m.replace(":", "")) for m in sys.argv[2:]]
+# written at the end: a full pipe would hold the program, and the times would be late
+found = []
 print("ready", flush=True)
 while True:
     ready = select.select([s, sys.stdin], [], [])[0]
@@ -328,9 +330,10 @@ while True:
             continue
         vrrp = f[23] == 112 if f[12:14] == b"\x08\0" else f[12:14] == b"\x86\xdd" and f[20] == 112
         if a[2] == socket.PACKET_OUTGOING and f[6:12] in macs and not vrrp:
-            print(time.monotonic(), f[6:12].hex(":"))
+            found.append("%f %s" % (time.monotonic(), f[6:12].hex(":")))
     else:
         break
+print("\n".join(found))
 """
 
 
