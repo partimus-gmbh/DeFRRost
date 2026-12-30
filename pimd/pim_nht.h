@@ -19,8 +19,9 @@
 PREDECL_SORTLIST_NONUNIQ(pim_lookup_mode);
 
 struct pim_lookup_mode {
-	char *grp_plist;
-	char *src_plist;
+	/* the lists of the mode, held also while nothing defines them. NULL: not asked for */
+	struct policy_config *grp_plist;
+	struct policy_config *src_plist;
 	enum pim_rpf_lookup_mode mode;
 	struct pim_lookup_mode_item list;
 };

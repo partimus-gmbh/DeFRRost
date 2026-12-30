@@ -12,6 +12,7 @@
 #include "if.h"
 #include "hash.h"
 #include "jhash.h"
+#include "policy_config.h"
 
 #include "lib/printfrr.h"
 
@@ -32,10 +33,10 @@
 #include "pim_rp.h"
 #include "pim_addr.h"
 #include "pim_register.h"
+#include "pim_policy_ask.h"
 #include "pim_vxlan.h"
 
 DEFINE_MTYPE_STATIC(PIMD, PIM_LOOKUP_MODE, "PIM RPF lookup mode");
-DEFINE_MTYPE_STATIC(PIMD, PIM_LOOKUP_MODE_STR, "PIM RPF lookup mode prefix list string");
 
 static void pim_update_rp_nh(struct pim_instance *pim, struct pim_nexthop_cache *pnc);
 static int pim_update_upstream_nh(struct pim_instance *pim, struct pim_nexthop_cache *pnc);
@@ -74,10 +75,8 @@ DECLARE_SORTLIST_NONUNIQ(pim_lookup_mode, struct pim_lookup_mode, list, pim_look
 
 static void pim_lookup_mode_free(struct pim_lookup_mode *m)
 {
-	if (m->grp_plist)
-		XFREE(MTYPE_PIM_LOOKUP_MODE_STR, m->grp_plist);
-	if (m->src_plist)
-		XFREE(MTYPE_PIM_LOOKUP_MODE_STR, m->src_plist);
+	pim_policy_list_bind(&m->grp_plist, NULL);
+	pim_policy_list_bind(&m->src_plist, NULL);
 	XFREE(MTYPE_PIM_LOOKUP_MODE, m);
 }
 
@@ -93,29 +92,15 @@ enum pim_rpf_lookup_mode pim_get_lookup_mode(struct pim_instance *pim, pim_addr 
 					     pim_addr source)
 {
 	struct pim_lookup_mode *m;
-	struct prefix_list *plist;
-	struct prefix p;
 
 	frr_each_safe (pim_lookup_mode, &(pim->rpf_mode), m) {
-		if (!pim_addr_is_any(group) && m->grp_plist) {
-			/* Match group against plist, continue if no match */
-			plist = prefix_list_lookup(PIM_AFI, m->grp_plist);
-			if (plist == NULL)
-				continue;
-			pim_addr_to_prefix(&p, group);
-			if (prefix_list_apply(plist, &p) == PREFIX_DENY)
-				continue;
-		}
-
-		if (!pim_addr_is_any(source) && m->src_plist) {
-			/* Match source against plist, continue if no match */
-			plist = prefix_list_lookup(PIM_AFI, m->src_plist);
-			if (plist == NULL)
-				continue;
-			pim_addr_to_prefix(&p, source);
-			if (prefix_list_apply(plist, &p) == PREFIX_DENY)
-				continue;
-		}
+		/* A list that nothing defines matches nothing */
+		if (!pim_addr_is_any(group) && m->grp_plist &&
+		    !pim_policy_list_takes(m->grp_plist, group))
+			continue;
+		if (!pim_addr_is_any(source) && m->src_plist &&
+		    !pim_policy_list_takes(m->src_plist, source))
+			continue;
 
 		/* If lookup mode has a group list, but no group is provided, don't match it */
 		if (pim_addr_is_any(group) && m->grp_plist)
@@ -154,8 +139,8 @@ static bool pim_rpf_mode_changed(enum pim_rpf_lookup_mode old, enum pim_rpf_look
 
 struct pnc_mode_update_hash_walk_data {
 	struct pim_instance *pim;
-	struct prefix_list *grp_plist;
-	struct prefix_list *src_plist;
+	/* a list that nothing defines lets every address through here, as NULL does */
+	const struct policy_config *src_plist;
 };
 
 static int pim_nht_hash_mode_update_helper(struct hash_bucket *bucket, void *arg)
@@ -163,14 +148,11 @@ static int pim_nht_hash_mode_update_helper(struct hash_bucket *bucket, void *arg
 	struct pim_nexthop_cache *pnc = bucket->data;
 	struct pnc_mode_update_hash_walk_data *pwd = arg;
 	struct pim_instance *pim = pwd->pim;
-	struct prefix p;
-
-	pim_addr_to_prefix(&p, pnc->addr);
 
 	/* Make sure this pnc entry matches the prefix lists */
 	/* TODO: For now, pnc only has the source address, so we can only check that */
-	if (pwd->src_plist &&
-	    (pim_addr_is_any(pnc->addr) || prefix_list_apply(pwd->src_plist, &p) == PREFIX_DENY))
+	if (pwd->src_plist && pwd->src_plist->obj.present &&
+	    (pim_addr_is_any(pnc->addr) || !pim_policy_list_takes(pwd->src_plist, pnc->addr)))
 		return HASHWALK_CONTINUE;
 
 	/* Otherwise the address is any, or matches the prefix list, or no prefix list to match, so do the updates */
@@ -188,8 +170,8 @@ static int pim_nht_hash_mode_update_helper(struct hash_bucket *bucket, void *arg
 	return HASHWALK_CONTINUE;
 }
 
-static void pim_rpf_mode_changed_update(struct pim_instance *pim, const char *group_plist,
-					const char *source_plist)
+static void pim_rpf_mode_changed_update(struct pim_instance *pim,
+					const struct policy_config *source_plist)
 {
 	struct pnc_mode_update_hash_walk_data pwd;
 
@@ -198,8 +180,7 @@ static void pim_rpf_mode_changed_update(struct pim_instance *pim, const char *gr
 
 	/* Force update the registered RP and upstreams for all cache entries */
 	pwd.pim = pim;
-	pwd.grp_plist = prefix_list_lookup(PIM_AFI, group_plist);
-	pwd.src_plist = prefix_list_lookup(PIM_AFI, source_plist);
+	pwd.src_plist = source_plist;
 
 	hash_walk(pim->nht_hash, pim_nht_hash_mode_update_helper, &pwd);
 }
@@ -350,6 +331,12 @@ static struct pim_nexthop_cache_rib *pim_pnc_get_rib(struct pim_instance *pim,
 	return pnc_rib;
 }
 
+/* The list of a mode is that of the name, NULL for none. */
+static bool lookup_list_is(const struct policy_config *list, const char *name)
+{
+	return list ? name && strmatch(list->obj.name, name) : !name;
+}
+
 void pim_nht_change_rpf_mode(struct pim_instance *pim, const char *group_plist,
 			     const char *source_plist, enum pim_rpf_lookup_mode mode)
 {
@@ -366,101 +353,37 @@ void pim_nht_change_rpf_mode(struct pim_instance *pim, const char *group_plist,
 		slist = source_plist;
 
 	frr_each_safe (pim_lookup_mode, &(pim->rpf_mode), m) {
-		if ((m->grp_plist && glist && strmatch(m->grp_plist, glist)) &&
-		    (m->src_plist && slist && strmatch(m->src_plist, slist))) {
-			/* Group and source plists are both set and matched */
-			found = true;
-			if (mode == MCAST_NO_CONFIG) {
-				/* MCAST_NO_CONFIG means we should remove this lookup mode
-				 * We don't know what other modes might match, or if only the global, so we need to
-				 * update all lookups
-				 */
-				pim_lookup_mode_del(&pim->rpf_mode, m);
-				pim_lookup_mode_free(m);
-				glist = NULL;
-				slist = NULL;
-				update = true;
-			} else {
-				/* Just changing mode */
-				update = pim_rpf_mode_changed(m->mode, mode);
-				m->mode = mode; /* Always make sure the mode is set, even if not updating */
-			}
+		if (!lookup_list_is(m->grp_plist, glist) || !lookup_list_is(m->src_plist, slist))
+			continue;
 
-			if (update)
-				pim_rpf_mode_changed_update(pim, glist, slist);
+		found = true;
+		if (mode == MCAST_NO_CONFIG && (glist || slist)) {
+			/* MCAST_NO_CONFIG means we should remove this lookup mode
+			 * We don't know what other modes might match, or if only the global, so we need to
+			 * update all lookups
+			 */
+			pim_lookup_mode_del(&pim->rpf_mode, m);
+			pim_lookup_mode_free(m);
+			pim_rpf_mode_changed_update(pim, NULL);
 			break;
 		}
 
-		if ((m->grp_plist && glist && strmatch(m->grp_plist, glist)) &&
-		    (!m->src_plist && !slist)) {
-			/* Only group list set and matched */
-			found = true;
-			if (mode == MCAST_NO_CONFIG) {
-				/* MCAST_NO_CONFIG means we should remove this lookup mode
-				 * We don't know what other modes might match, or if only the global, so we need to
-				 * update all lookups
-				 */
-				pim_lookup_mode_del(&pim->rpf_mode, m);
-				pim_lookup_mode_free(m);
-				glist = NULL;
-				slist = NULL;
-				update = true;
-			} else {
-				/* Just changing mode */
-				update = pim_rpf_mode_changed(m->mode, mode);
-				m->mode = mode; /* Always make sure the mode is set, even if not updating */
-			}
-
-			if (update)
-				pim_rpf_mode_changed_update(pim, glist, slist);
-			break;
-		}
-
-		if ((!m->grp_plist && !glist) &&
-		    (m->src_plist && slist && strmatch(m->src_plist, slist))) {
-			/* Only source list set and matched */
-			found = true;
-			if (mode == MCAST_NO_CONFIG) {
-				/* MCAST_NO_CONFIG means we should remove this lookup mode
-				 * We don't know what other modes might match, or if only the global, so we need to
-				 * update all lookups
-				 */
-				pim_lookup_mode_del(&pim->rpf_mode, m);
-				pim_lookup_mode_free(m);
-				glist = NULL;
-				slist = NULL;
-				update = true;
-			} else {
-				/* Just changing mode */
-				update = pim_rpf_mode_changed(m->mode, mode);
-				m->mode = mode; /* Always make sure the mode is set, even if not updating */
-			}
-
-			if (update)
-				pim_rpf_mode_changed_update(pim, glist, slist);
-			break;
-		}
-
-		if (!m->grp_plist && !glist && !m->src_plist && !slist) {
-			/* No prefix lists set, so this is the global mode */
-			/* We never delete this mode, even when set back to MCAST_NO_CONFIG */
-			update = pim_rpf_mode_changed(m->mode, mode);
-			m->mode = mode; /* Always make sure the mode is set, even if not updating */
-			if (update)
-				pim_rpf_mode_changed_update(pim, glist, slist);
-			found = true;
-			break;
-		}
+		/* Just changing mode. The global one without lists is never deleted. */
+		update = pim_rpf_mode_changed(m->mode, mode);
+		m->mode = mode; /* Always make sure the mode is set, even if not updating */
+		if (update)
+			pim_rpf_mode_changed_update(pim, m->src_plist);
+		break;
 	}
 
 	if (!found) {
 		/* Adding a new lookup mode with unique prefix lists, add it */
 		m = XCALLOC(MTYPE_PIM_LOOKUP_MODE, sizeof(struct pim_lookup_mode));
-		m->grp_plist = XSTRDUP(MTYPE_PIM_LOOKUP_MODE_STR, glist);
-		m->src_plist = XSTRDUP(MTYPE_PIM_LOOKUP_MODE_STR, slist);
+		pim_policy_list_bind(&m->grp_plist, glist);
+		pim_policy_list_bind(&m->src_plist, slist);
 		m->mode = mode;
 		pim_lookup_mode_add(&(pim->rpf_mode), m);
-		pim_rpf_mode_changed_update(pim, glist, slist);
+		pim_rpf_mode_changed_update(pim, m->src_plist);
 	}
 }
 
@@ -482,10 +405,10 @@ int pim_lookup_mode_write(struct pim_instance *pim, struct vty *vty)
 							  : "longer-prefix");
 
 		if (m->grp_plist)
-			vty_out(vty, " group-list %s", m->grp_plist);
+			vty_out(vty, " group-list %s", m->grp_plist->obj.name);
 
 		if (m->src_plist)
-			vty_out(vty, " source-list %s", m->src_plist);
+			vty_out(vty, " source-list %s", m->src_plist->obj.name);
 
 		vty_out(vty, "\n");
 	}

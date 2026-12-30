@@ -176,8 +176,8 @@ struct pim_instance {
 	struct {
 		/** Embedded RP enable state. */
 		bool enable;
-		/** Embedded RP group prefix list. */
-		char *group_list;
+		/** Embedded RP group prefix list, held also while nothing defines it. NULL: all groups */
+		struct policy_config *group_list;
 		/** Maximum allowed number of embedded RPs at a time. */
 		uint32_t maximum_rps;
 

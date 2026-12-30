@@ -39,6 +39,7 @@
 #include "pim_bsm.h"
 #include "pim_util.h"
 #include "pim_ssm.h"
+#include "pim_policy_ask.h"
 #include "termtable.h"
 
 static void pim_rp_info_free(struct rp_info *rp_info)
@@ -1357,7 +1358,6 @@ void pim_resolve_rp_nh(struct pim_instance *pim, struct pim_neighbor *nbr)
 }
 
 #if PIM_IPV == 6
-DEFINE_MTYPE_STATIC(PIMD, PIM_EMBEDDED_RP_GROUP_LIST, "PIM embedded RP group list");
 DEFINE_MTYPE_STATIC(PIMD, PIM_EMBEDDED_RP_ENTRY, "PIM embedded RP configuration");
 
 void pim_embedded_rp_enable(struct pim_instance *pim, bool enable)
@@ -1384,13 +1384,7 @@ void pim_embedded_rp_enable(struct pim_instance *pim, bool enable)
 
 void pim_embedded_rp_set_group_list(struct pim_instance *pim, const char *group_list)
 {
-	if (pim->embedded_rp.group_list)
-		XFREE(MTYPE_PIM_EMBEDDED_RP_GROUP_LIST, pim->embedded_rp.group_list);
-
-	if (group_list == NULL)
-		return;
-
-	pim->embedded_rp.group_list = XSTRDUP(MTYPE_PIM_EMBEDDED_RP_GROUP_LIST, group_list);
+	pim_policy_list_bind(&pim->embedded_rp.group_list, group_list);
 }
 
 void pim_embedded_rp_set_maximum_rps(struct pim_instance *pim, uint32_t maximum)
@@ -1400,24 +1394,13 @@ void pim_embedded_rp_set_maximum_rps(struct pim_instance *pim, uint32_t maximum)
 
 bool pim_embedded_rp_filter_match(const struct pim_instance *pim, const pim_addr *group)
 {
-	struct prefix_list *list;
-	struct prefix group_prefix = {
-		.family = PIM_AF,
-		.prefixlen = PIM_MAX_BITLEN,
-		.u.prefix6 = *group,
-	};
-
-	list = prefix_list_lookup(PIM_AFI, pim->embedded_rp.group_list);
-	if (list == NULL)
+	if (!pim->embedded_rp.group_list ||
+	    !pim_policy_refuses_embedded_rp(pim->embedded_rp.group_list, *group))
 		return false;
 
-	if (prefix_list_apply_ext(list, NULL, &group_prefix, true) == PREFIX_DENY) {
-		if (PIM_DEBUG_PIM_TRACE)
-			zlog_debug("filtering embedded-rp group %pPA", group);
-		return true;
-	}
-
-	return false;
+	if (PIM_DEBUG_PIM_TRACE)
+		zlog_debug("filtering embedded-rp group %pPA", group);
+	return true;
 }
 
 bool pim_embedded_rp_is_embedded(const pim_addr *group)

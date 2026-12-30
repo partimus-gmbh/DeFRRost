@@ -234,7 +234,7 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 	}
 
 	if (pim->embedded_rp.group_list) {
-		vty_out(vty, " embedded-rp group-list %s\n", pim->embedded_rp.group_list);
+		vty_out(vty, " embedded-rp group-list %s\n", pim->embedded_rp.group_list->obj.name);
 		writes++;
 	}
 #endif /* PIM_IPV == 6 */
