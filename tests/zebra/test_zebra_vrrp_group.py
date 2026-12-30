@@ -30,6 +30,7 @@ for line in (
     "of two devices with the MAC the one that is up counts",
     "an interface that is not there waits",
     "one group waits for a set, the next one runs",
+    "the state of a device is a word of the schema",
     "every group in every state of its interface",
 ):
     TestZebraVrrpGroup.okfail(line)

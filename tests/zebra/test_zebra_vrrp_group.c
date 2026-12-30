@@ -479,6 +479,69 @@ static void worlds(void)
 	check("every group in every state of its interface", runs && !wrong);
 }
 
+/* ---- the state of a device ---- */
+
+static bool schema_has(const char *state)
+{
+	static const char path[] = "/frr-vrrp:vrrp/group/ipv4/device/state";
+	const struct lysc_node *leaf = lys_find_path(ly_native_ctx, NULL, path, 1);
+	const struct lysc_type_enum *type;
+	LYA_COUNT_T i;
+
+	if (!leaf || leaf->nodetype != LYS_LEAF)
+		return false;
+	type = (const struct lysc_type_enum *)((const struct lysc_node_leaf *)leaf)->type;
+	for (i = 0; type->basetype == LY_TYPE_ENUM && i < LYA_COUNT(type->enums); i++)
+		if (strmatch(type->enums[i].name, state))
+			return true;
+	return false;
+}
+
+static void device_states(void)
+{
+	/* one row for each state of the device, one word for each of whose it is */
+	static const struct {
+		struct zvgrp_shown shown;
+		const char *runs, *waits, *nobodys;
+	} rows[] = {
+		{ { .there = false }, "preparing", "waiting", "none" },
+		{ { .there = true }, "preparing", "preparing", "leaving" },
+		{ { .there = true, .held = true }, "preparing", "preparing", "leaving" },
+		{ { .there = true, .up = true, .held = true }, "held", "held", "leaving" },
+		{ { .there = true, .up = true }, "not-held", "not-held", "not-held" },
+		{ { .there = true, .up = true, .whole = true }, "not-held", "not-held", "not-held" },
+		{ { .there = true, .up = true, .held = true, .serves = true },
+		  "preparing",
+		  "preparing",
+		  "leaving" },
+		{ { .there = true, .up = true, .serves = true }, "not-held", "not-held", "not-held" },
+		{ { .there = true, .up = true, .whole = true, .serves = true },
+		  "serving",
+		  "not-held",
+		  "not-held" },
+	};
+	const struct zvgrp_elect runs = { .able = true }, waits = { .why = "a reason" };
+	bool good = true;
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		const struct {
+			const char *is, *want;
+		} words[] = {
+			{ zvgrp_device_state(&runs, &rows[i].shown), rows[i].runs },
+			{ zvgrp_device_state(&waits, &rows[i].shown), rows[i].waits },
+			{ zvgrp_device_state(NULL, &rows[i].shown), rows[i].nobodys },
+		};
+
+		for (size_t w = 0; w < array_size(words); w++) {
+			if (strmatch(words[w].is, words[w].want) && schema_has(words[w].is))
+				continue;
+			printf("  row %zu, %zu: %s and not %s\n", i, w, words[w].is, words[w].want);
+			good = false;
+		}
+	}
+	check("the state of a device is a word of the schema", good);
+}
+
 /* A group that waits for a set is in the way of no other group */
 static void neighbours(void)
 {
@@ -506,6 +569,7 @@ int main(int argc, char **argv)
 	reads();
 	decides();
 	neighbours();
+	device_states();
 	worlds();
 	yang_terminate();
 	return failed;
