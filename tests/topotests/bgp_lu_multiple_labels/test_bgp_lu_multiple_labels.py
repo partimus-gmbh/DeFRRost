@@ -162,8 +162,8 @@ def test_bgp_lu_multiple_labels():
     ), "2001:db8:102::/64 on r1 does not have expected labels (ip route)"
 
     # Now checking that FRR can send multiple labels - 'attribute-unchanged next-hop' is used
-    # nexthop is set to local IPv6 address of r1 in 'show ipv6 route' output,
-    # but to 'fc00::2' in 'show bgp ipv6'. I don't know why
+    # the labels are those of peer1, so the next hop is peer1 as well: r2 has a
+    # static route to it
     result_bgp, result_ip = get_bgp_and_ip_results(
         r2, None, "2001:db8:100::/64", [777, 10006]
     )
