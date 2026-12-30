@@ -496,7 +496,7 @@ void tib_sg_gm_prune(struct pim_instance *pim, pim_sgaddr sg,
 	live = pim_find_channel_oil(pim, &sg);
 
 	if (live == *oilp)
-		*oilp = pim_channel_oil_del(live, __func__);
-	else
-		*oilp = NULL;
+		pim_channel_oil_del(live, __func__);
+	/* the reference is gone, also when another holder keeps the oil */
+	*oilp = NULL;
 }
