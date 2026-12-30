@@ -75,6 +75,14 @@ def test_the_cases_of_the_check():
     assert taken > 20 and refused > 50
 
 
+def test_the_places_that_only_decide():
+    "They refuse every action but the type, and no other place does."
+    refused, known = policyplaces.refused_leaves()
+    actions = {leaf for leaf in known if leaf.startswith("action/")} - {"action/type"}
+    deciding = {place for (place, _), leaves in refused.items() if actions <= leaves}
+    assert deciding == set(policyplaces.DECIDING)
+
+
 def made():
     "The policies of the comparison with the route-maps, each one time."
     found = {}
@@ -88,8 +96,6 @@ def test_the_converter_makes_what_a_commit_takes():
         policy = json.loads(text)["frr-policy:policy"]
         for ask in asks:
             place, families, bound, neighbors = ask.split()
-            if place in policycheck.BY_DAEMON:
-                continue
             external = any(not n.startswith("internal") for n in neighbors.split(","))
             for family in families.split(","):
                 why = refusal(policy, place, family, bound, external)

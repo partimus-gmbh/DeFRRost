@@ -13,6 +13,7 @@ import copy
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -2179,11 +2180,118 @@ def test_a_policy_that_a_commit_would_refuse(monkeypatch):
         'bound at export-policy l2vpn-evpn: policy "M", entry "10": '
         "The entry changes a field of ip-prefix routes."
     )
-    # ospfd reads its line itself, and changes no default route
-    data = a_map(entry(sets=[MED7]))
-    head = "router ospf\n default-information originate route-map M\nexit\n"
-    _, notes, _ = convert(data, head=head)
-    assert any("action/metric/set is refused at ospf-default" in n for n in notes)
+
+
+SRC = (ZEBRA + "src-address", {ZEBRA + "ipv4-src-address": "192.0.2.1"})
+
+
+def in_zebra(**filters):
+    "The filters of zebra that name the map M, by their containers."
+    entry_ = {"name": "default", "frr-router:router": {}}
+    if "install" in filters:
+        entry_["frr-router:router"]["install-filter"] = {"ipv4": {"all-protocols": "M"}}
+    if "tracking" in filters:
+        found = {"ipv4-filter": {"all-protocols": "M"}}
+        entry_["frr-router:router"]["next-hop-tracking"] = found
+    return {VRF: [entry_]}
+
+
+def kernel_import():
+    one = {"afi-safi": "ipv4-unicast", "table-id": 7, "route-map": "M"}
+    return {"frr-router:router": {"rib": {"kernel-table-import": [one]}}}
+
+
+OSPF_DEFAULT = "router ospf\n default-information originate route-map M\nexit\n"
+PIM_RM = "frr-pim-route-map:"
+JOIN_FILTER = "router pim\n join-filter route-map M\nexit\n"
+
+
+@pytest.mark.parametrize(
+    "use, head, action, place",
+    [
+        (in_zebra(tracking=1), "", SRC, "next-hop-filter ipv4-unicast"),
+        (kernel_import(), "", SRC, "kernel-table-import ipv4-unicast"),
+        (bound("allow-own-as-route-map"), "", MED7, "allow-own-as-policy ipv4-unicast"),
+        ({}, OSPF_DEFAULT, MED7, "ospf-default-originate ipv4-unicast"),
+    ],
+    ids=["next hops", "kernel tables", "own AS", "ospfd"],
+)
+def test_an_action_where_a_policy_only_decides(use, head, action, place):
+    "It does nothing there, and a commit refuses it: the entry stays without it."
+    one = a_map(entry(match=[PREFIXES4], sets=[action]))
+    doc, notes, _ = convert(guard_lists(), one, use, head=head)
+    (made,) = statement(doc)["entry"]
+    assert made == {"name": "10", "from": {"prefix-list": "L4"}, "action": ACCEPT}
+    name = action[0].split(":")[1]
+    want = "route-map M entry 10: %s does nothing at %s: left out" % (name, place)
+    assert [n for n in notes if "left out" in n] == [want]
+
+
+def both_places(kind):
+    if kind == "bgpd":
+        use = bound()
+        (peer,) = use[VRF][0]["frr-bgp:bgp"]["neighbor"]
+        peer["address-family"]["ipv4-unicast"]["allow-own-as-route-map"] = "M"
+        return use, "", MED7
+    if kind == "zebra":
+        return in_zebra(install=1, tracking=1), "", SRC
+    line = " redistribute static route-map M\n default-information"
+    return {}, OSPF_DEFAULT.replace(" default-information", line), MED7
+
+
+@pytest.mark.parametrize(
+    "use, head",
+    [
+        (in_zebra(tracking=1), ""),
+        (kernel_import(), ""),
+        ({}, OSPF_DEFAULT),
+        ({}, JOIN_FILTER),
+    ],
+    ids=["next hops", "kernel tables", "ospfd", "pimd"],
+)
+def test_an_action_that_the_deciding_daemon_does_not_have(use, head):
+    "Its map takes no route today, it is not a map without the action."
+    (why,) = refusals(a_map(entry(sets=[NEXT_HOP4])), use, head=head)
+    assert "ipv4-next-hop is no clause of" in why
+
+
+@pytest.mark.parametrize("kind", ["bgpd", "zebra", "ospfd"])
+def test_a_map_where_it_changes_routes_and_where_it_only_decides(kind):
+    "Two policies, and each place names its own."
+    use, head, action = both_places(kind)
+    doc, notes, new_head = convert(a_map(entry(sets=[action])), use, head=head)
+    assert set(statement(doc)["entry"][0]["action"]) > {"type"}
+    assert statement(doc, "M-decides")["entry"] == [{"name": "10", "action": ACCEPT}]
+    assert len([n for n in notes if "left out" in n]) == 1
+    text = new_head + json.dumps(doc.get(VRF, []))
+    names = re.findall(r'(\S+)": \["(M[\w-]*)"\]|(\S+) \S+ route-map (M[\w-]*)', text)
+    assert sorted(a or b for _, a, _, b in names) == ["M", "M-decides"]
+    if kind == "ospfd":
+        assert " redistribute static route-map M\n" in new_head
+        assert "originate route-map M-decides\n" in new_head
+    if kind == "bgpd":
+        assert '"allow-own-as-policy": ["M-decides"]' in text
+
+
+def test_a_group_of_the_other_family():
+    "pimd refuses the policy, where the condition was never true."
+    group = "ipv4-multicast-group"
+    match = [(PIM_RM + group, {PIM_RM + group + "-address": "239.1.1.1"})]
+    (why,) = refusals(
+        a_map(entry(match=match)), head=JOIN_FILTER.replace("pim", "pim6")
+    )
+    assert why.startswith('bound at multicast-filter ipv6-multicast: policy "M"')
+
+
+def test_a_verdict_that_reads_what_an_action_wrote():
+    "Without the action the next entry has another answer."
+    asks = ("frr-route-map:match-metric", {"metric": 7})
+    maps = [entry(sets=[MED7], **{"exit-policy": "next"}), entry(20, match=[asks])]
+    (why,) = refusals(a_map(*maps), bound("allow-own-as-route-map"))
+    assert "entry 20 can ask for what set-metric wrote" in why
+    # an answer by the prefix does not
+    maps[1] = entry(20, match=[PREFIXES4])
+    convert(guard_lists(), a_map(*maps), bound("allow-own-as-route-map"))
 
 
 @pytest.mark.parametrize("goes_on", [False, True])
@@ -2348,7 +2456,7 @@ def test_what_a_place_does_not_apply():
         )
     ]
     (why,) = refusals(a_map(entry(sets=source)), bound())
-    assert "src-address does nothing at import-policy" in why
+    assert "src-address is no clause of import-policy" in why
 
 
 def test_the_import_of_a_kernel_table():
@@ -2357,10 +2465,6 @@ def test_the_import_of_a_kernel_table():
     doc, _, _ = convert(a_map(entry()), use)
     (new,) = doc["frr-router:router"]["rib"]["kernel-table-import"]
     assert new["policy"] == ["M"]
-    value = {"frr-zebra-route-map:ipv4-src-address": "192.0.2.1"}
-    sets = [("frr-zebra-route-map:src-address", value)]
-    (why,) = refusals(a_map(entry(sets=sets)), use)
-    assert "action/source-address is refused at kernel-table-import ipv4-unicast" in why
     nowhere = bound("unsuppress-route-map", family="ipv4-flowspec")
     (why,) = refusals(a_map(entry()), nowhere)
     assert "no policy can be bound at unsuppress-policy ipv4-flowspec" in why
