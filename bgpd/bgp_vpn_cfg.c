@@ -54,7 +54,7 @@ void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_policy_
 		want->nexthop = policy->tovpn_nexthop;
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++) {
 		want->rt[dir] = policy->rtlist[dir];
-		want->rmap_name[dir] = policy->rmap_name[dir];
+		want->rmap_name[dir] = policy->rmap[dir].name;
 	}
 }
 
@@ -131,7 +131,6 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 {
 	struct vpn_policy *policy = &bgp->vpn_policy[afi];
 	struct ecommunity *ecom;
-	char *name;
 	int dir;
 
 	if (cur->export_vpn != want->export_vpn) {
@@ -233,16 +232,10 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++) {
 		if (bgp_vpn_str_same(cur->rmap_name[dir], want->rmap_name[dir]))
 			continue;
-		name = want->rmap_name[dir] ? XSTRDUP(MTYPE_ROUTE_MAP_NAME, want->rmap_name[dir])
-					    : NULL;
-		XFREE(MTYPE_ROUTE_MAP_NAME, policy->rmap_name[dir]);
-		policy->rmap_name[dir] = name;
-		policy->rmap[dir] = NULL;
-		if (!name)
-			continue;
-		policy->rmap[dir] = route_map_lookup_by_name(name);
-		if (!policy->rmap[dir] && note_missing)
-			bgp_cfg_out_add(out, "The route-map '%s' does not exist.\n", name);
+		bgp_rmap_bind(&policy->rmap[dir], want->rmap_name[dir]);
+		if (policy->rmap[dir].name && !bgp_rmap_map(&policy->rmap[dir]) && note_missing)
+			bgp_cfg_out_add(out, "The route-map '%s' does not exist.\n",
+					policy->rmap[dir].name);
 	}
 }
 

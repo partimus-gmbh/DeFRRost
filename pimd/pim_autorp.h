@@ -89,7 +89,12 @@ struct pim_autorp_rp {
 	uint16_t holdtime;
 	struct event *hold_timer;
 	struct prefix grp;
-	char grplist[32];
+	/*
+	 * The list with the groups, held: of a candidate RP the one that the
+	 * configuration names, of a learned RP the one made for it in the space
+	 * of the instance. NULL: the RP is for grp.
+	 */
+	struct prefix_list *plist;
 	struct pim_autorp_grppfix_head grp_pfix_list;
 	struct pim_autorp_rp_item item;
 };
@@ -104,6 +109,9 @@ struct pim_autorp_grppfix {
 struct pim_autorp {
 	/* backpointer to pim instance */
 	struct pim_instance *pim;
+
+	/* The space of the prefix-lists made here (lib/plist.h): the learned RPs of this instance */
+	unsigned int list_space;
 
 	/* UDP socket bound to AutoRP port, used for sending and receiving all AutoRP packets */
 	int sock;

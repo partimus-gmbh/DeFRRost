@@ -177,10 +177,8 @@ extern enum bgp_cfg_result bgp_af_aggregate_unset(struct bgp *bgp, afi_t afi, sa
  * CLI: table-map WORD
  * CLI: no table-map WORD
  *
- * bgp_af_table_map_set(): name (not NULL) replaces the name in place, the
- * route-map is looked up by name with route_map_lookup_by_name(), which
- * prints no warning for a route-map that is not there (kept), and the
- * counters of the old and the new route-map are moved. No refusal.
+ * bgp_af_table_map_set(): name (not NULL) replaces the name in place, also
+ * the name of a route-map that is not there. No refusal.
  * bgp_af_table_map_unset(): the name and the route-map are removed,
  * whatever name the command gave (kept: the classic handler does not
  * compare it), also when none was there. No refusal.
@@ -271,10 +269,8 @@ extern enum bgp_cfg_result bgp_af_dampening_unset(struct bgp *bgp, afi_t afi, sa
  * family of an instance (struct bgp_redist in bgp->redist[afi][type], one
  * entry per instance of the protocol). The handlers of bgp_vty.c keep
  * their parse: the route type from its token (proto_redistnum(), "%
- * Invalid route type"), the protocol of the forms with an instance, the
- * numbers, and the lookup of the route-map by its name
- * (route_map_lookup_warn_noexist(), whose note goes to a shell session
- * only). The IPv4 handlers hand AFI_IP in every node they are installed
+ * Invalid route type"), the protocol of the forms with an instance and the
+ * numbers. The IPv4 handlers hand AFI_IP in every node they are installed
  * in (address-family ipv4 unicast, and the router node for the hidden
  * aliases), the IPv6 ones AFI_IP6.
  *
@@ -339,11 +335,12 @@ enum bgp_af_redistribute_option {
  * table) is one per process and afi, not per VRF: an entry of another
  * instance gets the warning, its own entry written.
  */
-extern enum bgp_cfg_result
-bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type, unsigned short instance,
-			enum bgp_af_redistribute_option rmap_option, const char *rmap_name,
-			struct route_map *route_map, enum bgp_af_redistribute_option metric_option,
-			uint32_t metric, bool metric_first);
+extern enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type,
+						   unsigned short instance,
+						   enum bgp_af_redistribute_option rmap_option,
+						   const char *rmap_name,
+						   enum bgp_af_redistribute_option metric_option,
+						   uint32_t metric, bool metric_first);
 /*
  * The setter of every removal: bgp_redistribute_unset() for (afi, type,
  * instance), whatever route-map or metric the command named (kept: the

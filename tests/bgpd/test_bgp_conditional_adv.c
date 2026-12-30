@@ -164,7 +164,7 @@ int main(int argc, char **argv)
 	struct peer *peer, *labeled_peer;
 	struct bgp_filter *filter;
 	struct update_subgroup *subgrp;
-	struct route_map *amap, *permit, *deny;
+	struct route_map *permit;
 	struct bgp_dest *condition, *advertised, *unicast, *labeled;
 
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -183,9 +183,9 @@ int main(int argc, char **argv)
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
 		return 1;
 
-	amap = every_route("A", RMAP_PERMIT);
+	every_route("A", RMAP_PERMIT);
 	permit = every_route("C", RMAP_PERMIT);
-	deny = every_route("N", RMAP_DENY);
+	every_route("N", RMAP_DENY);
 
 	/*
 	 * Labeled unicast: 10.3.3.0/24 learned (in the unicast RIB) and
@@ -198,8 +198,7 @@ int main(int argc, char **argv)
 	peer = family_peer(bgp, "192.0.2.3", SAFI_LABELED_UNICAST);
 	labeled_peer = peer;
 	filter = &peer->filter[AFI_IP][SAFI_LABELED_UNICAST];
-	peer_advertise_map_set(peer, AFI_IP, SAFI_LABELED_UNICAST, "A", amap, "C", permit,
-			       CONDITION_EXIST);
+	peer_advertise_map_set(peer, AFI_IP, SAFI_LABELED_UNICAST, "A", "C", CONDITION_EXIST);
 	scan(bgp);
 	subgrp = PAF_SUBGRP(peer_af_find(peer, AFI_IP, SAFI_LABELED_UNICAST));
 	check("labeled unicast: a path meets the condition",
@@ -213,8 +212,7 @@ int main(int argc, char **argv)
 	advertised = path_in(bgp, SAFI_MPLS_VPN, 2, "10.2.2.0/24");
 
 	/* exist-map C: C permits the paths of the VPN RIB */
-	peer_advertise_map_set(peer, AFI_IP, SAFI_MPLS_VPN, "A", amap, "C", permit,
-			       CONDITION_EXIST);
+	peer_advertise_map_set(peer, AFI_IP, SAFI_MPLS_VPN, "A", "C", CONDITION_EXIST);
 	scan(bgp);
 	subgrp = PAF_SUBGRP(peer_af_find(peer, AFI_IP, SAFI_MPLS_VPN));
 	check("VPN: a path under an RD meets the condition",
@@ -223,14 +221,13 @@ int main(int argc, char **argv)
 	      subgrp && has_record(advertised, subgrp) && has_record(condition, subgrp));
 
 	/* exist-map N: N permits none */
-	peer_advertise_map_set(peer, AFI_IP, SAFI_MPLS_VPN, "A", amap, "N", deny, CONDITION_EXIST);
+	peer_advertise_map_set(peer, AFI_IP, SAFI_MPLS_VPN, "A", "N", CONDITION_EXIST);
 	scan(bgp);
 	check("VPN: no path under an RD meets the condition",
 	      filter->advmap.update_type == UPDATE_TYPE_WITHDRAW);
 
 	/* non-exist-map C */
-	peer_advertise_map_set(peer, AFI_IP, SAFI_MPLS_VPN, "A", amap, "C", permit,
-			       CONDITION_NON_EXIST);
+	peer_advertise_map_set(peer, AFI_IP, SAFI_MPLS_VPN, "A", "C", CONDITION_NON_EXIST);
 	scan(bgp);
 	check("VPN: a path under an RD fails the non-exist condition",
 	      filter->advmap.update_type == UPDATE_TYPE_WITHDRAW);

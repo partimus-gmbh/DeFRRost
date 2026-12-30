@@ -255,7 +255,7 @@ struct isis_area {
 	size_t lfa_load_sharing[ISIS_LEVELS];
 	enum spf_prefix_priority lfa_priority_limit[ISIS_LEVELS];
 	struct lfa_tiebreaker_tree_head lfa_tiebreakers[ISIS_LEVELS];
-	char *rlfa_plist_name[ISIS_LEVELS];
+	/* held, also while nothing defines it, NULL for none */
 	struct prefix_list *rlfa_plist[ISIS_LEVELS];
 	size_t rlfa_protected_links[ISIS_LEVELS];
 	size_t tilfa_protected_links[ISIS_LEVELS];
@@ -300,9 +300,7 @@ DECLARE_QOBJ_TYPE(isis_area);
 /* Typesafe list definition for area_list */
 DECLARE_DLIST(isis_area_list, struct isis_area, area_list_item);
 
-DECLARE_MTYPE(ISIS_ACL_NAME);	/* isis_area->spf_prefix_prioritites */
-DECLARE_MTYPE(ISIS_AREA_ADDR);	/* isis_area->area_addrs */
-DECLARE_MTYPE(ISIS_PLIST_NAME);
+DECLARE_MTYPE(ISIS_AREA_ADDR);	 /* isis_area->area_addrs */
 DECLARE_MTYPE(ISIS_BFD_PROFILE); /* isis_circuit->bfd_config.profile */
 
 DECLARE_HOOK(isis_area_overload_bit_update, (struct isis_area * area), (area));
@@ -355,6 +353,11 @@ int isis_area_get(struct vty *vty, const char *area_tag);
 void isis_area_destroy(struct isis_area *area);
 void isis_sysid_update(struct isis *isis);
 void isis_filter_update(struct access_list *access);
+/* The prefixes of the access-lists of the name have the priority, NULL for none. */
+void isis_area_spf_priority_list_set(struct isis_area *area, enum spf_prefix_priority priority,
+				     const char *name);
+/* The prefix-list of the name says which PQ nodes remote LFA takes, NULL for all of them. */
+void isis_area_rlfa_list_set(struct isis_area *area, int level, const char *name);
 void isis_prefix_list_update(struct prefix_list *plist);
 void print_debug_line(struct vty *vty, const char *config, int onoff, bool indent);
 void print_debug_with_indentation(struct vty *vty, int flags, int onoff, bool indent);

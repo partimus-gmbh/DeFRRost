@@ -1525,13 +1525,12 @@ static void policy_set(enum route_map_type type, const struct clause *clauses)
 
 	if (ROUTE_MAP_IN(filter)) {
 		route_map_delete(ROUTE_MAP_IN(filter));
-		ROUTE_MAP_IN(filter) = NULL;
-		ROUTE_MAP_IN_NAME(filter) = NULL;
+		bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
 	}
 	if (!clauses)
 		return;
-	ROUTE_MAP_IN(filter) = route_map_get(map_name);
-	ROUTE_MAP_IN_NAME(filter) = map_name;
+	route_map_get(map_name);
+	bgp_rmap_bind(&filter->map[RMAP_IN], map_name);
 	index = route_map_index_get(ROUTE_MAP_IN(filter), type, 10);
 	for (; clauses->set; clauses++)
 		given("a clause of the route-map",

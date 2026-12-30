@@ -10,6 +10,7 @@
 #include "rib.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "command.h"
 #include "filter.h"
 #include "plist.h"
@@ -107,6 +108,18 @@ static void route_match_interface_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+/* The name of the bound map, NULL for no binding. */
+static const char *rm_name(const struct zebra_rmap *rm)
+{
+	return rm->map ? rm->map->name : NULL;
+}
+
+/* rm is bound to the map of the name */
+static bool rm_named(const struct zebra_rmap *rm, const char *name)
+{
+	return rm->map && !strcmp(rm->map->name, name);
+}
+
 static void show_vrf_proto_rm(struct vty *vty, struct zebra_vrf *zvrf,
 			      int af_type)
 {
@@ -119,9 +132,9 @@ static void show_vrf_proto_rm(struct vty *vty, struct zebra_vrf *zvrf,
 		if (!zebra_route_type_valid(i))
 			continue;
 
-		if (PROTO_RM_NAME(zvrf, af_type, i))
+		if (rm_name(&zvrf->proto_rm[af_type][i]))
 			vty_out(vty, "%-24s  : %-10s\n", zebra_route_string(i),
-				PROTO_RM_NAME(zvrf, af_type, i));
+				rm_name(&zvrf->proto_rm[af_type][i]));
 		else
 			vty_out(vty, "%-24s  : none\n", zebra_route_string(i));
 	}
@@ -143,18 +156,16 @@ static void show_vrf_nht_rm(struct vty *vty, struct zebra_vrf *zvrf,
 			continue;
 
 		if (json) {
-			if (NHT_RM_NAME(zvrf, af_type, i))
-				json_object_string_add(
-					json, zebra_route_string(i),
-					NHT_RM_NAME(zvrf, af_type, i));
+			if (rm_name(&zvrf->nht_rm[af_type][i]))
+				json_object_string_add(json, zebra_route_string(i),
+						       rm_name(&zvrf->nht_rm[af_type][i]));
 			else
 				json_object_string_add(
 					json, zebra_route_string(i), "none");
 		} else {
-			if (NHT_RM_NAME(zvrf, af_type, i))
-				vty_out(vty, "%-24s  : %-10s\n",
-					zebra_route_string(i),
-					NHT_RM_NAME(zvrf, af_type, i));
+			if (rm_name(&zvrf->nht_rm[af_type][i]))
+				vty_out(vty, "%-24s  : %-10s\n", zebra_route_string(i),
+					rm_name(&zvrf->nht_rm[af_type][i]));
 			else
 				vty_out(vty, "%-24s  : none\n",
 					zebra_route_string(i));
@@ -162,15 +173,13 @@ static void show_vrf_nht_rm(struct vty *vty, struct zebra_vrf *zvrf,
 	}
 
 	if (json) {
-		if (NHT_RM_NAME(zvrf, af_type, i))
-			json_object_string_add(json, "any",
-					       NHT_RM_NAME(zvrf, af_type, i));
+		if (rm_name(&zvrf->nht_rm[af_type][i]))
+			json_object_string_add(json, "any", rm_name(&zvrf->nht_rm[af_type][i]));
 		else
 			json_object_string_add(json, "any", "none");
 	} else {
-		if (NHT_RM_NAME(zvrf, af_type, i))
-			vty_out(vty, "%-24s  : %-10s\n", "any",
-				NHT_RM_NAME(zvrf, af_type, i));
+		if (rm_name(&zvrf->nht_rm[af_type][i]))
+			vty_out(vty, "%-24s  : %-10s\n", "any", rm_name(&zvrf->nht_rm[af_type][i]));
 		else
 			vty_out(vty, "%-24s  : none\n", "any");
 	}
@@ -297,35 +306,43 @@ static const struct route_map_rule_cmd route_match_interface_cmd = {
 	route_match_interface_free
 };
 
+/* The binding gets the map of the name, false when it has it already. */
+static bool rm_bind(struct zebra_rmap *rm, const char *name)
+{
+	struct route_map *old = rm->map;
+
+	if (old && !strcmp(old->name, name))
+		return false;
+	rm->map = route_map_hold(name);
+	route_map_release(old);
+	return true;
+}
+
+/* The binding ends, false when it is none, or one to another name. NULL: any name. */
+static bool rm_unbind(struct zebra_rmap *rm, const char *name)
+{
+	if (!rm->map || (name && strcmp(rm->map->name, name)))
+		return false;
+	route_map_release(rm->map);
+	rm->map = NULL;
+	return true;
+}
+
 int ip_protocol_rm_add(struct zebra_vrf *zvrf, const char *rmap, int rtype,
 		       afi_t afi, safi_t safi)
 {
 	struct route_table *table;
 
-	if (PROTO_RM_NAME(zvrf, afi, rtype)) {
-		if (strcmp(PROTO_RM_NAME(zvrf, afi, rtype), rmap) == 0)
-			return CMD_SUCCESS;
+	if (!rm_bind(&zvrf->proto_rm[afi][rtype], rmap))
+		return CMD_SUCCESS;
 
-		XFREE(MTYPE_ROUTE_MAP_NAME, PROTO_RM_NAME(zvrf, afi, rtype));
-	}
-	route_map_counter_decrement(PROTO_RM_MAP(zvrf, afi, rtype));
-	PROTO_RM_NAME(zvrf, afi, rtype) = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-	PROTO_RM_MAP(zvrf, afi, rtype) =
-		route_map_lookup_by_name(PROTO_RM_NAME(zvrf, afi, rtype));
-	route_map_counter_increment(PROTO_RM_MAP(zvrf, afi, rtype));
-
-	if (PROTO_RM_NAME(zvrf, afi, rtype)) {
-		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-			zlog_debug(
-				"%u: IPv4 Routemap config for protocol %d scheduling RIB processing",
-				zvrf->vrf->vrf_id, rtype);
-		/* Process routes of interested address-families. */
-		table = zebra_vrf_table(afi, safi, zvrf->vrf->vrf_id);
-		if (table)
-			rib_update_table(table, RIB_UPDATE_RMAP_CHANGE,
-					 rtype);
-	}
-
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%u: %s Routemap config for protocol %d scheduling RIB processing",
+			   zvrf->vrf->vrf_id, afi2str(afi), rtype);
+	/* Process routes of interested address-families. */
+	table = zebra_vrf_table(afi, safi, zvrf->vrf->vrf_id);
+	if (table)
+		rib_update_table(table, RIB_UPDATE_RMAP_CHANGE, rtype);
 	return CMD_SUCCESS;
 }
 
@@ -334,27 +351,16 @@ int ip_protocol_rm_del(struct zebra_vrf *zvrf, const char *rmap, int rtype,
 {
 	struct route_table *table;
 
-	if (!PROTO_RM_NAME(zvrf, afi, rtype))
+	if (!rm_unbind(&zvrf->proto_rm[afi][rtype], rmap))
 		return CMD_SUCCESS;
 
-	if (!rmap || strcmp(rmap, PROTO_RM_NAME(zvrf, afi, rtype)) == 0) {
-
-		route_map_counter_decrement(PROTO_RM_MAP(zvrf, afi, rtype));
-		if (PROTO_RM_NAME(zvrf, afi, rtype)) {
-			if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-				zlog_debug(
-					"%u: IPv4 Routemap unconfig for protocol %d, scheduling RIB processing",
-					zvrf->vrf->vrf_id, rtype);
-			PROTO_RM_MAP(zvrf, afi, rtype) = NULL;
-
-			/* Process routes of interested address-families. */
-			table = zebra_vrf_table(afi, safi, zvrf->vrf->vrf_id);
-			if (table)
-				rib_update_table(table, RIB_UPDATE_RMAP_CHANGE,
-						 rtype);
-		}
-		XFREE(MTYPE_ROUTE_MAP_NAME, PROTO_RM_NAME(zvrf, afi, rtype));
-	}
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%u: %s Routemap unconfig for protocol %d, scheduling RIB processing",
+			   zvrf->vrf->vrf_id, afi2str(afi), rtype);
+	/* Process routes of interested address-families. */
+	table = zebra_vrf_table(afi, safi, zvrf->vrf->vrf_id);
+	if (table)
+		rib_update_table(table, RIB_UPDATE_RMAP_CHANGE, rtype);
 	return CMD_SUCCESS;
 }
 
@@ -374,45 +380,29 @@ static void rm_log_sets(const struct route_map *map, const char *user)
 
 int ip_nht_rm_add(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 {
+	struct zebra_rmap *rm = &zvrf->nht_rm[afi][rtype];
 
-	if (NHT_RM_NAME(zvrf, afi, rtype)) {
-		if (strcmp(NHT_RM_NAME(zvrf, afi, rtype), rmap) == 0)
-			return CMD_SUCCESS;
+	if (!rm_bind(rm, rmap))
+		return CMD_SUCCESS;
 
-		XFREE(MTYPE_ROUTE_MAP_NAME, NHT_RM_NAME(zvrf, afi, rtype));
-	}
-	route_map_counter_decrement(NHT_RM_MAP(zvrf, afi, rtype));
-	NHT_RM_NAME(zvrf, afi, rtype) = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-	NHT_RM_MAP(zvrf, afi, rtype) =
-		route_map_lookup_by_name(NHT_RM_NAME(zvrf, afi, rtype));
-	route_map_counter_increment(NHT_RM_MAP(zvrf, afi, rtype));
-	rm_log_sets(NHT_RM_MAP(zvrf, afi, rtype), "next hop tracking");
-
-	if (NHT_RM_MAP(zvrf, afi, rtype))
+	rm_log_sets(rm->map, "next hop tracking");
+	if (route_map_live(rm->map))
 		zebra_evaluate_rnh(zvrf, afi, 1, NULL, SAFI_UNICAST);
-
 	return CMD_SUCCESS;
 }
 
 int ip_nht_rm_del(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 {
+	struct zebra_rmap *rm = &zvrf->nht_rm[afi][rtype];
+	bool live = route_map_live(rm->map);
 
-	if (!NHT_RM_NAME(zvrf, afi, rtype))
+	if (!rm_unbind(rm, rmap) || !live)
 		return CMD_SUCCESS;
 
-	if (!rmap || strcmp(rmap, NHT_RM_NAME(zvrf, afi, rtype)) == 0) {
-		route_map_counter_decrement(NHT_RM_MAP(zvrf, afi, rtype));
-		if (NHT_RM_MAP(zvrf, afi, rtype)) {
-			if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-				zlog_debug(
-					"%u: IPv4 Routemap unconfig for protocol %d, scheduling RIB processing",
-					zvrf->vrf->vrf_id, rtype);
-			NHT_RM_MAP(zvrf, afi, rtype) = NULL;
-
-			zebra_evaluate_rnh(zvrf, afi, 1, NULL, SAFI_UNICAST);
-		}
-		XFREE(MTYPE_ROUTE_MAP_NAME, NHT_RM_NAME(zvrf, afi, rtype));
-	}
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%u: %s Routemap unconfig for protocol %d, scheduling RIB processing",
+			   zvrf->vrf->vrf_id, afi2str(afi), rtype);
+	zebra_evaluate_rnh(zvrf, afi, 1, NULL, SAFI_UNICAST);
 	return CMD_SUCCESS;
 }
 
@@ -837,6 +827,8 @@ static void *route_match_source_protocol_compile(const char *arg)
 	int i;
 
 	i = proto_name2num(arg);
+	if (i == -1)
+		return NULL;
 	rib_type = XMALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(uint32_t));
 
 	*rib_type = i;
@@ -930,12 +922,23 @@ static void route_set_src_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+static bool route_set_src_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct prefix p;
+
+	if (str2prefix(arg, &p) && zebra_check_addr(&p))
+		return true;
+	snprintfrr(errmsg, errmsg_len, "%s is no address that a route can have as its source", arg);
+	return false;
+}
+
 /* Set src rule structure. */
 static const struct route_map_rule_cmd route_set_src_cmd = {
 	"src",
 	route_set_src,
 	route_set_src_compile,
 	route_set_src_free,
+	.func_check = route_set_src_check,
 };
 
 /* The function checks if the changed routemap specified by parameter rmap
@@ -944,73 +947,25 @@ static const struct route_map_rule_cmd route_set_src_cmd = {
  */
 static void zebra_rib_table_rm_update(const char *rmap)
 {
-	int i = 0;
 	struct route_table *table;
-	struct vrf *vrf = NULL;
-	struct zebra_vrf *zvrf = NULL;
-	char *rmap_name;
-	struct route_map *old = NULL;
+	struct zebra_vrf *zvrf;
+	struct vrf *vrf;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
 		zvrf = vrf->info;
 		if (!zvrf)
 			continue;
-		for (i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
-			rmap_name = PROTO_RM_NAME(zvrf, AFI_IP, i);
-			if (rmap_name && (strcmp(rmap_name, rmap) == 0)) {
+		for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
+			for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+				if (!rm_named(&zvrf->proto_rm[afi][i], rmap))
+					continue;
 				if (IS_ZEBRA_DEBUG_EVENT)
-					zlog_debug(
-						"%s : AFI_IP rmap %s, route type %s",
-						__func__, rmap,
-						zebra_route_string(i));
-
-				old = PROTO_RM_MAP(zvrf, AFI_IP, i);
-
-				PROTO_RM_MAP(zvrf, AFI_IP, i) =
-					route_map_lookup_by_name(rmap_name);
-				/* old is NULL. i.e Route map creation event.
-				 * So update applied_counter.
-				 * If Old is not NULL, i.e It may be routemap
-				 * updation or deletion.
-				 * So no need to update the counter.
-				 */
-				if (!old)
-					route_map_counter_increment(
-						PROTO_RM_MAP(zvrf, AFI_IP, i));
-				/* There is single rib table for all protocols
-				 */
-				table = zvrf->table[AFI_IP][SAFI_UNICAST];
-				if (table) {
-					rib_update_table(
-						table,
-						RIB_UPDATE_RMAP_CHANGE,
-						i);
-				}
-			}
-			rmap_name = PROTO_RM_NAME(zvrf, AFI_IP6, i);
-			if (rmap_name && (strcmp(rmap_name, rmap) == 0)) {
-				if (IS_ZEBRA_DEBUG_EVENT)
-					zlog_debug(
-						"%s : AFI_IP6 rmap %s, route type %s",
-						__func__, rmap,
-						zebra_route_string(i));
-
-				old = PROTO_RM_MAP(zvrf, AFI_IP6, i);
-
-				PROTO_RM_MAP(zvrf, AFI_IP6, i) =
-					route_map_lookup_by_name(rmap_name);
-				if (!old)
-					route_map_counter_increment(
-						PROTO_RM_MAP(zvrf, AFI_IP6, i));
-				/* There is single rib table for all protocols
-				 */
-				table = zvrf->table[AFI_IP6][SAFI_UNICAST];
-				if (table) {
-					rib_update_table(
-						table,
-						RIB_UPDATE_RMAP_CHANGE,
-						i);
-				}
+					zlog_debug("%s : %s rmap %s, route type %s", __func__,
+						   afi2str(afi), rmap, zebra_route_string(i));
+				/* There is single rib table for all protocols */
+				table = zvrf->table[afi][SAFI_UNICAST];
+				if (table)
+					rib_update_table(table, RIB_UPDATE_RMAP_CHANGE, i);
 			}
 		}
 	}
@@ -1022,83 +977,29 @@ static void zebra_rib_table_rm_update(const char *rmap)
  */
 static void zebra_nht_rm_update(const char *rmap)
 {
-	int i = 0;
-	struct route_table *table;
-	struct vrf *vrf = NULL;
-	struct zebra_vrf *zvrf = NULL;
-	char *rmap_name;
-	char afi_ip = 0;
-	char afi_ipv6 = 0;
-	struct route_map *old = NULL;
+	struct zebra_vrf *zvrf;
 	bool bound = false;
+	struct vrf *vrf;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		bool evaluated[AFI_MAX] = {};
+
 		zvrf = vrf->info;
 		if (!zvrf)
 			continue;
-		for (i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
-			rmap_name = NHT_RM_NAME(zvrf, AFI_IP, i);
-			if (rmap_name && (strcmp(rmap_name, rmap) == 0)) {
+		for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
+			for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+				if (!rm_named(&zvrf->nht_rm[afi][i], rmap))
+					continue;
 				bound = true;
 				if (IS_ZEBRA_DEBUG_EVENT)
-					zlog_debug(
-						"%s : AFI_IP rmap %s, route type %s",
-						__func__, rmap,
-						zebra_route_string(i));
-
-				old = NHT_RM_MAP(zvrf, AFI_IP, i);
-
-				NHT_RM_MAP(zvrf, AFI_IP, i) =
-					route_map_lookup_by_name(rmap_name);
-				if (!old)
-					route_map_counter_increment(
-						NHT_RM_MAP(zvrf, AFI_IP, i));
-				/* There is single rib table for all protocols
-				 */
-				if (afi_ip == 0) {
-					table = zvrf->table[AFI_IP]
-							   [SAFI_UNICAST];
-					if (table) {
-
-						afi_ip = 1;
-
-						zebra_evaluate_rnh(
-							zvrf, AFI_IP, 1, NULL,
-							SAFI_UNICAST);
-					}
-				}
-			}
-
-			rmap_name = NHT_RM_NAME(zvrf, AFI_IP6, i);
-			if (rmap_name && (strcmp(rmap_name, rmap) == 0)) {
-				bound = true;
-				if (IS_ZEBRA_DEBUG_EVENT)
-					zlog_debug(
-						"%s : AFI_IP6 rmap %s, route type %s",
-						__func__, rmap,
-						zebra_route_string(i));
-
-				old = NHT_RM_MAP(zvrf, AFI_IP6, i);
-
-				NHT_RM_MAP(zvrf, AFI_IP6, i) =
-					route_map_lookup_by_name(rmap_name);
-				if (!old)
-					route_map_counter_increment(
-						NHT_RM_MAP(zvrf, AFI_IP6, i));
-				/* There is single rib table for all protocols
-				 */
-				if (afi_ipv6 == 0) {
-					table = zvrf->table[AFI_IP6]
-							   [SAFI_UNICAST];
-					if (table) {
-
-						afi_ipv6 = 1;
-
-						zebra_evaluate_rnh(
-							zvrf, AFI_IP6, 1, NULL,
-							SAFI_UNICAST);
-					}
-				}
+					zlog_debug("%s : %s rmap %s, route type %s", __func__,
+						   afi2str(afi), rmap, zebra_route_string(i));
+				/* one table of the VRF for all protocols */
+				if (evaluated[afi] || !zvrf->table[afi][SAFI_UNICAST])
+					continue;
+				evaluated[afi] = true;
+				zebra_evaluate_rnh(zvrf, afi, 1, NULL, SAFI_UNICAST);
 			}
 		}
 	}
@@ -1203,27 +1104,18 @@ route_map_result_t zebra_route_map_check(afi_t family, const struct route_entry 
 					 const struct prefix *p, const struct nexthop *nexthop,
 					 struct zebra_vrf *zvrf, union g_addr *src)
 {
-	struct route_map *rmap = NULL;
-	char *rm_name;
+	struct route_map *bound = NULL;
 	route_map_result_t ret = RMAP_PERMITMATCH;
 	struct zebra_rmap_obj rm_obj = { .nexthop = nexthop, .re = re };
 
-	if (re->type >= 0 && re->type < ZEBRA_ROUTE_MAX) {
-		rm_name = PROTO_RM_NAME(zvrf, family, re->type);
-		rmap = PROTO_RM_MAP(zvrf, family, re->type);
-
-		if (rm_name && !rmap)
-			return RMAP_DENYMATCH;
-	}
-	if (!rmap) {
-		rm_name = PROTO_RM_NAME(zvrf, family, ZEBRA_ROUTE_ALL);
-		rmap = PROTO_RM_MAP(zvrf, family, ZEBRA_ROUTE_ALL);
-
-		if (rm_name && !rmap)
-			return RMAP_DENYMATCH;
-	}
-	if (rmap)
-		ret = route_map_apply(rmap, p, &rm_obj);
+	if (re->type >= 0 && re->type < ZEBRA_ROUTE_MAX)
+		bound = zvrf->proto_rm[family][re->type].map;
+	if (!bound)
+		bound = zvrf->proto_rm[family][ZEBRA_ROUTE_ALL].map;
+	if (bound && !route_map_live(bound))
+		return RMAP_DENYMATCH;
+	if (bound)
+		ret = route_map_apply(bound, p, &rm_obj);
 	if (ret != RMAP_DENYMATCH)
 		*src = rm_obj.src;
 
@@ -1278,9 +1170,9 @@ route_map_result_t zebra_nht_route_map_check(afi_t afi, int client_proto, const 
 	struct zebra_rmap_obj rm_obj = { .nexthop = nexthop, .re = re };
 
 	if (client_proto >= 0 && client_proto < ZEBRA_ROUTE_MAX)
-		rmap = NHT_RM_MAP(zvrf, afi, client_proto);
-	if (!rmap && NHT_RM_MAP(zvrf, afi, ZEBRA_ROUTE_MAX))
-		rmap = NHT_RM_MAP(zvrf, afi, ZEBRA_ROUTE_MAX);
+		rmap = route_map_live(zvrf->nht_rm[afi][client_proto].map);
+	if (!rmap)
+		rmap = route_map_live(zvrf->nht_rm[afi][ZEBRA_ROUTE_MAX].map);
 	if (rmap)
 		ret = route_map_apply(rmap, p, &rm_obj);
 
@@ -1328,12 +1220,8 @@ void zebra_routemap_vrf_delete(struct zebra_vrf *zvrf)
 
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-			if (PROTO_RM_NAME(zvrf, afi, type))
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      PROTO_RM_NAME(zvrf, afi, type));
-			if (NHT_RM_NAME(zvrf, afi, type))
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      NHT_RM_NAME(zvrf, afi, type));
+			rm_unbind(&zvrf->proto_rm[afi][type], NULL);
+			rm_unbind(&zvrf->nht_rm[afi][type], NULL);
 		}
 	}
 }
@@ -1346,40 +1234,11 @@ void zebra_route_map_init(void)
 	install_element(VIEW_NODE, &show_ipv6_protocol_nht_cmd);
 
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_ZEBRA);
 
 	route_map_add_hook(zebra_route_map_add);
 	route_map_delete_hook(zebra_route_map_delete);
 	route_map_event_hook(zebra_route_map_event);
-
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
-
-	route_map_match_ip_address_hook(generic_match_add);
-	route_map_no_match_ip_address_hook(generic_match_delete);
-
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_type_hook(generic_match_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_hook(generic_match_add);
-	route_map_no_match_ipv6_address_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_type_hook(generic_match_delete);
 
 	route_map_install_match(&route_match_tag_cmd);
 	route_map_install_match(&route_match_interface_cmd);

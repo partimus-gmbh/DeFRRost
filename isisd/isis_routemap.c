@@ -17,6 +17,7 @@
 #include "prefix.h"
 #include "plist.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "table.h"
 #include "frrevent.h"
 #include "vty.h"
@@ -236,19 +237,12 @@ static void isis_route_map_update(const char *name)
 							if (redist->redist == 0)
 								continue;
 
-							if (redist->map_name &&
-							    strcmp(redist->map_name, name) == 0) {
+							if (redist->map &&
+							    strcmp(redist->map->name, name) == 0) {
 								/*
 								 * The map may have arrived, changed
 								 * or gone: an absent map denies.
 								 */
-								route_map_counter_decrement(
-									redist->map);
-								redist->map =
-									route_map_lookup_by_name(
-										redist->map_name);
-								route_map_counter_increment(
-									redist->map);
 								isis_redist_update(area, level + 1,
 										   afi_skt_for_redist_protocol(
 											   protocol),
@@ -263,28 +257,11 @@ void isis_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(fabricd ? ROUTEMAP_DAEMON_FABRICD : ROUTEMAP_DAEMON_ISISD);
 
 	route_map_add_hook(isis_route_map_update);
 	route_map_delete_hook(isis_route_map_update);
 	route_map_event_hook(isis_route_map_update);
-
-	route_map_match_ip_address_hook(generic_match_add);
-	route_map_no_match_ip_address_hook(generic_match_delete);
-
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_hook(generic_match_add);
-	route_map_no_match_ipv6_address_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_set_metric_hook(generic_set_add);
-	route_map_no_set_metric_hook(generic_set_delete);
 
 	route_map_install_match(&route_match_ip_address_cmd);
 	route_map_install_match(&route_match_ip_address_prefix_list_cmd);

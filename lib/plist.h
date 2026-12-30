@@ -24,6 +24,16 @@ enum prefix_list_type {
 struct prefix_list;
 struct prefix_list_entry;
 
+/*
+ * The spaces of the names (lib/policy_object.h): 0 is the configuration.
+ * bgpd keeps the lists its neighbors send as outbound filters in one of
+ * their own, and whoever makes lists of his own takes a new one: nobody
+ * else finds them, no hook runs for them, and he frees them himself. A map
+ * names a list of the configuration only.
+ */
+#define PREFIX_LIST_SPACE_ORF 1
+extern unsigned int prefix_list_space_new(void);
+
 struct orf_prefix {
 	uint32_t seq;
 	uint8_t ge;
@@ -45,6 +55,19 @@ extern void prefix_list_delete_hook(void (*func)(struct prefix_list *plist));
 extern const char *prefix_list_name(struct prefix_list *plist);
 extern afi_t prefix_list_afi(struct prefix_list *plist);
 extern struct prefix_list *prefix_list_lookup(afi_t afi, const char *name);
+/*
+ * Hold the list of the configuration with the name, for a user that is bound
+ * to it: the list is the same one until prefix_list_release(), also while
+ * nothing defines the name. prefix_list_apply() denies then, as it does for
+ * NULL. Never NULL.
+ */
+extern struct prefix_list *prefix_list_hold(afi_t afi, const char *name);
+/* End the hold of plist (NULL: nothing). */
+extern void prefix_list_release(struct prefix_list *plist);
+/* The list a user holds, NULL while nothing defines it, or when he holds none. */
+extern struct prefix_list *prefix_list_live(struct prefix_list *plist);
+/* The binding *held is to the name from now on, NULL or "" for none. */
+extern void prefix_list_bind(struct prefix_list **held, afi_t afi, const char *name);
 /* Whether an entry of plist has this prefix, whatever its action and range. */
 extern bool prefix_list_holds(const struct prefix_list *plist, const struct prefix *prefix);
 
@@ -78,8 +101,7 @@ extern void prefix_bgp_orf_remove_all(afi_t afi, char *name);
 extern int prefix_bgp_show_prefix_list(struct vty *vty, afi_t afi, char *name,
 				       bool use_json);
 
-extern struct prefix_list *prefix_list_get(afi_t afi, int orf,
-					   const char *name);
+extern struct prefix_list *prefix_list_get(afi_t afi, unsigned int space, const char *name);
 extern void prefix_list_delete(struct prefix_list *plist);
 extern int64_t prefix_new_seq_get(struct prefix_list *plist);
 

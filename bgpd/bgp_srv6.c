@@ -266,11 +266,7 @@ void bgp_srv6_unicast_delete(struct bgp *bgp, afi_t afi)
 		if (bgp->srv6_unicast[afi].sid_explicit)
 			XFREE(MTYPE_BGP_SRV6_SID, bgp->srv6_unicast[afi].sid_explicit);
 
-		if (bgp->srv6_unicast[afi].rmap_name) {
-			route_map_counter_decrement(bgp->srv6_unicast[afi].rmap);
-			bgp->srv6_unicast[afi].rmap = NULL;
-			XFREE(MTYPE_ROUTE_MAP_NAME, bgp->srv6_unicast[afi].rmap_name);
-		}
+		bgp_rmap_bind(&bgp->srv6_unicast[afi].rmap, NULL);
 
 		UNSET_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_BEHAVIOR_DT46);
 		UNSET_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_SID_AUTO);
@@ -293,11 +289,7 @@ void bgp_srv6_unicast_delete(struct bgp *bgp, afi_t afi)
 	if (bgp->srv6_unicast[afi].sid_explicit)
 		XFREE(MTYPE_BGP_SRV6_SID, bgp->srv6_unicast[afi].sid_explicit);
 
-	if (bgp->srv6_unicast[afi].rmap_name) {
-		route_map_counter_decrement(bgp->srv6_unicast[afi].rmap);
-		bgp->srv6_unicast[afi].rmap = NULL;
-		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->srv6_unicast[afi].rmap_name);
-	}
+	bgp_rmap_bind(&bgp->srv6_unicast[afi].rmap, NULL);
 
 	srv6_locator_free(bgp->srv6_unicast[afi].sid_locator);
 	bgp->srv6_unicast[afi].sid_locator = NULL;
@@ -352,8 +344,8 @@ void bgp_srv6_unicast_register_route(struct bgp *bgp, afi_t afi, struct bgp_dest
 	if (!bgp->srv6_unicast[afi].sid_locator)
 		return;
 
-	if (bgp->srv6_unicast[afi].rmap_name) {
-		rmap = route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name);
+	if (bgp->srv6_unicast[afi].rmap.name) {
+		rmap = bgp_rmap_map(&bgp->srv6_unicast[afi].rmap);
 		if (rmap) {
 			struct bgp_path_info_extra extra;
 
@@ -380,7 +372,7 @@ void bgp_srv6_unicast_register_route(struct bgp *bgp, afi_t afi, struct bgp_dest
 			}
 		} else {
 			zlog_warn("route-map %s was not found, ignored",
-				  bgp->srv6_unicast[afi].rmap_name);
+				  bgp->srv6_unicast[afi].rmap.name);
 		}
 	}
 

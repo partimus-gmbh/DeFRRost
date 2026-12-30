@@ -28,6 +28,7 @@
 
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_vrf_import.h"
 
@@ -71,6 +72,16 @@ extern unsigned int __real_vrf_import_plan(enum vrf_import_gate gate, bool in_sc
 					   const struct vrf_import_have *have, unsigned int n,
 					   struct vrf_import_plan_op *ops);
 extern struct interface *__real_if_get_vrf_loopback(vrf_id_t vrf_id);
+/*
+ * The cases bind route-maps to the leak policy by hand, their trees name none:
+ * a commit leaves such a map where it is.
+ */
+extern unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
+						const struct bgp_vpn_policy_want *want,
+						bool note_missing, struct bgp_cfg_out *out);
+extern unsigned int __real_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
+						const struct bgp_vpn_policy_want *want,
+						bool note_missing, struct bgp_cfg_out *out);
 extern struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
 extern struct bgp_table *__real_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
 extern struct bgp_table *__wrap_bgp_rd_table_lookup(struct bgp_table *root,

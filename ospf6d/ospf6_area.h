@@ -64,36 +64,17 @@ struct ospf6_area {
 	struct event *thread_intra_prefix_lsa;
 	uint32_t router_lsa_size_limit;
 
+	/*
+	 * The lists are held, also while nothing defines them (they deny every
+	 * prefix then). NULL: none is configured.
+	 */
 	/* Area announce list */
-	struct {
-		char *name;
-		struct access_list *list;
-	} _export;
-#define EXPORT_NAME(A)  (A)->_export.name
-#define EXPORT_LIST(A)  (A)->_export.list
-
+	struct access_list *export_list;
 	/* Area acceptance list */
-	struct {
-		char *name;
-		struct access_list *list;
-	} import;
-#define IMPORT_NAME(A)  (A)->import.name
-#define IMPORT_LIST(A)  (A)->import.list
-
+	struct access_list *import_list;
 	/* Type 3 LSA Area prefix-list */
-	struct {
-		char *name;
-		struct prefix_list *list;
-	} plist_in;
-#define PREFIX_NAME_IN(A)  (A)->plist_in.name
-#define PREFIX_LIST_IN(A)  (A)->plist_in.list
-
-	struct {
-		char *name;
-		struct prefix_list *list;
-	} plist_out;
-#define PREFIX_NAME_OUT(A)  (A)->plist_out.name
-#define PREFIX_LIST_OUT(A)  (A)->plist_out.list
+	struct prefix_list *plist_in;
+	struct prefix_list *plist_out;
 
 	/* Time stamps. */
 	struct timeval ts_spf; /* SPF calculation time stamp. */

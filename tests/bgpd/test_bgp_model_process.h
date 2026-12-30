@@ -15,11 +15,16 @@
 #define _FRR_TEST_BGP_MODEL_PROCESS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 struct bgp;
 struct lyd_node;
 
 extern void model_process_startup(void);
+/* Before the start: these modules, frr-bgp among them, in place of the ones of the harness. */
+struct frr_yang_module_info;
+extern void model_process_modules_set(const struct frr_yang_module_info *const with[],
+				      size_t count);
 /* Ends every instance that is left, and then bgpd and the libraries. */
 extern void model_process_shutdown(void);
 

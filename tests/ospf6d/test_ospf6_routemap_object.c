@@ -11,9 +11,12 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "filter.h"
 #include "frrevent.h"
 #include "linklist.h"
 #include "memory.h"
+#include "plist.h"
+#include "policy_object.h"
 #include "printfrr.h"
 #include "privs.h"
 #include "vrf.h"
@@ -25,6 +28,7 @@
 #include "ospf6d/ospf6_route.h"
 #include "ospf6d/ospf6_zebra.h"
 #include "ospf6d/ospf6_top.h"
+#include "ospf6d/ospf6_area.h"
 #include "ospf6d/ospf6_asbr.h"
 #include "ospf6d/ospf6d.h"
 
@@ -49,11 +53,10 @@ static void check(const char *what, bool ok)
 static struct ospf6_route *redistributed(struct ospf6 *ospf6, const struct object_set *sets,
 					 enum object_end end)
 {
-	struct ospf6_redist *red = listgetdata(listhead(ospf6->redist[DEFAULT_ROUTE]));
 	struct prefix p;
 
 	assert(str2prefix("2001:db8:1::/48", &p));
-	ROUTEMAP(red) = object_map(sets, end);
+	object_map(sets, end);
 	ospf6_asbr_redistribute_add(DEFAULT_ROUTE, 0, &p, 0, NULL, ROUTE_TAG, ospf6, ROUTE_METRIC);
 	return ospf6_route_lookup(&p, ospf6->external_table);
 }
@@ -73,6 +76,31 @@ static bool has(const struct ospf6_route *route, uint32_t cost, uint8_t metric_t
 	printf("   cost %u, type %u, tag %u\n", route->path.cost, route->path.metric_type,
 	       (unsigned int)info->tag);
 	return false;
+}
+
+static bool list_exists(const char *name)
+{
+	return policy_object_find(POLICY_PREFIX_LIST, AFI_IP6, POLICY_SPACE_CONFIG, name) ||
+	       policy_object_find(POLICY_ACCESS_LIST, AFI_IP6, POLICY_SPACE_CONFIG, name);
+}
+
+/* The lists of an area are its own from their configuration to the end of the area. */
+static void area_list_cases(struct ospf6 *ospf6)
+{
+	struct ospf6_area *oa = ospf6_area_create(htonl(1), ospf6, OSPF6_AREA_FMT_DOTTEDQUAD);
+
+	prefix_list_bind(&oa->plist_in, AFI_IP6, "IN");
+	prefix_list_bind(&oa->plist_out, AFI_IP6, "OUT");
+	access_list_bind(&oa->import_list, AFI_IP6, "IMPORT");
+	access_list_bind(&oa->export_list, AFI_IP6, "EXPORT");
+	ospf6_area_no_config_delete(oa);
+	check("an area whose lists nothing defines is configured all the same",
+	      listnode_lookup(ospf6->area_list, oa) && list_exists("IN") && list_exists("OUT") &&
+		      list_exists("IMPORT") && list_exists("EXPORT"));
+	ospf6_area_delete(oa);
+	check("the lists of an area end with it", !list_exists("IN") && !list_exists("OUT") &&
+							  !list_exists("IMPORT") &&
+							  !list_exists("EXPORT"));
 }
 
 int main(int argc, char **argv)
@@ -103,7 +131,7 @@ int main(int argc, char **argv)
 	ospf6.external_id = OSPF6_EXT_INIT_LS_ID;
 	ospf6.redist[DEFAULT_ROUTE] = list_new();
 	ospf6.redistribute = 1;
-	red.route_map.name = XSTRDUP(MTYPE_TMP, OBJECT_MAP);
+	route_map_bind(&red.route_map, OBJECT_MAP);
 	listnode_add(ospf6.redist[DEFAULT_ROUTE], &red);
 
 	check("an accept gives the route what the map sets",
@@ -118,5 +146,6 @@ int main(int argc, char **argv)
 			   object_end_names[end]);
 		check(what, has(redistributed(&ospf6, none, OBJECT_ACCEPT), 20, 2, ROUTE_TAG));
 	}
+	area_list_cases(&ospf6);
 	return failed ? 1 : 0;
 }

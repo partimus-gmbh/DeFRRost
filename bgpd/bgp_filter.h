@@ -6,7 +6,7 @@
 #ifndef _QUAGGA_BGP_FILTER_H
 #define _QUAGGA_BGP_FILTER_H
 
-#include <typesafe.h>
+#include "policy_object.h"
 
 #include "bgpd/bgp_cfg.h"
 
@@ -30,28 +30,43 @@ struct as_filter {
 	int64_t seq;
 };
 
-PREDECL_DLIST(as_list_list);
-/* AS path filter list. */
+/* An AS path list: one object for its name (lib/policy_object.h). */
 struct as_list {
+	struct policy_object obj;
 	char *name;
 
-	struct as_list *next;
-	struct as_list *prev;
-
+	/* the entries in the order of their sequences, NULL while nothing defines the list */
 	struct as_filter *head;
-	struct as_filter *tail;
-
-	/* Changes in AS path */
-	struct as_list_list_head exclude_rule;
 };
-
 
 extern void bgp_filter_init(void);
 extern void bgp_filter_reset(void);
 
 extern enum as_filter_type as_list_apply(struct as_list *aslist, void *object);
 
-extern struct as_list *as_list_lookup(const char *);
+/* The list, NULL while nothing defines it. */
+extern struct as_list *as_list_lookup(const char *name);
+/*
+ * Hold the list of the name, for whoever keeps a pointer to it: the list is
+ * the same one until as_list_release(), also while nothing defines the name.
+ * Then it denies.
+ */
+extern struct as_list *as_list_hold(const char *name);
+/* NULL: nothing. */
+extern void as_list_release(struct as_list *aslist);
+/* *held becomes the hold of the list of name, NULL or "" for none. */
+extern void as_list_bind(struct as_list **held, const char *name);
+/* What as_list_lookup() of its name answers for a list that is held, or for NULL. */
+static inline struct as_list *as_list_live(struct as_list *aslist)
+{
+	return aslist && aslist->obj.present ? aslist : NULL;
+}
+
+/*
+ * Called with the name of a list that was made or changed, and of one that
+ * went. In a commit once for each list, when every list and map is there. The
+ * route-maps that name the list are told by the list itself.
+ */
 extern void as_list_add_hook(void (*func)(char *));
 extern void as_list_delete_hook(void (*func)(const char *));
 
@@ -78,22 +93,15 @@ struct bgp_as_path_entry {
 
 /*
  * The list of name becomes entries (count of them, none: the list goes), in
- * one step: the hook of an added or of a removed list runs once, when the
- * list is complete. A list that is there keeps its route-map entries that
- * exclude by it, a new one takes the ones that waited for it. Refused, with
- * nothing changed, where an expression is refused as by
- * bgp_as_path_regex_check(). An entry of the same type and expression as
+ * one step. Refused, with nothing changed, where an expression is refused as
+ * by bgp_as_path_regex_check(). An entry of the same type and expression as
  * one before it is left out.
  */
 extern enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
 						    const struct bgp_as_path_entry *entries,
 						    size_t count, struct bgp_cfg_out *out);
 
-/*
- * Refused where no list has the name. Else the list goes with its entries,
- * the route-map entries that exclude by it wait for the next list of the
- * name, and the hook of a removed list runs.
- */
+/* Refused where no list has the name. Else the list goes with its entries. */
 extern enum bgp_cfg_result bgp_as_path_list_unset(const char *name, struct bgp_cfg_out *out);
 
 #endif /* _QUAGGA_BGP_FILTER_H */

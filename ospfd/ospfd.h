@@ -15,6 +15,7 @@
 
 #include "filter.h"
 #include "log.h"
+#include "routemap.h"
 #include "vrf.h"
 
 #include "ospf_memory.h"
@@ -98,13 +99,11 @@ struct ospf_redist {
 			      -1 means metric value is not set. */
 	} dmetric;
 
-	/* For redistribute route map. */
-	struct {
-		char *name;
-		struct route_map *map;
-	} route_map; /* +1 is for default-information */
-#define ROUTEMAP_NAME(R)   (R->route_map.name)
-#define ROUTEMAP(R) (R->route_map.map)
+	/* For redistribute route map: held, also while nothing defines it. NULL: none. */
+	struct route_map *route_map;
+#define ROUTEMAP_NAME(R) ((R)->route_map ? (R)->route_map->name : NULL)
+/* NULL while nothing defines the map */
+#define ROUTEMAP(R) (route_map_live((R)->route_map))
 };
 
 /* OSPF area flood reduction info */
@@ -292,13 +291,11 @@ struct ospf {
 	struct stream *ibuf;
 	struct list *oi_write_q;
 
-	/* Distribute lists out of other route sources. */
-	struct {
-		char *name;
-		struct access_list *list;
-	} dlist[ZEBRA_ROUTE_MAX];
-#define DISTRIBUTE_NAME(O,T)    (O)->dlist[T].name
-#define DISTRIBUTE_LIST(O,T)    (O)->dlist[T].list
+	/*
+	 * Distribute lists out of other route sources: held, also while
+	 * nothing defines them (they deny every route then). NULL: none.
+	 */
+	struct access_list *distribute_list[ZEBRA_ROUTE_MAX];
 
 	/* OSPF redistribute configuration */
 	struct list *redist[ZEBRA_ROUTE_MAX + 1];
@@ -560,36 +557,17 @@ struct ospf_area {
 	struct ospf_lsa *router_lsa_self;
 	struct list *opaque_lsa_self; /* Type-10 Opaque-LSAs */
 
+	/*
+	 * The lists are held, also while nothing defines them (they deny every
+	 * prefix then). NULL: none is configured.
+	 */
 	/* Area announce list. */
-	struct {
-		char *name;
-		struct access_list *list;
-	} _export;
-#define EXPORT_NAME(A)  (A)->_export.name
-#define EXPORT_LIST(A)  (A)->_export.list
-
+	struct access_list *export_list;
 	/* Area acceptance list. */
-	struct {
-		char *name;
-		struct access_list *list;
-	} import;
-#define IMPORT_NAME(A)  (A)->import.name
-#define IMPORT_LIST(A)  (A)->import.list
-
+	struct access_list *import_list;
 	/* Type 3 LSA Area prefix-list. */
-	struct {
-		char *name;
-		struct prefix_list *list;
-	} plist_in;
-#define PREFIX_LIST_IN(A)   (A)->plist_in.list
-#define PREFIX_NAME_IN(A)   (A)->plist_in.name
-
-	struct {
-		char *name;
-		struct prefix_list *list;
-	} plist_out;
-#define PREFIX_LIST_OUT(A)  (A)->plist_out.list
-#define PREFIX_NAME_OUT(A)  (A)->plist_out.name
+	struct prefix_list *plist_in;
+	struct prefix_list *plist_out;
 
 	/* NSSA default-information-originate */
 	struct {

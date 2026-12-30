@@ -77,9 +77,9 @@ static bool redistributed(struct ospf *ospf, struct external_info *ei,
 	struct ospf_redist *red = ospf_redist_add(ospf, ZEBRA_ROUTE_STATIC, 0);
 
 	/* nobody holds the map while it is made again */
-	ospf_routemap_unset(red);
+	route_map_bind(&red->route_map, NULL);
 	object_map(sets, end);
-	ospf_routemap_set(red, OBJECT_MAP);
+	route_map_bind(&red->route_map, OBJECT_MAP);
 	return ospf_redistribute_check(ospf, ei, changed);
 }
 
@@ -140,7 +140,7 @@ static void check_redistribution(struct ospf *ospf)
 	      ok && changed && has(ei, -1, -1, ROUTE_TAG));
 
 	redistributed(ospf, ei, all_sets, OBJECT_ACCEPT, NULL);
-	ospf_routemap_unset(red);
+	route_map_bind(&red->route_map, NULL);
 	ok = ospf_redistribute_check(ospf, ei, &changed);
 	check("without a map the route has its own values", ok && has(ei, -1, -1, ROUTE_TAG));
 	check("a route that loses its map is told as changed", changed);
@@ -169,7 +169,7 @@ static void check_zebra_tag(struct ospf *ospf)
 	check("a new tag of zebra is new, also the one that the map sets", told);
 	if (told)
 		ei = told;
-	ospf_routemap_unset(ospf_redist_lookup(ospf, ZEBRA_ROUTE_STATIC, 0));
+	route_map_bind(&ospf_redist_lookup(ospf, ZEBRA_ROUTE_STATIC, 0)->route_map, NULL);
 	ok = ospf_redistribute_check(ospf, ei, NULL);
 	check("without the map the route has the new tag", ok && has(ei, -1, -1, 10));
 }
@@ -192,12 +192,12 @@ static void check_default(struct ospf *ospf)
 	redistributed(ospf, ei, all_sets, OBJECT_ACCEPT, NULL);
 	memcpy(&before, ei, sizeof(before));
 	memcpy(&default_before, default_ei, sizeof(default_before));
-	ospf_routemap_unset(ospf_redist_lookup(ospf, ZEBRA_ROUTE_STATIC, 0));
+	route_map_bind(&ospf_redist_lookup(ospf, ZEBRA_ROUTE_STATIC, 0)->route_map, NULL);
 
 	for (int end = 0; end < OBJECT_ENDS; end++) {
-		ospf_routemap_unset(red);
+		route_map_bind(&red->route_map, NULL);
 		object_map(other_sets, end);
-		ospf_routemap_set(red, OBJECT_MAP);
+		route_map_bind(&red->route_map, OBJECT_MAP);
 		ok = ospf_external_info_apply_default_routemap(ospf, ei, default_ei) ==
 		     (end == OBJECT_ACCEPT);
 		snprintfrr(what, sizeof(what), "default: %s leaves the route alone",
@@ -209,7 +209,7 @@ static void check_default(struct ospf *ospf)
 		check(what, !memcmp(default_ei, &default_before, sizeof(default_before)));
 		memcpy(ei, &before, sizeof(before));
 	}
-	ospf_routemap_unset(red);
+	route_map_bind(&red->route_map, NULL);
 }
 
 int main(int argc, char **argv)

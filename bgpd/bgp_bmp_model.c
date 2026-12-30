@@ -218,10 +218,10 @@ static void group_apply(struct bgp *bgp, const struct lyd_node *group, const str
 	bool on;
 
 	value = text(group, "ipv4-access-list");
-	if (!same_text(bt->acl_name, value))
+	if (!same_text(bt->acl.name, value))
 		bmp_targets_acl_set(bt, false, value);
 	value = text(group, "ipv6-access-list");
-	if (!same_text(bt->acl6_name, value))
+	if (!same_text(bt->acl6.name, value))
 		bmp_targets_acl_set(bt, true, value);
 	/* the rules refuse a text longer than the message takes */
 	value = text(group, "initiation/system-description");

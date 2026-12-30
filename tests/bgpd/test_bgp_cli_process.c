@@ -92,7 +92,7 @@ void cli_process_shutdown(void)
 	prefix_list_add_hook(NULL);
 	prefix_list_delete_hook(NULL);
 	prefix_list_reset();
-	community_list_terminate(bgp_clist);
+	community_list_terminate();
 	vrf_terminate();
 	bgp_zebra_destroy();
 

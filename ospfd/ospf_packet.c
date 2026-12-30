@@ -3528,15 +3528,14 @@ static enum ospf_read_return_enum ospf_read_helper(struct ospf *ospf)
 	/*
 	 * If a neighbor filter prefix-list is configured, apply it to the IP
 	 * source address and ignore the packet if it doesn't match. A filter
-	 * whose list is absent matches nothing (prefix_list_apply() of NULL).
+	 * whose list nothing defines matches nothing.
 	 */
-	if (oi && OSPF_IF_PARAM(oi, nbr_filter_name)) {
+	if (oi && OSPF_IF_PARAM(oi, nbr_filter)) {
 		struct prefix ip_src_prefix = { AF_INET, IPV4_MAX_BITLEN, { 0 } };
 
 		ip_src_prefix.u.prefix4 = iph->ip_src;
-		if (prefix_list_apply(oi->nbr_filter,
-				      (struct prefix *)&(ip_src_prefix)) !=
-		    PREFIX_PERMIT)
+		if (prefix_list_apply(OSPF_IF_PARAM(oi, nbr_filter),
+				      (struct prefix *)&(ip_src_prefix)) != PREFIX_PERMIT)
 			return OSPF_READ_CONTINUE;
 	}
 

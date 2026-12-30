@@ -21,7 +21,8 @@ and in red:
   defaults, also when the profile changes;
 - the nexthop filter by zebra's show and the route over the connected
   next hop, which a route-map that denies all leaves unresolved; a
-  protocol's route-map before that of all protocols;
+  protocol's route-map before that of all protocols; a change of a
+  route-map that two VRFs use reaches both;
 - the install filter by zebra's show and the route over the connected
   next hop, which zebra does not select while it is denied;
 - mpls-fec-nexthop-resolution by zebra's log of the change (debug zebra
@@ -39,7 +40,7 @@ import os
 import re
 
 import pytest
-from lib import topotest
+from lib import policy_model, topotest
 from lib.md_cli import md_ok
 from lib.mgmt_edit import datastore, edit_ok, refused, vtysh_lines
 from lib.topogen import Topogen
@@ -398,6 +399,36 @@ def test_nht_filter(r1, vrf, family):
     expect(check_direct, r1, vrf, family, True)
     configure(r1, ["delete " + router(vrf) + " next-hop-tracking"])
     assert router_config(r1, vrf) == {}
+
+
+@pytest.mark.parametrize("family", [4, 6])
+def test_nht_filter_shared_by_vrfs(r1, family):
+    """One route-map as the nexthop filter of two VRFs: a change of the map
+    reaches the next hops of both."""
+    filters = [
+        "%s next-hop-tracking ipv%d-filter" % (router(vrf), family) for vrf in VRFS
+    ]
+
+    def shared(verdict):
+        entry = policy_model.entry(10, verdict)
+        maps = policy_model.route_maps(policy_model.route_map("SHARED", entry))
+        edit_ok(r1, "merge", policy_model.ROUTE_MAPS, maps)
+
+    shared("permit")
+    configure(r1, [filt + ' protocol static route-map "SHARED"' for filt in filters])
+    for vrf in VRFS:
+        expect(check_nht_maps, r1, vrf, family, {"static": "SHARED"})
+        expect(check_direct, r1, vrf, family, True)
+    shared("deny")
+    for vrf in VRFS:
+        expect(check_direct, r1, vrf, family, False)
+    shared("permit")
+    for vrf in VRFS:
+        expect(check_direct, r1, vrf, family, True)
+    configure(r1, ["delete %s next-hop-tracking" % router(vrf) for vrf in VRFS])
+    edit_ok(r1, "delete", policy_model.at_route_map("SHARED"))
+    for vrf in VRFS:
+        assert router_config(r1, vrf) == {}
 
 
 @pytest.mark.parametrize("family", [4, 6])

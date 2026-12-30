@@ -13,6 +13,7 @@
 #include "table.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "command.h"
 #include "log.h"
 #include "plist.h"
@@ -51,28 +52,8 @@ static void ospf_route_map_update(const char *name)
 				continue;
 
 			for (ALL_LIST_ELEMENTS_RO(red_list, node, red)) {
-				if (ROUTEMAP_NAME(red)
-				    && strcmp(ROUTEMAP_NAME(red), name) == 0) {
-					/* Keep old route-map. */
-					struct route_map *old = ROUTEMAP(red);
-
-					ROUTEMAP(red) =
-						route_map_lookup_by_name(
-							ROUTEMAP_NAME(red));
-
-					if (!old)
-						route_map_counter_increment(
-							ROUTEMAP(red));
-
-					/* No update for this distribute type.
-					 */
-					if (old == NULL
-					    && ROUTEMAP(red) == NULL)
-						continue;
-
-					ospf_distribute_list_update(
-						ospf, type, red->instance);
-				}
+				if (red->route_map && strcmp(red->route_map->name, name) == 0)
+					ospf_distribute_list_update(ospf, type, red->instance);
 			}
 		}
 	}
@@ -609,43 +590,11 @@ void ospf_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPFD);
 
 	route_map_add_hook(ospf_route_map_update);
 	route_map_delete_hook(ospf_route_map_update);
 	route_map_event_hook(ospf_route_map_event);
-
-	route_map_match_ip_next_hop_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_hook(generic_match_delete);
-
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
-
-	route_map_match_ip_address_hook(generic_match_add);
-	route_map_no_match_ip_address_hook(generic_match_delete);
-
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_type_hook(generic_match_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_set_metric_hook(generic_set_add);
-	route_map_no_set_metric_hook(generic_set_delete);
-
-	route_map_set_min_metric_hook(generic_set_add);
-	route_map_no_set_min_metric_hook(generic_set_delete);
-
-	route_map_set_max_metric_hook(generic_set_add);
-	route_map_no_set_max_metric_hook(generic_set_delete);
-
-	route_map_set_tag_hook(generic_set_add);
-	route_map_no_set_tag_hook(generic_set_delete);
 
 	route_map_install_match(&route_match_ip_nexthop_cmd);
 	route_map_install_match(&route_match_ip_next_hop_prefix_list_cmd);

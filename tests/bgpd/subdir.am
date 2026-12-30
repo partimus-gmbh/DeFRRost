@@ -656,6 +656,59 @@ nodist_tests_bgpd_test_bgp_routemap_clauses_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_routemap_clauses.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_routemap_text
+endif
+tests_bgpd_test_bgp_routemap_text_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_routemap_text_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_routemap_text_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_routemap_text_SOURCES = tests/bgpd/test_bgp_routemap_text.c
+nodist_tests_bgpd_test_bgp_routemap_text_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_routemap_text.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_list_build
+endif
+tests_bgpd_test_bgp_list_build_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_list_build_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_list_build_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_list_build_SOURCES = \
+	tests/bgpd/test_bgp_list_build.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+nodist_tests_bgpd_test_bgp_list_build_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_list_build.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_policy_holders
+endif
+tests_bgpd_test_bgp_policy_holders_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_policy_holders_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_policy_holders_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_policy_holders_SOURCES = \
+	tests/bgpd/test_bgp_policy_holders.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+nodist_tests_bgpd_test_bgp_policy_holders_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_policy_holders.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_rmap_set_words
 endif
 tests_bgpd_test_rmap_set_words_CFLAGS = $(TESTS_CFLAGS)
@@ -924,6 +977,7 @@ tests_bgpd_test_bgp_vpn_import_inputs_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_vpn_import_inputs_LDADD = $(BGP_TEST_LDADD)
 # test_bgp_vpn_import_inputs.h says what each does
 tests_bgpd_test_bgp_vpn_import_inputs_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_vpn_policy_apply \
 	-Wl,--wrap=vpn_leak_to_vrf_update_all \
 	-Wl,--wrap=vpn_leak_from_vrf_update_all \
 	-Wl,--wrap=vpn_leak_from_vrf_update \
@@ -1334,6 +1388,7 @@ tests_bgpd_test_bgp_vpn_leak_LDADD = $(BGP_TEST_LDADD)
 # The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
 # program's (test_bgp_vpn_leak.h says what each records).
 tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_vpn_policy_apply \
 	-Wl,--wrap=bgp_model_instance_rules \
 	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=peer_clear_soft \

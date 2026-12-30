@@ -913,8 +913,10 @@ static void policies_set(void)
 		if (!index->match_list.head)
 			assert(route_map_add_match(index, "asked", arg, RMAP_EVENT_MATCH_ADDED) ==
 			       RMAP_COMPILE_SUCCESS);
-		target[to]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
-		target[to]->vpn_policy[AFI_IP6].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+		bgp_rmap_bind(&target[to]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      map ? map->name : NULL);
+		bgp_rmap_bind(&target[to]->vpn_policy[AFI_IP6].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      map ? map->name : NULL);
 	}
 }
 
@@ -1265,7 +1267,7 @@ static void duplicate_case(void)
 					     index->set_list.head->rule_str);
 		assert(route_map_add_set(index, "as-path prepend", own) == RMAP_COMPILE_SUCCESS);
 		assert(bgp_neighbor_af_route_map_set(senders[s].peer, senders[s].afi,
-						     senders[s].safi, RMAP_IN, "WRITES-OWN", map,
+						     senders[s].safi, RMAP_IN, "WRITES-OWN",
 						     &out) == BGP_CFG_OK);
 		send_route(s, 0);
 		run_queues();
@@ -1369,8 +1371,10 @@ int main(void)
 	duplicate_case();
 
 	for (i = 0; i < IMPORTERS; i++) {
-		target[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
-		target[i]->vpn_policy[AFI_IP6].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+		bgp_rmap_bind(&target[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      NULL);
+		bgp_rmap_bind(&target[i]->vpn_policy[AFI_IP6].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      NULL);
 		target[i]->vrf_id = VRF_UNKNOWN;
 	}
 	bgp_model_evpn_l3vni_del(&l3vni_name, RED_ID);

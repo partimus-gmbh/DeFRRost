@@ -297,12 +297,14 @@ static void rmap_index_correct_entry(const struct route_map_index *entry, bool l
 
 void rmap_index_entry_leaves(const struct route_map_index *entry)
 {
-	rmap_index_correct_entry(entry, true);
+	if (entry->linked)
+		rmap_index_correct_entry(entry, true);
 }
 
 void rmap_index_entry_enters(const struct route_map_index *entry)
 {
-	rmap_index_correct_entry(entry, false);
+	if (entry->linked)
+		rmap_index_correct_entry(entry, false);
 }
 
 void rmap_index_iterate(struct route_map *map, afi_t afi, rmap_index_fn fn, void *arg)

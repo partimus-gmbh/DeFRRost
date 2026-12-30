@@ -8,6 +8,7 @@
 
 #include "zebra.h"
 
+#include "lib/darr.h"
 #include "lib/northbound.h"
 #include "lib/prefix.h"
 #include "lib/printfrr.h"
@@ -16,1741 +17,230 @@
 #include "lib/filter_rules.h"
 #include "lib/plist.h"
 #include "lib/plist_int.h"
-#include "lib/routemap.h"
+#include "lib/policy_change.h"
 
-/**
- * Sets prefix list entry to blank value.
- *
- * \param[out] ple prefix list entry to modify.
+/*
+ * The lists are built from the new tree before any callback of the commit
+ * runs. An entry with a change is built whole and takes the place of the one
+ * with its sequence, the others stay as they are.
  */
-static void prefix_list_entry_set_empty(struct prefix_list_entry *ple)
+
+static const char *list_remark(const struct lyd_node *list)
 {
-	ple->any = false;
-	memset(&ple->prefix, 0, sizeof(ple->prefix));
-	ple->ge = 0;
-	ple->le = 0;
+	return yang_dnode_exists(list, "remark") ? yang_dnode_get_string(list, "remark") : NULL;
 }
 
-static int
-prefix_list_nb_validate_v4_af_type(const struct lyd_node *plist_dnode,
-				   char *errmsg, size_t errmsg_len)
+/* The name of a node without the family it is for. */
+static const char *node_form(const struct lyd_node *node)
 {
-	int af_type;
+	const char *name = node->schema->name;
 
-	af_type = yang_dnode_get_enum(plist_dnode, "type");
-	if (af_type != YPLT_IPV4) {
-		snprintf(errmsg, errmsg_len,
-			 "prefix-list type %u is mismatched.", af_type);
-		return NB_ERR_VALIDATION;
+	return !strncmp(name, "ipv4-", 5) || !strncmp(name, "ipv6-", 5) ? name + 5 : name;
+}
+
+/*
+ * The address and the wildcard mask of a source or a destination, which is
+ * given as a host, a network or any. False when it is none of them.
+ */
+static bool wildcard4_get(const struct lyd_node *node, const char *form, struct in_addr *addr,
+			  struct in_addr *mask)
+{
+	if (!strcmp(form, "host")) {
+		yang_dnode_get_ipv4(addr, node, NULL);
+		mask->s_addr = CISCO_BIN_HOST_WILDCARD_MASK;
+	} else if (!strcmp(form, "network") && lyd_child(node)) {
+		yang_dnode_get_ipv4(addr, node, "address");
+		yang_dnode_get_ipv4(mask, node, "mask");
+	} else if (!strcmp(form, "any")) {
+		addr->s_addr = INADDR_ANY;
+		mask->s_addr = CISCO_BIN_ANY_WILDCARD_MASK;
+	} else
+		return false;
+	return true;
+}
+
+static bool wildcard6_get(const struct lyd_node *node, const char *form, struct in6_addr *addr,
+			  struct in6_addr *mask)
+{
+	if (!strcmp(form, "host")) {
+		yang_dnode_get_ipv6(addr, node, NULL);
+		memset(mask, 0, sizeof(*mask));
+	} else if (!strcmp(form, "network") && lyd_child(node)) {
+		yang_dnode_get_ipv6(addr, node, "address");
+		yang_dnode_get_ipv6(mask, node, "mask");
+	} else if (!strcmp(form, "any")) {
+		memset(addr, 0, sizeof(*addr));
+		memset(mask, 0xFF, sizeof(*mask));
+	} else
+		return false;
+	return true;
+}
+
+static struct filter *filter_from_tree(const struct lyd_node *entry, int type)
+{
+	struct filter_cisco cisco = { .ipv6 = type == YALT_IPV6 };
+	struct filter_zebra zebra = {};
+	struct filter *filter = filter_new();
+	bool source = false, destination = false;
+	const struct lyd_node *node;
+	const char *form;
+
+	LY_LIST_FOR (lyd_child(entry), node) {
+		form = node_form(node);
+		if (!strcmp(form, "sequence"))
+			filter->seq = yang_dnode_get_uint32(node, NULL);
+		else if (!strcmp(form, "action"))
+			filter->type = yang_dnode_get_enum(node, NULL) == YPLA_PERMIT
+					       ? FILTER_PERMIT
+					       : FILTER_DENY;
+		else if (!strcmp(form, "prefix") || !strcmp(form, "mac"))
+			yang_dnode_get_prefix(&zebra.prefix, node, NULL);
+		else if (!strcmp(form, "exact-match"))
+			zebra.exact = yang_dnode_get_bool(node, NULL);
+		else if (!strcmp(form, "any"))
+			zebra.prefix.family = type == YALT_IPV4	  ? AF_INET
+					      : type == YALT_IPV6 ? AF_INET6
+								  : AF_ETHERNET;
+		else if (!strncmp(form, "destination-", strlen("destination-"))) {
+			form += strlen("destination-");
+			destination |= cisco.ipv6 ? wildcard6_get(node, form, &cisco.sadr6.dst,
+								  &cisco.sadr6.dst_mask)
+						  : wildcard4_get(node, form, &cisco.sadr.dst,
+								  &cisco.sadr.dst_mask);
+		} else {
+			if (!strncmp(form, "source-", strlen("source-")))
+				form += strlen("source-");
+			source |= cisco.ipv6 ? wildcard6_get(node, form, &cisco.sadr6.src,
+							     &cisco.sadr6.src_mask)
+					     : wildcard4_get(node, form, &cisco.sadr.src,
+							     &cisco.sadr.src_mask);
+		}
 	}
 
-	return NB_OK;
-}
-
-static int
-prefix_list_nb_validate_v6_af_type(const struct lyd_node *plist_dnode,
-				   char *errmsg, size_t errmsg_len)
-{
-	int af_type;
-
-	af_type = yang_dnode_get_enum(plist_dnode, "type");
-	if (af_type != YPLT_IPV6) {
-		snprintf(errmsg, errmsg_len,
-			 "prefix-list type %u is mismatched.", af_type);
-		return NB_ERR_VALIDATION;
+	filter->cisco = source;
+	if (source) {
+		cisco.extended = destination;
+		filter->u.cfilter = cisco;
+	} else {
+		/* a destination alone: the prefix has no family, so nothing matches */
+		zebra.exact |= destination;
+		filter->u.zfilter = zebra;
 	}
-
-	return NB_OK;
+	return filter;
 }
 
-static int lib_prefix_list_entry_prefix_length_greater_or_equal_modify(
-	struct nb_cb_modify_args *args)
+static struct prefix_list_entry *plist_entry_from_tree(const struct lyd_node *entry, int type)
 {
-	struct prefix_list_entry *ple;
+	struct prefix_list_entry *ple = prefix_list_entry_new();
+	const struct lyd_node *node;
+	const char *form;
 
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	ple->ge = yang_dnode_get_uint8(args->dnode, NULL);
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_entry_prefix_length_lesser_or_equal_modify(
-	struct nb_cb_modify_args *args)
-{
-	struct prefix_list_entry *ple;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	ple->le = yang_dnode_get_uint8(args->dnode, NULL);
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_entry_prefix_length_greater_or_equal_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	struct prefix_list_entry *ple;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	ple->ge = 0;
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_entry_prefix_length_lesser_or_equal_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	struct prefix_list_entry *ple;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	ple->le = 0;
-
-	return NB_OK;
-}
-
-/**
- * Unsets the cisco style rule for addresses so it becomes disabled (the
- * equivalent of setting: `0.0.0.0/32`).
- *
- * \param addr address part.
- * \param mask mask part.
- */
-static void cisco_unset_addr_mask(struct in_addr *addr, struct in_addr *mask)
-{
-	addr->s_addr = INADDR_ANY;
-	mask->s_addr = CISCO_BIN_HOST_WILDCARD_MASK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list
- */
-static int lib_access_list_create(struct nb_cb_create_args *args)
-{
-	struct access_list *acl = NULL;
-	const char *acl_name;
-	int type;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	type = yang_dnode_get_enum(args->dnode, "type");
-	acl_name = yang_dnode_get_string(args->dnode, "name");
-
-	switch (type) {
-	case YALT_IPV4:
-		acl = access_list_get(AFI_IP, acl_name);
-		break;
-	case YALT_IPV6:
-		acl = access_list_get(AFI_IP6, acl_name);
-		break;
-	case YALT_MAC:
-		acl = access_list_get(AFI_L2VPN, acl_name);
-		break;
+	LY_LIST_FOR (lyd_child(entry), node) {
+		form = node_form(node);
+		if (!strcmp(form, "sequence"))
+			ple->seq = yang_dnode_get_uint32(node, NULL);
+		else if (!strcmp(form, "action"))
+			ple->type = yang_dnode_get_enum(node, NULL) == YPLA_PERMIT ? PREFIX_PERMIT
+										   : PREFIX_DENY;
+		else if (!strcmp(form, "prefix")) {
+			yang_dnode_get_prefix(&ple->prefix, node, NULL);
+			apply_mask(&ple->prefix);
+		} else if (!strcmp(form, "prefix-length-greater-or-equal"))
+			ple->ge = yang_dnode_get_uint8(node, NULL);
+		else if (!strcmp(form, "prefix-length-lesser-or-equal"))
+			ple->le = yang_dnode_get_uint8(node, NULL);
+		else if (!strcmp(form, "any")) {
+			ple->any = true;
+			ple->prefix.family = type == YPLT_IPV4 ? AF_INET : AF_INET6;
+			ple->le = type == YPLT_IPV4 ? IPV4_MAX_BITLEN : IPV6_MAX_BITLEN;
+		}
 	}
-
-	nb_running_set_entry(args->dnode, acl);
-
-	return NB_OK;
+	return ple;
 }
 
-static int lib_access_list_destroy(struct nb_cb_destroy_args *args)
+/* count changes of one list, in the order of the sequences. */
+static void access_list_build(const struct policy_change *changes, size_t count)
 {
-	struct access_list *acl;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	acl = nb_running_unset_entry(args->dnode);
-	access_list_delete(acl);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/remark
- */
-static int lib_access_list_remark_modify(struct nb_cb_modify_args *args)
-{
-	struct access_list *acl;
-	const char *remark;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	acl = nb_running_get_entry(args->dnode, NULL, true);
-	if (acl->remark)
-		XFREE(MTYPE_TMP, acl->remark);
-
-	remark = yang_dnode_get_string(args->dnode, NULL);
-	acl->remark = XSTRDUP(MTYPE_TMP, remark);
-
-	return NB_OK;
-}
-
-static int
-lib_access_list_remark_destroy(struct nb_cb_destroy_args *args)
-{
-	struct access_list *acl;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	acl = nb_running_get_entry(args->dnode, NULL, true);
-	if (acl->remark)
-		XFREE(MTYPE_TMP, acl->remark);
-
-	return NB_OK;
-}
-
-
-/*
- * XPath: /frr-filter:lib/access-list/entry
- */
-static int lib_access_list_entry_create(struct nb_cb_create_args *args)
-{
-	struct access_list *acl;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = filter_new();
-	f->seq = yang_dnode_get_uint32(args->dnode, "sequence");
-
-	acl = nb_running_get_entry(args->dnode, NULL, true);
-	f->acl = acl;
-	access_list_filter_add(acl, f);
-	nb_running_set_entry(args->dnode, f);
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_destroy(struct nb_cb_destroy_args *args)
-{
-	struct access_list *acl;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_unset_entry(args->dnode);
-	acl = f->acl;
-	access_list_filter_delete(acl, f);
-
-	return NB_OK;
-}
-
-static void
-lib_access_list_entry_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	struct filter *f;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	access_list_filter_update(f->acl);
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/action
- */
-static int
-lib_access_list_entry_action_modify(struct nb_cb_modify_args *args)
-{
-	const char *filter_type;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	filter_type = yang_dnode_get_string(args->dnode, NULL);
-	if (strcmp(filter_type, "permit") == 0)
-		f->type = FILTER_PERMIT;
-	else
-		f->type = FILTER_DENY;
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv4-prefix
- */
-static int
-lib_access_list_entry_ipv4_prefix_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_zebra *fz;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 0;
-	fz = &f->u.zfilter;
-	yang_dnode_get_prefix(&fz->prefix, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-static int
-lib_access_list_entry_ipv4_prefix_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_zebra *fz;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fz = &f->u.zfilter;
-	memset(&fz->prefix, 0, sizeof(fz->prefix));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv4-exact-match
- */
-static int
-lib_access_list_entry_ipv4_exact_match_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_zebra *fz;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fz = &f->u.zfilter;
-	fz->exact = yang_dnode_get_bool(args->dnode, NULL);
-
-	return NB_OK;
-}
-
-static int
-lib_access_list_entry_ipv4_exact_match_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_zebra *fz;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fz = &f->u.zfilter;
-	fz->exact = 0;
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/host
- */
-static int
-lib_access_list_entry_host_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	yang_dnode_get_ipv4(&fc->addr, args->dnode, NULL);
-	fc->addr_mask.s_addr = CISCO_BIN_HOST_WILDCARD_MASK;
-
-	return NB_OK;
-}
-
-static int
-lib_access_list_entry_host_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	/* a destination alone matches nothing */
-	f->cisco = 0;
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	cisco_unset_addr_mask(&fc->addr, &fc->addr_mask);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/network
- */
-static int lib_access_list_entry_network_create(struct nb_cb_create_args *args)
-{
-	/* Nothing to do here, everything is done in children callbacks */
-	return NB_OK;
-}
-
-static int lib_access_list_entry_network_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	/* a destination alone matches nothing */
-	f->cisco = 0;
-	fc = &f->u.cfilter;
-	cisco_unset_addr_mask(&fc->addr, &fc->addr_mask);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/network/address
- */
-static int
-lib_access_list_entry_network_address_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	yang_dnode_get_ipv4(&fc->addr, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/network/mask
- */
-static int
-lib_access_list_entry_network_mask_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	yang_dnode_get_ipv4(&fc->addr_mask, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/source-any
- */
-static int
-lib_access_list_entry_source_any_create(struct nb_cb_create_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	fc->addr.s_addr = INADDR_ANY;
-	fc->addr_mask.s_addr = CISCO_BIN_ANY_WILDCARD_MASK;
-
-	return NB_OK;
-}
-
-static int
-lib_access_list_entry_source_any_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	/* a destination alone matches nothing */
-	f->cisco = 0;
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	cisco_unset_addr_mask(&fc->addr, &fc->addr_mask);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/destination-host
- */
-static int lib_access_list_entry_destination_host_modify(
-	struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	fc->extended = 1;
-	yang_dnode_get_ipv4(&fc->wtf.mask, args->dnode, NULL);
-	fc->wtf.mask_mask.s_addr = CISCO_BIN_HOST_WILDCARD_MASK;
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_destination_host_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	fc->extended = 0;
-	cisco_unset_addr_mask(&fc->wtf.mask, &fc->wtf.mask_mask);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/destination-network
- */
-static int
-lib_access_list_entry_destination_network_create(struct nb_cb_create_args *args)
-{
-	/* Nothing to do here, everything is done in children callbacks */
-	return NB_OK;
-}
-
-static int lib_access_list_entry_destination_network_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->extended = 0;
-	cisco_unset_addr_mask(&fc->wtf.mask, &fc->wtf.mask_mask);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/destination-network/address
- */
-static int lib_access_list_entry_destination_network_address_modify(
-	struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	fc->extended = 1;
-	yang_dnode_get_ipv4(&fc->wtf.mask, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/destination-network/mask
- */
-static int lib_access_list_entry_destination_network_mask_modify(
-	struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	fc->extended = 1;
-	yang_dnode_get_ipv4(&fc->wtf.mask_mask, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/destination-any
- */
-static int lib_access_list_entry_destination_any_create(
-	struct nb_cb_create_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	fc->extended = 1;
-	fc->wtf.mask.s_addr = INADDR_ANY;
-	fc->wtf.mask_mask.s_addr = CISCO_BIN_ANY_WILDCARD_MASK;
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_destination_any_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = false;
-	fc->extended = 0;
-	cisco_unset_addr_mask(&fc->wtf.mask, &fc->wtf.mask_mask);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-host
- */
-static int lib_access_list_entry_ipv6_host_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	yang_dnode_get_ipv6(&fc->addr6, args->dnode, NULL);
-	memset(&fc->addr6_mask, 0, sizeof(fc->addr6_mask));
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_ipv6_host_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	/* a destination alone matches nothing */
-	f->cisco = 0;
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	memset(&fc->addr6, 0, sizeof(fc->addr6));
-	memset(&fc->addr6_mask, 0, sizeof(fc->addr6_mask));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-network
- */
-static int lib_access_list_entry_ipv6_network_create(struct nb_cb_create_args *args)
-{
-	/* Nothing to do here, everything is done in children callbacks */
-	return NB_OK;
-}
-
-static int lib_access_list_entry_ipv6_network_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	/* a destination alone matches nothing */
-	f->cisco = 0;
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 0;
-	memset(&fc->addr6, 0, sizeof(fc->addr6_mask));
-	memset(&fc->addr6_mask, 0, sizeof(fc->addr6_mask));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-network/address
- */
-static int lib_access_list_entry_ipv6_network_address_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	yang_dnode_get_ipv6(&fc->addr6, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/network/mask
- */
-static int lib_access_list_entry_ipv6_network_mask_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	yang_dnode_get_ipv6(&fc->addr6_mask, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-source-any
- */
-static int lib_access_list_entry_ipv6_source_any_create(struct nb_cb_create_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 1;
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	memset(&fc->addr6, 0, sizeof(fc->addr6));
-	memset(&fc->addr6_mask, 0xFF, sizeof(fc->addr6_mask));
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_ipv6_source_any_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	/* a destination alone matches nothing */
-	f->cisco = 0;
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	memset(&fc->addr6, 0, sizeof(fc->addr6));
-	memset(&fc->addr6_mask, 0, sizeof(fc->addr6_mask));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-destination-host
- */
-static int lib_access_list_entry_ipv6_destination_host_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 1;
-	yang_dnode_get_ipv6(&fc->sadr6.dst, args->dnode, NULL);
-	memset(&fc->sadr6.dst_mask, 0, sizeof(fc->sadr6.dst_mask));
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_ipv6_destination_host_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 0;
-	memset(&fc->sadr6.dst, 0, sizeof(fc->sadr6.dst));
-	memset(&fc->sadr6.dst_mask, 0, sizeof(fc->sadr6.dst_mask));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-destination-network
- */
-static int lib_access_list_entry_ipv6_destination_network_create(struct nb_cb_create_args *args)
-{
-	/* Nothing to do here, everything is done in children callbacks */
-	return NB_OK;
-}
-
-static int lib_access_list_entry_ipv6_destination_network_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 0;
-	memset(&fc->sadr6.dst, 0, sizeof(fc->sadr6.dst));
-	memset(&fc->sadr6.dst_mask, 0, sizeof(fc->sadr6.dst_mask));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-destination-network/address
- */
-static int
-lib_access_list_entry_ipv6_destination_network_address_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 1;
-	yang_dnode_get_ipv6(&fc->sadr6.dst, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-destination-network/mask
- */
-static int lib_access_list_entry_ipv6_destination_network_mask_modify(struct nb_cb_modify_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 1;
-	yang_dnode_get_ipv6(&fc->sadr6.dst_mask, args->dnode, NULL);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/ipv6-destination-any
- */
-static int lib_access_list_entry_ipv6_destination_any_create(struct nb_cb_create_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 1;
-	memset(&fc->sadr6.dst, 0, sizeof(fc->sadr6.dst));
-	memset(&fc->sadr6.dst_mask, 0xFF, sizeof(fc->sadr6.dst_mask));
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_ipv6_destination_any_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_cisco *fc;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fc = &f->u.cfilter;
-	fc->ipv6 = true;
-	fc->extended = 0;
-	memset(&fc->sadr6.dst, 0, sizeof(fc->sadr6.dst));
-	memset(&fc->sadr6.dst_mask, 0, sizeof(fc->sadr6.dst_mask));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/access-list/entry/any
- */
-static int lib_access_list_entry_any_create(struct nb_cb_create_args *args)
-{
-	struct filter_zebra *fz;
-	struct filter *f;
-	int type;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	f->cisco = 0;
-	fz = &f->u.zfilter;
-	memset(&fz->prefix, 0, sizeof(fz->prefix));
-
-	type = yang_dnode_get_enum(args->dnode, "../../type");
-	switch (type) {
-	case YALT_IPV4:
-		fz->prefix.family = AF_INET;
-		break;
-	case YALT_IPV6:
-		fz->prefix.family = AF_INET6;
-		break;
-	case YALT_MAC:
-		fz->prefix.family = AF_ETHERNET;
-		break;
+	const struct lyd_node *list = changes->policy;
+	int type = yang_dnode_get_enum(list, "type");
+	const char *name = yang_dnode_get_string(list, "name");
+	afi_t afi = type == YALT_IPV4 ? AFI_IP : type == YALT_IPV6 ? AFI_IP6 : AFI_L2VPN;
+	struct filter *out, *in, *at = NULL;
+	struct access_list *access;
+	size_t i;
+
+	if (changes->gone) {
+		access = access_list_lookup(afi, name);
+		if (access)
+			access_list_delete(access);
+		return;
 	}
-
-	return NB_OK;
-}
-
-static int lib_access_list_entry_any_destroy(struct nb_cb_destroy_args *args)
-{
-	struct filter_zebra *fz;
-	struct filter *f;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	f = nb_running_get_entry(args->dnode, NULL, true);
-	fz = &f->u.zfilter;
-	fz->prefix.family = AF_UNSPEC;
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list
- */
-static int lib_prefix_list_create(struct nb_cb_create_args *args)
-{
-	struct prefix_list *pl = NULL;
-	const char *name;
-	int type;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	type = yang_dnode_get_enum(args->dnode, "type");
-	name = yang_dnode_get_string(args->dnode, "name");
-	switch (type) {
-	case 0: /* ipv4 */
-		pl = prefix_list_get(AFI_IP, 0, name);
-		break;
-	case 1: /* ipv6 */
-		pl = prefix_list_get(AFI_IP6, 0, name);
-		break;
+	access = access_list_get(afi, name);
+	policy_object_remark_set(&access->obj, list_remark(list));
+	for (i = 0; i < count; i++) {
+		if (changes[i].sequence < 0)
+			continue;
+		out = access_list_filter_find(access, at, changes[i].sequence);
+		in = changes[i].entry ? filter_from_tree(changes[i].entry, type) : NULL;
+		if (in)
+			at = in;
+		else if (out)
+			at = out->prev;
+		policy_object_edit(&access->obj, out, in);
 	}
-
-	nb_running_set_entry(args->dnode, pl);
-
-	return NB_OK;
+	access_list_changed(access);
 }
 
-static int lib_prefix_list_destroy(struct nb_cb_destroy_args *args)
+static void prefix_list_build(const struct policy_change *changes, size_t count)
 {
-	struct prefix_list *pl;
+	const struct lyd_node *list = changes->policy;
+	int type = yang_dnode_get_enum(list, "type");
+	const char *name = yang_dnode_get_string(list, "name");
+	afi_t afi = type == YPLT_IPV4 ? AFI_IP : AFI_IP6;
+	struct prefix_list_entry *out, *in, *at = NULL;
+	struct prefix_list *plist;
+	size_t i;
 
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	pl = nb_running_unset_entry(args->dnode);
-	prefix_list_delete(pl);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/remark
- */
-static int lib_prefix_list_remark_modify(struct nb_cb_modify_args *args)
-{
-	struct prefix_list *pl;
-	const char *remark;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	pl = nb_running_get_entry(args->dnode, NULL, true);
-	if (pl->desc)
-		XFREE(MTYPE_TMP, pl->desc);
-
-	remark = yang_dnode_get_string(args->dnode, NULL);
-	pl->desc = XSTRDUP(MTYPE_TMP, remark);
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_remark_destroy(struct nb_cb_destroy_args *args)
-{
-	struct prefix_list *pl;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	pl = nb_running_get_entry(args->dnode, NULL, true);
-	if (pl->desc)
-		XFREE(MTYPE_TMP, pl->desc);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry
- */
-static int lib_prefix_list_entry_create(struct nb_cb_create_args *args)
-{
-	struct prefix_list_entry *ple;
-	struct prefix_list *pl;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	pl = nb_running_get_entry(args->dnode, NULL, true);
-	ple = prefix_list_entry_new();
-	ple->pl = pl;
-	ple->seq = yang_dnode_get_uint32(args->dnode, "sequence");
-	prefix_list_entry_set_empty(ple);
-	nb_running_set_entry(args->dnode, ple);
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_entry_destroy(struct nb_cb_destroy_args *args)
-{
-	struct prefix_list_entry *ple;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_unset_entry(args->dnode);
-	if (ple->installed)
-		prefix_list_entry_delete2(ple);
-	else
-		prefix_list_entry_free(ple);
-
-	return NB_OK;
-}
-
-static void
-lib_prefix_list_entry_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	struct prefix_list_entry *ple;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/*
-	 * Finish prefix entry update procedure. The procedure is started in
-	 * children callbacks. `prefix_list_entry_update_start` can be called
-	 * multiple times if multiple children are modified, but it is actually
-	 * executed only once because of the protection by `ple->installed`.
-	 */
-	prefix_list_entry_update_finish(ple);
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/action
- */
-static int lib_prefix_list_entry_action_modify(struct nb_cb_modify_args *args)
-{
-	struct prefix_list_entry *ple;
-	int action_type;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	action_type = yang_dnode_get_enum(args->dnode, NULL);
-	if (action_type == YPLA_PERMIT)
-		ple->type = PREFIX_PERMIT;
-	else
-		ple->type = PREFIX_DENY;
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_entry_prefix_modify(struct nb_cb_modify_args *args)
-{
-	struct prefix_list_entry *ple;
-	struct prefix p;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	yang_dnode_get_prefix(&ple->prefix, args->dnode, NULL);
-
-	/* Apply mask and correct original address if necessary. */
-	prefix_copy(&p, &ple->prefix);
-	apply_mask(&p);
-	if (!prefix_same(&ple->prefix, &p)) {
-		zlog_info("%s: bad network %pFX correcting it to %pFX",
-			  __func__, &ple->prefix, &p);
-		prefix_copy(&ple->prefix, &p);
+	if (changes->gone) {
+		plist = prefix_list_lookup(afi, name);
+		if (plist)
+			prefix_list_delete(plist);
+		return;
 	}
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_entry_prefix_destroy(struct nb_cb_destroy_args *args)
-{
-	struct prefix_list_entry *ple;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	memset(&ple->prefix, 0, sizeof(ple->prefix));
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/ipv4-prefix
- */
-static int
-lib_prefix_list_entry_ipv4_prefix_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v4_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
+	plist = prefix_list_get(afi, POLICY_SPACE_CONFIG, name);
+	policy_object_remark_set(&plist->obj, list_remark(list));
+	for (i = 0; i < count; i++) {
+		if (changes[i].sequence < 0)
+			continue;
+		out = prefix_list_entry_find(plist, at, changes[i].sequence);
+		in = changes[i].entry ? plist_entry_from_tree(changes[i].entry, type) : NULL;
+		if (in && out) {
+			in->refcnt = out->refcnt;
+			in->hitcnt = out->hitcnt;
+		}
+		if (in)
+			at = in;
+		else if (out)
+			at = out->prev;
+		policy_object_edit(&plist->obj, out, in);
 	}
-
-	return lib_prefix_list_entry_prefix_modify(args);
+	prefix_list_changed(plist);
 }
 
-static int
-lib_prefix_list_entry_ipv4_prefix_destroy(struct nb_cb_destroy_args *args)
+static void filter_apply_ahead(const struct nb_config_cbs *changes, const struct lyd_node *tree)
 {
+	struct policy_change *all = policy_changes_gather(changes, tree, "frr-filter");
+	size_t from, to;
 
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	return lib_prefix_list_entry_prefix_destroy(args);
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/ipv6-prefix
- */
-static int
-lib_prefix_list_entry_ipv6_prefix_modify(struct nb_cb_modify_args *args)
-{
-
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v6_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
+	for (from = 0; from < darr_len(all); from = to) {
+		to = policy_changes_end(all, from);
+		if (!strcmp(all[from].policy->schema->name, "access-list"))
+			access_list_build(&all[from], to - from);
+		else
+			prefix_list_build(&all[from], to - from);
 	}
-
-	return lib_prefix_list_entry_prefix_modify(args);
+	darr_free(all);
 }
-
-static int
-lib_prefix_list_entry_ipv6_prefix_destroy(struct nb_cb_destroy_args *args)
-{
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	return lib_prefix_list_entry_prefix_destroy(args);
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/ipv4-prefix-length-greater-or-equal
- */
-static int lib_prefix_list_entry_ipv4_prefix_length_greater_or_equal_modify(
-	struct nb_cb_modify_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v4_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_greater_or_equal_modify(
-		args);
-}
-
-static int lib_prefix_list_entry_ipv4_prefix_length_greater_or_equal_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v4_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_greater_or_equal_destroy(
-		args);
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/ipv4-prefix-length-lesser-or-equal
- */
-static int lib_prefix_list_entry_ipv4_prefix_length_lesser_or_equal_modify(
-	struct nb_cb_modify_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v4_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_lesser_or_equal_modify(
-		args);
-}
-
-static int lib_prefix_list_entry_ipv4_prefix_length_lesser_or_equal_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v4_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_lesser_or_equal_destroy(
-		args);
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/ipv6-prefix-length-greater-or-equal
- */
-static int lib_prefix_list_entry_ipv6_prefix_length_greater_or_equal_modify(
-	struct nb_cb_modify_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v6_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_greater_or_equal_modify(
-		args);
-}
-
-static int lib_prefix_list_entry_ipv6_prefix_length_greater_or_equal_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v6_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_greater_or_equal_destroy(
-		args);
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/ipv6-prefix-length-lesser-or-equal
- */
-static int lib_prefix_list_entry_ipv6_prefix_length_lesser_or_equal_modify(
-	struct nb_cb_modify_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v6_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_lesser_or_equal_modify(
-		args);
-}
-
-static int lib_prefix_list_entry_ipv6_prefix_length_lesser_or_equal_destroy(
-	struct nb_cb_destroy_args *args)
-{
-	if (args->event == NB_EV_VALIDATE) {
-		const struct lyd_node *plist_dnode =
-			yang_dnode_get_parent(args->dnode, "prefix-list");
-
-		return prefix_list_nb_validate_v6_af_type(
-			plist_dnode, args->errmsg, args->errmsg_len);
-	}
-
-	return lib_prefix_list_entry_prefix_length_lesser_or_equal_destroy(
-		args);
-}
-
-/*
- * XPath: /frr-filter:lib/prefix-list/entry/any
- */
-static int lib_prefix_list_entry_any_create(struct nb_cb_create_args *args)
-{
-	struct prefix_list_entry *ple;
-	int type;
-
-	/*
-	 * If we have gotten to this point, it's legal
-	 */
-	if (args->event == NB_EV_VALIDATE)
-		return NB_OK;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	ple->any = true;
-
-	/* Fill prefix struct from scratch. */
-	memset(&ple->prefix, 0, sizeof(ple->prefix));
-
-	type = yang_dnode_get_enum(args->dnode, "../../type");
-	switch (type) {
-	case YPLT_IPV4:
-		ple->prefix.family = AF_INET;
-		ple->ge = 0;
-		ple->le = IPV4_MAX_BITLEN;
-		break;
-	case YPLT_IPV6:
-		ple->prefix.family = AF_INET6;
-		ple->ge = 0;
-		ple->le = IPV6_MAX_BITLEN;
-		break;
-	}
-
-	return NB_OK;
-}
-
-static int lib_prefix_list_entry_any_destroy(struct nb_cb_destroy_args *args)
-{
-	struct prefix_list_entry *ple;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ple = nb_running_get_entry(args->dnode, NULL, true);
-
-	/* Start prefix entry update procedure. */
-	prefix_list_entry_update_start(ple);
-
-	/* any filled the prefix and the lengths too */
-	prefix_list_entry_set_empty(ple);
-
-	return NB_OK;
-}
-
-/* clang-format off */
-static int filter_validate_candidate(const struct nb_config *candidate,
-				     const struct nb_config_cbs *changes, char *errmsg,
-				     size_t errmsg_len);
-
-const struct frr_yang_module_info frr_filter_info = {
-	.name = "frr-filter",
-	.validate_candidate = filter_validate_candidate,
-	.nodes = {
-		{
-			.xpath = "/frr-filter:lib/access-list",
-			.cbs = {
-				.create = lib_access_list_create,
-				.destroy = lib_access_list_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/remark",
-			.cbs = {
-				.modify = lib_access_list_remark_modify,
-				.destroy = lib_access_list_remark_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry",
-			.cbs = {
-				.create = lib_access_list_entry_create,
-				.destroy = lib_access_list_entry_destroy,
-				.apply_finish = lib_access_list_entry_apply_finish,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/action",
-			.cbs = {
-				.modify = lib_access_list_entry_action_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv4-prefix",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv4_prefix_modify,
-				.destroy = lib_access_list_entry_ipv4_prefix_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv4-exact-match",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv4_exact_match_modify,
-				.destroy = lib_access_list_entry_ipv4_exact_match_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/host",
-			.cbs = {
-				.modify = lib_access_list_entry_host_modify,
-				.destroy = lib_access_list_entry_host_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/network",
-			.cbs = {
-				.create = lib_access_list_entry_network_create,
-				.destroy = lib_access_list_entry_network_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/network/address",
-			.cbs = {
-				.modify = lib_access_list_entry_network_address_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/network/mask",
-			.cbs = {
-				.modify = lib_access_list_entry_network_mask_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/source-any",
-			.cbs = {
-				.create = lib_access_list_entry_source_any_create,
-				.destroy = lib_access_list_entry_source_any_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/destination-host",
-			.cbs = {
-				.modify = lib_access_list_entry_destination_host_modify,
-				.destroy = lib_access_list_entry_destination_host_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/destination-network",
-			.cbs = {
-				.create = lib_access_list_entry_destination_network_create,
-				.destroy = lib_access_list_entry_destination_network_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/destination-network/address",
-			.cbs = {
-				.modify = lib_access_list_entry_destination_network_address_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/destination-network/mask",
-			.cbs = {
-				.modify = lib_access_list_entry_destination_network_mask_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/destination-any",
-			.cbs = {
-				.create = lib_access_list_entry_destination_any_create,
-				.destroy = lib_access_list_entry_destination_any_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-prefix",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv4_prefix_modify,
-				.destroy = lib_access_list_entry_ipv4_prefix_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-exact-match",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv4_exact_match_modify,
-				.destroy = lib_access_list_entry_ipv4_exact_match_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-host",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv6_host_modify,
-				.destroy = lib_access_list_entry_ipv6_host_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-network",
-			.cbs = {
-				.create = lib_access_list_entry_ipv6_network_create,
-				.destroy = lib_access_list_entry_ipv6_network_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-network/address",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv6_network_address_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-network/mask",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv6_network_mask_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-source-any",
-			.cbs = {
-				.create = lib_access_list_entry_ipv6_source_any_create,
-				.destroy = lib_access_list_entry_ipv6_source_any_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-destination-host",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv6_destination_host_modify,
-				.destroy = lib_access_list_entry_ipv6_destination_host_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-destination-network",
-			.cbs = {
-				.create = lib_access_list_entry_ipv6_destination_network_create,
-				.destroy = lib_access_list_entry_ipv6_destination_network_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-destination-network/address",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv6_destination_network_address_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-destination-network/mask",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv6_destination_network_mask_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/ipv6-destination-any",
-			.cbs = {
-				.create = lib_access_list_entry_ipv6_destination_any_create,
-				.destroy = lib_access_list_entry_ipv6_destination_any_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/mac",
-			.cbs = {
-				.modify = lib_access_list_entry_ipv4_prefix_modify,
-				.destroy = lib_access_list_entry_ipv4_prefix_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry/any",
-			.cbs = {
-				.create = lib_access_list_entry_any_create,
-				.destroy = lib_access_list_entry_any_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list",
-			.cbs = {
-				.create = lib_prefix_list_create,
-				.destroy = lib_prefix_list_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/remark",
-			.cbs = {
-				.modify = lib_prefix_list_remark_modify,
-				.destroy = lib_prefix_list_remark_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry",
-			.cbs = {
-				.create = lib_prefix_list_entry_create,
-				.destroy = lib_prefix_list_entry_destroy,
-				.apply_finish = lib_prefix_list_entry_apply_finish,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/action",
-			.cbs = {
-				.modify = lib_prefix_list_entry_action_modify,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/ipv4-prefix",
-			.cbs = {
-				.modify = lib_prefix_list_entry_ipv4_prefix_modify,
-				.destroy = lib_prefix_list_entry_ipv4_prefix_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/ipv4-prefix-length-greater-or-equal",
-			.cbs = {
-				.modify = lib_prefix_list_entry_ipv4_prefix_length_greater_or_equal_modify,
-				.destroy = lib_prefix_list_entry_ipv4_prefix_length_greater_or_equal_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/ipv4-prefix-length-lesser-or-equal",
-			.cbs = {
-				.modify = lib_prefix_list_entry_ipv4_prefix_length_lesser_or_equal_modify,
-				.destroy = lib_prefix_list_entry_ipv4_prefix_length_lesser_or_equal_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/ipv6-prefix",
-			.cbs = {
-				.modify = lib_prefix_list_entry_ipv6_prefix_modify,
-				.destroy = lib_prefix_list_entry_ipv6_prefix_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/ipv6-prefix-length-greater-or-equal",
-			.cbs = {
-				.modify = lib_prefix_list_entry_ipv6_prefix_length_greater_or_equal_modify,
-				.destroy = lib_prefix_list_entry_ipv6_prefix_length_greater_or_equal_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/ipv6-prefix-length-lesser-or-equal",
-			.cbs = {
-				.modify = lib_prefix_list_entry_ipv6_prefix_length_lesser_or_equal_modify,
-				.destroy = lib_prefix_list_entry_ipv6_prefix_length_lesser_or_equal_destroy,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry/any",
-			.cbs = {
-				.create = lib_prefix_list_entry_any_create,
-				.destroy = lib_prefix_list_entry_any_destroy,
-			}
-		},
-		{
-			.xpath = NULL,
-		},
-	}
-};
 
 /* The first finding of filter_rules_check_list(), with its entry. */
 struct filter_first_finding {
@@ -1773,33 +263,16 @@ static void filter_first_finding(const struct lyd_node *entry, const char *findi
 
 /*
  * The access-list or prefix-list of the candidate that the change cb is
- * in, NULL for a change above the lists or of a list that goes. A change
- * that deletes a node gives the node of the running tree: its list is
- * found in the candidate by its keys.
+ * in, NULL for a change above the lists or of a list that goes.
  */
 static const struct lyd_node *filter_changed_list(const struct nb_config *candidate,
 						  const struct nb_config_cb *cb)
 {
-	const struct lyd_node *list = cb->dnode, *top;
-	struct lyd_node *match = NULL;
+	struct policy_change change;
 
-	if (!list || !lyd_parent(list))
+	if (!policy_change_get(cb, candidate->dnode, "frr-filter", &change) || change.gone)
 		return NULL;
-	while (lyd_parent(lyd_parent(list)))
-		list = lyd_parent(list);
-	if (strcmp(list->schema->module->name, "frr-filter") ||
-	    (strcmp(list->schema->name, "access-list") && strcmp(list->schema->name, "prefix-list")))
-		return NULL;
-	if (cb->operation != NB_CB_DESTROY)
-		return list;
-	if (list == cb->dnode || !candidate->dnode)
-		return NULL;
-	LY_LIST_FOR (lyd_first_sibling(candidate->dnode), top)
-		if (top->schema == lyd_parent(list)->schema)
-			break;
-	if (!top || lyd_find_sibling_first(lyd_child(top), list, &match))
-		return NULL;
-	return match;
+	return change.policy;
 }
 
 /*
@@ -1835,6 +308,18 @@ static int filter_validate_candidate(const struct nb_config *candidate,
 	ly_set_free(lists, NULL);
 	return first.found ? NB_ERR_VALIDATION : NB_OK;
 }
+
+const struct frr_yang_module_info frr_filter_info = {
+	.name = "frr-filter",
+	.ignore_cfg_cbs = true,
+	.validate_candidate = filter_validate_candidate,
+	.apply_ahead = filter_apply_ahead,
+	.nodes = {
+		{
+			.xpath = NULL,
+		},
+	},
+};
 
 const struct frr_yang_module_info frr_filter_cli_info = {
 	.name = "frr-filter",

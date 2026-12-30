@@ -2573,7 +2573,7 @@ static void type5_settle(struct type5_ask *ask, bool wanted)
 static bool type5_map_denies(void *arg)
 {
 	struct type5_ask *ask = arg;
-	struct route_map *map = ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST].map;
+	struct route_map *map = bgp_rmap_map(&ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST]);
 	struct bgp_path_info_extra_type5 made = { .from_path = ask->source != NULL };
 	struct bgp_path_info_extra_evpn evpn = {};
 	struct bgp_path_info_extra tmp_pie;
@@ -2668,7 +2668,7 @@ static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *des
 			    struct bgp_path_info *only, bool setting,
 			    const struct bgp_path_info *mark_taken)
 {
-	bool map = bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST].map;
+	bool map = bgp_rmap_map(&bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST]);
 	struct bgp *bgp_evpn = bgp_evpn_tenant_transport(bgp_vrf);
 	struct bgp_evpn_type5_facts family, facts;
 	struct bgp_path_info *pi;

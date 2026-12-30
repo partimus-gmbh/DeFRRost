@@ -195,7 +195,7 @@ static void suppress_map_case(void)
 	assert(dest);
 	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
 	bgp_dest_unlock_node(dest);
-	assert(aggregate && aggregate->suppress_map == map);
+	assert(aggregate && bgp_rmap_map(&aggregate->suppress_map) == map);
 
 	before = empty->refcnt;
 	assert(bgp_aggregate_route(bgp, &aggr, AFI_IP, SAFI_UNICAST, aggregate));
@@ -256,8 +256,7 @@ static void upa_announce_case(void)
 	conf.max_packet_size = BGP_STANDARD_MESSAGE_MAX_PACKET_SIZE;
 	SET_FLAG(conf.cap, PEER_CAP_AS4_ADV | PEER_CAP_AS4_RCV);
 	SET_FLAG(conf.af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_UPA | PEER_FLAG_SEND_EXT_COMMUNITY);
-	conf.filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT].name = (char *)"UPA-OUT";
-	conf.filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT].map = map;
+	bgp_rmap_bind(&conf.filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT], "UPA-OUT");
 	assert(inet_pton(AF_INET, "203.0.113.9", &conf.nexthop.v4) == 1);
 	from = conf;
 	from.connection = &from_connection;
@@ -314,6 +313,7 @@ static void upa_announce_case(void)
 	bgp_dest_set_bgp_path_info(dest, NULL);
 	bgp_dest_unlock_node(dest);
 	bgp_attr_unintern(&stored);
+	bgp_rmap_bind(&conf.filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT], NULL);
 	route_map_delete(map);
 }
 

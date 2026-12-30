@@ -791,51 +791,27 @@ static int ospf_abr_nexthops_belong_to_area(struct ospf_route * or,
 }
 
 /*
- * An area filter whose list is absent denies every prefix
- * (access_list_apply() and prefix_list_apply() of NULL): the list may not
- * have arrived yet, and once it does its hook makes the ABR run again
- * (ospf_filter_update(), ospf_prefix_list_update()).
+ * An area filter whose list nothing defines denies every prefix: the list
+ * may not have arrived yet, and once it does its hook makes the ABR run
+ * again (ospf_filter_update(), ospf_prefix_list_update()).
  */
 static int ospf_abr_should_accept(struct prefix_ipv4 *p, struct ospf_area *area)
 {
-	if (IMPORT_NAME(area)) {
-		if (IMPORT_LIST(area) == NULL)
-			IMPORT_LIST(area) =
-				access_list_lookup(AFI_IP, IMPORT_NAME(area));
-
-		if (access_list_apply(IMPORT_LIST(area), p) == FILTER_DENY)
-			return 0;
-	}
-
-	return 1;
+	return !area->import_list || access_list_apply(area->import_list, p) != FILTER_DENY;
 }
 
 static int ospf_abr_plist_in_check(struct ospf_area *area,
 				   struct ospf_route * or,
 				   struct prefix_ipv4 *p)
 {
-	if (PREFIX_NAME_IN(area)) {
-		if (PREFIX_LIST_IN(area) == NULL)
-			PREFIX_LIST_IN(area) = prefix_list_lookup(
-				AFI_IP, PREFIX_NAME_IN(area));
-		if (prefix_list_apply(PREFIX_LIST_IN(area), p) != PREFIX_PERMIT)
-			return 0;
-	}
-	return 1;
+	return !area->plist_in || prefix_list_apply(area->plist_in, p) == PREFIX_PERMIT;
 }
 
 static int ospf_abr_plist_out_check(struct ospf_area *area,
 				    struct ospf_route * or,
 				    struct prefix_ipv4 *p)
 {
-	if (PREFIX_NAME_OUT(area)) {
-		if (PREFIX_LIST_OUT(area) == NULL)
-			PREFIX_LIST_OUT(area) = prefix_list_lookup(
-				AFI_IP, PREFIX_NAME_OUT(area));
-		if (prefix_list_apply(PREFIX_LIST_OUT(area), p) != PREFIX_PERMIT)
-			return 0;
-	}
-	return 1;
+	return !area->plist_out || prefix_list_apply(area->plist_out, p) == PREFIX_PERMIT;
 }
 
 static void ospf_abr_announce_network(struct ospf *ospf, struct prefix_ipv4 *p,
@@ -920,16 +896,7 @@ static int ospf_abr_should_announce(struct ospf *ospf, struct prefix_ipv4 *p,
 
 	assert(area);
 
-	if (EXPORT_NAME(area)) {
-		if (EXPORT_LIST(area) == NULL)
-			EXPORT_LIST(area) =
-				access_list_lookup(AFI_IP, EXPORT_NAME(area));
-
-		if (access_list_apply(EXPORT_LIST(area), p) == FILTER_DENY)
-			return 0;
-	}
-
-	return 1;
+	return !area->export_list || access_list_apply(area->export_list, p) != FILTER_DENY;
 }
 
 static void ospf_abr_process_nssa_translates(struct ospf *ospf)

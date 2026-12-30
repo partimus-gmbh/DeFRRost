@@ -58,7 +58,16 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_route_map_info,
 };
 
+static const struct frr_yang_module_info *const *modules_run = modules;
+static size_t modules_count = array_size(modules);
+
 static char refusal[1024];
+
+void model_process_modules_set(const struct frr_yang_module_info *const with[], size_t count)
+{
+	modules_run = with;
+	modules_count = count;
+}
 
 /*
  * The end of a commit: after the callbacks of the libraries, inside the
@@ -92,7 +101,7 @@ void model_process_startup(void)
 	vty_init(master, false);
 	lib_cmd_init();
 	debug_init();
-	nb_init(master, modules, array_size(modules), false);
+	nb_init(master, modules_run, modules_count, false);
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	bgp_option_set(BGP_OPT_NO_ZEBRA);
@@ -131,7 +140,7 @@ void model_process_shutdown(void)
 	prefix_list_add_hook(NULL);
 	prefix_list_delete_hook(NULL);
 	prefix_list_reset();
-	community_list_terminate(bgp_clist);
+	community_list_terminate();
 	vrf_terminate();
 	bgp_zebra_destroy();
 

@@ -172,8 +172,8 @@ struct ospf6_interface {
 	/* last hello sent */
 	struct timeval last_hello;
 
-	/* prefix-list name to filter connected prefix */
-	char *plist_name;
+	/* prefix-list to filter connected prefix, held, also while nothing defines it */
+	struct prefix_list *plist;
 
 	/* BFD information */
 	struct {

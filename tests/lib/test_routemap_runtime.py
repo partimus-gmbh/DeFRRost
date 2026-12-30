@@ -10,12 +10,12 @@ class TestRoutemapRuntime(frrtest.TestMultiOut):
 
 
 CASES = [
-    "runtime: a clause whose hook is registered without its rule is refused in VALIDATE",
-    "runtime: a clause whose hook is not registered is accepted and ignored",
+    "runtime: an own clause without its rule is refused in VALIDATE",
+    "runtime: a clause of another daemon is accepted and ignored",
     "runtime: the clause is taken once the rule is installed",
     "runtime: a value the rule does not compile is refused in VALIDATE, another taken",
-    "runtime: set sr-te color is handed to the sr-te hook, not to set_tag's",
-    "runtime: its removal is handed to the sr-te hook, not to set_tag's",
+    "runtime: set sr-te color has its rule and value",
+    "runtime: its removal leaves no rule",
 ]
 
 for case in CASES:

@@ -173,7 +173,6 @@ static struct pim_instance *pim_instance_init(struct vrf *vrf)
 	pim_autorp_init(pim);
 #endif
 
-	pim_filter_ref_init(&pim->join_filter);
 
 	return pim;
 }

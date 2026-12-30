@@ -2507,23 +2507,31 @@ void nb_candidate_commit_abort(struct nb_transaction *transaction, char *errmsg,
 	nb_transaction_free(transaction);
 }
 
+static void nb_transaction_apply_ahead(const struct nb_transaction *transaction)
+{
+	struct yang_module *module;
+
+	RB_FOREACH (module, yang_modules, &yang_modules)
+		if (module->frr_info && module->frr_info->apply_ahead &&
+		    nb_changes_touch_module(&transaction->changes, module->info,
+					    module->frr_info->validate_on))
+			module->frr_info->apply_ahead(&transaction->changes,
+						      transaction->config->dnode);
+}
+
 void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
 {
 	struct nb_transaction_applied_args args = {};
-	int err;
 
 	/* the hooks of route-maps and lists wait for the whole transaction */
 	policy_hold_begin();
 	hook_call(nb_transaction_apply_begin);
-	err = nb_transaction_process(NB_EV_APPLY, transaction, errmsg, errmsg_len);
-	if (err != NB_OK) {
-		flog_warn(EC_LIB_NB_CB_CONFIG_APPLY, "%s: failed to apply transaction: %s",
-			  __func__, errmsg);
-		hook_call(nb_transaction_apply_end);
-		policy_hold_end(&transaction->changes, running_config->dnode);
-		return;
-	}
-
+	nb_transaction_apply_ahead(transaction);
+	/*
+	 * An apply is not refused any more: a callback that reports an error is
+	 * logged and the others run, the new tree becomes the running one.
+	 */
+	(void)nb_transaction_process(NB_EV_APPLY, transaction, errmsg, errmsg_len);
 	nb_transaction_apply_finish(transaction, errmsg, errmsg_len);
 
 	args.context = &transaction->context;

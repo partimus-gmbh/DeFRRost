@@ -23,14 +23,14 @@
 
 static inline void family_prefix_list(afi_t afi, const char *name, const char *text)
 {
+	struct prefix_list *plist = prefix_list_get(afi, 0, name);
 	struct prefix_list_entry *ple = prefix_list_entry_new();
 
-	ple->pl = prefix_list_get(afi, 0, name);
 	ple->seq = 5;
 	ple->type = PREFIX_PERMIT;
 	assert(str2prefix(text, &ple->prefix));
 	ple->le = afi == AFI_IP ? IPV4_MAX_BITLEN : IPV6_MAX_BITLEN;
-	prefix_list_entry_update_finish(ple);
+	policy_object_edit(&plist->obj, NULL, ple);
 }
 
 /* A list with one permit of an address and a wildcard mask. */
@@ -40,7 +40,6 @@ static inline void family_wildcard_list(afi_t afi, const char *name, const char 
 	struct access_list *list = access_list_get(afi, name);
 	struct filter *filter = filter_new();
 
-	filter->acl = list;
 	filter->type = FILTER_PERMIT;
 	filter->seq = 5;
 	filter->cisco = 1;
@@ -52,7 +51,7 @@ static inline void family_wildcard_list(afi_t afi, const char *name, const char 
 		assert(inet_pton(AF_INET6, address, &filter->u.cfilter.addr6) == 1);
 		assert(inet_pton(AF_INET6, mask, &filter->u.cfilter.addr6_mask) == 1);
 	}
-	access_list_filter_add(list, filter);
+	policy_object_edit(&list->obj, NULL, filter);
 }
 
 static inline void family_lists(void)

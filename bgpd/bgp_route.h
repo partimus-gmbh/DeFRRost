@@ -567,10 +567,7 @@ struct bgp_static {
 	uint32_t atomic;
 
 	/* BGP redistribute route-map.  */
-	struct {
-		char *name;
-		struct route_map *map;
-	} rmap;
+	struct bgp_rmap rmap;
 
 	/* Route Distinguisher */
 	struct prefix_rd prd;
@@ -614,10 +611,7 @@ struct bgp_aggregate {
 	bool match_med;
 
 	/* Route-map for aggregated route. */
-	struct {
-		char *name;
-		struct route_map *map;
-	} rmap;
+	struct bgp_rmap rmap;
 
 	/* More-specific active routes contributing to this aggregate,
 	 * excluding aggregate routes (sub_type == BGP_ROUTE_AGGREGATE).
@@ -674,10 +668,8 @@ struct bgp_aggregate {
 	(((aggregate)->match_med && !(aggregate)->med_mismatched)              \
 	 || !(aggregate)->match_med)
 
-	/** Suppress map route map name (`NULL` when disabled). */
-	char *suppress_map_name;
-	/** Suppress map route map pointer. */
-	struct route_map *suppress_map;
+	/** Suppress map (no name when disabled). */
+	struct bgp_rmap suppress_map;
 
 	/* UPA (Unreachable Prefix Announcement) state for this aggregate.
 	 *
@@ -726,35 +718,35 @@ struct bgp_aggregate {
 	 || CHECK_FLAG((BI)->flags, BGP_PATH_UNUSEABLE))
 
 #define DISTRIBUTE_IN_NAME(F)   ((F)->dlist[FILTER_IN].name)
-#define DISTRIBUTE_IN(F)        ((F)->dlist[FILTER_IN].alist)
+#define DISTRIBUTE_IN(F)	bgp_dlist_list(&(F)->dlist[FILTER_IN])
 #define DISTRIBUTE_OUT_NAME(F)  ((F)->dlist[FILTER_OUT].name)
-#define DISTRIBUTE_OUT(F)       ((F)->dlist[FILTER_OUT].alist)
+#define DISTRIBUTE_OUT(F)	bgp_dlist_list(&(F)->dlist[FILTER_OUT])
 
 #define PREFIX_LIST_IN_NAME(F)  ((F)->plist[FILTER_IN].name)
-#define PREFIX_LIST_IN(F)       ((F)->plist[FILTER_IN].plist)
+#define PREFIX_LIST_IN(F)	bgp_plist_list(&(F)->plist[FILTER_IN])
 #define PREFIX_LIST_OUT_NAME(F) ((F)->plist[FILTER_OUT].name)
-#define PREFIX_LIST_OUT(F)      ((F)->plist[FILTER_OUT].plist)
+#define PREFIX_LIST_OUT(F)	bgp_plist_list(&(F)->plist[FILTER_OUT])
 
 #define FILTER_LIST_IN_NAME(F)  ((F)->aslist[FILTER_IN].name)
-#define FILTER_LIST_IN(F)       ((F)->aslist[FILTER_IN].aslist)
+#define FILTER_LIST_IN(F)	bgp_aslist_list(&(F)->aslist[FILTER_IN])
 #define FILTER_LIST_OUT_NAME(F) ((F)->aslist[FILTER_OUT].name)
-#define FILTER_LIST_OUT(F)      ((F)->aslist[FILTER_OUT].aslist)
+#define FILTER_LIST_OUT(F)	bgp_aslist_list(&(F)->aslist[FILTER_OUT])
 
 #define ROUTE_MAP_IN_NAME(F)    ((F)->map[RMAP_IN].name)
-#define ROUTE_MAP_IN(F)         ((F)->map[RMAP_IN].map)
+#define ROUTE_MAP_IN(F)		bgp_rmap_map(&(F)->map[RMAP_IN])
 #define ROUTE_MAP_OUT_NAME(F)   ((F)->map[RMAP_OUT].name)
-#define ROUTE_MAP_OUT(F)        ((F)->map[RMAP_OUT].map)
+#define ROUTE_MAP_OUT(F)	bgp_rmap_map(&(F)->map[RMAP_OUT])
 
 #define UNSUPPRESS_MAP_NAME(F)  ((F)->usmap.name)
-#define UNSUPPRESS_MAP(F)       ((F)->usmap.map)
+#define UNSUPPRESS_MAP(F)	bgp_rmap_map(&(F)->usmap)
 
-#define ADVERTISE_MAP_NAME(F)	((F)->advmap.aname)
-#define ADVERTISE_MAP(F)	((F)->advmap.amap)
+#define ADVERTISE_MAP_NAME(F) ((F)->advmap.amap.name)
+#define ADVERTISE_MAP(F)      bgp_rmap_map(&(F)->advmap.amap)
 
 #define ADVERTISE_CONDITION(F)	((F)->advmap.condition)
 
-#define CONDITION_MAP_NAME(F)	((F)->advmap.cname)
-#define CONDITION_MAP(F)	((F)->advmap.cmap)
+#define CONDITION_MAP_NAME(F) ((F)->advmap.cmap.name)
+#define CONDITION_MAP(F)      bgp_rmap_map(&(F)->advmap.cmap)
 
 /* path PREFIX (addpath rxid NUMBER) */
 #define PATH_ADDPATH_STR_BUFFER PREFIX2STR_BUFFER + 32
@@ -1240,8 +1232,8 @@ struct bgp_distance {
 	/* Distance value for the IP source prefix. */
 	uint8_t distance;
 
-	/* Name of the access-list to be matched. */
-	char *access_list;
+	/* the routes that it is for, every one while none is configured */
+	struct bgp_dlist access_list;
 };
 
 extern struct bgp_distance *bgp_distance_new(void);

@@ -13,6 +13,7 @@
 #include "prefix.h"
 #include "zclient.h"
 #include "plist.h"
+#include "routemap.h"
 #include "hash.h"
 #include "nexthop.h"
 #include "vrf.h"
@@ -274,13 +275,13 @@ static void igmp_show_ifp_state_json(json_object *json_row, struct pim_interface
 	json_object_boolean_add(json_row, "immediateLeave", pim_ifp->gmp_immediate_leave);
 	json_object_boolean_add(json_row, "requireRouterAlert", pim_ifp->gmp_require_ra);
 
-	if (pim_ifp->gm_proxy_filter.rmapname)
+	if (pim_ifp->gm_proxy_filter.rmap)
 		json_object_string_add(json_row, "proxyRouteMap",
-				       pim_ifp->gm_proxy_filter.rmapname);
-	if (pim_ifp->gmp_filter.rmapname)
-		json_object_string_add(json_row, "routeMap", pim_ifp->gmp_filter.rmapname);
-	if (pim_ifp->gmp_filter.alistname)
-		json_object_string_add(json_row, "accessList", pim_ifp->gmp_filter.alistname);
+				       pim_ifp->gm_proxy_filter.rmap->name);
+	if (pim_ifp->gmp_filter.rmap)
+		json_object_string_add(json_row, "routeMap", pim_ifp->gmp_filter.rmap->name);
+	if (pim_ifp->gmp_filter.alist)
+		json_object_string_add(json_row, "accessList", pim_ifp->gmp_filter.alist->name);
 
 	if (pim_ifp->gm_source_limit != UINT32_MAX)
 		json_object_int_add(json_row, "maxSources", pim_ifp->gm_source_limit);
@@ -307,11 +308,11 @@ static void igmp_show_ifp_state(struct vty *vty, struct pim_interface *pim_ifp)
 	vty_out(vty, "Enabled              : %s\n", pim_ifp->gm_enable ? "yes" : "no");
 	vty_out(vty, "Proxy                : %s\n", pim_ifp->gm_proxy ? "yes" : "no");
 	vty_out(vty, "Proxy route-map      : %s\n",
-		pim_ifp->gm_proxy_filter.rmapname ? pim_ifp->gm_proxy_filter.rmapname : "none");
+		pim_ifp->gm_proxy_filter.rmap ? pim_ifp->gm_proxy_filter.rmap->name : "none");
 	vty_out(vty, "Route-map            : %s\n",
-		pim_ifp->gmp_filter.rmapname ? pim_ifp->gmp_filter.rmapname : "none");
+		pim_ifp->gmp_filter.rmap ? pim_ifp->gmp_filter.rmap->name : "none");
 	vty_out(vty, "Access-list          : %s\n",
-		pim_ifp->gmp_filter.alistname ? pim_ifp->gmp_filter.alistname : "none");
+		pim_ifp->gmp_filter.alist ? pim_ifp->gmp_filter.alist->name : "none");
 	vty_out(vty, "Immediate leave      : %s\n", pim_ifp->gmp_immediate_leave ? "yes" : "no");
 	vty_out(vty, "Require router-alert : %s\n", pim_ifp->gmp_require_ra ? "yes" : "no");
 	if (pim_ifp->gm_source_limit != UINT32_MAX)

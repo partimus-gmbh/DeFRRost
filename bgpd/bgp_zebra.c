@@ -1036,7 +1036,7 @@ static bool bgp_zebra_nhg_table_map_permits(struct bgp *bgp, afi_t afi, safi_t s
 
 	bgp_attr_dup_into(&local_attr, path->attr);
 	bgp_path_info_copy_for_eval(&local_info, path, &local_attr);
-	if (!bgp_table_map_apply(bgp->table_map[afi][safi].map, p, &local_info))
+	if (!bgp_table_map_apply(bgp_rmap_map(&bgp->table_map[afi][safi]), p, &local_info))
 		return false;
 
 	if (metric)
@@ -1556,8 +1556,8 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 			   apply doesn't modify the BGP route info. */
 			bgp_attr_dup_into(&local_attr, mpinfo->attr);
 			bgp_path_info_attr_init(mpinfo_cp, &local_attr);
-			if (!bgp_table_map_apply(bgp->table_map[afi][safi].map,
-						 p, mpinfo_cp))
+			if (!bgp_table_map_apply(bgp_rmap_map(&bgp->table_map[afi][safi]), p,
+						 mpinfo_cp))
 				continue;
 
 			/* metric/tag is only allowed to be
@@ -2826,20 +2826,12 @@ int bgp_redistribute_resend(struct bgp *bgp, afi_t afi, int type,
 }
 
 /* Redistribute with route-map specification.  */
-bool bgp_redistribute_rmap_set(struct bgp_redist *red, const char *name,
-			       struct route_map *route_map)
+bool bgp_redistribute_rmap_set(struct bgp_redist *red, const char *name)
 {
 	if (red->rmap.name && (strcmp(red->rmap.name, name) == 0))
 		return false;
 
-	XFREE(MTYPE_ROUTE_MAP_NAME, red->rmap.name);
-	/* Decrement the count for existing routemap and
-	 * increment the count for new route map.
-	 */
-	route_map_counter_decrement(red->rmap.map);
-	red->rmap.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
-	red->rmap.map = route_map;
-	route_map_counter_increment(red->rmap.map);
+	bgp_rmap_bind(&red->rmap, name);
 
 	return true;
 }
@@ -2850,9 +2842,7 @@ bool bgp_redistribute_rmap_unset(struct bgp_redist *red)
 	if (!red->rmap.name)
 		return false;
 
-	XFREE(MTYPE_ROUTE_MAP_NAME, red->rmap.name);
-	route_map_counter_decrement(red->rmap.map);
-	red->rmap.map = NULL;
+	bgp_rmap_bind(&red->rmap, NULL);
 
 	return true;
 }
@@ -2978,9 +2968,7 @@ static void _bgp_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
 	bgp_redistribute_unreg(bgp, afi, type, instance);
 
 	/* Unset route-map. */
-	XFREE(MTYPE_ROUTE_MAP_NAME, red->rmap.name);
-	route_map_counter_decrement(red->rmap.map);
-	red->rmap.map = NULL;
+	bgp_rmap_bind(&red->rmap, NULL);
 
 	/* Unset metric. */
 	red->redist_metric_flag = 0;

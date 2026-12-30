@@ -10,7 +10,7 @@ class TestBgpRoutemapClauses(frrtest.TestMultiOut):
 
 
 CASES = [
-    "bgpd: every row of bgpd has its rule and hook, no other row has its hook",
+    "bgpd: every row of bgpd has its rule",
     "bgpd: every rule bgpd installs is the rule of a row of bgpd",
     "bgpd: every set clause that names an object declares its dependency in its rule",
     "bgpd: a declared dependency is the object the value names, of the row's kind",

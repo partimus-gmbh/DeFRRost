@@ -65,8 +65,8 @@ enum spf_prefix_priority {
 	SPF_PREFIX_PRIO_MAX,
 };
 
+/* The access-lists of one name, held also while nothing defines them, NULL for none. */
 struct spf_prefix_priority_acl {
-	char *name;
 	struct access_list *list_v4;
 	struct access_list *list_v6;
 };

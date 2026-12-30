@@ -1056,13 +1056,12 @@ static void policy_set(uint8_t to)
 		return;
 	if (ROUTE_MAP_IN(filter)) {
 		route_map_delete(ROUTE_MAP_IN(filter));
-		ROUTE_MAP_IN(filter) = NULL;
-		XFREE(MTYPE_BGP_FILTER_NAME, ROUTE_MAP_IN_NAME(filter));
+		bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
 	}
 	if (to != NO_POLICY) {
-		ROUTE_MAP_IN(filter) = route_map_get(name);
-		/* a commit frees it */
-		ROUTE_MAP_IN_NAME(filter) = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
+		route_map_get(name);
+		/* a commit ends it */
+		bgp_rmap_bind(&filter->map[RMAP_IN], name);
 		index = route_map_index_get(ROUTE_MAP_IN(filter),
 					    to == REFUSES ? RMAP_DENY : RMAP_PERMIT, 10);
 		if (to == SETS_MAC)
