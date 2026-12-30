@@ -135,8 +135,21 @@ static int run_case(const struct tcase *tc)
 	return rc;
 }
 
+/* The octets that say it in bytes a second are four. */
+static const struct {
+	const char *description;
+	uint64_t bw;
+	uint32_t octets;
+} whole_numbers[] = {
+	{ "10 Gbps as a whole number", 1250000000, 1250000000 },
+	{ "the largest whole number", UINT32_MAX, UINT32_MAX },
+	{ "one more saturates", UINT32_MAX + 1ULL, UINT32_MAX },
+	{ "100 Gbps saturates", 12500000000ULL, UINT32_MAX },
+};
+
 int main(int argc, char **argv)
 {
+	struct ecommunity_val value;
 	int failures = 0;
 
 	ecommunity_init();
@@ -183,6 +196,18 @@ int main(int argc, char **argv)
 			failures++;
 	}
 
-	printf("\n%d of %zu cases failed\n", failures, array_size(tcases));
+	for (size_t i = 0; i < array_size(whole_numbers); i++) {
+		uint32_t octets;
+
+		encode_lb_extcomm(65000, whole_numbers[i].bw, false, &value, true);
+		memcpy(&octets, value.val + 4, sizeof(octets));
+		if (ntohl(octets) != whole_numbers[i].octets)
+			failures++;
+		printf("[%-8s] %s ... %s\n", kind2str[BOUNDARY], whole_numbers[i].description,
+		       ntohl(octets) == whole_numbers[i].octets ? "OK" : "failed");
+	}
+
+	printf("\n%d of %zu cases failed\n", failures,
+	       array_size(tcases) + array_size(whole_numbers));
 	return failures ? 1 : 0;
 }
