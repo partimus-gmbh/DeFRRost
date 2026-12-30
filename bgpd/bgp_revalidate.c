@@ -89,7 +89,8 @@ void bgp_revalidate_end(struct bgp *bgp)
 			bgp_revalidate_free(&bgp->revalidate[afi][safi]);
 }
 
-struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path)
+/* The instance whose RPKI validator answers for path: the one its peer belongs to. */
+static struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path)
 {
 	return path->peer->bgp;
 }
