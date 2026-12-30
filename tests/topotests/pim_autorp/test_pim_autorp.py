@@ -703,6 +703,47 @@ def test_pim_autorp_discovery_disable_purge_rp(request):
     )
 
 
+def test_pim_autorp_candidate_group_removed(request):
+    """
+    A candidate RP whose group is taken away is announced no more, and the
+    other one of its router is heard as before.
+    """
+    tgen = get_topogen()
+    tc_name = request.node.name
+    write_test_header(tc_name)
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r2, r4 = tgen.gears["r2"], tgen.gears["r4"]
+    stays, goes = "10.0.0.2", "10.0.20.2"
+
+    def learned():
+        "Those of the two candidates that r4 has as RPs"
+        found = r4.vtysh_cmd("show ip pim rp-info json", isjson=True)
+        return [rp for rp in (stays, goes) if rp in found]
+
+    step("A second candidate on r2 beside {}".format(stays))
+    r2.vtysh_cmd("conf\nrouter pim\nautorp announce {} 239.5.0.0/16".format(goes))
+    _, result = topotest.run_and_expect(learned, [stays, goes], count=60, wait=1)
+    assert result == [stays, goes], "r4 has the RPs {}".format(result)
+
+    step("Its group is taken away")
+    r2.vtysh_cmd("conf\nrouter pim\nno autorp announce {} 239.5.0.0/16".format(goes))
+    _, result = topotest.run_and_expect(
+        lambda: goes in learned(), False, count=60, wait=1
+    )
+    assert result is False, "r4 still has the RP {}".format(goes)
+
+    step("The other one stays for longer than its hold time")
+    _, result = topotest.run_and_expect(
+        lambda: stays in learned(), False, count=20, wait=1
+    )
+    assert result is True, "r4 lost the RP {}".format(stays)
+
+    r2.vtysh_cmd("conf\nrouter pim\nno autorp announce {}".format(goes))
+
+
 def test_pim_autorp_discovery_multiple_rp_same(request):
     "Test PIM AutoRP Discovery with multiple RP's for same group prefix"
     tgen = get_topogen()
