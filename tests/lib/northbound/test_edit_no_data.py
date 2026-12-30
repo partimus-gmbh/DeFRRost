@@ -34,6 +34,10 @@ for operation in OPERATIONS[1:]:
     TestNbEditNoData.okfail("nothing in JSON, %s of the root" % operation)
     TestNbEditNoData.okfail("nothing in XML, %s of the root" % operation)
 TestNbEditNoData.okfail("nothing in JSON, create exclusive of the root")
+for operation in OPERATIONS:
+    TestNbEditNoData.okfail("no text, %s of a container" % operation)
+    TestNbEditNoData.okfail("no text, %s of the root" % operation)
+    TestNbEditNoData.okfail("an unknown format, %s of the root" % operation)
 TestNbEditNoData.okfail("the key of the entry alone, create exclusive of a list entry")
 TestNbEditNoData.okfail(
     "the key of the entry and a leaf, create exclusive of a list entry"

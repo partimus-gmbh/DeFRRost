@@ -10,7 +10,8 @@
  * resource in the body of a POST (4.4.1) and of a PUT (4.5): without a node
  * the edit is refused with a message that names its XPath, and the candidate
  * stays as it was. At the root a replace by nothing empties the candidate,
- * a create and a modify by nothing change nothing.
+ * a create and a modify by nothing change nothing. An edit without a text,
+ * and one whose format names no parser, say nothing and are refused there too.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -173,7 +174,7 @@ static bool refused(enum nb_operation op, const char *xpath, LYD_FORMAT format, 
 		      (!named || strstr(errmsg, xpath));
 		if (!one)
 			printf("   %s of '%s' at %s on start %zu: %s%s%s\n", nb_operation_name(op),
-			       data, xpath, s, ret ? "refused, " : "taken",
+			       data ?: "(none)", xpath, s, ret ? "refused, " : "taken",
 			       same ? "" : ", the candidate changed, ", errmsg);
 		ok &= one;
 		free(after);
@@ -241,6 +242,14 @@ int main(int argc, char **argv)
 	}
 	check("nothing in JSON", "the root", NB_OP_CREATE_EXCL,
 	      refused(NB_OP_CREATE_EXCL, "/", LYD_JSON, "{}", true));
+
+	/* no text at all, and a text in a format that no parser of libyang has */
+	for (size_t o = 0; o < array_size(ops); o++) {
+		check("no text", "a container", ops[o], refused(ops[o], A, LYD_JSON, NULL, true));
+		check("no text", "the root", ops[o], refused(ops[o], "/", LYD_JSON, NULL, true));
+		check("an unknown format", "the root", ops[o],
+		      refused(ops[o], "/", (LYD_FORMAT)9, "{\"" M "top\":\"new\"}", false));
+	}
 
 	/* the key that the XPath gives is no node of the data */
 	check("the key of the entry alone", "a list entry", NB_OP_CREATE_EXCL,
