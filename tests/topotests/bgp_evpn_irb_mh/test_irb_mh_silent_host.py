@@ -29,7 +29,6 @@ from lib import topotest
 from lib.topogen import get_topogen
 
 from irb_mh_common import (
-    HM_BOND,
     HM_IP,
     HM_IP6,
     LEAF_MEMBER,
@@ -37,8 +36,10 @@ from irb_mh_common import (
     case_convergence,
     check_es_both,
     expect,
+    hm_announce,
     loss_probe,
     mode1_dataplane,
+    ping,
     set_active,
     start,
     stop,
@@ -172,6 +173,30 @@ def test_the_port_of_the_leaf_goes_down():
         expect(check_es_both, tgen)
 
 
+def test_a_host_answers_while_its_word_is_held():
+    """hm does not answer, and leaf1 holds its word. hm is back in the hold time: leaf1
+    hears it at once, and nobody withdraws hm between the two."""
+    tgen = _tgen()
+
+    def leaf1_holds():
+        said = {ip: words(tgen, ip)["leaf1"] for ip in ADDRESSES}
+        return None if set(said.values()) == {"proxy"} else str(said)
+
+    speaks_once(tgen, "leaf1")
+    answers(tgen, False)
+    try:
+        # the two addresses do not grow old together
+        stays_announced(tgen, AGE + ANSWER, "hm does not answer", leaf1_holds)
+        assert leaf1_holds() is None
+    finally:
+        answers(tgen, True)
+    hm_announce(tgen)
+    expect(ping, tgen.gears["hm"], vip6(100))
+    stays_announced(tgen, HOLD, "hm answers again", lambda: heard_by(tgen, "leaf1"))
+    assert heard_by(tgen, "leaf1") is None
+    stays_announced(tgen, HOLD + ANSWER, "hm has answered")
+
+
 def test_a_host_that_is_gone_is_withdrawn():
     """hm stops to answer. It stays announced for the hold time, by a proxy route, and
     then both leaves withdraw it."""
@@ -192,8 +217,6 @@ def test_a_host_that_is_gone_is_withdrawn():
         assert took > HOLD, "withdrawn after %d s:\n%s" % (took, "\n".join(log))
     finally:
         answers(tgen, True)
-        tgen.gears["hm"].run("ip -6 addr add %s/64 dev %s nodad" % (HM_IP6, HM_BOND))
-        tgen.gears["hm"].run("ip -6 route add default via %s" % vip6(100))
     speaks_once(tgen, "leaf1")
 
 

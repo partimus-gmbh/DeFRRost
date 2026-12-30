@@ -137,10 +137,14 @@ def stays_announced(tgen, seconds, what, until=None):
 
 def answers(tgen, on):
     "hm goes away without a word, or is back without one."
-    tgen.gears["hm"].cmd_raises(
+    hm = tgen.gears["hm"]
+    hm.cmd_raises(
         "ip link set dev %s arp %s && sysctl -qw net.ipv6.conf.%s.disable_ipv6=%d"
         % (HM_BOND, "on" if on else "off", HM_BOND, 0 if on else 1)
     )
+    if on:
+        hm.run("ip -6 addr add %s/64 dev %s nodad" % (HM_IP6, HM_BOND))
+        hm.run("ip -6 route add default via %s" % vip6(100))
 
 
 def restarts_gracefully(leaf):
