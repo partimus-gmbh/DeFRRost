@@ -242,8 +242,8 @@ writes it into the YANG section when it is set.  There is no text command
 and no start option for the profile: the lines ``frr defaults ...`` and
 ``frr version ...`` of older configuration files are unknown commands, and
 an init script setting (``frr_profile`` in ``/etc/frr/daemons``) fails the
-start.  ``tools/bgp-convert`` turns ``frr defaults datacenter`` into the
-leaf and drops ``frr defaults traditional`` and ``frr version``.
+start.  ``frr-convert`` (:ref:`frr-convert`) turns ``frr defaults datacenter``
+into the leaf and drops ``frr defaults traditional`` and ``frr version``.
 
 A change of the profile applies at once to every setting that is not set
 in the configuration: a setting the configuration writes keeps its value,
@@ -337,9 +337,9 @@ map reach these routes as well, a ``set-evpn-gateway-ip-ipv4`` or ``-ipv6`` of i
 which did nothing before, reaches every route it permits.
 
 A stored file with the line ``evpn mh redirect-off`` goes through
-``tools/bgp-convert/convert.py file FILE`` of the FRR source before the
-upgrade, which prints it without the line: no daemon knows the line, and for
-an unknown line ``vtysh`` hands *mgmtd* nothing of the whole file.
+``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
+daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing
+of the whole file.
 
 The same holds for the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
 ``evpn mh es-df-pref`` of an interface.  A node that starts with one of them
@@ -361,13 +361,10 @@ At the interface ``bond1``                            The entry
 
 Two kinds of segments have no place in the list: one with an ESI of all ones,
 which is reserved, and one of an interface whose name is not ASCII.  A file with
-such a segment is refused: the tool prints no configuration, names the line and
+such a segment is refused: the tool writes no configuration, names the line and
 the interface on standard error, and ends with status 1.  Give the segment
-another ESI on all its nodes, or rename the interface, and convert again.  With
-``convert.py file --skip-invalid-segments FILE`` the tool leaves such segments
-out and converts the rest of the file.  It prints a note for each line it
-dropped and the number of segments left out.  The node then starts without
-these segments.
+another ESI on all its nodes, or rename the interface, and convert again.  To
+start the node without the segment, take its lines out of the old file.
 
 What was saved before the upgrade in another way is not converted:
 

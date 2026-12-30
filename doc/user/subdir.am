@@ -14,6 +14,7 @@ user_RSTFILES = \
 	doc/user/extlog.rst \
 	doc/user/fabricd.rst \
 	doc/user/filter.rst \
+	doc/user/frr-convert.rst \
 	doc/user/frr-reload.rst \
 	doc/user/glossary.rst \
 	doc/user/index.rst \

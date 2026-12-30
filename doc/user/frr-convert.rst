@@ -1,0 +1,111 @@
+.. _frr-convert:
+
+*****************************
+Coming From An Older Version
+*****************************
+
+What older versions had as commands is now a part of the YANG section
+at the end of ``frr.conf``: BGP, BFD, static routes, the route-maps and lists,
+the settings of *zebra* for the router and its VRFs, the host's name, the logging
+and the key chains. No daemon knows the old lines any more. A file that has one is
+not loaded, and FRR starts without interfaces, VRFs and services. The old format
+of the routing policy is refused with a line that says so::
+
+   /etc/frr/frr.conf: routing policy in the format before /policy ("frr-route-map:lib" in line 21). Nothing of it was loaded.
+   Convert it with: frr-convert /etc/frr/frr.conf
+
+``frr-convert`` makes the new file. It needs Python, and ``yanglint`` of
+libyang for the check of the file before and after. No daemon has to run. In
+the Debian and the RPM packages it is a part of ``frr-pythontools``.
+
+.. program:: frr-convert
+
+.. code-block:: shell
+
+   frr-convert [--check | --in-place] [--unchecked] [--yang DIR] PATH
+
+``PATH`` is ``frr.conf``, or the directory that it is in.
+
+The Steps
+=========
+
+#. Before the upgrade, keep a copy of ``/etc/frr``. The way back needs it: an
+   older version cannot read the new file.
+#. After the upgrade, look at what the program says::
+
+      frr-convert --check /etc/frr/frr.conf
+
+#. Where it refuses a line, change the line in the old file and run it again.
+#. Write the new file, and let ``vtysh`` read it without applying it::
+
+      frr-convert --in-place /etc/frr/frr.conf
+      vtysh -C
+
+#. Start FRR.
+
+What It Writes
+==============
+
+It never writes over a file that it read.
+
+.. option:: --check
+
+   Write nothing. Say what can be converted and what cannot.
+
+.. option:: --in-place
+
+   The new file gets the name ``frr.conf``. The old one stays beside it as
+   ``frr.conf.before-convert``. Both have the owner and the mode of the old one.
+   Without this option the new file is ``frr.conf.converted`` and the old one
+   keeps its name.
+
+.. option:: --unchecked
+
+   Go on without ``yanglint``.
+
+.. option:: --yang DIR
+
+   The directory of FRR's YANG modules, where it is not the one of the package.
+
+A file with the name of the new or of the kept one is not written over either:
+the program stops and names it. A second run over a converted file changes
+nothing. The exit status is 0 for a file that was converted or that has nothing
+to convert, 1 for one that is refused, and 2 for a wrong call.
+
+What It Refuses
+===============
+
+Only what means the same is converted. Anything else is refused, with the file,
+the number of the line, the line and the reason, and then nothing is written, no
+part of the file alone::
+
+   /etc/frr/frr.conf:6: route-map IN permit 20: route-map IN entry 20: a goto is not converted: write what it does as entries
+
+Examples are ``call`` and ``on-match goto`` of a route-map, a prefix list whose
+order counts, and a static route in a VRF whose name is longer than the kernel
+takes. A line of BGP for the address family ``l2vpn evpn`` is refused too: EVPN
+belongs to the services, see :ref:`evpn`.
+
+A line with ``note:`` is no refusal. It tells of a line that is dropped because
+it did nothing, or of a setting that had to be written because its default is
+another one now.
+
+The Files of the Daemons
+========================
+
+Older versions could keep a file for each daemon, ``zebra.conf``, ``bgpd.conf``
+and so on. They are not read any more. Give the program their directory::
+
+   frr-convert --in-place /etc/frr
+
+It makes one ``frr.conf`` of them and converts that. With ``--in-place`` the
+old files are ``zebra.conf.before-convert`` and so on.
+
+One file is for all daemons. So what two files say about the same thing has to be
+the same: a route-map or a list by its name, the host's name, the log, the
+passwords, the description of an interface. Where they contradict each other the
+program stops and names both lines. The same holds for ``frr.conf`` beside files
+of daemons: each line of them that ``frr.conf`` does not have is named. Which one
+counts is for you to say: change the line, or move the file away. A route-map or
+a list that a daemon's file names and that only another daemon's file has is
+refused as well, because the daemon would use it now.
