@@ -23,12 +23,6 @@ DEFINE_MTYPE_STATIC(LIB, ACCESS_LIST, "Access List");
 DEFINE_MTYPE_STATIC(LIB, ACCESS_LIST_STR, "Access List Str");
 DEFINE_MTYPE_STATIC(LIB, ACCESS_FILTER, "Access Filter");
 
-/* Static structure for mac access_list's master. */
-static struct access_master access_master_mac = {
-	NULL,
-	NULL,
-};
-
 /* Static structure for IPv4 access_list's master. */
 static struct access_master access_master_ipv4 = {
 	NULL,
@@ -55,8 +49,6 @@ static struct access_master *access_master_get(afi_t afi)
 		return &access_master_ipv4;
 	else if (afi == AFI_IP6)
 		return &access_master_ipv6;
-	else if (afi == AFI_L2VPN)
-		return &access_master_mac;
 	return NULL;
 }
 
@@ -507,7 +499,6 @@ void access_list_add_hook(void (*func)(struct access_list *access))
 {
 	access_master_ipv4.add_hook = func;
 	access_master_ipv6.add_hook = func;
-	access_master_mac.add_hook = func;
 }
 
 /* Delete hook function. */
@@ -515,7 +506,6 @@ void access_list_delete_hook(void (*func)(struct access_list *access))
 {
 	access_master_ipv4.delete_hook = func;
 	access_master_ipv6.delete_hook = func;
-	access_master_mac.delete_hook = func;
 }
 
 /* the setters write the hooks of all families */
@@ -819,7 +809,6 @@ static void config_write_access_zebra(struct vty *vty, struct filter *mfilter,
 {
 	struct filter_zebra *filter;
 	struct prefix *p;
-	char buf[BUFSIZ];
 
 	filter = &mfilter->u.zfilter;
 	p = &filter->prefix;
@@ -830,28 +819,11 @@ static void config_write_access_zebra(struct vty *vty, struct filter *mfilter,
 	} else {
 		if (p->prefixlen == 0 && !filter->exact)
 			vty_out(vty, " any");
-		else if (p->family == AF_INET6 || p->family == AF_INET)
-			vty_out(vty, " %pFX%s", p,
-				filter->exact ? " exact-match" : "");
-		else if (p->family == AF_ETHERNET) {
-			if (p->prefixlen == 0)
-				vty_out(vty, " any");
-			else
-				vty_out(vty, " %s",
-					prefix_mac2str(&(p->u.prefix_eth), buf,
-						       sizeof(buf)));
-		}
+		else
+			vty_out(vty, " %pFX%s", p, filter->exact ? " exact-match" : "");
 
 		vty_out(vty, "\n");
 	}
-}
-
-static void access_list_reset_mac(void)
-{
-	struct access_list *access;
-
-	while ((access = access_list_next(AFI_L2VPN, NULL)))
-		access_list_delete(access);
 }
 
 /* Install vty related command. */
@@ -883,7 +855,6 @@ static void access_list_autocomplete(vector comps, struct cmd_token *token)
 {
 	access_list_autocomplete_afi(AFI_IP, comps, token);
 	access_list_autocomplete_afi(AFI_IP6, comps, token);
-	access_list_autocomplete_afi(AFI_L2VPN, comps, token);
 }
 
 static void access_list4_autocomplete(vector comps, struct cmd_token *token)
@@ -935,7 +906,6 @@ void access_list_reset(void)
 {
 	access_list_reset_ipv4();
 	access_list_reset_ipv6();
-	access_list_reset_mac();
 }
 
 void access_list_terminate(void)
