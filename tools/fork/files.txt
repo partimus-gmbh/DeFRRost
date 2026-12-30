@@ -717,6 +717,7 @@ tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
 tests/lib/policy_cases.h
+tests/lib/policy_rows.h
 tests/lib/routemap_family.h
 tests/lib/routemap_object.h
 tests/lib/routemap_takers.h
@@ -948,6 +949,7 @@ tests/zebra/test_zebra_nht_no_vrf.c
 tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c
 tests/zebra/test_zebra_pd.c
+tests/zebra/test_zebra_policy_clauses.c
 tests/zebra/test_zebra_policy_step.c
 tests/zebra/test_zebra_policy_step.h
 tests/zebra/test_zebra_pw_name.c

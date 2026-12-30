@@ -2190,3 +2190,17 @@ tests_zebra_test_zebra_routemap_object_SOURCES = \
 	tests/lib/routemap_object.h \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_routemap_object.py
+
+# the conditions and actions of zebra for a policy
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_policy_clauses
+endif
+tests_zebra_test_zebra_policy_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_policy_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_policy_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_policy_clauses_SOURCES = \
+	tests/zebra/test_zebra_policy_clauses.c \
+	tests/lib/policy_rows.h \
+	zebra/zebra_policy_clauses.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_policy_clauses.py
