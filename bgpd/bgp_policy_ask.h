@@ -56,7 +56,7 @@ extern bool bgp_policy_ask_export(const struct policy_chain *chain, afi_t afi, s
 
 /*
  * The same for a conditional advertisement. The conditions read path as it is in
- * the table, for whichever neighbor, the actions change attr.
+ * the table, and sent-to the neighbor to. The actions change attr.
  */
 extern bool bgp_policy_ask_advertise(const struct policy_chain *chain, afi_t afi, safi_t safi,
 				     struct peer *to, struct peer *from, struct bgp_dest *dest,

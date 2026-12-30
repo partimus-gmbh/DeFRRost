@@ -297,6 +297,7 @@ static const struct place places[] = {
 	  .ask = ask_advertise,
 	  .family = POLICY_FAMILY_IPV4_UNICAST,
 	  .from_sender = true,
+	  .to_receiver = true,
 	  .protocol = true,
 	  .path_tag = true },
 	{ .name = "show of advertised routes",

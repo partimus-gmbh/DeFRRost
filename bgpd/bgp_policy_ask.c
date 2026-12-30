@@ -113,7 +113,9 @@ bool bgp_policy_ask_advertise(const struct policy_chain *chain, afi_t afi, safi_
 	struct bgp_policy_object match, set;
 	bool accept;
 
+	/* the path as it is in the table, and where it goes */
 	bgp_policy_object_make(&match, dest, path, path->peer, NULL, path->attr);
+	match.sent_to = to;
 	bgp_policy_object_over(&set, dest, path, to, from, attr);
 	accept = chain_accepts(chain, afi, safi, bgp_dest_get_prefix(dest), &match, &set, NULL);
 	bgp_policy_object_drop(&match);
