@@ -297,6 +297,13 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_runtime_check.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_config_insert
+tests_lib_northbound_test_config_insert_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_config_insert_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_config_insert_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_northbound_test_config_insert_SOURCES = tests/lib/northbound/test_config_insert.c
+EXTRA_DIST += tests/lib/northbound/test_config_insert.py
+
 check_PROGRAMS += tests/lib/northbound/test_config_take
 tests_lib_northbound_test_config_take_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_config_take_CPPFLAGS = $(TESTS_CPPFLAGS)
