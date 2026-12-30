@@ -81,6 +81,16 @@ for case in (
     TestPim6PolicyReaders.okfail(
         "the shared tree of a group with members: {}".format(case)
     )
+for case in (
+    "without a list",
+    "the range has the group",
+    "the range has another group",
+    "the binding goes",
+    "the binding comes",
+    "the list goes",
+    "the group goes",
+):
+    TestPim6PolicyReaders.okfail("a static group: {}".format(case))
 for caller in (
     "a join",
     "a group for the proxy",

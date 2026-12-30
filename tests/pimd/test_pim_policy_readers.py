@@ -82,6 +82,16 @@ for case in (
     TestPimPolicyReaders.okfail(
         "the shared tree of a group with members: {}".format(case)
     )
+for case in (
+    "without a list",
+    "the range has the group",
+    "the range has another group",
+    "the binding goes",
+    "the binding comes",
+    "the list goes",
+    "the group goes",
+):
+    TestPimPolicyReaders.okfail("a static group: {}".format(case))
 TestPimPolicyReaders.okfail("the groups of a candidate RP: none is a negative prefix")
 for caller in (
     "an IGMPv2 report",

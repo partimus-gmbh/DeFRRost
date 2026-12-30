@@ -474,11 +474,14 @@ static bool switches_over(const char *group)
 	return oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_GM);
 }
 
+/* eth0 has the (*,G). */
 static bool has_state(const char *group)
 {
 	pim_sgaddr sg = { .grp = address(group) };
+	struct pim_ifchannel *ch, *rpt;
 
-	return pim_upstream_find(pim, &sg);
+	pim_ifchannel_find(eth0, &sg, &ch, &rpt);
+	return ch;
 }
 
 static void member(const char *group, bool there)
@@ -526,6 +529,39 @@ static void shared_tree_cases(void)
 	member(IN, false);
 	member(OUT, false);
 	member(OUT_TOO, false);
+}
+
+/* A static group has its (*,G) while the range of SSM does not have the group. */
+static void static_group_cases(void)
+{
+	static const char who[] = "a static group";
+	char xpath[XPATH_MAXLEN];
+	const struct reader *reader = readers;
+
+	while (reader->asks != ssm)
+		reader++;
+	snprintfrr(xpath, sizeof(xpath),
+		   IF_GMP_XPATH "static-group[group-addr=%pSX][source-addr=%pSX]", IN,
+		   PIM_IPV == 4 ? "0.0.0.0" : "::");
+	edit(NB_OP_CREATE, xpath, NULL);
+	commit();
+	check(who, "without a list", has_state(IN));
+	bind_name(reader);
+	define(IN_PREFIX, "orlonger");
+	check(who, "the range has the group", !has_state(IN));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "the range has another group", has_state(IN));
+	define(IN_PREFIX, "orlonger");
+	unbind_name(reader);
+	check(who, "the binding goes", has_state(IN));
+	bind_name(reader);
+	check(who, "the binding comes", !has_state(IN));
+	undefine();
+	check(who, "the list goes", has_state(IN));
+	unbind_name(reader);
+	edit(NB_OP_DESTROY, xpath, NULL);
+	commit();
+	check(who, "the group goes", !has_state(IN));
 }
 
 /* The commit is refused, and the refusal names the leaf and the policy. */
@@ -912,6 +948,7 @@ int main(int argc, char **argv)
 	state_cases();
 	indexes_set();
 	shared_tree_cases();
+	static_group_cases();
 #if PIM_IPV == 4
 	candidate_groups_cases();
 #endif
