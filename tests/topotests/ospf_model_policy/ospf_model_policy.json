@@ -20,18 +20,23 @@
                 {"network": "10.0.20.1/32", "next_hop": "Null0"},
                 {"network": "10.0.20.2/32", "next_hop": "Null0"}
             ],
-            "prefix_lists": {
-                "ipv4": {
-                    "PL": [{"seqid": 10, "network": "10.0.20.1/32", "action": "permit"}]
-                }
-            },
-            "route_maps": {
-                "RM": [
+            "policy": {
+                "prefix-list": [
                     {
-                        "action": "permit",
-                        "seq_id": 10,
-                        "match": {"ipv4": {"prefix_lists": "PL"}},
-                        "set": {"metric": 50}
+                        "name": "PL",
+                        "prefix": [{"ip-prefix": "10.0.20.1/32", "type": "exact"}]
+                    }
+                ],
+                "policy-statement": [
+                    {
+                        "name": "RM",
+                        "entry": [
+                            {
+                                "name": "listed",
+                                "from": {"prefix-list": "PL"},
+                                "action": {"type": "accept", "metric": {"set": 50}}
+                            }
+                        ]
                     }
                 ]
             }

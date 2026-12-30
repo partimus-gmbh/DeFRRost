@@ -4,12 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Two instances of ospfd, each a backend of mgmtd for the route-maps and
+Two instances of ospfd, each a backend of mgmtd for the policies and
 lists.
 
 r1 runs ospfd -n 1 towards r2 and ospfd -n 2 towards r3, both
-redistributing static routes through the route-map RS. The test gives it an
-entry with zebra's set src, which no ospfd applies. r2 and r3 observe the
+redistributing static routes by the policy RS. r2 and r3 observe the
 AS-external LSAs of each instance.
 
     r2 --- s1 --- r1 --- s2 --- r3
@@ -18,8 +17,15 @@ AS-external LSAs of each instance.
 import os
 
 import pytest
-from lib import policy_model
-from lib.mgmt_edit import native_edit_ok
+from lib.mgmt_edit import native_edit_ok, native_edit_refused
+from lib.policy_statements import (
+    ROOT,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+    written,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -28,7 +34,6 @@ pytestmark = [pytest.mark.ospfd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, Z = "10.0.1.0", "10.0.2.0", "10.0.5.0"
-INACTIVE = policy_model.action_name("src-address") + ": not applied by this daemon"
 
 
 @pytest.fixture(scope="module")
@@ -70,79 +75,45 @@ def wait_externals(router, router_id, present, absent):
     return None
 
 
-@retry(retry_timeout=30, retry_sleep=0.5)
-def wait_inactive(router, count):
-    shown = router.vtysh_cmd("show route-map RS", daemon="ospfd").count(INACTIVE)
-    return None if shown == count else "%d inactive clauses, not %d" % (shown, count)
-
-
-def logged(router, instance, text):
-    with open(router.net.file_logs["ospfd-%d" % instance]) as log:
-        return sum(1 for line in log if text in line)
-
-
 def test_both_instances_follow_mgmtd(tgen):
     """Each instance gets RS from mgmtd: its routes reach its observer.
-    One edit of the list RS names reaches both. The entry with zebra's
-    clause is inactive in both, each instance logged it under its own name
-    and shows it, in text and in vtysh's collated JSON."""
+    One edit of the list RS names reaches both."""
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     assert wait_externals(r2, "1.1.1.1", [A], [B, Z]) is None
     assert wait_externals(r3, "1.1.1.2", [A], [B, Z]) is None
 
-    native_edit_ok(
+    native_edit_ok(r1, *written(prefix_list("PL", "10.0.2.0/24")))
+    assert wait_externals(r2, "1.1.1.1", [B], [A, Z]) is None
+    assert wait_externals(r3, "1.1.1.2", [B], [A, Z]) is None
+
+
+def test_an_instance_refuses_what_ospf_can_not_apply(tgen):
+    """The source address of zebra's filter in RS: a refusal names the place
+    of an instance, and neither of them redistributes by the new entry."""
+    r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
+    foreign = entry(5, {"prefix-list": "Z"}, {"source-address": "10.9.1.1"})
+    native_edit_refused(
         r1,
         "merge",
-        "/",
-        policy_model.filters(
-            prefix_lists=[
-                policy_model.prefix_list(
-                    "ipv4", "PL", policy_model.prefix(5, "permit", "10.0.2.0/24")
-                )
-            ]
-        ),
+        ROOT,
+        policy(statement("RS", foreign)),
+        ', redistribute static route-map "RS", entry "5": ospfd changes the metric, ',
+        [ROOT],
     )
     assert wait_externals(r2, "1.1.1.1", [B], [A, Z]) is None
     assert wait_externals(r3, "1.1.1.2", [B], [A, Z]) is None
 
-    foreign = policy_model.entry(
-        5,
-        "permit",
-        matches=[policy_model.match("ipv4-prefix-list", "Z")],
-        actions=[policy_model.action("src-address", "10.9.1.1")],
-    )
-    native_edit_ok(
-        r1,
-        "merge",
-        "/",
-        policy_model.route_maps(policy_model.route_map("RS", foreign)),
-    )
-    assert wait_inactive(r1, 2) is None
-    assert wait_externals(r2, "1.1.1.1", [B], [A, Z]) is None
-    assert wait_externals(r3, "1.1.1.2", [B], [A, Z]) is None
 
-    for instance in (1, 2):
-        warning = (
-            "route-map RS sequence 5: frr-zebra-route-map:src-address is not "
-            "applied by OSPF[%d]," % instance
-        )
-        assert logged(r1, instance, warning) == 1, "ospfd -n %d" % instance
+def test_a_show_names_each_instance(tgen):
+    "vtysh holds what the instances show of RS apart, in text and in JSON."
+    r1 = tgen.gears["r1"]
     shown = r1.vtysh_cmd("show route-map RS", daemon="ospfd")
-    assert "route-map: RS" in shown, shown
-    assert shown.count(INACTIVE) == 2, shown
-
-    # the collated JSON holds each instance under its own name
+    assert shown.count("route-map: RS") == 2, shown
     shown = r1.vtysh_cmd("show route-map RS json", isjson=True, daemon="ospfd")
     assert sorted(shown) == ["ospfd-1", "ospfd-2"], shown
     for process in ("ospfd-1", "ospfd-2"):
-        rules = {rule["sequenceNumber"]: rule for rule in shown[process]["RS"]["rules"]}
-        assert rules[5].get("inactiveClauses") == [
-            {
-                "clause": policy_model.action_name("src-address"),
-                "reason": "not applied by this daemon",
-            }
-        ], (process, rules)
-        assert "inactiveClauses" not in rules[10], (process, rules)
+        rules = shown[process]["RS"]["rules"]
+        assert [rule["name"] for rule in rules] == ["10"], (process, rules)
 
 
 def test_memory_leak(tgen):
