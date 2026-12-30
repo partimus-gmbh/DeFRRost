@@ -42,6 +42,12 @@ DEFINE_HOOK(zvown_word, (const struct zvown_word *word), (word));
 #define ABSENT_MS 30000
 /* so long zebra's end waits for the kernel and for vrrpd */
 #define END_MS 3000
+/*
+ * A master that hangs is closed before a backup takes over: that one waits for three intervals
+ * and up to one more. zebra's own work can take a while, so never less than a second
+ */
+#define RENEW_MIN_MS	1000
+#define RENEW_MS(centi) MAX((centi) * 10 * 5 / 2, RENEW_MIN_MS)
 
 /* ---- the macvlans that the kernel has ---- */
 
@@ -127,6 +133,7 @@ struct mac_more {
 	enum zfdb_gw_event_kind word; /* ZFDB_GW_EV_WAIT: none was said yet */
 	bool out;		      /* the step waits for its answer */
 	struct place *left;	      /* darr: where it was before, and has to go */
+	uint32_t handle;	      /* of the filter, 0: none was chosen yet */
 	struct refusal refused[VOWN_OBJS];
 };
 
@@ -144,18 +151,23 @@ struct zvown {
 	struct place place;
 	struct vown u;
 	struct zvown_want *wants; /* one for each election of u */
-	bool named;		  /* since the last zvown_configured() */
-	struct addr_list *lists;  /* darr */
-	struct dev_more *devs;	  /* darr */
-	struct mac_more *macs;	  /* darr */
-	struct ask *asks;	  /* darr */
+	struct vrrpd_says {
+		uint32_t run;
+		int64_t renew_by; /* 0: it need not */
+		char why[ZAPI_SVC_REASON_SIZE];
+	} *says;		 /* darr, of each election */
+	bool named;		 /* since the last zvown_configured() */
+	struct addr_list *lists; /* darr */
+	struct dev_more *devs;	 /* darr */
+	struct mac_more *macs;	 /* darr */
+	struct ask *asks;	 /* darr */
 	/* what came in while a step was carried out */
 	bool busy;
 	struct vown_ev *next; /* darr */
 	char *written;	      /* darr: the file as it is */
 	bool starts;	      /* the records of the file are taken, it stays as it is */
 	int file_error;
-	struct event *t_retry, *t_again, *t_look, *t_tidy;
+	struct event *t_retry, *t_again, *t_look, *t_tidy, *t_renew;
 	uint32_t backoff;
 	bool ended, closed;
 };
@@ -414,7 +426,19 @@ static bool list_used(const struct zvown *z, uint32_t number)
 	return false;
 }
 
-/* The address is zebra's: one of an election here, or one that zebra has put on the device */
+static bool addrs_have_host(const struct prefix *addrs, const struct prefix *p)
+{
+	for (unsigned int i = 0; i < darr_len(addrs); i++)
+		if (addrs[i].family == p->family &&
+		    !memcmp(&addrs[i].u.prefix, &p->u.prefix, prefix_blen(p)))
+			return true;
+	return false;
+}
+
+/*
+ * The address is zebra's: one of an election here, with whatever length somebody has put it
+ * there, or one that zebra has put on the device
+ */
 static bool addr_zebras(const struct zvown *z, ifindex_t ifindex, const struct prefix *p)
 {
 	const struct dev_more *d = dev_find(z, ifindex);
@@ -422,7 +446,7 @@ static bool addr_zebras(const struct zvown *z, ifindex_t ifindex, const struct p
 	if (d && addrs_have(d->addrs, p))
 		return true;
 	for (unsigned int i = 0; i < darr_len(z->lists); i++)
-		if (addrs_have(z->lists[i].addrs, p))
+		if (addrs_have_host(z->lists[i].addrs, p))
 			return true;
 	return false;
 }
@@ -798,10 +822,14 @@ void zvown_addr_told(ifindex_t ifindex, const struct prefix *p, bool present, ui
 
 /* ---- the drop filter ---- */
 
-/* A virtual router's MAC has a handle of its own on each parent */
-static uint32_t filter_handle(const struct ethaddr *mac)
+/* The handle of the filter for the MAC on the parent, 0: none was chosen yet */
+static uint32_t filter_handle(const struct zvown *z, const struct ethaddr *mac)
 {
-	return ZEBRA_TC_SVC_HANDLE_MIN | (mac->octet[4] << 8) | mac->octet[5];
+	const struct mac_more *m = zsvc_mac_vrrp(mac) ? NULL : mac_find(z, mac);
+
+	if (zsvc_mac_vrrp(mac))
+		return ZEBRA_TC_SVC_HANDLE_MIN | (mac->octet[4] << 8) | mac->octet[5];
+	return m ? m->handle : 0;
 }
 
 static void filter_send(struct zvown *z, struct ask *a, bool in)
@@ -814,9 +842,10 @@ static void filter_send(struct zvown *z, struct ask *a, bool in)
 	zreq_track_leave(&a->track);
 	a->track = zreq_track_new();
 	if (in)
-		zsvc_tc_filter_in(z->parent, filter_handle(&a->mac), &a->mac, a->req.op, a->track);
+		zsvc_tc_filter_in(z->parent, filter_handle(z, &a->mac), &a->mac, a->req.op,
+				  a->track);
 	else
-		zsvc_tc_filter_out(z->parent, filter_handle(&a->mac), a->req.op, a->track);
+		zsvc_tc_filter_out(z->parent, filter_handle(z, &a->mac), a->req.op, a->track);
 }
 
 static void filter_ask(struct zvown *z, struct ask *a)
@@ -824,6 +853,9 @@ static void filter_ask(struct zvown *z, struct ask *a)
 	/* it goes with the parent */
 	if (!if_of(z->parent))
 		ask_answered(z, a, !a->value, true, ENODEV);
+	else if (!filter_handle(z, &a->mac))
+		/* it can be chosen once the filters of the parent are read. None was put in yet */
+		ask_answered(z, a, !a->value, true, EAGAIN);
 	else
 		filter_send(z, a, a->value);
 }
@@ -840,7 +872,7 @@ int zvown_filter_answer(const struct zebra_tc_result *r)
 	for (unsigned int i = 0; i < darr_len(z->asks) && !a; i++)
 		if (z->asks[i].obj == VOWN_FILTER && z->asks[i].req.op &&
 		    z->asks[i].req.op == r->req_id &&
-		    filter_handle(&z->asks[i].mac) == r->filter->handle)
+		    filter_handle(z, &z->asks[i].mac) == r->filter->handle)
 			a = &z->asks[i];
 	if (!a)
 		return 0;
@@ -876,7 +908,7 @@ static void filters_gone(struct zvown *z, uint32_t handle)
 		const struct ask *a;
 
 		if (!d->used || rec_mac(z, &d->mac) != d || obj_as(d, VOWN_FILTER) != 1 ||
-		    (handle && filter_handle(&d->mac) != handle))
+		    (handle && filter_handle(z, &d->mac) != handle))
 			continue;
 		a = ask_find(z, VOWN_FILTER, 0, &d->mac);
 		/* zebra takes it out itself, to put it in anew */
@@ -892,8 +924,7 @@ int zvown_filter_told(const struct zebra_tc_filter_event *ev)
 {
 	const struct tc_filter *f = ev->filter;
 	struct zvown *z = zvown_find(f->ifindex);
-	struct ethaddr mac = { { 0, 0, 0x5e } };
-	const struct vown_dev *d;
+	const struct vown_dev *d = NULL;
 	uint32_t as;
 
 	if (!z || f->parent != TC_FILTER_PARENT_CLSACT_INGRESS ||
@@ -903,9 +934,9 @@ int zvown_filter_told(const struct zebra_tc_filter_event *ev)
 		filters_gone(z, f->handle);
 		return 0;
 	}
-	mac.octet[4] = f->handle >> 8;
-	mac.octet[5] = f->handle;
-	d = f->handle >> 16 == ZEBRA_TC_SVC_HANDLE_MIN >> 16 ? rec_mac(z, &mac) : NULL;
+	for (unsigned int i = 0; i < z->u.n_dev && !d; i++)
+		if (z->u.dev[i].used && filter_handle(z, &z->u.dev[i].mac) == f->handle)
+			d = rec_mac(z, &z->u.dev[i].mac);
 	as = obj_as(d, VOWN_FILTER);
 	if (as == VOWN_NONE)
 		return 0;
@@ -1058,8 +1089,12 @@ static void act_noted(struct zvown *z, const struct vown_act *act)
 
 		for (unsigned int i = 0; i < darr_len(list); i++)
 			addrs_add(&more->addrs, &list[i]);
-	} else if (act->obj > VOWN_ADDR)
-		(void)mac_get(z, &d->mac);
+	} else if (act->obj > VOWN_ADDR) {
+		struct mac_more *m = mac_get(z, &d->mac);
+
+		if (act->obj == VOWN_FILTER && !m->handle && !zsvc_mac_vrrp(&m->mac))
+			m->handle = zsvc_tc_handle(z->parent, &m->mac);
+	}
 }
 
 static void file_keep(struct zvown *z)
@@ -1091,6 +1126,9 @@ static void file_keep(struct zvown *z)
 		if (z->place.bridge)
 			*darr_append(file.entries) =
 				(struct zvown_file_entry){ m->mac, z->place.bridge, z->place.vlan };
+		if (m->handle)
+			*darr_append(file.filters) = (struct zvown_file_filter){ m->mac,
+										 m->handle };
 		for (unsigned int p = 0; p < darr_len(m->left); p++)
 			*darr_append(file.entries) = (struct zvown_file_entry){ m->mac,
 										m->left[p].bridge,
@@ -1100,6 +1138,7 @@ static void file_keep(struct zvown *z)
 		text = zvown_file_text(&file);
 	darr_free(file.devs);
 	darr_free(file.entries);
+	darr_free(file.filters);
 	if (!z->file_error &&
 	    (text && z->written ? strmatch(text, z->written) : text == z->written)) {
 		darr_free(text);
@@ -1220,6 +1259,7 @@ static void zvown_free(struct zvown *z)
 	event_cancel(&z->t_again);
 	event_cancel(&z->t_look);
 	event_cancel(&z->t_tidy);
+	event_cancel(&z->t_renew);
 	for (unsigned int i = 0; i < darr_len(z->asks); i++)
 		ask_free(&z->asks[i]);
 	for (unsigned int i = 0; i < z->u.n_elect; i++)
@@ -1230,6 +1270,7 @@ static void zvown_free(struct zvown *z)
 		darr_free(z->devs[i].addrs);
 	for (unsigned int i = 0; i < darr_len(z->macs); i++)
 		darr_free(z->macs[i].left);
+	darr_free(z->says);
 	darr_free(z->asks);
 	darr_free(z->lists);
 	darr_free(z->devs);
@@ -1395,6 +1436,52 @@ static void look_run(struct event *event)
 		event_add_timer_msec(zrouter.master, look_run, z, ZREQ_LATE_MS / 4, &z->t_look);
 }
 
+static void renew_run(struct event *event);
+
+/* A master renews its word from OPEN on, in the time of its interval */
+static void renew_arm(struct zvown *z)
+{
+	int64_t now = zreq_now_ms(), first = 0;
+
+	while (darr_len(z->says) < z->u.n_elect)
+		(void)darr_appendz(z->says);
+	for (unsigned int e = 0; e < z->u.n_elect; e++) {
+		const struct vown_elect *el = &z->u.elect[e];
+		struct vrrpd_says *s = &z->says[e];
+
+		if (s->run != el->run)
+			*s = (struct vrrpd_says){ .run = el->run };
+		if (!el->run || el->role != VOWN_MASTER || !el->open_told || el->end_told)
+			s->renew_by = 0;
+		else if (!s->renew_by)
+			s->renew_by = now + RENEW_MS(z->wants[e].interval);
+		if (s->renew_by && (!first || s->renew_by < first))
+			first = s->renew_by;
+	}
+	event_cancel(&z->t_renew);
+	if (first)
+		event_add_timer_msec(zrouter.master, renew_run, z, MAX(first - now, 0),
+				     &z->t_renew);
+}
+
+static void renew_run(struct event *event)
+{
+	struct zvown *z = EVENT_ARG(event);
+	int64_t now = zreq_now_ms();
+
+	for (unsigned int e = 0; e < z->u.n_elect && e < darr_len(z->says); e++) {
+		const struct vown_ev ev = { .type = VOWN_EV_SILENT, .elect = e };
+
+		if (!z->says[e].renew_by || z->says[e].renew_by > now)
+			continue;
+		z->says[e].renew_by = 0;
+		zlog_warn("virtual router: %s: vrrpd is master and has sent nothing for %d ms, its devices are closed",
+			  z->wants[e].name, RENEW_MS(z->wants[e].interval));
+		zvown_feed(z, &ev);
+	}
+	renew_arm(z);
+}
+
 static void zvown_feed(struct zvown *z, const struct vown_ev *ev)
 {
 	struct vown_ev now = *ev;
@@ -1421,6 +1508,9 @@ static void zvown_feed(struct zvown *z, const struct vown_ev *ev)
 		z->backoff = 0;
 	if (darr_len(z->asks) && !z->t_look)
 		event_add_timer_msec(zrouter.master, look_run, z, ZREQ_LATE_MS / 4, &z->t_look);
+	renew_arm(z);
+	/* what is advertised for a gateway goes by what is shown here */
+	zsvc_irb_devices_schedule();
 }
 
 static void feed_all(enum vown_ev_type type)
@@ -1521,12 +1611,116 @@ bool zvown_has_addr(ifindex_t ifindex, const struct prefix *p)
 	return z && rec_there(z, ifindex) && addr_zebras(z, ifindex, p);
 }
 
+bool zvown_hold(ifindex_t ifindex, bool *down, bool *so)
+{
+	const struct zvown_link *l = link_find(ifindex);
+	const struct zvown *z = l ? zvown_find(l->parent) : NULL;
+	const struct vown_dev *d = z ? rec_there(z, ifindex) : NULL;
+
+	if (!d)
+		return false;
+	/* what is not known is about to be asked for: a device opens only by an answer */
+	*down = obj_as(d, VOWN_HOLD) != 0;
+	*so = d->obj[VOWN_HOLD].asked == VOWN_NONE && d->obj[VOWN_HOLD].shown != VOWN_NONE;
+	return true;
+}
+
+bool zvown_has_mac(ifindex_t parent, const struct ethaddr *mac)
+{
+	const struct zvown *z = zvown_find(parent);
+
+	return z && rec_mac(z, mac);
+}
+
+bool zvown_has_filter(ifindex_t parent, uint32_t handle)
+{
+	const struct zvown *z = zvown_find(parent);
+
+	for (unsigned int i = 0; z && i < z->u.n_dev; i++)
+		if (z->u.dev[i].used && filter_handle(z, &z->u.dev[i].mac) == handle)
+			return true;
+	return false;
+}
+
+/* ---- what the gateways ask ---- */
+
+static const struct zvown *elect_find(ifindex_t parent, const char *name, unsigned int *at)
+{
+	const struct zvown *z = zvown_find(parent);
+
+	for (unsigned int e = 0; z && e < z->u.n_elect; e++)
+		if (z->u.elect[e].used && strmatch(z->wants[e].name, name)) {
+			*at = e;
+			return z;
+		}
+	return NULL;
+}
+
+const struct vown_elect *zvown_elect(ifindex_t parent, const char *name)
+{
+	unsigned int e;
+	const struct zvown *z = elect_find(parent, name, &e);
+
+	return z ? &z->u.elect[e] : NULL;
+}
+
+const char *zvown_elect_why(ifindex_t parent, const char *name)
+{
+	unsigned int e;
+	const struct zvown *z = elect_find(parent, name, &e);
+
+	return z && e < darr_len(z->says) && z->says[e].run == z->u.elect[e].run ? z->says[e].why
+										 : "";
+}
+
+enum zvown_frames zvown_frames(ifindex_t parent, const struct ethaddr *mac)
+{
+	const struct zvown *z = zvown_find(parent);
+	const struct vown_dev *d = z ? rec_mac(z, mac) : NULL;
+
+	if (!d)
+		return ZVOWN_NONE;
+	if (obj_as(d, VOWN_ENTRY) != 1 || d->obj[VOWN_FILTER].shown == 1)
+		return ZVOWN_CLOSED;
+	if (d->obj[VOWN_ENTRY].shown != 1 || d->obj[VOWN_FILTER].shown != 0)
+		return ZVOWN_OPENING;
+	return d->there && !d->obj[VOWN_HOLD].shown ? ZVOWN_SERVES : ZVOWN_ROUTES;
+}
+
+bool zvown_trouble(ifindex_t parent, const struct ethaddr *mac, char *buf, size_t len)
+{
+	static const char *const what[VOWN_OBJS] = {
+		[VOWN_HOLD] = "protodown",
+		[VOWN_ADDR] = "an address",
+		[VOWN_ENTRY] = "the bridge's own entry",
+		[VOWN_FILTER] = "the drop filter",
+		[VOWN_LINK] = "the device",
+	};
+	const struct zvown *z = zvown_find(parent);
+	const struct vown_dev *d = z ? rec_mac(z, mac) : NULL;
+	const struct dev_more *more = d ? dev_find(z, d->ifindex) : NULL;
+	const struct mac_more *m = d ? mac_find(z, mac) : NULL;
+
+	for (unsigned int o = 0; o < VOWN_LINK; o++) {
+		const struct refusal *r = o <= VOWN_ADDR ? (more ? &more->refused[o] : NULL)
+							 : (m ? &m->refused[o] : NULL);
+
+		if (!r || !r->error)
+			continue;
+		snprintfrr(buf, len, "the kernel refused %s %s for %pEA (%s), retrying", what[o],
+			   r->on ? "on" : "off", mac, safe_strerror(r->error));
+		return true;
+	}
+	return false;
+}
+
 /* ---- the configuration ---- */
 
 static bool soft_same(const struct zvown_want *a, const struct zvown_want *b)
 {
 	return a->version == b->version && a->priority == b->priority &&
-	       a->interval == b->interval && a->preempt == b->preempt;
+	       a->interval == b->interval && a->preempt == b->preempt &&
+	       a->checksum_pseudo == b->checksum_pseudo;
 }
 
 static unsigned int elect_get(struct zvown *z, const char *name)
@@ -1720,17 +1914,72 @@ static void run_told(ifindex_t parent, struct vown_ev *ev)
 		}
 }
 
-void zvown_renewed(ifindex_t parent, uint32_t run)
+static struct vrrpd_says *says_of(ifindex_t parent, uint32_t run)
 {
-}
+	struct zvown *z = zvown_find(parent);
 
-void zvown_runs(ifindex_t parent, uint32_t run, enum vown_role role, const struct zvown_want *what)
-{
+	for (unsigned int e = 0; z && run && e < darr_len(z->says) && e < z->u.n_elect; e++)
+		if (z->says[e].run == run && z->u.elect[e].run == run)
+			return &z->says[e];
+	return NULL;
 }
 
 void zvown_role(ifindex_t parent, uint32_t run, enum vown_role role, const char *why)
 {
+	struct vrrpd_says *s = says_of(parent, run);
+
+	if (s)
+		strlcpy(s->why, why, sizeof(s->why));
 	run_told(parent, &(struct vown_ev){ .type = VOWN_EV_ROLE, .run = run, .role = role });
+}
+
+void zvown_renewed(ifindex_t parent, uint32_t run)
+{
+	struct vrrpd_says *s = says_of(parent, run);
+	struct zvown *z = zvown_find(parent);
+
+	/* the timer finds that it has more time */
+	if (s && s->renew_by)
+		s->renew_by = zreq_now_ms() + RENEW_MS(z->wants[s - z->says].interval);
+}
+
+/*
+ * What a vrrpd still runs of the zebra before. Its devices are the owner's from then on, also
+ * one that no file has named
+ */
+void zvown_runs(ifindex_t parent, uint32_t run, enum vown_role role, const struct zvown_want *what)
+{
+	struct zvown *z = zvown_get(parent);
+	unsigned int e = elect_get(z, what->name);
+	struct vown_want runs = what->want;
+
+	for (unsigned int l = 0; l < runs.n; l++) {
+		const struct zvown_link *k = link_find(runs.leg[l].ifindex);
+		struct vown_ev found = {
+			.type = VOWN_EV_FOUND,
+			.ifindex = runs.leg[l].ifindex,
+			.mac = runs.leg[l].mac,
+			.there = k && k->parent == parent && mac_same(&k->mac, &runs.leg[l].mac),
+		};
+		struct dev_more *more;
+		bool known = false;
+
+		runs.leg[l].addrs = list_number(z, what->addrs[l]);
+		for (unsigned int i = 0; i < z->u.n_dev && !known; i++)
+			known = z->u.dev[i].used && z->u.dev[i].ifindex == found.ifindex &&
+				mac_same(&z->u.dev[i].mac, &found.mac);
+		if (known)
+			continue;
+		more = dev_get(z, found.ifindex);
+		for (unsigned int a = 0; a < darr_len(what->addrs[l]); a++)
+			addrs_add(&more->addrs, &what->addrs[l][a]);
+		zvown_feed(z, &found);
+	}
+	zvown_feed(z, &(struct vown_ev){ .type = VOWN_EV_RUNS,
+					 .elect = e,
+					 .run = run,
+					 .role = role,
+					 .want = &runs });
 }
 
 void zvown_ended(ifindex_t parent, uint32_t run)
@@ -1766,6 +2015,8 @@ static void file_found(const struct zvown_file *file)
 		else if (z->place.bridge != e->bridge || z->place.vlan != e->vlan)
 			*darr_append(m->left) = (struct place){ e->bridge, e->vlan };
 	}
+	for (unsigned int i = 0; i < darr_len(file->filters); i++)
+		mac_get(z, &file->filters[i].mac)->handle = file->filters[i].handle;
 	z->written = zvown_file_text(file);
 	z->starts = z->busy = true;
 	for (unsigned int i = 0; i < darr_len(file->devs); i++) {

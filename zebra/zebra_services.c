@@ -3742,7 +3742,7 @@ static enum zsvc_dev_owner zsvc_owner_dev(ifindex_t dev)
 }
 
 /* Whether mac is a VRRP MAC: its filter's handle follows from it. */
-static bool zsvc_mac_vrrp(const struct ethaddr *mac)
+bool zsvc_mac_vrrp(const struct ethaddr *mac)
 {
 	const uint8_t *o = mac->octet;
 
@@ -3760,6 +3760,23 @@ static bool zsvc_handle_real(const struct zsvc_delivery *d, ifindex_t svi, uint3
 	return false;
 }
 
+/* The lowest handle that nobody has there but d: a realization, a filter or the owner */
+static uint32_t zsvc_tc_handle_free(const struct zsvc_delivery *d, ifindex_t svi)
+{
+	uint32_t h;
+
+	for (h = ZSVC_TC_HANDLE_OTHER; h < ZEBRA_TC_SVC_HANDLE_MAX; h++) {
+		const struct zsvc_kobj key = { .kind = ZSVC_KF, .ifindex = svi, .handle = h };
+		const struct zsvc_kobj *f = zsvc_kobj_find(&key);
+
+		if (zsvc_handle_real(d, svi, h) || zvown_has_filter(svi, h))
+			continue;
+		if (!f || (!f->req.op && f->seen == ZSVC_K_OUT))
+			break;
+	}
+	return h;
+}
+
 /*
  * The handle of d's filter on the SVI svi: a VRRP MAC's own; else the one
  * d has there already, the one of a filter found there with d's MAC, the
@@ -3771,7 +3788,6 @@ static uint32_t zsvc_delivery_handle(struct zsvc_delivery *d, ifindex_t svi)
 	const uint8_t *o = d->mac.octet;
 	struct zsvc_kobj *k;
 	struct zsvc_real *r;
-	uint32_t h;
 
 	if (zsvc_mac_vrrp(&d->mac))
 		return ZEBRA_TC_SVC_HANDLE_MIN | (o[4] << 8) | o[5];
@@ -3780,19 +3796,23 @@ static uint32_t zsvc_delivery_handle(struct zsvc_delivery *d, ifindex_t svi)
 			return r->handle;
 	for (k = zsvc_filter_next(svi, NULL); k; k = zsvc_filter_next(svi, k))
 		if (k->seen == ZSVC_K_IN && !memcmp(&k->seen_mac, &d->mac, ETH_ALEN) &&
-		    k->handle >= ZSVC_TC_HANDLE_OTHER && !zsvc_handle_real(d, svi, k->handle))
+		    k->handle >= ZSVC_TC_HANDLE_OTHER && !zsvc_handle_real(d, svi, k->handle) &&
+		    !zvown_has_filter(svi, k->handle))
 			return k->handle;
-	for (h = ZSVC_TC_HANDLE_OTHER; h < ZEBRA_TC_SVC_HANDLE_MAX; h++) {
-		struct zsvc_kobj key = { .kind = ZSVC_KF, .ifindex = svi, .handle = h };
-		struct zsvc_kobj *f = zsvc_kobj_find(&key);
+	return zsvc_tc_handle_free(d, svi);
+}
 
-		if (zsvc_handle_real(d, svi, h))
-			continue;
-		if (f && (f->req.op || f->seen != ZSVC_K_OUT))
-			continue;
-		break;
-	}
-	return h;
+uint32_t zsvc_tc_handle(ifindex_t svi, const struct ethaddr *mac)
+{
+	struct zsvc_kobj *k;
+
+	if (!zebra_tc_filters_known_on(svi))
+		return 0;
+	for (k = zsvc_filter_next(svi, NULL); k; k = zsvc_filter_next(svi, k))
+		if (k->seen == ZSVC_K_IN && !memcmp(&k->seen_mac, mac, ETH_ALEN) &&
+		    k->handle >= ZSVC_TC_HANDLE_OTHER && !zvown_has_filter(svi, k->handle))
+			return k->handle;
+	return zsvc_tc_handle_free(NULL, svi);
 }
 
 /*

@@ -256,6 +256,14 @@ extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
  */
 extern bool zebra_services_pass_due(void);
 
+/*
+ * The handle for a drop filter of zebra's on the SVI for a MAC that is no VRRP MAC: that of
+ * the one that is there, or one that nobody has. 0: the filters are not read yet
+ */
+extern uint32_t zsvc_tc_handle(ifindex_t svi, const struct ethaddr *mac);
+/* Whether mac is a VRRP MAC: its filter's handle follows from it. */
+extern bool zsvc_mac_vrrp(const struct ethaddr *mac);
+
 struct zebra_dplane_ctx;
 /* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
 extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);

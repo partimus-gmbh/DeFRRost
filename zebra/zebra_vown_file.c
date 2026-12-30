@@ -30,6 +30,7 @@
  *  device IFINDEX MAC made|found REASONS
  *  address IFINDEX PREFIX
  *  entry MAC BRIDGE VLAN
+ *  filter MAC HANDLE
  *  end
  */
 char *zvown_file_text(const struct zvown_file *file)
@@ -48,6 +49,9 @@ char *zvown_file_text(const struct zvown_file *file)
 	for (unsigned int i = 0; i < darr_len(file->entries); i++)
 		darr_in_strcatf(text, "entry %pEA %u %u\n", &file->entries[i].mac,
 				file->entries[i].bridge, file->entries[i].vlan);
+	for (unsigned int i = 0; i < darr_len(file->filters); i++)
+		darr_in_strcatf(text, "filter %pEA %u\n", &file->filters[i].mac,
+				file->filters[i].handle);
 	darr_in_strcat(text, "end\n");
 	return text;
 }
@@ -88,6 +92,12 @@ static bool file_line(struct zvown_file *file, const char *line)
 		e->vlan = vlan;
 		return prefix_str2mac(mac, &e->mac);
 	}
+	if (sscanf(line, "filter %31s %u", mac, &ifindex) == 2) {
+		struct zvown_file_filter *f = darr_appendz(file->filters);
+
+		f->handle = ifindex;
+		return prefix_str2mac(mac, &f->mac);
+	}
 	return false;
 }
 
@@ -118,6 +128,7 @@ void zvown_file_free(struct zvown_file *file)
 		darr_free(file->devs[i].addrs);
 	darr_free(file->devs);
 	darr_free(file->entries);
+	darr_free(file->filters);
 }
 
 int zvown_file_write(ifindex_t parent, const char *text)
