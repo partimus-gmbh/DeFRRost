@@ -830,6 +830,21 @@ def test_the_metric(value, want):
 OSPF = "router ospf\n redistribute static route-map M\nexit\n"
 
 
+@pytest.mark.parametrize("low, high", [(70, 7), (7, 7), (7, 70)])
+def test_the_bounds_of_a_metric(low, high):
+    minimum = ("frr-route-map:set-min-metric", {"min-metric": low})
+    maximum = ("frr-route-map:set-max-metric", {"max-metric": high})
+    both = a_map(entry(sets=[minimum, maximum]))
+    if low > high:
+        (why,) = refusals(both, head=OSPF)
+        assert "a minimum above the maximum" in why
+        both = a_map(
+            entry(10, sets=[minimum], **{"exit-policy": "next"}),
+            entry(20, sets=[maximum]),
+        )
+    convert(both, head=OSPF)
+
+
 def test_the_metric_of_ospf():
     zero = a_map(entry(sets=[("frr-route-map:set-metric", {"value": 0})]))
     (why,) = refusals(zero, head=OSPF)
