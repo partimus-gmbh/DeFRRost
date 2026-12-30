@@ -22,6 +22,10 @@ for case in (
     "a candidate whose list nothing defines is not announced",
     "a candidate is announced with its list, also with a long name",
     "a candidate without its list is announced no more",
+    "an RP whose one group is refused keeps the groups it was announced with",
+    "an RP takes one of its groups in the place of all",
+    "a configured RP whose one group is refused keeps its list",
+    "a configured RP takes a group of its list in the place of the list",
 ):
     TestPimAutorpLists.okfail(case)
 TestPimAutorpLists.exit_cleanly()
