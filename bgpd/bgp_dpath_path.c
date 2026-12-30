@@ -12,6 +12,7 @@
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_dpath_path.h"
 #include "bgpd/bgp_dpath_wire.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
 
@@ -95,7 +96,16 @@ bool bgp_dpath_path_stays(const struct bgp *tenant, const struct bgp_path_info *
 
 void bgp_dpath_tenant_set(struct bgp *tenant, const struct bgp_dpath_tenant *want)
 {
+	if (tenant->dpath.has_id == want->has_id &&
+	    tenant->dpath.id.global_admin == want->id.global_admin &&
+	    tenant->dpath.id.local_admin == want->id.local_admin)
+		return;
 	tenant->dpath = *want;
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		/* the selection asks the announcement into the fabric again */
+		bgp_recalculate_afi_safi_bestpaths(tenant, afi, SAFI_UNICAST);
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), tenant);
+	}
 }
 
 int bgp_dpath_length_cmp(const struct bgp_path_info *a, const struct bgp_path_info *b)

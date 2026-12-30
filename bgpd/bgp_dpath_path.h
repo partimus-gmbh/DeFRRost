@@ -49,7 +49,10 @@ extern enum bgp_dpath_door bgp_dpath_path_leak(const struct bgp *source,
 /* Whether path, of the unicast table of tenant, is not announced into its fabric */
 extern bool bgp_dpath_path_stays(const struct bgp *tenant, const struct bgp_path_info *path);
 
-/* The one writer of the domain id of an instance */
+/*
+ * The one writer of the domain id of an instance. A change asks its selections, its
+ * announcements and its leaks again.
+ */
 extern void bgp_dpath_tenant_set(struct bgp *tenant, const struct bgp_dpath_tenant *want);
 
 #ifdef __cplusplus

@@ -35,6 +35,7 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_dpath_path.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
@@ -1628,7 +1629,7 @@ static void mevpn_vrf_dpath_apply(struct bgp *bgp_vrf, const struct lyd_node *te
 
 	if (tenant)
 		bgp_model_dpath_tenant(tenant, &want);
-	bgp_vrf->dpath = want;
+	bgp_dpath_tenant_set(bgp_vrf, &want);
 }
 
 /* The RD and the primary IP and MAC of bgp_vrf from ip and its entry (NULL: none). */
