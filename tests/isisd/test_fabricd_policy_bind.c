@@ -31,6 +31,9 @@
 
 int main(int argc, char **argv)
 {
+	char tag[301];
+	char line[512];
+
 	master = event_master_create(NULL);
 	bind_begin(master, &isis_policy_daemon, isis_policy_vote, NULL);
 	vty_init(master, false);
@@ -72,6 +75,18 @@ int main(int argc, char **argv)
 	policy_edit("DEFAULT", "ten", "action/metric/set", "igp");
 	check("a commit that brings that with a metric of BGP is refused",
 	      commit_refused("default-information originate ipv6 route-map \"DEFAULT\""));
+
+	/* the name of an area has no bound of its own */
+	memset(tag, 'a', sizeof(tag) - 1);
+	tag[sizeof(tag) - 1] = '\0';
+	snprintfrr(line, sizeof(line), "router openfabric %s", tag);
+	vty->node = CONFIG_NODE;
+	check("an area with a long name", line_taken(line));
+	snprintfrr(line, sizeof(line),
+		   "router openfabric %s, redistribute ipv4 static route-map \"MAP\", entry \"ten\": igp",
+		   tag);
+	check("a refusal has the whole line of an area with a long name",
+	      line_refused("redistribute ipv4 static route-map MAP", line));
 
 	policy_remove("ABSENT");
 	check("a commit that takes the policy of a line away is taken", commits());

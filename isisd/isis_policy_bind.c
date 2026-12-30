@@ -44,23 +44,25 @@ bool isis_policy_binding_check(const struct lyd_node *tree, const struct isis_ar
 			       int family, int type, const char *name, char *errmsg,
 			       size_t errmsg_len)
 {
-	/* the words of the line and the name of an area, which a long one ends */
-	char line[256];
-	const struct policy_binding binding = {
+	struct policy_binding binding = {
 		.place = POLICY_PLACE_ISIS_REDISTRIBUTE,
 		.family = family == AF_INET ? POLICY_FAMILY_IPV4_UNICAST
 					    : POLICY_FAMILY_IPV6_UNICAST,
-		.name = line,
 	};
+	char *line;
+	bool taken;
 
 	if (!tree ||
 	    !yang_dnode_existsf(tree, "/frr-policy:policy/policy-statement[name=%pSX]", name))
 		return true;
-	snprintfrr(line, sizeof(line), "router openfabric %s, %s %s%s%s route-map", area->area_tag,
-		   type == DEFAULT_ROUTE ? "default-information originate" : "redistribute",
-		   family == AF_INET ? "ipv4" : "ipv6", type == DEFAULT_ROUTE ? "" : " ",
-		   type == DEFAULT_ROUTE ? "" : zebra_route_string(type));
-	return policy_check_chain(tree, &binding, &name, 1, errmsg, errmsg_len);
+	line = asprintfrr(MTYPE_TMP, "router openfabric %s, %s %s%s%s route-map", area->area_tag,
+			  type == DEFAULT_ROUTE ? "default-information originate" : "redistribute",
+			  family == AF_INET ? "ipv4" : "ipv6", type == DEFAULT_ROUTE ? "" : " ",
+			  type == DEFAULT_ROUTE ? "" : zebra_route_string(type));
+	binding.name = line;
+	taken = policy_check_chain(tree, &binding, &name, 1, errmsg, errmsg_len);
+	XFREE(MTYPE_TMP, line);
+	return taken;
 }
 
 static bool area_vote(const struct lyd_node *tree, const struct isis_area *area, int protocol,
