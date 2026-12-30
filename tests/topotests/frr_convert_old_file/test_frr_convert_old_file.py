@@ -9,8 +9,8 @@ turns it in one call, they start with what it wrote, and each daemon says what
 the old lines meant.
 
 r1 has one frr.conf.old with everything in it, r2 a file for each daemon. They
-are neighbors in OSPF, PIM, LDP and BFD on r1-eth0 -- r2-eth0. r1-eth1 is in
-the VRF red, bond1 is the port of an Ethernet segment.
+are neighbors in OSPF, PIM, LDP, BFD and BGP on r1-eth0 -- r2-eth0. r1-eth1 is
+in the VRF red, bond1 is the port of an Ethernet segment.
 """
 
 import functools
@@ -32,6 +32,7 @@ from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
     pytest.mark.bfdd,
+    pytest.mark.bgpd,
     pytest.mark.ldpd,
     pytest.mark.ospfd,
     pytest.mark.pimd,
@@ -240,6 +241,44 @@ def test_bfdd_has_the_peer_with_its_profile():
             }
         ],
     )
+
+
+def test_bgpd_changes_routes_by_its_policies():
+    "r1 prefers what a customer sends, and tells the static routes of LAN alone."
+    expect_json(
+        "r1",
+        "show bgp ipv4 unicast 10.20.0.0/16 json",
+        {"paths": [{"valid": True, "locPrf": 200, "metric": 30}]},
+    )
+    # no community, the next entry alone
+    expect_json(
+        "r1",
+        "show bgp ipv4 unicast 172.20.0.0/16 json",
+        {"paths": [{"valid": True, "metric": 30}]},
+    )
+    paths = show("r1", "show bgp ipv4 unicast 172.20.0.0/16 json")["paths"]
+    assert "locPrf" not in paths[0], paths
+    told = "show bgp ipv4 unicast neighbors 192.0.2.20 advertised-routes json"
+    static = {"10.98.0.0/16": {"metric": 10}, "10.99.0.0/16": {"metric": 10}}
+    expect_json("r1", told, {"advertisedRoutes": static})
+    assert "172.31.0.0/16" not in show("r1", told)["advertisedRoutes"]
+    # not 10.99.0.0/16, whose next hop is r2 itself
+    expect_json(
+        "r2",
+        "show bgp ipv4 unicast 10.98.0.0/16 json",
+        {"paths": [{"valid": True, "metric": 10}]},
+    )
+    assert not show("r2", "show bgp ipv4 unicast 172.31.0.0/16 json").get("paths")
+
+
+def test_bgpd_takes_the_prefixes_of_its_list():
+    expect_json(
+        "r1",
+        "show bgp ipv6 unicast json",
+        {"routes": {"2001:db8:20::/64": [{"valid": True}]}},
+    )
+    routes = show("r1", "show bgp ipv6 unicast json")["routes"]
+    assert "2001:db8:77::/64" not in routes, routes
 
 
 def test_zebra_has_the_segment():
