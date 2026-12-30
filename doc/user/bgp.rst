@@ -2232,7 +2232,9 @@ Two tenants of an EVPN fabric can import each other's routes, each with an
 ``import-from-instance`` entry for the other one or by the route targets of
 the VPN. When two or more leaves of an iBGP fabric do that, give each tenant an
 autonomous system of its own: the same on every leaf, different from the other
-tenant's and from the one of the default instance.
+tenant's and from the one of the default instance. Give one to both: a tenant with
+the AS of the fabric lends that AS to the path of its prefixes, and a leaf that has
+the other tenant alone does not take them.
 
 .. code-block:: json
 
@@ -2246,22 +2248,41 @@ tenant's and from the one of the default instance.
 
 With the AS of the fabric in both tenants the AS path does not tell a route of
 one tenant from its copy that came back from the other one. That is not
-supported, two things go wrong:
+supported. Three things go wrong with a prefix of a leaf that has one of the
+tenants alone, for example the LAN of a leaf with ``s`` and without ``t``:
 
-- Hosts can lose traffic to a prefix that is there. The copy from the other
-  tenant can be the best route of a tenant, where a leaf with a lower router ID
-  announced it again (:ref:`bgp-vrf-leak-load-sharing`). Two leaves can then
-  lead to each other, and packets go round until their hop limit ends them.
-  Which prefixes are hit depends on the order in which the routes came.
+- The leaves can go on with UPDATE messages without end. Two leaves leak the prefix
+  into ``t`` and announce it there. Each of them prefers the route of the other one
+  and withdraws its own, then both routes are gone and both leaves announce again.
+  It begins when both get the prefix at the same time, for example after a start
+  of the fabric or when the sessions of a route reflector come back. It ends by
+  chance: in 7 of 12 test fabrics with a route reflector it went on for more than
+  150 seconds after one of several such restarts, else it lasted up to 138 seconds.
+  With a session between every two leaves it lasted up to 46 seconds. Meanwhile the prefix comes and goes on a leaf
+  that has ``t`` alone, and its hosts lose most of their packets to it. Hosts behind
+  the two leaves lose some.
+- Hosts can lose traffic to a prefix that is there, also when all is quiet. The
+  leaf has the prefix from its origin and from the other leaf that announces it
+  again, and shares the load between them. Two leaves can then lead to each other,
+  and packets go round until their hop limit ends them. Which hosts are hit depends
+  on their addresses.
 - A prefix that is withdrawn can stay, since each leaf learns it from the other
   one, and packets to it go round. It goes when *bgpd* is restarted on one of
   these leaves.
 
-``readvertise-evpn-routes disable`` of the ``ip-prefix-routes`` of both tenants,
-on all of these leaves or on all but one, ends the second and not the first. A
-leaf that has only one of the tenants and does not import by itself learns the
-prefixes of the other tenant from a leaf that announces them again: with
-``disable`` on all of them it does not learn them.
+Where the tenants have to keep the AS of the fabric, each of these ends all three:
+
+- ``readvertise-evpn-routes disable`` of the ``ip-prefix-routes`` of both tenants, for
+  IPv4 and for IPv6, on these leaves. Of two leaves one is enough. A leaf that has only
+  one of the tenants and does not import by itself learns the prefixes of the other
+  tenant from a leaf that announces them again. So leave one leaf without
+  ``disable`` where there are such leaves: with ``disable`` on all of them they do not
+  learn the prefixes.
+- The imports on one leaf alone. The other leaves then have the prefixes of the
+  other tenant from that one.
+
+In a fabric with an AS for each leaf, and the tenants in the AS of their leaf, none
+of this was seen.
 
 With an AS of its own for each tenant a router of a customer peers with the
 AS of the tenant. Such a router in the same AS does not take the prefixes that
@@ -2302,7 +2323,9 @@ VRFs that import from each other.
 With iBGP between the leaves and the AS of the fabric in both tenants the leaked
 one can be the best one too, where a leaf with a lower router ID announced it
 again. Two leaves can then keep each other's leaked routes the best ones, and hosts
-lose packets to a prefix that is there. Give each of the tenants an AS of its own.
+lose packets to a prefix that is there, or announce and withdraw them in turn
+without end. Give each of the tenants an AS of its own
+(:ref:`bgp-vrf-leak-both-ways`).
 
 Which route is the best one does not hang on this, so neither does which route
 neighbors are told. What is made of all routes that share the load can differ,

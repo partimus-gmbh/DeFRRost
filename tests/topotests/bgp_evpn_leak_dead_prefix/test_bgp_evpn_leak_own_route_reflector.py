@@ -20,7 +20,7 @@ from bgp_evpn_leak_dead_prefix import fabric, own_route
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
-FABRIC = fabric.Fabric("reflector", own_route.PAIRS)
+FABRIC = fabric.Fabric("reflector", own_route.INTERNAL_PAIRS)
 
 
 def setup_module(mod):
@@ -41,28 +41,28 @@ def fixture_seen():
 
 
 @pytest.mark.parametrize("family", fabric.FAMILIES)
-@pytest.mark.parametrize("pair", own_route.PAIRS)
+@pytest.mark.parametrize("pair", own_route.INTERNAL_PAIRS)
 @pytest.mark.parametrize("step", own_route.STEPS)
 def test_own_route_is_best(seen, step, pair, family):
     own_route.own_route_is_best(FABRIC, seen[step], pair, family)
 
 
 @pytest.mark.parametrize("family", fabric.FAMILIES)
-@pytest.mark.parametrize("pair", own_route.PAIRS)
+@pytest.mark.parametrize("pair", own_route.INTERNAL_PAIRS)
 @pytest.mark.parametrize("step", own_route.STEPS)
 def test_own_route_is_used_alone(seen, step, pair, family):
     own_route.own_route_is_used_alone(seen[step], pair, family)
 
 
 @pytest.mark.parametrize("family", fabric.FAMILIES)
-@pytest.mark.parametrize("pair", own_route.PAIRS)
+@pytest.mark.parametrize("pair", own_route.INTERNAL_PAIRS)
 @pytest.mark.parametrize("step", own_route.STEPS)
 def test_answers_have_one_way(seen, step, pair, family):
     own_route.answers_have_one_way(FABRIC, seen[step], pair, family)
 
 
 @pytest.mark.parametrize("family", fabric.FAMILIES)
-@pytest.mark.parametrize("pair", own_route.PAIRS)
+@pytest.mark.parametrize("pair", own_route.INTERNAL_PAIRS)
 @pytest.mark.parametrize("step", own_route.STEPS)
 def test_hosts_reach_it(seen, step, pair, family):
     own_route.hosts_reach_it(seen[step], pair, family)
