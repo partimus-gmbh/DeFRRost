@@ -694,6 +694,24 @@ tests_zebra_test_zebra_evpn_inst_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_inst.py \
 	# end
+# the VRRP groups of an interface: from the configuration to the elections
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vrrp_group
+endif
+tests_zebra_test_zebra_vrrp_group_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrrp_group_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrrp_group_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_vrrp_group_SOURCES = \
+	tests/zebra/test_zebra_vrrp_group.c \
+	zebra/zebra_vrrp_group.c \
+	# end
+nodist_tests_zebra_test_zebra_vrrp_group_SOURCES = \
+	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_vrrp_group.py \
+	# end
 # zebra's tables and mgmtd paths as the process loads them
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_tables
