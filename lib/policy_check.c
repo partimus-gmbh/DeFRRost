@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "policy_check.h"
 #include "printfrr.h"
 
@@ -316,8 +317,8 @@ const char *policy_check_leaf(const struct policy_binding *binding, const char *
 struct check {
 	const struct lyd_node *policy;
 	const struct policy_binding *binding;
-	/* the binding, then a statement and an entry for each that is asked */
-	char where[1024];
+	/* the binding, then a statement and an entry for each that is asked (lib/darr.h) */
+	char *where;
 	const char *asked[POLICY_CHECK_DEPTH + 1];
 	unsigned int depth;
 	char *errmsg;
@@ -505,7 +506,7 @@ static bool statement_check(struct check *check, const char *name);
 /* The policy that an entry asks, with the way to it in the refusal. */
 static bool asked_check(struct check *check, const char *entry, const char *name)
 {
-	size_t len = strlen(check->where);
+	size_t len = darr_strlen(check->where);
 	unsigned int i;
 	bool ok;
 
@@ -515,10 +516,10 @@ static bool asked_check(struct check *check, const char *entry, const char *name
 				      "The policy that is asked here asks this one: a circle.");
 	if (check->depth > POLICY_CHECK_DEPTH)
 		return refuse(check, entry, "More than 10 policies ask each other.");
-	snprintfrr(check->where + len, sizeof(check->where) - len, ", entry \"%s\", policy \"%s\"",
-		   entry, name);
+	darr_in_strcatf(check->where, ", entry \"%s\", policy \"%s\"", entry, name);
 	ok = statement_check(check, name);
 	check->where[len] = '\0';
+	darr_strlen_fixup(check->where);
 	return ok;
 }
 
@@ -652,6 +653,24 @@ static bool place_needs_end(enum policy_place place)
 	       place == POLICY_PLACE_NEXT_HOP_FILTER;
 }
 
+static bool chain_check(struct check *check, const char *const *chain, size_t count)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++) {
+		darr_in_sprintf(check->where, "%s \"%s\"", check->binding->name, chain[i]);
+		if (!statement_check(check, chain[i]))
+			return false;
+	}
+	if (!count || !place_needs_end(check->binding->place))
+		return true;
+	for (i = 0; i < count; i++)
+		if (!statement_open(check, chain[i]))
+			return true;
+	return refuse(check, NULL,
+		      "The chain has an open end: a route that nothing decides is rejected and leaves the kernel. Give the last policy a default-action that accepts or rejects.");
+}
+
 bool policy_check_chain(const struct lyd_node *policy, const struct policy_binding *binding,
 			const char *const *chain, size_t count, char *errmsg, size_t errmsg_len)
 {
@@ -661,18 +680,8 @@ bool policy_check_chain(const struct lyd_node *policy, const struct policy_bindi
 		.errmsg = errmsg,
 		.errmsg_len = errmsg_len,
 	};
-	size_t i;
+	bool ok = chain_check(&check, chain, count);
 
-	for (i = 0; i < count; i++) {
-		snprintfrr(check.where, sizeof(check.where), "%s \"%s\"", binding->name, chain[i]);
-		if (!statement_check(&check, chain[i]))
-			return false;
-	}
-	if (!count || !place_needs_end(binding->place))
-		return true;
-	for (i = 0; i < count; i++)
-		if (!statement_open(&check, chain[i]))
-			return true;
-	return refuse(&check, NULL,
-		      "The chain has an open end: a route that nothing decides is rejected and leaves the kernel. Give the last policy a default-action that accepts or rejects.");
+	darr_free(check.where);
+	return ok;
 }

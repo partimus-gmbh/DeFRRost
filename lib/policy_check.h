@@ -92,7 +92,8 @@ extern const char *policy_check_leaf(const struct policy_binding *binding, const
 /*
  * Check the chain of count names for binding: its statements in the tree policy
  * (/frr-policy:policy) and each that one of their entries asks. False with the
- * place, the statement, the entry and the reason in errmsg.
+ * place, the statement, the entry and the reason in errmsg. It names each policy
+ * on the way: with names of the longest length up to 4 KB.
  *
  * A chain with an open end lets a route through to its end without a decision,
  * which rejects the route. It is refused at the routing table, the install
