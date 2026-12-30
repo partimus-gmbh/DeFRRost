@@ -178,6 +178,18 @@ static struct vrrp_router *run_find(uint32_t run)
 	return found;
 }
 
+/*
+ * Of two virtual routers that can take the election, NULL: none yet. The one on the interface
+ * of the word, else the later one: an older one waits for its last words
+ */
+static struct vrrp_vrouter *run_better(struct vrrp_vrouter *a, struct vrrp_vrouter *b,
+				       ifindex_t parent)
+{
+	if (!a || (a->parent == parent) != (b->parent == parent))
+		return a && a->parent == parent ? a : b;
+	return a->made > b->made ? a : b;
+}
+
 /* The two families of one gateway are one virtual router with two elections */
 static struct vrrp_router *run_new(const struct zapi_vrrp_word *word)
 {
@@ -189,7 +201,7 @@ static struct vrrp_router *run_new(const struct zapi_vrrp_word *word)
 	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr))
 		if (same_gateway(vr, ipv6 ? vr->v4 : vr->v6, word) &&
 		    !(ipv6 ? vr->v6 : vr->v4)->number)
-			into = vr;
+			into = run_better(into, vr, word->parent);
 	list_delete(&vrs);
 	if (!into)
 		into = vrrp_vrouter_create(word->parent, &word->what);
@@ -231,12 +243,16 @@ static void idle_word(const struct zapi_vrrp_word *word)
 
 static void run_word(const struct zapi_vrrp_word *word)
 {
-	struct vrrp_router *r = run_find(word->run);
+	struct vrrp_router *r = run_find(word->run), *idle;
 
 	if (!r) {
 		r = run_new(word);
 		r->number = word->run;
 		vrrp_router_runs(r, &word->what);
+		/* it runs: that it does not is over, also where another interface was */
+		idle = idle_find(word->what.name);
+		if (idle)
+			vrrp_router_shut(idle, NULL, NULL);
 	} else
 		vrrp_router_changes(r, &word->what);
 }

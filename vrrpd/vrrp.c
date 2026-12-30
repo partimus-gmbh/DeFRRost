@@ -118,7 +118,7 @@ struct interface *vrrp_if_ip4(const struct vrrp_router *r)
 
 const char *vrrp_if_name(const struct vrrp_vrouter *vr)
 {
-	const struct interface *ifp = vrrp_if_parent(vr);
+	const struct interface *ifp = vr->interface[0] ? NULL : vrrp_if_parent(vr);
 
 	return ifp ? ifp->name : vr->interface;
 }

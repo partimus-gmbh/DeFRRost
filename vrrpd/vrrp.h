@@ -257,7 +257,7 @@ const struct vrrp_vrouter *vrrp_group_next(const struct vrrp_vrouter *vr);
 
 /* The interface of an election's name when it is a group's, "/INTERFACE/NUMBER/FAMILY" */
 bool vrrp_run_group(const struct zapi_vrrp_run *what, char interface[IFNAMSIZ]);
-/* The one that it is on, or that the group is to be on. "": none */
+/* That of a group as it is configured, else the one that the gateway is on. "": none */
 const char *vrrp_if_name(const struct vrrp_vrouter *vr);
 
 /*
