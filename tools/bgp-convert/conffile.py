@@ -34,7 +34,6 @@ PROFILE_LEAF = {"profile", "frr-defaults:profile"}
 # the services and the virtual routers, which no line of BGP makes
 BESIDE_BGP = (es.TOP, groups.TOP)
 JOINS = policy.MODULES | {PROFILE_TOP} | set(BESIDE_BGP)
-NO_GROUPS = "dropped, FRR has no VRRP groups on an interface"
 PROFILE_SECTION_NOTE = "dropped, the YANG section after it sets the profile"
 POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
 STATEMENT_NOTE = "!\n! Policies and lists are the tree below.\n!\n"
@@ -314,16 +313,24 @@ def frr_lines(text):
     return out
 
 
-def as_written(text, new):
-    """What a mode writes for a file of text that it made new, None where it
-    changes nothing: (the text without the lines that nothing takes the
-    place of, or None where the file stays as it is, a note on each as (its
-    line number in text, the line, why)). Every text of a file that is
-    written goes through here."""
-    dropped = groups.tree(text)
-    if dropped.taken:
-        new = groups.without_lines(text if new is None else new, dropped)
-    return new, [(n, line, NO_GROUPS) for n, line in dropped.taken.items()]
+def take_groups(text, home):
+    """The VRRP groups in the lines of a file's text, for the section of the
+    text home, which is the file's own or that of its router: (groups.Lines
+    with the notes and the refusals, the value of the section's member for
+    with_groups() or None where no line makes a group)."""
+    found = groups.tree(text)
+    try:
+        section = split_section(home)[1] or {}
+    except classic.SectionError:
+        if found.entries:
+            found.refuse(found.entries[0][0], SECTION_NOT_JSON)
+        return found, None
+    return found, groups.join(found, section)
+
+
+def with_groups(text, routers):
+    "A file's text whose section has the groups of take_groups()."
+    return text if routers is None else with_member(text, groups.TOP, routers)
 
 
 def convert_text(text, path="<text>", skip_invalid_segments=False):
@@ -360,6 +367,4 @@ def convert_text(text, path="<text>", skip_invalid_segments=False):
         new = with_segments(new, entries)
     if vrrp.taken:
         new = groups.without_lines(text if new is None else new, vrrp)
-    if routers is not None:
-        new = with_member(new, groups.TOP, routers)
-    return new, fres
+    return with_groups(new, routers), fres
