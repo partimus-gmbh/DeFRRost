@@ -1174,6 +1174,8 @@ zebra/zebra_nhg_life.c
 zebra/zebra_nhg_life.h
 zebra/zebra_pd.c
 zebra/zebra_pd.h
+zebra/zebra_policy_clauses.c
+zebra/zebra_policy_clauses.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
 zebra/zebra_redist_step.c
