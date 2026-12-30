@@ -28,6 +28,7 @@
 extern "C" {
 #endif
 
+struct debug;
 struct policy_pattern_set;
 struct policy_prefix_set;
 struct policy_statement;
@@ -136,6 +137,19 @@ extern bool policy_builder_action(struct policy_builder *builder,
  */
 extern void policy_builder_broken(struct policy_builder *builder);
 
+/* What is said of an entry or a default action, for a show. */
+enum policy_note {
+	/* a condition or a change: its path below `from` or the action, and its value */
+	POLICY_NOTE_FROM,
+	POLICY_NOTE_ACTION,
+	/* one that this process cannot run, and why */
+	POLICY_NOTE_BROKEN,
+};
+
+/* Say it of what is open. Both texts are copied. */
+extern void policy_builder_note(struct policy_builder *builder, enum policy_note note,
+				const char *path, const char *text);
+
 /* The content of what was added, it ends the builder. */
 extern struct policy_body *policy_builder_finish(struct policy_builder *builder);
 /* Free a builder that is not finished, NULL is none. */
@@ -165,11 +179,37 @@ extern uint32_t policy_statement_entries(const struct policy_statement *statemen
 extern const char *policy_statement_entry_name(const struct policy_statement *statement,
 					       uint32_t entry);
 
+/* An entry, or behind the last one the default action. */
+struct policy_entry_state {
+	/* NULL for the default action */
+	const char *name;
+	enum policy_type type;
+	/* policy_builder_broken() */
+	bool broken;
+	/* the routes that it was asked about, whether it matched them or not */
+	uint64_t asked;
+};
+
+/* False for an entry, or a default action, that is not there. */
+extern bool policy_statement_entry_state(const struct policy_statement *statement, uint32_t entry,
+					 struct policy_entry_state *state);
+/*
+ * The path of the next note of the entry at or behind *at, which starts as 0,
+ * NULL behind the last one. The notes stand as they were said.
+ */
+extern const char *policy_statement_note(const struct policy_statement *statement, uint32_t entry,
+					 enum policy_note note, uint32_t *at, const char **text);
+/* The walks through the statement, also those of a statement that calls it. */
+extern uint64_t policy_statement_asked(const struct policy_statement *statement);
+/* Count the walks, and what each entry is asked, from 0. */
+extern void policy_statement_clear(struct policy_statement *statement);
+
 /*
  * A commit does three things in this order, and no walk runs in between:
  *
- * 1. the lists get their new sets, the statements their new contents. The old
- *    content is returned, the caller frees it when nobody reads it any more;
+ * 1. the lists get their new sets, the statements their new contents. An entry
+ *    goes on with the count of the one that had its name. The old content is
+ *    returned, the caller frees it when nobody reads it any more;
  * 2. a statement whose content stayed but one of whose lists got a new set is
  *    told so;
  * 3. the answers of all statements are made again.
@@ -231,6 +271,10 @@ struct policy_result {
 	/* the place of the entry in it */
 	uint32_t entry;
 };
+
+/* Say how a chain decides about each route, with detail also what each entry says. */
+extern struct debug policy_dbg;
+extern struct debug policy_dbg_detail;
 
 /* Ask the statements of a chain in their order. True for an accept. result may be NULL. */
 extern bool policy_apply(struct policy_statement *const *chain, unsigned int count,

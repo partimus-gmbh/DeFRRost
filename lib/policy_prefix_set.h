@@ -107,6 +107,9 @@ extern uint32_t policy_prefix_set_decider(const struct policy_prefix_set *set,
 extern bool policy_prefix_set_match(struct policy_prefix_set *set, const struct prefix *prefix,
 				    bool address);
 
+/* Count the hits of an entry from 0. */
+extern void policy_prefix_set_clear(struct policy_prefix_set *set, uint32_t index);
+
 /*
  * Append the family afi of the set to s in the form of an outbound route
  * filter (RFC 5292), all of it or, when there is no room, nothing and false.

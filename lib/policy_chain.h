@@ -60,6 +60,9 @@ extern struct policy_chain *policy_chain_hold(struct policy_chain *chain);
 /* End one hold of chain (NULL: nothing), which may be gone afterwards. */
 extern void policy_chain_release(struct policy_chain *chain);
 
+/* How often obj is named: by the holders of its chains, and by the contents of others. */
+extern unsigned int policy_chain_uses(const struct policy_object *obj);
+
 /* ask is true for a policy of the chain. For NULL it is false. */
 extern bool policy_chain_any(const struct policy_chain *chain,
 			     bool (*ask)(const struct policy_object *obj));
