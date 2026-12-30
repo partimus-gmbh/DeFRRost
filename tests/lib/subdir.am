@@ -297,6 +297,13 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_runtime_check.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_config_take
+tests_lib_northbound_test_config_take_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_config_take_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_config_take_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_config_take_SOURCES = tests/lib/northbound/test_config_take.c
+EXTRA_DIST += tests/lib/northbound/test_config_take.py
+
 check_PROGRAMS += tests/lib/northbound/test_local_apply
 tests_lib_northbound_test_local_apply_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_local_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -783,6 +790,14 @@ tests_lib_test_model_driven_node_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_model_driven_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBDL)
 tests_lib_test_model_driven_node_SOURCES = tests/lib/test_model_driven_node.c
 EXTRA_DIST += tests/lib/test_model_driven_node.py
+
+# the comparison of one engine's trees, for every pair of a set of trees
+check_PROGRAMS += tests/lib/test_engine_compare
+tests_lib_test_engine_compare_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_engine_compare_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_engine_compare_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBDL)
+tests_lib_test_engine_compare_SOURCES = tests/lib/test_engine_compare.c
+EXTRA_DIST += tests/lib/test_engine_compare.py
 
 # a node found by the names below another one, against libyang's XPath
 check_PROGRAMS += tests/lib/test_yang_child_names
