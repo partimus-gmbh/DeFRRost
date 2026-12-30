@@ -709,9 +709,10 @@ static const char *const where_names[] = {
 };
 
 /*
- * Every state behind every other one, 0: no row before. At a segment a host whose
- * row is stale is not here any more, at any other port it is. One that is asked is
- * what it was, and one that is asked before anything was heard of it has not
+ * Every state behind every other one, 0: no row before. At a segment a host whose row is
+ * stale is what it was: it is asked before this node takes back that it answers, and
+ * somebody who has never answered here is not here. At any other port it is. One that is
+ * asked is what it was, and one that is asked before anything was heard of it has not
  * answered: at a port without a segment nothing is known of it until then.
  */
 static void states_of_a_host(enum where where, bool synchronized)
@@ -752,6 +753,8 @@ static void states_of_a_host(enum where where, bool synchronized)
 			/* where the MAC has no port nobody can be heard */
 			here = where != NOWHERE &&
 			       (!segment || state_answers(states[now]) ||
+				(!synchronized && states[now] == NUD_STALE &&
+				 state_answers(states[before])) ||
 				(state_asks(states[now]) && state_answers(states[before])));
 			asked_alone = !segment && !synchronized && states[now] == NUD_PROBE &&
 				      (!states[before] || states[before] == NUD_PROBE);
@@ -2160,7 +2163,13 @@ static void peer_and_place(void)
 	check("the host answers here", "local a by the peer");
 	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_a, NUD_STALE);
 	settle();
-	check("it is silent again", "local a by the peer not active");
+	check("it is silent again, the peer has not heard it", "local a by the peer");
+	pause_over();
+	state_is("it is silent again, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	check("it is silent again and does not answer", "local a by the peer not active");
+	told_is("it is silent again and does not answer", 1, true);
 }
 
 /* The node of the segment says, or takes back, that it has the MAC, or an address with it */
@@ -2207,7 +2216,13 @@ static void last_word_ends(void)
 	segment_peer_ends(&addr, &mac_a);
 	segment_peer_ends(NULL, &mac_a);
 	pause_over();
-	host_is("the peer's word has ended, and the time for it", 4, "none");
+	ip = addr;
+	host_is("the peer's word has ended, and the time for it", 4,
+		"local a by the peer not active");
+	state_is("the peer's word has ended, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	host_is("the peer's word has ended, nobody answers", 4, "none");
 }
 
 /* A peer of a segment speaks for the hosts there. One that is somewhere else has to be heard */
@@ -2903,6 +2918,25 @@ static void question_ends_early(void)
 	}
 }
 
+/* The hold time is over at once here. The kernel tells of zebra's question by its outcome alone */
+static void question_behind_the_hold_time(const char *name)
+{
+	const struct zneigh_row row = {
+		.whose = ZNEIGH_SYNC,
+		.synced = true,
+		.state = NUD_STALE,
+		.mac = mac_a,
+	};
+	char text[128];
+
+	pause_over();
+	snprintfrr(text, sizeof(text), "%s, the kernel asks behind the hold time", name);
+	state_is(text, NUD_PROBE);
+	kernel_put(svi10->ifindex, &ip, row);
+	row_told(svi10, &ip, &row, true);
+	settle();
+}
+
 /*
  * The port of a segment goes and comes with a learned MAC and no peer. The bridge has the
  * row of the MAC all the time
@@ -2927,8 +2961,11 @@ static void port_goes_with_a_learned_mac(void)
 	settle();
 	told_is("a learned MAC, the port is back", 4, true);
 	state_is("a learned MAC, the port is back, the kernel asks", NUD_PROBE);
+	zmh_info->neigh_hold_time = 0;
 	question_ends(&ip);
-	told_is("a learned MAC, the port is back and nobody answers", 4, false);
+	told_is("a learned MAC, the port is back and nobody answers", 4, true);
+	question_behind_the_hold_time("a learned MAC, the port is back");
+	told_is("a learned MAC, nobody answers behind the hold time", 4, false);
 }
 
 static void row_is_read(enum zneigh_whose whose, const struct ethaddr *mac, uint16_t state)
@@ -2987,8 +3024,11 @@ static void old_answer_is_read_without_a_peer(void)
 	row_is_read(ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
 	state_is("the row is read in front of the question, the kernel asks", NUD_PROBE);
+	zmh_info->neigh_hold_time = 0;
 	question_ends(&ip);
-	told_is("the row is read in front of the question, nobody answers", 4, false);
+	told_is("the row is read in front of the question, nobody answers", 4, true);
+	question_behind_the_hold_time("the row is read in front of the question");
+	told_is("the row was read, nobody answers behind the hold time", 4, false);
 }
 
 /*
@@ -3430,7 +3470,8 @@ static void address_stays_behind(void)
 	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	question_ends(&left);
 	told_is("the first answers at the segment", 4, true);
-	told_is("nobody answers for the second", 5, false);
+	told_is("nobody answers for the second, a peer can hear it", 5, true);
+	host_is("the second is not heard here", 5, "local a by the peer not active");
 
 	/* to another node it is not this one that says anything */
 	zebra_evpn_rem_macip_add(evpn->vni, &mac_a, 0, NULL, 0, 0, 1000, &node, zero_esi, &node, 1);
@@ -3963,8 +4004,15 @@ static void claims_the_address(enum where place)
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
 	settle();
 	snprintfrr(name, sizeof(name), "%s, a host that had answered is silent", where);
-	/* a peer of the segment can hear it now, and here nobody does: the route is what is left */
-	check(name, segment ? "remote a" : "local b");
+	/* at a segment it is asked before this node lets go of it */
+	check(name, "local b");
+	if (!segment)
+		return;
+	pause_over();
+	question_ends(&ip);
+	snprintfrr(name, sizeof(name), "%s, nobody answers for it, the route is what is left",
+		   where);
+	check(name, "remote a");
 }
 
 static void claims_with_a_segment(void)
@@ -4291,9 +4339,18 @@ static void claimed_over(enum zneigh_whose over)
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
 	settle();
 	snprintfrr(name, sizeof(name), "announced %s, and silent later", overs[over]);
+	check(name, "local b");
+	told_is(name, 1, true);
+	pause_over();
+	snprintfrr(name, sizeof(name), "announced %s, and silent later, the kernel asks",
+		   overs[over]);
+	state_is(name, NUD_PROBE);
+	wrote(name, writes, 2);
+	question_ends(&ip);
+	snprintfrr(name, sizeof(name), "announced %s, and does not answer later", overs[over]);
 	/* a peer that still says the host before is believed again */
-	check(name, over == ZNEIGH_SYNC ? "local a by the peer not active" : "local b not active");
-	wrote(name, writes, over == ZNEIGH_SYNC ? 2 : 1);
+	check(name, over == ZNEIGH_SYNC ? "local a by the peer not active"
+					: "local b by the peer not active");
 }
 
 static void announced_first(void)
@@ -4479,7 +4536,7 @@ static void announced_and_gone(void)
 	nothing_written("announced, its row has gone unread, no third look", 1, before, writes);
 }
 
-/* The peer has the answer already, and when its word has gone the host is only silent */
+/* The peer has the answer already, and when its word has gone the host is asked here */
 static void announced_and_heard_by_a_peer(void)
 {
 	ip = host(1);
@@ -4494,8 +4551,12 @@ static void announced_and_heard_by_a_peer(void)
 	state_is("announced, a peer has heard it, nobody asks", NUD_STALE);
 	peer_lets_go(&mac_b);
 	pause_over();
-	check("the word of the peer is over", "local b not active");
-	state_is("the word of the peer is over, nobody asks", NUD_STALE);
+	check("the word of the peer is over", "local b by the peer not active");
+	state_is("the word of the peer is over, the kernel asks", NUD_PROBE);
+	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_b, NUD_STALE);
+	settle();
+	check("the word of the peer is over, nobody answers", "local b not active");
+	told_is("the word of the peer is over, nobody answers", 1, false);
 }
 
 static void peer_route_with(const struct ethaddr *mac, uint32_t seq)
