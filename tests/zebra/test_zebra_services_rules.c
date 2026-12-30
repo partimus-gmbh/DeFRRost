@@ -270,6 +270,10 @@ static const struct {
 	const char *json;
 	const char *xpath;
 } not_built_cases[] = {
+	{ "evpn/multihoming/link-hold", SVC("\"evpn\":{\"multihoming\":{\"link-hold\":\"none\"}}"),
+	  X_SVC "/evpn/multihoming/link-hold" },
+	{ "ethernet-segment/link-hold", SEGMENTS(SEG("s1", "01", ",\"link-hold\":\"none\"")),
+	  X_SVC "/ethernet-segment[name='s1']/link-hold" },
 	{ NULL },
 };
 
