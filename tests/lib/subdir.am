@@ -1340,6 +1340,14 @@ tests_lib_test_zclient_redist_vrf_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_redist_vrf_SOURCES = tests/lib/test_zclient_redist_vrf.c
 EXTRA_DIST += tests/lib/test_zclient_redist_vrf.py
 
+check_PROGRAMS += tests/lib/test_redist_zapi
+tests_lib_test_redist_zapi_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_redist_zapi_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_redist_zapi_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_redist_zapi_SOURCES = tests/lib/test_redist_zapi.c
+EXTRA_DIST += tests/lib/test_redist_zapi.py
+
+
 check_PROGRAMS += tests/lib/test_vrf_zapi_add_case
 tests_lib_test_vrf_zapi_add_case_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_vrf_zapi_add_case_CPPFLAGS = $(TESTS_CPPFLAGS)

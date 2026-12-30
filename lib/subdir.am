@@ -152,6 +152,7 @@ lib_libfrr_la_SOURCES = \
 	lib/typesafe.c \
 	lib/vector.c \
 	lib/vrf.c \
+	lib/redist_zapi.c \
 	lib/vrf_zapi.c \
 	lib/vty.c \
 	lib/wheel.c \
@@ -370,6 +371,7 @@ nobase_pkginclude_HEADERS += \
 	lib/vlan.h \
 	lib/vrf.h \
 	lib/vrf_int.h \
+	lib/redist_zapi.h \
 	lib/vrf_zapi.h \
 	lib/vty.h \
 	lib/vxlan.h \
