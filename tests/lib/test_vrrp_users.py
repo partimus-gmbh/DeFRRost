@@ -19,6 +19,7 @@ for line in (
     "every case is accepted, or refused for its reason",
     "nobody waits where nobody is",
     "a group that waits names what it waits for",
+    "the ends of a subnet are no gateway",
     "two groups are refused exactly when they meet",
     "a set and a group are accepted, whatever they share",
     "of two users that meet the second one waits",

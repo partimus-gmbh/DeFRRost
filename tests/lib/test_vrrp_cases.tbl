@@ -273,6 +273,36 @@ case a zero MAC
 group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::1"}],"mac":"00:00:00:00:00:00"}}
 schema The zero MAC is no station's.
 
+# An address with its length.
+
+case the broadcast address of a subnet
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"192.0.2.255","prefix-length":24}]}}
+commit Group 5 on eth0: 192.0.2.255 is the broadcast address of 192.0.2.0/24, no host can have it as its gateway
+
+case the network address of a subnet
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"192.0.2.0","prefix-length":24}]}}
+commit Group 5 on eth0: 192.0.2.0 is the network address of 192.0.2.0/24, no host can have it as its gateway
+
+case the broadcast address of a subnet behind a good address
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.2.1"},{"ip":"10.0.2.9","prefix-length":29},{"ip":"10.0.2.15","prefix-length":29}]}}
+commit Group 5 on eth0: 10.0.2.15 is the broadcast address of 10.0.2.8/29
+
+case the broadcast address of a subnet in a group that is off
+group {"interface":"eth0","group-id":5,"admin-state":"disable","ipv4":{"address":[{"ip":"192.0.2.255","prefix-length":24}]}}
+commit Group 5 on eth0: 192.0.2.255 is the broadcast address of 192.0.2.0/24
+
+case the ends of longer and shorter subnets
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"10.0.6.255","prefix-length":23},{"ip":"10.0.7.0","prefix-length":23},{"ip":"10.0.4.1","prefix-length":30},{"ip":"10.0.4.2","prefix-length":30}]}}
+
+case both addresses of a subnet of two, and a host address
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"192.0.2.0","prefix-length":31},{"ip":"192.0.2.3","prefix-length":31},{"ip":"192.0.2.255","prefix-length":32}]}}
+
+case an address without a length that may end the subnet of the interface
+group {"interface":"eth0","group-id":5,"ipv4":{"address":[{"ip":"192.0.2.255"}]}}
+
+case the first address of an ipv6 subnet
+group {"interface":"eth0","group-id":5,"ipv6":{"link-local":"fe80::5","address":[{"ip":"2001:db8:2::","prefix-length":64}]}}
+
 # What two families of a group, two groups, and a group and a set say together.
 
 case one MAC for two elections

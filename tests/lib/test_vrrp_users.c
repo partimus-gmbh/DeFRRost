@@ -495,6 +495,50 @@ static void texts(void)
 	check("a group that waits names what it waits for", good);
 }
 
+/* The addresses at both ends of the subnets of all lengths, and one of another family */
+static void subnet_ends(void)
+{
+	struct prefix p = { .family = AF_INET }, net;
+	unsigned int seen = 0, ends = 0, wrong = 0;
+	char text[256], want[256];
+
+	for (p.prefixlen = 1; p.prefixlen <= IPV4_MAX_BITLEN; p.prefixlen++) {
+		uint32_t hosts = 0xffffffffU >> (p.prefixlen - 1) >> 1;
+		uint32_t base = 0x0a010200U & ~hosts;
+
+		for (uint32_t i = 0; i < 1024 && i <= hosts; i++) {
+			/* from the first one on, and from the last one back */
+			for (int back = 0; back < 2; back++) {
+				uint32_t host = back ? hosts - i : i;
+				const char *what = host == 0	   ? "network"
+						   : host == hosts ? "broadcast"
+								   : NULL;
+
+				if (hosts < 2)
+					what = NULL;
+				p.u.prefix4.s_addr = htonl(base + host);
+				net = p;
+				net.u.prefix4.s_addr = htonl(base);
+				if (what)
+					snprintfrr(want, sizeof(want),
+						   "%pI4 is the %s address of %pFX", &p.u.prefix4,
+						   what, &net);
+				seen++;
+				ends += !!what;
+				if (vrrp_addr_no_gateway(text, sizeof(text), &p) == !!what &&
+				    (!what || strmatch(text, want)))
+					continue;
+				if (!wrong++)
+					printfrr("  %pFX is not \"%s\"\n", &p, what ?: "any host");
+			}
+		}
+	}
+	str2prefix("2001:db8::/64", &p);
+	wrong += vrrp_addr_no_gateway(text, sizeof(text), &p);
+	printf("%u addresses, %u at an end, %u wrong\n", seen, ends, wrong);
+	check("the ends of a subnet are no gateway", ends && !wrong);
+}
+
 static void no_user(void)
 {
 	struct lyd_node *tree;
@@ -537,6 +581,7 @@ int main(int argc, char **argv)
 
 	no_user();
 	texts();
+	subnet_ends();
 	group_pairs();
 	set_group_pairs();
 	run_time_pairs();
