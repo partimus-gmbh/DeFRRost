@@ -86,7 +86,7 @@ void zvgrps_ra_config(const struct zvgrp *groups)
 	darr_foreach_p (groups, g) {
 		struct ra_group *r = NULL;
 
-		if (!g->advertises_router)
+		if (!g->enabled || !g->advertises_router)
 			continue;
 		for (; w < darr_len(was) && !r; w++) {
 			const int cmp = strcmp(was[w]->interface, g->interface)

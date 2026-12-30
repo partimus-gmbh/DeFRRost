@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-/* What is known of a group that has the container, with admin-state enable, at the moment */
+/* What is known at the moment of a group that is enabled and has the container enabled, too */
 struct zvgrp_ra_now {
 	bool master; /* this node, by the present configuration */
 	bool open;   /* its IPv6 device: shown to be held no more, and it can send */
@@ -40,7 +40,8 @@ extern enum zvgrp_ra_state zvgrp_ra_decide(const struct zvgrp_ra_now *now);
 
 /*
  * The groups of the configuration instead of those before, by interface and number. They
- * have to stay until the next call. NULL: none. A group that was there keeps its sender.
+ * have to stay until the next call. NULL: none. A group that was there keeps its sender, one
+ * that is disabled has none from then on.
  */
 extern void zvgrps_ra_config(const struct zvgrp *groups);
 /* Brings each sender in line with the devices, in each pass behind their owner */
