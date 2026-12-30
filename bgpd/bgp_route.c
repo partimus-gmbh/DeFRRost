@@ -2377,13 +2377,13 @@ static bool bgp_check_role_applicability(afi_t afi, safi_t safi)
 }
 
 /*
- * The import policies (shown: others) over attr, a copy that the caller made for
- * it and ends. color: the color of SR-TE that a policy set, not written without
+ * Whether the import policies (shown: others) accept a route. They run over attr,
+ * a copy that the caller made for it and ends. color: the color of SR-TE that a policy set, not written without
  * an accept, NULL for a caller that has no use for it.
  */
-static int bgp_input_modifier(struct peer *peer, struct attr *attr, afi_t afi, safi_t safi,
-			      const struct policy_chain *shown, mpls_label_t *label,
-			      uint8_t num_labels, struct bgp_dest *dest, uint32_t *color)
+static bool bgp_input_accepted(struct peer *peer, struct attr *attr, afi_t afi, safi_t safi,
+			       const struct policy_chain *shown, mpls_label_t *label,
+			       uint8_t num_labels, struct bgp_dest *dest, uint32_t *color)
 {
 	const struct policy_chain *chain = shown ? shown : ROUTE_MAP_IN(&peer->filter[afi][safi]);
 	struct bgp_labels bgp_labels = {};
@@ -2393,13 +2393,11 @@ static int bgp_input_modifier(struct peer *peer, struct attr *attr, afi_t afi, s
 		attr->weight = peer->weight[afi][safi];
 
 	if (!chain)
-		return RMAP_PERMIT;
+		return true;
 	bgp_labels.num_labels = num_labels;
 	if (label && num_labels && num_labels <= BGP_MAX_LABELS)
 		memcpy(bgp_labels.label, label, num_labels * sizeof(mpls_label_t));
-	return bgp_policy_ask_import(chain, afi, safi, peer, dest, &bgp_labels, attr, color)
-		       ? RMAP_PERMIT
-		       : RMAP_DENY;
+	return bgp_policy_ask_import(chain, afi, safi, peer, dest, &bgp_labels, attr, color);
 }
 
 /*
@@ -2429,31 +2427,32 @@ static bool bgp_input_policy_denies(struct peer *peer, struct bgp_dest *dest,
 {
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	struct bgp_labels *labels = ain->labels;
-	bool filtered, denied;
+	bool filtered, accepted;
 
 	if (bgp_input_policy_missing(peer, afi, safi))
 		return true;
 	filtered = bgp_input_filter(peer, p, attr, afi, safi) == FILTER_DENY;
-	denied = bgp_input_modifier(peer, attr, afi, safi, shown, labels ? labels->label : NULL,
-				    labels ? labels->num_labels : 0, dest, NULL) == RMAP_DENY;
-	return filtered || denied;
+	accepted = bgp_input_accepted(peer, attr, afi, safi, shown, labels ? labels->label : NULL,
+				      labels ? labels->num_labels : 0, dest, NULL);
+	return filtered || !accepted;
 }
 
 /*
- * The policies of a show, NULL for none, over attr, a copy that the caller made
- * for it and ends. Without them the show has the route as it is.
+ * Whether the policies of a show, NULL for none, accept a route. They run over
+ * attr, a copy that the caller made for it and ends. Without them the show has
+ * the route as it is.
  */
-static int bgp_output_modifier(struct peer *peer, const struct prefix *p, struct attr *attr,
+static bool bgp_shown_accepted(struct peer *peer, const struct prefix *p, struct attr *attr,
 			       afi_t afi, safi_t safi, const struct policy_chain *shown)
 {
 	if (!shown)
-		return RMAP_PERMIT;
+		return true;
 
 	/* Apply default weight value. */
 	if (peer->weight[afi][safi])
 		attr->weight = peer->weight[afi][safi];
 
-	return bgp_policy_ask_shown(shown, afi, safi, peer, p, attr) ? RMAP_PERMIT : RMAP_DENY;
+	return bgp_policy_ask_shown(shown, afi, safi, peer, p, attr);
 }
 
 /* If this is an EBGP peer with remove-private-AS */
@@ -7028,14 +7027,13 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		p_evpn = NULL;
 	}
 
-	/* Apply incoming route-map.
-	 * NB: new_attr may now contain newly allocated values from route-map
-	 * "set"
-	 * commands, so we need bgp_attr_flush in the error paths, until we
+	/* Ask the import policies.
+	 * NB: new_attr may now contain newly allocated values from their
+	 * actions, so we need bgp_attr_flush in the error paths, until we
 	 * intern
 	 * the attr (which takes over the memory references) */
-	if (bgp_input_modifier(peer, &new_attr, afi, orig_safi, NULL, label, num_labels, dest,
-			       &rmap_extra.srte_color) == RMAP_DENY) {
+	if (!bgp_input_accepted(peer, &new_attr, afi, orig_safi, NULL, label, num_labels, dest,
+				&rmap_extra.srte_color)) {
 		peer->stat_pfx_filter++;
 		reason = "import policy;";
 		bgp_attr_working_copy_drop(&new_attr);
@@ -17763,7 +17761,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 	struct bgp_dest *dest;
 	struct bgp *bgp;
 	struct attr attr, asked;
-	int ret;
+	bool accepted;
 	struct update_subgroup *subgrp;
 	struct peer_af *paf = NULL;
 	bool route_filtered;
@@ -17859,11 +17857,11 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 			}
 			if (route_filtered)
 				(*filtered_count)++;
-			ret = RMAP_PERMIT;
+			accepted = true;
 		} else
-			ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi, shown);
+			accepted = bgp_shown_accepted(peer, rn_p, &attr, afi, safi, shown);
 
-		if (ret != RMAP_DENY) {
+		if (accepted) {
 			show_adj_route_header(vty, peer, table, header1,
 					      header2, json, wide, detail);
 
@@ -17953,14 +17951,11 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 				route_filtered = bgp_input_policy_denies(peer, dest, ain, &asked,
 									 afi, safi, shown);
 				bgp_attr_working_copy_drop(&asked);
-				ret = route_filtered ? RMAP_DENY : RMAP_PERMIT;
 
-				if (type == bgp_show_adj_route_filtered && !route_filtered &&
-				    ret != RMAP_DENY)
+				if (type == bgp_show_adj_route_filtered && !route_filtered)
 					continue;
 
-				if (type == bgp_show_adj_route_received
-				    && (route_filtered || ret == RMAP_DENY))
+				if (type == bgp_show_adj_route_received && route_filtered)
 					(*filtered_count)++;
 
 				if (detail) {
@@ -17972,8 +17967,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 					struct bgp_dest buildit = *dest;
 					struct bgp_dest *pass_in;
 
-					if (route_filtered ||
-					    ret == RMAP_DENY) {
+					if (route_filtered) {
 						/* it has no path: one made for the show */
 						bgp_path_info_attr_init(&pathi, ain->attr);
 						pathi.peer = peer;
@@ -18010,10 +18004,10 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 						bgp_dest_get_prefix(dest);
 
 					bgp_attr_working_copy(&attr, adj->attr);
-					ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi,
-								  shown);
+					accepted = bgp_shown_accepted(peer, rn_p, &attr, afi, safi,
+								      shown);
 
-					if (ret == RMAP_DENY) {
+					if (!accepted) {
 						(*filtered_count)++;
 						bgp_attr_working_copy_drop(&attr);
 						continue;

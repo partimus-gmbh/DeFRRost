@@ -40,9 +40,6 @@ struct bgp_debug_vrf {
 extern struct bgp_debug_vrf bgp_debug_vrf_get(struct bgp *bgp);
 extern struct bgp_debug_vrf bgp_dest_debug_vrf(struct bgp_dest *dest);
 
-/* What the policies on the way in or out answer for a route. */
-enum bgp_policy_answer { RMAP_PERMIT, RMAP_DENY };
-
 enum bgp_show_type {
 	bgp_show_type_normal,
 	bgp_show_type_regexp,
