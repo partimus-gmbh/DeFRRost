@@ -37,6 +37,11 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_damp.c \
 	bgpd/bgp_debug.c \
 	bgpd/bgp_dump.c \
+	bgpd/bgp_dpath.c \
+	bgpd/bgp_dpath_aggregate.c \
+	bgpd/bgp_dpath_path.c \
+	bgpd/bgp_dpath_show.c \
+	bgpd/bgp_dpath_wire.c \
 	bgpd/bgp_ecommunity.c \
 	bgpd/bgp_encap_tlv.c \
 	bgpd/bgp_errors.c \
@@ -161,6 +166,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_model_af.c \
 	bgpd/bgp_model_af_rules.c \
 	bgpd/bgp_model_bmp_rules.c \
+	bgpd/bgp_model_dpath.c \
 	bgpd/bgp_model_rpki_rules.c \
 	bgpd/bgp_model_evpn.c \
 	bgpd/bgp_model_neighbor.c \
@@ -192,6 +198,11 @@ noinst_HEADERS += \
 	bgpd/bgp_copy.h \
 	bgpd/bgp_damp.h \
 	bgpd/bgp_debug.h \
+	bgpd/bgp_dpath.h \
+	bgpd/bgp_dpath_aggregate.h \
+	bgpd/bgp_dpath_path.h \
+	bgpd/bgp_dpath_show.h \
+	bgpd/bgp_dpath_wire.h \
 	bgpd/bgp_dump.h \
 	bgpd/bgp_bmp.h \
 	bgpd/bgp_bmp_fanq.h \
@@ -325,6 +336,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_cfg.h \
 	bgpd/bgp_model.h \
 	bgpd/bgp_model_bmp.h \
+	bgpd/bgp_model_dpath.h \
 	bgpd/bgp_model_rpki.h \
 	bgpd/bgp_model_evpn.h \
 	bgpd/bgp_model_neighbor.h \

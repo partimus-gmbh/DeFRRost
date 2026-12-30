@@ -114,6 +114,8 @@ extern void bgp_path_select_flags_unset(struct bgp_path_info *pi, uint32_t flags
  * dest, where the sort of the next selection takes it.
  */
 extern void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi);
+/* The same place for pi, sorted: the selection has it as the best one. */
+extern void bgp_path_info_to_front(struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /*
  * Give pi, a path in no table, flags of any kind: a path being built

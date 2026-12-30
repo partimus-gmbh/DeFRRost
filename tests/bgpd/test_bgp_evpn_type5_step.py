@@ -18,6 +18,7 @@ LINES = [
     "suppressed by an aggregate",
     "best path mode takes the selected path",
     "imported from EVPN",
+    "D-PATH keeps it in the tenant",
     "no L3VNI",
     "the export map",
 ]

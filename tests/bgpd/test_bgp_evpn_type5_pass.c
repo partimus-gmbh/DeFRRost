@@ -22,6 +22,10 @@
  * Before the queues have run, and in a hold, the audit alone, which leaves
  * out what a selection that waits will decide.
  *
+ * With domain ids of D-PATH BLUE's copy of a route of RED says that it was in RED, a
+ * route that was there before does not leave RED again, and BLUE announces of
+ * these copies only the one it uses, and none that was in BLUE before.
+ *
  * Every event and then every event: with the queues run in between, without,
  * and both in one hold; from a start whose selections have run, and from one
  * where a graceful restart defers those of RED's neighbors. Then cases that
@@ -49,6 +53,8 @@
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_dpath_path.h"
+#include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_attach.h"
@@ -114,6 +120,10 @@ static struct {
 	bool deferred;
 	bool held;
 	struct prefix_rd rd;
+	/* the domain ids 65000:N of RED and BLUE, 0: neither of them has one */
+	uint16_t red_domain, blue_domain;
+	/* the EVPN route of the leaf has passed the domain 65000:N, 0: none */
+	uint16_t leaf_domain;
 } now;
 
 /* The stand-ins. */
@@ -269,6 +279,50 @@ static bool map_denies(uint32_t metric)
 	return (now.map == MAP_DENY && metric == 10) || (now.map == MAP_DENY_ZERO && !metric);
 }
 
+/* BLUE's own domain at first */
+#define BLUE_DOMAIN 102
+
+/* The octets of the D-PATH that is due for BLUE's copy of a route of RED, and how many */
+static size_t dpath_due(uint8_t octets[16], bool from_evpn)
+{
+	const uint16_t domains[2] = { now.red_domain, from_evpn ? now.leaf_domain : 0 };
+	const uint8_t red_said[2] = { from_evpn ? 70 : 0, 70 };
+	uint8_t count = 0;
+
+	/* the leaf's segment gets the domain of RED in front */
+	for (unsigned int i = 0; i < 2; i++) {
+		uint8_t *at = octets + 1 + count * 7;
+
+		if (!domains[i])
+			continue;
+		at[0] = at[1] = 0;
+		at[2] = 65000 >> 8;
+		at[3] = 65000 & 0xff;
+		at[4] = domains[i] >> 8;
+		at[5] = domains[i] & 0xff;
+		at[6] = red_said[i];
+		count++;
+	}
+	octets[0] = count;
+	return count ? 1 + count * 7 : 0;
+}
+
+/* pi is the route of a summary that is configured, or no summary's */
+static bool summary_there(const struct bgp *tenant, const struct bgp_path_info *pi, unsigned int f)
+{
+	struct bgp_dest *dest;
+	bool there;
+
+	if (pi->sub_type != BGP_ROUTE_AGGREGATE || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+		return true;
+	dest = bgp_node_lookup(tenant->aggregate[afis[f]][SAFI_UNICAST],
+			       bgp_dest_get_prefix(pi->net));
+	there = dest && bgp_dest_get_bgp_aggregate_info(dest);
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return there;
+}
+
 static bool path_due(const struct bgp *tenant, const struct bgp_path_info *pi, unsigned int f)
 {
 	struct prefix evpn = prefix_of(P_EVPN, f);
@@ -285,6 +339,10 @@ static bool path_due(const struct bgp *tenant, const struct bgp_path_info *pi, u
 		return false;
 	/* RED has it from EVPN itself, BLUE from RED */
 	if (from_evpn && (tenant == red || now.skip))
+		return false;
+	/* what BLUE has of another tenant: the one in use, and not what BLUE's fabric had already */
+	if (tenant == blue && now.red_domain &&
+	    (pi->net->selected != pi || (from_evpn && now.leaf_domain == now.blue_domain)))
 		return false;
 	return !(tenant == red && map_denies(pi->attr->med));
 }
@@ -411,6 +469,9 @@ static bool tenant_as_due(const char *what, struct bgp *tenant)
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 				r = route_of(found, pi, P_ONE, f, &n);
 				sum += n;
+				if (!summary_there(tenant, pi, f))
+					ok = say(what, "the route of a summary that is gone",
+						 tenant, bgp_dest_get_prefix(dest));
 				if (now.mode == M_BEST &&
 				    CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER))
 					continue;
@@ -490,10 +551,52 @@ static bool audited(const char *what)
 	return false;
 }
 
+/* What BLUE has of RED's routes: with the D-PATH that is due, and none that was in RED before */
+static bool domains_as_due(const char *what)
+{
+	const struct bgp_path_info *pi, *source;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	uint8_t octets[16];
+	struct prefix evpn;
+	size_t size;
+	bool ok = true;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct bgp_table *table = blue->rib[afis[f]][SAFI_UNICAST];
+
+		evpn = prefix_of(P_EVPN, f);
+		for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				const bool of_leaf = prefix_same(bgp_dest_get_prefix(dest), &evpn);
+				const struct bgp_dpath_wire *has = bgp_attr_get_dpath(pi->attr);
+
+				source = pi->extra && pi->extra->vrfleak
+						 ? pi->extra->vrfleak->parent
+						 : NULL;
+				if (!source || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+					continue;
+				if (of_leaf && now.red_domain && now.red_domain == now.leaf_domain)
+					ok = say(what, "a route that was in RED before", blue,
+						 bgp_dest_get_prefix(dest));
+				size = dpath_due(octets, of_leaf);
+				if (has ? has->size != size || memcmp(has->octets, octets, size)
+					: size != 0)
+					ok = say(what, "another D-PATH than is due", blue,
+						 bgp_dest_get_prefix(dest));
+				if (!has != !bgp_attr_exists(pi->attr, BGP_ATTR_D_PATH))
+					ok = say(what, "a D-PATH without its flag", blue,
+						 bgp_dest_get_prefix(dest));
+			}
+	}
+	return ok;
+}
+
 static bool as_due(const char *what)
 {
 	bool ok = audited(what);
 
+	ok = domains_as_due(what) && ok;
 	ok = hashed(what, base->rib[AFI_L2VPN][SAFI_EVPN]) && ok;
 	for (unsigned int f = 0; f < N_FAMILIES; f++) {
 		ok = hashed(what, red->rib[afis[f]][SAFI_UNICAST]) && ok;
@@ -700,6 +803,15 @@ static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const 
 		ecommunity_add_val(ecom, &vxlan, true, true);
 		ecommunity_add_val(ecom, &router_mac, true, true);
 		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+		if (name == P_EVPN && now.leaf_domain) {
+			const struct bgp_dpath_domain domain = {
+				{ 65000, now.leaf_domain },
+				BGP_DPATH_ISF_EVPN,
+			};
+
+			bgp_attr_set_dpath(&attr, bgp_dpath_wire_intern(
+							  bgp_dpath_wire_prepend(NULL, &domain)));
+		}
 		bgp_attr_section_begin(&section, &attr);
 		bgp_update(leaf, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN,
 			   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd, &label, 1, 0, NULL, NULL);
@@ -1091,6 +1203,64 @@ static void skip_off(void)
 	now.skip = false;
 }
 
+static void domains_set(uint16_t of_red, uint16_t of_blue)
+{
+	const struct bgp_dpath_tenant none = {}, red_id = { true, { 65000, of_red } },
+				      blue_id = { true, { 65000, of_blue } };
+
+	bgp_dpath_tenant_set(red, of_red ? &red_id : &none);
+	bgp_dpath_tenant_set(blue, of_blue ? &blue_id : &none);
+	now.red_domain = of_red;
+	now.blue_domain = of_blue;
+}
+
+static void domains_on(void)
+{
+	domains_set(101, BLUE_DOMAIN);
+}
+
+static void domain_moves(void)
+{
+	domains_set(201, BLUE_DOMAIN);
+}
+
+/* BLUE's alone, where they have one: nothing leaks anew */
+static void blue_domain_moves(void)
+{
+	domains_set(now.red_domain ? now.red_domain : 101, 202);
+}
+
+static void domains_off(void)
+{
+	domains_set(0, 0);
+}
+
+static void leaf_domain_set(uint16_t domain)
+{
+	struct prefix_rd prd;
+
+	if (now.leaf_domain == domain)
+		return;
+	now.leaf_domain = domain;
+	given("an RD", str2prefix_rd("192.0.2.2:4", &prd) == 1);
+	leaf_says(P_EVPN, &prd, "65001:4000", true);
+}
+
+static void leaf_from_red(void)
+{
+	leaf_domain_set(101);
+}
+
+static void leaf_from_blue(void)
+{
+	leaf_domain_set(BLUE_DOMAIN);
+}
+
+static void leaf_at_home(void)
+{
+	leaf_domain_set(0);
+}
+
 static void default_on(void)
 {
 	for (unsigned int f = 0; f < N_FAMILIES; f++)
@@ -1276,6 +1446,13 @@ static const struct happening events[] = {
 	{ "another primary IP", primary_ip_moves },
 	{ "the domain moves", role_other },
 	{ "the domain is back", role_back },
+	{ "domain ids of D-PATH", domains_on },
+	{ "another domain id for RED", domain_moves },
+	{ "another domain id for BLUE", blue_domain_moves },
+	{ "no domain ids", domains_off },
+	{ "the route of the leaf was in RED before", leaf_from_red },
+	{ "the route of the leaf was in BLUE before", leaf_from_blue },
+	{ "the route of the leaf was in no other tenant", leaf_at_home },
 };
 
 /* The start of a sequence. */
@@ -1339,6 +1516,8 @@ static void restart(enum mode mode, bool deferred)
 	defer_end();
 	role_back();
 	mode_off();
+	domains_off();
+	leaf_at_home();
 	map_goes();
 	default_off();
 	zebra_goes();

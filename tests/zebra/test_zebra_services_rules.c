@@ -201,7 +201,8 @@ static void not_built(const char *name, const char *json, const char *xpath)
 #define BUILT_IPVRF                                                                                   \
 	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                                  \
 	"\"receive\":\"strip-symmetric\"}},"                                                          \
-	"\"domain\":[{\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"l3vni\":4001,"                   \
+	"\"domain\":[{\"name\":\"dc\",\"endpoint\":\"a\","                                            \
+	"\"domain-path-id\":{\"global-admin\":65000,\"local-admin\":4001},\"evpn\":{\"l3vni\":4001,"  \
 	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                        \
 	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}},"    \
 	"\"ip-prefix-routes\":{"                                                                      \
@@ -247,7 +248,8 @@ static void not_built(const char *name, const char *json, const char *xpath)
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \
 			"\"receive\":\"strip-symmetric\"}",                                       \
-			"\"underlay-vrf\":\"underlay\",",                                         \
+			"\"underlay-vrf\":\"underlay\","                                          \
+			"\"auto-domain-path-id\":{\"from-l3vni\":{\"local-admin\":1}},",          \
 			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\","     \
 			"\"receive\":\"accept-symmetric\"},"                                      \
 			"\"gateway-ip-resolution\":{\"mode\":\"strict\"}",                        \

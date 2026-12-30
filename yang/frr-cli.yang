@@ -45,6 +45,10 @@ module frr-cli {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-30 {
+    description
+      "The compact form domain-path-id.";
+  }
   revision 2026-12-19 {
     description
       "model-driven on a top-level node.";
@@ -95,6 +99,8 @@ module frr-cli {
          as2, as4 or ipv4 list or case.
        import-route-target: as route-target, plus '*:<number>' into the
          any-global-admin list.
+       domain-path-id: '<number>:<number>' into global-admin and
+         local-admin, two opaque numbers (RFC 10039).
        as-number: an AS number in plain or asdot ('<high>.<low>')
          notation into one uint32, shown in the as-notation of the
          instance.

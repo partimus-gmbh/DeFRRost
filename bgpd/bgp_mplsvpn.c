@@ -18,6 +18,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_dpath_path.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_table.h"
@@ -2197,6 +2198,22 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	}
 
 	bgp_attr_working_copy(static_attr, path_vrf->attr);
+
+	/* here one domain ends and the next one begins */
+	switch (bgp_dpath_path_leak(from_bgp, path_vrf, static_attr)) {
+	case BGP_DPATH_AS_IT_IS:
+	case BGP_DPATH_WITH_DOMAIN:
+		break;
+	case BGP_DPATH_REFUSED_LOOPED:
+	case BGP_DPATH_REFUSED_NOT_KNOWN:
+	case BGP_DPATH_REFUSED_NOT_SELECTED:
+	case BGP_DPATH_DOORS:
+		bgp_attr_working_copy_drop(static_attr);
+		*rmap_bpi = NULL;
+		if (debug)
+			zlog_debug("%s: %s skipping: D-PATH", __func__, from_bgp->name_pretty);
+		return;
+	}
 
 	if (debug && bgp_attr_get_ecommunity(static_attr)) {
 		char *s = ecommunity_ecom2str(bgp_attr_get_ecommunity(static_attr),

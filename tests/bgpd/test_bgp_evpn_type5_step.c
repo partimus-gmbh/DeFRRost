@@ -69,6 +69,7 @@ enum line {
 	LINE_SUPPRESSED,
 	LINE_SELECTED,
 	LINE_EVPN_IMPORT,
+	LINE_DPATH,
 	LINE_L3VNI,
 	LINE_MAP,
 	LINE_COUNT,
@@ -82,6 +83,7 @@ static const char *const line_names[LINE_COUNT] = {
 	[LINE_SUPPRESSED] = "suppressed by an aggregate",
 	[LINE_SELECTED] = "best path mode takes the selected path",
 	[LINE_EVPN_IMPORT] = "imported from EVPN",
+	[LINE_DPATH] = "D-PATH keeps it in the tenant",
 	[LINE_L3VNI] = "no L3VNI",
 	[LINE_MAP] = "the export map",
 };
@@ -111,6 +113,9 @@ static bool wanted_without(struct bgp_evpn_type5_facts f, bool denies, enum line
 	case LINE_EVPN_IMPORT:
 		f.evpn_import = false;
 		break;
+	case LINE_DPATH:
+		f.dpath_stays = false;
+		break;
 	case LINE_L3VNI:
 		f.l3vni = true;
 		break;
@@ -134,7 +139,7 @@ static unsigned int question_errors(enum line line)
 {
 	unsigned int errors = 0;
 
-	for (unsigned int bits = 0; bits < 1U << 8; bits++) {
+	for (unsigned int bits = 0; bits < 1U << 9; bits++) {
 		for (int mode = BGP_EVPN_TYPE5_OFF; mode < BGP_EVPN_TYPE5_MODES; mode++) {
 			/* the bits in the order of the fields, each set one a reason for none */
 			struct bgp_evpn_type5_facts f = {
@@ -145,14 +150,15 @@ static unsigned int question_errors(enum line line)
 				.suppressed = bits & 8,
 				.selected = !(bits & 16),
 				.evpn_import = bits & 32,
-				.l3vni = !(bits & 64),
+				.dpath_stays = bits & 64,
+				.l3vni = !(bits & 128),
 			};
 			unsigned int against = mode == BGP_EVPN_TYPE5_GATEWAY ? bits & ~16U : bits;
-			bool asks_map = mode != BGP_EVPN_TYPE5_OFF && (against & 127) == 0;
+			bool asks_map = mode != BGP_EVPN_TYPE5_OFF && (against & 255) == 0;
 			bool due = mode != BGP_EVPN_TYPE5_OFF && against == 0;
 
 			map_asked = 0;
-			if (wanted_without(f, bits & 128, line) != due)
+			if (wanted_without(f, bits & 256, line) != due)
 				errors++;
 			else if (line == LINE_ALL_THERE && map_asked != asks_map)
 				errors++;

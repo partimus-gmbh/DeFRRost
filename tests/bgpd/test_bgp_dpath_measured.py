@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpDpathMeasured(frrtest.TestMultiOut):
+    program = "./test_bgp_dpath_measured"
+
+
+# the arrangements in the order the program has them
+for line in [
+    "both ways: ",
+    "both ways, disable: ",
+    "both ways, disable on leaf1: ",
+    "one way: ",
+    "crossed: ",
+    "crossed, disable: ",
+    "crossed, disable on leaf1: ",
+    "crossed, disable on leaf2: ",
+    "one border: ",
+    "one border, disable: ",
+    "two borders: ",
+    "two borders, disable: ",
+    "two borders, disable on leaf1: ",
+    "direct: ",
+    "EVPN route targets: ",
+    "every leaf has both: ",
+    "every leaf has both, gateway-ip: ",
+    "P at leaf1: ",
+    "P at leaf2: ",
+    "P at leaf2, crossed: ",
+    "P at leaf2, crossed, disable: ",
+    "P at leaf2, gateway-ip: ",
+    "two ASes: ",
+    "two ASes, crossed: ",
+    "two ASes, two borders: ",
+    "two ASes, direct: ",
+    "two ASes, every leaf has both: ",
+    "one tenant AS: ",
+    "own ASes: ",
+    "own ASes, crossed: ",
+    "own ASes, two borders: ",
+    "own ASes, direct: ",
+    "own ASes, every leaf has both: ",
+    "own ASes, every leaf has both, 3: ",
+    "own ASes, direct, 3: ",
+    "own ASes, every leaf has both, unlimited: ",
+    "own ASes, direct, unlimited: ",
+    "spine: ",
+    "spine, one border: ",
+    "spine, two borders: ",
+    "spine, crossed: ",
+    "spine, every leaf has both: ",
+    "spine, own AS taken, one border: ",
+    "spine, own AS taken, every leaf has both: ",
+    "one AS on all leaves: ",
+    "one AS on all leaves, own ASes: ",
+    "one AS on all leaves, taken at the import: ",
+    "one AS on all leaves, taken at the import, every leaf has both: ",
+    "customers at one leaf, 2 leaves: ",
+    "customers at one leaf: ",
+    "customers at one leaf, direct: ",
+    "customers at one leaf, one path: ",
+    "customers at one leaf, one AS: ",
+    "customers at one leaf, one AS, direct: ",
+    "customers at one leaf, any AS: ",
+    "customers at one leaf, one AS, imported: ",
+    "customers at one leaf, one AS, CE-S longer: ",
+    "customers at two leaves, 2 leaves: ",
+    "customers at two leaves: ",
+    "customers at two leaves, direct: ",
+    "customers at two leaves, one AS: ",
+    "customers at two leaves, any AS: ",
+    "customers at two leaves, any AS, direct: ",
+    "customers at two leaves, any AS, imported: ",
+    "customers at two leaves, one AS, imported: ",
+]:
+    TestBgpDpathMeasured.okfail(line)

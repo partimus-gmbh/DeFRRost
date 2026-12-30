@@ -44,6 +44,7 @@
 
 #include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_dpath.h"
 #include "bgpd/bgp_model_policy_refs.h"
 #include "bgpd/bgp_regex.h"
 /* zebra's table of the EVPN service leaves */
@@ -3407,7 +3408,7 @@ const struct lyd_node *bgp_model_ipvrf_next(const struct lyd_node *vrf, const st
 }
 
 static const struct lyd_node *evpn_first_bgpd_only(const struct lyd_node *vrf,
-						   const struct lyd_node *evpn);
+						   const struct lyd_node *top);
 
 /*
  * The node by which the domain entry of vrf asks for BGP: its l3vni, else the
@@ -3416,10 +3417,9 @@ static const struct lyd_node *evpn_first_bgpd_only(const struct lyd_node *vrf,
 static const struct lyd_node *ipvrf_asks_bgp(const struct lyd_node *vrf,
 					     const struct lyd_node *entry)
 {
-	const struct lyd_node *evpn = yang_dnode_get(entry, "evpn");
-	const struct lyd_node *l3vni = evpn ? yang_dnode_get(evpn, "l3vni") : NULL;
+	const struct lyd_node *l3vni = yang_dnode_get(entry, "evpn/l3vni");
 
-	return l3vni || !evpn ? l3vni : evpn_first_bgpd_only(vrf, evpn);
+	return l3vni ?: evpn_first_bgpd_only(vrf, entry);
 }
 
 /* Whether a domain entry of vrf asks for BGP */
@@ -5221,7 +5221,8 @@ static bool policy_changes_only(const struct nb_config_cbs *changes)
  * the views share, the interface
  * neighbors across the instances, the VPN leaking and the imports between
  * the instances, the types of the vrf entries (types_validate()), the EVPN
- * settings of frr-services. Last the ranges of dynamic neighbors as not
+ * settings of frr-services, the domain ids of the tenants
+ * (bgp_model_dpath_rules()). Last the ranges of dynamic neighbors as not
  * built.
  */
 int bgp_model_instance_rules(const struct nb_config *candidate,
@@ -5268,6 +5269,9 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	/* the EVPN settings of frr-services, after the instances */
 	if (ret == NB_OK)
 		ret = bgp_model_evpn_rules(tree, errmsg, errmsg_len);
+	/* the domain ids of the tenants, after the imports they are held against */
+	if (ret == NB_OK)
+		ret = bgp_model_dpath_rules(tree, errmsg, errmsg_len);
 	return ret;
 }
 

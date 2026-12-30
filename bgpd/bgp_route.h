@@ -18,6 +18,7 @@
 #include "bgp_path.h"
 #include "bgp_copy.h"
 #include "bgp_gr_table.h"
+#include "bgpd/bgp_dpath_aggregate.h"
 #include "bgpd/bgp_select_wait.h"
 
 struct bgp_nexthop_cache;
@@ -656,6 +657,9 @@ struct bgp_aggregate {
 	/* Aggregate route's as-path. */
 	struct aspath *aspath;
 
+	/* Which domains its contributors have passed (D-PATH) */
+	struct bgp_dpath_contributors dpath;
+
 	/** MED value found in current group. */
 	uint32_t med_matched_value;
 
@@ -1216,6 +1220,8 @@ extern bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p,
 				afi_t afi, safi_t safi,
 				struct bgp_aggregate *aggregate);
 extern void bgp_aggregate_route_all(struct bgp *bgp);
+/* bgp has got its domain id of D-PATH, or lost it: which contributors are suppressed */
+extern void bgp_aggregate_domain_changed(struct bgp *bgp);
 extern void bgp_aggregate_increment(struct bgp *bgp, const struct prefix *p,
 				    struct bgp_path_info *path, afi_t afi,
 				    safi_t safi);
@@ -1413,6 +1419,7 @@ extern bool bgp_upa_get_dbit(struct bgp_path_info *pi);
 extern uint32_t bgp_upa_received_flags(const struct peer *peer, afi_t afi, safi_t safi,
 				       const struct prefix *p, const struct attr *attr);
 
+extern bool bgp_path_info_leaked(const struct bgp_path_info *path);
 extern int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			     struct bgp_path_info *exist, int *paths_eq,
 			     struct bgp_maxpaths_cfg *mpath_cfg, bool debug, char *pfx_buf,

@@ -62,6 +62,7 @@
 #include "bgpd/bgp_next_hop_sent.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_dpath_path.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
@@ -963,7 +964,7 @@ static struct bgp_path_info *bgp_path_info_parent(const struct bgp_path_info *pa
  * of a neighbor that was imported from EVPN or from the VPN is a route of the
  * table's own instance.
  */
-static bool bgp_path_info_leaked(const struct bgp_path_info *path)
+bool bgp_path_info_leaked(const struct bgp_path_info *path)
 {
 	const struct bgp_path_info *parent = bgp_path_info_parent(path);
 
@@ -1452,6 +1453,12 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		}
 	}
 
+	new_pref = exist_pref = bgp->default_local_pref;
+	if (bgp_attr_exists(newattr, BGP_ATTR_LOCAL_PREF))
+		new_pref = newattr->local_pref;
+	if (bgp_attr_exists(existattr, BGP_ATTR_LOCAL_PREF))
+		exist_pref = existattr->local_pref;
+
 	/* 0. Admin distance check when one path is locally redistributed, and
 	 *    the other path is eligible for installation.
 	 */
@@ -1461,6 +1468,21 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	if (new_redist ||
 	    ((exist->peer == bgp->peer_self) && (exist->sub_type == BGP_ROUTE_REDISTRIBUTE) &&
 	     bgp_zebra_announce_eligible(new))) {
+		/*
+		 * What is at home stays in front of what came through another domain, but
+		 * not against a higher weight: then the distance decides.
+		 */
+		ret = new_pref == exist_pref ? bgp_dpath_length_cmp(new, exist) : 0;
+		if (ret < 0 ? existattr->weight > newattr->weight
+			    : newattr->weight > existattr->weight)
+			ret = 0;
+		if (ret) {
+			*reason = bgp_path_selection_dpath;
+			if (debug)
+				zlog_debug("%s: %s %s %s due to D-PATH", pfx_buf, new_buf,
+					   ret < 0 ? "wins over" : "loses to", exist_buf);
+			return ret < 0;
+		}
 		ret = bgp_path_info_cmp_distance(bgp, new, exist, debug, pfx_buf, new_buf,
 						 exist_buf, afi, safi, new_redist);
 		if (ret >= 0) {
@@ -1492,13 +1514,6 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	}
 
 	/* 2. Local preference check. */
-	new_pref = exist_pref = bgp->default_local_pref;
-
-	if (bgp_attr_exists(newattr, BGP_ATTR_LOCAL_PREF))
-		new_pref = newattr->local_pref;
-	if (bgp_attr_exists(existattr, BGP_ATTR_LOCAL_PREF))
-		exist_pref = existattr->local_pref;
-
 	if (new_pref > exist_pref) {
 		*reason = bgp_path_selection_local_pref;
 		if (debug)
@@ -1517,6 +1532,16 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 				pfx_buf, new_buf, exist_buf, new_pref,
 				exist_pref);
 		return 0;
+	}
+
+	/* The domains that the route has passed, and which domain is the tenant's own */
+	ret = bgp_dpath_path_cmp(bgp, safi, new, exist);
+	if (ret) {
+		*reason = bgp_path_selection_dpath;
+		if (debug)
+			zlog_debug("%s: %s %s %s due to D-PATH", pfx_buf, new_buf,
+				   ret < 0 ? "wins over" : "loses to", exist_buf);
+		return ret < 0;
 	}
 
 	/* If a BGP speaker supports ACCEPT_OWN and is configured for the
@@ -3908,6 +3933,52 @@ static void bgp_path_outdated_set(struct bgp_dest *dest, struct bgp_path_info *p
 	bgp_path_info_unsorted(dest, pi);
 }
 
+/*
+ * The administrative distance counts between a redistributed route and one of a
+ * neighbor alone, so three paths can beat each other in a circle, and which of them
+ * the sorted list has in front depends on which one came last. The best path is the
+ * better one of two: the best redistributed route and the best of all others. That
+ * is the first path of the list wherever one path beats all others.
+ */
+static struct bgp_path_info *bgp_best_of_two_kinds(struct bgp *bgp, struct bgp_dest *dest,
+						   struct bgp_path_info *first,
+						   struct bgp_maxpaths_cfg *mpath_cfg, afi_t afi,
+						   safi_t safi)
+{
+	struct bgp_path_info *best[2] = {}, *winner;
+	enum bgp_path_selection_reason reason = bgp_path_selection_none;
+	unsigned int count[2] = {};
+	char pfx_buf[] = "";
+	int equal;
+
+	for (struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (!BGP_PATH_HOLDDOWN(pi) && !bgp_path_peer_down(bgp, pi))
+			count[pi->sub_type == BGP_ROUTE_REDISTRIBUTE]++;
+	/* a circle has three paths, of both kinds */
+	if (!count[0] || !count[1] || count[0] + count[1] < 3)
+		return first;
+
+	for (struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		struct bgp_path_info **of = &best[pi->sub_type == BGP_ROUTE_REDISTRIBUTE];
+
+		if (BGP_PATH_HOLDDOWN(pi) || bgp_path_peer_down(bgp, pi))
+			continue;
+		if (!*of || bgp_path_info_cmp(bgp, pi, *of, &equal, mpath_cfg, false, pfx_buf, afi,
+					      safi, &reason))
+			*of = pi;
+	}
+	winner = bgp_path_info_cmp(bgp, best[1], best[0], &equal, mpath_cfg, false, pfx_buf, afi,
+				   safi, &reason)
+			 ? best[1]
+			 : best[0];
+	if (winner == first)
+		return first;
+
+	winner->reason = reason;
+	bgp_path_info_to_front(dest, winner);
+	return winner;
+}
+
 void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_maxpaths_cfg *mpath_cfg,
 			struct bgp_path_info_pair *result, afi_t afi,
@@ -4244,6 +4315,9 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 		 */
 		if (new_select && bgp_evpn_outdated(new_select))
 			new_select = NULL;
+		if (new_select)
+			new_select = bgp_best_of_two_kinds(bgp, dest, new_select, mpath_cfg, afi,
+							   safi);
 
 		if (new_select) {
 			if (new_select->reason == bgp_path_selection_none)
@@ -10426,9 +10500,10 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 
 	dest = bgp_node_get(table, p);
 
+	/* its live path: one that was replaced can still be in the list, also in front */
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP
-		    && pi->sub_type == BGP_ROUTE_AGGREGATE)
+		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
+		    pi->sub_type == BGP_ROUTE_AGGREGATE && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			break;
 
 	/*
@@ -10471,7 +10546,11 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 			return;
 		}
 
-		if (pi && CHECK_FLAG(pi->flags, BGP_PATH_VALID) && attrhash_cmp(pi->attr, attr)) {
+		/* without a domain id nobody asks where the domains came from */
+		if (pi && CHECK_FLAG(pi->flags, BGP_PATH_VALID) && attrhash_cmp(pi->attr, attr) &&
+		    (!bgp->dpath.has_id ||
+		     bgp_dpath_from_same(&aggregate->dpath.installed, &aggregate->dpath.from))) {
+			aggregate->dpath.installed = aggregate->dpath.from;
 			bgp_attr_unintern(&attr);
 			bgp_dest_unlock_node(dest);
 			if (debug)
@@ -10490,6 +10569,7 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 		}
 
 
+		aggregate->dpath.installed = aggregate->dpath.from;
 		new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_AGGREGATE, 0,
 				bgp->peer_self, attr, dest);
 
@@ -10597,6 +10677,17 @@ static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate, struct b
 	return med_matched;
 }
 
+/*
+ * Whether the summary of aggregate stands for its contributors. With different MEDs
+ * there is none. With different domains it goes to no other domain, in a tenant that
+ * has a domain id, so the contributors have to.
+ */
+static bool aggr_suppresses(const struct bgp *bgp, const struct bgp_aggregate *aggregate)
+{
+	return AGGREGATE_MED_VALID(aggregate) &&
+	       !(bgp->dpath.has_id && bgp_dpath_contributors_differ(&aggregate->dpath));
+}
+
 /**
  * Toggles the route suppression status for this aggregate address
  * configuration, of the routes that bgp_aggregate_test_all_med() tests.
@@ -10670,7 +10761,7 @@ static void bgp_aggregate_med_update(struct bgp_aggregate *aggregate, struct bgp
 	if (aggregate->med_mismatched) {
 		/* Aggregation with different MED, recheck if we have got equal MEDs now. */
 		if (bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi, leaving) &&
-		    aggregate->summary_only)
+		    aggregate->summary_only && aggr_suppresses(bgp, aggregate))
 			aggr_toggle_suppressed(aggregate, bgp, p, afi, safi, true, leaving);
 	} else if (!leaves) {
 		bgp_aggregate_med_match(aggregate, bgp, pi);
@@ -10700,6 +10791,7 @@ static void bgp_aggregate_totals_reset(struct bgp_aggregate *aggregate)
 	hash_clean_and_free(&aggregate->community_hash, bgp_aggr_community_remove);
 	hash_clean_and_free(&aggregate->ecommunity_hash, bgp_aggr_ecommunity_remove);
 	hash_clean_and_free(&aggregate->lcommunity_hash, bgp_aggr_lcommunity_remove);
+	bgp_dpath_contributors_clear(&aggregate->dpath);
 }
 
 /*
@@ -10714,6 +10806,9 @@ static void bgp_aggregate_totals_add(struct bgp_aggregate *aggregate,
 		aggregate->incomplete_origin_count++;
 	else if (pi->attr->origin == BGP_ORIGIN_EGP)
 		aggregate->egp_origin_count++;
+	bgp_dpath_contributor_add(&aggregate->dpath, bgp_dpath_way_of(pi),
+				  bgp_attr_get_dpath(pi->attr),
+				  !!bgp_attr_partial(pi->attr, BGP_ATTR_D_PATH));
 
 	if (!aggregate->as_set)
 		return;
@@ -10729,11 +10824,13 @@ static void bgp_aggregate_totals_add(struct bgp_aggregate *aggregate,
 
 /*
  * The aggregate suppresses the contributors that its configuration wants
- * suppressed. A MED mismatch, which a step can bring or end, suppresses none:
- * neither the summary nor the routes would be announced otherwise.
+ * suppressed, but for one that is leaving. Where aggr_suppresses() says no, which a
+ * step can bring or end, it suppresses none: neither the summary nor the routes would
+ * be announced otherwise.
  */
 static void bgp_aggregate_suppress(struct bgp_aggregate *aggregate, struct bgp *bgp,
-				   const struct prefix *p, afi_t afi, safi_t safi)
+				   const struct prefix *p, afi_t afi, safi_t safi,
+				   const struct bgp_path_info *leaving)
 {
 	struct bgp_table *table = bgp->rib[afi][safi];
 	struct bgp_dest *dest, *top;
@@ -10747,7 +10844,8 @@ static void bgp_aggregate_suppress(struct bgp_aggregate *aggregate, struct bgp *
 
 		bgp_path_walk_start(&walk, dest);
 		while ((pi = bgp_path_walk_next(&walk))) {
-			if (!AGGREGATE_MED_VALID(aggregate) || !bgp_aggregate_counts(bgp, pi))
+			if (pi == leaving || !aggr_suppresses(bgp, aggregate) ||
+			    !bgp_aggregate_counts(bgp, pi))
 				continue;
 			if (!aggregate->summary_only && !aggr_suppress_map_test(bgp, aggregate, pi))
 				continue;
@@ -10837,7 +10935,7 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 	}
 
 	if (aggregate->summary_only || aggregate->suppress_map.name)
-		bgp_aggregate_suppress(aggregate, bgp, p, afi, safi);
+		bgp_aggregate_suppress(aggregate, bgp, p, afi, safi, NULL);
 
 	if (aggregate->incomplete_origin_count > 0)
 		origin = BGP_ORIGIN_INCOMPLETE;
@@ -10909,6 +11007,7 @@ static void bgp_add_route_to_aggregate(struct bgp *bgp,
 	struct community *community = NULL;
 	struct ecommunity *ecommunity = NULL;
 	struct lcommunity *lcommunity = NULL;
+	const bool suppressed = aggr_suppresses(bgp, aggregate);
 
 	/* ORIGIN attribute: If at least one route among routes that are
 	 * aggregated has ORIGIN with the value INCOMPLETE, then the
@@ -10922,6 +11021,9 @@ static void bgp_add_route_to_aggregate(struct bgp *bgp,
 	origin = BGP_ORIGIN_IGP;
 
 	aggregate->count++;
+	bgp_dpath_contributor_add(&aggregate->dpath, bgp_dpath_way_of(pinew),
+				  bgp_attr_get_dpath(pinew->attr),
+				  !!bgp_attr_partial(pinew->attr, BGP_ATTR_D_PATH));
 
 	/*
 	 * This must be called before `summary` check to avoid
@@ -10930,12 +11032,16 @@ static void bgp_add_route_to_aggregate(struct bgp *bgp,
 	if (aggregate->match_med)
 		bgp_aggregate_med_update(aggregate, bgp, aggr_p, afi, safi, pinew, false);
 
-	if (aggregate->summary_only && AGGREGATE_MED_VALID(aggregate))
+	if (aggregate->summary_only && aggr_suppresses(bgp, aggregate))
 		aggr_suppress_path(aggregate, pinew);
 
-	if (aggregate->suppress_map.name && AGGREGATE_MED_VALID(aggregate) &&
+	if (aggregate->suppress_map.name && aggr_suppresses(bgp, aggregate) &&
 	    aggr_suppress_map_test(bgp, aggregate, pinew))
 		aggr_suppress_path(aggregate, pinew);
+
+	/* the first one from another domain: the others go out on their own again */
+	if (suppressed && AGGREGATE_MED_VALID(aggregate) && !aggr_suppresses(bgp, aggregate))
+		aggr_toggle_suppressed(aggregate, bgp, aggr_p, afi, safi, false, NULL);
 
 	switch (pinew->attr->origin) {
 	case BGP_ORIGIN_INCOMPLETE:
@@ -11038,11 +11144,12 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 	struct community *community = NULL;
 	struct ecommunity *ecommunity = NULL;
 	struct lcommunity *lcommunity = NULL;
+	const bool suppressed = aggr_suppresses(bgp, aggregate);
 
-	if (aggregate->summary_only && AGGREGATE_MED_VALID(aggregate))
+	if (aggregate->summary_only && suppressed)
 		aggr_contributor_leaves(aggregate, bgp, pi, afi, safi);
 
-	if (aggregate->suppress_map.name && AGGREGATE_MED_VALID(aggregate) &&
+	if (aggregate->suppress_map.name && suppressed &&
 	    aggr_suppress_map_test(bgp, aggregate, pi))
 		aggr_contributor_leaves(aggregate, bgp, pi, afi, safi);
 
@@ -11055,11 +11162,19 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 
 	if (aggregate->count > 0)
 		aggregate->count--;
+	bgp_dpath_contributor_remove(&aggregate->dpath, bgp_dpath_way_of(pi),
+				     bgp_attr_get_dpath(pi->attr),
+				     !!bgp_attr_partial(pi->attr, BGP_ATTR_D_PATH));
 
 	if (pi->attr->origin == BGP_ORIGIN_INCOMPLETE)
 		aggregate->incomplete_origin_count--;
 	else if (pi->attr->origin == BGP_ORIGIN_EGP)
 		aggregate->egp_origin_count--;
+
+	/* the last one from another domain has left */
+	if (!suppressed && aggr_suppresses(bgp, aggregate) &&
+	    (aggregate->summary_only || aggregate->suppress_map.name))
+		bgp_aggregate_suppress(aggregate, bgp, aggr_p, afi, safi, pi);
 
 	if (aggregate->as_set) {
 		/* Remove as-path from aggregate.
@@ -11239,6 +11354,29 @@ void bgp_aggregate_decrement(struct bgp *bgp, const struct prefix *p,
 	bgp_aggregate_adjust_count(bgp, p, del, afi, safi, false);
 }
 
+void bgp_aggregate_domain_changed(struct bgp *bgp)
+{
+	struct bgp_aggregate *aggregate;
+	struct bgp_dest *dest;
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		for (dest = bgp_table_top(bgp->aggregate[afi][safi]); dest;
+		     dest = bgp_route_next(dest)) {
+			const struct prefix *p = bgp_dest_get_prefix(dest);
+
+			aggregate = bgp_dest_get_bgp_aggregate_info(dest);
+			if (!aggregate || !AGGREGATE_MED_VALID(aggregate) ||
+			    !bgp_dpath_contributors_differ(&aggregate->dpath))
+				continue;
+			if (!aggr_suppresses(bgp, aggregate))
+				aggr_toggle_suppressed(aggregate, bgp, p, afi, safi, false, NULL);
+			else if (aggregate->summary_only || aggregate->suppress_map.name)
+				bgp_aggregate_suppress(aggregate, bgp, p, afi, safi, NULL);
+		}
+}
+
 /* Every aggregate of bgp is made of what is there now, or takes its route back. */
 void bgp_aggregate_route_all(struct bgp *bgp)
 {
@@ -11359,6 +11497,7 @@ void bgp_free_aggregate_info(struct bgp_aggregate *aggregate)
 		aspath_free(aggregate->aspath);
 
 	hash_clean_and_free(&aggregate->aspath_hash, bgp_aggr_aspath_remove);
+	bgp_dpath_contributors_clear(&aggregate->dpath);
 
 	/* Free any UPA prefix entries still tracked for this aggregate. */
 	if (aggregate->upa_routes.hh.count > 0) {
@@ -11860,6 +11999,8 @@ const char *bgp_path_selection_reason2str(enum bgp_path_selection_reason reason)
 		return "Weight";
 	case bgp_path_selection_local_pref:
 		return "Local Pref";
+	case bgp_path_selection_dpath:
+		return "D-PATH";
 	case bgp_path_selection_accept_own:
 		return "Accept Own";
 	case bgp_path_selection_local_route:
@@ -14105,6 +14246,8 @@ skip_nexthop:
 	else if (hidden)
 		vty_out(vty, "      Hides the gateway %pFXh, not %s\n", hidden,
 			path->sub_type == BGP_ROUTE_AGGREGATE ? "installed" : "used");
+
+	bgp_dpath_path_show(vty, json_paths ? json_path : NULL, bgp, safi, path, attr);
 
 	/* Line 4 display Community */
 	if (bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES)) {

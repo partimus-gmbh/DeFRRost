@@ -19,6 +19,7 @@
 #include "evpn_lease.h"
 #include "iana_afi.h"
 #include "asn.h"
+#include "bgpd/bgp_dpath.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_policy_bind.h"
@@ -1159,6 +1160,9 @@ struct bgp {
 	 * prefix routes name: enum evpn_gw_mode, bgp_evpn_gateway_mode_set().
 	 */
 	uint8_t gateway_mode;
+
+	/* This VRF as a domain of D-PATH, with the id that its configuration gives it */
+	struct bgp_dpath_tenant dpath;
 
 	/* vrf flags */
 	uint32_t vrf_flags;
@@ -2789,6 +2793,7 @@ struct bgp_nlri {
 #define BGP_ATTR_LINK_STATE                     29 /* BGP-LS Attribute (RFC 9552) */
 #define BGP_ATTR_LARGE_COMMUNITIES              32
 #define BGP_ATTR_OTC                            35
+#define BGP_ATTR_D_PATH				 36 /* RFC 10039 */
 #define BGP_ATTR_NHC                            39
 #define BGP_ATTR_PREFIX_SID                     40
 

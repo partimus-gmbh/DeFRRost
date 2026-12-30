@@ -189,6 +189,8 @@ static void put_tenant(struct held *h, struct bgp *red)
 	    red->af_flags[AFI_L2VPN][SAFI_EVPN]);
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
 		put(h, " map %s", red->adv_cmd_rmap[afi][SAFI_UNICAST].name ?: "none");
+	put(h, " domain path id %d %u:%u", red->dpath.has_id, red->dpath.id.global_admin,
+	    red->dpath.id.local_admin);
 	put(h, "\n");
 }
 
