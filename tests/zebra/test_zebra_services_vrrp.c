@@ -11,6 +11,7 @@
 #include <zebra.h>
 
 #include <fcntl.h>
+#include <netinet/icmp6.h>
 #include <sys/syscall.h>
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
@@ -43,6 +44,7 @@ static FILE *kernel_file(const char *path, const char *mode)
 #include "lib/libfrr.h"
 #include "lib/vty.h"
 
+#include "zebra/rtadv.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_l2.h"
@@ -1771,6 +1773,241 @@ static void a_group_changes(void)
 	plain_gone();
 }
 
+/* ---- the router advertisements of a group ---- */
+
+#define PLAIN2	 11 /* another interface that is no bridge's */
+#define RA(more) "\"router-advertisement\":{" more "}"
+#define G6RA(address, mac, more)                                                                  \
+	"\"ipv6\":{\"link-local\":\"" address "\",\"mac\":\"" mac "\"," RA(more) "}"
+#define MAC_A "02:00:00:00:20:0a"
+#define MAC_B "02:00:00:00:20:0b"
+
+/* an advertisement that has left, with each prefix and its valid lifetime */
+static struct sent {
+	ifindex_t from;
+	struct in6_addr src;
+	uint16_t lifetime;
+	struct ethaddr mac;
+	char prefixes[256];
+} *sent; /* darr */
+static int ra_sock = -1;
+
+ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+	const struct cmsghdr *c = CMSG_FIRSTHDR(msg);
+	const uint8_t *data = msg->msg_iov[0].iov_base;
+	const size_t len = msg->msg_iov[0].iov_len;
+	struct in6_pktinfo info;
+	struct sent *s;
+
+	if (fd < 0 || fd != ra_sock)
+		return syscall(SYS_sendmsg, fd, msg, flags);
+	memcpy(&info, CMSG_DATA(c), sizeof(info));
+	s = darr_appendz(sent);
+	s->from = info.ipi6_ifindex;
+	s->src = info.ipi6_addr;
+	s->lifetime = ntohs(((const struct nd_router_advert *)data)->nd_ra_router_lifetime);
+	for (size_t at = sizeof(struct nd_router_advert); at + 8 <= len && data[at + 1];
+	     at += data[at + 1] * 8) {
+		const struct nd_opt_prefix_info *p = (const void *)&data[at];
+		const size_t used = strlen(s->prefixes);
+
+		if (data[at] == ND_OPT_SOURCE_LINKADDR)
+			memcpy(&s->mac, &data[at + 2], ETH_ALEN);
+		if (data[at] == ND_OPT_PREFIX_INFORMATION)
+			snprintfrr(s->prefixes + used, sizeof(s->prefixes) - used, "%pI6/%u=%u ",
+				   &p->nd_opt_pi_prefix, p->nd_opt_pi_prefix_len,
+				   ntohl(p->nd_opt_pi_valid_time));
+	}
+	return len;
+}
+
+static struct zebra_if *zif_of(ifindex_t ifindex)
+{
+	return kdev[ifindex].ifp->info;
+}
+
+/* The device advertises a router at the address, and for no other one of the link's */
+static bool advertises(ifindex_t dev, const char *src)
+{
+	const struct rtadv_sender *s = dev ? zif_of(dev)->ra_sender : NULL;
+	const struct prefix p = addr(src);
+
+	return s && !s->departed && s->t_send && s->shared && !s->link &&
+	       IPV6_ADDR_SAME(&s->src, &p.u.prefix6);
+}
+
+static bool silent(void)
+{
+	for (unsigned int i = 0; i < DEVS; i++)
+		if (kdev[i].ifp && zif_of(i)->ra_sender)
+			return false;
+	return true;
+}
+
+/* No advertisement has said that its router stops */
+static bool no_goodbye(void)
+{
+	for (unsigned int i = 0; i < darr_len(sent); i++)
+		if (!sent[i].lifetime)
+			return false;
+	return true;
+}
+
+/* The last advertisement of the device */
+static bool last_says(ifindex_t dev, const char *src, const char *prefixes)
+{
+	const struct prefix p = addr(src);
+
+	for (unsigned int i = darr_len(sent); i-- > 0;)
+		if (sent[i].from == dev) {
+			if (IPV6_ADDR_SAME(&sent[i].src, &p.u.prefix6) && sent[i].lifetime &&
+			    !memcmp(&sent[i].mac, &kdev[dev].mac, ETH_ALEN) &&
+			    strmatch(sent[i].prefixes, prefixes))
+				return true;
+			printfrr("  sent: %pI6 %u %pEA %s\n", &sent[i].src, sent[i].lifetime,
+				 &sent[i].mac, sent[i].prefixes);
+			return false;
+		}
+	return false;
+}
+
+static ifindex_t made_with(ifindex_t parent, uint8_t last)
+{
+	for (unsigned int i = MADE; i < DEVS; i++)
+		if (kdev[i].there && kdev[i].made && kdev[i].parent == parent &&
+		    kdev[i].mac.octet[5] == last)
+			return i;
+	return 0;
+}
+
+#define P1 "2001:db8:1::/64=2592000 "
+#define P2 "2001:db8:2::/64=2592000 "
+
+static void a_group_that_advertises(void)
+{
+	struct zebra_if *plain_zif;
+	const struct rtadv_sender *is;
+	struct connected *c;
+	ifindex_t dev;
+
+	ra_sock = open("/dev/null", O_WRONLY);
+	((struct zebra_vrf *)vrf_info_lookup(VRF_DEFAULT))->rtadv.sock = ra_sock;
+	begin_groups(false);
+	plain_new("eth0");
+	plain_zif = zif_of(PLAIN);
+	svi_address(PLAIN, "2001:db8:1::2/64");
+	groups_are(GROUP("eth0", 10, G6));
+	result("a master without the container sends no router advertisement",
+	       group_elects(PLAIN, 10, true) && open_with(made_on(PLAIN), "fe80::1/64") &&
+		       silent() && !darr_len(sent));
+	groups_are(GROUP("eth0", 10, G6RA("fe80::1", MAC_A, "")));
+	result("none before there is a role", rest() && group_run(PLAIN, 10) && silent());
+	result("none from a backup", group_elects(PLAIN, 10, false) && silent() && !darr_len(sent));
+	(void)group_elects(PLAIN, 10, true);
+	dev = made_on(PLAIN);
+	result("the master sends them, from its link-local address and its MAC",
+	       advertises(dev, "fe80::1/64") && last_says(dev, "fe80::1/64", P1));
+	is = zif_of(dev)->ra_sender;
+	darr_free(sent);
+	groups_are(GROUP("eth0", 10, "\"priority\":120," G6RA("fe80::1", MAC_A, "")));
+	result("a commit that is not about them leaves them as they are",
+	       rest() && advertises(dev, "fe80::1/64") && zif_of(dev)->ra_sender == is &&
+		       !darr_len(sent));
+	svi_address(PLAIN, "2001:db8:2::2/64");
+	again();
+	(void)later();
+	result("another prefix of the interface goes with them, without a commit",
+	       last_says(dev, "fe80::1/64", P1 P2));
+	svi_loses(PLAIN, "2001:db8:2::2/64");
+	again();
+	(void)later();
+	/* as a prefix of the link, and as one to make addresses of */
+	result("one that has gone is taken back from the hosts",
+	       last_says(dev, "fe80::1/64", P1 "2001:db8:2::/64=0 2001:db8:2::/64=0 "));
+	darr_free(sent);
+	again();
+	result("a pass without news sends nothing",
+	       advertises(dev, "fe80::1/64") && !darr_len(sent));
+	plain_zif->rtadv.AdvSendAdvertisements = 1;
+	groups_are(GROUP("eth0", 10, G6RA("fe80::1", MAC_A, "")));
+	again();
+	result("they are sent beside those of the interface itself",
+	       advertises(dev, "fe80::1/64") && !plain_zif->ra_sender);
+	plain_zif->rtadv.AdvSendAdvertisements = 0;
+
+	frr_each (if_connected, kdev[dev].ifp->connected, c)
+		SET_FLAG(c->flags, ZEBRA_IFA_TENTATIVE);
+	again();
+	result("none while the link-local address is tentative", silent());
+	frr_each (if_connected, kdev[dev].ifp->connected, c)
+		UNSET_FLAG(c->flags, ZEBRA_IFA_TENTATIVE);
+	again();
+	result("and again once it is not", advertises(dev, "fe80::1/64"));
+
+	darr_free(sent);
+	result("a master that becomes a backup stops", group_elects(PLAIN, 10, false) && silent());
+	result("without a goodbye: another node serves the router", later() && !darr_len(sent));
+	result("a master once more sends them again", group_elects(PLAIN, 10, true) &&
+							      advertises(dev, "fe80::1/64") &&
+							      last_says(dev, "fe80::1/64", P1));
+	groups_are(GROUP("eth0", 10, G6RA("fe80::1", MAC_A, "\"admin-state\":\"disable\"")));
+	darr_free(sent);
+	result("admin-state disable stops them, the group goes on",
+	       silent() && later() && silent() && !darr_len(sent) && open_with(dev, "fe80::1/64"));
+	groups_are(GROUP("eth0", 10, G6RA("fe80::1", MAC_A, "\"admin-state\":\"enable\"")));
+	result("enable begins them again", rest() && advertises(dev, "fe80::1/64"));
+	groups_are(GROUP("eth0", 10, G6RA("fe80::3", MAC_A, "")));
+	darr_free(sent);
+	result("another link-local address: none before the device has it",
+	       rest() && silent() && !darr_len(sent));
+	result("and then from that one", group_elects(PLAIN, 10, true) &&
+						 last_says(made_on(PLAIN), "fe80::3/64", P1) &&
+						 no_goodbye());
+
+	groups_are(GROUP("eth0", 10,
+			 G6RA("fe80::1", MAC_A, "")) "," GROUP("eth0", 11,
+							       G6RA("fe80::3", MAC_B, "")));
+	(void)group_elects(PLAIN, 10, true);
+	(void)group_elects(PLAIN, 11, true);
+	result("two groups on one interface: each one its own",
+	       advertises(made_with(PLAIN, 10), "fe80::1/64") &&
+		       advertises(made_with(PLAIN, 11), "fe80::3/64") &&
+		       last_says(made_with(PLAIN, 10), "fe80::1/64", P1) &&
+		       last_says(made_with(PLAIN, 11), "fe80::3/64", P1));
+	result("one of them becomes a backup: the other one goes on",
+	       group_elects(PLAIN, 11, false) && advertises(made_with(PLAIN, 10), "fe80::1/64") &&
+		       !zif_of(made_with(PLAIN, 11))->ra_sender);
+
+	kdev[PLAIN2].there = kdev[PLAIN2].no_bridge = true;
+	next_name = "eth1";
+	if_new(PLAIN2, ZEBRA_IF_OTHER)->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	next_name = NULL;
+	svi_address(PLAIN2, "fe80::4/64");
+	svi_address(PLAIN2, "2001:db8:2::4/64");
+	groups_are(GROUP("eth1", 12, G6RA("fe80::1", MAC_A, "")));
+	(void)group_elects(PLAIN2, 12, true);
+	dev = made_on(PLAIN2);
+	result("another number on another interface in one commit: the old one has none",
+	       !made_on(PLAIN) && advertises(dev, "fe80::1/64") &&
+		       last_says(dev, "fe80::1/64", P2) && no_goodbye());
+	zsvc_vrrp_client_close(&client);
+	result("vrrpd goes: they end with its session", rest() && silent());
+	darr_free(runs);
+	zsvc_vrrp_subscribe(&client);
+	result("a new one has to elect first", rest() && silent());
+	(void)group_elects(PLAIN2, 12, true);
+	dev = made_on(PLAIN2);
+	result("and the master sends them again", advertises(dev, "fe80::1/64"));
+	darr_free(sent);
+	zvgrps_fini();
+	result("the end of zebra takes them back without a word", silent() && !darr_len(sent));
+	groups_are("");
+	result("and nothing is left of the group", rest() && !made_on(PLAIN2) && !zvown_count());
+	dev_gone(PLAIN2);
+	plain_gone();
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/test_services_vrrp.XXXXXX", cmd[64];
@@ -1837,6 +2074,7 @@ int main(int argc, char **argv)
 	a_group_from_a_set();
 	a_group_on_a_vlan();
 	a_group_changes();
+	a_group_that_advertises();
 
 	result("each word and each report can be read", !words_wrong);
 	result("each run is told with the devices that have its MACs", !no_device_told);
