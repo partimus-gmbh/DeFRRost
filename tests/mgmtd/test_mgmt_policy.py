@@ -37,5 +37,12 @@ for name in (
     "object: one that does not is refused",
     "object: one for large communities that does not is refused",
     "object: one for extended communities that does not is refused",
+    "alias: one for each community is taken",
+    "alias: the name of a well-known community is refused",
+    "alias: a name that reads as a community is refused",
+    "alias: one name for a community and a large community is refused",
+    "alias: two names for one community are refused",
+    "alias: two names for one large community are refused",
+    "alias: a well-known community by its name and by its number is one",
 ):
     TestMgmtPolicy.okfail(name)

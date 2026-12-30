@@ -11,17 +11,20 @@
 #include "jhash.h"
 #include "policy_community_set.h"
 #include "policy_reach.h"
+#include "policy_render.h"
 #include "policy_statement.h"
 #include "printfrr.h"
 #include "typesafe.h"
 #include "yang.h"
 
+#include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_regex.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_policy.h"
 #include "mgmtd/mgmt_policy_bindings.h"
 
 DEFINE_MTYPE_STATIC(MGMTD, POLICY_NAMED, "Policy by its name");
+DEFINE_MTYPE_STATIC(MGMTD, POLICY_ALIAS, "Alias of a community");
 
 /* A policy statement and its number, for the calls between them. */
 PREDECL_HASH(named_policies);
@@ -175,6 +178,120 @@ static bool patterns_check(const struct lyd_node *list, char *errmsg, size_t err
 	return true;
 }
 
+/* An alias of a community or of a large community, and the one value it stands for. */
+PREDECL_HASH(alias_names);
+PREDECL_HASH(alias_values);
+struct alias {
+	struct alias_names_item by_name;
+	struct alias_values_item by_value;
+	const char *name;
+	bool large;
+	/* three numbers, or one */
+	uint8_t value[3 * sizeof(uint32_t)];
+};
+
+static int alias_name_cmp(const struct alias *a, const struct alias *b)
+{
+	return strcmp(a->name, b->name);
+}
+
+static uint32_t alias_name_hash(const struct alias *alias)
+{
+	return jhash(alias->name, strlen(alias->name), 0x616c6e61);
+}
+
+DECLARE_HASH(alias_names, struct alias, by_name, alias_name_cmp, alias_name_hash);
+
+static int alias_value_cmp(const struct alias *a, const struct alias *b)
+{
+	return numcmp(a->large, b->large) ?: memcmp(a->value, b->value, sizeof(a->value));
+}
+
+static uint32_t alias_value_hash(const struct alias *alias)
+{
+	return jhash(alias->value, sizeof(alias->value), alias->large);
+}
+
+DECLARE_HASH(alias_values, struct alias, by_value, alias_value_cmp, alias_value_hash);
+
+static struct alias *alias_new(const struct lyd_node *entry)
+{
+	struct alias *alias = XCALLOC(MTYPE_POLICY_ALIAS, sizeof(*alias));
+	struct policy_value_set *set;
+	bool open;
+
+	alias->name = yang_dnode_get_string(entry, "name");
+	alias->large = strmatch(LYD_NAME(entry), "large-community-alias");
+	set = policy_render_communities(policy_render_child(entry, "value"),
+					alias->large ? POLICY_LARGE_COMMUNITIES
+						     : POLICY_COMMUNITIES);
+	/* the model has exactly one value in it */
+	memcpy(alias->value, policy_value_set_member(set, 0, &open),
+	       alias->large ? sizeof(alias->value) : sizeof(uint32_t));
+	policy_value_set_free(set);
+	return alias;
+}
+
+/*
+ * A show prints the alias in the place of the community. So an alias does not
+ * read as a community, stands for one of either kind, and a community has one.
+ */
+static bool alias_check(struct alias *alias, struct alias_names_head *names,
+			struct alias_values_head *values, char *errmsg, size_t errmsg_len)
+{
+	const struct alias *first;
+
+	if (community_alias_name_reads_as_community(alias->name)) {
+		snprintfrr(errmsg, errmsg_len, COMMUNITY_ALIAS_READS_AS_COMMUNITY, alias->name);
+		return false;
+	}
+	/* two of one kind have two names: the name is the key of the list */
+	if (alias_names_find(names, alias)) {
+		snprintfrr(errmsg, errmsg_len,
+			   "The alias %s names a community and a large community", alias->name);
+		return false;
+	}
+	first = alias_values_find(values, alias);
+	if (first) {
+		snprintfrr(errmsg, errmsg_len, "The aliases %s and %s name one community",
+			   first->name, alias->name);
+		return false;
+	}
+	return true;
+}
+
+static bool aliases_check(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
+{
+	struct alias_values_head values;
+	struct alias_names_head names;
+	const struct lyd_node *entry;
+	struct alias *alias;
+	bool ok = true;
+
+	alias_names_init(&names);
+	alias_values_init(&values);
+	LY_LIST_FOR (lyd_child(policy), entry) {
+		if (!strmatch(LYD_NAME(entry), "community-alias") &&
+		    !strmatch(LYD_NAME(entry), "large-community-alias"))
+			continue;
+		alias = alias_new(entry);
+		ok = alias_check(alias, &names, &values, errmsg, errmsg_len);
+		if (!ok) {
+			XFREE(MTYPE_POLICY_ALIAS, alias);
+			break;
+		}
+		alias_names_add(&names, alias);
+		alias_values_add(&values, alias);
+	}
+	while (alias_values_pop(&values))
+		;
+	while ((alias = alias_names_pop(&names)))
+		XFREE(MTYPE_POLICY_ALIAS, alias);
+	alias_values_fini(&values);
+	alias_names_fini(&names);
+	return ok;
+}
+
 static int policy_validate(const struct nb_config *candidate, const struct nb_config_cbs *changes,
 			   char *errmsg, size_t errmsg_len)
 {
@@ -185,7 +302,8 @@ static int policy_validate(const struct nb_config *candidate, const struct nb_co
 		LY_LIST_FOR (lyd_child(policy), list)
 			if (!patterns_check(list, errmsg, errmsg_len))
 				return NB_ERR_VALIDATION;
-		if (!calls_check(policy, errmsg, errmsg_len))
+		if (!aliases_check(policy, errmsg, errmsg_len) ||
+		    !calls_check(policy, errmsg, errmsg_len))
 			return NB_ERR_VALIDATION;
 	}
 	if (!mgmt_policy_bindings_check(candidate->dnode, errmsg, errmsg_len))
