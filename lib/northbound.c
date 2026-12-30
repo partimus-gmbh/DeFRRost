@@ -471,9 +471,7 @@ void nb_config_take(struct nb_config *config_dst, struct nb_config *config_src)
 	/* Update dnode. */
 	if (config_dst->dnode)
 		yang_dnode_free(config_dst->dnode);
-	config_dst->dnode = config_src->dnode ? yang_dnode_dup(config_src->dnode) : NULL;
-	if (config_src->dnode)
-		yang_dnode_free(config_src->dnode);
+	config_dst->dnode = config_src->dnode;
 	config_src->dnode = NULL;
 }
 

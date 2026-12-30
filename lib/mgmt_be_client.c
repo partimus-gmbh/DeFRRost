@@ -894,7 +894,8 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	gettimeofday(&apply_nb_cfg_start, NULL);
 	if (client_ctx->snapshot_pending)
 		client_ctx->snapshot_replaced = true;
-	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
+	/* the candidate ends with the transaction: its tree becomes running's */
+	nb_candidate_commit_apply_take(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
 	be_client_shared_candidate_sync(client_ctx, before);
 	gettimeofday(&apply_nb_cfg_end, NULL);
 
