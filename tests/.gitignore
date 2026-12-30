@@ -84,6 +84,7 @@ frr_northbound*
 /bgpd/test_bgp_dpath
 /bgpd/test_bgp_dpath_aggregate
 /bgpd/test_bgp_dpath_show
+/bgpd/test_bgp_dpath_update
 /bgpd/test_bgp_dpath_walk
 /bgpd/test_bgp_dpath_wire
 /bgpd/test_bgp_model_dpath
