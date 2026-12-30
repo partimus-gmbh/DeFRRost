@@ -429,6 +429,24 @@ static const char *const gm_states[] = {
 };
 /* clang-format on */
 
+/*
+ * An SSM group has no (*,G) (RFC 4604): what its listeners said is kept and is
+ * not forwarded, until the range changes.
+ */
+static bool gm_sg_wants_join(const struct gm_sg *sg)
+{
+	if (in6_multicast_nofwd(&sg->sgaddr.grp) || sg->iface->stopping ||
+	    (pim_addr_is_any(sg->sgaddr.src) && pim_is_grp_ssm(sg->iface->pim, sg->sgaddr.grp)))
+		return false;
+	return gm_sg_state_want_join(sg->state);
+}
+
+bool gm_sg_is_member(const struct gm_sg *sg)
+{
+	return sg->tib_joined || (gm_sg_wants_join(sg) &&
+				  !gm_sg_filter_match(sg->iface, sg->sgaddr.src, sg->sgaddr.grp));
+}
+
 /* TODO: S,G entries in EXCLUDE (i.e. prune) unsupported" */
 
 /* tib_sg_gm_prune() below is an "un-join", it doesn't prune S,G when *,G is
@@ -511,15 +529,7 @@ static void gm_sg_update(struct gm_sg *sg, bool has_expired)
 	prev = sg->state;
 	sg->state = desired;
 
-	/*
-	 * An SSM group has no (*,G) (RFC 4604): what its listeners said is kept
-	 * and is not forwarded, until the range changes.
-	 */
-	if (in6_multicast_nofwd(&sg->sgaddr.grp) || gm_ifp->stopping ||
-	    (pim_addr_is_any(sg->sgaddr.src) && pim_is_grp_ssm(gm_ifp->pim, sg->sgaddr.grp)))
-		new_join = false;
-	else
-		new_join = gm_sg_state_want_join(desired);
+	new_join = gm_sg_wants_join(sg);
 
 	if (new_join && !sg->tib_joined && !entry_filtered) {
 		pim_addr embedded_rp;

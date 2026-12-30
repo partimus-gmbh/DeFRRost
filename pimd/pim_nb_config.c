@@ -5258,6 +5258,7 @@ int lib_interface_gm_proxy_policy_modify(struct nb_cb_modify_args *args)
 
 		pim_filter_policy_bind(&pim_ifp->gm_proxy_filter,
 				       yang_dnode_get_string(args->dnode, NULL));
+		pim_if_gm_proxy_reevaluate(ifp);
 		break;
 	}
 
@@ -5281,6 +5282,7 @@ int lib_interface_gm_proxy_policy_destroy(struct nb_cb_destroy_args *args)
 			return NB_ERR_INCONSISTENCY;
 
 		pim_filter_policy_bind(&pim_ifp->gm_proxy_filter, NULL);
+		pim_if_gm_proxy_reevaluate(ifp);
 		break;
 	}
 
@@ -5391,7 +5393,7 @@ int lib_interface_gmp_address_family_proxy_modify(struct nb_cb_modify_args *args
 								NULL);
 
 			if (pim_ifp->gm_proxy)
-				pim_if_gm_proxy_init(pim_ifp->pim, ifp);
+				pim_if_gm_proxy_reevaluate(ifp);
 			else
 				pim_if_gm_proxy_finis(pim_ifp->pim, ifp);
 		}

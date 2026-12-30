@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * What pimd and pim6d do about the prefix lists that a commit changed.
+ * What pimd and pim6d do about the prefix lists and policies that a commit
+ * changed.
  *
  * These bindings have a state that was made from their list and follows it: the
  * groups of an RP, the SSM range, the range of dense mode, the groups that stay
  * on the shared tree, the addresses of an RPF lookup mode, the groups that a
- * candidate RP announces, and those that have an embedded RP. The other lists and the policies of the filters are
+ * candidate RP announces, and those that have an embedded RP. The groups that a
+ * proxy interface joined follow its policy. The other lists and policies are
  * asked for each packet, and what they refuse from then on ages out.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -13,6 +15,7 @@
 
 #include <zebra.h>
 
+#include "policy_chain.h"
 #include "policy_config.h"
 #include "policy_hold.h"
 #include "policy_release.h"
@@ -21,6 +24,7 @@
 #include "pimd/pimd.h"
 #include "pimd/pim_autorp.h"
 #include "pimd/pim_dm.h"
+#include "pimd/pim_iface.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_nht.h"
 #include "pimd/pim_policy_step.h"
@@ -59,9 +63,18 @@ static bool candidate_touched(struct pim_instance *pim)
 }
 #endif
 
+/* The commit changed what the filter of the proxy says, also by a list that its policy names. */
+static bool proxy_touched(const struct pim_interface *pim_ifp)
+{
+	const struct policy_chain *policy = pim_ifp->gm_proxy_filter.policy;
+
+	return pim_ifp->gm_proxy && policy && policy_release_touched(policy->policies[0]);
+}
+
 static void pim_policy_step(void)
 {
 	struct pim_instance *pim;
+	struct interface *ifp;
 	struct vrf *vrf;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
@@ -86,6 +99,9 @@ static void pim_policy_step(void)
 		if (touched(pim->embedded_rp.group_list))
 			pim_embedded_rp_reevaluate(pim);
 #endif
+		FOR_ALL_INTERFACES (vrf, ifp)
+			if (ifp->info && proxy_touched(ifp->info))
+				pim_if_gm_proxy_reevaluate(ifp);
 	}
 }
 

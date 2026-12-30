@@ -15,13 +15,16 @@
 #include "linklist.h"
 #include "memory.h"
 #include "policy_config.h"
+#include "policy_chain.h"
 #include "policy_hold.h"
 #include "policy_prefix_set.h"
+#include "policy_statement.h"
 #include "vrf.h"
 
 #include "pimd/pimd.h"
 #include "pimd/pim_autorp.h"
 #include "pimd/pim_dm.h"
+#include "pimd/pim_iface.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_nht.h"
 #include "pimd/pim_policy_step.h"
@@ -29,10 +32,10 @@
 #include "pimd/pim_ssm.h"
 #include "pimd/pim_upstream.h"
 
-enum effect { RP, SSM, DENSE, SPT, LOOKUP, CANDIDATE, EMBEDDED, EFFECTS };
+enum effect { RP, SSM, DENSE, SPT, LOOKUP, CANDIDATE, EMBEDDED, PROXY, EFFECTS };
 
-static const char *const effect_names[] = { "RP",	  "SSM",       "dense mode", "SPT",
-					    "RPF lookup", "candidate", "embedded RP" };
+static const char *const effect_names[] = { "RP",	  "SSM",       "dense mode",  "SPT",
+					    "RPF lookup", "candidate", "embedded RP", "proxy" };
 
 static struct pim_instance pims[2];
 static unsigned int counted[2][EFFECTS];
@@ -86,6 +89,13 @@ void pim_embedded_rp_reevaluate(struct pim_instance *pim)
 	count(pim, EMBEDDED);
 }
 #endif
+
+void pim_if_gm_proxy_reevaluate(struct interface *proxy_ifp)
+{
+	const struct pim_interface *pim_ifp = proxy_ifp->info;
+
+	count(pim_ifp->pim, PROXY);
+}
 
 #define DO(effect) (1U << (effect))
 
@@ -198,6 +208,46 @@ static void candidates_drop(unsigned int instance)
 }
 #endif
 
+static void policy_bind(struct policy_chain **chain, const char *name)
+{
+	struct policy_chain *old = *chain;
+
+	*chain = policy_chain_hold_names(POLICY_STATEMENT, &name, !!name);
+	policy_chain_release(old);
+}
+
+/* Two interfaces of the second instance with the policy PROXY, one of them is a proxy. */
+static struct pim_interface pim_ifps[2];
+
+static void interfaces_start(void)
+{
+	static const char *const names[] = { "eth0", "eth1" };
+
+	for (unsigned int i = 0; i < array_size(names); i++) {
+		struct interface *ifp = if_get_by_name(names[i], pims[1].vrf->vrf_id,
+						       pims[1].vrf->name);
+
+		pim_ifps[i].pim = &pims[1];
+		pim_ifps[i].gm_proxy = i == 0;
+		policy_bind(&pim_ifps[i].gm_proxy_filter.policy, "PROXY");
+		ifp->info = &pim_ifps[i];
+	}
+	/* one that pimd does not know */
+	if_get_by_name("eth2", pims[1].vrf->vrf_id, pims[1].vrf->name);
+}
+
+/* A commit that changes the policy. */
+static void change_policy(const char *name, enum policy_type verdict)
+{
+	struct policy_builder *builder = policy_builder_new();
+
+	policy_hold_begin();
+	policy_builder_entry(builder, "one", verdict);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, name),
+				    policy_builder_finish(builder), NULL);
+	commit_end();
+}
+
 static void instances_start(void)
 {
 	static struct pim_ssm ssm[2];
@@ -243,6 +293,7 @@ static void instances_start(void)
 static void instances_finish(void)
 {
 	for (unsigned int i = 0; i < 2; i++) {
+		policy_bind(&pim_ifps[i].gm_proxy_filter.policy, NULL);
 #if PIM_IPV == 4
 		candidates_drop(i);
 #endif
@@ -276,6 +327,10 @@ static void binding_cases(void)
 	check("the list of a candidate RP is announced once", DO(CANDIDATE), 0);
 	change("EMBEDDED", NULL);
 	check("the list of the embedded RPs is asked again once", 0, DO(EMBEDDED));
+	change_policy("PROXY", POLICY_ACCEPT);
+	check("the policy of a proxy is asked again once", 0, DO(PROXY));
+	change_policy("NOBODY", POLICY_ACCEPT);
+	check("a policy that nobody names does nothing", 0, 0);
 	change("NOBODY", NULL);
 	check("a list that nobody names does nothing", 0, 0);
 }
@@ -354,6 +409,7 @@ int main(int argc, char **argv)
 	access_list_init_new(true);
 	pim_policy_step_init();
 	instances_start();
+	interfaces_start();
 
 	binding_cases();
 	together_cases();
