@@ -98,12 +98,17 @@ def test_the_domain_of_the_running_state_is_kept():
     assert _vrf(doc, "default")["type"] == "shared"
 
 
-def test_advertise_with_a_route_map_and_its_removal():
-    doc, _ = _edits({"advertise": {"ipv4": {"unicast": {"route-map": "RM"}}}})
+def test_advertise_with_a_policy_and_its_removal():
+    doc, removes = _edits({"advertise": {"ipv4": {"unicast": {"route-map": "RM"}}}})
     assert _tenant(doc, "default")["ip-prefix-routes"]["ipv4"] == {
         "advertise": "enable",
-        "export-route-map": "RM",
+        "export-policy": ["RM"],
     }
+    # RM takes the place of what is bound
+    assert [bgp_model_config.xpath(r) for r in removes] == [
+        "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='%s']"
+        "/evpn/ip-prefix-routes/ipv4/export-policy" % DOMAIN
+    ]
     doc, removes = _edits({"advertise": {"ipv6": {"unicast": {"delete": True}}}})
     assert [bgp_model_config.xpath(r) for r in removes] == [
         "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='%s']"
@@ -253,13 +258,18 @@ def test_neighbor_activation_in_l2vpn_evpn():
     assert peer["address-family"] == {"l2vpn-evpn": {"admin-state": "disable"}}
 
 
-def test_neighbor_route_map_and_next_hop_self_in_l2vpn_evpn():
+def test_neighbor_policy_and_next_hop_self_in_l2vpn_evpn():
     link = {"route_maps": [{"name": "RM", "direction": "out"}], "next_hop_self": True}
-    doc, _ = _edits({"neighbor": {"r2": {"ipv4": {"r1": link}}}})
+    doc, removes = _edits({"neighbor": {"r2": {"ipv4": {"r1": link}}}})
     (peer,) = _vrf(doc, "default")["frr-bgp:bgp"]["neighbor"]
     assert peer["address-family"] == {
-        "l2vpn-evpn": {"export-route-map": "RM", "next-hop-self": {"enabled": True}}
+        "l2vpn-evpn": {"export-policy": ["RM"], "next-hop-self": {"enabled": True}}
     }
+    # RM takes the place of what is bound
+    assert [bgp_model_config.xpath(r) for r in removes] == [
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.0.0.2']"
+        "/address-family/l2vpn-evpn/export-policy"
+    ]
 
 
 class _Router:
