@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "ipaddr.h"
 #include "policy_check.h"
 #include "printfrr.h"
 
@@ -433,7 +434,27 @@ static const char *evpn_refused(const struct check *check, const struct lyd_node
 	return "The gateway IP is an IPv4 address and the entry can take prefixes of the other family. Add from evpn ip-family ipv4, ipv4-prefix-length or a prefix-list with IPv4 prefixes alone.";
 }
 
-/* An address in action that is not of the family of the binding's routes. */
+/*
+ * No router sends a packet from the address, however it is configured. Whether
+ * 127.0.0.0/8 and 224.0.0.0/4 are reserved is a setting of the daemon, which
+ * this file does not know.
+ */
+static bool is_no_source(const char *text)
+{
+	struct ipaddr address;
+
+	if (str2ipaddr(text, &address))
+		return true;
+	if (IS_IPADDR_V4(&address))
+		return address.ipaddr_v4.s_addr == INADDR_ANY ||
+		       IPV4_LINKLOCAL(ntohl(address.ipaddr_v4.s_addr));
+	return IN6_IS_ADDR_UNSPECIFIED(&address.ipaddr_v6) ||
+	       IN6_IS_ADDR_LOOPBACK(&address.ipaddr_v6) ||
+	       IN6_IS_ADDR_LINKLOCAL(&address.ipaddr_v6) ||
+	       IN6_IS_ADDR_MULTICAST(&address.ipaddr_v6);
+}
+
+/* An address in action that no route of the binding can have. */
 static const char *family_refused(const struct check *check, const struct lyd_node *action)
 {
 	const bool ipv6 = CHECK_FLAG(IPV6, 1U << check->binding->family);
@@ -450,6 +471,8 @@ static const char *family_refused(const struct check *check, const struct lyd_no
 		if (address && !strchr(address, ':') == ipv6)
 			return ipv6 ? "The source address is of the other family than the IPv6 routes of this binding."
 				    : "The source address is of the other family than the IPv4 routes of this binding.";
+		if (address && is_no_source(address))
+			return "No packet can have this source address. Give a unicast address of this router that is not link-local, not a loopback address of the host and not 0.";
 	}
 	if (ipv6 && node_at(action, "next-hop/ipv4-address") &&
 	    !node_at(action, "next-hop/ipv6-global"))
