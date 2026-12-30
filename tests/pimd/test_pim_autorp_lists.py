@@ -46,6 +46,11 @@ for case in (
     "a configured RP takes the group of a learned one",
     "a configured RP keeps the group when the learned one expires",
     "a group is configured for another RP than the learned list that has it",
+    "a mapping agent sends the candidate that it hears",
+    "a mapping agent sends the candidate again",
+    "a mapping agent stops behind one with a higher address",
+    "a mapping agent that begins again sends the candidate",
+    "a mapping agent ends with what it sent",
 ):
     TestPimAutorpLists.okfail(case)
 TestPimAutorpLists.exit_cleanly()

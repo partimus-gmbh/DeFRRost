@@ -11,6 +11,9 @@
  * the configuration, whichever of the two was there first, and a mapping of the
  * configuration that goes leaves the learned one.
  *
+ * A mapping agent sends the candidates that it hears, again and again, until
+ * another one takes over or the instance ends.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -289,15 +292,16 @@ static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
 	return learn_masklen(instance, first, second, 16);
 }
 
-/* A mapping agent announces the RP with the one group 224.GROUP.0.0/16. */
-static bool learn_one(struct test_instance *instance, uint8_t group)
+/* A message of this type names the RP with the one group 224.GROUP.0.0/16. */
+static bool receive_one(struct test_instance *instance, uint8_t type, uint8_t group,
+			const char *source)
 {
 	struct {
 		struct autorp_pkt_hdr hdr;
 		struct autorp_pkt_rp rp;
 		struct autorp_pkt_grp grp;
 	} __attribute__((__packed__)) msg = {
-		.hdr = { .type = AUTORP_DISCOVERY_TYPE,
+		.hdr = { .type = type,
 			 .version = AUTORP_VERSION,
 			 .rpcnt = 1,
 			 .holdtime = htons(180) },
@@ -305,8 +309,13 @@ static bool learn_one(struct test_instance *instance, uint8_t group)
 		.grp = { .masklen = 16, .addr = htonl(224U << 24 | group << 16) },
 	};
 
-	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg),
-			       address("10.0.0.9"));
+	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg), address(source));
+}
+
+/* A mapping agent announces the RP with the one group 224.GROUP.0.0/16. */
+static bool learn_one(struct test_instance *instance, uint8_t group)
+{
+	return receive_one(instance, AUTORP_DISCOVERY_TYPE, group, "10.0.0.9");
 }
 
 /* The hold time of the one RP of the instance is over. */
@@ -569,8 +578,46 @@ static void two_addresses_cases(void)
 	instance_finish(&vrf);
 }
 
+/* The next discovery message of the instance names the one candidate with its group. */
+static bool sends_candidate(struct test_instance *instance)
+{
+	uint8_t buf[256] = {};
+	const struct autorp_pkt_rp *rp =
+		(const struct autorp_pkt_rp *)(buf + sizeof(struct autorp_pkt_hdr));
+	const struct autorp_pkt_grp *group = (const struct autorp_pkt_grp *)(rp + 1);
+
+	return autorp_build_disc_packet(instance->pim.autorp, buf, sizeof(buf)) ==
+		       MIN_AUTORP_PKT_SZ &&
+	       rp->addr == address(RP_ADDRESS).s_addr && rp->grpcnt == 1 &&
+	       group->addr == address("224.1.0.0").s_addr && group->masklen == 16;
+}
+
+/* The instance is a mapping agent and hears a candidate. */
+static void agent_cases(void)
+{
+	struct test_instance agent = { .vrf = { .name = "agent" } };
+	struct pim_autorp *autorp;
+
+	instance_start(&agent);
+	autorp = agent.pim.autorp;
+	autorp->send_rp_discovery = true;
+	autorp->mapping_agent_addrsel.run_addr = address("10.0.0.5");
+	check("a mapping agent sends the candidate that it hears",
+	      receive_one(&agent, AUTORP_ANNOUNCEMENT_TYPE, 1, RP_ADDRESS) &&
+		      sends_candidate(&agent));
+	check("a mapping agent sends the candidate again", sends_candidate(&agent));
+	receive_one(&agent, AUTORP_DISCOVERY_TYPE, 1, "10.0.0.9");
+	check("a mapping agent stops behind one with a higher address",
+	      !pim_autorp_rp_count(&autorp->advertised_rp_list));
+	check("a mapping agent that begins again sends the candidate", sends_candidate(&agent));
+	instance_finish(&agent);
+	check("a mapping agent ends with what it sent", !agent.pim.autorp);
+}
+
 int main(int argc, char **argv)
 {
+	/* a crash loses no line */
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	router->master = event_master_create(NULL);
 	cmd_init(0);
 	zlog_aux_init("NONE: ", LOG_ERR);
@@ -583,6 +630,7 @@ int main(int argc, char **argv)
 	refused_cases();
 	one_address_cases();
 	two_addresses_cases();
+	agent_cases();
 
 	instance_finish(&one);
 	instance_finish(&two);
