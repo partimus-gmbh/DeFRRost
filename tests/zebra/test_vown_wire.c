@@ -9,6 +9,8 @@
 
 #include <zebra.h>
 
+#include <sys/stat.h>
+
 #include <fcntl.h>
 
 #include <linux/if.h>
@@ -462,6 +464,17 @@ static bool now_closed(void)
 	return closed(DEV, "10.0.0.1/24");
 }
 
+static bool moved_is_filed(void)
+{
+	return strstr(file_now(SVI), " 5 2\n");
+}
+
+static bool moved_and_serves(void)
+{
+	return kdev[DEV].carrier && has(DEV, "10.0.0.1/24") && entries[2].in[1] &&
+	       !entries[1].in[1] && !filter_in(SVI, 1);
+}
+
 static bool shown_refused(const char *what)
 {
 	struct json_object *json = json_object_new_object();
@@ -475,6 +488,8 @@ static bool shown_refused(const char *what)
 
 static void refusals(void)
 {
+	unsigned int asked;
+
 	zebra_again(true);
 	macvlan_new(DEV, SVI, mac_a, true);
 	zvown_start();
@@ -488,11 +503,20 @@ static void refusals(void)
 		       shown_refused("\"refused\":\"addresses\""));
 	result("and asked for again after a while", rest_until(now_serves, 3000) && n_open == 1);
 	result("then nothing is refused", !shown_refused("refused"));
-	/* a filter with other keys at the handle: the add, and not the delete, is refused */
 	refuse[R_FILTER] = 1;
-	refuse_errno = EINVAL;
+	refuse_errno = ENOMEM;
+	asked = n_filter;
 	zvown_role(SVI, run_now, VOWN_BACKUP, "");
-	result("a filter in the way goes first", rest() && closed(DEV, "10.0.0.1/24"));
+	result("a filter that is refused is asked for again a while later, and nothing goes",
+	       rest() && held(DEV) && n_filter == asked + 1 && rest_until(now_closed, 3000));
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
+	(void)rest();
+	/* whoever made it: the kernel says EINVAL, and what stands there is zebra's to replace */
+	filter_put(SVI, ZEBRA_TC_SVC_HANDLE_MIN | 0x101, &mac_b);
+	filter_find(SVI, ZEBRA_TC_SVC_HANDLE_MIN | 0x101)->foreign = true;
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
+	result("a filter with other keys in its place goes first",
+	       rest() && closed(DEV, "10.0.0.1/24") && !filter_in(SVI, 2));
 	zvown_role(SVI, run_now, VOWN_MASTER, "");
 	(void)rest();
 	refuse[R_LOOK] = 1;
@@ -548,6 +572,205 @@ static void start_again(void)
 	       rest() && !n_foreign && !n_hold[DEV] && nothing_left(SVI, 1) && no_file(SVI));
 	((struct zebra_if *)kdev[DEV].ifp->info)->zif_type = ZEBRA_IF_MACVLAN;
 	macvlan_gone(DEV);
+}
+
+/* The run directory takes nothing: something else has the name of the files' directory */
+static void directory_full(bool full)
+{
+	char dir[MAXPATHLEN], away[MAXPATHLEN + 8];
+	int fd;
+
+	snprintfrr(dir, sizeof(dir), "%s/zebra-virtual-routers", frr_runstatedir);
+	snprintfrr(away, sizeof(away), "%s.away", dir);
+	(void)mkdir(dir, 0750);
+	files_dir = full ? "zebra-virtual-routers.away" : "zebra-virtual-routers";
+	if (full) {
+		assert(!rename(dir, away));
+		fd = open(dir, O_WRONLY | O_CREAT | O_EXCL, 0640);
+		assert(fd >= 0);
+		close(fd);
+	} else
+		assert(!unlink(dir) && !rename(away, dir));
+}
+
+static void no_file_can_be_written(void)
+{
+	zebra_again(true);
+	macvlan_new(DEV, SVI, mac_a, true);
+	zvown_start();
+	directory_full(true);
+	gateway();
+	(void)master();
+	result("what can not be written down is not put in: held, without an address or an entry",
+	       held(DEV) && !has(DEV, "10.0.0.1/24") && !has(DEV, "2001:db8::1/64") &&
+		       !entries[1].in[1] && !filter_in(SVI, 1) && !n_open);
+	result("and it is shown why", shown_refused("can not be written down"));
+	directory_full(false);
+	result("the gateway serves once it can be",
+	       rest_until(now_serves, 12000) && n_open == 1 && !shown_refused("refused"));
+
+	(void)begin();
+	directory_full(true);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
+	result("what takes away and holds waits for no file", rest() && closed(DEV, "10.0.0.1/24"));
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
+	result("nor does what the file has already", rest() && serves(DEV, "10.0.0.1/24"));
+	configure(SVI, 1, &mac_a, "10.0.0.7/24", NULL);
+	(void)master();
+	result("another address is not in it: closed",
+	       held(DEV) && !has(DEV, "10.0.0.7/24") && !has(DEV, "10.0.0.1/24"));
+	directory_full(false);
+	zebra_again(false);
+	zvown_start();
+	configure(0, 0, NULL, NULL, NULL);
+	zvown_session();
+	result("and the next zebra finds all that is there",
+	       rest() && !has(DEV, "10.0.0.7/24") && !has(DEV, "10.0.0.1/24") &&
+		       !kdev[DEV].reasons && nothing_left(SVI, 1) && no_file(SVI));
+
+	(void)begin();
+	directory_full(true);
+	configure(SVI, 2, &mac_a, "10.0.0.1/24", "2001:db8::1/64");
+	result("nor is the entry put into another VLAN", rest() && !entries[2].in[1] && held(DEV));
+	directory_full(false);
+	(void)rest_until(moved_is_filed, 12000);
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
+	(void)rest();
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
+	result("which it is as soon as it can be", rest_until(moved_and_serves, 12000));
+}
+
+/* The ifindex of a gateway's device is another macvlan's of the same parent */
+static void ifindex_again(void)
+{
+	struct prefix p = addr("10.0.0.1/24"), q = addr("192.0.2.9/24");
+	struct interface *was;
+
+	(void)begin();
+	zebra_again(false);
+	kdev[DEV].mac = mac_b;
+	tell_link(DEV);
+	n_hold[DEV] = 0;
+	zvown_start();
+	configure(0, 0, NULL, NULL, NULL);
+	zvown_session();
+	result("it got another MAC while no zebra was there: zebra's address goes",
+	       rest() && n_hold[DEV] && !has(DEV, "10.0.0.1/24") && !kdev[DEV].reasons &&
+		       nothing_left(SVI, 1) && no_file(SVI));
+
+	(void)begin();
+	zebra_again(false);
+	macvlan_gone(DEV);
+	was = kdev[DEV].ifp;
+	kdev[DEV].ifp = NULL;
+	next_name = "other";
+	macvlan_new(DEV, SVI, mac_b, true);
+	kaddr_put(&kdev[DEV], &p);
+	tell_addr(DEV, &p, true);
+	kdev[DEV].reasons = BIT;
+	kdev[DEV].down = true;
+	kdev[DEV].carrier = false;
+	tell_link(DEV);
+	n_hold[DEV] = n_addr = 0;
+	zvown_start();
+	configure(0, 0, NULL, NULL, NULL);
+	zvown_session();
+	result("another macvlan has the ifindex since: nothing is asked of it",
+	       rest() && !n_hold[DEV] && !n_addr && has(DEV, "10.0.0.1/24") && kdev[DEV].reasons &&
+		       nothing_left(SVI, 1) && no_file(SVI));
+	macvlan_gone(DEV);
+	kdev[DEV].ifp = was;
+	next_name = NULL;
+
+	(void)begin();
+	macvlan_gone(DEV);
+	(void)rest();
+	macvlan_new(DEV, SVI, mac_b, true);
+	kaddr_put(&kdev[DEV], &p);
+	n_hold[DEV] = n_addr = 0;
+	tell_addr(DEV, &p, true);
+	result("the same while zebra runs",
+	       rest() && !n_hold[DEV] && !n_addr && has(DEV, "10.0.0.1/24"));
+
+	/* the requests for the first one are on their way when it goes */
+	(void)begin();
+	zvown_role(SVI, run_now, VOWN_BACKUP, "");
+	(void)rest();
+	zvown_role(SVI, run_now, VOWN_MASTER, "");
+	events();
+	macvlan_gone(DEV);
+	macvlan_new(DEV, SVI, mac_b, true);
+	kaddr_put(&kdev[DEV], &q);
+	tell_addr(DEV, &q, true);
+	result("what was on its way to the first one is taken back from the second",
+	       rest() && !has(DEV, "10.0.0.1/24") && has(DEV, "192.0.2.9/24") &&
+		       !kdev[DEV].reasons && kdev[DEV].carrier);
+	macvlan_gone(DEV);
+}
+
+/* one: both elections are of one gateway */
+static void two_configured(const char *a, const char *b, bool one)
+{
+	struct zvown_want *wants = NULL;
+
+	for (unsigned int i = 0; i < 2; i++) {
+		struct zvown_want *w = darr_appendz(wants);
+
+		strlcpy(w->name, i ? "second" : "first", sizeof(w->name));
+		strlcpy(w->set, one ? "gw" : w->name, sizeof(w->set));
+		w->want.able = true;
+		w->want.vrid = i + 1;
+		w->want.ipv6 = i;
+		w->want.n = 1;
+		w->want.leg[0].mac = i ? mac_b : mac_a;
+		*darr_append(w->addrs[0]) = addr(i ? b : a);
+	}
+	zvown_configure(SVI, BRIDGE, 1, wants);
+	zvown_configured();
+	for (unsigned int i = 0; i < 2; i++)
+		darr_free(wants[i].addrs[0]);
+	darr_free(wants);
+}
+
+static void whose_address(void)
+{
+	struct prefix p = addr("10.0.0.2/24");
+
+	zebra_again(true);
+	macvlan_new(DEV, SVI, mac_a, true);
+	macvlan_new(OTHER, SVI, mac_b, true);
+	zvown_start();
+	two_configured("10.0.0.1/24", "10.0.0.2/24", false);
+	(void)rest();
+	kaddr_put(&kdev[DEV], &p);
+	tell_addr(DEV, &p, true);
+	(void)rest();
+	two_configured("10.0.0.3/24", "10.0.0.2/24", false);
+	result("the address of one gateway on the other one's device is the operator's",
+	       rest() && held(DEV) && has(DEV, "10.0.0.2/24") && !zvown_has_addr(DEV, &p) &&
+		       zvown_has_addr(OTHER, &p));
+	two_configured("10.0.0.3/24", "10.0.0.2/24", true);
+	result("one gateway has each address on one of its devices",
+	       rest() && held(DEV) && !has(DEV, "10.0.0.2/24"));
+}
+
+static void last_number(void)
+{
+	struct zvown_want what = {
+		.name = "gw",
+		.want = { .vrid = 1, .n = 1, .leg[0] = { .mac = mac_a, .ifindex = DEV } },
+	};
+
+	(void)begin();
+	zebra_again(false);
+	zvown_start();
+	*darr_append(what.addrs[0]) = addr("10.0.0.1/24");
+	zvown_runs(SVI, UINT32_MAX, VOWN_BACKUP, &what);
+	darr_free(what.addrs[0]);
+	gateway();
+	zvown_session();
+	result("behind the last number no run begins: none is given twice",
+	       rest() && !n_run && held(DEV));
 }
 
 static void other_reason(void)
@@ -758,12 +981,18 @@ int main(int argc, char **argv)
 	refusals();
 	other_mac();
 	start_again();
+	no_file_can_be_written();
+	ifindex_again();
+	whose_address();
 	other_reason();
 	other_place();
 	zebra_ends_now();
 	vrrpd_goes();
 	vrrpd_speaks();
+	/* the number is the last thing: no run begins behind it */
+	last_number();
 
+	result("nothing was put in without its line in the file", !file_was_silent);
 	result("each device was in the file before the first request about it", !file_was_late);
 	result("no device was open that was not whole", !open_was_not_whole);
 	result("no goodbye went before the hold", !held_was_open);

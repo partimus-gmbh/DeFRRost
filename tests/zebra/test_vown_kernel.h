@@ -60,7 +60,8 @@ static struct kdev {
 static struct kfilter {
 	uint32_t handle;
 	struct ethaddr mac;
-} *filters_of[DEVS]; /* darr */
+	bool foreign; /* with other keys: the kernel does not change it in place */
+} *filters_of[DEVS];  /* darr */
 
 /* the bridge's own entries, by the VLAN and the last byte of the MAC */
 static struct {
@@ -100,10 +101,14 @@ static struct says *said; /* darr */
 static int refuse[R_FILTER + 1], refuse_errno;
 /* the entries that are to come are refused */
 static bool entry_refused;
+/* the entries of BRIDGE are the owner's alone, so each has its line */
+static bool entries_filed;
 /* the answers wait until this is off, the messages do not */
 static bool answers_wait;
-static unsigned int n_hold[DEVS], n_addr, n_filter, n_foreign;
+static unsigned int n_hold[DEVS], n_addr, n_filter, n_foreign, n_entry;
 static bool file_was_late, open_was_not_whole;
+/* what was put into the kernel without its line in the file */
+static bool file_was_silent;
 /* the numbers of the requests for a filter: an answer is told by its number */
 static uint32_t *numbers; /* darr */
 static bool number_twice;
@@ -116,6 +121,9 @@ static const struct ethaddr mac_b = { { 0, 0, 0x5e, 0, 2, 2 } };
 #define NEXT_SVI 4
 #define BRIDGE	 5
 
+/* where the files are, which a program can move out of zebra's reach */
+static const char *files_dir = "zebra-virtual-routers";
+
 static char *file_now(ifindex_t parent)
 {
 	static char text[4096];
@@ -123,7 +131,7 @@ static char *file_now(ifindex_t parent)
 	ssize_t len = 0;
 	int fd;
 
-	snprintfrr(path, sizeof(path), "%s/zebra-virtual-routers/%u", frr_runstatedir, parent);
+	snprintfrr(path, sizeof(path), "%s/%s/%u", frr_runstatedir, files_dir, parent);
 	fd = open(path, O_RDONLY);
 	if (fd >= 0) {
 		len = read(fd, text, sizeof(text) - 1);
@@ -137,7 +145,7 @@ static char *file_now(ifindex_t parent)
 static void ask_kernel(const struct request *r)
 {
 	ifindex_t parent = r->kind == R_FILTER ? r->ifindex : kdev[r->ifindex].parent;
-	char name[64];
+	char name[128];
 
 	if (r->kind == R_FILTER) {
 		for (unsigned int i = 0; i < darr_len(numbers); i++)
@@ -153,10 +161,24 @@ static void ask_kernel(const struct request *r)
 		snprintfrr(name, sizeof(name), "device %u ", r->ifindex);
 	if (!parent)
 		n_foreign++;
-	else if (!strstr(file_now(parent), name))
+	else if (!strstr(file_now(parent), name) && (r->kind != R_HOLD || !r->on) &&
+		 r->kind != R_LOOK && (r->kind != R_ADDR || r->on))
 		file_was_late = true;
+	if (parent && r->on && r->kind == R_ADDR) {
+		const struct ethaddr *mac = &kdev[r->ifindex].mac;
+
+		snprintfrr(name, sizeof(name), "\naddress %u %pEA %pFX\n", r->ifindex, mac, &r->p);
+	} else if (r->on && r->kind == R_FILTER)
+		snprintfrr(name, sizeof(name), "\nfilter %pEA %u\n", &r->mac, r->handle);
+	else
+		name[0] = '\0';
+	if (parent && !strstr(file_now(parent), name))
+		file_was_silent = true;
 	*darr_append(queue) = *r;
 }
+
+/* of the next device that is made, NULL: by its ifindex */
+static const char *next_name;
 
 static struct interface *if_new(ifindex_t ifindex, enum zebra_iftype type)
 {
@@ -165,6 +187,8 @@ static struct interface *if_new(ifindex_t ifindex, enum zebra_iftype type)
 	struct zebra_if *zif;
 
 	snprintfrr(name, sizeof(name), "dev%u", ifindex);
+	if (next_name)
+		strlcpy(name, next_name, sizeof(name));
 	ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
 	zif = ifp->info;
 	if_set_index(ifp, ifindex);
@@ -295,7 +319,7 @@ static void filter_put(ifindex_t parent, uint32_t handle, const struct ethaddr *
 {
 	struct kfilter *f = filter_find(parent, handle) ?: darr_append(filters_of[parent]);
 
-	*f = (struct kfilter){ handle, *mac };
+	*f = (struct kfilter){ handle, *mac, false };
 }
 
 static void filter_off(ifindex_t parent, uint32_t handle)
@@ -400,7 +424,12 @@ static void kernel_does(void)
 		} else if (!r.on)
 			ka->used = false;
 	} else if (r.kind == R_FILTER) {
-		if (r.on)
+		struct kfilter *f = filter_find(r.ifindex, r.handle);
+
+		if (r.on && f && f->foreign) {
+			s.ok = false;
+			s.error = EINVAL;
+		} else if (r.on)
 			filter_put(r.ifindex, r.handle, &r.mac);
 		else if (!filter_find(r.ifindex, r.handle)) {
 			s.ok = false;
@@ -559,6 +588,19 @@ enum zebra_dplane_result __wrap_dplane_tc_filter_delete(struct zebra_tc_filter *
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
+/* An entry that is to be there has its line, in the file of whichever parent */
+static void entry_put(vlanid_t vlan, const struct ethaddr *mac, bool on)
+{
+	char line[64];
+	bool so = !on || !entries_filed;
+
+	snprintfrr(line, sizeof(line), "\nentry %pEA %u %u\n", mac, BRIDGE, vlan);
+	for (unsigned int i = 0; i < DEVS && !so; i++)
+		so = strstr(file_now(i), line);
+	if (!so)
+		file_was_silent = true;
+}
+
 /* The object of the row does it at once, and the pass after that has the answer */
 bool __wrap_zfdb_gw_ask(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac,
 			enum zfdb_gw_event_kind word)
@@ -566,11 +608,13 @@ bool __wrap_zfdb_gw_ask(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *m
 	uint8_t m = mac->octet[5];
 	bool same = entries[vlan].word[m] == word;
 
+	n_entry++;
 	/* the first one to ask in a pass decides */
 	if (entries[vlan].asked[m] && !same)
 		return false;
 	entries[vlan].asked[m] = true;
 	entries[vlan].word[m] = word;
+	entry_put(vlan, mac, word == ZFDB_GW_EV_ON);
 	if (word == ZFDB_GW_EV_ON && entry_refused) {
 		entries[vlan].in[m] = false;
 		entries[vlan].gw[m] = (struct zfdb_gw){

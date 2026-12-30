@@ -766,6 +766,11 @@ static void backup_routes(void)
 	again();
 	result("a backup whose entry is refused drops the frames",
 	       closed() && shows("blocked", "refused the bridge's own entry"));
+	n_entry = 0;
+	for (unsigned int i = 0; i < 20; i++)
+		events();
+	result("and one refusal is asked about once in a while, not in pass after pass",
+	       n_entry <= 2);
 	entry_refused = false;
 	result("until the bridge takes it", later() && routes() && shows("forwarding", NULL));
 
@@ -1169,6 +1174,116 @@ static void not_running(void)
 	result("one that is configured no more is not", rest() && !darr_len(idle));
 }
 
+/* A message of vrrpd's or of zebra's has one body, and nothing behind it */
+static bool longer_is_refused(void)
+{
+	const struct zapi_vrrp_word say = { .kind = ZAPI_VRRP_OPEN, .parent = BR, .run = 1 };
+	const struct zapi_vrrp_report r = { .kind = ZAPI_VRRP_RENEW, .parent = BR, .run = 1 };
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct zapi_vrrp_report report;
+	struct zapi_vrrp_word word;
+	struct zmsghdr hdr;
+	bool ok;
+
+	zapi_vrrp_word_encode(s, &say);
+	stream_putc(s, 0);
+	ok = zapi_parse_header(s, &hdr) && zapi_vrrp_word_decode(s, &word);
+	zapi_vrrp_report_encode(s, &r);
+	stream_putc(s, 0);
+	ok = ok && zapi_parse_header(s, &hdr) && zapi_vrrp_report_decode(s, &report);
+	stream_free(s);
+	return ok;
+}
+
+/* As many addresses as the model lets a vrrp set have, of both families in one word */
+static void the_most_addresses(void)
+{
+	struct zsvc_anycast *set = bds[0].set;
+	const struct run *run;
+
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	dev_new(GW + 1, BR, &mac6);
+	set_new(0, &mac4);
+	set->has6 = true;
+	set->mac6 = mac6;
+	set->vrrp_ipv4_over_ipv6 = true;
+	darr_free(set->addr4);
+	for (unsigned int i = 0; i < 255; i++) {
+		struct prefix p = addr("10.0.0.0/24"), q = addr("2001:db8::/64");
+
+		p.u.prefix4.s_addr |= htonl(i);
+		q.u.prefix6.s6_addr[15] = i;
+		*darr_append(set->addr4) = p.u.prefix4;
+		*darr_append(set->addr6) = q.u.prefix6;
+	}
+	again();
+	(void)rest();
+	run = run_of(0, AF_INET6);
+	result("255 addresses of each family arrive in one word",
+	       run && run->word.what.n == 2 && !words_wrong &&
+		       darr_len(run->word.what.leg[0].addrs) == 255 &&
+		       darr_len(run->word.what.leg[1].addrs) == 255);
+}
+
+/* A vrrpd that is gone before its session began has told of what it ran */
+static void before_the_session(void)
+{
+	static struct zserv early = { .proto = ZEBRA_ROUTE_VRRP };
+	static struct zserv third = { .proto = ZEBRA_ROUTE_VRRP };
+	struct zapi_vrrp_report r = {
+		.kind = ZAPI_VRRP_RUNS,
+		.parent = BR,
+		.run = 5000,
+		.role = ZAPI_SVC_VRRP_MASTER,
+	};
+
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	(void)rest();
+	r.what = run_of(0, AF_INET)->word.what;
+	(void)zsvc_vrrp_client_close(&client);
+	(void)rest();
+	zsvc_vrrp_report(&early, &r);
+	r.run++;
+	zsvc_vrrp_report(&third, &r);
+	result("what another one says meanwhile is not heard",
+	       rest() && zvown_elect(BR, r.what.name)->run == 5000);
+	(void)zsvc_vrrp_client_close(&early);
+	(void)rest();
+	for (unsigned int i = 0; i < darr_len(runs); i++)
+		zapi_vrrp_run_fini(&runs[i].word.what);
+	darr_free(runs);
+	zsvc_vrrp_subscribe(&client);
+	again();
+	result("what a vrrpd ran that went before its session is over with it",
+	       rest() && !words_wrong && run_of(0, AF_INET) && elects(0, AF_INET, true) &&
+		       serves(0, GW));
+}
+
+/* The bridge domain has had an SVI for a set that went, and has none for the next one */
+static void place_forgotten(void)
+{
+	begin(false);
+	dev_new(GW, BR, &mac4);
+	set_new(0, &mac4);
+	(void)rest();
+	set_goes(0);
+	(void)rest();
+	UNSET_FLAG(kdev[BR].ifp->flags, IFF_UP | IFF_RUNNING);
+	again();
+	(void)rest();
+	set_new(0, &mac4);
+	again();
+	result("a set of later is not where the one before was",
+	       rest() && !zvown_count() && !kdev[GW].down);
+	SET_FLAG(kdev[BR].ifp->flags, IFF_UP | IFF_RUNNING);
+	again();
+	result("and has the SVI once there is one",
+	       rest() && elects(0, AF_INET, true) && serves(0, GW));
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 int main(int argc, char **argv)
@@ -1222,6 +1337,10 @@ int main(int argc, char **argv)
 	told_together();
 	addresses();
 	not_running();
+	result("a message with something behind its end is refused", longer_is_refused());
+	the_most_addresses();
+	place_forgotten();
+	before_the_session();
 	place_changes(false);
 	place_changes(true);
 
