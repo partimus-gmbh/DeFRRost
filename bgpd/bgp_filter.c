@@ -502,6 +502,20 @@ int bgp_as_path_lists_text(struct vty *vty)
 	return write;
 }
 
+struct as_list *bgp_policy_as_path_list_hold(const char *name)
+{
+	return as_list_hold(name);
+}
+
+void bgp_policy_as_path_list_set(const char *name, const struct bgp_as_path_entry *entries,
+				 size_t count)
+{
+}
+
+void bgp_policy_as_path_list_unset(const char *name)
+{
+}
+
 static void bgp_aspath_filter_cmd_completion(vector comps,
 					     struct cmd_token *token)
 {
