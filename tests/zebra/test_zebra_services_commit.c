@@ -11,6 +11,7 @@
  * - every VRF zebra has holds what the routers of the vrf entries want after
  *   one look for the commit, however many entries it makes, changes and
  *   deletes, and a commit that is refused changes nothing;
+ * - how the port of a segment is held is its own setting, else that of the node;
  * - the end of a tenant is no reason to read the bridge domains of the others,
  *   and one that is left on it is told.
  *
@@ -42,6 +43,7 @@
 #include "zebra/zebra_bd_tenant.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_neigh.h"
@@ -425,6 +427,48 @@ static void rows_settings(void)
 	      "v1 0 4 1.1.1.1, v1 0 6 1::1, v1 1 4 true, v1 1 6 false, v1 2 4 any a, v1 2 4 bgp b, v1 2 6 static c, v1 3 4 static e, v1 3 4 bgp d, v1 3 6 any f, v1 4 4 true, v2 0 4 2.2.2.2");
 }
 
+/* How each segment's port is held, and what the commit made of the rest */
+static void check_holds(const char *name, const char *node, const char *segment, const char *want)
+{
+	static const char *const methods[] = { "out-of-sync", "down", "none" };
+	const struct zebra_es_conf *entries;
+	char json[1024], text[256] = {};
+	size_t used = 0, n;
+
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"}],\"frr-services:services\":{%s\"ethernet-segment\":[{\"name\":\"one\",\"esi\":\"00:11:22:33:44:55:66:77:88:01\"%s},{\"name\":\"two\",\"esi\":\"00:11:22:33:44:55:66:77:88:02\"}]}}",
+		   node, segment);
+	commit(json);
+	n = zebra_evpn_es_conf_entries(&entries);
+	for (size_t i = 0; i < n; i++)
+		used += snprintfrr(text + used, sizeof(text) - used, "%s%s %s", i ? ", " : "",
+				   entries[i].name, methods[entries[i].link_hold]);
+	check(name, text, want);
+}
+
+#define NODE_HOLD(value) "\"evpn\":{\"multihoming\":{\"link-hold\":\"" value "\"}},"
+#define ES_HOLD(value)	 ",\"link-hold\":\"" value "\""
+
+static void rows_holds(void)
+{
+	check_holds("hold: neither the node nor the segment sets it", "", "",
+		    "one out-of-sync, two out-of-sync");
+	check_holds("hold: the node alone", NODE_HOLD("none"), "", "one none, two none");
+	check("hold: no other setting is looked at", trace, "");
+	check_holds("hold: the node's is another one", NODE_HOLD("admin-down"), "",
+		    "one down, two down");
+	check_holds("hold: a segment has its own", NODE_HOLD("admin-down"),
+		    ES_HOLD("lacp-out-of-sync"), "one out-of-sync, two down");
+	check_holds("hold: the node's goes, the segment's stays", "", ES_HOLD("none"),
+		    "one none, two out-of-sync");
+	check_holds("hold: the segment alone", "", ES_HOLD("admin-down"),
+		    "one down, two out-of-sync");
+	check_holds("hold: the node takes what the segment gives up", NODE_HOLD("none"), "",
+		    "one none, two none");
+	check_holds("hold: both go", "", "", "one out-of-sync, two out-of-sync");
+	commit_domains("bd", 0, "", "");
+}
+
 static void rows_tenants(void)
 {
 	commit_domains("bd", MANY, "", "");
@@ -578,6 +622,7 @@ int main(int argc, char **argv)
 	rows_tenants();
 	rows_routers();
 	rows_settings();
+	rows_holds();
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);
