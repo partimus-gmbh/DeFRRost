@@ -14,7 +14,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -67,15 +67,8 @@ def test_bgp_show_advertised_routes_detail():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r2",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 777)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("r2", entry(10, {}, {"metric": {"set": 777}}))),
     )
 
     # Check metric '777' is present on the route
@@ -87,7 +80,7 @@ def test_bgp_show_advertised_routes_detail():
     edit_ok(
         r1,
         "delete",
-        policy_model.at_action("r2", 10, "set-metric"),
+        at_statement("r2", 10) + "/action/metric",
     )
 
     # Check metric '777' is removed from the route

@@ -186,6 +186,12 @@ def written(held):
     return "replace", at(held.kind, held["name"]), alone(held)
 
 
+def rebind(path, leaf, data):
+    """The edits that merge data at path and first take away what the leaf-list
+    leaf below path binds: a merge alone puts a policy behind the bound ones."""
+    return [("remove", path + leaf, None), ("merge", path, data)]
+
+
 # ---------------------------------------------------------- access lists
 
 

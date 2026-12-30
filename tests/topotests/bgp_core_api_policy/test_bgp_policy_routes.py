@@ -22,8 +22,16 @@ import json
 import os
 
 import pytest
-from lib import policy_model
-from lib.mgmt_edit import edit_ok
+from lib.policy_statements import (
+    ROOT,
+    as_path_list,
+    at,
+    communities,
+    large_communities,
+    listed,
+    policy,
+)
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -46,22 +54,13 @@ def tgen(request):
     tgen.stop_topology()
 
 
-POLICY = policy_model.BGP_LISTS
-
-
 def a_entry(router, regex):
     "AS path list A's entry 5 permits regex."
     edit_ok(
         router,
         "merge",
-        POLICY,
-        policy_model.bgp_lists(
-            as_path=[
-                policy_model.as_path_list(
-                    "A", policy_model.entry(5, "permit", regex=regex)
-                )
-            ]
-        ),
+        ROOT,
+        policy(as_path_list("A", (5, "permit", regex))),
     )
 
 
@@ -138,23 +137,17 @@ def test_route_json_shows_the_current_alias(tgen):
     r1 = tgen.gears["r1"]
     assert wait_as_path(r1, "65002") is None
     assert wait_lists(r1, ["OLD", "CUSTOM"], ["BIG"]) is None
-    edit_ok(
+    renamed = policy(
+        listed("community-alias", "NEW", value=communities("65001:100")),
+        listed("large-community-alias", "LARGE", value=large_communities("65001:1:1")),
+    )
+    edits_ok(
         r1,
-        "merge",
-        POLICY,
-        policy_model.bgp_lists(
-            community_alias=[
-                {"global-admin": 65001, "local-admin": 100, "alias": "NEW"}
-            ],
-            large_community_alias=[
-                {
-                    "global-admin": 65001,
-                    "local-data-1": 1,
-                    "local-data-2": 1,
-                    "alias": "LARGE",
-                }
-            ],
-        ),
+        [
+            ("delete", at("community-alias", "OLD"), None),
+            ("delete", at("large-community-alias", "BIG"), None),
+            ("merge", ROOT, renamed),
+        ],
     )
     assert wait_lists(r1, ["NEW", "CUSTOM"], ["LARGE"]) is None
     # the route itself did not change

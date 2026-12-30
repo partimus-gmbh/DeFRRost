@@ -38,7 +38,16 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    access_list,
+    access_lists,
+    at_access_list,
+    at_statement,
+    entry,
+    policy,
+    statement,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok, edits_ok
 
@@ -192,7 +201,7 @@ def test_aggregate_permit():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    edit_ok(r1, "delete", policy_model.at_route_map("AGG", 10))
+    edit_ok(r1, "delete", at_statement("AGG", 10))
     _expect(
         functools.partial(_check_summary_permitted, r1, r2),
         "map edited to permit",
@@ -211,10 +220,8 @@ def test_aggregate_deny_live():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("AGG", policy_model.entry(10, "deny"))
-        ),
+        ROOT,
+        policy(statement("AGG", entry(10, {}, "reject"))),
     )
     _expect(
         functools.partial(_check_summary_denied, r1, r2),
@@ -228,7 +235,7 @@ def test_aggregate_permit_again():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    edit_ok(r1, "delete", policy_model.at_route_map("AGG", 10))
+    edit_ok(r1, "delete", at_statement("AGG", 10))
     _expect(
         functools.partial(_check_summary_permitted, r1, r2),
         "map edited to permit again",
@@ -256,18 +263,10 @@ def test_distance_entry_added():
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv4", "DIST", policy_model.prefix(10, "permit", "10.30.2.0/24")
-                ),
-                policy_model.access_list(
-                    "ipv6",
-                    "DIST6",
-                    policy_model.prefix(10, "permit", "2001:db8:30:2::/64"),
-                ),
-            ]
+        ROOT,
+        access_lists(
+            access_list("ipv4", "DIST", (10, "permit", "10.30.2.0/24")),
+            access_list("ipv6", "DIST6", (10, "permit", "2001:db8:30:2::/64")),
         ),
     )
     _expect_distances(
@@ -288,12 +287,12 @@ def test_distance_entry_removed():
         [
             (
                 "delete",
-                policy_model.at_access_list("ipv6", "DIST6", 5),
+                at_access_list("ipv6", "DIST6", 5),
                 None,
             ),
             (
                 "delete",
-                policy_model.at_access_list("ipv4", "DIST", 5),
+                at_access_list("ipv4", "DIST", 5),
                 None,
             ),
         ],
@@ -314,8 +313,8 @@ def test_distance_list_deleted():
     edits_ok(
         r1,
         [
-            ("delete", policy_model.at_access_list("ipv6", "DIST6"), None),
-            ("delete", policy_model.at_access_list("ipv4", "DIST"), None),
+            ("delete", at_access_list("ipv6", "DIST6"), None),
+            ("delete", at_access_list("ipv4", "DIST"), None),
         ],
     )
     _expect_distances(
@@ -334,18 +333,10 @@ def test_distance_list_made_again():
     edit_ok(
         r1,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv4", "DIST", policy_model.prefix(5, "permit", "10.30.1.0/24")
-                ),
-                policy_model.access_list(
-                    "ipv6",
-                    "DIST6",
-                    policy_model.prefix(5, "permit", "2001:db8:30:1::/64"),
-                ),
-            ]
+        ROOT,
+        access_lists(
+            access_list("ipv4", "DIST", (5, "permit", "10.30.1.0/24")),
+            access_list("ipv6", "DIST6", (5, "permit", "2001:db8:30:1::/64")),
         ),
     )
     _expect_distances(

@@ -22,7 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok
@@ -80,15 +80,8 @@ def test_bgp_aggregate_address_zebra_announce():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "tmap",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 100)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("tmap", entry(10, {}, {"metric": {"set": 100}}))),
     )
 
     step("check if the aggregate route is changed in zebra")

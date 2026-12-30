@@ -63,7 +63,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.common_config import (
     create_interface_in_kernel,
     create_static_routes,
@@ -1100,7 +1108,7 @@ def test_skip_evpn_imported_coexists_with_route_map():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
     route_map = "evpn_skip_test_map"
-    prefix_list = "evpn_skip_test_prefixes"
+    prefixes = "evpn_skip_test_prefixes"
     allowed_prefix = "192.168.97.1/32"
     denied_prefix = "192.168.97.2/32"
 
@@ -1108,38 +1116,35 @@ def test_skip_evpn_imported_coexists_with_route_map():
         "Bind the route-map with skip in all r2 tenant VRFs, or remove it."
         if not enabled:
             edits = [
-                ("remove", _prefix_routes_xpath(vrf) + "/export-route-map", None)
+                ("remove", _prefix_routes_xpath(vrf) + "/export-policy", None)
                 for vrf in PE_VRFS
             ]
             edits += [
-                ("remove", policy_model.at_route_map(route_map), None),
+                ("remove", at_statement(route_map), None),
                 (
                     "remove",
-                    policy_model.at_prefix_list("ipv4", prefix_list),
+                    at_prefix_list(prefixes),
                     None,
                 ),
             ]
             edits_ok(r2, edits)
             return
-        permit = policy_model.prefix(10, "permit", allowed_prefix)
-        prefix_lists = policy_model.filters(
-            prefix_lists=[policy_model.prefix_list("ipv4", prefix_list, permit)]
+        prefix_lists = policy(prefix_list(prefixes, allowed_prefix))
+        route_maps = policy(
+            statement(route_map, entry(10, {"prefix-list": prefixes}), default="reject")
         )
-        match = policy_model.match("ipv4-prefix-list", prefix_list)
-        entry = policy_model.entry(10, "permit", matches=[match])
-        route_maps = policy_model.route_maps(policy_model.route_map(route_map, entry))
         leaves = {
             "advertise": "enable",
-            "export-route-map": route_map,
+            "export-policy": [route_map],
             "readvertise-evpn-routes": "disable",
         }
         edits_ok(
             r2,
             [
-                ("merge", policy_model.FILTERS, prefix_lists),
+                ("merge", ROOT, prefix_lists),
                 (
                     "merge",
-                    policy_model.ROUTE_MAPS,
+                    ROOT,
                     route_maps,
                 ),
             ]
@@ -1157,7 +1162,7 @@ def test_skip_evpn_imported_coexists_with_route_map():
         logger.info("Attach a route-map to all r2 tenant VRFs")
         configure_route_map(True)
         blue = _prefix_routes(r2, "BLUE")
-        assert blue.get("export-route-map") == route_map, blue
+        assert blue.get("export-policy") == [route_map], blue
         assert _skip_configured(r2, "BLUE"), blue
 
         logger.info("Verify route-map filtering and EVPN ancestry suppression")
@@ -1169,14 +1174,14 @@ def test_skip_evpn_imported_coexists_with_route_map():
         configure_route_map(False)
         blue = _prefix_routes(r2, "BLUE")
         assert _skip_configured(r2, "BLUE"), blue
-        assert "export-route-map" not in blue, blue
+        assert "export-policy" not in blue, blue
         _wait_evpn_type5_prefix_count_at_least(r1, denied_prefix, 1)
 
         logger.info("Reattach the route-map and remove only skip from BLUE")
         configure_route_map(True)
         _configure_skip_evpn_imported(r2, "BLUE", False)
         blue = _prefix_routes(r2, "BLUE")
-        assert blue.get("export-route-map") == route_map, blue
+        assert blue.get("export-policy") == [route_map], blue
         assert not _skip_configured(r2, "BLUE"), blue
         _wait_evpn_type5_prefix_count(r1, denied_prefix, 0)
         _wait_evpn_type5_prefix_count(r1, TOGGLE_PREFIX, 1)

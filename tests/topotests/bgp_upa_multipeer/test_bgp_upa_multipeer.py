@@ -106,7 +106,15 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import static_model
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_prefix_list,
+    at_statement,
+    entry,
+    policy,
+    prefix_list,
+    statement,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
 from lib.mgmt_edit import datastore, edit_ok, edits_ok, typed_merge
@@ -1835,39 +1843,23 @@ def test_route_refresh_upa_persistence():
         [
             (
                 "merge",
-                policy_model.FILTERS,
-                policy_model.filters(
-                    prefix_lists=[
-                        policy_model.prefix_list(
-                            "ipv4",
-                            "FILTER_AGGREGATE",
-                            policy_model.prefix(5, "permit", "10.1.0.0/16"),
-                        )
-                    ]
-                ),
+                ROOT,
+                policy(prefix_list("FILTER_AGGREGATE", "10.1.0.0/16")),
             ),
             (
                 "merge",
-                policy_model.ROUTE_MAPS,
-                policy_model.route_maps(
-                    policy_model.route_map(
+                ROOT,
+                policy(
+                    statement(
                         "TO_R2",
-                        policy_model.entry(
-                            10,
-                            "deny",
-                            matches=[
-                                policy_model.match(
-                                    "ipv4-prefix-list", "FILTER_AGGREGATE"
-                                )
-                            ],
-                        ),
-                        policy_model.entry(20, "permit"),
+                        entry(10, {"prefix-list": "FILTER_AGGREGATE"}, "reject"),
+                        entry(20, {}),
                     )
                 ),
             ),
         ],
     )
-    neighbor_ipv4(r1, "10.0.2.2", "export-route-map", "TO_R2")
+    neighbor_ipv4(r1, "10.0.2.2", "export-policy", ["TO_R2"])
 
     step("  - Prefix-list matches aggregate 10.1.0.0/16")
     step("  - Route-map clause 10: deny UPA aggregate")
@@ -1933,13 +1925,13 @@ def test_route_refresh_upa_persistence():
         [
             (
                 "delete",
-                NEIGHBOR_IPV4_UNICAST.format("10.0.2.2") + "/export-route-map",
+                NEIGHBOR_IPV4_UNICAST.format("10.0.2.2") + "/export-policy",
                 None,
             ),
-            ("delete", policy_model.at_route_map("TO_R2"), None),
+            ("delete", at_statement("TO_R2"), None),
             (
                 "delete",
-                policy_model.at_prefix_list("ipv4", "FILTER_AGGREGATE"),
+                at_prefix_list("FILTER_AGGREGATE"),
                 None,
             ),
         ],

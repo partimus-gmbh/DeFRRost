@@ -22,7 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import (
@@ -720,15 +720,11 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     edit_ok(
         r3,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "SET_LL_NH",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("ipv6-next-hop", "fe80:1::4")],
-                ),
+                entry(10, {}, {"next-hop": {"ipv6-link-local": "fe80:1::4"}}),
             )
         ),
     )
@@ -750,7 +746,7 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
                                 "address-family": {
                                     "ipv6-unicast": {
                                         "admin-state": "enable",
-                                        "export-route-map": "SET_LL_NH",
+                                        "export-policy": ["SET_LL_NH"],
                                     }
                                 },
                             }

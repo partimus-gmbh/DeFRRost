@@ -25,7 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -309,10 +309,9 @@ def test_bgp_advertise_map_peer_group_config():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map("ADV-MAP", policy_model.entry(10, "permit")),
-            policy_model.route_map("EXIST-MAP", policy_model.entry(10, "permit")),
+        ROOT,
+        policy(
+            statement("ADV-MAP", entry(10, {})), statement("EXIST-MAP", entry(10, {}))
         ),
     )
 
@@ -371,12 +370,12 @@ def test_bgp_advertise_map_peer_group_config():
         [
             (
                 "delete",
-                policy_model.at_route_map("EXIST-MAP", 10),
+                at_statement("EXIST-MAP", 10),
                 None,
             ),
             (
                 "delete",
-                policy_model.at_route_map("ADV-MAP", 10),
+                at_statement("ADV-MAP", 10),
                 None,
             ),
         ],

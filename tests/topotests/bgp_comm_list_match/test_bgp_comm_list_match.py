@@ -32,7 +32,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, at_statement, entry, policy, statement
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok
@@ -143,15 +143,8 @@ def test_bgp_comm_list_limit_match():
     edit_ok(
         router,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r1",
-                policy_model.entry(
-                    20, matches=[policy_model.match("match-community-limit", 3)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("r1", entry(20, {"community": {"max-count": 3}}))),
     )
 
     def _bgp_count():
@@ -186,15 +179,8 @@ def test_bgp_comm_list_limit_match_no_community():
     edit_ok(
         router,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "r1",
-                policy_model.entry(
-                    20, matches=[policy_model.match("match-community-limit", 0)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("r1", entry(20, {"community": {"max-count": 0}}))),
     )
 
     def _bgp_count():
@@ -228,7 +214,7 @@ def test_bgp_comm_list_reset_limit_match():
     edit_ok(
         router,
         "delete",
-        policy_model.at_match("r1", 20, "match-community-limit"),
+        at_statement("r1", 20) + "/from/community/max-count",
     )
 
     def _bgp_count_two():

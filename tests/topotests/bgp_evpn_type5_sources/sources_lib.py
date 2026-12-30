@@ -27,7 +27,7 @@ import json
 import os
 
 from lib import bgp_copies, topotest
-from lib.mgmt_edit import config_loads_ok, edit_ok, vrf_xpath
+from lib.mgmt_edit import edits_ok, config_loads_ok, edit_ok, vrf_xpath
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -126,8 +126,9 @@ def record_is_right(tgen, step):
 # Configuration
 
 
-def merge(router, path, vrf, data):
-    "Merge data at path below the vrf entry of router."
+def merge(router, path, vrf, data, gone=()):
+    """Merge data at path below the vrf entry of router. The leaf-lists gone below
+    path are emptied in the same commit, before."""
     node = data
     for step in reversed([part for part in path.split("/") if part]):
         name, _, key = step.partition("[")
@@ -136,11 +137,10 @@ def merge(router, path, vrf, data):
             node = {name: [dict(node, **{leaf: value.strip("'")})]}
         else:
             node = {name: node}
-    edit_ok(
+    edits_ok(
         router,
-        "merge",
-        vrf_xpath(vrf),
-        {"frr-vrf:vrf": [dict(node, name=vrf)]},
+        [("remove", vrf_xpath(vrf, path + "/" + leaf), None) for leaf in gone]
+        + [("merge", vrf_xpath(vrf), {"frr-vrf:vrf": [dict(node, name=vrf)]})],
     )
 
 
@@ -175,7 +175,7 @@ def set_mode(tgen, family, mode):
 
 def announce(router, prefix, route_map="MED10"):
     "The customer router announces prefix with the attributes of route_map."
-    network = {"network": [{"prefix": prefix, "route-map": route_map}]}
+    network = {"network": [{"prefix": prefix, "policy": [route_map]}]}
     merge(router, family_of(prefix).unicast, "default", network)
 
 

@@ -54,7 +54,14 @@ from .bgpbmp import (
     get_bmp_messages,
     neighbors_admin_state,
 )
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    communities,
+    entry,
+    policy,
+    statement,
+    written,
+)
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -390,15 +397,10 @@ def test_prepolicy_reannouncement_timestamp():
     edit_ok(
         tgen.gears["r2ts"],
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM-TS",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-community", "65502:11")],
-                ),
+        ROOT,
+        policy(
+            statement(
+                "RM-TS", entry(10, {}, {"community": {"set": communities("65502:11")}})
             )
         ),
     )
@@ -438,14 +440,9 @@ def test_prepolicy_reannouncement_timestamp():
     # receptions.
     edit_ok(
         tgen.gears["r2ts"],
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "RM-TS",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-community", "65502:77")]
-                ),
+        *written(
+            statement(
+                "RM-TS", entry(10, {}, {"community": {"set": communities("65502:77")}})
             )
         ),
     )

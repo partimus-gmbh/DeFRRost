@@ -17,7 +17,7 @@ import json
 import pytest
 from functools import partial
 from lib import static_model
-from lib import policy_model
+from lib.policy_statements import ROOT, access_list, access_lists
 from lib.topolog import logger
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -208,16 +208,8 @@ def test_bgp_allow_as_in():
     edit_ok(
         r2,
         "merge",
-        policy_model.FILTERS,
-        policy_model.filters(
-            access_lists=[
-                policy_model.access_list(
-                    "ipv4",
-                    "access",
-                    policy_model.prefix(10, "permit", "192.168.1.1/32"),
-                )
-            ]
-        ),
+        ROOT,
+        access_lists(access_list("ipv4", "access", (10, "permit", "192.168.1.1/32"))),
     )
     static_model.lines_ok(r2, ["ip route 192.168.1.1/32 10.0.0.10"])
     bgp_merge(

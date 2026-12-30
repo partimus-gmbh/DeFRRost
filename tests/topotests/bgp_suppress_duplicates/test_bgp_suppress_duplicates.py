@@ -57,7 +57,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import ROOT, entry, policy, statement
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, vrf_xpath
@@ -184,14 +184,9 @@ def test_bgp_suppress_duplicates_tc1():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-local-preference", "600")]
-                ),
-            )
+        ROOT,
+        policy(
+            statement("rmap-network", entry(10, {}, {"local-preference": {"set": 600}}))
         ),
     )
 
@@ -234,16 +229,12 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "rmap-network",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action("set-local-preference", "500"),
-                        policy_model.action("set-metric", 3000),
-                    ],
+                entry(
+                    10, {}, {"local-preference": {"set": 500}, "metric": {"set": 3000}}
                 ),
             )
         ),
@@ -264,15 +255,8 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 2000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 2000}}))),
     )
 
     # For route-map to take effect
@@ -285,15 +269,8 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 3000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 3000}}))),
     )
 
     # For route-map to take effect
@@ -335,15 +312,8 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 2000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 2000}}))),
     )
 
     # For route-map to take effect
@@ -361,15 +331,8 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-metric", 3000)]
-                ),
-            )
-        ),
+        ROOT,
+        policy(statement("rmap-network", entry(10, {}, {"metric": {"set": 3000}}))),
     )
 
     # For route-map to take effect
@@ -382,14 +345,9 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "rmap-network",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-local-preference", "600")]
-                ),
-            )
+        ROOT,
+        policy(
+            statement("rmap-network", entry(10, {}, {"local-preference": {"set": 600}}))
         ),
     )
 
@@ -432,16 +390,12 @@ def test_bgp_suppress_duplicates_tc4():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
+        ROOT,
+        policy(
+            statement(
                 "rmap-network",
-                policy_model.entry(
-                    10,
-                    actions=[
-                        policy_model.action("set-local-preference", "500"),
-                        policy_model.action("set-metric", 2000),
-                    ],
+                entry(
+                    10, {}, {"local-preference": {"set": 500}, "metric": {"set": 2000}}
                 ),
             )
         ),
@@ -481,7 +435,7 @@ def test_bgp_suppress_duplicates_tc4():
                 "network": [
                     {
                         "prefix": "10.5.5.5/32",
-                        "route-map": "rmap-network",
+                        "policy": ["rmap-network"],
                     }
                 ]
             }

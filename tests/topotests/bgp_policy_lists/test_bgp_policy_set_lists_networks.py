@@ -45,7 +45,15 @@ import os
 
 import pytest
 from lib import topotest
-from lib import policy_model
+from lib.policy_statements import (
+    ROOT,
+    at_statement,
+    communities,
+    entry,
+    policy,
+    statement,
+    written,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -236,15 +244,10 @@ def test_vpn_networks_follow_their_map():
     edit_ok(
         r1,
         "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "VNET",
-                policy_model.entry(
-                    10,
-                    "permit",
-                    actions=[policy_model.action("set-community", "65001:50")],
-                ),
+        ROOT,
+        policy(
+            statement(
+                "VNET", entry(10, {}, {"community": {"set": communities("65001:50")}})
             )
         ),
     )
@@ -253,21 +256,16 @@ def test_vpn_networks_follow_their_map():
 
     edit_ok(
         r1,
-        "merge",
-        policy_model.ROUTE_MAPS,
-        policy_model.route_maps(
-            policy_model.route_map(
-                "VNET",
-                policy_model.entry(
-                    10, actions=[policy_model.action("set-community", "65001:60")]
-                ),
+        *written(
+            statement(
+                "VNET", entry(10, {}, {"community": {"set": communities("65001:60")}})
             )
         ),
     )
     for rd in VPN_RDS:
         wait_for(r2_vpn(rd, VPN_NET, {"65001:60"}), "{} with VNET edited".format(rd))
 
-    edit_ok(r1, "delete", policy_model.at_route_map("VNET"))
+    edit_ok(r1, "delete", at_statement("VNET"))
     for rd in VPN_RDS:
         wait_for(r2_vpn(rd, VPN_NET, None), "{} without VNET".format(rd))
 
