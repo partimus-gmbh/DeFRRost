@@ -34,15 +34,14 @@
 #include "mgmt_be_client.h"
 #include "mgmt_be_daemon.h"
 #include "northbound.h"
+#include "policy_module.h"
 #include "privs.h"
-#include "routemap.h"
 #include "vrf.h"
 #include "yang.h"
 
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_bmp.h"
 #include "bgpd/bgp_model_rpki.h"
-#include "bgpd/bgp_routemap_nb.h"
 
 /* bgpd's objects need it, the unit opens no socket */
 struct zebra_privs_t bgpd_privs = {};

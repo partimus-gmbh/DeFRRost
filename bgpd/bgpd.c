@@ -20,6 +20,7 @@
 #include "log.h"
 #include "plist.h"
 #include "policy_hold.h"
+#include "policy_module.h"
 #include "linklist.h"
 #include "workqueue.h"
 #include "queue.h"
@@ -97,6 +98,7 @@
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_policy_release.h"
+#include "bgpd/bgp_policy_render.h"
 #include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 
@@ -9585,7 +9587,8 @@ void bgp_init(void)
 	/* Prefix list initialize.*/
 	prefix_list_init();
 
-	/* What a commit changes of the maps and lists reaches bgpd in one step. */
+	/* What a commit changes of the policies and lists reaches bgpd in one step. */
+	policy_module_start(&bgp_policy_daemon, NULL);
 	policy_hold_step_set(bgp_policy_step);
 
 	/* BFD init */

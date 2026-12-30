@@ -18,9 +18,10 @@
 #include "privs.h"
 #include "sigevent.h"
 #include "zclient.h"
-#include "routemap.h"
 #include "filter.h"
 #include "plist.h"
+#include "policy_config.h"
+#include "policy_module.h"
 #include "stream.h"
 #include "queue.h"
 #include "vrf.h"
@@ -57,7 +58,6 @@
 #include "bgpd/bgp_model_bmp.h"
 #include "bgpd/bgp_model_rpki.h"
 #include "bgpd/bgp_model_evpn.h"
-#include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_vpn_label.h"
 
@@ -249,7 +249,8 @@ static FRR_NORETURN void bgp_exit(int status)
 	/* reverse bgp_route_init */
 	bgp_route_finish();
 
-	/* cleanup route maps */
+	/* the policies, whose content has parts of attributes */
+	policy_config_end();
 	bgp_route_map_terminate();
 
 	/* reverse bgp_attr_init */
