@@ -2272,7 +2272,7 @@ static void segment_group_cases(void)
 			snprintfrr(name, sizeof(name),
 				   "%s, the segment %s: the entry of the Router's MAC", setting,
 				   state);
-			check(name, in_router_macs(copy) == !!with);
+			check(name, in_router_macs(copy));
 
 			copy->uptime = 1;
 			withdraw(&ad_routes[0]);
@@ -2301,19 +2301,25 @@ static void segment_group_cases(void)
 
 /*
  * By what zebra has the route of a host of a peer on the segment: way, and an
- * entry of the Router's MAC unless by next hop.
+ * entry of the Router's MAC (macs) or not.
  */
-static bool tenant_route_by(const char *what, enum way way)
+static bool tenant_route_with(const char *what, enum way way, bool macs)
 {
 	const struct bgp_path_info *copy = tenant_copy(&changing_host[0]);
 
 	if (copy && tenant_told.way == way && !tenant_told.group == (way != BY_GROUP) &&
-	    in_router_macs(copy) == (way != BY_NEXT_HOP))
+	    in_router_macs(copy) == macs)
 		return true;
 	printf("  %s: %s, way %d, group %u, %sin the Router's MACs\n", what,
 	       copy ? "a copy" : "no copy", tenant_told.way, tenant_told.group,
 	       copy && in_router_macs(copy) ? "" : "not ");
 	return false;
+}
+
+/* By next hop: its own one, no node is on the segment. */
+static bool tenant_route_by(const char *what, enum way way)
+{
+	return tenant_route_with(what, way, way != BY_NEXT_HOP);
 }
 
 /*
@@ -2364,7 +2370,7 @@ static void segment_route_cases(void)
 
 			if (first == AD_PER_EVI) {
 				bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
-				ok = tenant_route_by("off", BY_NEXT_HOP);
+				ok = tenant_route_with("off", BY_NEXT_HOP, true);
 				bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, true);
 				ok &= tenant_route_by("on", BY_GROUP);
 				bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, false);
@@ -2388,7 +2394,7 @@ static void segment_route_cases(void)
 	receive(&ad_routes[AD_PER_ES]);
 	receive(&ad_routes[AD_PER_EVI]);
 	check("a group without a number: the host by next hop",
-	      tenant_route_by("before the numbers", BY_NEXT_HOP));
+	      tenant_route_with("before the numbers", BY_NEXT_HOP, true));
 	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1008 });
 	check("the group gets its number: the host by the group",
 	      tenant_route_by("the numbers", BY_GROUP));
@@ -3419,9 +3425,9 @@ static struct {
 	size_t reporter;
 	enum way way;
 	uint32_t group;
-	/* by next hop: how many, and the first */
+	/* by next hop: how many, and which */
 	unsigned int hops;
-	struct ipaddr hop;
+	struct ipaddr hop[NODES];
 	unsigned int messages;
 } tenant_hosts[TENANT_HOSTS];
 
@@ -3493,7 +3499,9 @@ static void route_read(uint8_t cmd, const struct zapi_route *api)
 		}
 		tenant_hosts[i].way = BY_NEXT_HOP;
 		tenant_hosts[i].hops = api->nexthop_num;
-		gate_read(&api->nexthops[0], &tenant_hosts[i].hop);
+		given("room for its next hops", tenant_hosts[i].hops <= NODES);
+		for (size_t j = 0; j < tenant_hosts[i].hops; j++)
+			gate_read(&api->nexthops[j], &tenant_hosts[i].hop[j]);
 	}
 }
 
@@ -3511,35 +3519,52 @@ static struct ipaddr node_gateway(size_t node, uint8_t family)
 	return address;
 }
 
-/* Frames for host i go to the nodes of the bits in to, by a group or not. */
-static bool host_goes(size_t i, unsigned int to, bool by_group)
+/* The nodes that zebra sends the frames for host i to. A next hop twice is an error: all bits. */
+static unsigned int host_nodes(size_t i)
 {
+	const struct ipaddr *gates = tenant_hosts[i].hop;
+	size_t count = tenant_hosts[i].hops;
 	struct ipaddr gateway;
 	unsigned int bits = 0;
 	struct prefix p;
 	size_t g;
 
-	if (!to)
-		return tenant_hosts[i].way == NO_ROUTE;
+	if (tenant_hosts[i].way == NO_ROUTE)
+		return 0;
+	if (tenant_hosts[i].way == BY_GROUP) {
+		g = group_told(tenant_hosts[i].group);
+		if (g == nr_groups_told)
+			return ~0U;
+		gates = groups_told[g].member;
+		count = groups_told[g].size;
+	}
 	address_of(&tenant_hosts[i].route, &p);
-	if (tenant_hosts[i].way != (by_group ? BY_GROUP : BY_NEXT_HOP))
-		return false;
-	g = by_group ? group_told(tenant_hosts[i].group) : 0;
-	if (by_group && g == nr_groups_told)
-		return false;
 	for (size_t n = 0; n < NODES; n++) {
 		gateway = node_gateway(n, p.family);
-		if (!by_group && ipaddr_is_same(&gateway, &tenant_hosts[i].hop))
+		for (size_t m = 0; m < count; m++) {
+			if (!ipaddr_is_same(&gateway, &gates[m]))
+				continue;
+			if (bits & 1 << n)
+				return ~0U;
 			bits |= 1 << n;
-		for (size_t m = 0; by_group && m < groups_told[g].size; m++)
-			if (ipaddr_is_same(&gateway, &groups_told[g].member[m]))
-				bits |= 1 << n;
+		}
 	}
-	return bits == to && (by_group || tenant_hosts[i].hops == 1);
+	return bits;
 }
 
-/* Each host goes where the states of the nodes say. */
-static bool hosts_go(bool setting)
+/* Frames for host i go to the nodes of the bits in to, by a group or not. */
+static bool host_goes(size_t i, unsigned int to, bool by_group)
+{
+	if (!to)
+		return tenant_hosts[i].way == NO_ROUTE;
+	return tenant_hosts[i].way == (by_group ? BY_GROUP : BY_NEXT_HOP) && host_nodes(i) == to;
+}
+
+/*
+ * Each host goes where the states of the nodes say: to the same ones by the
+ * group of the segment (by_group) and by next hops of its own.
+ */
+static bool hosts_go(bool by_group)
 {
 	unsigned int members = 0, known = 0;
 	bool ok = true;
@@ -3552,7 +3577,7 @@ static bool hosts_go(bool setting)
 		unsigned int reporter = 1 << tenant_hosts[i].reporter;
 		unsigned int to = members;
 
-		if (!setting || !known) {
+		if (!known) {
 			ok &= host_goes(i, reporter, false);
 			continue;
 		}
@@ -3562,7 +3587,7 @@ static bool hosts_go(bool setting)
 			else if (members & (members - 1))
 				to = 0;
 		}
-		ok &= host_goes(i, to, true);
+		ok &= host_goes(i, to, by_group);
 	}
 	return ok;
 }
@@ -3575,12 +3600,14 @@ static void hosts_checked(size_t i, unsigned int state, bool setting)
 {
 	uint32_t group[TENANT_HOSTS];
 	enum way way[TENANT_HOSTS];
+	unsigned int hops[TENANT_HOSTS];
 	unsigned int before = nodes[i].state;
 	bool single = anyone_single();
 
 	for (size_t h = 0; h < TENANT_HOSTS; h++) {
 		way[h] = tenant_hosts[h].way;
 		group[h] = tenant_hosts[h].group;
+		hops[h] = way[h] == BY_NEXT_HOP ? host_nodes(h) : 0;
 		tenant_hosts[h].messages = 0;
 	}
 	named_unknown_group = false;
@@ -3601,9 +3628,10 @@ static void hosts_checked(size_t i, unsigned int state, bool setting)
 		printf("\n");
 	}
 	tenant_ok.named &= !named_unknown_group;
-	/* another member of a group is no news for a host that names it */
+	/* another member of a group is no news for a host that names it, or that goes elsewhere */
 	for (size_t h = 0; h < TENANT_HOSTS && single && anyone_single(); h++)
-		if (way[h] == tenant_hosts[h].way && group[h] == tenant_hosts[h].group)
+		if (way[h] == tenant_hosts[h].way && group[h] == tenant_hosts[h].group &&
+		    (way[h] != BY_NEXT_HOP || hops[h] == host_nodes(h)))
 			tenant_ok.silent &= !tenant_hosts[h].messages;
 }
 
@@ -3751,6 +3779,46 @@ static void segment_number_cases(void)
 	given("the hosts by their groups", hosts_go(true));
 }
 
+/*
+ * A node that has taken back its A-D per ES route has lost its link to the
+ * segment (RFC 7432, section 8.2): no host is reached through it, by a group or
+ * not, also while its routes of the hosts are still there. One that has sent none,
+ * or none for the EVI, was never a way.
+ */
+static void segment_left_case(bool setting)
+{
+	const char *groups = setting ? "on" : "off";
+	char name[120];
+
+	bgp_evpn_mh_use_l3nhg_change(base->evpn_attachment, setting);
+	node_sends(0, 4);
+	node_sends(1, 4);
+	node_sends(2, 0);
+	drain_to_zebra();
+	given("a node has a host", tenant_hosts[0].reporter == 0);
+	snprintfrr(name, sizeof(name), "groups %s: a host goes to both nodes of its segment",
+		   groups);
+	check(name, host_goes(0, 3, setting));
+	node_sends(0, 3);
+	drain_to_zebra();
+	snprintfrr(name, sizeof(name),
+		   "groups %s: a node has left the segment, no host goes there", groups);
+	check(name, host_goes(0, 1 << 1, setting));
+	node_sends(1, 1);
+	drain_to_zebra();
+	snprintfrr(name, sizeof(name),
+		   "groups %s: no node has the segment, its hosts have no route", groups);
+	check(name, host_goes(0, 0, setting));
+	node_sends(0, 4);
+	drain_to_zebra();
+	snprintfrr(name, sizeof(name),
+		   "groups %s: a node is back on the segment, its hosts go there", groups);
+	check(name, host_goes(0, 1 << 0, setting) && host_goes(1, 1 << 0, setting));
+	node_sends(0, 0);
+	node_sends(1, 0);
+	drain_to_zebra();
+}
+
 static void segment_tenant_cases(void)
 {
 	static const char *const addresses[] = { "10.1.1.21/32",       "10.1.1.22/32",
@@ -3811,6 +3879,9 @@ static void segment_tenant_cases(void)
 		check(name, tenant_ok.silent);
 	}
 
+	segment_left_case(true);
+	segment_left_case(false);
+
 	/* two nodes, the first one single-active: the setting, the numbers and the hosts change */
 	node_sends(0, 5);
 	node_sends(1, 4);
@@ -3831,8 +3902,7 @@ static void segment_tenant_cases(void)
 	node_sends(0, 5);
 	node_sends(1, 5);
 	drain_to_zebra();
-	check("single-active: no number for a group, each host by its reporter's next hop",
-	      hosts_go(false));
+	check("single-active: no number for a group, each host by next hop", hosts_go(false));
 	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1064 });
 	drain_to_zebra();
 	check("single-active: the numbers come, each host by its group", hosts_go(true));
@@ -3843,7 +3913,7 @@ static void segment_tenant_cases(void)
 	segment_drain();
 	drain_to_zebra();
 	check("single-active: the bridge domain gone, each host by its reporter's next hop",
-	      hosts_go(false) && !nr_groups_told);
+	      hosts_to_reporters(0, 0) && !nr_groups_told);
 	l2vni_set(true);
 	l2vni_routes_import();
 	segment_drain();

@@ -140,9 +140,9 @@ def test_vtep_that_does_not_route_for_the_tenant(groups, value, lost):
         for host in second
     ]
     both = rest + [host_route(*host, esi=FAR_ESI) for host in first]
-    # without the groups a host is reached by the VTEP that sends it
+    # without the groups each host route has the same VTEPs as next hops of its own
     grouped = value != "disable"
-    all_vteps = [INJ_IP, OTHER] if grouped else [OTHER]
+    all_vteps = [INJ_IP, OTHER]
 
     offer(both, marker=False)
     for _, ip in first + second:
@@ -163,6 +163,26 @@ def test_vtep_that_does_not_route_for_the_tenant(groups, value, lost):
         soon(check_vteps, ip, all_vteps)
     if grouped:
         soon(check_members, all_vteps)
+
+
+@pytest.mark.parametrize("value", [None, "enable", "disable"])
+def test_vtep_that_leaves_the_segment(groups, value):
+    """The first VTEP takes back its Ethernet A-D per ES route (RFC 7432, section
+    8.2), and the routes of its hosts are still there: its hosts and those of the
+    other VTEP are reached by the other VTEP alone, until the route is back."""
+    groups(value)
+    first, second = new_hosts(), new_hosts()
+    away = segment(OTHER, OTHER_ES, OTHER_EVI)
+    stay = [
+        dict(host_route(*host, rmac=OTHER_VTEP_RMAC, esi=FAR_ESI), nexthop=OTHER)
+        for host in second
+    ] + [host_route(*host, esi=FAR_ESI) for host in first]
+    both = segment(INJ_IP, 5, L2VNI) + away + stay
+
+    for routes, vteps in ((away + stay, [OTHER]), (both, [INJ_IP, OTHER])) * 2:
+        offer(routes, marker=False)
+        for _, ip in first + second:
+            soon(check_vteps, ip, vteps)
 
 
 if __name__ == "__main__":

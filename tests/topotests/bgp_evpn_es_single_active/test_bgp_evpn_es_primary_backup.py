@@ -377,7 +377,7 @@ def test_router_mac_of_the_primary(tgen):
 @LAYERS
 def test_settings(tgen, group, ead_evi_receive, l2, l3):
     """Each state of the two settings: the bits are read in all of them. A host
-    route without a group goes to its reporter."""
+    route without a group goes to the node that forwards, too."""
     leaf = announce_from_nothing(
         tgen,
         es_host_routes_use_nexthop_group=group,
@@ -385,8 +385,7 @@ def test_settings(tgen, group, ead_evi_receive, l2, l3):
     )
     hosts = report(V, H1) + known(W)
     announce_and_wait(tgen, says(V, NEITHER), says(W, P), hosts)
-    node = V if l3 and group == "disable" else W
-    goes_to(leaf, H1, [node], "groups %s" % group, l2, l3)
+    goes_to(leaf, H1, [W], "groups %s" % group, l2, l3)
 
 
 @LAYERS
