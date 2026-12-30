@@ -298,6 +298,9 @@ static bool vown_can_run(const struct vown *u, const struct vown_elect *e)
 
 	if (!u->session || u->vrrpd_ends || u->ends || !u->config || !w->on || !w->able || !w->n)
 		return false;
+	/* no number is given twice: what vrrpd says of one would be told to another run */
+	if (u->run_last == UINT32_MAX)
+		return false;
 	for (unsigned int l = 0; l < w->n; l++) {
 		const struct vown_dev *d = vown_dev_of(u, &w->leg[l].mac);
 
@@ -876,7 +879,7 @@ unsigned int vown_step(struct vown *u, const struct vown_ev *ev, struct vown_act
 		if (!e->run && vown_can_run(u, e)) {
 			vown_elect_idle(e);
 			e->runs = e->want;
-			e->run = ++u->run_last ?: ++u->run_last;
+			e->run = ++u->run_last;
 			(void)vown_word(u, e, VOWN_ACT_RUN, &out);
 		} else if (e->run && vown_goes_on(u, e)) {
 			bool soft = e->runs.soft != e->want.soft;

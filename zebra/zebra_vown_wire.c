@@ -1444,6 +1444,9 @@ static void feed_one(struct zvown *z, const struct vown_ev *ev)
 	z->ended = false;
 	z->u.run_last = zo.run_last;
 	n = vown_step(&z->u, ev, acts);
+	if (z->u.run_last == UINT32_MAX && zo.run_last != UINT32_MAX)
+		zlog_err(
+			"virtual router: the numbers of the runs are used up, no election begins until zebra is started again");
 	zo.run_last = z->u.run_last;
 	for (unsigned int i = 0; i < n; i++)
 		act_noted(z, &acts[i]);
