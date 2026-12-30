@@ -29,36 +29,71 @@ static void value_free(void *value)
 static bool next_hop_interface_holds(const void *value, const struct prefix *prefix,
 				     const void *object)
 {
-	return false;
+	const struct ospf6_policy_object *obj = object;
+	const struct interface *ifp;
+
+	if (obj->ifindex == IFINDEX_INTERNAL)
+		return false;
+	ifp = if_lookup_by_name(value, obj->vrf_id);
+	return ifp && ifp->ifindex == obj->ifindex;
 }
 
 static bool tag_holds(const void *value, const struct prefix *prefix, const void *object)
 {
-	return false;
+	const struct ospf6_policy_object *obj = object;
+
+	return obj->tag == *(const uint32_t *)value;
+}
+
+/* What an action starts from: the metric of an earlier one, else that of the routing table. */
+static uint32_t metric_now(const struct ospf6_policy_object *obj)
+{
+	return obj->has_metric ? obj->metric : obj->table_metric;
+}
+
+/* The field of an external route has 24 bits. */
+static void metric_put(struct ospf6_policy_object *obj, uint64_t metric)
+{
+	obj->metric = MIN(metric, OSPF_LS_INFINITY);
+	obj->has_metric = true;
 }
 
 static void metric_set(const void *value, const struct prefix *prefix, void *object)
 {
+	metric_put(object, *(const uint32_t *)value);
 }
 
 static void metric_add(const void *value, const struct prefix *prefix, void *object)
 {
+	metric_put(object, (uint64_t)metric_now(object) + *(const uint32_t *)value);
 }
 
 static void metric_subtract(const void *value, const struct prefix *prefix, void *object)
 {
+	const uint32_t metric = metric_now(object), less = *(const uint32_t *)value;
+
+	metric_put(object, metric > less ? metric - less : 0);
 }
 
 static void metric_type_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct ospf6_policy_object *obj = object;
+
+	obj->metric_type = *(const uint32_t *)value;
 }
 
 static void tag_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct ospf6_policy_object *obj = object;
+
+	obj->tag = *(const uint32_t *)value;
 }
 
 static void forwarding_address_set(const void *value, const struct prefix *prefix, void *object)
 {
+	struct ospf6_policy_object *obj = object;
+
+	obj->forwarding = *(const struct in6_addr *)value;
 }
 
 const struct policy_condition_type ospf6_policy_next_hop_interface = {
