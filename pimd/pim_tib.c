@@ -15,7 +15,7 @@
 #include "pim_oil.h"
 #include "pim_nht.h"
 #include "pim_dm.h"
-#include "pim_routemap.h"
+#include "pim_filter.h"
 #if PIM_IPV == 6
 #include "pim6_mld.h"
 #endif

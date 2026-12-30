@@ -45,7 +45,7 @@
 #include "pim_static.h"
 #include "pim_tib.h"
 #include "pim_util.h"
-#include "pim_routemap.h"
+#include "pim_filter.h"
 
 #include "pim6_mld.h"
 

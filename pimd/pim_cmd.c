@@ -13,7 +13,7 @@
 #include "prefix.h"
 #include "zclient.h"
 #include "plist.h"
-#include "routemap.h"
+#include "policy_chain.h"
 #include "hash.h"
 #include "nexthop.h"
 #include "vrf.h"
@@ -275,11 +275,11 @@ static void igmp_show_ifp_state_json(json_object *json_row, struct pim_interface
 	json_object_boolean_add(json_row, "immediateLeave", pim_ifp->gmp_immediate_leave);
 	json_object_boolean_add(json_row, "requireRouterAlert", pim_ifp->gmp_require_ra);
 
-	if (pim_ifp->gm_proxy_filter.rmap)
+	if (pim_ifp->gm_proxy_filter.policy)
 		json_object_string_add(json_row, "proxyRouteMap",
-				       pim_ifp->gm_proxy_filter.rmap->name);
-	if (pim_ifp->gmp_filter.rmap)
-		json_object_string_add(json_row, "routeMap", pim_ifp->gmp_filter.rmap->name);
+				       pim_ifp->gm_proxy_filter.policy->text);
+	if (pim_ifp->gmp_filter.policy)
+		json_object_string_add(json_row, "routeMap", pim_ifp->gmp_filter.policy->text);
 	if (pim_ifp->gmp_filter.alist)
 		json_object_string_add(json_row, "accessList", pim_ifp->gmp_filter.alist->name);
 
@@ -308,9 +308,9 @@ static void igmp_show_ifp_state(struct vty *vty, struct pim_interface *pim_ifp)
 	vty_out(vty, "Enabled              : %s\n", pim_ifp->gm_enable ? "yes" : "no");
 	vty_out(vty, "Proxy                : %s\n", pim_ifp->gm_proxy ? "yes" : "no");
 	vty_out(vty, "Proxy route-map      : %s\n",
-		pim_ifp->gm_proxy_filter.rmap ? pim_ifp->gm_proxy_filter.rmap->name : "none");
+		pim_ifp->gm_proxy_filter.policy ? pim_ifp->gm_proxy_filter.policy->text : "none");
 	vty_out(vty, "Route-map            : %s\n",
-		pim_ifp->gmp_filter.rmap ? pim_ifp->gmp_filter.rmap->name : "none");
+		pim_ifp->gmp_filter.policy ? pim_ifp->gmp_filter.policy->text : "none");
 	vty_out(vty, "Access-list          : %s\n",
 		pim_ifp->gmp_filter.alist ? pim_ifp->gmp_filter.alist->name : "none");
 	vty_out(vty, "Immediate leave      : %s\n", pim_ifp->gmp_immediate_leave ? "yes" : "no");
@@ -6768,9 +6768,9 @@ DEFPY_YANG(interface_ip_igmp_rmap, interface_ip_igmp_rmap_cmd,
            "Route-map name\n")
 {
 	if (no)
-		nb_cli_enqueue_change(vty, "./route-map", NB_OP_DESTROY, NULL);
+		nb_cli_enqueue_change(vty, "./policy", NB_OP_DESTROY, NULL);
 	else
-		nb_cli_enqueue_change(vty, "./route-map", NB_OP_MODIFY, rmap_name);
+		nb_cli_enqueue_change(vty, "./policy", NB_OP_MODIFY, rmap_name);
 
 	return nb_cli_apply_changes(vty, FRR_GMP_INTERFACE_XPATH, FRR_PIM_AF_XPATH_VAL);
 }
@@ -7058,9 +7058,9 @@ DEFPY_YANG(interface_ip_igmp_proxy_rmap, interface_ip_igmp_proxy_rmap_cmd,
 	   "Route-map name\n")
 {
 	if (no)
-		nb_cli_enqueue_change(vty, "./proxy-route-map", NB_OP_DESTROY, NULL);
+		nb_cli_enqueue_change(vty, "./proxy-policy", NB_OP_DESTROY, NULL);
 	else
-		nb_cli_enqueue_change(vty, "./proxy-route-map", NB_OP_MODIFY, rmap_name);
+		nb_cli_enqueue_change(vty, "./proxy-policy", NB_OP_MODIFY, rmap_name);
 
 	return nb_cli_apply_changes(vty, FRR_GMP_INTERFACE_XPATH, FRR_PIM_AF_XPATH_VAL);
 }
@@ -10295,7 +10295,7 @@ DEFPY_YANG(pim_join_filter_route_map, pim_join_filter_route_map_cmd,
 {
 	char xpath[XPATH_MAXLEN];
 
-	snprintf(xpath, sizeof(xpath), "./pim-join-route-map");
+	snprintf(xpath, sizeof(xpath), "./pim-join-policy");
 	if (no)
 		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
 	else

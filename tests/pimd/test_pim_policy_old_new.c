@@ -13,6 +13,7 @@
 #include "policy_chain.h"
 #include "policy_check.h"
 
+#include "pimd/pim_filter.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_policy_ask.h"
 #include "pimd/pim_policy_clauses.h"
@@ -90,7 +91,6 @@ static unsigned int field_count(const struct old_new_ask *ask, unsigned int fiel
 static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice, bool tell,
 		      struct old_new_answer *old, struct old_new_answer *new)
 {
-	const struct pim_filter_ref ref = { .rmap = ask->old };
 	const char *const names[] = { ask->map };
 	struct prefix_sg sg = {
 		.family = PIM_AF,
@@ -102,6 +102,8 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	struct interface *from = choice[SOURCE_INTERFACE]
 					 ? interfaces[choice[SOURCE_INTERFACE] - 1]
 					 : NULL;
+	const struct prefix prefix = { .family = PIM_AF };
+	struct pim_rmap_info info;
 	struct policy_chain *chain;
 
 	/* a daemon has the joins of its family alone */
@@ -111,7 +113,8 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	/* a source or a group that is none is turned away before any map */
 	if (!pim_filter_match(&(struct pim_filter_ref){}, &sg, in, from))
 		return true;
-	old->accept = pim_filter_match(&ref, &sg, in, from);
+	info = (struct pim_rmap_info){ .sg = &sg, .interface = in, .source_interface = from };
+	old->accept = route_map_apply(ask->old, &prefix, &info) == RMAP_PERMITMATCH;
 	chain = policy_chain_hold_names(POLICY_STATEMENT, names, 1);
 	new->accept = pim_policy_ask_filter(chain, &sg, in, from);
 	policy_chain_release(chain);

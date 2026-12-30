@@ -77,8 +77,7 @@ bool pim_policy_ask_rp(const struct policy_config *list, const struct prefix *gr
 }
 
 #if PIM_IPV == 4
-uint8_t pim_policy_candidate_groups(const struct policy_config *list,
-				    struct autorp_pkt_grp groups[PIM_POLICY_CANDIDATE_GROUPS])
+uint8_t pim_policy_candidate_groups(const struct policy_config *list, struct autorp_pkt_grp *groups)
 {
 	const struct policy_prefix_set *set = list->prefixes.set;
 	uint32_t count = policy_prefix_set_count_afi(set, AFI_IP);

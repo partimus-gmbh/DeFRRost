@@ -74,7 +74,10 @@ tests_pimd_test_pim_routemap_clauses_SOURCES = \
 	tests/pimd/test_pim_routemap_clauses.c \
 	tests/lib/routemap_family.h \
 	tests/lib/routemap_takers.h \
+	pimd/pim_filter.c \
 	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
+	pimd/pim_policy_clauses.c \
 	pimd/pim_util.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim_routemap_clauses.py
@@ -104,7 +107,10 @@ tests_pimd_test_pim6_routemap_clauses_SOURCES = \
 	tests/pimd/test_pim_routemap_clauses.c \
 	tests/lib/routemap_family.h \
 	tests/lib/routemap_takers.h \
+	pimd/pim_filter.c \
 	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
+	pimd/pim_policy_clauses.c \
 	pimd/pim_util.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim6_routemap_clauses.py
@@ -149,6 +155,7 @@ tests_pimd_test_pim_policy_old_new_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_pimd_test_pim_policy_old_new_SOURCES = \
 	tests/pimd/test_pim_policy_old_new.c \
 	tests/lib/policy_old_new.h \
+	pimd/pim_filter.c \
 	pimd/pim_memory.c \
 	pimd/pim_policy_ask.c \
 	pimd/pim_policy_clauses.c \
@@ -167,6 +174,7 @@ tests_pimd_test_pim6_policy_old_new_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_pimd_test_pim6_policy_old_new_SOURCES = \
 	tests/pimd/test_pim_policy_old_new.c \
 	tests/lib/policy_old_new.h \
+	pimd/pim_filter.c \
 	pimd/pim_memory.c \
 	pimd/pim_policy_ask.c \
 	pimd/pim_policy_clauses.c \

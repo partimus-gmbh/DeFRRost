@@ -16,7 +16,6 @@
 #include "lib/northbound_cli.h"
 #include "pimd/pim_addr.h"
 #include "pimd/pim_nb.h"
-#include "pimd/pim_routemap.h"
 #include "pimd/pim_util.h"
 
 #include "pimd.h"
@@ -32,31 +31,6 @@
 #define MULTICAST_INTERFACE	   "multicast-interface"
 #define MULTICAST_SOURCE_INTERFACE "multicast-source-interface"
 
-void pim_filter_ref_fini(struct pim_filter_ref *ref)
-{
-	access_list_bind(&ref->alist, PIM_AFI, NULL);
-	route_map_bind(&ref->rmap, NULL);
-}
-
-void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix)
-{
-	prefix->family = PIM_AF;
-
-#if PIM_IPV == 4
-	prefix->prefixlen = IPV4_MAX_BITLEN;
-	prefix->src.ipa_type = IPADDR_V4;
-	prefix->src.ipaddr_v4 = sg->src;
-	prefix->grp.ipa_type = IPADDR_V4;
-	prefix->grp.ipaddr_v4 = sg->grp;
-#else
-	prefix->prefixlen = IPV6_MAX_BITLEN;
-	prefix->src.ipa_type = IPADDR_V6;
-	prefix->src.ipaddr_v6 = sg->src;
-	prefix->grp.ipa_type = IPADDR_V6;
-	prefix->grp.ipaddr_v6 = sg->grp;
-#endif
-}
-
 struct pim_rmap_info {
 	const struct prefix_sg *sg;
 	struct interface *interface;
@@ -71,56 +45,6 @@ struct pim_rmap_info {
 	 */
 	struct interface *source_interface;
 };
-
-bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *sg,
-		      struct interface *interface, struct interface *source_interface)
-{
-#if PIM_IPV == 4
-	if (sg->grp.ipaddr_v4.s_addr && !pim_is_group_224_4(sg->grp.ipaddr_v4))
-		return false;
-	if (sg->src.ipaddr_v4.s_addr && IPV4_CLASS_DE(ntohl(sg->src.ipaddr_v4.s_addr)))
-		return false;
-#else
-	if (sg->grp.ipaddr_v6.s6_addr[0] && !pim_addr_is_multicast(sg->grp.ipaddr_v6))
-		return false;
-	if (sg->src.ipaddr_v6.s6_addr[0] && pim_addr_is_multicast(sg->src.ipaddr_v6))
-		return false;
-#endif
-
-	if (ref->alist) {
-		enum filter_type result;
-		struct prefix src, dst;
-
-		src.family = dst.family = PIM_AF;
-		src.prefixlen = dst.prefixlen = PIM_MAX_BITLEN;
-#if PIM_IPV == 4
-		src.u.prefix4 = sg->src.ipaddr_v4;
-		dst.u.prefix4 = sg->grp.ipaddr_v4;
-#else
-		src.u.prefix6 = sg->src.ipaddr_v6;
-		dst.u.prefix6 = sg->grp.ipaddr_v6;
-#endif
-		result = access_list_apply_sadr(ref->alist, &src, &dst, NULL);
-		if (result != FILTER_PERMIT)
-			return false;
-	}
-
-	if (ref->rmap) {
-		route_map_result_t result;
-		struct prefix dummy_prefix = { .family = PIM_AF };
-		struct pim_rmap_info info = {
-			.sg = sg,
-			.interface = interface,
-			.source_interface = source_interface,
-		};
-
-		result = route_map_apply(ref->rmap, &dummy_prefix, &info);
-		if (result != RMAP_PERMITMATCH)
-			return false;
-	}
-
-	return true;
-}
 
 /*
  * PIM route map

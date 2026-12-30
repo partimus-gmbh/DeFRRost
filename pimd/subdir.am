@@ -20,6 +20,7 @@ pim_common = \
 	pimd/pim_bsr_rpdb.c \
 	pimd/pim_cmd_common.c \
 	pimd/pim_errors.c \
+	pimd/pim_filter.c \
 	pimd/pim_hello.c \
 	pimd/pim_iface.c \
 	pimd/pim_ifchannel.c \
@@ -109,6 +110,7 @@ noinst_HEADERS += \
 	pimd/pim_cmd.h \
 	pimd/pim_cmd_common.h \
 	pimd/pim_errors.h \
+	pimd/pim_filter.h \
 	pimd/pim_hello.h \
 	pimd/pim_iface.h \
 	pimd/pim_ifchannel.h \
@@ -139,7 +141,6 @@ noinst_HEADERS += \
 	pimd/pim_policy_clauses.h \
 	pimd/pim_policy_step.h \
 	pimd/pim_register.h \
-	pimd/pim_routemap.h \
 	pimd/pim_rp.h \
 	pimd/pim_rpf.h \
 	pimd/pim_signals.h \

@@ -23,7 +23,7 @@ struct prefix_list;
 struct access_list;
 #include "bfd.h"
 #include "pim_str.h"
-#include "pim_routemap.h"
+#include "pim_filter.h"
 
 #define PIM_IF_IS_DELETED(ifp) ((ifp)->ifindex == IFINDEX_INTERNAL)
 
@@ -78,7 +78,7 @@ struct pim_interface {
 
 	bool gm_enable : 1;
 	bool gm_proxy : 1; /* proxy IGMP joins/prunes */
-	struct pim_filter_ref gm_proxy_filter; /* route-map filter for proxied (S,G) */
+	struct pim_filter_ref gm_proxy_filter; /* policy for proxied (S,G) */
 
 	ifindex_t mroute_vif_index;
 	struct pim_instance *pim;

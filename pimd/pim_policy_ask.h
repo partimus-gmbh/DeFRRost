@@ -66,9 +66,8 @@ extern bool pim_policy_ask_rp(const struct policy_config *list, const struct pre
  * each once, the longest first, so that a receiver that takes the first match
  * takes the longest. The number that was written, and none behind the room.
  */
-extern uint8_t
-pim_policy_candidate_groups(const struct policy_config *list,
-			    struct autorp_pkt_grp groups[PIM_POLICY_CANDIDATE_GROUPS]);
+extern uint8_t pim_policy_candidate_groups(const struct policy_config *list,
+					   struct autorp_pkt_grp *groups);
 #else
 /* Whether no RP is taken out of the group address. None is refused while nothing defines the list. */
 extern bool pim_policy_refuses_embedded_rp(const struct policy_config *list, pim_addr group);

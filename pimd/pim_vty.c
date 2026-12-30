@@ -14,7 +14,7 @@
 #include "plist.h"
 #include "plist_int.h"
 #include "filter.h"
-#include "routemap.h"
+#include "policy_chain.h"
 
 #include "pimd.h"
 #include "pim_vty.h"
@@ -310,8 +310,8 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 
 	writes += pim_lookup_mode_write(pim, vty);
 
-	if (pim->join_filter.rmap) {
-		vty_out(vty, " join-filter route-map %s\n", pim->join_filter.rmap->name);
+	if (pim->join_filter.policy) {
+		vty_out(vty, " join-filter route-map %s\n", pim->join_filter.policy->text);
 		++writes;
 	}
 
@@ -524,9 +524,9 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	}
 
 	/* IF igmp/mld routemap */
-	if (pim_ifp->gmp_filter.rmap) {
+	if (pim_ifp->gmp_filter.policy) {
 		vty_out(vty, " " PIM_AF_NAME " " GM_AF_DBG " route-map %s\n",
-			pim_ifp->gmp_filter.rmap->name);
+			pim_ifp->gmp_filter.policy->text);
 		++writes;
 	}
 
@@ -543,9 +543,9 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	 * Must be emitted before 'proxy' so that on config replay
 	 * pim_if_gm_proxy_init() runs with the filter already set.
 	 */
-	if (pim_ifp->gm_proxy_filter.rmap) {
+	if (pim_ifp->gm_proxy_filter.policy) {
 		vty_out(vty, " " PIM_AF_NAME " " GM_AF_DBG " proxy route-map %s\n",
-			pim_ifp->gm_proxy_filter.rmap->name);
+			pim_ifp->gm_proxy_filter.policy->text);
 		++writes;
 	}
 

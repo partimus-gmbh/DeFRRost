@@ -295,10 +295,10 @@ const struct frr_yang_module_info frr_pim_info = {
 			}
 		},
 		{
-			.xpath = "/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-pim:pim/address-family/pim-join-route-map",
+			.xpath = "/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-pim:pim/address-family/pim-join-policy",
 			.cbs = {
-				.modify = pim_join_route_map_modify,
-				.destroy = pim_join_route_map_detroy,
+				.modify = pim_join_policy_modify,
+				.destroy = pim_join_policy_destroy,
 			}
 		},
 		{
@@ -843,10 +843,10 @@ const struct frr_yang_module_info frr_gmp_info = {
 			}
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-gmp:gmp/address-family/proxy-route-map",
+			.xpath = "/frr-interface:lib/interface/frr-gmp:gmp/address-family/proxy-policy",
 			.cbs = {
-				.modify  = lib_interface_gm_proxy_rmap_modify,
-				.destroy = lib_interface_gm_proxy_rmap_destroy,
+				.modify  = lib_interface_gm_proxy_policy_modify,
+				.destroy = lib_interface_gm_proxy_policy_destroy,
 			}
 		},
 		{
@@ -862,10 +862,10 @@ const struct frr_yang_module_info frr_gmp_info = {
 			}
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-gmp:gmp/address-family/route-map",
+			.xpath = "/frr-interface:lib/interface/frr-gmp:gmp/address-family/policy",
 			.cbs = {
-				.modify = lib_interface_gm_rmap_modify,
-				.destroy = lib_interface_gm_rmap_destroy,
+				.modify = lib_interface_gm_policy_modify,
+				.destroy = lib_interface_gm_policy_destroy,
 			}
 		},
 		{
