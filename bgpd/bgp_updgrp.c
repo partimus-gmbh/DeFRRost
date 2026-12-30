@@ -38,6 +38,7 @@
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_membership.h"
+#include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_filter.h"
@@ -139,6 +140,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	dst->flags = src->flags;
 	dst->af_flags[afi][safi] = src->af_flags[afi][safi];
 	dst->pmax_out[afi][safi] = src->pmax_out[afi][safi];
+	dst->own_as[afi][safi].allowance = src->own_as[afi][safi].allowance;
 	dst->max_packet_size = src->max_packet_size;
 	XFREE(MTYPE_BGP_PEER_HOST, dst->host);
 
@@ -269,7 +271,8 @@ static void *updgrp_hash_alloc(void *p)
  *       12. Unsuppress map name (neighbor unsuppress-map <>)
  *       13. default rmap name (neighbor default-originate route-map <>)
  *       14. encoding of IPv6 next hops (global and link-local, link-local only)
- *       15. If peer is configured to be a lonesoul, peer ip address
+ *       15. If peer is not told its own routes (a lonesoul, or allow-own-as
+ *             unlimited toward another AS), peer ip address
  *       16. Local-as should match, if configured.
  *       17. maximum-prefix-out
  *       18. Local-role should also match, if configured.
@@ -424,11 +427,11 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	key = jhash_1word(updgrp_nexthop_encoding(peer, afi, safi), key);
 	/*
 	 * There are certain peers that must get their own update-group:
-	 * - lonesoul peers
+	 * - those that are not told the routes that came from them
 	 * - maximum-prefix-out is set
 	 */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL)
-	    || CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT))
+	if (!bgp_peer_told_back(peer, afi, safi) ||
+	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT))
 		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2),
 				  key);
 
@@ -518,10 +521,10 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   peer->default_rmap[afi][safi].name ? peer->default_rmap[afi][safi].name
 							      : "(NONE)",
 			   updgrp_nexthop_encoding(peer, afi, safi));
-		zlog_debug("%pBP Update Group Hash: Lonesoul: %d ORF prefix: %u max prefix out: %ju",
+		zlog_debug("%pBP Update Group Hash: Lonesoul: %d told back: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
-			   CHECK_FLAG(peer->af_cap[afi][safi],
-				      PEER_CAP_ORF_PREFIX_SM_RCV),
+			   bgp_peer_told_back(peer, afi, safi),
+			   CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV),
 			   (intmax_t)CHECK_FLAG(peer->af_flags[afi][safi],
 						PEER_FLAG_MAX_PREFIX_OUT));
 		zlog_debug("%pBP Update Group Hash: local role: %s AIGP: %d SOO: %s", peer,
@@ -669,8 +672,8 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	if (updgrp_nexthop_encoding(pe1, afi, safi) != updgrp_nexthop_encoding(pe2, afi, safi))
 		return false;
 
-	if (CHECK_FLAG(pe1->flags, PEER_FLAG_LONESOUL)
-	    && !sockunion_same(&pe1->connection->su, &pe2->connection->su))
+	if ((!bgp_peer_told_back(pe1, afi, safi) || !bgp_peer_told_back(pe2, afi, safi)) &&
+	    !sockunion_same(&pe1->connection->su, &pe2->connection->su))
 		return false;
 
 	if (afi == AFI_IP6 &&
@@ -683,6 +686,19 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 		return false;
 
 	return true;
+}
+
+bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL))
+		return false;
+	/*
+	 * Between two ASes a route that is sent back ends where an AS in its path
+	 * is refused. With unlimited this router does not refuse it, and the peer
+	 * can have the same: a withdrawn route would go to and fro for ever.
+	 */
+	return peer->sort == BGP_PEER_IBGP ||
+	       peer->own_as[afi][safi].allowance.kind != OWN_AS_UNLIMITED;
 }
 
 static void peer_lonesoul_or_not(struct peer *peer, int set)

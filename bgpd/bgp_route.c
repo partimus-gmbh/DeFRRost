@@ -2948,9 +2948,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	}
 
 	/* Do not send back route to sender. */
-	if (onlypeer && from == onlypeer) {
+	if (!bgp_peer_told_back(peer, afi, safi) && from == SUBGRP_PFIRST(subgrp)->peer)
 		return false;
-	}
 
 	/* Do not send the default route in the BGP table if the neighbor is
 	 * configured for default-originate */
