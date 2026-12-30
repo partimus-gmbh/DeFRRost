@@ -7,5 +7,8 @@ class TestAllowasRmap(frrtest.TestMultiOut):
 
 
 TestAllowasRmap.okfail(
-    "allowas-in-rmap-uaf: UPDATE through allowas-in route-map does not free the parsed attr's extra"
+    "allowas-in-rmap-uaf: UPDATE through allow-own-as-policy does not free the parsed attr's extra"
+)
+TestAllowasRmap.okfail(
+    "allow-own-as-policy: the family of the session is the one it is asked in"
 )
