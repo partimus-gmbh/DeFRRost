@@ -184,6 +184,8 @@ bgpd/bgp_path_walk.c
 bgpd/bgp_path_walk.h
 bgpd/bgp_policy_acts.c
 bgpd/bgp_policy_acts.h
+bgpd/bgp_policy_ask.c
+bgpd/bgp_policy_ask.h
 bgpd/bgp_policy_bind.h
 bgpd/bgp_policy_clauses.c
 bgpd/bgp_policy_clauses.h
