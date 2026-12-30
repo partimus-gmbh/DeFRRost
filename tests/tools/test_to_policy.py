@@ -2472,11 +2472,34 @@ def test_a_policy_that_is_there_stays():
     new, result = topolicy.convert_text(text)
     assert new is None
     assert sorted(why.split(" of ")[0] for _, why in result.refusals) == [
+        "prefix-list OLD: the new name OLD",
         "route-map KEEP: the new name KEEP",
         "the new name CUST",
-        "the new name OLD",
     ]
     assert all(line for line, _ in result.refusals)
+
+
+def test_a_converted_file_with_lines_of_daemons_stays():
+    "The lines of ospfd and pimd still say route-map and prefix-list."
+    head = (
+        "router ospf\n redistribute static route-map M\n"
+        " area 1 filter-list prefix L in\nexit\n"
+        "router pim\n join-filter route-map M\nexit\n"
+    )
+    lists = {FILTER: {"prefix-list": [prefixes(("permit", "10.0.0.0/8"))]}}
+    old = section(merged(lists, a_map(entry())), head)
+    new, result = topolicy.convert_text(old)
+    assert result.refusals == [] and new != old
+    again, result = topolicy.convert_text(new)
+    assert result.refusals == [] and again == new
+    # a name that is in neither format is refused as ever
+    text, result = topolicy.convert_text(
+        new.replace("static route-map M", "static route-map N")
+    )
+    assert text is None
+    assert [why for _, why in result.refusals] == [
+        "names the route-map N, which is not there"
+    ]
 
 
 def test_a_file_without_a_policy_stays_as_it_is():
