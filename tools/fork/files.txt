@@ -831,6 +831,7 @@ tests/zebra/test_evpn_neigh_claim.c
 tests/zebra/test_evpn_neigh_ask.c
 tests/zebra/test_evpn_neigh_ask_turn.c
 tests/zebra/test_evpn_neigh_here.c
+tests/zebra/test_evpn_neigh_question.c
 tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
 tests/zebra/test_evpn_neigh_word.c

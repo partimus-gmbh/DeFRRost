@@ -1014,6 +1014,23 @@ tests_zebra_test_evpn_neigh_ask_turn_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_neigh_ask_turn.py \
 	# end
+# the question to a silent host at the kernel's row, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_question
+endif
+tests_zebra_test_evpn_neigh_question_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_question_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_question_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_question_SOURCES = \
+	tests/zebra/test_evpn_neigh_question.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_question.py \
+	# end
 # what a gateway set asks of the bridge's row, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_gw
