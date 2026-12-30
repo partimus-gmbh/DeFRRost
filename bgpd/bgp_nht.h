@@ -89,6 +89,7 @@ enum bgp_nht_reaction {
 	BGP_NHT_REACT_NOTHING,
 	BGP_NHT_REACT_START, /* start an idle connection ahead of its start timer */
 	BGP_NHT_REACT_RETRY, /* dial now, not when the connect timer is out */
+	BGP_NHT_REACT_LATER, /* start or dial, but only when it is due again */
 	BGP_NHT_REACT_END,   /* end the attempt or the session */
 };
 
@@ -102,6 +103,7 @@ struct bgp_nht_listener {
 	bool may_start;	   /* where the start timer of an idle neighbor would run */
 	bool ends_at_loss; /* fast convergence, or ttl-security for a connected neighbor */
 	bool was_up;	   /* its next hop was up before: it is idle for another reason */
+	bool early;	   /* it was dialled for such a word a moment ago (bgp_dial_back_due()) */
 };
 
 /* What a connection does when it is told that the next hop is up, or lost */

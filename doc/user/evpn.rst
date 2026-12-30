@@ -4027,8 +4027,10 @@ This node serves the VLANs for that time, so nothing more is dark. SR OS takes i
 about 2 minutes after its start with 120. **The timer does not wait for a session:** when it ends
 before the two have one, both are open again.
 
-Set this here beside it. The time between two tries for a session doubles up to 120 seconds in the
-profile ``traditional``, so a neighbor that is back can wait that long for the next one::
+Set this here beside it, where SR OS and this node are on one link. The time between two tries for
+a session doubles up to 120 seconds in the profile ``traditional``. It starts anew when the route to
+a neighbor comes back, but the route of the link stays while SR OS reboots. So SR OS can wait that
+long for the next try when it is back::
 
    /configure vrf "default" bgp neighbor-defaults timers connect-retry 1
    /configure vrf "default" bgp neighbor-defaults timers connect-retry-backoff false
