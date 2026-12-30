@@ -424,7 +424,13 @@ extern int vty_show_refuse(struct vty *vty, bool use_json, const char *format, .
  */
 extern void vty_pass_fd(struct vty *vty, int fd);
 
-extern FILE *vty_open_config(const char *config_file, char *config_default_dir);
+/*
+ * The file, or its backup put into its place. NULL: *answer is
+ * POLICY_FILE_NOT_THERE, or POLICY_FILE_OLD_FORMAT for a backup that is
+ * refused, which stays where it is. The log says why.
+ */
+extern FILE *vty_open_config(const char *config_file, char *config_default_dir,
+			     enum policy_file_answer *answer);
 /*
  * Read the configuration file and run its lines. The file is read whole before
  * the first of them, and none is run for another answer than POLICY_FILE_READ,

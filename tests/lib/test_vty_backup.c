@@ -166,6 +166,7 @@ static unsigned int other_files(void)
 
 static void run(const char *name, enum fault f)
 {
+	enum policy_file_answer answer;
 	FILE *fp;
 	bool same;
 	long len;
@@ -174,7 +175,7 @@ static void run(const char *name, enum fault f)
 
 	writes = 0;
 	fault = f;
-	fp = vty_open_config(primary, NULL);
+	fp = vty_open_config(primary, NULL, &answer);
 	fault = FAULT_NONE;
 	if (fp)
 		fclose(fp);
