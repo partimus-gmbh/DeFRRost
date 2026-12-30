@@ -115,7 +115,6 @@ frr_northbound*
 /bgpd/test_bgp_model_bmp_rules
 /bgpd/test_bgp_model_dynamic_apply
 /bgpd/test_bgp_model_dynamic_rules
-/bgpd/test_bgp_model_list_rules
 /bgpd/test_bgp_model_vpn_rules
 /bgpd/test_bgp_model_vpn_sources
 /bgpd/test_bgp_model_families
@@ -144,7 +143,6 @@ frr_northbound*
 /bgpd/test_orf_instance
 /bgpd/test_bgp_conditional_adv
 /bgpd/test_packet
-/bgpd/test_rmap_set_words
 /bgpd/test_unencodable_withdraw
 /bgpd/test_bgp_nhc_nexthop
 /bgpd/test_bgp_nhg_wait

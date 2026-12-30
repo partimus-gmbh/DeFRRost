@@ -46,7 +46,6 @@
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
-#include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"

@@ -35,7 +35,6 @@
 #include "command.h"
 #include "linklist.h"
 #include "memory.h"
-#include "routemap.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_af_cfg.h"

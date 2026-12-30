@@ -45,7 +45,6 @@ struct event_loop *master;
 /* frr-bgp: bgpd reads its profile defaults from it */
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 };
 
 void cli_process_startup(void)

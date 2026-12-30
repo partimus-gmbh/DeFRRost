@@ -20,7 +20,6 @@ FUZZ_BGP_SOURCES = \
 FUZZ_BGP_SCHEMA = \
 	yang/frr-bgp.yang.c \
 	yang/frr-bfd.yang.c \
-	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
 noinst_HEADERS += tests/fuzz/bgp_world.h

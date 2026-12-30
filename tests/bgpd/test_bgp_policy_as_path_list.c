@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The AS path lists of /policy beside those of the older configuration: two
- * sets of names that do not see each other.
+ * The AS path lists of /policy: what a commit makes of one, and who is told.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -70,7 +69,6 @@ static void commit_unset(const char *name)
 
 int main(int argc, char **argv)
 {
-	static const struct bgp_as_path_entry other = { 1, AS_FILTER_PERMIT, "^65009$" };
 	/* the second hides a part of the third, whatever the numbers say */
 	static const struct bgp_as_path_entry entries[] = {
 		{ 30, AS_FILTER_PERMIT, "^65001$" },
@@ -81,26 +79,20 @@ int main(int argc, char **argv)
 		{ 0, AS_FILTER_PERMIT, "^6500(" },
 		{ 0, AS_FILTER_PERMIT, "^65004$" },
 	};
-	struct bgp_cfg_out out = {};
 	struct as_list *list;
-	bool ok;
 
 	qobj_init();
 	aspath_init();
-	bgp_as_path_list_replace("L", &other, 1, &out);
 	policy_release_run(step);
 	policy_release_over();
 
 	list = bgp_policy_as_path_list_hold("L");
-	check("a name is not that of the other list", list != as_list_lookup("L"));
 	check("a list that nothing defines denies", !list->obj.present && !permits(list, "65001"));
 
 	commit_set("L", entries, array_size(entries));
 	check("the list has its entries in their order",
 	      list->obj.present && permits(list, "65001") && !permits(list, "65002") &&
 		      permits(list, "65004") && !permits(list, "65009"));
-	check("the other list has its own",
-	      permits(as_list_lookup("L"), "65009") && !permits(as_list_lookup("L"), "65001"));
 	check("the step has the list that changed", step_tells(list));
 
 	commit_set("L", bad, array_size(bad));
@@ -113,13 +105,8 @@ int main(int argc, char **argv)
 	      list->obj.present && !permits(list, "65004"));
 	(void)step_tells(list);
 
-	commit_set("ALONE", entries, 1);
-	(void)step_tells(list);
-	check("the older configuration does not find a list of /policy", !as_list_lookup("ALONE"));
-
 	commit_unset("L");
-	ok = !list->obj.present && !permits(list, "65001") && as_list_lookup("L") != NULL;
-	check("a list goes, and the other one stays", ok);
+	check("a list goes", !list->obj.present && !permits(list, "65001"));
 	check("the step has the list that went", step_tells(list));
 	commit_unset("L");
 	asked = list;
@@ -128,12 +115,13 @@ int main(int argc, char **argv)
 	policy_release_over();
 	check("a list that is not there does not go", !steps);
 
+	commit_set("ALONE", entries, 1);
+	(void)step_tells(list);
 	as_list_release(list);
 	check("the object goes with its last user",
 	      !policy_object_find(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY, "L"));
 	bgp_filter_reset();
-	check("the end of the daemon ends the lists of both",
-	      !as_list_lookup("L") &&
-		      !policy_object_next(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY, NULL));
+	check("the end of the daemon ends the lists",
+	      !policy_object_next(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY, NULL));
 	return failed;
 }

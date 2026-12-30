@@ -45,7 +45,6 @@ static int failed;
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_bgp_cli_info,
-	&frr_bgp_policy_cli_info,
 };
 
 enum {
