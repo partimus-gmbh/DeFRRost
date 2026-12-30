@@ -526,23 +526,26 @@ def test_vtysh_call_has_a_time_limit(tmp_path):
     assert time.monotonic() - t0 < 10
 
 
-@pytest.mark.parametrize("what", ["--reload", "--test"])
-def test_an_old_file_is_named(tmp_path, what):
-    """vtysh is asked about the file that the operator wrote, in front of
-    everything else, and a refusal ends the tool with what vtysh says of it."""
-    asked = tmp_path / "asked"
+def run_tool(tmp_path, what, check):
+    """The run of the tool with a vtysh that answers a check of a file by the
+    shell lines check, and what that vtysh was given of each file: the option in
+    front of its name, its name and its text."""
     vtysh = tmp_path / "vtysh"
+    (tmp_path / "run").mkdir()
+    (tmp_path / "status").write_text(status(adapters_of(["sent"])))
     vtysh.write_text(
-        '#!/bin/sh\necho "$3 $4" >> %s\n'
-        '[ "$3" = --check-format ] || exit 0\n'
-        'echo "%% $4: an old format" >&2\necho "Convert it: $4" >&2\nexit 1\n' % asked
+        '#!/bin/sh\ncd %s\nshift 2\ncase "$*" in\n'
+        '--check-format*) echo "check $2 $(cat "$2")" >> given; %s ;;\n'
+        '"-m -f -") cat ;;\n'
+        '"-m -f "*) echo "mark $3 $(cat "$3")" >> given; cat "$3" ;;\n'
+        "*backend-adapter*) cat status ;;\nesac\n" % (tmp_path, check)
     )
     vtysh.chmod(0o755)
     path = tmp_path / "frr.conf"
     path.write_text("hostname r1\n")
     command = [sys.executable, os.path.join(SRCDIR, "tools", "frr-reload.py.in")]
     command += [what, "--bindir", str(tmp_path), "--confdir", str(tmp_path)]
-    command += ["--rundir", str(tmp_path), "--logfile", str(tmp_path / "log")]
+    command += ["--rundir", str(tmp_path / "run"), "--logfile", str(tmp_path / "log")]
     run = subprocess.run(
         command + [str(path)],
         stdout=subprocess.PIPE,
@@ -550,9 +553,42 @@ def test_an_old_file_is_named(tmp_path, what):
         encoding="utf-8",
         timeout=60,
     )
+    given = [line.split(None, 2) for line in open(str(tmp_path / "given"))]
+    return run, path, given
+
+
+@pytest.mark.parametrize("what", ["--reload", "--test"])
+def test_an_old_file_is_named(tmp_path, what):
+    """A file that vtysh refuses ends the tool in front of everything else, with
+    what vtysh says of it and the name that the operator gave."""
+    run, path, given = run_tool(
+        tmp_path,
+        what,
+        'echo "%% $2: an old format" >&2; echo "Convert it: $2" >&2; exit 1',
+    )
     assert run.returncode == 1
     assert "%% %s: an old format\nConvert it: %s\n" % (path, path) in run.stderr
-    assert asked.read_text().splitlines() == ["--check-format %s" % path]
+    assert [option for option, _, _ in given] == ["check"]
+
+
+@pytest.mark.parametrize("what", ["--reload", "--test"])
+def test_the_file_that_was_asked_about_is_read(tmp_path, what):
+    "A change of the file behind the check of vtysh changes nothing for the tool."
+    run, path, given = run_tool(tmp_path, what, "echo hostname late > frr.conf")
+    assert path.read_text() == "hostname late\n"
+    assert [option for option, _, _ in given][:2] == ["check", "mark"], run.stderr
+    assert {text for _, _, text in given} == {"hostname r1\n"}
+    assert len({name for _, name, _ in given}) == 1
+    # no copy is left
+    assert not os.path.exists(given[0][1]) and os.listdir(str(tmp_path / "run")) == []
+
+
+@pytest.mark.parametrize("what", ["--reload", "--test"])
+def test_a_check_that_fails_without_a_word_refuses(tmp_path, what):
+    run, path, given = run_tool(tmp_path, what, "exit 7")
+    assert run.returncode == 1
+    assert str(path) in run.stderr and "status 7" in run.stderr
+    assert [option for option, _, _ in given] == ["check"]
 
 
 def test_status_time_limit():
