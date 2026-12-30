@@ -40,6 +40,7 @@
 #include "ospf6_abr.h"
 #include "ospf6_intra.h"
 #include "ospf6_flood.h"
+#include "ospf6_policy_bind.h"
 #include "ospf6_policy_clauses.h"
 #include "ospf6_nssa.h"
 #include "ospf6d.h"
@@ -1644,6 +1645,18 @@ void ospf6_asbr_redistribute_remove(int type, ifindex_t ifindex,
 	XFREE(MTYPE_OSPF6_EXTERNAL_INFO, info);
 }
 
+/* A line does not name a policy that its place can not apply, as no commit brings one. */
+static bool vty_policy_taken(struct vty *vty, const struct ospf6 *ospf6, int type, const char *name)
+{
+	char errmsg[BUFSIZ];
+
+	if (!name || ospf6_policy_binding_check(running_config->dnode, ospf6, type, name, errmsg,
+						sizeof(errmsg)))
+		return true;
+	vty_out(vty, "%% %s\n", errmsg);
+	return false;
+}
+
 DEFPY (ospf6_redistribute,
        ospf6_redistribute_cmd,
        "redistribute " FRR_REDIST_STR_OSPF6D "[{metric (0-16777214)|metric-type (1-2)$metric_type|route-map RMAP_NAME$rmap_str}]",
@@ -1671,6 +1684,9 @@ DEFPY (ospf6_redistribute,
 		metric = -1;
 	if (!metric_type_str)
 		metric_type = -1;
+
+	if (!vty_policy_taken(vty, ospf6, type, rmap_str))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	red = ospf6_redist_lookup(ospf6, type, 0);
 	if (!red) {
@@ -1856,6 +1872,9 @@ DEFPY (ospf6_default_route_originate,
 	VTY_DECLVAR_CONTEXT(ospf6, ospf6);
 
 	int cur_originate = ospf6->default_originate;
+
+	if (!vty_policy_taken(vty, ospf6, DEFAULT_ROUTE, rtmap))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	red = ospf6_redist_add(ospf6, DEFAULT_ROUTE, 0);
 
