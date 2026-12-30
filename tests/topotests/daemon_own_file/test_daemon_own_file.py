@@ -13,6 +13,7 @@ A file with a routing policy in the format before /policy is refused by all who
 read a configuration: ldpd and pathd at a SIGHUP, ospfd at its start, vtysh and
 mgmtd (a file of the MD-CLI, a record of its history). Each says which line is
 old and nothing of the file is loaded, what runs goes on.
+vtysh --check-format says it before anything is stopped.
 
 r1 alone, with two interfaces.
 """
@@ -256,6 +257,41 @@ def test_vtysh_with_an_old_file(tgen, command):
     assert CONVERT + path in out + err
     assert description(r1) is None
     assert r1.vtysh_cmd("show running-config") == before
+
+
+@pytest.mark.parametrize(
+    "text, status",
+    [
+        (OLD, 1),
+        ('yang-config json\n{"frr-policy:policy": {}}\n', 0),
+        ("", 0),
+        (None, 2),
+    ],
+    ids=["old", "today", "lines", "nowhere"],
+)
+def test_check_format(tgen, text, status):
+    """vtysh --check-format says by its status whether a file is read, without a
+    daemon and with nothing loaded."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    path = "/etc/frr/check.conf"
+    r1.cmd_raises(f"rm -f {path}")
+    if text is not None:
+        write(r1, path, "interface lo\n description OLD\nexit\n" + text)
+    command = f"vtysh --vty_socket /nowhere --check-format {path}"
+    rc, out, err = r1.net.cmd_status(command, warn=False)
+    assert rc == status, out + err
+    said = {
+        0: "",
+        1: f"% {SAID % (path, 5)}\n{CONVERT}{path}\n",
+        2: f"% Can't open configuration file {path} due to 'No such file or directory'.\n",
+    }
+    assert out + err == said[status]
+    assert description(r1) is None
+    # the worst answer of several
+    command += " --check-format /etc/frr/frr.conf"
+    assert r1.net.cmd_status(command, warn=False)[0] == status
 
 
 def domains(router):
