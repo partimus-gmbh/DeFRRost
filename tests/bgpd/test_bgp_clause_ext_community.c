@@ -394,15 +394,55 @@ static bool route_target(void)
 		policy_builder_action(builder, types[word], asked);
 		policy_statement_exchange(statement, policy_builder_finish(builder));
 		policy_statements_answer(&statement, 1);
-		/* what a list or a pattern takes off is not looked at, an open member writes nothing */
-		due = word == REMOVE ? is_target || (form != 0 && form != 4)
-				     : form < 2 && is_target;
+		/*
+		 * set takes off whatever the route has. What a list or a pattern
+		 * takes off is not looked at, an open member writes nothing.
+		 */
+		due = word == SET || (word == REMOVE ? is_target || (form != 0 && form != 4)
+						     : form < 2 && is_target);
 		ok &= policy_chain_answer(&statement, 1, POLICY_ASK_ROUTE_TARGET, 0) == due ||
 		      fault("%s, form %u, value %#x: %s", names[word], form, bit,
 			    due ? "no" : "yes");
 		ok &= policy_chain_answer(&statement, 1, POLICY_ASK_CHANGES, 0);
 		policy_statement_free(statement);
 		policy_value_set_free(in_list);
+	}
+	return ok;
+}
+
+/* The other rows that write an extended community leave the route targets. */
+static bool targets_stay(void)
+{
+	struct bgp_policy_link_bandwidth bandwidth = { .bandwidth = 1000 };
+	struct ethaddr mac = { .octet = { 2, 0, 0, 0, 0, 1 } };
+	struct ipaddr gateway = address("192.0.2.1");
+	uint32_t color = 100;
+	const struct {
+		const struct policy_action_type *type;
+		const void *value;
+	} rows[] = {
+		{ &bgp_policy_set_link_bandwidth, &bandwidth },
+		{ &bgp_policy_set_router_mac, &mac },
+		{ &bgp_policy_set_gateway_ip, &gateway },
+		{ &bgp_policy_set_color, &color },
+	};
+	const unsigned int had = BIT_RT | BIT_RTIP | BIT_MAC;
+	const struct ecommunity *made;
+	struct ecommunity *interned;
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		interned = had_new(KIND_PREFIX_IPV4, had, true);
+		ask_export();
+		change(rows[i].type, rows[i].value);
+		made = bgp_attr_get_ecommunity(&route.working);
+		for (size_t v = 0; v < array_size(values); v++)
+			ok &= !(1U << v & (BIT_RT | BIT_RTIP)) ||
+			      (made && ecommunity_include_one((struct ecommunity *)made,
+							      (uint8_t *)values[v].octets)) ||
+			      fault("%s takes a route target off", rows[i].type->name);
+		ask_end();
+		had_end(interned);
 	}
 	return ok;
 }
@@ -417,5 +457,6 @@ int main(void)
 	check("a value becomes another one of its type", another_value());
 	check("fields that no community says", local_fields());
 	check("whether a policy sets a route target", route_target());
+	check("the route targets behind every other row", targets_stay());
 	return finish();
 }
