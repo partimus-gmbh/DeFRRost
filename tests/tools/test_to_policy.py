@@ -699,6 +699,25 @@ def test_the_values_of_a_list_added(how, word):
             },
         ),
         (
+            "set-extcommunity-lb",
+            {
+                "extcommunity-lb": {
+                    "lb-type": "explicit-bandwidth",
+                    "bandwidth": 400000,
+                    "two-octet-as-specific": True,
+                }
+            },
+            {
+                "extended-community": {
+                    "link-bandwidth": {
+                        "type": "value",
+                        "bandwidth": 400000,
+                        "non-transitive": [None],
+                    }
+                }
+            },
+        ),
+        (
             "set-extcommunity-none",
             {"extcommunity-none": True},
             {"extended-community": {"remove": {"all": [None]}}},
@@ -748,10 +767,10 @@ def test_the_typed_values_of_bgp(clause, value, want):
             {
                 "extcommunity-lb": {
                     "lb-type": "explicit-bandwidth",
-                    "bandwidth": 40000,
+                    "bandwidth": 0,
                 }
             },
-            "the bandwidth 40000: /policy holds 1 to 25600",
+            "the bandwidth 0",
         ),
     ],
 )
@@ -1167,6 +1186,17 @@ def test_a_neighbor_with_the_routes_of_another_family():
         ],
         "received-from": {"prefix-list": "L4"},
     }
+
+
+@pytest.mark.parametrize("family", ["ipv4-labeled-unicast", "ipv6-labeled-unicast"])
+def test_the_default_route_of_labeled_unicast(family):
+    use = bound(family=family)
+    held_ = use[VRF][0]["frr-bgp:bgp"]["neighbor"][0]["address-family"]
+    held_[family] = {"default-originate": {"route-map": "M"}}
+    sets = [(BGP + "set-community", {BGP + "community-string": "1:1"})]
+    doc, _, _ = convert(a_map(entry(sets=sets)), use)
+    action = statement(doc)["entry"][0]["action"]
+    assert action["community"] == {"set": {"community": [pair("1:1")]}}
 
 
 def test_an_action_that_works_at_one_of_two_bindings():
