@@ -186,6 +186,39 @@ def test_bgp_adj_routes_json_error_paths():
     )
 
 
+def test_details_of_a_refused_route():
+    "The details of a route that the inbound policy refuses, which is in no table."
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    entry = {"sequence": 10, "action": "deny"}
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib/route-map[name='r2']",
+        {"frr-route-map:route-map": [{"name": "r2", "entry": [entry]}]},
+    )
+
+    def _bgp_refused():
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast json"))
+        return output.get("routes")
+
+    _, result = topotest.run_and_expect(_bgp_refused, {}, count=30, wait=1)
+    assert result == {}, "10.0.0.2/32 is still in the table"
+
+    command = "show bgp ipv4 unicast neighbors 192.168.1.2 %s detail%s"
+    for kind in ("filtered-routes", "received-routes"):
+        for form in ("", " json"):
+            output = r1.vtysh_cmd(command % (kind, form))
+            assert "10.0.0.2/32" in output, (kind, form, output)
+            if form:
+                json.loads(output)
+    assert "192.168.1.2" in r1.vtysh_cmd("show bgp ipv4 unicast summary")
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

@@ -18136,6 +18136,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 					if (route_filtered ||
 					    ret == RMAP_DENY) {
 						bgp_path_info_attr_init(&pathi, &attr);
+						pathi.net = dest;
 						pathi.peer = peer;
 						buildit.info = &pathi;
 
