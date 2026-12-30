@@ -572,6 +572,14 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 			       "Discarding advertisement from %s (%hhu <= %hhu & %s <= %s)",
 			       r->vr->vrid, family2str(r->family), sipstr,
 			       pkt->hdr.priority, r->priority, sipstr, dipstr);
+			/*
+			 * RFC 9568 section 6.4.3: one of its own at once, so that the sender
+			 * goes back to Backup and bridges learn the way to this node again.
+			 * There is one for each that was heard, and the timer goes on. The
+			 * version 2 of RFC 3768 only discards.
+			 */
+			if (r->version == 3)
+				vrrp_send_advertisement(r);
 		}
 		break;
 	case VRRP_STATE_BACKUP:
