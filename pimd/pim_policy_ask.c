@@ -74,18 +74,28 @@ bool pim_policy_ask_dense(const struct policy_config *list, pim_addr group)
 	return !list->obj.present || pim_policy_list_covers(list, group);
 }
 
+bool pim_policy_ask_ranges(struct policy_prefix_set *ranges, const struct prefix *group,
+			   uint8_t *length)
+{
+	struct policy_prefix_entry entry;
+	uint32_t decider;
+
+	/* it counts the hit */
+	if (!policy_prefix_set_match(ranges, group, true))
+		return false;
+	decider = policy_prefix_set_decider(ranges, group, true);
+	/* ordered ranges take every group while there is none */
+	if (decider == POLICY_PREFIX_NONE)
+		return false;
+	policy_prefix_set_entry(ranges, decider, &entry);
+	*length = entry.prefix.prefixlen;
+	return true;
+}
+
 bool pim_policy_ask_rp(const struct policy_config *list, const struct prefix *group,
 		       uint8_t *length)
 {
-	struct policy_prefix_entry entry;
-
-	/* it counts the hit */
-	if (!policy_prefix_set_match(list->prefixes.set, group, true))
-		return false;
-	policy_prefix_set_entry(list->prefixes.set,
-				policy_prefix_set_decider(list->prefixes.set, group, true), &entry);
-	*length = entry.prefix.prefixlen;
-	return true;
+	return pim_policy_ask_ranges(list->prefixes.set, group, length);
 }
 
 #if PIM_IPV == 4

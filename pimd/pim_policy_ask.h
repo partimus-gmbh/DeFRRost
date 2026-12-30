@@ -20,6 +20,7 @@ struct autorp_pkt_grp;
 struct interface;
 struct policy_chain;
 struct policy_config;
+struct policy_prefix_set;
 struct prefix;
 struct prefix_sg;
 
@@ -62,6 +63,9 @@ extern bool pim_policy_ask_dense(const struct policy_config *list, pim_addr grou
  */
 extern bool pim_policy_ask_rp(const struct policy_config *list, const struct prefix *group,
 			      uint8_t *length);
+/* The same for ranges that are no list of a name: the first one that covers the groups decides. */
+extern bool pim_policy_ask_ranges(struct policy_prefix_set *ranges, const struct prefix *group,
+				  uint8_t *length);
 
 #if PIM_IPV == 4
 /* How many groups the message has room for at one RP. */

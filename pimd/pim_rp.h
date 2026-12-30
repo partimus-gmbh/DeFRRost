@@ -11,6 +11,8 @@
 #include "prefix.h"
 #include "vty.h"
 #include "plist.h"
+
+struct policy_prefix_set;
 #include "pim_rpf.h"
 #include "lib/json.h"
 
@@ -32,11 +34,16 @@ struct rp_info {
 	enum rp_source rp_src;
 	int i_am_rp;
 	/*
-	 * The groups it serves, held, also while nothing defines the list (it
-	 * serves none then): one of the configuration, or the one that Auto-RP
-	 * made. NULL: it serves group.
+	 * The list of the configuration with the groups it serves, held, also
+	 * while nothing defines it (it serves none then). NULL for none.
 	 */
 	struct prefix_list *plist;
+	/*
+	 * The ranges that a mapping agent announced for it, in their order: the
+	 * first one that has a group says whether it serves the group. They belong
+	 * to Auto-RP. NULL for none. Without both it serves group.
+	 */
+	struct policy_prefix_set *learned;
 };
 
 #if PIM_IPV == 6
@@ -54,8 +61,15 @@ int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	       struct prefix_list *plist, enum rp_source rp_src_flag);
 int pim_rp_change(struct pim_instance *pim, pim_addr new_rp_addr,
 		  struct prefix group, enum rp_source rp_src_flag);
-void pim_rp_prefix_list_update(struct pim_instance *pim,
-			       struct prefix_list *plist);
+/*
+ * The mapping that Auto-RP has for the RP gets the ranges in the place of what it
+ * had. They stay the caller's, who keeps them until the RP has others or
+ * pim_rp_del_learned() ended the mapping.
+ */
+extern int pim_rp_set_learned(struct pim_instance *pim, pim_addr rp_addr,
+			      struct policy_prefix_set *learned);
+extern int pim_rp_del_learned(struct pim_instance *pim, pim_addr rp_addr,
+			      struct policy_prefix_set *learned);
 
 int pim_rp_config_write(struct pim_instance *pim, struct vty *vty);
 

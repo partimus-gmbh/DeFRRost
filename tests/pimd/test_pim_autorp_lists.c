@@ -34,7 +34,6 @@
 
 #define RP_ADDRESS   "10.0.0.1"
 #define OTHER_RP     "10.0.0.2"
-#define LEARNED_LIST "__AUTORP_" RP_ADDRESS "__"
 #define LONG_LIST    "groups-of-the-second-rendezvous-point-of-site-1"
 
 struct zebra_privs_t pimd_privs;
@@ -325,8 +324,6 @@ static void learned_cases(void)
 	check("a learned RP serves its groups and no others",
 	      learn(&one, 1, 2) && rp_serves(&one, "224.1.0.1") && rp_serves(&one, "224.2.0.1") &&
 		      !rp_serves(&one, "224.3.0.1"));
-	check("a learned list is none of the configuration",
-	      prefix_list_lookup(AFI_IP, LEARNED_LIST) == NULL);
 
 	remapped = remapped_without_groups = 0;
 	check("an RP that is announced again has its groups all the time",
