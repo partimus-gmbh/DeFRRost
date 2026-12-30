@@ -15,6 +15,8 @@ import importlib.util
 import itertools
 import json
 import os
+import subprocess
+import sys
 import time
 
 import pytest
@@ -522,6 +524,35 @@ def test_vtysh_call_has_a_time_limit(tmp_path):
     with pytest.raises(R.VtyshException, match="within"):
         call("show mgmt backend-adapter all json", timeout=0.5)
     assert time.monotonic() - t0 < 10
+
+
+@pytest.mark.parametrize("what", ["--reload", "--test"])
+def test_an_old_file_is_named(tmp_path, what):
+    """vtysh is asked about the file that the operator wrote, in front of
+    everything else, and a refusal ends the tool with what vtysh says of it."""
+    asked = tmp_path / "asked"
+    vtysh = tmp_path / "vtysh"
+    vtysh.write_text(
+        '#!/bin/sh\necho "$3 $4" >> %s\n'
+        '[ "$3" = --check-format ] || exit 0\n'
+        'echo "%% $4: an old format" >&2\necho "Convert it: $4" >&2\nexit 1\n' % asked
+    )
+    vtysh.chmod(0o755)
+    path = tmp_path / "frr.conf"
+    path.write_text("hostname r1\n")
+    command = [sys.executable, os.path.join(SRCDIR, "tools", "frr-reload.py.in")]
+    command += [what, "--bindir", str(tmp_path), "--confdir", str(tmp_path)]
+    command += ["--rundir", str(tmp_path), "--logfile", str(tmp_path / "log")]
+    run = subprocess.run(
+        command + [str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert run.returncode == 1
+    assert "%% %s: an old format\nConvert it: %s\n" % (path, path) in run.stderr
+    assert asked.read_text().splitlines() == ["--check-format %s" % path]
 
 
 def test_status_time_limit():

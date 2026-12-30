@@ -10,9 +10,9 @@ of the one before stays. pathd adds the lines of the new file to what it runs.
 A SIGHUP without a file leaves what runs.
 
 A file with a routing policy in the format before /policy is refused by all who
-read a configuration: ldpd and pathd at a SIGHUP, ospfd at its start, vtysh and
-mgmtd (a file of the MD-CLI, a record of its history). Each says which line is
-old and nothing of the file is loaded, what runs goes on.
+read a configuration: ldpd and pathd at a SIGHUP, ospfd at its start, vtysh,
+frr-reload.py and mgmtd (a file of the MD-CLI, a record of its history). Each
+says which line is old and nothing of the file is loaded, what runs goes on.
 vtysh --check-format says it before anything is stopped.
 
 r1 alone, with two interfaces.
@@ -239,8 +239,9 @@ def description(router):
         "vtysh -f %s/frr.conf",
         "vtysh -C -f %s/frr.conf",
         "vtysh --config_dir %s -b",
+        "$FRR/frr-reload.py --reload --stdout %s/frr.conf",
     ],
-    ids=["file", "dry-run", "boot"],
+    ids=["file", "dry-run", "boot", "frr-reload"],
 )
 def test_vtysh_with_an_old_file(tgen, command):
     "vtysh loads nothing of an old frr.conf, no line in front of its section either."
@@ -250,7 +251,8 @@ def test_vtysh_with_an_old_file(tgen, command):
     before = r1.vtysh_cmd("show running-config")
     r1.cmd_raises("install -d -o frr -g frr /etc/frr/old")
     write(r1, "/etc/frr/old/frr.conf", "interface lo\n description OLD\nexit\n" + OLD)
-    status, out, err = r1.net.cmd_status(command % "/etc/frr/old", warn=False)
+    command = command.replace("$FRR", r1.net.daemondir) % "/etc/frr/old"
+    status, out, err = r1.net.cmd_status(command, warn=False)
     assert status != 0, out + err
     path = "/etc/frr/old/frr.conf"
     assert SAID % (path, 5) in out + err
