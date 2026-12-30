@@ -18,7 +18,6 @@
 DEFINE_MTYPE_STATIC(LIB, POLICY_HOLD, "policy hold record");
 
 struct policy_hold_rec {
-	enum policy_kind kind;
 	int afi;
 	char *name;
 	/* a hook had it, whatever that hook did to the hooks: it is not the step's */
@@ -31,26 +30,21 @@ static unsigned int hold_depth;
 static unsigned int commit_depth;
 /* the daemon released the hold from its own applied point: the end calls nothing again */
 static bool dispatched;
-/* what changed under the hold, one record per (kind, afi, name) */
+/* the access lists that changed under the hold, one record per (afi, name) */
 static struct policy_hold_rec *records;
-/* the engines that run in this process, by enum policy_kind */
-static bool engine_runs[POLICY_KIND_END];
+/* this process has access lists */
+static bool engine_runs;
 /* the daemon's one step for what no hook is told, NULL for a daemon with hooks alone */
 static void (*daemon_step)(void);
 
-void policy_hold_engine_set(enum policy_kind kind, bool on)
+void policy_hold_engine_set(void)
 {
-	engine_runs[kind] = on;
+	engine_runs = true;
 }
 
 void policy_hold_step_set(void (*step)(void))
 {
 	daemon_step = step;
-}
-
-void policy_hold_hook_check(bool set)
-{
-	assert(!set || !daemon_step);
 }
 
 bool policy_hold_has_step(void)
@@ -70,52 +64,32 @@ void policy_hold_begin(void)
 		policy_commit_begin();
 }
 
-static void record_add(struct policy_hold_rec **to, enum policy_kind kind, int afi,
-		       const char *name)
+static void record_add(int afi, const char *name)
 {
 	struct policy_hold_rec *rec;
 
-	if (!name)
-		return;
-	darr_foreach_p (*to, rec)
-		if (rec->kind == kind && rec->afi == afi && !strcmp(rec->name, name))
+	darr_foreach_p (records, rec)
+		if (rec->afi == afi && strmatch(rec->name, name))
 			return;
-	rec = darr_append(*to);
-	rec->kind = kind;
+	rec = darr_append(records);
 	rec->afi = afi;
 	rec->name = XSTRDUP(MTYPE_POLICY_HOLD, name);
 	rec->told = false;
 }
 
-/*
- * An engine holds back a hook of an object it has: it runs, whatever its
- * init call was, and the object is released at the end.
- */
-void policy_hold_record(enum policy_kind kind, int afi, const char *name)
-{
-	record_add(&records, kind, afi, name);
-}
-
-bool policy_hold_tell(enum policy_kind kind, int afi, const char *name)
+bool policy_hold_tell(int afi, const char *name)
 {
 	if (policy_hold_active()) {
-		policy_hold_record(kind, afi, name);
+		record_add(afi, name);
 		return true;
 	}
 	if (!daemon_step)
 		return false;
 	/* a change outside of a commit is a commit of its own */
 	policy_hold_begin();
-	policy_hold_record(kind, afi, name);
-	policy_hold_end(NULL, NULL);
+	record_add(afi, name);
+	policy_hold_end(NULL);
 	return true;
-}
-
-/* A change of the transaction names an object of an engine that may not run. */
-static void record_changed(enum policy_kind kind, int afi, const char *name)
-{
-	if (engine_runs[kind])
-		record_add(&records, kind, afi, name);
 }
 
 /* The access list a change is part of, if any. The render records what it changed itself. */
@@ -131,35 +105,23 @@ static void record_change(const struct lyd_node *dnode)
 	if (!object)
 		return;
 	module = lyd_owner_module(dnode)->name;
-	if (!strcmp(module, "frr-filter") && !strcmp(object->schema->name, "access-list"))
-		record_changed(POLICY_ACCESS_LIST,
-			       strcmp(yang_dnode_get_string(object, "type"), "ipv4") ? AFI_IP6
-										     : AFI_IP,
-			       yang_dnode_get_string(object, "name"));
+	if (strmatch(module, "frr-filter") && strmatch(object->schema->name, "access-list"))
+		record_add(strmatch(yang_dnode_get_string(object, "type"), "ipv4") ? AFI_IP
+										   : AFI_IP6,
+			   yang_dnode_get_string(object, "name"));
 }
 
 /*
- * The change is told to a hook, else it is the step's. A daemon with a step
- * has hooks for its IPv4 and IPv6 access lists or none: they are no part of a
- * policy, but a list of MAC addresses is.
+ * The change is told to a hook, else it is the step's. A daemon with a step has
+ * hooks for its access lists or none: they are no part of a policy.
  */
-static bool has_hook(const struct policy_hold_rec *rec)
-{
-	if (!daemon_step)
-		return true;
-	return rec->kind == POLICY_ACCESS_LIST && rec->afi != AFI_L2VPN && access_list_hooked();
-}
-
-/* What the hooks are told: once per name. */
-static void release_hooks(struct policy_hold_rec *taken, const struct lyd_node *old_tree)
+static void release_hooks(struct policy_hold_rec *taken)
 {
 	struct policy_hold_rec *rec;
 
 	darr_foreach_p (taken, rec) {
-		rec->told = has_hook(rec);
-		if (!rec->told)
-			continue;
-		if (rec->kind == POLICY_ACCESS_LIST)
+		rec->told = !daemon_step || access_list_hooked();
+		if (rec->told)
 			access_list_hold_release(rec->afi, rec->name);
 	}
 }
@@ -174,7 +136,8 @@ static void release_step(const struct policy_hold_rec *taken)
 		if (rec->told)
 			continue;
 		/* what went in the commit is there until its end */
-		obj = policy_object_find(rec->kind, rec->afi, POLICY_SPACE_CONFIG, rec->name);
+		obj = policy_object_find(POLICY_ACCESS_LIST, rec->afi, POLICY_SPACE_CONFIG,
+					 rec->name);
 		if (obj)
 			policy_release_add(obj);
 	}
@@ -187,20 +150,20 @@ static void release_step(const struct policy_hold_rec *taken)
  * they do acts at once. The records are taken out first, so a hold that
  * begins and ends inside has records of its own.
  */
-static void hold_release(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
+static void hold_release(const struct nb_config_cbs *changes)
 {
 	struct policy_hold_rec *taken, *rec;
 	struct nb_config_cb *cb;
 
 	/* a value that stays is no change of its object */
-	if (changes)
+	if (changes && engine_runs)
 		RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
 			if (!cb->same_value)
 				record_change(cb->dnode);
 	taken = records;
 	records = NULL;
 
-	release_hooks(taken, old_tree);
+	release_hooks(taken);
 	if (daemon_step)
 		release_step(taken);
 
@@ -209,18 +172,18 @@ static void hold_release(const struct nb_config_cbs *changes, const struct lyd_n
 	darr_free(taken);
 }
 
-void policy_hold_dispatch(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
+void policy_hold_dispatch(const struct nb_config_cbs *changes)
 {
 	unsigned int depth = hold_depth;
 
 	assert(hold_depth > 0 && !dispatched);
 	hold_depth = 0;
-	hold_release(changes, old_tree);
+	hold_release(changes);
 	hold_depth = depth;
 	dispatched = true;
 }
 
-void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
+void policy_hold_end(const struct nb_config_cbs *changes)
 {
 	bool changes_done = dispatched;
 
@@ -228,7 +191,7 @@ void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node 
 	if (--hold_depth == 0) {
 		/* after a dispatch only what was recorded since, the transaction's changes are done */
 		dispatched = false;
-		hold_release(changes_done ? NULL : changes, old_tree);
+		hold_release(changes_done ? NULL : changes);
 		policy_release_over();
 	}
 	if (--commit_depth == 0)

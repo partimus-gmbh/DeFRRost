@@ -190,7 +190,7 @@ static void policies_change(const char *one, const char *other)
 	if (other)
 		policy_define(other, 1, POLICY_ACCEPT, NULL);
 	policy_config_settle();
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 }
 
 /* A commit after which the policy takes the routes with the tag. */
@@ -199,7 +199,7 @@ static void policy_takes(const char *name, uint32_t tag)
 	policy_hold_begin();
 	policy_define(name, tag, POLICY_ACCEPT, NULL);
 	policy_config_settle();
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 }
 
 /* The bindings of several protocols, VRFs and families at once. */
@@ -370,7 +370,7 @@ static void policy_import_cases(void)
 	policy_config_settle();
 	zebra_add_import_table_entry(&zvrfs[0], SAFI_UNICAST, first,
 				     rib_dest_from_rnode(first)->selected_fib);
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 	check("a route is asked of the policy that the commit made",
 	      strmatch(imported, "-10.1.0.0/16 u, +10.1.0.0/16 u"));
 	drain();
@@ -425,7 +425,7 @@ static void policy_delay_cases(void)
 	policy_hold_begin();
 	zebra_policy_bind_delay_set(0);
 	check("no delay evaluates nothing inside of its commit", all_routes(0, 0, 0));
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 	drain();
 	check("behind that commit what waits is evaluated", all_routes(1, 0, 0));
 	zebra_policy_install_bind(zvrf, AFI_IP, ZEBRA_ROUTE_ALL, NULL);
@@ -459,7 +459,7 @@ static void policy_ask_cases(void)
 	policy_define("SECOND", 2, POLICY_ACCEPT, "192.0.2.2");
 	policy_define("THIRD", 3, POLICY_REJECT, NULL);
 	policy_config_settle();
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 	memset(&kept, 0xff, sizeof(kept));
 
 	src = kept;
@@ -530,7 +530,7 @@ static void policy_ask_cases(void)
 	      !zebra_policy_next_hop_ask(zvrf, AFI_IP, ZEBRA_ROUTE_OSPF, &re, &p, &nexthop));
 	check("no filter and no import changed the next hop",
 	      !memcmp(&nexthop, &before, sizeof(before)));
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 }
 
 int main(int argc, char **argv)

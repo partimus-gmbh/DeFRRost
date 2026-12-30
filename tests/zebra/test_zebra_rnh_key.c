@@ -411,7 +411,7 @@ static void policy_says(enum policy_type type)
 	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, "NHT"),
 				    policy_builder_finish(builder), NULL);
 	policy_config_settle();
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 }
 
 /* the same for the next hops that the protocol tracks */

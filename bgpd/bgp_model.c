@@ -2393,7 +2393,7 @@ int bgp_model_transaction_applied(const struct nb_transaction_applied_args *args
 	if (!tree)
 		bgp_commit_hold_take();
 	commit_open = false;
-	policy_hold_dispatch(args->changes, args->old_tree);
+	policy_hold_dispatch(args->changes);
 	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	/*

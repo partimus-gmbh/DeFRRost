@@ -2637,7 +2637,7 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 	args.changes = &transaction->changes;
 	hook_call(nb_transaction_applied, &args);
 	hook_call(nb_transaction_apply_end);
-	policy_hold_end(&transaction->changes, running_config->dnode);
+	policy_hold_end(&transaction->changes);
 
 	if (transaction->replaces_running) {
 		/* Replace running by candidate. */

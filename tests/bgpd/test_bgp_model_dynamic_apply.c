@@ -188,7 +188,7 @@ static bool committed(const char *json)
 	if (args.dnode)
 		frr_bgp_info.nodes[0].cbs.apply_finish(&args);
 	bgp_model_transaction_applied(&applied);
-	policy_hold_end(NULL, running_config->dnode);
+	policy_hold_end(NULL);
 	nb_config_replace(running_config, candidate, false);
 	return true;
 }

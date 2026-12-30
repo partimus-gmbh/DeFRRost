@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * What the policy hold (policy_hold.h) asks of the engines of
- * access-lists and prefix-lists when it is released.
+ * What the policy hold (policy_hold.h) asks of the access lists (lib/filter.c)
+ * when it is released.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -16,19 +16,13 @@ extern "C" {
 #endif
 
 /*
- * The engine of kind runs in this process (on) or no longer (off). A
- * change of a transaction is recorded only for an engine that runs: mgmtd
- * and other processes that load the modules without the engines record
- * nothing from their transactions. What an engine records itself
- * (policy_hold_record()) is always released: it has the object, so it
- * runs, also in a process that never called its init (pbrd keeps
- * prefix-lists without prefix_list_init()).
+ * This process has access lists (access_list_init()). A change of a transaction
+ * is recorded only then: mgmtd and other processes that load the module without
+ * them record nothing.
  */
-extern void policy_hold_engine_set(enum policy_kind kind, bool on);
+extern void policy_hold_engine_set(void);
 
-/* A daemon sets (set) or takes away a hook of a prefix list: none beside a step. */
-extern void policy_hold_hook_check(bool set);
-/* A hook of the engine is set. */
+/* A hook of the access lists is set. */
 extern bool access_list_hooked(void);
 
 /*

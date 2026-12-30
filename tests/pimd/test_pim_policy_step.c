@@ -138,7 +138,7 @@ static void list_drop(const char *name)
 static void commit_end(void)
 {
 	policy_config_settle();
-	policy_hold_end(NULL, NULL);
+	policy_hold_end(NULL);
 }
 
 /* A commit that changes the lists of the names. */

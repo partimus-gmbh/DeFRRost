@@ -252,7 +252,7 @@ static int applied(const struct nb_transaction_applied_args *args)
 	if (!dispatches)
 		return 0;
 	called('a');
-	policy_hold_dispatch(args->changes, args->old_tree);
+	policy_hold_dispatch(args->changes);
 	called('d');
 	set_behind = policy_release_touched(held[3]) ? STATEMENT : 0;
 	return 0;

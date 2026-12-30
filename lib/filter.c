@@ -66,7 +66,7 @@ static struct access_master *access_master_get(afi_t afi)
  */
 static void access_hook_add(struct access_list *access)
 {
-	if (policy_hold_tell(POLICY_ACCESS_LIST, access->obj.afi, access->name))
+	if (policy_hold_tell(access->obj.afi, access->name))
 		return;
 	if (access_master_get(access->obj.afi)->add_hook)
 		access_master_get(access->obj.afi)->add_hook(access);
@@ -74,7 +74,7 @@ static void access_hook_add(struct access_list *access)
 
 static void access_hook_delete(struct access_list *access)
 {
-	if (policy_hold_tell(POLICY_ACCESS_LIST, access->obj.afi, access->name))
+	if (policy_hold_tell(access->obj.afi, access->name))
 		return;
 	if (access_master_get(access->obj.afi)->delete_hook)
 		access_master_get(access->obj.afi)->delete_hook(access);
@@ -923,7 +923,7 @@ void access_list_init_new(bool in_backend)
 
 	access_list_init_ipv4();
 	access_list_init_ipv6();
-	policy_hold_engine_set(POLICY_ACCESS_LIST, true);
+	policy_hold_engine_set();
 }
 
 void access_list_init(void)
