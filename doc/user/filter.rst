@@ -106,46 +106,50 @@ remark
 Showing ip prefix-list
 ----------------------
 
-.. clicmd:: show ip prefix-list [json]
+A prefix list of ``/policy`` has entries of both families. ``show ip prefix-list``
+shows those of IPv4, ``show ipv6 prefix-list`` those of IPv6, with the same
+options.
 
-   Display all IP prefix lists.
+.. clicmd:: show ip prefix-list [NAME] [json]
 
-   If the ``json`` option is specified, output is displayed in JSON format.
+   Display the entries of all prefix lists that have one of the family, or of
+   the prefix list with the name: the prefix, the type with its lengths, and
+   how many routes the entry took. Of several entries that take a route the one
+   with the longest prefix counts it.
 
-.. clicmd:: show ip prefix-list NAME [json]
+   .. code-block:: frr
 
-   Show IP prefix list can be used with a prefix list name.
+      ZEBRA: ip prefix-list CUSTOMERS: 2 entries
+         192.0.2.0/24 exact (hit count: 3)
+         198.51.100.0/24 range min-length 25 max-length 28 (hit count: 0)
 
-   If the ``json`` option is specified, output is displayed in JSON format.
+   If the ``json`` option is specified, output is displayed in JSON format. An
+   entry has ``prefix``, ``type``, ``minimumPrefixLength``,
+   ``maximumPrefixLength`` and ``hitCount``.
 
-.. clicmd:: show ip prefix-list NAME seq NUM [json]
+.. clicmd:: show ip prefix-list summary [NAME] [json]
 
-   Show IP prefix list can be used with a prefix list name and sequential
-   number.
+   Display how many entries a prefix list has, and how many of them take more
+   than one length.
 
-   If the ``json`` option is specified, output is displayed in JSON format.
+.. clicmd:: show ip prefix-list detail [NAME] [json]
 
-.. clicmd:: show ip prefix-list NAME A.B.C.D/M
+   Display the summary and the entries.
 
-   If the command longer is used, all prefix lists with prefix lengths equal to
-   or longer than the specified length will be displayed. If the command first
-   match is used, the first prefix length match will be displayed.
+.. clicmd:: show ip prefix-list NAME A.B.C.D/M [longer|first-match]
 
-.. clicmd:: show ip prefix-list NAME A.B.C.D/M longer
-.. clicmd:: show ip prefix-list NAME A.B.C.D/M first-match
-.. clicmd:: show ip prefix-list summary [json]
-.. clicmd:: show ip prefix-list summary NAME [json]
-.. clicmd:: show ip prefix-list detail [json]
-.. clicmd:: show ip prefix-list detail NAME [json]
+   Display the entries that take the prefix. With ``first-match`` display the
+   one of them that counts the route, with ``longer`` the entries whose prefix is
+   the given one or lies in it.
 
 .. clicmd:: debug prefix-list NAME match <A.B.C.D/M|X:X::X:X/M> [address-mode]
 
    Execute the prefix list matching code for the specified list and prefix.
-   Shows which entry matched, if any.  (``address-mode`` is used for
-   PIM RP lookups and skips prefix length checks.)
+   Shows which entry takes it, if any. It is not counted.  (``address-mode`` is
+   used for PIM RP lookups and skips prefix length checks.)
 
-   The return value from this command is success only if the prefix-list
-   result is to permit the prefix, so the command can be used in scripting.
+   The return value from this command is success only if the prefix list takes
+   the prefix, so the command can be used in scripting.
 
 Clear counter of ip prefix-list
 -------------------------------

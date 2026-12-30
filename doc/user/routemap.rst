@@ -99,18 +99,47 @@ cont
 
 .. clicmd:: show route-map [WORD] [json]
 
-   Display data about each daemons knowledge of individual route-maps.
-   If WORD is supplied narrow choice to that particular route-map.
+   Display the policy statements of ``/policy`` as each daemon applies them.
+   If WORD is supplied narrow choice to that particular policy statement.
+
+   .. code-block:: frr
+
+      ZEBRA:
+      route-map: FROM-PEERS Invoked: 12 Uses: 1
+       accept, sequence 1, entry customers Invoked 12
+        From:
+          prefix-list CUSTOMERS
+        Action:
+          tag 100
+       default-action reject Invoked 7
+        Action:
+
+   An entry has its type (``accept``, ``reject``, ``next-entry`` or
+   ``next-policy``), its position from 1, its name, and what stands below
+   ``from`` and ``action``. The default action is shown where one is set.
+   ``Uses`` counts the places that name the policy, and the policies that call
+   it.
 
    ``Invoked`` of an entry counts the routes that the entry was asked about,
-   whether it matched them or not. An entry is not asked about a route that
-   an entry before it decided, or that its prefix list does not take.
+   whether it matched them or not. An entry is not asked about a route that an
+   entry before it decided. In a policy with several entries that have a prefix
+   list, those whose list does not take the route are not asked either. The
+   count goes with the name of the entry: it stays when the entry moves or gets
+   another content, and an entry with a new name begins at 0.
 
-   If the ``json`` option is specified, output is displayed in JSON format.
+   An entry that this daemon cannot apply never matches in it. ``Inactive here``
+   names the reasons. A default action that it cannot apply counts as not set.
+
+   If the ``json`` option is specified, output is displayed in JSON format:
+   for each policy ``invoked``, ``useCount``, ``rules`` and, where one is set,
+   ``defaultAction``. A rule has ``sequenceNumber`` (its position), ``name``,
+   ``type``, ``invoked``, ``matchClauses``, ``setClauses`` and, where there are
+   some, ``inactiveClauses``.
 
 .. clicmd:: show route-map-unused [json]
 
-   Display data about each daemons knowledge of individual unused route-maps.
+   Display the policy statements that no place of a daemon names and no other
+   policy calls, in the form of ``show route-map``.
 
    If the ``json`` option is specified, output is displayed in JSON format.
 
@@ -118,10 +147,9 @@ cont
 
 .. clicmd:: clear route-map counters [WORD]
 
-   Clear counters as well as cpu time spent that are being stored about
-   the route-map utilization so that subsequent show commands will indicate
-   since the last clear. If WORD is specified clear just that particular
-   route-map's counters.
+   Clear the counters of the policy statements and of their entries, so that
+   subsequent show commands count since the last clear. If WORD is specified
+   clear just the counters of that policy statement.
 
 
 .. _route-map-command:
