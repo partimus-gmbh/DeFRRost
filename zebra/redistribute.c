@@ -519,7 +519,7 @@ void zebra_redistribute_add(ZAPI_HANDLER_ARGS)
 	/*
 	 * every route of the registration went out above, or with the
 	 * registration this one repeats: the client takes back what it held
-	 * of it and did not get again, once zebra's startup grace is over
+	 * of it and did not get again. A zebra that starts holds that back
 	 */
 	zsend_redistribute_snapshot_done(client, zvrf_id(zvrf), afi, type, instance);
 
@@ -610,6 +610,8 @@ void zebra_redistribute_default_add(ZAPI_HANDLER_ARGS)
 
 	vrf_bitmap_set(&client->redist_default[afi], zvrf_id(zvrf));
 	zebra_redistribute_default(client, zvrf_id(zvrf));
+	/* also where there is none */
+	zsend_redistribute_snapshot_done(client, zvrf_id(zvrf), afi, ZAPI_REDIST_DEFAULT, 0);
 
 stream_failure:
 	return;
