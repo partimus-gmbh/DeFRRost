@@ -981,8 +981,7 @@ static const struct section_case section_cases[] = {
 	  NOT_YANG, .not_said = "is gone" },
 	{ "a section with an old policy is refused with the way to convert it",
 	  "\n" OLD_POLICY "\n", 0, false,
-	  "The YANG section: " OLD_POLICY_SAYS
-	  "Convert it with: tools/bgp-convert/convert.py policy FILE",
+	  "The YANG section: " OLD_POLICY_SAYS "Convert it with: frr-convert FILE",
 	  .refuse_old = true },
 	{ "an old policy is told in front of another error of the section",
 	  "{\"no-such-module:x\": 1,\n\"frr-route-map:lib\": {}}", 0, false, OLD_POLICY_SAYS,

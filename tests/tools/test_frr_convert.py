@@ -12,6 +12,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -420,6 +421,58 @@ def test_lines_of_one_interface_in_two_files(tmp_path, ours, line, theirs):
     want = "%s:%d: " % (tmp_path / "ospfd.conf", line)
     assert [one.startswith(want) for one in err.splitlines()] == [True]
     assert "zebra.conf says it in another way (line %d)" % theirs in err
+
+
+def installed(tmp_path):
+    """What make install lays down of the command, by the lists of
+    tools/subdir.am, below a prefix."""
+    with open(os.path.join(SRCDIR, "tools", "subdir.am"), encoding="utf-8") as f:
+        text = f.read().replace("\\\n", " ")
+    prefix = tmp_path / "usr"
+    share = str(prefix / "share" / "frr")
+    dirs = dict(re.findall(r"^(convert\w*)dir = (\S+)$", text, re.M))
+    lists = re.findall(r"^dist_(convert\w*)_(?:DATA|SCRIPTS) = ([^#\n]*)", text, re.M)
+    assert dirs and {name for name, _ in lists} == set(dirs)
+    for name, files in lists:
+        where = dirs[name].replace("$(pkgdatadir)", share)
+        os.makedirs(where, exist_ok=True)
+        for one in files.split():
+            shutil.copy(os.path.join(SRCDIR, one), where)
+    shutil.copytree(os.path.join(SRCDIR, "yang"), str(prefix / "share" / "yang"))
+    (prefix / "bin").mkdir()
+    command = os.path.join(share, "convert", "bgp-convert", "frr-convert")
+    os.symlink(command, str(prefix / "bin" / "frr-convert"))
+    return prefix
+
+
+def test_the_installed_command(tmp_path):
+    "It finds its modules and the YANG modules without the source tree."
+    prefix = installed(tmp_path)
+    old_file(tmp_path)
+    done = subprocess.run(
+        [str(prefix / "bin" / "frr-convert"), str(tmp_path / "frr.conf")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        universal_newlines=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout
+    made = (tmp_path / "frr.conf.converted").read_text()
+    assert run(tmp_path / "frr.conf", "--in-place")[0] == 0
+    assert (tmp_path / "frr.conf").read_text() == made
+
+
+def test_a_directory_without_yang_modules(tmp_path):
+    path = old_file(tmp_path)
+    before = everything(tmp_path)
+    status, _, err = run(path, "--yang", str(tmp_path / "none"))
+    assert status == 1 and "no YANG modules of FRR there" in err
+    assert everything(tmp_path) == before
+
+
+def test_the_name_that_a_daemon_says():
+    with open(os.path.join(SRCDIR, "lib", "policy_file.c"), encoding="utf-8") as f:
+        assert re.search(r'^#define CONVERTER "frr-convert"$', f.read(), re.M)
 
 
 @pytest.mark.parametrize("step", ["rename", "link", "chmod"])

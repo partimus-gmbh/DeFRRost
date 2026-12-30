@@ -1317,7 +1317,7 @@ static bool check_input_refused(bool refuse_old)
 		  "Could not read the configuration file /etc/frr/frr.conf: it holds a NUL byte" },
 		{ OLD_INPUT, 0,
 		  "/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 3). Nothing of it was loaded.\n"
-		  "Convert it with: tools/bgp-convert/convert.py policy /etc/frr/frr.conf",
+		  "Convert it with: frr-convert /etc/frr/frr.conf",
 		  .old = true },
 	};
 	unsigned long hits = 0;

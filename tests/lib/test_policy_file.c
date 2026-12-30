@@ -307,7 +307,7 @@ static bool message(void)
 	policy_file_say(buf, sizeof(buf), "/etc/frr/frr.conf", "/etc/frr/frr.conf", &old);
 	ok = strmatch(buf,
 		      "/etc/frr/frr.conf: routing policy in the format before /policy (\"frr-route-map:lib\" in line 12). Nothing of it was loaded.\n"
-		      "Convert it with: tools/bgp-convert/convert.py policy /etc/frr/frr.conf");
+		      "Convert it with: frr-convert /etc/frr/frr.conf");
 	policy_file_say(buf, sizeof(buf), "The commit 7", NULL, &old);
 	return ok &&
 	       strmatch(buf,
