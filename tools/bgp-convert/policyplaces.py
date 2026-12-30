@@ -8,6 +8,7 @@ section and the classic lines, each with its place, its families and the
 line it stands on.
 """
 
+import functools
 import ipaddress
 import json
 import os
@@ -449,6 +450,7 @@ def classic_uses(head, names):
     return uses, unknown
 
 
+@functools.lru_cache()
 def refused_leaves(path=PLACES_TABLE):
     """{(place, family): the leaves of an entry that it refuses}, and
     {leaf} of all, out of the table the check at the commit is held to."""

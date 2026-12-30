@@ -18,23 +18,29 @@ PLAIN4 = UNICAST4 + ("ipv4-labeled-unicast",)
 PLAIN6 = UNICAST6 + ("ipv6-labeled-unicast",)
 VPN = ("ipv4-vpn", "ipv6-vpn")
 EVPN = ("l2vpn-evpn",)
-IPV4 = PLAIN4 + VPN[:1]
-IPV6 = PLAIN6 + VPN[1:]
+FLOWSPEC = ("ipv4-flowspec", "ipv6-flowspec")
+UNREACHABILITY = ("ipv4-unreachability", "ipv6-unreachability")
+IPV4 = PLAIN4 + VPN[:1] + UNREACHABILITY[:1]
+IPV6 = PLAIN6 + VPN[1:] + UNREACHABILITY[1:]
+# the prefix is inside of the route
+INSIDE = EVPN + FLOWSPEC
+# an entry names one of these where the route-map is bound in it, and else not
+SELDOM = FLOWSPEC + UNREACHABILITY
 
 ALIKE = "alike"
 NEVER = "never"
 
 # A VPN route has its next hop in other fields, with a link-local one that
 # the clause of today passes over.
-_NEXT_HOP4 = (PLAIN4, IPV6 + EVPN)
-_NEXT_HOP6 = (PLAIN6, IPV4 + EVPN)
+_NEXT_HOP4 = (PLAIN4, IPV6 + INSIDE)
+_NEXT_HOP6 = (PLAIN6, IPV4 + INSIDE)
 _BLACKHOLE4 = (PLAIN4, IPV6)
 _BLACKHOLE6 = (PLAIN6, IPV4)
 
 BGP_CONDITIONS = {
-    # an access list does not see the address inside of an EVPN route
-    "ipv4-address-list": (IPV4 + IPV6, EVPN),
-    "ipv6-address-list": (IPV4 + IPV6, EVPN),
+    # an access list does not see the address inside of the route
+    "ipv4-address-list": (IPV4 + IPV6, INSIDE),
+    "ipv6-address-list": (IPV4 + IPV6, INSIDE),
     "ipv4-next-hop-list": _NEXT_HOP4,
     "ipv4-next-hop-prefix-list": _NEXT_HOP4,
     "ipv6-next-hop-list": _NEXT_HOP6,
@@ -45,8 +51,8 @@ BGP_CONDITIONS = {
     "ipv4-nexthop": (PLAIN4 + EVPN, IPV6),
     "ipv6-nexthop": (PLAIN4 + PLAIN6 + EVPN, ()),
     # the family of the route is asked, and not that of the session alone
-    "ip-route-source": (IPV4, IPV6 + EVPN),
-    "ip-route-source-prefix-list": (IPV4, IPV6 + EVPN),
+    "ip-route-source": (IPV4, IPV6 + INSIDE),
+    "ip-route-source-prefix-list": (IPV4, IPV6 + INSIDE),
     "match-vpn-dataplane": (VPN + EVPN, ("ipv4-unicast", "ipv6-unicast")),
 }
 

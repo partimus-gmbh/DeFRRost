@@ -67,7 +67,7 @@ ADDRESS_LEAVES = {
     "ipv6-prefer-global",
 }
 MAPPED = ipaddress.ip_network("::ffff:0:0/96")
-FAMILIES = policyfamilies.IPV4 + policyfamilies.IPV6 + policyfamilies.EVPN
+FAMILIES = policyfamilies.IPV4 + policyfamilies.IPV6 + policyfamilies.INSIDE
 
 # the kinds of communities: the word in /policy, the list of today
 COMMUNITY = "community"
@@ -1095,7 +1095,9 @@ class Map:
         for daemon in {u.daemon for u in self.uses}:
             table = policyfamilies.CONDITIONS.get(daemon, {})
             alike |= set(table[clause][0]) if clause in table else set()
-        families = into.cond.get("family", FAMILIES)
+        seldom = set(policyfamilies.SELDOM) - {u.family for u in self.uses}
+        families = [f for f in FAMILIES if f not in seldom]
+        families = into.cond.get("family", families)
         both = [f for f in families if f in alike]
         if not both:
             raise Refused("no route has the family of every condition of the entry")
