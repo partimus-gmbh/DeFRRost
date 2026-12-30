@@ -1995,7 +1995,8 @@ The settings of the ``vrrp`` container
    * - ``advertisement-interval``
      - 100
      - The interval between the master's advertisements, in centiseconds,
-       1 to 4095. The master down interval is three intervals plus the skew
+       1 to 4095, or up to 25500 where an IPv4 instance at version 2 is the
+       only one. The master down interval is three intervals plus the skew
        time. An IPv4 instance at version 2 carries the interval in whole
        seconds: the value must then be a multiple of 100, and must equal
        the interval of the other routers.

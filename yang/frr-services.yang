@@ -3216,6 +3216,12 @@ module frr-services {
                + " or advertisement-interval mod 100 = 0" {
               error-message "VRRP version 2 carries the interval in seconds.";
             }
+            must "advertisement-interval <= 4095"
+               + " or ((ipv4/version = '2' or (not(ipv4/version) and version = '2'))"
+               + " and not(../ipv6/address or ../ipv6/link-local[. != 'auto' and . != 'none']))" {
+              error-message
+                "VRRP version 3 carries at most 4095 centiseconds, and IPv6 always speaks version 3.";
+            }
             must "checksum-ipv4-pseudo-header = 'true'"
                + " or (../ipv4 and ipv4/advertisement-family = 'ipv4'"
                + " and not(ipv4/version = '2' or (not(ipv4/version) and version = '2')))" {
@@ -3292,15 +3298,17 @@ module frr-services {
             }
             leaf advertisement-interval {
               type uint16 {
-                range "1..4095";
+                range "1..25500";
               }
               units "centiseconds";
               default "100";
               description
                 "Interval between the master's advertisements. The
                  master down interval is three of them plus the skew
-                 time. With VRRP version 2 a whole number of seconds,
-                 which must equal the peers' interval.";
+                 time. At most 4095 where an instance speaks version
+                 3, as IPv6 always does. With VRRP version 2 a whole
+                 number of seconds up to 255, which must equal the
+                 peers' interval.";
             }
             leaf checksum-ipv4-pseudo-header {
               type boolean;
