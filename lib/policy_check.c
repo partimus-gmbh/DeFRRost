@@ -31,6 +31,11 @@ static const char *const place_names[POLICY_PLACE_END] = {
 	[POLICY_PLACE_INSTALL_FILTER] = "install-filter",
 	[POLICY_PLACE_NEXT_HOP_FILTER] = "next-hop-filter",
 	[POLICY_PLACE_KERNEL_IMPORT] = "kernel-table-import",
+	[POLICY_PLACE_OSPF_REDISTRIBUTE] = "ospf-redistribute",
+	[POLICY_PLACE_OSPF_DEFAULT] = "ospf-default-originate",
+	[POLICY_PLACE_OSPF6_REDISTRIBUTE] = "ospf6-redistribute",
+	[POLICY_PLACE_ISIS_REDISTRIBUTE] = "isis-redistribute",
+	[POLICY_PLACE_MULTICAST_FILTER] = "multicast-filter",
 };
 
 static const char *const family_names[POLICY_FAMILY_END] = {
@@ -56,7 +61,10 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 
 /* the places in zebra: the route is one of the routing table */
 #define ZEBRA (P(INSTALL_FILTER) | P(NEXT_HOP_FILTER) | P(KERNEL_IMPORT))
-#define BGP   (EVERY_PLACE & ~ZEBRA)
+/* the places outside of zebra and bgpd: the route is one of the routing table, or a group */
+#define OSPF (P(OSPF_REDISTRIBUTE) | P(OSPF_DEFAULT))
+#define IGP  (OSPF | P(OSPF6_REDISTRIBUTE) | P(ISIS_REDISTRIBUTE))
+#define BGP  (EVERY_PLACE & ~(ZEBRA | IGP | P(MULTICAST_FILTER)))
 /* the route goes to a neighbor, the route came from one */
 #define SENT	 (P(EXPORT) | P(UNSUPPRESS) | P(ADVERTISE))
 #define RECEIVED (P(IMPORT) | P(ALLOW_OWN_AS))
@@ -98,6 +106,11 @@ static const uint16_t place_families[POLICY_PLACE_END] = {
 	[POLICY_PLACE_INSTALL_FILTER] = UNICAST,
 	[POLICY_PLACE_NEXT_HOP_FILTER] = UNICAST,
 	[POLICY_PLACE_KERNEL_IMPORT] = UNICAST,
+	[POLICY_PLACE_OSPF_REDISTRIBUTE] = F(IPV4_UNICAST),
+	[POLICY_PLACE_OSPF_DEFAULT] = F(IPV4_UNICAST),
+	[POLICY_PLACE_OSPF6_REDISTRIBUTE] = F(IPV6_UNICAST),
+	[POLICY_PLACE_ISIS_REDISTRIBUTE] = UNICAST,
+	[POLICY_PLACE_MULTICAST_FILTER] = F(IPV4_MULTICAST) | F(IPV6_MULTICAST),
 };
 
 struct rule {

@@ -41,6 +41,14 @@ enum policy_place {
 	POLICY_PLACE_INSTALL_FILTER,
 	POLICY_PLACE_NEXT_HOP_FILTER,
 	POLICY_PLACE_KERNEL_IMPORT,
+	/* the redistribution of ospfd, and its default route, which only asks for a route */
+	POLICY_PLACE_OSPF_REDISTRIBUTE,
+	POLICY_PLACE_OSPF_DEFAULT,
+	/* those of ospf6d and isisd, the default route among them */
+	POLICY_PLACE_OSPF6_REDISTRIBUTE,
+	POLICY_PLACE_ISIS_REDISTRIBUTE,
+	/* the joins, reports and announcements that pimd and pim6d take */
+	POLICY_PLACE_MULTICAST_FILTER,
 	POLICY_PLACE_END,
 };
 
