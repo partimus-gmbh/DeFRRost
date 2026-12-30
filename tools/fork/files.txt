@@ -881,6 +881,7 @@ tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
 tests/pbrd/test_pbr_rule_state.c
 tests/pimd/test_pim_autorp_lists.c
+tests/pimd/test_pim_policy_ask.c
 tests/pimd/test_pim_policy_clauses.c
 tests/pimd/test_pim_policy_old_new.c
 tests/pimd/test_pim_policy_render.c
