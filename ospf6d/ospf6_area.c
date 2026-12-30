@@ -15,6 +15,8 @@
 #include "prefix.h"
 #include "table.h"
 #include "plist.h"
+#include "policy_config.h"
+#include "policy_prefix_set.h"
 #include "policy_release.h"
 #include "filter.h"
 
@@ -846,6 +848,11 @@ void ospf6_filter_update(struct access_list *access)
 		if (update && ospf6_check_and_set_router_abr(ospf6))
 			ospf6_schedule_abr_task(ospf6);
 	}
+}
+
+bool ospf6_area_prefixes_permit(struct policy_config *prefixes, const struct prefix *prefix)
+{
+	return !prefixes || policy_prefix_set_match(prefixes->prefixes.set, prefix, false);
 }
 
 static bool plist_touched(const struct prefix_list *plist)

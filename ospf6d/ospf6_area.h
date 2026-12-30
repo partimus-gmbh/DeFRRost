@@ -9,6 +9,8 @@
 #include "ospf6_top.h"
 #include "lib/json.h"
 
+struct policy_config;
+
 struct ospf6_area {
 	/* Reference to Top data structure */
 	struct ospf6 *ospf6;
@@ -139,6 +141,11 @@ extern void ospf6_area_show(struct vty *vty, struct ospf6_area *oa,
 
 /* The part of the release step (ospf6d.c) for the prefix lists of areas and their interfaces. */
 extern void ospf6_area_policy_step(struct ospf6 *ospf6);
+/*
+ * The set that an area, or an interface of one for its own addresses, filters
+ * with takes the prefix. No filter (NULL) takes every one.
+ */
+extern bool ospf6_area_prefixes_permit(struct policy_config *prefixes, const struct prefix *prefix);
 extern void ospf6_filter_update(struct access_list *access);
 extern void ospf6_area_config_write(struct vty *vty, struct ospf6 *ospf6);
 extern void ospf6_area_init(void);

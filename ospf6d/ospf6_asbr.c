@@ -14,6 +14,8 @@
 #include "routemap_clauses.h"
 #include "table.h"
 #include "plist.h"
+#include "policy_check.h"
+#include "policy_config.h"
 #include "policy_hold.h"
 #include "policy_release.h"
 #include "frrevent.h"
@@ -38,6 +40,7 @@
 #include "ospf6_abr.h"
 #include "ospf6_intra.h"
 #include "ospf6_flood.h"
+#include "ospf6_policy_clauses.h"
 #include "ospf6_nssa.h"
 #include "ospf6d.h"
 #include "ospf6_spf.h"
@@ -1344,6 +1347,28 @@ static void ospf6_external_lsa_fwd_addr_set(struct ospf6 *ospf6,
 			return;
 		}
 	}
+}
+
+bool ospf6_redistribute_policy(const struct policy_chain *chain, const struct ospf6 *ospf6,
+			       const struct prefix *prefix, ifindex_t ifindex, route_tag_t tag,
+			       uint32_t metric, struct ospf6_policy_object *object,
+			       struct policy_result *result)
+{
+	struct policy_route route = {
+		.family = POLICY_FAMILY_IPV6_UNICAST,
+		.prefix = prefix,
+		.match = object,
+		.set = object,
+		.ops = &ospf6_policy_route_ops,
+	};
+
+	*object = (struct ospf6_policy_object){
+		.vrf_id = ospf6->vrf_id,
+		.ifindex = ifindex,
+		.table_metric = metric,
+		.tag = tag,
+	};
+	return policy_chain_apply(chain, &route, result);
 }
 
 /*

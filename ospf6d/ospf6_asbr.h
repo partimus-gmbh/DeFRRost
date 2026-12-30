@@ -13,6 +13,10 @@
 /* for struct ospf6_route */
 #include "ospf6_route.h"
 
+struct ospf6_policy_object;
+struct policy_chain;
+struct policy_result;
+
 /* Debug option */
 extern unsigned char conf_debug_ospf6_asbr;
 #define OSPF6_DEBUG_ASBR_ON() (conf_debug_ospf6_asbr = 1)
@@ -103,6 +107,17 @@ extern void ospf6_asbr_lsentry_remove(struct ospf6_route *asbr_entry,
 extern void ospf6_asbr_recalculate_external_routes(struct ospf6 *ospf6);
 
 extern int ospf6_asbr_is_asbr(struct ospf6 *o);
+/*
+ * Ask the policies of a redistribution, a chain that is not NULL, about a route
+ * as zebra gave it. object is made for this question: on an accept it is what
+ * the policies leave, a metric of 0 that an action set included. After a reject
+ * nothing reads it. result can be NULL.
+ */
+extern bool ospf6_redistribute_policy(const struct policy_chain *chain, const struct ospf6 *ospf6,
+				      const struct prefix *prefix, ifindex_t ifindex,
+				      route_tag_t tag, uint32_t metric,
+				      struct ospf6_policy_object *object,
+				      struct policy_result *result);
 extern bool ospf6_asbr_redistribute_try(int type, ifindex_t ifindex, struct prefix *prefix,
 					unsigned int nexthop_num, const struct in6_addr *nexthop,
 					route_tag_t tag, struct ospf6 *ospf6, uint32_t metric);
