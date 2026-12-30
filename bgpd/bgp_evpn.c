@@ -57,6 +57,7 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -2575,33 +2576,28 @@ static bool type5_map_denies(void *arg)
 	struct type5_ask *ask = arg;
 	struct route_map *map = bgp_rmap_map(&ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST]);
 	struct bgp_path_info_extra_type5 made = { .from_path = ask->source != NULL };
-	struct bgp_path_info_extra_evpn evpn = {};
-	struct bgp_path_info_extra tmp_pie;
-	struct bgp_path_info tmp_pi;
-	struct attr tmp_attr;
+	struct bgp_policy_object asked;
 
 	if (!map)
 		return false;
-	bgp_attr_dup_into(&tmp_attr, type5_attr_base(ask));
-	evpn_type5_attr_disown(&tmp_attr);
-	prep_for_rmap_apply(&tmp_pi, &tmp_pie, ask->source_dest, ask->source,
-			    ask->source ? ask->source->peer : ask->bgp_vrf->peer_self, NULL,
-			    &tmp_attr);
+	bgp_policy_object_make(&asked, ask->source_dest, ask->source,
+			       ask->source ? ask->source->peer : ask->bgp_vrf->peer_self, NULL,
+			       type5_attr_base(ask));
+	evpn_type5_attr_disown(&asked.attr);
 	if (!ask->source) {
-		tmp_pi.type = ZEBRA_ROUTE_BGP;
-		tmp_pi.sub_type = BGP_ROUTE_STATIC;
+		asked.path.type = ZEBRA_ROUTE_BGP;
+		asked.path.sub_type = BGP_ROUTE_STATIC;
 	}
 	/* to its set clauses the path is an IP prefix route */
-	if (tmp_pie.evpn)
-		evpn = *tmp_pie.evpn;
-	evpn.type5 = &made;
-	tmp_pie.evpn = &evpn;
-	RESET_FLAG(tmp_attr.rmap_change_flags);
-	if (route_map_apply(map, ask->p, &tmp_pi) == RMAP_DENYMATCH) {
-		bgp_attr_flush(&tmp_attr);
+	asked.evpn.type5 = &made;
+	asked.extra.evpn = &asked.evpn;
+	RESET_FLAG(asked.attr.rmap_change_flags);
+	if (route_map_apply(map, ask->p, &asked.path) == RMAP_DENYMATCH) {
+		bgp_policy_object_drop(&asked);
 		return true;
 	}
-	ask->mapped = bgp_attr_intern(&tmp_attr);
+	/* the interned attribute takes over what the map made */
+	ask->mapped = bgp_attr_intern(&asked.attr);
 	return false;
 }
 
