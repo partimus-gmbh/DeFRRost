@@ -1211,6 +1211,18 @@ def test_the_encapsulation_that_goes_with_the_communities(later):
         assert "the encapsulation that goes with the extended communities" in why
 
 
+def test_the_router_mac_that_goes_with_the_communities():
+    "Today the route keeps the one that an entry before gave it."
+    mac = {BGP + "extcommunity-evpn-rmac": "02:00:00:00:00:01"}
+    first = entry(
+        sets=[(BGP + "set-extcommunity-evpn-rmac", mac)], **{"exit-policy": "next"}
+    )
+    use = bound(family="l2vpn-evpn")
+    (why,) = refusals(a_map(first, entry(20, sets=[NO_COMMUNITY])), use)
+    assert "the router MAC goes with them" in why
+    convert(a_map(first, entry(20)), use)
+
+
 def test_the_igp_metric_beside_a_change_of_the_metric():
     "A route without one gives its metric, which is changed behind it today."
     igp = (BGP + "aigp-metric", {BGP + "aigp-metric": "igp-metric"})
