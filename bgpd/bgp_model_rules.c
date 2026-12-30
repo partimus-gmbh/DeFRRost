@@ -1115,19 +1115,10 @@ bool bgp_model_group_name_refused(const char *name, char *text, size_t size)
 {
 	union sockunion su;
 
-	if (!strcmp(name, "local")) {
-		strlcpy(text,
-			"a route-map's match peer reads this name as the word local, not as a group",
-			size);
-		return true;
-	}
-	if (str2sockunion(name, &su) == 0) {
-		strlcpy(text,
-			"a route-map's match peer reads this name as an address, not as a group",
-			size);
-		return true;
-	}
-	return false;
+	if (str2sockunion(name, &su) < 0)
+		return false;
+	strlcpy(text, "show bgp neighbors reads this name as an address, not as a group", size);
+	return true;
 }
 
 /*

@@ -128,8 +128,8 @@ void peer_membership_set(struct peer *peer, struct bgp_membership *membership)
 	}
 
 	/*
-	 * The name is part of the update group's key and of `match peer
-	 * NAME`: the peer moves to the update group of its new name, and its
+	 * The name is part of the update group's key and of the condition
+	 * sent-to group: the peer moves to the update group of its new name, and its
 	 * inbound policy runs again. The session stays.
 	 */
 	FOREACH_AFI_SAFI (afi, safi) {

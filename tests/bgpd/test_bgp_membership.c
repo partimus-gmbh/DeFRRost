@@ -252,20 +252,20 @@ static bool evaluated(const struct policy_condition_type *type, struct peer *pee
 
 static void match_case(void)
 {
-	case_start("route-maps that match by the name of a group");
+	case_start("conditions that name a group");
 	peer_membership_set(p2, ma);
-	probe_due("match peer MA", "the result for a member of MA",
+	probe_due("sent-to group MA", "the result for a member of MA",
 		  evaluated(&bgp_policy_sent_to_group, p2), true);
-	probe_due("match peer MA", "the result for a neighbor in no group",
+	probe_due("sent-to group MA", "the result for a neighbor in no group",
 		  evaluated(&bgp_policy_sent_to_group, p3), false);
-	probe_due("match src-peer MA", "the result for a member of MA",
+	probe_due("received-from group MA", "the result for a member of MA",
 		  evaluated(&bgp_policy_received_from_group, p2), true);
-	probe_due("match src-peer MA", "the result for a neighbor in no group",
+	probe_due("received-from group MA", "the result for a neighbor in no group",
 		  evaluated(&bgp_policy_received_from_group, p3), false);
 	peer_membership_set(p2, NULL);
 	probe_due("after the clear", "the result for the former member",
 		  evaluated(&bgp_policy_sent_to_group, p2), false);
-	case_end("match peer and match src-peer find a member by its group's name");
+	case_end("sent-to group and received-from group find a member by its group's name");
 }
 
 /* `show bgp peer-group`, the neighbor lookup by name and `clear bgp peer-group`. */

@@ -905,9 +905,7 @@ static void interface_walk_cases(void)
 #define MAPPED                                                                                    \
 	"an IPv4 address in IPv6 spelling, which no IPv4 connection finds: write it as 192.0.2.2"
 
-#define AS_ADDRESS "a route-map's match peer reads this name as an address, not as a group"
-
-#define AS_LOCAL "a route-map's match peer reads this name as the word local, not as a group"
+#define AS_ADDRESS "show bgp neighbors reads this name as an address, not as a group"
 
 /* The rule on name refuses it with want, or (want NULL) takes it. */
 static void name_case(const char *name, const char *want)
@@ -938,7 +936,7 @@ static void address_name_cases(void)
 	name_case("192.0.2.99", AS_ADDRESS);
 	name_case("2001:db8::99", AS_ADDRESS);
 	name_case("::ffff:192.0.2.99", AS_ADDRESS);
-	name_case("local", AS_LOCAL);
+	name_case("local", NULL);
 	name_case("G", NULL);
 	name_case("local2", NULL);
 	name_case("192.0.2.0/24", NULL);
@@ -949,8 +947,7 @@ static void address_name_cases(void)
 	refused_default("walk: a group named as an address",
 			BGP("\"group\":[{\"name\":\"192.0.2.99\",\"remote-as\":\"external\"}]"),
 			"group 192.0.2.99: " AS_ADDRESS);
-	refused_default("walk: a group named local", BGP("\"group\":[{\"name\":\"local\"}]"),
-			"group local: " AS_LOCAL);
+	accepted("walk: a group named local", BGP("\"group\":[{\"name\":\"local\"}]"));
 	/* remote-as only from the group: a group not found is refused for it */
 	accepted("walk: a member of a group whose name holds a single quote",
 		 BGP("\"group\":[{\"name\":\"G\"},{\"name\":\"it's\",\"remote-as\":\"external\"}],"

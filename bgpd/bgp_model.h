@@ -392,9 +392,10 @@ extern bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, boo
  */
 extern bool bgp_model_neighbor_address_refused(const char *address, char *text, size_t size);
 /*
- * The name of a group: refused where it reads as something else, an IPv4 or
- * IPv6 address or the word local. The walk of bgp_model_instance_rules() puts
- * "group NAME: " in front.
+ * The name of a group: refused where it is an IPv4 or IPv6 address. A show
+ * takes a neighbor by its address or by the name of its group
+ * (peer_lookup_in_view()) and reads such a name as the address. The walk of
+ * bgp_model_instance_rules() puts "group NAME: " in front.
  */
 extern bool bgp_model_group_name_refused(const char *name, char *text, size_t size);
 
