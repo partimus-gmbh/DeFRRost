@@ -148,6 +148,7 @@ tests_pimd_test_pim_policy_old_new_SOURCES = \
 	tests/pimd/test_pim_policy_old_new.c \
 	tests/lib/policy_old_new.h \
 	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
 	pimd/pim_policy_clauses.c \
 	pimd/pim_util.c \
 	# end
@@ -165,6 +166,7 @@ tests_pimd_test_pim6_policy_old_new_SOURCES = \
 	tests/pimd/test_pim_policy_old_new.c \
 	tests/lib/policy_old_new.h \
 	pimd/pim_memory.c \
+	pimd/pim_policy_ask.c \
 	pimd/pim_policy_clauses.c \
 	pimd/pim_util.c \
 	# end

@@ -10,7 +10,11 @@
 /* the object of a clause is private to the file */
 #include "pimd/pim_routemap.c"
 
+#include "policy_chain.h"
+#include "policy_check.h"
+
 #include "pimd/pim_instance.h"
+#include "pimd/pim_policy_ask.h"
 #include "pimd/pim_policy_clauses.h"
 
 #include "tests/lib/policy_old_new.h"
@@ -87,8 +91,7 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 		      struct old_new_answer *old, struct old_new_answer *new)
 {
 	const struct pim_filter_ref ref = { .rmap = ask->old };
-	struct prefix prefix = { .family = PIM_AF };
-	struct policy_statement *chain[] = { ask->new };
+	const char *const names[] = { ask->map };
 	struct prefix_sg sg = {
 		.family = PIM_AF,
 		.prefixlen = PIM_MAX_BITLEN,
@@ -99,14 +102,19 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	struct interface *from = choice[SOURCE_INTERFACE]
 					 ? interfaces[choice[SOURCE_INTERFACE] - 1]
 					 : NULL;
-	struct pim_policy_object object = { .sg = &sg, .interface = in, .source_interface = from };
-	struct policy_route asked = { .family = ask->family, .prefix = &prefix, .match = &object };
+	struct policy_chain *chain;
 
+	/* a daemon has the joins of its family alone */
+	if (ask->family !=
+	    (PIM_IPV == 4 ? POLICY_FAMILY_IPV4_MULTICAST : POLICY_FAMILY_IPV6_MULTICAST))
+		return true;
 	/* a source or a group that is none is turned away before any map */
 	if (!pim_filter_match(&(struct pim_filter_ref){}, &sg, in, from))
 		return true;
 	old->accept = pim_filter_match(&ref, &sg, in, from);
-	new->accept = policy_apply(chain, 1, &asked, NULL);
+	chain = policy_chain_hold_names(POLICY_STATEMENT, names, 1);
+	new->accept = pim_policy_ask_filter(chain, &sg, in, from);
+	policy_chain_release(chain);
 	if (tell)
 		printfrr("      source %pIA group %pIA on %s from %s\n", &sg.src, &sg.grp,
 			 in ? in->name : "-", from ? from->name : "-");
