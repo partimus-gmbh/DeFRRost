@@ -240,6 +240,23 @@ static void check_octets(void)
 	policy_prefix_set_free(set);
 }
 
+/* A name that is NULL names no filter, beside a filter that is there. */
+static void check_no_name(void)
+{
+	struct orf_prefix entry = { .seq = 1 };
+	char name[] = "neighbor";
+
+	assert(str2prefix("192.0.2.0/24", &entry.p));
+	expect(prefix_bgp_orf_set(name, AFI_IP, &entry, 1, 1) == CMD_SUCCESS,
+	       "the neighbor refuses an entry");
+	expect(!prefix_bgp_orf_lookup(AFI_IP, NULL), "no name finds a filter");
+	prefix_bgp_orf_remove_all(AFI_IP, NULL);
+	expect(!prefix_bgp_show_prefix_list(NULL, AFI_IP, NULL, false), "no name has entries");
+	expect(prefix_bgp_show_prefix_list(NULL, AFI_IP, name, false) == 1,
+	       "the filter of the neighbor stays");
+	prefix_bgp_orf_remove_all(AFI_IP, name);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -247,5 +264,7 @@ int main(int argc, char **argv)
 	result("the octets of a filter, all of them or none");
 	check_random();
 	result("a neighbor that reads the filter takes what the set takes");
+	check_no_name();
+	result("no name is no filter");
 	return failed;
 }

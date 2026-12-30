@@ -176,9 +176,11 @@ static void __attribute__((_CONSTRUCTOR(1000))) prefix_list_object_setup(void)
 
 struct prefix_list *prefix_bgp_orf_lookup(afi_t afi, const char *name)
 {
-	struct policy_object *obj = policy_object_find(POLICY_PREFIX_LIST, afi,
-						       POLICY_SPACE_CONFIG, name);
+	struct policy_object *obj;
 
+	if (!name)
+		return NULL;
+	obj = policy_object_find(POLICY_PREFIX_LIST, afi, POLICY_SPACE_CONFIG, name);
 	return obj && obj->present ? prefix_list_of(obj) : NULL;
 }
 

@@ -12,6 +12,7 @@ class TestPolicyPrefixOrf(frrtest.TestMultiOut):
 for what in (
     "the octets of a filter, all of them or none",
     "a neighbor that reads the filter takes what the set takes",
+    "no name is no filter",
 ):
     TestPolicyPrefixOrf.okfail(what)
 TestPolicyPrefixOrf.exit_cleanly()
