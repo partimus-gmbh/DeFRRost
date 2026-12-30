@@ -83,16 +83,23 @@ static struct old_new_meant stopped = { "a sum of the metric that stops at 0 or 
 
 static struct old_new_meant *const all_meant[] = { &stopped };
 
+/* The policies as a place holds them. */
+static struct policy_chain *chain_of(const struct old_new_ask *ask)
+{
+	const char *names[] = { ask->map };
+
+	return policy_chain_hold_names(POLICY_STATEMENT, names, array_size(names));
+}
+
 static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice, bool tell,
 		      struct old_new_answer *old, struct old_new_answer *new)
 {
-	struct policy_statement *chain[] = { ask->new };
+	struct policy_chain *chain = chain_of(ask);
 	const struct prefix *prefix = &prefixes[choice[PREFIX]];
 	struct ospf6_external_info info = {};
 	struct ospf6_policy_object object;
 	struct policy_result result = {};
 	struct ospf6_route was = {};
-	struct policy_route asked;
 	uint32_t cost;
 	int entry;
 
@@ -102,21 +109,13 @@ static bool route_ask(const struct old_new_ask *ask, const unsigned int *choice,
 	was.path.redistribute_cost = choice[METRIC] ? numbers[choice[METRIC] - 1] : 10;
 	info.ifindex = choice[INTERFACE] ? interfaces[choice[INTERFACE] - 1]->ifindex : 0;
 	info.tag = choice[TAG] ? numbers[choice[TAG] - 1] : 0;
-	object = (struct ospf6_policy_object){
-		.vrf_id = VRF_DEFAULT,
-		.ifindex = info.ifindex,
-		.table_metric = was.path.redistribute_cost,
-		.tag = info.tag,
-	};
+	new->accept = ospf6_redistribute_policy(chain, &ospf6_instance, prefix, info.ifindex,
+						info.tag, was.path.redistribute_cost, &object,
+						&result);
+	policy_chain_release(chain);
 	old->accept = route_map_apply_ext(ask->old, prefix, &was, &was, &entry) == RMAP_PERMITMATCH;
 	old->entry = old->accept && entry < 65536 ? entry : 0;
 
-	asked = (struct policy_route){ .family = ask->family,
-				       .prefix = prefix,
-				       .match = &object,
-				       .set = &object,
-				       .ops = &ospf6_policy_route_ops };
-	new->accept = policy_apply(chain, 1, &asked, &result);
 	if (new->accept && result.decider == POLICY_DECIDER_ENTRY && old->entry)
 		new->entry = strtoul(policy_statement_entry_name(ask->new, result.entry), NULL, 10);
 	/* the caller takes 0 for a cost that nobody set */

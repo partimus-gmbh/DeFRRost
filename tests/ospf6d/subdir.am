@@ -130,3 +130,15 @@ tests_ospf6d_test_ospf6_policy_step_SOURCES = \
 	tests/ospf6d/test_ospf6_policy_step.h \
 	# end
 EXTRA_DIST += tests/ospf6d/test_ospf6_policy_step.py
+
+# what ospf6d asks the policies that a place holds
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_ask
+endif
+tests_ospf6d_test_ospf6_policy_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_ask_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_ospf6_policy_ask_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_ask.c \
+	# end
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_ask.py
