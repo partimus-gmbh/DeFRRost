@@ -102,6 +102,42 @@ def as_path_list(name, *entries):
     return Object("as-path-list", name, **({"entry": made} if made else {}))
 
 
+def communities(text):
+    """The leaves of community values: "64500:1 64500:2 no-export", the way a
+    list, a set, an add and a remove take them."""
+    held = {}
+    for word in text.split():
+        admin, colon, local = word.partition(":")
+        if colon:
+            value = {"global-admin": int(admin), "local-admin": int(local)}
+            held.setdefault("community", []).append(value)
+        else:
+            held.setdefault("well-known", []).append(word)
+    return held
+
+
+def large_communities(text):
+    'The leaves of large community values: "64500:1:1 64500:1:2".'
+    keys = ("global-admin", "local-data-1", "local-data-2")
+    made = [dict(zip(keys, map(int, word.split(":")))) for word in text.split()]
+    return {"large-community": made}
+
+
+def community_list(name, text):
+    "A community list of the values that communities() takes."
+    return Object("community-list", name, **communities(text))
+
+
+def large_community_list(name, text):
+    "A large community list of the values that large_communities() takes."
+    return Object("large-community-list", name, **large_communities(text))
+
+
+def regex_list(kind, name, *patterns):
+    'A list of patterns: regex_list("community-regex-list", "C", "^64500:").'
+    return Object(kind, name, regular_expression=list(patterns))
+
+
 def policy(*objects):
     "The data of an edit at ROOT that holds objects."
     tree = {}

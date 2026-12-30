@@ -91,6 +91,37 @@ def test_other_kinds():
     }
 
 
+def test_communities():
+    values = [
+        {"global-admin": 64500, "local-admin": 1},
+        {"global-admin": 0, "local-admin": 0},
+    ]
+    assert ps.communities("64500:1 0:0 no-export") == {
+        "community": values,
+        "well-known": ["no-export"],
+    }
+    assert ps.communities("blackhole") == {"well-known": ["blackhole"]}
+    held = ps.community_list("C", "64500:1 0:0")
+    assert (held.kind, held) == ("community-list", {"name": "C", "community": values})
+
+
+def test_large_communities():
+    values = [
+        {"global-admin": 1, "local-data-1": 2, "local-data-2": 3},
+        {"global-admin": 1, "local-data-1": 2, "local-data-2": 4},
+    ]
+    assert ps.large_communities("1:2:3 1:2:4") == {"large-community": values}
+    held = ps.large_community_list("L", "1:2:3 1:2:4")
+    assert held.kind == "large-community-list"
+    assert held == {"name": "L", "large-community": values}
+
+
+def test_patterns_of_communities():
+    held = ps.regex_list("community-regex-list", "R", "^64500:", "0$")
+    assert held.kind == "community-regex-list"
+    assert held == {"name": "R", "regular-expression": ["^64500:", "0$"]}
+
+
 def test_a_part_of_the_tree():
     one = ps.entry("a", {}, "reject")
     held = ps.statement("S", one)
