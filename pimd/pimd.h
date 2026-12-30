@@ -12,7 +12,6 @@
 #include "libfrr.h"
 #include "prefix.h"
 #include "vty.h"
-#include "plist.h"
 #include "filter.h"
 
 #include "pim_addr.h"

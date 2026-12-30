@@ -12,7 +12,6 @@
 #include "frrevent.h"
 #include "linklist.h"
 #include "vty.h"
-#include "plist.h"
 #include "hash.h"
 #include "jhash.h"
 #include "wheel.h"

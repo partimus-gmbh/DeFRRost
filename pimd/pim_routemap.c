@@ -9,6 +9,7 @@
 #include <zebra.h>
 
 #include "if.h"
+#include "plist.h"
 #include "vty.h"
 #include "routemap.h"
 #include "routemap_clauses.h"

@@ -15,8 +15,7 @@
 #include "memory.h"
 #include "vty.h"
 #include "vrf.h"
-#include "plist.h"
-#include "plist_int.h"
+#include "policy_config.h"
 #include "nexthop.h"
 #include "table.h"
 #include "lib_errors.h"
@@ -44,7 +43,7 @@
 
 static void pim_rp_info_free(struct rp_info *rp_info)
 {
-	prefix_list_release(rp_info->plist);
+	pim_policy_list_bind(&rp_info->plist, NULL);
 
 	XFREE(MTYPE_PIM_RP, rp_info);
 }
@@ -148,7 +147,7 @@ static bool pim_rp_has_list(const struct rp_info *rp_info)
 static const char *pim_rp_list_name(const struct rp_info *rp_info, char *buf, size_t len)
 {
 	if (rp_info->plist)
-		return prefix_list_name(rp_info->plist);
+		return rp_info->plist->obj.name;
 	snprintfrr(buf, len, "__AUTORP_%pPA__", &rp_info->rp.rpf_addr);
 	return buf;
 }
@@ -157,14 +156,8 @@ static const char *pim_rp_list_name(const struct rp_info *rp_info, char *buf, si
 static bool pim_rp_list_takes(const struct rp_info *rp_info, const struct prefix *group,
 			      uint8_t *length)
 {
-	const struct prefix_list_entry *entry;
-
-	if (rp_info->learned)
-		return pim_policy_ask_ranges(rp_info->learned, group, length);
-	if (prefix_list_apply_ext(rp_info->plist, &entry, group, true) == PREFIX_DENY || !entry)
-		return false;
-	*length = entry->prefix.prefixlen;
-	return true;
+	return rp_info->learned ? pim_policy_ask_ranges(rp_info->learned, group, length)
+				: pim_policy_ask_rp(rp_info->plist, group, length);
 }
 
 /*
@@ -192,7 +185,7 @@ static struct rp_info *pim_rp_find_mapping(struct pim_instance *pim, const struc
 /*
  * Return true if plist is used by any rp_info
  */
-static int pim_rp_prefix_list_used(struct pim_instance *pim, const struct prefix_list *plist)
+static int pim_rp_prefix_list_used(struct pim_instance *pim, const struct policy_config *plist)
 {
 	struct listnode *node;
 	struct rp_info *rp_info;
@@ -730,7 +723,7 @@ static int pim_rp_new_mapping(struct pim_instance *pim, const struct rp_info *ne
 }
 
 int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag)
+	       struct policy_config *plist, enum rp_source rp_src_flag)
 {
 	const struct rp_info new = {
 		.group = group,
@@ -756,7 +749,7 @@ int pim_rp_set_learned(struct pim_instance *pim, pim_addr rp_addr,
 }
 
 int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag)
+	       struct policy_config *plist, enum rp_source rp_src_flag)
 {
 	const struct rp_info like = {
 		.group = group,
@@ -797,7 +790,7 @@ static int pim_rp_del_mapping(struct pim_instance *pim, struct rp_info *rp_info)
 	struct bsm_rpinfo *bsrp = NULL;
 	bool upstream_updated = false;
 
-	prefix_list_bind(&rp_info->plist, PIM_AFI, NULL);
+	pim_policy_list_bind(&rp_info->plist, NULL);
 	rp_info->learned = NULL;
 
 	if (PIM_DEBUG_PIM_TRACE)
@@ -1262,7 +1255,7 @@ int pim_rp_config_write(struct pim_instance *pim, struct vty *vty)
 		rp_addr = rp_info->rp.rpf_addr;
 		if (rp_info->plist)
 			vty_out(vty, " rp %pPA prefix-list %s\n", &rp_addr,
-				prefix_list_name(rp_info->plist));
+				rp_info->plist->obj.name);
 		else
 			vty_out(vty, " rp %pPA %pFX\n", &rp_addr,
 				&rp_info->group);

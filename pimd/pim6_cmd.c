@@ -12,7 +12,7 @@
 #include "if.h"
 #include "prefix.h"
 #include "zclient.h"
-#include "plist.h"
+#include "policy_config.h"
 #include "hash.h"
 #include "nexthop.h"
 #include "vrf.h"
@@ -2654,7 +2654,7 @@ DEFPY(show_ipv6_pim_ssm_range,
 
 	pim = vrf->info;
 	ssm = pim->ssm_info;
-	range_str = ssm->plist ? prefix_list_name(ssm->plist) : PIM6_SSM_STANDARD_RANGE;
+	range_str = ssm->plist ? ssm->plist->obj.name : PIM6_SSM_STANDARD_RANGE;
 	if (json) {
 		struct json_object *json_root;
 

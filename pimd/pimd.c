@@ -11,7 +11,6 @@
 #include "if.h"
 #include "prefix.h"
 #include "vty.h"
-#include "plist.h"
 #include "hash.h"
 #include "jhash.h"
 #include "vrf.h"
@@ -73,7 +72,6 @@ const pim_addr qpim_all_gmp_routers_addr = { .s6_addr = { 0xFF, 0x02, 0, 0, 0, 0
 static void pim_free(void)
 {
 	pim_policy_step_finish();
-	pim_route_map_terminate();
 	policy_config_end();
 
 	zclient_lookup_free();

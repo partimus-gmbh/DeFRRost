@@ -96,7 +96,7 @@ struct pim_autorp_rp {
 	 * Of a candidate RP the list with the groups that the configuration
 	 * names, held. NULL: the RP is for grp.
 	 */
-	struct prefix_list *plist;
+	struct policy_config *plist;
 	/*
 	 * Of a learned RP the ranges that were announced for it, in their order,
 	 * which its mapping reads (pim_rp_set_learned()). NULL: the RP is for grp.

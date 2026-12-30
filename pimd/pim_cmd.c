@@ -12,7 +12,6 @@
 #include "if.h"
 #include "prefix.h"
 #include "zclient.h"
-#include "plist.h"
 #include "policy_chain.h"
 #include "hash.h"
 #include "nexthop.h"

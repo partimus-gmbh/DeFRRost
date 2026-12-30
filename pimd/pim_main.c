@@ -20,11 +20,9 @@
 #include "vty.h"
 #include "sigevent.h"
 #include "prefix.h"
-#include "plist.h"
 #include "policy_module.h"
 #include "vrf.h"
 #include "libfrr.h"
-#include "routemap.h"
 #include "routing_nb.h"
 
 #include "pimd.h"
@@ -123,11 +121,9 @@ int main(int argc, char **argv, char **envp)
 	pim_vrf_init();
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
-	prefix_list_init();
 	policy_module_start(&pim_policy_daemon, pim_policy_vote);
 	pim_policy_step_init();
 
-	pim_route_map_init();
 	pim_init();
 
 	/*

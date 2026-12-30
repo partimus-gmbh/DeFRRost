@@ -9,10 +9,8 @@
 
 #include "lib/vrf.h"
 #include "lib/filter.h"
-#include "lib/plist.h"
 #include "lib/policy_config.h"
 #include "lib/policy_module.h"
-#include "lib/routemap.h"
 #include "lib/routing_nb.h"
 
 #include "lib/privs.h"
@@ -159,7 +157,6 @@ int main(int argc, char **argv, char **envp)
 
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
-	prefix_list_init();
 
 	/*
 	 * Initializations
@@ -168,7 +165,6 @@ int main(int argc, char **argv, char **envp)
 	pim_vrf_init();
 	policy_module_start(&pim_policy_daemon, pim_policy_vote);
 	pim_policy_step_init();
-	pim_route_map_init();
 	pim_init();
 	/*
 	 * Initialize zclient "update" and "lookup" sockets
@@ -202,7 +198,6 @@ static void pim6_terminate(void)
 	pim_router_terminate();
 
 	pim_policy_step_finish();
-	pim_route_map_terminate();
 	policy_config_end();
 
 	zclient = pim_zebra_zclient_get();

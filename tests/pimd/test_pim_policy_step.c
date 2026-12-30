@@ -14,11 +14,9 @@
 #include "filter.h"
 #include "linklist.h"
 #include "memory.h"
-#include "plist.h"
-#include "plist_int.h"
+#include "policy_config.h"
 #include "policy_hold.h"
-#include "policy_object.h"
-#include "routemap.h"
+#include "policy_prefix_set.h"
 #include "vrf.h"
 
 #include "pimd/pimd.h"
@@ -28,8 +26,6 @@
 #include "pimd/pim_rp.h"
 #include "pimd/pim_ssm.h"
 #include "pimd/pim_upstream.h"
-
-#define OTHER_AFI (PIM_AFI == AFI_IP ? AFI_IP6 : AFI_IP)
 
 enum effect { RP, SSM, SPT, CANDIDATE, EFFECTS };
 
@@ -90,34 +86,56 @@ static void check(const char *what, unsigned int first, unsigned int second)
 	memset(counted, 0, sizeof(counted));
 }
 
-/* One more entry for the list, which is defined by it. */
-static void entry_add(afi_t afi, unsigned int space, const char *name)
+/* The binding of a list, NULL for none. */
+static void bind_list(struct policy_config **list, const char *name)
 {
-	struct prefix_list *plist = prefix_list_get(afi, space, name);
-	struct prefix_list_entry *entry = prefix_list_entry_new();
+	struct policy_config *old = *list;
 
-	entry->seq = prefix_new_seq_get(plist);
-	entry->type = PREFIX_PERMIT;
-	assert(str2prefix(afi == AFI_IP ? "239.1.0.0/16" : "ff1e:1::/32", &entry->prefix));
-	policy_object_edit(&plist->obj, NULL, entry);
-	prefix_list_changed(plist);
+	*list = name ? policy_config_of(policy_object_hold_name(POLICY_PREFIXES, 0,
+								POLICY_SPACE_CONFIG, name))
+		     : NULL;
+	if (old)
+		policy_object_release(&old->obj);
+}
+
+/* The list has one prefix, which defines it. */
+static void list_set(const char *name)
+{
+	struct policy_prefix_builder *builder = policy_prefix_builder_new();
+	struct prefix prefix;
+
+	assert(str2prefix(PIM_IPV == 4 ? "239.1.0.0/16" : "ff1e:1::/32", &prefix));
+	assert(policy_prefix_builder_add(builder, &prefix, POLICY_PREFIX_ORLONGER, 0, 0));
+	policy_config_prefixes_set(policy_config_define(POLICY_PREFIXES, name),
+				   policy_prefix_builder_finish(builder, NULL));
+}
+
+static void list_drop(const char *name)
+{
+	policy_config_undefine(policy_config_find(POLICY_PREFIXES, name));
+}
+
+static void commit_end(void)
+{
+	policy_config_settle();
+	policy_hold_end(NULL, NULL);
 }
 
 /* A commit that changes the lists of the names. */
 static void change(const char *one, const char *other)
 {
 	policy_hold_begin();
-	entry_add(PIM_AFI, POLICY_SPACE_CONFIG, one);
+	list_set(one);
 	if (other)
-		entry_add(PIM_AFI, POLICY_SPACE_CONFIG, other);
-	policy_hold_end(NULL, NULL);
+		list_set(other);
+	commit_end();
 }
 
 static void rp_add(struct pim_instance *pim, const char *name)
 {
 	struct rp_info *rp_info = XCALLOC(MTYPE_TMP, sizeof(*rp_info));
 
-	prefix_list_bind(&rp_info->plist, PIM_AFI, name);
+	bind_list(&rp_info->plist, name);
 	listnode_add(pim->rp_list, rp_info);
 }
 
@@ -125,7 +143,7 @@ static void rp_free(void *data)
 {
 	struct rp_info *rp_info = data;
 
-	prefix_list_bind(&rp_info->plist, PIM_AFI, NULL);
+	bind_list(&rp_info->plist, NULL);
 	XFREE(MTYPE_TMP, rp_info);
 }
 
@@ -137,7 +155,7 @@ static void candidate_add(unsigned int instance, const char *address, const char
 	struct pim_autorp_rp *rp = XCALLOC(MTYPE_TMP, sizeof(*rp));
 
 	assert(inet_aton(address, &rp->addr));
-	prefix_list_bind(&rp->plist, AFI_IP, name);
+	bind_list(&rp->plist, name);
 	pim_autorp_rp_add(&autorps[instance].candidate_rp_list, rp);
 }
 
@@ -146,7 +164,7 @@ static void candidates_drop(unsigned int instance)
 	struct pim_autorp_rp *rp;
 
 	while ((rp = pim_autorp_rp_pop(&autorps[instance].candidate_rp_list))) {
-		prefix_list_bind(&rp->plist, AFI_IP, NULL);
+		bind_list(&rp->plist, NULL);
 		XFREE(MTYPE_TMP, rp);
 	}
 }
@@ -173,8 +191,8 @@ static void instances_start(void)
 	rp_add(&pims[0], "RP-1");
 	rp_add(&pims[0], "RP-2");
 	rp_add(&pims[1], "RP-2");
-	prefix_list_bind(&ssm[0].plist, PIM_AFI, "SSM");
-	prefix_list_bind(&pims[1].spt.plist, PIM_AFI, "SPT");
+	bind_list(&ssm[0].plist, "SSM");
+	bind_list(&pims[1].spt.plist, "SPT");
 #if PIM_IPV == 4
 	for (unsigned int i = 0; i < 2; i++)
 		pim_autorp_rp_init(&autorps[i].candidate_rp_list);
@@ -194,8 +212,8 @@ static void instances_finish(void)
 		candidates_drop(i);
 #endif
 		list_delete(&pims[i].rp_list);
-		prefix_list_bind(&pims[i].ssm_info->plist, PIM_AFI, NULL);
-		prefix_list_bind(&pims[i].spt.plist, PIM_AFI, NULL);
+		bind_list(&pims[i].ssm_info->plist, NULL);
+		bind_list(&pims[i].spt.plist, NULL);
 		pims[i].vrf->info = NULL;
 	}
 }
@@ -231,11 +249,11 @@ static void together_cases(void)
 
 	policy_hold_begin();
 	policy_hold_begin();
-	entry_add(PIM_AFI, POLICY_SPACE_CONFIG, "RP-1");
-	policy_hold_end(NULL, NULL);
-	entry_add(PIM_AFI, POLICY_SPACE_CONFIG, "RP-2");
+	list_set("RP-1");
+	commit_end();
+	list_set("RP-2");
 	check("nothing happens before the commit is over", 0, 0);
-	policy_hold_end(NULL, NULL);
+	commit_end();
 	check("then all of it once", DO(RP), DO(RP));
 }
 
@@ -243,8 +261,8 @@ static void together_cases(void)
 static void shared_cases(void)
 {
 	rp_add(&pims[0], "ALL");
-	prefix_list_bind(&pims[0].ssm_info->plist, PIM_AFI, "ALL");
-	prefix_list_bind(&pims[0].spt.plist, PIM_AFI, "ALL");
+	bind_list(&pims[0].ssm_info->plist, "ALL");
+	bind_list(&pims[0].spt.plist, "ALL");
 #if PIM_IPV == 4
 	candidate_add(0, "10.0.0.4", "ALL");
 #endif
@@ -253,54 +271,39 @@ static void shared_cases(void)
 	      DO(RP) | DO(SSM) | DO(SPT) | DO(CANDIDATE), 0);
 	change("SSM", "SPT");
 	check("a list that a binding had before does nothing for it", 0, DO(SPT));
-	prefix_list_bind(&pims[0].ssm_info->plist, PIM_AFI, "SSM");
-	prefix_list_bind(&pims[0].spt.plist, PIM_AFI, NULL);
+	bind_list(&pims[0].ssm_info->plist, "SSM");
+	bind_list(&pims[0].spt.plist, NULL);
 }
 
 /* The list of a name comes and goes, and other things have the name. */
 static void life_cases(void)
 {
 	policy_hold_begin();
-	prefix_list_delete(prefix_list_lookup(PIM_AFI, "SSM"));
-	prefix_list_delete(prefix_list_lookup(PIM_AFI, "RP-1"));
-	policy_hold_end(NULL, NULL);
+	list_drop("SSM");
+	list_drop("RP-1");
+	commit_end();
 	check("lists that go are one effect each", DO(RP) | DO(SSM), 0);
 
 	change("SSM", NULL);
 	check("a list that comes back is one effect", DO(SSM), 0);
 
 	policy_hold_begin();
-	prefix_list_delete(prefix_list_lookup(PIM_AFI, "SSM"));
-	entry_add(PIM_AFI, POLICY_SPACE_CONFIG, "SSM");
-	policy_hold_end(NULL, NULL);
+	list_drop("SSM");
+	list_set("SSM");
+	commit_end();
 	check("a list that is replaced in one commit is one effect", DO(SSM), 0);
 
 	policy_hold_begin();
-	entry_add(OTHER_AFI, POLICY_SPACE_CONFIG, "RP-2");
-	entry_add(OTHER_AFI, POLICY_SPACE_CONFIG, "SSM");
-	entry_add(OTHER_AFI, POLICY_SPACE_CONFIG, "SPT");
-	policy_hold_end(NULL, NULL);
-	check("a list of the other family is another one", 0, 0);
-
-	entry_add(PIM_AFI, prefix_list_space_new(), "SSM");
-	check("a list that the daemon makes is another one", 0, 0);
-
-	entry_add(PIM_AFI, POLICY_SPACE_CONFIG, "RP-1");
-	check("a change without a commit acts at once", DO(RP), 0);
-
-	policy_hold_begin();
-	route_map_get("SSM");
+	policy_config_define(POLICY_STATEMENT, "SSM");
 	access_list_get(PIM_AFI, "RP-2");
-	policy_hold_end(NULL, NULL);
-	check("a route-map and an access list are asked for each packet", 0, 0);
+	commit_end();
+	check("a policy and an access list are asked for each packet", 0, 0);
 }
 
 int main(int argc, char **argv)
 {
 	cmd_init(0);
 	access_list_init_new(true);
-	prefix_list_init();
-	route_map_init_new(true);
 	pim_policy_step_init();
 	instances_start();
 
@@ -314,7 +317,7 @@ int main(int argc, char **argv)
 	check("nothing happens behind the end of the daemon", 0, 0);
 
 	instances_finish();
-	route_map_finish();
+	policy_config_end();
 	printf("end.\n");
 	/* a leak report at exit ends the program without a flush */
 	fflush(stdout);

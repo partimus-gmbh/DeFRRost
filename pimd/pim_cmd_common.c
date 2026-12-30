@@ -13,7 +13,7 @@
 #include "if.h"
 #include "prefix.h"
 #include "zclient.h"
-#include "plist.h"
+#include "policy_config.h"
 #include "hash.h"
 #include "nexthop.h"
 #include "vrf.h"
@@ -2846,7 +2846,7 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 void ip_pim_ssm_show_group_range(struct pim_instance *pim, struct vty *vty,
 				 bool uj)
 {
-	const char *range_str = pim->ssm_info->plist ? prefix_list_name(pim->ssm_info->plist)
+	const char *range_str = pim->ssm_info->plist ? pim->ssm_info->plist->obj.name
 						     : PIM_SSM_STANDARD_RANGE;
 
 	if (uj) {

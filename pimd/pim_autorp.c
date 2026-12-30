@@ -11,8 +11,7 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 
-#include "lib/plist.h"
-#include "lib/plist_int.h"
+#include "lib/policy_config.h"
 #include "lib/policy_prefix_set.h"
 #include "lib/sockopt.h"
 #include "lib/network.h"
@@ -26,6 +25,7 @@
 #include "pim_sock.h"
 #include "pim_instance.h"
 #include "pim_autorp.h"
+#include "pim_policy_ask.h"
 
 DEFINE_MTYPE_STATIC(PIMD, PIM_AUTORP, "PIM AutoRP info");
 DEFINE_MTYPE_STATIC(PIMD, PIM_AUTORP_RP, "PIM AutoRP discovered RP info");
@@ -56,7 +56,7 @@ static void pim_autorp_grppfix_free(struct pim_autorp_grppfix_head *head)
 
 static const char *autorp_list_name(struct pim_autorp_rp *rp)
 {
-	return rp->plist ? prefix_list_name(rp->plist) : rp->learned ? "learned" : "NONE";
+	return rp->plist ? rp->plist->obj.name : rp->learned ? "learned" : "NONE";
 }
 
 static void pim_autorp_rp_free(struct pim_autorp_rp *rp, bool installed)
@@ -76,7 +76,7 @@ static void pim_autorp_rp_free(struct pim_autorp_rp *rp, bool installed)
 	}
 	/* no mapping has them any more */
 	policy_prefix_set_free(rp->learned);
-	prefix_list_release(rp->plist);
+	pim_policy_list_bind(&rp->plist, NULL);
 
 	pim_autorp_grppfix_free(&rp->grp_pfix_list);
 	pim_autorp_grppfix_fini(&rp->grp_pfix_list);
@@ -1615,30 +1615,12 @@ static void autorp_announcement_off(struct pim_autorp *autorp)
 static uint8_t pim_autorp_new_announcement_rp_grps(struct pim_autorp_rp *rp, uint8_t *buf)
 {
 	struct autorp_pkt_grp *grpp = (struct autorp_pkt_grp *)buf;
-	uint8_t cnt = 0;
 
 	if (is_default_prefix(&(rp->grp))) {
 		/* No group so pack from the prefix list
 		 * The list should be set and be there, with at least one group address
 		 */
-		struct prefix_list_entry *ple;
-
-		for (ple = rp->plist->head; ple; ple = ple->next) {
-			if (pim_addr_is_multicast(ple->prefix.u.prefix4) &&
-			    ple->prefix.prefixlen >= 4) {
-				grpp->addr = ple->prefix.u.prefix4.s_addr;
-				grpp->masklen = ple->prefix.prefixlen;
-				grpp->negprefix = (ple->type == PREFIX_PERMIT ? 0 : 1);
-				grpp->reserved = 0;
-
-				++cnt;
-				grpp = (struct autorp_pkt_grp *)(buf +
-								 (sizeof(struct autorp_pkt_grp) *
-								  cnt));
-			}
-		}
-
-		return cnt;
+		return pim_policy_candidate_groups(rp->plist, grpp);
 	}
 
 	/* Only one of group or prefix list should be defined */
@@ -1674,6 +1656,7 @@ static uint8_t *pim_autorp_new_announcement_rp(struct pim_autorp_rp *rp, uint8_t
  */
 static int pim_autorp_new_announcement_rps(struct pim_autorp *autorp, uint8_t *buf, uint16_t *bufsz)
 {
+	struct autorp_pkt_grp groups[PIM_POLICY_CANDIDATE_GROUPS];
 	int cnt = 0;
 	struct pim_autorp_rp *rp;
 	/* Keep the original buffer pointer to calculate final size after packing */
@@ -1694,23 +1677,8 @@ static int pim_autorp_new_announcement_rps(struct pim_autorp *autorp, uint8_t *b
 		/* Make sure that either group prefix is set, or that the prefix list exists and has at
 		 * least one valid multicast prefix in it. Only multicast prefixes will be used.
 		 */
-		if (is_default_prefix(&rp->grp)) {
-			struct prefix_list_entry *ple;
-
-			if (!prefix_list_live(rp->plist))
-				continue;
-			for (ple = rp->plist->head; ple; ple = ple->next) {
-				if (pim_addr_is_multicast(ple->prefix.u.prefix4) &&
-				    ple->prefix.prefixlen >= 4)
-					break;
-			}
-
-			/* If we went through the entire list without finding a multicast prefix,
-			 * then skip this RP
-			 */
-			if (ple == NULL)
-				continue;
-		}
+		if (is_default_prefix(&rp->grp) && !pim_policy_candidate_groups(rp->plist, groups))
+			continue;
 
 		/* Now we know for sure we will pack this RP, so count it */
 		++cnt;
@@ -1828,7 +1796,7 @@ void pim_autorp_add_candidate_rp_group(struct pim_instance *pim, pim_addr rpaddr
 	apply_mask(&group);
 	prefix_copy(&(rp->grp), &group);
 	/* A new group prefix implies that any previous prefix list is now invalid */
-	prefix_list_bind(&rp->plist, AFI_IP, NULL);
+	pim_policy_list_bind(&rp->plist, NULL);
 
 	pim_autorp_new_announcement(pim);
 }
@@ -1863,7 +1831,7 @@ void pim_autorp_add_candidate_rp_plist(struct pim_instance *pim, pim_addr rpaddr
 		pim_autorp_rp_add(&(autorp->candidate_rp_list), rp);
 	}
 
-	prefix_list_bind(&rp->plist, AFI_IP, plist);
+	pim_policy_list_bind(&rp->plist, plist);
 	/* A new group prefix list implies that any previous group prefix is now invalid */
 	candidate_group_clear(rp);
 
@@ -1880,7 +1848,7 @@ bool pim_autorp_rm_candidate_rp_plist(struct pim_instance *pim, pim_addr rpaddr,
 	if (!rp)
 		return false;
 
-	prefix_list_bind(&rp->plist, AFI_IP, NULL);
+	pim_policy_list_bind(&rp->plist, NULL);
 	pim_autorp_new_announcement(pim);
 	return true;
 }
@@ -2157,7 +2125,7 @@ int pim_autorp_config_write(struct pim_instance *pim, struct vty *vty)
 		if (!is_default_prefix(&(rp->grp)))
 			vty_out(vty, " %pFX", &(rp->grp));
 		else
-			vty_out(vty, " group-list %s", prefix_list_name(rp->plist));
+			vty_out(vty, " group-list %s", rp->plist->obj.name);
 		vty_out(vty, "\n");
 		++writes;
 	}
@@ -2361,7 +2329,7 @@ void pim_autorp_show_autorp(struct vty *vty, struct pim_instance *pim, const cha
 		frr_each (pim_autorp_rp, &(autorp->candidate_rp_list), rp) {
 			if (rp->plist)
 				ttable_add_row(cand_table, "%pI4|%s|%s", &(rp->addr), "-",
-					       prefix_list_name(rp->plist));
+					       rp->plist->obj.name);
 			else
 				ttable_add_row(cand_table, "%pI4|%pFX|%s", &(rp->addr), &(rp->grp),
 					       "-");

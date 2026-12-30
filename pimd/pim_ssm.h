@@ -20,7 +20,7 @@ enum pim_ssm_err {
 
 struct pim_ssm {
 	/* The list of the group ranges, held also while nothing defines it. NULL: the standard range */
-	struct prefix_list *plist;
+	struct policy_config *plist;
 };
 
 /* What counts as SSM can be another range now. */

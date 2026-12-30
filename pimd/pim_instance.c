@@ -110,7 +110,7 @@ static void pim_instance_terminate(struct pim_instance *pim)
 	pim_autorp_finish(pim);
 #endif
 
-	prefix_list_bind(&pim->spt.plist, PIM_AFI, NULL);
+	pim_policy_list_bind(&pim->spt.plist, NULL);
 	pim_policy_list_bind(&pim->register_plist, NULL);
 
 	pim_filter_ref_fini(&pim->join_filter);

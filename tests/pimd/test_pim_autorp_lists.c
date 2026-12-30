@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The prefix-lists of Auto-RP. The groups that a mapping agent announces for
- * an RP are a list that pimd makes. It belongs to the PIM instance that
- * learned the RP: another instance that learns the same address has its own,
- * and it is no list of the configuration. While the RP is announced again and
- * again nobody finds it without its groups. A candidate RP announces the
+ * The groups of Auto-RP. What a mapping agent announces for an RP belongs to
+ * the PIM instance that learned the RP: another instance that learns the same
+ * address has its own. While the RP is announced again and again nobody finds
+ * it without its groups. A candidate RP announces the
  * groups of a list of the configuration, whatever the length of its name.
  *
  * The mappings themselves are those of pim_rp.c: other groups that are refused
@@ -367,20 +366,22 @@ static void order_cases(void)
 	expire(&one);
 }
 
-static struct prefix_list *list_define(const char *name, const char *group)
+static struct policy_config *list_define(const char *name, const char *group)
 {
-	struct prefix_list *plist = prefix_list_get(AFI_IP, POLICY_SPACE_CONFIG, name);
-	struct prefix_list_entry *entry = prefix_list_entry_new();
+	struct policy_prefix_builder *builder = policy_prefix_builder_new();
+	struct policy_config *list;
+	struct prefix prefix = range(group);
 
-	entry->seq = 5;
-	entry->type = PREFIX_PERMIT;
-	assert(str2prefix(group, &entry->prefix));
-	policy_object_edit(&plist->obj, NULL, entry);
-	prefix_list_changed(plist);
-	return plist;
+	assert(policy_prefix_builder_add(builder, &prefix, POLICY_PREFIX_EXACT, 0, 0));
+	policy_commit_begin();
+	list = policy_config_define(POLICY_PREFIXES, name);
+	policy_config_prefixes_set(list, policy_prefix_builder_finish(builder, NULL));
+	policy_config_settle();
+	policy_commit_end();
+	return list;
 }
 
-static int configure(struct test_instance *instance, const char *rp, struct prefix_list *plist)
+static int configure(struct test_instance *instance, const char *rp, struct policy_config *plist)
 {
 	return pim_rp_new(&instance->pim, address(rp), range("224.0.0.0/4"), plist, RP_SRC_STATIC);
 }
@@ -393,8 +394,8 @@ static int configure_group(struct test_instance *instance, const char *rp, const
 static void refused_cases(void)
 {
 	struct test_instance vrf = { .vrf = { .name = "refused" } };
-	struct prefix_list *eight = list_define("EIGHT", "224.8.0.0/16");
-	struct prefix_list *nine = list_define("NINE", "224.9.0.0/16");
+	struct policy_config *eight = list_define("EIGHT", "224.8.0.0/16");
+	struct policy_config *nine = list_define("NINE", "224.9.0.0/16");
 
 	instance_start(&vrf);
 	configure(&vrf, OTHER_RP, eight);
@@ -477,7 +478,7 @@ static bool configured(struct test_instance *instance, const char *rp, const cha
 static void one_address_cases(void)
 {
 	struct test_instance vrf = { .vrf = { .name = "one-address" } };
-	struct prefix_list *nine = prefix_list_lookup(AFI_IP, "NINE");
+	struct policy_config *nine = policy_config_find(POLICY_PREFIXES, "NINE");
 
 	instance_start(&vrf);
 	configure_group(&vrf, RP_ADDRESS, "224.3.0.0/16");
@@ -573,7 +574,6 @@ int main(int argc, char **argv)
 	router->master = event_master_create(NULL);
 	cmd_init(0);
 	zlog_aux_init("NONE: ", LOG_ERR);
-	prefix_list_init();
 	instance_start(&one);
 	instance_start(&two);
 

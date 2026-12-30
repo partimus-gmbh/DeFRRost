@@ -70,7 +70,7 @@ struct pim_instance {
 	struct {
 		enum pim_spt_switchover switchover;
 		/* The list of the groups that stay, held also while nothing defines it. NULL: all */
-		struct prefix_list *plist;
+		struct policy_config *plist;
 	} spt;
 
 	/* The list of the sources of Register messages, held. NULL: every source */

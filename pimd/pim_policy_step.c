@@ -6,14 +6,14 @@
  * groups of an RP, the SSM range, the groups that stay on the shared tree, and
  * the groups that a candidate RP announces. The range of dense mode has such a
  * state too, which a change of its list leaves as it is. Every other binding,
- * and every filter with a route-map, is asked anew for each packet.
+ * and every filter with a policy, is asked anew for each packet.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
-#include "plist.h"
+#include "policy_config.h"
 #include "policy_hold.h"
 #include "policy_release.h"
 #include "vrf.h"
@@ -27,9 +27,9 @@
 #include "pimd/pim_upstream.h"
 
 /* The commit changed the list of a binding. NULL is no binding. */
-static bool touched(const struct prefix_list *plist)
+static bool touched(const struct policy_config *list)
 {
-	return plist && policy_release_touched(prefix_list_object(plist));
+	return list && policy_release_touched(&list->obj);
 }
 
 static bool rp_touched(const struct pim_instance *pim)

@@ -10,13 +10,14 @@
 #include <lib/prefix.h>
 #include <lib/vty.h>
 #include <lib/vrf.h>
-#include <lib/plist.h>
+#include <lib/policy_config.h>
 #include <lib/lib_errors.h>
 
 #include "pimd.h"
 #include "pim_instance.h"
 #include "pim_ssm.h"
 #include "pim_igmp.h"
+#include "pim_policy_ask.h"
 
 void pim_ssm_range_reevaluate(struct pim_instance *pim)
 {
@@ -43,26 +44,11 @@ void pim_ssm_range_reevaluate(struct pim_instance *pim)
 #endif
 }
 
-static int pim_is_grp_standard_ssm(struct prefix *group)
-{
-	pim_addr addr = pim_addr_from_prefix(group);
-
-	return pim_addr_ssm(addr);
-}
-
 int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)
 {
-	struct pim_ssm *ssm;
-	struct prefix group;
+	const struct policy_config *plist = pim->ssm_info->plist;
 
-	pim_addr_to_prefix(&group, group_addr);
-
-	ssm = pim->ssm_info;
-	if (!ssm->plist) {
-		return pim_is_grp_standard_ssm(&group);
-	}
-
-	return (prefix_list_apply_ext(ssm->plist, NULL, &group, true) == PREFIX_PERMIT);
+	return plist ? pim_policy_list_covers(plist, group_addr) : pim_addr_ssm(group_addr);
 }
 
 int pim_ssm_range_set(struct pim_instance *pim, vrf_id_t vrf_id,
@@ -76,13 +62,13 @@ int pim_ssm_range_set(struct pim_instance *pim, vrf_id_t vrf_id,
 
 	ssm = pim->ssm_info;
 	if (plist_name) {
-		if (ssm->plist && strmatch(prefix_list_name(ssm->plist), plist_name))
+		if (ssm->plist && strmatch(ssm->plist->obj.name, plist_name))
 			return PIM_SSM_ERR_DUP;
 		change = 1;
 	} else if (ssm->plist) {
 		change = 1;
 	}
-	prefix_list_bind(&ssm->plist, PIM_AFI, plist_name);
+	pim_policy_list_bind(&ssm->plist, plist_name);
 
 	if (change)
 		pim_ssm_range_reevaluate(pim);
@@ -101,7 +87,7 @@ void pim_ssm_init(struct pim_instance *pim)
 void pim_ssm_terminate(struct pim_instance *pim)
 {
 	if (pim->ssm_info) {
-		prefix_list_bind(&pim->ssm_info->plist, PIM_AFI, NULL);
+		pim_policy_list_bind(&pim->ssm_info->plist, NULL);
 		XFREE(MTYPE_PIM_SSM_INFO, pim->ssm_info);
 	}
 }

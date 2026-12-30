@@ -10,8 +10,8 @@
 #include <zebra.h>
 #include "prefix.h"
 #include "vty.h"
-#include "plist.h"
 
+struct policy_config;
 struct policy_prefix_set;
 #include "pim_rpf.h"
 #include "lib/json.h"
@@ -37,7 +37,7 @@ struct rp_info {
 	 * The list of the configuration with the groups it serves, held, also
 	 * while nothing defines it (it serves none then). NULL for none.
 	 */
-	struct prefix_list *plist;
+	struct policy_config *plist;
 	/*
 	 * The ranges that a mapping agent announced for it, in their order: the
 	 * first one that has a group says whether it serves the group. They belong
@@ -56,9 +56,9 @@ void pim_rp_free(struct pim_instance *pim);
 
 /* The RP holds plist (NULL: the RP is for group) itself, as long as it needs it. */
 int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag);
+	       struct policy_config *plist, enum rp_source rp_src_flag);
 int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag);
+	       struct policy_config *plist, enum rp_source rp_src_flag);
 int pim_rp_change(struct pim_instance *pim, pim_addr new_rp_addr,
 		  struct prefix group, enum rp_source rp_src_flag);
 /*

@@ -14,7 +14,6 @@
 #include <lib/stream.h>
 #include <frrevent.h>
 #include <lib/vty.h>
-#include <lib/plist.h>
 #include <lib/lib_errors.h>
 
 #include "pimd.h"

@@ -8,7 +8,6 @@
 
 #include "log.h"
 #include "prefix.h"
-#include "plist.h"
 #include "policy_config.h"
 
 #include "pimd.h"
@@ -289,12 +288,6 @@ bool pim_is_register_accepted(const struct pim_instance *pim, pim_addr source)
 
 bool pim_is_spt_immediate(const struct pim_instance *pim, pim_addr group)
 {
-	struct prefix grp;
-
-	if (pim->spt.switchover == PIM_SPT_IMMEDIATE)
-		return true;
-	if (!pim->spt.plist)
-		return false;
-	pim_addr_to_prefix(&grp, group);
-	return prefix_list_apply_ext(pim->spt.plist, NULL, &grp, true) == PREFIX_DENY;
+	return pim->spt.switchover == PIM_SPT_IMMEDIATE ||
+	       (pim->spt.plist && !pim_policy_list_covers(pim->spt.plist, group));
 }

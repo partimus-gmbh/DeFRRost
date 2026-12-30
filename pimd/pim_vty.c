@@ -11,8 +11,6 @@
 #include "prefix.h"
 #include "vty.h"
 #include "vrf.h"
-#include "plist.h"
-#include "plist_int.h"
 #include "filter.h"
 #include "policy_chain.h"
 #include "policy_config.h"
@@ -272,7 +270,7 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 		++writes;
 	}
 	if (ssm->plist) {
-		vty_out(vty, " ssm prefix-list %s\n", prefix_list_name(ssm->plist));
+		vty_out(vty, " ssm prefix-list %s\n", ssm->plist->obj.name);
 		++writes;
 	}
 	if (dm->plist) {
@@ -286,7 +284,7 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 	if (pim->spt.switchover == PIM_SPT_INFINITY) {
 		if (pim->spt.plist)
 			vty_out(vty, " spt-switchover infinity-and-beyond prefix-list %s\n",
-				prefix_list_name(pim->spt.plist));
+				pim->spt.plist->obj.name);
 		else
 			vty_out(vty, " spt-switchover infinity-and-beyond\n");
 		++writes;
