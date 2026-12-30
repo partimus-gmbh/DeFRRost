@@ -2236,10 +2236,11 @@ the device is up again, also when the other node goes. With
 both families. zebra sees the flag also while the device is protodown.
 
 A vrrpd that is told to end waits until zebra has closed its devices and sends
-priority 0 then, at most 3 s. While zebra is down the kernel keeps what zebra put
-there, and a master goes on until the next zebra closes its devices: a restart of
-zebra on the master gives the role away once, and this node returns by its priority
-and ``preempt``. The restart on the master is no hitless one. When vrrpd is killed or
+priority 0 then, at most 3 s. A zebra that is told to end does the same
+(:ref:`evpn-irb-vrrp-stop`): a restart of zebra on the master gives the role away once,
+and this node returns by its priority and ``preempt``. The restart on the master is no
+hitless one. While zebra is down the kernel keeps what zebra put there, so the master
+goes on when zebra is killed, until the next zebra closes its devices. When vrrpd is killed or
 hangs, zebra closes its devices, after two and a half intervals without an
 advertisement and never before one second.
 
@@ -2405,20 +2406,24 @@ ports has to store it, for the ``shutdown`` at these ports (:ref:`evpn-mh-stop`)
 set and store the old priority by hand after the start, when the ports are up
 again.
 
-Without that:
+Without that, hosts lose about 0.6 seconds, once, with the default priority and
+``advertisement-interval``: that is how long the other node waits behind the final
+advertisement (priority 0). It is the same when all of FRR is stopped, zebra alone
+or vrrpd alone.
 
-- When all of FRR is stopped, hosts lose about 0.6 seconds until the other node
-  serves them. The device of the set often stays up at this node until zebra runs
-  again and has its configuration. It routes nothing, zebra leaves a drop filter
-  there, but it answers ARP requests and neighbor solicitations beside the new
-  master. A switch that both nodes are connected to takes the MAC of the gateway
-  to this node then, until the next advertisement of the master. So each host
-  that is new on that segment costs all hosts on it up to 1 second, and in IPv6
-  up to three more gaps of that length. A host that knows the gateway already
-  asks it alone, and that costs nothing.
-- When zebra alone is restarted, no node serves the set for 1.6 to 4.5 seconds,
-  and for as long as zebra is away if that is longer.
-- When vrrpd alone is stopped, hosts lose about 0.6 seconds, once.
+zebra goes through these steps when it is told to end:
+
+#. It closes the ports of single-active Ethernet segments (:ref:`evpn-mh-stop`).
+#. It takes no configuration any more, and closes the devices of the virtual
+   routers. vrrpd sends priority 0 for each one that is closed. This takes some
+   milliseconds, and 3 seconds at most: with a vrrpd that hangs, or a kernel that
+   does not answer, zebra goes on then, and logs a device that is not closed.
+#. It ends the sessions of the other daemons and takes its routes out of the
+   kernel. With ``-r`` they stay, also those of a daemon that ended while zebra
+   still waited.
+
+A second signal changes nothing of that. The devices stay closed until zebra runs
+again and vrrpd has won the election.
 
 A host that reaches this node alone has no gateway until FRR runs again.
 
