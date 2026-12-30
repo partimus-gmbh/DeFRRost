@@ -154,7 +154,7 @@ FRR_DAEMON_INFO(ospfd, OSPF,
 	.vty_port = OSPF_VTY_PORT,
 	.proghelp = "Implementation of the OSPFv2 routing protocol.",
 
-	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	/* the policies and the access-lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
 
 	.signals = ospf_signals,

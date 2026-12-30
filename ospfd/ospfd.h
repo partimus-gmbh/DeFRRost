@@ -772,8 +772,6 @@ extern void ospf_area_del_if(struct ospf_area *oa, struct ospf_interface *oi);
 extern void ospf_interface_area_set(struct ospf *ospf, struct interface *ifp);
 extern void ospf_interface_area_unset(struct ospf *ospf, struct interface *ifp);
 
-extern void ospf_route_map_init(void);
-
 extern void ospf_master_init(struct event_loop *master);
 extern void ospf_vrf_init(void);
 extern void ospf_vrf_terminate(void);

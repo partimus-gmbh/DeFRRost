@@ -61,25 +61,6 @@ struct external_info {
 	bool nssa_range;
 };
 
-/*
- * What a walk over one of ospfd's route-maps reads and what it writes. The
- * caller makes it for one walk, takes the values and the tag after an accept
- * and drops them after a deny, which can follow a set of an earlier entry.
- * ROUTEMAP_METRIC() and ROUTEMAP_METRIC_TYPE() are for it as well.
- */
-struct ospf_route_map_object {
-	const struct external_info *ei;
-
-	struct route_map_set_values route_map_set;
-
-	/* The tag that a clause matches, until one sets another. */
-	route_tag_t tag;
-
-	/* The bounds of the metric. */
-	uint32_t min_metric;
-	uint32_t max_metric;
-};
-
 #define OSPF_EXTL_AGGR_DEFAULT_DELAY 5
 
 #define OSPF_EXTERNAL_RT_COUNT(aggr)                                           \
