@@ -326,6 +326,20 @@ static uint32_t updgrp_chain_key(const struct bgp_rmap *bind, uint32_t key)
 	return bind->chain ? jhash_1word(policy_chain_hash(bind->chain, SEED1), key) : key;
 }
 
+/*
+ * The peers that must have an update group each: those that are not told the
+ * routes that came from them, those with a maximum-prefix-out, those with
+ * graceful shutdown, and those that send us an ORF.
+ */
+static bool updgrp_is_alone(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return !bgp_peer_told_back(peer, afi, safi) ||
+	       CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) ||
+	       CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN) ||
+	       (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) &&
+		CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV));
+}
+
 static unsigned int updgrp_hash_key_make(const void *p)
 {
 	const struct update_group *updgrp;
@@ -368,13 +382,7 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	key = jhash_1word(peer->addpath_paths_limit[afi][safi].receive, key);
 	key = jhash_1word(peer->addpath_paths_limit[afi][safi].send, key);
 	key = jhash_1word((peer->cap & PEER_UPDGRP_CAP_FLAGS), key);
-	key = jhash_1word((peer->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS),
-			  key);
-	/* A peer sending ORF to us must get its own update-group. */
-	if (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV)
-	    && CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV))
-		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2),
-				  key);
+	key = jhash_1word((peer->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS), key);
 	key = jhash_1word(peer->v_routeadv, key);
 	key = jhash_1word(peer->change_local_as, key);
 	key = jhash_1word(peer->max_packet_size, key);
@@ -425,18 +433,9 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	 * link-local address: the peers of a group agree on it.
 	 */
 	key = jhash_1word(updgrp_nexthop_encoding(peer, afi, safi), key);
-	/*
-	 * There are certain peers that must get their own update-group:
-	 * - those that are not told the routes that came from them
-	 * - maximum-prefix-out is set
-	 */
-	if (!bgp_peer_told_back(peer, afi, safi) ||
-	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT))
-		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2),
-				  key);
-
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN))
-		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED3), key);
+	/* by the host, which conf_copy() copies: updgrp_hash_cmp() asks the same */
+	if (updgrp_is_alone(peer, afi, safi))
+		key = jhash_1word(jhash(peer->host, strlen(peer->host), SEED2), key);
 
 	/*
 	 * Multiple sessions with the same neighbor should get their own
@@ -614,12 +613,9 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	    != (pe2->af_cap[afi][safi] & PEER_UPDGRP_AF_CAP_FLAGS))
 		return false;
 
-	/* A peer sending ORF to us cannot share an update-group. */
-	if (((CHECK_FLAG(pe1->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV)
-	      && CHECK_FLAG(pe1->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV))
-	     || (CHECK_FLAG(pe2->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV)
-		 && CHECK_FLAG(pe2->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV)))
-	    && !sockunion_same(&pe1->connection->su, &pe2->connection->su))
+	/* a hash that two neighbors have in common does not make them one */
+	if (updgrp_is_alone(pe1, afi, safi) != updgrp_is_alone(pe2, afi, safi) ||
+	    (updgrp_is_alone(pe1, afi, safi) && !strmatch(pe1->host, pe2->host)))
 		return false;
 
 	if (pe1->v_routeadv != pe2->v_routeadv)
@@ -670,10 +666,6 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 		return false;
 
 	if (updgrp_nexthop_encoding(pe1, afi, safi) != updgrp_nexthop_encoding(pe2, afi, safi))
-		return false;
-
-	if ((!bgp_peer_told_back(pe1, afi, safi) || !bgp_peer_told_back(pe2, afi, safi)) &&
-	    !sockunion_same(&pe1->connection->su, &pe2->connection->su))
 		return false;
 
 	if (afi == AFI_IP6 &&
