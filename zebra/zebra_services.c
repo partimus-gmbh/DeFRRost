@@ -1606,8 +1606,11 @@ static void zsvc_vrrp_configure(void)
 	if (!zrouter.mgmt_config_ready)
 		return;
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
-		if (!vpls->vrrp_sets)
+		if (!vpls->vrrp_sets) {
+			/* where the next set is follows from its own SVI */
+			memset(&vpls->vrrp_at, 0, sizeof(vpls->vrrp_at));
 			continue;
+		}
 		if (zsvc_vrrp_place(vpls)) {
 			*darr_append(at) = vpls;
 			continue;
