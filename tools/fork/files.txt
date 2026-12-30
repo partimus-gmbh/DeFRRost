@@ -845,6 +845,7 @@ tests/mgmtd/test_mgmt_load.c
 tests/mgmtd/test_mgmt_load_run.c
 tests/mgmtd/test_mgmt_mdcli_root_list.c
 tests/mgmtd/test_mgmt_owner.c
+tests/mgmtd/test_mgmt_policy_bindings.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/ospf6d/test_lsa_type.c
