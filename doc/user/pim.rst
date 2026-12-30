@@ -95,6 +95,8 @@ PIM Routers
    protocol and performs discovery by default. This command will disable the
    AutoRP discovery protocol. Any RP information previously learned via AutoRP
    is removed immediately from the running configuration.
+   When AutoRP announces an RP with one group range and this range is configured
+   for another RP, the configured RP stays.
    All routers in the PIM network must agree on the network RP information, so
    all routers in the network should have AutoRP either enabled or disabled.
    Use ``autorp discovery`` to re-enable AutoRP discovery. This command is
