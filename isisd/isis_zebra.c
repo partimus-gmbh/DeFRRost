@@ -528,7 +528,8 @@ static int isis_zebra_read(ZAPI_CALLBACK_ARGS)
 	if (api.prefix.prefixlen == 0
 	    && api.src_prefix.prefixlen == 0
 	    && api.type == PROTO_TYPE) {
-		cmd = ZEBRA_REDISTRIBUTE_ROUTE_DEL;
+		isis_redist_default_learned(isis, &api.prefix);
+		return 0;
 	}
 
 	if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)

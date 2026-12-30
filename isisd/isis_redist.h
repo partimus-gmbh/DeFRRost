@@ -46,6 +46,12 @@ void isis_redist_add(struct isis *isis, int type, struct prefix *p,
 		     uint32_t metric, route_tag_t tag, uint16_t instance);
 void isis_redist_delete(struct isis *isis, int type, struct prefix *p,
 			struct prefix_ipv6 *src_p, uint16_t tableid);
+/*
+ * The default route of the table is one that IS-IS brought there: it has none to
+ * announce. zebra does not say that the one before it is gone, whatever its
+ * source was.
+ */
+void isis_redist_default_learned(struct isis *isis, struct prefix *p);
 int isis_redist_config_write(struct vty *vty, struct isis_area *area,
 			     int family);
 void isis_redist_init(void);

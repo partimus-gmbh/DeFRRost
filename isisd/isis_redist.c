@@ -386,6 +386,12 @@ void isis_redist_delete(struct isis *isis, int type, struct prefix *p,
 	route_unlock_node(ei_node);
 }
 
+void isis_redist_default_learned(struct isis *isis, struct prefix *p)
+{
+	/* what "default-information originate always" announces without a table's */
+	isis_redist_add(isis, DEFAULT_ROUTE, p, NULL, 254, MAX_WIDE_PATH_METRIC, 0, 0);
+}
+
 void isis_redist_free(struct isis *isis)
 {
 	struct route_node *rn;
