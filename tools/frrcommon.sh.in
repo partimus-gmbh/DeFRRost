@@ -26,6 +26,9 @@ C_PATH="@e_frr_sysconfdir@${suffix}" # /etc/frr
 V_PATH="@e_frr_runstatedir@${suffix}" # /var/run/frr
 B_PATH="@e_bindir@"
 VTYSH="@e_vtysh_bin@" # /usr/bin/vtysh
+# how long a stop of all, and a start or a restart, wait for another script, in s
+LOCK_WAIT_STOP=10
+LOCK_WAIT_START=60
 FRR_USER="@enable_user@" # frr
 FRR_GROUP="@enable_group@" # frr
 FRR_VTY_GROUP="@enable_vty_group@" # frrvty
@@ -134,6 +137,40 @@ daemon_list() {
 }
 
 #
+# one script at a time
+#
+
+# The time since the boot, in 1/100 s
+uptime_now() {
+	local up
+	read -r up _ < /proc/uptime && echo $((10#${up/./}))
+}
+
+# A daemon that is started beside a stop of all outlives it, and two scripts that work on the
+# ports of a dead zebra undo what the other one has done. So one that works on all daemons is
+# alone (-x), and those that work on one daemon each are beside each other (-s). The lock is on
+# the run directory itself, as descriptor 9, and ends with the script. It waits $2 s at most.
+daemons_lock() {
+	local until
+	command -v flock > /dev/null 2>&1 && { exec 9< "$V_PATH"; } 2> /dev/null || return 0
+	until=$(($(uptime_now) + 100 * $2))
+	until flock "$1" -n 9; do
+		[ "$(uptime_now)" -lt $until ] || return 1
+		sleep .1
+	done
+}
+
+daemons_unlock() {
+	exec 9<&-
+}
+
+run_dir_prep() {
+	test -d "$V_PATH" && return
+	install -g "$FRR_GROUP" -o "$FRR_USER" -m "$FRR_CONFIG_MODE" -d "$V_PATH"
+	chmod gu+x "${V_PATH}"
+}
+
+#
 # individual daemon management
 #
 
@@ -203,10 +240,7 @@ daemon_start() {
 	[ "$daemon_max_fds" != "" ] && ulimit -n "$daemon_max_fds" > /dev/null 2> /dev/null
 	profile_check || return 1
 	daemon_prep "$daemon" "$inst" || return 1
-	if test ! -d "$V_PATH"; then
-		install -g "$FRR_GROUP" -o "$FRR_USER" -m "$FRR_CONFIG_MODE" -d "$V_PATH"
-		chmod gu+x "${V_PATH}"
-	fi
+	run_dir_prep
 
 	eval wrap="\$${daemon}_wrap"
 	bin="$D_PATH/$daemon"
@@ -220,7 +254,8 @@ daemon_start() {
 	fi
 
 	log_success_msg "Starting $daemon with command: '$cmd'"
-	if eval "$cmd"; then
+	# the daemon would hold the lock for as long as it runs
+	if eval "$cmd" 9<&-; then
 		log_success_msg "Started $dmninst"
 		if $all; then
 			debug "Skipping startup of vtysh until all have started"
@@ -297,6 +332,14 @@ daemon_of() {
 	proc_runs "$pid" "$began" && return 0
 	fail="nobody can say which process pid $pid is"
 	return 2
+}
+
+# Pidfile $1 of the daemon that had the number $2 and has ended. One that somebody has started
+# meanwhile has written its own number there.
+pidfile_end() {
+	local pid began fail
+	daemon_of "$1"
+	[ $? -eq 1 ] && [ "$pid" = "$2" ] && rm -f "$1"
 }
 
 # zebra closes the ports of its single-active Ethernet segments before it ends.
@@ -514,7 +557,7 @@ daemon_stop() {
 		return $left
 	else
 		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
-		rm -f "$pidfile"
+		pidfile_end "$pidfile" "$pid"
 		$closes && ! $closed && { evpn_ports_close || left=3; }
 		return $left
 	fi
@@ -559,12 +602,46 @@ all_start() {
 	vtysh_b
 }
 
-# 1: a port may still be open, zebra left it open or still runs with it
+# The daemons that have a pidfile, configured or not, as an instance that was taken out of the
+# configuration while it ran
+pidfile_list() {
+	local file name
+	for file in "$V_PATH"/*.pid; do
+		name="${file##*/}"
+		name="${name%.pid}"
+		case " $DAEMONS " in *" ${name%%-*} "*) echo "$name" ;; esac
+	done
+}
+
+# False: a daemon runs, or nobody can say whether it does. A stop that somebody else undoes at
+# the same time is none.
+all_ended() {
+	local name pid began fail runs=0
+	for name in $(pidfile_list); do
+		daemon_of "$V_PATH/$name.pid"
+		case $? in
+		0) log_failure_msg "$name runs, pid $pid" ;;
+		1) continue ;;
+		*) log_failure_msg "$name can still run: $fail" ;;
+		esac
+		runs=1
+	done
+	return $runs
+}
+
+# 1: a port may still be open, zebra left it open or still runs with it, or a daemon that had
+# to end runs
 all_stop() {
 	local pids reversed open=0
 
 	daemon_list enabled_daemons disabled_daemons
-	[ "$1" = "--reallyall" ] && enabled_daemons="$enabled_daemons $disabled_daemons"
+	if [ "$1" = "--reallyall" ]; then
+		enabled_daemons="$enabled_daemons $disabled_daemons"
+		for dmninst in $(pidfile_list); do
+			case " $enabled_daemons " in *" $dmninst "*) continue ;; esac
+			enabled_daemons="$enabled_daemons $dmninst"
+		done
+	fi
 
 	reversed=""
 	for dmninst in $enabled_daemons; do
@@ -580,7 +657,18 @@ all_stop() {
 		# the process that stopped it could not say it here itself
 		[ $? -eq 3 ] && still_running=1 open=1
 	done
+	[ "$1" != "--reallyall" ] || all_ended || still_running=1 open=1
 	return $open
+}
+
+# What the init script stops. watchfrr goes first and takes its commands along. One of a
+# watchfrr that was killed goes on, and is waited for.
+stop_frr() {
+	daemon_stop watchfrr
+	daemons_lock -x $LOCK_WAIT_STOP ||
+		log_warning_msg "Another script is still at work on the daemons, they are stopped beside it"
+	all_stop --reallyall
+	daemons_unlock
 }
 
 all_status() {
@@ -640,7 +728,7 @@ fi
 #
 
 frrcommon_main() {
-	local cmd
+	local cmd lock=-s
 
 	debug "frrcommon_main" "$@"
 
@@ -649,6 +737,21 @@ frrcommon_main() {
 
 	case "$cmd" in
 	start|restart) profile_check || return 1;;
+	esac
+
+	[ "$1" = "all" ] || [ -z "$1" ] && lock=-x
+	case "$cmd" in
+	start|restart)
+		run_dir_prep
+		daemons_lock $lock $LOCK_WAIT_START || {
+			log_failure_msg "Cannot $cmd ${1:-all}: another script is still at work on the daemons"
+			return 1
+		}
+		;;
+	stop)
+		daemons_lock $lock $LOCK_WAIT_STOP ||
+			log_warning_msg "Another script is still at work on the daemons, ${1:-all} is stopped beside it"
+		;;
 	esac
 
 	if [ "$1" = "all" ] || [ -z "$1" ]; then
