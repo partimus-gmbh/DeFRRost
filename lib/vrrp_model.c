@@ -228,6 +228,19 @@ static void group_mac(const struct lyd_node *group, bool ipv6, struct ethaddr *m
 	};
 }
 
+void vrrp_group_shape(const struct lyd_node *group, struct vrrp_shape *shape)
+{
+	*shape = (struct vrrp_shape){
+		.vrid = yang_dnode_get_uint8(group, "group-id"),
+		.ipv4 = yang_dnode_exists(group, "ipv4/address"),
+		.ipv6 = yang_dnode_exists(group, "ipv6/link-local"),
+		.ipv4_over_ipv6 =
+			strmatch(yang_dnode_get_string(group, "ipv4/advertisement-family"), "ipv6"),
+	};
+	group_mac(group, false, &shape->mac4);
+	group_mac(group, true, &shape->mac6);
+}
+
 struct group_addresses {
 	struct vrrp_use **uses;
 	uint32_t user;
@@ -251,16 +264,9 @@ static void group_uses(const struct lyd_node *group, uint32_t user, struct vrrp_
 		.user = user,
 		.interface = yang_dnode_get_string(group, "interface"),
 	};
-	struct vrrp_shape shape = {
-		.vrid = yang_dnode_get_uint8(group, "group-id"),
-		.ipv4 = yang_dnode_exists(group, "ipv4/address"),
-		.ipv6 = yang_dnode_exists(group, "ipv6/link-local"),
-		.ipv4_over_ipv6 =
-			strmatch(yang_dnode_get_string(group, "ipv4/advertisement-family"), "ipv6"),
-	};
+	struct vrrp_shape shape;
 
-	group_mac(group, false, &shape.mac4);
-	group_mac(group, true, &shape.mac6);
+	vrrp_group_shape(group, &shape);
 	vrrp_uses_add_shape(uses, user, to.interface, &shape);
 	yang_dnode_iterate(group_address, &to, group, "ipv4/address/ip");
 	yang_dnode_iterate(group_address, &to, group, "ipv6/link-local");

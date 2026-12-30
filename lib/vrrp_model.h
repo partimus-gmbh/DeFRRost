@@ -67,6 +67,9 @@ struct vrrp_wait {
 	struct vrrp_use use;
 };
 
+/* The shape of an entry of /frr-vrrp:vrrp/group. */
+extern void vrrp_group_shape(const struct lyd_node *group, struct vrrp_shape *shape);
+
 /* Append to the darr uses what a user of this shape has beside its addresses. */
 extern void vrrp_uses_add_shape(struct vrrp_use **uses, uint32_t user, const char *interface,
 				const struct vrrp_shape *shape);
