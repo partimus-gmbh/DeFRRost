@@ -2138,6 +2138,33 @@ def test_the_entries_of_the_routes_with_the_same_fields():
     ]
 
 
+@pytest.mark.parametrize(
+    "use, says",
+    [
+        ({}, "Policies and lists are the tree below."),
+        (
+            {VRF: [{"name": "default", "frr-zebra:zebra": {"router-id": "192.0.2.1"}}]},
+            "Policies and lists are the tree below.",
+        ),
+        (bound(), "BGP is the tree below (bgpd --model)."),
+    ],
+    ids=["policies alone", "beside zebra", "beside BGP"],
+)
+def test_what_the_comment_in_front_of_the_section_says(use, says):
+    "The comment of the old file goes, and a second pass finds the new one."
+    text = "hostname r1\n%s%s\n%s\n" % (
+        conffile.POLICY_NOTE,
+        conffile.DIVIDER,
+        json.dumps(merged(a_map(entry()), use)),
+    )
+    new, _ = topolicy.convert_text(text)
+    comments = [line for line in new.splitlines() if "tree below" in line]
+    assert comments == ["! " + says]
+    head, doc = conffile.split_section(new)
+    assert "tree below" not in head
+    assert conffile.with_section(head, doc) == new
+
+
 def test_a_policy_that_a_commit_would_refuse(monkeypatch):
     "The last step asks for each policy where it is bound, whatever made it."
     data = a_map(entry(sets=[LABEL5]))
