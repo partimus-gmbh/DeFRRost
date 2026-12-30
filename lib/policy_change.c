@@ -30,40 +30,59 @@ static struct lyd_node *policy_in_tree(const struct lyd_node *tree, const struct
 	return match;
 }
 
-bool policy_change_get(const struct nb_config_cb *cb, const struct lyd_node *tree,
-		       const char *module, struct policy_change *change)
+/* What went, by the operation or below a node that went: cb has the node of the old tree. */
+static bool is_deletion(const struct nb_config_cb *cb)
 {
-	const struct lyd_node *node, *policy = NULL, *entry = NULL;
-	struct lyd_node *match = NULL;
+	return cb->operation == NB_CB_DESTROY || cb->deleted;
+}
 
+/*
+ * The policy that cb changes, false for none of module. entry is what cb has
+ * directly below it, or above its node on the way there, NULL for none.
+ */
+static bool policy_of(const struct nb_config_cb *cb, const struct lyd_node *tree,
+		      const char *module, struct policy_change *change,
+		      const struct lyd_node **entry)
+{
+	const struct lyd_node *node, *policy = NULL;
+
+	*entry = NULL;
 	if (!cb->dnode)
 		return false;
 	for (node = cb->dnode; lyd_parent(node); node = lyd_parent(node)) {
-		entry = policy;
+		*entry = policy;
 		policy = node;
 	}
 	if (!policy || policy->schema->nodetype != LYS_LIST ||
 	    strcmp(policy->schema->module->name, module))
 		return false;
-	if (entry && strcmp(entry->schema->name, "entry"))
-		entry = NULL;
-
-	*change = (struct policy_change){ .policy = policy, .sequence = -1, .entry = entry };
-	/* a change that deletes a node gives the node of the old tree */
-	if (cb->operation == NB_CB_DESTROY || cb->deleted) {
+	*change = (struct policy_change){ .policy = policy, .sequence = -1 };
+	if (is_deletion(cb)) {
 		change->policy = policy_in_tree(tree, policy);
-		if (!change->policy) {
+		change->gone = !change->policy;
+		if (change->gone)
 			change->policy = policy;
-			change->gone = true;
-			change->entry = NULL;
-			return true;
-		}
-		if (entry && lyd_find_sibling_first(lyd_child(change->policy), entry, &match))
+	}
+	return true;
+}
+
+bool policy_change_get(const struct nb_config_cb *cb, const struct lyd_node *tree,
+		       const char *module, struct policy_change *change)
+{
+	const struct lyd_node *entry;
+	struct lyd_node *match = NULL;
+
+	if (!policy_of(cb, tree, module, change, &entry))
+		return false;
+	if (change->gone || !entry || strcmp(entry->schema->name, "entry"))
+		return true;
+	change->entry = entry;
+	if (is_deletion(cb)) {
+		if (lyd_find_sibling_first(lyd_child(change->policy), entry, &match))
 			match = NULL;
 		change->entry = match;
 	}
-	if (entry)
-		change->sequence = strtoul(yang_dnode_get_string(entry, "sequence"), NULL, 10);
+	change->sequence = strtoul(yang_dnode_get_string(entry, "sequence"), NULL, 10);
 	return true;
 }
 
@@ -76,21 +95,11 @@ static int policy_change_cmp(const void *a, const void *b)
 	return numcmp(one->sequence, two->sequence);
 }
 
-struct policy_change *policy_changes_gather(const struct nb_config_cbs *changes,
-					    const struct lyd_node *tree, const char *module)
+/* Each change once, in the order of the comparison. NULL for none. */
+static struct policy_change *changes_sorted(struct policy_change *all)
 {
-	struct policy_change *all = NULL, change;
-	struct nb_config_cb *cb;
 	size_t from, to = 0;
 
-	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
-		if (cb->same_value || !policy_change_get(cb, tree, module, &change))
-			continue;
-		/* the leaves of an entry follow each other */
-		if (darr_len(all) && !policy_change_cmp(darr_last(all), &change))
-			continue;
-		*darr_append(all) = change;
-	}
 	if (!all)
 		return NULL;
 	qsort(all, darr_len(all), sizeof(*all), policy_change_cmp);
@@ -101,10 +110,38 @@ struct policy_change *policy_changes_gather(const struct nb_config_cbs *changes,
 	return all;
 }
 
+/* The leaves of an entry follow each other: a change like the last one is left out. */
+static void changes_add(struct policy_change **all, const struct policy_change *change)
+{
+	if (!darr_len(*all) || policy_change_cmp(darr_last(*all), change))
+		*darr_append(*all) = *change;
+}
+
+struct policy_change *policy_changes_gather(const struct nb_config_cbs *changes,
+					    const struct lyd_node *tree, const char *module)
+{
+	struct policy_change *all = NULL, change;
+	struct nb_config_cb *cb;
+
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
+		if (!cb->same_value && policy_change_get(cb, tree, module, &change))
+			changes_add(&all, &change);
+	return changes_sorted(all);
+}
+
 struct policy_change *policy_names_gather(const struct nb_config_cbs *changes,
 					  const struct lyd_node *tree, const char *module)
 {
-	return NULL;
+	struct policy_change *all = NULL, change;
+	const struct lyd_node *below;
+	struct nb_config_cb *cb;
+
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
+		if (!cb->same_value && cb->dnode &&
+		    !strmatch(cb->dnode->schema->name, "description") &&
+		    policy_of(cb, tree, module, &change, &below))
+			changes_add(&all, &change);
+	return changes_sorted(all);
 }
 
 size_t policy_changes_end(const struct policy_change *changes, size_t from)

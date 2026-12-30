@@ -248,9 +248,30 @@ void policy_body_free(struct policy_body *body)
 	XFREE(MTYPE_POLICY_STATEMENT, body);
 }
 
+static void entry_read(const struct policy_body *body, const struct entry *entry,
+		       const struct policy_body_reader *reader, void *arg)
+{
+	uint32_t i;
+
+	if (reader->entry)
+		reader->entry(arg, entry->name, entry->type, entry->families, entry->broken);
+	for (i = entry->conditions; reader->condition && i < entry->conditions_end; i++)
+		reader->condition(arg, body->conditions[i].type, body->conditions[i].value);
+	if (reader->call && entry->called)
+		reader->call(arg, entry->called);
+	for (i = entry->actions; reader->action && i < entry->actions_end; i++)
+		reader->action(arg, body->actions[i].type, body->actions[i].value);
+}
+
 void policy_body_read(const struct policy_body *body, const struct policy_body_reader *reader,
 		      void *arg)
 {
+	const struct entry *entry;
+
+	darr_foreach_p (body->entries, entry)
+		entry_read(body, entry, reader, arg);
+	if (body->has_fallback)
+		entry_read(body, &body->fallback, reader, arg);
 }
 
 /* Until the answers are made the safe one is yes: a called statement works on a copy. */
