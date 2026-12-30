@@ -4,8 +4,8 @@
  *
  * These bindings have a state that was made from their list and follows it: the
  * groups of an RP, the SSM range, the range of dense mode, the groups that stay
- * on the shared tree, the addresses of an RPF lookup mode, and the groups that a
- * candidate RP announces. The other lists and the policies of the filters are
+ * on the shared tree, the addresses of an RPF lookup mode, the groups that a
+ * candidate RP announces, and those that have an embedded RP. The other lists and the policies of the filters are
  * asked for each packet, and what they refuse from then on ages out.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -82,6 +82,9 @@ static void pim_policy_step(void)
 #if PIM_IPV == 4
 		if (candidate_touched(pim))
 			pim_autorp_new_announcement(pim);
+#else
+		if (touched(pim->embedded_rp.group_list))
+			pim_embedded_rp_reevaluate(pim);
 #endif
 	}
 }

@@ -116,6 +116,12 @@ bool pim_embedded_rp_extract(const pim_addr *group, pim_addr *rp) __attribute__(
 void pim_embedded_rp_new(struct pim_instance *pim, const pim_addr *group, const pim_addr *rp)
 	__attribute__((nonnull(1, 2, 3)));
 
+/**
+ * Which groups can have an embedded RP has changed: RPs that are not wanted any
+ * more go, and the groups that are there learn theirs, up to the maximum.
+ */
+void pim_embedded_rp_reevaluate(struct pim_instance *pim) __attribute__((nonnull(1)));
+
 /** Remove and free allocated embedded RP. */
 void pim_embedded_rp_delete(struct pim_instance *pim, const pim_addr *group)
 	__attribute__((nonnull(1, 2)));

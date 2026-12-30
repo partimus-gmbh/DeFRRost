@@ -29,10 +29,10 @@
 #include "pimd/pim_ssm.h"
 #include "pimd/pim_upstream.h"
 
-enum effect { RP, SSM, DENSE, SPT, LOOKUP, CANDIDATE, EFFECTS };
+enum effect { RP, SSM, DENSE, SPT, LOOKUP, CANDIDATE, EMBEDDED, EFFECTS };
 
-static const char *const effect_names[] = { "RP",  "SSM",	 "dense mode",
-					    "SPT", "RPF lookup", "candidate" };
+static const char *const effect_names[] = { "RP",	  "SSM",       "dense mode", "SPT",
+					    "RPF lookup", "candidate", "embedded RP" };
 
 static struct pim_instance pims[2];
 static unsigned int counted[2][EFFECTS];
@@ -80,6 +80,13 @@ void pim_autorp_new_announcement(struct pim_instance *pim)
 	count(pim, CANDIDATE);
 }
 
+#if PIM_IPV == 6
+void pim_embedded_rp_reevaluate(struct pim_instance *pim)
+{
+	count(pim, EMBEDDED);
+}
+#endif
+
 #define DO(effect) (1U << (effect))
 
 /* The effects since the last question are those of each instance, once each and no other. */
@@ -89,7 +96,8 @@ static void check(const char *what, unsigned int first, unsigned int second)
 	bool ok;
 
 	for (unsigned int i = 0; i < EFFECTS; i++) {
-		if (i == CANDIDATE && PIM_IPV == 6)
+		/* a daemon has one of these two */
+		if (i == (PIM_IPV == 6 ? CANDIDATE : EMBEDDED))
 			continue;
 		expected[0][i] = !!(first & DO(i));
 		expected[1][i] = !!(second & DO(i));
@@ -217,6 +225,9 @@ static void instances_start(void)
 	bind_list(&dm[1].plist, "DENSE");
 	bind_list(&pims[1].spt.plist, "SPT");
 	bind_list(&lookup_lists[0], "LOOKUP");
+#if PIM_IPV == 6
+	bind_list(&pims[1].embedded_rp.group_list, "EMBEDDED");
+#endif
 #if PIM_IPV == 4
 	for (unsigned int i = 0; i < 2; i++)
 		pim_autorp_rp_init(&autorps[i].candidate_rp_list);
@@ -240,6 +251,9 @@ static void instances_finish(void)
 		bind_list(&pims[i].dm_info->plist, NULL);
 		bind_list(&pims[i].spt.plist, NULL);
 		bind_list(&lookup_lists[i], NULL);
+#if PIM_IPV == 6
+		bind_list(&pims[i].embedded_rp.group_list, NULL);
+#endif
 		pims[i].vrf->info = NULL;
 	}
 }
@@ -260,6 +274,8 @@ static void binding_cases(void)
 	check("the list of a lookup mode is asked again once", DO(LOOKUP), 0);
 	change("CANDIDATE-1", NULL);
 	check("the list of a candidate RP is announced once", DO(CANDIDATE), 0);
+	change("EMBEDDED", NULL);
+	check("the list of the embedded RPs is asked again once", 0, DO(EMBEDDED));
 	change("NOBODY", NULL);
 	check("a list that nobody names does nothing", 0, 0);
 }
