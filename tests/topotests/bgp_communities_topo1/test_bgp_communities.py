@@ -36,11 +36,10 @@ from lib.common_config import (
     create_static_routes,
     check_address_types,
     step,
-    create_route_maps,
-    create_prefix_lists,
-    create_route_maps,
     required_linux_kernel_version,
+    create_policy,
 )
+from lib.policy_statements import communities, entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -56,6 +55,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 # Global variables
 BGP_CONVERGENCE = False
 ADDR_TYPES = check_address_types()
+EVERY = {"ipv4": "0.0.0.0/0", "ipv6": "::/0"}
 NETWORK = {"ipv4": "2.2.2.2/32", "ipv6": "22:22::2/128"}
 NEXT_HOP_IP = {}
 
@@ -225,46 +225,47 @@ def test_bgp_no_advertise_community_p0(request):
         # Create ip prefix list
         input_dict_2 = {
             "r2": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pf_list_1_{}".format(addr_type): [
-                            {"seqid": 10, "network": "any", "action": "permit"}
-                        ]
-                    }
-                }
-            }
-        }
-        result = create_prefix_lists(tgen, input_dict_2)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
-
-        # Create route map
-        input_dict_3 = {
-            "r2": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {"prefix_lists": "pf_list_1_" + addr_type}
-                            },
-                            "set": {"community": {"num": "no-advertise"}},
-                        }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pf_list_1_{}".format(addr_type),
+                            (EVERY[addr_type], "orlonger"),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_2)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        # Create policy
+        input_dict_3 = {
+            "r2": {
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_" + addr_type},
+                                {"community": {"set": communities("no-advertise")}},
+                            ),
+                        )
+                    ]
+                }
+            }
+        }
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
         step(
-            "Apply route-map RM1 on R2, R2 to R3 BGP neighbor with no"
+            "Apply policy RM1 on R2, R2 to R3 BGP neighbor with no"
             " advertise community"
         )
-        # Configure neighbor for route map
+        # Configure neighbor for policy
         input_dict_4 = {
             "r2": {
                 "bgp": {
@@ -275,12 +276,8 @@ def test_bgp_no_advertise_community_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_1_"
-                                                        + addr_type,
-                                                        "direction": "in",
-                                                    }
+                                                "import-policy": [
+                                                    "rmap_match_pf_1_" + addr_type
                                                 ]
                                             }
                                         }
@@ -319,7 +316,7 @@ def test_bgp_no_advertise_community_p0(request):
         )
 
         step("Remove and Add no advertise community")
-        # Configure neighbor for route map
+        # Configure neighbor for policy
         input_dict_4 = {
             "r2": {
                 "bgp": {
@@ -327,20 +324,7 @@ def test_bgp_no_advertise_community_p0(request):
                         addr_type: {
                             "unicast": {
                                 "neighbor": {
-                                    "r1": {
-                                        "dest_link": {
-                                            "r2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_1_"
-                                                        + addr_type,
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
-                                    }
+                                    "r1": {"dest_link": {"r2": {"import-policy": []}}}
                                 }
                             }
                         }
@@ -356,7 +340,7 @@ def test_bgp_no_advertise_community_p0(request):
         step(
             "After removing no advertise community from BGP neighbor "
             "static and connected router got advertised to R3 and "
-            "removing route-map, verify route using show ip bgp"
+            "removing policy, verify route using show ip bgp"
             " and show ip route"
         )
 
@@ -474,47 +458,48 @@ def test_bgp_no_advertise_community_p0(request):
         # Create ip prefix list
         input_dict_2 = {
             "r2": {
-                "prefix_lists": {
-                    addr_type: {
-                        "pf_list_1_{}".format(addr_type): [
-                            {"seqid": 10, "network": "any", "action": "permit"}
-                        ]
-                    }
-                }
-            }
-        }
-        result = create_prefix_lists(tgen, input_dict_2)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
-
-        # Create route map
-        input_dict_3 = {
-            "r2": {
-                "route_maps": {
-                    "rmap_match_pf_1_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "seq_id": "5",
-                            "match": {
-                                addr_type: {"prefix_lists": "pf_list_1_" + addr_type}
-                            },
-                            "set": {"community": {"num": "no-advertise"}},
-                        }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            "pf_list_1_{}".format(addr_type),
+                            (EVERY[addr_type], "orlonger"),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_3)
+        result = create_policy(tgen, input_dict_2)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        # Create policy
+        input_dict_3 = {
+            "r2": {
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_match_pf_1_{}".format(addr_type),
+                            entry(
+                                5,
+                                {"prefix-list": "pf_list_1_" + addr_type},
+                                {"community": {"set": communities("no-advertise")}},
+                            ),
+                        )
+                    ]
+                }
+            }
+        }
+        result = create_policy(tgen, input_dict_3)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
         step(
-            "Apply route-map RM1 on R2, R2 to R3 BGP neighbor with no"
+            "Apply policy RM1 on R2, R2 to R3 BGP neighbor with no"
             " advertise community"
         )
 
-        # Configure neighbor for route map
+        # Configure neighbor for policy
         input_dict_4 = {
             "r2": {
                 "bgp": {
@@ -525,12 +510,8 @@ def test_bgp_no_advertise_community_p0(request):
                                     "r1": {
                                         "dest_link": {
                                             "r2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_1_"
-                                                        + addr_type,
-                                                        "direction": "in",
-                                                    }
+                                                "import-policy": [
+                                                    "rmap_match_pf_1_" + addr_type
                                                 ]
                                             }
                                         }
@@ -568,7 +549,7 @@ def test_bgp_no_advertise_community_p0(request):
         )
 
         step("Remove and Add no advertise community")
-        # Configure neighbor for route map
+        # Configure neighbor for policy
         input_dict_4 = {
             "r2": {
                 "bgp": {
@@ -576,20 +557,7 @@ def test_bgp_no_advertise_community_p0(request):
                         addr_type: {
                             "unicast": {
                                 "neighbor": {
-                                    "r1": {
-                                        "dest_link": {
-                                            "r2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "rmap_match_pf_1_"
-                                                        + addr_type,
-                                                        "direction": "in",
-                                                        "delete": True,
-                                                    }
-                                                ]
-                                            }
-                                        }
-                                    }
+                                    "r1": {"dest_link": {"r2": {"import-policy": []}}}
                                 }
                             }
                         }

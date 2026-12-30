@@ -47,12 +47,12 @@ from lib.common_config import (
     reset_config_on_routers,
     verify_rib,
     create_static_routes,
-    create_route_maps,
-    create_prefix_lists,
     check_address_types,
     step,
     required_linux_kernel_version,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -481,32 +481,35 @@ def test_bgp_allowas_in_no_of_occurrences_p0(request):
             tc_name, result
         )
 
-    step("Configure a route-map on R1 to prepend AS 4 times.")
+    step("Configure a policy on R1 to prepend AS 4 times.")
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r1": {
-                "route_maps": {
-                    "ASP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {
-                                    "as_num": "200 200 200 200",
-                                    "as_action": "prepend",
-                                }
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {"as-number": 200, "repeat": 4}
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("configure route map in out direction on R1")
-        # Configure neighbor for route map
+        step("configure policy in out direction on R1")
+        # Configure neighbor for policy
         input_dict_7 = {
             "r1": {
                 "bgp": {
@@ -517,13 +520,8 @@ def test_bgp_allowas_in_no_of_occurrences_p0(request):
                                     "r2": {
                                         "dest_link": {
                                             "r1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "ASP_{}".format(addr_type)
                                                 ]
                                             }
                                         }
@@ -674,29 +672,35 @@ def test_bgp_allowas_in_sameastoibgp_p1(request):
             tc_name, result
         )
 
-    step("Configure a route-map on R2 to prepend AS 2 times.")
+    step("Configure a policy on R2 to prepend AS 2 times.")
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r2": {
-                "route_maps": {
-                    "ASP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {"as_num": "200 200", "as_action": "prepend"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {"as-number": 200, "repeat": 2}
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("configure route map in out direction on R2")
-        # Configure neighbor for route map
+        step("configure policy in out direction on R2")
+        # Configure neighbor for policy
         input_dict_7 = {
             "r2": {
                 "bgp": {
@@ -707,13 +711,8 @@ def test_bgp_allowas_in_sameastoibgp_p1(request):
                                     "r3": {
                                         "dest_link": {
                                             "r2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "ASP_{}".format(addr_type)
                                                 ]
                                             }
                                         }
@@ -855,29 +854,35 @@ def test_bgp_allowas_in_sameastoebgp_p1(request):
             tc_name, result
         )
 
-    step("Configure a route-map on R2 to prepend AS 2 times.")
+    step("Configure a policy on R2 to prepend AS 2 times.")
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r2": {
-                "route_maps": {
-                    "ASP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {"as_num": "200 200", "as_action": "prepend"}
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {"as-number": 200, "repeat": 2}
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_4)
+        result = create_policy(tgen, input_dict_4)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("configure route map in out direction on R2")
-        # Configure neighbor for route map
+        step("configure policy in out direction on R2")
+        # Configure neighbor for policy
         input_dict_7 = {
             "r2": {
                 "bgp": {
@@ -888,13 +893,8 @@ def test_bgp_allowas_in_sameastoebgp_p1(request):
                                     "r3": {
                                         "dest_link": {
                                             "r2": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "ASP_{}".format(addr_type)
                                                 ]
                                             }
                                         }
@@ -957,7 +957,7 @@ def test_bgp_allowas_in_sameastoebgp_p1(request):
 
 def test_bgp_allowas_in_route_map_p0(request):
     """
-    Verify that allowas-in route-map permits only matching routes.
+    Verify that allowas-in policy permits only matching routes.
 
     Topology: R1 (AS 200) -> R2 (AS 100) -> R3 (AS 200)
 
@@ -971,18 +971,18 @@ def test_bgp_allowas_in_route_map_p0(request):
       ip prefix-list PL_ALLOWAS_V4 permit 192.0.2.0/24 ge 31 le 32
       ipv6 prefix-list PL_ALLOWAS_V6 permit 2001:db8::/48 ge 127 le 128
       !
-      route-map RM_ALLOWAS_V4 permit 10
+      policy RM_ALLOWAS_V4 permit 10
        match ip address prefix-list PL_ALLOWAS_V4
-      route-map RM_ALLOWAS_V4 deny 20
+      policy RM_ALLOWAS_V4 deny 20
       !
-      route-map RM_ALLOWAS_V6 permit 10
+      policy RM_ALLOWAS_V6 permit 10
        match ipv6 address prefix-list PL_ALLOWAS_V6
-      route-map RM_ALLOWAS_V6 deny 20
+      policy RM_ALLOWAS_V6 deny 20
       !
       address-family ipv4 unicast
-       neighbor R2 allowas-in route-map RM_ALLOWAS_V4 1
+       neighbor R2 allowas-in policy RM_ALLOWAS_V4 1
       address-family ipv6 unicast
-       neighbor R2 allowas-in route-map RM_ALLOWAS_V6 1
+       neighbor R2 allowas-in policy RM_ALLOWAS_V6 1
 
     Expected Results (IPv4):
       ACCEPTED: 192.0.2.128/31, 192.0.2.1/32 (match subnet AND length)
@@ -995,14 +995,14 @@ def test_bgp_allowas_in_route_map_p0(request):
       REJECTED: 2001:db9::1/128 (wrong subnet)
 
     Comparison with standard allowas-in (neighbor R2 allowas-in 1):
-      Without route-map: ALL routes would be accepted
-      With route-map: Only routes matching BOTH subnet AND length accepted
+      Without policy: ALL routes would be accepted
+      With policy: Only routes matching BOTH subnet AND length accepted
 
     Removal test:
-      Remove allowas-in route-map (removes entire allowas-in config)
+      Remove allowas-in policy (removes entire allowas-in config)
       Result: ALL routes rejected (no allowas-in)
 
-    This demonstrates allowas-in can use ANY route-map match criteria
+    This demonstrates allowas-in can use ANY policy match criteria
     (specific prefixes, prefix-lengths, communities, AS-path, etc.)
     for flexible, selective AS-loop prevention.
     """
@@ -1029,7 +1029,7 @@ def test_bgp_allowas_in_route_map_p0(request):
     network_nomatch = {"ipv4": "198.51.100.1/32", "ipv6": "2001:db9::1/128"}
     next_hop = {"ipv4": "Null0", "ipv6": "Null0"}
 
-    # Use separate route-map names for IPv4 and IPv6 to avoid overwriting
+    # Use separate policy names for IPv4 and IPv6 to avoid overwriting
     plist_names = {"ipv4": "PL_ALLOWAS_V4", "ipv6": "PL_ALLOWAS_V6"}
     rmap_names = {"ipv4": "RM_ALLOWAS_V4", "ipv6": "RM_ALLOWAS_V6"}
 
@@ -1101,7 +1101,7 @@ def test_bgp_allowas_in_route_map_p0(request):
             + "Error: {}".format(result)
         )
 
-        step("Configure route-map with prefix-list to match subnet AND length")
+        step("Configure policy with prefix-list to match subnet AND length")
         # Match 192.0.2.0/24 ge 31 le 32 (or 2001:db8::/48 ge 127 le 128 for v6)
         # Accepts /31 and /32 within subnet, rejects /24
         # Demonstrates filtering on BOTH prefix AND length
@@ -1111,61 +1111,51 @@ def test_bgp_allowas_in_route_map_p0(request):
         # Match specific subnet with specific prefix length range
         if addr_type == "ipv4":
             match_subnet = "192.0.2.0/24"
-            min_len = "31"
-            max_len = "32"
+            min_len = 31
+            max_len = 32
         else:
             match_subnet = "2001:db8::/48"
-            min_len = "127"
-            max_len = "128"
+            min_len = 127
+            max_len = 128
 
         input_dict_plist = {
             "r3": {
-                "prefix_lists": {
-                    addr_type: {
-                        plist_name: [
-                            {
-                                "seqid": 5,
-                                "network": match_subnet,
-                                "ge": min_len,
-                                "le": max_len,
-                                "action": "permit",
-                            }
-                        ]
-                    }
-                }
-            }
-        }
-        result = create_prefix_lists(tgen, input_dict_plist)
-        assert result is True, "Testcase {} : Failed \n Error: {}".format(
-            tc_name, result
-        )
-
-        # Create route-map that matches prefix-list
-        input_dict_rmap = {
-            "r3": {
-                "route_maps": {
-                    rmap_name: [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {addr_type: {"prefix_lists": plist_name}},
-                        },
-                        {
-                            "action": "deny",
-                            "seq_id": 20,
-                        },
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            plist_name, (match_subnet, "range", min_len, max_len)
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rmap)
+        result = create_policy(tgen, input_dict_plist)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Configure allowas-in route-map on R3 for R2.")
+        # Create policy that matches prefix-list
+        input_dict_rmap = {
+            "r3": {
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            rmap_name,
+                            entry(10, {"prefix-list": plist_name}),
+                            entry(20, {}, "reject"),
+                        )
+                    ]
+                }
+            }
+        }
+        result = create_policy(tgen, input_dict_rmap)
+        assert result is True, "Testcase {} : Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        step("Configure allowas-in policy on R3 for R2.")
         step("Only routes matching prefix-list should be accepted.")
-        # Api call to enable allowas-in with route-map in bgp process.
+        # Api call to enable allowas-in with policy in bgp process.
         input_dict_allowas = {
             "r3": {
                 "bgp": {
@@ -1177,7 +1167,7 @@ def test_bgp_allowas_in_route_map_p0(request):
                                         "dest_link": {
                                             "r3": {
                                                 "allowas-in": {
-                                                    "route_map": rmap_name,
+                                                    "policy": [rmap_name],
                                                     "number_occurences": 1,
                                                 }
                                             }
@@ -1285,7 +1275,7 @@ def test_bgp_allowas_in_route_map_p0(request):
                                         "dest_link": {
                                             "r3": {
                                                 "allowas-in": {
-                                                    "route_map": rmap_name,
+                                                    "policy": [rmap_name],
                                                     "delete": True,
                                                 }
                                             }
@@ -1322,9 +1312,9 @@ def test_bgp_allowas_in_route_map_p0(request):
 
 def test_bgp_allowas_in_route_map_count_p0(request):
     """
-    Verify that allowas-in route-map with AS occurrence count works correctly.
+    Verify that allowas-in policy with AS occurrence count works correctly.
 
-    Test that when AS appears multiple times in path, route-map filtering
+    Test that when AS appears multiple times in path, policy filtering
     combined with occurrence count limit works as expected.
 
     Example AS-path evolution:
@@ -1334,29 +1324,29 @@ def test_bgp_allowas_in_route_map_count_p0(request):
 
     Configuration on R3:
       ip prefix-list PL_COUNT_V4 permit 192.0.2.0/24 le 32
-      route-map RM_COUNT_V4 permit 10
+      policy RM_COUNT_V4 permit 10
        match ip address prefix-list PL_COUNT_V4
-      route-map RM_COUNT_V4 deny 20
+      policy RM_COUNT_V4 deny 20
       !
-      neighbor R2 allowas-in route-map RM_COUNT_V4 5
+      neighbor R2 allowas-in policy RM_COUNT_V4 5
 
     Routes advertised from R1:
       IPv4: 192.0.2.1/32 (matches), 198.51.100.1/32 (no match)
       IPv6: 2001:db8::1/128 (matches), 2001:db9::1/128 (no match)
 
     Expected behavior with count=5:
-      ACCEPTED: 192.0.2.1/32, 2001:db8::1/128 (match route-map + count 5 <= 5)
-      REJECTED: 198.51.100.1/32, 2001:db9::1/128 (no match route-map)
+      ACCEPTED: 192.0.2.1/32, 2001:db8::1/128 (match policy + count 5 <= 5)
+      REJECTED: 198.51.100.1/32, 2001:db9::1/128 (no match policy)
 
     Expected behavior after changing to count=4:
-      REJECTED: 192.0.2.1/32, 2001:db8::1/128 (match route-map but 5 > 4)
-      REJECTED: 198.51.100.1/32, 2001:db9::1/128 (no match route-map)
+      REJECTED: 192.0.2.1/32, 2001:db8::1/128 (match policy but 5 > 4)
+      REJECTED: 198.51.100.1/32, 2001:db9::1/128 (no match policy)
 
     Removal test:
-      Remove allowas-in route-map (removes entire allowas-in config)
+      Remove allowas-in policy (removes entire allowas-in config)
       Result: ALL routes rejected (no allowas-in)
 
-    Demonstrates: Route-map filtering combined with occurrence count limit.
+    Demonstrates: Policy filtering combined with occurrence count limit.
     """
 
     tc_name = request.node.name
@@ -1417,31 +1407,34 @@ def test_bgp_allowas_in_route_map_count_p0(request):
             tc_name, result
         )
 
-    step("Configure a route-map on R1 to prepend AS 4 times.")
+    step("Configure a policy on R1 to prepend AS 4 times.")
     for addr_type in ADDR_TYPES:
         input_dict_prepend = {
             "r1": {
-                "route_maps": {
-                    "ASP_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {
-                                    "as_num": "200 200 200 200",
-                                    "as_action": "prepend",
-                                }
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {"as-number": 200, "repeat": 4}
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_prepend)
+        result = create_policy(tgen, input_dict_prepend)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("configure route map in out direction on R1")
+        step("configure policy in out direction on R1")
         input_dict_rmap_out = {
             "r1": {
                 "bgp": {
@@ -1452,13 +1445,8 @@ def test_bgp_allowas_in_route_map_count_p0(request):
                                     "r2": {
                                         "dest_link": {
                                             "r1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "ASP_{}".format(addr_type)
                                                 ]
                                             }
                                         }
@@ -1476,7 +1464,7 @@ def test_bgp_allowas_in_route_map_count_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Configure prefix-list and route-map on R3")
+        step("Configure prefix-list and policy on R3")
         plist_name = plist_names[addr_type]
         rmap_name = rmap_names[addr_type]
 
@@ -1487,48 +1475,44 @@ def test_bgp_allowas_in_route_map_count_p0(request):
 
         input_dict_plist = {
             "r3": {
-                "prefix_lists": {
-                    addr_type: {
-                        plist_name: [
-                            {
-                                "seqid": 5,
-                                "network": match_network,
-                                "le": "32" if addr_type == "ipv4" else "128",
-                                "action": "permit",
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            plist_name,
+                            (
+                                match_network,
+                                "through",
+                                32 if addr_type == "ipv4" else 128,
+                            ),
+                        )
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_plist)
+        result = create_policy(tgen, input_dict_plist)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
         input_dict_rmap = {
             "r3": {
-                "route_maps": {
-                    rmap_name: [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {addr_type: {"prefix_lists": plist_name}},
-                        },
-                        {
-                            "action": "deny",
-                            "seq_id": 20,
-                        },
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            rmap_name,
+                            entry(10, {"prefix-list": plist_name}),
+                            entry(20, {}, "reject"),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rmap)
+        result = create_policy(tgen, input_dict_rmap)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Configure allowas-in route-map with count=5 on R3")
+        step("Configure allowas-in policy with count=5 on R3")
         input_dict_allowas = {
             "r3": {
                 "bgp": {
@@ -1540,7 +1524,7 @@ def test_bgp_allowas_in_route_map_count_p0(request):
                                         "dest_link": {
                                             "r3": {
                                                 "allowas-in": {
-                                                    "route_map": rmap_name,
+                                                    "policy": [rmap_name],
                                                     "number_occurences": 5,
                                                 }
                                             }
@@ -1574,7 +1558,7 @@ def test_bgp_allowas_in_route_map_count_p0(request):
             tc_name, result
         )
 
-        step("Verify non-matching route is rejected (route-map denies)")
+        step("Verify non-matching route is rejected (policy denies)")
         input_dict_nomatch = {
             "r1": {
                 "static_routes": [
@@ -1612,7 +1596,7 @@ def test_bgp_allowas_in_route_map_count_p0(request):
                                         "dest_link": {
                                             "r3": {
                                                 "allowas-in": {
-                                                    "route_map": rmap_name,
+                                                    "policy": [rmap_name],
                                                     "number_occurences": 4,
                                                 }
                                             }
@@ -1647,7 +1631,7 @@ def test_bgp_allowas_in_route_map_count_p0(request):
 
     # Test removal: show route-map is additional filter
     for addr_type in ADDR_TYPES:
-        step("Remove allowas-in route-map config")
+        step("Remove allowas-in policy config")
         rmap_name = rmap_names[addr_type]
         input_dict_no_rmap = {
             "r3": {
@@ -1660,7 +1644,7 @@ def test_bgp_allowas_in_route_map_count_p0(request):
                                         "dest_link": {
                                             "r3": {
                                                 "allowas-in": {
-                                                    "route_map": rmap_name,
+                                                    "policy": [rmap_name],
                                                     "delete": True,
                                                 }
                                             }
@@ -1697,10 +1681,10 @@ def test_bgp_allowas_in_route_map_count_p0(request):
 
 def test_bgp_allowas_in_route_map_origin_p0(request):
     """
-    Verify that allowas-in route-map with origin flag works correctly.
+    Verify that allowas-in policy with origin flag works correctly.
 
     The origin flag accepts routes ONLY if last AS (originator) == our AS.
-    Combined with route-map for selective filtering.
+    Combined with policy for selective filtering.
 
     Example AS-path evolution:
       At R1 (AS 200): "200 200 200" (prepended twice)
@@ -1711,26 +1695,26 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
       ip prefix-list PL_ORIGIN_V4 permit 192.0.2.0/24 le 32
       ipv6 prefix-list PL_ORIGIN_V6 permit 2001:db8::/48 le 128
       !
-      route-map RM_ORIGIN_V4 permit 10
+      policy RM_ORIGIN_V4 permit 10
        match ip address prefix-list PL_ORIGIN_V4
-      route-map RM_ORIGIN_V4 deny 20
+      policy RM_ORIGIN_V4 deny 20
       !
-      neighbor R2 allowas-in route-map RM_ORIGIN_V4 origin
+      neighbor R2 allowas-in policy RM_ORIGIN_V4 origin
 
     Routes advertised from R1:
       IPv4: 192.0.2.1/32 (matches), 198.51.100.1/32 (no match)
       IPv6: 2001:db8::1/128 (matches), 2001:db9::1/128 (no match)
 
     Expected behavior:
-      ACCEPTED: 192.0.2.1/32, 2001:db8::1/128 (origin AS=200 + match route-map)
+      ACCEPTED: 192.0.2.1/32, 2001:db8::1/128 (origin AS=200 + match policy)
       REJECTED: 198.51.100.1/32, 2001:db9::1/128 (origin AS=200 but no match)
 
     Removal test:
-      After removing allowas-in route-map origin: ALL routes rejected
+      After removing allowas-in policy origin: ALL routes rejected
 
     Comparison with standard allowas-in count:
       Without origin: Would need count >= 3 to accept (AS appears 3 times)
-      With origin: Skips occurrence check, only verifies origin AS + route-map
+      With origin: Skips occurrence check, only verifies origin AS + policy
     """
 
     tc_name = request.node.name
@@ -1750,9 +1734,9 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
     plist_names = {"ipv4": "PL_ORIGIN_V4", "ipv6": "PL_ORIGIN_V6"}
     rmap_names = {"ipv4": "RM_ORIGIN_V4", "ipv6": "RM_ORIGIN_V6"}
 
-    # Configure route-map and allowas-in FIRST, then advertise routes
+    # Configure policy and allowas-in FIRST, then advertise routes
     for addr_type in ADDR_TYPES:
-        step("Configure prefix-list and route-map on R3")
+        step("Configure prefix-list and policy on R3")
         plist_name = plist_names[addr_type]
         rmap_name = rmap_names[addr_type]
 
@@ -1763,48 +1747,44 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
 
         input_dict_plist = {
             "r3": {
-                "prefix_lists": {
-                    addr_type: {
-                        plist_name: [
-                            {
-                                "seqid": 5,
-                                "network": match_network,
-                                "le": "32" if addr_type == "ipv4" else "128",
-                                "action": "permit",
-                            }
-                        ]
-                    }
+                "policy": {
+                    "prefix-list": [
+                        prefix_list(
+                            plist_name,
+                            (
+                                match_network,
+                                "through",
+                                32 if addr_type == "ipv4" else 128,
+                            ),
+                        )
+                    ]
                 }
             }
         }
-        result = create_prefix_lists(tgen, input_dict_plist)
+        result = create_policy(tgen, input_dict_plist)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
         input_dict_rmap = {
             "r3": {
-                "route_maps": {
-                    rmap_name: [
-                        {
-                            "action": "permit",
-                            "seq_id": 10,
-                            "match": {addr_type: {"prefix_lists": plist_name}},
-                        },
-                        {
-                            "action": "deny",
-                            "seq_id": 20,
-                        },
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            rmap_name,
+                            entry(10, {"prefix-list": plist_name}),
+                            entry(20, {}, "reject"),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_rmap)
+        result = create_policy(tgen, input_dict_rmap)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Configure allowas-in route-map with origin flag on R3")
+        step("Configure allowas-in policy with origin flag on R3")
         input_dict_allowas = {
             "r3": {
                 "bgp": {
@@ -1816,7 +1796,7 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
                                         "dest_link": {
                                             "r3": {
                                                 "allowas-in": {
-                                                    "route_map": rmap_name,
+                                                    "policy": [rmap_name],
                                                     "origin": True,
                                                 }
                                             }
@@ -1874,31 +1854,34 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
             tc_name, result
         )
 
-    step("Configure route-map on R1 to prepend AS (last AS remains 200)")
+    step("Configure policy on R1 to prepend AS (last AS remains 200)")
     for addr_type in ADDR_TYPES:
         input_dict_prepend = {
             "r1": {
-                "route_maps": {
-                    "ASP_ORIGIN_{}".format(addr_type): [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {
-                                    "as_num": "200 200",
-                                    "as_action": "prepend",
-                                }
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "ASP_ORIGIN_{}".format(addr_type),
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {
+                                        "prepend": {"as-number": 200, "repeat": 2}
+                                    }
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_dict_prepend)
+        result = create_policy(tgen, input_dict_prepend)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Apply prepend route-map on R1")
+        step("Apply prepend policy on R1")
         input_dict_rmap_out = {
             "r1": {
                 "bgp": {
@@ -1909,13 +1892,8 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
                                     "r2": {
                                         "dest_link": {
                                             "r1": {
-                                                "route_maps": [
-                                                    {
-                                                        "name": "ASP_ORIGIN_{}".format(
-                                                            addr_type
-                                                        ),
-                                                        "direction": "out",
-                                                    }
+                                                "export-policy": [
+                                                    "ASP_ORIGIN_{}".format(addr_type)
                                                 ]
                                             }
                                         }
@@ -1933,7 +1911,7 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Verify matching route accepted (matches route-map + origin AS)")
+        step("Verify matching route accepted (matches policy + origin AS)")
         input_dict_match = {
             "r1": {
                 "static_routes": [
@@ -1949,7 +1927,7 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
             tc_name, result
         )
 
-        step("Verify non-matching route rejected (route-map denies)")
+        step("Verify non-matching route rejected (policy denies)")
         input_dict_nomatch = {
             "r1": {
                 "static_routes": [
@@ -1977,7 +1955,7 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
 
     # Test configuration removal
     for addr_type in ADDR_TYPES:
-        step("Remove allowas-in route-map origin, verify all routes rejected")
+        step("Remove allowas-in policy origin, verify all routes rejected")
         rmap_name = rmap_names[addr_type]
         input_dict_no_allowas = {
             "r3": {
@@ -1990,7 +1968,7 @@ def test_bgp_allowas_in_route_map_origin_p0(request):
                                         "dest_link": {
                                             "r3": {
                                                 "allowas-in": {
-                                                    "route_map": rmap_name,
+                                                    "policy": [rmap_name],
                                                     "delete": True,
                                                 }
                                             }

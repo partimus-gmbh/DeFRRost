@@ -1,30 +1,59 @@
 {
-   "ipv4base":"10.0.0.0",
-   "ipv4mask":30,
-   "ipv6base":"fd00::",
-   "ipv6mask":64,
-   "link_ip_start":{"ipv4":"10.0.0.0", "v4mask":30, "ipv6":"fd00::", "v6mask":64},
-   "lo_prefix":{"ipv4":"1.0.", "v4mask":32, "ipv6":"2001:DB8:F::", "v6mask":128},
-   "routers":{
-      "r1":{
-         "links":{
-            "lo": {"ipv4": "auto", "ipv6": "auto", "type": "loopback"},
-            "r2":{"ipv4":"auto", "ipv6":"auto"},
-            "r3":{"ipv4":"auto", "ipv6":"auto"}
+   "ipv4base": "10.0.0.0",
+   "ipv4mask": 30,
+   "ipv6base": "fd00::",
+   "ipv6mask": 64,
+   "link_ip_start": {
+      "ipv4": "10.0.0.0",
+      "v4mask": 30,
+      "ipv6": "fd00::",
+      "v6mask": 64
+   },
+   "lo_prefix": {
+      "ipv4": "1.0.",
+      "v4mask": 32,
+      "ipv6": "2001:DB8:F::",
+      "v6mask": 128
+   },
+   "routers": {
+      "r1": {
+         "links": {
+            "lo": {
+               "ipv4": "auto",
+               "ipv6": "auto",
+               "type": "loopback"
+            },
+            "r2": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r3": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            }
          },
-         "route_maps": {
-             "rmap_global": [{
-                 "action": "permit",
-                     "set": {
-                         "ipv6": {
-                             "nexthop": "prefer-global"
-                         }
-                    }
-                }
-             ]
+         "policy": {
+            "policy-statement": [
+               {
+                  "name": "rmap_global",
+                  "entry": [
+                     {
+                        "name": "10",
+                        "action": {
+                           "type": "accept",
+                           "next-hop": {
+                              "ipv6-prefer-global": [
+                                 null
+                              ]
+                           }
+                        }
+                     }
+                  ]
+               }
+            ]
          },
-         "bgp":{
-            "local_as":"555",
+         "bgp": {
+            "local_as": "555",
             "address_family": {
                "ipv4": {
                   "unicast": {
@@ -32,10 +61,9 @@
                         "r2": {
                            "dest_link": {
                               "r1": {
-                                  "route_maps": [{
-                                      "name": "rmap_global",
-                                      "direction": "in"
-                                  }]
+                                 "import-policy": [
+                                    "rmap_global"
+                                 ]
                               }
                            }
                         },
@@ -53,10 +81,9 @@
                         "r2": {
                            "dest_link": {
                               "r1": {
-                                  "route_maps": [{
-                                      "name": "rmap_global",
-                                      "direction": "in"
-                                  }]
+                                 "import-policy": [
+                                    "rmap_global"
+                                 ]
                               }
                            }
                         },
@@ -71,16 +98,32 @@
             }
          }
       },
-      "r2":{
-         "links":{
-            "lo": {"ipv4": "auto", "ipv6": "auto", "type": "loopback"},
-            "r1": {"ipv4": "auto", "ipv6": "auto"},
-            "r3": {"ipv4": "auto", "ipv6": "auto"},
-            "r4-link1": {"ipv4": "auto", "ipv6": "auto"},
-            "r4-link2": {"ipv4": "auto", "ipv6": "auto"}
+      "r2": {
+         "links": {
+            "lo": {
+               "ipv4": "auto",
+               "ipv6": "auto",
+               "type": "loopback"
+            },
+            "r1": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r3": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r4-link1": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r4-link2": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            }
          },
-         "bgp":{
-            "local_as":"555",
+         "bgp": {
+            "local_as": "555",
             "address_family": {
                "ipv4": {
                   "unicast": {
@@ -127,15 +170,28 @@
             }
          }
       },
-      "r3":{
-         "links":{
-            "lo": {"ipv4": "auto", "ipv6": "auto", "type": "loopback"},
-            "r1":{"ipv4":"auto", "ipv6":"auto"},
-            "r2":{"ipv4":"auto", "ipv6":"auto"},
-            "r5":{"ipv4":"auto", "ipv6":"auto"}
+      "r3": {
+         "links": {
+            "lo": {
+               "ipv4": "auto",
+               "ipv6": "auto",
+               "type": "loopback"
+            },
+            "r1": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r2": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r5": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            }
          },
-         "bgp":{
-            "local_as":"555",
+         "bgp": {
+            "local_as": "555",
             "address_family": {
                "ipv4": {
                   "unicast": {
@@ -182,12 +238,25 @@
             }
          }
       },
-      "r4":{
-         "links":{
-            "lo": {"ipv4": "auto", "ipv6": "auto", "type": "loopback"},
-            "r2-link1": {"ipv4": "auto", "ipv6": "auto"},
-            "r2-link2": {"ipv4": "auto", "ipv6": "auto"},
-            "r6": {"ipv4": "auto", "ipv6": "auto"}
+      "r4": {
+         "links": {
+            "lo": {
+               "ipv4": "auto",
+               "ipv6": "auto",
+               "type": "loopback"
+            },
+            "r2-link1": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r2-link2": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r6": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            }
          },
          "bgp": {
             "local_as": "666",
@@ -227,14 +296,24 @@
             }
          }
       },
-      "r5":{
-         "links":{
-            "lo": {"ipv4": "auto", "ipv6": "auto", "type": "loopback"},
-            "r3": {"ipv4": "auto", "ipv6": "auto"},
-            "r7": {"ipv4": "auto", "ipv6": "auto"}
+      "r5": {
+         "links": {
+            "lo": {
+               "ipv4": "auto",
+               "ipv6": "auto",
+               "type": "loopback"
+            },
+            "r3": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r7": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            }
          },
-         "bgp":{
-            "local_as":"666",
+         "bgp": {
+            "local_as": "666",
             "address_family": {
                "ipv4": {
                   "unicast": {
@@ -271,14 +350,24 @@
             }
          }
       },
-      "r6":{
-         "links":{
-            "lo": {"ipv4": "auto", "ipv6": "auto", "type": "loopback"},
-            "r4": {"ipv4": "auto", "ipv6": "auto"},
-            "r7": {"ipv4": "auto", "ipv6": "auto"}
+      "r6": {
+         "links": {
+            "lo": {
+               "ipv4": "auto",
+               "ipv6": "auto",
+               "type": "loopback"
+            },
+            "r4": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r7": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            }
          },
-         "bgp":{
-            "local_as":"777",
+         "bgp": {
+            "local_as": "777",
             "address_family": {
                "ipv4": {
                   "unicast": {
@@ -315,14 +404,24 @@
             }
          }
       },
-      "r7":{
-         "links":{
-            "lo": {"ipv4": "auto", "ipv6": "auto", "type": "loopback"},
-            "r5": {"ipv4": "auto", "ipv6": "auto"},
-            "r6": {"ipv4": "auto", "ipv6": "auto"}
+      "r7": {
+         "links": {
+            "lo": {
+               "ipv4": "auto",
+               "ipv6": "auto",
+               "type": "loopback"
+            },
+            "r5": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            },
+            "r6": {
+               "ipv4": "auto",
+               "ipv6": "auto"
+            }
          },
-         "bgp":{
-            "local_as":"888",
+         "bgp": {
+            "local_as": "888",
             "address_family": {
                "ipv4": {
                   "unicast": {

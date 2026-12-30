@@ -38,10 +38,10 @@ from lib.common_config import (
     create_static_routes,
     check_address_types,
     step,
-    create_route_maps,
-    create_route_maps,
     required_linux_kernel_version,
+    create_policy,
 )
+from lib.policy_statements import communities, entry, statement
 
 from lib.topolog import logger
 from lib.bgp import (
@@ -171,28 +171,31 @@ def test_bgp_no_export_local_as_communities_p0(request):
         )
 
     for comm_type in ["no-export", "local-AS"]:
-        step("Create a route-map on R1 to set community as {}".format(comm_type))
+        step("Create a policy on R1 to set community as {}".format(comm_type))
 
         seq_id = 10
         input_rmap = {
             "r1": {
-                "route_maps": {
-                    "rmap_wkc": [
-                        {
-                            "action": "permit",
-                            "seq_id": seq_id,
-                            "set": {"community": {"num": "{}".format(comm_type)}},
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "rmap_wkc",
+                            entry(
+                                seq_id,
+                                {},
+                                {"community": {"set": communities(comm_type.lower())}},
+                            ),
+                        )
                     ]
                 }
             }
         }
-        result = create_route_maps(tgen, input_rmap)
+        result = create_policy(tgen, input_rmap)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
 
-        step("Apply route-map while redistributing static routes into BGP")
+        step("Apply policy while redistributing static routes into BGP")
         input_dict_2 = {
             "r1": {
                 "bgp": {
@@ -202,7 +205,7 @@ def test_bgp_no_export_local_as_communities_p0(request):
                                 "redistribute": [
                                     {
                                         "redist_type": "static",
-                                        "attribute": {"route-map": "rmap_wkc"},
+                                        "attribute": {"policy": ["rmap_wkc"]},
                                     }
                                 ]
                             }
@@ -212,7 +215,7 @@ def test_bgp_no_export_local_as_communities_p0(request):
                                 "redistribute": [
                                     {
                                         "redist_type": "static",
-                                        "attribute": {"route-map": "rmap_wkc"},
+                                        "attribute": {"policy": ["rmap_wkc"]},
                                     }
                                 ]
                             }
@@ -275,7 +278,7 @@ def test_bgp_no_export_local_as_communities_p0(request):
             "Found: {}".format(tc_name, result)
         )
 
-        step("Remove route-map from redistribute static on R1")
+        step("Remove policy from redistribute static on R1")
         input_dict_2 = {
             "r1": {
                 "bgp": {

@@ -48,10 +48,11 @@ from lib.common_config import (
     create_static_routes,
     check_address_types,
     step,
-    create_route_maps,
     create_interface_in_kernel,
     shutdown_bringup_interface,
+    create_policy,
 )
+from lib.policy_statements import entry, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -1218,7 +1219,7 @@ def test_BGP_path_attributes_default_values_p1(request):
     step(
         "Verify that advertised prefixes are received on R4 and well"
         "known attributes are present in the CLI and JSON outputs with"
-        "default values without any route-map config."
+        "default values without any policy config."
     )
     for addr_type in ADDR_TYPES:
         input_dict_3 = {"r4": {"static_routes": [{"network": NETWORK[addr_type]}]}}
@@ -1237,48 +1238,43 @@ def test_BGP_path_attributes_default_values_p1(request):
         )
 
     for addr_type in ADDR_TYPES:
-        input_dict_4 = {
-            "r4": {
-                "route_maps": {
-                    "rmap_pf": [{"set": {"origin": "incomplete", "aspath": "300 100"}}]
-                }
-            }
-        }
-
         result = verify_bgp_attributes(
             tgen,
             addr_type,
             "r4",
             NETWORK[addr_type],
-            rmap_name="rmap_pf",
-            input_dict=input_dict_4,
+            {"origin": "incomplete", "aspath": "300 100"},
         )
         assert result is True, "Testcase {}: Failed \n Error : {}".format(
             tc_name, result
         )
 
     step(
-        "Configure a route-map to set below attribute value as 500"
+        "Configure a policy to set below attribute value as 500"
         "and apply on R4 in an inbound direction"
     )
     for addr_type in ADDR_TYPES:
         input_dict_4 = {
             "r4": {
-                "route_maps": {
-                    "Path_Attribue": [
-                        {
-                            "action": "permit",
-                            "set": {
-                                "path": {"as_num": 500, "as_action": "prepend"},
-                                "locPrf": 500,
-                                "origin": "egp",
-                            },
-                        }
+                "policy": {
+                    "policy-statement": [
+                        statement(
+                            "Path_Attribue",
+                            entry(
+                                10,
+                                {},
+                                {
+                                    "as-path": {"prepend": {"as-number": 500}},
+                                    "local-preference": {"set": 500},
+                                    "origin": "egp",
+                                },
+                            ),
+                        )
                     ]
                 }
             }
         }
-    result = create_route_maps(tgen, input_dict_4)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     input_dict_5 = {
@@ -1290,14 +1286,7 @@ def test_BGP_path_attributes_default_values_p1(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r4": {"import-policy": ["Path_Attribue"]}
                                     }
                                 }
                             }
@@ -1308,14 +1297,7 @@ def test_BGP_path_attributes_default_values_p1(request):
                             "neighbor": {
                                 "r3": {
                                     "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r4": {"import-policy": ["Path_Attribue"]}
                                     }
                                 }
                             }
@@ -1330,38 +1312,22 @@ def test_BGP_path_attributes_default_values_p1(request):
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step(
-        "Verify that once the route-map is applied all the attributes"
-        "part of route-map, changes value to 500"
+        "Verify that once the policy is applied all the attributes"
+        "part of policy, changes value to 500"
     )
     for addr_type in ADDR_TYPES:
-        input_dict_4 = {
-            "r4": {
-                "route_maps": {
-                    "rmap_pf": [
-                        {
-                            "set": {
-                                "locPrf": 500,
-                                "aspath": "500 300 100",
-                                "origin": "EGP",
-                            }
-                        }
-                    ]
-                }
-            }
-        }
         result = verify_bgp_attributes(
             tgen,
             addr_type,
             "r4",
             NETWORK[addr_type],
-            rmap_name="rmap_pf",
-            input_dict=input_dict_4,
+            {"locPrf": 500, "aspath": "500 300 100", "origin": "EGP"},
         )
         assert result is True, "Testcase {}: Failed \n Error : {}".format(
             tc_name, result
         )
 
-    step("Remove the route-map from R4")
+    step("Remove the policy from R4")
     input_dict_5 = {
         "r4": {
             "bgp": {
@@ -1369,38 +1335,14 @@ def test_BGP_path_attributes_default_values_p1(request):
                     "ipv4": {
                         "unicast": {
                             "neighbor": {
-                                "r3": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r3": {"dest_link": {"r4": {"import-policy": []}}}
                             }
                         }
                     },
                     "ipv6": {
                         "unicast": {
                             "neighbor": {
-                                "r3": {
-                                    "dest_link": {
-                                        "r4": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r3": {"dest_link": {"r4": {"import-policy": []}}}
                             }
                         }
                     },
@@ -1414,24 +1356,15 @@ def test_BGP_path_attributes_default_values_p1(request):
 
     step(
         "Verify on R4 that well known attributes are present in the CLI &"
-        "JSON outputs again with default values without route-map config"
+        "JSON outputs again with default values without policy config"
     )
     for addr_type in ADDR_TYPES:
-        input_dict_4 = {
-            "r4": {
-                "route_maps": {
-                    "rmap_pf": [{"set": {"aspath": "300 100", "origin": "incomplete"}}]
-                }
-            }
-        }
         result = verify_bgp_attributes(
             tgen,
             addr_type,
             "r4",
             NETWORK[addr_type],
-            rmap_name="rmap_pf",
-            input_dict=input_dict_4,
-            nexthop=None,
+            {"origin": "incomplete", "aspath": "300 100"},
         )
         assert result is True, "Testcase {}: Failed \n Error : {}".format(
             tc_name, result
@@ -1758,23 +1691,23 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
         )
 
     step(
-        "Configure a route-map to set as-path attribute and"
+        "Configure a policy to set as-path attribute and"
         "apply on R3 in an inbound direction:"
     )
 
     input_dict_4 = {
         "r3": {
-            "route_maps": {
-                "Path_Attribue": [
-                    {
-                        "action": "permit",
-                        "set": {"path": {"as_num": 123, "as_action": "prepend"}},
-                    }
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "Path_Attribue",
+                        entry(10, {}, {"as-path": {"prepend": {"as-number": 123}}}),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_4)
+    result = create_policy(tgen, input_dict_4)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     input_dict_5 = {
@@ -1786,14 +1719,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["Path_Attribue"]}
                                     }
                                 }
                             }
@@ -1804,14 +1730,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
                             "neighbor": {
                                 "r1": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["Path_Attribue"]}
                                     }
                                 }
                             }
@@ -1877,7 +1796,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
     )
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
-    step("Remove the route-map from R3's neighbor statement")
+    step("Remove the policy from R3's neighbor statement")
     input_dict_5 = {
         "r3": {
             "bgp": {
@@ -1885,38 +1804,14 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
                     "ipv4": {
                         "unicast": {
                             "neighbor": {
-                                "r1": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r1": {"dest_link": {"r3": {"import-policy": []}}}
                             }
                         }
                     },
                     "ipv6": {
                         "unicast": {
                             "neighbor": {
-                                "r1": {
-                                    "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "Path_Attribue",
-                                                    "direction": "in",
-                                                    "delete": True,
-                                                }
-                                            ]
-                                        }
-                                    }
-                                }
+                                "r1": {"dest_link": {"r3": {"import-policy": []}}}
                             }
                         }
                     },

@@ -49,8 +49,7 @@
                                 },
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                        }
+                                        "r1": {}
                                     }
                                 }
                             }
@@ -61,14 +60,12 @@
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r1": {
-                                        }
+                                        "r1": {}
                                     }
                                 },
                                 "r3": {
                                     "dest_link": {
-                                        "r1": {
-                                        }
+                                        "r1": {}
                                     }
                                 }
                             }
@@ -109,10 +106,9 @@
                                 "r1": {
                                     "dest_link": {
                                         "r2": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         }
                                     }
                                 }
@@ -121,15 +117,25 @@
                     }
                 }
             },
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         },
         "r3": {
@@ -164,10 +170,9 @@
                                 "r1": {
                                     "dest_link": {
                                         "r3": {
-                                            "route_maps": [{
-                                                "name": "rmap_global",
-                                                "direction": "in"
-                                            }]
+                                            "import-policy": [
+                                                "rmap_global"
+                                            ]
                                         }
                                     }
                                 }
@@ -176,15 +181,25 @@
                     }
                 }
             },
-            "route_maps": {
-                "rmap_global": [{
-                    "action": "permit",
-                    "set": {
-                        "ipv6": {
-                            "nexthop": "prefer-global"
-                        }
+            "policy": {
+                "policy-statement": [
+                    {
+                        "name": "rmap_global",
+                        "entry": [
+                            {
+                                "name": "10",
+                                "action": {
+                                    "type": "accept",
+                                    "next-hop": {
+                                        "ipv6-prefer-global": [
+                                            null
+                                        ]
+                                    }
+                                }
+                            }
+                        ]
                     }
-                }]
+                ]
             }
         }
     }

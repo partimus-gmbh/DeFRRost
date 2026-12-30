@@ -58,10 +58,10 @@ from lib.common_config import (
     reset_config_on_routers,
     verify_rib,
     create_static_routes,
-    create_prefix_lists,
-    create_route_maps,
     check_address_types,
+    create_policy,
 )
+from lib.policy_statements import entry, prefix_list, statement
 from lib.topolog import logger
 from lib.bgp import (
     verify_bgp_convergence,
@@ -364,56 +364,61 @@ def test_aspath_attribute(request):
 
     input_dict_2 = {
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_ls_1_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "200.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_ls_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": "200::/8",
-                            "le": "128",
-                            "action": "permit",
-                        }
-                    ]
-                },
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    # Create route map
-    input_dict_3 = {
-        "r3": {
-            "route_maps": {
-                "RMAP_AS_PATH": [
-                    {
-                        "action": "permit",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_1_ipv4"}},
-                        "set": {"path": {"as_num": "111 222", "as_action": "prepend"}},
-                    },
-                    {
-                        "action": "permit",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_1_ipv6"}},
-                        "set": {"path": {"as_num": "111 222", "as_action": "prepend"}},
-                    },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_ls_1_ipv4", ("200.0.0.0/8", "orlonger")),
+                    prefix_list("pf_ls_1_ipv6", ("200::/8", "orlonger")),
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Configure neighbor for route map
+    # Create policy
+    input_dict_3 = {
+        "r3": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_AS_PATH",
+                        entry(
+                            10,
+                            {"prefix-list": "pf_ls_1_ipv4"},
+                            {
+                                "as-path": {
+                                    "prepend": {
+                                        "sequence": [
+                                            {"name": "1", "as-number": 111},
+                                            {"name": "2", "as-number": 222},
+                                        ]
+                                    }
+                                }
+                            },
+                        ),
+                        entry(
+                            20,
+                            {"prefix-list": "pf_ls_1_ipv6"},
+                            {
+                                "as-path": {
+                                    "prepend": {
+                                        "sequence": [
+                                            {"name": "1", "as-number": 111},
+                                            {"name": "2", "as-number": 222},
+                                        ]
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_3)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    # Configure neighbor for policy
     input_dict_4 = {
         "r3": {
             "bgp": {
@@ -423,14 +428,7 @@ def test_aspath_attribute(request):
                             "neighbor": {
                                 "r5": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_AS_PATH",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["RMAP_AS_PATH"]}
                                     }
                                 }
                             }
@@ -441,14 +439,7 @@ def test_aspath_attribute(request):
                             "neighbor": {
                                 "r5": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_AS_PATH",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["RMAP_AS_PATH"]}
                                     }
                                 }
                             }
@@ -563,58 +554,43 @@ def test_localpref_attribute(request):
     # Create Prefix list
     input_dict_2 = {
         "r2": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_ls_1_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "200.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_ls_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": "200::/8",
-                            "le": "128",
-                            "action": "permit",
-                        }
-                    ]
-                },
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    # Create route map
-    input_dict_3 = {
-        "r2": {
-            "route_maps": {
-                "RMAP_LOCAL_PREF": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_1_ipv4"}},
-                        "set": {"locPrf": 1111},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_1_ipv6"}},
-                        "set": {"locPrf": 1111},
-                    },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_ls_1_ipv4", ("200.0.0.0/8", "orlonger")),
+                    prefix_list("pf_ls_1_ipv6", ("200::/8", "orlonger")),
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Configure neighbor for route map
+    # Create policy
+    input_dict_3 = {
+        "r2": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_LOCAL_PREF",
+                        entry(
+                            10,
+                            {"prefix-list": "pf_ls_1_ipv4"},
+                            {"local-preference": {"set": 1111}},
+                        ),
+                        entry(
+                            20,
+                            {"prefix-list": "pf_ls_1_ipv6"},
+                            {"local-preference": {"set": 1111}},
+                        ),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_3)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    # Configure neighbor for policy
     input_dict_4 = {
         "r2": {
             "bgp": {
@@ -625,12 +601,7 @@ def test_localpref_attribute(request):
                                 "r4": {
                                     "dest_link": {
                                         "r2-link1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_LOCAL_PREF",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["RMAP_LOCAL_PREF"]
                                         }
                                     }
                                 }
@@ -643,12 +614,7 @@ def test_localpref_attribute(request):
                                 "r4": {
                                     "dest_link": {
                                         "r2-link1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_LOCAL_PREF",
-                                                    "direction": "in",
-                                                }
-                                            ]
+                                            "import-policy": ["RMAP_LOCAL_PREF"]
                                         }
                                     }
                                 }
@@ -673,28 +639,29 @@ def test_localpref_attribute(request):
             tc_name, result
         )
 
-    # Modify route map
+    # Modify policy
     input_dict_3 = {
         "r2": {
-            "route_maps": {
-                "RMAP_LOCAL_PREF": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_1_ipv4"}},
-                        "set": {"locPrf": 50},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_1_ipv6"}},
-                        "set": {"locPrf": 50},
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_LOCAL_PREF",
+                        entry(
+                            10,
+                            {"prefix-list": "pf_ls_1_ipv4"},
+                            {"local-preference": {"set": 50}},
+                        ),
+                        entry(
+                            20,
+                            {"prefix-list": "pf_ls_1_ipv6"},
+                            {"local-preference": {"set": 50}},
+                        ),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Verifying best path
@@ -801,58 +768,35 @@ def test_weight_attribute(request):
     # Create Prefix list
     input_dict_2 = {
         "r1": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_ls_1_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "200.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_ls_1_ipv6": [
-                        {
-                            "seqid": 10,
-                            "network": "200::/8",
-                            "le": "128",
-                            "action": "permit",
-                        }
-                    ]
-                },
-            }
-        }
-    }
-    result = create_prefix_lists(tgen, input_dict_2)
-    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
-
-    # Create route map
-    input_dict_3 = {
-        "r1": {
-            "route_maps": {
-                "RMAP_WEIGHT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "5",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_1_ipv4"}},
-                        "set": {"weight": 500},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_1_ipv6"}},
-                        "set": {"weight": 500},
-                    },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_ls_1_ipv4", ("200.0.0.0/8", "orlonger")),
+                    prefix_list("pf_ls_1_ipv6", ("200::/8", "orlonger")),
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Configure neighbor for route map
+    # Create policy
+    input_dict_3 = {
+        "r1": {
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_WEIGHT",
+                        entry(5, {"prefix-list": "pf_ls_1_ipv4"}, {"weight": 500}),
+                        entry(10, {"prefix-list": "pf_ls_1_ipv6"}, {"weight": 500}),
+                    )
+                ]
+            }
+        }
+    }
+    result = create_policy(tgen, input_dict_3)
+    assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
+
+    # Configure neighbor for policy
     input_dict_4 = {
         "r1": {
             "bgp": {
@@ -862,14 +806,7 @@ def test_weight_attribute(request):
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_WEIGHT",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"import-policy": ["RMAP_WEIGHT"]}
                                     }
                                 }
                             }
@@ -880,14 +817,7 @@ def test_weight_attribute(request):
                             "neighbor": {
                                 "r2": {
                                     "dest_link": {
-                                        "r1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_WEIGHT",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r1": {"import-policy": ["RMAP_WEIGHT"]}
                                     }
                                 }
                             }
@@ -911,28 +841,21 @@ def test_weight_attribute(request):
             tc_name, result
         )
 
-    # Modify route map
+    # Modify policy
     input_dict_3 = {
         "r1": {
-            "route_maps": {
-                "RMAP_WEIGHT": [
-                    {
-                        "action": "permit",
-                        "seq_id": "5",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_1_ipv4"}},
-                        "set": {"weight": 1000},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_1_ipv6"}},
-                        "set": {"weight": 1000},
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_WEIGHT",
+                        entry(5, {"prefix-list": "pf_ls_1_ipv4"}, {"weight": 1000}),
+                        entry(10, {"prefix-list": "pf_ls_1_ipv6"}, {"weight": 1000}),
+                    )
                 ]
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Verifying best path
@@ -1159,100 +1082,70 @@ def test_med_attribute(request):
     # Create Prefix list
     input_dict_2 = {
         "r2": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_ls_r2_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "200.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_ls_r2_ipv6": [
-                        {
-                            "seqid": 20,
-                            "network": "200::/8",
-                            "le": "128",
-                            "action": "permit",
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_ls_r2_ipv4", ("200.0.0.0/8", "orlonger")),
+                    prefix_list("pf_ls_r2_ipv6", ("200::/8", "orlonger")),
+                ]
             }
         },
         "r3": {
-            "prefix_lists": {
-                "ipv4": {
-                    "pf_ls_r3_ipv4": [
-                        {
-                            "seqid": 10,
-                            "network": "200.0.0.0/8",
-                            "le": "32",
-                            "action": "permit",
-                        }
-                    ]
-                },
-                "ipv6": {
-                    "pf_ls_r3_ipv6": [
-                        {
-                            "seqid": 20,
-                            "network": "200::/8",
-                            "le": "128",
-                            "action": "permit",
-                        }
-                    ]
-                },
+            "policy": {
+                "prefix-list": [
+                    prefix_list("pf_ls_r3_ipv4", ("200.0.0.0/8", "orlonger")),
+                    prefix_list("pf_ls_r3_ipv6", ("200::/8", "orlonger")),
+                ]
             }
         },
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_policy(tgen, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Create route map
+    # Create policy
     input_dict_3 = {
         "r2": {
-            "route_maps": {
-                "RMAP_MED_R2": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_r2_ipv4"}},
-                        "set": {"metric": 100},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_r2_ipv6"}},
-                        "set": {"metric": 100},
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_MED_R2",
+                        entry(
+                            10,
+                            {"prefix-list": "pf_ls_r2_ipv4"},
+                            {"metric": {"set": 100}},
+                        ),
+                        entry(
+                            20,
+                            {"prefix-list": "pf_ls_r2_ipv6"},
+                            {"metric": {"set": 100}},
+                        ),
+                    )
                 ]
             }
         },
         "r3": {
-            "route_maps": {
-                "RMAP_MED_R3": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_r3_ipv4"}},
-                        "set": {"metric": 10},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_r3_ipv6"}},
-                        "set": {"metric": 10},
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_MED_R3",
+                        entry(
+                            10,
+                            {"prefix-list": "pf_ls_r3_ipv4"},
+                            {"metric": {"set": 10}},
+                        ),
+                        entry(
+                            20,
+                            {"prefix-list": "pf_ls_r3_ipv6"},
+                            {"metric": {"set": 10}},
+                        ),
+                    )
                 ]
             }
         },
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
-    # Configure neighbor for route map
+    # Configure neighbor for policy
     input_dict_4 = {
         "r2": {
             "bgp": {
@@ -1262,14 +1155,7 @@ def test_med_attribute(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2-link1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_MED_R2",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r2-link1": {"import-policy": ["RMAP_MED_R2"]}
                                     }
                                 },
                                 "r1": {"dest_link": {"r2": {"next_hop_self": True}}},
@@ -1281,14 +1167,7 @@ def test_med_attribute(request):
                             "neighbor": {
                                 "r4": {
                                     "dest_link": {
-                                        "r2-link1": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_MED_R2",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r2-link1": {"import-policy": ["RMAP_MED_R2"]}
                                     }
                                 },
                                 "r1": {"dest_link": {"r2": {"next_hop_self": True}}},
@@ -1307,14 +1186,7 @@ def test_med_attribute(request):
                                 "r1": {"dest_link": {"r3": {"next_hop_self": True}}},
                                 "r5": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_MED_R3",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["RMAP_MED_R3"]}
                                     }
                                 },
                             }
@@ -1326,14 +1198,7 @@ def test_med_attribute(request):
                                 "r1": {"dest_link": {"r3": {"next_hop_self": True}}},
                                 "r5": {
                                     "dest_link": {
-                                        "r3": {
-                                            "route_maps": [
-                                                {
-                                                    "name": "RMAP_MED_R3",
-                                                    "direction": "in",
-                                                }
-                                            ]
-                                        }
+                                        "r3": {"import-policy": ["RMAP_MED_R3"]}
                                     }
                                 },
                             }
@@ -1358,29 +1223,30 @@ def test_med_attribute(request):
             tc_name, result
         )
 
-    # Modify route-map to set med value
+    # Modify policy to set med value
     input_dict_3 = {
         "r3": {
-            "route_maps": {
-                "RMAP_MED_R3": [
-                    {
-                        "action": "permit",
-                        "seq_id": "10",
-                        "match": {"ipv4": {"prefix_lists": "pf_ls_r3_ipv4"}},
-                        "set": {"metric": 200},
-                    },
-                    {
-                        "action": "permit",
-                        "seq_id": "20",
-                        "match": {"ipv6": {"prefix_lists": "pf_ls_r3_ipv6"}},
-                        "set": {"metric": 200},
-                    },
+            "policy": {
+                "policy-statement": [
+                    statement(
+                        "RMAP_MED_R3",
+                        entry(
+                            10,
+                            {"prefix-list": "pf_ls_r3_ipv4"},
+                            {"metric": {"set": 200}},
+                        ),
+                        entry(
+                            20,
+                            {"prefix-list": "pf_ls_r3_ipv6"},
+                            {"metric": {"set": 200}},
+                        ),
+                    )
                 ]
             }
         }
     }
 
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_policy(tgen, input_dict_3)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Verifying best path
