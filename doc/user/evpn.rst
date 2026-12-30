@@ -2492,22 +2492,33 @@ Out of scope:
 - A foreign tc filter at zebra's preference that keeps zebra's filter out:
   the standby routes on that node, reported in ``advertise-detail``.
 - More than two nodes are not excluded, and tested with two.
-- A kernel that refuses the drop filter on the node that stops serving,
-  while the other node takes over: both nodes route for the MAC until a
-  retry of zebra's succeeds. The node that stops withdraws the MAC at once
-  and refuses the new master's routes for it until then, as its local
-  entry stays. zebra retries, and ``advertise-detail`` of the set names
-  the refused step. VRRP has no acknowledgement between the two nodes, so
+- A kernel that refuses the drop filter on the node that stops serving, while the
+  other node takes over: until a retry of zebra's succeeds, nothing keeps the
+  node from routing a frame for the MAC that its bridge passes up. The node that
+  stops withdraws the MAC at once. With a vrrp set it is held all the same: the
+  set's addresses and the bridge's local entry go, and the bridge gives the frames
+  to the new master. With an ``external-vrrp`` set the local entry stays until the
+  filter is in, and both nodes route for the MAC. ``advertise-detail`` of the set
+  names the refused step. VRRP has no acknowledgement between the two nodes, so
   the new master does not wait for the old one. Promise 9 holds where the
   kernel takes the filter.
-- A change made while zebra is not running, or while the set's bridge
-  domain does not resolve (for example its VNI mapping removed), is
-  followed once zebra runs and the bridge domain resolves again, not
-  before. Until then the kernel keeps what it has. A node that was master
-  when its zebra stopped, and whose bridge domain does not resolve when
-  zebra starts, keeps its local entry and the set's addresses and routes
-  for the MAC beside the new master. A set removed while its bridge domain
-  does not resolve keeps its node held as a standby for its MAC. A set
+- A change made while zebra is not running is followed once zebra runs, not
+  before. A zebra that is told to end closes the devices of its vrrp sets
+  (:ref:`evpn-irb-vrrp-stop`). When it is killed the kernel keeps what it has, and
+  the next zebra closes the devices first, also those of a set that is gone by
+  then, or whose bridge domain does not resolve.
+- While the bridge domain of a vrrp set does not resolve (for example its VNI
+  mapping removed) the node does not serve the set: it gives the role away and
+  holds the devices as a backup does. A set removed then leaves nothing of zebra's
+  on them. A zebra that starts while the bridge domain does not resolve takes all
+  that is its own off the devices, the drop filter and the protodown as well, and
+  holds them again once it resolves.
+- For an ``external-vrrp`` set zebra writes down nothing of what the kernel has. It
+  follows a change once it runs and the bridge domain resolves, not before. A node
+  that served when its zebra stopped, and whose bridge domain does not resolve
+  when zebra starts, keeps its local entry for the MAC beside the node that
+  serves by then. A drop filter that an earlier zebra left stays until the bridge
+  domain of its SVI resolves, also when the set is gone. A set
   removed on the serving node while zebra is not running leaves the bridge's
   local entry for its MAC in place, until a peer's route wants the MAC and no
   device of the node has it. Change or remove the set first, while zebra runs and
