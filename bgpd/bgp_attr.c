@@ -27,6 +27,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_packet.h"
@@ -1339,6 +1340,8 @@ static void attr_extra_own_parts(struct attr_extra *extra)
 						    sizeof(*extra->evpn_overlay));
 	if (extra->aigp_tlvs && !extra->aigp_tlvs->refcnt)
 		extra->aigp_tlvs = aigp_tlvs_dup(extra->aigp_tlvs);
+	if (extra->dpath && !extra->dpath->refcnt)
+		extra->dpath = bgp_dpath_wire_read(extra->dpath->octets, extra->dpath->size);
 	if (extra->ls_attr && !extra->ls_attr->refcnt)
 		extra->ls_attr = bgp_ls_attr_copy(extra->ls_attr);
 	if (extra->srv6_vpn && !extra->srv6_vpn->refcnt)
@@ -1456,6 +1459,8 @@ unsigned int attrhash_key_make(const void *p)
 		MIX(transit_hash_key_make(bgp_attr_get_transit(attr)));
 	if (bgp_attr_get_aigp_tlvs(attr))
 		MIX(bgp_aigp_tlvs_hash_key(bgp_attr_get_aigp_tlvs(attr)));
+	if (bgp_attr_get_dpath(attr))
+		MIX(bgp_dpath_wire_key(bgp_attr_get_dpath(attr)));
 	if (attr->encap_subtlvs)
 		MIX(encap_hash_key_make(attr->encap_subtlvs));
 	if (bgp_attr_get_srv6_l2service(attr))
@@ -1514,6 +1519,7 @@ bool attrhash_cmp(const void *p1, const void *p2)
 		    bgp_attr_get_cluster(attr1) == bgp_attr_get_cluster(attr2) &&
 		    bgp_attr_get_transit(attr1) == bgp_attr_get_transit(attr2) &&
 		    bgp_attr_get_aigp_tlvs(attr1) == bgp_attr_get_aigp_tlvs(attr2) &&
+		    bgp_attr_get_dpath(attr1) == bgp_attr_get_dpath(attr2) &&
 		    attr1->rmap_table_id == attr2->rmap_table_id &&
 		    (attr1->encap_tunneltype == attr2->encap_tunneltype) &&
 		    encap_same(attr1->encap_subtlvs, attr2->encap_subtlvs) &&
@@ -1753,6 +1759,8 @@ static void bgp_attr_intern_sub(struct attr *attr)
 		else
 			aigp_tlvs->refcnt++;
 	}
+	if (bgp_attr_get_dpath(attr))
+		bgp_attr_set_dpath(attr, bgp_dpath_wire_intern(bgp_attr_get_dpath(attr)));
 
 	if (attr->encap_subtlvs) {
 		if (!attr->encap_subtlvs->refcnt)
@@ -2061,6 +2069,7 @@ void bgp_attr_unintern_sub(struct attr *attr)
 	struct bgp_nhc *nhc;
 	struct bgp_ls_attr *ls_attr;
 	struct bgp_aigp_tlvs *aigp_tlvs;
+	struct bgp_dpath_wire *dpath;
 
 	/* aspath refcount should be decrement. */
 	aspath_unintern(&attr->aspath);
@@ -2126,6 +2135,10 @@ void bgp_attr_unintern_sub(struct attr *attr)
 	aigp_tlvs = bgp_attr_get_aigp_tlvs(attr);
 	aigp_tlvs_unintern(&aigp_tlvs);
 	bgp_attr_set_aigp_tlvs(attr, NULL);
+
+	dpath = bgp_attr_get_dpath(attr);
+	bgp_dpath_wire_unintern(&dpath);
+	bgp_attr_set_dpath(attr, NULL);
 
 	bgp_attr_set_pmsi_tnl_type(attr, PMSI_TNLTYPE_NO_INFO);
 
@@ -2264,6 +2277,12 @@ void bgp_attr_flush(struct attr *attr)
 	}
 
 	bgp_attr_unset_aigp_metric(attr);
+
+	struct bgp_dpath_wire *dpath = bgp_attr_get_dpath(attr);
+
+	if (dpath && !dpath->refcnt)
+		bgp_dpath_wire_unintern(&dpath);
+	bgp_attr_set_dpath(attr, NULL);
 
 	bgp_attr_set_pmsi_tnl_type(attr, PMSI_TNLTYPE_NO_INFO);
 
