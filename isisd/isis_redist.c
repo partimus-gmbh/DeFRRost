@@ -696,7 +696,8 @@ void isis_redist_area_finish(struct isis_area *area)
 						    afi_skt_for_redist_protocol(protocol), type,
 						    table);
 				}
-				list_delete(&redist_list);
+				/* the next types and levels look at what the area still asks for */
+				list_delete(&area->redist_settings[protocol][type][level]);
 			}
 			if (!area->ext_reach[protocol][level])
 				continue;
