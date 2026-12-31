@@ -208,6 +208,32 @@ profile_check() {
 	return 1
 }
 
+# A configuration file whose routing policy has the format before /policy is
+# read by nobody: the daemons would run without it. So a command that starts
+# daemons asks vtysh first, before it stops any. vtysh says which line is old
+# and which command converts the file. frr.conf is the only file when it is
+# there, else each daemon reads one of its own or, without that, its backup.
+config_check() {
+	local file started dmninst daemon inst
+	local -a ask=()
+
+	[ -x "$VTYSH" ] || return 0
+	if [ -e "$C_PATH/frr.conf" ]; then
+		ask=(--check-format "$C_PATH/frr.conf")
+	else
+		daemon_list started
+		for dmninst in $started; do
+			file="$C_PATH/$dmninst.conf"
+			[ -e "$file" ] || file="$file.sav"
+			[ -e "$file" ] && ask+=(--check-format "$file")
+		done
+	fi
+	[ ${#ask[@]} -gt 0 ] || return 0
+	"$VTYSH" "${ask[@]}" && return 0
+	log_failure_msg "The configuration cannot be loaded, no daemon is stopped or started"
+	return 1
+}
+
 daemon_prep() {
 	local daemon inst
 	daemon="$1"
@@ -1041,7 +1067,7 @@ frrcommon_main() {
 	shift
 
 	case "$cmd" in
-	start|restart) profile_check || return 1;;
+	start|restart) profile_check && config_check || return 1;;
 	esac
 
 	[ "$1" = "all" ] || [ -z "$1" ] && lock=-x
