@@ -310,7 +310,8 @@ bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, 
 
 void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, json_object *json)
 {
-	const bool shared = zebra_evpn_es_there(es) == ZEVPN_SIGNAL_THERE_SHARED;
+	const bool shared = zebra_evpn_es_shared_now(es);
+	const bool kept = !shared && zebra_evpn_es_there(es) == ZEVPN_SIGNAL_THERE_SHARED;
 	const struct zebra_evpn_es_signal *s = &es->signal;
 	struct zebra_if_lacp lacp = {};
 	enum zevpn_signal_hears hears;
@@ -329,6 +330,8 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 	if (json) {
 		json_object_boolean_true_add(json, "portActive");
 		json_object_boolean_add(json, "portShared", shared);
+		if (kept)
+			json_object_boolean_true_add(json, "portSharedKept");
 		json_object_string_add(json, "hostSignal", sign);
 		if (lacp.speaks && hears != ZEVPN_SIGNAL_HEARS_NOT_KNOWN)
 			json_object_boolean_add(json, "hostSpeaksLacp",
@@ -339,6 +342,7 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 	}
 	vty_out(vty, " Port-active: %s\n",
 		shared ? "not in use, a node of the segment does not say port-mode"
+		: kept ? "one node serves the whole port. The signal goes by an older word of bgpd still: a node did not say port-mode"
 		       : "one node serves the whole port");
 	vty_out(vty, " Signal to the host: %s\n", sign);
 	if (lacp.speaks && hears == ZEVPN_SIGNAL_HEARS_NOT_KNOWN)

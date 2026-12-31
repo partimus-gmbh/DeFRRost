@@ -5052,7 +5052,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    A port-active segment has ``portActive`` true, ``hostSignal``: ``none``,
    ``lacp-out-of-sync`` or ``links-down``, ``canServe``: bgpd announces the segment by it,
-   and ``portShared``: a node of the segment does not say the port mode. While a bond that
+   and ``portShared``: a node of the segment does not say the port mode. ``portSharedKept`` is
+   there when bgpd said that before it ended, or before the link was down, and has said nothing
+   since: the signal to the host goes by it still, a link that comes up does not. While a bond that
    speaks LACP has a link there is ``hostSpeaksLacp``, false if nobody answers, and none when
    the kernel did not say it of a member
    (:ref:`evpn-port-active-segments`). ``waitsForLacp`` is there while the node waits to be
