@@ -8,4 +8,6 @@
 /frr-reload.py
 /frr.service
 /frr@.service
+/frr-hold-link.sh
+/frr-hold-link@.service
 /frr-llvm-cg

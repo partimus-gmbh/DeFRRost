@@ -438,6 +438,7 @@ rm -f  %{buildroot}%{_libdir}/pkgconfig/frr.pc
 %if "%{initsystem}" == "systemd"
 mkdir -p %{buildroot}%{_unitdir}
 install -m644 %{zeb_src}/tools/frr.service %{buildroot}%{_unitdir}/frr.service
+install -m644 %{zeb_src}/tools/frr-hold-link@.service %{buildroot}%{_unitdir}/frr-hold-link@.service
 %else
 mkdir -p %{buildroot}%{_initddir}
 ln -s %{_sbindir}/frrinit.sh %{buildroot}%{_initddir}/frr
@@ -713,12 +714,14 @@ fi
 %config(noreplace) %attr(750,%{frr_user},%{frr_user}) %{configdir}/daemons
 %if "%{initsystem}" == "systemd"
     %{_unitdir}/frr.service
+    %{_unitdir}/frr-hold-link@.service
 %else
     %{_initddir}/frr
 %endif
 %config(noreplace) %{_sysconfdir}/pam.d/frr
 %config(noreplace) %{_sysconfdir}/logrotate.d/frr
 %{_sbindir}/frr-reload
+%{_sbindir}/frr-hold-link.sh
 %{_sbindir}/frrcommon.sh
 %{_sbindir}/frrinit.sh
 %{_sbindir}/watchfrr.sh

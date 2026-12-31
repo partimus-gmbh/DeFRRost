@@ -2318,6 +2318,8 @@ AC_CONFIG_FILES([tools/frrcommon.sh])
 AC_CONFIG_FILES([tools/frr-reload.py], [chmod +x tools/frr-reload.py])
 AC_CONFIG_FILES([tools/frr.service])
 AC_CONFIG_FILES([tools/frr@.service])
+AC_CONFIG_FILES([tools/frr-hold-link.sh], [chmod +x tools/frr-hold-link.sh])
+AC_CONFIG_FILES([tools/frr-hold-link@.service])
 AC_CONFIG_FILES([frr.pc], [ln -sf ../frr.pc tools/frr.pc])
 
 # dnl write out a ccls file with our compile configuration
