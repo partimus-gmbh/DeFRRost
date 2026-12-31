@@ -228,6 +228,7 @@ static void upa_announce_case(void)
 	struct peer_connection from_connection = {};
 	struct update_group group = {};
 	struct update_subgroup subgroup = {};
+	struct peer_af receiver = { .peer = &conf, .subgroup = &subgroup };
 	struct bgp_path_info path = {};
 	struct ecommunity_val eval;
 	struct ecommunity *ecom;
@@ -269,6 +270,9 @@ static void upa_announce_case(void)
 	group.afi = AFI_IP;
 	group.safi = SAFI_UNICAST;
 	subgroup.update_group = &group;
+	/* bgpd announces nothing to a subgroup without a neighbor: it goes with its last one */
+	LIST_INSERT_HEAD(&subgroup.peers, &receiver, subgrp_train);
+	subgroup.peer_count = 1;
 
 	/* as received: the AS path of the sender, a UPA community */
 	assert(inet_pton(AF_INET, "192.0.2.5", &router_id) == 1);

@@ -183,6 +183,8 @@ static void run_case(const struct evpn_nh_case *c)
 	group.afi = AFI_L2VPN;
 	group.safi = SAFI_EVPN;
 	subgroup.update_group = &group;
+	LIST_INSERT_HEAD(&subgroup.peers, &paf, subgrp_train);
+	subgroup.peer_count = 1;
 	subgroup.sync = &sync;
 	subgroup.work = stream_new(BGP_MAX_PACKET_SIZE + BGP_MAX_PACKET_SIZE_OVERFLOW);
 	subgroup.scratch = stream_new(BGP_MAX_PACKET_SIZE);
