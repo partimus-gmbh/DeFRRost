@@ -4920,7 +4920,7 @@ BGP EVPN Route RD Brief Command
 Displaying Update Group Information
 -----------------------------------
 
-.. clicmd:: show bgp update-groups [advertise-queue|advertised-routes|packet-queue]
+.. clicmd:: show bgp [<ipv4|ipv6> <unicast|multicast|vpn|labeled-unicast>] update-groups [SUBGROUP-ID] [advertise-queue|advertised-routes|packet-queue]
 
    Display Information about each individual update-group being used.
    If SUBGROUP-ID is specified only display about that particular group.  If

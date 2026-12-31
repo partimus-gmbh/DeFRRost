@@ -4755,6 +4755,8 @@ static void bgp_show_neighbor_graceful_restart_time(struct vty *vty, struct peer
 static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t safi,
 			      bool use_json, json_object *json_neigh)
 {
+	const enum bgp_addpath_strat addpath =
+		p->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)];
 	int pfx_rcd_safi;
 	struct bgp_filter *filter;
 	struct peer_af *paf;
@@ -4864,10 +4866,9 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 						       own_as_policy->name);
 		}
 
-		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
+		if (addpath != BGP_ADDPATH_NONE)
 			json_object_boolean_true_add(json_addr,
-						     bgp_addpath_names(p->addpath_type[afi][safi])
-							     ->type_json_name);
+						     bgp_addpath_names(addpath)->type_json_name);
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_OVERRIDE))
 			json_object_string_add(json_addr, "overrideASNsInOutboundUpdates",
@@ -5143,9 +5144,8 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 					own_as_policy->name);
 		}
 
-		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
-			vty_out(vty, "  %s\n",
-				bgp_addpath_names(p->addpath_type[afi][safi])->human_description);
+		if (addpath != BGP_ADDPATH_NONE)
+			vty_out(vty, "  %s\n", bgp_addpath_names(addpath)->human_description);
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_OVERRIDE))
 			vty_out(vty,
@@ -8143,9 +8143,9 @@ static void show_bgp_updgrps_adj_info_aux(struct vty *vty, const char *name, afi
 
 DEFPY(show_ip_bgp_instance_updgrps_adj_s,
       show_ip_bgp_instance_updgrps_adj_s_cmd,
-      "show [ip]$ip bgp [<view|vrf> VIEWVRFNAME$vrf] [<ipv4|ipv6>$afi <unicast|multicast|vpn>$safi] update-groups [SUBGROUP-ID]$sgid <advertise-queue|advertised-routes|packet-queue>$rtq",
+      "show [ip]$ip bgp [<view|vrf> VIEWVRFNAME$vrf] [<ipv4|ipv6>$afi <unicast|multicast|vpn|labeled-unicast>$safi] update-groups [SUBGROUP-ID]$sgid <advertise-queue|advertised-routes|packet-queue>$rtq",
       SHOW_STR IP_STR BGP_STR BGP_INSTANCE_HELP_STR BGP_AFI_HELP_STR
-	      BGP_SAFI_HELP_STR
+	      BGP_SAFI_HELP_STR BGP_AF_MODIFIER_STR
       "Detailed info about dynamic update groups\n"
       "Specific subgroup to display info for\n"
       "Advertisement queue\n"

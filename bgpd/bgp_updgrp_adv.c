@@ -342,25 +342,15 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 	return UPDWALK_CONTINUE;
 }
 
-static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
-				 struct vty *vty, uint8_t flags)
+/* The rows of one RIB. The headers stand before the first row, also of two RIBs. */
+static unsigned long subgrp_show_adjq_rib(struct update_subgroup *subgrp, struct vty *vty,
+					  uint8_t flags, struct bgp_table *table, bool *headers)
 {
-	struct bgp_table *table;
+	struct bgp *bgp = SUBGRP_INST(subgrp);
+	unsigned long output_count = 0;
 	struct bgp_adj_out *adj;
-	unsigned long output_count;
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
-	int header1 = 1;
-	struct bgp *bgp;
-	int header2 = 1;
-
-	bgp = SUBGRP_INST(subgrp);
-	if (!bgp)
-		return;
-
-	table = bgp->rib[SUBGRP_AFI(subgrp)][SUBGRP_SAFI(subgrp)];
-
-	output_count = 0;
 
 	/* the routes of a two-level RIB are in the tables of its RDs */
 	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
@@ -370,18 +360,15 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 			if (adj->subgroup != subgrp)
 				continue;
 
-			if (header1) {
+			if (*headers) {
 				vty_out(vty,
 					"BGP table version is %" PRIu64
 					", local router ID is %pI4\n",
 					bgp_table_version(table), &bgp->router_id);
 				vty_out(vty, BGP_SHOW_SCODE_HEADER);
 				vty_out(vty, BGP_SHOW_OCODE_HEADER);
-				header1 = 0;
-			}
-			if (header2) {
 				vty_out(vty, BGP_SHOW_HEADER);
-				header2 = 0;
+				*headers = false;
 			}
 			if ((flags & UPDWALK_FLAGS_ADVQUEUE) && adj->adv &&
 			    adj->adv->baa) {
@@ -400,6 +387,25 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 		}
 	}
 	bgp_rib_iter_done(&it);
+	return output_count;
+}
+
+static void subgrp_show_adjq_vty(struct update_subgroup *subgrp, struct vty *vty, uint8_t flags)
+{
+	const afi_t afi = SUBGRP_AFI(subgrp);
+	const safi_t safi = SUBGRP_SAFI(subgrp);
+	struct bgp *bgp = SUBGRP_INST(subgrp);
+	unsigned long output_count = 0;
+	bool headers = true;
+
+	if (!bgp)
+		return;
+
+	/* a prefix of labeled unicast is sent out of one of two RIBs (bgp_lu_out_owner()) */
+	if (safi != bgp_rib_safi(safi))
+		output_count += subgrp_show_adjq_rib(subgrp, vty, flags,
+						     bgp->rib[afi][bgp_rib_safi(safi)], &headers);
+	output_count += subgrp_show_adjq_rib(subgrp, vty, flags, bgp->rib[afi][safi], &headers);
 	if (output_count != 0)
 		vty_out(vty, "\nTotal number of prefixes %ld\n", output_count);
 }
