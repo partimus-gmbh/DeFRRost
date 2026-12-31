@@ -146,7 +146,10 @@ def test_the_restart_with_the_new_file(r1):
     r1.cmd_raises("mv %s %s" % (NEW, CONF))
     r1.cmd_raises(CONFIGURE % POSTINST)
     before = pids(r1)
-    r1.cmd_raises("%s/frrinit.sh restart" % r1.net.daemondir)
+    # not into a pipe: the daemons keep it open
+    r1.cmd_raises(
+        "%s/frrinit.sh restart > /etc/frr/restart.out 2>&1" % r1.net.daemondir
+    )
 
     def loaded():
         route = r1.vtysh_cmd("show ip route 10.9.0.0/16 json", isjson=True)
