@@ -3924,7 +3924,8 @@ only a while after the link is up. The link stays up meanwhile, and the other PE
 
 - Neither the ES route nor another route of the segment is out before.
 - There is no limit in time. A server without LACP, below a bond of the PE with it, stays at the PE
-  that serves it.
+  that serves it. When all links of such a server come up at the same time, that is the PE that was
+  announced first, which can be another one than the preferred PE.
 - When no other PE is announced any more the wait is over at once. A PE that waits is no
   backup yet, so the server is without a PE for up to 3 seconds more then.
 - With ``link-hold admin-down`` (:ref:`evpn-mh-link-hold`) nobody can be heard once the links are down,
