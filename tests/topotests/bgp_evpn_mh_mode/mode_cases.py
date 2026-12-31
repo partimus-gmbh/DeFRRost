@@ -561,7 +561,9 @@ def graceful_restart_of_the_forwarder(tgen, driver, late):
             end_daemons(tgen, "leaf1", ["bgpd"])
             start_daemons(tgen, "leaf1", ["bgpd"])
             started = time.monotonic() - began
-            within(60, sessions(tgen, "leaf1", PEER), "the session of the peer")
+            # the End-of-RIB of the peer is the last one: leaf2 gave its own, and
+            # has heard that leaf1 is closed
+            within(60, sessions(tgen, "leaf1"), "the sessions of leaf1")
             up = time.monotonic() - began
             time.sleep(late)
             end_of_rib(tgen, "leaf1")
