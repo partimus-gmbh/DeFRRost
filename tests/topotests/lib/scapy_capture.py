@@ -28,6 +28,9 @@ conf.verb = 0
 
 _stop = False
 
+# the files of each capture that runs, by the path of its pcap file
+_running = {}
+
 
 def _request_stop(signum, frame):
     global _stop
@@ -67,16 +70,28 @@ def start_capture(router, iface, pcap_path, bpf=None):
     the PID namespace with every other test, so its number alone would
     name another process once the capture is reaped.
 
-    pcap_path must be visible to both the router and the test, e.g. under
-    tgen.logdir.  Returns once the capture socket is open, and fails the
-    test if the capture does not start within 60 seconds.
+    pcap_path is where stop_capture() leaves the file.  Until then the capture
+    writes in memory: a disk that holds the write up makes the test wait for
+    it.  Returns once the capture socket is open, and fails the test if the
+    capture does not start within 60 seconds.
     """
+    # not for the script, which has no package lib
+    from lib.in_memory import InMemory
+
+    if os.path.exists(pcap_path):
+        os.unlink(pcap_path)
+    files = _running[pcap_path] = InMemory(os.path.dirname(pcap_path))
+    try:
+        return _started(router, iface, files.path(os.path.basename(pcap_path)), bpf)
+    except BaseException:
+        _running.pop(pcap_path).keep()
+        raise
+
+
+def _started(router, iface, pcap_path, bpf):
+    "The process of a capture that has its socket."
     err_path = pcap_path + ".err"
     ready_path = pcap_path + ".ready"
-    router.cmd(
-        "rm -f %s %s %s"
-        % (shlex.quote(pcap_path), shlex.quote(err_path), shlex.quote(ready_path))
-    )
     cmd = "nohup python3 %s --iface %s --pcap %s --ready-file %s" % (
         shlex.quote(os.path.realpath(__file__)),
         shlex.quote(iface),
@@ -121,15 +136,20 @@ def start_capture(router, iface, pcap_path, bpf=None):
 
 def stop_capture(router, proc, pcap_path):
     """Stop a capture from start_capture() and wait for its pcap file."""
-    proc.stop(timeout=8)
-    proc.close()
-    if not _wait_until(
-        lambda: os.path.exists(pcap_path) and os.path.getsize(pcap_path) >= 24
-    ):
-        assert False, "pcap %s missing after stopping capture: %s" % (
-            pcap_path,
-            _read_err(router, pcap_path + ".err") or "empty/missing file",
+    files = _running.pop(pcap_path)
+    written = files.path(os.path.basename(pcap_path))
+    try:
+        proc.stop(timeout=8)
+        proc.close()
+        there = _wait_until(
+            lambda: os.path.exists(written) and os.path.getsize(written) >= 24
         )
+    finally:
+        files.keep()
+    assert there, "pcap %s missing after stopping capture: %s" % (
+        pcap_path,
+        _read_err(router, pcap_path + ".err") or "empty/missing file",
+    )
 
 
 def main():
@@ -178,11 +198,6 @@ def main():
 
     pkts = list(sniffer.results or [])
     wrpcap(args.pcap, pkts)
-    # Make the file visible on shared rundir mounts before we exit.
-    try:
-        os.fsync(os.open(args.pcap, os.O_RDONLY))
-    except OSError:
-        pass
 
 
 if __name__ == "__main__":
