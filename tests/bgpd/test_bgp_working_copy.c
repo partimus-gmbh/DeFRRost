@@ -161,7 +161,8 @@ static void see(struct view *view, const struct attr *attr)
 	if (attr->extra)
 		memcpy(&view->extra, attr->extra, sizeof(view->extra));
 
-	SEE(PART_ASPATH, attr->aspath, ADD(attr->aspath->str, attr->aspath->str_len));
+	SEE(PART_ASPATH, attr->aspath,
+	    ADD(aspath_print(attr->aspath), strlen(aspath_print(attr->aspath))));
 	SEE(PART_COMMUNITY, com, ADD(com->val, com->size * COMMUNITY_SIZE));
 	SEE(PART_LCOMMUNITY, lcom, ADD(lcom->val, lcom->size * LCOMMUNITY_SIZE));
 	SEE(PART_ECOMMUNITY, ecom, ADD(ecom->val, ecom->size * ecom->unit_size));

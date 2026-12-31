@@ -1329,10 +1329,10 @@ static void path_text_test(void)
 	const char *fault = NULL;
 
 	path = aspath_intern(aspath_dup(made));
-	if (path->str)
+	if (path->text)
 		fault = "a path in the table has a text nobody read";
 	again = aspath_intern(aspath_add_seq(aspath_dup(made), 70000));
-	if (again->str)
+	if (again->text)
 		fault = "a prepended path has a text nobody read";
 	other = aspath_intern(aspath_dup(dots));
 
@@ -1550,7 +1550,7 @@ static void put_pack_test(struct put_pack_tests *t)
 		last = seg;
 		hops += seg->length;
 	}
-	aspath_str_update(as);
+	aspath_text_drop(as);
 
 	s = stream_new(BGP_MAX_PACKET_SIZE);
 	for (use32bit = 0; use32bit <= 1; use32bit++) {
@@ -1701,16 +1701,15 @@ static int handle_attr_test(struct aspath_tests *t)
 		printf("aspath is NULL, but should be: %s\n", t->shouldbe);
 		failed++;
 	}
-	if (t->shouldbe && attr.aspath
-	    && strcmp(attr.aspath->str, t->shouldbe)) {
+	if (t->shouldbe && attr.aspath && strcmp(aspath_print(attr.aspath), t->shouldbe)) {
 		printf("attr str and 'shouldbe' mismatched!\n"
 		       "attr str:  %s\n"
 		       "shouldbe:  %s\n",
-		       attr.aspath->str, t->shouldbe);
+		       aspath_print(attr.aspath), t->shouldbe);
 		failed++;
 	}
 	if (!t->shouldbe && attr.aspath) {
-		printf("aspath should be NULL, but is: %s\n", attr.aspath->str);
+		printf("aspath should be NULL, but is: %s\n", aspath_print(attr.aspath));
 		failed++;
 	}
 

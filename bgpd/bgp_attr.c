@@ -2639,7 +2639,7 @@ static int bgp_attr_aspath(struct bgp_attr_parser_args *args)
 			 peer);
 		if (attr->aspath)
 			zlog_warn("`bgp reject-as-sets` is enabled, and AS-path (%s) contains AS_SET/AS_CONFED_SET",
-				  attr->aspath->str);
+				  aspath_print(attr->aspath));
 		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_MAL_AS_PATH,
 					  0);
 	}
@@ -2774,7 +2774,7 @@ static int bgp_attr_as4_path(struct bgp_attr_parser_args *args,
 			 "AS_SET and AS_CONFED_SET are deprecated from %pBP",
 			 peer);
 		zlog_warn("`bgp reject-as-sets` is enabled, and AS-path (%s) contains AS_SET/AS_CONFED_SET",
-			  (*as4_path)->str);
+			  aspath_print(*as4_path));
 		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_MAL_AS_PATH,
 					  0);
 	}
@@ -2788,7 +2788,7 @@ static int bgp_attr_as4_path(struct bgp_attr_parser_args *args,
 
 		flog_warn(EC_BGP_ATTRIBUTE_PARSE_ERROR,
 			  "%pBP: AS4_PATH (%s) has segments of a confederation, discarding these",
-			  peer, (*as4_path)->str);
+			  peer, aspath_print(*as4_path));
 		aspath_unintern(as4_path);
 		/* others can hold it still: this UPDATE has no part in it any more */
 		*as4_path = NULL;

@@ -1640,7 +1640,7 @@ static enum aspa_states rpki_aspa_validate_path(struct bgp *bgp, struct attr *at
 		break;
 	}
 
-	RPKI_DEBUG("ASPA validating AS_PATH %s (%s)    Result: %s", attr->aspath->str,
+	RPKI_DEBUG("ASPA validating AS_PATH %s (%s)    Result: %s", aspath_print(attr->aspath),
 		   dir == RTR_ASPA_UPSTREAM ? "upstream" : "downstream",
 		   state == ASPA_VALID	   ? "VALID"
 		   : state == ASPA_INVALID ? "INVALID"

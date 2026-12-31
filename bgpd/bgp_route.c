@@ -12348,8 +12348,7 @@ void route_vty_out(struct vty *vty, const struct prefix *p, struct bgp_path_info
 	/* Print aspath */
 	if (attr->aspath) {
 		if (json_paths)
-			json_object_string_add(json_path, "path",
-					       attr->aspath->str);
+			json_object_string_add(json_path, "path", aspath_print(attr->aspath));
 		else
 			aspath_print_vty(vty, attr->aspath);
 	}
@@ -12516,7 +12515,7 @@ void route_vty_out_tmp(struct vty *vty, struct bgp *bgp, struct bgp_dest *dest,
 			/* Print aspath */
 			if (attr->aspath)
 				json_object_string_add(json_net, "path",
-						       attr->aspath->str);
+						       aspath_print(attr->aspath));
 
 			/* Print origin */
 			json_object_string_add(
@@ -12885,8 +12884,7 @@ static void damp_route_vty_out(struct vty *vty, const struct prefix *p,
 					safi, use_json, json_path);
 
 		if (attr->aspath)
-			json_object_string_add(json_path, "asPath",
-					       attr->aspath->str);
+			json_object_string_add(json_path, "asPath", aspath_print(attr->aspath));
 
 		json_object_string_add(json_path, "origin",
 				       bgp_origin_str[attr->origin]);
@@ -12971,8 +12969,7 @@ static void flap_route_vty_out(struct vty *vty, const struct prefix *p,
 						use_json, json_path);
 
 		if (attr->aspath)
-			json_object_string_add(json_path, "asPath",
-					       attr->aspath->str);
+			json_object_string_add(json_path, "asPath", aspath_print(attr->aspath));
 
 		json_object_string_add(json_path, "origin",
 				       bgp_origin_str[attr->origin]);
@@ -13389,7 +13386,7 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 					       attr->aspath->json);
 		} else {
 			if (attr->aspath->segments)
-				vty_out(vty, "  %s", attr->aspath->str);
+				vty_out(vty, "  %s", aspath_print(attr->aspath));
 			else
 				vty_out(vty, "  Local");
 		}
