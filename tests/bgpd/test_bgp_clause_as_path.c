@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * action as-path { exclude, replace }, for each sort of neighbor, on the way in
- * and out, over an interned path and one of the route's own.
+ * from as-path and action as-path { exclude, replace }, for each sort of
+ * neighbor, on the way in and out, over an interned path and one of the route's
+ * own. Where an AS stands in every path is in test_bgp_aspath_ask.c.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -158,6 +159,191 @@ static bool every_replace(void)
 	return ok;
 }
 
+/* 65002 and 65010 to 65019 */
+static struct policy_number_set *numbers_of_list(void)
+{
+	struct policy_number_builder *builder = policy_number_builder_new();
+
+	(void)policy_number_builder_add(builder, 65010, 65019);
+	(void)policy_number_builder_add(builder, 65002, 65002);
+	return policy_number_builder_finish(builder);
+}
+
+/* exclude and replace with a list of AS numbers: in every kind of segment. */
+static bool by_number_list(void)
+{
+	static const struct {
+		const char *path;
+		const char *without;
+		/* 64999 in their place */
+		const char *replaced;
+	} rows[] = {
+		{ "", "", "" },
+		{ "65001 65002 65003", "65001 65003", "65001 64999 65003" },
+		{ "65009 65010 65019 65020", "65009 65020", "65009 64999 64999 65020" },
+		{ "65002 65010", "", "64999 64999" },
+		{ "65001 {65002,65003} 65001", "65001 {65003} 65001", "65001 {64999,65003} 65001" },
+		{ "65001 {65002,65010} 65003", "65001 65003", "65001 {64999,64999} 65003" },
+		{ "(65010 65020) 65002 65001", "(65020) 65001", "(64999 65020) 64999 65001" },
+		{ "(65010) 65001", "65001", "(64999) 65001" },
+		{ "165002 650020 65003", "165002 650020 65003", "165002 650020 65003" },
+	};
+	struct policy_number_list numbers = { numbers_of_list() }, none = {};
+	struct bgp_policy_as_path_replace in = { .with = 64999 };
+	struct bgp_policy_as_path_exclude out = {};
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(rows); i++)
+		for (size_t way = 0; way < WAYS; way++) {
+			const char *path = rows[i].path;
+
+			out.as_number_list = in.as_number_list = &numbers;
+			start(way, path);
+			change(&bgp_policy_exclude_as_path, &out);
+			ok &= finish_way(way, "exclude as-number-list", path, rows[i].without);
+			start(way, path);
+			change(&bgp_policy_replace_as_path, &in);
+			ok &= finish_way(way, "replace as-number-list", path, rows[i].replaced);
+
+			/* a list that has no content */
+			out.as_number_list = in.as_number_list = &none;
+			start(way, path);
+			change(&bgp_policy_exclude_as_path, &out);
+			ok &= finish_way(way, "exclude nothing", path, path);
+			start(way, path);
+			change(&bgp_policy_replace_as_path, &in);
+			ok &= finish_way(way, "replace nothing", path, path);
+		}
+	policy_number_set_free(numbers.set);
+	return ok;
+}
+
+/* The ASes that a question names, for the row to free. */
+static struct policy_number_set *numbers_own(as_t as)
+{
+	struct policy_number_builder *builder = policy_number_builder_new();
+
+	(void)policy_number_builder_add(builder, as, as);
+	return policy_number_builder_finish(builder);
+}
+
+/* A route of this router's AS that comes back, and what each word says to it. */
+static const struct {
+	const char *path;
+	/* where 64500 stands */
+	bool neighbor, transit, origin;
+	/* how often */
+	uint32_t total, separate, consecutive;
+	/* without prepends */
+	uint32_t length;
+	bool as_set;
+} asked_paths[] = {
+	{ "", false, false, false, 0, 0, 0, 0, false },
+	{ "64500", true, false, true, 1, 1, 1, 1, false },
+	{ "64501 64500 64510", false, true, false, 1, 1, 1, 3, false },
+	{ "64501 64500 64500 64510", false, true, false, 2, 1, 2, 3, false },
+	{ "64501 64500 64510 64500", false, true, true, 2, 2, 1, 4, false },
+	{ "64501 64510 {64499,64500}", false, false, true, 1, 1, 1, 3, true },
+	{ "(64500 64500) 64501", false, false, false, 0, 0, 0, 1, false },
+	{ "[64500,64502] 64501", false, false, false, 0, 0, 0, 1, true },
+};
+
+static bool places(void)
+{
+	static const struct policy_condition_type *const types[] = {
+		&bgp_policy_as_path_neighbor,
+		&bgp_policy_as_path_transit,
+		&bgp_policy_as_path_origin,
+		&bgp_policy_as_path_anywhere,
+	};
+	struct policy_number_list list_now = { numbers_own(64500) }, none = {};
+	const struct bgp_policy_as_numbers in_list = { .list = &list_now },
+					   nobody = { .list = &none };
+	struct bgp_policy_as_numbers *own;
+	bool ok = true, due;
+
+	for (size_t i = 0; i < array_size(asked_paths); i++)
+		for (size_t way = 0; way < WAYS; way++) {
+			start(way, asked_paths[i].path);
+			for (size_t type = 0; type < array_size(types); type++) {
+				due = type == 0	  ? asked_paths[i].neighbor
+				      : type == 1 ? asked_paths[i].transit
+				      : type == 2 ? asked_paths[i].origin
+						  : asked_paths[i].total > 0;
+				own = bgp_policy_value_new(sizeof(*own));
+				own->own = numbers_own(64500);
+				ok &= holds(types[type], own) == due ||
+				      fault("%s of '%s'", types[type]->name, asked_paths[i].path);
+				types[type]->value_free(own);
+				ok &= holds(types[type], &in_list) == due ||
+				      fault("%s of '%s', a list", types[type]->name,
+					    asked_paths[i].path);
+				ok &= !holds(types[type], &nobody) ||
+				      fault("%s of '%s', no list", types[type]->name,
+					    asked_paths[i].path);
+			}
+			ask_end();
+			route_end();
+		}
+	policy_number_set_free(list_now.set);
+	return ok;
+}
+
+static bool occurrences(void)
+{
+	struct bgp_policy_as_occurrences asked = {};
+	uint32_t due;
+	bool ok = true;
+
+	asked.ases.own = numbers_own(64500);
+	for (size_t i = 0; i < array_size(asked_paths); i++) {
+		start(i % WAYS, asked_paths[i].path);
+		for (int how = ASPATH_COUNTING_TOTAL; how <= ASPATH_COUNTING_CONSECUTIVE; how++) {
+			due = how == ASPATH_COUNTING_TOTAL	? asked_paths[i].total
+			      : how == ASPATH_COUNTING_SEPARATE ? asked_paths[i].separate
+								: asked_paths[i].consecutive;
+			asked.counting = how;
+			for (uint16_t low = 0; low <= 3; low++)
+				for (uint16_t high = 0; high <= 4; high++) {
+					asked.min_count = low;
+					/* 4 stands for none */
+					asked.has_max = high < 4;
+					asked.max_count = asked.has_max ? high : 0;
+					ok &= holds(&bgp_policy_as_path_occurrences, &asked) ==
+						      (due >= low && (high == 4 || due <= high)) ||
+					      fault("'%s' counted by %d: %u to %u",
+						    asked_paths[i].path, how, low, high);
+				}
+		}
+		ask_end();
+		route_end();
+	}
+	policy_number_set_free(asked.ases.own);
+	return ok;
+}
+
+static bool without_prepends(void)
+{
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(asked_paths); i++) {
+		start(i % WAYS, asked_paths[i].path);
+		for (uint32_t asked = 0; asked <= 5; asked++) {
+			ok &= holds(&bgp_policy_as_path_min_length_without_prepends, &asked) ==
+				      (asked_paths[i].length >= asked) ||
+			      fault("'%s' has at least %u", asked_paths[i].path, asked);
+			ok &= holds(&bgp_policy_as_path_max_length_without_prepends, &asked) ==
+				      (asked_paths[i].length <= asked) ||
+			      fault("'%s' has at most %u", asked_paths[i].path, asked);
+		}
+		ok &= holds(&bgp_policy_as_path_as_set, NULL) == asked_paths[i].as_set ||
+		      fault("'%s' has an AS set", asked_paths[i].path);
+		ask_end();
+		route_end();
+	}
+	return ok;
+}
+
 /* The AS that a neighbor is told in the place of the own one. */
 static bool local_as(void)
 {
@@ -179,6 +365,11 @@ static bool no_path(void)
 {
 	struct bgp_policy_as_path_exclude out = { .all = true };
 	struct bgp_policy_as_path_replace in = { .any = true, .with = 64999 };
+	struct bgp_policy_as_numbers ases = { .own = numbers_own(64500) };
+	const struct bgp_policy_as_occurrences count = { .ases = ases,
+							 .max_count = 0,
+							 .has_max = true };
+	const uint32_t length = 0;
 	bool ok;
 
 	route_new(KIND_IPV6, SAFI_UNICAST);
@@ -187,7 +378,12 @@ static bool no_path(void)
 	bgp_policy_object_over(&route.obj, route.dest, NULL, &sender, NULL, &route.working);
 	change(&bgp_policy_exclude_as_path, &out);
 	change(&bgp_policy_replace_as_path, &in);
-	ok = !route.working.aspath;
+	ok = !route.working.aspath && !holds(&bgp_policy_as_path_anywhere, &ases) &&
+	     !holds(&bgp_policy_as_path_neighbor, &ases) &&
+	     !holds(&bgp_policy_as_path_as_set, NULL) &&
+	     holds(&bgp_policy_as_path_occurrences, &count) &&
+	     holds(&bgp_policy_as_path_max_length_without_prepends, &length);
+	policy_number_set_free(ases.own);
 	route_end();
 	return ok;
 }
@@ -235,6 +431,10 @@ int main(void)
 	filters[1] = (struct as_filter){ .type = AS_FILTER_PERMIT, .reg = bgp_regcomp("^65002$") };
 	check("exclude", every_exclude());
 	check("replace", every_replace());
+	check("exclude and replace with a list of AS numbers", by_number_list());
+	check("where an AS stands", places());
+	check("how often an AS stands there", occurrences());
+	check("the length without prepends, and an AS set", without_prepends());
 	check("replace with the AS towards the neighbor", local_as());
 	check("a route without a path", no_path());
 	check("exclude before replace", order());

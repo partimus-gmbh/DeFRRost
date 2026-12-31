@@ -271,6 +271,47 @@ static void read_as_path_list(struct lines *lines, const char *path, const void 
 	line_add(lines, "%s=%s", path, ((const struct as_list *)value)->name);
 }
 
+static void read_as_number_list(struct lines *lines, const char *path,
+				const struct policy_number_list *list)
+{
+	if (list)
+		line_add(lines, "%s/as-number-list=%s", path,
+			 THING_NAME(list, policy_number_list, numbers));
+}
+
+/* An entry without a word of ASes asks for each of them. */
+static void read_as_numbers(struct lines *lines, const char *path, const void *value)
+{
+	const struct bgp_policy_as_numbers *ases = value;
+	struct policy_number_range range;
+
+	read_as_number_list(lines, path, ases->list);
+	if (!ases->list && !ases->own)
+		line_add(lines, "%s asks for no AS", path);
+	for (uint32_t i = 0; i < policy_number_set_count(ases->own); i++) {
+		range = policy_number_set_range(ases->own, i);
+		if (!range.first && range.last == UINT32_MAX)
+			return;
+		for (uint64_t as = range.first; as <= range.last; as++)
+			line_add(lines, "%s/as-number=%" PRIu64, path, as);
+	}
+}
+
+static void read_as_occurrences(struct lines *lines, const char *path, const void *value)
+{
+	static const char *const words[] = { "total", "separate", "consecutive", NULL };
+	const struct bgp_policy_as_occurrences *asked = value;
+	char below[256];
+
+	read_as_numbers(lines, path, &asked->ases);
+	snprintfrr(below, sizeof(below), "%s/counting", path);
+	read_word(lines, below, words, asked->counting);
+	if (asked->min_count)
+		line_add(lines, "%s/min-count=%u", path, asked->min_count);
+	if (asked->has_max)
+		line_add(lines, "%s/max-count=%u", path, asked->max_count);
+}
+
 static void read_exclude(struct lines *lines, const char *path, const void *value)
 {
 	const struct bgp_policy_as_path_exclude *exclude = value;
@@ -280,6 +321,7 @@ static void read_exclude(struct lines *lines, const char *path, const void *valu
 		line_add(lines, "%s/all=", path);
 	if (exclude->list)
 		line_add(lines, "%s/list=%s", path, exclude->list->name);
+	read_as_number_list(lines, path, exclude->as_number_list);
 	if (!exclude->as_numbers)
 		return;
 	text = strdup(aspath_print(exclude->as_numbers));
@@ -296,6 +338,7 @@ static void read_replace(struct lines *lines, const char *path, const void *valu
 		line_add(lines, "%s/any=", path);
 	if (replace->list)
 		line_add(lines, "%s/list=%s", path, replace->list->name);
+	read_as_number_list(lines, path, replace->as_number_list);
 	if (replace->as_number)
 		line_add(lines, "%s/as-number=%u", path, replace->as_number);
 	if (replace->with)
@@ -380,6 +423,14 @@ static const struct row_reader readers[] = {
 	{ "from/as-path/list", read_as_path_list },
 	{ "from/as-path/min-length", read_number },
 	{ "from/as-path/max-length", read_number },
+	{ "from/as-path/min-length-without-prepends", read_number },
+	{ "from/as-path/max-length-without-prepends", read_number },
+	{ "from/as-path/neighbor", read_as_numbers },
+	{ "from/as-path/transit", read_as_numbers },
+	{ "from/as-path/origin", read_as_numbers },
+	{ "from/as-path/anywhere", read_as_numbers },
+	{ "from/as-path/occurrences", read_as_occurrences },
+	{ "from/as-path/as-set", NULL, "" },
 	{ "from/received-from/address", read_address },
 	{ "from/received-from/interface", read_text },
 	{ "from/received-from/group", read_text },
