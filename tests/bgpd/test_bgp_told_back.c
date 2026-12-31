@@ -9,9 +9,15 @@
  * unlimited.
  *
  * Two neighbors in two other ASes and one in the own AS, a route from each. Their
- * settings go through every sequence of STEPS changes. After each one a neighbor has all routes but its own where it is
- * not told it, a change of the answer alone announces its routes again, and the
- * first two share an update group as long as both are told all.
+ * settings go through every sequence of STEPS changes. After each one a neighbor has
+ * all routes but its own where it is not told it, a change of the answer alone
+ * announces its routes again, and the first two share an update group as long as both
+ * are told all. The same with neighbors that are alone in their groups all the time.
+ *
+ * In a commit the answer can be another one for a while, and the neighbor is put into
+ * an update group then: what counts is the setting at the end.
+ *
+ * A neighbor of labeled unicast has the setting beside those of unicast.
  *
  * A neighbor that has to be alone in its update group is kept apart from another
  * one with the same settings by the comparison of the two groups too, not by the
@@ -34,6 +40,7 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_schema.h"
@@ -67,6 +74,8 @@ static as_t asn = 65000;
 static struct bgp *bgp;
 static struct peer *peers[NEIGHBORS];
 static struct bgp_dest *dests[NEIGHBORS];
+/* each of them has an update group for itself, whatever it is told */
+static bool all_alone;
 
 static bool told_back(size_t neighbor, enum own_as_kind kind)
 {
@@ -89,17 +98,20 @@ static bool has(size_t neighbor, size_t route)
 	return false;
 }
 
-/*
- * What the change of a setting makes the neighbor owed, at its time. The stored routes are
- * not read again here: the end of that asks for the table in any case.
- */
+/* The stored routes are not read again here: the end of that asks for the table in any case. */
+static void owed_end(struct peer_af *paf)
+{
+	bgp_soft_reconfig_table_task_cancel(bgp, NULL, paf->peer);
+	bgp_announce_route_end(paf);
+}
+
+/* What the change of a setting makes the neighbor owed, at its time. */
 static bool announced_again(size_t neighbor)
 {
 	struct peer_af *paf = paf_of(neighbor);
 	bool due = paf->owed.what != BGP_OWED_NOTHING;
 
-	bgp_soft_reconfig_table_task_cancel(bgp, NULL, peers[neighbor]);
-	bgp_announce_route_end(paf);
+	owed_end(paf);
 	if (due)
 		subgroup_announce_route(PAF_SUBGRP(paf), false);
 	walks_end();
@@ -109,7 +121,7 @@ static bool announced_again(size_t neighbor)
 static bool as_wanted(const enum own_as_kind kinds[NEIGHBORS])
 {
 	bool one_group = PAF_SUBGRP(paf_of(0))->update_group == PAF_SUBGRP(paf_of(1))->update_group;
-	bool ok = one_group == (told_back(0, kinds[0]) && told_back(1, kinds[1]));
+	bool ok = one_group == (!all_alone && told_back(0, kinds[0]) && told_back(1, kinds[1]));
 
 	for (size_t i = 0; i < NEIGHBORS; i++)
 		for (size_t route = 0; route < NEIGHBORS; route++)
@@ -235,6 +247,109 @@ static bool alone(enum reason reason)
 	return ok & groups_match();
 }
 
+/* The same sequences, each neighbor with a maximum of prefixes. */
+static bool run_all_alone(void)
+{
+	bool ok = true;
+
+	all_alone = true;
+	for (size_t i = 0; i < NEIGHBORS; i++)
+		reason_write(peers[i], ALONE_MAX_PREFIX_OUT, true);
+	for (size_t i = 0; i < array_size(settings); i++)
+		ok &= run_all(i);
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		setting_write(i, &settings[0]);
+		reason_write(peers[i], ALONE_MAX_PREFIX_OUT, false);
+		update_group_adjust_peer(paf_of(i));
+		announced_again(i);
+	}
+	all_alone = false;
+	return ok;
+}
+
+/*
+ * A commit in which the neighbor comes into an update group with the setting between,
+ * and ends with another one. No setter is asked: a policy with a new body and a new
+ * binding have the same effect.
+ */
+static bool commit(const struct own_as_allowance *before, const struct own_as_allowance *between,
+		   const struct own_as_allowance *behind)
+{
+	struct own_as_allowance *own_as = &peers[0]->own_as[AFI_IP][SAFI_UNICAST].allowance;
+	enum own_as_kind kinds[NEIGHBORS] = { before->kind };
+	bool ok, due;
+
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		setting_write(i, i ? &settings[0] : before);
+		announced_again(i);
+	}
+	ok = as_wanted(kinds);
+	bgp_session_hold();
+	*own_as = *between;
+	update_group_adjust_peer(paf_of(0));
+	*own_as = *behind;
+	bgp_session_release();
+	due = announced_again(0);
+	kinds[0] = behind->kind;
+	/* a setter compares with what is there */
+	SET_FLAG(peers[0]->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_ALLOWAS_IN);
+	return ok && as_wanted(kinds) &&
+	       due == (told_back(0, before->kind) != told_back(0, behind->kind));
+}
+
+static bool commits(void)
+{
+	bool ok = true;
+
+	for (size_t before = 0; before < array_size(settings); before++)
+		for (size_t between = 0; between < array_size(settings); between++)
+			for (size_t behind = 0; behind < array_size(settings); behind++)
+				ok &= commit(&settings[before], &settings[between],
+					     &settings[behind]);
+	setting_write(0, &settings[0]);
+	announced_again(0);
+	return ok;
+}
+
+/* A neighbor of labeled unicast: every change of its setting, which is in the slot of unicast. */
+static bool labeled(void)
+{
+	union sockunion su;
+	struct peer *peer;
+	struct peer_af *paf;
+	bool ok = true;
+
+	str2sockunion("192.0.2.4", &su);
+	peer = peer_create(&su, NULL, bgp, 65004, AS_SPECIFIED, NULL, true, NULL,
+			   CONNECTION_OUTGOING);
+	assert(peer);
+	peer_activate(peer, AFI_IP, SAFI_LABELED_UNICAST);
+	peer->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	SET_FLAG(peer->af_flags[AFI_IP][SAFI_LABELED_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	peer->connection->status = Established;
+	paf = peer_af_find(peer, AFI_IP, SAFI_LABELED_UNICAST);
+	update_group_adjust_peer(paf);
+	for (size_t from = 0; from < array_size(settings); from++)
+		for (size_t to = 0; to < array_size(settings); to++) {
+			const bool other = (settings[from].kind == OWN_AS_UNLIMITED) !=
+					   (settings[to].kind == OWN_AS_UNLIMITED);
+			uint64_t group;
+
+			peer_allowas_in_set(peer, AFI_IP, SAFI_UNICAST, &settings[from], NULL);
+			owed_end(paf);
+			group = PAF_SUBGRP(paf)->update_group->id;
+			peer_allowas_in_set(peer, AFI_IP, SAFI_UNICAST, &settings[to], NULL);
+			ok &= bgp_peer_told_back(peer, AFI_IP, SAFI_LABELED_UNICAST) ==
+			      (settings[to].kind != OWN_AS_UNLIMITED);
+			ok &= (paf->owed.what != BGP_OWED_NOTHING) == other;
+			ok &= (PAF_SUBGRP(paf)->update_group->id != group) == other;
+			owed_end(paf);
+		}
+	update_group_remove_peer_afs(peer);
+	peer->connection->status = Idle;
+	return ok;
+}
+
 static void route_make(size_t i)
 {
 	struct bgp_path_info *path;
@@ -316,6 +431,9 @@ int main(int argc, char **argv)
 
 	for (size_t i = 0; i < array_size(settings); i++)
 		ok &= result(names[i], run_all(i));
+	ok &= result("each alone in its group", run_all_alone());
+	ok &= result("another setting for a while in a commit", commits());
+	ok &= result("labeled unicast", labeled());
 	for (enum reason reason = 0; reason < ALONE_COUNT; reason++) {
 		bool apart = alone(reason);
 
