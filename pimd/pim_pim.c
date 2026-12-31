@@ -365,6 +365,8 @@ int pim_pim_packet(struct interface *ifp, uint8_t *buf, size_t len,
 		pim_neighbor_timer_reset(neigh, neigh->holdtime);
 		rv = pim_graft_recv(ifp, neigh, sg.src, pim_msg + PIM_MSG_HEADER_LEN,
 				    pim_msg_len - PIM_MSG_HEADER_LEN, PIM_MSG_TYPE_GRAFT);
+		if (rv == PIM_GRAFT_OF_OTHERS)
+			return 0;
 
 		/* dm: send ack (RFC 3973: Graft-Ack is unicast to Graft sender) */
 		pim_ifp = ifp->info;
@@ -682,7 +684,7 @@ static int pim_msg_send_frame(int fd, char *buf, size_t len,
 }
 
 #else
-static int pim_msg_send_frame(pim_addr src, pim_addr dst, ifindex_t ifindex,
+static int pim_msg_send_frame(pim_addr src, pim_addr dst, ifindex_t ifindex, int hops,
 			      struct iovec *message, int fd)
 {
 	int retval;
@@ -690,7 +692,7 @@ static int pim_msg_send_frame(pim_addr src, pim_addr dst, ifindex_t ifindex,
 	struct cmsghdr *scmsgp;
 	union cmsgbuf {
 		struct cmsghdr hdr;
-		uint8_t buf[CMSG_SPACE(sizeof(struct in6_pktinfo))];
+		uint8_t buf[CMSG_SPACE(sizeof(struct in6_pktinfo)) + CMSG_SPACE(sizeof(int))];
 	};
 	struct in6_pktinfo *pktinfo;
 	struct sockaddr_in6 dst_sin6 = {};
@@ -708,7 +710,7 @@ static int pim_msg_send_frame(pim_addr src, pim_addr dst, ifindex_t ifindex,
 	smsghdr.msg_name = (caddr_t)&dst_sin6;
 	smsghdr.msg_namelen = sizeof(dst_sin6);
 	smsghdr.msg_control = (caddr_t)&cmsg_buf.buf;
-	smsghdr.msg_controllen = CMSG_SPACE(sizeof(struct in6_pktinfo));
+	smsghdr.msg_controllen = sizeof(cmsg_buf.buf);
 	smsghdr.msg_flags = 0;
 
 	scmsgp = CMSG_FIRSTHDR(&smsghdr);
@@ -719,6 +721,12 @@ static int pim_msg_send_frame(pim_addr src, pim_addr dst, ifindex_t ifindex,
 	pktinfo = (struct in6_pktinfo *)(CMSG_DATA(scmsgp));
 	pktinfo->ipi6_ifindex = ifindex;
 	pktinfo->ipi6_addr = src;
+
+	scmsgp = CMSG_NXTHDR(&smsghdr, scmsgp);
+	scmsgp->cmsg_level = IPPROTO_IPV6;
+	scmsgp->cmsg_type = IPV6_HOPLIMIT;
+	scmsgp->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(scmsgp), &hops, sizeof(hops));
 
 	retval = sendmsg(fd, &smsghdr, 0);
 	if (retval < 0) {
@@ -768,31 +776,17 @@ int pim_msg_send(int fd, pim_addr src, pim_addr dst, uint8_t *pim_msg,
 #ifndef IPDEFTTL
 #define IPDEFTTL   64
 #endif
-	/* TTL for packets destine to ALL-PIM-ROUTERS is 1 */
+	/* RFC 7761 4.9 and RFC 3973 4.7: 1 for what goes to a neighbor */
 	switch (header->type) {
 	case PIM_MSG_TYPE_HELLO:
 	case PIM_MSG_TYPE_JOIN_PRUNE:
 	case PIM_MSG_TYPE_BOOTSTRAP:
 	case PIM_MSG_TYPE_ASSERT:
 	case PIM_MSG_TYPE_GRAFT:
+	case PIM_MSG_TYPE_GRAFT_ACK:
+	case PIM_MSG_TYPE_STATE_REFRESH:
 		ttl = 1;
 		break;
-	case PIM_MSG_TYPE_STATE_REFRESH: {
-		struct pim_staterefresh_header *srh;
-
-		/*
-		 * IP TTL normally comes from the SR header body (RFC 3973).
-		 * If the message is truncated, use the default originator TTL.
-		 */
-		if (pim_msg_size < (int)(PIM_MSG_HEADER_LEN + sizeof(*srh))) {
-			ttl = PIM_STATEREFRESH_DEFAULT_TTL;
-			break;
-		}
-		srh = (struct pim_staterefresh_header *)(pim_msg + pim_msg_size - sizeof(*srh));
-		ttl = srh->ttl;
-		break;
-	}
-	case PIM_MSG_TYPE_GRAFT_ACK:
 	case PIM_MSG_TYPE_REGISTER:
 	case PIM_MSG_TYPE_REG_STOP:
 	case PIM_MSG_TYPE_CANDIDATE:
@@ -846,13 +840,19 @@ int pim_msg_send(int fd, pim_addr src, pim_addr dst, uint8_t *pim_msg,
 				  ifp ? ifp->name : "*");
 
 #else
+	const struct pim_msg_header *header = (const struct pim_msg_header *)pim_msg;
 	struct iovec iovector[2];
+	/* what the socket says: 1 for multicast, the default of the system for unicast */
+	int hops = -1;
+
+	/* RFC 3973 4.7: these two go to a neighbor */
+	if (header->type == PIM_MSG_TYPE_GRAFT || header->type == PIM_MSG_TYPE_GRAFT_ACK)
+		hops = 1;
 
 	iovector[0].iov_base = pim_msg;
 	iovector[0].iov_len = pim_msg_size;
 
-	return pim_msg_send_frame(src, dst, ifp ? ifp->ifindex : 0,
-				  &iovector[0], fd);
+	return pim_msg_send_frame(src, dst, ifp ? ifp->ifindex : 0, hops, &iovector[0], fd);
 #endif
 }
 

@@ -445,6 +445,14 @@ int pim_graft_recv(struct interface *ifp, struct pim_neighbor *neigh, pim_addr s
 		return -2;
 	}
 
+	/*
+	 * RFC 3973 4.4.2: a Graft for another router changes nothing here, also when
+	 * its sender told it to all routers. That field of an Ack is of no meaning.
+	 */
+	if (pim_msg_type == PIM_MSG_TYPE_GRAFT &&
+	    pim_addr_cmp(msg_upstream_addr, pim_ifp->primary_address))
+		return PIM_GRAFT_OF_OTHERS;
+
 	remain = pastend - buf;
 	if (remain < 4) {
 		zlog_warn("%s: short join/prune message buffer for group list: size=%d minimum=%d from %pPA on %s",
@@ -879,15 +887,13 @@ static size_t pim_jp_groups_fill(struct pim_jp_groups *grp, struct pim_jp_agg_gr
  * Auxiliary function that sends a packet. This is meant to be used in
  * `pim_joinprune_send`.
  */
-static void pim_jp_flush_packet(struct interface *ifp, uint8_t pim_msg_type, void *buf,
-				size_t buf_size)
+static void pim_jp_flush_packet(struct interface *ifp, pim_addr to, uint8_t pim_msg_type,
+				void *buf, size_t buf_size)
 {
 	struct pim_interface *pim_ifp = ifp->info;
 
-	pim_msg_build_header(pim_ifp->primary_address, qpim_all_pim_routers_addr, buf, buf_size,
-			     pim_msg_type, false);
-	if (pim_msg_send(pim_ifp->pim_sock_fd, pim_ifp->primary_address, qpim_all_pim_routers_addr,
-			 buf, buf_size, ifp))
+	pim_msg_build_header(pim_ifp->primary_address, to, buf, buf_size, pim_msg_type, false);
+	if (pim_msg_send(pim_ifp->pim_sock_fd, pim_ifp->primary_address, to, buf, buf_size, ifp))
 		zlog_warn("%s: could not send PIM message on interface %s", __func__, ifp->name);
 }
 
@@ -982,6 +988,7 @@ static int pim_jp_send(struct pim_rpf *rpf, struct list *groups, uint8_t pim_msg
 	size_t group_written;
 	size_t packet_max_size;
 	uint8_t pim_msg[10000];
+	pim_addr to = qpim_all_pim_routers_addr;
 
 	ifp = rpf->source_nexthop.interface;
 	if (ifp)
@@ -1005,6 +1012,10 @@ static int pim_jp_send(struct pim_rpf *rpf, struct list *groups, uint8_t pim_msg
 				   &rpf->rpf_addr, rpf->source_nexthop.interface->name);
 		return 0;
 	}
+
+	/* RFC 3973 4.7: a Graft is unicast to the RPF neighbor */
+	if (pim_msg_type == PIM_MSG_TYPE_GRAFT)
+		to = rpf->rpf_addr;
 
 	/*
 	 * RFC 4601: 4.3.1.  Sending Hello Messages
@@ -1084,7 +1095,7 @@ pim_start_message:
 		 * packet and start over.
 		 */
 		if (group_written == 0) {
-			pim_jp_flush_packet(ifp, pim_msg_type, pim_msg, packet_size);
+			pim_jp_flush_packet(ifp, to, pim_msg_type, pim_msg, packet_size);
 
 			packet_left = 0;
 			packet_size = 0;
@@ -1110,7 +1121,7 @@ pim_start_message:
 
 		/* We filled the buffer with the group, lets flush */
 		if (last_source) {
-			pim_jp_flush_packet(ifp, pim_msg_type, pim_msg, packet_size);
+			pim_jp_flush_packet(ifp, to, pim_msg_type, pim_msg, packet_size);
 
 			/* Repeat loop but don't go to the next group */
 			packet_left = 0;
@@ -1128,7 +1139,7 @@ pim_start_message:
 		 */
 		if (packet_left <= (sizeof(struct pim_jp) + sizeof(pim_encoded_source)) ||
 		    msg->num_groups == 255) {
-			pim_jp_flush_packet(ifp, pim_msg_type, pim_msg, packet_size);
+			pim_jp_flush_packet(ifp, to, pim_msg_type, pim_msg, packet_size);
 
 			packet_left = 0;
 			packet_size = 0;
@@ -1138,7 +1149,7 @@ pim_start_message:
 
 	/* Flush final packet if something was written */
 	if (packet_size > 0)
-		pim_jp_flush_packet(ifp, pim_msg_type, pim_msg, packet_size);
+		pim_jp_flush_packet(ifp, to, pim_msg_type, pim_msg, packet_size);
 
 	return 0;
 }
