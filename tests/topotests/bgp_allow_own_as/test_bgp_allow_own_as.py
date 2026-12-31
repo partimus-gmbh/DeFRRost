@@ -19,7 +19,7 @@ Each sends, with its own AS in front:
     CLEAN      no other AS        ORIGIN          65000
     TRANSIT    65000 65300        GREENS          65001
     TWICE      65000 65000        GREENS_TRANSIT  65001 65300
-    BOTH       65000 65001 65000
+    BOTH       65000 65001 65000  LOCAL_AS        65100
     PREPENDED  no other AS, the import policy of RED puts 65000 in front (IPv4)
 
 Every test sets all settings of the neighbor itself, none depends on another.
@@ -74,16 +74,18 @@ class Source:
             self.CLEAN,
             self.ORIGIN,
             self.TRANSIT,
+            self.LOCAL_AS,
             self.GREENS,
             self.PREPENDED,
             self.TWICE,
             self.GREENS_TRANSIT,
             self.BOTH,
-        ) = [prefix % number for number in (1, 2, 3, 5, 6, 7, 8, 9)]
+        ) = [prefix % number for number in range(1, 10)]
 
     def set(self, allow=None, gate=None, local_as=None, run=None):
         """allow-own-as, allow-own-as-policy, allow-own-as-only-consecutive
-        (run) and the container local-as of the neighbor. None: unset."""
+        (run) and the local-as of the neighbor: a number, or the leaves of the
+        container. None: unset."""
         family = "/address-family/" + self.family
         edits = [("remove", self.neighbor + "/local-as", None)]
         for holder in self.holders:
@@ -103,12 +105,14 @@ class Source:
             edits.append(
                 ("merge", self.holder + family, {"frr-bgp:" + self.family: leaves})
             )
+        if isinstance(local_as, int):
+            local_as = {"as-number": local_as}
         if local_as is not None:
             edits.append(
                 (
                     "merge",
                     self.neighbor + "/local-as",
-                    {"frr-bgp:local-as": {"as-number": local_as}},
+                    {"frr-bgp:local-as": local_as},
                 )
             )
         edits_ok(get_topogen().gears["r1"], edits)
@@ -383,6 +387,78 @@ def test_gate_denies():
 
 
 #
+# on receipt, beside a local-as
+#
+
+LOCAL_AS_FORMS = pytest.mark.parametrize(
+    "local_as",
+    [
+        {"as-number": 65100},
+        {"as-number": 65100, "prepend-on-receive": True},
+        {"as-number": 65100, "prepend-on-receive": False},
+    ],
+    ids=["unset", "prepended", "not-prepended"],
+)
+
+
+@SOURCES
+@LOCAL_AS_FORMS
+def test_local_as_unset(source, local_as):
+    """The local-as may not stand in the path that the neighbor sends either.
+    That the router puts it in front itself says nothing."""
+    source.set(local_as=local_as)
+    expect_received(
+        source,
+        [source.CLEAN, source.GREENS],
+        [source.LOCAL_AS, source.ORIGIN, source.TRANSIT],
+    )
+
+
+@SOURCES
+@LOCAL_AS_FORMS
+def test_local_as_and_a_number(source, local_as):
+    "The number is what the neighbor may send, for each AS of the router."
+    source.set(allow=1, local_as=local_as)
+    expect_received(
+        source,
+        [source.CLEAN, source.ORIGIN, source.TRANSIT, source.LOCAL_AS],
+        [source.TWICE],
+    )
+
+
+@SOURCES
+@LOCAL_AS_FORMS
+def test_local_as_and_origin(source, local_as):
+    "The origin is that of the path that the neighbor sends."
+    source.set(allow="origin", local_as=local_as)
+    expect_received(
+        source,
+        [source.CLEAN, source.GREENS, source.ORIGIN, source.LOCAL_AS],
+        [source.TRANSIT],
+    )
+
+
+@SOURCES
+@LOCAL_AS_FORMS
+def test_local_as_and_only_consecutive(source, local_as):
+    """The local-as once in what the neighbor sends is one run, whatever the
+    router puts in front."""
+    source.set(allow="unlimited", run=True, local_as=local_as)
+    expect_received(
+        source, [source.CLEAN, source.TWICE, source.LOCAL_AS], [source.BOTH]
+    )
+
+
+@LOCAL_AS_FORMS
+def test_local_as_and_a_gate(local_as):
+    "The policy denies the allowance. The routes that need none are accepted."
+    RED4.set(allow=1, gate="NONE", local_as=local_as)
+    expect_received(
+        RED4, [RED4.CLEAN, RED4.GREENS], [RED4.LOCAL_AS, RED4.ORIGIN, RED4.TRANSIT]
+    )
+
+
+#
 # at the import into the VRFs
 #
 
@@ -602,6 +678,39 @@ def test_change_while_the_neighbor_is_away(source):
     expect_imported(
         source, "GREEN", [source.CLEAN, source.GREENS_TRANSIT], [source.BOTH]
     )
+
+
+@pytest.mark.parametrize("source", [RED4, RED6], ids=["ipv4", "ipv6"])
+@LOCAL_AS_FORMS
+def test_local_as_while_the_neighbor_is_away(source, local_as):
+    """The kept paths can have the local-as in front. A changed setting is asked
+    of what the neighbor sent, as receipt does when it is back: the VRFs keep the
+    routes that need nothing."""
+    want = [source.CLEAN, source.LOCAL_AS, source.ORIGIN]
+    # another path in between: what comes then is of the last session
+    source.set(local_as=65110)
+    expect_path(source, "65110 65200")
+    source.set(allow="origin", local_as=local_as)
+    prepended = local_as.get("prepend-on-receive", True)
+    expect_path(source, "65100 65200" if prepended else "65200")
+    expect_received(source, want)
+    expect_imported(source, "BLUE", want)
+    try:
+        neighbor_goes()
+        source.set(allow=1, local_as=local_as)
+        expect_imported(source, "BLUE", want)
+        source.set(local_as=local_as)
+        expect_imported(
+            source, "BLUE", [source.CLEAN], [source.LOCAL_AS, source.ORIGIN]
+        )
+        assert source.is_stale()
+        source.set(allow="origin", local_as=local_as)
+        expect_imported(source, "BLUE", want)
+        assert source.is_stale()
+    finally:
+        neighbor_returns()
+    expect_received(source, want)
+    expect_imported(source, "BLUE", want)
 
 
 def test_same_route_comes_out_of_a_restart():
