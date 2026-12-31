@@ -92,6 +92,19 @@ def link(dev):
     return json.loads(sh("ip -d -j link show dev %s" % dev)[1])[0]
 
 
+def send_on(bond, member):
+    """bond (active-backup) sends on member. It looks at the links by miimon, and
+    the kernel refuses a member that the bond does not take as up yet."""
+
+    def up():
+        slave = link(member)["linkinfo"]["info_slave_data"]
+        return slave["mii_status"] == "UP"
+
+    if not until(up):
+        raise RuntimeError("setup: %s does not take %s as up" % (bond, member))
+    must("ip link set %s type bond active_slave %s" % (bond, member))
+
+
 def close_port(dev):
     must(*[c % dev for c in CLOSED])
 
@@ -395,8 +408,7 @@ def case_closed(where="b2", host="802.3ad", leaf="bond"):
     p = Pair(host, leaf=leaf, one_id=host == "802.3ad")
     ends = {1, 2}
     if host != "802.3ad":
-        until(lambda: carrier("e2"))
-        must("ip link set h0 type bond active_slave e2")
+        send_on("h0", "e2")
         ends = {2}
 
     def ready(t):

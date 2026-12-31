@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 # pylint: disable=C0413
 from mhkx import BCAST, ETH_TEST, listed, must, run_case, sh, tagged, until
-from mhport import SYS_ID, Port, carrier, link, ms
+from mhport import SYS_ID, Port, carrier, link, ms, send_on
 
 FLOWS, BACK = 64, 8
 TICK_S = 0.01
@@ -310,7 +310,7 @@ def case_silent():
     that one go, and when leaf 2 sets its link down."""
     site = Site(host="active-backup", links=1, short=True, rows=True)
     res = {"host without LACP": partner("m2a")}
-    must("ip link set h0 type bond active_slave e2a")
+    send_on("h0", "e2a")
     res["out of sync"] = went(site, 2, seconds=3.0) > 0
     res["down"] = site.watch(1, "ip link set m2a down")["host_ms"] is not None
 
