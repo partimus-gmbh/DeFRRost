@@ -197,6 +197,131 @@ static bool side_by_side(void)
 	return right;
 }
 
+/*
+ * The hold of a port asks what an earlier zebra has left when the passes over the filters have
+ * news for it. The links of the port come and go in every order.
+ */
+#define LINKS	    3
+#define PORT_LENGTH 7
+
+enum port_happens {
+	EV_JOINS,      /* a link without a row */
+	EV_JOINS_OLD,  /* a link with the row of an earlier zebra */
+	EV_LEAVES,     /* the one that has been there longest */
+	EV_HOLDS,      /* zebra puts its row at each link that has none */
+	EV_UNREADABLE, /* the first link can not be read, or can be again */
+	EV_PASS,
+	EV_PORT_MAX,
+};
+
+struct port_world {
+	struct {
+		/* was: it is there or has been, a link comes once */
+		bool in, was;
+		/* as in struct world, the earlier zebra is 1 and this one 2 */
+		unsigned int there;
+	} links[LINKS];
+	bool unreadable;
+	struct zevpn_traces traces;
+	struct zevpn_trace_port port;
+	/* what the hold knows since it was asked last */
+	bool knows_old, knows_rows;
+};
+
+static bool link_read(const struct port_world *w, unsigned int i)
+{
+	return i || !w->unreadable;
+}
+
+/* False: a pass that has shown something says nothing of it to the hold, or one rings for nothing */
+static bool port_pass(struct port_world *w, bool again)
+{
+	struct zevpn_trace_port now = { .looked = true };
+	bool rows = true, old = false, any = false, news;
+
+	for (unsigned int i = 0; i < LINKS; i++) {
+		const bool read = link_read(w, i);
+
+		if (read && w->links[i].was)
+			zevpn_trace_seen(&w->traces, DEV + i, 100, ZEVPN_TRACE_OUT_OF_SYNC,
+					 w->links[i].there);
+		if (!w->links[i].in)
+			continue;
+		any = true;
+		now.looked &= read;
+		now.old |= zevpn_trace_old(&w->traces, DEV + i, 100, ZEVPN_TRACE_OUT_OF_SYNC);
+		rows &= w->links[i].there && read;
+		old |= w->links[i].there == 1 && read;
+	}
+	rows &= any;
+	now.rows = rows;
+	news = zevpn_trace_port_step(&w->port, &now);
+	if (news) {
+		w->knows_old |= now.old;
+		w->knows_rows = w->port.rows;
+	}
+	return (!old || w->knows_old) && (!now.looked || w->knows_rows == rows) && !(again && news);
+}
+
+static bool port_happens(struct port_world *w, enum port_happens ev, enum port_happens before)
+{
+	switch (ev) {
+	case EV_JOINS:
+	case EV_JOINS_OLD:
+		for (unsigned int i = 0; i < LINKS; i++)
+			if (!w->links[i].was) {
+				w->links[i].in = w->links[i].was = true;
+				w->links[i].there = ev == EV_JOINS_OLD;
+				break;
+			}
+		return true;
+	case EV_LEAVES:
+		for (unsigned int i = 0; i < LINKS; i++)
+			if (w->links[i].in) {
+				w->links[i].in = false;
+				break;
+			}
+		return true;
+	case EV_HOLDS:
+		for (unsigned int i = 0; i < LINKS; i++)
+			if (w->links[i].in && !w->links[i].there && link_read(w, i)) {
+				zevpn_trace_written(&w->traces, DEV + i, 100,
+						    ZEVPN_TRACE_OUT_OF_SYNC);
+				w->links[i].there = 2;
+			}
+		return true;
+	case EV_UNREADABLE:
+		w->unreadable = !w->unreadable;
+		return true;
+	case EV_PASS:
+		return port_pass(w, before == EV_PASS);
+	case EV_PORT_MAX:
+		break;
+	}
+	return false;
+}
+
+static bool port_every_order(void)
+{
+	unsigned int orders = 1;
+	bool right = true;
+
+	for (unsigned int i = 0; i < PORT_LENGTH; i++)
+		orders *= EV_PORT_MAX;
+	for (unsigned int order = 0; order < orders && right; order++) {
+		enum port_happens before = EV_PORT_MAX;
+		struct port_world w = {};
+
+		for (unsigned int i = 0, rest = order; i < PORT_LENGTH && right;
+		     i++, rest /= EV_PORT_MAX) {
+			right = port_happens(&w, rest % EV_PORT_MAX, before);
+			before = rest % EV_PORT_MAX;
+		}
+		zevpn_traces_fini(&w.traces);
+	}
+	return right;
+}
+
 static unsigned int report(const char *what, bool right)
 {
 	printf("%s: %s\n", what, right ? "OK" : "failed");
@@ -208,6 +333,8 @@ int main(int argc, char **argv)
 	unsigned int failures = report("side by side", side_by_side());
 
 	failures += report("every order", every_order());
+	failures += report("port: the hold hears of an old row, whatever the other links have",
+			   port_every_order());
 	printf("  %u steps\n", steps);
 	for (fault = FAULT_NONE + 1; fault < FAULT_MAX; fault++)
 		failures += report(fault_names[fault], !every_order());

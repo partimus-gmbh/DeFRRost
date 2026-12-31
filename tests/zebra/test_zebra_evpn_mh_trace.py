@@ -12,6 +12,7 @@ class TestZebraEvpnMhTrace(frrtest.TestMultiOut):
 for case in [
     "side by side",
     "every order",
+    "port: the hold hears of an old row, whatever the other links have",
     "fault: a write is not told",
     "fault: a write counts with its answer alone",
     "fault: the record of another device is the one before",
