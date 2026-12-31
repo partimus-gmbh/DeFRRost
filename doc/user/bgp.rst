@@ -3463,6 +3463,12 @@ no answer either is the route withdrawn. So a host that is really gone stays ann
 for the ``neigh-holdtime`` and about 2 minutes more. zebra asks at most 500 hosts a
 second.
 
+A host that comes back in the last second of the last question, speaks then and says
+nothing more is announced by no PE. That ends with the first packet that the PE to which
+its bond sends routes to it, or when the host speaks to its gateway again. A node that has
+only host routes, and none that covers the subnet, has no route to the host until then, so
+its packets do not arrive.
+
 If the bond of a host sends its answers to another PE from now on, and no port went down
 with that, the PE there can have asked in vain just before, and hears the host only when
 the ``neigh-holdtime`` is over. For example, a printer is behind PE1 and PE2 and PE1 is
