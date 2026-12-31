@@ -180,6 +180,37 @@ def port_shared(wanted):
     return None if es.get("portShared") is wanted else es
 
 
+def waits_without_a_word(kept):
+    "kept: zebra has the word that the port is shared, and it is not for the link of now."
+    es = zebra_es("leaf1")
+    assert es.get("waitsForLacp") and "operUp" not in es.get("flags", []), es
+    assert es.get("portShared") is False, es
+    assert es.get("portSharedKept", False) is kept, es
+
+
+def test_bgpd_has_said_nothing_of_the_new_link():
+    "What it said in front of that does not count, and what it says then does."
+    shares()
+    within(30, lambda: port_shared(True), "the leaves share the port")
+    assert signalled("leaf1", "bgpd", signal.SIGSTOP)
+    try:
+        host.link_goes()
+        host.lacp_lost(True)
+        topotest.sleep(1, "the link is away")
+        host.link_comes()
+        for _ in range(3):
+            topotest.sleep(0.5, "bgpd stands")
+            waits_without_a_word(kept=True)
+    finally:
+        signalled("leaf1", "bgpd", signal.SIGCONT)
+
+    def is_up():
+        es = zebra_es("leaf1")
+        return None if es.get("portShared") and "operUp" in es.get("flags", []) else es
+
+    within(5, is_up, "the leaves share the port again")
+
+
 @pytest.mark.parametrize("graceful", (False, True))
 def test_bgpd_ends_while_the_vlans_are_shared(graceful):
     host.graceful(graceful)
@@ -197,8 +228,7 @@ def test_bgpd_ends_while_the_vlans_are_shared(graceful):
         host.link_comes()
         topotest.sleep(1, "the leaf sees its link")
         for _ in range(5):
-            es = zebra_es("leaf1")
-            assert es.get("waitsForLacp") and "operUp" not in es.get("flags", []), es
+            waits_without_a_word(kept=graceful)
             topotest.sleep(1, "no bgpd runs beside zebra")
         start_daemons("leaf1", "bgpd")
         for second in range(SILENCE):
