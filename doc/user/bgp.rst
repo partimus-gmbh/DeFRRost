@@ -3351,10 +3351,10 @@ forward BUM traffic received via the overlay network. The settings are in
    ``lowest-preference``, and all PEs of the segment need it: beside one without it the
    role goes back as before. SR OS calls it ``non-revertive`` too.
 
-   **Set it for a ``port-active`` segment whose server can be late with LACP**, as when a
-   port joins its bond only a while after the link is up. The best PE takes the role about
-   3 seconds behind its link, whatever LACP says, and the server gets nothing until LACP
-   has agreed. With ``non-revertive`` the PE that comes back stands by.
+   A ``port-active`` segment does not need it for a server that is late with LACP: the PE that
+   comes back waits until the two hear each other (:ref:`evpn-mh-lacp-up`). It is the other
+   choice there: with ``non-revertive`` the PE that comes back stands by, and the server
+   changes its link once less.
 
    A commit that sets it beside an ``evi-range`` of the same segment is refused: a port
    that comes back would give the site its own broadcasts for about 3 seconds.
@@ -3913,9 +3913,23 @@ the link on, at each boot of the PE too. Then the segment is announced all the s
 have it sooner, set the bond to a mode without LACP.
 
 This is for a port that comes up. One that is up stays announced until its link goes down,
-also when the server ends its LACP. Nothing is waited for with LACP bypass, at a segment
-that is single-active or port-active, and while no other PE of the segment is announced:
+also when the server ends its LACP. Nothing is waited for with LACP bypass, at a
+``single-active`` segment, and while no other PE of the segment is announced:
 then the server has no other way, and it uses its only link before LACP agrees.
+
+**A ``port-active`` segment is announced when the PE and the server hear each other**, half a
+second after the first LACP frames of both. The election is 3 seconds later. So the PE does not take
+the role from another one while the server is late with LACP, as when its port joins the bond
+only a while after the link is up. The link stays up meanwhile, and the other PE serves:
+
+- Neither the ES route nor another route of the segment is out before.
+- There is no limit in time. A server without LACP, below a bond of the PE with it, stays at the PE
+  that serves it.
+- When no other PE is announced any more the wait is over at once. A PE that waits is no
+  backup yet, so the server is without a PE for up to 3 seconds more then.
+- With ``link-hold admin-down`` (:ref:`evpn-mh-link-hold`) nobody can be heard once the links are down,
+  behind 10 seconds of silence. The segment is announced then, and the PE can be elected.
+- A PE that serves keeps the role for as long as it has a link, also when the server ends its LACP.
 
 .. _evpn-mh-missing-neighbor:
 

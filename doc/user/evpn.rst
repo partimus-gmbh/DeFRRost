@@ -4273,6 +4273,10 @@ a server, ``active-backup`` for example: then its links to the others are down. 
 down too, when nobody has answered for 10 s. They stay down until the node is to serve, also
 when the server speaks LACP by then: one that boots comes up with one link.
 
+A node whose link comes up is announced when it and the server hear each other by LACP, not
+before, while another node serves the segment (:ref:`evpn-mh-lacp-up`). ``show evpn es ESI`` says
+that it waits, with ``json`` as ``waitsForLacp``.
+
 A node whose links are down by this alone stays announced. When it is to serve, its link
 has 10 s to come up. Without one the node leaves the segment, another one serves, and it
 is announced again once it has seen a link. So a cable that breaks at such a node is not
@@ -5051,7 +5055,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    and ``portShared``: a node of the segment does not say the port mode. While a bond that
    speaks LACP has a link there is ``hostSpeaksLacp``, false if nobody answers, and none when
    the kernel did not say it of a member
-   (:ref:`evpn-port-active-segments`).
+   (:ref:`evpn-port-active-segments`). ``waitsForLacp`` is there while the node waits to be
+   announced, until it and the host hear each other.
 
    ``vteps`` has the other nodes that bgpd knows from their Ethernet segment
    route (Type 4) or their Ethernet A-D routes (Type 1). One with ``esRoute``, or
