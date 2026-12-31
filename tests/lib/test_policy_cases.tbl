@@ -1408,6 +1408,11 @@ data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e",
 bind import-policy ipv4-flowspec P
 bind import-policy ipv6-flowspec P
 
+case flowspec-unchanged-on-import
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"unchanged":[null]}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-flowspec P
+refused unchanged on an import policy
+
 case flowspec-next-hop-on-export
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","next-hop":{"ipv4-address":"192.0.2.1"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind export-policy ipv4-flowspec P
