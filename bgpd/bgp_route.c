@@ -7171,11 +7171,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 */
 		bool recount = !BGP_PATH_COUNTABLE(pi);
 		/*
-		 * allow-own-as changed since pi was received, and the VRFs may
-		 * have been kept from it: receipt accepts the route, so they
-		 * are asked again, also where it is as it was
+		 * the VRFs may have been refused the route behind a change of
+		 * the setting, or the policies say something else of it now
 		 */
-		bool held_back = bgp_own_as_may_be_held_back(peer, afi, safi, pi);
+		bool vrfs_ask = bgp_own_as_receipt_asks(pi, &own_as_answer);
 
 		bgp_own_as_accepted(pi, peer, afi, safi, prepended, &own_as_answer);
 
@@ -7282,7 +7281,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				}
 			}
 
-			if (held_back)
+			if (vrfs_ask)
 				vpn_leak_received_ask(pi);
 
 			bgp_dest_unlock_node(dest);
@@ -7444,7 +7443,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			bgp_evpn_waiting_copies_select(pi);
 			bgp_path_dest_selections_release();
 			/* what changed can be nothing that a copy has */
-			if (held_back)
+			if (vrfs_ask)
 				vpn_leak_received_ask(pi);
 		}
 

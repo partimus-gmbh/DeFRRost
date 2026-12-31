@@ -166,8 +166,6 @@ struct own_as_versions {
 struct own_as_setting {
 	struct own_as_allowance allowance;
 	uint32_t version;
-	/* the version in front of the transition that gave version */
-	uint32_t before;
 };
 
 /*
@@ -234,29 +232,28 @@ enum own_as_ask {
 	OWN_AS_ASK_NOBODY,
 	/* the VRFs whose AS stands in the path: the others never refused it */
 	OWN_AS_ASK_IN_PATH,
-	/* it may have been kept from every one */
+	/* it was kept from every one that asked */
 	OWN_AS_ASK_EVERYBODY,
 };
 
 /*
- * version: the one receipt judged the path with. receipt: its decision with the
- * setting of now. without: its decision where nothing is allowed, which no
- * setting refuses more than.
- */
-extern enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
-					  enum own_as_receipt receipt, enum own_as_receipt without);
-/*
- * The questions about received, a stored route that peer has sent in the family:
- * bgp_own_as_receipt() with the setting of now, own_as_change_asks(), and
- * whether a change may have kept it from the VRFs since it was judged, so that
- * the same route again is a new one for them.
+ * About received, a stored route that peer has sent in the family: the decision of a
+ * receipt with the setting of now and what the policies said when the route came. And
+ * whose imports a changed setting concerns.
  */
 extern enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
 						     const struct bgp_path_info *received);
-extern enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
+extern enum own_as_ask bgp_own_as_stored_asks(struct peer *peer, afi_t afi, safi_t safi,
 					      const struct bgp_path_info *received);
-extern bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					const struct bgp_path_info *received);
+/* A VRF is refused received because a receipt with the setting of now would not take it. */
+extern void bgp_own_as_held_back(struct bgp_path_info *received);
+/*
+ * The route that is stored as path comes, and receipt accepts it: whether the VRFs are
+ * asked about it also where it is as it was. In front of bgp_own_as_accepted(), which
+ * ends what it reads.
+ */
+extern bool bgp_own_as_receipt_asks(const struct bgp_path_info *path,
+				    const struct own_as_answer *now);
 
 #ifdef __cplusplus
 }

@@ -273,6 +273,7 @@ void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, af
 	path->own_as_version = bgp_peer_own_as(peer, afi, safi)->version;
 	note_write(path, BGP_PATH_OWN_AS_IN_FRONT, prepended);
 	note_write(path, BGP_PATH_OWN_AS_DENIED, answer->kind == OWN_AS_ANSWER_DENIED);
+	note_write(path, BGP_PATH_OWN_AS_HELD, false);
 	if (path->extra)
 		bgp_own_as_extra_end(path->extra);
 	if (grant)
@@ -352,10 +353,6 @@ void own_as_versions_open(struct own_as_versions *versions)
  */
 void own_as_setting_changed(struct own_as_setting *setting, struct own_as_versions *versions)
 {
-	if (!own_as_setting_is_new(setting, versions->first))
-		setting->before = setting->version;
-	else if (setting->version == OWN_AS_VERSION_NONE)
-		setting->before = OWN_AS_VERSION_NONE;
 	if (versions->last < versions->first || setting->version == versions->last)
 		versions->last = own_as_version_next(versions->last);
 	setting->version = versions->last;
@@ -387,7 +384,6 @@ uint32_t own_as_version_anew(const struct own_as_setting *setting, uint32_t vers
 void own_as_setting_anew(struct own_as_setting *setting)
 {
 	setting->version = OWN_AS_VERSION_MADE;
-	setting->before = OWN_AS_VERSION_NONE;
 }
 
 void own_as_versions_anew(struct own_as_versions *versions)
@@ -395,41 +391,26 @@ void own_as_versions_anew(struct own_as_versions *versions)
 	versions->last = OWN_AS_VERSION_MADE;
 }
 
-enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
-				   enum own_as_receipt receipt, enum own_as_receipt without)
-{
-	if (own_as_judged(setting, version))
-		return OWN_AS_ASK_IN_PATH;
-	if (receipt != OWN_AS_ACCEPTED)
-		return OWN_AS_ASK_NOBODY;
-	if (without == OWN_AS_ACCEPTED ||
-	    (version != OWN_AS_VERSION_NONE && version == setting->before))
-		return OWN_AS_ASK_IN_PATH;
-	return OWN_AS_ASK_EVERYBODY;
-}
-
-/* The decision of receipt where nothing is allowed: a route it accepts is never refused. */
-static enum own_as_receipt own_as_receipt_without(const struct peer *peer,
-						  const struct bgp_path_info *received)
-{
-	static const struct own_as_allowance nothing = {};
-	const struct own_as_receiver receiver = own_as_receiver_of(peer);
-	const struct own_as_path path = stored_path(received);
-
-	return own_as_receipt(&path, &receiver, &nothing, false, NULL);
-}
-
-bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-				 const struct bgp_path_info *received)
-{
-	return !own_as_judged(bgp_peer_own_as(peer, afi, safi), received->own_as_version) &&
-	       own_as_receipt_without(peer, received) != OWN_AS_ACCEPTED;
-}
-
-enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
+enum own_as_ask bgp_own_as_stored_asks(struct peer *peer, afi_t afi, safi_t safi,
 				       const struct bgp_path_info *received)
 {
-	return own_as_change_asks(bgp_peer_own_as(peer, afi, safi), received->own_as_version,
-				  bgp_own_as_stored_receipt(peer, afi, safi, received),
-				  own_as_receipt_without(peer, received));
+	/* a receipt behind the change has decided about what the neighbor sent */
+	const bool admits =
+		own_as_judged(bgp_peer_own_as(peer, afi, safi), received->own_as_version) ||
+		bgp_own_as_stored_receipt(peer, afi, safi, received) == OWN_AS_ACCEPTED;
+
+	return own_as_stored_asks(admits, CHECK_FLAG(received->flags, BGP_PATH_OWN_AS_HELD));
+}
+
+void bgp_own_as_held_back(struct bgp_path_info *received)
+{
+	bgp_path_info_note_set(received, BGP_PATH_OWN_AS_HELD);
+}
+
+bool bgp_own_as_receipt_asks(const struct bgp_path_info *path, const struct own_as_answer *now)
+{
+	const struct own_as_answer before = bgp_own_as_kept(path);
+
+	return own_as_receipt_asks(false, CHECK_FLAG(path->flags, BGP_PATH_OWN_AS_HELD), &before,
+				   now);
 }
