@@ -2133,6 +2133,10 @@ OTC value is equal to your neighbor AS number.
 All these rules with OTC help to detect and mitigate route leaks and
 happened automatically if local-role is set.
 
+They are for the families IPv4 and IPv6 unicast alone (:rfc:`9234`, section 5). A route
+that comes or goes in another family, labeled unicast for example, is neither marked nor
+refused, and an OTC attribute that it has goes on unchanged.
+
 Labeled unicast
 ---------------
 
