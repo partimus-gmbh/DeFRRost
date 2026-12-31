@@ -3772,7 +3772,8 @@ To leave the links down has two costs:
 - With some transceivers a link needs seconds to minutes to come up, and that begins only then.
 
 ``frr-hold-link@.service`` sets a link down behind its bond at each boot, before FRR starts. The Debian
-and RPM packages have the unit, and it is off until it is enabled for a member. With systemd-networkd
+and RPM packages have the unit, and it is off until it is enabled for a member. Enable it for each
+member and not for the bond: for a bond the unit fails and leaves it as it is. With systemd-networkd
 as the one that makes the bond, for each member:
 
 .. code-block:: console
@@ -3796,8 +3797,9 @@ than letters, digits, ``-``, ``_``, ``.`` and ``:``, take what ``systemd-escape`
 
 The link is up for less than 0.1 seconds then, and a server needs 2 seconds to agree by LACP. One without
 LACP can send in that time. The unit waits 30 seconds at most, for the link to be in its bond and for
-other scripts of FRR, and FRR waits for the unit. If the link does not join, the unit says so in the
-journal, leaves it as it is, and FRR starts. Started while FRR runs, or while the kernel forwards for the port between two runs of it,
+other scripts of FRR, and FRR waits for the unit. If the link does not join a bond or a bridge, or if
+the unit cannot find out whether zebra has it, the unit fails, says why in the journal and leaves the link as
+it is. FRR starts all the same. Started while FRR runs, or while the kernel forwards for the port between two runs of it,
 the unit leaves the link as it is.
 
 The policy alone does not do it:
