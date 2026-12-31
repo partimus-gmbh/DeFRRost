@@ -19,8 +19,10 @@
 
 #include "ipaddr.h"
 #include "policy_community_set.h"
+#include "policy_number_set.h"
 #include "policy_statement.h"
 
+#include "bgpd/bgp_aspath_ask.h"
 #include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_rpki.h"
 
@@ -73,6 +75,23 @@ struct bgp_policy_aigp_value {
 	/* the metric of the next hop, else metric */
 	bool igp;
 	uint64_t metric;
+};
+
+/* from as-path neighbor, transit, origin, anywhere and occurrences: one of the two */
+struct bgp_policy_as_numbers {
+	/* the ASes that the entry has itself, freed with the value */
+	struct policy_number_set *own;
+	const struct policy_number_list *list;
+};
+
+/* from as-path occurrences */
+struct bgp_policy_as_occurrences {
+	/* every AS there is where the entry names none */
+	struct bgp_policy_as_numbers ases;
+	enum aspath_counting counting;
+	uint16_t min_count;
+	uint16_t max_count;
+	bool has_max;
 };
 
 /* action as-path exclude: one of the three */
@@ -181,6 +200,8 @@ extern const struct policy_condition_type bgp_policy_ipv4_prefix_length;
 extern const struct policy_condition_type bgp_policy_ipv6_prefix_length;
 extern const struct policy_condition_type bgp_policy_as_path_min_length;
 extern const struct policy_condition_type bgp_policy_as_path_max_length;
+extern const struct policy_condition_type bgp_policy_as_path_min_length_without_prepends;
+extern const struct policy_condition_type bgp_policy_as_path_max_length_without_prepends;
 extern const struct policy_condition_type bgp_policy_ip_family;
 /* The value is a struct bgp_policy_community_value. */
 extern const struct policy_condition_type bgp_policy_community;
@@ -205,6 +226,13 @@ extern const struct policy_condition_type bgp_policy_route_distinguisher;
 /* The value is a struct policy_vrf, a struct as_list. Neither is freed. */
 extern const struct policy_condition_type bgp_policy_source_vrf;
 extern const struct policy_condition_type bgp_policy_as_path_list;
+/* The value is a struct bgp_policy_as_numbers, a struct bgp_policy_as_occurrences, none. */
+extern const struct policy_condition_type bgp_policy_as_path_neighbor;
+extern const struct policy_condition_type bgp_policy_as_path_transit;
+extern const struct policy_condition_type bgp_policy_as_path_origin;
+extern const struct policy_condition_type bgp_policy_as_path_anywhere;
+extern const struct policy_condition_type bgp_policy_as_path_occurrences;
+extern const struct policy_condition_type bgp_policy_as_path_as_set;
 /* The value is a struct policy_value_list, which is not freed. */
 extern const struct policy_condition_type bgp_policy_mac_list;
 extern const struct policy_condition_type bgp_policy_community_alias;
