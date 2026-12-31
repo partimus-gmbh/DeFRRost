@@ -129,6 +129,12 @@ extern bool policy_make_vrf(struct policy_render *render, const struct lyd_node 
 extern struct policy_value_set *policy_render_communities(const struct lyd_node *node,
 							  enum policy_kind kind);
 
+/*
+ * The AS numbers that stand below node itself, one by one, as ranges and by the
+ * word of a registry, NULL for none.
+ */
+extern struct policy_number_set *policy_render_as_numbers(const struct lyd_node *node);
+
 /* The value of the leaf of the name directly below node, NULL for none. */
 extern const char *policy_render_leaf(const struct lyd_node *node, const char *name);
 /* The node of the name directly below node, NULL for none and for a container without a leaf. */

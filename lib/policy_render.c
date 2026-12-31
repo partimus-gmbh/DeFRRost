@@ -15,6 +15,7 @@
 #include "policy_change.h"
 #include "policy_check.h"
 #include "policy_community_set.h"
+#include "policy_number_set.h"
 #include "policy_prefix_set.h"
 #include "policy_release.h"
 #include "policy_render.h"
@@ -372,6 +373,38 @@ struct policy_value_set *policy_render_communities(const struct lyd_node *node,
 	return NULL;
 }
 
+struct policy_number_set *policy_render_as_numbers(const struct lyd_node *node)
+{
+	struct policy_number_builder *builder = policy_number_builder_new();
+	const struct lyd_node *child;
+	struct policy_number_set *set;
+	uint32_t number;
+	bool taken;
+
+	LY_LIST_FOR (lyd_child(node), child) {
+		if (strmatch(child->schema->name, "as-number")) {
+			number = strtoul(lyd_get_value(child), NULL, 10);
+			taken = policy_number_builder_add(builder, number, number);
+		} else if (strmatch(child->schema->name, "range")) {
+			taken = policy_number_builder_add(builder, leaf_number(child, "first"),
+							  leaf_number(child, "last"));
+		} else if (strmatch(child->schema->name, "well-known")) {
+			taken = policy_number_builder_add_well_known_as(builder,
+									lyd_get_value(child));
+		} else {
+			continue;
+		}
+		if (!taken)
+			zlog_err("policy: %s %s: %s takes no AS", node->schema->name,
+				 policy_render_leaf(node, "name") ?: "", child->schema->name);
+	}
+	set = policy_number_builder_finish(builder);
+	if (policy_number_set_count(set))
+		return set;
+	policy_number_set_free(set);
+	return NULL;
+}
+
 static void prefixes_build(struct policy_config *config, const struct lyd_node *list)
 {
 	static const char *const types[] = {
@@ -448,6 +481,11 @@ static void large_communities_build(struct policy_config *config, const struct l
 static void ext_communities_build(struct policy_config *config, const struct lyd_node *list)
 {
 	policy_config_values_set(config, policy_render_communities(list, POLICY_EXT_COMMUNITIES));
+}
+
+static void as_numbers_build(struct policy_config *config, const struct lyd_node *list)
+{
+	policy_config_numbers_set(config, policy_render_as_numbers(list));
 }
 
 static void community_named_build(struct policy_config *config, const struct lyd_node *alias)
@@ -722,6 +760,7 @@ static const struct {
 	{ "large-community-regex-list", POLICY_LARGE_COMMUNITY_PATTERNS, patterns_build },
 	{ "extended-community-list", POLICY_EXT_COMMUNITIES, ext_communities_build },
 	{ "extended-community-regex-list", POLICY_EXT_COMMUNITY_PATTERNS, patterns_build },
+	{ "as-number-list", POLICY_AS_NUMBERS, as_numbers_build },
 	{ "community-alias", POLICY_COMMUNITY_NAMED, community_named_build },
 	{ "large-community-alias", POLICY_LARGE_COMMUNITY_NAMED, large_community_named_build },
 };

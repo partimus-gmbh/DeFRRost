@@ -29,7 +29,8 @@ extern void policy_vty_init(void);
  * For a command of a daemon: show the lists of values of the kind, and those of
  * patterns that belong to it, all of them or the ones of the name. kind is
  * POLICY_MACS, POLICY_COMMUNITIES, POLICY_COMMUNITY_NAMED or their siblings for
- * large and extended communities. CMD_WARNING when nothing has the name.
+ * large and extended communities, or POLICY_AS_NUMBERS. CMD_WARNING when nothing
+ * has the name.
  */
 extern int policy_vty_show_lists(struct vty *vty, enum policy_kind kind, const char *name,
 				 bool json);
