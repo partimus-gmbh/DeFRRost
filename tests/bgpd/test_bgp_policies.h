@@ -265,6 +265,8 @@ static const struct policy_word {
 	{ "set-tag", .action = &bgp_policy_set_tag, policy_word_number },
 	{ "set-color", .action = &bgp_policy_set_color, policy_word_number },
 	{ "set-next-hop", .action = &bgp_policy_set_next_hop, policy_word_next_hop },
+	{ "next-hop-and-label", .action = &bgp_policy_set_next_hop_keep_label,
+	  policy_word_address },
 	{ "set-gateway-ip", .action = &bgp_policy_set_gateway_ip, policy_word_address },
 	{ "set-router-mac", .action = &bgp_policy_set_router_mac, policy_word_mac },
 	{ "set-l3vni", .action = &bgp_policy_set_l3vni, policy_word_label },

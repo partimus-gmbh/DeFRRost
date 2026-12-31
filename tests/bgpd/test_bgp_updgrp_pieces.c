@@ -13,6 +13,10 @@
  * that has something to say. It looks at the walks each time it runs, and in the
  * middle of one it does what the case is about: a route changes before and behind
  * the place of the walk, a neighbor leaves or asks for all routes again.
+ *
+ * The case of an address of this router goes through each order of what can happen,
+ * without the events: the address decides about the label beside it, and the routes
+ * go out again, or are withdrawn, when it comes or goes.
  */
 
 #include <zebra.h>
@@ -29,12 +33,16 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_label.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_eor_refresh.h"
+#include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
 #include "tests/bgpd/test_bgp_walks.h"
 
@@ -881,6 +889,498 @@ static bool evpn_routes_out_behind_the_last(void)
 	return ok;
 }
 
+/* ---- an address of this router comes and goes between two pieces ---- */
+
+#define PAIR_V4	       "192.0.2.77"
+#define PAIR_V6	       "2001:db8:77::1"
+#define OWN_LABEL      1000
+#define RECEIVED_LABEL 2000
+
+/*
+ * What the routes have to do with the address: a policy names it as their next hop, it
+ * is the one they came with, or neither. The policy knows them by their metric.
+ */
+enum pair_route { NAMED, OTHER, NAMED_TOO, CAME_WITH_IT, PAIR_ROUTES };
+
+#define METRIC_NAMED	  1
+#define METRIC_NAMED_TOO  2
+#define METRIC_AS_IT_CAME 3
+
+/* A route as a neighbor has it, all 0 for none. */
+struct pair {
+	/* its next hop is the address that comes and goes */
+	bool address;
+	uint32_t label;
+	uint32_t metric;
+};
+
+/* What happens, one after the other, in each order there is. */
+enum pair_event {
+	/* the address becomes one of this router, or is one no more */
+	ADDRESS,
+	/* the time that the first or the second neighbor waits for its table is over */
+	FIRST_ASKS,
+	SECOND_ASKS,
+	/* the walk that has its turn is at one destination more, or all walks end */
+	PIECE,
+	WALKS,
+	WRITERS,
+	/* the best path of a route is another one */
+	CHANGE,
+	/* the session of the second neighbor ends and comes up again */
+	SESSION,
+	PAIR_EVENTS,
+};
+
+/* each order of so many events, those without one that finds nothing to do */
+#define PAIR_DEPTH 5
+
+static struct pairs {
+	const char *name;
+	afi_t afi;
+	safi_t safi;
+	const char *address;
+	struct bgp_dest *dests[PAIR_ROUTES];
+	/* of the first route, with two metrics that the policy names */
+	struct bgp_path_info *paths[2];
+	struct peer_af *pafs[2];
+	/* what the two neighbors have */
+	struct pair has[2][PAIR_ROUTES];
+	bool is_own;
+	bool second_writes_first;
+} pair_families[] = {
+	{ "VPN", AFI_IP, SAFI_MPLS_VPN, PAIR_V4 },
+	{ "labeled unicast", AFI_IP6, SAFI_LABELED_UNICAST, PAIR_V6 },
+};
+
+static struct bgp_path_info *pair_path(const struct pairs *pairs, struct peer *from, size_t route,
+				       uint32_t metric)
+{
+	struct bgp_labels labels = { .num_labels = 1 };
+	struct attr attr = {};
+	struct bgp_path_info *pi;
+
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	if (pairs->afi == AFI_IP) {
+		inet_pton(AF_INET, route == CAME_WITH_IT ? PAIR_V4 : "192.0.2.7",
+			  &attr.mp_nexthop_global_in);
+		attr.nexthop = attr.mp_nexthop_global_in;
+		bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	} else {
+		inet_pton(AF_INET6, route == CAME_WITH_IT ? PAIR_V6 : "2001:db8::7",
+			  &attr.mp_nexthop_global);
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+	}
+	bgp_attr_set_med(&attr, metric);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, from, bgp_attr_intern(&attr),
+		       pairs->dests[route]);
+	encode_label(RECEIVED_LABEL, &labels.label[0]);
+	bgp_set_valid_label(&labels.label[0]);
+	bgp_path_info_extra_get(pi)->labels = bgp_labels_intern(&labels);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_add(pairs->dests[route], pi);
+	return pi;
+}
+
+static uint32_t pair_metric(const struct pairs *pairs, size_t route)
+{
+	return bgp_dest_selected(pairs->dests[route])->attr->med;
+}
+
+/* The table that each neighbor is due by now, from RFC 8277, section 3.2. */
+static struct pair pair_due(const struct pairs *pairs, size_t route)
+{
+	struct pair due = { .label = RECEIVED_LABEL, .metric = pair_metric(pairs, route) };
+
+	if (route == OTHER)
+		return due;
+	due.address = true;
+	if (!pairs->is_own)
+		return due;
+	/* no label of this router is bound to a VPN route: nothing goes out */
+	if (pairs->safi == SAFI_MPLS_VPN)
+		return (struct pair){};
+	due.label = OWN_LABEL;
+	return due;
+}
+
+static void pairs_named(const struct pairs *pairs, struct pair *has, struct stream *s, size_t end,
+			struct pair pair)
+{
+	const bool vpn = pairs->safi == SAFI_MPLS_VPN;
+
+	while (stream_get_getp(s) < end) {
+		mpls_label_t label;
+		uint8_t route;
+
+		stream_getc(s);
+		stream_get(&label, s, BGP_LABEL_BYTES);
+		/* 10.9.X.0/24 behind the RD, or 2001:db8:X::/48 */
+		stream_forward_getp(s, vpn ? RD_BYTES + 2 : 5);
+		route = stream_getc(s);
+		assert(route < PAIR_ROUTES);
+		if (pair.metric)
+			pair.label = decode_label(&label);
+		has[route] = pair;
+	}
+}
+
+static void pairs_update_read(const struct pairs *pairs, struct pair *has, struct stream *s)
+{
+	struct pair pair = {};
+	size_t reach = 0, reach_end = 0, end;
+
+	stream_forward_getp(s, stream_getw(s));
+	end = stream_getw(s);
+	for (end += stream_get_getp(s); stream_get_getp(s) < end;) {
+		uint8_t flags = stream_getc(s), type = stream_getc(s);
+		size_t octets = CHECK_FLAG(flags, BGP_ATTR_FLAG_EXTLEN) ? stream_getw(s)
+									: stream_getc(s);
+		size_t next = stream_get_getp(s) + octets;
+
+		if (type == BGP_ATTR_MULTI_EXIT_DISC) {
+			pair.metric = stream_getl(s);
+		} else if (type == BGP_ATTR_MP_UNREACH_NLRI) {
+			stream_forward_getp(s, 3);
+			pairs_named(pairs, has, s, next, (struct pair){});
+		} else if (type == BGP_ATTR_MP_REACH_NLRI) {
+			reach = stream_get_getp(s);
+			reach_end = next;
+		}
+		stream_set_getp(s, next);
+	}
+	if (reach) {
+		const size_t length = pairs->afi == AFI_IP ? IPV4_MAX_BYTELEN : IPV6_MAX_BYTELEN;
+		uint8_t hop[IPV6_MAX_BYTELEN], address[IPV6_MAX_BYTELEN];
+		uint8_t hop_length;
+
+		inet_pton(afi2family(pairs->afi), pairs->address, address);
+		stream_set_getp(s, reach + 3);
+		hop_length = stream_getc(s);
+		stream_forward_getp(s, pairs->safi == SAFI_MPLS_VPN ? RD_BYTES : 0);
+		stream_get(hop, s, length);
+		pair.address = !memcmp(hop, address, length);
+		stream_set_getp(s, reach + 4 + hop_length + 1);
+		pairs_named(pairs, has, s, reach_end, pair);
+	}
+}
+
+static void pairs_read(struct pairs *pairs, size_t neighbor)
+{
+	struct peer_connection *connection = neighbors[neighbor].peer->connection;
+	struct stream *s;
+
+	while ((s = stream_fifo_pop(connection->obuf))) {
+		stream_set_getp(s, BGP_HEADER_SIZE);
+		if (stream_getc_from(s, BGP_HEADER_SIZE - 1) == BGP_MSG_UPDATE)
+			pairs_update_read(pairs, pairs->has[neighbor], s);
+		stream_free(s);
+	}
+}
+
+/* What waits for a time has it now. false: nothing waits. */
+static bool time_comes(struct event **waits)
+{
+	struct event event;
+
+	if (!event_is_scheduled(*waits))
+		return false;
+	event = **waits;
+	event.yield = LONG_MAX;
+	event_cancel(waits);
+	event_call(&event);
+	return true;
+}
+
+/* The neighbor is written what is queued for it. */
+static bool pairs_written(struct pairs *pairs, size_t neighbor)
+{
+	struct peer_connection *connection = neighbors[neighbor].peer->connection;
+	bool any = false;
+
+	while (time_comes(&connection->t_routeadv) ||
+	       time_comes(&connection->t_generate_updgrp_packets))
+		any = true;
+	pairs_read(pairs, neighbor);
+	return any;
+}
+
+static bool pairs_merge(struct pairs *pairs)
+{
+	bool any = false;
+
+	/* a subgroup that merges is gone behind it */
+	for (size_t i = 0; i < array_size(pairs->pafs); i++)
+		any |= time_comes(&PAF_SUBGRP(pairs->pafs[i])->t_merge_check);
+	return any;
+}
+
+static bool pairs_writers(struct pairs *pairs)
+{
+	const size_t first = pairs->second_writes_first;
+	bool any = pairs_written(pairs, first);
+
+	any |= pairs_written(pairs, !first);
+	return any | pairs_merge(pairs);
+}
+
+static void address_turns(struct pairs *pairs)
+{
+	struct interface link = { .name = "link" };
+	struct prefix p;
+	struct connected on = { .ifp = &link, .address = &p };
+
+	assert(str2prefix(pairs->address, &p));
+	pairs->is_own = !pairs->is_own;
+	if (pairs->is_own)
+		bgp_connected_add(bgp, &on);
+	else
+		bgp_connected_delete(bgp, &on);
+}
+
+/* false: there was nothing to do. */
+static bool pair_event_comes(struct pairs *pairs, enum pair_event event)
+{
+	struct peer *second = neighbors[1].peer;
+
+	switch (event) {
+	case ADDRESS:
+		address_turns(pairs);
+		return true;
+	case FIRST_ASKS:
+		return time_comes(&pairs->pafs[0]->t_announce_route);
+	case SECOND_ASKS:
+		return time_comes(&pairs->pafs[1]->t_announce_route);
+	case PIECE:
+		if (!bgp_walk_turns_count(&bm->walk_turns))
+			return false;
+		walks_turn(true);
+		return true;
+	case WALKS:
+		if (!bgp_walk_turns_count(&bm->walk_turns))
+			return false;
+		walks_end();
+		return true;
+	case WRITERS:
+		return pairs_writers(pairs);
+	case CHANGE:
+		bgp_dest_select(pairs->dests[NAMED],
+				pairs->paths[pair_metric(pairs, NAMED) == METRIC_NAMED]);
+		bgp_bump_version(pairs->dests[NAMED]);
+		group_announce_route(bgp, pairs->afi, pairs->safi, pairs->dests[NAMED],
+				     bgp_dest_selected(pairs->dests[NAMED]));
+		return true;
+	case SESSION:
+		bgp_stop_announce_route_timer(pairs->pafs[1]);
+		update_group_remove_peer_afs(second);
+		pairs_written(pairs, 1);
+		memset(pairs->has[1], 0, sizeof(pairs->has[1]));
+		update_group_adjust_peer(pairs->pafs[1]);
+		bgp_announce_peer(second);
+		return true;
+	case PAIR_EVENTS:
+		break;
+	}
+	assert(!"no such event");
+	return false;
+}
+
+/* one defect makes many orders wrong: how many routes are written of them */
+static unsigned int faults_said;
+
+/* All that waits is done. What the neighbors have by then is what they are due. */
+static bool pairs_right(struct pairs *pairs)
+{
+	bool ok = true, any;
+
+	do {
+		any = false;
+		for (enum pair_event event = FIRST_ASKS; event <= WRITERS; event++)
+			any |= pair_event_comes(pairs, event);
+	} while (any);
+	for (size_t i = 0; i < array_size(pairs->has); i++)
+		for (size_t route = 0; route < PAIR_ROUTES; route++) {
+			const struct pair *has = &pairs->has[i][route];
+			const struct pair due = pair_due(pairs, route);
+
+			if (has->address == due.address && has->label == due.label &&
+			    has->metric == due.metric)
+				continue;
+			ok = false;
+			if (faults_said++ < 5)
+				printf("  %s, neighbor %zu, route %zu: label %u metric %u%s, due is label %u metric %u%s\n",
+				       pairs->name, i, route, has->label, has->metric,
+				       has->address ? " beside the address" : "", due.label,
+				       due.metric, due.address ? " beside the address" : "");
+		}
+	return ok;
+}
+
+/* Each order of the events, number has them as its digits, the first one in front. */
+static bool pair_orders(struct pairs *pairs)
+{
+	static const char *const texts[PAIR_EVENTS] = { "address",     "first asks", "second asks",
+							"piece",       "walks",	     "writers",
+							"other route", "session" };
+	unsigned int faults = 0, apart = 0, orders = 0, all = 1;
+
+	for (size_t i = 0; i < PAIR_DEPTH; i++)
+		all *= PAIR_EVENTS;
+	for (unsigned int number = 0; number < all;) {
+		unsigned int place = all / PAIR_EVENTS, step = 1;
+		enum pair_event events[PAIR_DEPTH];
+		size_t count = 0;
+
+		while (count < PAIR_DEPTH) {
+			events[count] = number / place % PAIR_EVENTS;
+			/* no order that begins like this one is another one than a shorter one */
+			if (!pair_event_comes(pairs, events[count++])) {
+				step = place;
+				break;
+			}
+			place /= PAIR_EVENTS;
+		}
+		number += step - number % step;
+		orders++;
+		if (pairs_right(pairs)) {
+			apart += PAF_SUBGRP(pairs->pafs[0]) != PAF_SUBGRP(pairs->pafs[1]);
+			continue;
+		}
+		if (faults++ < 5) {
+			printf("  %s, the address is %s now, behind:", pairs->name,
+			       pairs->is_own ? "this router's" : "another router's");
+			for (size_t i = 0; i < count; i++)
+				printf(" %s,", texts[events[i]]);
+			printf(" the neighbors %s\n",
+			       PAF_SUBGRP(pairs->pafs[0]) == PAF_SUBGRP(pairs->pafs[1])
+				       ? "share a subgroup"
+				       : "have one each");
+		}
+		/* from a right table on */
+		for (size_t i = 0; i < array_size(pairs->pafs); i++)
+			bgp_announce_route(neighbors[i].peer, pairs->afi, pairs->safi, true);
+		pairs_right(pairs);
+	}
+	if (faults)
+		printf("  %s: %u of %u orders\n", pairs->name, faults, orders);
+	if (apart)
+		printf("  %s: the neighbors share no subgroup behind %u of %u orders\n",
+		       pairs->name, apart, orders);
+	return !faults && !apart && orders > all / 100;
+}
+
+/* The two neighbors, internal ones, are of one update group. */
+static bool pairs_of_family(struct pairs *pairs, struct peer *from)
+{
+	const uint32_t coalesce_time = bgp->coalesce_time;
+	const uint32_t metrics[PAIR_ROUTES] = { METRIC_NAMED, METRIC_AS_IT_CAME, METRIC_NAMED_TOO,
+						METRIC_AS_IT_CAME };
+	struct prefix_rd rd = { .family = AF_UNSPEC, .prefixlen = 64, .val = { [7] = 9 } };
+	struct bgp_nexthop_cache *entry;
+	struct bgp_path_info *path;
+	struct prefix p;
+	bool ok;
+
+	bgp->coalesce_time = 0;
+	policy_put("PAIR", pairs->afi == AFI_IP
+				   ? "accept metric 3 accept next-hop-and-label " PAIR_V4
+				   : "accept metric 3 accept next-hop-and-label " PAIR_V6);
+	/* in front of the routes: all that are there wait for the best path behind it */
+	for (size_t i = 0; i < array_size(pairs->pafs); i++) {
+		struct peer *peer = neighbors[i].peer;
+
+		peer->max_packet_size = BGP_STANDARD_MESSAGE_MAX_PACKET_SIZE;
+		peer->connection->status = Idle;
+		activate(peer, pairs->afi, pairs->safi);
+		bgp_rmap_bind(&peer->filter[pairs->afi][pairs->safi].map[RMAP_OUT], "PAIR");
+		pairs->pafs[i] = peer_af_find(peer, pairs->afi, pairs->safi);
+	}
+	assert(str2prefix(pairs->address, &p));
+	entry = bnc_new(&bgp->nexthop_cache_table[pairs->afi], &p, 0, 0, false, false);
+	entry->bgp = bgp;
+	for (size_t i = 0; i < PAIR_ROUTES; i++) {
+		assert(str2prefix(pairs->afi == AFI_IP ? "10.9.0.0/24" : "2001:db8::/48", &p));
+		if (pairs->afi == AFI_IP)
+			p.u.prefix4.s_addr |= htonl(i << 8);
+		else
+			p.u.prefix6.s6_addr[5] = i;
+		pairs->dests[i] = bgp_afi_node_get(bgp->rib[pairs->afi][pairs->safi], pairs->afi,
+						   pairs->safi, &p, &rd);
+		encode_label(OWN_LABEL, &pairs->dests[i]->local_label);
+		bgp_set_valid_label(&pairs->dests[i]->local_label);
+		path = pair_path(pairs, from, i, metrics[i]);
+		bgp_dest_select(pairs->dests[i], path);
+		/* a subgroup that has the table is told from a new one by it */
+		bgp_bump_version(pairs->dests[i]);
+		if (i == NAMED) {
+			pairs->paths[0] = path;
+			pairs->paths[1] = pair_path(pairs, from, i, METRIC_NAMED_TOO);
+		} else if (i == CAME_WITH_IT) {
+			path_nh_map(path, entry, true);
+		}
+	}
+	for (size_t i = 0; i < array_size(pairs->pafs); i++) {
+		update_group_remove_peer_afs(neighbors[i].peer);
+		reads(&neighbors[i]);
+		neighbors[i].peer->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
+		neighbors[i].peer->connection->status = Established;
+	}
+	for (size_t i = 0; i < array_size(pairs->pafs); i++) {
+		update_group_adjust_peer(pairs->pafs[i]);
+		bgp_announce_peer(neighbors[i].peer);
+	}
+
+	ok = pairs_right(pairs) || wrong("the first table is wrong");
+	for (size_t i = 0; i < 2 && ok; i++) {
+		pairs->second_writes_first = i;
+		ok = pair_orders(pairs);
+	}
+
+	if (pairs->is_own)
+		address_turns(pairs);
+	for (size_t i = 0; i < array_size(pairs->pafs); i++) {
+		struct peer *peer = neighbors[i].peer;
+
+		bgp_stop_announce_route_timer(pairs->pafs[i]);
+		update_group_remove_peer_afs(peer);
+		pairs_read(pairs, i);
+		bgp_rmap_bind(&peer->filter[pairs->afi][pairs->safi].map[RMAP_OUT], NULL);
+		peer->afc_nego[pairs->afi][pairs->safi] = 0;
+		peer->connection->status = Idle;
+		peer_deactivate(peer, pairs->afi, pairs->safi);
+		peer->afc_nego[AFI_IP][SAFI_UNICAST] = 1;
+	}
+	for (size_t i = 0; i < PAIR_ROUTES; i++) {
+		pairs->dests[i]->local_label = MPLS_INVALID_LABEL;
+		bgp_dest_unlock_node(pairs->dests[i]);
+	}
+	path_nh_map(path, entry, false);
+	bnc_free(entry);
+	policy_gone("PAIR");
+	bgp->coalesce_time = coalesce_time;
+	return ok;
+}
+
+/*
+ * An address is the next hop beside the label of a route, and becomes one of this router
+ * or is one no more, also more than once in one walk of the table.
+ */
+static bool pairs_hold(size_t family)
+{
+	static struct peer *from;
+	as_t external = asn + 1;
+	union sockunion su;
+
+	if (!from) {
+		str2sockunion("192.0.2.7", &su);
+		from = peer_create(&su, NULL, bgp, external, AS_SPECIFIED, NULL, true, NULL,
+				   CONNECTION_OUTGOING);
+		assert(from);
+	}
+	return pairs_of_family(&pair_families[family], from);
+}
+
 static void start(void)
 {
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
@@ -947,6 +1447,8 @@ int main(int argc, char **argv)
 	       evpn_routes_out_behind_the_last());
 	result("the mark in the two tables of labeled unicast", labeled_unicast_places());
 	result("the mark in the tables of the RDs", vpn_places());
+	result("an own address comes and goes between the pieces, VPN", pairs_hold(0));
+	result("an own address comes and goes between the pieces, labeled unicast", pairs_hold(1));
 
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		update_group_remove_peer_afs(neighbors[i].peer);

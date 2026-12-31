@@ -22,5 +22,7 @@ for case in [
     "the first EVPN routes are out behind the last packet",
     "the mark in the two tables of labeled unicast",
     "the mark in the tables of the RDs",
+    "an own address comes and goes between the pieces, VPN",
+    "an own address comes and goes between the pieces, labeled unicast",
 ]:
     TestBgpUpdgrpPieces.okfail("table in pieces, " + case)
