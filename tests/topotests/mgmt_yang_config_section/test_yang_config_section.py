@@ -698,6 +698,20 @@ def test_section_with_a_quote_in_a_key(tgen):
         assert "view" not in views.get("frr-bgp:bgp", {}), views
 
 
+def test_section_with_both_quotes_in_a_leaf_list(tgen):
+    """A YANG section with a value of a leaf-list that no path can name, one
+    with a single and a double quote, is refused whole."""
+    section = copy(EXPECTED)
+    filtered = {"path": "/tmp/filtered.log", "debug-text": ["there", 'it\'s "x"']}
+    section["frr-system:system"] = {"logging": {"filtered-file": filtered}}
+    refused_section(
+        tgen,
+        json.dumps(section, indent=2) + "\n",
+        '/frr-system:system/logging/filtered-file/debug-text: value it\'s "x", '
+        "a value of a leaf-list cannot hold both quotes",
+    )
+
+
 def test_native_edit_with_a_quote_in_a_key(tgen):
     """A native edit that adds a view whose name holds a quote is refused
     and changes nothing."""
