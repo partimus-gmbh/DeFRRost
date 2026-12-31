@@ -26,7 +26,9 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
-from lib.mgmt_edit import config, config_loads_ok  # noqa: E402
+from lib.evpn import evpn_zebra_es  # noqa: E402
+from lib.evpn_segment import segment_path  # noqa: E402
+from lib.mgmt_edit import config, config_loads_ok, edit_ok  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
 from mh_devices_common import (  # noqa: E402
@@ -62,6 +64,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 MODE = "802.3ad"
 WARNS = "had a link before it was held"
 HOLD_LINK = "/usr/lib/frr/frr-hold-link.sh"
+ESI_2 = "03:44:38:39:ff:ff:01:00:00:02"
 
 
 def setup_module(mod):
@@ -100,7 +103,7 @@ def _hold_link(node, *names, before=""):
     return status, said
 
 
-def _boots(node, left_down):
+def _boots(node, left_down, in_front=None):
     kill(node, "zebra", "bgpd")
     set_uplink(node, "down")
     clear(node)
@@ -117,6 +120,8 @@ def _boots(node, left_down):
         topotest.sleep(
             5, "the host agrees with the bond, as at a start that takes long"
         )
+    if in_front:
+        in_front()
     start_again(node, "zebra", "bgpd")
 
 
@@ -185,6 +190,58 @@ def test_a_link_that_was_up_before(leaf, record_property):
         assert word in said[0], said
 
 
+@pytest.mark.parametrize("stored", [False, True], ids=["no line", "no shutdown"])
+@pytest.mark.parametrize("es_mode", ["all-active", "port-active"])
+def test_a_port_that_is_no_bond(leaf, es_mode, stored):
+    """The port of the segment is in the bridge itself. The script sets it down there too. zebra
+    sets it up by the stored line: at once where nothing can hold it, or with the first routes where
+    its link tells the host. Without the line nobody sets it up."""
+    port = "own-%s%d" % (es_mode[:4], stored)
+    entry = {
+        "name": port,
+        "esi": ESI_2,
+        "interface": port,
+        "mode": es_mode,
+    }
+
+    def _in_bridge():
+        leaf.cmd_raises("ip link add %s type dummy" % port)
+        leaf.cmd_raises("ip link set %s master br0 addrgenmode none up" % port)
+        leaf.cmd_raises("bridge vlan add vid 100 dev %s" % port)
+
+    def _in_front():
+        leaf.cmd_raises("ip link del %s" % port)
+        _in_bridge()
+        status, said = _hold_link(leaf, port)
+        assert (status, "down until zebra" in said) == (0, True), said
+        assert link(leaf, port) == (False, 0)
+
+    def _port():
+        es = evpn_zebra_es(leaf, ESI_2)
+        return link(leaf, port)[0], es.get("linkHeldFor")
+
+    config(leaf, "configure terminal\ninterface %s\n no shutdown\n" % member(leaf))
+    _in_bridge()
+    if stored:
+        config(leaf, "configure terminal\ninterface %s\n no shutdown\n" % port)
+    data = {"frr-services:ethernet-segment": [entry]}
+    edit_ok(leaf, "replace", segment_path(port), data)
+    try:
+        _boots(leaf, True, _in_front)
+        held = es_mode == "port-active"
+        want = (stored and not held, START if held else None)
+        topotest.expect_within(_port, want, 30, "%s in the wait" % port)
+        topotest.sleep(3, "it stays so")
+        assert _port() == want
+        _is_back(leaf)
+        topotest.expect_within(_port, (stored, None), 30, "%s with the routes" % port)
+        topotest.sleep(3, "it stays so")
+        assert _port() == (stored, None)
+    finally:
+        edit_ok(leaf, "remove", segment_path(port))
+        leaf.cmd_raises("ip link del %s" % port)
+
+
 def test_a_link_that_zebra_has_is_left_alone(leaf):
     """Somebody starts the unit by hand or an upgrade starts it again: while zebra holds the
     port, while it serves, and while the kernel goes on with it between two zebras.
@@ -234,7 +291,9 @@ def no_zebra(leaf):
     "Devices of their own beside the port, and no zebra that has them."
     kill(leaf, "zebra")
     yield leaf
-    leaf.cmd_raises("for dev in own-link one two; do ip link del $dev; done; true")
+    leaf.cmd_raises(
+        "for dev in own-link 'own\\x2dlink' one two; do ip link del $dev; done; true"
+    )
     start_again(leaf, "zebra")
     _is_back(leaf)
 
@@ -258,6 +317,34 @@ def test_the_names_that_systemd_gives(no_zebra):
         status, said = _hold_link(leaf, *names)
         assert (status, "own-link is down until" in said) == (0, True), said
         assert not link(leaf, "own-link")[0]
+
+
+def test_a_name_that_means_two_links(no_zebra):
+    "Both spellings are names of links in a bond. Nobody can say which one is meant."
+    leaf = no_zebra
+    names = ("own-link", "own\\x2dlink")
+    for name, master in zip(names, ("one", "two")):
+        leaf.cmd_raises("ip link add '%s' type dummy" % name)
+        _joins(leaf, "'%s'" % name, master)
+    status, said = _hold_link(leaf, *names)
+    assert (status, "means two links" in said) == (1, True), said
+    for name in names:
+        assert link(leaf, "'%s'" % name)[0], name
+
+
+def test_no_run_directory_at_the_boot(no_zebra):
+    "It is made anew at each boot, and the unit can be in front of that. No zebra runs then."
+    leaf = no_zebra
+    leaf.cmd_raises("ip link add own-link type dummy")
+    _joins(leaf, "own-link", "one")
+    empty = "mount -t tmpfs none $(readlink -f /var/run) && ! ls /var/run/frr"
+    status, said = _hold_link(
+        leaf,
+        "own-link",
+        before="unshare -m bash -c '%s && exec \"$@\"' - " % empty,
+    )
+    assert (status, "own-link is down until" in said) == (0, True), said
+    assert not link(leaf, "own-link")[0]
 
 
 def test_the_bond_is_another_one_meanwhile(no_zebra):
