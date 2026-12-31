@@ -20,6 +20,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.ospfd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 POSTINST = os.path.join(CWD, "../../../debian/frr.postinst")
+# The users and groups are there already, those of the runner and not of a package
+CONFIGURE = "PATH=/etc/frr/bin:$PATH sh %s configure 1"
 CONF = "/etc/frr/frr.conf"
 NEW = CONF + ".converted"
 DAEMONS = ("mgmtd", "zebra", "staticd", "bgpd", "ospfd")
@@ -61,6 +63,9 @@ def tgen(request):
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
     tgen.start_router()
     r1.cmd_raises("cat > /etc/frr/daemons", stdin="bgpd=yes\nospfd=yes\n")
+    r1.cmd_raises("mkdir /etc/frr/bin")
+    for tool in ("addgroup", "adduser", "usermod"):
+        r1.cmd_raises("ln -s /bin/true /etc/frr/bin/" + tool)
     yield tgen
     tgen.stop_topology()
 
@@ -114,7 +119,7 @@ def test_the_restart_of_one_daemon(r1):
 
 @pytest.mark.parametrize("text", [OLD_POLICY, OLD_LINES], ids=["policy", "lines"])
 def test_the_package_writes_the_new_file(r1, text):
-    out = refused(r1, text, "sh %s configure 1" % POSTINST)
+    out = refused(r1, text, CONFIGURE % POSTINST)
     assert "mv %s %s" % (NEW, CONF) in out
     assert "dpkg --configure -a" in out
     # it can be loaded, and is for the same readers as the old one
@@ -123,12 +128,12 @@ def test_the_package_writes_the_new_file(r1, text):
     # with its name the package is done
     r1.cmd_raises("mv %s %s" % (NEW, CONF))
     before = pids(r1)
-    r1.cmd_raises("sh %s configure 1" % POSTINST)
+    r1.cmd_raises(CONFIGURE % POSTINST)
     assert pids(r1) == before
 
 
 def test_the_package_with_a_line_that_stays(r1):
-    out = refused(r1, STAYS, "sh %s configure 1" % POSTINST)
+    out = refused(r1, STAYS, CONFIGURE % POSTINST)
     assert "%s:2: route-map M permit 10" % CONF in out
     assert "a goto is not converted" in out
     assert "%s is not converted" % CONF in out
@@ -137,9 +142,9 @@ def test_the_package_with_a_line_that_stays(r1):
 
 def test_the_restart_with_the_new_file(r1):
     "The two commands that the package names."
-    refused(r1, OLD_LINES, "sh %s configure 1" % POSTINST)
+    refused(r1, OLD_LINES, CONFIGURE % POSTINST)
     r1.cmd_raises("mv %s %s" % (NEW, CONF))
-    r1.cmd_raises("sh %s configure 1" % POSTINST)
+    r1.cmd_raises(CONFIGURE % POSTINST)
     before = pids(r1)
     r1.cmd_raises("%s/frrinit.sh restart" % r1.net.daemondir)
 
