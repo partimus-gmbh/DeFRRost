@@ -34,6 +34,8 @@
 # path defines
 %define     configdir   %{_sysconfdir}/%{name}
 %define     _sbindir    /usr/lib/frr
+# there while an upgrade has to leave the running daemons alone
+%define     upgrade_guard   /run/systemd/system/frr.service.d
 %define     zeb_src     %{_builddir}/%{name}-%{frrversion}
 %define     zeb_rh_src  %{zeb_src}/redhat
 %define     zeb_docs    %{zeb_src}/doc
@@ -169,6 +171,9 @@ BuildRequires:  libyang-devel >= 6.4.13
 # Version requirement don't get reflected down from a BuildRequire
 # to Require, so need to require libyang version as both ways
 Requires: libyang >= 6.4.13
+# frr-convert, which checks a file with yanglint
+Requires: libyang-tools >= 6.4.13
+Requires: python3
 BuildRequires:  pcre2-devel
 %if 0%{?rhel} && 0%{?rhel} < 7
 #python27-devel is available from ius community repo for RedHat/CentOS 6
@@ -235,8 +240,6 @@ Contributed/3rd party tools which may be of use with frr.
 
 %package pythontools
 Summary: python tools for frr
-# frr-convert checks a file with yanglint
-Requires: libyang-tools >= 6.4.13
 %if 0%{?rhel} && 0%{?rhel} < 7
 #python27 is available from ius community repo for RedHat/CentOS 6
 BuildRequires:  python27
@@ -574,6 +577,30 @@ if [ ! -e %{configdir}/vtysh.conf ]; then
 %endif
 fi
 
+# The restart of an upgrade comes behind this, from the %%postun of the version
+# that goes. With a configuration of an old format it would stop daemons that no
+# new ones follow, so systemd refuses it until the transaction is through.
+if [ "$1" -ge 2 ] && ! %{_sbindir}/watchfrr.sh config_upgrade; then
+    echo "Then restart FRR: systemctl restart frr" >&2
+%if "%{initsystem}" == "systemd"
+    mkdir -p %{upgrade_guard}
+    printf '[Unit]\nRefuseManualStop=yes\n' > %{upgrade_guard}/upgrade.conf
+    systemctl daemon-reload >/dev/null 2>&1 || :
+%endif
+fi
+
+
+%if "%{initsystem}" == "systemd"
+%posttrans
+if [ -e %{upgrade_guard}/upgrade.conf ]; then
+    # newer versions of systemd restart what is marked behind this
+    systemctl set-property frr.service Markers=-needs-restart >/dev/null 2>&1 || :
+    rm -f %{upgrade_guard}/upgrade.conf
+    rmdir %{upgrade_guard} >/dev/null 2>&1 || :
+    systemctl daemon-reload >/dev/null 2>&1 || :
+fi
+%endif
+
 
 %postun
 if [ "$1" -ge 1 ]; then
@@ -681,7 +708,7 @@ fi
 %{_libdir}/frr/modules/bgpd_bmp.so
 %{_libdir}/libmgmt_be_nb.so*
 %{_bindir}/*
-%exclude %{_bindir}/frr-convert
+%{_datadir}/frr/convert
 %config(noreplace) %{configdir}/[!v]*.conf*
 %config(noreplace) %attr(750,%{frr_user},%{frr_user}) %{configdir}/daemons
 %if "%{initsystem}" == "systemd"
@@ -701,8 +728,6 @@ fi
 %doc tools
 
 %files pythontools
-%{_bindir}/frr-convert
-%{_datadir}/frr/convert
 %{_sbindir}/generate_support_bundle.py
 %{_sbindir}/frr-reload.py
 %{_sbindir}/frr_babeltrace.py
