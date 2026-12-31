@@ -142,7 +142,8 @@ static void ask_import(const struct policy_chain *chain, struct answer *answer)
 static void ask_own_as(const struct policy_chain *chain, struct answer *answer)
 {
 	answer->accept = bgp_policy_ask_own_as(chain, AFI_IP, SAFI_LABELED_UNICAST, &sender,
-					       route.dest, NULL, &route.stored);
+					       route.dest, NULL, NULL, &route.stored)
+				 .kind != OWN_AS_ANSWER_DENIED;
 }
 
 static void ask_to_receiver(const struct policy_chain *chain, struct answer *answer)
@@ -535,8 +536,9 @@ static bool family_asked(size_t at)
 		if (bgp_policy_ask_import(chain, afi, safi, &sender, route.dest, NULL, &attr,
 					  NULL) != want)
 			ok = fault("import: an entry for %s", own ? "it" : "all others");
-		if (bgp_policy_ask_own_as(chain, afi, safi, &sender, route.dest, NULL,
-					  &route.stored) != want)
+		if ((bgp_policy_ask_own_as(chain, afi, safi, &sender, route.dest, NULL, NULL,
+					   &route.stored)
+			     .kind != OWN_AS_ANSWER_DENIED) != want)
 			ok = fault("allow-own-as: an entry for %s", own ? "it" : "all others");
 		if (bgp_policy_ask_export(chain, afi, safi, &receiver, &sender, route.dest,
 					  &route.path, false, &attr) != want)

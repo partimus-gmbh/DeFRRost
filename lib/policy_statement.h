@@ -54,6 +54,8 @@ enum policy_question {
 	POLICY_ASK_CONDITION,
 	/* a condition reads which neighbor the route is about to be sent to */
 	POLICY_ASK_RECEIVER,
+	/* an action allows an AS of this router in the path in any number */
+	POLICY_ASK_OWN_AS_UNLIMITED,
 	/* the first value that is not a question */
 	POLICY_ASK_END,
 };

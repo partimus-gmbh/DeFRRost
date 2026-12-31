@@ -26,7 +26,10 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_own_as_answer.h"
 #include "bgpd/bgp_route.h"
+
+struct bgp_route_evpn;
 
 /*
  * A route that peer sent, before it is a path of dest. attr is a copy that the
@@ -38,10 +41,17 @@ extern bool bgp_policy_ask_import(const struct policy_chain *chain, afi_t afi, s
 				  struct peer *peer, struct bgp_dest *dest,
 				  struct bgp_labels *labels, struct attr *attr, uint32_t *color);
 
-/* The same route, whether it may have the AS of this router in its path. attr stays. */
-extern bool bgp_policy_ask_own_as(const struct policy_chain *chain, afi_t afi, safi_t safi,
-				  struct peer *peer, struct bgp_dest *dest,
-				  struct bgp_labels *labels, const struct attr *attr);
+/*
+ * The same route, whether and how often it may have an AS of this router in its
+ * path. overlay: the EVPN overlay index that came beside attr, NULL where it is a
+ * part of attr or there is none. Both stay as they are. What the answer grants is
+ * the policy's, and the caller holds it to keep it (bgpd/bgp_own_as_grant.h).
+ */
+extern struct own_as_answer bgp_policy_ask_own_as(const struct policy_chain *chain, afi_t afi,
+						  safi_t safi, struct peer *peer,
+						  struct bgp_dest *dest, struct bgp_labels *labels,
+						  const struct bgp_route_evpn *overlay,
+						  const struct attr *attr);
 
 /*
  * path of dest on its way to the neighbor to, by the export policy or by the one

@@ -80,15 +80,18 @@ bool bgp_policy_ask_import(const struct policy_chain *chain, afi_t afi, safi_t s
 	return true;
 }
 
-bool bgp_policy_ask_own_as(const struct policy_chain *chain, afi_t afi, safi_t safi,
-			   struct peer *peer, struct bgp_dest *dest, struct bgp_labels *labels,
-			   const struct attr *attr)
+struct own_as_answer bgp_policy_ask_own_as(const struct policy_chain *chain, afi_t afi,
+					   safi_t safi, struct peer *peer, struct bgp_dest *dest,
+					   struct bgp_labels *labels,
+					   const struct bgp_route_evpn *overlay,
+					   const struct attr *attr)
 {
 	struct bgp_policy_object asked;
 
 	bgp_policy_object_make(&asked, dest, NULL, peer, NULL, attr);
 	asked.extra.labels = labels;
-	return chain_decides(chain, afi, safi, bgp_dest_get_prefix(dest), &asked);
+	return own_as_answer_of(chain_decides(chain, afi, safi, bgp_dest_get_prefix(dest), &asked),
+				NULL);
 }
 
 bool bgp_policy_ask_export(const struct policy_chain *chain, afi_t afi, safi_t safi,

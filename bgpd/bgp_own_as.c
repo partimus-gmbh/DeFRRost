@@ -226,7 +226,8 @@ static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struc
 	}
 	/* the policy is asked in the family that the route came in */
 	permits = bgp_policy_ask_own_as(chain, afi, bgp_peer_rx_safi(peer, afi, safi), peer, dest,
-					labels, attr);
+					labels, NULL, attr)
+			  .kind != OWN_AS_ANSWER_DENIED;
 	if (prepended) {
 		bgp_attr_working_copy_drop(&asked);
 		aspath_unintern(&sent);
