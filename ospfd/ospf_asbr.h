@@ -57,6 +57,9 @@ struct external_info {
 	/* The session with the zebra that gave it, zclient_told_now(). */
 	uint32_t told;
 
+	/* Of the table that the instance names, not of the VRF's own. */
+	bool numbered_table;
+
 	/*
 	 * Indicates whether this is external information related to an NSSA
 	 * range.

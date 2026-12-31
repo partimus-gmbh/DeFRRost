@@ -11,6 +11,7 @@
 #include "hook.h"
 
 struct external_info;
+struct ospf_given_route;
 struct policy_chain;
 struct policy_result;
 struct route_map_set_values;
@@ -39,6 +40,9 @@ extern void ospf_zebra_add_discard(struct ospf *ospf, struct prefix_ipv4 *p);
 extern void ospf_zebra_delete_discard(struct ospf *ospf, struct prefix_ipv4 *p);
 
 extern int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei, int *changed);
+/* Which route of a prefix this is called for: ospf_redist_source.h */
+extern void ospf_redistributed_route_set(struct ospf *ospf, struct prefix_ipv4 p,
+					 const struct ospf_given_route *route);
 /*
  * Ask the policies of a redistribution, a chain that is not NULL, about the
  * route ei as zebra gave it. An accept writes what they leave: the tag, and in

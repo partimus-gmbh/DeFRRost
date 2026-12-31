@@ -22,6 +22,7 @@
 #include "ospfd/ospf_lsa.h"
 #include "ospfd/ospf_lsdb.h"
 #include "ospfd/ospf_neighbor.h"
+#include "ospfd/ospf_redist_source.h"
 #include "ospfd/ospf_spf.h"
 #include "ospfd/ospf_flood.h"
 #include "ospfd/ospf_route.h"
@@ -417,6 +418,8 @@ void ospf_redistribute_withdraw(struct ospf *ospf, uint8_t type,
 	struct route_node *rn;
 	struct external_info *ei;
 	struct ospf_external *ext;
+
+	ospf_redist_source_withdrawn(ospf, type, instance);
 
 	ext = ospf_external_lookup(ospf, type, instance);
 	if (!ext)

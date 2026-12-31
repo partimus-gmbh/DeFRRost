@@ -355,6 +355,8 @@ struct ospf {
 	/* Redistributed external information. */
 	struct list *external[ZEBRA_ROUTE_MAX + 1];
 #define EXTERNAL_INFO(E) (E->external_info)
+	/* the routes of zebra that wait behind the one in external, a darr of each prefix */
+	struct route_table *redist_waiting;
 
 	/* Graceful restart Helper supported configs*/
 	/* Supported grace interval*/
