@@ -3146,6 +3146,11 @@ forward BUM traffic received via the overlay network. The settings are in
    ``lowest-preference``, and all PEs of the segment need it: beside one without it the
    role goes back as before. SR OS calls it ``non-revertive`` too.
 
+   **Set it for a ``port-active`` segment whose server can be late with LACP**, as when a
+   port joins its bond only a while after the link is up. The best PE takes the role about
+   3 seconds behind its link, whatever LACP says, and the server gets nothing until LACP
+   has agreed. With ``non-revertive`` the PE that comes back stands by.
+
    A commit that sets it beside an ``evi-range`` of the same segment is refused: a port
    that comes back would give the site its own broadcasts for about 3 seconds.
 
@@ -3361,7 +3366,10 @@ counts before that of the PE:
 
 ``admin-down``
    The links are set down, whether the port speaks LACP or not. With some transceivers a link
-   needs seconds to minutes to come up again.
+   needs seconds to minutes to come up again. A PE that does not serve a ``port-active`` segment
+   sets them down as well when its bond speaks LACP and nobody has answered for 10 seconds. A
+   server that boots has only its link to the PE that serves then
+   (:ref:`evpn-port-active-segments`).
 
 ``none``
    The server is told nothing and goes on sending here. That is lost for as long as this PE has
@@ -3372,9 +3380,10 @@ With ``none`` the port serves, and a start does not hold it again afterwards. No
 refused, since the kernel decides whether a port speaks LACP: ``show evpn es ESI`` says so where
 a setting has no effect.
 
-Two things do not go by the setting. A PE that does not serve a ``port-active`` segment tells its
-server at any time, without LACP by links that are down. And the links of a port that the filters
-of zebra can not cover are held down (:ref:`evpn-es-filters`), since a loop would follow.
+Two things happen with each value. A PE that does not serve a ``port-active`` segment tells its
+server at any time: with LACP by "out of sync", and the links stay up, without LACP by links that
+are down. And the links of a port that the filters of zebra can not cover are held down
+(:ref:`evpn-es-filters`), since a loop would follow.
 
 With ``lacp-out-of-sync``:
 

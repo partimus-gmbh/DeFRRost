@@ -4255,9 +4255,20 @@ node, or the segment is disabled.
   filters at the links of the bond, with the preferences 24 and 25, so the kernel needs
   the action ``pedit``. It also has the host's frames ask for an answer each second, so a
   host with the slow LACP rate changes as quickly.
-- The bond is in another mode, or nobody has answered with LACP for 10 s: zebra sets the
-  links down, as it does for the uplinks. They come up when the node is to serve. The host
-  needs link monitoring (``miimon``).
+- The bond is in another mode, or the port is no bond: zebra sets the links down, as it does
+  for the uplinks. They come up when the node is to serve. The host needs link monitoring
+  (``miimon``).
+
+A link of a bond with LACP stays up for as long as nobody answers there. A server that boots
+has its links minutes before it speaks LACP, and has all of them when it does.
+``show evpn es ESI`` says ``LACP: nobody answers`` meanwhile, and the JSON has
+``hostSpeaksLacp`` false. **If that stays so the server has no LACP, as with a static bond
+(``balance-xor``).** It does not hear the signal, and it sends about half of its frames to the
+node that drops them. Set the bond of the segment to a mode without LACP on all nodes for such
+a server, ``active-backup`` for example: then its links to the others are down. With
+``link-hold admin-down`` (:ref:`evpn-mh-link-hold`) a node whose bond speaks LACP sets its links
+down too, when nobody has answered for 10 s. They stay down until the node is to serve, also
+when the server speaks LACP by then: one that boots comes up with one link.
 
 A node whose links are down by this alone stays announced. When it is to serve, its link
 has 10 s to come up. Without one the node leaves the segment, another one serves, and it
@@ -5034,7 +5045,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    A port-active segment has ``portActive`` true, ``hostSignal``: ``none``,
    ``lacp-out-of-sync`` or ``links-down``, ``canServe``: bgpd announces the segment by it,
-   and ``portShared``: a node of the segment does not say the port mode
+   and ``portShared``: a node of the segment does not say the port mode. While a bond that
+   speaks LACP has a link there is ``hostSpeaksLacp``, false if nobody answers
    (:ref:`evpn-port-active-segments`).
 
    ``vteps`` has the other nodes that bgpd knows from their Ethernet segment

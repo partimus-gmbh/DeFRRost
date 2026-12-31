@@ -629,7 +629,9 @@ module frr-services {
         value 1;
         description
           "The links are set down. A transceiver can need seconds to
-           minutes to come back.";
+           minutes to come back. At a port-active segment whose bond
+           speaks LACP a node that does not forward sets them down also
+           when nobody answers for 10 s, until it forwards.";
       }
       enum none {
         value 2;
@@ -1698,11 +1700,14 @@ module frr-services {
                drop every frame and tell the host to send nothing there
                (RFC 9786). For a host below with one bond to all nodes,
                with LACP or in active-backup mode. A node that does not
-               forward says out of sync in LACP and keeps its links up.
-               Without LACP, or if nobody answers for 10 s, its links are
-               down until it forwards. While a node of the segment does
-               not say the port-mode capability the nodes share the VLANs
-               as with single-active, and the host is told nothing.";
+               forward says out of sync in LACP and keeps its links up,
+               also while nobody answers. Without LACP its links are down
+               until it forwards. So they are with LACP if link-hold is
+               admin-down and nobody answers for 10 s. A host that never
+               speaks LACP needs a port without it. While a node of the
+               segment does not say the port-mode capability the nodes
+               share the VLANs as with single-active, and the host is
+               told nothing.";
           }
         }
         default "all-active";
