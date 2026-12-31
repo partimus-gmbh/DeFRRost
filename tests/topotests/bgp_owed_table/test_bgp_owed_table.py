@@ -22,6 +22,7 @@ again so often that this is always on the way.
 
 import json
 import os
+import subprocess
 import sys
 from functools import partial
 
@@ -179,14 +180,13 @@ class StoredRoutesReadAgain:
     def __init__(self, r2):
         clear = "clear bgp %s %s soft in" % (SAFI, R3)
         self.r2 = r2
-        self.over = os.path.join(r2.gearlogdir, "reads.over")
         self.out = os.path.join(r2.gearlogdir, "reads.out")
         # the answer to the show says that the first clear is behind
-        self.command = (
-            "( echo '%s'; echo 'show bgp summary'; yes '%s' ) | vtysh > %s 2>&1 & "
-            "until [ -e %s ]; do sleep 0.1; done; kill $!"
-        ) % (clear, clear, self.out, self.over)
-        self.process = None
+        self.lines = "echo '%s'; echo 'show bgp summary'; exec yes '%s'" % (
+            clear,
+            clear,
+        )
+        self.vtysh = self.writer = None
 
     def begun(self):
         "None when the first one is on its way."
@@ -194,17 +194,23 @@ class StoredRoutesReadAgain:
             return None if "router identifier" in out.read() else "no answer"
 
     def __enter__(self):
-        for path in (self.over, self.out):
-            if os.path.exists(path):
-                os.unlink(path)
-        self.process = self.r2.popen(["sh", "-c", self.command])
-        expect(lambda: self.begun() if os.path.exists(self.out) else "no vtysh")
+        self.writer = self.r2.popen(
+            ["sh", "-c", self.lines], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
+        with open(self.out, "w", encoding="utf-8") as out:
+            self.vtysh = self.r2.popen(
+                ["vtysh"], stdin=self.writer.stdout, stdout=out, stderr=out
+            )
+        # vtysh alone reads, so the writer ends with it
+        self.writer.stdout.close()
+        expect(self.begun)
 
     def __exit__(self, *_):
-        with open(self.over, "w", encoding="ascii"):
-            pass
-        out, err = self.process.communicate(timeout=60)
-        assert self.process.returncode == 0, (out, err)
+        reading = self.vtysh.poll() is None
+        self.vtysh.terminate()
+        self.vtysh.wait(timeout=60)
+        self.writer.wait(timeout=60)
+        assert reading, "vtysh ended before the reads were over"
 
 
 @pytest.mark.parametrize("own", [True, False], ids=["comes", "goes"])
