@@ -66,10 +66,12 @@ bool zevpn_rise_step(struct zevpn_rise *rise, const struct zevpn_rise_facts *fac
 	if (rise->up)
 		return true;
 	rise_since(&rise->since, true, now);
-	if (facts->whole)
+	if (facts->whole) {
 		there = rise_whole(rise, facts, now);
-	else
+	} else {
+		rise->heard_since = rise->unknown_since = 0;
 		there = facts->host_takes || now - rise->since >= ZEVPN_RISE_WAIT;
+	}
 	if (there || !(facts->waits || facts->unknown) || !facts->other) {
 		*rise = (struct zevpn_rise){ .up = true };
 		return true;

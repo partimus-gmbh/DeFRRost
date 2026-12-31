@@ -100,7 +100,10 @@ struct zevpn_rise {
 	bool up;
 	/* since when the host could use it and it does not count as up, 0: neither */
 	int64_t since;
-	/* the two below with whole alone. Since when each look has found that they hear each other */
+	/*
+	 * The two below are of a wait with whole and end with it, also when the mode changes. Since
+	 * when each look has found that they hear each other
+	 */
 	int64_t heard_since;
 	/* since when the kernel does not answer */
 	int64_t unknown_since;
