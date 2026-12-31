@@ -29,6 +29,7 @@ for case in (
     "the default route is asked for by itself",
     "who asks again has nothing of before",
     "nothing is left",
+    "an area that ends leaves the others what they ask for, and that alone",
     "the lists that an area names are held before they are there",
     "an area that names other lists keeps none of the first ones",
     "an area that names no list any more keeps none",

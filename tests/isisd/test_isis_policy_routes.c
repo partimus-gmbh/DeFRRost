@@ -168,6 +168,7 @@ static int routes_in(struct route_table *table)
 /* What zebra said holds while it would say that it is over. */
 static void asked_cases(struct isis_area *area)
 {
+	static struct isis_area other;
 	struct isis *isis = area->isis;
 	struct prefix p, q, none;
 
@@ -203,6 +204,22 @@ static void asked_cases(struct isis_area *area)
 	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, ZEBRA_ROUTE_KERNEL, 0);
 	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, 0);
 	check("nothing is left", routes_in(isis->ext_info[0]) == 0);
+
+	other.isis = isis;
+	isis_area_list_add_tail(&isis->area_list, &other);
+	for (int level = ISIS_LEVEL1; level <= ISIS_LEVEL2; level++) {
+		kernel_set(&other, level);
+		connected_set(&other, NULL);
+	}
+	kernel_set(area, ISIS_LEVEL1);
+	isis_redist_add(isis, ZEBRA_ROUTE_KERNEL, &p, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	isis_redist_add(isis, ZEBRA_ROUTE_CONNECT, &q, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	isis_redist_area_finish(&other);
+	isis_area_list_del(&isis->area_list, &other);
+	check("an area that ends leaves the others what they ask for, and that alone",
+	      zebra_is_asked(ZEBRA_ROUTE_KERNEL) && !zebra_is_asked(ZEBRA_ROUTE_CONNECT) &&
+		      routes_in(isis->ext_info[0]) == 1);
+	isis_redist_unset(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_KERNEL, 0);
 }
 
 /* The lists that an area names are its own from one name to the next. */
