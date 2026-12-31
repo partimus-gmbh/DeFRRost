@@ -308,6 +308,33 @@ static bool updgrp_is_alone(const struct peer *peer, afi_t afi, safi_t safi)
 		CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV));
 }
 
+/*
+ * Whether the link of peer decides which routes it gets, so that the neighbors of a
+ * group have one link. An external neighbor without a setting for it gets the next hop
+ * of another router only where it is on that link too (RFC 4271, section 5.1.3).
+ *
+ * In unicast the next hop alone hangs on that, and it is filled in for each neighbor
+ * (bgp_next_hop_sent()). Beside the next hop of a VPN route stands a label of the
+ * router that it names: with this router in its place the route has another label, or is
+ * not sent (subgroup_announce_label_check()), and that is one answer for the group. In
+ * labeled unicast such a neighbor always gets this router and its label.
+ */
+static bool updgrp_link_decides(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return safi == SAFI_MPLS_VPN && peer->sort == BGP_PEER_EBGP &&
+	       !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_NEXTHOP_SELF |
+							      PEER_FLAG_FORCE_NEXTHOP_SELF |
+							      PEER_FLAG_NEXTHOP_UNCHANGED);
+}
+
+/* The link that the neighbors of peer's group have, NULL where it does not matter or is none. */
+static const struct prefix *updgrp_link(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	const struct prefix *link = &peer->nexthop.link;
+
+	return link->family && updgrp_link_decides(peer, afi, safi) ? link : NULL;
+}
+
 /* The texts of an update group's key, NULL for none. */
 enum updgrp_text {
 	/* the peer group, of bgpd or a logical one */
@@ -347,6 +374,9 @@ struct updgrp_key {
 		uint32_t evpn_nexthop_afi;
 		/* where a link-local next hop stays unchanged, else 0 */
 		struct in6_addr v6_global;
+		/* updgrp_link(), else 0: an IPv4 one has the first four octets */
+		struct in6_addr link;
+		uint8_t link_family, link_length;
 		uint8_t role;
 		bool role_set;
 		/* a group of bgpd and a logical one can have one name */
@@ -370,6 +400,7 @@ static void updgrp_key_read(struct updgrp_key *key, const struct update_group *u
 	const safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 	const struct bgp_filter *filter = &peer->filter[afi][safi];
 	const uint64_t af_flags = peer->af_flags[afi][safi];
+	const struct prefix *link = updgrp_link(peer, afi, safi);
 
 	memset(key, 0, sizeof(*key));
 	/* remote-as auto: the sort is that of the OPEN message, update_group_create() */
@@ -407,6 +438,11 @@ static void updgrp_key_read(struct updgrp_key *key, const struct update_group *u
 		key->numbers.evpn_nexthop_afi = bgp_evpn_self_nexthop_afi(peer);
 	if (afi == AFI_IP6 && CHECK_FLAG(af_flags, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED))
 		key->numbers.v6_global = peer->nexthop.v6_global;
+	if (link) {
+		key->numbers.link_family = link->family;
+		key->numbers.link_length = link->prefixlen;
+		memcpy(&key->numbers.link, &link->u.prefix, prefix_blen(link));
+	}
 	/* the sessions with one neighbor can have different roles */
 	key->numbers.role_set = !!CHECK_FLAG(peer->flags, PEER_FLAG_ROLE);
 	if (key->numbers.role_set)
@@ -513,6 +549,8 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   afi == AFI_IP6 && (CHECK_FLAG(peer->af_flags[afi][safi],
 							 PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)),
 			   &peer->nexthop.v6_global);
+		zlog_debug("%pBP Update Group Hash: link: %pFX", peer,
+			   updgrp_link(peer, afi, safi));
 
 		zlog_debug("%pBP Update Group Hash key: %u", peer, key);
 	}
@@ -587,6 +625,7 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 	struct vty *vty;
 	struct update_subgroup *subgrp;
 	struct peer_af *paf;
+	const struct prefix *link;
 	struct bgp_filter *filter;
 	struct peer *peer = UPDGRP_PEER(updgrp);
 	int match = 0;
@@ -651,6 +690,14 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 	} else {
 		vty_out(vty, "Update-group %" PRIu64 ":\n", updgrp->id);
 		vty_out(vty, "  Created: %s", time_to_string(updgrp->uptime, timebuf));
+	}
+
+	link = updgrp_link(updgrp->conf, updgrp->afi, updgrp->safi);
+	if (link) {
+		if (ctx->uj)
+			json_object_string_addf(json_updgrp, "link", "%pFX", link);
+		else
+			vty_out(vty, "  Link: %pFX\n", link);
 	}
 
 	filter = &updgrp->conf->filter[updgrp->afi][updgrp->safi];

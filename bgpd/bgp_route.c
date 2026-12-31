@@ -2641,9 +2641,11 @@ static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path
 
 	if (bgp_label_is_foreign(pi, safi)) {
 		/*
-		 * The label is one for the whole group, whose neighbors may be on
-		 * several links. So the next hop that a VPN route has kept up to
-		 * here stays for all of them.
+		 * The label is one for the whole group and so is the next hop
+		 * that a VPN route has kept up to here: where the link of a
+		 * neighbor decided about it, all of them have that link
+		 * (updgrp_link_decides()). It is not decided once more for each
+		 * neighbor.
 		 */
 		if (safi == SAFI_MPLS_VPN)
 			SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_NEXTHOP_UNCHANGED);
