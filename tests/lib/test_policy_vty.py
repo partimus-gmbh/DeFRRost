@@ -37,6 +37,7 @@ for what in (
     "the lists of MAC addresses and of communities",
     "the lists of large communities and the aliases",
     "the lists of extended communities",
+    "the lists of AS numbers",
     "the command for MAC lists",
     "a list that is not there",
     "nothing is said of an empty configuration",

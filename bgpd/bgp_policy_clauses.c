@@ -28,6 +28,7 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_policy_clauses.h"
 #include "bgpd/bgp_rpki.h"
@@ -41,6 +42,7 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_POLICY_VALUE, "BGP policy value");
 #define CHANGE	  (1U << POLICY_ASK_CHANGES)
 #define RPKI	  (1U << POLICY_ASK_RPKI)
 #define TARGET	  (1U << POLICY_ASK_ROUTE_TARGET)
+#define UNLIMITED (1U << POLICY_ASK_OWN_AS_UNLIMITED)
 
 void *bgp_policy_value_new(size_t size)
 {
@@ -599,6 +601,147 @@ const struct policy_condition_type bgp_policy_as_path_max_length = {
 	.answers = CONDITION,
 };
 
+static bool as_path_min_without_prepends_holds(const void *value, const struct prefix *prefix,
+					       const void *object)
+{
+	const struct bgp_policy_object *obj = object;
+
+	return aspath_length_without_prepends(obj->path.attr->aspath) >= *(const uint32_t *)value;
+}
+
+static bool as_path_max_without_prepends_holds(const void *value, const struct prefix *prefix,
+					       const void *object)
+{
+	const struct bgp_policy_object *obj = object;
+
+	return aspath_length_without_prepends(obj->path.attr->aspath) <= *(const uint32_t *)value;
+}
+
+const struct policy_condition_type bgp_policy_as_path_min_length_without_prepends = {
+	.name = "as-path/min-length-without-prepends",
+	.holds = as_path_min_without_prepends_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_as_path_max_length_without_prepends = {
+	.name = "as-path/max-length-without-prepends",
+	.holds = as_path_max_without_prepends_holds,
+	.value_free = value_free,
+	.answers = CONDITION,
+};
+
+/* The set of the entry itself, or the one that the list has now. */
+static const struct policy_number_set *as_numbers_of(const struct bgp_policy_as_numbers *ases)
+{
+	return ases->list ? ases->list->set : ases->own;
+}
+
+static void as_numbers_free(void *value)
+{
+	struct bgp_policy_as_numbers *ases = value;
+
+	policy_number_set_release(ases->own);
+	value_free(ases);
+}
+
+static bool as_path_has_at(const void *value, const void *object, enum aspath_place place)
+{
+	const struct bgp_policy_object *obj = object;
+
+	return aspath_has_at(obj->path.attr->aspath, place, as_numbers_of(value));
+}
+
+static bool as_path_neighbor_holds(const void *value, const struct prefix *prefix,
+				   const void *object)
+{
+	return as_path_has_at(value, object, ASPATH_PLACE_NEIGHBOR);
+}
+
+static bool as_path_transit_holds(const void *value, const struct prefix *prefix,
+				  const void *object)
+{
+	return as_path_has_at(value, object, ASPATH_PLACE_TRANSIT);
+}
+
+static bool as_path_origin_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	return as_path_has_at(value, object, ASPATH_PLACE_ORIGIN);
+}
+
+static bool as_path_anywhere_holds(const void *value, const struct prefix *prefix,
+				   const void *object)
+{
+	return as_path_has_at(value, object, ASPATH_PLACE_ANYWHERE);
+}
+
+static void as_occurrences_free(void *value)
+{
+	struct bgp_policy_as_occurrences *asked = value;
+
+	policy_number_set_release(asked->ases.own);
+	value_free(asked);
+}
+
+static bool as_path_occurrences_holds(const void *value, const struct prefix *prefix,
+				      const void *object)
+{
+	const struct bgp_policy_as_occurrences *asked = value;
+	const struct bgp_policy_object *obj = object;
+	const uint32_t count = aspath_occurrences(obj->path.attr->aspath, asked->counting,
+						  as_numbers_of(&asked->ases));
+
+	return count >= asked->min_count && (!asked->has_max || count <= asked->max_count);
+}
+
+static bool as_path_as_set_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	const struct bgp_policy_object *obj = object;
+
+	return aspath_check_as_sets(obj->path.attr->aspath);
+}
+
+const struct policy_condition_type bgp_policy_as_path_neighbor = {
+	.name = "as-path/neighbor",
+	.holds = as_path_neighbor_holds,
+	.value_free = as_numbers_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_as_path_transit = {
+	.name = "as-path/transit",
+	.holds = as_path_transit_holds,
+	.value_free = as_numbers_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_as_path_origin = {
+	.name = "as-path/origin",
+	.holds = as_path_origin_holds,
+	.value_free = as_numbers_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_as_path_anywhere = {
+	.name = "as-path/anywhere",
+	.holds = as_path_anywhere_holds,
+	.value_free = as_numbers_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_as_path_occurrences = {
+	.name = "as-path/occurrences",
+	.holds = as_path_occurrences_holds,
+	.value_free = as_occurrences_free,
+	.answers = CONDITION,
+};
+
+const struct policy_condition_type bgp_policy_as_path_as_set = {
+	.name = "as-path/as-set",
+	.holds = as_path_as_set_holds,
+	.answers = CONDITION,
+};
+
 /*
  * The IP prefix that the route is about: its own, that of an ip-prefix route,
  * the address of a mac-ip route, the destination of a FlowSpec route or else
@@ -1074,6 +1217,9 @@ static void as_path_exclude(const void *value, const struct prefix *prefix, void
 		attr->aspath = aspath_filter_exclude_all(as_path_own(attr));
 	else if (exclude->list)
 		attr->aspath = aspath_filter_exclude_acl(as_path_own(attr), exclude->list);
+	else if (exclude->as_number_list)
+		attr->aspath = aspath_filter_exclude_numbers(as_path_own(attr),
+							     exclude->as_number_list->set);
 	else if (exclude->as_numbers)
 		attr->aspath = aspath_filter_exclude(as_path_own(attr), exclude->as_numbers);
 }
@@ -1097,6 +1243,8 @@ static void as_path_replace(const void *value, const struct prefix *prefix, void
 		attr->aspath = aspath_replace_all_asn(path, with);
 	else if (replace->list)
 		attr->aspath = aspath_replace_regex_asn(path, replace->list, with);
+	else if (replace->as_number_list)
+		attr->aspath = aspath_replace_numbers(path, replace->as_number_list->set, with);
 	else
 		attr->aspath = aspath_replace_specific_asn(path, replace->as_number, with);
 	aspath_free(path);
@@ -2473,6 +2621,52 @@ const struct policy_action_type bgp_policy_prepend_as_path = {
 	.change = as_path_prepend,
 	.value_free = as_path_prepend_free,
 	.answers = CHANGE,
+};
+
+static void own_as_allow(const void *value, const struct prefix *prefix, void *object)
+{
+	const struct bgp_policy_own_as *own_as = value;
+	struct bgp_policy_object *obj = object;
+
+	obj->own_as_grant = own_as->grant;
+}
+
+/* The paths that have the one before keep it. */
+static void own_as_lists_changed(void *value)
+{
+	struct bgp_policy_own_as *own_as = value;
+	struct bgp_own_as_grant *before = own_as->grant;
+
+	if (!own_as->list || own_as->list->set == before->ases)
+		return;
+	own_as->grant = bgp_own_as_grant_new(&before->grant.allowance, &before->by,
+					     own_as->list->set);
+	bgp_own_as_grant_release(before);
+}
+
+static unsigned int own_as_answers(const void *value)
+{
+	const struct bgp_policy_own_as *own_as = value;
+
+	return own_as->grant->grant.allowance.kind == OWN_AS_UNLIMITED ? UNLIMITED : 0;
+}
+
+static void own_as_free(void *value)
+{
+	struct bgp_policy_own_as *own_as = value;
+
+	bgp_own_as_grant_release(own_as->grant);
+	value_free(own_as);
+}
+
+const struct policy_action_type bgp_policy_allow_own_as = {
+	.name = "allow-own-as",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = own_as_allow,
+	.value_free = own_as_free,
+	.answers = CHANGE,
+	.answers_of = own_as_answers,
+	.lists_changed = own_as_lists_changed,
 };
 
 const struct policy_action_type bgp_policy_set_link_bandwidth = {

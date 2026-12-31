@@ -85,8 +85,8 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 #define OWN (P(NETWORK) | P(VPN_STATIC) | P(AGGREGATE))
 /* the verdict alone counts */
 #define ONLY_DECIDES                                                                              \
-	(P(ALLOW_OWN_AS) | P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) |        \
-	 P(KERNEL_IMPORT) | P(OSPF_DEFAULT) | P(MULTICAST_FILTER))
+	(P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) | P(KERNEL_IMPORT) |       \
+	 P(OSPF_DEFAULT) | P(MULTICAST_FILTER))
 
 #define UNICAST	 (F(IPV4_UNICAST) | F(IPV6_UNICAST))
 #define PLAIN	 (UNICAST | F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
@@ -217,6 +217,10 @@ static const struct rule rules[] = {
 	{ BGP, UNREACH, "from/next-hop", "An unreachable prefix has no next hop." },
 
 	/* actions */
+	{ EVERY_PLACE & ~P(ALLOW_OWN_AS), ANY, "action/allow-own-as",
+	  "This is decided before the import policies run. Bind the policy to allow-own-as-policy." },
+	{ P(ALLOW_OWN_AS), ANY, "action but action/type action/allow-own-as",
+	  "This policy decides and gives allow-own-as. It changes no route." },
 	{ ONLY_DECIDES, ANY, "action but action/type",
 	  "This policy only decides. It changes no route." },
 	{ P(OSPF_REDISTRIBUTE), ANY,
@@ -781,4 +785,50 @@ bool policy_check_chain(const struct lyd_node *policy, const struct policy_bindi
 	darr_free(check.where);
 	darr_free(check.right);
 	return ok;
+}
+
+/* Add name once: names grows while the caller goes through it. */
+static void statement_add(const char ***names, const char *name)
+{
+	const char **known;
+
+	darr_foreach_p (*names, known)
+		if (strmatch(*known, name))
+			return;
+	*darr_append(*names) = name;
+}
+
+struct policy_own_as_list *policy_check_own_as_lists(const struct lyd_node *policy,
+						     const struct policy_binding *binding,
+						     const char *const *chain, size_t count)
+{
+	const struct check check = { .policy = policy, .binding = binding };
+	const struct lyd_node *statement, *child;
+	struct policy_own_as_list *lists = NULL;
+	const char **names = NULL;
+	const char *list, *asked;
+
+	for (size_t i = 0; i < count; i++)
+		statement_add(&names, chain[i]);
+	for (size_t i = 0; i < darr_len(names); i++) {
+		statement = yang_dnode_getf(policy,
+					    "/frr-policy:policy/policy-statement[name=%pSX]",
+					    names[i]);
+		LY_LIST_FOR (statement ? lyd_child_no_keys(statement) : NULL, child) {
+			list = NULL;
+			if (strmatch(LYD_NAME(child), "default-action")) {
+				list = value_at(child, "allow-own-as/as-number-list");
+			} else if (strmatch(LYD_NAME(child), "entry") &&
+				   entry_applies(&check, child)) {
+				list = value_at(child, "action/allow-own-as/as-number-list");
+				asked = value_at(child, "from/policy");
+				if (asked)
+					statement_add(&names, asked);
+			}
+			if (list)
+				*darr_append(lists) = (struct policy_own_as_list){ names[i], list };
+		}
+	}
+	darr_free(names);
+	return lists;
 }

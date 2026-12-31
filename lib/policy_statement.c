@@ -418,12 +418,16 @@ void policy_statement_lists_changed(struct policy_statement *statement)
 {
 	struct policy_index_entry *entries = NULL;
 	const struct entry *entry;
+	const struct action *action;
 	uint32_t listed = 0;
 
 	policy_index_free(statement->index);
 	statement->index = NULL;
 	if (!statement->body)
 		return;
+	darr_foreach_p (statement->body->actions, action)
+		if (action->type->lists_changed)
+			action->type->lists_changed(action->value);
 	darr_foreach_p (statement->body->entries, entry) {
 		*darr_append(entries) = (struct policy_index_entry){
 			.listed = entry->list != NULL,

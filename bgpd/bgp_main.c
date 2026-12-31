@@ -31,6 +31,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_aspath.h"
@@ -249,6 +250,9 @@ static FRR_NORETURN void bgp_exit(int status)
 
 	/* the policies, whose content has parts of attributes */
 	policy_config_end();
+
+	/* what they allowed, held by them and by the paths */
+	bgp_own_as_grants_end();
 
 	/* reverse bgp_attr_init */
 	bgp_attr_finish();

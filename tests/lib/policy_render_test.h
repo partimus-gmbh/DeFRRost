@@ -25,6 +25,7 @@
 #include "policy_config.h"
 #include "policy_hold.h"
 #include "policy_module.h"
+#include "policy_number_set.h"
 #include "policy_prefix_set.h"
 #include "policy_release.h"
 #include "policy_render.h"
@@ -51,12 +52,22 @@ static const struct {
 	{ POLICY_LARGE_COMMUNITY_NAMED, "large-community-alias", POLICY_LARGE_COMMUNITY_SIZE },
 	{ POLICY_EXT_COMMUNITIES, "extended-community-list", POLICY_EXT_COMMUNITY_SIZE },
 	{ POLICY_EXT_COMMUNITY_PATTERNS, "extended-community-regex-list" },
+	{ POLICY_AS_NUMBERS, "as-number-list" },
 };
 
 /* The texts that the patterns are asked about. */
 static const char *const render_probes[] = {
 	"64500:100", "64500:1",	   "65000:80",	    "64500:1:2", "64500:100:7", "65535:666",
 	"100",	     "RT:64500:1", "SoO:64500:100", "no-export", "0",		"",
+};
+
+/* The ASes that a list of them is asked about: the ends of what is written, and those beside. */
+static const uint32_t render_ases[] = {
+	0,	    1,		2,	    3,		9,	    10,	   11,
+	12,	    23455,	23456,	    23457,	64495,	    64496, 64500,
+	64501,	    64502,	64507,	    64508,	64510,	    64511, 64512,
+	65000,	    65534,	65535,	    65536,	65551,	    65552, 4199999999,
+	4200000000, 4200000001, 4294967293, 4294967294, 4294967295,
 };
 
 struct lines {
@@ -289,6 +300,12 @@ static inline void read_object(struct lines *lines, const struct policy_config *
 			line_add(lines, "%s %pFX, type %u, %u to %u", path, &entry.prefix,
 				 entry.type, entry.shortest, entry.longest);
 		}
+		return;
+	}
+	if (config->obj.kind == POLICY_AS_NUMBERS) {
+		for (size_t i = 0; i < array_size(render_ases); i++)
+			if (policy_number_set_has(config->numbers.set, render_ases[i]))
+				line_add(lines, "%s has %u", path, render_ases[i]);
 		return;
 	}
 	if (size) {
@@ -589,6 +606,42 @@ static inline void tell_pattern(struct lines *lines, const char *path, const cha
 	regfree(&regex);
 }
 
+/* RFC 6996, RFC 5398, RFC 7300 and RFC 6793 */
+static inline bool as_is_well_known(const char *word, uint32_t as)
+{
+	if (strmatch(word, "private"))
+		return (as >= 64512 && as <= 65534) || (as >= 4200000000 && as <= 4294967294);
+	if (strmatch(word, "documentation"))
+		return (as >= 64496 && as <= 64511) || (as >= 65536 && as <= 65551);
+	if (strmatch(word, "reserved"))
+		return as == 65535 || as == 4294967295;
+	return strmatch(word, "as-trans") && as == 23456;
+}
+
+/* A line for each AS of the members of the list, the same one more than once. */
+static inline void tell_as_numbers(struct lines *lines, const char *path,
+				   const struct lyd_node *list)
+{
+	const struct lyd_node *child;
+	uint32_t as;
+	bool has;
+
+	LY_LIST_FOR (lyd_child(list), child)
+		for (size_t i = 0; i < array_size(render_ases); i++) {
+			as = render_ases[i];
+			if (strmatch(LYD_NAME(child), "as-number"))
+				has = as == strtoul(lyd_get_value(child), NULL, 10);
+			else if (strmatch(LYD_NAME(child), "range"))
+				has = as >= tree_number(child, "first") &&
+				      as <= tree_number(child, "last");
+			else
+				has = strmatch(LYD_NAME(child), "well-known") &&
+				      as_is_well_known(lyd_get_value(child), as);
+			if (has)
+				line_add(lines, "%s has %u", path, as);
+		}
+}
+
 static inline void tell_list(struct lines *lines, const char *path, const struct lyd_node *list)
 {
 	const struct lyd_node *child;
@@ -641,6 +694,8 @@ static inline void tell_tree(struct lines *lines, const struct lyd_node *tree, l
 		line_add(lines, "%s", path);
 		if (strmatch(LYD_NAME(node), "policy-statement"))
 			tell_statement(lines, node, applies);
+		else if (strmatch(LYD_NAME(node), "as-number-list"))
+			tell_as_numbers(lines, path, node);
 		else
 			tell_list(lines, path, node);
 	}

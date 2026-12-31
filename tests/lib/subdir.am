@@ -1033,6 +1033,13 @@ tests_lib_test_policy_prefix_orf_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_prefix_orf_SOURCES = tests/lib/test_policy_prefix_orf.c
 EXTRA_DIST += tests/lib/test_policy_prefix_orf.py
 
+check_PROGRAMS += tests/lib/test_policy_number_set
+tests_lib_test_policy_number_set_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_number_set_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_number_set_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_number_set_SOURCES = tests/lib/test_policy_number_set.c
+EXTRA_DIST += tests/lib/test_policy_number_set.py
+
 check_PROGRAMS += tests/lib/test_policy_value_set
 tests_lib_test_policy_value_set_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_value_set_CPPFLAGS = $(TESTS_CPPFLAGS)

@@ -390,7 +390,8 @@ void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags)
  */
 static uint32_t bgp_path_flags_for_copy(const struct bgp_path_info *src)
 {
-	uint32_t flags = src->flags & ~(BGP_PATH_COPY_OF_SELECTED | BGP_PATH_OWN_AS_IN_FRONT);
+	uint32_t flags = src->flags & ~(BGP_PATH_COPY_OF_SELECTED | BGP_PATH_OWN_AS_IN_FRONT |
+					BGP_PATH_OWN_AS_DENIED | BGP_PATH_OWN_AS_HELD);
 
 	if (bgp_path_is_selected(src))
 		SET_FLAG(flags, BGP_PATH_COPY_OF_SELECTED);

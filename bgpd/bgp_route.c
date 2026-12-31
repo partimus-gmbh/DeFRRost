@@ -50,6 +50,7 @@
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_lcommunity.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_filter.h"
@@ -465,6 +466,7 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 
 	/* it ended when the path left its table */
 	assert(!e->damp_info);
+	bgp_own_as_extra_end(e);
 	if (e->vrfleak && e->vrfleak->parent) {
 		struct bgp_path_info *bpi =
 			(struct bgp_path_info *)e->vrfleak->parent;
@@ -6846,6 +6848,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	int same_attr = 0;
 	bool labels_changed;
 	bool prepended;
+	struct own_as_answer own_as_answer;
 
 	bgp_update_rx_note_prefix(peer, p);
 
@@ -6901,11 +6904,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	pi = bgp_received_path_find(dest, peer, type, sub_type, addpath_id);
 
 	/* An AS of this router in the path, more often than its setting allows. */
-	switch (bgp_own_as_receipt(peer, afi, safi, dest, attr, &bgp_labels)) {
+	switch (bgp_own_as_receipt(peer, afi, safi, dest, attr, &bgp_labels,
+				   afi == AFI_L2VPN ? evpn : NULL, &own_as_answer)) {
 	case OWN_AS_ACCEPTED:
 		break;
 	case OWN_AS_REFUSED:
-	case OWN_AS_ASK_GATE:
 		peer->stat_pfx_aspath_loop++;
 		reason = "as-path contains our own AS;";
 		goto filtered;
@@ -7123,8 +7126,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		goto filtered;
 	}
 
-	if (bgp_check_role_applicability(afi, safi) &&
-	    bgp_otc_filter(peer, &new_attr)) {
+	/* asked with the family it came in: RFC 9234 (section 5) leaves labeled unicast out */
+	if (bgp_check_role_applicability(afi, orig_safi) && bgp_otc_filter(peer, &new_attr)) {
 		reason = "failing otc validation";
 		bgp_attr_flush(&new_attr);
 		goto filtered;
@@ -7168,13 +7171,12 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 */
 		bool recount = !BGP_PATH_COUNTABLE(pi);
 		/*
-		 * allow-own-as changed since pi was received, and the VRFs may
-		 * have been kept from it: receipt accepts the route, so they
-		 * are asked again, also where it is as it was
+		 * the VRFs may have been refused the route behind a change of
+		 * the setting, or the policies say something else of it now
 		 */
-		bool held_back = bgp_own_as_may_be_held_back(peer, afi, safi, pi);
+		bool vrfs_ask = bgp_own_as_receipt_asks(pi, &own_as_answer);
 
-		bgp_own_as_accepted(pi, peer, afi, safi, prepended);
+		bgp_own_as_accepted(pi, peer, afi, safi, prepended, &own_as_answer);
 
 		pi->uptime = monotime(NULL);
 		same_attr = attrhash_cmp(pi->attr, attr_new) &&
@@ -7279,7 +7281,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				}
 			}
 
-			if (held_back)
+			if (vrfs_ask)
 				vpn_leak_received_ask(pi);
 
 			bgp_dest_unlock_node(dest);
@@ -7441,7 +7443,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			bgp_evpn_waiting_copies_select(pi);
 			bgp_path_dest_selections_release();
 			/* what changed can be nothing that a copy has */
-			if (held_back)
+			if (vrfs_ask)
 				vpn_leak_received_ask(pi);
 		}
 
@@ -7495,7 +7497,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	new = info_make(type, sub_type, 0, peer, attr_new, dest);
 
 	bgp_path_info_flags_init(new, bgp_upa_received_flags(peer, afi, safi, p, attr_new));
-	bgp_own_as_accepted(new, peer, afi, safi, prepended);
+	bgp_own_as_accepted(new, peer, afi, safi, prepended, &own_as_answer);
 
 	/* Update MPLS label */
 	if (bgp_labels.num_labels) {
@@ -13302,10 +13304,68 @@ static void route_vty_out_detail_remote_sid(struct vty *vty, const struct prefix
 		srv6_service->transposition_offset);
 }
 
-void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
-			  const struct prefix *p, struct bgp_path_info *path, afi_t afi,
-			  safi_t safi, enum rpki_states rpki_curr_state, json_object *json_paths,
-			  struct attr *pattr, uint16_t show_opts)
+/*
+ * answer: what the policies beside allow-own-as said of a received route when it came,
+ * by the names of then. Nothing where the setting holds.
+ */
+static void route_vty_own_as_out(struct vty *vty, const struct own_as_answer *answer,
+				 json_object *json_path)
+{
+	const struct bgp_own_as_grant *grant;
+	json_object *json;
+
+	if (answer->kind == OWN_AS_ANSWER_SETTING)
+		return;
+	json = json_path ? json_object_new_object() : NULL;
+	if (json)
+		json_object_object_add(json_path, "allowOwnAs", json);
+	if (answer->kind == OWN_AS_ANSWER_DENIED) {
+		if (json)
+			json_object_boolean_true_add(json, "rejected");
+		else
+			vty_out(vty, "      allow-own-as: rejected by allow-own-as-policy\n");
+		return;
+	}
+
+	grant = bgp_own_as_grant_of(answer->grant);
+	if (!json) {
+		vty_out(vty, "      allow-own-as by %s ", grant->by.policy);
+		if (grant->by.entry)
+			vty_out(vty, "entry %s:", grant->by.entry);
+		else
+			vty_out(vty, "default-action:");
+		if (grant->grant.allowance.kind == OWN_AS_UNLIMITED)
+			vty_out(vty, " occurrences unlimited");
+		else
+			vty_out(vty, " occurrences %u", grant->grant.allowance.number);
+		if (grant->grant.allowance.only_consecutive)
+			vty_out(vty, " only-consecutive");
+		if (grant->by.list)
+			vty_out(vty, " as-number-list %s", grant->by.list);
+		vty_out(vty, "\n");
+		return;
+	}
+	json_object_string_add(json, "policy", grant->by.policy);
+	if (grant->by.entry)
+		json_object_string_add(json, "entry", grant->by.entry);
+	else
+		json_object_boolean_true_add(json, "defaultAction");
+	if (grant->grant.allowance.kind == OWN_AS_UNLIMITED)
+		json_object_string_add(json, "occurrences", "unlimited");
+	else
+		json_object_int_add(json, "occurrences", grant->grant.allowance.number);
+	if (grant->grant.allowance.only_consecutive)
+		json_object_boolean_true_add(json, "onlyConsecutive");
+	if (grant->by.list)
+		json_object_string_add(json, "asNumberList", grant->by.list);
+}
+
+/* own_as: the answer that the route has, which a copy for a show does not hold */
+static void route_vty_out_detail_own_as(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
+					const struct prefix *p, struct bgp_path_info *path,
+					const struct own_as_answer *own_as, afi_t afi, safi_t safi,
+					enum rpki_states rpki_curr_state, json_object *json_paths,
+					struct attr *pattr, uint16_t show_opts)
 {
 	char buf[INET6_ADDRSTRLEN];
 	char labels_buf[BGP_MAX_LABEL_DIGITS]; /* 8 per label + / or \0 for each */
@@ -14114,6 +14174,7 @@ skip_nexthop:
 			path->sub_type == BGP_ROUTE_AGGREGATE ? "installed" : "used");
 
 	bgp_dpath_path_show(vty, json_paths ? json_path : NULL, bgp, safi, path, attr);
+	route_vty_own_as_out(vty, own_as, json_paths ? json_path : NULL);
 
 	/* Line 4 display Community */
 	if (bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES)) {
@@ -15743,12 +15804,36 @@ void route_vty_out_detail_header(struct vty *vty, struct bgp *bgp,
 	}
 }
 
-static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *bgp_node,
-			       struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
-			       json_object *json, enum bgp_path_type pathtype, int *display,
-			       enum rpki_states rpki_target_state, struct attr *attr,
-			       uint16_t show_opts)
+void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
+			  const struct prefix *p, struct bgp_path_info *path, afi_t afi,
+			  safi_t safi, enum rpki_states rpki_curr_state, json_object *json_paths,
+			  struct attr *pattr, uint16_t show_opts)
 {
+	const struct own_as_answer own_as = bgp_own_as_kept(path);
+
+	route_vty_out_detail_own_as(vty, bgp, bn, p, path, &own_as, afi, safi, rpki_curr_state,
+				    json_paths, pattr, show_opts);
+}
+
+/*
+ * A route of a neighbor for a show. path borrows its attributes and extra what it
+ * points to: nothing of them is released. own_as is the answer that the received
+ * path has kept.
+ */
+struct shown_route {
+	struct bgp_path_info path;
+	struct bgp_path_info_extra extra;
+	struct own_as_answer own_as;
+};
+
+/* shown: the paths of bgp_node are those of shown_routes */
+static void bgp_show_paths(const struct prefix_rd *pfx_rd, struct bgp_dest *bgp_node, bool shown,
+			   struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
+			   json_object *json, enum bgp_path_type pathtype, int *display,
+			   enum rpki_states rpki_target_state, struct attr *attr,
+			   uint16_t show_opts)
+{
+	struct own_as_answer own_as;
 	struct bgp_path_info *pi;
 	int header = 1;
 	json_object *json_header = NULL;
@@ -15792,10 +15877,14 @@ static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *
 		if (pathtype == BGP_PATH_SHOW_ALL ||
 		    (pathtype == BGP_PATH_SHOW_BESTPATH && bgp_path_is_selected(pi)) ||
 		    (pathtype == BGP_PATH_SHOW_MULTIPATH &&
-		     (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH) || bgp_path_is_selected(pi))))
-			route_vty_out_detail(vty, bgp, bgp_node, bgp_dest_get_prefix(bgp_node), pi,
-					     afi, safi, rpki_curr_state, json_paths, attr,
-					     show_opts);
+		     (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH) || bgp_path_is_selected(pi)))) {
+			own_as = shown ? container_of(pi, struct shown_route, path)->own_as
+				       : bgp_own_as_kept(pi);
+			route_vty_out_detail_own_as(vty, bgp, bgp_node,
+						    bgp_dest_get_prefix(bgp_node), pi, &own_as,
+						    afi, safi, rpki_curr_state, json_paths, attr,
+						    show_opts);
+		}
 
 		prefix_path_count++;
 		if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
@@ -15821,6 +15910,16 @@ static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *
 				json, json_header,
 				BGP_RD_AS_FORMAT(bgp->asnotation), pfx_rd);
 	}
+}
+
+static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *bgp_node,
+			       struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
+			       json_object *json, enum bgp_path_type pathtype, int *display,
+			       enum rpki_states rpki_target_state, struct attr *attr,
+			       uint16_t show_opts)
+{
+	bgp_show_paths(pfx_rd, bgp_node, false, vty, bgp, afi, safi, json, pathtype, display,
+		       rpki_target_state, attr, show_opts);
 }
 
 /* Display specified route of BGP table. */
@@ -17861,15 +17960,6 @@ static struct bgp_path_info *adj_in_path(struct bgp_dest *dest, const struct bgp
 }
 
 /*
- * A route of a neighbor for a show. path borrows its attributes and extra what it
- * points to: nothing of them is released.
- */
-struct shown_route {
-	struct bgp_path_info path;
-	struct bgp_path_info_extra extra;
-};
-
-/*
  * The routes that peer sent for dest, as it sent them, for a show in detail: a
  * darr with a path for each, which the caller frees. The paths of dest are not
  * those: they are of all neighbors, have what the policies set, and a refused
@@ -17902,10 +17992,13 @@ static struct shown_route *adj_in_shown_routes(struct peer *peer, struct bgp_des
 
 		pi = denied ? NULL : adj_in_path(dest, ain);
 		route = darr_appendz(routes);
+		route->own_as = pi ? bgp_own_as_kept(pi) : own_as_answer_of(true, NULL);
 		if (pi) {
 			bgp_path_info_copy_for_eval(&route->path, pi, ain->attr);
 			if (pi->extra)
 				route->extra = *pi->extra;
+			/* what a receipt kept is the received path's own */
+			route->extra.own_as_grant = 0;
 		} else {
 			bgp_path_info_attr_init(&route->path, ain->attr);
 			route->path.peer = peer;
@@ -17938,8 +18031,8 @@ static void show_adj_in_routes(struct vty *vty, struct bgp *bgp, struct bgp_dest
 
 	/* a copy of the entry that is in no table */
 	with_paths.info = &routes[0].path;
-	bgp_show_path_info(NULL, &with_paths, vty, bgp, afi, safi, json_net, BGP_PATH_SHOW_ALL,
-			   display, RPKI_NOT_BEING_USED, NULL, show_flags);
+	bgp_show_paths(NULL, &with_paths, true, vty, bgp, afi, safi, json_net, BGP_PATH_SHOW_ALL,
+		       display, RPKI_NOT_BEING_USED, NULL, show_flags);
 	if (json_net)
 		json_object_object_addf(json_ar, json_net, "%pFX", bgp_dest_get_prefix(dest));
 	darr_free(routes);

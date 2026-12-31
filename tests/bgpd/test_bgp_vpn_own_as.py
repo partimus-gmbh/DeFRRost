@@ -22,6 +22,13 @@ for case in [
     "a local-as in front of the stored paths",
     "another local-as over stored paths",
     "the policy beside the setting and a local-as",
+    "what a policy allowed stays with the route",
+    "the policy beside the setting at every receipt",
+    "the gateway IP of a route and the policy beside the setting",
+    "what a policy allows holds in the VRFs too",
+    "a route that is exported while the setting refuses it",
+    "a session with another own AS over stored routes",
+    "the versions of the setting come to their end",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:

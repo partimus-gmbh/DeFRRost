@@ -349,6 +349,12 @@ struct bgp_path_info_extra {
 	 * the Color Extended Community via bgp_path_info_get_srte_color()).
 	 */
 	uint32_t srte_color;
+
+	/*
+	 * What a policy allowed the route at its last receipt, the number of a
+	 * bgp_own_as_grant that is held, 0: nothing. Of a received path alone.
+	 */
+	uint32_t own_as_grant;
 };
 
 struct bgp_mplsvpn_label_nh {
@@ -500,6 +506,18 @@ struct bgp_path_info {
  * path alone, bgp_own_as_accepted() writes it and bgp_own_as.c reads it.
  */
 #define BGP_PATH_OWN_AS_IN_FRONT (1 << 29)
+/*
+ * The policies beside allow-own-as rejected the route at its last receipt, which
+ * took it all the same: no AS of this router was in the path. It says so to the
+ * VRFs. Of a received path alone, as the one above.
+ */
+#define BGP_PATH_OWN_AS_DENIED (1 << 30)
+/*
+ * Since its last receipt a VRF was refused the path, or an import was taken back,
+ * because a receipt with the setting of now would not take it. The next receipt
+ * asks the VRFs again and ends the mark. Of a received path alone.
+ */
+#define BGP_PATH_OWN_AS_HELD (1U << 31)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;

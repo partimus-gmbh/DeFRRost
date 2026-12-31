@@ -580,7 +580,10 @@ static void prefixes_counted(void)
 	"\"extended-community-regex-list\":[{\"name\":\"ER\",\"regular-expression\":[\"^RT:\"]}]," \
 	"\"community-alias\":[{\"name\":\"A\",\"value\":{\"well-known\":[\"no-export\"]}}],"       \
 	"\"large-community-alias\":[{\"name\":\"LA\",\"value\":{\"large-community\":["             \
-	"{\"global-admin\":1,\"local-data-1\":2,\"local-data-2\":3}]}}]"
+	"{\"global-admin\":1,\"local-data-1\":2,\"local-data-2\":3}]}}],"                          \
+	"\"as-number-list\":[{\"name\":\"N\",\"as-number\":[64510,4294967295,3],"                  \
+	"\"range\":[{\"first\":65536,\"last\":65551},{\"first\":64508,\"last\":64509}]},"          \
+	"{\"name\":\"PRIVATE\",\"well-known\":[\"private\"]}]"
 
 #define COMMUNITIES_JSON                                                                          \
 	"{\"community-list\":{"                                                                   \
@@ -606,6 +609,11 @@ static void prefixes_counted(void)
 	"\"node-target 192.0.2.2\",\"route-target as4 4200000000:5\","                            \
 	"\"color 100\",\"raw 0x06 0x02 0x0102030405ff\",\"raw 0x43 0x01\"]}},"                    \
 	"\"extended-community-regex-list\":{}}"
+
+#define NUMBERS_JSON                                                                              \
+	"{\"as-number-list\":{\"N\":{\"count\":4,\"members\":["                                   \
+	"\"3\",\"64508-64510\",\"65536-65551\",\"4294967295\"]},"                                 \
+	"\"PRIVATE\":{\"count\":2,\"members\":[\"64512-65534\",\"4200000000-4294967294\"]}}}"
 
 static void lists_said(void)
 {
@@ -640,6 +648,16 @@ static void lists_said(void)
 			"    raw 0x06 0x02 0x0102030405ff\n"
 			"    raw 0x43 0x01\n",
 			EXTENDED_JSON));
+	check("the lists of AS numbers",
+	      lists_say(POLICY_AS_NUMBERS, NULL, CMD_SUCCESS,
+			"as-number-list N: 4 members\n"
+			"    3\n    64508-64510\n    65536-65551\n    4294967295\n"
+			"as-number-list PRIVATE: 2 members\n"
+			"    64512-65534\n    4200000000-4294967294\n",
+			NUMBERS_JSON) &&
+		      lists_say(POLICY_AS_NUMBERS, "M", CMD_WARNING,
+				"% Can't find specified as-number-list\n",
+				"{\"as-number-list\":{}}"));
 	check("the command for MAC lists",
 	      says("show mac access-list",
 		   "NONE:\nmac-list M: 1 members\n    02:00:00:00:00:01\n") &&

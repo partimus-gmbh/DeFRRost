@@ -35,7 +35,8 @@ extern struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest,
 #define BGP_PATH_OWNER_NOTES                                                                      \
 	(BGP_PATH_ACCEPT_OWN | BGP_PATH_ANNC_NH_SELF | BGP_PATH_MPLSVPN_LABEL_NH |                \
 	 BGP_PATH_MPLSVPN_NH_LABEL_BIND | BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED |                     \
-	 BGP_PATH_REDIST_UNCONFIRMED | BGP_PATH_RESTART_KEPT | BGP_PATH_OWN_AS_IN_FRONT)
+	 BGP_PATH_REDIST_UNCONFIRMED | BGP_PATH_RESTART_KEPT | BGP_PATH_OWN_AS_IN_FRONT |         \
+	 BGP_PATH_OWN_AS_DENIED | BGP_PATH_OWN_AS_HELD)
 #define BGP_PATH_EVENT_FLAGS (BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE | BGP_PATH_OWNER_NOTES)
 
 /*

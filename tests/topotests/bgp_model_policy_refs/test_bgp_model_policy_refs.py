@@ -439,7 +439,7 @@ def test_refusals_with_the_daemons_stopped(tgen):
         "merge",
         "/",
         own_as,
-        "This policy only decides. It changes no route.",
+        "This policy decides and gives allow-own-as. It changes no route.",
         [ROOT, BGP],
     )
     start(r1, ["bgpd", "ospfd"])

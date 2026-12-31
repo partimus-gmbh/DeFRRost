@@ -233,7 +233,8 @@ neighbor, an interface neighbor, a group or the ``neighbor-defaults`` below it, 
      - The same. A route that is not suppressed is not asked here.
    * - neighbor ``allow-own-as-policy``
      - ``allow-own-as`` holds for every route.
-     - A route with the own AS is refused, as without ``allow-own-as``.
+     - A route with the own AS is refused, as without ``allow-own-as``, and a VRF
+       refuses its own AS in the route.
    * - neighbor ``conditional-advertisement advertise-policy``
      - There is no conditional advertisement.
      - The condition does not concern the route, ``export-policy`` is asked.
@@ -380,6 +381,16 @@ Conditions
    * - ``as-path min-length N``, ``as-path max-length N``
      - The AS path has at least, at most this many ASes. A repeated AS counts each time,
        an AS set counts as one, ASes of a confederation do not count.
+   * - ``as-path min-length-without-prepends N``, ``as-path max-length-without-prepends N``
+     - The same, but an AS that is repeated side by side counts once.
+   * - ``as-path neighbor``, ``transit``, ``origin`` or ``anywhere`` with
+       ``as-number [N ...]`` or ``as-number-list NAME``
+     - One of these ASes stands at this place of the AS path. See :ref:`policy-as-places`.
+   * - ``as-path occurrences`` with ``counting`` and ``min-count N`` or ``max-count N``
+     - An AS stands in the AS path at least, at most this often. See
+       :ref:`policy-as-places`.
+   * - ``as-path as-set``
+     - The AS path has an AS set, also one of a confederation.
    * - ``community``, ``large-community``, ``extended-community`` with
        ``list NAME`` or ``regex-list NAME`` and ``match``
      - See :ref:`policy-match`.
@@ -408,6 +419,83 @@ Conditions
      - See :ref:`policy-from-policy`.
 
 A condition for one of two values is two entries, or a list that holds both.
+
+.. _policy-as-places:
+
+Where an AS Stands in the Path
+------------------------------
+
+``from as-path`` asks for an AS by its place, without an expression. The ASes stand in the
+entry, ``as-number [ 64510 64511 ]``, or in a list (:ref:`policy-as-number-list`). One of them
+is enough.
+
+``neighbor``
+   The first AS of the path: the one that passed the route on last.
+
+``transit``
+   Every AS in front of the last one: it passed the route on. Whoever originates a route is
+   no transit of it.
+
+``origin``
+   The last AS: the route is from it.
+
+``anywhere``
+   Any AS of the path.
+
+An AS that is repeated side by side has one place, so a prepend moves nobody. An AS set is one
+place, and each AS in it stands there. The ASes of a confederation are taken out first.
+
+``occurrences`` asks how often an AS is there. ``counting`` says what is counted, and has to be
+written:
+
+``total``
+   How often the AS is there. A prepend counts each time.
+
+``separate``
+   How often the AS is there with another one between. A prepend does not count.
+
+``consecutive``
+   How often the AS stands side by side, in its longest row.
+
+The number is the largest one that a single AS has, never a sum of several. Without
+``as-number`` and ``as-number-list`` every AS of the path is asked.
+
+An example: a router in AS 64500 has three routes from its spine in AS 64501. Another site
+of AS 64500 and the customer 64510 stand in their paths:
+
+==================== =========================== =====================
+Route                AS path                     Places of 64500
+==================== =========================== =====================
+``198.51.100.0/24``  64501 64500 64510           transit
+``198.51.101.0/24``  64501 64500 64500 64510     transit
+``203.0.113.0/24``   64501 64500 64510 64500     transit and origin
+==================== =========================== =====================
+
+==================================================================== ========================
+Below ``from as-path``                                               True for
+==================================================================== ========================
+``neighbor as-number [ 64501 ]``                                     all three
+``origin as-number [ 64510 ]``                                       the first and the second
+``transit as-number [ 64510 ]``                                      the third
+``anywhere as-number [ 64510 ]``                                     all three
+``occurrences as-number [ 64500 ] counting separate min-count 2``    the third
+``occurrences counting total min-count 2``                           the second and the third
+``occurrences counting separate max-count 1``                        the first and the second
+``max-length 3``                                                     the first
+``max-length-without-prepends 3``                                    the first and the second
+==================================================================== ========================
+
+An AS can be ``transit`` and ``origin`` of one path, as 64500 in the third route. To ask for a
+transit that is not the origin, put an entry with ``origin`` in front. This policy takes what the
+customers originate and refuses what they pass on for others::
+
+   /configure policy as-number-list "CUSTOMERS" as-number [ 64510 ]
+   /configure policy as-number-list "CUSTOMERS" range 65536 65551
+   /configure policy policy-statement "CUSTOMERS-IN" entry "own" from as-path origin as-number-list "CUSTOMERS"
+   /configure policy policy-statement "CUSTOMERS-IN" entry "own" action type accept
+   /configure policy policy-statement "CUSTOMERS-IN" entry "through" from as-path transit as-number-list "CUSTOMERS"
+   /configure policy policy-statement "CUSTOMERS-IN" entry "through" action type reject
+   commit
 
 .. _policy-from-policy:
 
@@ -590,6 +678,32 @@ a value::
    /configure policy community-regex-list "OUR-VALUES" regular-expression "^64500:"
    /configure policy large-community-regex-list "SITES" regular-expression "^64500:1:[0-9]+$"
    commit
+
+.. _policy-as-number-list:
+
+Lists of AS Numbers
+-------------------
+
+An ``as-number-list`` holds single ASes, ranges and the numbers that a registry sets apart. A
+range has both its ends. A list without any of them is refused::
+
+   /configure policy as-number-list "NOT-ON-THE-INTERNET" as-number [ 64999 ]
+   /configure policy as-number-list "NOT-ON-THE-INTERNET" range 65552 131071
+   /configure policy as-number-list "NOT-ON-THE-INTERNET" well-known [ private documentation reserved as-trans ]
+   commit
+
+================== ==================================================
+``well-known``     The ASes
+================== ==================================================
+``private``        64512 to 65534, 4200000000 to 4294967294
+                   (:rfc:`6996`)
+``documentation``  64496 to 64511, 65536 to 65551 (:rfc:`5398`)
+``reserved``       65535, 4294967295 (:rfc:`7300`)
+``as-trans``       23456 (:rfc:`6793`)
+================== ==================================================
+
+The conditions of :ref:`policy-as-places` and ``exclude`` and ``replace`` of
+:ref:`policy-change-as-path` name such a list.
 
 .. _policy-as-path-list:
 
@@ -829,30 +943,61 @@ The AS Path
 -----------
 
 ``as-path exclude``
-   ``all``, ``as-number [N ...]`` or ``list NAME``: these ASes are taken out, wherever they
-   stand.
+   ``all``, ``as-number [N ...]``, ``as-number-list NAME`` or ``list NAME``: these ASes are
+   taken out, wherever they stand.
 
 ``as-path replace``
-   ``any``, ``as-number N`` or ``list NAME``: these ASes become the one behind ``with``, a
-   number or ``local-as``. ``local-as`` is the AS that this router uses towards the
-   neighbor. ``with`` is needed.
+   ``any``, ``as-number N``, ``as-number-list NAME`` or ``list NAME``: these ASes become the
+   one behind ``with``, a number or ``local-as``. ``local-as`` is the AS that this router uses
+   towards the neighbor. ``with`` is needed.
 
 ``as-path prepend``
    ``as-number N`` or ``last-as``, the leftmost AS of the path, with ``repeat``, once when
    it is not given. Several ASes are entries of ``sequence``, the first of them becomes the
    leftmost.
 
-Behind ``exclude`` and ``replace`` each AS of the path is compared alone with every
-expression of the list. A ``deny`` would say nothing there, and a list with one is refused::
+The private ASes behind this router, each replaced by its own, with two ASes in front::
 
-   /configure policy as-path-list "PRIVATE-AS" entry "sixteen-bit" action permit
-   /configure policy as-path-list "PRIVATE-AS" entry "sixteen-bit" regular-expression "^(6451[2-9]|645[2-9][0-9]|64[6-9][0-9][0-9]|65[0-4][0-9][0-9]|655[0-2][0-9]|6553[0-4])$"
+   /configure policy as-number-list "PRIVATE" well-known [ private ]
    /configure policy policy-statement "UPSTREAM-OUT" entry "rest" action type accept
-   /configure policy policy-statement "UPSTREAM-OUT" entry "rest" action as-path replace list "PRIVATE-AS"
+   /configure policy policy-statement "UPSTREAM-OUT" entry "rest" action as-path replace as-number-list "PRIVATE"
    /configure policy policy-statement "UPSTREAM-OUT" entry "rest" action as-path replace with local-as
    /configure policy policy-statement "UPSTREAM-OUT" entry "rest" action as-path prepend sequence "1" as-number 64500
    /configure policy policy-statement "UPSTREAM-OUT" entry "rest" action as-path prepend sequence "2" as-number 64496
    commit
+
+``list`` names an ``as-path-list``. Behind ``exclude`` and ``replace`` each AS of the path is
+compared alone with every expression of it. A ``deny`` would say nothing there, and a list with
+one is refused::
+
+   /configure policy as-path-list "ENDS-IN-99" entry "all" action permit
+   /configure policy as-path-list "ENDS-IN-99" entry "all" regular-expression "99$"
+   /configure policy policy-statement "LAB-OUT" entry "rest" action type accept
+   /configure policy policy-statement "LAB-OUT" entry "rest" action as-path exclude list "ENDS-IN-99"
+   commit
+
+.. _policy-allow-own-as:
+
+How Often an Own AS May Be There
+--------------------------------
+
+``allow-own-as`` belongs to the ``allow-own-as-policy`` of a neighbor in BGP and is refused at
+every other place. It says for the routes of the entry how often an AS of this router may stand
+in the AS path, in the place of ``allow-own-as`` of the neighbor. It changes no route.
+
+``allow-own-as occurrences``
+   A number from 0 to 255, or ``unlimited``. It is needed.
+
+``allow-own-as only-consecutive``
+   With ``true`` the occurrences have to stand side by side.
+
+``allow-own-as as-number-list NAME``
+   For the ASes of the list alone. For the others the setting of the neighbor holds. A list
+   without an AS is for none.
+
+An entry that accepts with it decides like any other one. Where an entry goes on with
+``next-entry`` or ``next-policy``, the last ``allow-own-as`` of the entries that applied counts, and
+a policy that rejects in the end allows nothing. See ``allow-own-as-policy`` in :ref:`bgp`.
 
 .. _policy-evpn:
 
@@ -1071,7 +1216,8 @@ Changes in BGP
 --------------
 
 ``allow-own-as-policy``, ``condition-policy``, ``suppress-policy`` and ``srv6-sid-export``
-only decide. They refuse every change. ``rib-policy`` takes ``metric set``, ``add`` and
+only decide. They refuse every change. ``allow-own-as-policy`` takes the action
+``allow-own-as``, which changes no route, and every other place refuses it. ``rib-policy`` takes ``metric set``, ``add`` and
 ``subtract``, ``tag``, ``next-hop`` with an address and ``next-hop ipv6-prefer-global``, and
 refuses all others. The rows below are about the other places.
 
@@ -1301,6 +1447,7 @@ Other Lists
 
    Display the MAC lists of ``/policy``, or the one with the name.
 
-The lists of communities and AS paths are shown by *bgpd*, see
+The lists of communities, AS numbers and AS paths are shown by *bgpd*, see
 :ref:`bgp-community-lists`, :ref:`bgp-extended-community-lists`,
-:ref:`bgp-large-community-lists` and :ref:`bgp-as-path-access-lists`.
+:ref:`bgp-large-community-lists`, :ref:`bgp-as-number-lists` and
+:ref:`bgp-as-path-access-lists`.

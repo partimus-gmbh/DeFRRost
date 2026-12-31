@@ -26,6 +26,9 @@ struct attr;
 struct bgp_dest;
 struct bgp_labels;
 struct bgp_path_info;
+struct bgp_path_info_extra;
+struct bgp_route_evpn;
+struct own_as_answer;
 struct peer;
 
 #ifdef __cplusplus
@@ -109,39 +112,38 @@ struct own_as_receiver {
 	as_t confed_id;
 };
 
-/* The policy that says for which routes the allowance is */
-enum own_as_gate {
-	/* there is one, and it has not run for this route */
-	OWN_AS_GATE_UNASKED,
-	/* or there is none */
-	OWN_AS_GATE_PERMITS,
-	OWN_AS_GATE_DENIES,
-};
-
 enum own_as_receipt {
 	OWN_AS_ACCEPTED,
 	OWN_AS_REFUSED,
 	OWN_AS_REFUSED_CONFED,
-	/* OWN_AS_GATE_UNASKED alone: its answer decides */
-	OWN_AS_ASK_GATE,
 };
+
+extern bool own_as_receiver_same(const struct own_as_receiver *a, const struct own_as_receiver *b);
 
 /*
  * The decision of a receipt about a path: of the one that arrives, and of one
- * that is stored when the setting it was accepted with is another now.
+ * that is stored when the setting it was accepted with is another now. setting is
+ * the neighbor's. has_policy: there is a policy beside it, which said answer of the
+ * route. Without one the answer is not read.
  */
 extern enum own_as_receipt own_as_receipt(const struct own_as_path *path,
 					  const struct own_as_receiver *receiver,
-					  const struct own_as_allowance *allowance,
-					  enum own_as_gate gate);
+					  const struct own_as_allowance *setting, bool has_policy,
+					  const struct own_as_answer *answer);
 
 /*
  * The same for attr as a route that peer sends to dest, with the setting it has
- * now. Asks the policies beside the setting where they decide, for a copy.
+ * now. overlay: the EVPN overlay index that came beside attr, NULL for none and
+ * where it is a part of attr. Asks the policies beside the setting about a copy, also
+ * where no AS of this router is in the path: what they say is for the VRFs too, and
+ * the import policy can write the AS of one into it. answer: what they said, theirs
+ * until they change (bgp_own_as_accepted() keeps it).
  */
 extern enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
 					      struct bgp_dest *dest, struct attr *attr,
-					      struct bgp_labels *labels);
+					      struct bgp_labels *labels,
+					      const struct bgp_route_evpn *overlay,
+					      struct own_as_answer *answer);
 
 /*
  * The version of a setting: it says whether a stored path was judged with the
@@ -166,8 +168,6 @@ struct own_as_versions {
 struct own_as_setting {
 	struct own_as_allowance allowance;
 	uint32_t version;
-	/* the version in front of the transition that gave version */
-	uint32_t before;
 };
 
 /*
@@ -180,7 +180,23 @@ extern const struct own_as_setting *bgp_peer_own_as(const struct peer *peer, afi
 extern const struct bgp_rmap *bgp_peer_own_as_policy(const struct peer *peer, afi_t afi,
 						     safi_t safi);
 
+/*
+ * The versions begin anew while a transition can still get one of its own: when
+ * fewer than this are left at its start.
+ */
+#define OWN_AS_VERSIONS_LEFT 1024
+
 extern void own_as_versions_open(struct own_as_versions *versions);
+/*
+ * In front of a transition: whether every stored path and every setting has to get
+ * another version first (own_as_version_anew(), then own_as_setting_anew()), so
+ * that the counter can go back to its start (own_as_versions_anew()).
+ */
+extern bool own_as_versions_end(const struct own_as_versions *versions);
+/* The version of a path that is under setting: judged with it or not, as before. */
+extern uint32_t own_as_version_anew(const struct own_as_setting *setting, uint32_t version);
+extern void own_as_setting_anew(struct own_as_setting *setting);
+extern void own_as_versions_anew(struct own_as_versions *versions);
 extern void own_as_setting_changed(struct own_as_setting *setting,
 				   struct own_as_versions *versions);
 extern bool own_as_setting_is_new(const struct own_as_setting *setting, uint32_t first);
@@ -188,13 +204,24 @@ extern bool own_as_judged(const struct own_as_setting *setting, uint32_t version
 
 /*
  * receipt has accepted the route that is stored as path, with the setting of
- * peer, and has put an AS in front of it or not (prepended). It says both of the
- * path anew each time, also where the route is as it was: what the path says is
- * how it was made, whatever local-as the neighbor has since. A copy of the path
- * says neither, and its reader goes to the received one.
+ * peer, and has put an AS in front of it or not (prepended). answer is what the
+ * policies said of the route. It says all of the path anew each time, also where the
+ * route is as it was: what the path says is how it was made, whatever local-as and
+ * policies the neighbor has since. A copy of the path says nothing of it, and its
+ * reader goes to the received one.
  */
 extern void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, afi_t afi,
-				safi_t safi, bool prepended);
+				safi_t safi, bool prepended, const struct own_as_answer *answer);
+/*
+ * A transition begins. Where few versions are left, every setting and every stored path
+ * gets a new one first, which says of the path what the old one did: one walk over all
+ * tables.
+ */
+extern void bgp_own_as_versions_open(struct own_as_versions *versions);
+/* What the policies said of the route at its last receipt. */
+extern struct own_as_answer bgp_own_as_kept(const struct bgp_path_info *received);
+/* The path of extra ends, or it gets another part. */
+extern void bgp_own_as_extra_end(struct bgp_path_info_extra *extra);
 /*
  * Put the AS in front of the path of attr, the working copy of a route of peer
  * behind the import policies. Whether there is one: with prepend-on-receive, a
@@ -213,29 +240,30 @@ enum own_as_ask {
 	OWN_AS_ASK_NOBODY,
 	/* the VRFs whose AS stands in the path: the others never refused it */
 	OWN_AS_ASK_IN_PATH,
-	/* it may have been kept from every one */
+	/* it was kept from every one that asked */
 	OWN_AS_ASK_EVERYBODY,
 };
 
+/* The ASes that a route of peer is asked for when it comes now. */
+extern struct own_as_receiver bgp_own_as_receiver(const struct peer *peer);
 /*
- * version: the one receipt judged the path with. receipt: its decision with the
- * setting of now. without: its decision where nothing is allowed, which no
- * setting refuses more than.
- */
-extern enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
-					  enum own_as_receipt receipt, enum own_as_receipt without);
-/*
- * The questions about received, a stored route that peer has sent in the family:
- * bgp_own_as_receipt() with the setting of now, own_as_change_asks(), and
- * whether a change may have kept it from the VRFs since it was judged, so that
- * the same route again is a new one for them.
+ * About received, a stored route that peer has sent in the family: the decision of a
+ * receipt with the setting of now and what the policies said when the route came. And
+ * whose imports a changed setting concerns.
  */
 extern enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
 						     const struct bgp_path_info *received);
-extern enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
+extern enum own_as_ask bgp_own_as_stored_asks(struct peer *peer, afi_t afi, safi_t safi,
 					      const struct bgp_path_info *received);
-extern bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					const struct bgp_path_info *received);
+/* A VRF is refused received because a receipt with the setting of now would not take it. */
+extern void bgp_own_as_held_back(struct bgp_path_info *received);
+/*
+ * The route that is stored as path comes, and receipt accepts it: whether the VRFs are
+ * asked about it also where it is as it was. In front of bgp_own_as_accepted(), which
+ * ends what it reads.
+ */
+extern bool bgp_own_as_receipt_asks(const struct bgp_path_info *path,
+				    const struct own_as_answer *now);
 
 #ifdef __cplusplus
 }

@@ -1456,7 +1456,8 @@ Everywhere
 A prefix list without an entry takes nothing. In OSPF, OSPFv3 and IS-IS it took everything.
 
 A change at a place that only decides is refused: next hop tracking, the import of a kernel
-table, the filters of multicast, ``allow-own-as-policy``, the conditions of an advertisement,
+table, the filters of multicast, ``allow-own-as-policy`` (but for its own action
+``allow-own-as``), the conditions of an advertisement,
 ``suppress-policy``, the SRv6 SID, the default route of OSPF. It was taken there and did
 nothing. The converter leaves it out with a note.
 

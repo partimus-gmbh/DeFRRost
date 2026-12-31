@@ -34,6 +34,8 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_route.h"
 
+struct bgp_own_as_grant;
+
 struct bgp_policy_object {
 	/*
 	 * The neighbor that sent the route to this router, peer_self of an
@@ -59,6 +61,8 @@ struct bgp_policy_object {
 	 */
 	bool came_known;
 	struct attr came;
+	/* What the last action allow-own-as gave the route, the entry's. NULL: none ran. */
+	struct bgp_own_as_grant *own_as_grant;
 
 	/* the route as the clauses see it */
 	struct bgp_path_info path;

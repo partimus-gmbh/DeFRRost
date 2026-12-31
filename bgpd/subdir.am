@@ -25,6 +25,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_addpath.c \
 	bgpd/bgp_advertise.c \
 	bgpd/bgp_aspath.c \
+	bgpd/bgp_aspath_ask.c \
 	bgpd/bgp_attr.c \
 	bgpd/bgp_attr_evpn.c \
 	bgpd/bgp_bfd.c \
@@ -86,6 +87,8 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_nht.c \
 	bgpd/bgp_open.c \
 	bgpd/bgp_own_as.c \
+	bgpd/bgp_own_as_answer.c \
+	bgpd/bgp_own_as_grant.c \
 	bgpd/bgp_packet.c \
 	bgpd/bgp_path.c \
 	bgpd/bgp_path_walk.c \
@@ -190,6 +193,7 @@ noinst_HEADERS += \
 	bgpd/bgp_addpath_types.h \
 	bgpd/bgp_advertise.h \
 	bgpd/bgp_aspath.h \
+	bgpd/bgp_aspath_ask.h \
 	bgpd/bgp_attr.h \
 	bgpd/bgp_attr_evpn.h \
 	bgpd/bgp_bfd.h \
@@ -256,6 +260,8 @@ noinst_HEADERS += \
 	bgpd/bgp_nht.h \
 	bgpd/bgp_open.h \
 	bgpd/bgp_own_as.h \
+	bgpd/bgp_own_as_answer.h \
+	bgpd/bgp_own_as_grant.h \
 	bgpd/bgp_policy_acts.h \
 	bgpd/bgp_policy_ask.h \
 	bgpd/bgp_policy_clauses.h \

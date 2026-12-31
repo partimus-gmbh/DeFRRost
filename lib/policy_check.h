@@ -107,6 +107,23 @@ extern bool policy_check_chain(const struct lyd_node *policy, const struct polic
 			       const char *const *chain, size_t count, char *errmsg,
 			       size_t errmsg_len);
 
+/* An action allow-own-as that is for the ASes of a list. */
+struct policy_own_as_list {
+	/* the statement with the action, and the name of the list */
+	const char *statement;
+	const char *list;
+};
+
+/*
+ * Every one in a chain that policy_check_chain() has taken: of its statements and
+ * of each that one of their entries asks, by an entry for the family of binding or
+ * by a default action. The caller's to free (lib/darr.h), NULL for none. The names
+ * are the tree's.
+ */
+extern struct policy_own_as_list *policy_check_own_as_lists(const struct lyd_node *policy,
+							    const struct policy_binding *binding,
+							    const char *const *chain, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

@@ -8,7 +8,9 @@
  * - each binding gives its place and its family, and its chain is checked for
  *   the two: the second name of a chain and a name that is missing too;
  * - what a neighbor of another AS takes is checked as such, from the
- *   neighbor or its group.
+ *   neighbor or its group;
+ * - the AS of a VRF that a list of allow-own-as names for l2vpn-evpn, whichever
+ *   part of the configuration comes last.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -200,12 +202,12 @@ static const char policies[] =
 	"{\"name\":\"PREFERENCE\",\"entry\":[{\"name\":\"e\",\"action\":{\"type\":\"accept\","
 	"\"local-preference\":{\"set\":200}}}]}]}";
 
-static struct lyd_node *tree_of(const char *rest)
+static struct lyd_node *tree_of(const char *policy, const char *rest)
 {
 	struct lyd_node *tree = NULL;
 	char *data = NULL;
 
-	darr_in_sprintf(data, "{%s,%s}", policies, rest);
+	darr_in_sprintf(data, "{%s,%s}", policy, rest);
 	if (lyd_parse_data_mem(ctx, data, LYD_JSON, LYD_PARSE_STRICT | LYD_PARSE_ONLY, 0, &tree) !=
 	    LY_SUCCESS)
 		printf("  no tree: %s\n  %s\n", ly_errmsg(ctx), rest);
@@ -213,10 +215,10 @@ static struct lyd_node *tree_of(const char *rest)
 	return tree;
 }
 
-/* Whether what binds in rest is taken (want NULL) or refused with want in the text. */
-static bool gives(const char *rest, const char *want)
+/* Whether what binds policy in rest is taken (want NULL) or refused with want in the text. */
+static bool policy_gives(const char *policy, const char *rest, const char *want)
 {
-	struct lyd_node *tree = tree_of(rest);
+	struct lyd_node *tree = tree_of(policy, rest);
 	char errmsg[4096] = "";
 	bool taken, ok;
 
@@ -228,6 +230,12 @@ static bool gives(const char *rest, const char *want)
 		printf("  %s\n  %s\n", rest, taken ? "taken" : errmsg);
 	lyd_free_all(tree);
 	return ok;
+}
+
+/* The same with the policies of every case. */
+static bool gives(const char *rest, const char *want)
+{
+	return policy_gives(policies, rest, want);
 }
 
 #define VRF(inside)    "\"frr-vrf:vrf\":[{\"name\":\"default\"," inside "}]"
@@ -340,7 +348,7 @@ static void site_cases(void)
 	const char *why;
 
 	for (size_t i = 0; i < array_size(sites); i++) {
-		tree = tree_of(sites[i].data);
+		tree = tree_of(policies, sites[i].data);
 		node = bound(tree);
 		if (!node || !strmatch(LYD_NAME(node), sites[i].leaf) ||
 		    !mgmt_policy_binding_of(node, &binding, &why) ||
@@ -433,6 +441,110 @@ static void external_cases(void)
 		    NOT_SENT));
 }
 
+/* This router is AS 64500, VRF RED is AS 65001. */
+#define NUMBERS(inside) "\"as-number-list\":[{\"name\":\"PRIVATE\"," inside "}]"
+#define OF_RED		NUMBERS("\"as-number\":[64500,65001]")
+#define OF_THE_FABRIC	NUMBERS("\"as-number\":[64500]")
+#define POLICIES(numbers, statements)                                                             \
+	"\"frr-policy:policy\":{" numbers ",\"policy-statement\":[" statements "]}"
+#define NAMED	"\"allow-own-as\":{\"occurrences\":1,\"as-number-list\":\"PRIVATE\"}"
+#define UNNAMED "\"allow-own-as\":{\"occurrences\":1}"
+#define ENTRY(from, action)                                                                       \
+	"\"entry\":[{\"name\":\"sites\"," from "\"action\":{\"type\":\"accept\"" action "}}]"
+#define LOOPS(inside) "{\"name\":\"LOOPS\"," inside "}"
+#define NAMES_RED     POLICIES(OF_RED, LOOPS(ENTRY("", "," NAMED)))
+
+#define VRFS(default_vrf, more)                                                                            \
+	"\"frr-vrf:vrf\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":64500," default_vrf \
+	"}}" more "]"
+#define RED(inside) ",{\"name\":\"RED\"" inside "}"
+#define AS(number)  ",\"frr-bgp:bgp\":{\"autonomous-system\":" number "}"
+#define LEAKS                                                                                     \
+	",\"frr-bgp:bgp\":{\"address-family\":{\"ipv4-unicast\":{\"maximum-paths\":{\"ebgp\":2}}}}"
+#define ASKS(family) PEER("64501", AF(family, "\"allow-own-as-policy\":[\"LOOPS\"]"))
+#define EVPN	     ASKS("l2vpn-evpn")
+
+#define TENANT                                                                                    \
+	"AS 65001 is the AS of vrf \"RED\", and as-number-list \"PRIVATE\" of policy \"LOOPS\" names it for l2vpn-evpn. Name the AS of the fabric alone, or leave out as-number-list: the action then holds for the AS of the fabric."
+
+static const struct {
+	const char *name;
+	const char *policy;
+	const char *vrfs;
+	const char *want;
+} tenants[] = {
+	{ "tenant: a number", NAMES_RED, VRFS(EVPN, RED(AS("65001"))), TENANT },
+	{ "tenant: a range",
+	  POLICIES(NUMBERS("\"range\":[{\"first\":65000,\"last\":65010}]"),
+		   LOOPS(ENTRY("", "," NAMED))),
+	  VRFS(EVPN, RED(AS("65001"))), TENANT },
+	{ "tenant: a word",
+	  POLICIES(NUMBERS("\"well-known\":[\"private\"]"), LOOPS(ENTRY("", "," NAMED))),
+	  VRFS(EVPN, RED(AS("65001"))), TENANT },
+	{ "tenant: a policy that is called",
+	  POLICIES(OF_RED, "{\"name\":\"TOP\"," ENTRY("\"from\":{\"policy\":\"LOOPS\"},",
+						      "") "}," LOOPS(ENTRY("", "," NAMED))),
+	  VRFS(PEER("64501", AF("l2vpn-evpn", "\"allow-own-as-policy\":[\"TOP\"]")),
+	       RED(AS("65001"))),
+	  TENANT },
+	{ "tenant: the second policy of a chain",
+	  POLICIES(OF_RED,
+		   "{\"name\":\"TOP\"," ENTRY("", "," UNNAMED) "}," LOOPS(ENTRY("", "," NAMED))),
+	  VRFS(PEER("64501", AF("l2vpn-evpn", "\"allow-own-as-policy\":[\"TOP\",\"LOOPS\"]")),
+	       RED(AS("65001"))),
+	  TENANT },
+	{ "tenant: a default action",
+	  POLICIES(OF_RED, LOOPS("\"default-action\":{\"type\":\"accept\"," NAMED "}")),
+	  VRFS(EVPN, RED(AS("65001"))), TENANT },
+	{ "tenant: a group", NAMES_RED,
+	  VRFS(GROUP(AF("l2vpn-evpn", "\"allow-own-as-policy\":[\"LOOPS\"]")), RED(AS("65001"))),
+	  TENANT },
+	{ "tenant: unlimited",
+	  POLICIES(OF_RED, LOOPS(ENTRY("", ",\"allow-own-as\":{\"occurrences\":\"unlimited\","
+					   "\"as-number-list\":\"PRIVATE\"}"))),
+	  VRFS(EVPN, RED(AS("65001"))), TENANT },
+	{ "tenant: an entry for the family",
+	  POLICIES(OF_RED,
+		   LOOPS(ENTRY("\"from\":{\"family\":[\"ipv4-vpn\",\"l2vpn-evpn\"]},", "," NAMED))),
+	  VRFS(EVPN, RED(AS("65001"))), TENANT },
+	{ "tenant: before there is the VRF", NAMES_RED, VRFS(EVPN, ""), NULL },
+	{ "tenant: before the VRF has BGP", NAMES_RED, VRFS(EVPN, RED("")), NULL },
+	{ "tenant: before the VRF has an AS of its own", NAMES_RED, VRFS(EVPN, RED(LEAKS)), NULL },
+	{ "tenant: before the list has its AS",
+	  POLICIES(OF_THE_FABRIC, LOOPS(ENTRY("", "," NAMED))), VRFS(EVPN, RED(AS("65001"))),
+	  NULL },
+	/* what holds in l2vpn-evpn without a list is the AS of the fabric */
+	{ "tenant: no list", POLICIES(OF_RED, LOOPS(ENTRY("", "," UNNAMED))),
+	  VRFS(EVPN, RED(AS("65001"))), NULL },
+	{ "tenant: a VRF with the AS of the fabric", NAMES_RED, VRFS(EVPN, RED(AS("64500"))),
+	  NULL },
+	{ "tenant: the same policy in ipv4-vpn", NAMES_RED,
+	  VRFS(ASKS("ipv4-vpn"), RED(AS("65001"))), NULL },
+	{ "tenant: an entry for another family",
+	  POLICIES(OF_RED, LOOPS(ENTRY("\"from\":{\"family\":[\"ipv4-vpn\"]},",
+				       "," NAMED) ",\"default-action\":"
+						  "{\"type\":\"accept\"}")),
+	  VRFS(EVPN, RED(AS("65001"))), NULL },
+	{ "tenant: the AS of vrf default beside an underlay with another one",
+	  POLICIES(OF_THE_FABRIC, LOOPS(ENTRY("", "," NAMED))),
+	  VRFS("\"router-id\":\"192.0.2.9\"",
+	       ",{\"name\":\"UNDER\",\"frr-bgp:bgp\":{\"autonomous-system\":65001," EVPN "}}"),
+	  "AS 64500 is the AS of vrf \"default\"" },
+};
+
+static void tenant_cases(void)
+{
+	for (size_t i = 0; i < array_size(tenants); i++)
+		check(tenants[i].name,
+		      policy_gives(tenants[i].policy, tenants[i].vrfs, tenants[i].want));
+	/* a chain that is right for one instance, the first by name, is asked again for the next */
+	check("tenant: the same chain in two instances",
+	      policy_gives(NAMES_RED,
+			   VRFS(EVPN, ",{\"name\":\"under\",\"frr-bgp:bgp\":{\"autonomous-system\":"
+				      "64999," EVPN "}}"),
+			   "AS 64500 is the AS of vrf \"default\""));
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -442,6 +554,7 @@ int main(int argc, char **argv)
 		site_cases();
 		chain_cases();
 		external_cases();
+		tenant_cases();
 	} else
 		check("the modules load", false);
 	if (ctx) {

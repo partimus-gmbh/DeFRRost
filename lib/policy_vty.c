@@ -12,6 +12,7 @@
 #include "json.h"
 #include "policy_community_set.h"
 #include "policy_config.h"
+#include "policy_number_set.h"
 #include "policy_prefix_set.h"
 #include "policy_value_set.h"
 #include "policy_vty.h"
@@ -628,74 +629,139 @@ DEFPY (debug_prefix_list_match,
 
 /* ---- the lists of a daemon's own commands ---- */
 
-static void mac_say(const void *value, bool open, char *buf, size_t len)
+static uint32_t values_count(const struct policy_config *config)
 {
-	snprintfrr(buf, len, "%pEA", (const struct ethaddr *)value);
+	return config->values.values ? policy_value_set_count(config->values.values) : 0;
 }
 
-static void community_say(const void *value, bool open, char *buf, size_t len)
+static uint32_t patterns_count(const struct policy_config *config)
 {
-	policy_community_say(value, buf, len);
+	return policy_pattern_set_count(config->values.patterns);
 }
 
-static void large_community_say(const void *value, bool open, char *buf, size_t len)
+static uint32_t numbers_count(const struct policy_config *config)
 {
-	policy_large_community_say(value, buf, len);
+	return policy_number_set_count(config->numbers.set);
 }
 
-/* A list is what the module calls it, and has members or, without a say, patterns. */
+static const char *mac_say(const struct policy_config *config, uint32_t index, char *buf,
+			   size_t len)
+{
+	bool open;
+
+	snprintfrr(buf, len, "%pEA",
+		   (const struct ethaddr *)policy_value_set_member(config->values.values, index,
+								   &open));
+	return buf;
+}
+
+static const char *community_say(const struct policy_config *config, uint32_t index, char *buf,
+				 size_t len)
+{
+	bool open;
+
+	policy_community_say(policy_value_set_member(config->values.values, index, &open), buf,
+			     len);
+	return buf;
+}
+
+static const char *large_community_say(const struct policy_config *config, uint32_t index,
+				       char *buf, size_t len)
+{
+	bool open;
+
+	policy_large_community_say(policy_value_set_member(config->values.values, index, &open),
+				   buf, len);
+	return buf;
+}
+
+static const char *ext_community_say(const struct policy_config *config, uint32_t index, char *buf,
+				     size_t len)
+{
+	const uint8_t *value;
+	bool open;
+
+	value = policy_value_set_member(config->values.values, index, &open);
+	policy_ext_community_say(value, open, buf, len);
+	return buf;
+}
+
+static const char *pattern_say(const struct policy_config *config, uint32_t index, char *buf,
+			       size_t len)
+{
+	return policy_pattern_set_text(config->values.patterns, index);
+}
+
+static const char *numbers_say(const struct policy_config *config, uint32_t index, char *buf,
+			       size_t len)
+{
+	policy_number_range_say(policy_number_set_range(config->numbers.set, index), buf, len);
+	return buf;
+}
+
+/* What the lists of one kind have: how many, and the text of each, which may be in buf. */
+struct list_members {
+	const char *word;
+	uint32_t (*count)(const struct policy_config *config);
+	const char *(*say)(const struct policy_config *config, uint32_t index, char *buf,
+			   size_t len);
+};
+
+static const struct list_members macs = { "members", values_count, mac_say };
+static const struct list_members communities = { "members", values_count, community_say };
+static const struct list_members large_communities = { "members", values_count,
+						       large_community_say };
+static const struct list_members ext_communities = { "members", values_count, ext_community_say };
+static const struct list_members patterns = { "patterns", patterns_count, pattern_say };
+/* a range is one member */
+static const struct list_members as_numbers = { "members", numbers_count, numbers_say };
+
+/* A list is what the module calls it. */
 static const struct list_kind {
 	enum policy_kind kind;
 	/* of the values that the patterns are for */
 	enum policy_kind values;
 	const char *word;
-	void (*say)(const void *value, bool open, char *buf, size_t len);
+	const struct list_members *members;
 } list_kinds[] = {
-	{ POLICY_MACS, POLICY_MACS, "mac-list", mac_say },
-	{ POLICY_COMMUNITIES, POLICY_COMMUNITIES, "community-list", community_say },
-	{ POLICY_COMMUNITY_PATTERNS, POLICY_COMMUNITIES, "community-regex-list" },
-	{ POLICY_COMMUNITY_NAMED, POLICY_COMMUNITY_NAMED, "community-alias", community_say },
+	{ POLICY_MACS, POLICY_MACS, "mac-list", &macs },
+	{ POLICY_COMMUNITIES, POLICY_COMMUNITIES, "community-list", &communities },
+	{ POLICY_COMMUNITY_PATTERNS, POLICY_COMMUNITIES, "community-regex-list", &patterns },
+	{ POLICY_COMMUNITY_NAMED, POLICY_COMMUNITY_NAMED, "community-alias", &communities },
 	{ POLICY_LARGE_COMMUNITIES, POLICY_LARGE_COMMUNITIES, "large-community-list",
-	  large_community_say },
-	{ POLICY_LARGE_COMMUNITY_PATTERNS, POLICY_LARGE_COMMUNITIES, "large-community-regex-list" },
+	  &large_communities },
+	{ POLICY_LARGE_COMMUNITY_PATTERNS, POLICY_LARGE_COMMUNITIES, "large-community-regex-list",
+	  &patterns },
 	{ POLICY_LARGE_COMMUNITY_NAMED, POLICY_LARGE_COMMUNITY_NAMED, "large-community-alias",
-	  large_community_say },
+	  &large_communities },
 	{ POLICY_EXT_COMMUNITIES, POLICY_EXT_COMMUNITIES, "extended-community-list",
-	  policy_ext_community_say },
-	{ POLICY_EXT_COMMUNITY_PATTERNS, POLICY_EXT_COMMUNITIES, "extended-community-regex-list" },
+	  &ext_communities },
+	{ POLICY_EXT_COMMUNITY_PATTERNS, POLICY_EXT_COMMUNITIES, "extended-community-regex-list",
+	  &patterns },
+	{ POLICY_AS_NUMBERS, POLICY_AS_NUMBERS, "as-number-list", &as_numbers },
 };
 
 /* lists is NULL for the text. */
 static void list_show(struct vty *vty, const struct list_kind *kind,
 		      const struct policy_config *config, json_object *lists)
 {
-	const struct policy_value_list *held = &config->values;
-	const char *members = kind->say ? "members" : "patterns", *text;
-	uint32_t count = policy_pattern_set_count(held->patterns);
+	const struct list_members *members = kind->members;
+	const uint32_t count = members->count(config);
 	json_object *json = NULL, *array = NULL;
 	char buf[POLICY_COMMUNITY_TEXT_MAX];
-	const uint8_t *value;
-	bool open;
+	const char *text;
 
-	if (kind->say)
-		count = held->values ? policy_value_set_count(held->values) : 0;
 	if (lists) {
 		json = json_object_new_object();
 		array = json_object_new_array();
 		json_object_object_add(lists, config->obj.name, json);
 		json_object_int_add(json, "count", count);
-		json_object_object_add(json, members, array);
+		json_object_object_add(json, members->word, array);
 	} else {
-		vty_out(vty, "%s %s: %u %s\n", kind->word, config->obj.name, count, members);
+		vty_out(vty, "%s %s: %u %s\n", kind->word, config->obj.name, count, members->word);
 	}
 	for (uint32_t i = 0; i < count; i++) {
-		if (kind->say) {
-			value = policy_value_set_member(held->values, i, &open);
-			kind->say(value, open, buf, sizeof(buf));
-			text = buf;
-		} else {
-			text = policy_pattern_set_text(held->patterns, i);
-		}
+		text = members->say(config, i, buf, sizeof(buf));
 		if (lists)
 			json_array_string_add(array, text);
 		else
@@ -772,6 +838,11 @@ static void complete_macs(vector comps, struct cmd_token *token)
 	names_complete(POLICY_MACS, comps);
 }
 
+static void complete_as_numbers(vector comps, struct cmd_token *token)
+{
+	names_complete(POLICY_AS_NUMBERS, comps);
+}
+
 static const struct cmd_variable_handler handlers[] = {
 	{ .tokenname = "RMAP_NAME", .completions = complete_statement },
 	{ .varname = "prefix_list", .completions = complete_prefixes },
@@ -779,6 +850,7 @@ static const struct cmd_variable_handler handlers[] = {
 	{ .tokenname = "PREFIXLIST4_NAME", .completions = complete_prefixes },
 	{ .tokenname = "PREFIXLIST6_NAME", .completions = complete_prefixes },
 	{ .tokenname = "ACCESSLIST_MAC_NAME", .completions = complete_macs },
+	{ .tokenname = "AS_NUMBER_LIST_NAME", .completions = complete_as_numbers },
 	{ .completions = NULL },
 };
 

@@ -387,6 +387,7 @@ static const struct sample {
 	{ "aigp-metric/add", "\"6\"" },
 	{ "aigp-metric/remove", "[null]" },
 	{ "aigp-metric/set", "\"55\"" },
+	{ "allow-own-as", "{\"occurrences\":2}" },
 	{ "as-path/exclude", "{\"as-number\":[65002]}" },
 	{ "as-path/prepend", "{\"as-number\":65010}" },
 	{ "as-path/replace", "{\"as-number\":65002,\"with\":65011}" },
@@ -585,7 +586,8 @@ static bool walk(const struct policy_chain *chain, const char *path_name, enum e
 	see(&before, &asked.attr);
 	accepted = policy_chain_apply(chain, &route, NULL);
 	see(&behind, &asked.attr);
-	changed = differs(&before, &behind) || asked.extra.srte_color;
+	/* the color and what is allowed stand beside the attribute */
+	changed = differs(&before, &behind) || asked.extra.srte_color || asked.own_as_grant;
 
 	if (accepted != (end == END_ACCEPT || end == END_ASKED_REJECT)) {
 		printf("  %s, %s: the answer is %d\n", path_name, end_names[end], accepted);

@@ -30,6 +30,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_filter.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_policy_clauses.h"
 #include "bgpd/bgp_policy_release.h"
 #include "bgpd/bgp_rd.h"
@@ -236,6 +237,20 @@ static inline void *policy_word_prepend(const char *text)
 	return new;
 }
 
+/* How often an AS of this router may stand in the path, a number or unlimited. */
+static inline void *policy_word_allow_own_as(const char *text)
+{
+	const struct own_as_allowance allowance = {
+		.kind = strmatch(text, "unlimited") ? OWN_AS_UNLIMITED : OWN_AS_COUNT,
+		.number = strtoul(text, NULL, 10),
+	};
+	const struct bgp_own_as_giver by = { .policy = "a policy of the test", .entry = "10" };
+	struct bgp_policy_own_as *new = bgp_policy_value_new(sizeof(*new));
+
+	new->grant = bgp_own_as_grant_new(&allowance, &by, NULL);
+	return new;
+}
+
 static const struct policy_word {
 	const char *word;
 	const struct policy_condition_type *condition;
@@ -281,6 +296,7 @@ static const struct policy_word {
 	{ "set-bandwidth", .action = &bgp_policy_set_link_bandwidth, policy_word_bandwidth },
 	{ "exclude-list", .action = &bgp_policy_exclude_as_path, policy_word_exclude_list },
 	{ "prepend", .action = &bgp_policy_prepend_as_path, policy_word_prepend },
+	{ "allow-own-as", .action = &bgp_policy_allow_own_as, policy_word_allow_own_as },
 };
 
 static inline bool policy_entry_begins(const char *word, enum policy_type *type)
