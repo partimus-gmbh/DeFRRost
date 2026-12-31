@@ -1356,6 +1356,83 @@ static void place_forgotten(void)
 	       rest() && elects(0, AF_INET, true) && serves(0, GW));
 }
 
+/* zebra is killed and starts again, with the kernel, the file and the configuration as they are */
+static void next_zebra(void)
+{
+	while (darr_len(queue))
+		kernel_does();
+	zvown_terminate();
+	zsvc_delivery_terminate();
+	darr_free(said);
+	darr_free(runs);
+	darr_free(idle);
+	for (unsigned int i = 0; i < N_BDS; i++)
+		memset(&bds[i].vpls->vrrp_at, 0, sizeof(bds[i].vpls->vrrp_at));
+	zvown_init();
+	for (unsigned int i = GW; i < DEVS; i++)
+		if (kdev[i].there)
+			tell_link(i);
+	zvown_start();
+	zsvc_vrrp_client = NULL;
+	zsvc_vrrp_subscribe(&client);
+}
+
+static bool is_shut(ifindex_t dev, ifindex_t svi)
+{
+	return kdev[dev].down && !kdev[dev].carrier && !has(dev, gw4) &&
+	       filter_in(svi, kdev[dev].mac.octet[5]);
+}
+
+/* The next zebra has the set, and the bridge domain has no SVI: only the file says where it was */
+static void place_unknown(void)
+{
+	struct zebra_if *zif = kdev[VXLAN].ifp->info;
+	vlanid_t *vlan = &zif->l2info.vxl.vni_info.vni.access_vlan;
+
+	begin(true);
+	dev_new(GW, SVIS, &mac4);
+	dev_new(GW + 1, SVIS, &plain);
+	set_new(0, &mac4);
+	(void)rest();
+	(void)elects(0, AF_INET, true);
+	*vlan = 99;
+	next_zebra();
+	again();
+	result("a set whose SVI is not known to the next zebra stays closed where it was",
+	       rest() && !zsvc_vpls_svi(bds[0].vpls) && !darr_len(runs) && is_shut(GW, SVIS) &&
+		       !kdev[GW + 1].down);
+	*vlan = 1;
+	again();
+	result("and serves there once it is", rest() && elects(0, AF_INET, true) && serves(0, GW));
+
+	*vlan = 99;
+	next_zebra();
+	again();
+	(void)rest();
+	set_goes(0);
+	result("or it is let go of with the set",
+	       rest() && !kdev[GW].down && nothing_of(&mac4) && !zvown_count());
+
+	/* the set moves: what is on the SVI of before goes once it has one */
+	begin(true);
+	dev_new(GW, SVIS, &mac4);
+	dev_new(GW + 1, SVIS + 1, &mac4);
+	*vlan = 1;
+	set_new(0, &mac4);
+	(void)rest();
+	(void)elects(0, AF_INET, true);
+	*vlan = 99;
+	next_zebra();
+	again();
+	(void)rest();
+	set_goes(0);
+	set_new(1, &mac4);
+	result("another bridge domain with an SVI does not keep it",
+	       rest() && elects(1, AF_INET, true) && serves(1, GW + 1) && !kdev[GW].down &&
+		       !filter_in(SVIS, 10));
+	*vlan = 1;
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 /* ---- the groups of frr-vrrp ---- */
@@ -2213,6 +2290,7 @@ int main(int argc, char **argv)
 	result("a message with something behind its end is refused", longer_is_refused());
 	the_most_addresses();
 	place_forgotten();
+	place_unknown();
 	before_the_session();
 	place_changes(false);
 	place_changes(true);
