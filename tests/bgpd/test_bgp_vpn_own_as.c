@@ -1301,6 +1301,59 @@ static void prepended_before_case(void)
 	end_case("another local-as over stored paths");
 }
 
+/* a policy beside the setting that accepts all and writes down the path it saw */
+static char saw[100];
+
+static bool saw_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	const struct bgp_policy_object *obj = object;
+
+	strlcpy(saw, aspath_print(obj->path.attr->aspath), sizeof(saw));
+	return true;
+}
+
+static const struct policy_condition_type saw_type = {
+	.name = "saw",
+	.holds = saw_holds,
+	.value_free = asked_free,
+};
+
+/* The policy beside the setting sees what the neighbor sent, of a stored path too. */
+static void gate_case(void)
+{
+	static const struct own_as_allowance two = { OWN_AS_COUNT, 2 }, three = { OWN_AS_COUNT, 3 };
+	struct policy_builder *builder = policy_builder_new();
+	static uint32_t nothing;
+	char text[100];
+	size_t s;
+
+	policy_builder_entry(builder, "10", POLICY_ACCEPT);
+	policy_builder_condition(builder, &saw_type, &nothing);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, "SAW"),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+	for (s = 0; s < SENDERS; s++) {
+		restart();
+		local_as_commit(s, "65040");
+		path_text(text, sizeof(text), s, 4);
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       &two, "SAW");
+		*saw = '\0';
+		send_route(s, 4);
+		check_of(strmatch(saw, text), s, "the policy sees the path that comes");
+		run_queues();
+		*saw = '\0';
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       &three, "SAW");
+		check_of(strmatch(saw, text), s, "and of the stored one what came");
+		local_as_commit(s, NULL);
+		bgp_neighbor_af_allowas_in_unset(senders[s].peer, senders[s].afi, senders[s].safi);
+		send_all(s);
+		run_queues();
+	}
+	end_case("the policy beside the setting and a local-as");
+}
+
 /* A neighbor is taken away and made again, with another setting: another neighbor. */
 static void again_case(void)
 {
@@ -1456,6 +1509,7 @@ int main(void)
 	local_as_case();
 	prepended_case();
 	prepended_before_case();
+	gate_case();
 	again_case();
 	duplicate_case();
 

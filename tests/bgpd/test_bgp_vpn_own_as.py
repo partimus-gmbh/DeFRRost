@@ -21,6 +21,7 @@ for case in [
     "the local-as of an EVPN neighbor",
     "a local-as in front of the stored paths",
     "another local-as over stored paths",
+    "the policy beside the setting and a local-as",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:
