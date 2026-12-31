@@ -62,7 +62,16 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
     tgen.start_router()
-    r1.cmd_raises("cat > /etc/frr/daemons", stdin="bgpd=yes\nospfd=yes\n")
+    # a restart starts them with the log files that they have now
+    logs = os.path.join(r1.net.logdir, r1.name)
+    text = "bgpd=yes\nospfd=yes\n"
+    for daemon in DAEMONS:
+        text += '%s_options="--log file:%s/%s.log --log-level debug"\n' % (
+            daemon,
+            logs,
+            daemon,
+        )
+    r1.cmd_raises("cat > /etc/frr/daemons", stdin=text)
     r1.cmd_raises("mkdir /etc/frr/bin")
     for tool in ("addgroup", "adduser", "usermod"):
         r1.cmd_raises("ln -s /bin/true /etc/frr/bin/" + tool)
