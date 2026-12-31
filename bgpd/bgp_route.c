@@ -1078,6 +1078,17 @@ static int bgp_path_info_source_cmp(struct bgp_path_info *a, struct bgp_path_inf
 }
 
 /*
+ * path came with ACCEPT_OWN (RFC 7611). The import policy can have taken the
+ * community off attr, its attributes: then the admission has noted it.
+ */
+static bool bgp_path_came_with_accept_own(const struct bgp_path_info *path, const struct attr *attr)
+{
+	return CHECK_FLAG(path->flags, BGP_PATH_ACCEPT_OWN) ||
+	       (bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES) &&
+		community_include(bgp_attr_get_community(attr), COMMUNITY_ACCEPT_OWN));
+}
+
+/*
  * The AIGP metric in attr, the attributes of bpi or those bpi goes out with,
  * with the metric to the next hop of bpi added.
  */
@@ -1521,16 +1532,8 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	    (CHECK_FLAG(new->peer->af_flags[afi][safi], PEER_FLAG_ACCEPT_OWN) ||
 	     CHECK_FLAG(exist->peer->af_flags[afi][safi],
 			PEER_FLAG_ACCEPT_OWN))) {
-		bool new_accept_own = false;
-		bool exist_accept_own = false;
-		uint32_t accept_own = COMMUNITY_ACCEPT_OWN;
-
-		if (bgp_attr_exists(newattr, BGP_ATTR_COMMUNITIES))
-			new_accept_own = community_include(
-				bgp_attr_get_community(newattr), accept_own);
-		if (bgp_attr_exists(existattr, BGP_ATTR_COMMUNITIES))
-			exist_accept_own = community_include(
-				bgp_attr_get_community(existattr), accept_own);
+		const bool new_accept_own = bgp_path_came_with_accept_own(new, newattr);
+		const bool exist_accept_own = bgp_path_came_with_accept_own(exist, existattr);
 
 		if (new_accept_own && !exist_accept_own) {
 			*reason = bgp_path_selection_accept_own;
