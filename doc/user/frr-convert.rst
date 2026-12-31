@@ -68,7 +68,7 @@ files of single daemons without a ``frr.conf``, and for ``frr_profile`` in
 ``/etc/frr/daemons``.
 
 Do it soon: a daemon that ends in the meantime and a reboot start the new version, and that
-does not start with the old file. ``systemctl restart frr`` stops FRR first and asks then, so
+does not load the old file. ``systemctl restart frr`` stops FRR first and asks then, so
 it leaves the router without FRR. ``frrinit.sh restart`` and ``frrinit.sh reload`` ask before
 they stop anything.
 

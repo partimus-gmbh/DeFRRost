@@ -288,8 +288,8 @@ config_upgrade() {
 	else
 		log_failure_msg "$old is not converted, the lines above say why. Change them there."
 	fi
-	log_failure_msg "FRR is not restarted: what runs goes on. The configuration has an old format," \
-		"with it no daemon of this version starts, after a crash or a reboot either."
+	log_failure_msg "FRR is not restarted: what runs goes on. This version does not load the" \
+		"configuration as it is, after a crash or a reboot either."
 	[ -z "$ok" ] || log_failure_msg "Read the converted one and give it the name: mv $new $C_PATH/frr.conf"
 	return 1
 }
