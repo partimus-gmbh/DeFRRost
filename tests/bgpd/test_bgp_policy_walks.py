@@ -34,6 +34,9 @@ CASES = [
     "the routes received, an accepted one",
     "the routes received, an accepted one beside that of another neighbor",
     "the routes received, two accepted ones",
+    "the routes received, one whose label the policy replaced",
+    "the routes received, a refused one with a label",
+    "the routes received, one of this router whose mark the policy took",
 ]
 
 for case in CASES:

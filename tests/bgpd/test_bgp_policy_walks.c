@@ -37,6 +37,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_community.h"
+#include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_memory.h"
@@ -390,13 +391,16 @@ static void default_case(bool once, enum end end, const char *name)
 static char *shown(const char *command)
 {
 	struct vty *vty = vty_new();
+	bool refused = false;
 	char *text;
 
 	vty->type = VTY_TERM;
 	vty->node = ENABLE_NODE;
 	if (cmd_execute(vty, command, NULL, 0) != CMD_SUCCESS)
-		printf("  %s: refused\n", command);
+		refused = true;
 	text = buffer_getstr(vty->obuf);
+	if (refused)
+		printf("  %s: refused: %s\n", command, text);
 	vty_close(vty);
 	return text;
 }
@@ -459,6 +463,7 @@ static void show_filtered_case(const char *form, const char *name)
 	due("the metric it came with is shown", !!strstr(text, "\"metric\":5,"), true);
 	due("the metric of the policy is shown", !!strstr(text, "\"metric\":77,"), false);
 	due("the community of the policy is shown", !!strstr(text, "65001:77"), false);
+	due("one refused route is counted", !!strstr(text, "\"filteredPrefixCounter\":1,"), true);
 	XFREE(MTYPE_TMP, text);
 	check(name);
 
@@ -505,9 +510,11 @@ static char received[] = "10.171.0.0/24";
 
 /*
  * The paths that a show in detail prints for that prefix: their number, and the sum
- * of the metrics as a mark for which ones. Each has to be of the neighbor.
+ * of the metrics as a mark for which ones. Each has to be of the neighbor. refused
+ * is what the show counts as refused.
  */
-static void received_paths(const char *kind, const char *prefix, long *count, long *metrics)
+static void received_paths(const char *kind, const char *prefix, long *count, long *metrics,
+			   long refused)
 {
 	json_object *json, *routes, *route = NULL, *paths = NULL, *path, *value;
 	char command[160];
@@ -524,6 +531,11 @@ static void received_paths(const char *kind, const char *prefix, long *count, lo
 	    json_object_object_get_ex(routes, received, &route) &&
 	    json_object_object_get_ex(route, "paths", &paths))
 		*count = json_object_array_length(paths);
+	due("the routes counted as refused",
+	    json && json_object_object_get_ex(json, "filteredPrefixCounter", &value)
+		    ? json_object_get_int(value)
+		    : -1,
+	    refused);
 	for (long i = 0; i < *count; i++) {
 		path = json_object_array_get_idx(paths, i);
 		if (json_object_object_get_ex(path, "metric", &value))
@@ -578,11 +590,13 @@ static void show_received_case(enum end end, bool beside, bool twice, const char
 		if (round == 1)
 			held = memory_held();
 		for (unsigned int i = 0; i < array_size(prefixes); i++) {
-			received_paths("received-routes", prefixes[i], &count, &sum);
+			received_paths("received-routes", prefixes[i], &count, &sum,
+				       refused ? routes : 0);
 			due(i ? "routes received, of the prefix" : "routes received", count,
 			    routes);
 			due("their metrics", sum, metrics);
-			received_paths("filtered-routes", prefixes[i], &count, &sum);
+			received_paths("filtered-routes", prefixes[i], &count, &sum,
+				       refused ? routes : 0);
 			due(i ? "routes refused, of the prefix" : "routes refused", count,
 			    refused ? routes : 0);
 			due("their metrics", sum, refused ? metrics : 0);
@@ -599,6 +613,145 @@ static void show_received_case(enum end end, bool beside, bool twice, const char
 	received[5]++;
 	UNSET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
 	bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
+}
+
+#define RECEIVED_VNI "5000"
+
+/*
+ * The policy gives an EVPN route another VNI. The received routes in detail have
+ * the one that the neighbor sent, and so have the refused ones.
+ */
+static void show_labels_case(enum end end, const char *name)
+{
+	struct bgp_filter *filter = &peer->filter[AFI_L2VPN][SAFI_EVPN];
+	const char *const kinds[] = { "received-routes", "filtered-routes" };
+	struct prefix_rd prd = { .family = AF_UNSPEC, .prefixlen = 64 };
+	struct prefix_evpn evp = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+	struct bgp_path_info *pi;
+	struct attr attr = {};
+	struct attr *stored;
+	mpls_label_t label = 0;
+	char command[160];
+	long held = 0;
+	char *text;
+
+	policy_made("set-l3vni 6000", end);
+	bgp_rmap_bind(&filter->map[RMAP_IN], ASKED);
+	SET_FLAG(peer->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	evp.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
+	evp.prefix.prefix_addr.ip_prefix_length = 24;
+	assert(str2ipaddr("10.18.0.0", &evp.prefix.prefix_addr.ip) == 0);
+	assert(str2prefix_rd("192.0.2.2:18", &prd));
+	vni2label(atoi(RECEIVED_VNI), &label);
+
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	attr.nexthop = peer->connection->su.sin.sin_addr;
+	attr.mp_nexthop_global_in = attr.nexthop;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	attr.encap_tunneltype = BGP_ENCAP_TYPE_VXLAN;
+	stored = bgp_attr_intern(&attr);
+	aspath_unintern(&attr.aspath);
+	bgp_attr_dup_into(&attr, stored);
+	bgp_update(peer, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, &prd, &label, 1, 0, NULL, NULL);
+	pi = path_of(AFI_L2VPN, SAFI_EVPN, (struct prefix *)&evp, &prd);
+	due("the route is stored", !!pi, end == ACCEPTS);
+	if (pi)
+		due("the VNI of the path", label2vni(&pi->extra->labels->label[0]), 6000);
+
+	for (int round = 0; round < 2; round++) {
+		if (round == 1)
+			held = memory_held();
+		for (unsigned int i = 0; i < array_size(kinds); i++) {
+			snprintfrr(command, sizeof(command),
+				   "show bgp all neighbors 192.0.2.2 %s detail json", kinds[i]);
+			text = shown(command);
+			due(kinds[i], !!strstr(text, "\"vni\":\"" RECEIVED_VNI "\""),
+			    i == 0 || end != ACCEPTS);
+			due("the VNI of the policy is shown", !!strstr(text, "\"6000\""), false);
+			XFREE(MTYPE_TMP, text);
+		}
+	}
+	due("pieces of memory left by the shows", memory_held() - held, 0);
+	check(name);
+
+	bgp_withdraw(peer, (struct prefix *)&evp, 0, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
+		     BGP_ROUTE_NORMAL, &prd, &label, 1);
+	UNSET_FLAG(peer->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
+	bgp_attr_unintern(&stored);
+}
+
+/*
+ * A VPN route that is taken for its community ACCEPT_OWN, which the policy then
+ * takes off. The received routes in detail say what the table says of it.
+ */
+static void show_accept_own_case(const char *name)
+{
+	struct bgp_filter *filter = &peer->filter[AFI_IP][SAFI_MPLS_VPN];
+	struct prefix_rd prd = { .family = AF_UNSPEC, .prefixlen = 64 };
+	struct community *own = community_str2com("accept-own");
+	struct bgp_path_info *pi;
+	struct attr attr = {};
+	struct attr *stored;
+	mpls_label_t label = 0;
+	struct ecommunity *rt;
+	as_t asn = 65000;
+	struct bgp *vrf;
+	struct prefix p;
+	char *text;
+
+	assert(bgp_get(&vrf, &asn, "RED", BGP_INSTANCE_TYPE_VRF, NULL, ASNOTATION_PLAIN) >= 0);
+	rt = ecommunity_str2com("65000:19", ECOMMUNITY_ROUTE_TARGET, 0);
+	assert(rt && own);
+	vrf->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_TOVPN] = ecommunity_dup(rt);
+	policy_made("set-community 65001:77", ACCEPTS);
+	peer_activate(peer, AFI_IP, SAFI_MPLS_VPN);
+	bgp_rmap_bind(&filter->map[RMAP_IN], ASKED);
+	SET_FLAG(peer->af_flags[AFI_IP][SAFI_MPLS_VPN],
+		 PEER_FLAG_SOFT_RECONFIG | PEER_FLAG_ACCEPT_OWN);
+	assert(str2prefix("10.19.0.0/24", &p));
+	assert(str2prefix_rd("192.0.2.2:19", &prd));
+	encode_label(1019, &label);
+	bgp_set_valid_label(&label);
+
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	attr.nexthop = peer->connection->su.sin.sin_addr;
+	attr.mp_nexthop_global_in = attr.nexthop;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	/* a reflector sends it back */
+	attr.originator_id = bgp->router_id;
+	bgp_attr_set(&attr, BGP_ATTR_ORIGINATOR_ID);
+	bgp_attr_set_community(&attr, community_intern(own));
+	bgp_attr_set_ecommunity(&attr, ecommunity_intern(rt));
+	stored = bgp_attr_intern(&attr);
+	aspath_unintern(&attr.aspath);
+	bgp_attr_dup_into(&attr, stored);
+	bgp_update(peer, &p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   &prd, &label, 1, 0, NULL, NULL);
+	pi = path_of(AFI_IP, SAFI_MPLS_VPN, &p, &prd);
+	due("the route is stored as imported", pi ? pi->sub_type : -1, BGP_ROUTE_IMPORTED);
+	if (pi) {
+		due("the community is gone",
+		    community_include(bgp_attr_get_community(pi->attr), COMMUNITY_ACCEPT_OWN),
+		    false);
+		/* what the answer for its next hop brings, which nobody gives here */
+		bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
+	}
+	text = shown("show bgp ipv4 vpn neighbors 192.0.2.2 received-routes detail json");
+	due("the route is shown", !!strstr(text, "10.19.0.0/24"), true);
+	due("the community it came with is shown", !!strstr(text, "accept-own"), true);
+	due("it is valid as in the table", !!strstr(text, "\"valid\":true"), true);
+	XFREE(MTYPE_TMP, text);
+	check(name);
+
+	bgp_withdraw(peer, &p, 0, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd,
+		     &label, 1);
+	UNSET_FLAG(peer->af_flags[AFI_IP][SAFI_MPLS_VPN],
+		   PEER_FLAG_SOFT_RECONFIG | PEER_FLAG_ACCEPT_OWN);
+	bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
+	bgp_attr_unintern(&stored);
 }
 
 /*
@@ -714,6 +867,9 @@ int main(void)
 	show_received_case(ACCEPTS, true, false,
 			   "the routes received, an accepted one beside that of another neighbor");
 	show_received_case(ACCEPTS, true, true, "the routes received, two accepted ones");
+	show_labels_case(ACCEPTS, "the routes received, one whose label the policy replaced");
+	show_labels_case(LATER_REJECT, "the routes received, a refused one with a label");
+	show_accept_own_case("the routes received, one of this router whose mark the policy took");
 
 	printf("failures: %d\n", failed);
 	return failed;
