@@ -283,13 +283,29 @@ void if_update_state(struct interface *ifp)
 	nb_op_updatef(state, "phy-address", "%pEA", (struct ethaddr *)ifp->hw_addr);
 }
 
+#define IF_STATE_PATH "/frr-interface:lib/interface[name=%c%s%c]/state"
+
+/*
+ * The quote around the name of an interface in a path: the kernel takes a name that
+ * holds one itself. 0: no path can hold the name, or there is none.
+ */
+static char if_name_quote(const struct interface *ifp)
+{
+	if (ifp->name[0] == '\0')
+		return 0;
+	if (!strchr(ifp->name, '"'))
+		return '"';
+	return strchr(ifp->name, '\'') ? 0 : '\'';
+}
+
 static void if_update_state_remove(struct interface *ifp)
 {
-	if (!if_notify_oper_changes || ifp->name[0] == 0)
+	const char quote = if_name_quote(ifp);
+
+	if (!if_notify_oper_changes || !quote)
 		return;
 
-	nb_op_update_delete_pathf(NULL, "/frr-interface:lib/interface[name=\"%s\"]/state",
-				  ifp->name);
+	nb_op_update_delete_pathf(NULL, IF_STATE_PATH, quote, ifp->name, quote);
 	if (ifp->state) {
 		lyd_free_all(ifp->state);
 		ifp->state = NULL;
@@ -298,11 +314,12 @@ static void if_update_state_remove(struct interface *ifp)
 
 static void if_update_state_add(struct interface *ifp)
 {
-	if (!if_notify_oper_changes || ifp->name[0] == 0)
+	const char quote = if_name_quote(ifp);
+
+	if (!if_notify_oper_changes || !quote)
 		return;
 
-	ifp->state = nb_op_update_pathf(NULL, "/frr-interface:lib/interface[name=\"%s\"]/state",
-					NULL, ifp->name);
+	ifp->state = nb_op_update_pathf(NULL, IF_STATE_PATH, NULL, quote, ifp->name, quote);
 }
 
 /*
@@ -777,7 +794,7 @@ int if_set_index(struct interface *ifp, ifindex_t ifindex)
 
 	ifp->ifindex = ifindex;
 
-	if (if_notify_oper_changes)
+	if (ifp->state && if_notify_oper_changes)
 		nb_op_updatef(ifp->state, "if-index", "%d", ifp->ifindex);
 
 	if (ifp->ifindex != IFINDEX_INTERNAL) {
