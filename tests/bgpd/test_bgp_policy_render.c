@@ -15,6 +15,7 @@
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_filter.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_policy_clauses.h"
 #include "bgpd/bgp_policy_render.h"
 
@@ -358,6 +359,20 @@ static void read_prepend(struct lines *lines, const char *path, const void *valu
 }
 
 /* The AS path lists of the daemon, and those of the tree. */
+static void read_own_as(struct lines *lines, const char *path, const void *value)
+{
+	const struct bgp_policy_own_as *own_as = value;
+	const struct own_as_allowance *allowance = &own_as->grant->grant.allowance;
+
+	if (allowance->kind == OWN_AS_UNLIMITED)
+		line_add(lines, "%s/occurrences=unlimited", path);
+	else if (allowance->kind == OWN_AS_COUNT)
+		line_add(lines, "%s/occurrences=%u", path, allowance->number);
+	if (allowance->only_consecutive)
+		line_add(lines, "%s/only-consecutive=true", path);
+	read_as_number_list(lines, path, own_as->list);
+}
+
 static void read_as_path_lists(struct lines *lines)
 {
 	const struct policy_object *obj = NULL;
@@ -455,6 +470,7 @@ static const struct row_reader readers[] = {
 	{ "action/as-path/exclude", read_exclude },
 	{ "action/as-path/replace", read_replace },
 	{ "action/as-path/prepend", read_prepend },
+	{ "action/allow-own-as", read_own_as },
 	{ "action/evpn/gateway-ip", read_address },
 	{ "action/evpn/router-mac", read_mac },
 	{ "action/evpn/l2vni", read_label },
@@ -524,6 +540,96 @@ static const struct frr_yang_module_info bgp_schema = {
 	.nodes = { { .xpath = NULL } },
 };
 
+/* ---- a list of ASes that changes alone ---- */
+
+static bool changed_to(const char *policy)
+{
+	struct lyd_node *tree = NULL;
+	char text[1024];
+	bool ok;
+
+	snprintfrr(text, sizeof(text), "{\"frr-policy:policy\":{%s}}", policy);
+	if (lyd_parse_data_mem(ly_native_ctx, text, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_PRESENT, &tree) != LY_SUCCESS) {
+		printf("   %s\n", ly_errmsg(ly_native_ctx));
+		return false;
+	}
+	ok = render_commit(tree);
+	lyd_free_all(tree);
+	return ok;
+}
+
+/* What the policy P gives a route of the family. */
+static struct bgp_own_as_grant *given(enum policy_family family)
+{
+	static const char *const names[] = { "P" };
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, names, 1);
+	struct bgp_policy_object object = {};
+	const struct prefix prefix = { .family = AF_INET };
+	const struct policy_route route = {
+		.family = family,
+		.prefix = &prefix,
+		.match = &object,
+		.set = &object,
+		.ops = &bgp_policy_route_ops,
+	};
+	const bool accepts = policy_chain_apply(chain, &route, NULL);
+
+	policy_chain_release(chain);
+	return accepts ? object.own_as_grant : NULL;
+}
+
+static bool is_by(const struct bgp_own_as_grant *grant, const char *entry, const char *list)
+{
+	return strmatch(grant->by.policy, "P") && !entry == !grant->by.entry &&
+	       (!entry || strmatch(grant->by.entry, entry)) && !list == !grant->by.list &&
+	       (!list || strmatch(grant->by.list, list));
+}
+
+#define ASES(numbers) "\"as-number-list\":[{\"name\":\"ASES\",\"as-number\":[" numbers "]}]"
+#define NETS	      "\"prefix-list\":[{\"name\":\"NETS\"}]"
+#define GIVES                                                                                     \
+	"\"policy-statement\":[{\"name\":\"P\",\"entry\":[{\"name\":\"sites\","                   \
+	"\"from\":{\"family\":[\"ipv4-vpn\"]},\"action\":{\"type\":\"accept\",\"allow-own-as\":"  \
+	"{\"occurrences\":2,\"only-consecutive\":true,\"as-number-list\":\"ASES\"}}}],"           \
+	"\"default-action\":{\"type\":\"accept\",\"allow-own-as\":{\"occurrences\":\"unlimited\"}}}]"
+
+/*
+ * A path keeps what it was given while the list gets other ASes: the entry gives
+ * something else from then on, and no commit about something else changes that.
+ */
+static bool list_alone(void)
+{
+	struct bgp_own_as_grant *path, *now;
+	bool ok;
+
+	if (!changed_to(ASES("64500") "," GIVES))
+		return false;
+	path = bgp_own_as_grant_hold(given(POLICY_FAMILY_IPV4_VPN));
+	if (!path || !is_by(path, "sites", "ASES") || !policy_number_set_has(path->ases, 64500))
+		return false;
+	now = given(POLICY_FAMILY_IPV4_UNICAST);
+	ok = now && is_by(now, NULL, NULL) && !now->grant.names_ases &&
+	     now->grant.allowance.kind == OWN_AS_UNLIMITED;
+
+	ok = changed_to(ASES("64500,65001") "," GIVES) && ok;
+	now = given(POLICY_FAMILY_IPV4_VPN);
+	ok = ok && now && now != path && is_by(now, "sites", "ASES") &&
+	     now->grant.allowance.number == 2 && now->grant.allowance.only_consecutive &&
+	     policy_number_set_has(now->ases, 65001) &&
+	     !policy_number_set_has(path->ases, 65001) &&
+	     bgp_own_as_grant_find(path->number) == path;
+
+	ok = changed_to(ASES("64500,65001") "," NETS "," GIVES) && ok &&
+	     given(POLICY_FAMILY_IPV4_VPN) == now;
+
+	/* the policy goes, and the path has what it was given */
+	ok = render_commit(NULL) && ok && bgp_own_as_grants_count() == 1 &&
+	     is_by(path, "sites", "ASES") && policy_number_set_has(path->ases, 64500);
+	bgp_own_as_grant_release(path);
+	return ok && !bgp_own_as_grants_count();
+}
+
 int main(int argc, char **argv)
 {
 	enum policy_place places[POLICY_PLACE_END];
@@ -546,7 +652,9 @@ int main(int argc, char **argv)
 	hook_register(bgp_aspa_path_status, aspa_status);
 	program.runs = NULL;
 	render_cases(&program, "with rpki: ", "");
+	check("a list of ASes that changes alone", list_alone());
 	render_end();
+	bgp_own_as_grants_end();
 	check("no memory is left", !memory_is_left());
 	aspath_finish();
 	event_master_free(master);

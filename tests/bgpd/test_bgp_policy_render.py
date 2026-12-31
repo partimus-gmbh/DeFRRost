@@ -23,6 +23,7 @@ for what in (
     "with rpki: the policies of a case are those of the tree",
     "with rpki: nothing is left of a case that is taken away",
     "with rpki: every row is in a case",
+    "a list of ASes that changes alone",
     "no memory is left",
 ):
     TestBgpPolicyRender.okfail(what)

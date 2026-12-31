@@ -14,6 +14,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_community.h"
+#include "bgpd/bgp_own_as_grant.h"
 
 #include "tests/bgpd/test_bgp_policy_clauses.h"
 
@@ -76,7 +77,13 @@ static bool metric_is(const void *value, const struct prefix *prefix, const void
 	return obj->path.attr->med == *(const uint32_t *)value;
 }
 
-/* A number, a part of the attribute, the color beside it and the next hop. */
+/* what an entry allows, no more than its address is asked here */
+static struct bgp_own_as_grant allowed;
+
+/*
+ * A number, a part of the attribute, the color beside it, the next hop and what
+ * is allowed.
+ */
 static void all_set(const void *value, const struct prefix *prefix, void *object)
 {
 	struct bgp_policy_object *obj = object;
@@ -91,6 +98,7 @@ static void all_set(const void *value, const struct prefix *prefix, void *object
 	obj->next_hop_addresses = true;
 	obj->came_known = true;
 	obj->came.mp_nexthop_len = 7;
+	obj->own_as_grant = &allowed;
 }
 
 static const struct policy_condition_type metric = { .name = "metric", .holds = metric_is };
@@ -148,6 +156,7 @@ static bool called(bool accepts, enum kind kind)
 	       route.obj.came_known == accepts &&
 	       route.obj.came.mp_nexthop_len == (accepts ? 7 : 0)) ||
 	      fault("the next hop");
+	ok &= route.obj.own_as_grant == (accepts ? &allowed : NULL) || fault("what is allowed");
 	ok &= route.obj.path.attr == &route.working && route.obj.path.extra == &route.obj.extra;
 	/* the route in the table is asked for nothing */
 	text = community_str(bgp_attr_get_community(&route.stored), false);
