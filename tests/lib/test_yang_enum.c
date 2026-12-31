@@ -28,11 +28,15 @@ static const char test_module[] =
 	"  yang-version 1.1;\n"
 	"  namespace \"urn:frr:test-enum\";\n"
 	"  prefix te;\n"
+	"  feature on;\n"
+	"  feature off;\n"
 	"  typedef counted { type enumeration { enum zero; enum one; enum two; } }\n"
 	"  typedef valued {\n"
 	"    type enumeration { enum up { value 1; } enum down { value 2; } }\n"
 	"  }\n"
 	"  typedef partly { type enumeration { enum a { value 5; } enum b; } }\n"
+	"  typedef gated-off { type enumeration { enum a { value 5; } enum b { if-feature off; } } }\n"
+	"  typedef gated-on { type enumeration { enum a { value 5; } enum b { if-feature on; } } }\n"
 	"  typedef valued-again { type valued; }\n"
 	"  typedef valued-part { type valued { enum down; } }\n"
 	"  container c {\n"
@@ -59,6 +63,16 @@ static const char test_module[] =
 	"    leaf part-counted { type counted { enum one; } }\n"
 	"    leaf part-of-partly-valued { type partly { enum a; } }\n"
 	"    leaf part-of-partly-counted { type partly { enum b; } }\n"
+	"    leaf typedef-gated-off { type gated-off; }\n"
+	"    leaf typedef-gated-on { type gated-on; }\n"
+	"    leaf inline-gated-off {\n"
+	"      type enumeration { enum a { value 5; } enum b { if-feature off; } }\n"
+	"    }\n"
+	"    leaf inline-gated-on {\n"
+	"      type enumeration { enum a { value 5; } enum b { if-feature on; } }\n"
+	"    }\n"
+	"    leaf part-gated-off { type partly { enum a; enum b { if-feature off; } } }\n"
+	"    leaf part-gated-on { type partly { enum a; enum b { if-feature on; } } }\n"
 	"    leaf part-union { type union { type uint8; type valued { enum up; } } }\n"
 	"  }\n"
 	"  container scope-valued {\n"
@@ -227,10 +241,22 @@ static void check_models(void)
 	yang_terminate();
 }
 
+static bool load_test_module(void)
+{
+	const char *features[] = { "on", NULL };
+	struct ly_in *in = NULL;
+	bool ok;
+
+	ok = !ly_in_new_memory(test_module, &in) &&
+	     !lys_parse(ly_native_ctx, in, LYS_IN_YANG, features, NULL);
+	ly_in_free(in, 0);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	yang_init(true, false, false);
-	if (lys_parse_mem(ly_native_ctx, test_module, LYS_IN_YANG, NULL)) {
+	if (!load_test_module()) {
 		printf("cannot load the test module: %s\n", ly_errmsg(ly_native_ctx));
 		return 1;
 	}
@@ -250,6 +276,12 @@ int main(int argc, char **argv)
 	set("/frr-test-enum:c/part-of-partly-valued", "a");
 	set("/frr-test-enum:c/part-of-partly-counted", "b");
 	set("/frr-test-enum:c/part-union", "up");
+	set("/frr-test-enum:c/typedef-gated-off", "a");
+	set("/frr-test-enum:c/typedef-gated-on", "a");
+	set("/frr-test-enum:c/inline-gated-off", "a");
+	set("/frr-test-enum:c/inline-gated-on", "a");
+	set("/frr-test-enum:c/part-gated-off", "a");
+	set("/frr-test-enum:c/part-gated-on", "a");
 	set("/frr-test-enum:scope-valued/scoped", "x");
 	set("/frr-test-enum:scope-counted/scoped", "x");
 	set("/frr-test-enum:twin-counted/mode", "on");
@@ -295,6 +327,19 @@ int main(int argc, char **argv)
 	      get("/frr-test-enum:scope-valued/scoped"), 7);
 	refused("get: the same without values is refused", get,
 		"/frr-test-enum:scope-counted/scoped");
+	/* an enum of a feature that is off is none of the type */
+	value("get: a typedef whose enum without a value is off gives the value",
+	      get("/frr-test-enum:c/typedef-gated-off"), 5);
+	refused("get: a typedef whose enum without a value is on is refused", get,
+		"/frr-test-enum:c/typedef-gated-on");
+	value("get: an inline type whose enum without a value is off gives the value",
+	      get("/frr-test-enum:c/inline-gated-off"), 5);
+	refused("get: an inline type whose enum without a value is on is refused", get,
+		"/frr-test-enum:c/inline-gated-on");
+	value("get: a part whose enum without a value is off gives the value",
+	      get("/frr-test-enum:c/part-gated-off"), 5);
+	refused("get: a part whose enum without a value is on is refused", get,
+		"/frr-test-enum:c/part-gated-on");
 	value("default: a part of a typedef with values gives the value",
 	      get_default("/frr-test-enum:c/part-valued"), 2);
 
