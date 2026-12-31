@@ -208,6 +208,15 @@ static bool vown_goes_on(const struct vown *u, const struct vown_elect *e)
 	return true;
 }
 
+/*
+ * Whatever vrrpd ran before this zebra is known. Without a session that takes a while, but one
+ * that ends waits for none: nobody connects to it any more
+ */
+static bool vown_vrrpd_known(const struct vown *u)
+{
+	return u->session || u->absent || (u->ends && VOWN_RULE(THE_END_WAITS_FOR_NO_VRRPD));
+}
+
 /* The furthest from held of the devices of a run */
 static enum vown_shut vown_run_shut(const struct vown *u, const struct vown_elect *e)
 {
@@ -528,7 +537,7 @@ static void vown_drive(struct vown *u, struct vown_dev *d, struct vown_out *out)
 	if (goal != VOWN_LEAVES)
 		d->leaves = false;
 	else if (vown_shut(d) != VOWN_IS_OPEN && !o[VOWN_ADDR].shown && !o[VOWN_ENTRY].shown &&
-		 (u->session || u->absent || !VOWN_RULE(LEAVES_WHEN_VRRPD_KNOWS)))
+		 (vown_vrrpd_known(u) || !VOWN_RULE(LEAVES_WHEN_VRRPD_KNOWS)))
 		d->leaves = true;
 	if (!VOWN_RULE(LEAVES_BEHIND_THE_RUN) && goal == VOWN_LEAVES)
 		d->leaves = true;
@@ -901,7 +910,7 @@ static void vown_words(struct vown *u, struct vown_elect *e, struct vown_out *ou
 static bool vown_to_delete(const struct vown *u, const struct vown_dev *d)
 {
 	return u->config && !vown_wanted(u, d) &&
-	       (d->there ? d->made && (u->session || u->absent) : d->obj[VOWN_LINK].shown == 1);
+	       (d->there ? d->made && vown_vrrpd_known(u) : d->obj[VOWN_LINK].shown == 1);
 }
 
 /* Whether zebra may end: vrrpd runs nothing any longer, and each device is closed */
