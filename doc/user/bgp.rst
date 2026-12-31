@@ -1778,14 +1778,14 @@ A policy asks for communities with ``from community`` and changes them with ``ac
 community``: :ref:`policy-match` and :ref:`policy-change-communities`. The policy here
 prefers what a customer marks as his backup less, and marks all that he sends::
 
-   /configure policy community-list "BACKUP" community 64501 80
+   /configure policy community-list "BACKUP" community 64501:80
    /configure policy policy-statement "FROM-64501"
    entry "backup" from community list "BACKUP"
    entry "backup" from community match any-member
    entry "backup" action type next-entry
    entry "backup" action local-preference set 80
    entry "all" action type accept
-   entry "all" action community add community 64500 100
+   entry "all" action community add community 64500:100
    /configure vrf "default" bgp neighbor 198.51.100.2 address-family ipv4-unicast import-policy ["FROM-64501"]
    commit
 
