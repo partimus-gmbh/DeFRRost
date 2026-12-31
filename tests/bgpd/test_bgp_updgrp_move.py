@@ -21,5 +21,12 @@ for case in [
     "one neighbor, the table not announced yet",
     "two neighbors, the table not announced yet",
     "two neighbors, the table not announced yet, the condition becomes met",
+    "nothing again, one neighbor, the condition was met",
+    "nothing again, one neighbor, it becomes met",
+    "nothing again, two neighbors, the condition was met",
+    "nothing again, two neighbors, it becomes met",
+    "one of two neighbors asks for all again",
+    "both neighbors ask for all again",
+    "one of two neighbors asks for all again and moves",
 ]:
     TestBgpUpdgrpMove.okfail("update group move, %s" % case)

@@ -14,6 +14,9 @@
  * neighbor is a table that is filled from the octets of the packets its group
  * packs: it has to be what the RIB and the policies say, and the packets have to
  * name a route once for what was queued and not at all for what was sent.
+ *
+ * And what is sent as it was sent before: nothing, unless a neighbor asks for all
+ * routes again. Then it has each one once, and only this neighbor.
  */
 
 #include <zebra.h>
@@ -440,6 +443,102 @@ static bool flips_while_coalescing(size_t count, bool met)
 	return ok & tables_right(count, !met);
 }
 
+/* Every route is announced as it is, which changes nothing. */
+static void announced_as_they_are(void)
+{
+	for (size_t i = 0; i < ROUTES; i++)
+		if (bgp_dest_selected(routes[i].dest))
+			group_announce_route(bgp, AFI_IP, SAFI_UNICAST, routes[i].dest,
+					     bgp_dest_selected(routes[i].dest));
+}
+
+/* The packets named each route that was sent due[neighbor] times. */
+static bool named_right(size_t count, const unsigned int due[NEIGHBORS], const char *when)
+{
+	bool ok = true;
+
+	for (size_t i = 0; i < count; i++)
+		for (size_t route = 0; route < ROUTES; route++) {
+			unsigned int wanted = neighbors[i].metric[route] ? due[i] : 0;
+
+			if (neighbors[i].named[route] == wanted)
+				continue;
+			ok = false;
+			printf("  %s: neighbor %zu, route %zu named %u times, not %u\n", when, i,
+			       route, neighbors[i].named[route], wanted);
+		}
+	counts_from_0();
+	return ok;
+}
+
+static const unsigned int none[NEIGHBORS] = {};
+
+/* Behind a flip of the condition, and behind a scan that finds it as it was. */
+static bool nothing_again(size_t count, bool met)
+{
+	bool ok;
+
+	begin(count, met);
+	table_sent(count);
+	scan();
+	announced_as_they_are();
+	send_all(count);
+	ok = named_right(count, none, "a scan without a flip");
+	condition_becomes(!met);
+	scan();
+	send_all(count);
+	counts_from_0();
+	announced_as_they_are();
+	send_all(count);
+	ok &= named_right(count, none, "behind the flip");
+	scan();
+	send_all(count);
+	return ok & named_right(count, none, "a scan behind the flip");
+}
+
+/* The first asking neighbors ask for all routes again (ROUTE-REFRESH). */
+static bool asked_for_again(size_t asking)
+{
+	const unsigned int due[NEIGHBORS] = { 1, asking == NEIGHBORS };
+	bool ok;
+
+	begin(NEIGHBORS, true);
+	table_sent(NEIGHBORS);
+	for (size_t i = 0; i < asking; i++)
+		bgp_announce_route(neighbors[i].peer, AFI_IP, SAFI_UNICAST, true);
+	announced_as_they_are();
+	send_all(NEIGHBORS);
+	ok = named_right(NEIGHBORS, none, "before the announcement");
+	run_for(BGP_ANNOUNCE_ROUTE_DELAY_MS + 100);
+	send_all(NEIGHBORS);
+	ok &= named_right(NEIGHBORS, due, "the announcement");
+	announced_as_they_are();
+	send_all(NEIGHBORS);
+	return ok & named_right(NEIGHBORS, none, "behind the announcement");
+}
+
+/*
+ * The one that asks moves before its announcement, which stays its own: the group
+ * it leaves is not asked for anything.
+ */
+static bool asks_and_moves(void)
+{
+	const unsigned int due[NEIGHBORS] = { 1, 0 };
+	bool ok;
+
+	begin(NEIGHBORS, true);
+	table_sent(NEIGHBORS);
+	bgp_announce_route(neighbors[0].peer, AFI_IP, SAFI_UNICAST, true);
+	UNSET_FLAG(neighbors[0].peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SEND_COMMUNITY);
+	update_group_adjust_peer(neighbors[0].paf);
+	run_for(BGP_ANNOUNCE_ROUTE_DELAY_MS + 100);
+	send_all(NEIGHBORS);
+	ok = named_right(NEIGHBORS, due, "the announcement");
+	announced_as_they_are();
+	send_all(NEIGHBORS);
+	return ok & named_right(NEIGHBORS, none, "behind the announcement");
+}
+
 static void start(void)
 {
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
@@ -511,6 +610,13 @@ int main(int argc, char **argv)
 	result("two neighbors, the table not announced yet, the condition becomes met",
 	       flips_while_coalescing(2, false));
 
+	result("nothing again, one neighbor, the condition was met", nothing_again(1, true));
+	result("nothing again, one neighbor, it becomes met", nothing_again(1, false));
+	result("nothing again, two neighbors, the condition was met", nothing_again(2, true));
+	result("nothing again, two neighbors, it becomes met", nothing_again(2, false));
+	result("one of two neighbors asks for all again", asked_for_again(1));
+	result("both neighbors ask for all again", asked_for_again(2));
+	result("one of two neighbors asks for all again and moves", asks_and_moves());
 
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		update_group_remove_peer_afs(neighbors[i].peer);
