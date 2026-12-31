@@ -49,6 +49,7 @@ from mh_devices_common import (  # noqa: E402
 from mh_df_common import role  # noqa: E402
 from mh_host_common import (  # noqa: E402
     HOST_BOND,
+    Turns,
     bond,
     flows_to_host,
     once_opened,
@@ -365,7 +366,8 @@ def test_lacp_takes_longer_than_the_election(mode, leaf, record_property):
         leaf.cmd_raises("ip link set %s down" % member(leaf))
         hm.cmd_raises("ip link set hm-eth1 nomaster")
         hm.cmd_raises("ip link set hm-eth1 up")
-        to, back = traffic(22, _late, ["leaf1"], back=True)
+        with Turns() as turns:
+            to, back = traffic(22, _late, ["leaf1"], back=True)
     finally:
         PREFERENCE.update(leaf1=50000)
         entry_mode("leaf1", "all-active")
@@ -375,7 +377,7 @@ def test_lacp_takes_longer_than_the_election(mode, leaf, record_property):
         leaf.cmd_raises("ip link set %s up" % member(leaf))
     record_property("from the host, to it", "%s, %s" % (to, back))
     topotest.logger.info("NUMBERS from the host, to it: %s, %s", to, back)
-    assert once_opened(back["broadcast"]), back
+    assert once_opened(back["broadcast"], turns), back
     assert to["broadcast"]["twice"] == 0, to
 
 
@@ -398,7 +400,8 @@ def test_how_long_an_election_is_dark(mode, leaf, ac_df, record_property):
             leaf.cmd_raises("ip link set %s up" % member(leaf))
             leaf2_serves()
 
-        to, back = traffic(15, _returns, ["leaf1"], back=True)
+        with Turns() as turns:
+            to, back = traffic(15, _returns, ["leaf1"], back=True)
     finally:
         PREFERENCE.update(leaf1=50000)
         for name in ES_LEAVES:
@@ -409,7 +412,7 @@ def test_how_long_an_election_is_dark(mode, leaf, ac_df, record_property):
     # every second frame is a broadcast
     assert 2 * back["broadcast"]["lost"] < DARK_MS, back
     if ac_df:
-        assert once_opened(back["broadcast"]), back
+        assert once_opened(back["broadcast"], turns), back
     else:
         assert back["broadcast"]["twice"] == 0, back
 
