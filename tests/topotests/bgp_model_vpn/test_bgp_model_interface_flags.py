@@ -16,7 +16,7 @@ interface per name in all VRFs, and the list is keyed by the name alone).
 Topology ifflags/: r1 (AS 65001), r2 (AS 65002, on r1-eth0) and r3 (AS
 65003, on r1-eth1) run bgpd --model, r2 and r3 with IPv4 VPN sessions to
 r1. r3 announces the VPN route 10.3.1.0/24, RD 65003:1, label 3333, from
-its vrf origin1. r1 sends it on to r2 with a next hop of its own (eBGP).
+its vrf origin1. r1 sends it on to r2 with r3's next hop, whose label it is.
 
 What shows where:
 - bgpd's flags of an interface: the lines of the classic commands in
@@ -101,14 +101,15 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def vpn_neighbor(address, asn):
-    "A neighbor of r1 in IPv4 VPN only."
+def vpn_neighbor(address, asn, **leaves):
+    "A neighbor of r1 in IPv4 VPN only, with these leaves (by their YANG names)."
+    vpn = {name.replace("_", "-"): value for name, value in leaves.items()}
     return {
         "address": address,
         "remote-as": asn,
         "address-family": {
             "ipv4-unicast": {"admin-state": "disable"},
-            "ipv4-vpn": {"admin-state": "enable"},
+            "ipv4-vpn": {"admin-state": "enable", **vpn},
         },
     }
 
@@ -118,7 +119,10 @@ INSTANCE = {
     "router-id": "10.255.0.1",
     "ebgp-requires-policy": False,
     "neighbor-defaults": {"timers": {"connect-retry": 1}},
-    "neighbor": [vpn_neighbor(R2, 65002), vpn_neighbor(R3, 65003)],
+    "neighbor": [
+        vpn_neighbor(R2, 65002, send_unchanged={"next-hop": True}),
+        vpn_neighbor(R3, 65003),
+    ],
 }
 
 
