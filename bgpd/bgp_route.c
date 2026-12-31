@@ -466,6 +466,7 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 
 	/* it ended when the path left its table */
 	assert(!e->damp_info);
+	bgp_own_as_extra_end(e);
 	if (e->vrfleak && e->vrfleak->parent) {
 		struct bgp_path_info *bpi =
 			(struct bgp_path_info *)e->vrfleak->parent;
@@ -17909,6 +17910,8 @@ static struct shown_route *adj_in_shown_routes(struct peer *peer, struct bgp_des
 			bgp_path_info_copy_for_eval(&route->path, pi, ain->attr);
 			if (pi->extra)
 				route->extra = *pi->extra;
+			/* what a receipt kept is the received path's own */
+			route->extra.own_as_grant = 0;
 		} else {
 			bgp_path_info_attr_init(&route->path, ain->attr);
 			route->path.peer = peer;

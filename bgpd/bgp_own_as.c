@@ -13,6 +13,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_own_as_grant.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -204,20 +205,18 @@ const struct bgp_rmap *bgp_peer_own_as_policy(const struct peer *peer, afi_t afi
 	return &peer->allowas_in_rmap[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)];
 }
 
-/*
- * Whether the policies beside the setting accept the route, with the path that
- * the neighbor sent. Without one none is accepted.
- */
-static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struct bgp_dest *dest,
-				struct attr *attr, bool prepended, struct bgp_labels *labels)
+/* What the policies beside the setting say of the route, with the path that the neighbor sent. */
+static struct own_as_answer policies_answer(struct peer *peer, afi_t afi, safi_t safi,
+					    struct bgp_dest *dest, struct attr *attr,
+					    bool prepended, struct bgp_labels *labels)
 {
 	const struct policy_chain *chain = bgp_rmap_chain(bgp_peer_own_as_policy(peer, afi, safi));
 	struct aspath *sent = NULL;
+	struct own_as_answer answer;
 	struct attr asked;
-	bool permits;
 
 	if (!chain)
-		return false;
+		return own_as_answer_of(false, NULL);
 	if (prepended) {
 		/* a stored attribute: the copy borrows its path */
 		bgp_attr_working_copy(&asked, attr);
@@ -225,9 +224,8 @@ static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struc
 		attr = &asked;
 	}
 	/* the policy is asked in the family that the route came in */
-	permits = bgp_policy_ask_own_as(chain, afi, bgp_peer_rx_safi(peer, afi, safi), peer, dest,
-					labels, NULL, attr)
-			  .kind != OWN_AS_ANSWER_DENIED;
+	answer = bgp_policy_ask_own_as(chain, afi, bgp_peer_rx_safi(peer, afi, safi), peer, dest,
+				       labels, NULL, attr);
 	if (prepended) {
 		bgp_attr_working_copy_drop(&asked);
 		aspath_unintern(&sent);
@@ -235,8 +233,8 @@ static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struc
 	if (BGP_DEBUG(update, UPDATE_IN))
 		zlog_debug("%s: allow-own-as-policy %s for %pFX from peer %s: %s", __func__,
 			   chain->text, bgp_dest_get_prefix(dest), peer->host,
-			   permits ? "accept" : "reject");
-	return permits;
+			   answer.kind != OWN_AS_ANSWER_DENIED ? "accept" : "reject");
+	return answer;
 }
 
 static struct own_as_receiver own_as_receiver_of(const struct peer *peer)
@@ -266,21 +264,41 @@ bool bgp_own_as_prepend(const struct peer *peer, struct attr *attr)
 
 struct own_as_answer bgp_own_as_kept(const struct bgp_path_info *received)
 {
-	return own_as_answer_of(true, NULL);
+	const struct bgp_own_as_grant *grant;
+
+	if (CHECK_FLAG(received->flags, BGP_PATH_OWN_AS_DENIED))
+		return own_as_answer_of(false, NULL);
+	grant = received->extra ? bgp_own_as_grant_find(received->extra->own_as_grant) : NULL;
+	return own_as_answer_of(true, grant ? &grant->grant : NULL);
 }
 
 void bgp_own_as_extra_end(struct bgp_path_info_extra *extra)
 {
+	bgp_own_as_grant_release(bgp_own_as_grant_find(extra->own_as_grant));
+	extra->own_as_grant = 0;
+}
+
+static void note_write(struct bgp_path_info *path, uint32_t flag, bool set)
+{
+	if (set)
+		bgp_path_info_note_set(path, flag);
+	else
+		bgp_path_info_note_unset(path, flag);
 }
 
 void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, afi_t afi,
 			 safi_t safi, bool prepended, const struct own_as_answer *answer)
 {
+	/* held before the one of the last receipt goes: it can be the same */
+	struct bgp_own_as_grant *grant = bgp_own_as_grant_hold(bgp_own_as_grant_of(answer->grant));
+
 	path->own_as_version = bgp_peer_own_as(peer, afi, safi)->version;
-	if (prepended)
-		bgp_path_info_note_set(path, BGP_PATH_OWN_AS_IN_FRONT);
-	else
-		bgp_path_info_note_unset(path, BGP_PATH_OWN_AS_IN_FRONT);
+	note_write(path, BGP_PATH_OWN_AS_IN_FRONT, prepended);
+	note_write(path, BGP_PATH_OWN_AS_DENIED, answer->kind == OWN_AS_ANSWER_DENIED);
+	if (path->extra)
+		bgp_own_as_extra_end(path->extra);
+	if (grant)
+		bgp_path_info_extra_get(path)->own_as_grant = grant->number;
 }
 
 /* The path of received, and whether receipt has put an AS in front of it */
@@ -306,7 +324,7 @@ struct aspath *bgp_own_as_path_behind(const struct bgp_path_info *path)
 
 static enum own_as_receipt route_receipt(struct peer *peer, afi_t afi, safi_t safi,
 					 struct bgp_dest *dest, struct attr *attr, bool prepended,
-					 struct bgp_labels *labels)
+					 struct bgp_labels *labels, struct own_as_answer *answer)
 {
 	const struct own_as_path path = { .aspath = attr->aspath, .prepended = prepended };
 	const struct own_as_allowance *allowance = &bgp_peer_own_as(peer, afi, safi)->allowance;
@@ -317,12 +335,13 @@ static enum own_as_receipt route_receipt(struct peer *peer, afi_t afi, safi_t sa
 				 bgp_peer_own_as_policy(peer, afi, safi)->name
 					 ? OWN_AS_GATE_UNASKED
 					 : OWN_AS_GATE_PERMITS);
+	*answer = own_as_answer_of(true, NULL);
 	if (receipt != OWN_AS_ASK_GATE)
 		return receipt;
+	*answer = policies_answer(peer, afi, safi, dest, attr, prepended, labels);
 	return own_as_receipt(&path, &receiver, allowance,
-			      own_as_gate_permits(peer, afi, safi, dest, attr, prepended, labels)
-				      ? OWN_AS_GATE_PERMITS
-				      : OWN_AS_GATE_DENIES);
+			      answer->kind == OWN_AS_ANSWER_DENIED ? OWN_AS_GATE_DENIES
+								   : OWN_AS_GATE_PERMITS);
 }
 
 enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
@@ -331,16 +350,17 @@ enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi
 				       const struct bgp_route_evpn *overlay,
 				       struct own_as_answer *answer)
 {
-	*answer = own_as_answer_of(true, NULL);
-	return route_receipt(peer, afi, safi, dest, attr, false, labels);
+	return route_receipt(peer, afi, safi, dest, attr, false, labels, answer);
 }
 
 enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
 					      const struct bgp_path_info *received)
 {
+	struct own_as_answer unread;
+
 	return route_receipt(peer, afi, safi, received->net, received->attr,
 			     stored_path(received).prepended,
-			     received->extra ? received->extra->labels : NULL);
+			     received->extra ? received->extra->labels : NULL, &unread);
 }
 
 static uint32_t own_as_version_next(uint32_t last)

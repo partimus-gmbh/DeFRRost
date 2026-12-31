@@ -47,6 +47,8 @@ void bgp_policy_object_over(struct bgp_policy_object *obj, struct bgp_dest *dest
 		obj->path.nexthop = source->nexthop;
 		if (source->extra) {
 			obj->extra = *source->extra;
+			/* what a receipt kept is the path's own */
+			obj->extra.own_as_grant = 0;
 			evpn = source->extra->evpn;
 		}
 	}
