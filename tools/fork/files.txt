@@ -339,6 +339,8 @@ mgmtd/mgmt_mdcli.h
 mgmtd/mgmt_mdcli_load.c
 mgmtd/mgmt_mdcli_path.c
 mgmtd/mgmt_mdcli_show.c
+mgmtd/mgmt_mdcli_word.c
+mgmtd/mgmt_mdcli_word.h
 mgmtd/mgmt_owner.c
 mgmtd/mgmt_owner.h
 mgmtd/mgmt_policy.c
