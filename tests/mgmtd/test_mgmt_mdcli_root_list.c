@@ -325,9 +325,17 @@ static void both_quotes(void)
 	check("quotes: a leaf-list that has a value with both is not replaced",
 	      run("/configure entry red tag [ x ]", CMD_WARNING, NO_PATH("tag")) &&
 		      count(RLM_ENTRY("red") "/tag") == 1);
-	check("quotes: a leaf-list that has a value with both is deleted as a whole",
-	      run("delete /configure entry red tag", CMD_SUCCESS, NULL) &&
-		      count(RLM_ENTRY("red") "/tag") == 0);
+	check("quotes: a leaf-list that has a value with both is not deleted as a whole",
+	      run("delete /configure entry red tag", CMD_WARNING, NO_PATH("tag")) &&
+		      count(RLM_ENTRY("red") "/tag") == 1);
+	config("{\"frr-test-mixed:entry\":[{\"name\":\"red\",\"tag\":"
+	       "[\"a'b\\\"c\",\"x\",\"d'e\\\"f\",\"y\"]},{\"name\":\"blue\",\"tag\":[\"x\"]}]}");
+	check("quotes: nor one that has several among others, none of them goes",
+	      run("delete /configure entry red tag", CMD_WARNING, NO_PATH("tag")) &&
+		      count(RLM_ENTRY("red") "/tag") == 4);
+	check("quotes: the entry with such a leaf-list is deleted, the others stay",
+	      run("delete /configure entry red", CMD_SUCCESS, NULL) && count(RLM_ENTRIES) == 1 &&
+		      count(RLM_ENTRY("blue") "/tag") == 1);
 	config(THREE);
 	check("quotes: leave the global mode", run("quit-config", CMD_SUCCESS, NULL));
 	vty->mgmt_session_id = 0;
