@@ -36,21 +36,19 @@ extern void __wrap_own_as_setting_changed(struct own_as_setting *setting,
 					  struct own_as_versions *versions);
 extern void __real_own_as_setting_changed(struct own_as_setting *setting,
 					  struct own_as_versions *versions);
-extern enum own_as_receipt __wrap_bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
-						     struct bgp_dest *dest, struct attr *attr,
-						     struct bgp_labels *labels);
-extern enum own_as_receipt __real_bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
-						     struct bgp_dest *dest, struct attr *attr,
-						     struct bgp_labels *labels);
+extern enum own_as_receipt __wrap_bgp_own_as_stored_receipt(struct peer *peer, afi_t afi,
+							    safi_t safi,
+							    const struct bgp_path_info *received);
+extern enum own_as_receipt __real_bgp_own_as_stored_receipt(struct peer *peer, afi_t afi,
+							    safi_t safi,
+							    const struct bgp_path_info *received);
 extern bool __wrap_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					       const struct attr *attr, uint32_t version);
+					       const struct bgp_path_info *received);
 extern bool __real_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					       const struct attr *attr, uint32_t version);
+					       const struct bgp_path_info *received);
 extern enum own_as_ask __wrap_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-						     struct bgp_dest *dest, struct attr *attr,
-						     struct bgp_labels *labels, uint32_t version);
+						     const struct bgp_path_info *received);
 extern enum own_as_ask __real_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-						     struct bgp_dest *dest, struct attr *attr,
-						     struct bgp_labels *labels, uint32_t version);
+						     const struct bgp_path_info *received);
 
 #endif /* _TEST_BGP_VPN_OWN_AS_H */

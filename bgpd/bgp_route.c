@@ -7164,8 +7164,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 * have been kept from it: receipt accepts the route, so they
 		 * are asked again, also where it is as it was
 		 */
-		bool held_back = bgp_own_as_may_be_held_back(peer, afi, safi, pi->attr,
-							     pi->own_as_version);
+		bool held_back = bgp_own_as_may_be_held_back(peer, afi, safi, pi);
 
 		pi->own_as_version = peer->own_as[afi][safi].version;
 

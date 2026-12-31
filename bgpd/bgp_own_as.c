@@ -219,6 +219,13 @@ enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi
 				      : OWN_AS_GATE_DENIES);
 }
 
+enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
+					      const struct bgp_path_info *received)
+{
+	return bgp_own_as_receipt(peer, afi, safi, received->net, received->attr,
+				  received->extra ? received->extra->labels : NULL);
+}
+
 static uint32_t own_as_version_next(uint32_t last)
 {
 	return last == OWN_AS_VERSION_NONE || last >= OWN_AS_VERSION_MAX ? OWN_AS_VERSION_NONE
@@ -280,17 +287,16 @@ static enum own_as_receipt own_as_receipt_without(const struct peer *peer, const
 }
 
 bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-				 const struct attr *attr, uint32_t version)
+				 const struct bgp_path_info *received)
 {
-	return !own_as_judged(&peer->own_as[afi][safi], version) &&
-	       own_as_receipt_without(peer, attr) != OWN_AS_ACCEPTED;
+	return !own_as_judged(&peer->own_as[afi][safi], received->own_as_version) &&
+	       own_as_receipt_without(peer, received->attr) != OWN_AS_ACCEPTED;
 }
 
 enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-				       struct bgp_dest *dest, struct attr *attr,
-				       struct bgp_labels *labels, uint32_t version)
+				       const struct bgp_path_info *received)
 {
-	return own_as_change_asks(&peer->own_as[afi][safi], version,
-				  bgp_own_as_receipt(peer, afi, safi, dest, attr, labels),
-				  own_as_receipt_without(peer, attr));
+	return own_as_change_asks(&peer->own_as[afi][safi], received->own_as_version,
+				  bgp_own_as_stored_receipt(peer, afi, safi, received),
+				  own_as_receipt_without(peer, received->attr));
 }

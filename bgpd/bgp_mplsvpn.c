@@ -2956,9 +2956,7 @@ static bool vpn_path_passes_receipt(const struct vpn_path_origin *origin)
 		return false;
 	if (own_as_judged(vpn_path_own_as(origin), received->own_as_version))
 		return true;
-	return bgp_own_as_receipt(origin->peer, origin->afi, origin->safi, received->net,
-				  received->attr,
-				  received->extra ? received->extra->labels : NULL) ==
+	return bgp_own_as_stored_receipt(origin->peer, origin->afi, origin->safi, received) ==
 	       OWN_AS_ACCEPTED;
 }
 
@@ -4006,10 +4004,7 @@ static void own_as_ask(struct bgp_path_info *path_vpn, const struct vpn_path_ori
 	/* the reap of an EVPN route takes its copy along */
 	if (!received)
 		return;
-	switch (bgp_own_as_change_asks(origin->peer, origin->afi, origin->safi, received->net,
-				       received->attr,
-				       received->extra ? received->extra->labels : NULL,
-				       received->own_as_version)) {
+	switch (bgp_own_as_change_asks(origin->peer, origin->afi, origin->safi, received)) {
 	case OWN_AS_ASK_NOBODY:
 		vrf_import_pass(path_vpn, VRF_IMPORT_OUT, NULL);
 		break;

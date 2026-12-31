@@ -191,8 +191,6 @@ static enum fault fault;
 
 /* the setting in front of the write */
 static struct own_as_allowance allowance_before;
-/* a neighbor sends a route, and receipt asks for it */
-static bool sending;
 
 void __wrap_vpn_leak_allowance_changed(struct peer *peer, afi_t afi, safi_t safi)
 {
@@ -218,29 +216,27 @@ void __wrap_own_as_setting_changed(struct own_as_setting *setting, struct own_as
 		__real_own_as_setting_changed(setting, versions);
 }
 
-enum own_as_receipt __wrap_bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
-					      struct bgp_dest *dest, struct attr *attr,
-					      struct bgp_labels *labels)
+enum own_as_receipt __wrap_bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
+						     const struct bgp_path_info *received)
 {
-	if (!sending && fault == IMPORT_ASKS_THE_VRF_ALONE)
+	if (fault == IMPORT_ASKS_THE_VRF_ALONE)
 		return OWN_AS_ACCEPTED;
-	return __real_bgp_own_as_receipt(peer, afi, safi, dest, attr, labels);
+	return __real_bgp_own_as_stored_receipt(peer, afi, safi, received);
 }
 
 bool __wrap_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					const struct attr *attr, uint32_t version)
+					const struct bgp_path_info *received)
 {
 	return fault != DUPLICATE_LEFT_ALONE &&
-	       __real_bgp_own_as_may_be_held_back(peer, afi, safi, attr, version);
+	       __real_bgp_own_as_may_be_held_back(peer, afi, safi, received);
 }
 
 enum own_as_ask __wrap_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-					      struct bgp_dest *dest, struct attr *attr,
-					      struct bgp_labels *labels, uint32_t version)
+					      const struct bgp_path_info *received)
 {
 	if (fault == WALK_ASKS_THE_VRFS_ALONE)
 		return OWN_AS_ASK_IN_PATH;
-	return __real_bgp_own_as_change_asks(peer, afi, safi, dest, attr, labels, version);
+	return __real_bgp_own_as_change_asks(peer, afi, safi, received);
 }
 
 static void check(bool ok, const char *what)
@@ -523,11 +519,9 @@ static void send_route(size_t s, size_t path)
 	}
 	bgp_attr_section_begin(&section, &attr);
 	label_of(s, &label);
-	sending = true;
 	bgp_update(from->peer, &prefix, 0, &attr, from->afi, from->safi, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn ? 1 : 0, 0, NULL,
 		   NULL);
-	sending = false;
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 

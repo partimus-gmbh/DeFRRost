@@ -25,6 +25,7 @@ struct aspath;
 struct attr;
 struct bgp_dest;
 struct bgp_labels;
+struct bgp_path_info;
 struct peer;
 
 #ifdef __cplusplus
@@ -120,8 +121,8 @@ extern enum own_as_receipt own_as_receipt(const struct aspath *aspath,
 					  enum own_as_gate gate);
 
 /*
- * The same for attr as a route of peer to dest, with the setting it has now.
- * Runs the route-map of the setting where that decides, on a copy.
+ * The same for attr as a route that peer sends to dest, with the setting it has
+ * now. Asks the policies beside the setting where they decide, for a copy.
  */
 extern enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
 					      struct bgp_dest *dest, struct attr *attr,
@@ -178,16 +179,17 @@ enum own_as_ask {
 extern enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
 					  enum own_as_receipt receipt, enum own_as_receipt without);
 /*
- * A stored route with attr whose version is not the one of peer's setting: a
- * change may have kept it from the VRFs since. The same route again is then a
- * new one for them.
+ * The questions about received, a stored route that peer has sent in the family:
+ * bgp_own_as_receipt() with the setting of now, own_as_change_asks(), and
+ * whether a change may have kept it from the VRFs since it was judged, so that
+ * the same route again is a new one for them.
  */
-extern bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					const struct attr *attr, uint32_t version);
-/* own_as_change_asks() for attr as a stored route of peer to dest */
+extern enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
+						     const struct bgp_path_info *received);
 extern enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-					      struct bgp_dest *dest, struct attr *attr,
-					      struct bgp_labels *labels, uint32_t version);
+					      const struct bgp_path_info *received);
+extern bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
+					const struct bgp_path_info *received);
 
 #ifdef __cplusplus
 }
