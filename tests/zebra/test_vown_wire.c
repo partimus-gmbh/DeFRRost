@@ -677,6 +677,41 @@ static void no_file_can_be_written(void)
 	result("which it is as soon as it can be", rest_until(moved_and_serves, 12000));
 }
 
+/* The next zebra has the gateway, and does not know on which parent it is */
+static void parent_unknown(void)
+{
+	const struct zvown_want unplaced = {
+		.name = "gw",
+		.want = { .vrid = 1, .n = 2, .leg = { { .mac = mac_a }, { .mac = mac_b } } },
+	};
+	struct zvown_want *wants = NULL;
+
+	(void)begin();
+	macvlan_new(OTHER, SVI, mac_b, true);
+	zebra_again(false);
+	zvown_start();
+	*darr_append(wants) = unplaced;
+	zvown_unplaced(wants);
+	zvown_configured();
+	zvown_session();
+	result("what a gateway without a parent has had stays closed",
+	       rest() && closed(DEV, "10.0.0.1/24") && !n_run && !kdev[OTHER].reasons);
+	gateway();
+	result("and serves once the parent is known", master() && serves(DEV, "10.0.0.1/24"));
+	zebra_again(false);
+	zvown_start();
+	zvown_unplaced(wants);
+	zvown_configured();
+	(void)rest();
+	zvown_unplaced(NULL);
+	zvown_configured();
+	zvown_session();
+	result("without the gateway it is let go of",
+	       rest() && !kdev[DEV].reasons && nothing_left(SVI, 1) && no_file(SVI));
+	macvlan_gone(OTHER);
+	darr_free(wants);
+}
+
 /* The ifindex of a gateway's device is another macvlan's of the same parent */
 static void ifindex_again(void)
 {
@@ -1958,6 +1993,7 @@ int main(int argc, char **argv)
 	refusals();
 	other_mac();
 	start_again();
+	parent_unknown();
 	no_file_can_be_written();
 	ifindex_again();
 	whose_address();
