@@ -119,8 +119,6 @@
 
 #include "test_evpn_said.h"
 
-#include "tests/helpers/c/fork_alone.h"
-
 #define RED_ID	   10
 #define BLUE_ID	   20
 #define L2VNI	   100
@@ -3952,7 +3950,7 @@ static void segment_forced_end_case(void)
 	given("a segment with nodes that say single-active",
 	      es && es->ead_es_cnt && es->single_active_cnt);
 	fflush(NULL);
-	child = fork_alone();
+	child = model_process_fork();
 	given("a child", child >= 0);
 	if (!child) {
 		bm->terminating = true;
