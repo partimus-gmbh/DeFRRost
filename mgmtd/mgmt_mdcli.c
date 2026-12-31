@@ -628,9 +628,18 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 		/* every instance: a leaf-list without a value is all of it */
 		if (candidate->dnode && !lyd_find_xpath(candidate->dnode, xpath, &set)) {
 			for (uint32_t k = 0; k < set->count; k++) {
-				struct nb_cfg_change *c = darr_append(changes);
+				const struct lyd_node *node = set->dnodes[k];
+				struct nb_cfg_change *c;
 
-				lyd_path(set->dnodes[k], LYD_PATH_STD, c->xpath, sizeof(c->xpath));
+				if (node->schema->nodetype == LYS_LEAFLIST &&
+				    !mdcli_value_in_path(s->vty, node->schema,
+							 lyd_get_value(node))) {
+					ly_set_free(set, NULL);
+					darr_free(changes);
+					return CMD_WARNING;
+				}
+				c = darr_append(changes);
+				lyd_path(node, LYD_PATH_STD, c->xpath, sizeof(c->xpath));
 				c->operation = NB_OP_DESTROY;
 				c->value = NULL;
 			}
