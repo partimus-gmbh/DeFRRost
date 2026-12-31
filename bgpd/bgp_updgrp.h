@@ -237,8 +237,10 @@ struct update_subgroup {
 	uint32_t walk_pieces;
 	/*
 	 * The first in the queue of updates that the walk left to a later piece, NULL for
-	 * none. The writers take what is before it, or they would follow the walk and never
-	 * find two routes with the same attributes in the queue.
+	 * none. No UPDATE message begins with it or with one behind it, or the writers would
+	 * follow the walk and never find two routes with the same attributes in the queue.
+	 * One behind it that has the attributes of a message that began before it goes along
+	 * in that: it is the newest its route has, and one message less.
 	 */
 	struct bgp_advertise *walk_held;
 

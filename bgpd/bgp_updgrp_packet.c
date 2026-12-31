@@ -608,7 +608,7 @@ static void bpacket_attr_vec_arr_insert_mp(struct bpacket_attr_vec_arr *vecarr,
 	}
 }
 
-/* The first update of the queue that may be written now. */
+/* The update that the next message may begin with, NULL for none (walk_held). */
 static struct bgp_advertise *subgroup_update_first(struct update_subgroup *subgrp)
 {
 	struct bgp_advertise *adv = bgp_adv_fifo_first(&subgrp->sync->update);
