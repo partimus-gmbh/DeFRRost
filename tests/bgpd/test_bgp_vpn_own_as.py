@@ -19,6 +19,8 @@ for case in [
     "the value of labeled unicast",
     "the setting of EVPN alone holds for a route by EVPN",
     "the local-as of an EVPN neighbor",
+    "a local-as in front of the stored paths",
+    "another local-as over stored paths",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:

@@ -649,6 +649,7 @@ tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_own_as.c
 tests/bgpd/test_bgp_own_macs.c
 tests/bgpd/test_bgp_own_macs.h
+tests/bgpd/test_bgp_own_prepend.c
 tests/bgpd/test_bgp_path_answer.c
 tests/bgpd/test_bgp_path_hop.c
 tests/bgpd/test_bgp_path_hop_readers.c

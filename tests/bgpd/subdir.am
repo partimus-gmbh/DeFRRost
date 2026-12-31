@@ -4072,6 +4072,26 @@ tests_bgpd_test_bgp_own_as_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_own_as_SOURCES = tests/bgpd/test_bgp_own_as.c
 EXTRA_DIST += tests/bgpd/test_bgp_own_as.py
 
+# a local-as that receipt puts in front of a path, for each route of an UPDATE
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_own_prepend
+endif
+tests_bgpd_test_bgp_own_prepend_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_own_prepend_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_own_prepend_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_own_prepend_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_own_prepend.c \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_own_prepend_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_own_prepend.py
+
 # when a neighbor without a session is dialled, every sequence of six events
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_dial_pace

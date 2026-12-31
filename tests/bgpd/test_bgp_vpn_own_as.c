@@ -95,6 +95,8 @@ static struct sender {
 	const char *rd;
 	/* the local-as of the neighbor, NULL: none */
 	const char *local_as;
+	/* the AS that receipt has put in front of its stored paths, NULL: none */
+	const char *in_front;
 	afi_t afi;
 	safi_t safi;
 	/* the family of the VRFs that import the routes */
@@ -106,12 +108,12 @@ static struct sender {
 	bool there[PATHS];
 	bool judged[PATHS];
 } senders[] = {
-	{ "192.0.2.2", "65001", "65002:2", NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
-	{ "192.0.2.3", "65001", "65002:3", NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
-	{ "192.0.2.9", "65020", "65001:7", NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
-	{ "192.0.2.4", "65001", "65001:5", NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
-	{ "192.0.2.5", "65001", "65002:6", NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP6 },
-	{ "192.0.2.6", "65001", "65002:7", NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP },
+	{ "192.0.2.2", "65001", "65002:2", NULL, NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
+	{ "192.0.2.3", "65001", "65002:3", NULL, NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
+	{ "192.0.2.9", "65020", "65001:7", NULL, NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
+	{ "192.0.2.4", "65001", "65001:5", NULL, NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
+	{ "192.0.2.5", "65001", "65002:6", NULL, NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP6 },
+	{ "192.0.2.6", "65001", "65002:7", NULL, NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP },
 };
 #define SENDERS array_size(senders)
 /* the one of RED, and the one of vrf default in unicast */
@@ -619,7 +621,8 @@ static bool receipt_accepts(size_t s, size_t path)
 
 /*
  * What a VRF says: it does not know what the route-map permits, and takes no
- * origin then. In EVPN nothing is allowed but for the AS that receives.
+ * origin then. In EVPN nothing is allowed but for the AS that receives. It reads
+ * the path as it is stored.
  */
 static bool importer_accepts(enum importer to, size_t s, size_t path)
 {
@@ -628,10 +631,12 @@ static bool importer_accepts(enum importer to, size_t s, size_t path)
 	bool unknown = setting->gate && setting->allowance.kind == OWN_AS_ORIGIN;
 	const char *as = importers[to].as;
 	bool foreign = senders[s].safi == SAFI_EVPN && !strmatch(as, senders[s].as);
-	char text[100];
+	char text[100], stored[120];
 
 	path_text(text, sizeof(text), s, path);
-	return text_accepted(text, as, unknown || foreign ? &nothing : &setting->allowance);
+	snprintfrr(stored, sizeof(stored), "%s %s", senders[s].in_front ? senders[s].in_front : "",
+		   text);
+	return text_accepted(stored, as, unknown || foreign ? &nothing : &setting->allowance);
 }
 
 static bool is_imported(enum importer to, size_t s, size_t path)
@@ -1204,6 +1209,104 @@ static void local_as_case(void)
 	end_case("the local-as of an EVPN neighbor");
 }
 
+static void expect_quiet(size_t s, const char *when)
+{
+	wrong = 0;
+	expect_all(when);
+	check_of(!wrong, s, when);
+}
+
+/* The neighbor s has a local-as from now on, NULL: none. Its routes stay as they are. */
+static void local_as_commit(size_t s, const char *as)
+{
+	static char leaves[64];
+
+	*leaves = '\0';
+	if (as)
+		snprintfrr(leaves, sizeof(leaves), "\"local-as\":{\"as-number\":%s},", as);
+	more_of[s] = leaves;
+	tree_apply();
+	senders[s].local_as = as;
+	memset(senders[s].judged, 0, sizeof(senders[s].judged));
+}
+
+/*
+ * The local-as stands in front of the stored paths. The neighbor has not sent it,
+ * so no setting is about it: a change is answered for a stored path as for the
+ * same path when it comes again. FAR reads what is stored, and 65030 is its AS.
+ */
+static void prepended_case(void)
+{
+	static const char *const numbers[] = { "65040", "65030" };
+	size_t s, number, from, to;
+
+	for (s = 0; s < SENDERS; s++)
+		for (number = 0; number < array_size(numbers); number++) {
+			restart();
+			local_as_commit(s, numbers[number]);
+			senders[s].in_front = numbers[number];
+			for (from = 0; from < IN_MATRIX; from++)
+				for (to = 0; to < IN_MATRIX; to++) {
+					setting_write(s, from);
+					send_all(s);
+					run_queues();
+					expect_quiet(s, "routes with a local-as in front");
+					setting_write(s, to);
+					run_queues();
+					expect_quiet(s, "they are under another setting");
+				}
+			local_as_commit(s, NULL);
+			send_all(s);
+			senders[s].in_front = NULL;
+			run_queues();
+			setting_write(s, 0);
+			run_queues();
+		}
+	end_case("a local-as in front of the stored paths");
+}
+
+/*
+ * The local-as comes, is another one and goes, while the routes stay, as with a
+ * neighbor that is away: what stands in front of a path is what receipt has put
+ * there, not what it would put there now.
+ */
+static void prepended_before_case(void)
+{
+	static const struct {
+		const char *then;
+		const char *now;
+	} of[] = {
+		{ NULL, "65040" }, { "65040", NULL }, { "65040", "65030" }, { "65010", "65040" }
+	};
+	size_t s, i, to;
+
+	for (s = 0; s < SENDERS; s++)
+		for (i = 0; i < array_size(of); i++) {
+			restart();
+			local_as_commit(s, of[i].then);
+			setting_write(s, 3);
+			send_all(s);
+			senders[s].in_front = of[i].then;
+			run_queues();
+			local_as_commit(s, of[i].now);
+			for (to = 0; to < IN_MATRIX; to++) {
+				setting_write(s, (to + 4) % IN_MATRIX);
+				run_queues();
+				expect_quiet(s, "another local-as and another setting");
+			}
+			send_all(s);
+			senders[s].in_front = of[i].now;
+			run_queues();
+			expect_quiet(s, "the routes come again");
+			local_as_commit(s, NULL);
+			setting_write(s, 0);
+			send_all(s);
+			senders[s].in_front = NULL;
+			run_queues();
+		}
+	end_case("another local-as over stored paths");
+}
+
 /* A neighbor is taken away and made again, with another setting: another neighbor. */
 static void again_case(void)
 {
@@ -1357,6 +1460,8 @@ int main(void)
 	labeled_case();
 	other_families_case();
 	local_as_case();
+	prepended_case();
+	prepended_before_case();
 	again_case();
 	duplicate_case();
 
