@@ -1347,6 +1347,20 @@ static bool what_is_told(void)
 	(void)zevpn_hold_step(&hold, &node, &facts);
 	facts.carrier = true;
 	check(!zevpn_hold_step(&hold, &node, &facts).open_before, "a link that came in the hold");
+
+	/* the port came behind the configuration, and nothing holds it before the rows were read */
+	hold = (struct zevpn_hold){};
+	facts.looked = facts.rows = false;
+	(void)zevpn_hold_step(&hold, &node, &facts);
+	facts.looked = true;
+	facts.carrier = false;
+	check(zevpn_hold_step(&hold, &node, &facts).open_before, "a port that came late");
+	hold = (struct zevpn_hold){};
+	facts.looked = false;
+	(void)zevpn_hold_step(&hold, &node, &facts);
+	facts.looked = facts.carrier = true;
+	check(zevpn_hold_step(&hold, &node, &facts).open_before,
+	      "a link that came before the look");
 	return !failed;
 }
 
