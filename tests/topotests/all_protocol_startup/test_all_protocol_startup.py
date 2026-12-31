@@ -284,6 +284,26 @@ def test_error_messages_daemons():
     assert error_logs == "", "Daemons report errors to StdErr"
 
 
+def test_northbound_start():
+    "Each daemon loads its models and logs no error of its northbound."
+    if fatal_error != "":
+        pytest.skip(fatal_error)
+
+    logs = glob.glob(os.path.join(get_topogen().gears["r1"].gearlogdir, "*.log"))
+    names = {os.path.basename(log) for log in logs}
+    assert {"mgmtd.log", "zebra.log", "bgpd.log"} <= names, "no logs: %s" % names
+
+    errors = []
+    for log in logs:
+        with open(log, errors="replace") as fd:
+            errors += [
+                "%s: %s" % (os.path.basename(log), line.strip())
+                for line in fd
+                if re.search(r"\[EC \d+\] (?:nb|yang)_\w+: ", line)
+            ]
+    assert not errors, "errors of the northbound:\n%s" % "\n".join(errors)
+
+
 def test_converge_protocols():
     global fatal_error
     net = get_topogen().net

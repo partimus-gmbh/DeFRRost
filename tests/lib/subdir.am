@@ -480,6 +480,7 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 	yang/frr-pim.yang.c \
 	yang/frr-pim-candidate.yang.c \
 	yang/frr-pim-rp.yang.c \
+	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-static.yang.c \
 	yang/frr-staticd.yang.c \
