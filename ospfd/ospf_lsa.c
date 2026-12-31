@@ -2502,32 +2502,9 @@ struct ospf_lsa *ospf_nssa_lsa_refresh(struct ospf_area *area,
 
 static struct external_info *ospf_default_external_info(struct ospf *ospf)
 {
-	int type;
-	struct external_info *default_ei;
-	int ret = 0;
+	struct external_info *default_ei = ospf_external_info_default_lookup(ospf);
 
-	default_ei = ospf_external_info_default_lookup(ospf);
-	if (!default_ei)
-		return NULL;
-
-	/* First, lookup redistributed default route. */
-	for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-		struct list *ext_list;
-
-		if (type == ZEBRA_ROUTE_OSPF)
-			continue;
-
-		ext_list = ospf->external[type];
-		if (!ext_list)
-			continue;
-
-		ret = ospf_external_default_routemap_apply_walk(ospf, ext_list,
-								default_ei);
-		if (ret)
-			return default_ei;
-	}
-
-	return NULL;
+	return default_ei && ospf_default_is_let(ospf, default_ei) ? default_ei : NULL;
 }
 
 void ospf_external_lsa_rid_change(struct ospf *ospf)

@@ -23,6 +23,7 @@
 #include "lib/if.h"
 #include "lib/prefix.h"
 
+struct external_info;
 struct ospf;
 
 struct ospf_given_route {
@@ -74,5 +75,11 @@ extern void ospf_redist_source_withdrawn(struct ospf *ospf, uint8_t type, unsign
 extern void ospf_redist_source_again(struct ospf *ospf);
 /* The routes that wait and that the zebra that came back did not give again are gone. */
 extern void ospf_redist_source_forget_old(struct ospf *ospf);
+/*
+ * Whether the policy of the default route accepts one of the routes that wait: it is
+ * a condition on all that zebra gave.
+ */
+extern bool ospf_redist_source_waiting_lets_default(struct ospf *ospf,
+						    const struct external_info *default_ei);
 
 #endif /* _ZEBRA_OSPF_REDIST_SOURCE_H */

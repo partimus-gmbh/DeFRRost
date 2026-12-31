@@ -44,10 +44,11 @@ static bool goes_before(const struct ospf_given_route *a, const struct ospf_give
 	return a->instance < b->instance;
 }
 
-static bool is_accepted(struct ospf *ospf, struct prefix_ipv4 p,
-			const struct ospf_given_route *route)
+/* Whether the redistribution accepts the route. ei is as if it was the source. */
+static bool is_accepted_as(struct ospf *ospf, struct prefix_ipv4 p,
+			   const struct ospf_given_route *route, struct external_info *ei)
 {
-	struct external_info ei = {
+	*ei = (struct external_info){
 		.ospf = ospf,
 		.type = route->type,
 		.instance = route->instance,
@@ -59,7 +60,15 @@ static bool is_accepted(struct ospf *ospf, struct prefix_ipv4 p,
 		.metric = route->metric,
 	};
 
-	return ospf_redistribute_check(ospf, &ei, NULL);
+	return ospf_redistribute_check(ospf, ei, NULL);
+}
+
+static bool is_accepted(struct ospf *ospf, struct prefix_ipv4 p,
+			const struct ospf_given_route *route)
+{
+	struct external_info ei;
+
+	return is_accepted_as(ospf, p, route, &ei);
 }
 
 /* The number of the source among the routes of the prefix, a darr that has one. */
@@ -151,6 +160,7 @@ static void settle(struct ospf *ospf, struct prefix_ipv4 p, struct ospf_given_ro
 	waiting_put(ospf, p, routes);
 	if (!stays || !same_route(stays, &source))
 		ospf_redistributed_route_set(ospf, p, &source);
+	ospf_default_ask_again(ospf);
 }
 
 void ospf_redist_source_given(struct ospf *ospf, struct prefix_ipv4 p,
@@ -191,6 +201,7 @@ bool ospf_redist_source_ended(struct ospf *ospf, struct prefix_ipv4 p,
 		if (same_route(&routes[i], route)) {
 			darr_remove(routes, i);
 			waiting_put(ospf, p, routes);
+			ospf_default_ask_again(ospf);
 			return true;
 		}
 	if (!source_now(ospf, p, &now) || !same_route(&now, route)) {
@@ -247,6 +258,8 @@ void ospf_redist_source_withdrawn(struct ospf *ospf, uint8_t type, unsigned shor
 		else
 			waiting_put(ospf, *p, routes);
 	}
+	if (darr_len(prefixes))
+		ospf_default_ask_again(ospf);
 	darr_free(prefixes);
 }
 
@@ -281,7 +294,34 @@ void ospf_redist_source_forget_old(struct ospf *ospf)
 				darr_remove(routes, i);
 		waiting_put(ospf, *p, routes);
 	}
+	if (darr_len(prefixes))
+		ospf_default_ask_again(ospf);
 	darr_free(prefixes);
+}
+
+bool ospf_redist_source_waiting_lets_default(struct ospf *ospf,
+					     const struct external_info *default_ei)
+{
+	const struct ospf_given_route *routes, *route;
+	struct prefix_ipv4 p;
+	struct external_info ei;
+	struct route_node *rn;
+
+	for (rn = route_top(ospf->redist_waiting); rn; rn = route_next(rn)) {
+		routes = rn->info;
+		prefix_copy(&p, &rn->p);
+		darr_foreach_p (routes, route) {
+			if (route->type == ZEBRA_ROUTE_OSPF)
+				continue;
+			/* with the tag that its redistribution gives it */
+			(void)is_accepted_as(ospf, p, route, &ei);
+			if (!ospf_external_info_apply_default_routemap(ospf, &ei, default_ei))
+				continue;
+			route_unlock_node(rn);
+			return true;
+		}
+	}
+	return false;
 }
 
 void ospf_redist_source_init(struct ospf *ospf)

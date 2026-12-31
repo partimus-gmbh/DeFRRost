@@ -496,17 +496,28 @@ bool ospf_external_default_routemap_apply_walk(struct ospf *ospf, struct list *e
 	return false;
 }
 
+/* Whether the policy of the default route accepts one of the routes that zebra gave. */
+bool ospf_default_is_let(struct ospf *ospf, struct external_info *default_ei)
+{
+	for (int type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
+		if (!ospf->external[type] || type == ZEBRA_ROUTE_OSPF)
+			continue;
+		if (ospf_external_default_routemap_apply_walk(ospf, ospf->external[type],
+							      default_ei))
+			return true;
+	}
+	return ospf_redist_source_waiting_lets_default(ospf, default_ei);
+}
+
 /*
  * Function to originate or flush default after applying
  * route-map on all ei.
  */
 static void ospf_external_lsa_default_routemap_timer(struct event *event)
 {
-	struct list *ext_list;
 	struct ospf *ospf = EVENT_ARG(event);
 	struct prefix_ipv4 p;
-	int type;
-	int ret = 0;
+	bool ret;
 	struct ospf_lsa *lsa;
 	struct external_info *default_ei;
 
@@ -515,7 +526,7 @@ static void ospf_external_lsa_default_routemap_timer(struct event *event)
 	p.prefix.s_addr = INADDR_ANY;
 
 	/* Get the default external info. */
-	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
+	default_ei = ospf_external_info_default_lookup(ospf);
 	if (!default_ei) {
 		/* Nothing to be done here. */
 		if (IS_DEBUG_OSPF_DEFAULT_INFO)
@@ -524,17 +535,7 @@ static void ospf_external_lsa_default_routemap_timer(struct event *event)
 		return;
 	}
 
-	/* For all the ei apply route-map */
-	for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-		ext_list = ospf->external[type];
-		if (!ext_list || type == ZEBRA_ROUTE_OSPF)
-			continue;
-
-		ret = ospf_external_default_routemap_apply_walk(ospf, ext_list,
-								default_ei);
-		if (ret)
-			break;
-	}
+	ret = ospf_default_is_let(ospf, default_ei);
 
 	/* Get the default LSA. */
 	lsa = ospf_external_info_find_lsa(ospf, &p);
@@ -548,6 +549,15 @@ static void ospf_external_lsa_default_routemap_timer(struct event *event)
 		ospf_external_lsa_flush(ospf, DEFAULT_ROUTE, &default_ei->p, 0);
 }
 
+/* The routes that the policy of the default route is a condition on are others now. */
+void ospf_default_ask_again(struct ospf *ospf)
+{
+	const struct ospf_redist *red = ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0);
+
+	if (red && red->policy)
+		event_add_event(master, ospf_external_lsa_default_routemap_timer, ospf, 0,
+				&ospf->t_default_routemap_timer);
+}
 
 void ospf_external_del(struct ospf *ospf, uint8_t type, unsigned short instance)
 {
@@ -1123,7 +1133,7 @@ static bool ospf_external_lsa_default_routemap_apply(struct ospf *ospf,
 
 
 	/* Get the default external info. */
-	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
+	default_ei = ospf_external_info_default_lookup(ospf);
 	if (!default_ei) {
 		/* Nothing to be done here. */
 		return false;
@@ -1829,10 +1839,15 @@ void ospf_distribute_list_update(struct ospf *ospf, int type,
 {
 	struct ospf_external *ext;
 
-	/* External info does not exist. */
-	ext = ospf_external_lookup(ospf, type, instance);
-	if (!ext || !EXTERNAL_INFO(ext))
-		return;
+	/* External info does not exist. The default route can be one of any instance. */
+	if (type == DEFAULT_ROUTE) {
+		if (!ospf_external_info_default_lookup(ospf))
+			return;
+	} else {
+		ext = ospf_external_lookup(ospf, type, instance);
+		if (!ext || !EXTERNAL_INFO(ext))
+			return;
+	}
 
 	/* Set timer. If timer is already started, this call does nothing. */
 	event_add_timer_msec(master, ospf_distribute_list_update_timer, ospf,
