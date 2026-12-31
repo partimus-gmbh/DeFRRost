@@ -561,6 +561,33 @@ static void subgroup_updates_start_writers(struct update_subgroup *subgrp)
 	}
 }
 
+/*
+ * adv joins queue, the one of updates or of withdrawals: both kinds of change come by
+ * here. One beside the walk waits for no later piece, and no more does what is queued:
+ * the writers that it starts take all of it. What the walk announces waits, from the
+ * first update on that comes behind the last time that it started them.
+ */
+static void subgroup_queue_change(struct update_subgroup *subgrp, struct bgp_adv_fifo_head *queue,
+				  struct bgp_advertise *adv)
+{
+	const bool update = queue == &subgrp->sync->update;
+	struct peer_af *paf;
+
+	if (subgroup_change_starts_writers(subgrp, queue)) {
+		if (update)
+			subgroup_updates_start_writers(subgrp);
+		else
+			SUBGRP_FOREACH_PEER (subgrp, paf)
+				bgp_adjust_routeadv(PAF_PEER(paf));
+	}
+
+	bgp_adv_fifo_add_tail(queue, adv);
+	if (!subgrp->walk_at_work)
+		subgrp->walk_held = NULL;
+	else if (update && !subgrp->walk_held)
+		subgrp->walk_held = adv;
+}
+
 bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 			      struct update_subgroup *subgrp, struct attr *attr,
 			      struct bgp_path_info *path)
@@ -733,14 +760,7 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 			   dv.id, dv.table_id, dest, afi2str(afi), safi2str(safi));
 	}
 
-	if (subgroup_change_starts_writers(subgrp, &subgrp->sync->update))
-		subgroup_updates_start_writers(subgrp);
-
-	bgp_adv_fifo_add_tail(&subgrp->sync->update, adv);
-	if (!subgrp->walk_at_work)
-		subgrp->walk_held = NULL;
-	else if (!subgrp->walk_held)
-		subgrp->walk_held = adv;
+	subgroup_queue_change(subgrp, &subgrp->sync->update, adv);
 
 	subgrp->version = MAX(subgrp->version, dest->version);
 
@@ -755,7 +775,6 @@ void bgp_adj_out_unset_subgroup(struct bgp_dest *dest, struct update_subgroup *s
 	afi_t afi;
 	safi_t safi;
 	struct peer *peer;
-	struct peer_af *paf;
 
 	if (DISABLE_BGP_ANNOUNCE)
 		return;
@@ -783,14 +802,7 @@ void bgp_adj_out_unset_subgroup(struct bgp_dest *dest, struct update_subgroup *s
 			adv = adj->adv;
 			adv->adj = adj;
 
-			if (subgroup_change_starts_writers(subgrp, &subgrp->sync->withdraw)) {
-				SUBGRP_FOREACH_PEER(subgrp, paf)
-					bgp_adjust_routeadv(PAF_PEER(paf));
-			}
-
-			/* Add to synchronization entry for withdraw
-			 * announcement.  */
-			bgp_adv_fifo_add_tail(&subgrp->sync->withdraw, adv);
+			subgroup_queue_change(subgrp, &subgrp->sync->withdraw, adv);
 
 			if (BGP_DEBUG(update, UPDATE_OUT)) {
 				struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
