@@ -25,6 +25,7 @@ for case in [
     "what a policy allowed stays with the route",
     "the policy beside the setting at every receipt",
     "the gateway IP of a route and the policy beside the setting",
+    "what a policy allows holds in the VRFs too",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:

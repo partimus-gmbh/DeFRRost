@@ -116,6 +116,8 @@ static struct sender {
 	/* receipt has the route, and judged it with the setting of now */
 	bool there[PATHS];
 	bool judged[PATHS];
+	/* the policy beside the setting rejected it at its receipt */
+	bool denied[PATHS];
 } senders[] = {
 	{ "192.0.2.2", "65001", "65002:2", NULL, NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
 	{ "192.0.2.3", "65001", "65002:3", NULL, NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
@@ -623,12 +625,21 @@ static bool text_accepted(const char *text, const char *as,
 	       (allowance->kind == OWN_AS_ORIGIN && is);
 }
 
-/* What a receipt with the setting of now says. */
-static bool receipt_accepts(size_t s, size_t path)
+static bool denies(size_t s)
+{
+	const char *gate = settings[senders[s].setting].gate;
+
+	return gate && strmatch(gate, "DENY-ALL");
+}
+
+/*
+ * What a receipt with the setting of now says, denied: what its policy says of the
+ * route. Of one that is stored it said so when the route came.
+ */
+static bool receipt_accepts(size_t s, size_t path, bool denied)
 {
 	const struct setting *setting = &settings[senders[s].setting];
 	static const struct own_as_allowance nothing = {};
-	bool denied = setting->gate && strmatch(setting->gate, "DENY-ALL");
 	char text[100];
 
 	path_text(text, sizeof(text), s, path);
@@ -637,16 +648,21 @@ static bool receipt_accepts(size_t s, size_t path)
 		text_accepted(text, senders[s].local_as, denied ? &nothing : &setting->allowance));
 }
 
+/* The policy of now is none, or it rejected the stored route when that came. */
+static bool stays_denied(size_t s, size_t path)
+{
+	return settings[senders[s].setting].gate && senders[s].denied[path];
+}
+
 /*
- * What a VRF says: it does not know what the route-map permits, and takes no
- * origin then. In EVPN nothing is allowed but for the AS that receives. It reads
- * the path as it is stored.
+ * What a VRF says: nothing is allowed where the policy rejected the route. In EVPN
+ * nothing is allowed but for the AS that receives. It reads the path as it is stored.
  */
 static bool importer_accepts(enum importer to, size_t s, size_t path)
 {
 	const struct setting *setting = &settings[senders[s].setting];
 	static const struct own_as_allowance nothing = {};
-	bool unknown = setting->gate && setting->allowance.kind == OWN_AS_ORIGIN;
+	bool denied = stays_denied(s, path);
 	const char *as = importers[to].as;
 	bool foreign = senders[s].safi == SAFI_EVPN && !strmatch(as, senders[s].as);
 	char text[100], stored[120];
@@ -654,7 +670,7 @@ static bool importer_accepts(enum importer to, size_t s, size_t path)
 	path_text(text, sizeof(text), s, path);
 	snprintfrr(stored, sizeof(stored), "%s %s", senders[s].in_front ? senders[s].in_front : "",
 		   text);
-	return text_accepted(stored, as, unknown || foreign ? &nothing : &setting->allowance);
+	return text_accepted(stored, as, denied || foreign ? &nothing : &setting->allowance);
 }
 
 static bool is_imported(enum importer to, size_t s, size_t path)
@@ -682,7 +698,8 @@ static void expect_all(const char *when)
 	for (s = 0; s < SENDERS; s++)
 		for (path = 0; path < PATHS; path++) {
 			may = senders[s].there[path] &&
-			      (senders[s].judged[path] || receipt_accepts(s, path));
+			      (senders[s].judged[path] ||
+			       receipt_accepts(s, path, stays_denied(s, path)));
 			if (!!received(s, path) != senders[s].there[path]) {
 				wrong++;
 				if (!quiet && wrong < 10)
@@ -715,8 +732,9 @@ static void send_all(size_t s)
 
 	for (path = 0; path < PATHS; path++) {
 		send_route(s, path);
-		senders[s].there[path] = receipt_accepts(s, path);
+		senders[s].there[path] = receipt_accepts(s, path, denies(s));
 		senders[s].judged[path] = true;
+		senders[s].denied[path] = denies(s);
 	}
 }
 
@@ -1342,7 +1360,7 @@ static const struct policy_condition_type saw_type = {
 	.value_free = asked_free,
 };
 
-/* The policy beside the setting sees what the neighbor sent, of a stored path too. */
+/* The policy beside the setting sees what the neighbor sent, and nobody asks it of a stored path. */
 static void gate_case(void)
 {
 	static const struct own_as_allowance two = { OWN_AS_COUNT, 2 }, three = { OWN_AS_COUNT, 3 };
@@ -1369,7 +1387,9 @@ static void gate_case(void)
 		*saw = '\0';
 		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
 					       &three, "SAW");
-		check_of(strmatch(saw, text), s, "and of the stored one what came");
+		import_all();
+		run_queues();
+		check_of(!*saw, s, "and is not asked about the stored one");
 		local_as_commit(s, NULL);
 		bgp_neighbor_af_allowas_in_unset(senders[s].peer, senders[s].afi, senders[s].safi);
 		send_all(s);
@@ -1544,6 +1564,59 @@ static void every_receipt_case(void)
 	end_case("the policy beside the setting at every receipt");
 }
 
+/*
+ * The path has the AS of SAME twice. What the policy allows holds at receipt and in the
+ * VRFs, before the setting, until the route comes again. By EVPN a VRF with another AS
+ * than the receiving instance has nothing of it.
+ */
+static void allowed_case(void)
+{
+	static const struct own_as_allowance origin = { OWN_AS_ORIGIN };
+	const struct own_as_allowance *one = &settings[1].allowance;
+	const size_t path = 3;
+	struct sender *from;
+	bool same;
+	size_t s;
+
+	for (s = 0; s < SENDERS; s++) {
+		from = &senders[s];
+		/* the VRF SAME has the AS of the instance that receives */
+		same = strmatch(from->as, importers[SAME].as);
+		restart();
+		gives_put("GIVES", OWN_AS_COUNT, 2, NULL);
+		bgp_neighbor_af_allowas_in_set(from->peer, from->afi, from->safi, one, "GIVES");
+		send_route(s, path);
+		run_queues();
+		check_of(!!received(s, path), s, "a policy allows more than the setting");
+		if (same)
+			check_of(is_imported(SAME, s, path), s, "a VRF is allowed the same");
+
+		gives_put("GIVES", OWN_AS_COUNT, 1, NULL);
+		import_all();
+		run_queues();
+		if (same)
+			check_of(is_imported(SAME, s, path), s,
+				 "it holds until the route comes again");
+		send_route(s, path);
+		run_queues();
+		check_of(!received(s, path) && !is_imported(FAR, s, path), s,
+			 "then the policy of now decides");
+
+		/* the last AS is that of BLUE */
+		gives_put("GIVES", OWN_AS_COUNT, 255, NULL);
+		bgp_neighbor_af_allowas_in_set(from->peer, from->afi, from->safi, &origin, "GIVES");
+		send_route(s, 1);
+		run_queues();
+		check_of(is_imported(BLUE, s, 1) == (from->safi != SAFI_EVPN), s,
+			 "the AS of another tenant by EVPN is not allowed by any policy");
+		bgp_neighbor_af_allowas_in_unset(from->peer, from->afi, from->safi);
+		send_all(s);
+		run_queues();
+		policy_gone("GIVES");
+	}
+	end_case("what a policy allows holds in the VRFs too");
+}
+
 static void *address_value(const char *text)
 {
 	struct ipaddr *value = bgp_policy_value_new(sizeof(*value));
@@ -1643,7 +1716,7 @@ static void duplicate_case(void)
 		run_queues();
 		check_of(is_imported(FAR, s, 0), s, "nor for an import that is made again");
 
-		setting_write(s, 4);
+		setting_write(s, 9);
 		run_queues();
 		check_of(!is_imported(FAR, s, 0), s, "the stored path is judged behind a change");
 		pi = received(s, 0);
@@ -1653,7 +1726,7 @@ static void duplicate_case(void)
 		check_of(is_imported(FAR, s, 0), s, "and is imported again");
 
 		if (s == OF_COPY) {
-			setting_write(s, 6);
+			setting_write(s, 13);
 			run_queues();
 			check_of(!is_imported(FAR, s, 0), s, "it is held back once more");
 			router_mac_too = true;
@@ -1739,6 +1812,7 @@ int main(void)
 	kept_case();
 	every_receipt_case();
 	overlay_case();
+	allowed_case();
 	again_case();
 	duplicate_case();
 

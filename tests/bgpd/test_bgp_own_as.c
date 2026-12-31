@@ -562,15 +562,18 @@ static enum own_as_receipt line_receipt(const struct path *path,
 	return OWN_AS_ACCEPTED;
 }
 
+static const struct own_as_grant once = { { OWN_AS_COUNT, 1, true } };
+static const struct own_as_grant any = { { OWN_AS_UNLIMITED } };
+
 /* What the policies beside the setting said */
 static const struct policies_said {
 	bool has_policy;
 	struct own_as_answer answer;
 } policies[] = {
 	/* an answer from before the policies went */
-	{ false, { OWN_AS_ANSWER_DENIED } },
-	{ true, { OWN_AS_ANSWER_SETTING } },
-	{ true, { OWN_AS_ANSWER_DENIED } },
+	{ false, { OWN_AS_ANSWER_DENIED } },	 { true, { OWN_AS_ANSWER_SETTING } },
+	{ true, { OWN_AS_ANSWER_DENIED } },	 { true, { OWN_AS_ANSWER_GRANT, &once } },
+	{ true, { OWN_AS_ANSWER_GRANT, &any } },
 };
 
 /* What the neighbor sent, and the same behind the AS that receipt puts in front */
@@ -596,10 +599,14 @@ static bool check_receipt(struct path *path)
 							 policies[i].has_policy,
 							 &policies[i].answer);
 				ok = ok &&
-				     of_sent == line_receipt(path, &receivers[r], &allowances[a],
-							     policies[i].has_policy &&
-								     policies[i].answer.kind ==
-									     OWN_AS_ANSWER_DENIED);
+				     of_sent ==
+					     line_receipt(path, &receivers[r],
+							  policies[i].answer.grant
+								  ? &policies[i].answer.grant->allowance
+								  : &allowances[a],
+							  policies[i].has_policy &&
+								  policies[i].answer.kind ==
+									  OWN_AS_ANSWER_DENIED);
 				ok = ok && of_sent == own_as_receipt(&stored, &receivers[r],
 								     &allowances[a],
 								     policies[i].has_policy,
