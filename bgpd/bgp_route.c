@@ -8115,6 +8115,54 @@ bool bgp_path_sent_by(const struct bgp_path_info *pi, const struct peer *peer)
 	       !(pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->parent);
 }
 
+bool bgp_path_no_llgr(const struct bgp_path_info *pi)
+{
+	const struct community *com = bgp_attr_get_community(pi->attr);
+
+	return com && community_include(com, COMMUNITY_NO_LLGR);
+}
+
+/*
+ * Whether pi stays although the session of its peer is gone. In the restart
+ * time every path does. In the long-lived time after it one with NO_LLGR does
+ * not (RFC 9494 section 4.2). That time can have begun before the clearing
+ * comes to pi, with a restart time of 0 at once.
+ */
+static bool bgp_path_restart_keeps(const struct bgp_path_info *pi, afi_t afi, safi_t safi)
+{
+	const struct peer_af *paf;
+
+	if (!bgp_peer_restart_keeps(pi->peer, afi, safi))
+		return false;
+	paf = peer_af_find(pi->peer, afi, bgp_peer_rx_safi(pi->peer, afi, safi));
+	return !paf || !event_is_scheduled(paf->t_llgr_stale) || !bgp_path_no_llgr(pi);
+}
+
+/*
+ * The session that brought pi is gone: a graceful restart keeps pi as stale,
+ * else it ends.
+ * Note: we intentionally do NOT check for BGP_PATH_STALE here. A route may
+ * already be stale (e.g., from a prior enhanced refresh or GR cycle). We must
+ * preserve it for the current GR cycle rather than deleting it - deletion of
+ * stale routes is handled by bgp_clear_stale_route() when the appropriate
+ * timer expires.
+ */
+static void bgp_path_session_gone(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	const struct bgp_table *table = bgp_dest_table(dest);
+	const afi_t afi = table->afi;
+	const safi_t safi = table->safi;
+	/* the peer's state of the family its paths of this RIB came in */
+	const safi_t rx_safi = bgp_peer_rx_safi(pi->peer, afi, safi);
+
+	if ((bgp_path_restart_keeps(pi, afi, safi) ||
+	     CHECK_FLAG(pi->peer->af_sflags[afi][rx_safi], PEER_STATUS_ENHANCED_REFRESH)) &&
+	    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE))
+		bgp_path_stale_begin(dest, pi);
+	else
+		bgp_received_path_end(pi);
+}
+
 struct bgp_clear_node_queue {
 	struct bgp_dest *dest;
 	enum bgp_clear_disposition disposition;
@@ -8127,37 +8175,18 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 	struct peer *peer = wq->spec.data;
 	struct bgp_path_walk walk;
 	struct bgp_path_info *pi;
-	struct bgp *bgp;
-	afi_t afi = bgp_dest_table(dest)->afi;
-	safi_t safi = bgp_dest_table(dest)->safi;
-	/* the peer's state of the family its paths of this RIB came in */
-	safi_t rx_safi;
 
 	assert(dest && peer);
-	bgp = peer->bgp;
-	rx_safi = bgp_peer_rx_safi(peer, afi, safi);
 
 	/* It is possible that we have multiple paths for a prefix from a peer
 	 * if that peer is using AddPath.
 	 */
 	bgp_path_walk_start_peer(&walk, dest, peer);
 	while ((pi = bgp_path_walk_next(&walk))) {
-		/* graceful restart STALE flag set.
-		 * Note: we intentionally do NOT check for BGP_PATH_STALE here.
-		 * A route may already be stale (e.g., from a prior enhanced
-		 * refresh or GR cycle). We must preserve it for the current GR
-		 * cycle rather than deleting it - deletion of stale routes is
-		 * handled by bgp_clear_stale_route() when the appropriate
-		 * timer expires.
-		 */
-		if (cnq->disposition == BGP_CLEAR_REMOVE_OR_STALE &&
-		    (bgp_peer_restart_keeps(peer, afi, safi) ||
-		     CHECK_FLAG(peer->af_sflags[afi][rx_safi], PEER_STATUS_ENHANCED_REFRESH)) &&
-		    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
-			bgp_path_stale_begin(dest, pi);
-		} else {
+		if (cnq->disposition == BGP_CLEAR_REMOVE_OR_STALE)
+			bgp_path_session_gone(dest, pi);
+		else
 			bgp_received_path_end(pi);
-		}
 	}
 	return WQ_SUCCESS;
 }
@@ -8390,38 +8419,6 @@ void bgp_clear_route_remove(struct peer *peer, afi_t afi, safi_t safi)
 }
 
 /*
- * Clear one path-info during clearing processing
- */
-static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest,
-				  struct bgp_path_info *pi)
-{
-	afi_t afi;
-	safi_t safi, rx_safi;
-	struct bgp *bgp;
-
-	bgp = table->bgp;
-	afi = table->afi;
-	safi = table->safi;
-	/* the peer's state of the family its paths of this RIB came in */
-	rx_safi = bgp_peer_rx_safi(pi->peer, afi, safi);
-
-	/* graceful restart STALE flag set.
-	 * Note: we intentionally do NOT check for BGP_PATH_STALE here.
-	 * A route may already be stale (e.g., from a prior enhanced refresh
-	 * or GR cycle). We must preserve it for the current GR cycle rather
-	 * than deleting it - deletion of stale routes is handled by
-	 * bgp_clear_stale_route() when the appropriate timer expires.
-	 */
-	if ((bgp_peer_restart_keeps(pi->peer, afi, safi) ||
-	     CHECK_FLAG(pi->peer->af_sflags[afi][rx_safi], PEER_STATUS_ENHANCED_REFRESH)) &&
-	    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
-		bgp_path_stale_begin(dest, pi);
-	} else {
-		bgp_received_path_end(pi);
-	}
-}
-
-/*
  * Callback to begin or resume the rib-walk for peer clearing, with info carried in
  * a clearing context.
  */
@@ -8512,7 +8509,7 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo, struct bgp_t
 				assert(dest);
 			} else {
 				/* Do clearing for this pi */
-				clearing_clear_one_pi(table, dest, pi);
+				bgp_path_session_gone(dest, pi);
 			}
 		}
 
@@ -8701,14 +8698,10 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 			for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm)) {
 				bgp_path_walk_start_peer(&walk, rm, peer);
 				while ((pi = bgp_path_walk_next(&walk))) {
-					if (CHECK_FLAG(
-						    peer->af_sflags[afi][safi],
-						    PEER_STATUS_LLGR_WAIT) &&
+					if (CHECK_FLAG(peer->af_sflags[afi][safi],
+						       PEER_STATUS_LLGR_WAIT) &&
 					    bgp_attr_get_community(pi->attr) &&
-					    !community_include(
-						    bgp_attr_get_community(
-							    pi->attr),
-						    COMMUNITY_NO_LLGR))
+					    !bgp_path_no_llgr(pi))
 						continue;
 					if (!CHECK_FLAG(pi->flags,
 							BGP_PATH_STALE))
@@ -8730,12 +8723,8 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 		     dest = bgp_route_next(dest)) {
 			bgp_path_walk_start_peer(&walk, dest, peer);
 			while ((pi = bgp_path_walk_next(&walk))) {
-				if (CHECK_FLAG(peer->af_sflags[afi][safi],
-					       PEER_STATUS_LLGR_WAIT) &&
-				    bgp_attr_get_community(pi->attr) &&
-				    !community_include(
-					    bgp_attr_get_community(pi->attr),
-					    COMMUNITY_NO_LLGR))
+				if (CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_LLGR_WAIT) &&
+				    bgp_attr_get_community(pi->attr) && !bgp_path_no_llgr(pi))
 					continue;
 				if (!CHECK_FLAG(pi->flags, BGP_PATH_STALE))
 					continue;

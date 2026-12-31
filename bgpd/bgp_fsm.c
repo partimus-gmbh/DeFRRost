@@ -936,8 +936,7 @@ void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it)) {
 		bgp_path_walk_start_peer(&walk, dest, peer);
 		while ((pi = bgp_path_walk_next(&walk))) {
-			if (bgp_attr_get_community(pi->attr) &&
-			    community_include(bgp_attr_get_community(pi->attr), COMMUNITY_NO_LLGR))
+			if (bgp_path_no_llgr(pi))
 				continue;
 
 			if (bgp_attr_get_community(pi->attr) &&
