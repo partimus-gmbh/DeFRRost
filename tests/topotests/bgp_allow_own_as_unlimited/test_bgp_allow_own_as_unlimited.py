@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.mgmt_edit import edits_ok, vrf_xpath
+from lib.policy_statements import statement, written
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
@@ -83,9 +84,13 @@ def teardown_module(_mod):
     get_topogen().stop_topology()
 
 
+# what a policy allows beside allow-own-as 0
+POLICIES = {"ANY": "unlimited", "THREE": 3}
+
+
 def allow(router, value, group=False):
     """allow-own-as of router in every family, at all its neighbors or at the group
-    of r1. None: unset."""
+    of r1. None: unset. The name of one of POLICIES: that policy beside the number 0."""
     bgp = vrf_xpath("default", "/frr-bgp:bgp")
     neighbors = [
         "%s/neighbor[address='%s']" % (bgp, ADDRESS[other])
@@ -93,16 +98,22 @@ def allow(router, value, group=False):
     ]
     groups = [bgp + "/group[name='SPOKES']"] if router == "r1" else []
     edits = [
-        ("remove", "%s/address-family/%s/allow-own-as" % (holder, family), None)
+        ("remove", "%s/address-family/%s/%s" % (holder, family, leaf), None)
         for holder in neighbors + groups
         for family in ORIGIN
+        for leaf in ("allow-own-as-policy", "allow-own-as")
     ]
+    leaves = {"allow-own-as": value}
+    if value in POLICIES:
+        leaves = {"allow-own-as": 0, "allow-own-as-policy": [value]}
+        allows = {"allow-own-as": {"occurrences": POLICIES[value]}}
+        edits.append(written(statement(value, default=allows)))
     if value is not None:
         edits += [
             (
                 "merge",
                 "%s/address-family/%s" % (holder, family),
-                {"frr-bgp:" + family: {"allow-own-as": value}},
+                {"frr-bgp:" + family: leaves},
             )
             for holder in (groups if group else neighbors)
             for family in ORIGIN
@@ -211,10 +222,11 @@ def test_unset(family):
 
 
 @FAMILIES
-def test_unlimited_at_both_ends(family):
+@pytest.mark.parametrize("value", ["unlimited", "ANY"], ids=["leaf", "policy"])
+def test_unlimited_at_both_ends(family, value):
     "A route that is withdrawn goes, on every router."
     for router in ADDRESS:
-        allow(router, "unlimited")
+        allow(router, value)
     originate(family, True)
     expect(family, {"r3": ["r1"]})
     originate(family, False)
@@ -222,19 +234,21 @@ def test_unlimited_at_both_ends(family):
 
 
 @FAMILIES
-def test_unlimited_is_not_told_back(family):
+@pytest.mark.parametrize("value", ["unlimited", "ANY"], ids=["leaf", "policy"])
+def test_unlimited_is_not_told_back(family, value):
     "r1 tells r3 the route, and not r2, where it is from."
-    allow("r1", "unlimited")
+    allow("r1", value)
     allow("r2", "unlimited")
     originate(family, True)
     expect(family, NOT_TOLD)
 
 
 @FAMILIES
-def test_number_at_both_ends(family):
+@pytest.mark.parametrize("value", [3, "THREE"], ids=["leaf", "policy"])
+def test_number_at_both_ends(family, value):
     "It is told back, and the number ends the round."
     for router in ADDRESS:
-        allow(router, 3)
+        allow(router, value)
     originate(family, True)
     expect(family, TOLD)
     originate(family, False)
@@ -268,6 +282,10 @@ def test_change_on_a_session_that_is_up(family, group):
     allow("r1", "unlimited", group)
     expect(family, NOT_TOLD)
     allow("r1", None)
+    expect(family, TOLD)
+    allow("r1", "ANY", group)
+    expect(family, NOT_TOLD)
+    allow("r1", "THREE", group)
     expect(family, TOLD)
     assert established() == sessions
 
