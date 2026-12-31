@@ -3721,7 +3721,11 @@ It ends with the first of these:
   neighbor whose session does not come up is waited for until the startup delay is over,
   since it can be the one that serves. It is 10 seconds if a neighbor that is up passes on
   routes of other nodes, or if there is no route to the missing one
-  (:ref:`evpn-mh-missing-neighbor`).
+  (:ref:`evpn-mh-missing-neighbor`). And there is a route to the next hop of each ES (type 4)
+  and A-D route (type 1) that they sent: zebra hears of a PE that serves only with that. A
+  static route or an IGP can bring it later than the neighbors come, also when only zebra is
+  new. A next hop without a route is waited for 10 seconds at most, so a PE that is gone and
+  whose routes are still there holds nothing for longer.
 - No EVPN domain runs, or none of its neighbors is configured, a second after the
   configuration is read. A PE that runs without a domain and gets its first one later
   does not hold the ports of the segments that come with it.
