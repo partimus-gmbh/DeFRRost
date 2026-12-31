@@ -255,8 +255,9 @@ def validate(text, yang_dirs):
     with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
         tmp.write(doc)
         tmp.flush()
+        # -D: not the directory where this is started, with all that is below
         proc = subprocess.run(
-            ["yanglint"] + paths + ["-t", "config"] + mods + [tmp.name],
+            ["yanglint", "-D"] + paths + ["-t", "config"] + mods + [tmp.name],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             universal_newlines=True,
