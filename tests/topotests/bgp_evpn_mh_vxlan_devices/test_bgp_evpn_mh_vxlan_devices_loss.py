@@ -246,16 +246,20 @@ def test_what_is_lost(mode, es_mode, event, record_property):
     record_property("the link", str(seen["links"]))
     topotest.logger.info("%s %s %s: %s, %s", mode, es_mode, event, lost, twice)
 
-    closes = es_mode == "port-active" and event in ("zebra", "stop")
-    links = {"down": 0, "up": 0}
-    if closes and mode == "active-backup":
-        # the host has no other way to see that the port is closed, and it sees it once
-        links = {"down": 1, "up": 1}
     if event != "boot":
-        assert seen["links"] == links
-        # a port that is closed or is given up says so. One that goes on never does
-        tells = closes or event == "stop"
-        assert any(seen["signs"]) == (tells and mode == "802.3ad")
+        lacp = mode == "802.3ad"
+        if es_mode == "port-active" and event == "zebra":
+            # the new zebra closes the VLANs at once, and tells the host only when frr.conf is
+            # read. If bgpd has opened them by then the host is told nothing
+            tells = (0, 1)
+        else:
+            # a port that is given up says so, and one that goes on never does
+            tells = (int(event == "stop" and (lacp or es_mode == "port-active")),)
+        # with LACP the host hears it, else it sees it by the link alone
+        links, signed = seen["links"], int(any(seen["signs"]))
+        assert links["down"] == links["up"], links
+        assert (signed if lacp else links["down"]) in tells, seen
+        assert not (links["down"] if lacp else signed), seen
     sends, broadcasts, unicast = _limits(mode, es_mode, event)
     if (mode, es_mode) == ("active-backup", "all-active"):
         # leaf3 sends one flow to one of the leaves, whichever that is, and this host hears
