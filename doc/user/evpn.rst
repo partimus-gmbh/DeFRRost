@@ -4091,6 +4091,25 @@ There is no setting for it, and time decides only where a node says nothing:
   nodes that are not configured alike can each elect themselves: the one that is open stays
   it, and the other one asks until they agree.
 
+**Beside a node that does not know the question two nodes can be open while a route is late.**
+Each node elects by itself, from the routes that it has, and waits by a timer of its own
+(:rfc:`8584` section 2.1). Such a node opens when its 3 seconds are over, and does not ask who is
+open. It takes two changes, one close behind the other, and a route that comes to the node that is
+open more than 3 seconds later than to the other one.
+
+An example with three nodes. leaf1 has the VLAN, leaf2 is next, and an SR OS comes last. leaf1 gets
+a lower preference than both. leaf2 is elected, and leaf1 goes on until leaf2 asks. Then leaf2 loses
+its sessions, or its bgpd ends, before it does. The SR OS hears that leaf2 is gone, is elected and
+opens 3 seconds later. leaf1 closes when it hears the same. If that comes later than the SR OS
+opens, both are open from there until the route is at leaf1: the host gets broadcasts twice, and at a
+switch with a port to each frames go round. leaf1 says ``open`` for the VLAN until then. One change
+alone does not lead to it.
+
+What helps: do not change a preference while another node of the segment starts or stops. With
+``non-revertive`` a node that comes back does not take the VLANs again, which is one change less. And
+let no route reflector hold changes back for seconds, see
+:ref:`which reflectors do <evpn-nodes-that-do-not-hear-each-other>`.
+
 **The number of an EVI has to be the same on all nodes of the segment** with ``modulo``, with
 ``hrw`` and with an ``evi-range``. It decides who is elected, so two nodes with different numbers
 can each elect themselves, for good. A node that hears another number for a VNI than its own
