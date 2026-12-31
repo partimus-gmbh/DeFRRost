@@ -142,6 +142,8 @@ bgpd/bgp_gr_words.c
 bgpd/bgp_gr_words.h
 bgpd/bgp_instance_cfg.c
 bgpd/bgp_instance_cfg.h
+bgpd/bgp_label_pair.c
+bgpd/bgp_label_pair.h
 bgpd/bgp_leak_hold.c
 bgpd/bgp_leak_hold.h
 bgpd/bgp_listen_range.c
@@ -580,6 +582,7 @@ tests/bgpd/test_bgp_instances_end.c
 tests/bgpd/test_bgp_instances_end.h
 tests/bgpd/test_bgp_label_next_hop.c
 tests/bgpd/test_bgp_label_owner.c
+tests/bgpd/test_bgp_label_pair.c
 tests/bgpd/test_bgp_labelpool_retry.c
 tests/bgpd/test_bgp_labelpool_retry.h
 tests/bgpd/test_bgp_listen_range.c
