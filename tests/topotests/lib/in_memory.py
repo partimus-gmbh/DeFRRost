@@ -17,11 +17,16 @@ import tempfile
 
 
 class InMemory:
-    "A directory in memory. After keep() its files are in the log directory."
+    """A directory in memory. After keep() its files are in the log directory. The files
+    goes_on are those that an earlier run of the tool has left there, and that this one
+    adds to."""
 
-    def __init__(self, logdir):
+    def __init__(self, logdir, goes_on=()):
         self.logdir = logdir
         self.dir = tempfile.mkdtemp(prefix="topotest-", dir="/dev/shm")
+        for name in goes_on:
+            if os.path.exists(os.path.join(logdir, name)):
+                shutil.copy(os.path.join(logdir, name), self.dir)
 
     def path(self, name):
         "Of a file of this name: where it is now."

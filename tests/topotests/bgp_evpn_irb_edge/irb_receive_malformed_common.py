@@ -57,6 +57,7 @@ from irb_receive_common import (
     check_injected,
     check_remote_mac,
     inject,
+    injector_path,
     injector_peer,
     reload_injector,
     route,
@@ -413,7 +414,7 @@ def route_refresh(subtype):
 
 def send_raw(tgen, messages):
     "The injector sends messages (message()) once, in this order."
-    path = os.path.join(tgen.logdir, "inject-routes.json.raw")
+    path = injector_path(tgen, "inject-routes.json.raw")
     with open(path + ".new", "w") as f:
         f.write("\n".join(messages) + "\n")
     os.rename(path + ".new", path)
@@ -449,7 +450,7 @@ def v4_conf(tgen, prefixes):
     "The injector's configuration with IPv4 unicast and routes for prefixes."
     routes = "".join("\t\troute %s next-hop %s;\n" % (p, INJ_IP) for p in prefixes)
     text = V4_CONF % (INJ_IP, INJ_IP, INJ_HOLD, routes)
-    with open(os.path.join(tgen.logdir, "exabgp6.conf"), "w") as f:
+    with open(injector_path(tgen, "exabgp6.conf"), "w") as f:
         f.write(text)
     return text
 
