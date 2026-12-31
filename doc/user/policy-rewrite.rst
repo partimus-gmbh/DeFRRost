@@ -1500,6 +1500,86 @@ Two neighbors with the site of origin 65001:1, one with ``as2`` and one with ``a
 the routes that carry their own form. They shared one update group, and one of the two forms was
 sent to both.
 
+.. _policy-rewrite-local-as:
+
+*The local AS on receipt.* A neighbor without ``local-as``, or with
+``prepend-on-receive false`` (``no-prepend``), sees no change. For the others the local AS is put
+in front of the path behind the import policy. It was put there before anything read the path.
+In the examples the ``local-as`` is 65100, the AS of the instance 65000, the neighbor 65200, and
+``65200 65300`` is what it sends:
+
+- *What a policy or an AS path filter asks.* ``from as-path max-length 2`` is true, because it
+  sees ``65200 65300``. It saw ``65100 65200 65300``, so it was false. An expression ``^65100_``
+  that was true is false, and ``^65200_`` is true.
+- *How often the local AS may be there.* ``allow-own-as 1`` accepts ``65200 65100``, which becomes
+  ``65100 65200 65100``. It was refused, because the AS in front was counted. With
+  ``allow-own-as origin``, or a ``allow-own-as-policy`` that rejects, ``65200 65300`` is accepted.
+  Every route of such a neighbor was refused.
+- *What a policy changes.* ``exclude as-number 65100`` leaves ``65100 65200 65300`` in the table,
+  it was ``65200 65300``. To have that, set ``prepend-on-receive false``. ``prepend as-number
+  65400`` gives ``65100 65400 65200 65300``, it was ``65400 65100 65200 65300``. ``prepend
+  last-as`` repeats 65200, it repeated 65100. A path of another length can be another best path.
+- *ASPA.* 65300 names 65200 as its provider, and 65200 names others than 65100. The path
+  ``65200 65300`` is ``valid`` upstream. It was ``invalid``, because ``65100 65200 65300`` was
+  judged, with a step to this router's own AS that no neighbor sends.
+- *A neighbor with* ``dual-as`` *that takes the AS of the instance.* Its route is ``65200 65300`` in
+  the table. Without ``allow-own-as`` it was refused, because 65000 was put in front and counted.
+
+A route that carries the local AS itself needs an answer where ``allow-own-as`` is set. To accept
+what was accepted before, leave the number as it is and refuse the other routes in the import policy:
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``allow-own-as``
+     - The local AS in a received path, before
+     - And now
+     - An ``as-path-list`` that a rejecting entry names
+   * - unset or ``0``
+     - not at all
+     - not at all
+     - none is needed
+   * - ``1``
+     - not at all
+     - once
+     - ``_65100_``
+   * - ``2``
+     - once
+     - twice
+     - ``_65100_(.*_)?65100_``
+   * - *N*
+     - *N* - 1 times
+     - *N* times
+     - the AS *N* times, with ``(.*_)?`` between them
+   * - ``1`` or more with ``allow-own-as-only-consecutive``
+     - not at all
+     - as often, in one row
+     - ``_65100_``
+   * - ``unlimited``
+     - in any number
+     - in any number
+     - none is needed
+   * - ``origin``
+     - no route was accepted
+     - in any number at the origin
+     - none, it did not work
+
+The number less one does the same where only the local AS is meant, but it holds for the AS of the
+instance too. For ``allow-own-as 1``::
+
+   /configure policy as-path-list "LOCAL-AS" entry "10" action permit
+   /configure policy as-path-list "LOCAL-AS" entry "10" regular-expression "_65100_"
+   /configure policy policy-statement "NO-LOCAL-AS" entry "loop" from as-path list "LOCAL-AS"
+   /configure policy policy-statement "NO-LOCAL-AS" entry "loop" action type reject
+   /configure policy policy-statement "NO-LOCAL-AS" entry "rest" action type accept
+   /configure vrf "default" bgp neighbor 192.0.2.2 remote-as 65200
+   /configure vrf "default" bgp neighbor 192.0.2.2 local-as as-number 65100
+   /configure vrf "default" bgp neighbor 192.0.2.2 address-family ipv4-unicast allow-own-as 1
+   /configure vrf "default" bgp neighbor 192.0.2.2 address-family ipv4-unicast import-policy ["NO-LOCAL-AS"]
+   commit
+
+In front of other policies the last entry says ``next-policy``, so that they are asked.
+
 ``from evpn l2vni 100`` takes every route that has this VNI: ``mac-ip``, ``inclusive-multicast``
 and ``ethernet-ad`` per EVI. The old condition ``evpn-l2vni`` took ``mac-ip`` routes alone. The
 converter writes ``route-type mac-ip`` beside it.

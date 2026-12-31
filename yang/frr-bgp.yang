@@ -392,8 +392,10 @@ module frr-bgp {
       leaf prepend-on-receive {
         type boolean;
         description
-          "The local AS is added to the AS_PATH of routes received from
-           the peer. Unset: true.";
+          "The local AS is put in front of the AS_PATH of routes received
+           from the peer, behind the import policies, which see the path
+           as it was sent. Not while the peer has the instance's AS
+           (dual-as). Unset: true.";
       }
       leaf prepend-instance-as-on-send {
         type boolean;
@@ -1089,7 +1091,8 @@ module frr-bgp {
       description
         "Routes whose AS_PATH contains this router's AS up to this many
          times are accepted: on receipt the AS of the instance, a
-         local-as and the confederation identifier, each for itself, and
+         local-as and the confederation identifier, each for itself, in
+         the path as the peer sent it, and
          at the import into a VRF the AS of that VRF, in EVPN only
          where it is the AS of the instance that has the neighbor. 0:
          none, also where the group has a value. Unset: none (RFC 4271 loop

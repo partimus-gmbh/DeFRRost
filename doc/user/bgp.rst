@@ -1411,11 +1411,10 @@ address family and in every network with rings.
 
 Each AS of this router is asked for by itself: on receipt the AS of the
 instance, a ``local-as`` toward the neighbor and the confederation identifier,
-and when a VRF imports the route the AS of that VRF. A ``local-as`` that is
-prepended on receipt counts as one occurrence. Without ``allow-own-as``, or
-with 0, that one is accepted. Behind the prepended ``local-as`` a route that
-has the AS once more is refused by ``allow-own-as-only-consecutive``, because
-the neighbor's AS stands between the two.
+and when a VRF imports the route the AS of that VRF. Receipt asks for the
+path as the neighbor sent it: a ``local-as`` that this router puts in front
+itself does not count. A VRF reads the path as it is stored, with that AS in
+front, so a VRF whose own AS is this ``local-as`` counts one more than receipt.
 
 A VRF takes the setting of the neighbor that sent the route, in the family it
 was received in: VPN, or unicast for a route that another instance received and
@@ -1474,6 +1473,42 @@ stands, and ``origin`` beside a policy allows nothing there. The policy and
 ``allow-own-as-only-consecutive`` need ``allow-own-as``, written at the neighbor or
 inherited from its group, and a policy that is bound cannot be deleted. A group's
 values reach its members, a member's own value wins.
+
+.. _bgp-local-as-on-receipt:
+
+With a ``local-as`` toward a neighbor this router puts that AS in front of the
+AS path of the routes that it receives there, unless ``prepend-on-receive`` is
+false. This is the last step on receipt: ``allow-own-as``, the prefix and AS path
+filters and the import policies, with their RPKI and ASPA conditions, see the
+path as the neighbor sent it, and the local AS is put in front of what the
+policies leave. The stored input (``received-routes``) and BMP before policy have
+the path as it was sent. With ``dual-as`` nothing is put in front while the session
+runs with the AS of the instance: no other AS stands between the two routers then.
+
+This is the path of a route that comes as ``65200 65300`` from a neighbor with the
+``local-as`` 65100:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Import policy
+     - Path in the table
+   * - without a change of the path
+     - ``65100 65200 65300``
+   * - ``as-path prepend as-number 65400``
+     - ``65100 65400 65200 65300``
+   * - ``as-path prepend last-as``
+     - ``65100 65200 65200 65300``
+   * - ``as-path exclude as-number 65100``
+     - ``65100 65200 65300``
+   * - ``as-path exclude all``
+     - ``65100``
+   * - ``as-path replace any with 65400``
+     - ``65100 65400 65400``
+
+``from as-path max-length 2`` and the expression ``^65200_`` are true for this route,
+``^65100_`` is not. Who does not want the local AS in the path sets
+``prepend-on-receive`` to false, an ``exclude`` does not take it out.
 
 ``orf-prefix-list`` of a neighbor's unicast, multicast or labeled unicast
 family is the address prefix Outbound Route Filtering capability (RFC 5291,

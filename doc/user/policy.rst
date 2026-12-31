@@ -394,8 +394,10 @@ Conditions
      - This is the state that the extended community of :rfc:`8097` has.
    * - ``aspa direction upstream`` or ``downstream`` with ``aspa state`` ``valid``,
        ``invalid`` or ``unknown``
-     - This is the result of the ASPA check of the AS path. Upstream is a path from a
-       customer or a peer, downstream one from a provider. Both leaves are needed.
+     - This is the result of the ASPA check of the AS path, as the neighbor sent it and
+       earlier entries changed it: a ``local-as`` toward the neighbor is not in it.
+       Upstream is a path from a customer or a peer, downstream one from a provider. Both
+       leaves are needed.
    * - ``vpn-dataplane mpls``, ``srv6``, ``vxlan``
      - The packets of the route are carried this way.
    * - ``evpn ...``
