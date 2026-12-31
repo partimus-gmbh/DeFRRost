@@ -169,9 +169,9 @@ enum word {
 };
 
 static const int type_of[WORDS] = {
-	[STATIC] = ZEBRA_ROUTE_STATIC,		 [KERNEL_ACCEPTED] = ZEBRA_ROUTE_KERNEL,
-	[KERNEL_REFUSED] = ZEBRA_ROUTE_KERNEL,	 [KERNEL_UNDEFINED] = ZEBRA_ROUTE_KERNEL,
-	[CONNECTED] = ZEBRA_ROUTE_CONNECT,	 [TAKEN_BACK] = ZEBRA_ROUTE_SYSTEM,
+	[STATIC] = ZEBRA_ROUTE_STATIC,	       [KERNEL_ACCEPTED] = ZEBRA_ROUTE_KERNEL,
+	[KERNEL_REFUSED] = ZEBRA_ROUTE_KERNEL, [KERNEL_UNDEFINED] = ZEBRA_ROUTE_KERNEL,
+	[CONNECTED] = ZEBRA_ROUTE_CONNECT,     [TAKEN_BACK] = ZEBRA_ROUTE_SYSTEM,
 };
 
 /* The type that is in the external table behind each word is that of the last one. */
@@ -207,6 +207,8 @@ static bool sources_follow(struct ospf6 *ospf6, const enum word *words, int coun
 		       words[1], words[2], has, i, wanted);
 		return false;
 	}
+	/* the next words begin with nothing */
+	ospf6_asbr_redistribute_remove(type_of[told], 0, &p, ospf6);
 	return true;
 }
 

@@ -268,3 +268,25 @@ def asked_again(ended):
 def test_gone_while_nobody_asked(asked_again, proto, family):
     wait_metric(asked_again[1], proto, REFUSED[family], FROM_STATIC)
     wait_metric(asked_again[1], proto, UNASKED[family], None)
+
+
+def test_waiting_route_that_went_while_zebra_was_away(routers):
+    """What a zebra that came back does not give again is gone, the route that
+    waited behind another one like the one that was announced."""
+    r1, r2 = routers
+    static_routes(r1, "", [IN_BOTH, STATIC_REFUSED], TABLE)
+    wait_metric(r2, "ospf", IN_BOTH, FROM_TABLE)
+    wait_metric(r2, "ospf", STATIC_REFUSED, FROM_TABLE)
+    static_routes(r1, "", [IN_BOTH])
+    wait_metric(r2, "ospf", IN_BOTH, FROM_STATIC)
+
+    r1.net.killRouterDaemons(["zebra"])
+    static_routes(r1, "no ", [IN_BOTH, STATIC_REFUSED], TABLE)
+    error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
+    assert error == "", error
+    # zebra has given everything when the one that was announced goes
+    wait_metric(r2, "ospf", STATIC_REFUSED, None)
+    wait_metric(r2, "ospf", IN_BOTH, FROM_STATIC)
+    static_routes(r1, "no ", [IN_BOTH])
+    wait_metric(r2, "ospf", IN_BOTH, None)
+    stays_metric(r2, "ospf", IN_BOTH, None)

@@ -299,8 +299,8 @@ int main(int argc, char **argv)
 
 		for (int bits = 0; ok && bits < STATES / OWNS; bits++)
 			ok = from_state(own * (STATES / OWNS) + bits, &runs);
-		snprintfrr(what, sizeof(what), "two events from every state with %s in the own table",
-			   owns[own]);
+		snprintfrr(what, sizeof(what),
+			   "two events from every state with %s in the own table", owns[own]);
 		check(what, ok);
 	}
 	check("every pair of events ran", runs == STATES * HAPPENS * HAPPENS);
