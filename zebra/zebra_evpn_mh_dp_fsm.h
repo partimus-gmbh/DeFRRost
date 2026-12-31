@@ -241,6 +241,29 @@ struct zevpn_dp_pass {
 };
 
 /*
+ * The looks of a pass while they are out, darrs of one entry for each device of its list, by
+ * ifindex. All zeros at first.
+ */
+struct zevpn_dp_looks {
+	struct zebra_tc_look *looks;
+	/* the record of the device that a look is about, 0: none is known */
+	int64_t *records;
+};
+
+/* The devices come by ifindex. */
+extern void zevpn_dp_looks_add(struct zevpn_dp_looks *looks, ifindex_t ifindex);
+/* The place of the device, -1: it is not there */
+extern int zevpn_dp_looks_at(const struct zevpn_dp_looks *looks, ifindex_t ifindex);
+/* The device was listed. */
+extern void zevpn_dp_looks_listed(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record);
+/* The look at the device goes out. */
+extern void zevpn_dp_looks_sent(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record);
+/* The look is about the device that has the record now. record 0: zebra knows none there */
+extern bool zevpn_dp_looks_about(const struct zevpn_dp_looks *looks, ifindex_t ifindex,
+				 int64_t record);
+extern void zevpn_dp_looks_fini(struct zevpn_dp_looks *looks);
+
+/*
  * What a filter of zebra's on a device could do. It is what the last good
  * look showed and what was put since, and the only memory of filters.
  */
@@ -346,6 +369,14 @@ struct zevpn_dp_evidence_event {
  */
 extern void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 				   const struct zevpn_dp_evidence_event *event);
+
+/*
+ * The event LOOK for the answer to one of the looks that are out. record: the one the device has
+ * now, bridge: that says it is one.
+ */
+extern void zevpn_dp_evidence_answer(struct zevpn_dp_evidence *evidence,
+				     const struct zevpn_dp_looks *looks,
+				     const struct zebra_tc_look *look, int64_t record, bool bridge);
 
 /* NULL: nothing is known of a filter there. */
 extern const struct zevpn_dp_evidence_dev *

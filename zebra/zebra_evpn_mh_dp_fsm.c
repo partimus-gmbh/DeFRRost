@@ -207,6 +207,68 @@ static bool look_good(const struct zebra_tc_look *look)
 	return !look->error && look->place != ZEBRA_TC_PLACE_UNKNOWN;
 }
 
+/* ---- the looks that are out ---- */
+
+void zevpn_dp_looks_add(struct zevpn_dp_looks *looks, ifindex_t ifindex)
+{
+	darr_appendz(looks->looks)->ifindex = ifindex;
+	*darr_append(looks->records) = 0;
+}
+
+int zevpn_dp_looks_at(const struct zevpn_dp_looks *looks, ifindex_t ifindex)
+{
+	int from = 0, to = darr_len(looks->looks);
+
+	while (from < to) {
+		int at = from + (to - from) / 2;
+
+		if (looks->looks[at].ifindex == ifindex)
+			return at;
+		if (looks->looks[at].ifindex < ifindex)
+			from = at + 1;
+		else
+			to = at;
+	}
+	return -1;
+}
+
+void zevpn_dp_looks_listed(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record)
+{
+	int at = zevpn_dp_looks_at(looks, ifindex);
+
+	/* a look that is out is about the device as it was listed last */
+	if (at >= 0)
+		looks->records[at] = record;
+}
+
+void zevpn_dp_looks_sent(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record)
+{
+	looks->records[zevpn_dp_looks_at(looks, ifindex)] = record;
+}
+
+/* sent: the record that the look is about, now: the one that the device has */
+static bool look_about(int64_t sent, int64_t now)
+{
+	return !now || sent == now;
+}
+
+bool zevpn_dp_looks_about(const struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record)
+{
+	int at = zevpn_dp_looks_at(looks, ifindex);
+
+	return at >= 0 && look_about(looks->records[at], record);
+}
+
+void zevpn_dp_looks_fini(struct zevpn_dp_looks *looks)
+{
+	struct zebra_tc_look *look;
+
+	darr_foreach_p (looks->looks, look)
+		zebra_tc_look_fini(look);
+	darr_free(looks->looks);
+	darr_free(looks->records);
+}
+
 /*
  * What the look shows is what the device of now has. Not so if another one had
  * its number when the pass asked: then nobody has looked at this one.
@@ -216,7 +278,7 @@ static bool look_of_dev(const struct zevpn_dp_facts *facts, const struct zevpn_d
 {
 	const struct zevpn_dp_dev *dev = facts_dev(facts, look->ifindex);
 
-	return !dev || pass->records[look - pass->looks] == dev->record;
+	return !dev || look_about(pass->records[look - pass->looks], dev->record);
 }
 
 /* ---- the content of a filter that was seen ---- */
@@ -522,6 +584,21 @@ void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 		evidence_dev_step(evidence, event);
 		break;
 	}
+}
+
+void zevpn_dp_evidence_answer(struct zevpn_dp_evidence *evidence,
+			      const struct zevpn_dp_looks *looks, const struct zebra_tc_look *look,
+			      int64_t record, bool bridge)
+{
+	const struct zevpn_dp_evidence_event seen = {
+		.kind = ZEVPN_DP_EVIDENCE_LOOK,
+		.ifindex = look->ifindex,
+		.record = record,
+		.bridge = bridge,
+		.look = look,
+	};
+
+	zevpn_dp_evidence_step(evidence, &seen);
 }
 
 static void list_add(ifindex_t **list, ifindex_t ifindex)
