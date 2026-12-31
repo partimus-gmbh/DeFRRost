@@ -233,6 +233,13 @@ def members(leaf):
     return sorted(vtep["vtep_ip"] for vtep in said.get("vteps", []))
 
 
+def partner_state(link):
+    "What the host has heard on its link in LACP. The kernel has no number for a link that is new."
+    path = "/sys/class/net/%s/bonding_slave/ad_partner_oper_port_state" % link
+    state = get_topogen().net["hm"].cmd("cat " + path).strip()
+    return int(state) if state.isdigit() else 0
+
+
 def host_uses():
     "The leaves that the host sends to: the links of its group, or its active one."
     net = get_topogen().net["hm"]
@@ -245,7 +252,7 @@ def host_uses():
         return [leaf for leaf, member in MEMBER.items() if member == active]
     uses = []
     for leaf, member in MEMBER.items():
-        state = int(value(member, "bonding_slave/ad_partner_oper_port_state") or 0)
+        state = partner_state(member)
         group = value(member, "bonding_slave/ad_aggregator_id")
         # the partner is in sync, collects and distributes
         if (
