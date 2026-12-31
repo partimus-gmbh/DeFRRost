@@ -3696,7 +3696,10 @@ static void rtadv_sender_multicast(struct rtadv_sender *sender)
 		sent = rtadv_sender_tx(sender, zvrf->rtadv.sock, NULL, part, &any);
 		told = rtadv_held_packet_done(sender->holds.held, sent);
 		left -= told;
-		/* hosts hold what any packet had, also when the others did not go out */
+		/*
+		 * Hosts hold what any packet had. Which options those were is not kept: all
+		 * are recorded, and to tell hosts to drop one they never had does no harm.
+		 */
 		if (part == RTADV_PART_ALL)
 			taught = any;
 		/* the last packet may be full of the configuration, a later one is not */
