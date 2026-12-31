@@ -1010,7 +1010,7 @@ static bool stops_zebra(void (*kernel)(struct fake_sock *f, const struct nlmsghd
 	pid_t pid;
 
 	fflush(NULL);
-	pid = fork_alone();
+	pid = fork_beside(dplane_get_thread_master(), 0);
 	assert(pid >= 0);
 	if (pid == 0) {
 		fk_clear(kernel);
