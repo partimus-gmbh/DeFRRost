@@ -26,23 +26,26 @@ from scapy.layers.l2 import ARP, Ether
 from lib import topotest
 
 # prints "ready", then each outgoing frame of a device in hex with the time
-# it was sent, until its stdin ends
+# it was sent, until its stdin ends. The time is the kernel's (SO_TIMESTAMPNS):
+# this process may get to a frame long after that
 SENT = """
-import select, socket, sys, time
+import select, socket, struct, sys
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+s.setsockopt(socket.SOL_SOCKET, 35, 1)
 s.bind((sys.argv[1], 0))
 print("ready", flush=True)
 while True:
     r = select.select([s, sys.stdin], [], [])[0]
     if s in r:
         try:
-            f, a = s.recvfrom(65535)
+            f, more, _, a = s.recvmsg(65535, 64)
         except OSError:
             # the device went down: the socket goes on when it is up again
             continue
         if a[2] == socket.PACKET_OUTGOING:
-            print("%f %s" % (time.time(), f.hex()), flush=True)
+            sec, nsec = struct.unpack("@ll", more[0][2])
+            print("%d.%09d %s" % (sec, nsec, f.hex()), flush=True)
     elif sys.stdin in r:
         break
 """
