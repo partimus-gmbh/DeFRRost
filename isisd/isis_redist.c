@@ -84,6 +84,20 @@ static bool isis_redist_info_matches(const struct isis_ext_info *info, int type,
 	return info->origin == type && info->table == table;
 }
 
+static bool is_the_default(const struct prefix *p, const struct prefix *src_p)
+{
+	return is_default_prefix(p) && (!src_p || !src_p->prefixlen);
+}
+
+/* The default route is announced by its own redistribution alone, whatever its type is. */
+static bool is_redistributed_by(const struct isis_ext_info *info, const struct prefix *p,
+				const struct prefix *src_p, int type, uint16_t table)
+{
+	if (type == DEFAULT_ROUTE || is_the_default(p, src_p))
+		return type == DEFAULT_ROUTE && is_the_default(p, src_p);
+	return isis_redist_info_matches(info, type, table);
+}
+
 static struct isis_redist *isis_redist_lookup(struct isis_area *area,
 					      int family, int type, int level,
 					      uint16_t table)
@@ -494,14 +508,8 @@ void isis_redist_update(struct isis_area *area, int level, int family, int type,
 
 		srcdest_rnode_prefixes(rn, &p, &src_p);
 
-		if (type == DEFAULT_ROUTE) {
-			if (!is_default_prefix(p) || (src_p && src_p->prefixlen)) {
-				continue;
-			}
-		} else {
-			if (!isis_redist_info_matches(info, type, table))
-				continue;
-		}
+		if (!is_redistributed_by(info, p, src_p, type, table))
+			continue;
 
 		isis_redist_update_ext_reach(area, level, redist, p,
 					     (const struct prefix_ipv6 *)src_p, info);
@@ -549,15 +557,8 @@ void isis_redist_set(struct isis_area *area, int level, int family, int type, ui
 
 		srcdest_rnode_prefixes(rn, &p, &src_p);
 
-		if (type == DEFAULT_ROUTE) {
-			if (!is_default_prefix(p)
-			    || (src_p && src_p->prefixlen)) {
-				continue;
-			}
-		} else {
-			if (!isis_redist_info_matches(info, type, table))
-				continue;
-		}
+		if (!is_redistributed_by(info, p, src_p, type, table))
+			continue;
 
 		isis_redist_update_ext_reach(area, level, redist, p,
 					     (const struct prefix_ipv6 *)src_p,
@@ -586,7 +587,6 @@ static void ask_no_more(struct isis *isis, int family, int type, uint16_t table)
 	const struct prefix *p, *src_p;
 	struct isis_ext_info *info;
 	struct route_node *rn;
-	bool is_default;
 
 	if (is_asked_for(isis, family, type, table))
 		return;
@@ -601,9 +601,8 @@ static void ask_no_more(struct isis *isis, int family, int type, uint16_t table)
 		if (!info || info->origin == DEFAULT_ROUTE)
 			continue;
 		srcdest_rnode_prefixes(rn, &p, &src_p);
-		is_default = is_default_prefix(p) && (!src_p || !src_p->prefixlen);
 		if (is_asked_for(isis, family, info->origin, info->table) ||
-		    (is_default && is_asked_for(isis, family, DEFAULT_ROUTE, 0)))
+		    (is_the_default(p, src_p) && is_asked_for(isis, family, DEFAULT_ROUTE, 0)))
 			continue;
 		XFREE(MTYPE_ISIS_EXT_INFO, rn->info);
 		route_unlock_node(rn);
@@ -645,15 +644,8 @@ void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 		const struct prefix *p, *src_p;
 		srcdest_rnode_prefixes(rn, &p, &src_p);
 
-		if (type == DEFAULT_ROUTE) {
-			if (!is_default_prefix(p)
-			    || (src_p && src_p->prefixlen)) {
-				continue;
-			}
-		} else {
-			if (!isis_redist_info_matches(info, type, table))
-				continue;
-		}
+		if (!is_redistributed_by(info, p, src_p, type, table))
+			continue;
 
 		XFREE(MTYPE_ISIS_EXT_INFO, rn->info);
 		route_unlock_node(rn);
