@@ -36,9 +36,15 @@ class Handler(rtrd.RTRConnHandler):
         "Tell the router the way from the table old to the table new."
         self.send_cacheresponse()
         for prefix, asn in sorted(old - new):
-            self.withdraw_ipv4(prefix, asn, 24)
+            if ":" in prefix:
+                self.withdraw_ipv6(prefix, asn, 64)
+            else:
+                self.withdraw_ipv4(prefix, asn, 24)
         for prefix, asn in sorted(new - old):
-            self.announce_ipv4(prefix, asn, 24)
+            if ":" in prefix:
+                self.announce_ipv6(prefix, asn, 64)
+            else:
+                self.announce_ipv4(prefix, asn, 24)
         self.server.told = new
         self.server.answers += 1
         self.send_endofdata(self.server.answers)
