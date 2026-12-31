@@ -262,6 +262,16 @@ int main(int argc, char **argv)
 	      refused(NB_OP_CREATE_EXCL, A "/l[name='n']", LYD_JSON,
 		      "{\"" M "name\":\"z\",\"" M "v\":2}", true));
 
+	/* no path names what these create */
+	check("a value with both quotes", "a container", NB_OP_CREATE_EXCL,
+	      refused(NB_OP_CREATE_EXCL, A, LYD_JSON, "{\"" M "ll\":[\"it's \\\"x\\\"\"]}", false));
+	check("a value with both quotes", "the root", NB_OP_CREATE_EXCL,
+	      refused(NB_OP_CREATE_EXCL, "/", LYD_JSON, "{\"" M "many\":[\"it's \\\"x\\\"\"]}",
+		      false));
+	check("a key with both quotes", "the root", NB_OP_CREATE_EXCL,
+	      refused(NB_OP_CREATE_EXCL, "/", LYD_JSON,
+		      "{\"" M "t\":[{\"name\":\"it's \\\"x\\\"\"}]}", false));
+
 	cmd_terminate();
 	vty_terminate();
 	nb_terminate();
