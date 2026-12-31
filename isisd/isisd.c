@@ -661,7 +661,19 @@ static int isis_vrf_delete(struct vrf *vrf)
 	return 0;
 }
 
-static void isis_set_redist_vrf_bitmaps(struct isis *isis, bool set)
+static void isis_set_redist_type_bitmap(struct isis *isis, int protocol, int type, bool set)
+{
+	const afi_t afi = afi_for_redist_protocol(protocol);
+	vrf_bitmap_t *bitmap = type == DEFAULT_ROUTE ? &isis_zclient->default_information[afi]
+						     : &isis_zclient->redist[afi][type];
+
+	if (set)
+		vrf_bitmap_set(bitmap, isis->vrf_id);
+	else
+		vrf_bitmap_unset(bitmap, isis->vrf_id);
+}
+
+void isis_set_redist_vrf_bitmaps(struct isis *isis, bool set)
 {
 	struct listnode *lnode;
 	struct isis_area *area;
@@ -674,54 +686,15 @@ static void isis_set_redist_vrf_bitmaps(struct isis *isis, bool set)
 		for (protocol = 0; protocol < REDIST_PROTOCOL_COUNT; protocol++)
 			for (type = 0; type < ZEBRA_ROUTE_MAX + 1; type++)
 				for (level = 0; level < ISIS_LEVELS; level++) {
-					if (area->redist_settings[protocol][type]
-								 [level] == NULL)
+					if (area->redist_settings[protocol][type][level] == NULL)
 						continue;
-					for (ALL_LIST_ELEMENTS_RO(area->redist_settings
-									  [protocol]
-									  [type]
-									  [level],
-								  lnode,
-								  redist)) {
-						if (redist->redist == 0)
-							continue;
-						/* This field is actually
-						 * controlling transmission of
-						 * the IS-IS
-						 * routes to Zebra and has
-						 * nothing to do with
-						 * redistribution,
-						 * so skip it. */
-						afi_t afi =
-							afi_for_redist_protocol(
-								protocol);
-
-						if (type == DEFAULT_ROUTE) {
-							if (set)
-								vrf_bitmap_set(
-									&isis_zclient->default_information
-										 [afi],
-									isis->vrf_id);
-							else
-								vrf_bitmap_unset(
-									&isis_zclient->default_information
-										 [afi],
-									isis->vrf_id);
-						} else {
-							if (set)
-								vrf_bitmap_set(
-									&isis_zclient->redist
-										 [afi]
-										 [type],
-									isis->vrf_id);
-							else
-								vrf_bitmap_unset(
-									&isis_zclient->redist
-										 [afi]
-										 [type],
-									isis->vrf_id);
-						}
-					}
+					for (ALL_LIST_ELEMENTS_RO(area->redist_settings[protocol]
+										       [type][level],
+								  lnode, redist))
+						/* the zclient keeps the tables in a list of its own */
+						if (redist->redist && !redist->table)
+							isis_set_redist_type_bitmap(isis, protocol,
+										    type, set);
 				}
 }
 
