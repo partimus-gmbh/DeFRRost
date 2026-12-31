@@ -29,11 +29,13 @@
 #include "hash.h"
 #include "if.h"
 #include "ipaddr.h"
+#include "json.h"
 #include "memory.h"
 #include "prefix.h"
 #include "qobj.h"
 #include "sockunion.h"
 #include "stream.h"
+#include "vty.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_advertise.h"
@@ -159,6 +161,12 @@ struct test_case {
 	uint32_t color;
 	/* what goes out hangs on whether address is one of this router */
 	bool hangs_on_address;
+	/* the details of the route are shown before it is announced */
+	bool shown;
+	/* it is not announced */
+	bool not_announced;
+	/* an external neighbor gets nothing without a policy */
+	bool requires_policy;
 };
 
 /* What the octets for the neighbor have. */
@@ -169,6 +177,8 @@ struct seen {
 	uint32_t label;
 	/* of the address that came and went */
 	unsigned int address_faults;
+	/* a policy is missing: written to the log by the show, and by the announcement */
+	bool show_warned, warned;
 	uint8_t hop[2 * IPV6_MAX_BYTELEN];
 	uint8_t hop_length;
 };
@@ -444,6 +454,32 @@ static void path_untracked(struct bgp *bgp, struct bgp_path_info *path)
 	bgp_nexthop_cache_fini(tree);
 }
 
+/* What an operator asks for: the details of the route, with who does not get it and why. */
+static void details_shown(struct bgp *bgp, const struct test_case *c, struct bgp_path_info *path)
+{
+	json_object *json = json_object_new_object();
+	struct vty *vty = vty_new();
+	size_t length;
+	char *text;
+
+	vty->type = VTY_SHELL;
+	vty->of = open_memstream(&text, &length);
+	bgp_dest_set_bgp_path_info(path->net, path);
+	path->net->selected = path;
+	if (c->safi == SAFI_LABELED_UNICAST)
+		bgp->rib[c->afi][c->safi] = bgp_dest_table(path->net);
+	route_vty_out_detail_header(vty, bgp, path->net, bgp_dest_get_prefix(path->net), NULL,
+				    c->afi, c->safi, json, false, false);
+	fclose(vty->of);
+	vty->of = NULL;
+	vty_close(vty);
+	free(text);
+	bgp->rib[c->afi][c->safi] = NULL;
+	path->net->selected = NULL;
+	bgp_dest_set_bgp_path_info(path->net, NULL);
+	json_object_free(json);
+}
+
 /* Announce the route of the case and read what the neighbor gets. */
 static struct seen run(const struct test_case *c)
 {
@@ -566,7 +602,16 @@ static struct seen run(const struct test_case *c)
 		path_tracked(&bgp, &path, hops[c->hop].v4 ? hops[c->hop].v4 : hops[c->hop].global,
 			     c->color);
 
-	if (subgroup_announce_check(dest, &path, &subgroup, bgp_dest_get_prefix(dest), &announced)) {
+	if (c->requires_policy)
+		SET_FLAG(bgp.flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+	if (c->shown)
+		details_shown(&bgp, c, &path);
+	seen.show_warned = bgp.ebgprequirespolicywarning.tv_sec;
+
+	if (c->not_announced) {
+		/* the address is asked for by the show alone */
+	} else if (subgroup_announce_check(dest, &path, &subgroup, bgp_dest_get_prefix(dest),
+					   &announced)) {
 		interned = bgp_attr_intern(&announced);
 		assert(bgp_adj_out_set_subgroup(dest, &subgroup, interned, &path));
 		packet = subgroup_update_packet(&subgroup);
@@ -582,6 +627,7 @@ static struct seen run(const struct test_case *c)
 		bgp_attr_flush(&announced);
 	}
 
+	seen.warned = bgp.ebgprequirespolicywarning.tv_sec;
 	if (c->address)
 		seen.address_faults = address_faults(c, &bgp, &paf, &path);
 	list_delete(&bgp.peer);
@@ -898,6 +944,47 @@ static bool addresses(void)
 	return !bad;
 }
 
+/*
+ * A show asks what the announcement asked, and has no effect. The warning about a missing
+ * policy, written once in a while, is left to the next announcement, and an address that
+ * nobody but the show asked for calls for no routes.
+ */
+static bool shows(void)
+{
+	struct test_case c = {
+		.to_ibgp = false,
+		.from = FROM_EBGP,
+		.hop = HOP_V4,
+		.has_own_label = true,
+		.shown = true,
+	};
+	bool ok = true;
+	struct seen seen;
+
+	said = 0;
+	for (int vpn = 0; vpn < 2; vpn++) {
+		c.afi = AFI_IP;
+		c.safi = vpn ? SAFI_MPLS_VPN : SAFI_LABELED_UNICAST;
+		c.requires_policy = true;
+		seen = run(&c);
+		if (seen.show_warned)
+			ok = case_fault(&c, &seen, "the show warns");
+		if (!seen.warned || seen.sent)
+			ok = case_fault(&c, &seen, "sent without a policy, or nobody warns");
+		c.requires_policy = false;
+		c.word = WORD_KEEP_V4;
+		c.address = "192.0.2.77";
+		c.not_announced = true;
+		seen = run(&c);
+		if (seen.address_faults)
+			ok = case_fault(&c, &seen, "the show asks for an address");
+		c.word = WORD_NONE;
+		c.address = NULL;
+		c.not_announced = false;
+	}
+	return ok;
+}
+
 static int failures;
 
 static void check(const char *name, bool ok)
@@ -938,5 +1025,6 @@ int main(void)
 	check("a VPN route of another router goes out with its own next hop or not at all", vpn());
 	check("the next hop of an EVPN route stays the end of its tunnel", evpn());
 	check("an address that comes or goes asks for the routes beside it alone", addresses());
+	check("a show has no effect on what is announced and warned about", shows());
 	return failures;
 }

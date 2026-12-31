@@ -22,3 +22,4 @@ TestBgpLabelNextHop.okfail("the next hop of an EVPN route stays the end of its t
 TestBgpLabelNextHop.okfail(
     "an address that comes or goes asks for the routes beside it alone"
 )
+TestBgpLabelNextHop.okfail("a show has no effect on what is announced and warned about")
