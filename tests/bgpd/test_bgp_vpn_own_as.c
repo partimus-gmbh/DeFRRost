@@ -1402,26 +1402,6 @@ static void gate_case(void)
 	end_case("the policy beside the setting and a local-as");
 }
 
-/* A policy of one entry, which allows number times an AS of this router: for the ASes of list. */
-static void gives_put(const char *name, enum own_as_kind kind, uint8_t number,
-		      const struct policy_number_list *list)
-{
-	const struct own_as_allowance allowance = { .kind = kind, .number = number };
-	const struct bgp_own_as_giver by = { .policy = name,
-					     .entry = "10",
-					     .list = list ? "ASES" : NULL };
-	struct bgp_policy_own_as *own_as = bgp_policy_value_new(sizeof(*own_as));
-	struct policy_builder *builder = policy_builder_new();
-
-	own_as->list = list;
-	own_as->grant = bgp_own_as_grant_new(&allowance, &by, list ? list->set : NULL);
-	policy_builder_entry(builder, "10", POLICY_ACCEPT);
-	policy_builder_action(builder, &bgp_policy_allow_own_as, own_as);
-	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, name),
-				    policy_builder_finish(builder), NULL);
-	policy_config_settle();
-}
-
 static const struct bgp_own_as_grant *kept_grant(const struct bgp_path_info *path)
 {
 	return bgp_own_as_grant_of(bgp_own_as_kept(path).grant);
@@ -1450,7 +1430,7 @@ static void kept_case(void)
 
 	for (s = 0; s < SENDERS; s++) {
 		restart();
-		gives_put("GIVES", OWN_AS_COUNT, 2, NULL);
+		policy_put("GIVES", "accept allow-own-as 2");
 		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
 					       two, "GIVES");
 		for (size_t path = 0; path < PATHS; path++)
@@ -1458,7 +1438,7 @@ static void kept_case(void)
 		run_queues();
 		send_route(s, 4);
 		given = received(s, 4) ? kept_grant(received(s, 4)) : NULL;
-		check_of(given && strmatch(given->by.policy, "GIVES") && given->holders == 2, s,
+		check_of(given && strmatch(given->by.entry, "10") && given->holders == 2, s,
 			 "the route has what the entry gave");
 		if (!given)
 			continue;
@@ -1474,7 +1454,7 @@ static void kept_case(void)
 				 given->holders == 2,
 			 s, "it is withdrawn and there again");
 
-		gives_put("GIVES", OWN_AS_COUNT, 3, NULL);
+		policy_put("GIVES", "accept allow-own-as 3");
 		check_of(kept_grant(received(s, 4)) == given && given->holders == 1, s,
 			 "the policy is another one, and the route has what it was given");
 		send_route(s, 4);
@@ -1587,7 +1567,7 @@ static void allowed_case(void)
 		/* the VRF SAME has the AS of the instance that receives */
 		same = strmatch(from->as, importers[SAME].as);
 		restart();
-		gives_put("GIVES", OWN_AS_COUNT, 2, NULL);
+		policy_put("GIVES", "accept allow-own-as 2");
 		bgp_neighbor_af_allowas_in_set(from->peer, from->afi, from->safi, one, "GIVES");
 		send_route(s, path);
 		run_queues();
@@ -1595,7 +1575,7 @@ static void allowed_case(void)
 		if (same)
 			check_of(is_imported(SAME, s, path), s, "a VRF is allowed the same");
 
-		gives_put("GIVES", OWN_AS_COUNT, 1, NULL);
+		policy_put("GIVES", "accept allow-own-as 1");
 		import_all();
 		run_queues();
 		if (same)
@@ -1607,7 +1587,7 @@ static void allowed_case(void)
 			 "then the policy of now decides");
 
 		/* the last AS is that of BLUE */
-		gives_put("GIVES", OWN_AS_COUNT, 255, NULL);
+		policy_put("GIVES", "accept allow-own-as 255");
 		bgp_neighbor_af_allowas_in_set(from->peer, from->afi, from->safi, &origin, "GIVES");
 		send_route(s, 1);
 		run_queues();
