@@ -205,7 +205,7 @@ schema all-patterns belongs to a regex-list.
 case allow-own-as-changes
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e","action":{"type":"accept","local-preference":{"set":50}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind allow-own-as-policy ipv4-unicast P
-refused This policy only decides.
+refused This policy decides and gives allow-own-as. It changes no route.
 
 case as-path-length-crossed
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"min-length":9,"max-length":3}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
@@ -1570,3 +1570,63 @@ case as-path-occurrences-on-ospf
 data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","from":{"as-path":{"occurrences":{"counting":"total","min-count":2}}},"action":{"type":"accept"}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
 bind ospf-redistribute ipv4-unicast P
 refused ospf-redistribute "P", entry "e1"
+
+case allow-own-as-for-a-route
+data {"frr-policy:policy":{"as-number-list":[{"name":"OUR-ASES","as-number":[64500,65001]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":2,"only-consecutive":true,"as-number-list":"OUR-ASES"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unicast P
+bind allow-own-as-policy ipv6-labeled-unicast P
+bind allow-own-as-policy ipv4-vpn P
+bind allow-own-as-policy l2vpn-evpn P
+bind allow-own-as-policy ipv6-unreachability P
+
+case allow-own-as-without-a-limit
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":"unlimited"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-vpn P
+
+case allow-own-as-by-the-default-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"accept","allow-own-as":{"occurrences":0}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unicast P
+
+case allow-own-as-without-occurrences
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"only-consecutive":true}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema allow-own-as needs occurrences: a number or unlimited.
+
+case allow-own-as-of-a-list-without-occurrences
+data {"frr-policy:policy":{"as-number-list":[{"name":"OUR-ASES","as-number":[64500,65001]}],"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"as-number-list":"OUR-ASES"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema allow-own-as needs occurrences: a number or unlimited.
+
+case allow-own-as-by-origin
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":"origin"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema Invalid union value "origin"
+
+case allow-own-as-of-a-list-that-is-missing
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1,"as-number-list":"OUR-ASES"}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema OUR-ASES
+
+case allow-own-as-on-reject
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"reject","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema An entry that rejects changes nothing.
+
+case allow-own-as-by-a-default-action-that-rejects
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","default-action":{"type":"reject","allow-own-as":{"occurrences":1}}}]},"frr-vrf:vrf":[{"name":"default"}]}
+schema A default action that rejects changes nothing.
+
+case allow-own-as-in-an-import-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind import-policy ipv4-unicast P
+refused This is decided before the import policies run. Bind the policy to allow-own-as-policy.
+
+case allow-own-as-in-an-export-policy
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind export-policy l2vpn-evpn P
+refused This is decided before the import policies run. Bind the policy to allow-own-as-policy.
+
+case allow-own-as-where-a-policy-only-decides
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1}}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind condition-policy ipv4-unicast P
+refused This is decided before the import policies run. Bind the policy to allow-own-as-policy.
+
+case allow-own-as-beside-another-action
+data {"frr-policy:policy":{"policy-statement":[{"name":"P","entry":[{"name":"e1","action":{"type":"accept","allow-own-as":{"occurrences":1},"tag":7}}]}]},"frr-vrf:vrf":[{"name":"default"}]}
+bind allow-own-as-policy ipv4-unicast P
+refused This policy decides and gives allow-own-as. It changes no route.

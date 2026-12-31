@@ -217,6 +217,9 @@ action/as-path/prepend/as-number                                ............. ..
 action/as-path/prepend/last-as                                  ............. ............. ......... xxxxxxxxxxx ......... xxxxxxxxx ...... xxx ...... .. ..... xxxxx .. .. .. xx .. xx xx xx x x x xx xx
 action/as-path/prepend/sequence                                 ............. ............. ......... xxxxxxxxxxx ......... xxxxxxxxx ...... xxx ...... .. ..... xxxxx .. .. .. xx .. xx xx xx x x x xx xx
 action/as-path/prepend/repeat                                   ............. ............. ......... xxxxxxxxxxx ......... xxxxxxxxx ...... xxx ...... .. ..... xxxxx .. .. .. xx .. xx xx xx x x x xx xx
+action/allow-own-as/occurrences                                 xxxxxxxxxxxxx xxxxxxxxxxxxx xxxxxxxxx ........... xxxxxxxxx xxxxxxxxx xxxxxx xxx xxxxxx xx xxxxx xxxxx xx xx xx xx xx xx xx xx x x x xx xx
+action/allow-own-as/only-consecutive                            xxxxxxxxxxxxx xxxxxxxxxxxxx xxxxxxxxx ........... xxxxxxxxx xxxxxxxxx xxxxxx xxx xxxxxx xx xxxxx xxxxx xx xx xx xx xx xx xx xx x x x xx xx
+action/allow-own-as/as-number-list                              xxxxxxxxxxxxx xxxxxxxxxxxxx xxxxxxxxx ........... xxxxxxxxx xxxxxxxxx xxxxxx xxx xxxxxx xx xxxxx xxxxx xx xx xx xx xx xx xx xx x x x xx xx
 action/evpn/gateway-ip                                          xxxxxxxx.xxxx xxxxxxxx.xxxx xxxxxxxx. xxxxxxxxxxx xxxxxxxx. xxxxxxxxx xxxxxx xxx xxxxxx xx xxxxx xxxxx xx xx xx xx .. xx xx xx x x x xx xx
 action/evpn/router-mac                                          xxxxxxxx.xxxx xxxxxxxx.xxxx xxxxxxxx. xxxxxxxxxxx xxxxxxxx. xxxxxxxxx xxxxxx xxx xxxxxx xx xxxxx xxxxx xx xx xx xx xx xx xx xx x x x xx xx
 action/evpn/l2vni                                               xxxxxxxx.xxxx xxxxxxxx.xxxx xxxxxxxx. xxxxxxxxxxx xxxxxxxx. xxxxxxxxx xxxxxx xxx xxxxxx xx xxxxx xxxxx xx xx xx xx xx xx xx xx x x x xx xx

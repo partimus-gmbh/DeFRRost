@@ -76,9 +76,14 @@ def test_the_cases_of_the_check():
 
 
 def test_the_places_that_only_decide():
-    "They refuse every action but the type, and no other place does."
+    "They refuse every action on the route, and no other place does."
     refused, known = policyplaces.refused_leaves()
-    actions = {leaf for leaf in known if leaf.startswith("action/")} - {"action/type"}
+    # allow-own-as is a part of the decision of the one place that has it
+    actions = {
+        leaf
+        for leaf in known
+        if leaf.startswith("action/") and not leaf.startswith("action/allow-own-as/")
+    } - {"action/type"}
     deciding = {place for (place, _), leaves in refused.items() if actions <= leaves}
     assert deciding == set(policyplaces.DECIDING)
 
