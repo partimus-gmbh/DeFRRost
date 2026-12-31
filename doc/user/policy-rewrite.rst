@@ -1616,9 +1616,10 @@ PIM
 
 A changed list of the dense mode range is asked again for the flows that are there, and so is a
 changed RP or a changed mode of an interface. One whose group becomes sparse moves to the RP at
-once. One whose group becomes dense is flooded at once, and the joins of its neighbors do not
-count any more on interfaces where the group is dense. Its RPF neighbor hears a Graft, for it
-can still have a Prune from before. A new RP for another range does not end a dense mode flow.
+once: the DR of its source registers it there. One whose group becomes dense is flooded at once,
+and the joins of its neighbors do not count any more on interfaces where the group is dense. Its
+RPF neighbor hears a Graft, for it can still have a Prune from before. A new RP for another range
+does not end a dense mode flow.
 
 A flow is dense when its group is dense on the interface that it comes from. In mode ``dm`` that
 is every group of the dense mode range, also one with an RP. Such a flow became sparse with the

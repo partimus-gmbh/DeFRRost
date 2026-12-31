@@ -517,6 +517,12 @@ keyword at the end.
    If a dm prefix list is configured, then groups not matching the prefix
    list will not be forwarded.
 
+   On an interface with one neighbor the flow stops with the Prune of that
+   neighbor. With more than one the Prune waits for 3 seconds (the propagation
+   delay and the override interval of the hellos), and the Join of a neighbor
+   that still wants the flow takes it back. A host that names the sources it
+   wants, or does not want, with IGMPv3 or MLDv2 gets those alone.
+
    ``sm-dm``
    Sparse-dense mode. If a group has a RP discovered/configured, then
    it is forwarded using PIM-SM (even if the RP is currently unreachable),
