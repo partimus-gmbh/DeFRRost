@@ -94,11 +94,11 @@ bool zevpn_trace_port_step(struct zevpn_trace_port *port, const struct zevpn_tra
 	const struct zevpn_trace_port was = *port;
 
 	port->old = now->old;
-	if (!now->looked)
-		return false;
-	port->looked = true;
-	port->rows = now->rows;
-	return !was.looked || was.rows != now->rows;
+	if (now->looked) {
+		port->looked = true;
+		port->rows = now->rows;
+	}
+	return (port->old && !was.old) || port->looked != was.looked || port->rows != was.rows;
 }
 
 void zevpn_traces_fini(struct zevpn_traces *traces)
