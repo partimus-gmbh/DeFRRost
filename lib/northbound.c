@@ -4082,7 +4082,8 @@ static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type
 		return;
 	lysc_path(leaf, LYSC_PATH_DATA, path, sizeof(path));
 	flog_err(EC_LIB_YANG_MODULE_LOAD,
-		 "%s: the enums of %s match definitions with and without values", __func__, path);
+		 "%s: no definition of the enums of %s is found, or two that differ", __func__,
+		 path);
 }
 
 void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t nmodules,

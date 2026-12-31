@@ -7,11 +7,16 @@
  *
  * The parsed modules hold every definition of an enumeration: a typedef
  * whose type is "enumeration", or a "type enumeration" statement of a leaf,
- * a leaf-list, a union member or a deviation. A typedef keeps a pointer to
- * its compiled type, which every leaf of that typedef shares. An inline
- * definition has no such pointer: its compiled type is matched by the
- * leaf's name and the enums' names, descriptions and numbers. When two
- * definitions match and disagree, the type is not known.
+ * a leaf-list, a union member or a deviation. A type statement that names a
+ * typedef can restrict it to some of its enums. Their numbers stay those of
+ * the definition [RFC 7950 9.6.4.2], which the names of the typedefs lead
+ * to.
+ *
+ * A typedef keeps a pointer to its compiled type, which every leaf of that
+ * typedef shares. The type of a leaf that defines or restricts an
+ * enumeration itself has no such pointer: its compiled type is matched by
+ * the leaf's name, the typedef's name and the enums' names, descriptions and
+ * numbers. When two statements match and disagree, the type is not known.
  */
 #include <zebra.h>
 
@@ -22,11 +27,15 @@
 #include "yang_enum.h"
 
 struct yang_enum_def {
-	/* a typedef's compiled type, NULL for an inline definition */
+	/* a typedef's compiled type, NULL for a type statement of a leaf */
 	const struct lysc_type *compiled;
-	/* the parsed type statement */
+	/* the parsed type statement that lists the enums of the type */
 	const struct lysp_type *ptype;
-	/* the leaf of an inline definition, NULL where any leaf matches */
+	/* the "type enumeration" statement that numbers them, ptype when nothing restricts it */
+	const struct lysp_type *base;
+	/* the typedef that a leaf's type statement names, NULL for "enumeration" */
+	const char *type_name;
+	/* the leaf of a type statement, NULL where any leaf matches */
 	const char *leaf;
 	enum yang_enum_numbers numbers;
 };
@@ -51,42 +60,160 @@ const char *yang_enum_numbers_name(enum yang_enum_numbers numbers)
 	return "unknown";
 }
 
-static enum yang_enum_numbers enum_def_numbers(const struct lysp_type *ptype)
+/*
+ * The number that the definition base gives its enum name, a value or the
+ * highest number before it plus one, and which of the two. False: base has
+ * no such enum.
+ */
+static bool enum_number(const struct lysp_type *base, const char *name, int64_t *number,
+			bool *has_value)
 {
 	LYA_COUNT_T u;
+	int64_t highest = -1;
 
-	for (u = 0; u < LYA_COUNT(ptype->enums); u++)
-		if (!(ptype->enums[u].flags & LYS_SET_VALUE))
+	for (u = 0; u < LYA_COUNT(base->enums); u++) {
+		const struct lysp_type_enum *penum = &base->enums[u];
+
+		*has_value = CHECK_FLAG(penum->flags, LYS_SET_VALUE);
+		*number = *has_value ? penum->value : highest + 1;
+		if (!strcmp(penum->name, name))
+			return true;
+		if (u == 0 || *number > highest)
+			highest = *number;
+	}
+	return false;
+}
+
+static enum yang_enum_numbers enum_def_numbers(const struct yang_enum_def *def)
+{
+	LYA_COUNT_T u;
+	int64_t number;
+	bool has_value;
+
+	for (u = 0; u < LYA_COUNT(def->ptype->enums); u++) {
+		if (!enum_number(def->base, def->ptype->enums[u].name, &number, &has_value))
+			return YANG_ENUM_UNKNOWN;
+		if (!has_value)
 			return YANG_ENUM_COUNTED;
+	}
 	return YANG_ENUM_VALUES;
 }
 
-static void enum_def_add(const struct lysc_type *compiled, const struct lysp_type *ptype,
-			 const char *leaf, enum yang_enum_numbers numbers)
+/* The name of the type that the statement ptype names, without its prefix. */
+static const char *type_local_name(const struct lysp_type *ptype)
 {
-	struct yang_enum_def *def = darr_append(yang_enums.defs);
+	const char *colon = strchr(ptype->name, ':');
 
-	def->compiled = compiled;
-	def->ptype = ptype;
-	def->leaf = leaf;
-	def->numbers = numbers;
+	return colon ? colon + 1 : ptype->name;
 }
 
-/* an inline type statement: an enumeration, or a union with members */
-static void walk_type(const struct lysp_type *ptype, const char *leaf)
+/* The module whose types the statement ptype names, NULL: not known. */
+static const struct lys_module *type_module(const struct lysp_type *ptype)
+{
+	const struct lysp_module *pmod = ptype->pmod;
+	const char *colon = strchr(ptype->name, ':'), *own;
+	size_t len = colon ? colon - ptype->name : 0;
+	LYA_COUNT_T u;
+
+	if (!colon)
+		return pmod->mod;
+	own = pmod->is_submod ? ((const struct lysp_submodule *)pmod)->prefix : pmod->mod->prefix;
+	if (strlen(own) == len && !strncmp(own, ptype->name, len))
+		return pmod->mod;
+	for (u = 0; u < LYA_COUNT(pmod->imports); u++) {
+		const struct lysp_import *import = &pmod->imports[u];
+
+		if (strlen(import->prefix) == len && !strncmp(import->prefix, ptype->name, len))
+			return import->module;
+	}
+	return NULL;
+}
+
+static const struct lysp_tpdf *typedef_named(const struct lysp_tpdf *tpdfs, const char *name)
 {
 	LYA_COUNT_T u;
 
-	if (!strcmp(ptype->name, "enumeration")) {
-		enum_def_add(NULL, ptype, leaf, enum_def_numbers(ptype));
-		return;
-	}
-	if (!strcmp(ptype->name, "union"))
-		for (u = 0; u < LYA_COUNT(ptype->types); u++)
-			walk_type(&ptype->types[u], leaf);
+	for (u = 0; u < LYA_COUNT(tpdfs); u++)
+		if (!strcmp(tpdfs[u].name, name))
+			return &tpdfs[u];
+	return NULL;
 }
 
-static void walk_typedefs(const struct lysp_tpdf *tpdfs)
+/*
+ * The typedef that the type statement ptype names: one of the nodes around
+ * it, from *at up, or one of a module [RFC 7950 5.5]. *at becomes the node
+ * the typedef stands in, NULL for one of a module. NULL: a built-in type.
+ */
+static const struct lysp_tpdf *typedef_find(const struct lysp_type *ptype,
+					    const struct lysp_node **at)
+{
+	const struct lys_module *mod = type_module(ptype);
+	const char *name = type_local_name(ptype);
+	const struct lysp_tpdf *tpdf;
+	LYA_COUNT_T u;
+
+	if (!mod || !mod->parsed)
+		return NULL;
+	if (mod == ptype->pmod->mod)
+		for (; *at; *at = (*at)->parent) {
+			tpdf = typedef_named(lysp_node_typedefs(*at), name);
+			if (tpdf)
+				return tpdf;
+		}
+	*at = NULL;
+	tpdf = typedef_named(mod->parsed->typedefs, name);
+	for (u = 0; !tpdf && u < LYA_COUNT(mod->parsed->includes); u++)
+		if (mod->parsed->includes[u].submodule)
+			tpdf = typedef_named(mod->parsed->includes[u].submodule->typedefs, name);
+	return tpdf;
+}
+
+/*
+ * Note the type statement ptype, which stands in at, when it is an
+ * enumeration: the statement that lists its enums, and at the end of the
+ * typedefs the one that numbers them.
+ */
+static void enum_def_add(const struct lysc_type *compiled, const struct lysp_type *ptype,
+			 const struct lysp_node *at, const char *leaf)
+{
+	struct yang_enum_def def = { .compiled = compiled, .leaf = leaf };
+	const struct lysp_tpdf *tpdf;
+
+	if (strcmp(ptype->name, "enumeration"))
+		def.type_name = type_local_name(ptype);
+	while (true) {
+		if (!def.ptype && ptype->enums)
+			def.ptype = ptype;
+		if (!strcmp(ptype->name, "enumeration"))
+			break;
+		tpdf = typedef_find(ptype, &at);
+		/* no enumeration, or a type that no compiled leaf has */
+		if (!tpdf || !tpdf->type.compiled)
+			return;
+		ptype = &tpdf->type;
+	}
+	def.base = ptype;
+	def.numbers = enum_def_numbers(&def);
+	*darr_append(yang_enums.defs) = def;
+}
+
+/*
+ * The type statement of a leaf or of a union member: an enumeration, a
+ * restriction, which has a compiled type of its own, or a union with members.
+ */
+static void walk_type(const struct lysp_type *ptype, const struct lysp_node *at, const char *leaf)
+{
+	LYA_COUNT_T u;
+
+	if (ptype->enums || ptype->exts)
+		enum_def_add(NULL, ptype, at, leaf);
+	if (!strcmp(ptype->name, "union"))
+		for (u = 0; u < LYA_COUNT(ptype->types); u++)
+			walk_type(&ptype->types[u], at, leaf);
+}
+
+/* the typedefs that stand in the node at, NULL: in a module */
+static void walk_typedefs(const struct lysp_tpdf *tpdfs, const struct lysp_node *at)
 {
 	LYA_COUNT_T u;
 
@@ -97,18 +224,10 @@ static void walk_typedefs(const struct lysp_tpdf *tpdfs)
 		/* a typedef no compiled leaf uses */
 		if (!compiled)
 			continue;
-		if (compiled->basetype == LY_TYPE_UNION) {
-			walk_type(&tpdf->type, NULL);
-			continue;
-		}
-		if (compiled->basetype != LY_TYPE_ENUM)
-			continue;
-		if (!strcmp(tpdf->type.name, "enumeration"))
-			enum_def_add(compiled, &tpdf->type, NULL, enum_def_numbers(&tpdf->type));
-		else if (tpdf->type.enums)
-			/* a restriction of another typedef: its own compiled type */
-			enum_def_add(compiled, &tpdf->type, NULL, YANG_ENUM_UNKNOWN);
-		/* else it shares the compiled type of the typedef it names */
+		if (compiled->basetype == LY_TYPE_UNION)
+			walk_type(&tpdf->type, at, NULL);
+		else if (compiled->basetype == LY_TYPE_ENUM)
+			enum_def_add(compiled, &tpdf->type, at, NULL);
 	}
 }
 
@@ -116,15 +235,15 @@ static void walk_nodes(const struct lysp_node *node);
 
 static void walk_node(const struct lysp_node *node)
 {
-	walk_typedefs(lysp_node_typedefs(node));
+	walk_typedefs(lysp_node_typedefs(node), node);
 	walk_nodes((const struct lysp_node *)lysp_node_groupings(node));
 
 	switch (node->nodetype) {
 	case LYS_LEAF:
-		walk_type(&((const struct lysp_node_leaf *)node)->type, node->name);
+		walk_type(&((const struct lysp_node_leaf *)node)->type, node, node->name);
 		return;
 	case LYS_LEAFLIST:
-		walk_type(&((const struct lysp_node_leaflist *)node)->type, node->name);
+		walk_type(&((const struct lysp_node_leaflist *)node)->type, node, node->name);
 		return;
 	case LYS_USES:
 		walk_nodes(
@@ -166,13 +285,13 @@ static void walk_deviations(const struct lysp_deviation *devs)
 			const struct lysp_deviate_rpl *rpl = (const struct lysp_deviate_rpl *)dev;
 
 			if (dev->mod == LYS_DEV_REPLACE && rpl->type)
-				walk_type(rpl->type, NULL);
+				walk_type(rpl->type, NULL, NULL);
 		}
 }
 
 #define WALK_MODULE(pmod)                                                                         \
 	do {                                                                                      \
-		walk_typedefs((pmod)->typedefs);                                                  \
+		walk_typedefs((pmod)->typedefs, NULL);                                            \
 		walk_nodes((const struct lysp_node *)(pmod)->groupings);                          \
 		walk_nodes((pmod)->data);                                                         \
 		walk_nodes((const struct lysp_node *)(pmod)->augments);                           \
@@ -210,28 +329,25 @@ static bool str_same(const char *a, const char *b)
 }
 
 /*
- * Whether the compiled enums of type are the parsed enums of ptype: the
- * same names in the same order (an enum an if-feature takes out is
- * missing), the same descriptions and the same numbers, a value or the
- * highest number before it plus one.
+ * Whether the compiled enums of type are the parsed enums of def: the same
+ * names in the same order (an enum an if-feature takes out is missing), the
+ * same descriptions and the same numbers.
  */
-static bool enum_def_matches(const struct lysp_type *ptype, const struct lysc_type_enum *type)
+static bool enum_def_matches(const struct yang_enum_def *def, const struct lysc_type_enum *type)
 {
 	LYA_COUNT_T u, v = 0;
-	int64_t number, highest = -1;
+	int64_t number;
+	bool has_value;
 
-	for (u = 0; u < LYA_COUNT(ptype->enums); u++) {
-		const struct lysp_type_enum *penum = &ptype->enums[u];
+	for (u = 0; u < LYA_COUNT(def->ptype->enums); u++) {
+		const struct lysp_type_enum *penum = &def->ptype->enums[u];
 
-		number = (penum->flags & LYS_SET_VALUE) ? penum->value : highest + 1;
-		if (u == 0 || number > highest)
-			highest = number;
-		if (v < LYA_COUNT(type->enums) && !strcmp(type->enums[v].name, penum->name)) {
-			if (type->enums[v].value != number ||
-			    !str_same(type->enums[v].dsc, penum->dsc))
-				return false;
-			v++;
-		}
+		if (v == LYA_COUNT(type->enums) || strcmp(type->enums[v].name, penum->name))
+			continue;
+		if (!enum_number(def->base, penum->name, &number, &has_value) ||
+		    type->enums[v].value != number || !str_same(type->enums[v].dsc, penum->dsc))
+			return false;
+		v++;
 	}
 	return v == LYA_COUNT(type->enums);
 }
@@ -251,14 +367,11 @@ enum yang_enum_numbers yang_enum_numbers(const struct lysc_node *leaf, const str
 		if (def->compiled == type)
 			return def->numbers;
 
-	/* a typedef's type that a leaf restricts: not followed */
-	if (type->name)
-		return YANG_ENUM_UNKNOWN;
-
 	darr_foreach_p (yang_enums.defs, def) {
-		if (def->compiled || (def->leaf && strcmp(def->leaf, leaf->name)))
+		if (def->compiled || (def->leaf && strcmp(def->leaf, leaf->name)) ||
+		    !str_same(def->type_name, type->name))
 			continue;
-		if (!enum_def_matches(def->ptype, (const struct lysc_type_enum *)type))
+		if (!enum_def_matches(def, (const struct lysc_type_enum *)type))
 			continue;
 		if (any && def->numbers != found)
 			return YANG_ENUM_UNKNOWN;
