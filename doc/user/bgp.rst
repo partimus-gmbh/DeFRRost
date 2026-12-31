@@ -2033,6 +2033,38 @@ SAFI neighbors in the *default*, i.e., non VRF, BGP instance. VRF MPLS labels
 are reached using *core* MPLS labels which are distributed using LDP or BGP
 labeled unicast.  *bgpd* also supports inter-VRF route leaking.
 
+.. _bgp-vpn-pass-on:
+
+Passing on the VPN routes of another router
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The routes of this router's own VRFs and VPN networks go to every neighbor in ``ipv4-vpn`` or
+``ipv6-vpn``. A VPN route of another router goes out with the next hop and the label of that
+router, and is not sent where this router would be the next hop, since it has no label of its
+own for the route (:rfc:`8277`, section 3.2). That is so for external neighbors by default,
+unless the next hop of the route is on the link of the session, with ``next-hop-self``, with an
+``export-policy`` that names an address of this router, and for a next hop that the session can
+not carry. To pass the routes on, leave the next hop as it is, which then has to be reachable
+from there:
+
+.. code-block:: frr
+
+   edit merge /frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.0.2.3']/address-family/ipv4-vpn/send-unchanged {"frr-bgp:send-unchanged": {"next-hop": true}}
+   commit
+
+``next-hop unchanged`` in the ``export-policy`` does it for some of the routes.
+``show bgp ipv4 vpn PREFIX`` names the neighbors that do not get the route:
+
+.. code-block:: frr
+
+     Not advertised to peers:
+     192.0.2.3 (labelOfAnotherRouter)
+
+In JSON it is the ``reason`` of the neighbor in ``notAdvertisedTo``. The same show for
+``labeled-unicast`` has two more: ``noLabelOfNextHop`` for a route without a label that has the
+next hop of another router while this router would add a label of its own or an explicit null,
+and ``labelAwaited`` while this router's own label is not there yet.
+
 
 L3VPN over GRE interfaces
 ^^^^^^^^^^^^^^^^^^^^^^^^^
