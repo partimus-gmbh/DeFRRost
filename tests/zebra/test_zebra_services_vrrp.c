@@ -1763,7 +1763,18 @@ static void a_group_and_a_set_of_ipv6(void)
 	again();
 	result("also the one that is not configured but on its device",
 	       rest() && !group_run(BR, 12) && idles("dev1/12", "anycast gw of vpls bd0"));
+	dev_new(GW + 2, BR, &mac6);
+	again();
+	(void)rest();
+	result("also where another device has the MAC, too",
+	       !group_run(BR, 12) && idles("dev1/12", "anycast gw of vpls bd0"));
 	svi_loses(GW + 1, "fe80::1/64");
+	svi_address(GW + 2, "fe80::1/64");
+	again();
+	(void)rest();
+	result("whichever of the two has the address",
+	       !group_run(BR, 12) && idles("dev1/12", "anycast gw of vpls bd0"));
+	dev_gone(GW + 2);
 	again();
 	result("the group begins when the device has it no more",
 	       group_elects(BR, 12, true) && open_with(made_on(BR), "fe80::1/64"));

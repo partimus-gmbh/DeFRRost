@@ -148,6 +148,8 @@ for case in [
     "a set has its link-local address first, the group waits",
     "a set without its device has no such address",
     "also the one that is not configured but on its device",
+    "also where another device has the MAC, too",
+    "whichever of the two has the address",
     "the group begins when the device has it no more",
     "a group beside a set has its entry in the VLAN of the SVI",
     "and none where the SVI was, once that is on no bridge",
