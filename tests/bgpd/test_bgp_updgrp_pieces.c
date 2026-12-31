@@ -411,6 +411,79 @@ static bool changes_go_out(void)
 	return ok & tables_right();
 }
 
+static bool writer_waits(size_t neighbor)
+{
+	return event_is_scheduled(neighbors[neighbor].peer->connection->t_generate_updgrp_packets);
+}
+
+/* The writer has its turns as long as it asks for one. */
+static void writer_runs(size_t neighbor)
+{
+	struct peer_connection *connection = neighbors[neighbor].peer->connection;
+
+	while (writer_waits(neighbor)) {
+		struct event event = { .master = bm->master, .arg = connection, .yield = LONG_MAX };
+
+		monotime(&event.real);
+		event_cancel(&connection->t_generate_updgrp_packets);
+		bgp_generate_updgrp_packets(&event);
+	}
+	reads(&neighbors[neighbor]);
+}
+
+#define PIECES 64
+
+/*
+ * Pieces of one route, and each route has the attributes of the one before the last. The
+ * writer comes behind piece 1, 2, 4 and so on: two updates each time but for the first two.
+ * It takes what is there by then and does not follow the walk. A route that changes does
+ * not wait for the next of them, and a neighbor that asks again has it count anew.
+ */
+static bool packed_on_the_way(void)
+{
+	bool ok = true;
+
+	begin(1, false);
+	for (size_t i = 0; i < PIECES; i++)
+		bgp_dest_select(routes[i].dest, routes[i].paths[i % 2]);
+	subgroup_walk_now(subgroup(0));
+	for (size_t i = 0; i < PIECES; i++) {
+		walks_turn(true);
+		writer_runs(0);
+	}
+	if (named_routes(&neighbors[0]) != PIECES)
+		ok = wrong("the writer did not come behind the last of these pieces");
+	if (neighbors[0].updates > 12) {
+		printf("  %zu updates for %d routes with two sets of attributes\n",
+		       neighbors[0].updates, PIECES);
+		ok = false;
+	}
+	walks_turn(true);
+	if (writer_waits(0))
+		ok = wrong("the writer comes behind a piece that is not its turn");
+	/* one that comes for something else, or is still at work */
+	subgroup_trigger_write(subgroup(0));
+	writer_runs(0);
+	if (named_routes(&neighbors[0]) != PIECES)
+		ok = wrong("the writer takes what waits for more routes");
+	route_becomes(1, 1);
+	if (!writer_waits(0))
+		ok = wrong("a changed route waits for the walk");
+	writer_runs(0);
+	if (neighbors[0].metric[1] != 1)
+		ok = wrong("the change is not out");
+	/* asked again: as with a walk that begins, the first routes go out at once */
+	subgroup_announce_route_now(subgroup(0), true);
+	walks_turn(true);
+	if (!writer_waits(0))
+		ok = wrong("the first routes behind another request wait");
+	writer_runs(0);
+
+	up = 1;
+	ok &= run_until(all_have_eor) || wrong("no End-of-RIB");
+	return ok & tables_right();
+}
+
 static void first_leaves(void)
 {
 	acted = true;
@@ -827,6 +900,7 @@ int main(int argc, char **argv)
 
 	result("other events have their turn while all sessions come up", others_have_their_turn());
 	result("a change on the way goes out at once", changes_go_out());
+	result("routes are packed on the way and a change does not wait", packed_on_the_way());
 	result("a neighbor leaves in the middle", leaves_in_the_middle());
 	result("a neighbor moves to another group in the middle", moves_in_the_middle());
 	result("EoRR is behind the last route", refresh_ends_behind_the_walk());
