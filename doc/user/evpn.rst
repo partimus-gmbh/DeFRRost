@@ -633,7 +633,7 @@ RIB (locally originated, learned from a peer, or leaked from another VRF) will
 be eligible to be exported to EVPN so long as they are valid and selected in
 the VRF's unicast table. Routes directly imported from EVPN are not exported
 again. The skip-evpn-imported option additionally prevents export of a route whose ultimate VRF-leak import parent is in the
-EVPN table. This avoids re-export loops for EVPN-origin routes leaked between
+EVPN table, and of a route in VPN form that the VRF imported from the VPN table. This avoids re-export loops for EVPN-origin routes leaked between
 VRFs.
 
 .. _evpn-underlay-vrf:

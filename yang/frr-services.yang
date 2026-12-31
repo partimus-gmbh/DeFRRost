@@ -1290,9 +1290,11 @@ module frr-services {
       description
         "Routes that the tenant imported directly from EVPN are never
          advertised again. This leaf governs routes leaked into the
-         tenant from another VRF that imported them from EVPN: enable
-         advertises them as this node's prefix routes, disable does
-         not. Unset: enable.";
+         tenant from another VRF that imported them from EVPN, and the
+         routes in VPN form (with an MPLS label or an SRv6 SID, without
+         an encapsulation), which the tenant imports from the VPN table:
+         enable advertises them as this node's prefix routes, disable
+         does not. Unset: enable.";
     }
     leaf originate-default-route {
       type enable-disable;
