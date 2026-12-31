@@ -11,15 +11,8 @@ class TestZebraServicesStep(frrtest.TestMultiOut):
 
 # the checks of the program, in the order it runs them
 CASES = [
-    "every goal",
-    "a backup forwards in four of them",
-    "without the setting nothing forwards",
-    "the order of the objects",
-    "every step",
-    "the first object of a goal never waits",
-    "only a node that serves has the addresses",
-    "the entry never draws frames into the filter",
-    "the filter goes behind the entry",
+    "every fact decides as it should",
+    "a backup may route in four of them",
 ]
 
 for case in CASES:

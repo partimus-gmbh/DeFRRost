@@ -2947,12 +2947,12 @@ class Router(Node):
                 return True
             else:
                 daemon = daemon[:-1]
-            output = self.cmd("vtysh -c 'show zebra client summary'")
+            output = self.cmd("vtysh -d zebra -c 'show zebra client summary'")
             return daemon in output
 
         def _check_connected_to_mgmtd(self, daemon):
             if daemon in mgmt_backends.owned():
-                output = self.cmd("vtysh -c 'show mgmt backend-adapter all'")
+                output = self.cmd("vtysh -d mgmtd -c 'show mgmt backend-adapter all'")
                 return daemon in output
             else:
                 return True
@@ -3094,7 +3094,7 @@ class Router(Node):
                 """Check that all datastores are unlocked"""
                 try:
                     logger.info("Checking datastores on router %s", self.name)
-                    output = self.cmd("vtysh -c 'show mgmt datastore all'")
+                    output = self.cmd("vtysh -d mgmtd -c 'show mgmt datastore all'")
                     # Check if any datastore is locked
                     for line in output.splitlines():
                         logger.info("Line: %s", line)

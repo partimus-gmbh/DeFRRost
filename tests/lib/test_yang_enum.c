@@ -206,7 +206,7 @@ static const char *const models[] = {
 	"frr-system",
 	"frr-vpn-types",
 	"frr-vrf",
-	"frr-vrrpd",
+	"frr-vrrp",
 	"frr-zebra",
 	"ietf-bgp-types",
 	"ietf-interfaces",

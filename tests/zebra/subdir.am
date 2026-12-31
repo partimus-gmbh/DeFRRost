@@ -694,19 +694,23 @@ tests_zebra_test_zebra_evpn_inst_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_inst.py \
 	# end
-# zebra's records of the VRRP instances: which binding is new, which report counts
+# the VRRP groups of an interface: from the configuration to the elections
 if ZEBRA
-check_PROGRAMS += tests/zebra/test_zebra_vrrp_inst
+check_PROGRAMS += tests/zebra/test_zebra_vrrp_group
 endif
-tests_zebra_test_zebra_vrrp_inst_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_vrrp_inst_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_vrrp_inst_LDADD = $(ALL_TESTS_LDADD)
-tests_zebra_test_zebra_vrrp_inst_SOURCES = \
-	tests/zebra/test_zebra_vrrp_inst.c \
-	zebra/zebra_vrrp_inst.c \
+tests_zebra_test_zebra_vrrp_group_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrrp_group_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrrp_group_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_vrrp_group_SOURCES = \
+	tests/zebra/test_zebra_vrrp_group.c \
+	zebra/zebra_vrrp_group.c \
+	# end
+nodist_tests_zebra_test_zebra_vrrp_group_SOURCES = \
+	yang/frr-services.yang.c \
+	yang/frr-vrrp.yang.c \
 	# end
 EXTRA_DIST += \
-	tests/zebra/test_zebra_vrrp_inst.py \
+	tests/zebra/test_zebra_vrrp_group.py \
 	# end
 # zebra's tables and mgmtd paths as the process loads them
 if ZEBRA
@@ -1601,6 +1605,7 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_fdb_wire.py \
 	tests/zebra/test_evpn_fdb_answer.h \
 	tests/zebra/test_evpn_l3_place.h \
+	tests/zebra/test_vown_kernel.h \
 	# end
 
 # what zebra makes of the rows of its bridges, from the kernel's message on
@@ -1662,6 +1667,22 @@ tests_zebra_test_zebra_fpm_router_mac_LDADD = \
 tests_zebra_test_zebra_fpm_router_mac_SOURCES = tests/zebra/test_zebra_fpm_router_mac.c
 EXTRA_DIST += tests/zebra/test_zebra_fpm_router_mac.py
 
+# the vrrp sets of frr-services with the owner of their devices, all of zebra but its
+# main() and with the services in the program's own file
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_services_vrrp
+endif
+tests_zebra_test_zebra_services_vrrp_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_services_vrrp_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_services_vrrp_LDFLAGS = $(tests_zebra_test_vown_wire_LDFLAGS) \
+	-Wl,--wrap=zebra_tc_filters_known -Wl,--wrap=zebra_evpn_adv_vni_ready \
+	-Wl,--wrap=zserv_find_client -Wl,--wrap=zserv_send_message
+tests_zebra_test_zebra_services_vrrp_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_services_vrrp_SOURCES = tests/zebra/test_zebra_services_vrrp.c
+EXTRA_DIST += tests/zebra/test_zebra_services_vrrp.py
+
 # what the services ask of the bridge's row of a gateway's MAC, all of zebra but
 # its main() and with the services in the program's own file
 if ZEBRA
@@ -1674,9 +1695,8 @@ tests_zebra_test_zebra_services_entry_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_
 	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
 	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_tc_filter_read \
 	-Wl,--wrap=zebra_tc_filters_known \
-	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=dplane_intf_addr_request \
-	-Wl,--wrap=dplane_ctx_get_req_id \
-	-Wl,--wrap=zebra_if_pd_set -Wl,--wrap=zebra_evpn_adv_vni_ready \
+	-Wl,--wrap=zebra_tc_filters_known_on \
+	-Wl,--wrap=zebra_evpn_adv_vni_ready \
 	-Wl,--wrap=zserv_find_client -Wl,--wrap=zserv_send_message
 tests_zebra_test_zebra_services_entry_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
@@ -1691,8 +1711,7 @@ check_PROGRAMS += tests/zebra/test_zebra_services_deliveries
 endif
 tests_zebra_test_zebra_services_deliveries_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_services_deliveries_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_services_deliveries_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=qcalloc \
-	-Wl,--wrap=strcmp -Wl,--wrap=if_lookup_by_index_per_ns
+tests_zebra_test_zebra_services_deliveries_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=qcalloc
 tests_zebra_test_zebra_services_deliveries_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1710,13 +1729,18 @@ tests_zebra_test_zebra_services_many_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
 	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_intf_addr_request \
 	-Wl,--wrap=dplane_ctx_get_req_id -Wl,--wrap=zebra_tc_filters_known \
-	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=zebra_if_pd_set \
+	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=dplane_intf_protodown_bits \
 	-Wl,--wrap=zfdb_gw_ask -Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_pass_ends \
 	-Wl,--wrap=zebra_evpn_adv_vni_ready -Wl,--wrap=zserv_find_client \
 	-Wl,--wrap=zserv_send_message -Wl,--wrap=zebra_dplane_get_work_limit \
-	-Wl,--wrap=zebra_rib_dplane_results_count
+	-Wl,--wrap=zebra_rib_dplane_results_count -Wl,--wrap=dplane_intf_protodown_read \
+	-Wl,--wrap=dplane_ctx_get_intf_pd_seq -Wl,--wrap=zvown_file_write \
+	-Wl,--wrap=zvown_file_each -Wl,--wrap=zvown_sysctl_get \
+	-Wl,--wrap=zvown_sysctl_set
 tests_zebra_test_zebra_services_many_LDADD = \
-	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT) zebra/zebra_vown_wire.$(OBJEXT) \
+		zebra/zebra_vrrp_group.$(OBJEXT) zebra/zebra_vrrp_ra.$(OBJEXT) \
+		zebra/zebra_vrrp_serve.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
 tests_zebra_test_zebra_services_many_SOURCES = tests/zebra/test_zebra_services_many.c
 EXTRA_DIST += tests/zebra/test_zebra_services_many.py
@@ -1791,19 +1815,6 @@ tests_zebra_test_zebra_redist_step_SOURCES = \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_redist_step.py
 
-
-# who has an address of a gateway set, without I/O
-if ZEBRA
-check_PROGRAMS += tests/zebra/test_zebra_services_addr
-endif
-tests_zebra_test_zebra_services_addr_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_services_addr_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_services_addr_LDADD = $(ALL_TESTS_LDADD)
-tests_zebra_test_zebra_services_addr_SOURCES = \
-	tests/zebra/test_zebra_services_addr.c \
-	zebra/zebra_services_addr.c \
-	# end
-EXTRA_DIST += tests/zebra/test_zebra_services_addr.py
 
 
 # what was last seen of a VXLAN port's VLANs, and when it is asked, without I/O
@@ -2057,6 +2068,65 @@ tests_zebra_test_zebra_evpn_l2_nhg_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_l2_nhg.py \
 	# end
+
+# the owner of the devices with a virtual router's MAC. The program has the step in itself
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_vown
+endif
+tests_zebra_test_vown_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_vown_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_vown_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_vown_SOURCES = tests/zebra/test_vown.c
+EXTRA_DIST += \
+	tests/zebra/test_vown.py \
+	# end
+
+# whose a device is, by its name. The program has the rules in itself
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_vown_name
+endif
+tests_zebra_test_vown_name_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_vown_name_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_vown_name_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_vown_name_SOURCES = tests/zebra/test_vown_name.c
+EXTRA_DIST += \
+	tests/zebra/test_vown_name.py \
+	# end
+
+# its requests and messages. All of zebra but its main(), before a kernel in the program
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_vown_wire
+endif
+tests_zebra_test_vown_wire_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_vown_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_vown_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=dplane_intf_protodown -Wl,--wrap=dplane_intf_protodown_bits \
+	-Wl,--wrap=dplane_intf_protodown_read -Wl,--wrap=dplane_intf_addr_request \
+	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
+	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_ctx_get_req_id \
+	-Wl,--wrap=dplane_ctx_get_intf_pd_seq -Wl,--wrap=zfdb_gw_ask \
+	-Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_count -Wl,--wrap=zfdb_gw_pass_ends \
+	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=dplane_macvlan_ask \
+	-Wl,--wrap=zvown_sysctl_get -Wl,--wrap=zvown_sysctl_set
+tests_zebra_test_vown_wire_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_vown_wire_SOURCES = tests/zebra/test_vown_wire.c
+EXTRA_DIST += \
+	tests/zebra/test_vown_wire.py \
+	# end
+
+# what zebra waits for when it ends, its main() in the program's own file
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_end
+endif
+tests_zebra_test_zebra_end_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_end_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=rib_sweep_client \
+	-Wl,--wrap=rib_sweep_client_queued
+tests_zebra_test_zebra_end_LDADD = $(tests_zebra_test_vown_wire_LDADD)
+tests_zebra_test_zebra_end_SOURCES = tests/zebra/test_zebra_end.c
+EXTRA_DIST += tests/zebra/test_zebra_end.py
 
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop

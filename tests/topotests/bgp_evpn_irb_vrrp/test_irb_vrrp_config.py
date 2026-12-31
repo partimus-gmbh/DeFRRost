@@ -452,6 +452,10 @@ AF = (None, "ipv4", "ipv6")
 # the messages of the musts of the vrrp container, in their schema order
 MSG_V4_ONLY = "VRRP version 2 and ipv4/version apply to IPv4 only"
 MSG_INTERVAL = "VRRP version 2 carries the interval in seconds."
+MSG_SLOW = (
+    "VRRP version 3 carries at most 4095 centiseconds, and IPv6 always speaks"
+    " version 3."
+)
 MSG_CHECKSUM = "checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4."
 MSG_AF = (
     "ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance"
@@ -484,6 +488,10 @@ def refusal(fam, vrrp):
         return MSG_V4_ONLY
     if speaks2 and vrrp.get("advertisement-interval", 100) % 100:
         return MSG_INTERVAL
+    if vrrp.get("advertisement-interval", 100) > 4095 and not (
+        speaks2 and "6" not in fam
+    ):
+        return MSG_SLOW
     if not vrrp.get("checksum-ipv4-pseudo-header", True) and not (
         has4 and af == "ipv4" and not speaks2
     ):
@@ -552,6 +560,13 @@ def test_interval_follows_ipv4_version(fam, version, v4):
     under version 3 with ipv4/version 2 refused, under version 2 on an
     IPv6 only set refused for the version itself."""
     model_case(fam, vrrp_of(version, v4, **{"advertisement-interval": 150}))
+
+
+@pytest.mark.parametrize("fam,version,v4", MATRIX, ids=["%s-%s-%s" % c for c in MATRIX])
+def test_slowest_interval(fam, version, v4):
+    """The 255 seconds that version 2 can carry are taken where nothing
+    speaks version 3 beside it."""
+    model_case(fam, vrrp_of(version, v4, **{"advertisement-interval": 25500}))
 
 
 CHECKSUM = list(itertools.product(FAMS, VERSIONS, VERSIONS, AF))

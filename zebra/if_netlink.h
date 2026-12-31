@@ -33,6 +33,8 @@ netlink_put_address_update_msg(struct nl_batch *bth,
 
 extern enum netlink_msg_status
 netlink_put_intf_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx);
+extern enum netlink_msg_status netlink_put_macvlan_msg(struct nl_batch *bth,
+						       struct zebra_dplane_ctx *ctx);
 
 #ifdef __cplusplus
 }

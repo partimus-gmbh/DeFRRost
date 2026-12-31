@@ -15,7 +15,8 @@ stack set with two addresses in each family, gw1 is master.
 - The kernel takes the other addresses of a subnet with the first one while
   promote_secondaries is off: zebra puts them back.
 - An address that somebody puts on the device behind that is theirs.
-- The set becomes an all-active one with the same addresses: they stay.
+- The set becomes an all-active one with the same addresses: zebra's go, those
+  that the operator puts there behind it stay.
 - The set goes: its addresses go.
 """
 
@@ -200,8 +201,9 @@ def test_address_removed(fam, which, promote):
 
 
 def test_set_becomes_all_active():
-    """The set of the master no longer has a standby. Its devices have its
-    addresses, and nobody else puts them there: they stay."""
+    """The set of the master no longer has a standby. zebra takes its addresses
+    off and lets go of the devices. The addresses of such a set are the
+    operator's: once they are there, the set is advertised, and they stay."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     a = {"name": "gw", "redundancy-mode": "all-active", "auto-mac-id": GROUP_ID}
@@ -214,6 +216,16 @@ def test_set_becomes_all_active():
             ("merge", ROOT, vpls_merge(VNI, {"irb": {"anycast": [a]}})),
         ],
     )
+    for fam in FAMILIES:
+        expect(check_addresses, gw1, fam, False, addrs=SET_ADDRS[fam])
+    expect(check_held, gw1, down=False)
+    for fam in FAMILIES:
+        for a, plen in before[fam].items():
+            if a in SET_ADDRS[fam] or a in FAMILY_ADDRS[fam]:
+                gw1.cmd_raises(
+                    "ip addr add %s/%s dev %s%s"
+                    % (a, plen, FAMILY_DEV[fam], " nodad" if fam == "ipv6" else "")
+                )
     expect(check_set_state, gw1, VNI, "advertised", "anycast")
     holds(
         lambda: next(

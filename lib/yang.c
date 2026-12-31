@@ -95,7 +95,6 @@ static const char *const frr_native_modules[] = {
 	"frr-policy",
 	"frr-routing",
 	"frr-vrf",
-	"frr-vrrpd",
 	"frr-zebra",
 	"ietf-syslog-types",
 };

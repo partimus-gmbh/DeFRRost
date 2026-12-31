@@ -109,6 +109,66 @@ def test_a_whole_file(tmp_path):
     assert "before-convert" in out
 
 
+GROUP = " vrrp 5\n vrrp 5 priority 200\n vrrp 5 ip 192.0.2.1\n"
+ENTRY = {
+    "interface": "r1-eth0",
+    "group-id": 5,
+    "priority": 200,
+    "ipv4": {"address": [{"ip": "192.0.2.1"}]},
+}
+
+
+def test_vrrp_groups_beside_route_maps(tmp_path):
+    "The groups go into the section of the policies, and the command names them."
+    with open(OLD, encoding="utf-8") as f:
+        old = f.read()
+    line = " ip address 192.0.2.10/24\n"
+    path = old_file(tmp_path, old.replace(line, line + GROUP))
+    status, out, err = run(path, "--in-place")
+    assert status == 0, err
+    head, doc = conffile.split_section(path.read_text())
+    assert doc["frr-vrrp:vrrp"] == {"group": [ENTRY]}
+    assert "vrrp" not in head and line in head
+    names = [p["name"] for p in doc["frr-policy:policy"]["policy-statement"]]
+    assert sorted(names) == ["FROM-OSPF", "FROM-PEER", "JOINS", "TO-OSPF", "TO-PEER"]
+    assert vrf(doc, "default")["frr-bgp:bgp"]["neighbor"]
+    # all the rest is what the file without the groups gives
+    without = old_file(tmp_path, old)
+    os.unlink(tmp_path / "frr.conf.before-convert")
+    assert run(without, "--in-place")[0] == 0
+    kept, plain = conffile.split_section(without.read_text())
+    del doc["frr-vrrp:vrrp"]
+    assert (head, doc) == (kept, plain)
+    assert "virtual routers" in out
+
+
+def test_a_vrrp_group_that_no_entry_can_hold(tmp_path):
+    "It refuses the file with its line, also in the file of vrrpd."
+    daemons(
+        tmp_path,
+        zebra="interface eth0\n ip address 192.0.2.10/24\nexit\n",
+        vrrpd="interface eth0\n vrrp 5\n vrrp 5 priority 200\nexit\n",
+    )
+    before = everything(tmp_path)
+    status, _, err = run(tmp_path, "--in-place")
+    assert status == 1 and everything(tmp_path) == before
+    assert "vrrpd.conf:2: vrrp 5: the group has no address" in err
+
+
+def test_the_file_of_vrrpd(tmp_path):
+    "Its groups are on the interface that the file of zebra has, too."
+    daemons(
+        tmp_path,
+        zebra="interface r1-eth0\n ip address 192.0.2.10/24\nexit\n",
+        vrrpd="interface r1-eth0\n" + GROUP + "exit\n",
+    )
+    status, _, err = run(tmp_path, "--in-place")
+    assert status == 0, err
+    head, doc = conffile.split_section((tmp_path / "frr.conf").read_text())
+    assert doc == {"frr-vrrp:vrrp": {"group": [ENTRY]}}
+    assert " ip address 192.0.2.10/24" in head and "vrrp" not in head
+
+
 def many(entries, kind):
     "A file with entries of one kind, and a route-map that names one of them."
     named = "ip address prefix-list L"

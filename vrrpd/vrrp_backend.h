@@ -16,19 +16,11 @@
 #include "lib/vrf.h"
 
 #include "vrrp.h"
-#include "vrrp_services.h"
+
+/* The state of the groups. Their configuration is zebra's */
+extern const struct frr_yang_module_info frr_vrrp_state_info;
 
 #define VRRP_YANG_MODULES                                                                         \
-	&frr_filter_info, &frr_vrf_info, &frr_interface_info, &frr_vrrpd_info,                    \
-		&frr_services_vrrpd_info
-
-/*
- * The classic groups of frr-vrrpd with the interface entries they live
- * under, and the sets of redundancy-mode vrrp.
- */
-#define VRRP_CONFIG_XPATHS "/frr-interface:lib", VRRP_SERVICES_CONFIG_XPATHS
-
-/* the state of the classic groups */
-#define VRRP_OPER_XPATHS "/frr-interface:lib/interface/frr-vrrpd:vrrp"
+	&frr_filter_info, &frr_vrf_info, &frr_interface_info, &frr_vrrp_state_info
 
 #endif /* __VRRP_BACKEND_H__ */

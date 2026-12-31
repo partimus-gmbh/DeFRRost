@@ -136,9 +136,11 @@ static int vrrp_ndisc_una_build(const struct ethaddr *mac, struct ipaddr *ip, ui
 int vrrp_ndisc_una_send(struct vrrp_router *r, struct ipaddr *ip)
 {
 	int ret = 0;
-	struct interface *ifp = r->mvl_ifp;
+	struct interface *ifp = vrrp_if_mvl(r);
 	uint8_t buf[VRRP_NDISC_SIZE];
 
+	if (!ifp)
+		return -1;
 	if (r->family != AF_INET6) {
 		zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 			  "Unable to send unsolicited Neighbor Advertisement on %s: not INET6",
@@ -207,7 +209,7 @@ void vrrp_ndisc_init(void)
 		ndisc_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_IPV6));
 	}
 
-	if (ndisc_fd > 0) {
+	if (ndisc_fd >= 0) {
 		DEBUGD(&vrrp_dbg_sock,
 		       VRRP_LOGPFX "Initialized Neighbor Discovery socket");
 		DEBUGD(&vrrp_dbg_ndisc,
@@ -229,5 +231,5 @@ void vrrp_ndisc_fini(void)
 
 bool vrrp_ndisc_is_init(void)
 {
-	return ndisc_fd > 0;
+	return ndisc_fd >= 0;
 }

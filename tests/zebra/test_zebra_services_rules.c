@@ -1184,6 +1184,55 @@ static void mac_cases(void)
 			   "10.0.0.3") "," MSET(VRRP_MODE VRRP(MAC4(MAC_N)) ADDR4 "," ADDR6)));
 }
 
+/* The schema itself refuses the tree of json, with a text that has want in it */
+static void schema_refuses(const char *name, const char *json, const char *want)
+{
+	char errmsg[4096];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR && strstr(errmsg, want);
+
+	if (!ok)
+		printf("got '%.300s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+#define EVERY(interval, more) VRRP(",\"advertisement-interval\":" interval more)
+#define V2		      ",\"version\":\"2\""
+#define V3		      ",\"version\":\"3\""
+#define V4_IS(version)	      ",\"ipv4\":{\"version\":\"" version "\"}"
+#define TOO_SLOW	      "VRRP version 3 carries at most 4095 centiseconds"
+
+/* Version 2 has one octet of seconds, version 3 has 12 bits of centiseconds */
+static void interval_cases(void)
+{
+	accepted("interval: 4095 of both families",
+		 IRB46(MSET(VRRP_MODE EVERY("4095", "") ADDR4 "," ADDR6)));
+	accepted("interval: 25500 of version 2", IRB46(MSET(VRRP_MODE EVERY("25500", V2) ADDR4)));
+	accepted("interval: 25500 of version 2 for IPv4",
+		 IRB46(MSET(VRRP_MODE EVERY("25500", V3 V4_IS("2")) ADDR4)));
+	accepted("interval: 4000 of version 2 beside IPv6",
+		 IRB46(MSET(VRRP_MODE EVERY("4000", V2) ADDR4 "," ADDR6)));
+	accepted("interval: 25500 of version 2, no IPv6 instance",
+		 IRB46(MSET(VRRP_MODE EVERY("25500", V2) ADDR4
+			    ",\"ipv6\":{\"link-local\":\"none\"}")));
+	schema_refuses("interval: 4096 of version 3",
+		       IRB46(MSET(VRRP_MODE EVERY("4096", "") ADDR4)), TOO_SLOW);
+	schema_refuses("interval: 4100 of version 3 for IPv4",
+		       IRB46(MSET(VRRP_MODE EVERY("4100", V2 V4_IS("3")) ADDR4)), TOO_SLOW);
+	schema_refuses("interval: 4096 of IPv6", IRB46(MSET(VRRP_MODE EVERY("4096", "") ADDR6)),
+		       TOO_SLOW);
+	schema_refuses("interval: 4100 of version 2 beside IPv6",
+		       IRB46(MSET(VRRP_MODE EVERY("4100", V2) ADDR4 "," ADDR6)), TOO_SLOW);
+	schema_refuses("interval: 4100 of version 2 beside a link-local",
+		       IRB46(MSET(VRRP_MODE EVERY("4100", V2) ADDR4
+				  ",\"ipv6\":{\"link-local\":\"fe80::1\"}")),
+		       TOO_SLOW);
+	schema_refuses("interval: 25600", IRB46(MSET(VRRP_MODE EVERY("25600", V2) ADDR4)),
+		       "Unsatisfied range");
+	schema_refuses("interval: 25450 of version 2",
+		       IRB46(MSET(VRRP_MODE EVERY("25450", V2) ADDR4)),
+		       "VRRP version 2 carries the interval in seconds.");
+}
+
 static void row_and_order_cases(void)
 {
 	/* built */
@@ -1528,6 +1577,7 @@ int main(int argc, char **argv)
 	endpoint_cases();
 	rule_cases();
 	segment_cases();
+	interval_cases();
 	row_and_order_cases();
 	mac_cases();
 	underlay_cases();

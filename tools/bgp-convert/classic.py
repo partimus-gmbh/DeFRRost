@@ -68,6 +68,20 @@ def text_lines(text):
     return out
 
 
+def interface_lines(text):
+    """Each line of a file's classic text: (its number, the line, the
+    interface whose block it is in or None). A name is one interface,
+    whatever VRF the block names."""
+    ifname = None
+    for lineno, raw in enumerate(text_lines(text), 1):
+        words = raw.split()
+        if words[:1] in (["interface"], ["int"]) and len(words) > 1:
+            ifname = words[1]
+        elif words and words[0] in BLOCK_WORDS:
+            ifname = None
+        yield lineno, raw, ifname
+
+
 FRR_VERSION_NOTE = (
     "dropped, a configuration means the defaults of the release that reads it"
 )

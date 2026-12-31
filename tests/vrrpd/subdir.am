@@ -2,21 +2,6 @@ if !VRRPD
 PYTEST_IGNORE += --ignore=vrrpd/
 endif
 
-# who holds the virtual router of a VRID, a classic group or a vrrp set
-if VRRPD
-check_PROGRAMS += tests/vrrpd/test_vrrp_vrid
-endif
-tests_vrrpd_test_vrrp_vrid_CFLAGS = $(TESTS_CFLAGS)
-tests_vrrpd_test_vrrp_vrid_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_vrrpd_test_vrrp_vrid_LDADD = $(ALL_TESTS_LDADD)
-tests_vrrpd_test_vrrp_vrid_SOURCES = \
-	tests/vrrpd/test_vrrp_vrid.c \
-	vrrpd/vrrp_vrid.c \
-	# end
-EXTRA_DIST += \
-	tests/vrrpd/test_vrrp_vrid.py \
-	# end
-
 # vrrpd's tables and mgmtd paths as the process loads them
 if VRRPD
 check_PROGRAMS += tests/vrrpd/test_vrrp_tables
@@ -25,22 +10,41 @@ tests_vrrpd_test_vrrp_tables_CFLAGS = $(TESTS_CFLAGS)
 tests_vrrpd_test_vrrp_tables_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_vrrpd_test_vrrp_tables_LDADD = \
 	$(filter-out vrrpd/vrrp_main.$(OBJEXT),$(am_vrrpd_vrrpd_OBJECTS)) \
-	$(nodist_vrrpd_vrrpd_OBJECTS) $(vrrpd_vrrpd_LDADD)
+	$(nodist_vrrpd_vrrpd_OBJECTS) \
+	$(vrrpd_vrrpd_LDADD)
 tests_vrrpd_test_vrrp_tables_SOURCES = tests/vrrpd/test_vrrp_tables.c
 EXTRA_DIST += \
 	tests/vrrpd/test_vrrp_tables.py \
 	# end
 
-# the vrrp sets of a bridge domain from its old to its new entry
+# what a run of an election does, without I/O
 if VRRPD
-check_PROGRAMS += tests/vrrpd/test_vrrp_services_vpls
+check_PROGRAMS += tests/vrrpd/test_vrrp_run
 endif
-tests_vrrpd_test_vrrp_services_vpls_CFLAGS = $(TESTS_CFLAGS)
-tests_vrrpd_test_vrrp_services_vpls_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_vrrpd_test_vrrp_services_vpls_LDADD = \
-	$(filter-out vrrpd/vrrp_main.$(OBJEXT),$(am_vrrpd_vrrpd_OBJECTS)) \
-	$(nodist_vrrpd_vrrpd_OBJECTS) $(vrrpd_vrrpd_LDADD)
-tests_vrrpd_test_vrrp_services_vpls_SOURCES = tests/vrrpd/test_vrrp_services_vpls.c
+tests_vrrpd_test_vrrp_run_CFLAGS = $(TESTS_CFLAGS)
+tests_vrrpd_test_vrrp_run_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vrrpd_test_vrrp_run_LDADD = $(ALL_TESTS_LDADD)
+tests_vrrpd_test_vrrp_run_SOURCES = \
+	tests/vrrpd/test_vrrp_run.c \
+	vrrpd/vrrp_run.c \
+	# end
 EXTRA_DIST += \
-	tests/vrrpd/test_vrrp_services_vpls.py \
+	tests/vrrpd/test_vrrp_run.py \
+	# end
+
+# what vrrpd makes of zebra's words, all of vrrpd but its main()
+if VRRPD
+check_PROGRAMS += tests/vrrpd/test_vrrp_words
+endif
+tests_vrrpd_test_vrrp_words_CFLAGS = $(TESTS_CFLAGS)
+tests_vrrpd_test_vrrp_words_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vrrpd_test_vrrp_words_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=vrrp_zebra_report \
+	-Wl,--wrap=vrrp_if_known -Wl,--wrap=sendto \
+	-Wl,--wrap=vrrp_zebra_subscribe -Wl,--wrap=vrrp_zebra_is_there
+tests_vrrpd_test_vrrp_words_LDADD = \
+	$(filter-out vrrpd/vrrp_main.$(OBJEXT),$(am_vrrpd_vrrpd_OBJECTS)) \
+	$(vrrpd_vrrpd_LDADD)
+tests_vrrpd_test_vrrp_words_SOURCES = tests/vrrpd/test_vrrp_words.c
+EXTRA_DIST += \
+	tests/vrrpd/test_vrrp_words.py \
 	# end

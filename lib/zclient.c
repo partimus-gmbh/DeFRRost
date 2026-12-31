@@ -1027,8 +1027,8 @@ zclient_send_interface_radv_req(struct zclient *zclient, vrf_id_t vrf_id,
 	return zclient_send_message(zclient);
 }
 
-static enum zclient_send_status zclient_send_protodown(struct zclient *zclient, vrf_id_t vrf_id,
-						       ifindex_t ifindex, enum zapi_protodown says)
+enum zclient_send_status zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
+							  struct interface *ifp, bool down)
 {
 	struct stream *s;
 
@@ -1038,24 +1038,10 @@ static enum zclient_send_status zclient_send_protodown(struct zclient *zclient, 
 	s = zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_INTERFACE_SET_PROTODOWN, vrf_id);
-	stream_putl(s, ifindex);
-	stream_putc(s, says);
+	stream_putl(s, ifp->ifindex);
+	stream_putc(s, down);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	return zclient_send_message(zclient);
-}
-
-enum zclient_send_status zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
-							  struct interface *ifp, bool down)
-{
-	return zclient_send_protodown(zclient, vrf_id, ifp->ifindex,
-				      down ? ZAPI_PROTODOWN_DOWN : ZAPI_PROTODOWN_UP);
-}
-
-enum zclient_send_status zclient_send_interface_protodown_leave(struct zclient *zclient,
-								ifindex_t ifindex)
-{
-	/* the device's VRF can be gone with it, zebra goes by the ifindex */
-	return zclient_send_protodown(zclient, VRF_DEFAULT, ifindex, ZAPI_PROTODOWN_LEAVE);
 }
 
 /* Make connection to zebra daemon. */
@@ -3129,12 +3115,6 @@ static int zclient_redistribute_given(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
-bool zapi_svc_vrrp_key_same(const struct zapi_svc_vrrp_key *a, const struct zapi_svc_vrrp_key *b)
-{
-	return a->family == b->family && !strcmp(a->vpls, b->vpls) &&
-	       !strcmp(a->tenant, b->tenant) && !strcmp(a->set, b->set);
-}
-
 /* A string as its length (one byte) and its bytes. */
 static void zapi_svc_put_name(struct stream *s, const char *name, size_t size)
 {
@@ -3159,29 +3139,6 @@ stream_failure:
 	return -1;
 }
 
-static void zapi_svc_vrrp_key_put(struct stream *s, const struct zapi_svc_vrrp_key *k)
-{
-	zapi_svc_put_name(s, k->vpls, sizeof(k->vpls));
-	zapi_svc_put_name(s, k->tenant, sizeof(k->tenant));
-	zapi_svc_put_name(s, k->set, sizeof(k->set));
-	stream_putc(s, k->family);
-}
-
-static int zapi_svc_vrrp_key_get(struct stream *s, struct zapi_svc_vrrp_key *k)
-{
-	if (zapi_svc_get_name(s, k->vpls, sizeof(k->vpls)) ||
-	    zapi_svc_get_name(s, k->tenant, sizeof(k->tenant)) ||
-	    zapi_svc_get_name(s, k->set, sizeof(k->set)))
-		return -1;
-	STREAM_GETC(s, k->family);
-	if (k->family != AF_INET && k->family != AF_INET6)
-		return -1;
-	return 0;
-
-stream_failure:
-	return -1;
-}
-
 enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
@@ -3192,89 +3149,173 @@ enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient)
 	return zclient_send_message(zclient);
 }
 
-int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_binding *b)
+void zapi_vrrp_run_fini(struct zapi_vrrp_run *run)
 {
-	stream_reset(s);
-	zclient_create_header(s, ZEBRA_SVC_VRRP_BINDING, VRF_DEFAULT);
-	zapi_svc_vrrp_key_put(s, &b->key);
-	stream_putl(s, b->generation);
-	stream_putc(s, b->bound);
-	if (b->bound) {
-		stream_putl(s, b->parent);
-		stream_putl(s, b->device);
-		stream_putl(s, b->device4);
-		stream_putc(s, b->vrid);
-		stream_put(s, b->mac.octet, sizeof(b->mac.octet));
-		stream_put(s, b->mac4.octet, sizeof(b->mac4.octet));
-	} else
-		zapi_svc_put_name(s, b->reason, sizeof(b->reason));
-	stream_putc(s, b->n_held);
-	for (uint i = 0; i < b->n_held; i++)
-		stream_putl(s, b->held[i]);
-	stream_putw_at(s, 0, stream_get_endp(s));
-	return 0;
+	for (unsigned int l = 0; l < ZAPI_VRRP_LEGS; l++)
+		darr_free(run->leg[l].addrs);
 }
 
-int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding *b)
-{
-	uint8_t bound;
+/*
+ * The model lets a vrrp set have 255 addresses of a family. With all of them, and with the
+ * longest names and reason, a message is one of zebra's
+ */
+#define VRRP_RUN_MOST                                                                             \
+	(ZAPI_VRRP_NAMSIZ + 3 * ZAPI_SVC_NAMSIZ + 9 + ZAPI_VRRP_LEGS * (ETH_ALEN + 4 + 2) +       \
+	 255 * (2 + IPV4_MAX_BYTELEN) + 255 * (2 + IPV6_MAX_BYTELEN))
+_Static_assert(ZEBRA_HEADER_SIZE + 10 + ZAPI_SVC_REASON_SIZE + VRRP_RUN_MOST <=
+		       ZEBRA_MAX_PACKET_SIZ,
+	       "the largest word about a run fits in a message");
 
-	memset(b, 0, sizeof(*b));
-	if (zapi_svc_vrrp_key_get(s, &b->key))
-		return -1;
-	STREAM_GETL(s, b->generation);
-	STREAM_GETC(s, bound);
-	b->bound = !!bound;
-	if (b->bound) {
-		STREAM_GETL(s, b->parent);
-		STREAM_GETL(s, b->device);
-		STREAM_GETL(s, b->device4);
-		STREAM_GETC(s, b->vrid);
-		STREAM_GET(b->mac.octet, s, sizeof(b->mac.octet));
-		STREAM_GET(b->mac4.octet, s, sizeof(b->mac4.octet));
-	} else if (zapi_svc_get_name(s, b->reason, sizeof(b->reason)))
-		return -1;
-	STREAM_GETC(s, b->n_held);
-	if (b->n_held > array_size(b->held))
-		return -1;
-	for (uint i = 0; i < b->n_held; i++)
-		STREAM_GETL(s, b->held[i]);
-	return 0;
+static void vrrp_run_put(struct stream *s, const struct zapi_vrrp_run *run)
+{
+	zapi_svc_put_name(s, run->name, sizeof(run->name));
+	zapi_svc_put_name(s, run->vpls, sizeof(run->vpls));
+	zapi_svc_put_name(s, run->tenant, sizeof(run->tenant));
+	zapi_svc_put_name(s, run->set, sizeof(run->set));
+	stream_putc(s, run->family);
+	stream_putc(s, run->vrid);
+	stream_putc(s, run->version);
+	stream_putc(s, run->priority);
+	stream_putw(s, run->interval);
+	stream_putc(s, run->preempt);
+	stream_putc(s, run->checksum_pseudo);
+	stream_putc(s, run->n);
+	for (unsigned int l = 0; l < run->n; l++) {
+		stream_put(s, run->leg[l].mac.octet, ETH_ALEN);
+		stream_putl(s, run->leg[l].ifindex);
+		stream_putw(s, darr_len(run->leg[l].addrs));
+		for (unsigned int i = 0; i < darr_len(run->leg[l].addrs); i++) {
+			const struct prefix *p = &run->leg[l].addrs[i];
+
+			/* with the bits behind the length: it is an address on a device */
+			stream_putc(s, p->prefixlen);
+			stream_putc(s, p->family);
+			stream_put(s, &p->u.prefix, prefix_blen(p));
+		}
+	}
+}
+
+static bool vrrp_run_get(struct stream *s, struct zapi_vrrp_run *run)
+{
+	uint8_t preempt, checksum;
+
+	if (zapi_svc_get_name(s, run->name, sizeof(run->name)) ||
+	    zapi_svc_get_name(s, run->vpls, sizeof(run->vpls)) ||
+	    zapi_svc_get_name(s, run->tenant, sizeof(run->tenant)) ||
+	    zapi_svc_get_name(s, run->set, sizeof(run->set)))
+		return false;
+	STREAM_GETC(s, run->family);
+	STREAM_GETC(s, run->vrid);
+	STREAM_GETC(s, run->version);
+	STREAM_GETC(s, run->priority);
+	STREAM_GETW(s, run->interval);
+	STREAM_GETC(s, preempt);
+	STREAM_GETC(s, checksum);
+	STREAM_GETC(s, run->n);
+	run->preempt = preempt;
+	run->checksum_pseudo = checksum;
+	if ((run->family != AF_INET && run->family != AF_INET6) || !run->n ||
+	    run->n > ZAPI_VRRP_LEGS)
+		return false;
+	for (unsigned int l = 0; l < run->n; l++) {
+		uint16_t n;
+
+		STREAM_GET(run->leg[l].mac.octet, s, ETH_ALEN);
+		STREAM_GETL(s, run->leg[l].ifindex);
+		STREAM_GETW(s, n);
+		for (unsigned int i = 0; i < n; i++) {
+			struct prefix p = {};
+			uint8_t psize;
+
+			STREAM_GETC(s, p.prefixlen);
+			STREAM_GETC(s, p.family);
+			psize = prefix_blen(&p);
+			if ((p.family != AF_INET && p.family != AF_INET6) ||
+			    p.prefixlen > psize * 8)
+				return false;
+			STREAM_GET(&p.u.prefix, s, psize);
+			*darr_append(run->leg[l].addrs) = p;
+		}
+	}
+	return true;
 
 stream_failure:
+	return false;
+}
+
+void zapi_vrrp_word_encode(struct stream *s, const struct zapi_vrrp_word *word)
+{
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_VRRP_WORD, VRF_DEFAULT);
+	stream_putc(s, word->kind);
+	stream_putl(s, word->parent);
+	stream_putl(s, word->run);
+	stream_putc(s, word->ends);
+	if (word->kind == ZAPI_VRRP_RUN || word->kind == ZAPI_VRRP_IDLE)
+		vrrp_run_put(s, &word->what);
+	if (word->kind == ZAPI_VRRP_IDLE)
+		zapi_svc_put_name(s, word->reason, sizeof(word->reason));
+	stream_putw_at(s, 0, stream_get_endp(s));
+}
+
+int zapi_vrrp_word_decode(struct stream *s, struct zapi_vrrp_word *word)
+{
+	uint8_t kind, ends;
+
+	memset(word, 0, sizeof(*word));
+	STREAM_GETC(s, kind);
+	STREAM_GETL(s, word->parent);
+	STREAM_GETL(s, word->run);
+	STREAM_GETC(s, ends);
+	word->kind = kind;
+	word->ends = ends;
+	if (kind == ZAPI_VRRP_IDLE) {
+		if (!word->run && vrrp_run_get(s, &word->what) &&
+		    !zapi_svc_get_name(s, word->reason, sizeof(word->reason)) &&
+		    !STREAM_READABLE(s))
+			return 0;
+	} else if (kind <= ZAPI_VRRP_SHUT && word->run &&
+		   (kind != ZAPI_VRRP_RUN || vrrp_run_get(s, &word->what)) && !STREAM_READABLE(s))
+		return 0;
+
+stream_failure:
+	zapi_vrrp_run_fini(&word->what);
 	return -1;
 }
 
-enum zclient_send_status zapi_svc_vrrp_state_send(struct zclient *zclient,
-						  const struct zapi_svc_vrrp_state *st)
+void zapi_vrrp_report_encode(struct stream *s, const struct zapi_vrrp_report *report)
 {
-	struct stream *s = zclient->obuf;
-
 	stream_reset(s);
-	zclient_create_header(s, ZEBRA_SVC_VRRP_STATE, VRF_DEFAULT);
-	zapi_svc_vrrp_key_put(s, &st->key);
-	stream_putl(s, st->generation);
-	stream_putc(s, st->state);
-	zapi_svc_put_name(s, st->reason, sizeof(st->reason));
+	zclient_create_header(s, ZEBRA_VRRP_REPORT, VRF_DEFAULT);
+	stream_putc(s, report->kind);
+	stream_putl(s, report->parent);
+	stream_putl(s, report->run);
+	stream_putc(s, report->role);
+	zapi_svc_put_name(s, report->reason, sizeof(report->reason));
+	if (report->kind == ZAPI_VRRP_RUNS)
+		vrrp_run_put(s, &report->what);
 	stream_putw_at(s, 0, stream_get_endp(s));
-	return zclient_send_message(zclient);
 }
 
-int zapi_svc_vrrp_state_decode(struct stream *s, struct zapi_svc_vrrp_state *st)
+int zapi_vrrp_report_decode(struct stream *s, struct zapi_vrrp_report *report)
 {
-	uint8_t state;
+	uint8_t kind, role;
 
-	memset(st, 0, sizeof(*st));
-	if (zapi_svc_vrrp_key_get(s, &st->key))
-		return -1;
-	STREAM_GETL(s, st->generation);
-	STREAM_GETC(s, state);
-	if (state > ZAPI_SVC_VRRP_MASTER)
-		return -1;
-	st->state = state;
-	return zapi_svc_get_name(s, st->reason, sizeof(st->reason));
+	memset(report, 0, sizeof(*report));
+	STREAM_GETC(s, kind);
+	STREAM_GETL(s, report->parent);
+	STREAM_GETL(s, report->run);
+	STREAM_GETC(s, role);
+	report->kind = kind;
+	report->role = role;
+	if (kind <= ZAPI_VRRP_ENDS && (report->run || kind == ZAPI_VRRP_ENDS) &&
+	    role <= ZAPI_SVC_VRRP_MASTER &&
+	    !zapi_svc_get_name(s, report->reason, sizeof(report->reason)) &&
+	    (kind != ZAPI_VRRP_RUNS || vrrp_run_get(s, &report->what)) && !STREAM_READABLE(s))
+		return 0;
 
 stream_failure:
+	zapi_vrrp_run_fini(&report->what);
 	return -1;
 }
 

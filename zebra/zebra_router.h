@@ -50,19 +50,15 @@ RB_PROTOTYPE(zebra_router_table_head, zebra_router_table,
 enum protodown_reasons {
 	/* A process outside of FRR's control protodowned the interface */
 	ZEBRA_PROTODOWN_EXTERNAL = (1 << 0),
-	ZEBRA_PROTODOWN_VRRP = (1 << 3),
 	/* This reason used exclusively for testing */
 	ZEBRA_PROTODOWN_SHARP = (1 << 4),
 	/*
 	 * The services engine: a device of a redundancy-mode vrrp set whose
-	 * family this node does not serve as VRRP master (frr-services). Its
-	 * own reason, so that vrrpd's requests for a classic virtual router
-	 * on the same device never release it.
+	 * family this node does not serve as VRRP master (frr-services)
 	 */
 	ZEBRA_PROTODOWN_SERVICES = (1 << 5),
 	/* Just used to clear our fields on shutdown, external not included */
-	ZEBRA_PROTODOWN_ALL = (ZEBRA_PROTODOWN_VRRP | ZEBRA_PROTODOWN_SHARP |
-			       ZEBRA_PROTODOWN_SERVICES)
+	ZEBRA_PROTODOWN_ALL = (ZEBRA_PROTODOWN_SHARP | ZEBRA_PROTODOWN_SERVICES)
 };
 #define ZEBRA_PROTODOWN_RC_STR_LEN 80
 
@@ -94,6 +90,9 @@ struct zebra_architectural_values {
 
 struct zebra_router {
 	atomic_bool in_shutdown;
+
+	/* zebra ends and leaves the routes of each VRF in the kernel, from the signal on */
+	bool routes_stay;
 
 	/* Thread master */
 	struct event_loop *master;

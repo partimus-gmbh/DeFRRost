@@ -57,6 +57,7 @@ DEFAULTS = "/frr-defaults:defaults"
 SYSTEM = "/frr-system:system"
 FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
+VRRP = "/frr-vrrp:vrrp"
 VRF = "/frr-vrf:vrf"
 STATICD = (
     "/frr-routing:routing/control-plane-protocols/control-plane-protocol"
@@ -77,6 +78,7 @@ EXPECTED = {
             "/frr-vrf:lib",
             VRF,
             SERVICES,
+            VRRP,
             DEFAULTS,
         },
         "oper": {
@@ -86,6 +88,7 @@ EXPECTED = {
             VRF,
             "/frr-router:router",
             SERVICES,
+            VRRP,
         },
         "rpc": {"/frr-system"},
     },
@@ -131,18 +134,10 @@ EXPECTED = {
         },
         "rpc": {"/frr-system"},
     },
+    # what it is to run zebra says, mgmtd asks it for the state of the groups
     "vrrpd": {
-        "config": {
-            FILTER,
-            DEFAULTS,
-            SYSTEM,
-            "/frr-interface:lib",
-            VRF + "/type",
-            VRF + "/linux-vrf",
-            SERVICES + "/vpls/vrf",
-            SERVICES + "/vpls/irb",
-        },
-        "oper": {"/frr-interface:lib/interface/frr-vrrpd:vrrp"},
+        "config": {FILTER, DEFAULTS, SYSTEM},
+        "oper": {VRRP},
         "rpc": {"/frr-system"},
     },
     "ospfd": {

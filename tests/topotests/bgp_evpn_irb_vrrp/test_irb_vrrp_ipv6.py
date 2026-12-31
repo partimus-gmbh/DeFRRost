@@ -285,9 +285,7 @@ def test_no_link_local_on_the_svi():
         oper = vrrp_oper(node)
         if oper.get("ipv6-state") != "initialize":
             return "%s: %s" % (loser, oper)
-        if "No IPv6 link-local on the base interface" not in oper.get(
-            "state-detail", ""
-        ):
+        if "has no IPv6 link-local" not in oper.get("state-detail", ""):
             return "%s: state-detail %s" % (loser, oper)
         return check_role(tgen.gears[masters["ipv6"]], "master", ("ipv6",))
 
