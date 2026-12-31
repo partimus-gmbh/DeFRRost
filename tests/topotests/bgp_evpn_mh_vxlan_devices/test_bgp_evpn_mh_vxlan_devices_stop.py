@@ -48,11 +48,11 @@ from mh_leaf_common import (  # noqa: E402
     LONG,
     MODES,
     ON,
-    PREFERENCE,
     START,
     entry_mode,
     host_and_hold,
     kill,
+    leaf2_elected,
     leaf2_serves,
     off,
     out_of_sync,
@@ -95,7 +95,6 @@ def mode(request):
 def leaf(mode):  # pylint: disable=unused-argument
     "leaf2, and all is as at the begin"
     check_router_status(get_topogen())
-    PREFERENCE.update(leaf1=50000)
     for name in ES_LEAVES:
         entry_mode(name, "all-active")
     node = running().gears["leaf2"]
@@ -109,9 +108,9 @@ def _serves(es_mode):
     "leaf2 serves the host in this mode, alone where one leaf does."
     if es_mode == "all-active":
         return
-    PREFERENCE.update(leaf1=30000)
-    for name in ES_LEAVES:
-        entry_mode(name, es_mode)
+    with leaf2_elected():
+        for name in ES_LEAVES:
+            entry_mode(name, es_mode)
     leaf2_serves()
 
 

@@ -42,10 +42,10 @@ from mh_leaf_common import (  # noqa: E402
     LONG,
     NO_UPLINK,
     ON,
-    PREFERENCE,
     entry_mode,
     host_and_hold,
     host_uses_leaf2,
+    leaf2_elected,
     leaf2_serves,
     port_is,
     says,
@@ -139,14 +139,13 @@ def host(request):
         host_and_hold(kind)
     leaf = running().gears["leaf2"]
     set_delay(leaf, LONG)
-    PREFERENCE.update(leaf1=30000)
-    for name in ES_LEAVES:
-        entry_mode(name, es_mode)
-    leaf2_serves()
-    if kind == SLOW:
-        topotest.sleep(35, "what was heard while the bond came up is over")
-    yield request.param
-    PREFERENCE.update(leaf1=50000)
+    with leaf2_elected():
+        for name in ES_LEAVES:
+            entry_mode(name, es_mode)
+        leaf2_serves()
+        if kind == SLOW:
+            topotest.sleep(35, "what was heard while the bond came up is over")
+        yield request.param
     if kind == SLOW:
         _rate("fast")
 
