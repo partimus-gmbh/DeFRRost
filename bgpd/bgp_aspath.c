@@ -368,7 +368,7 @@ static char aspath_delimiter_char(uint8_t type, uint8_t which)
 }
 
 /* countup asns from this segment and index onward */
-static int assegment_count_asns(struct assegment *seg, int from)
+static int assegment_count_asns(const struct assegment *seg, int from)
 {
 	int count = 0;
 	while (seg) {
@@ -846,45 +846,6 @@ struct aspath *aspath_parse(struct stream *s, size_t length, int use32bit,
 	return find;
 }
 
-/* Add specified AS to the rightmost of aspath. */
-static struct aspath *aspath_add_asns_rightmost(struct aspath *aspath, as_t asno, uint8_t type,
-						unsigned int num)
-{
-	struct assegment *seg = aspath->segments;
-	struct assegment *last = NULL;
-
-	if (!seg) {
-		struct assegment *newseg = assegment_new(type, num);
-		unsigned int i;
-
-		for (i = 0; i < num; i++)
-			newseg->as[i] = asno;
-
-		aspath->segments = newseg;
-	} else {
-		while (seg) {
-			last = seg;
-			seg = seg->next;
-		}
-
-		if (last->type == type && (last->length + num) <= AS_SEGMENT_MAX) {
-			assegment_append_asns(last, &asno, num);
-		} else {
-			struct assegment *newseg = assegment_new(type, num);
-			unsigned int i;
-
-			for (i = 0; i < num; i++)
-				newseg->as[i] = asno;
-
-			last->next = newseg;
-		}
-	}
-
-	aspath_text_drop(aspath);
-	aspath->count = aspath_count_hops_internal(aspath);
-	return aspath;
-}
-
 static void assegment_data_put(struct stream *s, as_t *as, int num,
 			       int use32bit)
 {
@@ -1025,90 +986,192 @@ uint8_t *aspath_snmp_pathseg(struct aspath *as, size_t *varlen)
 	return stream_pnt(snmp_stream);
 }
 
-/* Modify as1 using as2 for aggregation. */
+/* A place in a path: at an AS of a sequence, or in front of a set, which counts as one */
+struct aspath_place {
+	const struct assegment *seg;
+	int at;
+};
+
+static bool segment_is_set(const struct assegment *seg)
+{
+	return seg->type == AS_SET || seg->type == AS_CONFED_SET;
+}
+
+static bool segment_is_confed(const struct assegment *seg)
+{
+	return seg->type == AS_CONFED_SEQUENCE || seg->type == AS_CONFED_SET;
+}
+
+/* Skip the ends of segments, false at the end of the path */
+static bool aspath_place_more(struct aspath_place *place)
+{
+	while (place->seg && place->at >= place->seg->length) {
+		place->seg = place->seg->next;
+		place->at = 0;
+	}
+	return place->seg;
+}
+
+static bool aspath_place_same(const struct aspath_place *p1, const struct aspath_place *p2)
+{
+	if (p1->seg->type != p2->seg->type)
+		return false;
+	if (segment_is_set(p1->seg))
+		return p1->seg->length == p2->seg->length &&
+		       !memcmp(p1->seg->as, p2->seg->as, ASSEGMENT_DATA_SIZE(p1->seg->length, 1));
+	return p1->seg->as[p1->at] == p2->seg->as[p2->at];
+}
+
+static void aspath_place_step(struct aspath_place *place)
+{
+	place->at += segment_is_set(place->seg) ? place->seg->length : 1;
+}
+
+/* Two paths of the same segments */
+static bool assegments_same(const struct assegment *seg1, const struct assegment *seg2)
+{
+	for (; seg1 && seg2; seg1 = seg1->next, seg2 = seg2->next)
+		if (seg1->type != seg2->type || seg1->length != seg2->length ||
+		    (seg1->length &&
+		     memcmp(seg1->as, seg2->as, ASSEGMENT_DATA_SIZE(seg1->length, 1))))
+			return false;
+	return !seg1 && !seg2;
+}
+
+static bool assegments_have(const struct assegment *seg, bool confed, as_t asno)
+{
+	for (; seg; seg = seg->next)
+		for (int i = 0; segment_is_confed(seg) == confed && i < seg->length; i++)
+			if (seg->as[i] == asno)
+				return true;
+	return false;
+}
+
+/* Put a new segment behind last, which is NULL for a path without one. Gives the new last one. */
+static struct assegment *aspath_segment_link(struct aspath *aspath, struct assegment *last,
+					     uint8_t type)
+{
+	struct assegment *seg = assegment_new(type, 0);
+
+	if (last)
+		last->next = seg;
+	else
+		aspath->segments = seg;
+	return seg;
+}
+
+/*
+ * Put ASes behind last: into it while it has their type and room, then into new
+ * segments that the wire can hold. Gives the new last one.
+ */
+static struct assegment *aspath_segments_add(struct aspath *aspath, struct assegment *last,
+					     uint8_t type, as_t *asns, int num)
+{
+	bool fill = last && last->type == type;
+
+	while (num) {
+		int part;
+
+		if (!fill || last->length >= AS_SEGMENT_MAX) {
+			last = aspath_segment_link(aspath, last, type);
+			fill = true;
+		}
+		part = MIN(num, AS_SEGMENT_MAX - last->length);
+		assegment_append_asns(last, asns, part);
+		asns += part;
+		num -= part;
+	}
+	return last;
+}
+
+/*
+ * The set of the ASes from the two places on, those of the confederation or the others.
+ * Without the ones that the path has already.
+ */
+static struct assegment *aspath_rest_add(struct aspath *aspath, struct assegment *last,
+					 const struct aspath_place rest[2], bool confed)
+{
+	const struct assegment *seg;
+	as_t *asns;
+	int num = 0, kept = 0;
+
+	for (int p = 0; p < 2; p++)
+		num += assegment_count_asns(rest[p].seg, rest[p].at);
+	if (!num)
+		return last;
+
+	asns = assegment_data_new(num);
+	num = 0;
+	for (int p = 0; p < 2; p++)
+		for (seg = rest[p].seg; seg; seg = seg->next)
+			for (int i = seg == rest[p].seg ? rest[p].at : 0;
+			     segment_is_confed(seg) == confed && i < seg->length; i++)
+				asns[num++] = seg->as[i];
+
+	qsort(asns, num, sizeof(as_t), int_cmp);
+	for (int i = 0; i < num; i++)
+		if ((!kept || asns[kept - 1] != asns[i]) &&
+		    !assegments_have(aspath->segments, confed, asns[i]))
+			asns[kept++] = asns[i];
+
+	last = aspath_segments_add(aspath, last, confed ? AS_CONFED_SET : AS_SET, asns, kept);
+	assegment_data_free(asns);
+	return last;
+}
+
+/*
+ * The path of an aggregate of as1 and as2 (RFC 4271 9.2.2.2): the common leading
+ * part, up to its last sequence, then one AS_CONFED_SET and one AS_SET of all other
+ * ASes. An AS is in no set when the common part has it, and a member AS of the
+ * confederation is not the AS outside of it that has its number: the segments of the
+ * confederation go at its border. They are in front there, as in each path that a
+ * member AS sends.
+ *
+ * The path of more than two is made two by two, in any order: with a third path the
+ * common part gets shorter or stays, and what leaves it goes into the sets, which
+ * have all other ASes of both already. For that the common part never ends with a
+ * set, and equal paths alone stay as they are.
+ */
 struct aspath *aspath_aggregate(struct aspath *as1, struct aspath *as2)
 {
-	int i;
-	int minlen = 0;
-	int match = 0;
-	int from;
-	struct assegment *seg1 = as1->segments;
-	struct assegment *seg2 = as2->segments;
-	struct aspath *aspath = NULL;
-	struct assegment *prevseg = NULL;
+	struct aspath_place p1 = { .seg = as1->segments }, p2 = { .seg = as2->segments };
+	struct aspath_place rest[2] = { p1, p2 };
+	const struct assegment *seg;
+	struct assegment *last = NULL;
+	struct aspath *aspath;
 
-	/* First of all check common leading sequence. */
-	while (seg1 && seg2) {
-		/* Check segment type. */
-		if (seg1->type != seg2->type)
+	if (assegments_same(as1->segments, as2->segments))
+		return aspath_dup(as1);
+
+	while (aspath_place_more(&p1) && aspath_place_more(&p2) && aspath_place_same(&p1, &p2)) {
+		bool sequence = !segment_is_set(p1.seg);
+
+		aspath_place_step(&p1);
+		aspath_place_step(&p2);
+		if (sequence) {
+			rest[0] = p1;
+			rest[1] = p2;
+		}
+	}
+
+	aspath = aspath_new(as1->asnotation);
+	for (seg = rest[0].at ? as1->segments : NULL; seg; seg = seg->next) {
+		bool end = seg == rest[0].seg;
+
+		if (!segment_is_set(seg)) {
+			last = aspath_segments_add(aspath, last, seg->type, seg->as,
+						   end ? rest[0].at : seg->length);
+		} else if (seg->length) {
+			/* a set of the common part is not one with the set in front of it */
+			last = aspath_segment_link(aspath, last, seg->type);
+			assegment_append_asns(last, seg->as, seg->length);
+		}
+		if (end)
 			break;
-
-		/* Minimum segment length. */
-		minlen = MIN(seg1->length, seg2->length);
-
-		for (match = 0; match < minlen; match++)
-			if (seg1->as[match] != seg2->as[match])
-				break;
-
-		if (match) {
-			struct assegment *seg = assegment_new(seg1->type, 0);
-
-			seg = assegment_append_asns(seg, seg1->as, match);
-
-			if (!aspath) {
-				aspath = aspath_new(as1->asnotation);
-				aspath->segments = seg;
-			} else
-				prevseg->next = seg;
-
-			prevseg = seg;
-		}
-
-		if (match != minlen || match != seg1->length
-		    || seg1->length != seg2->length)
-			break;
-		/* We are moving on to the next segment to reset match */
-		else
-			match = 0;
-
-		seg1 = seg1->next;
-		seg2 = seg2->next;
 	}
 
-	if (!aspath)
-		aspath = aspath_new(as1->asnotation);
-
-	/* Make as-set using rest of all information. */
-	from = match;
-	while (seg1) {
-		for (i = from; i < seg1->length; i++) {
-			if (seg1->type == AS_CONFED_SEQUENCE || seg1->type == AS_CONFED_SET) {
-				aspath_add_asns_rightmost(aspath, seg1->as[i], AS_CONFED_SET, 1);
-				continue;
-			}
-			aspath_add_asns_rightmost(aspath, seg1->as[i], AS_SET, 1);
-		}
-
-		from = 0;
-		seg1 = seg1->next;
-	}
-
-	from = match;
-	while (seg2) {
-		for (i = from; i < seg2->length; i++) {
-			if (seg2->type == AS_CONFED_SEQUENCE || seg2->type == AS_CONFED_SET) {
-				aspath_add_asns_rightmost(aspath, seg2->as[i], AS_CONFED_SET, 1);
-				continue;
-			}
-			aspath_add_asns_rightmost(aspath, seg2->as[i], AS_SET, 1);
-		}
-
-		from = 0;
-		seg2 = seg2->next;
-	}
-
-	assegment_normalise(aspath->segments);
-	aspath_text_drop(aspath);
+	last = aspath_rest_add(aspath, last, rest, true);
+	aspath_rest_add(aspath, last, rest, false);
 	aspath->count = aspath_count_hops_internal(aspath);
 
 	return aspath;
@@ -2282,21 +2345,7 @@ bool aspath_cmp(const void *arg1, const void *arg2)
 	    ((const struct aspath *)arg2)->asnotation)
 		return false;
 
-	while (seg1 || seg2) {
-		int i;
-		if ((!seg1 && seg2) || (seg1 && !seg2))
-			return false;
-		if (seg1->type != seg2->type)
-			return false;
-		if (seg1->length != seg2->length)
-			return false;
-		for (i = 0; i < seg1->length; i++)
-			if (seg1->as[i] != seg2->as[i])
-				return false;
-		seg1 = seg1->next;
-		seg2 = seg2->next;
-	}
-	return true;
+	return assegments_same(seg1, seg2);
 }
 
 /* AS path hash initialize. */
