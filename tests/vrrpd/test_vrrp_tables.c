@@ -23,7 +23,7 @@
 #include "debug.h"
 #include "frrevent.h"
 #include "lib_vty.h"
-#include "mgmt_backends.h"
+#include "lib/mgmt_backends.h"
 #include "mgmt_be_daemon.h"
 #include "northbound.h"
 #include "privs.h"
