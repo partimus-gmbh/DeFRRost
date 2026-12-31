@@ -169,6 +169,50 @@ nothing, names the line on standard error and ends with status 1:
 - a line ``vrrp default ...`` where a group has no line of its own for the
   setting.
 
+.. _vrrp-devices:
+
+The devices of a group
+----------------------
+
+A group needs a macvlan with its virtual MAC on the interface, one for each MAC.
+Where there is none FRR makes it, with a name like ``frr-v3``, and deletes it when
+the group goes. A macvlan that you made is used as well, and FRR leaves it there.
+
+zebra picks the whole name, never the same one twice while it runs, and writes it
+down before the device is made: in one file for each interface, in
+``zebra-virtual-routers`` in FRR's run directory. By that the next zebra knows
+which devices are FRR's:
+
+- A device is FRR's if it has exactly the name that is written down, on exactly
+  that interface. If the ifindex was written down as well, or before that the MAC,
+  it has to be the same. A device of yours with the virtual MAC, or with another
+  ``frr-v`` name, is yours.
+- A device of FRR's that you give another name is yours from then on. The group
+  goes on with it.
+- **When the file is lost**, for example with the file system of a container that
+  has the network of the host, FRR takes its earlier devices for yours: the groups
+  use them, and they stay when the groups go. One that was down stays down, and
+  its group waits. ``state-detail`` of the group names the device, for example
+  ``frr-v3 is administratively down``. Delete it, and FRR makes one of its own:
+
+  .. code-block:: shell
+
+     ip link del frr-v3
+
+- While FRR runs, do not give a name that a device of FRR's has, or has just had,
+  to a device of yours. FRR asks the kernel by the name, and a request that is on
+  its way in that moment is about the device that has the name by then: it is
+  deleted or set up. The same goes for a macvlan with the name, the virtual MAC and
+  the interface of a device that FRR is about to make, if zebra is killed in that
+  moment: the next zebra can not tell the two apart.
+
+The kernel answers an ARP request on each device that it reaches, for any address of
+the node. So that a group's address has one MAC alone, FRR sets
+``net.ipv4.conf.DEVICE.arp_ignore`` to 1 on the interface of a group with IPv4
+addresses and on the group's devices, also on one that you made. It does so only
+where neither the device nor ``all`` has a value other than 0, and the value stays
+when the group goes.
+
 .. _vrrp-router-advertisements:
 
 IPv6 router advertisements

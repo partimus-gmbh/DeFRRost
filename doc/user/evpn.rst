@@ -2510,9 +2510,10 @@ Out of scope:
 - While the bridge domain of a vrrp set does not resolve (for example its VNI
   mapping removed) the node does not serve the set: it gives the role away and
   holds the devices as a backup does. A set removed then leaves nothing of zebra's
-  on them. A zebra that starts while the bridge domain does not resolve takes all
-  that is its own off the devices, the drop filter and the protodown as well, and
-  holds them again once it resolves.
+  on them. A zebra that starts while the bridge domain does not resolve holds the
+  devices for whose MACs the one before had something in the kernel, where they
+  are, until it resolves or the set goes. Without the file of the one before
+  (:ref:`evpn-irb-vrrp`) it does not know where the devices are and holds none.
 - For an ``external-vrrp`` set zebra writes down nothing of what the kernel has. It
   follows a change once it runs and the bridge domain resolves, not before. A node
   that served when its zebra stopped, and whose bridge domain does not resolve
