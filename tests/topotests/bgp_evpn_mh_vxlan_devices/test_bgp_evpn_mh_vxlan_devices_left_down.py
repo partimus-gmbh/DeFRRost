@@ -333,6 +333,58 @@ def test_a_name_that_means_two_links(no_zebra):
         assert link(leaf, "'%s'" % name)[0], name
 
 
+def test_a_bond_is_not_taken(no_zebra):
+    "It is in the bridge as the port of the segment, but the links to the server are its members."
+    leaf = no_zebra
+    leaf.cmd_raises("ip link add two type bridge; ip link add one type bond miimon 100")
+    leaf.cmd_raises("ip link set one master two; ip link set one up")
+    began = time.monotonic()
+    status, said = _hold_link(leaf, "one")
+    took = time.monotonic() - began
+    assert (status, "one is a bond" in said) == (1, True), said
+    assert took < 5, took
+    assert link(leaf, "one")[0]
+
+
+def test_a_link_in_a_vrf_is_not_taken(no_zebra):
+    "A VRF is a master too, and its links lead to no server of a segment."
+    leaf = no_zebra
+    leaf.cmd_raises(
+        "ip link add own-link type dummy; ip link add one type vrf table 77"
+    )
+    leaf.cmd_raises("ip link set own-link master one; ip link set own-link up")
+    status, said = _hold_link(leaf, "own-link")
+    assert (status, "not in a bond" in said) == (1, True), said
+    assert link(leaf, "own-link")[0]
+
+
+@pytest.mark.parametrize(
+    "fails, why",
+    [
+        (
+            "echo $$ > /var/run/frr/zebra.pid;"
+            ' cat() { [ "$1" != /proc/locks ] && command cat "$@"; }; export -f cat; ',
+            "is that daemon",
+        ),
+        (
+            "ip() { [ \"$*\" != '-o link show dev one' ] || { echo no answer; return 1; };"
+            ' command ip "$@"; }; export -f ip; ',
+            "no answer",
+        ),
+    ],
+    ids=["zebra", "the bond"],
+)
+def test_nobody_can_say_if_zebra_has_it(no_zebra, fails, why):
+    "The link is left alone, and the unit does not say that all is well."
+    leaf = no_zebra
+    leaf.cmd_raises("ip link add own-link type dummy")
+    _joins(leaf, "own-link", "one")
+    status, said = _hold_link(leaf, "own-link", before=fails)
+    leaf.cmd_raises("rm -f /var/run/frr/zebra.pid")
+    assert (status, why in said, "left as it is" in said) == (1, True, True), said
+    assert link(leaf, "own-link")[0]
+
+
 def test_no_run_directory_at_the_boot(no_zebra):
     "It is made anew at each boot, and the unit can be in front of that. No zebra runs then."
     leaf = no_zebra
