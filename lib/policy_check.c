@@ -85,8 +85,8 @@ static const char *const family_names[POLICY_FAMILY_END] = {
 #define OWN (P(NETWORK) | P(VPN_STATIC) | P(AGGREGATE))
 /* the verdict alone counts */
 #define ONLY_DECIDES                                                                              \
-	(P(ALLOW_OWN_AS) | P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) |        \
-	 P(KERNEL_IMPORT) | P(OSPF_DEFAULT) | P(MULTICAST_FILTER))
+	(P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) | P(KERNEL_IMPORT) |       \
+	 P(OSPF_DEFAULT) | P(MULTICAST_FILTER))
 
 #define UNICAST	 (F(IPV4_UNICAST) | F(IPV6_UNICAST))
 #define PLAIN	 (UNICAST | F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
@@ -217,6 +217,10 @@ static const struct rule rules[] = {
 	{ BGP, UNREACH, "from/next-hop", "An unreachable prefix has no next hop." },
 
 	/* actions */
+	{ EVERY_PLACE & ~P(ALLOW_OWN_AS), ANY, "action/allow-own-as",
+	  "This is decided before the import policies run. Bind the policy to allow-own-as-policy." },
+	{ P(ALLOW_OWN_AS), ANY, "action but action/type action/allow-own-as",
+	  "This policy decides and gives allow-own-as. It changes no route." },
 	{ ONLY_DECIDES, ANY, "action but action/type",
 	  "This policy only decides. It changes no route." },
 	{ P(OSPF_REDISTRIBUTE), ANY,

@@ -1054,6 +1054,37 @@ module frr-policy {
         }
       }
     }
+    container allow-own-as {
+      must "occurrences or not(only-consecutive or as-number-list)" {
+        error-message
+          "allow-own-as needs occurrences: a number or unlimited.";
+      }
+      description
+        "How often an AS of this router may stand in the path of the route, in place of allow-own-as and allow-own-as-only-consecutive of the neighbor. For a policy that a neighbor names in allow-own-as-policy: it is asked before the import policies. An entry that accepts without this leaves it to the setting of the neighbor. Several of them do not add up, the last one that ran holds as a whole.";
+      leaf occurrences {
+        type union {
+          type uint8;
+          type enumeration {
+            enum unlimited {
+              description
+                "In any number, wherever the AS stands. An eBGP neighbor is then not sent the routes that came from it, with one entry that says this among its policies: no end of the session would refuse a route that goes to and fro.";
+            }
+          }
+        }
+        description
+          "So often at most, 0: not at all. Each AS is counted by itself.";
+      }
+      leaf only-consecutive {
+        type boolean;
+        description
+          "Only where the occurrences of the AS stand side by side, as a prepend writes them: the route came through that AS once. Unset: false.";
+      }
+      leaf as-number-list {
+        type as-number-list-ref;
+        description
+          "For the ASes of the list alone. For every other AS of this router the setting of the neighbor holds. Unset: for every AS of this router that is asked for. In l2vpn-evpn the list may not have the AS of a VRF that is not the AS of the instance with the neighbor.";
+      }
+    }
     container evpn {
       must "not(l2vni and rt2-mpls-label1) and not(l3vni and (rt2-mpls-label2 or rt5-mpls-label))" {
         error-message
@@ -2468,7 +2499,7 @@ module frr-policy {
           }
         }
         container action {
-          must "type != 'reject' or not(metric/* or local-preference/* or metric-type or tag or color or aigp-metric/* or weight or distance or origin or originator-id or table or label-index or atomic-aggregate or aggregator/* or next-hop/* or vpn-export-next-hop or community/*/* or large-community/*/* or extended-community/remove/all or extended-community/remove/regex-list or extended-community/remove/list or extended-community/remove/color or extended-community/remove/raw or extended-community/remove/route-target/* or extended-community/remove/route-origin/* or extended-community/remove/node-target/* or extended-community/set/list or extended-community/set/color or extended-community/set/raw or extended-community/set/route-target/* or extended-community/set/route-origin/* or extended-community/set/node-target/* or extended-community/add/list or extended-community/add/color or extended-community/add/raw or extended-community/add/route-target/* or extended-community/add/route-origin/* or extended-community/add/node-target/* or extended-community/link-bandwidth/* or as-path/*/* or evpn/* or l3vpn-encapsulation or forwarding-address or source-address)" {
+          must "type != 'reject' or not(metric/* or local-preference/* or metric-type or tag or color or aigp-metric/* or weight or distance or origin or originator-id or table or label-index or atomic-aggregate or aggregator/* or next-hop/* or vpn-export-next-hop or community/*/* or large-community/*/* or extended-community/remove/all or extended-community/remove/regex-list or extended-community/remove/list or extended-community/remove/color or extended-community/remove/raw or extended-community/remove/route-target/* or extended-community/remove/route-origin/* or extended-community/remove/node-target/* or extended-community/set/list or extended-community/set/color or extended-community/set/raw or extended-community/set/route-target/* or extended-community/set/route-origin/* or extended-community/set/node-target/* or extended-community/add/list or extended-community/add/color or extended-community/add/raw or extended-community/add/route-target/* or extended-community/add/route-origin/* or extended-community/add/node-target/* or extended-community/link-bandwidth/* or as-path/*/* or allow-own-as/* or evpn/* or l3vpn-encapsulation or forwarding-address or source-address)" {
             error-message
               "An entry that rejects changes nothing.";
           }
@@ -2501,7 +2532,7 @@ module frr-policy {
         }
       }
       container default-action {
-        must "type != 'reject' or not(metric/* or local-preference/* or metric-type or tag or color or aigp-metric/* or weight or distance or origin or originator-id or table or label-index or atomic-aggregate or aggregator/* or next-hop/* or vpn-export-next-hop or community/*/* or large-community/*/* or extended-community/remove/all or extended-community/remove/regex-list or extended-community/remove/list or extended-community/remove/color or extended-community/remove/raw or extended-community/remove/route-target/* or extended-community/remove/route-origin/* or extended-community/remove/node-target/* or extended-community/set/list or extended-community/set/color or extended-community/set/raw or extended-community/set/route-target/* or extended-community/set/route-origin/* or extended-community/set/node-target/* or extended-community/add/list or extended-community/add/color or extended-community/add/raw or extended-community/add/route-target/* or extended-community/add/route-origin/* or extended-community/add/node-target/* or extended-community/link-bandwidth/* or as-path/*/* or evpn/* or l3vpn-encapsulation or forwarding-address or source-address)" {
+        must "type != 'reject' or not(metric/* or local-preference/* or metric-type or tag or color or aigp-metric/* or weight or distance or origin or originator-id or table or label-index or atomic-aggregate or aggregator/* or next-hop/* or vpn-export-next-hop or community/*/* or large-community/*/* or extended-community/remove/all or extended-community/remove/regex-list or extended-community/remove/list or extended-community/remove/color or extended-community/remove/raw or extended-community/remove/route-target/* or extended-community/remove/route-origin/* or extended-community/remove/node-target/* or extended-community/set/list or extended-community/set/color or extended-community/set/raw or extended-community/set/route-target/* or extended-community/set/route-origin/* or extended-community/set/node-target/* or extended-community/add/list or extended-community/add/color or extended-community/add/raw or extended-community/add/route-target/* or extended-community/add/route-origin/* or extended-community/add/node-target/* or extended-community/link-bandwidth/* or as-path/*/* or allow-own-as/* or evpn/* or l3vpn-encapsulation or forwarding-address or source-address)" {
           error-message
             "A default action that rejects changes nothing.";
         }
