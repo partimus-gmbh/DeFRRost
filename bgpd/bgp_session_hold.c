@@ -23,6 +23,7 @@
 #include "bgpd/bgp_policy_acts.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_updgrp.h"
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_SESSION_PLAN, "BGP session plan");
 
@@ -612,11 +613,17 @@ bool bgp_session_unconfig(struct peer *peer)
 void bgp_session_release(void)
 {
 	struct list *peers;
+	struct listnode *node;
 	struct peer *peer;
 	struct bgp_session_plan *plan;
 	enum bgp_session_action action;
 
 	assert(hold_depth > 0);
+	/* behind the last write of the hold: what it owes a neighbor is one of the acts below */
+	if (hold_depth == 1)
+		for (ALL_LIST_ELEMENTS_RO(held_peers, node, peer))
+			if (peer->connection->status != Deleted)
+				bgp_told_back_settle(peer);
 	if (--hold_depth > 0)
 		return;
 

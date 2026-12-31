@@ -994,7 +994,6 @@ extern void bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi,
 			       bool force);
 extern bool bgp_announce_route_take(struct peer_af *paf);
 extern void bgp_announce_route_end(struct peer_af *paf);
-extern void bgp_announce_route_all(struct peer *peer);
 extern void bgp_default_originate(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_default_originate_config(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_default_originate_unconfig(struct peer *peer, afi_t afi, safi_t safi);

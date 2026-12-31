@@ -1826,7 +1826,6 @@ tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_route_refresh_send \
 	-Wl,--wrap=update_group_adjust_peer \
 	-Wl,--wrap=bgp_announce_route \
-	-Wl,--wrap=bgp_announce_route_all \
 	-Wl,--wrap=bgp_writes_on \
 	# end
 tests_bgpd_test_bgp_session_hold_SOURCES = \

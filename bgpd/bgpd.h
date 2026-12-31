@@ -1552,6 +1552,11 @@ struct peer_af {
 
 	/* what was asked for with bgp_announce_route(), until the subgroup is asked for it */
 	struct bgp_owed owed;
+	/*
+	 * The peer was sent the table with the routes that came from it: the
+	 * other answer of bgp_told_back.h.
+	 */
+	bool told_back;
 	/* when the subgroup is asked. That it does not run says nothing about owed. */
 	struct event *t_announce_route;
 
@@ -2528,6 +2533,12 @@ struct peer {
 	 * into its update group (update_group_adjust_peer()).
 	 */
 	bool receiver_asked[AFI_MAX][SAFI_MAX];
+
+	/*
+	 * The peer is told the routes that came from it, as its update group is
+	 * made: one of the two answers of bgp_told_back.h.
+	 */
+	bool told_back[AFI_MAX][SAFI_MAX];
 
 	/*
 	 * allow-own-as. PEER_FLAG_ALLOWAS_IN says that there is a setting, also

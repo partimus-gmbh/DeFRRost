@@ -31,8 +31,8 @@
  *   unicast, nothing sent, except the extended next hop's message, which
  *   is built after the record (bgp_writes_on() below);
  * - bgp_route_refresh_send(), bgp_packet.c, update_group_adjust_peer(),
- *   bgp_updgrp.c, bgp_announce_route() and bgp_announce_route_all(),
- *   bgp_route.c: recorded, nothing done;
+ *   bgp_updgrp.c, bgp_announce_route(), bgp_route.c: recorded, nothing
+ *   done;
  * - bgp_writes_on(), bgp_io.c: nothing, the message stays queued.
  * Outside a case the functions themselves run. The calls inside bgpd.c of
  * functions of bgpd.c are not seen (bgp_session_reset(),
@@ -263,15 +263,6 @@ void __wrap_bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool f
 		return;
 	}
 	act_note("bgp_announce_route", peer->connection, afi, safi, 0, force);
-}
-
-void __wrap_bgp_announce_route_all(struct peer *peer)
-{
-	if (!probe_running()) {
-		__real_bgp_announce_route_all(peer);
-		return;
-	}
-	act_note("bgp_announce_route_all", peer->connection, AFI_UNSPEC, SAFI_UNSPEC, 0, 0);
 }
 
 /* A message built while a case records stays in the output queue: the case empties it. */

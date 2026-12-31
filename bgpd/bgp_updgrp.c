@@ -38,6 +38,8 @@
 #include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_told_back.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_filter.h"
@@ -147,7 +149,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	dst->af_flags[afi][safi] = src->af_flags[afi][safi];
 	dst->pmax_out[afi][safi] = src->pmax_out[afi][safi];
 	dst->receiver_asked[afi][safi] = src->receiver_asked[afi][safi];
-	dst->own_as[afi][safi].allowance = src->own_as[afi][safi].allowance;
+	dst->told_back[afi][safi] = src->told_back[afi][safi];
 	dst->max_packet_size = src->max_packet_size;
 	XFREE(MTYPE_BGP_PEER_HOST, dst->host);
 
@@ -300,7 +302,7 @@ static uint32_t updgrp_nexthop_encoding(const struct peer *peer, afi_t afi, safi
  */
 static bool updgrp_is_alone(const struct peer *peer, afi_t afi, safi_t safi)
 {
-	return !bgp_peer_told_back(peer, afi, safi) ||
+	return !peer->told_back[afi][safi] ||
 	       CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) ||
 	       CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN) ||
 	       peer->receiver_asked[afi][safi] ||
@@ -386,6 +388,8 @@ struct updgrp_key {
 		 * alone for another reason are asked without it.
 		 */
 		bool receiver_asked;
+		/* the same: what a group does with the routes of its neighbor is one answer */
+		bool told_back;
 	} numbers;
 	const char *texts[UPDGRP_TEXTS];
 	/* the site of origin by its octets: two encodings can have one text. NULL for none */
@@ -448,6 +452,7 @@ static void updgrp_key_read(struct updgrp_key *key, const struct update_group *u
 	if (key->numbers.role_set)
 		key->numbers.role = peer->local_role;
 	key->numbers.receiver_asked = peer->receiver_asked[afi][safi];
+	key->numbers.told_back = peer->told_back[afi][safi];
 
 	key->numbers.logical_group = !peer->group && peer->membership;
 	key->texts[UPDGRP_GROUP] = peer_group_name(peer);
@@ -537,7 +542,7 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   updgrp_nexthop_encoding(peer, afi, safi));
 		zlog_debug("%pBP Update Group Hash: Lonesoul: %d told back: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
-			   bgp_peer_told_back(peer, afi, safi),
+			   peer->told_back[afi][safi],
 			   CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV),
 			   (intmax_t)CHECK_FLAG(peer->af_flags[afi][safi],
 						PEER_FLAG_MAX_PREFIX_OUT));
@@ -587,7 +592,21 @@ bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi)
 	 * can have the same: a withdrawn route would go to and fro for ever.
 	 */
 	return peer->sort == BGP_PEER_IBGP ||
-	       peer->own_as[afi][safi].allowance.kind != OWN_AS_UNLIMITED;
+	       bgp_peer_own_as(peer, afi, safi)->allowance.kind != OWN_AS_UNLIMITED;
+}
+
+void bgp_told_back_settle(struct peer *peer)
+{
+	struct peer_af *paf;
+	int afid;
+
+	AF_FOREACH (afid) {
+		paf = peer->peer_af_array[afid];
+		if (paf && PAF_SUBGRP(paf) &&
+		    bgp_told_back_due(peer->told_back[paf->afi][paf->safi], paf->told_back,
+				      bgp_peer_told_back(peer, paf->afi, paf->safi)))
+			bgp_peer_out_redo(peer, paf->afi, paf->safi, false);
+	}
 }
 
 static void peer_lonesoul_or_not(struct peer *peer, int set)
@@ -1956,14 +1975,17 @@ void update_group_adjust_peer(struct peer_af *paf)
 		return;
 	}
 
+	old_subgrp = paf->subgroup;
+
 	/* the group has a copy: a policy that changes leaves the groups as they are found */
 	peer->receiver_asked[paf->afi][paf->safi] = policies_ask_receiver(peer, paf->afi,
 									  paf->safi);
+	bgp_told_back_grouped(&peer->told_back[paf->afi][paf->safi], &paf->told_back,
+			      bgp_peer_told_back(peer, paf->afi, paf->safi), !old_subgrp,
+			      bgp_session_held());
 	updgrp = update_group_find(paf);
 	if (!updgrp)
 		updgrp = update_group_create(paf);
-
-	old_subgrp = paf->subgroup;
 
 	if (old_subgrp) {
 		/*
@@ -2020,8 +2042,8 @@ int update_group_adjust_soloness(struct peer *peer, int set)
 
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		peer_lonesoul_or_not(peer, set);
-		if (peer_established(peer->connection))
-			bgp_announce_route_all(peer);
+		if (!bgp_session_held())
+			bgp_told_back_settle(peer);
 	} else {
 		if (set)
 			peer_flag_set(peer, PEER_FLAG_LONESOUL);
@@ -2031,8 +2053,8 @@ int update_group_adjust_soloness(struct peer *peer, int set)
 		group = peer->group;
 		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
 			peer_lonesoul_or_not(peer, set);
-			if (peer_established(peer->connection))
-				bgp_announce_route_all(peer);
+			if (!bgp_session_held())
+				bgp_told_back_settle(peer);
 		}
 	}
 	return 0;

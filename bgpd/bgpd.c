@@ -98,6 +98,7 @@
 #include "bgpd/bgp_policy_render.h"
 #include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_told_back.h"
 
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
 DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
@@ -5905,14 +5906,19 @@ enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
 
 void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force)
 {
+	struct peer_af *paf;
+
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer_established(peer->connection) &&
 	    bgp_session_record_af(peer, afi, safi,
 				  force ? BGP_SESSION_AF_OUT_FORCE : BGP_SESSION_AF_OUT))
 		return;
 
-	update_group_adjust_peer(peer_af_find(peer, afi, safi));
+	paf = peer_af_find(peer, afi, safi);
+	update_group_adjust_peer(paf);
 	if (peer_established(peer->connection))
 		bgp_announce_route(peer, afi, safi, force);
+	if (paf)
+		bgp_told_back_owed(&paf->told_back, peer->told_back[afi][safi]);
 	/* a conditional advertisement goes out with the policy it is part of */
 	bgp_conditional_adv_config_changed(peer, afi, safi);
 }
@@ -7718,14 +7724,13 @@ static void peer_own_as_change(struct peer *peer, afi_t afi, safi_t safi,
 			       const struct own_as_allowance *allowance, const char *rmap_name)
 {
 	const safi_t family = bgp_peer_slot_safi(peer, afi, BGP_CFG_RX_PATH, safi);
-	bool told_back = bgp_peer_told_back(peer, afi, family);
 
 	if (!peer_own_as_write(peer, afi, safi, allowance, rmap_name))
 		return;
 	peer_on_policy_change(peer, afi, family, 0);
 	/* the routes that came from it are withdrawn from it, or sent to it again */
-	if (bgp_peer_told_back(peer, afi, family) != told_back)
-		bgp_peer_out_redo(peer, afi, family, false);
+	if (!bgp_session_held())
+		bgp_told_back_settle(peer);
 }
 
 /* The same for the members of a group that have no setting of their own. */

@@ -420,11 +420,20 @@ extern void update_group_policies_changed(struct peer *peer, afi_t afi, safi_t s
 extern struct peer *update_subgroup_receiver(const struct update_subgroup *subgrp);
 extern int update_group_adjust_soloness(struct peer *peer, int set);
 /*
- * peer is sent the routes of this family that came from it as those of others.
- * One that is not is alone in its update group: the group has one set of
- * routes for all its members.
+ * The configuration of now sends peer the routes of this family that came from it as
+ * those of others. safi is the family of the session, the settings are read in their
+ * slots. A peer that is not told them is alone in its update group: the group has one
+ * set of routes for all its members. Who wants to know what a group is made with reads
+ * told_back of its configuration.
  */
 extern bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * peer is sent the table of each family again where the decision above is another than
+ * the one of its update group or the one that it was told with (bgp_told_back.h). The
+ * end of a hold asks it for every peer (bgp_session_release()). A writer of what the
+ * decision reads asks it where no hold is.
+ */
+extern void bgp_told_back_settle(struct peer *peer);
 
 extern void update_subgroup_remove_peer(struct update_subgroup *subgrp, struct peer_af *paf);
 extern void update_subgroup_split_peer(struct peer_af *paf, struct update_group *updgrp);

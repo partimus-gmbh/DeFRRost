@@ -2832,7 +2832,7 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 		return false;
 
 	/* Do not send back route to sender. */
-	if (!bgp_peer_told_back(peer, afi, safi) && from == SUBGRP_PFIRST(subgrp)->peer)
+	if (!peer->told_back[afi][safi] && from == SUBGRP_PFIRST(subgrp)->peer)
 		return false;
 
 	/* Do not send the default route in the BGP table if the neighbor is
@@ -7824,24 +7824,6 @@ void bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force)
 	if (!paf || !PAF_SUBGRP(paf))
 		return;
 	announce_route_step(paf, force ? BGP_OWED_ASK_FORCE : BGP_OWED_ASK);
-}
-
-/*
- * Announce routes from all AF tables to a peer.
- *
- * This should ONLY be called when there is a need to refresh the
- * routes to the peer based on a policy change for this peer alone
- * or a route refresh request received from the peer.
- * The operation will result in splitting the peer from its existing
- * subgroups and putting it in new subgroups.
- */
-void bgp_announce_route_all(struct peer *peer)
-{
-	afi_t afi;
-	safi_t safi;
-
-	FOREACH_AFI_SAFI (afi, safi)
-		bgp_announce_route(peer, afi, safi, false);
 }
 
 /* Flag or unflag bgp_dest to determine whether it should be treated by
