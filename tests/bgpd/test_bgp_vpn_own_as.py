@@ -22,6 +22,7 @@ for case in [
     "a local-as in front of the stored paths",
     "another local-as over stored paths",
     "the policy beside the setting and a local-as",
+    "what a policy allowed stays with the route",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:

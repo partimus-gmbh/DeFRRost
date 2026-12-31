@@ -54,7 +54,7 @@
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_neighbor_cfg.h"
-#include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -1354,6 +1354,105 @@ static void gate_case(void)
 	end_case("the policy beside the setting and a local-as");
 }
 
+/* A policy of one entry, which allows number times an AS of this router: for the ASes of list. */
+static void gives_put(const char *name, enum own_as_kind kind, uint8_t number,
+		      const struct policy_number_list *list)
+{
+	const struct own_as_allowance allowance = { .kind = kind, .number = number };
+	const struct bgp_own_as_giver by = { .policy = name,
+					     .entry = "10",
+					     .list = list ? "ASES" : NULL };
+	struct bgp_policy_own_as *own_as = bgp_policy_value_new(sizeof(*own_as));
+	struct policy_builder *builder = policy_builder_new();
+
+	own_as->list = list;
+	own_as->grant = bgp_own_as_grant_new(&allowance, &by, list ? list->set : NULL);
+	policy_builder_entry(builder, "10", POLICY_ACCEPT);
+	policy_builder_action(builder, &bgp_policy_allow_own_as, own_as);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, name),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+}
+
+static const struct bgp_own_as_grant *kept_grant(const struct bgp_path_info *path)
+{
+	return bgp_own_as_grant_of(bgp_own_as_kept(path).grant);
+}
+
+/* A copy of a received path says nothing of a receipt. */
+static bool copy_says_nothing(struct bgp_path_info *path)
+{
+	struct bgp_policy_object object;
+	struct bgp_path_info copy;
+
+	bgp_path_info_copy_for_eval(&copy, path, path->attr);
+	bgp_policy_object_over(&object, path->net, path, path->peer, NULL, path->attr);
+	return !CHECK_FLAG(copy.flags | object.path.flags,
+			   BGP_PATH_OWN_AS_DENIED | BGP_PATH_OWN_AS_HELD) &&
+	       !object.extra.own_as_grant;
+}
+
+/* What the policy gave is the route's from its receipt to the next one, or to its end. */
+static void kept_case(void)
+{
+	const struct own_as_allowance *two = &settings[2].allowance;
+	const struct bgp_own_as_grant *given;
+	uint32_t before;
+	size_t s;
+
+	for (s = 0; s < SENDERS; s++) {
+		restart();
+		gives_put("GIVES", OWN_AS_COUNT, 2, NULL);
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       two, "GIVES");
+		for (size_t path = 0; path < PATHS; path++)
+			withdraw_route(s, path);
+		run_queues();
+		send_route(s, 4);
+		given = received(s, 4) ? kept_grant(received(s, 4)) : NULL;
+		check_of(given && strmatch(given->by.policy, "GIVES") && given->holders == 2, s,
+			 "the route has what the entry gave");
+		if (!given)
+			continue;
+		before = given->number;
+		check_of(copy_says_nothing(received(s, 4)), s, "a copy of it has it too");
+		send_route(s, 4);
+		check_of(given->holders == 2, s, "the same route again is no other holder");
+
+		withdraw_route(s, 4);
+		send_route(s, 4);
+		run_queues();
+		check_of(received(s, 4) && kept_grant(received(s, 4)) == given &&
+				 given->holders == 2,
+			 s, "it is withdrawn and there again");
+
+		gives_put("GIVES", OWN_AS_COUNT, 3, NULL);
+		check_of(kept_grant(received(s, 4)) == given && given->holders == 1, s,
+			 "the policy is another one, and the route has what it was given");
+		send_route(s, 4);
+		check_of(kept_grant(received(s, 4)) &&
+				 kept_grant(received(s, 4))->grant.allowance.number == 3 &&
+				 !bgp_own_as_grant_find(before),
+			 s, "the next receipt asks the policy of now");
+
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       two, NULL);
+		send_route(s, 4);
+		check_of(received(s, 4) && !kept_grant(received(s, 4)), s,
+			 "without a policy a receipt keeps nothing");
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       two, "GIVES");
+		send_route(s, 4);
+		check_of(bgp_own_as_grants_count() == 1, s, "what is there is held");
+		withdraw_route(s, 4);
+		run_queues();
+		policy_gone("GIVES");
+		check_of(!bgp_own_as_grants_count(), s, "nobody holds it behind its last route");
+		bgp_neighbor_af_allowas_in_unset(senders[s].peer, senders[s].afi, senders[s].safi);
+	}
+	end_case("what a policy allowed stays with the route");
+}
+
 /* A neighbor is taken away and made again, with another setting: another neighbor. */
 static void again_case(void)
 {
@@ -1510,6 +1609,7 @@ int main(void)
 	prepended_case();
 	prepended_before_case();
 	gate_case();
+	kept_case();
 	again_case();
 	duplicate_case();
 
