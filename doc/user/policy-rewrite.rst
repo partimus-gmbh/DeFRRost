@@ -1529,8 +1529,10 @@ until the line was written again.
 PIM
 ---
 
-A changed list of the dense mode range counts at once. A new RP for another range does not end
-a dense mode flow.
+A changed list of the dense mode range counts for the flows that are there. A flow whose group
+is not dense any more goes to the RP at once. A flow whose group has become dense is flooded
+only after its source was silent for the keep alive time, 210 s by default. A new RP for another
+range does not end a dense mode flow.
 
 ``ipv6 multicast boundary oil`` filters joins and reports, and a list that is not there closes the
 interface for every group. *pim6d* took the line and did nothing. Look for it before the
