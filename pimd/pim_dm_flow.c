@@ -69,17 +69,33 @@ static void tell_graft(struct pim_dm_flow *flow, const struct pim_dm_facts *fact
 	act->msg = PIM_DM_MSG_GRAFT;
 }
 
-static void prune_ends(struct pim_dm_if *dif)
+static void wait_ends(struct pim_dm_if *dif)
 {
 	dif->pending_until = 0;
+	dif->pending_from = PIMADDR_ANY;
+}
+
+static void prune_ends(struct pim_dm_if *dif)
+{
+	wait_ends(dif);
 	dif->pruned_until = 0;
 	dif->holdtime = 0;
 }
 
 /*
+ * The router that sent the Prune is the only one left. Another one that is left
+ * alone still has the time of the wait for its Join.
+ */
+static bool nobody_answers(const struct pim_dm_if *dif, const struct pim_dm_if_facts *f)
+{
+	return dif->pending_until && !pim_addr_cmp(dif->pending_from, f->only);
+}
+
+/*
  * What the time ended. A Prune that waited is in force from then on, and ends
- * when its hold time is over since it arrived (4.4.2.2, "PPT Expires"). A Graft without an answer ends too: a Prune that the
- * neighbor still had is over by itself, and it floods again.
+ * when its hold time is over since it arrived (4.4.2.2, "PPT Expires"). A Graft
+ * without an answer ends too: a Prune that the neighbor still had is over by
+ * itself, and it floods again.
  */
 static void take_time(struct pim_dm_flow *flow, const struct pim_dm_facts *facts, int64_t now)
 {
@@ -89,8 +105,8 @@ static void take_time(struct pim_dm_flow *flow, const struct pim_dm_facts *facts
 	for (int i = 0; i < facts->n_ifs; i++) {
 		struct pim_dm_if *dif = &flow->ifs[i];
 
-		if (dif->pending_until <= now)
-			dif->pending_until = 0;
+		if (dif->pending_until <= now || nobody_answers(dif, &facts->ifs[i]))
+			wait_ends(dif);
 		if (dif->pruned_until && dif->pruned_until <= now)
 			prune_ends(dif);
 	}
@@ -129,8 +145,12 @@ static void take_event(struct pim_dm_flow *flow, const struct pim_dm_facts *fact
 	case PIM_DM_EV_PRUNE:
 		if (!dif || !ev->holdtime)
 			break;
-		if (!dif->pruned_until && facts->ifs[ev->vif].override)
+		if (!facts->ifs[ev->vif].override) {
+			wait_ends(dif);
+		} else if (!dif->pruned_until) {
 			dif->pending_until = now + facts->ifs[ev->vif].override;
+			dif->pending_from = ev->from;
+		}
 		if (now + ev->holdtime > dif->pruned_until) {
 			dif->pruned_until = now + ev->holdtime;
 			dif->holdtime = ev->holdtime;

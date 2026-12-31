@@ -25,6 +25,8 @@ for case in (
     "no answer to the Prune of another router is seen",
     "no word of the end of the wait is seen",
     "a Join behind that of another router is seen",
+    "a wait for a router that left is seen",
+    "a wait that ends before the Join of the last router is seen",
 ):
     TestPimDmFlow.okfail(case)
 TestPimDmFlow.exit_cleanly()

@@ -69,6 +69,8 @@ static inline bool pim_dm_why_output(enum pim_dm_why why)
 struct pim_dm_if {
 	/* the end of the wait, 0 for none: the interface is an output meanwhile */
 	int64_t pending_until;
+	/* the router whose Prune waits, all zero without one */
+	pim_addr pending_from;
 	/* the end of the Prune, 0 for none */
 	int64_t pruned_until;
 	/* what that Prune asked for, in milliseconds */
@@ -119,6 +121,8 @@ struct pim_dm_if_facts {
 	 * 0 when there is no other one.
 	 */
 	int64_t override;
+	/* the only neighbor there, all zero for none and for more than one */
+	pim_addr only;
 };
 
 /* What is there around the flow. It is read anew for each step. */

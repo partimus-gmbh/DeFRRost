@@ -69,6 +69,10 @@ enum fault {
 	F_NO_ECHO,
 	/* the Join of another router does not hold back the own one */
 	F_JOIN_ANYWAY,
+	/* the wait goes on when nobody is left who could send a Join */
+	F_WAITS_FOR_NOBODY,
+	/* it ends when one router is left, also when that is not the one that prunes */
+	F_WAIT_CUT,
 	F_MAX,
 };
 
@@ -87,6 +91,8 @@ static const char *const fault_names[F_MAX] = {
 	[F_NO_OVERRIDE] = "no answer to the Prune of another router",
 	[F_NO_ECHO] = "no word of the end of the wait",
 	[F_JOIN_ANYWAY] = "a Join behind that of another router",
+	[F_WAITS_FOR_NOBODY] = "a wait for a router that left",
+	[F_WAIT_CUT] = "a wait that ends before the Join of the last router",
 };
 
 static enum fault fault;
@@ -111,7 +117,7 @@ static bool quiet;
 struct rec {
 	int8_t kind, iif, rpf, told;
 	int8_t until, again, join, refresh, n_ifs;
-	int8_t pending[N_IFS], pruned[N_IFS], hold[N_IFS], why[N_IFS];
+	int8_t pending[N_IFS], from[N_IFS], pruned[N_IFS], hold[N_IFS], why[N_IFS];
 };
 
 static struct pim_dm_flow flow;
@@ -139,6 +145,7 @@ static void rec_load(const struct rec *r)
 	flow.n_ifs = r->n_ifs;
 	for (int i = 0; i < N_IFS; i++) {
 		flow.ifs[i].pending_until = abs_time(r->pending[i]);
+		flow.ifs[i].pending_from = addr(r->from[i]);
 		flow.ifs[i].pruned_until = abs_time(r->pruned[i]);
 		flow.ifs[i].holdtime = r->hold[i];
 		flow.ifs[i].why = r->why[i];
@@ -159,6 +166,7 @@ static void rec_store(struct rec *r)
 	r->n_ifs = flow.n_ifs;
 	for (int i = 0; i < N_IFS; i++) {
 		r->pending[i] = rel_time(flow.ifs[i].pending_until);
+		r->from[i] = flow.ifs[i].pending_from.s_addr;
 		r->pruned[i] = rel_time(flow.ifs[i].pruned_until);
 		r->hold[i] = flow.ifs[i].holdtime;
 		r->why[i] = flow.ifs[i].why;
@@ -198,6 +206,14 @@ static bool rec_has(const struct rec *r)
 		if (pim_dm_why_output(r->why[i]))
 			return true;
 	return false;
+}
+
+/* A Prune that waits is in force from now on. */
+static void end_wait(struct rec *r, int i)
+{
+	r->pending[i] = r->from[i] = 0;
+	if (r->why[i] == PIM_DM_FLOOD)
+		r->why[i] = PIM_DM_PRUNED;
 }
 
 static void step(struct rec *r, const struct pim_dm_facts *facts, const struct pim_dm_event *ev,
@@ -264,10 +280,25 @@ static void step(struct rec *r, const struct pim_dm_facts *facts, const struct p
 		for (int i = 0; i < N_IFS; i++) {
 			if (!r->pending[i])
 				continue;
-			r->pending[i] = 0;
-			if (r->why[i] == PIM_DM_FLOOD)
-				r->why[i] = PIM_DM_PRUNED;
+			end_wait(r, i);
 		}
+		break;
+	case F_WAITS_FOR_NOBODY:
+		for (int i = 0; i < N_IFS; i++) {
+			if (before.pending[i] <= 0 || r->pending[i] || !r->pruned[i])
+				continue;
+			r->pending[i] = before.pending[i];
+			r->from[i] = before.from[i];
+			if (r->why[i] == PIM_DM_PRUNED)
+				r->why[i] = PIM_DM_FLOOD;
+			act->next = act->next ? MIN(act->next, abs_time(r->pending[i]))
+					      : abs_time(r->pending[i]);
+		}
+		break;
+	case F_WAIT_CUT:
+		for (int i = 0; i < N_IFS; i++)
+			if (r->pending[i] && facts->ifs[i].only.s_addr)
+				end_wait(r, i);
 		break;
 	case F_NO_ECHO:
 		memset(act->echo, 0, sizeof(act->echo));
@@ -328,16 +359,17 @@ static void set_add(struct set *s, const void *item)
 
 static const struct pim_dm_if_facts if_facts[] = {
 	{},
-	{ .flood = true },
+	{ .flood = true, .only.s_addr = 2 },
 	{ .member = true },
 	{ .flood = true, .override = 2 },
-	{ .flood = true, .member = true },
+	{ .flood = true, .member = true, .only.s_addr = 2 },
 	{ .join = true },
-	{ .flood = true, .lost = true },
+	{ .flood = true, .lost = true, .only.s_addr = 2 },
 	{ .join = true, .lost = true },
-	{ .flood = true, .member = true, .lost = true },
+	{ .flood = true, .member = true, .lost = true, .only.s_addr = 2 },
 	{ .flood = true, .member = true, .override = 2 },
 	{ .flood = true, .lost = true, .override = 2 },
+	{ .flood = true, .only.s_addr = 3 },
 };
 
 /* What an interface has to be, said once more in the words of the RFC's olist. */
@@ -357,6 +389,10 @@ static void ask_wait(const struct rec *before, const struct rec *r,
 {
 	bool was_there = before->pruned[i] > 0;
 	bool waited = before->pending[i] && before->pruned[i] > 0;
+	bool prune = ev->type == PIM_DM_EV_PRUNE && ev->vif == i && ev->holdtime;
+	/* the only router there is one that prunes: no Join can come any more */
+	bool nobody = facts->ifs[i].only.s_addr &&
+		      (prune || (int)facts->ifs[i].only.s_addr == before->from[i]);
 
 	/* it ends with its hold time, and a shorter one changes nothing */
 	if (ev->type == PIM_DM_EV_PRUNE && ev->vif == i && r->pruned[i])
@@ -364,14 +400,16 @@ static void ask_wait(const struct rec *before, const struct rec *r,
 	/* a State Refresh does not make it longer while it waits */
 	else if (r->pending[i])
 		ASK(r->pruned[i] == before->pruned[i]);
-	if (ev->type == PIM_DM_EV_PRUNE && ev->vif == i && ev->holdtime && r->pruned[i]) {
-		/* the first one waits when somebody else is there, and only then */
-		if (!was_there)
-			ASK(r->pending[i] == facts->ifs[i].override);
+	/* the first one waits when somebody else is there, and only then */
+	if (prune && r->pruned[i] && !was_there) {
+		ASK(r->pending[i] == facts->ifs[i].override);
+		ASK(r->from[i] == (r->pending[i] ? (int)ev->from.s_addr : 0));
 	}
 	/* another one does not begin the wait again, and nothing else begins one */
-	if (was_there && before->pending[i] >= 0)
-		ASK(r->pending[i] == before->pending[i] || !r->pruned[i]);
+	if (was_there && before->pending[i] >= 0 && r->pruned[i]) {
+		ASK(r->pending[i] == (nobody ? 0 : before->pending[i]));
+		ASK(r->from[i] == (nobody ? 0 : before->from[i]));
+	}
 	if (r->pending[i] && !before->pending[i])
 		ASK(ev->type == PIM_DM_EV_PRUNE && ev->vif == i);
 	/* the end of it is said to the routers of a LAN, once */
@@ -429,6 +467,7 @@ static void ask_answer(const struct rec *before, const struct rec *r,
 		ASK(!!r->pruned[i] == !!r->hold[i]);
 		ASK(!r->pruned[i] || (facts->ifs[i].flood && facts->iif != i));
 		ASK(!r->pending[i] || r->pruned[i]);
+		ASK(!r->pending[i] == !r->from[i]);
 		ask_wait(before, r, facts, ev, act, i);
 		if (pim_dm_why_output(r->why[i]) != pim_dm_why_output(before->why[i]))
 			ASK(act->changed);
@@ -534,10 +573,12 @@ static int all_events(struct pim_dm_event *ev)
 		ev[n++] = (struct pim_dm_event){ .type = PIM_DM_EV_NEIGHBOR, .vif = vif };
 		ev[n++] = (struct pim_dm_event){ .type = PIM_DM_EV_JOIN, .vif = vif };
 		ev[n++] = (struct pim_dm_event){ .type = PIM_DM_EV_GRAFT, .vif = vif };
-		for (int hold = 0; hold < 4; hold++)
-			ev[n++] = (struct pim_dm_event){ .type = PIM_DM_EV_PRUNE,
-							 .vif = vif,
-							 .holdtime = hold };
+		for (int from = 2; from < 4; from++)
+			for (int hold = 0; hold < 4; hold++)
+				ev[n++] = (struct pim_dm_event){ .type = PIM_DM_EV_PRUNE,
+								 .vif = vif,
+								 .from = addr(from),
+								 .holdtime = hold };
 		for (int to = 1; to < 3; to++) {
 			/* that of the neighbor itself is an echo, 3 is another router */
 			for (int from = 1; from < 4; from += 2)
@@ -569,7 +610,7 @@ static int all_events(struct pim_dm_event *ev)
 static void ask_from(struct set *seen, size_t at, const struct pim_dm_facts *facts, bool moves)
 {
 	static const int waits[] = { 0, 1, 2, 9 };
-	struct pim_dm_event ev[56];
+	struct pim_dm_event ev[64];
 	int n_ev = all_events(ev);
 
 	for (int i = 0; i < n_ev * (int)array_size(waits); i++) {
@@ -650,6 +691,8 @@ static size_t ask_one_router(bool moves)
 static struct {
 	int behind;
 	int hold, alive, refresh, wait;
+	/* a router can leave, so it matters who sent a Prune */
+	bool leaves;
 } world;
 
 #define QUEUE 2
@@ -684,6 +727,8 @@ struct router_state {
 	int8_t delay;
 	/* it can have missed a Prune that waits: it did not have the flow then */
 	int8_t missed;
+	/* it left the LAN */
+	int8_t gone;
 };
 
 struct net {
@@ -734,11 +779,17 @@ static void ask_router(struct net *net, int at, const struct pim_dm_event *ev)
 		.n_ifs = N_IFS,
 	};
 	struct pim_dm_actions act;
+	int neighbors = 0;
 
 	if (!rs->exists)
 		return;
-	facts.ifs[1].flood = at == AT_A;
-	facts.ifs[1].override = at == AT_A ? world.wait : 0;
+	for (int i = AT_B; at == AT_A && i <= world.behind; i++) {
+		if (net->at[i].gone)
+			continue;
+		facts.ifs[1].only = addr(neighbors++ ? 0 : i + 1);
+	}
+	facts.ifs[1].flood = neighbors;
+	facts.ifs[1].override = neighbors > 1 ? world.wait : 0;
 	facts.ifs[1].member = rs->member;
 
 	step(&rs->rec, &facts, ev, &act);
@@ -777,7 +828,7 @@ static bool packet(struct net *net, int at)
 	static const struct pim_dm_event ev = { .type = PIM_DM_EV_PACKET, .vif = PIM_DM_NO_VIF };
 	struct router_state *rs = &net->at[at];
 
-	if (!rs->exists && !rs->dense)
+	if (rs->gone || (!rs->exists && !rs->dense))
 		return false;
 	rs->exists = 1;
 	rs->alive = world.alive;
@@ -795,6 +846,10 @@ static bool message_for(struct net *net, enum wire msg, int from, int at, struct
 		.from = addr(from + 1),
 		.to = addr(1),
 	};
+	if (rs->gone)
+		return false;
+	if (at == AT_A && !world.leaves)
+		ev->from = addr(AT_B + 1);
 	switch (msg) {
 	case W_NONE:
 		return false;
@@ -905,12 +960,14 @@ enum {
 	DO_RESTART_A,
 	DO_RESTART_B,
 	DO_RESTART_C,
+	DO_LEAVE_B,
+	DO_LEAVE_C,
 	/* by sender, and who does not hear it: a bit for each of the others */
 	DO_LOSE,
 	N_DO = DO_LOSE + N_AT * AT_ALL
 };
 
-enum trouble { T_NONE, T_CHANGES, T_LOSSES };
+enum trouble { T_NONE, T_LEAVES, T_CHANGES, T_LOSSES };
 
 /* The flow is not there for a reason of its own from now on. */
 static void not_heard(struct net *net, int at)
@@ -920,10 +977,25 @@ static void not_heard(struct net *net, int at)
 			net->at[i].heard = 0;
 }
 
-static bool act_on(struct net *net, int what, enum trouble trouble)
+/* It knows nothing of the flow, and one that is there is a new neighbor of A. */
+static void begin_anew(struct net *net, int at, bool gone)
 {
 	static const struct pim_dm_event new_neighbor = { .type = PIM_DM_EV_NEIGHBOR, .vif = 1 };
-	struct router_state *rs;
+	struct router_state *rs = &net->at[at];
+
+	*rs = (struct router_state){ .dense = rs->dense,
+				     .member = rs->member,
+				     .delay = rs->delay,
+				     .missed = world.wait,
+				     .gone = gone };
+	if (gone)
+		look(net, AT_A);
+	else if (at != AT_A)
+		ask_router(net, AT_A, &new_neighbor);
+}
+
+static bool act_on(struct net *net, int what, enum trouble trouble)
+{
 	int at;
 
 	/*
@@ -991,16 +1063,17 @@ static bool act_on(struct net *net, int what, enum trouble trouble)
 	case DO_RESTART_B:
 	case DO_RESTART_C:
 		at = what - DO_RESTART_A;
-		rs = &net->at[at];
-		if (trouble < T_CHANGES || !rs->exists)
+		if (trouble < T_CHANGES || !net->at[at].exists)
 			return false;
 		not_heard(net, at);
-		*rs = (struct router_state){ .dense = rs->dense,
-					     .member = rs->member,
-					     .delay = rs->delay,
-					     .missed = world.wait };
-		if (at != AT_A)
-			ask_router(net, AT_A, &new_neighbor);
+		begin_anew(net, at, false);
+		break;
+	case DO_LEAVE_B:
+	case DO_LEAVE_C:
+		at = what - DO_LEAVE_B + AT_B;
+		if (trouble != T_LEAVES || at > world.behind)
+			return false;
+		begin_anew(net, at, !net->at[at].gone);
 		break;
 	default:
 		what -= DO_LOSE;
@@ -1021,7 +1094,10 @@ static bool act_on(struct net *net, int what, enum trouble trouble)
 	return true;
 }
 
-/* From here on the source and the members are so, the group is dense, nothing is lost. */
+/*
+ * From here on the source and the members are so, the group is dense, each router is
+ * there, nothing is lost.
+ */
 static void settle(struct net *net, bool source, bool at_b, bool at_c)
 {
 	net->source = source;
@@ -1029,6 +1105,8 @@ static void settle(struct net *net, bool source, bool at_b, bool at_c)
 	net->at[AT_C].member = at_c;
 	for (int at = 0; at <= world.behind; at++) {
 		net->at[at].dense = 1;
+		if (net->at[at].gone)
+			begin_anew(net, at, false);
 		look(net, at);
 	}
 	all_arrive(net);
@@ -1103,7 +1181,8 @@ static void ask_promises(const struct net *from, int soon)
 
 /*
  * The flow is there with the second packet at the latest when nothing but the
- * source and the members come and go. A router that lost the flow with a change
+ * source and the members come and go. A router that comes to the LAN did not hear a
+ * Prune that waits there, and learns of it with the echo. A router that lost the flow with a change
  * of the group or a restart hears of its Prune with the next State Refresh, and
  * where messages get lost the end of the hold time is the last resort.
  */
@@ -1111,6 +1190,7 @@ static size_t ask_network(enum trouble trouble)
 {
 	const int soon[] = {
 		[T_NONE] = 1,
+		[T_LEAVES] = world.wait + 1,
 		[T_CHANGES] = world.refresh + (world.wait ? 1 : 0),
 		[T_LOSSES] = world.hold,
 	};
@@ -1119,6 +1199,7 @@ static size_t ask_network(enum trouble trouble)
 	size_t n;
 
 	n_prune_at_end = 0;
+	world.leaves = trouble == T_LEAVES;
 	for (int at = 0; at <= world.behind; at++)
 		net.at[at].dense = 1;
 	set_init(&seen, sizeof(net));
@@ -1143,6 +1224,7 @@ static void ask_all(void)
 {
 	static const char *const names[] = {
 		[T_NONE] = "",
+		[T_LEAVES] = ", routers that leave",
 		[T_CHANGES] = ", changes",
 		[T_LOSSES] = ", changes and losses",
 	};

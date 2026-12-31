@@ -106,6 +106,7 @@ static void read_interface(struct pim_upstream *up, struct interface *ifp,
 {
 	struct pim_interface *pim_ifp = ifp->info;
 	struct pim_ifchannel *ch, *chrpt, *starch, *throwaway;
+	const struct pim_neighbor *neigh;
 	pim_sgaddr star = { .src = PIMADDR_ANY, .grp = up->sg.grp };
 
 	pim_ifchannel_find(ifp, &up->sg, &ch, &chrpt);
@@ -114,8 +115,12 @@ static void read_interface(struct pim_upstream *up, struct interface *ifp,
 	f->lost = ch && pim_macro_ch_lost_assert(ch);
 	if (pim_ifp->pim_enable && pim_iface_grp_dm(pim_ifp, up->sg.grp)) {
 		f->flood = listcount(pim_ifp->pim_neighbor_list) > 0;
-		if (listcount(pim_ifp->pim_neighbor_list) > 1)
+		if (listcount(pim_ifp->pim_neighbor_list) > 1) {
 			f->override = pim_if_jp_override_interval_msec(ifp);
+		} else if (f->flood) {
+			neigh = listnode_head(pim_ifp->pim_neighbor_list);
+			f->only = neigh->source_addr;
+		}
 		f->member = pim_dm_has_member(ifp, &up->sg);
 	} else {
 		f->join = pim_upstream_evaluate_join_desired_interface(up, ch, chrpt, starch);
