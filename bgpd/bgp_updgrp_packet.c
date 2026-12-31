@@ -905,7 +905,7 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 		else
 			subgrp->scount++;
 
-		adj->attr = bgp_attr_intern(adv->baa->attr);
+		adj->attr = bgp_attr_ref(adv->baa->attr);
 		/* and the labels packed with them: the packed tuple of bgp_adj_out_set_subgroup() */
 		bgp_labels_unintern(&adj->labels);
 		adj->labels = bgp_labels_intern(adv->labels);

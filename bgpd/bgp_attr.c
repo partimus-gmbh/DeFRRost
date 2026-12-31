@@ -1903,6 +1903,16 @@ void bgp_attr_next_hop_copy(struct attr *to, const struct attr *from)
 		  CHECK_FLAG(from->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL));
 }
 
+struct attr *bgp_attr_ref(struct attr *attr)
+{
+	assert(attr->refcnt);
+
+	/* one more of each part too: bgp_attr_unintern() takes one of each */
+	bgp_attr_intern_sub(attr);
+	attr->refcnt++;
+	return attr;
+}
+
 /* Internet argument attribute. */
 struct attr *bgp_attr_intern(struct attr *attr)
 {

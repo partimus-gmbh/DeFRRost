@@ -1070,7 +1070,7 @@ void update_subgroup_inherit_info(struct update_subgroup *to,
 	 * The attr is interned, so increment its refcnt.
 	 */
 	if (from->default_originate_attr)
-		to->default_originate_attr = bgp_attr_intern(from->default_originate_attr);
+		to->default_originate_attr = bgp_attr_ref(from->default_originate_attr);
 }
 
 /*
@@ -1548,8 +1548,7 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 		 */
 		aout_copy = bgp_adj_out_alloc(dest, aout->dest,
 					      aout->addpath_tx_id);
-		aout_copy->attr =
-			aout->attr ? bgp_attr_intern(aout->attr) : NULL;
+		aout_copy->attr = aout->attr ? bgp_attr_ref(aout->attr) : NULL;
 		/* the packed tuple whole, its labels too */
 		aout_copy->labels = bgp_labels_intern(aout->labels);
 
