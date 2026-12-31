@@ -7,7 +7,8 @@
 #
 """
 One dense flow from its source to a member, for IPv4 and IPv6, while the source
-pauses, the member goes and comes back, and the group turns sparse and dense.
+pauses, the member goes and comes back or asks for some sources alone, and the
+group turns sparse and dense.
 
     h1 ---- r1 ---- r2 ---- r3 ---- h3
                      |
@@ -28,6 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.pim import McastTesterHelper
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -44,6 +46,7 @@ FAMILIES = {
         "ip": "ip",
         "router": "router pim",
         "source": "10.0.1.100",
+        "other": "10.0.1.200",
         "rp": "10.254.0.2",
         "net": "10.0.1.0/24",
         "group": "239.1.1.{}",
@@ -53,6 +56,7 @@ FAMILIES = {
         "ip": "ipv6",
         "router": "router pim6",
         "source": "2001:db8:1::100",
+        "other": "2001:db8:1::200",
         "rp": "2001:db8:ffff::2",
         "net": "2001:db8:1::/64",
         "group": "ff05::1:{}",
@@ -126,10 +130,12 @@ def lasts(what, function, seconds):
     assert result is None, "{}: {}".format(what, result)
 
 
-def configure(family, *lines):
+def configure(family, *lines, order=("r1", "r2", "r3", "r4")):
     "The lines go below router pim of each router"
-    for router in get_topogen().routers().values():
-        router.vtysh_cmd("\n".join(("configure", family["router"]) + lines))
+    for name in order:
+        get_topogen().gears[name].vtysh_cmd(
+            "\n".join(("configure", family["router"]) + lines)
+        )
 
 
 def flow_of(family, router, group):
@@ -279,6 +285,163 @@ def test_group_turns_sparse_and_dense(family):
         functools.partial(reaches_h3, family, group),
         HOLD + 20,
     )
+
+
+def set_mode(family, mode):
+    "Each interface with a neighbor or a host gets that mode, those of r1 last"
+    for name, count in (("r4", 2), ("r3", 2), ("r2", 3), ("r1", 2)):
+        lines = ["configure"]
+        for i in range(count):
+            lines.append("interface {}-eth{}".format(name, i))
+            lines.append("{} pim {}".format(family["ip"], mode))
+        get_topogen().gears[name].vtysh_cmd("\n".join(lines))
+
+
+def dense_list(*ranges):
+    "The list of the dense groups has those ranges alone"
+    entries = [{"ip-prefix": prefix, "type": "orlonger"} for prefix in ranges]
+    for router in get_topogen().routers().values():
+        edit_ok(
+            router,
+            "replace",
+            "/frr-policy:policy/prefix-list[name='DENSE']",
+            {"frr-policy:prefix-list": [{"name": "DENSE", "prefix": entries}]},
+        )
+
+
+def registers(family, group):
+    "None while the router of the source registers it with the RP"
+    show = "show {} pim upstream json".format(family["ip"])
+    found = get_topogen().gears["r1"].vtysh_cmd(show, isjson=True)
+    state = found.get(group, {}).get(family["source"], {}).get("regState", "none")
+    # RegNoInfo is the state of a source that nobody registers
+    return "its state is " + state if state in ("none", "RegNoInfo") else None
+
+
+def turns_sparse(family, group):
+    "None when no router has a dense flow any more"
+    for router in ("r1", "r2", "r3"):
+        flags = flow_of(family, router, group).get("flags", "")
+        if "D" in flags:
+            return "the flags of {} are {!r}".format(router, flags)
+    return None
+
+
+# How a flow turns sparse, with the number of its group.
+TO_SPARSE = {
+    "interface-mode": 21,
+    "rp-added": 22,
+    "rp-range-changed": 23,
+    "dense-list-bound": 24,
+    "dense-list-edited": 25,
+}
+
+
+@pytest.mark.parametrize("way", TO_SPARSE)
+def test_source_registers_when_sparse(family, way):
+    """
+    A flow turns sparse while its source sends. The member stays on the shared
+    tree, so it hears the source only when that is registered with the RP.
+    """
+    number = TO_SPARSE[way]
+    if way.startswith("dense-list") and family["ip"] == "ipv6":
+        pytest.skip("pim6d has no command for the list of the dense groups")
+    group = family["group"].format(number)
+    rp = "rp {} {}".format(family["rp"], family["range"].format(number))
+    other_rp = "rp {} {}".format(family["rp"], family["range"].format(99))
+    infinity = "spt-switchover infinity-and-beyond"
+    r1_last = ("r4", "r3", "r2", "r1")
+
+    if way == "interface-mode":
+        # mode dm is dense also with an RP
+        set_mode(family, "dm")
+        configure(family, rp)
+    if way == "rp-range-changed":
+        configure(family, other_rp)
+    if way == "dense-list-edited":
+        dense_list(family["range"].format(number))
+        configure(family, "dm prefix-list DENSE")
+    if way == "dense-list-bound":
+        dense_list(family["range"].format(99))
+
+    try:
+        start(family, group)
+        configure(family, infinity)
+        if way == "interface-mode":
+            set_mode(family, "sm")
+        elif way == "rp-added":
+            configure(family, rp, order=r1_last)
+        elif way == "rp-range-changed":
+            configure(family, "no " + other_rp, rp, order=r1_last)
+        else:
+            # it has no RP, or it would not be dense: that comes later
+            if way == "dense-list-bound":
+                configure(family, "dm prefix-list DENSE")
+            else:
+                dense_list(family["range"].format(99))
+            turned = functools.partial(turns_sparse, family, group)
+            expect("the flow turns sparse", turned, 10)
+            configure(family, rp, order=r1_last)
+
+        # The change itself has to do it, so r1 is asked once, right behind it. The
+        # next time that r1 counts the packets, up to half a minute later, it would
+        # register the source too.
+        problem = registers(family, group)
+        assert problem is None, "r1 does not register: {}".format(problem)
+        hears = functools.partial(packets_at_h3, group)
+        expect("the member hears it", hears, 30)
+        lasts("the member goes on to hear it", hears, 10)
+        flags = flow_of(family, "r1", group).get("flags", "")
+        assert "S" in flags and "D" not in flags
+    finally:
+        stop_hosts()
+        if way.startswith("dense-list"):
+            # every group again
+            dense_list("224.0.0.0/4")
+        configure(family, "no " + rp, "no " + infinity)
+        set_mode(family, "sm-dm")
+
+
+# What the member asks for, with the number of its group.
+MEMBER_LISTS = (
+    (31, {"source": "other"}, False),
+    (32, {"source": "source"}, True),
+    (33, {"exclude": "source"}, False),
+    (34, {"exclude": "other"}, True),
+)
+
+
+def test_member_lists_sources(family):
+    """
+    The member names the sources that it wants, or the one that it does not want.
+    The flow goes to it when its own source is wanted.
+    """
+    groups = {number: family["group"].format(number) for number, _, _ in MEMBER_LISTS}
+    get_topogen().gears["h3"].cmd("sysctl -w net.ipv4.igmp_max_memberships=100")
+    for number, lists, _ in MEMBER_LISTS:
+        wants = {name: family[address] for name, address in lists.items()}
+        app_helper.run_join("h3", groups[number], join_intf="h3-eth0", **wants)
+        app_helper.run_traffic("h1", groups[number], bind_intf="h1-eth0")
+
+    def all_are_right(wanted):
+        for number, goes in wanted.items():
+            problem = goes_out_of(family, groups[number], FLOWS if goes else PRUNED)
+            if problem:
+                return "group {}: {}".format(groups[number], problem)
+            if flow_of(family, "r1", groups[number]) == {}:
+                return "r1 has no flow to {}".format(groups[number])
+        return None
+
+    wanted = {number: goes for number, _, goes in MEMBER_LISTS}
+    right = functools.partial(all_are_right, wanted)
+    expect("the flows go where they are wanted", right, 60)
+    lasts("they stay there", right, 15)
+
+    # one more source on the list
+    app_helper.run_join("h3", groups[31], join_intf="h3-eth0", source=family["source"])
+    wanted[31] = True
+    right = functools.partial(all_are_right, wanted)
+    expect("the source that is added comes", right, 20)
 
 
 def test_memory_leak():
