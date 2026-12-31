@@ -10711,6 +10711,18 @@ DEFUN (show_extcommunity_list_arg,
 	return policy_vty_show_lists(vty, POLICY_EXT_COMMUNITIES, argv[3]->arg, false);
 }
 
+DEFPY (show_as_number_list,
+       show_bgp_as_number_list_cmd,
+       "show bgp as-number-list [AS_NUMBER_LIST_NAME$name] [json$uj]",
+       SHOW_STR
+       BGP_STR
+       "The lists of AS numbers of /policy\n"
+       "The name of a list\n"
+       JSON_STR)
+{
+	return policy_vty_show_lists(vty, POLICY_AS_NUMBERS, name, !!uj);
+}
+
 static void community_list_vty(void)
 {
 	/* Community-list.  */
@@ -10724,4 +10736,6 @@ static void community_list_vty(void)
 	/* Large Community List */
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_arg_cmd);
+
+	install_element(VIEW_NODE, &show_bgp_as_number_list_cmd);
 }
