@@ -37,6 +37,7 @@ import pytest
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
 from lib.evpn_segment import segment_entry, segment_path
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 
@@ -402,7 +403,7 @@ def log_lines(leaf, *words):
 
 def _python(node, script, args, err):
     return node.popen(
-        "exec python3 %s %s 2> %s" % (shlex.quote(script), args, shlex.quote(err))
+        "exec python3 -B %s %s 2> %s" % (shlex.quote(script), args, shlex.quote(err))
     )
 
 
@@ -410,7 +411,19 @@ def _probe(tgen, names, known):
     """The frames that came through each of names, as (direction, VLAN, kind)
     per leaf. known: the kind "unknown" goes to MACs the leaf has in its FDB."""
     _probe.runs = getattr(_probe, "runs", 0) + 1
-    base = os.path.join(tgen.logdir, "probe%d-" % _probe.runs)
+    files, procs = InMemory(tgen.logdir), []
+    try:
+        base = files.path("probe%d-" % _probe.runs)
+        return _probed(tgen, names, known, base, procs)
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        files.keep()
+
+
+def _probed(tgen, names, known, base, procs):
     vlans = ",".join(str(vlan) for vlan in VLANS)
     tool = os.path.join(RULER, "numbered_frames.py")
     # node: its ports and the numbers of the frames to look for
@@ -427,6 +440,7 @@ def _probe(tgen, names, known):
             base + node,
         )
         watching[node] = _python(tgen.gears[node], tool, args, base + node + ".err")
+        procs.append(watching[node])
     for node in readers:
         live = base + node + ".live"
         within(
@@ -457,6 +471,7 @@ def _probe(tgen, names, known):
             script = os.path.join(CWD, "targeted_frames.py")
             args += " --out " + shlex.quote(out)
             sending.append((_python(tgen.gears[node], script, args, out + ".err"), out))
+            procs.append(sending[-1][0])
     for proc, out in sending:
         assert proc.wait(timeout=30) == 0, "sending failed, see %s.err" % out
     came = {name: set() for name in names}

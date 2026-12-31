@@ -24,6 +24,7 @@ import shlex
 import signal
 
 from lib import topotest
+from lib.in_memory import InMemory
 
 from handover_lab import MAC, MEMBERS, VLANS, within
 
@@ -49,12 +50,13 @@ class Frames:
         Frames.runs += 1
         self.tgen, self.vlans, self.every = tgen, tuple(vlans), every
         self.fresh = max(FRESH, 3 * every * len(self.vlans) / 1000)
-        self.base = os.path.join(tgen.logdir, "frames%d" % Frames.runs)
+        self.files = InMemory(tgen.logdir)
+        self.name = "frames%d" % Frames.runs
         self.procs = []
         self.seen = {}
 
     def _path(self, node, what):
-        return "%s-%s-%s" % (self.base, node, what)
+        return self.files.path("%s-%s-%s" % (self.name, node, what))
 
     def _start(self, node, what, args):
         out = self._path(node, what)
@@ -103,6 +105,12 @@ class Frames:
         return self
 
     def __exit__(self, kind, value, trace):
+        try:
+            self._end(kind)
+        finally:
+            self.files.keep()
+
+    def _end(self, kind):
         for what in ("sent", "seen"):
             mine = [entry for entry in self.procs if entry[1] == what]
             for _, _, proc in mine:

@@ -31,6 +31,7 @@ import pytest
 from lib import topotest
 from lib.common_config import start_router_daemons
 from lib.evpn_segment import beside_segments, segment_entry, segment_path, type3
+from lib.in_memory import InMemory
 from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
@@ -120,10 +121,11 @@ class Watch:
 
     def __init__(self, tgen, name):
         self.leaf = tgen.gears["leaf"]
-        self.path = os.path.join(tgen.logdir, "leaf", "sign-%s.json" % name)
+        self.files = InMemory(os.path.join(tgen.logdir, "leaf"))
+        self.name = "sign-%s.json" % name
 
     def __enter__(self):
-        self.out = open(self.path, "w", encoding="ascii")
+        self.out = open(self.files.path(self.name), "w", encoding="ascii")
         self.proc = self.leaf.popen(
             [sys.executable, os.path.join(CWD, "sign_watch.py"), SIGN],
             stdout=self.out,
@@ -138,9 +140,10 @@ class Watch:
         self.proc.terminate()
         self.proc.wait()
         self.out.close()
+        self.files.keep()
 
     def readings(self, since=0):
-        with open(self.path, encoding="ascii") as lines:
+        with open(self.files.path(self.name), encoding="ascii") as lines:
             read = [json.loads(line) for line in lines if line.endswith("\n")]
         return [r for r in read if r["at"] >= since]
 

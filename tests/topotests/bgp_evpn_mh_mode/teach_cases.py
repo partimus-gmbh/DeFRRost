@@ -31,6 +31,7 @@ from downstream import (
     run,
 )
 from leaves import say
+from lib.in_memory import InMemory
 from mode_lab import CWD, OUT_OF, PROBE, RULER, VLANS, _python, within
 from per_vni_cases import fails, returns, start
 
@@ -139,7 +140,8 @@ def stream(tgen, name, target, first):
     """h1 sends to the one MAC in the first VLAN, every 5 ms. Gives a function: when the
     frames came to the device name of a node, (node, device)."""
     node, dev = name
-    base = os.path.join(tgen.logdir, "stream%d-" % first)
+    files = InMemory(tgen.logdir)
+    base = files.path("stream%d-" % first)
     tool = os.path.join(RULER, "numbered_frames.py")
     watch = "watch --dev %s --below %d --events %s --out %s" % (
         dev,
@@ -162,7 +164,7 @@ def stream(tgen, name, target, first):
     sender = _python(tgen.gears["h1"], script, args, base + "send.err")
 
     def came():
-        with open(base + "ev", encoding="utf-8") as events:
+        with open(files.path("stream%d-ev" % first), encoding="utf-8") as events:
             lines = [json.loads(line) for line in events if line.endswith("\n")]
         return [line["time"] for line in lines if line["kind"] == "unknown"]
 
@@ -172,6 +174,7 @@ def stream(tgen, name, target, first):
         for proc in (sender, reader):
             proc.send_signal(signal.SIGTERM)
             proc.wait(timeout=30)
+        files.keep()
 
 
 @contextmanager
@@ -179,7 +182,8 @@ def lessons(tgen, *devices):
     """Reads what the leaves teach, at (node, device) pairs. Gives a function: the
     frames as {device, vlan, target, source, length, time}, by time."""
     lessons.runs = getattr(lessons, "runs", 0) + 1
-    base = os.path.join(tgen.logdir, "lessons%d-" % lessons.runs)
+    files = InMemory(tgen.logdir)
+    base = files.path("lessons%d-" % lessons.runs)
     tool = os.path.join(CWD, "teach_watch.py")
     readers = {}
     for node, dev in devices:
@@ -197,7 +201,7 @@ def lessons(tgen, *devices):
     def came():
         got = []
         for out in readers:
-            with open(out, encoding="utf-8") as lines:
+            with open(files.path(os.path.basename(out)), encoding="utf-8") as lines:
                 got += [
                     dict(zip(names, json.loads(line)))
                     for line in lines
@@ -211,6 +215,7 @@ def lessons(tgen, *devices):
         for proc in readers.values():
             proc.send_signal(signal.SIGTERM)
             assert proc.wait(timeout=30) == 0, "reading failed"
+        files.keep()
 
 
 def moves(tgen, name, change):
