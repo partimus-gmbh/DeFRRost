@@ -523,6 +523,21 @@ static bool fewer_paths(uint16_t best, uint16_t limit, uint16_t new_best, uint16
 	return ok;
 }
 
+/* The condition becomes met: of the conditional route so many paths go out as are wanted. */
+static bool conditional_paths(uint16_t best, uint16_t limit, int due)
+{
+	bool ok;
+
+	paths_begin(best, limit, false);
+	bgp_dest_select(many_conditional.dest, many_conditional.paths[0]);
+	condition_becomes(true);
+	scan();
+	send_all(NEIGHBORS);
+	ok = paths_right(0, due) & paths_right(1, due);
+	paths_end();
+	return ok;
+}
+
 /* The group still waits for the end of its coalesce time: it has not announced the table. */
 static bool flips_while_coalescing(size_t count, bool met)
 {
@@ -740,6 +755,9 @@ int main(int argc, char **argv)
 	       fewer_paths(0, 3, 0, 1, 1));
 	result("one of two neighbors, a limit of paths is set", fewer_paths(0, 0, 0, 2, 2));
 	result("one of two neighbors, fewer of the best paths", fewer_paths(2, 0, 1, 0, 2));
+	result("the condition becomes met, a limit of 1 path", conditional_paths(0, 1, 1));
+	result("the condition becomes met, one path beside the best", conditional_paths(1, 0, 2));
+	result("the condition becomes met, all paths", conditional_paths(0, 0, PATHS));
 	result("one neighbor, the table not announced yet", flips_while_coalescing(1, true));
 	result("two neighbors, the table not announced yet", flips_while_coalescing(2, true));
 	result("two neighbors, the table not announced yet, the condition becomes met",
