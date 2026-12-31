@@ -5770,10 +5770,7 @@ static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi)
 				if (pi->peer == NULL || pi->peer != peer)
 					continue;
 				match_peer = true;
-				bgp_update_check_valid_flags(peer, dest, afi, SAFI_MPLS_VPN, pi,
-							     peergroup_af_flag_check(peer, afi,
-										     SAFI_MPLS_VPN,
-										     PEER_FLAG_ACCEPT_OWN));
+				bgp_update_check_valid_flags(peer, dest, afi, SAFI_MPLS_VPN, pi);
 			}
 			if (match_peer) {
 				SET_FLAG(dest->flags, BGP_NODE_USER_CLEAR);

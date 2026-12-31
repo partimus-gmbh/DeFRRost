@@ -6613,28 +6613,21 @@ static void bgp_attr_add_no_export_community(struct attr *attr)
 }
 
 /*
- * The condition of accept-own (RFC 7611) on a
- * route peer sent whose originator is this router: the peer is configured
- * for it, the route carries ACCEPT_OWN, and a VRF instance that does not
- * end exports one of its route-targets. Receipt asks it of the route as
- * sent; the prune (vpn_leak_no_retain()) and the release of a leak hold ask
- * it of a stored route, so a route stays only while receipt would admit it.
+ * What of the condition of accept-own (RFC 7611, section 2.1) can end while a
+ * VPN route of peer is stored: the peer is configured for it, and a VRF
+ * instance that does not end exports one of the route-targets. Receipt asks it
+ * of the route as sent; the prune (vpn_leak_no_retain()) and the release of a
+ * leak hold ask it of a stored route, so a route stays only while receipt would
+ * admit it. That the route came with ACCEPT_OWN is known since its receipt
+ * (BGP_PATH_ACCEPT_OWN).
  */
-bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr)
+bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, struct attr *attr)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 
-	if (safi != SAFI_MPLS_VPN)
-		return false;
-
 	/* Processing of the ACCEPT_OWN community is enabled by configuration */
-	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_ACCEPT_OWN))
-		return false;
-
-	/* The route in question carries the ACCEPT_OWN community */
-	if (!bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES) ||
-	    !community_include(bgp_attr_get_community(attr), COMMUNITY_ACCEPT_OWN))
+	if (!CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN))
 		return false;
 
 	/* The route in question is targeted to one or more destination VRFs
@@ -6658,7 +6651,15 @@ bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, safi_t safi, struct a
 static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
 			   const struct prefix *prefix, int *sub_type)
 {
-	if (!bgp_accept_own_eligible(peer, afi, safi, attr))
+	if (safi != SAFI_MPLS_VPN)
+		return false;
+
+	/* The route in question carries the ACCEPT_OWN community */
+	if (!bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES) ||
+	    !community_include(bgp_attr_get_community(attr), COMMUNITY_ACCEPT_OWN))
+		return false;
+
+	if (!bgp_accept_own_eligible(peer, afi, attr))
 		return false;
 
 	if (bgp_debug_update(peer, prefix, NULL, 1))
@@ -6765,10 +6766,10 @@ bool bgp_path_encapsulation_accepted(const struct bgp_path_info *pi)
 
 /*
  * The path pi of peer is valid by its next hop and, a received VPN route, by its
- * encapsulation. accept_own is noted with it.
+ * encapsulation.
  */
 void bgp_update_check_valid_flags(struct peer *peer, struct bgp_dest *dest, afi_t afi, safi_t safi,
-				  struct bgp_path_info *pi, bool accept_own)
+				  struct bgp_path_info *pi)
 {
 	const struct bgp_path_nht_result nht = bgp_path_nht_sync(pi);
 
@@ -6781,8 +6782,6 @@ void bgp_update_check_valid_flags(struct peer *peer, struct bgp_dest *dest, afi_
 		bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
 		return;
 	}
-	if (accept_own)
-		bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
 	if (bgp_path_encapsulation_accepted(pi))
 		bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 	else
@@ -7228,8 +7227,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				 * where dampening suppresses a changed path.
 				 */
 				if (safi != SAFI_EVPN)
-					bgp_update_check_valid_flags(peer, dest, afi, safi, pi,
-								     accept_own);
+					bgp_update_check_valid_flags(peer, dest, afi, safi, pi);
 				if (ret != BGP_DAMP_SUPPRESSED)
 					bgp_process(bgp, dest, pi, afi, safi);
 				/* out of history: a source of its type-5 route again */
@@ -7405,7 +7403,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			 * this return, and the model has no dampening of EVPN.
 			 */
 			if (safi != SAFI_EVPN)
-				bgp_update_check_valid_flags(peer, dest, afi, safi, pi, accept_own);
+				bgp_update_check_valid_flags(peer, dest, afi, safi, pi);
 
 			/* a suppressed source wants no copy, whatever attribute it carries now */
 			if (safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
@@ -7421,7 +7419,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		/* on another next hop its copies wait for their selection, which the pass can bring */
 		if (safi == SAFI_EVPN)
 			bgp_path_dest_selections_hold();
-		bgp_update_check_valid_flags(peer, dest, afi, safi, pi, accept_own);
+		bgp_update_check_valid_flags(peer, dest, afi, safi, pi);
 
 		/*
 		 * The copies of an EVPN route follow every change of it in place, also
@@ -7522,7 +7520,14 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		extra->unreach->has_reporter_as = unreach->has_reporter_as;
 	}
 
-	bgp_update_check_valid_flags(peer, dest, afi, safi, new, accept_own);
+	/*
+	 * For as long as the path is there: a route that comes without ACCEPT_OWN is
+	 * another path, of the other subtype. The policy can take the community off,
+	 * and the check of the next hop asks for the note.
+	 */
+	if (accept_own)
+		bgp_path_info_note_set(new, BGP_PATH_ACCEPT_OWN);
+	bgp_update_check_valid_flags(peer, dest, afi, safi, new);
 	/* If maximum prefix count is configured and current prefix
 	 * count exceed it. The limit is configured under the peer's own
 	 * safi (labeled-unicast included), not the table's.
@@ -17747,13 +17752,6 @@ static void show_adj_route_header(struct vty *vty, struct peer *peer,
 	}
 }
 
-/* pi is the copy of a path of another table. */
-static bool path_is_copy(const struct bgp_path_info *pi)
-{
-	return (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->parent) ||
-	       vpn_path_is_evpn_projection(pi);
-}
-
 /*
  * The path of the table that the route ain of dest became, NULL if it is in none.
  * One of an accept-own route has the type of an import, as a copy has whose
@@ -17766,8 +17764,8 @@ static struct bgp_path_info *adj_in_path(struct bgp_dest *dest, const struct bgp
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (pi->peer == ain->peer && pi->addpath_rx_id == ain->addpath_rx_id &&
 		    pi->type == ZEBRA_ROUTE_BGP &&
-		    (pi->sub_type == BGP_ROUTE_NORMAL || pi->sub_type == BGP_ROUTE_IMPORTED) &&
-		    !path_is_copy(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+		    (pi->sub_type == BGP_ROUTE_NORMAL || vpn_path_is_accept_own_admission(pi)) &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			return pi;
 	return NULL;
 }
