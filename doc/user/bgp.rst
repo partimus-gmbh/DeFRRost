@@ -3741,8 +3741,70 @@ keep its last routes, and those say that it serves. While its ports are held it 
 else, and nobody serves the segment until the wait for the neighbors is over.
 
 What happens later begins no new wait, also when bgpd ends or loses all its neighbors.
-The segments that are held are not announced. Between the boot and the start of zebra
-the ports are as the network configuration of the host has left them.
+The segments that are held are not announced.
+
+**zebra holds the ports when it has read its configuration, not when it starts.** Until then they
+are as the network configuration of the host has left them. If their links are up, a server
+agrees by LACP after 2 to 3 seconds, and what it sends here from then on is lost. Behind the
+begin of the start script the ports were held after 0.7 seconds with a small configuration, and
+after 27 seconds with 1,000 policies and prefix lists of 100,000 entries. zebra logs a warning for each
+segment whose port ``had a link before it was held``.
+
+So have the system make the bond and leave the links of its members down, or that of the port
+if it is no bond. The kernel sets a link up when it becomes a member, so it has to be set down
+behind that. Then zebra sets them up as soon as it holds the port:
+
+.. code-block:: frr
+
+   interface ens1f0
+    no shutdown
+
+The line is stored with the configuration. Without it zebra sets no link up. It has two costs:
+
+- **A server that has no other PE is cut off for as long as FRR does not run**, and at each boot until
+  the configuration is read.
+- With some transceivers a link needs seconds to minutes to come up, and that begins only then.
+
+``frr-hold-link@.service`` sets a link down behind its bond at each boot, before FRR starts. The Debian
+and RPM packages have the unit, and it is off until it is enabled for a member. With systemd-networkd
+as the one that makes the bond, for each member:
+
+.. code-block:: console
+
+   # systemctl enable frr-hold-link@ens1f0.service
+
+.. code-block:: ini
+
+   # /etc/systemd/network/20-ens1f0.network
+   [Match]
+   Name=ens1f0
+
+   [Link]
+   ActivationPolicy=manual
+
+   [Network]
+   Bond=bond1
+
+In the name of the unit a ``-`` of the link is written as it is. If the link has other characters
+than letters, digits, ``-``, ``_``, ``.`` and ``:``, take what ``systemd-escape`` makes of its name.
+
+The link is up for less than 0.1 seconds then, and a server needs 2 seconds to agree by LACP. One without
+LACP can send in that time. The unit waits 30 seconds at most, for the link to be in its bond and for
+other scripts of FRR, and FRR waits for the unit. If the link does not join, the unit says so in the
+journal, leaves it as it is, and FRR starts. Started while FRR runs, or while the kernel forwards for the port between two runs of it,
+the unit leaves the link as it is.
+
+The policy alone does not do it:
+
+- ``manual`` without the unit: the kernel has set the link up, and nobody sets it down.
+- ``down``: right at the boot. But a restart of systemd-networkd, ``networkctl reconfigure``, and
+  ``networkctl reload`` with a changed file for the link set it down again while it serves, and zebra
+  does not set it up a second time.
+- ``always-down``: the link goes down again as soon as zebra has set it up.
+- none: systemd-networkd sets the link up itself behind the bond, and that can come after the unit.
+
+This was run with systemd-networkd 257. With another network manager, see that nothing sets the link
+up behind the unit, and nothing sets it down later.
 
 ``show evpn`` says whether a port is held for that and whether the first routes are in.
 
