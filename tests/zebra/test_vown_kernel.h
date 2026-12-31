@@ -115,7 +115,7 @@ static int refuse[R_LINK + 1], refuse_errno;
 /* a sysctl can not be set */
 static bool sysctls_refused;
 /* the kernel makes devices with the MAC all the same, one of them can be up */
-static unsigned int n_made, n_deleted, n_up;
+static unsigned int n_made, n_deleted, n_up, n_link;
 /* one of the operator's was asked to go, or one was set up without a hold */
 static bool foreign_deleted, up_was_open;
 /* the entries that are to come are refused */
@@ -167,7 +167,9 @@ static void ask_kernel(const struct request *r)
 	char name[128];
 
 	if (r->kind == R_LINK) {
-		snprintfrr(name, sizeof(name), " %pEA made ", &r->mac);
+		n_link += r->link.act == DPLANE_MACVLAN_MAKE;
+		snprintfrr(name, sizeof(name), "\ndevice 0 %pEA made 0x0 %s\n", &r->mac,
+			   r->link.name);
 		if (r->link.act == DPLANE_MACVLAN_MAKE && !strstr(file_now(r->link.parent), name))
 			file_was_silent = true;
 		*darr_append(queue) = *r;
@@ -427,6 +429,16 @@ static void whole_check(const struct request *r)
 		open_was_not_whole = true;
 }
 
+static ifindex_t kernel_name(const char *name)
+{
+	for (unsigned int i = 0; i < DEVS; i++)
+		if (kdev[i].there &&
+		    strmatch(kdev[i].name[0] || !kdev[i].ifp ? kdev[i].name : kdev[i].ifp->name,
+			     name))
+			return i;
+	return 0;
+}
+
 static void kernel_makes(const struct request *r, struct says *s)
 {
 	char name[IFNAMSIZ];
@@ -435,22 +447,20 @@ static void kernel_makes(const struct request *r, struct says *s)
 	unsigned int n = 0;
 	ifindex_t i = last;
 
+	/* it takes the next free number for a %d */
+	strlcpy(name, r->link.name, sizeof(name));
+	while (strmatch(r->link.name, "frr-v%d") && (!n || kernel_name(name)))
+		snprintfrr(name, sizeof(name), "frr-v%u", n++);
+	if (kernel_name(name)) {
+		s->ok = false;
+		s->error = EEXIST;
+		return;
+	}
 	do {
 		i = i + 1 < DEVS ? i + 1 : MADE;
 		assert(i != last);
 	} while (kdev[i].there);
 	last = i;
-	do {
-		bool used = false;
-
-		snprintfrr(name, sizeof(name), "frr-v%u", n++);
-		for (unsigned int k = 0; k < DEVS; k++)
-			used = used ||
-			       (kdev[k].there && kdev[k].ifp && strmatch(kdev[k].ifp->name, name));
-		if (!used)
-			break;
-	} while (true);
-	assert(strmatch(r->link.name, "frr-v%d"));
 	kdev[i] = (struct kdev){
 		.there = true,
 		.made = true,
@@ -477,16 +487,6 @@ static bool mac_in_use(ifindex_t ifindex)
 		    !memcmp(&kdev[i].mac, &kdev[ifindex].mac, ETH_ALEN))
 			return true;
 	return false;
-}
-
-static ifindex_t kernel_name(const char *name)
-{
-	for (unsigned int i = 0; i < DEVS; i++)
-		if (kdev[i].there &&
-		    strmatch(kdev[i].name[0] || !kdev[i].ifp ? kdev[i].name : kdev[i].ifp->name,
-			     name))
-			return i;
-	return 0;
 }
 
 /* A device that is there is told by its name, an ifindex can be another one's by now */

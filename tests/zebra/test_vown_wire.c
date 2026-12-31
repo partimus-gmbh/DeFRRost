@@ -226,6 +226,37 @@ static bool no_file(ifindex_t parent)
 	return !file_now(parent)[0];
 }
 
+/*
+ * Another device has the ifindex, the MAC and all else of one, or somebody has given it another
+ * name. read: zebra has the message
+ */
+static void macvlan_named(ifindex_t ifindex, const char *name, bool read)
+{
+	struct interface *was = kdev[ifindex].ifp;
+	const char *is = kdev[ifindex].name[0] || !was ? kdev[ifindex].name : was->name;
+	struct connected *c;
+
+	kdev[ifindex].made = kdev[ifindex].made && strmatch(is, name);
+	if (name != kdev[ifindex].name)
+		strlcpy(kdev[ifindex].name, name, sizeof(kdev[ifindex].name));
+	if (!read)
+		return;
+	if (was && was->ifindex == ifindex)
+		zebra_ns_unlink_ifp(was);
+	if (was)
+		if_set_index(was, IFINDEX_INTERNAL);
+	next_name = kdev[ifindex].name;
+	if_new(ifindex, ZEBRA_IF_MACVLAN);
+	next_name = NULL;
+	kdev[ifindex].name[0] = '\0';
+	while (was && was != kdev[ifindex].ifp && (c = if_connected_first(was->connected))) {
+		if_connected_del(was->connected, c);
+		c->ifp = kdev[ifindex].ifp;
+		if_connected_add_tail(c->ifp->connected, c);
+	}
+	tell_link(ifindex);
+}
+
 /* The world anew, and with it zebra. The kernel can keep what it has */
 static void zebra_again(bool kernel_too)
 {
@@ -264,7 +295,9 @@ static void zebra_again(bool kernel_too)
 	}
 	zvown_init();
 	for (unsigned int i = 0; i < DEVS; i++)
-		if (kdev[i].there && kdev[i].parent)
+		if (kdev[i].there && kdev[i].name[0])
+			macvlan_named(i, kdev[i].name, true);
+		else if (kdev[i].there && kdev[i].parent)
 			tell_link(i);
 }
 
@@ -1038,7 +1071,7 @@ static bool none_made(void)
 static void groups_begin(void)
 {
 	zebra_again(true);
-	n_made = n_deleted = n_up = n_entry = 0;
+	n_made = n_deleted = n_up = n_link = n_entry = 0;
 	for (unsigned int i = 0; i < DEVS; i++)
 		kdev[i].arp_ignore = kdev[i].rp_filter = 0;
 	zvown_start();
@@ -1161,6 +1194,15 @@ static void a_group_refused(void)
 	       rest_until(none_made, 3000) && no_file(SVI) && nothing_left(SVI, 1));
 }
 
+/* Somebody makes one with that name. read: zebra has the message */
+static void somebodys(ifindex_t ifindex, const char *name, const struct ethaddr *mac, bool up,
+		      bool read)
+{
+	kdev[ifindex] =
+		(struct kdev){ .there = true, .parent = SVI, .mac = *mac, .up = up, .carrier = up };
+	macvlan_named(ifindex, name, read);
+}
+
 /* zebra is another one, and the kernel has done what the one before asked for */
 static void zebra_goes(void)
 {
@@ -1277,22 +1319,269 @@ static void a_group_restarts(void)
 	groups_begin();
 	group_is(VRF_DEFAULT);
 	(void)group_master(group_a);
+	dev = made_with(&mac_a);
 	zebra_is_killed(false);
 	group_is(VRF_DEFAULT);
-	result("without a file a device with a name of zebra's is taken for one of its own",
-	       rest() && made_closed(&mac_a) && n_made == 1 && group_master(group_a));
+	result("without a file a device is the operator's, and the group uses it",
+	       rest() && made_closed(&mac_a) && n_made == 1 && group_master(group_a) &&
+		       made_serves(&mac_a, v4));
 	groups_are(NULL);
-	result("and goes with the group", rest() && none_made() && no_file(SVI));
+	result("and leaves it there without a hold and an address",
+	       rest() && !n_deleted && kdev[dev].there && !kdev[dev].reasons && !has(dev, v4) &&
+		       no_file(SVI));
 
 	/* a MAC that nobody wants */
-	zebra_again(true);
-	next_name = "frr-v7";
-	macvlan_new(DEV, SVI, mac_b, true);
-	next_name = NULL;
-	zvown_start();
+	groups_begin();
+	somebodys(DEV, "frr-v7", &mac_b, true, true);
 	group_is(VRF_DEFAULT);
+	(void)rest();
 	groups_are(NULL);
 	result("the name alone makes no device zebra's", rest() && kdev[DEV].there && none_made());
+}
+
+static const char *name_of(ifindex_t ifindex)
+{
+	return ifindex && kdev[ifindex].ifp ? kdev[ifindex].ifp->name : "";
+}
+
+/* What zebra makes has a name of its own, and only that one on that parent is zebra's */
+static void by_its_name(void)
+{
+	char name[IFNAMSIZ];
+	ifindex_t dev;
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	strlcpy(name, name_of(dev), sizeof(name));
+	macvlan_gone(dev);
+	(void)rest();
+	result("the next device has another name than the one before",
+	       made_closed(&mac_a) && !strmatch(name, name_of(made_with(&mac_a))));
+
+	groups_begin();
+	somebodys(DEV, "frr-v1", &mac_b, true, true);
+	group_is(VRF_DEFAULT);
+	result("a name that another device is known to have is not asked for",
+	       rest() && made_closed(&mac_a) && n_link == 1);
+	groups_begin();
+	somebodys(DEV, "frr-v1", &mac_b, true, false);
+	group_is(VRF_DEFAULT);
+	result("where one has got the name by then, another name is asked for",
+	       rest_until(group_closed, 3000) && n_made == 1 && n_link == 2);
+	macvlan_named(DEV, "frr-v1", true);
+	groups_are(NULL);
+	result("and that one is let be",
+	       rest() && none_made() && kdev[DEV].there && !kdev[DEV].reasons && !foreign_deleted);
+
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	dev = made_with(&mac_a);
+	macvlan_named(dev, "frr-v77", true);
+	(void)rest();
+	groups_are(NULL);
+	result("one with another number in its name is the operator's",
+	       rest() && kdev[dev].there && !n_deleted && !kdev[dev].reasons && no_file(SVI));
+
+	/* the device of the file is gone, and somebody has made another one */
+	for (unsigned int i = 0; i < 4; i++) {
+		static const char *const names[] = {
+			"while no zebra runs somebody makes one with the MAC: it is let be",
+			"one with the MAC and a name like zebra's, too",
+			"and one with the MAC and the very name, for it is another device",
+			"and one with the MAC of another group and the very name",
+		};
+
+		groups_begin();
+		group_is(VRF_DEFAULT);
+		(void)group_master(group_a);
+		dev = made_with(&mac_a);
+		strlcpy(name, name_of(dev), sizeof(name));
+		zebra_goes();
+		macvlan_gone(dev);
+		somebodys(DEV,
+			  i == 0   ? "mine8"
+			  : i == 1 ? "frr-v8"
+				   : name,
+			  i == 3 ? &mac_b : &mac_a, true, false);
+		zebra_comes(true);
+		(void)rest();
+		groups_are(NULL);
+		result(names[i], rest() && kdev[DEV].there && !n_hold[DEV] && !n_deleted &&
+					 !filter_in(SVI, 1) && no_file(SVI));
+	}
+}
+
+/* ---- zebra is killed at each point, and somebody has done something before ---- */
+
+enum hand {
+	HAND_NOTHING,
+	HAND_NAME,    /* one gets the name that zebra comes to, zebra has not read of it */
+	HAND_MAC,     /* one with the MAC comes up */
+	HAND_RENAMES, /* zebra's gets another name */
+	HAND_NUMBER,  /* and one like those of zebra */
+	HAND_DELETES,
+	HAND_REPLACES, /* zebra's goes, and one with its name comes */
+	HAND_CHANGES,  /* zebra's gets another MAC */
+	HAND_FULL,     /* the file can not be written */
+	HANDS,
+};
+
+static void hand_does(enum hand hand)
+{
+	const ifindex_t dev = made_with(&mac_a);
+	char name[IFNAMSIZ], line[32];
+
+	switch (hand) {
+	case HAND_NOTHING:
+	case HANDS:
+		break;
+	case HAND_NAME:
+		if (!kernel_name("frr-v1"))
+			somebodys(DEV, "frr-v1", &mac_b, true, false);
+		break;
+	case HAND_MAC:
+		somebodys(DEV, "mine9", &mac_a, !dev || !kdev[dev].up, true);
+		break;
+	case HAND_RENAMES:
+	case HAND_NUMBER:
+		if (dev)
+			macvlan_named(dev, hand == HAND_NUMBER ? "frr-v5" : "mine9", true);
+		break;
+	case HAND_DELETES:
+	case HAND_REPLACES:
+		if (!dev)
+			break;
+		strlcpy(name, name_of(dev), sizeof(name));
+		macvlan_gone(dev);
+		if (hand == HAND_REPLACES)
+			somebodys(DEV, name, &mac_b, true, true);
+		break;
+	case HAND_CHANGES:
+		if (!dev)
+			break;
+		/* a line without its ifindex does not name it any more: it is the operator's */
+		snprintfrr(line, sizeof(line), "\ndevice %u ", dev);
+		kdev[dev].made = !!strstr(file_now(SVI), line);
+		kdev[dev].up = kdev[dev].carrier = false;
+		kdev[dev].mac = mac_b;
+		if (kdev[dev].ifp->ifindex == dev)
+			tell_link(dev);
+		break;
+	case HAND_FULL:
+		directory_full(true);
+		break;
+	}
+}
+
+enum file_is { FILE_WHOLE, FILE_LOST, FILE_CUT };
+
+/* A crash of the machine can leave a part of it */
+static void file_is_cut(void)
+{
+	char path[MAXPATHLEN];
+	struct stat st;
+
+	snprintfrr(path, sizeof(path), "%s/%s/%u", frr_runstatedir, files_dir, SVI);
+	if (!stat(path, &st))
+		assert(!truncate(path, st.st_size - 3));
+}
+
+/* A zebra is killed, and the next one comes to rest without a group. again: with one before */
+static bool next_one_leaves(enum hand hand, bool drops, enum file_is is, bool again)
+{
+	const bool other = kdev[DEV].there;
+	bool ok;
+
+	/* what zebra has not handed to the kernel goes with it */
+	if (drops)
+		darr_free(queue);
+	zebra_goes();
+	if (hand == HAND_FULL)
+		directory_full(false);
+	if (is == FILE_CUT)
+		file_is_cut();
+	zebra_comes(is != FILE_LOST);
+	if (again) {
+		group_is(VRF_DEFAULT);
+		(void)group_master(group_a);
+	}
+	groups_are(NULL);
+	ok = rest() && !foreign_deleted && other == kdev[DEV].there;
+	for (unsigned int i = 0; i < DEVS && is == FILE_WHOLE; i++)
+		ok = ok && !kdev[i].reasons && !(kdev[i].there && kdev[i].made);
+	return ok && (is != FILE_WHOLE || (no_file(SVI) && !filter_in(SVI, mac_a.octet[5])));
+}
+
+/* at: the step before which the hand is there, more: how many are behind it. goes: the group */
+static bool killed_after(enum hand hand, unsigned int at, unsigned int more, unsigned int way,
+			 bool goes, bool *done)
+{
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	if (goes) {
+		(void)group_master(group_a);
+		groups_are(NULL);
+	}
+	for (unsigned int i = 0; i < at; i++)
+		(void)goes_on(1);
+	*done = !darr_len(queue) && !darr_len(said) && at > 10;
+	hand_does(hand);
+	for (unsigned int i = 0; i < more; i++)
+		(void)goes_on(1);
+	return next_one_leaves(hand, way & 1, way / 4, way & 2);
+}
+
+static void killed_at_each_point(void)
+{
+	static const char *const names[HANDS] = {
+		[HAND_NOTHING] = "zebra is killed at each point: the next one leaves no device",
+		[HAND_NAME] = "the same where somebody has the name first",
+		[HAND_MAC] = "where one with the MAC comes",
+		[HAND_RENAMES] = "where the device gets another name",
+		[HAND_NUMBER] = "and one with another number",
+		[HAND_DELETES] = "where the device is deleted",
+		[HAND_REPLACES] = "and another one has its name",
+		[HAND_CHANGES] = "where the device gets another MAC",
+		[HAND_FULL] = "where the file can be written no more",
+	};
+	static const unsigned int mores[] = { 0, 1, 2, 4, 9, 60 };
+	unsigned int n = 0;
+
+	for (unsigned int hand = 0; hand < HANDS; hand++) {
+		bool ok = true, done = false;
+
+		for (unsigned int at = 0; at < 100 && !done; at++)
+			for (unsigned int m = 0; m < array_size(mores); m++)
+				/* a file that is lost or cut is so at the end alone */
+				for (unsigned int way = 0; way < (m ? 4 : 12); way++) {
+					n++;
+					if (killed_after(hand, at, mores[m], way, false, &done) ||
+					    !ok)
+						continue;
+					ok = false;
+					printf("  %u steps, the hand %u, %u steps, way %u\n%s", at,
+					       hand, mores[m], way, file_now(SVI));
+				}
+		result(names[hand], ok);
+	}
+	for (unsigned int goes = 0; goes < 2; goes++) {
+		bool ok = true, done = false;
+
+		for (unsigned int at = 0; at < 100 && !done; at++)
+			for (unsigned int way = 0; way < 12; way++) {
+				n++;
+				ok = killed_after(goes ? HAND_MAC : HAND_NOTHING, at, 1, way, true,
+						  &done) &&
+				     ok;
+			}
+		result(goes ? "and there, where one with the MAC comes"
+			    : "the group goes, and zebra is killed at each point of that",
+		       ok);
+	}
+	printf("  %u times\n", n);
 }
 
 static void groups_together(void)
@@ -1432,33 +1721,6 @@ static void two_for_a_group(void)
 	result("one that has got it while zebra was away: nothing is left of the MAC it had",
 	       rest() && none_made() && !filter_in(SVI, mac_a.octet[5]) &&
 		       !filter_in(SVI, mac_b.octet[5]) && no_file(SVI));
-}
-
-/*
- * Another device has the ifindex, the MAC and all else of one, or somebody has given it another
- * name. read: zebra has the message
- */
-static void macvlan_named(ifindex_t ifindex, const char *name, bool read)
-{
-	struct interface *was = kdev[ifindex].ifp;
-	struct connected *c;
-
-	kdev[ifindex].made = false;
-	strlcpy(kdev[ifindex].name, name, sizeof(kdev[ifindex].name));
-	if (!read)
-		return;
-	zebra_ns_unlink_ifp(was);
-	if_set_index(was, IFINDEX_INTERNAL);
-	next_name = name;
-	if_new(ifindex, ZEBRA_IF_MACVLAN);
-	next_name = NULL;
-	kdev[ifindex].name[0] = '\0';
-	while ((c = if_connected_first(was->connected))) {
-		if_connected_del(was->connected, c);
-		c->ifp = kdev[ifindex].ifp;
-		if_connected_add_tail(c->ifp->connected, c);
-	}
-	tell_link(ifindex);
 }
 
 /* An operator's device has all that one of zebra's had but the name */
@@ -1643,6 +1905,8 @@ int main(int argc, char **argv)
 	a_group_refused();
 	quiet_for_arp();
 	a_group_restarts();
+	by_its_name();
+	killed_at_each_point();
 	groups_together();
 	a_group_on_the_operators();
 	two_for_a_group();
