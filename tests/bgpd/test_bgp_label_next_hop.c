@@ -16,6 +16,10 @@
  * An EVPN route has no label of this router. Its next hop is the end of a
  * tunnel, which stays the route's.
  *
+ * An address becomes one of this router, or is one no more, and no route changes:
+ * the routes of the family go out again where one of them has the address, and
+ * nowhere else.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -113,6 +117,7 @@ static const struct {
 
 enum { WORD_NONE, WORD_SELF = 4, WORD_UNCHANGED, WORD_KEEP_V4, WORD_KEEP_V6, WORD_THIS_ROUTER };
 enum { SETTING_NONE, SETTING_SELF, SETTING_UNCHANGED = 3 };
+enum { SESSION_EXTENDED = 5 };
 enum { HOP_NONE, HOP_V4, HOP_V6 };
 
 /* The policy of a word. */
@@ -148,6 +153,12 @@ struct test_case {
 	/* the route came without a label, this router's is this one */
 	bool unlabeled;
 	uint32_t null_label;
+	/* the address that comes and goes behind the announcement, NULL: none does */
+	const char *address;
+	/* the entry of next-hop tracking that the path is on has this color */
+	uint32_t color;
+	/* what goes out hangs on whether address is one of this router */
+	bool hangs_on_address;
 };
 
 /* What the octets for the neighbor have. */
@@ -156,6 +167,8 @@ struct seen {
 	unsigned int own_hops, foreign_hops;
 	unsigned int labels;
 	uint32_t label;
+	/* of the address that came and went */
+	unsigned int address_faults;
 	uint8_t hop[2 * IPV6_MAX_BYTELEN];
 	uint8_t hop_length;
 };
@@ -306,6 +319,131 @@ static struct attr *attr_of(const struct test_case *c, struct bgp *bgp)
 	return bgp_attr_intern(&attr);
 }
 
+/* What the interfaces and the tunnels of this router say of the address of a case. */
+enum address_event {
+	EVENT_ON_FIRST,
+	EVENT_OFF_FIRST,
+	EVENT_ON_SECOND,
+	EVENT_OFF_SECOND,
+	EVENT_TUNNEL,
+	EVENT_NO_TUNNEL,
+	/* the VRF goes, with all that is on its interfaces */
+	EVENT_NO_VRF,
+};
+
+struct address_step {
+	enum address_event event;
+	/* the address becomes one of this router by it, or is one no more */
+	bool turns;
+	/* for an address that a tunnel can have */
+	bool of_tunnels;
+};
+
+static const struct address_step address_steps[] = {
+	{ EVENT_ON_FIRST, true },	  { EVENT_ON_SECOND, false },
+	{ EVENT_OFF_FIRST, false },	  { EVENT_OFF_SECOND, true },
+	{ EVENT_TUNNEL, true, true },	  { EVENT_ON_FIRST, false, true },
+	{ EVENT_NO_TUNNEL, false, true }, { EVENT_OFF_FIRST, true, true },
+	{ EVENT_ON_FIRST, true, true },	  { EVENT_TUNNEL, false, true },
+	{ EVENT_OFF_FIRST, false, true }, { EVENT_NO_TUNNEL, true, true },
+	{ EVENT_ON_SECOND, true },	  { EVENT_NO_VRF, true },
+	{ EVENT_ON_FIRST, true },	  { EVENT_OFF_FIRST, true },
+};
+
+static void address_happens(struct bgp *bgp, enum address_event event, const char *address)
+{
+	const bool second = event == EVENT_ON_SECOND || event == EVENT_OFF_SECOND;
+	struct interface link = { .name = "" };
+	struct prefix p;
+	struct connected on = { .ifp = &link, .address = &p };
+	struct ipaddr tunnel = {};
+
+	strlcpy(link.name, second ? "second" : "first", sizeof(link.name));
+	assert(str2prefix(address, &p));
+	assert(!str2ipaddr(address, &tunnel));
+	switch (event) {
+	case EVENT_ON_FIRST:
+	case EVENT_ON_SECOND:
+		bgp_connected_add(bgp, &on);
+		break;
+	case EVENT_OFF_FIRST:
+	case EVENT_OFF_SECOND:
+		bgp_connected_delete(bgp, &on);
+		break;
+	case EVENT_TUNNEL:
+		bgp_tip_add(bgp, &tunnel);
+		break;
+	case EVENT_NO_TUNNEL:
+		bgp_tip_del(bgp, &tunnel);
+		break;
+	case EVENT_NO_VRF:
+		bgp_connected_drop(bgp);
+		break;
+	}
+}
+
+/*
+ * The address of the case comes and goes. How often the routes were asked for though
+ * the answer is the same, or not though it is another one.
+ */
+static unsigned int address_faults(const struct test_case *c, struct bgp *bgp, struct peer_af *paf,
+				   struct bgp_path_info *path)
+{
+	const struct prefix *p = bgp_dest_get_prefix(path->net);
+	const bool tunnels = !strchr(c->address, ':');
+	unsigned int faults = 0;
+
+	for (size_t i = 0; i < array_size(address_steps); i++) {
+		const struct address_step *step = &address_steps[i];
+		struct attr attr = {};
+		bool asked;
+
+		if (step->of_tunnels && !tunnels)
+			continue;
+		address_happens(bgp, step->event, c->address);
+		asked = event_is_scheduled(paf->t_announce_route);
+		if (asked != (c->hangs_on_address && step->turns)) {
+			faults++;
+			printf("   step %zu: %s\n", i, asked ? "asked" : "not asked");
+		}
+		event_cancel(&paf->t_announce_route);
+		/* what the walk of the table does */
+		if (asked)
+			subgroup_announce_check(path->net, path, paf->subgroup, p, &attr);
+		bgp_attr_flush(&attr);
+	}
+	return faults;
+}
+
+/* The path is on the entry of its next hop, as next-hop tracking has it. */
+static void path_tracked(struct bgp *bgp, struct bgp_path_info *path, const char *address,
+			 uint32_t color)
+{
+	struct prefix p;
+	afi_t afi;
+
+	assert(str2prefix(address, &p));
+	afi = family2afi(p.family);
+	bgp_nexthop_cache_init(&bgp->nexthop_cache_table[afi]);
+	/* one of another color, without a path */
+	bnc_new(&bgp->nexthop_cache_table[afi], &p, color + 1, 0, false, false)->bgp = bgp;
+	path->nexthop = bnc_new(&bgp->nexthop_cache_table[afi], &p, color, 0, false, color == 0);
+	path->nexthop->bgp = bgp;
+	LIST_INSERT_HEAD(&path->nexthop->paths, path, nh_thread);
+}
+
+static void path_untracked(struct bgp *bgp, struct bgp_path_info *path)
+{
+	struct bgp_nexthop_cache_head *tree = path->nexthop->tree;
+	struct bgp_nexthop_cache *bnc;
+
+	LIST_REMOVE(path, nh_thread);
+	path->nexthop = NULL;
+	frr_each_safe (bgp_nexthop_cache, tree, bnc)
+		bnc_free(bnc);
+	bgp_nexthop_cache_fini(tree);
+}
+
 /* Announce the route of the case and read what the neighbor gets. */
 static struct seen run(const struct test_case *c)
 {
@@ -338,7 +476,7 @@ static struct seen run(const struct test_case *c)
 
 	assert(inet_pton(AF_INET, "192.0.2.254", &bgp.router_id) == 1);
 	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS | BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
-	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
 		bgp.connected_table[afi] = bgp_table_init(&bgp, afi, SAFI_UNICAST);
 	bgp_address_init(&bgp);
 	bgp_tip_hash_init(&bgp);
@@ -421,6 +559,13 @@ static struct seen run(const struct test_case *c)
 		extra.labels = bgp_labels_intern(&labels);
 	}
 
+	bgp.peer = list_new();
+	listnode_add(bgp.peer, &receiver);
+	receiver.peer_af_array[afindex(c->afi, c->safi)] = &paf;
+	if (c->address && c->from != FROM_SELF && (hops[c->hop].v4 || hops[c->hop].global))
+		path_tracked(&bgp, &path, hops[c->hop].v4 ? hops[c->hop].v4 : hops[c->hop].global,
+			     c->color);
+
 	if (subgroup_announce_check(dest, &path, &subgroup, bgp_dest_get_prefix(dest), &announced)) {
 		interned = bgp_attr_intern(&announced);
 		assert(bgp_adj_out_set_subgroup(dest, &subgroup, interned, &path));
@@ -437,6 +582,12 @@ static struct seen run(const struct test_case *c)
 		bgp_attr_flush(&announced);
 	}
 
+	if (c->address)
+		seen.address_faults = address_faults(c, &bgp, &paf, &path);
+	list_delete(&bgp.peer);
+	if (path.nexthop)
+		path_untracked(&bgp, &path);
+
 	if (words[c->word].action)
 		bgp_rmap_bind(&filter->map[RMAP_OUT], NULL);
 	bgp_labels_unintern(&extra.labels);
@@ -449,7 +600,7 @@ static struct seen run(const struct test_case *c)
 	bgp_dest_unlock_node(link_dest);
 	table_end(&bgp, c, table);
 	bgp_connected_delete(&bgp, &own_address);
-	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
 		bgp_table_finish(&bgp.connected_table[afi]);
 	bgp_tip_hash_destroy(&bgp);
 	bgp_address_destroy(&bgp);
@@ -687,6 +838,66 @@ static bool evpn(void)
 	return ok;
 }
 
+/*
+ * The addresses that a labeled unicast and a VPN route can go out beside, and others.
+ * Without a policy, or with the word unchanged, it is that of the route.
+ */
+static bool addresses(void)
+{
+	static const struct {
+		unsigned int word, setting, hop;
+		uint32_t color;
+		const char *address;
+		bool hangs;
+	} asked[] = {
+		{ WORD_KEEP_V4, SETTING_NONE, HOP_V4, 0, "192.0.2.77", true },
+		{ WORD_KEEP_V4, SETTING_NONE, HOP_V4, 0, "192.0.2.78", false },
+		/* the next hop of the path, though a policy names another one: asked too often */
+		{ WORD_KEEP_V4, SETTING_NONE, HOP_V4, 0, "192.0.2.7", true },
+		{ WORD_KEEP_V6, SETTING_NONE, HOP_V6, 0, "2001:db8:77::1", true },
+		{ WORD_KEEP_V6, SETTING_NONE, HOP_V6, 0, "2001:db8:77::2", false },
+		{ WORD_UNCHANGED, SETTING_NONE, HOP_V4, 0, "192.0.2.7", true },
+		{ WORD_NONE, SETTING_UNCHANGED, HOP_V4, 0, "192.0.2.7", true },
+		{ WORD_NONE, SETTING_UNCHANGED, HOP_V4, 7, "192.0.2.7", true },
+		{ WORD_NONE, SETTING_UNCHANGED, HOP_V6, 0, "2001:db8::7", true },
+		{ WORD_NONE, SETTING_UNCHANGED, HOP_V6, 7, "2001:db8::7", true },
+		{ WORD_NONE, SETTING_UNCHANGED, HOP_V6, 0, "2001:db8::8", false },
+		{ WORD_NONE, SETTING_UNCHANGED, HOP_V4, 0, "192.0.2.77", false },
+		{ WORD_NONE, SETTING_NONE, HOP_V4, 0, "192.0.2.77", false },
+	};
+	struct test_case c = { .has_own_label = true };
+	unsigned int cells = 0, bad = 0;
+	struct seen seen;
+
+	said = 0;
+	for (size_t i = 0; i < array_size(asked); i++)
+		for (int number = 0; number < 2 * 2 * 2 * 2; number++) {
+			c.afi = number & 1 ? AFI_IP6 : AFI_IP;
+			c.safi = number & 2 ? SAFI_MPLS_VPN : SAFI_LABELED_UNICAST;
+			c.to_ibgp = number & 4;
+			c.from = number & 8 ? FROM_SELF : FROM_EBGP;
+			c.word = asked[i].word;
+			c.setting = asked[i].setting;
+			c.hop = asked[i].hop;
+			c.color = asked[i].color;
+			c.address = asked[i].address;
+			/* an IPv4 route has an IPv6 next hop over such a session alone */
+			c.session = c.afi == AFI_IP && hops[c.hop].global ? SESSION_EXTENDED : 0;
+			if (c.afi == AFI_IP6 && hops[c.hop].v4)
+				continue;
+			/* a route that is made here has its label beside every next hop */
+			c.hangs_on_address = asked[i].hangs && c.from != FROM_SELF;
+			cells++;
+			seen = run(&c);
+			if (!seen.address_faults)
+				continue;
+			bad++;
+			case_fault(&c, &seen, asked[i].address);
+		}
+	printf("%u cells, %u bad\n", cells, bad);
+	return !bad;
+}
+
 static int failures;
 
 static void check(const char *name, bool ok)
@@ -726,5 +937,6 @@ int main(void)
 	check("a route without a label gets none beside a foreign next hop", unlabeled());
 	check("a VPN route of another router goes out with its own next hop or not at all", vpn());
 	check("the next hop of an EVPN route stays the end of its tunnel", evpn());
+	check("an address that comes or goes asks for the routes beside it alone", addresses());
 	return failures;
 }
