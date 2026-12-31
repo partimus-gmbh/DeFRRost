@@ -1704,6 +1704,75 @@ static void receiver_case(void)
 	end_case("a session with another own AS over stored routes");
 }
 
+/* One change after the other, each with a version of its own, until left are left. */
+static void versions_use(struct peer *peer, uint32_t left)
+{
+	const struct own_as_setting *setting = &peer->own_as[AFI_IP][SAFI_MULTICAST];
+
+	vpn_leak_hold_take();
+	do {
+		vpn_leak_hold_note_own_as(peer, AFI_IP, SAFI_MULTICAST);
+	} while (setting->version != OWN_AS_VERSION_NONE &&
+		 setting->version < OWN_AS_VERSION_MAX - left);
+	vpn_leak_hold_release();
+}
+
+/*
+ * The versions come to their end. The import policy puts the AS of the receiver into the
+ * path, so that one word of receipt decides: the stored path alone is refused.
+ */
+static void versions_case(void)
+{
+	static const uint32_t left[] = { OWN_AS_VERSIONS_LEFT / 2, 0 };
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct peer *other;
+	char text[40];
+	size_t i, s;
+
+	for (s = 0; s < SENDERS; s++) {
+		other = senders[!s].peer;
+		for (i = 0; i < array_size(left); i++) {
+			restart();
+			snprintfrr(text, sizeof(text), "accept prepend %s", senders[s].as);
+			policy_put("WRITES-OWN", text);
+			assert(bgp_neighbor_af_route_map_set(senders[s].peer, senders[s].afi,
+							     senders[s].safi, RMAP_IN,
+							     "WRITES-OWN", &out) == BGP_CFG_OK);
+			versions_use(other, left[i]);
+			setting_write(s, 13);
+			send_route(s, 0);
+			run_queues();
+			/* a change of another neighbor */
+			versions_use(other, OWN_AS_VERSION_MAX);
+			import_all();
+			run_queues();
+			check_of(is_imported(FAR, s, 0), s, "what receipt took is taken still");
+
+			versions_use(other, left[i]);
+			setting_write(s, 9);
+			run_queues();
+			check_of(!is_imported(FAR, s, 0), s, "a change is still one");
+			versions_use(other, OWN_AS_VERSION_MAX);
+			import_all();
+			run_queues();
+			check_of(!is_imported(FAR, s, 0), s, "what receipt has not judged is not");
+			send_route(s, 0);
+			run_queues();
+			import_all();
+			run_queues();
+			check_of(is_imported(FAR, s, 0), s, "until it has");
+
+			assert(bgp_neighbor_af_route_map_unset(senders[s].peer, senders[s].afi,
+							       senders[s].safi, RMAP_IN,
+							       &out) == BGP_CFG_OK);
+			setting_write(s, 0);
+			send_all(s);
+			run_queues();
+		}
+	}
+	end_case("the versions of the setting come to their end");
+}
+
 static void *address_value(const char *text)
 {
 	struct ipaddr *value = bgp_policy_value_new(sizeof(*value));
@@ -1902,6 +1971,7 @@ int main(void)
 	allowed_case();
 	export_case();
 	receiver_case();
+	versions_case();
 	again_case();
 	duplicate_case();
 

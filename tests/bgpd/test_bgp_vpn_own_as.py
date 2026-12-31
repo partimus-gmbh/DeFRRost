@@ -28,6 +28,7 @@ for case in [
     "what a policy allows holds in the VRFs too",
     "a route that is exported while the setting refuses it",
     "a session with another own AS over stored routes",
+    "the versions of the setting come to their end",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:
