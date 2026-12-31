@@ -34,6 +34,7 @@ from hosts_lab import (
     talking,
     zebra_has,
 )
+from lib.in_memory import InMemory
 from mode_lab import lab, no_segment, within
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -71,11 +72,15 @@ class Words:
     def __init__(self, leaf, host):
         self.leaf = leaf
         self.host = host
-        self.path = os.path.join(leaf.gearlogdir, "words-%s" % host[1].replace(":", ""))
+        self.files = None
+        self.name = "words-%s" % host[1].replace(":", "")
         self.proc = None
 
     def __enter__(self):
-        self.proc = self.leaf.popen("exec bridge monitor fdb > %s" % self.path)
+        self.files = InMemory(self.leaf.gearlogdir)
+        self.proc = self.leaf.popen(
+            "exec bridge monitor fdb > %s" % self.files.path(self.name)
+        )
         # a row of nobody shows that it listens
         first = (self.host[0], "00:00:5e:02:00:01")
 
@@ -93,9 +98,10 @@ class Words:
     def __exit__(self, *_):
         self.proc.terminate()
         self.proc.wait(timeout=30)
+        self.files.keep()
 
     def lines(self, mac=None):
-        with open(self.path, encoding="utf-8") as lines:
+        with open(self.files.path(self.name), encoding="utf-8") as lines:
             words = (mac or self.host[1], " master br0")
             return [
                 line.strip() for line in lines if all(word in line for word in words)
