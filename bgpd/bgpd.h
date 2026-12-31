@@ -21,6 +21,7 @@
 #include "asn.h"
 #include "bgpd/bgp_dial_pace.h"
 #include "bgpd/bgp_dpath.h"
+#include "bgpd/bgp_family_slot.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_policy_bind.h"
@@ -3732,34 +3733,19 @@ static inline uint32_t peer_cfg_connect_retry(const struct peer *peer)
 }
 
 /*
- * Labeled unicast (RFC 8277) is a wire family of its own whose received
- * routes bgpd selects in the unicast RIB. Every consumer of a family asks
- * this one mapping, in both modes, instead of deciding alone:
- *
- * - bgp_rib_safi(): the RIB of what a wire family receives, with its
- *   Adj-RIB-In, its prefix count and its addpath IDs, and so what a
- *   soft-in, a clear or a stale walk of the family's routes goes through.
- * - bgp_peer_rx_safi(): the wire family a neighbor's paths in a RIB came
- *   in, for the neighbor's settings and state of that family.
- * - bgp_cfg_safi(): the slot a setting of a wire family is held in.
- * - bgp_lu_out_owner() (bgp_updgrp_adv.c): the RIB whose selection a
- *   labeled-unicast receiver gets for a prefix, so that a prefix has one
- *   outbound record per receiver.
- */
-static inline safi_t bgp_rib_safi(safi_t safi)
-{
-	return safi == SAFI_LABELED_UNICAST ? SAFI_UNICAST : safi;
-}
-
-/*
- * A neighbor has unicast or labeled unicast of an AFI, never both
- * (peer_activate()): its paths in the unicast RIB came in the one it has.
+ * The wire family that the paths of a neighbor in a RIB came in, and the one that
+ * a setting of it is about (bgp_family_slot.h): the family for its settings and
+ * state, and the one that a session, a ROUTE-REFRESH and an update group know.
  */
 static inline safi_t bgp_peer_rx_safi(const struct peer *peer, afi_t afi, safi_t rib_safi)
 {
-	if (rib_safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST])
-		return SAFI_LABELED_UNICAST;
-	return rib_safi;
+	return bgp_rib_family(rib_safi, peer->afc[afi][SAFI_LABELED_UNICAST]);
+}
+
+static inline safi_t bgp_peer_slot_safi(const struct peer *peer, afi_t afi, enum bgp_cfg_slot slot,
+					safi_t slot_safi)
+{
+	return bgp_slot_family(slot, slot_safi, peer->afc[afi][SAFI_LABELED_UNICAST]);
 }
 
 /*
@@ -3771,28 +3757,6 @@ static inline bool bgp_peer_restart_keeps(const struct peer *peer, afi_t afi, sa
 {
 	return CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) &&
 	       peer->nsf[afi][bgp_peer_rx_safi(peer, afi, rib_safi)];
-}
-
-/*
- * The slots of the settings of a family. Labeled unicast reads the slot
- * of unicast for the settings that act in the RIB or that one OPEN and
- * one addpath ID space carry; it has its own slot for the rest (filters,
- * weight, keep-pre-policy-routes, prefix limit, the outbound flags).
- */
-enum bgp_cfg_slot {
-	/* the wire family's own slot */
-	BGP_CFG_OWN,
-	/* addpath_type and addpath_best_selected: the OPEN, the update group, the IDs */
-	BGP_CFG_ADDPATH_TX,
-	/* allowas-in, site-of-origin, dampening, the instance's prefer-global next hop */
-	BGP_CFG_RX_PATH,
-	/* the instance's maximum-paths, the backdoor of a network, the distances */
-	BGP_CFG_BEST_PATH,
-};
-
-static inline safi_t bgp_cfg_safi(enum bgp_cfg_slot slot, safi_t safi)
-{
-	return slot == BGP_CFG_OWN ? safi : bgp_rib_safi(safi);
 }
 
 /* If peer is negotiated at least one address family return 1. */
@@ -4075,8 +4039,12 @@ extern void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
  * why, bgp_policy_in_way() decides which of these it is: where the storage
  * itself is filled anew, or the filter that the peer was told changed, the
  * peer is asked also where routes are stored. Nothing where the session is
- * not Established, did not negotiate the family (bgp_peer_in_negotiated())
- * or the family's receive is disabled.
+ * not Established, did not negotiate the family or the family's receive is
+ * disabled: no route of the family can come from the peer then, and the
+ * setting acts when the family is activated.
+ *
+ * safi is the wire family here and in the two below: a caller with the slot
+ * of a setting asks bgp_peer_slot_safi() which one that is about.
  */
 enum bgp_in_replay {
 	/* nothing to replay, or the session is not Established */
@@ -4093,18 +4061,11 @@ enum bgp_in_replay {
 	BGP_IN_REPLAY_RESET,
 };
 
+extern bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi);
 extern enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
 					     unsigned int causes);
 /* Whether bgp_peer_in_replay() could replay without a reset. */
 extern bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, unsigned int causes);
-/*
- * Whether a route the inbound settings of afi and safi decide can come
- * from the peer: the session negotiated the family, or, for unicast,
- * labeled unicast, whose routes bgp_update() takes under the settings of
- * unicast (allowas-in, site-of-origin, route-reflector-client). Without,
- * bgp_peer_in_replay() does nothing and resets nothing.
- */
-extern bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi);
 /*
  * OUT: the family's outbound again: the update group of the peer adjusted
  * to what it holds, then, for an Established session, the table announced

@@ -220,6 +220,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_private.h \
 	bgpd/bgp_evpn_type5.h \
 	bgpd/bgp_evpn_vty.h \
+	bgpd/bgp_family_slot.h \
 	bgpd/bgp_filter.h \
 	bgpd/bgp_flowspec.h \
 	bgpd/bgp_flowspec_private.h \
