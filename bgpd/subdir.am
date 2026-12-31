@@ -88,6 +88,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_open.c \
 	bgpd/bgp_own_as.c \
 	bgpd/bgp_own_as_answer.c \
+	bgpd/bgp_own_as_grant.c \
 	bgpd/bgp_packet.c \
 	bgpd/bgp_path.c \
 	bgpd/bgp_path_walk.c \
@@ -260,6 +261,7 @@ noinst_HEADERS += \
 	bgpd/bgp_open.h \
 	bgpd/bgp_own_as.h \
 	bgpd/bgp_own_as_answer.h \
+	bgpd/bgp_own_as_grant.h \
 	bgpd/bgp_policy_acts.h \
 	bgpd/bgp_policy_ask.h \
 	bgpd/bgp_policy_clauses.h \
