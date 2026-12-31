@@ -347,8 +347,12 @@ daemon_of() {
 		fail="pid $pid is another process"
 		return 1
 	}
-	# the number has not changed hands meanwhile
-	proc_runs "$pid" "$began" && return 0
+	# it can have ended meanwhile, and then its number can be that of another process
+	proc_runs "$pid" "$began"
+	case $? in
+	0) return 0 ;;
+	1) fail="pid $pid not running"; return 1 ;;
+	esac
 	fail="nobody can say which process pid $pid is"
 	return 2
 }
