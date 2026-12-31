@@ -1192,6 +1192,33 @@ static void a_group_refused(void)
 	groups_are(NULL);
 	result("a refused deletion is tried again",
 	       rest_until(none_made, 3000) && no_file(SVI) && nothing_left(SVI, 1));
+
+	/* zebra ends in between */
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	groups_are(NULL);
+	ended = false;
+	zvown_ends(zebra_ended);
+	result("a group goes and zebra ends: it waits until the device is deleted",
+	       rest_until(has_ended, 5000) && ended_closed && none_made() && no_file(SVI));
+	groups_begin();
+	group_is(VRF_DEFAULT);
+	(void)group_master(group_a);
+	refuse[R_LINK] = 1000;
+	refuse_errno = EBUSY;
+	groups_are(NULL);
+	(void)rest();
+	ended = false;
+	zvown_ends(zebra_ended);
+	result("and says so when the kernel refuses that",
+	       rest_until(has_ended, 5000) && !ended_closed && made_with(&mac_a));
+	/* its refusals go with it */
+	zebra_again(false);
+	zvown_start();
+	zvown_session();
+	groups_are(NULL);
+	result("the next zebra deletes it", rest() && none_made() && no_file(SVI));
 }
 
 /* Somebody makes one with that name. read: zebra has the message */

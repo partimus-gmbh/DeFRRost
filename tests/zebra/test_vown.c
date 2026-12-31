@@ -558,6 +558,8 @@ static const char *const P_TWICE = "two elections have one device, or vrrpd one 
 static const char *const P_SAYS =
 	"zebra says that all is closed, and a device that it was to delete is there";
 
+static const char *const P_LATE = "zebra waits at its end for a device that it does not delete";
+
 static const char *red;	    /* the first promise that the event at hand broke */
 static const char *expects; /* only this one is looked for. NULL: all */
 
@@ -967,6 +969,19 @@ static uint32_t vrf_wanted(const struct world *w, uint32_t mac)
 	return 0;
 }
 
+/* zebra has its configuration and vrrpd, and no group has the MAC */
+static bool not_wanted(const struct world *w, uint32_t mac)
+{
+	for (uint32_t e = 0; e < ELECTS; e++) {
+		const struct vown_want *want = &walk->commit[w->commit]->want[e];
+
+		for (unsigned int l = 0; want->on && l < want->n; l++)
+			if (want->leg[l].mac.octet[5] == mac)
+				return false;
+	}
+	return w->own.config && w->own.session;
+}
+
 static void zebra_does(struct world *w, const struct vown_ev *ev)
 {
 	struct vown_act acts[RECS * VOWN_OBJS + ELECTS * 3 + 1];
@@ -1050,9 +1065,16 @@ static void zebra_does(struct world *w, const struct vown_ev *ev)
 			break;
 		case VOWN_ACT_END:
 			ends = true;
-			for (uint32_t s = 1; acts[i].ok && s <= SLOTS; s++)
-				if (w->dev[s].surplus && w->dev[s].mac && w->dev[s].made)
+			for (uint32_t s = 1; s <= SLOTS; s++) {
+				if (!w->dev[s].mac || !w->dev[s].made ||
+				    !(w->dev[s].surplus || not_wanted(w, w->dev[s].mac)))
+					continue;
+				if (acts[i].ok)
 					breaks(P_SAYS);
+				else if (walk->refuse == REFUSE_NONE && w->dev[s].held &&
+					 !w->dev[s].addr)
+					breaks(P_LATE);
+			}
 			break;
 		}
 	}
@@ -2649,6 +2671,16 @@ static const struct walk walks[] = {
 	  .alone = true,
 	  .kinds = F_TWIN | F_STOP,
 	  .commit = { &c_none, &c_group } },
+	{ .name = "a group goes, and zebra ends while the kernel refuses to delete its device",
+	  .n_commit = 2,
+	  .commits = 1,
+	  .faults = 2,
+	  .at_rest = true,
+	  .empty = true,
+	  .refuse = REFUSE_DELETE,
+	  .alone = true,
+	  .kinds = F_STOP,
+	  .commit = { &c_none, &c_group } },
 	{ .name = "the VRF, and the kernel refuses once or twice",
 	  .n_commit = 3,
 	  .commits = 1,
@@ -2729,6 +2761,7 @@ enum {
 	W_TWINS,
 	W_TWINS_REFUSED,
 	W_TWINS_END,
+	W_GROUP_END,
 	W_VRF_REFUSED,
 	W_EVER, /* and the refusal */
 };
@@ -2794,6 +2827,10 @@ static const struct {
 	{ "a device that zebra made stays beside that of the operator's", "SURPLUS_GOES", W_TWINS,
 	  0, 0, &P_REST },
 	{ "one that is beside it counts as closed", "SURPLUS_IS_TOLD", W_TWINS_END, 0, 0, &P_SAYS },
+	{ "one that nobody wants counts as closed", "UNWANTED_IS_TOLD", W_GROUP_END, 0, 0,
+	  &P_SAYS },
+	{ "one that nobody wants stays when zebra ends", "UNWANTED_GOES_AT_THE_END",
+	  W_GROUP_FAULTS, 0, 0, &P_LATE },
 };
 
 static struct walk one;
