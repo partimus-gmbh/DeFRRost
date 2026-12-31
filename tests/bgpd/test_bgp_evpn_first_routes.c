@@ -504,6 +504,14 @@ enum word_fault {
 	NEW_ZEBRA_NOT_TOLD,
 	TABLE_NOT_ASKED,
 	TAKEN_BACK_NOT_HEARD,
+	LEAF_NOT_ASKED,
+	OLD_ANSWER_COUNTS,
+	LEAF_LIMIT_UNSEEN,
+	LEAF_BEGINS_AGAIN,
+	LEAF_ROUTE_NOT_HEARD,
+	LEAF_GOES_UNHEARD,
+	TAKEN_BEFORE_THE_LEAF,
+	SAID_IS_TAKEN_BACK,
 	WORD_FAULTS,
 };
 
@@ -519,6 +527,14 @@ static const char *const word_fault_text[] = {
 	[NEW_ZEBRA_NOT_TOLD] = "a new zebra is not told",
 	[TAKEN_BACK_NOT_HEARD] = "a selection that was due is put off, and nobody looks",
 	[TABLE_NOT_ASKED] = "the table waits for a restart, and nobody asks",
+	[LEAF_NOT_ASKED] = "a leaf without a next hop is passed",
+	[OLD_ANSWER_COUNTS] = "what the zebra before said of a next hop counts",
+	[LEAF_LIMIT_UNSEEN] = "the time of a leaf without a route is over, and nobody looks",
+	[LEAF_BEGINS_AGAIN] = "a leaf whose route comes and goes has its time each time",
+	[LEAF_ROUTE_NOT_HEARD] = "the route to a leaf is there, and nobody looks",
+	[LEAF_GOES_UNHEARD] = "a leaf without a next hop goes, and nobody looks",
+	[TAKEN_BEFORE_THE_LEAF] = "the routes of a leaf that has its next hop are passed",
+	[SAID_IS_TAKEN_BACK] = "in is taken back when a leaf loses its next hop",
 };
 
 static enum word_fault word_fault;
@@ -628,10 +644,15 @@ static void speaker_take(struct speaker *s, unsigned int from)
 
 static void speaker_look(struct speaker *s)
 {
+	const int goes = s->word.goes_conn;
 	struct bgp_evpn_word_answer answer;
 	unsigned int turns = 0;
 
 	s->marked = false;
+	if (word_fault == LEAF_BEGINS_AGAIN && !leaf_open(s))
+		s->word.hop_since = 0;
+	if (word_fault == SAID_IS_TAKEN_BACK && leaf_open(s) && s->was_told)
+		s->word.told_conn = 0;
 	s->due = 0;
 	do {
 		struct bgp_evpn_word_facts facts = s->facts;
@@ -639,6 +660,10 @@ static void speaker_look(struct speaker *s)
 		word_looks++;
 		facts.selects = s->waits[OWN] || s->waits[OTHER];
 		facts.sends = s->sending;
+		facts.hop_open = leaf_open(s);
+		if (word_fault == LEAF_NOT_ASKED ||
+		    (word_fault == OLD_ANSWER_COUNTS && s->leaf == LEAF_IS_ASKED_FOR))
+			facts.hop_open = false;
 		if (word_fault == SELECTION_NOT_ASKED)
 			facts.selects = false;
 		if (word_fault == OTHERS_NOT_ASKED)
@@ -661,7 +686,9 @@ static void speaker_look(struct speaker *s)
 	} while (answer.op != BGP_EVPN_WORD_NOTHING && ++turns < 4);
 	if (turns >= 4)
 		bad("the look comes to no end");
-	if (answer.rest)
+	if (word_fault == TAKEN_BEFORE_THE_LEAF && leaf_open(s) && !s->word.goes_conn)
+		s->word.goes_conn = goes ? goes : s->facts.conn;
+	if (answer.rest && (word_fault != LEAF_LIMIT_UNSEEN || answer.rest <= 1000))
 		s->due = s->now + answer.rest;
 }
 
@@ -767,14 +794,16 @@ static bool speaker_event(struct speaker *s, enum word_event event)
 		if (s->leaf == LEAF_IS_NOT_THERE)
 			return false;
 		s->leaf = LEAF_IS_NOT_THERE;
-		speaker_mark(s);
+		if (word_fault != LEAF_GOES_UNHEARD)
+			speaker_mark(s);
 		speaker_queues(s, OWN);
 		break;
 	case THE_LEAF_HAS_A_ROUTE:
 		if (!s->facts.conn || !leaf_open(s))
 			return false;
 		s->leaf = LEAF_WITH_ROUTE;
-		speaker_mark(s);
+		if (word_fault != LEAF_ROUTE_NOT_HEARD)
+			speaker_mark(s);
 		speaker_queues(s, OWN);
 		break;
 	case THE_LEAF_HAS_NONE:
