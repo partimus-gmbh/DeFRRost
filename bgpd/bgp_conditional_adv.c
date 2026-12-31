@@ -169,7 +169,7 @@ static void bgp_conditional_adv_family(struct peer *peer, afi_t afi, safi_t safi
 		return;
 
 	if (BGP_DEBUG(cond_adv, COND_ADV)) {
-		if (peer->advmap_table_change)
+		if (table_changed)
 			zlog_debug("%s: %s - routes changed in BGP table.", __func__, peer->host);
 		if (peer->advmap_config_change[afi][safi])
 			zlog_debug("%s: %s for %s - advertise/condition map configuration is changed.",
@@ -238,10 +238,14 @@ static void bgp_conditional_adv_timer(struct event *t)
 	struct bgp *bgp = NULL;
 	struct peer *peer = NULL;
 	struct listnode *node, *nnode = NULL;
-	bool advmap_table_changed = false;
+	bool advmap_table_changed;
 
 	bgp = EVENT_ARG(t);
 	assert(bgp);
+
+	/* also the routes of this router itself, which no neighbor sends */
+	advmap_table_changed = bgp->condition_table_change;
+	bgp->condition_table_change = false;
 
 	event_add_timer(bm->master, bgp_conditional_adv_timer, bgp,
 			bgp->condition_check_period, &bgp->t_condition_check);

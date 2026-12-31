@@ -2593,25 +2593,6 @@ void bgp_attr_add_gshut_community(struct attr *attr)
 	attr->local_pref = BGP_GSHUT_LOCAL_PREF;
 }
 
-
-/* Notify BGP Conditional advertisement scanner process. */
-void bgp_notify_conditional_adv_scanner(struct update_subgroup *subgrp)
-{
-	struct peer *peer = SUBGRP_PEER(subgrp);
-	afi_t afi = SUBGRP_AFI(subgrp);
-	safi_t safi = SUBGRP_SAFI(subgrp);
-	struct bgp_filter *filter = &peer->filter[afi][safi];
-
-	if (!ADVERTISE_MAP_NAME(filter))
-		return;
-
-	if (!peer_is_config_node(peer))
-		return;
-
-	peer->advmap_table_change = true;
-}
-
-
 /*
  * The next hop of the family of attr unset, for the per-peer formatting to
  * fill in the sender's address. A next hop a route-map set is gone with it,
@@ -4774,6 +4755,13 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		zlog_debug("%s: p=(%s:%u:%u)%pBD afi=%s, safi=%s start", __func__,
 			   dv.name, dv.id, dv.table_id, dest, afi2str(afi),
 			   safi2str(safi));
+
+	/*
+	 * Every change of a path ends here, of a neighbor's route and of a network, a
+	 * redistributed or a leaked one: the condition of a conditional advertisement
+	 * reads them all, not the best alone.
+	 */
+	bgp->condition_table_change = true;
 
 	/* The best path calculation for the route is deferred if
 	 * BGP_NODE_SELECT_DEFER is set

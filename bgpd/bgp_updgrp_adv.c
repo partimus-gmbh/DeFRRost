@@ -288,7 +288,7 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 			if (event_is_scheduled(subgrp->t_coalesce)) {
 				subgrp_withdraw_stale_addpath(ctx, subgrp);
 
-				goto done;
+				continue;
 			}
 
 			subgrp_withdraw_stale_addpath(ctx, subgrp);
@@ -309,7 +309,7 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 					}
 				}
 
-				goto done;
+				continue;
 			}
 
 			if (ctx->pi) {
@@ -337,10 +337,6 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 				subgrp->version = MAX(subgrp->version, ctx->dest->version);
 			}
 		}
-
-done:
-		/* Notify BGP Conditional advertisement */
-		bgp_notify_conditional_adv_scanner(subgrp);
 	}
 
 	return UPDWALK_CONTINUE;
