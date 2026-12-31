@@ -141,6 +141,7 @@ for case in [
     "under one that runs: no word but of the runs",
     "and none is left",
     "a set has its number first, the group waits",
+    "and the set's device is none of the group's",
     "another group on the SVI runs beside it",
     "the group begins by itself when the set goes",
     "a set without an election has its address first, too",

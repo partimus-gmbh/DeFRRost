@@ -1708,6 +1708,9 @@ static void a_group_and_a_set(void)
 	       rest() && elects(0, AF_INET, true) && serves(0, GW) && !group_run(BR, 10) &&
 		       idles("dev1/10", "anycast gw of vpls bd0") &&
 		       state_is("dev1", 10, "ipv4/state-detail", "anycast gw of vpls bd0"));
+	result("and the set's device is none of the group's",
+	       state_is("dev1", 10, "ipv4/device/state", "waiting") &&
+		       state_is("dev1", 10, "ipv4/device/name", NULL));
 	result("another group on the SVI runs beside it",
 	       group_elects(BR, 11, true) && open_with(made_on(BR), "fe80::1/64") &&
 		       serves(0, GW) && entries[0].in[11]);
