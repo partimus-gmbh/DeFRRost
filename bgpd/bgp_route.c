@@ -50,6 +50,7 @@
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_lcommunity.h"
+#include "bgpd/bgp_own_as_answer.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_filter.h"
@@ -6846,6 +6847,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	int same_attr = 0;
 	bool labels_changed;
 	bool prepended;
+	struct own_as_answer own_as_answer;
 
 	bgp_update_rx_note_prefix(peer, p);
 
@@ -6901,7 +6903,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	pi = bgp_received_path_find(dest, peer, type, sub_type, addpath_id);
 
 	/* An AS of this router in the path, more often than its setting allows. */
-	switch (bgp_own_as_receipt(peer, afi, safi, dest, attr, &bgp_labels)) {
+	switch (bgp_own_as_receipt(peer, afi, safi, dest, attr, &bgp_labels,
+				   afi == AFI_L2VPN ? evpn : NULL, &own_as_answer)) {
 	case OWN_AS_ACCEPTED:
 		break;
 	case OWN_AS_REFUSED:
@@ -7174,7 +7177,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 */
 		bool held_back = bgp_own_as_may_be_held_back(peer, afi, safi, pi);
 
-		bgp_own_as_accepted(pi, peer, afi, safi, prepended);
+		bgp_own_as_accepted(pi, peer, afi, safi, prepended, &own_as_answer);
 
 		pi->uptime = monotime(NULL);
 		same_attr = attrhash_cmp(pi->attr, attr_new) &&
@@ -7495,7 +7498,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	new = info_make(type, sub_type, 0, peer, attr_new, dest);
 
 	bgp_path_info_flags_init(new, bgp_upa_received_flags(peer, afi, safi, p, attr_new));
-	bgp_own_as_accepted(new, peer, afi, safi, prepended);
+	bgp_own_as_accepted(new, peer, afi, safi, prepended, &own_as_answer);
 
 	/* Update MPLS label */
 	if (bgp_labels.num_labels) {

@@ -26,6 +26,9 @@ struct attr;
 struct bgp_dest;
 struct bgp_labels;
 struct bgp_path_info;
+struct bgp_path_info_extra;
+struct bgp_route_evpn;
+struct own_as_answer;
 struct peer;
 
 #ifdef __cplusplus
@@ -137,11 +140,16 @@ extern enum own_as_receipt own_as_receipt(const struct own_as_path *path,
 
 /*
  * The same for attr as a route that peer sends to dest, with the setting it has
- * now. Asks the policies beside the setting where they decide, for a copy.
+ * now. overlay: the EVPN overlay index that came beside attr, NULL for none and
+ * where it is a part of attr. Asks the policies beside the setting where they
+ * decide, for a copy. answer: what they said, theirs until they change
+ * (bgp_own_as_accepted() keeps it).
  */
 extern enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
 					      struct bgp_dest *dest, struct attr *attr,
-					      struct bgp_labels *labels);
+					      struct bgp_labels *labels,
+					      const struct bgp_route_evpn *overlay,
+					      struct own_as_answer *answer);
 
 /*
  * The version of a setting: it says whether a stored path was judged with the
@@ -204,13 +212,18 @@ extern bool own_as_judged(const struct own_as_setting *setting, uint32_t version
 
 /*
  * receipt has accepted the route that is stored as path, with the setting of
- * peer, and has put an AS in front of it or not (prepended). It says both of the
- * path anew each time, also where the route is as it was: what the path says is
- * how it was made, whatever local-as the neighbor has since. A copy of the path
- * says neither, and its reader goes to the received one.
+ * peer, and has put an AS in front of it or not (prepended). answer is what the
+ * policies said of the route. It says all of the path anew each time, also where the
+ * route is as it was: what the path says is how it was made, whatever local-as and
+ * policies the neighbor has since. A copy of the path says nothing of it, and its
+ * reader goes to the received one.
  */
 extern void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, afi_t afi,
-				safi_t safi, bool prepended);
+				safi_t safi, bool prepended, const struct own_as_answer *answer);
+/* What the policies said of the route at its last receipt. */
+extern struct own_as_answer bgp_own_as_kept(const struct bgp_path_info *received);
+/* The path of extra ends, or it gets another part. */
+extern void bgp_own_as_extra_end(struct bgp_path_info_extra *extra);
 /*
  * Put the AS in front of the path of attr, the working copy of a route of peer
  * behind the import policies. Whether there is one: with prepend-on-receive, a

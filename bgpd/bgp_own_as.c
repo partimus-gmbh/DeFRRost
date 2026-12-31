@@ -12,7 +12,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_label.h"
-#include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -264,8 +264,17 @@ bool bgp_own_as_prepend(const struct peer *peer, struct attr *attr)
 	return true;
 }
 
+struct own_as_answer bgp_own_as_kept(const struct bgp_path_info *received)
+{
+	return own_as_answer_of(true, NULL);
+}
+
+void bgp_own_as_extra_end(struct bgp_path_info_extra *extra)
+{
+}
+
 void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, afi_t afi,
-			 safi_t safi, bool prepended)
+			 safi_t safi, bool prepended, const struct own_as_answer *answer)
 {
 	path->own_as_version = bgp_peer_own_as(peer, afi, safi)->version;
 	if (prepended)
@@ -318,8 +327,11 @@ static enum own_as_receipt route_receipt(struct peer *peer, afi_t afi, safi_t sa
 
 enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
 				       struct bgp_dest *dest, struct attr *attr,
-				       struct bgp_labels *labels)
+				       struct bgp_labels *labels,
+				       const struct bgp_route_evpn *overlay,
+				       struct own_as_answer *answer)
 {
+	*answer = own_as_answer_of(true, NULL);
 	return route_receipt(peer, afi, safi, dest, attr, false, labels);
 }
 
