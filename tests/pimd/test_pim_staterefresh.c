@@ -52,7 +52,7 @@ static int sent_size;
 
 /* Stubs for pimd functions pim_state_refresh.c references */
 void pim_dm_recv_refresh(struct interface *ifp, pim_addr from, pim_sgaddr *sg,
-			 bool prune_indicator, uint8_t ttl, bool prune_now)
+			 bool prune_indicator, const struct pim_staterefresh *arrived)
 {
 	struct pim_interface *pim_up = up_ifp->info;
 
@@ -61,7 +61,7 @@ void pim_dm_recv_refresh(struct interface *ifp, pim_addr from, pim_sgaddr *sg,
 	assert(!pim_sgaddr_cmp(*sg, test_up.sg));
 	heard_count++;
 	heard_p = prune_indicator;
-	pim_staterefresh_send(&test_up, ttl, prune_now);
+	pim_staterefresh_send(&test_up, arrived);
 }
 
 bool pim_dm_flow_pruned(const struct pim_upstream *up, int vif)
@@ -143,6 +143,27 @@ static const struct tcase tcases[] = {
 	  false, false, false },
 };
 
+/* The route to the source, and what the first router said. */
+#define ROUTE_LEN      24
+#define FIRST_ROUTER   "10.9.9.9"
+#define FIRST_INTERVAL 30
+
+/* header 4, group 8, source 6, and the family and type of the originator 2 */
+#define ORIGINATOR_AT 20
+
+/* RFC 3973 4.5.1: the originator and the interval go on, the mask is an own one */
+static bool fields_right(const struct tcase *tc, const struct pim_staterefresh_header *hdr)
+{
+	struct pim_interface *pim_down = down_ifp->info;
+	pim_addr originator = pim_down->primary_address;
+
+	if (tc->path == RECV)
+		inet_pton(AF_INET, FIRST_ROUTER, &originator);
+	return !memcmp(sent_msg + ORIGINATOR_AT, &originator, sizeof(originator)) &&
+	       hdr->masklen == ROUTE_LEN &&
+	       hdr->Interval == (tc->path == RECV ? FIRST_INTERVAL : test_pim.staterefresh_time);
+}
+
 static int run_case(const struct tcase *tc)
 {
 	struct pim_staterefresh_header *hdr;
@@ -157,12 +178,14 @@ static int run_case(const struct tcase *tc)
 		/* The State Refresh as the upstream neighbor sends it */
 		struct pim_interface *pim_up = up_ifp->info;
 		uint8_t msg[1000];
+		pim_addr first;
 		int len;
 
+		inet_pton(AF_INET, FIRST_ROUTER, &first);
 		len = pim_staterefresh_build_msg(msg, sizeof(msg), up_ifp, test_up.sg.grp,
-						 test_up.sg.src, pim_up->primary_address, 0, 0, 0,
-						 IPV4_MAX_BITLEN, tc->ttl, tc->p_heard, false,
-						 true, 0, 60);
+						 test_up.sg.src, first, 0, 0, 0, IPV4_MAX_BITLEN,
+						 tc->ttl, tc->p_heard, false, true, 0,
+						 FIRST_INTERVAL);
 		pim_staterefresh_recv(up_ifp, pim_up->primary_address, msg + PIM_MSG_HEADER_LEN,
 				      len - PIM_MSG_HEADER_LEN);
 		if (heard_count != 1 || heard_p != tc->p_heard)
@@ -177,6 +200,11 @@ static int run_case(const struct tcase *tc)
 			rc = EXIT_MISMATCH;
 		if (tc->path == RECV && hdr->ttl != tc->ttl - 1)
 			rc = EXIT_MISMATCH;
+		if (!fields_right(tc, hdr)) {
+			printf("    another originator, mask %u or interval %u\n", hdr->masklen,
+			       hdr->Interval);
+			rc = EXIT_MISMATCH;
+		}
 	} else {
 		printf("    not sent\n");
 		if (tc->sent)
@@ -220,6 +248,7 @@ int main(int argc, char **argv)
 	inet_pton(AF_INET, "232.1.1.1", &test_up.sg.grp);
 	inet_pton(AF_INET, "10.0.0.1", &test_up.sg.src);
 	test_up.rpf.source_nexthop.interface = up_ifp;
+	test_up.rpf.source_nexthop.mrib_prefix_len = ROUTE_LEN;
 
 	printf("PIM-DM State Refresh prune indicator tests\n\n");
 

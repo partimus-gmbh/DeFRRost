@@ -137,27 +137,35 @@ int pim_staterefresh_recv(struct interface *ifp, pim_addr src_addr, uint8_t *buf
 		return 0;
 	}
 
+	const struct pim_staterefresh refresh = {
+		.originator = msg_originator_addr,
+		.ttl = header->ttl ? header->ttl - 1 : 0,
+		.prune_now = header->n,
+		.interval = header->Interval,
+	};
+
 	/* TODO: condition StateRefreshRateLimit(S,G) not implemented yet!! */
-	pim_dm_recv_refresh(ifp, src_addr, &sg, header->p, header->ttl ? header->ttl - 1 : 0,
-			    header->n);
+	pim_dm_recv_refresh(ifp, src_addr, &sg, header->p, &refresh);
 	return 0;
 }
 
 /*
  * RFC 3973 4.5.1: a State Refresh goes out of every PIM dense-mode interface
  * except the one that the flow comes from, with the Prune Indicator where the
- * neighbors have a Prune in force. On a LAN the Assert winner sends it.
+ * neighbors have a Prune in force. On a LAN the Assert winner sends it. The metric
+ * and the mask are those of the route of the router that sends it.
  */
-void pim_staterefresh_send(struct pim_upstream *up, uint8_t ttl, bool prune_now)
+void pim_staterefresh_send(struct pim_upstream *up, const struct pim_staterefresh *refresh)
 {
 	const struct interface *iif = up->rpf.source_nexthop.interface;
 	struct pim_ifchannel *ch, *throwaway;
 	struct pim_interface *pim_ifp;
 	struct interface *ifp;
 	uint8_t pim_msg[1000];
+	pim_addr originator;
 	int pim_msg_size;
 
-	if (!iif || !ttl)
+	if (!iif || !refresh->ttl)
 		return;
 
 	FOR_ALL_INTERFACES (up->pim->vrf, ifp) {
@@ -172,16 +180,19 @@ void pim_staterefresh_send(struct pim_upstream *up, uint8_t ttl, bool prune_now)
 		if (ch && pim_macro_ch_lost_assert(ch))
 			continue;
 
+		originator = refresh->originator;
+		if (pim_addr_is_any(originator))
+			originator = pim_ifp->primary_address;
 		pim_msg_size =
 			pim_staterefresh_build_msg(pim_msg, sizeof(pim_msg), ifp, up->sg.grp,
-						   up->sg.src, pim_ifp->primary_address,
+						   up->sg.src, originator,
 						   up->rpf.source_nexthop.mrib_metric_preference,
 						   up->rpf.source_nexthop.mrib_route_metric, 0,
-						   IPV4_MAX_BITLEN, ttl,
+						   up->rpf.source_nexthop.mrib_prefix_len,
+						   refresh->ttl,
 						   pim_dm_flow_pruned(up,
 								      pim_ifp->mroute_vif_index),
-						   prune_now, 1, 0,
-						   pim_ifp->pim->staterefresh_time);
+						   refresh->prune_now, 1, 0, refresh->interval);
 
 		if (pim_msg_send(pim_ifp->pim_sock_fd, pim_ifp->primary_address,
 				 qpim_all_pim_routers_addr, pim_msg, pim_msg_size, ifp))
@@ -266,12 +277,17 @@ int pim_staterefresh_build_msg(uint8_t *pim_msg, int buf_size, struct interface 
 void pim_staterefresh_originate(struct pim_upstream *up)
 {
 	struct pim_instance *pim = up->pim;
-	bool prune_now = pim->staterefresh_counter >= 3;
+	const struct pim_staterefresh refresh = {
+		.originator = PIMADDR_ANY,
+		.ttl = PIM_STATEREFRESH_DEFAULT_TTL,
+		.prune_now = pim->staterefresh_counter >= 3,
+		.interval = pim->staterefresh_time,
+	};
 
-	if (prune_now)
+	if (refresh.prune_now)
 		pim->staterefresh_counter = 0;
 	else
 		pim->staterefresh_counter++;
 
-	pim_staterefresh_send(up, PIM_STATEREFRESH_DEFAULT_TTL, prune_now);
+	pim_staterefresh_send(up, &refresh);
 }

@@ -42,12 +42,6 @@ DEFINE_MTYPE_STATIC(PIMD, PIM_DM_FLOW, "PIM dense mode flow");
 
 static_assert(PIM_DM_VIFS >= MAXVIFS, "a flow has a place for each interface");
 
-/* Which State Refresh goes out: one of ours, or one that arrived. */
-struct dense_refresh {
-	uint8_t ttl;
-	bool prune_now;
-};
-
 /*
  * The dense flows of an instance.
  *
@@ -264,11 +258,10 @@ static int64_t now_msec(void)
 
 /*
  * Ask the decision, and do what it says. A State Refresh that arrived is handed
- * on with its own TTL and its own request for a Prune. False when the flow is no
- * more.
+ * on. False when the flow is no more.
  */
 static bool flow_step(struct pim_upstream *up, const struct pim_dm_event *ev,
-		      const struct dense_refresh *arrived)
+		      const struct pim_staterefresh *arrived)
 {
 	struct pim_dm_actions act;
 	struct pim_dm_facts facts;
@@ -300,7 +293,7 @@ static bool flow_step(struct pim_upstream *up, const struct pim_dm_event *ev,
 		send_to(up->rpf.source_nexthop.interface, dense_rpf_addr(up), up, act.msg);
 	send_echoes(up, &act);
 	if (act.refresh && arrived)
-		pim_staterefresh_send(up, arrived->ttl, arrived->prune_now);
+		pim_staterefresh_send(up, arrived);
 	else if (act.refresh)
 		pim_staterefresh_originate(up);
 	if (act.next)
@@ -490,21 +483,20 @@ void pim_dm_recv_jp(struct interface *ifp, pim_addr from, pim_addr upstream, pim
 }
 
 void pim_dm_recv_refresh(struct interface *ifp, pim_addr from, pim_sgaddr *sg,
-			 bool prune_indicator, uint8_t ttl, bool prune_now)
+			 bool prune_indicator, const struct pim_staterefresh *arrived)
 {
 	struct pim_interface *pim_ifp = ifp->info;
-	const struct dense_refresh arrived = { .ttl = ttl, .prune_now = prune_now };
 	const struct pim_dm_event ev = {
 		.type = PIM_DM_EV_REFRESH,
 		.vif = pim_ifp->mroute_vif_index,
 		.from = from,
 		.prune_indicator = prune_indicator,
-		.goes_on = ttl > 0,
+		.goes_on = arrived->ttl > 0,
 	};
 	struct pim_upstream *up = message_flow(ifp, sg);
 
 	if (up) {
-		flow_step(up, &ev, &arrived);
+		flow_step(up, &ev, arrived);
 		return;
 	}
 
@@ -524,7 +516,7 @@ void pim_dm_recv_refresh(struct interface *ifp, pim_addr from, pim_sgaddr *sg,
 		pim_upstream_del(pim_ifp->pim, up, __func__);
 		return;
 	}
-	flow_step(up, &ev, &arrived);
+	flow_step(up, &ev, arrived);
 }
 
 static void pim_dm_assert_wrongif(struct interface *ifp, pim_sgaddr sg, struct pim_upstream *up)

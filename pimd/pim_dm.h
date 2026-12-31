@@ -14,6 +14,7 @@
 
 struct pim_ifchannel;
 struct pim_instance;
+struct pim_staterefresh;
 struct pim_upstream;
 
 /* DM error codes */
@@ -66,7 +67,7 @@ void pim_dm_recv_graft_ack(struct interface *ifp, pim_addr from, pim_sgaddr *sg)
 void pim_dm_recv_jp(struct interface *ifp, pim_addr from, pim_addr upstream, pim_sgaddr *sg,
 		    bool is_join, uint16_t holdtime);
 void pim_dm_recv_refresh(struct interface *ifp, pim_addr from, pim_sgaddr *sg,
-			 bool prune_indicator, uint8_t ttl, bool prune_now);
+			 bool prune_indicator, const struct pim_staterefresh *arrived);
 
 bool pim_is_grp_dm(struct pim_instance *pim, pim_addr group_addr);
 bool pim_is_dm_prefix_filter(struct pim_instance *pim, pim_addr group_addr);

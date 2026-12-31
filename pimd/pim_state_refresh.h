@@ -88,8 +88,19 @@ struct pim_staterefresh_header {
 };
 
 
-/* On all interfaces but the one the flow comes from. None goes out without a TTL. */
-void pim_staterefresh_send(struct pim_upstream *up, uint8_t ttl, bool prune_now);
+/* What the router at the source says, and each other one hands on (RFC 3973 4.5.1). */
+struct pim_staterefresh {
+	/* PIMADDR_ANY in one of this router: its address on each interface */
+	pim_addr originator;
+	/* one less with each router, and none goes out without it */
+	uint8_t ttl;
+	bool prune_now;
+	/* the seconds until its next one */
+	uint8_t interval;
+};
+
+/* On all interfaces but the one the flow comes from. */
+void pim_staterefresh_send(struct pim_upstream *up, const struct pim_staterefresh *refresh);
 /* The one of the router at the source */
 void pim_staterefresh_originate(struct pim_upstream *up);
 
