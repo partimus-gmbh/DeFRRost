@@ -1502,7 +1502,9 @@ the prefixes of other sites back with the AS of this fabric in them, and no othe
 may have it::
 
    /configure policy as-number-list "FABRIC" as-number [ 65000 ]
+   /configure policy community-list "OTHER-SITES" community 64501:80
    /configure policy policy-statement "LOOPS" entry "sites" from community list "OTHER-SITES"
+   /configure policy policy-statement "LOOPS" entry "sites" from community match any-member
    /configure policy policy-statement "LOOPS" entry "sites" action type accept
    /configure policy policy-statement "LOOPS" entry "sites" action allow-own-as occurrences 1
    /configure policy policy-statement "LOOPS" entry "sites" action allow-own-as as-number-list "FABRIC"
