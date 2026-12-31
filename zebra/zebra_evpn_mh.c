@@ -360,6 +360,7 @@ void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *p
 	} else {
 		zebra_evpn_es_member_look(es);
 	}
+	zebra_evpn_es_rise_ask(es);
 }
 
 void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es)
