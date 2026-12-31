@@ -12,6 +12,8 @@ which no leaf announces hm is found.
 """
 
 import json
+import os
+import sys
 import time
 
 from lib import topotest
@@ -20,10 +22,12 @@ from lib.mgmt_edit import config, edit_ok
 from lib.topolog import logger
 
 from irb_mh_common import (
+    CWD,
     HM_BOND,
     HM_IP,
     HM_IP6,
     HM_MAC,
+    HM_MEMBER,
     LEAF_LO,
     LEAVES,
     case_config,
@@ -35,6 +39,7 @@ from irb_mh_common import (
     ping,
     set_active,
     type2,
+    vip,
     vip6,
 )
 
@@ -155,6 +160,20 @@ def asks_no_more(leaf):
     rows = json.loads(leaf.cmd_raises("ip -j neigh show dev vlan100"))
     left = [r for r in rows if r["dst"] in ADDRESSES and "lladdr" in r]
     return str(left) if left else None
+
+
+def back_behind(tgen, leaf, ip, pause, count, delay):
+    """hm has just stopped to answer. It is back delay seconds behind the question with
+    number count that leaf asks for ip, counted from the first one behind pause seconds
+    without any, and pings its gateway once. Returns what silent_host_back.py prints."""
+    gateway = vip(100) if ip == HM_IP else vip6(100)
+    script = os.path.join(CWD, "silent_host_back.py")
+    args = (HM_BOND, HM_MEMBER[leaf], ip, gateway, pause, count, delay, 4)
+    out = tgen.gears["hm"].cmd_raises(
+        "%s %s %s" % (sys.executable, script, " ".join(str(arg) for arg in args))
+    )
+    logger.info("hm is back: %s", out)
+    return json.loads(out)
 
 
 def restarts_gracefully(leaf):
