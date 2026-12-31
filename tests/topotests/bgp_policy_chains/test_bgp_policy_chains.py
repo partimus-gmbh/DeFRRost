@@ -156,7 +156,8 @@ def test_import_policy_changes():
     expect_metrics("r1", {"10.21.0.0/24": 0, "10.20.0.0/24": None}, "P20 is refused")
     member = POLICY + "/prefix-list[name='P20']/prefix[ip-prefix='10.21.0.0/24']"
     member += "[type='exact']"
-    edit_ok(r1, "create", member, {})
+    entry = {"ip-prefix": "10.21.0.0/24", "type": "exact"}
+    edit_ok(r1, "merge", member, {"frr-policy:prefix": [entry]})
     expect_metrics("r1", {"10.21.0.0/24": None}, "P20 has both")
     edits_ok(r1, [("delete", member, None), ("replace", where, {LIST: "P21"})])
     expect_metrics("r1", {"10.20.0.0/24": 0, "10.21.0.0/24": None}, "as before")
