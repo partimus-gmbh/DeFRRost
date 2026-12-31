@@ -247,6 +247,11 @@ static void cli_cases(void)
 	LIST("as-path-list", "\"entry\":[{\"name\":\"e\",\"action\":\"permit\","                  \
 			     "\"regular-expression\":\"" regex "\"}]")
 #define PATTERN(kind, regex) LIST(kind, "\"regular-expression\":[\"^65\",\"" regex "\"]")
+#define NUMBERS(name, member) "\"as-number-list\":[{\"name\":\"" name "\"," member "}]"
+#define FROM_ORIGIN(name)                                                                         \
+	STATEMENTS("{\"name\":\"P\",\"entry\":[{\"name\":\"e\",\"from\":{\"as-path\":{"           \
+		   "\"origin\":{\"as-number-list\":\"" name "\"}}},"                              \
+		   "\"action\":{\"type\":\"accept\"}}]}")
 #define ONE_ALIAS(name, value) "{\"name\":\"" name "\",\"value\":{" value "}}"
 #define COMMUNITY(local)     "\"community\":[{\"global-admin\":65001,\"local-admin\":" local "}]"
 #define LARGE(local)                                                                              \
@@ -409,6 +414,15 @@ static void object_cases(void)
 	check("object: one for extended communities that does not is refused",
 	      commit_json(TREE(PATTERN("extended-community-regex-list", "(65001"), ""),
 			  "extended-community-regex-list \"L\""));
+
+	check("object: a list of AS numbers is named",
+	      commit_json(TREE(NUMBERS("L", "\"as-number\":[64510]") "," FROM_ORIGIN("L"), ""),
+			  NULL));
+	check("object: a list that is named is not removed, the refusal has the place",
+	      commit_json(TREE(FROM_ORIGIN("L"), ""), "from/as-path/origin/as-number-list"));
+	check("object: a list of AS numbers without a member is refused",
+	      commit_json(TREE(NUMBERS("L", "\"description\":\"x\""), ""),
+			  "give it an as-number, a range or a well-known word"));
 }
 
 int main(int argc, char **argv)
