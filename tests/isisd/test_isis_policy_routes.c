@@ -171,6 +171,7 @@ static void asked_cases(struct isis_area *area)
 	static struct isis_area other;
 	struct isis *isis = area->isis;
 	struct prefix p, q, none;
+	int stays;
 
 	assert(str2prefix("192.0.2.0/24", &p) && str2prefix("0.0.0.0/0", &none));
 	/* the one of the cases before */
@@ -205,6 +206,24 @@ static void asked_cases(struct isis_area *area)
 	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, 0);
 	check("nothing is left", routes_in(isis->ext_info[0]) == 0);
 
+	/* imported from a table, whose number is the instance of the route */
+	isis_redist_set(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, REDIST_METRIC, NULL,
+			DEFAULT_ORIGINATE, 0);
+	isis_redist_add(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 20);
+	check("the default route is announced whatever instance it has",
+	      routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
+	isis_redist_delete(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 20);
+	check("and ends with it", routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 0);
+	isis_redist_set(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, REDIST_METRIC, NULL,
+			DEFAULT_ORIGINATE_ALWAYS, 0);
+	isis_redist_add(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 20);
+	isis_redist_delete(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 20);
+	check("the one of always follows it",
+	      routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
+	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, 0);
+	/* what always announces is not from zebra and stays with the VRF */
+	stays = routes_in(isis->ext_info[0]);
+
 	other.isis = isis;
 	isis_area_list_add_tail(&isis->area_list, &other);
 	for (int level = ISIS_LEVEL1; level <= ISIS_LEVEL2; level++) {
@@ -219,7 +238,7 @@ static void asked_cases(struct isis_area *area)
 	isis_area_list_del(&isis->area_list, &other);
 	check("an area that ends leaves the others what they ask for, and that alone",
 	      zebra_is_asked(ZEBRA_ROUTE_KERNEL) && !zebra_is_asked(ZEBRA_ROUTE_CONNECT) &&
-		      routes_in(isis->ext_info[0]) == 1);
+		      routes_in(isis->ext_info[0]) == stays + 1);
 	isis_redist_unset(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_KERNEL, 0);
 }
 
