@@ -3969,6 +3969,35 @@ graceful restart is in effect, goes on to believe that this node serves: it open
 bgpd has said that it does not, or when the ``restart-time`` is over, and then 3 seconds later.
 At a single-active segment graceful restart of bgpd keeps nothing open, it makes this time longer.
 
+**What a restart of the node that serves costs a host of a single-active segment**: the longest time
+without a frame. Measured with two nodes at the segment and a third one behind them, all FRR, with a
+``connect-retry`` of 1 second, and with the default, by which the node takes its role back:
+
+.. list-table::
+   :header-rows: 1
+
+   * - What happens
+     - Graceful restart
+     - Without it
+   * - bgpd is killed and runs again 1 to 2 seconds later
+     - 4 to 6 seconds
+     - 3 to 5 seconds
+   * - bgpd is killed and runs again 6 to 7 seconds later
+     - 10 to 11 seconds
+     - 3 seconds
+   * - all daemons end in order and run again 3 to 7 seconds later
+     - 8 to 11 seconds
+     - 3 to 4 seconds
+   * - the same as the first, with ``non-revertive``
+     - 1 to 3 seconds
+     - 1 to 3 seconds
+
+A bgpd that is back fast is no gain by itself: the node is elected as soon as it has heard its
+neighbors, 3 seconds before it may open, and the other node stops asking for the VLANs then. With
+``non-revertive`` in the ``df-election`` of the segment the node does not take its role back, so
+the other node goes on asking and opens. It has the VLANs then until it goes itself, or until a
+commit changes a preference.
+
 A neighbor that is configured and does not answer is waited for, since it can be the node that
 serves: for the startup delay, 180 seconds when unset, and for 10 seconds where another
 neighbor passes on routes, as a route reflector does (:ref:`evpn-mh-missing-neighbor`). Behind a
@@ -3992,10 +4021,10 @@ as a VLAN can not be closed the others are not told, and ``waits`` in the show n
 **At the return of bgpd a VLAN is dark for the 3 seconds in front of its opening at most, but for
 those two cases,** also with a neighbor that is down. Another node that does not know the question
 below (SR OS, an older FRR) closes when it hears that this one has the role, and that is said when
-nothing but the 3 seconds is left. Between two nodes that both know the question nothing is dark:
-the other one goes on until it is asked. With graceful restart the others keep the last routes of
-this node until the new bgpd has its sessions, and serve from then on: the VLAN is dark until
-another node or this one has opened. In the two cases it is the wait for the neighbors and the
+nothing but the 3 seconds is left. Between two nodes that both know the question nothing is dark
+where the other one has the VLAN open by then: it goes on until it is asked. With graceful restart
+the others keep the last routes of this node until the new bgpd has its sessions, and serve from
+then on: the VLAN is dark until another node or this one has opened. In the two cases it is the wait for the neighbors and the
 3 seconds. ``select-defer-time`` is a part of it only where the ``graceful-restart`` of the BGP of this
 node has the ``mode`` ``restarter``. The default is ``helper``: it helps its neighbors and does not
 do it itself.
