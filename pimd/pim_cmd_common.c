@@ -2807,7 +2807,7 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 				pim_if_effective_propagation_delay_msec(ifp));
 			vty_out(vty, "Effective Override Interval  : %d msec\n",
 				pim_if_effective_override_interval_msec(ifp));
-			vty_out(vty, "Join Prune Override Interval : %d msec\n",
+			vty_out(vty, "Join Prune Override Interval : %u msec\n",
 				pim_if_jp_override_interval_msec(ifp));
 			vty_out(vty, "\n");
 			vty_out(vty, "\n");
