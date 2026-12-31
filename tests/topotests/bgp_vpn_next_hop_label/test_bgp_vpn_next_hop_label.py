@@ -9,11 +9,13 @@ It goes out with that router's next hop, or not at all: this router's address
 beside a foreign label sends the packets to a label that is nothing here, or
 the one of another tenant.
 
-    r1 (AS 65001) ---- r2 (AS 65001) ---- r3 (AS 65003)
+    r1 (AS 65001) --+-- r2 (AS 65001) ---- r3 (AS 65003)
+    r4 (AS 65004) --+
        10.0.1.0/24, 2001:db8:1::/64
                           10.0.2.0/24, 2001:db8:2::/64
 
-r2 is under test. Each router has a VPN network of each family, with a label.
+r2 is under test, r1, r3 and r4 have sessions with it alone. r3 and r4 are external
+neighbors with the same settings, r4 is on one link with r1 and r3 is not. Each router has a VPN network of each family, with a label.
 The IPv4 VPN runs over the IPv4 sessions, the IPv6 VPN over the IPv6 ones.
 r1 has a labeled unicast network of each family too, on the same sessions.
 """
@@ -49,7 +51,10 @@ class Family:
         self.name = name
         self.safi = "%s vpn" % name
         self.r1, self.r2_inside = link1 + "1", link1 + "2"
-        self.r2, self.r3 = link2 + "2", link2 + "3"
+        self.r2, self.r3, self.r4 = link2 + "2", link2 + "3", link1 + "4"
+        self.links = [
+            link + ("0/24" if name == "ipv4" else "/64") for link in (link1, link2)
+        ]
         self.network = network
         self.label = label
         # the labeled unicast network of r1
@@ -89,8 +94,8 @@ FAMILIES = [
 
 
 def setup_module(mod):
-    "Start the three routers."
-    tgen = Topogen({"s1": ("r1", "r2"), "s2": ("r2", "r3")}, mod.__name__)
+    "Start the four routers."
+    tgen = Topogen({"s1": ("r1", "r2", "r4"), "s2": ("r2", "r3")}, mod.__name__)
     tgen.start_topology()
     for name, router in tgen.routers().items():
         router.load_frr_config(
@@ -121,15 +126,16 @@ def fixture_family(request, gears):
     the next one starts with none."""
     family = request.param
     r2 = gears["r2"]
-    for number in (1, 2, 3):
+    for number in (1, 2, 3, 4):
         expect(partial(there, r2, family, number), count=90)
     # the session with each neighbor has brought what always goes out
     expect(partial(gets, gears["r3"], family, 2, family.r2), count=90)
     expect(partial(gets, gears["r1"], family, 2, family.r2_inside), count=90)
+    expect(partial(gets, gears["r4"], family, 2, family.r2_inside), count=90)
     yield family
     own_address(r2, family, False)
     put(r2, family, family.r3, "export-policy", table=LABELED)
-    for neighbor in (family.r1, family.r3):
+    for neighbor in (family.r1, family.r3, family.r4):
         for leaf in ("send-unchanged", "next-hop-self", "export-policy"):
             put(r2, family, neighbor, leaf)
 
@@ -200,7 +206,9 @@ def withheld(r2, family, number, neighbor):
         return shown
     command = "show bgp %s %s" % (family.safi, family.prefix(number))
     text = r2.vtysh_cmd(command)
-    if "Not advertised to peers:\n  %s (%s)" % (neighbor, REASON) not in text:
+    # the neighbors stand in the line behind the title
+    _, _, kept = text.partition("Not advertised to peers:\n")
+    if "%s (%s)" % (neighbor, REASON) not in kept.split("\n")[0]:
         return text
     return None
 
@@ -245,6 +253,81 @@ def test_external_neighbor_gets_own_routes_alone(gears, family):
     assert absent(r3, family, 1) is None
     assert sent(r2, family, 2, family.r3) is None
     assert gets(r3, family, 2, family.r2) is None
+
+
+def network_of_r1(r1, family, present):
+    "Give r1 its VPN network, or take it away."
+    vpn = vrf_xpath("default", "/frr-bgp:bgp/address-family/%s-vpn") % family.name
+    key = {"administrator": 1, "assigned-number": 1, "prefix": family.prefix(1)}
+    if present:
+        route = dict(key, label=family.label + 1)
+        data = {"frr-bgp:%s-vpn" % family.name: {"network": {"rd-as2": [route]}}}
+        edits_ok(r1, [("merge", vpn, data)])
+    else:
+        keys = "".join("[%s='%s']" % item for item in key.items())
+        edits_ok(r1, [("delete", "%s/network/rd-as2%s" % (vpn, keys), None)])
+
+
+def in_one_group(r2, family, together):
+    "None when r3 and r4 are in one update group, or in two, each named by its link."
+    command = "show bgp %s update-groups json" % family.safi
+    groups = json.loads(r2.vtysh_cmd(command)).get("default", {})
+    links = []
+    for group in groups.values():
+        peers = [peer for sub in group["subGroup"] for peer in sub.get("peers", [])]
+        if family.r3 in peers or family.r4 in peers:
+            links.append(group.get("link"))
+    due = [None] if together else sorted(family.links)
+    return None if sorted(links, key=str) == due else groups
+
+
+def test_next_hop_of_another_router_stays_on_its_link(gears, family):
+    """An external neighbor reaches the next hop of a route itself where both are on
+    one link: r4 gets the network of r1 as it is. r3 is on another link, for it r2
+    would be the next hop, whose label the route does not have. The same the other way
+    round: r1, an internal neighbor, gets the network of r4 and r3 does not."""
+    r1, r2, r3, r4 = (gears[name] for name in ("r1", "r2", "r3", "r4"))
+    expect(partial(gets, r4, family, 1, family.r1))
+    assert sent(r2, family, 1, family.r4) is None
+    for number in (1, 4):
+        expect(partial(withheld, r2, family, number, family.r3))
+        expect(partial(absent, r3, family, number))
+    expect(partial(gets, r1, family, 4, family.r4))
+    # what r2 made itself goes to both, with its address on the link of each
+    assert gets(r3, family, 2, family.r2) is None
+    assert gets(r4, family, 2, family.r2_inside) is None
+    # Without the network of r1 both have the same routes, those of r2 alone. The
+    # network comes back when r2 has nothing else to tell them apart by.
+    network_of_r1(r1, family, False)
+    try:
+        for router in (r3, r4):
+            expect(partial(absent, router, family, 1))
+    finally:
+        network_of_r1(r1, family, True)
+    expect(partial(gets, r4, family, 1, family.r1))
+    expect(partial(withheld, r2, family, 1, family.r3))
+    expect(partial(absent, r3, family, 1))
+
+
+def test_link_counts_where_it_decides(gears, family):
+    """Two external neighbors on two links have an update group each. Where a setting
+    says what the next hop is, for every route, they share one, and get the same."""
+    r2, r3, r4 = gears["r2"], gears["r3"], gears["r4"]
+    expect(partial(in_one_group, r2, family, False))
+    for leaf, value, seen in (
+        ("send-unchanged", {"next-hop": True}, partial(gets, next_hop=family.r1)),
+        ("next-hop-self", {"enabled": True}, absent),
+    ):
+        for neighbor in (family.r3, family.r4):
+            put(r2, family, neighbor, leaf, value)
+        expect(partial(in_one_group, r2, family, True))
+        for router in (r3, r4):
+            expect(partial(seen, router, family, 1))
+        for neighbor in (family.r3, family.r4):
+            put(r2, family, neighbor, leaf)
+        expect(partial(in_one_group, r2, family, False))
+        expect(partial(absent, r3, family, 1))
+        expect(partial(gets, r4, family, 1, family.r1))
 
 
 def test_next_hop_unchanged_lets_it_out(gears, family):
