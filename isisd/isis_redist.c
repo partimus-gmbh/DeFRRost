@@ -565,6 +565,51 @@ void isis_redist_set(struct isis_area *area, int level, int family, int type, ui
 	}
 }
 
+static bool is_asked_for(struct isis *isis, int family, int type, uint16_t table)
+{
+	struct isis_area *area;
+
+	frr_each (isis_area_list, &isis->area_list, area)
+		for (int level = ISIS_LEVEL1; level <= ISIS_LEVEL2; level++)
+			if (isis_redist_lookup(area, family, type, level, table))
+				return true;
+	return false;
+}
+
+/*
+ * One redistribution less asks for the routes of the type. With the last one zebra
+ * ends to tell of them, also that they are gone, and the VRF holds them no longer.
+ */
+static void ask_no_more(struct isis *isis, int family, int type, uint16_t table)
+{
+	struct route_table *ei_table = get_ext_info(isis, family);
+	const struct prefix *p, *src_p;
+	struct isis_ext_info *info;
+	struct route_node *rn;
+	bool is_default;
+
+	if (is_asked_for(isis, family, type, table))
+		return;
+	isis_zebra_redistribute_unset(afi_for_redist_protocol(redist_protocol(family)), type,
+				      isis->vrf_id, table);
+	if (!ei_table)
+		return;
+
+	for (rn = route_top(ei_table); rn; rn = srcdest_route_next(rn)) {
+		info = rn->info;
+		/* the one of the setting is not from zebra */
+		if (!info || info->origin == DEFAULT_ROUTE)
+			continue;
+		srcdest_rnode_prefixes(rn, &p, &src_p);
+		is_default = is_default_prefix(p) && (!src_p || !src_p->prefixlen);
+		if (is_asked_for(isis, family, info->origin, info->table) ||
+		    (is_default && is_asked_for(isis, family, DEFAULT_ROUTE, 0)))
+			continue;
+		XFREE(MTYPE_ISIS_EXT_INFO, rn->info);
+		route_unlock_node(rn);
+	}
+}
+
 void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 		       uint16_t table)
 {
@@ -615,8 +660,7 @@ void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 	}
 
 	lsp_regenerate_schedule(area, level, 0);
-	isis_zebra_redistribute_unset(afi_for_redist_protocol(protocol), type,
-				      area->isis->vrf_id, table);
+	ask_no_more(area->isis, family, type, table);
 }
 
 void isis_redist_unset_all(struct isis_area *area, int level, int family, int type)
@@ -650,14 +694,15 @@ void isis_redist_area_finish(struct isis_area *area)
 					continue;
 				for (ALL_LIST_ELEMENTS(redist_list, node, nnode,
 						       redist)) {
+					const uint16_t table = redist->table;
+
 					redist->redist = 0;
 					isis_policy_bind(&redist->policy, NULL);
-					isis_zebra_redistribute_unset(
-						afi_for_redist_protocol(protocol),
-						type, area->isis->vrf_id,
-						redist->table);
 					listnode_delete(redist_list, redist);
 					XFREE(MTYPE_ISIS_REDISTRIBUTE, redist);
+					ask_no_more(area->isis,
+						    afi_skt_for_redist_protocol(protocol), type,
+						    table);
 				}
 				list_delete(&redist_list);
 			}
