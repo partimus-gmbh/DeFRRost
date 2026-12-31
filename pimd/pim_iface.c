@@ -22,6 +22,7 @@
 #include "pim_instance.h"
 #include "pim_zebra.h"
 #include "pim_iface.h"
+#include "pim_dm.h"
 #include "pim_igmp.h"
 #include "pim_mroute.h"
 #include "pim_oil.h"
@@ -1580,6 +1581,7 @@ static struct static_group *static_group_new(struct interface *ifp,
 	stgrp->oilp = NULL;
 
 	listnode_add(pim_ifp->static_group_list, stgrp);
+	pim_dm_group_look(pim_ifp->pim, group_addr);
 
 	static_group_activate(ifp, stgrp);
 

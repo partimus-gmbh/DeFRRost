@@ -362,6 +362,8 @@ extern void gm_ifp_teardown(struct interface *ifp);
 extern void gm_group_delete(struct interface *ifp);
 /* The entry is forwarded, or would be on an interface that forwards. */
 bool gm_sg_is_member(const struct gm_sg *sg);
+/* Whether a listener asks for that source of the group. */
+bool gm_wants_source(struct gm_if *gm_ifp, const pim_sgaddr *sgaddr);
 /* What counts as SSM can be another range now: the (*,G) of the listeners follow it. */
 void gm_ssm_range_reevaluate(struct pim_instance *pim);
 #else

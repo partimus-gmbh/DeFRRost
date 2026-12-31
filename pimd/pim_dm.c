@@ -23,6 +23,7 @@
 #include "pim_dm.h"
 #include "pim_dm_flow.h"
 #include "pim_igmp.h"
+#include "pim_igmpv3.h"
 #include "pim6_mld.h"
 #include "pim_join.h"
 #include "pim_memory.h"
@@ -82,35 +83,28 @@ static pim_addr dense_rpf_addr(const struct pim_upstream *up)
 	return up->rpf.source_nexthop.mrib_nexthop_addr;
 }
 
-bool pim_dm_has_member(struct interface *ifp, pim_addr group_addr)
+bool pim_dm_has_member(struct interface *ifp, const pim_sgaddr *sg)
 {
 	struct pim_interface *pim_ifp = ifp->info;
+	const struct static_group *stgrp;
+	const struct listnode *node;
 #if PIM_IPV == 4
-	struct listnode *node;
-	struct gm_group *ij;
+	const struct gm_group *group;
 
-	if (!pim_ifp->gm_group_list)
-		return false;
-
-	for (ALL_LIST_ELEMENTS_RO(pim_ifp->gm_group_list, node, ij))
-		if (!pim_addr_cmp(group_addr, ij->group_addr))
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->gm_group_list, node, group))
+		if (!pim_addr_cmp(sg->grp, group->group_addr) &&
+		    igmp_group_wants_source(group, sg->src))
 			return true;
 #else
-	struct gm_sg *sg;
-
-	if (!pim_ifp->mld)
-		return false;
-
-	frr_each (gm_sgs, pim_ifp->mld->sgs, sg)
-		if (!pim_addr_cmp(group_addr, sg->sgaddr.grp) && gm_sg_is_member(sg))
-			return true;
+	if (pim_ifp->mld && gm_wants_source(pim_ifp->mld, sg))
+		return true;
 #endif
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->static_group_list, node, stgrp))
+		if (!pim_addr_cmp(sg->grp, stgrp->group_addr) &&
+		    (pim_addr_is_any(stgrp->source_addr) ||
+		     !pim_addr_cmp(sg->src, stgrp->source_addr)))
+			return true;
 	return false;
-}
-
-static bool local_include(const struct pim_ifchannel *ch)
-{
-	return ch && ch->local_ifmembership == PIM_IFMEMBERSHIP_INCLUDE;
 }
 
 static void read_interface(struct pim_upstream *up, struct interface *ifp,
@@ -126,8 +120,7 @@ static void read_interface(struct pim_upstream *up, struct interface *ifp,
 	f->lost = ch && pim_macro_ch_lost_assert(ch);
 	if (pim_ifp->pim_enable && pim_iface_grp_dm(pim_ifp, up->sg.grp)) {
 		f->flood = listcount(pim_ifp->pim_neighbor_list) > 0;
-		f->member = pim_dm_has_member(ifp, up->sg.grp) || local_include(ch) ||
-			    local_include(starch);
+		f->member = pim_dm_has_member(ifp, &up->sg);
 	} else {
 		f->join = pim_upstream_evaluate_join_desired_interface(up, ch, chrpt, starch);
 	}
@@ -617,7 +610,7 @@ void pim_dm_assert_state_changed(struct pim_ifchannel *ch, enum pim_ifassert_sta
 	 */
 	if (new_state != PIM_IFASSERT_I_AM_LOSER || !pim_iface_grp_dm(ifp->info, ch->sg.grp) ||
 	    !up->rpf.source_nexthop.interface || up->rpf.source_nexthop.interface == ifp ||
-	    pim_dm_has_member(ifp, ch->sg.grp))
+	    pim_dm_has_member(ifp, &ch->sg))
 		return;
 
 	if (PIM_DEBUG_PIM_J_P)

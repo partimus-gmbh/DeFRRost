@@ -1316,6 +1316,7 @@ static void igmp_group_timer(struct event *t)
 	assert(group->group_filtermode_isexcl);
 
 	group->group_filtermode_isexcl = 0;
+	pim_dm_group_look(((struct pim_interface *)group->interface->info)->pim, group->group_addr);
 
 	/* Any source (*,G) is forwarded only if mode is EXCLUDE {empty} */
 	igmp_anysource_forward_stop(group);

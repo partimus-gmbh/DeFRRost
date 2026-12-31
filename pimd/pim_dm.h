@@ -59,8 +59,8 @@ void pim_dm_wrongif(struct interface *ifp, pim_sgaddr sg, struct pim_upstream *u
 void pim_dm_prune_wrongif(struct interface *ifp, pim_sgaddr sg, struct pim_upstream *up);
 void pim_dm_assert_state_changed(struct pim_ifchannel *ch, enum pim_ifassert_state new_state);
 
-/* Whether a host on the interface is a member of the group. */
-bool pim_dm_has_member(struct interface *ifp, pim_addr group_addr);
+/* Whether a host on the interface asks for that source, or the configuration does. */
+bool pim_dm_has_member(struct interface *ifp, const pim_sgaddr *sg);
 void pim_dm_recv_graft(struct interface *ifp, pim_addr from, pim_sgaddr *sg);
 void pim_dm_recv_graft_ack(struct interface *ifp, pim_addr from, pim_sgaddr *sg);
 void pim_dm_recv_jp(struct interface *ifp, pim_addr from, pim_addr upstream, pim_sgaddr *sg,

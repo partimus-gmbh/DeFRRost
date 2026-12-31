@@ -447,6 +447,19 @@ bool gm_sg_is_member(const struct gm_sg *sg)
 				  !gm_sg_filter_match(sg->iface, sg->sgaddr.src, sg->sgaddr.grp));
 }
 
+/* RFC 3810 7.2: one that each listener of the group excludes is not wanted. */
+bool gm_wants_source(struct gm_if *gm_ifp, const pim_sgaddr *sgaddr)
+{
+	const struct gm_sg *sg = gm_sg_find(gm_ifp, sgaddr->grp, sgaddr->src);
+
+	if (sg && gm_sg_is_member(sg))
+		return true;
+	if (sg && sg->state == GM_SG_PRUNE)
+		return false;
+	sg = gm_sg_find(gm_ifp, sgaddr->grp, PIMADDR_ANY);
+	return sg && gm_sg_is_member(sg);
+}
+
 /* TODO: S,G entries in EXCLUDE (i.e. prune) unsupported" */
 
 /* tib_sg_gm_prune() below is an "un-join", it doesn't prune S,G when *,G is
