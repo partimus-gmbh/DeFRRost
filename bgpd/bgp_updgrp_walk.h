@@ -30,6 +30,12 @@ struct bgp_walk {
 	enum bgp_walk_state state;
 	/* something went out for the group before this walk: a change is not left to it */
 	bool told;
+	/*
+	 * The group was split off, or came under other policies, and the table
+	 * was not asked for since: what it was told is not what the others of
+	 * its update group were told, however far the versions agree.
+	 */
+	bool foreign;
 	/* what the group has already is sent again (a refresh), until the end */
 	bool force;
 	/* a destination was visited since the walk stood before the first one */
@@ -57,8 +63,9 @@ enum bgp_walk_event {
 	/* the same as BGP_WALK_ASK for a group that waits for more receivers first */
 	BGP_WALK_ASK_LATER,
 	/*
-	 * The group was split off or came under other policies: what it was
-	 * told is another group's. It owes the table, asked for or not.
+	 * The group came under other policies, with its queue and with its
+	 * walk, which goes on under them. Who moves it asks for the table, or
+	 * sends the routes himself that the policies tell apart.
 	 */
 	BGP_WALK_MOVED,
 	/* the timer ran out */
@@ -92,18 +99,33 @@ enum bgp_walk_event {
 /* the event has no meaning in this state, nothing has changed */
 #define BGP_WALK_INVALID (1 << 7)
 
-/* told: the group starts with the routes of another one (a split) */
-extern void bgp_walk_init(struct bgp_walk *walk, bool told);
+extern void bgp_walk_init(struct bgp_walk *walk);
 extern unsigned int bgp_walk_step(struct bgp_walk *walk, enum bgp_walk_event event);
 
 /*
- * The table is owed: the group merges with no other one, in neither
- * direction, and gets no End-of-RIB and no EoRR. Its version says nothing
- * meanwhile: the newest destination may be one of the first.
+ * walk becomes that of a new group, split off the group of from, which has
+ * what that one was told, its version, and what it has queued. It owes what
+ * from owes: a timer too, or a walk of its own from the start of the table.
+ * Returns what the caller has to do for walk, from is as it was.
+ */
+extern unsigned int bgp_walk_split(struct bgp_walk *walk, const struct bgp_walk *from);
+
+/*
+ * The table is owed: the group gets no End-of-RIB and no EoRR. Its version
+ * says nothing meanwhile: the newest destination may be one of the first.
  */
 static inline bool bgp_walk_owes(const struct bgp_walk *walk)
 {
 	return walk->state != BGP_WALK_NONE;
+}
+
+/*
+ * Whether the version of the group says what it was told, so that it can
+ * merge with one of the same version, in either direction.
+ */
+static inline bool bgp_walk_merges(const struct bgp_walk *walk)
+{
+	return !bgp_walk_owes(walk) && !walk->foreign;
 }
 
 /*

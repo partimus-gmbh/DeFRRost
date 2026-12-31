@@ -22,10 +22,9 @@
 
 #include "bgpd/bgp_updgrp_walk.h"
 
-void bgp_walk_init(struct bgp_walk *walk, bool told)
+void bgp_walk_init(struct bgp_walk *walk)
 {
 	memset(walk, 0, sizeof(*walk));
-	walk->told = told;
 }
 
 static unsigned int walk_open(struct bgp_walk *walk)
@@ -70,8 +69,8 @@ static unsigned int step_none(struct bgp_walk *walk, enum bgp_walk_event event)
 	case BGP_WALK_ASK_FORCE:
 		return walk_open(walk);
 	case BGP_WALK_ASK_LATER:
-	case BGP_WALK_MOVED:
 		return walk_wait(walk);
+	case BGP_WALK_MOVED:
 	case BGP_WALK_STOP:
 		return 0;
 	case BGP_WALK_TIMER:
@@ -111,8 +110,9 @@ static unsigned int step_open(struct bgp_walk *walk, enum bgp_walk_event event)
 	case BGP_WALK_ASK:
 	case BGP_WALK_ASK_FORCE:
 	case BGP_WALK_ASK_LATER:
-	case BGP_WALK_MOVED:
 		return walk_again(walk);
+	case BGP_WALK_MOVED:
+		return 0;
 	case BGP_WALK_PIECE:
 		walk->moved = true;
 		return BGP_WALK_DO_JOIN;
@@ -138,10 +138,20 @@ static unsigned int step_open(struct bgp_walk *walk, enum bgp_walk_event event)
 	return BGP_WALK_INVALID;
 }
 
+static bool event_asks(enum bgp_walk_event event)
+{
+	return event == BGP_WALK_ASK || event == BGP_WALK_ASK_FORCE || event == BGP_WALK_ASK_LATER;
+}
+
 unsigned int bgp_walk_step(struct bgp_walk *walk, enum bgp_walk_event event)
 {
 	if (event == BGP_WALK_ASK_FORCE)
 		walk->force = true;
+	/* the whole table under the policies of now: from its end on the version counts again */
+	if (event_asks(event))
+		walk->foreign = false;
+	else if (event == BGP_WALK_MOVED)
+		walk->foreign = true;
 
 	switch (walk->state) {
 	case BGP_WALK_NONE:
@@ -152,6 +162,27 @@ unsigned int bgp_walk_step(struct bgp_walk *walk, enum bgp_walk_event event)
 		return step_open(walk, event);
 	}
 	return BGP_WALK_INVALID;
+}
+
+unsigned int bgp_walk_split(struct bgp_walk *walk, const struct bgp_walk *from)
+{
+	unsigned int todo = 0;
+
+	bgp_walk_init(walk);
+	walk->told = from->told || from->state == BGP_WALK_OPEN;
+	switch (from->state) {
+	case BGP_WALK_NONE:
+		break;
+	case BGP_WALK_WAIT:
+		todo = bgp_walk_step(walk, BGP_WALK_ASK_LATER);
+		break;
+	case BGP_WALK_OPEN:
+		todo = bgp_walk_step(walk, from->force ? BGP_WALK_ASK_FORCE : BGP_WALK_ASK);
+		break;
+	}
+	/* a walk that others asked for does not say that its routes are theirs */
+	walk->foreign = true;
+	return todo;
 }
 
 enum bgp_walk_event bgp_walk_piece(const struct bgp_walk *walk, const struct bgp_walk_table *table,

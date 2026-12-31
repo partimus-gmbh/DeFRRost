@@ -19,7 +19,9 @@
  *  - a walk that is left alone ends, and one that is asked again before each
  *    piece still comes by every destination
  *
- * Two groups with the same policies: they merge only with the same routes.
+ * Two groups of one update group: they merge only with the same routes, also
+ * where one was split off from a third or came from other policies, and only
+ * a group that was told nothing takes a new receiver.
  * Three walks: between two turns of one each of the others has at most one.
  *
  * Each promise is seen broken by a fault that is put in for it.
@@ -63,8 +65,10 @@ enum fault {
 	CHANGE_LEFT,
 	/* the walk sends what the table said at its start */
 	SNAPSHOT,
-	/* a group that was split off is asked for nothing */
+	/* a group that is split off does not owe what the other one owes */
 	SPLIT_LOST,
+	/* what is queued stays behind when a group is split off */
+	QUEUE_LEFT,
 	/* what is sent again ends with the first piece */
 	FORCE_SHORT,
 	/* a group that goes keeps its turn */
@@ -73,6 +77,10 @@ enum fault {
 	MARK_PASSED,
 	/* two groups merge by their versions alone */
 	MERGE_BY_VERSION,
+	/* also when one was told something under other policies */
+	MERGE_FOREIGN,
+	/* a group that is split off starts with the version of a new one */
+	SPLIT_AS_NEW,
 };
 
 /* ---- the states seen, each a number, with the way that led there ---- */
@@ -166,6 +174,7 @@ static void walk_put(uint64_t *key, const struct bgp_walk *walk)
 {
 	put(key, walk->state, 2);
 	put(key, walk->told, 1);
+	put(key, walk->foreign, 1);
 	put(key, walk->force, 1);
 	put(key, walk->moved, 1);
 	put(key, walk->marked, 1);
@@ -174,11 +183,12 @@ static void walk_put(uint64_t *key, const struct bgp_walk *walk)
 
 static void walk_take(uint64_t *key, struct bgp_walk *walk)
 {
-	bgp_walk_init(walk, false);
+	bgp_walk_init(walk);
 	walk->wrapped = take(key, 1);
 	walk->marked = take(key, 1);
 	walk->moved = take(key, 1);
 	walk->force = take(key, 1);
+	walk->foreign = take(key, 1);
 	walk->told = take(key, 1);
 	walk->state = take(key, 2);
 }
@@ -415,29 +425,9 @@ static void check_rest(struct world *w)
 	}
 }
 
-/* one event of the walk, and what it says is to be done */
-static void step(struct world *w, enum bgp_walk_event event)
+/* what is to be done behind an event of the walk. walked: it was a piece */
+static void apply(struct world *w, unsigned int todo, bool walked)
 {
-	const struct bgp_walk before = w->walk;
-	const bool asks = event <= BGP_WALK_MOVED;
-	const bool walked = event >= BGP_WALK_PIECE && event <= BGP_WALK_ROUND;
-	unsigned int todo;
-
-	if (w->fault == NO_ROUND && event == BGP_WALK_END)
-		w->walk.marked = false;
-	if ((w->fault == REQUEST_LOST && asks && before.state == BGP_WALK_OPEN) ||
-	    (w->fault == SPLIT_LOST && event == BGP_WALK_MOVED))
-		return;
-	todo = bgp_walk_step(&w->walk, event);
-	if (w->fault == SENT_BACK && asks && before.state == BGP_WALK_OPEN) {
-		w->walk.moved = w->walk.marked = w->walk.wrapped = false;
-		todo = BGP_WALK_DO_REWIND;
-	}
-	if (w->fault == TURN_KEPT)
-		UNSET_FLAG(todo, BGP_WALK_DO_LEAVE);
-	if (w->fault == FORCE_SHORT && event == BGP_WALK_PIECE)
-		w->walk.force = false;
-
 	if (CHECK_FLAG(todo, BGP_WALK_INVALID))
 		breaks(w, "an event that can come is refused");
 	if (CHECK_FLAG(todo, BGP_WALK_DO_TIMER_STOP)) {
@@ -481,6 +471,63 @@ static void step(struct world *w, enum bgp_walk_event event)
 		breaks(w, "a timer or a turn that is not of the state");
 }
 
+static void step(struct world *w, enum bgp_walk_event event)
+{
+	const struct bgp_walk before = w->walk;
+	const bool asks = event < BGP_WALK_MOVED;
+	unsigned int todo;
+
+	if (w->fault == NO_ROUND && event == BGP_WALK_END)
+		w->walk.marked = false;
+	if (w->fault == REQUEST_LOST && asks && before.state == BGP_WALK_OPEN)
+		return;
+	todo = bgp_walk_step(&w->walk, event);
+	if (w->fault == SENT_BACK && asks && before.state == BGP_WALK_OPEN) {
+		w->walk.moved = w->walk.marked = w->walk.wrapped = false;
+		todo = BGP_WALK_DO_REWIND;
+	}
+	if (w->fault == TURN_KEPT)
+		UNSET_FLAG(todo, BGP_WALK_DO_LEAVE);
+	if (w->fault == FORCE_SHORT && event == BGP_WALK_PIECE)
+		w->walk.force = false;
+	apply(w, todo, event >= BGP_WALK_PIECE && event <= BGP_WALK_ROUND);
+}
+
+/*
+ * The world goes on as that of a group split off this one, as
+ * update_subgroup_split_peer() does it: what was sent and a queued withdrawal
+ * are copied, a queued route is announced again, as it is now.
+ */
+static void split(struct world *w)
+{
+	const struct bgp_walk from = w->walk;
+	unsigned int todo;
+
+	w->timer = w->turn = false;
+	w->place = w->mark = 0;
+	todo = bgp_walk_split(&w->walk, &from);
+	if (w->fault == SPLIT_LOST) {
+		bgp_walk_init(&w->walk);
+		todo = 0;
+	}
+	for (size_t i = 0; i < DESTS; i++) {
+		struct dest *d = &w->dests[i];
+		const bool force = w->walk.force;
+
+		if (d->queued && d->queue.route) {
+			d->queued = false;
+			/* a repeat is repeated */
+			w->walk.force = same(d->queue, d->sent);
+			if (w->fault != QUEUE_LEFT)
+				send_value(w, d, d->want);
+			w->walk.force = force;
+		}
+		if (bgp_walk_owes(&from))
+			d->unseen = d->there;
+	}
+	apply(w, todo, false);
+}
+
 static void ask(struct world *w, enum bgp_walk_event event)
 {
 	for (size_t i = 0; i < DESTS; i++) {
@@ -514,7 +561,8 @@ enum what {
 	/* the policies are others, and then the table is asked for */
 	POLICY_PERMITS,
 	POLICY_DENIES,
-	/* the group is split off: what was queued stays behind, a withdrawal comes along */
+	/* it comes to another update group, and who moves it sees to the rest */
+	MOVED,
 	SPLIT,
 	TIMER,
 	GROUP_GOES,
@@ -525,9 +573,15 @@ static const char *event_name(uint8_t event, char *buf, size_t len)
 {
 	static const char *const by_dest[] = { "comes", "changes", "goes", "is written" };
 	static const char *const others[] = {
-		"asked",	  "asked for all again", "asked behind a timer",
-		"policy permits", "policy denies",	 "split off",
-		"timer",	  "group goes",
+		"asked",
+		"asked for all again",
+		"asked behind a timer",
+		"policy permits",
+		"policy denies",
+		"moved",
+		"split off",
+		"timer",
+		"group goes",
 	};
 
 	if (event < TURN)
@@ -598,18 +652,17 @@ static bool world_event(struct world *w, uint8_t event)
 			break;
 		case POLICY_PERMITS:
 		case POLICY_DENIES:
-		case SPLIT:
-			if (event == SPLIT)
-				w->walk.told = true;
-			else
-				w->permit = event == POLICY_PERMITS;
-			for (size_t i = 0; i < DESTS; i++) {
-				if (event == SPLIT && w->dests[i].queue.route)
-					w->dests[i].queued = false;
+			w->permit = event == POLICY_PERMITS;
+			for (size_t i = 0; i < DESTS; i++)
 				if (w->dests[i].there)
 					renew(w, &w->dests[i]);
-			}
-			ask(w, event == SPLIT ? BGP_WALK_MOVED : BGP_WALK_ASK);
+			ask(w, BGP_WALK_ASK);
+			break;
+		case MOVED:
+			step(w, BGP_WALK_MOVED);
+			break;
+		case SPLIT:
+			split(w);
 			break;
 		case TIMER:
 			if (!w->timer)
@@ -622,7 +675,7 @@ static bool world_event(struct world *w, uint8_t event)
 			if (w->timer || w->turn || bgp_walk_owes(&w->walk))
 				breaks(w, "a group that goes leaves something behind");
 			/* the next one starts with nothing */
-			bgp_walk_init(&w->walk, false);
+			bgp_walk_init(&w->walk);
 			for (size_t i = 0; i < DESTS; i++) {
 				w->dests[i].queued = false;
 				w->dests[i].sent = (struct value){};
@@ -714,7 +767,7 @@ static const char *one_group(enum fault fault, bool loud, uint32_t *states)
 	struct world w = { .fault = fault, .permit = true };
 	const char *broken = NULL;
 
-	bgp_walk_init(&w.walk, false);
+	bgp_walk_init(&w.walk);
 	seen_add(&seen, world_key(&w), 0, 0);
 	for (uint32_t at = 0; at < seen.count && !broken; at++) {
 		struct world here;
@@ -746,7 +799,7 @@ static const char *one_group(enum fault fault, bool loud, uint32_t *states)
 	return broken;
 }
 
-/* ---- two groups with the same policies ---- */
+/* ---- two groups of one update group ---- */
 
 /* what a group has of a destination */
 enum route {
@@ -860,10 +913,8 @@ static const struct bgp_walk_table pair_table = {
 	.spent = pair_spent,
 };
 
-static void pair_step(struct pair *p, struct pair_side *side, enum bgp_walk_event event)
+static void pair_apply(struct pair *p, struct pair_side *side, unsigned int todo)
 {
-	unsigned int todo = bgp_walk_step(&side->walk, event);
-
 	if (CHECK_FLAG(todo, BGP_WALK_DO_MARK))
 		side->mark = side->place;
 	if (CHECK_FLAG(todo, BGP_WALK_DO_REWIND))
@@ -876,6 +927,11 @@ static void pair_step(struct pair *p, struct pair_side *side, enum bgp_walk_even
 		side->place = 0;
 }
 
+static void pair_step(struct pair *p, struct pair_side *side, enum bgp_walk_event event)
+{
+	pair_apply(p, side, bgp_walk_step(&side->walk, event));
+}
+
 enum pair_what {
 	PAIR_CHANGES,
 	PAIR_GOES = PAIR_CHANGES + DESTS,
@@ -884,7 +940,10 @@ enum pair_what {
 	PAIR_TURN = 0,
 	PAIR_ASKED = PAIR_TURN + DESTS,
 	PAIR_TIMER,
+	/* the group is another one, split off a group that had other policies */
 	PAIR_SPLIT,
+	/* it comes from another update group */
+	PAIR_MOVED,
 	PAIR_NEW,
 	PAIR_SIDE_EVENTS,
 	PAIR_EVENTS = PAIR_SIDES + 2 * PAIR_SIDE_EVENTS,
@@ -892,7 +951,7 @@ enum pair_what {
 
 static const char *pair_name(uint8_t event, char *buf, size_t len)
 {
-	static const char *const others[] = { "asked", "timer", "split off", "new" };
+	static const char *const others[] = { "asked", "timer", "split off", "moved", "new" };
 
 	if (event < PAIR_SIDES) {
 		snprintfrr(buf, len, "%u %s", event % DESTS,
@@ -912,6 +971,7 @@ static const char *pair_name(uint8_t event, char *buf, size_t len)
 static bool pair_event(struct pair *p, uint8_t event)
 {
 	struct pair_side *side;
+	struct bgp_walk from;
 	uint8_t i = event % DESTS;
 
 	if (event < PAIR_SIDES) {
@@ -944,11 +1004,19 @@ static bool pair_event(struct pair *p, uint8_t event)
 		pair_step(p, side, BGP_WALK_TIMER);
 		return true;
 	case PAIR_SPLIT:
+	case PAIR_MOVED:
 		for (i = 0; i < DESTS; i++)
 			if (side->has[i] == HAS_NOW)
 				side->has[i] = HAS_OLD;
-		side->walk.told = true;
-		pair_step(p, side, BGP_WALK_MOVED);
+		if (event == PAIR_MOVED) {
+			pair_step(p, side, BGP_WALK_MOVED);
+			return true;
+		}
+		from = side->walk;
+		side->place = side->mark = 0;
+		if (p->fault == SPLIT_AS_NEW)
+			side->version = 0;
+		pair_apply(p, side, bgp_walk_split(&side->walk, &from));
 		return true;
 	case PAIR_NEW:
 		pair_step(p, side, BGP_WALK_STOP);
@@ -966,18 +1034,27 @@ static bool pair_event(struct pair *p, uint8_t event)
 	}
 }
 
-/* what update_subgroup_can_merge_into() asks, and whether it was right */
+static bool pair_merges(const struct pair *p, const struct pair_side *side)
+{
+	if (p->fault == MERGE_BY_VERSION)
+		return true;
+	if (p->fault == MERGE_FOREIGN)
+		return !bgp_walk_owes(&side->walk);
+	return bgp_walk_merges(&side->walk);
+}
+
+/* what update_subgroup_find() and update_subgroup_can_merge_into() ask, and whether it was right */
 static void pair_check(struct pair *p)
 {
 	const struct pair_side *a = &p->sides[0], *b = &p->sides[1];
 
 	for (size_t s = 0; s < 2; s++)
 		for (size_t i = 0; i < DESTS; i++)
-			if (!p->sides[s].version && !p->sides[s].walk.told && p->sides[s].has[i])
-				p->broken = "a group of version 0 was told something";
+			if (!p->sides[s].version && !p->sides[s].walk.foreign && p->sides[s].has[i])
+				p->broken = "a group that was told something takes a receiver";
 	if (a->version != b->version)
 		return;
-	if (p->fault != MERGE_BY_VERSION && (bgp_walk_owes(&a->walk) || bgp_walk_owes(&b->walk)))
+	if (!pair_merges(p, a) || !pair_merges(p, b))
 		return;
 	for (size_t i = 0; i < DESTS; i++)
 		if (a->has[i] != b->has[i])
@@ -1090,9 +1167,10 @@ static bool every_sequence(bool to_head)
 
 static void test_named(void)
 {
-	struct bgp_walk walk;
+	struct bgp_walk walk, part;
+	unsigned int todo;
 
-	bgp_walk_init(&walk, false);
+	bgp_walk_init(&walk);
 	result("a new group owes nothing before it is asked", !bgp_walk_owes(&walk));
 	bgp_walk_step(&walk, BGP_WALK_ASK_LATER);
 	result("a new group leaves an announcement to its walk and takes a withdrawal",
@@ -1112,12 +1190,30 @@ static void test_named(void)
 	result("the mark is", bgp_walk_step(&walk, BGP_WALK_ROUND) == BGP_WALK_DO_FINISH &&
 				      !bgp_walk_owes(&walk) && !walk.force);
 	bgp_walk_step(&walk, BGP_WALK_MOVED);
-	result("a group that comes under other policies owes the table and takes every change",
-	       bgp_walk_owes(&walk) && bgp_walk_takes_change(&walk, false));
-	bgp_walk_init(&walk, true);
+	result("a group that comes under other policies owes nothing by that and does not merge",
+	       !bgp_walk_owes(&walk) && !bgp_walk_merges(&walk));
+	bgp_walk_step(&walk, BGP_WALK_ASK);
 	bgp_walk_step(&walk, BGP_WALK_MOVED);
-	result("so does a group that was split off",
-	       bgp_walk_owes(&walk) && bgp_walk_takes_change(&walk, false));
+	bgp_walk_step(&walk, BGP_WALK_END);
+	result("nor behind a walk that was asked for before",
+	       !bgp_walk_owes(&walk) && !bgp_walk_merges(&walk));
+	bgp_walk_step(&walk, BGP_WALK_ASK);
+	bgp_walk_step(&walk, BGP_WALK_END);
+	result("but behind one that is asked for then", bgp_walk_merges(&walk));
+
+	todo = bgp_walk_split(&part, &walk);
+	result("a group split off one that owes nothing owes nothing and does not merge",
+	       !todo && !bgp_walk_owes(&part) && !bgp_walk_merges(&part));
+	bgp_walk_step(&walk, BGP_WALK_ASK_LATER);
+	todo = bgp_walk_split(&part, &walk);
+	result("one split off a group that waits has a timer of its own and takes every change",
+	       todo == BGP_WALK_DO_TIMER_START && bgp_walk_owes(&part) &&
+		       bgp_walk_takes_change(&part, false));
+	bgp_walk_step(&walk, BGP_WALK_ASK_FORCE);
+	bgp_walk_step(&walk, BGP_WALK_PIECE);
+	todo = bgp_walk_split(&part, &walk);
+	result("one split off in a refresh has the whole refresh before it",
+	       todo == (BGP_WALK_DO_REWIND | BGP_WALK_DO_JOIN) && part.force);
 }
 
 static void test_fault(const char *name, enum fault fault, const char *promise)
@@ -1153,7 +1249,9 @@ int main(void)
 	test_fault("a change that is left to an open walk is seen", CHANGE_LEFT,
 		   "the group has not what the table says");
 	test_fault("a walk of a copy is seen", SNAPSHOT, "an older value behind a newer one");
-	test_fault("a group that was split off and never asked for is seen", SPLIT_LOST,
+	test_fault("a group that is split off and owes nothing is seen", SPLIT_LOST,
+		   "a destination was not visited");
+	test_fault("a queue that stays behind a split is seen", QUEUE_LEFT,
 		   "the group has not what the table says");
 	test_fault("a refresh that ends with its first piece is seen", FORCE_SHORT,
 		   "a destination was not sent again");
@@ -1166,6 +1264,13 @@ int main(void)
 	broken = two_groups(MERGE_BY_VERSION, false, &states);
 	result("a merge by the versions alone is seen",
 	       broken && !strcmp(broken, "two groups with other routes merge"));
+
+	broken = two_groups(MERGE_FOREIGN, false, &states);
+	result("a merge of what was told under other policies is seen",
+	       broken && !strcmp(broken, "two groups with other routes merge"));
+	broken = two_groups(SPLIT_AS_NEW, false, &states);
+	result("a receiver that comes to a group split off as to a new one is seen",
+	       broken && !strcmp(broken, "a group that was told something takes a receiver"));
 
 	result("three walks take turns", every_sequence(false));
 	result("a walk that stays first is seen", !every_sequence(true));
