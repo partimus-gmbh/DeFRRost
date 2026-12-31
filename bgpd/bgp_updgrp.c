@@ -1534,10 +1534,9 @@ void update_group_retry_merges(struct bgp *bgp)
  * routes) from one subgroup to another. It assumes that the adj out
  * of the target subgroup is empty.
  *
- * What was sent is copied, and so is a withdrawal that waits to be sent:
- * the refresh of dest walks the selected paths and cannot find a prefix
- * that has none any more. A pending announcement is not copied, the
- * refresh makes it again.
+ * What was sent is copied, and so is a withdrawal that waits to be sent. An
+ * announcement that waits is made again for the target
+ * (update_subgroup_take_announcements()): its policies can be others.
  */
 static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 					 struct update_subgroup *dest)
@@ -1566,6 +1565,33 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 	}
 
 	dest->scount = source->scount;
+}
+
+/*
+ * The routes that source has not announced yet are announced to dest, which has
+ * its neighbor already: as the policies of dest have them, or withdrawn where
+ * these refuse one. Each goes out, also one that repeats what was sent: source
+ * was asked for it.
+ *
+ * While source waits for the end of its coalesce time it has queued nothing, the
+ * whole table is still to come: dest waits for its own.
+ */
+static void update_subgroup_take_announcements(struct update_subgroup *dest,
+					       struct update_subgroup *source)
+{
+	bool forced = CHECK_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+	struct bgp_adj_out *aout;
+
+	SET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+	SUBGRP_FOREACH_ADJ (source, aout)
+		if (aout->adv && aout->adv->baa)
+			subgroup_process_announce_selected(dest, aout->adv->pathi, aout->dest,
+							   SUBGRP_AFI(dest), SUBGRP_SAFI(dest),
+							   aout->addpath_tx_id);
+	COND_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES, forced);
+
+	if (event_is_scheduled(source->t_coalesce))
+		subgroup_announce_all(dest);
 }
 
 /*
@@ -1608,7 +1634,9 @@ static int update_group_walkcb(struct hash_bucket *bucket, void *arg)
  * update_subgroup_split_peer
  *
  * Ensure that the given peer is in a subgroup of its own in the
- * specified update group.
+ * specified update group. What its subgroup has queued and not sent yet, or
+ * not even queued, goes with the peer: the caller owes it no announcement of
+ * the table for that.
  */
 void update_subgroup_split_peer(struct peer_af *paf,
 				struct update_group *updgrp)
@@ -1691,17 +1719,19 @@ void update_subgroup_split_peer(struct peer_af *paf,
 	SUBGRP_INCR_STAT(paf->subgroup, split_events);
 
 	/*
-	 * Since queued advs were left behind, this new subgroup needs a
-	 * refresh.
+	 * What was sent is not what the other subgroups of the update group
+	 * have sent: no merge before a refresh.
 	 */
 	update_subgroup_set_needs_refresh(subgrp, 1);
 
 	/*
-	 * Remove peer from old subgroup, and add it to the new one.
+	 * Move the peer. The old subgroup has others left, and its queue until
+	 * the merge check, which can end it.
 	 */
-	update_subgroup_remove_peer(paf->subgroup, paf);
-
+	update_subgroup_remove_peer_internal(old_subgrp, paf);
 	update_subgroup_add_peer(subgrp, paf, 1);
+	update_subgroup_take_announcements(subgrp, old_subgrp);
+	update_subgroup_check_merge(old_subgrp, "removed peer from subgroup");
 
 	/* the withdrawals carried over go out at the peer's next write */
 	if (bgp_adv_fifo_count(&subgrp->sync->withdraw))
