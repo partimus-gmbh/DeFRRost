@@ -320,6 +320,32 @@ def test_next_hop_self_to_an_internal_neighbor(gears, family):
     expect(partial(gets, r1, family, 3, family.r3))
 
 
+def test_several_paths_in_the_other_family(gears, family):
+    """r3 gets all paths of the other family, on its session of its own. There the show
+    says at each path who gets it. In this family it says it once for the network, as
+    before: each family is shown by its own setting."""
+    r2, r3 = gears["r2"], gears["r3"]
+    (other,) = [one for one in FAMILIES if one is not family]
+
+    def at_the_path():
+        shown = entry(r2, other, 2)
+        told = [other.r3 in path.get("advertisedTo", {}) for path in shown["paths"]]
+        return None if told == [True] and "advertisedTo" not in shown else shown
+
+    put(r2, other, other.r3, "addpath", {"send": "all"})
+    try:
+        expect(at_the_path, count=90)
+        text = r2.vtysh_cmd("show bgp %s %s" % (other.safi, other.prefix(2)))
+        assert "Not advertised to any peer" not in text, text
+        assert other.r3 in text.split("Advertised to:")[1].splitlines()[0], text
+        assert sent(r2, family, 2, family.r3) is None
+        assert withheld(r2, family, 1, family.r3) is None
+    finally:
+        put(r2, other, other.r3, "addpath")
+    expect(partial(sent, r2, other, 2, other.r3), count=90)
+    assert gets(r3, family, 2, family.r2) is None
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
