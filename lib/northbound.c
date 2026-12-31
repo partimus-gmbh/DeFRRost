@@ -2364,7 +2364,7 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 	}
 
 	/* every commit of a daemon and of mgmtd passes here or below */
-	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
+	if (yang_dnode_bad_quotes(candidate->dnode, errmsg, errmsg_len))
 		return NB_ERR_VALIDATION;
 
 	return NB_OK;
@@ -2393,7 +2393,7 @@ int nb_candidate_validate_yang_asked(struct nb_config *candidate, char *errmsg, 
 		return NB_ERR_VALIDATION;
 	}
 #endif
-	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
+	if (yang_dnode_bad_quotes(candidate->dnode, errmsg, errmsg_len))
 		return NB_ERR_VALIDATION;
 	return NB_OK;
 }

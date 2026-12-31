@@ -154,6 +154,10 @@ included.
 A leaf-list takes ``[a b]`` to replace all of its values in that order, a
 single value adds one.
 
+No path can name a value with both ``'`` and ``"``: a commit that brings one
+into a leaf-list is refused, from a file and from another client too. A list key
+cannot hold either of them.
+
 .. _md-cli-words:
 
 Communities, route targets and route distinguishers

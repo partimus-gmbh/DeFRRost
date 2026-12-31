@@ -1025,11 +1025,13 @@ bool yang_is_last_list_dnode(const struct lyd_node *dnode);
 bool yang_is_last_level_dnode(const struct lyd_node *dnode);
 
 /*
- * Whether a list of tree (the root and its siblings, with all below them)
- * has a key that holds a quote, which ends a path built from the key by a
- * format string. errmsg names the list and the key.
+ * Whether tree (the root and its siblings, with all below them) holds a node
+ * whose path its quotes break: a list with a key that holds a quote, which
+ * ends a path built from the key by a format string, or a value of a leaf-list
+ * with both a single and a double quote, for which there is no path at all
+ * (lyd_path() gives NULL). errmsg names the node and the value.
  */
-extern bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
+extern bool yang_dnode_bad_quotes(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
 
 /* Create a YANG predicate string based on the keys */
 extern int yang_get_key_preds(char *s, const struct lysc_node *snode,

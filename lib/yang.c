@@ -1945,10 +1945,11 @@ int yang_get_key_preds(char *s, const struct lysc_node *snode, const struct yang
 	return i;
 }
 
-bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
+bool yang_dnode_bad_quotes(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *root, *node, *key;
 	char path[XPATH_MAXLEN];
+	const char *value;
 
 	if (!tree)
 		return false;
@@ -1957,8 +1958,7 @@ bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t err
 			if (node->schema && node->schema->nodetype == LYS_LIST)
 				for (key = lyd_child(node); key && lysc_is_key(key->schema);
 				     key = key->next) {
-					const char *value = lyd_get_value(key);
-
+					value = lyd_get_value(key);
 					if (!value || !strpbrk(value, "'\""))
 						continue;
 					lysc_path(node->schema, LYSC_PATH_DATA, path, sizeof(path));
@@ -1967,6 +1967,16 @@ bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t err
 						   path, key->schema->name, value);
 					return true;
 				}
+			if (node->schema && node->schema->nodetype == LYS_LEAFLIST) {
+				value = lyd_get_value(node);
+				if (value && strchr(value, '\'') && strchr(value, '"')) {
+					lysc_path(node->schema, LYSC_PATH_DATA, path, sizeof(path));
+					snprintfrr(errmsg, errmsg_len,
+						   "%s: value %s, a value of a leaf-list cannot hold both quotes (' and \")",
+						   path, value);
+					return true;
+				}
+			}
 			LYD_TREE_DFS_END(root, node);
 		}
 	}
