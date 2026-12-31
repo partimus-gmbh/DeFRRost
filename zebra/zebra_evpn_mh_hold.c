@@ -95,11 +95,10 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	bool held, left;
 
 	hold->old |= facts->earlier;
-	if (!hold->found) {
-		hold->early |= !node->wait;
-		/* one that is gone again by then had time for a host too */
-		hold->link_before |= hold->early && facts->carrier;
-	}
+	/* the row comes behind the first look. A link that is gone again by then had time for a host */
+	if (!hold->read)
+		hold->link_before |= facts->carrier;
+	hold->read |= node->wait && facts->looked;
 
 	if (!node->wait || (serves && !facts->looked))
 		return wish;

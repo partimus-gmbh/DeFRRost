@@ -179,9 +179,9 @@ struct zevpn_hold {
 	 * nodes served is as open as what this one served alone
 	 */
 	bool open;
-	/* the segment was at its port before the configuration was read */
-	bool early;
-	/* and the port had a link then, or until it was known what it was found in */
+	/* the rows of its links were read behind the configuration: from there on it can be held */
+	bool read;
+	/* and the port had a link before that */
 	bool link_before;
 };
 

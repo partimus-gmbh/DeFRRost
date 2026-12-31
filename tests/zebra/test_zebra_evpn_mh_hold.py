@@ -70,7 +70,7 @@ CASES = [
     "fault: an uplink that is none any more begins a wait",
     "fault: a link that was there before is not told",
     "fault: a restart tells of a link as a boot does",
-    "fault: a port that comes later is told of",
+    "fault: a link that comes in the hold is told of",
     "fault: a port without a link is told of",
     "fault: a link that was there before moves the hold",
 ]
