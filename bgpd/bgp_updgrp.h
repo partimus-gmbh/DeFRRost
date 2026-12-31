@@ -14,6 +14,8 @@
 
 #include "bgp_advertise.h"
 #include "bgp_route.h"
+#include "bgp_rib_key.h"
+#include "bgp_updgrp_walk.h"
 
 /*
  * The following three heuristic constants determine how long advertisement to
@@ -168,6 +170,13 @@ struct update_group {
  */
 #define UPDGRP_INCR_STAT(subgrp, stat) UPDGRP_INCR_STAT_BY(subgrp, stat, 1)
 
+/* A destination of the tables of a family (bgp_family_tables_walk()), by value. */
+struct subgroup_walk_place {
+	/* of labeled unicast 1 is the RIB of its own, behind the one of unicast */
+	uint8_t rib;
+	struct bgp_rib_key key;
+};
+
 struct update_subgroup {
 	/* back pointer to the parent update group */
 	struct update_group *update_group;
@@ -213,6 +222,17 @@ struct update_subgroup {
 	/* announcement attribute hash */
 	struct hash *hash;
 
+	/*
+	 * The walk of the table for the subgroup, and the destinations it was
+	 * at last and has its mark at. Only bgp_updgrp_adv.c moves them.
+	 */
+	struct bgp_walk walk;
+	struct subgroup_walk_place walk_place;
+	struct subgroup_walk_place walk_mark;
+	/* what a piece announced is written behind it, whatever the MRAI */
+	bool walk_writes;
+
+	/* the timer of a walk that waits, and its time: once, then 0 */
 	struct event *t_coalesce;
 	uint32_t v_coalesce;
 
@@ -253,9 +273,9 @@ struct update_subgroup {
 
 	uint16_t sflags;
 /*
- * What is announced goes out also where it repeats what was sent. Only while a
- * walk runs that was asked for that: who asks is noted at the neighbor
- * (peer_af->announce_all), which can leave the subgroup before the walk.
+ * What is announced goes out also where it repeats what was sent. Only inside a
+ * piece of a walk that was asked for that (bgp_walk.force): who asks is noted at
+ * the neighbor (peer_af->announce_all), which can leave the subgroup before.
  */
 #define SUBGRP_STATUS_FORCE_UPDATES (1 << 1)
 
@@ -273,8 +293,7 @@ struct update_subgroup {
 	struct attr *default_originate_attr;
 
 	uint16_t flags;
-#define SUBGRP_FLAG_NEEDS_REFRESH (1 << 0)
-#define SUBGRP_FLAG_MERGE_WAITS_BESTPATH (1 << 1)
+#define SUBGRP_FLAG_MERGE_WAITS_BESTPATH (1 << 0)
 };
 
 /*
@@ -461,6 +480,7 @@ extern void update_group_show_packet_queue(struct bgp *bgp, afi_t afi,
 					   safi_t safi, struct vty *vty,
 					   uint64_t id);
 extern void subgroup_announce_route(struct update_subgroup *subgrp, bool all_routes);
+extern void subgroup_announce_route_now(struct update_subgroup *subgrp, bool all_routes);
 extern void subgroup_announce_dest(struct update_subgroup *subgrp, struct bgp_dest *dest);
 extern void subgroup_announce_all(struct update_subgroup *subgrp);
 
@@ -493,7 +513,11 @@ extern bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 extern void bgp_adj_out_unset_subgroup(struct bgp_dest *dest,
 				       struct update_subgroup *subgrp,
 				       uint32_t addpath_tx_id);
-void subgroup_announce_table(struct update_subgroup *subgrp);
+extern void subgroup_walk_moved(struct update_subgroup *subgrp);
+extern void subgroup_walk_split(struct update_subgroup *subgrp, const struct update_subgroup *from);
+extern void subgroup_walk_now(struct update_subgroup *subgrp);
+extern void subgroup_walk_stop(struct update_subgroup *subgrp);
+extern void bgp_walks_turn(struct event *event);
 extern void subgroup_trigger_write(struct update_subgroup *subgrp);
 
 extern int update_group_clear_update_dbg(struct update_group *updgrp,
@@ -570,30 +594,6 @@ static inline void update_group_remove_peer_afs(struct peer *peer)
 			update_subgroup_remove_peer(PAF_SUBGRP(paf), paf);
 		}
 	}
-}
-
-/*
- * update_subgroup_needs_refresh
- */
-static inline int
-update_subgroup_needs_refresh(const struct update_subgroup *subgrp)
-{
-	if (CHECK_FLAG(subgrp->flags, SUBGRP_FLAG_NEEDS_REFRESH))
-		return 1;
-	else
-		return 0;
-}
-
-/*
- * update_subgroup_set_needs_refresh
- */
-static inline void
-update_subgroup_set_needs_refresh(struct update_subgroup *subgrp, int value)
-{
-	if (value)
-		SET_FLAG(subgrp->flags, SUBGRP_FLAG_NEEDS_REFRESH);
-	else
-		UNSET_FLAG(subgrp->flags, SUBGRP_FLAG_NEEDS_REFRESH);
 }
 
 static inline struct update_subgroup *peer_subgroup(struct peer *peer,

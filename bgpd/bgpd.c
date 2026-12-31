@@ -9318,6 +9318,7 @@ void bgp_master_init(struct event_loop *master, const int buffer_size,
 
 	zebra_announce_init(&bm->zebra_announce_head);
 	zebra_announce_init(&bm->zebra_announce_early_head);
+	bgp_walk_turns_init(&bm->walk_turns);
 	bm->bgp = list_new();
 	bm->listen_sockets = list_new();
 	bm->port = BGP_PORT_DEFAULT;
@@ -9640,6 +9641,7 @@ void bgp_terminate(void)
 	event_cancel(&bm->t_bgp_sync_label_manager);
 	event_cancel(&bm->t_bgp_zebra_route);
 	event_cancel(&bm->t_vpn_leak_due);
+	event_cancel(&bm->t_walks);
 
 	bgp_mac_finish();
 }

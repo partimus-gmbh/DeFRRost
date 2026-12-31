@@ -420,14 +420,14 @@ static bool bgp_updates_held(const struct peer *peer, afi_t afi, safi_t safi)
 }
 
 /*
- * Whether all routes of the family are out, with no packet left. While the
- * coalesce timer of the subgroup runs, or the whole table is still to be
- * announced to it, its routes are not there yet. That announcement asks again,
- * also when it finds nothing to send.
+ * Whether all routes of the family are out, with no packet left. While a walk
+ * of the table is owed to the subgroup, or still to be asked for, its routes are
+ * not there yet. The end of the walk asks again, also when it found nothing to
+ * send.
  */
 static bool bgp_routes_out(struct peer_af *paf)
 {
-	return !event_is_scheduled(PAF_SUBGRP(paf)->t_coalesce) &&
+	return !bgp_walk_owes(&PAF_SUBGRP(paf)->walk) &&
 	       !event_is_scheduled(paf->t_announce_route) &&
 	       paf->peer->afc_nego[paf->afi][paf->safi] && paf->peer->synctime &&
 	       advertise_list_is_empty(PAF_SUBGRP(paf));
@@ -443,6 +443,17 @@ static bool bgp_eor_due(struct peer_af *paf)
 	return bgp_routes_out(paf) &&
 	       !CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_SEND) &&
 	       BGP_SEND_EOR(peer->bgp, afi, safi);
+}
+
+/*
+ * Whether EoRR goes once no packet is left: BoRR went out, and the table that was
+ * asked for again is walked to its end.
+ */
+static bool bgp_eorr_due(const struct peer_af *paf)
+{
+	return CHECK_FLAG(paf->peer->af_sflags[paf->afi][paf->safi], PEER_STATUS_BORR_SEND) &&
+	       !event_is_scheduled(paf->t_announce_route) &&
+	       !bgp_walk_owes(&PAF_SUBGRP(paf)->walk);
 }
 
 /*
@@ -486,8 +497,8 @@ static void bgp_write_proceed_actions(struct peer_connection *connection)
 			return;
 		}
 
-		/* No packets to send, see if EOR is pending */
-		if (bgp_eor_due(paf)) {
+		/* No packets to send, see if EOR or EoRR is pending */
+		if (bgp_eor_due(paf) || bgp_eorr_due(paf)) {
 			BGP_TIMER_ON(connection->t_generate_updgrp_packets,
 				     bgp_generate_updgrp_packets, 0);
 			return;
@@ -606,40 +617,25 @@ void bgp_generate_updgrp_packets(struct event *event)
 			 * If we still don't have a packet to send to the peer,
 			 * then try to find out out if we have to send eor or
 			 * if not, skip to the next AFI, SAFI. Don't send the
-			 * EOR prematurely; if the subgroup's coalesce timer is
-			 * running, the adjacency-out structure is not created
+			 * EOR prematurely; while the subgroup is owed the
+			 * table, the adjacency-out structure is not complete
 			 * yet.
 			 */
 			if (!next_pkt || !next_pkt->buffer) {
-				if (!event_is_scheduled(paf->t_announce_route)) {
-					/* If route-refresh BoRR message was
-					 * already sent and we are done with
-					 * re-announcing tables for a decent
-					 * afi/safi, we ready to send
-					 * EoRR request.
-					 */
-					if (CHECK_FLAG(
-						    peer->af_sflags[afi][safi],
-						    PEER_STATUS_BORR_SEND)) {
-						bgp_route_refresh_send(connection, afi, safi, 0, 0,
-								       0, BGP_ROUTE_REFRESH_EORR);
+				/*
+				 * BoRR was sent and the table is announced
+				 * again: EoRR.
+				 */
+				if (bgp_eorr_due(paf)) {
+					bgp_route_refresh_send(connection, afi, safi, 0, 0, 0,
+							       BGP_ROUTE_REFRESH_EORR);
+					SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EORR_SEND);
+					UNSET_FLAG(peer->af_sflags[afi][safi],
+						   PEER_STATUS_BORR_SEND);
 
-						SET_FLAG(peer->af_sflags[afi]
-									[safi],
-							 PEER_STATUS_EORR_SEND);
-						UNSET_FLAG(
-							peer->af_sflags[afi]
-								       [safi],
-							PEER_STATUS_BORR_SEND);
-
-						if (bgp_debug_neighbor_events(
-							    peer))
-							zlog_debug(
-								"%pBP sending route-refresh (EoRR) for %s/%s",
-								peer,
-								afi2str(afi),
-								safi2str(safi));
-					}
+					if (bgp_debug_neighbor_events(peer))
+						zlog_debug("%pBP sending route-refresh (EoRR) for %s/%s",
+							   peer, afi2str(afi), safi2str(safi));
 				}
 
 				/* rfc4724 says:

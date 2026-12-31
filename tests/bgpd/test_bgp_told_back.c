@@ -37,6 +37,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -96,7 +97,8 @@ static bool announced_again(size_t neighbor)
 
 	event_cancel(&paf->t_announce_route);
 	if (due)
-		subgroup_announce_table(PAF_SUBGRP(paf));
+		subgroup_announce_route(PAF_SUBGRP(paf), false);
+	walks_end();
 	return due;
 }
 
@@ -277,8 +279,9 @@ static void start(void)
 		route_make(i);
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		update_group_adjust_peer(paf_of(i));
-		subgroup_announce_table(PAF_SUBGRP(paf_of(i)));
+		subgroup_announce_route(PAF_SUBGRP(paf_of(i)), false);
 	}
+	walks_end();
 }
 
 static bool result(const char *name, bool ok)

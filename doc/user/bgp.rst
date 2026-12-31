@@ -4853,6 +4853,13 @@ Displaying Update Group Information
    the list of routes we have sent to the peers in the update-group and
    packet-queue specifies the list of packets in the queue to be sent.
 
+   A subgroup is sent the whole table in pieces, between which bgpd does its
+   other work. *Table walk* (``tableWalk`` in JSON) says how far that is:
+   *waiting* while a new subgroup waits for more peers, *running* until the last
+   route of the table is queued, *none* when no table is owed to it. A change of
+   a route does not wait for the walk. End-of-RIB, the end of an enhanced route
+   refresh, and the merge of two subgroups do.
+
 .. clicmd:: show bgp update-groups statistics
 
    Display Information about update-group events in FRR.

@@ -42,6 +42,7 @@
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -126,7 +127,7 @@ static struct peer *family_peer(struct bgp *bgp, const char *addr, safi_t safi)
 	return peer;
 }
 
-/* One scan of bgp's conditional advertisement, as its event runs it. */
+/* One scan of bgp's conditional advertisement, as its event runs it, with the walks it asks for. */
 static void scan(struct bgp *bgp)
 {
 	struct event ev = { .master = master, .arg = bgp };
@@ -136,6 +137,7 @@ static void scan(struct bgp *bgp)
 	scanner = bgp->t_condition_check->func;
 	event_cancel(&bgp->t_condition_check);
 	scanner(&ev);
+	walks_end();
 }
 
 /* dest holds an outbound record of subgrp. */

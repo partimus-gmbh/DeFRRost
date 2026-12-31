@@ -55,6 +55,13 @@
  * worry about its wrapping and about filling gaps. While at it, timestamp
  * the creation.
  */
+/* the walk of the table for a subgroup, as the shows say it */
+static const char *const walk_states[] = {
+	[BGP_WALK_NONE] = "none",
+	[BGP_WALK_WAIT] = "waiting",
+	[BGP_WALK_OPEN] = "running",
+};
+
 static void update_group_checkin(struct update_group *updgrp)
 {
 	updgrp->id = ++bm->updgrp_idspace;
@@ -789,10 +796,9 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 					       json_pkt_info);
 			json_object_int_add(json_subgrp, "adjListCount",
 					    subgrp->adj_count);
-			json_object_boolean_add(
-				json_subgrp, "needsRefresh",
-				CHECK_FLAG(subgrp->flags,
-					   SUBGRP_FLAG_NEEDS_REFRESH));
+			json_object_boolean_add(json_subgrp, "needsRefresh", subgrp->walk.foreign);
+			json_object_string_add(json_subgrp, "tableWalk",
+					       walk_states[subgrp->walk.state]);
 		} else {
 			vty_out(vty, "    Join events: %u\n",
 				subgrp->join_events);
@@ -825,11 +831,8 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 			vty_out(vty, "    Advertise list: %s\n",
 				advertise_list_is_empty(subgrp) ? "empty"
 								: "not empty");
-			vty_out(vty, "    Flags: %s\n",
-				CHECK_FLAG(subgrp->flags,
-					   SUBGRP_FLAG_NEEDS_REFRESH)
-					? "R"
-					: "");
+			vty_out(vty, "    Flags: %s\n", subgrp->walk.foreign ? "R" : "");
+			vty_out(vty, "    Table walk: %s\n", walk_states[subgrp->walk.state]);
 			if (peer)
 				vty_out(vty, "    Max packet size: %d\n",
 					peer->max_packet_size);
@@ -1035,7 +1038,7 @@ static void update_subgroup_delete(struct update_subgroup *subgrp)
 		UPDGRP_INCR_STAT(subgrp->update_group, subgrps_deleted);
 
 	event_cancel(&subgrp->t_merge_check);
-	event_cancel(&subgrp->t_coalesce);
+	subgroup_walk_stop(subgrp);
 
 	bpacket_queue_cleanup(SUBGRP_PKTQ(subgrp));
 	subgroup_clear_table(subgrp);
@@ -1223,10 +1226,10 @@ static struct update_subgroup *update_subgroup_find(struct update_group *updgrp,
 			continue;
 
 		/*
-		 * The version number is not meaningful on a subgroup that needs
-		 * a refresh.
+		 * The version number says nothing of a subgroup that was told
+		 * its routes in another update group.
 		 */
-		if (update_subgroup_needs_refresh(subgrp))
+		if (subgrp->walk.foreign)
 			continue;
 
 		break;
@@ -1258,11 +1261,11 @@ static bool update_subgroup_ready_for_merge(struct update_subgroup *subgrp)
 		return false;
 
 	/*
-	 * Don't attempt to merge a subgroup that needs a refresh. For one,
-	 * we can't determine if the adj_out of such a group matches that of
-	 * another group.
+	 * Not while the table is owed to it, or before it was asked for again
+	 * behind a move: the versions say nothing then, the adj_out can be
+	 * another one than that of a subgroup of the same version.
 	 */
-	if (update_subgroup_needs_refresh(subgrp))
+	if (!bgp_walk_merges(&subgrp->walk))
 		return false;
 
 	return true;
@@ -1586,13 +1589,12 @@ static bool update_subgroup_first_waiting(struct update_subgroup *subgrp,
 }
 
 /*
- * The destinations that source has not announced yet are announced to dest, which has
+ * The destinations that wait in the queue of source are announced to dest, which has
  * its neighbor already, as the walk of the table does it: with the policies, the
  * choice of additional paths and the limit of dest. Where source was asked to repeat
  * what was sent, dest repeats it.
  *
- * While source waits for the end of its coalesce time it has queued nothing, the
- * whole table is still to come: dest waits for its own.
+ * What source has not even queued is behind the walk that it owes: dest owes one too.
  */
 static void update_subgroup_take_announcements(struct update_subgroup *dest,
 					       struct update_subgroup *source)
@@ -1609,8 +1611,7 @@ static void update_subgroup_take_announcements(struct update_subgroup *dest,
 	}
 	UNSET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 
-	if (event_is_scheduled(source->t_coalesce))
-		subgroup_announce_all(dest);
+	subgroup_walk_split(dest, source);
 }
 
 /*
@@ -1702,10 +1703,9 @@ void update_subgroup_split_peer(struct peer_af *paf,
 		 * The state of the subgroup (adj_out, advs, packet queue etc)
 		 * is consistent internally, but may not be identical to other
 		 * subgroups in the new update group even if the version number
-		 * matches up. Make sure a full refresh is done before the
-		 * subgroup is merged with another.
+		 * matches up: the table is walked for it before it merges.
 		 */
-		update_subgroup_set_needs_refresh(subgrp, 1);
+		subgroup_walk_moved(subgrp);
 
 		SUBGRP_INCR_STAT(subgrp, updgrp_switch_events);
 		return;
@@ -1737,11 +1737,8 @@ void update_subgroup_split_peer(struct peer_af *paf,
 
 	SUBGRP_INCR_STAT(paf->subgroup, split_events);
 
-	/*
-	 * What was sent is not what the other subgroups of the update group
-	 * have sent: no merge before a refresh.
-	 */
-	update_subgroup_set_needs_refresh(subgrp, 1);
+	/* it has what the old one was told, up to this version */
+	subgrp->version = old_subgrp->version;
 
 	/*
 	 * Move the peer. The old subgroup has others left, and its queue until
@@ -1913,9 +1910,7 @@ void update_group_adjust_peer(struct peer_af *paf)
 		 */
 		if (peer_immediate_announce(peer, paf->afi, paf->safi)) {
 			update_subgroup_split_peer(paf, updgrp);
-			subgrp = paf->subgroup;
-			event_cancel(&subgrp->t_coalesce);
-			subgrp->v_coalesce = 0;
+			subgroup_walk_now(paf->subgroup);
 			return;
 		}
 
@@ -1941,8 +1936,7 @@ void update_group_adjust_peer(struct peer_af *paf)
 	 */
 	if (peer_immediate_announce(peer, paf->afi, paf->safi)) {
 		subgrp = update_subgroup_create(updgrp);
-		event_cancel(&subgrp->t_coalesce);
-		subgrp->v_coalesce = 0;
+		subgroup_walk_now(subgrp);
 	} else {
 		subgrp = update_subgroup_find(updgrp, paf);
 		if (!subgrp)
@@ -2106,7 +2100,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 		frrtrace(3, frr_bgp, upd_peer_af_announce_route, subgrp->update_group->id,
 			 subgrp->id, paf->peer->host);
 
-		subgroup_announce_route(paf->subgroup, all_routes);
+		subgroup_announce_route_now(paf->subgroup, all_routes);
 		return;
 	}
 
@@ -2130,7 +2124,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 	frrtrace(4, frr_bgp, upd_peer_af_announce_route_combined, subgrp->update_group->id,
 		 subgrp->id, paf->peer->host, subgrp->peer_count);
 
-	subgroup_announce_route(subgrp, all_routes);
+	subgroup_announce_route_now(subgrp, all_routes);
 
 	SUBGRP_INCR_STAT_BY(subgrp, peer_refreshes_combined,
 			    subgrp->peer_count - 1);

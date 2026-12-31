@@ -41,6 +41,7 @@
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -248,6 +249,7 @@ static void scan(void)
 	neighbors[0].peer->advmap_table_change = true;
 	event_cancel(&bgp->t_condition_check);
 	scanner(&ev);
+	walks_end();
 }
 
 /* The route that the condition asks for is there or not. The scan finds it. */
@@ -288,7 +290,8 @@ static void table_sent(size_t count)
 	for (size_t i = 0; i < ROUTES; i++)
 		if (i % ROUTE_STATES != QUEUED_NEW)
 			bgp_dest_select(routes[i].dest, routes[i].paths[0]);
-	subgroup_announce_table(PAF_SUBGRP(neighbors[0].paf));
+	subgroup_announce_route(PAF_SUBGRP(neighbors[0].paf), false);
+	walks_end();
 	send_all(count);
 	counts_from_0();
 }

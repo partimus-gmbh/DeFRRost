@@ -259,7 +259,6 @@ static int group_walkcb(struct update_group *updgrp, void *arg)
 			/* a policy that is gone withdraws the route */
 			subgroup_default_originate(subgrp);
 		}
-		update_subgroup_set_needs_refresh(subgrp, 0);
 	}
 	return UPDWALK_CONTINUE;
 }

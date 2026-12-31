@@ -25,6 +25,7 @@
 #include "bgpd/bgp_own_as.h"
 #include "bgpd/bgp_policy_bind.h"
 #include "bgpd/bgp_ra.h"
+#include "bgpd/bgp_updgrp_walk.h"
 #include "bgpd/bgp_zebra_slot.h"
 
 PREDECL_LIST(zebra_announce);
@@ -284,6 +285,12 @@ struct bgp_master {
 	struct event *t_bgp_zebra_route;
 	/* what is due in the VPN table outside of a leak hold (bgp_leak_hold.c) */
 	struct event *t_vpn_leak_due;
+	/*
+	 * The walks of the tables for the update groups, one piece of the first
+	 * one at a time (bgp_walks_turn()), however many there are.
+	 */
+	struct bgp_walk_turns_head walk_turns;
+	struct event *t_walks;
 
 	bool v6_with_v4_nexthops;
 

@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The table goes to a group of receivers in pieces, and bgpd does something else
+ * between two of them. Each neighbor is a table that is filled from the octets
+ * of what bgpd writes to it, in the order it writes it: the updates, End-of-RIB
+ * and EoRR.
+ *
+ * An event that asks for its next turn at once stands for a socket or a terminal
+ * that has something to say. It looks at the walks each time it runs, and in the
+ * middle of one it does what the case is about: a route changes before and behind
+ * the place of the walk, a neighbor leaves or asks for all routes again.
+ */
+
+#include <zebra.h>
+
+#include "frr_pthread.h"
+#include "frrevent.h"
+#include "privs.h"
+#include "sockunion.h"
+#include "stream.h"
+#include "vrf.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_advertise.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_network.h"
+#include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_updgrp.h"
+#include "tests/bgpd/test_bgp_eor_refresh.h"
+#include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
+
+/* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
+struct zebra_privs_t bgpd_privs = {};
+struct event_loop *master;
+
+#define NEIGHBORS   4
+#define ROUTES	    12000
+#define COALESCE_MS 20
+/* the most a case takes, also on a slow host */
+#define LIMIT_MS 120000
+
+static struct {
+	struct bgp_dest *dest;
+	/* with the metric 1 and 2 */
+	struct bgp_path_info *paths[2];
+} routes[ROUTES];
+
+static struct neighbor {
+	struct peer *peer;
+	struct peer_af *paf;
+	/* the metric it has a route with, 0 for none, and how often it was named */
+	uint32_t metric[ROUTES];
+	unsigned int named[ROUTES];
+	size_t updates;
+	/* End-of-RIB and EoRR, and the routes that were named by then */
+	unsigned int eors, eorrs;
+	size_t before_eor, before_eorr;
+} neighbors[NEIGHBORS];
+
+static as_t asn = 65000;
+static struct bgp *bgp;
+static bool failed;
+
+/* there is no socket: what is queued for a neighbor stays there until it is read here */
+void __wrap_bgp_writes_on(struct peer_connection *connection)
+{
+}
+
+static void result(const char *name, bool ok)
+{
+	printf("table in pieces, %s: %s\n", name, ok ? "OK" : "failed");
+	failed |= !ok;
+}
+
+static bool wrong(const char *what)
+{
+	printf("  %s\n", what);
+	return false;
+}
+
+/* The family for a neighbor whose session is down: the state alone says when it comes up. */
+static void activate(struct peer *peer, afi_t afi, safi_t safi)
+{
+	peer_activate(peer, afi, safi);
+	event_cancel(&peer->connection->t_start);
+	peer->afc_nego[afi][safi] = 1;
+}
+
+static struct update_subgroup *subgroup(size_t neighbor)
+{
+	return PAF_SUBGRP(neighbors[neighbor].paf);
+}
+
+static struct bgp_path_info *path_make(struct bgp_dest *dest, uint32_t metric)
+{
+	struct attr attr = {};
+	struct bgp_path_info *pi;
+
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	inet_pton(AF_INET, "192.0.2.1", &attr.nexthop);
+	SET_FLAG(attr.flag, ATTR_FLAG_BIT(BGP_ATTR_NEXT_HOP));
+	attr.mp_nexthop_global_in = attr.nexthop;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	bgp_attr_set_med(&attr, metric);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, bgp->peer_self,
+		       bgp_attr_intern(&attr), dest);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_add(dest, pi);
+	return pi;
+}
+
+/* The selection of route ends with the path of metric, 0 for none, and tells the groups. */
+static void route_becomes(size_t route, uint32_t metric)
+{
+	struct bgp_path_info *pi = metric ? routes[route].paths[metric - 1] : NULL;
+
+	bgp_dest_select(routes[route].dest, pi);
+	group_announce_route(bgp, AFI_IP, SAFI_UNICAST, routes[route].dest, pi);
+}
+
+static uint32_t metric_now(size_t route)
+{
+	struct bgp_path_info *pi = bgp_dest_selected(routes[route].dest);
+
+	return pi ? pi->attr->med : 0;
+}
+
+/* ---- what a neighbor reads ---- */
+
+static void routes_named(struct neighbor *neighbor, struct stream *s, size_t end, uint32_t metric)
+{
+	while (stream_get_getp(s) < end) {
+		uint8_t length = stream_getc(s);
+		struct in_addr prefix = {};
+		size_t route;
+
+		assert(length == 24);
+		stream_get(&prefix, s, 3);
+		/* 10.X.Y.0/24 */
+		route = (ntohl(prefix.s_addr) >> 8) & 0xffff;
+		assert(route < ROUTES);
+		neighbor->metric[route] = metric;
+		neighbor->named[route]++;
+	}
+}
+
+static size_t named_routes(const struct neighbor *neighbor)
+{
+	size_t count = 0;
+
+	for (size_t i = 0; i < ROUTES; i++)
+		count += !!neighbor->named[i];
+	return count;
+}
+
+static void update_read(struct neighbor *neighbor, struct stream *s, size_t length)
+{
+	uint32_t metric = 0;
+	size_t end;
+
+	if (length == BGP_HEADER_SIZE + 4) {
+		neighbor->eors++;
+		neighbor->before_eor = named_routes(neighbor);
+		return;
+	}
+	neighbor->updates++;
+	end = stream_getw(s);
+	routes_named(neighbor, s, stream_get_getp(s) + end, 0);
+	end = stream_getw(s);
+	for (end += stream_get_getp(s); stream_get_getp(s) < end;) {
+		uint8_t flags = stream_getc(s), type = stream_getc(s);
+		size_t octets = CHECK_FLAG(flags, BGP_ATTR_FLAG_EXTLEN) ? stream_getw(s)
+									: stream_getc(s);
+
+		if (type == BGP_ATTR_MULTI_EXIT_DISC)
+			metric = stream_getl(s);
+		else
+			stream_forward_getp(s, octets);
+	}
+	routes_named(neighbor, s, length, metric);
+}
+
+/* What was written to the neighbor since it read last. */
+static void reads(struct neighbor *neighbor)
+{
+	struct peer_connection *connection = neighbor->peer->connection;
+	struct stream *s;
+
+	while (true) {
+		size_t length;
+		uint8_t type;
+
+		frr_with_mutex (&connection->io_mtx) {
+			s = stream_fifo_pop(connection->obuf);
+		}
+		if (!s)
+			return;
+		stream_set_getp(s, BGP_MARKER_SIZE);
+		length = stream_getw(s);
+		type = stream_getc(s);
+		if (type == BGP_MSG_UPDATE) {
+			update_read(neighbor, s, length);
+		} else if (type == BGP_MSG_ROUTE_REFRESH) {
+			stream_getw(s);
+			if (stream_getc(s) == BGP_ROUTE_REFRESH_EORR) {
+				neighbor->eorrs++;
+				neighbor->before_eorr = named_routes(neighbor);
+			}
+		}
+		stream_free(s);
+	}
+}
+
+/* ---- the event that wants to run all the time ---- */
+
+static struct event *t_look;
+static bool time_over;
+/* the routes that were announced to all neighbors between two of its turns, the most and the last */
+static size_t most, announced_before;
+/* a neighbor was told of routes while the walk of its table went on */
+static bool told_on_the_way[NEIGHBORS];
+/* what the case does in the middle of the walk of neighbor 0, once */
+static void (*in_the_middle)(void);
+
+static size_t announced(size_t neighbor)
+{
+	return subgroup(neighbor) ? subgroup(neighbor)->adj_count : 0;
+}
+
+static void look(struct event *event)
+{
+	size_t now = 0;
+
+	event_add_event(master, look, NULL, 0, &t_look);
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		now += announced(i);
+		reads(&neighbors[i]);
+		told_on_the_way[i] |= subgroup(i) && bgp_walk_owes(&subgroup(i)->walk) &&
+				      neighbors[i].updates;
+	}
+	if (now > announced_before)
+		most = MAX(most, now - announced_before);
+	announced_before = now;
+	if (in_the_middle && announced(0) > ROUTES / 8 && announced(0) < ROUTES) {
+		void (*act)(void) = in_the_middle;
+
+		in_the_middle = NULL;
+		act();
+	}
+}
+
+static void time_is_over(struct event *event)
+{
+	time_over = true;
+}
+
+/* The events run until done(), false when it does not come. */
+static bool run_until(bool (*done)(void))
+{
+	struct event *t_over = NULL;
+	struct event event;
+
+	time_over = false;
+	event_add_timer_msec(master, time_is_over, NULL, LIMIT_MS, &t_over);
+	event_add_event(master, look, NULL, 0, &t_look);
+	while (!time_over && !done() && event_fetch(master, &event))
+		event_call(&event);
+	event_cancel(&t_over);
+	event_cancel(&t_look);
+	for (size_t i = 0; i < NEIGHBORS; i++)
+		reads(&neighbors[i]);
+	return !time_over;
+}
+
+/* ---- */
+
+static void counts_from_0(void)
+{
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		struct neighbor *neighbor = &neighbors[i];
+
+		reads(neighbor);
+		memset(neighbor->named, 0, sizeof(neighbor->named));
+		neighbor->updates = neighbor->eors = neighbor->eorrs = 0;
+		neighbor->before_eor = neighbor->before_eorr = 0;
+	}
+	most = 0;
+	memset(told_on_the_way, 0, sizeof(told_on_the_way));
+	announced_before = 0;
+	for (size_t i = 0; i < NEIGHBORS; i++)
+		announced_before += announced(i);
+}
+
+/*
+ * The first count sessions come up. shared: the first two neighbors are of one update
+ * group, the others are of one each.
+ */
+static void begin(size_t count, bool shared)
+{
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		struct peer *peer = neighbors[i].peer;
+
+		update_group_remove_peer_afs(peer);
+		reads(&neighbors[i]);
+		UNSET_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST],
+			   PEER_STATUS_EOR_SEND | PEER_STATUS_BORR_SEND | PEER_STATUS_EORR_SEND |
+				   /* a session that is up waits for no End-of-RIB */
+				   PEER_STATUS_GR_WAIT_EOR);
+		peer->max_packet_size = BGP_STANDARD_MESSAGE_MAX_PACKET_SIZE -
+					(shared && i < 2 ? 0 : i);
+		peer->connection->status = i < count ? Established : Idle;
+		memset(neighbors[i].metric, 0, sizeof(neighbors[i].metric));
+	}
+	for (size_t i = 0; i < ROUTES; i++)
+		bgp_dest_select(routes[i].dest, routes[i].paths[0]);
+	for (size_t i = 0; i < count; i++)
+		update_group_adjust_peer(neighbors[i].paf);
+	counts_from_0();
+	for (size_t i = 0; i < count; i++)
+		bgp_announce_peer(neighbors[i].peer);
+}
+
+static size_t up;
+
+static bool all_have_eor(void)
+{
+	for (size_t i = 0; i < up; i++)
+		if (!neighbors[i].eors)
+			return false;
+	return true;
+}
+
+/* The neighbors that are up have what the table says. */
+static bool tables_right(void)
+{
+	bool ok = true;
+
+	for (size_t i = 0; i < up; i++)
+		for (size_t route = 0; route < ROUTES && ok; route++)
+			if (neighbors[i].metric[route] != metric_now(route)) {
+				printf("  neighbor %zu has route %zu with metric %u, the table with %u\n",
+				       i, route, neighbors[i].metric[route], metric_now(route));
+				ok = false;
+			}
+	return ok;
+}
+
+/* All sessions come up at once. */
+static bool others_have_their_turn(void)
+{
+	bool ok;
+
+	up = NEIGHBORS;
+	begin(up, false);
+	ok = run_until(all_have_eor) || wrong("no End-of-RIB");
+	ok &= tables_right();
+	if (most >= ROUTES) {
+		printf("  %zu routes were announced before anything else had its turn\n", most);
+		ok = false;
+	}
+	for (size_t i = 0; i < up; i++)
+		if (neighbors[i].before_eor < ROUTES)
+			ok = wrong("End-of-RIB came before the last route");
+	return ok;
+}
+
+static bool acted;
+
+/* One route the walk was at already, one it has before it, and one of each that goes. */
+static void routes_change(void)
+{
+	const size_t changed[] = { 1, ROUTES - 2 }, gone[] = { 2, ROUTES - 3 };
+
+	acted = true;
+	for (size_t i = 0; i < array_size(changed); i++) {
+		route_becomes(changed[i], 2);
+		route_becomes(gone[i], 0);
+	}
+	/* the changed ones wait in the queue, whether the walk was there or not */
+	for (size_t i = 0; i < array_size(changed); i++) {
+		struct bgp_adj_out *adj;
+		bool queued = false;
+
+		RB_FOREACH (adj, bgp_adj_out_rb, &routes[changed[i]].dest->adj_out)
+			if (adj->subgroup == subgroup(0))
+				queued = adj->adv && adj->adv->baa && adj->adv->baa->attr->med == 2;
+		acted &= queued || wrong("a changed route is left to the walk");
+	}
+}
+
+static bool changes_go_out(void)
+{
+	bool ok;
+
+	up = NEIGHBORS;
+	acted = false;
+	in_the_middle = routes_change;
+	begin(up, false);
+	ok = run_until(all_have_eor) || wrong("no End-of-RIB");
+	ok &= acted || wrong("no change in the middle of a walk");
+	in_the_middle = NULL;
+	return ok & tables_right();
+}
+
+static void first_leaves(void)
+{
+	acted = true;
+	update_group_remove_peer_afs(neighbors[0].peer);
+	neighbors[0].peer->connection->status = Idle;
+}
+
+static bool others_have_eor(void)
+{
+	for (size_t i = 1; i < up; i++)
+		if (!neighbors[i].eors)
+			return false;
+	return true;
+}
+
+/* A session ends in the middle of the walk for it. */
+static bool leaves_in_the_middle(void)
+{
+	bool ok;
+
+	up = NEIGHBORS;
+	acted = false;
+	in_the_middle = first_leaves;
+	begin(up, false);
+	ok = run_until(others_have_eor) || wrong("no End-of-RIB");
+	ok &= acted || wrong("the neighbor left in no walk");
+	in_the_middle = NULL;
+	memcpy(neighbors[0].metric, neighbors[1].metric, sizeof(neighbors[0].metric));
+	return ok & tables_right();
+}
+
+static void second_moves(void)
+{
+	acted = subgroup(0) == subgroup(1) || wrong("the neighbors shared no subgroup");
+	neighbors[1].peer->max_packet_size -= NEIGHBORS;
+	update_group_adjust_peer(neighbors[1].paf);
+	acted &= subgroup(0) != subgroup(1) || wrong("the neighbor did not move");
+}
+
+/* One of two neighbors comes to another update group in the middle of the walk for both. */
+static bool moves_in_the_middle(void)
+{
+	bool ok;
+
+	up = 2;
+	acted = false;
+	in_the_middle = second_moves;
+	begin(up, true);
+	ok = run_until(all_have_eor) || wrong("no End-of-RIB");
+	ok &= acted || wrong("the neighbor moved in no walk");
+	in_the_middle = NULL;
+	for (size_t i = 0; i < up; i++)
+		if (neighbors[i].before_eor < ROUTES)
+			ok = wrong("End-of-RIB came before the last route");
+	return ok & tables_right();
+}
+
+static bool refreshed(void)
+{
+	return neighbors[1].eorrs;
+}
+
+/* A neighbor that has the table asks for it again: EoRR is behind the last route of it. */
+static bool refresh_ends_behind_the_walk(void)
+{
+	struct peer *peer = neighbors[1].peer;
+	bool ok;
+
+	up = NEIGHBORS;
+	begin(up, true);
+	ok = run_until(all_have_eor) || wrong("no End-of-RIB");
+	counts_from_0();
+	SET_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_BORR_SEND);
+	bgp_announce_route(peer, AFI_IP, SAFI_UNICAST, true);
+	ok &= run_until(refreshed) || wrong("no EoRR");
+	if (neighbors[1].before_eorr != ROUTES) {
+		printf("  EoRR came behind %zu of %d routes\n", neighbors[1].before_eorr, ROUTES);
+		ok = false;
+	}
+	for (size_t route = 0; route < ROUTES && ok; route++)
+		ok &= (neighbors[1].named[route] == 1 && !neighbors[0].named[route]) ||
+		      wrong("a route goes out twice, or to the neighbor that did not ask");
+	if (most >= ROUTES)
+		ok = wrong("nothing else had its turn");
+	/* there is no other walk that takes a turn in between */
+	if (!told_on_the_way[1])
+		ok = wrong("no route goes out before the walk is over");
+	return ok & tables_right();
+}
+
+static bool shared_again(void)
+{
+	return subgroup(0) == subgroup(1);
+}
+
+/* The newest route is one of the first: the versions agree long before the walk ends. */
+static void newest_is_first(void)
+{
+	route_becomes(1, 2);
+}
+
+static bool newest_is_out(void)
+{
+	return neighbors[0].metric[1] == 2 && neighbors[1].metric[1] == 2;
+}
+
+/* Both neighbors of an update group ask for the table again, at different times. */
+static bool merge_behind_the_walk(void)
+{
+	bool ok;
+
+	up = 2;
+	begin(up, true);
+	ok = run_until(all_have_eor) || wrong("no End-of-RIB");
+	ok &= shared_again() || wrong("the neighbors share no subgroup");
+	newest_is_first();
+	run_until(newest_is_out);
+	counts_from_0();
+	bgp_announce_route(neighbors[1].peer, AFI_IP, SAFI_UNICAST, true);
+	event_cancel(&neighbors[1].paf->t_announce_route);
+	peer_af_announce_route(neighbors[1].paf, 0);
+	if (shared_again())
+		ok = wrong("the walk was over before anything else had its turn");
+	route_becomes(ROUTES - 2, 2);
+	ok &= run_until(shared_again) || wrong("they never share a subgroup again");
+	if (named_routes(&neighbors[1]) != ROUTES) {
+		printf("  they merged behind %zu of %d routes\n", named_routes(&neighbors[1]),
+		       ROUTES);
+		ok = false;
+	}
+	return ok & tables_right();
+}
+
+/* ---- the place of the walk and its mark, one destination at a time ---- */
+
+#define PLACES 9
+
+/* The destinations of a family without a path, in the order bgp_family_tables_walk() has them. */
+static struct place {
+	uint8_t rib;
+	struct prefix_rd rd;
+	struct bgp_dest *dest;
+} places[PLACES];
+static size_t places_count;
+
+static void place_make(struct bgp_table *rib, uint8_t number, const char *text)
+{
+	struct prefix p;
+
+	str2prefix(text, &p);
+	assert(places_count < PLACES);
+	places[places_count++] = (struct place){ .rib = number, .dest = bgp_node_get(rib, &p) };
+}
+
+static bool rib_places(struct bgp_table *table, safi_t rib_safi, void *arg)
+{
+	const safi_t *safi = arg;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		assert(places_count < PLACES);
+		places[places_count++] = (struct place){
+			.rib = *safi == SAFI_LABELED_UNICAST && rib_safi == *safi,
+			.rd = table->rd,
+			.dest = dest,
+		};
+	}
+	return false;
+}
+
+/* The walk of subgrp has turns of one destination. false: it was not at the one that is due. */
+static bool stands_at(const struct update_subgroup *subgrp, const struct place *due)
+{
+	const struct subgroup_walk_place *now = &subgrp->walk_place;
+
+	return now->key.set && now->rib == due->rib &&
+	       !memcmp(now->key.rd.val, due->rd.val, sizeof(due->rd.val)) &&
+	       prefix_same(&now->key.p, bgp_dest_get_prefix(due->dest));
+}
+
+/* The table is asked for again behind asked destinations: the rest, then those once more. */
+static bool walk_with_mark(struct update_subgroup *subgrp, size_t asked)
+{
+	size_t at;
+
+	subgroup_announce_route(subgrp, false);
+	for (at = 0; at < asked; at++) {
+		walks_turn(true);
+		if (!stands_at(subgrp, &places[at]))
+			return false;
+	}
+	subgroup_announce_route(subgrp, false);
+	for (; at < places_count; at++) {
+		walks_turn(true);
+		if (!stands_at(subgrp, &places[at]))
+			return false;
+	}
+	/* the end of the table */
+	walks_turn(true);
+	for (at = 0; at < asked; at++) {
+		if (!bgp_walk_owes(&subgrp->walk))
+			return false;
+		walks_turn(true);
+		if (!stands_at(subgrp, &places[at]))
+			return false;
+	}
+	/* the first one behind the mark, or the end again */
+	if (asked)
+		walks_turn(true);
+	return !bgp_walk_owes(&subgrp->walk) && !subgrp->walk_place.key.set &&
+	       !subgrp->walk_mark.key.set;
+}
+
+static bool places_right(afi_t afi, safi_t safi)
+{
+	struct peer *peer = neighbors[0].peer;
+	struct peer_af *paf;
+	bool ok = true;
+
+	peer->connection->status = Established;
+	peer_activate(peer, afi, safi);
+	peer->afc_nego[afi][safi] = 1;
+	paf = peer_af_find(peer, afi, safi);
+	update_group_adjust_peer(paf);
+	places_count = 0;
+	bgp_family_tables_walk(bgp, afi, safi, rib_places, &safi);
+	ok = places_count > 3;
+	for (size_t asked = 0; asked <= places_count; asked++)
+		if (!walk_with_mark(PAF_SUBGRP(paf), asked)) {
+			printf("  asked again behind %zu of %zu destinations\n", asked,
+			       places_count);
+			ok = false;
+		}
+	update_group_remove_peer_afs(peer);
+	peer->afc_nego[afi][safi] = 0;
+	peer_deactivate(peer, afi, safi);
+	peer->connection->status = Idle;
+	return ok;
+}
+
+static bool labeled_unicast_places(void)
+{
+	struct bgp_table *const unicast = bgp->rib[AFI_IP6][SAFI_UNICAST];
+	struct bgp_table *const labeled = bgp->rib[AFI_IP6][SAFI_LABELED_UNICAST];
+	struct bgp_dest *made[6];
+	bool ok;
+
+	places_count = 0;
+	place_make(unicast, 0, "2001:db8::/32");
+	place_make(unicast, 0, "2001:db8:1::/48");
+	place_make(unicast, 0, "2001:db8:2::/48");
+	place_make(labeled, 1, "2001:db8::/32");
+	place_make(labeled, 1, "2001:db8:1:1::/64");
+	place_make(labeled, 1, "2001:db8:3::/48");
+	for (size_t i = 0; i < array_size(made); i++)
+		made[i] = places[i].dest;
+	ok = places_right(AFI_IP6, SAFI_LABELED_UNICAST);
+	for (size_t i = 0; i < array_size(made); i++)
+		bgp_dest_unlock_node(made[i]);
+	return ok;
+}
+
+static bool vpn_places(void)
+{
+	struct bgp_dest *made[6];
+	bool ok;
+
+	for (size_t i = 0; i < array_size(made); i++) {
+		static const char *const texts[] = { "10.0.0.0/8", "10.0.1.0/24" };
+		struct prefix_rd rd = { .family = AF_UNSPEC, .prefixlen = 64 };
+		struct prefix p;
+
+		/* the RDs come in another order than they go */
+		rd.val[7] = 3 - i / 2;
+		str2prefix(texts[i % 2], &p);
+		made[i] = bgp_afi_node_get(bgp->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN,
+					   &p, &rd);
+	}
+	ok = places_right(AFI_IP, SAFI_MPLS_VPN);
+	for (size_t i = 0; i < array_size(made); i++)
+		bgp_dest_unlock_node(made[i]);
+	return ok;
+}
+
+static void start(void)
+{
+	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
+		exit(2);
+	SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
+	bgp->heuristic_coalesce = false;
+	bgp->coalesce_time = COALESCE_MS;
+	/* the work of bgp_init() for the neighbors is done */
+	bgp->main_peers_update_hold = 0;
+
+	for (size_t i = 0; i < ROUTES; i++) {
+		struct prefix p;
+
+		str2prefix("10.0.0.0/24", &p);
+		p.u.prefix4.s_addr |= htonl(i << 8);
+		routes[i].dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+		for (size_t path = 0; path < 2; path++)
+			routes[i].paths[path] = path_make(routes[i].dest, path + 1);
+	}
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		struct peer *peer;
+		char address[16];
+		union sockunion su;
+
+		snprintfrr(address, sizeof(address), "192.0.2.%zu", i + 2);
+		str2sockunion(address, &su);
+		peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, NULL, true, NULL,
+				   CONNECTION_OUTGOING);
+		assert(peer);
+		activate(peer, AFI_IP, SAFI_UNICAST);
+		peer->synctime = monotime(NULL);
+		SET_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
+		neighbors[i].peer = peer;
+		neighbors[i].paf = peer_af_find(peer, AFI_IP, SAFI_UNICAST);
+		assert(neighbors[i].paf);
+	}
+}
+
+int main(int argc, char **argv)
+{
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	qobj_init();
+	cmd_init(1);
+	zlog_aux_init("NONE: ", LOG_ERR);
+	master = event_master_create(NULL);
+	bgp_test_schema_load();
+	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
+	bgp_option_set(BGP_OPT_NO_LISTEN);
+	vrf_init(NULL, NULL, NULL, NULL);
+	frr_pthread_init();
+	bgp_init();
+	bgp_pthreads_run();
+	start();
+
+	result("other events have their turn while all sessions come up", others_have_their_turn());
+	result("a change on the way goes out at once", changes_go_out());
+	result("a neighbor leaves in the middle", leaves_in_the_middle());
+	result("a neighbor moves to another group in the middle", moves_in_the_middle());
+	result("EoRR is behind the last route", refresh_ends_behind_the_walk());
+	result("two subgroups merge behind the walk", merge_behind_the_walk());
+	result("the mark in the two tables of labeled unicast", labeled_unicast_places());
+	result("the mark in the tables of the RDs", vpn_places());
+
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		update_group_remove_peer_afs(neighbors[i].peer);
+		reads(&neighbors[i]);
+		neighbors[i].peer->connection->status = Idle;
+	}
+	bgp_delete(bgp);
+	bgp_pthreads_finish();
+	return failed;
+}

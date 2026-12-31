@@ -68,7 +68,7 @@ static void begin(void)
 	UNSET_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_EOR_SEND);
 	update_group_adjust_peer(paf);
 	assert(PAF_SUBGRP(paf));
-	event_cancel(&PAF_SUBGRP(paf)->t_coalesce);
+	subgroup_walk_stop(PAF_SUBGRP(paf));
 	bgp_stop_announce_route_timer(paf);
 	event_cancel(&peer->connection->t_generate_updgrp_packets);
 }
