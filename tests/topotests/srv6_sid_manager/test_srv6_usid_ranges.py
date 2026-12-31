@@ -61,7 +61,8 @@ format usid-f3216
     assert "Wide LIB start (401) cannot be greater than end (400)" in output
 
     output = router.vtysh_cmd(
-        format_context + "wide-local-id-block start 0 end 65536\n"
+        format_context + "wide-local-id-block start 0 end 65536\n",
+        may_be_unknown=True,
     )
     assert "%" in output, output
 

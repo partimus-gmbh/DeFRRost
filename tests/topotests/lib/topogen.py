@@ -67,6 +67,14 @@ LOAD_NOT_COMMITTED = re.compile(
     r"|% mgmtd did not answer the load of "
 )
 
+
+def assert_commands_known(name, output):
+    "vtysh on the router of that name, whose output this is, knew each command."
+    lines = [line.strip() for line in str(output).splitlines()]
+    unknown = [line for line in lines if topotest.PARSER_REJECTION.match(line)]
+    assert not unknown, "%s: %s" % (name, "; ".join(unknown))
+
+
 # pylint: disable=C0103
 # Global Topogen variable. This is being used to keep the Topogen available on
 # all test functions without declaring a test local variable.
@@ -1192,17 +1200,25 @@ class TopoRouter(TopoGear):
         self.logger.debug("Ending daemons using SIGTERM..")
         self.net.stopRouterDaemons(daemons, limit)
 
-    def vtysh_cmd(self, command, isjson=False, daemon=None, raises=False):
+    def vtysh_cmd(
+        self, command, isjson=False, daemon=None, raises=False, may_be_unknown=False
+    ):
         """
         Runs the provided command string in the vty shell and returns a string
         with the response.
+
+        A command that vtysh does not know fails the test, except for a show
+        command: the caller reads what that prints. may_be_unknown: the caller
+        looks for an unknown command in the response itself.
 
         This function also accepts multiple commands, but this mode does not
         return output for each command. See vtysh_multicmd() for more details.
         """
         # Detect multi line commands
         if command.find("\n") != -1:
-            return self.vtysh_multicmd(command, daemon=daemon, raises=raises)
+            return self.vtysh_multicmd(
+                command, daemon=daemon, raises=raises, may_be_unknown=may_be_unknown
+            )
 
         dparam = ""
         if daemon is not None:
@@ -1217,6 +1233,9 @@ class TopoRouter(TopoGear):
             output = self.cmd_raises(vtysh_command)
         else:
             output = self.run(vtysh_command)
+
+        if not may_be_unknown and not re.match(r"\s*(do\s+)?show\b", command):
+            assert_commands_known(self.name, output)
 
         if isjson is False:
             return output
@@ -1264,10 +1283,19 @@ class TopoRouter(TopoGear):
             return None
         return out
 
-    def vtysh_multicmd(self, commands, pretty_output=True, daemon=None, raises=False):
+    def vtysh_multicmd(
+        self,
+        commands,
+        pretty_output=True,
+        daemon=None,
+        raises=False,
+        may_be_unknown=False,
+    ):
         """
         Runs the provided commands in the vty shell and return the result of
-        execution.
+        execution. vtysh goes on behind a command that it does not know: such
+        a command fails the test, unless the caller looks for it in the result
+        (may_be_unknown).
 
         pretty_output: defines how the return value will be presented. When
         True it will show the command as they were executed in the vty shell,
@@ -1296,6 +1324,8 @@ class TopoRouter(TopoGear):
             res = self.run(vtysh_command)
 
         os.unlink(fname)
+        if not may_be_unknown:
+            assert_commands_known(self.name, res)
         return res
 
     def report_memory_leaks(self, testname):

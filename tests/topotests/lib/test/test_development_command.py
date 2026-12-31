@@ -21,7 +21,7 @@ class FakeRouter:
         self.options = options
         self.known = known
 
-    def vtysh_cmd(self, command):
+    def vtysh_cmd(self, command, may_be_unknown=False):  # pylint: disable=W0613
         if command == "show version":
             return "FRRouting (r1).\nconfigured with:\n    %s\n" % self.options
         return "done" if self.known else "%% Unknown command: %s" % command
