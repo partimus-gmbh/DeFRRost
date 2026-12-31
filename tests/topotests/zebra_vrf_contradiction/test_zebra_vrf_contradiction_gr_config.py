@@ -78,7 +78,12 @@ def configure(node, *edits):
 @pytest.fixture(scope="module")
 def topology(request):
     tgen = build(request.module.__name__, DAEMONS)
-    expect(check_routes, tgen.gears["r1"], START)
+    node = tgen.gears["r1"]
+    expect(check_routes, node, START)
+    # r1 runs no OSPF here, and a save keeps a file with lines of such a daemon
+    node.cmd_raises(
+        "sed -i -e '/^router ospf/,/^!/d' -e '/^ ip.* ospf/d' /etc/frr/frr.conf"
+    )
     yield tgen
     tgen.stop_topology()
 
