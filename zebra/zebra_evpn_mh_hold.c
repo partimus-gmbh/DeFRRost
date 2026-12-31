@@ -93,10 +93,7 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	const bool was_given_up = hold->given_up;
 	bool held, left;
 
-	/* nothing was written before that, and no row before those that are there were read */
-	hold->old |= !hold->found && (facts->mark || facts->held_down);
-	hold->old |= !hold->looked && facts->rows;
-	hold->looked |= facts->looked;
+	hold->old |= facts->earlier;
 
 	if (!node->wait || (serves && !facts->looked))
 		return wish;

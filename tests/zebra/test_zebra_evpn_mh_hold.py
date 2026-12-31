@@ -61,6 +61,7 @@ CASES = [
     "fault: nobody comes back at the limit",
     "fault: a port that comes later begins the wait anew",
     "fault: a new setting holds a port that serves",
+    "fault: what this zebra has written is of an earlier one",
     "fault: a node without an uplink keeps its hosts",
     "fault: the ports open with the uplinks",
     "fault: the time runs while no uplink is there",

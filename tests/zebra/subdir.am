@@ -1557,7 +1557,8 @@ tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port
 	-Wl,--wrap=cmd_init_config_callbacks -Wl,--wrap=zebra_if_marks -Wl,--wrap=netlink_talk \
 	-Wl,--wrap=zebra_evpn_mh_dp_es_of -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=zebra_evpn_hosts_read_ahead \
-	-Wl,--wrap=zebra_evpn_mh_dp_es_changed -Wl,--wrap=zebra_evpn_es_signal_run
+	-Wl,--wrap=zebra_evpn_mh_dp_es_changed -Wl,--wrap=zebra_evpn_es_signal_run \
+	-Wl,--wrap=zebra_evpn_mh_dp_trace_old
 tests_zebra_test_zebra_evpn_mh_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -2206,6 +2207,20 @@ tests_zebra_test_zebra_evpn_mh_hold_SOURCES = \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_mh_hold.py \
+	# end
+# what tells that an earlier zebra had a port, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_trace
+endif
+tests_zebra_test_zebra_evpn_mh_trace_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_trace_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_trace_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_trace_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_trace.c \
+	zebra/zebra_evpn_mh_trace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_trace.py \
 	# end
 # when a stop is asked for, and what a script can read of it, without I/O
 if ZEBRA

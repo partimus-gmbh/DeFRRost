@@ -136,6 +136,11 @@ struct zevpn_hold_facts {
 	bool looked;
 	/* each link has the row that takes it out of sync */
 	bool rows;
+	/*
+	 * One of these is at the port or at a link of it, and this zebra has not written it, not for
+	 * another segment that the port had either
+	 */
+	bool earlier;
 	/* each link is set down */
 	bool down;
 	/* the host sends by one of its links here, by what it says in LACP */
@@ -151,9 +156,7 @@ struct zevpn_hold_facts {
 struct zevpn_hold {
 	/* it is known what the port was found in */
 	bool found;
-	/* the rows of its links were read once */
-	bool looked;
-	/* it had something of an earlier zebra. What this one writes to it does not count */
+	/* it had something of an earlier zebra */
 	bool old;
 	/* the last wait in which it served, by struct zevpn_hold_node. It is not held for that one */
 	uint32_t served;

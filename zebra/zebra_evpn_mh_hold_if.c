@@ -118,6 +118,20 @@ static enum zevpn_hold_method hold_setting(const struct zebra_evpn_es *es)
 	return entry ? entry->link_hold : ZEVPN_HOLD_LACP_OUT_OF_SYNC;
 }
 
+/* An earlier zebra had the port or a link of it. */
+static bool hold_earlier(const struct zebra_if *port)
+{
+	const struct zebra_if *link = NULL;
+
+	if (zebra_evpn_mh_dp_trace_old(port->ifp->ifindex, ZEVPN_TRACE_SERVED))
+		return true;
+	while ((link = zebra_evpn_port_link_next(port, link)))
+		if (zebra_evpn_mh_dp_trace_old(link->ifp->ifindex, ZEVPN_TRACE_HELD) ||
+		    zebra_evpn_mh_dp_trace_old(link->ifp->ifindex, ZEVPN_TRACE_OUT_OF_SYNC))
+			return true;
+	return false;
+}
+
 /* What is to be done for the port, by what the kernel says now. Nothing is done yet. */
 static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct zebra_if *port)
 {
@@ -140,6 +154,7 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 		.held_down = marks.held,
 		.looked = es->hold.looked || es->hold.no_lacp,
 		.rows = es->hold.rows,
+		.earlier = hold_earlier(port),
 		.down = marks.down,
 		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
 		/* a segment that is disabled is served by nobody */

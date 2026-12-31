@@ -342,6 +342,16 @@ struct zebra_if_marks __wrap_zebra_if_marks(const struct zebra_if *bond_port)
 	return port_marks;
 }
 
+/* something of an earlier zebra is at the port, whatever it is */
+static bool left_there;
+
+__typeof__(zebra_evpn_mh_dp_trace_old) __wrap_zebra_evpn_mh_dp_trace_old;
+
+bool __wrap_zebra_evpn_mh_dp_trace_old(ifindex_t ifindex, enum zevpn_trace what)
+{
+	return left_there;
+}
+
 /* zebra has read the links that are there */
 static bool links_read;
 
@@ -2254,6 +2264,7 @@ static void hold_rows(void)
 
 	segment_new();
 	es = port->es_info.es;
+	left_there = true;
 	zmh_info->startup_delay_time = 180;
 	links_read = true;
 	/*
