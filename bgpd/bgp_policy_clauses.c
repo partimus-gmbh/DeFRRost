@@ -42,6 +42,7 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_POLICY_VALUE, "BGP policy value");
 #define CHANGE	  (1U << POLICY_ASK_CHANGES)
 #define RPKI	  (1U << POLICY_ASK_RPKI)
 #define TARGET	  (1U << POLICY_ASK_ROUTE_TARGET)
+#define UNLIMITED (1U << POLICY_ASK_OWN_AS_UNLIMITED)
 
 void *bgp_policy_value_new(size_t size)
 {
@@ -2643,6 +2644,13 @@ static void own_as_lists_changed(void *value)
 	bgp_own_as_grant_release(before);
 }
 
+static unsigned int own_as_answers(const void *value)
+{
+	const struct bgp_policy_own_as *own_as = value;
+
+	return own_as->grant->grant.allowance.kind == OWN_AS_UNLIMITED ? UNLIMITED : 0;
+}
+
 static void own_as_free(void *value)
 {
 	struct bgp_policy_own_as *own_as = value;
@@ -2657,6 +2665,7 @@ const struct policy_action_type bgp_policy_allow_own_as = {
 	.change = own_as_allow,
 	.value_free = own_as_free,
 	.answers = CHANGE,
+	.answers_of = own_as_answers,
 	.lists_changed = own_as_lists_changed,
 };
 
