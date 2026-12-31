@@ -1689,14 +1689,27 @@ static void a_group_on_the_operators(void)
 	result("a macvlan of the operator's with the MAC is taken",
 	       rest() && held(DEV) && !n_made && group_master(group_a) && kdev[DEV].carrier &&
 		       has(DEV, v4));
-	result("its own settings are let be, the interface answers for its own address",
-	       !kdev[DEV].arp_ignore && kdev[SVI].arp_ignore == 1);
+	result("it and the interface answer for their own addresses alone",
+	       kdev[DEV].arp_ignore == 1 && kdev[SVI].arp_ignore == 1);
 	groups_are(NULL);
 	result("and left without a hold and an address",
 	       rest() && kdev[DEV].there && !kdev[DEV].reasons && !has(DEV, v4) && no_file(SVI));
 
+	kdev[DEV].arp_ignore = 2;
+	kdev[DEV].rp_filter = 1;
 	group_is(VRF_DEFAULT);
-	(void)group_master(group_a);
+	(void)rest();
+	result("a value of the operator's stays",
+	       group_master(group_a) && kdev[DEV].arp_ignore == 2 && kdev[DEV].rp_filter == 1);
+	groups_are(NULL);
+	(void)rest();
+	kdev[DEV].arp_ignore = kdev[SVI].arp_ignore = 0;
+	kdev[0].arp_ignore = 1;
+	group_is(VRF_DEFAULT);
+	(void)rest();
+	result("and one for all is enough",
+	       group_master(group_a) && !kdev[DEV].arp_ignore && !kdev[SVI].arp_ignore);
+	kdev[0].arp_ignore = 0;
 	macvlan_gone(DEV);
 	result("zebra makes one when it goes",
 	       rest() && made_closed(&mac_a) && group_master(group_a) && made_serves(&mac_a, v4));
