@@ -132,7 +132,7 @@ extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_ro
  *
  *   zevpn_dp_loop_step() says PASS: zevpn_dp_list(), an evidence event LISTED
  *   for each device of it, the loop event PASS, then one look per device.
- *   Each answer: the evidence event LOOK, then the loop event LOOKED.
+ *   Each answer: zevpn_dp_evidence_answer(), then the loop event LOOKED.
  *   zevpn_dp_loop_step() says DECIDE: zevpn_dp_index_step(),
  *   zevpn_dp_decide(), the evidence event PUT for each put, the loop event
  *   DECIDED, then zevpn_dp_sending_next() until it has nothing more: what it
@@ -236,17 +236,18 @@ struct zevpn_dp_pass {
 	int64_t ended;
 	const struct zebra_tc_look *looks;
 	unsigned int look_count;
-	/* the record each of these devices had at its last event LISTED, 0: none */
+	/* of struct zevpn_dp_looks, as looks */
 	const int64_t *records;
 };
 
 /*
- * The looks of a pass while they are out, darrs of one entry for each device of its list, by
- * ifindex. All zeros at first.
+ * The looks of a pass, darrs of one entry for each device of its list, by ifindex. A look is about
+ * the device that had the number when it went out. One that zebra hears of later under the same
+ * number was not looked at, whatever names it meanwhile. All zeros at first.
  */
 struct zevpn_dp_looks {
 	struct zebra_tc_look *looks;
-	/* the record of the device that a look is about, 0: none is known */
+	/* the record of the device when its look went out, 0: none, or it is not out yet */
 	int64_t *records;
 };
 
@@ -254,8 +255,6 @@ struct zevpn_dp_looks {
 extern void zevpn_dp_looks_add(struct zevpn_dp_looks *looks, ifindex_t ifindex);
 /* The place of the device, -1: it is not there */
 extern int zevpn_dp_looks_at(const struct zevpn_dp_looks *looks, ifindex_t ifindex);
-/* The device was listed. */
-extern void zevpn_dp_looks_listed(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record);
 /* The look at the device goes out. */
 extern void zevpn_dp_looks_sent(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record);
 /* The look is about the device that has the record now. record 0: zebra knows none there */
@@ -371,8 +370,8 @@ extern void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 				   const struct zevpn_dp_evidence_event *event);
 
 /*
- * The event LOOK for the answer to one of the looks that are out. record: the one the device has
- * now, bridge: that says it is one.
+ * The answer to one of the looks that are out: the event LOOK, or LISTED for a look that is about
+ * another device than the one that has the number now. record: of that one, bridge: it is one.
  */
 extern void zevpn_dp_evidence_answer(struct zevpn_dp_evidence *evidence,
 				     const struct zevpn_dp_looks *looks,

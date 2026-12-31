@@ -232,21 +232,12 @@ int zevpn_dp_looks_at(const struct zevpn_dp_looks *looks, ifindex_t ifindex)
 	return -1;
 }
 
-void zevpn_dp_looks_listed(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record)
-{
-	int at = zevpn_dp_looks_at(looks, ifindex);
-
-	/* a look that is out is about the device as it was listed last */
-	if (at >= 0)
-		looks->records[at] = record;
-}
-
 void zevpn_dp_looks_sent(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record)
 {
 	looks->records[zevpn_dp_looks_at(looks, ifindex)] = record;
 }
 
-/* sent: the record that the look is about, now: the one that the device has */
+/* sent: the record when the look went out, now: the one that the device has */
 static bool look_about(int64_t sent, int64_t now)
 {
 	return !now || sent == now;
@@ -590,8 +581,11 @@ void zevpn_dp_evidence_answer(struct zevpn_dp_evidence *evidence,
 			      const struct zevpn_dp_looks *looks, const struct zebra_tc_look *look,
 			      int64_t record, bool bridge)
 {
+	/* an answer about another device says no more than that this one is there */
 	const struct zevpn_dp_evidence_event seen = {
-		.kind = ZEVPN_DP_EVIDENCE_LOOK,
+		.kind = zevpn_dp_looks_about(looks, look->ifindex, record)
+				? ZEVPN_DP_EVIDENCE_LOOK
+				: ZEVPN_DP_EVIDENCE_LISTED,
 		.ifindex = look->ifindex,
 		.record = record,
 		.bridge = bridge,

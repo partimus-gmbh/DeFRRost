@@ -2060,16 +2060,13 @@ static bool look_replaced(bool gone, bool another, bool listed, bool in_front, c
 
 		zevpn_dp_looks_add(&out, BR + i);
 		zevpn_dp_evidence_step(&s.evidence, &listed_first);
-		zevpn_dp_looks_listed(&out, BR + i, s.devs[i].record);
 		if (!in_front || BR + i != ACC)
 			zevpn_dp_looks_sent(&out, BR + i, s.devs[i].record);
 	}
 	if (gone || another)
 		zevpn_dp_evidence_step(&s.evidence, &ended);
-	if (listed) {
+	if (listed)
 		zevpn_dp_evidence_step(&s.evidence, &again);
-		zevpn_dp_looks_listed(&out, ACC, record);
-	}
 	if (in_front)
 		zevpn_dp_looks_sent(&out, ACC, record);
 	s.devs[ACC - BR].record = gone ? 0 : record;

@@ -3050,8 +3050,6 @@ static void bell(struct sys *s, ifindex_t ifindex)
 
 static void evidence_listed(struct sys *s, ifindex_t ifindex)
 {
-	unsigned int i;
-
 	struct zevpn_dp_evidence_event listed = {
 		.kind = ZEVPN_DP_EVIDENCE_LISTED,
 		.ifindex = ifindex,
@@ -3059,10 +3057,6 @@ static void evidence_listed(struct sys *s, ifindex_t ifindex)
 	};
 
 	z_evidence(s, &listed);
-	/* a look that is out is about the device as it was listed last */
-	for (i = 0; i < s->list_count; i++)
-		if (s->looks[i].ifindex == ifindex)
-			s->listed[i] = record_of(s, ifindex);
 }
 
 /* the answer to the start's question for all qdiscs */
@@ -3438,6 +3432,9 @@ static void look_answer(struct sys *s, struct mdl_look *look)
 	s->looked++;
 	mdl_look_tell(look, &told);
 	seen.look = &told;
+	/* the start can list the device that has the number now, that is no look at it */
+	if (record_of(s, d) && s->listed[s->looked - 1] != record_of(s, d))
+		seen.kind = ZEVPN_DP_EVIDENCE_LISTED;
 	z_evidence(s, &seen);
 	zebra_tc_look_fini(&told);
 	/* a device that was made again meanwhile is not the one that was asked */

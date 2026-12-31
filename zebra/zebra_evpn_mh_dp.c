@@ -280,7 +280,6 @@ static void dp_listed(ifindex_t ifindex)
 	};
 
 	zevpn_dp_evidence_step(&dp.evidence, &event);
-	zevpn_dp_looks_listed(&dp.run, ifindex, event.record);
 }
 
 static void dp_step(const struct zevpn_dp_loop_event *event);
