@@ -48,7 +48,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bond, topotest
 from lib.evpn import evpn_df_preference, evpn_zebra_es
 from lib.evpn_segment import preference_ok
 from lib.mgmt_edit import config_loads_ok
@@ -675,9 +675,7 @@ def hm_active(hm):
 def set_active(tgen, leaf):
     "Make hm send on its member towards leaf."
     hm = tgen.gears["hm"]
-    hm.cmd_raises(
-        "ip link set %s type bond active_slave %s" % (HM_BOND, HM_MEMBER[leaf])
-    )
+    bond.send_on(hm, HM_BOND, HM_MEMBER[leaf])
 
     def _check():
         got = hm_active(hm)
