@@ -289,6 +289,14 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   never replaced.
 - `pve.sh create NAME` creates the VM `<prefix>NAME` with the role
   runner.
+- To bring a new root image to the runners, keep the build that they use
+  and make the new one in another `TOPOTEST_VM_DIR`, named by a second
+  configuration file. With `TOPOTEST_PVE_CONF` set to it, `upload` and a
+  `run` on one VM try the image while the other VMs keep theirs. Then the
+  first file gets the new directory. The next `run` of each VM replaces
+  its root disk and empties its build cache, so it compiles all of FRR.
+  A `run` of the old configuration changes the VM back. Upload to every
+  host before its configuration changes, or the first `run` there does it.
 - `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]`
   reserves the VM, stops it, brings it to the current disks, kernel K
   and the job ISO, boots it, runs the job and unpacks the results into
