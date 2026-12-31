@@ -28,5 +28,6 @@ for case in [
     "one of two neighbors asks for all again",
     "both neighbors ask for all again",
     "one of two neighbors asks for all again and moves",
+    "two neighbors, the configuration changes, one subgroup",
 ]:
     TestBgpUpdgrpMove.okfail("update group move, %s" % case)

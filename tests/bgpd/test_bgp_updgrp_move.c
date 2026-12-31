@@ -539,6 +539,20 @@ static bool asks_and_moves(void)
 	return ok & named_right(NEIGHBORS, none, "behind the announcement");
 }
 
+/* A changed configuration announces the table to each of two neighbors: they share a subgroup again. */
+static bool shared_after_configuration(void)
+{
+	begin(NEIGHBORS, true);
+	table_sent(NEIGHBORS);
+	for (size_t i = 0; i < NEIGHBORS; i++)
+		neighbors[i].peer->advmap_config_change[AFI_IP][SAFI_UNICAST] = true;
+	scan();
+	send_all(NEIGHBORS);
+	run_for(COALESCE_MS);
+	return named_right(NEIGHBORS, none, "the announcement") &
+	       (PAF_SUBGRP(neighbors[0].paf) == PAF_SUBGRP(neighbors[1].paf));
+}
+
 static void start(void)
 {
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
@@ -617,6 +631,8 @@ int main(int argc, char **argv)
 	result("one of two neighbors asks for all again", asked_for_again(1));
 	result("both neighbors ask for all again", asked_for_again(2));
 	result("one of two neighbors asks for all again and moves", asks_and_moves());
+	result("two neighbors, the configuration changes, one subgroup",
+	       shared_after_configuration());
 
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		update_group_remove_peer_afs(neighbors[i].peer);
