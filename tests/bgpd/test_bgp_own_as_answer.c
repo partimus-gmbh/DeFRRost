@@ -52,6 +52,11 @@ enum fault {
 	FAULT_TOLD_COMPARES_GROUP,
 	FAULT_TENANT_ASKED,
 	FAULT_NAME_OF_THE_OLD_POLICY,
+	FAULT_NOT_ASKED_FOR_EMPTY,
+	FAULT_RECEIVER_NO_VERSION,
+	FAULT_ATTEMPT_DECIDES,
+	FAULT_VERSIONS_RUN_OUT,
+	FAULT_ALL_JUDGED_ANEW,
 	/* two leaves that leak between two tenants */
 	FAULT_LEAK_NOT_ASKED,
 	FAULT_DIRECT_ANNOUNCED_AGAIN,
@@ -363,6 +368,10 @@ static const struct path paths[] = {
 	{ 3, { X, A, V } },
 	/* the confederation id */
 	{ 2, { X, C } },
+	/* the AS that a session can be opened with in place of the instance's */
+	{ 2, { X, Y } },
+	/* from a neighbor in the same AS: the import policy can write an AS all the same */
+	{ 0 },
 };
 #define PATHS (int)(sizeof(paths) / sizeof(paths[0]))
 /* bare, with a community, with an overlay */
@@ -386,6 +395,8 @@ enum import {
 	IMPORT_KEEPS,
 	IMPORT_STRIPS,
 	IMPORT_PREPENDS_OWN,
+	/* the AS of the VRF */
+	IMPORT_PREPENDS_VRF,
 	IMPORT_WRITES_MAC,
 	IMPORT_REJECTS,
 	IMPORTS
@@ -402,6 +413,11 @@ struct config {
 	struct setting setting;
 	uint8_t policy, import, list;
 	bool valid, confederation;
+	/*
+	 * The session was opened with Y, which receipt looks for beside A. While the
+	 * neighbor is away it is the session of before.
+	 */
+	bool local_as;
 };
 
 enum session { UP, AWAY, GONE };
@@ -417,7 +433,13 @@ struct world {
 	/* what the neighbor has for us */
 	bool has_route;
 	struct route sent;
-	uint32_t version;
+	/* the AS of the next session, which dual-as changes with each attempt */
+	bool tried;
+	struct own_as_versions versions;
+	/* its version alone, the number is in config */
+	struct own_as_setting judge;
+	/* that of another neighbor, whose changes take versions too */
+	struct own_as_setting other;
 
 	/* the received path, as the daemon has it */
 	bool present;
@@ -516,9 +538,9 @@ static bool imported(const struct config *config, const struct route *raw, struc
 		stored->community = false;
 	if (config->import == IMPORT_WRITES_MAC)
 		stored->mac = true;
-	if (config->import == IMPORT_PREPENDS_OWN) {
+	if (config->import == IMPORT_PREPENDS_OWN || config->import == IMPORT_PREPENDS_VRF) {
 		memmove(&stored->path.as[1], stored->path.as, PATH_MAX_LEN - 1);
-		stored->path.as[0] = A;
+		stored->path.as[0] = config->import == IMPORT_PREPENDS_OWN ? A : V;
 		stored->path.len++;
 	}
 	return true;
@@ -560,6 +582,8 @@ static struct answer ask_policy(const struct world *w, const struct route *route
 		return (struct answer){};
 	if (fault == FAULT_ASKED_LAZILY && !path_facts(&route->path, A).count)
 		return (struct answer){};
+	if (fault == FAULT_NOT_ASKED_FOR_EMPTY && !route->path.len)
+		return (struct answer){};
 	says = policy_says(&w->config, route);
 	if (says == OWN_AS_ANSWER_GRANT)
 		entry = w->entry[w->config.setting.bound];
@@ -578,6 +602,8 @@ static bool receipt_admits(const struct world *w, const struct path *path,
 			   const struct answer *answer)
 {
 	return door_admits(&w->grants, &w->config.setting, answer, path, A, OWN_AS_DOOR_RECEIPT) &&
+	       (!(fault == FAULT_ATTEMPT_DECIDES ? w->tried : w->config.local_as) ||
+		door_admits(&w->grants, &w->config.setting, answer, path, Y, OWN_AS_DOOR_RECEIPT)) &&
 	       (!w->config.confederation ||
 		door_admits(&w->grants, &w->config.setting, answer, path, C, OWN_AS_DOOR_RECEIPT));
 }
@@ -590,7 +616,8 @@ static void vpn_ask(struct world *w)
 	w->view = false;
 	if (!w->vrf || !w->present)
 		return;
-	if (w->path_version != w->version && !receipt_admits(w, &w->attr.path, answer)) {
+	if (!own_as_judged(&w->judge, w->path_version) &&
+	    !receipt_admits(w, &w->attr.path, answer)) {
 		w->held = true;
 		return;
 	}
@@ -677,7 +704,7 @@ static void receipt(struct world *w, const struct route *raw, bool live)
 	passed_on = !w->present || !projection_same(w, &w->attr, &stored);
 	held = w->held;
 	if (fault == FAULT_HELD_BY_FACTS)
-		held = w->path_version != w->version &&
+		held = !own_as_judged(&w->judge, w->path_version) &&
 		       (path_facts(&w->attr.path, A).count ||
 			(w->config.confederation && path_facts(&w->attr.path, C).count));
 	before = answer_read(&w->grants, &w->answer);
@@ -694,7 +721,7 @@ static void receipt(struct world *w, const struct route *raw, bool live)
 		w->answer = answer;
 	}
 	if (fault != FAULT_NO_VERSION)
-		w->path_version = w->version;
+		w->path_version = w->judge.version;
 	w->held = false;
 	w->attr = stored;
 	if (!same)
@@ -704,6 +731,41 @@ static void receipt(struct world *w, const struct route *raw, bool live)
 		vpn_ask(w);
 	if (!same)
 		fabric_ask(w);
+}
+
+/* A transition begins, whichever neighbor it is about. */
+static void versions_open(struct world *w)
+{
+	if (own_as_versions_end(&w->versions) && fault != FAULT_VERSIONS_RUN_OUT) {
+		w->path_version = fault == FAULT_ALL_JUDGED_ANEW
+					  ? OWN_AS_VERSION_MADE
+					  : own_as_version_anew(&w->judge, w->path_version);
+		own_as_setting_anew(&w->judge);
+		own_as_setting_anew(&w->other);
+		own_as_versions_anew(&w->versions);
+	}
+	own_as_versions_open(&w->versions);
+}
+
+/* The setting is another one, or the ASes that a receipt looks for. */
+static void version_next(struct world *w)
+{
+	versions_open(w);
+	own_as_setting_changed(&w->judge, &w->versions);
+	setting_walk(w);
+	w->setting_changed = true;
+}
+
+/* The session has the AS of the last attempt. The routes were judged for one of before. */
+static void session_up(struct world *w)
+{
+	const bool other = w->config.local_as != w->tried;
+
+	w->session = UP;
+	w->config.local_as = w->tried;
+	if (other && fault != FAULT_RECEIVER_NO_VERSION)
+		version_next(w);
+	w->setting_changed |= other;
 }
 
 static bool chain_unlimited(const struct config *config)
@@ -748,10 +810,8 @@ static void commit(struct world *w, const struct config *config, bool vrf, bool 
 		entry_made(w, BOUND_FIRST);
 
 	/* another setting, or other ASes to look for: the path was judged with something else */
-	if (setting || (identity && fault != FAULT_IDENTITY_NO_VERSION)) {
-		w->version++;
-		setting_walk(w);
-	}
+	if (setting || (identity && fault != FAULT_IDENTITY_NO_VERSION))
+		version_next(w);
 	w->setting_changed |= setting || identity;
 	if (vrf != had_vrf) {
 		vpn_ask(w);
@@ -801,11 +861,17 @@ enum step {
 	EV_REPLAY,
 	EV_AWAY,
 	EV_BACK,
+	/* the same, and it has sent nothing yet */
+	EV_BACK_SILENT,
+	/* the neighbor refuses the AS of an OPEN of dual-as, so the next one has the other */
+	EV_ATTEMPT,
 	EV_GONE,
 	EV_VRF,
 	/* the identifier of the confederation, the session stays */
 	EV_IDENTITY,
 	EV_VALIDATOR,
+	/* another neighbor gets another setting */
+	EV_OTHER_NEIGHBOR,
 	EV_END,
 };
 
@@ -884,11 +950,21 @@ static void step(struct world *w, int ev)
 		if (w->session == UP)
 			w->session = AWAY;
 		break;
+	case EV_ATTEMPT:
+		if (w->session != UP)
+			w->tried = !w->tried;
+		break;
 	case EV_BACK:
 		if (w->session != UP) {
-			w->session = UP;
+			session_up(w);
 			all_again(w);
 		}
+		break;
+	case EV_BACK_SILENT:
+		if (w->session != AWAY)
+			break;
+		session_up(w);
+		w->pending = w->requested = true;
 		break;
 	case EV_GONE:
 		w->session = GONE;
@@ -897,6 +973,10 @@ static void step(struct world *w, int ev)
 		break;
 	case EV_VRF:
 		commit(w, &config, !w->vrf, false);
+		break;
+	case EV_OTHER_NEIGHBOR:
+		versions_open(w);
+		own_as_setting_changed(&w->other, &w->versions);
 		break;
 	case EV_VALIDATOR:
 		w->config.valid = !w->config.valid;
@@ -923,6 +1003,8 @@ static bool receipt_sentences(const struct config *config, enum own_as_answer_ki
 			      const struct grant *grant, const struct path *path)
 {
 	return sentence(&config->setting, kind, grant, path, A, OWN_AS_DOOR_RECEIPT) &&
+	       (!config->local_as ||
+		sentence(&config->setting, kind, grant, path, Y, OWN_AS_DOOR_RECEIPT)) &&
 	       (!config->confederation ||
 		sentence(&config->setting, kind, grant, path, C, OWN_AS_DOOR_RECEIPT));
 }
@@ -997,6 +1079,8 @@ static void check(const struct world *w)
 			       (w->config.policy == POLICY_SITES_UNLIMITED ||
 				w->config.policy == POLICY_LIST_UNLIMITED))))
 		wrong("what the neighbor was told is not what the configuration says of its own routes");
+	if (w->present && own_as_judged(&w->judge, w->path_version) == w->setting_changed)
+		wrong("a path is judged with another setting, or it does not know that it is");
 	if (w->pending && w->session == UP && !w->requested)
 		wrong("a replay is due, and nobody has asked for it");
 
@@ -1065,9 +1149,16 @@ static void walk(const struct world *w, int depth)
 /* A route that has come, one start for each number. */
 static struct world start(int nr)
 {
-	struct world w = { .version = 1, .vrf = true, .has_route = true };
+	/* from the start, near the end of the versions, and at it */
+	static const uint32_t versions[] = { OWN_AS_VERSION_MADE,
+					     OWN_AS_VERSION_MAX - OWN_AS_VERSIONS_LEFT,
+					     OWN_AS_VERSION_MAX };
+	struct world w = { .vrf = true, .has_route = true };
 	int rest = nr;
 
+	/* no two of the other parts of a start go with one of them alone */
+	w.versions.last = w.judge.version = w.other.version =
+		versions[((uint32_t)nr * 2654435761U >> 16) % 3];
 	w.kind = rest % KINDS;
 	rest /= KINDS;
 	w.stored_input = rest % 2;
@@ -1123,6 +1214,30 @@ static void copies_as_they_were(void)
 				settle(&w);
 			}
 	}
+}
+
+/*
+ * dual-as tries the other AS while the neighbor is away: whatever happens then, the
+ * stored route is asked for the AS of the session that brought it, until the next one.
+ */
+static void attempts_while_away(void)
+{
+	struct world w;
+
+	for (int nr = 0; nr < STARTS; nr++)
+		for (int event = 0; event < EV_END; event++)
+			for (int attempts = 1; attempts < 3; attempts++) {
+				w = start(nr);
+				live_list = w.config.list;
+				step(&w, EV_AWAY);
+				for (int i = 0; i < attempts; i++)
+					step(&w, EV_ATTEMPT);
+				step(&w, event);
+				check(&w);
+				step(&w, EV_BACK_SILENT);
+				check(&w);
+				settle(&w);
+			}
 }
 
 /* ---- two routers that both allow their own AS without a limit ---- */
@@ -1432,6 +1547,8 @@ static void faults_check(void)
 			sequences(2);
 		if (!bad)
 			copies_as_they_were();
+		if (!bad)
+			attempts_while_away();
 		if (!bad) {
 			unseen++;
 			printf("  fault %d is not seen\n", fault);
@@ -1455,6 +1572,8 @@ int main(void)
 	end_case("two events in every order after a receipt", &failed);
 	copies_as_they_were();
 	end_case("a changed route with the same copy in the VPN table", &failed);
+	attempts_while_away();
+	end_case("an attempt with the other AS while the neighbor is away", &failed);
 	two_routers();
 	end_case("two routers that allow their AS without a limit", &failed);
 	rings();
