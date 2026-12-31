@@ -189,6 +189,9 @@ which devices are FRR's:
   ``frr-v`` name, is yours.
 - A device of FRR's that you give another name is yours from then on. The group
   goes on with it.
+- A device of FRR's that you give another MAC stays FRR's: it is deleted, and FRR
+  makes another one. If zebra is killed before it has written down the ifindex of a
+  device that has got another MAC, the next zebra takes that one for yours.
 - **When the file is lost**, for example with the file system of a container that
   has the network of the host, FRR takes its earlier devices for yours: the groups
   use them, and they stay when the groups go. One that was down stays down, and
