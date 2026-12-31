@@ -389,6 +389,8 @@ ospfd/ospf_redist_source.c
 ospfd/ospf_redist_source.h
 pbrd/pbr_rule_state.c
 pbrd/pbr_rule_state.h
+pimd/pim_dm_flow.c
+pimd/pim_dm_flow.h
 pimd/pim_filter.c
 pimd/pim_filter.h
 pimd/pim_policy_ask.c
@@ -938,6 +940,7 @@ tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
 tests/pbrd/test_pbr_rule_state.c
 tests/pimd/test_pim_autorp_lists.c
+tests/pimd/test_pim_dm_flow.c
 tests/pimd/test_pim_policy_ask.c
 tests/pimd/test_pim_policy_bind.c
 tests/pimd/test_pim_policy_clauses.c

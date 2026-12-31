@@ -1,6 +1,7 @@
 if !PIMD
 PYTEST_IGNORE += --ignore=pimd/test_pim_jp_encode.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_staterefresh.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_dm_flow.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_render.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_autorp_lists.py
@@ -43,6 +44,19 @@ tests_pimd_test_pim_staterefresh_SOURCES = \
 	pimd/pim_tlv.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim_staterefresh.py
+
+# what dense mode decides for one (S,G)
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_dm_flow
+endif
+tests_pimd_test_pim_dm_flow_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_dm_flow_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_pimd_test_pim_dm_flow_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim_dm_flow_SOURCES = \
+	tests/pimd/test_pim_dm_flow.c \
+	pimd/pim_dm_flow.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim_dm_flow.py
 
 if PIM6D
 check_PROGRAMS += tests/pimd/test_mld_query
