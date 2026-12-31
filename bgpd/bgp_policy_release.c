@@ -42,8 +42,9 @@ static unsigned int chain_due_at(enum bgp_policy_place place, const struct polic
 }
 
 /*
- * What the neighbor itself needs in a family. Its bindings on the way out
- * are those of its update group.
+ * What the neighbor itself needs in a wire family, by the settings that are about
+ * it, in whatever slot they are. Its bindings on the way out are those of its
+ * update group.
  */
 static void step_neighbor(struct peer *peer, afi_t afi, safi_t safi)
 {
@@ -53,7 +54,7 @@ static void step_neighbor(struct peer *peer, afi_t afi, safi_t safi)
 		{ BGP_PLACE_IN_PREFIX_LIST, bgp_plist_object(&filter->plist[FILTER_IN]) },
 		{ BGP_PLACE_IN_ACCESS_LIST, bgp_dlist_object(&filter->dlist[FILTER_IN]) },
 		{ BGP_PLACE_IN_AS_PATH_LIST, bgp_aslist_object(&filter->aslist[FILTER_IN]) },
-		{ BGP_PLACE_ALLOW_OWN_AS, .chain = peer->allowas_in_rmap[afi][safi].chain },
+		{ BGP_PLACE_ALLOW_OWN_AS, .chain = bgp_peer_own_as_policy(peer, afi, safi)->chain },
 		{ BGP_PLACE_ADVERTISE, .chain = filter->advmap.amap.chain },
 		{ BGP_PLACE_CONDITION, .chain = filter->advmap.cmap.chain },
 	};

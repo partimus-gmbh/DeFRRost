@@ -5807,10 +5807,10 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 	/*
 	 * A setting of a family the session did not negotiate changes nothing
 	 * on it (it acts at the activation): no reset, as
-	 * the primitives do nothing for it (bgp_peer_in_negotiated()).
+	 * the primitives do nothing for it.
 	 */
 	if (type == peer_change_reset) {
-		if (bgp_peer_in_negotiated(peer, afi, safi))
+		if (peer->afc_nego[afi][safi])
 			peer_change_reset_session(peer);
 	} else if (type == peer_change_reset_in)
 		/* the flags of this action change what is stored or asked for */
@@ -5820,12 +5820,6 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 		peer_vpn_change_bestpath(peer, afi);
 	if (type == peer_change_reset_out || type == peer_change_best_path)
 		bgp_peer_out_redo(peer, afi, safi, true);
-}
-
-bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi)
-{
-	return peer->afc_nego[afi][safi] ||
-	       (safi == SAFI_UNICAST && peer->afc_nego[afi][SAFI_LABELED_UNICAST]);
 }
 
 /* A neighbor that takes an outbound filter, where bgpd is configured to send it one. */
@@ -5843,10 +5837,9 @@ static enum bgp_in_way peer_in_way(const struct peer *peer, afi_t afi, safi_t sa
 		 * A family the session did not negotiate has no route of the peer
 		 * to replay or to ask for again (the peer ignores a ROUTE-REFRESH
 		 * of it): nothing to do, and no reset of a peer without refresh
-		 * for it, which never exchanged that family. Unicast counts as
-		 * negotiated where labeled unicast is (bgp_peer_in_negotiated()).
+		 * for it, which never exchanged that family.
 		 */
-		.negotiated = bgp_peer_in_negotiated(peer, afi, safi),
+		.negotiated = peer->afc_nego[afi][safi],
 		.disabled = peer_af_rx_disabled(peer, afi, safi),
 		.stored = CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG),
 		.filter_told = peer_filter_told(peer, afi, safi),
@@ -5877,7 +5870,7 @@ enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
 	if (!peer_established(peer->connection))
 		return BGP_IN_REPLAY_NONE;
 
-	if (!bgp_peer_in_negotiated(peer, afi, safi))
+	if (!peer->afc_nego[afi][safi])
 		return BGP_IN_REPLAY_NONE;
 
 	if (bgp_session_record_af(peer, afi, safi, in_causes_acts(causes)))
@@ -7720,18 +7713,19 @@ void peer_interface_unset(struct peer *peer)
 	XFREE(MTYPE_BGP_PEER_IFNAME, peer->ifname);
 }
 
-/* Allow-as in.  */
+/* Allow-as in. safi is the slot, what follows is about the family that has it. */
 static void peer_own_as_change(struct peer *peer, afi_t afi, safi_t safi,
 			       const struct own_as_allowance *allowance, const char *rmap_name)
 {
-	bool told_back = bgp_peer_told_back(peer, afi, safi);
+	const safi_t family = bgp_peer_slot_safi(peer, afi, BGP_CFG_RX_PATH, safi);
+	bool told_back = bgp_peer_told_back(peer, afi, family);
 
 	if (!peer_own_as_write(peer, afi, safi, allowance, rmap_name))
 		return;
-	peer_on_policy_change(peer, afi, safi, 0);
+	peer_on_policy_change(peer, afi, family, 0);
 	/* the routes that came from it are withdrawn from it, or sent to it again */
-	if (bgp_peer_told_back(peer, afi, safi) != told_back)
-		bgp_peer_out_redo(peer, afi, safi, false);
+	if (bgp_peer_told_back(peer, afi, family) != told_back)
+		bgp_peer_out_redo(peer, afi, family, false);
 }
 
 /* The same for the members of a group that have no setting of their own. */

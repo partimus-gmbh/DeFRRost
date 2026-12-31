@@ -2911,7 +2911,7 @@ static struct vpn_path_origin vpn_path_origin(struct bgp_path_info *path_vpn)
 
 static const struct own_as_setting *vpn_path_own_as(const struct vpn_path_origin *origin)
 {
-	return &origin->peer->own_as[origin->afi][origin->safi];
+	return bgp_peer_own_as(origin->peer, origin->afi, origin->safi);
 }
 
 /*
@@ -2933,7 +2933,7 @@ static struct own_as_allowance vrf_import_allowance(const struct bgp *to_bgp,
 	const struct own_as_allowance *allowance = &vpn_path_own_as(origin)->allowance;
 
 	if (allowance->kind == OWN_AS_ORIGIN &&
-	    origin->peer->allowas_in_rmap[origin->afi][origin->safi].name)
+	    bgp_peer_own_as_policy(origin->peer, origin->afi, origin->safi)->name)
 		return nothing;
 	if (origin->safi == SAFI_EVPN && to_bgp->as != origin->peer->bgp->as)
 		return nothing;

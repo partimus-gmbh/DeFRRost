@@ -194,6 +194,16 @@ static struct aspath *path_behind_first(const struct aspath *aspath)
 	return aspath_intern(aspath_dup(&behind));
 }
 
+const struct own_as_setting *bgp_peer_own_as(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return &peer->own_as[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)];
+}
+
+const struct bgp_rmap *bgp_peer_own_as_policy(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return &peer->allowas_in_rmap[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)];
+}
+
 /*
  * Whether the policies beside the setting accept the route, with the path that
  * the neighbor sent. Without one none is accepted.
@@ -201,7 +211,7 @@ static struct aspath *path_behind_first(const struct aspath *aspath)
 static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struct bgp_dest *dest,
 				struct attr *attr, bool prepended, struct bgp_labels *labels)
 {
-	const struct policy_chain *chain = bgp_rmap_chain(&peer->allowas_in_rmap[afi][safi]);
+	const struct policy_chain *chain = bgp_rmap_chain(bgp_peer_own_as_policy(peer, afi, safi));
 	struct aspath *sent = NULL;
 	struct attr asked;
 	bool permits;
@@ -214,7 +224,7 @@ static bool own_as_gate_permits(struct peer *peer, afi_t afi, safi_t safi, struc
 		asked.aspath = sent = path_behind_first(attr->aspath);
 		attr = &asked;
 	}
-	/* labeled unicast has its setting in the place of unicast, and the policy its own family */
+	/* the policy is asked in the family that the route came in */
 	permits = bgp_policy_ask_own_as(chain, afi, bgp_peer_rx_safi(peer, afi, safi), peer, dest,
 					labels, attr);
 	if (prepended) {
@@ -256,7 +266,7 @@ bool bgp_own_as_prepend(const struct peer *peer, struct attr *attr)
 void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, afi_t afi,
 			 safi_t safi, bool prepended)
 {
-	path->own_as_version = peer->own_as[afi][safi].version;
+	path->own_as_version = bgp_peer_own_as(peer, afi, safi)->version;
 	if (prepended)
 		bgp_path_info_note_set(path, BGP_PATH_OWN_AS_IN_FRONT);
 	else
@@ -289,13 +299,14 @@ static enum own_as_receipt route_receipt(struct peer *peer, afi_t afi, safi_t sa
 					 struct bgp_labels *labels)
 {
 	const struct own_as_path path = { .aspath = attr->aspath, .prepended = prepended };
-	const struct own_as_allowance *allowance = &peer->own_as[afi][safi].allowance;
+	const struct own_as_allowance *allowance = &bgp_peer_own_as(peer, afi, safi)->allowance;
 	const struct own_as_receiver receiver = own_as_receiver_of(peer);
 	enum own_as_receipt receipt;
 
 	receipt = own_as_receipt(&path, &receiver, allowance,
-				 peer->allowas_in_rmap[afi][safi].name ? OWN_AS_GATE_UNASKED
-								       : OWN_AS_GATE_PERMITS);
+				 bgp_peer_own_as_policy(peer, afi, safi)->name
+					 ? OWN_AS_GATE_UNASKED
+					 : OWN_AS_GATE_PERMITS);
 	if (receipt != OWN_AS_ASK_GATE)
 		return receipt;
 	return own_as_receipt(&path, &receiver, allowance,
@@ -384,14 +395,14 @@ static enum own_as_receipt own_as_receipt_without(const struct peer *peer,
 bool bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
 				 const struct bgp_path_info *received)
 {
-	return !own_as_judged(&peer->own_as[afi][safi], received->own_as_version) &&
+	return !own_as_judged(bgp_peer_own_as(peer, afi, safi), received->own_as_version) &&
 	       own_as_receipt_without(peer, received) != OWN_AS_ACCEPTED;
 }
 
 enum own_as_ask bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
 				       const struct bgp_path_info *received)
 {
-	return own_as_change_asks(&peer->own_as[afi][safi], received->own_as_version,
+	return own_as_change_asks(bgp_peer_own_as(peer, afi, safi), received->own_as_version,
 				  bgp_own_as_stored_receipt(peer, afi, safi, received),
 				  own_as_receipt_without(peer, received));
 }

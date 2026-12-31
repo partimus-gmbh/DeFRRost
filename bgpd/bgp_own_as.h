@@ -170,6 +170,16 @@ struct own_as_setting {
 	uint32_t before;
 };
 
+/*
+ * The setting of peer in afi and safi, which is the wire family or the RIB: labeled
+ * unicast has it in the place of unicast. And the policies beside it.
+ */
+struct bgp_rmap;
+extern const struct own_as_setting *bgp_peer_own_as(const struct peer *peer, afi_t afi,
+						    safi_t safi);
+extern const struct bgp_rmap *bgp_peer_own_as_policy(const struct peer *peer, afi_t afi,
+						     safi_t safi);
+
 extern void own_as_versions_open(struct own_as_versions *versions);
 extern void own_as_setting_changed(struct own_as_setting *setting,
 				   struct own_as_versions *versions);

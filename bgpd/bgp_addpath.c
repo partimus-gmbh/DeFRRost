@@ -398,10 +398,9 @@ static void bgp_addpath_count_changed(struct peer *peer, afi_t afi, safi_t safi,
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		if (!peer_established(peer->connection))
 			return;
+		safi = bgp_peer_slot_safi(peer, afi, BGP_CFG_ADDPATH_TX, safi);
 		if (peer->afc[afi][safi])
 			bgp_peer_out_redo(peer, afi, safi, false);
-		if (safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST])
-			bgp_peer_out_redo(peer, afi, SAFI_LABELED_UNICAST, false);
 		return;
 	}
 
@@ -492,7 +491,9 @@ void bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
 			}
 		}
 	} else {
-		peer_change_action(peer, afi, safi, peer_change_reset);
+		peer_change_action(peer, afi,
+				   bgp_peer_slot_safi(peer, afi, BGP_CFG_ADDPATH_TX, safi),
+				   peer_change_reset);
 		/* the send type is in the OPEN */
 		peer_open_carried_change(peer);
 	}

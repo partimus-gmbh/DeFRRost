@@ -1247,14 +1247,12 @@ static void bmp_adj_in_refresh_bgp(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		if (peer->afc_nego[afi][safi] &&
-		    !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG))
-			peer_change_action(peer, afi, safi, peer_change_reset_in);
+		/* the monitoring is of a RIB, the routes came in the peer's wire family */
+		const safi_t family = bgp_peer_rx_safi(peer, afi, safi);
 
-		/* labeled-unicast routes live in the unicast table */
-		if (safi == SAFI_UNICAST && peer->afc_nego[afi][SAFI_LABELED_UNICAST] &&
-		    !CHECK_FLAG(peer->af_flags[afi][SAFI_LABELED_UNICAST], PEER_FLAG_SOFT_RECONFIG))
-			peer_change_action(peer, afi, SAFI_LABELED_UNICAST, peer_change_reset_in);
+		if (peer->afc_nego[afi][family] &&
+		    !CHECK_FLAG(peer->af_flags[afi][family], PEER_FLAG_SOFT_RECONFIG))
+			peer_change_action(peer, afi, family, peer_change_reset_in);
 	}
 }
 

@@ -4061,7 +4061,6 @@ enum bgp_in_replay {
 	BGP_IN_REPLAY_RESET,
 };
 
-extern bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi);
 extern enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
 					     unsigned int causes);
 /* Whether bgp_peer_in_replay() could replay without a reset. */
