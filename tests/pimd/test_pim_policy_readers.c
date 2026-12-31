@@ -318,7 +318,7 @@ static void define(const char *prefix, const char *type)
 	edit(NB_OP_CREATE, "/frr-policy:policy/prefix-list[name='NAME']", NULL);
 	if (prefix) {
 		snprintfrr(xpath, sizeof(xpath),
-			   "/frr-policy:policy/prefix-list[name='NAME']/prefix[ip-prefix='%s'][type='%s']",
+			   "/frr-policy:policy/prefix-list[name='NAME']/prefix[ip-prefix=%pSX][type=%pSX]",
 			   prefix, type);
 		edit(NB_OP_CREATE, xpath, NULL);
 	}
@@ -782,7 +782,7 @@ static const struct caller {
 static void decide(const char *condition, const char *prefix, const char *action, bool others)
 {
 	static const char entry[] =
-		"/frr-policy:policy/policy-statement[name='CALLER']/entry[name='%s']/%s%s";
+		"/frr-policy:policy/policy-statement[name='CALLER']/entry[name=%pSX]/%s%s";
 	char xpath[XPATH_MAXLEN];
 
 	if (yang_dnode_exists(running_config->dnode,
@@ -791,7 +791,7 @@ static void decide(const char *condition, const char *prefix, const char *action
 		edit(NB_OP_DESTROY, "/frr-policy:policy/prefix-list[name='CALLER']", NULL);
 	}
 	snprintfrr(xpath, sizeof(xpath),
-		   "/frr-policy:policy/prefix-list[name='CALLER']/prefix[ip-prefix='%s'][type='orlonger']",
+		   "/frr-policy:policy/prefix-list[name='CALLER']/prefix[ip-prefix=%pSX][type='orlonger']",
 		   prefix);
 	edit(NB_OP_CREATE, xpath, NULL);
 	snprintfrr(xpath, sizeof(xpath), entry, "ten", "from/multicast/", condition);

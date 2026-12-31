@@ -28,7 +28,7 @@
 #define PIM_XPATH                                                                                 \
 	"/frr-routing:routing/control-plane-protocols/control-plane-protocol[type='frr-pim:pimd'][name='pim'][vrf='default']/frr-pim:pim"
 #define GMP_XPATH   "/frr-interface:lib/interface[name='eth0']/frr-gmp:gmp"
-#define ENTRY_XPATH "/frr-policy:policy/policy-statement[name='%s']/entry[name='ten']/%s"
+#define ENTRY_XPATH "/frr-policy:policy/policy-statement[name=%pSX]/entry[name='ten']/%s"
 
 #define OTHER_AF (PIM_IPV == 4 ? "frr-routing:ipv6" : "frr-routing:ipv4")
 
@@ -95,14 +95,14 @@ static void policy_remove(const char *policy)
 {
 	char xpath[XPATH_MAXLEN];
 
-	snprintfrr(xpath, sizeof(xpath), "/frr-policy:policy/policy-statement[name='%s']", policy);
+	snprintfrr(xpath, sizeof(xpath), "/frr-policy:policy/policy-statement[name=%pSX]", policy);
 	edit(NB_OP_DESTROY, xpath, NULL);
 }
 
 static void binding_xpath(const struct binding *binding, const char *family, char *xpath,
 			  size_t len)
 {
-	snprintfrr(xpath, len, "%s/address-family[address-family='%s']/%s", binding->parent,
+	snprintfrr(xpath, len, "%s/address-family[address-family=%pSX]/%s", binding->parent,
 		   family, binding->leaf);
 }
 
