@@ -473,6 +473,10 @@ static int set_leaf(struct mdcli_session *s, struct mdcli_leaf *leaf,
 	struct ly_set *set = NULL;
 	struct nb_cfg_change *c;
 
+	if (leaf->snode->nodetype == LYS_CONTAINER) {
+		mdcli_value_changes(leaf, changes);
+		return CMD_SUCCESS;
+	}
 	if (leaf->snode->nodetype == LYS_LEAF) {
 		if (mdcli_leaf_is_empty(leaf->snode)) {
 			if (leaf->nvals) {
@@ -661,17 +665,17 @@ static bool insert_place(struct vty *vty, const struct lysc_node *snode, const c
 	size_t words = 1;
 
 	anchor[0] = '\0';
-	strlcpy(name, snode->name, size);
+	name[0] = '\0';
 	if (n < 1 || !insert_is_place(&w[0], place))
 		return insert_usage(vty);
 	if (*place == NB_MOVE_BEFORE || *place == NB_MOVE_AFTER)
-		words += mdcli_instance_words(snode);
+		words += mdcli_instance_words(snode, w + 1, n - 1);
 	if ((size_t)n != words)
 		return insert_usage(vty);
 	if (words == 1)
 		return true;
 	strlcpy(anchor, list, size);
-	return mdcli_add_instance(vty, snode, &w[1], anchor, size, name, size);
+	return mdcli_add_instance(vty, snode, MDCLI_CONFIGURE, &w[1], anchor, size, name, size);
 }
 
 bool mdcli_move_place(const char *word, enum nb_move_place *place)
@@ -1388,7 +1392,10 @@ DEFUN_HIDDEN(mdcli_engines_fn, mdcli_engines_cmd, "XFRR_mdcli engines",
 	return CMD_SUCCESS;
 }
 
-/* A schema node with the name of a command cannot be reached by name. */
+/*
+ * A schema node with the name of a command cannot be reached by name, one
+ * with a compact form that fits no node has no word.
+ */
 static void check_name(const struct lysc_node *c, void *arg)
 {
 	static const char *const commands[] = {
@@ -1401,6 +1408,9 @@ static void check_name(const struct lysc_node *c, void *arg)
 		if (!strcmp(c->name, *p))
 			zlog_err("MD-CLI: %s:%s has the name of a command and cannot be reached",
 				 c->module->name, c->name);
+	if (mdcli_form_broken(c))
+		zlog_err("MD-CLI: the compact form of %s:%s does not fit its nodes, it is shown part by part",
+			 c->module->name, c->name);
 	if (c->nodetype & (LYS_CONTAINER | LYS_LIST))
 		mdcli_each_child(c, MDCLI_CONFIGURE, check_name, arg);
 }

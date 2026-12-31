@@ -29,29 +29,27 @@ static void indent(struct vty *vty, int depth)
 	vty_out(vty, "%*s", depth * 4, "");
 }
 
-/* The key values of a list entry as they appear in a path. */
-static void add_keys(const struct lyd_node *entry, char *out, size_t size)
+/*
+ * The text of an entry of a list or leaf-list behind out: its name and what
+ * names it, without named only that.
+ */
+static void add_entry(const struct lyd_node *n, enum mdcli_region region, bool named, char *out,
+		      size_t size)
 {
+	const char **vals = NULL;
 	const struct lyd_node *k;
 
-	LY_LIST_FOR (lyd_child(entry), k) {
-		if (!lysc_is_key(k->schema))
-			break;
-		strlcat(out, " ", size);
-		mdcli_add_value(out, size, mdcli_value_out(k->schema, lyd_get_value(k)),
-				!mdcli_is_numeric(k->schema));
-	}
-}
-
-/* What names a node among the instances of its list or leaf-list. */
-static void add_instance(const struct lyd_node *n, char *out, size_t size)
-{
 	if (n->schema->nodetype == LYS_LIST) {
-		add_keys(n, out, size);
-		return;
+		LY_LIST_FOR (lyd_child(n), k) {
+			if (!lysc_is_key(k->schema))
+				break;
+			*darr_append(vals) = lyd_get_value(k);
+		}
+	} else {
+		*darr_append(vals) = lyd_get_value(n);
 	}
-	strlcat(out, " ", size);
-	mdcli_add_value(out, size, mdcli_value_out(n->schema, lyd_get_value(n)), false);
+	mdcli_add_entry(out, size, n->schema, region, vals, named);
+	darr_free(vals);
 }
 
 static bool is_key(const struct lyd_node *n)
@@ -87,6 +85,45 @@ static bool has_values(const struct lyd_node *n, bool detail)
 		if (!is_key(c) && shows(c, detail))
 			return true;
 	return false;
+}
+
+/* What a container with a compact form shows. */
+enum word_state {
+	WORD_NONE,   /* nothing is set */
+	WORD_WHOLE,  /* its value, one word */
+	WORD_PARTLY, /* a part of a value, or nodes beside it */
+};
+
+static enum word_state container_word(const struct lyd_node *n, bool detail, char *out, size_t size)
+{
+	const struct lyd_node *c, *has = NULL;
+	struct mdcli_value value;
+
+	if (!n || !shows(n, detail))
+		return WORD_NONE;
+	mdcli_form_at(n->schema, 0, &value.form);
+	if (value.form.snode == n->schema) {
+		has = n;
+	} else {
+		/* the one child that shows is the type of the value */
+		LY_LIST_FOR (lyd_child(n), c) {
+			if (!shows(c, detail))
+				continue;
+			if (has || c->schema->nodetype != LYS_CONTAINER)
+				return WORD_PARTLY;
+			has = c;
+		}
+	}
+	if (has && mdcli_value_get(has, &value) && mdcli_word_print(n->schema, &value, out, size))
+		return WORD_WHOLE;
+	return WORD_PARTLY;
+}
+
+static bool takes_words(const struct lysc_node *snode)
+{
+	struct mdcli_form form;
+
+	return snode->nodetype == LYS_CONTAINER && mdcli_form_at(snode, 0, &form);
 }
 
 static void out_leaf_line(struct vty *vty, const struct lyd_node *n, enum mdcli_format fmt,
@@ -139,8 +176,9 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 
 	LY_LIST_FOR (first, n) {
 		const struct lysc_node *sn = n->schema;
-		char path[XPATH_MAXLEN], buf[256];
+		char path[XPATH_MAXLEN], buf[256], word[MDCLI_VALUE_LEN];
 		const char *name;
+		bool line;
 
 		if (is_key(n) || !shows(n, detail))
 			continue;
@@ -158,12 +196,27 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 			break;
 		case LYS_CONTAINER:
 		case LYS_LIST: {
-			char head[XPATH_MAXLEN];
+			char head[XPATH_MAXLEN] = "";
 
-			if (fmt == MDCLI_FMT_TREE) {
+			/* a value is one line, like a leaf: nothing is below it */
+			line = mdcli_form_is_entry(sn);
+			if (sn->nodetype == LYS_LIST) {
+				add_entry(n, region, true, head, sizeof(head));
+			} else {
 				strlcpy(head, name, sizeof(head));
-				if (sn->nodetype == LYS_LIST)
-					add_keys(n, head, sizeof(head));
+				if (takes_words(sn) &&
+				    container_word(n, detail, word, sizeof(word)) == WORD_WHOLE) {
+					strlcat(head, " ", sizeof(head));
+					strlcat(head, word, sizeof(head));
+					line = true;
+				}
+			}
+			if (line && fmt == MDCLI_FMT_TREE) {
+				indent(vty, depth + 1);
+				vty_out(vty, "%s\n", head);
+				break;
+			}
+			if (fmt == MDCLI_FMT_TREE) {
 				indent(vty, depth + 1);
 				vty_out(vty, "%s {\n", head);
 				render_children(vty, lyd_child(n), fmt, depth + 1, "", detail,
@@ -172,9 +225,8 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 				vty_out(vty, "}\n");
 				break;
 			}
-			if (sn->nodetype == LYS_LIST)
-				add_keys(n, path, sizeof(path));
-			if (!has_values(n, detail))
+			snprintfrr(path, sizeof(path), "%s%s%s", prefix, *prefix ? " " : "", head);
+			if (line || !has_values(n, detail))
 				vty_out(vty, "    %s\n", path);
 			else
 				render_children(vty, lyd_child(n), fmt, depth + 1, path, detail,
@@ -268,7 +320,7 @@ bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 {
 	const char *prefix = fmt == MDCLI_FMT_FULL ? pos->disp : "";
 	struct lyd_node *node = NULL, *top;
-	char errmsg[BUFSIZ], name[256];
+	char errmsg[BUFSIZ], name[256], word[MDCLI_VALUE_LEN];
 	LY_ERR err;
 
 	if (fmt == MDCLI_FMT_JSON || fmt == MDCLI_FMT_XML)
@@ -299,6 +351,11 @@ bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 			out_leaflist_line(vty, node, MDCLI_FMT_FLAT, 0,
 					  mdcli_name(node->schema, pos->region, name, sizeof(name)),
 					  detail, pos->region);
+			return true;
+		}
+		if (takes_words(node->schema) &&
+		    container_word(node, detail, word, sizeof(word)) == WORD_WHOLE) {
+			vty_out(vty, "    %s%s%s\n", prefix, *prefix ? " " : "", word);
 			return true;
 		}
 		render_children(vty, lyd_child(node), fmt, 0, prefix, detail, pos->region);
@@ -454,7 +511,7 @@ static const struct lyd_node **instances(const struct lyd_node *first,
  * moved one passed.
  */
 static void render_order(struct vty *vty, const struct candidate_diff *d, const struct lyd_node *n,
-			 enum mdcli_format fmt, int depth, const char *path,
+			 enum mdcli_format fmt, int depth, const char *prefix,
 			 struct diff_counts *cnt)
 {
 	const struct lysc_node *sn = n->schema;
@@ -462,7 +519,7 @@ static void render_order(struct vty *vty, const struct candidate_diff *d, const 
 	const struct lyd_node **was = instances(run, sn);
 	const struct lyd_node **is = instances(siblings_at(d->cand, n), sn);
 	const struct lyd_node **entries = NULL;
-	char text[XPATH_MAXLEN], buf[256];
+	char text[XPATH_MAXLEN];
 	struct nb_order_step *steps, *step;
 	uint32_t *order = NULL;
 
@@ -485,17 +542,14 @@ static void render_order(struct vty *vty, const struct candidate_diff *d, const 
 	darr_foreach_p (steps, step) {
 		if (step->op == NB_ORDER_DELETE || step->appended)
 			continue;
-		strlcpy(text,
-			fmt == MDCLI_FMT_TREE ? mdcli_name(sn, MDCLI_CONFIGURE, buf, sizeof(buf))
-					      : path,
-			sizeof(text));
-		add_instance(entries[step->entry], text, sizeof(text));
+		snprintfrr(text, sizeof(text), "%s%s", prefix, *prefix ? " " : "");
+		add_entry(entries[step->entry], MDCLI_CONFIGURE, true, text, sizeof(text));
 		strlcat(text, step->op == NB_ORDER_MOVE ? " (moved " : " (placed ", sizeof(text));
 		if (step->after == NB_ORDER_FIRST) {
 			strlcat(text, "first", sizeof(text));
 		} else {
-			strlcat(text, "after", sizeof(text));
-			add_instance(entries[step->after], text, sizeof(text));
+			strlcat(text, "after ", sizeof(text));
+			add_entry(entries[step->after], MDCLI_CONFIGURE, false, text, sizeof(text));
 		}
 		strlcat(text, ")", sizeof(text));
 		diff_line(vty, step->op == NB_ORDER_MOVE ? '~' : '+',
@@ -568,6 +622,49 @@ static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdc
 	diff_line(vty, mark, fmt == MDCLI_FMT_TREE ? depth : 0, text);
 }
 
+/* The node of tree at the place of n (of another tree), NULL if none. */
+static const struct lyd_node *same_in(const struct lyd_node *tree, const struct lyd_node *n)
+{
+	char xpath[XPATH_MAXLEN];
+	struct lyd_node *found = NULL;
+
+	if (!lyd_path(n, LYD_PATH_STD, xpath, sizeof(xpath)) || mdcli_find(tree, xpath, &found))
+		return NULL;
+	return found;
+}
+
+/*
+ * The value of a container with a compact form, as a leaf: text is what
+ * stands in front of its word. False when running or the candidate has it
+ * not whole, its parts show then.
+ */
+static bool render_diff_word(struct vty *vty, const struct candidate_diff *d,
+			     const struct lyd_node *n, int depth, const char *text,
+			     struct diff_counts *cnt)
+{
+	char was[MDCLI_VALUE_LEN], is[MDCLI_VALUE_LEN], line[XPATH_MAXLEN];
+	enum word_state old = container_word(same_in(d->run, n), false, was, sizeof(was));
+	enum word_state new = container_word(same_in(d->cand, n), false, is, sizeof(is));
+
+	if (old == WORD_PARTLY || new == WORD_PARTLY)
+		return false;
+	if (old == WORD_WHOLE) {
+		snprintfrr(line, sizeof(line), "%s %s", text, was);
+		diff_line(vty, '-', depth, line);
+	}
+	if (new == WORD_WHOLE) {
+		snprintfrr(line, sizeof(line), "%s %s", text, is);
+		diff_line(vty, '+', depth, line);
+	}
+	if (old == new)
+		cnt->modified++;
+	else if (new == WORD_WHOLE)
+		cnt->added++;
+	else
+		cnt->deleted++;
+	return true;
+}
+
 static void render_diff(struct vty *vty, const struct candidate_diff *d,
 			const struct lyd_node *first, enum mdcli_format fmt, int depth,
 			const char *prefix, struct diff_counts *cnt)
@@ -578,7 +675,7 @@ static void render_diff(struct vty *vty, const struct candidate_diff *d,
 	LY_LIST_FOR (first, n) {
 		const struct lysc_node *sn = n->schema;
 		char mark = op_mark(diff_op(n));
-		char path[XPATH_MAXLEN], text[XPATH_MAXLEN], buf[256];
+		char path[XPATH_MAXLEN], text[XPATH_MAXLEN] = "", buf[256];
 		const char *name;
 
 		if (is_key(n) || !diff_shows(n))
@@ -588,7 +685,7 @@ static void render_diff(struct vty *vty, const struct candidate_diff *d,
 		if (lysc_is_userordered(sn) && sn != ordered) {
 			ordered = sn;
 			if (diff_is_first(first, n))
-				render_order(vty, d, n, fmt, depth, path, cnt);
+				render_order(vty, d, n, fmt, depth, prefix, cnt);
 		}
 
 		if (sn->nodetype & (LYS_LEAF | LYS_LEAFLIST)) {
@@ -596,6 +693,10 @@ static void render_diff(struct vty *vty, const struct candidate_diff *d,
 			continue;
 		}
 		if (!(sn->nodetype & (LYS_CONTAINER | LYS_LIST)))
+			continue;
+		if (takes_words(sn) &&
+		    render_diff_word(vty, d, n, fmt == MDCLI_FMT_TREE ? depth : 0,
+				     fmt == MDCLI_FMT_TREE ? name : path, cnt))
 			continue;
 		/* an entry that moved or that another one passed */
 		if (lysc_is_userordered(sn) && mark == ' ' && !diff_below(n))
@@ -611,12 +712,19 @@ static void render_diff(struct vty *vty, const struct candidate_diff *d,
 			else if (mark == '-')
 				cnt->deleted++;
 		}
-		if (sn->nodetype == LYS_LIST)
-			add_keys(n, path, sizeof(path));
-		if (fmt == MDCLI_FMT_TREE) {
+		if (sn->nodetype == LYS_LIST) {
+			add_entry(n, MDCLI_CONFIGURE, true, text, sizeof(text));
+			snprintfrr(path, sizeof(path), "%s%s%s", prefix, *prefix ? " " : "", text);
+		} else {
 			strlcpy(text, name, sizeof(text));
-			if (sn->nodetype == LYS_LIST)
-				add_keys(n, text, sizeof(text));
+		}
+		if (mdcli_form_is_entry(sn)) {
+			if (mark != ' ')
+				diff_line(vty, mark, fmt == MDCLI_FMT_TREE ? depth : 0,
+					  fmt == MDCLI_FMT_TREE ? text : path);
+			continue;
+		}
+		if (fmt == MDCLI_FMT_TREE) {
 			strlcat(text, " {", sizeof(text));
 			diff_line(vty, mark, depth, text);
 			render_diff(vty, d, lyd_child(n), fmt, depth + 1, "", cnt);

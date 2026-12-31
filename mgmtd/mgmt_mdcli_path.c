@@ -495,17 +495,107 @@ const char *mdcli_value_out(const struct lysc_node *snode, const char *value)
 	return count == 1 ? colon + 1 : value;
 }
 
-size_t mdcli_instance_words(const struct lysc_node *snode)
+/* Whether w names an entry of the list snode as one word, and not by its first key. */
+static bool is_compact(const struct lysc_node *snode, const struct mdcli_word *w)
+{
+	struct mdcli_form form;
+
+	return snode->nodetype == LYS_LIST && mdcli_form_at(snode, 0, &form) && strchr(w->s, ':');
+}
+
+size_t mdcli_instance_words(const struct lysc_node *snode, const struct mdcli_word *w, int n)
 {
 	const struct lysc_node *c;
-	size_t n = 0;
+	size_t keys = 0;
 
-	if (snode->nodetype == LYS_LEAFLIST)
+	if (snode->nodetype == LYS_LEAFLIST || (n > 0 && is_compact(snode, w)))
 		return 1;
 	LY_LIST_FOR (lysc_node_child(snode), c)
 		if (lysc_is_key(c))
-			n++;
-	return n;
+			keys++;
+	return keys;
+}
+
+/* The forms of the words that at takes, as in "A, B or C". */
+static void out_forms(struct vty *vty, const struct lysc_node *at)
+{
+	char text[MDCLI_FORM_LEN];
+	struct mdcli_form form, next;
+
+	for (unsigned int k = 0; mdcli_form_at(at, k, &form); k++) {
+		mdcli_form_text(&form, text, sizeof(text));
+		if (k)
+			vty_out(vty, "%s", mdcli_form_at(at, k + 1, &next) ? ", " : " or ");
+		vty_out(vty, "%s", text);
+	}
+	vty_out(vty, "\n");
+}
+
+static void out_no_value(struct vty *vty, const struct lysc_node *at, const char *word)
+{
+	vty_out(vty, "%% %s is no value of %s, it takes ", word, at->name);
+	out_forms(vty, at);
+}
+
+/* The value that the entry of the list snode with these key values is. */
+static bool entry_value(const struct lysc_node *snode, const char *const *vals,
+			struct mdcli_value *value)
+{
+	const struct lysc_node *k;
+
+	if (snode->nodetype != LYS_LIST || !mdcli_form_at(snode, 0, &value->form))
+		return false;
+	for (int i = 0; i < value->form.n; i++) {
+		const char *part = "*";
+
+		if (value->form.leaf[i]) {
+			const char *const *v = vals;
+
+			LY_LIST_FOR (lysc_node_child(snode), k) {
+				if (k == value->form.leaf[i])
+					break;
+				v++;
+			}
+			part = *v;
+		}
+		if (strlcpy(value->part[i], part, MDCLI_PART_LEN) >= MDCLI_PART_LEN)
+			return false;
+	}
+	return true;
+}
+
+void mdcli_add_entry(char *out, size_t size, const struct lysc_node *snode,
+		     enum mdcli_region region, const char *const *vals, bool named)
+{
+	const struct lysc_node *parent = lysc_data_parent(snode), *k;
+	char word[MDCLI_VALUE_LEN], buf[256];
+	struct mdcli_value value;
+	bool compact = entry_value(snode, vals, &value);
+
+	/* a word of the container that names the list stands for list and entry */
+	if (compact && parent && mdcli_word_print(parent, &value, word, sizeof(word))) {
+		strlcat(out, word, size);
+		return;
+	}
+	if (named) {
+		strlcat(out, mdcli_name(snode, region, buf, sizeof(buf)), size);
+		strlcat(out, " ", size);
+	}
+	if (compact && mdcli_word_print(snode, &value, word, sizeof(word))) {
+		strlcat(out, word, size);
+		return;
+	}
+	if (snode->nodetype == LYS_LEAFLIST) {
+		mdcli_add_value(out, size, mdcli_value_out(snode, vals[0]), false);
+		return;
+	}
+	LY_LIST_FOR (lysc_node_child(snode), k) {
+		if (!lysc_is_key(k))
+			break;
+		if (k != lysc_node_child(snode))
+			strlcat(out, " ", size);
+		mdcli_add_value(out, size, mdcli_value_out(k, *vals++), !mdcli_is_numeric(k));
+	}
 }
 
 static bool candidate_has(const char *xpath)
@@ -565,61 +655,98 @@ static enum mdcli_walk walk_region(struct mdcli_session *s, struct mdcli_pos *po
 	return MDCLI_WALK_END;
 }
 
-bool mdcli_add_instance(struct vty *vty, const struct lysc_node *snode, const struct mdcli_word *w,
-			char *xpath, size_t xpath_size, char *disp, size_t disp_size)
+/* The entry of the list value->form.snode that value is: its predicates and its text. */
+static void add_value_entry(const struct mdcli_value *value, enum mdcli_region region, char *xpath,
+			    size_t xpath_size, char *disp, size_t disp_size)
 {
 	const struct lysc_node *k;
-	char buf[XPATH_MAXLEN];
-	const char *value;
+	const char *vals[MDCLI_PARTS];
+	int n = 0;
 
-	if (snode->nodetype == LYS_LEAFLIST) {
-		if (!mdcli_value_in(vty, snode, w[0].s, buf, sizeof(buf), &value))
+	LY_LIST_FOR (lysc_node_child(value->form.snode), k) {
+		if (!lysc_is_key(k))
+			break;
+		for (int i = 0; i < value->form.n; i++)
+			if (value->form.leaf[i] == k)
+				vals[n] = value->part[i];
+		mdcli_add_predicate(xpath, xpath_size, k->name, vals[n++]);
+	}
+	mdcli_add_entry(disp, disp_size, value->form.snode, region, vals, true);
+}
+
+bool mdcli_add_instance(struct vty *vty, const struct lysc_node *snode, enum mdcli_region region,
+			const struct mdcli_word *w, char *xpath, size_t xpath_size, char *disp,
+			size_t disp_size)
+{
+	const char **vals = NULL, *text;
+	struct mdcli_value value;
+	const struct lysc_node *k;
+	char buf[XPATH_MAXLEN];
+	bool ok = true;
+
+	if (is_compact(snode, w)) {
+		if (!mdcli_word_parse(snode, w->s, &value)) {
+			out_no_value(vty, snode, w->s);
 			return false;
-		mdcli_add_predicate(xpath, xpath_size, ".", value);
-		if (disp) {
-			strlcat(disp, " ", disp_size);
-			mdcli_add_value(disp, disp_size, mdcli_value_out(snode, value), false);
 		}
+		add_value_entry(&value, region, xpath, xpath_size, disp, disp_size);
+		return true;
+	}
+	if (snode->nodetype == LYS_LEAFLIST) {
+		if (!mdcli_value_in(vty, snode, w->s, buf, sizeof(buf), &text))
+			return false;
+		mdcli_add_predicate(xpath, xpath_size, ".", text);
+		mdcli_add_entry(disp, disp_size, snode, region, &text, true);
 		return true;
 	}
 	LY_LIST_FOR (lysc_node_child(snode), k) {
 		if (!lysc_is_key(k))
 			continue;
-		if (!mdcli_value_in(vty, k, w->s, buf, sizeof(buf), &value))
-			return false;
-		mdcli_add_predicate(xpath, xpath_size, k->name, value);
-		if (disp) {
-			strlcat(disp, " ", disp_size);
-			mdcli_add_value(disp, disp_size, mdcli_value_out(k, value),
-					!mdcli_is_numeric(k));
-		}
+		ok = mdcli_value_in(vty, k, w->s, buf, sizeof(buf), &text);
+		if (!ok)
+			break;
+		mdcli_add_predicate(xpath, xpath_size, k->name, text);
+		/* the text shows an identity by its name, from the word as well */
+		*darr_append(vals) = w->s;
 		w++;
 	}
-	return true;
+	if (ok)
+		mdcli_add_entry(disp, disp_size, snode, region, vals, true);
+	darr_free(vals);
+	return ok;
 }
 
 static enum mdcli_walk walk_list(struct mdcli_session *s, struct mdcli_pos *pos,
 				 const struct lysc_node *snode, struct mdcli_word *w, int n,
 				 int *i, enum mdcli_walk_select select)
 {
-	size_t nkeys = mdcli_instance_words(snode);
+	size_t nkeys = mdcli_instance_words(snode, w + *i, n - *i);
 	bool every = select == MDCLI_SELECT_LIST && *i == n;
+	struct mdcli_form form;
 	char name[256];
 
 	if (*i + (int)nkeys > n && !every) {
-		vty_out(s->vty, "%% %s needs %zu key value%s\n", snode->name, nkeys,
-			nkeys == 1 ? "" : "s");
+		if (!mdcli_form_at(snode, 0, &form)) {
+			vty_out(s->vty, "%% %s needs %zu key value%s\n", snode->name, nkeys,
+				nkeys == 1 ? "" : "s");
+		} else if (*i < n) {
+			out_no_value(s->vty, snode, w[*i].s);
+		} else {
+			vty_out(s->vty, "%% %s needs a value: ", snode->name);
+			out_forms(s->vty, snode);
+		}
 		return MDCLI_WALK_ERR;
 	}
 	add_xpath_node(pos->xpath, sizeof(pos->xpath), snode);
 	strlcat(pos->disp, " ", sizeof(pos->disp));
-	strlcat(pos->disp, mdcli_name(snode, pos->region, name, sizeof(name)), sizeof(pos->disp));
 	if (every) {
+		strlcat(pos->disp, mdcli_name(snode, pos->region, name, sizeof(name)),
+			sizeof(pos->disp));
 		pos->select = true;
 		return MDCLI_WALK_SELECT;
 	}
-	if (!mdcli_add_instance(s->vty, snode, &w[*i], pos->xpath, sizeof(pos->xpath), pos->disp,
-				sizeof(pos->disp)))
+	if (!mdcli_add_instance(s->vty, snode, pos->region, &w[*i], pos->xpath, sizeof(pos->xpath),
+				pos->disp, sizeof(pos->disp)))
 		return MDCLI_WALK_ERR;
 	*i += nkeys;
 	return MDCLI_WALK_END;
@@ -682,6 +809,63 @@ static enum mdcli_walk walk_leaf(struct mdcli_session *s, struct mdcli_pos *pos,
 	return MDCLI_WALK_LEAF;
 }
 
+/* No name begins like the word of a value: with a digit or a star. */
+static bool is_no_name(const struct mdcli_word *w)
+{
+	return w->quoted || !(isalpha((unsigned char)w->s[0]) || w->s[0] == '_');
+}
+
+/*
+ * A word at a container that takes the words of its value: an entry of one
+ * of its lists, where the walk goes on, or all of its leafs at once, which
+ * leaf then has.
+ */
+static enum mdcli_walk walk_word(struct mdcli_session *s, struct mdcli_pos *pos,
+				 const struct mdcli_word *w, struct mdcli_leaf *leaf,
+				 struct nb_cfg_change **changes)
+{
+	const struct lysc_node *at = mdcli_pos_snode(pos);
+	struct mdcli_form form;
+
+	if (!at || at->nodetype != LYS_CONTAINER || !mdcli_form_at(at, 0, &form) || !is_no_name(w))
+		return MDCLI_WALK_STOP;
+	if (!mdcli_word_parse(at, w->s, &leaf->value)) {
+		out_no_value(s->vty, at, w->s);
+		return MDCLI_WALK_ERR;
+	}
+	if (leaf->value.form.snode->nodetype != LYS_LIST) {
+		leaf->snode = at;
+		strlcpy(leaf->xpath, pos->xpath, sizeof(leaf->xpath));
+		leaf->vals[0] = w->s;
+		leaf->nvals = 1;
+		leaf->bracketed = false;
+		return MDCLI_WALK_LEAF;
+	}
+	add_xpath_node(pos->xpath, sizeof(pos->xpath), leaf->value.form.snode);
+	strlcat(pos->disp, " ", sizeof(pos->disp));
+	add_value_entry(&leaf->value, pos->region, pos->xpath, sizeof(pos->xpath), pos->disp,
+			sizeof(pos->disp));
+	pos_push(pos, leaf->value.form.snode);
+	return walk_create(s, pos, leaf->value.form.snode, changes);
+}
+
+void mdcli_value_changes(const struct mdcli_leaf *leaf, struct nb_cfg_change **changes)
+{
+	const struct mdcli_form *form = &leaf->value.form;
+	char xpath[XPATH_MAXLEN], part[XPATH_MAXLEN];
+
+	strlcpy(xpath, leaf->xpath, sizeof(xpath));
+	if (form->snode != leaf->snode)
+		add_xpath_node(xpath, sizeof(xpath), form->snode);
+	for (int i = 0; i < form->n; i++) {
+		if (!form->leaf[i])
+			continue;
+		strlcpy(part, xpath, sizeof(part));
+		add_xpath_node(part, sizeof(part), form->leaf[i]);
+		add_change(changes, part, NB_OP_MODIFY, leaf->value.part[i]);
+	}
+}
+
 enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos, struct mdcli_word *w,
 			   int n, int *i, struct mdcli_leaf *leaf, struct nb_cfg_change **changes,
 			   enum mdcli_walk_select select)
@@ -708,11 +892,18 @@ enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos, struc
 			vty_out(s->vty, "%% The path is too deep\n");
 			return MDCLI_WALK_ERR;
 		}
-		if (w[*i].quoted)
-			return MDCLI_WALK_STOP;
-		snode = find_child(mdcli_pos_snode(pos), pos->region, w[*i].s, &count);
-		if (!snode)
-			return MDCLI_WALK_STOP;
+		snode = w[*i].quoted
+				? NULL
+				: find_child(mdcli_pos_snode(pos), pos->region, w[*i].s, &count);
+		if (!snode) {
+			r = walk_word(s, pos, &w[*i], leaf, changes);
+			if (r == MDCLI_WALK_STOP || r == MDCLI_WALK_ERR)
+				return r;
+			(*i)++;
+			if (r == MDCLI_WALK_LEAF)
+				return r;
+			continue;
+		}
 		if (count > 1) {
 			out_ambiguous(s->vty, mdcli_pos_snode(pos), pos->region, w[*i].s);
 			return MDCLI_WALK_ERR;
@@ -880,11 +1071,12 @@ static void complete_value(struct vty *vty, const struct lysc_node *snode, const
 }
 
 /*
- * The first key values of the entries the candidate has at xpath, a list,
- * or its values when it is a leaf-list. Not a value that only the schema
- * gives: no command finds it there.
+ * The entries the candidate has at xpath, a list, by their word at at (the
+ * list or the container that names it) or their first key value, or the
+ * values when it is a leaf-list. Not a value that only the schema gives: no
+ * command finds it there.
  */
-static void complete_instances(struct vty *vty, const char *xpath, const struct lysc_node *list,
+static void complete_instances(struct vty *vty, const char *xpath, const struct lysc_node *at,
 			       const char *prefix)
 {
 	struct nb_config *candidate = mdcli_candidate();
@@ -896,10 +1088,18 @@ static void complete_instances(struct vty *vty, const char *xpath, const struct 
 		return;
 	for (uint32_t k = 0; k < set->count; k++) {
 		char word[XPATH_MAXLEN] = "";
+		struct mdcli_value whole;
 
 		key = set->dnodes[k];
 		if (CHECK_FLAG(key->flags, LYD_DEFAULT))
 			continue;
+		if (mdcli_value_get(key, &whole) &&
+		    mdcli_word_print(at, &whole, word, sizeof(word))) {
+			/* the name of a type and a word are two words */
+			if (!strchr(word, ' ') && !strncmp(word, prefix, strlen(prefix)))
+				vty_out(vty, "%s\tan entry of %s\n", word, at->name);
+			continue;
+		}
 		if (key->schema->nodetype == LYS_LIST)
 			key = lyd_child(key);
 		if (!key || (key->schema->nodetype == LYS_LEAF && !lysc_is_key(key->schema)))
@@ -908,20 +1108,53 @@ static void complete_instances(struct vty *vty, const char *xpath, const struct 
 		if (strncmp(value, prefix, strlen(prefix)))
 			continue;
 		mdcli_add_value(word, sizeof(word), value, false);
-		vty_out(vty, "%s\tan entry of %s\n", word, list->name);
+		vty_out(vty, "%s\tan entry of %s\n", word, at->name);
 	}
 	ly_set_free(set, NULL);
 }
 
-/* The key values of the entries of the list below pos the candidate has. */
+/*
+ * The words that at, with its path xpath, takes: a hint for each form that
+ * prefix can still become, and the entries the candidate has. A hint is a
+ * line that begins with a tab: it is shown and never typed.
+ */
+static void complete_words(struct vty *vty, const char *xpath, const struct lysc_node *at,
+			   const char *prefix)
+{
+	char text[MDCLI_FORM_LEN], list[XPATH_MAXLEN];
+	struct mdcli_form form;
+
+	for (unsigned int k = 0; mdcli_form_at(at, k, &form); k++) {
+		if (!mdcli_form_begins(&form, prefix))
+			continue;
+		mdcli_form_text(&form, text, sizeof(text));
+		vty_out(vty, "\t%s\t", text);
+		out_first_sentence(vty, form.snode->dsc);
+		vty_out(vty, "\n");
+	}
+	for (unsigned int k = 0; mdcli_form_at(at, k, &form); k++) {
+		if (form.snode->nodetype != LYS_LIST)
+			continue;
+		strlcpy(list, xpath, sizeof(list));
+		if (form.snode != at)
+			add_xpath_node(list, sizeof(list), form.snode);
+		complete_instances(vty, list, at, prefix);
+	}
+}
+
+/* What names an entry of the list below pos: its words, or the keys the candidate has. */
 static void complete_keys(struct vty *vty, const struct mdcli_pos *pos,
 			  const struct lysc_node *list, const char *prefix)
 {
 	char xpath[XPATH_MAXLEN];
+	struct mdcli_form form;
 
 	strlcpy(xpath, pos->xpath, sizeof(xpath));
 	add_xpath_node(xpath, sizeof(xpath), list);
-	complete_instances(vty, xpath, list, prefix);
+	if (mdcli_form_at(list, 0, &form))
+		complete_words(vty, xpath, list, prefix);
+	else
+		complete_instances(vty, xpath, list, prefix);
 }
 
 const struct lysc_node *mdcli_ordered_target(enum mdcli_walk walk, const struct mdcli_pos *pos,
@@ -1081,6 +1314,10 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 					 &(struct names_arg){ .vty = vty,
 							      .prefix = prefix,
 							      .region = pos.region });
+			/* an entry has no further words of its value */
+			if (mdcli_pos_snode(&pos) &&
+			    mdcli_pos_snode(&pos)->nodetype == LYS_CONTAINER)
+				complete_words(vty, pos.xpath, mdcli_pos_snode(&pos), prefix);
 		}
 	} else if (r == MDCLI_WALK_ERR && i == n && n) {
 		/* the last word is a list without its key values: offer the

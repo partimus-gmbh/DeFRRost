@@ -4,6 +4,7 @@
  *   mgmt_mdcli.c       sessions, configuration modes, commands, the hidden
  *                      commands vtysh talks to
  *   mgmt_mdcli_path.c  words, paths and the walk over the schema
+ *   mgmt_mdcli_word.c  a value of several parts as one word
  *   mgmt_mdcli_show.c  info, compare and the replies of /state
  *   mgmt_mdcli_load.c  edit, load and rollback: whole trees into the
  *                      candidate
@@ -17,6 +18,8 @@
 #include "northbound.h"
 #include "vty.h"
 #include "yang.h"
+
+#include "mgmtd/mgmt_mdcli_word.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -104,7 +107,11 @@ enum mdcli_walk_select {
 	MDCLI_SELECT_LIST, /* a list without them selects every entry (a read) */
 };
 
-/* The leaf a walk ended at, with the values given for it. */
+/*
+ * The leaf a walk ended at, with the values given for it. A container whose
+ * leafs one word sets (frr-cli:compact-form) is one as well: vals has the
+ * word, value its parts.
+ */
 struct mdcli_leaf {
 	const struct lysc_node *snode;
 	char xpath[XPATH_MAXLEN];
@@ -115,6 +122,7 @@ struct mdcli_leaf {
 	/* the values that are no word as typed: identities as module:name */
 	char valbuf[XPATH_MAXLEN];
 	size_t valbuf_len;
+	struct mdcli_value value;
 };
 
 /* mgmt_mdcli_path.c */
@@ -133,16 +141,30 @@ extern void mdcli_add_value(char *out, size_t size, const char *value, bool alwa
  */
 extern LY_ERR mdcli_find(const struct lyd_node *tree, const char *xpath, struct lyd_node **node);
 extern void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *value);
-/* The words that name an instance of a list or leaf-list: its keys, or one. */
-extern size_t mdcli_instance_words(const struct lysc_node *snode);
+/*
+ * How many of the n words at w name an instance of the list or leaf-list
+ * snode: one for a value or a compact word, else as many as it has keys.
+ */
+extern size_t mdcli_instance_words(const struct lysc_node *snode, const struct mdcli_word *w,
+				   int n);
 /*
  * Add the predicates of the instance those words w name to xpath, which ends
- * at the list or leaf-list snode, and its words to disp
- * (may be NULL). False, with a message, for a word that is no value.
+ * at the list or leaf-list snode, and its text to disp. False, with a
+ * message, for a word that is no value.
  */
 extern bool mdcli_add_instance(struct vty *vty, const struct lysc_node *snode,
-			       const struct mdcli_word *w, char *xpath, size_t xpath_size,
-			       char *disp, size_t disp_size);
+			       enum mdcli_region region, const struct mdcli_word *w, char *xpath,
+			       size_t xpath_size, char *disp, size_t disp_size);
+/*
+ * Add the text of an entry of the list snode with the key values vals, or of
+ * a leaf-list with the value vals[0], to out: its name and what names it. One
+ * word for a list with a compact form, and that word alone below a container
+ * that takes it. Without named the name is left out.
+ */
+extern void mdcli_add_entry(char *out, size_t size, const struct lysc_node *snode,
+			    enum mdcli_region region, const char *const *vals, bool named);
+/* The changes that give the leafs of a container the value of leaf. */
+extern void mdcli_value_changes(const struct mdcli_leaf *leaf, struct nb_cfg_change **changes);
 /*
  * A vty whose output goes nowhere: the messages of a walk that is no
  * command (completion), a rendering that is only counted. Its output is
