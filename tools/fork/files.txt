@@ -719,11 +719,13 @@ tests/isisd/test_isis_tilfa_max_metric.c
 tests/ldpd/test_ldp_label_message.c
 tests/lib/northbound/test_candidate_defaults.c
 tests/lib/northbound/test_cb_count.c
+tests/lib/northbound/test_choice_cases.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
 tests/lib/northbound/test_daemon_client.c
 tests/lib/northbound/test_default_flag.c
 tests/lib/northbound/test_edit_data_engines.c
+tests/lib/northbound/test_edit_no_data.c
 tests/lib/northbound/test_edit_tree_del.c
 tests/lib/northbound/test_edit_tree_undo.c
 tests/lib/northbound/test_edit_undo.c
