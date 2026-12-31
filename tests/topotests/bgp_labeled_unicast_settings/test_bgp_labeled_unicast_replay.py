@@ -186,6 +186,21 @@ def test_show_of_the_setting(source):
     assert "Local AS allowed in path, 2 occurrences" in text, text
 
 
+@ALL_SOURCES
+def test_show_of_the_paths_to_send(source):
+    "show bgp neighbors says which paths a neighbor is sent in the family that has it."
+    edit(*families(source.neighbor(), source, addpath={"send": "all"}))
+    try:
+        show = "show bgp neighbors " + source.address
+        out = router().vtysh_cmd(show + " json", isjson=True)
+        shown = out[source.address]["addressFamilyInfo"][source.json_family]
+        assert shown.get("addpathTxAllPaths") is True, shown
+        assert "Advertise all paths via addpath" in router().vtysh_cmd(show)
+    finally:
+        edit(*families(source.neighbor(), source, addpath=None))
+        session_up(source.address)
+
+
 def test_memory_leak():
     tgen = get_topogen()
     if not tgen.is_memleak_enabled():
