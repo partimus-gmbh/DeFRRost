@@ -154,8 +154,6 @@ struct pim_interface {
 
 	/* neighbors without lan_delay */
 	int pim_number_of_nonlandelay_neighbors;
-	uint16_t pim_neighbors_highest_propagation_delay_msec;
-	uint16_t pim_neighbors_highest_override_interval_msec;
 
 	/* DR Election */
 	int64_t pim_dr_election_last; /* timestamp */

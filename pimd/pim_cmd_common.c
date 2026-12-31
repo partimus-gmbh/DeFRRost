@@ -2660,15 +2660,13 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 			json_object_int_add(
 				json_row, "propagationDelay",
 				pim_ifp->pim_propagation_delay_msec);
-			json_object_int_add(
-				json_row, "propagationDelayHighest",
-				pim_ifp->pim_neighbors_highest_propagation_delay_msec);
+			json_object_int_add(json_row, "propagationDelayHighest",
+					    pim_neighbors_highest_propagation_delay_msec(pim_ifp));
 			json_object_int_add(
 				json_row, "overrideInterval",
 				pim_ifp->pim_override_interval_msec);
-			json_object_int_add(
-				json_row, "overrideIntervalHighest",
-				pim_ifp->pim_neighbors_highest_override_interval_msec);
+			json_object_int_add(json_row, "overrideIntervalHighest",
+					    pim_neighbors_highest_override_interval_msec(pim_ifp));
 			if (pim_ifp->bsm_enable)
 				json_object_boolean_true_add(json_row,
 							     "bsmEnabled");
@@ -2819,11 +2817,11 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 			vty_out(vty, "Propagation Delay           : %d msec\n",
 				pim_ifp->pim_propagation_delay_msec);
 			vty_out(vty, "Propagation Delay (Highest) : %d msec\n",
-				pim_ifp->pim_neighbors_highest_propagation_delay_msec);
+				pim_neighbors_highest_propagation_delay_msec(pim_ifp));
 			vty_out(vty, "Override Interval           : %d msec\n",
 				pim_ifp->pim_override_interval_msec);
 			vty_out(vty, "Override Interval (Highest) : %d msec\n",
-				pim_ifp->pim_neighbors_highest_override_interval_msec);
+				pim_neighbors_highest_override_interval_msec(pim_ifp));
 			vty_out(vty, "\n");
 			vty_out(vty, "\n");
 

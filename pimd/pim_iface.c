@@ -1125,7 +1125,7 @@ uint16_t pim_if_effective_propagation_delay_msec(struct interface *ifp)
 	if (pim_if_lan_delay_enabled(ifp)) {
 		struct pim_interface *pim_ifp;
 		pim_ifp = ifp->info;
-		return pim_ifp->pim_neighbors_highest_propagation_delay_msec;
+		return pim_neighbors_highest_propagation_delay_msec(pim_ifp);
 	} else {
 		return PIM_DEFAULT_PROPAGATION_DELAY_MSEC;
 	}
@@ -1136,7 +1136,7 @@ uint16_t pim_if_effective_override_interval_msec(struct interface *ifp)
 	if (pim_if_lan_delay_enabled(ifp)) {
 		struct pim_interface *pim_ifp;
 		pim_ifp = ifp->info;
-		return pim_ifp->pim_neighbors_highest_override_interval_msec;
+		return pim_neighbors_highest_override_interval_msec(pim_ifp);
 	} else {
 		return PIM_DEFAULT_OVERRIDE_INTERVAL_MSEC;
 	}

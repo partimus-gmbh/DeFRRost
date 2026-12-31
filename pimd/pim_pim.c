@@ -616,8 +616,6 @@ void pim_sock_reset(struct interface *ifp)
 
 	/* neighbors without lan_delay */
 	pim_ifp->pim_number_of_nonlandelay_neighbors = 0;
-	pim_ifp->pim_neighbors_highest_propagation_delay_msec = 0;
-	pim_ifp->pim_neighbors_highest_override_interval_msec = 0;
 
 	/* DR Election */
 	pim_ifp->pim_dr_election_last = 0; /* timestamp */
