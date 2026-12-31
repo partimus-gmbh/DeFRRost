@@ -2271,7 +2271,7 @@ static void hold_rows(void)
 	 * A pass has read the row of an earlier zebra at the links, and nobody has asked the port
 	 * since: the first look at the node is the one that finds it.
 	 */
-	es->hold.looked = es->hold.rows = true;
+	es->hold.seen.looked = es->hold.seen.rows = true;
 	load_ends(NULL);
 	events_run();
 	events_run();
@@ -2283,7 +2283,7 @@ static void hold_rows(void)
 
 	/* the bond speaks no LACP: nothing keeps the hosts off it */
 	es->hold.no_lacp = true;
-	es->hold.rows = false;
+	es->hold.seen.rows = false;
 	zmh_info->uplinks = (struct zebra_admin_uplinks){ .configured = 1, .down = true };
 	zebra_evpn_mh_hold_look();
 	zebra_evpn_mh_bond_look(port);
@@ -2438,7 +2438,7 @@ static void setting_rows(void)
 		    "{\"linkHold\":\"lacp-out-of-sync\",\"linkHoldEffect\":\"none\",\"linkNotHeldFor\":\"uplinks-down\"}");
 
 	es->hold.no_lacp = false;
-	es->hold.looked = es->hold.rows = true;
+	es->hold.seen.looked = es->hold.seen.rows = true;
 	check_setting("setting: LACP, and the kernel has the row", link,
 		      ZEVPN_HOLD_LACP_OUT_OF_SYNC, "held, out of sync, each second, filters, sign");
 	check_setting("setting: admin-down, and the row stays until the link is down", link,
@@ -2681,7 +2681,7 @@ static void stop_rows(void)
 
 	zebra_evpn_mh_leave_asked();
 	check_stop("stop: the script waits for a port that is not read yet", "not held, up, file");
-	es->hold.looked = true;
+	es->hold.seen.looked = true;
 	zebra_evpn_es_hold_run(es);
 	port_marks.served = false;
 	check_stop("stop: the port is given up, and announced until it is closed",
@@ -2733,7 +2733,7 @@ static void stop_rows(void)
 	check_link("stop: and up again for LACP", link, reasons, "no more reason");
 	link_set(link, false);
 
-	es->hold.looked = es->hold.rows = true;
+	es->hold.seen.looked = es->hold.seen.rows = true;
 	zebra_evpn_es_hold_run(es);
 	check_stop("stop: the kernel has the sign to the host, which still sends",
 		   "held, waits, file");
@@ -2759,7 +2759,7 @@ static void stop_rows(void)
 	pass_ends();
 	check_stop("stop: it was seen closed too", "held, down, file");
 	es = port->es_info.es;
-	es->hold.looked = es->hold.rows = true;
+	es->hold.seen.looked = es->hold.seen.rows = true;
 	check_mode("stop: all nodes serve that one now, and the host is gone", false, "down");
 	check_mode("stop: one node does, and what its host has left stays so", true, "down");
 	zebra_evpn_mh_leave_ends();

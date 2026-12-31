@@ -152,8 +152,8 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 		.other = zebra_evpn_es_other_serves(es),
 		.mark = marks.served,
 		.held_down = marks.held,
-		.looked = es->hold.looked || es->hold.no_lacp,
-		.rows = es->hold.rows,
+		.looked = es->hold.seen.looked || es->hold.no_lacp,
+		.rows = es->hold.seen.rows,
 		.earlier = hold_earlier(port),
 		.down = marks.down,
 		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
@@ -365,20 +365,18 @@ void zebra_evpn_es_hold_rows(const struct zebra_evpn_es *es, struct zevpn_dp_dev
 	dev->sign_known &= want.known;
 }
 
-/* False: a link was not looked at. rows: each link has the row that takes it out of sync */
-static bool hold_rows_seen(const struct zevpn_dp_view *view, const struct zebra_if *port,
-			   bool *rows)
+static struct zevpn_trace_port hold_seen(const struct zevpn_dp_view *view,
+					 const struct zebra_if *port)
 {
-	const struct zebra_if *link = NULL;
+	const struct zebra_if *link = zebra_evpn_port_link_next(port, NULL);
+	struct zevpn_trace_port seen = { .looked = true, .rows = link, .old = hold_earlier(port) };
 	bool out_of_sync;
 
-	*rows = zebra_evpn_port_link_next(port, NULL);
-	while ((link = zebra_evpn_port_link_next(port, link))) {
-		if (!zevpn_dp_link_seen(view, link->ifp->ifindex, &out_of_sync))
-			return false;
-		*rows &= out_of_sync;
+	for (; link; link = zebra_evpn_port_link_next(port, link)) {
+		seen.looked &= zevpn_dp_link_seen(view, link->ifp->ifindex, &out_of_sync);
+		seen.rows &= out_of_sync;
 	}
-	return true;
+	return seen;
 }
 
 /* Nothing opens a port that is given up again, so it is seen closed once. */
@@ -395,19 +393,15 @@ void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zebra_evpn_es *es;
 	struct listnode *node;
-	bool rows;
+	struct zevpn_trace_port seen;
 
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		if (!es->zif)
 			continue;
 		hold_shut_seen(es, view, now);
-		if (!hold_rows_seen(view, es->zif, &rows))
-			continue;
-		if (es->hold.looked && es->hold.rows == rows)
-			continue;
-		es->hold.looked = true;
-		es->hold.rows = rows;
-		hold_bell(es, 0);
+		seen = hold_seen(view, es->zif);
+		if (zevpn_trace_port_step(&es->hold.seen, &seen))
+			hold_bell(es, 0);
 	}
 }
 

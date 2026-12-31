@@ -10,6 +10,7 @@
 #include <stdbool.h>
 
 #include "zebra/zebra_evpn_mh_hold.h"
+#include "zebra/zebra_evpn_mh_trace.h"
 #include "zebra/zserv.h"
 
 #ifdef __cplusplus
@@ -37,8 +38,8 @@ struct zebra_evpn_es_hold {
 	enum zevpn_hold_method method;
 	/* the last answer of the kernel: the port is no bond that speaks LACP. None yet: it is */
 	bool no_lacp;
-	/* a pass over the filters has read the rows of each link, and what it saw */
-	bool looked, rows;
+	/* what the passes over the filters have seen */
+	struct zevpn_trace_port seen;
 	struct zevpn_hold hold;
 	/* what the last step wants, and what was last carried out */
 	struct zevpn_hold_wish wish, done;

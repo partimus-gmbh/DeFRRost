@@ -49,6 +49,21 @@ struct zevpn_traces {
 	struct zevpn_trace_dev *devs;
 };
 
+/* What the passes over the filters have shown of a port and its links. All zeros at first */
+struct zevpn_trace_port {
+	/* the rows of each link were read, and each link has the one that takes it out of sync */
+	bool looked, rows;
+	/* the port or a link of it has something of an earlier zebra */
+	bool old;
+};
+
+/*
+ * A pass has ended. Of now, looked false: a link was not read, and rows says nothing. Returns
+ * whether the hold of the port is to be asked again.
+ */
+extern bool zevpn_trace_port_step(struct zevpn_trace_port *port,
+				  const struct zevpn_trace_port *now);
+
 /* A good look at the device. record 0: no device that zebra knows, the look says nothing. */
 extern void zevpn_trace_seen(struct zevpn_traces *traces, ifindex_t ifindex, int64_t record,
 			     enum zevpn_trace what, bool there);
