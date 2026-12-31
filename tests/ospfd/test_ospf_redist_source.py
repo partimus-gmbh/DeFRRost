@@ -19,4 +19,14 @@ for own in (
         f"two events from every state with {own} in the own table"
     )
 TestOspfRedistSource.okfail("every pair of events ran")
+for case in (
+    "the default route of the first table",
+    "that of the other table follows it",
+    "none is left behind the last table",
+    "always: the default route of the first table",
+    "always: that of the other table follows it",
+    "always: the one of the setting is the last",
+    "a next hop of IPv6 is no address of IPv4",
+):
+    TestOspfRedistSource.okfail(case)
 TestOspfRedistSource.exit_cleanly()

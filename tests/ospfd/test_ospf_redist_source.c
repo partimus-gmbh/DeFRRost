@@ -86,7 +86,8 @@ static void check(const char *what, bool ok)
 		failed++;
 }
 
-static void zebra_tells(uint8_t cmd, int type, unsigned short instance, int tag)
+static void zebra_tells_of(const char *prefix, uint8_t cmd, int type, unsigned short instance,
+			   int tag, const struct zapi_nexthop *nexthop)
 {
 	struct zapi_route api = {
 		.vrf_id = VRF_DEFAULT,
@@ -97,10 +98,10 @@ static void zebra_tells(uint8_t cmd, int type, unsigned short instance, int tag)
 		.tag = tag,
 	};
 
-	assert(str2prefix(PREFIX, &api.prefix));
+	assert(str2prefix(prefix, &api.prefix));
 	SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
 	SET_FLAG(api.message, ZAPI_MESSAGE_TAG);
-	api.nexthops[0].type = NEXTHOP_TYPE_BLACKHOLE;
+	api.nexthops[0] = *nexthop;
 
 	stream_reset(ospf_zclient->ibuf);
 	assert(zapi_route_encode(cmd, ospf_zclient->ibuf, &api) >= 0);
@@ -108,6 +109,13 @@ static void zebra_tells(uint8_t cmd, int type, unsigned short instance, int tag)
 	ospf_zclient->handlers[cmd](cmd, ospf_zclient,
 				    stream_get_endp(ospf_zclient->ibuf) - ZEBRA_HEADER_SIZE,
 				    VRF_DEFAULT);
+}
+
+static void zebra_tells(uint8_t cmd, int type, unsigned short instance, int tag)
+{
+	const struct zapi_nexthop blackhole = { .type = NEXTHOP_TYPE_BLACKHOLE };
+
+	zebra_tells_of(PREFIX, cmd, type, instance, tag, &blackhole);
 }
 
 /* zebra tells of the route that has the place now, or that the last one is gone. */
@@ -260,6 +268,53 @@ static bool from_state(int state, int *runs)
 	return true;
 }
 
+/* The end of a redistribution ends the default route of its table too. */
+static void default_cases(void)
+{
+	const struct zapi_nexthop blackhole = { .type = NEXTHOP_TYPE_BLACKHOLE };
+	int count;
+
+	for (int originate = DEFAULT_ORIGINATE_ZEBRA; originate <= DEFAULT_ORIGINATE_ALWAYS;
+	     originate++) {
+		const bool always = originate == DEFAULT_ORIGINATE_ALWAYS;
+
+		ospf_lsdb_delete_all(ospf->lsdb);
+		ospf_redistribute_default_set(ospf, originate);
+		for (int i = 0; i < TABLES; i++)
+			zebra_tells_of("0.0.0.0/0", ZEBRA_REDISTRIBUTE_ROUTE_ADD,
+				       ZEBRA_ROUTE_TABLE_DIRECT, table_ids[i], table_ids[i],
+				       &blackhole);
+		check(always ? "always: the default route of the first table"
+			     : "the default route of the first table",
+		      announced(&count) == table_ids[0] && count == 1);
+		ospf_redistribute_withdraw(ospf, ZEBRA_ROUTE_TABLE_DIRECT, table_ids[0]);
+		check(always ? "always: that of the other table follows it"
+			     : "that of the other table follows it",
+		      announced(&count) == table_ids[1] && count == 1);
+		ospf_redistribute_withdraw(ospf, ZEBRA_ROUTE_TABLE_DIRECT, table_ids[1]);
+		check(always ? "always: the one of the setting is the last"
+			     : "none is left behind the last table",
+		      announced(&count) == (always ? 0 : NOT_ANNOUNCED) && count == always);
+		ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE);
+	}
+}
+
+/* The next hop of a route of IPv4 can be one of IPv6. */
+static void next_hop_case(void)
+{
+	struct zapi_nexthop nexthop = { .type = NEXTHOP_TYPE_IPV6_IFINDEX, .ifindex = 3 };
+	const struct external_info *ei;
+	struct prefix_ipv4 p;
+
+	assert(inet_pton(AF_INET6, "fe80::1", &nexthop.gate.ipv6) == 1);
+	assert(str2prefix_ipv4("203.0.113.0/24", &p));
+	zebra_tells_of("203.0.113.0/24", ZEBRA_REDISTRIBUTE_ROUTE_ADD, ZEBRA_ROUTE_KERNEL, 0, 1,
+		       &nexthop);
+	ei = ospf_external_info_lookup(ospf, ZEBRA_ROUTE_KERNEL, 0, &p);
+	check("a next hop of IPv6 is no address of IPv4",
+	      ei && ei->ifindex == 3 && ei->nexthop.s_addr == INADDR_ANY);
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const owns[OWNS] = { "no route", "a static route", "a kernel route",
@@ -304,5 +359,13 @@ int main(int argc, char **argv)
 		check(what, ok);
 	}
 	check("every pair of events ran", runs == STATES * HAPPENS * HAPPENS);
+	own_becomes(OWN_NONE);
+	for (int i = 0; i < TABLES; i++)
+		if (now.table[i])
+			happens(TABLE_TURNS + i);
+	for (int i = 0; i < ASKED; i++)
+		policy_becomes(i, false);
+	default_cases();
+	next_hop_case();
 	return failed ? 1 : 0;
 }
