@@ -180,7 +180,23 @@ extern const struct own_as_setting *bgp_peer_own_as(const struct peer *peer, afi
 extern const struct bgp_rmap *bgp_peer_own_as_policy(const struct peer *peer, afi_t afi,
 						     safi_t safi);
 
+/*
+ * The versions begin anew while a transition can still get one of its own: when
+ * fewer than this are left at its start.
+ */
+#define OWN_AS_VERSIONS_LEFT 1024
+
 extern void own_as_versions_open(struct own_as_versions *versions);
+/*
+ * In front of a transition: whether every stored path and every setting has to get
+ * another version first (own_as_version_anew(), then own_as_setting_anew()), so
+ * that the counter can go back to its start (own_as_versions_anew()).
+ */
+extern bool own_as_versions_end(const struct own_as_versions *versions);
+/* The version of a path that is under setting: judged with it or not, as before. */
+extern uint32_t own_as_version_anew(const struct own_as_setting *setting, uint32_t version);
+extern void own_as_setting_anew(struct own_as_setting *setting);
+extern void own_as_versions_anew(struct own_as_versions *versions);
 extern void own_as_setting_changed(struct own_as_setting *setting,
 				   struct own_as_versions *versions);
 extern bool own_as_setting_is_new(const struct own_as_setting *setting, uint32_t first);

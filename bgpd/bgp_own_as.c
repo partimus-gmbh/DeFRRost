@@ -369,6 +369,24 @@ bool own_as_judged(const struct own_as_setting *setting, uint32_t version)
 	return version != OWN_AS_VERSION_NONE && version == setting->version;
 }
 
+bool own_as_versions_end(const struct own_as_versions *versions)
+{
+	return false;
+}
+
+uint32_t own_as_version_anew(const struct own_as_setting *setting, uint32_t version)
+{
+	return version;
+}
+
+void own_as_setting_anew(struct own_as_setting *setting)
+{
+}
+
+void own_as_versions_anew(struct own_as_versions *versions)
+{
+}
+
 enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
 				   enum own_as_receipt receipt, enum own_as_receipt without)
 {
