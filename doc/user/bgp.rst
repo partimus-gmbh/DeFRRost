@@ -2063,7 +2063,16 @@ from there:
 In JSON it is the ``reason`` of the neighbor in ``notAdvertisedTo``. The same show for
 ``labeled-unicast`` has two more: ``noLabelOfNextHop`` for a route without a label that has the
 next hop of another router while this router would add a label of its own or an explicit null,
-and ``labelAwaited`` while this router's own label is not there yet.
+and ``labelAwaited`` while this router's own label is not there yet. One that came without a label
+goes out with implicit null beside the next hop of another router: that says that there is no
+label (:rfc:`3032`, section 2.1).
+
+With ``next-hop override-keep-label IP`` in the ``export-policy`` the pair of next hop and label
+is the operator's word. The route goes out with this address and the label it came with, and
+the show names no reason. The router with the address has to know the label. Where the address is
+one of this router, a labeled unicast route has the label of this router instead, and a VPN route
+is not sent, with ``labelOfAnotherRouter`` as the reason. The routes follow when this router
+gets the address or loses it.
 
 
 L3VPN over GRE interfaces

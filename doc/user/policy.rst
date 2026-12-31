@@ -771,7 +771,7 @@ or the addresses.
    For labeled unicast, VPN and EVPN routes. The next hop becomes this address, and the
    label or VNI stays the one that the old next hop gave out. Packets arrive only where the
    new next hop knows that label. All other words for an address are refused for these
-   routes for this reason.
+   routes for this reason. For an address of this router see :ref:`bgp-vpn-pass-on`.
 
 ``vpn-export-next-hop IP``
    In the ``export-policy`` of a VRF's ``vpn-leaking``: the next hop that neighbors are
