@@ -9551,6 +9551,7 @@ uint32_t bgp_upa_received_flags(const struct peer *peer, afi_t afi, safi_t safi,
 				const struct prefix *p, const struct attr *attr)
 {
 	const struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
+	const safi_t family = bgp_peer_rx_safi(peer, afi, safi);
 
 	for (uint32_t idx = 0; ecom && idx < ecom->size; idx++) {
 		const uint8_t *ptr = ecom->val + (idx * ecom->unit_size);
@@ -9570,7 +9571,7 @@ uint32_t bgp_upa_received_flags(const struct peer *peer, afi_t afi, safi_t safi,
 
 		if (!CHECK_FLAG(ptr[BGP_UPA_EXTCOM_OFF_FLAGS], BGP_UPA_FLAG_DROP))
 			return BGP_PATH_UPA;
-		if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_UPA))
+		if (CHECK_FLAG(peer->af_flags[afi][family], PEER_FLAG_UPA))
 			return BGP_PATH_UPA | BGP_PATH_UPA_DROP;
 		if (BGP_DEBUG(upa, UPA))
 			zlog_debug("%s: not honoring UPA D-bit for %pFX from %pBP (neighbor UPA not enabled)",
