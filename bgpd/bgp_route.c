@@ -15771,7 +15771,7 @@ static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *
 
 		if (header) {
 			route_vty_out_detail_header(vty, bgp, bgp_node,
-						    bgp_dest_get_prefix(bgp_node), pfx_rd, AFI_IP,
+						    bgp_dest_get_prefix(bgp_node), pfx_rd, afi,
 						    safi, json_header, false, false);
 			header = 0;
 		}
