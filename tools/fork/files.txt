@@ -862,6 +862,7 @@ tests/lib/test_zclient_vrf_default.c
 tests/lib/test_zclient_vrf_end.c
 tests/lib/test_zclient_vrf_session.c
 tests/lib/test_zclient_vrf_step.c
+tests/lib/test_zlog_5424_config.c
 tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c

@@ -1312,6 +1312,14 @@ tests_lib_test_xref_SOURCES = tests/lib/test_xref.c
 EXTRA_DIST += tests/lib/test_xref.py
 
 
+check_PROGRAMS += tests/lib/test_zlog_5424_config
+tests_lib_test_zlog_5424_config_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zlog_5424_config_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zlog_5424_config_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zlog_5424_config_SOURCES = tests/lib/test_zlog_5424_config.c
+EXTRA_DIST += tests/lib/test_zlog_5424_config.py
+
+
 check_PROGRAMS += tests/lib/test_zlog
 tests_lib_test_zlog_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_zlog_CPPFLAGS = $(TESTS_CPPFLAGS)
