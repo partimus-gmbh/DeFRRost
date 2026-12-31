@@ -1624,6 +1624,23 @@ static int zsvc_vrrp_place_cmp(const void *a, const void *b)
 	return numcmp(x->vrrp_at.svi, y->vrrp_at.svi) ?: strcmp(x->name, y->name);
 }
 
+static void zsvc_vrrp_uses_link_local(struct vrrp_use **uses, uint32_t user,
+				      const struct interface *svi, struct interface *dev)
+{
+	struct connected *c;
+	struct ipaddr a;
+
+	if (!dev)
+		return;
+	frr_each (if_connected, dev->connected, c) {
+		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) || c->address->family != AF_INET6 ||
+		    !IN6_IS_ADDR_LINKLOCAL(&c->address->u.prefix6))
+			continue;
+		a = (struct ipaddr){ .ipa_type = IPADDR_V6, .ipaddr_v6 = c->address->u.prefix6 };
+		vrrp_uses_add_address(uses, user, svi->name, &a);
+	}
+}
+
 /* What the sets of a bridge domain use on its SVI, and what each is called to a group */
 static void zsvc_vrrp_uses(const struct zsvc_vpls *vpls, struct interface *svi,
 			   struct vrrp_use **uses, char ***names)
@@ -1640,11 +1657,8 @@ static void zsvc_vrrp_uses(const struct zsvc_vpls *vpls, struct interface *svi,
 			.mac4 = set->mac4,
 			.mac6 = set->mac6,
 		};
-		struct interface *dev = set->has6 && set->ll_auto
-						? zsvc_set_device(svi, false, &set->mac6)
-						: NULL;
 		const uint32_t user = darr_len(*names);
-		struct connected *c;
+		const struct zsvc_macvlan *m = NULL;
 		struct ipaddr a;
 
 		*darr_append(*names) = asprintfrr(MTYPE_TMP, "anycast %s of vpls %s", set->name,
@@ -1662,18 +1676,14 @@ static void zsvc_vrrp_uses(const struct zsvc_vpls *vpls, struct interface *svi,
 			a = (struct ipaddr){ .ipa_type = IPADDR_V6, .ipaddr_v6 = set->ll };
 			vrrp_uses_add_address(uses, user, svi->name, &a);
 		}
-		/* with auto it has those that are on its device: the kernel's, or somebody's */
-		if (!dev)
-			continue;
-		frr_each (if_connected, dev->connected, c) {
-			if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) ||
-			    c->address->family != AF_INET6 ||
-			    !IN6_IS_ADDR_LINKLOCAL(&c->address->u.prefix6))
-				continue;
-			a = (struct ipaddr){ .ipa_type = IPADDR_V6,
-					     .ipaddr_v6 = c->address->u.prefix6 };
-			vrrp_uses_add_address(uses, user, svi->name, &a);
-		}
+		/*
+		 * With auto it has those that are on its device: the kernel's, or somebody's. Of
+		 * two devices with the MAC either can be the one that is up
+		 */
+		while (set->has6 && set->ll_auto && (m = zsvc_macvlan_next(svi->ifindex, m)))
+			if (!memcmp(&m->mac, &set->mac6, sizeof(m->mac)))
+				zsvc_vrrp_uses_link_local(uses, user, svi,
+							  zsvc_if_lookup(m->ifindex));
 	}
 }
 
