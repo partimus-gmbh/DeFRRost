@@ -208,7 +208,8 @@ const struct bgp_rmap *bgp_peer_own_as_policy(const struct peer *peer, afi_t afi
 /* What the policies beside the setting say of the route, with the path that the neighbor sent. */
 static struct own_as_answer policies_answer(struct peer *peer, afi_t afi, safi_t safi,
 					    struct bgp_dest *dest, struct attr *attr,
-					    bool prepended, struct bgp_labels *labels)
+					    bool prepended, struct bgp_labels *labels,
+					    const struct bgp_route_evpn *overlay)
 {
 	const struct policy_chain *chain = bgp_rmap_chain(bgp_peer_own_as_policy(peer, afi, safi));
 	struct aspath *sent = NULL;
@@ -225,7 +226,7 @@ static struct own_as_answer policies_answer(struct peer *peer, afi_t afi, safi_t
 	}
 	/* the policy is asked in the family that the route came in */
 	answer = bgp_policy_ask_own_as(chain, afi, bgp_peer_rx_safi(peer, afi, safi), peer, dest,
-				       labels, NULL, attr);
+				       labels, overlay, attr);
 	if (prepended) {
 		bgp_attr_working_copy_drop(&asked);
 		aspath_unintern(&sent);
@@ -338,7 +339,7 @@ static enum own_as_receipt route_receipt(struct peer *peer, afi_t afi, safi_t sa
 	*answer = own_as_answer_of(true, NULL);
 	if (receipt != OWN_AS_ASK_GATE)
 		return receipt;
-	*answer = policies_answer(peer, afi, safi, dest, attr, prepended, labels);
+	*answer = policies_answer(peer, afi, safi, dest, attr, prepended, labels, NULL);
 	return own_as_receipt(&path, &receiver, allowance,
 			      answer->kind == OWN_AS_ANSWER_DENIED ? OWN_AS_GATE_DENIES
 								   : OWN_AS_GATE_PERMITS);
@@ -350,7 +351,15 @@ enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi
 				       const struct bgp_route_evpn *overlay,
 				       struct own_as_answer *answer)
 {
-	return route_receipt(peer, afi, safi, dest, attr, false, labels, answer);
+	const struct own_as_path path = { .aspath = attr->aspath };
+	const struct own_as_receiver receiver = own_as_receiver_of(peer);
+
+	*answer = bgp_peer_own_as_policy(peer, afi, safi)->name
+			  ? policies_answer(peer, afi, safi, dest, attr, false, labels, overlay)
+			  : own_as_answer_of(true, NULL);
+	return own_as_receipt(&path, &receiver, &bgp_peer_own_as(peer, afi, safi)->allowance,
+			      answer->kind == OWN_AS_ANSWER_DENIED ? OWN_AS_GATE_DENIES
+								   : OWN_AS_GATE_PERMITS);
 }
 
 enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,

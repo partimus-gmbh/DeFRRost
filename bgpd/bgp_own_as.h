@@ -141,9 +141,10 @@ extern enum own_as_receipt own_as_receipt(const struct own_as_path *path,
 /*
  * The same for attr as a route that peer sends to dest, with the setting it has
  * now. overlay: the EVPN overlay index that came beside attr, NULL for none and
- * where it is a part of attr. Asks the policies beside the setting where they
- * decide, for a copy. answer: what they said, theirs until they change
- * (bgp_own_as_accepted() keeps it).
+ * where it is a part of attr. Asks the policies beside the setting about a copy, also
+ * where no AS of this router is in the path: what they say is for the VRFs too, and
+ * the import policy can write the AS of one into it. answer: what they said, theirs
+ * until they change (bgp_own_as_accepted() keeps it).
  */
 extern enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
 					      struct bgp_dest *dest, struct attr *attr,
