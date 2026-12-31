@@ -12,6 +12,10 @@ are a bond, with LACP or active-backup, and the segment is all-active or port-ac
 The links to the host never go down for that, but for a host without LACP at a
 port-active segment: the link is all that such a host can see. And leaf2 keeps the host
 off for the boot, and for a stop that it is told of: leaf1 serves the segment too.
+
+At the boot the system leaves the link to the host down, as the manual has it, and zebra
+sets it up by "no shutdown" when it holds the port. So it is no matter how long the
+daemons take for their start and their configuration.
 """
 
 import functools
@@ -28,7 +32,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
 from lib.evpn import evpn_zebra_es  # noqa: E402
-from lib.mgmt_edit import config_loads_ok  # noqa: E402
+from lib.mgmt_edit import config, config_loads_ok  # noqa: E402
 from lib.stop_script import file_is, stop_all  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
@@ -69,6 +73,8 @@ def setup_module(mod):
     start(mod, "external")
     for name in LEAVES:
         config_loads_ok(get_topogen().gears[name])
+    leaf = get_topogen().gears["leaf2"]
+    config(leaf, "configure terminal\ninterface %s\n no shutdown\n" % member(leaf))
 
 
 def teardown_module(_mod):
@@ -112,7 +118,7 @@ def _boots(leaf, mode):
     clear(leaf)
     leaf.cmd_raises("ip link del %s" % ES_IF)
     leaf.cmd_raises("ip link add %s type bond miimon 100" % ES_IF)
-    bond(leaf, ES_IF, [member(leaf)], mode)
+    bond(leaf, ES_IF, [member(leaf)], mode, left_down=True)
     build(leaf, "external")
     start_again(leaf, "zebra", "bgpd")
     topotest.sleep(3, "it hears nobody")

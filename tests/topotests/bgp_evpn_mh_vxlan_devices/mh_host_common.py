@@ -114,8 +114,9 @@ while True:
 """
 
 
-def bond(node, name, members, mode):
-    "The bond anew in this mode, with its members and its place in a bridge."
+def bond(node, name, members, mode, left_down=False):
+    """The bond anew in this mode, with its members and its place in a bridge. left_down: the
+    links of the members stay down, and somebody else sets them up."""
     for port in members:
         node.cmd_raises("ip link set %s nomaster" % port)
     node.cmd_raises("ip link set %s down" % name)
@@ -128,7 +129,8 @@ def bond(node, name, members, mode):
     for port in members:
         node.cmd_raises("ip link set %s down" % port)
         node.cmd_raises("ip link set %s master %s" % (port, name))
-        node.cmd_raises("ip link set %s up" % port)
+        # the kernel has set it up for the bond
+        node.cmd_raises("ip link set %s %s" % (port, "down" if left_down else "up"))
     node.cmd_raises("ip link set %s up" % name)
 
 
