@@ -53,6 +53,7 @@ CASES = [
     "fault: the end of a long wait is seen late",
     "fault: a time of silence counts as one of hearing",
     "fault: the whole port counts as up while it is held",
+    "fault: a time of hearing goes on over a time in another mode",
 ]
 
 for case in CASES:

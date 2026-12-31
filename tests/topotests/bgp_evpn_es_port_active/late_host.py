@@ -19,6 +19,7 @@ import sys
 import time
 
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import get_topogen
 from port_active import (
     MAC,
@@ -166,6 +167,19 @@ def node_boots(rate):
     leaf_dataplane(BACK, "lacp", rate)
     start_daemons(BACK, "zebra", "bgpd")
     cmd(BACK, "ip link set %s-eth0 up" % BACK)
+
+
+def graceful(on):
+    "bgpd of the leaf restarts gracefully, or as it does without a setting."
+    leaf = get_topogen().gears[BACK]
+    if on:
+        restart = {"mode": "restarter", "preserve-forwarding-state": True}
+        content = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restart}}}
+        edit_ok(leaf, "merge", "/frr-bgp:bgp", content)
+        return
+    path = "/frr-bgp:bgp/all-instances/graceful-restart/"
+    for name in ("mode", "preserve-forwarding-state"):
+        edit_ok(leaf, "remove", path + name)
 
 
 #

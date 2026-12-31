@@ -14,6 +14,8 @@ speak LACP on it yet.
 - That the leaf hears the server is not enough.
 - When the other leaf goes the wait is over.
 - A boot of the leaf, a new zebra and a new bgpd change nothing of it.
+- That the leaves share the VLANs ends the wait at once, but only while a bgpd says so: what
+  one said that is gone does not count.
 - With link-hold admin-down the link is down behind 10 s of silence, as the operator wants
   it, and the leaf is announced then. With none all is as without the setting.
 - A single-active segment does not wait.
@@ -31,12 +33,13 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 import late_host as host
-from lib import topotest
+from lib import system_config, topotest
 from lib.evpn_segment import link_hold_ok
 from lib.topogen import get_topogen
 from port_active import (
     MEMBER,
     configured,
+    forwards,
     lab,
     signalled,
     start_daemons,
@@ -163,6 +166,92 @@ def test_a_daemon_is_new_while_the_leaf_waits(daemon):
         assert host.link_is_up(), "the link is down behind %d s" % second
         topotest.sleep(1, "nobody answers leaf1")
     within(5, host.waits, "leaf1 waits")
+
+
+def shares(leaf2_shares=True):
+    "leaf2 does not say the port mode, or says it as ever."
+    if leaf2_shares:
+        configured("leaf2", mode="single-active", algorithm="modulo")
+    else:
+        configured("leaf2")
+
+
+def port_shared(wanted):
+    es = zebra_es("leaf1")
+    return None if es.get("portShared") is wanted else es
+
+
+@pytest.mark.parametrize("graceful", (False, True))
+def test_bgpd_ends_while_the_vlans_are_shared(graceful):
+    host.graceful(graceful)
+    try:
+        host.in_order()
+        shares()
+        within(30, lambda: port_shared(True), "the leaves share the port")
+        assert signalled("leaf1", "bgpd", signal.SIGKILL)
+        if not graceful:
+            within(10, lambda: port_shared(False), "nobody says that it is shared")
+        host.link_goes()
+        host.lacp_lost(True)
+        shares(False)
+        topotest.sleep(3, "the link is away")
+        host.link_comes()
+        topotest.sleep(1, "the leaf sees its link")
+        for _ in range(5):
+            es = zebra_es("leaf1")
+            assert es.get("waitsForLacp") and "operUp" not in es.get("flags", []), es
+            topotest.sleep(1, "no bgpd runs beside zebra")
+        start_daemons("leaf1", "bgpd")
+        for second in range(SILENCE):
+            assert not forwards("leaf1"), "it serves behind %d s" % second
+            topotest.sleep(1, "nobody answers leaf1")
+        within(60, host.waits, "leaf1 waits, and leaf2 serves")
+    finally:
+        host.graceful(False)
+
+
+def seconds_behind_the_word():
+    "How long behind the last word of bgpd the port has counted as up, by the log of zebra."
+    word, behind = 0, None
+    path = os.path.join(get_topogen().gears["leaf1"].gearlogdir, "zebra.log")
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if "bgpd says" not in line and "state changed to up" not in line:
+                continue
+            hours, minutes, seconds = line.split()[1].split(":")
+            at = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+            if "bgpd says" in line:
+                word = at
+            else:
+                behind = at - word
+    return behind
+
+
+def test_the_wait_ends_with_the_word_that_the_vlans_are_shared(record_property):
+    "Not with the next look at LACP, which is up to 1 s later by then."
+    precision = system_config.logging("timestamp-precision", 6)
+    system_config.commit(get_topogen().gears["leaf1"], [precision])
+    host.lacp_lost(True)
+    behind = []
+    for _ in range(3):
+        host.link_goes()
+        host.gone()
+        host.link_comes()
+        within(3, host.waits, "leaf1 waits")
+        host.goes_on_waiting(12)
+        shares()
+
+        def is_up():
+            es = zebra_es("leaf1")
+            return None if "operUp" in es.get("flags", []) else es
+
+        within(10, is_up, "the port counts as up")
+        behind.append(seconds_behind_the_word())
+        shares(False)
+        within(30, lambda: port_shared(False), "one leaf serves the port")
+    record_property("behind the word", str(behind))
+    topotest.logger.info("MEASURED behind the word: %s s", behind)
+    assert max(behind) < 0.1, behind
 
 
 def test_link_hold_none():

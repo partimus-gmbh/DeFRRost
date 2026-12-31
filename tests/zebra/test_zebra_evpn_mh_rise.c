@@ -51,6 +51,7 @@ enum fault {
 	FAULT_WHOLE_ASKED_LATE,
 	FAULT_WHOLE_SILENCE_COUNTS,
 	FAULT_WHOLE_HELD,
+	FAULT_WHOLE_KEPT_OVER_A_MODE,
 	FAULT_MAX,
 };
 
@@ -89,6 +90,7 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_WHOLE_ASKED_LATE] = "the end of a long wait is seen late",
 	[FAULT_WHOLE_SILENCE_COUNTS] = "a time of silence counts as one of hearing",
 	[FAULT_WHOLE_HELD] = "the whole port counts as up while it is held",
+	[FAULT_WHOLE_KEPT_OVER_A_MODE] = "a time of hearing goes on over a time in another mode",
 };
 
 static enum fault fault;
@@ -364,7 +366,7 @@ static bool behind_a_hold(void)
 }
 
 /*
- * One node serves the whole port.
+ * One node serves the whole port, or all do, and that changes at any time.
  *
  * Each state that can be reached, with each set of facts behind it, at once and in the order of
  * the walk: so each order of events is in it, of any length. Times are in ticks of 100 ms.
@@ -379,11 +381,33 @@ static bool behind_a_hold(void)
 #define AGE_MAX	  (TICKS(ZEVPN_RISE_WAIT) + 1)
 #define WHOLE_NOW ((int64_t)100000000)
 
-enum { W_LINK, W_LACP, W_US, W_SERVER, W_OTHER, W_HELD, W_UNKNOWN, W_ANNOUNCED, W_OLD, W_FACTS };
+enum {
+	W_LINK,
+	W_LACP,
+	W_US,
+	W_SERVER,
+	W_OTHER,
+	W_HELD,
+	W_UNKNOWN,
+	W_ANNOUNCED,
+	W_OLD,
+	W_WHOLE,
+	W_TAKES,
+	W_FACTS
+};
 
 static const char *const whole_names[W_FACTS] = {
-	"link", "LACP",	     "we hear the host",  "the host hears us",	   "another node",
-	"held", "no answer", "announced already", "heard on the old link",
+	"link",
+	"LACP",
+	"we hear the host",
+	"the host hears us",
+	"another node",
+	"held",
+	"no answer",
+	"announced already",
+	"heard on the old link",
+	"one serves",
+	"the host takes frames",
 };
 
 /* the ages count from 1, 0: it is not so */
@@ -395,6 +419,11 @@ struct whole {
 	/* what must hold, with ages of its own */
 	bool up;
 	uint8_t waited, heard, unanswered;
+	/*
+	 * Whatever mode the port was in: for how long each look at the link has shown that the two
+	 * hear each other, one tick more than the settling at most
+	 */
+	uint8_t shown;
 };
 
 #define WHOLE_STATES (1 << 16)
@@ -421,7 +450,8 @@ static void whole_note(struct whole w)
 	const uint64_t key = 1 | (uint64_t)w.rise.up << 1 | (uint64_t)w.up << 2 |
 			     (uint64_t)w.link << 3 | (uint64_t)w.old_left << 4 | since << 8 |
 			     heard << 16 | unknown << 24 | (uint64_t)w.waited << 32 |
-			     (uint64_t)w.heard << 40 | (uint64_t)w.unanswered << 48;
+			     (uint64_t)w.heard << 40 | (uint64_t)w.unanswered << 48 |
+			     (uint64_t)w.shown << 56;
 	uint32_t slot = (key * 0x9e3779b97f4a7c15ULL) >> 47;
 
 	while (whole_slots[slot]) {
@@ -444,7 +474,6 @@ static bool whole_step(struct zevpn_rise *rise, struct zevpn_rise_facts facts, u
 	const struct zevpn_rise before = *rise;
 	bool up;
 
-	facts.whole = true;
 	facts.hear_each_other =
 		!facts.unknown &&
 		zevpn_rise_hear_each_other(own, fault == FAULT_WHOLE_HEARD_ONE_WAY ? own : host);
@@ -478,12 +507,14 @@ static bool whole_step(struct zevpn_rise *rise, struct zevpn_rise_facts facts, u
 		*look_at = now + ZEVPN_RISE_LOOK_LATER;
 	if (fault == FAULT_WHOLE_SILENCE_COUNTS && !facts.unknown && rise->since)
 		rise->heard_since = rise->heard_since ? rise->heard_since : before.heard_since;
+	if (fault == FAULT_WHOLE_KEPT_OVER_A_MODE && !facts.whole && rise->since)
+		rise->heard_since = before.heard_since;
 	return up;
 }
 
-static enum zapi_evpn_es_link whole_says(const struct zevpn_rise *rise, bool announced)
+static enum zapi_evpn_es_link whole_says(const struct zevpn_rise *rise, bool announced, bool whole)
 {
-	return zevpn_rise_says(rise, announced, fault != FAULT_WHOLE_IS_SAID);
+	return zevpn_rise_says(rise, announced, whole && fault != FAULT_WHOLE_IS_SAID);
 }
 
 static void whole_say(const char *what, const struct whole *w, const bool *f, int ticks)
@@ -503,6 +534,33 @@ static uint8_t whole_grown(uint8_t age, bool is_so, int ticks)
 	return is_so ? (age ? MIN(age + ticks, AGE_MAX) : 1) : 0;
 }
 
+/* Whether the port is to count as up, if it has a link that nothing holds. */
+static bool whole_ends(const struct whole *w, const bool *f)
+{
+	if (!f[W_OTHER] || (!f[W_UNKNOWN] && !f[W_LACP]))
+		return true;
+	if (!f[W_WHOLE])
+		return (!f[W_UNKNOWN] && f[W_TAKES]) || w->waited > TICKS(ZEVPN_RISE_WAIT);
+	return f[W_ANNOUNCED] || w->heard > TICKS(ZEVPN_RISE_SETTLES) ||
+	       w->unanswered > TICKS(ZEVPN_RISE_WAIT);
+}
+
+/* In how many ticks a port that waits is to be looked at */
+static int whole_due(const struct whole *w, const bool *f)
+{
+	int due = TICKS(f[W_UNKNOWN] ? ZEVPN_RISE_ASK : ZEVPN_RISE_LOOK);
+
+	if (!f[W_WHOLE])
+		return MIN(due, TICKS(ZEVPN_RISE_WAIT) + 1 - w->waited);
+	if (!f[W_UNKNOWN] && w->waited > TICKS(ZEVPN_RISE_WAIT))
+		due = TICKS(ZEVPN_RISE_LOOK_LATER);
+	if (w->heard)
+		due = MIN(due, TICKS(ZEVPN_RISE_SETTLES) + 1 - w->heard);
+	if (w->unanswered)
+		due = MIN(due, TICKS(ZEVPN_RISE_WAIT) + 1 - w->unanswered);
+	return due;
+}
+
 /* The time goes on, the facts are f, and the port is looked at. */
 static void whole_look(const struct whole *from, const bool *f, int ticks)
 {
@@ -515,11 +573,14 @@ static void whole_look(const struct whole *from, const bool *f, int ticks)
 		.held = f[W_HELD],
 		.unknown = !known,
 		.announced = f[W_ANNOUNCED],
+		.whole = f[W_WHOLE],
+		.host_takes = f[W_TAKES] && f[W_LACP] && known,
 	};
 	struct whole w = *from;
 	uint8_t own = LACP_STATE_LACP_ACTIVITY | LACP_STATE_AGGREGATION, host = own;
-	bool up, hear;
+	bool up, hear, shown;
 	int64_t look_at, due = 0;
+	enum zapi_evpn_es_link waits;
 
 	w.link = f[W_LINK];
 	if (!w.link)
@@ -541,23 +602,20 @@ static void whole_look(const struct whole *from, const bool *f, int ticks)
 
 	w.up = from->up && there;
 	w.waited = whole_grown(from->waited, there && !w.up, ticks);
-	w.heard = whole_grown(from->heard, w.waited && hear, ticks);
-	w.unanswered = whole_grown(from->unanswered, w.waited && !known, ticks);
-	if (w.waited &&
-	    (!f[W_OTHER] || (known && !f[W_LACP]) || f[W_ANNOUNCED] ||
-	     w.heard > TICKS(ZEVPN_RISE_SETTLES) || w.unanswered > TICKS(ZEVPN_RISE_WAIT))) {
+	/* what one mode waits for is not what the other one has waited for */
+	w.heard = whole_grown(from->heard, w.waited && hear && f[W_WHOLE], ticks);
+	w.unanswered = whole_grown(from->unanswered, w.waited && !known && f[W_WHOLE], ticks);
+	w.shown = MIN(whole_grown(from->shown, w.waited && hear, ticks),
+		      TICKS(ZEVPN_RISE_SETTLES) + 1);
+	shown = w.shown > TICKS(ZEVPN_RISE_SETTLES);
+	if (w.waited && whole_ends(&w, f)) {
 		w.up = true;
-		w.waited = w.heard = w.unanswered = 0;
+		w.waited = w.heard = w.unanswered = w.shown = 0;
 	}
-	if (w.waited) {
-		due = !known				  ? TICKS(ZEVPN_RISE_ASK)
-		      : w.waited > TICKS(ZEVPN_RISE_WAIT) ? TICKS(ZEVPN_RISE_LOOK_LATER)
-							  : TICKS(ZEVPN_RISE_LOOK);
-		if (w.heard)
-			due = MIN(due, TICKS(ZEVPN_RISE_SETTLES) + 1 - w.heard);
-		if (w.unanswered)
-			due = MIN(due, TICKS(ZEVPN_RISE_WAIT) + 1 - w.unanswered);
-	}
+	if (w.waited)
+		due = whole_due(&w, f);
+
+	waits = w.waited && !f[W_WHOLE] ? ZAPI_EVPN_ES_WAITS : ZAPI_EVPN_ES_DOWN;
 
 	up = whole_step(&w.rise, facts, own, host, now, &look_at);
 	if (up != w.up)
@@ -566,13 +624,18 @@ static void whole_look(const struct whole *from, const bool *f, int ticks)
 	if (look_at != (due ? now + due * TICK : 0))
 		whole_say("the time is wrong", from, f, ticks);
 	/* without a word of what the function goes by */
-	if (up && !from->up && f[W_OTHER] && f[W_LACP] && known && !f[W_ANNOUNCED] &&
-	    !(f[W_US] && f[W_SERVER]))
-		whole_say("the role is taken, and the two do not hear each other", from, f, ticks);
+	if (up && !from->up && f[W_WHOLE] && f[W_OTHER] && f[W_LACP] && known && !f[W_ANNOUNCED]) {
+		if (!(f[W_US] && f[W_SERVER]))
+			whole_say("the role is taken, and the two do not hear each other", from, f,
+				  ticks);
+		if (!shown)
+			whole_say("the role is taken, and the two were not heard all the time",
+				  from, f, ticks);
+	}
 	if (!up && there && !f[W_OTHER])
 		whole_say("nobody serves", from, f, ticks);
-	if (whole_says(&w.rise, up) != (up ? ZAPI_EVPN_ES_UP : ZAPI_EVPN_ES_DOWN) ||
-	    whole_says(&w.rise, false) != ZAPI_EVPN_ES_DOWN)
+	if (whole_says(&w.rise, up, f[W_WHOLE]) != (up ? ZAPI_EVPN_ES_UP : waits) ||
+	    whole_says(&w.rise, false, f[W_WHOLE]) != (up ? ZAPI_EVPN_ES_DOWN : waits))
 		whole_say("bgpd hears something else of the port", from, f, ticks);
 
 	/* back to the time of all states */
@@ -600,7 +663,8 @@ static void whole_walk(void)
 				for (int i = 0; i < W_FACTS; i++)
 					f[i] = set & (1 << i);
 				whole_look(&whole_seen[at], f, waits[wait]);
-				if (fault != FAULT_NONE && failures)
+				/* the states behind a wrong one are of no use */
+				if (failures)
 					return;
 			}
 }
@@ -657,6 +721,14 @@ static bool whole_by_hand(void)
 	ok &= !zevpn_rise_step(&r, &silent, 1000, &at);
 	f.other = false;
 	ok &= zevpn_rise_step(&r, &f, 60000, &at) && !at;
+
+	/* the mode is another one while the host is silent for a moment */
+	r = (struct zevpn_rise){};
+	f = silent;
+	f.whole = false;
+	ok &= !zevpn_rise_step(&r, &hear, 1000, &at);
+	ok &= !zevpn_rise_step(&r, &f, 1200, &at) && !zevpn_rise_step(&r, &hear, 1600, &at);
+	ok &= !zevpn_rise_step(&r, &hear, 2099, &at) && zevpn_rise_step(&r, &hear, 2100, &at);
 
 	/* one question gets no answer behind an hour, and no other does */
 	r = (struct zevpn_rise){};
