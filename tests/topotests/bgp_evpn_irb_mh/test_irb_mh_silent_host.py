@@ -50,6 +50,7 @@ from irb_mh_silent_host import (
     AGE,
     ANSWER,
     answers,
+    asks_no_more,
     configure_silent,
     graceful,
     heard_by,
@@ -219,6 +220,8 @@ def test_a_host_that_is_gone_is_withdrawn():
         took = time.monotonic() - begin
         assert gone() is None, "after %d s: %s\n%s" % (took, gone(), "\n".join(log))
         assert took > HOLD, "withdrawn after %d s:\n%s" % (took, "\n".join(log))
+        # hm speaks once when it is back: not into the end of the last question
+        expect(asks_no_more, tgen.gears["leaf1"])
     finally:
         answers(tgen, True)
     speaks_once(tgen, "leaf1")

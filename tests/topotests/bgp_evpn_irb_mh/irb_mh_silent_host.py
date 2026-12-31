@@ -11,6 +11,7 @@ spine sees which leaf announces it. A look every half second, so a gap of a seco
 which no leaf announces hm is found.
 """
 
+import json
 import time
 
 from lib import topotest
@@ -145,6 +146,15 @@ def answers(tgen, on):
     if on:
         hm.run("ip -6 addr add %s/64 dev %s nodad" % (HM_IP6, HM_BOND))
         hm.run("ip -6 route add default via %s" % vip6(100))
+
+
+def asks_no_more(leaf):
+    """The kernel of leaf has no MAC for hm: the last question to it is over. A host that
+    is back in the last second of that one, behind the last request, is heard by nobody:
+    its frames say nothing new to a row that has its MAC, and then the row fails."""
+    rows = json.loads(leaf.cmd_raises("ip -j neigh show dev vlan100"))
+    left = [r for r in rows if r["dst"] in ADDRESSES and "lladdr" in r]
+    return str(left) if left else None
 
 
 def restarts_gracefully(leaf):
