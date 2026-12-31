@@ -584,15 +584,20 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 
 bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi)
 {
+	const struct policy_chain *chain = bgp_rmap_chain(bgp_peer_own_as_policy(peer, afi, safi));
+
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL))
 		return false;
 	/*
 	 * Between two ASes a route that is sent back ends where an AS in its path
-	 * is refused. With unlimited this router does not refuse it, and the peer
-	 * can have the same: a withdrawn route would go to and fro for ever.
+	 * is refused. With unlimited, by the setting or for some route by the
+	 * policy beside it, this router does not refuse it, and the peer can have
+	 * the same: a withdrawn route would go to and fro for ever.
 	 */
 	return peer->sort == BGP_PEER_IBGP ||
-	       bgp_peer_own_as(peer, afi, safi)->allowance.kind != OWN_AS_UNLIMITED;
+	       own_as_tells_back(&bgp_peer_own_as(peer, afi, safi)->allowance,
+				 bgp_policy_answers(chain, POLICY_ASK_OWN_AS_UNLIMITED, afi,
+						    bgp_peer_rx_safi(peer, afi, safi)));
 }
 
 void bgp_told_back_settle(struct peer *peer)
