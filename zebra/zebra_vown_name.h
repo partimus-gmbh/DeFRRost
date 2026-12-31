@@ -57,7 +57,7 @@ struct vname {
 	enum vname_state state;
 	/* the ifindex: 0, or of the one that can be it. Of VNAME_DONE that has another MAC */
 	struct vname_dev dev;
-	bool gone;	      /* there was one that can have been it, and it is no longer */
+	bool gone; /* there was one that can have been it, and it is no longer */
 };
 
 enum vname_whose {

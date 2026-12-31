@@ -73,11 +73,11 @@ struct vown_dev {
 	bool used;
 	uint32_t ifindex; /* 0: there is no device with the MAC, or not yet */
 	struct ethaddr mac;
-	bool there;  /* the kernel has told of it, and not of its end */
-	bool made;   /* zebra made it and deletes it. An operator's is let go of */
+	bool there;   /* the kernel has told of it, and not of its end */
+	bool made;    /* zebra made it and deletes it. An operator's is let go of */
 	uint32_t vrf; /* it is in, of one that zebra made */
-	bool leaves; /* it is closed, nobody wants it: what is zebra's goes */
-	bool stuck;  /* its filter did not go when it was to, and has not gone since */
+	bool leaves;  /* it is closed, nobody wants it: what is zebra's goes */
+	bool stuck;   /* its filter did not go when it was to, and has not gone since */
 	/* zebra made it, and another one is the one with the MAC: it is deleted, no more */
 	bool surplus;
 	struct vown_known obj[VOWN_OBJS];
