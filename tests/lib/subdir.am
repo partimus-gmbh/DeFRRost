@@ -1123,6 +1123,14 @@ tests_lib_test_if_names_SOURCES = tests/lib/test_if_names.c
 EXTRA_DIST += tests/lib/test_if_names.py
 
 
+check_PROGRAMS += tests/lib/test_if_state
+tests_lib_test_if_state_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_if_state_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_if_state_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_if_state_SOURCES = tests/lib/test_if_state.c
+EXTRA_DIST += tests/lib/test_if_state.py
+
+
 check_PROGRAMS += tests/lib/test_if_numbers
 tests_lib_test_if_numbers_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_if_numbers_CPPFLAGS = $(TESTS_CPPFLAGS)
