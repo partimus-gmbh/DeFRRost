@@ -867,6 +867,7 @@ tests/mgmtd/test_mgmt_load.c
 tests/mgmtd/test_mgmt_load_run.c
 tests/mgmtd/test_mgmt_mdcli_compact.c
 tests/mgmtd/test_mgmt_mdcli_root_list.c
+tests/mgmtd/test_mgmt_mdcli_word.c
 tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_policy.c
 tests/mgmtd/test_mgmt_policy_bindings.c
