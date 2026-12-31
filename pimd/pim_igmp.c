@@ -1055,6 +1055,7 @@ void igmp_group_delete(struct gm_group *group)
 	igmp_group_count_decr(pim_ifp);
 	listnode_delete(pim_ifp->gm_group_list, group);
 	hash_release(pim_ifp->gm_group_hash, group);
+	pim_dm_group_look(pim_ifp->pim, group->group_addr);
 
 	igmp_group_free(group);
 }

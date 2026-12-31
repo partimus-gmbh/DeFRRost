@@ -161,8 +161,8 @@ void pim_ifchannel_delete(struct pim_ifchannel *origch)
 				pim_channel_del_inherited_oif(child->channel_oil, ifp, __func__);
 		}
 
-		/* Release any Assert suppression cached for this ifchannel. */
-		pim_dm_ifchannel_deleting(origch);
+		/* its Assert and its membership are gone */
+		pim_dm_flow_look(up);
 	}
 
 	/*
@@ -600,7 +600,6 @@ struct pim_ifchannel *pim_ifchannel_add(struct interface *ifp, pim_sgaddr *sg,
 	ch->ifjoin_state = PIM_IFJOIN_NOINFO;
 	ch->ifjoin_creation = 0;
 
-	ch->prune_holdtime = 0;
 
 	RB_INSERT(pim_ifchannel_rb, &pim_ifp->ifchannel_rb, ch);
 

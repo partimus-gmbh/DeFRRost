@@ -88,6 +88,9 @@ struct pim_staterefresh_header {
 };
 
 
-void pim_send_staterefresh(struct pim_upstream *up);
+/* On all interfaces but the one the flow comes from. None goes out without a TTL. */
+void pim_staterefresh_send(struct pim_upstream *up, uint8_t ttl, bool prune_now);
+/* The one of the router at the source */
+void pim_staterefresh_originate(struct pim_upstream *up);
 
 #endif /* PIM_SATREFRESH_H*/

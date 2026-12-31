@@ -84,7 +84,11 @@ void tib_sg_gm_prune(struct pim_instance *pim, pim_sgaddr sg, struct interface *
 	(*forwarded(sg))--;
 }
 
-void pim_upstream_dense_reevaluate(struct pim_instance *pim)
+void pim_dm_flows_reevaluate(struct pim_instance *pim)
+{
+}
+
+void pim_dm_group_look(struct pim_instance *pim, pim_addr group_addr)
 {
 }
 

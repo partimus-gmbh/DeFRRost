@@ -280,7 +280,6 @@ pim_neighbor_new(struct interface *ifp, pim_addr source_addr,
 {
 	struct pim_interface *pim_ifp;
 	struct pim_neighbor *neigh;
-	struct channel_oil *c_oil;
 
 	assert(ifp);
 	pim_ifp = ifp->info;
@@ -346,17 +345,6 @@ pim_neighbor_new(struct interface *ifp, pim_addr source_addr,
 
 	// Register PIM Neighbor with BFD
 	pim_bfd_info_nbr_create(pim_ifp, neigh);
-
-	/* flood to the new neighbor if needed */
-	if (HAVE_DENSE_MODE(pim_ifp->pim_mode)) {
-		frr_each (rb_pim_oil, &pim_ifp->pim->channel_oil_head, c_oil) {
-			if (pim_is_grp_dm(pim_ifp->pim, c_oil->group) && c_oil->installed &&
-			    !channel_oil_oif_find(c_oil, pim_ifp->mroute_vif_index)) {
-				pim_channel_add_dm_oif(c_oil, ifp);
-				pim_upstream_mroute_update(c_oil, __func__);
-			}
-		}
-	}
 	return neigh;
 }
 
@@ -498,6 +486,7 @@ pim_neighbor_add(struct interface *ifp, pim_addr source_addr,
 	}
 
 	listnode_add(pim_ifp->pim_neighbor_list, neigh);
+	pim_dm_neighbor_new(ifp);
 
 	if (PIM_DEBUG_PIM_TRACE_DETAIL)
 		zlog_debug("%s: neighbor %pPA added ", __func__, &source_addr);
@@ -656,6 +645,7 @@ void pim_neighbor_delete(struct interface *ifp, struct pim_neighbor *neigh,
 	}
 
 	listnode_delete(pim_ifp->pim_neighbor_list, neigh);
+	pim_dm_neighbor_gone(ifp);
 
 	pim_neighbor_free(neigh);
 	pim_upstream_find_new_rpf(pim_ifp->pim, ifp);

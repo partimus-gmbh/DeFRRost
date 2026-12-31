@@ -27,6 +27,7 @@
 /* the functions under test are static there */
 #include "pimd/pim_autorp.c"
 
+#include "pimd/pim_dm.h"
 #include "pimd/pim_msdp.h"
 #include "pimd/pim_nht.h"
 #include "pimd/pim_oil.h"
@@ -105,7 +106,7 @@ static unsigned int mappings(struct test_instance *instance, const char *rp)
 /* pimd maps the groups to their RPs again: the RP of the instance has its groups */
 static unsigned int remapped, remapped_without_groups;
 
-void pim_upstream_dense_reevaluate(struct pim_instance *pim)
+void pim_dm_flows_reevaluate(struct pim_instance *pim)
 {
 	if (pim != &one.pim)
 		return;

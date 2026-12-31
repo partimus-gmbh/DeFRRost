@@ -44,7 +44,6 @@
 #include "pim_util.h"
 
 static void join_timer_stop(struct pim_upstream *up);
-static void prune_timer_stop(struct pim_upstream *up);
 static void
 pim_upstream_update_assert_tracking_desired(struct pim_upstream *up);
 static bool pim_upstream_sg_running_proc(struct pim_upstream *up);
@@ -170,9 +169,7 @@ static void pim_upstream_timers_stop(struct pim_upstream *up)
 	event_cancel(&up->t_rs_timer);
 	event_cancel(&up->t_msdp_reg_timer);
 	event_cancel(&up->t_join_timer);
-	event_cancel(&up->t_prune_timer);
-	event_cancel(&up->t_staterefresh_timer);
-	event_cancel(&up->t_graft_timer);
+	event_cancel(&up->t_dense);
 	event_cancel(&up->t_prune_limit_timer);
 }
 
@@ -217,7 +214,6 @@ struct pim_upstream *pim_upstream_del(struct pim_instance *pim,
 #endif /* PIM_IPV == 4 */
 	}
 
-	prune_timer_stop(up);
 	join_timer_stop(up);
 
 	pim_jp_agg_remove_upstream(pim, up);
@@ -232,6 +228,7 @@ struct pim_upstream *pim_upstream_del(struct pim_instance *pim,
 #endif /* PIM_IPV == 4 */
 	}
 
+	pim_dm_flow_free(up);
 	pim_mroute_del(up->channel_oil, __func__);
 	upstream_channel_oil_detach(pim, up);
 
@@ -303,114 +300,6 @@ void pim_upstream_send_join(struct pim_upstream *up)
 	pim_jp_agg_single_upstream_send(&up->rpf, up, 1 /* join */);
 }
 
-static void on_graft_timer(struct event *t)
-{
-	struct pim_upstream *up;
-
-	up = EVENT_ARG(t);
-
-	if (!up)
-		return;
-
-	if (!up->rpf.source_nexthop.interface) {
-		if (PIM_DEBUG_PIM_TRACE)
-			zlog_debug("%s: up (%s:%u:%u)%s RPF is not present", __func__,
-				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-		return;
-	}
-
-	if (!up->channel_oil || !up->channel_oil->installed)
-		return;
-
-	pim_mroute_update_counters(up->channel_oil);
-
-	/*
-	 * Don't send the join if the outgoing interface is a loopback
-	 * But since this might change leave the join timer running
-	 */
-	if (up->rpf.source_nexthop.interface && !if_is_loopback(up->rpf.source_nexthop.interface))
-		pim_dm_graft_send(up->rpf, up);
-
-	graft_timer_start(up);
-}
-
-static void on_staterefresh_timer(struct event *t)
-{
-	struct pim_upstream *up;
-
-	up = EVENT_ARG(t);
-
-	if (!up)
-		return;
-
-	if (!up->rpf.source_nexthop.interface) {
-		if (PIM_DEBUG_PIM_TRACE)
-			zlog_debug("%s: up (%s:%u:%u)%s RPF is not present", __func__,
-				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-		return;
-	}
-
-	if (!up->channel_oil || !up->channel_oil->installed)
-		return;
-
-	pim_mroute_update_counters(up->channel_oil);
-
-	/*
-	 * Don't send the message if the outgoing interface is a loopback
-	 * But since this might change leave the join timer running
-	 */
-	if (pim_if_connected_to_source(up->rpf.source_nexthop.interface, up->sg.src)) {
-		if (up->rpf.source_nexthop.interface &&
-		    !if_is_loopback(up->rpf.source_nexthop.interface))
-			pim_send_staterefresh(up);
-	}
-	staterefresh_timer_start(up);
-}
-
-
-static void on_prune_timer(struct event *t)
-{
-	struct pim_upstream *up;
-	struct pim_instance *pim;
-
-	up = EVENT_ARG(t);
-	pim = up->pim;
-
-	if (!up->rpf.source_nexthop.interface) {
-		if (PIM_DEBUG_PIM_TRACE)
-			zlog_debug("%s: up (%s:%u:%u)%s RPF is not present", __func__,
-				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-		return;
-	}
-
-	if (!up->channel_oil || !up->channel_oil->installed)
-		return;
-
-	pim_mroute_update_counters(up->channel_oil);
-
-	/* Have we seen packets? */
-	if ((up->channel_oil->cc.oldpktcnt >= up->channel_oil->cc.pktcnt) &&
-	    (up->channel_oil->cc.lastused / 100 > 30)) {
-		if (PIM_DEBUG_PIM_TRACE) {
-			zlog_debug("%s[(%s:%u:%u)%s]: %s old packet count is equal or lastused is greater than 30, (%ld,%ld,%lld)",
-				   __func__, PIM_DEBUG_VRF(up->pim->vrf), up->sg_str,
-				   pim->vrf->name, up->channel_oil->cc.oldpktcnt,
-				   up->channel_oil->cc.pktcnt, up->channel_oil->cc.lastused / 100);
-		}
-		prune_timer_start(up);
-		return;
-	}
-
-	/*
-	 * Don't send the join if the outgoing interface is a loopback
-	 * But since this might change leave the join timer running
-	 */
-	if (up->rpf.source_nexthop.interface && !if_is_loopback(up->rpf.source_nexthop.interface))
-		pim_dm_prune_send(up->rpf, up, 0);
-
-	prune_timer_start(up);
-}
-
 static void on_prune_limit_timer(struct event *t)
 {
 	struct pim_upstream *up;
@@ -452,11 +341,6 @@ static void on_join_timer(struct event *t)
 	join_timer_start(up);
 }
 
-static void prune_timer_stop(struct pim_upstream *up)
-{
-	event_cancel(&up->t_prune_timer);
-}
-
 static void join_timer_stop(struct pim_upstream *up)
 {
 	struct pim_neighbor *nbr = NULL;
@@ -474,30 +358,6 @@ static void join_timer_stop(struct pim_upstream *up)
 	}
 }
 
-void prune_timer_start(struct pim_upstream *up)
-{
-	struct pim_neighbor *nbr = NULL;
-
-	if (up->rpf.source_nexthop.interface) {
-		nbr = pim_neighbor_find(up->rpf.source_nexthop.interface, up->rpf.rpf_addr, true);
-
-		if (PIM_DEBUG_PIM_EVENTS) {
-			zlog_debug("%s: starting %d sec timer for upstream (S,G)=(%s:%u:%u)%s",
-				   __func__, router->t_periodic, PIM_DEBUG_VRF(up->pim->vrf),
-				   up->sg_str);
-		}
-	}
-
-	if (nbr)
-		pim_jp_agg_add_group(nbr->upstream_jp_agg, up, 1, nbr);
-	else {
-		event_cancel(&up->t_prune_timer);
-		event_add_timer(router->master, on_prune_timer, up, router->t_periodic,
-				&up->t_prune_timer);
-	}
-	pim_jp_agg_upstream_verification(up, true);
-}
-
 void prune_limit_timer_start(struct pim_upstream *up)
 {
 	event_cancel(&up->t_prune_limit_timer);
@@ -511,26 +371,6 @@ void prune_limit_timer_start(struct pim_upstream *up)
 bool should_limit_prune(struct pim_upstream *up)
 {
 	return event_is_scheduled(up->t_prune_limit_timer);
-}
-
-void graft_timer_start(struct pim_upstream *up)
-{
-	if (PIM_DEBUG_PIM_EVENTS) {
-		zlog_debug("%s: starting %d sec timer for upstream (S,G)=(%s:%u:%u)%s", __func__,
-			   PIM_DEFAULT_GRAFT_RETRY_PERIOD, PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-	}
-
-	event_cancel(&up->t_graft_timer);
-	event_add_timer(router->master, on_graft_timer, up, PIM_DEFAULT_GRAFT_RETRY_PERIOD,
-			&up->t_graft_timer);
-	pim_jp_agg_upstream_verification(up, true);
-}
-
-void staterefresh_timer_start(struct pim_upstream *up)
-{
-	event_cancel(&up->t_staterefresh_timer);
-	event_add_timer(router->master, on_staterefresh_timer, up, up->pim->staterefresh_time,
-			&up->t_staterefresh_timer);
 }
 
 void join_timer_start(struct pim_upstream *up)
@@ -776,118 +616,6 @@ int pim_upstream_could_register(struct pim_upstream *up)
 	return 0;
 }
 
-static void pim_upstream_transition_dm_to_sm(struct pim_instance *pim, struct pim_upstream *up)
-{
-	struct interface *ifp = NULL;
-	struct pim_interface *pim_ifp = NULL;
-
-	/* RP() is never NULL for a group: without one it has the address 0 */
-	if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags) || pim_is_grp_dm(pim, up->sg.grp))
-		return;
-
-	if (PIM_DEBUG_PIM_EVENTS)
-		zlog_debug("Setting DM mroute (%s:%u:%u)%s to sparse", PIM_DEBUG_VRF(up->pim->vrf),
-			   up->sg_str);
-	/* Cancel stale DM timers before transitioning. */
-	if (up->t_prune_timer)
-		event_cancel(&up->t_prune_timer);
-	if (up->t_graft_timer)
-		event_cancel(&up->t_graft_timer);
-	PIM_UPSTREAM_DM_UNSET_PRUNE(up->flags);
-	/* Upstream is both sparse and dense, unset dense flag */
-	PIM_UPSTREAM_DM_UNSET_INTERFACE(up->flags);
-	/* For non-FHR upstreams, default to using the RP tree after
-	 * transitioning from dense to sparse. FHR (S,G) entries manage
-	 * RPT/SPT state via the SPT switch logic and should not have
-	 * USE_RPT forced here.
-	 */
-	if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags))
-		PIM_UPSTREAM_FLAG_SET_USE_RPT(up->flags);
-	/* Clear all OIFs without per-OIF kernel flushes; one final MFC
-	 * update is done after the loop. */
-	FOR_ALL_INTERFACES (pim->vrf, ifp) {
-		struct channel_oif *oif;
-
-		pim_ifp = ifp->info;
-		if (!pim_ifp || pim_ifp->mroute_vif_index < 0)
-			continue;
-
-		oif = channel_oil_oif_find(up->channel_oil, pim_ifp->mroute_vif_index);
-		if (oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_ANY)) {
-			/* Clear proto and mute flags together so the OIF is
-			 * fully released.
-			 */
-			channel_oil_oif_delete(up->channel_oil, pim_ifp->mroute_vif_index,
-					       PIM_OIF_FLAG_PROTO_ANY | PIM_OIF_FLAG_MUTE);
-		}
-
-		/*
-		 * Dense mode holds its OIFs directly, outside the
-		 * `pim_channel_add_oif()` accounting cleared above.
-		 */
-		if (channel_oil_oif_find(up->channel_oil, pim_ifp->mroute_vif_index))
-			channel_oil_oif_delete(up->channel_oil, pim_ifp->mroute_vif_index,
-					       PIM_OIF_FLAG_PROTO_DM | PIM_OIF_FLAG_NO_FORWARD);
-	}
-	/* Rebuild sparse-mode forwarding; already-JOINED upstreams do not
-	 * re-enter pim_upstream_switch() via update_join_desired() alone.
-	 */
-	{
-		enum pim_upstream_state join_state_before = up->join_state;
-
-		if (up->join_state == PIM_UPSTREAM_JOINED) {
-			struct pim_rpf old_rpf;
-			enum pim_rpf_result rpf_result;
-
-			pim_upstream_inherited_olist_decide(pim, up);
-			pim_upstream_update_join_desired(pim, up);
-			/* update_join_desired() only switches to NOTJOINED when
-			 * DR_JOIN_DESIRED was already set; DM graft JOINED
-			 * upstreams may never have had that flag.
-			 */
-			if (up->join_state == PIM_UPSTREAM_JOINED &&
-			    !pim_upstream_evaluate_join_desired(pim, up))
-				pim_upstream_switch(pim, up, PIM_UPSTREAM_NOTJOINED);
-			else if (up->join_state == PIM_UPSTREAM_JOINED &&
-				 !pim_addr_is_any(up->upstream_addr) &&
-				 !PIM_UPSTREAM_FLAG_TEST_FHR(up->flags)) {
-				/* JOINED upstreams skip pim_upstream_switch(), so refresh RPF
-				 * and re-send the SM join toward the current upstream
-				 * neighbor. Without this, a DM graft cycle leaves the join
-				 * timer aimed at the old RPF until the next NHT update.
-				 * FHR upstreams register instead; that is handled later by
-				 * pim_upstream_register_reevaluate().
-				 */
-				old_rpf.source_nexthop.interface = up->rpf.source_nexthop.interface;
-				old_rpf.rpf_addr = up->rpf.rpf_addr;
-				rpf_result = pim_rpf_update(pim, up, &old_rpf, NULL, __func__);
-				if (rpf_result == PIM_RPF_CHANGED ||
-				    (rpf_result == PIM_RPF_FAILURE &&
-				     old_rpf.source_nexthop.interface))
-					pim_zebra_upstream_rpf_changed(pim, up, &old_rpf);
-				if (!pim_upstream_could_register(up)) {
-					pim_upstream_send_join(up);
-					join_timer_start(up);
-				}
-			}
-		} else
-			pim_upstream_update_join_desired(pim, up);
-
-		/* NOTJOINED→JOINED via update_join_desired already installs MFC. */
-		if (!(join_state_before == PIM_UPSTREAM_NOTJOINED &&
-		      up->join_state == PIM_UPSTREAM_JOINED))
-			pim_upstream_mroute_update(up->channel_oil, __func__);
-	}
-}
-
-void pim_upstream_dense_reevaluate(struct pim_instance *pim)
-{
-	struct pim_upstream *up;
-
-	frr_each_safe (rb_pim_upstream, &pim->upstream_head, up)
-		pim_upstream_transition_dm_to_sm(pim, up);
-}
-
 /* RP address the (S,G) would register to, or PIMADDR_ANY if there is none. */
 static pim_addr pim_upstream_current_reg_rp(struct pim_upstream *up)
 {
@@ -916,6 +644,74 @@ static void pim_upstream_register_clear(struct pim_upstream *up)
 	up->reg_rp = PIMADDR_ANY;
 }
 
+/*
+ * What sparse mode has for the flow goes, without a word to the RPF neighbor. A
+ * Prune would be one of dense mode for a neighbor whose group is dense already:
+ * no flood for its hold time. A join that a sparse neighbor has runs out there.
+ */
+void pim_upstream_becomes_dense(struct pim_upstream *up)
+{
+	pim_upstream_register_clear(up);
+	if (up->join_state == PIM_UPSTREAM_JOINED) {
+		up->join_state = PIM_UPSTREAM_NOTJOINED;
+		up->state_transition = pim_time_monotonic_sec();
+#if PIM_IPV == 4
+		pim_msdp_up_join_state_changed(up->pim, up);
+#endif /* PIM_IPV == 4 */
+	}
+	join_timer_stop(up);
+	PIM_UPSTREAM_FLAG_UNSET_DR_JOIN_DESIRED(up->flags);
+
+	/* it comes from the source itself, as on the shortest path tree */
+	PIM_UPSTREAM_FLAG_UNSET_USE_RPT(up->flags);
+	up->sptbit = PIM_UPSTREAM_SPTBIT_TRUE;
+	pim_upstream_mroute_iif_update(up->channel_oil, __func__);
+}
+
+/* The record of dense mode is gone. False when the flow is, too. */
+bool pim_upstream_becomes_sparse(struct pim_upstream *up)
+{
+	struct pim_instance *pim = up->pim;
+	struct interface *ifp;
+
+	if (PIM_DEBUG_PIM_EVENTS)
+		zlog_debug("Setting DM mroute (%s:%u:%u)%s to sparse", PIM_DEBUG_VRF(pim->vrf),
+			   up->sg_str);
+
+	/* one that was kept for its Prune alone */
+	if (!pim_upstream_is_kat_running(up) && !pim_upstream_stream_release(up))
+		return false;
+
+	/* For non-FHR upstreams, default to using the RP tree after
+	 * transitioning from dense to sparse. FHR (S,G) entries manage
+	 * RPT/SPT state via the SPT switch logic and should not have
+	 * USE_RPT forced here.
+	 */
+	if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags)) {
+		PIM_UPSTREAM_FLAG_SET_USE_RPT(up->flags);
+		up->sptbit = PIM_UPSTREAM_SPTBIT_FALSE;
+	}
+	/* Clear all OIFs without per-OIF kernel flushes; one final MFC
+	 * update is done after the loop. */
+	FOR_ALL_INTERFACES (pim->vrf, ifp) {
+		struct pim_interface *pim_ifp = ifp->info;
+
+		if (!pim_ifp || pim_ifp->mroute_vif_index < 0)
+			continue;
+		channel_oil_oif_delete(up->channel_oil, pim_ifp->mroute_vif_index,
+				       PIM_OIF_FLAG_PROTO_ANY | PIM_OIF_FLAG_PROTO_DM |
+					       PIM_OIF_FLAG_MUTE);
+	}
+
+	/* The RPF neighbor was that of the source. Then the joins count again. */
+	(void)pim_rpf_update(pim, up, NULL, NULL, __func__);
+	pim_upstream_inherited_olist_decide(pim, up);
+	pim_upstream_update_join_desired(pim, up);
+	pim_upstream_mroute_iif_update(up->channel_oil, __func__);
+	pim_upstream_mroute_update(up->channel_oil, __func__);
+	return true;
+}
+
 /* Re-evaluate source-registration setup for SSM/ASM and RP-mapping changes.
  *
  * RFC 7761 section 4.4.1, event "RP changed":
@@ -938,7 +734,8 @@ void pim_upstream_register_reevaluate(struct pim_instance *pim)
 		 * is actually active; if it is not kat setup will trigger
 		 * source registration whenever the flow becomes active.
 		 */
-		if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags) || !pim_upstream_is_kat_running(up))
+		if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags) || !pim_upstream_is_kat_running(up) ||
+		    up->dense)
 			continue;
 
 		if (pim_is_grp_ssm(pim, up->sg.grp)) {
@@ -1018,7 +815,7 @@ void pim_upstream_update_use_rpt(struct pim_upstream *up,
 	bool old_use_rpt;
 	bool new_use_rpt;
 
-	if (pim_addr_is_any(up->sg.src))
+	if (pim_addr_is_any(up->sg.src) || up->dense)
 		return;
 
 	/* Ignore RP mapping when the upstream state
@@ -1083,6 +880,10 @@ void pim_upstream_switch(struct pim_instance *pim, struct pim_upstream *up,
 {
 	enum pim_upstream_state old_state = up->join_state;
 
+	/* the joins are those of sparse mode */
+	if (up->dense)
+		return;
+
 	if (pim_addr_is_any(up->upstream_addr)) {
 		if (PIM_DEBUG_PIM_EVENTS)
 			zlog_debug("%s: RPF not configured for (%s:%u:%u)%s", __func__,
@@ -1119,15 +920,13 @@ void pim_upstream_switch(struct pim_instance *pim, struct pim_upstream *up,
 			pim_msdp_up_join_state_changed(pim, up);
 #endif /* PIM_IPV == 4 */
 			if (pim_upstream_could_register(up)) {
-				if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags))
-					PIM_UPSTREAM_FLAG_SET_FHR(up->flags);
+				PIM_UPSTREAM_FLAG_SET_FHR(up->flags);
 				if (!old_fhr
 				    && PIM_UPSTREAM_FLAG_TEST_SRC_STREAM(
 					       up->flags)) {
 					pim_upstream_keep_alive_timer_start(
 						up, pim->keep_alive_time);
-					if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags))
-						pim_register_join(up);
+					pim_register_join(up);
 				}
 			} else {
 				pim_upstream_send_join(up);
@@ -1144,7 +943,7 @@ void pim_upstream_switch(struct pim_instance *pim, struct pim_upstream *up,
 		/*
 		 * In FHR pimreg interface is needed all the time
 		 * inorder to send register packets.
-		 * Only for ASM (Any Source Multicast) groups, NOT for SSM or Dense mode.
+		 * Only for ASM (Any Source Multicast) groups, NOT for SSM.
 		 *
 		 * pimreg addition to channel_oil is not valid in non-DR
 		 * cases; handle the same by pim_upstream_could_register()
@@ -1152,7 +951,7 @@ void pim_upstream_switch(struct pim_instance *pim, struct pim_upstream *up,
 		 */
 		if (PIM_UPSTREAM_FLAG_TEST_FHR(up->flags) && up->reg_state == PIM_REG_NOINFO &&
 		    pim->regiface->configured && !pim_is_grp_ssm(pim, up->sg.grp) &&
-		    !PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags) && pim_upstream_could_register(up)) {
+		    pim_upstream_could_register(up)) {
 			pim_channel_add_oif(up->channel_oil, pim->regiface, PIM_OIF_FLAG_PROTO_PIM,
 					    __func__);
 		}
@@ -1337,6 +1136,8 @@ static struct pim_upstream *pim_upstream_new(struct pim_instance *pim,
 		}
 	}
 
+	pim_dm_flow_new(up);
+
 	if (PIM_DEBUG_PIM_TRACE) {
 		zlog_debug("%s: Created Upstream (%s:%u:%u)%s upstream_addr %pPAs ref count %d increment",
 			   __func__, PIM_DEBUG_VRF(up->pim->vrf), up->sg_str, &up->upstream_addr,
@@ -1361,8 +1162,7 @@ void pim_upstream_ref(struct pim_upstream *up, int flags, const char *name)
 	/* when we go from non-FHR to FHR we need to re-eval traffic
 	 * forwarding path
 	 */
-	if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags) && PIM_UPSTREAM_FLAG_TEST_FHR(flags) &&
-	    !PIM_UPSTREAM_DM_TEST_INTERFACE(flags)) {
+	if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags) && PIM_UPSTREAM_FLAG_TEST_FHR(flags)) {
 		PIM_UPSTREAM_FLAG_SET_FHR(up->flags);
 		pim_upstream_update_use_rpt(up, true /*update_mroute*/);
 	}
@@ -1370,8 +1170,7 @@ void pim_upstream_ref(struct pim_upstream *up, int flags, const char *name)
 	/* re-eval joinDesired; clearing peer-msdp-sa flag can
 	 * cause JD to change
 	 */
-	if (!PIM_UPSTREAM_FLAG_TEST_SRC_MSDP(up->flags) && PIM_UPSTREAM_FLAG_TEST_SRC_MSDP(flags) &&
-	    !PIM_UPSTREAM_DM_TEST_INTERFACE(flags)) {
+	if (!PIM_UPSTREAM_FLAG_TEST_SRC_MSDP(up->flags) && PIM_UPSTREAM_FLAG_TEST_SRC_MSDP(flags)) {
 		PIM_UPSTREAM_FLAG_SET_SRC_MSDP(up->flags);
 		pim_upstream_update_join_desired(up->pim, up);
 	}
@@ -1550,6 +1349,12 @@ void pim_upstream_update_join_desired(struct pim_instance *pim,
 	int was_join_desired; /* boolean */
 	int is_join_desired;  /* boolean */
 
+	/* what a join is asked for can be an output of a dense flow */
+	if (up->dense) {
+		pim_dm_flow_look(up);
+		return;
+	}
+
 	was_join_desired = PIM_UPSTREAM_FLAG_TEST_DR_JOIN_DESIRED(up->flags);
 
 	is_join_desired = pim_upstream_evaluate_join_desired(pim, up);
@@ -1705,16 +1510,14 @@ static void pim_upstream_fhr_kat_expiry(struct pim_upstream *up)
  * to the OIL */
 void pim_upstream_fhr_kat_start(struct pim_upstream *up)
 {
-	if (pim_upstream_could_register(up)) {
+	if (!up->dense && pim_upstream_could_register(up)) {
 		if (PIM_DEBUG_PIM_TRACE)
 			zlog_debug("kat started on (%s:%u:%u)%s; set fhr reg state to joined",
 				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-		if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags))
-			PIM_UPSTREAM_FLAG_SET_FHR(up->flags);
-		if (up->reg_state == PIM_REG_NOINFO && !PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags))
+		PIM_UPSTREAM_FLAG_SET_FHR(up->flags);
+		if (up->reg_state == PIM_REG_NOINFO)
 			pim_register_join(up);
-		if (!PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags))
-			pim_upstream_update_use_rpt(up, true /*update_mroute*/);
+		pim_upstream_update_use_rpt(up, true /*update_mroute*/);
 	}
 }
 
@@ -1752,8 +1555,23 @@ struct pim_upstream *pim_upstream_keep_alive_timer_proc(
 	pim_msdp_sa_local_del(pim, &up->sg);
 #endif /* PIM_IPV == 4 */
 
+	/* it can stay for what its RPF neighbor was told */
+	if (up->dense)
+		return pim_dm_flow_silent(up);
+
 	/* JoinDesired can change when KAT is started or stopped */
 	pim_upstream_update_join_desired(pim, up);
+
+	return pim_upstream_stream_release(up);
+}
+
+/*
+ * The references that the activity of the source took go back. NULL when that was
+ * the end of the upstream.
+ */
+struct pim_upstream *pim_upstream_stream_release(struct pim_upstream *up)
+{
+	struct pim_instance *pim = up->pim;
 
 	/* if entry was created because of activity we need to deref it */
 	if (PIM_UPSTREAM_FLAG_TEST_SRC_STREAM(up->flags)) {
@@ -1959,6 +1777,13 @@ void pim_upstream_set_sptbit(struct pim_upstream *up,
 	}
 
 	return;
+}
+
+enum pim_upstream_state pim_upstream_shown_state(const struct pim_upstream *up)
+{
+	if (!up->dense)
+		return up->join_state;
+	return pim_dm_flow_forwards(up) ? PIM_UPSTREAM_JOINED : PIM_UPSTREAM_NOTJOINED;
 }
 
 const char *pim_upstream_state2str(enum pim_upstream_state join_state)
@@ -2385,37 +2210,15 @@ bool pim_upstream_kat_start_ok(struct pim_upstream *up)
 		return true;
 	}
 
+	/* what arrives for nobody is news for dense mode, too */
+	if (up->dense)
+		return true;
+
 	if ((up->join_state == PIM_UPSTREAM_JOINED) && !pim_upstream_empty_inherited_olist(up)) {
-		if (PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags))
-			return true;
 		if (I_am_RP(up->pim, up->sg.grp))
 			return true;
 	}
 
-	return false;
-}
-
-/* Check if any dense mode interface is in the OIL of this upstream
- * or if any interface has an IGMP join for this upstream group
- */
-bool pim_upstream_up_connected(struct pim_upstream *up)
-{
-	struct interface *ifp = NULL;
-	struct pim_interface *pim_ifp;
-
-	FOR_ALL_INTERFACES (up->pim->vrf, ifp) {
-		pim_ifp = ifp->info;
-
-		if (!pim_ifp || !pim_ifp->pim_enable)
-			continue;
-
-		if (HAVE_DENSE_MODE(pim_ifp->pim_mode) &&
-		    ifp->ifindex != up->rpf.source_nexthop.interface->ifindex &&
-		    channel_oil_oif_find(up->channel_oil, pim_ifp->mroute_vif_index))
-			return true;
-		if (pim_gm_has_igmp_join(ifp, up->sg.grp))
-			return true;
-	}
 	return false;
 }
 
@@ -2481,8 +2284,7 @@ static bool pim_upstream_sg_running_proc(struct pim_upstream *up)
 		 */
 		if (pim_upstream_could_register(up) && !pim_is_grp_ssm(pim, up->sg.grp) &&
 		    up->reg_state == PIM_REG_NOINFO && !event_is_scheduled(up->t_rs_timer) &&
-		    !PIM_UPSTREAM_DM_TEST_INTERFACE(up->flags) && pim->regiface &&
-		    pim->regiface->configured) {
+		    !up->dense && pim->regiface && pim->regiface->configured) {
 			if (PIM_DEBUG_PIM_TRACE)
 				zlog_debug("%s: add pimreg to (%s:%u:%u)%s[%s]", __func__,
 					   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str, pim->vrf->name);
@@ -2491,6 +2293,8 @@ static bool pim_upstream_sg_running_proc(struct pim_upstream *up)
 			pim_upstream_update_use_rpt(up, true /*update_mroute*/);
 		}
 		pim_upstream_keep_alive_timer_start(up, pim->keep_alive_time);
+		if (up->dense)
+			pim_dm_flow_packet(up);
 		rv = true;
 	} else if (PIM_UPSTREAM_FLAG_TEST_SRC_LHR(up->flags)) {
 		pim_upstream_keep_alive_timer_start(up, pim->keep_alive_time);

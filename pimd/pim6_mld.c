@@ -27,6 +27,7 @@
 #include "pimd/pim6_mld_protocol.h"
 #include "pimd/pim_memory.h"
 #include "pimd/pim_instance.h"
+#include "pimd/pim_dm.h"
 #include "pimd/pim_iface.h"
 #include "pimd/pim_ssm.h"
 #include "pimd/pim6_cmd.h"
@@ -527,6 +528,8 @@ static void gm_sg_update(struct gm_sg *sg, bool has_expired)
 	}
 	prev = sg->state;
 	sg->state = desired;
+	if (prev != desired)
+		pim_dm_group_look(gm_ifp->pim, sg->sgaddr.grp);
 
 	new_join = gm_sg_wants_join(sg);
 
