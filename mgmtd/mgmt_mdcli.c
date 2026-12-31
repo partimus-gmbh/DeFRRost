@@ -808,7 +808,7 @@ static struct lyd_node *find_same(const struct lyd_node *tree, const struct lyd_
 	char xpath[XPATH_MAXLEN];
 	struct lyd_node *found = NULL;
 
-	if (!lyd_path(node, LYD_PATH_STD, xpath, sizeof(xpath)) ||
+	if (!yang_dnode_path(node, xpath, sizeof(xpath)) ||
 	    lyd_find_path(tree, xpath, false, &found))
 		return NULL;
 	return found;

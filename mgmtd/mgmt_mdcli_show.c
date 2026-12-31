@@ -485,7 +485,7 @@ static struct lyd_node *siblings_at(struct lyd_node *tree, const struct lyd_node
 
 	if (!lyd_parent(n))
 		return tree;
-	if (!tree || !lyd_path(lyd_parent(n), LYD_PATH_STD, xpath, sizeof(xpath)) ||
+	if (!tree || !yang_dnode_path(lyd_parent(n), xpath, sizeof(xpath)) ||
 	    lyd_find_path(tree, xpath, false, &parent))
 		return NULL;
 	return lyd_child(parent);
@@ -628,7 +628,7 @@ static const struct lyd_node *same_in(const struct lyd_node *tree, const struct 
 	char xpath[XPATH_MAXLEN];
 	struct lyd_node *found = NULL;
 
-	if (!lyd_path(n, LYD_PATH_STD, xpath, sizeof(xpath)) || mdcli_find(tree, xpath, &found))
+	if (!yang_dnode_path(n, xpath, sizeof(xpath)) || mdcli_find(tree, xpath, &found))
 		return NULL;
 	return found;
 }

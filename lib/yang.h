@@ -310,7 +310,16 @@ extern unsigned int yang_snode_num_keys(const struct lysc_node *snode);
 
 
 /*
- * Build data path of the data node.
+ * The path of dnode in xpath. False: there is none, for a key or a value of a
+ * leaf-list with both a single and a double quote, or it is longer. xpath has
+ * no path of dnode then.
+ */
+extern bool yang_dnode_path(const struct lyd_node *dnode, char *xpath, size_t xpath_len);
+
+/*
+ * Build data path of the data node, for a message or where dnode is known to
+ * have one: into a buffer as much of it as there is, without a word that it is
+ * not whole (see yang_dnode_path()).
  *
  * dnode
  *    libyang data node to be processed.
@@ -1029,7 +1038,7 @@ bool yang_is_last_level_dnode(const struct lyd_node *dnode);
  * whose path its quotes break: a list with a key that holds a quote, which
  * ends a path built from the key by a format string, or a value of a leaf-list
  * with both a single and a double quote, for which there is no path at all
- * (lyd_path() gives NULL). errmsg names the node and the value.
+ * (yang_dnode_path()). errmsg names the node and the value.
  */
 extern bool yang_dnode_bad_quotes(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
 

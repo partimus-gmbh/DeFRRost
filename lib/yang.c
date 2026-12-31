@@ -466,6 +466,16 @@ LY_ERR yang_dnode_select(const struct lyd_node *tree, const char *xpath,
 	return err;
 }
 
+bool yang_dnode_path(const struct lyd_node *dnode, char *xpath, size_t xpath_len)
+{
+	/* into a buffer of the caller lyd_path() writes what it has and does not say so */
+	char *path = lyd_path(dnode, LYD_PATH_STD, NULL, 0);
+	bool ok = path && strlcpy(xpath, path, xpath_len) < xpath_len;
+
+	free(path);
+	return ok;
+}
+
 char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 			  size_t xpath_len)
 {
@@ -1019,7 +1029,7 @@ static bool yang_config_target(const char *xpath, const char *value, char *targe
 		return false;
 	if (!yang_new_path2(NULL, ly_native_ctx, xpath, value, 0, 0, &scratch, &node) && node &&
 	    node->schema->nodetype == LYS_LEAFLIST)
-		ok = lyd_path(node, LYD_PATH_STD, target, len) != NULL;
+		ok = yang_dnode_path(node, target, len);
 	lyd_free_all(scratch);
 	return ok;
 }
@@ -1198,8 +1208,8 @@ LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t o
 		LYD_TREE_DFS_BEGIN (top, dnode) {
 			if (dnode->schema && dnode->schema->nodetype == LYS_LEAFLIST &&
 			    !CHECK_FLAG(dnode->flags, LYD_DEFAULT)) {
-				lyd_path(dnode, LYD_PATH_STD, xpath, sizeof(xpath));
-				yang_dnode_drop_dflt_instance(dst, xpath);
+				if (yang_dnode_path(dnode, xpath, sizeof(xpath)))
+					yang_dnode_drop_dflt_instance(dst, xpath);
 			}
 			LYD_TREE_DFS_END(top, dnode);
 		}

@@ -1491,8 +1491,8 @@ static int nb_edit_journal_merge(struct nb_edit_journal *journal, const struct l
 	/* the default instance of a value that the data holds, see yang.h */
 	LY_LIST_FOR (tree, top) {
 		LYD_TREE_DFS_BEGIN (top, node) {
-			if (config->dnode && node->schema->nodetype == LYS_LEAFLIST) {
-				lyd_path(node, LYD_PATH_STD, xpath, sizeof(xpath));
+			if (config->dnode && node->schema->nodetype == LYS_LEAFLIST &&
+			    yang_dnode_path(node, xpath, sizeof(xpath))) {
 				dflt = yang_dnode_get(config->dnode, xpath);
 				if (dflt && CHECK_FLAG(dflt->flags, LYD_DEFAULT))
 					nb_edit_journal_remove(journal, dflt);
@@ -1641,6 +1641,7 @@ static int nb_edit_data_check(enum nb_operation operation, const char *xpath, bo
 			      const struct lyd_node *dnode, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *child;
+	char path[XPATH_MAXLEN];
 
 	/*
 	 * RFC 8040 4.4.1 and 4.5: the data is an instance of the resource, an
@@ -1649,6 +1650,13 @@ static int nb_edit_data_check(enum nb_operation operation, const char *xpath, bo
 	 */
 	if (!dnode && (!root || operation == NB_OP_CREATE_EXCL)) {
 		snprintfrr(errmsg, errmsg_len, "The data holds no node for %s", root ? "/" : xpath);
+		return NB_ERR;
+	}
+	/* the edit is told the path of what it created */
+	if (dnode && !yang_dnode_path(dnode, path, sizeof(path))) {
+		if (!yang_dnode_bad_quotes(tree, errmsg, errmsg_len))
+			snprintfrr(errmsg, errmsg_len, "The path of the data for %s is too long",
+				   xpath);
 		return NB_ERR;
 	}
 	/* the xpath gave the keys of the parent */
