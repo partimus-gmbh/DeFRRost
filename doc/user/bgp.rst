@@ -3759,7 +3759,13 @@ behind that. Then zebra sets them up as soon as it holds the port:
    interface ens1f0
     no shutdown
 
-The line is stored with the configuration. Without it zebra sets no link up. It has two costs:
+The line is stored with the configuration. Without it zebra sets no link up.
+
+In ``port-active`` mode, a port that is no bond comes up by this line before zebra has read the segment. In
+a test it was up for 1 second, then zebra held it, set it down and logged the warning. What the server
+sends in that time is lost.
+
+To leave the links down has two costs:
 
 - **A server that has no other PE is cut off for as long as FRR does not run**, and at each boot until
   the configuration is read.
