@@ -15,6 +15,7 @@ the one of another tenant.
 
 r2 is under test. Each router has a VPN network of each family, with a label.
 The IPv4 VPN runs over the IPv4 sessions, the IPv6 VPN over the IPv6 ones.
+r1 has a labeled unicast network of each family too, on the same sessions.
 """
 
 import json
@@ -36,31 +37,54 @@ pytestmark = [pytest.mark.bgpd]
 
 NEIGHBOR = vrf_xpath("default", "/frr-bgp:bgp/neighbor[address='%s']/address-family/%s")
 REASON = "labelOfAnotherRouter"
+LABELED = "labeled-unicast"
+IMPLICIT_NULL = 3
 
 
 class Family:
     "The addresses and the networks of one VPN family."
 
-    def __init__(self, name, link1, link2, network, label):
+    # pylint: disable=too-many-instance-attributes
+    def __init__(self, name, link1, link2, network, label, labeled, elsewhere):
         self.name = name
         self.safi = "%s vpn" % name
         self.r1, self.r2_inside = link1 + "1", link1 + "2"
         self.r2, self.r3 = link2 + "2", link2 + "3"
         self.network = network
         self.label = label
+        # the labeled unicast network of r1
+        self.labeled = labeled
+        # what the policies ELSEWHERE name: at first an address of nobody here
+        self.elsewhere = elsewhere
 
     def prefix(self, number):
         "The network of the router with this number."
         return self.network % number
 
-    def settings(self, neighbor):
+    def settings(self, neighbor, table="vpn"):
         "Where r2 has the settings of the family for neighbor."
-        return NEIGHBOR % (neighbor, "%s-vpn" % self.name)
+        return NEIGHBOR % (neighbor, "%s-%s" % (self.name, table))
 
 
 FAMILIES = [
-    Family("ipv4", "10.0.1.", "10.0.2.", "10.%d.0.0/24", 100),
-    Family("ipv6", "2001:db8:1::", "2001:db8:2::", "2001:db8:a%d::/48", 160),
+    Family(
+        "ipv4",
+        "10.0.1.",
+        "10.0.2.",
+        "10.%d.0.0/24",
+        100,
+        "10.11.0.0/24",
+        "192.0.2.99",
+    ),
+    Family(
+        "ipv6",
+        "2001:db8:1::",
+        "2001:db8:2::",
+        "2001:db8:a%d::/48",
+        160,
+        "2001:db8:b1::/48",
+        "2001:db8:99::1",
+    ),
 ]
 
 
@@ -103,6 +127,8 @@ def fixture_family(request, gears):
     expect(partial(gets, gears["r3"], family, 2, family.r2), count=90)
     expect(partial(gets, gears["r1"], family, 2, family.r2_inside), count=90)
     yield family
+    own_address(r2, family, False)
+    put(r2, family, family.r3, "export-policy", table=LABELED)
     for neighbor in (family.r1, family.r3):
         for leaf in ("send-unchanged", "next-hop-self", "export-policy"):
             put(r2, family, neighbor, leaf)
@@ -114,14 +140,26 @@ def expect(func, count=30):
     assert result is None, result
 
 
-def put(r2, family, neighbor, leaf, value=None):
+def put(r2, family, neighbor, leaf, value=None, table="vpn"):
     "Give the neighbor of r2 this value of leaf alone, or none."
-    settings = family.settings(neighbor)
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    settings = family.settings(neighbor, table)
     edits = [("remove", "%s/%s" % (settings, leaf), None)]
     if value is not None:
-        node = "frr-bgp:%s-vpn" % family.name
+        node = "frr-bgp:%s-%s" % (family.name, table)
         edits.append(("merge", settings, {node: {leaf: value}}))
     edits_ok(r2, edits)
+
+
+def own_address(r2, family, present):
+    "Give r2 the address that the policies ELSEWHERE name, or take it away."
+    address = {"ipv4": "%s/32", "ipv6": "%s/128 nodad"}[family.name] % family.elsewhere
+    if present:
+        command = "add %s dev r2-eth1" % address
+    else:
+        # nothing to do is no error here
+        command = "flush dev r2-eth1 to %s" % address.split()[0]
+    r2.cmd_raises("ip -%s address %s" % (family.name[-1], command))
 
 
 def entry(router, family, number):
@@ -175,6 +213,30 @@ def sent(r2, family, number, neighbor):
     return None if neighbor in shown.get("advertisedTo", {}) else shown
 
 
+def labeled(router, family):
+    "What router shows about the labeled unicast network of r1."
+    command = "show bgp %s %s %s json" % (family.name, LABELED, family.labeled)
+    return json.loads(router.vtysh_cmd(command))
+
+
+def label_of_r2(r2, family):
+    "The label that r2 has bound to the labeled unicast network of r1."
+    label = int(labeled(r2, family).get("localLabel", IMPLICIT_NULL))
+    assert label > 15, labeled(r2, family)
+    return label
+
+
+def gets_labeled(r3, family, label):
+    """None when r3 has the labeled unicast network of r1 with this label, and the
+    next hop that the policy names."""
+    paths = labeled(r3, family).get("paths", [])
+    seen = [
+        ([hop["ip"] for hop in p["nexthops"]], p.get("remoteLabels")) for p in paths
+    ]
+    due = [([family.elsewhere], [label])]
+    return None if seen == due else {"seen": seen, "due": due}
+
+
 def test_external_neighbor_gets_own_routes_alone(gears, family):
     """Without a setting this router is the next hop for an external neighbor: its
     own network goes out with its label, that of r1 does not."""
@@ -204,11 +266,10 @@ def test_policy_names_the_next_hop(gears, family):
     router take the label along, an address of this router does not."""
     r2, r3 = gears["r2"], gears["r3"]
     kind = family.name[-1]
-    elsewhere = {"4": "192.0.2.99", "6": "2001:db8:99::1"}[kind]
     for name, next_hop in (
         ("UNCHANGED", family.r1),
         ("THIS-ROUTER-" + kind, None),
-        ("ELSEWHERE-" + kind, elsewhere),
+        ("ELSEWHERE-" + kind, family.elsewhere),
         ("THIS-ROUTER-" + kind, None),
         ("UNCHANGED", family.r1),
     ):
@@ -219,6 +280,30 @@ def test_policy_names_the_next_hop(gears, family):
         else:
             expect(partial(absent, r3, family, 1))
             assert withheld(r2, family, 1, family.r3) is None
+
+
+def test_named_address_comes_and_goes(gears, family):
+    """The address that a policy names is one of another router first: both routes go
+    out beside it with the label of r1, as the policy says. Then it is an address of
+    r2: the labeled unicast route has the label of r2, and the VPN route, for which
+    r2 has none, is withdrawn. When r2 loses the address all is as it was. No route
+    changes and nobody clears a session."""
+    r2, r3 = gears["r2"], gears["r3"]
+    policy = ["ELSEWHERE-" + family.name[-1]]
+    put(r2, family, family.r3, "export-policy", policy)
+    put(r2, family, family.r3, "export-policy", policy, table=LABELED)
+    expect(partial(gets, r3, family, 1, family.elsewhere))
+    expect(partial(gets_labeled, r3, family, IMPLICIT_NULL))
+    here = label_of_r2(r2, family)
+    for _ in range(2):
+        own_address(r2, family, True)
+        expect(partial(gets_labeled, r3, family, here))
+        expect(partial(absent, r3, family, 1))
+        assert withheld(r2, family, 1, family.r3) is None
+        own_address(r2, family, False)
+        expect(partial(gets_labeled, r3, family, IMPLICIT_NULL))
+        expect(partial(gets, r3, family, 1, family.elsewhere))
+        assert sent(r2, family, 1, family.r3) is None
 
 
 def test_next_hop_self_to_an_internal_neighbor(gears, family):
