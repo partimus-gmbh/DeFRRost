@@ -94,6 +94,7 @@ struct world {
 	struct {
 		struct dev d;
 		uint8_t zebras, waits, deleted;
+		uint8_t doubt; /* the kernel can have made another one: it is in no line */
 	} link[DEVS];
 
 	uint8_t wanted; /* the group is configured */
@@ -283,7 +284,7 @@ static void file_keep(struct world *w)
 		w->line[n++].d = (struct dev){ 0, w->asked, 1, 1 };
 	}
 	for (int i = 0; i < DEVS; i++) {
-		if (!w->link[i].d.ifindex || !w->link[i].zebras)
+		if (!w->link[i].d.ifindex || !w->link[i].zebras || w->link[i].doubt)
 			continue;
 		assert(n < LINES);
 		w->line[n].used = 1;
@@ -395,6 +396,7 @@ static void zebra_reads(struct world *w)
 		const struct vname_dev was = as_dev(&w->link[i].d);
 
 		w->link[i].zebras = vname_stays(&was, &is);
+		w->link[i].doubt = w->link[i].doubt && w->link[i].zebras;
 		w->link[i].d = d;
 	} else {
 		const enum vname_whose whose = vname_told(&n, &is);
@@ -404,6 +406,7 @@ static void zebra_reads(struct world *w)
 		i = link_of(w, d.ifindex);
 		w->link[i].zebras = whose == VNAME_ZEBRAS;
 		w->link[i].waits = whose == VNAME_WAITS;
+		w->link[i].doubt = whose == VNAME_ZEBRAS && n.state == VNAME_DONE;
 	}
 	zebra_does(w);
 }
@@ -411,7 +414,7 @@ static void zebra_reads(struct world *w)
 static void zebra_answered(struct world *w)
 {
 	struct vname n = vname_out(w);
-	const uint8_t req = w->req;
+	const uint8_t req = w->req, name = w->req_name;
 	enum vname_whose whose;
 	uint32_t ifindex;
 	bool again;
@@ -432,7 +435,13 @@ static void zebra_answered(struct world *w)
 			    vname_told(&n, &is) != VNAME_ZEBRAS)
 				continue;
 			w->link[i].zebras = 1;
+			w->link[i].doubt = n.state == VNAME_DONE;
 		}
+		vname_in(w, &n);
+	} else {
+		const struct vname_dev was = as_dev(&(struct dev){ .name = name });
+
+		(void)vname_deleted(&n, was.name);
 		vname_in(w, &n);
 	}
 	zebra_does(w);
@@ -849,12 +858,12 @@ static const struct {
 	const char *fault;
 	const char *const *promise;
 } faults[] = {
-	{ "PICKED_ONCE", &P_AGAIN },	       { "PICKED_IS_FREE", &P_HAD },
-	{ "ASKED_HAS_THE_MAC", &P_TAKES },     { "THE_ANSWER_SAYS", &P_TAKES },
-	{ "MADE_HAS_ANY_MAC", &P_NONE },       { "GONE_IS_KEPT", &P_NONE },
-	{ "NAME_IS_KEPT", &P_TAKES },	       { "THE_PARENT_COUNTS", &P_TAKES },
-	{ "HEARD_HAS_THE_IFINDEX", &P_TAKES }, { "HEARD_HAS_THE_NAME", &P_TAKES },
-	{ "LINE_BEFORE_REQUEST", &P_FILE },
+	{ "PICKED_ONCE", &P_AGAIN },	    { "PICKED_IS_FREE", &P_HAD },
+	{ "ASKED_HAS_THE_MAC", &P_TAKES },  { "THE_ANSWER_SAYS", &P_TAKES },
+	{ "MADE_HAS_ANY_MAC", &P_NONE },    { "THE_OTHER_CAN_COME", &P_LEAVES },
+	{ "GONE_IS_KEPT", &P_NONE },	    { "NAME_IS_KEPT", &P_TAKES },
+	{ "THE_PARENT_COUNTS", &P_TAKES },  { "HEARD_HAS_THE_IFINDEX", &P_TAKES },
+	{ "HEARD_HAS_THE_NAME", &P_TAKES }, { "LINE_BEFORE_REQUEST", &P_FILE },
 };
 
 static int failed;

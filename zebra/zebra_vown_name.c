@@ -80,31 +80,49 @@ static bool parent_same(const struct vname_dev *a, const struct vname_dev *b)
 	return a->parent == b->parent || !VNAME_RULE(THE_PARENT_COUNTS);
 }
 
-/* No ifindex is known. The MAC as well: somebody can have given the name to another one */
+static bool is_named(const struct vname_dev *line, const struct vname_dev *is)
+{
+	return line->name[0] && name_same(line, is) && parent_same(line, is);
+}
+
+/*
+ * Nothing says that the kernel made it. The MAC as well: somebody can have given the name to
+ * another one
+ */
 static bool is_asked(const struct vname_dev *line, const struct vname_dev *is)
 {
-	return line->name[0] && name_same(line, is) && parent_same(line, is) &&
-	       (mac_same(line, is) || !VNAME_RULE(ASKED_HAS_THE_MAC));
+	return is_named(line, is) && (mac_same(line, is) || !VNAME_RULE(ASKED_HAS_THE_MAC));
 }
 
 enum vname_whose vname_told(struct vname *n, const struct vname_dev *is)
 {
-	struct vname_dev asked = n->dev;
-
 	if (n->state == VNAME_IDLE)
 		return VNAME_OTHERS;
 	/* what waits is known by its ifindex: its MAC can be another one by now */
-	if (n->dev.ifindex && n->dev.ifindex == is->ifindex) {
+	if (n->state == VNAME_OUT && n->dev.ifindex && n->dev.ifindex == is->ifindex) {
 		if (name_same(&n->dev, is) && n->dev.parent == is->parent)
 			return VNAME_WAITS;
 		vname_gone(n, is->ifindex);
 		return VNAME_OTHERS;
 	}
-	asked.ifindex = 0;
-	if (n->dev.ifindex || n->gone || !is_asked(&asked, is))
+	if ((n->dev.ifindex && n->state == VNAME_OUT) || n->gone || !is_named(&n->dev, is))
 		return VNAME_OTHERS;
+	if (!is_asked(&n->dev, is)) {
+		/*
+		 * Once the kernel has made it, somebody can have changed its MAC. It is not one
+		 * that got the name later: the kernel tells of the two in their order
+		 */
+		if (n->state != VNAME_DONE || n->dev.ifindex || !VNAME_RULE(MADE_HAS_ANY_MAC))
+			return VNAME_OTHERS;
+		/* or it had the name before, and is gone: then the one with the MAC comes yet */
+		n->dev.ifindex = is->ifindex;
+		if (!VNAME_RULE(THE_OTHER_CAN_COME))
+			n->state = VNAME_IDLE;
+		return VNAME_ZEBRAS;
+	}
 	if (n->state == VNAME_DONE || !VNAME_RULE(THE_ANSWER_SAYS)) {
 		n->state = VNAME_IDLE;
+		n->dev.ifindex = 0;
 		return VNAME_ZEBRAS;
 	}
 	n->dev.ifindex = is->ifindex;
@@ -137,6 +155,15 @@ enum vname_whose vname_answer(struct vname *n, bool ok, uint32_t *ifindex, bool 
 	if (!n->gone)
 		n->state = VNAME_DONE;
 	return VNAME_WAITS;
+}
+
+bool vname_deleted(struct vname *n, const char *name)
+{
+	if (n->state != VNAME_DONE || strcmp(n->dev.name, name))
+		return false;
+	n->state = VNAME_IDLE;
+	n->dev.ifindex = 0;
+	return true;
 }
 
 bool vname_stays(const struct vname_dev *made, const struct vname_dev *is)

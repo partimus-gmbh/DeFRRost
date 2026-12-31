@@ -67,6 +67,7 @@ struct zvown_link {
 	bool made;    /* by zebra, which sees to its settings and deletes it */
 	bool waits;   /* the kernel's answer says whether it is that, nobody uses it before */
 	bool surplus; /* another one is the one with the MAC: it is on its way out */
+	bool doubt;   /* made, with another MAC before zebra knew it: no line says that it is */
 };
 
 static int link_cmp(const struct zvown_link *a, const struct zvown_link *b)
@@ -1213,6 +1214,70 @@ static void name_pick(const struct zvown *z, struct mac_more *m)
 
 static void mac_settle(struct zvown *z, const struct ethaddr *mac);
 
+/* The one of the parent's that the kernel has made, if zebra knows it already */
+static struct zvown_link *made_find(const struct zvown *z, struct vname *n)
+{
+	struct zvown_link *l = zvown_macs_find_gteq(&zo.macs,
+						    &(struct zvown_link){ .parent = z->parent });
+
+	for (; l && l->parent == z->parent; l = zvown_macs_next(&zo.macs, l)) {
+		const struct vname_dev is = link_dev(l);
+
+		if (!l->made && vname_told(n, &is) == VNAME_ZEBRAS)
+			return l;
+	}
+	return NULL;
+}
+
+/* The device that was made for the MAC is no longer there: the step asks for another one */
+static void made_is_gone(struct zvown *z, const struct ethaddr *mac)
+{
+	struct vown_ev gone = { .type = VOWN_EV_LINK, .mac = *mac };
+
+	for (unsigned int i = 0; i < z->u.n_dev; i++) {
+		const struct vown_dev *d = &z->u.dev[i];
+
+		if (!rec_is_made(d) || !mac_same(&d->mac, mac))
+			continue;
+		gone.ifindex = d->ifindex;
+		zvown_feed(z, &gone);
+		return;
+	}
+}
+
+/*
+ * Somebody has given another MAC to the device that was made for asked: it goes. Where the
+ * request goes on until then, the step asks for another one behind that
+ */
+static void made_is_astray(struct zvown *z, struct zvown_link *l, const struct ethaddr *asked)
+{
+	const struct vown_ev surplus = {
+		.type = VOWN_EV_SURPLUS,
+		.ifindex = l->ifindex,
+		.mac = l->mac,
+	};
+
+	l->surplus = true;
+	/* before the answer the step can have had it as one of the operator's */
+	mac_settle(z, &surplus.mac);
+	zvown_feed(z, &surplus);
+	if (!l->doubt)
+		made_is_gone(z, asked);
+}
+
+/* The name was in the request of a deletion */
+static void name_deleted(struct zvown *z, const char *name)
+{
+	for (unsigned int i = 0; i < darr_len(z->macs); i++) {
+		const struct ethaddr mac = z->macs[i].mac;
+
+		if (!vname_deleted(&z->macs[i].made, name))
+			continue;
+		made_is_gone(z, &mac);
+		return;
+	}
+}
+
 /*
  * The kernel has made the device or it has not. One that was heard of meanwhile is zebra's or
  * somebody else's from now on, and the step is told of it
@@ -1220,34 +1285,30 @@ static void mac_settle(struct zvown *z, const struct ethaddr *mac);
 static void make_answered(struct zvown *z, struct ask *a, int error)
 {
 	const struct ethaddr mac = a->mac;
-	struct vown_ev gone = { .type = VOWN_EV_LINK, .ifindex = a->ifindex, .mac = mac };
+	struct vname *n = &mac_get(z, &mac)->made;
 	struct zvown_link *l;
 	uint32_t ifindex;
 	bool again;
 
-	const bool ours = vname_answer(&mac_get(z, &mac)->made, !error, &ifindex, &again) ==
-			  VNAME_ZEBRAS;
+	const bool ours = vname_answer(n, !error, &ifindex, &again) == VNAME_ZEBRAS;
 
 	l = link_find(ifindex);
 	if (l) {
 		l->waits = false;
 		l->made = ours;
-		/* somebody has given it another MAC meanwhile */
-		again = again || (ours && !mac_same(&l->mac, &mac));
+	} else if (n->state == VNAME_DONE) {
+		l = made_find(z, n);
+		if (l) {
+			l->made = true;
+			l->doubt = n->state == VNAME_DONE;
+		}
 	}
 	ask_answered(z, a, !error, true, error);
 	if (again)
-		zvown_feed(z, &gone);
-	if (l && ours && !mac_same(&l->mac, &mac)) {
-		const struct vown_ev surplus = {
-			.type = VOWN_EV_SURPLUS,
-			.ifindex = ifindex,
-			.mac = l->mac,
-		};
-
-		l->surplus = true;
-		zvown_feed(z, &surplus);
-	} else if (l)
+		made_is_gone(z, &mac);
+	if (l && l->made && !mac_same(&l->mac, &mac))
+		made_is_astray(z, l, &mac);
+	else if (l)
 		mac_settle(z, &l->mac);
 }
 
@@ -1318,10 +1379,13 @@ void zvown_link_answer(const struct zebra_dplane_ctx *ctx)
 
 			if (a->obj != VOWN_LINK || a->look != ask->number)
 				continue;
-			if (a->value)
+			if (a->value) {
 				make_answered(z, a, error);
-			else
-				ask_answered(z, a, !error, true, error);
+				return;
+			}
+			ask_answered(z, a, !error, true, error);
+			if (!error)
+				name_deleted(z, ask->name);
 			return;
 		}
 	}
@@ -1658,7 +1722,7 @@ static void made_keep(const struct zvown *z, struct zvown_file_dev **devs)
 	for (l = zvown_macs_const_find_gteq(&zo.macs, &from); l && l->parent == z->parent;
 	     l = zvown_macs_const_next(&zo.macs, l)) {
 		struct zvown_file_dev *line;
-		bool there = !l->made;
+		bool there = !l->made || l->doubt;
 
 		for (unsigned int i = 0; i < n && !there; i++)
 			there = (*devs)[i].ifindex == l->ifindex && (*devs)[i].made;
@@ -1689,7 +1753,7 @@ static void file_keep(struct zvown *z)
 		if (!d->used)
 			continue;
 		/* that one has its name alone */
-		if (rec_is_made(d))
+		if (rec_is_made(d) || (d->surplus && l && l->doubt))
 			continue;
 		line = darr_append(file.devs);
 		l = l && l->parent == z->parent ? l : NULL;
@@ -2243,8 +2307,11 @@ static void surplus_told(struct zvown *z, const struct ethaddr *mac, ifindex_t i
 	}
 }
 
-/* The device that was asked for has come, if the link is it: the kernel's answer says so */
-static void link_is_made(const struct zvown *z, struct zvown_link *l)
+/*
+ * The device that was asked for has come, if the link is it: the kernel's answer says so.
+ * True: it has, and with another MAC than asked
+ */
+static bool link_is_made(const struct zvown *z, struct zvown_link *l, struct ethaddr *asked)
 {
 	const struct vname_dev is = link_dev(l);
 
@@ -2254,7 +2321,13 @@ static void link_is_made(const struct zvown *z, struct zvown_link *l)
 
 		l->made = whose == VNAME_ZEBRAS;
 		l->waits = l->waits || whose == VNAME_WAITS;
+		if (l->made) {
+			*asked = z->macs[i].mac;
+			l->doubt = z->macs[i].made.state == VNAME_DONE;
+			return !mac_same(asked, &l->mac);
+		}
 	}
+	return false;
 }
 
 /* The step is shown one device for each MAC. A changed MAC is told of as such, not as an end */
@@ -2289,6 +2362,7 @@ void zvown_link_told(ifindex_t ifindex)
 	struct zvown_link *l = link_find(ifindex);
 	const struct zvown_link had = l ? *l : (struct zvown_link){};
 	struct vname_dev was, is;
+	struct ethaddr asked;
 	struct zvown *z;
 	bool stays, left;
 
@@ -2324,7 +2398,7 @@ void zvown_link_told(ifindex_t ifindex)
 	is = l ? link_dev(l) : (struct vname_dev){};
 	left = l && l->made && !vname_stays(&was, &is);
 	if (left)
-		l->made = l->surplus = false;
+		l->made = l->surplus = l->doubt = false;
 	z = had.ifindex ? zvown_find(had.parent) : NULL;
 	for (unsigned int i = 0; z && !stays && i < darr_len(z->macs); i++)
 		vname_gone(&z->macs[i].made, ifindex);
@@ -2333,10 +2407,10 @@ void zvown_link_told(ifindex_t ifindex)
 	z = l ? zvown_find(l->parent) : NULL;
 	if (z && !stays)
 		devs_changed(z, ifindex, NULL, l);
-	if (z) {
-		link_is_made(z, l);
+	if (z && link_is_made(z, l, &asked))
+		made_is_astray(z, l, &asked);
+	else if (z)
 		mac_settle(z, &l->mac);
-	}
 	z = had.ifindex ? zvown_find(had.parent) : NULL;
 	if (z && had.surplus && (!stays || left)) {
 		const struct vown_ev gone = {

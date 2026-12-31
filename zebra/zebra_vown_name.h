@@ -25,7 +25,10 @@ extern "C" {
  * zebra picks the whole name, and a name is picked once in the life of a zebra. The caller
  * has a line with it in its file before the request goes. The kernel makes the device with
  * that name, or it says that another one has it. A device is zebra's by that answer and by
- * nothing less: one with the name can have come from somebody else just before.
+ * nothing less: one with the name can have come from somebody else just before. From that
+ * answer on the name and the parent say which one it is, whatever MAC it has by then: one with
+ * another MAC than the one that was asked for is still zebra's, and it is deleted. The request
+ * ends with that and not before: until then one with the MAC can come.
  *
  * To the next zebra the line says whose the device is. Of one that was heard of it has the
  * ifindex, and the device has this ifindex, this name and this parent. Of one that was asked
@@ -52,7 +55,8 @@ enum vname_state {
 /* The device that zebra asks for */
 struct vname {
 	enum vname_state state;
-	struct vname_dev dev; /* the ifindex: 0, or of the one that can be it, of VNAME_OUT */
+	/* the ifindex: 0, or of the one that can be it. Of VNAME_DONE that has another MAC */
+	struct vname_dev dev;
 	bool gone;	      /* there was one that can have been it, and it is no longer */
 };
 
@@ -75,7 +79,11 @@ extern bool vname_pick(uint32_t *last, bool (*taken)(const char *name), char *na
 extern void vname_ask(struct vname *n, uint32_t parent, const struct ethaddr *mac,
 		      const char *name);
 
-/* The kernel tells of a device that is not known to be zebra's: it is as in is */
+/*
+ * The kernel tells of a device that is not known to be zebra's: it is as in is. VNAME_ZEBRAS
+ * and still VNAME_DONE: it has another MAC. It is deleted by its name, but no line of the file
+ * says that it is zebra's: a next zebra can not ask the kernel's answer any more
+ */
 extern enum vname_whose vname_told(struct vname *n, const struct vname_dev *is);
 
 /* A device is gone, or it is on another parent by now */
@@ -83,9 +91,16 @@ extern void vname_gone(struct vname *n, uint32_t ifindex);
 
 /*
  * The kernel answers. ifindex: of the device that waited for that, or 0. It is zebra's if
- * the return value says so. again: the device was made, and it is no longer
+ * the return value says so. again: the device was made, and it is no longer. In VNAME_DONE
+ * the caller asks vname_told() once more about those that it knows
  */
 extern enum vname_whose vname_answer(struct vname *n, bool ok, uint32_t *ifindex, bool *again);
+
+/*
+ * The kernel has deleted what had the name, or there was nothing. True: that ends the request,
+ * and the device that it made is no longer there
+ */
+extern bool vname_deleted(struct vname *n, const char *name);
 
 /* Zebra's device has the name that zebra gave it */
 extern bool vname_stays(const struct vname_dev *made, const struct vname_dev *is);
