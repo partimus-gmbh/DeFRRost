@@ -29,6 +29,8 @@
 
 #include "zebra/zebra_evpn_mh_rows.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 #if ZEBRA_TC_VLAN_WORDS == 1
 #define VID_N  1
 #define VID_V  63
@@ -1253,59 +1255,64 @@ static bool every_two_changes(void)
 	return true;
 }
 
-static void check_fault(const char *name, enum fault planted, bool (*test)(void))
+/* What holds, and what a planted fault breaks. */
+static const struct {
+	const char *name;
+	enum fault planted;
+	bool (*test)(void);
+} checks[] = {
+	{ "rows: what closes lets no frame pass", FAULT_NONE, closing_closes },
+	{ "rows: closed, every state", FAULT_NONE, closed_every_state },
+	{ "rows: all-active, every state", FAULT_NONE, all_active_every_state },
+	{ "rows: no segment, every state", FAULT_NONE, no_segment_every_state },
+	{ "rows: a row somebody has changed", FAULT_NONE, changed_row },
+	{ "rows: a filter of somebody else", FAULT_NONE, foreign_filter },
+	{ "rows: a hook that cannot be read", FAULT_NONE, unread_hook },
+	{ "rows: the forwarder's drop goes, whatever stays in the way of a peer's", FAULT_NONE,
+	  forwarder_with_lasting },
+	{ "rows: what leaves untagged beside a closed VLAN, and what keeps it dark", FAULT_NONE,
+	  untagged_beside_closed },
+	{ "rows: every two changes, any part of the messages", FAULT_NONE, every_two_changes },
+	{ "fault: an accept does not ask", FAULT_ACCEPT_AT_ONCE, all_active_every_state },
+	{ "fault: a delete does not ask", FAULT_DELETE_AT_ONCE, closed_every_state },
+	{ "fault: a peer's marker alone does not count", FAULT_PEER_MARKER_ALONE,
+	  closed_every_state },
+	{ "fault: a doubt about the port is not told", FAULT_DOUBT_HIDDEN, closed_every_state },
+	{ "fault: a question that failed leaves the native VLAN open", FAULT_FAILED_AS_ASKED,
+	  closed_every_state },
+	{ "fault: a VLAN without an EVI is forgotten", FAULT_NO_EVI_FORGOTTEN, closed_every_state },
+	{ "fault: what opens is sent behind a change", FAULT_REST_IS_SENT, every_two_changes },
+	{ "fault: \"closed\" while the accept is on its way", FAULT_CLOSED_TOO_EARLY,
+	  closed_every_state },
+	{ "fault: \"open\" before it was seen", FAULT_OPEN_TOO_EARLY, closed_every_state },
+	{ "fault: the last trace of a closed port goes", FAULT_TRACE_GOES, no_segment_every_state },
+	{ "fault: an index to come is none", FAULT_INDEX_NEVER, all_active_every_state },
+	{ "fault: a changed row counts as right", FAULT_CHANGED_IS_RIGHT, changed_row },
+	{ "fault: a changed row is not told", FAULT_CHANGED_IS_NONE, changed_row },
+	{ "fault: a filter of somebody else is not told", FAULT_OTHERS_HIDDEN, foreign_filter },
+	{ "fault: a hook that cannot be read is written", FAULT_UNREAD_IS_WRITTEN, unread_hook },
+	{ "fault: what this run has written waits for the start", FAULT_ALL_IS_LEFT,
+	  all_active_every_state },
+	{ "fault: the filters for a peer are on their way, and nobody waits",
+	  FAULT_PEERS_NEVER_HOLD, all_active_every_state },
+	{ "fault: a closed port opens for a peer that nothing will filter",
+	  FAULT_WITHOUT_FORGOTTEN, all_active_every_state },
+};
+
+static bool check_right(unsigned int i)
 {
-	fault = planted;
-	check(name, !test());
-	fault = FAULT_NONE;
-	told = false;
+	fault = checks[i].planted;
+	return checks[i].test() == (fault == FAULT_NONE);
 }
 
 int main(int argc, char **argv)
 {
-	walk_all();
-	check("rows: what closes lets no frame pass", closing_closes());
-	check("rows: closed, every state", closed_every_state());
-	check("rows: all-active, every state", all_active_every_state());
-	check("rows: no segment, every state", no_segment_every_state());
-	check("rows: a row somebody has changed", changed_row());
-	check("rows: a filter of somebody else", foreign_filter());
-	check("rows: a hook that cannot be read", unread_hook());
-	check("rows: the forwarder's drop goes, whatever stays in the way of a peer's",
-	      forwarder_with_lasting());
-	check("rows: what leaves untagged beside a closed VLAN, and what keeps it dark",
-	      untagged_beside_closed());
-	check("rows: every two changes, any part of the messages", every_two_changes());
+	bool right[array_size(checks)];
 
-	check_fault("fault: an accept does not ask", FAULT_ACCEPT_AT_ONCE, all_active_every_state);
-	check_fault("fault: a delete does not ask", FAULT_DELETE_AT_ONCE, closed_every_state);
-	check_fault("fault: a peer's marker alone does not count", FAULT_PEER_MARKER_ALONE,
-		    closed_every_state);
-	check_fault("fault: a doubt about the port is not told", FAULT_DOUBT_HIDDEN,
-		    closed_every_state);
-	check_fault("fault: a question that failed leaves the native VLAN open",
-		    FAULT_FAILED_AS_ASKED, closed_every_state);
-	check_fault("fault: a VLAN without an EVI is forgotten", FAULT_NO_EVI_FORGOTTEN,
-		    closed_every_state);
-	check_fault("fault: what opens is sent behind a change", FAULT_REST_IS_SENT,
-		    every_two_changes);
-	check_fault("fault: \"closed\" while the accept is on its way", FAULT_CLOSED_TOO_EARLY,
-		    closed_every_state);
-	check_fault("fault: \"open\" before it was seen", FAULT_OPEN_TOO_EARLY, closed_every_state);
-	check_fault("fault: the last trace of a closed port goes", FAULT_TRACE_GOES,
-		    no_segment_every_state);
-	check_fault("fault: an index to come is none", FAULT_INDEX_NEVER, all_active_every_state);
-	check_fault("fault: a changed row counts as right", FAULT_CHANGED_IS_RIGHT, changed_row);
-	check_fault("fault: a changed row is not told", FAULT_CHANGED_IS_NONE, changed_row);
-	check_fault("fault: a filter of somebody else is not told", FAULT_OTHERS_HIDDEN,
-		    foreign_filter);
-	check_fault("fault: a hook that cannot be read is written", FAULT_UNREAD_IS_WRITTEN,
-		    unread_hook);
-	check_fault("fault: what this run has written waits for the start", FAULT_ALL_IS_LEFT,
-		    all_active_every_state);
-	check_fault("fault: the filters for a peer are on their way, and nobody waits",
-		    FAULT_PEERS_NEVER_HOLD, all_active_every_state);
-	check_fault("fault: a closed port opens for a peer that nothing will filter",
-		    FAULT_WITHOUT_FORGOTTEN, all_active_every_state);
+	walk_all();
+	/* two minutes one behind the other */
+	each_in_a_child(array_size(checks), 4, check_right, right);
+	for (unsigned int i = 0; i < array_size(checks); i++)
+		check(checks[i].name, right[i]);
 	return failed;
 }

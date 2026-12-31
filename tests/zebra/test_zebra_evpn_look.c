@@ -4480,28 +4480,32 @@ static void one_shared_walk(void)
 	}
 }
 
-/* How many of 40 went wrong, each in a child of its own */
-static unsigned int walk_all(void (*walk_one)(void))
+#define WALKS 40
+
+static void (*walk_one)(void);
+
+static bool walk_nr(unsigned int i)
+{
+	walk_seed = i + 1;
+	failed = 0;
+	walk_one();
+	return !failed;
+}
+
+/*
+ * How many of all went wrong, each in a child of its own. Most of their time they wait for zebra
+ * to settle, so some run beside each other.
+ */
+static unsigned int walk_all(void (*one)(void))
 {
 	unsigned int wrong = 0;
-	int status;
-	pid_t pid;
+	bool right[WALKS];
 
-	for (walk_seed = 1; walk_seed <= 40; walk_seed++) {
-		fflush(NULL);
-		pid = fork_alone();
-		assert(pid >= 0);
-		if (!pid) {
-			failed = 0;
-			walk_one();
-			fflush(NULL);
-			_exit(failed ? 3 : 0);
-		}
-		waitpid(pid, &status, 0);
-		if (!WIFEXITED(status) || WEXITSTATUS(status))
-			wrong++;
-	}
-	printf("  %u of 40 walks went wrong\n", wrong);
+	walk_one = one;
+	each_in_a_child(WALKS, 8, walk_nr, right);
+	for (unsigned int i = 0; i < WALKS; i++)
+		wrong += !right[i];
+	printf("  %u of %u walks went wrong\n", wrong, WALKS);
 	return wrong;
 }
 
