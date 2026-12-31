@@ -84,6 +84,13 @@ bool zevpn_signal_out(const struct zevpn_signal *signal, const struct zevpn_sign
 	return wish->out_of_sync ? seen->rows : seen->no_link;
 }
 
+enum zevpn_signal_hears zevpn_signal_hears(bool said, bool unread)
+{
+	if (said)
+		return ZEVPN_SIGNAL_HEARS_HOST;
+	return unread ? ZEVPN_SIGNAL_HEARS_NOT_KNOWN : ZEVPN_SIGNAL_HEARS_NOBODY;
+}
+
 bool zevpn_serves_step(struct zevpn_serves *serves, const struct zevpn_serves_facts *facts,
 		       int64_t now, int64_t *look_at)
 {

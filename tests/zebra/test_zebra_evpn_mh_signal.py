@@ -13,6 +13,7 @@ class TestZebraEvpnMhSignal(frrtest.TestMultiOut):
 CASES = [
     "by hand",
     "what else holds the links",
+    "what is known of the host",
     "the sign: every fact at any time",
     "two links of a host with active-backup",
     "two links of a bond with LACP",

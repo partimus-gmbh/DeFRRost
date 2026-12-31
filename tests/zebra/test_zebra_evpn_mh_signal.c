@@ -1190,7 +1190,23 @@ static bool by_hand(void)
 	/* and for good where it says that there is none */
 	found(&s, ZEVPN_SIGNAL_HOLD_FOUND);
 	f.lacp = false;
-	return ok && step(&s, f, 5030000).down;
+	ok &= step(&s, f, 5030000).down;
+
+	/* nobody answers, and no link is to go down: the rows are what the end of zebra waits for */
+	found(&s, ZEVPN_SIGNAL_HOLD_NONE);
+	f.lacp = f.link = true;
+	w = step(&s, f, 5040000);
+	ok &= !out(&s, w, (struct zevpn_signal_seen){});
+	return ok && out(&s, w, (struct zevpn_signal_seen){ .rows = true });
+}
+
+/* What nobody has said is no answer */
+static bool hears_by_hand(void)
+{
+	return zevpn_signal_hears(true, false) == ZEVPN_SIGNAL_HEARS_HOST &&
+	       zevpn_signal_hears(true, true) == ZEVPN_SIGNAL_HEARS_HOST &&
+	       zevpn_signal_hears(false, true) == ZEVPN_SIGNAL_HEARS_NOT_KNOWN &&
+	       zevpn_signal_hears(false, false) == ZEVPN_SIGNAL_HEARS_NOBODY;
 }
 
 /* ---- */
@@ -1266,6 +1282,7 @@ int main(void)
 
 	check("by hand", by_hand());
 	check("what else holds the links", beside_by_hand());
+	check("what is known of the host", hears_by_hand());
 	alone = walk_alone();
 	check("the sign: every fact at any time", !failures);
 	links[0] = walk_world(false);

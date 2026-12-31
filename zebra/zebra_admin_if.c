@@ -291,6 +291,8 @@ struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
 		now = admin_look(link->ifp);
 		unread = !now.reading.ok || now.host_unread;
 		lacp.partner |= now.partner || unread;
+		lacp.partner_said |= now.partner;
+		lacp.partner_unread |= unread && !now.partner;
 		lacp.host_takes |= now.host_takes;
 		lacp.host_sends |= now.host_sends || unread;
 	}

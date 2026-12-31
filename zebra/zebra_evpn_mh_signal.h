@@ -161,10 +161,27 @@ struct zevpn_signal_seen {
 /*
  * The host is told, whatever becomes of zebra. A wish does not say that: a write for it can
  * be refused, and a link can have come up that no step has heard of yet.
+ *
+ * Only how long the end of zebra waits hangs on this, not what is left behind: the port is
+ * closed before, and stays so. So with LACP the rows are enough. Where nobody answers there is
+ * nobody to wait for, and who speaks later gets the sign from the kernel.
  */
 extern bool zevpn_signal_out(const struct zevpn_signal *signal,
 			     const struct zevpn_signal_wish *wish,
 			     const struct zevpn_signal_seen *seen);
+
+/* What is known of a host behind a bond that speaks LACP */
+enum zevpn_signal_hears {
+	ZEVPN_SIGNAL_HEARS_NOT_KNOWN,
+	ZEVPN_SIGNAL_HEARS_NOBODY,
+	ZEVPN_SIGNAL_HEARS_HOST,
+};
+
+/*
+ * For the operator. said: a link of the bond hears a partner. unread: the kernel did not say
+ * that of a link, or the opposite. The sign itself takes such a link for one that hears.
+ */
+extern enum zevpn_signal_hears zevpn_signal_hears(bool said, bool unread);
 
 /* What a port can serve by. */
 struct zevpn_serves_facts {
