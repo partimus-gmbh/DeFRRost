@@ -15,7 +15,7 @@
 #
 # The unit gives the name of the link twice, with the escapes of systemd undone and as it was
 # written: ens1f0-a is a name, and so is ens1f0\x2da. The link is the one of the two that is in a
-# bond.
+# bond, or in a bridge as a port that is no bond. If both are, both are left as they are.
 #
 # A link that zebra has or had is left as it is: when a zebra runs, and when the
 # kernel goes on with a port that served as the last one ended.
@@ -48,15 +48,22 @@ else
 	. "@e_sbindir@/frrcommon.sh"
 fi
 
-# The link in $link and what it is in, in $master. 1: it is in none, or nobody can say it
+# The link in $link and what it is in, in $master. 1: it is in none, or nobody can say it. With two
+# such links the script ends: nobody can say which one is meant
 link_in_master() {
-	for link in "${names[@]}"; do
-		[[ "$link" != */* ]] || continue
-		master="$(readlink "/sys/class/net/$link/master")" || continue
-		master="${master##*/}"
-		[ -n "$master" ] && return 0
+	local name at
+	link=
+	for name in "${names[@]}"; do
+		[[ "$name" != */* ]] && [ "$name" != "$link" ] || continue
+		at="$(readlink "/sys/class/net/$name/master")" && [ -n "$at" ] || continue
+		if [ -n "$link" ]; then
+			log_failure_msg "The name means two links, $link and $name, both are left as they are"
+			exit 1
+		fi
+		link="$name"
+		master="${at##*/}"
 	done
-	return 1
+	[ -n "$link" ]
 }
 
 # The link or its bond is zebra's, $why says how. What cannot be read counts as that too
@@ -105,7 +112,7 @@ while :; do
 	fi
 	# another bond says nothing by the marks of the one before
 	link_in_master && [ "$link $master" = "$found" ] && break
-	[ "$(time_left)" -gt 0 ] || not_done "$link goes from bond to bond"
+	[ "$(time_left)" -gt 0 ] || not_done "${names[-1]} goes from bond to bond"
 	daemons_unlock
 done
 ip link set dev "$link" down || exit 1
