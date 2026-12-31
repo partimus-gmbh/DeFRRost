@@ -10,6 +10,9 @@
  * policy, each next hop of a route, with and without a label of this router.
  * What the octets say is compared, and nothing that the code decided on the way.
  *
+ * A VPN route of another router has no label of this router: it goes out with
+ * its own next hop or not at all. One that this router made has its label.
+ *
  * An EVPN route has no label of this router. Its next hop is the end of a
  * tunnel, which stays the route's.
  *
@@ -20,6 +23,7 @@
 
 #include "command.h"
 #include "hash.h"
+#include "if.h"
 #include "ipaddr.h"
 #include "memory.h"
 #include "prefix.h"
@@ -104,7 +108,12 @@ static const struct {
 	{ "unchanged", NULL, &bgp_policy_set_next_hop_unchanged },
 	{ "192.0.2.77 and its label", "192.0.2.77", &bgp_policy_set_next_hop_keep_label },
 	{ "2001:db8:77::1 and its label", "2001:db8:77::1", &bgp_policy_set_next_hop_keep_label },
+	{ "an address of this router", SELF_V4, &bgp_policy_set_next_hop_keep_label },
 };
+
+enum { WORD_NONE, WORD_SELF = 4, WORD_UNCHANGED, WORD_KEEP_V4, WORD_KEEP_V6, WORD_THIS_ROUTER };
+enum { SETTING_NONE, SETTING_SELF, SETTING_UNCHANGED = 3 };
+enum { HOP_NONE, HOP_V4, HOP_V6 };
 
 /* The policy of a word. */
 static const char *policy_of(size_t word)
@@ -136,6 +145,9 @@ struct test_case {
 	bool to_ibgp;
 	unsigned int session, setting, hop, word;
 	bool has_own_label;
+	/* the route came without a label, this router's is this one */
+	bool unlabeled;
+	uint32_t null_label;
 };
 
 /* What the octets for the neighbor have. */
@@ -178,18 +190,37 @@ static void octets_read(struct stream *s, const struct test_case *c, struct seen
 	pnt += 3;
 	seen->sent = true;
 	seen->hop_length = *pnt++;
+	if (c->safi == SAFI_MPLS_VPN) {
+		/* each address behind an RD of zeros */
+		each = seen->hop_length / (RD_BYTES + IPV6_MAX_BYTELEN);
+		pnt += RD_BYTES;
+		seen->hop_length -= RD_BYTES;
+		if (each == 2) {
+			seen->hop_length -= RD_BYTES;
+			memcpy(seen->hop, pnt, IPV6_MAX_BYTELEN);
+			memcpy(seen->hop + IPV6_MAX_BYTELEN, pnt + IPV6_MAX_BYTELEN + RD_BYTES,
+			       IPV6_MAX_BYTELEN);
+			pnt += RD_BYTES;
+		} else {
+			memcpy(seen->hop, pnt, seen->hop_length);
+		}
+	} else {
+		assert(seen->hop_length <= sizeof(seen->hop));
+		memcpy(seen->hop, pnt, seen->hop_length);
+	}
 	assert(seen->hop_length <= sizeof(seen->hop));
-	memcpy(seen->hop, pnt, seen->hop_length);
 	each = MIN(seen->hop_length, IPV6_MAX_BYTELEN);
 	for (size_t i = 0; each && i < seen->hop_length; i += each)
-		if (is_own(pnt + i, each))
+		if (is_own(seen->hop + i, each))
 			seen->own_hops++;
 		else
 			seen->foreign_hops++;
 	pnt += seen->hop_length + 1;
-	if (c->safi != SAFI_LABELED_UNICAST)
+	if (c->safi == SAFI_EVPN)
 		return;
-	seen->labels = (pnt[0] - (c->afi == AFI_IP ? 24 : 48)) / (BGP_LABEL_BYTES * 8);
+	seen->labels = (pnt[0] - (c->afi == AFI_IP ? 24 : 48) -
+			(c->safi == SAFI_MPLS_VPN ? RD_BYTES * 8 : 0)) /
+		       (BGP_LABEL_BYTES * 8);
 	if (seen->labels) {
 		memcpy(&label, pnt + 1, BGP_LABEL_BYTES);
 		seen->label = decode_label(&label);
@@ -217,8 +248,9 @@ static struct bgp_dest *entry_of(struct bgp *bgp, const struct test_case *c,
 	struct prefix p = {};
 	struct prefix_evpn *evp = (struct prefix_evpn *)&p;
 
-	if (c->safi == SAFI_LABELED_UNICAST) {
-		*table = bgp_table_init(bgp, c->afi, c->safi);
+	if (c->safi != SAFI_EVPN) {
+		*table = c->safi == SAFI_MPLS_VPN ? bgp_rd_root_init(bgp, c->afi, c->safi)
+						  : bgp_table_init(bgp, c->afi, c->safi);
 		assert(str2prefix(c->afi == AFI_IP ? "198.51.100.0/24" : "2001:db8:c::/48", &p));
 	} else {
 		*table = bgp_rd_root_init(bgp, c->afi, c->safi);
@@ -236,7 +268,7 @@ static void table_end(struct bgp *bgp, const struct test_case *c, struct bgp_tab
 				 .prefixlen = 64,
 				 .val = { 0, 0, 0, 7, 0, 0, 0, 7 } };
 
-	if (c->safi == SAFI_EVPN)
+	if (c->safi != SAFI_LABELED_UNICAST)
 		bgp_rd_table_detach(bgp_rd_table_lookup(table, &prd));
 	bgp_table_finish(&table);
 }
@@ -278,6 +310,10 @@ static struct attr *attr_of(const struct test_case *c, struct bgp *bgp)
 static struct seen run(const struct test_case *c)
 {
 	const bool other = c->safi == SAFI_EVPN;
+	const bool vpn = c->safi == SAFI_MPLS_VPN;
+	struct interface loopback = { .name = "lo" };
+	struct prefix own;
+	struct connected own_address = { .ifp = &loopback, .address = &own };
 	struct bgp bgp = { .as = 65010, .default_subgroup_pkt_queue_max = 100 };
 	struct peer from, to, receiver;
 	struct peer_connection connection = {};
@@ -304,6 +340,10 @@ static struct seen run(const struct test_case *c)
 	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS | BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
 	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
 		bgp.connected_table[afi] = bgp_table_init(&bgp, afi, SAFI_UNICAST);
+	bgp_address_init(&bgp);
+	bgp_tip_hash_init(&bgp);
+	assert(str2prefix(SELF_V4 "/32", &own));
+	bgp_connected_add(&bgp, &own_address);
 	assert(str2prefix(hops[c->hop].v4 ? "192.0.2.0/24" : "2001:db8::/64", &link));
 	link_dest = bgp_node_get(bgp.connected_table[family2afi(link.family)], &link);
 	neighbor(&from, &bgp, c->from != FROM_EBGP, 65020, "sender");
@@ -355,7 +395,9 @@ static struct seen run(const struct test_case *c)
 	dest = entry_of(&bgp, c, &table);
 	if (c->has_own_label) {
 		/* the label of a route without a received one is a null label */
-		encode_label(c->from == FROM_SELF ? MPLS_LABEL_IMPLICIT_NULL : OWN_LABEL,
+		encode_label(c->unlabeled	    ? c->null_label
+			     : c->from == FROM_SELF ? MPLS_LABEL_IMPLICIT_NULL
+						    : OWN_LABEL,
 			     &dest->local_label);
 		bgp_set_valid_label(&dest->local_label);
 	} else {
@@ -368,11 +410,12 @@ static struct seen run(const struct test_case *c)
 	path.extra = &extra;
 	bgp_path_info_flags_init(&path, BGP_PATH_VALID);
 	bgp_path_info_attr_init(&path, stored);
-	if (c->from != FROM_SELF) {
+	if (!c->unlabeled && (vpn || c->from != FROM_SELF)) {
 		if (other)
 			vni2label(RECEIVED_LABEL, &labels.label[0]);
 		else
-			encode_label(RECEIVED_LABEL, &labels.label[0]);
+			encode_label(c->from == FROM_SELF ? OWN_LABEL : RECEIVED_LABEL,
+				     &labels.label[0]);
 		/* as the receipt marks it */
 		bgp_set_valid_label(&labels.label[0]);
 		extra.labels = bgp_labels_intern(&labels);
@@ -405,8 +448,11 @@ static struct seen run(const struct test_case *c)
 	bgp_dest_unlock_node(dest);
 	bgp_dest_unlock_node(link_dest);
 	table_end(&bgp, c, table);
+	bgp_connected_delete(&bgp, &own_address);
 	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
 		bgp_table_finish(&bgp.connected_table[afi]);
+	bgp_tip_hash_destroy(&bgp);
+	bgp_address_destroy(&bgp);
 	return seen;
 }
 
@@ -498,6 +544,125 @@ static bool labeled(void)
 	return sent && !bad;
 }
 
+/*
+ * A route that another router announced without a label. No label stands beside
+ * its next hop: this router's number is this router's, and an explicit null
+ * asks for a router that takes labels.
+ */
+static bool unlabeled(void)
+{
+	static const uint32_t bound[] = { MPLS_LABEL_IMPLICIT_NULL, MPLS_LABEL_IPV4_EXPLICIT_NULL,
+					  OWN_LABEL };
+	unsigned int sent[array_size(bound)] = {}, here[array_size(bound)] = {}, bad = 0;
+	struct test_case c;
+	struct seen seen;
+
+	said = 0;
+	for (unsigned int number = 0; labeled_case(number, &c); number++) {
+		if (c.from == FROM_SELF || !c.has_own_label ||
+		    (c.afi == AFI_IP6 && (hops[c.hop].v4 || sessions[c.session].extended)))
+			continue;
+		c.unlabeled = true;
+		for (size_t i = 0; i < array_size(bound); i++) {
+			c.null_label = bound[i];
+			seen = run(&c);
+			if (!seen.sent)
+				continue;
+			sent[i]++;
+			here[i] += !seen.foreign_hops;
+			if (seen.labels == 1 && seen.label == bound[i] &&
+			    (!seen.foreign_hops || bound[i] == MPLS_LABEL_IMPLICIT_NULL))
+				continue;
+			bad++;
+			case_fault(&c, &seen, "this router's label beside a foreign address");
+		}
+	}
+	printf("%u, %u and %u sent, %u bad\n", sent[0], sent[1], sent[2], bad);
+	/* an address of this router takes each of them */
+	return !bad && here[0] && here[0] == here[1] && here[0] == here[2] && sent[0] > here[0];
+}
+
+/* Whether the neighbor gets the next hop that the route has, or that a policy names. */
+static bool vpn_keeps_next_hop(const struct test_case *c)
+{
+	if (c->word == WORD_KEEP_V4 || c->word == WORD_KEEP_V6)
+		return true;
+	if (c->word != WORD_NONE)
+		return c->word == WORD_UNCHANGED;
+	/* a reflected route keeps it unless next-hop-self is forced */
+	return c->setting == SETTING_UNCHANGED ||
+	       (c->to_ibgp && (c->setting == SETTING_NONE ||
+			       (c->setting == SETTING_SELF && c->from == FROM_IBGP)));
+}
+
+/*
+ * A VPN route, over a session that has what the next hops of its family need.
+ * One of another router has the next hop of the route and its label, or is not
+ * sent. One of this router goes out, with its label.
+ */
+static bool vpn(void)
+{
+	static const size_t asked[] = { WORD_NONE,    WORD_SELF,    WORD_UNCHANGED,
+					WORD_KEEP_V4, WORD_KEEP_V6, WORD_THIS_ROUTER };
+	struct test_case c = { .safi = SAFI_MPLS_VPN };
+	unsigned int cells = 0, sent = 0, bad = 0;
+	const int cells_of_vpn = 2 * SENDERS * 2 * array_size(settings) * 3 * array_size(asked) *
+				 array_size(sessions);
+	bool third_party, due;
+	struct seen seen;
+
+	said = 0;
+	for (int number = 0; number < cells_of_vpn; number++) {
+		int rest = number;
+
+		c.afi = rest % 2 ? AFI_IP6 : AFI_IP;
+		rest /= 2;
+		c.from = rest % SENDERS;
+		rest /= SENDERS;
+		c.to_ibgp = rest % 2;
+		rest /= 2;
+		c.setting = rest % array_size(settings);
+		rest /= array_size(settings);
+		c.hop = HOP_V4 + rest % 3;
+		rest /= 3;
+		c.word = asked[rest % array_size(asked)];
+		c.session = rest / array_size(asked);
+		if (c.afi == AFI_IP6 && (hops[c.hop].v4 || sessions[c.session].extended))
+			continue;
+		cells++;
+		seen = run(&c);
+		sent += seen.sent;
+		if (c.from == FROM_SELF) {
+			if (!seen.sent)
+				bad += !case_fault(&c, &seen, "a route of this router is not sent");
+			else if (seen.labels != 1 || seen.label != OWN_LABEL)
+				bad += !case_fault(&c, &seen, "not this router's label");
+			continue;
+		}
+		if (seen.sent && seen.own_hops)
+			bad += !case_fault(&c, &seen,
+					   "a foreign label beside this router's address");
+		else if (seen.sent && (seen.labels != 1 || seen.label != RECEIVED_LABEL))
+			bad += !case_fault(&c, &seen, "not the route's label");
+		/* one that the neighbor reaches itself stays, on a link that they share */
+		third_party = !c.to_ibgp && c.word == WORD_NONE && c.setting == SETTING_NONE &&
+			      sessions[c.session].link_of_receiver &&
+			      (c.afi == AFI_IP6 || !sessions[c.session].extended);
+		if (third_party && !seen.sent && (c.afi == AFI_IP6 || c.hop == HOP_V4))
+			bad += !case_fault(&c, &seen, "not sent with a next hop on the link");
+		/* the family of the next hop is that of the session's */
+		due = vpn_keeps_next_hop(&c) &&
+		      (c.word == WORD_KEEP_V4 || c.word == WORD_KEEP_V6 || c.afi == AFI_IP6 ||
+		       sessions[c.session].extended == (c.hop != HOP_V4));
+		if (due && c.word != WORD_KEEP_V6 && c.word != WORD_KEEP_V4 && !seen.sent)
+			bad += !case_fault(&c, &seen, "not sent with its own next hop");
+		if (!vpn_keeps_next_hop(&c) && !third_party && seen.sent)
+			bad += !case_fault(&c, &seen, "sent though this router is the next hop");
+	}
+	printf("%u cells, %u sent, %u bad\n", cells, sent, bad);
+	return sent && !bad;
+}
+
 /* The end of the tunnel, as it was received, over every session. */
 static bool evpn(void)
 {
@@ -558,6 +723,8 @@ int main(void)
 	policy_config_settle();
 
 	check("a label goes with the next hop of the router that gave it out", labeled());
+	check("a route without a label gets none beside a foreign next hop", unlabeled());
+	check("a VPN route of another router goes out with its own next hop or not at all", vpn());
 	check("the next hop of an EVPN route stays the end of its tunnel", evpn());
 	return failures;
 }
