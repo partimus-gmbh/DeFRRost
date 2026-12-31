@@ -201,6 +201,15 @@ static void add_xpath_node(char *xpath, size_t size, const struct lysc_node *sno
 	strlcat(xpath, buf, size);
 }
 
+bool mdcli_value_in_path(struct vty *vty, const struct lysc_node *snode, const char *value)
+{
+	if (!strchr(value, '\'') || !strchr(value, '"'))
+		return true;
+	vty_out(vty, "%% %s: no path can name a value with both ' and \", as %s\n", snode->name,
+		value);
+	return false;
+}
+
 void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *value)
 {
 	char buf[XPATH_MAXLEN];
@@ -466,8 +475,10 @@ bool mdcli_value_in(struct vty *vty, const struct lysc_node *snode, const char *
 	unsigned int count;
 
 	*value = word;
+	/* a leaf is set by its path and a value beside it */
 	if (!set)
-		return true;
+		return !(lysc_is_key(snode) || snode->nodetype == LYS_LEAFLIST) ||
+		       mdcli_value_in_path(vty, snode, word);
 	id = idents_find(set, word, &count, NULL);
 	if (count == 1) {
 		snprintfrr(buf, size, "%s:%s", id->module->name, id->name);
@@ -655,9 +666,13 @@ static enum mdcli_walk walk_region(struct mdcli_session *s, struct mdcli_pos *po
 	return MDCLI_WALK_END;
 }
 
-/* The entry of the list value->form.snode that value is: its predicates and its text. */
-static void add_value_entry(const struct mdcli_value *value, enum mdcli_region region, char *xpath,
-			    size_t xpath_size, char *disp, size_t disp_size)
+/*
+ * The entry of the list value->form.snode that value is: its predicates and
+ * its text. False with a message: no path can name it.
+ */
+static bool add_value_entry(struct vty *vty, const struct mdcli_value *value,
+			    enum mdcli_region region, char *xpath, size_t xpath_size, char *disp,
+			    size_t disp_size)
 {
 	const struct lysc_node *k;
 	const char *vals[MDCLI_PARTS];
@@ -669,9 +684,12 @@ static void add_value_entry(const struct mdcli_value *value, enum mdcli_region r
 		for (int i = 0; i < value->form.n; i++)
 			if (value->form.leaf[i] == k)
 				vals[n] = value->part[i];
+		if (!mdcli_value_in_path(vty, k, vals[n]))
+			return false;
 		mdcli_add_predicate(xpath, xpath_size, k->name, vals[n++]);
 	}
 	mdcli_add_entry(disp, disp_size, value->form.snode, region, vals, true);
+	return true;
 }
 
 bool mdcli_add_instance(struct vty *vty, const struct lysc_node *snode, enum mdcli_region region,
@@ -689,8 +707,7 @@ bool mdcli_add_instance(struct vty *vty, const struct lysc_node *snode, enum mdc
 			out_no_value(vty, snode, w->s);
 			return false;
 		}
-		add_value_entry(&value, region, xpath, xpath_size, disp, disp_size);
-		return true;
+		return add_value_entry(vty, &value, region, xpath, xpath_size, disp, disp_size);
 	}
 	if (snode->nodetype == LYS_LEAFLIST) {
 		if (!mdcli_value_in(vty, snode, w->s, buf, sizeof(buf), &text))
@@ -843,8 +860,9 @@ static enum mdcli_walk walk_word(struct mdcli_session *s, struct mdcli_pos *pos,
 	}
 	add_xpath_node(pos->xpath, sizeof(pos->xpath), leaf->value.form.snode);
 	strlcat(pos->disp, " ", sizeof(pos->disp));
-	add_value_entry(&leaf->value, pos->region, pos->xpath, sizeof(pos->xpath), pos->disp,
-			sizeof(pos->disp));
+	if (!add_value_entry(s->vty, &leaf->value, pos->region, pos->xpath, sizeof(pos->xpath),
+			     pos->disp, sizeof(pos->disp)))
+		return MDCLI_WALK_ERR;
 	pos_push(pos, leaf->value.form.snode);
 	return walk_create(s, pos, leaf->value.form.snode, changes);
 }

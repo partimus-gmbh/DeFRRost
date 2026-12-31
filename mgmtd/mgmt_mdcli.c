@@ -502,10 +502,15 @@ static int set_leaf(struct mdcli_session *s, struct mdcli_leaf *leaf,
 	if (leaf->bracketed && candidate->dnode &&
 	    !lyd_find_xpath(candidate->dnode, leaf->xpath, &set)) {
 		for (uint32_t k = 0; k < set->count; k++) {
+			const char *value = lyd_get_value(set->dnodes[k]);
+
+			if (!mdcli_value_in_path(s->vty, leaf->snode, value)) {
+				ly_set_free(set, NULL);
+				return CMD_WARNING;
+			}
 			c = darr_append(*changes);
 			strlcpy(c->xpath, leaf->xpath, sizeof(c->xpath));
-			mdcli_add_predicate(c->xpath, sizeof(c->xpath), ".",
-					    lyd_get_value(set->dnodes[k]));
+			mdcli_add_predicate(c->xpath, sizeof(c->xpath), ".", value);
 			c->operation = NB_OP_DESTROY;
 			c->value = NULL;
 		}

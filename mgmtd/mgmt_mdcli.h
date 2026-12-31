@@ -140,6 +140,13 @@ extern void mdcli_add_value(char *out, size_t size, const char *value, bool alwa
  * without a value, NULL when there is none. An error when the lookup failed.
  */
 extern LY_ERR mdcli_find(const struct lyd_node *tree, const char *xpath, struct lyd_node **node);
+/*
+ * Whether a path can name an instance of snode, a key or a leaf-list, by
+ * value: an XPath literal has no escapes [XPath 1.0 3.7], so none holds both
+ * quotes. False with a message.
+ */
+extern bool mdcli_value_in_path(struct vty *vty, const struct lysc_node *snode, const char *value);
+/* value is one that mdcli_value_in_path() took. */
 extern void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *value);
 /*
  * How many of the n words at w name an instance of the list or leaf-list
@@ -179,7 +186,8 @@ extern const char *mdcli_name(const struct lysc_node *snode, enum mdcli_region r
 			      size_t size);
 /* The value of a leaf of snode that word names, *value: an identity as
  * module:name (in buf), any other word as it is. False, with a message,
- * for a word that names no identity the leaf takes, or several.
+ * for a word that names no identity the leaf takes, or several, and for a
+ * key or a value of a leaf-list that no path can name.
  */
 extern bool mdcli_value_in(struct vty *vty, const struct lysc_node *snode, const char *word,
 			   char *buf, size_t size, const char **value);
