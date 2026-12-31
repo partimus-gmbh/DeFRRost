@@ -103,6 +103,14 @@ module frr-policy {
       "The name of an as-path-list that exists.";
   }
 
+  typedef as-number-list-ref {
+    type leafref {
+      path "/frr-policy:policy/frr-policy:as-number-list/frr-policy:name";
+    }
+    description
+      "The name of an as-number-list that exists.";
+  }
+
   typedef community-list-ref {
     type leafref {
       path "/frr-policy:policy/frr-policy:community-list/frr-policy:name";
@@ -187,6 +195,27 @@ module frr-policy {
     }
     description
       "Six octets in hexadecimal, the first one sent first.";
+  }
+
+  grouping as-numbers {
+    description
+      "The ASes that a question is about. One of them is enough.";
+    choice value {
+      description
+        "Written here, or a list.";
+      leaf-list as-number {
+        type uint32 {
+          range "1..max";
+        }
+        description
+          "These ASes.";
+      }
+      leaf as-number-list {
+        type as-number-list-ref;
+        description
+          "The ASes of the list.";
+      }
+    }
   }
 
   grouping community-values {
@@ -895,6 +924,11 @@ module frr-policy {
             description
               "These ASes, wherever they stand.";
           }
+          leaf as-number-list {
+            type as-number-list-ref;
+            description
+              "The ASes of the list, wherever they stand.";
+          }
           leaf list {
             type as-path-list-ref;
             must "not(deref(.)/../entry[action = 'deny'])" {
@@ -907,7 +941,7 @@ module frr-policy {
         }
       }
       container replace {
-        must "not(any or as-number or list) = not(with)" {
+        must "not(any or as-number or as-number-list or list) = not(with)" {
           error-message
             "replace needs what is replaced and with.";
         }
@@ -927,6 +961,11 @@ module frr-policy {
             }
             description
               "This AS, wherever it stands.";
+          }
+          leaf as-number-list {
+            type as-number-list-ref;
+            description
+              "The ASes of the list, wherever they stand.";
           }
           leaf list {
             type as-path-list-ref;
@@ -1238,6 +1277,77 @@ module frr-policy {
           description
             "Free text.";
         }
+      }
+    }
+    list as-number-list {
+      must "as-number or range or well-known" {
+        error-message
+          "The list has no member: give it an as-number, a range or a well-known word.";
+      }
+      key "name";
+      description
+        "A set of AS numbers. No order, no verb. An AS that is written twice is one member.";
+      leaf name {
+        type object-name;
+        description
+          "The name of the list.";
+      }
+      leaf description {
+        type string;
+        description
+          "Free text.";
+      }
+      leaf-list as-number {
+        type uint32 {
+          range "1..max";
+        }
+        description
+          "One AS.";
+      }
+      list range {
+        must "first < last" {
+          error-message
+            "The first AS of a range is below the last one. For one AS write as-number.";
+        }
+        key "first last";
+        description
+          "Every AS from the first to the last, both of them too.";
+        leaf first {
+          type uint32 {
+            range "1..max";
+          }
+          description
+            "The first AS.";
+        }
+        leaf last {
+          type uint32 {
+            range "1..max";
+          }
+          description
+            "The last AS.";
+        }
+      }
+      leaf-list well-known {
+        type enumeration {
+          enum "private" {
+            description
+              "64512 to 65534 and 4200000000 to 4294967294 (RFC 6996).";
+          }
+          enum "documentation" {
+            description
+              "64496 to 64511 and 65536 to 65551 (RFC 5398).";
+          }
+          enum "reserved" {
+            description
+              "65535 and 4294967295 (RFC 7300).";
+          }
+          enum "as-trans" {
+            description
+              "23456, which stands for an AS above 65535 where a router knows none (RFC 6793).";
+          }
+        }
+        description
+          "The AS numbers that a registry sets apart.";
       }
     }
     list as-path-list {
@@ -1765,6 +1875,10 @@ module frr-policy {
               error-message
                 "min-length is above max-length.";
             }
+            must "not(min-length-without-prepends) or not(max-length-without-prepends) or min-length-without-prepends <= max-length-without-prepends" {
+              error-message
+                "min-length-without-prepends is above max-length-without-prepends.";
+            }
             description
               "The AS path.";
             leaf list {
@@ -1783,6 +1897,117 @@ module frr-policy {
               type uint16;
               description
                 "The path has at most this many ASes. Repeated ASes count each time, an AS set counts as one, ASes of a confederation do not count. 0: an empty path.";
+            }
+            leaf min-length-without-prepends {
+              type uint16 {
+                range "1..max" {
+                  error-message
+                    "Every path has a length of 0 or more. Leave min-length-without-prepends away, or write 1 for a path that is not empty.";
+                }
+              }
+              description
+                "The path has at least this many ASes, counted as in max-length-without-prepends.";
+            }
+            leaf max-length-without-prepends {
+              type uint16;
+              description
+                "The path has at most this many ASes, where an AS that is repeated side by side counts once. An AS set counts as one, ASes of a confederation do not count. 0: an empty path.";
+            }
+            container neighbor {
+              must "as-number or as-number-list" {
+                error-message
+                  "neighbor needs an as-number or an as-number-list.";
+              }
+              presence "The place is asked for.";
+              description
+                "One of these ASes stands first in the path: the AS that passed the route on last. A place is a row of the same AS side by side, so a prepend moves no AS to another place. An AS set is a place of its own, and one member of it is enough. ASes of a confederation are taken out first.";
+              uses as-numbers;
+            }
+            container transit {
+              must "as-number or as-number-list" {
+                error-message
+                  "transit needs an as-number or an as-number-list.";
+              }
+              presence "The place is asked for.";
+              description
+                "One of these ASes passed the route on: it stands in front of the last place of the path, counted as in neighbor. An AS that is the origin too counts when it stands in front of it once more.";
+              uses as-numbers;
+            }
+            container origin {
+              must "as-number or as-number-list" {
+                error-message
+                  "origin needs an as-number or an as-number-list.";
+              }
+              presence "The place is asked for.";
+              description
+                "One of these ASes stands last in the path, counted as in neighbor: the AS that the route is from.";
+              uses as-numbers;
+            }
+            container anywhere {
+              must "as-number or as-number-list" {
+                error-message
+                  "anywhere needs an as-number or an as-number-list.";
+              }
+              presence "The place is asked for.";
+              description
+                "One of these ASes stands in the path. ASes of a confederation do not count.";
+              uses as-numbers;
+            }
+            container occurrences {
+              must "counting" {
+                error-message
+                  "Say how the occurrences count: counting total, separate or consecutive.";
+              }
+              must "min-count or max-count" {
+                error-message
+                  "occurrences needs a min-count or a max-count.";
+              }
+              must "not(min-count) or not(max-count) or min-count <= max-count" {
+                error-message
+                  "min-count is above max-count.";
+              }
+              presence "The occurrences are asked for.";
+              description
+                "How often an AS stands in the path. The number is the largest one that a single AS of them has, never a sum of several, and 0 where none of them is in the path. ASes of a confederation do not count. Without as-number and as-number-list every AS of the path is asked: counting separate with max-count 1 says that no AS comes back.";
+              uses as-numbers;
+              leaf counting {
+                type enumeration {
+                  enum "total" {
+                    description
+                      "How often the AS is there, a prepend each time.";
+                  }
+                  enum "separate" {
+                    description
+                      "How many rows of the AS there are. A prepend makes no new one.";
+                  }
+                  enum "consecutive" {
+                    description
+                      "How often the AS stands side by side, in its longest row.";
+                  }
+                }
+                description
+                  "What is counted.";
+              }
+              leaf min-count {
+                type uint16 {
+                  range "1..max" {
+                    error-message
+                      "Every AS is there 0 times or more. Leave min-count away, or write max-count 0 for an AS that is not there.";
+                  }
+                }
+                description
+                  "At least this many.";
+              }
+              leaf max-count {
+                type uint16;
+                description
+                  "At most this many. 0: not there.";
+              }
+            }
+            leaf as-set {
+              type empty;
+              description
+                "The path has an AS set, also one of a confederation.";
             }
           }
           container community {
