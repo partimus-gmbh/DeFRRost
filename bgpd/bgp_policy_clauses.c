@@ -28,6 +28,7 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_policy_clauses.h"
 #include "bgpd/bgp_rpki.h"
@@ -2618,6 +2619,30 @@ const struct policy_action_type bgp_policy_prepend_as_path = {
 	.rank = BGP_POLICY_RANK_AS_PATH_PREPEND,
 	.change = as_path_prepend,
 	.value_free = as_path_prepend_free,
+	.answers = CHANGE,
+};
+
+static void own_as_allow(const void *value, const struct prefix *prefix, void *object)
+{
+	const struct bgp_policy_own_as *own_as = value;
+	struct bgp_policy_object *obj = object;
+
+	obj->own_as_grant = own_as->grant;
+}
+
+static void own_as_free(void *value)
+{
+	struct bgp_policy_own_as *own_as = value;
+
+	bgp_own_as_grant_release(own_as->grant);
+	value_free(own_as);
+}
+
+const struct policy_action_type bgp_policy_allow_own_as = {
+	.name = "allow-own-as",
+	.rank = BGP_POLICY_RANK_OTHER,
+	.change = own_as_allow,
+	.value_free = own_as_free,
 	.answers = CHANGE,
 };
 

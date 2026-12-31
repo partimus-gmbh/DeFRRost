@@ -78,6 +78,8 @@ struct policy_action_type {
 	/* as above, and more of them that the value decides, NULL for none */
 	unsigned int answers;
 	unsigned int (*answers_of)(const void *value);
+	/* a list may have another set now, for a value with something made of it. NULL for none */
+	void (*lists_changed)(void *value);
 };
 
 /* The stable thing of a prefix list: the set (no ordered list) it has now, NULL for none. */

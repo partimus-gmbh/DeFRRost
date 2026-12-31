@@ -28,6 +28,7 @@
 
 struct as_list;
 struct aspath;
+struct bgp_own_as_grant;
 
 /* The order of the actions of one entry. */
 enum bgp_policy_rank {
@@ -111,6 +112,14 @@ struct bgp_policy_as_path_replace {
 	as_t as_number;
 	/* 0: the AS that this router uses towards the neighbor */
 	as_t with;
+};
+
+/* action allow-own-as */
+struct bgp_policy_own_as {
+	/* the ASes that it is for, NULL: every one */
+	const struct policy_number_list *list;
+	/* what it gives now, held. Another list of ASes makes another one */
+	struct bgp_own_as_grant *grant;
 };
 
 /* from aspa */
@@ -307,6 +316,8 @@ extern const struct policy_action_type bgp_policy_remove_large_community;
 extern const struct policy_action_type bgp_policy_add_large_community;
 /* The value is a struct bgp_policy_as_path_prepend, a struct bgp_policy_link_bandwidth. */
 extern const struct policy_action_type bgp_policy_prepend_as_path;
+/* The value is a struct bgp_policy_own_as. The route itself stays as it is. */
+extern const struct policy_action_type bgp_policy_allow_own_as;
 extern const struct policy_action_type bgp_policy_set_link_bandwidth;
 
 /*
