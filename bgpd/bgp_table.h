@@ -317,6 +317,12 @@ extern void bgp_rib_iter_done(struct bgp_rib_iter *it);
 /* The key of the walk's current destination, unset at the end of the walk. */
 extern void bgp_rib_iter_save(const struct bgp_rib_iter *it, struct bgp_rib_key *key);
 extern void bgp_rib_key_free(struct bgp_rib_key *key);
+extern void bgp_rib_key_copy(struct bgp_rib_key *key, const struct bgp_rib_key *from);
+/*
+ * Where the walk stands against key, a set key of the same RIB, in the order of the
+ * walk: below 0 before it, 0 at it, above 0 behind it.
+ */
+extern int bgp_rib_iter_cmp(const struct bgp_rib_iter *it, const struct bgp_rib_key *key);
 /*
  * Go on with a walk of table from key: at the key's destination if it is
  * still there and mode is BGP_RIB_RESUME_AT, else at the first one after
