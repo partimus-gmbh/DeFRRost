@@ -13366,6 +13366,7 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 	struct listnode *node, *nnode;
 	struct peer *peer;
 	struct peer_af *paf;
+	safi_t from_safi;
 	bool addpath_capable;
 	int has_adj;
 	unsigned int first_as;
@@ -13553,8 +13554,9 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 		}
 	}
 
-	if (CHECK_FLAG(path->peer->af_flags[afi][safi],
-		       PEER_FLAG_REFLECTOR_CLIENT)) {
+	/* said by the neighbor's own family in the RIB, whichever one is shown */
+	from_safi = bgp_peer_rx_safi(path->peer, afi, bgp_rib_safi(safi));
+	if (CHECK_FLAG(path->peer->af_flags[afi][from_safi], PEER_FLAG_REFLECTOR_CLIENT)) {
 		if (json_paths)
 			json_object_boolean_true_add(json_path,
 						     "rxedFromRrClient");
@@ -13562,8 +13564,7 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 			vty_out(vty, ", (Received from a RR-client)");
 	}
 
-	if (CHECK_FLAG(path->peer->af_flags[afi][safi],
-		       PEER_FLAG_RSERVER_CLIENT)) {
+	if (CHECK_FLAG(path->peer->af_flags[afi][from_safi], PEER_FLAG_RSERVER_CLIENT)) {
 		if (json_paths)
 			json_object_boolean_true_add(json_path,
 						     "rxedFromRsClient");

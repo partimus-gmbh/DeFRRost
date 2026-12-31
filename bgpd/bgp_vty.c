@@ -4843,21 +4843,25 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 			json_object_boolean_true_add(json_addr,
 						     "privateAsNumsRemovedInUpdatesToNbr");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (p->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
+		if (CHECK_FLAG(p->af_flags[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)],
+			       PEER_FLAG_ALLOWAS_IN)) {
+			const struct own_as_setting *own_as = bgp_peer_own_as(p, afi, safi);
+			const struct bgp_rmap *own_as_policy = bgp_peer_own_as_policy(p, afi, safi);
+
+			if (own_as->allowance.kind == OWN_AS_ORIGIN)
 				json_object_boolean_true_add(json_addr, "allowAsInOrigin");
-			else if (p->own_as[afi][safi].allowance.kind == OWN_AS_UNLIMITED)
+			else if (own_as->allowance.kind == OWN_AS_UNLIMITED)
 				json_object_boolean_true_add(json_addr, "allowAsInUnlimited");
 			else
 				json_object_int_add(json_addr, "allowAsInCount",
-						    p->own_as[afi][safi].allowance.number);
+						    own_as->allowance.number);
 
-			if (p->own_as[afi][safi].allowance.only_consecutive)
+			if (own_as->allowance.only_consecutive)
 				json_object_boolean_true_add(json_addr, "allowAsInOnlyConsecutive");
 
-			if (p->allowas_in_rmap[afi][safi].name)
+			if (own_as_policy->name)
 				json_object_string_add(json_addr, "allowAsInRouteMap",
-						       p->allowas_in_rmap[afi][safi].name);
+						       own_as_policy->name);
 		}
 
 		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
@@ -5117,22 +5121,26 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS))
 			vty_out(vty, "  Private AS numbers removed in updates to this neighbor\n");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (p->own_as[afi][safi].allowance.kind == OWN_AS_ORIGIN)
+		if (CHECK_FLAG(p->af_flags[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)],
+			       PEER_FLAG_ALLOWAS_IN)) {
+			const struct own_as_setting *own_as = bgp_peer_own_as(p, afi, safi);
+			const struct bgp_rmap *own_as_policy = bgp_peer_own_as_policy(p, afi, safi);
+
+			if (own_as->allowance.kind == OWN_AS_ORIGIN)
 				vty_out(vty, "  Local AS allowed as path origin\n");
-			else if (p->own_as[afi][safi].allowance.kind == OWN_AS_UNLIMITED)
+			else if (own_as->allowance.kind == OWN_AS_UNLIMITED)
 				vty_out(vty, "  Local AS allowed in path, unlimited occurrences\n");
 			else
 				vty_out(vty, "  Local AS allowed in path, %d occurrences\n",
-					p->own_as[afi][safi].allowance.number);
+					own_as->allowance.number);
 
-			if (p->own_as[afi][safi].allowance.only_consecutive)
+			if (own_as->allowance.only_consecutive)
 				vty_out(vty,
 					"  Local AS allowed in consecutive occurrences only\n");
 
-			if (p->allowas_in_rmap[afi][safi].name)
+			if (own_as_policy->name)
 				vty_out(vty, "  Local AS allowed with route-map: %s\n",
-					p->allowas_in_rmap[afi][safi].name);
+					own_as_policy->name);
 		}
 
 		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
