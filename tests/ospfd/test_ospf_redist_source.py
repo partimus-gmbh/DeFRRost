@@ -9,7 +9,12 @@ class TestOspfRedistSource(frrtest.TestMultiOut):
     program = "./test_ospf_redist_source"
 
 
-for own in ("no route", "a static route", "a kernel route"):
+for own in (
+    "no route",
+    "a static route",
+    "a kernel route",
+    "a route that nobody asks for",
+):
     TestOspfRedistSource.okfail(
         f"two events from every state with {own} in the own table"
     )

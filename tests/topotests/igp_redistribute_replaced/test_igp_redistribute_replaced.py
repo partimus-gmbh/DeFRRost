@@ -21,8 +21,11 @@ is refused or gone.
     r1 eth0 --- s1 --- eth0 r2
 """
 
+import time
+
 import pytest
-from lib import static_model
+from lib import static_model, topotest
+from lib.mgmt_edit import config
 from lib.topogen import Topogen
 from lib.topotest import expect_within
 
@@ -88,6 +91,14 @@ def wait_metric(router, proto, prefix, metric):
         LIMIT,
         desc="metric of the %s route to %s" % (proto, prefix),
     )
+
+
+def stays_metric(router, proto, prefix, metric):
+    "The next version of an LSA can come 5 s behind the one before."
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        assert metric_at(router, proto, prefix) == metric
+        topotest.sleep(0.5)
 
 
 def kernel_routes(router, action, prefixes):
@@ -200,9 +211,10 @@ def test_own_behind_the_table(routers):
     static_routes(r1, "", [IN_BOTH, STATIC_REFUSED], TABLE)
     # what came with it is there
     wait_metric(r2, "ospf", STATIC_REFUSED, FROM_TABLE)
+    stays_metric(r2, "ospf", IN_BOTH, FROM_STATIC)
     static_routes(r1, "no ", [IN_BOTH, STATIC_REFUSED], TABLE)
     wait_metric(r2, "ospf", STATIC_REFUSED, None)
-    wait_metric(r2, "ospf", IN_BOTH, FROM_STATIC)
+    stays_metric(r2, "ospf", IN_BOTH, FROM_STATIC)
     static_routes(r1, "no ", [IN_BOTH])
     wait_metric(r2, "ospf", IN_BOTH, None)
 
@@ -221,3 +233,38 @@ def test_table_instead_of_a_refused_own(routers):
     wait_metric(r2, "ospf", STATIC_REFUSED, FROM_TABLE)
     static_routes(r1, "no ", [STATIC_REFUSED], TABLE)
     wait_metric(r2, "ospf", STATIC_REFUSED, None)
+
+
+@pytest.fixture(scope="module")
+def asked_again(ended):
+    """r1 redistributes no static routes for a time, in which one of them goes. The
+    others are there behind it, and with them all that r1 has to say."""
+    r1, r2 = ended
+    lines = {
+        "router ospf": ["redistribute static metric 10 route-map STATIC"],
+        "router ospf6": ["redistribute static metric 10"],
+        "router isis 1": [
+            "redistribute ipv4 static level-2 metric 10",
+            "redistribute ipv6 static level-2 metric 10",
+        ],
+    }
+    for word in ("no ", ""):
+        config(
+            r1,
+            "configure terminal\n"
+            + "\n".join(
+                "%s\n%s" % (node, "\n".join(word + line for line in lines[node]))
+                for node in lines
+            ),
+        )
+        if word:
+            static_routes(r1, "no ", UNASKED)
+    static_routes(r1, "", REFUSED)
+    kernel_routes(r1, "del", REFUSED)
+    return r1, r2
+
+
+@each_igp
+def test_gone_while_nobody_asked(asked_again, proto, family):
+    wait_metric(asked_again[1], proto, REFUSED[family], FROM_STATIC)
+    wait_metric(asked_again[1], proto, UNASKED[family], None)

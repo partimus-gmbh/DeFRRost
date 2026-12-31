@@ -39,7 +39,14 @@ static struct ospf *ospf;
 static int failed;
 
 /* What the VRF's own table has. */
-enum own { OWN_NONE, OWN_STATIC, OWN_KERNEL, OWNS };
+enum own {
+	OWN_NONE,
+	OWN_STATIC,
+	OWN_KERNEL,
+	/* not redistributed: zebra tells of it when that has ended just now, and of its end never */
+	OWN_UNASKED,
+	OWNS,
+};
 
 /* The sources with a policy: the static routes and the first numbered table. */
 enum asked { ASKED_STATIC, ASKED_TABLE, ASKED };
@@ -52,9 +59,10 @@ static const unsigned short table_ids[TABLES] = { 10, 20 };
 static const int own_types[OWNS] = {
 	[OWN_STATIC] = ZEBRA_ROUTE_STATIC,
 	[OWN_KERNEL] = ZEBRA_ROUTE_KERNEL,
+	[OWN_UNASKED] = ZEBRA_ROUTE_CONNECT,
 };
 /* the tag of a route says whose it is */
-static const int own_tags[OWNS] = { [OWN_STATIC] = 1, [OWN_KERNEL] = 2 };
+static const int own_tags[OWNS] = { [OWN_STATIC] = 1, [OWN_KERNEL] = 2, [OWN_UNASKED] = 3 };
 
 static struct state {
 	enum own own;
@@ -110,7 +118,7 @@ static void own_becomes(enum own own)
 	now.own = own;
 	if (own != OWN_NONE)
 		zebra_tells(ZEBRA_REDISTRIBUTE_ROUTE_ADD, own_types[own], 0, own_tags[own]);
-	else if (before != OWN_NONE)
+	else if (before != OWN_NONE && before != OWN_UNASKED)
 		zebra_tells(ZEBRA_REDISTRIBUTE_ROUTE_DEL, own_types[before], 0, own_tags[before]);
 }
 
@@ -135,6 +143,10 @@ static void policy_becomes(enum asked asked, bool refused)
 				    policy_builder_finish(builder), NULL);
 	policy_config_settle();
 	policy_commit_end();
+	ospf_distribute_list_update(ospf,
+				    asked == ASKED_STATIC ? ZEBRA_ROUTE_STATIC
+							  : ZEBRA_ROUTE_TABLE_DIRECT,
+				    asked == ASKED_STATIC ? 0 : table_ids[0]);
 	while (ospf->t_distribute_update && event_fetch(master, &event))
 		event_call(&event);
 }
@@ -250,7 +262,8 @@ static bool from_state(int state, int *runs)
 
 int main(int argc, char **argv)
 {
-	static const char *const owns[OWNS] = { "no route", "a static route", "a kernel route" };
+	static const char *const owns[OWNS] = { "no route", "a static route", "a kernel route",
+						"a route that nobody asks for" };
 	int runs = 0;
 
 	master = event_master_create(NULL);
