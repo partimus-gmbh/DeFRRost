@@ -973,6 +973,25 @@ static void bgp_confederation_sorts_take(struct bgp *bgp)
 }
 
 /*
+ * The session of peer goes on over a change of the confederation, whose identifier
+ * may not stand in a path either. One that is away is asked when it is back. A
+ * family that could only be replayed by a reset keeps its routes, but for the VRFs,
+ * which the walk asks.
+ */
+static void peer_own_as_confederation_follow(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	if (!peer_established(peer->connection) || !peer_own_as_receiver_follow(peer, true))
+		return;
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer->afc_nego[afi][safi] &&
+		    bgp_peer_in_replayable(peer, afi, safi, BGP_IN_CAUSE_REPLAY))
+			peer_on_policy_change(peer, afi, safi, 0);
+}
+
+/*
  * After a change of the confederation of bgp (its identifier set, changed
  * or removed, a member added or removed): each peer whose OPEN would differ
  * now is reset with cause. It differs where the AS it is sent
@@ -991,14 +1010,18 @@ static void bgp_confederation_follow(struct bgp *bgp, uint8_t cause)
 	struct peer *peer;
 	as_t was_as;
 
+	/* one walk for the routes of all */
+	vpn_leak_hold_take();
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 		was_as = peer->local_as;
 		was_sort = peer->sort;
 		peer_local_as_update(peer);
 		peer_ttl_update(peer);
 		if (peer->local_as == was_as && peer->sort == was_sort &&
-		    !peer_remote_as_outside(peer, peer->as))
+		    !peer_remote_as_outside(peer, peer->as)) {
+			peer_own_as_confederation_follow(peer);
 			continue;
+		}
 		if (peer_notify_config_change(peer->connection))
 			peer_set_last_reset(peer, cause);
 		else
@@ -1007,6 +1030,7 @@ static void bgp_confederation_follow(struct bgp *bgp, uint8_t cause)
 		if (peer->bfd_config && peer->sort != was_sort)
 			bgp_peer_bfd_update_source(peer);
 	}
+	vpn_leak_hold_release();
 }
 
 /* BGP confederation configuration.  */
@@ -7764,12 +7788,29 @@ static void peer_own_as_change(struct peer *peer, afi_t afi, safi_t safi,
 		bgp_told_back_settle(peer);
 }
 
-/* The same for the members of a group that have no setting of their own. */
 bool peer_own_as_receiver_follow(struct peer *peer, bool routes_kept)
 {
-	return false;
+	const struct own_as_receiver receiver = bgp_own_as_receiver(peer);
+	afi_t afi;
+	safi_t safi;
+
+	if (own_as_receiver_same(&peer->own_as_receiver, &receiver))
+		return false;
+	/* the walk of the release judges with it */
+	peer->own_as_receiver = receiver;
+	if (!routes_kept)
+		return true;
+	vpn_leak_hold_take();
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer->afc[afi][safi])
+			vpn_leak_hold_note_own_as(peer, afi,
+						  bgp_peer_slot_safi(peer, afi, BGP_CFG_RX_PATH,
+								     safi));
+	vpn_leak_hold_release();
+	return true;
 }
 
+/* The same for the members of a group that have no setting of their own. */
 static void peer_own_as_change_members(struct peer *peer, afi_t afi, safi_t safi, bool set,
 				       const struct own_as_allowance *allowance,
 				       const char *rmap_name)

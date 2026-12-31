@@ -3086,6 +3086,23 @@ static void bgp_peer_kept_routes_ask(struct peer *peer)
 			bgp_nht_input_changed(peer->bgp, peer, input);
 }
 
+/* The peer was away and its routes stayed, by graceful restart or its long-lived kind. */
+static bool bgp_peer_routes_kept(struct peer *peer)
+{
+	struct peer_af *paf;
+	afi_t afi;
+	safi_t safi;
+
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT))
+		return true;
+	FOREACH_AFI_SAFI (afi, safi) {
+		paf = peer_af_find(peer, afi, safi);
+		if (paf && event_is_scheduled(paf->t_llgr_stale))
+			return true;
+	}
+	return false;
+}
+
 /*
  * Upon session becoming established, process the GR capabilities announced
  * by the peer, and clear stale routes if the peer has not announced a
@@ -3243,6 +3260,9 @@ bgp_establish(struct peer_connection *connection)
 	/* Stop BFD Strict mode Hold-Timer */
 	if (peer->bfd_config)
 		event_cancel(&peer->bfd_config->t_hold_timer);
+
+	/* dual-as can have taken the other AS */
+	peer_own_as_receiver_follow(peer, bgp_peer_routes_kept(peer));
 
 	/* graceful restart handling */
 	bgp_peer_process_gr_cap_clear_stale(peer);

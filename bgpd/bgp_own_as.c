@@ -306,14 +306,13 @@ struct aspath *bgp_own_as_path_behind(const struct bgp_path_info *path)
 	return aspath;
 }
 
-/* of a route with this path, that comes or is stored */
+/* of a route with this path, that comes or is stored, for the ASes of receiver */
 static enum own_as_receipt path_receipt(const struct peer *peer, afi_t afi, safi_t safi,
 					const struct own_as_path *path,
+					const struct own_as_receiver *receiver,
 					const struct own_as_answer *answer)
 {
-	const struct own_as_receiver receiver = bgp_own_as_receiver(peer);
-
-	return own_as_receipt(path, &receiver, &bgp_peer_own_as(peer, afi, safi)->allowance,
+	return own_as_receipt(path, receiver, &bgp_peer_own_as(peer, afi, safi)->allowance,
 			      !!bgp_peer_own_as_policy(peer, afi, safi)->name, answer);
 }
 
@@ -324,11 +323,12 @@ enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi
 				       struct own_as_answer *answer)
 {
 	const struct own_as_path path = { .aspath = attr->aspath };
+	const struct own_as_receiver receiver = bgp_own_as_receiver(peer);
 
 	*answer = bgp_peer_own_as_policy(peer, afi, safi)->name
 			  ? policies_answer(peer, afi, safi, dest, attr, labels, overlay)
 			  : own_as_answer_of(true, NULL);
-	return path_receipt(peer, afi, safi, &path, answer);
+	return path_receipt(peer, afi, safi, &path, &receiver, answer);
 }
 
 enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
@@ -336,8 +336,12 @@ enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi
 {
 	const struct own_as_path path = stored_path(received);
 	const struct own_as_answer answer = bgp_own_as_kept(received);
+	/* there was no session yet: nothing is remembered */
+	const struct own_as_receiver receiver = peer->own_as_receiver.as
+							? peer->own_as_receiver
+							: bgp_own_as_receiver(peer);
 
-	return path_receipt(peer, afi, safi, &path, &answer);
+	return path_receipt(peer, afi, safi, &path, &receiver, &answer);
 }
 
 static uint32_t own_as_version_next(uint32_t last)
