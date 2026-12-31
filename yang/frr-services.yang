@@ -1094,7 +1094,7 @@ module frr-services {
     description
       "Route distinguisher of an EVPN instance.";
     container rd {
-      frr-cli:compact-form "route-distinguisher";
+      frr-cli:compact-form "as2 ipv4 as4";
       description
         "RD of the routes this instance originates. Unset: automatic,
          '<router ID of vrf default>:<VNI>', the L3VNI for a
@@ -1140,7 +1140,7 @@ module frr-services {
     description
       "The id of a domain in the BGP Domain Path (D-PATH, RFC 10039).";
     container domain-path-id {
-      frr-cli:compact-form "domain-path-id";
+      frr-cli:compact-form "global-admin:local-admin";
       must "(global-admin and local-admin)"
          + " or not(global-admin or local-admin)" {
         error-message
@@ -1185,7 +1185,7 @@ module frr-services {
       description
         "Route targets the instance imports and exports.";
       container import {
-        frr-cli:compact-form "import-route-target";
+        frr-cli:compact-form "as2 ipv4 as4 any-global-admin";
         description
           "A received route carrying one of these is imported.";
         uses frr-vpn-types:import-route-target-set;
@@ -1201,7 +1201,7 @@ module frr-services {
         }
       }
       container export {
-        frr-cli:compact-form "route-target";
+        frr-cli:compact-form "as2 ipv4 as4";
         description
           "Routes the instance originates carry these.";
         uses frr-vpn-types:route-target-set;
@@ -1530,7 +1530,7 @@ module frr-services {
              do not set their own. Unset: as-vni.";
         }
         container mac-vrf-site-of-origin {
-          frr-cli:compact-form "route-origin";
+          frr-cli:compact-form "as2 ipv4 as4";
           description
             "Route origin added to the MAC/IP routes (RT-2) and the
              Inclusive Multicast routes (RT-3) of the domain's bridge
@@ -1608,7 +1608,7 @@ module frr-services {
                give more routes (RFC 7432 section 8.2). Unset: 128.";
           }
           container ead-es-route-target {
-            frr-cli:compact-form "route-target";
+            frr-cli:compact-form "as2 ipv4 as4";
             description
               "Route targets of the Ethernet A-D per ES routes this node
                sends. Empty: the route targets of the EVIs.";

@@ -193,7 +193,7 @@ module frr-policy {
     description
       "Standard communities (RFC 1997).";
     list community {
-      frr-cli:compact-form "community";
+      frr-cli:compact-form "global-admin:local-admin";
       key "global-admin local-admin";
       description
         "One value: the two numbers of 64500:100.";
@@ -234,7 +234,7 @@ module frr-policy {
     description
       "Large communities (RFC 8092).";
     list large-community {
-      frr-cli:compact-form "large-community";
+      frr-cli:compact-form "global-admin:local-data-1:local-data-2";
       key "global-admin local-data-1 local-data-2";
       description
         "One value: the three numbers of 64500:1:2.";
@@ -260,13 +260,13 @@ module frr-policy {
     description
       "Extended communities (RFC 4360).";
     container route-target {
-      frr-cli:compact-form "route-target";
+      frr-cli:compact-form "as2 ipv4 as4";
       description
         "Route targets.";
       uses frr-vpn-types:route-target-set;
     }
     container route-origin {
-      frr-cli:compact-form "route-origin";
+      frr-cli:compact-form "as2 ipv4 as4";
       description
         "Route origins, also named site of origin.";
       uses frr-vpn-types:route-origin-set;
@@ -550,7 +550,6 @@ module frr-policy {
       description
         "The aggregator attribute, both parts of it.";
       leaf as-number {
-        frr-cli:compact-form "as-number";
         type uint32 {
           range "1..max";
         }
@@ -890,7 +889,6 @@ module frr-policy {
               "Every AS.";
           }
           leaf-list as-number {
-            frr-cli:compact-form "as-number";
             type uint32 {
               range "1..max";
             }
@@ -924,7 +922,6 @@ module frr-policy {
               "Every AS.";
           }
           leaf as-number {
-            frr-cli:compact-form "as-number";
             type uint32 {
               range "1..max";
             }
@@ -942,7 +939,6 @@ module frr-policy {
           }
         }
         leaf with {
-          frr-cli:compact-form "as-number";
           type union {
             type uint32 {
               range "1..max";
@@ -969,7 +965,6 @@ module frr-policy {
           description
             "What is put in front.";
           leaf as-number {
-            frr-cli:compact-form "as-number";
             type uint32 {
               range "1..max";
             }
@@ -992,7 +987,6 @@ module frr-policy {
                 "The name of the step.";
             }
             leaf as-number {
-              frr-cli:compact-form "as-number";
               type uint32 {
                 range "1..max";
               }
@@ -2110,7 +2104,7 @@ module frr-policy {
                 "The family of the prefix of an ip-prefix route or of the IP address of a mac-ip route. A mac-ip route without an IP address matches neither.";
             }
             container route-distinguisher {
-              frr-cli:compact-form "route-distinguisher";
+              frr-cli:compact-form "as2 ipv4 as4";
               presence "One route distinguisher.";
               description
                 "The route distinguisher, type and all.";
