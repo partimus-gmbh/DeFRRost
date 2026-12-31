@@ -341,6 +341,10 @@ the two has labeled unicast and the other one unicast, see
 :ref:`bgp-route-reflector`.  Before, such a route was not reflected to a peer that
 is no client itself: these peers get more routes.
 
+A route with the community ``no-llgr`` goes at once when the session of its peer
+ends and the peer announced a restart time of 0, see :ref:`bgp-long-lived-graceful-restart`.
+Before, it could stay for the whole long-lived stale time.
+
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
 daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing

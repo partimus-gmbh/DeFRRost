@@ -1204,11 +1204,19 @@ BGP Show Neighbors Brief Command
    may be combined with ``json`` as in the command grammar above. See also
    :clicmd:`show bgp [<ipv4|ipv6>] [<view|vrf> VRF] neighbors [<A.B.C.D|X:X::X:X|WORD>] graceful-restart [json]`.
 
+.. _bgp-long-lived-graceful-restart:
+
 Long-lived Graceful Restart
 ---------------------------
 
 Currently, only restarter mode is supported. This capability is advertised only
 if graceful restart capability is negotiated.
+
+The routes of a peer whose session has ended stay for the restart time that the
+peer announced, and after it for the long-lived stale time with the community
+``llgr-stale``. A route with the community ``no-llgr`` goes when the long-lived
+time begins (:rfc:`9494`, section 4.2): from a peer that announces a restart time
+of 0 at once, with the end of the session.
 
 .. _bgp-upa:
 
