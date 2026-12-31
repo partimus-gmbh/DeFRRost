@@ -23,6 +23,7 @@
 #include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_table.h"
 
@@ -818,6 +819,163 @@ static bool answers(void)
 	return ok;
 }
 
+/* ---- how often an AS of this router may stand in the path ---- */
+
+static struct bgp_policy_own_as *own_as_value(enum own_as_kind kind, uint8_t number,
+					      const char *entry)
+{
+	const struct own_as_allowance allowance = { .kind = kind, .number = number };
+	const struct bgp_own_as_giver by = { .policy = "second", .entry = entry };
+	struct bgp_policy_own_as *new = bgp_policy_value_new(sizeof(*new));
+
+	new->grant = bgp_own_as_grant_new(&allowance, &by, NULL);
+	return new;
+}
+
+/* The entries of the policy "second", which is asked behind "first". */
+enum own_as_way {
+	WAY_ACCEPTS,
+	WAY_ALLOWS,
+	/* an entry allows and goes on, and another one rejects */
+	WAY_ALLOWS_AND_REJECTS,
+	/* the same, and nothing decides */
+	WAY_ALLOWS_ALONE,
+	/* two of them allow something */
+	WAY_ALLOWS_TWICE,
+	/* the first allows, and the one that accepts does not */
+	WAY_ALLOWS_BEFORE,
+	WAYS,
+};
+
+static const struct {
+	const char *name;
+	enum own_as_answer_kind kind;
+	const char *entry;
+} ways[WAYS] = {
+	[WAY_ACCEPTS] = { "accepted without a word", OWN_AS_ANSWER_SETTING },
+	[WAY_ALLOWS] = { "accepted and allowed", OWN_AS_ANSWER_GRANT, "20" },
+	[WAY_ALLOWS_AND_REJECTS] = { "allowed and rejected", OWN_AS_ANSWER_DENIED },
+	[WAY_ALLOWS_ALONE] = { "allowed and not decided", OWN_AS_ANSWER_DENIED },
+	[WAY_ALLOWS_TWICE] = { "allowed twice", OWN_AS_ANSWER_GRANT, "20" },
+	[WAY_ALLOWS_BEFORE] = { "allowed before it is accepted", OWN_AS_ANSWER_GRANT, "10" },
+};
+
+static void way_be(enum own_as_way way)
+{
+	struct policy_builder *builder = policy_builder_new();
+
+	if (way != WAY_ACCEPTS && way != WAY_ALLOWS) {
+		policy_builder_entry(builder, "10", POLICY_NEXT_ENTRY);
+		policy_builder_action(builder, &bgp_policy_allow_own_as,
+				      own_as_value(OWN_AS_COUNT, 2, "10"));
+	}
+	if (way != WAY_ALLOWS_ALONE) {
+		policy_builder_entry(builder, "20",
+				     way == WAY_ALLOWS_AND_REJECTS ? POLICY_REJECT : POLICY_ACCEPT);
+		if (way == WAY_ALLOWS || way == WAY_ALLOWS_TWICE)
+			policy_builder_action(builder, &bgp_policy_allow_own_as,
+					      own_as_value(OWN_AS_UNLIMITED, 0, "20"));
+	}
+	policy_is("second", builder);
+}
+
+static bool own_as_answers(void)
+{
+	static const char *const names[] = { "first", "second" };
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, names, 2);
+	const struct bgp_own_as_grant *grant;
+	struct own_as_answer answer;
+	bool ok = true;
+
+	for (size_t i = 0; i < WAYS; i++) {
+		way_be(i);
+		path_be();
+		answer = bgp_policy_ask_own_as(chain, AFI_IP, SAFI_UNICAST, &sender, route.dest,
+					       NULL, NULL, &route.stored);
+		grant = bgp_own_as_grant_of(answer.grant);
+		if (answer.kind != ways[i].kind || !grant != !ways[i].entry)
+			ok = fault("%s: the answer is %d%s", ways[i].name, answer.kind,
+				   grant ? " with a grant" : "");
+		else if (grant && (!strmatch(grant->by.entry, ways[i].entry) ||
+				   bgp_own_as_grant_find(grant->number) != grant))
+			ok = fault("%s: by entry %s", ways[i].name, grant->by.entry);
+		if (route.stored.tag != PATH_TAG)
+			ok = fault("%s: the route is changed", ways[i].name);
+		route_end();
+	}
+	policy_chain_release(chain);
+	return ok;
+}
+
+/* The gateway IP of a route comes beside the attributes of its UPDATE. */
+static bool own_as_overlay(void)
+{
+	static const char *const names[] = { "first", "second" };
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, names, 2);
+	struct bgp_table *table = bgp_table_init(&bgp, AFI_L2VPN, SAFI_EVPN);
+	const struct bgp_route_evpn overlay = { .type = OVERLAY_INDEX_GATEWAY_IP,
+						.gw_ip = address("192.0.2.77") };
+	struct bgp_dest *dest;
+	struct own_as_answer with, without, stored;
+	struct attr attr;
+	bool ok = true;
+
+	second_be(&bgp_policy_gateway_ip_address, address_value("192.0.2.77"),
+		  1U << POLICY_FAMILY_EVPN);
+	route_new(KIND_PREFIX_IPV4, SAFI_UNICAST);
+	dest = bgp_node_get(table, &route.prefix);
+	with = bgp_policy_ask_own_as(chain, AFI_L2VPN, SAFI_EVPN, &sender, dest, NULL, &overlay,
+				     &route.stored);
+	without = bgp_policy_ask_own_as(chain, AFI_L2VPN, SAFI_EVPN, &sender, dest, NULL, NULL,
+					&route.stored);
+	if (with.kind != OWN_AS_ANSWER_SETTING)
+		ok = fault("the gateway IP of the route is not seen");
+	if (without.kind != OWN_AS_ANSWER_DENIED)
+		ok = fault("a route without a gateway IP has one");
+	if (bgp_attr_get_evpn_overlay(&route.stored) || overlay.refcnt)
+		ok = fault("the question changes the route");
+
+	/* the stored input has it as a part */
+	bgp_attr_working_copy(&attr, &route.stored);
+	bgp_attr_set_evpn_overlay(&attr, XMALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(overlay)));
+	*bgp_attr_get_evpn_overlay(&attr) = overlay;
+	stored = bgp_policy_ask_own_as(chain, AFI_L2VPN, SAFI_EVPN, &sender, dest, NULL, NULL,
+				       &attr);
+	if (stored.kind != with.kind)
+		ok = fault("a replay has another answer");
+	bgp_attr_working_copy_drop(&attr);
+	bgp_dest_unlock_node(dest);
+	bgp_table_finish(&table);
+	route_end();
+	policy_chain_release(chain);
+	return ok;
+}
+
+/* Whether a chain can allow any number, in the families of the entry that does. */
+static bool own_as_unlimited(void)
+{
+	static const char *const names[] = { "first", "second" };
+	struct policy_chain *chain = policy_chain_hold_names(POLICY_STATEMENT, names, 2);
+	struct policy_builder *builder;
+	bool ok = true;
+
+	way_be(WAY_ALLOWS_BEFORE);
+	if (bgp_policy_answers(chain, POLICY_ASK_OWN_AS_UNLIMITED, AFI_IP, SAFI_UNICAST))
+		ok = fault("a number is any number");
+	builder = policy_builder_new();
+	policy_builder_entry(builder, "20", POLICY_ACCEPT);
+	policy_builder_families(builder, 1U << POLICY_FAMILY_IPV4_LABELED);
+	policy_builder_action(builder, &bgp_policy_allow_own_as,
+			      own_as_value(OWN_AS_UNLIMITED, 0, "20"));
+	policy_is("second", builder);
+	if (!bgp_policy_answers(chain, POLICY_ASK_OWN_AS_UNLIMITED, AFI_IP, SAFI_LABELED_UNICAST))
+		ok = fault("the family of the entry: no answer");
+	if (bgp_policy_answers(chain, POLICY_ASK_OWN_AS_UNLIMITED, AFI_IP, SAFI_UNICAST))
+		ok = fault("another family has the answer");
+	policy_chain_release(chain);
+	return ok;
+}
+
 int main(void)
 {
 	setup("test bgp policy ask");
@@ -832,6 +990,11 @@ int main(void)
 	check("the next hop of a flowspec rule", rule_hops());
 	check("which path a default route is made of", default_order());
 	check("the questions without a route", answers());
+	check("what is said of the own AS", own_as_answers());
+	check("the gateway IP of a route with the own AS", own_as_overlay());
+	check("a chain that can allow the own AS in any number", own_as_unlimited());
 	policy_config_end();
+	bgp_own_as_grants_end();
+	check("nothing is held of what was allowed", !bgp_own_as_grants_count());
 	return finish();
 }
