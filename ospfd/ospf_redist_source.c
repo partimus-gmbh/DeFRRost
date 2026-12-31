@@ -72,8 +72,8 @@ static unsigned int source_of(struct ospf *ospf, struct prefix_ipv4 p,
 	for (unsigned int i = 0; i < darr_len(routes); i++) {
 		bool this_one = is_accepted(ospf, p, &routes[i]);
 
-		if (i && (this_one == accepted ? !goes_before(&routes[i], &routes[source])
-					       : accepted))
+		if (i &&
+		    (this_one == accepted ? !goes_before(&routes[i], &routes[source]) : accepted))
 			continue;
 		source = i;
 		accepted = this_one;

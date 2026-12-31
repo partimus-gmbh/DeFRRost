@@ -1433,9 +1433,8 @@ void ospf_redistributed_route_set(struct ospf *ospf, struct prefix_ipv4 p,
 		ospf_external_info_delete_multi_instance(ospf, i, p, preserve_instance);
 	}
 
-	ei = ospf_external_info_add(ospf, route->type, route->instance, p,
-				    route->ifindex, route->nexthop, route->tag,
-				    route->metric);
+	ei = ospf_external_info_add(ospf, route->type, route->instance, p, route->ifindex,
+				    route->nexthop, route->tag, route->metric);
 
 	/* also one that is as it was before */
 	told_ei = ospf_external_info_lookup(ospf, route->type, route->instance, &p);
@@ -1456,8 +1455,7 @@ void ospf_redistributed_route_set(struct ospf *ospf, struct prefix_ipv4 p,
 		/* Nothing has changed, so nothing to do; return */
 		return;
 	}
-	if (ospf->router_id.s_addr != INADDR_ANY &&
-	    !CHECK_FLAG(ospf->config, OSPF_SHUTDOWN)) {
+	if (ospf->router_id.s_addr != INADDR_ANY && !CHECK_FLAG(ospf->config, OSPF_SHUTDOWN)) {
 		if (is_default_prefix4(&p)) {
 			ospf_external_lsa_refresh_default(ospf);
 		} else {
@@ -1472,20 +1470,15 @@ void ospf_redistributed_route_set(struct ospf *ospf, struct prefix_ipv4 p,
 				/* Check the AS-external-LSA
 				 * should be originated.
 				 */
-				if (!ospf_redistribute_check(ospf, ei,
-							     NULL))
+				if (!ospf_redistribute_check(ospf, ei, NULL))
 					return;
 
 				if (IS_DEBUG_OSPF(lsa, EXTNL_LSA_AGGR))
-					zlog_debug("%s: Send Aggreate LSA (%pI4/%d)(%s)",
-						   __func__,
-						   &aggr->p.prefix,
-						   aggr->p.prefixlen,
-						   ospf_vrf_id_to_name(
-							   ospf->vrf_id));
+					zlog_debug("%s: Send Aggreate LSA (%pI4/%d)(%s)", __func__,
+						   &aggr->p.prefix, aggr->p.prefixlen,
+						   ospf_vrf_id_to_name(ospf->vrf_id));
 
-				ospf_originate_summary_lsa(ospf, aggr,
-							   ei);
+				ospf_originate_summary_lsa(ospf, aggr, ei);
 
 				/* Handling the case where the
 				 * external route prefix
@@ -1494,58 +1487,41 @@ void ospf_redistributed_route_set(struct ospf *ospf, struct prefix_ipv4 p,
 				 * originated
 				 * external LSA.
 				 */
-				if (prefix_same(
-					    (struct prefix *)&aggr->p,
-					    (struct prefix *)&ei->p))
+				if (prefix_same((struct prefix *)&aggr->p, (struct prefix *)&ei->p))
 					return;
 
-				lsa = ospf_external_info_find_lsa(
-					ospf, &ei->p);
+				lsa = ospf_external_info_find_lsa(ospf, &ei->p);
 
 				if (lsa) {
-					al = (struct as_external_lsa *)
-						     lsa->data;
-					masklen2ip(ei->p.prefixlen,
-						   &mask);
+					al = (struct as_external_lsa *)lsa->data;
+					masklen2ip(ei->p.prefixlen, &mask);
 
-					if (mask.s_addr
-					    != al->mask.s_addr)
+					if (mask.s_addr != al->mask.s_addr)
 						return;
 
-					ospf_external_lsa_flush(
-						ospf, ei->type, &ei->p,
-						0);
+					ospf_external_lsa_flush(ospf, ei->type, &ei->p, 0);
 				}
 			} else {
 				struct ospf_lsa *current;
 
-				current = ospf_external_info_find_lsa(
-					ospf, &ei->p);
+				current = ospf_external_info_find_lsa(ospf, &ei->p);
 				if (!current) {
 					/* Check the
 					 * AS-external-LSA
 					 * should be
 					 * originated.
 					 */
-					if (!ospf_redistribute_check(
-						    ospf, ei, NULL))
+					if (!ospf_redistribute_check(ospf, ei, NULL))
 						return;
 
-					ospf_external_lsa_originate(
-						ospf, ei);
+					ospf_external_lsa_originate(ospf, ei);
 				} else {
-					if (IS_DEBUG_OSPF(
-						    zebra,
-						    ZEBRA_REDISTRIBUTE))
-						zlog_debug("%s: %pI4(%s) refreshing LSA",
-							   __func__,
+					if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
+						zlog_debug("%s: %pI4(%s) refreshing LSA", __func__,
 							   &p.prefix,
-							   ospf_vrf_id_to_name(
-								   ospf->vrf_id));
-					ospf_external_lsa_refresh(
-						ospf, current, ei,
-						LSA_REFRESH_FORCE,
-						false);
+							   ospf_vrf_id_to_name(ospf->vrf_id));
+					ospf_external_lsa_refresh(ospf, current, ei,
+								  LSA_REFRESH_FORCE, false);
 				}
 			}
 		}
