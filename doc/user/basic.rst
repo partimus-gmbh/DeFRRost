@@ -389,6 +389,11 @@ These behave in another way with the same configuration:
 - *A VPN route of another router is not sent to an external neighbor with the next hop of
   this router and the label of the other one.* Its packets were lost here. To pass such
   routes on, leave the next hop as it is, see :ref:`bgp-vpn-pass-on`.
+- *What ``allow-own-as-policy`` says of a route holds in the VRFs too*, not at the receipt
+  alone. A tenant has the AS 65001, and a VPN route has it in its path. When the policy
+  rejects the route, the tenant does not take it: it did so where the number of
+  ``allow-own-as`` was large enough. With ``allow-own-as origin`` it takes a route that the
+  policy accepts and that has 65001 as its origin, the last AS of the path: it took none.
 - *An import of a kernel table takes no route of another VRF.* The table is the one of VRF
   ``red``: its routes appeared in the default VRF. *zebra* logs a warning now, see
   :ref:`zebra-table-import`.
