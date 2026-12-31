@@ -17,7 +17,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
-#include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_own_as_answer.h"
 
 #define AS_ROUTER  65000
 #define AS_LOCAL   65100
@@ -562,6 +562,17 @@ static enum own_as_receipt line_receipt(const struct path *path,
 	return OWN_AS_ACCEPTED;
 }
 
+/* What the policies beside the setting said */
+static const struct policies_said {
+	bool has_policy;
+	struct own_as_answer answer;
+} policies[] = {
+	/* an answer from before the policies went */
+	{ false, { OWN_AS_ANSWER_DENIED } },
+	{ true, { OWN_AS_ANSWER_SETTING } },
+	{ true, { OWN_AS_ANSWER_DENIED } },
+};
+
 /* What the neighbor sent, and the same behind the AS that receipt puts in front */
 static bool check_receipt(struct path *path)
 {
@@ -571,36 +582,29 @@ static bool check_receipt(struct path *path)
 		{ AS_ROUTER, 0, AS_CONFED },
 		{ AS_ROUTER, AS_LOCAL, AS_CONFED },
 	};
-	enum own_as_receipt permits, denies, unasked;
+	enum own_as_receipt of_sent;
 	struct path prepended;
 	const struct own_as_path sent = { &path->aspath }, stored = { &prepended.aspath, true };
 	bool ok = true;
-	size_t r, a;
-	int gate;
+	size_t r, a, i;
 
 	path_prepend(&prepended, path, AS_LOCAL);
 	for (r = 0; r < array_size(receivers); r++)
-		for (a = 0; a < array_size(allowances); a++) {
-			for (gate = OWN_AS_GATE_UNASKED; gate <= OWN_AS_GATE_DENIES; gate++)
+		for (a = 0; a < array_size(allowances); a++)
+			for (i = 0; i < array_size(policies); i++) {
+				of_sent = own_as_receipt(&sent, &receivers[r], &allowances[a],
+							 policies[i].has_policy,
+							 &policies[i].answer);
 				ok = ok &&
-				     own_as_receipt(&stored, &receivers[r], &allowances[a],
-						    gate) == own_as_receipt(&sent, &receivers[r],
-									    &allowances[a], gate);
-			permits = own_as_receipt(&sent, &receivers[r], &allowances[a],
-						 OWN_AS_GATE_PERMITS);
-			denies = own_as_receipt(&sent, &receivers[r], &allowances[a],
-						OWN_AS_GATE_DENIES);
-			unasked = own_as_receipt(&sent, &receivers[r], &allowances[a],
-						 OWN_AS_GATE_UNASKED);
-			ok = ok &&
-			     permits == line_receipt(path, &receivers[r], &allowances[a], false) &&
-			     denies == line_receipt(path, &receivers[r], &allowances[a], true);
-			/* the gate is asked only where it decides, and then always */
-			if ((permits == OWN_AS_ACCEPTED) == (denies == OWN_AS_ACCEPTED))
-				ok = ok && unasked == permits;
-			else
-				ok = ok && unasked == OWN_AS_ASK_GATE && permits == OWN_AS_ACCEPTED;
-		}
+				     of_sent == line_receipt(path, &receivers[r], &allowances[a],
+							     policies[i].has_policy &&
+								     policies[i].answer.kind ==
+									     OWN_AS_ANSWER_DENIED);
+				ok = ok && of_sent == own_as_receipt(&stored, &receivers[r],
+								     &allowances[a],
+								     policies[i].has_policy,
+								     &policies[i].answer);
+			}
 	return ok;
 }
 
@@ -619,6 +623,7 @@ static bool own_prepend_check(void)
 		{ { OWN_AS_COUNT, 1, true }, true },  { { OWN_AS_UNLIMITED, 0, true }, true },
 		{ { OWN_AS_ORIGIN, 0, true }, true },
 	};
+	static const struct own_as_answer denied = { OWN_AS_ANSWER_DENIED };
 	struct path foreign, local;
 	const struct own_as_path of_foreign = { &foreign.aspath, true };
 	const struct own_as_path of_local = { &local.aspath, true };
@@ -628,15 +633,14 @@ static bool own_prepend_check(void)
 	by_hand_read(&foreign, "65100 65200 65300");
 	by_hand_read(&local, "65100 65200 65100");
 	for (i = 0; i < array_size(cases); i++) {
-		ok = ok && own_as_receipt(&of_foreign, &receiver, &cases[i].allowance,
-					  OWN_AS_GATE_PERMITS) == OWN_AS_ACCEPTED;
-		ok = ok &&
-		     (own_as_receipt(&of_local, &receiver, &cases[i].allowance,
-				     OWN_AS_GATE_PERMITS) == OWN_AS_ACCEPTED) == cases[i].local;
-		ok = ok && own_as_receipt(&of_foreign, &receiver, &cases[i].allowance,
-					  OWN_AS_GATE_DENIES) == OWN_AS_ACCEPTED;
-		ok = ok && own_as_receipt(&of_local, &receiver, &cases[i].allowance,
-					  OWN_AS_GATE_DENIES) == OWN_AS_REFUSED;
+		ok = ok && own_as_receipt(&of_foreign, &receiver, &cases[i].allowance, false,
+					  NULL) == OWN_AS_ACCEPTED;
+		ok = ok && (own_as_receipt(&of_local, &receiver, &cases[i].allowance, false,
+					   NULL) == OWN_AS_ACCEPTED) == cases[i].local;
+		ok = ok && own_as_receipt(&of_foreign, &receiver, &cases[i].allowance, true,
+					  &denied) == OWN_AS_ACCEPTED;
+		ok = ok && own_as_receipt(&of_local, &receiver, &cases[i].allowance, true,
+					  &denied) == OWN_AS_REFUSED;
 	}
 	return ok;
 }
@@ -722,13 +726,15 @@ static void kept_ask(const struct kept *kept, struct path *sent, const struct fr
 	const struct own_as_path stored = { &kept->path.aspath, mark_fault == MARK_OF_NOW
 									? now->as != 0
 									: kept->prepended };
-	size_t a;
-	int gate;
+	size_t a, i;
 
 	for (a = 0; a < array_size(allowances); a++)
-		for (gate = OWN_AS_GATE_UNASKED; gate <= OWN_AS_GATE_DENIES; gate++)
-			marks_wrong += own_as_receipt(&stored, &receiver, &allowances[a], gate) !=
-				       own_as_receipt(&of_sent, &receiver, &allowances[a], gate);
+		for (i = 0; i < array_size(policies); i++)
+			marks_wrong += own_as_receipt(&stored, &receiver, &allowances[a],
+						      policies[i].has_policy,
+						      &policies[i].answer) !=
+				       own_as_receipt(&of_sent, &receiver, &allowances[a],
+						      policies[i].has_policy, &policies[i].answer);
 }
 
 /* The route comes, the local-as changes under it, and a route comes again. */
@@ -834,8 +840,9 @@ static const struct own_as_receiver *router = &plain;
 
 static enum own_as_receipt node_receipt(const struct node *node, const struct own_as_path *path)
 {
-	return own_as_receipt(path, router, &node->setting.allowance,
-			      node->denies ? OWN_AS_GATE_DENIES : OWN_AS_GATE_PERMITS);
+	const struct own_as_answer denied = { OWN_AS_ANSWER_DENIED };
+
+	return own_as_receipt(path, router, &node->setting.allowance, node->denies, &denied);
 }
 
 /* What receipt says to the route when it comes. */
@@ -850,7 +857,7 @@ static enum own_as_receipt receipt_without(const struct own_as_path *path)
 {
 	static const struct own_as_allowance nothing = {};
 
-	return own_as_receipt(path, router, &nothing, OWN_AS_GATE_DENIES);
+	return own_as_receipt(path, router, &nothing, false, NULL);
 }
 
 static bool vrf_accepts(const struct node *node, unsigned int vrf)

@@ -6909,7 +6909,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	case OWN_AS_ACCEPTED:
 		break;
 	case OWN_AS_REFUSED:
-	case OWN_AS_ASK_GATE:
 		peer->stat_pfx_aspath_loop++;
 		reason = "as-path contains our own AS;";
 		goto filtered;

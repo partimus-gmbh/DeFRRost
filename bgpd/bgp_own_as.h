@@ -112,31 +112,22 @@ struct own_as_receiver {
 	as_t confed_id;
 };
 
-/* The policy that says for which routes the allowance is */
-enum own_as_gate {
-	/* there is one, and it has not run for this route */
-	OWN_AS_GATE_UNASKED,
-	/* or there is none */
-	OWN_AS_GATE_PERMITS,
-	OWN_AS_GATE_DENIES,
-};
-
 enum own_as_receipt {
 	OWN_AS_ACCEPTED,
 	OWN_AS_REFUSED,
 	OWN_AS_REFUSED_CONFED,
-	/* OWN_AS_GATE_UNASKED alone: its answer decides */
-	OWN_AS_ASK_GATE,
 };
 
 /*
  * The decision of a receipt about a path: of the one that arrives, and of one
- * that is stored when the setting it was accepted with is another now.
+ * that is stored when the setting it was accepted with is another now. setting is
+ * the neighbor's. has_policy: there is a policy beside it, which said answer of the
+ * route. Without one the answer is not read.
  */
 extern enum own_as_receipt own_as_receipt(const struct own_as_path *path,
 					  const struct own_as_receiver *receiver,
-					  const struct own_as_allowance *allowance,
-					  enum own_as_gate gate);
+					  const struct own_as_allowance *setting, bool has_policy,
+					  const struct own_as_answer *answer);
 
 /*
  * The same for attr as a route that peer sends to dest, with the setting it has
