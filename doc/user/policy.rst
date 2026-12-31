@@ -233,7 +233,8 @@ neighbor, an interface neighbor, a group or the ``neighbor-defaults`` below it, 
      - The same. A route that is not suppressed is not asked here.
    * - neighbor ``allow-own-as-policy``
      - ``allow-own-as`` holds for every route.
-     - A route with the own AS is refused, as without ``allow-own-as``.
+     - A route with the own AS is refused, as without ``allow-own-as``, and a VRF
+       refuses its own AS in the route.
    * - neighbor ``conditional-advertisement advertise-policy``
      - There is no conditional advertisement.
      - The condition does not concern the route, ``export-policy`` is asked.
@@ -975,6 +976,29 @@ one is refused::
    /configure policy policy-statement "LAB-OUT" entry "rest" action as-path exclude list "ENDS-IN-99"
    commit
 
+.. _policy-allow-own-as:
+
+How Often an Own AS May Be There
+--------------------------------
+
+``allow-own-as`` belongs to the ``allow-own-as-policy`` of a neighbor in BGP and is refused at
+every other place. It says for the routes of the entry how often an AS of this router may stand
+in the AS path, in the place of ``allow-own-as`` of the neighbor. It changes no route.
+
+``allow-own-as occurrences``
+   A number from 0 to 255, or ``unlimited``. It is needed.
+
+``allow-own-as only-consecutive``
+   With ``true`` the occurrences have to stand side by side.
+
+``allow-own-as as-number-list NAME``
+   For the ASes of the list alone. For the others the setting of the neighbor holds. A list
+   without an AS is for none.
+
+An entry that accepts with it decides like any other one. Where an entry goes on with
+``next-entry`` or ``next-policy``, the last ``allow-own-as`` of the entries that applied counts, and
+a policy that rejects in the end allows nothing. See ``allow-own-as-policy`` in :ref:`bgp`.
+
 .. _policy-evpn:
 
 EVPN Routes
@@ -1192,7 +1216,8 @@ Changes in BGP
 --------------
 
 ``allow-own-as-policy``, ``condition-policy``, ``suppress-policy`` and ``srv6-sid-export``
-only decide. They refuse every change. ``rib-policy`` takes ``metric set``, ``add`` and
+only decide. They refuse every change. ``allow-own-as-policy`` takes the action
+``allow-own-as``, which changes no route, and every other place refuses it. ``rib-policy`` takes ``metric set``, ``add`` and
 ``subtract``, ``tag``, ``next-hop`` with an address and ``next-hop ipv6-prefer-global``, and
 refuses all others. The rows below are about the other places.
 

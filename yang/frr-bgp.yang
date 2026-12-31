@@ -1111,11 +1111,13 @@ module frr-bgp {
       ordered-by user;
       max-elements 16;
       description
-        "allow-own-as holds for the routes that these policies accept. A
-         rejected route is refused, as without allow-own-as. Unset: all
-         routes. The policies only decide, what they change is thrown away.
-         The names are asked in order, and a route that none of them decides
-         is rejected.";
+        "What these policies say of a route decides how often an AS of this
+         router may stand in its path, at its receipt and in the VRFs that
+         import it. Rejected: not at all. Accepted: as allow-own-as says, or
+         as the action allow-own-as of the policy does. Unset: allow-own-as
+         holds for every route. The policies decide and change no route: a
+         commit refuses an entry with another change. The names are asked in
+         order, and a route that none of them decides is rejected.";
     }
   }
 
