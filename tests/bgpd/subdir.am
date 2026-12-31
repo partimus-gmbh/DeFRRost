@@ -2405,6 +2405,18 @@ nodist_tests_bgpd_test_bgp_told_back_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_told_back.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_told_back_states
+endif
+tests_bgpd_test_bgp_told_back_states_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_told_back_states_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_told_back_states_LDADD = $(ALL_TESTS_LDADD)
+tests_bgpd_test_bgp_told_back_states_SOURCES = \
+	tests/bgpd/test_bgp_told_back_states.c \
+	tests/bgpd/test_bgp_states.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_told_back_states.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_updgrp_move
 endif
 tests_bgpd_test_bgp_updgrp_move_CFLAGS = $(TESTS_CFLAGS)

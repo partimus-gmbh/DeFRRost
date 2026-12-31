@@ -282,6 +282,7 @@ noinst_HEADERS += \
 	bgpd/bgp_snmp_bgp4.h \
 	bgpd/bgp_snmp_bgp4v2.h \
 	bgpd/bgp_table.h \
+	bgpd/bgp_told_back.h \
 	bgpd/bgp_updgrp.h \
 	bgpd/bgp_updgrp_walk.h \
 	bgpd/bgp_vpn.h \

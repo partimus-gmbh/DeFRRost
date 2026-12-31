@@ -215,6 +215,7 @@ bgpd/bgp_select_wait.c
 bgpd/bgp_select_wait.h
 bgpd/bgp_session_hold.c
 bgpd/bgp_session_hold.h
+bgpd/bgp_told_back.h
 bgpd/bgp_updgrp_walk.c
 bgpd/bgp_updgrp_walk.h
 bgpd/bgp_vpn_cfg.c
@@ -700,6 +701,7 @@ tests/bgpd/test_bgp_states.h
 tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
 tests/bgpd/test_bgp_told_back.c
+tests/bgpd/test_bgp_told_back_states.c
 tests/bgpd/test_bgp_update_attr.c
 tests/bgpd/test_bgp_update_attr.h
 tests/bgpd/test_bgp_updgrp_move.c
