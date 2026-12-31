@@ -62,19 +62,31 @@ static inline bool pim_dm_why_output(enum pim_dm_why why)
 	return why >= PIM_DM_FLOOD;
 }
 
+/*
+ * The downstream states of RFC 3973 4.4.2: NoInfo without a Prune, PrunePending
+ * while it waits for the Join of another router of the LAN, then Pruned.
+ */
 struct pim_dm_if {
-	/* the end of the Prune that is in force, 0 for none */
+	/* the end of the wait, 0 for none: the interface is an output meanwhile */
+	int64_t pending_until;
+	/* the end of the Prune, 0 for none */
 	int64_t pruned_until;
 	/* what that Prune asked for, in milliseconds */
 	int64_t holdtime;
 	enum pim_dm_why why;
 };
 
+/* A Prune is in force: nobody took it back while it waited. */
+static inline bool pim_dm_if_pruned(const struct pim_dm_if *dif)
+{
+	return dif->pruned_until && !dif->pending_until;
+}
+
 /* The record. One that is not dense is all zero. Times are in milliseconds. */
 struct pim_dm_flow {
 	enum pim_dm_kind kind;
 
-	/* the RPF neighbor that the next three are about */
+	/* the RPF neighbor that the next four are about */
 	int iif;
 	pim_addr rpf;
 	enum pim_dm_told told;
@@ -82,6 +94,8 @@ struct pim_dm_flow {
 	int64_t told_until;
 	/* GRAFT: when it is sent again */
 	int64_t graft_again;
+	/* when a Join goes out against the Prune of another router, 0 for none */
+	int64_t join_at;
 
 	/* the next State Refresh of the router at the source, 0 for another one */
 	int64_t refresh_at;
@@ -100,6 +114,11 @@ struct pim_dm_if_facts {
 	bool member : 1;
 	/* another router won the Assert */
 	bool lost : 1;
+	/*
+	 * How long a Prune waits for the Join of another router, in milliseconds.
+	 * 0 when there is no other one.
+	 */
+	int64_t override;
 };
 
 /* What is there around the flow. It is read anew for each step. */
@@ -118,6 +137,8 @@ struct pim_dm_facts {
 	int64_t holdtime;
 	int64_t graft_period;
 	int64_t refresh_period;
+	/* and how long a Join waits for that of another router, a random time */
+	int64_t join_delay;
 
 	/* interfaces from here on are not there */
 	int n_ifs;
@@ -137,13 +158,18 @@ enum pim_dm_event_type {
 	PIM_DM_EV_GRAFT,
 	PIM_DM_EV_GRAFT_ACK,
 	PIM_DM_EV_REFRESH,
+	/* messages for another router that were seen on vif */
+	PIM_DM_EV_SEE_PRUNE,
+	PIM_DM_EV_SEE_JOIN,
 };
 
 struct pim_dm_event {
 	enum pim_dm_event_type type;
 	int vif;
 	pim_addr from;
-	/* PRUNE: its hold time in milliseconds */
+	/* SEE_PRUNE and SEE_JOIN: the router that it is for */
+	pim_addr to;
+	/* PRUNE and SEE_PRUNE: its hold time in milliseconds */
 	int64_t holdtime;
 	/* REFRESH: the Prune Indicator, and whether it has hops left to go on */
 	bool prune_indicator;
@@ -164,6 +190,8 @@ struct pim_dm_actions {
 	enum pim_dm_msg msg;
 	/* a State Refresh goes out of each interface that is not the RPF one */
 	bool refresh;
+	/* the wait of a Prune is over there: the routers of the LAN hear it again */
+	bool echo[PIM_DM_VIFS];
 	/* no packets, and no Prune in force, neither ours nor that of a neighbor */
 	bool forget;
 	/* when to look again, 0 for not at all */

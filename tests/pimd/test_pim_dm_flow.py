@@ -21,6 +21,10 @@ for case in (
     "no answer to the Prune Indicator is seen",
     "a member behind a Prune is seen",
     "a State Refresh of an unknown flow is seen",
+    "a Prune that does not wait for a Join is seen",
+    "no answer to the Prune of another router is seen",
+    "no word of the end of the wait is seen",
+    "a Join behind that of another router is seen",
 ):
     TestPimDmFlow.okfail(case)
 TestPimDmFlow.exit_cleanly()

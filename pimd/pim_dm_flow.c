@@ -45,6 +45,12 @@ static void tell_nothing(struct pim_dm_flow *flow)
 	flow->graft_again = 0;
 }
 
+/* It has no Prune against this router, or a Graft goes out against it. */
+static void no_join(struct pim_dm_flow *flow)
+{
+	flow->join_at = 0;
+}
+
 static void tell_prune(struct pim_dm_flow *flow, const struct pim_dm_facts *facts, int64_t now,
 		       struct pim_dm_actions *act)
 {
@@ -65,12 +71,14 @@ static void tell_graft(struct pim_dm_flow *flow, const struct pim_dm_facts *fact
 
 static void prune_ends(struct pim_dm_if *dif)
 {
+	dif->pending_until = 0;
 	dif->pruned_until = 0;
 	dif->holdtime = 0;
 }
 
 /*
- * What the time ended. A Graft without an answer ends too: a Prune that the
+ * What the time ended. A Prune that waited is in force from then on, and ends
+ * when its hold time is over since it arrived (4.4.2.2, "PPT Expires"). A Graft without an answer ends too: a Prune that the
  * neighbor still had is over by itself, and it floods again.
  */
 static void take_time(struct pim_dm_flow *flow, const struct pim_dm_facts *facts, int64_t now)
@@ -78,14 +86,31 @@ static void take_time(struct pim_dm_flow *flow, const struct pim_dm_facts *facts
 	if (flow->told != PIM_DM_TOLD_NOTHING && flow->told_until <= now)
 		tell_nothing(flow);
 
-	for (int i = 0; i < facts->n_ifs; i++)
-		if (flow->ifs[i].pruned_until && flow->ifs[i].pruned_until <= now)
-			prune_ends(&flow->ifs[i]);
+	for (int i = 0; i < facts->n_ifs; i++) {
+		struct pim_dm_if *dif = &flow->ifs[i];
+
+		if (dif->pending_until <= now)
+			dif->pending_until = 0;
+		if (dif->pruned_until && dif->pruned_until <= now)
+			prune_ends(dif);
+	}
 }
 
 static bool from_rpf_neighbor(const struct pim_dm_flow *flow, const struct pim_dm_event *ev)
 {
 	return ev->vif == flow->iif && !pim_addr_cmp(ev->from, flow->rpf);
+}
+
+/* A message of another router of the LAN for the same RPF neighbor. */
+static bool to_rpf_neighbor(const struct pim_dm_flow *flow, const struct pim_dm_event *ev)
+{
+	return ev->vif == flow->iif && !pim_addr_cmp(ev->to, flow->rpf);
+}
+
+static void join_later(struct pim_dm_flow *flow, const struct pim_dm_facts *facts, int64_t now)
+{
+	if (!flow->join_at)
+		flow->join_at = now + facts->join_delay;
 }
 
 /* What a message changes before the outputs are decided. */
@@ -102,7 +127,11 @@ static void take_event(struct pim_dm_flow *flow, const struct pim_dm_facts *fact
 	case PIM_DM_EV_PACKET:
 		break;
 	case PIM_DM_EV_PRUNE:
-		if (dif && ev->holdtime && now + ev->holdtime > dif->pruned_until) {
+		if (!dif || !ev->holdtime)
+			break;
+		if (!dif->pruned_until && facts->ifs[ev->vif].override)
+			dif->pending_until = now + facts->ifs[ev->vif].override;
+		if (now + ev->holdtime > dif->pruned_until) {
 			dif->pruned_until = now + ev->holdtime;
 			dif->holdtime = ev->holdtime;
 		}
@@ -118,12 +147,30 @@ static void take_event(struct pim_dm_flow *flow, const struct pim_dm_facts *fact
 			tell_nothing(flow);
 		break;
 	case PIM_DM_EV_REFRESH:
-		if (flow->told == PIM_DM_TOLD_NOTHING || !from_rpf_neighbor(flow, ev))
+		if (!from_rpf_neighbor(flow, ev))
 			break;
-		if (ev->prune_indicator)
-			flow->told_until = now + facts->holdtime;
-		else if (flow->told == PIM_DM_TOLD_GRAFT)
+		if (ev->prune_indicator) {
+			join_later(flow, facts, now);
+			if (flow->told != PIM_DM_TOLD_NOTHING)
+				flow->told_until = now + facts->holdtime;
+		} else if (flow->told == PIM_DM_TOLD_GRAFT) {
 			tell_nothing(flow);
+		}
+		break;
+	case PIM_DM_EV_SEE_PRUNE:
+		if (!to_rpf_neighbor(flow, ev))
+			break;
+		join_later(flow, facts, now);
+		/*
+		 * 4.4.1.2: the neighbor keeps the Prune that ends last. Its echo is
+		 * none of them, it says how long the neighbor itself would ask for.
+		 */
+		if (flow->told == PIM_DM_TOLD_PRUNE && pim_addr_cmp(ev->from, flow->rpf))
+			flow->told_until = MAX(flow->told_until, now + ev->holdtime);
+		break;
+	case PIM_DM_EV_SEE_JOIN:
+		if (to_rpf_neighbor(flow, ev))
+			no_join(flow);
 		break;
 	}
 }
@@ -142,7 +189,7 @@ static enum pim_dm_why decide_if(const struct pim_dm_flow *flow, const struct pi
 	if (f->join)
 		return f->lost ? PIM_DM_LOST : PIM_DM_JOIN;
 	if (f->flood) {
-		if (flow->ifs[vif].pruned_until)
+		if (pim_dm_if_pruned(&flow->ifs[vif]))
 			return PIM_DM_PRUNED;
 		return f->lost ? PIM_DM_LOST : PIM_DM_FLOOD;
 	}
@@ -180,6 +227,10 @@ static bool decide_outputs(struct pim_dm_flow *flow, const struct pim_dm_facts *
  * flow was dense, or that a State Refresh kept there. A packet that makes the
  * flow shows that it has none. One that is dense from now on, and whose packets
  * are for nobody, is pruned at once.
+ *
+ * A Join goes out while there is an output and the neighbor has a Prune, that of
+ * another router or one that a State Refresh tells of (4.4.1.1, "See Prune"). It
+ * waits a random time, and one that another router sends first is enough.
  */
 static void tell_neighbor(struct pim_dm_flow *flow, const struct pim_dm_facts *facts,
 			  const struct pim_dm_event *ev, int64_t now, bool had, bool has,
@@ -190,6 +241,7 @@ static void tell_neighbor(struct pim_dm_flow *flow, const struct pim_dm_facts *f
 
 	if (facts->connected || facts->iif == PIM_DM_NO_VIF) {
 		tell_nothing(flow);
+		no_join(flow);
 		return;
 	}
 
@@ -202,11 +254,17 @@ static void tell_neighbor(struct pim_dm_flow *flow, const struct pim_dm_facts *f
 		} else if (!had && !floods) {
 			flow->told_until = now + facts->holdtime;
 			tell_graft(flow, facts, now, act);
-		} else if (refresh && ev->prune_indicator) {
+		}
+		if (act->msg == PIM_DM_MSG_GRAFT) {
+			no_join(flow);
+		} else if (flow->join_at && flow->join_at <= now) {
+			no_join(flow);
 			act->msg = PIM_DM_MSG_JOIN;
 		}
 		return;
 	}
+
+	no_join(flow);
 
 	if (flow->told == PIM_DM_TOLD_PRUNE)
 		return;
@@ -241,7 +299,7 @@ static void decide_refresh(struct pim_dm_flow *flow, const struct pim_dm_facts *
 	for (int i = 0; i < facts->n_ifs; i++) {
 		struct pim_dm_if *dif = &flow->ifs[i];
 
-		if (dif->pruned_until && !facts->ifs[i].lost)
+		if (pim_dm_if_pruned(dif) && !facts->ifs[i].lost)
 			dif->pruned_until = MAX(dif->pruned_until, now + dif->holdtime);
 	}
 }
@@ -257,8 +315,11 @@ static int64_t next_look(const struct pim_dm_flow *flow, const struct pim_dm_fac
 {
 	int64_t next = earlier(flow->refresh_at, earlier(flow->told_until, flow->graft_again));
 
-	for (int i = 0; i < facts->n_ifs; i++)
+	next = earlier(next, flow->join_at);
+	for (int i = 0; i < facts->n_ifs; i++) {
+		next = earlier(next, flow->ifs[i].pending_until);
 		next = earlier(next, flow->ifs[i].pruned_until);
+	}
 	return next;
 }
 
@@ -291,11 +352,16 @@ void pim_dm_flow_step(struct pim_dm_flow *flow, const struct pim_dm_facts *facts
 
 	/* what went out before is no news for another neighbor */
 	had = !moved && pim_dm_flow_has_output(flow);
+	for (int i = 0; i < facts->n_ifs; i++)
+		act->echo[i] = flow->ifs[i].pending_until;
 	take_time(flow, facts, now);
 	take_event(flow, facts, ev, now);
 	has = decide_outputs(flow, facts, act);
 	tell_neighbor(flow, facts, ev, now, had, has, fresh, act);
 	decide_refresh(flow, facts, ev, now, act);
+	/* 4.4.2.2: a Join that got lost on the LAN is sent once more for it */
+	for (int i = 0; i < facts->n_ifs; i++)
+		act->echo[i] &= facts->ifs[i].override && pim_dm_if_pruned(&flow->ifs[i]);
 
 	act->next = next_look(flow, facts);
 	/*

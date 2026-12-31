@@ -120,6 +120,8 @@ static void read_interface(struct pim_upstream *up, struct interface *ifp,
 	f->lost = ch && pim_macro_ch_lost_assert(ch);
 	if (pim_ifp->pim_enable && pim_iface_grp_dm(pim_ifp, up->sg.grp)) {
 		f->flood = listcount(pim_ifp->pim_neighbor_list) > 0;
+		if (listcount(pim_ifp->pim_neighbor_list) > 1)
+			f->override = pim_if_jp_override_interval_msec(ifp);
 		f->member = pim_dm_has_member(ifp, &up->sg);
 	} else {
 		f->join = pim_upstream_evaluate_join_desired_interface(up, ch, chrpt, starch);
@@ -148,6 +150,7 @@ static void read_facts(struct pim_upstream *up, struct pim_dm_facts *facts)
 		facts->rpf = dense_rpf_addr(up);
 		facts->connected = pim_if_connected_to_source(rpf_ifp, up->sg.src);
 		facts->holdtime = pim_if_jp_hold(pim_ifp) * 1000;
+		facts->join_delay = pim_if_t_override_msec(rpf_ifp);
 	}
 
 	FOR_ALL_INTERFACES (up->pim->vrf, ifp) {
@@ -218,6 +221,24 @@ static bool set_outputs(struct pim_upstream *up)
 	return changed;
 }
 
+/*
+ * RFC 3973 4.4.2.2, PruneEcho: a Prune with this router as the upstream neighbor.
+ * One of the LAN whose Join got lost hears it and sends the Join again.
+ */
+static void send_echoes(struct pim_upstream *up, const struct pim_dm_actions *act)
+{
+	for (int vif = 0; vif < MAXVIFS; vif++) {
+		struct interface *ifp;
+		struct pim_interface *pim_ifp;
+
+		if (!act->echo[vif])
+			continue;
+		ifp = pim_if_find_by_vif_index(up->pim, vif);
+		pim_ifp = ifp->info;
+		send_to(ifp, pim_ifp->primary_address, up, PIM_DM_MSG_PRUNE);
+	}
+}
+
 static void on_look(struct event *t);
 
 static void flow_begins(struct pim_upstream *up)
@@ -277,6 +298,7 @@ static bool flow_step(struct pim_upstream *up, const struct pim_dm_event *ev,
 
 	if (act.msg != PIM_DM_MSG_NONE)
 		send_to(up->rpf.source_nexthop.interface, dense_rpf_addr(up), up, act.msg);
+	send_echoes(up, &act);
 	if (act.refresh && arrived)
 		pim_staterefresh_send(up, arrived->ttl, arrived->prune_now);
 	else if (act.refresh)
@@ -337,7 +359,7 @@ bool pim_dm_flow_forwards(const struct pim_upstream *up)
 
 bool pim_dm_flow_pruned(const struct pim_upstream *up, int vif)
 {
-	return vif >= 0 && vif < PIM_DM_VIFS && up->dense && up->dense->ifs[vif].pruned_until;
+	return vif >= 0 && vif < PIM_DM_VIFS && up->dense && pim_dm_if_pruned(&up->dense->ifs[vif]);
 }
 
 void pim_dm_group_look(struct pim_instance *pim, pim_addr group_addr)
@@ -419,7 +441,7 @@ static struct pim_upstream *message_flow(struct interface *ifp, pim_sgaddr *sg)
 }
 
 static void message_arrived(struct interface *ifp, pim_sgaddr *sg, enum pim_dm_event_type type,
-			    pim_addr from, int64_t holdtime)
+			    pim_addr from, pim_addr to, int64_t holdtime)
 {
 	struct pim_interface *pim_ifp = ifp->info;
 	struct pim_upstream *up = message_flow(ifp, sg);
@@ -427,6 +449,7 @@ static void message_arrived(struct interface *ifp, pim_sgaddr *sg, enum pim_dm_e
 		.type = type,
 		.vif = pim_ifp ? pim_ifp->mroute_vif_index : PIM_DM_NO_VIF,
 		.from = from,
+		.to = to,
 		.holdtime = holdtime,
 	};
 
@@ -441,27 +464,29 @@ void pim_dm_recv_graft(struct interface *ifp, pim_addr from, pim_sgaddr *sg)
 	if (!pim_ifp)
 		return;
 	++pim_ifp->pim_ifstat_graft_recv;
-	message_arrived(ifp, sg, PIM_DM_EV_GRAFT, from, 0);
+	message_arrived(ifp, sg, PIM_DM_EV_GRAFT, from, pim_ifp->primary_address, 0);
 }
 
 void pim_dm_recv_graft_ack(struct interface *ifp, pim_addr from, pim_sgaddr *sg)
 {
-	message_arrived(ifp, sg, PIM_DM_EV_GRAFT_ACK, from, 0);
+	message_arrived(ifp, sg, PIM_DM_EV_GRAFT_ACK, from, PIMADDR_ANY, 0);
 }
 
 /*
  * RFC 3973 4.4.2: one that names another router of the LAN as the upstream
- * neighbor is not for this one.
+ * neighbor is not for this one. It matters when that is the RPF neighbor, 4.4.1.
  */
 void pim_dm_recv_jp(struct interface *ifp, pim_addr from, pim_addr upstream, pim_sgaddr *sg,
 		    bool is_join, uint16_t holdtime)
 {
 	struct pim_interface *pim_ifp = ifp->info;
+	enum pim_dm_event_type type;
 
-	if (pim_addr_cmp(upstream, pim_ifp->primary_address))
-		return;
-	message_arrived(ifp, sg, is_join ? PIM_DM_EV_JOIN : PIM_DM_EV_PRUNE, from,
-			(int64_t)holdtime * 1000);
+	if (!pim_addr_cmp(upstream, pim_ifp->primary_address))
+		type = is_join ? PIM_DM_EV_JOIN : PIM_DM_EV_PRUNE;
+	else
+		type = is_join ? PIM_DM_EV_SEE_JOIN : PIM_DM_EV_SEE_PRUNE;
+	message_arrived(ifp, sg, type, from, upstream, (int64_t)holdtime * 1000);
 }
 
 void pim_dm_recv_refresh(struct interface *ifp, pim_addr from, pim_sgaddr *sg,
