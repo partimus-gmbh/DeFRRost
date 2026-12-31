@@ -92,6 +92,17 @@ configure)
 		rmsum /etc/frr/frr.conf   dac6f2af4fca9919ba40eb338885a5d1773195c8
 		rm /etc/frr/.pkg.frr.nointegrated
 	fi
+
+	# Asked while the daemons of the version before still run: the new ones
+	# do not start with a configuration of an old format.
+	if test -f /etc/frr/daemons && ! /usr/lib/frr/watchfrr.sh config_upgrade; then
+		cat >&2 <<EOF
+Then go on with the package and restart FRR:
+  dpkg --configure -a
+  systemctl restart frr
+EOF
+		exit 1
+	fi
 	;;
 esac
 

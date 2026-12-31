@@ -21,7 +21,7 @@
 #include "libfrr.h"
 #include "northbound.h"
 #include "printfrr.h"
-#include "version.h"
+#include "lib/version.h"
 #include "vty.h"
 
 /* clang-format off */

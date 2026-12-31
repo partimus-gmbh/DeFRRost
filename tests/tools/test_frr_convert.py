@@ -741,6 +741,19 @@ def test_the_installed_command(tmp_path):
     assert (tmp_path / "frr.conf").read_text() == made
 
 
+def test_the_working_directory_is_not_searched(tmp_path, monkeypatch):
+    """yanglint looks for modules where it is started, and in all that is below.
+    In / this has no end, and a package runs its scripts there."""
+    path = old_file(tmp_path)
+    where = tmp_path / "elsewhere"
+    (where / "below").mkdir(parents=True)
+    for name in ("frr-interface", "frr-vrf"):
+        (where / "below" / (name + "@2099-01-01.yang")).write_text("no module")
+    monkeypatch.chdir(where)
+    status, _, err = run(path)
+    assert status == 0, err
+
+
 def test_a_directory_without_yang_modules(tmp_path):
     path = old_file(tmp_path)
     before = everything(tmp_path)

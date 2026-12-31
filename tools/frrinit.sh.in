@@ -40,10 +40,11 @@ else
 	. "@e_sbindir@/frrcommon.sh"
 fi
 
-# a command that starts daemons fails on the profile before it stops any
+# a command that starts daemons fails on the profile and on a configuration
+# that cannot be loaded before it stops any
 case "$1" in
 start|restart|force-reload|reload)
-	profile_check || exit 1
+	profile_check && config_check || exit 1
 	;;
 esac
 
