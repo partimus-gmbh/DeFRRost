@@ -2611,11 +2611,6 @@ bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi)
 		 pi->extra->evpn->publisher.kind != BGP_EVPN_PUBLISHER_NONE);
 }
 
-/*
- * The end of the announcement of a labeled unicast or VPN route: the next hop is
- * the one that goes out, so it says which label is due. Without that label the
- * route is not sent.
- */
 /* What subgroup_announce_ask() found out beside its answer. The question itself has no effect. */
 struct announce_findings {
 	/* the word of it says why, where the label is what keeps the route here */
@@ -2629,6 +2624,11 @@ struct announce_findings {
 	bool policy_missing;
 };
 
+/*
+ * The end of the announcement of a labeled unicast or VPN route: the next hop is
+ * the one that goes out, so it says which label is due. Without that label the
+ * route is not sent.
+ */
 static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 					  struct update_subgroup *subgrp, const struct prefix *p,
 					  struct attr *attr, struct announce_findings *findings)
@@ -2637,7 +2637,6 @@ static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path
 	const afi_t afi = SUBGRP_AFI(subgrp);
 	const safi_t safi = SUBGRP_SAFI(subgrp);
 	mpls_label_t labels[BGP_MAX_LABELS] = {};
-	char pfxprint[PREFIX2STR_BUFFER];
 	uint8_t num_labels = 0;
 
 	if (bgp_label_is_foreign(pi, safi)) {
@@ -2672,9 +2671,13 @@ static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path
 		zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - %s",
 			   subgrp->update_group->id, subgrp->id, p,
 			   bgp_label_pair_word(findings->pair));
-	prefix2str(p, pfxprint, sizeof(pfxprint));
-	frrtrace(3, frr_bgp, upd_prefix_filtered_no_label, subgrp->update_group->id, subgrp->id,
-		 pfxprint);
+	if (frrtrace_enabled(frr_bgp, upd_prefix_filtered_no_label)) {
+		char pfxprint[PREFIX2STR_BUFFER] = { 0 };
+
+		prefix2str(p, pfxprint, sizeof(pfxprint));
+		frrtrace(3, frr_bgp, upd_prefix_filtered_no_label, subgrp->update_group->id,
+			 subgrp->id, pfxprint);
+	}
 	return false;
 }
 
