@@ -463,6 +463,76 @@ static void import_vrf_cases(void)
 	route_unlock_node(second);
 }
 
+/* A copy of a route that has left the table already */
+static struct route_node *copy_alone(struct zebra_vrf *zvrf, const char *text)
+{
+	static struct nhg_hash_entry nhe;
+	static struct route_entry re;
+	static rib_dest_t dest;
+	struct route_node *rn;
+	struct prefix p;
+
+	re = (struct route_entry){ .type = ZEBRA_ROUTE_TABLE, .instance = 10, .nhe = &nhe };
+	re_list_init(&dest.routes);
+	re_list_add_head(&dest.routes, &re);
+	str2prefix(text, &p);
+	rn = route_node_get(zvrf->table[AFI_IP][SAFI_UNICAST], &p);
+	rn->info = &dest;
+	return rn;
+}
+
+/*
+ * The default VRF imports table 10. It becomes the own table of another VRF, with the
+ * routes in it, and is one of none again
+ */
+static void import_owner_cases(void)
+{
+	const vrf_id_t vrf_id = zvrfs[1].vrf->vrf_id;
+	struct route_table *table = zebra_vrf_get_table_with_table_id(AFI_IP, SAFI_UNICAST,
+								      VRF_DEFAULT, 10);
+	struct rib_table_info *info = route_table_get_info(table);
+	struct route_node *first = table_route(table, "10.1.0.0/16", 1);
+	struct route_node *second = table_route(table, "10.2.0.0/16", 2);
+	struct route_entry *moves = rib_dest_from_rnode(first)->selected_fib;
+	struct route_entry *waits = rib_dest_from_rnode(second)->selected_fib;
+	struct route_node *copy;
+
+	counts_reset();
+	zebra_import_table(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, 10, 15, NULL, true);
+	/* the route is on its way to the kernel again, its copy is that of before */
+	UNSET_FLAG(waits->status, ROUTE_ENTRY_INSTALLED);
+
+	counts_reset();
+	zebra_redistribute_table_withdraw(table);
+	check("a table that gets an owner takes the copies of its routes back",
+	      strmatch(imported, "-10.1.0.0/16 u, -10.2.0.0/16 u"));
+	counts_reset();
+	info->zvrf = &zvrfs[1];
+	moves->vrf_id = waits->vrf_id = vrf_id;
+	zebra_redistribute_table_announce(table);
+	check("and the import of before takes none of the owner's", strmatch(imported, ""));
+
+	zebra_redistribute_table_withdraw(table);
+	info->zvrf = &zvrfs[0];
+	moves->vrf_id = waits->vrf_id = VRF_DEFAULT;
+	counts_reset();
+	zebra_redistribute_table_announce(table);
+	check("a table of none again gives its routes to the import",
+	      strmatch(imported, "-10.1.0.0/16 u, +10.1.0.0/16 u"));
+
+	copy = copy_alone(&zvrfs[0], "10.3.0.0/16");
+	counts_reset();
+	zebra_import_table(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, 10, 15, NULL, false);
+	check("the end of the import leaves no copy, also of a route that has gone",
+	      strmatch(imported, "-10.1.0.0/16 u, -10.2.0.0/16 u, -10.3.0.0/16 u"));
+	copy->info = NULL;
+	route_unlock_node(copy);
+	first->info = NULL;
+	second->info = NULL;
+	route_unlock_node(first);
+	route_unlock_node(second);
+}
+
 static void policy_delay_cases(void)
 {
 	struct zebra_vrf *zvrf = &zvrfs[0];
@@ -630,6 +700,7 @@ int main(int argc, char **argv)
 	policy_step_cases();
 	policy_import_cases();
 	import_vrf_cases();
+	import_owner_cases();
 	policy_delay_cases();
 	policy_ask_cases();
 	drain();
