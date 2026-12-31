@@ -145,6 +145,23 @@ static void bgp_nexthop_cache_reset(struct bgp_nexthop_cache_head *tree)
 	}
 }
 
+static void bgp_own_address_changed(struct bgp *bgp, const struct prefix *address, bool was);
+
+/* The address of a tunnel, as bgp_nexthop_is_own() is asked for it */
+static struct prefix bgp_tip_address(const struct ipaddr *tip)
+{
+	struct prefix address = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
+
+	if (IS_IPADDR_V4(tip)) {
+		address.family = AF_INET;
+		address.prefixlen = IPV4_MAX_BITLEN;
+		address.u.prefix4 = tip->ipaddr_v4;
+	} else {
+		address.u.prefix6 = tip->ipaddr_v6;
+	}
+	return address;
+}
+
 static void *bgp_tip_hash_alloc(void *p)
 {
 	const struct ipaddr *val = (const struct ipaddr *)p;
@@ -206,14 +223,19 @@ bool bgp_tip_add(struct bgp *bgp, struct ipaddr *tip)
 {
 	struct tip_addr tmp;
 	struct tip_addr *addr;
+	struct prefix address;
 	bool tip_added = false;
+	bool was;
 
 	tmp.addr = *tip;
 
 	addr = hash_lookup(bgp->tip_hash, &tmp);
 	if (!addr) {
+		address = bgp_tip_address(tip);
+		was = bgp_nexthop_is_own(bgp, &address, false);
 		addr = hash_get(bgp->tip_hash, &tmp, bgp_tip_hash_alloc);
 		tip_added = true;
+		bgp_own_address_changed(bgp, &address, was);
 	}
 
 	addr->refcnt++;
@@ -230,6 +252,8 @@ void bgp_tip_del(struct bgp *bgp, struct ipaddr *tip)
 {
 	struct tip_addr tmp;
 	struct tip_addr *addr;
+	struct prefix address;
+	bool was;
 
 	tmp.addr = *tip;
 
@@ -244,8 +268,11 @@ void bgp_tip_del(struct bgp *bgp, struct ipaddr *tip)
 		if (addr->dropped && !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			event_add_event(bm->master, bgp_evpn_own_address_gone, bgp, 0,
 					&bgp->t_tip_gone);
+		address = bgp_tip_address(tip);
+		was = bgp_nexthop_is_own(bgp, &address, false);
 		hash_release(bgp->tip_hash, addr);
 		XFREE(MTYPE_TIP_ADDR, addr);
+		bgp_own_address_changed(bgp, &address, was);
 	}
 }
 
@@ -255,11 +282,16 @@ struct bgp_addr_on {
 	char ifname[];
 };
 
-/* BGP own address structure */
+/* What this router knows of an address, its own or another router's */
 struct bgp_addr {
 	struct prefix p;
-	/* of struct bgp_addr_on, each once */
+	/* where it has it, of struct bgp_addr_on, each once. Empty: it is not its own. */
 	struct list *on;
+	/*
+	 * the families that went out, or were kept back, by the answer to whether it is
+	 * an own one, a bit each (bgp_address_asked())
+	 */
+	uint8_t asked;
 };
 
 static void show_address_entry(struct hash_bucket *bucket, void *args)
@@ -269,6 +301,10 @@ static void show_address_entry(struct hash_bucket *bucket, void *args)
 	struct bgp_addr_on *on;
 	struct listnode *node;
 	char str[INET6_ADDRSTRLEN] = {0};
+
+	/* an address of another router, which is asked for */
+	if (list_isempty(addr->on))
+		return;
 
 	vty_out(vty, "addr: %s, count: %d : ",
 		inet_ntop(addr->p.family, &(addr->p.u.prefix), str, INET6_ADDRSTRLEN),
@@ -304,6 +340,7 @@ static void *bgp_address_hash_alloc(void *p)
 
 	addr->on = list_new();
 	addr->on->del = bgp_address_on_free;
+	addr->asked = 0;
 
 	return addr;
 }
@@ -367,11 +404,136 @@ static struct bgp_addr_on *bgp_address_on_lookup(const struct bgp_addr *addr, co
 	return NULL;
 }
 
+static bool bgp_address_on_interface(const struct bgp *bgp, const struct prefix *address)
+{
+	struct bgp_addr key = { .p = *address };
+	const struct bgp_addr *addr = hash_lookup(bgp->address_hash, &key);
+
+	return addr && !list_isempty(addr->on);
+}
+
+/* The families whose routes go out with a label that hangs on the next hop, a bit each */
+static const struct {
+	afi_t afi;
+	safi_t safi;
+} bgp_labeled_families[] = {
+	{ AFI_IP, SAFI_LABELED_UNICAST },
+	{ AFI_IP6, SAFI_LABELED_UNICAST },
+	{ AFI_IP, SAFI_MPLS_VPN },
+	{ AFI_IP6, SAFI_MPLS_VPN },
+};
+
+/* The bit of the family that the routes of a table go out in, 0 for all others */
+static uint8_t bgp_labeled_family(afi_t afi, safi_t safi)
+{
+	if (safi == SAFI_UNICAST)
+		safi = SAFI_LABELED_UNICAST;
+	for (size_t i = 0; i < array_size(bgp_labeled_families); i++)
+		if (bgp_labeled_families[i].afi == afi && bgp_labeled_families[i].safi == safi)
+			return 1 << i;
+	return 0;
+}
+
+void bgp_address_asked(struct bgp *bgp, const struct prefix *address, afi_t afi, safi_t safi)
+{
+	struct bgp_addr key = { .p = *address };
+	struct bgp_addr *addr = hash_get(bgp->address_hash, &key, bgp_address_hash_alloc);
+
+	SET_FLAG(addr->asked, bgp_labeled_family(afi, safi));
+}
+
+/*
+ * The families of the routes whose next hop is address, from the entries that
+ * next-hop tracking has for it: one without a color and one for each color, each
+ * with the need for a connected route or without.
+ */
+static uint8_t bgp_next_hop_families(struct bgp *bgp, const struct prefix *address)
+{
+	struct bgp_nexthop_cache_head *tree =
+		&bgp->nexthop_cache_table[family2afi(address->family)];
+	struct bgp_nexthop_cache from = { .prefix = *address };
+	const struct bgp_nexthop_cache *bnc;
+	const struct bgp_path_info *path;
+	const struct bgp_table *table;
+	uint8_t families = 0;
+
+	while ((bnc = bgp_nexthop_cache_find_gteq(tree, &from))) {
+		if (bnc->srte_color != from.srte_color) {
+			from.srte_color = bnc->srte_color;
+			from.must_be_connected = false;
+			continue;
+		}
+		if (!bnc->is_evpn_gwip_nexthop && !bnc->ifindex_ipv6_ll &&
+		    bnc->must_be_connected == from.must_be_connected &&
+		    prefix_same(&bnc->prefix, address))
+			LIST_FOREACH (path, &bnc->paths, nh_thread) {
+				table = bgp_dest_table(path->net);
+				SET_FLAG(families, bgp_labeled_family(table->afi, table->safi));
+			}
+		if (!from.must_be_connected) {
+			from.must_be_connected = true;
+			continue;
+		}
+		if (from.srte_color == UINT32_MAX)
+			break;
+		from.srte_color++;
+		from.must_be_connected = false;
+	}
+	return families;
+}
+
+/* Ask the announcements of the families again: what changed goes out, and no more. */
+static void bgp_labeled_families_announce(struct bgp *bgp, uint8_t families)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	for (size_t i = 0; i < array_size(bgp_labeled_families); i++) {
+		if (!CHECK_FLAG(families, 1 << i))
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+			bgp_announce_route(peer, bgp_labeled_families[i].afi,
+					   bgp_labeled_families[i].safi, false);
+	}
+}
+
+/*
+ * The one place that every change of this router's addresses passes, of interfaces
+ * and of tunnels. was: address was one of this router before it. Where that is another
+ * now, the label beside this next hop is another, or the route goes out, or stays here.
+ *
+ * What is asked again are all routes of the families of which one went out, or was
+ * kept back, by this answer: with the address in no policy and as the next hop of no
+ * route, none. The walk notes the address again where it is still asked for.
+ */
+static void bgp_own_address_changed(struct bgp *bgp, const struct prefix *address, bool was)
+{
+	struct bgp_addr key = { .p = *address };
+	struct bgp_addr *addr;
+	uint8_t families;
+
+	addr = hash_lookup(bgp->address_hash, &key);
+	if (bgp_nexthop_is_own(bgp, address, false) != was) {
+		families = bgp_next_hop_families(bgp, address);
+		if (addr) {
+			SET_FLAG(families, addr->asked);
+			addr->asked = 0;
+		}
+		bgp_labeled_families_announce(bgp, families);
+	}
+	/* the entry ends with the last one that has a use for it */
+	if (addr && list_isempty(addr->on) && !addr->asked) {
+		hash_release(bgp->address_hash, addr);
+		bgp_address_hash_free(addr);
+	}
+}
+
 /* False: bgp has the address with this connected prefix on this interface already. */
 static bool bgp_address_add(struct bgp *bgp, const struct connected *ifc,
 			    const struct prefix *connected)
 {
 	struct bgp_addr key = bgp_address_key(ifc);
+	const bool was = bgp_nexthop_is_own(bgp, &key.p, false);
 	struct bgp_addr *addr = hash_get(bgp->address_hash, &key, bgp_address_hash_alloc);
 	size_t size = strlen(ifc->ifp->name) + 1;
 	struct bgp_addr_on *on;
@@ -383,6 +545,7 @@ static bool bgp_address_add(struct bgp *bgp, const struct connected *ifc,
 	prefix_copy(&on->connected, connected);
 	strlcpy(on->ifname, ifc->ifp->name, size);
 	listnode_add(addr->on, on);
+	bgp_own_address_changed(bgp, &key.p, was);
 	return true;
 }
 
@@ -403,10 +566,7 @@ static bool bgp_address_del(struct bgp *bgp, const struct connected *ifc,
 
 	listnode_delete(addr->on, on);
 	bgp_address_on_free(on);
-	if (addr->on->count == 0) {
-		hash_release(bgp->address_hash, addr);
-		bgp_address_hash_free(addr);
-	}
+	bgp_own_address_changed(bgp, &key.p, true);
 	return true;
 }
 
@@ -659,6 +819,20 @@ int bgp_connected_len(const struct bgp *bgp, const struct prefix *address)
 	return len;
 }
 
+/* The address of the bucket is on no interface any more: note it in the list. */
+static void bgp_address_off(struct hash_bucket *bucket, void *list)
+{
+	struct bgp_addr *addr = bucket->data;
+	struct prefix *address;
+
+	if (list_isempty(addr->on))
+		return;
+	list_delete_all_node(addr->on);
+	address = prefix_new();
+	prefix_copy(address, &addr->p);
+	listnode_add(list, address);
+}
+
 /*
  * zebra took bgp's VRF: bgp is on no link and has no address of its own any
  * more. The interfaces of the VRF may stay in it or go elsewhere, and zebra's
@@ -667,9 +841,14 @@ int bgp_connected_len(const struct bgp *bgp, const struct prefix *address)
  */
 void bgp_connected_drop(struct bgp *bgp)
 {
+	struct list *gone = list_new();
 	struct bgp_connected_ref *bc;
 	struct bgp_dest *dest;
+	struct prefix *address;
+	struct listnode *node;
 	afi_t afi;
+
+	gone->del = prefix_free_lists;
 
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		for (dest = bgp_table_top(bgp->connected_table[afi]); dest;
@@ -681,7 +860,10 @@ void bgp_connected_drop(struct bgp *bgp)
 		}
 	}
 
-	hash_clean(bgp->address_hash, bgp_address_hash_free);
+	hash_iterate(bgp->address_hash, bgp_address_off, gone);
+	for (ALL_LIST_ELEMENTS_RO(gone, node, address))
+		bgp_own_address_changed(bgp, address, true);
+	list_delete(&gone);
 }
 
 /*
@@ -709,11 +891,9 @@ static void bgp_connected_cleanup(struct route_table *table,
  */
 bool bgp_nexthop_is_own(struct bgp *bgp, const struct prefix *address, bool dropped)
 {
-	struct bgp_addr local = {};
 	struct tip_addr tunnel = {}, *tip;
 
-	prefix_copy(&local.p, address);
-	if (hash_lookup(bgp->address_hash, &local))
+	if (bgp_address_on_interface(bgp, address))
 		return true;
 	if (address->family != AF_INET || !hashcount(bgp->tip_hash))
 		return false;
@@ -794,10 +974,7 @@ bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type,
 
 bool bgp_hostroute_self(struct bgp *bgp, const struct prefix *p)
 {
-	struct bgp_addr tmp;
-
-	tmp.p = *p;
-	return hash_lookup(bgp->address_hash, &tmp) ? true : false;
+	return bgp_address_on_interface(bgp, p);
 }
 
 /*

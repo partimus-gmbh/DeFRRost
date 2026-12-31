@@ -38,6 +38,8 @@
 #include "bgpd/bgp_policy_ask.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_told_back.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_filter.h"
@@ -55,6 +57,13 @@
  * worry about its wrapping and about filling gaps. While at it, timestamp
  * the creation.
  */
+/* the walk of the table for a subgroup, as the shows say it */
+static const char *const walk_states[] = {
+	[BGP_WALK_NONE] = "none",
+	[BGP_WALK_WAIT] = "waiting",
+	[BGP_WALK_OPEN] = "running",
+};
+
 static void update_group_checkin(struct update_group *updgrp)
 {
 	updgrp->id = ++bm->updgrp_idspace;
@@ -140,7 +149,7 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	dst->af_flags[afi][safi] = src->af_flags[afi][safi];
 	dst->pmax_out[afi][safi] = src->pmax_out[afi][safi];
 	dst->receiver_asked[afi][safi] = src->receiver_asked[afi][safi];
-	dst->own_as[afi][safi].allowance = src->own_as[afi][safi].allowance;
+	dst->told_back[afi][safi] = src->told_back[afi][safi];
 	dst->max_packet_size = src->max_packet_size;
 	XFREE(MTYPE_BGP_PEER_HOST, dst->host);
 
@@ -293,12 +302,39 @@ static uint32_t updgrp_nexthop_encoding(const struct peer *peer, afi_t afi, safi
  */
 static bool updgrp_is_alone(const struct peer *peer, afi_t afi, safi_t safi)
 {
-	return !bgp_peer_told_back(peer, afi, safi) ||
+	return !peer->told_back[afi][safi] ||
 	       CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) ||
 	       CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN) ||
 	       peer->receiver_asked[afi][safi] ||
 	       (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) &&
 		CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV));
+}
+
+/*
+ * Whether the link of peer decides which routes it gets, so that the neighbors of a
+ * group have one link. An external neighbor without a setting for it gets the next hop
+ * of another router only where it is on that link too (RFC 4271, section 5.1.3).
+ *
+ * In unicast the next hop alone hangs on that, and it is filled in for each neighbor
+ * (bgp_next_hop_sent()). Beside the next hop of a VPN route stands a label of the
+ * router that it names: with this router in its place the route has another label, or is
+ * not sent (subgroup_announce_label_check()), and that is one answer for the group. In
+ * labeled unicast such a neighbor always gets this router and its label.
+ */
+static bool updgrp_link_decides(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return safi == SAFI_MPLS_VPN && peer->sort == BGP_PEER_EBGP &&
+	       !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_NEXTHOP_SELF |
+							      PEER_FLAG_FORCE_NEXTHOP_SELF |
+							      PEER_FLAG_NEXTHOP_UNCHANGED);
+}
+
+/* The link that the neighbors of peer's group have, NULL where it does not matter or is none. */
+static const struct prefix *updgrp_link(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	const struct prefix *link = &peer->nexthop.link;
+
+	return link->family && updgrp_link_decides(peer, afi, safi) ? link : NULL;
 }
 
 /* The texts of an update group's key, NULL for none. */
@@ -340,6 +376,9 @@ struct updgrp_key {
 		uint32_t evpn_nexthop_afi;
 		/* where a link-local next hop stays unchanged, else 0 */
 		struct in6_addr v6_global;
+		/* updgrp_link(), else 0: an IPv4 one has the first four octets */
+		struct in6_addr link;
+		uint8_t link_family, link_length;
 		uint8_t role;
 		bool role_set;
 		/* a group of bgpd and a logical one can have one name */
@@ -349,6 +388,8 @@ struct updgrp_key {
 		 * alone for another reason are asked without it.
 		 */
 		bool receiver_asked;
+		/* the same: what a group does with the routes of its neighbor is one answer */
+		bool told_back;
 	} numbers;
 	const char *texts[UPDGRP_TEXTS];
 	/* the site of origin by its octets: two encodings can have one text. NULL for none */
@@ -363,6 +404,7 @@ static void updgrp_key_read(struct updgrp_key *key, const struct update_group *u
 	const safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 	const struct bgp_filter *filter = &peer->filter[afi][safi];
 	const uint64_t af_flags = peer->af_flags[afi][safi];
+	const struct prefix *link = updgrp_link(peer, afi, safi);
 
 	memset(key, 0, sizeof(*key));
 	/* remote-as auto: the sort is that of the OPEN message, update_group_create() */
@@ -400,11 +442,17 @@ static void updgrp_key_read(struct updgrp_key *key, const struct update_group *u
 		key->numbers.evpn_nexthop_afi = bgp_evpn_self_nexthop_afi(peer);
 	if (afi == AFI_IP6 && CHECK_FLAG(af_flags, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED))
 		key->numbers.v6_global = peer->nexthop.v6_global;
+	if (link) {
+		key->numbers.link_family = link->family;
+		key->numbers.link_length = link->prefixlen;
+		memcpy(&key->numbers.link, &link->u.prefix, prefix_blen(link));
+	}
 	/* the sessions with one neighbor can have different roles */
 	key->numbers.role_set = !!CHECK_FLAG(peer->flags, PEER_FLAG_ROLE);
 	if (key->numbers.role_set)
 		key->numbers.role = peer->local_role;
 	key->numbers.receiver_asked = peer->receiver_asked[afi][safi];
+	key->numbers.told_back = peer->told_back[afi][safi];
 
 	key->numbers.logical_group = !peer->group && peer->membership;
 	key->texts[UPDGRP_GROUP] = peer_group_name(peer);
@@ -494,7 +542,7 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   updgrp_nexthop_encoding(peer, afi, safi));
 		zlog_debug("%pBP Update Group Hash: Lonesoul: %d told back: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
-			   bgp_peer_told_back(peer, afi, safi),
+			   peer->told_back[afi][safi],
 			   CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV),
 			   (intmax_t)CHECK_FLAG(peer->af_flags[afi][safi],
 						PEER_FLAG_MAX_PREFIX_OUT));
@@ -506,6 +554,8 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   afi == AFI_IP6 && (CHECK_FLAG(peer->af_flags[afi][safi],
 							 PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)),
 			   &peer->nexthop.v6_global);
+		zlog_debug("%pBP Update Group Hash: link: %pFX", peer,
+			   updgrp_link(peer, afi, safi));
 
 		zlog_debug("%pBP Update Group Hash key: %u", peer, key);
 	}
@@ -542,7 +592,21 @@ bool bgp_peer_told_back(const struct peer *peer, afi_t afi, safi_t safi)
 	 * can have the same: a withdrawn route would go to and fro for ever.
 	 */
 	return peer->sort == BGP_PEER_IBGP ||
-	       peer->own_as[afi][safi].allowance.kind != OWN_AS_UNLIMITED;
+	       bgp_peer_own_as(peer, afi, safi)->allowance.kind != OWN_AS_UNLIMITED;
+}
+
+void bgp_told_back_settle(struct peer *peer)
+{
+	struct peer_af *paf;
+	int afid;
+
+	AF_FOREACH (afid) {
+		paf = peer->peer_af_array[afid];
+		if (paf && PAF_SUBGRP(paf) &&
+		    bgp_told_back_due(peer->told_back[paf->afi][paf->safi], paf->told_back,
+				      bgp_peer_told_back(peer, paf->afi, paf->safi)))
+			bgp_peer_out_redo(peer, paf->afi, paf->safi, false);
+	}
 }
 
 static void peer_lonesoul_or_not(struct peer *peer, int set)
@@ -580,6 +644,7 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 	struct vty *vty;
 	struct update_subgroup *subgrp;
 	struct peer_af *paf;
+	const struct prefix *link;
 	struct bgp_filter *filter;
 	struct peer *peer = UPDGRP_PEER(updgrp);
 	int match = 0;
@@ -644,6 +709,14 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 	} else {
 		vty_out(vty, "Update-group %" PRIu64 ":\n", updgrp->id);
 		vty_out(vty, "  Created: %s", time_to_string(updgrp->uptime, timebuf));
+	}
+
+	link = updgrp_link(updgrp->conf, updgrp->afi, updgrp->safi);
+	if (link) {
+		if (ctx->uj)
+			json_object_string_addf(json_updgrp, "link", "%pFX", link);
+		else
+			vty_out(vty, "  Link: %pFX\n", link);
 	}
 
 	filter = &updgrp->conf->filter[updgrp->afi][updgrp->safi];
@@ -789,10 +862,9 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 					       json_pkt_info);
 			json_object_int_add(json_subgrp, "adjListCount",
 					    subgrp->adj_count);
-			json_object_boolean_add(
-				json_subgrp, "needsRefresh",
-				CHECK_FLAG(subgrp->flags,
-					   SUBGRP_FLAG_NEEDS_REFRESH));
+			json_object_boolean_add(json_subgrp, "needsRefresh", subgrp->walk.foreign);
+			json_object_string_add(json_subgrp, "tableWalk",
+					       walk_states[subgrp->walk.state]);
 		} else {
 			vty_out(vty, "    Join events: %u\n",
 				subgrp->join_events);
@@ -825,11 +897,8 @@ static int update_group_show_walkcb(struct update_group *updgrp, void *arg)
 			vty_out(vty, "    Advertise list: %s\n",
 				advertise_list_is_empty(subgrp) ? "empty"
 								: "not empty");
-			vty_out(vty, "    Flags: %s\n",
-				CHECK_FLAG(subgrp->flags,
-					   SUBGRP_FLAG_NEEDS_REFRESH)
-					? "R"
-					: "");
+			vty_out(vty, "    Flags: %s\n", subgrp->walk.foreign ? "R" : "");
+			vty_out(vty, "    Table walk: %s\n", walk_states[subgrp->walk.state]);
 			if (peer)
 				vty_out(vty, "    Max packet size: %d\n",
 					peer->max_packet_size);
@@ -1035,7 +1104,7 @@ static void update_subgroup_delete(struct update_subgroup *subgrp)
 		UPDGRP_INCR_STAT(subgrp->update_group, subgrps_deleted);
 
 	event_cancel(&subgrp->t_merge_check);
-	event_cancel(&subgrp->t_coalesce);
+	subgroup_walk_stop(subgrp);
 
 	bpacket_queue_cleanup(SUBGRP_PKTQ(subgrp));
 	subgroup_clear_table(subgrp);
@@ -1070,7 +1139,7 @@ void update_subgroup_inherit_info(struct update_subgroup *to,
 	 * The attr is interned, so increment its refcnt.
 	 */
 	if (from->default_originate_attr)
-		to->default_originate_attr = bgp_attr_intern(from->default_originate_attr);
+		to->default_originate_attr = bgp_attr_ref(from->default_originate_attr);
 }
 
 /*
@@ -1174,6 +1243,8 @@ static void update_subgroup_remove_peer_internal(struct update_subgroup *subgrp,
 
 /*
  * update_subgroup_remove_peer
+ *
+ * The session or the family of the peer ends, and with it what it is owed.
  */
 void update_subgroup_remove_peer(struct update_subgroup *subgrp,
 				 struct peer_af *paf)
@@ -1181,6 +1252,7 @@ void update_subgroup_remove_peer(struct update_subgroup *subgrp,
 	if (!subgrp || !paf)
 		return;
 
+	bgp_announce_route_end(paf);
 	update_subgroup_remove_peer_internal(subgrp, paf);
 
 	if (update_subgroup_check_delete(subgrp))
@@ -1223,10 +1295,10 @@ static struct update_subgroup *update_subgroup_find(struct update_group *updgrp,
 			continue;
 
 		/*
-		 * The version number is not meaningful on a subgroup that needs
-		 * a refresh.
+		 * The version number says nothing of a subgroup that was told
+		 * its routes in another update group.
 		 */
-		if (update_subgroup_needs_refresh(subgrp))
+		if (subgrp->walk.foreign)
 			continue;
 
 		break;
@@ -1243,6 +1315,7 @@ static struct update_subgroup *update_subgroup_find(struct update_group *updgrp,
  */
 static bool update_subgroup_ready_for_merge(struct update_subgroup *subgrp)
 {
+	struct peer_af *paf;
 
 	/*
 	 * Not ready if there are any encoded packets waiting to be written
@@ -1258,12 +1331,23 @@ static bool update_subgroup_ready_for_merge(struct update_subgroup *subgrp)
 		return false;
 
 	/*
-	 * Don't attempt to merge a subgroup that needs a refresh. For one,
-	 * we can't determine if the adj_out of such a group matches that of
-	 * another group.
+	 * Not while the table is owed to it, or before it was asked for again
+	 * behind a move: the versions say nothing then, the adj_out can be
+	 * another one than that of a subgroup of the same version.
 	 */
-	if (update_subgroup_needs_refresh(subgrp))
+	if (!bgp_walk_merges(&subgrp->walk))
 		return false;
+
+	/*
+	 * Nor while one of its peers is owed the table and the subgroup is not
+	 * asked for it yet: something that the announcements read has changed,
+	 * and a subgroup of the same version can have been told by it already.
+	 * The table is walked for a difference to the adj_out of the subgroup, so
+	 * a peer that came with another one would never be told.
+	 */
+	SUBGRP_FOREACH_PEER (subgrp, paf)
+		if (paf->owed.what != BGP_OWED_NOTHING)
+			return false;
 
 	return true;
 }
@@ -1548,8 +1632,7 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 		 */
 		aout_copy = bgp_adj_out_alloc(dest, aout->dest,
 					      aout->addpath_tx_id);
-		aout_copy->attr =
-			aout->attr ? bgp_attr_intern(aout->attr) : NULL;
+		aout_copy->attr = aout->attr ? bgp_attr_ref(aout->attr) : NULL;
 		/* the packed tuple whole, its labels too */
 		aout_copy->labels = bgp_labels_intern(aout->labels);
 
@@ -1587,13 +1670,12 @@ static bool update_subgroup_first_waiting(struct update_subgroup *subgrp,
 }
 
 /*
- * The destinations that source has not announced yet are announced to dest, which has
+ * The destinations that wait in the queue of source are announced to dest, which has
  * its neighbor already, as the walk of the table does it: with the policies, the
  * choice of additional paths and the limit of dest. Where source was asked to repeat
  * what was sent, dest repeats it.
  *
- * While source waits for the end of its coalesce time it has queued nothing, the
- * whole table is still to come: dest waits for its own.
+ * What source has not even queued is behind the walk that it owes: dest owes one too.
  */
 static void update_subgroup_take_announcements(struct update_subgroup *dest,
 					       struct update_subgroup *source)
@@ -1610,8 +1692,7 @@ static void update_subgroup_take_announcements(struct update_subgroup *dest,
 	}
 	UNSET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 
-	if (event_is_scheduled(source->t_coalesce))
-		subgroup_announce_all(dest);
+	subgroup_walk_split(dest, source);
 }
 
 /*
@@ -1703,10 +1784,9 @@ void update_subgroup_split_peer(struct peer_af *paf,
 		 * The state of the subgroup (adj_out, advs, packet queue etc)
 		 * is consistent internally, but may not be identical to other
 		 * subgroups in the new update group even if the version number
-		 * matches up. Make sure a full refresh is done before the
-		 * subgroup is merged with another.
+		 * matches up: the table is walked for it before it merges.
 		 */
-		update_subgroup_set_needs_refresh(subgrp, 1);
+		subgroup_walk_moved(subgrp);
 
 		SUBGRP_INCR_STAT(subgrp, updgrp_switch_events);
 		return;
@@ -1738,11 +1818,8 @@ void update_subgroup_split_peer(struct peer_af *paf,
 
 	SUBGRP_INCR_STAT(paf->subgroup, split_events);
 
-	/*
-	 * What was sent is not what the other subgroups of the update group
-	 * have sent: no merge before a refresh.
-	 */
-	update_subgroup_set_needs_refresh(subgrp, 1);
+	/* it has what the old one was told, up to this version */
+	subgrp->version = old_subgrp->version;
 
 	/*
 	 * Move the peer. The old subgroup has others left, and its queue until
@@ -1898,14 +1975,17 @@ void update_group_adjust_peer(struct peer_af *paf)
 		return;
 	}
 
+	old_subgrp = paf->subgroup;
+
 	/* the group has a copy: a policy that changes leaves the groups as they are found */
 	peer->receiver_asked[paf->afi][paf->safi] = policies_ask_receiver(peer, paf->afi,
 									  paf->safi);
+	bgp_told_back_grouped(&peer->told_back[paf->afi][paf->safi], &paf->told_back,
+			      bgp_peer_told_back(peer, paf->afi, paf->safi), !old_subgrp,
+			      bgp_session_held());
 	updgrp = update_group_find(paf);
 	if (!updgrp)
 		updgrp = update_group_create(paf);
-
-	old_subgrp = paf->subgroup;
 
 	if (old_subgrp) {
 		/*
@@ -1914,9 +1994,7 @@ void update_group_adjust_peer(struct peer_af *paf)
 		 */
 		if (peer_immediate_announce(peer, paf->afi, paf->safi)) {
 			update_subgroup_split_peer(paf, updgrp);
-			subgrp = paf->subgroup;
-			event_cancel(&subgrp->t_coalesce);
-			subgrp->v_coalesce = 0;
+			subgroup_walk_now(paf->subgroup);
 			return;
 		}
 
@@ -1942,8 +2020,7 @@ void update_group_adjust_peer(struct peer_af *paf)
 	 */
 	if (peer_immediate_announce(peer, paf->afi, paf->safi)) {
 		subgrp = update_subgroup_create(updgrp);
-		event_cancel(&subgrp->t_coalesce);
-		subgrp->v_coalesce = 0;
+		subgroup_walk_now(subgrp);
 	} else {
 		subgrp = update_subgroup_find(updgrp, paf);
 		if (!subgrp)
@@ -1965,8 +2042,8 @@ int update_group_adjust_soloness(struct peer *peer, int set)
 
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		peer_lonesoul_or_not(peer, set);
-		if (peer_established(peer->connection))
-			bgp_announce_route_all(peer);
+		if (!bgp_session_held())
+			bgp_told_back_settle(peer);
 	} else {
 		if (set)
 			peer_flag_set(peer, PEER_FLAG_LONESOUL);
@@ -1976,8 +2053,8 @@ int update_group_adjust_soloness(struct peer *peer, int set)
 		group = peer->group;
 		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
 			peer_lonesoul_or_not(peer, set);
-			if (peer_established(peer->connection))
-				bgp_announce_route_all(peer);
+			if (!bgp_session_held())
+				bgp_told_back_settle(peer);
 		}
 	}
 	return 0;
@@ -2051,20 +2128,20 @@ void update_group_refresh_default_originate_route_map(struct event *event)
  * Refreshes routes out to a peer_af immediately.
  *
  * If the combine parameter is true, then this function will try to
- * gather other peers in the subgroup for which a route announcement
- * is pending and efficiently announce routes to all of them.
+ * gather other peers in the subgroup that are owed the table too and
+ * efficiently announce routes to all of them, also to one that is held: it
+ * stays owed what it is owed, and asks for itself when it is no longer held.
  *
  * For now, the 'combine' option has an effect only if all peers in
- * the subgroup have a route announcement pending.
+ * the subgroup are owed the table.
  */
 void peer_af_announce_route(struct peer_af *paf, int combine)
 {
 	struct update_subgroup *subgrp;
 	struct peer_af *cur_paf;
 	int all_pending;
-	bool all_routes = paf->announce_all;
+	bool all_routes = bgp_announce_route_take(paf);
 
-	paf->announce_all = false;
 	subgrp = paf->subgroup;
 	all_pending = 0;
 
@@ -2084,7 +2161,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 			if (cur_paf == paf)
 				continue;
 
-			if (event_is_scheduled(cur_paf->t_announce_route))
+			if (cur_paf->owed.what != BGP_OWED_NOTHING)
 				continue;
 
 			all_pending = 0;
@@ -2107,21 +2184,20 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 		frrtrace(3, frr_bgp, upd_peer_af_announce_route, subgrp->update_group->id,
 			 subgrp->id, paf->peer->host);
 
-		subgroup_announce_route(paf->subgroup, all_routes);
+		subgroup_announce_route_now(paf->subgroup, all_routes);
 		return;
 	}
 
 	/*
 	 * We will announce routes the entire subgroup.
 	 *
-	 * First stop refresh timers on all the other peers.
+	 * It answers what all the other peers are owed, but for the held ones.
 	 */
 	SUBGRP_FOREACH_PEER (subgrp, cur_paf) {
 		if (cur_paf == paf)
 			continue;
 
-		all_routes |= cur_paf->announce_all;
-		bgp_stop_announce_route_timer(cur_paf);
+		all_routes |= bgp_announce_route_take(cur_paf);
 	}
 
 	if (bgp_debug_update(paf->peer, NULL, subgrp->update_group, 0))
@@ -2131,7 +2207,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 	frrtrace(4, frr_bgp, upd_peer_af_announce_route_combined, subgrp->update_group->id,
 		 subgrp->id, paf->peer->host, subgrp->peer_count);
 
-	subgroup_announce_route(subgrp, all_routes);
+	subgroup_announce_route_now(subgrp, all_routes);
 
 	SUBGRP_INCR_STAT_BY(subgrp, peer_refreshes_combined,
 			    subgrp->peer_count - 1);

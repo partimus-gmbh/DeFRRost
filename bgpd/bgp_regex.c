@@ -33,7 +33,7 @@ struct frregex *bgp_regcomp(const char *regstr)
 
 int bgp_regexec(struct frregex *regex, struct aspath *aspath)
 {
-	return regexec(&regex->real, aspath->str, 0, NULL, 0);
+	return regexec(&regex->real, aspath_print(aspath), 0, NULL, 0);
 }
 
 void bgp_regex_free(struct frregex *regex)

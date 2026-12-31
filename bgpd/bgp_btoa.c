@@ -90,7 +90,7 @@ static void attr_parse(struct stream *s, uint16_t len)
 			aspath = aspath_parse(s, length, 1,
 					      bgp_get_asnotation(NULL));
 			if (aspath) {
-				printf("ASPATH: %s\n", aspath->str);
+				printf("ASPATH: %s\n", aspath_print(aspath));
 				aspath_free(aspath);
 			} else {
 				printf("ASPATH: malformed\n");

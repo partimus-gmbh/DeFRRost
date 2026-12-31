@@ -544,6 +544,30 @@ void bgp_rib_key_free(struct bgp_rib_key *key)
 	prefix_flowspec_ptr_free(&key->p);
 }
 
+void bgp_rib_key_copy(struct bgp_rib_key *key, const struct bgp_rib_key *from)
+{
+	bgp_rib_key_free(key);
+	memset(key, 0, sizeof(*key));
+	if (!from->set)
+		return;
+	key->set = true;
+	key->rd = from->rd;
+	prefix_copy(&key->p, &from->p);
+}
+
+int bgp_rib_iter_cmp(const struct bgp_rib_iter *it, const struct bgp_rib_key *key)
+{
+	const struct bgp_table *table = it->rd_table ? it->rd_table : it->table;
+	int cmp;
+
+	if (it->rd_table) {
+		cmp = bgp_rd_cmp(&it->rd_table->rd, &key->rd);
+		if (cmp)
+			return cmp;
+	}
+	return route_table_order_cmp(table->route_table, bgp_dest_get_prefix(it->dest), &key->p);
+}
+
 /* The first destination of table that a walk going on from p in mode takes, locked. */
 static struct bgp_dest *bgp_rib_seek(struct bgp_table *table, const struct prefix *p,
 				     enum bgp_rib_resume mode)

@@ -185,7 +185,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	peer = from_peer->doppelganger;
 
 	if (!peer || !peer_is_config_node(peer))
-		return from_peer;
+		return peer_session_take(from_peer, from_peer) ? from_peer : NULL;
 
 	/*
 	 * from_peer is pointing at the non config node and
@@ -936,8 +936,7 @@ void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it)) {
 		bgp_path_walk_start_peer(&walk, dest, peer);
 		while ((pi = bgp_path_walk_next(&walk))) {
-			if (bgp_attr_get_community(pi->attr) &&
-			    community_include(bgp_attr_get_community(pi->attr), COMMUNITY_NO_LLGR))
+			if (bgp_path_no_llgr(pi))
 				continue;
 
 			if (bgp_attr_get_community(pi->attr) &&

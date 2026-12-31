@@ -51,6 +51,7 @@
 #include "tests/bgpd/test_bgp_policies.h"
 #include "tests/bgpd/test_bgp_policy_walks.h"
 #include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -804,7 +805,7 @@ static void neighbor(void)
 	paf = peer_af_find(peer, AFI_IP, SAFI_UNICAST);
 	update_group_adjust_peer(paf);
 	assert(subgroup());
-	event_cancel(&subgroup()->t_coalesce);
+	subgroup_walk_stop(subgroup());
 
 	assert(str2sockunion("192.0.2.3", &su) == 0);
 	second = peer_create(&su, NULL, bgp, 65000, AS_SPECIFIED, NULL, true, NULL,
@@ -850,12 +851,14 @@ int main(void)
 	aggregate_case();
 
 	subgroup_announce_route(subgroup(), false);
+	walks_end();
 	default_case(false, ACCEPTS, "a default route by the table, the policy accepts");
 	default_case(false, LATER_REJECT, "a default route by the table, the policy rejects");
 	default_case(true, ACCEPTS, "a default route without a condition, the policy accepts");
 	default_case(true, LATER_REJECT, "a default route without a condition, the policy rejects");
 
 	subgroup_announce_route(subgroup(), false);
+	walks_end();
 	show_advertised_case();
 	show_filtered_case("json", "a refused route is shown as it came, in short");
 	table_map_case(ACCEPTS, "a route installed through a policy that accepts");

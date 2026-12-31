@@ -50,6 +50,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
 #include "tests/bgpd/test_bgp_schema.h"
+#include "tests/bgpd/test_bgp_walks.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -205,7 +206,7 @@ static void neighbor_up(struct neighbor *n, uint32_t maximum)
 		peer_maximum_prefix_out_unset(n->peer, AFI_IP, SAFI_UNICAST);
 	update_group_adjust_peer(paf);
 	assert(subgroup(n));
-	event_cancel(&subgroup(n)->t_coalesce);
+	subgroup_walk_stop(subgroup(n));
 }
 
 static void path_step_do(enum path_step step, bool counted)
@@ -227,7 +228,8 @@ static void path_step_do(enum path_step step, bool counted)
 		selection(0, now);
 		break;
 	case P_AGAIN:
-		subgroup_announce_table(subgroup(n));
+		subgroup_announce_route(subgroup(n), false);
+		walks_end();
 		break;
 	case P_SEND:
 		send_queued();
@@ -315,7 +317,8 @@ static void max_step_do(enum max_step step)
 		selection(step - S_GO, NULL);
 	} else if (step == S_UP) {
 		neighbor_up(second, MAX_OUT);
-		subgroup_announce_table(subgroup(second));
+		subgroup_announce_route(subgroup(second), false);
+		walks_end();
 		due("a shared update group",
 		    subgroup(second)->update_group == subgroup(&neighbors[0])->update_group, false);
 	} else {

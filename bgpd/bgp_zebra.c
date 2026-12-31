@@ -1952,8 +1952,7 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 		const char *reason =
 			bgp_path_selection_reason2str(dest->reason);
 
-		strlcpy(bzo.aspath, info->attr->aspath->str,
-			sizeof(bzo.aspath));
+		strlcpy(bzo.aspath, aspath_print(info->attr->aspath), sizeof(bzo.aspath));
 
 		if (bgp_attr_exists(info->attr, BGP_ATTR_COMMUNITIES)) {
 			char *str =

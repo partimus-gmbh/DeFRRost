@@ -43,8 +43,6 @@ extern void __wrap_update_group_adjust_peer(struct peer_af *paf);
 extern void __real_update_group_adjust_peer(struct peer_af *paf);
 extern void __wrap_bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force);
 extern void __real_bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force);
-extern void __wrap_bgp_announce_route_all(struct peer *peer);
-extern void __real_bgp_announce_route_all(struct peer *peer);
 extern void __wrap_bgp_writes_on(struct peer_connection *connection);
 extern void __real_bgp_writes_on(struct peer_connection *connection);
 

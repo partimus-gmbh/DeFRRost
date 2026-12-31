@@ -122,6 +122,14 @@ void bgp_reads_off(struct peer_connection *connection)
 
 /*
  * Called from I/O pthread when a file descriptor has become ready for writing.
+ *
+ * Whoever has a message puts it into obuf under io_mtx and then calls
+ * bgp_writes_on(). t_write is empty from the time that the loop fetched this
+ * event, and the look at obuf comes after that: a message put in before the look
+ * is written here or seen as left, one put in after it finds t_write empty and
+ * schedules the next run. So the writer cancels nothing: what stands in t_write at
+ * its end is the wish of another thread. Behind a fatal error that is one more try
+ * on the dead socket, until bgp_stop() ends the writer and closes the socket.
  */
 static void bgp_process_writes(struct event *event)
 {
@@ -137,10 +145,6 @@ static void bgp_process_writes(struct event *event)
 
 	if (connection->fd < 0)
 		return;
-
-	/* Anticipate rescheduling */
-	event_add_write(fpt->master, bgp_process_writes, connection, connection->fd,
-			&connection->t_write);
 
 	frr_with_mutex (&connection->io_mtx) {
 		status = bgp_write(connection);
@@ -161,6 +165,10 @@ static void bgp_process_writes(struct event *event)
 		fatal = true;
 	}
 
+	if (reschedule)
+		event_add_write(fpt->master, bgp_process_writes, connection, connection->fd,
+				&connection->t_write);
+
 	if (resume && !fatal)
 		BGP_UPDATE_GROUP_TIMER_ON(&connection->t_generate_updgrp_packets,
 					  bgp_generate_updgrp_packets);
@@ -170,13 +178,9 @@ static void bgp_process_writes(struct event *event)
 	 * to update group packet generate which will allow more routes to be
 	 * sent in the update message
 	 */
-	if (!reschedule) {
-		event_cancel(&connection->t_write);
-
-		if (!fatal)
-			BGP_UPDATE_GROUP_TIMER_ON(&connection->t_generate_updgrp_packets,
-						  bgp_generate_updgrp_packets);
-	}
+	if (!reschedule && !fatal)
+		BGP_UPDATE_GROUP_TIMER_ON(&connection->t_generate_updgrp_packets,
+					  bgp_generate_updgrp_packets);
 }
 
 static int read_ibuf_work(struct peer_connection *connection)

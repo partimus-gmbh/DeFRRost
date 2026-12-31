@@ -59,6 +59,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_fsm.c \
 	bgpd/bgp_accept_decide.c \
 	bgpd/bgp_dial_pace.c \
+	bgpd/bgp_dual_as.c \
 	bgpd/bgp_gr_kept.c \
 	bgpd/bgp_gr_table.c \
 	bgpd/bgp_gr_words.c \
@@ -67,6 +68,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_io.c \
 	bgpd/bgp_keepalives.c \
 	bgpd/bgp_label.c \
+	bgpd/bgp_label_pair.c \
 	bgpd/bgp_labelpool.c \
 	bgpd/bgp_lcommunity.c \
 	bgpd/bgp_ls.c \
@@ -101,6 +103,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_updgrp.c \
 	bgpd/bgp_updgrp_adv.c \
 	bgpd/bgp_updgrp_packet.c \
+	bgpd/bgp_updgrp_walk.c \
 	bgpd/bgp_vpn.c \
 	bgpd/bgp_vty.c \
 	bgpd/bgp_zebra.c \
@@ -218,6 +221,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_private.h \
 	bgpd/bgp_evpn_type5.h \
 	bgpd/bgp_evpn_vty.h \
+	bgpd/bgp_family_slot.h \
 	bgpd/bgp_filter.h \
 	bgpd/bgp_flowspec.h \
 	bgpd/bgp_flowspec_private.h \
@@ -225,6 +229,7 @@ noinst_HEADERS += \
 	bgpd/bgp_fsm.h \
 	bgpd/bgp_accept_decide.h \
 	bgpd/bgp_dial_pace.h \
+	bgpd/bgp_dual_as.h \
 	bgpd/bgp_gr_kept.h \
 	bgpd/bgp_gr_table.h \
 	bgpd/bgp_gr_words.h \
@@ -232,6 +237,7 @@ noinst_HEADERS += \
 	bgpd/bgp_io.h \
 	bgpd/bgp_keepalives.h \
 	bgpd/bgp_label.h \
+	bgpd/bgp_label_pair.h \
 	bgpd/bgp_labelpool.h \
 	bgpd/bgp_lcommunity.h \
 	bgpd/bgp_ls.h \
@@ -278,7 +284,9 @@ noinst_HEADERS += \
 	bgpd/bgp_snmp_bgp4.h \
 	bgpd/bgp_snmp_bgp4v2.h \
 	bgpd/bgp_table.h \
+	bgpd/bgp_told_back.h \
 	bgpd/bgp_updgrp.h \
+	bgpd/bgp_updgrp_walk.h \
 	bgpd/bgp_vpn.h \
 	bgpd/bgp_vty.h \
 	bgpd/bgp_zebra.h \

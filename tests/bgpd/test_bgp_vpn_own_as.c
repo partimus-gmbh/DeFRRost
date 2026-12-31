@@ -95,6 +95,8 @@ static struct sender {
 	const char *rd;
 	/* the local-as of the neighbor, NULL: none */
 	const char *local_as;
+	/* the AS that receipt has put in front of its stored paths, NULL: none */
+	const char *in_front;
 	afi_t afi;
 	safi_t safi;
 	/* the family of the VRFs that import the routes */
@@ -106,12 +108,12 @@ static struct sender {
 	bool there[PATHS];
 	bool judged[PATHS];
 } senders[] = {
-	{ "192.0.2.2", "65001", "65002:2", NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
-	{ "192.0.2.3", "65001", "65002:3", NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
-	{ "192.0.2.9", "65020", "65001:7", NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
-	{ "192.0.2.4", "65001", "65001:5", NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
-	{ "192.0.2.5", "65001", "65002:6", NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP6 },
-	{ "192.0.2.6", "65001", "65002:7", NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP },
+	{ "192.0.2.2", "65001", "65002:2", NULL, NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
+	{ "192.0.2.3", "65001", "65002:3", NULL, NULL, AFI_IP, SAFI_MPLS_VPN, AFI_IP },
+	{ "192.0.2.9", "65020", "65001:7", NULL, NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
+	{ "192.0.2.4", "65001", "65001:5", NULL, NULL, AFI_IP, SAFI_UNICAST, AFI_IP },
+	{ "192.0.2.5", "65001", "65002:6", NULL, NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP6 },
+	{ "192.0.2.6", "65001", "65002:7", NULL, NULL, AFI_L2VPN, SAFI_EVPN, AFI_IP },
 };
 #define SENDERS array_size(senders)
 /* the one of RED, and the one of vrf default in unicast */
@@ -189,8 +191,6 @@ static enum fault fault;
 
 /* the setting in front of the write */
 static struct own_as_allowance allowance_before;
-/* a neighbor sends a route, and receipt asks for it */
-static bool sending;
 
 void __wrap_vpn_leak_allowance_changed(struct peer *peer, afi_t afi, safi_t safi)
 {
@@ -216,29 +216,27 @@ void __wrap_own_as_setting_changed(struct own_as_setting *setting, struct own_as
 		__real_own_as_setting_changed(setting, versions);
 }
 
-enum own_as_receipt __wrap_bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi,
-					      struct bgp_dest *dest, struct attr *attr,
-					      struct bgp_labels *labels)
+enum own_as_receipt __wrap_bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi_t safi,
+						     const struct bgp_path_info *received)
 {
-	if (!sending && fault == IMPORT_ASKS_THE_VRF_ALONE)
+	if (fault == IMPORT_ASKS_THE_VRF_ALONE)
 		return OWN_AS_ACCEPTED;
-	return __real_bgp_own_as_receipt(peer, afi, safi, dest, attr, labels);
+	return __real_bgp_own_as_stored_receipt(peer, afi, safi, received);
 }
 
 bool __wrap_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					const struct attr *attr, uint32_t version)
+					const struct bgp_path_info *received)
 {
 	return fault != DUPLICATE_LEFT_ALONE &&
-	       __real_bgp_own_as_may_be_held_back(peer, afi, safi, attr, version);
+	       __real_bgp_own_as_may_be_held_back(peer, afi, safi, received);
 }
 
 enum own_as_ask __wrap_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-					      struct bgp_dest *dest, struct attr *attr,
-					      struct bgp_labels *labels, uint32_t version)
+					      const struct bgp_path_info *received)
 {
 	if (fault == WALK_ASKS_THE_VRFS_ALONE)
 		return OWN_AS_ASK_IN_PATH;
-	return __real_bgp_own_as_change_asks(peer, afi, safi, dest, attr, labels, version);
+	return __real_bgp_own_as_change_asks(peer, afi, safi, received);
 }
 
 static void check(bool ok, const char *what)
@@ -521,11 +519,9 @@ static void send_route(size_t s, size_t path)
 	}
 	bgp_attr_section_begin(&section, &attr);
 	label_of(s, &label);
-	sending = true;
 	bgp_update(from->peer, &prefix, 0, &attr, from->afi, from->safi, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn ? 1 : 0, 0, NULL,
 		   NULL);
-	sending = false;
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 
@@ -619,7 +615,8 @@ static bool receipt_accepts(size_t s, size_t path)
 
 /*
  * What a VRF says: it does not know what the route-map permits, and takes no
- * origin then. In EVPN nothing is allowed but for the AS that receives.
+ * origin then. In EVPN nothing is allowed but for the AS that receives. It reads
+ * the path as it is stored.
  */
 static bool importer_accepts(enum importer to, size_t s, size_t path)
 {
@@ -628,10 +625,12 @@ static bool importer_accepts(enum importer to, size_t s, size_t path)
 	bool unknown = setting->gate && setting->allowance.kind == OWN_AS_ORIGIN;
 	const char *as = importers[to].as;
 	bool foreign = senders[s].safi == SAFI_EVPN && !strmatch(as, senders[s].as);
-	char text[100];
+	char text[100], stored[120];
 
 	path_text(text, sizeof(text), s, path);
-	return text_accepted(text, as, unknown || foreign ? &nothing : &setting->allowance);
+	snprintfrr(stored, sizeof(stored), "%s %s", senders[s].in_front ? senders[s].in_front : "",
+		   text);
+	return text_accepted(stored, as, unknown || foreign ? &nothing : &setting->allowance);
 }
 
 static bool is_imported(enum importer to, size_t s, size_t path)
@@ -1204,6 +1203,157 @@ static void local_as_case(void)
 	end_case("the local-as of an EVPN neighbor");
 }
 
+static void expect_quiet(size_t s, const char *when)
+{
+	wrong = 0;
+	expect_all(when);
+	check_of(!wrong, s, when);
+}
+
+/* The neighbor s has a local-as from now on, NULL: none. Its routes stay as they are. */
+static void local_as_commit(size_t s, const char *as)
+{
+	static char leaves[64];
+
+	*leaves = '\0';
+	if (as)
+		snprintfrr(leaves, sizeof(leaves), "\"local-as\":{\"as-number\":%s},", as);
+	more_of[s] = leaves;
+	tree_apply();
+	senders[s].local_as = as;
+	memset(senders[s].judged, 0, sizeof(senders[s].judged));
+}
+
+/*
+ * The local-as stands in front of the stored paths. The neighbor has not sent it,
+ * so no setting is about it: a change is answered for a stored path as for the
+ * same path when it comes again. FAR reads what is stored, and 65030 is its AS.
+ */
+static void prepended_case(void)
+{
+	static const char *const numbers[] = { "65040", "65030" };
+	size_t s, number, from, to;
+
+	for (s = 0; s < SENDERS; s++)
+		for (number = 0; number < array_size(numbers); number++) {
+			restart();
+			local_as_commit(s, numbers[number]);
+			senders[s].in_front = numbers[number];
+			for (from = 0; from < IN_MATRIX; from++)
+				for (to = 0; to < IN_MATRIX; to++) {
+					setting_write(s, from);
+					send_all(s);
+					run_queues();
+					expect_quiet(s, "routes with a local-as in front");
+					setting_write(s, to);
+					run_queues();
+					expect_quiet(s, "they are under another setting");
+				}
+			local_as_commit(s, NULL);
+			send_all(s);
+			senders[s].in_front = NULL;
+			run_queues();
+			setting_write(s, 0);
+			run_queues();
+		}
+	end_case("a local-as in front of the stored paths");
+}
+
+/*
+ * The local-as comes, is another one and goes, while the routes stay, as with a
+ * neighbor that is away: what stands in front of a path is what receipt has put
+ * there, not what it would put there now.
+ */
+static void prepended_before_case(void)
+{
+	static const struct {
+		const char *then;
+		const char *now;
+	} of[] = {
+		{ NULL, "65040" }, { "65040", NULL }, { "65040", "65030" }, { "65010", "65040" }
+	};
+	size_t s, i, to;
+
+	for (s = 0; s < SENDERS; s++)
+		for (i = 0; i < array_size(of); i++) {
+			restart();
+			local_as_commit(s, of[i].then);
+			setting_write(s, 3);
+			send_all(s);
+			senders[s].in_front = of[i].then;
+			run_queues();
+			local_as_commit(s, of[i].now);
+			for (to = 0; to < IN_MATRIX; to++) {
+				setting_write(s, (to + 4) % IN_MATRIX);
+				run_queues();
+				expect_quiet(s, "another local-as and another setting");
+			}
+			send_all(s);
+			senders[s].in_front = of[i].now;
+			run_queues();
+			expect_quiet(s, "the routes come again");
+			local_as_commit(s, NULL);
+			setting_write(s, 0);
+			send_all(s);
+			senders[s].in_front = NULL;
+			run_queues();
+		}
+	end_case("another local-as over stored paths");
+}
+
+/* a policy beside the setting that accepts all and writes down the path it saw */
+static char saw[100];
+
+static bool saw_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	const struct bgp_policy_object *obj = object;
+
+	strlcpy(saw, aspath_print(obj->path.attr->aspath), sizeof(saw));
+	return true;
+}
+
+static const struct policy_condition_type saw_type = {
+	.name = "saw",
+	.holds = saw_holds,
+	.value_free = asked_free,
+};
+
+/* The policy beside the setting sees what the neighbor sent, of a stored path too. */
+static void gate_case(void)
+{
+	static const struct own_as_allowance two = { OWN_AS_COUNT, 2 }, three = { OWN_AS_COUNT, 3 };
+	struct policy_builder *builder = policy_builder_new();
+	static uint32_t nothing;
+	char text[100];
+	size_t s;
+
+	policy_builder_entry(builder, "10", POLICY_ACCEPT);
+	policy_builder_condition(builder, &saw_type, &nothing);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, "SAW"),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+	for (s = 0; s < SENDERS; s++) {
+		restart();
+		local_as_commit(s, "65040");
+		path_text(text, sizeof(text), s, 4);
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       &two, "SAW");
+		*saw = '\0';
+		send_route(s, 4);
+		check_of(strmatch(saw, text), s, "the policy sees the path that comes");
+		run_queues();
+		*saw = '\0';
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       &three, "SAW");
+		check_of(strmatch(saw, text), s, "and of the stored one what came");
+		local_as_commit(s, NULL);
+		bgp_neighbor_af_allowas_in_unset(senders[s].peer, senders[s].afi, senders[s].safi);
+		send_all(s);
+		run_queues();
+	}
+	end_case("the policy beside the setting and a local-as");
+}
+
 /* A neighbor is taken away and made again, with another setting: another neighbor. */
 static void again_case(void)
 {
@@ -1357,6 +1507,9 @@ int main(void)
 	labeled_case();
 	other_families_case();
 	local_as_case();
+	prepended_case();
+	prepended_before_case();
+	gate_case();
 	again_case();
 	duplicate_case();
 

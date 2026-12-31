@@ -6,6 +6,8 @@
 #ifndef _BGP_LABEL_H
 #define _BGP_LABEL_H
 
+#include "bgpd/bgp_label_pair.h"
+
 #define BGP_LABEL_BYTES 3
 #define BGP_PREVENT_VRF_2_VRF_LEAK 0xFFFFFFFE
 
@@ -47,9 +49,20 @@ extern void bgp_label_fec_reconnected(void);
 extern void bgp_reg_dereg_for_label(struct bgp_dest *dest,
 				    struct bgp_path_info *pi, bool reg);
 extern int bgp_parse_fec_update(void);
-extern void bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
-			  afi_t afi, safi_t safi, const struct attr *attr, mpls_label_t *labels,
-			  uint8_t *num_labels);
+/* pi, of a labeled unicast or VPN table, has a label that another router gave out. */
+extern bool bgp_label_is_foreign(const struct bgp_path_info *pi, safi_t safi);
+/* pi goes out in another way where its next hop is this router than where it is not. */
+extern bool bgp_label_hangs_on_next_hop(const struct bgp_dest *dest, struct bgp_path_info *pi,
+					safi_t safi);
+/*
+ * The labels, at most BGP_MAX_LABELS, that pi of dest goes to `to` with beside the
+ * next hop of attr, in labeled unicast or VPN. None where the answer is that the
+ * route is not sent.
+ */
+extern enum bgp_label_pair bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi,
+					 struct peer *to, afi_t afi, safi_t safi,
+					 const struct attr *attr, mpls_label_t *labels,
+					 uint8_t *num_labels);
 
 extern int bgp_nlri_parse_label(struct peer *peer, struct attr *attr,
 				struct bgp_nlri *packet);

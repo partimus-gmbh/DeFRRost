@@ -394,8 +394,10 @@ Conditions
      - This is the state that the extended community of :rfc:`8097` has.
    * - ``aspa direction upstream`` or ``downstream`` with ``aspa state`` ``valid``,
        ``invalid`` or ``unknown``
-     - This is the result of the ASPA check of the AS path. Upstream is a path from a
-       customer or a peer, downstream one from a provider. Both leaves are needed.
+     - This is the result of the ASPA check of the AS path, as the neighbor sent it and
+       earlier entries changed it: a ``local-as`` toward the neighbor is not in it.
+       Upstream is a path from a customer or a peer, downstream one from a provider. Both
+       leaves are needed.
    * - ``vpn-dataplane mpls``, ``srv6``, ``vxlan``
      - The packets of the route are carried this way.
    * - ``evpn ...``
@@ -771,7 +773,7 @@ or the addresses.
    For labeled unicast, VPN and EVPN routes. The next hop becomes this address, and the
    label or VNI stays the one that the old next hop gave out. Packets arrive only where the
    new next hop knows that label. All other words for an address are refused for these
-   routes for this reason.
+   routes for this reason. For an address of this router see :ref:`bgp-vpn-pass-on`.
 
 ``vpn-export-next-hop IP``
    In the ``export-policy`` of a VRF's ``vpn-leaking``: the next hop that neighbors are

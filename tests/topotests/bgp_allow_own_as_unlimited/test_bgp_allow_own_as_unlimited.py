@@ -14,6 +14,7 @@ r4 has a prefix of each unicast family in vrf default, and one of each in WHITE,
 which sends them by VPN and by EVPN. What r1 tells r2 is seen at r2: a router
 refuses an EVPN route with its own next hop, so r4 would not show it. r1 has the same settings for both neighbors, in
 one group, so that they share an update group where nothing keeps them apart.
+r1 and r2 leave the next hop of a VPN route as it is: they have no label for it.
 Every test sets allow-own-as of all neighbors itself, none depends on another.
 """
 

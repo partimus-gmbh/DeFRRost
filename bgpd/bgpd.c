@@ -55,6 +55,7 @@
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_dual_as.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_evpn.h"
@@ -98,6 +99,7 @@
 #include "bgpd/bgp_policy_render.h"
 #include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_told_back.h"
 
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
 DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
@@ -897,27 +899,57 @@ bool peer_remote_as_learn(struct peer *peer, as_t as)
 	return follows;
 }
 
+static struct bgp_dual_as peer_dual_as(const struct peer *peer)
+{
+	return (struct bgp_dual_as){
+		.configured = peer->change_local_as_cfg,
+		.instance = peer->bgp->as,
+		.in_use = peer->change_local_as,
+	};
+}
+
 bool peer_session_take(struct peer *peer, const struct peer *from_peer)
 {
+	const struct bgp_dual_as dual = peer_dual_as(peer);
 	as_t local = peer->change_local_as;
 
-	/* a local-as configured since the accept stays */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS) &&
-	    peer->change_local_as_cfg == from_peer->change_local_as_cfg)
-		local = from_peer->change_local_as;
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS))
+		local = bgp_dual_as_session(&dual, peer->connection->open_local_as);
+	/* its own connection wrote the rest at its OPEN */
+	if (from_peer == peer && local == peer->change_local_as)
+		return true;
 	peer_taught_write(peer, from_peer->as, local);
+	if (from_peer == peer)
+		bgp_peer_nht_request(peer);
 	return peer_socket_ttl_follow(peer);
 }
 
-void peer_local_as_refused(struct peer *peer)
+void peer_local_as_refused(struct peer_connection *connection)
 {
+	struct peer *refused = connection->peer, *peer = refused;
+	struct bgp_dual_as dual;
+	as_t local;
+
+	/* the peer of an accepted connection goes with it: the next OPEN is the neighbor's */
+	if (!peer_is_config_node(refused) && refused->doppelganger)
+		peer = refused->doppelganger;
 	if (!CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS))
 		return;
-	peer_taught_write(peer, peer->as,
-			  peer->change_local_as != peer->bgp->as ? peer->bgp->as
-								 : peer->change_local_as_cfg);
+
+	dual = peer_dual_as(peer);
+	local = bgp_dual_as_refused(&dual, connection->open_local_as,
+				    peer_established(peer->connection));
+	if (local != peer->change_local_as) {
+		peer_taught_write(peer, peer->as, local);
+		if (peer != refused) {
+			(void)peer_socket_ttl_follow(peer);
+			/* an idle one asks at its next start */
+			if (peer->connection->status != Idle)
+				bgp_peer_nht_request(peer);
+		}
+	}
 	/* one its OPEN queued just before is the next start's as well */
-	event_cancel(&peer->t_nht_request);
+	event_cancel(&refused->t_nht_request);
 }
 
 bool peer_remote_as_outside(struct peer *peer, as_t as)
@@ -1265,7 +1297,6 @@ int peer_af_delete(struct peer *peer, afi_t afi, safi_t safi)
 	bgp = peer->bgp;
 	peer_af_in_replays_end(peer, afi, safi);
 
-	bgp_stop_announce_route_timer(af);
 	event_cancel(&af->t_llgr_stale);
 
 	if (PAF_SUBGRP(af)) {
@@ -5808,10 +5839,10 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 	/*
 	 * A setting of a family the session did not negotiate changes nothing
 	 * on it (it acts at the activation): no reset, as
-	 * the primitives do nothing for it (bgp_peer_in_negotiated()).
+	 * the primitives do nothing for it.
 	 */
 	if (type == peer_change_reset) {
-		if (bgp_peer_in_negotiated(peer, afi, safi))
+		if (peer->afc_nego[afi][safi])
 			peer_change_reset_session(peer);
 	} else if (type == peer_change_reset_in)
 		/* the flags of this action change what is stored or asked for */
@@ -5821,12 +5852,6 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 		peer_vpn_change_bestpath(peer, afi);
 	if (type == peer_change_reset_out || type == peer_change_best_path)
 		bgp_peer_out_redo(peer, afi, safi, true);
-}
-
-bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi)
-{
-	return peer->afc_nego[afi][safi] ||
-	       (safi == SAFI_UNICAST && peer->afc_nego[afi][SAFI_LABELED_UNICAST]);
 }
 
 /* A neighbor that takes an outbound filter, where bgpd is configured to send it one. */
@@ -5844,10 +5869,9 @@ static enum bgp_in_way peer_in_way(const struct peer *peer, afi_t afi, safi_t sa
 		 * A family the session did not negotiate has no route of the peer
 		 * to replay or to ask for again (the peer ignores a ROUTE-REFRESH
 		 * of it): nothing to do, and no reset of a peer without refresh
-		 * for it, which never exchanged that family. Unicast counts as
-		 * negotiated where labeled unicast is (bgp_peer_in_negotiated()).
+		 * for it, which never exchanged that family.
 		 */
-		.negotiated = bgp_peer_in_negotiated(peer, afi, safi),
+		.negotiated = peer->afc_nego[afi][safi],
 		.disabled = peer_af_rx_disabled(peer, afi, safi),
 		.stored = CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG),
 		.filter_told = peer_filter_told(peer, afi, safi),
@@ -5878,7 +5902,7 @@ enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
 	if (!peer_established(peer->connection))
 		return BGP_IN_REPLAY_NONE;
 
-	if (!bgp_peer_in_negotiated(peer, afi, safi))
+	if (!peer->afc_nego[afi][safi])
 		return BGP_IN_REPLAY_NONE;
 
 	if (bgp_session_record_af(peer, afi, safi, in_causes_acts(causes)))
@@ -5913,14 +5937,19 @@ enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
 
 void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force)
 {
+	struct peer_af *paf;
+
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer_established(peer->connection) &&
 	    bgp_session_record_af(peer, afi, safi,
 				  force ? BGP_SESSION_AF_OUT_FORCE : BGP_SESSION_AF_OUT))
 		return;
 
-	update_group_adjust_peer(peer_af_find(peer, afi, safi));
+	paf = peer_af_find(peer, afi, safi);
+	update_group_adjust_peer(paf);
 	if (peer_established(peer->connection))
 		bgp_announce_route(peer, afi, safi, force);
+	if (paf)
+		bgp_told_back_owed(&paf->told_back, peer->told_back[afi][safi]);
 	/* a conditional advertisement goes out with the policy it is part of */
 	bgp_conditional_adv_config_changed(peer, afi, safi);
 }
@@ -7721,18 +7750,18 @@ void peer_interface_unset(struct peer *peer)
 	XFREE(MTYPE_BGP_PEER_IFNAME, peer->ifname);
 }
 
-/* Allow-as in.  */
+/* Allow-as in. safi is the slot, what follows is about the family that has it. */
 static void peer_own_as_change(struct peer *peer, afi_t afi, safi_t safi,
 			       const struct own_as_allowance *allowance, const char *rmap_name)
 {
-	bool told_back = bgp_peer_told_back(peer, afi, safi);
+	const safi_t family = bgp_peer_slot_safi(peer, afi, BGP_CFG_RX_PATH, safi);
 
 	if (!peer_own_as_write(peer, afi, safi, allowance, rmap_name))
 		return;
-	peer_on_policy_change(peer, afi, safi, 0);
+	peer_on_policy_change(peer, afi, family, 0);
 	/* the routes that came from it are withdrawn from it, or sent to it again */
-	if (bgp_peer_told_back(peer, afi, safi) != told_back)
-		bgp_peer_out_redo(peer, afi, safi, false);
+	if (!bgp_session_held())
+		bgp_told_back_settle(peer);
 }
 
 /* The same for the members of a group that have no setting of their own. */
@@ -9318,6 +9347,7 @@ void bgp_master_init(struct event_loop *master, const int buffer_size,
 
 	zebra_announce_init(&bm->zebra_announce_head);
 	zebra_announce_init(&bm->zebra_announce_early_head);
+	bgp_walk_turns_init(&bm->walk_turns);
 	bm->bgp = list_new();
 	bm->listen_sockets = list_new();
 	bm->port = BGP_PORT_DEFAULT;
@@ -9640,6 +9670,7 @@ void bgp_terminate(void)
 	event_cancel(&bm->t_bgp_sync_label_manager);
 	event_cancel(&bm->t_bgp_zebra_route);
 	event_cancel(&bm->t_vpn_leak_due);
+	event_cancel(&bm->t_walks);
 
 	bgp_mac_finish();
 }

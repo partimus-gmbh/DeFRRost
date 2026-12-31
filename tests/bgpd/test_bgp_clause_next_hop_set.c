@@ -2,10 +2,7 @@
 /*
  * action next-hop { self, unchanged, override-keep-label }: what is in the
  * attribute behind them, for each kind of route and any two of them behind each
- * other, and the label that a labeled route goes out with then.
- *
- * The label has to belong to the next hop: with the address of this router the
- * one that this router gave out, else the one the route came with.
+ * other. The label that goes out then is asked in test_bgp_label_next_hop.c.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -13,7 +10,6 @@
 #include <zebra.h>
 
 #include "bgpd/bgpd.h"
-#include "bgpd/bgp_label.h"
 
 #include "tests/bgpd/test_bgp_policy_clauses.h"
 
@@ -90,14 +86,12 @@ static bool word_due(enum word word, const char *before)
 		[KEEP_IPV4] = "192.0.2.40",
 		[KEEP_IPV6] = "2001:db8::40",
 	};
-	const uint16_t kept = BATTR_RMAP_LABEL_RECEIVED;
 	const uint16_t due[WORDS] = {
 		[SELF] = BATTR_RMAP_NEXTHOP_PEER_ADDRESS,
-		[UNCHANGED] = BATTR_RMAP_NEXTHOP_UNCHANGED | kept,
-		[KEEP_IPV4] = (mapped ? BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED
-				      : BATTR_RMAP_IPV4_NHOP_CHANGED) |
-			      kept,
-		[KEEP_IPV6] = BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED | kept,
+		[UNCHANGED] = BATTR_RMAP_NEXTHOP_UNCHANGED,
+		[KEEP_IPV4] = mapped ? BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED
+				     : BATTR_RMAP_IPV4_NHOP_CHANGED,
+		[KEEP_IPV6] = BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED,
 	};
 	struct ipaddr hop = address(hops[word]), local = address("fe80::9");
 	bool ok = true;
@@ -198,48 +192,10 @@ static bool self_family(void)
 	return ok;
 }
 
-#define RECEIVED_LABEL 100
-
-static uint32_t vpn_label(void)
-{
-	mpls_label_t labels[BGP_MAX_LABELS] = { MPLS_INVALID_LABEL };
-	uint8_t count = 0;
-
-	bgp_path_adv_labels(route.dest, &route.path, &receiver,
-			    route.kind == KIND_IPV6 ? AFI_IP6 : AFI_IP, SAFI_MPLS_VPN,
-			    &route.working, labels, &count);
-	return count && bgp_is_valid_label(&labels[0]) ? decode_label(&labels[0]) : 0;
-}
-
-/* A VPN route keeps the label it came with, whatever the word. */
-static bool vpn_labels(enum kind kind)
-{
-	struct bgp_labels coded = { .num_labels = 1 };
-	bool ok = true;
-
-	encode_label(RECEIVED_LABEL, &coded.label[0]);
-	bgp_set_valid_label(&coded.label[0]);
-	for (enum word word = NONE; word < WORDS; word++) {
-		if (word == SELF)
-			continue;
-		hop_new(kind, SAFI_MPLS_VPN);
-		route.extra.labels = &coded;
-		ask_export();
-		word_run(word);
-		ok &= vpn_label() == RECEIVED_LABEL ||
-		      fault("%s: label %u", word_names[word], vpn_label());
-		ask_end();
-		route.extra.labels = NULL;
-		route_end();
-	}
-	return ok;
-}
-
 int main(void)
 {
 	setup("test bgp clause next hop set");
 	check("each word, alone and behind each other one", two_words());
 	check("self in the family and the length of the session", self_family());
-	check("the label of a VPN route stays", vpn_labels(KIND_IPV4) & vpn_labels(KIND_IPV6));
 	return finish();
 }

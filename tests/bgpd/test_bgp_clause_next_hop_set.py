@@ -11,4 +11,3 @@ class TestBgpClauseNextHopSet(frrtest.TestMultiOut):
 
 TestBgpClauseNextHopSet.okfail("each word, alone and behind each other one")
 TestBgpClauseNextHopSet.okfail("self in the family and the length of the session")
-TestBgpClauseNextHopSet.okfail("the label of a VPN route stays")

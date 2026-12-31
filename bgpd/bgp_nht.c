@@ -840,11 +840,8 @@ static bool bgp_nht_peer_link_gone(const struct peer *peer, const struct in6_add
  */
 static bool bgp_nht_peer_is_client(const struct peer *peer, afi_t afi, safi_t safi)
 {
-	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT))
-		return true;
-	return safi == SAFI_UNICAST && !peer->afc[afi][safi] &&
-	       peer->afc[afi][SAFI_LABELED_UNICAST] &&
-	       CHECK_FLAG(peer->af_flags[afi][SAFI_LABELED_UNICAST], PEER_FLAG_REFLECTOR_CLIENT);
+	return CHECK_FLAG(peer->af_flags[afi][bgp_peer_rx_safi(peer, afi, bgp_rib_safi(safi))],
+			  PEER_FLAG_REFLECTOR_CLIENT);
 }
 
 static enum bgp_path_nht_table bgp_path_nht_table_of(struct bgp_dest *dest)

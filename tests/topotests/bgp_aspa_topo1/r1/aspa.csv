@@ -5,4 +5,7 @@
 # 65004 attests a provider that never appears in the test paths, so a hop
 # from 65004 to 65001 is "not provider+" rather than merely unknown.
 65004,65009
+# 65001 attests a provider that is none of the test: r2 (AS 65500) is not one of
+# its providers, and no AS of the paths is.
+65001,65009
 # 65100 deliberately has no record at all: paths through it are unknown.

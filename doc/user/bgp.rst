@@ -1204,11 +1204,19 @@ BGP Show Neighbors Brief Command
    may be combined with ``json`` as in the command grammar above. See also
    :clicmd:`show bgp [<ipv4|ipv6>] [<view|vrf> VRF] neighbors [<A.B.C.D|X:X::X:X|WORD>] graceful-restart [json]`.
 
+.. _bgp-long-lived-graceful-restart:
+
 Long-lived Graceful Restart
 ---------------------------
 
 Currently, only restarter mode is supported. This capability is advertised only
 if graceful restart capability is negotiated.
+
+The routes of a peer whose session has ended stay for the restart time that the
+peer announced, and after it for the long-lived stale time with the community
+``llgr-stale``. A route with the community ``no-llgr`` goes when the long-lived
+time begins (:rfc:`9494`, section 4.2): from a peer that announces a restart time
+of 0 at once, with the end of the session.
 
 .. _bgp-upa:
 
@@ -1411,11 +1419,10 @@ address family and in every network with rings.
 
 Each AS of this router is asked for by itself: on receipt the AS of the
 instance, a ``local-as`` toward the neighbor and the confederation identifier,
-and when a VRF imports the route the AS of that VRF. A ``local-as`` that is
-prepended on receipt counts as one occurrence. Without ``allow-own-as``, or
-with 0, that one is accepted. Behind the prepended ``local-as`` a route that
-has the AS once more is refused by ``allow-own-as-only-consecutive``, because
-the neighbor's AS stands between the two.
+and when a VRF imports the route the AS of that VRF. Receipt asks for the
+path as the neighbor sent it: a ``local-as`` that this router puts in front
+itself does not count. A VRF reads the path as it is stored, with that AS in
+front, so a VRF whose own AS is this ``local-as`` counts one more than receipt.
 
 A VRF takes the setting of the neighbor that sent the route, in the family it
 was received in: VPN, or unicast for a route that another instance received and
@@ -1474,6 +1481,42 @@ stands, and ``origin`` beside a policy allows nothing there. The policy and
 ``allow-own-as-only-consecutive`` need ``allow-own-as``, written at the neighbor or
 inherited from its group, and a policy that is bound cannot be deleted. A group's
 values reach its members, a member's own value wins.
+
+.. _bgp-local-as-on-receipt:
+
+With a ``local-as`` toward a neighbor this router puts that AS in front of the
+AS path of the routes that it receives there, unless ``prepend-on-receive`` is
+false. This is the last step on receipt: ``allow-own-as``, the prefix and AS path
+filters and the import policies, with their RPKI and ASPA conditions, see the
+path as the neighbor sent it, and the local AS is put in front of what the
+policies leave. The stored input (``received-routes``) and BMP before policy have
+the path as it was sent. With ``dual-as`` nothing is put in front while the session
+runs with the AS of the instance: no other AS stands between the two routers then.
+
+This is the path of a route that comes as ``65200 65300`` from a neighbor with the
+``local-as`` 65100:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Import policy
+     - Path in the table
+   * - without a change of the path
+     - ``65100 65200 65300``
+   * - ``as-path prepend as-number 65400``
+     - ``65100 65400 65200 65300``
+   * - ``as-path prepend last-as``
+     - ``65100 65200 65200 65300``
+   * - ``as-path exclude as-number 65100``
+     - ``65100 65200 65300``
+   * - ``as-path exclude all``
+     - ``65100``
+   * - ``as-path replace any with 65400``
+     - ``65100 65400 65400``
+
+``from as-path max-length 2`` and the expression ``^65200_`` are true for this route,
+``^65100_`` is not. Who does not want the local AS in the path sets
+``prepend-on-receive`` to false, an ``exclude`` does not take it out.
 
 ``orf-prefix-list`` of a neighbor's unicast, multicast or labeled unicast
 family is the address prefix Outbound Route Filtering capability (RFC 5291,
@@ -2032,6 +2075,47 @@ L3VPN routes, and their associated VRF MPLS labels, can be distributed to VPN
 SAFI neighbors in the *default*, i.e., non VRF, BGP instance. VRF MPLS labels
 are reached using *core* MPLS labels which are distributed using LDP or BGP
 labeled unicast.  *bgpd* also supports inter-VRF route leaking.
+
+.. _bgp-vpn-pass-on:
+
+Passing on the VPN routes of another router
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The routes of this router's own VRFs and VPN networks go to every neighbor in ``ipv4-vpn`` or
+``ipv6-vpn``. A VPN route of another router goes out with the next hop and the label of that
+router, and is not sent where this router would be the next hop, since it has no label of its
+own for the route (:rfc:`8277`, section 3.2). That is so for external neighbors by default,
+unless the next hop of the route is on the link of the session, with ``next-hop-self``, with an
+``export-policy`` that names an address of this router, and for a next hop that the session can
+not carry. To pass the routes on, leave the next hop as it is, which then has to be reachable
+from there:
+
+.. code-block:: frr
+
+   edit merge /frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.0.2.3']/address-family/ipv4-vpn/send-unchanged {"frr-bgp:send-unchanged": {"next-hop": true}}
+   commit
+
+``next-hop unchanged`` in the ``export-policy`` does it for some of the routes.
+``show bgp ipv4 vpn PREFIX`` names the neighbors that do not get the route:
+
+.. code-block:: frr
+
+     Not advertised to peers:
+     192.0.2.3 (labelOfAnotherRouter)
+
+In JSON it is the ``reason`` of the neighbor in ``notAdvertisedTo``. The same show for
+``labeled-unicast`` has two more: ``noLabelOfNextHop`` for a route without a label that has the
+next hop of another router while this router would add a label of its own or an explicit null,
+and ``labelAwaited`` while this router's own label is not there yet. One that came without a label
+goes out with implicit null beside the next hop of another router: that says that there is no
+label (:rfc:`3032`, section 2.1).
+
+With ``next-hop override-keep-label IP`` in the ``export-policy`` the pair of next hop and label
+is the operator's word. The route goes out with this address and the label it came with, and
+the show names no reason. The router with the address has to know the label. Where the address is
+one of this router, a labeled unicast route has the label of this router instead, and a VPN route
+is not sent, with ``labelOfAnotherRouter`` as the reason. The routes follow when this router
+gets the address or loses it.
 
 
 L3VPN over GRE interfaces
@@ -4844,7 +4928,7 @@ BGP EVPN Route RD Brief Command
 Displaying Update Group Information
 -----------------------------------
 
-.. clicmd:: show bgp update-groups [advertise-queue|advertised-routes|packet-queue]
+.. clicmd:: show bgp [<ipv4|ipv6> <unicast|multicast|vpn|labeled-unicast>] update-groups [SUBGROUP-ID] [advertise-queue|advertised-routes|packet-queue]
 
    Display Information about each individual update-group being used.
    If SUBGROUP-ID is specified only display about that particular group.  If
@@ -4852,6 +4936,20 @@ Displaying Update Group Information
    to the peers in the update-group is displayed, advertised-routes means
    the list of routes we have sent to the peers in the update-group and
    packet-queue specifies the list of packets in the queue to be sent.
+
+   A subgroup is sent the whole table in pieces, between which bgpd does its
+   other work. *Table walk* (``tableWalk`` in JSON) says how far that is:
+   *waiting* while a new subgroup waits for more peers, *running* until the last
+   route of the table is queued, *none* when no table is owed to it. A change of
+   a route does not wait for the walk. End-of-RIB, the end of an enhanced route
+   refresh, and the merge of two subgroups do.
+
+   *Link* (``link`` in JSON) stands at a group of external neighbors in
+   ``ipv4-vpn`` or ``ipv6-vpn``: the prefix of the link that all of them are on.
+   A route goes out with the next hop and the label of another router only on
+   the link of that router, so such neighbors have a group for each link. With
+   ``next-hop-self`` or ``send-unchanged`` for the next hop the link does not
+   count, and neighbors with equal settings share one group.
 
 .. clicmd:: show bgp update-groups statistics
 
@@ -4984,6 +5082,11 @@ unscalable. Introducing route reflectors removes the need for the full-mesh.
 
 When route reflectors are configured, these will reflect the routes announced
 by the peers configured as clients.
+
+Whether a peer is a client is set in the address family that the peer has. The
+routes of IPv4 or IPv6 unicast go to peers of labeled unicast too, and the other
+way round: a route is then reflected as one of a client where its sender is a
+client in its own family.
 
 To avoid single points of failure, multiple route reflectors can be configured.
 

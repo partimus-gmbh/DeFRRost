@@ -593,7 +593,8 @@ static void rpki_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	for (node = bgp_table_subtree_first(bgp->rib[afi][safi], prefix); node;
 	     node = bgp_table_subtree_next(node, prefix))
-		if (bgp_dest_has_bgp_path_info_data(node))
+		/* a stored route that was refused has no path */
+		if (node->adj_in || bgp_dest_has_bgp_path_info_data(node))
 			revalidate_bgp_node(bgp, node, afi, safi);
 	if (safi == SAFI_UNICAST)
 		bgp_revalidate_vpn_policies(bgp, afi, prefix);
@@ -777,15 +778,15 @@ static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_
 	mpls_label_t *label;
 	uint8_t num_labels;
 
+	/* as it was received: with its own labels, in the wire family of its neighbor */
 	for (ain = bgp_dest->adj_in; ain; ain = ain->next) {
-		struct bgp_path_info *path = bgp_dest_get_bgp_path_info(bgp_dest);
-
-		num_labels = BGP_PATH_INFO_NUM_LABELS(path);
-		label = num_labels ? path->extra->labels->label : NULL;
+		num_labels = ain->labels ? ain->labels->num_labels : 0;
+		label = num_labels ? &ain->labels->label[0] : NULL;
 
 		(void)bgp_update(ain->peer, bgp_dest_get_prefix(bgp_dest), ain->addpath_rx_id,
-				 ain->attr, afi, safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL,
-				 label, num_labels, 1, NULL, NULL);
+				 ain->attr, afi, bgp_peer_rx_safi(ain->peer, afi, safi),
+				 ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL, label, num_labels, 1,
+				 NULL, NULL);
 	}
 
 	revalidate_local_routes(bgp, bgp_dest, afi, safi);
@@ -1640,7 +1641,7 @@ static enum aspa_states rpki_aspa_validate_path(struct bgp *bgp, struct attr *at
 		break;
 	}
 
-	RPKI_DEBUG("ASPA validating AS_PATH %s (%s)    Result: %s", attr->aspath->str,
+	RPKI_DEBUG("ASPA validating AS_PATH %s (%s)    Result: %s", aspath_print(attr->aspath),
 		   dir == RTR_ASPA_UPSTREAM ? "upstream" : "downstream",
 		   state == ASPA_VALID	   ? "VALID"
 		   : state == ASPA_INVALID ? "INVALID"

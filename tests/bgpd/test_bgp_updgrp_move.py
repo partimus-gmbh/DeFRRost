@@ -35,5 +35,6 @@ for case in [
     "both neighbors ask for all again",
     "one of two neighbors asks for all again and moves",
     "two neighbors, the configuration changes, one subgroup",
+    "the link of a session, where it decides which routes go out",
 ]:
     TestBgpUpdgrpMove.okfail("update group move, %s" % case)

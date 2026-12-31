@@ -16,6 +16,9 @@ for case in [
     "origin",
     "unlimited",
     "unlimited, side by side",
+    "each alone in its group",
+    "another setting for a while in a commit",
+    "labeled unicast",
 ]:
     TestBgpToldBack.okfail("told back, %s" % case)
 for reason in [

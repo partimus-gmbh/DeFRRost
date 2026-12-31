@@ -321,11 +321,6 @@ struct af_want {
 	struct own_as_allowance own_as;
 	/* its policies (bgp_model_names()); NULL: none */
 	const char *allowas_map;
-	/*
-	 * unicast whose slot labeled unicast of its AFI gives (it is enabled):
-	 * a change of allow-own-as replays the routes of labeled unicast too
-	 */
-	bool lu_source;
 	/* NULL: none; owned here, freed by want_free() */
 	struct ecommunity *soo;
 	/* dampening: off, or on with the effective four values (minutes) */
@@ -706,7 +701,6 @@ static void slots_resolve(const struct bgp_model_layers *layers, size_t fam, siz
 
 	if (bgp_model_inherited_is(layers, af_path(path, sizeof(path), lu, "admin-state"),
 				   "enable", "disable")) {
-		unicast->lu_source = true;
 		unicast->allowas = labeled->allowas;
 		unicast->own_as = labeled->own_as;
 		unicast->allowas_map = labeled->allowas_map;
@@ -1012,9 +1006,8 @@ static bool paths_limit_differs(const struct peer *peer, size_t fam, const struc
 /*
  * Whether the inbound replay the setters ask for in afi of fam and safi
  * (labeled unicast beside unicast) ends in a reset at the release
- * (bgp_peer_in_replay()): in a family the session negotiated only
- * (bgp_peer_in_negotiated()), since no route of another one can come from
- * the peer; where the peer cannot resend by ROUTE-REFRESH; for a replay
+ * (bgp_peer_in_replay()): in a family the session negotiated only, since
+ * no route of another one can come from the peer; where the peer cannot resend by ROUTE-REFRESH; for a replay
  * (not a REFILL, which asks the peer anew) only where the final keep-pre-policy-routes (soft) stores nothing
  * and the family's routes are not ignored (peer_af_rx_disabled()).
  */
@@ -1022,7 +1015,7 @@ static bool replay_resets(const struct peer *peer, safi_t safi, size_t fam, bool
 {
 	afi_t afi = bgp_model_fam(fam)->afi;
 
-	if (!bgp_peer_in_negotiated(peer, afi, safi) || CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV))
+	if (!peer->afc_nego[afi][safi] || CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV))
 		return false;
 	if (refill)
 		return true;
@@ -1065,8 +1058,10 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 	bool opened = status == OpenSent || status == OpenConfirm;
 	bool incoming = !established && peer_incoming(peer);
 	bool dynamic = established && peer_cap_dynamic_nego(peer);
-	bool resets = false, carried = false, type, rx, limit, nego, own, orf;
+	bool resets = false, carried = false, type, rx, limit, sends, own, orf;
 	size_t fam;
+	safi_t safi;
+	afi_t afi;
 
 	for (fam = 0; fam < AF_COUNT; fam++) {
 		if (!wants[fam].present || !has_leaf(fam, IN_ROUTES))
@@ -1086,10 +1081,11 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 		 * unicast's too (bgp_cfg_safi()); receive and its paths limit
 		 * are the wire family's own (peer_af_flag_change()).
 		 */
-		nego = bgp_peer_in_negotiated(peer, bgp_model_fam(fam)->afi,
-					      bgp_model_fam(fam)->safi);
-		own = peer->afc_nego[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
-		resets = resets || (nego && type) || (own && (rx || ((limit || orf) && !dynamic)));
+		afi = bgp_model_fam(fam)->afi;
+		safi = bgp_model_fam(fam)->safi;
+		sends = peer->afc_nego[afi][bgp_peer_slot_safi(peer, afi, BGP_CFG_ADDPATH_TX, safi)];
+		own = peer->afc_nego[afi][safi];
+		resets = resets || (sends && type) || (own && (rx || ((limit || orf) && !dynamic)));
 		carried = carried || type || rx || limit || orf;
 	}
 	if ((established && resets) || ((opened || incoming) && carried))
@@ -1118,6 +1114,24 @@ static enum bgp_cfg_result addpath_call(struct peer *peer, size_t fam, const str
 }
 
 /*
+ * allow-own-as changes, and the replay of it can only be a reset. Its slot is that
+ * of unicast for labeled unicast as well: what counts is the family that it is about.
+ */
+static bool allowas_resets(const struct peer *peer, const struct af_want *wants, size_t fam)
+{
+	const struct bgp_model_fam_row *row = bgp_model_fam(fam);
+	const safi_t family = bgp_peer_slot_safi(peer, row->afi, BGP_CFG_RX_PATH, row->safi);
+	size_t about = fam;
+
+	if (!has_leaf(fam, IN_LIMITS) || !allowas_differs(peer, fam, &wants[fam]))
+		return false;
+	if (family != row->safi && !labeled_of(fam, &about))
+		return false;
+	return replay_resets(peer, family, fam, false,
+			     CHECK_FLAG(wants[about].flags, PEER_FLAG_SOFT_RECONFIG));
+}
+
+/*
  * The session action of the changes of both passes, before the first call
  * of pass R (one session action per peer and commit). Each setter acts only on an
  * Established session (peer_change_action(), bgp_peer_in_replay()):
@@ -1141,7 +1155,7 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 	uint8_t reason = PEER_DOWN_NONE;
 	const struct af_want *want;
 	bool soft, in;
-	size_t fam, lu;
+	size_t fam;
 
 	session_plan(peer, wants, &action, &reason);
 	/* the rest acts on an Established session only */
@@ -1152,8 +1166,11 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 		 * activation, the setters reset and replay nothing for it
 		 * (peer_change_action(), bgp_peer_in_replay()).
 		 */
-		if (!want->present || !bgp_peer_in_negotiated(peer, bgp_model_fam(fam)->afi,
-							      bgp_model_fam(fam)->safi))
+		if (!want->present)
+			continue;
+		if (allowas_resets(peer, wants, fam))
+			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
+		if (!peer->afc_nego[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi])
 			continue;
 		/* a flag no row of the family owns is not compared */
 		if (CHECK_FLAG(want->owned, PEER_FLAG_REFLECTOR_CLIENT) &&
@@ -1177,14 +1194,8 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 		    replay_resets(peer, bgp_model_fam(fam)->safi, fam, true, false))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||
-		     names_replay(peer, fam, want) ||
-		     (has_leaf(fam, IN_LIMITS) && allowas_differs(peer, fam, want));
+		     names_replay(peer, fam, want);
 		if (in && replay_resets(peer, bgp_model_fam(fam)->safi, fam, false, soft))
-			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
-		/* the replay of labeled unicast beside it (lu_replay()), unicast only */
-		if (want->lu_source && labeled_of(fam, &lu) && allowas_differs(peer, fam, want) &&
-		    replay_resets(peer, SAFI_LABELED_UNICAST, fam, false,
-				  CHECK_FLAG(wants[lu].flags, PEER_FLAG_SOFT_RECONFIG)))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 	}
 	if (action != BGP_SESSION_NONE)
@@ -1223,17 +1234,6 @@ static void value_call(const char *address, size_t fam, const char *path, enum b
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 	applied(address, fam, path, ret, &out);
-}
-
-/*
- * allow-own-as of the unicast slot changed while labeled unicast gives it:
- * the setter replayed unicast, the routes that the change decides came by
- * labeled unicast (bgp_peer_in_replay(), recorded while held).
- */
-static void lu_replay(struct peer *peer, size_t fam, const struct af_want *want)
-{
-	if (want->lu_source)
-		peer_on_policy_change(peer, bgp_model_fam(fam)->afi, SAFI_LABELED_UNICAST, 0);
 }
 
 /*
@@ -1388,11 +1388,9 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 			applied(address, fam, name_rows[i].path, name_unset(peer, fam, i, &out),
 				&out);
 	/* unreachability has allow-own-as too */
-	if (has_leaf(fam, IN_LIMITS) && !want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN)) {
+	if (has_leaf(fam, IN_LIMITS) && !want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN))
 		value_call(address, fam, ALLOW_OWN,
 			   bgp_neighbor_af_allowas_in_unset(peer, afi, safi));
-		lu_replay(peer, fam, want);
-	}
 	if (has_leaf(fam, IN_ROUTES) && !want->soo && held(peer, fam, PEER_FLAG_SOO))
 		value_call(address, fam, "site-of-origin",
 			   bgp_neighbor_af_soo_unset(peer, afi, safi));
@@ -1469,12 +1467,10 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 			applied(address, fam, name_rows[i].path,
 				name_set(peer, fam, want, i, &out), &out);
 	/* unreachability has allow-own-as too */
-	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want)) {
+	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want))
 		value_call(address, fam, ALLOW_OWN,
 			   bgp_neighbor_af_allowas_in_set(peer, afi, safi, &want->own_as,
 							  want->allowas_map));
-		lu_replay(peer, fam, want);
-	}
 	/* a new value: the setter resets an Established session (planned) */
 	if (has_leaf(fam, IN_ROUTES) && want->soo && soo_differs(peer, fam, want))
 		value_call(address, fam, "site-of-origin",

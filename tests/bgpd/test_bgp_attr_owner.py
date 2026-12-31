@@ -13,6 +13,7 @@ CASES = [
     "exclude of an undefined list after a prepend frees no part of the attribute",
     "a suppress map that prepends gives back the empty AS path it was asked with",
     "a UPA announcement frees the empty list its communities replace",
+    "the drop bit counts by the family that the route came in",
     "two attributes with other EVPN flags are not the same one",
 ]
 

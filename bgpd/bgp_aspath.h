@@ -55,10 +55,11 @@ struct aspath {
 	/* AS path as a json object */
 	json_object *json;
 
-	/* String expression of AS path.  This string is used by vty output
-	   and AS path regular expression match.  */
-	char *str;
-	unsigned short str_len;
+	/*
+	 * The path as a text, for shows and regular expressions. NULL until
+	 * somebody asks for it: aspath_print() is the one reader.
+	 */
+	char *text;
 	uint32_t count;
 
 	/* AS notation used by string expression of AS path */
@@ -96,12 +97,14 @@ extern struct aspath *aspath_empty(enum asnotation_mode asnotation);
 extern struct aspath *aspath_empty_get(void);
 extern struct aspath *aspath_str2aspath(const char *str,
 					enum asnotation_mode asnotation);
-extern void aspath_str_update(struct aspath *as);
+/* The segments of as changed: what was made of them goes. */
+extern void aspath_text_drop(struct aspath *as);
 extern void aspath_json_update(struct aspath *as);
 extern void aspath_free(struct aspath *aspath);
 extern struct aspath *aspath_intern(struct aspath *aspath);
 extern void aspath_unintern(struct aspath **aspath);
-extern const char *aspath_print(struct aspath *aspath);
+/* The text of the path, made for its first reader, valid until the path changes. */
+extern const char *aspath_print(const struct aspath *aspath);
 extern void aspath_print_vty(struct vty *vty, struct aspath *aspath);
 extern void aspath_print_all_vty(struct vty *vty);
 extern unsigned int aspath_key_make(const void *p);

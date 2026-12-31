@@ -53,6 +53,15 @@ tests_bgpd_test_bgp_accept_decide_SOURCES = tests/bgpd/test_bgp_accept_decide.c
 EXTRA_DIST += tests/bgpd/test_bgp_accept_decide.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_dual_as
+endif
+tests_bgpd_test_bgp_dual_as_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_dual_as_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_dual_as_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_dual_as_SOURCES = tests/bgpd/test_bgp_dual_as.c
+EXTRA_DIST += tests/bgpd/test_bgp_dual_as.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_dial_both_ends
 endif
 tests_bgpd_test_bgp_dial_both_ends_CFLAGS = $(TESTS_CFLAGS)
@@ -972,6 +981,30 @@ nodist_tests_bgpd_test_bgp_updgrp_policies_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_updgrp_policies.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_updgrp_walk
+endif
+tests_bgpd_test_bgp_updgrp_walk_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_updgrp_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_updgrp_walk_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_updgrp_walk_SOURCES = \
+	tests/bgpd/test_bgp_updgrp_walk.c \
+	tests/bgpd/test_bgp_states.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_updgrp_walk.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_updgrp_owed
+endif
+tests_bgpd_test_bgp_updgrp_owed_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_updgrp_owed_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_updgrp_owed_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_updgrp_owed_SOURCES = \
+	tests/bgpd/test_bgp_updgrp_owed.c \
+	tests/bgpd/test_bgp_states.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_updgrp_owed.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_unencodable_withdraw
 endif
 tests_bgpd_test_unencodable_withdraw_CFLAGS = $(TESTS_CFLAGS)
@@ -988,6 +1021,15 @@ tests_bgpd_test_bgp_nhc_nexthop_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_nhc_nexthop_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_nhc_nexthop_SOURCES = tests/bgpd/test_bgp_nhc_nexthop.c
 EXTRA_DIST += tests/bgpd/test_bgp_nhc_nexthop.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_label_pair
+endif
+tests_bgpd_test_bgp_label_pair_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_label_pair_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_label_pair_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_label_pair_SOURCES = tests/bgpd/test_bgp_label_pair.c
+EXTRA_DIST += tests/bgpd/test_bgp_label_pair.py
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_label_next_hop
@@ -1340,7 +1382,7 @@ tests_bgpd_test_bgp_vpn_own_as_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=vpn_leak_allowance_changed \
 	-Wl,--wrap=vpn_leak_allowance_walk \
 	-Wl,--wrap=own_as_setting_changed \
-	-Wl,--wrap=bgp_own_as_receipt \
+	-Wl,--wrap=bgp_own_as_stored_receipt \
 	-Wl,--wrap=bgp_own_as_may_be_held_back \
 	-Wl,--wrap=bgp_own_as_change_asks \
 	# end
@@ -1793,7 +1835,6 @@ tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_route_refresh_send \
 	-Wl,--wrap=update_group_adjust_peer \
 	-Wl,--wrap=bgp_announce_route \
-	-Wl,--wrap=bgp_announce_route_all \
 	-Wl,--wrap=bgp_writes_on \
 	# end
 tests_bgpd_test_bgp_session_hold_SOURCES = \
@@ -2372,6 +2413,18 @@ nodist_tests_bgpd_test_bgp_told_back_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_told_back.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_told_back_states
+endif
+tests_bgpd_test_bgp_told_back_states_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_told_back_states_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_told_back_states_LDADD = $(ALL_TESTS_LDADD)
+tests_bgpd_test_bgp_told_back_states_SOURCES = \
+	tests/bgpd/test_bgp_told_back_states.c \
+	tests/bgpd/test_bgp_states.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_told_back_states.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_updgrp_move
 endif
 tests_bgpd_test_bgp_updgrp_move_CFLAGS = $(TESTS_CFLAGS)
@@ -2388,6 +2441,30 @@ nodist_tests_bgpd_test_bgp_updgrp_move_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_updgrp_move.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_updgrp_pieces
+endif
+tests_bgpd_test_bgp_updgrp_pieces_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_updgrp_pieces_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_updgrp_pieces_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_updgrp_pieces_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_writes_on \
+	# end
+tests_bgpd_test_bgp_updgrp_pieces_SOURCES = \
+	tests/bgpd/test_bgp_updgrp_pieces.c \
+	tests/bgpd/test_bgp_eor_refresh.h \
+	tests/bgpd/test_bgp_policies.h \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	tests/bgpd/test_bgp_walks.h \
+	# end
+nodist_tests_bgpd_test_bgp_updgrp_pieces_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_updgrp_pieces.py
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bmp_fanq
@@ -4005,6 +4082,16 @@ tests_bgpd_test_bgp_policy_acts_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_policy_acts_SOURCES = tests/bgpd/test_bgp_policy_acts.c
 EXTRA_DIST += tests/bgpd/test_bgp_policy_acts.py
 
+# the RIB and the slot of a wire family, and back, for every family
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_family_slot
+endif
+tests_bgpd_test_bgp_family_slot_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_family_slot_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_family_slot_LDADD = $(ALL_TESTS_LDADD)
+tests_bgpd_test_bgp_family_slot_SOURCES = tests/bgpd/test_bgp_family_slot.c
+EXTRA_DIST += tests/bgpd/test_bgp_family_slot.py
+
 # where an AS of this router stands in a path and what is allowed, every short path
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_own_as
@@ -4014,6 +4101,26 @@ tests_bgpd_test_bgp_own_as_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_own_as_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_own_as_SOURCES = tests/bgpd/test_bgp_own_as.c
 EXTRA_DIST += tests/bgpd/test_bgp_own_as.py
+
+# a local-as that receipt puts in front of a path, for each route of an UPDATE
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_own_prepend
+endif
+tests_bgpd_test_bgp_own_prepend_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_own_prepend_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_own_prepend_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_own_prepend_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_own_prepend.c \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_own_prepend_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_own_prepend.py
 
 # when a neighbor without a session is dialled, every sequence of six events
 if BGPD
@@ -4120,3 +4227,29 @@ tests_bgpd_test_bgp_own_macs_SOURCES = \
 	tests/bgpd/test_bgp_own_macs.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_own_macs.py
+
+# the writer of the I/O thread beside a main thread that hands it a message
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_io_writes
+endif
+tests_bgpd_test_bgp_io_writes_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_io_writes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_io_writes_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_io_writes_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=_event_add_read_write \
+	-Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=_event_add_event \
+	-Wl,--wrap=event_cancel_async \
+	# end
+tests_bgpd_test_bgp_io_writes_SOURCES = \
+	tests/bgpd/test_bgp_io_writes.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_io_writes_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_io_writes.py

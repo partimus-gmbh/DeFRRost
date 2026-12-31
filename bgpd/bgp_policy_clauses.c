@@ -197,7 +197,7 @@ static struct attr *next_hop_begin(struct bgp_policy_object *obj)
 {
 	struct attr *attr = obj->path.attr;
 
-	UNSET_FLAG(attr->rmap_change_flags, BATTR_RMAP_OF_A_NEXT_HOP | BATTR_RMAP_LABEL_RECEIVED);
+	UNSET_FLAG(attr->rmap_change_flags, BATTR_RMAP_OF_A_NEXT_HOP);
 	if (obj->came_known) {
 		bgp_attr_next_hop_copy(attr, &obj->came);
 	} else {
@@ -253,7 +253,7 @@ static void next_hop_unchanged(const void *value, const struct prefix *prefix, v
 	struct attr *attr = next_hop_begin(obj);
 
 	obj->next_hop_set = false;
-	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_NEXTHOP_UNCHANGED | BATTR_RMAP_LABEL_RECEIVED);
+	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_NEXTHOP_UNCHANGED);
 }
 
 static void next_hop_keep_label(const void *value, const struct prefix *prefix, void *object)
@@ -264,7 +264,6 @@ static void next_hop_keep_label(const void *value, const struct prefix *prefix, 
 	address_as_prefix(value, &hop);
 	/* an IPv6 route is told an IPv4 next hop in its mapped form, all others as it is */
 	next_hop_give(attr, &hop, address_family(prefix) == AF_INET6 ? AF_INET6 : hop.family);
-	SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED);
 }
 
 const struct policy_action_type bgp_policy_set_next_hop_self = {

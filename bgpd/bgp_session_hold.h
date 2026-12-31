@@ -63,7 +63,9 @@
  *   the peer, the storage being filled anew, FILTER: one behind a change of
  *   the prefix list that the peer was told as its filter);
  * - OUT, bgp_peer_out_redo(): the update group adjusted and the table
- *   announced (OUT_FORCE: forced);
+ *   announced (OUT_FORCE: forced). The release records one too, for a
+ *   neighbor that the hold's last write tells the routes that came from
+ *   it, or no longer (bgp_told_back_settle());
  * - CAP, bgp_capability_send(): a dynamic capability message;
  * - PMAX_CHECK, bgp_peer_pmax_check(): the check of the prefix limit;
  * - PMAX_CLEAR, the end of an overflow: its start of the session.

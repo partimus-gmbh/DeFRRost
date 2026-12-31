@@ -48,6 +48,13 @@ extern struct bgp_next_hop_field bgp_next_hop_field_of(const struct attr *attr, 
 extern struct bgp_next_hop_sent bgp_next_hop_sent(struct peer *peer, afi_t afi, safi_t safi,
 						  const struct bgp_next_hop_field *field);
 
+/*
+ * The address that the route or a policy names, as the neighbor gets it. False where
+ * it gets that of the session: this router's, whatever happens to its other addresses.
+ */
+extern bool bgp_next_hop_named(const struct attr *attr, struct peer *peer, afi_t afi, safi_t safi,
+			       struct prefix *address);
+
 /* Whether the neighbor sends the packets of the route to this router. */
 extern bool bgp_next_hop_is_this_router(const struct attr *attr, struct peer *peer, afi_t afi,
 					safi_t safi);

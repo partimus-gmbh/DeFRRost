@@ -3552,7 +3552,7 @@ static void import_aspath_case(void)
 	run_queues();
 	import = import_of(purple, copy);
 	probe_due("before it", "the AS path RED's AS alone",
-		  import && !strcmp(import->attr->aspath->str, "65001"), true);
+		  import && !strcmp(aspath_print(import->attr->aspath), "65001"), true);
 	paths = MTYPE_AS_PATH->n_alloc;
 	vpn_leak_to_vrf_update(def, copy, rd, NULL);
 	run_queues();
@@ -3568,7 +3568,7 @@ static void import_aspath_case(void)
 	run_queues();
 	import = import_of(purple, copy);
 	probe_due("before it", "the AS path RED's AS and the one prepended",
-		  import && !strcmp(import->attr->aspath->str, "65001 65030"), true);
+		  import && !strcmp(aspath_print(import->attr->aspath), "65001 65030"), true);
 	paths = MTYPE_AS_PATH->n_alloc;
 	vpn_leak_to_vrf_update(def, copy, rd, NULL);
 	run_queues();
@@ -7204,7 +7204,7 @@ static unsigned int summed_marks(void)
 
 	if (!pi)
 		return 0;
-	if (strstr(pi->attr->aspath->str, "65011"))
+	if (strstr(aspath_print(pi->attr->aspath), "65011"))
 		marks |= SUMMED_ASPATH;
 	if (bgp_attr_get_community(pi->attr) &&
 	    strstr(community_str(bgp_attr_get_community(pi->attr), false), "65011:7"))

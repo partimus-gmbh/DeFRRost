@@ -31,8 +31,8 @@
  *   unicast, nothing sent, except the extended next hop's message, which
  *   is built after the record (bgp_writes_on() below);
  * - bgp_route_refresh_send(), bgp_packet.c, update_group_adjust_peer(),
- *   bgp_updgrp.c, bgp_announce_route() and bgp_announce_route_all(),
- *   bgp_route.c: recorded, nothing done;
+ *   bgp_updgrp.c, bgp_announce_route(), bgp_route.c: recorded, nothing
+ *   done;
  * - bgp_writes_on(), bgp_io.c: nothing, the message stays queued.
  * Outside a case the functions themselves run. The calls inside bgpd.c of
  * functions of bgpd.c are not seen (bgp_session_reset(),
@@ -263,15 +263,6 @@ void __wrap_bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool f
 		return;
 	}
 	act_note("bgp_announce_route", peer->connection, afi, safi, 0, force);
-}
-
-void __wrap_bgp_announce_route_all(struct peer *peer)
-{
-	if (!probe_running()) {
-		__real_bgp_announce_route_all(peer);
-		return;
-	}
-	act_note("bgp_announce_route_all", peer->connection, AFI_UNSPEC, SAFI_UNSPEC, 0, 0);
 }
 
 /* A message built while a case records stays in the output queue: the case empties it. */
@@ -1296,7 +1287,7 @@ static void af_in_not_negotiated_case(bool held)
  * allowas-in in IPv4 unicast toward a peer without refresh whose session
  * negotiated IPv4 labeled unicast but not IPv4 unicast: one Cease, as for
  * a negotiated family. bgp_update() takes the labeled routes under the
- * allowas-in of unicast (bgp_peer_in_negotiated()).
+ * allowas-in of unicast (BGP_CFG_RX_PATH).
  */
 static void af_in_labeled_case(void)
 {
@@ -1304,6 +1295,8 @@ static void af_in_labeled_case(void)
 
 	case_start("allowas-in of unicast toward a session of labeled unicast only");
 	kept = session_up(peer_a, 0);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 1;
 	peer_a->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
 	peer_a->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
 	peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, &three, NULL);
@@ -1313,8 +1306,41 @@ static void af_in_labeled_case(void)
 	probe_set_running(false);
 	session_down(peer_a, &kept);
 	peer_allowas_in_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 1;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 0;
 	kept_to(peer_a, &kept.kept);
 	case_end("an inbound change of unicast reaches a session of labeled unicast");
+}
+
+/*
+ * The weight of the dormant IPv4 unicast of such a peer: labeled unicast has a
+ * weight of its own. No reset, nothing asked, held or not.
+ */
+static void af_weight_labeled_case(bool held)
+{
+	struct kept_session kept;
+
+	case_start("weight of a dormant unicast toward a session of labeled unicast only");
+	kept = session_up(peer_a, 0);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	peer_a->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	if (held)
+		bgp_session_hold();
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 5);
+	if (held)
+		bgp_session_release();
+	nothing_due("after it");
+	probe_due("after it", "the number of acts", seen.acts, 0);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 1;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 0;
+	kept_to(peer_a, &kept.kept);
+	case_end(held ? "a held weight of a dormant unicast leaves labeled unicast alone"
+		      : "a weight of a dormant unicast leaves labeled unicast alone");
 }
 
 /*
@@ -2388,6 +2414,8 @@ int main(void)
 	af_in_not_negotiated_case(false);
 	af_in_not_negotiated_case(true);
 	af_in_labeled_case();
+	af_weight_labeled_case(false);
+	af_weight_labeled_case(true);
 	af_store_labeled_case();
 	af_paths_limit_case(true);
 	af_paths_limit_case(false);

@@ -1,8 +1,9 @@
 {
     "444:1":{
         "prefix":"172.31.0.1/32",
-        "advertisedTo":{
+        "notAdvertisedTo":{
             "192.168.0.1":{
+                "reason":"labelOfAnotherRouter"
             }
         },
         "paths":[

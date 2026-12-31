@@ -494,6 +494,12 @@ struct bgp_path_info {
  * bgp_evpn_outdated_mark().
  */
 #define BGP_PATH_EVPN_OUTDATED (1 << 28)
+/*
+ * Receipt has put an AS of this router in front of the AS path, behind the
+ * import policies: the first AS of attr is not of the neighbor. Of a received
+ * path alone, bgp_own_as_accepted() writes it and bgp_own_as.c reads it.
+ */
+#define BGP_PATH_OWN_AS_IN_FRONT (1 << 29)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;
@@ -986,8 +992,8 @@ extern void bgp_cleanup_routes(struct bgp *bgp);
 extern void bgp_free_aggregate_info(struct bgp_aggregate *aggregate);
 extern void bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi,
 			       bool force);
-extern void bgp_stop_announce_route_timer(struct peer_af *paf);
-extern void bgp_announce_route_all(struct peer *peer);
+extern bool bgp_announce_route_take(struct peer_af *paf);
+extern void bgp_announce_route_end(struct peer_af *paf);
 extern void bgp_default_originate(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_default_originate_config(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_default_originate_unconfig(struct peer *peer, afi_t afi, safi_t safi);
@@ -1035,6 +1041,8 @@ extern bool bgp_adj_in_slot_stores(const struct peer *peer, afi_t afi, safi_t sa
 extern void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi);
 /* pi is a route peer sent in the family of its RIB, not a copy of one of another RIB. */
 extern bool bgp_path_sent_by(const struct bgp_path_info *pi, const struct peer *peer);
+/* pi has the community NO_LLGR, as sent or by a policy: no long-lived stale time (RFC 9494). */
+extern bool bgp_path_no_llgr(const struct bgp_path_info *pi);
 extern void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_outbound_policy_exists(struct peer *peer, struct bgp_filter *filter);
@@ -1044,20 +1052,17 @@ extern struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, saf
 					 const struct prefix *p, const struct prefix_rd *prd);
 extern struct bgp_path_info *bgp_path_info_lock(struct bgp_path_info *path);
 extern struct bgp_path_info *bgp_path_info_unlock(struct bgp_path_info *path);
-extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,
-					  struct peer *to, afi_t afi);
-/*
- * The labels pi of dest goes to `to` with as it is now, at most
- * BGP_MAX_LABELS. attr is what goes with them (NULL: not known yet), with
- * the EVPN labels the outbound policy set. A local label that is not
- * allocated yet is MPLS_INVALID_LABEL in labels[0].
- */
 /*
  * What the module rpki says: an enum rpki_states of the prefix, an enum
  * aspa_states of the AS path in a direction (BGP_ASPA_). 0 without the module.
  */
 extern int bgp_prefix_rpki_state(struct peer *peer, struct attr *attr, const struct prefix *prefix);
 extern int bgp_path_aspa_state(struct peer *peer, struct attr *attr, int direction);
+/*
+ * The labels pi of dest goes to `to` with as it is now, at most BGP_MAX_LABELS,
+ * beside attr, what the outbound policy left. None for a route that is not sent
+ * (subgroup_announce_check()).
+ */
 extern void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
 				afi_t afi, safi_t safi, const struct attr *attr,
 				mpls_label_t *labels, uint8_t *num_labels);

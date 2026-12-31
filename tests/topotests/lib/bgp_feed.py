@@ -18,6 +18,10 @@ The module run as a script is the speaker: it opens the session, answers
 nothing but keepalives and sends every line of a pipe, a message in
 hexadecimal. It speaks IPv4 and IPv6 unicast, multicast, labeled unicast, VPN
 and flowspec, and EVPN. The session ends with it.
+
+With restart, a restart time and a long-lived stale time in seconds, it
+announces graceful restart and the long-lived one for all of these families,
+and the forwarding state as kept: stop() then leaves its routes to the router.
 """
 
 import ipaddress
@@ -218,13 +222,14 @@ def withdraw_ip_prefix(prefix, label, rd):
 class Feed:
     "The speaker of a node, from local to the router's address peer."
 
-    def __init__(self, node, local, peer, asn):
+    def __init__(self, node, local, peer, asn, restart=()):
         # in the directory of the test: other tests run at the same time
         self.pipe = os.path.join(node.tgen.logdir, node.name, "feed-" + local)
         node.cmd_raises("rm -f %s && mkfifo %s" % (self.pipe, self.pipe))
         self.node = node
         self.process = node.popen(
             ["python3", os.path.realpath(__file__), local, peer, str(asn), self.pipe]
+            + [str(seconds) for seconds in restart]
         )
 
     def send(self, *messages):
@@ -241,12 +246,23 @@ class Feed:
         self.process.wait()
 
 
-def open_message(local, asn):
+def restart_capabilities(restart_time, stale_time):
+    "Graceful restart and the long-lived one, the forwarding state is kept."
+    kept = [struct.pack("!HBB", afi, safi, 0x80) for afi, safi in FAMILIES]
+    stale = struct.pack("!I", stale_time)[1:]
+    return wire.capability(
+        64, struct.pack("!H", restart_time) + b"".join(kept)
+    ) + wire.capability(71, b"".join(family + stale for family in kept))
+
+
+def open_message(local, asn, restart=()):
     "The OPEN with every family and AS numbers of four octets."
     caps = b"".join(
         wire.capability(1, struct.pack("!HBB", afi, 0, safi)) for afi, safi in FAMILIES
     )
     caps += wire.capability(65, struct.pack("!I", asn))
+    if restart:
+        caps += restart_capabilities(*restart)
     options = struct.pack("!BB", 2, len(caps)) + caps
     body = struct.pack("!BHH", 4, asn if asn < 65536 else 23456, wire.HOLD)
     body += socket.inet_aton(local) + struct.pack("!B", len(options)) + options
@@ -275,9 +291,10 @@ def _keepalives(sock, lock):
 
 def main():
     "The speaker."
-    local, peer, asn, pipe = sys.argv[1:]
+    local, peer, asn, pipe = sys.argv[1:5]
+    restart = [int(seconds) for seconds in sys.argv[5:]]
     # the handshake of the module it takes the rest from, with this OPEN
-    wire.open_message = open_message
+    wire.open_message = lambda *who: open_message(*who, restart)
     sock = wire.establish_with_retry(local, peer, int(asn), float("inf"))
     sock.settimeout(None)
     lock = threading.Lock()
