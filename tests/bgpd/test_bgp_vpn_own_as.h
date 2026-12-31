@@ -20,7 +20,7 @@
 #include "zclient.h"
 
 #include "bgpd/bgp_mplsvpn.h"
-#include "bgpd/bgp_own_as.h"
+#include "bgpd/bgp_own_as_answer.h"
 
 extern struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id);
 extern struct interface *__real_if_get_vrf_loopback(vrf_id_t vrf_id);
@@ -42,13 +42,11 @@ extern enum own_as_receipt __wrap_bgp_own_as_stored_receipt(struct peer *peer, a
 extern enum own_as_receipt __real_bgp_own_as_stored_receipt(struct peer *peer, afi_t afi,
 							    safi_t safi,
 							    const struct bgp_path_info *received);
-extern bool __wrap_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					       const struct bgp_path_info *received);
-extern bool __real_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					       const struct bgp_path_info *received);
-extern enum own_as_ask __wrap_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-						     const struct bgp_path_info *received);
-extern enum own_as_ask __real_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-						     const struct bgp_path_info *received);
+extern bool __wrap_own_as_receipt_asks(bool changed, bool held, const struct own_as_answer *before,
+				       const struct own_as_answer *now);
+extern bool __real_own_as_receipt_asks(bool changed, bool held, const struct own_as_answer *before,
+				       const struct own_as_answer *now);
+extern enum own_as_ask __wrap_own_as_stored_asks(bool receipt_admits, bool held);
+extern enum own_as_ask __real_own_as_stored_asks(bool receipt_admits, bool held);
 
 #endif /* _TEST_BGP_VPN_OWN_AS_H */

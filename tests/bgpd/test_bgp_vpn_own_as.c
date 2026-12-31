@@ -235,19 +235,19 @@ enum own_as_receipt __wrap_bgp_own_as_stored_receipt(struct peer *peer, afi_t af
 	return __real_bgp_own_as_stored_receipt(peer, afi, safi, received);
 }
 
-bool __wrap_bgp_own_as_may_be_held_back(const struct peer *peer, afi_t afi, safi_t safi,
-					const struct bgp_path_info *received)
+bool __wrap_own_as_receipt_asks(bool changed, bool held, const struct own_as_answer *before,
+				const struct own_as_answer *now)
 {
-	return fault != DUPLICATE_LEFT_ALONE &&
-	       __real_bgp_own_as_may_be_held_back(peer, afi, safi, received);
+	if (fault == DUPLICATE_LEFT_ALONE)
+		return changed;
+	return __real_own_as_receipt_asks(changed, held, before, now);
 }
 
-enum own_as_ask __wrap_bgp_own_as_change_asks(struct peer *peer, afi_t afi, safi_t safi,
-					      const struct bgp_path_info *received)
+enum own_as_ask __wrap_own_as_stored_asks(bool receipt_admits, bool held)
 {
 	if (fault == WALK_ASKS_THE_VRFS_ALONE)
 		return OWN_AS_ASK_IN_PATH;
-	return __real_bgp_own_as_change_asks(peer, afi, safi, received);
+	return __real_own_as_stored_asks(receipt_admits, held);
 }
 
 static void check(bool ok, const char *what)
@@ -299,11 +299,15 @@ static void add_neighbor(struct fbuf *text, size_t s)
 		  family_of(s), leaves_of[s]);
 }
 
+/* the unicast routes are in no VPN table */
+static bool export_off;
+
 /* What exports the unicast routes of an instance, with the RD 65001:rd. */
 static void add_export(struct fbuf *text, unsigned int rd)
 {
 	bprintfrr(text, "\"address-family\":{\"ipv4-unicast\":{");
-	bprintfrr(text, "\"vpn-leaking\":{\"export-to-vpn\":true,\"export-label\":%u,", 100 + rd);
+	bprintfrr(text, "\"vpn-leaking\":{\"export-to-vpn\":%s,\"export-label\":%u,",
+		  export_off ? "false" : "true", 100 + rd);
 	bprintfrr(text, "\"export-route-distinguisher\":{\"as2\":{");
 	bprintfrr(text, "\"administrator\":65001,\"assigned-number\":%u}},", rd);
 	bprintfrr(text, "\"export-route-target\":{\"as2\":[{");
@@ -1617,6 +1621,44 @@ static void allowed_case(void)
 	end_case("what a policy allows holds in the VRFs too");
 }
 
+/*
+ * The setting refuses a stored route that is not exported then. The VRFs are refused it
+ * by their imports, once it is, and a setting that takes it asks all of them again.
+ */
+static void export_case(void)
+{
+	static const size_t of[] = { OF_RED, OF_DEF };
+	size_t i, s;
+
+	for (i = 0; i < array_size(of); i++) {
+		s = of[i];
+		restart();
+		/* in the tree, whose commits would write it otherwise */
+		leaves_of[s] = TWO;
+		tree_apply();
+		send_route(s, 4);
+		run_queues();
+		check_of(is_imported(FAR, s, 4), s, "the route is there");
+		export_off = true;
+		tree_apply();
+		run_queues();
+		check_of(!is_imported(FAR, s, 4), s, "it is not exported");
+		leaves_of[s] = "\"allow-own-as\":0,";
+		tree_apply();
+		run_queues();
+		export_off = false;
+		tree_apply();
+		run_queues();
+		check_of(!is_imported(FAR, s, 4), s,
+			 "an import is refused what receipt would refuse");
+		leaves_of[s] = TWO;
+		tree_apply();
+		run_queues();
+		check_of(is_imported(FAR, s, 4), s, "the setting takes it again");
+	}
+	end_case("a route that is exported while the setting refuses it");
+}
+
 static void *address_value(const char *text)
 {
 	struct ipaddr *value = bgp_policy_value_new(sizeof(*value));
@@ -1813,6 +1855,7 @@ int main(void)
 	every_receipt_case();
 	overlay_case();
 	allowed_case();
+	export_case();
 	again_case();
 	duplicate_case();
 

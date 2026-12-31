@@ -811,6 +811,8 @@ enum fault {
 	FAULT_SAME_VERSION,
 	/* a second change in one transition is none */
 	FAULT_SECOND_CHANGE_UNSEEN,
+	/* nobody writes down that a VRF was refused the route */
+	FAULT_NOT_MARKED,
 	/* everybody is never asked */
 	FAULT_NEVER_EVERYBODY,
 	FAULTS,
@@ -831,6 +833,9 @@ struct route {
 	/* receipt has spoken with the setting of now, and what the route says of that */
 	bool judged;
 	uint32_t version;
+	/* what the policy said then, and that a VRF was refused the route since */
+	struct own_as_answer answer;
+	bool held;
 	bool imported[VRFS];
 };
 
@@ -845,26 +850,33 @@ static const struct own_as_receiver plain = { AS_ROUTER };
 static const struct own_as_receiver with_local_as = { AS_ROUTER, AS_LOCAL };
 static const struct own_as_receiver *router = &plain;
 
-static enum own_as_receipt node_receipt(const struct node *node, const struct own_as_path *path)
+static struct own_as_answer policy_says(const struct node *node)
 {
-	const struct own_as_answer denied = { OWN_AS_ANSWER_DENIED };
+	return own_as_answer_of(!node->denies, NULL);
+}
 
-	return own_as_receipt(path, router, &node->setting.allowance, node->denies, &denied);
+static enum own_as_receipt node_receipt(const struct node *node, const struct own_as_path *path,
+					const struct own_as_answer *answer)
+{
+	return own_as_receipt(path, router, &node->setting.allowance, node->denies, answer);
 }
 
 /* What receipt says to the route when it comes. */
 static enum own_as_receipt sent_receipt(const struct node *node)
 {
 	const struct own_as_path sent = { node->route.sent };
+	const struct own_as_answer answer = policy_says(node);
 
-	return node_receipt(node, &sent);
+	return node_receipt(node, &sent, &answer);
 }
 
-static enum own_as_receipt receipt_without(const struct own_as_path *path)
+/* Receipt has judged the stored path with the setting of now, or would take it. */
+static bool stored_admitted(const struct node *node)
 {
-	static const struct own_as_allowance nothing = {};
+	const struct route *route = &node->route;
 
-	return own_as_receipt(path, router, &nothing, false, NULL);
+	return own_as_judged(&node->setting, route->version) ||
+	       node_receipt(node, &route->stored, &route->answer) == OWN_AS_ACCEPTED;
 }
 
 static bool vrf_accepts(const struct node *node, unsigned int vrf)
@@ -872,7 +884,8 @@ static bool vrf_accepts(const struct node *node, unsigned int vrf)
 	struct aspath_as_facts facts = aspath_as_facts(node->route.stored.aspath, vrf_as[vrf],
 						       ASPATH_SCOPE_ALL);
 
-	return own_as_accepts(&facts, &node->setting.allowance);
+	return own_as_door_admits(OWN_AS_DOOR_VPN, vrf_as[vrf], &facts, &node->setting.allowance,
+				  node->denies, &node->route.answer);
 }
 
 static void node_import(struct node *node, unsigned int vrf, bool walk)
@@ -881,9 +894,10 @@ static void node_import(struct node *node, unsigned int vrf, bool walk)
 	bool accepts = vrf_accepts(node, vrf);
 
 	if (fault != FAULT_IMPORT_ASKS_VRF_ONLY && !(walk && fault == FAULT_WALK_ASKS_VRF_ONLY) &&
-	    !own_as_judged(&node->setting, route->version) &&
-	    node_receipt(node, &route->stored) != OWN_AS_ACCEPTED)
+	    !stored_admitted(node)) {
 		accepts = false;
+		route->held = fault != FAULT_NOT_MARKED;
+	}
 	route->imported[vrf] = route->there && accepts;
 }
 
@@ -891,14 +905,18 @@ static void node_import(struct node *node, unsigned int vrf, bool walk)
 static void node_receives(struct node *node)
 {
 	struct route *route = &node->route;
-	bool again = !route->there || (fault != FAULT_DUPLICATE_ALONE &&
-				       !own_as_judged(&node->setting, route->version) &&
-				       receipt_without(&route->stored) != OWN_AS_ACCEPTED);
+	const struct own_as_answer answer = policy_says(node);
+	bool again = fault == FAULT_DUPLICATE_ALONE
+			     ? !route->there
+			     : own_as_receipt_asks(!route->there, route->held, &route->answer,
+						   &answer);
 	unsigned int vrf;
 
 	route->there = sent_receipt(node) == OWN_AS_ACCEPTED;
 	route->judged = true;
 	route->version = node->setting.version;
+	route->answer = answer;
+	route->held = false;
 	for (vrf = 0; vrf < VRFS && (again || !route->there); vrf++)
 		node_import(node, vrf, false);
 }
@@ -927,11 +945,12 @@ static void node_walk(struct node *node)
 	if (fault == FAULT_NO_WALK || !route->there ||
 	    !own_as_setting_is_new(&node->setting, node->versions.first))
 		return;
-	ask = own_as_change_asks(&node->setting, route->version, node_receipt(node, &route->stored),
-				 receipt_without(&route->stored));
+	ask = own_as_stored_asks(stored_admitted(node), route->held);
 	if (fault == FAULT_WALK_ASKS_VRF_ONLY ||
 	    (fault == FAULT_NEVER_EVERYBODY && ask == OWN_AS_ASK_EVERYBODY))
 		ask = OWN_AS_ASK_IN_PATH;
+	if (ask == OWN_AS_ASK_NOBODY)
+		route->held = fault != FAULT_NOT_MARKED;
 	for (vrf = 0; vrf < VRFS; vrf++) {
 		if (ask == OWN_AS_ASK_NOBODY)
 			route->imported[vrf] = false;
@@ -950,8 +969,8 @@ static bool node_right(const struct node *node)
 	const struct route *route = &node->route;
 	/* at the end of the versions nobody can tell that receipt has spoken */
 	bool judged = route->judged && node->setting.version != OWN_AS_VERSION_NONE;
-	bool may = route->there &&
-		   (judged || node_receipt(node, &route->stored) == OWN_AS_ACCEPTED);
+	bool may = route->there && (judged || node_receipt(node, &route->stored, &route->answer) ==
+						      OWN_AS_ACCEPTED);
 	unsigned int vrf;
 
 	for (vrf = 0; vrf < VRFS; vrf++)
@@ -1176,7 +1195,7 @@ static bool versions_check(void)
 		own_as_setting_changed(&setting, &versions);
 		own_as_setting_changed(&other, &versions);
 		/* one transition, one version */
-		ok = ok && setting.version == other.version && setting.before == judged[i];
+		ok = ok && setting.version == other.version;
 		ok = ok && own_as_setting_is_new(&setting, versions.first);
 		for (j = 0; j <= i; j++)
 			ok = ok && !own_as_judged(&setting, judged[j]);

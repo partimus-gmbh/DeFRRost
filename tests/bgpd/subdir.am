@@ -1383,8 +1383,8 @@ tests_bgpd_test_bgp_vpn_own_as_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=vpn_leak_allowance_walk \
 	-Wl,--wrap=own_as_setting_changed \
 	-Wl,--wrap=bgp_own_as_stored_receipt \
-	-Wl,--wrap=bgp_own_as_may_be_held_back \
-	-Wl,--wrap=bgp_own_as_change_asks \
+	-Wl,--wrap=own_as_receipt_asks \
+	-Wl,--wrap=own_as_stored_asks \
 	# end
 tests_bgpd_test_bgp_vpn_own_as_SOURCES = \
 	tests/bgpd/test_bgp_model_process.c \
