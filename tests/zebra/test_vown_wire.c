@@ -1926,7 +1926,7 @@ static void set_up_in_order(void)
 	kdev[dev].up = false;
 	tell_link(dev);
 	result("one that is set down before zebra has the answer is set up again",
-	       rest() && made_closed(&mac_a));
+	       rest_until(group_closed, 3000));
 	groups_are(NULL);
 	(void)rest();
 }
