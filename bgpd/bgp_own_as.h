@@ -118,6 +118,8 @@ enum own_as_receipt {
 	OWN_AS_REFUSED_CONFED,
 };
 
+extern bool own_as_receiver_same(const struct own_as_receiver *a, const struct own_as_receiver *b);
+
 /*
  * The decision of a receipt about a path: of the one that arrives, and of one
  * that is stored when the setting it was accepted with is another now. setting is
@@ -236,6 +238,8 @@ enum own_as_ask {
 	OWN_AS_ASK_EVERYBODY,
 };
 
+/* The ASes that a route of peer is asked for when it comes now. */
+extern struct own_as_receiver bgp_own_as_receiver(const struct peer *peer);
 /*
  * About received, a stored route that peer has sent in the family: the decision of a
  * receipt with the setting of now and what the policies said when the route came. And

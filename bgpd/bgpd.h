@@ -2549,6 +2549,12 @@ struct peer {
 	 * one that allows nothing. Only peer_own_as_write() writes it.
 	 */
 	struct own_as_setting own_as[AFI_MAX][SAFI_MAX];
+	/*
+	 * The ASes that the stored routes of the peer were asked for. While it is away
+	 * they stay, whichever AS dual-as tries. Only peer_own_as_receiver_follow()
+	 * writes it.
+	 */
+	struct own_as_receiver own_as_receiver;
 
 	/* allowas-in with policy. */
 	struct bgp_rmap allowas_in_rmap[AFI_MAX][SAFI_MAX];
@@ -3272,6 +3278,13 @@ extern bool peer_session_take(struct peer *peer, const struct peer *from_peer);
  * without the start timer, again and again for a neighbor that refuses both.
  */
 extern void peer_local_as_refused(struct peer_connection *connection);
+/*
+ * The session of peer is up, or goes on over a change of the confederation: its
+ * routes are asked for the ASes of now from here on. Where these are others and
+ * routes_kept, there are routes from before: that is a change of allow-own-as in
+ * every family, and the VRFs are asked about them again. Whether they are others.
+ */
+extern bool peer_own_as_receiver_follow(struct peer *peer, bool routes_kept);
 /*
  * Whether as, the AS a neighbor opened with, is outside what peer sends it:
  * peer, given without a number (internal, external, auto), is sent the AS

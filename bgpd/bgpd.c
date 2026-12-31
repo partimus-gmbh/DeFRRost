@@ -7765,6 +7765,11 @@ static void peer_own_as_change(struct peer *peer, afi_t afi, safi_t safi,
 }
 
 /* The same for the members of a group that have no setting of their own. */
+bool peer_own_as_receiver_follow(struct peer *peer, bool routes_kept)
+{
+	return false;
+}
+
 static void peer_own_as_change_members(struct peer *peer, afi_t afi, safi_t safi, bool set,
 				       const struct own_as_allowance *allowance,
 				       const char *rmap_name)

@@ -142,6 +142,11 @@ as_t own_as_in_front(as_t as, as_t local_as, bool prepend_on_receive)
 	return prepend_on_receive && local_as != as ? local_as : 0;
 }
 
+bool own_as_receiver_same(const struct own_as_receiver *a, const struct own_as_receiver *b)
+{
+	return a->as == b->as && a->local_as == b->local_as && a->confed_id == b->confed_id;
+}
+
 enum own_as_receipt own_as_receipt(const struct own_as_path *path,
 				   const struct own_as_receiver *receiver,
 				   const struct own_as_allowance *setting, bool has_policy,
@@ -215,7 +220,7 @@ static struct own_as_answer policies_answer(struct peer *peer, afi_t afi, safi_t
 	return answer;
 }
 
-static struct own_as_receiver own_as_receiver_of(const struct peer *peer)
+struct own_as_receiver bgp_own_as_receiver(const struct peer *peer)
 {
 	const struct bgp *bgp = peer->bgp;
 
@@ -306,7 +311,7 @@ static enum own_as_receipt path_receipt(const struct peer *peer, afi_t afi, safi
 					const struct own_as_path *path,
 					const struct own_as_answer *answer)
 {
-	const struct own_as_receiver receiver = own_as_receiver_of(peer);
+	const struct own_as_receiver receiver = bgp_own_as_receiver(peer);
 
 	return own_as_receipt(path, &receiver, &bgp_peer_own_as(peer, afi, safi)->allowance,
 			      !!bgp_peer_own_as_policy(peer, afi, safi)->name, answer);
