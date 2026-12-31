@@ -1768,6 +1768,18 @@ static int aggregate_orders(struct aspath *const *paths, const char *shouldbe, u
 	return faults;
 }
 
+/* The ASes 1000 + i of a path: each third one, and some that all three paths have */
+static struct aspath *many_path(int num, int which)
+{
+	char text[4096];
+	int len = snprintfrr(text, sizeof(text), "100");
+
+	for (int i = 0; i < num; i++)
+		if (i % 3 == which || i % 10 == 5)
+			len += snprintfrr(text + len, sizeof(text) - len, " %d", 1000 + i);
+	return text_path(text);
+}
+
 static void aggregate_test_end(int faults)
 {
 	printf("%s\n\n", faults ? FAILED : OK);
@@ -1825,6 +1837,44 @@ static void aggregate_any_order_test(void)
 
 	for (unsigned int i = 0; i < array_size(all); i++)
 		aspath_unintern(&all[i]);
+}
+
+/* The ASes outside of the common part need as many sets as the wire needs segments of 255 */
+static void aggregate_many_test(void)
+{
+	static const int nums[] = { 255, 256, 510, 511 };
+	int faults = 0;
+
+	printf("aggregate of many ASes:\n");
+	for (unsigned int n = 0; n < array_size(nums); n++) {
+		int num = nums[n], sets = (num + 254) / 255;
+		char text[4096];
+		int len = snprintfrr(text, sizeof(text), "100");
+		struct aspath *paths[3], *received;
+
+		for (int i = 0; i < num; i++)
+			len += snprintfrr(text + len, sizeof(text) - len, "%s%d%s",
+					  i % 255 ? "," : " {", 1000 + i,
+					  i % 255 == 254 || i == num - 1 ? "}" : "");
+		for (int i = 0; i < 3; i++)
+			paths[i] = many_path(num, i);
+
+		if (aggregate_orders(paths, text, 1 + sets, 0)) {
+			printf("  %d ASes are not in %d sets in every order\n", num, sets);
+			faults++;
+		}
+		received = text_path(text);
+		if (strcmp(aspath_print(received), text) ||
+		    aspath_count_hops(received) != (unsigned int)(1 + sets)) {
+			printf("  %d ASes: a neighbor reads another path or count\n", num);
+			faults++;
+		}
+
+		aspath_unintern(&received);
+		for (int i = 0; i < 3; i++)
+			aspath_unintern(&paths[i]);
+	}
+	aggregate_test_end(faults);
 }
 
 /* A path of one sequence from first on, in segments of at most seglen, then the AS last */
@@ -2131,6 +2181,7 @@ int main(void)
 	for (i = 0; aggregate_set_tests[i].shouldbe; i++)
 		aggregate_set_test(&aggregate_set_tests[i]);
 	aggregate_any_order_test();
+	aggregate_many_test();
 	aggregate_long_test();
 
 	i = 0;
