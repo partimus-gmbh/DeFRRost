@@ -57,6 +57,7 @@ static struct kdev {
 	struct ethaddr mac;
 	bool up, down, carrier;
 	bool made;	/* by zebra: from MADE on */
+	bool either;	/* by zebra, and a line of the file can not tell */
 	bool no_bridge; /* no entry belongs to what is stacked on it */
 	bool let_go;	/* its hold was asked to go last */
 	vrf_id_t vrf;
@@ -124,6 +125,8 @@ static bool entry_refused;
 static bool entries_filed;
 /* the answers wait until this is off, the messages do not */
 static bool answers_wait;
+/* they come in front of the messages: each has a socket of its own */
+static bool answers_first;
 static unsigned int n_hold[DEVS], n_addr, n_filter, n_foreign, n_entry;
 static bool file_was_late, open_was_not_whole;
 /* what was put into the kernel without its line in the file */
@@ -515,7 +518,7 @@ static void kernel_link(const struct request *r, struct says *s)
 			      (k->carrier && !k->let_go && filter_in(k->parent, k->mac.octet[5]));
 		return;
 	}
-	foreign_deleted = foreign_deleted || !k->made;
+	foreign_deleted = foreign_deleted || !(k->made || k->either);
 	n_deleted++;
 	*k = (struct kdev){ .ifp = k->ifp };
 }
@@ -887,6 +890,11 @@ static bool goes_on(unsigned int steps)
 		events();
 		while (s < darr_len(said) && said[s].answer && answers_wait)
 			s++;
+		for (unsigned int first = 0; answers_first && first < darr_len(said); first++)
+			if (said[first].answer) {
+				s = first;
+				break;
+			}
 		if (s < darr_len(said)) {
 			struct says one = said[s];
 

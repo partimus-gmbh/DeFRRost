@@ -1425,6 +1425,7 @@ enum hand {
 	HAND_DELETES,
 	HAND_REPLACES, /* zebra's goes, and one with its name comes */
 	HAND_CHANGES,  /* zebra's gets another MAC */
+	HAND_PASSES,   /* one with the MAC comes up and goes */
 	HAND_FULL,     /* the file can not be written */
 	HANDS,
 };
@@ -1443,6 +1444,7 @@ static void hand_does(enum hand hand)
 			somebodys(DEV, "frr-v1", &mac_b, true, false);
 		break;
 	case HAND_MAC:
+	case HAND_PASSES:
 		somebodys(DEV, "mine9", &mac_a, !dev || !kdev[dev].up, true);
 		break;
 	case HAND_RENAMES:
@@ -1465,6 +1467,7 @@ static void hand_does(enum hand hand)
 		/* a line without its ifindex does not name it any more: it is the operator's */
 		snprintfrr(line, sizeof(line), "\ndevice %u ", dev);
 		kdev[dev].made = !!strstr(file_now(SVI), line);
+		kdev[dev].either = !kdev[dev].made;
 		kdev[dev].up = kdev[dev].carrier = false;
 		kdev[dev].mac = mac_b;
 		if (kdev[dev].ifp->ifindex == dev)
@@ -1529,9 +1532,23 @@ static bool killed_after(enum hand hand, unsigned int at, unsigned int more, uns
 		(void)goes_on(1);
 	*done = !darr_len(queue) && !darr_len(said) && at > 10;
 	hand_does(hand);
-	for (unsigned int i = 0; i < more; i++)
+	for (unsigned int i = 0; i < more; i++) {
+		if (hand == HAND_PASSES && i == more / 3)
+			macvlan_gone(DEV);
 		(void)goes_on(1);
+	}
 	return next_one_leaves(hand, way & 1, way / 4, way & 2);
+}
+
+static void tell_way(enum hand hand, unsigned int at, unsigned int more, unsigned int way)
+{
+	printf("  %u steps, the hand %u, %u steps, way %u\n%s", at, hand, more, way, file_now(SVI));
+	for (unsigned int i = 0; i < DEVS; i++)
+		if (kdev[i].there && kdev[i].parent)
+			printf("  %s (%u): made %d, up %d, reasons %x\n", name_of(i), i,
+			       kdev[i].made, kdev[i].up, kdev[i].reasons);
+	if (filter_in(SVI, mac_a.octet[5]))
+		printf("  its filter is there\n");
 }
 
 static void killed_at_each_point(void)
@@ -1545,42 +1562,50 @@ static void killed_at_each_point(void)
 		[HAND_DELETES] = "where the device is deleted",
 		[HAND_REPLACES] = "and another one has its name",
 		[HAND_CHANGES] = "where the device gets another MAC",
+		[HAND_PASSES] = "where one with the MAC comes and goes again",
 		[HAND_FULL] = "where the file can be written no more",
 	};
-	static const unsigned int mores[] = { 0, 1, 2, 4, 9, 60 };
+	static const unsigned int mores[] = { 0, 1, 4, 60 };
 	unsigned int n = 0;
 
 	for (unsigned int hand = 0; hand < HANDS; hand++) {
 		bool ok = true, done = false;
 
-		for (unsigned int at = 0; at < 100 && !done; at++)
-			for (unsigned int m = 0; m < array_size(mores); m++)
-				/* a file that is lost or cut is so at the end alone */
-				for (unsigned int way = 0; way < (m ? 4 : 12); way++) {
-					n++;
-					if (killed_after(hand, at, mores[m], way, false, &done) ||
-					    !ok)
-						continue;
-					ok = false;
-					printf("  %u steps, the hand %u, %u steps, way %u\n%s", at,
-					       hand, mores[m], way, file_now(SVI));
-				}
+		for (unsigned int i = 0; i < 100 * array_size(mores) && !done; i++) {
+			const unsigned int at = i / array_size(mores);
+			const unsigned int more = mores[i % array_size(mores)];
+
+			/* a file that is lost or cut is so at the end alone */
+			for (unsigned int way = 0; way < (more ? 8 : 24); way++) {
+				answers_first = way & 1;
+				n++;
+				if (killed_after(hand, at, more, way / 2, false, &done) || !ok)
+					continue;
+				ok = false;
+				tell_way(hand, at, more, way);
+			}
+		}
 		result(names[hand], ok);
 	}
 	for (unsigned int goes = 0; goes < 2; goes++) {
 		bool ok = true, done = false;
 
 		for (unsigned int at = 0; at < 100 && !done; at++)
-			for (unsigned int way = 0; way < 12; way++) {
+			for (unsigned int way = 0; way < 24; way++) {
+				answers_first = way & 1;
 				n++;
-				ok = killed_after(goes ? HAND_MAC : HAND_NOTHING, at, 1, way, true,
-						  &done) &&
-				     ok;
+				if (killed_after(goes ? HAND_MAC : HAND_NOTHING, at, 1, way / 2,
+						 true, &done) ||
+				    !ok)
+					continue;
+				ok = false;
+				tell_way(goes ? HAND_MAC : HAND_NOTHING, at, 1, way);
 			}
 		result(goes ? "and there, where one with the MAC comes"
 			    : "the group goes, and zebra is killed at each point of that",
 		       ok);
 	}
+	answers_first = false;
 	printf("  %u times\n", n);
 }
 

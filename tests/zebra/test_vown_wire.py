@@ -136,6 +136,7 @@ for case in [
     "where the device is deleted",
     "and another one has its name",
     "where the device gets another MAC",
+    "where one with the MAC comes and goes again",
     "where the file can be written no more",
     "the group goes, and zebra is killed at each point of that",
     "and there, where one with the MAC comes",
