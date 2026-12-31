@@ -580,6 +580,7 @@ tests/bgpd/test_bgp_instance_cli_process.h
 tests/bgpd/test_bgp_instance_life.c
 tests/bgpd/test_bgp_instances_end.c
 tests/bgpd/test_bgp_instances_end.h
+tests/bgpd/test_bgp_io_writes.c
 tests/bgpd/test_bgp_label_next_hop.c
 tests/bgpd/test_bgp_label_owner.c
 tests/bgpd/test_bgp_label_pair.c

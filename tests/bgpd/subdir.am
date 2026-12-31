@@ -4162,3 +4162,29 @@ tests_bgpd_test_bgp_own_macs_SOURCES = \
 	tests/bgpd/test_bgp_own_macs.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_own_macs.py
+
+# the writer of the I/O thread beside a main thread that hands it a message
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_io_writes
+endif
+tests_bgpd_test_bgp_io_writes_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_io_writes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_io_writes_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_io_writes_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=_event_add_read_write \
+	-Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=_event_add_event \
+	-Wl,--wrap=event_cancel_async \
+	# end
+tests_bgpd_test_bgp_io_writes_SOURCES = \
+	tests/bgpd/test_bgp_io_writes.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_io_writes_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_io_writes.py

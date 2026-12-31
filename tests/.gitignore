@@ -37,6 +37,7 @@ frr_northbound*
 /bgpd/test_bgp_bfd_decide
 /bgpd/test_bgp_policy_ask
 /bgpd/test_bgp_policy_object
+/bgpd/test_bgp_io_writes
 /bgpd/test_bgp_session_hold
 /bgpd/test_bgp_rd_assign
 /bgpd/test_bgp_rd_table_release
