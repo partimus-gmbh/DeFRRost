@@ -44,7 +44,7 @@ fi
 # that cannot be loaded before it stops any
 case "$1" in
 start|restart|force-reload|reload)
-	profile_check && config_check || exit 1
+	profile_check && config_ready "$1" || exit 1
 	;;
 esac
 

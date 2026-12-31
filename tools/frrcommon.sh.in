@@ -208,6 +208,8 @@ profile_check() {
 	return 1
 }
 
+CONFIG_REFUSED="The configuration cannot be loaded, no daemon is stopped or started"
+
 # A configuration file whose routing policy has the format before /policy is
 # read by nobody: the daemons would run without it. So a command that starts
 # daemons asks vtysh first, before it stops any. vtysh says which line is old
@@ -230,7 +232,7 @@ config_check() {
 	fi
 	[ ${#ask[@]} -gt 0 ] || return 0
 	"$VTYSH" "${ask[@]}" && return 0
-	log_failure_msg "The configuration cannot be loaded, no daemon is stopped or started"
+	log_failure_msg "$CONFIG_REFUSED"
 	return 1
 }
 
@@ -245,6 +247,20 @@ config_lines_known() {
 	log_failure_msg "$C_PATH/frr.conf has lines that no daemon knows:"
 	head -n 5 <<< "$said" >&2
 	[ "$count" -le 5 ] || echo "... and $((count - 5)) more" >&2
+	return 1
+}
+
+# Before a command that starts daemons, and before it stops any: whether they come
+# up with the configuration. $1 is the command, $2 what it is for, nothing or "all"
+# for all daemons. A command that stops mgmtd is refused for a line that no daemon
+# knows, as mgmtd has the configuration of the file before. A start has nothing to
+# lose and only says it. A single other daemon gets what mgmtd has.
+config_ready() {
+	config_check || return 1
+	case "${2:-all}" in all | mgmtd) ;; *) return 0 ;; esac
+	[ -x "$VTYSH" ] && [ -e "$C_PATH/frr.conf" ] || return 0
+	config_lines_known || [ "$1" = start ] && return 0
+	log_failure_msg "$CONFIG_REFUSED"
 	return 1
 }
 
@@ -1131,7 +1147,7 @@ frrcommon_main() {
 	shift
 
 	case "$cmd" in
-	start|restart) profile_check && config_check || return 1;;
+	start|restart) profile_check && config_ready "$cmd" "$1" || return 1;;
 	esac
 
 	[ "$1" = "all" ] || [ -z "$1" ] && lock=-x
