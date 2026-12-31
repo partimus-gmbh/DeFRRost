@@ -1342,6 +1342,10 @@ OSPFv3 supports IPv6.
    - The names of ``policy`` and ``suppress-policy`` if configured
    - Aggregated attributes (community, extended community, large community, AS path)
 
+   With ``aggregate ... as-set`` and more than 255 ASes outside of the common
+   part of the paths, the AS path has more than one set, for a segment holds at
+   most 255, and the best path selection counts each set as one hop.
+
    Example output::
 
       Aggregate: 192.168.0.0/24
