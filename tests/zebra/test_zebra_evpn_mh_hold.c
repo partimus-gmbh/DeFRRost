@@ -172,7 +172,7 @@ struct port {
 	/* what is around it */
 	uint8_t host_sends, other;
 	/* what the step remembers. served: in the wait that runs */
-	uint8_t found, served, given_up, kept_open;
+	uint8_t found, served, given_up, kept_open, seen;
 
 	/* the second account: the routes are to be awaited in front of the first frame */
 	uint8_t owes;
@@ -477,19 +477,22 @@ static int64_t node_step(struct zevpn_hold_node *node, struct zevpn_hold_node_fa
 
 static void port_forgets(struct port *p)
 {
-	p->found = p->served = p->given_up = p->kept_open = false;
+	p->found = p->served = p->given_up = p->kept_open = p->seen = false;
 	p->gave = p->open = p->refused = false;
+}
+
+/* What zebra had written stays, and nobody knows any more what the port was found in. */
+static void port_leaves(struct port *p)
+{
+	port_forgets(p);
+	p->owes = port_shut(p) || !p->mark || p->held;
 }
 
 /* zebra is gone. What it had written stays, and what the ports have tells what they owe. */
 static void node_dies(struct node *n)
 {
-	for (unsigned int i = 0; i < PORTS; i++) {
-		struct port *p = &n->ports[i];
-
-		port_forgets(p);
-		p->owes = port_shut(p) || !p->mark || p->held;
-	}
+	for (unsigned int i = 0; i < PORTS; i++)
+		port_leaves(&n->ports[i]);
 	n->runs = n->ready = n->looked = n->word = n->asked = n->late = n->waits = false;
 	n->since_set = n->since = n->old = n->cut_off = n->returned = n->over = false;
 	n->waited = n->wait_over = n->was_returned = false;
@@ -664,6 +667,7 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 			.served = p->served ? was_wait : 0,
 			.given_up = p->given_up,
 			.open = p->kept_open,
+			.looked = p->seen,
 		};
 		struct zevpn_hold_wish wish, again;
 		struct zevpn_hold_facts asked;
@@ -714,11 +718,14 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 			      again.why == wish.why && again.left == wish.left,
 		      "the same question has another answer");
 		check(wish.known == judged, "a verdict before all is read, or none behind it");
+		check(!hold.old || n->was_touched,
+		      "what this zebra has written counts as of an earlier one");
 
 		p->found = hold.found;
 		p->served = hold.served && hold.served == node.wait;
 		p->given_up = hold.given_up;
 		p->kept_open = hold.open;
+		p->seen = hold.looked;
 		if (kind_shared(p))
 			p->open = wish.says != ZAPI_EVPN_ES_DOWN;
 		said[i] = wish.says;
@@ -756,6 +763,7 @@ enum happens {
 	/* of the first port */
 	EV_METHOD,
 	EV_NEW_DEVICE,
+	EV_COMES_AGAIN,
 	EV_SHUT,
 	EV_MODE,
 	/* of each port */
@@ -776,7 +784,7 @@ static void port_is_new(struct port *p)
 static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 {
 	const bool was_cut = node_cut(n);
-	bool ends = false;
+	bool ends = false, owed;
 
 	writes = 0;
 	any_refused = false;
@@ -878,6 +886,18 @@ static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 		if (!n->ready)
 			return false;
 		port_is_new(&n->ports[0]);
+		break;
+	case EV_COMES_AGAIN:
+		/* the segment has left its port and is back, as with another ESI. The port is as it was */
+		if (!n->ready || !n->ports[0].found || n->asked)
+			return false;
+		/*
+		 * What it owed the hosts in the wait that runs it still owes. Behind an outage of the
+		 * uplinks it is held as a new one: that it had served meanwhile is not kept
+		 */
+		owed = n->ports[0].owes || n->was_returned;
+		port_leaves(&n->ports[0]);
+		n->ports[0].owes |= owed;
 		break;
 	case EV_SHUT:
 		if (!n->ports[0].gave || !n->ports[0].open || kind_shared(&n->ports[0]))
