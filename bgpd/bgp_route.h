@@ -494,6 +494,12 @@ struct bgp_path_info {
  * bgp_evpn_outdated_mark().
  */
 #define BGP_PATH_EVPN_OUTDATED (1 << 28)
+/*
+ * Receipt has put an AS of this router in front of the AS path, behind the
+ * import policies: the first AS of attr is not of the neighbor. Of a received
+ * path alone, bgp_own_as_accepted() writes it and bgp_own_as.c reads it.
+ */
+#define BGP_PATH_OWN_AS_IN_FRONT (1 << 29)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;

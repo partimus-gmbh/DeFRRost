@@ -82,14 +82,29 @@ extern bool own_as_accepts(const struct aspath_as_facts *facts,
 extern bool own_as_allowance_same(const struct own_as_allowance *a,
 				  const struct own_as_allowance *b);
 
+/*
+ * The AS that receipt puts in front of what a neighbor sent, 0: none. as is the
+ * one of the instance, local_as the one in use toward the neighbor. With dual-as
+ * they can be the same: no other AS stands between the two routers then.
+ */
+extern as_t own_as_in_front(as_t as, as_t local_as, bool prepend_on_receive);
+
+/*
+ * A received path. Of one that is prepended the first AS is what receipt has put
+ * in front (own_as_in_front()): the neighbor has not sent it, and no question of
+ * a receipt is about it.
+ */
+struct own_as_path {
+	const struct aspath *aspath;
+	bool prepended;
+};
+
 /* The ASes of this router that a received path is asked for */
 struct own_as_receiver {
 	/* of the instance */
 	as_t as;
 	/* the other one toward this neighbor, 0: none */
 	as_t local_as;
-	/* receipt has put local_as in front of the path */
-	bool prepended;
 	/* 0: no confederation */
 	as_t confed_id;
 };
@@ -115,7 +130,7 @@ enum own_as_receipt {
  * The decision of a receipt about a path: of the one that arrives, and of one
  * that is stored when the setting it was accepted with is another now.
  */
-extern enum own_as_receipt own_as_receipt(const struct aspath *aspath,
+extern enum own_as_receipt own_as_receipt(const struct own_as_path *path,
 					  const struct own_as_receiver *receiver,
 					  const struct own_as_allowance *allowance,
 					  enum own_as_gate gate);
@@ -160,6 +175,22 @@ extern void own_as_setting_changed(struct own_as_setting *setting,
 				   struct own_as_versions *versions);
 extern bool own_as_setting_is_new(const struct own_as_setting *setting, uint32_t first);
 extern bool own_as_judged(const struct own_as_setting *setting, uint32_t version);
+
+/*
+ * receipt has accepted the route that is stored as path, with the setting of
+ * peer, and has put an AS in front of it or not (prepended). It says both of the
+ * path anew each time, also where the route is as it was: what the path says is
+ * how it was made, whatever local-as the neighbor has since. A copy of the path
+ * says neither, and its reader goes to the received one.
+ */
+extern void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, afi_t afi,
+				safi_t safi, bool prepended);
+/*
+ * Put the AS in front of the path of attr, the working copy of a route of peer
+ * behind the import policies. Whether there is one: with prepend-on-receive, a
+ * local-as that is not the AS of the instance.
+ */
+extern bool bgp_own_as_prepend(const struct peer *peer, struct attr *attr);
 
 /* Whose imports of a stored path a changed setting concerns */
 enum own_as_ask {

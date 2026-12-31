@@ -375,6 +375,7 @@ static const struct {
 	{ BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED, "type-5 export skipped", false },
 	{ BGP_PATH_REDIST_UNCONFIRMED, "redistribution unconfirmed", false },
 	{ BGP_PATH_RESTART_KEPT, "kept by a restart", false },
+	{ BGP_PATH_OWN_AS_IN_FRONT, "an own AS in front", false },
 };
 
 /*

@@ -2680,7 +2680,6 @@ static enum bgp_attr_parse_ret bgp_attr_aspath_check(struct peer *const peer,
 	 * not right.
 	 * So do the checks later, i.e. here
 	 */
-	struct aspath *aspath;
 
 	/* Refresh peer's type. If we set e.g.: AS_EXTERNAL/AS_INTERNAL,
 	 * then peer->sort remains BGP_PEER_EBGP/IBGP, hence we need to
@@ -2709,15 +2708,6 @@ static enum bgp_attr_parse_ret bgp_attr_aspath_check(struct peer *const peer,
 				 peer->host, peer->as);
 			return BGP_ATTR_PARSE_WITHDRAW;
 		}
-	}
-
-	/* local-as prepend */
-	if (peer->change_local_as
-	    && !CHECK_FLAG(peer->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND)) {
-		aspath = aspath_dup(attr->aspath);
-		aspath = aspath_add_seq(aspath, peer->change_local_as);
-		aspath_unintern(&attr->aspath);
-		attr->aspath = aspath_intern(aspath);
 	}
 
 	return BGP_ATTR_PARSE_PROCEED;

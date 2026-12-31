@@ -6844,6 +6844,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	int same_attr = 0;
 	bool labels_changed;
+	bool prepended;
 
 	bgp_update_rx_note_prefix(peer, p);
 
@@ -7044,6 +7045,12 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	}
 
 	/*
+	 * attr, which the other routes of the UPDATE and a replay read, keeps
+	 * the path as it was sent. From here on it is the one that is stored.
+	 */
+	prepended = bgp_own_as_prepend(peer, &new_attr);
+
+	/*
 	 * Without retain-all, a VPN route is kept where an importer wants it as
 	 * it is stored: after the import policies, as the prune asks
 	 * (vpn_leak_no_retain()). Asked of the route as sent, receipt would
@@ -7166,7 +7173,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 */
 		bool held_back = bgp_own_as_may_be_held_back(peer, afi, safi, pi);
 
-		pi->own_as_version = peer->own_as[afi][safi].version;
+		bgp_own_as_accepted(pi, peer, afi, safi, prepended);
 
 		pi->uptime = monotime(NULL);
 		same_attr = attrhash_cmp(pi->attr, attr_new) &&
@@ -7487,7 +7494,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	new = info_make(type, sub_type, 0, peer, attr_new, dest);
 
 	bgp_path_info_flags_init(new, bgp_upa_received_flags(peer, afi, safi, p, attr_new));
-	new->own_as_version = peer->own_as[afi][safi].version;
+	bgp_own_as_accepted(new, peer, afi, safi, prepended);
 
 	/* Update MPLS label */
 	if (bgp_labels.num_labels) {
