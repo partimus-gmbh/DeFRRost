@@ -2033,6 +2033,82 @@ static bool plan_lacp(void)
 	return plan_is(&s, "del port lacp-out-of-sync, del port lacp-short-timeout") && ok;
 }
 
+/*
+ * The looks of a pass go out, and the access port, a member of the bond, is another device with
+ * the same number before the answers come: what they show there is of the one before.
+ */
+static bool look_replaced(bool gone, bool another, bool listed, bool in_front, const char *want)
+{
+	const int64_t record = 5 + 100 * another;
+	const bool about = !another || in_front;
+	struct zevpn_dp_evidence_event ended = { .kind = ZEVPN_DP_EVIDENCE_ENDED, .ifindex = ACC };
+	struct zevpn_dp_evidence_event again = { .kind = ZEVPN_DP_EVIDENCE_LISTED,
+						 .ifindex = ACC,
+						 .record = record };
+	struct scene s = scene_member(true, false);
+	const struct zevpn_dp_evidence_dev *known;
+	struct zevpn_dp_looks out = {};
+	struct zevpn_dp_plan plan;
+	struct seen_by v;
+	char text[1024];
+	bool ok, row;
+
+	for (unsigned int i = 0; i < DEVS; i++) {
+		struct zevpn_dp_evidence_event listed_first = { .kind = ZEVPN_DP_EVIDENCE_LISTED,
+								.ifindex = BR + i,
+								.record = s.devs[i].record };
+
+		zevpn_dp_looks_add(&out, BR + i);
+		zevpn_dp_evidence_step(&s.evidence, &listed_first);
+		if (!in_front || BR + i != ACC)
+			zevpn_dp_looks_sent(&out, BR + i, s.devs[i].record);
+	}
+	if (gone || another)
+		zevpn_dp_evidence_step(&s.evidence, &ended);
+	if (listed)
+		zevpn_dp_evidence_step(&s.evidence, &again);
+	if (in_front)
+		zevpn_dp_looks_sent(&out, ACC, record);
+	s.devs[ACC - BR].record = gone ? 0 : record;
+	for (unsigned int i = 0; i < DEVS; i++)
+		zevpn_dp_evidence_answer(&s.evidence, &out, &s.looks[i], s.devs[i].record,
+					 BR + i == BR);
+
+	ok = zevpn_dp_looks_about(&out, ACC, s.devs[ACC - BR].record) == about;
+	known = zevpn_dp_evidence_find(&s.evidence, ACC);
+	/* it takes nobody's look for one that was never listed */
+	ok &= gone || (known && known->seen == (about && (!another || listed)));
+	view_make(&v, &s);
+	v.pass.records = out.records;
+	ok &= zevpn_dp_link_seen(&v.view, ACC, &row) == (about && !gone);
+	zevpn_dp_decide(&plan, &v.view, s.now);
+	plan_text(text, sizeof(text), &plan);
+	ok &= strmatch(text, want);
+	if (!ok && fault == FAULT_NONE)
+		printf("  gone %d, another %d, listed %d, in front %d\n  want: %s\n  plan: %s\n",
+		       gone, another, listed, in_front, want, text);
+	zevpn_dp_plan_fini(&plan);
+	darr_free(v.evidence.devs);
+	zevpn_dp_looks_fini(&out);
+	scene_fini(&s);
+	return ok;
+}
+
+static bool look_of_another(void)
+{
+	static const char *const put = "put acc lacp-out-of-sync";
+	bool ok = look_replaced(false, false, false, false, put);
+
+	ok &= look_replaced(false, false, true, false, put);
+	ok &= look_replaced(true, false, false, false, "");
+	ok &= look_replaced(false, true, false, false, "");
+	/* the start reads the qdiscs meanwhile, and that names the new one */
+	ok &= look_replaced(false, true, true, false, "");
+	/* a look can wait for others, and the device is replaced before it goes out */
+	ok &= look_replaced(false, true, false, true, put);
+	return look_replaced(false, true, true, true, put) && ok;
+}
+
 /* What goes out next where every write is wanted. */
 static void next_wanted(struct zevpn_dp_sending *sending, const struct zevpn_dp_facts *facts,
 			struct zevpn_dp_send_next *next)
@@ -6022,6 +6098,7 @@ int main(void)
 	check("plan: the jumps come behind the drops they lead to", plan_miss_last());
 	check("plan: the rows for LACP at a member of the bond", plan_lacp());
 	check("plan: the rows for LACP beside a port whose VLANs are closed", plan_lacp_closed());
+	check("look: another device has the number when the answer comes", look_of_another());
 	check("sending: a row for LACP that nobody wants any more", sending_lacp());
 	check("plan: a broken clear", plan_broken_clear());
 	check("plan: a clear beside a broken one", plan_clear_beside_a_broken_one());

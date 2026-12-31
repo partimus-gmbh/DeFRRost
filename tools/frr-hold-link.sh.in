@@ -1,0 +1,126 @@
+#!/bin/bash
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# usage: frr-hold-link.sh LINK [LINK]
+#
+# At the boot, before FRR starts: set the link to a server down, a member of the
+# bond of an Ethernet segment. zebra sets it up when it holds the port, by "no
+# shutdown" of the interface. Until then a server that agrees by LACP would lose
+# what it sends here. frr-hold-link@.service runs it.
+#
+# The kernel sets a link up when it joins a bond, so it goes down behind that,
+# whoever makes the bond.
+#
+# The unit gives the name of the link twice, with the escapes of systemd undone and as it was
+# written: ens1f0-a is a name, and so is ens1f0\x2da. The link is the one of the two that is in a
+# bond, or in a bridge as a port that is no bond. If both are, both are left as they are.
+# A team device is not known here: its links are not taken, and in a bridge it is a port as any other.
+#
+# A link that zebra has or had is left as it is: when a zebra runs, and when the
+# kernel goes on with a port that served as the last one ended.
+#
+# This script should be installed in @e_sbindir@/frr-hold-link.sh
+
+# so long are a bond or a bridge and the other scripts waited for, in s. FRR waits as long
+LINK_WAIT=30
+
+log_success_msg() {
+	echo "$@"
+}
+log_warning_msg() {
+	echo "$@" >&2
+}
+log_failure_msg() {
+	echo "$@" >&2
+}
+
+names=("$@")
+if [ $# -lt 1 ] || [ $# -gt 2 ] || [ -z "$1" ]; then
+	echo "usage: $0 LINK [LINK]" >&2
+	exit 1
+fi
+
+self="$(dirname "$0")"
+if [ -r "$self/frrcommon.sh" ]; then
+	. "$self/frrcommon.sh"
+else
+	. "@e_sbindir@/frrcommon.sh"
+fi
+
+# The link in $link and the bond or bridge that it is in, in $master. 1: it is in none, or nobody can
+# say it. The script ends with two such links, as nobody can say which one is meant, and with a bond:
+# down it would take all its links along, and zebra holds them one by one
+link_in_master() {
+	local name at
+	link=
+	for name in "${names[@]}"; do
+		[[ "$name" != */* ]] && [ "$name" != "$link" ] || continue
+		[ -d "/sys/class/net/$name/bonding" ] &&
+			not_done "$name is a bond, enable the unit for its links"
+		at="$(readlink "/sys/class/net/$name/master")" && [ -n "$at" ] || continue
+		at="${at##*/}"
+		[ -d "/sys/class/net/$at/bonding" ] || [ -d "/sys/class/net/$at/bridge" ] || continue
+		if [ -n "$link" ]; then
+			log_failure_msg "The name means two links, $link and $name, both are left as they are"
+			exit 1
+		fi
+		link="$name"
+		master="$at"
+	done
+	[ -n "$link" ]
+}
+
+# 0: the link or its bond is zebra's, $why says how. 1: it is not. 2: nobody can say it, $why says that
+zebra_has_it() {
+	local dev shown fail pid began
+	daemon_of "$V_PATH/zebra.pid"
+	case $? in
+	0) why="zebra runs"; return 0 ;;
+	2) why="$fail"; return 2 ;;
+	esac
+	for dev in "$link" "$master"; do
+		shown="$(ip -o link show dev "$dev" 2>&1)" || { why="$shown"; return 2; }
+		# zebra/zebra_admin_if.c
+		[[ "$shown" == *"altname frr-served-"* ]] && { why="$dev serves"; return 0; }
+	done
+	return 1
+}
+
+# In 1/100 s, and never less than none
+time_left() {
+	local left=$((until - $(uptime_now)))
+	echo $((left > 0 ? left : 0))
+}
+
+not_done() {
+	log_failure_msg "$1, it is left as it is"
+	exit 1
+}
+
+is_user_root || exit 1
+
+until=$(($(uptime_now) + 100 * LINK_WAIT))
+while :; do
+	until link_in_master; do
+		[ "$(time_left)" -gt 0 ] || not_done "${names[-1]} is not in a bond or a bridge after $LINK_WAIT s"
+		sleep .02
+	done
+	found="$link $master"
+
+	# no script starts a zebra in between
+	daemons_lock -x $(($(time_left) / 100)) ||
+		not_done "Another script is at work on the daemons, and $link"
+	zebra_has_it
+	case $? in
+	0) log_success_msg "$link is left as it is: $why"; exit 0 ;;
+	2) not_done "Nobody can say whether zebra has $link ($why)" ;;
+	esac
+	# another bond says nothing by the marks of the one before
+	link_in_master && [ "$link $master" = "$found" ] && break
+	[ "$(time_left)" -gt 0 ] || not_done "${names[-1]} goes from bond to bond"
+	daemons_unlock
+done
+ip link set dev "$link" down || exit 1
+log_success_msg "$link is down until zebra sets it up"

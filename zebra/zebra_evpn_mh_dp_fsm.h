@@ -132,7 +132,7 @@ extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_ro
  *
  *   zevpn_dp_loop_step() says PASS: zevpn_dp_list(), an evidence event LISTED
  *   for each device of it, the loop event PASS, then one look per device.
- *   Each answer: the evidence event LOOK, then the loop event LOOKED.
+ *   Each answer: zevpn_dp_evidence_answer(), then the loop event LOOKED.
  *   zevpn_dp_loop_step() says DECIDE: zevpn_dp_index_step(),
  *   zevpn_dp_decide(), the evidence event PUT for each put, the loop event
  *   DECIDED, then zevpn_dp_sending_next() until it has nothing more: what it
@@ -236,9 +236,31 @@ struct zevpn_dp_pass {
 	int64_t ended;
 	const struct zebra_tc_look *looks;
 	unsigned int look_count;
-	/* the record each of these devices had at its last event LISTED, 0: none */
+	/* of struct zevpn_dp_looks, as looks */
 	const int64_t *records;
 };
+
+/*
+ * The looks of a pass, darrs of one entry for each device of its list, by ifindex. A look is about
+ * the device that had the number when it went out. One that zebra hears of later under the same
+ * number was not looked at, whatever names it meanwhile. All zeros at first.
+ */
+struct zevpn_dp_looks {
+	struct zebra_tc_look *looks;
+	/* the record of the device when its look went out, 0: none, or it is not out yet */
+	int64_t *records;
+};
+
+/* The devices come by ifindex. */
+extern void zevpn_dp_looks_add(struct zevpn_dp_looks *looks, ifindex_t ifindex);
+/* The place of the device, -1: it is not there */
+extern int zevpn_dp_looks_at(const struct zevpn_dp_looks *looks, ifindex_t ifindex);
+/* The look at the device goes out. */
+extern void zevpn_dp_looks_sent(struct zevpn_dp_looks *looks, ifindex_t ifindex, int64_t record);
+/* The look is about the device that has the record now. record 0: zebra knows none there */
+extern bool zevpn_dp_looks_about(const struct zevpn_dp_looks *looks, ifindex_t ifindex,
+				 int64_t record);
+extern void zevpn_dp_looks_fini(struct zevpn_dp_looks *looks);
 
 /*
  * What a filter of zebra's on a device could do. It is what the last good
@@ -346,6 +368,14 @@ struct zevpn_dp_evidence_event {
  */
 extern void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 				   const struct zevpn_dp_evidence_event *event);
+
+/*
+ * The answer to one of the looks that are out: the event LOOK, or LISTED for a look that is about
+ * another device than the one that has the number now. record: of that one, bridge: it is one.
+ */
+extern void zevpn_dp_evidence_answer(struct zevpn_dp_evidence *evidence,
+				     const struct zevpn_dp_looks *looks,
+				     const struct zebra_tc_look *look, int64_t record, bool bridge);
 
 /* NULL: nothing is known of a filter there. */
 extern const struct zevpn_dp_evidence_dev *
@@ -1017,6 +1047,9 @@ extern bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, i
 /* The same of a port, and the links of its bond have the rows for LACP that they need. */
 extern bool zevpn_dp_sign_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
 
+/* The row that takes a link out of sync for LACP: a look shows it at the device, a write puts it. */
+extern bool zevpn_dp_look_out_of_sync(const struct zebra_tc_look *look);
+extern bool zevpn_dp_own_out_of_sync(const struct zebra_tc_own *own);
 /*
  * The last pass has read the filters of the link of a bond, else false. *out_of_sync: the one
  * that takes it out of sync for LACP is there.

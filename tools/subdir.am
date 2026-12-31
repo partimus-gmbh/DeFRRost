@@ -24,6 +24,7 @@ endif
 sbin_SCRIPTS += \
 	tools/frr-reload \
 	\
+	tools/frr-hold-link.sh \
 	tools/frrcommon.sh \
 	tools/frrinit.sh \
 	tools/watchfrr.sh \
@@ -61,6 +62,7 @@ EXTRA_DIST += \
 	tools/frr-reload \
 	tools/frr.service \
 	tools/frr@.service \
+	tools/frr-hold-link@.service \
 	tools/generate_support_bundle.py \
 	tools/frr_babeltrace.py \
 	tools/build-debian-package.sh \

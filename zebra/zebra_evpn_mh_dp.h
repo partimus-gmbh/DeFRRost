@@ -14,6 +14,7 @@
 #include "lib/ipaddr.h"
 #include "lib/json.h"
 #include "lib/vty.h"
+#include "zebra/zebra_evpn_mh_trace.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -93,6 +94,16 @@ extern void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es,
 extern void zebra_evpn_mh_dp_es_closed(const struct zebra_evpn_es *es,
 				       const struct zevpn_dp_verdict *verdict);
 /* The same for a way past the filters that begins, or that is over: what to do about it. */
+/*
+ * What an earlier zebra has left at a device, zebra/zebra_evpn_mh_trace.h. Whoever reads or writes
+ * the marks tells of each good look and of each write that puts one, in front of it. The rows
+ * are told by the passes.
+ */
+extern void zebra_evpn_mh_dp_trace_seen(ifindex_t ifindex, enum zevpn_trace what, bool there);
+extern void zebra_evpn_mh_dp_trace_written(ifindex_t ifindex, enum zevpn_trace what);
+extern bool zebra_evpn_mh_dp_trace_old(ifindex_t ifindex, enum zevpn_trace what);
+extern bool zebra_evpn_mh_dp_trace_new(ifindex_t ifindex, enum zevpn_trace what);
+
 extern void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 				     const struct zevpn_dp_uncovered *uncovered);
 /* There are such lines. */

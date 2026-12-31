@@ -28,8 +28,8 @@ struct zevpn_dp_view;
 struct zebra_evpn_es_signal {
 	/* one node is to serve the whole port, by the entry */
 	bool whole_here;
-	/* the last word of bgpd, also when it is gone */
-	enum zevpn_signal_there there;
+	/* the start of the filters is over: from then on nobody who shares the port is late */
+	bool start_over;
 	/* the last look at the port showed each VLAN closed, and none was to be open since */
 	bool seen_closed;
 	/* the last answer of the kernel about LACP at the port, once there was one */
@@ -62,9 +62,17 @@ extern void zebra_evpn_es_signal_bell(struct zebra_evpn_es *es);
 extern bool zebra_evpn_es_whole_here(const struct zebra_evpn_es *es);
 /* The entries of the configuration are others: each segment looks at its own. */
 extern void zebra_evpn_es_signal_confs(void);
-/* bgpd has said something of the port. */
-extern void zebra_evpn_es_signal_said(struct zebra_evpn_es *es,
-				      const struct zapi_evpn_es_port *said);
+/*
+ * What the other nodes say of the port, by es->port_said. Without a word, before the first one or
+ * when that of an ended session is swept, there is nobody who shares it.
+ */
+extern enum zevpn_signal_there zebra_evpn_es_there(const struct zebra_evpn_es *es);
+/*
+ * The nodes share the port by a word that is for a link that comes up now: of the bgpd that is
+ * connected, and for this life of the port (df_number). An older one is kept for the sign and for
+ * what the port forwards by.
+ */
+extern bool zebra_evpn_es_shared_now(const struct zebra_evpn_es *es);
 /* A pass over the filters has ended. */
 extern void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now);
 

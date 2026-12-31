@@ -25,7 +25,18 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import get_topogen
-from port_active import MEMBER, SIGN, VNIS, Stream, forwards, lab, within, zebra_es
+from port_active import (
+    MEMBER,
+    SIGN,
+    VNIS,
+    Stream,
+    forwards,
+    lab,
+    links_come_back,
+    one_serves,
+    within,
+    zebra_es,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -34,12 +45,18 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 def how(request):
     "How the bonds of the leaves are, beside a server with a static one."
     tgen = lab("%s_%s" % (request.module.__name__, request.param), request.param)
+    within(90, lambda: one_serves("leaf1", request.param), "leaf1 serves")
     commands = ["ip link set bond0 down"]
-    commands += ["ip link set %s nomaster" % member for member in MEMBER.values()]
+    for member in MEMBER.values():
+        commands += ["ip link set %s nomaster" % member, "ip link set %s down" % member]
     commands += ["ip link set bond0 type bond mode balance-xor miimon 50"]
-    commands += ["ip link set %s master bond0" % member for member in MEMBER.values()]
     for command in commands + ["ip link set bond0 up"]:
         tgen.net["hm"].cmd_raises(command)
+    links_come_back(
+        lambda leaf: tgen.net["hm"].cmd_raises(
+            "ip link set %s master bond0" % MEMBER[leaf]
+        )
+    )
     yield request.param
     tgen.stop_topology()
 

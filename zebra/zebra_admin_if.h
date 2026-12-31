@@ -63,6 +63,8 @@ struct zebra_if_lacp {
 	bool partner_unread; /* it did not say so or the opposite of a member */
 	bool host_takes;     /* the bond gives it frames, and the host says that it takes them */
 	bool host_sends;     /* the host says that it sends by it */
+	bool hear_each_other; /* the member hears the host, and the host says that it hears it */
+	bool hear_unread;     /* the kernel did not say that of a member */
 };
 extern struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port);
 /* The same without a look at the members: nothing is said of them */
@@ -80,8 +82,8 @@ struct zebra_if_marks {
 	bool served;
 	/* a link of the port was set down for a hold */
 	bool held;
-	/* no mark: each link is set down now, whoever did it */
-	bool down;
+	/* no mark: each link is set down now, whoever did it, and one of them has a carrier */
+	bool down, carrier;
 };
 extern struct zebra_if_marks zebra_if_marks(const struct zebra_if *port);
 /* The mark of a port that has served, put or taken off */

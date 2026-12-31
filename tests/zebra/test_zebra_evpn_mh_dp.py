@@ -39,6 +39,7 @@ for case in [
     "plan: the jumps come behind the drops they lead to",
     "plan: the rows for LACP at a member of the bond",
     "plan: the rows for LACP beside a port whose VLANs are closed",
+    "look: another device has the number when the answer comes",
     "sending: a row for LACP that nobody wants any more",
     "plan: a broken clear",
     "plan: a clear beside a broken one",

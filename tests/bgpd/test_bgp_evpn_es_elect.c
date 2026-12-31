@@ -3668,6 +3668,55 @@ static void answer_comes(struct question *question)
 	bnc_free(question->entry);
 }
 
+/* The bgpd of the test looks again, and zebra has heard that for the first routes. */
+static bool first_routes_heard(enum zapi_evpn_first_routes word)
+{
+	bgp_evpn_first_routes_mark();
+	settled();
+	return told_first_routes == word;
+}
+
+/*
+ * A zebra is new, and what the one before said of the next hop of an ES route is still there:
+ * a route. The register for the new one is late. Nothing goes by the old answer, and the wait
+ * for a new one has an end.
+ */
+static bool answer_of_the_zebra_before(void)
+{
+	bool right;
+
+	segment_comes(false);
+	neighbor_told(true);
+	answer_owed(&owed, AFI_L2VPN, SAFI_EVPN);
+	SET_FLAG(owed.entry->flags, BGP_NEXTHOP_VALID | BGP_NEXTHOP_ANSWERED);
+	owed.entry->nexthop_num = 1;
+	owed.entry->answered_conn = zebra_connection = 1;
+	given("in, by the answer of this zebra", first_routes_heard(ZAPI_EVPN_FIRST_ROUTES_IN) &&
+							 !bgp_nht_election_waits_since(base));
+
+	UNSET_FLAG(owed.entry->flags, BGP_NEXTHOP_REGISTERED);
+	zebra_connection = 2;
+	right = first_routes_heard(ZAPI_EVPN_FIRST_ROUTES_AWAITED);
+	right &= !!bgp_nht_election_waits_since(base);
+	SET_FLAG(owed.entry->flags, BGP_NEXTHOP_REGISTERED);
+	right &= first_routes_heard(ZAPI_EVPN_FIRST_ROUTES_AWAITED);
+	owed.entry->answered_conn = 2;
+	right &= first_routes_heard(ZAPI_EVPN_FIRST_ROUTES_IN);
+	right &= !bgp_nht_election_waits_since(base);
+
+	/* the register never goes out */
+	UNSET_FLAG(owed.entry->flags, BGP_NEXTHOP_REGISTERED);
+	zebra_connection = 3;
+	right &= first_routes_heard(ZAPI_EVPN_FIRST_ROUTES_AWAITED);
+	clock_ahead += BGP_EVPN_FIRST_ROUTES_DOWN_MS;
+	right &= first_routes_heard(ZAPI_EVPN_FIRST_ROUTES_IN);
+
+	owed.entry->nexthop_num = 0;
+	answer_comes(&owed);
+	zebra_connection = 0;
+	return right;
+}
+
 #define GOES_ON_MS 300
 
 /* bgpd looks by itself whether the work is over. */
@@ -4984,6 +5033,8 @@ int main(int argc, char **argv)
 		  neighbor_without_the_family },
 		{ "another instance has first routes of its own", the_instance_moves },
 		{ "nobody has first routes for a node without a domain", nobody_without_a_domain },
+		{ "what a zebra before said of a next hop is no answer",
+		  answer_of_the_zebra_before },
 		{ "a kept word stands until another node is known", said_over_a_kept_word },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
 		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },

@@ -504,6 +504,14 @@ enum word_fault {
 	NEW_ZEBRA_NOT_TOLD,
 	TABLE_NOT_ASKED,
 	TAKEN_BACK_NOT_HEARD,
+	LEAF_NOT_ASKED,
+	OLD_ANSWER_COUNTS,
+	LEAF_LIMIT_UNSEEN,
+	LEAF_BEGINS_AGAIN,
+	LEAF_ROUTE_NOT_HEARD,
+	LEAF_GOES_UNHEARD,
+	TAKEN_BEFORE_THE_LEAF,
+	SAID_IS_TAKEN_BACK,
 	WORD_FAULTS,
 };
 
@@ -519,6 +527,14 @@ static const char *const word_fault_text[] = {
 	[NEW_ZEBRA_NOT_TOLD] = "a new zebra is not told",
 	[TAKEN_BACK_NOT_HEARD] = "a selection that was due is put off, and nobody looks",
 	[TABLE_NOT_ASKED] = "the table waits for a restart, and nobody asks",
+	[LEAF_NOT_ASKED] = "a leaf without a next hop is passed",
+	[OLD_ANSWER_COUNTS] = "what the zebra before said of a next hop counts",
+	[LEAF_LIMIT_UNSEEN] = "the time of a leaf without a route is over, and nobody looks",
+	[LEAF_BEGINS_AGAIN] = "a leaf whose route comes and goes has its time each time",
+	[LEAF_ROUTE_NOT_HEARD] = "the route to a leaf is there, and nobody looks",
+	[LEAF_GOES_UNHEARD] = "a leaf without a next hop goes, and nobody looks",
+	[TAKEN_BEFORE_THE_LEAF] = "the routes of a leaf that has its next hop are passed",
+	[SAID_IS_TAKEN_BACK] = "in is taken back when a leaf loses its next hop",
 };
 
 static enum word_fault word_fault;
@@ -526,6 +542,22 @@ static unsigned long word_looks;
 
 /* the EVPN instance, and one that imports from it */
 enum { OWN, OTHER, INSTANCES };
+
+/*
+ * The next hop of another node's routes of the segments, which come over a neighbor that is
+ * not that node. zebra is asked for it anew in each connection.
+ */
+enum leaf {
+	LEAF_IS_NOT_THERE,
+	LEAF_IS_ASKED_FOR,
+	LEAF_WITHOUT_ROUTE,
+	LEAF_WITH_ROUTE,
+};
+
+/* so long a leaf without a route holds "in" back */
+#define LEAF_MS 10000
+/* more than what waits in the queues needs */
+#define SOON_MS 100
 
 struct speaker {
 	struct bgp_evpn_word word;
@@ -545,12 +577,31 @@ struct speaker {
 	bool heard;
 	enum zapi_evpn_first_routes hears;
 	uint64_t nobody_from;
+	/* the connections to zebra that there were */
+	int connections;
+	enum leaf leaf;
+	/* since when "in" was held back for the leaf in this connection, 0: it was not */
+	uint64_t leaf_from;
+	bool was_told;
+	uint64_t told_at;
 };
 
 static bool speaker_in(const struct speaker *s)
 {
 	return s->facts.state == EVPN_FIRST_ROUTES_IN && s->facts.reachable &&
 	       !s->facts.table_waits;
+}
+
+static bool leaf_open(const struct speaker *s)
+{
+	return s->leaf == LEAF_IS_ASKED_FOR || s->leaf == LEAF_WITHOUT_ROUTE;
+}
+
+/* "In" is so, and nothing is to come of the leaf, or not in its time. */
+static bool speaker_may(const struct speaker *s)
+{
+	return speaker_in(s) &&
+	       (!leaf_open(s) || (s->leaf_from && s->now - s->leaf_from >= LEAF_MS));
 }
 
 /* The older of two, 0 is none. */
@@ -572,10 +623,15 @@ static void speaker_send(struct speaker *s, enum zapi_evpn_first_routes word)
 {
 	if (word == ZAPI_EVPN_FIRST_ROUTES_IN && !speaker_in(s))
 		bad("in, and it is not so");
+	else if (word == ZAPI_EVPN_FIRST_ROUTES_IN && !speaker_may(s))
+		bad("in, and a leaf has no next hop yet");
+	if (word == ZAPI_EVPN_FIRST_ROUTES_AWAITED && speaker_in(s) && s->was_told)
+		bad("in is taken back, and the neighbors are there");
 	if (word == ZAPI_EVPN_FIRST_ROUTES_NO_NEIGHBOR &&
 	    (!s->facts.nobody || !s->facts.loaded || s->now - s->nobody_from < 1000))
 		bad("no neighbor, and it is not known");
-	s->says_in = word == ZAPI_EVPN_FIRST_ROUTES_IN;
+	s->says_in = s->was_told = word == ZAPI_EVPN_FIRST_ROUTES_IN;
+	s->told_at = s->now;
 	s->hears = word;
 	s->heard = true;
 }
@@ -588,10 +644,15 @@ static void speaker_take(struct speaker *s, unsigned int from)
 
 static void speaker_look(struct speaker *s)
 {
+	const int goes = s->word.goes_conn;
 	struct bgp_evpn_word_answer answer;
 	unsigned int turns = 0;
 
 	s->marked = false;
+	if (word_fault == LEAF_BEGINS_AGAIN && !leaf_open(s))
+		s->word.hop_since = 0;
+	if (word_fault == SAID_IS_TAKEN_BACK && leaf_open(s) && s->was_told)
+		s->word.told_conn = 0;
 	s->due = 0;
 	do {
 		struct bgp_evpn_word_facts facts = s->facts;
@@ -599,6 +660,10 @@ static void speaker_look(struct speaker *s)
 		word_looks++;
 		facts.selects = s->waits[OWN] || s->waits[OTHER];
 		facts.sends = s->sending;
+		facts.hop_open = leaf_open(s);
+		if (word_fault == LEAF_NOT_ASKED ||
+		    (word_fault == OLD_ANSWER_COUNTS && s->leaf == LEAF_IS_ASKED_FOR))
+			facts.hop_open = false;
 		if (word_fault == SELECTION_NOT_ASKED)
 			facts.selects = false;
 		if (word_fault == OTHERS_NOT_ASKED)
@@ -621,7 +686,9 @@ static void speaker_look(struct speaker *s)
 	} while (answer.op != BGP_EVPN_WORD_NOTHING && ++turns < 4);
 	if (turns >= 4)
 		bad("the look comes to no end");
-	if (answer.rest)
+	if (word_fault == TAKEN_BEFORE_THE_LEAF && leaf_open(s) && !s->word.goes_conn)
+		s->word.goes_conn = goes ? goes : s->facts.conn;
+	if (answer.rest && (word_fault != LEAF_LIMIT_UNSEEN || answer.rest <= 1000))
 		s->due = s->now + answer.rest;
 }
 
@@ -662,6 +729,11 @@ enum word_event {
 	ROUTES_ARE_IN,
 	ROUTES_ARE_OUT,
 	A_ROUTE_COMES,
+	/* the routes of another node of a segment, and what zebra answers for their next hop */
+	THE_LEAF_COMES,
+	THE_LEAF_GOES,
+	THE_LEAF_HAS_A_ROUTE,
+	THE_LEAF_HAS_NONE,
 	/* the wait of a graceful restart: its end selects, and a tenant gets its share */
 	THE_TABLE_IS_THERE,
 	OWN_SELECTS,
@@ -710,6 +782,35 @@ static bool speaker_event(struct speaker *s, enum word_event event)
 		speaker_mark(s);
 		break;
 	case A_ROUTE_COMES:
+		speaker_queues(s, OWN);
+		break;
+	case THE_LEAF_COMES:
+		if (s->leaf != LEAF_IS_NOT_THERE)
+			return false;
+		s->leaf = LEAF_IS_ASKED_FOR;
+		speaker_queues(s, OWN);
+		break;
+	case THE_LEAF_GOES:
+		if (s->leaf == LEAF_IS_NOT_THERE)
+			return false;
+		s->leaf = LEAF_IS_NOT_THERE;
+		if (word_fault != LEAF_GOES_UNHEARD)
+			speaker_mark(s);
+		speaker_queues(s, OWN);
+		break;
+	case THE_LEAF_HAS_A_ROUTE:
+		if (!s->facts.conn || !leaf_open(s))
+			return false;
+		s->leaf = LEAF_WITH_ROUTE;
+		if (word_fault != LEAF_ROUTE_NOT_HEARD)
+			speaker_mark(s);
+		speaker_queues(s, OWN);
+		break;
+	case THE_LEAF_HAS_NONE:
+		if (!s->facts.conn || s->leaf == LEAF_IS_NOT_THERE || s->leaf == LEAF_WITHOUT_ROUTE)
+			return false;
+		s->leaf = LEAF_WITHOUT_ROUTE;
+		speaker_mark(s);
 		speaker_queues(s, OWN);
 		break;
 	case THE_TABLE_IS_THERE:
@@ -763,12 +864,15 @@ static bool speaker_event(struct speaker *s, enum word_event event)
 			return false;
 		s->facts.conn = 0;
 		s->sending = 0;
-		s->heard = false;
+		s->heard = s->was_told = false;
+		s->leaf_from = 0;
 		break;
 	case ZEBRA_COMES:
 		if (s->facts.conn)
 			return false;
-		s->facts.conn = s->word.told_conn + 1;
+		s->facts.conn = ++s->connections;
+		if (s->leaf != LEAF_IS_NOT_THERE)
+			s->leaf = LEAF_IS_ASKED_FOR;
 		/* it is told all of it again */
 		speaker_queues(s, OWN);
 		speaker_mark(s);
@@ -787,12 +891,16 @@ static bool speaker_event(struct speaker *s, enum word_event event)
 		if (!nobody || event == THE_CONFIGURATION_IS_READ)
 			s->nobody_from = s->now;
 	}
-	if (speaker_in(s) && !s->was_in)
+	if (!speaker_in(s))
+		s->leaf_from = 0;
+	else if (s->facts.conn && !s->was_told && !s->leaf_from && leaf_open(s))
+		s->leaf_from = s->now;
+	if (speaker_may(s) && !s->was_in)
 		s->in_at = s->routes;
 	/* a new zebra has none of them */
 	if (event == ZEBRA_COMES)
 		s->in_at = s->routes;
-	s->was_in = speaker_in(s);
+	s->was_in = speaker_may(s);
 	/* behind the event, never in it */
 	if (s->marked)
 		speaker_look(s);
@@ -808,6 +916,7 @@ static void speaker_ends(const struct speaker *from)
 {
 	struct speaker s = *from;
 	enum zapi_evpn_first_routes is = ZAPI_EVPN_FIRST_ROUTES_AWAITED;
+	const uint64_t begin = s.now;
 
 	if (!s.facts.conn)
 		return;
@@ -815,7 +924,7 @@ static void speaker_ends(const struct speaker *from)
 		(void)speaker_event(&s, THE_CONFIGURATION_IS_READ);
 	(void)speaker_event(&s, THE_TABLE_IS_THERE);
 	/* routes keep coming, and each instance runs empty now and then */
-	for (unsigned int i = 0; i < 4 && !found; i++) {
+	for (unsigned int i = 0; i < 6 && !found; i++) {
 		(void)speaker_event(&s, OWN_SELECTS);
 		(void)speaker_event(&s, A_ROUTE_COMES);
 		(void)speaker_event(&s, OTHER_SELECTS);
@@ -828,6 +937,9 @@ static void speaker_ends(const struct speaker *from)
 		is = ZAPI_EVPN_FIRST_ROUTES_IN;
 	if (!s.heard || s.hears != is)
 		bad("zebra never hears how it is");
+	else if (is == ZAPI_EVPN_FIRST_ROUTES_IN && s.told_at > begin + SOON_MS &&
+		 (!leaf_open(&s) || s.told_at > s.leaf_from + LEAF_MS + SOON_MS))
+		bad("zebra hears late that they are in");
 }
 
 static void word_walk(const struct speaker *from, unsigned int events)
@@ -840,6 +952,25 @@ static void word_walk(const struct speaker *from, unsigned int events)
 		if (speaker_event(&s, event))
 			word_walk(&s, events - 1);
 	}
+}
+
+/* bgpd runs, the leaf serves, and zebra knows it. */
+static struct speaker speaker_runs(void)
+{
+	static const enum word_event begin[] = {
+		SOMEBODY_COMES, THE_HOP_IS_BACK,      ROUTES_ARE_IN, ZEBRA_COMES,   THE_LEAF_COMES,
+		OWN_SELECTS,	THE_LEAF_HAS_A_ROUTE, OWN_SELECTS,   OTHER_SELECTS, ALL_IS_SENT,
+		THE_CLOCK,
+	};
+	struct speaker s = {
+		.now = 500000,
+		.facts = { .nobody = true, .loaded = true },
+		.nobody_from = 500000,
+	};
+
+	for (unsigned int i = 0; i < array_size(begin); i++)
+		(void)speaker_event(&s, begin[i]);
+	return s;
 }
 
 static bool words(void)
@@ -857,6 +988,10 @@ static bool words(void)
 		};
 		word_walk(&s, WORD_EVENTS);
 	}
+	s = speaker_runs();
+	if (!found && !s.was_told)
+		bad("zebra does not hear that they are in");
+	word_walk(&s, WORD_EVENTS);
 	return !found;
 }
 

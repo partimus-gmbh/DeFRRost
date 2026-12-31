@@ -22,7 +22,9 @@
 #include "zebra/kernel_netlink.h"
 #include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_hold_if.h"
+#include "zebra/zebra_evpn_mh_rise.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 
@@ -40,6 +42,8 @@ struct admin_link {
 	bool partner; /* it is in a bond with LACP and hears one */
 	bool host_takes;  /* and the bond gives it frames, which that one takes */
 	bool host_sends;  /* and that one sends by it */
+	bool hear_each_other; /* and that one hears it too, by what was said on this link */
+	bool hear_unread;     /* the answer does not say that */
 	bool host_unread; /* the answer does not say whether there is one, or whether it sends */
 	bool carrier;
 };
@@ -169,7 +173,7 @@ static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 
 	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond"))
 		return;
-	link->host_unread = true;
+	link->host_unread = link->hear_unread = true;
 	if (!info[IFLA_INFO_SLAVE_DATA])
 		return;
 	netlink_parse_rtattr_nested(slave, IFLA_BOND_SLAVE_MAX, info[IFLA_INFO_SLAVE_DATA]);
@@ -186,6 +190,11 @@ static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 	link->host_takes = CHECK_FLAG(state, LACP_STATE_DISTRIBUTING) &&
 			   CHECK_FLAG(host, LACP_STATE_COLLECTING);
 	link->host_sends = link->partner && CHECK_FLAG(host, LACP_STATE_DISTRIBUTING);
+	/* until the bond uses the link (updelay) its states are those of the last time that it did */
+	a = slave[IFLA_BOND_SLAVE_MII_STATUS];
+	link->hear_unread = link->host_unread || !a || RTA_PAYLOAD(a) < sizeof(uint8_t);
+	link->hear_each_other = !link->hear_unread && *(uint8_t *)RTA_DATA(a) == 0 &&
+				zevpn_rise_hear_each_other(state, host);
 }
 
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
@@ -222,6 +231,10 @@ static struct admin_link admin_look(const struct interface *ifp)
 
 	if (admin_talk(ifp, &msg, RTM_GETLINK, admin_look_answer, &link))
 		return (struct admin_link){ .ifp = ifp };
+	if (link.reading.ok) {
+		zebra_evpn_mh_dp_trace_seen(ifp->ifindex, ZEVPN_TRACE_HELD, link.reading.mark);
+		zebra_evpn_mh_dp_trace_seen(ifp->ifindex, ZEVPN_TRACE_SERVED, link.served);
+	}
 	return link;
 }
 
@@ -295,6 +308,8 @@ struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
 		lacp.partner_unread |= unread && !now.partner;
 		lacp.host_takes |= now.host_takes;
 		lacp.host_sends |= now.host_sends || unread;
+		lacp.hear_each_other |= now.hear_each_other;
+		lacp.hear_unread |= !now.reading.ok || now.hear_unread;
 	}
 	return lacp;
 }
@@ -312,16 +327,21 @@ void zebra_if_links_down(const struct zebra_if *port, bool *down, bool *no_link)
 	}
 }
 
-static int admin_write_mark(const struct interface *ifp, bool on, const char *name)
+static int admin_write_mark(const struct interface *ifp, bool on, enum zevpn_trace what)
 {
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
+	char name[ALTIFNAMSIZ];
 	struct rtattr *names;
 
+	admin_mark_name(ifp, what == ZEVPN_TRACE_SERVED ? SERVED_MARK : ADMIN_MARK, name,
+			sizeof(name));
 	msg.n.nlmsg_flags = NLM_F_ACK | (on ? NLM_F_CREATE | NLM_F_EXCL | NLM_F_APPEND : 0);
 	names = nl_attr_nest(&msg.n, sizeof(msg), IFLA_PROP_LIST | NLA_F_NESTED);
 	if (!names || !nl_attr_put(&msg.n, sizeof(msg), IFLA_ALT_IFNAME, name, strlen(name) + 1))
 		return EMSGSIZE;
 	nl_attr_nest_end(&msg.n, names);
+	if (on)
+		zebra_evpn_mh_dp_trace_written(ifp->ifindex, what);
 	return admin_talk(ifp, &msg, on ? RTM_NEWLINKPROP : RTM_DELLINKPROP, netlink_talk_filter,
 			  NULL);
 }
@@ -337,6 +357,7 @@ struct zebra_if_marks zebra_if_marks(const struct zebra_if *port)
 		if (link != port)
 			now = admin_look(link->ifp);
 		marks.held |= now.reading.mark;
+		marks.carrier |= now.carrier;
 		marks.down &= now.reading.ok && !now.reading.up;
 	}
 	return marks;
@@ -345,7 +366,6 @@ struct zebra_if_marks zebra_if_marks(const struct zebra_if *port)
 int zebra_if_served_set(const struct interface *ifp, bool on)
 {
 	struct admin_link link;
-	char name[ALTIFNAMSIZ];
 
 	/* a device that is gone took it along */
 	if (ifp->ifindex == IFINDEX_INTERNAL)
@@ -355,8 +375,7 @@ int zebra_if_served_set(const struct interface *ifp, bool on)
 		return EIO;
 	if (link.served == on)
 		return 0;
-	admin_mark_name(ifp, SERVED_MARK, name, sizeof(name));
-	return admin_write_mark(ifp, on, name);
+	return admin_write_mark(ifp, on, ZEVPN_TRACE_SERVED);
 }
 
 /* The one flag alone: what zebra has of the others can be old. */
@@ -393,15 +412,12 @@ static const char *admin_op_str(enum zebra_admin_op op)
 static int admin_write(const struct interface *ifp, enum zebra_admin_op op)
 {
 	const struct zebra_if *zif = ifp->info;
-	char name[ALTIFNAMSIZ];
 	int err;
 
-	if (op == ZEBRA_ADMIN_MARK || op == ZEBRA_ADMIN_UNMARK) {
-		admin_mark_name(ifp, ADMIN_MARK, name, sizeof(name));
-		err = admin_write_mark(ifp, op == ZEBRA_ADMIN_MARK, name);
-	} else {
+	if (op == ZEBRA_ADMIN_MARK || op == ZEBRA_ADMIN_UNMARK)
+		err = admin_write_mark(ifp, op == ZEBRA_ADMIN_MARK, ZEVPN_TRACE_HELD);
+	else
 		err = admin_write_link(ifp, op == ZEBRA_ADMIN_UP);
-	}
 	/* a try that fails again says no more than the one before */
 	if (err && err != zif->admin.error)
 		zlog_warn("interface %s(%u): cannot %s: %s", ifp->name, ifp->ifindex,

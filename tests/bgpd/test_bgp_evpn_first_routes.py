@@ -43,6 +43,14 @@ for line in (
     "planted: a new zebra is not told",
     "planted: the table waits for a restart, and nobody asks",
     "planted: a selection that was due is put off, and nobody looks",
+    "planted: a leaf without a next hop is passed",
+    "planted: what the zebra before said of a next hop counts",
+    "planted: the time of a leaf without a route is over, and nobody looks",
+    "planted: a leaf whose route comes and goes has its time each time",
+    "planted: the route to a leaf is there, and nobody looks",
+    "planted: a leaf without a next hop goes, and nobody looks",
+    "planted: the routes of a leaf that has its next hop are passed",
+    "planted: in is taken back when a leaf loses its next hop",
 ):
     TestBgpEvpnFirstRoutes.okfail(line)
 TestBgpEvpnFirstRoutes.exit_cleanly()

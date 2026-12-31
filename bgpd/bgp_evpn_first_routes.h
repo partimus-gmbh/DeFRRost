@@ -132,6 +132,13 @@ static inline bool bgp_evpn_first_routes_in(enum bgp_evpn_absent wait)
  * an instance selects, then they are sent. So a fact that changes only marks, and
  * one look behind the event decides. The look does what the step asks for, tells it
  * the facts again, and so on until there is nothing to do. The step does no I/O.
+ *
+ * zebra hears of a node of a segment when there is a route to it. A zebra that is new, or a
+ * node that boots, can have that route later than the neighbors gave theirs, so "in" waits for
+ * the next hops of the segments too. A node that is dead takes its address out of the underlay:
+ * the wait has the time of a neighbor without a route, 10 seconds from its begin, whatever the
+ * next hops do meanwhile. "In" that is said stands while a next hop goes: that is news of a
+ * node that zebra knew.
  */
 struct bgp_evpn_word_facts {
 	enum evpn_first_routes state;
@@ -149,6 +156,11 @@ struct bgp_evpn_word_facts {
 	bool selects;
 	/* a route waits to be sent, or zebra's replay names more */
 	bool sends;
+	/*
+	 * An ES or A-D route of a neighbor has a next hop that this zebra did not answer for, or
+	 * has no route to (bgp_nht_election_hop_open()). It is not asked for once "in" is said.
+	 */
+	bool hop_open;
 };
 
 struct bgp_evpn_word {
@@ -159,6 +171,9 @@ struct bgp_evpn_word {
 	int goes_conn;
 	/* since when there is nobody, 0: there is somebody, or it is not known */
 	uint64_t nobody_since;
+	/* since when a next hop alone held "in" back, in this connection. 0: none did */
+	uint64_t hop_since;
+	int hop_conn;
 };
 
 enum bgp_evpn_word_op {
@@ -186,6 +201,11 @@ extern struct bgp_evpn_word_answer bgp_evpn_word_step(struct bgp_evpn_word *word
 extern void bgp_evpn_first_routes_mark(void);
 /* Whether the EVPN table waits, at each look at what a restart of bgpd still owes. */
 extern void bgp_evpn_first_routes_table_look(bool waits);
+/*
+ * The answer for a next hop of ES or A-D routes, or the last such route on it went: "in" can
+ * have waited for that.
+ */
+extern void bgp_evpn_first_routes_hop_look(void);
 /* bgp made a selection, or never will: the word can have waited for that */
 extern void bgp_evpn_first_routes_selected(struct bgp *bgp);
 

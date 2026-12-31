@@ -33,6 +33,7 @@
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_vpn_table.h"
@@ -278,6 +279,16 @@ const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
 	return NULL;
 }
 
+/*
+ * The election goes by a path on the entry, and the zebra of now has not answered: what one before
+ * said is no answer, whether the entry is registered already or not.
+ */
+static bool bgp_nht_entry_election_waits(const struct bgp_nexthop_cache *bnc)
+{
+	return bnc->election_path_count && !bnc_is_unspecified_nexthop(bnc) &&
+	       bnc->answered_conn != (uint32_t)bgp_zebra_num_connects();
+}
+
 uint64_t bgp_nht_election_waits_since(struct bgp *bgp)
 {
 	const struct bgp_nexthop_cache *bnc;
@@ -286,7 +297,7 @@ uint64_t bgp_nht_election_waits_since(struct bgp *bgp)
 	/* a route of a neighbor asks no import check */
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
 		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
-			if (bnc->election_path_count && bgp_nht_entry_question_open(bnc) &&
+			if (bgp_nht_entry_election_waits(bnc) &&
 			    (!since || bnc->election_since < since))
 				since = bnc->election_since;
 	return since;
@@ -307,6 +318,22 @@ static int bgp_isvalid_nexthop(const struct bgp_nexthop_cache *bnc)
 	return (bgp_zebra_num_connects() == 0
 		|| (bnc && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID)
 		    && bnc->nexthop_num > 0));
+}
+
+bool bgp_nht_election_hop_open(struct bgp *bgp)
+{
+	const struct bgp_nexthop_cache *bnc;
+
+	/* a view asks nobody */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		return false;
+
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
+			if (bgp_nht_entry_election_waits(bnc) ||
+			    (bnc->election_path_count && !bgp_isvalid_nexthop(bnc)))
+				return true;
+	return false;
 }
 
 static int bgp_isvalid_nexthop_for_ebgp(struct bgp_nexthop_cache *bnc,
@@ -2649,6 +2676,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 	LIST_FOREACH (peer, &bnc->peers, nht_thread)
 		bgp_peer_nht_event(peer, BGP_PEER_NHT_CHANGED);
 
+	if (bnc->election_path_count)
+		bgp_evpn_first_routes_hop_look();
+
 	RESET_FLAG(bnc->change_flags);
 }
 
@@ -2665,8 +2695,8 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 {
 	if (path->nexthop) {
 		path->nexthop->path_count--;
-		if (bgp_path_is_of_election(path))
-			path->nexthop->election_path_count--;
+		if (bgp_path_is_of_election(path) && !--path->nexthop->election_path_count)
+			bgp_evpn_first_routes_hop_look();
 		if (bgp_path_is_own_next_hop(path, path->nexthop))
 			path->nexthop->own_prefix_count--;
 		path->nexthop = NULL;

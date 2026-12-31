@@ -233,6 +233,22 @@ def members(leaf):
     return sorted(vtep["vtep_ip"] for vtep in said.get("vteps", []))
 
 
+def announced(*leaves):
+    "None if the segment is announced by these leaves alone."
+    wanted = [VTEP[leaf] for leaf in leaves]
+    return None if members("leaf3") == wanted else "leaf3 has %s" % members("leaf3")
+
+
+def links_come_back(come):
+    """The links of the host are down, and come(leaf) gives it that to a leaf. leaf1 is
+    announced before the link to leaf2 is there: a host that is silent in LACP stays at
+    the leaf that is announced first."""
+    within(30, announced, "no leaf is announced")
+    come("leaf1")
+    within(15, lambda: announced("leaf1"), "leaf1 is announced")
+    come("leaf2")
+
+
 def partner_state(link):
     "What the host has heard on its link in LACP. The kernel has no number for a link that is new."
     path = "/sys/class/net/%s/bonding_slave/ad_partner_oper_port_state" % link
