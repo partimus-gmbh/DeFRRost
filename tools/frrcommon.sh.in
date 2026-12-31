@@ -693,8 +693,8 @@ core_is_written() {
 # Four variables hold what a stop knows of it. Each stop has its own, empty at its begin
 # (all_stop(), daemon_stop()): what somebody else has put there counts for nothing.
 #
-# $zebra_told: the number and the begin of the process that had a signal, and $zebra_sig: the last
-#	signal that it had
+# $zebra_told: the number and the begin of the process that had a signal, or "ended" when it has,
+#	and $zebra_sig: the last signal that it had
 # $ports_are: what came of the ports that a zebra has left open, closed or open. Empty: nobody has
 #	looked at them. $ports_of: the number of that zebra
 #
@@ -778,6 +778,7 @@ zebra_end() {
 
 # The process $pid that had its signal has ended. $1: --quiet
 zebra_has_ended() {
+	zebra_told=ended
 	[ "$1" = "--quiet" ] || log_success_msg "Stopped zebra"
 	pidfile_end "$V_PATH/zebra.pid" "$pid"
 	evpn_ports_end || return 3
@@ -871,7 +872,10 @@ zebra_stop() {
 		return
 		;;
 	1)
-		if [ -n "$pid" ] && [ "${zebra_told% *}" = "$pid" ]; then
+		if [ -z "$pid" ] && [ "$zebra_told" = ended ]; then
+			evpn_ports_end || return 3
+			return 0
+		elif [ -n "$pid" ] && [ "${zebra_told% *}" = "$pid" ]; then
 			zebra_has_ended "$1"
 			return
 		fi
