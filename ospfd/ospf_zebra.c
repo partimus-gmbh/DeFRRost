@@ -890,16 +890,38 @@ int ospf_redistribute_unset(struct ospf *ospf, int type,
 	return CMD_SUCCESS;
 }
 
-int ospf_redistribute_default_set(struct ospf *ospf, int originate, int mtype,
-				  int mvalue)
+/*
+ * With always there is a default route to announce without one in the table: it
+ * is there as long as the setting asks for it and zebra told of none. The one of
+ * the table is never marked as that of the setting, so it goes when zebra says
+ * so, and the setting takes over in the same step.
+ */
+static void ospf_default_always_update(struct ospf *ospf)
+{
+	const struct prefix_ipv4 p = { .family = AF_INET };
+	const struct in_addr nexthop = { .s_addr = INADDR_ANY };
+	bool always = ospf->default_originate == DEFAULT_ORIGINATE_ALWAYS;
+	struct external_info *ei = ospf_external_info_default_lookup(ospf);
+
+	if (!ei && always) {
+		ospf_external_add(ospf, DEFAULT_ROUTE, 0);
+		ei = ospf_external_info_add(ospf, DEFAULT_ROUTE, 0, p, 0, nexthop, 0,
+					    metric_value(ospf, DEFAULT_ROUTE, 0));
+		if (ei)
+			ei->default_always = true;
+	} else if (ei && ei->default_always && !always) {
+		ospf_external_info_delete(ospf, DEFAULT_ROUTE, 0, p);
+		ospf_external_del(ospf, DEFAULT_ROUTE, 0);
+	}
+}
+
+int ospf_redistribute_default_set(struct ospf *ospf, int originate)
 {
 	struct prefix_ipv4 p;
-	struct in_addr nexthop;
 	int cur_originate = ospf->default_originate;
 	const char *type_str = NULL;
 	struct external_info *ei;
 
-	nexthop.s_addr = INADDR_ANY;
 	p.family = AF_INET;
 	p.prefix.s_addr = INADDR_ANY;
 	p.prefixlen = 0;
@@ -935,30 +957,18 @@ int ospf_redistribute_default_set(struct ospf *ospf, int originate, int mtype,
 	 * Check if a new default route needs to be originated, or an existing
 	 * one removed.
 	 */
-	ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
-	switch (originate) {
-	case DEFAULT_ORIGINATE_ALWAYS:
-		if (!ei) {
-			ospf_external_add(ospf, DEFAULT_ROUTE, 0);
-			ei = ospf_external_info_add(ospf, DEFAULT_ROUTE, 0, p, 0, nexthop, 0,
-						    mvalue);
-		}
-		if (ei)
-			ei->default_always = true;
-		break;
-	case DEFAULT_ORIGINATE_ZEBRA:
-		if (ei && ei->default_always) {
-			ospf_external_info_delete(ospf, DEFAULT_ROUTE, 0, p);
-			ospf_external_del(ospf, DEFAULT_ROUTE, 0);
-		}
-		break;
-	case DEFAULT_ORIGINATE_NONE:
+	if (cur_originate == DEFAULT_ORIGINATE_NONE || originate == DEFAULT_ORIGINATE_NONE) {
+		/*
+		 * zebra tells of the route of the table again when it is asked
+		 * for. What a redistribution left can have gone since.
+		 */
+		ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
 		if (ei) {
 			ospf_external_info_delete(ospf, DEFAULT_ROUTE, 0, p);
 			ospf_external_del(ospf, DEFAULT_ROUTE, 0);
 		}
-		break;
 	}
+	ospf_default_always_update(ospf);
 
 	switch (originate) {
 	case DEFAULT_ORIGINATE_NONE:
@@ -1335,16 +1345,13 @@ static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 					    ifindex, nexthop, api.tag,
 					    api.metric);
 
-		/* Restore the persistent default route the implicit delete removed */
-		if (rt_type == ZEBRA_ROUTE_OSPF && is_default_prefix4(&p) &&
-		    ospf->default_originate == DEFAULT_ORIGINATE_ALWAYS) {
-			nexthop.s_addr = INADDR_ANY;
-			ospf_external_add(ospf, DEFAULT_ROUTE, 0);
-			default_ei = ospf_external_info_add(ospf, DEFAULT_ROUTE, 0, p, 0, nexthop,
-							    0,
-							    metric_value(ospf, DEFAULT_ROUTE, 0));
+		if (is_default_prefix4(&p)) {
+			/* that of the table, also when it looks like the one of the setting */
+			default_ei = ospf_external_info_lookup(ospf, rt_type, api.instance, &p);
 			if (default_ei)
-				default_ei->default_always = true;
+				default_ei->default_always = false;
+			/* the implicit delete can have removed the one of the setting */
+			ospf_default_always_update(ospf);
 		}
 
 		if (ei == NULL) {
@@ -1354,8 +1361,6 @@ static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 		if (ospf->router_id.s_addr != INADDR_ANY &&
 		    !CHECK_FLAG(ospf->config, OSPF_SHUTDOWN)) {
 			if (is_default_prefix4(&p)) {
-				if (ei)
-					ei->default_always = false;
 				ospf_external_lsa_refresh_default(ospf);
 			} else {
 				struct ospf_external_aggr_rt *aggr;
@@ -1482,23 +1487,13 @@ static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 		} else {
 			ospf_external_info_delete(ospf, rt_type, api.instance,
 						  p);
+			ospf_default_always_update(ospf);
 
 			if (is_default_prefix4(&p))
 				ospf_external_lsa_refresh_default(ospf);
 			else
 				ospf_external_lsa_flush(ospf, rt_type, &p,
 							ifindex /*, nexthop */);
-		}
-
-		/* Check if a new default route needs to be originated. */
-		if (rt_type == DEFAULT_ROUTE &&
-		    ospf->default_originate == DEFAULT_ORIGINATE_ALWAYS) {
-			nexthop.s_addr = INADDR_ANY;
-			ospf_external_add(ospf, DEFAULT_ROUTE, 0);
-			ei = ospf_external_info_add(ospf, DEFAULT_ROUTE, 0, p, 0, nexthop, 0,
-						    metric_value(ospf, DEFAULT_ROUTE, 0));
-			if (ei)
-				ei->default_always = true;
 		}
 	}
 
@@ -2004,6 +1999,20 @@ int ospf_zebra_label_manager_connect(void)
 	return 0;
 }
 
+/*
+ * The zclient forgot the registrations of redistribution (zclient_stop()). They
+ * are what the configuration says also while zebra is away: a line that is
+ * entered then finds them, and the next connection sends them.
+ */
+static void ospf_zebra_disconnected(struct zclient *zclient)
+{
+	struct ospf *ospf;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(om->ospf, node, ospf))
+		ospf_set_redist_vrf_bitmaps(ospf, true);
+}
+
 static void ospf_zebra_connected(struct zclient *zclient)
 {
 	struct ospf *ospf;
@@ -2015,6 +2024,9 @@ static void ospf_zebra_connected(struct zclient *zclient)
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 
 	for (ALL_LIST_ELEMENTS_RO(om->ospf, node, ospf)) {
+		if (ospf->vrf_id != VRF_DEFAULT)
+			ospf_zebra_vrf_register(ospf);
+
 		/* Replay existing OSPF routes to the (re)connected Zebra so a
 		 * restarted Zebra rebuilds its OSPF RIB state.
 		 */
@@ -2104,6 +2116,7 @@ void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 				   array_size(ospf_handlers));
 	zclient_init(ospf_zclient, ZEBRA_ROUTE_OSPF, instance, &ospfd_privs);
 	ospf_zclient->zebra_connected = ospf_zebra_connected;
+	ospf_zclient->zebra_disconnected = ospf_zebra_disconnected;
 	ospf_zclient->nexthop_update = ospf_zebra_import_check_update;
 
 	/* Initialize special zclient for synchronous message exchanges. */

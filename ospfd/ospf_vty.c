@@ -10245,8 +10245,7 @@ DEFUN (ospf_default_information_originate,
 	/* updating route map details */
 	route_map_bind(&red->route_map, rtmap);
 
-	return ospf_redistribute_default_set(ospf, default_originate, type,
-					     metric);
+	return ospf_redistribute_default_set(ospf, default_originate);
 }
 
 DEFUN (no_ospf_default_information_originate,
@@ -10272,8 +10271,7 @@ DEFUN (no_ospf_default_information_originate,
 
 	ospf_redist_del(ospf, DEFAULT_ROUTE, 0);
 
-	return ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE,
-					     0, 0);
+	return ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE);
 }
 
 DEFUN (ospf_default_metric,

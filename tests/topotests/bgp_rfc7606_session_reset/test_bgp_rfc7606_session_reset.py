@@ -52,10 +52,6 @@ pytestmark = [pytest.mark.bgpd]
 PEER_DIR = os.path.join(CWD, PEER_NAME[EBGP])
 PEER_IP = PEER_ADDR[EBGP]
 
-# Case names where FRR knowingly departs from RFC 7606 section 7.11. Strict,
-# so fixing bgpd turns the xpass into a failure here and the entry must go.
-KNOWN_DEVIATIONS = {}
-
 SHARED_FILES = (
     os.path.join(CWD, "cases.py"),
     os.path.join(CWD, "../lib/bgp_rfc7606.py"),
@@ -159,9 +155,7 @@ def tgen_up():
 def _params():
     params = []
     for index, case in enumerate(CASES):
-        reason = KNOWN_DEVIATIONS.get(case.name)
-        marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
-        params.append(pytest.param(index, case, id=case.name, marks=marks))
+        params.append(pytest.param(index, case, id=case.name))
     return params
 
 
@@ -210,9 +204,10 @@ def test_session_reset(tgen_up, index, case):
     assert result is None, (
         "case {}: r1 sent no NOTIFICATION for prefix {} within 60s ({}). {} "
         "requires the session to be reset; check r1/bgpd.log -- if it says "
-        "the attribute was treated as a withdrawal, that is a genuine "
-        "deviation and belongs in KNOWN_DEVIATIONS, not in a weakened "
-        "expectation.".format(case.name, case.prefix(EBGP), result, case.spec)
+        "the attribute was treated as a withdrawal, that is a defect of "
+        "bgpd, not of the expectation.".format(
+            case.name, case.prefix(EBGP), result, case.spec
+        )
     )
 
     neigh = _neighbor(r1)

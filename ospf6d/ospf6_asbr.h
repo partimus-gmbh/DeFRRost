@@ -103,6 +103,9 @@ extern void ospf6_asbr_lsentry_remove(struct ospf6_route *asbr_entry,
 extern void ospf6_asbr_recalculate_external_routes(struct ospf6 *ospf6);
 
 extern int ospf6_asbr_is_asbr(struct ospf6 *o);
+extern bool ospf6_asbr_redistribute_try(int type, ifindex_t ifindex, struct prefix *prefix,
+					unsigned int nexthop_num, const struct in6_addr *nexthop,
+					route_tag_t tag, struct ospf6 *ospf6, uint32_t metric);
 extern void ospf6_asbr_redistribute_add(int type, ifindex_t ifindex,
 					struct prefix *prefix,
 					unsigned int nexthop_num,
@@ -137,7 +140,7 @@ extern void ospf6_asbr_routemap_update(const char *mapname);
 extern struct ospf6_lsa *
 ospf6_as_external_lsa_originate(struct ospf6_route *route,
 				struct ospf6 *ospf6);
-extern void ospf6_asbr_status_update(struct ospf6 *ospf6, int status);
+extern void ospf6_asbr_status_update(struct ospf6 *ospf6);
 
 int ospf6_asbr_external_rt_advertise(struct ospf6 *ospf6,
 				     struct prefix *p);

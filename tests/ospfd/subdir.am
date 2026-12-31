@@ -165,3 +165,13 @@ tests_ospfd_test_ospf_policy_old_new_SOURCES = \
 	# end
 nodist_tests_ospfd_test_ospf_policy_old_new_SOURCES = yang/frr-policy.yang.c
 EXTRA_DIST += tests/ospfd/test_ospf_policy_old_new.py
+
+# the default route that ospfd announces, over the setting, the table and zebra
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_default
+endif
+tests_ospfd_test_ospf_default_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_default_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_default_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_default_SOURCES = tests/ospfd/test_ospf_default.c
+EXTRA_DIST += tests/ospfd/test_ospf_default.py

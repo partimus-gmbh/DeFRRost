@@ -309,8 +309,22 @@ static int ospf6_zebra_read_route(ZAPI_CALLBACK_ARGS)
 			   nexthop, ifindex, api.tag);
 
 	memcpy(&p, &api.prefix, sizeof(p));
-	if (is_default_prefix6(&p))
-		api.type = DEFAULT_ROUTE;
+	if (is_default_prefix6(&p)) {
+		const struct ospf6_default_table table = {
+			.type = api.type,
+			.ifindex = ifindex,
+			.nexthop_num = api.nexthop_num,
+			.nexthop = *nexthop,
+			.tag = api.tag,
+			.metric = api.metric,
+		};
+
+		if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
+			ospf6_default_table_set(ospf6, &table);
+		else
+			ospf6_default_table_gone(ospf6);
+		return 0;
+	}
 
 	if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_ADD)
 		ospf6_asbr_redistribute_add(api.type, ifindex, &api.prefix,
@@ -701,6 +715,20 @@ uint8_t ospf6_distance_apply(struct prefix_ipv6 *p, struct ospf6_route * or,
 	return 0;
 }
 
+/*
+ * The zclient forgot the registrations of redistribution (zclient_stop()). They
+ * are what the configuration says also while zebra is away: a line that is
+ * entered then finds them, and the next connection sends them.
+ */
+static void ospf6_zebra_disconnected(struct zclient *zclient)
+{
+	struct ospf6 *ospf6;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6))
+		ospf6_set_redist_vrf_bitmaps(ospf6, true);
+}
+
 static void ospf6_zebra_connected(struct zclient *zclient)
 {
 	struct ospf6 *ospf6;
@@ -710,6 +738,9 @@ static void ospf6_zebra_connected(struct zclient *zclient)
 	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
 
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
+	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6))
+		if (ospf6->vrf_id != VRF_DEFAULT)
+			ospf6_zebra_vrf_register(ospf6);
 
 	/* Activate graceful restart if configured. */
 	for (ALL_LIST_ELEMENTS_RO(om6->ospf6, node, ospf6)) {
@@ -740,6 +771,7 @@ void ospf6_zebra_init(struct event_loop *mst)
 				    array_size(ospf6_handlers));
 	zclient_init(ospf6_zclient, ZEBRA_ROUTE_OSPF6, 0, &ospf6d_privs);
 	ospf6_zclient->zebra_connected = ospf6_zebra_connected;
+	ospf6_zclient->zebra_disconnected = ospf6_zebra_disconnected;
 	ospf6_zclient->nexthop_update = ospf6_zebra_import_check_update;
 
 	/* Install command element for zebra node. */

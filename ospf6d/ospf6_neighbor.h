@@ -205,6 +205,8 @@ struct ospf6_neighbor *ospf6_area_neighbor_lookup(struct ospf6_area *area,
 struct ospf6_neighbor *ospf6_neighbor_create(uint32_t router_id,
 					     struct ospf6_interface *oi);
 void ospf6_neighbor_delete(struct ospf6_neighbor *on);
+/* Forget the LSAs that the neighbor is asked for and those that wait for its acknowledgement. */
+void ospf6_neighbor_clear_ls_lists(struct ospf6_neighbor *on);
 void ospf6_neighbor_kill(struct ospf6_neighbor *on);
 
 void ospf6_neighbor_lladdr_set(struct ospf6_neighbor *on,

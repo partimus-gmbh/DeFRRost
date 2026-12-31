@@ -782,6 +782,8 @@ extern void ospf_master_init(struct event_loop *master);
 extern void ospf_vrf_init(void);
 extern void ospf_vrf_terminate(void);
 extern void ospf_vrf_link(struct ospf *ospf, struct vrf *vrf);
+/* Mark in the zclient what the instance redistributes, or take the marks out. */
+extern void ospf_set_redist_vrf_bitmaps(struct ospf *ospf, bool set);
 extern void ospf_vrf_unlink(struct ospf *ospf, struct vrf *vrf);
 const char *ospf_vrf_id_to_name(vrf_id_t vrf_id);
 uint32_t ospf_vrf_id_to_table_id(vrf_id_t vrf_id);

@@ -96,6 +96,21 @@ def test_bgp_show_advertised_routes_detail():
     assert result[1] == True, "Wrong metric"
 
 
+@pytest.mark.parametrize("family", ["ipv4 unicast", "l2vpn evpn"])
+@pytest.mark.parametrize("text", ["+1:2:3", "1:+2:3", "1:2:+3"])
+def test_large_community_with_a_sign(family, text):
+    "A show refuses a large community that is not of digits, and bgpd goes on."
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    output = r1.vtysh_cmd("show bgp %s large-community %s" % (family, text))
+    assert "Large-community malformed" in output, output
+    assert "192.168.1.2" in r1.vtysh_cmd("show bgp summary")
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

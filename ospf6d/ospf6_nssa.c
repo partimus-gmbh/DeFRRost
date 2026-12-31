@@ -170,15 +170,11 @@ void ospf6_abr_nssa_check_status(struct ospf6 *ospf6)
 		 * when they are not translating.
 		 */
 		if (old_state != area->NSSATranslatorState) {
-			if (old_state == OSPF6_NSSA_TRANSLATE_DISABLED) {
-				++ospf6->redist_count;
-				ospf6_asbr_status_update(ospf6,
-							 ospf6->redist_count);
-			} else {
-				--ospf6->redist_count;
-				ospf6_asbr_status_update(ospf6,
-							 ospf6->redist_count);
-			}
+			if (old_state == OSPF6_NSSA_TRANSLATE_DISABLED)
+				++ospf6->nssa_translators;
+			else
+				--ospf6->nssa_translators;
+			ospf6_asbr_status_update(ospf6);
 		}
 	}
 }
@@ -857,9 +853,8 @@ void ospf6_area_nssa_update(struct ospf6_area *area)
 		area->ospf6->anyNSSA--;
 		area->NSSATranslatorState = OSPF6_NSSA_TRANSLATE_DISABLED;
 		if (old_state != OSPF6_NSSA_TRANSLATE_DISABLED) {
-			--area->ospf6->redist_count;
-			ospf6_asbr_status_update(area->ospf6,
-						 area->ospf6->redist_count);
+			--area->ospf6->nssa_translators;
+			ospf6_asbr_status_update(area->ospf6);
 		}
 	}
 

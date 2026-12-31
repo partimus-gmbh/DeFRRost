@@ -129,7 +129,7 @@ static int ospf6_vrf_delete(struct vrf *vrf)
 	return 0;
 }
 
-static void ospf6_set_redist_vrf_bitmaps(struct ospf6 *ospf6, bool set)
+void ospf6_set_redist_vrf_bitmaps(struct ospf6 *ospf6, bool set)
 {
 	int type;
 	struct list *red_list;
@@ -150,8 +150,7 @@ static void ospf6_set_redist_vrf_bitmaps(struct ospf6 *ospf6, bool set)
 					 ospf6->vrf_id);
 	}
 
-	red_list = ospf6->redist[DEFAULT_ROUTE];
-	if (red_list) {
+	if (ospf6->default_originate == DEFAULT_ORIGINATE_ZEBRA) {
 		if (set)
 			vrf_bitmap_set(&ospf6_zclient->default_information[AFI_IP6],
 				       ospf6->vrf_id);
@@ -804,11 +803,18 @@ static void ospf6_db_clear(struct ospf6 *ospf6)
 	struct interface *ifp;
 	struct vrf *vrf = vrf_lookup_by_id(ospf6->vrf_id);
 	struct listnode *node, *nnode;
+	struct ospf6_neighbor *on;
 	struct ospf6_area *oa;
 
 	FOR_ALL_INTERFACES (vrf, ifp) {
 		if (if_is_operative(ifp) && ifp->info != NULL) {
 			oi = (struct ospf6_interface *)ifp->info;
+			/*
+			 * An LSA that waits for an acknowledgement counts on the one
+			 * in the database. A new one can get its ID.
+			 */
+			for (ALL_LIST_ELEMENTS_RO(oi->neighbor_list, node, on))
+				ospf6_neighbor_clear_ls_lists(on);
 			ospf6_lsdb_remove_all(oi->lsdb);
 			ospf6_lsdb_remove_all(oi->lsdb_self);
 			ospf6_lsdb_remove_all(oi->lsupdate_list);

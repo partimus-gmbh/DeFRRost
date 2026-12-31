@@ -168,10 +168,58 @@ static void test_alias_name_rule(void)
 		printf("OK\n");
 }
 
+/* A large community is three numbers of digits alone: any other text is refused. */
+static void test_large_community_text(void)
+{
+	static const struct {
+		const char *text;
+		bool taken;
+	} cases[] = {
+		{ "1:2:3", true },
+		{ "0:0:0", true },
+		{ "4294967295:4294967295:4294967295", true },
+		{ "1:2:3 4:5:6", true },
+		{ "+1:2:3", false },
+		{ "1:+2:3", false },
+		{ "1:2:+3", false },
+		{ "4:5:6 +1:2:3", false },
+		{ "-1:2:3", false },
+		{ "1:\t2:3", false },
+		{ "1:2:3x", false },
+		{ "x:2:3", false },
+		{ "1::3", false },
+		{ "1:2", false },
+		{ "1:2:3:4", false },
+		{ "4294967296:2:3", false },
+		{ "", false },
+	};
+	struct lcommunity *lcom;
+	int errors = 0;
+
+	printf("large-community-text\n");
+	fflush(stdout);
+
+	for (size_t i = 0; i < array_size(cases); i++) {
+		lcom = lcommunity_str2com(cases[i].text);
+		if (!lcom != !cases[i].taken) {
+			printf("failed: '%s' is taken: %d\n", cases[i].text, !!lcom);
+			errors++;
+		}
+		if (lcom)
+			lcommunity_free(&lcom);
+	}
+
+	if (errors)
+		failed++;
+	else
+		printf("OK\n");
+}
+
 int main(void)
 {
 	test_large_community_not_truncated();
 	test_alias_name_rule();
+	test_large_community_text();
 
 	printf("failures: %d\n", failed);
 	return failed;
