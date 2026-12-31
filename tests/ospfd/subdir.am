@@ -170,6 +170,16 @@ tests_ospfd_test_ospf_default_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_default_SOURCES = tests/ospfd/test_ospf_default.c
 EXTRA_DIST += tests/ospfd/test_ospf_default.py
 
+# which route of a prefix ospfd announces, over the tables and the policies
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_redist_source
+endif
+tests_ospfd_test_ospf_redist_source_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_redist_source_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_redist_source_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_redist_source_SOURCES = tests/ospfd/test_ospf_redist_source.c
+EXTRA_DIST += tests/ospfd/test_ospf_redist_source.py
+
 # what ospfd asks the policies that a place holds
 if OSPFD
 check_PROGRAMS += tests/ospfd/test_ospf_policy_ask
