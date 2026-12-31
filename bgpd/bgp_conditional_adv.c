@@ -217,6 +217,8 @@ static void bgp_conditional_adv_family(struct peer *peer, afi_t afi, safi_t safi
 			subgrp = paf->subgroup;
 
 			if (subgrp && subgrp->update_group) {
+				/* the whole announcement of the split subgroup: it can merge again */
+				update_subgroup_set_needs_refresh(subgrp, 0);
 				subgroup_announce_table(subgrp);
 				return;
 			}
