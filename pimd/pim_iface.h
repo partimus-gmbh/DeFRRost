@@ -154,8 +154,6 @@ struct pim_interface {
 
 	/* neighbors without lan_delay */
 	int pim_number_of_nonlandelay_neighbors;
-	uint16_t pim_neighbors_highest_propagation_delay_msec;
-	uint16_t pim_neighbors_highest_override_interval_msec;
 
 	/* DR Election */
 	int64_t pim_dr_election_last; /* timestamp */
@@ -261,7 +259,7 @@ int pim_if_find_vifindex_by_ifindex(struct pim_instance *pim,
 int pim_if_lan_delay_enabled(struct interface *ifp);
 uint16_t pim_if_effective_propagation_delay_msec(struct interface *ifp);
 uint16_t pim_if_effective_override_interval_msec(struct interface *ifp);
-uint16_t pim_if_jp_override_interval_msec(struct interface *ifp);
+uint32_t pim_if_jp_override_interval_msec(struct interface *ifp);
 int pim_if_jp_period(const struct pim_interface *pim_interface);
 int pim_if_jp_hold(const struct pim_interface *pim_interface);
 struct pim_neighbor *pim_if_find_neighbor(struct interface *ifp, pim_addr addr);

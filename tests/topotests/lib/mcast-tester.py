@@ -137,6 +137,21 @@ def multicast_join(sock, ifindex, group, port, source=None):
     sock.setsockopt(ip_proto, opt, mreq)
 
 
+def multicast_exclude(sock, ifindex, group, source):
+    "Takes one source out of a group that was joined for all of them."
+    source = ipaddress.ip_address(source)
+    if ip_version == 4:
+        # IP_BLOCK_SOURCE
+        mreq = group.packed + interface_index_to_address(ifindex) + source.packed
+        sock.setsockopt(ip_proto, 38, mreq)
+    else:
+        # MCAST_BLOCK_SOURCE
+        request = group_source_req
+        if ctypes.sizeof(ctypes.c_voidp) == 4:
+            request = group_source_req_32bit
+        sock.setsockopt(ip_proto, 43, request(ifindex, group, source))
+
+
 #
 # Main code.
 #
@@ -147,6 +162,7 @@ parser.add_argument("--port", type=int, default=1000, help="port to send to")
 parser.add_argument("--ttl", type=int, default=16, help="TTL/hops for sending packets")
 parser.add_argument("--socket", help="Point to topotest UNIX socket")
 parser.add_argument("--source", help="Source address for multicast")
+parser.add_argument("--exclude", help="Join for each source but this one")
 parser.add_argument(
     "--send", help="Transmit instead of join with interval", type=float, default=0
 )
@@ -214,6 +230,8 @@ if args.send > 0:
     msock.setblocking(True)
 else:
     multicast_join(msock, ifindex, args.group, args.port, args.source)
+    if args.exclude:
+        multicast_exclude(msock, ifindex, args.group, args.exclude)
     if args.report_sources:
         msock.settimeout(0.2)
 

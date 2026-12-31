@@ -27,6 +27,7 @@
 #include "pimd/pim6_mld_protocol.h"
 #include "pimd/pim_memory.h"
 #include "pimd/pim_instance.h"
+#include "pimd/pim_dm.h"
 #include "pimd/pim_iface.h"
 #include "pimd/pim_ssm.h"
 #include "pimd/pim6_cmd.h"
@@ -446,6 +447,19 @@ bool gm_sg_is_member(const struct gm_sg *sg)
 				  !gm_sg_filter_match(sg->iface, sg->sgaddr.src, sg->sgaddr.grp));
 }
 
+/* RFC 3810 7.2: one that each listener of the group excludes is not wanted. */
+bool gm_wants_source(struct gm_if *gm_ifp, const pim_sgaddr *sgaddr)
+{
+	const struct gm_sg *sg = gm_sg_find(gm_ifp, sgaddr->grp, sgaddr->src);
+
+	if (sg && gm_sg_is_member(sg))
+		return true;
+	if (sg && sg->state == GM_SG_PRUNE)
+		return false;
+	sg = gm_sg_find(gm_ifp, sgaddr->grp, PIMADDR_ANY);
+	return sg && gm_sg_is_member(sg);
+}
+
 /* TODO: S,G entries in EXCLUDE (i.e. prune) unsupported" */
 
 /* tib_sg_gm_prune() below is an "un-join", it doesn't prune S,G when *,G is
@@ -527,6 +541,8 @@ static void gm_sg_update(struct gm_sg *sg, bool has_expired)
 	}
 	prev = sg->state;
 	sg->state = desired;
+	if (prev != desired)
+		pim_dm_group_look(gm_ifp->pim, sg->sgaddr.grp);
 
 	new_join = gm_sg_wants_join(sg);
 

@@ -45,12 +45,16 @@ void pim_channel_del_inherited_oif(struct channel_oil *c_oil, struct interface *
 {
 }
 
-void pim_dm_recv_graft(struct interface *ifp, pim_sgaddr *sg)
+void pim_dm_recv_graft(struct interface *ifp, pim_addr from, pim_sgaddr *sg)
 {
 }
 
-void pim_dm_recv_prune(struct interface *ifp, struct pim_neighbor *neigh, uint16_t holdtime,
-		       pim_addr upstream, pim_sgaddr *sg, uint8_t source_flags)
+void pim_dm_recv_graft_ack(struct interface *ifp, pim_addr from, pim_sgaddr *sg)
+{
+}
+
+void pim_dm_recv_jp(struct interface *ifp, pim_addr from, pim_addr upstream, pim_sgaddr *sg,
+		    bool is_join, uint16_t holdtime)
 {
 }
 

@@ -1097,12 +1097,13 @@ static bool pim_nht_nexthop_accept(struct pim_instance *pim, struct interface *i
 
 static void pim_nht_nexthop_assign(struct pim_nexthop *nexthop, pim_addr src,
 				   struct interface *ifp, pim_addr nh_gate, uint32_t distance,
-				   uint32_t metric, struct pim_neighbor *nbr)
+				   uint32_t metric, uint8_t prefix_len, struct pim_neighbor *nbr)
 {
 	nexthop->interface = ifp;
 	nexthop->mrib_nexthop_addr = nh_gate;
 	nexthop->mrib_metric_preference = distance;
 	nexthop->mrib_route_metric = metric;
+	nexthop->mrib_prefix_len = prefix_len;
 	nexthop->last_lookup = src;
 	nexthop->last_lookup_time = pim_time_monotonic_usec();
 	nexthop->nbr = nbr;
@@ -1132,7 +1133,8 @@ static bool pim_nht_nexthop_prefer_ingress(struct pim_instance *pim, struct pim_
 
 		pim_nht_nexthop_assign(nexthop, src, ifp, nh_gate,
 				       args->next_hops[i].protocol_distance,
-				       args->next_hops[i].route_metric, nbr);
+				       args->next_hops[i].route_metric,
+				       args->next_hops[i].prefix_len, nbr);
 		if (PIM_DEBUG_PIM_NHT)
 			zlog_debug("%s: prefer ingress %s for %pPA(%s)", __func__, ifp->name, &src,
 				   pim->vrf->name);
@@ -1193,7 +1195,7 @@ static bool pim_ecmp_nexthop_search(struct pim_instance *pim, struct pim_nexthop
 #endif
 
 			pim_nht_nexthop_assign(nexthop, src, ifp, nh_gate, rib->distance,
-					       rib->metric, nbr);
+					       rib->metric, rib->prefix_len, nbr);
 			if (PIM_DEBUG_PIM_NHT)
 				zlog_debug("%s: prefer ingress %s for %pPA(%s)", __func__,
 					   ifp->name, &src, pim->vrf->name);
@@ -1239,6 +1241,7 @@ static bool pim_ecmp_nexthop_search(struct pim_instance *pim, struct pim_nexthop
 					 */
 					nexthop->mrib_metric_preference = rib->distance;
 					nexthop->mrib_route_metric = rib->metric;
+					nexthop->mrib_prefix_len = rib->prefix_len;
 					if (PIM_DEBUG_PIM_NHT)
 						zlog_debug(
 							"%s: (%pPA,%pPA)(%s) current nexthop %s is valid, skipping new path selection",
@@ -1380,6 +1383,7 @@ static bool pim_ecmp_nexthop_search(struct pim_instance *pim, struct pim_nexthop
 #endif
 			nexthop->mrib_metric_preference = rib->distance;
 			nexthop->mrib_route_metric = rib->metric;
+			nexthop->mrib_prefix_len = rib->prefix_len;
 			nexthop->last_lookup = src;
 			nexthop->last_lookup_time = pim_time_monotonic_usec();
 			nexthop->nbr = nbr;
@@ -1530,6 +1534,7 @@ bool pim_nht_lookup_ecmp(struct pim_instance *pim, struct pim_nexthop *nexthop, 
 			nexthop->mrib_nexthop_addr = args.next_hops[i].nexthop_addr;
 			nexthop->mrib_metric_preference = args.next_hops[i].protocol_distance;
 			nexthop->mrib_route_metric = args.next_hops[i].route_metric;
+			nexthop->mrib_prefix_len = args.next_hops[i].prefix_len;
 			nexthop->last_lookup = src;
 			nexthop->last_lookup_time = pim_time_monotonic_usec();
 			nexthop->nbr = nbr;
@@ -1630,6 +1635,7 @@ bool pim_nht_lookup(struct pim_instance *pim, struct pim_nexthop *nexthop, pim_a
 		nexthop->mrib_nexthop_addr = args.next_hops[i].nexthop_addr;
 		nexthop->mrib_metric_preference = args.next_hops[i].protocol_distance;
 		nexthop->mrib_route_metric = args.next_hops[i].route_metric;
+		nexthop->mrib_prefix_len = args.next_hops[i].prefix_len;
 		nexthop->last_lookup = addr;
 		nexthop->last_lookup_time = pim_time_monotonic_usec();
 		nexthop->nbr = nbr;
@@ -1724,6 +1730,7 @@ bool pim_bgp_nht_lookup(struct pim_instance *pim, struct pim_nexthop *nexthop, p
 		nexthop->mrib_nexthop_addr = args.next_hops[i].nexthop_addr;
 		nexthop->mrib_metric_preference = args.next_hops[i].protocol_distance;
 		nexthop->mrib_route_metric = args.next_hops[i].route_metric;
+		nexthop->mrib_prefix_len = args.next_hops[i].prefix_len;
 		nexthop->last_lookup = addr;
 		nexthop->last_lookup_time = pim_time_monotonic_usec();
 		nexthop->nbr = nbr;

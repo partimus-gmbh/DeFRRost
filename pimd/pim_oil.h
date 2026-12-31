@@ -36,27 +36,10 @@ struct pim_interface;
  * `channel_oil_oif_delete()` instead of `pim_channel_add_oif()` and
  * `pim_channel_del_oif()`, so it is deliberately left out of
  * `PIM_OIF_FLAG_PROTO_ANY` above: that mask means "a `pim_channel_add_oif()`
- * subscriber other than the one being removed still wants this OIF".
+ * subscriber other than the one being removed still wants this OIF". It is what
+ * pim_dm_flow.c decided, whatever the reason.
  */
 #define PIM_OIF_FLAG_PROTO_DM (1 << 5)
-
-/*
- * Dense mode lost the Assert election on this OIF (RFC 3973 4.6), so traffic
- * must not be forwarded onto that LAN until the Assert is over.
- *
- * This deliberately does not reuse `PIM_OIF_FLAG_MUTE`: that bit is recomputed
- * from scratch by `pim_channel_update_oif_mute()` whenever the VXLAN
- * termination state changes, and that computation knows nothing
- * about the Assert. Sharing a single bit lets either owner drop the other's
- * suppression and resume forwarding a duplicate onto the LAN.
- */
-#define PIM_OIF_FLAG_ASSERT_LOSER (1 << 6)
-
-/*
- * Every flag that suppresses an OIF, for clearing them in one go.  Deciding
- * whether an OIF is actually suppressed is `channel_oif_no_forward()` below.
- */
-#define PIM_OIF_FLAG_NO_FORWARD (PIM_OIF_FLAG_MUTE | PIM_OIF_FLAG_ASSERT_LOSER)
 
 /*
  * We need a pimreg vif id from the kernel.
@@ -105,18 +88,15 @@ extern void channel_oil_to_mfcc(struct channel_oil *oil, struct mfcctl *mfcc);
 extern void channel_oil_to_mfcc(struct channel_oil *oil, struct mf6cctl *mf6cc);
 #endif
 
-/*
- * `PIM_OIF_FLAG_ASSERT_LOSER` only counts while dense mode still owns the OIF,
- * so do not fold this back into a `PIM_OIF_FLAG_NO_FORWARD` mask test.
- */
-static inline bool channel_oif_no_forward(const struct channel_oif *oif)
-{
-	if (CHECK_FLAG(oif->flags, PIM_OIF_FLAG_MUTE))
-		return true;
+/* Whether dense mode has the interface as an output. */
+extern bool channel_oil_dm_oif(struct channel_oil *oil, ifindex_t index);
 
-	return CHECK_FLAG(oif->flags, PIM_OIF_FLAG_ASSERT_LOSER) &&
-	       CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_DM);
-}
+/*
+ * Whether packets go out of an OIF. That of a dense flow is decided by dense mode
+ * alone: joins, members and what is inherited from a (*,G) are what it looks at,
+ * and not outputs of their own.
+ */
+extern bool channel_oif_no_forward(const struct channel_oil *oil, const struct channel_oif *oif);
 
 /*
   qpim_channel_oil_list holds a list of struct channel_oil.

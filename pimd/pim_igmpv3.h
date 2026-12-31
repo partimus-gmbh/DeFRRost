@@ -47,6 +47,8 @@ void igmp_group_reset_gmi(struct gm_group *group);
 void igmp_source_reset_gmi(struct gm_group *group, struct gm_source *source);
 
 void igmp_source_free(struct gm_source *source);
+/* Whether a host asks for that source of the group. */
+bool igmp_group_wants_source(const struct gm_group *group, struct in_addr source_addr);
 void igmp_source_delete(struct gm_source *source);
 void igmp_source_delete_expired(struct list *source_list);
 

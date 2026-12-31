@@ -1055,6 +1055,7 @@ void igmp_group_delete(struct gm_group *group)
 	igmp_group_count_decr(pim_ifp);
 	listnode_delete(pim_ifp->gm_group_list, group);
 	hash_release(pim_ifp->gm_group_hash, group);
+	pim_dm_group_look(pim_ifp->pim, group->group_addr);
 
 	igmp_group_free(group);
 }
@@ -1315,6 +1316,7 @@ static void igmp_group_timer(struct event *t)
 	assert(group->group_filtermode_isexcl);
 
 	group->group_filtermode_isexcl = 0;
+	pim_dm_group_look(((struct pim_interface *)group->interface->info)->pim, group->group_addr);
 
 	/* Any source (*,G) is forwarded only if mode is EXCLUDE {empty} */
 	igmp_anysource_forward_stop(group);

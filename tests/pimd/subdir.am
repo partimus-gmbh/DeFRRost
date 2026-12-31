@@ -1,6 +1,7 @@
 if !PIMD
 PYTEST_IGNORE += --ignore=pimd/test_pim_jp_encode.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_staterefresh.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_dm_flow.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_clauses.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_render.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_autorp_lists.py
@@ -8,6 +9,7 @@ PYTEST_IGNORE += --ignore=pimd/test_pim_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_bind.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_readers.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_lan_delay.py
 endif
 if !PIM6D
 PYTEST_IGNORE += --ignore=pimd/test_mld_query.py
@@ -15,6 +17,7 @@ PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_bind.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_readers.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_lan_delay.py
 endif
 
 
@@ -43,6 +46,19 @@ tests_pimd_test_pim_staterefresh_SOURCES = \
 	pimd/pim_tlv.c \
 	# end
 EXTRA_DIST += tests/pimd/test_pim_staterefresh.py
+
+# what dense mode decides for one (S,G)
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_dm_flow
+endif
+tests_pimd_test_pim_dm_flow_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_dm_flow_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_pimd_test_pim_dm_flow_LDADD = $(ALL_TESTS_LDADD)
+tests_pimd_test_pim_dm_flow_SOURCES = \
+	tests/pimd/test_pim_dm_flow.c \
+	pimd/pim_dm_flow.c \
+	# end
+EXTRA_DIST += tests/pimd/test_pim_dm_flow.py
 
 if PIM6D
 check_PROGRAMS += tests/pimd/test_mld_query
@@ -236,3 +252,31 @@ tests_pimd_test_pim6_policy_readers_SOURCES = \
 	# end
 nodist_tests_pimd_test_pim6_policy_readers_SOURCES = $(nodist_pimd_pim6d_SOURCES)
 EXTRA_DIST += tests/pimd/test_pim6_policy_readers.py
+
+# the delays that the routers of one LAN agree on
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_lan_delay
+endif
+tests_pimd_test_pim_lan_delay_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_lan_delay_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_lan_delay_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim_lan_delay_SOURCES = \
+	tests/pimd/test_pim_lan_delay.c \
+	$(pim_ipv4) \
+	# end
+nodist_tests_pimd_test_pim_lan_delay_SOURCES = $(nodist_pimd_pimd_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim_lan_delay.py
+
+# the delays that the routers of one LAN agree on
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_lan_delay
+endif
+tests_pimd_test_pim6_lan_delay_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_lan_delay_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_lan_delay_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim6_lan_delay_SOURCES = \
+	tests/pimd/test_pim_lan_delay.c \
+	$(pim_ipv6) \
+	# end
+nodist_tests_pimd_test_pim6_lan_delay_SOURCES = $(nodist_pimd_pim6d_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim6_lan_delay.py

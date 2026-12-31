@@ -408,8 +408,12 @@ int pim_macro_assert_tracking_desired_eval(const struct pim_ifchannel *ch)
 
 	/* RPF_interface(S) == I ? */
 	if (ch->upstream->rpf.source_nexthop.interface == ifp) {
-		/* JoinDesired(S,G) ? */
-		if (PIM_UPSTREAM_FLAG_TEST_DR_JOIN_DESIRED(ch->upstream->flags))
+		/*
+		 * JoinDesired(S,G) ? RFC 3973 4.6.4 does not ask it: the winner is
+		 * the RPF neighbor of a dense flow with and without outputs.
+		 */
+		if (ch->upstream->dense ||
+		    PIM_UPSTREAM_FLAG_TEST_DR_JOIN_DESIRED(ch->upstream->flags))
 			return 1; /* true */
 	}
 

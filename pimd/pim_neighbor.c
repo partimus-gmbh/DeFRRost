@@ -280,7 +280,6 @@ pim_neighbor_new(struct interface *ifp, pim_addr source_addr,
 {
 	struct pim_interface *pim_ifp;
 	struct pim_neighbor *neigh;
-	struct channel_oil *c_oil;
 
 	assert(ifp);
 	pim_ifp = ifp->info;
@@ -321,17 +320,6 @@ pim_neighbor_new(struct interface *ifp, pim_addr source_addr,
 	zlog_notice("PIM NEIGHBOR UP: neighbor %pPA on interface %s",
 		    &source_addr, ifp->name);
 
-	if (neigh->propagation_delay_msec
-	    > pim_ifp->pim_neighbors_highest_propagation_delay_msec) {
-		pim_ifp->pim_neighbors_highest_propagation_delay_msec =
-			neigh->propagation_delay_msec;
-	}
-	if (neigh->override_interval_msec
-	    > pim_ifp->pim_neighbors_highest_override_interval_msec) {
-		pim_ifp->pim_neighbors_highest_override_interval_msec =
-			neigh->override_interval_msec;
-	}
-
 	if (!PIM_OPTION_IS_SET(neigh->hello_options,
 			       PIM_OPTION_MASK_LAN_PRUNE_DELAY)) {
 		/* update num. of neighbors without hello option lan_delay */
@@ -346,17 +334,6 @@ pim_neighbor_new(struct interface *ifp, pim_addr source_addr,
 
 	// Register PIM Neighbor with BFD
 	pim_bfd_info_nbr_create(pim_ifp, neigh);
-
-	/* flood to the new neighbor if needed */
-	if (HAVE_DENSE_MODE(pim_ifp->pim_mode)) {
-		frr_each (rb_pim_oil, &pim_ifp->pim->channel_oil_head, c_oil) {
-			if (pim_is_grp_dm(pim_ifp->pim, c_oil->group) && c_oil->installed &&
-			    !channel_oil_oif_find(c_oil, pim_ifp->mroute_vif_index)) {
-				pim_channel_add_dm_oif(c_oil, ifp);
-				pim_upstream_mroute_update(c_oil, __func__);
-			}
-		}
-	}
 	return neigh;
 }
 
@@ -498,6 +475,7 @@ pim_neighbor_add(struct interface *ifp, pim_addr source_addr,
 	}
 
 	listnode_add(pim_ifp->pim_neighbor_list, neigh);
+	pim_dm_neighbor_new(ifp);
 
 	if (PIM_DEBUG_PIM_TRACE_DETAIL)
 		zlog_debug("%s: neighbor %pPA added ", __func__, &source_addr);
@@ -546,53 +524,26 @@ pim_neighbor_add(struct interface *ifp, pim_addr source_addr,
 	return neigh;
 }
 
-static uint16_t find_neighbors_next_highest_propagation_delay_msec(
-	struct interface *ifp, struct pim_neighbor *highest_neigh)
+uint16_t pim_neighbors_highest_propagation_delay_msec(const struct pim_interface *pim_ifp)
 {
-	struct pim_interface *pim_ifp;
-	struct listnode *neigh_node;
-	struct pim_neighbor *neigh;
-	uint16_t next_highest_delay_msec;
+	const struct pim_neighbor *neigh;
+	const struct listnode *node;
+	uint16_t highest = 0;
 
-	pim_ifp = ifp->info;
-	assert(pim_ifp);
-
-	next_highest_delay_msec = pim_ifp->pim_propagation_delay_msec;
-
-	for (ALL_LIST_ELEMENTS_RO(pim_ifp->pim_neighbor_list, neigh_node,
-				  neigh)) {
-		if (neigh == highest_neigh)
-			continue;
-		if (neigh->propagation_delay_msec > next_highest_delay_msec)
-			next_highest_delay_msec = neigh->propagation_delay_msec;
-	}
-
-	return next_highest_delay_msec;
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->pim_neighbor_list, node, neigh))
+		highest = MAX(highest, neigh->propagation_delay_msec);
+	return highest;
 }
 
-static uint16_t find_neighbors_next_highest_override_interval_msec(
-	struct interface *ifp, struct pim_neighbor *highest_neigh)
+uint16_t pim_neighbors_highest_override_interval_msec(const struct pim_interface *pim_ifp)
 {
-	struct pim_interface *pim_ifp;
-	struct listnode *neigh_node;
-	struct pim_neighbor *neigh;
-	uint16_t next_highest_interval_msec;
+	const struct pim_neighbor *neigh;
+	const struct listnode *node;
+	uint16_t highest = 0;
 
-	pim_ifp = ifp->info;
-	assert(pim_ifp);
-
-	next_highest_interval_msec = pim_ifp->pim_override_interval_msec;
-
-	for (ALL_LIST_ELEMENTS_RO(pim_ifp->pim_neighbor_list, neigh_node,
-				  neigh)) {
-		if (neigh == highest_neigh)
-			continue;
-		if (neigh->override_interval_msec > next_highest_interval_msec)
-			next_highest_interval_msec =
-				neigh->override_interval_msec;
-	}
-
-	return next_highest_interval_msec;
+	for (ALL_LIST_ELEMENTS_RO(pim_ifp->pim_neighbor_list, node, neigh))
+		highest = MAX(highest, neigh->override_interval_msec);
+	return highest;
 }
 
 void pim_neighbor_delete(struct interface *ifp, struct pim_neighbor *neigh,
@@ -624,38 +575,13 @@ void pim_neighbor_delete(struct interface *ifp, struct pim_neighbor *neigh,
 		--pim_ifp->pim_dr_num_nondrpri_neighbors;
 	}
 
-	assert(neigh->propagation_delay_msec
-	       <= pim_ifp->pim_neighbors_highest_propagation_delay_msec);
-	assert(neigh->override_interval_msec
-	       <= pim_ifp->pim_neighbors_highest_override_interval_msec);
-
-	if (pim_if_lan_delay_enabled(ifp)) {
-
-		/* will delete a neighbor with highest propagation delay? */
-		if (neigh->propagation_delay_msec
-		    == pim_ifp->pim_neighbors_highest_propagation_delay_msec) {
-			/* then find the next highest propagation delay */
-			pim_ifp->pim_neighbors_highest_propagation_delay_msec =
-				find_neighbors_next_highest_propagation_delay_msec(
-					ifp, neigh);
-		}
-
-		/* will delete a neighbor with highest override interval? */
-		if (neigh->override_interval_msec
-		    == pim_ifp->pim_neighbors_highest_override_interval_msec) {
-			/* then find the next highest propagation delay */
-			pim_ifp->pim_neighbors_highest_override_interval_msec =
-				find_neighbors_next_highest_override_interval_msec(
-					ifp, neigh);
-		}
-	}
-
 	if (PIM_DEBUG_PIM_TRACE) {
 		zlog_debug("%s: deleting PIM neighbor %pPA on interface %s",
 			   __func__, &neigh->source_addr, ifp->name);
 	}
 
 	listnode_delete(pim_ifp->pim_neighbor_list, neigh);
+	pim_dm_neighbor_gone(ifp);
 
 	pim_neighbor_free(neigh);
 	pim_upstream_find_new_rpf(pim_ifp->pim, ifp);
@@ -790,8 +716,8 @@ static bool prefix_list_equal(struct list *list1, struct list *list2)
 	return true;
 }
 
-void pim_neighbor_update(struct pim_neighbor *neigh,
-			 pim_hello_options hello_options, uint16_t holdtime,
+void pim_neighbor_update(struct pim_neighbor *neigh, pim_hello_options hello_options,
+			 uint16_t holdtime, uint16_t propagation_delay, uint16_t override_interval,
 			 uint32_t dr_priority, struct list *addr_list)
 {
 	struct pim_interface *pim_ifp = neigh->interface->info;
@@ -855,6 +781,8 @@ void pim_neighbor_update(struct pim_neighbor *neigh,
 		else
 			--pim_ifp->pim_number_of_nonlandelay_neighbors;
 	}
+	neigh->propagation_delay_msec = propagation_delay;
+	neigh->override_interval_msec = override_interval;
 	/*
 	  Copy flags
 	 */

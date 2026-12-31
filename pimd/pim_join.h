@@ -16,6 +16,9 @@
 int pim_joinprune_recv(struct interface *ifp, struct pim_neighbor *neigh,
 		       pim_addr src_addr, uint8_t *tlv_buf, int tlv_buf_size);
 
+/* What pim_graft_recv() returns for a Graft that is not for this router. */
+#define PIM_GRAFT_OF_OTHERS 1
+
 int pim_graft_recv(struct interface *ifp, struct pim_neighbor *neigh, pim_addr src_addr,
 		   uint8_t *tlv_buf, int tlv_buf_size, uint8_t pim_msg_type);
 

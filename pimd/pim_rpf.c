@@ -17,6 +17,7 @@
 #include "pimd.h"
 #include "pim_instance.h"
 #include "pim_rpf.h"
+#include "pim_dm.h"
 #include "pim_pim.h"
 #include "pim_str.h"
 #include "pim_iface.h"
@@ -117,6 +118,8 @@ enum pim_rpf_result pim_rpf_update(struct pim_instance *pim, struct pim_upstream
 
 		pim_upstream_rpf_interface_changed(
 			up, saved.source_nexthop.interface);
+		/* where it comes from says whether it is dense */
+		pim_dm_flow_look(up);
 	}
 
 	/* detect change in pim_nexthop */
@@ -173,6 +176,7 @@ void pim_upstream_rpf_clear(struct pim_instance *pim,
 		up->rpf.source_nexthop.mrib_route_metric =
 			router->infinite_assert_metric.route_metric;
 		up->rpf.rpf_addr = PIMADDR_ANY;
+		pim_dm_flow_look(up);
 		if (up->channel_oil)
 			pim_upstream_mroute_iif_update(up->channel_oil, __func__);
 	}

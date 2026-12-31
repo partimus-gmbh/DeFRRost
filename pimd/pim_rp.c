@@ -26,6 +26,7 @@
 #include "pim_str.h"
 #include "pim_iface.h"
 #include "pim_rp.h"
+#include "pim_dm.h"
 #include "pim_rpf.h"
 #include "pim_sock.h"
 #include "pim_memory.h"
@@ -437,7 +438,7 @@ void pim_rp_refresh_group_to_rp_mapping(struct pim_instance *pim)
 	/* Transition DM->SM upstreams first, then re-evaluate RPT/SPT usage
 	 * and finally re-evaluate source registration state.
 	 */
-	pim_upstream_dense_reevaluate(pim);
+	pim_dm_flows_reevaluate(pim);
 	pim_upstream_reeval_use_rpt(pim);
 	pim_upstream_register_reevaluate(pim);
 	pim_rp_move_upstreams(pim);

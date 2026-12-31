@@ -455,13 +455,13 @@ def test_pim_dense_flood_prune(request):
             "src_address": "10.100.0.2",
             "iif": "r2-eth0",
             "oil": "none",
-            "joinState": "Joined",
+            "joinState": "NotJoined",
         },
         "r3": {
             "src_address": "10.100.0.2",
             "iif": "r3-eth0",
             "oil": "none",
-            "joinState": "Joined",
+            "joinState": "NotJoined",
         },
     }
 
@@ -514,7 +514,7 @@ def test_pim_dense_graft_r4(request):
             "src_address": "10.100.0.2",
             "iif": "r3-eth0",
             "oil": "none",
-            "joinState": "Joined",
+            "joinState": "NotJoined",
         },
         "r2": {
             "src_address": "10.100.0.2",
@@ -836,14 +836,19 @@ def test_pim_dense_prune_r6(request):
         )
         assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
-    # TODO
-    # Moving to not joined state on R1 takes like 30 seconds, then after that, R2 takes
-    # another 2 minutes until it moves to not joined state...that is entirely too long.
-    # After the leave it should be pretty immediate to go to not joined
-    # step("Verify 'show ip pim upstream' showing correct IIF and join state on all the nodes")
-    # for dut, data in prune_dict.items():
-    #     result = verify_upstream_iif(tgen, dut, data["iif"], data["src_address"], DENSE_GROUP, joinState=data["joinState"])
-    #     assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    step(
+        "Verify 'show ip pim upstream' showing correct IIF and join state on all the nodes"
+    )
+    for dut, data in prune_dict.items():
+        result = verify_upstream_iif(
+            tgen,
+            dut,
+            data["iif"],
+            data["src_address"],
+            DENSE_GROUP,
+            joinState=data["joinState"],
+        )
+        assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
 
 def verify_mroute_pimreg_absent(tgen, router, group, group_type):
@@ -1362,6 +1367,25 @@ def test_pim_sparse_non_rp_upstream_cleanup(request):
     stop_all_hosts()
 
 
+# the interfaces in mode dm, the others are in mode sm-dm
+DM_INTERFACES = {
+    "r1": ("r1-eth0", "r1-eth1", "r1-eth2"),
+    "r2": ("r2-eth0",),
+    "r4": ("r4-eth0", "r4-eth1"),
+    "r5": ("r5-eth0", "r5-eth1"),
+    "r6": ("r6-eth0", "r6-eth1"),
+}
+
+
+def set_mode(tgen, mode):
+    "Those interfaces get the mode"
+    for router, interfaces in DM_INTERFACES.items():
+        for interface in interfaces:
+            tgen.gears[router].vtysh_cmd(
+                "configure\ninterface {}\nip pim {}".format(interface, mode)
+            )
+
+
 def test_pim_dense_to_sparse_on_rp_add(request):
     "Verify existing dense (S,G) transitions when RP is added"
     tgen = get_topogen()
@@ -1379,6 +1403,9 @@ def test_pim_dense_to_sparse_on_rp_add(request):
     # behind (kept alive by the keepalive timer), which is not a stable starting
     # point for exercising the DM->SM transition.
     group = "239.7.7.7"
+
+    step("An RP decides on interfaces in mode sm-dm")
+    set_mode(tgen, "sm-dm")
 
     step("Reset dynamic RP mapping for dense test group")
     for rname in routers:
@@ -1490,19 +1517,26 @@ def test_pim_dense_to_sparse_on_rp_add(request):
     _, result = topotest.run_and_expect(_r1_upstream_sparse, None, count=60, wait=1)
     assert result is None, "DM to SM transition check failed: {}".format(result)
 
-    step("Verify r1 no longer uses dense-mode OIL toward r2")
+    step("The member has the flow by its joins now")
 
-    def _r1_not_dense_oil():
-        mroute = mroute_entry(tgen, "r1", SRC, group)
-        if not mroute:
-            return "No mroute on r1 after RP add"
-        oil = mroute_oil_names(mroute)
-        if oil == ["r1-eth0"]:
-            return "Dense-style OIL still present on r1: {}".format(oil)
+    def _h4_has_sparse_flow():
+        for rname, iif, oif in (
+            ("r1", "r1-eth1", "r1-eth0"),
+            ("r2", "r2-eth0", "r2-eth2"),
+            ("r4", "r4-eth0", "r4-eth1"),
+        ):
+            problem = check_mroute_oil(tgen, rname, SRC, group, iif, oif)
+            if problem is not None:
+                return problem
+            problem = verify_mroute_flags(
+                tgen, rname, SRC, group, must_have="S", must_not_have="D"
+            )
+            if problem is not None:
+                return problem
         return None
 
-    _, result = topotest.run_and_expect(_r1_not_dense_oil, None, count=30, wait=1)
-    assert result is None, "Dense OIL check failed on r1: {}".format(result)
+    _, result = topotest.run_and_expect(_h4_has_sparse_flow, None, count=60, wait=1)
+    assert result is None, "The sparse flow does not reach h4: {}".format(result)
 
     step("Remove transient RP mapping added for this test")
     for rname in routers:
@@ -1514,6 +1548,7 @@ def test_pim_dense_to_sparse_on_rp_add(request):
             """
         )
 
+    set_mode(tgen, "dm")
     stop_all_hosts()
 
 
@@ -1580,6 +1615,26 @@ def test_pim_dense_flow_and_rp_of_another_range(request):
     r1.vtysh_cmd("conf t\nrouter pim\nno rp 10.0.2.1 237.0.0.0/8")
     stop_all_hosts()
     assert result is None, "The RP of 237.0.0.0/8 ended the flow: {}".format(result)
+
+
+def test_pim_dense_mode_dm_with_an_rp(request):
+    """
+    In mode dm every group is dense, also one that has an RP. Its flow and a new
+    one are the same, whatever came first.
+    """
+    tgen = get_topogen()
+    write_test_header(request.node.name)
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    group = "239.6.6.6"
+    r1 = tgen.gears["r1"]
+    _start_dense_flow(tgen, group)
+    r1.vtysh_cmd("conf t\nrouter pim\nrp 10.0.2.1 239.6.6.6/32")
+    result = _stays_dense(tgen, group)
+    r1.vtysh_cmd("conf t\nrouter pim\nno rp 10.0.2.1 239.6.6.6/32")
+    stop_all_hosts()
+    assert result is None, "The RP ended the flow: {}".format(result)
 
 
 def test_pim_dm_prefix_list_edit(request):

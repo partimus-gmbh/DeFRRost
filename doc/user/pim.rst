@@ -498,7 +498,9 @@ keyword at the end.
 .. clicmd:: ip pim override-interval (0-65535)
 
    Modify the PIM LAN prune delay override interval in milliseconds on this
-   interface (defaults to 2500).
+   interface (defaults to 2500). The routers of a LAN say it to each other in
+   their Hello messages, and all of them use the largest one: it is the time
+   that a router has to answer the Prune of another one.
 
 .. clicmd:: ip pim [sm | dm | sm-dm]
 
@@ -512,9 +514,16 @@ keyword at the end.
    This is the default mode if not specified.
 
    ``dm``
-   Dense mode. All groups are forwarded following PIM-DM protocol only.
+   Dense mode. All groups are forwarded following PIM-DM protocol only,
+   also those that have an RP. The interface that a flow comes from decides.
    If a dm prefix list is configured, then groups not matching the prefix
    list will not be forwarded.
+
+   On an interface with one neighbor the flow stops with the Prune of that
+   neighbor. With more than one the Prune waits for 3 seconds (the propagation
+   delay and the override interval of the hellos), and the Join of a neighbor
+   that still wants the flow takes it back. A host that names the sources it
+   wants, or does not want, with IGMPv3 or MLDv2 gets those alone.
 
    ``sm-dm``
    Sparse-dense mode. If a group has a RP discovered/configured, then

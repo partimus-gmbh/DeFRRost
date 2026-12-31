@@ -22,6 +22,7 @@
 #include "pim_instance.h"
 #include "pim_zebra.h"
 #include "pim_iface.h"
+#include "pim_dm.h"
 #include "pim_igmp.h"
 #include "pim_mroute.h"
 #include "pim_oil.h"
@@ -1119,12 +1120,18 @@ int pim_if_lan_delay_enabled(struct interface *ifp)
 	return pim_ifp->pim_number_of_nonlandelay_neighbors == 0;
 }
 
+/*
+ * RFC 7761 4.3.3 and RFC 3973 4.3.5: the largest that a router of the LAN says, and
+ * this router is one of them. The others see its value in its Hello, and take the
+ * time of their Join out of it.
+ */
 uint16_t pim_if_effective_propagation_delay_msec(struct interface *ifp)
 {
 	if (pim_if_lan_delay_enabled(ifp)) {
 		struct pim_interface *pim_ifp;
 		pim_ifp = ifp->info;
-		return pim_ifp->pim_neighbors_highest_propagation_delay_msec;
+		return MAX(pim_ifp->pim_propagation_delay_msec,
+			   pim_neighbors_highest_propagation_delay_msec(pim_ifp));
 	} else {
 		return PIM_DEFAULT_PROPAGATION_DELAY_MSEC;
 	}
@@ -1135,7 +1142,8 @@ uint16_t pim_if_effective_override_interval_msec(struct interface *ifp)
 	if (pim_if_lan_delay_enabled(ifp)) {
 		struct pim_interface *pim_ifp;
 		pim_ifp = ifp->info;
-		return pim_ifp->pim_neighbors_highest_override_interval_msec;
+		return MAX(pim_ifp->pim_override_interval_msec,
+			   pim_neighbors_highest_override_interval_msec(pim_ifp));
 	} else {
 		return PIM_DEFAULT_OVERRIDE_INTERVAL_MSEC;
 	}
@@ -1155,10 +1163,11 @@ int pim_if_t_override_msec(struct interface *ifp)
 	return t_override_msec;
 }
 
-uint16_t pim_if_jp_override_interval_msec(struct interface *ifp)
+/* The sum of two that can each be as large as the option has room for. */
+uint32_t pim_if_jp_override_interval_msec(struct interface *ifp)
 {
-	return pim_if_effective_propagation_delay_msec(ifp)
-	       + pim_if_effective_override_interval_msec(ifp);
+	return (uint32_t)pim_if_effective_propagation_delay_msec(ifp) +
+	       pim_if_effective_override_interval_msec(ifp);
 }
 
 int pim_if_jp_period(const struct pim_interface *pim_interface)
@@ -1580,6 +1589,7 @@ static struct static_group *static_group_new(struct interface *ifp,
 	stgrp->oilp = NULL;
 
 	listnode_add(pim_ifp->static_group_list, stgrp);
+	pim_dm_group_look(pim_ifp->pim, group_addr);
 
 	static_group_activate(ifp, stgrp);
 

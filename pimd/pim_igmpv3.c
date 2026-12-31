@@ -14,6 +14,7 @@
 #include "pimd.h"
 #include "pim_instance.h"
 #include "pim_iface.h"
+#include "pim_dm.h"
 #include "pim_igmp.h"
 #include "pim_igmpv3.h"
 #include "pim_str.h"
@@ -97,6 +98,29 @@ void igmp_group_reset_gmi(struct gm_group *group)
 	igmp_group_timer_on(group, group_membership_interval_msec, ifp->name);
 }
 
+/* RFC 3376 6.3: the table of the two modes and the source timer. */
+bool igmp_group_wants_source(const struct gm_group *group, struct in_addr source_addr)
+{
+	const struct gm_source *source;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(group->group_source_list, node, source))
+		if (!pim_addr_cmp(source->source_addr, source_addr))
+			return event_is_scheduled(source->t_source_timer);
+	return group->group_filtermode_isexcl;
+}
+
+/*
+ * What igmp_group_wants_source() looks at is another one now. Dense mode has no
+ * other word of it: a source of an ASM group is not forwarded on its own.
+ */
+static void group_sources_changed(struct gm_group *group)
+{
+	const struct pim_interface *pim_ifp = group->interface->info;
+
+	pim_dm_group_look(pim_ifp->pim, group->group_addr);
+}
+
 static void igmp_source_timer(struct event *t)
 {
 	struct gm_source *source;
@@ -135,6 +159,7 @@ static void igmp_source_timer(struct event *t)
 		/* EXCLUDE mode */
 
 		igmp_source_forward_stop(source);
+		group_sources_changed(group);
 	} else {
 		/* INCLUDE mode */
 
@@ -168,8 +193,11 @@ static void source_timer_off(struct gm_group *group, struct gm_source *source)
 static void igmp_source_timer_on(struct gm_group *group,
 				 struct gm_source *source, long interval_msec)
 {
-	source_timer_off(group, source);
 	struct pim_interface *pim_ifp = group->interface->info;
+
+	if (!event_is_scheduled(source->t_source_timer))
+		group_sources_changed(group);
+	source_timer_off(group, source);
 
 	if (PIM_DEBUG_GM_EVENTS) {
 		zlog_debug("Scheduling %ld.%03ld sec TIMER event for group %pI4s source %pI4s on %s",
@@ -323,6 +351,7 @@ void igmp_source_delete(struct gm_source *source)
 	  called by list_delete_all_node()
 	*/
 	listnode_delete(group->group_source_list, source);
+	group_sources_changed(group);
 
 	src.s_addr = source->source_addr.s_addr;
 	igmp_source_free(source);
@@ -411,6 +440,7 @@ struct gm_source *igmp_get_source_by_addr(struct gm_group *group,
 	src->source_creation = pim_time_monotonic_sec();
 
 	listnode_add(group->group_source_list, src);
+	group_sources_changed(group);
 
 	return src;
 }
@@ -591,6 +621,7 @@ static void isex_incl(struct gm_group *group, int num_sources,
 	source_delete_by_flag(group->group_source_list);
 
 	group->group_filtermode_isexcl = 1; /* boolean=true */
+	group_sources_changed(group);
 
 	assert(group->group_filtermode_isexcl);
 
@@ -814,6 +845,7 @@ static void toex_incl(struct gm_group *group, int num_sources,
 	} /* Scan received sources (B) */
 
 	group->group_filtermode_isexcl = 1; /* boolean=true */
+	group_sources_changed(group);
 
 	/* Delete all sources marked with DELETE flag (A-B) */
 	source_delete_by_flag(group->group_source_list);

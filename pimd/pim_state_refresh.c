@@ -34,15 +34,7 @@ int pim_staterefresh_recv(struct interface *ifp, pim_addr src_addr, uint8_t *buf
 	int offset;
 	uint8_t *curr;
 	int curr_size;
-	struct pim_interface *pim_ifp = NULL, *pim_ifp2;
-	struct interface *ifp2;
-	struct pim_ifchannel *ch, *throwaway;
-	struct listnode *neighnode;
-	struct pim_neighbor *neigh;
-	uint8_t pim_msg[1000];
-	bool p;
-	int pim_msg_size;
-	struct pim_upstream *up;
+	struct pim_interface *pim_ifp = NULL;
 
 	pim_ifp = ifp->info;
 
@@ -83,9 +75,6 @@ int pim_staterefresh_recv(struct interface *ifp, pim_addr src_addr, uint8_t *buf
 	}
 
 	sg.src = msg_source_addr;
-	up = pim_upstream_find(pim_ifp->pim, &sg);
-	if (!up)
-		return 0;
 
 	/*
 	 *Parse originator source addr
@@ -140,7 +129,7 @@ int pim_staterefresh_recv(struct interface *ifp, pim_addr src_addr, uint8_t *buf
 		return -4;
 	}
 
-	struct pim_staterefresh_header *header = (struct pim_staterefresh_header *)curr;
+	const struct pim_staterefresh_header *header = (const struct pim_staterefresh_header *)curr;
 
 	if (pim_ifp->pim_passive_enable) {
 		if (PIM_DEBUG_PIM_PACKETS)
@@ -148,67 +137,69 @@ int pim_staterefresh_recv(struct interface *ifp, pim_addr src_addr, uint8_t *buf
 		return 0;
 	}
 
-	header->ttl--;
-	if (header->ttl < 1)
-		return 0;
-	if (up->rpf.source_nexthop.interface != ifp && (pim_addr_cmp(up->rpf.rpf_addr, src_addr)))
-		return 0;
+	const struct pim_staterefresh refresh = {
+		.originator = msg_originator_addr,
+		.ttl = header->ttl ? header->ttl - 1 : 0,
+		.prune_now = header->n,
+		.interval = header->Interval,
+	};
 
 	/* TODO: condition StateRefreshRateLimit(S,G) not implemented yet!! */
-
-	/*
-	 * RFC 3973 4.5.1: forward the State Refresh on every downstream PIM
-	 * dense-mode interface, i.e. all PIM interfaces except the one the
-	 * message arrived on. Iterating the receiving interface's neighbor list
-	 * would only echo it back onto the incoming segment.
-	 */
-	FOR_ALL_INTERFACES (ifp->vrf, ifp2) {
-		pim_ifp2 = ifp2->info;
-
-		if (!pim_ifp2 || !pim_ifp2->pim_enable || ifp2 == ifp)
-			continue;
-
-		if (!HAVE_DENSE_MODE(pim_ifp2->pim_mode))
-			continue;
-
-		if (pim_is_group_filtered(pim_ifp2, &up->sg.grp, &up->sg.src))
-			continue;
-
-		pim_ifchannel_find(ifp2, &up->sg, &ch, &throwaway);
-		if (!ch)
-			p = false;
-		else {
-			if (pim_macro_ch_lost_assert(ch))
-				continue;
-			p = PIM_UPSTREAM_DM_TEST_PRUNE(ch->flags);
-		}
-
-		if (p) {
-			event_cancel(&ch->t_ifjoin_expiry_timer);
-			event_add_timer(router->master, pim_dm_prune_iff_on_timer, ch,
-					ch->prune_holdtime, &ch->t_ifjoin_expiry_timer);
-		}
-
-		pim_msg_size =
-			pim_staterefresh_build_msg(pim_msg, sizeof(pim_msg), ifp2, up->sg.grp,
-						   up->sg.src, pim_ifp2->primary_address,
-						   up->rpf.source_nexthop.mrib_metric_preference,
-						   up->rpf.source_nexthop.mrib_route_metric, 0,
-						   IPV4_MAX_BITLEN, header->ttl, p, header->n, 1,
-						   0, pim_ifp2->pim->staterefresh_time);
-
-		for (ALL_LIST_ELEMENTS_RO(pim_ifp2->pim_neighbor_list, neighnode, neigh)) {
-			if (pim_msg_send(pim_ifp2->pim_sock_fd, pim_ifp2->primary_address,
-					 neigh->source_addr, pim_msg, pim_msg_size, ifp2)) {
-				zlog_warn("%s: could not send PIM message on interface %s",
-					  __func__, ifp2->name);
-			}
-		}
-	}
-
+	pim_dm_recv_refresh(ifp, src_addr, &sg, header->p, &refresh);
 	return 0;
 }
 
+/*
+ * RFC 3973 4.5.1: a State Refresh goes out of every PIM dense-mode interface
+ * except the one that the flow comes from, with the Prune Indicator where the
+ * neighbors have a Prune in force. On a LAN the Assert winner sends it. The metric
+ * and the mask are those of the route of the router that sends it.
+ */
+void pim_staterefresh_send(struct pim_upstream *up, const struct pim_staterefresh *refresh)
+{
+	const struct interface *iif = up->rpf.source_nexthop.interface;
+	struct pim_ifchannel *ch, *throwaway;
+	struct pim_interface *pim_ifp;
+	struct interface *ifp;
+	uint8_t pim_msg[1000];
+	pim_addr originator;
+	int pim_msg_size;
+
+	if (!iif || !refresh->ttl)
+		return;
+
+	FOR_ALL_INTERFACES (up->pim->vrf, ifp) {
+		pim_ifp = ifp->info;
+
+		if (!pim_ifp || !pim_ifp->pim_enable || ifp == iif ||
+		    !HAVE_DENSE_MODE(pim_ifp->pim_mode) || !listcount(pim_ifp->pim_neighbor_list) ||
+		    pim_is_group_filtered(pim_ifp, &up->sg.grp, &up->sg.src))
+			continue;
+
+		pim_ifchannel_find(ifp, &up->sg, &ch, &throwaway);
+		if (ch && pim_macro_ch_lost_assert(ch))
+			continue;
+
+		originator = refresh->originator;
+		if (pim_addr_is_any(originator))
+			originator = pim_ifp->primary_address;
+		pim_msg_size =
+			pim_staterefresh_build_msg(pim_msg, sizeof(pim_msg), ifp, up->sg.grp,
+						   up->sg.src, originator,
+						   up->rpf.source_nexthop.mrib_metric_preference,
+						   up->rpf.source_nexthop.mrib_route_metric, 0,
+						   up->rpf.source_nexthop.mrib_prefix_len,
+						   refresh->ttl,
+						   pim_dm_flow_pruned(up,
+								      pim_ifp->mroute_vif_index),
+						   refresh->prune_now, 1, 0, refresh->interval);
+
+		if (pim_msg_send(pim_ifp->pim_sock_fd, pim_ifp->primary_address,
+				 qpim_all_pim_routers_addr, pim_msg, pim_msg_size, ifp))
+			zlog_warn("%s: could not send PIM message on interface %s", __func__,
+				  ifp->name);
+	}
+}
 
 int pim_staterefresh_build_msg(uint8_t *pim_msg, int buf_size, struct interface *ifp,
 			       pim_addr group_addr, pim_addr source_addr, pim_addr originator_addr,
@@ -283,64 +274,20 @@ int pim_staterefresh_build_msg(uint8_t *pim_msg, int buf_size, struct interface 
 	return pim_msg_size;
 }
 
-void pim_send_staterefresh(struct pim_upstream *up)
+void pim_staterefresh_originate(struct pim_upstream *up)
 {
-	uint8_t pim_msg[1000];
-	bool p, n;
-	int pim_msg_size;
-	struct interface *ifp, *ifp2 = NULL;
-	struct pim_interface *pim_ifp2;
-	struct pim_ifchannel *ch, *throwaway;
-	struct listnode *neighnode;
-	struct pim_neighbor *neigh;
+	struct pim_instance *pim = up->pim;
+	const struct pim_staterefresh refresh = {
+		.originator = PIMADDR_ANY,
+		.ttl = PIM_STATEREFRESH_DEFAULT_TTL,
+		.prune_now = pim->staterefresh_counter >= 3,
+		.interval = pim->staterefresh_time,
+	};
 
-	ifp = pim_if_find_by_vif_index(up->pim, up->channel_oil->iif.index);
-	if (!ifp) {
-		if (PIM_DEBUG_PIM_EVENTS)
-			zlog_debug("%s: could not find input interface for input interface: %d",
-				   __func__, up->channel_oil->iif.index);
-		return;
-	}
-	if (up->pim->staterefresh_counter < 3) {
-		up->pim->staterefresh_counter++;
-		n = 0;
+	if (refresh.prune_now)
+		pim->staterefresh_counter = 0;
+	else
+		pim->staterefresh_counter++;
 
-	} else {
-		n = 1;
-		up->pim->staterefresh_counter = 0;
-	}
-	FOR_ALL_INTERFACES (ifp->vrf, ifp2) {
-		pim_ifp2 = ifp2->info;
-
-		if (!pim_ifp2 || !pim_ifp2->pim_enable ||
-		    pim_is_group_filtered(pim_ifp2, &up->sg.grp, &up->sg.src))
-			continue;
-
-		if (HAVE_DENSE_MODE(pim_ifp2->pim_mode) && ifp2->ifindex != ifp->ifindex) {
-			pim_ifchannel_find(ifp2, &up->sg, &ch, &throwaway);
-			if (!ch)
-				p = false;
-			else
-				p = PIM_UPSTREAM_DM_TEST_PRUNE(ch->flags);
-
-			pim_msg_size =
-				pim_staterefresh_build_msg(pim_msg, sizeof(pim_msg), ifp2,
-							   up->sg.grp, up->sg.src,
-							   pim_ifp2->primary_address,
-							   up->rpf.source_nexthop
-								   .mrib_metric_preference,
-							   up->rpf.source_nexthop.mrib_route_metric,
-							   0, IPV4_MAX_BITLEN,
-							   PIM_STATEREFRESH_DEFAULT_TTL, p, n, 1,
-							   0, pim_ifp2->pim->staterefresh_time);
-
-			for (ALL_LIST_ELEMENTS_RO(pim_ifp2->pim_neighbor_list, neighnode, neigh)) {
-				if (pim_msg_send(pim_ifp2->pim_sock_fd, pim_ifp2->primary_address,
-						 neigh->source_addr, pim_msg, pim_msg_size, ifp2)) {
-					zlog_warn("%s: could not send PIM message on interface %s",
-						  __func__, ifp2->name);
-				}
-			}
-		}
-	}
+	pim_staterefresh_send(up, &refresh);
 }

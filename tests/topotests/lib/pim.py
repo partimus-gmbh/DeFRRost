@@ -4207,7 +4207,13 @@ class McastTesterHelper(HostApplicationHelper):
         return "McastTesterHelper({})".format(self.script_path)
 
     def run_join(
-        self, host, join_addrs, join_towards=None, join_intf=None, source=None
+        self,
+        host,
+        join_addrs,
+        join_towards=None,
+        join_intf=None,
+        source=None,
+        exclude=None,
     ):
         """
         Join a UDP multicast group.
@@ -4221,6 +4227,7 @@ class McastTesterHelper(HostApplicationHelper):
         * `join_intf`: the interface to bind the join[s] to
         * `join_towards`: router whos interface to bind the join[s] to
         * `source`: optional SSM source address (IGMPv3 INCLUDE)
+        * `exclude`: optional source that the host does not want (IGMPv3 EXCLUDE)
         """
         if not isinstance(join_addrs, list) and not isinstance(join_addrs, tuple):
             join_addrs = [join_addrs]
@@ -4236,6 +4243,8 @@ class McastTesterHelper(HostApplicationHelper):
             cmd = [join, join_intf]
             if source:
                 cmd = ["--source={}".format(source), join, join_intf]
+            if exclude:
+                cmd = ["--exclude={}".format(exclude), join, join_intf]
             self.run(host, cmd)
 
         return True
