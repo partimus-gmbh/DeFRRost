@@ -5,7 +5,7 @@ Extended Logging Target
 ***********************
 
 After creating one or more extended logging targets with the
-:clicmd:`log extended EXTLOGNAME` command, the target(s) must be configured
+:clicmd:`log extended-syslog EXTLOGNAME` command, the target(s) must be configured
 for the desired logging output.
 
 Each extended log target supports emitting log messages in one of the following

@@ -80,7 +80,7 @@ whole again (see :ref:`mgmtd`).
    provide an immediate sign that FRR is not operating correctly due to
    externally caused starvation.)
 
-.. clicmd:: log extended EXTLOGNAME
+.. clicmd:: log extended-syslog EXTLOGNAME
 
    Create an extended logging target with the specified name.  The name has
    no further meaning and is only used to identify the target.  Multiple
