@@ -24,5 +24,6 @@ for case in [
     "the mark in the tables of the RDs",
     "an own address comes and goes between the pieces, VPN",
     "an own address comes and goes between the pieces, labeled unicast",
+    "the stored routes of a neighbor are read while it is owed the table",
 ]:
     TestBgpUpdgrpPieces.okfail("table in pieces, " + case)

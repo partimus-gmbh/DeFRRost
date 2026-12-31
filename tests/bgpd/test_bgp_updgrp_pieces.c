@@ -912,6 +912,8 @@ struct pair {
 	bool address;
 	uint32_t label;
 	uint32_t metric;
+	/* BoRR came, and the route has not come again since */
+	bool stale;
 };
 
 /* What happens, one after the other, in each order there is. */
@@ -929,7 +931,18 @@ enum pair_event {
 	CHANGE,
 	/* the session of the second neighbor ends and comes up again */
 	SESSION,
-	PAIR_EVENTS,
+	/* the first neighbor asks for a refresh */
+	REFRESH,
+	/* the stored routes of the first neighbor are read again, and that is over */
+	REPLAY,
+	REPLAY_ENDS,
+};
+
+static const enum pair_event address_events[] = {
+	ADDRESS, FIRST_ASKS, SECOND_ASKS, PIECE, WALKS, WRITERS, CHANGE, SESSION,
+};
+static const enum pair_event replay_events[] = {
+	ADDRESS, FIRST_ASKS, SECOND_ASKS, WALKS, WRITERS, REFRESH, REPLAY, REPLAY_ENDS,
 };
 
 /* each order of so many events, those without one that finds nothing to do */
@@ -1069,12 +1082,21 @@ static void pairs_update_read(const struct pairs *pairs, struct pair *has, struc
 static void pairs_read(struct pairs *pairs, size_t neighbor)
 {
 	struct peer_connection *connection = neighbors[neighbor].peer->connection;
+	struct pair *has = pairs->has[neighbor];
 	struct stream *s;
 
 	while ((s = stream_fifo_pop(connection->obuf))) {
+		uint8_t type = stream_getc_from(s, BGP_HEADER_SIZE - 1);
+
 		stream_set_getp(s, BGP_HEADER_SIZE);
-		if (stream_getc_from(s, BGP_HEADER_SIZE - 1) == BGP_MSG_UPDATE)
-			pairs_update_read(pairs, pairs->has[neighbor], s);
+		if (type == BGP_MSG_UPDATE)
+			pairs_update_read(pairs, has, s);
+		/* EoRR: what did not come again goes (RFC 7313, section 4) */
+		if (type == BGP_MSG_ROUTE_REFRESH &&
+		    stream_getc_from(s, BGP_HEADER_SIZE + 2) == BGP_ROUTE_REFRESH_EORR)
+			for (size_t route = 0; route < PAIR_ROUTES; route++)
+				if (has[route].stale)
+					has[route] = (struct pair){};
 		stream_free(s);
 	}
 }
@@ -1142,7 +1164,8 @@ static void address_turns(struct pairs *pairs)
 /* false: there was nothing to do. */
 static bool pair_event_comes(struct pairs *pairs, enum pair_event event)
 {
-	struct peer *second = neighbors[1].peer;
+	struct peer *first = neighbors[0].peer, *second = neighbors[1].peer;
+	struct bgp_table *rib = bgp->rib[pairs->afi][bgp_rib_safi(pairs->safi)];
 
 	switch (event) {
 	case ADDRESS:
@@ -1179,8 +1202,21 @@ static bool pair_event_comes(struct pairs *pairs, enum pair_event event)
 		update_group_adjust_peer(pairs->pafs[1]);
 		bgp_announce_peer(second);
 		return true;
-	case PAIR_EVENTS:
-		break;
+	case REFRESH:
+		for (size_t route = 0; route < PAIR_ROUTES; route++)
+			pairs->has[0][route].stale = !!pairs->has[0][route].metric;
+		SET_FLAG(first->af_sflags[pairs->afi][pairs->safi], PEER_STATUS_BORR_SEND);
+		bgp_announce_route(first, pairs->afi, pairs->safi, true);
+		return true;
+	case REPLAY:
+		assert(bgp_soft_reconfig_in(first, pairs->afi, pairs->safi));
+		return true;
+	case REPLAY_ENDS:
+		if (!event_is_scheduled(rib->soft_reconfig_thread))
+			return false;
+		while (time_comes(&rib->soft_reconfig_thread))
+			;
+		return true;
 	}
 	assert(!"no such event");
 	return false;
@@ -1198,6 +1234,7 @@ static bool pairs_right(struct pairs *pairs)
 		any = false;
 		for (enum pair_event event = FIRST_ASKS; event <= WRITERS; event++)
 			any |= pair_event_comes(pairs, event);
+		any |= pair_event_comes(pairs, REPLAY_ENDS);
 	} while (any);
 	for (size_t i = 0; i < array_size(pairs->has); i++)
 		for (size_t route = 0; route < PAIR_ROUTES; route++) {
@@ -1205,41 +1242,52 @@ static bool pairs_right(struct pairs *pairs)
 			const struct pair due = pair_due(pairs, route);
 
 			if (has->address == due.address && has->label == due.label &&
-			    has->metric == due.metric)
+			    has->metric == due.metric && !has->stale)
 				continue;
 			ok = false;
 			if (faults_said++ < 5)
-				printf("  %s, neighbor %zu, route %zu: label %u metric %u%s, due is label %u metric %u%s\n",
+				printf("  %s, neighbor %zu, route %zu: label %u metric %u%s%s, due is label %u metric %u%s\n",
 				       pairs->name, i, route, has->label, has->metric,
-				       has->address ? " beside the address" : "", due.label,
+				       has->address ? " beside the address" : "",
+				       has->stale ? " from before BoRR" : "", due.label,
 				       due.metric, due.address ? " beside the address" : "");
 		}
 	return ok;
 }
 
-/* Each order of the events, number has them as its digits, the first one in front. */
-static bool pair_orders(struct pairs *pairs)
+/* Each order of the events in so many, number has them as its digits, the first one in front. */
+static bool pair_orders(struct pairs *pairs, const enum pair_event *so_many, size_t kinds)
 {
-	static const char *const texts[PAIR_EVENTS] = { "address",     "first asks", "second asks",
-							"piece",       "walks",	     "writers",
-							"other route", "session" };
+	static const char *const texts[] = {
+		[ADDRESS] = "address",
+		[FIRST_ASKS] = "first asks",
+		[SECOND_ASKS] = "second asks",
+		[PIECE] = "piece",
+		[WALKS] = "walks",
+		[WRITERS] = "writers",
+		[CHANGE] = "other route",
+		[SESSION] = "session",
+		[REFRESH] = "refresh for the first",
+		[REPLAY] = "stored routes of the first",
+		[REPLAY_ENDS] = "end of the stored routes",
+	};
 	unsigned int faults = 0, apart = 0, orders = 0, all = 1;
 
 	for (size_t i = 0; i < PAIR_DEPTH; i++)
-		all *= PAIR_EVENTS;
+		all *= kinds;
 	for (unsigned int number = 0; number < all;) {
-		unsigned int place = all / PAIR_EVENTS, step = 1;
+		unsigned int place = all / kinds, step = 1;
 		enum pair_event events[PAIR_DEPTH];
 		size_t count = 0;
 
 		while (count < PAIR_DEPTH) {
-			events[count] = number / place % PAIR_EVENTS;
+			events[count] = so_many[number / place % kinds];
 			/* no order that begins like this one is another one than a shorter one */
 			if (!pair_event_comes(pairs, events[count++])) {
 				step = place;
 				break;
 			}
-			place /= PAIR_EVENTS;
+			place /= kinds;
 		}
 		number += step - number % step;
 		orders++;
@@ -1269,6 +1317,9 @@ static bool pair_orders(struct pairs *pairs)
 		       pairs->name, apart, orders);
 	return !faults && !apart && orders > all / 100;
 }
+
+/* The same while the first neighbor asks for a refresh and has its stored routes read again. */
+static bool replays_hold;
 
 /* The two neighbors, internal ones, are of one update group. */
 static bool pairs_of_family(struct pairs *pairs, struct peer *from)
@@ -1334,7 +1385,19 @@ static bool pairs_of_family(struct pairs *pairs, struct peer *from)
 	ok = pairs_right(pairs) || wrong("the first table is wrong");
 	for (size_t i = 0; i < 2 && ok; i++) {
 		pairs->second_writes_first = i;
-		ok = pair_orders(pairs);
+		ok = pair_orders(pairs, address_events, array_size(address_events));
+	}
+	/* the stored routes of the VPN are read in one go, nothing comes in between */
+	if (pairs->safi != SAFI_MPLS_VPN) {
+		SET_FLAG(neighbors[0].peer->af_flags[pairs->afi][pairs->safi],
+			 PEER_FLAG_SOFT_RECONFIG);
+		replays_hold = ok;
+		for (size_t i = 0; i < 2 && replays_hold; i++) {
+			pairs->second_writes_first = i;
+			replays_hold = pair_orders(pairs, replay_events, array_size(replay_events));
+		}
+		UNSET_FLAG(neighbors[0].peer->af_flags[pairs->afi][pairs->safi],
+			   PEER_FLAG_SOFT_RECONFIG);
 	}
 
 	if (pairs->is_own)
@@ -1449,6 +1512,7 @@ int main(int argc, char **argv)
 	result("the mark in the tables of the RDs", vpn_places());
 	result("an own address comes and goes between the pieces, VPN", pairs_hold(0));
 	result("an own address comes and goes between the pieces, labeled unicast", pairs_hold(1));
+	result("the stored routes of a neighbor are read while it is owed the table", replays_hold);
 
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		update_group_remove_peer_afs(neighbors[i].peer);
