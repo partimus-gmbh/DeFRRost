@@ -693,12 +693,14 @@ tests/bgpd/test_bgp_session_hold.c
 tests/bgpd/test_bgp_session_hold.h
 tests/bgpd/test_bgp_show_vrfs.c
 tests/bgpd/test_bgp_show_vrfs.h
+tests/bgpd/test_bgp_states.h
 tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
 tests/bgpd/test_bgp_told_back.c
 tests/bgpd/test_bgp_update_attr.c
 tests/bgpd/test_bgp_update_attr.h
 tests/bgpd/test_bgp_updgrp_move.c
+tests/bgpd/test_bgp_updgrp_owed.c
 tests/bgpd/test_bgp_updgrp_pieces.c
 tests/bgpd/test_bgp_updgrp_policies.c
 tests/bgpd/test_bgp_updgrp_walk.c
