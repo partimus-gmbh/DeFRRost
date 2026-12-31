@@ -41,6 +41,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
@@ -735,8 +736,9 @@ static void show_accept_own_case(const char *name)
 		due("the community is gone",
 		    community_include(bgp_attr_get_community(pi->attr), COMMUNITY_ACCEPT_OWN),
 		    false);
+		due("it is known as one that came back, whatever its next hop is",
+		    vpn_path_is_accept_own_admission(pi), true);
 		/* what the answer for its next hop brings, which nobody gives here */
-		bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
 		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
 	}
 	text = shown("show bgp ipv4 vpn neighbors 192.0.2.2 received-routes detail json");
