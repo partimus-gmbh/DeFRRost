@@ -11834,6 +11834,30 @@ const char *bgp_path_selection_reason2str(enum bgp_path_selection_reason reason)
 	return "Invalid (internal error)";
 }
 
+/*
+ * What the validators say of a path in the table. They read the AS path, and are
+ * asked as the import policies ask: without the AS that receipt has put in front.
+ */
+static enum rpki_states path_rpki_state(const struct bgp_path_info *pi, const struct prefix *prefix)
+{
+	struct aspath *aspath = bgp_own_as_path_behind(pi);
+	struct attr attr = { .aspath = aspath };
+	enum rpki_states state = bgp_prefix_rpki_state(pi->peer, &attr, prefix);
+
+	aspath_unintern(&aspath);
+	return state;
+}
+
+static enum aspa_states path_aspa_state(const struct bgp_path_info *pi, int direction)
+{
+	struct aspath *aspath = bgp_own_as_path_behind(pi);
+	struct attr attr = { .aspath = aspath };
+	enum aspa_states state = bgp_path_aspa_state(pi->peer, &attr, direction);
+
+	aspath_unintern(&aspath);
+	return state;
+}
+
 /* Print the short form route status for a bgp_path_info */
 static void route_vty_short_status_out(struct vty *vty,
 				       struct bgp_path_info *path,
@@ -11843,7 +11867,7 @@ static void route_vty_short_status_out(struct vty *vty,
 	enum rpki_states rpki_state;
 
 	/* RPKI validation state */
-	rpki_state = hook_call(bgp_rpki_prefix_status, path->peer, path->attr, p);
+	rpki_state = path_rpki_state(path, p);
 
 	if (json_path) {
 		if (rpki_state == RPKI_VALID)
@@ -13303,18 +13327,6 @@ static void route_vty_out_detail_remote_sid(struct vty *vty, const struct prefix
 		srv6_service->loc_block_len, srv6_service->loc_node_len, srv6_service->func_len,
 		srv6_service->arg_len, srv6_service->transposition_len,
 		srv6_service->transposition_offset);
-}
-
-/* As the import policy asks: the verifying router is no part of the path. */
-static enum aspa_states path_aspa_state(const struct bgp_path_info *pi, int direction)
-{
-	struct aspath *aspath = bgp_own_as_path_behind(pi);
-	struct attr attr = { .aspath = aspath };
-	enum aspa_states state = bgp_path_aspa_state(pi->peer, &attr, direction);
-
-	if (aspath)
-		aspath_unintern(&aspath);
-	return state;
 }
 
 void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
@@ -14886,8 +14898,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 
 			if ((dest_p->family == AF_INET || dest_p->family == AF_INET6) &&
 			    (detail_routes || detail_json || type == bgp_show_type_rpki)) {
-				rpki_curr_state = hook_call(bgp_rpki_prefix_status, pi->peer,
-							    pi->attr, dest_p);
+				rpki_curr_state = path_rpki_state(pi, dest_p);
 				if (type == bgp_show_type_rpki &&
 				    rpki_target_state != RPKI_NOT_BEING_USED &&
 				    rpki_curr_state != rpki_target_state)
@@ -15777,8 +15788,7 @@ static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *
 		enum rpki_states rpki_curr_state = RPKI_NOT_BEING_USED;
 
 		if (p->family == AF_INET || p->family == AF_INET6)
-			rpki_curr_state = hook_call(bgp_rpki_prefix_status,
-						    pi->peer, pi->attr, p);
+			rpki_curr_state = path_rpki_state(pi, p);
 
 		if (rpki_target_state != RPKI_NOT_BEING_USED
 		    && rpki_curr_state != rpki_target_state)
