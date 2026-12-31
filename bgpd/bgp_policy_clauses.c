@@ -1215,6 +1215,9 @@ static void as_path_exclude(const void *value, const struct prefix *prefix, void
 		attr->aspath = aspath_filter_exclude_all(as_path_own(attr));
 	else if (exclude->list)
 		attr->aspath = aspath_filter_exclude_acl(as_path_own(attr), exclude->list);
+	else if (exclude->as_number_list)
+		attr->aspath = aspath_filter_exclude_numbers(as_path_own(attr),
+							     exclude->as_number_list->set);
 	else if (exclude->as_numbers)
 		attr->aspath = aspath_filter_exclude(as_path_own(attr), exclude->as_numbers);
 }
@@ -1238,6 +1241,8 @@ static void as_path_replace(const void *value, const struct prefix *prefix, void
 		attr->aspath = aspath_replace_all_asn(path, with);
 	else if (replace->list)
 		attr->aspath = aspath_replace_regex_asn(path, replace->list, with);
+	else if (replace->as_number_list)
+		attr->aspath = aspath_replace_numbers(path, replace->as_number_list->set, with);
 	else
 		attr->aspath = aspath_replace_specific_asn(path, replace->as_number, with);
 	aspath_free(path);

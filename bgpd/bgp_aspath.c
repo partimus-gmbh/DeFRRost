@@ -16,6 +16,7 @@
 #include "queue.h"
 #include "filter.h"
 #include "frregex_real.h"
+#include "policy_number_set.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
@@ -1294,6 +1295,22 @@ struct aspath *aspath_replace_specific_asn(struct aspath *aspath,
 	return new;
 }
 
+struct aspath *aspath_replace_numbers(struct aspath *aspath, const struct policy_number_set *set,
+				      as_t asn)
+{
+	struct aspath *new = aspath_dup(aspath);
+	struct assegment *seg;
+	unsigned int i;
+
+	for (seg = new->segments; seg; seg = seg->next)
+		for (i = 0; i < seg->length; i++)
+			if (policy_number_set_has(set, seg->as[i]))
+				seg->as[i] = asn;
+	aspath_text_drop(new);
+	new->count = aspath_count_hops_internal(new);
+	return new;
+}
+
 /* Replace all ASNs with our own ASN */
 struct aspath *aspath_replace_all_asn(struct aspath *aspath, as_t our_asn)
 {
@@ -1678,6 +1695,30 @@ struct aspath *aspath_filter_exclude_all(struct aspath *source)
 	 */
 	aspath_free(source);
 	return newpath;
+}
+
+struct aspath *aspath_filter_exclude_numbers(struct aspath *source,
+					     const struct policy_number_set *set)
+{
+	struct assegment **link = &source->segments, *seg;
+	unsigned int i, kept;
+
+	while ((seg = *link)) {
+		kept = 0;
+		for (i = 0; i < seg->length; i++)
+			if (!policy_number_set_has(set, seg->as[i]))
+				seg->as[kept++] = seg->as[i];
+		seg->length = kept;
+		if (kept) {
+			link = &seg->next;
+			continue;
+		}
+		*link = seg->next;
+		assegment_free(seg);
+	}
+	aspath_text_drop(source);
+	source->count = aspath_count_hops_internal(source);
+	return source;
 }
 
 struct aspath *aspath_filter_exclude_acl(struct aspath *source,

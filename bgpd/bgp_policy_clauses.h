@@ -94,18 +94,20 @@ struct bgp_policy_as_occurrences {
 	bool has_max;
 };
 
-/* action as-path exclude: one of the three */
+/* action as-path exclude: one of the four */
 struct bgp_policy_as_path_exclude {
 	bool all;
 	struct as_list *list;
+	const struct policy_number_list *as_number_list;
 	/* the ASes as a path, freed with the value */
 	struct aspath *as_numbers;
 };
 
-/* action as-path replace: one of any, list and as_number */
+/* action as-path replace: one of any, list, as_number_list and as_number */
 struct bgp_policy_as_path_replace {
 	bool any;
 	struct as_list *list;
+	const struct policy_number_list *as_number_list;
 	as_t as_number;
 	/* 0: the AS that this router uses towards the neighbor */
 	as_t with;

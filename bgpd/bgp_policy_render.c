@@ -505,6 +505,7 @@ static bool make_exclude(struct policy_render *render, const struct lyd_node *no
 	exclude->all = policy_render_child(node, "all");
 	if (list)
 		exclude->list = as_list_named(render, list);
+	exclude->as_number_list = number_list_named(render, node);
 	LY_LIST_FOR (lyd_child(node), one) {
 		if (!strmatch(one->schema->name, "as-number"))
 			continue;
@@ -524,6 +525,7 @@ static bool make_replace(struct policy_render *render, const struct lyd_node *no
 	replace->any = policy_render_child(node, "any");
 	if (list)
 		replace->list = as_list_named(render, list);
+	replace->as_number_list = number_list_named(render, node);
 	replace->as_number = leaf_number(node, "as-number");
 	/* the word local-as is no number, and 0 stands for it */
 	replace->with = leaf_number(node, "with");
@@ -653,10 +655,10 @@ static const struct policy_render_row rows[] = {
 	{ .condition = &bgp_policy_rpki_extended_community, .make = make_rpki_ext_community },
 	{ .action = &bgp_policy_exclude_as_path,
 	  .make = make_exclude,
-	  .leaves = "all as-number list" },
+	  .leaves = "all as-number as-number-list list" },
 	{ .action = &bgp_policy_replace_as_path,
 	  .make = make_replace,
-	  .leaves = "any as-number list with" },
+	  .leaves = "any as-number as-number-list list with" },
 	{ .action = &bgp_policy_prepend_as_path,
 	  .make = make_prepend,
 	  .leaves = "as-number last-as sequence repeat" },

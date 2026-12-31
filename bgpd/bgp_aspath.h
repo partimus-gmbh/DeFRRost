@@ -11,6 +11,8 @@
 #include "bgpd/bgp_filter.h"
 #include <typesafe.h>
 
+struct policy_number_set;
+
 /* AS path segment type.  */
 #define AS_SET                       1
 #define AS_SEQUENCE                  2
@@ -83,6 +85,9 @@ extern struct aspath *aspath_filter_exclude(struct aspath *source,
 extern struct aspath *aspath_filter_exclude_all(struct aspath *source);
 extern struct aspath *aspath_filter_exclude_acl(struct aspath *source,
 						struct as_list *acl_list);
+/* The path without the ASes of the set. It is source itself, which is changed. */
+extern struct aspath *aspath_filter_exclude_numbers(struct aspath *source,
+						    const struct policy_number_set *set);
 extern struct aspath *aspath_add_seq_n(struct aspath *aspath, as_t asno,
 				       unsigned num);
 extern struct aspath *aspath_add_seq(struct aspath *aspath, as_t asno);
@@ -119,6 +124,9 @@ extern struct aspath *aspath_replace_regex_asn(struct aspath *aspath,
 extern struct aspath *aspath_replace_specific_asn(struct aspath *aspath,
 						  as_t target_asn,
 						  as_t our_asn);
+/* A new path, with asn in the place of each AS of the set. */
+extern struct aspath *aspath_replace_numbers(struct aspath *aspath,
+					     const struct policy_number_set *set, as_t asn);
 extern struct aspath *aspath_replace_all_asn(struct aspath *aspath,
 					     as_t our_asn);
 extern struct aspath *aspath_replace_private_asns(struct aspath *aspath,
