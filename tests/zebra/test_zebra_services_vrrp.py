@@ -16,6 +16,8 @@ for case in [
     "a vrrp set: the master serves",
     "a vrrp set: it stands by again",
     "a vrrp set goes: nothing of it is left",
+    "of two devices with the MAC the one that is up serves, in both orders",
+    "and the other one, once that is up instead",
     "a filter that is left: it stays until the owner's is in",
     "a filter that is left: then it goes, and the node can serve",
     "a filter that is left under the SVI: it stays until the owner's is in",

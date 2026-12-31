@@ -837,7 +837,9 @@ static void begin(const struct start *s)
 		bds[i].vpls->external_sets = i < s->n;
 		UNSET_FLAG(((struct zebra_if *)bds[i].dev->info)->flags, ZIF_FLAG_PROTODOWN);
 		serves(i, s->serving & (1 << i));
+		zvown_link_told(bds[i].dev->ifindex);
 	}
+	zvown_link_told(on_bridge->ifindex);
 	if (s->late)
 		UNSET_FLAG(bds[1].svi->flags, IFF_UP | IFF_RUNNING);
 	else

@@ -561,6 +561,41 @@ static void one_set(void)
 		       !zvown_count());
 }
 
+static void dev_admin(ifindex_t ifindex, bool up)
+{
+	kdev[ifindex].up = up;
+	kdev[ifindex].carrier = up && !kdev[ifindex].down;
+	tell_link(ifindex);
+	zsvc_irb_devices_schedule();
+}
+
+/* The kernel lets one of two with the MAC be up. All that zebra says and does is about that one */
+static void two_with_the_mac(void)
+{
+	bool serves_up = true, serves_other = true;
+
+	for (unsigned int first = 0; first < 2; first++) {
+		const ifindex_t up = GW + first, other = GW + !first;
+
+		begin(false);
+		dev_new(GW, BR, &mac4);
+		dev_new(GW + 1, BR, &mac4);
+		dev_admin(other, false);
+		dev_admin(up, true);
+		set_new(0, &mac4);
+		serves_up = rest() && elects(0, AF_INET, true) && serves(0, up) &&
+			    runs[0].word.what.leg[0].ifindex == up && !has(other, gw4) &&
+			    serves_up;
+		dev_admin(up, false);
+		dev_admin(other, true);
+		serves_other = rest() && elects(0, AF_INET, true) && serves(0, other) &&
+			       runs[0].word.what.leg[0].ifindex == other && !has(up, gw4) &&
+			       serves_other;
+	}
+	result("of two devices with the MAC the one that is up serves, in both orders", serves_up);
+	result("and the other one, once that is up instead", serves_other);
+}
+
 /* While this node stands by it drops the frames for the MAC, from its first moment on */
 static struct {
 	bool on, broken;
@@ -2291,6 +2326,7 @@ int main(int argc, char **argv)
 	zrouter.mgmt_config_ready = true;
 
 	one_set();
+	two_with_the_mac();
 	filter_left(false, "a filter that is left");
 	filter_left(true, "a filter that is left under the SVI");
 	changes_hands(&mac4, "a set with the VRRP MAC");
