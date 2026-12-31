@@ -66,6 +66,7 @@
 #include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_evpn_said.h"
 #include "tests/helpers/c/prng.h"
+#include "tests/helpers/c/fork_alone.h"
 
 #define US   "192.0.2.1"
 #define ESI  "03:00:00:5e:00:53:00:00:00:01"
@@ -2181,7 +2182,7 @@ static void next_orders(const char *before, unsigned int came, unsigned int dept
 		if (came & 1U << event || !next_can(event))
 			continue;
 		fflush(stdout);
-		child = fork();
+		child = fork_alone();
 		given("a process for an order", child >= 0);
 		if (child) {
 			if (depth > 1)
@@ -2269,7 +2270,7 @@ static void next_walk(enum before before, enum next_form with, unsigned int most
 	pid_t child;
 
 	fflush(stdout);
-	child = fork();
+	child = fork_alone();
 	given("a process for a start", child >= 0);
 	if (!child) {
 		next_begins(before);
@@ -2288,7 +2289,7 @@ static void next_random(void)
 
 	memset(shared, 0, sizeof(*shared));
 	fflush(stdout);
-	if (!fork()) {
+	if (!fork_alone()) {
 		next_begins(GOODBYE_OUT);
 		for (int i = 0; !next.broken && i < 6000; i++) {
 			event = prng_rand(prng) % ALL_NEXT_EVENTS;

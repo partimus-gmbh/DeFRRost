@@ -27,6 +27,8 @@
 #include "lib/version.h"
 #include "vty.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* clang-format off */
 FRR_DAEMON_INFO(test_frr_config_read, TEST,
 	.proghelp = "A daemon and its configuration file.",
@@ -150,7 +152,7 @@ static bool case_holds(const struct config_case *one, char **argv)
 	fflush(stdout);
 	if (pipe(fds))
 		return false;
-	child = fork();
+	child = fork_alone();
 	if (child == 0) {
 		close(fds[0]);
 		trace_fd = fds[1];

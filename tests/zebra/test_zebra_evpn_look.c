@@ -63,6 +63,7 @@
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -4488,7 +4489,7 @@ static unsigned int walk_all(void (*walk_one)(void))
 
 	for (walk_seed = 1; walk_seed <= 40; walk_seed++) {
 		fflush(NULL);
-		pid = fork();
+		pid = fork_alone();
 		assert(pid >= 0);
 		if (!pid) {
 			failed = 0;
@@ -4524,7 +4525,7 @@ static void in_child(const char *name, void (*rows)(void))
 	pid_t pid;
 
 	fflush(NULL);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		rows();

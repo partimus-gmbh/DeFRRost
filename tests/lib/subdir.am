@@ -46,6 +46,7 @@ tests_lib_test_resolver_SOURCES = tests/lib/test_resolver.c tests/lib/cli/common
 
 ##############################################################################
 noinst_HEADERS += \
+	tests/helpers/c/fork_alone.h \
 	tests/helpers/c/prng.h \
 	tests/helpers/c/root_list_module.h \
 	tests/helpers/c/tests.h \
@@ -453,6 +454,14 @@ tests_lib_test_frrstr_xpath_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_frrstr_xpath_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_frrstr_xpath_SOURCES = tests/lib/test_frrstr_xpath.c
 EXTRA_DIST += tests/lib/test_frrstr_xpath.py
+
+
+check_PROGRAMS += tests/lib/test_fork_alone
+tests_lib_test_fork_alone_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_fork_alone_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_fork_alone_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_fork_alone_SOURCES = tests/lib/test_fork_alone.c
+EXTRA_DIST += tests/lib/test_fork_alone.py
 
 
 check_PROGRAMS += tests/lib/test_yang_enum

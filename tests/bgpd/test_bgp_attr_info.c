@@ -25,6 +25,8 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_network.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
@@ -267,7 +269,7 @@ static int run_table(const struct tcase *table, size_t n)
 		pid_t pid;
 
 		fflush(stdout);
-		pid = fork();
+		pid = fork_alone();
 		if (pid == 0) {
 			int rc = run_case(tc);
 

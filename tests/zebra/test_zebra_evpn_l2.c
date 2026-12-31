@@ -80,6 +80,7 @@
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
 #include "tests/zebra/test_evpn_l3_place.h"
 #include "tests/zebra/test_zebra_evpn_l2.h"
+#include "tests/helpers/c/fork_alone.h"
 
 struct zebra_privs_t zserv_privs;
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
@@ -530,7 +531,7 @@ static void in_child(const char *name, void (*rows)(void))
 	pid_t pid;
 
 	fflush(NULL);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		rows();
@@ -3147,7 +3148,7 @@ static void start_orders(void)
 	for (ev = 0; ev < START_EVENTS; ev++) {
 		if (!start_may(ev))
 			continue;
-		pid = fork();
+		pid = fork_alone();
 		if (!pid) {
 			start.seq[start.n++] = ev;
 			start_happens(ev);

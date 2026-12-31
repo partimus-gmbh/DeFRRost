@@ -38,6 +38,8 @@
 #include "vty.h"
 #include "yang.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* clang-format off */
 static const char test_module[] =
 	"module frr-test-daemon {\n"
@@ -246,7 +248,7 @@ static void in_child(const char *what, const char *daemon,
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (pid == 0) {
 		process(what, daemon, modules, nmodules, own);

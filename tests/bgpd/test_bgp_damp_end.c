@@ -58,6 +58,7 @@
 #include "bgpd/bgp_table.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/helpers/c/fork_alone.h"
 
 #define RED_ID	42
 #define BLUE_ID 43
@@ -91,7 +92,7 @@ static void case_run(const char *name, void (*run)(const void *arg), const void 
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		run(arg);

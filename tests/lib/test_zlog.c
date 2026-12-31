@@ -18,6 +18,8 @@
 #include "lib/zlog_recirculate.h"
 #include "lib/frrevent.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* maximum amount of data to hexdump */
 #define MAXDATA 16384
 
@@ -55,7 +57,7 @@ static bool test_zlog_recirculate(void)
 	ret = socketpair(AF_UNIX, SOCK_SEQPACKET, PF_UNSPEC, sockpair);
 	assertf(ret == 0, "socketpair: %m");
 
-	child = fork();
+	child = fork_alone();
 	assertf(child >= 0, "fork: %m");
 	if (child == 0) {
 		static struct zlog_live_cfg child_log;

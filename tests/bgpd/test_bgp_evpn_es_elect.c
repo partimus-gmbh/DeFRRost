@@ -64,6 +64,8 @@
 
 #include "test_evpn_said.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 #define NEIGHBOR "192.0.2.2"
 #define US	 "192.0.2.1"
 #define ESI	 "03:00:00:5e:00:53:00:00:00:01"
@@ -5043,7 +5045,7 @@ int main(int argc, char **argv)
 		return argc > 2 ? walk_long(atoi(argv[1]), atoi(argv[2])) : walk(1);
 	}
 	for (size_t i = 0; i < array_size(walks); i++) {
-		pids[i] = fork();
+		pids[i] = fork_alone();
 		if (pids[i])
 			continue;
 		process_begins();

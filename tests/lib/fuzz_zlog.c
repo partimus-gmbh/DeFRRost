@@ -9,6 +9,8 @@
 #include "zlog_5424.h"
 #include "command.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 struct input_opts {
 	uint16_t out1_debug;
 	uint16_t out2_debug;
@@ -53,7 +55,7 @@ int main(int argc, char **argv)
 	pid_t child = -1;
 
 	if (pair[1] != -1) {
-		child = fork();
+		child = fork_alone();
 
 		if (child == 0) {
 			char buf[4096];

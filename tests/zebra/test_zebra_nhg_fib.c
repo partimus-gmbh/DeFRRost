@@ -46,6 +46,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_nhg_fib.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -2183,7 +2184,7 @@ int main(int argc, char **argv)
 
 	for (i = 0; i < array_size(cases); i++) {
 		fflush(stdout);
-		pid = fork();
+		pid = fork_alone();
 		assert(pid >= 0);
 		if (pid == 0) {
 			ok = cases[i].run();

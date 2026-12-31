@@ -45,6 +45,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -317,7 +318,7 @@ static unsigned int work_with(void (*event)(unsigned int n), unsigned int n)
 
 	assert(shared != MAP_FAILED);
 	fflush(NULL);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		tenants(n);
@@ -354,7 +355,7 @@ static void in_child(const char *name, void (*rows)(void))
 	pid_t pid;
 
 	fflush(NULL);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		rows();

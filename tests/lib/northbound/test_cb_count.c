@@ -33,6 +33,8 @@
 #include "northbound.h"
 #include "yang.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* clang-format off */
 static const char module_list[] =
 	"module frr-test-cbl {\n"
@@ -247,7 +249,7 @@ static void in_child(const char *what, const struct frr_yang_module_info *const 
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (pid == 0) {
 		process(what, modules, nmodules);

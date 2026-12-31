@@ -80,6 +80,8 @@
 
 #include "bfdd/ptm_msg.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 #define USERS_MAX 3
 #define GATEWAYS  2
 #define REGS_MAX  16
@@ -1608,7 +1610,7 @@ static bool jobs_run(struct job *jobs, int njobs, int parallel)
 				return false;
 			}
 			fflush(stdout);
-			j->pid = fork();
+			j->pid = fork_alone();
 			if (j->pid < 0) {
 				printf("fork: %s\n", safe_strerror(errno));
 				return false;

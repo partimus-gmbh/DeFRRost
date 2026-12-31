@@ -76,6 +76,8 @@
 #include "zebra/zebra_services.h"
 #ifdef HAVE_STATICD
 #include "staticd/static_nb.h"
+
+#include "tests/helpers/c/fork_alone.h"
 #endif
 
 /* what mgmtd's main defines, the libraries reach it */
@@ -756,7 +758,7 @@ static bool run_lines(const char *const *lines, unsigned int fails_at, char *why
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	if (pid < 0) {
 		snprintfrr(why, why_len, "fork: %s", strerror(errno));
 		return false;

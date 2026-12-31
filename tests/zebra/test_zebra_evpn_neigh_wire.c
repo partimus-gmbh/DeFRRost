@@ -70,6 +70,7 @@
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_evpn_l3_place.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -4929,7 +4930,7 @@ static void many_beside_the_segment(void)
 
 static void alone(void (*walk)(void))
 {
-	pid_t pid = fork();
+	pid_t pid = fork_alone();
 	int status = 0;
 
 	assert(pid >= 0);

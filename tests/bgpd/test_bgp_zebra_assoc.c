@@ -38,6 +38,8 @@
 
 #include "bgpd/bgp_zebra_assoc.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 static int failed;
 
 static void check(const char *name, bool ok)
@@ -1037,7 +1039,7 @@ static bool commit_aborts(enum bgp_zebra_assoc_state state, enum bgp_zebra_assoc
 
 	fflush(stdout);
 	fflush(stderr);
-	pid = fork();
+	pid = fork_alone();
 	if (pid == 0) {
 		signal(SIGABRT, on_abort);
 		state_at(&a, state);

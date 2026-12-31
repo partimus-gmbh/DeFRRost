@@ -18,6 +18,8 @@
 #include "yang_enum.h"
 #include "yang_wrappers.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* clang-format off */
 static const char test_module[] =
 	"module frr-test-enum {\n"
@@ -110,7 +112,7 @@ static void refused(const char *name, int (*fn)(const char *path), const char *p
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	if (pid < 0) {
 		perror("fork");
 		exit(1);

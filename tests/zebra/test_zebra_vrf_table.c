@@ -40,6 +40,8 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
@@ -532,7 +534,7 @@ static void in_child(const char *name, void (*rows)(void))
 	pid_t pid;
 
 	fflush(NULL);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		rows();

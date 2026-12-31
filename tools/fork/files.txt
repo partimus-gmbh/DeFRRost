@@ -730,6 +730,7 @@ tests/fuzz/test_fuzz_isisd_pdu.h
 tests/fuzz/test_fuzz_isisd_tlvs.c
 tests/fuzz/test_fuzz_prefix.c
 tests/fuzz/test_fuzz_vrrp.c
+tests/helpers/c/fork_alone.h
 tests/helpers/c/root_list_module.h
 tests/isisd/test_fabricd_policy_bind.c
 tests/isisd/test_isis_cfg_hold.c
@@ -793,6 +794,7 @@ tests/lib/test_evpn_port_step.c
 tests/lib/test_filter_build.c
 tests/lib/test_filter_forms.c
 tests/lib/test_filter_rules.c
+tests/lib/test_fork_alone.c
 tests/lib/test_frr_config_read.c
 tests/lib/test_frr_getopt.c
 tests/lib/test_frrstr_xpath.c
