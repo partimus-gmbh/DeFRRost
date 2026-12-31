@@ -92,7 +92,7 @@ static void check_small(const unsigned int pairs[3], uint32_t base)
 	set = policy_number_builder_finish(builder);
 	check_marks(set, marks, NUMBERS, base);
 	expect(!policy_number_set_has(set, base ? 0 : UINT32_MAX), "a number at the other end");
-	policy_number_set_free(set);
+	policy_number_set_release(set);
 }
 
 static void every_three(void)
@@ -131,7 +131,7 @@ static void by_chance(void)
 		}
 		set = policy_number_builder_finish(builder);
 		check_marks(set, marks, COUNT, BASE);
-		policy_number_set_free(set);
+		policy_number_set_release(set);
 	}
 	result("up to 400 ranges by chance");
 }
@@ -175,14 +175,14 @@ static void well_known(void)
 		for (row = 0; row < array_size(rows); row++)
 			count += strmatch(rows[row].word, words[word]);
 		expect(policy_number_set_count(set) == count, "how many ranges a word has");
-		policy_number_set_free(set);
+		policy_number_set_release(set);
 	}
 
 	builder = policy_number_builder_new();
 	expect(!policy_number_builder_add_well_known_as(builder, "public"), "another word");
 	set = policy_number_builder_finish(builder);
 	expect(!policy_number_set_count(set), "another word adds nothing");
-	policy_number_set_free(set);
+	policy_number_set_release(set);
 	result("the numbers that the registries set apart");
 }
 
@@ -192,8 +192,8 @@ static void nothing(void)
 
 	expect(!policy_number_set_count(NULL) && !policy_number_set_has(NULL, 0), "no set");
 	expect(!policy_number_set_count(set) && !policy_number_set_has(set, 0), "an empty set");
-	policy_number_set_free(set);
-	policy_number_set_free(NULL);
+	policy_number_set_release(set);
+	policy_number_set_release(NULL);
 	policy_number_builder_free(NULL);
 	policy_number_builder_free(policy_number_builder_new());
 	result("a set without members");

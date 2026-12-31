@@ -122,7 +122,7 @@ static void numbers_exchange(struct policy_object *obj, void *out, void *in)
 
 static void numbers_free(struct policy_object *obj, void *part)
 {
-	policy_number_set_free(part);
+	policy_number_set_release(part);
 }
 
 static void vrf_exchange(struct policy_object *obj, void *out, void *in)

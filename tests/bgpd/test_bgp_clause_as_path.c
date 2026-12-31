@@ -214,7 +214,7 @@ static bool by_number_list(void)
 			change(&bgp_policy_replace_as_path, &in);
 			ok &= finish_way(way, "replace nothing", path, path);
 		}
-	policy_number_set_free(numbers.set);
+	policy_number_set_release(numbers.set);
 	return ok;
 }
 
@@ -285,7 +285,7 @@ static bool places(void)
 			ask_end();
 			route_end();
 		}
-	policy_number_set_free(list_now.set);
+	policy_number_set_release(list_now.set);
 	return ok;
 }
 
@@ -318,7 +318,7 @@ static bool occurrences(void)
 		ask_end();
 		route_end();
 	}
-	policy_number_set_free(asked.ases.own);
+	policy_number_set_release(asked.ases.own);
 	return ok;
 }
 
@@ -383,7 +383,7 @@ static bool no_path(void)
 	     !holds(&bgp_policy_as_path_as_set, NULL) &&
 	     holds(&bgp_policy_as_path_occurrences, &count) &&
 	     holds(&bgp_policy_as_path_max_length_without_prepends, &length);
-	policy_number_set_free(ases.own);
+	policy_number_set_release(ases.own);
 	route_end();
 	return ok;
 }

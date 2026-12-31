@@ -119,7 +119,7 @@ static void sets_make(void)
 static void sets_free(void)
 {
 	for (size_t names = 0; names < array_size(sets); names++)
-		policy_number_set_free(sets[names]);
+		policy_number_set_release(sets[names]);
 }
 
 struct grant {
@@ -1407,7 +1407,7 @@ static void grants_same(void)
 	if (own_as_answer_same(&a, &setting) || own_as_answer_same(&setting, &denied) ||
 	    own_as_answer_same(&a, &denied) || denied.grant)
 		wrong("two kinds of answer are the same");
-	policy_number_set_free(again);
+	policy_number_set_release(again);
 }
 
 static void end_case(const char *name, int *failed)

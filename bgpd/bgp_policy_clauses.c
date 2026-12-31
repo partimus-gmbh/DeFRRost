@@ -639,7 +639,7 @@ static void as_numbers_free(void *value)
 {
 	struct bgp_policy_as_numbers *ases = value;
 
-	policy_number_set_free(ases->own);
+	policy_number_set_release(ases->own);
 	value_free(ases);
 }
 
@@ -677,7 +677,7 @@ static void as_occurrences_free(void *value)
 {
 	struct bgp_policy_as_occurrences *asked = value;
 
-	policy_number_set_free(asked->ases.own);
+	policy_number_set_release(asked->ases.own);
 	value_free(asked);
 }
 

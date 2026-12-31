@@ -401,7 +401,7 @@ struct policy_number_set *policy_render_as_numbers(const struct lyd_node *node)
 	set = policy_number_builder_finish(builder);
 	if (policy_number_set_count(set))
 		return set;
-	policy_number_set_free(set);
+	policy_number_set_release(set);
 	return NULL;
 }
 

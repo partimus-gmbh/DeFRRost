@@ -325,6 +325,6 @@ int main(void)
 	end_case("no path, an empty one and no set", no_path());
 
 	for (which = 0; which < SETS; which++)
-		policy_number_set_free(sets[which]);
+		policy_number_set_release(sets[which]);
 	return failed;
 }

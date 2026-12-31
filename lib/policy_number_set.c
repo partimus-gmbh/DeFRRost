@@ -37,7 +37,12 @@ void policy_number_builder_free(struct policy_number_builder *builder)
 	XFREE(MTYPE_POLICY_NUMBER_SET, builder);
 }
 
-void policy_number_set_free(struct policy_number_set *set)
+struct policy_number_set *policy_number_set_hold(struct policy_number_set *set)
+{
+	return set;
+}
+
+void policy_number_set_release(struct policy_number_set *set)
 {
 	if (!set)
 		return;
@@ -127,6 +132,25 @@ bool policy_number_set_has(const struct policy_number_set *set, uint32_t number)
 			from += half;
 	}
 	return count && set->ranges[from].first <= number && number <= set->ranges[from].last;
+}
+
+bool policy_number_set_same(const struct policy_number_set *a, const struct policy_number_set *b)
+{
+	const uint32_t count = policy_number_set_count(a);
+	struct policy_number_range one, two;
+	uint32_t i;
+
+	if (a == b)
+		return true;
+	if (count != policy_number_set_count(b))
+		return false;
+	for (i = 0; i < count; i++) {
+		one = policy_number_set_range(a, i);
+		two = policy_number_set_range(b, i);
+		if (one.first != two.first || one.last != two.last)
+			return false;
+	}
+	return true;
 }
 
 void policy_number_range_say(struct policy_number_range range, char *buf, size_t len)

@@ -18,33 +18,13 @@ struct own_as_answer own_as_answer_of(bool accept, const struct own_as_grant *gr
 	return (struct own_as_answer){ .kind = OWN_AS_ANSWER_GRANT, .grant = grant };
 }
 
-/* Two sets with the same numbers have the same ranges. */
-static bool numbers_same(const struct policy_number_set *a, const struct policy_number_set *b)
-{
-	const uint32_t count = policy_number_set_count(a);
-	struct policy_number_range one, two;
-	uint32_t i;
-
-	if (a == b)
-		return true;
-	if (count != policy_number_set_count(b))
-		return false;
-	for (i = 0; i < count; i++) {
-		one = policy_number_set_range(a, i);
-		two = policy_number_set_range(b, i);
-		if (one.first != two.first || one.last != two.last)
-			return false;
-	}
-	return true;
-}
-
 static bool grant_same(const struct own_as_grant *a, const struct own_as_grant *b)
 {
 	if (a == b)
 		return true;
 	return own_as_allowance_same(&a->allowance, &b->allowance) &&
 	       a->names_ases == b->names_ases &&
-	       (!a->names_ases || numbers_same(a->ases, b->ases));
+	       (!a->names_ases || policy_number_set_same(a->ases, b->ases));
 }
 
 bool own_as_answer_same(const struct own_as_answer *a, const struct own_as_answer *b)
