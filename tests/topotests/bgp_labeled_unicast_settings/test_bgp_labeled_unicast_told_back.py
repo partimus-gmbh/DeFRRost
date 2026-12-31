@@ -208,7 +208,7 @@ def test_move_and_back_at_once(source, alone):
 @pytest.mark.parametrize("ip", ["ipv4", "ipv6"])
 def test_show_of_labeled_unicast(ip):
     """The advertised routes of the update groups: those that r1 has from its neighbors,
-    and its own network of labeled unicast. Each once."""
+    and its own network of labeled unicast. Each once, below the version of its RIB."""
     network = "10.1.1.0/24" if ip == "ipv4" else "2001:db8:1:1::/64"
     family = "%s/address-family/%s-labeled-unicast" % (BGP, ip)
     held = {"frr-bgp:%s-labeled-unicast" % ip: {"network": [{"prefix": network}]}}
@@ -221,7 +221,21 @@ def test_show_of_labeled_unicast(ip):
         )
         words = out.split()
         missing = [prefix for prefix in want if words.count(prefix) != 1]
-        return "%s in:\n%s" % (missing, out) if missing else None
+        if missing:
+            return "%s in:\n%s" % (missing, out)
+        ribs = out.split("BGP table version is ")[1:]
+        table = router().vtysh_cmd("show bgp %s unicast json" % ip, isjson=True)
+        if (
+            len(ribs) == 2
+            and int(ribs[0].split(",")[0]) == table["tableVersion"]
+            and unicast.plain in ribs[0]
+            and network in ribs[1]
+        ):
+            return None
+        return "not a version for each RIB, unicast has %s:\n%s" % (
+            table["tableVersion"],
+            out,
+        )
 
     edit(("merge", family, held))
     try:
