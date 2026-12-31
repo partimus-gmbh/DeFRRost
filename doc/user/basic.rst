@@ -362,8 +362,8 @@ routes with a community where they come in, and reject them where they must not 
    entry "leak" from community match any-member
    entry "leak" action type reject
    entry "rest" action type accept
-   /configure vrf "default" bgp neighbor 192.0.2.1 address-family ipv4-labeled-unicast import-policy ["PROVIDER-IN"]
-   /configure vrf "default" bgp neighbor 198.51.100.1 address-family ipv4-unicast export-policy ["PROVIDER-OUT"]
+   /configure vrf "default" bgp neighbor 198.51.100.2 address-family ipv4-labeled-unicast import-policy ["PROVIDER-IN"]
+   /configure vrf "default" bgp neighbor 203.0.113.9 address-family ipv4-unicast export-policy ["PROVIDER-OUT"]
    commit
 
 A customer in labeled unicast can also pass on a route that has the mark of another provider,
