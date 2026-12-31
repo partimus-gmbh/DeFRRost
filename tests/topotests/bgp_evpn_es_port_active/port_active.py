@@ -33,7 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.common_config import start_router_daemons
+from lib.common_config import start_daemons_beside_mgmtd
 from lib.evpn_segment import segment_path, type3
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
@@ -191,11 +191,8 @@ def as_before(how):
 
 
 def start_daemons(leaf, *daemons):
-    "A start merges the stored file: with mgmtd up that is the configuration of now."
-    tgen = get_topogen()
-    tgen.gears[leaf].vtysh_cmd("write memory")
-    failed = start_router_daemons(tgen, leaf, list(daemons))
-    assert not failed, failed
+    "mgmtd is up: a daemon gets the configuration of now, not that of the file."
+    start_daemons_beside_mgmtd(get_topogen(), leaf, list(daemons))
 
 
 #
