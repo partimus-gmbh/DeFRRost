@@ -209,8 +209,8 @@ static void asked_cases(struct isis_area *area)
 	isis_area_list_add_tail(&isis->area_list, &other);
 	for (int level = ISIS_LEVEL1; level <= ISIS_LEVEL2; level++) {
 		kernel_set(&other, level);
-		isis_redist_set(&other, level, AF_INET, ZEBRA_ROUTE_CONNECT, REDIST_METRIC, NULL, 0,
-				0);
+		isis_redist_set(&other, level, AF_INET, ZEBRA_ROUTE_CONNECT, REDIST_METRIC, NULL,
+				0, 0);
 	}
 	kernel_set(area, ISIS_LEVEL1);
 	isis_redist_add(isis, ZEBRA_ROUTE_KERNEL, &p, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
