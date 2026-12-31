@@ -195,7 +195,8 @@ def test_a_link_that_was_up_before(leaf, record_property):
 def test_a_port_that_is_no_bond(leaf, es_mode, stored):
     """The port of the segment is in the bridge itself. The script sets it down there too. zebra
     sets it up by the stored line: at once where nothing can hold it, or with the first routes where
-    its link tells the host. Without the line nobody sets it up."""
+    its link tells the host. There it is up for a moment before the segment is read, with a
+    warning in the log. Without the line nobody sets it up."""
     port = "own-%s%d" % (es_mode[:4], stored)
     entry = {
         "name": port,
