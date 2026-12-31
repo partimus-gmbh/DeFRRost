@@ -49,6 +49,13 @@ bool zebra_evpn_es_whole_here(const struct zebra_evpn_es *es)
 	return entry && entry->port_active;
 }
 
+enum zevpn_signal_there zebra_evpn_es_there(const struct zebra_evpn_es *es)
+{
+	if (es->port_said.newest)
+		return es->port_said.shared ? ZEVPN_SIGNAL_THERE_SHARED : ZEVPN_SIGNAL_THERE_WHOLE;
+	return es->signal.start_over ? ZEVPN_SIGNAL_THERE_WHOLE : ZEVPN_SIGNAL_THERE_UNKNOWN;
+}
+
 void zebra_evpn_es_signal_begin(struct zebra_evpn_es *es, bool link)
 {
 	event_cancel(&es->signal.t_look);
@@ -147,7 +154,7 @@ static bool signal_step(struct zebra_evpn_es *es, int64_t now)
 	const struct zevpn_signal_wish was = s->wish;
 	struct zevpn_signal_facts facts = {
 		.whole_here = s->whole_here,
-		.there = s->there,
+		.there = zebra_evpn_es_there(es),
 		.any_open = es->df_forwarding,
 		.silent_down = es->hold.method == ZEVPN_HOLD_ADMIN_DOWN,
 		.link = signal_link(es),
@@ -242,12 +249,6 @@ void zebra_evpn_es_signal_confs(void)
 	}
 }
 
-void zebra_evpn_es_signal_said(struct zebra_evpn_es *es, const struct zapi_evpn_es_port *said)
-{
-	es->signal.there = said->shared ? ZEVPN_SIGNAL_THERE_SHARED : ZEVPN_SIGNAL_THERE_WHOLE;
-	zebra_evpn_es_signal_bell(es);
-}
-
 void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zebra_evpn_es *es;
@@ -258,9 +259,7 @@ void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now)
 			continue;
 		es->signal.seen_closed = !es->df_forwarding &&
 					 zevpn_dp_shut(view, es->zif->ifp->ifindex, now);
-		/* nobody has said anything of the other nodes in the whole start */
-		if (es->signal.there == ZEVPN_SIGNAL_THERE_UNKNOWN && view->loop->start_over)
-			es->signal.there = ZEVPN_SIGNAL_THERE_WHOLE;
+		es->signal.start_over = view->loop->start_over;
 		zebra_evpn_es_signal_bell(es);
 	}
 }
@@ -291,7 +290,7 @@ bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, 
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		if (!es->zif || es->zif->ifp->ifindex != port)
 			continue;
-		if (!es->signal.whole_here || es->signal.there != ZEVPN_SIGNAL_THERE_WHOLE)
+		if (!es->signal.whole_here || zebra_evpn_es_there(es) != ZEVPN_SIGNAL_THERE_WHOLE)
 			return true;
 		seen.rows = zevpn_dp_sign_seen(view, port, now);
 		zebra_if_links_down(es->zif, &seen.down, &seen.no_link);
@@ -302,6 +301,7 @@ bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, 
 
 void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, json_object *json)
 {
+	const bool shared = zebra_evpn_es_there(es) == ZEVPN_SIGNAL_THERE_SHARED;
 	const struct zebra_evpn_es_signal *s = &es->signal;
 	struct zebra_if_lacp lacp = {};
 	enum zevpn_signal_hears hears;
@@ -319,7 +319,7 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 		sign = "lacp-out-of-sync";
 	if (json) {
 		json_object_boolean_true_add(json, "portActive");
-		json_object_boolean_add(json, "portShared", s->there == ZEVPN_SIGNAL_THERE_SHARED);
+		json_object_boolean_add(json, "portShared", shared);
 		json_object_string_add(json, "hostSignal", sign);
 		if (lacp.speaks && hears != ZEVPN_SIGNAL_HEARS_NOT_KNOWN)
 			json_object_boolean_add(json, "hostSpeaksLacp",
@@ -329,9 +329,8 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 		return;
 	}
 	vty_out(vty, " Port-active: %s\n",
-		s->there == ZEVPN_SIGNAL_THERE_SHARED
-			? "not in use, a node of the segment does not say port-mode"
-			: "one node serves the whole port");
+		shared ? "not in use, a node of the segment does not say port-mode"
+		       : "one node serves the whole port");
 	vty_out(vty, " Signal to the host: %s\n", sign);
 	if (lacp.speaks && hears == ZEVPN_SIGNAL_HEARS_NOT_KNOWN)
 		vty_out(vty, " LACP: the kernel did not say whether somebody answers\n");

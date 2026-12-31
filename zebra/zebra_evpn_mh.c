@@ -69,6 +69,7 @@ static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller);
 static void zebra_evpn_es_member_look(struct zebra_evpn_es *es);
+static void zebra_evpn_es_rise_ask(struct zebra_evpn_es *es);
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi);
 static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi *es_evi);
 static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif, bool up);
@@ -325,6 +326,17 @@ static void zebra_evpn_es_lock_moved(struct zebra_evpn_es *es, const char *calle
 		zebra_evpn_es_send_add_to_client(es);
 }
 
+/*
+ * What bgpd says of the port, all zeros: nothing any more. Each change is made here. The sign to
+ * the host goes by it. So do whether this node is a member, and what the port waits for in LACP:
+ * zebra_evpn_es_member_look() and zebra_evpn_es_rise_ask() are still to come.
+ */
+static void zebra_evpn_es_port_word(struct zebra_evpn_es *es, struct zapi_evpn_es_port said)
+{
+	es->port_said = said;
+	zebra_evpn_es_signal_bell(es);
+}
+
 void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *port,
 			     uint32_t session)
 {
@@ -340,15 +352,14 @@ void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *p
 			   " of %" PRIu64,
 			   es->esi_str, evpn_port_word_text(port->word),
 			   port->member ? "member" : "no member", port->newest, es->df_newest);
-	es->port_said = *port;
 	es->port_said_session = session;
-	zebra_evpn_es_signal_said(es, port);
-	if (!evpn_port_hear(&es->port_lock, es->entry, port->word, newest)) {
+	zebra_evpn_es_port_word(es, *port);
+	if (evpn_port_hear(&es->port_lock, es->entry, port->word, newest)) {
+		zebra_evpn_es_lock_moved(es, __func__);
+		zebra_evpn_es_role_eval(es, __func__);
+	} else {
 		zebra_evpn_es_member_look(es);
-		return;
 	}
-	zebra_evpn_es_lock_moved(es, __func__);
-	zebra_evpn_es_role_eval(es, __func__);
 }
 
 void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es)
@@ -390,8 +401,9 @@ static void zebra_evpn_es_roles_sweep(int64_t cut, unsigned int *left)
 		}
 		/* the lock outlives the session, what it said last does not */
 		if (es->port_said.newest && rib_session_is_stale(es->port_said_session, cut)) {
-			es->port_said = (struct zapi_evpn_es_port){};
+			zebra_evpn_es_port_word(es, (struct zapi_evpn_es_port){});
 			zebra_evpn_es_member_look(es);
+			zebra_evpn_es_rise_ask(es);
 		}
 		if (es->df_moved)
 			zebra_evpn_es_role_eval(es, __func__);
@@ -2061,7 +2073,7 @@ static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep
 /* The other nodes are not what they were: does the port still wait for LACP? */
 static void zebra_evpn_es_rise_ask(struct zebra_evpn_es *es)
 {
-	if (es->rise.since)
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) && es->rise.since)
 		zebra_evpn_mh_bond_look(es->zif);
 }
 
@@ -2192,10 +2204,19 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	*esp = NULL;
 }
 
-/* One node serves the whole port, as far as the others have said */
+/*
+ * One node serves the whole port, unless the bgpd that is connected says that they share it. The
+ * word of one that has ended is kept for a while for what the port forwards by, which goes on. A
+ * port that comes up in that time begins anew.
+ */
 static bool zebra_evpn_es_whole(const struct zebra_evpn_es *es)
 {
-	return zebra_evpn_es_whole_here(es) && es->signal.there != ZEVPN_SIGNAL_THERE_SHARED;
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	if (!zebra_evpn_es_whole_here(es))
+		return false;
+	return zebra_evpn_es_there(es) != ZEVPN_SIGNAL_THERE_SHARED || !client ||
+	       zserv_client_number(client) != es->port_said_session;
 }
 
 /* What bgpd hears of the port. */
@@ -2277,8 +2298,9 @@ static int zebra_evpn_es_send_del_to_client(struct zebra_evpn_es *es)
 static void zebra_evpn_es_told_ends(struct zebra_evpn_es *es)
 {
 	es->df_told = 0;
-	es->port_said = (struct zapi_evpn_es_port){};
+	zebra_evpn_es_port_word(es, (struct zapi_evpn_es_port){});
 	zebra_evpn_es_member_look(es);
+	zebra_evpn_es_rise_ask(es);
 }
 
 static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
