@@ -1246,6 +1246,7 @@ static struct update_subgroup *update_subgroup_find(struct update_group *updgrp,
  */
 static bool update_subgroup_ready_for_merge(struct update_subgroup *subgrp)
 {
+	struct peer_af *paf;
 
 	/*
 	 * Not ready if there are any encoded packets waiting to be written
@@ -1267,6 +1268,17 @@ static bool update_subgroup_ready_for_merge(struct update_subgroup *subgrp)
 	 */
 	if (!bgp_walk_merges(&subgrp->walk))
 		return false;
+
+	/*
+	 * Nor while one of its peers waits to ask for the table: something that
+	 * the announcements read has changed, and a subgroup of the same version
+	 * can have been told by it already. The table is walked for a difference
+	 * to the adj_out of the subgroup, so a peer that came with another one
+	 * would never be told.
+	 */
+	SUBGRP_FOREACH_PEER (subgrp, paf)
+		if (event_is_scheduled(paf->t_announce_route))
+			return false;
 
 	return true;
 }
