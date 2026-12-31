@@ -484,6 +484,43 @@ static bool packed_on_the_way(void)
 	return ok & tables_right();
 }
 
+/*
+ * Behind piece 4 the writer may take four routes, all alike. It comes late: routes 4 and
+ * 6, with other attributes, and route 5, like the first four, are queued by then. No
+ * update begins with one of these three, but route 5 goes along with its like. The other
+ * two wait for more routes, until one is withdrawn: they go out with it.
+ */
+static bool withdrawn_with_what_waits(void)
+{
+	const struct neighbor *neighbor = &neighbors[0];
+	bool ok = true;
+
+	begin(1, false);
+	bgp_dest_select(routes[4].dest, routes[4].paths[1]);
+	bgp_dest_select(routes[6].dest, routes[6].paths[1]);
+	subgroup_walk_now(subgroup(0));
+	for (size_t i = 0; i < 7; i++)
+		walks_turn(true);
+	writer_runs(0);
+	if (neighbor->named[4] || neighbor->named[6])
+		ok = wrong("an update begins with a route that waits for more");
+	if (!neighbor->named[5] || named_routes(neighbor) != 5 || neighbor->updates != 1)
+		ok = wrong("the routes that are alike are not in one update");
+
+	route_becomes(1, 0);
+	if (!writer_waits(0))
+		ok = wrong("a withdrawn route waits for the walk");
+	writer_runs(0);
+	if (neighbor->metric[1])
+		ok = wrong("the withdrawn route is still there");
+	if (neighbor->metric[4] != 2 || neighbor->metric[6] != 2)
+		ok = wrong("what is queued does not go out with a withdrawn route");
+
+	up = 1;
+	ok &= run_until(all_have_eor) || wrong("no End-of-RIB");
+	return ok & tables_right();
+}
+
 static void first_leaves(void)
 {
 	acted = true;
@@ -901,6 +938,7 @@ int main(int argc, char **argv)
 	result("other events have their turn while all sessions come up", others_have_their_turn());
 	result("a change on the way goes out at once", changes_go_out());
 	result("routes are packed on the way and a change does not wait", packed_on_the_way());
+	result("a withdrawn route takes along what waits for more", withdrawn_with_what_waits());
 	result("a neighbor leaves in the middle", leaves_in_the_middle());
 	result("a neighbor moves to another group in the middle", moves_in_the_middle());
 	result("EoRR is behind the last route", refresh_ends_behind_the_walk());

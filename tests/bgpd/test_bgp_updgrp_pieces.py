@@ -14,6 +14,7 @@ for case in [
     "other events have their turn while all sessions come up",
     "a change on the way goes out at once",
     "routes are packed on the way and a change does not wait",
+    "a withdrawn route takes along what waits for more",
     "a neighbor leaves in the middle",
     "a neighbor moves to another group in the middle",
     "EoRR is behind the last route",
