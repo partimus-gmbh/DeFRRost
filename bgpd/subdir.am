@@ -67,6 +67,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_io.c \
 	bgpd/bgp_keepalives.c \
 	bgpd/bgp_label.c \
+	bgpd/bgp_label_pair.c \
 	bgpd/bgp_labelpool.c \
 	bgpd/bgp_lcommunity.c \
 	bgpd/bgp_ls.c \
@@ -233,6 +234,7 @@ noinst_HEADERS += \
 	bgpd/bgp_io.h \
 	bgpd/bgp_keepalives.h \
 	bgpd/bgp_label.h \
+	bgpd/bgp_label_pair.h \
 	bgpd/bgp_labelpool.h \
 	bgpd/bgp_lcommunity.h \
 	bgpd/bgp_ls.h \
