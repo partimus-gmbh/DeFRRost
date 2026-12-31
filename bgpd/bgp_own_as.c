@@ -369,22 +369,27 @@ bool own_as_judged(const struct own_as_setting *setting, uint32_t version)
 	return version != OWN_AS_VERSION_NONE && version == setting->version;
 }
 
+/* None left counts as the end: a transition took more than there were. */
 bool own_as_versions_end(const struct own_as_versions *versions)
 {
-	return false;
+	return versions->last == OWN_AS_VERSION_NONE ||
+	       versions->last > OWN_AS_VERSION_MAX - OWN_AS_VERSIONS_LEFT;
 }
 
 uint32_t own_as_version_anew(const struct own_as_setting *setting, uint32_t version)
 {
-	return version;
+	return own_as_judged(setting, version) ? OWN_AS_VERSION_MADE : OWN_AS_VERSION_NONE;
 }
 
 void own_as_setting_anew(struct own_as_setting *setting)
 {
+	setting->version = OWN_AS_VERSION_MADE;
+	setting->before = OWN_AS_VERSION_NONE;
 }
 
 void own_as_versions_anew(struct own_as_versions *versions)
 {
+	versions->last = OWN_AS_VERSION_MADE;
 }
 
 enum own_as_ask own_as_change_asks(const struct own_as_setting *setting, uint32_t version,
