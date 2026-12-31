@@ -20,6 +20,7 @@ struct policy_number_builder {
 };
 
 struct policy_number_set {
+	uint32_t holders;
 	/* a darr in the order of the numbers, a number is missing between two of them */
 	struct policy_number_range *ranges;
 };
@@ -39,12 +40,14 @@ void policy_number_builder_free(struct policy_number_builder *builder)
 
 struct policy_number_set *policy_number_set_hold(struct policy_number_set *set)
 {
+	if (set)
+		set->holders++;
 	return set;
 }
 
 void policy_number_set_release(struct policy_number_set *set)
 {
-	if (!set)
+	if (!set || --set->holders)
 		return;
 	darr_free(set->ranges);
 	XFREE(MTYPE_POLICY_NUMBER_SET, set);
@@ -93,6 +96,7 @@ struct policy_number_set *policy_number_builder_finish(struct policy_number_buil
 	struct policy_number_set *set = XCALLOC(MTYPE_POLICY_NUMBER_SET, sizeof(*set));
 	struct policy_number_range *end = NULL, *next;
 
+	set->holders = 1;
 	if (builder->ranges)
 		qsort(builder->ranges, darr_len(builder->ranges), sizeof(*builder->ranges),
 		      range_cmp);
