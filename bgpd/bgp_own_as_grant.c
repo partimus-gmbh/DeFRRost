@@ -14,9 +14,25 @@
 DEFINE_MTYPE_STATIC(BGPD, BGP_OWN_AS_GRANT, "BGP allow-own-as of a policy");
 DEFINE_MTYPE_STATIC(BGPD, BGP_OWN_AS_GIVER, "BGP allow-own-as policy name");
 
+static int grant_cmp(const struct bgp_own_as_grant *a, const struct bgp_own_as_grant *b)
+{
+	return numcmp(a->number, b->number);
+}
+
+static uint32_t grant_hash(const struct bgp_own_as_grant *grant)
+{
+	return grant->number;
+}
+
+DECLARE_HASH(own_as_grants, struct bgp_own_as_grant, item, grant_cmp, grant_hash);
+
+static struct own_as_grants_head grants = INIT_HASH(grants);
+
 struct bgp_own_as_grant *bgp_own_as_grant_find(uint32_t number)
 {
-	return NULL;
+	const struct bgp_own_as_grant asked = { .number = number };
+
+	return number ? own_as_grants_find(&grants, &asked) : NULL;
 }
 
 /* A number that nobody has, also when the counter has begun anew. */
@@ -57,18 +73,22 @@ struct bgp_own_as_grant *bgp_own_as_grant_new(const struct own_as_allowance *all
 	grant->by.policy = text_own(by->policy);
 	grant->by.entry = text_own(by->entry);
 	grant->by.list = text_own(by->list);
+	own_as_grants_add(&grants, grant);
 	return grant;
 }
 
 struct bgp_own_as_grant *bgp_own_as_grant_hold(struct bgp_own_as_grant *grant)
 {
+	if (grant)
+		grant->holders++;
 	return grant;
 }
 
 void bgp_own_as_grant_release(struct bgp_own_as_grant *grant)
 {
-	if (!grant)
+	if (!grant || --grant->holders)
 		return;
+	own_as_grants_del(&grants, grant);
 	policy_number_set_release(grant->ases);
 	text_free(grant->by.policy);
 	text_free(grant->by.entry);
@@ -84,9 +104,12 @@ struct bgp_own_as_grant *bgp_own_as_grant_of(const struct own_as_grant *grant)
 
 size_t bgp_own_as_grants_count(void)
 {
-	return 0;
+	return own_as_grants_count(&grants);
 }
 
 void bgp_own_as_grants_end(void)
 {
+	/* one that is held is left, and the memory statistics say so */
+	if (!own_as_grants_count(&grants))
+		own_as_grants_fini(&grants);
 }
