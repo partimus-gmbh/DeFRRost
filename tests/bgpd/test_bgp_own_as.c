@@ -642,6 +642,143 @@ static bool own_prepend_check(void)
 }
 
 /*
+ * what a stored path says of the AS in front of it, whatever local-as the
+ * neighbor has when the path is asked
+ */
+
+enum mark_fault {
+	MARK_RIGHT,
+	/* no path says that an AS is in front */
+	MARK_NONE,
+	/* what receipt would do now is taken for what it did */
+	MARK_OF_NOW,
+	/* the route comes again with the path that is stored, and what it says is left */
+	MARK_LEFT,
+	MARK_FAULTS,
+};
+
+static enum mark_fault mark_fault;
+static unsigned long marks_wrong;
+
+static const struct front {
+	as_t local_as;
+	bool prepend;
+	/* what receipt puts in front, 0: nothing */
+	as_t as;
+} fronts[] = {
+	{ 0, true, 0 },
+	{ 0, false, 0 },
+	{ AS_LOCAL, true, AS_LOCAL },
+	{ AS_LOCAL, false, 0 },
+	{ AS_CONFED, true, AS_CONFED },
+	/* dual-as: the neighbor has the AS of the instance */
+	{ AS_ROUTER, true, 0 },
+};
+
+static bool in_front_check(void)
+{
+	bool ok = true;
+	size_t i;
+
+	for (i = 0; i < array_size(fronts); i++)
+		ok = ok && own_as_in_front(AS_ROUTER, fronts[i].local_as, fronts[i].prepend) ==
+				   fronts[i].as;
+	return ok;
+}
+
+/* A route as receipt stores it */
+struct kept {
+	struct path path;
+	bool prepended;
+};
+
+static void keep(struct kept *kept, const struct path *sent, const struct front *front)
+{
+	kept->prepended = front->as && mark_fault != MARK_NONE;
+	if (front->as) {
+		path_prepend(&kept->path, sent, front->as);
+	} else {
+		kept->path = *sent;
+		path_build(&kept->path);
+	}
+}
+
+static bool path_same(const struct path *a, const struct path *b)
+{
+	unsigned int i;
+
+	for (i = 0; i < a->count && i < b->count; i++)
+		if (a->members[i].as != b->members[i].as ||
+		    a->members[i].type != b->members[i].type)
+			return false;
+	return a->count == b->count;
+}
+
+/* The answers for the stored path are those for what the neighbor sent. */
+static void kept_ask(const struct kept *kept, struct path *sent, const struct front *now)
+{
+	const struct own_as_receiver receiver = { AS_ROUTER, now->local_as };
+	const struct own_as_path of_sent = { &sent->aspath };
+	const struct own_as_path stored = { &kept->path.aspath, mark_fault == MARK_OF_NOW
+									? now->as != 0
+									: kept->prepended };
+	size_t a;
+	int gate;
+
+	for (a = 0; a < array_size(allowances); a++)
+		for (gate = OWN_AS_GATE_UNASKED; gate <= OWN_AS_GATE_DENIES; gate++)
+			marks_wrong += own_as_receipt(&stored, &receiver, &allowances[a], gate) !=
+				       own_as_receipt(&of_sent, &receiver, &allowances[a], gate);
+}
+
+/* The route comes, the local-as changes under it, and a route comes again. */
+static bool check_marks(struct path *path)
+{
+	struct kept first, again;
+	struct path other;
+	size_t then, now;
+	int same;
+
+	for (then = 0; then < array_size(fronts); then++) {
+		keep(&first, path, &fronts[then]);
+		kept_ask(&first, path, &fronts[then]);
+		for (now = 0; now < array_size(fronts); now++) {
+			kept_ask(&first, path, &fronts[now]);
+			for (same = 0; same < 2; same++) {
+				/* the same again, or what is stored: the neighbor sends the AS now */
+				other = same ? *path : first.path;
+				path_build(&other);
+				keep(&again, &other, &fronts[now]);
+				if (mark_fault == MARK_LEFT && path_same(&again.path, &first.path))
+					again.prepended = first.prepended;
+				kept_ask(&again, &other, &fronts[now]);
+			}
+		}
+	}
+	return true;
+}
+
+static bool marks_check(void)
+{
+	marks_wrong = 0;
+	paths_all(MEMBERS_EMPTY, check_marks);
+	return !marks_wrong;
+}
+
+static bool mark_faults_check(void)
+{
+	bool ok = true;
+
+	for (mark_fault = MARK_RIGHT + 1; mark_fault < MARK_FAULTS; mark_fault++)
+		if (marks_check()) {
+			printf("  fault %d is not found\n", mark_fault);
+			ok = false;
+		}
+	mark_fault = MARK_RIGHT;
+	return ok;
+}
+
+/*
  * a change of the setting: one route of a neighbor, two importers of which one
  * has the AS of the instance and the other AS 65200, and everything that comes
  * behind the change before the neighbor has sent the route again
@@ -1052,6 +1189,9 @@ int main(void)
 	end_case("paths of more than one full segment", long_checks());
 	end_case("a local AS that receipt put in front", own_prepend_check());
 	end_case("the receipt of every path", paths_all(MEMBERS_EMPTY, check_receipt));
+	end_case("the AS that receipt puts in front", in_front_check());
+	end_case("every stored path under every local-as", marks_check());
+	end_case("each wrong word of a path is found", mark_faults_check());
 	end_case("no version is given twice", versions_check());
 	end_case("one change that receipt and VRF answer differently", one_change_two_answers());
 	end_case("every change of the setting of a stored route", changes_check());

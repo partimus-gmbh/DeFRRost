@@ -15,5 +15,6 @@ for case in [
     "a replay of the stored input",
     "a replay under another local-as",
     "a neighbor that takes the AS of the instance",
+    "a path that is stored as it was",
 ]:
     TestBgpOwnPrepend.okfail(case)

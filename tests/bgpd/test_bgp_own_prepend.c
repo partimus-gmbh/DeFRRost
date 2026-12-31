@@ -363,6 +363,43 @@ static void dual_as_case(void)
 	end_case("a neighbor that takes the AS of the instance");
 }
 
+static bool says_own_as(int n)
+{
+	const struct bgp_path_info *pi = stored(n, 1);
+
+	return pi && CHECK_FLAG(pi->flags, BGP_PATH_OWN_AS_IN_FRONT);
+}
+
+/*
+ * The neighbor sends the AS itself that stood in front, or no more: the path is
+ * stored as it was, and says another thing.
+ */
+static void same_path_case(void)
+{
+	const struct bgp_path_info *pi;
+	struct bgp_path_info copy;
+	int n;
+
+	for (n = 0; n < NEIGHBORS; n++) {
+		send_two(n, SENT);
+		pi = stored(n, 1);
+		check(says_own_as(n), "the path says that an own AS is in front");
+		bgp_path_info_copy_for_eval(&copy, pi, pi->attr);
+		check(!CHECK_FLAG(copy.flags, BGP_PATH_OWN_AS_IN_FRONT), "a copy does not");
+		tree_apply(NULL);
+		check(says_own_as(n), "it says so without a local-as");
+		send_two(n, "65100 " SENT);
+		path_is(n, 1, "65100 " SENT, "sent with the AS");
+		check(stored(n, 1) == pi && !says_own_as(n), "the same path says it no more");
+		tree_apply("\"as-number\":65100");
+		check(!says_own_as(n), "nor with a local-as again");
+		send_two(n, SENT);
+		check(stored(n, 1) == pi && says_own_as(n), "it says so when receipt did it");
+		withdraw_all(n);
+	}
+	end_case("a path that is stored as it was");
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -373,6 +410,7 @@ int main(void)
 	replay_case();
 	replay_of_another_case();
 	dual_as_case();
+	same_path_case();
 
 	model_process_shutdown();
 	return failed ? 1 : 0;
