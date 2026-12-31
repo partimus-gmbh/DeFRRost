@@ -2420,6 +2420,22 @@ static bool run_whole(const struct zvown *z, const struct vown_dev *d)
 	return false;
 }
 
+/* One MAC can be configured twice: the one that runs, or can run */
+static const char *elect_with(const struct zvown *z, const struct ethaddr *mac)
+{
+	const char *name = NULL;
+
+	for (unsigned int e = 0; e < z->u.n_elect; e++) {
+		const struct vown_elect *el = &z->u.elect[e];
+
+		if (el->used && el->run && want_has_mac(&el->runs, mac))
+			return z->wants[e].name;
+		if (el->used && el->want.on && el->want.able && want_has_mac(&el->want, mac))
+			name = name ?: z->wants[e].name;
+	}
+	return name;
+}
+
 bool zvown_shown(ifindex_t parent, const struct ethaddr *mac, struct zvown_shown *shown)
 {
 	const struct zvown *z = zvown_find(parent);
@@ -2428,6 +2444,7 @@ bool zvown_shown(ifindex_t parent, const struct ethaddr *mac, struct zvown_shown
 	*shown = (struct zvown_shown){};
 	if (!d)
 		return false;
+	shown->elect = elect_with(z, mac);
 	if (d->there) {
 		shown->ifindex = d->ifindex;
 		shown->held = d->obj[VOWN_HOLD].shown == 1;

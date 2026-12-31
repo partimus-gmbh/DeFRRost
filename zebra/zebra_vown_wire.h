@@ -125,6 +125,7 @@ struct zvown_shown {
 	ifindex_t ifindex; /* 0: there is no device */
 	bool held;	   /* FRR's protodown is on */
 	bool whole;	   /* it has the addresses, the entry is in and the filter is out */
+	const char *elect; /* the election that has it, NULL: none */
 };
 extern bool zvown_shown(ifindex_t parent, const struct ethaddr *mac, struct zvown_shown *shown);
 /* The same by the handle of the filter on the parent */

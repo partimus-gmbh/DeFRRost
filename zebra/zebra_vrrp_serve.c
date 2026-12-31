@@ -306,6 +306,9 @@ static struct interface *device_of(const struct nb_cb_get_elem_args *args,
 	*shown = (struct zvown_shown){};
 	if (mac)
 		(void)zvown_shown(parent_of(args), mac, shown);
+	/* an anycast set can have the MAC while the group waits for it */
+	if (shown->elect && !strmatch(shown->elect, family_of(args)->name))
+		*shown = (struct zvown_shown){};
 	return shown->ifindex ? if_lookup_by_index_per_ns(zebra_ns_get(), shown->ifindex) : NULL;
 }
 
