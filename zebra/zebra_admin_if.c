@@ -347,6 +347,7 @@ struct zebra_if_marks zebra_if_marks(const struct zebra_if *port)
 		if (link != port)
 			now = admin_look(link->ifp);
 		marks.held |= now.reading.mark;
+		marks.carrier |= now.carrier;
 		marks.down &= now.reading.ok && !now.reading.up;
 	}
 	return marks;

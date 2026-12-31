@@ -80,8 +80,8 @@ struct zebra_if_marks {
 	bool served;
 	/* a link of the port was set down for a hold */
 	bool held;
-	/* no mark: each link is set down now, whoever did it */
-	bool down;
+	/* no mark: each link is set down now, whoever did it, and one of them has a carrier */
+	bool down, carrier;
 };
 extern struct zebra_if_marks zebra_if_marks(const struct zebra_if *port);
 /* The mark of a port that has served, put or taken off */

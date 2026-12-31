@@ -95,6 +95,11 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 	bool held, left;
 
 	hold->old |= facts->earlier;
+	if (!hold->found) {
+		hold->early |= !node->wait;
+		/* one that is gone again by then had time for a host too */
+		hold->link_before |= hold->early && facts->carrier;
+	}
 
 	if (!node->wait || (serves && !facts->looked))
 		return wish;
@@ -121,6 +126,8 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 		wish.out_of_sync = method == ZEVPN_HOLD_LACP_OUT_OF_SYNC ||
 				   (facts->rows && !facts->down);
 	}
+	wish.open_before = hold->link_before && wish.why == ZEVPN_HOLD_START &&
+			   node->wait == FIRST_WAIT && facts->looked && !hold->old && !node->old;
 	wish.short_timeout = facts->lacp && method == ZEVPN_HOLD_LACP_OUT_OF_SYNC;
 	wish.mark = facts->mark || !held;
 

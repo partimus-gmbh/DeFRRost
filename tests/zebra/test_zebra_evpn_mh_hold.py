@@ -14,6 +14,7 @@ CASES = [
     "by hand",
     "by hand, a port that one node serves",
     "what is of an earlier zebra",
+    "what is told of a link that was there before",
     "what bgpd hears",
     "every event in every state",
     "fault: a stop holds a port that no other node serves",
@@ -67,6 +68,11 @@ CASES = [
     "fault: the ports open with the uplinks",
     "fault: the time runs while no uplink is there",
     "fault: an uplink that is none any more begins a wait",
+    "fault: a link that was there before is not told",
+    "fault: a restart tells of a link as a boot does",
+    "fault: a port that comes later is told of",
+    "fault: a port without a link is told of",
+    "fault: a link that was there before moves the hold",
 ]
 
 for case in CASES:

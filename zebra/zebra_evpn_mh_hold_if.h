@@ -49,6 +49,8 @@ struct zebra_evpn_es_hold {
 	bool host_sends, shut;
 	/* what zebra_evpn_es_hold_ends_up() said when it was last asked whether it counts as up */
 	bool rise_held;
+	/* the operator was told that the port had a link before it was held */
+	bool told_open_before;
 	/* errno of the last write of the mark, 0: it went well */
 	int mark_error;
 	struct event *t_run;

@@ -153,6 +153,8 @@ struct zevpn_hold_facts {
 	bool down;
 	/* the host sends by one of its links here, by what it says in LACP */
 	bool host_sends;
+	/* a link of the port has a carrier. It goes into open_before of the wish, and nowhere else */
+	bool carrier;
 	/* Where one node alone serves the segment: */
 	/* this one is announced for it, by all but the hold */
 	bool announced;
@@ -177,6 +179,10 @@ struct zevpn_hold {
 	 * nodes served is as open as what this one served alone
 	 */
 	bool open;
+	/* the segment was at its port before the configuration was read */
+	bool early;
+	/* and the port had a link then, or until it was known what it was found in */
+	bool link_before;
 };
 
 enum zevpn_hold_why {
@@ -217,6 +223,11 @@ struct zevpn_hold_wish {
 	bool left;
 	/* a stop would give it up, if another node serves the segment */
 	bool gives;
+	/*
+	 * For the operator alone: the port of a node that is new is held, and it had a link before
+	 * that. A host that agreed with it meanwhile lost what it sent
+	 */
+	bool open_before;
 };
 
 extern struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold,

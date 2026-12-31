@@ -159,6 +159,7 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 		.earlier = hold_earlier(port),
 		.down = marks.down,
 		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
+		.carrier = marks.carrier,
 		/* a segment that is disabled is served by nobody */
 		.shut = es->hold.shut || es->entry == EVPN_ES_ENTRY_DISABLED,
 	};
@@ -257,6 +258,18 @@ static void hold_rows_tell(struct zebra_evpn_es *es)
 	zebra_evpn_mh_dp_es_changed(es);
 }
 
+/* Once for a segment at its port. Whether a host sent there is not known here. */
+static void hold_open_before_tell(struct zebra_evpn_es *es)
+{
+	const char *port = es->zif->ifp->name;
+
+	if (!es->hold.wish.open_before || es->hold.told_open_before)
+		return;
+	es->hold.told_open_before = true;
+	zlog_warn("EVPN multihoming: the port %s of Ethernet segment %s had a link before it was held, what its server sent here until now is lost. Have the system leave the links of %s down, and configure \"no shutdown\" for them: zebra sets them up when it holds the port",
+		  port, es->esi_str, port);
+}
+
 void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 {
 	const struct zevpn_hold_wish done = es->hold.done;
@@ -270,6 +283,7 @@ void zebra_evpn_es_hold_run(struct zebra_evpn_es *es)
 	event_cancel(&es->hold.t_run);
 	facts = hold_step(es, es->zif);
 	es->hold.done = *wish;
+	hold_open_before_tell(es);
 	if (es->hold.hold.given_up != was_given_up)
 		hold_given_up_moved(es);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && (done.known != wish->known || done.why != wish->why ||
