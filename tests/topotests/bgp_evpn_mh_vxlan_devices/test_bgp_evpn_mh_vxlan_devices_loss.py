@@ -29,7 +29,7 @@ sys.path.append(CWD)
 from lib import topotest  # noqa: E402
 from lib.evpn import evpn_zebra_es  # noqa: E402
 from lib.mgmt_edit import config_loads_ok  # noqa: E402
-from lib.stop_script import file_is, segments_leave  # noqa: E402
+from lib.stop_script import file_is, stop_all  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
 from mh_devices_common import (  # noqa: E402
@@ -129,8 +129,7 @@ def _zebra_dies(leaf, _mode):
 
 
 def _stops(leaf, _mode):
-    assert segments_leave(leaf) != "never"
-    leaf.stop()
+    assert stop_all(leaf) != "never"
     topotest.sleep(5, "nobody is there")
     leaf.start()
     _serves(leaf)
@@ -287,8 +286,7 @@ def test_a_static_bond(record_property):
     file_is(leaf, False)
 
     def _event():
-        assert segments_leave(leaf) is None
-        leaf.stop()
+        assert stop_all(leaf) is None
         topotest.sleep(5, "nobody is there")
         leaf.start()
         _serves(leaf)
