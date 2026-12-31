@@ -205,6 +205,85 @@ def test_groups_go_while_zebra_is_away():
         until(is_not_all, node_of("r2"), KINDS, "master", "serving")
 
 
+def _made_for_ipv4(node):
+    "FRR's device of the group on the plain interface."
+    parent, mac = device(node, "plain"), vrrp_mac(LINKS["plain"].number, 4)
+    found = [
+        name
+        for name, dev in macvlans(node).items()
+        if (dev["parent"], dev["mac"]) == (parent, mac)
+    ]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _link(node, dev):
+    return json.loads(node.cmd_raises("ip -j -d link show dev %s" % dev))[0]
+
+
+def _left_alone(node, devices):
+    "Those are there, without an address of the group and without a hold, and nothing else."
+    found = json.loads(node.cmd_raises("ip -j -d addr show type macvlan") or "[]")
+    found = [dev for dev in found if dev]
+    if {dev["ifname"]: dev["ifindex"] for dev in found} != devices:
+        return found
+    if any(dev["addr_info"] or dev.get("proto_down") for dev in found):
+        return found
+    return [f for link in KINDS for f in filters(node, link)] or None
+
+
+def _start_zebra(node):
+    error = node.net.startRouterDaemons(["zebra"])
+    assert not error, error
+
+
+@pytest.mark.parametrize("named", ["mine4", "frr-v900", None])
+def test_somebodys_device_while_zebra_is_away(named):
+    """zebra is killed, and somebody deletes its device and makes one with the virtual MAC,
+    with a name of their own, one like those of FRR, or the very name. The group serves with
+    it, and leaves it there."""
+    r1 = node_of("r1")
+    everywhere(KINDS)
+    master_is("r1", KINDS)
+    r1.vtysh_cmd("write memory")
+    before = _made_for_ipv4(r1)
+    dev, mac = named or before, vrrp_mac(LINKS["plain"].number, 4)
+    end(r1, ["zebra"], "kill")
+    r1.cmd_raises("ip link del %s" % before)
+    r1.cmd_raises(
+        "ip link add link %s name %s address %s type macvlan mode bridge"
+        % (device(r1, "plain"), dev, mac)
+    )
+    r1.cmd_raises("ip link set %s addrgenmode none" % dev)
+    r1.cmd_raises("ip link set %s up" % dev)
+    ifindex = _link(r1, dev)["ifindex"]
+    _start_zebra(r1)
+    master_is("r1", KINDS, limit=60)
+    assert state(r1, "plain")["ipv4"]["device"]["name"] == dev
+    assert _link(r1, dev)["ifindex"] == ifindex
+    configure(r1, [])
+    until(_left_alone, r1, {dev: ifindex})
+    r1.cmd_raises("ip link del %s" % dev)
+
+
+def test_file_is_lost():
+    "The devices of the zebra before are the operator's: the groups use them and leave them."
+    r1 = node_of("r1")
+    everywhere(KINDS)
+    master_is("r1", KINDS)
+    r1.vtysh_cmd("write memory")
+    devices = {name: _link(r1, name)["ifindex"] for name in macvlans(r1)}
+    assert len(devices) == 4, devices
+    end(r1, ["zebra"], "kill")
+    r1.cmd_raises("rm -r /var/run/frr/zebra-virtual-routers")
+    _start_zebra(r1)
+    master_is("r1", KINDS, limit=60)
+    configure(r1, [])
+    until(_left_alone, r1, devices)
+    for name in devices:
+        r1.cmd_raises("ip link del %s" % name)
+
+
 def test_nothing_is_left():
     for name in ROUTERS:
         configure(node_of(name), [])
