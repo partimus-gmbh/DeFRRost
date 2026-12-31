@@ -4901,6 +4901,13 @@ Displaying Update Group Information
    a route does not wait for the walk. End-of-RIB, the end of an enhanced route
    refresh, and the merge of two subgroups do.
 
+   *Link* (``link`` in JSON) stands at a group of external neighbors in
+   ``ipv4-vpn`` or ``ipv6-vpn``: the prefix of the link that all of them are on.
+   A route goes out with the next hop and the label of another router only on
+   the link of that router, so such neighbors have a group for each link. With
+   ``next-hop-self`` or ``send-unchanged`` for the next hop the link does not
+   count, and neighbors with equal settings share one group.
+
 .. clicmd:: show bgp update-groups statistics
 
    Display Information about update-group events in FRR.
