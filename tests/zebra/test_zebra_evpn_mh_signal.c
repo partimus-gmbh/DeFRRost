@@ -38,6 +38,9 @@ enum fault {
 	FAULT_NOT_KNOWN_IS_NOT_SAID,
 	FAULT_DOWN_WITHOUT_A_LINK,
 	FAULT_NOT_ASKED_AGAIN,
+	FAULT_SILENCE_TAKES_EACH_LINK,
+	FAULT_FOUND_DOWN_STAYS_DOWN,
+	FAULT_NO_ANSWER_IS_LACP,
 	/* of what bgpd is told */
 	FAULT_HELD_CANNOT_SERVE,
 	FAULT_NO_TIME_TO_RISE,
@@ -86,6 +89,12 @@ static struct zevpn_signal_wish step(struct zevpn_signal *signal, struct zevpn_s
 		facts.link = true;
 	if (fault == FAULT_HAD_LINK_IS_FORGOTTEN)
 		facts.had_link = false;
+	if (fault == FAULT_SILENCE_TAKES_EACH_LINK && !signal->given_up)
+		facts.silent_down = true;
+	if (fault == FAULT_FOUND_DOWN_STAYS_DOWN && signal->given_up)
+		facts.silent_down = true;
+	if (fault == FAULT_NO_ANSWER_IS_LACP)
+		facts.lacp_known = true;
 	wish = zevpn_signal_step(signal, &facts, at);
 	if (fault == FAULT_NOT_KNOWN_IS_NOT_SAID)
 		wish.known = true;
@@ -225,6 +234,8 @@ enum {
 	ANY_OPEN,
 	VLANS_SEEN,
 	LACP,
+	LACP_KNOWN,
+	SILENT_DOWN,
 	LINK,
 	PARTNER,
 	OTHER_HOLD,
@@ -247,6 +258,8 @@ static const char *const alone_names[ALONE_ACTS] = {
 	"a VLAN is open",
 	"the VLANs are seen",
 	"LACP",
+	"the kernel said whether there is LACP",
+	"links down for silence",
 	"link",
 	"partner",
 	"another hold",
@@ -274,7 +287,7 @@ struct alone {
 	bool alone;
 	/* what the host was told last */
 	bool sign;
-	/* a hold was found, and nothing was heard yet that ends it */
+	/* a hold of the links was found, and nothing was heard yet that ends it */
 	bool held;
 };
 
@@ -292,7 +305,9 @@ static struct zevpn_signal_facts facts_of(const bool *f)
 		.there = there_of(f[THERE_KNOWN], f[WHOLE_THERE]),
 		.any_open = f[ANY_OPEN],
 		.all_closed = f[VLANS_SEEN] && !f[ANY_OPEN],
-		.lacp = f[LACP],
+		.lacp = f[LACP] || !f[LACP_KNOWN],
+		.lacp_known = f[LACP_KNOWN],
+		.silent_down = f[SILENT_DOWN],
 		.link = f[LINK],
 		.had_link = f[HAD_LINK],
 		.partner = f[PARTNER],
@@ -307,11 +322,16 @@ static void alone_step(struct alone *a)
 	const bool shared = !f[WHOLE_HERE] || (f[THERE_KNOWN] && !f[WHOLE_THERE]);
 	const bool all_known = f[THERE_KNOWN] && f[VLANS_SEEN];
 	const bool sign = !shared && !f[ANY_OPEN] && (all_known || a->sign);
+	/* what is not known is not said to be none */
+	const bool lacp = f[LACP] || !f[LACP_KNOWN];
+	/* a bond that speaks LACP, and the operator does not want its links down */
+	const bool stays_up = f[LACP] && f[LACP_KNOWN] && !f[SILENT_DOWN];
+	const bool asks = f[LACP] && f[LACP_KNOWN] && f[SILENT_DOWN];
 	struct zevpn_signal_wish wish = step(&a->signal, facts_of(f), now);
 	int64_t want_at = 0, serves_at;
 	bool waits, alone, can;
 
-	if (shared || f[ANY_OPEN])
+	if (shared || f[ANY_OPEN] || stays_up)
 		a->held = false;
 	if (a->held && !wish.down)
 		say("a link that was held is set up before anybody knows why");
@@ -319,8 +339,11 @@ static void alone_step(struct alone *a)
 
 	if (!sign)
 		a->given_up = a->low = false;
-	a->low = !f[LACP] && (a->low || (sign && (f[LINK] || f[HAD_LINK])));
-	waits = sign && f[LACP] && !a->given_up && f[LINK] && !f[PARTNER];
+	if (stays_up)
+		a->given_up = false;
+	if (f[LACP_KNOWN])
+		a->low = !f[LACP] && (a->low || (sign && (f[LINK] || f[HAD_LINK])));
+	waits = sign && asks && !a->given_up && f[LINK] && !f[PARTNER];
 	if (!waits)
 		a->silent_from = 0;
 	else if (!a->silent_from)
@@ -335,9 +358,11 @@ static void alone_step(struct alone *a)
 		say("a sign though the port is in use");
 	if (sign && f[LINK] && !wish.out_of_sync && !wish.down)
 		say("the port is closed and the host is not told");
-	if (wish.short_timeout != (!shared && f[LACP]))
+	if (sign && stays_up && wish.down)
+		say("a link is down that nobody wants down");
+	if (wish.short_timeout != (!shared && lacp))
 		say("the short timeout is wrong");
-	if (wish.out_of_sync != (sign && f[LACP]))
+	if (wish.out_of_sync != (sign && lacp))
 		say("out of sync is wrong");
 	if (wish.down != (sign && (a->low || a->given_up)))
 		say("down is wrong");
@@ -345,7 +370,7 @@ static void alone_step(struct alone *a)
 		say("what is known is wrong");
 	if (waits)
 		want_at = a->silent_from + ZEVPN_SIGNAL_SILENT;
-	else if (sign && f[LACP] && !a->given_up && f[LINK])
+	else if (sign && asks && !a->given_up && f[LINK])
 		want_at = now + ZEVPN_SIGNAL_SILENT;
 	if (wish.look_at != want_at)
 		say("the time is wrong");
@@ -459,6 +484,8 @@ struct world {
 	/* the next write that sets a link down is refused, once in each history */
 	bool refuse, refused;
 	bool whole_here, whole_there, any_open, lacp, host_lacp;
+	/* the operator wants the links down where nobody answers with LACP */
+	bool silent_down;
 	/* the others are heard, and each VLAN was seen */
 	bool there_known, vlans_seen;
 	/* what the host is to be told: what is not known changes nothing */
@@ -476,6 +503,7 @@ enum {
 	W_THERE_KNOWN,
 	W_VLANS_SEEN,
 	W_HOST_LACP,
+	W_SILENT_DOWN,
 	W_UPLINKS,
 	W_UNCOVERED,
 	W_SHUT,
@@ -500,6 +528,7 @@ static const char *const world_names[WORLD_ACTS] = {
 	"the others are heard or not",
 	"the VLANs are seen or not",
 	"the host speaks LACP or not",
+	"links down for silence or not",
 	"uplinks",
 	"filters",
 	"the operator shuts one or not",
@@ -577,6 +606,8 @@ static void tell(struct world *w, struct member *m, struct zebra_admin_event ev)
 		} else if (op == ZEBRA_ADMIN_DOWN) {
 			if (!m->shut && !other_hold(w) && !sign_wanted(w))
 				say("down though a VLAN is open, and nobody else wants it");
+			if (!m->shut && !other_hold(w) && w->lacp && !w->silent_down)
+				say("down though LACP is the sign, and nobody else wants it");
 			/* what the operator alone wants is tried once, test_zebra_admin.c */
 			if (w->refuse && !m->shut) {
 				w->refuse = false;
@@ -651,6 +682,8 @@ static void look(struct world *w)
 		.any_open = w->any_open,
 		.all_closed = w->vlans_seen && !w->any_open,
 		.lacp = w->lacp,
+		.lacp_known = true,
+		.silent_down = w->silent_down,
 		.link = link_there(w),
 		.had_link = had_link(w),
 		.partner = w->host_lacp && link_there(w),
@@ -884,6 +917,8 @@ static bool world_act(struct world *w, int act)
 		return toggle(w, &w->vlans_seen);
 	case W_HOST_LACP:
 		return w->lacp && toggle(w, &w->host_lacp);
+	case W_SILENT_DOWN:
+		return w->lacp && toggle(w, &w->silent_down);
 	case W_UPLINKS:
 		return toggle(w, &w->uplinks_down);
 	case W_UNCOVERED:
@@ -965,8 +1000,10 @@ static void settled(struct world w)
 	down = sign_wanted(&w) && w.signal.down;
 	if (sign_wanted(&w) && !w.lacp && link_there(&w))
 		say("a host without LACP sees a link");
-	if (sign_wanted(&w) && w.lacp && !w.host_lacp && link_there(&w))
+	if (sign_wanted(&w) && w.lacp && w.silent_down && !w.host_lacp && link_there(&w))
 		say("a host without LACP is not told");
+	if (w.lacp && !w.silent_down && down)
+		say("a link is down that nobody wants down");
 	for (int i = 0; i < 2; i++) {
 		const struct member *m = &w.m[i];
 		bool hold = m->in && (other_hold(&w) || down);
@@ -1072,6 +1109,8 @@ static bool by_hand(void)
 		.there = ZEVPN_SIGNAL_THERE_WHOLE,
 		.all_closed = true,
 		.lacp = true,
+		.lacp_known = true,
+		.silent_down = true,
 		.link = true,
 		.partner = true,
 	};
@@ -1121,7 +1160,37 @@ static bool by_hand(void)
 	w = step(&s, f, 30002);
 	ok &= w.known && !w.out_of_sync && w.down;
 	f.any_open = true;
-	return ok && !step(&s, f, 30003).down;
+	ok &= !step(&s, f, 30003).down;
+
+	/* the setting does not ask for links that are down: nobody answers for an hour */
+	f.any_open = f.had_link = f.silent_down = f.partner = false;
+	f.all_closed = f.lacp = f.link = true;
+	w = step(&s, f, 40000);
+	ok &= w.out_of_sync && !w.down && !w.look_at;
+	w = step(&s, f, 40000 + 3600000);
+	ok &= w.out_of_sync && !w.down && !w.look_at;
+	/* it is changed: the time begins then */
+	f.silent_down = true;
+	w = step(&s, f, 5000000);
+	ok &= !w.down && w.look_at == 5010000;
+	ok &= step(&s, f, 5010000).down;
+	f.link = false;
+	ok &= step(&s, f, 5010001).down;
+	f.silent_down = false;
+	w = step(&s, f, 5010002);
+	ok &= w.out_of_sync && !w.down;
+
+	/* the links of an earlier zebra: down until the kernel says that LACP is there */
+	found(&s, ZEVPN_SIGNAL_HOLD_FOUND);
+	f.lacp_known = false;
+	ok &= step(&s, f, 5020000).down;
+	f.lacp_known = true;
+	w = step(&s, f, 5020500);
+	ok &= w.known && w.out_of_sync && !w.down;
+	/* and for good where it says that there is none */
+	found(&s, ZEVPN_SIGNAL_HOLD_FOUND);
+	f.lacp = false;
+	return ok && step(&s, f, 5030000).down;
 }
 
 /* ---- */
@@ -1157,6 +1226,11 @@ static const struct {
 	[FAULT_NOT_KNOWN_IS_NOT_SAID] = { "nobody says that something is not known", 1 },
 	[FAULT_DOWN_WITHOUT_A_LINK] = { "a broken link goes down for the sign", 2 },
 	[FAULT_NOT_ASKED_AGAIN] = { "a host that ends its LACP is not noticed", 1 },
+	[FAULT_SILENCE_TAKES_EACH_LINK] = { "a silent host loses a link that nobody wants down",
+					    3 },
+	[FAULT_FOUND_DOWN_STAYS_DOWN] = { "a new zebra leaves a link down that nobody wants down",
+					  3 },
+	[FAULT_NO_ANSWER_IS_LACP] = { "a question without an answer sets a link up", 1 },
 	[FAULT_HELD_CANNOT_SERVE] = { "a port that the sign holds is not announced", 2 },
 	[FAULT_NO_TIME_TO_RISE] = { "the link has no time to come up", 1 },
 	[FAULT_RISES_FOR_EVER] = { "a link that does not come up is waited for", 2 },

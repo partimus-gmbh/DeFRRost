@@ -132,8 +132,8 @@ static bool signal_judged(struct zebra_evpn_es *es)
 
 /*
  * Whether the kernel said what the bond does with LACP. If not the last answer counts, and
- * before the first one that it speaks LACP: without that the links would go down for a
- * question that got no answer.
+ * before the first one that it speaks LACP, and that this is not known: the links do not move
+ * for a question that got no answer.
  */
 static bool signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 {
@@ -143,6 +143,7 @@ static bool signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 		.whole_here = s->whole_here,
 		.there = s->there,
 		.any_open = es->df_forwarding,
+		.silent_down = es->hold.method == ZEVPN_HOLD_ADMIN_DOWN,
 		.link = link,
 		.had_link = signal_had_link(es->zif),
 	};
@@ -162,6 +163,7 @@ static bool signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 			s->lacp_partner = lacp.partner;
 		}
 		facts.lacp = s->lacp_speaks || !s->lacp_known;
+		facts.lacp_known = s->lacp_known;
 		facts.partner = s->lacp_partner;
 	}
 	s->wish = zevpn_signal_step(&s->signal, &facts, now);
