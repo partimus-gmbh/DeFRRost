@@ -1628,6 +1628,21 @@ and will share updates.
            }
          }
 
+.. _bgp-as-number-lists:
+
+AS Number Lists
+---------------
+
+An ``as-number-list`` of ``/policy`` is a set of ASes, see :ref:`policy-as-number-list`. A
+policy asks with it where an AS stands in the path (:ref:`policy-as-places`).
+
+.. clicmd:: show bgp as-number-list [NAME] [json]
+
+   Display the lists of AS numbers, or the one with the name, as *bgpd* asks
+   them: sorted, with ranges that overlap or touch as one member.
+
+   If the ``json`` option is specified, output is displayed in JSON format.
+
 .. _bgp-as-path-access-lists:
 
 AS Path Lists
