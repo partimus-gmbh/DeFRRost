@@ -297,10 +297,14 @@ bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, 
 void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, json_object *json)
 {
 	const struct zebra_evpn_es_signal *s = &es->signal;
+	struct zebra_if_lacp lacp = {};
 	const char *sign = "none";
 
 	if (!s->whole_here)
 		return;
+	/* asked now: that a host begins or ends to speak is no event. On no link nobody can */
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP))
+		lacp = zebra_if_bond_lacp(es->zif);
 	if (s->wish.down)
 		sign = "links-down";
 	else if (s->wish.out_of_sync)
@@ -309,6 +313,8 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 		json_object_boolean_true_add(json, "portActive");
 		json_object_boolean_add(json, "portShared", s->there == ZEVPN_SIGNAL_THERE_SHARED);
 		json_object_string_add(json, "hostSignal", sign);
+		if (lacp.speaks)
+			json_object_boolean_add(json, "hostSpeaksLacp", lacp.partner);
 		json_object_boolean_add(json, "canServe",
 					CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES));
 		return;
@@ -318,6 +324,11 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 			? "not in use, a node of the segment does not say port-mode"
 			: "one node serves the whole port");
 	vty_out(vty, " Signal to the host: %s\n", sign);
+	if (lacp.speaks && !lacp.partner)
+		vty_out(vty, " LACP: nobody answers%s\n",
+			s->wish.out_of_sync
+				? ", a host without LACP does not get the signal and can send here"
+				: "");
 	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP))
 		vty_out(vty, " This node %s without a link now\n",
 			CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES) ? "stays announced"
