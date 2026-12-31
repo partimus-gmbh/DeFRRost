@@ -285,6 +285,54 @@ static void refusals(void)
 	XFREE(MTYPE_TMP, out);
 }
 
+/*
+ * An XPath literal has no escapes [XPath 1.0 3.7]: no path names an entry
+ * whose key or value has both quotes.
+ */
+#define BOTH_KEY   "\"a'b\\\"c\""
+#define NO_PATH(w) "% " w ": no path can name a value with both ' and \", as a'b\"c\n"
+
+static void both_quotes(void)
+{
+	config(THREE);
+	/* a session of its own: mgmt_owner admits the edits of a session */
+	vty->mgmt_session_id = 1;
+	check("quotes: enter the global mode", run("edit-config global", CMD_SUCCESS, NULL));
+	check("quotes: a key with both is refused, nothing is created, the place stays",
+	      run("/configure entry " BOTH_KEY, CMD_WARNING, NO_PATH("name")) &&
+		      run("/configure entry " BOTH_KEY " label x", CMD_WARNING, NO_PATH("name")) &&
+		      run("pwd", CMD_SUCCESS, "/\n") && count(RLM_ENTRIES) == 3);
+	check("quotes: delete, discard and info refuse a key with both",
+	      run("delete /configure entry " BOTH_KEY, CMD_WARNING, NO_PATH("name")) &&
+		      run("discard /configure entry " BOTH_KEY, CMD_WARNING, NO_PATH("name")) &&
+		      run("info /configure entry " BOTH_KEY, CMD_WARNING, NO_PATH("name")));
+	check("quotes: a leaf-list value with both is refused, nothing is created",
+	      run("/configure entry red tag " BOTH_KEY, CMD_WARNING, NO_PATH("tag")) &&
+		      run("/configure entry red tag [ x " BOTH_KEY " ]", CMD_WARNING,
+			  NO_PATH("tag")) &&
+		      count(RLM_ENTRY("red") "/tag") == 0);
+	check("quotes: a leaf has a value with both",
+	      run("/configure entry red label " BOTH_KEY, CMD_SUCCESS, NULL) &&
+		      count(RLM_ENTRY("red") "/label[contains(., 'b\"c')]") == 1);
+	check("quotes: a leaf-list value with one kind is set and deleted",
+	      run("/configure entry red tag [ \"a'b\" \"c\\\"d\" ]", CMD_SUCCESS, NULL) &&
+		      count(RLM_ENTRY("red") "/tag") == 2 &&
+		      run("delete /configure entry red tag \"a'b\"", CMD_SUCCESS, NULL) &&
+		      run("delete /configure entry red tag \"c\\\"d\"", CMD_SUCCESS, NULL) &&
+		      count(RLM_ENTRY("red") "/tag") == 0);
+
+	config("{\"frr-test-mixed:entry\":[{\"name\":\"red\",\"tag\":[\"a'b\\\"c\"]}]}");
+	check("quotes: a leaf-list that has a value with both is not replaced",
+	      run("/configure entry red tag [ x ]", CMD_WARNING, NO_PATH("tag")) &&
+		      count(RLM_ENTRY("red") "/tag") == 1);
+	check("quotes: a leaf-list that has a value with both is deleted as a whole",
+	      run("delete /configure entry red tag", CMD_SUCCESS, NULL) &&
+		      count(RLM_ENTRY("red") "/tag") == 0);
+	config(THREE);
+	check("quotes: leave the global mode", run("quit-config", CMD_SUCCESS, NULL));
+	vty->mgmt_session_id = 0;
+}
+
 static void show_info(void)
 {
 	config(THREE);
@@ -568,6 +616,7 @@ int main(int argc, char **argv)
 	vty->vty_buf_threshold = SIZE_MAX;
 
 	refusals();
+	both_quotes();
 	show_info();
 	reads();
 	edits();
