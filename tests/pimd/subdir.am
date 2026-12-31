@@ -9,6 +9,7 @@ PYTEST_IGNORE += --ignore=pimd/test_pim_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_bind.py
 PYTEST_IGNORE += --ignore=pimd/test_pim_policy_readers.py
+PYTEST_IGNORE += --ignore=pimd/test_pim_lan_delay.py
 endif
 if !PIM6D
 PYTEST_IGNORE += --ignore=pimd/test_mld_query.py
@@ -16,6 +17,7 @@ PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_step.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_ask.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_bind.py
 PYTEST_IGNORE += --ignore=pimd/test_pim6_policy_readers.py
+PYTEST_IGNORE += --ignore=pimd/test_pim6_lan_delay.py
 endif
 
 
@@ -250,3 +252,31 @@ tests_pimd_test_pim6_policy_readers_SOURCES = \
 	# end
 nodist_tests_pimd_test_pim6_policy_readers_SOURCES = $(nodist_pimd_pim6d_SOURCES)
 EXTRA_DIST += tests/pimd/test_pim6_policy_readers.py
+
+# the delays that the routers of one LAN agree on
+if PIMD
+check_PROGRAMS += tests/pimd/test_pim_lan_delay
+endif
+tests_pimd_test_pim_lan_delay_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=4
+tests_pimd_test_pim_lan_delay_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim_lan_delay_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim_lan_delay_SOURCES = \
+	tests/pimd/test_pim_lan_delay.c \
+	$(pim_ipv4) \
+	# end
+nodist_tests_pimd_test_pim_lan_delay_SOURCES = $(nodist_pimd_pimd_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim_lan_delay.py
+
+# the delays that the routers of one LAN agree on
+if PIM6D
+check_PROGRAMS += tests/pimd/test_pim6_lan_delay
+endif
+tests_pimd_test_pim6_lan_delay_CFLAGS = $(TESTS_CFLAGS) -DPIM_IPV=6
+tests_pimd_test_pim6_lan_delay_CPPFLAGS = $(TESTS_CPPFLAGS) -I$(top_srcdir)/pimd
+tests_pimd_test_pim6_lan_delay_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBCAP) -lm
+tests_pimd_test_pim6_lan_delay_SOURCES = \
+	tests/pimd/test_pim_lan_delay.c \
+	$(pim_ipv6) \
+	# end
+nodist_tests_pimd_test_pim6_lan_delay_SOURCES = $(nodist_pimd_pim6d_SOURCES)
+EXTRA_DIST += tests/pimd/test_pim6_lan_delay.py

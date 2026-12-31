@@ -25,6 +25,7 @@ import ipaddress
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -44,6 +45,8 @@ HOLD = 70
 REFRESH = 60
 # propagation delay and override interval, the wait for a Join
 OVERRIDE = 3
+PROPAGATION = 0.5
+HELLO = 30
 
 JOIN_PRUNE = 3
 GRAFT = 6
@@ -155,6 +158,7 @@ def goes_out_of(family, group, wanted):
 
 
 BOTH = {"r1": ["r1-eth1"], "r2": ["r2-eth1"], "r3": ["r3-eth1"], "r4": []}
+ONLY_R2 = {"r1": ["r1-eth1"], "r2": ["r2-eth1"], "r3": [], "r4": []}
 ONLY_R3 = {"r1": ["r1-eth1"], "r2": [], "r3": ["r3-eth1"], "r4": []}
 NOBODY = {"r1": [], "r2": [], "r3": [], "r4": []}
 
@@ -164,7 +168,7 @@ def start(family, group, members=("h2", "h3")):
     for host in members:
         app_helper.run_join(host, group, join_intf=host + "-eth0")
     app_helper.run_traffic("h1", group, bind_intf="h1-eth0")
-    wanted = BOTH if "h2" in members else ONLY_R3
+    wanted = {("h2", "h3"): BOTH, ("h2",): ONLY_R2, ("h3",): ONLY_R3}[members]
     expect("the flow begins", functools.partial(goes_out_of, family, group, wanted), 60)
 
 
@@ -402,6 +406,117 @@ def test_state_refresh_on_the_wire(family):
     assert (first["ttl"] > 1, first["prune"], second["prune"]) == (True, False, True)
     for message in (first, second):
         assert (message["to"], message["ip_ttl"]) == (family["all-routers"], 1)
+
+
+LAN = {"r1": "r1-eth1", "r2": "r2-eth0", "r3": "r3-eth0"}
+
+
+def configure(router, interface, line):
+    "One line of the configuration of an interface"
+    get_topogen().gears[router].vtysh_cmd(
+        "configure terminal\ninterface {}\n{}".format(interface, line)
+    )
+
+
+def set_override(family, wanted):
+    "The routers of the LAN get these override intervals, and tell each other"
+    for router, interval in wanted.items():
+        line = "{} pim override-interval {}".format(family["ip"], interval)
+        configure(router, LAN[router], line)
+
+    def told():
+        for router, interface in LAN.items():
+            show = "show {} pim interface {} json".format(family["ip"], interface)
+            found = get_topogen().gears[router].vtysh_cmd(show, isjson=True)
+            found = found[interface]["overrideIntervalHighest"]
+            highest = max(wanted[other] for other in LAN if other != router)
+            if found != highest:
+                return "{} heard of {}, not {}".format(router, found, highest)
+        return None
+
+    expect("the next Hello of each router says it", told, HELLO + 10)
+
+
+def test_unequal_delays(family):
+    """
+    The router that floods the LAN has the largest override interval. The others
+    take a time out of it for their Join, so it waits that long itself: the member
+    of r3 misses no packet when r2 prunes, and the flow ends that long after the
+    last Prune.
+    """
+    group = family["group"].format(4)
+    interval = 5
+    wait = interval + PROPAGATION
+    set_override(family, {"r1": interval * 1000, "r2": 100, "r3": 100})
+    start(family, group)
+    r1, r2, r3 = (address_of(family, r, interface) for r, interface in LAN.items())
+
+    with Sniffer(family, "r1", "r1-eth1") as sniffer:
+        # one packet each 0.7 seconds: the member hears about 28 of them
+        listener = (
+            get_topogen()
+            .gears["h3"]
+            .popen(
+                app_helper.base_cmd
+                + ["--report-sources", "--report-duration=20", group, "h3-eth0"],
+                encoding="utf-8",
+            )
+        )
+        app_helper.stop_host("h2")
+        out, _ = listener.communicate()
+
+        prunes = sniffer.of_flow("prune", group)
+        joins = sniffer.of_flow("join", group)
+        assert [m["from"] for m in prunes] == [r2], "the Prune of r2, and no echo"
+        assert [m["from"] for m in joins] == [r3], "one Join of r3"
+        assert 0 <= joins[0]["time"] - prunes[0]["time"] < wait
+        count = json.loads(out)["sources"].get(family["source"], 0)
+        assert count >= 25, "the member heard {} packets of about 28".format(count)
+
+        app_helper.stop_host("h3")
+        nobody = functools.partial(goes_out_of, family, group, NOBODY)
+        expect("the flow is pruned", nobody, 20)
+        prune, echo = sniffer.of_flow("prune", group)[1:]
+        assert (prune["from"], echo["from"]) == (r3, r1), "the echo of r1"
+        assert wait - 0.5 < echo["time"] - prune["time"] < wait + 1.5
+
+
+def test_last_other_router_leaves(family):
+    """
+    r2 prunes, and r1 waits for a Join of r3. That one leaves the LAN, so nobody
+    is there who could send it: the wait is over.
+    """
+    group = family["group"].format(5)
+    interval = 15
+    configure(
+        "r1",
+        LAN["r1"],
+        "{} pim override-interval {}".format(family["ip"], interval * 1000),
+    )
+    r2, r3 = (address_of(family, r, LAN[r]) for r in ("r2", "r3"))
+
+    with Sniffer(family, "r1", "r1-eth1") as sniffer:
+
+        def last_is(kind, router):
+            found = sniffer.of_flow(kind, group)
+            if not found or found[-1]["from"] != router:
+                return "no {} of {}: {}".format(kind, router, found)
+            return None
+
+        start(family, group, members=("h2",))
+        expect("r3 prunes", functools.partial(last_is, "prune", r3), 10)
+        expect("r2 joins", functools.partial(last_is, "join", r2), interval + 5)
+
+        app_helper.stop_host("h2")
+        expect("r2 prunes", functools.partial(last_is, "prune", r2), 10)
+        assert goes_out_of(family, group, {"r1": ["r1-eth1"]}) is None, "r1 waits"
+        configure("r3", LAN["r3"], "no {} pim".format(family["ip"]))
+        spared = functools.partial(goes_out_of, family, group, {"r1": []})
+        expect("the flow is pruned", spared, interval + 10)
+        prunes = sniffer.of_flow("prune", group)
+        assert [m["from"] for m in prunes] == [r3, r2]
+        waited = time.time() - prunes[-1]["time"]
+        assert waited < interval, "r1 waited {} s".format(round(waited, 1))
 
 
 def test_memory_leak():

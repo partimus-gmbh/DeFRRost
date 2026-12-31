@@ -941,6 +941,7 @@ tests/pathd/test_srte_policy_name.c
 tests/pbrd/test_pbr_rule_state.c
 tests/pimd/test_pim_autorp_lists.c
 tests/pimd/test_pim_dm_flow.c
+tests/pimd/test_pim_lan_delay.c
 tests/pimd/test_pim_policy_ask.c
 tests/pimd/test_pim_policy_bind.c
 tests/pimd/test_pim_policy_clauses.c
