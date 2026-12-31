@@ -9,7 +9,7 @@
 #define OSPF6_DEFAULT_H
 
 #include "prefix.h"
-#include "route_types.h"
+#include "lib/route_types.h"
 
 struct ospf6;
 
