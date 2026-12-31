@@ -50,9 +50,6 @@ DEFINE_HOOK(zvown_word, (const struct zvown_word *word), (word));
 #define RENEW_MIN_MS	1000
 #define RENEW_MS(centi) MAX((centi) * 10 * 5 / 2, RENEW_MIN_MS)
 
-/* What the kernel calls a device that zebra makes. The operator's have other names */
-#define MADE_NAME "frr-v%d"
-
 /* ---- the macvlans that the kernel has ---- */
 
 PREDECL_RBTREE_UNIQ(zvown_links);
@@ -64,9 +61,11 @@ struct zvown_link {
 	ifindex_t ifindex;
 	ifindex_t parent;
 	struct ethaddr mac;
+	char name[IFNAMSIZ];
 	bool up;
 	vrf_id_t vrf;
 	bool made;    /* by zebra, which sees to its settings and deletes it */
+	bool waits;   /* the kernel's answer says whether it is that, nobody uses it before */
 	bool surplus; /* another one is the one with the MAC: it is on its way out */
 };
 
@@ -151,7 +150,7 @@ struct mac_more {
 	struct ethaddr mac;
 	enum zfdb_gw_event_kind word; /* ZFDB_GW_EV_WAIT: none was said yet */
 	bool out;		      /* the step waits for its answer */
-	bool making; /* a device with it was asked for, and the kernel has not told of it */
+	struct vname made;	      /* the device with it that zebra asks for */
 	struct place *left;	      /* darr: where it was before, and has to go */
 	uint32_t handle;	      /* of the filter, 0: none was chosen yet */
 	struct refusal refused[VOWN_OBJS];
@@ -204,6 +203,7 @@ static struct {
 	struct zvown_links_head links;
 	struct zvown_macs_head macs;
 	uint32_t run_last, list_last, soft_last;
+	uint32_t name_last; /* the number in the name of the last device that was asked for */
 	bool config, session, vrrpd_ends, absent, ends, late;
 	void (*then)(bool closed);
 	struct event *t_absent, *t_end, *t_then;
@@ -298,13 +298,12 @@ static bool dev_made(ifindex_t ifindex)
 	return l && l->made;
 }
 
-static bool made_name(ifindex_t ifindex)
+static struct vname_dev link_dev(const struct zvown_link *l)
 {
-	const struct interface *ifp = if_of(ifindex);
-	unsigned int number;
-	char more;
+	struct vname_dev d = { .ifindex = l->ifindex, .parent = l->parent, .mac = l->mac };
 
-	return ifp && sscanf(ifp->name, "frr-v%u%c", &number, &more) == 1;
+	strlcpy(d.name, l->name, sizeof(d.name));
+	return d;
 }
 
 /* A device with the MAC is on its way, or the kernel has said that it made one */
@@ -383,7 +382,7 @@ static ifindex_t mac_pick(ifindex_t parent, const struct ethaddr *mac, ifindex_t
 	bool had = false;
 
 	while ((l = mac_next(parent, mac, l))) {
-		if (l->surplus)
+		if (l->surplus || l->waits)
 			continue;
 		if (l->ifindex == was && l->up)
 			return was;
@@ -701,11 +700,11 @@ static bool file_has_addr(const struct zvown *z, const struct ask *a, const stru
 	return file_has(z, line);
 }
 
-static bool file_has_made(const struct zvown *z, const struct ask *a)
+static bool file_has_made(const struct zvown *z, const struct mac_more *m)
 {
-	char line[64];
+	char line[96];
 
-	snprintfrr(line, sizeof(line), "\ndevice %u %pEA made ", a->ifindex, &a->mac);
+	snprintfrr(line, sizeof(line), "\ndevice 0 %pEA made 0x0 %s\n", &m->mac, m->made.dev.name);
 	return file_has(z, line);
 }
 
@@ -827,13 +826,14 @@ static bool up_ask(struct zvown *z, struct ask *a)
 	const struct interface *ifp = zvown_if(z, a->ifindex, &a->mac);
 	struct dev_more *d = dev_get(z, a->ifindex, &a->mac);
 	struct dplane_macvlan_ask ask = { .act = DPLANE_MACVLAN_UP, .ifindex = a->ifindex };
+	const struct zvown_link *l = link_find(a->ifindex);
 
-	if (a->up || !ifp)
+	if (a->up || !ifp || !l->made)
 		return false;
 	a->up = true;
 	d->up_error = 0;
 	d->up = ask.number = zreq_number();
-	strlcpy(ask.name, ifp->name, sizeof(ask.name));
+	strlcpy(ask.name, l->name, sizeof(ask.name));
 	if (dplane_macvlan_ask(&ask) != ZEBRA_DPLANE_REQUEST_QUEUED)
 		return false;
 	a->look = zebra_if_pd_look_next();
@@ -1191,7 +1191,62 @@ static vrf_id_t mac_vrf(const struct zvown *z, const struct ethaddr *mac)
 	return VRF_DEFAULT;
 }
 
-/* What it is called and where it is the kernel tells: that is a message as any other */
+static bool name_taken(const char *name)
+{
+	return !!if_lookup_by_name_per_ns(zebra_ns_get(), name);
+}
+
+/* The name of the device that is to be made: from here on it is in the file */
+static void name_pick(const struct zvown *z, struct mac_more *m)
+{
+	char name[IFNAMSIZ];
+
+	if (!vname_pick(&zo.name_last, name_taken, name, sizeof(name)))
+		name[0] = '\0';
+	vname_ask(&m->made, z->parent, &m->mac, name);
+}
+
+static void mac_settle(struct zvown *z, const struct ethaddr *mac);
+
+/*
+ * The kernel has made the device or it has not. One that was heard of meanwhile is zebra's or
+ * somebody else's from now on, and the step is told of it
+ */
+static void make_answered(struct zvown *z, struct ask *a, int error)
+{
+	const struct ethaddr mac = a->mac;
+	struct vown_ev gone = { .type = VOWN_EV_LINK, .ifindex = a->ifindex, .mac = mac };
+	struct zvown_link *l;
+	uint32_t ifindex;
+	bool again;
+
+	const bool ours = vname_answer(&mac_get(z, &mac)->made, !error, &ifindex, &again) ==
+			  VNAME_ZEBRAS;
+
+	l = link_find(ifindex);
+	if (l) {
+		l->waits = false;
+		l->made = ours;
+		/* somebody has given it another MAC meanwhile */
+		again = again || (ours && !mac_same(&l->mac, &mac));
+	}
+	ask_answered(z, a, !error, true, error);
+	if (again)
+		zvown_feed(z, &gone);
+	if (l && ours && !mac_same(&l->mac, &mac)) {
+		const struct vown_ev surplus = {
+			.type = VOWN_EV_SURPLUS,
+			.ifindex = ifindex,
+			.mac = l->mac,
+		};
+
+		l->surplus = true;
+		zvown_feed(z, &surplus);
+	} else if (l)
+		mac_settle(z, &l->mac);
+}
+
+/* Its ifindex the kernel tells: that is a message as any other */
 static void link_ask(struct zvown *z, struct ask *a)
 {
 	struct dplane_macvlan_ask ask = {
@@ -1199,35 +1254,40 @@ static void link_ask(struct zvown *z, struct ask *a)
 		.mac = a->mac,
 	};
 	const struct zvown_link *l = link_find(a->ifindex);
-	const struct interface *ifp;
+	struct mac_more *m = mac_get(z, &a->mac);
 
 	if (a->value) {
 		const vrf_id_t vrf = mac_vrf(z, &a->mac);
 
-		if (!file_has_made(z, a)) {
-			ask_answered(z, a, false, true, NOT_WRITTEN);
+		/* the kernel has made one, and zebra is about to read of it */
+		if (m->made.state != VNAME_OUT) {
+			ask_answered(z, a, false, true, EBUSY);
 			return;
 		}
-		strlcpy(ask.name, MADE_NAME, sizeof(ask.name));
+		if (!file_has_made(z, m)) {
+			make_answered(z, a, m->made.dev.name[0] ? NOT_WRITTEN : ENFILE);
+			return;
+		}
+		strlcpy(ask.name, m->made.dev.name, sizeof(ask.name));
 		ask.parent = z->parent;
 		/* a VRF has the number of its device */
 		ask.master = vrf == VRF_DEFAULT ? 0 : vrf;
 	} else {
-		ifp = l && l->parent == z->parent ? if_of(a->ifindex) : NULL;
-		if (!ifp || !l->made) {
-			ask_answered(z, a, !ifp, true, ifp ? EPERM : 0);
+		l = l && l->parent == z->parent ? l : NULL;
+		if (!l || !l->made) {
+			ask_answered(z, a, !l, true, l ? EPERM : 0);
 			return;
 		}
-		strlcpy(ask.name, ifp->name, sizeof(ask.name));
+		strlcpy(ask.name, l->name, sizeof(ask.name));
 		ask.ifindex = a->ifindex;
 	}
 	a->look = ask.number = zreq_number();
-	if (dplane_macvlan_ask(&ask) != ZEBRA_DPLANE_REQUEST_QUEUED) {
-		ask_answered(z, a, false, true, EIO);
+	if (dplane_macvlan_ask(&ask) == ZEBRA_DPLANE_REQUEST_QUEUED)
 		return;
-	}
 	if (a->value)
-		mac_get(z, &a->mac)->making = true;
+		make_answered(z, a, EIO);
+	else
+		ask_answered(z, a, false, true, EIO);
 }
 
 void zvown_link_answer(const struct zebra_dplane_ctx *ctx)
@@ -1253,9 +1313,10 @@ void zvown_link_answer(const struct zebra_dplane_ctx *ctx)
 
 			if (a->obj != VOWN_LINK || a->look != ask->number)
 				continue;
-			if (a->value && error)
-				mac_get(z, &a->mac)->making = false;
-			ask_answered(z, a, !error, true, error);
+			if (a->value)
+				make_answered(z, a, error);
+			else
+				ask_answered(z, a, !error, true, error);
 			return;
 		}
 	}
@@ -1547,6 +1608,8 @@ static void act_noted(struct zvown *z, const struct vown_act *act)
 	} else if (act->obj > VOWN_ADDR) {
 		struct mac_more *m = mac_get(z, &d->mac);
 
+		if (act->obj == VOWN_LINK && act->value && m->made.state == VNAME_IDLE)
+			name_pick(z, m);
 		if (act->obj == VOWN_FILTER && !m->handle)
 			m->handle = filter_handle(z, &m->mac) ?: zsvc_tc_handle(z->parent, &m->mac);
 	}
@@ -1566,6 +1629,44 @@ static void file_is_written(struct zvown *z)
 	}
 }
 
+/*
+ * What zebra has asked for and what it has made, also where the step has no record of it: beside
+ * a device of the operator's with the MAC, or not yet
+ */
+static void made_keep(const struct zvown *z, struct zvown_file_dev **devs)
+{
+	const unsigned int n = darr_len(*devs);
+	const struct zvown_link from = { .parent = z->parent };
+	const struct zvown_link *l;
+
+	for (unsigned int i = 0; i < darr_len(z->macs); i++) {
+		const struct mac_more *m = &z->macs[i];
+		struct zvown_file_dev *line;
+
+		if (m->made.state == VNAME_IDLE)
+			continue;
+		line = darr_appendz(*devs);
+		line->mac = m->mac;
+		line->made = true;
+		strlcpy(line->name, m->made.dev.name, sizeof(line->name));
+	}
+	for (l = zvown_macs_const_find_gteq(&zo.macs, &from); l && l->parent == z->parent;
+	     l = zvown_macs_const_next(&zo.macs, l)) {
+		struct zvown_file_dev *line;
+		bool there = !l->made;
+
+		for (unsigned int i = 0; i < n && !there; i++)
+			there = (*devs)[i].ifindex == l->ifindex && (*devs)[i].made;
+		if (there)
+			continue;
+		line = darr_appendz(*devs);
+		line->ifindex = l->ifindex;
+		line->mac = l->mac;
+		line->made = true;
+		strlcpy(line->name, l->name, sizeof(line->name));
+	}
+}
+
 static void file_keep(struct zvown *z)
 {
 	struct zvown_file file = { .parent = z->parent };
@@ -1577,24 +1678,31 @@ static void file_keep(struct zvown *z)
 	for (unsigned int i = 0; i < z->u.n_dev; i++) {
 		const struct vown_dev *d = &z->u.dev[i];
 		struct dev_more *more = d->used ? dev_find(z, d->ifindex, &d->mac) : NULL;
-		const struct interface *ifp = d->used ? zvown_if(z, d->ifindex, &d->mac) : NULL;
+		const struct zvown_link *l = d->used ? link_find(d->ifindex) : NULL;
+		struct zvown_file_dev *line;
 
 		if (!d->used)
 			continue;
-		if (ifp && more)
-			strlcpy(more->name, ifp->name, sizeof(more->name));
-		*darr_append(file.devs) = (struct zvown_file_dev){
+		/* that one has its name alone */
+		if (rec_is_made(d))
+			continue;
+		line = darr_append(file.devs);
+		l = l && l->parent == z->parent ? l : NULL;
+		*line = (struct zvown_file_dev){
 			.ifindex = d->ifindex,
 			.mac = d->mac,
-			.made = d->made || rec_is_made(d),
+			/* one with another name by now is the operator's before the step has it */
+			.made = l ? d->made && l->made : d->made,
 			.reasons = more ? more->reasons : 0,
 			/* only read here */
 			.addrs = more ? more->addrs : NULL,
 		};
-		/* one that zebra made is known by its name to the next one */
-		if (ifp || more)
-			strlcpy(darr_last(file.devs)->name, ifp ? ifp->name : more->name, IFNAMSIZ);
+		if (l && more)
+			strlcpy(more->name, l->name, sizeof(more->name));
+		if (l || more)
+			strlcpy(line->name, l ? l->name : more->name, sizeof(line->name));
 	}
+	made_keep(z, &file.devs);
 	for (unsigned int i = 0; i < darr_len(z->macs); i++) {
 		const struct mac_more *m = &z->macs[i];
 
@@ -1788,7 +1896,7 @@ static bool zvown_empty(const struct zvown *z)
 		if (z->u.elect[i].used)
 			return false;
 	for (unsigned int i = 0; i < darr_len(z->macs); i++)
-		if (z->macs[i].making)
+		if (z->macs[i].made.state != VNAME_IDLE)
 			return false;
 	return !darr_len(z->asks);
 }
@@ -1835,7 +1943,7 @@ static void tidy(struct zvown *z)
 
 		for (unsigned int d = 0; d < z->u.n_dev && !used; d++)
 			used = z->u.dev[d].used && mac_same(&z->u.dev[d].mac, &z->macs[i].mac);
-		if (used || z->macs[i].making) {
+		if (used || z->macs[i].made.state != VNAME_IDLE) {
 			i++;
 			continue;
 		}
@@ -2130,15 +2238,18 @@ static void surplus_told(struct zvown *z, const struct ethaddr *mac, ifindex_t i
 	}
 }
 
-/* The device that was asked for has come, if the link is it */
+/* The device that was asked for has come, if the link is it: the kernel's answer says so */
 static void link_is_made(const struct zvown *z, struct zvown_link *l)
 {
-	struct mac_more *m = mac_find(z, &l->mac);
+	const struct vname_dev is = link_dev(l);
 
-	if (l->made || !m || !m->making || !made_name(l->ifindex))
-		return;
-	m->making = false;
-	l->made = true;
+	l->waits = false;
+	for (unsigned int i = 0; i < darr_len(z->macs) && !l->made; i++) {
+		const enum vname_whose whose = vname_told(&z->macs[i].made, &is);
+
+		l->made = whose == VNAME_ZEBRAS;
+		l->waits = l->waits || whose == VNAME_WAITS;
+	}
 }
 
 /* The step is shown one device for each MAC. A changed MAC is told of as such, not as an end */
@@ -2172,6 +2283,7 @@ void zvown_link_told(ifindex_t ifindex)
 	const struct zebra_if *zif = ifp ? ifp->info : NULL;
 	struct zvown_link *l = link_find(ifindex);
 	const struct zvown_link had = l ? *l : (struct zvown_link){};
+	struct vname_dev was, is;
 	struct zvown *z;
 	bool stays, left;
 
@@ -2183,7 +2295,7 @@ void zvown_link_told(ifindex_t ifindex)
 		zif = NULL;
 	if (l && zif && l->parent == zif->link_ifindex &&
 	    !memcmp(&l->mac, ifp->hw_addr, ETH_ALEN) && l->up == !!CHECK_FLAG(ifp->flags, IFF_UP) &&
-	    l->vrf == ifp->vrf->vrf_id && (!l->made || made_name(ifindex)))
+	    l->vrf == ifp->vrf->vrf_id && strmatch(l->name, ifp->name))
 		return;
 	if (l) {
 		zvown_links_del(&zo.links, l);
@@ -2196,16 +2308,21 @@ void zvown_link_told(ifindex_t ifindex)
 		memcpy(&l->mac, ifp->hw_addr, ETH_ALEN);
 		l->up = CHECK_FLAG(ifp->flags, IFF_UP);
 		l->vrf = ifp->vrf->vrf_id;
+		strlcpy(l->name, ifp->name, sizeof(l->name));
 		zvown_links_add(&zo.links, l);
 		zvown_macs_add(&zo.macs, l);
 	} else if (l)
 		XFREE(MTYPE_ZVOWN_LINK, l);
 	stays = l && had.ifindex && had.parent == l->parent;
 	/* somebody has given it another name: it is the operator's from now on */
-	left = l && l->made && !made_name(ifindex);
+	was = link_dev(&had);
+	is = l ? link_dev(l) : (struct vname_dev){};
+	left = l && l->made && !vname_stays(&was, &is);
 	if (left)
 		l->made = l->surplus = false;
 	z = had.ifindex ? zvown_find(had.parent) : NULL;
+	for (unsigned int i = 0; z && !stays && i < darr_len(z->macs); i++)
+		vname_gone(&z->macs[i].made, ifindex);
 	if (z)
 		devs_changed(z, ifindex, &had.mac, stays ? l : NULL);
 	z = l ? zvown_find(l->parent) : NULL;
@@ -2276,7 +2393,9 @@ bool zvown_hold(ifindex_t ifindex, bool *down, bool *so)
 
 bool zvown_made(ifindex_t ifindex)
 {
-	return dev_made(ifindex);
+	const struct zvown_link *l = link_find(ifindex);
+
+	return l && (l->made || l->waits);
 }
 
 /*
@@ -2536,34 +2655,6 @@ static void addrs_look(struct zvown *z)
 	}
 }
 
-/* The file of the zebra before is lost: the name and the MAC tell that it made the device */
-static void made_found(struct zvown *z, const struct vown_want *want)
-{
-	for (unsigned int i = 0; want->make && i < want->n; i++) {
-		const struct ethaddr *mac = &want->leg[i].mac;
-		const ifindex_t is = mac_pick(z->parent, mac, mac_shown(z, mac));
-		struct zvown_link *l = NULL;
-
-		while ((l = mac_next(z->parent, mac, l))) {
-			const struct vown_ev ev = {
-				.type = VOWN_EV_FOUND,
-				.ifindex = l->ifindex,
-				.mac = *mac,
-				.there = true,
-				.made = true,
-				.vrf = l->vrf,
-			};
-
-			if (l->made || rec_there(z, l->ifindex) || !made_name(l->ifindex))
-				continue;
-			l->made = true;
-			if (l->ifindex == is)
-				zvown_feed(z, &ev);
-		}
-		surplus_told(z, mac, is);
-	}
-}
-
 void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
 		     const struct zvown_want *wants)
 {
@@ -2591,8 +2682,6 @@ void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
 				zvown_feed(z, &ev);
 		}
 	}
-	for (unsigned int i = 0; i < darr_len(wants); i++)
-		made_found(z, &wants[i].want);
 	n_before = z->u.n_elect;
 	before = wants_off(z);
 	for (unsigned int i = 0; i < darr_len(wants); i++)
@@ -2747,47 +2836,44 @@ void zvown_silent(ifindex_t parent, uint32_t run)
 /* ---- the start and the end of zebra ---- */
 
 /*
- * The MAC by which a device of the file is known from now on. One that still has its ifindex
- * and its name is the same device, whatever its MAC is by now
+ * The device that a line of the file is about. One that zebra made has the name that zebra gave
+ * it. An operator's has its ifindex, and its name or its MAC. NULL: there is none
  */
-static struct ethaddr found_mac(const struct zvown *z, const struct zvown_file_dev *d)
+static struct zvown_link *found_link(const struct zvown_file *file, const struct zvown_file_dev *d)
 {
-	const struct zvown_link *l = link_find(d->ifindex);
-	const struct interface *ifp = l && l->parent == z->parent ? if_of(d->ifindex) : NULL;
+	struct vname_dev line = { .ifindex = d->ifindex, .parent = file->parent, .mac = d->mac };
+	struct zvown_link *l;
 
-	return ifp && d->name[0] && strmatch(ifp->name, d->name) ? l->mac : d->mac;
-}
-
-/* One that zebra made has the name that it had. Any other one is the operator's */
-static bool found_other(const struct zvown_file *file, const struct zvown_file_dev *d)
-{
-	const struct zvown_link *l = link_find(d->ifindex);
-	const struct interface *ifp = l && l->parent == file->parent ? if_of(d->ifindex) : NULL;
-
-	return d->made && ifp && !strmatch(ifp->name, d->name);
-}
-
-/*
- * The ifindex of the device by now. One that zebra was about to make has none in the file, or
- * that of the device before it, which is gone. 0: there is none
- */
-static ifindex_t found_ifindex(const struct zvown_file *file, const struct zvown_file_dev *d)
-{
-	const struct zvown_link *l = link_find(d->ifindex);
-	const bool stranger = found_other(file, d);
-	struct zvown_link *made = NULL;
-
-	if (!d->made || (l && l->parent == file->parent && !stranger))
-		return d->ifindex;
-	while ((made = mac_next(file->parent, &d->mac, made))) {
-		bool other = !made_name(made->ifindex);
-
-		for (unsigned int i = 0; i < darr_len(file->devs); i++)
-			other = other || file->devs[i].ifindex == made->ifindex;
-		if (!other)
-			return made->ifindex;
+	strlcpy(line.name, d->name, sizeof(line.name));
+	if (!d->made) {
+		l = link_find(d->ifindex);
+		return l && l->parent == file->parent &&
+				       (mac_same(&l->mac, &d->mac) || strmatch(l->name, d->name))
+			       ? l
+			       : NULL;
 	}
-	return stranger ? 0 : d->ifindex;
+	frr_each (zvown_links, &zo.links, l) {
+		const struct vname_dev is = link_dev(l);
+
+		if (vname_found(&line, &is))
+			return l;
+	}
+	return NULL;
+}
+
+/* Another device has something of the one that the line is about */
+static void found_other(const struct zvown_file *file, const struct zvown_file_dev *d)
+{
+	const struct zvown_link *l = link_find(d->ifindex);
+	const struct interface *ifp = d->made ? if_lookup_by_name_per_ns(zebra_ns_get(), d->name)
+					      : NULL;
+
+	if (l)
+		zlog_warn("virtual router: %s (device %u) is not the one with the name %s and the MAC %pEA below %u any more: it is let be",
+			  l->name, l->ifindex, d->name, &d->mac, file->parent);
+	else if (ifp && ifp->ifindex != IFINDEX_INTERNAL)
+		zlog_warn("virtual router: %s (device %u) has the name of a device that zebra made below %u, and is another one: it is let be",
+			  ifp->name, ifp->ifindex, file->parent);
 }
 
 static void file_found(const struct zvown_file *file)
@@ -2796,24 +2882,23 @@ static void file_found(const struct zvown_file *file)
 
 	/* all of it is known before the first request goes */
 	for (unsigned int i = 0; i < darr_len(file->devs); i++) {
-		const struct ethaddr mac = found_mac(z, &file->devs[i]);
-		const ifindex_t ifindex = found_ifindex(file, &file->devs[i]);
-		struct dev_more *d = dev_get(z, ifindex, &mac);
-		struct zvown_link *l = link_find(ifindex);
+		const struct zvown_file_dev *f = &file->devs[i];
+		struct zvown_link *l = found_link(file, f);
+		struct dev_more *d;
 
-		if (found_other(file, &file->devs[i])) {
-			zlog_warn("virtual router: device %u below %u is %s, and not %s that zebra made: it is let be",
-				  file->devs[i].ifindex, z->parent,
-				  if_of(file->devs[i].ifindex)->name, file->devs[i].name);
-			if (!ifindex)
-				continue;
-		}
-		strlcpy(d->name, file->devs[i].name, sizeof(d->name));
-		if (l && l->parent == z->parent && mac_same(&l->mac, &mac))
-			l->made = l->made || file->devs[i].made;
-		d->reasons |= file->devs[i].reasons;
-		for (unsigned int a = 0; a < darr_len(file->devs[i].addrs); a++)
-			addrs_add(&d->addrs, &file->devs[i].addrs[a]);
+		zo.name_last = MAX(zo.name_last, f->made ? vname_number(f->name) : 0);
+		if (!l)
+			found_other(file, f);
+		else if (f->made)
+			l->made = true;
+		/* nothing is taken off a device that is not there, or another one */
+		if (!l && f->made)
+			continue;
+		d = dev_get(z, l ? l->ifindex : f->ifindex, l ? &l->mac : &f->mac);
+		strlcpy(d->name, f->name, sizeof(d->name));
+		d->reasons |= f->reasons;
+		for (unsigned int a = 0; a < darr_len(f->addrs); a++)
+			addrs_add(&d->addrs, &f->addrs[a]);
 	}
 	for (unsigned int i = 0; i < darr_len(file->entries); i++) {
 		const struct zvown_file_entry *e = &file->entries[i];
@@ -2829,38 +2914,32 @@ static void file_found(const struct zvown_file *file)
 	z->written = zvown_file_text(file);
 	z->starts = z->busy = true;
 	for (unsigned int i = 0; i < darr_len(file->devs); i++) {
-		const struct zvown_file_dev *d = &file->devs[i];
-		const ifindex_t ifindex = found_ifindex(file, d);
-		struct zvown_link *l = link_find(ifindex);
-		const struct ethaddr mac = found_mac(z, d);
-		const struct vown_ev old = { .type = VOWN_EV_FOUND, .mac = d->mac };
+		const struct zvown_file_dev *f = &file->devs[i];
+		struct zvown_link *l = found_link(file, f);
+		const struct vown_ev old = { .type = VOWN_EV_FOUND, .mac = f->mac };
 		struct vown_ev ev = {
 			.type = VOWN_EV_FOUND,
-			.ifindex = ifindex,
-			.mac = mac,
-			.vrf = link_vrf(ifindex),
+			.ifindex = l	     ? l->ifindex
+				   : f->made ? 0
+					     : f->ifindex,
+			.mac = l ? l->mac : f->mac,
+			.vrf = l ? l->vrf : VRF_DEFAULT,
 		};
 
 		/* of two with one MAC one alone is there to the step */
-		if (l && l->parent == z->parent && !mac_same(&l->mac, &mac)) {
-			zlog_warn("virtual router: device %u below %u has the MAC %pEA and not %pEA: it is another one, nothing is taken off it",
-				  d->ifindex, z->parent, &l->mac, &d->mac);
-			l = NULL;
-		} else if (l && l->parent == z->parent && l->made &&
-			   mac_pick(z->parent, &mac, 0) != ifindex) {
+		if (l && mac_pick(z->parent, &l->mac, 0) == l->ifindex) {
+			ev.there = true;
+			ev.made = l->made;
+		} else if (l && l->made) {
 			/* and what the MAC has beside it */
 			ev.type = VOWN_EV_SURPLUS;
 			l->surplus = true;
 			zvown_feed(z, &ev);
-			ev = (struct vown_ev){ .type = VOWN_EV_FOUND, .mac = mac };
-			l = NULL;
-		} else if (!l || l->parent != z->parent || mac_pick(z->parent, &mac, 0) != ifindex)
-			l = NULL;
-		ev.there = !!l;
-		ev.made = l && l->made;
+			ev = (struct vown_ev){ .type = VOWN_EV_FOUND, .mac = l->mac };
+		}
 		zvown_feed(z, &ev);
 		/* the entry and the filter of the MAC that it had */
-		if (!mac_same(&mac, &d->mac))
+		if (!mac_same(&ev.mac, &f->mac))
 			zvown_feed(z, &old);
 	}
 	z->busy = false;
@@ -2876,6 +2955,11 @@ static void file_found(const struct zvown_file *file)
 
 void zvown_start(void)
 {
+	const struct zvown_link *l;
+
+	/* the first name that is picked is behind all that are there, and behind those of the files */
+	frr_each (zvown_links_const, &zo.links, l)
+		zo.name_last = MAX(zo.name_last, vname_number(l->name));
 	zvown_file_each(file_found);
 	event_add_timer_msec(zrouter.master, absent_run, NULL, ABSENT_MS, &zo.t_absent);
 }
@@ -2947,6 +3031,7 @@ void zvown_terminate(void)
 	event_cancel(&zo.t_then);
 	zo.config = zo.session = zo.vrrpd_ends = zo.absent = zo.ends = zo.late = false;
 	zo.then = NULL;
+	zo.name_last = 0;
 	while ((z = zvowns_first(&zo.parents)))
 		zvown_free(z);
 	while ((l = zvown_links_pop(&zo.links))) {

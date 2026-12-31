@@ -19,6 +19,7 @@
 #include "lib/zclient.h"
 
 #include "zebra/zebra_vown.h"
+#include "zebra/zebra_vown_name.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -447,13 +447,9 @@ static void kernel_makes(const struct request *r, struct says *s)
 	char name[IFNAMSIZ];
 	/* as the kernel does: an ifindex is not given again before all others were */
 	static ifindex_t last = MADE - 1;
-	unsigned int n = 0;
 	ifindex_t i = last;
 
-	/* it takes the next free number for a %d */
 	strlcpy(name, r->link.name, sizeof(name));
-	while (strmatch(r->link.name, "frr-v%d") && (!n || kernel_name(name)))
-		snprintfrr(name, sizeof(name), "frr-v%u", n++);
 	if (kernel_name(name)) {
 		s->ok = false;
 		s->error = EEXIST;
