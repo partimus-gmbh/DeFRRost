@@ -75,6 +75,12 @@ extern void zevpn_trace_ended(struct zevpn_traces *traces, ifindex_t ifindex);
 /* An earlier zebra has put it there. */
 extern bool zevpn_trace_old(const struct zevpn_traces *traces, ifindex_t ifindex, int64_t record,
 			    enum zevpn_trace what);
+/*
+ * No earlier zebra has put it there, whatever is there now: this one has, or a look has shown none
+ * before. False also while nobody has looked.
+ */
+extern bool zevpn_trace_new(const struct zevpn_traces *traces, ifindex_t ifindex, int64_t record,
+			    enum zevpn_trace what);
 extern void zevpn_traces_fini(struct zevpn_traces *traces);
 
 #ifdef __cplusplus

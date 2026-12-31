@@ -102,6 +102,7 @@ extern void zebra_evpn_mh_dp_es_closed(const struct zebra_evpn_es *es,
 extern void zebra_evpn_mh_dp_trace_seen(ifindex_t ifindex, enum zevpn_trace what, bool there);
 extern void zebra_evpn_mh_dp_trace_written(ifindex_t ifindex, enum zevpn_trace what);
 extern bool zebra_evpn_mh_dp_trace_old(ifindex_t ifindex, enum zevpn_trace what);
+extern bool zebra_evpn_mh_dp_trace_new(ifindex_t ifindex, enum zevpn_trace what);
 
 extern void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 				     const struct zevpn_dp_uncovered *uncovered);

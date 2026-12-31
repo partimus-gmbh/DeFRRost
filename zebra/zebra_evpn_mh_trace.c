@@ -89,6 +89,14 @@ bool zevpn_trace_old(const struct zevpn_traces *traces, ifindex_t ifindex, int64
 	return dev && dev->record == record && dev->old & (1u << what);
 }
 
+bool zevpn_trace_new(const struct zevpn_traces *traces, ifindex_t ifindex, int64_t record,
+		     enum zevpn_trace what)
+{
+	const struct zevpn_trace_dev *dev = trace_find(traces, ifindex);
+
+	return dev && dev->record == record && (dev->judged & ~dev->old) & (1u << what);
+}
+
 bool zevpn_trace_port_step(struct zevpn_trace_port *port, const struct zevpn_trace_port *now)
 {
 	const struct zevpn_trace_port was = *port;

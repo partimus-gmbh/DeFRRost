@@ -76,7 +76,8 @@ struct zevpn_hold_wish zevpn_hold_step(struct zevpn_hold *hold, const struct zev
 {
 	const enum zevpn_hold_method method = hold_method(facts);
 	/* the kernel has gone on with a port that a zebra before had serve, as far as is known */
-	const bool serves = !hold->found && facts->mark && !facts->held_down && !facts->rows;
+	const bool serves = !hold->found && facts->served_before && !facts->held_down &&
+			    !facts->rows;
 	/*
 	 * Where all nodes serve the segment it is given up only if its host is told: one that is
 	 * not goes on sending here. Where one node does, with every method: there the service moves

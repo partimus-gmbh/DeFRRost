@@ -76,6 +76,7 @@ enum fault {
 	FAULT_NEW_PORT_WAITS_ANEW,
 	FAULT_SETTING_TAKES_A_PORT_AWAY,
 	FAULT_OWN_WRITES_ARE_OLD,
+	FAULT_OWN_MARK_LETS_SERVE,
 	/* the uplinks */
 	FAULT_UPLINKS_NOT_SEEN,
 	FAULT_UPLINKS_BEGIN_NO_WAIT,
@@ -134,6 +135,7 @@ static const char *const fault_names[FAULT_MAX] = {
 	[FAULT_SETTING_TAKES_A_PORT_AWAY] = "fault: a new setting holds a port that serves",
 	[FAULT_UPLINKS_NOT_SEEN] = "fault: a node without an uplink keeps its hosts",
 	[FAULT_OWN_WRITES_ARE_OLD] = "fault: what this zebra has written is of an earlier one",
+	[FAULT_OWN_MARK_LETS_SERVE] = "fault: the mark of this zebra lets another segment serve",
 	[FAULT_UPLINKS_BEGIN_NO_WAIT] = "fault: the ports open with the uplinks",
 	[FAULT_LIMIT_FROM_THE_OUTAGE] = "fault: the time runs while no uplink is there",
 	[FAULT_UPLINKS_TAKEN_AWAY_BEGIN_A_WAIT] =
@@ -326,6 +328,7 @@ static struct zevpn_hold_facts port_facts(const struct node *n, const struct por
 		.asked_late = n->late,
 		.other = p->other,
 		.mark = p->mark,
+		.served_before = port_served_before(p),
 		.held_down = p->held,
 		.looked = n->looked,
 		.rows = n->looked && p->rows,
@@ -337,6 +340,8 @@ static struct zevpn_hold_facts port_facts(const struct node *n, const struct por
 		.shut = p->gave && !p->open && !kind_shared(p),
 	};
 
+	if (fault == FAULT_OWN_MARK_LETS_SERVE)
+		facts.served_before = facts.mark;
 	if (fault == FAULT_OWN_WRITES_ARE_OLD)
 		facts.earlier = facts.mark || facts.held_down || facts.rows;
 	if (fault == FAULT_LONE_PORT_HELD)
@@ -370,7 +375,7 @@ static struct zevpn_hold_facts port_facts(const struct node *n, const struct por
 	if (fault == FAULT_LINKS_DO_NOT_TELL)
 		facts.links_tell = false;
 	if (fault == FAULT_ONE_MARK_FREES_ALL && (n->ports[0].mark || n->ports[1].mark)) {
-		facts.mark = true;
+		facts.mark = facts.served_before = true;
 		facts.held_down = facts.rows = false;
 	}
 	if (fault == FAULT_HOLD_IS_NOT_FOUND)
@@ -1196,6 +1201,7 @@ static struct zevpn_hold_wish settle(struct zevpn_hold *hold, const struct zevpn
 static bool what_is_old(void)
 {
 	const struct zevpn_hold_node node = { .since = 1000, .wait = 1 };
+	const struct zevpn_hold_node late = { .since = 1000, .wait = 1, .over = true };
 	struct zevpn_hold_facts facts = { .lacp = true, .all_active = true };
 	struct zevpn_hold hold = {};
 
@@ -1214,6 +1220,17 @@ static bool what_is_old(void)
 	facts.earlier = facts.rows = facts.mark = facts.held_down = false;
 	(void)zevpn_hold_step(&hold, &node, &facts);
 	check(hold.old, "what an earlier zebra has written, and it is gone");
+
+	/* a mark alone, in the wait and behind it. Its own setting holds the port, or nothing does */
+	facts.mark = true;
+	hold = (struct zevpn_hold){};
+	check(zevpn_hold_step(&hold, &node, &facts).why == ZEVPN_HOLD_START,
+	      "the mark of this one");
+	facts.served_before = true;
+	hold = (struct zevpn_hold){};
+	check(zevpn_hold_step(&hold, &node, &facts).why == ZEVPN_HOLD_NOT, "of an earlier one");
+	hold = (struct zevpn_hold){};
+	check(zevpn_hold_step(&hold, &late, &facts).why == ZEVPN_HOLD_NOT, "behind the wait");
 	return !failed;
 }
 
@@ -1334,6 +1351,7 @@ static bool by_hand(void)
 	node = (struct zevpn_hold_node){};
 	both = alone = (struct zevpn_hold){};
 	shared.asked = lone.asked = shared.other = false;
+	shared.served_before = lone.served_before = true;
 	all.routes_in = false;
 	all.old = true;
 	check(zevpn_hold_node_step(&node, &all, 500000) == 510000, "a restart waits 10 s");

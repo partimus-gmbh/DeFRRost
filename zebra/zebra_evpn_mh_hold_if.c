@@ -136,6 +136,7 @@ static bool hold_earlier(const struct zebra_if *port)
 static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct zebra_if *port)
 {
 	const struct zebra_if_marks marks = zebra_if_marks(port);
+	const bool own_mark = zebra_evpn_mh_dp_trace_new(port->ifp->ifindex, ZEVPN_TRACE_SERVED);
 	const bool asked = zebra_evpn_mh_leaves();
 	struct zevpn_hold_facts facts;
 
@@ -151,6 +152,7 @@ static struct zevpn_hold_facts hold_step(struct zebra_evpn_es *es, const struct 
 		.asked_late = zebra_evpn_mh_leaves_late(),
 		.other = zebra_evpn_es_other_serves(es),
 		.mark = marks.served,
+		.served_before = marks.served && !own_mark,
 		.held_down = marks.held,
 		.looked = es->hold.seen.looked || es->hold.no_lacp,
 		.rows = es->hold.seen.rows,

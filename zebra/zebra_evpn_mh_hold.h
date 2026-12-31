@@ -48,6 +48,9 @@ extern "C" {
  *   does the node.
  * - Neither: the device is new, and so is the node if no other device has something.
  *
+ * A segment that comes to a port later finds what the running zebra has written too, for the one
+ * that was there before. That counts as nothing: its port is held as a new one is.
+ *
  * So a hold needs no write but its own, and no order of two writes. The mark of a port that was
  * served is put in front of the first release and stays for the life of the device. A port that
  * is held by the sign of a node that does not serve it (zebra_evpn_mh_signal.h) counts as held.
@@ -127,6 +130,11 @@ struct zevpn_hold_facts {
 	/* What the kernel has, asked now. What it did not answer is false. */
 	/* the port has the mark of one that was served */
 	bool mark;
+	/*
+	 * And an earlier zebra can have put it there. This one lets a port serve in the wait where
+	 * nothing holds it, and that says nothing of the segment that comes to the port next
+	 */
+	bool served_before;
 	/* a link of the port has the mark of one that zebra has set down */
 	bool held_down;
 	/*

@@ -303,6 +303,11 @@ bool zebra_evpn_mh_dp_trace_old(ifindex_t ifindex, enum zevpn_trace what)
 	return zevpn_trace_old(&dp.traces, ifindex, zevpn_dev_live_incarnation(ifindex), what);
 }
 
+bool zebra_evpn_mh_dp_trace_new(ifindex_t ifindex, enum zevpn_trace what)
+{
+	return zevpn_trace_new(&dp.traces, ifindex, zevpn_dev_live_incarnation(ifindex), what);
+}
+
 /* A look that went out for another device with that number says nothing of this one. */
 static void dp_trace_look(const struct zebra_tc_look *look, int64_t record)
 {

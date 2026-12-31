@@ -150,6 +150,9 @@ static bool order_right(unsigned int order)
 			right = !zevpn_trace_old(&w.traces, DEV, w.record, ZEVPN_TRACE_OUT_OF_SYNC);
 		else if (w.there && w.looked)
 			right = zevpn_trace_old(&w.traces, DEV, w.record, ZEVPN_TRACE_OUT_OF_SYNC);
+		if (w.there)
+			right &= zevpn_trace_new(&w.traces, DEV, w.record,
+						 ZEVPN_TRACE_OUT_OF_SYNC) == (w.there == w.zebra);
 		right &= !zevpn_trace_old(&w.traces, DEV, w.record, ZEVPN_TRACE_SERVED) &&
 			 !zevpn_trace_old(&w.traces, DEV + 1, w.record, ZEVPN_TRACE_OUT_OF_SYNC);
 	}
