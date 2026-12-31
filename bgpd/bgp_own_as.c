@@ -142,32 +142,31 @@ as_t own_as_in_front(as_t as, as_t local_as, bool prepend_on_receive)
 	return prepend_on_receive && local_as != as ? local_as : 0;
 }
 
-static bool own_as_permits(const struct own_as_path *path, as_t as, enum aspath_scope scope,
-			   const struct own_as_allowance *allowance)
-{
-	struct aspath_as_facts facts;
-
-	if (!as)
-		return true;
-	facts = path_as_facts(path, as, scope);
-	return own_as_accepts(&facts, allowance);
-}
-
 enum own_as_receipt own_as_receipt(const struct own_as_path *path,
 				   const struct own_as_receiver *receiver,
 				   const struct own_as_allowance *setting, bool has_policy,
 				   const struct own_as_answer *answer)
 {
-	static const struct own_as_allowance nothing = {};
+	const struct {
+		as_t as;
+		enum aspath_scope scope;
+		enum own_as_receipt refused;
+	} asked[] = {
+		{ receiver->local_as, ASPATH_SCOPE_ALL, OWN_AS_REFUSED },
+		{ receiver->as, ASPATH_SCOPE_ALL, OWN_AS_REFUSED },
+		{ receiver->confed_id, ASPATH_SCOPE_PUBLIC, OWN_AS_REFUSED_CONFED },
+	};
+	struct aspath_as_facts facts;
+	size_t i;
 
-	if (has_policy && answer->kind == OWN_AS_ANSWER_DENIED)
-		setting = &nothing;
-
-	if (!own_as_permits(path, receiver->local_as, ASPATH_SCOPE_ALL, setting) ||
-	    !own_as_permits(path, receiver->as, ASPATH_SCOPE_ALL, setting))
-		return OWN_AS_REFUSED;
-	if (!own_as_permits(path, receiver->confed_id, ASPATH_SCOPE_PUBLIC, setting))
-		return OWN_AS_REFUSED_CONFED;
+	for (i = 0; i < array_size(asked); i++) {
+		if (!asked[i].as)
+			continue;
+		facts = path_as_facts(path, asked[i].as, asked[i].scope);
+		if (!own_as_door_admits(OWN_AS_DOOR_RECEIPT, asked[i].as, &facts, setting,
+					has_policy, answer))
+			return asked[i].refused;
+	}
 	return OWN_AS_ACCEPTED;
 }
 
@@ -195,32 +194,20 @@ const struct bgp_rmap *bgp_peer_own_as_policy(const struct peer *peer, afi_t afi
 	return &peer->allowas_in_rmap[afi][bgp_cfg_safi(BGP_CFG_RX_PATH, safi)];
 }
 
-/* What the policies beside the setting say of the route, with the path that the neighbor sent. */
+/* What the policies beside the setting say of the route that comes. */
 static struct own_as_answer policies_answer(struct peer *peer, afi_t afi, safi_t safi,
 					    struct bgp_dest *dest, struct attr *attr,
-					    bool prepended, struct bgp_labels *labels,
+					    struct bgp_labels *labels,
 					    const struct bgp_route_evpn *overlay)
 {
 	const struct policy_chain *chain = bgp_rmap_chain(bgp_peer_own_as_policy(peer, afi, safi));
-	struct aspath *sent = NULL;
 	struct own_as_answer answer;
-	struct attr asked;
 
 	if (!chain)
 		return own_as_answer_of(false, NULL);
-	if (prepended) {
-		/* a stored attribute: the copy borrows its path */
-		bgp_attr_working_copy(&asked, attr);
-		asked.aspath = sent = path_behind_first(attr->aspath);
-		attr = &asked;
-	}
 	/* the policy is asked in the family that the route came in */
 	answer = bgp_policy_ask_own_as(chain, afi, bgp_peer_rx_safi(peer, afi, safi), peer, dest,
 				       labels, overlay, attr);
-	if (prepended) {
-		bgp_attr_working_copy_drop(&asked);
-		aspath_unintern(&sent);
-	}
 	if (BGP_DEBUG(update, UPDATE_IN))
 		zlog_debug("%s: allow-own-as-policy %s for %pFX from peer %s: %s", __func__,
 			   chain->text, bgp_dest_get_prefix(dest), peer->host,
@@ -333,7 +320,7 @@ enum own_as_receipt bgp_own_as_receipt(struct peer *peer, afi_t afi, safi_t safi
 	const struct own_as_path path = { .aspath = attr->aspath };
 
 	*answer = bgp_peer_own_as_policy(peer, afi, safi)->name
-			  ? policies_answer(peer, afi, safi, dest, attr, false, labels, overlay)
+			  ? policies_answer(peer, afi, safi, dest, attr, labels, overlay)
 			  : own_as_answer_of(true, NULL);
 	return path_receipt(peer, afi, safi, &path, answer);
 }
@@ -342,16 +329,7 @@ enum own_as_receipt bgp_own_as_stored_receipt(struct peer *peer, afi_t afi, safi
 					      const struct bgp_path_info *received)
 {
 	const struct own_as_path path = stored_path(received);
-	const struct own_as_answer denied = own_as_answer_of(false, NULL);
-
-	/* a reject allows least: where that is enough nobody is asked */
-	if (bgp_peer_own_as_policy(peer, afi, safi)->name &&
-	    path_receipt(peer, afi, safi, &path, &denied) == OWN_AS_ACCEPTED)
-		return OWN_AS_ACCEPTED;
-
-	const struct own_as_answer answer =
-		policies_answer(peer, afi, safi, received->net, received->attr, path.prepended,
-				received->extra ? received->extra->labels : NULL, NULL);
+	const struct own_as_answer answer = bgp_own_as_kept(received);
 
 	return path_receipt(peer, afi, safi, &path, &answer);
 }
