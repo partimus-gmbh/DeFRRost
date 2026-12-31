@@ -397,6 +397,18 @@ static ifindex_t mac_pick(ifindex_t parent, const struct ethaddr *mac, ifindex_t
 	return up ?: had ? was : first;
 }
 
+ifindex_t zvown_dev(ifindex_t parent, const struct ethaddr *mac)
+{
+	struct zvown_link *l = mac_next(parent, mac, NULL);
+	const struct zvown *z;
+
+	/* what the step has counts between two alone */
+	if (!l || !mac_next(parent, mac, l))
+		return !l || l->surplus || l->waits ? 0 : l->ifindex;
+	z = zvown_find(parent);
+	return mac_pick(parent, mac, z ? mac_shown(z, mac) : 0);
+}
+
 /* What is wanted of the object, NONE: nothing is asked and nothing is known */
 static uint32_t obj_as(const struct vown_dev *d, enum vown_obj obj)
 {
@@ -2670,7 +2682,7 @@ static void elect_want(struct zvown *z, const struct zvown_want *w)
 			*darr_append(now->addrs[l]) = w->addrs[l][i];
 		now->want.leg[l].addrs = list_number(z, w->addrs[l]);
 		now->want.leg[l].bare = !darr_len(w->addrs[l]);
-		now->want.leg[l].ifindex = mac_pick(z->parent, mac, mac_shown(z, mac));
+		now->want.leg[l].ifindex = zvown_dev(z->parent, mac);
 	}
 }
 

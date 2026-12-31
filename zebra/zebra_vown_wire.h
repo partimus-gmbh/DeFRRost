@@ -93,6 +93,12 @@ extern unsigned int zvown_count(void);
 
 /* ---- the kernel ---- */
 
+/*
+ * The macvlan on the parent that has the MAC, 0: none. The kernel lets several with one MAC be
+ * there and one be up. Whoever asks which one counts gets it from here, a gateway without an
+ * election too. One that zebra is about to delete is none
+ */
+extern ifindex_t zvown_dev(ifindex_t parent, const struct ethaddr *mac);
 /* The device is as interface.c has it now, or it is gone */
 extern void zvown_link_told(ifindex_t ifindex);
 /* A link message, behind zvown_link_told(): what it says of the protodown */

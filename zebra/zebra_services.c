@@ -1005,18 +1005,15 @@ static bool zsvc_adv_state_is_mismatch(enum zsvc_adv_state state)
 static struct interface *zsvc_set_device(struct interface *svi, bool on_svi,
 					 const struct ethaddr *mac)
 {
-	struct zsvc_macvlan key, *m;
+	ifindex_t ifindex;
 
 	if (on_svi) {
 		if (svi->hw_addr_len != ETH_ALEN || memcmp(svi->hw_addr, mac->octet, ETH_ALEN))
 			return NULL;
 		return svi;
 	}
-	key = (struct zsvc_macvlan){ .link_ifindex = svi->ifindex, .mac = *mac };
-	m = darr_len(zsvc_macvlans) ? bsearch(&key, zsvc_macvlans, darr_len(zsvc_macvlans),
-					      sizeof(key), zsvc_macvlan_cmp)
-				    : NULL;
-	return m ? zsvc_if_lookup(m->ifindex) : NULL;
+	ifindex = zvown_dev(svi->ifindex, mac);
+	return ifindex ? zsvc_if_lookup(ifindex) : NULL;
 }
 
 static bool zsvc_if_up(struct interface *ifp)
