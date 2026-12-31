@@ -48,60 +48,32 @@ struct cond_adv_walk {
 	bool addpath_capable;
 };
 
-/* The routes of table (a table of bgp_family_tables_walk()) of the walk arg. */
+/* The walk arg announces dest, for one of its paths. rib_safi: that of the RIB of dest. */
+static bool bgp_conditional_adv_names(const struct cond_adv_walk *walk, struct bgp_dest *dest,
+				      safi_t rib_safi)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (bgp_check_selected(pi, walk->peer, walk->addpath_capable, walk->afi, rib_safi) &&
+		    bgp_advmap_permits(walk->chain, walk->afi, walk->safi, walk->peer, dest, pi))
+			return true;
+	return false;
+}
+
+/*
+ * The routes of table (a table of bgp_family_tables_walk()) of the walk arg. The
+ * announcement of every route applies the advertise-policy of a met condition and
+ * keeps the routes of an unmet one out.
+ */
 static bool bgp_conditional_adv_table(struct bgp_table *table, safi_t rib_safi, void *arg)
 {
 	struct cond_adv_walk *walk = arg;
-	struct peer *peer = walk->peer;
-	afi_t afi = walk->afi;
-	safi_t safi = walk->safi;
-	struct update_subgroup *subgrp = walk->subgrp;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-	const struct prefix *dest_p;
-	struct attr attr = { 0 };
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		dest_p = bgp_dest_get_prefix(dest);
-		assert(dest_p);
-
-		/* a labeled-unicast receiver has a prefix's record in one RIB */
-		if (safi == SAFI_LABELED_UNICAST &&
-		    bgp_lu_out_owner(peer->bgp, afi, dest_p) != rib_safi)
-			continue;
-
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!bgp_check_selected(pi, peer, walk->addpath_capable, afi, rib_safi) ||
-			    !bgp_advmap_permits(walk->chain, afi, safi, peer, dest, pi))
-				continue;
-
-			/*
-			 * The announcement of every route: it applies the
-			 * advertise-policy of a met condition and keeps the routes
-			 * of an unmet one out.
-			 */
-			if (subgroup_announce_check(dest, pi, subgrp, dest_p, &attr)) {
-				if (!bgp_adj_out_set_subgroup(dest, subgrp, &attr, pi))
-					bgp_attr_flush(&attr);
-				continue;
-			}
-			bgp_attr_flush(&attr);
-
-			/* If default originate is enabled for
-			 * the peer, do not send explicit
-			 * withdraw. This will prevent deletion
-			 * of default route advertised through
-			 * default originate.
-			 */
-			if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE) &&
-			    is_default_prefix(dest_p))
-				break;
-
-			bgp_adj_out_unset_subgroup(dest, subgrp,
-						   bgp_addpath_id_for_peer(peer, afi, safi,
-									   &pi->tx_addpath));
-		}
-	}
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+		if (bgp_conditional_adv_names(walk, dest, rib_safi))
+			subgroup_announce_dest(walk->subgrp, dest);
 	return false;
 }
 
