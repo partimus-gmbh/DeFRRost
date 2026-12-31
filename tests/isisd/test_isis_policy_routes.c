@@ -218,8 +218,7 @@ static void asked_cases(struct isis_area *area)
 			DEFAULT_ORIGINATE_ALWAYS, 0);
 	isis_redist_add(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 20);
 	isis_redist_delete(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 20);
-	check("the one of always follows it",
-	      routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
+	check("the one of always follows it", routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
 	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, 0);
 	/* what always announces is not from zebra and stays with the VRF */
 	stays = routes_in(isis->ext_info[0]);
