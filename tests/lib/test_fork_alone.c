@@ -137,6 +137,22 @@ static bool loop_goes_on(void)
 	return ok;
 }
 
+/* The second one of five says no, and the fourth one does not say anything. */
+static bool says_yes(unsigned int i)
+{
+	if (i == 3)
+		kill(getpid(), SIGKILL);
+	return i != 1;
+}
+
+static bool each_is_asked(unsigned int beside)
+{
+	bool right[5] = {};
+
+	each_in_a_child(5, beside, says_yes, right);
+	return right[0] && !right[1] && right[2] && !right[3] && right[4];
+}
+
 int main(void)
 {
 	pthread_t thread;
@@ -150,5 +166,8 @@ int main(void)
 	assert(!pthread_join(thread, NULL));
 	check("a thread that has ended: the child goes on", goes_on());
 	check("beside a busy event loop that stands: the child goes on", loop_goes_on());
+	check("five children, one behind the other", each_is_asked(1));
+	check("five children, two beside each other", each_is_asked(2));
+	check("five children, all at once", each_is_asked(9));
 	return failed;
 }

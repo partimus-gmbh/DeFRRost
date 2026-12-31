@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "frrevent.h"
@@ -112,6 +113,43 @@ static inline pid_t fork_beside(struct event_loop *loop, unsigned int waiting)
 		pthread_barrier_destroy(&stands);
 	}
 	return pid;
+}
+
+/*
+ * run(i) for each i below count, in a child of its own, so many beside each other. right[i]: it
+ * returned true. What a child prints is out when it has ended, in the order of the ends. The
+ * caller has no other children.
+ */
+static inline void each_in_a_child(unsigned int count, unsigned int beside,
+				   bool (*run)(unsigned int i), bool right[])
+{
+	pid_t *pids = calloc(count, sizeof(*pids)), pid;
+	unsigned int begun = 0, ended = 0;
+	int status;
+
+	assert(pids);
+	while (ended < count) {
+		if (begun < count && begun - ended < beside) {
+			fflush(NULL);
+			pid = fork_alone();
+			assert(pid >= 0);
+			if (!pid) {
+				status = run(begun) ? 0 : 1;
+				fflush(NULL);
+				_exit(status);
+			}
+			pids[begun++] = pid;
+			continue;
+		}
+		pid = wait(&status);
+		assert(pid > 0);
+		for (unsigned int i = 0; i < begun; i++)
+			if (pids[i] == pid) {
+				right[i] = WIFEXITED(status) && !WEXITSTATUS(status);
+				ended++;
+			}
+	}
+	free(pids);
 }
 
 #endif /* _FORK_ALONE_H */
