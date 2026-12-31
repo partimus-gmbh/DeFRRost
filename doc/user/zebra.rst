@@ -1463,11 +1463,18 @@ and the kernel table, imports that table: ``ipv4-unicast`` or
 ``ipv6-multicast`` into the MRIB. ``distance`` overrides the default
 distance of the imported routes. ``policy`` filters the routes that are
 imported, without it every route of the table is. The policy only decides:
-the commit refuses one that changes something. The routes are those that the
-default VRF has in the table. When it is the own table of another VRF too, the
-routes of that VRF are not imported. The
+the commit refuses one that changes something. The
 table is one of 1 to 251: the kernel reserves 252 to 255. ``distance`` is
 15 by default.
+
+An import takes the routes that the default VRF has in the table. While the
+table is the own table of another VRF, its routes are that VRF's and none is
+imported: the commit is taken, and ``zebra`` logs a warning with the table and
+the VRF, at the import and when a VRF comes later with an imported table. The
+copies that were there go with it, and come back when the VRF goes. To get routes
+from a VRF into the default one, let *bgpd* leak them
+(:ref:`bgp-vrf-route-leaking`), or configure a static route of the default VRF
+with a gateway in the other VRF (:ref:`static`).
 A commit that imports the main table ``zebra`` runs with (its start option
 ``-R``, the state leaf ``main-table`` of ``frr-router``) is refused. An
 import of it that ``zebra`` finds committed when it starts, made while it
