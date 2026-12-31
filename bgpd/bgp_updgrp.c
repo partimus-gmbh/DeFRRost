@@ -1224,6 +1224,8 @@ static void update_subgroup_remove_peer_internal(struct update_subgroup *subgrp,
 
 /*
  * update_subgroup_remove_peer
+ *
+ * The session or the family of the peer ends, and with it what it is owed.
  */
 void update_subgroup_remove_peer(struct update_subgroup *subgrp,
 				 struct peer_af *paf)
@@ -1231,6 +1233,7 @@ void update_subgroup_remove_peer(struct update_subgroup *subgrp,
 	if (!subgrp || !paf)
 		return;
 
+	bgp_announce_route_end(paf);
 	update_subgroup_remove_peer_internal(subgrp, paf);
 
 	if (update_subgroup_check_delete(subgrp))
@@ -1317,14 +1320,14 @@ static bool update_subgroup_ready_for_merge(struct update_subgroup *subgrp)
 		return false;
 
 	/*
-	 * Nor while one of its peers waits to ask for the table: something that
-	 * the announcements read has changed, and a subgroup of the same version
-	 * can have been told by it already. The table is walked for a difference
-	 * to the adj_out of the subgroup, so a peer that came with another one
-	 * would never be told.
+	 * Nor while one of its peers is owed the table and the subgroup is not
+	 * asked for it yet: something that the announcements read has changed,
+	 * and a subgroup of the same version can have been told by it already.
+	 * The table is walked for a difference to the adj_out of the subgroup, so
+	 * a peer that came with another one would never be told.
 	 */
 	SUBGRP_FOREACH_PEER (subgrp, paf)
-		if (event_is_scheduled(paf->t_announce_route))
+		if (paf->owed.what != BGP_OWED_NOTHING)
 			return false;
 
 	return true;
@@ -2103,20 +2106,20 @@ void update_group_refresh_default_originate_route_map(struct event *event)
  * Refreshes routes out to a peer_af immediately.
  *
  * If the combine parameter is true, then this function will try to
- * gather other peers in the subgroup for which a route announcement
- * is pending and efficiently announce routes to all of them.
+ * gather other peers in the subgroup that are owed the table too and
+ * efficiently announce routes to all of them, also to one that is held: it
+ * stays owed what it is owed, and asks for itself when it is no longer held.
  *
  * For now, the 'combine' option has an effect only if all peers in
- * the subgroup have a route announcement pending.
+ * the subgroup are owed the table.
  */
 void peer_af_announce_route(struct peer_af *paf, int combine)
 {
 	struct update_subgroup *subgrp;
 	struct peer_af *cur_paf;
 	int all_pending;
-	bool all_routes = paf->announce_all;
+	bool all_routes = bgp_announce_route_take(paf);
 
-	paf->announce_all = false;
 	subgrp = paf->subgroup;
 	all_pending = 0;
 
@@ -2136,7 +2139,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 			if (cur_paf == paf)
 				continue;
 
-			if (event_is_scheduled(cur_paf->t_announce_route))
+			if (cur_paf->owed.what != BGP_OWED_NOTHING)
 				continue;
 
 			all_pending = 0;
@@ -2166,14 +2169,13 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 	/*
 	 * We will announce routes the entire subgroup.
 	 *
-	 * First stop refresh timers on all the other peers.
+	 * It answers what all the other peers are owed, but for the held ones.
 	 */
 	SUBGRP_FOREACH_PEER (subgrp, cur_paf) {
 		if (cur_paf == paf)
 			continue;
 
-		all_routes |= cur_paf->announce_all;
-		bgp_stop_announce_route_timer(cur_paf);
+		all_routes |= bgp_announce_route_take(cur_paf);
 	}
 
 	if (bgp_debug_update(paf->peer, NULL, subgrp->update_group, 0))

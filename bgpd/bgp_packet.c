@@ -427,8 +427,7 @@ static bool bgp_updates_held(const struct peer *peer, afi_t afi, safi_t safi)
  */
 static bool bgp_routes_out(struct peer_af *paf)
 {
-	return !bgp_walk_owes(&PAF_SUBGRP(paf)->walk) &&
-	       !event_is_scheduled(paf->t_announce_route) &&
+	return !bgp_walk_owes(&PAF_SUBGRP(paf)->walk) && paf->owed.what == BGP_OWED_NOTHING &&
 	       paf->peer->afc_nego[paf->afi][paf->safi] && paf->peer->synctime &&
 	       advertise_list_is_empty(PAF_SUBGRP(paf));
 }
@@ -452,8 +451,7 @@ static bool bgp_eor_due(struct peer_af *paf)
 static bool bgp_eorr_due(const struct peer_af *paf)
 {
 	return CHECK_FLAG(paf->peer->af_sflags[paf->afi][paf->safi], PEER_STATUS_BORR_SEND) &&
-	       !event_is_scheduled(paf->t_announce_route) &&
-	       !bgp_walk_owes(&PAF_SUBGRP(paf)->walk);
+	       paf->owed.what == BGP_OWED_NOTHING && !bgp_walk_owes(&PAF_SUBGRP(paf)->walk);
 }
 
 /* Whether the lease of the EVPN ports has still to hear that the first routes are out. */

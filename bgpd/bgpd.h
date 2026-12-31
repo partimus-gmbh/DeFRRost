@@ -1549,12 +1549,10 @@ struct peer_af {
 
 	struct bpacket *next_pkt_to_send;
 
-	/*
-	 * Trigger timer for bgp_announce_route().
-	 */
+	/* what was asked for with bgp_announce_route(), until the subgroup is asked for it */
+	struct bgp_owed owed;
+	/* when the subgroup is asked. That it does not run says nothing about owed. */
 	struct event *t_announce_route;
-	/* its announcement repeats also what is as it was sent */
-	bool announce_all;
 
 	/* Long-lived Graceful Restart "Long-lived Stale Time" timer */
 	struct event *t_llgr_stale;

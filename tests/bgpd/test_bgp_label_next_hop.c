@@ -416,7 +416,7 @@ static unsigned int address_faults(const struct test_case *c, struct bgp *bgp, s
 			faults++;
 			printf("   step %zu: %s\n", i, asked ? "asked" : "not asked");
 		}
-		event_cancel(&paf->t_announce_route);
+		bgp_announce_route_end(paf);
 		/* what the walk of the table does */
 		if (asked)
 			subgroup_announce_check(path->net, path, paf->subgroup, p, &attr);

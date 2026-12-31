@@ -287,7 +287,7 @@ struct update_subgroup {
 /*
  * What is announced goes out also where it repeats what was sent. Only inside a
  * piece of a walk that was asked for that (bgp_walk.force): who asks is noted at
- * the neighbor (peer_af->announce_all), which can leave the subgroup before.
+ * the neighbor (peer_af->owed), which can leave the subgroup before.
  */
 #define SUBGRP_STATUS_FORCE_UPDATES (1 << 1)
 
@@ -601,10 +601,8 @@ static inline void update_group_remove_peer_afs(struct peer *peer)
 
 	for (afidx = BGP_AF_START; afidx < BGP_AF_MAX; afidx++) {
 		paf = peer->peer_af_array[afidx];
-		if (paf != NULL) {
-			bgp_stop_announce_route_timer(paf);
+		if (paf != NULL)
 			update_subgroup_remove_peer(PAF_SUBGRP(paf), paf);
-		}
 	}
 }
 

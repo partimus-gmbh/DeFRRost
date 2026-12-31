@@ -959,6 +959,10 @@ static struct pairs {
 	struct peer_af *pafs[2];
 	/* what the two neighbors have */
 	struct pair has[2][PAIR_ROUTES];
+	/* the first one was owed the table since the reads of its stored routes began */
+	bool waits;
+	/* and EoRR came before they ended */
+	bool early;
 	bool is_own;
 	bool second_writes_first;
 } pair_families[] = {
@@ -1093,10 +1097,12 @@ static void pairs_read(struct pairs *pairs, size_t neighbor)
 			pairs_update_read(pairs, has, s);
 		/* EoRR: what did not come again goes (RFC 7313, section 4) */
 		if (type == BGP_MSG_ROUTE_REFRESH &&
-		    stream_getc_from(s, BGP_HEADER_SIZE + 2) == BGP_ROUTE_REFRESH_EORR)
+		    stream_getc_from(s, BGP_HEADER_SIZE + 2) == BGP_ROUTE_REFRESH_EORR) {
 			for (size_t route = 0; route < PAIR_ROUTES; route++)
 				if (has[route].stale)
 					has[route] = (struct pair){};
+			pairs->early |= pairs->waits;
+		}
 		stream_free(s);
 	}
 }
@@ -1167,6 +1173,8 @@ static bool pair_event_comes(struct pairs *pairs, enum pair_event event)
 	struct peer *first = neighbors[0].peer, *second = neighbors[1].peer;
 	struct bgp_table *rib = bgp->rib[pairs->afi][bgp_rib_safi(pairs->safi)];
 
+	pairs->waits |= event_is_scheduled(rib->soft_reconfig_thread) &&
+			pairs->pafs[0]->owed.what != BGP_OWED_NOTHING;
 	switch (event) {
 	case ADDRESS:
 		address_turns(pairs);
@@ -1195,7 +1203,7 @@ static bool pair_event_comes(struct pairs *pairs, enum pair_event event)
 				     bgp_dest_selected(pairs->dests[NAMED]));
 		return true;
 	case SESSION:
-		bgp_stop_announce_route_timer(pairs->pafs[1]);
+		bgp_announce_route_end(pairs->pafs[1]);
 		update_group_remove_peer_afs(second);
 		pairs_written(pairs, 1);
 		memset(pairs->has[1], 0, sizeof(pairs->has[1]));
@@ -1214,6 +1222,7 @@ static bool pair_event_comes(struct pairs *pairs, enum pair_event event)
 	case REPLAY_ENDS:
 		if (!event_is_scheduled(rib->soft_reconfig_thread))
 			return false;
+		pairs->waits = false;
 		while (time_comes(&rib->soft_reconfig_thread))
 			;
 		return true;
@@ -1228,7 +1237,7 @@ static unsigned int faults_said;
 /* All that waits is done. What the neighbors have by then is what they are due. */
 static bool pairs_right(struct pairs *pairs)
 {
-	bool ok = true, any;
+	bool ok, any;
 
 	do {
 		any = false;
@@ -1236,6 +1245,10 @@ static bool pairs_right(struct pairs *pairs)
 			any |= pair_event_comes(pairs, event);
 		any |= pair_event_comes(pairs, REPLAY_ENDS);
 	} while (any);
+	ok = !pairs->early;
+	if (pairs->early && faults_said++ < 5)
+		printf("  %s, EoRR came before the stored routes were read\n", pairs->name);
+	pairs->early = false;
 	for (size_t i = 0; i < array_size(pairs->has); i++)
 		for (size_t route = 0; route < PAIR_ROUTES; route++) {
 			const struct pair *has = &pairs->has[i][route];
@@ -1405,7 +1418,7 @@ static bool pairs_of_family(struct pairs *pairs, struct peer *from)
 	for (size_t i = 0; i < array_size(pairs->pafs); i++) {
 		struct peer *peer = neighbors[i].peer;
 
-		bgp_stop_announce_route_timer(pairs->pafs[i]);
+		bgp_announce_route_end(pairs->pafs[i]);
 		update_group_remove_peer_afs(peer);
 		pairs_read(pairs, i);
 		bgp_rmap_bind(&peer->filter[pairs->afi][pairs->safi].map[RMAP_OUT], NULL);

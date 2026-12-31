@@ -1265,7 +1265,6 @@ int peer_af_delete(struct peer *peer, afi_t afi, safi_t safi)
 	bgp = peer->bgp;
 	peer_af_in_replays_end(peer, afi, safi);
 
-	bgp_stop_announce_route_timer(af);
 	event_cancel(&af->t_llgr_stale);
 
 	if (PAF_SUBGRP(af)) {

@@ -267,7 +267,7 @@ static void begin(size_t count, bool met)
 		struct peer *peer = neighbors[i].peer;
 
 		update_group_remove_peer_afs(peer);
-		bgp_stop_announce_route_timer(neighbors[i].paf);
+		bgp_announce_route_end(neighbors[i].paf);
 		SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SEND_COMMUNITY);
 		peer->advmap_config_change[AFI_IP][SAFI_UNICAST] = false;
 		/* as for a session that is up: its routes wait for no End-of-RIB */

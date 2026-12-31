@@ -7725,15 +7725,6 @@ void bgp_default_originate_unconfig(struct peer *peer, afi_t afi, safi_t safi)
 
 
 /*
- * bgp_stop_announce_route_timer
- */
-void bgp_stop_announce_route_timer(struct peer_af *paf)
-{
-	paf->announce_all = false;
-	event_cancel(&paf->t_announce_route);
-}
-
-/*
  * bgp_announce_route_timer_expired
  *
  * Callback that is invoked when the route announcement timer for a
@@ -7747,11 +7738,10 @@ static void bgp_announce_route_timer_expired(struct event *t)
 	paf = EVENT_ARG(t);
 	peer = paf->peer;
 
-	if (!peer_established(peer->connection))
+	if (!peer_established(peer->connection) || !peer->afc_nego[paf->afi][paf->safi]) {
+		bgp_announce_route_end(paf);
 		return;
-
-	if (!peer->afc_nego[paf->afi][paf->safi])
-		return;
+	}
 
 	peer_af_announce_route(paf, 1);
 	/* End-of-RIB can have waited for this (bgp_eor_due()) */
@@ -7760,6 +7750,55 @@ static void bgp_announce_route_timer_expired(struct event *t)
 
 	/* Notify BGP conditional advertisement scanner percess */
 	peer->advmap_config_change[paf->afi][paf->safi] = true;
+}
+
+/* What paf is owed, and the timer that says when its subgroup is asked for it. */
+static void announce_route_step(struct peer_af *paf, enum bgp_owed_event event)
+{
+	unsigned int todo = bgp_owed_step(&paf->owed, event);
+
+	/*
+	 * The timer staggers the announcement: it can be combined for several
+	 * peers, and it does not happen in the vty context.
+	 */
+	if (CHECK_FLAG(todo, BGP_OWED_DO_TIMER_START))
+		event_add_timer_msec(bm->master, bgp_announce_route_timer_expired, paf,
+				     PAF_SUBGRP(paf)->peer_count == 1
+					     ? BGP_ANNOUNCE_ROUTE_SHORT_DELAY_MS
+					     : BGP_ANNOUNCE_ROUTE_DELAY_MS,
+				     &paf->t_announce_route);
+	if (CHECK_FLAG(todo, BGP_OWED_DO_TIMER_STOP))
+		event_cancel(&paf->t_announce_route);
+}
+
+/*
+ * The stored routes of the peer in the family are read again, or not any more. What paf
+ * is owed by the first and what is asked for meanwhile waits for the second.
+ */
+static void announce_route_hold(struct peer *peer, afi_t afi, safi_t safi, bool held)
+{
+	struct peer_af *paf = peer_af_find(peer, afi, safi);
+
+	if (paf)
+		announce_route_step(paf, held ? BGP_OWED_HOLD : BGP_OWED_RELEASE);
+}
+
+/*
+ * The subgroup of paf is asked for the table by the caller, which answers what paf is
+ * owed, unless it is held. Returns whether what is as it was sent goes out too.
+ */
+bool bgp_announce_route_take(struct peer_af *paf)
+{
+	const bool force = !paf->owed.held && paf->owed.what == BGP_OWED_TABLE_FORCE;
+
+	announce_route_step(paf, BGP_OWED_TAKE);
+	return force;
+}
+
+/* The session or the family of paf ends, and with it what it is owed. */
+void bgp_announce_route_end(struct peer_af *paf)
+{
+	announce_route_step(paf, BGP_OWED_END);
 }
 
 /*
@@ -7772,38 +7811,12 @@ static void bgp_announce_route_timer_expired(struct event *t)
  */
 void bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force)
 {
-	struct peer_af *paf;
-	struct update_subgroup *subgrp;
+	struct peer_af *paf = peer_af_find(peer, afi, safi);
 
-	paf = peer_af_find(peer, afi, safi);
-	if (!paf)
+	/* without a subgroup the family is not negotiated */
+	if (!paf || !PAF_SUBGRP(paf))
 		return;
-	subgrp = PAF_SUBGRP(paf);
-
-	/*
-	 * Ignore if subgroup doesn't exist (implies AF is not negotiated)
-	 * or a refresh has already been triggered.
-	 */
-	if (!subgrp)
-		return;
-
-	if (force)
-		paf->announce_all = true;
-
-	if (event_is_scheduled(paf->t_announce_route))
-		return;
-
-	/*
-	 * Start a timer to stagger/delay the announce. This serves
-	 * two purposes - announcement can potentially be combined for
-	 * multiple peers and the announcement doesn't happen in the
-	 * vty context.
-	 */
-	event_add_timer_msec(bm->master, bgp_announce_route_timer_expired, paf,
-			     (subgrp->peer_count == 1)
-				     ? BGP_ANNOUNCE_ROUTE_SHORT_DELAY_MS
-				     : BGP_ANNOUNCE_ROUTE_DELAY_MS,
-			     &paf->t_announce_route);
+	announce_route_step(paf, force ? BGP_OWED_ASK_FORCE : BGP_OWED_ASK);
 }
 
 /*
@@ -7967,6 +7980,7 @@ static void bgp_soft_reconfig_table_task(struct event *event)
 		safi_t rx_safi = bgp_peer_rx_safi(peer, table->afi, table->safi);
 
 		listnode_delete(table->soft_reconfig_peers, peer);
+		announce_route_hold(peer, table->afi, rx_safi, false);
 		bgp_announce_route(peer, table->afi, rx_safi, false);
 		soft_reconfig_ended(peer, table->afi, rx_safi);
 	}
@@ -8007,6 +8021,7 @@ void bgp_soft_reconfig_table_task_cancel(const struct bgp *bgp,
 			if (peer && peer != npeer)
 				continue;
 			listnode_delete(ntable->soft_reconfig_peers, npeer);
+			announce_route_hold(npeer, afi, bgp_peer_rx_safi(npeer, afi, safi), false);
 		}
 
 		if (!ntable->soft_reconfig_peers
@@ -8028,7 +8043,6 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 	struct bgp_table *table;
 	struct listnode *node, *nnode;
 	struct peer *npeer;
-	struct peer_af *paf;
 
 	/*
 	 * Nothing of a disabled address family is held and nothing is taken:
@@ -8073,22 +8087,11 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 			event_add_event(bm->master,
 					bgp_soft_reconfig_table_task, table, 0,
 					&table->soft_reconfig_thread);
-		/* Cancel bgp_announce_route_timer_expired threads.
-		 * bgp_announce_route_timer_expired threads have been scheduled
-		 * to announce routes as soon as the soft_reconfigure process
-		 * finishes.
-		 * In this case, soft_reconfigure is also scheduled by using
-		 * a thread but is planned after the
-		 * bgp_announce_route_timer_expired threads. It means that,
-		 * without cancelling the threads, the route announcement task
-		 * would run before the soft reconfiguration one. That would
-		 * useless and would block vtysh during several seconds. Route
-		 * announcements are rescheduled as soon as the soft_reconfigure
-		 * process finishes.
+		/*
+		 * An announcement that is due waits for the end of the task:
+		 * the routes that it would walk now are about to change.
 		 */
-		paf = peer_af_find(peer, afi, safi);
-		if (paf)
-			bgp_stop_announce_route_timer(paf);
+		announce_route_hold(peer, afi, safi, true);
 	} else
 		for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][safi]); table;
 		     table = bgp_rd_next(&rd_it)) {

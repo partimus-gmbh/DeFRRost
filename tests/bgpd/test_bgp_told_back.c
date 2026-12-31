@@ -89,13 +89,17 @@ static bool has(size_t neighbor, size_t route)
 	return false;
 }
 
-/* The timer that the change of a setting starts, at its end. */
+/*
+ * What the change of a setting makes the neighbor owed, at its time. The stored routes are
+ * not read again here: the end of that asks for the table in any case.
+ */
 static bool announced_again(size_t neighbor)
 {
 	struct peer_af *paf = paf_of(neighbor);
-	bool due = event_is_scheduled(paf->t_announce_route);
+	bool due = paf->owed.what != BGP_OWED_NOTHING;
 
-	event_cancel(&paf->t_announce_route);
+	bgp_soft_reconfig_table_task_cancel(bgp, NULL, peers[neighbor]);
+	bgp_announce_route_end(paf);
 	if (due)
 		subgroup_announce_route(PAF_SUBGRP(paf), false);
 	walks_end();
@@ -219,7 +223,7 @@ static bool alone(enum reason reason)
 
 	for (size_t i = 0; i < 2; i++) {
 		setting_write(i, &settings[0]);
-		event_cancel(&paf_of(i)->t_announce_route);
+		bgp_announce_route_end(paf_of(i));
 		reason_write(peers[i], reason, false);
 	}
 	ok = groups_match();
