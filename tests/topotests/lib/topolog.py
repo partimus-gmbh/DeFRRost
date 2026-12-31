@@ -69,12 +69,32 @@ def get_test_logdir(nodeid=None, module=False):
     return path if module else os.path.join(path, testname)
 
 
+# The output of one command can be hundreds of kilobytes, asked for again and
+# again by a case that waits. A longer text than this is whole in one log only.
+LONG_TEXT = 16384
+LONG_TEXT_HEAD = 1024
+
+
+class OwnLogHandler(logging.FileHandler):
+    """The log of one router. It is the first handler that gets a record of the
+    router's logger: it writes the text whole, and leaves the logs of all
+    routers (exec.log, the log of the xdist worker, what pytest captures) the
+    head of a long text and the place of the rest."""
+
+    def emit(self, record):
+        super().emit(record)
+        text = record.getMessage()
+        if len(text) > LONG_TEXT:
+            record.msg = "%s ... (%d characters, the whole text is in %s)"
+            record.args = (text[:LONG_TEXT_HEAD], len(text), self.baseFilename)
+
+
 def set_handler(lg, target=None):
     if target is None:
         h = logging.NullHandler()
     else:
         if isinstance(target, str):
-            h = logging.FileHandler(filename=target, mode="w")
+            h = OwnLogHandler(filename=target, mode="w")
         else:
             h = logging.StreamHandler(stream=target)
         h.setFormatter(logging.Formatter(fmt=FORMAT))

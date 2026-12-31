@@ -493,6 +493,8 @@ make_job_iso() {
 		for v in TOPOTEST_CLEAN TOPOTEST_VERBOSE TOPOTEST_DOC TOPOTEST_SANITIZER; do
 			printf 'export %s=%q\n' "$v" "${!v:-}"
 		done
+		# the guest's /tmp is in memory, the build cache on its disk
+		echo 'export TOPOTEST_RUNDIR_DISK=/root/persist/.topotest-rundir'
 		printf 'set --'
 		printf ' %q' "$@"
 		printf '\n'
