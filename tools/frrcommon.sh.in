@@ -697,6 +697,37 @@ zebra_has_ended() {
 	evpn_ports_end || return 3
 }
 
+# In front of a stop of all: zebra gives its Ethernet segments up while all daemons run, so bgpd
+# tells the other nodes as on any day, and they take over at once. There is a file while zebra has
+# to be asked, it names the zebra that knows the signal, and it goes when bgpd is told of all
+# (zebra/zebra_evpn_mh_leave.h). The last word of bgpd is out more than 1 s behind that. So the
+# wait ends 1.5 s behind the end of the file, but not before 2 s behind the request, and 3 s behind
+# the request in any case. A zebra that is stopped alone is not asked: bgpd goes on, and so do its
+# ports.
+evpn_segments_leave() {
+	local file="$V_PATH/evpn-served" pid began fail now asked until told=
+	[ -f "$file" ] && is_user_root && daemon_of "$V_PATH/zebra.pid" || return 0
+	[ "$(cat "$file" 2> /dev/null)" = "# process $pid $began" ] || return 0
+	asked="$(uptime_now)" && proc_signal USR2 "$pid" "$began" || return 0
+	until=$((asked + 300))
+	while now="$(uptime_now)" && [ "$now" -lt $until ]; do
+		if [ -z "$told" ] && [ ! -e "$file" ]; then
+			told=$((now - asked))
+			until=$((now + 150))
+			[ $until -ge $((asked + 200)) ] || until=$((asked + 200))
+			[ $until -le $((asked + 300)) ] || until=$((asked + 300))
+		fi
+		# it has died, and tells nobody any more
+		[ -n "$told" ] || ! proc_ended "$pid" "$began" || return 0
+		sleep .05
+	done
+	if [ -n "$told" ]; then
+		log_success_msg "zebra has given its Ethernet segments up in ${told}0 ms"
+	else
+		log_warning_msg "zebra did not give its Ethernet segments up in 3 s, the stop goes on"
+	fi
+}
+
 # In front of a stop of all. Another node opens its port 3 s behind the end of the sessions of
 # bgpd, and zebra closes the ports of its single-active Ethernet segments when it ends. Where it
 # will not do that the script does it, before any other daemon gets its signal: zebra is dead,
@@ -907,6 +938,7 @@ all_stop() {
 		reversed="$dmninst $reversed"
 	done
 
+	evpn_segments_leave
 	zebra_first
 	for dmninst in $reversed; do
 		case "$dmninst" in
