@@ -336,6 +336,11 @@ writes a warning into its log, for a subnet it writes none. The changes of the
 policy reach these routes as well: an ``action evpn gateway-ip``,
 which did nothing before, reaches every route it accepts.
 
+A route reflector passes a route of a client on to every peer also where one of
+the two has labeled unicast and the other one unicast, see
+:ref:`bgp-route-reflector`.  Before, such a route was not reflected to a peer that
+is no client itself: these peers get more routes.
+
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``frr-convert`` (:ref:`frr-convert`), which writes it without the line: no
 daemon knows the line, and for an unknown line ``vtysh`` hands *mgmtd* nothing

@@ -2731,7 +2731,7 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 	int transparent;
 	int ibgp_to_ibgp;
 	afi_t afi;
-	safi_t safi;
+	safi_t safi, from_safi;
 	int samepeer_safe = 0; /* for synthetic mplsvpns routes */
 	int nh_family;
 	bool nh_reset = false;
@@ -2751,6 +2751,8 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 		onlypeer = SUBGRP_PFIRST(subgrp)->peer;
 
 	from = pi->peer;
+	/* the family that from has in the RIB, safi is that of the receiver */
+	from_safi = bgp_peer_rx_safi(from, afi, bgp_rib_safi(safi));
 	filter = &peer->filter[afi][safi];
 	bgp = SUBGRP_INST(subgrp);
 	piattr = (bgp_path_info_mpath_count(pi->net) > 1 && bgp_path_is_selected(pi))
@@ -2842,8 +2844,8 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 	}
 
 	/* Transparency check. */
-	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_RSERVER_CLIENT)
-	    && CHECK_FLAG(from->af_flags[afi][safi], PEER_FLAG_RSERVER_CLIENT))
+	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_RSERVER_CLIENT) &&
+	    CHECK_FLAG(from->af_flags[afi][from_safi], PEER_FLAG_RSERVER_CLIENT))
 		transparent = 1;
 	else
 		transparent = 0;
@@ -2956,8 +2958,7 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 	/* IBGP reflection check. */
 	if (ibgp_to_ibgp && !samepeer_safe) {
 		/* A route from a Client peer. */
-		if (CHECK_FLAG(from->af_flags[afi][safi],
-			       PEER_FLAG_REFLECTOR_CLIENT)) {
+		if (CHECK_FLAG(from->af_flags[afi][from_safi], PEER_FLAG_REFLECTOR_CLIENT)) {
 			/* Reflect to all the Non-Client peers and also to the
 			   Client peers other than the originator.  Originator
 			   check
@@ -3058,7 +3059,7 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 			if (IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_local))
 				global_and_ll = true;
 		} else if (!ibgp_to_ibgp && !transparent &&
-			   !CHECK_FLAG(from->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT) &&
+			   !CHECK_FLAG(from->af_flags[afi][from_safi], PEER_FLAG_REFLECTOR_CLIENT) &&
 			   bgp_nexthop_has_link_local(&peer->nexthop) &&
 			   (from == bgp->peer_self || peer->sort == BGP_PEER_EBGP)) {
 			/* If an implementation intends to send a single link-local forwarding

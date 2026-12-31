@@ -5075,6 +5075,11 @@ unscalable. Introducing route reflectors removes the need for the full-mesh.
 When route reflectors are configured, these will reflect the routes announced
 by the peers configured as clients.
 
+Whether a peer is a client is set in the address family that the peer has. The
+routes of IPv4 or IPv6 unicast go to peers of labeled unicast too, and the other
+way round: a route is then reflected as one of a client where its sender is a
+client in its own family.
+
 To avoid single points of failure, multiple route reflectors can be configured.
 
 A cluster is a collection of route reflectors and their clients, and is used
