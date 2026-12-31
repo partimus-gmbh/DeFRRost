@@ -272,6 +272,18 @@ static struct own_as_path stored_path(const struct bgp_path_info *received)
 	};
 }
 
+struct aspath *bgp_own_as_path_behind(const struct bgp_path_info *path)
+{
+	struct aspath *aspath = path->attr->aspath;
+
+	if (stored_path(path).prepended)
+		return path_behind_first(aspath);
+	/* that of a stored attribute is interned: one more has it */
+	if (aspath)
+		aspath->refcnt++;
+	return aspath;
+}
+
 static enum own_as_receipt route_receipt(struct peer *peer, afi_t afi, safi_t safi,
 					 struct bgp_dest *dest, struct attr *attr, bool prepended,
 					 struct bgp_labels *labels)

@@ -191,6 +191,11 @@ extern void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *p
  * local-as that is not the AS of the instance.
  */
 extern bool bgp_own_as_prepend(const struct peer *peer, struct attr *attr);
+/*
+ * The AS path of path without the AS that receipt has put in front of it, NULL:
+ * it has none. The caller's to unintern.
+ */
+extern struct aspath *bgp_own_as_path_behind(const struct bgp_path_info *path);
 
 /* Whose imports of a stored path a changed setting concerns */
 enum own_as_ask {

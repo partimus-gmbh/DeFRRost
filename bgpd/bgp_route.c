@@ -13305,6 +13305,18 @@ static void route_vty_out_detail_remote_sid(struct vty *vty, const struct prefix
 		srv6_service->transposition_offset);
 }
 
+/* As the import policy asks: the verifying router is no part of the path. */
+static enum aspa_states path_aspa_state(const struct bgp_path_info *pi, int direction)
+{
+	struct aspath *aspath = bgp_own_as_path_behind(pi);
+	struct attr attr = { .aspath = aspath };
+	enum aspa_states state = bgp_path_aspa_state(pi->peer, &attr, direction);
+
+	if (aspath)
+		aspath_unintern(&aspath);
+	return state;
+}
+
 void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 			  const struct prefix *p, struct bgp_path_info *path, afi_t afi,
 			  safi_t safi, enum rpki_states rpki_curr_state, json_object *json_paths,
@@ -14086,8 +14098,8 @@ skip_nexthop:
 
 	enum aspa_states aspa_up, aspa_down;
 
-	aspa_up = hook_call(bgp_aspa_path_status, path->peer, path->attr, BGP_ASPA_UPSTREAM);
-	aspa_down = hook_call(bgp_aspa_path_status, path->peer, path->attr, BGP_ASPA_DOWNSTREAM);
+	aspa_up = path_aspa_state(path, BGP_ASPA_UPSTREAM);
+	aspa_down = path_aspa_state(path, BGP_ASPA_DOWNSTREAM);
 
 	if (aspa_up != ASPA_NOT_BEING_USED || aspa_down != ASPA_NOT_BEING_USED) {
 		if (json_paths) {
@@ -14886,8 +14898,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				struct bgp_aspa_show_filter *aspa_filter = output_arg;
 				enum aspa_states aspa_curr_state;
 
-				aspa_curr_state = hook_call(bgp_aspa_path_status, pi->peer,
-							    pi->attr, aspa_filter->direction);
+				aspa_curr_state = path_aspa_state(pi, aspa_filter->direction);
 
 				if (aspa_curr_state != aspa_filter->state)
 					continue;
