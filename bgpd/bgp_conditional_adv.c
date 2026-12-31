@@ -132,7 +132,6 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi, safi_t safi
 
 	walk.addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 
-	SET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 	bgp_family_tables_walk(peer->bgp, afi, safi, bgp_conditional_adv_table, &walk);
 }
 

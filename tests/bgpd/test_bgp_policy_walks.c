@@ -847,13 +847,13 @@ int main(void)
 			  "a route redistributed, the policy sets a color and rejects");
 	aggregate_case();
 
-	subgroup_announce_route(subgroup());
+	subgroup_announce_route(subgroup(), false);
 	default_case(false, ACCEPTS, "a default route by the table, the policy accepts");
 	default_case(false, LATER_REJECT, "a default route by the table, the policy rejects");
 	default_case(true, ACCEPTS, "a default route without a condition, the policy accepts");
 	default_case(true, LATER_REJECT, "a default route without a condition, the policy rejects");
 
-	subgroup_announce_route(subgroup());
+	subgroup_announce_route(subgroup(), false);
 	show_advertised_case();
 	show_filtered_case("json", "a refused route is shown as it came, in short");
 	table_map_case(ACCEPTS, "a route installed through a policy that accepts");

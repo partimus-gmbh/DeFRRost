@@ -7722,9 +7722,7 @@ void bgp_default_originate_unconfig(struct peer *peer, afi_t afi, safi_t safi)
  */
 void bgp_stop_announce_route_timer(struct peer_af *paf)
 {
-	if (!event_is_scheduled(paf->t_announce_route))
-		return;
-
+	paf->announce_all = false;
 	event_cancel(&paf->t_announce_route);
 }
 
@@ -7783,7 +7781,7 @@ void bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force)
 		return;
 
 	if (force)
-		SET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+		paf->announce_all = true;
 
 	if (event_is_scheduled(paf->t_announce_route))
 		return;

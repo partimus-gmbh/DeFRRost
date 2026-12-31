@@ -1063,8 +1063,6 @@ void update_subgroup_inherit_info(struct update_subgroup *to,
 	if (!to || !from)
 		return;
 
-	to->sflags = from->sflags;
-
 	/*
 	 * Copy default_originate_attr - this is the sentinel that tracks
 	 * whether the synthesized default has been sent.  Needs to be
@@ -1579,7 +1577,6 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 static void update_subgroup_take_announcements(struct update_subgroup *dest,
 					       struct update_subgroup *source)
 {
-	bool forced = CHECK_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 	struct bgp_adj_out *aout;
 
 	SET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
@@ -1588,7 +1585,7 @@ static void update_subgroup_take_announcements(struct update_subgroup *dest,
 			subgroup_process_announce_selected(dest, aout->adv->pathi, aout->dest,
 							   SUBGRP_AFI(dest), SUBGRP_SAFI(dest),
 							   aout->addpath_tx_id);
-	COND_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES, forced);
+	UNSET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 
 	if (event_is_scheduled(source->t_coalesce))
 		subgroup_announce_all(dest);
@@ -2042,7 +2039,9 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 	struct update_subgroup *subgrp;
 	struct peer_af *cur_paf;
 	int all_pending;
+	bool all_routes = paf->announce_all;
 
+	paf->announce_all = false;
 	subgrp = paf->subgroup;
 	all_pending = 0;
 
@@ -2085,7 +2084,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 		frrtrace(3, frr_bgp, upd_peer_af_announce_route, subgrp->update_group->id,
 			 subgrp->id, paf->peer->host);
 
-		subgroup_announce_route(paf->subgroup);
+		subgroup_announce_route(paf->subgroup, all_routes);
 		return;
 	}
 
@@ -2098,6 +2097,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 		if (cur_paf == paf)
 			continue;
 
+		all_routes |= cur_paf->announce_all;
 		bgp_stop_announce_route_timer(cur_paf);
 	}
 
@@ -2108,7 +2108,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 	frrtrace(4, frr_bgp, upd_peer_af_announce_route_combined, subgrp->update_group->id,
 		 subgrp->id, paf->peer->host, subgrp->peer_count);
 
-	subgroup_announce_route(subgrp);
+	subgroup_announce_route(subgrp, all_routes);
 
 	SUBGRP_INCR_STAT_BY(subgrp, peer_refreshes_combined,
 			    subgrp->peer_count - 1);

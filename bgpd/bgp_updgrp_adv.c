@@ -454,7 +454,7 @@ static void subgroup_coalesce_timer(struct event *event)
 
 	subgrp->v_coalesce = 0;
 	bgp = SUBGRP_INST(subgrp);
-	subgroup_announce_route(subgrp);
+	subgroup_announce_route(subgrp, false);
 	safi = SUBGRP_SAFI(subgrp);
 
 	/* While the announce_route() may kick off the route advertisement timer
@@ -665,7 +665,7 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 	as_queued = adj->adv && adj->adv->baa && attr_new == adj->adv->baa->attr &&
 		    bgp_labels_cmp(labels_cmp, adj->adv->labels);
 
-	/* The refresh walk clears FORCE_UPDATES before its replies are packed.
+	/* FORCE_UPDATES ends with the refresh walk, before its replies are packed.
 	 * Until EoRR, the last packed attributes may still predate BoRR. Replace
 	 * a queued withdraw or different update even when returning to those
 	 * attributes. Refresh state belongs to live peers, not the group config.
@@ -981,12 +981,12 @@ void subgroup_announce_table(struct update_subgroup *subgrp)
 /*
  * subgroup_announce_route
  *
- * Refresh all routes out to a subgroup.
+ * Refresh all routes out to a subgroup: what changed, or with all_routes also
+ * what is as it was sent.
  */
-void subgroup_announce_route(struct update_subgroup *subgrp)
+void subgroup_announce_route(struct update_subgroup *subgrp, bool all_routes)
 {
 	struct peer *onlypeer;
-	bool force_update;
 
 	if (update_subgroup_needs_refresh(subgrp)) {
 		update_subgroup_set_needs_refresh(subgrp, 0);
@@ -1002,12 +1002,9 @@ void subgroup_announce_route(struct update_subgroup *subgrp)
 				   PEER_STATUS_ORF_WAIT_REFRESH))
 		return;
 
-	force_update = !!CHECK_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
-
+	COND_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES, all_routes);
 	subgroup_announce_table(subgrp);
-
-	if (force_update)
-		UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 }
 
 /*
@@ -1462,7 +1459,7 @@ void subgroup_announce_all(struct update_subgroup *subgrp)
 
 		frrtrace(2, frr_bgp, upd_announce_all_routes, subgrp->update_group->id, subgrp->id);
 
-		subgroup_announce_route(subgrp);
+		subgroup_announce_route(subgrp, false);
 		return;
 	}
 
