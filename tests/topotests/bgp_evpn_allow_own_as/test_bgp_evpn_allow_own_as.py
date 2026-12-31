@@ -314,8 +314,9 @@ def test_only_consecutive(routes):
 
 @FAMILIES
 def test_route_map_beside_it(routes):
-    """The route-map is asked on receipt alone: a tenant takes the number as it
-    stands, and nothing for origin."""
+    """What the policy said of a route on receipt holds for the tenants too: they take a
+    route that it accepts as the setting says, also with origin, and of one that it
+    rejects none that has their AS."""
     allow(1, gate="NONE")
     expect_received([routes.CLEAN, routes.GREENS], [routes.ORIGIN])
     expect_tenant("BLUE", routes, [routes.CLEAN], [routes.ORIGIN])
@@ -323,8 +324,11 @@ def test_route_map_beside_it(routes):
     expect_received([routes.CLEAN, routes.ORIGIN], [routes.TWICE])
     expect_tenant("BLUE", routes, [routes.CLEAN, routes.ORIGIN])
     allow("origin", gate="ALL")
-    expect_received([routes.CLEAN, routes.GREENS, routes.ORIGIN])
+    expect_received([routes.CLEAN, routes.GREENS, routes.ORIGIN], [routes.TRANSIT])
     expect_tenant("GREEN", routes, [routes.CLEAN, routes.ORIGIN], [routes.GREENS])
+    expect_tenant("BLUE", routes, [routes.CLEAN, routes.GREENS, routes.ORIGIN])
+    allow("origin", gate="NONE")
+    expect_received([routes.CLEAN, routes.GREENS], [routes.ORIGIN])
     expect_tenant("BLUE", routes, [routes.CLEAN, routes.GREENS], [routes.ORIGIN])
 
 
