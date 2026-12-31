@@ -14,6 +14,8 @@ for what in (
     "up to 400 ranges by chance",
     "the numbers that the registries set apart",
     "a set without members",
+    "a set that is held by several",
+    "two sets with the same numbers",
     "a range as it is read",
 ):
     TestPolicyNumberSet.okfail(what)

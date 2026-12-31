@@ -199,6 +199,68 @@ static void nothing(void)
 	result("a set without members");
 }
 
+/* The list gets another set while somebody still reads the one before. */
+static void held(void)
+{
+	struct policy_number_list list = {};
+	struct policy_number_set *kept, *again;
+	struct policy_number_builder *builder = policy_number_builder_new();
+
+	policy_number_builder_add(builder, 64512, 64520);
+	list.set = policy_number_builder_finish(builder);
+	kept = policy_number_set_hold(list.set);
+	again = policy_number_set_hold(kept);
+	expect(kept == list.set && again == kept, "a holder reads the set of the list");
+
+	policy_number_set_release(list.set);
+	list.set = NULL;
+	expect(policy_number_set_has(kept, 64515), "a held set outlives its list");
+	policy_number_set_release(kept);
+	expect(policy_number_set_count(again) == 1, "a set stays until its last holder");
+	policy_number_set_release(again);
+	expect(!policy_number_set_hold(NULL), "nobody holds no set");
+	result("a set that is held by several");
+}
+
+static struct policy_number_set *set_of(const struct policy_number_range *ranges, size_t count)
+{
+	struct policy_number_builder *builder = policy_number_builder_new();
+
+	for (size_t i = 0; i < count; i++)
+		policy_number_builder_add(builder, ranges[i].first, ranges[i].last);
+	return policy_number_builder_finish(builder);
+}
+
+static void same(void)
+{
+	static const struct policy_number_range one[] = { { 10, 12 }, { 20, 20 } };
+	static const struct policy_number_range parts[] = { { 20, 20 }, { 12, 12 }, { 10, 11 } };
+	static const struct policy_number_range longer[] = { { 10, 12 }, { 20, 21 } };
+	static const struct policy_number_range earlier[] = { { 9, 12 }, { 20, 20 } };
+	struct policy_number_set *set = set_of(one, array_size(one));
+	struct policy_number_set *again = set_of(parts, array_size(parts));
+	struct policy_number_set *less = set_of(one, 1), *none = set_of(NULL, 0);
+	struct policy_number_set *last = set_of(longer, array_size(longer));
+	struct policy_number_set *first = set_of(earlier, array_size(earlier));
+
+	expect(policy_number_set_same(set, set) && policy_number_set_same(set, again),
+	       "the same numbers, built another way");
+	expect(!policy_number_set_same(set, less) && !policy_number_set_same(less, set),
+	       "a range more");
+	expect(!policy_number_set_same(set, last) && !policy_number_set_same(set, first),
+	       "another end of a range");
+	expect(policy_number_set_same(none, NULL) && policy_number_set_same(NULL, none) &&
+		       !policy_number_set_same(NULL, set),
+	       "no set and a set without members");
+	policy_number_set_release(set);
+	policy_number_set_release(again);
+	policy_number_set_release(less);
+	policy_number_set_release(none);
+	policy_number_set_release(last);
+	policy_number_set_release(first);
+	result("two sets with the same numbers");
+}
+
 static void text(void)
 {
 	static const struct {
@@ -224,6 +286,8 @@ int main(int argc, char **argv)
 	by_chance();
 	well_known();
 	nothing();
+	held();
+	same();
 	text();
 	return failed;
 }
