@@ -213,8 +213,8 @@ struct zsvc_anycast {
 	bool vrrp_preempt;
 	bool vrrp_checksum; /* vrrp/checksum-ipv4-pseudo-header */
 	uint8_t vrrp_priority;
-	uint16_t vrrp_interval;	  /* vrrp/advertisement-interval, centiseconds */
-	bool standby_forwarding;  /* vrrp/standby-forwarding */
+	uint16_t vrrp_interval;	 /* vrrp/advertisement-interval, centiseconds */
+	bool standby_forwarding; /* vrrp/standby-forwarding */
 	enum zsvc_routes routes;
 	uint8_t override;      /* advertise/override-flag, as zsvc_settings */
 	struct in_addr *addr4; /* darr */
@@ -366,6 +366,8 @@ struct zsvc_vpls {
 	struct {
 		ifindex_t svi, bridge;
 		vlanid_t vid;
+		/* there was an SVI for them in the life of this zebra */
+		bool known;
 	} vrrp_at;
 	/* its anycast sets with redundancy-mode external-vrrp */
 	uint external_sets;
@@ -444,7 +446,7 @@ struct zsvc_macvlan {
 	ifindex_t ifindex;
 };
 
-static struct zsvc_macvlan *zsvc_macvlans;   /* darr, sorted by (link, mac) */
+static struct zsvc_macvlan *zsvc_macvlans; /* darr, sorted by (link, mac) */
 
 static struct zsvc_vni *zsvc_vni_find(vni_t vni)
 {
@@ -1601,6 +1603,7 @@ static struct interface *zsvc_vrrp_place(struct zsvc_vpls *vpls)
 		vpls->vrrp_at.svi = svi->ifindex;
 		vpls->vrrp_at.bridge = vpls->binding.br_ifindex;
 		vpls->vrrp_at.vid = vpls->binding.vid;
+		vpls->vrrp_at.known = true;
 		return svi;
 	}
 	svi = vpls->vrrp_at.svi ? zsvc_if_lookup(vpls->vrrp_at.svi) : NULL;
@@ -1757,7 +1760,7 @@ void zsvc_vrrp_groups_changed(void)
 static void zsvc_vrrp_configure(void)
 {
 	struct zsvc_vpls *vpls, **at = NULL;
-	struct zvown_want *wants = NULL;
+	struct zvown_want *wants = NULL, *unplaced = NULL;
 	const char *name;
 	uint n = 0;
 
@@ -1776,10 +1779,13 @@ static void zsvc_vrrp_configure(void)
 			*darr_append(at) = vpls;
 			continue;
 		}
-		zsvc_vrrp_wants(vpls, NULL, &wants);
+		/* where the devices are the owner can know from the zebra before */
+		zsvc_vrrp_wants(vpls, NULL, vpls->vrrp_at.known ? &wants : &unplaced);
 		zsvc_vrrp_wants_free(wants);
 		wants = NULL;
 	}
+	zvown_unplaced(unplaced);
+	zsvc_vrrp_wants_free(unplaced);
 	if (at)
 		qsort(at, darr_len(at), sizeof(*at), zsvc_vrrp_place_cmp);
 	for (uint i = 0; i < darr_len(at); i++) {
@@ -3273,7 +3279,7 @@ struct zsvc_kobj {
 
 	bool asked;   /* a realization said what it wants of it in this pass */
 	bool claimed; /* a delivery wanted it in this run of zebra */
-	int want; /* 1 in, 0 out */
+	int want;     /* 1 in, 0 out */
 
 	enum zsvc_kstate seen;
 	/*
@@ -3616,8 +3622,8 @@ struct zsvc_delivery {
 	bool bound; /* cur is valid */
 	struct zsvc_real cur;
 	struct zsvc_real **retired; /* darr */
-	enum zsvc_goal goal;	   /* what cur is driven to */
-	enum zsvc_why why;	   /* and why it is closed, if it is */
+	enum zsvc_goal goal;	    /* what cur is driven to */
+	enum zsvc_why why;	    /* and why it is closed, if it is */
 	/* cur has come to the filter of its SVI, see zsvc_step_filter_due() */
 	bool filter_due;
 	uint64_t made; /* its number in the order they were made */

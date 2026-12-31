@@ -78,6 +78,11 @@ extern void zvown_start(void);
  */
 extern void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
 			    const struct zvown_want *wants);
+/*
+ * In front of the first zvown_configure() of a pass: elections that are configured and whose
+ * parent is not known. What there is for one of their MACs stays closed where it is
+ */
+extern void zvown_unplaced(const struct zvown_want *wants);
 /* Each parent that has some was named since the last call, the others have none */
 extern void zvown_configured(void);
 

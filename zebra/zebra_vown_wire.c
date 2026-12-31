@@ -204,6 +204,8 @@ static struct {
 	struct zvown_macs_head macs;
 	uint32_t run_last, list_last, soft_last;
 	uint32_t name_last; /* the number in the name of the last device that was asked for */
+	/* elections without a parent, a darr */
+	struct zvown_want *unplaced;
 	bool config, session, vrrpd_ends, absent, ends, late;
 	void (*then)(bool closed);
 	struct event *t_absent, *t_end, *t_then;
@@ -2658,6 +2660,46 @@ static void addrs_look(struct zvown *z)
 	}
 }
 
+/*
+ * An earlier zebra has left something here for the MAC of an election whose parent is not known:
+ * it waits for that one, closed, as long as nothing else on this parent has the MAC
+ */
+static void unplaced_want(struct zvown *z)
+{
+	for (unsigned int i = 0; i < darr_len(zo.unplaced); i++) {
+		const struct zvown_want *u = &zo.unplaced[i];
+
+		for (unsigned int l = 0; l < u->want.n; l++) {
+			const struct ethaddr *mac = &u->want.leg[l].mac;
+			const struct vown_dev *d = rec_mac(z, mac);
+			struct zvown_want w = *u;
+			/* one that zebra made is no set's */
+			bool had = d && !d->made && !rec_is_made(d);
+
+			for (unsigned int e = 0; e < z->u.n_elect && had; e++)
+				had = !z->wants[e].want.on || !want_has_mac(&z->wants[e].want, mac);
+			if (!had)
+				continue;
+			snprintfrr(w.name, sizeof(w.name), "%pEA of %s", mac, u->name);
+			w.want.able = w.want.make = false;
+			w.want.n = 1;
+			w.want.leg[0] = u->want.leg[l];
+			for (unsigned int a = 0; a < VOWN_LEGS; a++)
+				w.addrs[a] = NULL;
+			elect_want(z, &w);
+			/* without an address, and hosts can send to it all the same */
+			z->wants[elect_get(z, w.name)].want.leg[0].bare = false;
+		}
+	}
+}
+
+void zvown_unplaced(const struct zvown_want *wants)
+{
+	darr_free(zo.unplaced);
+	for (unsigned int i = 0; i < darr_len(wants); i++)
+		*darr_append(zo.unplaced) = wants[i];
+}
+
 void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
 		     const struct zvown_want *wants)
 {
@@ -2689,6 +2731,7 @@ void zvown_configure(ifindex_t parent, ifindex_t bridge, vlanid_t vlan,
 	before = wants_off(z);
 	for (unsigned int i = 0; i < darr_len(wants); i++)
 		elect_want(z, &wants[i]);
+	unplaced_want(z);
 	wants_feed(z, before, n_before);
 	addrs_look(z);
 }
@@ -2701,8 +2744,10 @@ void zvown_configured(void)
 	frr_each (zvowns, &zo.parents, z) {
 		if (!z->named) {
 			unsigned int n_before = z->u.n_elect;
+			struct vown_want *before = wants_off(z);
 
-			wants_feed(z, wants_off(z), n_before);
+			unplaced_want(z);
+			wants_feed(z, before, n_before);
 		}
 		z->named = false;
 	}
@@ -3035,6 +3080,7 @@ void zvown_terminate(void)
 	zo.config = zo.session = zo.vrrpd_ends = zo.absent = zo.ends = zo.late = false;
 	zo.then = NULL;
 	zo.name_last = 0;
+	darr_free(zo.unplaced);
 	while ((z = zvowns_first(&zo.parents)))
 		zvown_free(z);
 	while ((l = zvown_links_pop(&zo.links))) {
