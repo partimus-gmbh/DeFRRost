@@ -115,6 +115,8 @@ for case in [
     "a group goes and zebra ends: it waits until the device is deleted",
     "and says so when the kernel refuses that",
     "the next zebra deletes it",
+    "a zebra that ends before a vrrpd came deletes it, too",
+    "or says that it could not, and does not wait for ever",
     "a device without an IPv4 address answers for none either",
     "a new zebra closes the device that the one before has made",
     "and goes on with it",

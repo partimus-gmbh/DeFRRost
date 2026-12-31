@@ -1254,6 +1254,25 @@ static void a_group_refused(void)
 	zvown_session();
 	groups_are(NULL);
 	result("the next zebra deletes it", rest() && none_made() && no_file(SVI));
+
+	/* and the next one ends as well, before a vrrpd came */
+	for (unsigned int i = 0; i < 2; i++) {
+		groups_begin();
+		group_is(VRF_DEFAULT);
+		(void)group_master(group_a);
+		zebra_again(false);
+		zvown_start();
+		refuse[R_LINK] = i ? 1000 : 0;
+		refuse_errno = EBUSY;
+		groups_are(NULL);
+		(void)rest();
+		ended = false;
+		zvown_ends(zebra_ended);
+		result(i ? "or says that it could not, and does not wait for ever"
+			 : "a zebra that ends before a vrrpd came deletes it, too",
+		       rest_until(has_ended, 5000) && ended_closed == !i && none_made() == !i);
+	}
+	groups_begin();
 }
 
 /* Somebody makes one with that name. read: zebra has the message */

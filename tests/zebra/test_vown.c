@@ -969,7 +969,7 @@ static uint32_t vrf_wanted(const struct world *w, uint32_t mac)
 	return 0;
 }
 
-/* zebra has its configuration and vrrpd, and no group has the MAC */
+/* zebra has its configuration, and no group has the MAC */
 static bool not_wanted(const struct world *w, uint32_t mac)
 {
 	for (uint32_t e = 0; e < ELECTS; e++) {
@@ -979,7 +979,7 @@ static bool not_wanted(const struct world *w, uint32_t mac)
 			if (want->leg[l].mac.octet[5] == mac)
 				return false;
 	}
-	return w->own.config && w->own.session;
+	return w->own.config;
 }
 
 static void zebra_does(struct world *w, const struct vown_ev *ev)
