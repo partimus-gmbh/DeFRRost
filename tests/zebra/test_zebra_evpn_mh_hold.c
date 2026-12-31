@@ -176,8 +176,8 @@ struct port {
 	/* what the step remembers. served: in the wait that runs */
 	uint8_t found, served, given_up, kept_open;
 	/*
-	 * THEIRS of what is there: an earlier zebra put it, and this one saw it first. Kept until
-	 * the step has heard of it
+	 * THEIRS of what is there: an earlier zebra put it, and this one saw it first. All but the
+	 * mark is kept until the step has heard of it
 	 */
 	uint8_t theirs;
 
@@ -292,14 +292,6 @@ static bool port_is_held(const struct node *n, const struct port *p)
 	       (p->gave || node_cut(n) || (p->owes && !n->wait_over));
 }
 
-/* What serves can have the rows, and what has something else can not serve. */
-static bool port_is_judged(const struct node *n, const struct port *p)
-{
-	return n->ready && (n->looked || p->found || !p->mark || p->held);
-}
-
-/* ---- what the caller asks and does, with a fault in between ---- */
-
 enum { THEIRS_MARK = 1, THEIRS_HELD = 2, THEIRS_ROWS = 4 };
 
 /* What is still there of an earlier zebra */
@@ -308,6 +300,20 @@ static uint8_t port_theirs(const struct port *p)
 	return p->theirs & ((p->mark ? THEIRS_MARK : 0) | (p->held ? THEIRS_HELD : 0) |
 			    (p->rows ? THEIRS_ROWS : 0));
 }
+
+/* An earlier zebra let it serve. A mark of the one that runs says that of no segment to come. */
+static bool port_served_before(const struct port *p)
+{
+	return port_theirs(p) & THEIRS_MARK;
+}
+
+/* What serves can have the rows, and what has something else can not serve. */
+static bool port_is_judged(const struct node *n, const struct port *p)
+{
+	return n->ready && (n->looked || p->found || !port_served_before(p) || p->held);
+}
+
+/* ---- what the caller asks and does, with a fault in between ---- */
 
 static struct zevpn_hold_facts port_facts(const struct node *n, const struct port *p, bool ends)
 {
@@ -504,14 +510,20 @@ static void port_forgets(struct port *p)
 static void port_leaves(struct port *p)
 {
 	port_forgets(p);
-	p->owes = port_shut(p) || !p->mark || p->held;
+	p->owes = port_shut(p) || !port_served_before(p) || p->held;
 }
 
 /* zebra is gone. What it had written stays, and what the ports have tells what they owe. */
 static void node_dies(struct node *n)
 {
-	for (unsigned int i = 0; i < PORTS; i++)
-		port_leaves(&n->ports[i]);
+	for (unsigned int i = 0; i < PORTS; i++) {
+		struct port *p = &n->ports[i];
+
+		/* the next one finds it, whoever has written it */
+		p->theirs = THEIRS_MARK | THEIRS_HELD | THEIRS_ROWS;
+		p->theirs = port_theirs(p);
+		port_leaves(p);
+	}
 	n->runs = n->ready = n->looked = n->word = n->asked = n->late = n->waits = false;
 	n->since_set = n->since = n->old = n->cut_off = n->returned = n->over = false;
 	n->waited = n->wait_over = n->was_returned = false;
@@ -577,9 +589,10 @@ static void port_check(const struct node *n, const struct port *p,
 		check(wish->left == !to_give,
 		      to_give ? "the script does not wait for a port that nobody knows yet"
 			      : "the script waits for a port that is not given up");
-		check(wish->says == ZAPI_EVPN_ES_DOWN || (p->mark && !p->held),
+		check(wish->says == ZAPI_EVPN_ES_DOWN || (port_served_before(p) && !p->held),
 		      "a port is announced that nobody knows to serve");
-		check(wish->says == ZAPI_EVPN_ES_UP || !p->mark || p->held || port_shut(p),
+		check(wish->says == ZAPI_EVPN_ES_UP || !port_served_before(p) || p->held ||
+			      port_shut(p),
 		      "a port that never stopped is withdrawn");
 		return;
 	}
@@ -744,11 +757,17 @@ static void node_acts(struct node *n, const struct way *way, bool ends)
 		p->given_up = hold.given_up;
 		p->kept_open = hold.open;
 		if (hold.old)
-			p->theirs = 0;
+			p->theirs &= THEIRS_MARK;
 		if (kind_shared(p))
 			p->open = wish.says != ZAPI_EVPN_ES_DOWN;
 		said[i] = wish.says;
 		n->waits |= !wish.left;
+		/*
+		 * The wait does not come again but with the uplinks, and then all are held. And the
+		 * segment of the second port never leaves it
+		 */
+		if (hold.found && (i || n->wait_over || n->was_returned))
+			p->theirs &= ~THEIRS_MARK;
 	}
 	check(node.over == n->wait_over || node_cut(n), "the wait is over at the wrong time");
 	check(!look_at || look_at > now, "a time that is over");
@@ -814,12 +833,6 @@ static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 			return false;
 		n->runs = true;
 		n->was_touched = n->touched;
-		for (unsigned int i = 0; i < PORTS; i++) {
-			struct port *p = &n->ports[i];
-
-			p->theirs = THEIRS_MARK | THEIRS_HELD | THEIRS_ROWS;
-			p->theirs = port_theirs(p);
-		}
 		return true;
 	case EV_READ:
 		if (!n->runs || n->ready)
@@ -960,7 +973,7 @@ static bool node_event(struct node *n, unsigned int ev, const struct way *way)
 /* ---- the search ---- */
 
 /* the states that were seen: a slot has the number of one in the queue, from 1 */
-#define SLOTS  (1u << 21)
+#define SLOTS  (1u << 22)
 #define STATES (SLOTS / 2)
 static uint32_t seen[SLOTS];
 static struct node queue[STATES];
