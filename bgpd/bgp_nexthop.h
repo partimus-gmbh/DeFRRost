@@ -241,6 +241,13 @@ extern bool bgp_multiaccess_check_v6(struct in6_addr nexthop,
 				     struct peer *peer);
 extern int bgp_config_write_scan_time(struct vty *vty);
 extern bool bgp_nexthop_is_own(struct bgp *bgp, const struct prefix *address, bool dropped);
+/*
+ * A route of a labeled family goes out, or stays here, by the answer whether address
+ * is one of this router: the family is announced again when that changes. Not needed
+ * where address is the next hop that next-hop tracking has for the path itself.
+ */
+extern void bgp_address_asked(struct bgp *bgp, const struct prefix *address, afi_t afi,
+			      safi_t safi);
 extern bool bgp_nexthop_is_martian(struct bgp *bgp, const struct prefix *address, bool dropped);
 extern bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type, uint8_t sub_type,
 			     struct attr *attr, struct bgp_dest *dest);

@@ -2616,9 +2616,20 @@ bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi)
  * the one that goes out, so it says which label is due. Without that label the
  * route is not sent.
  */
+/* What subgroup_announce_ask() found out beside its answer. The question itself has no effect. */
+struct announce_findings {
+	/* the word of it says why, where the label is what keeps the route here */
+	enum bgp_label_pair pair;
+	/*
+	 * It is another answer when this address becomes one of this router, or is one
+	 * no more. AF_UNSPEC: there is none.
+	 */
+	struct prefix hangs_on;
+};
+
 static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 					  struct update_subgroup *subgrp, const struct prefix *p,
-					  struct attr *attr, enum bgp_label_pair *pair)
+					  struct attr *attr, struct announce_findings *findings)
 {
 	struct peer *peer = SUBGRP_PEER(subgrp);
 	const afi_t afi = SUBGRP_AFI(subgrp);
@@ -2647,13 +2658,18 @@ static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path
 			attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
 	}
 
-	*pair = bgp_adv_label(dest, pi, peer, afi, safi, attr, labels, &num_labels);
-	if (!bgp_label_pair_word(*pair))
+	if (!bgp_label_hangs_on_next_hop(dest, pi, safi) ||
+	    !bgp_next_hop_named(attr, peer, afi, safi, &findings->hangs_on))
+		findings->hangs_on.family = AF_UNSPEC;
+
+	findings->pair = bgp_adv_label(dest, pi, peer, afi, safi, attr, labels, &num_labels);
+	if (!bgp_label_pair_word(findings->pair))
 		return true;
 
 	if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
 		zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - %s",
-			   subgrp->update_group->id, subgrp->id, p, bgp_label_pair_word(*pair));
+			   subgrp->update_group->id, subgrp->id, p,
+			   bgp_label_pair_word(findings->pair));
 	prefix2str(p, pfxprint, sizeof(pfxprint));
 	frrtrace(3, frr_bgp, upd_prefix_filtered_no_label, subgrp->update_group->id, subgrp->id,
 		 pfxprint);
@@ -2694,10 +2710,10 @@ static void trace_route_refused(const struct peer *peer, const struct prefix *p,
 	}
 }
 
-/* pair: the word of it says why, where the label is what keeps the route here */
+/* Whether pi goes to the neighbors of subgrp, and with which attributes. findings: zeros */
 static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *pi,
 				  struct update_subgroup *subgrp, const struct prefix *p,
-				  struct attr *attr, enum bgp_label_pair *pair)
+				  struct attr *attr, struct announce_findings *findings)
 {
 	struct bgp_filter *filter;
 	struct peer *from;
@@ -3669,7 +3685,7 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 		bgp_attr_set_med(attr, bgp->maxmed_value);
 
 	if (safi == SAFI_LABELED_UNICAST || safi == SAFI_MPLS_VPN)
-		return subgroup_announce_label_check(dest, pi, subgrp, p, attr, pair);
+		return subgroup_announce_label_check(dest, pi, subgrp, p, attr, findings);
 
 	return true;
 }
@@ -3678,9 +3694,16 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			     struct update_subgroup *subgrp, const struct prefix *p,
 			     struct attr *attr)
 {
-	enum bgp_label_pair pair = BGP_LABEL_PAIR_RECEIVED;
+	struct bgp *bgp = SUBGRP_INST(subgrp);
+	struct announce_findings findings = {};
+	const bool announced = subgroup_announce_ask(dest, pi, subgrp, p, attr, &findings);
 
-	return subgroup_announce_ask(dest, pi, subgrp, p, attr, &pair);
+	/* the entry of the path's own next hop leads to the path */
+	if (findings.hangs_on.family != AF_UNSPEC &&
+	    !(pi->nexthop && pi->nexthop->bgp == bgp &&
+	      prefix_same(&pi->nexthop->prefix, &findings.hangs_on)))
+		bgp_address_asked(bgp, &findings.hangs_on, SUBGRP_AFI(subgrp), SUBGRP_SAFI(subgrp));
+	return announced;
 }
 
 void bgp_route_select_timer_expire(struct event *event)
@@ -13027,7 +13050,7 @@ static const char *route_label_keeps_from(struct peer *peer, struct bgp_path_inf
 	struct bgp_dest *dest = pi->net;
 	const struct bgp_table *table = bgp_dest_table(dest);
 	const struct prefix *p = bgp_dest_get_prefix(dest);
-	enum bgp_label_pair pair = BGP_LABEL_PAIR_RECEIVED;
+	struct announce_findings findings = {};
 	struct update_subgroup *subgrp;
 	struct attr attr = {};
 	safi_t safi = table->safi;
@@ -13046,9 +13069,9 @@ static const char *route_label_keeps_from(struct peer *peer, struct bgp_path_inf
 			       bgp_addpath_id_for_peer(peer, table->afi, safi, &pi->tx_addpath)))
 		return NULL;
 	/* the answer of the last announcement, asked again */
-	subgroup_announce_ask(dest, pi, subgrp, p, &attr, &pair);
+	subgroup_announce_ask(dest, pi, subgrp, p, &attr, &findings);
 	bgp_attr_flush(&attr);
-	return bgp_label_pair_word(pair);
+	return bgp_label_pair_word(findings.pair);
 }
 
 /*

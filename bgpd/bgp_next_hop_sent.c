@@ -124,8 +124,7 @@ struct bgp_next_hop_sent bgp_next_hop_sent(struct peer *peer, afi_t afi, safi_t 
 	return sent;
 }
 
-/* A policy can name an address of this router, which goes out as it is in the field. */
-static bool is_own_address(struct bgp *bgp, const struct bgp_next_hop_field *field)
+static struct prefix address_of(const struct bgp_next_hop_field *field)
 {
 	struct prefix address = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
@@ -138,13 +137,26 @@ static bool is_own_address(struct bgp *bgp, const struct bgp_next_hop_field *fie
 		address.prefixlen = IPV6_MAX_BITLEN;
 		address.u.prefix6 = field->global;
 	}
-	return bgp_nexthop_is_own(bgp, &address, false);
+	return address;
 }
 
-bool bgp_next_hop_is_this_router(const struct attr *attr, struct peer *peer, afi_t afi, safi_t safi)
+bool bgp_next_hop_named(const struct attr *attr, struct peer *peer, afi_t afi, safi_t safi,
+			struct prefix *address)
 {
 	const struct bgp_next_hop_field field = bgp_next_hop_field_of(attr, peer, afi, safi);
 	const struct bgp_next_hop_sent sent = bgp_next_hop_sent(peer, afi, safi, &field);
 
-	return sent.session || sent.link_local_alone || is_own_address(peer->bgp, &field);
+	if (sent.session || sent.link_local_alone)
+		return false;
+	*address = address_of(&field);
+	return true;
+}
+
+bool bgp_next_hop_is_this_router(const struct attr *attr, struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct prefix address;
+
+	/* a policy can name an address of this router, which goes out as it is in the field */
+	return !bgp_next_hop_named(attr, peer, afi, safi, &address) ||
+	       bgp_nexthop_is_own(peer->bgp, &address, false);
 }

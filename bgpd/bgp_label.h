@@ -51,6 +51,9 @@ extern void bgp_reg_dereg_for_label(struct bgp_dest *dest,
 extern int bgp_parse_fec_update(void);
 /* pi, of a labeled unicast or VPN table, has a label that another router gave out. */
 extern bool bgp_label_is_foreign(const struct bgp_path_info *pi, safi_t safi);
+/* pi goes out in another way where its next hop is this router than where it is not. */
+extern bool bgp_label_hangs_on_next_hop(const struct bgp_dest *dest, struct bgp_path_info *pi,
+					safi_t safi);
 /*
  * The labels, at most BGP_MAX_LABELS, that pi of dest goes to `to` with beside the
  * next hop of attr, in labeled unicast or VPN. None where the answer is that the

@@ -243,6 +243,16 @@ bool bgp_label_is_foreign(const struct bgp_path_info *pi, safi_t safi)
 	return label_received(pi, safi) == BGP_LABEL_RECEIVED_FOREIGN;
 }
 
+bool bgp_label_hangs_on_next_hop(const struct bgp_dest *dest, struct bgp_path_info *pi, safi_t safi)
+{
+	const enum bgp_label_received received = label_received(pi, safi);
+	mpls_label_t label;
+	const enum bgp_label_bound bound = label_bound(dest, pi, safi, &label);
+
+	return bgp_label_pair_of(true, received, bound) !=
+	       bgp_label_pair_of(false, received, bound);
+}
+
 enum bgp_label_pair bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
 				  afi_t afi, safi_t safi, const struct attr *attr,
 				  mpls_label_t *labels, uint8_t *num_labels)
