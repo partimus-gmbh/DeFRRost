@@ -456,6 +456,13 @@ static bool bgp_eorr_due(const struct peer_af *paf)
 	       !bgp_walk_owes(&PAF_SUBGRP(paf)->walk);
 }
 
+/* Whether the lease of the EVPN ports has still to hear that the first routes are out. */
+static bool bgp_lease_due(struct peer_af *paf)
+{
+	return paf->afi == AFI_L2VPN && paf->safi == SAFI_EVPN &&
+	       !paf->peer->connection->evpn_routes_out && bgp_routes_out(paf);
+}
+
 /*
  * Checks a variety of conditions to determine whether the peer needs to be
  * rescheduled for packet generation again, and does so if necessary.
@@ -497,8 +504,8 @@ static void bgp_write_proceed_actions(struct peer_connection *connection)
 			return;
 		}
 
-		/* No packets to send, see if EOR or EoRR is pending */
-		if (bgp_eor_due(paf) || bgp_eorr_due(paf)) {
+		/* No packets to send, see what is pending behind the last one */
+		if (bgp_eor_due(paf) || bgp_eorr_due(paf) || bgp_lease_due(paf)) {
 			BGP_TIMER_ON(connection->t_generate_updgrp_packets,
 				     bgp_generate_updgrp_packets, 0);
 			return;
@@ -659,7 +666,7 @@ void bgp_generate_updgrp_packets(struct event *event)
 					BGP_UPDATE_EOR_PKT(peer, afi, safi, s);
 					bgp_process_pending_refresh(connection, afi, safi);
 				}
-				if (bgp_routes_out(paf))
+				if (bgp_lease_due(paf))
 					bgp_evpn_lease_routes_out(paf);
 				continue;
 			}
