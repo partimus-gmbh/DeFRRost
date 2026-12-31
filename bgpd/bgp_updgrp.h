@@ -229,8 +229,18 @@ struct update_subgroup {
 	struct bgp_walk walk;
 	struct subgroup_walk_place walk_place;
 	struct subgroup_walk_place walk_mark;
-	/* what a piece announced is written behind it, whatever the MRAI */
+	/* what the walk announced is written whatever the MRAI */
 	bool walk_writes;
+	/* a piece is at work: it starts no writer, bgp_walk_writes() says when they come */
+	bool walk_at_work;
+	/* the pieces that are over since the table was asked for last */
+	uint32_t walk_pieces;
+	/*
+	 * The first in the queue of updates that the walk left to a later piece, NULL for
+	 * none. The writers take what is before it, or they would follow the walk and never
+	 * find two routes with the same attributes in the queue.
+	 */
+	struct bgp_advertise *walk_held;
 
 	/* the timer of a walk that waits, and its time: once, then 0 */
 	struct event *t_coalesce;

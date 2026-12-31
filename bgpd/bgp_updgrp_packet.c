@@ -608,6 +608,14 @@ static void bpacket_attr_vec_arr_insert_mp(struct bpacket_attr_vec_arr *vecarr,
 	}
 }
 
+/* The first update of the queue that may be written now. */
+static struct bgp_advertise *subgroup_update_first(struct update_subgroup *subgrp)
+{
+	struct bgp_advertise *adv = bgp_adv_fifo_first(&subgrp->sync->update);
+
+	return adv == subgrp->walk_held ? NULL : adv;
+}
+
 /*
  * Return if there are packets to build for this subgroup.
  */
@@ -622,7 +630,7 @@ bool subgroup_packets_to_build(struct update_subgroup *subgrp)
 	if (adv)
 		return true;
 
-	adv = bgp_adv_fifo_first(&subgrp->sync->update);
+	adv = subgroup_update_first(subgrp);
 	if (adv)
 		return true;
 
@@ -683,7 +691,7 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 	addpath_overhead = addpath_capable ? BGP_ADDPATH_ID_LEN : 0;
 
-	adv = bgp_adv_fifo_first(&subgrp->sync->update);
+	adv = subgroup_update_first(subgrp);
 	while (adv) {
 		const struct prefix *dest_p;
 

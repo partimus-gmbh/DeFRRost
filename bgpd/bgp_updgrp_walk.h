@@ -139,6 +139,18 @@ static inline bool bgp_walk_takes_change(const struct bgp_walk *walk, bool withd
 	return withdrawal || walk->state != BGP_WALK_WAIT || walk->told;
 }
 
+/*
+ * Whether the writers come behind the piece, the pieces-th since the table was asked for:
+ * behind the 1st, the 2nd, the 4th and so on. Behind each one, routes with the same
+ * attributes that lie far apart would never share an UPDATE. So the first routes go out at
+ * once, and the queue is emptied as often as the table doubles. A change that is queued
+ * meanwhile does not wait for it.
+ */
+static inline bool bgp_walk_writes(uint32_t pieces)
+{
+	return pieces && !(pieces & (pieces - 1));
+}
+
 /* The table as a piece sees it. The place of the walk is with the caller. */
 struct bgp_walk_table {
 	/*
