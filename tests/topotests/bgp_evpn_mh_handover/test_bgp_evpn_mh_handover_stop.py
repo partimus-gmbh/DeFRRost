@@ -21,8 +21,7 @@ sys.path.append(CWD)
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib.common_config import stop_router_daemons
-from lib.stop_script import ask, is_there, segments_leave
+from lib.stop_script import ask, is_there, stop_all
 
 from handover_events import (
     Unseen,
@@ -78,10 +77,8 @@ def test_another_leaf_opens_at_once(tgen, mode, nodes, record_property):
             within(60, frames.open_at("leaf1"), "leaf1 forwards")
             said = WordsOfVlans(tgen, "leaf1")
             asked = time.time()
-            told = segments_leave(leaf1)
+            told = stop_all(leaf1)
             words = said.so_far()
-            failed = stop_router_daemons(tgen, "leaf1", DAEMONS)
-            assert not failed, failed
             within(20, frames.open_at("leaf2"), "leaf2 forwards")
             time.sleep(4)
     finally:
@@ -90,11 +87,12 @@ def test_another_leaf_opens_at_once(tgen, mode, nodes, record_property):
     gone = [when - asked for of in words.values() for when, w in of if w == "gone"]
     record_property("stop", "%s; given up %s ms, withdrawn %s" % (frames, told, gone))
     assert told != "never"
-    # each VLAN had its goodbye and its withdrawal while bgpd ran
+    # each VLAN had its goodbye and its withdrawal while bgpd ran: it runs for 2 s more
     assert words, "bgpd says something of each VLAN"
     assert all(
         [w for _, w in of] == ["goodbye", "gone"] for of in words.values()
     ), words
+    assert max(gone) < 2, gone
     frames.one_forwarder(DARK)
 
 

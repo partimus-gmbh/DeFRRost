@@ -28,7 +28,7 @@ from lib.common_config import check_router_status, stop_router_daemons  # noqa: 
 from lib.evpn import evpn_zebra_es  # noqa: E402
 from lib.evpn_segment import segment_path  # noqa: E402
 from lib.mgmt_edit import config_loads_ok, edit_ok  # noqa: E402
-from lib.stop_script import ask, file_is, segments_leave  # noqa: E402
+from lib.stop_script import ask, file_is, segments_leave, stop_all  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
 from mh_devices_common import (  # noqa: E402
@@ -283,8 +283,7 @@ def test_the_other_leaf_is_gone_at_the_start(mode, leaf):
     leaf1 = running().gears["leaf1"]
     file_is(leaf, True)
     leaf.vtysh_cmd("write memory")
-    assert segments_leave(leaf) != "never"
-    leaf.stop()
+    assert stop_all(leaf) != "never"
     try:
         assert out_of_sync(leaf) == lacp, "nobody has let the host come back"
         assert link(leaf)[0] == lacp
