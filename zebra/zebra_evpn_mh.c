@@ -2197,7 +2197,7 @@ static enum zapi_evpn_es_link zebra_evpn_es_link(const struct zebra_evpn_es *es)
 {
 	return zevpn_hold_caps(&es->hold.wish,
 			       zevpn_rise_says(&es->rise,
-					       CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES)));
+					       CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES), false));
 }
 
 /* Inform BGP about local ES addition */
