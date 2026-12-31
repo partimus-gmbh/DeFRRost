@@ -601,136 +601,225 @@ core_is_written() {
 	grep -qs '^CoreDumping:[[:blank:]]*1' "/proc/$pid/status"
 }
 
-# The end of a zebra that does not answer, $pid and $began. One that hangs in the kernel does
-# not end by any signal, so it is not waited for: its threads do nothing more on their own
-# behind that. 4 s at most.
+#
+# the end of zebra
+#
+# Four variables hold what a stop knows of it. Each stop has its own, empty at its begin
+# (all_stop(), daemon_stop()): what somebody else has put there counts for nothing.
+#
+# $zebra_told: the number and the begin of the process that had a signal, and $zebra_sig: the last
+#	signal that it had
+# $ports_are: what came of the ports that a zebra has left open, closed or open. Empty: nobody has
+#	looked at them. $ports_of: the number of that zebra
+#
+
+# daemon_of() for zebra. What is known of the ports is of the zebra before if there is another one.
+zebra_of() {
+	local is
+	daemon_of "$V_PATH/zebra.pid"
+	is=$?
+	[ -z "$pid" ] || [ "$pid" = "$ports_of" ] || ports_are=
+	ports_of="${pid:-$ports_of}"
+	return $is
+}
+
+# The ports of a zebra that does nothing more by itself. Once for each zebra, and false each time
+# if one may still be open.
+evpn_ports_end() {
+	if [ -z "$ports_are" ]; then
+		ports_are=closed
+		evpn_ports_close || ports_are=open
+	fi
+	[ "$ports_are" = closed ]
+}
+
+# No zebra ends in a stop but by this: the process $pid that began at $began, as zebra_of() has
+# found it. It gets signal $1, or the one for a core, if it is not the one that had a signal
+# already. Another node opens its port 3 s behind the end of the sessions of bgpd: while a port may
+# be open zebra has 2 s, and then it is killed. The ports that it leaves are closed behind its end,
+# or beside it when its core is written: none of its threads runs then, and the core can take its
+# time.
+# $2: --quiet, or --first for a stop in front of that of the others. That one does not wait for a
+# core, nor longer than 2 s for a zebra that was killed: one that hangs in the kernel does nothing
+# more by itself behind that.
+# 0: it has ended. 1: it has not. 3: a port may still be open.
 zebra_end() {
-	local cnt=20 sig=KILL
-	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
-	proc_signal $sig "$pid" "$began"
-	until proc_ended "$pid" "$began" || core_is_written; do
+	local cnt=1200 since=0 dumps=false
+	if [ "$zebra_told" != "$pid $began" ]; then
+		zebra_told="$pid $began"
+		zebra_sig="$1"
+		[ "$FRR_COLLECT_CORE" = "1" ] && zebra_sig=ABRT
+		ports_are=
+		proc_signal "$zebra_sig" "$pid" "$began"
+	fi
+	until proc_ended "$pid" "$began"; do
+		if core_is_written; then
+			dumps=true
+			[ "$2" = "--first" ] && break
+			evpn_ports_end
+		elif ! $dumps && [ $since -ge 20 ]; then
+			if [ "$zebra_sig" != KILL ] && evpn_ports_open; then
+				log_warning_msg "zebra did not close the ports of single-active Ethernet segments in 2 s, killing it"
+				zebra_sig=KILL
+				since=0
+				proc_signal KILL "$pid" "$began"
+			elif [ "$2" = "--first" ]; then
+				break
+			fi
+		fi
 		sleep .1
-		[ $((cnt -= 1)) -gt 0 ] && continue
-		[ $sig = KILL ] && return
-		sig=KILL
-		cnt=20
-		proc_signal KILL "$pid" "$began"
+		since=$((since + 1))
+		[ $((cnt -= 1)) -gt 0 ] || break
 	done
+	if proc_ended "$pid" "$began"; then
+		zebra_has_ended "$2"
+		return
+	fi
+	if [ "$2" = "--first" ]; then
+		$dumps || [ "$zebra_sig" = KILL ] || return 1
+		evpn_ports_end || return 3
+		return 1
+	fi
+	[ "$2" = "--quiet" ] || log_failure_msg "Failed to stop zebra, pid $pid still running"
+	still_running=1
+	if ! $dumps && evpn_ports_open; then
+		log_failure_msg "zebra still runs, a port of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop"
+		return 3
+	fi
+	[ "$ports_are" != open ] || return 3
+	return 1
+}
+
+# The process $pid that had its signal has ended. $1: --quiet
+zebra_has_ended() {
+	[ "$1" = "--quiet" ] || log_success_msg "Stopped zebra"
+	pidfile_end "$V_PATH/zebra.pid" "$pid"
+	evpn_ports_end || return 3
 }
 
 # In front of a stop of all. Another node opens its port 3 s behind the end of the sessions of
 # bgpd, and zebra closes the ports of its single-active Ethernet segments when it ends. Where it
 # will not do that the script does it, before any other daemon gets its signal: zebra is dead,
 # it does not answer, or nobody can say who it is. That one gets no signal, and can open a port
-# again. What came of it is in $ports_are, and the stop goes on in any case. True: it was done.
-evpn_ports_first() {
+# again. Somebody can have started another zebra meanwhile, and that one can have opened the ports:
+# it ends here too. The stop goes on in any case, and zebra_stop() says what came of it.
+zebra_first() {
+	local pid began fail round
+	is_user_root || return
+	for round in 1 2 3; do
+		evpn_ports_open || return
+		zebra_of
+		case $? in
+		0)
+			# it hangs in the kernel, or its core is written
+			[ "$zebra_told" = "$pid $began" ] && return
+			if [ $round -eq 1 ]; then
+				zebra_answers && return
+				log_warning_msg "zebra does not answer, it is ended before the other daemons"
+				zebra_end KILL --first
+			else
+				log_warning_msg "Another zebra has begun, it is ended before the other daemons too"
+				zebra_end INT --first
+			fi
+			;;
+		1)
+			[ -z "$ports_are" ] || return
+			evpn_ports_end
+			;;
+		*)
+			log_warning_msg "The ports of single-active Ethernet segments are closed without zebra: $fail"
+			evpn_ports_end
+			return
+			;;
+		esac
+	done
+}
+
+# zebra as daemon_stop() stops a daemon, $1 is its $2.
+# 3: a port may still be open, zebra left it open or still runs with it. Or nobody can say
+# whether zebra runs: then nothing is done, it can be any process.
+zebra_stop() {
 	local pid began fail
-	evpn_ports_open || return 1
-	is_user_root || return 1
-	daemon_of "$V_PATH/zebra.pid"
+
+	is_user_root || exit 1
+
+	if [ "$1" = "--reallyall" ] && [ ! -r "$V_PATH/zebra.pid" ]; then
+		evpn_ports_end || return 3
+		return 0
+	fi
+	zebra_of
 	case $? in
 	0)
-		zebra_answers && return 1
-		log_warning_msg "zebra does not answer, it is ended before the other daemons"
-		zebra_end
-		proc_ended "$pid" "$began" && log_success_msg "Stopped zebra" &&
-			pidfile_end "$V_PATH/zebra.pid" "$pid"
+		zebra_end INT "$1"
+		return
 		;;
-	1) ;;
-	*) log_warning_msg "The ports of single-active Ethernet segments are closed without zebra: $fail" ;;
+	1)
+		if [ -n "$pid" ] && [ "${zebra_told% *}" = "$pid" ]; then
+			zebra_has_ended "$1"
+			return
+		fi
+		[ "$1" = "--quiet" ] || log_failure_msg "Cannot stop zebra: $fail"
+		evpn_ports_end || return 3
+		return 1
+		;;
 	esac
-	ports_are=closed
-	evpn_ports_close || ports_are=open
+	log_failure_msg "Cannot stop zebra: $fail"
+	evpn_ports_open && log_failure_msg "zebra can still run, a port of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop"
+	still_running=1
+	return 3
 }
 
-# The same behind the end of zebra, if it was not done in front of it
-evpn_ports_end() {
-	case "$ports_are" in
-	closed) return 0 ;;
-	open) return 1 ;;
-	esac
-	evpn_ports_close
-}
-
-# 3: a port may still be open, zebra left it open or still runs with it. Or nobody can say
-# whether the daemon runs: then nothing is done, it can be any process.
-# $ports_are: what evpn_ports_first() did, and zebra had its signal then
+# 3: nobody can say whether the daemon runs. Then nothing is done, it can be any process. For zebra
+# see zebra_stop() too.
 daemon_stop() {
-	local dmninst daemon inst pidfile vtyfile pid began cnt fail closes killed closed left runs
+	local dmninst daemon inst pidfile pid began cnt fail runs
 	daemon_inst "$1"
 
 	is_user_root || exit 1
+
+	if [ "$dmninst" = "zebra" ] && [ "$2" != "--reload" ]; then
+		local zebra_told= zebra_sig= ports_are= ports_of=
+		zebra_stop "$2"
+		return
+	fi
 
 	all=false
 	sig=INT
 	# these can't be used at the same time anyway
 	[ "$2" = "--reallyall" ] && all=true
 	[ "$2" = "--reload" ] && sig=USR1
-	closes=false
-	[ "$daemon" = "zebra" ] && [ "$sig" = "INT" ] && closes=true
 
 	pidfile="$V_PATH/$daemon${inst:+-$inst}.pid"
-	vtyfile="$V_PATH/$daemon${inst:+-$inst}.vty"
 
-	if $all && [ ! -r "$pidfile" ]; then
-		$closes && { evpn_ports_end || return 3; }
-		return 0
-	fi
+	$all && [ ! -r "$pidfile" ] && return 0
 	daemon_of "$pidfile"
 	runs=$?
 	if [ $runs -eq 2 ]; then
 		log_failure_msg "Cannot stop $dmninst: $fail"
-		$closes && evpn_ports_open && log_failure_msg "zebra can still run, a port of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop"
 		still_running=1
 		return 3
 	fi
 	if [ $runs -ne 0 ]; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Cannot stop $dmninst: $fail"
-		$closes && { evpn_ports_end || return 3; }
 		return 1
 	fi
 
 	[ "$FRR_COLLECT_CORE" = "1" ] && sig=ABRT
-	killed=false
-	if $closes && [ -n "$ports_are" ]; then
-		killed=true
-	else
-		proc_signal "$sig" "$pid" "$began"
-	fi
+	proc_signal "$sig" "$pid" "$began"
 
 	cnt=1200
-	closed=false
-	left=0
 	until proc_ended "$pid" "$began"; do
 		sleep .1
 		[ $(( cnt -= 1 )) -gt 0 ] || break
-		$closes && ! $closed && evpn_ports_open || continue
-		# the core can take its time
-		if core_is_written; then
-			evpn_ports_end || left=3
-			closed=true
-		# another node opens 3 s behind the end of bgpd
-		elif ! $killed && [ $cnt -le 1180 ]; then
-			log_warning_msg "zebra did not close the ports of single-active Ethernet segments in 2 s, killing it"
-			proc_signal KILL "$pid" "$began"
-			killed=true
-		fi
 	done
 	if ! proc_ended "$pid" "$began"; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Failed to stop $dmninst, pid $pid still running"
 		still_running=1
-		if $closes && ! $closed && evpn_ports_open; then
-			log_failure_msg "zebra still runs, a port of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop"
-			left=3
-		fi
-		[ $left -eq 0 ] && return 1
-		return $left
-	else
-		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
-		pidfile_end "$pidfile" "$pid"
-		$closes && ! $closed && { evpn_ports_end || left=3; }
-		return $left
+		return 1
 	fi
+	[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
+	pidfile_end "$pidfile" "$pid"
+	return 0
 }
 
 # 1: it does not run, 3: it was not started, 4: nobody can say it
@@ -802,7 +891,7 @@ all_ended() {
 # 1: a port may still be open, zebra left it open or still runs with it, or a daemon that had
 # to end runs
 all_stop() {
-	local pids reversed open=0 ports_are= first
+	local pids= reversed open=0 zebra_told= zebra_sig= ports_are= ports_of=
 
 	daemon_list enabled_daemons disabled_daemons
 	if [ "$1" = "--reallyall" ]; then
@@ -818,14 +907,12 @@ all_stop() {
 		reversed="$dmninst $reversed"
 	done
 
-	if evpn_ports_first; then
-		daemon_stop zebra "$1" &
-		first=$!
-		pids=$first
-	fi
+	zebra_first
 	for dmninst in $reversed; do
-		[ -n "$first" ] && [ "$dmninst" = "zebra" ] && continue
-		daemon_stop "$dmninst" "$1" &
+		case "$dmninst" in
+		zebra) zebra_stop "$1" & ;;
+		*) daemon_stop "$dmninst" "$1" & ;;
+		esac
 		pids="$pids $!"
 	done
 	for pid in $pids; do
@@ -906,6 +993,8 @@ if { declare -p watchfrr_options 2>/dev/null || true; } | grep -q '^declare -a';
 	unset watchfrr_options
 fi
 
+# What a stop could not end, for the caller. It is no setting.
+still_running=
 
 #
 # other defaults and dispatch
