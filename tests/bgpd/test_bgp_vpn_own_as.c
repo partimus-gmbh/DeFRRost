@@ -1659,6 +1659,51 @@ static void export_case(void)
 	end_case("a route that is exported while the setting refuses it");
 }
 
+/*
+ * The session is up again with another own AS, and the routes from before are still there.
+ * Path 1 has that AS, and no other one of the receiver.
+ */
+static void receiver_case(void)
+{
+	struct peer *peer;
+	size_t s;
+
+	for (s = 0; s < SENDERS; s++) {
+		restart();
+		peer = senders[s].peer;
+		check_of(!peer_own_as_receiver_follow(peer, true) || is_imported(FAR, s, 1), s,
+			 "the first session");
+		send_route(s, 1);
+		run_queues();
+		check_of(is_imported(FAR, s, 1), s, "the route is there");
+
+		/* as an attempt of dual-as */
+		peer->change_local_as = 65010;
+		import_all();
+		run_queues();
+		check_of(is_imported(FAR, s, 1), s, "an attempt decides nothing");
+		check_of(peer_own_as_receiver_follow(peer, true), s, "the session has another AS");
+		run_queues();
+		check_of(received(s, 1) && !is_imported(FAR, s, 1), s,
+			 "no VRF has what a receipt would not take");
+		check_of(!peer_own_as_receiver_follow(peer, true), s, "the next one has the same");
+
+		peer->change_local_as = 0;
+		check_of(peer_own_as_receiver_follow(peer, true), s, "the first AS is back");
+		run_queues();
+		check_of(is_imported(FAR, s, 1), s, "and the route in the VRFs");
+
+		/* without routes from before it is remembered alone */
+		peer->change_local_as = 65010;
+		check_of(peer_own_as_receiver_follow(peer, false), s, "a session without routes");
+		peer->change_local_as = 0;
+		peer_own_as_receiver_follow(peer, true);
+		send_all(s);
+		run_queues();
+	}
+	end_case("a session with another own AS over stored routes");
+}
+
 static void *address_value(const char *text)
 {
 	struct ipaddr *value = bgp_policy_value_new(sizeof(*value));
@@ -1856,6 +1901,7 @@ int main(void)
 	overlay_case();
 	allowed_case();
 	export_case();
+	receiver_case();
 	again_case();
 	duplicate_case();
 
