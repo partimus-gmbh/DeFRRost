@@ -400,6 +400,60 @@ void own_as_versions_anew(struct own_as_versions *versions)
 	versions->last = OWN_AS_VERSION_MADE;
 }
 
+static void rib_versions_anew(struct bgp_table *rib, afi_t afi, safi_t safi)
+{
+	struct bgp_path_info *path;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_rib_first(&it, rib); dest; dest = bgp_rib_next(&it))
+		for (path = bgp_dest_get_bgp_path_info(dest); path; path = path->next)
+			path->own_as_version =
+				own_as_version_anew(bgp_peer_own_as(path->peer, afi, safi),
+						    path->own_as_version);
+	bgp_rib_iter_done(&it);
+}
+
+static void peer_versions_anew(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		own_as_setting_anew(&peer->own_as[afi][safi]);
+}
+
+static void instance_versions_anew(struct bgp *bgp)
+{
+	struct peer_group *group;
+	struct listnode *node;
+	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
+
+	/* the paths first: their versions are those of the settings */
+	FOREACH_AFI_SAFI (afi, safi)
+		rib_versions_anew(bgp->rib[afi][safi], afi, safi);
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		peer_versions_anew(peer);
+	for (ALL_LIST_ELEMENTS_RO(bgp->group, node, group))
+		peer_versions_anew(group->conf);
+}
+
+void bgp_own_as_versions_open(struct own_as_versions *versions)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	if (own_as_versions_end(versions)) {
+		/* a route has its neighbor in its own instance */
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+			instance_versions_anew(bgp);
+		own_as_versions_anew(versions);
+	}
+	own_as_versions_open(versions);
+}
+
 enum own_as_ask bgp_own_as_stored_asks(struct peer *peer, afi_t afi, safi_t safi,
 				       const struct bgp_path_info *received)
 {

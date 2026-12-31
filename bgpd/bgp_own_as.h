@@ -212,6 +212,12 @@ extern bool own_as_judged(const struct own_as_setting *setting, uint32_t version
  */
 extern void bgp_own_as_accepted(struct bgp_path_info *path, const struct peer *peer, afi_t afi,
 				safi_t safi, bool prepended, const struct own_as_answer *answer);
+/*
+ * A transition begins. Where few versions are left, every setting and every stored path
+ * gets a new one first, which says of the path what the old one did: one walk over all
+ * tables.
+ */
+extern void bgp_own_as_versions_open(struct own_as_versions *versions);
 /* What the policies said of the route at its last receipt. */
 extern struct own_as_answer bgp_own_as_kept(const struct bgp_path_info *received);
 /* The path of extra ends, or it gets another part. */
