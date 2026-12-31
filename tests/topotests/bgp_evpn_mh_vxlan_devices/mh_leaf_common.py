@@ -7,6 +7,7 @@
 leaf2 whose daemons end and start again, and what holds the ports of its segment then.
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -121,17 +122,42 @@ def entry_mode(name, es_mode, **election):
     edit_ok(running().gears[name], "replace", segment_path(ES_IF), data)
 
 
+@contextlib.contextmanager
+def leaf2_elected():
+    """leaf2 has the higher preference of the two in each entry_mode() from here on. The
+    files of one worker share what they import, so the end takes it back in any case."""
+    PREFERENCE.update(leaf1=30000)
+    try:
+        yield
+    finally:
+        PREFERENCE.update(leaf1=50000)
+
+
+def _preference(node):
+    "What is configured there, by bgpd, or None."
+    es = node.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI, isjson=True) or {}
+    return es.get("localEsDfPreference")
+
+
 def leaf2_serves():
-    "It is the forwarder of the segment and leaf1 is not, and each knows of the other."
+    """It is the forwarder of the segment and leaf1 is not, and each knows of the other. The
+    preferences have to say so too: a leaf also serves for as long as the port of the
+    other one is not up, and that ends by itself."""
 
     def _seen():
         seen = {}
         for name in ES_LEAVES:
             es = evpn_zebra_es(running().gears[name], ESI)
             seen[name] = role(es), [v.get("vtep") for v in es.get("vteps", [])]
+        prefer = [_preference(running().gears[name]) for name in ES_LEAVES]
+        seen["leaf2 is preferred"] = None not in prefer and prefer[1] > prefer[0]
         return seen
 
-    want = {"leaf1": ("nonDF", [vtep("leaf2")]), "leaf2": ("df", [vtep("leaf1")])}
+    want = {
+        "leaf1": ("nonDF", [vtep("leaf2")]),
+        "leaf2": ("df", [vtep("leaf1")]),
+        "leaf2 is preferred": True,
+    }
     topotest.expect_within(_seen, want, 60, "leaf2 serves the segment")
 
 
