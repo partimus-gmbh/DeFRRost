@@ -114,6 +114,7 @@ for case in [
     "a neighbor without the family is waited for no more",
     "another instance has first routes of its own",
     "nobody has first routes for a node without a domain",
+    "what a zebra before said of a next hop is no answer",
     "a kept word stands until another node is known",
     "the wait begins when updates may leave",
     "an EVI without its bridge domain is not told",
