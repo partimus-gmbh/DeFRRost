@@ -64,8 +64,10 @@ Router Advertisement
 
 .. clicmd:: ipv6 nd prefix ipv6prefix [valid-lifetime] [preferred-lifetime] [off-link] [no-autoconfig] [router-address]
 
-   Configuring the IPv6 prefix to include in router advertisements. Several prefix
-   specific optional parameters and flags may follow:
+   Configuring the IPv6 prefix to include in router advertisements. An
+   advertisement whose prefixes and other options do not fit into the MTU of the
+   link goes out in several packets, each with some of them (:rfc:`4861` section
+   6.2.3). Several prefix specific optional parameters and flags may follow:
 
    - ``valid-lifetime``: the length of time in seconds during what the prefix is
      valid for the purpose of on-link determination. Value ``infinite`` represents

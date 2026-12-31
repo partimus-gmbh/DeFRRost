@@ -24,8 +24,8 @@ extern void __real_bgp_route_refresh_send(struct peer_connection *connection, af
 extern void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi,
 					  safi_t safi, uint8_t orf_type, uint8_t when_to_refresh,
 					  int remove, uint8_t subtype);
-extern void __real_subgroup_announce_route(struct update_subgroup *subgrp);
-extern void __wrap_subgroup_announce_route(struct update_subgroup *subgrp);
+extern void __real_subgroup_announce_route(struct update_subgroup *subgrp, bool all_routes);
+extern void __wrap_subgroup_announce_route(struct update_subgroup *subgrp, bool all_routes);
 extern void __real_subgroup_default_originate(struct update_subgroup *subgrp);
 extern void __wrap_subgroup_default_originate(struct update_subgroup *subgrp);
 extern void __real_bgp_static_update(struct bgp *bgp, const struct prefix *p, struct bgp_static *s,

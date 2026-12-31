@@ -22,6 +22,7 @@ import sys
 import pytest
 from lib import exabgp6_peer, topotest
 from lib.evpn_segment import no_segment_ok, segment_path
+from lib.in_memory import InMemory
 from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -160,8 +161,10 @@ class Peer:
 
     def __init__(self, tgen):
         self.leaf1 = tgen.gears["leaf1"]
-        self.path = os.path.join(tgen.logdir, "routes-%s.json" % tgen.mode)
-        conf = os.path.join(tgen.logdir, "exabgp6.conf")
+        # a write that the disk holds up would hold up ExaBGP
+        self.files = InMemory(tgen.logdir, ["exabgp6.log"])
+        self.path = self.files.path("routes-%s.json" % tgen.mode)
+        conf = self.files.path("exabgp6.conf")
         with open(conf, "w") as f:
             f.write(CONF)
         self._write([])
@@ -190,7 +193,7 @@ class Peer:
                 ]
             },
         )
-        self.log = open(os.path.join(tgen.logdir, "exabgp6.log"), "a")
+        self.log = open(self.files.path("exabgp6.log"), "a")
         self.proc = tgen.gears["leaf3"].popen(
             ["env"] + ENV + [EXABGP6, LAUNCHER, conf, self.path],
             stdout=self.log,
@@ -236,6 +239,7 @@ class Peer:
             self.proc.kill()
             self.proc.wait()
         self.log.close()
+        self.files.keep()
 
 
 @pytest.fixture(scope="module")

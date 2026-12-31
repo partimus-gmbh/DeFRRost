@@ -2933,10 +2933,21 @@ static int ospf6_ifp_destroy(struct interface *ifp)
 	return 0;
 }
 
+/* What OSPFv3 holds for an interface is the interface's, whatever instance there is. */
+static int ospf6_if_delete_hook(struct interface *ifp)
+{
+	if (!ifp->info)
+		return 0;
+	ospf6_interface_stop(ifp->info);
+	ospf6_interface_delete(ifp->info);
+	return 0;
+}
+
 void ospf6_interface_init(void)
 {
 	/* Install interface node. */
 	if_cmd_init(config_write_interface);
+	hook_register_prio(if_del, 0, ospf6_if_delete_hook);
 	hook_register_prio(if_real, 0, ospf6_ifp_create);
 	hook_register_prio(if_up, 0, ospf6_ifp_up);
 	hook_register_prio(if_down, 0, ospf6_ifp_down);

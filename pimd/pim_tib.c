@@ -16,6 +16,7 @@
 #include "pim_nht.h"
 #include "pim_dm.h"
 #include "pim_filter.h"
+#include "pim_ssm.h"
 #if PIM_IPV == 6
 #include "pim6_mld.h"
 #endif
@@ -167,8 +168,12 @@ static bool tib_sg_ifp_has_downstream_interest(struct interface *ifp, pim_sgaddr
 		struct static_group *stgrp;
 
 		for (ALL_LIST_ELEMENTS_RO(pim_ifp->static_group_list, node, stgrp)) {
-			if (!pim_addr_cmp(stgrp->group_addr, sg.grp) &&
-			    tib_sg_interest_covers(stgrp->source_addr, sg.src))
+			const pim_sgaddr member = { .src = stgrp->source_addr,
+						    .grp = stgrp->group_addr };
+
+			if (!pim_addr_cmp(member.grp, sg.grp) &&
+			    tib_sg_interest_covers(member.src, sg.src) &&
+			    !pim_is_star_g_ssm(pim_ifp->pim, &member))
 				return true;
 		}
 	}
@@ -496,7 +501,7 @@ void tib_sg_gm_prune(struct pim_instance *pim, pim_sgaddr sg,
 	live = pim_find_channel_oil(pim, &sg);
 
 	if (live == *oilp)
-		*oilp = pim_channel_oil_del(live, __func__);
-	else
-		*oilp = NULL;
+		pim_channel_oil_del(live, __func__);
+	/* the reference is gone, also when another holder keeps the oil */
+	*oilp = NULL;
 }

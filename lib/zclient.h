@@ -18,6 +18,7 @@ struct zclient;
 /* For vrf_bitmap_t. */
 #include "vrf.h"
 #include "vrf_zapi.h"
+#include "redist_zapi.h"
 
 /* For union g_addr */
 #include "nexthop.h"
@@ -330,9 +331,9 @@ typedef enum {
 	 *
 	 * zebra has sent the routes of a registration's snapshot
 	 * (ZEBRA_REDISTRIBUTE_ADD): every route it has for that VRF, family,
-	 * type and instance came before this message. While zebra's startup
-	 * grace runs (zebra -K) it comes at the end of the grace, after the
-	 * routes their owners added back in it. Body as in
+	 * type and instance came before this message. A zebra that starts
+	 * holds it until the owners of routes had their time to add them back
+	 * (zebra_redist_ends.h). Body as in
 	 * zapi_redistribute_snapshot_done_encode().
 	 */
 	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE = 151,
@@ -611,7 +612,10 @@ struct zclient {
 	/* Thread to notify the daemon that the connection to zebra is lost. */
 	struct event *t_disconnected;
 
-	/* Redistribute information. */
+	/*
+	 * Redistribute information. What the daemon asked for stays over an
+	 * outage of zebra, zclient_send_reg_requests() asks the next one.
+	 */
 	uint8_t redist_default; /* clients protocol */
 	unsigned short instance;
 	struct redist_proto mi_redist[AFI_MAX][ZEBRA_ROUTE_MAX];
@@ -619,11 +623,19 @@ struct zclient {
 
 	/* Redistribute default. */
 	vrf_bitmap_t default_information[AFI_MAX];
+	/* What of it zebra has not given again yet. */
+	struct zapi_redist_waits redist_waits;
 
 	/* Pointer to the callback functions. */
 	void (*zebra_connected)(struct zclient *);
 	void (*zebra_disconnected)(struct zclient *client);
 	void (*zebra_capabilities)(struct zclient_capabilities *cap);
+	/*
+	 * zebra has given again all that the daemon asked for in the VRF and
+	 * the family. A route that it gave last in an earlier session
+	 * (zclient_told_before()) is gone.
+	 */
+	void (*redistribute_given)(vrf_id_t vrf_id, afi_t afi);
 
 	/*
 	 * match -> is the prefix that the calling daemon asked to be matched
@@ -1374,7 +1386,18 @@ zebra_redistribute_default_send(int command, struct zclient *zclient, afi_t afi,
 extern int zebra_route_notify_send(int command, struct zclient *zclient,
 				   bool set);
 
-/* ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE of the registration of afi, type, instance in vrf_id. */
+/*
+ * The number of the session with zebra, which a daemon writes to each route that it is
+ * given for redistribution, and whether a route with that number was given last by a zebra
+ * before the one of now. ZAPI_SESSION_NONE is for a route that is not from zebra.
+ */
+extern uint32_t zclient_told_now(void);
+extern bool zclient_told_before(uint32_t told);
+
+/*
+ * ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE of the registration of afi, type, instance in vrf_id, or
+ * of type ZAPI_REDIST_DEFAULT.
+ */
 extern int zapi_redistribute_snapshot_done_encode(struct stream *s, vrf_id_t vrf_id, afi_t afi,
 						  int type, unsigned short instance);
 extern int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, int *type,

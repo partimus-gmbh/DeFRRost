@@ -89,6 +89,7 @@ static void test_finish(struct ospf *ospf)
 	route_table_finish(ospf->external_lsas);
 	route_table_finish(ospf->maxage_lsa);
 	route_table_finish(ospf->distance_table);
+	route_table_finish(ospf->redist_waiting);
 	route_table_finish(ospf->rt_aggr_tbl);
 
 	list_delete(&ospf->oiflist);

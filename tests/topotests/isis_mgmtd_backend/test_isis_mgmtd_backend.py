@@ -319,7 +319,9 @@ def test_mpls_te_inter_as_is_gone(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    out = r1.vtysh_cmd("configure terminal\nrouter isis 1\nmpls-te inter-as")
+    out = r1.vtysh_cmd(
+        "configure terminal\nrouter isis 1\nmpls-te inter-as", may_be_unknown=True
+    )
     assert "Unknown command" in out, "mpls-te inter-as answered: %r" % out
 
 

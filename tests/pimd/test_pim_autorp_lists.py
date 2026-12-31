@@ -28,6 +28,9 @@ for case in (
     "an RP among as many as there can be is announced again",
     "the ranges end with their VRF",
     "a candidate whose list nothing defines is not announced",
+    "a candidate is announced with its group",
+    "a candidate without its group is announced no more",
+    "a list in the place of a group is the list alone",
     "a candidate is announced with its list, also with a long name",
     "a candidate without its list is announced no more",
     "an RP whose one group is refused keeps the groups it was announced with",
@@ -58,6 +61,18 @@ for case in (
     "a mapping agent stops behind one with a higher address",
     "a mapping agent that begins again sends the candidate",
     "a mapping agent ends with what it sent",
+    "an RP with 128 groups is taken",
+    "an RP with 129 groups is taken",
+    "an RP with 255 groups is taken",
+    "a mapping agent sends 255 RPs",
+    "a mapping agent sends the first 255 of 256 RPs",
+    "a mapping agent sends 42 RPs with 255 groups",
+    "a mapping agent sends the first 42 of 60 RPs with 255 groups",
+    "255 candidates are announced",
+    "256 candidates are the first 255",
+    "300 candidates are the first 255",
+    "42 candidates with 255 groups are announced",
+    "100 candidates with 255 groups are the first 42",
 ):
     TestPimAutorpLists.okfail(case)
 TestPimAutorpLists.exit_cleanly()

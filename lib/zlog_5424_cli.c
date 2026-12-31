@@ -282,6 +282,7 @@ DEFPY(log_5424_destination_file,
 	if (nocreate)
 		cfg->cfg.file_nocreate = true;
 	else {
+		cfg->cfg.file_mode = perm_val;
 		if (user) {
 			struct passwd *pwent;
 
@@ -320,12 +321,15 @@ DEFPY(log_5424_destination_file,
 	XFREE(MTYPE_LOG_5424_DATA, prev_user);
 	XFREE(MTYPE_LOG_5424_DATA, prev_group);
 
-	if (cfg->cfg.file_uid != (uid_t)-1 || cfg->cfg.file_gid != (gid_t)-1) {
+	if (cfg->cfg.file_uid != (uid_t)-1 || cfg->cfg.file_gid != (gid_t)-1 || perms) {
 		struct stat st;
 
 		if (stat(cfg->filename, &st) == 0) {
-			warn_perm |= (st.st_uid != cfg->cfg.file_uid);
-			warn_perm |= (st.st_gid != cfg->cfg.file_gid);
+			warn_perm |= (cfg->cfg.file_uid != (uid_t)-1 &&
+				      st.st_uid != cfg->cfg.file_uid);
+			warn_perm |= (cfg->cfg.file_gid != (gid_t)-1 &&
+				      st.st_gid != cfg->cfg.file_gid);
+			warn_perm |= (perms && (st.st_mode & 0777) != cfg->cfg.file_mode);
 		}
 	}
 	if (warn_perm)
@@ -348,7 +352,7 @@ DEFPY(log_5424_destination_file,
 ALIAS_HIDDEN(log_5424_destination_file,
 	     log_5424_destination_fifo_cmd,
       "[no] destination fifo$type PATH "
-		"[create$create [{owner WORD|group WORD|permissions PERMS}]"
+		"[create$create [{<user|owner> WORD$user|group WORD|<mode|permissions> PERMS}]"
 		"|no-create$nocreate] "
 		"[format <rfc3164|rfc5424|local-syslogd|journald>$fmt]",
       NO_STR
@@ -357,9 +361,11 @@ ALIAS_HIDDEN(log_5424_destination_file,
       "Path to destination\n"
       "Create file if it does not exist\n"
       "Set file owner\n"
+      "Set file owner\n"
       "User name\n"
       "Set file group\n"
       "Group name\n"
+      "Set permissions\n"
       "Set permissions\n"
       "File permissions (octal)\n"
       "Do not create file if it does not exist\n"
@@ -666,7 +672,7 @@ static int log_5424_config_write(struct vty *vty)
 	frr_each (targets, &targets, cfg) {
 		const char *fmt_str = "";
 
-		vty_out(vty, "log extended %s\n", cfg->name);
+		vty_out(vty, "log extended-syslog %s\n", cfg->name);
 
 		(void)fmt_str; /* clang-SA */
 		switch (cfg->cfg.fmt) {

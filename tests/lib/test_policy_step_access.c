@@ -34,6 +34,8 @@
 #include "vty.h"
 #include "yang.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 static struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = {
@@ -133,7 +135,7 @@ static bool ends(void (*what)(void))
 	pid_t child;
 
 	fflush(stdout);
-	child = fork();
+	child = fork_alone();
 	if (child == 0) {
 		/* no output and no core file of the end that is asked for */
 		freopen("/dev/null", "w", stdout);

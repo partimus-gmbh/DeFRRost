@@ -48,60 +48,32 @@ struct cond_adv_walk {
 	bool addpath_capable;
 };
 
-/* The routes of table (a table of bgp_family_tables_walk()) of the walk arg. */
+/* The walk arg announces dest, for one of its paths. rib_safi: that of the RIB of dest. */
+static bool bgp_conditional_adv_names(const struct cond_adv_walk *walk, struct bgp_dest *dest,
+				      safi_t rib_safi)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (bgp_check_selected(pi, walk->peer, walk->addpath_capable, walk->afi, rib_safi) &&
+		    bgp_advmap_permits(walk->chain, walk->afi, walk->safi, walk->peer, dest, pi))
+			return true;
+	return false;
+}
+
+/*
+ * The routes of table (a table of bgp_family_tables_walk()) of the walk arg. The
+ * announcement of every route applies the advertise-policy of a met condition and
+ * keeps the routes of an unmet one out.
+ */
 static bool bgp_conditional_adv_table(struct bgp_table *table, safi_t rib_safi, void *arg)
 {
 	struct cond_adv_walk *walk = arg;
-	struct peer *peer = walk->peer;
-	afi_t afi = walk->afi;
-	safi_t safi = walk->safi;
-	struct update_subgroup *subgrp = walk->subgrp;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-	const struct prefix *dest_p;
-	struct attr attr = { 0 };
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		dest_p = bgp_dest_get_prefix(dest);
-		assert(dest_p);
-
-		/* a labeled-unicast receiver has a prefix's record in one RIB */
-		if (safi == SAFI_LABELED_UNICAST &&
-		    bgp_lu_out_owner(peer->bgp, afi, dest_p) != rib_safi)
-			continue;
-
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!bgp_check_selected(pi, peer, walk->addpath_capable, afi, rib_safi) ||
-			    !bgp_advmap_permits(walk->chain, afi, safi, peer, dest, pi))
-				continue;
-
-			/*
-			 * The announcement of every route: it applies the
-			 * advertise-policy of a met condition and keeps the routes
-			 * of an unmet one out.
-			 */
-			if (subgroup_announce_check(dest, pi, subgrp, dest_p, &attr)) {
-				if (!bgp_adj_out_set_subgroup(dest, subgrp, &attr, pi))
-					bgp_attr_flush(&attr);
-				continue;
-			}
-			bgp_attr_flush(&attr);
-
-			/* If default originate is enabled for
-			 * the peer, do not send explicit
-			 * withdraw. This will prevent deletion
-			 * of default route advertised through
-			 * default originate.
-			 */
-			if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE) &&
-			    is_default_prefix(dest_p))
-				break;
-
-			bgp_adj_out_unset_subgroup(dest, subgrp,
-						   bgp_addpath_id_for_peer(peer, afi, safi,
-									   &pi->tx_addpath));
-		}
-	}
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+		if (bgp_conditional_adv_names(walk, dest, rib_safi))
+			subgroup_announce_dest(walk->subgrp, dest);
 	return false;
 }
 
@@ -132,7 +104,6 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi, safi_t safi
 
 	walk.addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 
-	SET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 	bgp_family_tables_walk(peer->bgp, afi, safi, bgp_conditional_adv_table, &walk);
 }
 
@@ -170,7 +141,7 @@ static void bgp_conditional_adv_family(struct peer *peer, afi_t afi, safi_t safi
 		return;
 
 	if (BGP_DEBUG(cond_adv, COND_ADV)) {
-		if (peer->advmap_table_change)
+		if (table_changed)
 			zlog_debug("%s: %s - routes changed in BGP table.", __func__, peer->host);
 		if (peer->advmap_config_change[afi][safi])
 			zlog_debug("%s: %s for %s - advertise/condition map configuration is changed.",
@@ -218,6 +189,8 @@ static void bgp_conditional_adv_family(struct peer *peer, afi_t afi, safi_t safi
 			subgrp = paf->subgroup;
 
 			if (subgrp && subgrp->update_group) {
+				/* the whole announcement of the split subgroup: it can merge again */
+				update_subgroup_set_needs_refresh(subgrp, 0);
 				subgroup_announce_table(subgrp);
 				return;
 			}
@@ -239,10 +212,14 @@ static void bgp_conditional_adv_timer(struct event *t)
 	struct bgp *bgp = NULL;
 	struct peer *peer = NULL;
 	struct listnode *node, *nnode = NULL;
-	bool advmap_table_changed = false;
+	bool advmap_table_changed;
 
 	bgp = EVENT_ARG(t);
 	assert(bgp);
+
+	/* also the routes of this router itself, which no neighbor sends */
+	advmap_table_changed = bgp->condition_table_change;
+	bgp->condition_table_change = false;
 
 	event_add_timer(bm->master, bgp_conditional_adv_timer, bgp,
 			bgp->condition_check_period, &bgp->t_condition_check);

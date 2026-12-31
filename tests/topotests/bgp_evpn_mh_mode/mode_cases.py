@@ -17,6 +17,7 @@ from contextlib import contextmanager, nullcontext
 from lib import topotest
 from lib.common_config import (
     kill_router_daemons,
+    start_daemons_beside_mgmtd,
     start_router_daemons,
     stop_router_daemons,
 )
@@ -82,9 +83,10 @@ def end_daemons(tgen, name, daemons):
 
 
 def start_daemons(tgen, name, daemons):
-    "A start merges the stored file: with mgmtd up that is the configuration of now."
+    "With mgmtd up a daemon gets the configuration of now, not that of the file."
     if "mgmtd" not in daemons:
-        tgen.gears[name].vtysh_cmd("write memory")
+        start_daemons_beside_mgmtd(tgen, name, daemons)
+        return
     failed = start_router_daemons(tgen, name, daemons)
     assert not failed, failed
 

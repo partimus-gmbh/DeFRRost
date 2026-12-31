@@ -434,7 +434,7 @@ extern FILE *vty_open_config(const char *config_file, char *config_default_dir,
 /*
  * Read the configuration file and run its lines. The file is read whole before
  * the first of them, and none is run for another answer than POLICY_FILE_READ,
- * the log says why. After a read error the lines in front of it are run. A
+ * the log says why. A part of a file is never run: POLICY_FILE_NOT_READ. A
  * backup takes the place of a file that is not there.
  */
 extern enum policy_file_answer vty_load_config(struct nb_config *config, const char *config_file,

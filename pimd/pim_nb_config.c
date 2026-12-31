@@ -3788,6 +3788,15 @@ void routing_control_plane_protocols_control_plane_protocol_pim_address_family_a
  * XPath:
  * /frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-pim:pim/address-family/frr-pim-rp:rp/auto-rp
  */
+/* Asked for each commit, so also when a prefix list of a candidate changes. */
+int routing_control_plane_protocols_control_plane_protocol_pim_address_family_rp_auto_rp_pre_validate(
+	struct nb_cb_pre_validate_args *args)
+{
+	if (!pim_autorp_candidates_check(args->dnode, args->errmsg, args->errmsg_len))
+		return NB_ERR_VALIDATION;
+	return NB_OK;
+}
+
 void routing_control_plane_protocols_control_plane_protocol_pim_address_family_rp_auto_rp_apply_finish(
 	struct nb_cb_apply_finish_args *args)
 {
@@ -5258,6 +5267,7 @@ int lib_interface_gm_proxy_policy_modify(struct nb_cb_modify_args *args)
 
 		pim_filter_policy_bind(&pim_ifp->gm_proxy_filter,
 				       yang_dnode_get_string(args->dnode, NULL));
+		pim_if_gm_proxy_reevaluate(ifp);
 		break;
 	}
 
@@ -5281,6 +5291,7 @@ int lib_interface_gm_proxy_policy_destroy(struct nb_cb_destroy_args *args)
 			return NB_ERR_INCONSISTENCY;
 
 		pim_filter_policy_bind(&pim_ifp->gm_proxy_filter, NULL);
+		pim_if_gm_proxy_reevaluate(ifp);
 		break;
 	}
 
@@ -5391,7 +5402,7 @@ int lib_interface_gmp_address_family_proxy_modify(struct nb_cb_modify_args *args
 								NULL);
 
 			if (pim_ifp->gm_proxy)
-				pim_if_gm_proxy_init(pim_ifp->pim, ifp);
+				pim_if_gm_proxy_reevaluate(ifp);
 			else
 				pim_if_gm_proxy_finis(pim_ifp->pim, ifp);
 		}

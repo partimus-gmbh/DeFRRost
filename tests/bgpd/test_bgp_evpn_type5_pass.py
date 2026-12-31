@@ -152,6 +152,17 @@ CHECKS += [
 CHECKS += ["%s: a host moves behind a leak" % mode for mode in MODES]
 CHECKS += ["gateway IP: a route becomes static behind a leak"]
 CHECKS += [
+    "%s: %s" % (mode, what)
+    for mode in MODES
+    for what in (
+        "a route in VPN form is announced again",
+        "a route in VPN form is held back by disable",
+        "a new route in VPN form is held back by disable",
+        "a route in VPN form is announced again behind disable",
+        "a route in VPN form goes",
+    )
+]
+CHECKS += [
     "%s: the tenant ends in one commit with every kind of route" % mode
     for mode in MODES
 ]

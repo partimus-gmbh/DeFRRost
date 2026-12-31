@@ -226,6 +226,7 @@ frr_northbound*
 /lib/fuzz_zlog
 /lib/test_hash_tables
 /lib/test_if_names
+/lib/test_if_state
 /lib/test_if_numbers
 /lib/test_assert
 /lib/test_atomhash_fast
@@ -234,6 +235,7 @@ frr_northbound*
 /lib/test_bfd_timer
 /lib/test_buffer
 /lib/test_checksum
+/lib/test_fork_alone
 /lib/test_frr_getopt
 /lib/test_frrscript
 /lib/test_darr

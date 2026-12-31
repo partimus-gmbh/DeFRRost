@@ -252,6 +252,11 @@ struct update_subgroup {
 	uint64_t id;
 
 	uint16_t sflags;
+/*
+ * What is announced goes out also where it repeats what was sent. Only while a
+ * walk runs that was asked for that: who asks is noted at the neighbor
+ * (peer_af->announce_all), which can leave the subgroup before the walk.
+ */
 #define SUBGRP_STATUS_FORCE_UPDATES (1 << 1)
 
 	/*
@@ -455,7 +460,8 @@ extern void update_group_show_advertised(struct bgp *bgp, afi_t afi,
 extern void update_group_show_packet_queue(struct bgp *bgp, afi_t afi,
 					   safi_t safi, struct vty *vty,
 					   uint64_t id);
-extern void subgroup_announce_route(struct update_subgroup *subgrp);
+extern void subgroup_announce_route(struct update_subgroup *subgrp, bool all_routes);
+extern void subgroup_announce_dest(struct update_subgroup *subgrp, struct bgp_dest *dest);
 extern void subgroup_announce_all(struct update_subgroup *subgrp);
 
 extern void subgroup_default_originate(struct update_subgroup *subgrp);

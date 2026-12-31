@@ -20,6 +20,8 @@
 #include "table.h"
 #include "vty.h"
 #include "srcdest_table.h"
+#include "zclient.h"
+#include "darr.h"
 
 #include "isisd/isis_constants.h"
 #include "isisd/isis_common.h"
@@ -80,6 +82,20 @@ static struct route_table *get_ext_info(struct isis *i, int family)
 static bool isis_redist_info_matches(const struct isis_ext_info *info, int type, uint16_t table)
 {
 	return info->origin == type && info->table == table;
+}
+
+static bool is_the_default(const struct prefix *p, const struct prefix *src_p)
+{
+	return is_default_prefix(p) && (!src_p || !src_p->prefixlen);
+}
+
+/* The default route is announced by its own redistribution alone, whatever its type is. */
+static bool is_redistributed_by(const struct isis_ext_info *info, const struct prefix *p,
+				const struct prefix *src_p, int type, uint16_t table)
+{
+	if (type == DEFAULT_ROUTE || is_the_default(p, src_p))
+		return type == DEFAULT_ROUTE && is_the_default(p, src_p);
+	return isis_redist_info_matches(info, type, table);
 }
 
 static struct isis_redist *isis_redist_lookup(struct isis_area *area,
@@ -325,10 +341,14 @@ void isis_redist_add(struct isis *isis, int type, struct prefix *p,
 	info->metric = metric;
 	info->tag = tag;
 	info->table = table;
+	/* the one of "default-information originate always" is not from zebra */
+	info->told = type == DEFAULT_ROUTE ? ZAPI_SESSION_NONE : zclient_told_now();
 
 	if (is_default_prefix(p)
 	    && (!src_p || !src_p->prefixlen)) {
+		/* its redistribution has no instance, whatever that of the route is */
 		type = DEFAULT_ROUTE;
+		table = 0;
 	}
 
 	frr_each (isis_area_list, &isis->area_list, area)
@@ -383,7 +403,7 @@ void isis_redist_delete(struct isis *isis, int type, struct prefix *p,
 		 * "always" setting will ignore routes with origin
 		 * DEFAULT_ROUTE. */
 		route_unlock_node(ei_node);
-		isis_redist_add(isis, DEFAULT_ROUTE, p, NULL, 254, MAX_WIDE_PATH_METRIC, 0, table);
+		isis_redist_add(isis, DEFAULT_ROUTE, p, NULL, 254, MAX_WIDE_PATH_METRIC, 0, 0);
 		return;
 	}
 	route_unlock_node(ei_node);
@@ -406,6 +426,47 @@ void isis_redist_default_learned(struct isis *isis, struct prefix *p)
 {
 	/* what "default-information originate always" announces without a table's */
 	isis_redist_add(isis, DEFAULT_ROUTE, p, NULL, 254, MAX_WIDE_PATH_METRIC, 0, 0);
+}
+
+struct isis_redistributed {
+	int origin;
+	uint16_t table;
+	struct prefix p;
+	struct prefix_ipv6 src_p;
+};
+
+void isis_redist_given(struct isis *isis, int family)
+{
+	struct route_table *ei_table = get_ext_info(isis, family);
+	struct isis_redistributed *gone = NULL;
+	struct isis_redistributed *each;
+	const struct isis_ext_info *info;
+	const struct prefix *p, *src_p;
+	struct route_node *rn;
+
+	if (!ei_table)
+		return;
+
+	for (rn = route_top(ei_table); rn; rn = srcdest_route_next(rn)) {
+		info = rn->info;
+		if (!info || !zclient_told_before(info->told))
+			continue;
+		srcdest_rnode_prefixes(rn, &p, &src_p);
+		each = darr_append_nz(gone, 1);
+		each->origin = info->origin;
+		each->table = info->table;
+		each->p = *p;
+		if (src_p)
+			prefix_copy(&each->src_p, src_p);
+	}
+
+	if (IS_DEBUG_EVENTS)
+		zlog_debug("%s: VRF %s: %u routes went while zebra was away", __func__, isis->name,
+			   darr_len(gone));
+	darr_foreach_p (gone, each)
+		isis_redist_delete(isis, each->origin, &each->p,
+				   each->src_p.prefixlen ? &each->src_p : NULL, each->table);
+	darr_free(gone);
 }
 
 void isis_redist_free(struct isis *isis)
@@ -449,14 +510,8 @@ void isis_redist_update(struct isis_area *area, int level, int family, int type,
 
 		srcdest_rnode_prefixes(rn, &p, &src_p);
 
-		if (type == DEFAULT_ROUTE) {
-			if (!is_default_prefix(p) || (src_p && src_p->prefixlen)) {
-				continue;
-			}
-		} else {
-			if (!isis_redist_info_matches(info, type, table))
-				continue;
-		}
+		if (!is_redistributed_by(info, p, src_p, type, table))
+			continue;
 
 		isis_redist_update_ext_reach(area, level, redist, p,
 					     (const struct prefix_ipv6 *)src_p, info);
@@ -504,19 +559,55 @@ void isis_redist_set(struct isis_area *area, int level, int family, int type, ui
 
 		srcdest_rnode_prefixes(rn, &p, &src_p);
 
-		if (type == DEFAULT_ROUTE) {
-			if (!is_default_prefix(p)
-			    || (src_p && src_p->prefixlen)) {
-				continue;
-			}
-		} else {
-			if (!isis_redist_info_matches(info, type, table))
-				continue;
-		}
+		if (!is_redistributed_by(info, p, src_p, type, table))
+			continue;
 
 		isis_redist_update_ext_reach(area, level, redist, p,
 					     (const struct prefix_ipv6 *)src_p,
 					     info);
+	}
+}
+
+static bool is_asked_for(struct isis *isis, int family, int type, uint16_t table)
+{
+	struct isis_area *area;
+
+	frr_each (isis_area_list, &isis->area_list, area)
+		for (int level = ISIS_LEVEL1; level <= ISIS_LEVEL2; level++)
+			if (isis_redist_lookup(area, family, type, level, table))
+				return true;
+	return false;
+}
+
+/*
+ * One redistribution less asks for the routes of the type. With the last one zebra
+ * ends to tell of them, also that they are gone, and the VRF holds them no longer.
+ */
+static void ask_no_more(struct isis *isis, int family, int type, uint16_t table)
+{
+	struct route_table *ei_table = get_ext_info(isis, family);
+	const struct prefix *p, *src_p;
+	struct isis_ext_info *info;
+	struct route_node *rn;
+
+	if (is_asked_for(isis, family, type, table))
+		return;
+	isis_zebra_redistribute_unset(afi_for_redist_protocol(redist_protocol(family)), type,
+				      isis->vrf_id, table);
+	if (!ei_table)
+		return;
+
+	for (rn = route_top(ei_table); rn; rn = srcdest_route_next(rn)) {
+		info = rn->info;
+		/* the one of the setting is not from zebra */
+		if (!info || info->origin == DEFAULT_ROUTE)
+			continue;
+		srcdest_rnode_prefixes(rn, &p, &src_p);
+		if (is_asked_for(isis, family, info->origin, info->table) ||
+		    (is_the_default(p, src_p) && is_asked_for(isis, family, DEFAULT_ROUTE, 0)))
+			continue;
+		XFREE(MTYPE_ISIS_EXT_INFO, rn->info);
+		route_unlock_node(rn);
 	}
 }
 
@@ -555,23 +646,15 @@ void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 		const struct prefix *p, *src_p;
 		srcdest_rnode_prefixes(rn, &p, &src_p);
 
-		if (type == DEFAULT_ROUTE) {
-			if (!is_default_prefix(p)
-			    || (src_p && src_p->prefixlen)) {
-				continue;
-			}
-		} else {
-			if (!isis_redist_info_matches(info, type, table))
-				continue;
-		}
+		if (!is_redistributed_by(info, p, src_p, type, table))
+			continue;
 
 		XFREE(MTYPE_ISIS_EXT_INFO, rn->info);
 		route_unlock_node(rn);
 	}
 
 	lsp_regenerate_schedule(area, level, 0);
-	isis_zebra_redistribute_unset(afi_for_redist_protocol(protocol), type,
-				      area->isis->vrf_id, table);
+	ask_no_more(area->isis, family, type, table);
 }
 
 void isis_redist_unset_all(struct isis_area *area, int level, int family, int type)
@@ -605,16 +688,18 @@ void isis_redist_area_finish(struct isis_area *area)
 					continue;
 				for (ALL_LIST_ELEMENTS(redist_list, node, nnode,
 						       redist)) {
+					const uint16_t table = redist->table;
+
 					redist->redist = 0;
 					isis_policy_bind(&redist->policy, NULL);
-					isis_zebra_redistribute_unset(
-						afi_for_redist_protocol(protocol),
-						type, area->isis->vrf_id,
-						redist->table);
 					listnode_delete(redist_list, redist);
 					XFREE(MTYPE_ISIS_REDISTRIBUTE, redist);
+					ask_no_more(area->isis,
+						    afi_skt_for_redist_protocol(protocol), type,
+						    table);
 				}
-				list_delete(&redist_list);
+				/* the next types and levels look at what the area still asks for */
+				list_delete(&area->redist_settings[protocol][type][level]);
 			}
 			if (!area->ext_reach[protocol][level])
 				continue;

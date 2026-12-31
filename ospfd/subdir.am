@@ -46,6 +46,7 @@ ospfd_libfrrospf_a_SOURCES = \
 	ospfd/ospf_policy_bind.c \
 	ospfd/ospf_policy_clauses.c \
 	ospfd/ospf_quicknbr.c \
+	ospfd/ospf_redist_source.c \
 	ospfd/ospf_ri.c \
 	ospfd/ospf_route.c \
 	ospfd/ospf_spf.c \
@@ -100,6 +101,7 @@ noinst_HEADERS += \
 	ospfd/ospf_policy_bind.h \
 	ospfd/ospf_policy_clauses.h \
 	ospfd/ospf_quicknbr.h \
+	ospfd/ospf_redist_source.h \
 	ospfd/ospf_ri.h \
 	ospfd/ospf_gr.h \
 	ospfd/ospf_route.h \

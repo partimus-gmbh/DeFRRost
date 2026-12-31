@@ -638,7 +638,7 @@ def test_srv6_static_sids_ua_neighbor_down():
 
     # Flush neighbor entry on r1 to simulate neighbor unreachable
     logger.info("Flushing neighbor entry on r1")
-    router.vtysh_cmd("ip neigh flush 2001::2 dev r1-eth0")
+    router.cmd_raises("ip neigh flush 2001::2 dev r1-eth0")
 
     # Ensure neighbor is unreachable
     check_ping("r1", "2001::2", False, 10, 1)

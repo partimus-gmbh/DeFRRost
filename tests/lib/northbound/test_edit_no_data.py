@@ -43,3 +43,6 @@ TestNbEditNoData.okfail(
     "the key of the entry and a leaf, create exclusive of a list entry"
 )
 TestNbEditNoData.okfail("another key and a leaf, create exclusive of a list entry")
+TestNbEditNoData.okfail("a value with both quotes, create exclusive of a container")
+TestNbEditNoData.okfail("a value with both quotes, create exclusive of the root")
+TestNbEditNoData.okfail("a key with both quotes, create exclusive of the root")

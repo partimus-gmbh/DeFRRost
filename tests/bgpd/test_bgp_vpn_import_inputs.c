@@ -85,6 +85,9 @@ static int failed, bad;
 static const char *group2 = "";
 static uint32_t local_pref;
 static bool def_exports, def_imports;
+/* RED imports what the tenants import, and exports with this route-target */
+static bool red_imports;
+static unsigned int red_target = 10;
 /* the network that vrf default exports is there */
 static bool def_network = true;
 static unsigned int red_admin = 7;
@@ -360,8 +363,12 @@ static void add_red(struct fbuf *text)
 	bprintfrr(text, "\"vpn-leaking\":{\"export-to-vpn\":true,\"export-label\":107,");
 	bprintfrr(text, "\"export-route-distinguisher\":{\"as2\":{");
 	bprintfrr(text, "\"administrator\":65001,\"assigned-number\":%u}},", red_admin);
+	if (red_imports) {
+		bprintfrr(text, "\"import-from-vpn\":true,\"import-route-target\":");
+		bprintfrr(text, "{\"as2\":[{\"global-admin\":65002,\"local-admin\":10}]},");
+	}
 	bprintfrr(text, "\"export-route-target\":{\"as2\":[{");
-	bprintfrr(text, "\"global-admin\":65002,\"local-admin\":10}]}}}}}}");
+	bprintfrr(text, "\"global-admin\":65002,\"local-admin\":%u}]}}}}}}", red_target);
 }
 
 /* The network of vrf default and its export, with the route-target of the tenants. */
@@ -603,9 +610,10 @@ static void restart(void)
 	run_queues();
 	group2 = "";
 	local_pref = 0;
-	def_exports = def_imports = false;
+	def_exports = def_imports = red_imports = false;
 	def_network = true;
 	red_admin = 7;
+	red_target = 10;
 	tree_apply();
 	run_queues();
 	policy(PLAIN, NULL);
@@ -1586,6 +1594,89 @@ static void loopback_case(void)
 }
 
 /*
+ * A route that came back with ACCEPT_OWN, which the policy of its neighbor leaves on it
+ * or takes off: what it was sent with says that it is one, for as long as it is there.
+ */
+static void accept_own_policy_case(bool taken_off)
+{
+	struct peer *peer2 = peer_of(PEER2);
+	struct bgp_path_info *pi;
+
+	red_imports = true;
+	tree_apply();
+	run_queues();
+	/* by hand and behind the commit, which knows of no policy */
+	policy_put("STRIP", "accept set-community 65001:77");
+	bgp_rmap_bind(&peer2->filter[AFI_IP][SAFI_MPLS_VPN].map[RMAP_IN],
+		      taken_off ? "STRIP" : NULL);
+
+	receive_as(peer2, &red_rd, &outside, 0, true);
+	pi = vpn_path(&red_rd, &outside, peer2);
+	check(pi && community_include(bgp_attr_get_community(pi->attr), COMMUNITY_ACCEPT_OWN) ==
+			      !taken_off,
+	      "the policy decides whether the community stays");
+	pi = import_of(target[PLAIN], &outside, peer2);
+	check(pi && pi->extra->vrfleak->bgp_orig == red, "imported with RED as its source");
+	check(!import_of(red, &outside, peer2), "not imported into its source");
+	end_case(taken_off ? "ACCEPT_OWN taken off by the policy: the source"
+			   : "ACCEPT_OWN left by the policy: the source");
+
+	red_admin = 8;
+	tree_apply();
+	run_queues();
+	pi = import_of(target[PLAIN], &outside, peer2);
+	check(pi && pi->extra->vrfleak->bgp_orig == def, "vrf default is its source");
+	check(import_of(red, &outside, peer2), "imported into RED, which has another RD");
+	red_admin = 7;
+	tree_apply();
+	run_queues();
+	pi = import_of(target[PLAIN], &outside, peer2);
+	check(pi && pi->extra->vrfleak->bgp_orig == red, "RED is its source again");
+	check(!import_of(red, &outside, peer2), "not imported into its source any more");
+	end_case(taken_off ? "ACCEPT_OWN taken off by the policy: the RD changes"
+			   : "ACCEPT_OWN left by the policy: the RD changes");
+
+	/* a change of the export route-targets that leaves one for it, in vrf default */
+	def_exports = true;
+	tree_apply();
+	run_queues();
+	check(vpn_path(&red_rd, &outside, peer2), "there while RED exports its route-target");
+	/* only VRF instances count for it */
+	red_target = 11;
+	tree_apply();
+	run_queues();
+	check(!vpn_path(&red_rd, &outside, peer2), "gone when no VRF exports its route-target");
+	check(!import_of(target[PLAIN], &outside, peer2), "with its import");
+	end_case(taken_off ? "ACCEPT_OWN taken off by the policy: the route-target"
+			   : "ACCEPT_OWN left by the policy: the route-target");
+
+	bgp_rmap_bind(&peer2->filter[AFI_IP][SAFI_MPLS_VPN].map[RMAP_IN], NULL);
+	policy_gone("STRIP");
+	restart();
+}
+
+/* A change of the encapsulation asks each route of the neighbor again whether it is valid. */
+static void encapsulation_case(void)
+{
+	struct peer *peer2 = peer_of(PEER2);
+
+	receive(peer2, 0);
+	receive_as(peer2, &red_rd, &outside, 0, true);
+	/* only a neighbor with a session is asked */
+	peer2->connection->status = Established;
+	peer_af_flag_set(peer2, AFI_IP, SAFI_MPLS_VPN, PEER_FLAG_CONFIG_ENCAPSULATION_MPLS);
+	check(!CHECK_FLAG(vpn_path(&rd, &p, peer2)->flags, BGP_PATH_ACCEPT_OWN),
+	      "another route is no accept-own route by it");
+	check(CHECK_FLAG(vpn_path(&red_rd, &outside, peer2)->flags, BGP_PATH_ACCEPT_OWN),
+	      "the accept-own route is one");
+	end_case("the encapsulation of a neighbor with accept-own changes");
+	peer_af_flag_unset(peer2, AFI_IP, SAFI_MPLS_VPN, PEER_FLAG_CONFIG_ENCAPSULATION_MPLS);
+	peer2->connection->status = Idle;
+	withdraw_as(peer2, &red_rd, &outside);
+	restart();
+}
+
+/*
  * vrf default exports with a label and imports, and its loopback goes down.
  * An import that is decided again leaves the exports and their label, an
  * export that is installed again takes both.
@@ -1760,6 +1851,9 @@ int main(void)
 	one_commit_case();
 	selection_case();
 	loopback_case();
+	accept_own_policy_case(false);
+	accept_own_policy_case(true);
+	encapsulation_case();
 	label_case();
 	single_route_case();
 	answer_cases();

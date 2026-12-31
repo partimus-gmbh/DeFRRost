@@ -33,7 +33,8 @@ DEFUN(config_write_integrated,
 	sigset_t oldmask, sigmask;
 
 	const char *e_inprog = "Configuration write already in progress.";
-	const char *e_dmn = "Not all daemons are up, cannot write config.";
+	const char *e_dmn = "Not all daemons are up, cannot write config";
+	char down[256];
 
 	if (integrated_write_pid != -1) {
 		vty_out(vty, "%% %s\n", e_inprog);
@@ -41,8 +42,8 @@ DEFUN(config_write_integrated,
 	}
 
 	/* check that all daemons are up before clobbering config */
-	if (!check_all_up()) {
-		vty_out(vty, "%% %s\n", e_dmn);
+	if (!check_all_up(down, sizeof(down))) {
+		vty_out(vty, "%% %s: %s\n", e_dmn, down);
 		/*
 		 * vtysh interprets this return value to mean that it should
 		 * not try to write the config itself

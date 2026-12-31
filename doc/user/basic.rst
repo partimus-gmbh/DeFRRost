@@ -80,7 +80,7 @@ whole again (see :ref:`mgmtd`).
    provide an immediate sign that FRR is not operating correctly due to
    externally caused starvation.)
 
-.. clicmd:: log extended EXTLOGNAME
+.. clicmd:: log extended-syslog EXTLOGNAME
 
    Create an extended logging target with the specified name.  The name has
    no further meaning and is only used to identify the target.  Multiple
@@ -614,7 +614,10 @@ These options apply to all |PACKAGE_NAME| daemons.
 
 .. option:: -f, --config_file <file>
 
-   Set configuration file name.
+   Set configuration file name. A daemon starts without a file that is not
+   there. One that is there and cannot be read to its end is not run at all, not
+   in part either: the daemon logs the error and ends, and so it does with a file
+   whose routing policy has the format before ``/policy``.
 
 .. option:: -h, --help
 

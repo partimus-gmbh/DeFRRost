@@ -41,6 +41,7 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.checkping import check_ping
+from lib.in_memory import InMemory
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import config_loads_ok
@@ -50,6 +51,11 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 FAST_IP = "192.0.2.10"
 SLOW_IP = "192.0.2.11"
+
+# the files of the collectors: a write that the disk holds up would hold up what
+# the collector reads
+FILES = []
+
 BMP_PORT = 1789
 NROUTES = 3000
 
@@ -90,7 +96,8 @@ def _start_collector(tgen, name, slow):
     node = tgen.gears[name]
     logdir = os.path.join(tgen.logdir, name)
     node.run("chmod 777 {}".format(logdir))
-    logf = os.path.join(logdir, "col.log")
+    FILES.append(InMemory(logdir))
+    logf = FILES[-1].path("col.log")
     pidf = os.path.join(logdir, "col.pid")
     extra = "--slow --rcvbuf 16384 --read-size 4096 --read-delay 0.03" if slow else ""
     node.run(
@@ -188,6 +195,8 @@ def setup_module(mod):
 
 def teardown_module(_mod):
     get_topogen().stop_topology()
+    for files in FILES:
+        files.keep()
 
 
 def _parse_bmp_clients(r1):

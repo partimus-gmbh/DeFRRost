@@ -38,10 +38,7 @@ def r3_generate_static_joins(tgen):
     #
     # Configure 2000 IGMP static joins
     #
-    igmp_static_joins_cmd = """
-    configure terminal
-    interface r3-eth0
-    """
+    igmp_static_joins_cmd = "interface r3-eth0\n"
 
     net_start = 0x0A000000 # 10.0.0.0
     for network in range(0, 2000):

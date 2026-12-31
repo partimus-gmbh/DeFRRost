@@ -19,6 +19,7 @@ for case in (
 for end in ("a reject behind the changes", "a policy that nothing defines"):
     TestOspf6PolicyRoutes.okfail(f"{end} takes the route away")
     TestOspf6PolicyRoutes.okfail(f"{end} leaves nothing for the next accept")
+TestOspf6PolicyRoutes.okfail("a prefix has the source that zebra told of last, or none")
 for case in (
     "an area whose lists nothing defines is configured all the same",
     "the lists of an area end with it",

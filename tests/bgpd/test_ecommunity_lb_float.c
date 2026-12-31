@@ -21,6 +21,8 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
@@ -163,7 +165,7 @@ int main(int argc, char **argv)
 		pid_t pid, waited;
 
 		fflush(stdout);
-		pid = fork();
+		pid = fork_alone();
 		if (pid < 0) {
 			perror("fork");
 			return 1;

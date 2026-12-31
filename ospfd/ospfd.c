@@ -43,6 +43,7 @@
 #include "ospfd/ospf_zebra.h"
 #include "ospfd/ospf_abr.h"
 #include "ospfd/ospf_policy_bind.h"
+#include "ospfd/ospf_redist_source.h"
 #include "ospfd/ospf_flood.h"
 #include "ospfd/ospf_ase.h"
 #include "ospfd/ospf_ldp_sync.h"
@@ -435,6 +436,7 @@ struct ospf *ospf_new_alloc(unsigned short instance, const char *name)
 
 	/* Distance table init. */
 	new->distance_table = route_table_init();
+	ospf_redist_source_init(new);
 
 	new->lsa_refresh_queue.index = 0;
 	new->lsa_refresh_interval = OSPF_LSA_REFRESH_INTERVAL_DEFAULT;
@@ -738,6 +740,7 @@ static void ospf_finish_final(struct ospf *ospf)
 	XFREE(MTYPE_TMP, ospf->gr_info.exit_reason);
 
 	/* Unregister redistribution */
+	ospf_redist_source_finish(ospf);
 	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
 		struct list *red_list;
 
@@ -891,6 +894,7 @@ static void ospf_finish_final(struct ospf *ospf)
 
 	ospf_distance_reset(ospf);
 	route_table_finish(ospf->distance_table);
+	route_table_finish(ospf->redist_waiting);
 
 	/* Release external Aggregator table */
 	for (rn = route_top(ospf->rt_aggr_tbl); rn; rn = route_next(rn)) {
@@ -1178,6 +1182,8 @@ static void update_redistributed(struct ospf *ospf, int add_to_ospf)
 	struct ospf_external *ext;
 
 	if (ospf_is_type_redistributed(ospf, ZEBRA_ROUTE_CONNECT, 0)) {
+		/* a connected route of an interface of OSPF is refused */
+		ospf_redist_source_again(ospf);
 		ext = ospf_external_lookup(ospf, ZEBRA_ROUTE_CONNECT, 0);
 		if ((ext) && EXTERNAL_INFO(ext)) {
 			for (rn = route_top(EXTERNAL_INFO(ext)); rn;

@@ -28,6 +28,7 @@
 #include "pimd/pim_memory.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_iface.h"
+#include "pimd/pim_ssm.h"
 #include "pimd/pim6_cmd.h"
 #include "pimd/pim_cmd_common.h"
 #include "pimd/pim_util.h"
@@ -407,8 +408,7 @@ static void gm_expiry_calc(struct gm_query_timers *timers)
 
 static void gm_sg_free(struct gm_sg *sg)
 {
-	if (pim_embedded_rp_is_embedded(&sg->sgaddr.grp))
-		pim_embedded_rp_delete(sg->iface->pim, &sg->sgaddr.grp);
+	pim_embedded_rp_holder_gone(sg->iface->pim, &sg->sgaddr.grp);
 
 	/* t_sg_expiry is handled before this is reached */
 	event_cancel(&sg->t_sg_query);
@@ -427,6 +427,24 @@ static const char *const gm_states[] = {
 	[GM_SG_NOPRUNE_EXPIRING]	= "NOPRUNE_EXPIRING",
 };
 /* clang-format on */
+
+/*
+ * An SSM group has no (*,G) (RFC 4604): what its listeners said is kept and is
+ * not forwarded, until the range changes.
+ */
+static bool gm_sg_wants_join(const struct gm_sg *sg)
+{
+	if (in6_multicast_nofwd(&sg->sgaddr.grp) || sg->iface->stopping ||
+	    pim_is_star_g_ssm(sg->iface->pim, &sg->sgaddr))
+		return false;
+	return gm_sg_state_want_join(sg->state);
+}
+
+bool gm_sg_is_member(const struct gm_sg *sg)
+{
+	return sg->tib_joined || (gm_sg_wants_join(sg) &&
+				  !gm_sg_filter_match(sg->iface, sg->sgaddr.src, sg->sgaddr.grp));
+}
 
 /* TODO: S,G entries in EXCLUDE (i.e. prune) unsupported" */
 
@@ -510,10 +528,7 @@ static void gm_sg_update(struct gm_sg *sg, bool has_expired)
 	prev = sg->state;
 	sg->state = desired;
 
-	if (in6_multicast_nofwd(&sg->sgaddr.grp) || gm_ifp->stopping)
-		new_join = false;
-	else
-		new_join = gm_sg_state_want_join(desired);
+	new_join = gm_sg_wants_join(sg);
 
 	if (new_join && !sg->tib_joined && !entry_filtered) {
 		pim_addr embedded_rp;
@@ -579,6 +594,23 @@ static void gm_sg_update(struct gm_sg *sg, bool has_expired)
 }
 
 /****************************************************************************/
+
+void gm_ssm_range_reevaluate(struct pim_instance *pim)
+{
+	struct interface *ifp;
+
+	FOR_ALL_INTERFACES (pim->vrf, ifp) {
+		const struct pim_interface *pim_ifp = ifp->info;
+		struct gm_sg *sg;
+
+		if (!pim_ifp || !pim_ifp->mld)
+			continue;
+
+		frr_each_safe (gm_sgs, pim_ifp->mld->sgs, sg)
+			if (pim_addr_is_any(sg->sgaddr.src))
+				gm_sg_update(sg, false);
+	}
+}
 
 /* the following bunch of functions deals with transferring state from
  * received packets into gm_packet_state.  As a reminder, the querier is

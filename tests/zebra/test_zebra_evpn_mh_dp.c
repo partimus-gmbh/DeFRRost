@@ -3166,21 +3166,28 @@ static bool outlet_part_is(const struct zebra_tc_vlans_write part[], vlanid_t de
 	       zebra_tc_vlans_count(part) == count + (del ? 1 : 0);
 }
 
+static const int outlet_errors[] = { 0, EIO, ENODATA };
+
+/* An answer to a part is a number: what happened before it, and the errno. */
+#define OUTLET_ANSWERS (HAPPENINGS * array_size(outlet_errors))
+/* two devices with two parts each */
+#define OUTLET_PARTS 4
+
 /*
- * order is a number with one digit for each answer to a part: what happened
- * before it, and the errno. Each write is completed once, in the order of the plan.
+ * order has the answers to the parts that go out, used is how many of them there were.
+ * Each write is completed once, in the order of the plan.
  */
-static bool outlet_run(unsigned int order)
+static bool outlet_run(const struct zevpn_dp_dev devs[DEVS],
+		       const unsigned int order[OUTLET_PARTS], unsigned int *used)
 {
-	static const int errors[] = { 0, EIO, ENODATA };
 	struct outlet o = { .es_count = 2, .changes = 5 };
-	struct scene s = scene_bare();
 	struct zevpn_dp_sending sending = {};
 	struct zevpn_dp_facts facts;
 	struct zevpn_dp_plan plan;
 	bool ok = true, sent;
 
-	memcpy(o.devs, s.devs, sizeof(o.devs));
+	*used = 0;
+	memcpy(o.devs, devs, sizeof(o.devs));
 	o.ess[0] = (struct zevpn_dp_es){ .port = PORT, .port_known = true, .changes = 5 };
 	/* when this one goes the newest change is still the other's */
 	o.ess[1] = (struct zevpn_dp_es){ .port = ACC, .port_known = true, .changes = 4 };
@@ -3194,7 +3201,7 @@ static bool outlet_run(unsigned int order)
 		struct zevpn_dp_send_next next;
 		vlanid_t puts[3], del = outlet_writes[i].del;
 		unsigned int left = op == ZEVPN_DP_VLANS ? 3 : 0;
-		int error = 0;
+		int error = 0, answer;
 
 		sent = false;
 		/* the lowest first */
@@ -3222,11 +3229,15 @@ static bool outlet_run(unsigned int order)
 			/* nothing goes out beside it */
 			next_wanted(&sending, &facts, &next);
 			ok = ok && next.what == ZEVPN_DP_SEND_NONE;
-			outlet_happens(&o, order % HAPPENINGS);
-			order /= HAPPENINGS;
-			zevpn_dp_sending_answered(&sending, errors[order % array_size(errors)]);
-			error = error ? error : errors[order % array_size(errors)];
-			order /= array_size(errors);
+			if (*used == OUTLET_PARTS) {
+				ok = false;
+				break;
+			}
+			outlet_happens(&o, order[*used] % HAPPENINGS);
+			answer = outlet_errors[order[*used] / HAPPENINGS];
+			(*used)++;
+			zevpn_dp_sending_answered(&sending, answer);
+			error = error ? error : answer;
 		}
 		facts = outlet_facts(&o);
 		next_wanted(&sending, &facts, &next);
@@ -3246,21 +3257,27 @@ static bool outlet_run(unsigned int order)
 		ok = next.what == ZEVPN_DP_SEND_NONE;
 	}
 	zevpn_dp_sending_fini(&sending);
-	scene_fini(&s);
 	return ok;
 }
 
+/* The last answer that was used takes its next value, so no order comes twice. */
 static bool sending_every_order(void)
 {
-	/* two devices with two parts each */
-	const unsigned int each = HAPPENINGS * 3;
+	struct scene s = scene_bare();
+	unsigned int order[OUTLET_PARTS] = {}, used;
+	bool ok;
 
-	for (unsigned int order = 0; order < each * each * each * each; order++)
-		if (!outlet_run(order)) {
-			printf("  order %u\n", order);
-			return false;
-		}
-	return true;
+	do {
+		ok = outlet_run(s.devs, order, &used);
+		if (!ok)
+			printf("  order %u %u %u %u\n", order[0], order[1], order[2], order[3]);
+		for (unsigned int i = used; i < OUTLET_PARTS; i++)
+			order[i] = 0;
+		while (used && ++order[used - 1] == OUTLET_ANSWERS)
+			order[--used] = 0;
+	} while (ok && used);
+	scene_fini(&s);
+	return ok;
 }
 
 /* What goes out for the view, up to a part or the end: the parts and the writes, as a text. */

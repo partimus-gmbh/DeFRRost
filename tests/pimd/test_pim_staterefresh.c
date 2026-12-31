@@ -30,6 +30,8 @@
 
 #include "pimd/pim_state_refresh.c"
 
+#include "tests/helpers/c/fork_alone.h"
+
 /* pimd globals not linked into this test */
 static struct pim_router test_router;
 struct pim_router *router = &test_router;
@@ -252,7 +254,7 @@ int main(int argc, char **argv)
 		pid_t pid;
 
 		fflush(stdout);
-		pid = fork();
+		pid = fork_alone();
 		if (pid == 0) {
 			int rc = run_case(tc);
 

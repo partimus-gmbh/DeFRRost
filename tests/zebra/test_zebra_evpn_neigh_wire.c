@@ -70,6 +70,7 @@
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_evpn_l3_place.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -2481,6 +2482,26 @@ static void answers_while_its_word_is_held(void)
 	told_is("it has answered", 4, true);
 }
 
+/* The host answers while the word of a peer is held whose route has ended: that ends too */
+static void answers_while_a_peers_word_is_held(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	mac_learned(bond, &mac_a);
+	zmh_info->neigh_hold_time = 1000;
+	segment_peer_ends(&addr, &mac_a);
+	settle();
+	host_is("the word of a peer is held", 4, "local a by the peer not active");
+	rows("the word of a peer is held, its row", "svi10 4 sync a");
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	check("it answers while the word of a peer is held", "local a");
+	told_is("it answers while the word of a peer is held", 4, true);
+	settle();
+	rows("it has answered over the word of a peer, its row", "svi10 4 host a");
+	told_is("it has answered over the word of a peer", 4, true);
+}
+
 /* A peer of a segment speaks for the hosts there. One that is somewhere else has to be heard */
 static void leaves_the_segment(void)
 {
@@ -2688,8 +2709,9 @@ static void router_that_is_held(void)
 	shown_is("held, and by proxy it is no router", 4, "arpNdCommunity", "false");
 	segment_peer_ends(&addr, &mac_a);
 	settle();
-	rows("held, the word by proxy ends", "svi10 4 sync a");
-	shown_is("held, the word by proxy ends", 4, "arpNdCommunity", "false");
+	/* what is held is the word of the peer that heard it, whatever was said by proxy since */
+	rows("held, the word by proxy ends", router);
+	shown_is("held, the word by proxy ends", 4, "arpNdCommunity", "true");
 }
 
 /* The MAC of a host elsewhere is a duplicate: the address is one with the next number */
@@ -4908,7 +4930,7 @@ static void many_beside_the_segment(void)
 
 static void alone(void (*walk)(void))
 {
-	pid_t pid = fork();
+	pid_t pid = fork_alone();
 	int status = 0;
 
 	assert(pid >= 0);
@@ -5251,6 +5273,7 @@ int main(int argc, char **argv)
 		alone(many_grow_old_and_are_late);
 		alone(many_grow_old_and_are_heard);
 		alone(answers_while_its_word_is_held);
+		alone(answers_while_a_peers_word_is_held);
 		alone(leaves_the_segment);
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);

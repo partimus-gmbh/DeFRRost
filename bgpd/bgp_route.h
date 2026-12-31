@@ -978,7 +978,7 @@ extern void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
  */
 extern void bgp_received_path_end(struct bgp_path_info *pi);
 /* accept-own's condition on a route peer sent (RFC 7611) */
-extern bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr);
+extern bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, struct attr *attr);
 extern void bgp_process_queue_init(struct bgp *bgp);
 extern void bgp_route_init(void);
 extern void bgp_route_finish(void);
@@ -1153,7 +1153,7 @@ extern void bgp_withdraw(struct peer *peer, const struct prefix *p,
  */
 extern bool bgp_path_encapsulation_accepted(const struct bgp_path_info *pi);
 extern void bgp_update_check_valid_flags(struct peer *peer, struct bgp_dest *dest, afi_t afi,
-					 safi_t safi, struct bgp_path_info *pi, bool accept_own);
+					 safi_t safi, struct bgp_path_info *pi);
 
 /*
  * Add a route to be processed for bgp bestpath through the bgp
@@ -1260,7 +1260,6 @@ extern void route_vty_out_overlay(struct vty *vty, const struct prefix *p,
 				  struct bgp_path_info *path, int display,
 				  json_object *json);
 
-extern void bgp_notify_conditional_adv_scanner(struct update_subgroup *subgrp);
 
 extern bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 					       struct bgp_path_info *selected,

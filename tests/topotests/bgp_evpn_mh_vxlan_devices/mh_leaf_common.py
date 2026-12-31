@@ -17,7 +17,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest  # noqa: E402
+from lib import bond, topotest  # noqa: E402
 from lib.common_config import (  # noqa: E402
     kill_router_daemons,
     start_router_daemons,
@@ -105,9 +105,7 @@ def start_again(node, *daemons):
 def host_uses_leaf2(mode):
     "An active-backup host sends by leaf2 alone, one with LACP by both."
     if mode != "802.3ad":
-        running().gears["hm"].cmd_raises(
-            "ip link set %s type bond active_slave hm-eth1" % HOST_BOND
-        )
+        bond.send_on(running().gears["hm"], HOST_BOND, "hm-eth1")
 
 
 def entry_mode(name, es_mode, **election):

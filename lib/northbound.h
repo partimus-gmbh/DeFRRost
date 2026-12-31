@@ -2297,11 +2297,21 @@ extern void nb_notif_init(struct event_loop *loop);
 extern void nb_notif_terminate(void);
 
 /**
- * nb_notif_cancel_walk() - cancel the in-progress oper-state notification cycle
+ * nb_notif_set_connected() - tell that the connection to mgmtd came or went
+ * @connected: whether mgmtd is connected now.
  *
- * Cancels the notification timer and the walk, frees the walk args shared by
- * the two, and discards the change group being notified. Queued groups and the
- * notification filters are left alone. Takes the notification lock.
+ * Without a connection the notification timer and the walk are cancelled, all
+ * changes noted so far are discarded and further ones are not noted: a new
+ * connection asks for the state (nb_notif_get_state()) and gets it as it is
+ * then. The notification filters are left alone. Takes the notification lock.
+ */
+extern void nb_notif_set_connected(bool connected);
+
+/**
+ * nb_notif_cancel_walk() - end the oper-state notifications
+ *
+ * For the end of the client, which cancels all walks: as when the connection
+ * went (nb_notif_set_connected()).
  */
 extern void nb_notif_cancel_walk(void);
 

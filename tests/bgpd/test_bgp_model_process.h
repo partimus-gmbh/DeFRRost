@@ -21,6 +21,12 @@ struct bgp;
 struct lyd_node;
 
 extern void model_process_startup(void);
+/*
+ * fork() for a program that goes on in the child (tests/helpers/c/fork_alone.h),
+ * with bgpd started or not. The child has bgpd and none of its threads: what
+ * it gives to the I/O thread stays in the event loop.
+ */
+extern pid_t model_process_fork(void);
 /* Before the start: these modules, frr-bgp among them, in place of the ones of the harness. */
 struct frr_yang_module_info;
 extern void model_process_modules_set(const struct frr_yang_module_info *const with[],

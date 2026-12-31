@@ -45,6 +45,12 @@ module frr-cli {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-31 {
+    description
+      "compact-form holds the form itself: a template of the parts or
+       the names of the types. The form as-number is gone, an AS number
+       is one leaf.";
+  }
   revision 2026-12-30 {
     description
       "The compact form domain-path-id.";
@@ -88,25 +94,29 @@ module frr-cli {
     argument form;
     description
       "Marks a container or list whose children store one value in
-       typed parts, which the MD-CLI reads and writes as one token.
-       The schema keeps the parts, the CLI shows and accepts the
-       compact text. Forms:
+       typed parts, which the MD-CLI reads and writes as one word. The
+       schema keeps the parts, and so does every other format: only the
+       words of the MD-CLI differ. Two forms of the argument:
 
-       route-distinguisher: '<AS>:<number>' or '<A.B.C.D>:<number>'
-         into the as2, as4 or ipv4 case of a route distinguisher (an AS
-         that fits 16 bits gives as2).
-       route-target, route-origin: the same text into one entry of the
-         as2, as4 or ipv4 list or case.
-       import-route-target: as route-target, plus '*:<number>' into the
-         any-global-admin list.
-       domain-path-id: '<number>:<number>' into global-admin and
-         local-admin, two opaque numbers (RFC 10039).
-       as-number: an AS number in plain or asdot ('<high>.<low>')
-         notation into one uint32, shown in the as-notation of the
-         instance.
+       A template, on the list or container that has the parts: the
+       names of its leafs with a colon between them, in the order of the
+       word, as 'global-admin:local-admin' for 64500:100. For a list
+       they are its keys, all of them. '*' in the place of a part is a
+       star in the word, as '*:local-admin' for '*:100'.
 
-       A node marked with an unknown form is shown and edited part by
-       part.";
+       Names of children, on a container that holds the value in one of
+       several types: each child has a template of its own. A word is of
+       the first type, in the order of the argument, that takes all of
+       its parts: with 'as2 ipv4 as4' 64500:100 is as2, 192.0.2.1:7 ipv4
+       and 70000:100 as4. A value of another type than the one its word
+       is read as has the name of the type in front: 'as4 64500:100'.
+
+       What a part takes follows from the type of its leaf, whose
+       values must have no colon and no space. The parts are read in
+       the form that is shown, the canonical one.
+
+       A node whose argument is neither is shown and edited part by
+       part. Every value can be typed part by part, too.";
   }
 
   container cli {

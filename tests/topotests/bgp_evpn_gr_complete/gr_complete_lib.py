@@ -31,6 +31,7 @@ import subprocess
 import pytest
 from lib import topotest
 from lib.evpn_segment import add_segment_bridge, segment_ok, type3
+from lib.in_memory import InMemory
 from lib.mgmt_edit import SERVICES, edit_ok, edits_ok
 from lib.topogen import Topogen
 
@@ -618,8 +619,14 @@ class Monitor:
         self.add = sentinel_add
         self.delete = sentinel_del
         self.mark = mark
-        self.path = os.path.join(tgen.logdir, "r1", cmd.split()[0] + "-monitor.log")
+        self.name = cmd.split()[0] + "-monitor.log"
+        # a monitor that the disk holds up misses changes
+        self.files = InMemory(os.path.join(tgen.logdir, "r1"))
         self.proc = None
+
+    @property
+    def path(self):
+        return self.files.path(self.name)
 
     def _seen(self):
         with open(self.path) as f:
@@ -649,6 +656,7 @@ class Monitor:
             self.proc.stop()
             self.proc.close()
             self.proc = None
+        self.files.keep()
         with open(self.path) as f:
             return f.read().splitlines()
 

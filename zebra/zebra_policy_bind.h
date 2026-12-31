@@ -45,9 +45,7 @@ extern void zebra_policy_install_bind(struct zebra_vrf *zvrf, afi_t afi, int typ
 extern void zebra_policy_next_hop_bind(struct zebra_vrf *zvrf, afi_t afi, int type,
 				       const char *policies);
 /* The caller takes the routes of the table through it, zebra_import_table(). */
-extern void zebra_policy_import_bind(afi_t afi, safi_t safi, uint32_t table, const char *policies);
-/* The text of the policies of a table import. */
-extern const char *zebra_policy_import_names(afi_t afi, safi_t safi, uint32_t table);
+extern void zebra_policy_import_bind(struct zebra_table_import *import, const char *policies);
 
 /*
  * What the policies say about one next hop of a route, true for an accept.
@@ -71,7 +69,7 @@ extern bool zebra_policy_next_hop_ask(const struct zebra_vrf *zvrf, afi_t afi, i
 				      const struct route_entry *re, const struct prefix *p,
 				      const struct nexthop *nexthop);
 /* Does the import of the table take the route? */
-extern bool zebra_policy_import_ask(afi_t afi, safi_t safi, uint32_t table,
+extern bool zebra_policy_import_ask(const struct zebra_table_import *import,
 				    const struct route_entry *re, const struct prefix *p,
 				    const struct nexthop *nexthop);
 
@@ -86,11 +84,11 @@ extern void zebra_policy_bind_step(void);
 extern void zebra_policy_bind_delay_set(uint32_t seconds);
 extern uint32_t zebra_policy_bind_delay(void);
 /* In that evaluation: a policy of the table import changed. */
-extern bool zebra_policy_import_waits(afi_t afi, safi_t safi, uint32_t table);
+extern bool zebra_policy_import_waits(const struct zebra_table_import *import);
 
 /* The VRF goes, its bindings end and nothing follows from it. */
 extern void zebra_policy_bind_vrf_delete(struct zebra_vrf *zvrf);
-/* zebra ends: no table import is left, and nothing waits. */
+/* zebra ends, and nothing waits. The bindings go with their VRFs. */
 extern void zebra_policy_bind_finish(void);
 
 /* The show commands of the filters (zebra_policy_vty.c). */

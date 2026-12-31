@@ -58,9 +58,11 @@ struct zebra_if_lacp {
 	 * Of one of its members that has a carrier. What the kernel did not say of a member counts
 	 * as a host that is there, sends by it, and takes nothing
 	 */
-	bool partner;	  /* it hears one */
-	bool host_takes;  /* the bond gives it frames, and the host says that it takes them */
-	bool host_sends;  /* the host says that it sends by it */
+	bool partner;	     /* it hears one */
+	bool partner_said;   /* the kernel has said so of a member */
+	bool partner_unread; /* it did not say so or the opposite of a member */
+	bool host_takes;     /* the bond gives it frames, and the host says that it takes them */
+	bool host_sends;     /* the host says that it sends by it */
 };
 extern struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port);
 /* The same without a look at the members: nothing is said of them */

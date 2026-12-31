@@ -280,6 +280,16 @@ bool vtysh_save_whole(unsigned int excluded, unsigned int unreachable)
 	return !excluded && !unreachable;
 }
 
+unsigned int vtysh_save_broke(unsigned int asked, unsigned int gave)
+{
+	return asked & ~gave;
+}
+
+unsigned int vtysh_save_line_lost(unsigned int mask, unsigned int gave)
+{
+	return mask & gave ? 0 : mask;
+}
+
 static bool config_node(enum node_type node)
 {
 	return node > CONFIG_NODE && node < NODE_TYPE_MAX;

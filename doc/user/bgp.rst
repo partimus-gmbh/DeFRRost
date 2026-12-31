@@ -465,7 +465,7 @@ Repair in this order:
    backend-adapter all`` and ``show bgp state-text`` shows the
    configuration.
 4. Save with ``write memory``. watchfrr refuses the save while a daemon is
-   down (``Not all daemons are up, cannot write config.``), so a save before
+   down (``Not all daemons are up, cannot write config: bgpd``), so a save before
    step 3 fails. If mgmtd restarts before the save, the saved file brings the
    refused configuration back.
 
@@ -1778,14 +1778,14 @@ A policy asks for communities with ``from community`` and changes them with ``ac
 community``: :ref:`policy-match` and :ref:`policy-change-communities`. The policy here
 prefers what a customer marks as his backup less, and marks all that he sends::
 
-   /configure policy community-list "BACKUP" community 64501 80
+   /configure policy community-list "BACKUP" community 64501:80
    /configure policy policy-statement "FROM-64501"
    entry "backup" from community list "BACKUP"
    entry "backup" from community match any-member
    entry "backup" action type next-entry
    entry "backup" action local-preference set 80
    entry "all" action type accept
-   entry "all" action community add community 64500 100
+   entry "all" action community add community 64500:100
    /configure vrf "default" bgp neighbor 198.51.100.2 address-family ipv4-unicast import-policy ["FROM-64501"]
    commit
 
@@ -2875,7 +2875,9 @@ route with gateway IP.
    The skip-evpn-imported option prevents exporting a unicast route as a
    Type-5 route when its ultimate VRF-leak import parent is in the EVPN table.
    This prevents an EVPN-origin route leaked between VRFs from being
-   re-exported into EVPN.
+   re-exported into EVPN. The same holds for a type-5 route in VPN form, with an
+   MPLS label or an SRv6 SID and no VXLAN encapsulation, which a VRF imports from
+   the VPN table by a route target.
 
    Selected IPv4/IPv6 VPN routes can also be exported to EVPN as type-5
    routes. EVPN export route targets are attached according to the IP-VRF
@@ -3144,6 +3146,11 @@ forward BUM traffic received via the overlay network. The settings are in
    ``lowest-preference``, and all PEs of the segment need it: beside one without it the
    role goes back as before. SR OS calls it ``non-revertive`` too.
 
+   **Set it for a ``port-active`` segment whose server can be late with LACP**, as when a
+   port joins its bond only a while after the link is up. The best PE takes the role about
+   3 seconds behind its link, whatever LACP says, and the server gets nothing until LACP
+   has agreed. With ``non-revertive`` the PE that comes back stands by.
+
    A commit that sets it beside an ``evi-range`` of the same segment is refused: a port
    that comes back would give the site its own broadcasts for about 3 seconds.
 
@@ -3359,7 +3366,10 @@ counts before that of the PE:
 
 ``admin-down``
    The links are set down, whether the port speaks LACP or not. With some transceivers a link
-   needs seconds to minutes to come up again.
+   needs seconds to minutes to come up again. A PE that does not serve a ``port-active`` segment
+   sets them down as well when its bond speaks LACP and nobody has answered for 10 seconds. A
+   server that boots has only its link to the PE that serves then
+   (:ref:`evpn-port-active-segments`).
 
 ``none``
    The server is told nothing and goes on sending here. That is lost for as long as this PE has
@@ -3370,9 +3380,10 @@ With ``none`` the port serves, and a start does not hold it again afterwards. No
 refused, since the kernel decides whether a port speaks LACP: ``show evpn es ESI`` says so where
 a setting has no effect.
 
-Two things do not go by the setting. A PE that does not serve a ``port-active`` segment tells its
-server at any time, without LACP by links that are down. And the links of a port that the filters
-of zebra can not cover are held down (:ref:`evpn-es-filters`), since a loop would follow.
+Two things happen with each value. A PE that does not serve a ``port-active`` segment tells its
+server at any time: with LACP by "out of sync", and the links stay up, without LACP by links that
+are down. And the links of a port that the filters of zebra can not cover are held down
+(:ref:`evpn-es-filters`), since a loop would follow.
 
 With ``lacp-out-of-sync``:
 
@@ -3460,6 +3471,12 @@ a proxy for the ``neigh-holdtime`` and then asks once more: only when that quest
 no answer either is the route withdrawn. So a host that is really gone stays announced
 for the ``neigh-holdtime`` and about 2 minutes more. zebra asks at most 500 hosts a
 second.
+
+A host that comes back in the last second of the last question, speaks then and says
+nothing more is announced by no PE. That ends with the first packet that the PE to which
+its bond sends routes to it, or when the host speaks to its gateway again. A node that has
+only host routes, and none that covers the subnet, has no route to the host until then, so
+its packets do not arrive.
 
 If the bond of a host sends its answers to another PE from now on, and no port went down
 with that, the PE there can have asked in vain just before, and hears the host only when

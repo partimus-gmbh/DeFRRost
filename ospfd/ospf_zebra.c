@@ -14,6 +14,7 @@
 #include "stream.h"
 #include "memory.h"
 #include "zclient.h"
+#include "darr.h"
 #include "filter.h"
 #include "policy_chain.h"
 #include "policy_check.h"
@@ -39,6 +40,7 @@
 #include "ospfd/ospf_neighbor.h"
 #include "ospfd/ospf_policy_clauses.h"
 #include "ospfd/ospf_nsm.h"
+#include "ospfd/ospf_redist_source.h"
 #include "ospfd/ospf_zebra.h"
 #include "ospfd/ospf_te.h"
 #include "ospfd/ospf_sr.h"
@@ -494,17 +496,28 @@ bool ospf_external_default_routemap_apply_walk(struct ospf *ospf, struct list *e
 	return false;
 }
 
+/* Whether the policy of the default route accepts one of the routes that zebra gave. */
+bool ospf_default_is_let(struct ospf *ospf, struct external_info *default_ei)
+{
+	for (int type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
+		if (!ospf->external[type] || type == ZEBRA_ROUTE_OSPF)
+			continue;
+		if (ospf_external_default_routemap_apply_walk(ospf, ospf->external[type],
+							      default_ei))
+			return true;
+	}
+	return ospf_redist_source_waiting_lets_default(ospf, default_ei);
+}
+
 /*
  * Function to originate or flush default after applying
  * route-map on all ei.
  */
 static void ospf_external_lsa_default_routemap_timer(struct event *event)
 {
-	struct list *ext_list;
 	struct ospf *ospf = EVENT_ARG(event);
 	struct prefix_ipv4 p;
-	int type;
-	int ret = 0;
+	bool ret;
 	struct ospf_lsa *lsa;
 	struct external_info *default_ei;
 
@@ -513,7 +526,7 @@ static void ospf_external_lsa_default_routemap_timer(struct event *event)
 	p.prefix.s_addr = INADDR_ANY;
 
 	/* Get the default external info. */
-	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
+	default_ei = ospf_external_info_default_lookup(ospf);
 	if (!default_ei) {
 		/* Nothing to be done here. */
 		if (IS_DEBUG_OSPF_DEFAULT_INFO)
@@ -522,17 +535,7 @@ static void ospf_external_lsa_default_routemap_timer(struct event *event)
 		return;
 	}
 
-	/* For all the ei apply route-map */
-	for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
-		ext_list = ospf->external[type];
-		if (!ext_list || type == ZEBRA_ROUTE_OSPF)
-			continue;
-
-		ret = ospf_external_default_routemap_apply_walk(ospf, ext_list,
-								default_ei);
-		if (ret)
-			break;
-	}
+	ret = ospf_default_is_let(ospf, default_ei);
 
 	/* Get the default LSA. */
 	lsa = ospf_external_info_find_lsa(ospf, &p);
@@ -546,6 +549,15 @@ static void ospf_external_lsa_default_routemap_timer(struct event *event)
 		ospf_external_lsa_flush(ospf, DEFAULT_ROUTE, &default_ei->p, 0);
 }
 
+/* The routes that the policy of the default route is a condition on are others now. */
+void ospf_default_ask_again(struct ospf *ospf)
+{
+	const struct ospf_redist *red = ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0);
+
+	if (red && red->policy)
+		event_add_event(master, ospf_external_lsa_default_routemap_timer, ospf, 0,
+				&ospf->t_default_routemap_timer);
+}
 
 void ospf_external_del(struct ospf *ospf, uint8_t type, unsigned short instance)
 {
@@ -824,6 +836,7 @@ int ospf_redistribute_update(struct ospf *ospf, struct ospf_redist *red,
 		force = LSA_REFRESH_FORCE;
 	}
 
+	ospf_redist_source_again(ospf);
 	ospf_external_lsa_refresh_type(ospf, type, instance, force);
 
 	if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
@@ -1120,7 +1133,7 @@ static bool ospf_external_lsa_default_routemap_apply(struct ospf *ospf,
 
 
 	/* Get the default external info. */
-	default_ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, 0, &p);
+	default_ei = ospf_external_info_default_lookup(ospf);
 	if (!default_ei) {
 		/* Nothing to be done here. */
 		return false;
@@ -1314,7 +1327,239 @@ static void default_route_ask_replaced(struct ospf *ospf, struct prefix_ipv4 *p)
 	}
 }
 
+/* zebra took back a route that it gave for redistribution. */
+static void ospf_redistributed_route_ends(struct ospf *ospf, struct prefix_ipv4 p,
+					  const struct ospf_given_route *route)
+{
+	const unsigned short instance = route->instance;
+	const uint8_t type = route->type;
+	struct ospf_external_aggr_rt *aggr;
+	struct external_info *ei;
+	ifindex_t ifindex;
+
+	if (ospf_redist_source_ended(ospf, p, route))
+		return;
+
+	ei = ospf_external_info_lookup(ospf, type, instance, &p);
+	if (ei == NULL)
+		return;
+
+	/* Do not remove persistent default route. */
+	if (type == DEFAULT_ROUTE && ei->default_always)
+		return;
+
+	/*
+	 * Check if default-information originate i
+	 * with some routemap prefix/access list match.
+	 * Apply before ei is deleted.
+	 */
+	ospf_external_lsa_default_routemap_apply(ospf, ei, ZEBRA_REDISTRIBUTE_ROUTE_DEL);
+
+	aggr = ei->aggr_route;
+	ifindex = ei->ifindex;
+
+	if (aggr) {
+		ospf_unlink_ei_from_aggr(ospf, ei);
+
+		ospf_external_info_delete(ospf, type, instance, p);
+	} else {
+		ospf_external_info_delete(ospf, type, instance, p);
+		ospf_default_always_update(ospf);
+
+		if (is_default_prefix4(&p))
+			ospf_external_lsa_refresh_default(ospf);
+		else
+			ospf_external_lsa_flush(ospf, type, &p, ifindex /*, nexthop */);
+	}
+}
+
+void ospf_redistributed_default_ends(struct ospf *ospf, unsigned short table)
+{
+	const struct ospf_given_route route = {
+		.type = DEFAULT_ROUTE,
+		.instance = table,
+		.numbered_table = true,
+	};
+	struct prefix_ipv4 p = { .family = AF_INET };
+	const struct external_info *ei;
+
+	/* the same number can be the instance of one of the VRF's own table */
+	ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, table, &p);
+	if (ei && ei->numbered_table)
+		ospf_redistributed_route_ends(ospf, p, &route);
+}
+
+struct ospf_redistributed {
+	struct prefix_ipv4 p;
+	struct ospf_given_route route;
+};
+
+/* A zebra that came back gave everything: what it did not give went while it was away. */
+static void ospf_zebra_redistribute_given(vrf_id_t vrf_id, afi_t afi)
+{
+	struct ospf_redistributed *gone = NULL;
+	const struct ospf_redistributed *each;
+	struct ospf *ospf = ospf_lookup_by_vrf_id(vrf_id);
+	const struct external_info *ei;
+	const struct ospf_external *ext;
+	struct listnode *node;
+	struct route_node *rn;
+
+	if (!ospf || afi != AFI_IP)
+		return;
+
+	/* before one of them follows another one that is gone */
+	ospf_redist_source_forget_old(ospf);
+
+	for (int type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
+		if (!ospf->external[type])
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(ospf->external[type], node, ext)) {
+			for (rn = route_top(EXTERNAL_INFO(ext)); rn; rn = route_next(rn)) {
+				ei = rn->info;
+				if (!ei || !zclient_told_before(ei->told))
+					continue;
+				*darr_append(gone) = (struct ospf_redistributed){
+					.p = ei->p,
+					.route = {
+						.type = type,
+						.instance = ext->instance,
+						.numbered_table = ei->numbered_table,
+					},
+				};
+			}
+		}
+	}
+
+	if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
+		zlog_debug("%s: vrf %s: %u routes went while zebra was away", __func__,
+			   ospf_vrf_id_to_name(vrf_id), darr_len(gone));
+	darr_foreach_p (gone, each)
+		ospf_redistributed_route_ends(ospf, each->p, &each->route);
+	darr_free(gone);
+}
+
 /* Zebra route add and delete treatment. */
+/*
+ * The route is the source of its prefix now. It replaces the one that there is of
+ * another type or instance, and it can be refused: then nothing is announced.
+ */
+void ospf_redistributed_route_set(struct ospf *ospf, struct prefix_ipv4 p,
+				  const struct ospf_given_route *route)
+{
+	struct external_info *ei;
+	struct external_info *told_ei;
+
+	default_route_ask_replaced(ospf, &p);
+
+	for (int i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
+		unsigned long preserve_instance;
+
+		preserve_instance = (i == route->type) ? route->instance : OSPF_DELETE_ANY_INSTANCE;
+		ospf_external_info_delete_multi_instance(ospf, i, p, preserve_instance);
+	}
+
+	ei = ospf_external_info_add(ospf, route->type, route->instance, p, route->ifindex,
+				    route->nexthop, route->tag, route->metric);
+
+	/* also one that is as it was before */
+	told_ei = ospf_external_info_lookup(ospf, route->type, route->instance, &p);
+	if (told_ei) {
+		told_ei->told = route->told;
+		told_ei->numbered_table = route->numbered_table;
+	}
+
+	if (is_default_prefix4(&p)) {
+		/* that of the table, also when it looks like the one of the setting */
+		if (told_ei)
+			told_ei->default_always = false;
+		/* the implicit delete can have removed the one of the setting */
+		ospf_default_always_update(ospf);
+	}
+
+	if (ei == NULL) {
+		/* Nothing has changed, so nothing to do; return */
+		return;
+	}
+	if (ospf->router_id.s_addr != INADDR_ANY && !CHECK_FLAG(ospf->config, OSPF_SHUTDOWN)) {
+		if (is_default_prefix4(&p)) {
+			ospf_external_lsa_refresh_default(ospf);
+		} else {
+			struct ospf_external_aggr_rt *aggr;
+			struct as_external_lsa *al;
+			struct ospf_lsa *lsa = NULL;
+			struct in_addr mask;
+
+			aggr = ospf_external_aggr_match(ospf, &ei->p);
+
+			if (aggr) {
+				/* Check the AS-external-LSA
+				 * should be originated.
+				 */
+				if (!ospf_redistribute_check(ospf, ei, NULL))
+					return;
+
+				if (IS_DEBUG_OSPF(lsa, EXTNL_LSA_AGGR))
+					zlog_debug("%s: Send Aggreate LSA (%pI4/%d)(%s)", __func__,
+						   &aggr->p.prefix, aggr->p.prefixlen,
+						   ospf_vrf_id_to_name(ospf->vrf_id));
+
+				ospf_originate_summary_lsa(ospf, aggr, ei);
+
+				/* Handling the case where the
+				 * external route prefix
+				 * and aggregate prefix is same
+				 * If same don't flush the
+				 * originated
+				 * external LSA.
+				 */
+				if (prefix_same((struct prefix *)&aggr->p, (struct prefix *)&ei->p))
+					return;
+
+				lsa = ospf_external_info_find_lsa(ospf, &ei->p);
+
+				if (lsa) {
+					al = (struct as_external_lsa *)lsa->data;
+					masklen2ip(ei->p.prefixlen, &mask);
+
+					if (mask.s_addr != al->mask.s_addr)
+						return;
+
+					ospf_external_lsa_flush(ospf, ei->type, &ei->p, 0);
+				}
+			} else {
+				struct ospf_lsa *current;
+
+				current = ospf_external_info_find_lsa(ospf, &ei->p);
+				if (!current) {
+					/* Check the
+					 * AS-external-LSA
+					 * should be
+					 * originated.
+					 */
+					if (!ospf_redistribute_check(ospf, ei, NULL))
+						return;
+
+					ospf_external_lsa_originate(ospf, ei);
+				} else {
+					if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
+						zlog_debug("%s: %pI4(%s) refreshing LSA", __func__,
+							   &p.prefix,
+							   ospf_vrf_id_to_name(ospf->vrf_id));
+					ospf_external_lsa_refresh(ospf, current, ei,
+								  LSA_REFRESH_FORCE, false);
+				}
+			}
+		}
+	}
+
+	/*
+	 * Check if default-information originate is
+	 * with some routemap prefix/access list match.
+	 */
+	ospf_external_lsa_default_routemap_apply(ospf, ei, ZEBRA_REDISTRIBUTE_ROUTE_ADD);
+}
+
 static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 {
 	struct zapi_route api;
@@ -1322,10 +1567,9 @@ static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 	struct prefix pgen = {};
 	unsigned long ifindex = 0;
 	struct in_addr nexthop = {};
-	struct external_info *ei;
-	struct external_info *default_ei;
+	struct ospf_given_route route;
+	struct ospf_given_route before;
 	struct ospf *ospf;
-	int i;
 	uint8_t rt_type;
 
 	ospf = ospf_lookup_by_vrf_id(vrf_id);
@@ -1337,7 +1581,9 @@ static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 
 	if (api.nexthop_num > 0) {
 		ifindex = api.nexthops[0].ifindex;
-		nexthop = api.nexthops[0].gate.ipv4;
+		if (api.nexthops[0].type == NEXTHOP_TYPE_IPV4 ||
+		    api.nexthops[0].type == NEXTHOP_TYPE_IPV4_IFINDEX)
+			nexthop = api.nexthops[0].gate.ipv4;
 	}
 	rt_type = api.type;
 
@@ -1375,177 +1621,25 @@ static int ospf_zebra_read_route(ZAPI_CALLBACK_ARGS)
 		/* Protocol tag overwrites all other tag value sent by zebra */
 		if (ospf->dtag[rt_type] > 0)
 			api.tag = ospf->dtag[rt_type];
-
-		default_route_ask_replaced(ospf, &p);
-
-		/*
-		 * Given zebra sends an update for a prefix via an ADD message, it
-		 * will be considered as an impilict DELETE for that prefix for other
-		 * types and instances other than the type and instance associated with
-		 * the prefix.
-		 */
-		for (i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
-			unsigned long preserve_instance;
-
-			preserve_instance = (i == rt_type) ? api.instance : OSPF_DELETE_ANY_INSTANCE;
-			ospf_external_info_delete_multi_instance(ospf, i, p, preserve_instance);
-		}
-
-		ei = ospf_external_info_add(ospf, rt_type, api.instance, p,
-					    ifindex, nexthop, api.tag,
-					    api.metric);
-
-		if (is_default_prefix4(&p)) {
-			/* that of the table, also when it looks like the one of the setting */
-			default_ei = ospf_external_info_lookup(ospf, rt_type, api.instance, &p);
-			if (default_ei)
-				default_ei->default_always = false;
-			/* the implicit delete can have removed the one of the setting */
-			ospf_default_always_update(ospf);
-		}
-
-		if (ei == NULL) {
-			/* Nothing has changed, so nothing to do; return */
-			return 0;
-		}
-		if (ospf->router_id.s_addr != INADDR_ANY &&
-		    !CHECK_FLAG(ospf->config, OSPF_SHUTDOWN)) {
-			if (is_default_prefix4(&p)) {
-				ospf_external_lsa_refresh_default(ospf);
-			} else {
-				struct ospf_external_aggr_rt *aggr;
-				struct as_external_lsa *al;
-				struct ospf_lsa *lsa = NULL;
-				struct in_addr mask;
-
-				aggr = ospf_external_aggr_match(ospf, &ei->p);
-
-				if (aggr) {
-					/* Check the AS-external-LSA
-					 * should be originated.
-					 */
-					if (!ospf_redistribute_check(ospf, ei,
-								     NULL))
-						return 0;
-
-					if (IS_DEBUG_OSPF(lsa, EXTNL_LSA_AGGR))
-						zlog_debug("%s: Send Aggreate LSA (%pI4/%d)(%s)",
-							   __func__,
-							   &aggr->p.prefix,
-							   aggr->p.prefixlen,
-							   ospf_vrf_id_to_name(
-								   ospf->vrf_id));
-
-					ospf_originate_summary_lsa(ospf, aggr,
-								   ei);
-
-					/* Handling the case where the
-					 * external route prefix
-					 * and aggregate prefix is same
-					 * If same don't flush the
-					 * originated
-					 * external LSA.
-					 */
-					if (prefix_same(
-						    (struct prefix *)&aggr->p,
-						    (struct prefix *)&ei->p))
-						return 0;
-
-					lsa = ospf_external_info_find_lsa(
-						ospf, &ei->p);
-
-					if (lsa) {
-						al = (struct as_external_lsa *)
-							     lsa->data;
-						masklen2ip(ei->p.prefixlen,
-							   &mask);
-
-						if (mask.s_addr
-						    != al->mask.s_addr)
-							return 0;
-
-						ospf_external_lsa_flush(
-							ospf, ei->type, &ei->p,
-							0);
-					}
-				} else {
-					struct ospf_lsa *current;
-
-					current = ospf_external_info_find_lsa(
-						ospf, &ei->p);
-					if (!current) {
-						/* Check the
-						 * AS-external-LSA
-						 * should be
-						 * originated.
-						 */
-						if (!ospf_redistribute_check(
-							    ospf, ei, NULL))
-							return 0;
-
-						ospf_external_lsa_originate(
-							ospf, ei);
-					} else {
-						if (IS_DEBUG_OSPF(
-							    zebra,
-							    ZEBRA_REDISTRIBUTE))
-							zlog_debug("%s: %pI4(%s) refreshing LSA",
-								   __func__,
-								   &p.prefix,
-								   ospf_vrf_id_to_name(
-									   ospf->vrf_id));
-						ospf_external_lsa_refresh(
-							ospf, current, ei,
-							LSA_REFRESH_FORCE,
-							false);
-					}
-				}
-			}
-		}
-
-		/*
-		 * Check if default-information originate is
-		 * with some routemap prefix/access list match.
-		 */
-		ospf_external_lsa_default_routemap_apply(ospf, ei, cmd);
-
-	} else { /* if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_DEL) */
-		struct ospf_external_aggr_rt *aggr;
-
-		ei = ospf_external_info_lookup(ospf, rt_type, api.instance, &p);
-		if (ei == NULL)
-			return 0;
-
-		/* Do not remove persistent default route. */
-		if (rt_type == DEFAULT_ROUTE && ei->default_always)
-			return 0;
-
-		/*
-		 * Check if default-information originate i
-		 * with some routemap prefix/access list match.
-		 * Apply before ei is deleted.
-		 */
-		ospf_external_lsa_default_routemap_apply(ospf, ei, cmd);
-
-		aggr = ei->aggr_route;
-
-		if (aggr) {
-			ospf_unlink_ei_from_aggr(ospf, ei);
-
-			ospf_external_info_delete(ospf, rt_type, api.instance,
-						  p);
-		} else {
-			ospf_external_info_delete(ospf, rt_type, api.instance,
-						  p);
-			ospf_default_always_update(ospf);
-
-			if (is_default_prefix4(&p))
-				ospf_external_lsa_refresh_default(ospf);
-			else
-				ospf_external_lsa_flush(ospf, rt_type, &p,
-							ifindex /*, nexthop */);
-		}
 	}
+
+	route = (struct ospf_given_route){
+		.type = rt_type,
+		.instance = api.instance,
+		.numbered_table = api.type == ZEBRA_ROUTE_TABLE_DIRECT,
+		.ifindex = ifindex,
+		.nexthop = nexthop,
+		.tag = api.tag,
+		.metric = api.metric,
+		.told = zclient_told_now(),
+	};
+	if (cmd == ZEBRA_REDISTRIBUTE_ROUTE_DEL)
+		ospf_redistributed_route_ends(ospf, p, &route);
+	else if (rt_type == DEFAULT_ROUTE || ospf_redist_lookup(ospf, rt_type, api.instance))
+		ospf_redist_source_given(ospf, p, &route);
+	else if (ospf_redist_source_in_place_of(ospf, p, &route, &before))
+		/* under way when its redistribution ended, but it took the place of another one */
+		ospf_redistributed_route_ends(ospf, p, &before);
 
 	return 0;
 }
@@ -1639,6 +1733,8 @@ static void ospf_distribute_list_update_timer(struct event *event)
 			   __func__, ospf_vrf_id_to_name(ospf->vrf_id),
 			   ospf->vrf_id);
 	}
+
+	ospf_redist_source_again(ospf);
 
 	/* foreach all external info. */
 	for (type = 0; type <= ZEBRA_ROUTE_MAX; type++) {
@@ -1743,10 +1839,15 @@ void ospf_distribute_list_update(struct ospf *ospf, int type,
 {
 	struct ospf_external *ext;
 
-	/* External info does not exist. */
-	ext = ospf_external_lookup(ospf, type, instance);
-	if (!ext || !EXTERNAL_INFO(ext))
-		return;
+	/* External info does not exist. The default route can be one of any instance. */
+	if (type == DEFAULT_ROUTE) {
+		if (!ospf_external_info_default_lookup(ospf))
+			return;
+	} else {
+		ext = ospf_external_lookup(ospf, type, instance);
+		if (!ext || !EXTERNAL_INFO(ext))
+			return;
+	}
 
 	/* Set timer. If timer is already started, this call does nothing. */
 	event_add_timer_msec(master, ospf_distribute_list_update_timer, ospf,
@@ -2004,20 +2105,6 @@ int ospf_zebra_label_manager_connect(void)
 	return 0;
 }
 
-/*
- * The zclient forgot the registrations of redistribution (zclient_stop()). They
- * are what the configuration says also while zebra is away: a line that is
- * entered then finds them, and the next connection sends them.
- */
-static void ospf_zebra_disconnected(struct zclient *zclient)
-{
-	struct ospf *ospf;
-	struct listnode *node;
-
-	for (ALL_LIST_ELEMENTS_RO(om->ospf, node, ospf))
-		ospf_set_redist_vrf_bitmaps(ospf, true);
-}
-
 static void ospf_zebra_connected(struct zclient *zclient)
 {
 	struct ospf *ospf;
@@ -2121,7 +2208,7 @@ void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 				   array_size(ospf_handlers));
 	zclient_init(ospf_zclient, ZEBRA_ROUTE_OSPF, instance, &ospfd_privs);
 	ospf_zclient->zebra_connected = ospf_zebra_connected;
-	ospf_zclient->zebra_disconnected = ospf_zebra_disconnected;
+	ospf_zclient->redistribute_given = ospf_zebra_redistribute_given;
 	ospf_zclient->nexthop_update = ospf_zebra_import_check_update;
 
 	/* Initialize special zclient for synchronous message exchanges. */

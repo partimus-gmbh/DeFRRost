@@ -116,6 +116,29 @@ nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES += yang/frr-staticd.yang.c
 endif
 
 if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_mdcli_compact
+endif
+tests_mgmtd_test_mgmt_mdcli_compact_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_mdcli_compact_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the MD-CLI on frr-policy and frr-services through mgmtd's command entry
+tests_mgmtd_test_mgmt_mdcli_compact_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_mdcli_compact_SOURCES = tests/mgmtd/test_mgmt_mdcli_compact.c
+nodist_tests_mgmtd_test_mgmt_mdcli_compact_SOURCES = yang/frr-services.yang.c
+EXTRA_DIST += tests/mgmtd/test_mgmt_mdcli_compact.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_mdcli_word
+endif
+tests_mgmtd_test_mgmt_mdcli_word_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_mdcli_word_CPPFLAGS = $(TESTS_CPPFLAGS)
+# words and their parts, on the schemas, which it loads itself
+tests_mgmtd_test_mgmt_mdcli_word_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_mdcli_word_SOURCES = tests/mgmtd/test_mgmt_mdcli_word.c
+EXTRA_DIST += tests/mgmtd/test_mgmt_mdcli_word.py
+
+if MGMTD
 check_PROGRAMS += tests/mgmtd/test_mgmt_mdcli_root_list
 endif
 tests_mgmtd_test_mgmt_mdcli_root_list_CFLAGS = $(TESTS_CFLAGS)

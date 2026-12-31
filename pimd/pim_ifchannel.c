@@ -209,15 +209,32 @@ void pim_ifchannel_delete(struct pim_ifchannel *origch)
 			   PIM_DEBUG_VRF(origch->interface->vrf), origch->sg_str, ifp->name);
 
 #if PIM_IPV == 6
-	/* Embedded RPs learned via PIM join/connected source are freed here */
-	if (pim_embedded_rp_is_embedded(&origch->sg.grp))
-		pim_embedded_rp_delete(pim_ifp->pim, &origch->sg.grp);
+	pim_embedded_rp_holder_gone(pim_ifp->pim, &origch->sg.grp);
 #endif /* PIM_IPV == 6 */
 
 	XFREE(MTYPE_PIM_IFCHANNEL, origch);
 
 	if (up)
 		pim_upstream_update_join_desired(pim_ifp->pim, up);
+}
+
+void pim_ifchannel_ssm_reevaluate(struct pim_instance *pim)
+{
+	struct interface *ifp;
+
+	FOR_ALL_INTERFACES (pim->vrf, ifp) {
+		struct pim_interface *pim_ifp = ifp->info;
+		struct pim_ifchannel *ch, *next;
+
+		if (!pim_ifp)
+			continue;
+
+		/* first, a static group gives back its output with its membership */
+		pim_if_static_group_replay(ifp);
+		RB_FOREACH_SAFE (ch, pim_ifchannel_rb, &pim_ifp->ifchannel_rb, next)
+			if (pim_is_star_g_ssm(pim, &ch->sg))
+				pim_ifchannel_delete(ch);
+	}
 }
 
 void pim_ifchannel_delete_all(struct interface *ifp)
@@ -1176,13 +1193,11 @@ int pim_ifchannel_local_membership_add(struct interface *ifp, pim_sgaddr *sg,
 	pim = pim_ifp->pim;
 
 	/* skip (*,G) ch creation if G is of type SSM */
-	if (pim_addr_is_any(sg->src)) {
-		if (pim_is_grp_ssm(pim, sg->grp)) {
-			if (PIM_DEBUG_PIM_EVENTS)
-				zlog_debug("%s: local membership (S,G)=(%s:%u:%u)%pSG ignored as group is SSM",
-					   __func__, PIM_DEBUG_VRF(ifp->vrf), sg);
-			return 1;
-		}
+	if (pim_is_star_g_ssm(pim, sg)) {
+		if (PIM_DEBUG_PIM_EVENTS)
+			zlog_debug("%s: local membership (S,G)=(%s:%u:%u)%pSG ignored as group is SSM",
+				   __func__, PIM_DEBUG_VRF(ifp->vrf), sg);
+		return 1;
 	}
 
 	/* vxlan term mroutes use ipmr-lo as local member to

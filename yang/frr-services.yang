@@ -629,7 +629,9 @@ module frr-services {
         value 1;
         description
           "The links are set down. A transceiver can need seconds to
-           minutes to come back.";
+           minutes to come back. At a port-active segment whose bond
+           speaks LACP a node that does not forward sets them down also
+           when nobody answers for 10 s, until it forwards.";
       }
       enum none {
         value 2;
@@ -1094,7 +1096,7 @@ module frr-services {
     description
       "Route distinguisher of an EVPN instance.";
     container rd {
-      frr-cli:compact-form "route-distinguisher";
+      frr-cli:compact-form "as2 ipv4 as4";
       description
         "RD of the routes this instance originates. Unset: automatic,
          '<router ID of vrf default>:<VNI>', the L3VNI for a
@@ -1140,7 +1142,7 @@ module frr-services {
     description
       "The id of a domain in the BGP Domain Path (D-PATH, RFC 10039).";
     container domain-path-id {
-      frr-cli:compact-form "domain-path-id";
+      frr-cli:compact-form "global-admin:local-admin";
       must "(global-admin and local-admin)"
          + " or not(global-admin or local-admin)" {
         error-message
@@ -1185,7 +1187,7 @@ module frr-services {
       description
         "Route targets the instance imports and exports.";
       container import {
-        frr-cli:compact-form "import-route-target";
+        frr-cli:compact-form "as2 ipv4 as4 any-global-admin";
         description
           "A received route carrying one of these is imported.";
         uses frr-vpn-types:import-route-target-set;
@@ -1201,7 +1203,7 @@ module frr-services {
         }
       }
       container export {
-        frr-cli:compact-form "route-target";
+        frr-cli:compact-form "as2 ipv4 as4";
         description
           "Routes the instance originates carry these.";
         uses frr-vpn-types:route-target-set;
@@ -1290,9 +1292,11 @@ module frr-services {
       description
         "Routes that the tenant imported directly from EVPN are never
          advertised again. This leaf governs routes leaked into the
-         tenant from another VRF that imported them from EVPN: enable
-         advertises them as this node's prefix routes, disable does
-         not. Unset: enable.";
+         tenant from another VRF that imported them from EVPN, and the
+         routes in VPN form (with an MPLS label or an SRv6 SID, without
+         an encapsulation), which the tenant imports from the VPN table:
+         enable advertises them as this node's prefix routes, disable
+         does not. Unset: enable.";
     }
     leaf originate-default-route {
       type enable-disable;
@@ -1528,7 +1532,7 @@ module frr-services {
              do not set their own. Unset: as-vni.";
         }
         container mac-vrf-site-of-origin {
-          frr-cli:compact-form "route-origin";
+          frr-cli:compact-form "as2 ipv4 as4";
           description
             "Route origin added to the MAC/IP routes (RT-2) and the
              Inclusive Multicast routes (RT-3) of the domain's bridge
@@ -1606,7 +1610,7 @@ module frr-services {
                give more routes (RFC 7432 section 8.2). Unset: 128.";
           }
           container ead-es-route-target {
-            frr-cli:compact-form "route-target";
+            frr-cli:compact-form "as2 ipv4 as4";
             description
               "Route targets of the Ethernet A-D per ES routes this node
                sends. Empty: the route targets of the EVIs.";
@@ -1696,11 +1700,14 @@ module frr-services {
                drop every frame and tell the host to send nothing there
                (RFC 9786). For a host below with one bond to all nodes,
                with LACP or in active-backup mode. A node that does not
-               forward says out of sync in LACP and keeps its links up.
-               Without LACP, or if nobody answers for 10 s, its links are
-               down until it forwards. While a node of the segment does
-               not say the port-mode capability the nodes share the VLANs
-               as with single-active, and the host is told nothing.";
+               forward says out of sync in LACP and keeps its links up,
+               also while nobody answers. Without LACP its links are down
+               until it forwards. So they are with LACP if link-hold is
+               admin-down and nobody answers for 10 s. A host that never
+               speaks LACP needs a port without it. While a node of the
+               segment does not say the port-mode capability the nodes
+               share the VLANs as with single-active, and the host is
+               told nothing.";
           }
         }
         default "all-active";

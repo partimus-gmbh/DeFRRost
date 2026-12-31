@@ -448,6 +448,30 @@ def start_router_daemons(tgen, router, daemons):
     return res
 
 
+def start_daemons_beside_mgmtd(tgen, router, daemons):
+    """
+    Start daemons that ended while mgmtd went on, as tools/frrcommon.sh does:
+    mgmtd sends each what it holds now, and each takes its own lines of the
+    stored file (vtysh -b -d), which leaves the YANG section of the file alone.
+    * `tgen`  : topogen object
+    * `router`: Device under test
+    * `daemons`: list of daemons to be started, without mgmtd
+    """
+
+    assert "mgmtd" not in daemons, daemons
+    node = tgen.routers()[router]
+    failed = node.net.startRouterDaemons(daemons, replay_config=False)
+    assert not failed, failed
+    for daemon in daemons:
+
+        def load(daemon=daemon):
+            status, out, err = node.net.cmd_status("vtysh -b -d " + daemon, warn=False)
+            return "%s %s %s" % (status, out, err) if status else None
+
+        _, result = topotest.run_and_expect(load, None, count=60, wait=0.5)
+        assert result is None, "%s takes no lines: %s" % (daemon, result)
+
+
 def check_router_status(tgen):
     """
     Put all routers in topology back in shape for the next test: start

@@ -226,11 +226,62 @@ int pim_socket_leave(int fd, pim_addr group, pim_addr ifaddr, ifindex_t ifindex,
 	return -1;
 }
 
+
+/*
+ * What is sent: a copy of each message. The socket of these tests is none, and
+ * nothing is opened before the message is there.
+ */
+#define SENT_MAX 64
+static struct sent {
+	uint8_t data[65536];
+	size_t len;
+} sent[SENT_MAX];
+static unsigned int n_sent;
+
+static void sent_add(const void *data, size_t len)
+{
+	assert(n_sent < SENT_MAX && len <= sizeof(sent[0].data));
+	memcpy(sent[n_sent].data, data, len);
+	sent[n_sent++].len = len;
+}
+
+int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
+{
+	return 0;
+}
+
+ssize_t sendto(int fd, const void *data, size_t len, int flags, __CONST_SOCKADDR_ARG to,
+	       socklen_t to_len)
+{
+	sent_add(data, len);
+	return len;
+}
+
+ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+	assert(msg->msg_iovlen == 1);
+	sent_add(msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len);
+	return msg->msg_iov[0].iov_len;
+}
+
+/* The first of the messages arrives, as much of it as there is room for, and nothing behind it. */
+static bool arrives;
+
 int pim_socket_recvfromto(int fd, uint8_t *buf, size_t len, struct sockaddr_storage *from,
 			  socklen_t *fromlen, struct sockaddr_storage *to, socklen_t *tolen,
 			  ifindex_t *ifindex)
 {
-	return -1;
+	struct sockaddr_in *sin = (struct sockaddr_in *)from;
+
+	if (!arrives) {
+		errno = EAGAIN;
+		return -1;
+	}
+	arrives = false;
+	sin->sin_family = AF_INET;
+	assert(inet_pton(AF_INET, "10.0.0.5", &sin->sin_addr) == 1);
+	memcpy(buf, sent[0].data, MIN(len, sent[0].len));
+	return MIN(len, sent[0].len);
 }
 
 void cand_addrsel_clear(struct cand_addrsel *asel)
@@ -495,9 +546,73 @@ static void refused_cases(void)
 	instance_finish(&vrf);
 }
 
-static bool announces(const struct test_instance *instance)
+/* the RPs of these cases have the addresses from this one on */
+#define FIRST_RP 0x0a020000
+
+static pim_addr many_rp(unsigned int i)
 {
-	return instance->pim.autorp->announce_pkt_sz >= MIN_AUTORP_PKT_SZ;
+	return (pim_addr){ htonl(FIRST_RP + i) };
+}
+
+/* The timer of the instance fires, while its one interface is up. */
+static void fire(struct test_instance *instance, void (*timer)(struct event *event),
+		 struct event **scheduled)
+{
+	static struct pim_interface pim_ifp = { .pim_enable = true };
+	static struct interface ifp = { .name = "eth0", .info = &pim_ifp };
+	struct event event = { .arg = instance->pim.autorp };
+
+	pim_ifp.primary_address = address("10.0.0.5");
+	SET_FLAG(ifp.status, ZEBRA_INTERFACE_ACTIVE);
+	RB_INSERT(if_name_head, &instance->vrf.ifaces_by_name, &ifp);
+	n_sent = 0;
+	timer(&event);
+	event_cancel(scheduled);
+	RB_REMOVE(if_name_head, &instance->vrf.ifaces_by_name, &ifp);
+}
+
+/*
+ * What was sent is one message of the type, and it has the first of the RPs, this
+ * many of them, each once with this number of groups.
+ */
+static bool sent_first(uint8_t type, unsigned int rps, unsigned int groups)
+{
+	const struct autorp_pkt_hdr *hdr = (const struct autorp_pkt_hdr *)sent[0].data;
+	bool seen[UINT8_MAX] = {};
+	size_t offset = sizeof(*hdr);
+
+	assert(rps <= UINT8_MAX);
+	if (n_sent != 1 || hdr->type != type || hdr->version != AUTORP_VERSION ||
+	    hdr->rpcnt != rps || !hdr->holdtime) {
+		printf("   %u messages, type %u, %u RPs, %zu bytes\n", n_sent, hdr->type,
+		       hdr->rpcnt, sent[0].len);
+		return false;
+	}
+	for (unsigned int i = 0; i < rps; i++) {
+		const struct autorp_pkt_rp *rp =
+			(const struct autorp_pkt_rp *)(sent[0].data + offset);
+		uint32_t index = ntohl(rp->addr) - FIRST_RP;
+
+		offset += sizeof(*rp) + rp->grpcnt * sizeof(struct autorp_pkt_grp);
+		if (offset > sent[0].len || index >= rps || rp->grpcnt != groups || seen[index]) {
+			printf("   RP %u: %pI4 with %u groups\n", i,
+			       (const struct in_addr *)&rp->addr, rp->grpcnt);
+			return false;
+		}
+		seen[index] = true;
+	}
+	return offset == sent[0].len;
+}
+
+static bool announces(struct test_instance *instance)
+{
+	fire(instance, autorp_send_announcement, &instance->pim.autorp->announce_timer);
+	return n_sent;
+}
+
+static bool announces_first(struct test_instance *instance, unsigned int rps, unsigned int groups)
+{
+	return announces(instance) && sent_first(AUTORP_ANNOUNCEMENT_TYPE, rps, groups);
 }
 
 static void candidate_cases(void)
@@ -508,6 +623,14 @@ static void candidate_cases(void)
 	inet_aton(RP_ADDRESS, &addr);
 	pim_autorp_add_candidate_rp_plist(pim, addr, LONG_LIST);
 	check("a candidate whose list nothing defines is not announced", !announces(&one));
+	pim_autorp_rm_candidate_rp_plist(pim, addr, LONG_LIST);
+	pim_autorp_add_candidate_rp_group(pim, addr, range("224.7.0.0/16"));
+	check("a candidate is announced with its group", announces(&one));
+	pim_autorp_rm_candidate_rp_group(pim, addr, range("224.7.0.0/16"));
+	check("a candidate without its group is announced no more", !announces(&one));
+	pim_autorp_add_candidate_rp_plist(pim, addr, LONG_LIST);
+	pim_autorp_rm_candidate_rp_group(pim, addr, range("224.7.0.0/16"));
+	check("a list in the place of a group is the list alone", !announces(&one));
 	list_define(LONG_LIST, "224.7.0.0/16");
 	pim_autorp_new_announcement(pim);
 	check("a candidate is announced with its list, also with a long name", announces(&one));
@@ -633,13 +756,13 @@ static void two_addresses_cases(void)
 /* The next discovery message of the instance names the one candidate with its group. */
 static bool sends_candidate(struct test_instance *instance)
 {
-	uint8_t buf[256] = {};
 	const struct autorp_pkt_rp *rp =
-		(const struct autorp_pkt_rp *)(buf + sizeof(struct autorp_pkt_hdr));
+		(const struct autorp_pkt_rp *)(sent[0].data + sizeof(struct autorp_pkt_hdr));
 	const struct autorp_pkt_grp *group = (const struct autorp_pkt_grp *)(rp + 1);
 
-	return autorp_build_disc_packet(instance->pim.autorp, buf, sizeof(buf)) ==
-		       MIN_AUTORP_PKT_SZ &&
+	instance->pim.autorp->mapping_agent_addrsel.run = true;
+	fire(instance, autorp_send_discovery, &instance->pim.autorp->send_discovery_timer);
+	return n_sent == 1 && sent[0].len == MIN_AUTORP_PKT_SZ &&
 	       rp->addr == address(RP_ADDRESS).s_addr && rp->grpcnt == 1 &&
 	       group->addr == address("224.1.0.0").s_addr && group->masklen == 16;
 }
@@ -666,6 +789,151 @@ static void agent_cases(void)
 	check("a mapping agent ends with what it sent", !agent.pim.autorp);
 }
 
+/* The router hears RP number i with this number of groups, that no other RP has. */
+static bool hears(struct test_instance *instance, uint8_t type, unsigned int i, unsigned int groups)
+{
+	struct {
+		struct autorp_pkt_hdr hdr;
+		struct autorp_pkt_rp rp;
+		struct autorp_pkt_grp grps[UINT8_MAX];
+	} __attribute__((__packed__)) msg = {
+		.hdr = { .type = type,
+			 .version = AUTORP_VERSION,
+			 .rpcnt = 1,
+			 .holdtime = htons(180) },
+		.rp = { .addr = many_rp(i).s_addr, .pimver = AUTORP_PIM_V2, .grpcnt = groups },
+	};
+
+	for (unsigned int j = 0; j < groups; j++)
+		msg.grps[j] = (struct autorp_pkt_grp){
+			.masklen = 24,
+			.addr = htonl(225U << 24 | (i * groups + j) << 8),
+		};
+	return autorp_recv_msg(instance->pim.autorp, (char *)&msg,
+			       sizeof(msg.hdr) + sizeof(msg.rp) + groups * sizeof(msg.grps[0]),
+			       many_rp(i));
+}
+
+/* The last of the groups is one of the RP. The count of a message can say 255. */
+static bool groups_taken(unsigned int groups)
+{
+	struct test_instance vrf = { .vrf = { .name = "many-groups" } };
+	const struct pim_autorp_rp *rp;
+	struct pim_autorp_rp find = { .addr = many_rp(0) };
+	char last[INET_ADDRSTRLEN];
+	bool ok;
+
+	instance_start(&vrf);
+	vrf.pim.autorp->send_rp_discovery = true;
+	ok = hears(&vrf, AUTORP_ANNOUNCEMENT_TYPE, 0, groups);
+	rp = pim_autorp_rp_find(&vrf.pim.autorp->mapping_rp_list, &find);
+	ok = ok && rp && pim_autorp_grppfix_count(&rp->grp_pfix_list) == groups;
+	ok = hears(&vrf, AUTORP_DISCOVERY_TYPE, 0, groups) && ok;
+	snprintfrr(last, sizeof(last), "225.0.%u.1", groups - 1);
+	ok = ok && served_by(&vrf, last, "10.2.0.0");
+	instance_finish(&vrf);
+	return ok;
+}
+
+static void groups_cases(void)
+{
+	check("an RP with 128 groups is taken", groups_taken(128));
+	check("an RP with 129 groups is taken", groups_taken(129));
+	check("an RP with 255 groups is taken", groups_taken(255));
+}
+
+/* The list has the groups 225.0.0.0/24, 225.0.1.0/24 and so on. */
+static void list_define_many(const char *name, unsigned int groups)
+{
+	struct policy_prefix_builder *builder = policy_prefix_builder_new();
+	struct prefix prefix = { .family = AF_INET, .prefixlen = 24 };
+
+	for (unsigned int i = 0; i < groups; i++) {
+		prefix.u.prefix4.s_addr = htonl(225U << 24 | i << 8);
+		assert(policy_prefix_builder_add(builder, &prefix, POLICY_PREFIX_EXACT, 0, 0));
+	}
+	policy_commit_begin();
+	policy_config_prefixes_set(policy_config_define(POLICY_PREFIXES, name),
+				   policy_prefix_builder_finish(builder, NULL));
+	policy_config_settle();
+	policy_commit_end();
+}
+
+/* A message has room for 255 RPs and 65507 bytes. What is behind that is left out. */
+static void many_candidates_cases(void)
+{
+	struct test_instance vrf = { .vrf = { .name = "many" } };
+	unsigned int i;
+
+	instance_start(&vrf);
+	for (i = 0; i < 255; i++)
+		pim_autorp_add_candidate_rp_group(&vrf.pim, many_rp(i), range("224.1.0.0/16"));
+	check("255 candidates are announced", announces_first(&vrf, 255, 1));
+	pim_autorp_add_candidate_rp_group(&vrf.pim, many_rp(i++), range("224.1.0.0/16"));
+	check("256 candidates are the first 255", announces_first(&vrf, 255, 1));
+	for (; i < 300; i++)
+		pim_autorp_add_candidate_rp_group(&vrf.pim, many_rp(i), range("224.1.0.0/16"));
+	check("300 candidates are the first 255", announces_first(&vrf, 255, 1));
+	pim_autorp_rm_candidate_rp(&vrf.pim, many_rp(299));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	list_define_many("MANY", 255);
+	/* 8 bytes, and for each RP 6 and 255 times 6 */
+	for (i = 0; i < 42; i++)
+		pim_autorp_add_candidate_rp_plist(&vrf.pim, many_rp(i), "MANY");
+	check("42 candidates with 255 groups are announced", announces_first(&vrf, 42, 255));
+	for (; i < 100; i++)
+		pim_autorp_add_candidate_rp_plist(&vrf.pim, many_rp(i), "MANY");
+	check("100 candidates with 255 groups are the first 42", announces_first(&vrf, 42, 255));
+	instance_finish(&vrf);
+}
+
+/* A mapping agent that heard the RPs sends the first ones, and another router reads all of these. */
+static bool agent_sends_first(unsigned int first, unsigned int rps, unsigned int groups)
+{
+	struct test_instance agent = { .vrf = { .name = "agent-of-many" } };
+	struct test_instance reader = { .vrf = { .name = "reads-many" } };
+	struct event event = {};
+	bool ok = true;
+	int fds[2];
+
+	instance_start(&agent);
+	instance_start(&reader);
+	agent.pim.autorp->send_rp_discovery = true;
+	agent.pim.autorp->mapping_agent_addrsel.run = true;
+	agent.pim.autorp->mapping_agent_addrsel.run_addr = address("10.0.0.5");
+	for (unsigned int i = 0; i < rps; i++)
+		ok &= hears(&agent, AUTORP_ANNOUNCEMENT_TYPE, i, groups);
+	fire(&agent, autorp_send_discovery, &agent.pim.autorp->send_discovery_timer);
+	ok &= sent_first(AUTORP_DISCOVERY_TYPE, first, groups);
+
+	/* read again needs a descriptor, which never has anything */
+	assert(!pipe(fds));
+	reader.pim.autorp->sock = fds[0];
+	event.arg = reader.pim.autorp;
+	event.u.fd = fds[0];
+	arrives = true;
+	autorp_read(&event);
+	event_cancel(&reader.pim.autorp->read_event);
+	reader.pim.autorp->sock = -1;
+	close(fds[0]);
+	close(fds[1]);
+	ok &= pim_autorp_rp_count(&reader.pim.autorp->discovery_rp_list) == first;
+	instance_finish(&agent);
+	instance_finish(&reader);
+	return ok;
+}
+
+static void agent_of_many_cases(void)
+{
+	check("a mapping agent sends 255 RPs", agent_sends_first(255, 255, 1));
+	check("a mapping agent sends the first 255 of 256 RPs", agent_sends_first(255, 256, 1));
+	check("a mapping agent sends 42 RPs with 255 groups", agent_sends_first(42, 42, 255));
+	check("a mapping agent sends the first 42 of 60 RPs with 255 groups",
+	      agent_sends_first(42, 60, 255));
+}
+
 int main(int argc, char **argv)
 {
 	/* a crash loses no line */
@@ -684,6 +952,9 @@ int main(int argc, char **argv)
 	one_address_cases();
 	two_addresses_cases();
 	agent_cases();
+	groups_cases();
+	agent_of_many_cases();
+	many_candidates_cases();
 
 	instance_finish(&one);
 	instance_finish(&two);

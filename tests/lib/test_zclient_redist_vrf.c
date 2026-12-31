@@ -213,7 +213,7 @@ int main(int argc, char **argv)
 		       !zclient->mi_redist[AFI_IP][ZEBRA_ROUTE_TABLE_DIRECT].enabled &&
 		       !zclient->mi_redist[AFI_IP][ZEBRA_ROUTE_TABLE_DIRECT].instances);
 
-	/* as a daemon ends: zclient_stop() closes sv[0], frees the bitmaps and the marker */
+	/* as a daemon ends: zclient_stop() closes sv[0], zclient_free() ends the registrations */
 	zclient_stop(zclient);
 	close(sv[1]);
 	zclient_free(zclient);

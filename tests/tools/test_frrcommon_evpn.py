@@ -642,6 +642,21 @@ def test_zebra_does_not_answer(daemon, core):
     assert 2 <= seconds < 5
 
 
+@pytest.mark.parametrize("words", ["frrcommon_main stop all", INIT_STOP])
+def test_the_end_of_zebra_is_said_once(daemon, words):
+    "It has ended in front of the others. Behind them nobody looks for it."
+    (daemon.path / "daemons").write_text("zebra=yes\n")
+    daemon.put_tool("zebra", "")
+    daemon.put_tool("vtysh", "sleep 60")
+    daemon.start("zebra", STANDS)
+    daemon.port_open()
+    code, said, _ = daemon.script(words)
+    assert not daemon.lives()
+    assert said.count("Stopped zebra") == 1
+    assert "Cannot stop zebra" not in said
+    assert code == 0
+
+
 @pytest.mark.parametrize("look", [1, 2])
 def test_the_core_is_whole_while_the_script_looks(daemon, look):
     "zebra ends between two looks at one and the same process. It has ended, no more."

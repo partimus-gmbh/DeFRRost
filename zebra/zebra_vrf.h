@@ -49,6 +49,24 @@ struct other_route_table {
 	struct route_table *table;
 };
 
+PREDECL_RBTREE_UNIQ(zebra_table_imports);
+
+/*
+ * The import of a kernel table: the unicast routes that the VRF has in the table are in
+ * its RIB of the afi and safi too, as routes of ZEBRA_ROUTE_TABLE.
+ */
+struct zebra_table_import {
+	struct zebra_table_imports_item item;
+
+	afi_t afi;
+	safi_t safi;
+	uint32_t table_id;
+
+	uint32_t distance;
+	/* says which of them */
+	struct zebra_rmap filter;
+};
+
 /* A VRF's resolve-via-default leaf of one address family */
 enum zebra_rnh_default_route {
 	/* not written: the active profile decides */
@@ -92,6 +110,9 @@ struct zebra_vrf {
 	struct route_table *rnh_table_multicast[AFI_MAX];
 
 	struct otable_head other_tables;
+
+	/* what zebra_import_table() made, until the VRF goes */
+	struct zebra_table_imports_head table_imports;
 
 	/* 2nd pointer type used primarily to quell a warning on
 	 * ALL_LIST_ELEMENTS_RO
@@ -221,6 +242,14 @@ zvrf_other_table_compare_func(const struct other_route_table *a,
 
 DECLARE_RBTREE_UNIQ(otable, struct other_route_table, next,
 		    zvrf_other_table_compare_func);
+
+static inline int zebra_table_import_cmp(const struct zebra_table_import *a,
+					 const struct zebra_table_import *b)
+{
+	return numcmp(a->table_id, b->table_id) ?: numcmp(a->afi, b->afi) ?: numcmp(a->safi, b->safi);
+}
+
+DECLARE_RBTREE_UNIQ(zebra_table_imports, struct zebra_table_import, item, zebra_table_import_cmp);
 
 extern struct route_table *
 zebra_vrf_lookup_table_with_table_id(afi_t afi, safi_t safi, vrf_id_t vrf_id,

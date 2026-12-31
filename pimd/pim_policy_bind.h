@@ -26,4 +26,13 @@ extern bool pim_policy_binding_check(const struct lyd_node *leaf, char *errmsg, 
 /* The same for every filter that names a policy in tree (policy_module_start()). */
 extern bool pim_policy_vote(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
 
+#if PIM_IPV == 4
+/*
+ * Whether the candidate RPs of a container auto-rp fit into one announcement as its
+ * tree has them and their prefix lists. False with the count that does not in errmsg.
+ */
+extern bool pim_autorp_candidates_check(const struct lyd_node *autorp, char *errmsg,
+					size_t errmsg_len);
+#endif
+
 #endif /* _PIM_POLICY_BIND_H */

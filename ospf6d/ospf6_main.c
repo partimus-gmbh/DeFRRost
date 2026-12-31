@@ -74,8 +74,6 @@ struct event_loop *master;
 
 static void __attribute__((noreturn)) ospf6_exit(int status)
 {
-	struct vrf *vrf;
-	struct interface *ifp;
 	struct ospf6 *ospf6;
 	struct listnode *node, *nnode;
 
@@ -86,13 +84,8 @@ static void __attribute__((noreturn)) ospf6_exit(int status)
 
 	bfd_protocol_integration_set_shutdown(true);
 
-	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
-		vrf = vrf_lookup_by_id(ospf6->vrf_id);
+	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6))
 		ospf6_delete(&ospf6);
-		FOR_ALL_INTERFACES (vrf, ifp)
-			if (ifp->info != NULL)
-				ospf6_interface_delete(ifp->info);
-	}
 
 	ospf6_message_terminate();
 	ospf6_asbr_terminate();

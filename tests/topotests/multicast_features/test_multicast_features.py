@@ -253,7 +253,7 @@ def test_igmp_group_limit():
         configure terminal
         interface r1-eth2
          no ip igmp max-groups 4
-        exit
+        end
         clear ip igmp interfaces
     """
     )
@@ -299,7 +299,7 @@ def test_igmp_group_source_limit():
         configure terminal
         interface r1-eth2
          no ip igmp max-sources 4
-        exit
+        end
         clear ip igmp interfaces
     """
     )
@@ -354,7 +354,7 @@ def test_mld_group_limit():
         configure terminal
         interface r1-eth2
          no ipv6 mld max-groups 4
-        exit
+        end
         clear ipv6 mld interfaces
     """
     )
@@ -400,7 +400,7 @@ def test_mld_group_source_limit():
         configure terminal
         interface r1-eth2
          no ipv6 mld max-sources 4
-        exit
+        end
         clear ipv6 mld interfaces
     """
     )
@@ -828,7 +828,7 @@ def test_mld_exclude_source_limit():
         configure terminal
         interface r1-eth2
          no ipv6 mld max-sources 2
-        exit
+        end
         clear ipv6 mld interfaces
     """
     )

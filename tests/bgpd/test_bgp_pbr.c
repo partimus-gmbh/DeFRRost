@@ -50,6 +50,8 @@ static void test_zlog_debug(const char *fmt, ...)
 #undef zlog_debug
 #define zlog_debug test_zlog_debug
 #include "bgpd/bgp_pbr.c"
+
+#include "tests/helpers/c/fork_alone.h"
 #undef zlog_debug
 
 /* need these to link in libbgp */
@@ -405,7 +407,7 @@ int main(int argc, char **argv)
 		}
 
 		fflush(stdout);
-		pid = fork();
+		pid = fork_alone();
 		if (pid == 0) {
 			int rc = run_case(tc);
 

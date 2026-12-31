@@ -212,7 +212,7 @@ def dev_addresses(dev):
 def test_runtime_environment():
     """The binary is found and accepts the keywords the tests need, and the
     runner gives it what it needs: the binary in PATH, /run writable in a
-    node, the overlay unpacked next to the rtrlib one."""
+    node, the builds of keepalived and rtrlib in /usr/local."""
     tgen = get_topogen()
     binary = find_keepalived()
     logger.info("keepalived binary: %s", binary)
@@ -229,12 +229,12 @@ def test_runtime_environment():
         warn=False,
     )
     assert rc == 0 and "ok" in out, "/run is not writable in a node: %s" % out
-    overlay = h1.net.cmd_raises(
+    builds = h1.net.cmd_raises(
         "ls /usr/local/lib/keepalived.commit /usr/local/lib/librtr.so* 2>&1; true"
     )
-    logger.info("/usr/local overlay: %s", overlay)
-    assert "keepalived.commit" in overlay and "librtr.so" in overlay, overlay
-    assert "No such file" not in overlay, overlay
+    logger.info("builds in /usr/local: %s", builds)
+    assert "keepalived.commit" in builds and "librtr.so" in builds, builds
+    assert "No such file" not in builds, builds
 
 
 # the cases

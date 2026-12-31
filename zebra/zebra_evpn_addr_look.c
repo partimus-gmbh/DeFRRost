@@ -774,8 +774,6 @@ static void take_route(struct zebra_neigh *n, const struct zaddr_verdict *verdic
 
 	if (route_counts(verdict)) {
 		n->loc_seq = MAX(n->loc_seq, r->seq);
-		if (n->held)
-			hold_marks(n, r);
 		if (!verdict->active)
 			router = zebra_evpn_rcv_router(n->zevpn, &n->ip, r->flags, r->arp_nd);
 	} else if (!verdict->active && zebra_evpn_neigh_is_static(n)) {

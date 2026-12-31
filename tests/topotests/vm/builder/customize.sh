@@ -23,6 +23,38 @@ make -C /tmp/libyang/build -j "${BUILD_JOBS:-$(nproc)}" install
 ldconfig
 rm -rf /tmp/libyang
 
+# rtrlib with ASPA for bgpd's rpki module, which Debian's 0.8.0 lacks.
+# Only the library, its headers and its pkg-config file are kept.
+rtrlib=de65985c782ee747bf21a250f9565f019b70d766
+mkdir -p /tmp/rtrlib
+tar xzf "$B/rtrlib-$rtrlib.tar.gz" -C /tmp/rtrlib --strip-components=1
+cmake -S /tmp/rtrlib -B /tmp/rtrlib/build -DCMAKE_INSTALL_PREFIX=/usr/local \
+	-DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release
+make -C /tmp/rtrlib/build -j "${BUILD_JOBS:-$(nproc)}"
+make -C /tmp/rtrlib/build install DESTDIR=/tmp/rtrlib/root
+cp -r --preserve=links /tmp/rtrlib/root/usr/local/include /tmp/rtrlib/root/usr/local/lib /usr/local/
+echo "$rtrlib" > /usr/local/lib/rtrlib.commit
+ldconfig
+rm -rf /tmp/rtrlib
+
+# keepalived, the VRRP speaker beside vrrpd in the tests: VRRP only.
+# Only the program is kept, no service and no configuration: a test
+# starts it with its own file.
+mkdir -p /tmp/keepalived
+tar xzf "$B/keepalived-2.4.3.tar.gz" -C /tmp/keepalived --strip-components=1
+(
+	cd /tmp/keepalived
+	./autogen.sh
+	./configure --prefix=/usr/local --sysconfdir=/etc --disable-lvs \
+		--disable-iptables --disable-nftables --disable-track-process \
+		--disable-systemd
+	make -j "${BUILD_JOBS:-$(nproc)}"
+	make install DESTDIR=/tmp/keepalived/root
+)
+install -m 755 /tmp/keepalived/root/usr/local/sbin/keepalived /usr/local/sbin/keepalived
+echo "v2.4.3 53701f5648fb457fce5c3417fd309f286fbd1335" > /usr/local/lib/keepalived.commit
+rm -rf /tmp/keepalived
+
 # pytest, pytest-xdist, scapy, xmltodict at the versions of the docker
 # image, and pytest-asyncio, which pytest.ini configures (asyncio_mode)
 # and munet's test fixtures import. Every file checked against its hash.

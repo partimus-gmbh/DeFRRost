@@ -747,7 +747,8 @@ def test_legacy_knobs_gone():
     leaf1 = tgen.gears["leaf1"]
     for knob in ("advertise-default-gw", "advertise-svi-ip"):
         out = leaf1.vtysh_cmd(
-            "conf t\nrouter bgp 65000\naddress-family l2vpn evpn\n%s" % knob
+            "conf t\nrouter bgp 65000\naddress-family l2vpn evpn\n%s" % knob,
+            may_be_unknown=True,
         )
         assert "Unknown command" in out, out
 

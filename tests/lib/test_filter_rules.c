@@ -13,13 +13,15 @@
  * - it takes lists of thousands of entries in a time that grows with their
  *   size and not with its square;
  * - two entries that differ in a value only one of them has are no
- *   duplicates, and a list name with a quote is refused.
+ *   duplicates, and a list name with a quote is refused;
+ * - a candidate whose lists cannot be noted for lack of memory is refused.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
+#include <dlfcn.h>
 #include <time.h>
 
 #include "command.h"
@@ -162,6 +164,27 @@ static void tree_cases(void)
 	nb_config_free(config);
 }
 
+/* the node that no set of this library has memory for, those of libyang do */
+static const void *no_memory_for;
+
+static bool from_libfrr(void *caller)
+{
+	Dl_info info;
+
+	return dladdr(caller, &info) && info.dli_fname && strstr(info.dli_fname, "libfrr");
+}
+
+LY_ERR ly_set_add(struct ly_set *set, const void *object, ly_bool list, uint32_t *index_p)
+{
+	static LY_ERR (*real)(struct ly_set *, const void *, ly_bool, uint32_t *);
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "ly_set_add");
+	if (object && object == no_memory_for && from_libfrr(__builtin_return_address(0)))
+		return LY_EMEM;
+	return real(set, object, list, index_p);
+}
+
 /* What the validation says of a candidate built by build. */
 static int validate_built(void (*build)(struct nb_config *config), char *errmsg, size_t errmsg_len)
 {
@@ -212,6 +235,22 @@ static void callback_cases(void)
 	good = validate_built(build_good, errmsg, sizeof(errmsg)) == NB_OK;
 	check("callbacks: a duplicate is refused with its text, a good tree taken", dup && good);
 	check("callbacks: an ipv6 cisco-style entry beside the ipv4 list of its name is taken", v6);
+}
+
+static void build_no_memory(struct nb_config *config)
+{
+	build_good(config);
+	no_memory_for = yang_dnode_get(config->dnode, ACL("ipv4", "A"));
+}
+
+static void memory_case(void)
+{
+	char errmsg[BUFSIZ];
+
+	check("callbacks: a list that cannot be noted for lack of memory is refused",
+	      validate_built(build_no_memory, errmsg, sizeof(errmsg)) != NB_OK && no_memory_for &&
+		      strstr(errmsg, "memory"));
+	no_memory_for = NULL;
 }
 
 /* An access list of thousands of entries. */
@@ -299,6 +338,7 @@ int main(int argc, char **argv)
 	tree_cases();
 	callback_cases();
 	distinct_cases();
+	memory_case();
 	long_list_case();
 	printf("end.\n");
 

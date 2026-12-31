@@ -48,6 +48,8 @@ STOP = [
     "after a stop vtysh is out of the configuration, also after a do",
     "a command without a stop keeps its status and node",
     "a save is whole only when no daemon is left out",
+    "a save ends for each daemon asked that did not give its configuration",
+    "a line is lost for its daemons when none of them gave a configuration",
 ]
 
 LOADS = [

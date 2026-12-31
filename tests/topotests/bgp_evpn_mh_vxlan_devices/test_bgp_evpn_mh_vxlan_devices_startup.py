@@ -49,6 +49,7 @@ from mh_devices_common import (  # noqa: E402
 from mh_df_common import role  # noqa: E402
 from mh_host_common import (  # noqa: E402
     HOST_BOND,
+    Turns,
     bond,
     flows_to_host,
     once_opened,
@@ -365,7 +366,8 @@ def test_lacp_takes_longer_than_the_election(mode, leaf, record_property):
         leaf.cmd_raises("ip link set %s down" % member(leaf))
         hm.cmd_raises("ip link set hm-eth1 nomaster")
         hm.cmd_raises("ip link set hm-eth1 up")
-        to, back = traffic(22, _late, ["leaf1"], back=True)
+        with Turns() as turns:
+            to, back = traffic(22, _late, ["leaf1"], back=True)
     finally:
         PREFERENCE.update(leaf1=50000)
         entry_mode("leaf1", "all-active")
@@ -375,7 +377,7 @@ def test_lacp_takes_longer_than_the_election(mode, leaf, record_property):
         leaf.cmd_raises("ip link set %s up" % member(leaf))
     record_property("from the host, to it", "%s, %s" % (to, back))
     topotest.logger.info("NUMBERS from the host, to it: %s, %s", to, back)
-    assert once_opened(back["broadcast"]), back
+    assert once_opened(back["broadcast"], turns), back
     assert to["broadcast"]["twice"] == 0, to
 
 
@@ -398,7 +400,8 @@ def test_how_long_an_election_is_dark(mode, leaf, ac_df, record_property):
             leaf.cmd_raises("ip link set %s up" % member(leaf))
             leaf2_serves()
 
-        to, back = traffic(15, _returns, ["leaf1"], back=True)
+        with Turns() as turns:
+            to, back = traffic(15, _returns, ["leaf1"], back=True)
     finally:
         PREFERENCE.update(leaf1=50000)
         for name in ES_LEAVES:
@@ -409,24 +412,30 @@ def test_how_long_an_election_is_dark(mode, leaf, ac_df, record_property):
     # every second frame is a broadcast
     assert 2 * back["broadcast"]["lost"] < DARK_MS, back
     if ac_df:
-        assert once_opened(back["broadcast"]), back
+        assert once_opened(back["broadcast"], turns), back
     else:
         assert back["broadcast"]["twice"] == 0, back
 
 
-@pytest.mark.parametrize("what, limit", [("link", 4500), ("boot", 7500)])
+# what leaf2 takes in ms. The cable is out for 3000 of those of the link. A bgpd that is new has
+# 2500 for its sessions and the first routes of the others, and waits 3000 behind them
+@pytest.mark.parametrize("what, limit", [("link", 4500), ("boot", 5500)])
 def test_a_host_with_one_leaf(mode, leaf, what, limit, record_property):
     """The host has no link to leaf1. It takes frames from its only link before LACP has
     agreed, and nobody else can send to it, so leaf2 waits for nothing: it is announced
-    with the link. The time that is lost has the 3 s of the link, or the boot, in it."""
+    with the link. At a boot the time counts from where the daemons run and the uplink is
+    there. How long they take to start is measured and not judged."""
     if mode != "802.3ad":
         pytest.skip("the bond of leaf2 speaks no LACP")
     other = running().gears["leaf1"]
+    began = {"ms": 0}
 
     def _anew():
         if what == "boot":
+            begin = time.monotonic()
             _boots(leaf, mode)
             set_uplink(leaf, "up")
+            began["ms"] = round((time.monotonic() - begin) * 1000)
         else:
             leaf.cmd_raises("ip link set %s down" % member(leaf))
             topotest.sleep(3, "the host is cut off")
@@ -442,6 +451,11 @@ def test_a_host_with_one_leaf(mode, leaf, what, limit, record_property):
     finally:
         other.cmd_raises("ip link set %s up" % member(other))
     record_property("from the host, to it", "%s, %s" % (to, back))
+    record_property("the daemons run after, ms", began["ms"])
+    topotest.logger.info(
+        "NUMBERS the daemons run after %d ms, to the host: %s", began["ms"], back
+    )
+    limit += began["ms"]
     # every second frame is a broadcast
     assert 2 * back["broadcast"]["lost"] < limit, back
     assert 2 * back["unicast"]["lost"] < limit, back

@@ -68,7 +68,10 @@ extern int zsend_redistribute_withdraw(struct zserv *client, const struct route_
 				       uint8_t type, unsigned short instance, vrf_id_t vrf_id);
 extern int zsend_redistribute_snapshot_done(struct zserv *client, vrf_id_t vrf_id, afi_t afi,
 					    int type, unsigned short instance);
-extern void zsend_redistribute_snapshot_ends_release(void);
+/* zebra starts: the owners of routes have their time to add them back. */
+extern void zsend_redistribute_ends_start(void);
+/* zebra swept what an earlier zebra left in the kernel. */
+extern void zsend_redistribute_ends_swept(void);
 
 extern int zsend_router_id_update(struct zserv *zclient, afi_t afi,
 				  struct prefix *p, vrf_id_t vrf_id);

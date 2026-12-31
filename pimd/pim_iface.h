@@ -275,7 +275,12 @@ ferr_r pim_if_gm_join_add(struct interface *ifp, pim_addr group_addr,
 			  pim_addr source_addr, enum gm_join_type join_type);
 int pim_if_gm_join_del(struct interface *ifp, pim_addr group_addr,
 		       pim_addr source_addr, enum gm_join_type join_type);
-void pim_if_gm_proxy_init(struct pim_instance *pim, struct interface *oif);
+/*
+ * Which members a proxy interface joins for has changed, because it is a proxy
+ * now, or by its filter: it joins and leaves until its joins are those that the
+ * members of the other interfaces ask for. Nothing for an interface that is no proxy.
+ */
+void pim_if_gm_proxy_reevaluate(struct interface *proxy_ifp);
 void pim_if_gm_proxy_finis(struct pim_instance *pim, struct interface *ifp);
 
 ferr_r pim_if_static_group_add(struct interface *ifp, pim_addr group_addr,

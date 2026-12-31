@@ -58,7 +58,6 @@
 #include "bgpd/bgp_table.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
-
 #define RED_ID	42
 #define BLUE_ID 43
 #define SOURCE	"10.40.1.0/24"
@@ -91,7 +90,7 @@ static void case_run(const char *name, void (*run)(const void *arg), const void 
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = model_process_fork();
 	assert(pid >= 0);
 	if (!pid) {
 		run(arg);

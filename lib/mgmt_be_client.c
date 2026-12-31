@@ -1594,6 +1594,7 @@ static int _notify_conenct_disconnect(struct msg_client *msg_client,
 
 	/* a new connection gets its initial configuration again */
 	conn_init_done = false;
+	nb_notif_set_connected(connected);
 
 	if (connected) {
 		assert(msg_client->conn.fd != -1);

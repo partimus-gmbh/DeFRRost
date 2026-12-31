@@ -1063,8 +1063,6 @@ void update_subgroup_inherit_info(struct update_subgroup *to,
 	if (!to || !from)
 		return;
 
-	to->sflags = from->sflags;
-
 	/*
 	 * Copy default_originate_attr - this is the sentinel that tracks
 	 * whether the synthesized default has been sent.  Needs to be
@@ -1534,10 +1532,9 @@ void update_group_retry_merges(struct bgp *bgp)
  * routes) from one subgroup to another. It assumes that the adj out
  * of the target subgroup is empty.
  *
- * What was sent is copied, and so is a withdrawal that waits to be sent:
- * the refresh of dest walks the selected paths and cannot find a prefix
- * that has none any more. A pending announcement is not copied, the
- * refresh makes it again.
+ * What was sent is copied, and so is a withdrawal that waits to be sent. An
+ * announcement that waits is made again for the target
+ * (update_subgroup_take_announcements()): its policies can be others.
  */
 static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 					 struct update_subgroup *dest)
@@ -1566,6 +1563,55 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 	}
 
 	dest->scount = source->scount;
+}
+
+/*
+ * record is the first of its destination that subgrp announces and has not sent yet,
+ * where additional paths can have several. again: one of them repeats what was sent.
+ */
+static bool update_subgroup_first_waiting(struct update_subgroup *subgrp,
+					  const struct bgp_adj_out *record, bool *again)
+{
+	const struct bgp_adj_out *first = NULL;
+	struct bgp_adj_out *aout;
+
+	*again = false;
+	RB_FOREACH (aout, bgp_adj_out_rb, &record->dest->adj_out) {
+		if (aout->subgroup != subgrp || !aout->adv || !aout->adv->baa)
+			continue;
+		if (!first)
+			first = aout;
+		*again |= aout->attr == aout->adv->baa->attr;
+	}
+	return first == record;
+}
+
+/*
+ * The destinations that source has not announced yet are announced to dest, which has
+ * its neighbor already, as the walk of the table does it: with the policies, the
+ * choice of additional paths and the limit of dest. Where source was asked to repeat
+ * what was sent, dest repeats it.
+ *
+ * While source waits for the end of its coalesce time it has queued nothing, the
+ * whole table is still to come: dest waits for its own.
+ */
+static void update_subgroup_take_announcements(struct update_subgroup *dest,
+					       struct update_subgroup *source)
+{
+	struct bgp_adj_out *aout;
+	bool again;
+
+	SUBGRP_FOREACH_ADJ (source, aout) {
+		if (!aout->adv || !aout->adv->baa ||
+		    !update_subgroup_first_waiting(source, aout, &again))
+			continue;
+		COND_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES, again);
+		subgroup_announce_dest(dest, aout->dest);
+	}
+	UNSET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+
+	if (event_is_scheduled(source->t_coalesce))
+		subgroup_announce_all(dest);
 }
 
 /*
@@ -1608,7 +1654,9 @@ static int update_group_walkcb(struct hash_bucket *bucket, void *arg)
  * update_subgroup_split_peer
  *
  * Ensure that the given peer is in a subgroup of its own in the
- * specified update group.
+ * specified update group. What its subgroup has queued and not sent yet, or
+ * not even queued, goes with the peer: the caller owes it no announcement of
+ * the table for that.
  */
 void update_subgroup_split_peer(struct peer_af *paf,
 				struct update_group *updgrp)
@@ -1691,17 +1739,19 @@ void update_subgroup_split_peer(struct peer_af *paf,
 	SUBGRP_INCR_STAT(paf->subgroup, split_events);
 
 	/*
-	 * Since queued advs were left behind, this new subgroup needs a
-	 * refresh.
+	 * What was sent is not what the other subgroups of the update group
+	 * have sent: no merge before a refresh.
 	 */
 	update_subgroup_set_needs_refresh(subgrp, 1);
 
 	/*
-	 * Remove peer from old subgroup, and add it to the new one.
+	 * Move the peer. The old subgroup has others left, and its queue until
+	 * the merge check, which can end it.
 	 */
-	update_subgroup_remove_peer(paf->subgroup, paf);
-
+	update_subgroup_remove_peer_internal(old_subgrp, paf);
 	update_subgroup_add_peer(subgrp, paf, 1);
+	update_subgroup_take_announcements(subgrp, old_subgrp);
+	update_subgroup_check_merge(old_subgrp, "removed peer from subgroup");
 
 	/* the withdrawals carried over go out at the peer's next write */
 	if (bgp_adv_fifo_count(&subgrp->sync->withdraw))
@@ -2012,7 +2062,9 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 	struct update_subgroup *subgrp;
 	struct peer_af *cur_paf;
 	int all_pending;
+	bool all_routes = paf->announce_all;
 
+	paf->announce_all = false;
 	subgrp = paf->subgroup;
 	all_pending = 0;
 
@@ -2055,7 +2107,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 		frrtrace(3, frr_bgp, upd_peer_af_announce_route, subgrp->update_group->id,
 			 subgrp->id, paf->peer->host);
 
-		subgroup_announce_route(paf->subgroup);
+		subgroup_announce_route(paf->subgroup, all_routes);
 		return;
 	}
 
@@ -2068,6 +2120,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 		if (cur_paf == paf)
 			continue;
 
+		all_routes |= cur_paf->announce_all;
 		bgp_stop_announce_route_timer(cur_paf);
 	}
 
@@ -2078,7 +2131,7 @@ void peer_af_announce_route(struct peer_af *paf, int combine)
 	frrtrace(4, frr_bgp, upd_peer_af_announce_route_combined, subgrp->update_group->id,
 		 subgrp->id, paf->peer->host, subgrp->peer_count);
 
-	subgroup_announce_route(subgrp);
+	subgroup_announce_route(subgrp, all_routes);
 
 	SUBGRP_INCR_STAT_BY(subgrp, peer_refreshes_combined,
 			    subgrp->peer_count - 1);

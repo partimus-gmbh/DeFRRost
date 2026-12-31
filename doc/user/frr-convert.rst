@@ -69,8 +69,11 @@ files of single daemons without a ``frr.conf``, and for ``frr_profile`` in
 
 Do it soon: a daemon that ends in the meantime and a reboot start the new version, and that
 does not load the old file. ``systemctl restart frr`` stops FRR first and asks then, so
-it leaves the router without FRR. ``frrinit.sh restart`` and ``frrinit.sh reload`` ask before
-they stop anything.
+it leaves the router without FRR. ``frrinit.sh restart``, ``force-reload`` and ``reload`` ask
+before they stop anything, for routing policy of the old format and for lines that no daemon
+knows, and are refused where there are any. ``frrinit.sh start`` is refused for routing policy
+of the old format alone. It names the lines that no daemon knows and starts, without the
+configuration of :ref:`mgmtd <mgmtd>`.
 
 What It Writes
 ==============

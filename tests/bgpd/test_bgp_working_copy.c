@@ -60,6 +60,7 @@
 #include "bgpd/bgp_route.h"
 
 #include "tests/lib/policy_render_test.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -699,7 +700,7 @@ static int run(void (*func)(enum original kind, enum end end), enum original kin
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		func(kind, end);

@@ -149,6 +149,38 @@ prelude() {
 		local why
 		why=$(is_ours "$1") || refuse "refusing to touch VM $1: $why"
 	}
+	# What VM $1 has to get as scsi1, the build cache disk ($2 GB when it
+	# is new), if $3 is what it has: nothing when that can stay. With
+	# discard the storage gets back what the guest trims. The volume of a
+	# disk stays, a disk that names its discard is as somebody wants it.
+	cache_disk() {
+		local id=$1 size=$2 cur=$3
+		if [ -z "$cur" ]; then
+			echo "$STORAGE:$size,iothread=1,discard=on,serial=topotest-cache"
+			return 0
+		fi
+		[[ ,$cur, == *,serial=topotest-cache,* ]] ||
+			refuse "VM $id has a scsi1 that is no build cache"
+		[[ ${cur%%,*} =~ ^$STORAGE:vm-$id-disk-[0-9]+$ ]] ||
+			refuse "VM $id: the volume of its scsi1 is not its own"
+		[[ ,$cur, == *,discard=* ]] || echo "$cur,discard=on"
+	}
+	# Give VM $1, reserved for job $2, the new disk "$3 $4". PVE ends the
+	# creation of a ZFS volume after some seconds, too few for a pool under
+	# load: that error alone gets one more try. The volume of the first try
+	# may still appear, unused, destroy takes it along with the VM.
+	set_new_disk() {
+		local id=$1 job=$2 opt=$3 value=$4 err
+		if err=$(qm set "$id" "$opt" "$value" 2>&1 < /dev/null > /dev/null); then
+			return 0
+		fi
+		printf '%s\n' "$err" >&2
+		grep -q "zfs create .*failed: got timeout" <<< "$err" || return 255
+		echo "pve: VM $id: the host took too long for the new volume of $opt, once more" >&2
+		sleep 10
+		require_reserved "$id" "$job" runner
+		qm set "$id" "$opt" "$value" < /dev/null > /dev/null
+	}
 	# The role of VM $1: its one frr-topotest-role-* tag, else none
 	vm_role() {
 		local r
@@ -573,7 +605,7 @@ create)
 		--serial0 socket --vga std --agent enabled=1 \
 		--scsihw virtio-scsi-single \
 		--scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" \
-		--scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" \
+		--scsi1 \"\$(cache_disk \$id $PVE_CACHE_GB '')\" \
 		--ide2 none,media=cdrom --boot order=scsi0 --onboot 0 < /dev/null > /dev/null
 	require_ours \$id
 	echo \"pve: created VM \$id $name\"
@@ -640,7 +672,7 @@ run)
 		fi
 		echo 'pve: VM $id gets the root disk $DISK' >&2
 		require_reserved $id $JOB runner
-		qm set $id --scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" < /dev/null > /dev/null
+		set_new_disk $id $JOB --scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\"
 		u=\$(qm config $id < /dev/null | awk -v v=\"\$vol\" '\$1 ~ /^unused[0-9]+:\$/ && \$2 == v { print substr(\$1, 1, length(\$1) - 1) }')
 		if [ \"\$(printf '%s\n' \"\$u\" | grep -c .)\" = 1 ]; then
 			require_reserved $id $JOB runner
@@ -651,11 +683,11 @@ run)
 		require_reserved $id $JOB runner
 		qm set $id --tags \"\$TAG;frr-topotest-role-runner;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
 	fi
-	if ! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: .*serial=topotest-cache'; then
-		! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: ' || refuse 'VM $id has a scsi1 that is no build cache'
-		echo 'pve: VM $id gets a build cache disk' >&2
+	disk=\$(cache_disk $id $PVE_CACHE_GB \"\$(printf '%s\n' \"\$cfg\" | sed -n 's/^scsi1: //p')\")
+	if [ -n \"\$disk\" ]; then
+		echo 'pve: VM $id gets a build cache disk with discard' >&2
 		require_reserved $id $JOB runner
-		qm set $id --scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" < /dev/null > /dev/null
+		set_new_disk $id $JOB --scsi1 \"\$disk\"
 	fi
 	require_reserved $id $JOB runner
 	path=\$(iso_path $id)

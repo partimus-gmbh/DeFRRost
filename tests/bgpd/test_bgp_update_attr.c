@@ -65,6 +65,7 @@
 #include "bgpd/bgp_vty.h"
 #include "tests/bgpd/test_bgp_schema.h"
 #include "tests/bgpd/test_bgp_update_attr.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -742,7 +743,7 @@ static bool run(void (*func)(enum wire_family fam), enum wire_family fam, const 
 	pid_t pid;
 
 	fflush(stdout);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		connect_neighbor();

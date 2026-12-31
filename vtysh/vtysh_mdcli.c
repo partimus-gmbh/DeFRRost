@@ -486,17 +486,26 @@ bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 struct completions {
 	char **words;
 	char **help;
+	/* the word is the form of one, "<0-65535>:<0-65535>": help shows it, no key types it */
+	bool *hint;
 	size_t count;
 };
 
 static void completion_line(void *arg, const char *line)
 {
 	struct completions *c = arg;
-	const char *tab = strchr(line, '\t');
-	size_t wlen = tab ? (size_t)(tab - line) : strlen(line);
+	bool hint = *line == '\t';
+	const char *tab;
+	size_t wlen;
 
+	if (hint)
+		line++;
 	if (!*line)
 		return;
+	tab = strchr(line, '\t');
+	wlen = tab ? (size_t)(tab - line) : strlen(line);
+	c->hint = XREALLOC(MTYPE_MDCLI_COMPLETION, c->hint, (c->count + 1) * sizeof(bool));
+	c->hint[c->count] = hint;
 	c->words = XREALLOC(MTYPE_MDCLI_COMPLETION, c->words, (c->count + 1) * sizeof(char *));
 	c->help = XREALLOC(MTYPE_MDCLI_COMPLETION, c->help, (c->count + 1) * sizeof(char *));
 	c->words[c->count] = XMALLOC(MTYPE_MDCLI_COMPLETION, wlen + 1);
@@ -523,6 +532,7 @@ static void completions_free(struct completions *c)
 	}
 	XFREE(MTYPE_MDCLI_COMPLETION, c->words);
 	XFREE(MTYPE_MDCLI_COMPLETION, c->help);
+	XFREE(MTYPE_MDCLI_COMPLETION, c->hint);
 	c->count = 0;
 }
 
@@ -535,9 +545,9 @@ static char *completion_generator(const char *text, int state)
 	if (!state)
 		idx = 0;
 	while (idx < current.count) {
-		const char *w = current.words[idx++];
+		const char *w = current.words[idx];
 
-		if (!strncmp(w, text, strlen(text)))
+		if (!current.hint[idx++] && !strncmp(w, text, strlen(text)))
 			return strdup(w);
 	}
 	return NULL;

@@ -19,6 +19,7 @@ import json
 import os
 from functools import partial
 
+from lib import bond
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topotest import expect_within, run_and_expect
@@ -174,9 +175,7 @@ def on_segment(leaf):
 
 def move(leaf):
     "The host is behind this leaf now, and has not said a word."
-    get_topogen().net["h1"].cmd_raises(
-        "echo %s > /sys/class/net/bond0/bonding/active_slave" % LINK[leaf]
-    )
+    bond.send_on(get_topogen().net["h1"], "bond0", LINK[leaf])
 
 
 def speak(family, what=None):

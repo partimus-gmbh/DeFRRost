@@ -20,6 +20,9 @@
 #include "policy_statement.h"
 
 #include "pimd/pim6_mld.c"
+#include "pimd/pim_policy_ask.h"
+
+#include "pimd/pim_ssm.h"
 #include "pimd/pim_policy_clauses.h"
 
 /* pimd globals not linked into this test */
@@ -41,7 +44,7 @@ void pim_embedded_rp_new(struct pim_instance *pim, const pim_addr *group, const 
 {
 }
 
-void pim_embedded_rp_delete(struct pim_instance *pim, const pim_addr *group)
+void pim_embedded_rp_holder_gone(struct pim_instance *pim, const pim_addr *group)
 {
 }
 
@@ -60,14 +63,40 @@ bool pim_embedded_rp_extract(const pim_addr *group, pim_addr *rp)
 	return false;
 }
 
+/* The groups and channels that are forwarded, counted by their kind */
+static int forwarded_groups, forwarded_channels;
+
+static int *forwarded(pim_sgaddr sg)
+{
+	return pim_addr_is_any(sg.src) ? &forwarded_groups : &forwarded_channels;
+}
+
 bool tib_sg_gm_join(struct pim_instance *pim, pim_sgaddr sg, struct interface *oif,
 		    struct channel_oil **oilp)
 {
+	(*forwarded(sg))++;
 	return true;
 }
 
 void tib_sg_gm_prune(struct pim_instance *pim, pim_sgaddr sg, struct interface *oif,
 		     struct channel_oil **oilp)
+{
+	(*forwarded(sg))--;
+}
+
+void pim_upstream_dense_reevaluate(struct pim_instance *pim)
+{
+}
+
+void pim_upstream_register_reevaluate(struct pim_instance *pim)
+{
+}
+
+void pim_ifchannel_ssm_reevaluate(struct pim_instance *pim)
+{
+}
+
+void pim_if_gm_proxy_reevaluate(struct interface *proxy_ifp)
 {
 }
 
@@ -226,14 +255,154 @@ static void filter_cases(void)
 	policy_config_end();
 }
 
+/* The host reports the group: every source, or the one source that it names. */
+static void report(const char *group, const char *source)
+{
+	struct {
+		struct mld_v2_report_hdr hdr;
+		struct mld_v2_rec_hdr rec;
+		pim_addr source;
+	} __attribute__((packed)) msg = {
+		.hdr.n_records = htons(1),
+		.rec = { .type = source ? MLD_RECTYPE_IS_INCLUDE : MLD_RECTYPE_IS_EXCLUDE,
+			 .n_src = htons(source ? 1 : 0),
+			 .grp = addr(group) },
+	};
+	const struct sockaddr_in6 host = { .sin6_family = AF_INET6, .sin6_addr = addr("fe80::9") };
+
+	if (source)
+		msg.source = addr(source);
+	gm_handle_v2_report(&test_gm_ifp, &host, (char *)&msg,
+			    sizeof(msg) - (source ? 0 : sizeof(msg.source)));
+}
+
+/* The same of a host with MLDv1, which has every source alone. */
+static void report_v1(const char *group)
+{
+	struct mld_v1_pkt msg = { .grp = addr(group) };
+	const struct sockaddr_in6 host = { .sin6_family = AF_INET6, .sin6_addr = addr("fe80::8") };
+	pim_addr dst = msg.grp;
+
+	gm_handle_v1_report(&test_gm_ifp, &host, &dst, (char *)&msg, sizeof(msg));
+}
+
+static void members_case(const char *name, int groups, int channels)
+{
+	bool ok = forwarded_groups == groups && forwarded_channels == channels;
+
+	if (!ok)
+		printf("%d and %d for %d and %d\n", forwarded_groups, forwarded_channels, groups,
+		       channels);
+	printf("mld_members_%s %s\n", name, ok ? "OK" : "failed");
+	failures += !ok;
+}
+
+/* The commit writes a list, NULL takes it away. */
+static void list_commit(const char *name, const char *text)
+{
+	struct policy_prefix_builder *ranges;
+	struct policy_config *list;
+	struct prefix prefix;
+
+	policy_commit_begin();
+	if (text) {
+		ranges = policy_prefix_builder_new();
+		assert(str2prefix(text, &prefix));
+		assert(policy_prefix_builder_add(ranges, &prefix, POLICY_PREFIX_ORLONGER, 0, 0));
+		list = policy_config_define(POLICY_PREFIXES, name);
+		policy_config_prefixes_set(list, policy_prefix_builder_finish(ranges, NULL));
+	} else {
+		policy_config_undefine(policy_config_find(POLICY_PREFIXES, name));
+	}
+	policy_config_settle();
+	policy_commit_end();
+}
+
+/* The list of the SSM range. */
+static void ssm_list(const char *text)
+{
+	list_commit("SSM", text);
+	pim_ssm_range_reevaluate(&test_pim);
+}
+
+/*
+ * What a host reported stays, and is forwarded by the range of SSM that is there
+ * now. The host says nothing more than what a case says of it.
+ */
+static void members_cases(void)
+{
+	gm_sgs_init(test_gm_ifp.sgs);
+	gm_subscribers_init(test_gm_ifp.subscribers);
+	gm_packet_expires_init(test_gm_ifp.expires);
+	test_pim_ifp.mld = &test_gm_ifp;
+	test_pim_ifp.gm_group_limit = test_pim_ifp.gm_source_limit = UINT32_MAX;
+	pim_ssm_init(&test_pim);
+
+	report("ff0e:1::1", NULL);
+	report("ff0e:1::1", "2001:db8::1");
+	report("ff0e:2::1", NULL);
+	members_case("of_any_source", 2, 1);
+	pim_ssm_range_set(&test_pim, VRF_DEFAULT, "SSM");
+	members_case("range_that_nothing_defines", 2, 1);
+	ssm_list("ff0e:1::/32");
+	members_case("range_gets_the_group", 1, 1);
+	report("ff0e:1::1", NULL);
+	members_case("report_for_a_group_of_the_range", 1, 1);
+	ssm_list("ff0e:2::/32");
+	members_case("range_has_the_other_group", 1, 1);
+	ssm_list("ff0e::/16");
+	members_case("range_has_both_groups", 0, 1);
+	ssm_list(NULL);
+	members_case("range_goes", 2, 1);
+	ssm_list("ff0e:1::/32");
+	pim_ssm_range_set(&test_pim, VRF_DEFAULT, NULL);
+	members_case("binding_goes", 2, 1);
+	pim_ssm_range_set(&test_pim, VRF_DEFAULT, "SSM");
+	members_case("binding_comes", 1, 1);
+	report("ff3e::1", NULL);
+	members_case("standard_range_is_not_asked", 2, 1);
+	pim_ssm_range_set(&test_pim, VRF_DEFAULT, NULL);
+	members_case("standard_range", 2, 1);
+}
+
+/* The hosts report groups behind a boundary, on top of what members_cases() leaves. */
+static void boundary_cases(void)
+{
+	int groups = forwarded_groups, channels = forwarded_channels;
+
+	pim_policy_list_bind(&test_pim_ifp.boundary_oil_plist, "BOUNDARY");
+	report("ff0e:3::1", NULL);
+	report("ff0e:3::1", "2001:db8::1");
+	report_v1("ff0e:4::1");
+	members_case("boundary_that_nothing_defines", groups, channels);
+	list_commit("BOUNDARY", "ff0e:3::/32");
+	report("ff0e:3::1", NULL);
+	report("ff0e:3::1", "2001:db8::1");
+	report_v1("ff0e:4::1");
+	members_case("boundary_has_a_group", groups + 1, channels + 1);
+	list_commit("BOUNDARY", "ff0e:4::/32");
+	report("ff0e:3::2", NULL);
+	report_v1("ff0e:4::1");
+	members_case("boundary_has_the_group_of_mldv1", groups + 2, channels + 1);
+	pim_policy_list_bind(&test_pim_ifp.boundary_oil_plist, NULL);
+	report("ff0e:3::2", NULL);
+	members_case("boundary_goes", groups + 3, channels + 1);
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const srcs[] = { "2001:db8::1", "2001:db8::2", "2001:db8::3" };
 
+	/* a crash loses no line */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	router->master = event_master_create(NULL);
 	zprivs_preinit(&pimd_privs);
 
 	test_ifp.vrf = &test_vrf;
 	test_ifp.info = &test_pim_ifp;
+	RB_INSERT(if_name_head, &test_vrf.ifaces_by_name, &test_ifp);
+	test_pim.vrf = &test_vrf;
+	test_pim_ifp.pim = &test_pim;
 	test_pim_ifp.ll_lowest = addr("fe80::1");
 	test_pim.gm_socket = TEST_SOCKET;
 
@@ -262,6 +431,8 @@ int main(int argc, char **argv)
 		 sizeof(struct icmp6_plain_hdr) + sizeof(struct mld_v2_query_hdr));
 
 	filter_cases();
+	members_cases();
+	boundary_cases();
 
 	return failures ? 1 : 0;
 }

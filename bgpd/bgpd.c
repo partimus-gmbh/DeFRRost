@@ -5770,10 +5770,7 @@ static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi)
 				if (pi->peer == NULL || pi->peer != peer)
 					continue;
 				match_peer = true;
-				bgp_update_check_valid_flags(peer, dest, afi, SAFI_MPLS_VPN, pi,
-							     peergroup_af_flag_check(peer, afi,
-										     SAFI_MPLS_VPN,
-										     PEER_FLAG_ACCEPT_OWN));
+				bgp_update_check_valid_flags(peer, dest, afi, SAFI_MPLS_VPN, pi);
 			}
 			if (match_peer) {
 				SET_FLAG(dest->flags, BGP_NODE_USER_CLEAR);
@@ -7067,8 +7064,8 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi, const 
 		/*
 		 * Originate the synthesized default.  Since default-originate
 		 * affects update-group membership, the adjust call may move the
-		 * peer to a new subgroup, leaving queued work behind.  A full
-		 * table walk via bgp_announce_route() rebuilds any lost work.
+		 * peer to a new subgroup.  A full table walk via
+		 * bgp_announce_route() follows for the routes of the table.
 		 */
 		if (peer_established(peer->connection) &&
 		    peer->afc_nego[afi][safi]) {
@@ -7103,8 +7100,8 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi, const 
 		}
 
 		/*
-		 * Originate the synthesized default and rebuild any queued
-		 * work lost due to update-group membership change.
+		 * Originate the synthesized default, then announce the table
+		 * to the update-group the peer is in now.
 		 */
 		if (peer_established(member->connection) &&
 		    member->afc_nego[afi][safi]) {
@@ -7137,8 +7134,8 @@ int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 	/*
 	 * Check if handling a regular peer.  Since default-originate affects
 	 * update-group membership, the adjust call may move the peer to a new
-	 * subgroup, leaving queued work behind.  A full table walk via
-	 * bgp_announce_route() rebuilds any lost work.
+	 * subgroup.  A full table walk via bgp_announce_route() follows for
+	 * the routes of the table.
 	 */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		if (peer_established(peer->connection) &&
@@ -7173,8 +7170,8 @@ int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 		bgp_rmap_bind(&member->default_rmap[afi][safi], NULL);
 
 		/*
-		 * Withdraw synthesized default and rebuild any queued work
-		 * lost due to update-group membership change.
+		 * Withdraw the synthesized default, then announce the table to
+		 * the update-group the peer is in now.
 		 */
 		if (peer_established(member->connection) &&
 		    member->afc_nego[afi][safi]) {

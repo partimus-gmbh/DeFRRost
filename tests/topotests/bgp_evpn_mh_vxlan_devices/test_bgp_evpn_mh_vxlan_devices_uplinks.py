@@ -26,7 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import topotest  # noqa: E402
+from lib import bond, topotest  # noqa: E402
 from lib.common_config import (  # noqa: E402
     kill_router_daemons,
     start_router_daemons,
@@ -181,7 +181,7 @@ def test_the_host_leaves_a_node_without_uplinks(mode, leaf, record_property):
         return shown["linkinfo"]["info_data"].get("ad_info", {}).get("num_ports")
 
     if mode != "802.3ad":
-        hm.cmd_raises("ip link set %s type bond active_slave hm-eth1" % HOST_BOND)
+        bond.send_on(hm, HOST_BOND, "hm-eth1")
     else:
         topotest.expect_within(_links_in_use, 2, 60, "the host's bundle has both links")
 

@@ -18,6 +18,7 @@ for reader in (
     "the shared tree",
     "the dense mode",
     "the sources of registers",
+    "the boundary",
     "the foreign RPs",
     "the RPF lookup of a group",
     "the RPF lookup of a source",
@@ -81,6 +82,38 @@ for case in (
     TestPim6PolicyReaders.okfail(
         "the shared tree of a group with members: {}".format(case)
     )
+for case in (
+    "without a list",
+    "the range has the group",
+    "the range has another group",
+    "the binding goes",
+    "the binding comes",
+    "it comes while the range has the group",
+    "the interface asks for it again",
+    "it is there and the range has another group",
+    "the range has the group again",
+    "the list goes",
+    "the group goes",
+):
+    TestPim6PolicyReaders.okfail("a static group: {}".format(case))
+for case in (
+    "nobody asks for it",
+    "it is switched on",
+    "with a list that nothing defines",
+    "the list has the first group",
+    "the list has the second group",
+    "a list without a prefix",
+    "the list goes",
+    "the binding goes",
+    "the binding comes",
+    "one RP at most, and another group",
+    "one RP at most, and two groups",
+    "two RPs at most",
+    "it is switched off",
+):
+    TestPim6PolicyReaders.okfail(
+        "an embedded RP of a group that is there: {}".format(case)
+    )
 for caller in (
     "a join",
     "a group for the proxy",
@@ -99,4 +132,30 @@ for caller in (
         "without a policy",
     ):
         TestPim6PolicyReaders.okfail("{}: {}".format(caller, case))
+for case in (
+    "it is none yet",
+    "it begins",
+    "a static group is in the range of SSM",
+    "no static group is in the range of SSM",
+    "with a policy that nothing defines",
+    "the policy arrives",
+    "its list has another prefix",
+    "a list without a prefix",
+    "its list has the prefix again",
+    "the policy goes, a join of its own stays",
+    "the binding goes",
+    "the binding comes",
+    "it ends",
+    "a list that changes behind its end",
+):
+    TestPim6PolicyReaders.okfail("a proxy whose members are there: {}".format(case))
+for case in (
+    "two interfaces have members",
+    "one of them has none any more",
+    "none has members",
+    "a source has it learned",
+    "the source is gone",
+    "nobody came after all",
+):
+    TestPim6PolicyReaders.okfail("the holders of an embedded RP: {}".format(case))
 TestPim6PolicyReaders.exit_cleanly()

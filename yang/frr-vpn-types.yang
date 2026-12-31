@@ -7,6 +7,9 @@ module frr-vpn-types {
   import ietf-inet-types {
     prefix inet;
   }
+  import frr-cli {
+    prefix frr-cli;
+  }
 
   organization
     "FRRouting";
@@ -19,8 +22,8 @@ module frr-vpn-types {
      4360, RFC 5668). Every value is stored in its parts with integer or
      address types, never as a pattern-checked string, so each part is
      range-checked and the 2-octet and 4-octet AS encodings stay
-     distinct. The MD-CLI reads and writes them in the compact
-     '<admin>:<number>' form (frr-cli:compact-form).
+     distinct. The MD-CLI reads and writes them as one word
+     '<admin>:<number>' (frr-cli:compact-form).
 
      Copyright (c) 2026 Robin Christ for partimus GmbH
 
@@ -47,6 +50,10 @@ module frr-vpn-types {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-31 {
+    description
+      "The compact form of each encoding.";
+  }
   revision 2026-12-04 {
     description
       "Initial revision.";
@@ -61,6 +68,7 @@ module frr-vpn-types {
       description
         "Encoding of the route distinguisher.";
       container as2 {
+        frr-cli:compact-form "administrator:assigned-number";
         description
           "Type 0: 2-octet AS administrator, 4-octet assigned number.";
         leaf administrator {
@@ -77,6 +85,7 @@ module frr-vpn-types {
         }
       }
       container ipv4 {
+        frr-cli:compact-form "administrator:assigned-number";
         description
           "Type 1: IPv4 address administrator, 2-octet assigned number.";
         leaf administrator {
@@ -93,6 +102,7 @@ module frr-vpn-types {
         }
       }
       container as4 {
+        frr-cli:compact-form "administrator:assigned-number";
         description
           "Type 2: 4-octet AS administrator, 2-octet assigned number.";
         leaf administrator {
@@ -122,6 +132,7 @@ module frr-vpn-types {
       description
         "Encoding of the value.";
       container as2 {
+        frr-cli:compact-form "global-admin:local-admin";
         description
           "2-octet AS specific: global administrator 2 octets, local
            administrator 4 octets.";
@@ -139,6 +150,7 @@ module frr-vpn-types {
         }
       }
       container ipv4 {
+        frr-cli:compact-form "global-admin:local-admin";
         description
           "IPv4 address specific: global administrator 4 octets (an
            address), local administrator 2 octets.";
@@ -156,6 +168,7 @@ module frr-vpn-types {
         }
       }
       container as4 {
+        frr-cli:compact-form "global-admin:local-admin";
         description
           "4-octet AS specific (RFC 5668): global administrator 4
            octets, local administrator 2 octets.";
@@ -180,6 +193,7 @@ module frr-vpn-types {
       "A set of extended community values of one subtype, one list per
        encoding. The parts are the keys, so a value appears once.";
     list as2 {
+      frr-cli:compact-form "global-admin:local-admin";
       key "global-admin local-admin";
       description
         "2-octet AS specific values.";
@@ -195,6 +209,7 @@ module frr-vpn-types {
       }
     }
     list ipv4 {
+      frr-cli:compact-form "global-admin:local-admin";
       key "global-admin local-admin";
       description
         "IPv4 address specific values.";
@@ -210,6 +225,7 @@ module frr-vpn-types {
       }
     }
     list as4 {
+      frr-cli:compact-form "global-admin:local-admin";
       key "global-admin local-admin";
       description
         "4-octet AS specific values (RFC 5668).";
@@ -245,6 +261,7 @@ module frr-vpn-types {
        administrator.";
     uses extended-community-set;
     list any-global-admin {
+      frr-cli:compact-form "*:local-admin";
       key "local-admin";
       description
         "Matches a route target with this local administrator and any

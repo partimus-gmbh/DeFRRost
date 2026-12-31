@@ -82,6 +82,21 @@ for case in (
     TestPimPolicyReaders.okfail(
         "the shared tree of a group with members: {}".format(case)
     )
+TestPimPolicyReaders.okfail("a source of SSM: its group is another kind for a while")
+for case in (
+    "without a list",
+    "the range has the group",
+    "the range has another group",
+    "the binding goes",
+    "the binding comes",
+    "it comes while the range has the group",
+    "the interface asks for it again",
+    "it is there and the range has another group",
+    "the range has the group again",
+    "the list goes",
+    "the group goes",
+):
+    TestPimPolicyReaders.okfail("a static group: {}".format(case))
 TestPimPolicyReaders.okfail("the groups of a candidate RP: none is a negative prefix")
 for caller in (
     "an IGMPv2 report",
@@ -103,4 +118,22 @@ for caller in (
         "without a policy",
     ):
         TestPimPolicyReaders.okfail("{}: {}".format(caller, case))
+for case in (
+    "it is none yet",
+    "it begins",
+    "a static group is in the range of SSM",
+    "a source where another router forwards",
+    "no static group is in the range of SSM",
+    "with a policy that nothing defines",
+    "the policy arrives",
+    "its list has another prefix",
+    "a list without a prefix",
+    "its list has the prefix again",
+    "the policy goes, a join of its own stays",
+    "the binding goes",
+    "the binding comes",
+    "it ends",
+    "a list that changes behind its end",
+):
+    TestPimPolicyReaders.okfail("a proxy whose members are there: {}".format(case))
 TestPimPolicyReaders.exit_cleanly()

@@ -42,6 +42,7 @@ import time
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.frr_conf_yang import yang_section
+from lib.in_memory import InMemory
 from lib.mgmt_edit import (
     config_loads_ok,
     edit_ok,
@@ -251,7 +252,9 @@ class FdbMonitor:
     def __init__(self, pe, tag):
         tgen = get_topogen()
         self.pe = pe
-        self.path = os.path.join(tgen.logdir, pe, f"fdb-monitor-{tag}.log")
+        self.name = f"fdb-monitor-{tag}.log"
+        # a monitor that the disk holds up misses changes
+        self.files = InMemory(os.path.join(tgen.logdir, pe))
         net = tgen.net[pe]
         pid = net.cmd(
             f"stdbuf -oL timeout 300 bridge monitor fdb > {self.path} 2>&1 & echo $!"
@@ -274,7 +277,12 @@ class FdbMonitor:
         if not ok:
             self.proc.stop()
             self.proc.close()
+            self.files.keep()
         assert ok, f"bridge monitor fdb on {pe} did not start: {self.path}"
+
+    @property
+    def path(self):
+        return self.files.path(self.name)
 
     def _sentinel_seen(self):
         with open(self.path) as f:
@@ -288,6 +296,7 @@ class FdbMonitor:
     def stop(self):
         self.proc.stop()
         self.proc.close()
+        self.files.keep()
         with open(self.path) as f:
             return f.read().splitlines()
 

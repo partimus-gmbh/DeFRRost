@@ -1014,14 +1014,21 @@ static void wakeup_send_echo(struct event *t_wakeup)
 	}
 }
 
-bool check_all_up(void)
+bool check_all_up(char *down, size_t size)
 {
 	struct daemon *dmn;
+	bool all_up = true;
 
-	for (dmn = gs.daemons; dmn; dmn = dmn->next)
-		if (dmn->state != DAEMON_UP)
-			return false;
-	return true;
+	down[0] = '\0';
+	for (dmn = gs.daemons; dmn; dmn = dmn->next) {
+		if (dmn->state == DAEMON_UP)
+			continue;
+		if (!all_up)
+			strlcat(down, ", ", size);
+		strlcat(down, dmn->name, size);
+		all_up = false;
+	}
+	return all_up;
 }
 
 void watchfrr_status(struct vty *vty)

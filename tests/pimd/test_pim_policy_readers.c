@@ -42,6 +42,7 @@
 #include "pimd/pim_igmpv3.h"
 #include "pimd/pim_instance.h"
 #include "pimd/pim_join.h"
+#include "pimd/pim_msdp.h"
 #include "pimd/pim_msg.h"
 #include "pimd/pim_nb.h"
 #include "pimd/pim_neighbor.h"
@@ -78,6 +79,7 @@
 #if PIM_IPV == 4
 #define IN_PREFIX  "239.1.0.0/16"
 #define IN	   "239.1.1.1"
+#define IN_TOO	   "239.1.1.2"
 #define OUT_PREFIX "239.2.0.0/16"
 #define OUT	   "239.2.1.1"
 #define OUT_TOO	   "239.2.1.2"
@@ -85,6 +87,7 @@
 #else
 #define IN_PREFIX  "ff1e:1::/32"
 #define IN	   "ff1e:1::1"
+#define IN_TOO	   "ff1e:1::2"
 #define OUT_PREFIX "ff1e:2::/32"
 #define OUT	   "ff1e:2::1"
 #define OUT_TOO	   "ff1e:2::2"
@@ -98,6 +101,12 @@ static struct interface *eth0;
 static struct pim_interface *pim_ifp;
 static struct nb_config *candidate;
 static int failed;
+
+/* The kernel takes each route. */
+int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
+{
+	return 0;
+}
 
 static void check(const char *who, const char *what, bool ok)
 {
@@ -213,7 +222,6 @@ static bool served(const char *text)
 	return rp && !pim_rpf_addr_is_inaddr_any(rp);
 }
 
-#if PIM_IPV == 4
 static bool crosses_boundary(const char *text)
 {
 	pim_addr group = address(text);
@@ -221,6 +229,7 @@ static bool crosses_boundary(const char *text)
 	return !pim_is_group_filtered(pim_ifp, &group, NULL);
 }
 
+#if PIM_IPV == 4
 /* The message has one RP: the header, the RP and its groups. */
 static bool announced(const char *text)
 {
@@ -277,10 +286,8 @@ static const struct reader readers[] = {
 	{ "the dense mode", dense, PIM_XPATH "dm-prefix-list", .unbound = true, .undefined = true },
 	{ "the sources of registers", registers, PIM_XPATH "register-accept-list",
 	  .unbound = true },
-#if PIM_IPV == 4
 	{ "the boundary", crosses_boundary, IF_PIM_XPATH "multicast-boundary-oil",
 	  .unbound = true },
-#endif
 	{ "the foreign RPs", allowed_rp, IF_PIM_XPATH "allow-rp-rp-list", .unbound = true,
 	  .host = true, .enable = IF_PIM_XPATH "allow-rp", .value = "true" },
 	{ "the RPF lookup of a group", group_lookup,
@@ -474,11 +481,25 @@ static bool switches_over(const char *group)
 	return oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_GM);
 }
 
+/* eth0 has the (*,G). */
 static bool has_state(const char *group)
 {
 	pim_sgaddr sg = { .grp = address(group) };
+	struct pim_ifchannel *ch, *rpt;
 
-	return pim_upstream_find(pim, &sg);
+	pim_ifchannel_find(eth0, &sg, &ch, &rpt);
+	return ch;
+}
+
+/* The route of the (*,G) sends to eth0 for members. */
+static bool has_output(const char *group)
+{
+	pim_sgaddr sg = { .grp = address(group) };
+	struct channel_oil *oil = pim_find_channel_oil(pim, &sg);
+	const struct channel_oif *oif = oil ? channel_oil_oif_find(oil, pim_ifp->mroute_vif_index)
+					    : NULL;
+
+	return oif && CHECK_FLAG(oif->flags, PIM_OIF_FLAG_PROTO_GM);
 }
 
 static void member(const char *group, bool there)
@@ -528,6 +549,91 @@ static void shared_tree_cases(void)
 	member(OUT_TOO, false);
 }
 
+static void static_group(const char *group, enum nb_operation op)
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath),
+		   IF_GMP_XPATH "static-group[group-addr=%pSX][source-addr=%pSX]", group,
+		   PIM_IPV == 4 ? "0.0.0.0" : "::");
+	edit(op, xpath, NULL);
+	commit();
+}
+
+/* The static group IN has its (*,G) on eth0 and the output of it, or none of both. */
+static bool static_state(bool there)
+{
+	if (has_state(IN) == there && has_output(IN) == there)
+		return true;
+	printf("   the channel is %d, the output %d\n", has_state(IN), has_output(IN));
+	return false;
+}
+
+/* A static group has its (*,G) while the range of SSM does not have the group. */
+static void static_group_cases(void)
+{
+	static const char who[] = "a static group";
+	const struct reader *reader = readers;
+
+	while (reader->asks != ssm)
+		reader++;
+	static_group(IN, NB_OP_CREATE);
+	check(who, "without a list", static_state(true));
+	bind_name(reader);
+	define(IN_PREFIX, "orlonger");
+	check(who, "the range has the group", static_state(false));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "the range has another group", static_state(true));
+	define(IN_PREFIX, "orlonger");
+	unbind_name(reader);
+	check(who, "the binding goes", static_state(true));
+	bind_name(reader);
+	check(who, "the binding comes", static_state(false));
+	static_group(IN, NB_OP_DESTROY);
+	static_group(IN, NB_OP_CREATE);
+	check(who, "it comes while the range has the group", static_state(false));
+	pim_if_static_group_replay(eth0);
+	check(who, "the interface asks for it again", static_state(false));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "it is there and the range has another group", static_state(true));
+	define(IN_PREFIX, "orlonger");
+	check(who, "the range has the group again", static_state(false));
+	undefine();
+	check(who, "the list goes", static_state(true));
+	unbind_name(reader);
+	static_group(IN, NB_OP_DESTROY);
+	check(who, "the group goes", static_state(false));
+}
+
+#if PIM_IPV == 4
+/* A source that stays while its group leaves the range of SSM and comes back holds one route. */
+static void ssm_source_case(void)
+{
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+	struct in_addr source = address("10.0.9.1");
+	pim_sgaddr sg = { .src = source, .grp = address(IN) };
+	/* another holder of the route */
+	struct pim_upstream *up = pim_upstream_add(pim, &sg, NULL, 0, __func__, NULL);
+	const struct reader *reader = readers;
+	bool held;
+
+	while (reader->asks != ssm)
+		reader++;
+	bind_name(reader);
+	define(IN_PREFIX, "orlonger");
+	igmpv3_report_isin(&igmp, source, sg.grp, 1, &source);
+	define(OUT_PREFIX, "orlonger");
+	define(IN_PREFIX, "orlonger");
+	held = up->channel_oil->oil_ref_count == 2;
+	igmp_group_delete(find_group_by_addr(&igmp, sg.grp));
+	check("a source of SSM", "its group is another kind for a while",
+	      held && pim_find_channel_oil(pim, &sg) && up->channel_oil->oil_ref_count == 1);
+	undefine();
+	unbind_name(reader);
+	pim_upstream_del(pim, up, __func__);
+}
+#endif
+
 /* The commit is refused, and the refusal names the leaf and the policy. */
 static bool refused(const char *leaf, const char *policy)
 {
@@ -567,6 +673,88 @@ static void refused_cases(void)
 	edit(NB_OP_DESTROY, policy, NULL);
 	undefine();
 }
+
+#if PIM_IPV == 6
+/* Two groups with the RP in their address, a range of each, and the RPs */
+#define EMBEDDED	   "ff7e:140:2001:db8::1"
+#define EMBEDDED_RANGE	   "ff7e:140:2001:db8::/96"
+#define EMBEDDED_RP	   "2001:db8::1"
+#define EMBEDDED_TOO	   "ff7e:140:2001:db8:0:1:0:1"
+#define EMBEDDED_TOO_RANGE "ff7e:140:2001:db8:0:1::/96"
+#define EMBEDDED_TOO_RP	   "2001:db8:0:1::1"
+#define EMBEDDED_XPATH	   PIM_XPATH "frr-pim-rp:rp/embedded-rp/"
+
+/* The groups that are there have the RP of their address, or none. */
+static bool embedded_rps(bool first, bool second)
+{
+	static const char *const groups[] = { EMBEDDED, EMBEDDED_TOO };
+	static const char *const rps[] = { EMBEDDED_RP, EMBEDDED_TOO_RP };
+	const bool has[] = { first, second };
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(groups); i++) {
+		pim_sgaddr sg = { .grp = address(groups[i]) };
+		const struct pim_upstream *up = pim_upstream_find(pim, &sg);
+
+		if (!pim_addr_cmp(up->upstream_addr, has[i] ? address(rps[i]) : PIMADDR_ANY))
+			continue;
+		printf("   %s has the RP %pI6\n", groups[i], &up->upstream_addr);
+		ok = false;
+	}
+	return ok && pim->embedded_rp.rp_count == (uint32_t)first + second;
+}
+
+static void embedded_rp_cases(void)
+{
+	static const char who[] = "an embedded RP of a group that is there";
+	pim_sgaddr first = { .grp = address(EMBEDDED) }, second = { .grp = address(EMBEDDED_TOO) };
+	const pim_addr rps[] = { address(EMBEDDED_RP), address(EMBEDDED_TOO_RP) };
+	struct pim_upstream *up, *up_too;
+	const struct reader *reader = readers;
+
+	while (reader->asks != embedded)
+		reader++;
+	up = pim_upstream_add(pim, &first, NULL, 0, __func__, NULL);
+	up_too = pim_upstream_add(pim, &second, NULL, 0, __func__, NULL);
+	check(who, "nobody asks for it", embedded_rps(false, false));
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "true");
+	commit();
+	check(who, "it is switched on", embedded_rps(true, true));
+	bind_name(reader);
+	check(who, "with a list that nothing defines", embedded_rps(true, true));
+	define(EMBEDDED_RANGE, "orlonger");
+	check(who, "the list has the first group", embedded_rps(true, false));
+	define(EMBEDDED_TOO_RANGE, "orlonger");
+	check(who, "the list has the second group", embedded_rps(false, true));
+	define(NULL, NULL);
+	check(who, "a list without a prefix", embedded_rps(false, false));
+	undefine();
+	check(who, "the list goes", embedded_rps(true, true));
+	define(EMBEDDED_RANGE, "orlonger");
+	unbind_name(reader);
+	check(who, "the binding goes", embedded_rps(true, true));
+	bind_name(reader);
+	check(who, "the binding comes", embedded_rps(true, false));
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "maximum-rps", "1");
+	commit();
+	define(EMBEDDED_TOO_RANGE, "orlonger");
+	check(who, "one RP at most, and another group", embedded_rps(false, true));
+	unbind_name(reader);
+	check(who, "one RP at most, and two groups", embedded_rps(false, true));
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "maximum-rps", "2");
+	commit();
+	check(who, "two RPs at most", embedded_rps(true, true));
+	/* what a join or a packet asks for, they are there already */
+	pim_embedded_rp_new(pim, &first.grp, &rps[0]);
+	pim_embedded_rp_new(pim, &second.grp, &rps[1]);
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "false");
+	commit();
+	check(who, "it is switched off", embedded_rps(false, false));
+	undefine();
+	pim_upstream_del(pim, up, __func__);
+	pim_upstream_del(pim, up_too, __func__);
+}
+#endif
 
 #if PIM_IPV == 4
 /* The lists of /policy have no verb: what a candidate RP says of their groups is yes. */
@@ -778,6 +966,203 @@ static const struct caller {
 #endif
 };
 
+/* The proxy interface joined the group for others. It can have a join of its own beside it. */
+static bool joined_for_others(const char *group)
+{
+	const struct pim_interface *proxy_pim = proxy->info;
+	const pim_addr addr = address(group);
+	const struct gm_join *join;
+	struct listnode *node;
+
+	if (!proxy_pim->gm_join_list)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(proxy_pim->gm_join_list, node, join))
+		if (!pim_addr_cmp(join->group_addr, addr))
+			return join->join_type != GM_JOIN_STATIC;
+	return false;
+}
+
+static bool joins(bool in, bool in_too, bool out)
+{
+	bool said_in = joined_for_others(IN), said_too = joined_for_others(IN_TOO),
+	     said_out = joined_for_others(OUT);
+
+	if (said_in == in && said_too == in_too && said_out == out)
+		return true;
+	printf("   %d, %d and %d for %d, %d and %d\n", said_in, said_too, said_out, in, in_too,
+	       out);
+	return false;
+}
+
+/* eth0 heard a member of the group. */
+static void listener(const char *group, bool there)
+{
+#if PIM_IPV == 4
+	static struct gm_sock igmp = { .fd = -1 };
+	struct {
+		uint8_t type, code;
+		uint16_t checksum;
+		struct in_addr group;
+	} msg = { .type = PIM_IGMP_V2_MEMBERSHIP_REPORT, .group = address(group) };
+
+	igmp.interface = eth0;
+	msg.checksum = in_cksum(&msg, sizeof(msg));
+	if (there)
+		igmp_v2_recv_report(&igmp, address(SOURCE), address(group), (char *)&msg,
+				    sizeof(msg));
+	else
+		igmp_group_delete(find_group_by_addr(&igmp, address(group)));
+#else
+	static struct gm_if mld;
+	static struct gm_sg sg = { .iface = &mld, .state = GM_SG_JOIN, .tib_joined = true };
+
+	if (there) {
+		mld.ifp = eth0;
+		mld.pim = pim;
+		sg.sgaddr.grp = address(group);
+		gm_sgs_init(mld.sgs);
+		gm_sgs_add(mld.sgs, &sg);
+		pim_ifp->mld = &mld;
+	} else {
+		pim_ifp->mld = NULL;
+		gm_sgs_del(mld.sgs, &sg);
+	}
+#endif
+}
+
+#if PIM_IPV == 4
+/* Another router is the DR of eth0: nothing is forwarded, and the proxy asks for the source. */
+static bool proxied_behind_another_dr(void)
+{
+	struct gm_sock igmp = { .fd = -1, .interface = eth0 };
+	struct in_addr source = address(SOURCE);
+	const pim_addr dr = pim_ifp->pim_dr_addr;
+	struct gm_group *group;
+	bool asked, forwards;
+
+	pim_ifp->pim_dr_addr = address(RP_ADDRESS);
+	igmpv3_report_isin(&igmp, source, address(OUT_TOO), 1, &source);
+	group = find_group_by_addr(&igmp, address(OUT_TOO));
+	asked = joined_for_others(OUT_TOO);
+	forwards =
+		IGMP_SOURCE_TEST_FORWARDING(igmp_find_source_by_addr(group, source)->source_flags);
+	pim_if_gm_proxy_reevaluate(proxy);
+	asked &= joined_for_others(OUT_TOO);
+	igmp_group_delete(group);
+	pim_ifp->pim_dr_addr = dr;
+	return asked && !forwards && !joined_for_others(OUT_TOO);
+}
+#endif
+
+/* eth0 has members for IN, IN_TOO and OUT before eth1 is a proxy. */
+static void proxy_cases(void)
+{
+	static const char who[] = "a proxy whose members are there";
+	const pim_addr out = address(OUT);
+	const struct pim_interface *proxy_pim = proxy->info;
+	const struct reader *reader = readers;
+
+	while (reader->asks != ssm)
+		reader++;
+	static_group(IN, NB_OP_CREATE);
+	static_group(OUT, NB_OP_CREATE);
+	listener(IN_TOO, true);
+	check(who, "it is none yet", joins(false, false, false));
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy", "true");
+	commit();
+	check(who, "it begins", joins(true, true, true));
+	bind_name(reader);
+	define(OUT_PREFIX, "orlonger");
+	check(who, "a static group is in the range of SSM", joins(true, true, false));
+#if PIM_IPV == 4
+	check(who, "a source where another router forwards", proxied_behind_another_dr());
+#endif
+	undefine();
+	unbind_name(reader);
+	check(who, "no static group is in the range of SSM", joins(true, true, true));
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy-policy", "NAME");
+	commit();
+	check(who, "with a policy that nothing defines", joins(false, false, false));
+	define(IN_PREFIX, "orlonger");
+	check(who, "the policy arrives", joins(true, true, false));
+	define(OUT_PREFIX, "orlonger");
+	check(who, "its list has another prefix", joins(false, false, true));
+	define(NULL, NULL);
+	check(who, "a list without a prefix", joins(false, false, false));
+	define(IN_PREFIX, "orlonger");
+	check(who, "its list has the prefix again", joins(true, true, false));
+	pim_if_gm_join_add(proxy, out, PIMADDR_ANY, GM_JOIN_STATIC);
+	undefine();
+	check(who, "the policy goes, a join of its own stays",
+	      joins(false, false, false) && listcount(proxy_pim->gm_join_list) == 1);
+	edit(NB_OP_DESTROY, PROXY_GMP_XPATH "proxy-policy", NULL);
+	commit();
+	check(who, "the binding goes", joins(true, true, true));
+	define(OUT_PREFIX, "orlonger");
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy-policy", "NAME");
+	commit();
+	check(who, "the binding comes", joins(false, false, true));
+	edit(NB_OP_MODIFY, PROXY_GMP_XPATH "proxy", "false");
+	commit();
+	check(who, "it ends", joins(false, false, false));
+	define(IN_PREFIX, "orlonger");
+	check(who, "a list that changes behind its end", joins(false, false, false));
+	edit(NB_OP_DESTROY, PROXY_GMP_XPATH "proxy-policy", NULL);
+	undefine();
+	pim_if_gm_join_del(proxy, out, PIMADDR_ANY, GM_JOIN_STATIC);
+	listener(IN_TOO, false);
+	static_group(IN, NB_OP_DESTROY);
+	static_group(OUT, NB_OP_DESTROY);
+}
+
+#if PIM_IPV == 6
+/* An event asks which embedded RPs are used, when a holder said that it goes. */
+static bool embedded_rp_is_there(void)
+{
+	pim_addr group = address(EMBEDDED);
+	const struct pim_rpf *rp;
+
+	if (event_is_scheduled(pim->embedded_rp.t_holder_gone)) {
+		event_cancel(&pim->embedded_rp.t_holder_gone);
+		pim_embedded_rp_reevaluate(pim);
+	}
+	rp = RP(pim, group);
+	return pim->embedded_rp.rp_count == 1 && rp &&
+	       !pim_addr_cmp(rp->rpf_addr, address(EMBEDDED_RP));
+}
+
+static void embedded_rp_holder_cases(void)
+{
+	static const char who[] = "the holders of an embedded RP";
+	pim_sgaddr group = { .grp = address(EMBEDDED) };
+	pim_sgaddr flow = { .src = address(SOURCE), .grp = group.grp };
+	const pim_addr rp = address(EMBEDDED_RP);
+	struct pim_interface *proxy_pim = proxy->info;
+	struct pim_upstream *up;
+
+	proxy_pim->mroute_vif_index = 2;
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "true");
+	commit();
+	pim_embedded_rp_new(pim, &group.grp, &rp);
+	pim_ifchannel_local_membership_add(eth0, &group, false);
+	pim_ifchannel_local_membership_add(proxy, &group, false);
+	check(who, "two interfaces have members", embedded_rp_is_there());
+	pim_ifchannel_local_membership_del(eth0, &group);
+	check(who, "one of them has none any more", embedded_rp_is_there());
+	pim_ifchannel_local_membership_del(proxy, &group);
+	check(who, "none has members", !embedded_rp_is_there());
+	pim_embedded_rp_new(pim, &group.grp, &rp);
+	up = pim_upstream_add(pim, &flow, NULL, 0, __func__, NULL);
+	check(who, "a source has it learned", embedded_rp_is_there());
+	pim_upstream_del(pim, up, __func__);
+	check(who, "the source is gone", !embedded_rp_is_there());
+	pim_embedded_rp_new(pim, &group.grp, &rp);
+	check(who, "nobody came after all", !embedded_rp_is_there());
+	edit(NB_OP_MODIFY, EMBEDDED_XPATH "enable", "false");
+	commit();
+}
+#endif
+
 /* The policy decides by a list of groups or sources with this prefix. */
 static void decide(const char *condition, const char *prefix, const char *action, bool others)
 {
@@ -832,7 +1217,7 @@ static void caller_cases(const struct caller *caller)
 	check(caller->name, "without a policy", caller->taken());
 }
 
-/* eth0 and the register interface have an index, and no socket takes a route. */
+/* eth0 and the register interface have an index. */
 static void indexes_set(void)
 {
 	struct pim_interface *reg_ifp;
@@ -867,6 +1252,7 @@ static void instance_start(void)
 	pim_oil_init(pim);
 	pim_upstream_init(pim);
 #if PIM_IPV == 4
+	pim_msdp_init(pim, router->master);
 	pim_autorp_init(pim);
 #endif
 }
@@ -913,6 +1299,13 @@ int main(int argc, char **argv)
 	indexes_set();
 	shared_tree_cases();
 #if PIM_IPV == 4
+	ssm_source_case();
+#endif
+	static_group_cases();
+#if PIM_IPV == 6
+	embedded_rp_cases();
+#endif
+#if PIM_IPV == 4
 	candidate_groups_cases();
 #endif
 	edit(NB_OP_CREATE, PROXY_XPATH, NULL);
@@ -922,6 +1315,10 @@ int main(int argc, char **argv)
 	pim_if_new(proxy, true, true, false, false);
 	for (size_t i = 0; i < array_size(callers); i++)
 		caller_cases(&callers[i]);
+	proxy_cases();
+#if PIM_IPV == 6
+	embedded_rp_holder_cases();
+#endif
 
 	printf("end.\n");
 	/* the instance, its timers and its sessions go with the program */

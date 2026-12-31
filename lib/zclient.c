@@ -103,6 +103,22 @@ struct zclient *zclient_new(struct event_loop *master,
 	return zclient;
 }
 
+/* What the daemon asked for, and the marker of its own protocol. */
+static void zclient_redist_forget(struct zclient *zclient)
+{
+	for (int afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (int i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+			vrf_bitmap_free(&zclient->redist[afi][i]);
+			zclient->redist[afi][i] = VRF_BITMAP_NULL;
+		}
+		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
+				    zclient->instance);
+
+		vrf_bitmap_free(&zclient->default_information[afi]);
+		zclient->default_information[afi] = VRF_BITMAP_NULL;
+	}
+}
+
 /* This function is only called when exiting, because
    many parts of the code do not check for I/O errors, so they could
    reference an invalid pointer if the structure was ever freed.
@@ -121,6 +137,8 @@ void zclient_free(struct zclient *zclient)
 		stream_free(zclient->obuf);
 	if (zclient->wb)
 		buffer_free(zclient->wb);
+
+	zclient_redist_forget(zclient);
 
 	XFREE(MTYPE_ZCLIENT, zclient);
 }
@@ -366,9 +384,6 @@ static enum vrf_zapi_action zclient_vrf_event(struct zclient *zclient, enum zcli
 /* Stop zebra client services. */
 void zclient_stop(struct zclient *zclient)
 {
-	afi_t afi;
-	int i;
-
 	if (zclient_debug)
 		zlog_debug("zclient %p stopped", zclient);
 
@@ -394,19 +409,7 @@ void zclient_stop(struct zclient *zclient)
 		zclient->sock = -1;
 	}
 	zclient->fail = 0;
-
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-			vrf_bitmap_free(&zclient->redist[afi][i]);
-			zclient->redist[afi][i] = VRF_BITMAP_NULL;
-		}
-		/* the marker of the client's own protocol */
-		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
-				    zclient->instance);
-
-		vrf_bitmap_free(&zclient->default_information[afi]);
-		zclient->default_information[afi] = VRF_BITMAP_NULL;
-	}
+	zapi_redist_lost(&zclient->redist_waits);
 
 	/* the label manager session shares the fate of this one */
 	if (zclient->sync)
@@ -415,15 +418,8 @@ void zclient_stop(struct zclient *zclient)
 
 void zclient_reset(struct zclient *zclient)
 {
-	afi_t afi;
-
 	zclient_stop(zclient);
-
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		/* the marker of the client's own protocol */
-		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
-				    zclient->instance);
-
+	zclient_redist_forget(zclient);
 	zclient_init(zclient, zclient->redist_default, zclient->instance,
 		     zclient->privs);
 }
@@ -829,6 +825,20 @@ enum zclient_send_status zclient_send_localsid(struct zclient *zclient, uint8_t 
 	return zclient_route_send(ZEBRA_ROUTE_ADD, zclient, &api);
 }
 
+/* A request of an earlier session, or of a VRF that comes, goes to zebra. */
+static void zclient_redist_asks(struct zclient *zclient, afi_t afi, int type,
+				unsigned short instance, vrf_id_t vrf_id)
+{
+	const struct zapi_redist_request request = {
+		.vrf_id = vrf_id,
+		.afi = afi,
+		.type = type,
+		.instance = instance,
+	};
+
+	zapi_redist_asked(&zclient->redist_waits, &request);
+}
+
 /*
  * The registrations of numbered instances and of table-direct that were
  * made for vrf_id, sent again with command: each VRF's at the registration
@@ -837,6 +847,7 @@ enum zclient_send_status zclient_send_localsid(struct zclient *zclient, uint8_t 
  */
 static void zclient_send_instances(struct zclient *zclient, vrf_id_t vrf_id, int command)
 {
+	const bool asks = command == ZEBRA_REDISTRIBUTE_ADD;
 	struct redist_table_direct *table;
 	struct redist_instance *id;
 	struct redist_proto *red;
@@ -851,10 +862,15 @@ static void zclient_send_instances(struct zclient *zclient, vrf_id_t vrf_id, int
 				continue;
 
 			if (i == ZEBRA_ROUTE_TABLE_DIRECT) {
-				for (ALL_LIST_ELEMENTS_RO(red->instances, node, table))
-					if (table->vrf_id == vrf_id)
-						zebra_redistribute_send(command, zclient, afi, i,
-									table->table_id, vrf_id);
+				for (ALL_LIST_ELEMENTS_RO(red->instances, node, table)) {
+					if (table->vrf_id != vrf_id)
+						continue;
+					if (asks)
+						zclient_redist_asks(zclient, afi, i,
+								    table->table_id, vrf_id);
+					zebra_redistribute_send(command, zclient, afi, i,
+								table->table_id, vrf_id);
+				}
 				continue;
 			}
 
@@ -864,6 +880,8 @@ static void zclient_send_instances(struct zclient *zclient, vrf_id_t vrf_id, int
 				if (i == zclient->redist_default &&
 				    id->instance == zclient->instance)
 					continue;
+				if (asks)
+					zclient_redist_asks(zclient, afi, i, id->instance, vrf_id);
 				zebra_redistribute_send(command, zclient, afi, i, id->instance,
 							vrf_id);
 			}
@@ -904,17 +922,20 @@ void zclient_send_reg_requests(struct zclient *zclient, vrf_id_t vrf_id)
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		for (i = 0; i < ZEBRA_ROUTE_MAX; i++)
 			if (i != zclient->redist_default &&
-			    vrf_bitmap_check(&zclient->redist[afi][i], vrf_id))
+			    vrf_bitmap_check(&zclient->redist[afi][i], vrf_id)) {
+				zclient_redist_asks(zclient, afi, i, 0, vrf_id);
 				zebra_redistribute_send(ZEBRA_REDISTRIBUTE_ADD,
 							zclient, afi, i, 0,
 							vrf_id);
+			}
 
 		/* If default information is needed. */
-		if (vrf_bitmap_check(&zclient->default_information[afi],
-				     vrf_id))
+		if (vrf_bitmap_check(&zclient->default_information[afi], vrf_id)) {
+			zclient_redist_asks(zclient, afi, ZAPI_REDIST_DEFAULT, 0, vrf_id);
 			zebra_redistribute_default_send(
 				ZEBRA_REDISTRIBUTE_DEFAULT_ADD, zclient, afi,
 				vrf_id);
+		}
 	}
 }
 
@@ -3071,7 +3092,8 @@ int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, int *ty
 	STREAM_GETC(s, afi_byte);
 	STREAM_GETC(s, type_byte);
 	STREAM_GETW(s, *instance);
-	if (afi_byte == AFI_UNSPEC || afi_byte >= AFI_MAX || !zebra_route_type_valid(type_byte))
+	if (afi_byte == AFI_UNSPEC || afi_byte >= AFI_MAX ||
+	    (type_byte != ZAPI_REDIST_DEFAULT && !zebra_route_type_valid(type_byte)))
 		return -1;
 	*afi = afi_byte;
 	*type = type_byte;
@@ -3079,6 +3101,32 @@ int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, int *ty
 
 stream_failure:
 	return -1;
+}
+
+uint32_t zclient_told_now(void)
+{
+	return zapi_session;
+}
+
+bool zclient_told_before(uint32_t told)
+{
+	return zapi_told_ends(ZAPI_TOLD_ALL, told, zapi_session);
+}
+
+/* zebra has given everything for a request of redistribution. */
+static int zclient_redistribute_given(ZAPI_CALLBACK_ARGS)
+{
+	struct zapi_redist_request request = { .vrf_id = vrf_id };
+	const size_t body = stream_get_getp(zclient->ibuf);
+
+	if (zapi_redistribute_snapshot_done_decode(zclient->ibuf, &request.afi, &request.type,
+						   &request.instance) < 0)
+		return -1;
+	/* a daemon can have a handler of its own for it, which reads it from its beginning */
+	stream_set_getp(zclient->ibuf, body);
+	if (zapi_redist_given(&zclient->redist_waits, &request) && zclient->redistribute_given)
+		zclient->redistribute_given(vrf_id, request.afi);
+	return 0;
 }
 
 bool zapi_svc_vrrp_key_same(const struct zapi_svc_vrrp_key *a, const struct zapi_svc_vrrp_key *b)
@@ -5520,6 +5568,8 @@ static zclient_handler *const lib_handlers[] = {
 	/* fundamentals */
 	[ZEBRA_CAPABILITIES] = zclient_capability_decode,
 	[ZEBRA_ERROR] = zclient_handle_error,
+
+	[ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE] = zclient_redistribute_given,
 
 	/* VRF & interface code is shared in lib */
 	[ZEBRA_VRF_ADD] = zclient_vrf_add,

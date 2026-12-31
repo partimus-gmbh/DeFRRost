@@ -153,6 +153,58 @@ def test_a_file_of_today_is_started(scripts, command):
     assert [d for d in scripts.lines("did") if d.startswith("start")]
 
 
+# what stops a mgmtd that has the configuration, and what does not
+STOPS_MGMTD = [
+    "frrinit.sh restart",
+    "frrinit.sh force-reload",
+    "frrinit.sh reload",
+    "watchfrr.sh restart all",
+    "watchfrr.sh restart",
+    "watchfrr.sh restart mgmtd",
+]
+GOES_ON = [
+    "frrinit.sh start",
+    "watchfrr.sh start all",
+    "watchfrr.sh start",
+    "watchfrr.sh start mgmtd",
+]
+
+
+@pytest.mark.parametrize("command", STOPS_MGMTD)
+def test_a_line_that_nobody_knows_stops_nothing(scripts, command):
+    path = scripts.put("frr.conf", "interface lo\nUNKNOWN\n")
+    status, out = scripts.run(command)
+    assert status == 1, out
+    assert out.splitlines() == [
+        "%s has lines that no daemon knows:" % path,
+        "line 2: % Unknown command[4]: UNKNOWN",
+        REFUSED,
+    ]
+    assert scripts.lines("did") == []
+
+
+@pytest.mark.parametrize("command", GOES_ON)
+def test_a_start_says_which_line_nobody_knows(scripts, command):
+    "It has nothing to lose, and a router that runs can be repaired from afar."
+    path = scripts.put("frr.conf", "interface lo\nUNKNOWN\n")
+    status, out = scripts.run(command)
+    assert status == 0, out
+    assert "%s has lines that no daemon knows:" % path in out
+    assert "line 2: % Unknown command[4]: UNKNOWN" in out
+    assert REFUSED not in out
+    assert [d for d in scripts.lines("did") if d.startswith("start")]
+
+
+@pytest.mark.parametrize("command", ["start", "restart"])
+def test_one_daemon_beside_a_line_that_nobody_knows(scripts, command):
+    "mgmtd runs on and has the configuration for it. watchfrr does this for a crash."
+    scripts.put("frr.conf", "UNKNOWN\n")
+    status, out = scripts.run("watchfrr.sh %s bgpd" % command)
+    assert status == 0, out
+    assert "no daemon knows" not in out
+    assert "start bgpd" in scripts.lines("did")
+
+
 @pytest.mark.parametrize("command", ["frrinit.sh stop", "watchfrr.sh stop bgpd"])
 def test_a_stop_asks_nobody(scripts, command):
     scripts.put("frr.conf", "OLD\n")

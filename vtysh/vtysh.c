@@ -895,17 +895,63 @@ static int vtysh_client_config(struct vtysh_client *head_client, char *line)
 	return ret;
 }
 
+/* The daemons asked for their configuration, and those that gave it whole. */
+struct vtysh_config_parts {
+	unsigned int asked;
+	unsigned int gave;
+};
+
 /*
- * mgmtd holds the model-driven configuration, which no other daemon writes:
- * its part is whole only when mgmtd answered the command. A daemon that is
- * not connected or lost on the way answers nothing, which leaves the
- * connection closed. A vtysh that leaves mgmtd out shows the others' part.
+ * Collect the configuration of the daemon head. A connection that is lost on
+ * the way stays closed. mgmtd holds the model-driven configuration, which no
+ * other daemon writes: it is asked also where it does not run. Any other
+ * daemon that does not run is not asked, and neither is one this vtysh leaves
+ * out: what is shown is the others' part.
  */
-static bool vtysh_client_config_whole(const struct vtysh_client *vclient, int ret)
+static void vtysh_client_config_ask(struct vtysh_client *head, struct vtysh_config_parts *parts)
 {
-	if (vclient->flag != VTYSH_MGMTD || (vtysh_deliver_excluded & VTYSH_MGMTD))
-		return true;
-	return vclient->fd >= 0 && ret == CMD_SUCCESS;
+	char line[] = "do write terminal";
+	bool open = false, whole = true;
+	struct vtysh_client *vc;
+	int ret;
+
+	if (head->flag == VTYSH_WATCHFRR || (vtysh_deliver_excluded & head->flag))
+		return;
+	for (vc = head; vc; vc = vc->next)
+		vc->asked = vc->fd >= 0;
+	ret = vtysh_client_config(head, line);
+	for (vc = head; vc; vc = vc->next) {
+		open |= vc->asked || vc->fd >= 0;
+		whole &= !vc->asked || vc->fd >= 0;
+	}
+	if (open || head->flag == VTYSH_MGMTD)
+		parts->asked |= head->flag;
+	if (open && whole && ret == CMD_SUCCESS)
+		parts->gave |= head->flag;
+}
+
+/* The names of the daemons of mask, "a, b or c", in buf */
+static const char *vtysh_daemon_names(unsigned int mask, char *buf, size_t size)
+{
+	const char *last = NULL;
+
+	buf[0] = '\0';
+	for (unsigned int i = 0; i < array_size(vtysh_client); i++) {
+		if (!(mask & vtysh_client[i].flag))
+			continue;
+		if (last) {
+			if (buf[0])
+				strlcat(buf, ", ", size);
+			strlcat(buf, last, size);
+		}
+		last = vtysh_client[i].name;
+	}
+	if (last) {
+		if (buf[0])
+			strlcat(buf, " or ", size);
+		strlcat(buf, last, size);
+	}
+	return buf;
 }
 
 /* Command execution over the vty interface: the legacy CLI engine. */
@@ -3560,9 +3606,9 @@ DEFUN (vtysh_write_terminal,
        DAEMONS_STR
        "Skip \"Building configuration...\" header\n")
 {
-	unsigned int i;
-	char line[] = "do write terminal";
-	bool whole = true;
+	struct vtysh_config_parts parts = {};
+	unsigned int i, broke;
+	char names[256];
 
 	if (!strcmp(argv[argc - 1]->arg, "no-header"))
 		argc--;
@@ -3573,12 +3619,8 @@ DEFUN (vtysh_write_terminal,
 	}
 
 	for (i = 0; i < array_size(vtysh_client); i++)
-		if ((argc < 3) || (strmatch(vtysh_client[i].name, argv[2]->text))) {
-			int ret = vtysh_client_config(&vtysh_client[i], line);
-
-			if (!vtysh_client_config_whole(&vtysh_client[i], ret))
-				whole = false;
-		}
+		if ((argc < 3) || (strmatch(vtysh_client[i].name, argv[2]->text)))
+			vtysh_client_config_ask(&vtysh_client[i], &parts);
 
 	/* Integrate vtysh specific configuration. */
 	vty_open_pager(vty);
@@ -3589,9 +3631,11 @@ DEFUN (vtysh_write_terminal,
 	vtysh_config_dump_yang_section();
 
 	/* what was shown is no configuration to compare with or to save */
-	if (!whole) {
+	broke = vtysh_save_broke(parts.asked, parts.gave);
+	if (broke) {
 		vty_out(vty,
-			"%% Error: mgmtd did not give its configuration, the model-driven configuration is missing above\n");
+			"%% Error: %s did not give its configuration whole, it is missing above\n",
+			vtysh_daemon_names(broke, names, sizeof(names)));
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	return CMD_SUCCESS;
@@ -3866,10 +3910,102 @@ static void backup_config_file(const char *fbackup)
 	free(integrate_sav);
 }
 
+/*
+ * Whether a save that has the configuration of the daemons gave would lose
+ * lines of the file fp: a line that only daemons take that do not run. Each
+ * such daemon is named with its first line. The file is read as a load reads
+ * it, nothing of it is sent and it changes nothing here
+ * (vtysh_local_capture_runs()). A line that no daemon takes is lost for no
+ * daemon's sake. The YANG section is mgmtd's, which gave its own.
+ */
+static bool vtysh_save_loses_lines(FILE *fp, unsigned int gave)
+{
+	unsigned int daemons = vtysh_client_flags() & ~VTYSH_WATCHFRR;
+	unsigned int named = 0, lost;
+	const struct cmd_element *cmd;
+	char text[VTY_BUFSIZ];
+	char names[256];
+	struct vty *vty;
+	bool replace;
+	int lineno = 0;
+
+	vty = vty_new();
+	vty->wfd = STDERR_FILENO;
+	vty->type = VTY_TERM;
+	vty->node = CONFIG_NODE;
+	cmd_local_runs = vtysh_local_capture_runs;
+	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
+		lineno++;
+		if (yang_config_section_is_divider(vty->buf, &replace))
+			break;
+		strlcpy(text, vty->buf, sizeof(text));
+		if (strmatch(trim(text), "end"))
+			continue;
+		if (command_config_read_one_line(vty, &cmd, lineno, 1) != CMD_SUCCESS_DAEMON)
+			continue;
+		/* a last exit leaves the configuration, what follows is looked at too */
+		if (vtysh_line_kind(cmd, vty->node) != VTYSH_SEND_LINE)
+			continue;
+		lost = vtysh_save_line_lost(cmd->daemon & daemons, gave);
+		if (lost & ~named) {
+			vty_out(gvty,
+				"%% Error: %s is not running and line %d of %s is its configuration: %s\n",
+				vtysh_daemon_names(lost, names, sizeof(names)), lineno, frr_config,
+				trim(text));
+			named |= lost;
+		}
+		if (cmd->func)
+			(*cmd->func)(cmd, vty, 0, NULL);
+	}
+	cmd_local_runs = NULL;
+	vty_close(vty);
+	return named != 0;
+}
+
+/*
+ * Whether the file may be replaced by what the daemons of parts gave. It is
+ * kept, with a message, when a daemon that was asked did not answer to the
+ * end, and when lines of it would be lost for want of their daemon.
+ */
+static bool vtysh_save_may_replace(const struct vtysh_config_parts *parts)
+{
+	unsigned int broke = vtysh_save_broke(parts->asked, parts->gave);
+	char names[256];
+	bool loses;
+	FILE *fp;
+	int error;
+
+	if (broke) {
+		vty_out(gvty,
+			"%% Error: %s did not give its configuration whole, %s is kept as it is\n",
+			vtysh_daemon_names(broke, names, sizeof(names)), frr_config);
+		return false;
+	}
+	fp = fopen(frr_config, "r");
+	if (!fp && errno == ENOENT)
+		return true;
+	if (!fp) {
+		vty_out(gvty, "%% Error: cannot read %s (%s), it is kept as it is\n", frr_config,
+			safe_strerror(errno));
+		return false;
+	}
+	loses = vtysh_save_loses_lines(fp, parts->gave);
+	error = ferror(fp) ? errno : 0;
+	fclose(fp);
+	if (loses)
+		vty_out(gvty,
+			"%% Not saved, %s is kept as it is: start the daemon, or take its lines out of the file\n",
+			frr_config);
+	else if (error)
+		vty_out(gvty, "%% Error: cannot read %s (%s), it is kept as it is\n", frr_config,
+			safe_strerror(error));
+	return !loses && !error;
+}
+
 static int vtysh_write_config_file(void)
 {
+	struct vtysh_config_parts parts = {};
 	unsigned int i;
-	char line[] = "do write terminal";
 	FILE *fp;
 	int fd;
 #ifdef FRR_USER
@@ -3882,22 +4018,14 @@ static int vtysh_write_config_file(void)
 	gid_t gid = -1;
 	struct stat st;
 	int err = 0;
-	bool whole = true;
 
 	vty_out(gvty, "Building Configuration...\n");
 
 	/* the file is replaced only by a configuration that is whole */
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		int ret = vtysh_client_config(&vtysh_client[i], line);
-
-		if (!vtysh_client_config_whole(&vtysh_client[i], ret))
-			whole = false;
-	}
+	for (i = 0; i < array_size(vtysh_client); i++)
+		vtysh_client_config_ask(&vtysh_client[i], &parts);
 	vtysh_config_write();
-	if (!whole) {
-		vty_out(gvty,
-			"%% Error: mgmtd did not give its configuration whole, %s is kept as it is\n",
-			frr_config);
+	if (!vtysh_save_may_replace(&parts)) {
 		vtysh_config_discard();
 		return CMD_WARNING_CONFIG_FAILED;
 	}

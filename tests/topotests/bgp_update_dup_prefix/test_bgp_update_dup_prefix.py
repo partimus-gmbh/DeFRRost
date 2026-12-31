@@ -36,6 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.in_memory import InMemory
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -51,6 +52,7 @@ PEER_SCRIPT = os.path.join(CWD, "rawpeer.py")
 
 # The running speaker, so teardown can reap it.
 PEER_PROCESS = None
+PEER_FILES = None
 
 
 def build_topo(tgen):
@@ -64,7 +66,7 @@ def build_topo(tgen):
 
 
 def setup_module(mod):
-    global PEER_PROCESS
+    global PEER_PROCESS, PEER_FILES
 
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
@@ -76,15 +78,16 @@ def setup_module(mod):
     router.start()
 
     peer = tgen.gears[PEER_NAME]
-    logfile = os.path.join(peer.logdir, PEER_NAME, "rawpeer.log")
-    os.makedirs(os.path.dirname(logfile), exist_ok=True)
+    logdir = os.path.join(peer.logdir, PEER_NAME)
+    os.makedirs(logdir, exist_ok=True)
     # The speaker writes its progress to stderr; keeping it next to the
-    # router logs is what makes a failed run diagnosable.
-    PEER_PROCESS = peer.popen(
-        ["python3", PEER_SCRIPT],
-        stdout=open(logfile, "w"),
-        stderr=subprocess.STDOUT,
-    )
+    # router logs is what makes a failed run diagnosable. While it speaks it
+    # writes in memory: a disk that holds it up holds up the session.
+    PEER_FILES = InMemory(logdir)
+    with open(PEER_FILES.path("rawpeer.log"), "w") as log:
+        PEER_PROCESS = peer.popen(
+            ["python3", PEER_SCRIPT], stdout=log, stderr=subprocess.STDOUT
+        )
 
 
 def teardown_module(mod):
@@ -93,6 +96,7 @@ def teardown_module(mod):
     if PEER_PROCESS is not None:
         PEER_PROCESS.terminate()
         PEER_PROCESS.wait()
+        PEER_FILES.keep()
 
     tgen.stop_topology()
 

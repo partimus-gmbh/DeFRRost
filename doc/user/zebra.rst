@@ -33,6 +33,12 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
    The time may be attached or be the next word: ``-K120``, ``-K 120``,
    ``--graceful_restart=120`` and ``--graceful_restart 120`` are the same.
 
+   A daemon that redistributes routes keeps announcing them over a restart of
+   Zebra. A route that is not there any more is withdrawn when the sweep is done,
+   and not earlier than 10 seconds behind the start of Zebra, also without the
+   option: the other daemons have that time to connect again and to add their
+   routes.
+
 .. option:: -a, --allow_delete
 
    Allow other processes to delete zebra routes. This option enables zebra to
@@ -1460,6 +1466,15 @@ imported, without it every route of the table is. The policy only decides:
 the commit refuses one that changes something. The
 table is one of 1 to 251: the kernel reserves 252 to 255. ``distance`` is
 15 by default.
+
+An import takes the routes that the default VRF has in the table. While the
+table is the own table of another VRF, its routes are that VRF's and none is
+imported: the commit is taken, and ``zebra`` logs a warning with the table and
+the VRF, at the import and when a VRF comes later with an imported table. The
+copies that were there go with it, and come back when the VRF goes. To get routes
+from a VRF into the default one, let *bgpd* leak them
+(:ref:`bgp-vrf-route-leaking`), or configure a static route of the default VRF
+with a gateway in the other VRF (:ref:`static`).
 A commit that imports the main table ``zebra`` runs with (its start option
 ``-R``, the state leaf ``main-table`` of ``frr-router``) is refused. An
 import of it that ``zebra`` finds committed when it starts, made while it

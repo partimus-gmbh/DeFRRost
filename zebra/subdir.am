@@ -159,6 +159,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_ptm.c \
 	zebra/zebra_ptm_redistribute.c \
 	zebra/zebra_pw.c \
+	zebra/zebra_redist_ends.c \
 	zebra/zebra_redist_step.c \
 	zebra/zebra_rib.c \
 	zebra/zebra_router.c \
@@ -268,6 +269,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_port.h \
 	zebra/zebra_evpn_undeclared.h \
 	zebra/zebra_evpn_undeclared_wire.h \
+	zebra/zebra_redist_ends.h \
 	zebra/zebra_redist_step.h \
 	zebra/zebra_req_clock.h \
 	zebra/zebra_rib_update.h \

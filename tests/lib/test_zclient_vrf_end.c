@@ -30,6 +30,8 @@
 #include "lib/zclient.h"
 #include "lib/zlog_targets.h"
 
+#include "tests/helpers/c/fork_alone.h"
+
 #define LINE                                                                                      \
 	"VRF add \"GREEN\" id 10 contradicts VRF \"RED\" id 10: testd ends now, a new testd takes zebra's VRFs (exit status 75)"
 
@@ -213,7 +215,7 @@ static struct end end_client(int listener, const struct client *client, const ch
 
 	/* the end of both when the child did not come as far as it should */
 	alarm(60);
-	pid = fork();
+	pid = fork_alone();
 	if (pid < 0)
 		die("fork");
 	if (pid == 0) {

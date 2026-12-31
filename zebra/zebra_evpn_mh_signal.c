@@ -19,17 +19,20 @@ void zevpn_signal_found(struct zevpn_signal *signal, enum zevpn_signal_hold hold
 }
 
 /*
- * Whether somebody answers. Returns when to ask again, 0: with the next fact. That a host
- * ends its LACP and keeps its link is no event, so it is also asked again while one answers.
+ * Whether somebody answers, where the links are to go down if not. Returns when to ask again,
+ * 0: with the next fact. That a host ends its LACP and keeps its link is no event, so it is
+ * also asked again while one answers.
  */
 static int64_t signal_listen(struct zevpn_signal *signal, const struct zevpn_signal_facts *facts,
 			     int64_t now)
 {
+	const bool asked = facts->lacp_known && facts->silent_down && facts->link;
+
 	if (signal->down)
 		return 0;
-	if (!facts->link || facts->partner) {
+	if (!asked || facts->partner) {
 		signal->silent_since = 0;
-		return facts->link ? now + ZEVPN_SIGNAL_SILENT : 0;
+		return asked ? now + ZEVPN_SIGNAL_SILENT : 0;
 	}
 	if (!signal->silent_since)
 		signal->silent_since = now;
@@ -61,9 +64,9 @@ struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 		wish.down = signal->down;
 		return wish;
 	}
-	/* the bond speaks LACP now, and went down when it did not */
-	if (!signal->given_up)
-		signal->down = false;
+	/* the bond speaks LACP now and went down when it did not, or nobody asks for that any more */
+	if (facts->lacp_known && !(signal->given_up && facts->silent_down))
+		signal->down = signal->given_up = false;
 	/* also beside links that are down: whoever sets one up finds the sign there */
 	wish.out_of_sync = true;
 	wish.look_at = signal_listen(signal, facts, now);
@@ -79,6 +82,13 @@ bool zevpn_signal_out(const struct zevpn_signal *signal, const struct zevpn_sign
 	if (wish->down)
 		return seen->down;
 	return wish->out_of_sync ? seen->rows : seen->no_link;
+}
+
+enum zevpn_signal_hears zevpn_signal_hears(bool said, bool unread)
+{
+	if (said)
+		return ZEVPN_SIGNAL_HEARS_HOST;
+	return unread ? ZEVPN_SIGNAL_HEARS_NOT_KNOWN : ZEVPN_SIGNAL_HEARS_NOBODY;
 }
 
 bool zevpn_serves_step(struct zevpn_serves *serves, const struct zevpn_serves_facts *facts,

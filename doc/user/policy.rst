@@ -183,7 +183,7 @@ first ``accept`` or ``reject`` ends it, in whichever policy it stands::
    /configure policy policy-statement "DROP-BOGONS" entry "bogons" from prefix-list "BOGONS"
    /configure policy policy-statement "DROP-BOGONS" entry "bogons" action type reject
    /configure policy policy-statement "TAG" entry "tag" action type next-entry
-   /configure policy policy-statement "TAG" entry "tag" action community add community 64500 100
+   /configure policy policy-statement "TAG" entry "tag" action community add community 64500:100
    /configure policy policy-statement "TAG" entry "nets" from prefix-list "CUSTOMER-NETS"
    /configure policy policy-statement "TAG" entry "nets" action type accept
    /configure policy policy-statement "LAST-RESORT" entry "default" from prefix-list "DEFAULT-ROUTE"
@@ -516,16 +516,15 @@ Community Lists
 ---------------
 
 ``community-list`` holds standard communities, ``large-community-list`` large ones and
-``extended-community-list`` extended ones. The parts of a value are typed one behind the
-other, with a space in place of the colon: 64500:100 is ``community 64500 100``. The
+``extended-community-list`` extended ones. A value is one word (:ref:`md-cli-words`). The
 registered communities have a name in ``well-known``::
 
-   /configure policy community-list "NO-TRANSIT" community 64500 20
-   /configure policy community-list "NO-TRANSIT" community 64500 30
+   /configure policy community-list "NO-TRANSIT" community 64500:20
+   /configure policy community-list "NO-TRANSIT" community 64500:30
    /configure policy community-list "NO-TRANSIT" well-known no-export
-   /configure policy large-community-list "SITE-ONE" large-community 64500 1 1
-   /configure policy extended-community-list "TENANT-A" route-target as2 64500 100
-   /configure policy extended-community-list "TENANT-A" route-origin ipv4 192.0.2.1 5
+   /configure policy large-community-list "SITE-ONE" large-community 64500:1:1
+   /configure policy extended-community-list "TENANT-A" route-target 64500:100
+   /configure policy extended-community-list "TENANT-A" route-origin 192.0.2.1:5
    /configure policy extended-community-list "TENANT-A" color 100
    commit
 
@@ -538,8 +537,10 @@ same member.
 An extended community is one of these:
 
 ``route-target``, ``route-origin``
-   With the form of the AS or address: ``as2`` for an AS number up to 65535, ``as4`` for one
-   above, ``ipv4`` for an IPv4 address. The number follows.
+   An AS number or an IPv4 address and a number: ``route-target 64500:100``,
+   ``route-origin 192.0.2.1:5``, ``route-target 70000:100``. An AS number up to 65535 is
+   sent in two octets, one above in four. ``route-target as4 64500:100`` is the small AS
+   number in four octets, which is another route target.
 
 ``node-target router-id A.B.C.D``
    The router ID of the target.
@@ -565,7 +566,7 @@ So the deletion of the last ``value`` of a ``raw`` entry makes the list wider, n
 entry that stays means every value of its type. To take the community out of the list, delete
 the entry::
 
-   /configure policy extended-community-list "STEERED" route-target as2 64500 100
+   /configure policy extended-community-list "STEERED" route-target 64500:100
    /configure policy extended-community-list "STEERED" raw 0x03 0x0b value 0x400000000064
    delete /configure policy extended-community-list "STEERED" raw 0x03 0x0b
    commit
@@ -610,8 +611,8 @@ Aliases
 
 A name for one community. The shows of BGP print it, and a condition can ask for it::
 
-   /configure policy community-alias "CUSTOMER" value community 64500 100
-   /configure policy large-community-alias "OURS" value large-community 64500 1 1
+   /configure policy community-alias "CUSTOMER" value community 64500:100
+   /configure policy large-community-alias "OURS" value large-community 64500:1:1
    /configure policy policy-statement "ONLY-CUSTOMERS" entry "customers" from community-alias "CUSTOMER"
    /configure policy policy-statement "ONLY-CUSTOMERS" entry "customers" action type accept
    commit
@@ -650,8 +651,8 @@ Communities of the route        ``any-member``  ``all-members``  ``exactly-these
 
 ::
 
-   /configure policy community-list "BACKUP-WEST" community 64500 100
-   /configure policy community-list "BACKUP-WEST" community 64500 300
+   /configure policy community-list "BACKUP-WEST" community 64500:100
+   /configure policy community-list "BACKUP-WEST" community 64500:300
    /configure policy policy-statement "TRANSIT-OUT"
    entry "keep-inside" from community list "NO-TRANSIT"
    entry "keep-inside" from community match any-member
@@ -809,7 +810,7 @@ Communities
 
    /configure policy policy-statement "CUSTOMER-TAG" entry "tag" action type accept
    /configure policy policy-statement "CUSTOMER-TAG" entry "tag" action community remove regex-list "OUR-VALUES"
-   /configure policy policy-statement "CUSTOMER-TAG" entry "tag" action community add community 64500 100
+   /configure policy policy-statement "CUSTOMER-TAG" entry "tag" action community add community 64500:100
    /configure policy policy-statement "CUSTOMER-TAG" entry "tag" action community add well-known no-export
    /configure policy policy-statement "CUSTOMER-TAG" entry "tag" action extended-community remove list "NOT-FROM-OUTSIDE"
    commit
@@ -874,8 +875,8 @@ family ``l2vpn-evpn`` of a neighbor. A route whose type has no such field does n
      - The family of the prefix or of the IP address. A ``mac-ip`` route without one matches
        neither.
      -
-   * - ``route-distinguisher as2``, ``as4``, ``ipv4``
-     - The route distinguisher, its form included.
+   * - ``route-distinguisher 64500:1``, ``192.0.2.1:1``, ``as4 64500:1``
+     - The route distinguisher, its type included.
      -
    * - ``l2vni N``
      - The L2 VNI of a route with VXLAN, of the types 1 per EVI, 2 and 3.

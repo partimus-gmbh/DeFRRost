@@ -67,6 +67,7 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_evpn_type5_pass.h"
@@ -83,7 +84,7 @@
 #define N_FAMILIES 2
 
 /* the prefixes: one that every event of a path is about, one beside it */
-enum prefix_name { P_ONE, P_BESIDE, P_SUMMARY, P_ZEBRA, P_DEFAULT, P_EVPN, N_PREFIXES };
+enum prefix_name { P_ONE, P_BESIDE, P_SUMMARY, P_ZEBRA, P_DEFAULT, P_EVPN, P_VPN, N_PREFIXES };
 static const char *const prefixes[N_PREFIXES][N_FAMILIES] = {
 	[P_ONE] = { "10.1.1.0/24", "2001:db8:1:1::/64" },
 	[P_BESIDE] = { "10.1.2.0/24", "2001:db8:1:2::/64" },
@@ -91,6 +92,7 @@ static const char *const prefixes[N_PREFIXES][N_FAMILIES] = {
 	[P_ZEBRA] = { "10.9.9.0/24", "2001:db8:9:9::/64" },
 	[P_DEFAULT] = { "0.0.0.0/0", "::/0" },
 	[P_EVPN] = { "10.5.5.0/24", "2001:db8:5:5::/64" },
+	[P_VPN] = { "10.7.7.0/24", "2001:db8:7:7::/64" },
 };
 static const afi_t afis[N_FAMILIES] = { AFI_IP, AFI_IP6 };
 
@@ -113,7 +115,8 @@ static struct {
 	enum map map;
 	uint32_t map_metric;
 	bool l3vni;
-	bool skip;
+	/* readvertise-evpn-routes disable of BLUE, and of RED */
+	bool skip, red_skip;
 	bool dflt;
 	bool zebra;
 	bool deferred;
@@ -324,8 +327,9 @@ static bool summary_there(const struct bgp *tenant, const struct bgp_path_info *
 
 static bool path_due(const struct bgp *tenant, const struct bgp_path_info *pi, unsigned int f)
 {
-	struct prefix evpn = prefix_of(P_EVPN, f);
+	struct prefix evpn = prefix_of(P_EVPN, f), vpn_form = prefix_of(P_VPN, f);
 	bool from_evpn = prefix_same(bgp_dest_get_prefix(pi->net), &evpn);
+	bool from_vpn_form = prefix_same(bgp_dest_get_prefix(pi->net), &vpn_form);
 
 	if (tenant == red && !now.l3vni)
 		return false;
@@ -338,6 +342,9 @@ static bool path_due(const struct bgp *tenant, const struct bgp_path_info *pi, u
 		return false;
 	/* RED has it from EVPN itself, BLUE from RED */
 	if (from_evpn && (tenant == red || now.skip))
+		return false;
+	/* RED has it from the VPN table, where the EVPN route has a copy */
+	if (from_vpn_form && (tenant == red ? now.red_skip : now.skip))
 		return false;
 	/* what BLUE has of another tenant: the one in use, and not what BLUE's fabric had already */
 	if (tenant == blue && now.red_domain &&
@@ -378,6 +385,7 @@ static const char *route_wrong(struct bgp *tenant, const struct found *r, unsign
 	mpls_label_t label = {};
 	struct ipaddr gateway = {};
 	bool gateway_due = r->source && now.mode == M_GATEWAY;
+	const struct prefix vpn_form = prefix_of(P_VPN, f);
 	uint32_t metric;
 
 	if (memcmp(r->rd.val, rd->val, sizeof(rd->val)))
@@ -404,7 +412,11 @@ static const char *route_wrong(struct bgp *tenant, const struct found *r, unsign
 	else if (gateway_due && f == 1 &&
 		 !IN6_IS_ADDR_UNSPECIFIED(&r->source->attr->mp_nexthop_global))
 		ipaddr_set_v6(&gateway, &r->source->attr->mp_nexthop_global);
-	else
+	else if (gateway_due && prefix_same(bgp_dest_get_prefix(r->source->net), &vpn_form)) {
+		/* the leaf has an IPv4 address, an IPv6 route carries it mapped */
+		gateway.ipa_type = IPADDR_V6;
+		ipv4_to_ipv4_mapped_ipv6(&gateway.ipaddr_v6, leaf->connection->su.sin.sin_addr);
+	} else
 		gateway_due = false;
 	if (gateway_due != (index && index->type == OVERLAY_INDEX_GATEWAY_IP))
 		return gateway_due ? "no gateway IP" : "a gateway IP";
@@ -777,6 +789,8 @@ static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const 
 	struct ecommunity_val router_mac = { .val = { ECOMMUNITY_ENCODE_EVPN,
 						      ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0,
 						      0, 0, 9, 1 } };
+	/* without an encapsulation and with an MPLS label it is a route in VPN form */
+	const bool vpn_form = name == P_VPN;
 	struct bgp_attr_section section;
 	struct prefix_rd rd = *prd;
 	mpls_label_t label = {};
@@ -785,7 +799,12 @@ static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const 
 	struct attr attr;
 	struct prefix p;
 
-	vni2label(RED_L3VNI, &label);
+	if (vpn_form) {
+		encode_label(1007, &label);
+		bgp_set_valid_label(&label);
+	} else {
+		vni2label(RED_L3VNI, &label);
+	}
 	for (unsigned int f = 0; f < N_FAMILIES; f++) {
 		p = prefix_of(name, f);
 		build_type5_prefix_from_ip_prefix(&evp, &p);
@@ -799,8 +818,10 @@ static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const 
 		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
 		ecom = ecommunity_str2com(rt, ECOMMUNITY_ROUTE_TARGET, 0);
 		given("a route target", !!ecom);
-		ecommunity_add_val(ecom, &vxlan, true, true);
-		ecommunity_add_val(ecom, &router_mac, true, true);
+		if (!vpn_form) {
+			ecommunity_add_val(ecom, &vxlan, true, true);
+			ecommunity_add_val(ecom, &router_mac, true, true);
+		}
 		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
 		if (name == P_EVPN && now.leaf_domain) {
 			const struct bgp_dpath_domain domain = {
@@ -2622,6 +2643,70 @@ static void start(void)
 	}
 }
 
+/* RED imports from the VPN table by a route target, or no more. */
+static void red_imports_vpn(bool on)
+{
+	struct ecommunity *rt = ecommunity_str2com("65001:70", ECOMMUNITY_ROUTE_TARGET, 0);
+	struct bgp_vpn_policy_want want;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		bgp_vpn_policy_get(red, afis[f], &want);
+		want.import_vpn = on;
+		want.rt[BGP_VPN_POLICY_DIR_FROMVPN] = on ? rt : NULL;
+		bgp_vpn_policy_apply(red, afis[f], &want, NULL);
+	}
+	ecommunity_free(&rt);
+}
+
+static void red_skips(bool on)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		if (on)
+			bgp_evpn_advertise_type5_set(red, afis[f], SAFI_UNICAST, false, NULL, true);
+		else
+			bgp_evpn_advertise_type5_unset(red, afis[f], SAFI_UNICAST, false, NULL,
+						       true);
+	}
+	now.red_skip = on;
+	drain_all();
+}
+
+/*
+ * A route in VPN form of the EVPN neighbor has a copy in the VPN table, and RED
+ * imports that one. It came from EVPN like one with the encapsulation VXLAN:
+ * readvertise-evpn-routes disable holds it back, else RED announces it.
+ */
+static void vpn_form_case(void)
+{
+	struct prefix_rd prd;
+
+	given("an RD", str2prefix_rd("192.0.2.2:7", &prd) == 1);
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		restart(mode, false);
+		red_imports_vpn(true);
+		leaf_says(P_VPN, &prd, "65001:70", true);
+		drain_all();
+		check_mode(mode, "a route in VPN form is announced again",
+			   as_due("a route in VPN form") && live_is(P_VPN, 1));
+		red_skips(true);
+		check_mode(mode, "a route in VPN form is held back by disable",
+			   as_due("disable") && live_is(P_VPN, 0) && live_is(P_ONE, 1));
+		leaf_says(P_VPN, &prd, "65001:70", false);
+		drain_all();
+		leaf_says(P_VPN, &prd, "65001:70", true);
+		drain_all();
+		check_mode(mode, "a new route in VPN form is held back by disable",
+			   as_due("a new route in VPN form") && live_is(P_VPN, 0));
+		red_skips(false);
+		check_mode(mode, "a route in VPN form is announced again behind disable",
+			   as_due("enable") && live_is(P_VPN, 1));
+		leaf_says(P_VPN, &prd, "65001:70", false);
+		red_imports_vpn(false);
+		drain_all();
+		check_mode(mode, "a route in VPN form goes", ends_as_due("the end"));
+	}
+}
+
 /* One commit takes RED away while it has routes of paths and without one. */
 static void tenant_end_case(void)
 {
@@ -3145,6 +3230,7 @@ int main(int argc, char **argv)
 	deferred_writer_cases();
 	foreign_path_case();
 	moved_host_cases();
+	vpn_form_case();
 	tenant_end_case();
 	role_case();
 	source_index_cases();

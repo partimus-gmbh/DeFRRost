@@ -1228,6 +1228,8 @@ struct bgp {
 	/* BGP Conditional advertisement */
 	uint32_t condition_check_period;
 	uint32_t condition_filter_count;
+	/* a route of a table changed since the last scan, its best path or not */
+	bool condition_table_change;
 	struct event *t_condition_check;
 
 	/* Advertisement delay (ms) for suppress-fib-pending */
@@ -1544,6 +1546,8 @@ struct peer_af {
 	 * Trigger timer for bgp_announce_route().
 	 */
 	struct event *t_announce_route;
+	/* its announcement repeats also what is as it was sent */
+	bool announce_all;
 
 	/* Long-lived Graceful Restart "Long-lived Stale Time" timer */
 	struct event *t_llgr_stale;

@@ -3,7 +3,8 @@
  * What isisd keeps of the policy of a redistribution: what the policy sets for
  * an area and a level is in the entry made for them. The route that isisd holds
  * for all areas stays as zebra gave it, and a route that the policy rejects is
- * not in the area, whatever was set before the reject.
+ * not in the area, whatever was set before the reject. It holds the route while
+ * one level of an area asks zebra for it.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -144,6 +145,102 @@ static void hold_cases(struct isis_area *area)
 	      !is_held(POLICY_STATEMENT, 0, "SECOND"));
 }
 
+static bool zebra_is_asked(int type)
+{
+	return vrf_bitmap_check(&isis_zclient->redist[AFI_IP][type], VRF_DEFAULT);
+}
+
+static void kernel_set(struct isis_area *area, int level)
+{
+	isis_redist_set(area, level, AF_INET, ZEBRA_ROUTE_KERNEL, REDIST_METRIC, NULL, 0, 0);
+}
+
+static int routes_in(struct route_table *table)
+{
+	struct route_node *rn;
+	int count = 0;
+
+	for (rn = route_top(table); rn; rn = srcdest_route_next(rn))
+		count += rn->info != NULL;
+	return count;
+}
+
+/* What zebra said holds while it would say that it is over. */
+static void asked_cases(struct isis_area *area)
+{
+	static struct isis_area other;
+	struct isis *isis = area->isis;
+	struct prefix p, q, none;
+	int stays;
+
+	assert(str2prefix("192.0.2.0/24", &p) && str2prefix("0.0.0.0/0", &none));
+	/* the one of the cases before */
+	assert(str2prefix(PREFIX, &q));
+	isis_redist_delete(isis, ZEBRA_ROUTE_STATIC, &q, NULL, 0);
+	assert(str2prefix("192.0.3.0/24", &q));
+
+	kernel_set(area, ISIS_LEVEL1);
+	kernel_set(area, ISIS_LEVEL2);
+	isis_redist_add(isis, ZEBRA_ROUTE_KERNEL, &p, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	isis_redist_unset(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_KERNEL, 0);
+	check("one level asks for the routes when the other one ends to",
+	      zebra_is_asked(ZEBRA_ROUTE_KERNEL));
+	isis_redist_add(isis, ZEBRA_ROUTE_KERNEL, &q, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	check("and has what it had, and what comes",
+	      routes_in(area->ext_reach[0][ISIS_LEVEL1 - 1]) == 0 &&
+		      routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 2);
+
+	isis_redist_set(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, REDIST_METRIC, NULL,
+			DEFAULT_ORIGINATE, 0);
+	isis_redist_add(isis, ZEBRA_ROUTE_KERNEL, &none, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, ZEBRA_ROUTE_KERNEL, 0);
+	check("nobody asks for the routes any more", !zebra_is_asked(ZEBRA_ROUTE_KERNEL));
+	check("the default route is asked for by itself",
+	      routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
+	/* zebra has not answered yet */
+	kernel_set(area, ISIS_LEVEL2);
+	check("who asks again has nothing of before",
+	      routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
+
+	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, ZEBRA_ROUTE_KERNEL, 0);
+	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, 0);
+	check("nothing is left", routes_in(isis->ext_info[0]) == 0);
+
+	/* imported from a table, whose number is the instance of the route */
+	isis_redist_set(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, REDIST_METRIC, NULL,
+			DEFAULT_ORIGINATE, 0);
+	isis_redist_add(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 20);
+	check("the default route is announced whatever instance it has",
+	      routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
+	isis_redist_delete(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 20);
+	check("and ends with it", routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 0);
+	isis_redist_set(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, REDIST_METRIC, NULL,
+			DEFAULT_ORIGINATE_ALWAYS, 0);
+	isis_redist_add(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 20);
+	isis_redist_delete(isis, ZEBRA_ROUTE_TABLE, &none, NULL, 20);
+	check("the one of always follows it", routes_in(area->ext_reach[0][ISIS_LEVEL2 - 1]) == 1);
+	isis_redist_unset(area, ISIS_LEVEL2, AF_INET, DEFAULT_ROUTE, 0);
+	/* what always announces is not from zebra and stays with the VRF */
+	stays = routes_in(isis->ext_info[0]);
+
+	other.isis = isis;
+	isis_area_list_add_tail(&isis->area_list, &other);
+	for (int level = ISIS_LEVEL1; level <= ISIS_LEVEL2; level++) {
+		kernel_set(&other, level);
+		isis_redist_set(&other, level, AF_INET, ZEBRA_ROUTE_CONNECT, REDIST_METRIC, NULL,
+				0, 0);
+	}
+	kernel_set(area, ISIS_LEVEL1);
+	isis_redist_add(isis, ZEBRA_ROUTE_KERNEL, &p, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	isis_redist_add(isis, ZEBRA_ROUTE_CONNECT, &q, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	isis_redist_area_finish(&other);
+	isis_area_list_del(&isis->area_list, &other);
+	check("an area that ends leaves the others what they ask for, and that alone",
+	      zebra_is_asked(ZEBRA_ROUTE_KERNEL) && !zebra_is_asked(ZEBRA_ROUTE_CONNECT) &&
+		      routes_in(isis->ext_info[0]) == stays + 1);
+	isis_redist_unset(area, ISIS_LEVEL1, AF_INET, ZEBRA_ROUTE_KERNEL, 0);
+}
+
 /* The lists that an area names are its own from one name to the next. */
 static void area_list_cases(struct isis_area *area)
 {
@@ -204,6 +301,7 @@ int main(int argc, char **argv)
 	isis_instance_list_add_tail(&im->isis, &isis);
 	isis_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
 	hold_cases(&area);
+	asked_cases(&area);
 	area_list_cases(&area);
 	fflush(stdout);
 	return failed ? 1 : 0;

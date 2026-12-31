@@ -76,6 +76,7 @@
 #include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_evpn_l3_place.h"
 #include "tests/zebra/test_zebra_evpn_member.h"
+#include "tests/helpers/c/fork_alone.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -1294,7 +1295,7 @@ static void in_child(const char *name, void (*rows)(void))
 	pid_t pid;
 
 	fflush(NULL);
-	pid = fork();
+	pid = fork_alone();
 	assert(pid >= 0);
 	if (!pid) {
 		rows();

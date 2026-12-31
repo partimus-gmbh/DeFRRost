@@ -382,7 +382,6 @@ module frr-bgp {
          session.";
       leaf as-number {
         type as-number;
-        frr-cli:compact-form "as-number";
         description
           "AS used toward the peer. Not the instance's AS (refused).
            Refused in an instance with a confederation identifier: the
@@ -1469,7 +1468,7 @@ module frr-bgp {
          selection. Unset: 0.";
     }
     container site-of-origin {
-      frr-cli:compact-form "route-origin";
+      frr-cli:compact-form "as2 ipv4 as4";
       description
         "Route origin added to routes from the peer; routes carrying it
          are not sent back to peers with the same site of origin (RFC
@@ -2209,7 +2208,7 @@ module frr-bgp {
            AS of vrf default, and a VRF of type tenant or shared.";
       }
       container export-route-distinguisher {
-        frr-cli:compact-form "route-distinguisher";
+        frr-cli:compact-form "as2 ipv4 as4";
         description
           "RD of the exported routes. Unset: none, and export-to-vpn
            needs one (there is no automatic RD for the VPN export). Two
@@ -2225,13 +2224,13 @@ module frr-bgp {
         }
       }
       container export-route-target {
-        frr-cli:compact-form "route-target";
+        frr-cli:compact-form "as2 ipv4 as4";
         description
           "Route targets added to exported routes.";
         uses frr-vpn-types:route-target-set;
       }
       container import-route-target {
-        frr-cli:compact-form "route-target";
+        frr-cli:compact-form "as2 ipv4 as4";
         description
           "A VPN route carrying any of these is imported.";
         uses frr-vpn-types:route-target-set;
@@ -2315,7 +2314,7 @@ module frr-bgp {
            srv6/vpn-sid. bgpd refuses it, SRv6 is not built yet.";
       }
       container flowspec-redirect-import-route-target {
-        frr-cli:compact-form "route-target";
+        frr-cli:compact-form "as2 ipv4 as4";
         description
           "Flowspec rules whose redirect action names one of these route
            targets redirect into this instance.";
@@ -3068,7 +3067,6 @@ module frr-bgp {
 
     leaf autonomous-system {
       type as-number;
-      frr-cli:compact-form "as-number";
       description
         "AS of the instance.";
     }
@@ -3091,8 +3089,9 @@ module frr-bgp {
       }
       default "plain";
       description
-        "How the AS numbers of this instance are shown and accepted in
-         the CLI. They are stored as numbers.";
+        "How the show commands of bgpd write the AS numbers of this
+         instance. They are stored as numbers, and the MD-CLI takes and
+         shows them in decimal.";
     }
 
     leaf router-id {
@@ -3340,14 +3339,12 @@ module frr-bgp {
         "AS confederation (RFC 5065).";
       leaf identifier {
         type as-number;
-        frr-cli:compact-form "as-number";
         description
           "AS the confederation shows to the outside. Unset: no
            confederation.";
       }
       leaf-list member-as {
         type as-number;
-        frr-cli:compact-form "as-number";
         description
           "Member ASes of the confederation besides this instance's.";
       }
