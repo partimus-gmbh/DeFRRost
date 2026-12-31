@@ -2831,6 +2831,8 @@ static const struct {
 	  &P_SAYS },
 	{ "one that nobody wants stays when zebra ends", "UNWANTED_GOES_AT_THE_END",
 	  W_GROUP_FAULTS, 0, 0, &P_LATE },
+	{ "or when no vrrpd has come until then", "THE_END_WAITS_FOR_NO_VRRPD", W_GROUP_FAULTS, 0,
+	  0, &P_SAYS },
 };
 
 static struct walk one;
