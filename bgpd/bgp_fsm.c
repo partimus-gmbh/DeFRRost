@@ -185,7 +185,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	peer = from_peer->doppelganger;
 
 	if (!peer || !peer_is_config_node(peer))
-		return from_peer;
+		return peer_session_take(from_peer, from_peer) ? from_peer : NULL;
 
 	/*
 	 * from_peer is pointing at the non config node and

@@ -1728,6 +1728,9 @@ struct peer_connection {
 	 */
 	bool open_waits;
 
+	/* The AS of the last OPEN sent on it, 0: none was sent. */
+	as_t open_local_as;
+
 	/*
 	 * Not dialled, in Active: an accepted connection of the neighbor comes
 	 * up (bgp_dial_waits()). The end of that one (bgp_dial_accepted_ended())
@@ -1893,7 +1896,8 @@ struct peer {
 	/*
 	 * The configured local AS, 0: none. change_local_as is the one in
 	 * use: under dual-as a NOTIFICATION "Bad Peer AS" switches it between
-	 * this one and the instance's AS, which is no change of configuration.
+	 * this one and the instance's AS (bgp_dual_as_refused()), which is no
+	 * change of configuration.
 	 */
 	as_t change_local_as_cfg;
 
@@ -3253,18 +3257,21 @@ extern void peer_local_as_update(struct peer *peer);
 extern bool peer_remote_as_learn(struct peer *peer, as_t as);
 /*
  * peer has taken the connection of from_peer, the peer of an incoming
- * connection, and with it what that session taught. It asks for its next hop
- * after it (bgp_peer_nht_sync()). False as for peer_remote_as_learn().
+ * connection, and with it what that session taught, under dual-as the AS of
+ * the OPEN on it. It asks for its next hop after it (bgp_peer_nht_sync()).
+ * from_peer is peer: its own connection is the session. False as for
+ * peer_remote_as_learn().
  */
 extern bool peer_session_take(struct peer *peer, const struct peer *from_peer);
 /*
- * The neighbor refused the AS of peer's OPEN ("Bad Peer AS"): with dual-as the
- * next one carries the other AS, the configured local AS or the instance's.
+ * The neighbor refused the AS of the OPEN on connection ("Bad Peer AS"), its
+ * own or an accepted one: with dual-as the next one carries the other AS, the
+ * configured local AS or the instance's (bgp_dual_as_refused()).
  * The connection ends with it, so its socket stays as it is and the next start
  * asks for the next hop. Asked here, an answer would start the next attempt
  * without the start timer, again and again for a neighbor that refuses both.
  */
-extern void peer_local_as_refused(struct peer *peer);
+extern void peer_local_as_refused(struct peer_connection *connection);
 /*
  * Whether as, the AS a neighbor opened with, is outside what peer sends it:
  * peer, given without a number (internal, external, auto), is sent the AS

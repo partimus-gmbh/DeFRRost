@@ -55,6 +55,7 @@
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_dual_as.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_evpn.h"
@@ -898,27 +899,57 @@ bool peer_remote_as_learn(struct peer *peer, as_t as)
 	return follows;
 }
 
+static struct bgp_dual_as peer_dual_as(const struct peer *peer)
+{
+	return (struct bgp_dual_as){
+		.configured = peer->change_local_as_cfg,
+		.instance = peer->bgp->as,
+		.in_use = peer->change_local_as,
+	};
+}
+
 bool peer_session_take(struct peer *peer, const struct peer *from_peer)
 {
+	const struct bgp_dual_as dual = peer_dual_as(peer);
 	as_t local = peer->change_local_as;
 
-	/* a local-as configured since the accept stays */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS) &&
-	    peer->change_local_as_cfg == from_peer->change_local_as_cfg)
-		local = from_peer->change_local_as;
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS))
+		local = bgp_dual_as_session(&dual, peer->connection->open_local_as);
+	/* its own connection wrote the rest at its OPEN */
+	if (from_peer == peer && local == peer->change_local_as)
+		return true;
 	peer_taught_write(peer, from_peer->as, local);
+	if (from_peer == peer)
+		bgp_peer_nht_request(peer);
 	return peer_socket_ttl_follow(peer);
 }
 
-void peer_local_as_refused(struct peer *peer)
+void peer_local_as_refused(struct peer_connection *connection)
 {
+	struct peer *refused = connection->peer, *peer = refused;
+	struct bgp_dual_as dual;
+	as_t local;
+
+	/* the peer of an accepted connection goes with it: the next OPEN is the neighbor's */
+	if (!peer_is_config_node(refused) && refused->doppelganger)
+		peer = refused->doppelganger;
 	if (!CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS))
 		return;
-	peer_taught_write(peer, peer->as,
-			  peer->change_local_as != peer->bgp->as ? peer->bgp->as
-								 : peer->change_local_as_cfg);
+
+	dual = peer_dual_as(peer);
+	local = bgp_dual_as_refused(&dual, connection->open_local_as,
+				    peer_established(peer->connection));
+	if (local != peer->change_local_as) {
+		peer_taught_write(peer, peer->as, local);
+		if (peer != refused) {
+			(void)peer_socket_ttl_follow(peer);
+			/* an idle one asks at its next start */
+			if (peer->connection->status != Idle)
+				bgp_peer_nht_request(peer);
+		}
+	}
 	/* one its OPEN queued just before is the next start's as well */
-	event_cancel(&peer->t_nht_request);
+	event_cancel(&refused->t_nht_request);
 }
 
 bool peer_remote_as_outside(struct peer *peer, as_t as)

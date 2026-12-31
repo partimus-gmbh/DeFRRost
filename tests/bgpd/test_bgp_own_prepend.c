@@ -343,6 +343,18 @@ static void replay_of_another_case(void)
 	end_case("a replay under another local-as");
 }
 
+/* the neighbor refuses the AS of the OPEN that is sent next */
+static void next_open_refused(struct peer *peer)
+{
+	struct peer_connection *connection = peer->connection;
+	const enum bgp_fsm_status status = connection->status;
+
+	connection->status = OpenSent;
+	connection->open_local_as = peer->change_local_as;
+	peer_local_as_refused(connection);
+	connection->status = status;
+}
+
 static void dual_as_case(void)
 {
 	int n;
@@ -351,10 +363,10 @@ static void dual_as_case(void)
 	for (n = 0; n < NEIGHBORS; n++) {
 		send_two(n, SENT);
 		path_is(n, 1, "65100 " SENT, "with the local-as in use");
-		peer_local_as_refused(peers[n]);
+		next_open_refused(peers[n]);
 		send_two(n, SENT);
 		path_is(n, 1, SENT, "with the AS of the instance in use");
-		peer_local_as_refused(peers[n]);
+		next_open_refused(peers[n]);
 		send_two(n, SENT);
 		path_is(n, 1, "65100 " SENT, "with the local-as in use again");
 		withdraw_all(n);
