@@ -346,7 +346,9 @@ void isis_redist_add(struct isis *isis, int type, struct prefix *p,
 
 	if (is_default_prefix(p)
 	    && (!src_p || !src_p->prefixlen)) {
+		/* its redistribution has no instance, whatever that of the route is */
 		type = DEFAULT_ROUTE;
+		table = 0;
 	}
 
 	frr_each (isis_area_list, &isis->area_list, area)
@@ -401,7 +403,7 @@ void isis_redist_delete(struct isis *isis, int type, struct prefix *p,
 		 * "always" setting will ignore routes with origin
 		 * DEFAULT_ROUTE. */
 		route_unlock_node(ei_node);
-		isis_redist_add(isis, DEFAULT_ROUTE, p, NULL, 254, MAX_WIDE_PATH_METRIC, 0, table);
+		isis_redist_add(isis, DEFAULT_ROUTE, p, NULL, 254, MAX_WIDE_PATH_METRIC, 0, 0);
 		return;
 	}
 	route_unlock_node(ei_node);
