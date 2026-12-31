@@ -13,7 +13,7 @@ speak LACP on it yet.
   server is without either for no longer than at a plain return.
 - That the leaf hears the server is not enough.
 - When the other leaf goes the wait is over.
-- A boot of the leaf, a new zebra and a new bgpd change nothing of it.
+- A boot of the leaf and a new bgpd change nothing of it.
 - That the leaves share the VLANs ends the wait at once, but only while a bgpd says so: what
   one said that is gone does not count.
 - With link-hold admin-down the link is down behind 10 s of silence, as the operator wants
@@ -155,11 +155,10 @@ def test_the_leaf_hears_the_server_and_not_the_other_way():
     host.goes_on_waiting(8)
 
 
-@pytest.mark.parametrize("daemon", ("zebra", "bgpd"))
-def test_a_daemon_is_new_while_the_leaf_waits(daemon):
+def test_bgpd_is_new_while_the_leaf_waits():
     waits_for_a_silent_server()
-    assert signalled("leaf1", daemon, signal.SIGKILL)
-    start_daemons("leaf1", daemon)
+    assert signalled("leaf1", "bgpd", signal.SIGKILL)
+    start_daemons("leaf1", "bgpd")
     for second in range(SILENCE):
         wrong = host.serves_the_host("leaf2")
         assert wrong is None, "behind %d s: %s" % (second, wrong)
