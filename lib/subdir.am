@@ -115,6 +115,7 @@ lib_libfrr_la_SOURCES = \
 	lib/policy_hold.c \
 	lib/policy_index.c \
 	lib/policy_module.c \
+	lib/policy_number_set.c \
 	lib/policy_object.c \
 	lib/policy_prefix_set.c \
 	lib/policy_reach.c \
@@ -329,6 +330,7 @@ nobase_pkginclude_HEADERS += \
 	lib/policy_hold.h \
 	lib/policy_index.h \
 	lib/policy_module.h \
+	lib/policy_number_set.h \
 	lib/policy_object.h \
 	lib/policy_prefix_set.h \
 	lib/policy_reach.h \
