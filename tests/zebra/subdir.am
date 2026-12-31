@@ -2081,6 +2081,18 @@ EXTRA_DIST += \
 	tests/zebra/test_vown.py \
 	# end
 
+# whose a device is, by its name. The program has the rules in itself
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_vown_name
+endif
+tests_zebra_test_vown_name_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_vown_name_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_vown_name_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_vown_name_SOURCES = tests/zebra/test_vown_name.c
+EXTRA_DIST += \
+	tests/zebra/test_vown_name.py \
+	# end
+
 # its requests and messages. All of zebra but its main(), before a kernel in the program
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_vown_wire

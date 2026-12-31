@@ -966,6 +966,7 @@ tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
 tests/zebra/test_vown.c
 tests/zebra/test_vown_kernel.h
+tests/zebra/test_vown_name.c
 tests/zebra/test_vown_wire.c
 tests/zebra/test_zebra_admin.c
 tests/zebra/test_zebra_bd_tenant.c
