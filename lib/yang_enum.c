@@ -37,7 +37,6 @@ struct yang_enum_def {
 	const char *type_name;
 	/* the leaf of a type statement, NULL where any leaf matches */
 	const char *leaf;
-	enum yang_enum_numbers numbers;
 };
 
 /* what is known of one context, built at its first question */
@@ -84,14 +83,16 @@ static bool enum_number(const struct lysp_type *base, const char *name, int64_t 
 	return false;
 }
 
-static enum yang_enum_numbers enum_def_numbers(const struct yang_enum_def *def)
+/* The kind of the enums that type has: one of a feature that is off is not among them. */
+static enum yang_enum_numbers enum_def_numbers(const struct yang_enum_def *def,
+					       const struct lysc_type_enum *type)
 {
 	LYA_COUNT_T u;
 	int64_t number;
 	bool has_value;
 
-	for (u = 0; u < LYA_COUNT(def->ptype->enums); u++) {
-		if (!enum_number(def->base, def->ptype->enums[u].name, &number, &has_value))
+	for (u = 0; u < LYA_COUNT(type->enums); u++) {
+		if (!enum_number(def->base, type->enums[u].name, &number, &has_value))
 			return YANG_ENUM_UNKNOWN;
 		if (!has_value)
 			return YANG_ENUM_COUNTED;
@@ -193,7 +194,6 @@ static void enum_def_add(const struct lysc_type *compiled, const struct lysp_typ
 		ptype = &tpdf->type;
 	}
 	def.base = ptype;
-	def.numbers = enum_def_numbers(&def);
 	*darr_append(yang_enums.defs) = def;
 }
 
@@ -354,8 +354,9 @@ static bool enum_def_matches(const struct yang_enum_def *def, const struct lysc_
 
 enum yang_enum_numbers yang_enum_numbers(const struct lysc_node *leaf, const struct lysc_type *type)
 {
+	const struct lysc_type_enum *etype = (const struct lysc_type_enum *)type;
 	const struct yang_enum_def *def;
-	enum yang_enum_numbers found = YANG_ENUM_UNKNOWN;
+	enum yang_enum_numbers numbers, found = YANG_ENUM_UNKNOWN;
 	bool any = false;
 
 	if (type->basetype != LY_TYPE_ENUM)
@@ -365,17 +366,18 @@ enum yang_enum_numbers yang_enum_numbers(const struct lysc_node *leaf, const str
 
 	darr_foreach_p (yang_enums.defs, def)
 		if (def->compiled == type)
-			return def->numbers;
+			return enum_def_numbers(def, etype);
 
 	darr_foreach_p (yang_enums.defs, def) {
 		if (def->compiled || (def->leaf && strcmp(def->leaf, leaf->name)) ||
 		    !str_same(def->type_name, type->name))
 			continue;
-		if (!enum_def_matches(def, (const struct lysc_type_enum *)type))
+		if (!enum_def_matches(def, etype))
 			continue;
-		if (any && def->numbers != found)
+		numbers = enum_def_numbers(def, etype);
+		if (any && numbers != found)
 			return YANG_ENUM_UNKNOWN;
-		found = def->numbers;
+		found = numbers;
 		any = true;
 	}
 	return found;
