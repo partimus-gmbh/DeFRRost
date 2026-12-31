@@ -13,6 +13,7 @@
 #include "ipaddr.h"
 #include "vxlan.h"
 
+#include "bgpd/bgp_own_as_grant.h"
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_encap_types.h"
@@ -558,6 +559,38 @@ static bool make_prepend(struct policy_render *render, const struct lyd_node *no
 	return true;
 }
 
+static bool make_own_as(struct policy_render *render, const struct lyd_node *node, void **value)
+{
+	const struct lyd_node *action = lyd_parent(node), *above = lyd_parent(action);
+	const bool fallback = strmatch(LYD_NAME(action), "default-action");
+	const struct bgp_own_as_giver by = {
+		.policy = policy_render_leaf(fallback ? above : lyd_parent(above), "name"),
+		.entry = fallback ? NULL : policy_render_leaf(above, "name"),
+		.list = policy_render_leaf(node, "as-number-list"),
+	};
+	const char *occurrences = policy_render_leaf(node, "occurrences");
+	const char *only_consecutive = policy_render_leaf(node, "only-consecutive");
+	struct own_as_allowance allowance = {};
+	struct bgp_policy_own_as *own_as;
+
+	if (!occurrences)
+		return false;
+	if (strmatch(occurrences, "unlimited")) {
+		allowance.kind = OWN_AS_UNLIMITED;
+	} else {
+		allowance.kind = OWN_AS_COUNT;
+		allowance.number = number_of(occurrences);
+	}
+	allowance.only_consecutive = only_consecutive && strmatch(only_consecutive, "true");
+
+	own_as = policy_render_value(render, sizeof(*own_as));
+	own_as->list = number_list_named(render, node);
+	own_as->grant = bgp_own_as_grant_new(&allowance, &by,
+					     own_as->list ? own_as->list->set : NULL);
+	*value = own_as;
+	return true;
+}
+
 static void as_path_list_set(const char *name, const struct lyd_node *list)
 {
 	struct bgp_as_path_entry *entries = NULL, *entry;
@@ -662,6 +695,9 @@ static const struct policy_render_row rows[] = {
 	{ .action = &bgp_policy_prepend_as_path,
 	  .make = make_prepend,
 	  .leaves = "as-number last-as sequence repeat" },
+	{ .action = &bgp_policy_allow_own_as,
+	  .make = make_own_as,
+	  .leaves = "occurrences only-consecutive as-number-list" },
 	{ .action = &bgp_policy_set_gateway_ip, .make = policy_make_address },
 	{ .action = &bgp_policy_set_router_mac, .make = make_mac },
 	{ .action = &bgp_policy_set_community,

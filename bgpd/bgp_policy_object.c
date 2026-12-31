@@ -35,6 +35,7 @@ void bgp_policy_object_over(struct bgp_policy_object *obj, struct bgp_dest *dest
 	obj->next_hop_set = false;
 	obj->next_hop_addresses = false;
 	obj->came_known = false;
+	obj->own_as_grant = NULL;
 	if (source) {
 		bgp_path_info_flags_copy(&obj->path, source);
 		obj->path.type = source->type;
@@ -102,6 +103,7 @@ static void object_take(void *object, void *copy)
 	obj->next_hop_addresses = from->next_hop_addresses;
 	obj->came_known = from->came_known;
 	obj->came = from->came;
+	obj->own_as_grant = from->own_as_grant;
 	XFREE(MTYPE_BGP_POLICY_OBJECT, from);
 }
 

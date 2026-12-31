@@ -2630,6 +2630,19 @@ static void own_as_allow(const void *value, const struct prefix *prefix, void *o
 	obj->own_as_grant = own_as->grant;
 }
 
+/* The paths that have the one before keep it. */
+static void own_as_lists_changed(void *value)
+{
+	struct bgp_policy_own_as *own_as = value;
+	struct bgp_own_as_grant *before = own_as->grant;
+
+	if (!own_as->list || own_as->list->set == before->ases)
+		return;
+	own_as->grant = bgp_own_as_grant_new(&before->grant.allowance, &before->by,
+					     own_as->list->set);
+	bgp_own_as_grant_release(before);
+}
+
 static void own_as_free(void *value)
 {
 	struct bgp_policy_own_as *own_as = value;
@@ -2644,6 +2657,7 @@ const struct policy_action_type bgp_policy_allow_own_as = {
 	.change = own_as_allow,
 	.value_free = own_as_free,
 	.answers = CHANGE,
+	.lists_changed = own_as_lists_changed,
 };
 
 const struct policy_action_type bgp_policy_set_link_bandwidth = {

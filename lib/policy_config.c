@@ -278,8 +278,8 @@ void policy_config_statement_set(struct policy_config *config, struct policy_bod
 	     obj = policy_object_next(POLICY_STATEMENT, 0, POLICY_SPACE_CONFIG, obj))
 
 /*
- * Whether the commit changed something that the content names: a prefix list,
- * or with all anything.
+ * Whether the commit changed something that the content names: a list that the
+ * statement keeps something of, prefixes or ASes, or with all anything.
  */
 static bool names_changed(const struct policy_config *config, bool all)
 {
@@ -289,7 +289,8 @@ static bool names_changed(const struct policy_config *config, bool all)
 	if (!content)
 		return false;
 	darr_foreach_p (content->names, name)
-		if ((*name)->waiting && (all || (*name)->kind == POLICY_PREFIXES))
+		if ((*name)->waiting && (all || (*name)->kind == POLICY_PREFIXES ||
+					 (*name)->kind == POLICY_AS_NUMBERS))
 			return true;
 	return false;
 }
