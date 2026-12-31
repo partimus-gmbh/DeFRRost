@@ -256,8 +256,13 @@ static enum vown_goal vown_goal(const struct vown *u, const struct vown_dev *d)
 {
 	const struct vown_elect *e = vown_user(u, d);
 
+	/* the end of zebra lets go of nothing, but one that is to be deleted goes on */
 	if (!e)
-		return u->config && !u->ends && !vown_wanted(u, d) ? VOWN_LEAVES : VOWN_CLOSED;
+		return u->config && !vown_wanted(u, d) &&
+				       (!u->ends ||
+					(d->made && VOWN_RULE(UNWANTED_GOES_AT_THE_END)))
+			       ? VOWN_LEAVES
+			       : VOWN_CLOSED;
 	if (!VOWN_RULE(LEAVES_BEHIND_THE_RUN) && u->config && !vown_wanted(u, d))
 		return VOWN_LEAVES;
 	if (!vown_goes_on(u, e) || e->broken || (e->back_told && VOWN_RULE(BACK_IS_ANSWERED)))
@@ -892,6 +897,13 @@ static void vown_words(struct vown *u, struct vown_elect *e, struct vown_out *ou
 	e->end_told = !goes_on;
 }
 
+/* zebra has made it or has just asked for it, and it goes as soon as it can */
+static bool vown_to_delete(const struct vown *u, const struct vown_dev *d)
+{
+	return u->config && !vown_wanted(u, d) &&
+	       (d->there ? d->made && (u->session || u->absent) : d->obj[VOWN_LINK].shown == 1);
+}
+
 /* Whether zebra may end: vrrpd runs nothing any longer, and each device is closed */
 static bool vown_ended(const struct vown *u, bool *closed)
 {
@@ -899,13 +911,17 @@ static bool vown_ended(const struct vown *u, bool *closed)
 
 	*closed = true;
 	for (unsigned int i = 0; i < u->n_dev; i++) {
-		if (!u->dev[i].used)
+		const struct vown_dev *d = &u->dev[i];
+
+		if (!d->used)
 			continue;
 		/* one that is to be deleted is there until the kernel has told of its end */
-		*closed = *closed &&
-			  (u->dev[i].surplus ? !u->dev[i].there || !VOWN_RULE(SURPLUS_IS_TOLD)
-					     : vown_shut(&u->dev[i]) != VOWN_IS_OPEN);
-		rest = rest && !vown_asks(&u->dev[i]);
+		if (d->surplus)
+			*closed = *closed && (!d->there || !VOWN_RULE(SURPLUS_IS_TOLD));
+		else
+			*closed = *closed && vown_shut(d) != VOWN_IS_OPEN &&
+				  !(vown_to_delete(u, d) && VOWN_RULE(UNWANTED_IS_TOLD));
+		rest = rest && !vown_asks(d);
 	}
 	for (unsigned int e = 0; e < u->n_elect; e++)
 		rest = rest && !u->elect[e].run;
