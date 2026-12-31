@@ -398,8 +398,6 @@ void pim_dm_flows_reevaluate(struct pim_instance *pim)
 void pim_dm_range_reevaluate(struct pim_instance *pim)
 {
 	pim_dm_flows_reevaluate(pim);
-	/* those that are sparse now register */
-	pim_upstream_register_reevaluate(pim);
 #if PIM_IPV == 4
 	igmp_source_forward_reevaluate_all(pim);
 #endif

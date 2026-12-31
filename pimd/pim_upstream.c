@@ -669,6 +669,77 @@ void pim_upstream_becomes_dense(struct pim_upstream *up)
 }
 
 /* The record of dense mode is gone. False when the flow is, too. */
+static void register_reevaluate_one(struct pim_upstream *up)
+{
+	struct pim_instance *pim = up->pim;
+	pim_addr rp_addr;
+
+	/* If FHR is set CouldRegister is True. Also check if the flow
+	 * is actually active; if it is not kat setup will trigger
+	 * source registration whenever the flow becomes active.
+	 */
+	if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags) || !pim_upstream_is_kat_running(up) || up->dense)
+		return;
+
+	if (pim_is_grp_ssm(pim, up->sg.grp)) {
+		if (up->reg_state != PIM_REG_NOINFO || event_is_scheduled(up->t_rs_timer)) {
+			if (PIM_DEBUG_PIM_EVENTS)
+				zlog_debug("Clear register for (%s:%u:%u)%s as G is now SSM",
+					   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
+			pim_upstream_register_clear(up);
+		}
+		return;
+	}
+
+	rp_addr = pim_upstream_current_reg_rp(up);
+	if (pim_addr_is_any(rp_addr)) {
+		/*
+		 * RFC 7761 4.4.1 "RP changed": Prune and Join-Pending
+		 * go to Join, the register tunnel is added, and the
+		 * Register-Stop timer is cancelled. Join stays Join.
+		 * NoInfo is unchanged. Encapsulation waits until an
+		 * RP is configured again.
+		 */
+		if (up->reg_state == PIM_REG_NOINFO) {
+			event_cancel(&up->t_rs_timer);
+			return;
+		}
+
+		if (PIM_DEBUG_PIM_EVENTS)
+			zlog_debug("(%s:%u:%u)%s RP(G) unknown; register state -> Join",
+				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
+		event_cancel(&up->t_rs_timer);
+		pim_register_join(up);
+		return;
+	}
+
+	/* register ASM sources with the RP */
+	if (up->reg_state == PIM_REG_NOINFO) {
+		if (PIM_DEBUG_PIM_EVENTS)
+			zlog_debug("Register (%s:%u:%u)%s as G is now ASM",
+				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
+		pim_register_join(up);
+		return;
+	}
+
+	if (!pim_addr_cmp(up->reg_rp, rp_addr))
+		return;
+
+	if (PIM_DEBUG_PIM_EVENTS)
+		zlog_debug("RP(G) changed for (%s:%u:%u)%s from %pPA to %pPA",
+			   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str, &up->reg_rp, &rp_addr);
+
+	/* Join: the pimreg OIF stays. The next Register uses RP(G). */
+	if (up->reg_state == PIM_REG_JOIN) {
+		up->reg_rp = rp_addr;
+		return;
+	}
+
+	/* Prune or Join-Pending. */
+	event_cancel(&up->t_rs_timer);
+	pim_register_join(up);
+}
+
 bool pim_upstream_becomes_sparse(struct pim_upstream *up)
 {
 	struct pim_instance *pim = up->pim;
@@ -682,15 +753,23 @@ bool pim_upstream_becomes_sparse(struct pim_upstream *up)
 	if (!pim_upstream_is_kat_running(up) && !pim_upstream_stream_release(up))
 		return false;
 
-	/* For non-FHR upstreams, default to using the RP tree after
-	 * transitioning from dense to sparse. FHR (S,G) entries manage
-	 * RPT/SPT state via the SPT switch logic and should not have
-	 * USE_RPT forced here.
+	/*
+	 * In dense mode each router at the source is its first hop. In sparse
+	 * mode that is the DR, the one that registers.
 	 */
-	if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags)) {
-		PIM_UPSTREAM_FLAG_SET_USE_RPT(up->flags);
+	if (pim_upstream_is_kat_running(up) && pim_upstream_could_register(up)) {
+		PIM_UPSTREAM_FLAG_SET_FHR(up->flags);
+	} else {
+		PIM_UPSTREAM_FLAG_UNSET_FHR(up->flags);
 		up->sptbit = PIM_UPSTREAM_SPTBIT_FALSE;
 	}
+#if PIM_IPV == 4
+	/* its peers hear of the source from an RP that is the first hop too */
+	if (pim_upstream_is_kat_running(up))
+		pim_msdp_sa_local_update(up);
+#endif /* PIM_IPV == 4 */
+	pim_upstream_update_use_rpt(up, false /*update_mroute*/);
+
 	/* Clear all OIFs without per-OIF kernel flushes; one final MFC
 	 * update is done after the loop. */
 	FOR_ALL_INTERFACES (pim->vrf, ifp) {
@@ -707,6 +786,7 @@ bool pim_upstream_becomes_sparse(struct pim_upstream *up)
 	(void)pim_rpf_update(pim, up, NULL, NULL, __func__);
 	pim_upstream_inherited_olist_decide(pim, up);
 	pim_upstream_update_join_desired(pim, up);
+	register_reevaluate_one(up);
 	pim_upstream_mroute_iif_update(up->channel_oil, __func__);
 	pim_upstream_mroute_update(up->channel_oil, __func__);
 	return true;
@@ -727,75 +807,8 @@ void pim_upstream_register_reevaluate(struct pim_instance *pim)
 {
 	struct pim_upstream *up;
 
-	frr_each_safe (rb_pim_upstream, &pim->upstream_head, up) {
-		pim_addr rp_addr;
-
-		/* If FHR is set CouldRegister is True. Also check if the flow
-		 * is actually active; if it is not kat setup will trigger
-		 * source registration whenever the flow becomes active.
-		 */
-		if (!PIM_UPSTREAM_FLAG_TEST_FHR(up->flags) || !pim_upstream_is_kat_running(up) ||
-		    up->dense)
-			continue;
-
-		if (pim_is_grp_ssm(pim, up->sg.grp)) {
-			if (up->reg_state != PIM_REG_NOINFO || event_is_scheduled(up->t_rs_timer)) {
-				if (PIM_DEBUG_PIM_EVENTS)
-					zlog_debug("Clear register for (%s:%u:%u)%s as G is now SSM",
-						   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-				pim_upstream_register_clear(up);
-			}
-			continue;
-		}
-
-		rp_addr = pim_upstream_current_reg_rp(up);
-		if (pim_addr_is_any(rp_addr)) {
-			/*
-			 * RFC 7761 4.4.1 "RP changed": Prune and Join-Pending
-			 * go to Join, the register tunnel is added, and the
-			 * Register-Stop timer is cancelled. Join stays Join.
-			 * NoInfo is unchanged. Encapsulation waits until an
-			 * RP is configured again.
-			 */
-			if (up->reg_state == PIM_REG_NOINFO) {
-				event_cancel(&up->t_rs_timer);
-				continue;
-			}
-
-			if (PIM_DEBUG_PIM_EVENTS)
-				zlog_debug("(%s:%u:%u)%s RP(G) unknown; register state -> Join",
-					   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-			event_cancel(&up->t_rs_timer);
-			pim_register_join(up);
-			continue;
-		}
-
-		/* register ASM sources with the RP */
-		if (up->reg_state == PIM_REG_NOINFO) {
-			if (PIM_DEBUG_PIM_EVENTS)
-				zlog_debug("Register (%s:%u:%u)%s as G is now ASM",
-					   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-			pim_register_join(up);
-			continue;
-		}
-
-		if (!pim_addr_cmp(up->reg_rp, rp_addr))
-			continue;
-
-		if (PIM_DEBUG_PIM_EVENTS)
-			zlog_debug("RP(G) changed for (%s:%u:%u)%s from %pPA to %pPA",
-				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str, &up->reg_rp, &rp_addr);
-
-		/* Join: the pimreg OIF stays. The next Register uses RP(G). */
-		if (up->reg_state == PIM_REG_JOIN) {
-			up->reg_rp = rp_addr;
-			continue;
-		}
-
-		/* Prune or Join-Pending. */
-		event_cancel(&up->t_rs_timer);
-		pim_register_join(up);
-	}
+	frr_each_safe (rb_pim_upstream, &pim->upstream_head, up)
+		register_reevaluate_one(up);
 }
 
 /* RFC7761, Section 4.2 “Data Packet Forwarding Rules” says we should
