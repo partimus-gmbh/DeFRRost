@@ -13,7 +13,8 @@ speak LACP on it yet.
   server is without either for no longer than at a plain return.
 - That the leaf hears the server is not enough.
 - When the other leaf goes the wait is over.
-- A boot of the leaf and a new bgpd change nothing of it.
+- A boot of the leaf, a new zebra and a new bgpd change nothing of it, also when the route to
+  the other leaf comes later than its routes. One that never comes ends the wait.
 - That the leaves share the VLANs ends the wait at once, but only while a bgpd says so: what
   one said that is gone does not count.
 - With link-hold admin-down the link is down behind 10 s of silence, as the operator wants
@@ -74,7 +75,7 @@ def back():
     link_hold_ok(get_topogen().gears["leaf1"], None)
     get_topogen().net["hm"].cmd("ip link set %s up" % MEMBER["leaf2"])
     host.link_comes()
-    for daemon in ("zebra", "bgpd"):
+    for daemon in ("zebra", "staticd", "bgpd"):
         if not signalled("leaf1", daemon, signal.SIGCONT):
             start_daemons("leaf1", daemon)
     for leaf in MEMBER:
@@ -155,16 +156,66 @@ def test_the_leaf_hears_the_server_and_not_the_other_way():
     host.goes_on_waiting(8)
 
 
-def test_bgpd_is_new_while_the_leaf_waits():
+def zebra_is_new_without_staticd():
+    for daemon in ("zebra", "staticd"):
+        assert signalled("leaf1", daemon, signal.SIGKILL)
+    start_daemons("leaf1", "zebra")
+
+
+def neighbors_are_up():
+    said = (
+        get_topogen()
+        .gears["leaf1"]
+        .vtysh_cmd("show bgp l2vpn evpn summary json", isjson=True, daemon="bgpd")
+    )
+    peers = said.get("peers", {})
+    up = [name for name, peer in peers.items() if peer.get("state") == "Established"]
+    return None if len(up) == 2 else said
+
+
+@pytest.mark.parametrize("daemon", ("zebra", "bgpd"))
+def test_a_daemon_is_new_while_the_leaf_waits(daemon):
     waits_for_a_silent_server()
-    assert signalled("leaf1", "bgpd", signal.SIGKILL)
-    start_daemons("leaf1", "bgpd")
+    assert signalled("leaf1", daemon, signal.SIGKILL)
+    start_daemons("leaf1", daemon)
     for second in range(SILENCE):
         wrong = host.serves_the_host("leaf2")
         assert wrong is None, "behind %d s: %s" % (second, wrong)
         assert host.link_is_up(), "the link is down behind %d s" % second
         topotest.sleep(1, "nobody answers leaf1")
     within(5, host.waits, "leaf1 waits")
+
+
+@pytest.mark.parametrize("how", ("zebra", "boot"))
+def test_the_route_to_the_other_leaf_comes_late(how):
+    "The neighbors are on the link: they are there, and have told all, long before that."
+    if how == "zebra":
+        waits_for_a_silent_server()
+        zebra_is_new_without_staticd()
+    else:
+        host.lacp_lost(True)
+        host.node_ends()
+        assert signalled("leaf1", "staticd", signal.SIGKILL)
+        host.gone()
+        host.node_boots(RATE)
+    within(30, neighbors_are_up, "the neighbors are there")
+    for second in range(5):
+        assert not forwards("leaf1"), "it serves behind %d s" % second
+        topotest.sleep(1, "leaf1 has no route to leaf2")
+    start_daemons("leaf1", "staticd")
+    within(10, host.waits, "leaf1 waits")
+    host.goes_on_waiting(8)
+
+
+def test_the_route_to_the_other_leaf_does_not_come():
+    waits_for_a_silent_server()
+    zebra_is_new_without_staticd()
+    within(30, neighbors_are_up, "the neighbors are there")
+    for second in range(5):
+        assert not forwards("leaf1"), "it serves behind %d s" % second
+        topotest.sleep(1, "leaf1 has no route to leaf2")
+    within(12, lambda: host.serves("leaf1"), "leaf1 serves: nobody else is known")
+    start_daemons("leaf1", "staticd")
 
 
 def shares(leaf2_shares=True):
