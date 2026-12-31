@@ -310,6 +310,8 @@ lib/policy_value_set.c
 lib/policy_value_set.h
 lib/policy_vty.c
 lib/policy_vty.h
+lib/redist_zapi.c
+lib/redist_zapi.h
 lib/system_model.c
 lib/system_model.h
 lib/vrf_zapi.c
@@ -363,6 +365,8 @@ ospfd/ospf_policy_bind.c
 ospfd/ospf_policy_bind.h
 ospfd/ospf_policy_clauses.c
 ospfd/ospf_policy_clauses.h
+ospfd/ospf_redist_source.c
+ospfd/ospf_redist_source.h
 pbrd/pbr_rule_state.c
 pbrd/pbr_rule_state.h
 pimd/pim_filter.c
@@ -684,6 +688,7 @@ tests/bgpd/test_bgp_static_networks.h
 tests/bgpd/test_bgp_told_back.c
 tests/bgpd/test_bgp_update_attr.c
 tests/bgpd/test_bgp_update_attr.h
+tests/bgpd/test_bgp_updgrp_move.c
 tests/bgpd/test_bgp_updgrp_policies.c
 tests/bgpd/test_bgp_vpn_export_plan.c
 tests/bgpd/test_bgp_vpn_import_inputs.c
@@ -824,6 +829,7 @@ tests/lib/test_policy_value_set.c
 tests/lib/test_policy_vty.c
 tests/lib/test_profile_reader.c
 tests/lib/test_profile_show.c
+tests/lib/test_redist_zapi.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
 tests/lib/test_tmp_paths.c
@@ -881,6 +887,7 @@ tests/ospfd/test_ospf_policy_lists.c
 tests/ospfd/test_ospf_policy_lists.h
 tests/ospfd/test_ospf_policy_render.c
 tests/ospfd/test_ospf_policy_routes.c
+tests/ospfd/test_ospf_redist_source.c
 tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
@@ -1023,6 +1030,7 @@ tests/zebra/test_zebra_policy_step.c
 tests/zebra/test_zebra_policy_step.h
 tests/zebra/test_zebra_policy_vote.c
 tests/zebra/test_zebra_pw_name.c
+tests/zebra/test_zebra_redist_ends.c
 tests/zebra/test_zebra_redist_step.c
 tests/zebra/test_zebra_redist_told.c
 tests/zebra/test_zebra_redist_told.h
@@ -1257,6 +1265,8 @@ zebra/zebra_policy_vote.h
 zebra/zebra_policy_vty.c
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
+zebra/zebra_redist_ends.c
+zebra/zebra_redist_ends.h
 zebra/zebra_redist_step.c
 zebra/zebra_redist_step.h
 zebra/zebra_req_clock.c
