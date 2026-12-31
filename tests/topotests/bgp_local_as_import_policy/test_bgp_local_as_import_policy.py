@@ -13,6 +13,9 @@ each of nine of them: it changes the path of six and asks for that of three. The
 policy sees the path as r2 sent it, and 65100 stands in front of what it left.
 
 An entry that asks for the path gives its route the local preference 200.
+
+r2 does not dial. With dual-as each refused OPEN changes the AS that r1 has in
+use, so two of them, on two connections at once, change nothing.
 """
 
 import os
