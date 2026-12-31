@@ -7126,8 +7126,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		goto filtered;
 	}
 
-	if (bgp_check_role_applicability(afi, safi) &&
-	    bgp_otc_filter(peer, &new_attr)) {
+	/* asked with the family it came in: RFC 9234 (section 5) leaves labeled unicast out */
+	if (bgp_check_role_applicability(afi, orig_safi) && bgp_otc_filter(peer, &new_attr)) {
 		reason = "failing otc validation";
 		bgp_attr_flush(&new_attr);
 		goto filtered;
