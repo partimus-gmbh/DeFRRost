@@ -1566,10 +1566,31 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 }
 
 /*
- * The routes that source has not announced yet are announced to dest, which has
- * its neighbor already: as the policies of dest have them, or withdrawn where
- * these refuse one. Each goes out, also one that repeats what was sent: source
- * was asked for it.
+ * record is the first of its destination that subgrp announces and has not sent yet,
+ * where additional paths can have several. again: one of them repeats what was sent.
+ */
+static bool update_subgroup_first_waiting(struct update_subgroup *subgrp,
+					  const struct bgp_adj_out *record, bool *again)
+{
+	const struct bgp_adj_out *first = NULL;
+	struct bgp_adj_out *aout;
+
+	*again = false;
+	RB_FOREACH (aout, bgp_adj_out_rb, &record->dest->adj_out) {
+		if (aout->subgroup != subgrp || !aout->adv || !aout->adv->baa)
+			continue;
+		if (!first)
+			first = aout;
+		*again |= aout->attr == aout->adv->baa->attr;
+	}
+	return first == record;
+}
+
+/*
+ * The destinations that source has not announced yet are announced to dest, which has
+ * its neighbor already, as the walk of the table does it: with the policies, the
+ * choice of additional paths and the limit of dest. Where source was asked to repeat
+ * what was sent, dest repeats it.
  *
  * While source waits for the end of its coalesce time it has queued nothing, the
  * whole table is still to come: dest waits for its own.
@@ -1578,13 +1599,15 @@ static void update_subgroup_take_announcements(struct update_subgroup *dest,
 					       struct update_subgroup *source)
 {
 	struct bgp_adj_out *aout;
+	bool again;
 
-	SET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
-	SUBGRP_FOREACH_ADJ (source, aout)
-		if (aout->adv && aout->adv->baa)
-			subgroup_process_announce_selected(dest, aout->adv->pathi, aout->dest,
-							   SUBGRP_AFI(dest), SUBGRP_SAFI(dest),
-							   aout->addpath_tx_id);
+	SUBGRP_FOREACH_ADJ (source, aout) {
+		if (!aout->adv || !aout->adv->baa ||
+		    !update_subgroup_first_waiting(source, aout, &again))
+			continue;
+		COND_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES, again);
+		subgroup_announce_dest(dest, aout->dest);
+	}
 	UNSET_FLAG(dest->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 
 	if (event_is_scheduled(source->t_coalesce))

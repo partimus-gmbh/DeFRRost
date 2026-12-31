@@ -872,6 +872,50 @@ void subgroup_clear_table(struct update_subgroup *subgrp)
 }
 
 /*
+ * The paths of dest, of the RIB of a family (bgp_family_tables_walk()), that go to
+ * subgrp are announced to it: which ones, and how many, is asked here alone, by the
+ * walk of a table and for a neighbor that takes a queue along.
+ */
+void subgroup_announce_dest(struct update_subgroup *subgrp, struct bgp_dest *dest)
+{
+	struct peer *peer = SUBGRP_PEER(subgrp);
+	afi_t afi = SUBGRP_AFI(subgrp);
+	safi_t safi = SUBGRP_SAFI(subgrp);
+	safi_t safi_rib = bgp_dest_table(dest)->safi;
+	struct bgp_path_info *ri;
+
+	if (safi == SAFI_LABELED_UNICAST &&
+	    bgp_lu_out_owner(peer->bgp, afi, bgp_dest_get_prefix(dest)) != safi_rib)
+		return;
+
+	if (bgp_addpath_encode_tx(peer, afi, safi)) {
+		subgrp_announce_addpath_best_selected(dest, subgrp);
+		return;
+	}
+
+	for (ri = bgp_dest_get_bgp_path_info(dest); ri; ri = ri->next) {
+		if (!bgp_check_selected(ri, peer, false, afi, safi_rib))
+			continue;
+
+		/* If default originate is enabled for
+		 * the peer, do not send explicit
+		 * withdraw. This will prevent deletion
+		 * of default route advertised through
+		 * default originate
+		 */
+		if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE) &&
+		    is_default_prefix(bgp_dest_get_prefix(dest)))
+			break;
+
+		/* the record is of the receiver's family, as group_announce_route()'s */
+		if (bgp_path_is_selected(ri))
+			subgroup_process_announce_selected(subgrp, ri, dest, afi, safi,
+							   bgp_addpath_id_for_peer(peer, afi, safi,
+										   &ri->tx_addpath));
+	}
+}
+
+/*
  * The selected paths of table, a table of the routes of subgrp's family
  * (bgp_family_tables_walk()) of the RIB of safi_rib, to subgrp. A
  * labeled-unicast receiver gets of each prefix the paths of the RIB that
@@ -880,47 +924,10 @@ void subgroup_clear_table(struct update_subgroup *subgrp)
 static bool subgroup_announce_dests(struct bgp_table *table, safi_t safi_rib, void *arg)
 {
 	struct update_subgroup *subgrp = arg;
-	struct peer *peer = SUBGRP_PEER(subgrp);
-	afi_t afi = SUBGRP_AFI(subgrp);
-	safi_t safi = SUBGRP_SAFI(subgrp);
-	bool addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 	struct bgp_dest *dest;
-	struct bgp_path_info *ri;
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		if (safi == SAFI_LABELED_UNICAST &&
-		    bgp_lu_out_owner(peer->bgp, afi, bgp_dest_get_prefix(dest)) != safi_rib)
-			continue;
-
-		if (addpath_capable) {
-			subgrp_announce_addpath_best_selected(dest, subgrp);
-			continue;
-		}
-
-		for (ri = bgp_dest_get_bgp_path_info(dest); ri; ri = ri->next) {
-
-			if (!bgp_check_selected(ri, peer, addpath_capable, afi,
-						safi_rib))
-				continue;
-
-			/* If default originate is enabled for
-			 * the peer, do not send explicit
-			 * withdraw. This will prevent deletion
-			 * of default route advertised through
-			 * default originate
-			 */
-			if (CHECK_FLAG(peer->af_flags[afi][safi],
-				       PEER_FLAG_DEFAULT_ORIGINATE) &&
-			    is_default_prefix(bgp_dest_get_prefix(dest)))
-				break;
-
-			/* the record is of the receiver's family, as group_announce_route()'s */
-			if (bgp_path_is_selected(ri))
-				subgroup_process_announce_selected(
-					subgrp, ri, dest, afi, safi,
-					bgp_addpath_id_for_peer(peer, afi, safi, &ri->tx_addpath));
-		}
-	}
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+		subgroup_announce_dest(subgrp, dest);
 	return false;
 }
 
