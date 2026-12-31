@@ -2625,6 +2625,8 @@ struct announce_findings {
 	 * no more. AF_UNSPEC: there is none.
 	 */
 	struct prefix hangs_on;
+	/* an external neighbor gets nothing without a policy, and has none (RFC 8212) */
+	bool policy_missing;
 };
 
 static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path_info *pi,
@@ -2899,13 +2901,7 @@ static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *p
 	 */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY))
 		if (!bgp_outbound_policy_exists(peer, filter)) {
-			if (monotime_since(&bgp->ebgprequirespolicywarning, NULL) >
-				    FIFTEENMINUTE2USEC ||
-			    bgp->ebgprequirespolicywarning.tv_sec == 0) {
-				zlog_warn("%pBP [Update:SEND] %pFX EBGP outbound policy not properly setup, please configure in order for your peering to work correctly",
-					  peer, p);
-				monotime(&bgp->ebgprequirespolicywarning);
-			}
+			findings->policy_missing = true;
 			return false;
 		}
 
@@ -3698,6 +3694,13 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	struct announce_findings findings = {};
 	const bool announced = subgroup_announce_ask(dest, pi, subgrp, p, attr, &findings);
 
+	if (findings.policy_missing &&
+	    (monotime_since(&bgp->ebgprequirespolicywarning, NULL) > FIFTEENMINUTE2USEC ||
+	     bgp->ebgprequirespolicywarning.tv_sec == 0)) {
+		zlog_warn("%pBP [Update:SEND] %pFX EBGP outbound policy not properly setup, please configure in order for your peering to work correctly",
+			  SUBGRP_PEER(subgrp), p);
+		monotime(&bgp->ebgprequirespolicywarning);
+	}
 	/* the entry of the path's own next hop leads to the path */
 	if (findings.hangs_on.family != AF_UNSPEC &&
 	    !(pi->nexthop && pi->nexthop->bgp == bgp &&
