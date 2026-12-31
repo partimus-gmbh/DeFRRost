@@ -1363,6 +1363,22 @@ static void ospf_redistributed_route_ends(struct ospf *ospf, struct prefix_ipv4 
 	}
 }
 
+void ospf_redistributed_default_ends(struct ospf *ospf, unsigned short table)
+{
+	const struct ospf_given_route route = {
+		.type = DEFAULT_ROUTE,
+		.instance = table,
+		.numbered_table = true,
+	};
+	struct prefix_ipv4 p = { .family = AF_INET };
+	const struct external_info *ei;
+
+	/* the same number can be the instance of one of the VRF's own table */
+	ei = ospf_external_info_lookup(ospf, DEFAULT_ROUTE, table, &p);
+	if (ei && ei->numbered_table)
+		ospf_redistributed_route_ends(ospf, p, &route);
+}
+
 struct ospf_redistributed {
 	struct prefix_ipv4 p;
 	struct ospf_given_route route;

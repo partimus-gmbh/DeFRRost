@@ -291,8 +291,10 @@ void ospf_redist_source_init(struct ospf *ospf)
 
 void ospf_redist_source_finish(struct ospf *ospf)
 {
+	const struct prefix_ipv4 none = { .family = AF_INET };
 	struct prefix_ipv4 *prefixes;
 	struct ospf_given_route *routes;
+	struct ospf_given_route now;
 	const struct prefix_ipv4 *p;
 
 	prefixes = prefixes_waited_for(ospf);
@@ -301,4 +303,8 @@ void ospf_redist_source_finish(struct ospf *ospf)
 		darr_free(routes);
 	}
 	darr_free(prefixes);
+
+	/* the end of its redistribution would bring the one of the setting back */
+	if (source_now(ospf, none, &now) && now.numbered_table)
+		ospf_external_info_delete(ospf, now.type, now.instance, none);
 }

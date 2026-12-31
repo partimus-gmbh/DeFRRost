@@ -420,6 +420,9 @@ void ospf_redistribute_withdraw(struct ospf *ospf, uint8_t type,
 	struct ospf_external *ext;
 
 	ospf_redist_source_withdrawn(ospf, type, instance);
+	/* recorded as the default route, not by its table */
+	if (type == ZEBRA_ROUTE_TABLE_DIRECT)
+		ospf_redistributed_default_ends(ospf, instance);
 
 	ext = ospf_external_lookup(ospf, type, instance);
 	if (!ext)

@@ -41,7 +41,10 @@ struct ospf_given_route {
 };
 
 extern void ospf_redist_source_init(struct ospf *ospf);
-/* Nothing waits any more: what goes from now on is followed by none. */
+/*
+ * The instance ends. Nothing waits any more, and the default route of a numbered
+ * table is gone: what goes from now on is followed by none.
+ */
 extern void ospf_redist_source_finish(struct ospf *ospf);
 
 /*

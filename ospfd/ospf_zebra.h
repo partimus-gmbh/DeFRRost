@@ -43,6 +43,8 @@ extern int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei, 
 /* Which route of a prefix this is called for: ospf_redist_source.h */
 extern void ospf_redistributed_route_set(struct ospf *ospf, struct prefix_ipv4 p,
 					 const struct ospf_given_route *route);
+/* The table is not redistributed any more, zebra says nothing of its default route. */
+extern void ospf_redistributed_default_ends(struct ospf *ospf, unsigned short table);
 /*
  * Ask the policies of a redistribution, a chain that is not NULL, about the
  * route ei as zebra gave it. An accept writes what they leave: the tag, and in
