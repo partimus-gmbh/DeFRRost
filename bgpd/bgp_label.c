@@ -22,6 +22,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_next_hop_sent.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_debug.h"
@@ -200,33 +201,67 @@ int bgp_parse_fec_update(void)
 	return 1;
 }
 
-void bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to, afi_t afi,
-		   safi_t safi, const struct attr *attr, mpls_label_t *labels, uint8_t *num_labels)
+/* What pi, of a labeled unicast or VPN table, has in its label field. */
+static enum bgp_label_received label_received(const struct bgp_path_info *pi, safi_t safi)
 {
-	const bool by_evpn = pi && bgp_path_forwards_by_evpn(pi);
-	uint8_t i;
-
-	labels[0] = MPLS_INVALID_LABEL;
-	if (!dest || !pi || !to) {
-		*num_labels = 0;
-		return;
+	if (safi == SAFI_MPLS_VPN) {
+		/* made here, or made here and sent back by a route reflector (RFC 7611) */
+		if (pi->peer == pi->peer->bgp->peer_self || vpn_path_is_accept_own_admission(pi))
+			return BGP_LABEL_RECEIVED_ANY_HOP;
+		/* the SID of the route says where packets go to, the next hop does not */
+		if (bgp_attr_get_srv6_l3service(pi->attr) || bgp_attr_get_srv6_vpn(pi->attr))
+			return BGP_LABEL_RECEIVED_ANY_HOP;
+		/* the copy of an EVPN route has the label as that route has it, not marked valid */
+		return BGP_PATH_INFO_NUM_LABELS(pi) ? BGP_LABEL_RECEIVED_FOREIGN
+						    : BGP_LABEL_RECEIVED_NONE;
 	}
+	if (bgp_path_forwards_by_evpn(pi))
+		return BGP_LABEL_RECEIVED_VNI;
+	return bgp_path_info_has_valid_label(pi) ? BGP_LABEL_RECEIVED_FOREIGN
+						 : BGP_LABEL_RECEIVED_NONE;
+}
 
-	/*
-	 * A label goes with the next hop of the router that gave it out. The label
-	 * of a path that came without one is a null label, right for any next hop
-	 * but the end of an EVPN tunnel.
-	 */
-	if (bgp_next_hop_is_this_router(attr, to, afi, safi) ||
-	    (!by_evpn && !bgp_path_info_has_valid_label(pi))) {
-		*num_labels = 1;
-		labels[0] = dest->local_label;
+/* The label that this router has bound to pi of dest, into label. */
+static enum bgp_label_bound label_bound(const struct bgp_dest *dest, struct bgp_path_info *pi,
+					safi_t safi, mpls_label_t *label)
+{
+	if (safi == SAFI_MPLS_VPN) {
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND))
+			return BGP_LABEL_BOUND_NONE;
+		*label = bgp_mplsvpn_nh_label_bind_get_label(pi);
 	} else {
-		/* what the label field of a path that forwards by EVPN holds is a VNI */
-		*num_labels = by_evpn ? 0 : BGP_PATH_INFO_NUM_LABELS(pi);
-		for (i = 0; i < *num_labels; i++)
+		*label = dest->local_label;
+	}
+	if (!bgp_is_valid_label(label))
+		return BGP_LABEL_BOUND_AWAITED;
+	return decode_label(label) == MPLS_LABEL_IMPLICIT_NULL ? BGP_LABEL_BOUND_IMPLICIT_NULL
+							       : BGP_LABEL_BOUND_VALUE;
+}
+
+bool bgp_label_is_foreign(const struct bgp_path_info *pi, safi_t safi)
+{
+	return label_received(pi, safi) == BGP_LABEL_RECEIVED_FOREIGN;
+}
+
+enum bgp_label_pair bgp_adv_label(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
+				  afi_t afi, safi_t safi, const struct attr *attr,
+				  mpls_label_t *labels, uint8_t *num_labels)
+{
+	mpls_label_t bound = MPLS_INVALID_LABEL;
+	const enum bgp_label_pair pair =
+		bgp_label_pair_of(bgp_next_hop_is_this_router(attr, to, afi, safi),
+				  label_received(pi, safi), label_bound(dest, pi, safi, &bound));
+
+	*num_labels = 0;
+	if (pair == BGP_LABEL_PAIR_BOUND) {
+		labels[0] = bound;
+		*num_labels = 1;
+	} else if (pair == BGP_LABEL_PAIR_RECEIVED) {
+		*num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
+		for (uint8_t i = 0; i < *num_labels; i++)
 			labels[i] = pi->extra->labels->label[i];
 	}
+	return pair;
 }
 
 static void bgp_send_fec_register_label_msg(struct bgp_dest *dest, bool reg,

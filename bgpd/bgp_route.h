@@ -1044,20 +1044,17 @@ extern struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, saf
 					 const struct prefix *p, const struct prefix_rd *prd);
 extern struct bgp_path_info *bgp_path_info_lock(struct bgp_path_info *path);
 extern struct bgp_path_info *bgp_path_info_unlock(struct bgp_path_info *path);
-extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,
-					  struct peer *to, afi_t afi);
-/*
- * The labels pi of dest goes to `to` with as it is now, at most
- * BGP_MAX_LABELS. attr is what goes with them (NULL: not known yet), with
- * the EVPN labels the outbound policy set. A local label that is not
- * allocated yet is MPLS_INVALID_LABEL in labels[0].
- */
 /*
  * What the module rpki says: an enum rpki_states of the prefix, an enum
  * aspa_states of the AS path in a direction (BGP_ASPA_). 0 without the module.
  */
 extern int bgp_prefix_rpki_state(struct peer *peer, struct attr *attr, const struct prefix *prefix);
 extern int bgp_path_aspa_state(struct peer *peer, struct attr *attr, int direction);
+/*
+ * The labels pi of dest goes to `to` with as it is now, at most BGP_MAX_LABELS,
+ * beside attr, what the outbound policy left. None for a route that is not sent
+ * (subgroup_announce_check()).
+ */
 extern void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
 				afi_t afi, safi_t safi, const struct attr *attr,
 				mpls_label_t *labels, uint8_t *num_labels);

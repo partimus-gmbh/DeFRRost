@@ -96,9 +96,9 @@ static struct bgp_dest *path_in(struct bgp *bgp, safi_t safi, uint16_t number, c
 	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 	bgp_path_info_add(dest, pi);
 	bgp_dest_select(dest, pi);
-	/* the local label a labeled-unicast receiver is sent */
+	/* the label that a network of this router has in labeled unicast */
 	if (safi != SAFI_MPLS_VPN) {
-		encode_label(100, &dest->local_label);
+		encode_label(MPLS_LABEL_IMPLICIT_NULL, &dest->local_label);
 		bgp_set_valid_label(&dest->local_label);
 	}
 	bgp_dest_unlock_node(dest);

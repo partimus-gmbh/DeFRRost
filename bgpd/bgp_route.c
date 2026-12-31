@@ -656,47 +656,8 @@ struct bgp_path_info *bgp_path_info_unlock(struct bgp_path_info *path)
 	return path;
 }
 
-bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi, struct peer *to,
-				   afi_t afi)
-{
-	if (pi->peer->sort == BGP_PEER_IBGP && to->sort == BGP_PEER_IBGP &&
-	    !CHECK_FLAG(to->af_flags[afi][SAFI_MPLS_VPN],
-			PEER_FLAG_FORCE_NEXTHOP_SELF))
-		/* IBGP RR with no nexthop self force configured */
-		return false;
-
-	if (to->sort == BGP_PEER_IBGP &&
-	    !CHECK_FLAG(to->af_flags[afi][SAFI_MPLS_VPN],
-			PEER_FLAG_NEXTHOP_SELF))
-		/* IBGP RR with no nexthop self configured */
-		return false;
-
-	if (CHECK_FLAG(to->af_flags[afi][SAFI_MPLS_VPN],
-		       PEER_FLAG_NEXTHOP_UNCHANGED))
-		/* IBGP or EBGP with nexthop attribute unchanged */
-		return false;
-
-	return true;
-}
-
 /*
- * pi of an MPLS VPN table goes to `to` with the local label of its next hop
- * label binding (l3vpn-multi-domain-switching), not with its received one.
- */
-static bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_t afi,
-					safi_t safi)
-{
-	return safi == SAFI_MPLS_VPN && pi &&
-	       CHECK_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND) &&
-	       pi->mplsvpn.bmnc.nh_label_bind_cache && to && pi->peer && pi->peer != to &&
-	       pi->sub_type != BGP_ROUTE_IMPORTED && pi->sub_type != BGP_ROUTE_STATIC &&
-	       bgp_mplsvpn_path_uses_valid_mpls_label(pi) &&
-	       bgp_path_info_nexthop_changed(pi, to, afi);
-}
-
-/*
- * The labels pi of dest goes to `to` with, beside the attributes attr (NULL
- * where they are not made yet). They are decided once for an update, where it
+ * The labels pi of dest goes to `to` with, beside the attributes attr. They are decided once for an update, where it
  * is queued (bgp_adj_out_set_subgroup()): the UPDATE carries the queued labels
  * and the Adj-RIB-Out records them, neither asks the path again. Besides, the
  * filter refuses a path whose local label is not there yet
@@ -714,23 +675,15 @@ void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct
 {
 	uint8_t i;
 
-	if (safi == SAFI_LABELED_UNICAST) {
+	if (safi == SAFI_LABELED_UNICAST || safi == SAFI_MPLS_VPN) {
 		bgp_adv_label(dest, pi, to, afi, safi, attr, labels, num_labels);
-		return;
-	}
-	/* a policy that kept the next hop or named another keeps the label */
-	if (!(attr && CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED)) &&
-	    bgp_path_adv_nh_bound_label(pi, to, afi, safi)) {
-		labels[0] = bgp_mplsvpn_nh_label_bind_get_label(pi);
-		*num_labels = 1;
 		return;
 	}
 	*num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
 	for (i = 0; i < *num_labels; i++)
 		labels[i] = pi->extra->labels->label[i];
 	/* the EVPN labels the route-map towards `to` set replace them */
-	if (attr)
-		bgp_attr_evpn_labels_apply(attr, labels, num_labels);
+	bgp_attr_evpn_labels_apply(attr, labels, num_labels);
 }
 
 /* This function sets flag BGP_NODE_SELECT_DEFER based on condition */
@@ -2656,37 +2609,48 @@ bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi)
 }
 
 /*
- * The end of the announcement of a labeled route: the next hop is the one that
- * goes out, so it says which label is due. Without that label the route waits.
+ * The end of the announcement of a labeled unicast or VPN route: the next hop is
+ * the one that goes out, so it says which label is due. Without that label the
+ * route is not sent.
  */
 static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 					  struct update_subgroup *subgrp, const struct prefix *p,
-					  struct attr *attr)
+					  struct attr *attr, enum bgp_label_pair *pair)
 {
 	struct peer *peer = SUBGRP_PEER(subgrp);
 	const afi_t afi = SUBGRP_AFI(subgrp);
+	const safi_t safi = SUBGRP_SAFI(subgrp);
 	mpls_label_t labels[BGP_MAX_LABELS] = {};
 	char pfxprint[PREFIX2STR_BUFFER];
 	uint8_t num_labels = 0;
 
-	/*
-	 * A neighbor may send to either address. The link-local one of this
-	 * router does not go beside the next hop of another one, whose label
-	 * the route has.
-	 */
-	if (bgp_path_info_has_valid_label(pi) &&
-	    attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL &&
-	    IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_local) &&
-	    !bgp_next_hop_is_this_router(attr, peer, afi, SAFI_LABELED_UNICAST))
-		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+	if (bgp_label_is_foreign(pi, safi)) {
+		/*
+		 * The label is one for the whole group, whose neighbors may be on
+		 * several links. So the next hop that a VPN route has kept up to
+		 * here stays for all of them.
+		 */
+		if (safi == SAFI_MPLS_VPN)
+			SET_FLAG(attr->rmap_change_flags, BATTR_RMAP_NEXTHOP_UNCHANGED);
+		/*
+		 * A neighbor may send to either address. The link-local one of
+		 * this router does not go beside the next hop of another one,
+		 * whose label the route has.
+		 */
+		if ((attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL ||
+		     attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV6_GLOBAL_AND_LL) &&
+		    IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_local) &&
+		    !bgp_next_hop_is_this_router(attr, peer, afi, safi))
+			attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+	}
 
-	bgp_path_adv_labels(dest, pi, peer, afi, SAFI_LABELED_UNICAST, attr, labels, &num_labels);
-	if (num_labels && bgp_is_valid_label(&labels[0]))
+	*pair = bgp_adv_label(dest, pi, peer, afi, safi, attr, labels, &num_labels);
+	if (!bgp_label_pair_word(*pair))
 		return true;
 
 	if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
-		zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - no label",
-			   subgrp->update_group->id, subgrp->id, p);
+		zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - %s",
+			   subgrp->update_group->id, subgrp->id, p, bgp_label_pair_word(*pair));
 	prefix2str(p, pfxprint, sizeof(pfxprint));
 	frrtrace(3, frr_bgp, upd_prefix_filtered_no_label, subgrp->update_group->id, subgrp->id,
 		 pfxprint);
@@ -2727,9 +2691,10 @@ static void trace_route_refused(const struct peer *peer, const struct prefix *p,
 	}
 }
 
-bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
-			     struct update_subgroup *subgrp, const struct prefix *p,
-			     struct attr *attr)
+/* pair: the word of it says why, where the label is what keeps the route here */
+static bool subgroup_announce_ask(struct bgp_dest *dest, struct bgp_path_info *pi,
+				  struct update_subgroup *subgrp, const struct prefix *p,
+				  struct attr *attr, enum bgp_label_pair *pair)
 {
 	struct bgp_filter *filter;
 	struct peer *from;
@@ -2748,8 +2713,6 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	bool global_and_ll = false;
 	const struct policy_chain *amap;
 	bool in_amap = false;
-	uint8_t num_labels;
-	mpls_label_t labels[BGP_MAX_LABELS] = { MPLS_INVALID_LABEL };
 
 	if (DISABLE_BGP_ANNOUNCE)
 		return false;
@@ -2839,26 +2802,6 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	if (safi == SAFI_MPLS_VPN && BGP_PATH_INFO_NUM_LABELS(pi) &&
 	    pi->extra->labels->label[0] == BGP_PREVENT_VRF_2_VRF_LEAK)
 		return false;
-
-	if (safi != SAFI_LABELED_UNICAST && bgp_path_adv_nh_bound_label(pi, peer, afi, safi)) {
-		/* Redistributed mpls vpn route between distinct
-		 * peers from 'pi->peer' to 'to',
-		 * and an mpls label is used in this path,
-		 * and there is a nh label bind entry,
-		 * then get appropriate mpls local label
-		 * and check its validity
-		 * (the labels of bgp_path_adv_labels())
-		 */
-		bgp_path_adv_labels(dest, pi, peer, afi, safi, NULL, labels, &num_labels);
-		if (!bgp_is_valid_label(&labels[0])) {
-			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
-				zlog_debug("u%" PRIu64 ":s%" PRIu64
-					   " %pFX is filtered - no valid label",
-					   subgrp->update_group->id, subgrp->id,
-					   p);
-			return false;
-		}
-	}
 
 	/* Do not send back route to sender. */
 	if (!bgp_peer_told_back(peer, afi, safi) && from == SUBGRP_PFIRST(subgrp)->peer)
@@ -3722,10 +3665,19 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	if (bgp->maxmed_active)
 		bgp_attr_set_med(attr, bgp->maxmed_value);
 
-	if (safi == SAFI_LABELED_UNICAST)
-		return subgroup_announce_label_check(dest, pi, subgrp, p, attr);
+	if (safi == SAFI_LABELED_UNICAST || safi == SAFI_MPLS_VPN)
+		return subgroup_announce_label_check(dest, pi, subgrp, p, attr, pair);
 
 	return true;
+}
+
+bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
+			     struct update_subgroup *subgrp, const struct prefix *p,
+			     struct attr *attr)
+{
+	enum bgp_label_pair pair = BGP_LABEL_PAIR_RECEIVED;
+
+	return subgroup_announce_ask(dest, pi, subgrp, p, attr, &pair);
 }
 
 void bgp_route_select_timer_expire(struct event *event)
@@ -13006,8 +12958,9 @@ static void flap_route_vty_out(struct vty *vty, const struct prefix *p,
 	}
 }
 
-static void route_vty_out_advertised_to(struct vty *vty, struct peer *peer,
-					int *first, const char *header,
+/* reason: why the neighbor does not get the route, NULL for one that does */
+static void route_vty_out_advertised_to(struct vty *vty, struct peer *peer, int *first,
+					const char *header, const char *reason,
 					json_object *json_adv_to)
 {
 	json_object *json_peer = NULL;
@@ -13028,6 +12981,8 @@ static void route_vty_out_advertised_to(struct vty *vty, struct peer *peer,
 		/* Add peerGroup information when the peer belongs to a group */
 		if (peer_group_name(peer))
 			json_object_string_add(json_peer, "peerGroup", peer_group_name(peer));
+		if (reason)
+			json_object_string_add(json_peer, "reason", reason);
 
 		if (peer->conf_if)
 			json_object_object_add(json_adv_to, peer->conf_if,
@@ -13055,7 +13010,84 @@ static void route_vty_out_advertised_to(struct vty *vty, struct peer *peer,
 			else
 				vty_out(vty, " %pSU", &peer->connection->su);
 		}
+		if (reason)
+			vty_out(vty, " (%s)", reason);
 	}
+}
+
+/*
+ * The word for why peer does not get pi, where its label is why. NULL for any
+ * other reason and for a path that is sent.
+ */
+static const char *route_label_keeps_from(struct peer *peer, struct bgp_path_info *pi)
+{
+	struct bgp_dest *dest = pi->net;
+	const struct bgp_table *table = bgp_dest_table(dest);
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	enum bgp_label_pair pair = BGP_LABEL_PAIR_RECEIVED;
+	struct update_subgroup *subgrp;
+	struct attr attr = {};
+	safi_t safi = table->safi;
+
+	if (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST) {
+		/* a neighbor in labeled unicast gets the routes of one of the two RIBs */
+		if (bgp_lu_out_owner(peer->bgp, table->afi, p) != safi)
+			return NULL;
+		safi = SAFI_LABELED_UNICAST;
+	} else if (safi != SAFI_MPLS_VPN) {
+		return NULL;
+	}
+	subgrp = peer_subgroup(peer, table->afi, safi);
+	if (!subgrp ||
+	    bgp_adj_out_lookup(peer, dest,
+			       bgp_addpath_id_for_peer(peer, table->afi, safi, &pi->tx_addpath)))
+		return NULL;
+	/* the answer of the last announcement, asked again */
+	subgroup_announce_ask(dest, pi, subgrp, p, &attr, &pair);
+	bgp_attr_flush(&attr);
+	return bgp_label_pair_word(pair);
+}
+
+/*
+ * The neighbors that do not get pi since next hop and label are no pair. None for
+ * a path that is made for a show: it is not among those of its destination.
+ */
+static void route_vty_out_not_advertised_to(struct vty *vty, struct bgp *bgp,
+					    struct bgp_path_info *pi, const char *header,
+					    json_object *json, bool incremental_print)
+{
+	const struct bgp_path_info *stored;
+	json_object *json_not = NULL;
+	struct listnode *node;
+	const char *reason;
+	struct peer *peer;
+	int first = 1;
+
+	if (!pi || !pi->net)
+		return;
+	for (stored = bgp_dest_get_bgp_path_info(pi->net); stored != pi; stored = stored->next)
+		if (!stored)
+			return;
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		reason = route_label_keeps_from(peer, pi);
+		if (!reason)
+			continue;
+		if (json && !json_not)
+			json_not = json_object_new_object();
+		route_vty_out_advertised_to(vty, peer, &first, header, reason, json_not);
+	}
+	if (!json_not) {
+		if (!first)
+			vty_out(vty, "\n");
+		return;
+	}
+	if (incremental_print) {
+		vty_out(vty, "\"notAdvertisedTo\": ");
+		vty_json(vty, json_not);
+		vty_out(vty, ",");
+		return;
+	}
+	json_object_object_add(json, "notAdvertisedTo", json_not);
 }
 
 static void route_vty_out_tx_ids(struct vty *vty,
@@ -14291,9 +14323,9 @@ skip_nexthop:
 				if (json_path && !json_adv_to)
 					json_adv_to = json_object_new_object();
 
-				route_vty_out_advertised_to(
-					vty, peer, &first,
-					"      Advertised to:", json_adv_to);
+				route_vty_out_advertised_to(vty, peer, &first,
+							    "      Advertised to:", NULL,
+							    json_adv_to);
 			}
 		}
 
@@ -14307,6 +14339,8 @@ skip_nexthop:
 				vty_out(vty, "\n");
 			}
 		}
+		route_vty_out_not_advertised_to(vty, bgp, path,
+						"      Not advertised to:", json_path, false);
 	}
 
 	if (safi == SAFI_UNREACH && path->extra && path->extra->unreach) {
@@ -15406,6 +15440,7 @@ void route_vty_out_detail_header(struct vty *vty, struct bgp *bgp,
 	int no_peer = 0;
 	int first = 1;
 	int has_valid_label = 0;
+	struct bgp_path_info *best_path = NULL;
 	struct bgp_attr_srv6_service *srv6_l3service;
 	mpls_label_t label = 0;
 	json_object *json_adv_to = NULL;
@@ -15528,6 +15563,7 @@ void route_vty_out_detail_header(struct vty *vty, struct bgp *bgp,
 		count++;
 		if (bgp_path_is_selected(pi)) {
 			best = count;
+			best_path = pi;
 			if (bgp_path_suppressed(pi))
 				suppress = 1;
 
@@ -15630,7 +15666,7 @@ void route_vty_out_detail_header(struct vty *vty, struct bgp *bgp,
 					json_adv_to = json_object_new_object();
 
 				route_vty_out_advertised_to(vty, peer, &first,
-							    "  Advertised to peers:\n ",
+							    "  Advertised to peers:\n ", NULL,
 							    json_adv_to);
 			}
 		}
@@ -15654,6 +15690,9 @@ void route_vty_out_detail_header(struct vty *vty, struct bgp *bgp,
 			}
 			vty_out(vty, "\n");
 		}
+		route_vty_out_not_advertised_to(vty, bgp, best_path,
+						"  Not advertised to peers:\n ", json,
+						incremental_print);
 
 		if (json) {
 			if (incremental_print) {

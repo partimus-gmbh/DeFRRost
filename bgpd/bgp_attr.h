@@ -383,11 +383,6 @@ struct attr {
 #define BATTR_RMAP_VPNV4_NHOP_CHANGED (1 << 9)
 #define BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED (1 << 10)
 #define BATTR_RMAP_L3VPN_ACCEPT_GRETAP	      (1 << 11)
-/*
- * A policy kept the next hop of a VPN route or named another one: the label is
- * the one the route came with, not that of a binding (bgp_path_adv_labels()).
- */
-#define BATTR_RMAP_LABEL_RECEIVED (1 << 12)
 
 /* Router Reflector related structure. */
 struct cluster_list {
