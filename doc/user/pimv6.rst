@@ -172,7 +172,9 @@ PIMv6 Router
 .. clicmd:: ipv6 pim override-interval (0-65535)
 
    Modify the PIM LAN prune delay override interval in milliseconds on this
-   interface (defaults to 2500).
+   interface (defaults to 2500). The routers of a LAN say it to each other in
+   their Hello messages, and all of them use the largest one: it is the time
+   that a router has to answer the Prune of another one.
 
 .. clicmd:: keep-alive-timer (1-65535)
    :daemon: pimv6
