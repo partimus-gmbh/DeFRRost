@@ -149,6 +149,22 @@ prelude() {
 		local why
 		why=$(is_ours "$1") || refuse "refusing to touch VM $1: $why"
 	}
+	# What VM $1 has to get as scsi1, the build cache disk ($2 GB when it
+	# is new), if $3 is what it has: nothing when that can stay. With
+	# discard the storage gets back what the guest trims. The volume of a
+	# disk stays, a disk that names its discard is as somebody wants it.
+	cache_disk() {
+		local id=$1 size=$2 cur=$3
+		if [ -z "$cur" ]; then
+			echo "$STORAGE:$size,iothread=1,discard=on,serial=topotest-cache"
+			return 0
+		fi
+		[[ ,$cur, == *,serial=topotest-cache,* ]] ||
+			refuse "VM $id has a scsi1 that is no build cache"
+		[[ ${cur%%,*} =~ ^$STORAGE:vm-$id-disk-[0-9]+$ ]] ||
+			refuse "VM $id: the volume of its scsi1 is not its own"
+		[[ ,$cur, == *,discard=* ]] || echo "$cur,discard=on"
+	}
 	# The role of VM $1: its one frr-topotest-role-* tag, else none
 	vm_role() {
 		local r
@@ -573,7 +589,7 @@ create)
 		--serial0 socket --vga std --agent enabled=1 \
 		--scsihw virtio-scsi-single \
 		--scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" \
-		--scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" \
+		--scsi1 \"\$(cache_disk \$id $PVE_CACHE_GB '')\" \
 		--ide2 none,media=cdrom --boot order=scsi0 --onboot 0 < /dev/null > /dev/null
 	require_ours \$id
 	echo \"pve: created VM \$id $name\"
@@ -651,11 +667,11 @@ run)
 		require_reserved $id $JOB runner
 		qm set $id --tags \"\$TAG;frr-topotest-role-runner;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
 	fi
-	if ! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: .*serial=topotest-cache'; then
-		! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: ' || refuse 'VM $id has a scsi1 that is no build cache'
-		echo 'pve: VM $id gets a build cache disk' >&2
+	disk=\$(cache_disk $id $PVE_CACHE_GB \"\$(printf '%s\n' \"\$cfg\" | sed -n 's/^scsi1: //p')\")
+	if [ -n \"\$disk\" ]; then
+		echo 'pve: VM $id gets a build cache disk with discard' >&2
 		require_reserved $id $JOB runner
-		qm set $id --scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" < /dev/null > /dev/null
+		qm set $id --scsi1 \"\$disk\" < /dev/null > /dev/null
 	fi
 	require_reserved $id $JOB runner
 	path=\$(iso_path $id)

@@ -249,6 +249,9 @@ for development. A VM has two disks and no network:
   (`/tmp/topotests`) are on it too, in `.topotest-rundir`: `pve.sh`
   names the directory in the job, `docker/inner/entrypoint.sh` empties
   it and binds it. The logs of the last job stay until the next one.
+  The disk has `discard=on` (`run` adds it to a disk that says nothing
+  about discard, the volume stays): the entrypoint trims it after it
+  removed the old logs, so their space goes back to the storage.
 - the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
   and a zstd tar of the tracked files of the tree as they are in the
   working directory (uncommitted changes included), the file list and
