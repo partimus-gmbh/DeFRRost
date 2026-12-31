@@ -60,6 +60,8 @@ bgpd/bgp_dpath_show.c
 bgpd/bgp_dpath_show.h
 bgpd/bgp_dpath_wire.c
 bgpd/bgp_dpath_wire.h
+bgpd/bgp_dual_as.c
+bgpd/bgp_dual_as.h
 bgpd/bgp_evpn_attach.c
 bgpd/bgp_evpn_attach.h
 bgpd/bgp_evpn_attach_decide.c
@@ -489,6 +491,7 @@ tests/bgpd/test_bgp_dpath_show.c
 tests/bgpd/test_bgp_dpath_update.c
 tests/bgpd/test_bgp_dpath_walk.c
 tests/bgpd/test_bgp_dpath_wire.c
+tests/bgpd/test_bgp_dual_as.c
 tests/bgpd/test_bgp_eor_refresh.c
 tests/bgpd/test_bgp_eor_refresh.h
 tests/bgpd/test_bgp_evpn_attach.c
