@@ -1296,7 +1296,7 @@ static void af_in_not_negotiated_case(bool held)
  * allowas-in in IPv4 unicast toward a peer without refresh whose session
  * negotiated IPv4 labeled unicast but not IPv4 unicast: one Cease, as for
  * a negotiated family. bgp_update() takes the labeled routes under the
- * allowas-in of unicast (bgp_peer_in_negotiated()).
+ * allowas-in of unicast (BGP_CFG_RX_PATH).
  */
 static void af_in_labeled_case(void)
 {
@@ -1304,6 +1304,8 @@ static void af_in_labeled_case(void)
 
 	case_start("allowas-in of unicast toward a session of labeled unicast only");
 	kept = session_up(peer_a, 0);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 1;
 	peer_a->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
 	peer_a->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
 	peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, &three, NULL);
@@ -1313,8 +1315,41 @@ static void af_in_labeled_case(void)
 	probe_set_running(false);
 	session_down(peer_a, &kept);
 	peer_allowas_in_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 1;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 0;
 	kept_to(peer_a, &kept.kept);
 	case_end("an inbound change of unicast reaches a session of labeled unicast");
+}
+
+/*
+ * The weight of the dormant IPv4 unicast of such a peer: labeled unicast has a
+ * weight of its own. No reset, nothing asked, held or not.
+ */
+static void af_weight_labeled_case(bool held)
+{
+	struct kept_session kept;
+
+	case_start("weight of a dormant unicast toward a session of labeled unicast only");
+	kept = session_up(peer_a, 0);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	peer_a->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	if (held)
+		bgp_session_hold();
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 5);
+	if (held)
+		bgp_session_release();
+	nothing_due("after it");
+	probe_due("after it", "the number of acts", seen.acts, 0);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 1;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 0;
+	kept_to(peer_a, &kept.kept);
+	case_end(held ? "a held weight of a dormant unicast leaves labeled unicast alone"
+		      : "a weight of a dormant unicast leaves labeled unicast alone");
 }
 
 /*
@@ -2388,6 +2423,8 @@ int main(void)
 	af_in_not_negotiated_case(false);
 	af_in_not_negotiated_case(true);
 	af_in_labeled_case();
+	af_weight_labeled_case(false);
+	af_weight_labeled_case(true);
 	af_store_labeled_case();
 	af_paths_limit_case(true);
 	af_paths_limit_case(false);

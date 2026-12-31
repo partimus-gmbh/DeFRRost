@@ -316,6 +316,55 @@ static void upa_announce_case(void)
 }
 
 /*
+ * The drop bit of a UPA route counts where the neighbor has upa in the family that
+ * the route came in. The RIB is that of unicast for labeled unicast as well.
+ */
+static void upa_family_case(void)
+{
+	static const struct {
+		const char *what;
+		bool labeled, upa_unicast, upa_labeled, drops;
+	} rows[] = {
+		{ "unicast without upa", false, false, false, false },
+		{ "unicast with upa", false, true, false, true },
+		{ "unicast, and upa in the disabled labeled unicast", false, false, true, false },
+		{ "labeled unicast without upa", true, false, false, false },
+		{ "labeled unicast with upa", true, false, true, true },
+		{ "labeled unicast, and upa in the disabled unicast", true, true, false, false },
+	};
+	struct ecommunity_val eval;
+	struct ecommunity *ecom;
+	struct in_addr router_id;
+	struct attr attr = {};
+	struct peer peer = {};
+	struct prefix p;
+	unsigned int i;
+	uint32_t flags;
+	afi_t afi;
+
+	assert(str2prefix("10.40.1.0/24", &p));
+	assert(inet_pton(AF_INET, "192.0.2.5", &router_id) == 1);
+	bgp_upa_extcom_new(router_id, BGP_UPA_FLAG_DROP, &eval);
+	ecom = ecommunity_new();
+	ecommunity_add_val(ecom, &eval, true, false);
+	bgp_attr_set_ecommunity(&attr, ecom);
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		for (i = 0; i < array_size(rows); i++) {
+			peer.afc[afi][SAFI_UNICAST] = !rows[i].labeled;
+			peer.afc[afi][SAFI_LABELED_UNICAST] = rows[i].labeled;
+			peer.af_flags[afi][SAFI_UNICAST] = rows[i].upa_unicast ? PEER_FLAG_UPA : 0;
+			peer.af_flags[afi][SAFI_LABELED_UNICAST] = rows[i].upa_labeled
+									   ? PEER_FLAG_UPA
+									   : 0;
+			flags = bgp_upa_received_flags(&peer, afi, SAFI_UNICAST, &p, &attr);
+			due(rows[i].what, CHECK_FLAG(flags, BGP_PATH_UPA_DROP) != 0, rows[i].drops);
+		}
+	bgp_attr_flush(&attr);
+	bgp_attr_extra_discard(&attr);
+	check("the drop bit counts by the family that the route came in");
+}
+
+/*
  * The flags of a MAC/IP route are a part of the attribute of their own: the copy in a
  * tenant has them and not the communities that said them.
  */
@@ -363,6 +412,7 @@ int main(void)
 	exclude_undefined_list_case();
 	suppress_map_case();
 	upa_announce_case();
+	upa_family_case();
 	evpn_flags_case();
 
 	printf("failures: %d\n", failed);

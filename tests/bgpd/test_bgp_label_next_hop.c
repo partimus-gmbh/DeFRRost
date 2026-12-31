@@ -521,6 +521,8 @@ static struct seen run(const struct test_case *c)
 	assert(str2prefix(hops[c->hop].v4 ? "192.0.2.0/24" : "2001:db8::/64", &link));
 	link_dest = bgp_node_get(bgp.connected_table[family2afi(link.family)], &link);
 	neighbor(&from, &bgp, c->from != FROM_EBGP, 65020, "sender");
+	/* the family that the route came in, its settings count there */
+	from.afc[c->afi][c->safi] = c->from != FROM_SELF;
 	if (c->from == FROM_IBGP)
 		SET_FLAG(from.af_flags[c->afi][c->safi], PEER_FLAG_REFLECTOR_CLIENT);
 	if (c->from == FROM_SELF) {
