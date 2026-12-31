@@ -90,6 +90,7 @@ int pim_msg_send(int fd, pim_addr src, pim_addr dst, uint8_t *pim_msg, int pim_m
 		 struct interface *ifp)
 {
 	assert(ifp == down_ifp);
+	assert(!pim_addr_cmp(dst, qpim_all_pim_routers_addr));
 	assert(pim_msg_size > 0 && (size_t)pim_msg_size <= sizeof(sent_msg));
 	memcpy(sent_msg, pim_msg, pim_msg_size);
 	sent_size = pim_msg_size;
@@ -172,7 +173,7 @@ static int run_case(const struct tcase *tc)
 		/* The State Refresh header is the last 4 bytes */
 		hdr = (struct pim_staterefresh_header *)(sent_msg + sent_size - sizeof(*hdr));
 		printf("    sent %d, P %u, TTL %u\n", sent_count, hdr->p, hdr->ttl);
-		if (!tc->sent || hdr->p != tc->p)
+		if (!tc->sent || sent_count != 1 || hdr->p != tc->p)
 			rc = EXIT_MISMATCH;
 		if (tc->path == RECV && hdr->ttl != tc->ttl - 1)
 			rc = EXIT_MISMATCH;
@@ -189,7 +190,7 @@ static struct interface *test_if(const char *name, ifindex_t ifindex, const char
 {
 	struct interface *ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
 	struct pim_interface *pim_ifp = XCALLOC(MTYPE_TMP, sizeof(*pim_ifp));
-	struct pim_neighbor *neigh = XCALLOC(MTYPE_TMP, sizeof(*neigh));
+	struct pim_neighbor *neighs = XCALLOC(MTYPE_TMP, 2 * sizeof(*neighs));
 
 	if_set_index(ifp, ifindex);
 	pim_ifp->pim = &test_pim;
@@ -198,8 +199,8 @@ static struct interface *test_if(const char *name, ifindex_t ifindex, const char
 	pim_ifp->mroute_vif_index = ifindex;
 	inet_pton(AF_INET, addr, &pim_ifp->primary_address);
 	pim_ifp->pim_neighbor_list = list_new();
-	inet_pton(AF_INET, addr, &neigh->source_addr);
-	listnode_add(pim_ifp->pim_neighbor_list, neigh);
+	listnode_add(pim_ifp->pim_neighbor_list, &neighs[0]);
+	listnode_add(pim_ifp->pim_neighbor_list, &neighs[1]);
 	ifp->info = pim_ifp;
 	return ifp;
 }

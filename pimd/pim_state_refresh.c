@@ -153,8 +153,6 @@ void pim_staterefresh_send(struct pim_upstream *up, uint8_t ttl, bool prune_now)
 	const struct interface *iif = up->rpf.source_nexthop.interface;
 	struct pim_ifchannel *ch, *throwaway;
 	struct pim_interface *pim_ifp;
-	struct pim_neighbor *neigh;
-	struct listnode *node;
 	struct interface *ifp;
 	uint8_t pim_msg[1000];
 	int pim_msg_size;
@@ -166,7 +164,7 @@ void pim_staterefresh_send(struct pim_upstream *up, uint8_t ttl, bool prune_now)
 		pim_ifp = ifp->info;
 
 		if (!pim_ifp || !pim_ifp->pim_enable || ifp == iif ||
-		    !HAVE_DENSE_MODE(pim_ifp->pim_mode) ||
+		    !HAVE_DENSE_MODE(pim_ifp->pim_mode) || !listcount(pim_ifp->pim_neighbor_list) ||
 		    pim_is_group_filtered(pim_ifp, &up->sg.grp, &up->sg.src))
 			continue;
 
@@ -185,13 +183,10 @@ void pim_staterefresh_send(struct pim_upstream *up, uint8_t ttl, bool prune_now)
 						   prune_now, 1, 0,
 						   pim_ifp->pim->staterefresh_time);
 
-		for (ALL_LIST_ELEMENTS_RO(pim_ifp->pim_neighbor_list, node, neigh)) {
-			if (pim_msg_send(pim_ifp->pim_sock_fd, pim_ifp->primary_address,
-					 neigh->source_addr, pim_msg, pim_msg_size, ifp)) {
-				zlog_warn("%s: could not send PIM message on interface %s",
-					  __func__, ifp->name);
-			}
-		}
+		if (pim_msg_send(pim_ifp->pim_sock_fd, pim_ifp->primary_address,
+				 qpim_all_pim_routers_addr, pim_msg, pim_msg_size, ifp))
+			zlog_warn("%s: could not send PIM message on interface %s", __func__,
+				  ifp->name);
 	}
 }
 
