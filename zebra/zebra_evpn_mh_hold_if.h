@@ -99,6 +99,11 @@ extern void zebra_evpn_es_hold_pass(const struct zevpn_dp_view *view, int64_t no
  * verdict on the uplinks, the delay, the word of bgpd.
  */
 extern void zebra_evpn_mh_hold_look(void);
+/*
+ * bgpd that is connected has heard its neighbors, or has none, and what it said of them is done.
+ * So the other nodes of the segments are known.
+ */
+extern bool zebra_evpn_mh_first_routes_in(void);
 extern void zebra_evpn_mh_hold_init(void);
 extern void zebra_evpn_mh_hold_fini(void);
 

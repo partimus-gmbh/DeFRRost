@@ -2192,12 +2192,19 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	*esp = NULL;
 }
 
+/* One node serves the whole port, as far as the others have said */
+static bool zebra_evpn_es_whole(const struct zebra_evpn_es *es)
+{
+	return zebra_evpn_es_whole_here(es) && es->signal.there != ZEVPN_SIGNAL_THERE_SHARED;
+}
+
 /* What bgpd hears of the port. */
 static enum zapi_evpn_es_link zebra_evpn_es_link(const struct zebra_evpn_es *es)
 {
 	return zevpn_hold_caps(&es->hold.wish,
 			       zevpn_rise_says(&es->rise,
-					       CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES), false));
+					       CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
+					       zebra_evpn_es_whole(es)));
 }
 
 /* Inform BGP about local ES addition */
@@ -2576,22 +2583,31 @@ static bool zebra_evpn_es_port_up(struct zebra_evpn_es *es, struct zebra_if *zif
 {
 	struct zevpn_rise_facts facts = {
 		.link = up && zebra_evpn_es_port_link(zif),
+		.whole = zebra_evpn_es_whole(es),
 		.other = zebra_evpn_es_other_serves(es),
+		.announced = CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES),
 		.held = zebra_evpn_es_hold_ends_up(es),
 	};
+	const bool waits = facts.whole || (es->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&
+					   !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS));
 	const int64_t now = monotime_ns() / 1000000;
 	int64_t look_at;
+
+	/* bgpd is new, or the first routes are not in: another node can be there */
+	if (facts.whole && !zebra_evpn_mh_first_routes_in())
+		facts.other = true;
 
 	es->hold.rise_held = facts.held;
 	zebra_evpn_es_hold_look(es, zif);
 	/* a port that counts as up is not asked for LACP */
-	if (facts.link && !facts.held && !es->rise.up && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&
-	    !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS)) {
+	if (facts.link && !facts.held && !es->rise.up && waits) {
 		const struct zebra_if_lacp lacp = zebra_if_bond_lacp(zif);
 
 		facts.waits = lacp.speaks;
 		facts.host_takes = lacp.host_takes;
-		facts.unknown = lacp.unknown;
+		facts.hear_each_other = lacp.hear_each_other;
+		facts.unknown = lacp.unknown ||
+				(facts.whole && lacp.hear_unread && !lacp.hear_each_other);
 	}
 	up = zevpn_rise_step(&es->rise, &facts, now, &look_at);
 	event_cancel(&es->t_rise);
@@ -3297,8 +3313,11 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 
 	up = zebra_evpn_es_port_up(es, zif, up);
 	if (old_up == up) {
-		if (waited != !!es->rise.since)
+		if (waited != !!es->rise.since) {
 			zebra_evpn_mh_leave_bell();
+			/* the sign goes by the link of a port that waits too */
+			zebra_evpn_es_signal_bell(es);
+		}
 		zebra_evpn_es_link_say(es);
 		return;
 	}
@@ -3491,7 +3510,10 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 	if (ignored)
 		vty_out(vty, " LACP bypass: ignored, the segment is not all-active\n");
 	if (es->t_rise)
-		vty_out(vty, " Port: has a link, the host does not take frames by LACP yet\n");
+		vty_out(vty, " Port: has a link, %s\n",
+			zebra_evpn_es_whole(es)
+				? "this node and the host do not hear each other by LACP yet"
+				: "the host does not take frames by LACP yet");
 	if (!closed)
 		return;
 	switch (es->entry) {

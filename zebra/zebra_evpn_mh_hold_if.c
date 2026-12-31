@@ -434,6 +434,14 @@ static bool node_word(enum zapi_evpn_first_routes *word)
 	return true;
 }
 
+bool zebra_evpn_mh_first_routes_in(void)
+{
+	enum zapi_evpn_first_routes word;
+
+	return node_word(&word) && word != ZAPI_EVPN_FIRST_ROUTES_AWAITED &&
+	       zebra_rib_queue_evpn_empty();
+}
+
 static void load_begins(struct vty *vty)
 {
 	mhh.loads++;

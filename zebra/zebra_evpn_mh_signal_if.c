@@ -82,6 +82,12 @@ static bool signal_held_beside(const struct zebra_evpn_es *es)
 	return true;
 }
 
+/* The port has a link, also while it waits for the host in LACP and does not count as up */
+static bool signal_link(const struct zebra_evpn_es *es)
+{
+	return CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP) || es->rise.since;
+}
+
 /*
  * A hold keeps a link of the port down that comes up when it ends: one that had a carrier, or one
  * that an earlier zebra held.
@@ -135,7 +141,7 @@ static bool signal_judged(struct zebra_evpn_es *es)
  * before the first one that it speaks LACP, and that this is not known: the links do not move
  * for a question that got no answer.
  */
-static bool signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
+static bool signal_step(struct zebra_evpn_es *es, int64_t now)
 {
 	struct zebra_evpn_es_signal *s = &es->signal;
 	const struct zevpn_signal_wish was = s->wish;
@@ -144,7 +150,7 @@ static bool signal_step(struct zebra_evpn_es *es, bool link, int64_t now)
 		.there = s->there,
 		.any_open = es->df_forwarding,
 		.silent_down = es->hold.method == ZEVPN_HOLD_ADMIN_DOWN,
-		.link = link,
+		.link = signal_link(es),
 		.had_link = signal_had_link(es->zif),
 	};
 	bool answered = true;
@@ -194,7 +200,7 @@ bool zebra_evpn_es_signal_look(struct zebra_evpn_es *es)
 
 	/* at its end zebra leaves the links as they are */
 	if (signal_judged(es)) {
-		const bool answered = signal_step(es, link, now);
+		const bool answered = signal_step(es, now);
 
 		look_at = s->wish.look_at;
 		if (!answered && (!look_at || look_at > now + ZEVPN_RISE_ASK))
@@ -304,7 +310,7 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 	if (!s->whole_here)
 		return;
 	/* asked now: that a host begins or ends to speak is no event. On no link nobody can */
-	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP))
+	if (signal_link(es))
 		lacp = zebra_if_bond_lacp(es->zif);
 	hears = zevpn_signal_hears(lacp.partner_said, lacp.partner_unread);
 	if (s->wish.down)
@@ -334,7 +340,7 @@ void zebra_evpn_es_signal_show(struct vty *vty, const struct zebra_evpn_es *es, 
 			s->wish.out_of_sync
 				? ", a host without LACP does not get the signal and can send here"
 				: "");
-	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP))
+	if (!signal_link(es))
 		vty_out(vty, " This node %s without a link now\n",
 			CHECK_FLAG(es->flags, ZEBRA_EVPNES_SERVES) ? "stays announced"
 								   : "is not announced");

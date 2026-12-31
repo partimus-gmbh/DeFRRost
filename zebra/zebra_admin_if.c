@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_hold_if.h"
+#include "zebra/zebra_evpn_mh_rise.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 
@@ -41,6 +42,8 @@ struct admin_link {
 	bool partner; /* it is in a bond with LACP and hears one */
 	bool host_takes;  /* and the bond gives it frames, which that one takes */
 	bool host_sends;  /* and that one sends by it */
+	bool hear_each_other; /* and that one hears it too, by what was said on this link */
+	bool hear_unread;     /* the answer does not say that */
 	bool host_unread; /* the answer does not say whether there is one, or whether it sends */
 	bool carrier;
 };
@@ -170,7 +173,7 @@ static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 
 	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond"))
 		return;
-	link->host_unread = true;
+	link->host_unread = link->hear_unread = true;
 	if (!info[IFLA_INFO_SLAVE_DATA])
 		return;
 	netlink_parse_rtattr_nested(slave, IFLA_BOND_SLAVE_MAX, info[IFLA_INFO_SLAVE_DATA]);
@@ -187,6 +190,11 @@ static void admin_read_lacp(struct rtattr *const *info, struct admin_link *link)
 	link->host_takes = CHECK_FLAG(state, LACP_STATE_DISTRIBUTING) &&
 			   CHECK_FLAG(host, LACP_STATE_COLLECTING);
 	link->host_sends = link->partner && CHECK_FLAG(host, LACP_STATE_DISTRIBUTING);
+	/* until the bond uses the link (updelay) its states are those of the last time that it did */
+	a = slave[IFLA_BOND_SLAVE_MII_STATUS];
+	link->hear_unread = link->host_unread || !a || RTA_PAYLOAD(a) < sizeof(uint8_t);
+	link->hear_each_other = !link->hear_unread && *(uint8_t *)RTA_DATA(a) == 0 &&
+				zevpn_rise_hear_each_other(state, host);
 }
 
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
@@ -300,6 +308,8 @@ struct zebra_if_lacp zebra_if_bond_lacp(const struct zebra_if *port)
 		lacp.partner_unread |= unread && !now.partner;
 		lacp.host_takes |= now.host_takes;
 		lacp.host_sends |= now.host_sends || unread;
+		lacp.hear_each_other |= now.hear_each_other;
+		lacp.hear_unread |= !now.reading.ok || now.hear_unread;
 	}
 	return lacp;
 }
