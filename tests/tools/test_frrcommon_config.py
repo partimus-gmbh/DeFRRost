@@ -52,6 +52,16 @@ while [ $# -gt 0 ]; do
 done
 exit $status
 """
+# frr-convert: a line with STAYS cannot be converted, the others without OLD
+CONVERT = """
+echo "convert $1" >> asked
+if [ -d "$1" ]; then new=$1/frr.conf.converted; old=$(echo "$1"/*.conf)
+else new=$1.converted; old=$1; fi
+grep -n STAYS $old && { echo "a line stays"; exit 1; } >&2
+grep -q -e OLD -e NOBODY $old || { echo "nothing to convert"; exit 0; }
+sed -e s/OLD/new/ -e s/NOBODY/new/ $old > "$new"
+echo "$new: converted"
+"""
 REFUSED = "The configuration cannot be loaded, no daemon is stopped or started"
 
 
@@ -65,6 +75,7 @@ class Scripts:
         for name in ("mgmtd", "zebra", "bgpd", "ospfd", "ldpd"):
             self.put_tool(name, "")
         self.put_tool("vtysh", VTYSH)
+        self.put_tool("frr-convert", CONVERT)
         text = self.read("frrcommon.sh.in")
         for name in ("e_frr_sysconfdir", "e_frr_runstatedir"):
             text = text.replace("@%s@" % name, str(path))
@@ -190,3 +201,104 @@ def test_the_profile_is_asked_first(scripts):
     assert "frr_profile=datacenter no longer selects" in out
     assert scripts.lines("asked") == []
     assert scripts.lines("did") == []
+
+
+UPGRADE = "watchfrr.sh config_upgrade"
+NOT_CONVERTED = "%s is not converted, the lines above say why. Change them there."
+RUNS_ON = "is not restarted: what runs goes on"
+
+
+def upgrade(scripts):
+    "What a package says that asks: its status, and that it touches no daemon."
+    before = {p.name: p.read_bytes() for p in scripts.path.glob("*.conf")}
+    status, out = scripts.run(UPGRADE)
+    assert scripts.lines("did") == []
+    assert {p.name: p.read_bytes() for p in scripts.path.glob("*.conf")} == before
+    assert (RUNS_ON in out) == (status != 0), out
+    return status, out
+
+
+def test_an_upgrade_with_a_file_of_today(scripts):
+    scripts.put("frr.conf", "interface lo\n")
+    assert upgrade(scripts) == (0, "")
+    assert not [a for a in scripts.lines("asked") if a.startswith("convert")]
+
+
+@pytest.mark.parametrize("text", ["OLD\n", "a\nNOBODY UNKNOWN\n"], ids=["old", "line"])
+def test_an_upgrade_writes_the_new_file_beside(scripts, text):
+    """A policy of the old format, and a line that no daemon knows any more. For
+    one such line mgmtd gets nothing of the file."""
+    path = scripts.put("frr.conf", text)
+    status, out = upgrade(scripts)
+    assert status == 1, out
+    new = scripts.path / "frr.conf.converted"
+    assert "new" in new.read_text()
+    assert "mv %s %s" % (new, path) in out
+    if "UNKNOWN" in text:
+        assert "line 2: % Unknown command[4]: NOBODY UNKNOWN" in out
+
+
+def test_an_upgrade_after_the_new_file_has_its_name(scripts):
+    path = scripts.put("frr.conf", "OLD\n")
+    assert upgrade(scripts)[0] == 1
+    os.replace(path + ".converted", path)
+    assert upgrade(scripts) == (0, "")
+
+
+def test_an_upgrade_asked_again(scripts):
+    "The new file may have been changed by hand since: it is not written over."
+    path = scripts.put("frr.conf", "OLD\n")
+    new = scripts.path / "frr.conf.converted"
+    new.write_text("by hand\n")
+    status, out = upgrade(scripts)
+    assert status == 1
+    assert new.read_text() == "by hand\n"
+    assert "%s was there before" % new in out
+    assert "mv %s %s" % (new, path) in out
+
+
+@pytest.mark.parametrize("text", ["OLD\nSTAYS\n", "UNKNOWN\n"], ids=["stays", "word"])
+def test_an_upgrade_with_a_line_that_stays(scripts, text):
+    "Nothing is written, the reason stands in front."
+    path = scripts.put("frr.conf", text)
+    status, out = upgrade(scripts)
+    assert status == 1
+    assert not (scripts.path / "frr.conf.converted").exists()
+    assert NOT_CONVERTED % path in out
+    assert "a line stays" in out or "line 1: % Unknown command[4]: UNKNOWN" in out
+
+
+def test_an_upgrade_shows_a_few_lines(scripts):
+    "A whole old file is lines that nobody knows."
+    scripts.put("frr.conf", "UNKNOWN\n" * 100)
+    out = upgrade(scripts)[1]
+    assert out.count("Unknown command") == 5
+    assert "... and 95 more" in out
+
+
+@pytest.mark.parametrize("name", ["bgpd", "zebra", "mgmtd"])
+def test_an_upgrade_with_a_file_that_no_daemon_reads(scripts, name):
+    "bgpd.conf without frr.conf: FRR would come up with nothing of it."
+    scripts.put("ospfd.conf", "router ospf\n")
+    assert upgrade(scripts) == (0, "")
+    scripts.put(name + ".conf", "! a comment\n\n")
+    assert upgrade(scripts) == (0, "")
+    scripts.put(name + ".conf", "! a comment\nNOBODY\n")
+    status, out = upgrade(scripts)
+    assert status == 1
+    assert "%s/%s.conf is not read any more" % (scripts.path, name) in out
+    assert (scripts.path / "frr.conf.converted").exists()
+
+
+def test_an_upgrade_with_a_profile_in_the_daemons_file(scripts):
+    "The start fails on it, so the restart has to be stopped before."
+    scripts.put("daemons", "frr_profile=datacenter\n")
+    scripts.put("frr.conf", "interface lo\n")
+    status, out = upgrade(scripts)
+    assert status == 1
+    assert "frr_profile=datacenter no longer selects" in out
+    assert scripts.lines("asked") == []
+
+
+def test_an_upgrade_without_a_configuration(scripts):
+    assert upgrade(scripts) == (0, "")
