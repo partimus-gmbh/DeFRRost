@@ -882,13 +882,16 @@ static int parent_put(const struct zvown *z, const struct prefix *list)
 }
 
 /*
- * Before a device that zebra made is open: it does not answer for the address of another one,
- * and takes what comes in for its own, whose way back is through the interface
+ * Before a group's device is open: it does not answer for the address of another one. One that
+ * zebra made takes what comes in for its own, too, whose way back is through the interface
  */
-static int made_put(const struct interface *ifp)
+static int open_put(const struct interface *ifp)
 {
-	int value, own, error = arp_quiet(ifp) ?: setting(ifp->name, "rp_filter", &value, &own);
+	int value, own, error = arp_quiet(ifp);
 
+	if (error || !dev_made(ifp->ifindex))
+		return error;
+	error = setting(ifp->name, "rp_filter", &value, &own);
 	return !error && value == 1 ? setting_put(ifp->name, "rp_filter", 2) : error;
 }
 
@@ -916,7 +919,7 @@ static void hold_ask(struct zvown *z, struct ask *a)
 		ask_answered(z, a, false, true, ENODEV);
 		return;
 	}
-	error = !a->value && dev_made(a->ifindex) && mac_of_group(z, &a->mac) ? made_put(ifp) : 0;
+	error = !a->value && mac_of_group(z, &a->mac) ? open_put(ifp) : 0;
 	if (error) {
 		ask_answered(z, a, false, true, error);
 		return;
