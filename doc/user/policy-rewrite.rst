@@ -1614,11 +1614,16 @@ until the line was written again.
 PIM
 ---
 
-A changed list of the dense mode range is asked again for the flows that are there. One whose
-group becomes sparse moves to the RP at once. One whose group becomes dense is not flooded at
-once: that begins when its source was silent for the keep alive time, 210 seconds by default, and
-sends again. Until then the joins of its neighbors run out, and new ones are refused. The same is
-true when the RP of a group goes. A new RP for another range does not end a dense mode flow.
+A changed list of the dense mode range is asked again for the flows that are there, and so is a
+changed RP or a changed mode of an interface. One whose group becomes sparse moves to the RP at
+once. One whose group becomes dense is flooded at once, and the joins of its neighbors do not
+count any more on interfaces where the group is dense. Its RPF neighbor hears a Graft, for it
+can still have a Prune from before. A new RP for another range does not end a dense mode flow.
+
+A flow is dense when its group is dense on the interface that it comes from. In mode ``dm`` that
+is every group of the dense mode range, also one with an RP. Such a flow became sparse with the
+next change of any RP. Use ``sm-dm`` where an RP has to decide. A flow in mode ``dm`` goes out of an
+interface in mode ``sm-dm`` only for a join when its group has an RP.
 
 ``ipv6 multicast boundary oil`` filters joins and reports, and a list that is not there closes the
 interface for every group. *pim6d* took the line and did nothing. Look for it before the

@@ -512,7 +512,8 @@ keyword at the end.
    This is the default mode if not specified.
 
    ``dm``
-   Dense mode. All groups are forwarded following PIM-DM protocol only.
+   Dense mode. All groups are forwarded following PIM-DM protocol only,
+   also those that have an RP. The interface that a flow comes from decides.
    If a dm prefix list is configured, then groups not matching the prefix
    list will not be forwarded.
 
