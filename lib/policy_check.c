@@ -786,3 +786,49 @@ bool policy_check_chain(const struct lyd_node *policy, const struct policy_bindi
 	darr_free(check.right);
 	return ok;
 }
+
+/* Add name once: names grows while the caller goes through it. */
+static void statement_add(const char ***names, const char *name)
+{
+	const char **known;
+
+	darr_foreach_p (*names, known)
+		if (strmatch(*known, name))
+			return;
+	*darr_append(*names) = name;
+}
+
+struct policy_own_as_list *policy_check_own_as_lists(const struct lyd_node *policy,
+						     const struct policy_binding *binding,
+						     const char *const *chain, size_t count)
+{
+	const struct check check = { .policy = policy, .binding = binding };
+	const struct lyd_node *statement, *child;
+	struct policy_own_as_list *lists = NULL;
+	const char **names = NULL;
+	const char *list, *asked;
+
+	for (size_t i = 0; i < count; i++)
+		statement_add(&names, chain[i]);
+	for (size_t i = 0; i < darr_len(names); i++) {
+		statement = yang_dnode_getf(policy,
+					    "/frr-policy:policy/policy-statement[name=%pSX]",
+					    names[i]);
+		LY_LIST_FOR (statement ? lyd_child_no_keys(statement) : NULL, child) {
+			list = NULL;
+			if (strmatch(LYD_NAME(child), "default-action")) {
+				list = value_at(child, "allow-own-as/as-number-list");
+			} else if (strmatch(LYD_NAME(child), "entry") &&
+				   entry_applies(&check, child)) {
+				list = value_at(child, "action/allow-own-as/as-number-list");
+				asked = value_at(child, "from/policy");
+				if (asked)
+					statement_add(&names, asked);
+			}
+			if (list)
+				*darr_append(lists) = (struct policy_own_as_list){ names[i], list };
+		}
+	}
+	darr_free(names);
+	return lists;
+}
