@@ -458,6 +458,68 @@ def test_local_as_and_a_gate(local_as):
     )
 
 
+def test_local_as_refused_by_the_import_policy():
+    """The AS of the instance is allowed once, and an entry of the import policy
+    refuses the local-as, as the manual writes it down."""
+    r1 = get_topogen().gears["r1"]
+    policy = "/frr-policy:policy"
+    names = RED4.neighbor + "/address-family/ipv4-unicast/import-policy"
+    lists = [
+        {
+            "name": "LOCAL-AS",
+            "entry": [
+                {"name": "10", "action": "permit", "regular-expression": "_65100_"}
+            ],
+        }
+    ]
+    statements = [
+        {
+            "name": "NO-LOCAL-AS",
+            "entry": [
+                {
+                    "name": "loop",
+                    "from": {"as-path": {"list": "LOCAL-AS"}},
+                    "action": {"type": "reject"},
+                },
+                {"name": "rest", "action": {"type": "next-policy"}},
+            ],
+        }
+    ]
+    want = [RED4.CLEAN, RED4.ORIGIN, RED4.TRANSIT]
+    RED4.set(allow=1, local_as=65100)
+    expect_received(RED4, want + [RED4.LOCAL_AS])
+    try:
+        edits_ok(
+            r1,
+            [
+                (
+                    "merge",
+                    policy,
+                    {
+                        "frr-policy:policy": {
+                            "as-path-list": lists,
+                            "policy-statement": statements,
+                        }
+                    },
+                ),
+                ("remove", names + "[.='IMPORT']", None),
+                (
+                    "merge",
+                    names[: names.rindex("/")],
+                    {
+                        "frr-bgp:ipv4-unicast": {
+                            "import-policy": ["NO-LOCAL-AS", "IMPORT"]
+                        }
+                    },
+                ),
+            ],
+        )
+        expect_received(RED4, want, [RED4.LOCAL_AS])
+    finally:
+        edits_ok(r1, [("remove", names + "[.='NO-LOCAL-AS']", None)])
+    expect_received(RED4, want + [RED4.LOCAL_AS])
+
+
 #
 # at the import into the VRFs
 #
