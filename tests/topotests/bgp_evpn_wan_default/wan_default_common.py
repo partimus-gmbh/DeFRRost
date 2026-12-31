@@ -51,6 +51,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 from lib.policy_statements import ROOT, entry, policy, statement
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.in_memory import InMemory
 from lib.keepalived import Instance, Keepalived, stop_all
 from lib.mgmt_edit import SERVICES, edits_ok, vrf_entry, vrf_xpath
 from lib.topogen import Topogen, get_topogen
@@ -116,6 +117,7 @@ IRB = SERVICES + "/vpls[name='bd100']/irb"
 FLOATING_SET = IRB + "/anycast[name='floating']"
 
 _wan = {}
+WAN_LOG = "packets-at-wan.txt"
 
 
 #
@@ -164,8 +166,9 @@ def start(mod, vteps, dataplane, lan=None, daemons=()):
     _host_routes(tgen)
     keep_learned_neighbors(tgen)
     tgen.start_router()
-    logfile = os.path.join(tgen.logdir, "packets-at-wan.txt")
-    _wan["log"] = logfile
+    # it answers each packet, whatever the disk of the log directory does
+    _wan["files"] = InMemory(tgen.logdir)
+    logfile = _wan["files"].path(WAN_LOG)
     _wan["process"] = tgen.gears["wan"].popen(
         ["python3", PACKETS, "echo", HOST["ipv4"], HOST["ipv6"], str(PORT)],
         stdout=open(logfile, "w"),
@@ -180,6 +183,7 @@ def stop(*speakers):
     if process:
         process.terminate()
         process.wait()
+        _wan["files"].keep()
     stop_all(*speakers)
     get_topogen().stop_topology()
 
@@ -594,7 +598,7 @@ class Flow:
 
     def _read(self, result):
         arrived = {family: {} for family in FAMILIES}
-        with open(_wan["log"], encoding="utf-8") as log:
+        with open(_wan["files"].path(WAN_LOG), encoding="utf-8") as log:
             for line in log:
                 run, family, number, source = line.split()
                 if run == self.run:

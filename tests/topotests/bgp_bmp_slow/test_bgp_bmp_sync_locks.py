@@ -57,6 +57,7 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.in_memory import InMemory
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
@@ -85,6 +86,9 @@ NVPN = 4000
 RD_NEXT = "7:8"
 NNEXT = 20
 RCVBUF = 4096
+
+# the files of bmp_slow: a write that the disk holds up would hold up what it reads
+FILES = []
 
 # the memory counts with no BMP session, set by the first test
 REFERENCE = {}
@@ -148,12 +152,13 @@ def setup_module(mod):
 
     tgen.gears["bmp_fast"].start(log_file=_fast_log(tgen))
     tgen.gears["bmp_held"].start(log_file=_held_log(tgen), rcvbuf=RCVBUF)
+    FILES.append(InMemory(os.path.join(tgen.logdir, "bmp_slow")))
     # about 8 KB a second: the sync of the VPN table takes about a minute
     _start_collector(
         tgen,
         "bmp_slow",
         "{}/collector.py --slow --read-delay 0.5 -l {}".format(
-            CWD, os.path.join(tgen.logdir, "bmp_slow", "col.log")
+            CWD, FILES[0].path("col.log")
         ),
     )
 
@@ -164,6 +169,8 @@ def teardown_module(_mod):
     tgen.gears["bmp_held"].stop()
     _stop_collector(tgen, "bmp_slow")
     tgen.stop_topology()
+    for files in FILES:
+        files.keep()
 
 
 def _vtysh_json(router, command):

@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from lib import topotest
+from lib.in_memory import InMemory
 from munet.ownedproc import ns_identity, runs_program
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -216,10 +217,12 @@ def start(router, logdir):
     """Start the two namespace holders, one in the router's network
     namespace ({here}) and one in a namespace of its own ({other}), and the
     recorder. Returns the state."""
-    out = os.path.join(logdir, "linkrec.jsonl")
     netns = router.net.netns_identity()
     assert netns is not None, "%s holds no network namespace" % router.name
     procs = []
+    # the recorder reads on whatever the disk of the log directory does
+    files = InMemory(logdir)
+    out = files.path("linkrec.jsonl")
     try:
         procs.append(_holder(router, ["sleep", "3600"], lambda ns: ns == netns, "here"))
         procs.append(
@@ -236,7 +239,7 @@ def start(router, logdir):
         st = {
             "router": router,
             "procs": procs,
-            "out": out,
+            "files": files,
             "here": str(procs[0].pid),
             "other": str(procs[1].pid),
             "pos": 0,
@@ -248,6 +251,7 @@ def start(router, logdir):
     except BaseException:
         for proc in reversed(procs):
             _stop_proc(proc)
+        files.keep()
         raise
     return st
 
@@ -256,13 +260,15 @@ def stop(st):
     # the recorder first, the holders after it
     for proc in reversed(st["procs"]):
         _stop_proc(proc)
+    st["files"].keep()
 
 
 def _read(st):
     # the recorder makes the file once it runs
-    if not os.path.exists(st["out"]):
+    out = st["files"].path("linkrec.jsonl")
+    if not os.path.exists(out):
         return []
-    with open(st["out"]) as f:
+    with open(out) as f:
         return [json.loads(line) for line in f if line.endswith("\n")]
 
 
