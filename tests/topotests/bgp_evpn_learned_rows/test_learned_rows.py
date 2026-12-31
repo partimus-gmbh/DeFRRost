@@ -29,7 +29,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_owned_macs"))
 sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413,W0611
-from lib import topotest
+from lib import system_config, topotest
 from lib.topolog import logger
 
 from irb_receive_common import FRAME, leaf_python
@@ -180,7 +180,7 @@ def test_evpn_convergence():
     tgen = running()
     leaf = tgen.gears["leaf2"]
     expect(check_ready, tgen)
-    leaf.vtysh_cmd("conf t\nlog timestamp precision 3", daemon="zebra")
+    system_config.commit(leaf, [system_config.logging("timestamp-precision", 3)])
     add_bridge(leaf, "br2", 300, 4790)
     add_bridge(leaf, "br4", 400, 4791)
     new_host_port(leaf)

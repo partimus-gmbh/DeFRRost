@@ -217,7 +217,6 @@ def test_mgmt_commit_apply(request):
     r1.vtysh_cmd("debug mgmt backend datastore frontend transaction")
     r1.vtysh_cmd("debug northbound callbacks")
     r1.vtysh_cmd("debug northbound events")
-    r1.vtysh_cmd("debug northbound transaction")
 
     step("Mgmt Commit apply with Valid Configuration")
     raw_config = {
