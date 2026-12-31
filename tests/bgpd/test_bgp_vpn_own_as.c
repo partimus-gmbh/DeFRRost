@@ -44,6 +44,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn.h"
@@ -51,6 +52,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_neighbor_cfg.h"
@@ -82,9 +84,16 @@ static bool asked_other;
 
 /* X: the AS of the instance that receives the route */
 static const char *const paths[] = {
-	"65002",	   "65002 65010", "65002 65010 65002 65010",
-	"65002 X 65010 X", "65002 X",	  "65002 65010 X",
+	"65002",
+	"65002 65010",
+	"65002 65010 65002 65010",
+	"65002 X 65010 X",
+	"65002 X",
+	"65002 65010 X",
+	/* as from a neighbor in the same AS */
+	"",
 };
+#define EMPTY (array_size(paths) - 1)
 #define PATHS array_size(paths)
 
 /* A neighbor and what it has sent */
@@ -449,6 +458,21 @@ static struct bgp_path_info *received(size_t s, size_t path)
 	return pi;
 }
 
+/* the gateway IP of the routes by EVPN, which comes beside the attributes, NULL: none */
+static const char *gateway;
+
+static struct bgp_route_evpn *overlay_of(size_t s)
+{
+	struct bgp_route_evpn *overlay;
+
+	if (!gateway || senders[s].safi != SAFI_EVPN)
+		return NULL;
+	overlay = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*overlay));
+	overlay->type = OVERLAY_INDEX_GATEWAY_IP;
+	assert(!str2ipaddr(gateway, &overlay->gw_ip));
+	return overlay;
+}
+
 /* the EVPN neighbor whose routes have a copy in the VPN table sends a router MAC too */
 static bool router_mac_too;
 
@@ -520,8 +544,8 @@ static void send_route(size_t s, size_t path)
 	bgp_attr_section_begin(&section, &attr);
 	label_of(s, &label);
 	bgp_update(from->peer, &prefix, 0, &attr, from->afi, from->safi, ZEBRA_ROUTE_BGP,
-		   BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn ? 1 : 0, 0, NULL,
-		   NULL);
+		   BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn ? 1 : 0, 0,
+		   overlay_of(s), NULL);
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 
@@ -1453,6 +1477,109 @@ static void kept_case(void)
 	end_case("what a policy allowed stays with the route");
 }
 
+/* a policy beside the setting that counts its questions */
+static unsigned int gate_asked;
+
+static bool counted_holds(const void *value, const struct prefix *prefix, const void *object)
+{
+	gate_asked++;
+	return true;
+}
+
+static const struct policy_condition_type counted_type = {
+	.name = "counted",
+	.holds = counted_holds,
+	.value_free = asked_free,
+};
+
+/* Accept or reject by one condition, whose value is freed with the policy. */
+static void condition_put(const char *name, enum policy_type type,
+			  const struct policy_condition_type *condition, void *value)
+{
+	struct policy_builder *builder = policy_builder_new();
+
+	policy_builder_entry(builder, "10", type);
+	policy_builder_condition(builder, condition, value);
+	policy_config_statement_set(policy_config_define(POLICY_STATEMENT, name),
+				    policy_builder_finish(builder), NULL);
+	policy_config_settle();
+}
+
+/*
+ * The policies are asked once for each receipt, whatever ASes the path has: what they
+ * say is for the VRFs too, and the import policy can write the AS of one into it.
+ */
+static void every_receipt_case(void)
+{
+	size_t s, path;
+
+	condition_put("COUNTED", POLICY_REJECT, &counted_type, NULL);
+	for (s = 0; s < SENDERS; s++) {
+		restart();
+		setting_write(s, 2);
+		send_all(s);
+		bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+					       &settings[2].allowance, "COUNTED");
+		for (path = 0; path < PATHS; path++) {
+			gate_asked = 0;
+			send_route(s, path);
+			check_of(gate_asked == 1, s,
+				 path == EMPTY ? "the policy is asked for an empty path"
+					       : "the policy is asked once for a route");
+			check_of(!received(s, path) == !!strchr(paths[path], 'X'), s,
+				 "a route without the AS of the receiver is taken");
+			check_of(!received(s, path) || bgp_own_as_kept(received(s, path)).kind ==
+							       OWN_AS_ANSWER_DENIED,
+				 s, "that the policy rejected it stays with the route");
+		}
+		run_queues();
+		check_of(copy_says_nothing(received(s, EMPTY)), s, "a copy of it says so too");
+		bgp_neighbor_af_allowas_in_unset(senders[s].peer, senders[s].afi, senders[s].safi);
+		send_all(s);
+		run_queues();
+		check_of(bgp_own_as_kept(received(s, EMPTY)).kind == OWN_AS_ANSWER_SETTING, s,
+			 "without a policy the setting holds");
+	}
+	policy_gone("COUNTED");
+	end_case("the policy beside the setting at every receipt");
+}
+
+static void *address_value(const char *text)
+{
+	struct ipaddr *value = bgp_policy_value_new(sizeof(*value));
+
+	assert(!str2ipaddr(text, value));
+	return value;
+}
+
+/* A route by EVPN is asked about with the gateway IP that came with it. */
+static void overlay_case(void)
+{
+	size_t s;
+
+	condition_put("BY-GATEWAY", POLICY_ACCEPT, &bgp_policy_gateway_ip_address,
+		      address_value("192.0.2.77"));
+	/* its routes are of IPv4 */
+	s = OF_L3VNI;
+	restart();
+	gateway = "192.0.2.77";
+	bgp_neighbor_af_allowas_in_set(senders[s].peer, senders[s].afi, senders[s].safi,
+				       &settings[2].allowance, "BY-GATEWAY");
+	send_route(s, 4);
+	check_of(!!received(s, 4), s, "the policy sees the gateway IP of a route that comes");
+	gateway = "192.0.2.78";
+	send_route(s, 4);
+	check_of(!received(s, 4), s, "and that it is another one");
+	gateway = NULL;
+	send_route(s, 4);
+	check_of(!received(s, 4), s, "and that there is none");
+	bgp_neighbor_af_allowas_in_unset(senders[s].peer, senders[s].afi, senders[s].safi);
+	send_all(s);
+	run_queues();
+	policy_gone("BY-GATEWAY");
+	end_case("the gateway IP of a route and the policy beside the setting");
+}
+
 /* A neighbor is taken away and made again, with another setting: another neighbor. */
 static void again_case(void)
 {
@@ -1470,7 +1597,7 @@ static void again_case(void)
 	import_all();
 	run_queues();
 	for (path = 0; path < PATHS; path++) {
-		check(is_imported(BLUE, 0, path) == !path &&
+		check(is_imported(BLUE, 0, path) == (!path || path == EMPTY) &&
 			      is_imported(FAR, 0, path) == !strchr(paths[path], 'X'),
 		      "a neighbor that has gone allows nothing");
 		withdraw_route(0, path);
@@ -1610,6 +1737,8 @@ int main(void)
 	prepended_before_case();
 	gate_case();
 	kept_case();
+	every_receipt_case();
+	overlay_case();
 	again_case();
 	duplicate_case();
 

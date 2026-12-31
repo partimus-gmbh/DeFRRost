@@ -23,6 +23,8 @@ for case in [
     "another local-as over stored paths",
     "the policy beside the setting and a local-as",
     "what a policy allowed stays with the route",
+    "the policy beside the setting at every receipt",
+    "the gateway IP of a route and the policy beside the setting",
     "a neighbor is made again",
     "a route that is held back comes again as it was",
 ]:
