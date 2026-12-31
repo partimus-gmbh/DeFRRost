@@ -22,6 +22,33 @@
 
 #include "bgpd/bgp_updgrp_walk.h"
 
+unsigned int bgp_owed_step(struct bgp_owed *owed, enum bgp_owed_event event)
+{
+	switch (event) {
+	case BGP_OWED_ASK:
+		owed->what = MAX(owed->what, BGP_OWED_TABLE);
+		break;
+	case BGP_OWED_ASK_FORCE:
+		owed->what = BGP_OWED_TABLE_FORCE;
+		break;
+	case BGP_OWED_HOLD:
+		owed->held = true;
+		break;
+	case BGP_OWED_RELEASE:
+		owed->held = false;
+		break;
+	case BGP_OWED_TAKE:
+		if (!owed->held)
+			owed->what = BGP_OWED_NOTHING;
+		break;
+	case BGP_OWED_END:
+		owed->what = BGP_OWED_NOTHING;
+		break;
+	}
+	return owed->what != BGP_OWED_NOTHING && !owed->held ? BGP_OWED_DO_TIMER_START
+							     : BGP_OWED_DO_TIMER_STOP;
+}
+
 void bgp_walk_init(struct bgp_walk *walk)
 {
 	memset(walk, 0, sizeof(*walk));

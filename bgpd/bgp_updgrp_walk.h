@@ -15,6 +15,52 @@
  * caller has to do, bgp_walk_piece() asks the caller for the destinations.
  */
 
+/*
+ * What one neighbor is owed of the table of a family, before its group is asked to
+ * walk it. It is the neighbor's own and goes with it from group to group: two
+ * neighbors of one group can be owed different things. It is made by the request,
+ * and it ends where the group of the neighbor is asked, whose struct bgp_walk owes
+ * the table from there on, or where the session or the family of the neighbor ends.
+ *
+ * The timer behind a request says when the group is asked, and nothing about what
+ * is owed.
+ *
+ * While the stored routes of the neighbor are read again it is held: the table is
+ * about to change. What it is owed grows by each request and waits, no timer runs,
+ * and a walk that another neighbor of the group asked for does not answer it.
+ */
+enum bgp_owed_what {
+	BGP_OWED_NOTHING,
+	/* what differs from what was sent */
+	BGP_OWED_TABLE,
+	/* also what is as it was sent: another next hop of this neighbor, a refresh */
+	BGP_OWED_TABLE_FORCE,
+};
+
+/* Only bgp_owed_step() writes it. All 0 for a new neighbor. */
+struct bgp_owed {
+	enum bgp_owed_what what;
+	bool held;
+};
+
+enum bgp_owed_event {
+	BGP_OWED_ASK,
+	BGP_OWED_ASK_FORCE,
+	/* the reads of the stored routes begin, and are over or given up */
+	BGP_OWED_HOLD,
+	BGP_OWED_RELEASE,
+	/* the group of the neighbor is asked */
+	BGP_OWED_TAKE,
+	/* the session or the family ends, the reads can go on */
+	BGP_OWED_END,
+};
+
+/* What the caller does. A timer that runs is not started again. */
+#define BGP_OWED_DO_TIMER_START (1 << 0)
+#define BGP_OWED_DO_TIMER_STOP	(1 << 1)
+
+extern unsigned int bgp_owed_step(struct bgp_owed *owed, enum bgp_owed_event event);
+
 PREDECL_DLIST(bgp_walk_turns);
 
 enum bgp_walk_state {
