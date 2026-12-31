@@ -30,6 +30,7 @@
 #include "vrf.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_conditional_adv.h"
@@ -77,6 +78,16 @@ static struct {
 	struct bgp_path_info *paths[2];
 } routes[ROUTES];
 
+/*
+ * Two routes with a path of each metric from 1 on, for the neighbors with additional
+ * paths: 10.1.0.0/24 is of no advertise-policy, 10.2.0.0/24 is.
+ */
+#define PATHS 3
+static struct many {
+	struct bgp_dest *dest;
+	struct bgp_path_info *paths[PATHS];
+} many, many_conditional;
+
 static struct neighbor {
 	struct peer *peer;
 	struct peer_af *paf;
@@ -84,6 +95,8 @@ static struct neighbor {
 	uint32_t metric[ROUTES];
 	/* how often the packets named it since they were counted from 0 */
 	unsigned int named[ROUTES];
+	/* how often the packets announced a path with the metric, less how often one went */
+	int paths[PATHS + 1];
 } neighbors[NEIGHBORS];
 
 static as_t asn = 65000;
@@ -131,10 +144,20 @@ static void route_becomes(size_t route, uint32_t metric)
 
 static void route_named(struct neighbor *neighbor, struct stream *s, uint32_t metric)
 {
+	/* or the first octet of a path ID */
 	uint8_t length = stream_getc(s);
 	struct in_addr prefix = {};
 	size_t route;
 
+	if (bgp_addpath_encode_tx(neighbor->peer, AFI_IP, SAFI_UNICAST)) {
+		/* the three octets behind the first one of the path ID, and the length */
+		stream_forward_getp(s, 4);
+		stream_get(&prefix, s, 3);
+		assert(metric <= PATHS);
+		if ((ntohl(prefix.s_addr) >> 16) & 0xff)
+			neighbor->paths[metric]++;
+		return;
+	}
 	assert(length == 24);
 	stream_get(&prefix, s, 3);
 	/* 10.0.N.0/24 */
@@ -418,6 +441,88 @@ static bool new_policy_refuses(void)
 	return ok;
 }
 
+/* Both neighbors get so many of the best paths beside the best one, or 0 for all, up to limit. */
+static void paths_wanted(struct neighbor *neighbor, uint16_t best, uint16_t limit)
+{
+	struct peer *peer = neighbor->peer;
+	enum bgp_addpath_strat kind = best ? BGP_ADDPATH_BEST_SELECTED : BGP_ADDPATH_ALL;
+
+	peer->addpath_type[AFI_IP][SAFI_UNICAST] = kind;
+	peer->addpath_best_selected[AFI_IP][SAFI_UNICAST] = best;
+	peer->addpath_paths_limit[AFI_IP][SAFI_UNICAST].receive = limit;
+}
+
+/* The neighbors have additional paths, and a group for a condition that is met or not. */
+static void paths_begin(uint16_t best, uint16_t limit, bool met)
+{
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		update_group_remove_peer_afs(neighbors[i].peer);
+		SET_FLAG(neighbors[i].peer->af_cap[AFI_IP][SAFI_UNICAST],
+			 PEER_CAP_ADDPATH_AF_TX_ADV | PEER_CAP_ADDPATH_AF_RX_RCV);
+		paths_wanted(&neighbors[i], best, limit);
+		memset(neighbors[i].paths, 0, sizeof(neighbors[i].paths));
+	}
+	bgp_addpath_type_changed(bgp);
+	bgp_addpath_update_ids(bgp, many.dest, AFI_IP, SAFI_UNICAST);
+	bgp_addpath_update_ids(bgp, many_conditional.dest, AFI_IP, SAFI_UNICAST);
+	begin(NEIGHBORS, met);
+}
+
+static void paths_end(void)
+{
+	bgp_dest_select(many.dest, NULL);
+	bgp_dest_select(many_conditional.dest, NULL);
+	for (size_t i = 0; i < NEIGHBORS; i++) {
+		struct peer *peer = neighbors[i].peer;
+
+		update_group_remove_peer_afs(peer);
+		paths_wanted(&neighbors[i], 0, 0);
+		peer->addpath_type[AFI_IP][SAFI_UNICAST] = BGP_ADDPATH_NONE;
+		UNSET_FLAG(peer->af_cap[AFI_IP][SAFI_UNICAST],
+			   PEER_CAP_ADDPATH_AF_TX_ADV | PEER_CAP_ADDPATH_AF_RX_RCV);
+	}
+	bgp_addpath_type_changed(bgp);
+}
+
+/*
+ * The best path went to the neighbor and so many others that it has due paths, each
+ * once, and none was withdrawn. Which others a limit takes is the order of the table.
+ */
+static bool paths_right(size_t i, int due)
+{
+	const int *paths = neighbors[i].paths;
+	bool ok = !paths[0] && paths[1] == 1 && paths[2] <= 1 && paths[3] <= 1 &&
+		  paths[1] + paths[2] + paths[3] == due;
+
+	if (!ok)
+		printf("  neighbor %zu: %d withdrawn, announced %d, %d and %d times\n", i,
+		       paths[0], paths[1], paths[2], paths[3]);
+	return ok;
+}
+
+/*
+ * Three paths of one route wait in the queue of two neighbors. The first one moves,
+ * for it wants fewer paths now: by its limit, or by the number of best paths.
+ */
+static bool fewer_paths(uint16_t best, uint16_t limit, uint16_t new_best, uint16_t new_limit,
+			int due)
+{
+	struct update_group *before;
+	bool ok;
+
+	paths_begin(best, limit, true);
+	bgp_dest_select(many.dest, many.paths[0]);
+	group_announce_route(bgp, AFI_IP, SAFI_UNICAST, many.dest, many.paths[0]);
+	before = PAF_SUBGRP(neighbors[0].paf)->update_group;
+	paths_wanted(&neighbors[0], new_best, new_limit);
+	update_group_adjust_peer(neighbors[0].paf);
+	assert(PAF_SUBGRP(neighbors[0].paf)->update_group != before);
+	send_all(NEIGHBORS);
+	ok = paths_right(0, due) & paths_right(1, PATHS);
+	paths_end();
+	return ok;
+}
+
 /* The group still waits for the end of its coalesce time: it has not announced the table. */
 static bool flips_while_coalescing(size_t count, bool met)
 {
@@ -553,6 +658,16 @@ static bool shared_after_configuration(void)
 	       (PAF_SUBGRP(neighbors[0].paf) == PAF_SUBGRP(neighbors[1].paf));
 }
 
+static void many_make(struct many *route, const char *text, route_tag_t tag)
+{
+	struct prefix p;
+
+	str2prefix(text, &p);
+	route->dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	for (size_t i = 0; i < PATHS; i++)
+		route->paths[i] = path_make(route->dest, i + 1, tag);
+}
+
 static void start(void)
 {
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
@@ -576,6 +691,8 @@ static void start(void)
 							  conditional(i) ? TAG_CONDITIONAL
 									 : TAG_OTHER);
 	}
+	many_make(&many, "10.1.0.0/24", TAG_OTHER);
+	many_make(&many_conditional, "10.2.0.0/24", TAG_CONDITIONAL);
 	for (size_t i = 0; i < NEIGHBORS; i++) {
 		struct peer *peer;
 		char address[16];
@@ -619,6 +736,10 @@ int main(int argc, char **argv)
 	result("one neighbor, a setting", one_moves(1));
 	result("one of two neighbors, a setting", one_moves(2));
 	result("one of two neighbors, a policy that refuses", new_policy_refuses());
+	result("one of two neighbors, its limit of paths goes from 3 to 1",
+	       fewer_paths(0, 3, 0, 1, 1));
+	result("one of two neighbors, a limit of paths is set", fewer_paths(0, 0, 0, 2, 2));
+	result("one of two neighbors, fewer of the best paths", fewer_paths(2, 0, 1, 0, 2));
 	result("one neighbor, the table not announced yet", flips_while_coalescing(1, true));
 	result("two neighbors, the table not announced yet", flips_while_coalescing(2, true));
 	result("two neighbors, the table not announced yet, the condition becomes met",
