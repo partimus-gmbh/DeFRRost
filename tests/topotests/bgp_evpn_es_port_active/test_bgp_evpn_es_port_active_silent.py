@@ -19,8 +19,10 @@ system, a minute or more later. Meanwhile leaf2, which does not serve, hears nob
 - A zebra that finds the link down, with a setting that does not ask for that, sets it up.
 """
 
+import json
 import os
 import signal
+import subprocess
 import sys
 
 import pytest
@@ -34,10 +36,14 @@ from lib import topotest
 from lib.evpn_segment import link_hold_ok
 from lib.topogen import get_topogen
 from port_active import (
+    FRAMES,
+    MAC,
     MEMBER,
+    VNIS,
     Stream,
     as_before,
     configured,
+    forwards,
     host_uses,
     lab,
     one_serves,
@@ -225,6 +231,39 @@ def test_zebra_finds_the_link_down(link_hold):
     stays_up(SILENCE - 10)
     system_runs()
     within(SOON, two_links, "the server has both links, and uses that to leaf1")
+
+
+def arrives(host_link, tag):
+    "The frames that the server sends by one of its links and that reach h3."
+    net, count = get_topogen().net, 200
+    words = [sys.executable, FRAMES]
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True}
+    ear = net["h3"].popen(words + ["hear", tag, "h3-eth0"], **pipes)
+    assert ear.stdout.readline().strip() == "ready"
+    say = [host_link, MAC["hm"], "ff:ff:ff:ff:ff:ff", tag, str(count)]
+    net["hm"].popen(words + ["say"] + say, **pipes).communicate(timeout=30)
+    topotest.sleep(0.5, "the last frames arrive")
+    return len(json.loads(ear.communicate(timeout=30)[0])["h3-eth0"]), count
+
+
+def test_zebra_ends_beside_a_silent_server():
+    "It has nobody to wait for. The port was closed, and stays so with its link up."
+    firmware_runs()
+    within(10, silent, "leaf2 says that nobody answers")
+    # its link was down too, and it opens its port 3 s behind that
+    within(SOON, lambda: None if forwards("leaf1") == list(VNIS) else "closed", "leaf1")
+    assert not forwards("leaf2"), zebra_es("leaf2")
+    assert signalled("leaf2", "zebra", signal.SIGINT)
+
+    def runs():
+        return "it runs" if signalled("leaf2", "zebra", signal.SIGCONT) else None
+
+    within(5, runs, "zebra ends")
+    assert link_is_up()
+    assert arrives(MEMBER["leaf2"], "_closed_")[0] == 0
+    got, sent = arrives(MEMBER["leaf1"], "_open_")
+    assert got == sent
+    start_daemons("leaf2", "zebra")
 
 
 if __name__ == "__main__":
