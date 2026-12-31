@@ -4,7 +4,8 @@
  * the one of the VRF's own table, of which zebra tells one at a time, or one of a
  * numbered table that is redistributed (table-direct). The first in this order
  * whose policy accepts it, whatever came last. Every pair of events runs from
- * every state.
+ * every state. The same for the policy of the default route, a condition on all
+ * of them.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -25,6 +26,7 @@
 #include "ospfd/ospf_lsa.h"
 #include "ospfd/ospf_lsdb.h"
 #include "ospfd/ospf_policy_bind.h"
+#include "ospfd/ospf_policy_clauses.h"
 #include "ospfd/ospf_zebra.h"
 
 #define NOT_ANNOUNCED (-1)
@@ -299,6 +301,172 @@ static void default_cases(void)
 	}
 }
 
+static void *number(int value)
+{
+	uint32_t *number = ospf_policy_value_new(sizeof(*number));
+
+	*number = value;
+	return number;
+}
+
+/*
+ * The policy of the default route, which accepts the routes that have one tag: it is
+ * announced while one of all that zebra gave is accepted, the ones that wait too.
+ */
+#define CONDITION "CONDITION"
+#define NO_TAG	  0
+
+static const struct condition_route {
+	const char *prefix;
+	int type;
+	unsigned short instance;
+	int tag;
+} condition_routes[] = {
+	/* those of a prefix in the order in which they are its source */
+	{ "0.0.0.0/0", ZEBRA_ROUTE_STATIC, 0, 1 },
+	{ "0.0.0.0/0", ZEBRA_ROUTE_TABLE_DIRECT, 10, 10 },
+	{ "0.0.0.0/0", ZEBRA_ROUTE_TABLE_DIRECT, 20, 20 },
+	{ PREFIX, ZEBRA_ROUTE_KERNEL, 0, 2 },
+	{ PREFIX, ZEBRA_ROUTE_TABLE_DIRECT, 10, 11 },
+};
+#define CONDITION_ROUTES ((int)array_size(condition_routes))
+
+enum condition_happens {
+	CONDITION_ROUTE_TURNS,
+	CONDITION_ACCEPTS_NONE = CONDITION_ROUTE_TURNS + CONDITION_ROUTES,
+	CONDITION_ACCEPTS,
+	CONDITION_HAPPENS = CONDITION_ACCEPTS + CONDITION_ROUTES,
+};
+
+static struct {
+	bool there[CONDITION_ROUTES];
+	int accepted;
+} condition;
+
+static void condition_happens(int what)
+{
+	const struct zapi_nexthop blackhole = { .type = NEXTHOP_TYPE_BLACKHOLE };
+	struct policy_builder *builder;
+	const struct condition_route *route;
+	struct event event;
+
+	if (what < CONDITION_ACCEPTS_NONE) {
+		route = &condition_routes[what];
+		condition.there[what] = !condition.there[what];
+		zebra_tells_of(route->prefix,
+			       condition.there[what] ? ZEBRA_REDISTRIBUTE_ROUTE_ADD
+						     : ZEBRA_REDISTRIBUTE_ROUTE_DEL,
+			       route->type, route->instance, route->tag, &blackhole);
+	} else {
+		condition.accepted = what == CONDITION_ACCEPTS_NONE
+					     ? NO_TAG
+					     : condition_routes[what - CONDITION_ACCEPTS].tag;
+		builder = policy_builder_new();
+		policy_builder_entry(builder, "tag", POLICY_ACCEPT);
+		policy_builder_condition(builder, &ospf_policy_tag, number(condition.accepted));
+		(void)policy_builder_default(builder, POLICY_REJECT);
+		policy_commit_begin();
+		policy_config_statement_set(policy_config_define(POLICY_STATEMENT, CONDITION),
+					    policy_builder_finish(builder), NULL);
+		policy_config_settle();
+		policy_commit_end();
+		ospf_distribute_list_update(ospf, DEFAULT_ROUTE, 0);
+	}
+	while ((ospf->t_distribute_update || ospf->t_default_routemap_timer) &&
+	       event_fetch(master, &event))
+		event_call(&event);
+}
+
+/* The tag of the default route, that of the first one for it. */
+static int condition_wanted(void)
+{
+	bool accepted = false;
+
+	for (int i = 0; i < CONDITION_ROUTES; i++)
+		accepted |= condition.there[i] && condition_routes[i].tag == condition.accepted;
+	for (int i = 0; accepted && i < CONDITION_ROUTES; i++)
+		if (condition.there[i] && strmatch(condition_routes[i].prefix, "0.0.0.0/0"))
+			return condition_routes[i].tag;
+	return NOT_ANNOUNCED;
+}
+
+static bool condition_as_wanted(void)
+{
+	struct prefix_ipv4 none = { .family = AF_INET };
+	struct ospf_lsa *lsa = ospf_external_info_find_lsa(ospf, &none);
+	int tag = NOT_ANNOUNCED;
+
+	if (lsa && !IS_LSA_MAXAGE(lsa))
+		tag = ntohl(((struct as_external_lsa *)lsa->data)->e[0].route_tag);
+	if (tag == condition_wanted())
+		return true;
+	printf("   now default routes %d %d %d, others %d %d, accepted %d: wanted tag %d, tag %d\n",
+	       condition.there[0], condition.there[1], condition.there[2], condition.there[3],
+	       condition.there[4], condition.accepted, condition_wanted(), tag);
+	return false;
+}
+
+/* The state of these routes under this policy, from nothing. */
+static void condition_enter(int there, int accepts)
+{
+	for (int i = 0; i < CONDITION_ROUTES; i++)
+		if (condition.there[i])
+			condition_happens(CONDITION_ROUTE_TURNS + i);
+	ospf_lsdb_delete_all(ospf->lsdb);
+	condition_happens(accepts);
+	for (int i = 0; i < CONDITION_ROUTES; i++)
+		if (there & (1 << i))
+			condition_happens(CONDITION_ROUTE_TURNS + i);
+}
+
+static bool condition_from_state(int there, int accepts, int *runs)
+{
+	for (int first = 0; first < CONDITION_HAPPENS; first++) {
+		for (int second = 0; second < CONDITION_HAPPENS; second++) {
+			condition_enter(there, accepts);
+			for (int step = 0; step <= 2; step++) {
+				if (step)
+					condition_happens(step == 1 ? first : second);
+				if (condition_as_wanted())
+					continue;
+				printf("   from routes %#x policy %d, events %d %d, wrong behind %d\n",
+				       there, accepts, first, second, step);
+				return false;
+			}
+			(*runs)++;
+		}
+	}
+	return true;
+}
+
+static void condition_cases(void)
+{
+	int runs = 0;
+
+	ospf_policy_bind(&ospf_redist_add(ospf, DEFAULT_ROUTE, 0)->policy, CONDITION);
+	condition_happens(CONDITION_ACCEPTS_NONE);
+	ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_ZEBRA);
+	for (int accepts = CONDITION_ACCEPTS_NONE; accepts < CONDITION_HAPPENS; accepts++) {
+		char what[128];
+		bool ok = true;
+
+		for (int there = 0; ok && there < 1 << CONDITION_ROUTES; there++)
+			ok = condition_from_state(there, accepts, &runs);
+		if (accepts == CONDITION_ACCEPTS_NONE)
+			strlcpy(what, "a policy of the default route that accepts none",
+				sizeof(what));
+		else
+			snprintfrr(what, sizeof(what),
+				   "a policy of the default route that accepts tag %d",
+				   condition_routes[accepts - CONDITION_ACCEPTS].tag);
+		check(what, ok);
+	}
+	check("every pair of events ran under a policy of the default route",
+	      runs == (1 << CONDITION_ROUTES) * (CONDITION_ROUTES + 1) * CONDITION_HAPPENS *
+			      CONDITION_HAPPENS);
+	ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE);
+}
+
 /* The next hop of a route of IPv4 can be one of IPv6. */
 static void next_hop_case(void)
 {
@@ -366,6 +534,13 @@ int main(int argc, char **argv)
 	for (int i = 0; i < ASKED; i++)
 		policy_becomes(i, false);
 	default_cases();
+	for (int i = 0; i < TABLES; i++) {
+		struct ospf_redist *red = ospf_redist_add(ospf, ZEBRA_ROUTE_TABLE_DIRECT,
+							  table_ids[i]);
+
+		ospf_policy_bind(&red->policy, NULL);
+	}
+	condition_cases();
 	next_hop_case();
 	return failed ? 1 : 0;
 }
