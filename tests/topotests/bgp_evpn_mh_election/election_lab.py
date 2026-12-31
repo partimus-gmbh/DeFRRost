@@ -345,6 +345,15 @@ def sent(tgen, name, segment=ONE):
     return df_communities(routes[0]["attrs"]) if len(routes) == 1 else routes
 
 
+def has_left(tgen, name):
+    """The leaf knows that its port at ONE is down, and took its route back. Its bond looks
+    at the link from time to time: one that is up again by then was never down for it, and
+    what a host gets says nothing of that while its own port is down."""
+    topotest.expect_within(
+        lambda: sent(tgen, name), [], START, "%s has left the segment" % name
+    )
+
+
 #
 # what the ports let out
 #
