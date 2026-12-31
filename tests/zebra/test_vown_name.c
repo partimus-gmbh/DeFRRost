@@ -82,6 +82,8 @@ struct world {
 		struct dev d;
 	} line[LINES];
 	uint8_t lost, full;
+	uint8_t made;	/* the ifindex of the device that zebra made last */
+	uint8_t unseen; /* it was gone again when the answer came, and only had the wrong MAC */
 
 	/* zebra */
 	uint8_t runs, configured;
@@ -229,6 +231,7 @@ static void kernel_does(struct world *w, bool refuses)
 		if (!line_is(w, 0, w->req_name))
 			breaks(P_FILE);
 		dev_make(w, w->req_name, 1, 1, true);
+		w->made = w->last_ifindex;
 		/* which of the two with one name, one parent and one MAC it made is not said */
 		for (i = 0; i < DEVS && !walk->strict; i++)
 			if (w->twins & 1 << w->req_name && (w->dev[i].twins & 1 << w->req_name ||
@@ -315,6 +318,7 @@ static void zebra_asks(struct world *w)
 	if (w->picked[number / 8] & 1 << number % 8)
 		breaks(P_AGAIN);
 	w->picked[number / 8] |= 1 << number % 8;
+	w->unseen = 0;
 	w->last = last;
 	vname_ask(&n, 1, &mac, name);
 	vname_in(w, &n);
@@ -375,6 +379,10 @@ static void zebra_reads(struct world *w)
 	memmove(&w->msg[0], &w->msg[1], sizeof(w->msg) - sizeof(w->msg[0]));
 	memset(&w->msg[MSGS - 1], 0, sizeof(w->msg[0]));
 	w->n_msg--;
+	/* nobody can tell it from one of somebody else's that was there before it */
+	if (i >= 0 && w->state == VNAME_OUT && d.ifindex == w->made && !w->link[i].waits &&
+	    w->link[i].d.name == w->asked && (!there || d.name != w->asked))
+		w->unseen = 1;
 	if (!there) {
 		vname_gone(&n, d.ifindex);
 		vname_in(w, &n);
@@ -412,12 +420,20 @@ static void zebra_answered(struct world *w)
 	w->req = w->req_name = w->req_dev = 0;
 	if (req != REQ_DELETED) {
 		whose = vname_answer(&n, req == REQ_MADE, &ifindex, &again);
-		vname_in(w, &n);
 		i = link_of(w, ifindex);
 		if (i >= 0) {
 			w->link[i].waits = 0;
 			w->link[i].zebras = whose == VNAME_ZEBRAS;
 		}
+		for (i = 0; n.state == VNAME_DONE && i < DEVS; i++) {
+			const struct vname_dev is = as_dev(&w->link[i].d);
+
+			if (!w->link[i].d.ifindex || w->link[i].zebras ||
+			    vname_told(&n, &is) != VNAME_ZEBRAS)
+				continue;
+			w->link[i].zebras = 1;
+		}
+		vname_in(w, &n);
 	}
 	zebra_does(w);
 }
@@ -425,7 +441,7 @@ static void zebra_answered(struct world *w)
 static void zebra_killed(struct world *w)
 {
 	w->runs = w->configured = w->last = w->state = w->asked = w->waiting = w->gone = 0;
-	w->req = w->req_name = w->req_dev = w->n_msg = 0;
+	w->req = w->req_name = w->req_dev = w->n_msg = w->unseen = 0;
 	memset(w->picked, 0, sizeof(w->picked));
 	memset(w->msg, 0, sizeof(w->msg));
 	memset(w->link, 0, sizeof(w->link));
@@ -441,9 +457,15 @@ static void dev_either(struct world *w, uint8_t ifindex)
 static void zebra_starts(struct world *w)
 {
 	w->runs = 1;
-	for (int i = 0; i < DEVS; i++)
-		if (w->dev[i].d.ifindex)
-			link_read(w, &w->dev[i].d);
+	for (int i = 0; i < DEVS; i++) {
+		if (!w->dev[i].d.ifindex)
+			continue;
+		link_read(w, &w->dev[i].d);
+		/* it was never heard of, and somebody has given it another MAC: it is let be */
+		if (w->dev[i].zebras && w->dev[i].d.mac != 1 &&
+		    !line_is(w, w->dev[i].d.ifindex, w->dev[i].d.name))
+			w->dev[i].either = 1;
+	}
 	for (int l = 0; l < LINES; l++) {
 		const struct vname_dev line = as_dev(&w->line[l].d);
 
@@ -483,6 +505,10 @@ enum kind {
 	E_MAKES,  /* somebody makes a device: a is its name, b what it has of zebra's */
 	E_DELETES,
 	E_RENAMES, /* a is the device, b its name */
+	/*
+	 * b: of the one that zebra made, which has the new one in all that zebra reads of it. The
+	 * kernel tells of each change as it was then, so of the others nothing else is walked
+	 */
 	E_MAC,
 };
 
@@ -517,6 +543,14 @@ enum has {
 	HAS_PARENT, /* name and MAC, on another parent */
 	HAS_ALL,
 };
+
+static bool unread(const struct world *w, uint8_t ifindex)
+{
+	for (int i = 0; i < w->n_msg; i++)
+		if (w->msg[i].d.ifindex == ifindex)
+			return true;
+	return false;
+}
 
 static unsigned int may_happen(const struct world *w, struct happens *list)
 {
@@ -566,7 +600,9 @@ static unsigned int may_happen(const struct world *w, struct happens *list)
 		if (!d->ifindex)
 			continue;
 		MAY_BE(E_DELETES, i);
-		MAY_BE(E_MAC, i);
+		MAY_BE(E_MAC, i, 0);
+		if (d->ifindex == w->made && unread(w, d->ifindex))
+			MAY_BE(E_MAC, i, 1);
 		for (uint8_t name = 0; name <= NAMES; name++)
 			if (name != d->name && dev_named(w, name) < 0)
 				MAY_BE(E_RENAMES, i, name);
@@ -581,7 +617,11 @@ static void by_hand(struct world *w)
 	for (int i = 0; i < DEVS; i++) {
 		const struct dev *d = &w->dev[i].d;
 
-		if (!d->ifindex || w->dev[i].zebras || !d->name || d->mac != 1 || d->parent != 1)
+		if (!d->ifindex || w->dev[i].zebras || !d->name || d->parent != 1)
+			continue;
+		if (w->unseen && w->state != VNAME_IDLE && w->asked == d->name && !walk->strict)
+			w->dev[i].either = 1;
+		if (d->mac != 1)
 			continue;
 		w->twins |= 1 << d->name;
 		w->dev[i].twins |= 1 << d->name;
@@ -655,9 +695,9 @@ static void apply(struct world *w, struct happens h)
 	case E_MAC:
 		w->hands--;
 		w->dev[h.a].d.mac = 3 - w->dev[h.a].d.mac;
-		/* no line has its ifindex: a next zebra can not know it by the MAC either */
-		if (w->dev[h.a].zebras && !line_is(w, w->dev[h.a].d.ifindex, w->dev[h.a].d.name))
-			w->dev[h.a].either = 1;
+		for (int i = 0; h.b && i < w->n_msg; i++)
+			if (w->msg[i].d.ifindex == w->dev[h.a].d.ifindex)
+				w->msg[i].d.mac = w->dev[h.a].d.mac;
 		tell(w, &w->dev[h.a].d, true);
 		break;
 	}
@@ -665,14 +705,6 @@ static void apply(struct world *w, struct happens h)
 }
 
 /* ---- what holds in each state, and what holds at rest ---- */
-
-static bool unread(const struct world *w, uint8_t ifindex)
-{
-	for (int i = 0; i < w->n_msg; i++)
-		if (w->msg[i].d.ifindex == ifindex)
-			return true;
-	return false;
-}
 
 static void check(const struct world *w)
 {
@@ -695,7 +727,7 @@ static void check(const struct world *w)
 		breaks(P_LEAVES);
 	if (!w->lost && zebras > 1)
 		breaks(P_TWO);
-	if (w->wanted && !w->full && !usable)
+	if (w->wanted && !w->full && !w->unseen && !usable)
 		breaks(P_NONE);
 }
 
@@ -817,11 +849,12 @@ static const struct {
 	const char *fault;
 	const char *const *promise;
 } faults[] = {
-	{ "PICKED_ONCE", &P_AGAIN },	    { "PICKED_IS_FREE", &P_HAD },
-	{ "ASKED_HAS_THE_MAC", &P_TAKES },  { "THE_ANSWER_SAYS", &P_TAKES },
-	{ "GONE_IS_KEPT", &P_NONE },	    { "NAME_IS_KEPT", &P_TAKES },
-	{ "THE_PARENT_COUNTS", &P_TAKES },  { "HEARD_HAS_THE_IFINDEX", &P_TAKES },
-	{ "HEARD_HAS_THE_NAME", &P_TAKES }, { "LINE_BEFORE_REQUEST", &P_FILE },
+	{ "PICKED_ONCE", &P_AGAIN },	       { "PICKED_IS_FREE", &P_HAD },
+	{ "ASKED_HAS_THE_MAC", &P_TAKES },     { "THE_ANSWER_SAYS", &P_TAKES },
+	{ "MADE_HAS_ANY_MAC", &P_NONE },       { "GONE_IS_KEPT", &P_NONE },
+	{ "NAME_IS_KEPT", &P_TAKES },	       { "THE_PARENT_COUNTS", &P_TAKES },
+	{ "HEARD_HAS_THE_IFINDEX", &P_TAKES }, { "HEARD_HAS_THE_NAME", &P_TAKES },
+	{ "LINE_BEFORE_REQUEST", &P_FILE },
 };
 
 static int failed;

@@ -1514,7 +1514,7 @@ enum hand {
 static void hand_does(enum hand hand)
 {
 	const ifindex_t dev = made_with(&mac_a);
-	char name[IFNAMSIZ], line[32];
+	char name[IFNAMSIZ];
 
 	switch (hand) {
 	case HAND_NOTHING:
@@ -1538,6 +1538,9 @@ static void hand_does(enum hand hand)
 		if (!dev)
 			break;
 		strlcpy(name, name_of(dev), sizeof(name));
+		/* that it was made the kernel has told before */
+		if (kdev[dev].ifp->ifindex != dev)
+			tell_link(dev);
 		macvlan_gone(dev);
 		if (hand == HAND_REPLACES)
 			somebodys(DEV, name, &mac_b, true, true);
@@ -1545,10 +1548,6 @@ static void hand_does(enum hand hand)
 	case HAND_CHANGES:
 		if (!dev)
 			break;
-		/* a line without its ifindex does not name it any more: it is the operator's */
-		snprintfrr(line, sizeof(line), "\ndevice %u ", dev);
-		kdev[dev].made = !!strstr(file_now(SVI), line);
-		kdev[dev].either = !kdev[dev].made;
 		kdev[dev].up = kdev[dev].carrier = false;
 		kdev[dev].mac = mac_b;
 		if (kdev[dev].ifp->ifindex == dev)
@@ -1573,6 +1572,20 @@ static void file_is_cut(void)
 		assert(!truncate(path, st.st_size - 3));
 }
 
+/* No line has the ifindex of one that got another MAC: nothing says any more whose it is */
+static void not_heard_of(void)
+{
+	char line[32];
+
+	for (unsigned int i = 0; i < DEVS; i++) {
+		if (!kdev[i].there || !kdev[i].made || !memcmp(&kdev[i].mac, &mac_a, ETH_ALEN))
+			continue;
+		snprintfrr(line, sizeof(line), "\ndevice %u ", i);
+		kdev[i].made = !!strstr(file_now(SVI), line);
+		kdev[i].either = !kdev[i].made;
+	}
+}
+
 /* A zebra is killed, and the next one comes to rest without a group. again: with one before */
 static bool next_one_leaves(enum hand hand, bool drops, enum file_is is, bool again)
 {
@@ -1583,6 +1596,7 @@ static bool next_one_leaves(enum hand hand, bool drops, enum file_is is, bool ag
 	if (drops)
 		darr_free(queue);
 	zebra_goes();
+	not_heard_of();
 	if (hand == HAND_FULL)
 		directory_full(false);
 	if (is == FILE_CUT)
@@ -1688,6 +1702,32 @@ static void killed_at_each_point(void)
 	}
 	answers_first = false;
 	printf("  %u times\n", n);
+}
+
+/* zebra goes on. It reads what the device is by then, in front of the answer or behind it */
+static void another_mac_at_each_point(void)
+{
+	for (unsigned int first = 0; first < 2; first++) {
+		bool ok = true, done = false;
+
+		answers_first = first;
+		for (unsigned int at = 0; at < 100 && !done; at++) {
+			groups_begin();
+			group_is(VRF_DEFAULT);
+			for (unsigned int i = 0; i < at; i++)
+				(void)goes_on(1);
+			done = !darr_len(queue) && !darr_len(said) && at > 10;
+			hand_does(HAND_CHANGES);
+			ok = rest() && made_closed(&mac_a) && !made_with(&mac_b) &&
+			     group_master(group_a) && made_serves(&mac_a, v4) && ok;
+			groups_are(NULL);
+			ok = rest() && none_made() && no_file(SVI) && ok;
+		}
+		result(first ? "the same where the answer comes first"
+			     : "one that gets another MAC at any point goes, and another one serves",
+		       ok);
+	}
+	answers_first = false;
 }
 
 static void groups_together(void)
@@ -2027,6 +2067,7 @@ int main(int argc, char **argv)
 	a_group_restarts();
 	by_its_name();
 	killed_at_each_point();
+	another_mac_at_each_point();
 	groups_together();
 	a_group_on_the_operators();
 	two_for_a_group();

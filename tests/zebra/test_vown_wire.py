@@ -148,6 +148,8 @@ for case in [
     "where the file can be written no more",
     "the group goes, and zebra is killed at each point of that",
     "and there, where one with the MAC comes",
+    "one that gets another MAC at any point goes, and another one serves",
+    "the same where the answer comes first",
     "two groups on one interface have a device each",
     "and each is elected for by itself",
     "one goes, the other one stays",
