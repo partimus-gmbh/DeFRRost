@@ -2693,6 +2693,40 @@ static bool subgroup_announce_label_check(struct bgp_dest *dest, struct bgp_path
 	return false;
 }
 
+/*
+ * A route that is not sent, to a tracepoint. The text of its prefix is made here
+ * and for no other route: a walk asks subgroup_announce_check() for each one.
+ */
+static void trace_route_filtered(const struct peer *peer, const struct prefix *p, int reason)
+{
+	if (frrtrace_enabled(frr_bgp, upd_prefix_filtered_due_to)) {
+		char pfxprint[PREFIX2STR_BUFFER] = { 0 };
+
+		prefix2str(p, pfxprint, sizeof(pfxprint));
+		frrtrace(3, frr_bgp, upd_prefix_filtered_due_to, reason, peer->host, pfxprint);
+	}
+}
+
+static void trace_route_loops(const struct peer *peer, const struct prefix *p, as_t as, int confed)
+{
+	if (frrtrace_enabled(frr_bgp, upd_as_path_loop_filter)) {
+		char pfxprint[PREFIX2STR_BUFFER] = { 0 };
+
+		prefix2str(p, pfxprint, sizeof(pfxprint));
+		frrtrace(4, frr_bgp, upd_as_path_loop_filter, peer->host, pfxprint, as, confed);
+	}
+}
+
+static void trace_route_refused(const struct peer *peer, const struct prefix *p, const char *policy)
+{
+	if (frrtrace_enabled(frr_bgp, upd_outbound_route_map_filter)) {
+		char pfxprint[PREFIX2STR_BUFFER] = { 0 };
+
+		prefix2str(p, pfxprint, sizeof(pfxprint));
+		frrtrace(3, frr_bgp, upd_outbound_route_map_filter, peer->host, pfxprint, policy);
+	}
+}
+
 bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			     struct update_subgroup *subgrp, const struct prefix *p,
 			     struct attr *attr)
@@ -2860,10 +2894,6 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		return false;
 	}
 
-	char pfxprint[PREFIX2STR_BUFFER] = { 0 };
-
-	prefix2str(p, pfxprint, sizeof(pfxprint));
-
 	/* If the attribute has originator-id and it is same as remote
 	   peer's id. */
 	if (onlypeer && (bgp_attr_exists(piattr, BGP_ATTR_ORIGINATOR_ID)) &&
@@ -2873,7 +2903,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				"%pBP [Update:SEND] %pFX originator-id is same as remote router-id",
 				onlypeer, p);
 
-		frrtrace(3, frr_bgp, upd_prefix_filtered_due_to, 1, onlypeer->host, pfxprint);
+		trace_route_filtered(onlypeer, p, 1);
 
 		return false;
 	}
@@ -2890,8 +2920,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 						"%pBP [Update:SEND] %pFX is filtered via ORF",
 						peer, p);
 
-				frrtrace(3, frr_bgp, upd_prefix_filtered_due_to, 2, peer->host,
-					 pfxprint);
+				trace_route_filtered(peer, p, 2);
 
 				return false;
 			}
@@ -2924,7 +2953,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			zlog_debug("%pBP [Update:SEND] %pFX is filtered", peer,
 				   p);
 
-		frrtrace(3, frr_bgp, upd_prefix_filtered_due_to, 3, peer->host, pfxprint);
+		trace_route_filtered(peer, p, 3);
 
 		return false;
 	}
@@ -2936,7 +2965,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			zlog_debug("%pBP [Update:SEND] suppress %pFX to peer AS %u that is part of AS path.",
 				   peer, p, peer->as);
 
-		frrtrace(4, frr_bgp, upd_as_path_loop_filter, peer->host, pfxprint, peer->as, 0);
+		trace_route_loops(peer, p, peer->as, 0);
 
 		return false;
 	}
@@ -2949,8 +2978,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 					"%pBP [Update:SEND] suppress announcement to peer AS %u is AS path.",
 					peer, bgp->confed_id);
 
-			frrtrace(4, frr_bgp, upd_as_path_loop_filter, peer->host, pfxprint,
-				 bgp->confed_id, 1);
+			trace_route_loops(peer, p, bgp->confed_id, 1);
 
 			return false;
 		}
@@ -3156,9 +3184,9 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 					   bgp_path_suppressed(pi) ? UNSUPPRESS_MAP_NAME(filter)
 								   : ROUTE_MAP_OUT_NAME(filter));
 
-			frrtrace(3, frr_bgp, upd_outbound_route_map_filter, peer->host, pfxprint,
-				 bgp_path_suppressed(pi) ? UNSUPPRESS_MAP_NAME(filter)
-							 : ROUTE_MAP_OUT_NAME(filter));
+			trace_route_refused(peer, p,
+					    bgp_path_suppressed(pi) ? UNSUPPRESS_MAP_NAME(filter)
+								    : ROUTE_MAP_OUT_NAME(filter));
 
 			bgp_attr_working_copy_drop(attr);
 			return false;
