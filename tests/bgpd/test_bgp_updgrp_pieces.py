@@ -17,6 +17,7 @@ for case in [
     "a neighbor moves to another group in the middle",
     "EoRR is behind the last route",
     "two subgroups merge behind the walk",
+    "the first EVPN routes are out behind the last packet",
     "the mark in the two tables of labeled unicast",
     "the mark in the tables of the RDs",
 ]:

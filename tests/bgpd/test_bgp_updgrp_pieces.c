@@ -7,7 +7,7 @@
  * The table goes to a group of receivers in pieces, and bgpd does something else
  * between two of them. Each neighbor is a table that is filled from the octets
  * of what bgpd writes to it, in the order it writes it: the updates, End-of-RIB
- * and EoRR.
+ * and EoRR. Of L2VPN EVPN the updates are counted alone.
  *
  * An event that asks for its next turn at once stands for a socket or a terminal
  * that has something to say. It looks at the walks each time it runs, and in the
@@ -27,6 +27,8 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -693,6 +695,82 @@ static bool vpn_places(void)
 	return ok;
 }
 
+static struct peer *evpn_neighbor(void)
+{
+	return neighbors[0].peer;
+}
+
+static bool evpn_said, evpn_said_early;
+
+/* The EVPN routes are read and the writer rests. */
+static bool evpn_written(void)
+{
+	const struct peer_connection *connection = evpn_neighbor()->connection;
+
+	if (connection->evpn_routes_out && !evpn_said) {
+		evpn_said = true;
+		reads(&neighbors[0]);
+		evpn_said_early = neighbors[0].updates < 2;
+	}
+	return neighbors[0].updates >= 2 &&
+	       !event_is_scheduled(connection->t_generate_updgrp_packets);
+}
+
+/*
+ * The first EVPN routes go to a neighbor that has End-of-RIB already, as where EVPN
+ * comes to an instance whose sessions are up. The writer hands over one packet and
+ * stops: behind the last one it finds out that there is no other.
+ */
+static bool evpn_routes_out_behind_the_last(void)
+{
+	struct peer *peer = evpn_neighbor();
+	uint32_t quanta = bgp->wpkt_quanta;
+	struct bgp_dest *made[2];
+	struct peer_af *paf;
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(made); i++) {
+		struct prefix_rd rd = { .family = AF_UNSPEC, .prefixlen = 64 };
+		struct prefix p = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+
+		rd.val[7] = i + 1;
+		p.u.prefix_evpn.route_type = BGP_EVPN_IMET_ROUTE;
+		str2ipaddr("192.0.2.1", &p.u.prefix_evpn.imet_addr.ip);
+		made[i] = bgp_afi_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN,
+					   &p, &rd);
+		/* another MED, so a packet of its own */
+		bgp_dest_select(made[i], path_make(made[i], i + 1));
+	}
+	bgp->wpkt_quanta = 1;
+	/* another family on a session that is up ends it */
+	update_group_remove_peer_afs(peer);
+	peer->connection->status = Idle;
+	activate(peer, AFI_L2VPN, SAFI_EVPN);
+	peer->connection->status = Established;
+	peer->connection->evpn_routes_out = false;
+	UNSET_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+	SET_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_SEND);
+	paf = peer_af_find(peer, AFI_L2VPN, SAFI_EVPN);
+	counts_from_0();
+	update_group_adjust_peer(paf);
+	bgp_announce_peer(peer);
+
+	ok = run_until(evpn_written) || wrong("the EVPN routes do not go out");
+	if (!peer->connection->evpn_routes_out)
+		ok = wrong("nobody is told that they are out");
+	if (evpn_said_early)
+		ok = wrong("they are said to be out before the last one is");
+
+	bgp->wpkt_quanta = quanta;
+	update_group_remove_peer_afs(peer);
+	peer->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	peer_deactivate(peer, AFI_L2VPN, SAFI_EVPN);
+	peer->connection->status = Idle;
+	for (size_t i = 0; i < array_size(made); i++)
+		bgp_dest_unlock_node(made[i]);
+	return ok;
+}
+
 static void start(void)
 {
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
@@ -753,6 +831,8 @@ int main(int argc, char **argv)
 	result("a neighbor moves to another group in the middle", moves_in_the_middle());
 	result("EoRR is behind the last route", refresh_ends_behind_the_walk());
 	result("two subgroups merge behind the walk", merge_behind_the_walk());
+	result("the first EVPN routes are out behind the last packet",
+	       evpn_routes_out_behind_the_last());
 	result("the mark in the two tables of labeled unicast", labeled_unicast_places());
 	result("the mark in the tables of the RDs", vpn_places());
 
