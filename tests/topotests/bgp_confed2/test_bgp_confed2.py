@@ -59,28 +59,28 @@ def test_bgp_confed2():
 
     def _bgp_path_check_confederation(router):
         output = json.loads(router.vtysh_cmd("show bgp ipv4 10.0.8.0/24 json"))
-        expected = {
-            "paths": [
-                {
-                    "aspath": {
-                        "segments": [
-                            {"type": "as-set", "list": [800, 900]},
-                            {"type": "as-confed-set", "list": [65506, 65507]},
-                        ],
-                    },
-                }
-            ]
-        }
+        aspaths = [path["aspath"] for path in output.get("paths", [])]
+        # The whole path: no AS is in a second set, and a set is one AS long
+        expected = [
+            {
+                "string": "[65506,65507] {800,900}",
+                "segments": [
+                    {"type": "as-confed-set", "list": [65506, 65507]},
+                    {"type": "as-set", "list": [800, 900]},
+                ],
+                "length": 1,
+            }
+        ]
 
-        return topotest.json_cmp(output, expected)
+        return topotest.json_cmp(aspaths, expected, exact=True)
 
     test_func = functools.partial(_bgp_path_check_confederation, r1)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "10.0.8.0/24 MUST have as-set and as-confed-set on r1"
+    assert result is None, "10.0.8.0/24 MUST have one set of each kind on r1"
 
     test_func = functools.partial(_bgp_path_check_confederation, r3)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "10.0.8.0/24 MUST have as-set and as-confed-set on r3"
+    assert result is None, "10.0.8.0/24 MUST have one set of each kind on r3"
 
     def _bgp_path_check_external():
         output = json.loads(r13.vtysh_cmd("show bgp ipv4 10.0.8.0/24 json"))
