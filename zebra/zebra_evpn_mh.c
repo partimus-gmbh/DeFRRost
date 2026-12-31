@@ -2205,19 +2205,10 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	*esp = NULL;
 }
 
-/*
- * One node serves the whole port, unless the bgpd that is connected says that they share it. The
- * word of one that has ended is kept for a while for what the port forwards by, which goes on. A
- * port that comes up in that time begins anew.
- */
+/* One node serves the whole port, for a link that comes up now */
 static bool zebra_evpn_es_whole(const struct zebra_evpn_es *es)
 {
-	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-
-	if (!zebra_evpn_es_whole_here(es))
-		return false;
-	return zebra_evpn_es_there(es) != ZEVPN_SIGNAL_THERE_SHARED || !client ||
-	       zserv_client_number(client) != es->port_said_session;
+	return zebra_evpn_es_whole_here(es) && !zebra_evpn_es_shared_now(es);
 }
 
 /* What bgpd hears of the port. */

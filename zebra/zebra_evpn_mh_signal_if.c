@@ -56,6 +56,15 @@ enum zevpn_signal_there zebra_evpn_es_there(const struct zebra_evpn_es *es)
 	return es->signal.start_over ? ZEVPN_SIGNAL_THERE_WHOLE : ZEVPN_SIGNAL_THERE_UNKNOWN;
 }
 
+bool zebra_evpn_es_shared_now(const struct zebra_evpn_es *es)
+{
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	return zebra_evpn_es_there(es) == ZEVPN_SIGNAL_THERE_SHARED && client &&
+	       zserv_client_number(client) == es->port_said_session &&
+	       evpn_port_word_counts(es->df_number, es->port_said.newest);
+}
+
 void zebra_evpn_es_signal_begin(struct zebra_evpn_es *es, bool link)
 {
 	event_cancel(&es->signal.t_look);

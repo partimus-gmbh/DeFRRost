@@ -67,6 +67,12 @@ extern void zebra_evpn_es_signal_confs(void);
  * when that of an ended session is swept, there is nobody who shares it.
  */
 extern enum zevpn_signal_there zebra_evpn_es_there(const struct zebra_evpn_es *es);
+/*
+ * The nodes share the port by a word that is for a link that comes up now: of the bgpd that is
+ * connected, and for this life of the port (df_number). An older one is kept for the sign and for
+ * what the port forwards by.
+ */
+extern bool zebra_evpn_es_shared_now(const struct zebra_evpn_es *es);
 /* A pass over the filters has ended. */
 extern void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t now);
 
