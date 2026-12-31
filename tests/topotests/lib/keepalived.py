@@ -38,6 +38,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 
+from lib.in_memory import InMemory
 from lib.topolog import logger
 
 PROGRAM = "keepalived"
@@ -297,23 +298,55 @@ def vrrp_mac(vrid, family):
     return "00:00:5e:00:%02x:%02x" % (1 if family == 4 else 2, vrid)
 
 
+def where_it_is(pid):
+    "What the kernel says of process pid and its children: state and stack."
+    said = []
+    try:
+        with open("/proc/%d/task/%d/children" % (pid, pid), encoding="ascii") as f:
+            pids = [pid] + [int(child) for child in f.read().split()]
+    except OSError:
+        pids = [pid]
+    for p in pids:
+        for name in ("stat", "stack"):
+            try:
+                with open("/proc/%d/%s" % (p, name), encoding="utf-8") as f:
+                    text = f.read()
+            except OSError as error:
+                text = str(error)
+            said.append(" ".join(text.split()[: 3 if name == "stat" else None]))
+    return "; ".join(said)
+
+
 class Keepalived:
-    """keepalived on node with the instances it is started with."""
+    """keepalived on node with the instances it is started with. Its files are in
+    memory while it runs, and in the log directory of node behind that: it
+    removes its pid files when it stops, and a busy disk holds it there."""
 
     def __init__(self, node, name="keepalived"):
         self.node = node
         self.name = name
-        self.dir = os.path.join(str(node.net.rundir), name)
-        self.conf = os.path.join(self.dir, "keepalived.conf")
-        self.pidfile = os.path.join(self.dir, "keepalived.pid")
-        self.vrrp_pidfile = os.path.join(self.dir, "vrrp.pid")
-        self.log = os.path.join(self.dir, "keepalived.log")
-        self.data = os.path.join(self.dir, "keepalived.data")
-        self.stats_file = os.path.join(self.dir, "keepalived.stats")
+        self.files = None
+        self.logdir = os.path.join(str(node.net.rundir), name)
+        self._place(self.logdir)
         self.instances = []
         self.groups = {}
         self.proc = None
         self.history = {}
+
+    def _place(self, directory):
+        "The files are in directory."
+        self.dir = directory
+        self.conf = os.path.join(directory, "keepalived.conf")
+        self.pidfile = os.path.join(directory, "keepalived.pid")
+        self.vrrp_pidfile = os.path.join(directory, "vrrp.pid")
+        self.log = os.path.join(directory, "keepalived.log")
+        self.data = os.path.join(directory, "keepalived.data")
+        self.stats_file = os.path.join(directory, "keepalived.stats")
+
+    def _keep(self):
+        "It has ended: the files go to the log directory."
+        self.files.keep()
+        self._place(self.logdir)
 
     def __repr__(self):
         return "Keepalived(%s)" % self.node.name
@@ -327,7 +360,6 @@ class Keepalived:
         raise KeyError("%s has no instance %s" % (self, name))
 
     def write_config(self):
-        os.makedirs(self.dir, exist_ok=True)
         with open(self.conf, "w") as f:
             f.write(render_config(self.node.name, self.instances, self.groups))
 
@@ -343,10 +375,10 @@ class Keepalived:
             self.groups = dict(groups or {})
         assert self.instances, "%s: no instance to run" % self
         binary = check_features(self.node, self.instances[0].interface)
+        os.makedirs(self.logdir, exist_ok=True)
+        self.files = InMemory(self.logdir, ["keepalived.log"])
+        self._place(self.files.dir)
         self.write_config()
-        for path in (self.pidfile, self.vrrp_pidfile, self.data, self.stats_file):
-            if os.path.exists(path):
-                os.unlink(path)
         log = open(self.log, "a")
         log.write("=== start %s\n" % time.strftime("%H:%M:%S"))
         log.flush()
@@ -438,9 +470,16 @@ class Keepalived:
             try:
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                where = where_it_is(proc.pid)
                 proc.kill()
                 proc.wait()
-                assert False, "%s did not stop on SIGTERM: %s" % (self, self.log_tail())
+                self._keep()
+                assert False, "%s did not stop on SIGTERM (%s): %s" % (
+                    self,
+                    where,
+                    self.log_tail(),
+                )
+        self._keep()
         logger.info("%s stopped, rc %s", self, proc.returncode)
 
     def kill(self):
@@ -456,6 +495,7 @@ class Keepalived:
         proc, self.proc = self.proc, None
         proc.kill()
         proc.wait()
+        self._keep()
         logger.info("%s killed", self)
 
     def restart(self):
